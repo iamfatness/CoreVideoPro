@@ -267,6 +267,13 @@ struct SourcesTableRow: View {
             .fill(selected ? Studio.accent.opacity(0.08) : Color.clear))
         .contentShape(Rectangle())
         .onTapGesture { model.sourcesWorkspace.selectedSlotId = slot.id }
+        // Windows source row menu: items from the pure builder, every one through performMenu.
+        .contextMenu {
+            MenuItemsView(items: SourceMenu.items(SourceMenu.context(model, slot: slot))) {
+                model.performMenu($0, window: "main")
+            }
+        }
+        .onAppear { model.openSourceGradeWindow = { openWindow(id: PopoutWindow.sourceGrade, value: $0) } }
     }
 
     private var audioText: String {
@@ -384,6 +391,21 @@ struct ZoomFeedHealthCard: View {
                     Text(participant.name).font(.grotesk(12)).lineLimit(1)
                     Text(participant.hasVideo ? "video" : "no video")
                         .font(.plexMono(10)).foregroundStyle(Studio.secondary)
+                }
+            }
+            // Who holds each production role, present or not, with a way to clear it even
+            // when that guest is in no slot (a role layer keeps a holder on air).
+            let roleRows = model.roleHolderRows()
+            if !roleRows.isEmpty {
+                MonoLabel("PRODUCTION ROLES")
+                ForEach(roleRows, id: \.roleId) { row in
+                    HStack(spacing: 6) {
+                        Text(row.text).font(.grotesk(12)).lineLimit(1)
+                        Spacer()
+                        Button("Clear") { model.clearRole(row.roleId) }
+                            .buttonStyle(GhostButtonStyle())
+                            .accessibilityLabel("Clear the \(ProductionRoles.label(row.roleId)) role")
+                    }
                 }
             }
         }

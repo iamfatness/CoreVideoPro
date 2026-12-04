@@ -72,7 +72,7 @@ extension AppModel {
     /// director's own ids); the mac catalog is fullscreen/two-up/pip, so it goes
     /// through the existing directorSceneMap.
     private var recommendedScene: SceneDef? {
-        guard let mapped = Self.directorSceneMap[autoSceneId] else { return nil }
+        guard let mapped = Self.resolveDirectorScene(autoSceneId, sceneIds: Set(scenes.map(\.id))).target else { return nil }
         return scenes.first { $0.id == mapped }
     }
 
@@ -142,8 +142,7 @@ extension AppModel {
             autoStatus = "Director idle — no recommendation to apply"
             return
         }
-        previewSceneId = scene.id
-        syncScenes()
+        guard selectPreviewScene(scene.id) else { return }
         evaluateAutomationLowerThird()
         autoStatus = "Magic Scene applied: \(scene.name) queued on preview"
     }
@@ -205,11 +204,27 @@ extension AppModel {
                 }
             } else {
                 // Edited canvas: the layers' slot bindings ARE the program sources.
-                for layer in scene.layers {
-                    guard let slotId = layer.slotId,
-                          let slot = slots.first(where: { $0.id == slotId }),
-                          slot.kind != "unassigned" else { continue }
-                    candidates.append(label(slot))
+                for (index, layer) in scene.layers.enumerated() {
+                    switch layer.target {
+                    case .slot(let slotId):
+                        guard let slot = slots.first(where: { $0.id == slotId }),
+                              slot.kind != "unassigned" else { continue }
+                        candidates.append(label(slot))
+                    case .role:
+                        // The role's present holder is on Program: name them, keyed like their
+                        // Zoom slot would be.
+                        guard let pid = LayerTarget.resolve(layer.target, slotNumber: index + 1, slots: slots,
+                                                            roster: roster, roles: productionRoles.byParticipant)
+                            .participantId else { continue }
+                        if let slot = slots.first(where: { $0.kind == "zoom" && $0.sourceId == pid }) {
+                            candidates.append(label(slot))
+                        } else {
+                            let name = roster.first { $0.id == pid }?.name ?? ""
+                            candidates.append(("zoom:" + pid, name.isEmpty ? pid : name))
+                        }
+                    case .activeSpeaker, .screenShare, .unsupported:
+                        continue   // not a named program source
+                    }
                 }
             }
         }
@@ -399,5 +414,16 @@ struct AutoAssignInputsToggle: View {
             set: { model.setAutoAssignInputs($0) }))
             .font(.grotesk(12))
             .accessibilityLabel("Fill free inputs when participants join")
+    }
+}
+
+extension AutomationExtrasState {
+    /// Field by field: a missing or unreadable key keeps its default (review round 2, I-1).
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = AutomationExtrasState()
+        lowerThirdsEnabled = c.lenient(.lowerThirdsEnabled, d.lowerThirdsEnabled)
+        preferScreenShare = c.lenient(.preferScreenShare, d.preferScreenShare)
+        panelParticipantThreshold = c.lenient(.panelParticipantThreshold, d.panelParticipantThreshold)
     }
 }

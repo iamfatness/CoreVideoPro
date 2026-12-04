@@ -662,6 +662,9 @@ CoreStateCapture::CoreStateCapture(const MediaCore& core)
   lastProgramFrame_.height = core.lastProgramFrame_.height;
   lastProgramFrame_.layerCount = core.lastProgramFrame_.layerCount;
   lastProgramFrame_.frameNumber = core.lastProgramFrame_.frameNumber;
+  lastProgramFrame_.programTick = core.lastProgramFrame_.programTick;
+  compositedProgramTick_ = core.compositedProgramTick_;
+  compositorProvidesProgramTick_ = core.compositorProvidesProgramTick_;
   lastProgramFrame_.renderPlanId = core.lastProgramFrame_.renderPlanId;
   lastProgramFrame_.renderer = core.lastProgramFrame_.renderer;
   lastProgramFrame_.gpuComposed = core.lastProgramFrame_.gpuComposed;
@@ -747,6 +750,38 @@ rpc::Json CoreStateCapture::sessionState(const rpc::Json& engineCapture) const {
     zoomGuestAvSync.emplace_back(rpc::Json::Object{
         {"participantId", participantId}, {"offsetMs", offsetMs}});
   }
+  rpc::Json::Object programFrameNode{
+           {"sceneId", renderedProgramSources_.sceneId()},
+           // Always present, whatever the attribution is doing. "live" = this
+           // scene id is attributed to a program frame delivered this tick;
+           // "holding" = brief delivery jitter, the id is the last delivered
+           // one; "unknown" = nothing has confirmed it and sceneId is empty.
+           // See RenderedSceneAttributionPolicy.
+           {"sceneIdAttribution", std::string(renderedSceneAttributionState_)},
+           {"sceneIdAttributionTicks", renderedSceneAttributionTicks_},
+           {"deliverySequence", static_cast<double>(lastProgramFrame_.deliverySequence)},
+           {"videoSources", renderedProgramSources_.videoSources()},
+           {"frameNumber", static_cast<double>(lastProgramFrame_.frameNumber)},
+           {"renderPlanId", lastProgramFrame_.renderPlanId},
+           {"renderer", lastProgramFrame_.renderer},
+           {"health", lastProgramFrame_.health},
+           {"width", lastProgramFrame_.width},
+           {"height", lastProgramFrame_.height},
+           {"fps", outputFps_},
+           {"timestampMs", static_cast<double>(lastProgramFrame_.frameNumber * (1000.0 / std::max(1, outputFps_)))},
+           {"layerCount", lastProgramFrame_.layerCount},
+           {"gpuComposed", lastProgramFrame_.gpuComposed},
+           {"programPixelSignature", static_cast<double>(lastProgramFrame_.programPixelSignature)},
+           {"renderPlanSignature", static_cast<double>(lastProgramFrame_.renderPlanSignature)},
+           {"warnings", stringArray(lastProgramFrame_.warnings)},
+  };
+  // The Program tick (the render loop's slot) of the frame this node describes: with the
+  // buffer on, the DELIVERED frame (from the buffer's peek, so it can stand still while
+  // Program composites); with it off, the frame just composited. Published only when the
+  // value is non-zero (Metal stamps it; D3D11 never does). For a window bound use the
+  // top-level `compositedProgramTick`, which is an observation of compositing.
+  if (lastProgramFrame_.programTick > 0)
+    programFrameNode.emplace("programTick", static_cast<double>(lastProgramFrame_.programTick));
   rpc::Json::Object state{
       {"sceneId", sceneId_},
       {"programBlackout", programBlackout_.enabled()},
@@ -784,32 +819,7 @@ rpc::Json CoreStateCapture::sessionState(const rpc::Json& engineCapture) const {
            {"sceneId", renderedPreviewSources_.sceneId()},
            {"videoSources", renderedPreviewSources_.videoSources()},
        }},
-      {"programFrame",
-       rpc::Json::Object{
-           {"sceneId", renderedProgramSources_.sceneId()},
-           // Always present, whatever the attribution is doing. "live" = this
-           // scene id is attributed to a program frame delivered this tick;
-           // "holding" = brief delivery jitter, the id is the last delivered
-           // one; "unknown" = nothing has confirmed it and sceneId is empty.
-           // See RenderedSceneAttributionPolicy.
-           {"sceneIdAttribution", std::string(renderedSceneAttributionState_)},
-           {"sceneIdAttributionTicks", renderedSceneAttributionTicks_},
-           {"deliverySequence", static_cast<double>(lastProgramFrame_.deliverySequence)},
-           {"videoSources", renderedProgramSources_.videoSources()},
-           {"frameNumber", static_cast<double>(lastProgramFrame_.frameNumber)},
-           {"renderPlanId", lastProgramFrame_.renderPlanId},
-           {"renderer", lastProgramFrame_.renderer},
-           {"health", lastProgramFrame_.health},
-           {"width", lastProgramFrame_.width},
-           {"height", lastProgramFrame_.height},
-           {"fps", outputFps_},
-           {"timestampMs", static_cast<double>(lastProgramFrame_.frameNumber * (1000.0 / std::max(1, outputFps_)))},
-           {"layerCount", lastProgramFrame_.layerCount},
-           {"gpuComposed", lastProgramFrame_.gpuComposed},
-           {"programPixelSignature", static_cast<double>(lastProgramFrame_.programPixelSignature)},
-           {"renderPlanSignature", static_cast<double>(lastProgramFrame_.renderPlanSignature)},
-           {"warnings", stringArray(lastProgramFrame_.warnings)},
-       }},
+      {"programFrame", std::move(programFrameNode)},
       {"compositor",
        rpc::Json::Object{
            {"status", lastProgramFrame_.frameNumber > 0 ? "live" : "idle"},
@@ -914,8 +924,31 @@ rpc::Json CoreStateCapture::sessionState(const rpc::Json& engineCapture) const {
     programBuffer.emplace("wakeLateness", rpc::Json::Object{
         {"p99Ms", buffer.wakeLatenessMeasured ? rpc::Json(buffer.wakeLatenessP99Ms) : rpc::Json(nullptr)},
         {"maxMs", buffer.wakeLatenessMeasured ? rpc::Json(buffer.wakeLatenessMaxMs) : rpc::Json(nullptr)}});
+    // macOS Stage 2 review round 1 (R-B5): monitor and render-thread evidence,
+    // cumulative across generations. pgmCellAgeMs is null until a pass drew a
+    // PGM cell picture.
+    programBuffer.emplace("monitorPassesSkipped", rpc::Json::Object{
+        {"multiview", static_cast<double>(buffer.monitorPassesSkippedMultiview)},
+        {"preview", static_cast<double>(buffer.monitorPassesSkippedPreview)},
+        {"sheet", static_cast<double>(buffer.monitorPassesSkippedSheet)}});
+    programBuffer.emplace("renderThreadGpuWaits", static_cast<double>(buffer.renderThreadGpuWaits));
+    programBuffer.emplace("renderPassesSkippedNoInflight", rpc::Json::Object{
+        {"untimed", static_cast<double>(buffer.renderPassesSkippedNoInflightUntimed)},
+        {"refused", static_cast<double>(buffer.renderPassesSkippedNoInflightRefused)},
+        {"generationChange", static_cast<double>(buffer.renderPassesSkippedNoInflightGenerationChange)}});
+    programBuffer.emplace("scratchUploads", static_cast<double>(buffer.scratchUploads));
+    programBuffer.emplace("pgmCellAgeMs", buffer.pgmCellAgeMeasured ? rpc::Json(buffer.pgmCellAgeMs) : rpc::Json(nullptr));
+    programBuffer.emplace("displayExportBusy", static_cast<double>(buffer.displayExportBusy));
+    programBuffer.emplace("monitorReadBusy", static_cast<double>(buffer.monitorReadBusy));
+    programBuffer.emplace("displayExportTimeouts", static_cast<double>(buffer.displayExportTimeouts));
+    programBuffer.emplace("leaseOverReleases", static_cast<double>(buffer.leaseOverReleases));
   }
   state.emplace("programBuffer", std::move(programBuffer));
+  // The compositor's own Program tick as of its last composite (strictly increasing per
+  // composite on Metal; written on every render, never from the delivered-frame peek).
+  // Present only when the compositor declares one, so the D3D11 snapshot keeps its key set.
+  if (compositorProvidesProgramTick_)
+    state.emplace("compositedProgramTick", static_cast<double>(compositedProgramTick_));
   const auto logStats = nativeLogStats();
   state.emplace("nativeDiagnostics", rpc::Json::Object{
       {"logDropped", static_cast<double>(logStats.dropped)},
@@ -3045,6 +3078,9 @@ rpc::Json CoreStateCapture::outputSenderSessionState(const AudioOutputObservatio
       });
     } else {
       senderJson.emplace("encodePath", rpc::Json(nullptr));
+    }
+    if (!sender.tlsVerification.empty()) {
+      senderJson.emplace("tlsVerification", sender.tlsVerification);
     }
     if (sender.streamClock) {
       const auto& clock = *sender.streamClock;

@@ -44,6 +44,13 @@ class IMediaVideoPrefetch {
   // measure its audio instead. Default true: every decoder that cannot say is
   // judged exactly as before.
   virtual bool mediaHasVideo() const { return true; }
+  // False while the decoder KNOWS its audio has not ended: its audio reader has
+  // not yet reported the end of the track. An empty audio poll is then a
+  // reader that is behind (an asynchronous reader says Pending while it
+  // decodes), NOT the end of the clip's audio, and the owner must not end the
+  // clip on it. Default true: a decoder that cannot say is judged by the empty
+  // poll exactly as before.
+  virtual bool mediaAudioEnded() const { return true; }
 };
 // Every gate below is hasContent(), not hasPixels() (N4): a media frame may be
 // a native GPU image with no CPU payload (the Mac zero-copy decoder). Frames

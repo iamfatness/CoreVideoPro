@@ -470,7 +470,7 @@ struct FooterOutputsGroup: View {
         FooterFlyout(title: "Recording output") {
             FooterMutedText("\(model.recordFormat.uppercased()) \u{00B7} "
                             + "\(model.canvasWidth)\u{00D7}\(model.canvasHeight) "
-                            + "\u{00B7} \(model.canvasFps) fps \u{00B7} H.264 (VideoToolbox) "
+                            + "\u{00B7} \(model.canvasFps) fps \u{00B7} \(StreamOptionsPolicy.codecLabel(model.recordingProfile.codec)) (VideoToolbox) "
                             + "\u{00B7} filename \u{201C}\(model.recordPrefix.isEmpty ? "show" : model.recordPrefix)\u{201D}")
             VStack(alignment: .leading, spacing: 6) {
                 HStack(alignment: .center) {
@@ -542,9 +542,10 @@ struct FooterOutputsGroup: View {
             }
             HStack {
                 Text(ProductionSettingsPolicy.streamRecipeLabel(
-                    bitrateMbps: model.streamBitrateMbps,
+                    bitrateMbps: model.activeStreamValues.bitrateMbps,
                     height: model.coreOutputProfile?.height ?? model.canvasHeight,
-                    encoder: model.streamEncoder))
+                    encoder: model.activeStreamValues.encoder, fps: model.activeStreamValues.options.fps,
+                    codec: model.activeStreamValues.options.codec))
                     .font(.grotesk(11)).foregroundStyle(Studio.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer()

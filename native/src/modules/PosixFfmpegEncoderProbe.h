@@ -21,11 +21,16 @@
 #include "modules/PosixChildProcess.h"
 
 #include <chrono>
+#include <cstdlib>
+#include <fstream>
+#include <iterator>
+#include <optional>
 #include <string>
 #include <thread>
 
 #include <cerrno>
 #include <sys/wait.h>
+#include <unistd.h>
 
 namespace corevideo::modules {
 
@@ -61,6 +66,63 @@ inline bool posixFfmpegEncoderIsAvailable(const std::string& executable, const s
     }
     std::this_thread::sleep_for(std::chrono::milliseconds(10));
   }
+}
+
+// `<executable> -hide_banner -h muxer=<muxer>`: the muxer's option list, or
+// nullopt when the child did not exit 0 within the budget (C15 Task 8: does the
+// hls muxer list tls_verify/ca_file?). Same guard, same budget and the same
+// blocking rule as the encoder probe above: a writer thread, never the render
+// tick, never under a mutex. Stdout goes to a private mkstemp file (spawn takes
+// a path, not a pipe) that is removed before returning; at most 256 KiB is read.
+inline std::optional<std::string> posixFfmpegMuxerHelp(
+    const std::string& executable, const std::string& muxer,
+    std::chrono::milliseconds budget = std::chrono::milliseconds(5000)) {
+  if (executable.empty() || muxer.empty()) {
+    return std::nullopt;
+  }
+  const char* tmp = std::getenv("TMPDIR");
+  std::string pattern = std::string(tmp && *tmp ? tmp : "/tmp") + "/cvp-muxer-help-XXXXXX";
+  const int fd = ::mkstemp(pattern.data());
+  if (fd < 0) {
+    return std::nullopt;
+  }
+  ::close(fd);
+  struct Unlink {
+    std::string path;
+    ~Unlink() { ::unlink(path.c_str()); }
+  } cleanup{pattern};
+  posix_child::SpawnRequest request;
+  request.executable = executable;
+  request.arguments = {"-hide_banner", "-nostdin", "-h", "muxer=" + muxer};
+  request.stdoutPath = pattern;
+  const auto spawned = posix_child::spawn(request);
+  if (spawned.pid <= 0) {
+    return std::nullopt;
+  }
+  const auto deadline = std::chrono::steady_clock::now() + budget;
+  int status = 0;
+  for (;;) {
+    const pid_t reaped = ::waitpid(spawned.pid, &status, WNOHANG);
+    if (reaped == spawned.pid) {
+      if (!(WIFEXITED(status) && WEXITSTATUS(status) == 0)) return std::nullopt;
+      break;
+    }
+    if (reaped < 0 && errno != EINTR) {
+      return std::nullopt;
+    }
+    if (std::chrono::steady_clock::now() >= deadline) {
+      posix_child::stopGroup(spawned.pid, std::chrono::milliseconds(200), nullptr);
+      return std::nullopt;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  std::ifstream in(pattern, std::ios::binary);
+  std::string text;
+  constexpr size_t kMaxHelpBytes = 256 * 1024;
+  text.resize(kMaxHelpBytes);
+  in.read(text.data(), static_cast<std::streamsize>(kMaxHelpBytes));
+  text.resize(static_cast<size_t>(in.gcount()));
+  return text;
 }
 
 }  // namespace corevideo::modules

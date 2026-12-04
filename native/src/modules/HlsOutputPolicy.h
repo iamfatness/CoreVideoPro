@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstddef>
 #include <string>
 
 namespace corevideo::modules {
@@ -29,6 +30,19 @@ inline std::string validateHlsPlaylistUrl(const std::string& url) {
     return "HLS playlist URL must end in .m3u8 and contain no query, fragment, or whitespace.";
   }
   return {};
+}
+
+// The validator accepts any scheme case; ffmpeg's protocol lookup and the TLS
+// policy do not ("HTTPS://" would fail to start, or skip verification). The
+// sender stores and sends the playlist URL with its scheme lower-cased; host
+// and path are left exactly as typed.
+inline std::string normalizeHlsPlaylistUrl(const std::string& url) {
+  const auto schemeEnd = url.find("://");
+  if (schemeEnd == std::string::npos) return url;
+  std::string normalized = url;
+  std::transform(normalized.begin(), normalized.begin() + static_cast<std::ptrdiff_t>(schemeEnd), normalized.begin(),
+                 [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+  return normalized;
 }
 
 inline std::string hlsSegmentUrl(const std::string& playlistUrl) {

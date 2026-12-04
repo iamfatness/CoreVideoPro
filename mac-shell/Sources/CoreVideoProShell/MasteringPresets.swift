@@ -164,3 +164,13 @@ enum MasteringPresetLibrary {
         return restored
     }
 }
+
+extension MasteringUserPreset {
+    /// A missing key keeps its default. The name is lenient; the id and the mastering values
+    /// are strict (review round 6: a preset must never load with someone else's sound).
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.strict(.id, ""); name = c.lenient(.name, "")
+        settings = try c.strict(.settings, MasteringParams())
+    }
+}

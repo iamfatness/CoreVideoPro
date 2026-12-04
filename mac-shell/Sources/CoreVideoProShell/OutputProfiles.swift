@@ -7,10 +7,11 @@
 // `recordingOutputProfile` on start-program-output and as `renderProfile` (plus
 // targetBitrateMbps / audioBitrateKbps) on set-recording-targets (:799-805).
 //
-// Mac differences, each deliberate (plan D3-D5):
-// - the STREAM keeps the canvas size and the destination's fixed 30 fps — a
-//   stream fps picker would push 1080p60 BGRA through the CPU ffmpeg pipe;
-// - the stream codec stays H.264 (no hevc_videotoolbox in EncoderPolicy on Apple);
+// Mac differences, each deliberate:
+// - the STREAM is H.264 or H.265 at 24, 30 or 60 fps and 0.5 to 80 Mbps (StreamOptions.swift);
+//   H.265 and 60 fps need the core's hardware stream encoder and are listed dimmed with their
+//   reason when it is not reported, and a start that needs them is refused, never lowered;
+//   the stream is sent at the canvas size until the independent stream size ships;
 // - the recording codec offers H.264 and H.265; AV1 is listed disabled with its
 //   reason (the AVF writer refuses it, AVFoundationEncoderAdapter.mm);
 // - no recording quality picker: the AVF writer has no quality knob, the bitrate
@@ -128,5 +129,28 @@ struct StreamEncoderSettings: Codable, Equatable {
         ]
         for key in Self.ownedKeys { row[key] = values[key] }
         return row
+    }
+}
+
+extension RecordingProfile {
+    /// Field by field: a missing or unreadable key keeps its default (review round 2, I-1).
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = RecordingProfile()
+        width = c.lenient(.width, d.width); height = c.lenient(.height, d.height); codec = c.lenient(.codec, d.codec)
+        targetBitrateMbps = c.lenient(.targetBitrateMbps, d.targetBitrateMbps)
+        audioBitrateKbps = c.lenient(.audioBitrateKbps, d.audioBitrateKbps)
+    }
+}
+
+extension StreamEncoderSettings {
+    /// Field by field: a missing or unreadable key keeps its default (review round 2, I-1).
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = StreamEncoderSettings()
+        audioBitrateKbps = c.lenient(.audioBitrateKbps, d.audioBitrateKbps)
+        keyframeIntervalSeconds = c.lenient(.keyframeIntervalSeconds, d.keyframeIntervalSeconds)
+        rateControl = c.lenient(.rateControl, d.rateControl); h264Profile = c.lenient(.h264Profile, d.h264Profile)
+        bFrames = c.lenient(.bFrames, d.bFrames)
     }
 }

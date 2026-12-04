@@ -153,6 +153,20 @@ enum TabSnapshotHarness {
                 crashCountSinceLastSend: 0,
                 machine: TelemetryMachineClass(label: "mac-arm64-cpu12-ram36gb", cpuCores: 12, ramBand: "32-64GB", gpuTier: "apple-m3-pro")))
         }
+        // COREVIDEO_SHELL_TAB_SNAPSHOT_STREAM=h265|preset|advisory: the Settings Stream card (C15). h265 =
+        // H.265 with RTMP on and Enhanced RTMP off (the hint shows); preset = the LinkedIn preset on
+        // a 1080p60 canvas (the size note shows). Unset: defaults. Only read when set.
+        if let stream = ProcessInfo.processInfo.environment["COREVIDEO_SHELL_TAB_SNAPSHOT_STREAM"] {
+            model.applySnapshotForTesting(["profile": ["capabilityStates":
+                ["gpu-direct-stream-encode": ["state": "available", "detail": "videotoolbox"]]]])
+            if stream == "h265" { model.setStreamCodec("h265") }
+            if stream == "preset" { model.applyStreamPreset("linkedin-720p30") }
+            // advisory = a 4K canvas judged against a base M2 with 8 GB (a fixture, not this Mac).
+            if stream == "advisory" {
+                model.machineForAdvisoryProvider = { MachineForAdvisory(chipName: "Apple M2", gpuTier: "apple-m2", ramGigabytes: 8) }
+                model.canvasHeight = 2160
+            }
+        }
         // The inspector open on slot 3 (beside the table at 1920, below it at 1360).
         // COREVIDEO_SHELL_TAB_SNAPSHOT_INSPECTOR=0 renders the table with it closed.
         if ProcessInfo.processInfo.environment["COREVIDEO_SHELL_TAB_SNAPSHOT_INSPECTOR"] != "0" {

@@ -39,20 +39,123 @@
 //
 // Telemetry (Task 7): diagnostics() also carries the schedule's per-reason miss
 // counts, the first / latest miss (slot + camelCase reason), and slotBytes
-// (width x height x 4 x slot count). realtimePolicyApplied is false: the
-// delivery thread asks only for QoS user-interactive. Wake lateness is not
-// measured (wakeLatenessMeasured false) until Task 5's waiter measures it. The
-// adapter adds these across generations (MetalCompositor::addCounters).
+// (width x height x 4 x slot count). The adapter adds these across generations
+// (MetalCompositor::addCounters).
+//
+// Delivery clock (Task 5): on Apple the waiter is the Mach waiter
+// (core/MachDeliveryWaiter.h): time-constraint policy on the delivery thread,
+// mach_wait_until on host ticks. realtimePolicyApplied is the waiter's real
+// result. After every wait that reached its deadline, or should have (the
+// deadline was within one 20 ms waiter cap when it began), the delivery thread
+// records now - deadline into a WakeLatenessStats (wakeLateness()); a capped
+// wait with its deadline still ahead is not a deadline wake. diagnostics()
+// publishes p99 / max once there is at least one sample (wakeLatenessMeasured).
+//
+// Host sleep (Task 5; owner decision 2026-12-02, review B1): slept slots are
+// underruns with reason HostSleep; the anchor is unchanged and nothing
+// restarts. Each loop, BEFORE the stop check and decide, the delivery thread
+// takes a host-clock sample and now() that agree (the host clocks are read
+// before and after now(), and the triple is retaken if a sleep landed in
+// between: otherwise that pass would decide the slept slots under ordinary
+// reasons and the next pass's window would land on awake slots; with the
+// retake, a sleep is either wholly before the sample or caught next pass with
+// a window that covers it), and feeds it to the buffer's
+// SleepDiscontinuityDetector. When it fires it calls exactly one of
+// schedule.relabelHostSleep(now - slept, now) (Outcome A) or
+// countUnskippedHostSleep(...) (Outcome B), fixed by
+// core::kSteadyClockAdvancesDuringSleep; that wake is not recorded as wake
+// lateness. beginStop() observes too, before stopping, so a resize swap on the
+// first tick after a wake hands the window to the successor
+// (hostSleepWindow() -> inheritFromPredecessor), which names those slots
+// HostSleep even though it never saw the sleep; the stopped generation counts
+// nothing, so the sleep is counted once. The line `[program-buffer] host-sleep
+// slept_ns=N slots=S outcome=A|B` is emitted once per sleep (generations
+// sharing a log key dedupe on the post-sleep continuous-absolute gap) by the
+// next non-delivery thread that calls diagnostics(), beginFrame() or take()
+// (slots: slept time at 60 Hz; misses.hostSleep is the exact count). A refused
+// time-constraint policy is logged once the same way:
+// `[program-buffer] realtime-policy refused kern_return=N`.
 //
 // One leaf lock guards the schedule; no other lock is ever taken while it is
 // held. The FIFO / latest / graveyard have their own mutex, which the delivery
 // thread holds only to move shared_ptrs and stamp integers.
+//
+// Display export (Stage 2 Task 3, S4; config.displayExport): one GLOBAL BGRA
+// IOSurface of the slot size per generation (the shell's Program monitor
+// surface), written by an EXPORT THREAD on its own command queue from delivered
+// slots. It is never the adapter's program_ (G1: program_ still takes
+// untimed, refused and failed renders, whose pixels were never delivered).
+// - Delivery thread, in the leaf-lock section that runs decide(): on Deliver,
+//   if the export is idle it retains the ticket's Display lease (BEFORE its
+//   Delivered lease is released) and marks the export busy; otherwise it counts
+//   displayBusy (Windows meaning: an export refused because it was busy). After
+//   the FIFO push, in the same take-mutex section, it puts {ticket, frame} in a
+//   one-entry mailbox (empty by construction: the export is idle) and notifies.
+//   It allocates nothing and never drops a frame's last reference.
+// - Export thread: blits the slot into the display texture and commits. The
+//   copy's COMPLETION HANDLER (holding Shared, never the buffer) is what
+//   finishes the export, however late (review round 1, R-B2): Completed: the
+//   frame becomes `displayed` (under the take mutex), displayExported + 1;
+//   error: displayExportFailures + 1, `displayed` unchanged; either way the
+//   Display lease is released and the export marked idle (one leaf-lock
+//   section). The export thread waits up to 2 s only to COUNT a late copy
+//   (displayExportTimeouts): it never releases a committed copy's lease, so a
+//   copy still running keeps its slot from being rewritten under it and keeps
+//   the export busy (no second copy races it into the display texture), and
+//   latest() never names a frame whose copy has not completed. The frame a
+//   completed copy displaced dies on that Metal thread, unlocked.
+// - LEASE INVARIANT: the export holds at most one Display lease, taken only by
+//   the delivery thread while the export is idle and released exactly once:
+//   by the copy's completion handler, or by the export thread for an entry that
+//   never reached the GPU (no command buffer, or abandoned at stop). Stop,
+//   failure, a resize (the old generation's finishStop) and a host sleep all
+//   reach one of those; nothing else releases it. A consumer never holds it:
+//   the shell samples the display surface, not the slot.
+// - finishStop() joins the delivery thread first (so no entry can arrive
+//   later), then tells the export thread to stop (a held test pause is
+//   abandoned; a copy's wait ends early) and joins it. beginStop() never waits
+//   for it. A copy still running is in flight like a Program command buffer:
+//   finishStop's bounded 2 s wait covers it, and if it is still running then
+//   it is QUARANTINED (counted in quarantinedAtStop and the stop line): its
+//   slot keeps the Display lease and is never freed or reused until the copy
+//   completes; the late handler then releases the lease and counts nothing.
+// - latest() returns `displayed` (false before the first completed export),
+//   stamped like take(), with sharedTexture = the display surface. take() is
+//   unchanged (its frames carry sharedTexture.iosurfaceId 0).
+//
+// Monitor image (Stage 2 Task 5, S4; config.monitorLease; review round 1,
+// R-B1): the multiview PGM cell samples a DELIVERED slot under the Monitor lease.
+// - Delivery thread, same leaf-lock section as the Display retain: EVERY
+//   Deliver retains this ticket's Monitor lease (before Delivered is released)
+//   and makes it the newest monitor slot. The previous newest slot's lease is
+//   released at once if no read samples it; otherwise it is kept (and
+//   monitorReadBusy counted) until that slot's last endMonitorRead. Readers are
+//   counted PER TICKET, so a read always samples the slot it began with and the
+//   PGM cell follows every delivery even when reads overlap every delivery.
+// - beginMonitorRead (render thread, inside a monitor pass) hands out the
+//   newest slot's texture and counts a reader on it; endMonitorRead (the pass's
+//   Metal completion handler, any thread) uncounts it and, if that slot is no
+//   longer the newest and has no other reader, releases its lease.
+// - PIN BUDGET (core::kMonitorSlotPins == 2): the newest slot plus one older
+//   slot an in-flight read still samples. beginMonitorRead refuses a new read
+//   while an older slot still has a reader, so a third pin cannot arise.
+// - LEASE INVARIANT: each Monitor lease is retained only on the delivery thread
+//   at Deliver and released exactly once: at the next Deliver (no reader), by
+//   its last endMonitorRead (a reader outlived one or more deliveries), or by
+//   finishStop() for the newest slot (at once, or at its last endMonitorRead).
+//   Stop, failure, a resize (the old generation's finishStop) and a host sleep
+//   reach one of those. Every successful beginMonitorRead is matched by exactly
+//   one endMonitorRead (the adapter ends it from the pass's completion handler,
+//   or at once if the pass never gets that far); an extra end is clamped and
+//   counted in leaseOverReleases.
 
 #import <Metal/Metal.h>
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -67,8 +170,8 @@
 namespace corevideo::compositor {
 
 // The waiter the Metal compositor hands to MetalProgramBuffer::create: the
-// steady waiter, unless a test installed a factory through
-// MetalProgramBufferTestAccess::setDeliveryWaiterFactoryForTest.
+// Mach waiter (core::makeMachDeliveryWaiter), unless a test installed a factory
+// through MetalProgramBufferTestAccess::setDeliveryWaiterFactoryForTest.
 std::unique_ptr<core::IProgramDeliveryWaiter> makeProgramDeliveryWaiter();
 
 struct MetalProgramBufferConfig {
@@ -76,12 +179,19 @@ struct MetalProgramBufferConfig {
   int width = 1920;
   int height = 1080;
   std::uint64_t generation = 1;
+  // Stage 2 Task 3: allocate the display surface, its texture and its command
+  // queue, and start the export thread (see the header comment).
+  bool displayExport = false;
+  // Stage 2 Task 5: keep the Monitor lease on the newest delivered slot for the
+  // multiview PGM cell (beginMonitorRead / endMonitorRead).
+  bool monitorLease = false;
 };
 
 class MetalProgramBufferTestAccess;
 
 class MetalProgramBuffer {
  public:
+  struct Shared;  // defined in the .mm
   struct Slot {
     core::ProgramTicket ticket;
     id<MTLTexture> texture = nil;
@@ -120,8 +230,28 @@ class MetalProgramBuffer {
   // lostAtStop(), see ProgramBufferSchedule::inheritLostSlots), starting its
   // timeline at firstSlot, and continues its delivery sequence, so
   // deliverySequence never restarts across generations.
+  // Host sleep across the hand-over (review fix 2): [hostSleepFromNs,
+  // hostSleepToNs] is the predecessor's pending host-sleep window
+  // (hostSleepWindow()), relabelled here in the same leaf-lock section, so the
+  // successor names those slots HostSleep even if it never saw the sleep.
+  // to < from means none.
   void inheritFromPredecessor(std::int64_t firstSlot, std::int64_t anchorNs, const core::ProgramLostSlot* lost,
-                              std::size_t lostCount, std::uint64_t deliverySequenceBase);
+                              std::size_t lostCount, std::uint64_t deliverySequenceBase,
+                              std::int64_t hostSleepFromNs = 0, std::int64_t hostSleepToNs = -1);
+  // The host-sleep window this buffer's schedule still has pending (not yet
+  // reached by a decide), e.g. one observed by beginStop(). False if none.
+  bool hostSleepWindow(std::int64_t& fromNs, std::int64_t& toNs) const;
+  // One set of log keys per Program: the adapter (one per core process)
+  // shares one across all its generations, so a sleep two generations both
+  // observe is logged once, an older sleep flushed after a newer one is not
+  // logged at all, and a refused policy is logged once. A standalone buffer
+  // has its own. Set before the buffer is used.
+  struct LogKeys {
+    std::atomic<std::int64_t> lastSleepGapNs{std::numeric_limits<std::int64_t>::min()};  // monotonic
+    std::atomic<bool> policyRefusalLogged{false};
+  };
+  static std::shared_ptr<LogKeys> makeLogKeys();
+  void shareLogKeys(std::shared_ptr<LogKeys> keys);
   // After beginStop(): the slots this buffer will never decide but had a stake in.
   std::size_t lostAtStop(core::ProgramLostSlot* out, std::size_t max) const;
   // After finishStop(): the command buffers it gave up waiting for (0 if none).
@@ -166,11 +296,41 @@ class MetalProgramBuffer {
   void failFromPredecessor(core::ProgramFailure reason);
   std::uint64_t generation() const { return config_.generation; }
 
-  // Newest delivered frame, stamped like take(). False before the first delivery.
+  // Display export off: the newest delivered frame, stamped like take(); false
+  // before the first delivery. Display export on (Task 3): the newest frame
+  // whose display export COMPLETED, stamped like take(), with sharedTexture
+  // naming the display surface; false before the first completed export.
   bool latest(modules::ProgramFrame& out) const;
+
+  // Stage 2 Task 5: the slot the multiview PGM cell samples.
+  struct MonitorImage {
+    id<MTLTexture> texture = nil;          // the slot texture under the Monitor lease
+    std::int64_t frameNumber = 0;
+    std::uint64_t deliverySequence = 0;
+    std::int64_t deliveredAt100ns = 0;     // the buffer clock's delivery stamp
+    std::int64_t age100ns = 0;             // buffer clock at beginMonitorRead minus deliveredAt100ns
+    int ticketIndex = -1;                  // the slot whose reader count this read holds
+    std::shared_ptr<Shared> owner;         // keeps the slot resources alive; endMonitorRead needs it
+  };
+  // Render thread, never blocks. False before the first delivery, after
+  // beginStop() and after a failure. On true, exactly one endMonitorRead(out)
+  // must follow, from any thread (the monitor pass's completion handler).
+  bool beginMonitorRead(MonitorImage& out);
+  // Any thread; touches only image.owner (the buffer may be gone by then).
+  static void endMonitorRead(const MonitorImage& image);
   // FIFO pop; waits up to timeoutMs in every state, stopped and failed included.
   bool take(modules::ProgramFrame& out, int timeoutMs);
   modules::ProgramBufferDiagnostics diagnostics() const;
+  // Task 5. The delivery waiter's time-constraint policy result.
+  bool realtimePolicyApplied() const;
+  // Task 5. A copy of the delivery thread's wake-lateness record (any thread).
+  core::WakeLatenessStats wakeLateness() const;
+  // Emits a pending host-sleep line now (any thread but the delivery thread).
+  void flushHostSleepLog();
+  // Publishes `stats` into `d`: wakeLatenessMeasured once there is a sample,
+  // p99 (bucket upper bound) and exact max in ms. The adapter calls it with the
+  // stats of every generation merged.
+  static void applyWakeLateness(modules::ProgramBufferDiagnostics& d, const core::WakeLatenessStats& stats);
 
   // Non-blocking; safe on the render thread under coreMutex.
   void beginStop();
@@ -187,8 +347,6 @@ class MetalProgramBuffer {
   int slotCount() const;
   std::size_t slotBytes() const;
 
-  struct Shared;  // defined in the .mm
-
  private:
   friend class MetalProgramBufferTestAccess;
   MetalProgramBuffer() = default;
@@ -198,6 +356,7 @@ class MetalProgramBuffer {
   std::shared_ptr<core::IProgramDeliveryWaiter> waiter_;  // also Shared::clock
   std::mutex stopMutex_;  // serialises finishStop()'s join
   std::thread delivery_;
+  std::thread export_;  // Task 3: display export; joined by finishStop() after delivery_
   std::thread::id deliveryId_;
   MetalProgramBufferConfig config_;
 };

@@ -31,6 +31,9 @@ class MetalProgramBufferTestAccess {
   // The 4 BGRA bytes at the centre of the slot holding `productionSlot`, as a
   // little-endian uint32_t load (opaque red reads 0xFFFF0000). 0 if none.
   static std::uint32_t centerPixel(MetalProgramBuffer&, std::int64_t productionSlot);
+  // Row `y` of the slot holding `productionSlot`: width * 4 BGRA bytes, empty if
+  // no slot holds it or y is out of range (QA counter tests read the band rows).
+  static std::vector<std::uint8_t> bgraRow(MetalProgramBuffer&, std::int64_t productionSlot, int y);
   // The IOSurface behind slot index `index` (not retained).
   static IOSurfaceRef surface(MetalProgramBuffer&, int index);
   // Waits (real time, up to timeoutMs) until `count` completion handlers have
@@ -65,6 +68,8 @@ class MetalProgramBufferTestAccess {
   // Process-wide: successful MetalProgramBuffer::create calls.
   static std::uint64_t buffersCreated();
   static std::vector<std::string> logLines(MetalProgramBuffer&);
+  // Host sleeps this buffer's detector has fired for (delivery loop or beginStop).
+  static std::uint64_t hostSleepsObserved(MetalProgramBuffer&);
   static std::thread::id lastLogThread(MetalProgramBuffer&);
   // The Metal compositor's Program buffer (implemented in MetalCompositorAdapter.mm);
   // null for another compositor, with the gate off, or after a failed prepare.
@@ -80,6 +85,29 @@ class MetalProgramBufferTestAccess {
   // being the older (true) or newer (false) generation of the two.
   static void addGenerationDiagnostics(modules::ProgramBufferDiagnostics& into,
                                        const modules::ProgramBufferDiagnostics& from, bool fromIsOlder);
+  // Task 5, implemented in MetalCompositorAdapter.mm: wake lateness of every
+  // generation merged (what the diagnostics publish), and of the retired ones only.
+  static core::WakeLatenessStats wakeLatenessOf(modules::ICompositor&);
+  static core::WakeLatenessStats retiredWakeLatenessOf(modules::ICompositor&);
+  // Stage 2 Task 3 (display export). While the returned function has not run,
+  // the export thread pauses before its next blit (a stop abandons the pause).
+  static std::function<void()> holdDisplayExport(MetalProgramBuffer&);
+  // Completed display exports of this buffer.
+  static std::uint64_t displayExported(MetalProgramBuffer&);
+  // The display surface's global IOSurface id (0 without a display export).
+  static std::uint32_t displaySurfaceId(MetalProgramBuffer&);
+  // One-shot: the next display export is treated as a failed command buffer.
+  static void failNextDisplayExport(MetalProgramBuffer&);
+  // Stage 2 Task 5: the delivery sequence of the slot holding the Monitor lease
+  // (the multiview PGM cell's image), 0 if none.
+  static std::uint64_t monitorSequence(MetalProgramBuffer&);
+  // Review round 1 (R-B2). One-shot: the NEXT display copy waits on the GPU
+  // until the returned function runs (an encoded event wait before the copy).
+  static std::function<void()> holdDisplayBlit(MetalProgramBuffer&);
+  // The export thread's wait for one copy before it counts a timeout (default 2000 ms).
+  static void setDisplayExportTimeoutMsForTest(MetalProgramBuffer&, int ms);
+  // Review round 1 (R-B1): slots whose Monitor lease is held right now.
+  static int monitorPinnedSlots(MetalProgramBuffer&);
 };
 
 }  // namespace corevideo::compositor

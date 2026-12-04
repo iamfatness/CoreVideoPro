@@ -567,6 +567,14 @@ bool MediaClipDecoder::mediaEnded() const {
 
 bool MediaClipDecoder::mediaHasVideo() const { return !impl_->state.audioOnly; }
 
+// The audio reader reported its end (or there is no audio to wait for: no
+// track, or an open that failed). A reader that said Pending has not ended,
+// however long its last poll came back empty.
+bool MediaClipDecoder::mediaAudioEnded() const {
+  const auto& state = impl_->state;
+  return state.audioEnded || state.audioAbsent || state.audioOpenFailed;
+}
+
 int MediaClipDecoder::videoReadersOpenedForTest() const { return impl_->readersOpened; }
 
 }  // namespace corevideo::modules

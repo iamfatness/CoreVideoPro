@@ -221,6 +221,11 @@
       "qualification": "include",
       "control": "include"
     },
+    "compositedProgramTick": {
+      "typed": "omit",
+      "qualification": "include",
+      "control": "include"
+    },
     "programFrameCount": {
       "typed": "include",
       "qualification": "include",

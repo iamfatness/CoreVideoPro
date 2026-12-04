@@ -27,6 +27,7 @@
 namespace {
 namespace fs = std::filesystem;
 using corevideo::modules::posixFfmpegEncoderIsAvailable;
+using corevideo::modules::posixFfmpegMuxerHelp;
 using Clock = std::chrono::steady_clock;
 
 // A temp dir holding a copy of the probe binary named "ffmpeg", with the guard
@@ -150,6 +151,47 @@ TEST(PosixEncoderProbe, BundledFfmpegEncodesWithBothVideoToolboxEncoders) {
   EXPECT_TRUE(posixFfmpegEncoderIsAvailable(ffmpeg, "h264_videotoolbox"));
   EXPECT_TRUE(posixFfmpegEncoderIsAvailable(ffmpeg, "hevc_videotoolbox"));
   EXPECT_FALSE(posixFfmpegEncoderIsAvailable(ffmpeg, "libx264"));  // never in the LGPL build
+}
+
+// C15 Task 8: the hls muxer help read that decides whether an https HLS
+// upload can be certificate-checked. A shell-script stand-in plays ffmpeg.
+struct ScriptFfmpeg {
+  fs::path dir;
+  fs::path ffmpeg;
+  explicit ScriptFfmpeg(const std::string& body) {
+    dir = fs::temp_directory_path() / ("cvp-muxhelp-" + std::to_string(::getpid()) + "-" +
+                                       std::to_string(Clock::now().time_since_epoch().count()));
+    fs::create_directories(dir);
+    ffmpeg = dir / "ffmpeg";
+    std::ofstream(ffmpeg) << "#!/bin/sh\n" << body;
+    fs::permissions(ffmpeg, fs::perms::owner_all);
+  }
+  ~ScriptFfmpeg() {
+    std::error_code error;
+    fs::remove_all(dir, error);
+  }
+};
+
+TEST(PosixMuxerHelpProbe, ReturnsWhatTheLaunchedFfmpegPrintsForTheMuxer) {
+  ScriptFfmpeg fake(
+      "[ \"$*\" = \"-hide_banner -nostdin -h muxer=hls\" ] || exit 9\n"
+      "echo '  -tls_verify        <boolean>    E.......... verify'\n"
+      "echo '  -ca_file           <string>     E.......... ca'\n");
+  const auto help = posixFfmpegMuxerHelp(fake.ffmpeg.string(), "hls");
+  ASSERT_TRUE(help.has_value());
+  EXPECT_NE(help->find("-tls_verify"), std::string::npos) << *help;
+  EXPECT_NE(help->find("-ca_file"), std::string::npos) << *help;
+}
+
+TEST(PosixMuxerHelpProbe, NoAnswerUnlessTheChildExitsZeroInTime) {
+  EXPECT_FALSE(posixFfmpegMuxerHelp("/nonexistent/cvp/ffmpeg", "hls").has_value());
+  EXPECT_FALSE(posixFfmpegMuxerHelp("", "hls").has_value());
+  ScriptFfmpeg failing("echo '  -tls_verify  <boolean>'\nexit 1\n");
+  EXPECT_FALSE(posixFfmpegMuxerHelp(failing.ffmpeg.string(), "hls").has_value());
+  ScriptFfmpeg hung("exec sleep 30\n");
+  const auto started = Clock::now();
+  EXPECT_FALSE(posixFfmpegMuxerHelp(hung.ffmpeg.string(), "hls", std::chrono::milliseconds(300)).has_value());
+  EXPECT_LT(Clock::now() - started, std::chrono::milliseconds(2000)) << "the probe did not keep its budget";
 }
 
 }  // namespace

@@ -1077,6 +1077,14 @@ class MediaCore {
   std::chrono::steady_clock::time_point lastLoudnessCompute_{};
   modules::ProgramFrame lastProgramFrame_;
   int64_t lastProducedFrameNumber_ = 0;
+  // The compositor's own Program tick as of the last COMPOSITED Program frame (written on
+  // every render(), buffered or not), published as `compositedProgramTick` when the
+  // compositor declares it (ICompositor::providesProgramTick). Unlike lastProgramFrame_
+  // (with the buffer on: the delivered frame, refreshed only when the buffer's peek
+  // succeeds) it is an observation of Program compositing, so a QA judge can bound a
+  // recording by it. Not a delivered-frame identity; distinct from deliverySequence.
+  int64_t compositedProgramTick_ = 0;
+  bool compositorProvidesProgramTick_ = false;
   std::string lastProgramTextureIdentity_;
   RenderedProgramSources renderedProgramSources_;
   // The same attribution for the Preview plan the core last BUILT for a render (Sources

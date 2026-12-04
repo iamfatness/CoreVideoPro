@@ -792,7 +792,7 @@ extension ShellTests {
         expectEqual(invoke(surface, "transport.ftb.toggle"), .success, "ftb.toggle")
         core.pollSnapshot = ["recording": [:]]
         expectEqual(invoke(surface, "transport.ftb.set", [true]),
-                    .fail("This media core does not support Fade to Black."), "FTB admission refusal passes through")
+                    .fail("This engine does not support Fade to black."), "FTB admission refusal passes through")
 
         // The snapshot the model applied is what /snapshot serves, with its receipt time.
         let fresh = sceneEditModel()

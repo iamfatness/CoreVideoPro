@@ -98,7 +98,22 @@ namespace corevideo::core {
 // The only place a requested depth is narrowed. Depth 1 is out of scope.
 int normalizeProgramBufferDepth(int requested);
 
-constexpr int kProgramSlotHeadroom = 3;
+// Holder inventory (spec 6.2, G8; macOS Stage 2 Task 3, restated by review
+// round 1, R-B1). Beyond the `depth` slots waiting for their deadlines:
+// 1 slot being written, kDisplaySlotPins (the display export holds one Display
+// lease until its blit COMPLETES, even after a timeout, R-B2),
+// kMonitorSlotPins (the multiview PGM cell: the Monitor lease always moves to
+// the newest delivered slot, and the slot an in-flight monitor read still
+// samples keeps its lease until that read ends, so two slots can be pinned at
+// once), and 1 spare for a command buffer that completes late and keeps its
+// slot (spec 6.4). Plus kEncoderSlotHeadroom for the stream encoder's leases.
+// Without the spare, one late GPU completion while a stream, the export and
+// both monitor pins are held would refuse the next render.
+// Memory (1080p BGRA, 8'294'400 bytes a slot): depth 3 = 10 slots = 82.9 MB,
+// depth 2 = 9 slots = 74.6 MB, per generation (plus one display surface).
+constexpr int kDisplaySlotPins = 1;
+constexpr int kMonitorSlotPins = 2;
+constexpr int kProgramSlotHeadroom = 1 + kDisplaySlotPins + kMonitorSlotPins + 1;
 constexpr int kEncoderSlotHeadroom = 2;
 constexpr int programSlotCapacity(int depth) { return depth + kProgramSlotHeadroom + kEncoderSlotHeadroom; }
 constexpr int deliveredFifoCapacity(int depth) { return depth + 2; }
@@ -159,6 +174,10 @@ struct ProgramDecision {
 struct ProgramScheduleCounters {
   std::uint64_t admitted = 0, submitted = 0, delivered = 0, underruns = 0, overflows = 0,
                 deadlineMisses = 0, lateGpuCompletions = 0, fifoDrops = 0;
+  // Review round 1 (finding 5): release() of a lease that is not held (a
+  // double release, or a stale ticket). Clamped, never applied; must stay 0.
+  // Counted after stop and failure too: it is a defect, not a miss.
+  std::uint64_t leaseOverReleases = 0;
   std::array<std::uint64_t, static_cast<std::size_t>(ProgramMissReason::Count)> misses{};
   std::array<std::uint64_t, static_cast<std::size_t>(ProgramAdmitRefusal::Count)> refusals{};
   bool anyMiss = false;
@@ -183,7 +202,8 @@ class ProgramBufferSchedule {
   ProgramDecision decide(std::int64_t nowNs, std::uint64_t gpuSignalledValue);
   // Pins a live ticket. False for a Free or stale (reused) ticket.
   bool retain(const ProgramTicket&, ProgramLeaseKind);
-  // Releasing a stale ticket, or a kind not held, is ignored.
+  // Releasing a stale ticket, or a kind not held, changes nothing and counts
+  // one leaseOverReleases.
   void release(const ProgramTicket&, ProgramLeaseKind);
   // True if this call failed the schedule with GpuTimeout.
   bool checkWatchdog(std::int64_t nowNs);
@@ -204,6 +224,14 @@ class ProgramBufferSchedule {
   // Outcome B (steady_clock stops in sleep): counts `slots` HostSleep underruns
   // now, without touching the timeline.
   void countUnskippedHostSleep(std::int64_t slots);
+  // The relabel window not yet passed by a decide (valid after stop() too, so
+  // a resize can hand it to the successor). False when none is pending.
+  bool pendingHostSleep(std::int64_t& fromNs, std::int64_t& toNs) const {
+    if (!hostSleepPending_) return false;
+    fromNs = hostSleepFromNs_;
+    toNs = hostSleepToNs_;
+    return true;
+  }
   // Resize (Task 6). After stop(), the slots this schedule will now never
   // decide although it had a stake in them, sorted by slot: every live ticket
   // still undecided at stop() (a frame lost to the stop: GenerationChange) and

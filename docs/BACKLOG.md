@@ -70,6 +70,22 @@ The prior window is complete: beta `beta-2026-11-06-74495ad` is public; #867 and
 |---|---|
 | [#1197](https://github.com/iamfatness/CoreVideoPro/issues/1197) | A new Solo scene becomes unsaved during queued editor initialization before any rename. Reproduced separately; does not displace #1199. |
 | [#1201](https://github.com/iamfatness/CoreVideoPro/issues/1201) | Stage Volt rundown clips in the Windows media bin, cue them on Preview, and take the confirmed clip to Program. |
+| [#1310](https://github.com/iamfatness/CoreVideoPro/issues/1310) | Windows 50 fps canvas/stream is 60 fps with one picture in six dropped (fixed 60 Hz render loop). Mac leaves 50 fps off by owner decision, December 3. |
+| [#1311](https://github.com/iamfatness/CoreVideoPro/issues/1311) | Either Zoom engine can drop a static slide's only screen-share frame while subscribing. Not reproduced live. |
+| [#1312](https://github.com/iamfatness/CoreVideoPro/issues/1312) | Nothing prevents two copies of the Mac app running against the same settings files. |
+| [#1313](https://github.com/iamfatness/CoreVideoPro/issues/1313) | Intermittent macOS CI failures still block merges after #1304: a Metal vcam test, the show drill, one new media audio test. |
+| [#1316](https://github.com/iamfatness/CoreVideoPro/issues/1316) | A stream destination that fails the same way on every retry never gives up. |
+| [#1317](https://github.com/iamfatness/CoreVideoPro/issues/1317) | A stream destination reads Failed while the adapter is still retrying, with no retry hint. |
+| [#1321](https://github.com/iamfatness/CoreVideoPro/issues/1321) | Windows: a clip can end early and lose the rest of its audio when the audio reader is late at the tail. |
+| [#1322](https://github.com/iamfatness/CoreVideoPro/issues/1322) | The start of a media clip's audio is lost on a cold open and on go-live from a cue. |
+| [#1323](https://github.com/iamfatness/CoreVideoPro/issues/1323) | A media clip's audio tail is cut when it runs more than 500 ms past the end of its video. |
+| [#1329](https://github.com/iamfatness/CoreVideoPro/issues/1329) | Windows: HLS over https does not verify the server certificate. The Mac verifies since #1333. |
+| [#1330](https://github.com/iamfatness/CoreVideoPro/issues/1330) | Mac: plain-http HLS output decodes with silent audio in the validator. |
+| [#1331](https://github.com/iamfatness/CoreVideoPro/issues/1331) | Windows: the support bundle's triage summary prints guest names and file paths. |
+| [#1334](https://github.com/iamfatness/CoreVideoPro/issues/1334) | Mac: the local control API accepts any local process without a token. Owner decision. |
+| [#1335](https://github.com/iamfatness/CoreVideoPro/issues/1335) | A media cue or a remote cue can change Program without a Take. Mac fix in #1341; Windows edits a draft of the live scene instead, owner decision on matching. |
+| [#1339](https://github.com/iamfatness/CoreVideoPro/issues/1339) | Windows: a shipped build lets environment variables choose which helper programs and libraries it runs. Read from the code, not tried on Windows. |
+| [#1340](https://github.com/iamfatness/CoreVideoPro/issues/1340) | Mac: editing a scene while a Take is in flight can reach air through the Take's rollback. Fix in #1341. |
 
 ## Active replenishing eight-hour window — November 6, 07:36–15:36 Eastern
 

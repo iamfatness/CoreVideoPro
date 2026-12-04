@@ -10,6 +10,17 @@ struct SettingsPane: View {
     @EnvironmentObject var model: AppModel
 
     var body: some View {
+        ScrollViewReader { proxy in
+            content
+                .onChange(of: model.settingsScrollTarget) { target in
+                    guard let target else { return }
+                    proxy.scrollTo(target, anchor: .top)
+                    model.settingsScrollTarget = nil
+                }
+        }
+    }
+
+    var content: some View {
         VStack(alignment: .leading, spacing: 12) {
             card("Zoom account") {
                 if model.zoomSignedIn {
@@ -64,12 +75,17 @@ struct SettingsPane: View {
                 labeled("Canvas FPS") {
                     Picker("", selection: Binding(
                         get: { model.canvasFps },
-                        set: { model.canvasFps = $0; model.applyOutputProfile() })) {
+                        set: { model.setCanvasFps($0) })) {
                         Text("60").tag(60)
                         Text("30").tag(30)
                         Text("24").tag(24)
                     }
                     .labelsHidden().frame(width: 100)
+                    .accessibilityLabel("Canvas frame rate")
+                    if let refusal = model.canvasFpsRefusal(ProductionSettingsPolicy.canvasFpsChoices.min() ?? 24) {
+                        Text(refusal).font(.grotesk(11)).foregroundStyle(Studio.amber)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
                 Text("The compositor renders at this size; stream and recording "
                      + "inherit it unless overridden.")
@@ -109,69 +125,140 @@ struct SettingsPane: View {
                 overlayToggle("Clock", \.showClock)
             }
 
-            card("Outputs") {
-                labeled("Stream bitrate") {
-                    HStack(spacing: 6) {
-                        Slider(value: Binding(
-                            get: { model.streamBitrateMbps },
-                            set: { model.streamBitrateMbps = $0 }),
-                            in: 1...20, step: 0.5)
-                            .frame(width: 180)
-                        Text(String(format: "%.1f Mbps", model.streamBitrateMbps))
-                            .font(.plexMono(10)).foregroundStyle(Studio.secondary)
+            card("Stream") {
+                labeled("Preset") {
+                    Picker("", selection: Binding(
+                        get: { StreamPresetPolicy.displayedId(
+                            model.currentStreamValues, canvas: (model.canvasWidth, model.canvasHeight, model.canvasFps),
+                            gpuDirect: model.coreHasGpuDirectStreamEncode) },
+                        set: { model.applyStreamPreset($0) })) {
+                        ForEach(StreamPresets.all, id: \.id) { Text($0.label).tag($0.id) }
                     }
+                    .labelsHidden().frame(width: 220)
+                    .accessibilityLabel("Stream preset")
                 }
-                labeled("Stream codec") {
-                    // Driven by what the core can actually encode rather than a
-                    // hardcoded menu: HEVC encode is not shipped on any platform
-                    // and AV1 is non-Apple, so this is H.264 here. When a codec
-                    // becomes available the list grows without touching the view.
-                    Picker("", selection: $model.streamCodec) {
-                        ForEach(AppModel.supportedStreamCodecs, id: \.id) { codec in
-                            Text(codec.label).tag(codec.id)
+                labeled("Codec") {
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(spacing: 6) {
+                            ForEach(StreamOptionsPolicy.codecChoices(gpuDirect: model.coreHasGpuDirectStreamEncode)
+                                .filter { $0.value != "av1" }, id: \.value) { choice in
+                                streamChoiceButton(choice.label, selected: model.streamOptions.codec == choice.value,
+                                                   available: choice.available, reason: choice.reason) {
+                                    model.setStreamCodec(choice.value)
+                                }
+                            }
+                        }
+                        if let av1 = StreamOptionsPolicy.codecChoices(gpuDirect: model.coreHasGpuDirectStreamEncode)
+                            .first(where: { $0.value == "av1" })?.reason {
+                            Text(av1).font(.grotesk(11)).foregroundStyle(Studio.textDim)
                         }
                     }
-                    .labelsHidden().frame(width: 200)
-                    .disabled(AppModel.supportedStreamCodecs.count < 2)
                 }
-                // O1 (Windows Streaming > advanced, ProductionSettingsWindow.xaml:339-412).
-                labeled("Stream size") {
-                    Text("Follows the canvas at 30 fps").font(.plexMono(10)).foregroundStyle(Studio.secondary)
-                }
-                labeled("Hardware encoder") {
-                    Text("VideoToolbox").font(.plexMono(10)).foregroundStyle(Studio.secondary)
-                }
-                labeled("Stream audio kbps") {
-                    Stepper(value: Binding(get: { model.streamEncoder.audioBitrateKbps },
-                                           set: { model.streamEncoder.audioBitrateKbps = $0; model.streamEncoder = model.streamEncoder.sanitized() }),
-                            in: StreamEncoderSettings.audioKbpsRange, step: 16) {
-                        Text("\(model.streamEncoder.audioBitrateKbps) kbps").font(.plexMono(11))
+                labeled("Frame rate") {
+                    HStack(spacing: 6) {
+                        ForEach(StreamOptionsPolicy.fpsChoices(canvasFps: model.canvasFps,
+                                                               gpuDirect: model.coreHasGpuDirectStreamEncode), id: \.value) { choice in
+                            streamChoiceButton(choice.label, selected: model.streamOptions.fps == choice.value,
+                                               available: choice.available, reason: choice.reason) {
+                                model.setStreamFps(choice.value)
+                            }
+                        }
                     }
                 }
-                labeled("Keyframe interval") {
-                    Stepper(value: Binding(get: { model.streamEncoder.keyframeIntervalSeconds },
-                                           set: { model.streamEncoder.keyframeIntervalSeconds = $0; model.streamEncoder = model.streamEncoder.sanitized() }),
-                            in: StreamEncoderSettings.keyframeRange, step: 0.5) {
-                        Text(String(format: "%.1f s", model.streamEncoder.keyframeIntervalSeconds)).font(.plexMono(11))
+                labeled("Size") {
+                    Text("Same as canvas").font(.plexMono(10)).foregroundStyle(Studio.secondary)
+                }
+                labeled("Bitrate") {
+                    StreamBitrateField()
+                }
+                if StreamOptionsPolicy.showsEnhancedRtmp(codec: model.streamOptions.codec,
+                                                         rtmpEnabled: model.streamDestinations.rtmpEnabled) {
+                    labeled("Enhanced RTMP") {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Toggle("", isOn: $model.streamOptions.allowEnhancedRtmp)
+                                .labelsHidden().accessibilityLabel("Enhanced RTMP")
+                            if let hint = StreamOptionsPolicy.enhancedRtmpHint(
+                                codec: model.streamOptions.codec, rtmpEnabled: model.streamDestinations.rtmpEnabled,
+                                allowEnhancedRtmp: model.streamOptions.allowEnhancedRtmp) {
+                                Text(hint).font(.grotesk(11)).foregroundStyle(Studio.amber)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
                     }
                 }
-                labeled("Rate control") {
-                    Picker("", selection: $model.streamEncoder.rateControl) {
-                        ForEach(StreamEncoderSettings.rateControls, id: \.value) { Text($0.label).tag($0.value) }
-                    }
-                    .labelsHidden().frame(width: 200)
+                labeled("Stream URL") {
+                    TextField("rtmp://…", text: $model.streamUrl)
+                        .textFieldStyle(StudioFieldStyle())
+                        .frame(width: 320)
                 }
-                labeled("H.264 profile") {
-                    Picker("", selection: $model.streamEncoder.h264Profile) {
-                        ForEach(StreamEncoderSettings.h264Profiles, id: \.value) { Text($0.label).tag($0.value) }
-                    }
-                    .labelsHidden().frame(width: 200)
-                }
-                labeled("B-frames") {
-                    Stepper(value: $model.streamEncoder.bFrames, in: StreamEncoderSettings.bFramesRange) {
-                        Text("\(model.streamEncoder.bFrames)").font(.plexMono(11))
+                labeled("Stream key") {
+                    HStack(spacing: 6) {
+                        SecureField("Stored in the Keychain", text: $model.streamKey)
+                            .textFieldStyle(StudioFieldStyle())
+                            .frame(width: 240)
+                        Text("Keychain").font(.plexMono(9))
+                            .foregroundStyle(Studio.textDim)
                     }
                 }
+                DisclosureGroup("Advanced") {
+                    VStack(alignment: .leading, spacing: 8) {
+                        labeled("Stream audio kbps") {
+                            Stepper(value: Binding(get: { model.streamEncoder.audioBitrateKbps },
+                                                   set: { model.streamEncoder.audioBitrateKbps = $0; model.streamEncoder = model.streamEncoder.sanitized() }),
+                                    in: StreamEncoderSettings.audioKbpsRange, step: 16) {
+                                Text("\(model.streamEncoder.audioBitrateKbps) kbps").font(.plexMono(11))
+                            }
+                            .accessibilityLabel("Stream audio kilobits per second")
+                        }
+                        labeled("Keyframe interval") {
+                            Stepper(value: Binding(get: { model.streamEncoder.keyframeIntervalSeconds },
+                                                   set: { model.streamEncoder.keyframeIntervalSeconds = $0; model.streamEncoder = model.streamEncoder.sanitized() }),
+                                    in: StreamEncoderSettings.keyframeRange, step: 0.5) {
+                                Text(String(format: "%.1f s", model.streamEncoder.keyframeIntervalSeconds)).font(.plexMono(11))
+                            }
+                            .accessibilityLabel("Keyframe interval")
+                        }
+                        labeled("Rate control") {
+                            Picker("", selection: $model.streamEncoder.rateControl) {
+                                ForEach(StreamEncoderSettings.rateControls, id: \.value) { Text($0.label).tag($0.value) }
+                            }
+                            .labelsHidden().frame(width: 200).accessibilityLabel("Rate control")
+                        }
+                        labeled("H.264 profile") {
+                            Picker("", selection: $model.streamEncoder.h264Profile) {
+                                ForEach(StreamEncoderSettings.h264Profiles, id: \.value) { Text($0.label).tag($0.value) }
+                            }
+                            .labelsHidden().frame(width: 200).accessibilityLabel("H.264 profile")
+                        }
+                        labeled("B-frames (software path only)") {
+                            Stepper(value: $model.streamEncoder.bFrames, in: StreamEncoderSettings.bFramesRange) {
+                                Text("\(model.streamEncoder.bFrames)").font(.plexMono(11))
+                            }
+                            .accessibilityLabel("B-frames, software path only")
+                        }
+                    }
+                }
+                labeled("Encoder") {
+                    Text("VideoToolbox (hardware)").font(.plexMono(10)).foregroundStyle(Studio.secondary)
+                }
+                ForEach(model.streamPresetNotes, id: \.self) { note in
+                    Text(note).font(.grotesk(11)).foregroundStyle(Studio.amber)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if model.streamChangesPending {
+                    Text("Applies when the stream next starts.")
+                        .font(.grotesk(11)).foregroundStyle(Studio.textDim)
+                }
+                if let advisory = model.streamAdvisory {
+                    Label(advisory, systemImage: "exclamationmark.triangle.fill")
+                        .font(.grotesk(11)).foregroundStyle(Studio.amber)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityLabel("Performance advisory")
+                        .accessibilityValue(advisory)
+                }
+            }
+
+            card("Recording") {
                 // O1 (Windows Render profiles: Recording row, :214-251).
                 labeled("Recording size") {
                     Picker("", selection: Binding(
@@ -258,20 +345,6 @@ struct SettingsPane: View {
                         }
                     }
                 }
-                labeled("Stream URL") {
-                    TextField("rtmp://…", text: $model.streamUrl)
-                        .textFieldStyle(StudioFieldStyle())
-                        .frame(width: 320)
-                }
-                labeled("Stream key") {
-                    HStack(spacing: 6) {
-                        SecureField("Stored in the Keychain", text: $model.streamKey)
-                            .textFieldStyle(StudioFieldStyle())
-                            .frame(width: 240)
-                        Text("Keychain").font(.plexMono(9))
-                            .foregroundStyle(Studio.textDim)
-                    }
-                }
                 Toggle("Record ISO tracks alongside the program",
                        isOn: $model.isoRecordingEnabled)
                     .font(.grotesk(12))
@@ -337,16 +410,11 @@ struct SettingsPane: View {
                             .buttonStyle(GhostButtonStyle())
                         Button("Core log") { reveal("CoreVideoPro-core.log") }
                             .buttonStyle(GhostButtonStyle())
-                        Button("Preferences") {
-                            NSWorkspace.shared.selectFile(
-                                ShellPrefs.path,
-                                inFileViewerRootedAtPath:
-                                    (ShellPrefs.path as NSString).deletingLastPathComponent)
-                        }
-                        .buttonStyle(GhostButtonStyle())
                     }
                 }
             }
+            card("Show files") { ShowFilesCard() }
+                .id("show-files")
             card("Remote control") {
                 // Read-only (D4): ports, LAN opt-in and token stay environment-only.
                 ForEach(Array(model.remoteControlStatus.lines.enumerated()), id: \.offset) { _, line in
@@ -417,5 +485,50 @@ struct SettingsPane: View {
             Text(value).font(.grotesk(12)).foregroundStyle(Studio.textPrimary)
             Spacer()
         }
+    }
+}
+
+extension SettingsPane {
+    /// One option of a segmented choice. An unavailable value is dimmed, not hidden,
+    /// and its reason is the help text.
+    @ViewBuilder
+    func streamChoiceButton(_ label: String, selected: Bool, available: Bool, reason: String?,
+                            action: @escaping () -> Void) -> some View {
+        if selected {
+            Button(label, action: action).buttonStyle(AccentButtonStyle())
+                .disabled(!available).opacity(available ? 1 : 0.5).help(reason ?? "")
+                .accessibilityLabel(label)
+        } else {
+            Button(label, action: action).buttonStyle(GhostButtonStyle())
+                .disabled(!available).opacity(available ? 1 : 0.5).help(reason ?? "")
+                .accessibilityLabel(available ? label : "\(label), not available")
+        }
+    }
+}
+
+/// The stream bitrate: a number field and a 0.5 stepper. Committing normalizes through
+/// `setStreamBitrate`, so the field cannot leave 0.5 to 80 (a slider cannot land on 4.5).
+struct StreamBitrateField: View {
+    @EnvironmentObject var model: AppModel
+    @State private var text = ""
+
+    var body: some View {
+        HStack(spacing: 6) {
+            TextField("6.0", text: $text, onCommit: commit)
+                .textFieldStyle(StudioFieldStyle()).frame(width: 70)
+                .accessibilityLabel("Stream bitrate in megabits per second")
+            Stepper("", onIncrement: { model.setStreamBitrate(model.streamBitrateMbps + 0.5); sync() },
+                    onDecrement: { model.setStreamBitrate(model.streamBitrateMbps - 0.5); sync() })
+                .labelsHidden().accessibilityLabel("Adjust stream bitrate by half a megabit")
+            Text("Mbps").font(.plexMono(10)).foregroundStyle(Studio.secondary)
+        }
+        .onAppear(perform: sync)
+        .onChange(of: model.streamBitrateMbps) { _ in sync() }
+    }
+
+    private func sync() { text = String(format: "%.1f", model.streamBitrateMbps) }
+    private func commit() {
+        if let value = Double(text.trimmingCharacters(in: .whitespaces)) { model.setStreamBitrate(value) }
+        sync()
     }
 }

@@ -40,5 +40,21 @@ check "libsrt licence ships" '[ -s "$R/notices/ffmpeg/LIBSRT-LICENSE-MPL-2.0.txt
 for sha in "$FFMPEG_SHA256" "$OPENSSL_SHA256" "$SRT_SHA256"; do
     check "PROVENANCE names $sha" 'grep -q "$sha" "$R/notices/ffmpeg/PROVENANCE.txt"'
 done
+PATCH_NAME="$(basename "$FFMPEG_PATCH")"
+check "the ffmpeg patch ships in the notices" 'cmp -s "$FFMPEG_PATCH" "$R/notices/ffmpeg/$PATCH_NAME"'
+check "PROVENANCE names the patch and its SHA-256" 'grep -q "$PATCH_NAME" "$R/notices/ffmpeg/PROVENANCE.txt" && grep -q "$FFMPEG_PATCH_SHA256" "$R/notices/ffmpeg/PROVENANCE.txt"'
+check "SOURCE.txt lists the patch as published source" 'grep -q "$PATCH_NAME" "$R/notices/ffmpeg/SOURCE.txt"'
+SRC_OUT="$OUT/source-bundle"
+check "the source bundle carries the patch and SHA256SUMS lists it" 'scripts/build-macos-ffmpeg.sh --source-bundle "$SRC_OUT" >/dev/null 2>&1 && cmp -s "$FFMPEG_PATCH" "$SRC_OUT/$PATCH_NAME" && (cd "$SRC_OUT" && grep -q "  $PATCH_NAME\$" SHA256SUMS && shasum -a 256 -c SHA256SUMS >/dev/null)'
+# The patch is tied to the pinned version and applies EXACTLY (security review
+# item 3): Apple's patch 2.0 applies at an offset even with --fuzz=0.
+check "the lock names a patch written for the pinned ffmpeg version" 'case "$PATCH_NAME" in "ffmpeg-$FFMPEG_VERSION-"*.patch) true ;; *) false ;; esac'
+HLSENC_SRC="$OUT/hlsenc-src"
+mkdir -p "$HLSENC_SRC/exact" "$HLSENC_SRC/offset/libavformat"
+tar -xf "$(dirname "$FFMPEG_DIR")/downloads/ffmpeg-$FFMPEG_VERSION.tar.xz" -C "$HLSENC_SRC/exact" --strip-components 1 "ffmpeg-$FFMPEG_VERSION/libavformat/hlsenc.c"
+{ echo "/* one line moves every hunk */"; cat "$HLSENC_SRC/exact/libavformat/hlsenc.c"; } >"$HLSENC_SRC/offset/libavformat/hlsenc.c"
+check "the pinned patch applies exactly to the pinned hlsenc.c" 'scripts/build-macos-ffmpeg.sh --apply-patch "$HLSENC_SRC/exact" >/dev/null 2>&1 && grep -q "av_dict_set(options, \"ca_file\"" "$HLSENC_SRC/exact/libavformat/hlsenc.c"'
+check "an already-patched tree is refused" '! scripts/build-macos-ffmpeg.sh --apply-patch "$HLSENC_SRC/exact" >/dev/null 2>&1'
+check "a patch that would apply only at an offset is refused" '! scripts/build-macos-ffmpeg.sh --apply-patch "$HLSENC_SRC/offset" >/dev/null 2>&1 && ! grep -q "ca_file" "$HLSENC_SRC/offset/libavformat/hlsenc.c"'
 check "PROVENANCE states LGPL v3 or later" 'grep -q "Licence: GNU LGPL version 3 or later" "$R/notices/ffmpeg/PROVENANCE.txt"'
 [ "$fail" = 0 ] && echo "test-macos-ffmpeg-bundle: PASS" || { echo "test-macos-ffmpeg-bundle: FAIL"; exit 1; }

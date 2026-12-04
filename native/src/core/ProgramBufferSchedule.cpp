@@ -233,9 +233,15 @@ bool ProgramBufferSchedule::retain(const ProgramTicket& t, ProgramLeaseKind kind
 void ProgramBufferSchedule::release(const ProgramTicket& t, ProgramLeaseKind kind) {
   if (kind >= ProgramLeaseKind::Count) return;
   auto* ticket = lookup(t);
-  if (!ticket) return;
+  if (!ticket) {
+    ++counters_.leaseOverReleases;  // the ticket was freed (or reused): this lease was already released
+    return;
+  }
   auto& lease = ticket->leases[idx(kind)];
-  if (lease <= 0) return;
+  if (lease <= 0) {
+    ++counters_.leaseOverReleases;
+    return;
+  }
   --lease;
   if (ticket->state == State::Delivering && ticket->leases[idx(ProgramLeaseKind::Delivered)] == 0)
     ticket->state = State::Terminal;

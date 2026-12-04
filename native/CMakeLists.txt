@@ -1,5 +1,20 @@
 ﻿cmake_minimum_required(VERSION 3.20)
 
+# The minimum macOS of every binary this project builds (media core, plugin
+# host, child guard, Zoom engine, tests): the one number in
+# scripts/macos-min-version.sh, which scripts/tests/test-macos-min-version.sh
+# pins this line to and scripts/check-macos-minos.sh reads back out of each
+# built Mach-O. Without it the target defaults to the SDK (26.5 measured on the
+# installed 1.0.0), so every native binary refused to load below the newest
+# macOS while the app claimed an older one. It must be set before project().
+# CMAKE_HOST_APPLE, not APPLE: CMake documents APPLE as set by project() (4.4
+# happens to define it earlier; nothing here relies on that). A CACHE
+# value, so a -DCMAKE_OSX_DEPLOYMENT_TARGET on the command line still wins.
+# Windows and Linux hosts never enter this block.
+if(CMAKE_HOST_APPLE)
+  set(CMAKE_OSX_DEPLOYMENT_TARGET "14.2" CACHE STRING "Minimum macOS (scripts/macos-min-version.sh)")
+endif()
+
 project(CoreVideoNativeMediaCore LANGUAGES CXX)
 
 # Keep the owner-supplied RGBA PNG byte-for-byte and embed it in the core.
@@ -233,6 +248,8 @@ if(APPLE)
     PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
   # Core Text font resolution + measurement for native graphics (plain C++).
   target_sources(corevideo_native PRIVATE src/graphics/GraphicsTextCoreText.cpp)
+  # Program-buffer delivery waiter: time-constraint policy + mach_wait_until (plain C++).
+  target_sources(corevideo_native PRIVATE src/core/MachDeliveryWaiter.cpp)
   # Bundled graphics fonts (Selawik for Segoe UI; native/resources/graphics-fonts/
   # SOURCE.md) ride beside every macOS build's executables in GraphicsFonts/,
   # exactly where the .app keeps them beside the core
@@ -1128,6 +1145,7 @@ if(BUILD_TESTING)
     tests/GuestAvSyncTest.cpp
     tests/ProgramPlayoutTimelineTest.cpp
     tests/ProgramBufferScheduleTest.cpp
+    tests/ProgramDeliveryClockTest.cpp
     tests/TilesDecorationTest.cpp
     tests/D3DProgramBufferTest.cpp
     tests/D3DDecoupledExportTest.cpp
@@ -1151,6 +1169,7 @@ if(BUILD_TESTING)
     tests/IsoEncoderPlacementTest.cpp
     tests/IsoEncoderAdmissionTest.cpp
     tests/RtmpFfmpegArgsTest.cpp
+    tests/HlsTlsPolicyTest.cpp
     tests/ProgramAacEncoderTest.cpp
     tests/ProgramStreamClockTest.cpp
     tests/StreamAudioAlignmentPolicyTest.cpp
@@ -1206,6 +1225,9 @@ if(BUILD_TESTING)
     # The Metal compositor wired to it behind COREVIDEO_MAC_PROGRAM_BUFFER=1 (S3, part 2).
     target_sources(corevideo-native-tests PRIVATE tests/MetalProgramBufferAdapterTest.mm)
     set_source_files_properties(tests/MetalProgramBufferAdapterTest.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+    # Stage 2 adapter tests (QA Program counter, then the per-output work).
+    target_sources(corevideo-native-tests PRIVATE tests/MetalProgramBufferOutputsTest.mm)
+    set_source_files_properties(tests/MetalProgramBufferOutputsTest.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
     # Overlay raster contract (spec 7.1): the shared OverlayRasterContractCases.h on Metal.
     target_sources(corevideo-native-tests PRIVATE tests/MetalOverlayRasterContractTest.mm)
     set_source_files_properties(tests/MetalOverlayRasterContractTest.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
@@ -1364,14 +1386,23 @@ if(BUILD_TESTING)
     # StopLatencyStaysWithinOneWaiterCap measures real stop latency (<50 ms with a
     # 20 ms waiter cap) and failed on that runner; the stop LOGIC is proven
     # deterministically in the main ctest (StopIsBoundedByOneWaiterReturn).
+    # AClipWhoseAudioOutlastsItsVideoPlaysToItsLastWindowWithoutAGapOnTheRealClock plays a
+    # real AVFoundation clip on the real clock: a stalled VM can underrun a
+    # window anywhere. The tail rule itself is proven deterministically in the
+    # main ctest (MediaTransports.AClipWhoseAudioDecodeFallsBehindAtItsTail...).
     # The two RealClockDelivers... cases are the Program buffer's only end-to-end
     # runs on the production steady waiter, real clock and real GPU timing (buffer,
     # and adapter through makeProgramDeliveryWaiter()); the main ctest proves the
     # rules on a manual clock. A paravirtual GPU misses real 60 Hz deadlines.
+    # The two ProgramDeliveryClock.MachWaiter... cases run the production Mach
+    # waiter on the real clock (never early across 60 periods, the time-constraint
+    # policy accepted; a latched wake cutting a 19 ms wait short); the
+    # arithmetic, the cap and the buffer's use of the waiter are main-ctest cases.
     set(COREVIDEO_REALTIME_TEST_FILTER
       "AvfCaptureArrival.EveryCameraDeliveryReachesTheIsoRecorderOver10Seconds"
       ":AvfCaptureArrival.FastCameraIsNotDecimatedToTheTickRate"
       ":AvfCaptureArrival.IsoMp4HoldsOneFramePerCameraDeliveryOver10Seconds"
+      ":AvfMediaDecoder.AClipWhoseAudioOutlastsItsVideoPlaysToItsLastWindowWithoutAGapOnTheRealClock"
       ":AvfProgramTail.SteadyStopKeepsEveryPictureAndAlignedEnds"
       ":AvfProgramTail.VideoStalledBeforeStopHoldsTheFinalPictureToTheAudioEnd"
       ":AvfProgramTail.SubThresholdVideoSkewIsStillReconciled"
@@ -1382,7 +1413,9 @@ if(BUILD_TESTING)
       ":MetalCompositor.VcamTapPreparationNeverStallsTheRenderTick"
       ":MetalProgramBuffer.StopLatencyStaysWithinOneWaiterCap"
       ":MetalProgramBuffer.RealClockDeliversOnSchedule"
-      ":MetalProgramBufferAdapter.RealClockDeliversRenderedSlotsOnSchedule")
+      ":MetalProgramBufferAdapter.RealClockDeliversRenderedSlotsOnSchedule"
+      ":ProgramDeliveryClock.MachWaiterNeverWakesEarlyAndReportsItsPolicy"
+      ":ProgramDeliveryClock.MachWaiterLatchedWakeCutsTheNextWaitShort")
     string(CONCAT COREVIDEO_REALTIME_TEST_FILTER ${COREVIDEO_REALTIME_TEST_FILTER})
     # Mac raster goldens (G4) are their own ctest, LABELS golden: they pin
     # Core Text output on the macOS they were generated on, so CI runners on

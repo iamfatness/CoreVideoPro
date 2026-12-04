@@ -995,6 +995,62 @@ enum DiagTone {
     }
 }
 
+/// The per-sender Streaming rows, as a pure function over the sender row so they
+/// can be tested without a view.
+enum StreamingDiagnostics {
+    static let pacerSentence = "Frames the wall-clock pacer chose not to send, including frames skipped on "
+        + "purpose when the stream rate is below the Program rate; it is not network loss."
+
+    static func senderItems(_ sender: JSONObject, hlsPlaylistUrl: String? = nil) -> [DiagItem] {
+        let entry = Snap(sender)
+        var items: [DiagItem] = []
+        items.append(DiagItem(label: entry.string("destination") ?? "sender",
+                              value: entry.string("status"),
+                              tone: DiagTone.forStatus(entry.string("status")), wrap: true))
+        items.append(DiagItem(
+            label: "  frames / retries",
+            value: (DiagFormat.count(entry.number("framesSent")) ?? "—") + " / "
+                + (DiagFormat.count(entry.int("retryCount")) ?? "—"),
+            tone: (entry.int("retryCount") ?? 0) > 0 ? .warn : .neutral))
+        items.append(DiagItem(
+            label: "  latency / target bitrate",
+            value: (DiagFormat.decimal(entry.number("latencyMs"), 0, suffix: " ms") ?? "—")
+                + " / "
+                + (DiagFormat.decimal(entry.number("bitrateMbps"), 2, suffix: " Mbps") ?? "—")))
+        items.append(DiagItem(label: "  bytes sent", value: DiagFormat.bytes(entry.number("bytesSent"))))
+        items.append(DiagItem(label: "  audio frames", value: DiagFormat.count(entry.number("audioFramesSent"))))
+        items.append(DiagItem(label: "  destination health", value: entry.string("destinationHealth"),
+                              tone: DiagTone.forStatus(entry.string("destinationHealth"))))
+        let encodePath = entry.object("encodePath")
+        items.append(DiagItem(
+            label: "  encode path",
+            value: encodePath.map { ($0["path"] as? String ?? "unknown") + " / " + ($0["reason"] as? String ?? "unknown") },
+            tone: encodePath?["path"] as? String == "cpu-fallback" ? .warn : .neutral))
+        // Only the HLS sender has a certificate to report; absent means not reported, never verified.
+        if let tls = HlsTlsNotice.diagnostics(destination: entry.string("destination") ?? "",
+                                              playlistUrl: hlsPlaylistUrl, sender: sender) {
+            items.append(DiagItem(label: "  certificate check", value: tls.text,
+                                  tone: tls.warn ? .warn : .neutral, wrap: true))
+        }
+        // Neutral on purpose: below the Program rate this counts intended decimation.
+        items.append(DiagItem(
+            label: "  pacer refused",
+            value: (DiagFormat.count(entry.number("framesPacerRejected")) ?? "not reported") + ". " + pacerSentence,
+            wrap: true))
+        items.append(DiagItem(label: "  last result", value: entry.string("lastResultCode")))
+        items.append(DiagItem(label: "  warning", value: entry.string("warning"), tone: .warn, wrap: true))
+        items.append(DiagItem(label: "  last error", value: entry.string("lastError"), tone: .bad, wrap: true))
+        return items
+    }
+
+    /// Program frames replaced before the unbuffered video-out tick took them
+    /// (CoreStateCapture.cpp, realtimeEvidence.videoOutput.coalescedFrames).
+    static func coalescedItem(_ snap: Snap) -> DiagItem {
+        DiagItem(label: "video-out coalesced",
+                 value: DiagFormat.count(snap.number("realtimeEvidence.videoOutput.coalescedFrames")))
+    }
+}
+
 struct DiagItem {
     var label: String
     var value: String?
@@ -1380,36 +1436,12 @@ struct DiagnosePane: View {
                      wrap: true),
         ]
         for sender in snap.objects("outputSenderSession.senders") {
-            let entry = Snap(sender)
-            items.append(DiagItem(label: entry.string("destination") ?? "sender",
-                                  value: entry.string("status"),
-                                  tone: DiagTone.forStatus(entry.string("status")), wrap: true))
-            items.append(DiagItem(
-                label: "  frames / retries",
-                value: (DiagFormat.count(entry.number("framesSent")) ?? "—") + " / "
-                    + (DiagFormat.count(entry.int("retryCount")) ?? "—"),
-                tone: (entry.int("retryCount") ?? 0) > 0 ? .warn : .neutral))
-            items.append(DiagItem(
-                label: "  latency / bitrate",
-                value: (DiagFormat.decimal(entry.number("latencyMs"), 0, suffix: " ms") ?? "—")
-                    + " / "
-                    + (DiagFormat.decimal(entry.number("bitrateMbps"), 2, suffix: " Mbps") ?? "—")))
-            items.append(DiagItem(label: "  bytes sent",
-                                  value: DiagFormat.bytes(entry.number("bytesSent"))))
-            items.append(DiagItem(label: "  audio frames",
-                                  value: DiagFormat.count(entry.number("audioFramesSent"))))
-            items.append(DiagItem(label: "  destination health",
-                                  value: entry.string("destinationHealth"),
-                                  tone: DiagTone.forStatus(entry.string("destinationHealth"))))
-            items.append(DiagItem(label: "  last result", value: entry.string("lastResultCode")))
-            items.append(DiagItem(label: "  warning", value: entry.string("warning"),
-                                  tone: .warn, wrap: true))
-            items.append(DiagItem(label: "  last error", value: entry.string("lastError"),
-                                  tone: .bad, wrap: true))
+            items.append(contentsOf: StreamingDiagnostics.senderItems(sender, hlsPlaylistUrl: model.liveStreamDestinations?.config.hlsPlaylistUrl ?? model.streamConfig.hlsPlaylistUrl))
         }
         for warning in snap.strings("outputSenderSession.warnings") {
             items.append(DiagItem(label: "warning", value: warning, tone: .warn, wrap: true))
         }
+        items.append(StreamingDiagnostics.coalescedItem(snap))
         return items
     }
 

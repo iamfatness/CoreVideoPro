@@ -19,7 +19,7 @@ const fixture = JSON.parse(readFileSync(new URL('./fixtures/mac-control.json', i
 const MAC_ABSENT_ACTIONS: Record<string, string> = {}
 const MAC_ABSENT_FIELDS: Record<string, string> = {
 	autoLowerThirds: 'graphics rules are blocked on GFX',
-	viewMode: 'view.setMode is blocked on STU (owner decision 3)',
+	viewMode: 'view.setMode is not applicable on the Mac (owner decision 5)',
 }
 
 describe('macOS control server (recorded fixture)', () => {

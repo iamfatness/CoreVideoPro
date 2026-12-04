@@ -65,6 +65,7 @@ public sealed class CoreObservationModel
     public JsonElement? Profile => Get("profile");
     public JsonElement? ProgramBuffer => Get("programBuffer");
     public JsonElement? ProgramFrame => Get("programFrame");
+    public JsonElement? CompositedProgramTick => Get("compositedProgramTick");
     public JsonElement? ProgramFrameCount => Get("programFrameCount");
     public JsonElement? ProgramFramePreview => Get("programFramePreview");
     public JsonElement? ProgramSharedTexture => Get("programSharedTexture");
@@ -170,6 +171,7 @@ public sealed class CoreObservationModel
         "profile" => view switch { View.Typed => 1, View.Qualification => 1, _ => 1 },
         "programBuffer" => view switch { View.Typed => 1, View.Qualification => 1, _ => 1 },
         "programFrame" => view switch { View.Typed => 1, View.Qualification => 1, _ => 1 },
+        "compositedProgramTick" => view switch { View.Typed => 0, View.Qualification => 1, _ => 1 },
         "programFrameCount" => view switch { View.Typed => 1, View.Qualification => 1, _ => 1 },
         "programFramePreview" => view switch { View.Typed => 1, View.Qualification => 1, _ => 1 },
         "programSharedTexture" => view switch { View.Typed => 1, View.Qualification => 1, _ => 1 },

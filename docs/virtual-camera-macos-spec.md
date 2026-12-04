@@ -8,7 +8,7 @@ records only what differs and why.
 
 ## 1. The platform decision
 
-**CoreMediaIO Camera Extension** (macOS 12.3+, used from 13 — the app floor; arm64 only).
+**CoreMediaIO Camera Extension** (macOS 12.3+, used from 14.2 — the app floor; arm64 only).
 A sandboxed system extension the OS camera service hosts; every AVFoundation/WebRTC
 client sees it, including sandboxed browsers — which the retired DAL plug-ins never did.
 Bundled at `CoreVideo Pro.app/Contents/Library/SystemExtensions/us.iamfatness.corevideopro.shell.camera.systemextension`,
@@ -163,7 +163,7 @@ retried the same way. The shell layers its own **activation state** on top: notI
 activating, needsApproval, active, needsReboot, notInApplications, unavailable, failed.
 That layer drives the Mac-only approval UI. Approval lives in System Settings › General ›
 Login Items & Extensions › Camera Extensions on macOS 15+, and in Privacy & Security on
-macOS 13–14.
+macOS 14 (the minimum is 14.2).
 
 ## 6. Rename
 

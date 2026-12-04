@@ -194,7 +194,7 @@ enum ControlManifestGenerated {
             action: ControlAction(id: "view.setMode", title: "Set view mode", description: "Set the operator view (program/preview/program-preview/multiview); programPreview is accepted as a legacy alias.", params: [
                 ControlParam(name: "mode", type: .string, required: true, description: "program, preview, program-preview, multiview"),
             ]),
-            availability: .blocked(workstream: "STU", label: "Studio and Settings follow-ons")),
+            availability: .notApplicable(reason: "the Mac console has no view modes (owner decision 5)")),
         ControlManifestEntry(
             action: ControlAction(id: "media.rundown.load", title: "Load Volt clip", description: "Refresh the local media bin and return the staged clip's source id.", params: [
                 ControlParam(name: "clip", type: .string, required: true, description: "Staged clip key"),
@@ -704,7 +704,7 @@ enum ControlManifestGenerated {
         ("activeSceneId", .supported),
         ("previewSceneId", .supported),
         ("previewTilesNamesOn", .blocked(workstream: "TIL", label: "CoreVideo Tiles")),
-        ("viewMode", .blocked(workstream: "STU", label: "Studio and Settings follow-ons")),
+        ("viewMode", .notApplicable(reason: "the Mac console has no view modes (owner decision 5)")),
         ("multiviewLayoutMode", .supported),
         ("multiviewTileCount", .supported),
         ("automationOn", .supported),

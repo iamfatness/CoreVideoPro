@@ -7,7 +7,7 @@ All notable changes to CoreVideo Pro are documented here. The format follows
 ## [macOS 1.0.0] - unreleased
 
 First Apple Silicon release of the native macOS app. This is its own version line,
-independent of the Windows 1.0.0 below (macOS 13+, arm64 only; no Intel
+independent of the Windows 1.0.0 below (macOS 14.2 or later, arm64 only; no Intel
 build). It is not yet qualified or released, and acceptance by the owner is pending:
 see `docs/qa/macos-1.0-owner-acceptance.md`.
 

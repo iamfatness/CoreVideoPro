@@ -6410,6 +6410,8 @@ void MediaCore::renderSyntheticTick(bool videoOnly, int64_t mediaPresentationTim
   markStage(s_stagePlanUs, 1);
   markTickPhase(TickPhase::Plan);
   auto producedFrame = modules_.compositor->render(renderPlan, videoFrames);
+  compositorProvidesProgramTick_ = modules_.compositor->providesProgramTick();
+  if (compositorProvidesProgramTick_) compositedProgramTick_ = producedFrame.programTick;
   if (renderPlan.graphicsKeyPreview) {
     uint64_t epoch = 0;
     auto texture = modules_.compositor->graphicsKeyPreviewTexture(epoch);
