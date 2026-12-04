@@ -150,4 +150,15 @@ inline void setOverlayRasterPrepareHookForTest(OverlayRasterPrepareHookFn fn) no
   overlayRasterPrepareHookSlot().store(fn, std::memory_order_release);
 }
 
+// Windows Program buffer startup: in-process tests may fail a producer
+// texture allocation by slot. No commands or environment variables arm this.
+using ProgramBufferTextureFaultFn = long (*)(int slot);
+inline std::atomic<ProgramBufferTextureFaultFn>& programBufferTextureFaultSlot() noexcept {
+  static std::atomic<ProgramBufferTextureFaultFn> slot{nullptr};
+  return slot;
+}
+inline void setProgramBufferTextureFaultForTest(ProgramBufferTextureFaultFn fault) noexcept {
+  programBufferTextureFaultSlot().store(fault, std::memory_order_release);
+}
+
 }  // namespace corevideo::compositor

@@ -112,7 +112,7 @@ def shadow_margin(layers):
 
 
 def template(pack, slug, name, family, width, height, fields, layers, placement, graphic_in=None,
-             graphic_out=None):
+             graphic_out=None, tile_name=None, version=1):
     # Shadows and glows paint outside their shape, and the template bounds clip
     # everything: grow the bounds by the shadow's reach on every side, move the
     # layers in by the same margin, and move the placement out so the plate
@@ -136,7 +136,7 @@ def template(pack, slug, name, family, width, height, fields, layers, placement,
     found = set()
     tokens_in(layers, found)
     doc = {
-        'schemaVersion': 1, 'templateId': pack + '-' + slug, 'templateVersion': 1, 'name': name, 'family': family,
+        'schemaVersion': 1, 'templateId': pack + '-' + slug, 'templateVersion': version, 'name': name, 'family': family,
         'canvas': {'width': 1920, 'height': 1080}, 'bounds': {'width': width, 'height': height},
         'brandTokens': sorted(found), 'fields': fields, 'layers': layers,
         'animations': {'in': graphic_in or {'type': 'fade', 'durationMs': 200, 'easing': 'ease-out'},
@@ -144,9 +144,24 @@ def template(pack, slug, name, family, width, height, fields, layers, placement,
         'defaultPlacement': placement,
         'metadata': {'pack': pack, 'generator': 'scripts/graphics/generate-style-packs.py'},
     }
+    if tile_name:
+        # P4 smart tile names: the core finds the pair by this tag (full / compact).
+        doc['metadata']['tileName'] = tile_name
+        assert width <= (560 if tile_name == 'full' else 400) and height <= (96 if tile_name == 'full' else 56), (slug, width, height)
     assert count_layers(layers) <= 64, (slug, count_layers(layers))
     assert len(fields) <= 32
     return slug, doc
+
+
+# Tile name plates (P4) sit inside a tile, 16 px in from its lower-left corner (worship centres).
+TILE_LEFT = {'anchor': 'lower-left', 'x': 16, 'y': -16, 'scale': 1}
+TILE_CENTER = {'anchor': 'lower-center', 'x': 0, 'y': -16, 'scale': 1}
+
+
+def tile_name_fields():
+    # Zoom-fallback names have no title (plan ruling 7), so the title is optional.
+    return ([field('name', 'Ada Otieno', True, 128), field('title', 'Head of Engineering', max_length=128)],
+            [field('name', 'Ada Otieno', True, 128)])
 
 
 LOWER_LEFT = {'anchor': 'lower-left', 'x': 96, 'y': -64, 'scale': 1}
@@ -157,6 +172,8 @@ UPPER_LEFT = {'anchor': 'upper-left', 'x': 64, 'y': 48, 'scale': 1}
 BOTTOM = {'anchor': 'lower-center', 'x': 0, 'y': 0, 'scale': 1}
 
 PACKS = {}
+# A pack whose shipped content changed after 1.0.0 (Task 8.1 fix round 1: Minimal Line's tile name plates gained a band).
+PACK_VERSIONS = {'minimal-line': '1.1.0'}
 
 
 def pack(ident, name, genre, fonts, palettes, templates):
@@ -256,12 +273,30 @@ def news():
         node('crawl', 'crawl', 280, 10, 1620, 44, items=fld('items'), font=F, fontSize=40, fontWeight=600, color=tok('onPrimary'), speed=140, gap=96),
         text('label-text', 0, 12, 260, 40, fld('label'), F, 32, 700, tok('onAccent'), align='center', textTransform='uppercase',
              letterSpacing=0.06)], BOTTOM)
+    # Tile names (P4): light by design, 16 full + 16 compact plates must fit the 64 MiB tile-plate GPU
+    # budget, so one strip wipe plus the whole-graphic fade is all the motion.
+    tn_full, tn_compact = tile_name_fields()
+
+    def tn_strip(h):
+        return animate(rect('strip', 0, 0, 8, h, tok('accent')),
+                       motion('wipe', 0, 200, 'expo-out', direction='down'), motion('wipe', 0, 140, 'ease-in', direction='down'))
+
+    bar = {'type': 'linear', 'angle': 180, 'stops': [tok('primary'), tok('surface')]}
+    tn = template(p, 'tile-name', 'News Signal tile name', 'lower-third', 560, 84, tn_full, [
+        tn_strip(84), rect('name-bar', 8, 0, 552, 84, bar), fixed(rect('highlight', 8, 0, 552, 2, '#FFFFFF33')),
+        text('name-text', 30, 7, 514, 48, fld('name'), F, 38, 600, tok('onPrimary')),
+        text('title-text', 30, 53, 514, 26, fld('title'), F, 22, 400, tok('onPrimaryMuted'), collapseWhenEmpty=True)],
+        TILE_LEFT, tile_name='full')
+    tnc = template(p, 'tile-name-compact', 'News Signal tile name (compact)', 'lower-third', 400, 52, tn_compact, [
+        tn_strip(52), rect('name-bar', 6, 0, 394, 52, bar), fixed(rect('highlight', 6, 0, 394, 2, '#FFFFFF33')),
+        text('name-text', 22, 5, 366, 42, fld('name'), F, 32, 600, tok('onPrimary'))],
+        TILE_LEFT, tile_name='compact')
     pack(p, 'News: Signal', 'news',
          [{'family': F, 'files': ['BarlowSemiCondensed-Regular.ttf', 'BarlowSemiCondensed-SemiBold.ttf', 'BarlowSemiCondensed-Bold.ttf']}],
          {'navy-red': palette('Navy / Red', '#0B1F3AFF', '#13315CFF', '#E63946FF', '#0A0F18B3', '#FFFFFFFF', '#C9D3E2FF', '#D8E2F0FF', '#FFFFFFFF'),
           'charcoal-gold': palette('Charcoal / Gold', '#26282CFF', '#F2EEE4FF', '#E2A72EFF', '#17181BFF', '#FFFFFFFF', '#D4D0C6FF', '#26282CFF', '#17181BFF'),
           'white-blue': palette('White / Blue', '#FFFFFFFF', '#1B4F9CFF', '#1B4F9CFF', '#E6EBF2FF', '#14181FFF', '#4A5363FF', '#FFFFFFFF', '#FFFFFFFF')},
-         [lt1, lt2, tag, title, bug, clock, ticker])
+         [lt1, lt2, tag, title, bug, clock, ticker, tn, tnc])
 
 
 # ── Sports: Kinetic ─────────────────────────────────────────────────────────
@@ -350,12 +385,25 @@ def sports():
         snap(caps('stat-3-text', 720, 78, 130, 66, fld('stat-3'), 56, tok('accent')), 310),
         snap(caps('label-3-text', 850, 96, 200, 36, fld('label-3'), 28, tok('onSecondary'), 600), 310)], LOWER_LEFT)
     team = lambda name, a, b, prim, sec, acc: palette(name, prim, sec, acc, '#101216F2', '#FFFFFFFF', '#D8DCE3FF', '#FFFFFFFF', '#101216FF', a, b)
+    # Tile names (P4): light by design (see news); the whole plate slams in as one graphic.
+    tn_full, tn_compact = tile_name_fields()
+    tn_in = {'type': 'slide', 'direction': 'left', 'durationMs': 250, 'easing': 'ease-out'}
+    tn_out = {'type': 'fade', 'durationMs': 180, 'easing': 'ease-in'}
+    tn = template(p, 'tile-name', 'Sports Kinetic tile name', 'lower-third', 560, 84, tn_full, [
+        rect('name-plate', 10, 0, 540, 84, tok('teamA'), skewX=12),
+        caps('name-text', 48, 6, 470, 50, fld('name'), 44, tok('onPrimary')),
+        caps('title-text', 52, 54, 450, 26, fld('title'), 22, tok('onPrimary'), 600, collapseWhenEmpty=True)],
+        TILE_LEFT, tn_in, tn_out, tile_name='full')
+    tnc = template(p, 'tile-name-compact', 'Sports Kinetic tile name (compact)', 'lower-third', 400, 52, tn_compact, [
+        rect('name-plate', 8, 0, 384, 52, tok('teamA'), skewX=12),
+        caps('name-text', 36, 4, 330, 44, fld('name'), 36, tok('onPrimary'))],
+        TILE_LEFT, tn_in, tn_out, tile_name='compact')
     pack(p, 'Sports: Kinetic', 'sports',
          [{'family': F, 'files': ['BarlowCondensed-Regular.ttf', 'BarlowCondensed-Bold.ttf', 'BarlowCondensed-SemiBoldItalic.ttf', 'BarlowCondensed-BoldItalic.ttf']}],
          {'home-red': team('Home Red', '#C8102EFF', '#1D428AFF', '#14171CFF', '#2A2F38FF', '#FFC72CFF'),
           'away-blue': team('Away Blue', '#1D428AFF', '#C8102EFF', '#0F1A2EFF', '#26324AFF', '#7FD1FFFF'),
           'night': team('Night', '#00A86BFF', '#F2A900FF', '#0B0D10FF', '#1C2026FF', '#00E08FFF')},
-         [lt1, lt2, tag, title, bug, score, stat])
+         [lt1, lt2, tag, title, bug, score, stat, tn, tnc])
 
 
 # ── Worship: Grace ──────────────────────────────────────────────────────────
@@ -431,13 +479,27 @@ def worship():
         rise(rect('rule', 48, 100, 300, 2, tok('accent')), 0),
         rise(text('title-text', 48, 114, 1004, 38, fld('title'), SANS, 26, 400, tok('onPrimaryMuted'), textTransform='uppercase',
                   letterSpacing=0.12), 300)], LOWER_LEFT, soft_in, soft_out)
+    # Tile names (P4): centred, no hard box, the whole plate dissolves as one graphic (no node motion).
+    tn_full, tn_compact = tile_name_fields()
+    tn = template(p, 'tile-name', 'Worship Grace tile name', 'lower-third', 560, 90, tn_full, [
+        wash(560, 90),
+        text('name-text', 20, 6, 520, 50, fld('name'), SERIF, 40, 600, tok('onPrimary'), align='center'),
+        rect('rule', 200, 58, 160, 2, tok('accent')),
+        text('title-text', 20, 64, 520, 22, fld('title'), SANS, 16, 400, tok('onPrimaryMuted'), align='center',
+             textTransform='uppercase', letterSpacing=0.12, collapseWhenEmpty=True)],
+        TILE_CENTER, soft_in, soft_out, tile_name='full')
+    tnc = template(p, 'tile-name-compact', 'Worship Grace tile name (compact)', 'lower-third', 400, 56, tn_compact, [
+        wash(400, 56),
+        text('name-text', 16, 4, 368, 42, fld('name'), SERIF, 34, 600, tok('onPrimary'), align='center'),
+        rect('rule', 140, 46, 120, 2, tok('accent'))],
+        TILE_CENTER, soft_in, soft_out, tile_name='compact')
     pack(p, 'Worship: Grace', 'worship',
          [{'family': SERIF, 'fallback': 'Georgia', 'files': ['CormorantGaramond-Regular.ttf', 'CormorantGaramond-Italic.ttf', 'CormorantGaramond-SemiBold.ttf']},
           {'family': SANS, 'files': ['Montserrat-Regular.ttf', 'Montserrat-Medium.ttf']}],
          {'warm': palette('Warm', '#2B1A12E6', '#F3E6D3FF', '#D9A94EFF', '#2B1A1200', '#FFF8EEFF', '#E8D9C3FF', '#2B1A12FF', '#2B1A12FF'),
           'midnight': palette('Midnight', '#0B1230E6', '#DCE3F5FF', '#C9B37AFF', '#0B123000', '#FFFFFFFF', '#C9D2EAFF', '#0B1230FF', '#0B1230FF'),
           'light': palette('Light', '#FBF8F2F2', '#3A3026FF', '#A5782BFF', '#FBF8F200', '#2A221BFF', '#5C5045FF', '#FBF8F2FF', '#FFFFFFFF')},
-         [lt1, lt2, tag, title, bug, scripture, lyrics, glass])
+         [lt1, lt2, tag, title, bug, scripture, lyrics, glass, tn, tnc])
 
 
 # ── Corporate: Clarity ──────────────────────────────────────────────────────
@@ -517,12 +579,24 @@ def corporate():
         follow(text('name-text', 52, 16, 900, 56, fld('name'), F, 42, 600, tok('onPrimary')), 150),
         follow(text('title-text', 52, 74, 900, 38, fld('title'), F, 26, 400, tok('onPrimaryMuted'), collapseWhenEmpty=True), 230)],
         LOWER_LEFT, slide_in, fade_out)
+    # Tile names (P4): no soft shadow (its reach would eat the 560 x 96 bounds) and no staggered text
+    # (stagger units blow the tile-plate GPU budget): the plate slides in as one graphic.
+    tn_full, tn_compact = tile_name_fields()
+    tn = template(p, 'tile-name', 'Corporate Clarity tile name', 'lower-third', 560, 84, tn_full, [
+        rect('plate', 0, 0, 560, 84, tok('primary'), cornerRadius=8), rect('strip', 18, 14, 6, 56, tok('accent')),
+        text('name-text', 40, 6, 504, 44, fld('name'), F, 30, 600, tok('onPrimary')),
+        text('title-text', 40, 50, 504, 26, fld('title'), F, 19, 400, tok('onPrimaryMuted'), collapseWhenEmpty=True)],
+        TILE_LEFT, slide_in, fade_out, tile_name='full')
+    tnc = template(p, 'tile-name-compact', 'Corporate Clarity tile name (compact)', 'lower-third', 400, 52, tn_compact, [
+        rect('plate', 0, 0, 400, 52, tok('primary'), cornerRadius=8), rect('strip', 16, 12, 6, 28, tok('accent')),
+        text('name-text', 36, 6, 352, 40, fld('name'), F, 26, 600, tok('onPrimary'))],
+        TILE_LEFT, slide_in, fade_out, tile_name='compact')
     pack(p, 'Corporate: Clarity', 'corporate',
          [{'family': F, 'files': ['Montserrat-Regular.ttf', 'Montserrat-Medium.ttf', 'Montserrat-SemiBold.ttf']}],
          {'clarity-blue': palette('Clarity Blue', '#FFFFFFFF', '#1F4E8CFF', '#1F6FEBFF', '#0B1F3A40', '#14213DFF', '#5A6578FF', '#FFFFFFFF', '#FFFFFFFF'),
           'graphite': palette('Graphite', '#22262EFF', '#3B82F6FF', '#3B82F6FF', '#00000066', '#FFFFFFFF', '#AEB6C4FF', '#FFFFFFFF', '#FFFFFFFF'),
           'forest': palette('Forest', '#F7F8F5FF', '#1E5B3AFF', '#2E8B57FF', '#0F2A1A40', '#16241BFF', '#55635AFF', '#FFFFFFFF', '#FFFFFFFF')},
-         [lt1, lt2, tag, title, bug, webinar, company, glass])
+         [lt1, lt2, tag, title, bug, webinar, company, glass, tn, tnc])
 
 
 # ── Esports: Neon ───────────────────────────────────────────────────────────
@@ -619,12 +693,27 @@ def esports():
         glitch(caps('caster-2-text', 830, 12, 640, 60, fld('caster-2'), 48, tok('onPrimary')), 250),
         glitch(caps('handle-2-text', 830, 70, 640, 36, fld('handle-2'), 26, tok('accent'), 600, textTransform='none', letterSpacing=0.02), 250)],
         LOWER_CENTER, {'type': 'none'}, {'type': 'fade', 'durationMs': 180, 'easing': 'ease-in'})
+    # Tile names (P4): HUD frame without the glow (its reach would eat the bounds); three stepped cuts.
+    tn_full, tn_compact = tile_name_fields()
+    tn_out = {'type': 'fade', 'durationMs': 180, 'easing': 'ease-in'}
+    tn = template(p, 'tile-name', 'Esports Neon tile name', 'lower-third', 560, 84, tn_full, [
+        glitch(hud('frame', 0, 0, 560, 84, tok('primary')), 0),
+        glitch(rect('accent-bar', 20, 14, 5, 56, tok('accent')), 80),
+        scanlines(8, 6, 544, 72, 5),
+        glitch(caps('name-text', 42, 6, 500, 46, fld('name'), 36, tok('onPrimary')), 160),
+        caps('title-text', 42, 52, 500, 26, fld('title'), 20, tok('accent'), 600, letterSpacing=0.04, collapseWhenEmpty=True)],
+        TILE_LEFT, {'type': 'none'}, tn_out, tile_name='full')
+    tnc = template(p, 'tile-name-compact', 'Esports Neon tile name (compact)', 'lower-third', 400, 52, tn_compact, [
+        glitch(hud('frame', 0, 0, 400, 52, tok('primary')), 0),
+        glitch(rect('accent-bar', 18, 10, 5, 32, tok('accent')), 80),
+        glitch(caps('name-text', 38, 4, 350, 44, fld('name'), 30, tok('onPrimary')), 160)],
+        TILE_LEFT, {'type': 'none'}, tn_out, tile_name='compact')
     pack(p, 'Esports: Neon', 'esports',
          [{'family': F, 'files': ['ChakraPetch-Regular.ttf', 'ChakraPetch-SemiBold.ttf', 'ChakraPetch-Bold.ttf']}],
          {'neon-cyan': palette('Neon Cyan', '#0A0D14F2', '#141A26FF', '#22E5FFFF', '#05070BFF', '#F2F7FFFF', '#9AA7BDFF', '#F2F7FFFF', '#05070BFF'),
           'toxic': palette('Toxic Green', '#0A0F0BF2', '#141C16FF', '#7CFF4FFF', '#050805FF', '#F3FFF0FF', '#9DB59AFF', '#F3FFF0FF', '#050805FF'),
           'magenta': palette('Magenta', '#120A14F2', '#1E1424FF', '#FF3DCBFF', '#08050AFF', '#FFF0FBFF', '#B79AB3FF', '#FFF0FBFF', '#08050AFF')},
-         [lt1, lt2, tag, title, bug, player, casters])
+         [lt1, lt2, tag, title, bug, player, casters, tn, tnc])
 
 
 # ── Talk: Studio ────────────────────────────────────────────────────────────
@@ -681,12 +770,24 @@ def talk():
         pop(text('name-text', 40, 70, 560, 56, fld('name'), F, 38, 600, tok('onPrimary')), 180),
         pop(text('topic-text', 600, 82, 370, 40, fld('topic'), F, 24, 400, tok('onPrimaryMuted'), align='right'), 180)], LOWER_LEFT,
         {'type': 'none'}, {'type': 'fade', 'durationMs': 200, 'easing': 'ease-in'})
+    # Tile names (P4): a single rounded pill with a pop, light by design.
+    tn_full, tn_compact = tile_name_fields()
+    tn_out = {'type': 'fade', 'durationMs': 200, 'easing': 'ease-in'}
+    tn = template(p, 'tile-name', 'Talk Studio tile name', 'lower-third', 560, 84, tn_full, [
+        pop(rect('name-pill', 0, 0, 560, 84, tok('primary'), cornerRadius=30), 0),
+        text('name-text', 30, 6, 500, 48, fld('name'), F, 32, 600, tok('onPrimary')),
+        text('title-text', 30, 52, 500, 26, fld('title'), F, 19, 500, tok('onPrimaryMuted'), collapseWhenEmpty=True)],
+        TILE_LEFT, {'type': 'none'}, tn_out, tile_name='full')
+    tnc = template(p, 'tile-name-compact', 'Talk Studio tile name (compact)', 'lower-third', 400, 52, tn_compact, [
+        pop(pill('name-pill', 0, 0, 400, 52, tok('primary')), 0),
+        text('name-text', 26, 4, 350, 44, fld('name'), F, 28, 600, tok('onPrimary'))],
+        TILE_LEFT, {'type': 'none'}, tn_out, tile_name='compact')
     pack(p, 'Talk: Studio', 'talk',
          [{'family': F, 'files': ['Poppins-Regular.ttf', 'Poppins-Medium.ttf', 'Poppins-SemiBold.ttf']}],
          {'studio-coral': palette('Studio Coral', '#1E1B2EFF', '#FF6F59FF', '#FFD166FF', '#1E1B2EB3', '#FFFFFFFF', '#C9C5DAFF', '#FFFFFFFF', '#1E1B2EFF'),
           'mint': palette('Mint', '#0E2A2AFF', '#2EC4B6FF', '#CBF3F0FF', '#0E2A2AB3', '#FFFFFFFF', '#B8D6D3FF', '#0E2A2AFF', '#0E2A2AFF'),
           'mono': palette('Mono', '#111111FF', '#F2F2F2FF', '#FFFFFFFF', '#111111B3', '#FFFFFFFF', '#BDBDBDFF', '#111111FF', '#111111FF')},
-         [lt1, lt2, handle, title, bug, next_up])
+         [lt1, lt2, handle, title, bug, next_up, tn, tnc])
 
 
 # ── Minimal: Line ───────────────────────────────────────────────────────────
@@ -741,12 +842,221 @@ def minimal():
         reveal(text('attribution-text', 48, 274, 1340, 40, fld('attribution'), F, 22, 700, tok('onPrimaryMuted'),
                     textTransform='uppercase', letterSpacing=0.3, shadow=shade), 200)], CENTER,
         {'type': 'none'}, {'type': 'fade', 'durationMs': 200, 'easing': 'ease-in'})
+    # Tile names (P4): type and a rule on a band. Owner ruling 2026-12-03 (Task 8.1): a tile name plate always has a visible band
+    # behind the name (the pack lint checks it), so Minimal's plates sit on a brand.surface band (60 % black in Ink and Gold,
+    # 60 % white in Paper) that reveals with the rule. The band changed the plates' content, so they are version 2 (fix round 1, M2):
+    # a playlist save pins a row's template by id, version and manifest hash, and an id@version never changes content.
+    tn_full, tn_compact = tile_name_fields()
+    tn_out = {'type': 'fade', 'durationMs': 200, 'easing': 'ease-in'}
+    tn = template(p, 'tile-name', 'Minimal Line tile name', 'lower-third', 560, 84, tn_full, [
+        reveal(rect('band', 0, 0, 560, 84, tok('surface')), 0),
+        reveal(text('name-text', 16, 4, 528, 48, fld('name'), F, 40, 700, tok('onPrimary'), letterSpacing=-0.01, shadow=shade), 100),
+        reveal(rect('rule', 16, 54, 240, 2, tok('accent')), 0),
+        reveal(text('title-text', 16, 58, 528, 22, fld('title'), F, 17, 400, tok('onPrimaryMuted'), textTransform='uppercase',
+                    letterSpacing=0.24, shadow=shade, collapseWhenEmpty=True), 200)],
+        TILE_LEFT, {'type': 'none'}, tn_out, tile_name='full', version=2)
+    tnc = template(p, 'tile-name-compact', 'Minimal Line tile name (compact)', 'lower-third', 400, 52, tn_compact, [
+        reveal(rect('band', 0, 0, 400, 52, tok('surface')), 0),
+        reveal(text('name-text', 14, 4, 372, 40, fld('name'), F, 32, 700, tok('onPrimary'), letterSpacing=-0.01, shadow=shade), 100),
+        reveal(rect('rule', 14, 46, 160, 2, tok('accent')), 0)],
+        TILE_LEFT, {'type': 'none'}, tn_out, tile_name='compact', version=2)
     pack(p, 'Minimal: Line', 'minimal',
          [{'family': F, 'files': ['Inter-Regular.ttf', 'Inter-Italic.ttf', 'Inter-Bold.ttf']}],
          {'ink': palette('Ink', '#00000000', '#FFFFFFFF', '#FFFFFFFF', '#00000099', '#FFFFFFFF', '#D9D9D9FF', '#111111FF', '#111111FF'),
           'paper': palette('Paper', '#00000000', '#111111FF', '#111111FF', '#FFFFFF99', '#111111FF', '#4D4D4DFF', '#FFFFFFFF', '#FFFFFFFF'),
           'gold': palette('Gold', '#00000000', '#E0B44CFF', '#E0B44CFF', '#00000099', '#FFFFFFFF', '#E8DCC0FF', '#111111FF', '#111111FF')},
-         [lt1, lt2, tag, title, bug, quote])
+         [lt1, lt2, tag, title, bug, quote, tn, tnc])
+
+
+# ── Studio Hour ─────────────────────────────────────────────────────────────
+# Task 8.2 (owner ruling 2026-12-03): the look of the approved graphics rail mockup, built as a pickable pack. Ink, blue, paper,
+# sky and gold (--g-ink #0C1626, --g-blue #2F8CFF, --g-paper #F5F7FA, --g-sky #BFD9FF, --g-gold #FFC857); Barlow Condensed
+# 700/600/500 for names and numbers, Barlow 600/500 for the small caps. The mockup sizes are cqw of a 1920 frame (1 cqw = 19.2 px),
+# converted here and rounded to whole pixels. Its bars hug their text; template bars are fixed widths (the other packs' rule), so
+# long text ellipsizes inside the bar instead of growing it.
+STUDIO_LOWER = {'anchor': 'lower-left', 'x': 106, 'y': -182, 'scale': 1}
+
+
+def studio():
+    BC, B = 'Barlow Condensed', 'Barlow'
+    p = 'studio-hour'
+    name_f = field('name', 'Ada Otieno', True)
+    title_f = field('title', 'Head of Engineering, Northwind', max_length=512)
+    # filter: drop-shadow(0 .4cqw .8cqw rgba(0,0,0,.35)) on the stacked bars.
+    drop = {'color': '#00000059', 'dx': 0, 'dy': 8, 'blur': 15}
+
+    def reveal(n, start, duration=400):
+        return animate(n, motion('reveal', start, duration, 'expo-out', direction='left', feather=24),
+                       motion('reveal', 0, 260, 'ease-in', direction='left', feather=24))
+
+    def rise(n, start):
+        return animate(n, motion('rise', start, 300, 'quint-out', distance=10), motion('fade', 0, 140, 'ease-in'))
+
+    # .g-lt: the name on a paper bar with a 0.8 cqw blue left edge (3.6 cqw Barlow Condensed 700, ink), the title on an ink bar in
+    # sky caps (1.75 cqw Barlow 600, 0.08 em).
+    def name_plate(y, w=940):
+        return [reveal(fixed(rect('name-edge', 0, y, w, 104, tok('accent'), shadow=drop)), 0),
+                reveal(rect('name-bar', 15, y, w - 15, 104, tok('secondary')), 80)]
+
+    def name_text(y, w=940):
+        return rise(text('name-text', 46, y + 24, w - 76, 84, fld('name'), BC, 69, 700, tok('onSecondary'), letterSpacing=0.01), 250)
+
+    def title_bar(y, w=800):
+        return reveal(fixed(rect('title-bar', 0, y, w, 62, tok('primary'), shadow=drop)), 150)
+
+    def title_text(y, w=800):
+        return rise(text('title-text', 46, y + 15, w - 76, 40, fld('title'), B, 34, 600, tok('onPrimaryMuted'),
+                         textTransform='uppercase', letterSpacing=0.08), 330)
+
+    lt1 = template(p, 'lower-third', 'Studio Hour lower third', 'lower-third', 1000, 104, [name_f], [
+        *name_plate(0), name_text(0)], STUDIO_LOWER, {'type': 'none'}, {'type': 'fade', 'durationMs': 200, 'easing': 'ease-in'})
+    lt2 = template(p, 'lower-third-2-line', 'Studio Hour two-line', 'lower-third', 1000, 166, [name_f, title_f], [
+        title_bar(104), *name_plate(0), name_text(0), title_text(104)], STUDIO_LOWER,
+        {'type': 'none'}, {'type': 'fade', 'durationMs': 200, 'easing': 'ease-in'})
+    # A name with tag (a kind the launch packs ship): a blue chip above the name bar.
+    tag = template(p, 'name-tag', 'Studio Hour name with tag', 'lower-third', 1000, 210,
+                   [name_f, title_f, field('tag', 'Guest', max_length=32)], [
+        reveal(rect('tag-plate', 0, 0, 180, 44, tok('accent')), 0, 300),
+        title_bar(148), *name_plate(44), name_text(44), title_text(148),
+        rise(text('tag-text', 0, 8, 180, 34, fld('tag'), BC, 28, 700, tok('onAccent'), align='center', textTransform='uppercase',
+                  letterSpacing=0.06), 200)], STUDIO_LOWER, {'type': 'none'}, {'type': 'fade', 'durationMs': 200, 'easing': 'ease-in'})
+    # .g-hl: a blue tag (2.5 cqw Barlow Condensed 700 caps, 5.5 cqw in) and the headline on an ink gradient bar (3.1 cqw, 600),
+    # 5.6 cqw tall, 4.5 cqw above the bottom. Full width, so no shadow: its reach would push the bounds past the frame.
+    headline = template(p, 'headline', 'Studio Hour headline', 'lower-third', 1920, 108,
+                        [field('label', 'Now', max_length=32), field('name', 'Why every show needs a second camera', True, 512)], [
+        reveal(rect('tag-plate', 0, 0, 320, 108, tok('accent')), 0),
+        reveal(rect('text-bar', 320, 0, 1600, 108, {'type': 'linear', 'angle': 90, 'stops': [tok('primary'), tok('surface')]}, opacity=0.96), 100),
+        rise(text('label-text', 106, 36, 200, 58, fld('label'), BC, 48, 700, tok('onAccent'), textTransform='uppercase',
+                  letterSpacing=0.06), 200),
+        rise(text('name-text', 358, 31, 1520, 72, fld('name'), BC, 60, 600, tok('onPrimary')), 280)],
+        {'anchor': 'lower-center', 'x': 0, 'y': -86, 'scale': 1}, {'type': 'none'}, {'type': 'fade', 'durationMs': 200, 'easing': 'ease-in'})
+    # .g-title: 8 cqw Barlow Condensed 700 white with a soft shadow, a 10 x 0.5 cqw blue rule, a 2 cqw Barlow 600 sky caps line.
+    title = template(p, 'title', 'Studio Hour centered title', 'title', 1600, 250,
+                     [field('heading', 'The Studio Hour', True), field('subtitle', 'Live conversation, every Thursday', max_length=512)], [
+        rise(fixed(text('heading-text', 0, 0, 1600, 185, fld('heading'), BC, 154, 700, tok('onPrimary'), align='center',
+                        letterSpacing=-0.005, shadow={'color': '#00000066', 'x': 0, 'y': 6, 'blur': 16})), 100),
+        reveal(rect('rule', 704, 172, 192, 10, tok('accent')), 250, 300),
+        rise(text('subtitle-text', 0, 200, 1600, 46, fld('subtitle'), B, 38, 600, tok('onPrimaryMuted'), align='center',
+                  textTransform='uppercase', letterSpacing=0.16, collapseWhenEmpty=True), 320)], CENTER,
+        {'type': 'fade', 'durationMs': 300, 'easing': 'ease-out'}, {'type': 'fade', 'durationMs': 200, 'easing': 'ease-in'})
+    # .g-logo: a 5.4 cqw rounded blue square (140 degree light-to-deep gradient) with the mark, and a two-line wordmark over a
+    # small sky caps line. The square is the accent under a fixed light/shade wash, so a palette still recolours it.
+    bug = template(p, 'bug', 'Studio Hour logo', 'bug', 230, 104,
+                   [field('mark', 'SH', True, 4), field('line-1', 'Studio', max_length=24), field('line-2', 'Hour', max_length=24),
+                    field('tag', 'Live', max_length=24)], [
+        fixed(rect('square', 0, 0, 104, 104, tok('accent'), cornerRadius=21, shadow={'color': '#00000066', 'dx': 0, 'dy': 6, 'blur': 12})),
+        fixed(rect('square-wash', 0, 0, 104, 104, {'type': 'linear', 'angle': 140, 'stops': ['#FFFFFF2E', '#00000038']}, cornerRadius=21)),
+        text('mark-text', 0, 28, 104, 60, fld('mark'), BC, 50, 700, tok('onAccent'), align='center', letterSpacing=-0.02),
+        fixed(text('line-1-text', 123, 4, 107, 42, fld('line-1'), BC, 42, 600, tok('onPrimary'), lineHeight=0.95,
+                   shadow={'color': '#00000080', 'x': 0, 'y': 4, 'blur': 10})),
+        fixed(text('line-2-text', 123, 44, 107, 42, fld('line-2'), BC, 42, 600, tok('onPrimary'), lineHeight=0.95,
+                   shadow={'color': '#00000080', 'x': 0, 'y': 4, 'blur': 10})),
+        fixed(text('tag-text', 123, 83, 107, 24, fld('tag'), B, 20, 600, tok('onPrimaryMuted'), textTransform='uppercase',
+                   letterSpacing=0.12, shadow={'color': '#00000080', 'x': 0, 'y': 2, 'blur': 6}))],
+        {'anchor': 'upper-right', 'x': -69, 'y': 69, 'scale': 1})
+    # .g-live: a white pill (0.6 cqw corners), a red dot with a 25 % red ring, LIVE in 2.1 cqw Barlow Condensed 700 at 0.1 em.
+    live = template(p, 'live-bug', 'Studio Hour LIVE bug', 'bug', 172, 66, [field('label', 'LIVE', True, 16)], [
+        rect('pill', 0, 0, 172, 66, tok('secondary'), cornerRadius=12),
+        fixed(ellipse('dot-ring', 19, 14, 38, 38, '#FF2D2D40')),
+        fixed(ellipse('dot', 25, 20, 26, 26, '#FF2D2DFF')),
+        text('label-text', 66, 17, 96, 48, fld('label'), BC, 40, 700, tok('onSecondary'), textTransform='uppercase', letterSpacing=0.1)],
+        {'anchor': 'upper-left', 'x': 73, 'y': 73, 'scale': 1})
+    # .g-sp: a paper card (0.8 cqw corners) with the ink-and-blue wave mark, "Brought to you by" in small caps and the sponsor in
+    # 2.7 cqw Barlow Condensed 700. The wave is the mockup's SVG path drawn as line segments (no round caps).
+    k = 76.8 / 40
+
+    def wave_segment(ident, x0, y0, x1, y1):
+        if y0 == y1:
+            # An integer-pixel end cap has the same coverage on D2D and Core Graphics.
+            left, right = round(34 + x0 * k), round(34 + x1 * k)
+            return rect(ident, left, round(21 + y0 * k - 2.5), right - left, 5, tok('accent'))
+        return node('line', ident, 34 + x0 * k, 21 + min(y0, y1) * k, (x1 - x0) * k, abs(y1 - y0) * k,
+                    diagonal='up' if y1 < y0 else 'down', stroke=tok('accent'), strokeWidth=5)
+
+    wave = [(7, 20, 10, 20), (10, 20, 13, 12), (13, 12, 17, 28), (17, 28, 21, 16), (21, 16, 24, 24), (24, 24, 27, 20), (27, 20, 33, 20)]
+    sponsor = template(p, 'sponsor', 'Studio Hour sponsor card', 'lower-third', 540, 119,
+                       [field('label', 'Brought to you by', max_length=64), field('sponsor', 'Northwind Audio', True, 64)], [
+        fixed(rect('card', 0, 0, 540, 119, tok('secondary'), cornerRadius=15, opacity=0.96, shadow=drop)),
+        rect('mark', 34, 21, 77, 77, tok('primary'), cornerRadius=17),
+        *[wave_segment('wave-%d' % i, *s) for i, s in enumerate(wave)],
+        text('label-text', 136, 17, 370, 32, fld('label'), BC, 32, 700, tok('onSecondary'), opacity=0.68, textTransform='uppercase',
+             letterSpacing=0.1),
+        text('sponsor-text', 136, 48, 370, 54, fld('sponsor'), BC, 52, 700, tok('onSecondary'), lineHeight=1.0)],
+        {'anchor': 'lower-right', 'x': -69, 'y': -182, 'scale': 1},
+        {'type': 'slide', 'direction': 'right', 'durationMs': 400, 'easing': 'ease-out'}, {'type': 'fade', 'durationMs': 200, 'easing': 'ease-in'})
+    # .g-cd: an ink card (1.4 cqw corners, a 0.5 cqw blue top edge), a sky caps label, the time in Barlow Condensed 700 and a
+    # caption at 75 %. The core's countdown writes HH:MM:SS (the mockup shows MM:SS at 11 cqw), so the time is 180 px to fit.
+    countdown = template(p, 'countdown', 'Studio Hour countdown', 'clock', 860, 352,
+                         [field('label', 'Starting in', max_length=64), field('time', '00:05:00', True, 32),
+                          field('caption', 'The Studio Hour', max_length=128)], [
+        # The blue top edge follows the rounded corners, as a CSS border-top does: a rounded accent plate under an opaque
+        # ink card set 10 px lower (the mockup's card is 88 % ink; opaque here, so the edge never shows through it).
+        rect('edge', 0, 0, 860, 60, tok('accent'), cornerRadius=27),
+        rect('card', 0, 10, 860, 342, tok('primary'), cornerRadius=27),
+        text('label-text', 40, 40, 780, 42, fld('label'), B, 35, 600, tok('onPrimaryMuted'), align='center', textTransform='uppercase',
+             letterSpacing=0.16),
+        text('time-text', 40, 84, 780, 189, fld('time'), BC, 180, 700, tok('onPrimary'), align='center', lineHeight=1.05),
+        text('caption-text', 40, 266, 780, 46, fld('caption'), BC, 38, 500, tok('onPrimary'), align='center', opacity=0.75,
+             collapseWhenEmpty=True)], CENTER,
+        {'type': 'fade', 'durationMs': 250, 'easing': 'ease-out'}, {'type': 'fade', 'durationMs': 200, 'easing': 'ease-in'})
+    # .g-qa: a paper card (1 cqw corners, 46 cqw wide) under an ink header with "Your questions" and the asker in sky caps
+    # (1.5 cqw Barlow 600, 0.12 em); the question in 3 cqw Barlow Condensed 600, up to two lines. The Q&A feed writes the question
+    # as name and the asker line as title.
+    qa = template(p, 'qa-question', 'Studio Hour Q&A question', 'lower-third', 883, 251,
+                  [field('label', 'Your questions', max_length=48), field('name', 'What would you tell someone starting their first live show?', True, 512),
+                   field('title', 'from Maya, Lagos', max_length=128)], [
+        fixed(rect('card', 0, 0, 883, 251, tok('secondary'), cornerRadius=19, opacity=0.97,
+                   shadow={'color': '#00000059', 'dx': 0, 'dy': 10, 'blur': 19})),
+        rect('header', 0, 0, 883, 64, tok('primary'), cornerRadius=19),
+        rect('header-base', 0, 32, 883, 32, tok('primary')),
+        text('label-text', 35, 22, 480, 38, fld('label'), B, 29, 600, tok('onPrimaryMuted'), textTransform='uppercase', letterSpacing=0.12),
+        text('title-text', 420, 22, 428, 38, fld('title'), B, 29, 600, tok('onPrimaryMuted'), align='right', textTransform='uppercase',
+             letterSpacing=0.12, collapseWhenEmpty=True),
+        rise(text('name-text', 35, 101, 813, 126, fld('name'), BC, 58, 600, tok('onSecondary'), lineHeight=1.08, maxLines=2,
+                  overflow='wrap-then-ellipsis'), 150)],
+        {'anchor': 'upper-left', 'x': 106, 'y': 134, 'scale': 1},
+        {'type': 'fade', 'durationMs': 250, 'easing': 'ease-out'}, {'type': 'fade', 'durationMs': 200, 'easing': 'ease-in'})
+    # .g-crawl: a 4.6 cqw ink bar with a 0.25 cqw blue top rule, a gold tag (2.1 cqw Barlow Condensed 700 ink caps) and the items in
+    # 2.4 cqw Barlow Condensed 500 white. The gold tag and its ink text are fixed (the mockup's highlight colour in every palette).
+    crawl = template(p, 'crawl', 'Studio Hour crawl', 'lower-third', 1920, 88,
+                     [field('label', 'Coming up', max_length=32),
+                      field('items', '["Next: Dr. Lena Park on sleep","Send questions with #StudioHour","Live every Thursday at 8"]', True, 4096)], [
+        rect('band', 0, 0, 1920, 88, tok('primary'), opacity=0.97),
+        rect('rule', 0, 0, 1920, 5, tok('accent')),
+        node('crawl', 'crawl', 358, 21, 1562, 56, items=fld('items'), font=BC, fontSize=46, fontWeight=500, color=tok('onPrimary'),
+             speed=140, gap=96),
+        fixed(rect('tag-plate', 0, 5, 320, 83, '#FFC857FF')),
+        fixed(text('label-text', 106, 27, 200, 48, fld('label'), BC, 40, 700, '#0C1626FF', textTransform='uppercase', letterSpacing=0.08))],
+        BOTTOM)
+    # Tile names (P4). .g-tn: the name in Barlow Condensed 700 white on an 88 % ink band with a blue rule under it, the title in sky
+    # caps. The mockup's title sits on a sky bar; a bar cannot collapse with an empty title (Zoom names have none), so here the
+    # title is sky caps on the ink band. .g-tnc: Barlow Condensed 600 on an 88 % ink band with a 0.4 cqw blue left edge, 240 px wide
+    # so it fits the owner's 273.8 px wall tiles (16 px insets) at its designed size, a 34 px name. Light by design (see news).
+    tn_full, tn_compact = tile_name_fields()
+    tn_out = {'type': 'fade', 'durationMs': 200, 'easing': 'ease-in'}
+    tn = template(p, 'tile-name', 'Studio Hour tile name', 'lower-third', 560, 92, tn_full, [
+        rect('band', 0, 0, 560, 92, tok('surface')),
+        animate(rect('rule', 0, 58, 560, 4, tok('accent')),
+                motion('reveal', 0, 300, 'expo-out', direction='left', feather=24), motion('reveal', 0, 200, 'ease-in', direction='left', feather=24)),
+        text('name-text', 24, 6, 520, 55, fld('name'), BC, 46, 700, tok('onPrimary')),
+        text('title-text', 24, 64, 520, 24, fld('title'), B, 19, 600, tok('onPrimaryMuted'), textTransform='uppercase', letterSpacing=0.1,
+             collapseWhenEmpty=True)],
+        TILE_LEFT, {'type': 'fade', 'durationMs': 200, 'easing': 'ease-out'}, tn_out, tile_name='full')
+    tnc = template(p, 'tile-name-compact', 'Studio Hour tile name (compact)', 'lower-third', 240, 50, tn_compact, [
+        animate(rect('edge', 0, 0, 7, 50, tok('accent')),
+                motion('wipe', 0, 200, 'expo-out', direction='down'), motion('wipe', 0, 140, 'ease-in', direction='down')),
+        rect('band', 7, 0, 233, 50, tok('surface')),
+        text('name-text', 19, 7, 213, 41, fld('name'), BC, 34, 600, tok('onPrimary'))],
+        TILE_LEFT, {'type': 'fade', 'durationMs': 200, 'easing': 'ease-out'}, tn_out, tile_name='compact')
+    shared = dict(primary='#0C1626FF', secondary='#F5F7FAFF', surface='#0C1626E0', on_primary='#FFFFFFFF', on_secondary='#0C1626FF')
+    pack(p, 'Studio Hour', 'studio',
+         [{'family': BC, 'files': ['BarlowCondensed-Medium.ttf', 'BarlowCondensed-SemiBold.ttf', 'BarlowCondensed-Bold.ttf']},
+          {'family': B, 'files': ['Barlow-Medium.ttf', 'Barlow-SemiBold.ttf']}],
+         {'studio-blue': palette('Studio Blue', accent='#2F8CFFFF', on_primary_muted='#BFD9FFFF', on_accent='#FFFFFFFF', **shared),
+          'studio-gold': palette('Studio Gold', accent='#FFC857FF', on_primary_muted='#FFE3A3FF', on_accent='#0C1626FF', **shared),
+          'studio-red': palette('Studio Red', accent='#E5433FFF', on_primary_muted='#FFC9C7FF', on_accent='#FFFFFFFF', **shared)},
+         [lt1, lt2, tag, headline, title, bug, live, sponsor, countdown, qa, crawl, tn, tnc])
+    STATUS[p] = 'Task 8.2 (owner ruling 2026-12-03): the approved graphics rail mockup look.'
 
 
 FACES = {'Regular': (400, 'normal'), 'Italic': (400, 'italic'), 'Medium': (500, 'normal'), 'SemiBold': (600, 'normal'),
@@ -775,7 +1085,7 @@ def write(path, value):
 
 
 def main():
-    for build in (news, sports, worship, corporate, esports, talk, minimal):
+    for build in (news, sports, worship, corporate, esports, talk, minimal, studio):
         build()
     for ident, p in PACKS.items():
         base = os.path.join(OUT, ident)
@@ -791,7 +1101,7 @@ def main():
         for slug, doc in p['templates']:
             write(os.path.join(base, 'templates', slug + '.json'), doc)
         write(os.path.join(base, 'pack.json'), {
-            'id': ident, 'name': p['name'], 'genre': p['genre'], 'version': '1.0.0',
+            'id': ident, 'name': p['name'], 'genre': p['genre'], 'version': PACK_VERSIONS.get(ident, '1.0.0'),
             'palettes': ['palettes/' + n + '.json' for n in p['palettes']],
             'fonts': font_entries(p['fonts']),
             'templates': HAND_WRITTEN.get(ident, []) + ['templates/' + slug + '.json' for slug, _ in p['templates']],

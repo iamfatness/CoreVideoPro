@@ -1,0 +1,9 @@
+{
+  "description": "Graphics operate P2: which two slots cannot both be on Program at once (final review I2). The core's GraphicsSlots.h graphicsSlotsInteract and the shell's GraphicsSlots.Interact are both judged against this one table, so the shell's layout check, its rail hints and the core's Take arbitration and guarded layout refusal agree.",
+  "sameSlot": "Two graphics in the same slot interact, except free (unlimited) and tile-names when both are members of one group (one plate per tile).",
+  "interactingPairs": [
+    { "slots": ["full-screen", "lower-third"], "when": "always" },
+    { "slots": ["full-screen", "tile-names"], "when": "always" },
+    { "slots": ["lower-third", "tile-names"], "when": "lowerThirdSuspendsTileNames" }
+  ]
+}

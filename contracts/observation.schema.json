@@ -361,6 +361,11 @@
       "qualification": "include",
       "control": "include"
     },
+    "graphicsKeyPreview": {
+      "typed": "include",
+      "qualification": "include",
+      "control": "include"
+    },
     "sourceSheet": {
       "typed": "omit",
       "qualification": "include",

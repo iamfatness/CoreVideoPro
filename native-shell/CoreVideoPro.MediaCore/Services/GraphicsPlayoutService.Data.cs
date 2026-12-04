@@ -170,7 +170,8 @@ public sealed partial class GraphicsPlayoutService
             if (current?.ProgramRevision == updated.CurrentRevision && updated.CurrentRevision > 0)
                 return updated with { Reason = $"Data revision {source.Revision} is on Program." };
             if (current is null || !IsOnProgram(current) || current.Revision > updated.CurrentRevision || current.Preparation == "failed")
-                return Refuse("Data is saved. Program did not adopt the new revision. " + current?.Warning);
+                return Refuse("Data is saved. Program did not adopt the new revision." +
+                    (current?.Warning is { Length: > 0 } warning ? " " + GraphicsCoreReasons.Describe(warning) : ""));
             if (_utcNow() >= until)
                 return updated with { Reason = "Data is saved. The Program update is still preparing." };
             await _delay(TimeSpan.FromMilliseconds(50), cancellation);

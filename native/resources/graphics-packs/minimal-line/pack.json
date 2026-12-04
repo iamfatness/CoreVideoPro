@@ -2,7 +2,7 @@
  "id": "minimal-line",
  "name": "Minimal: Line",
  "genre": "minimal",
- "version": "1.0.0",
+ "version": "1.1.0",
  "palettes": [
   "palettes/ink.json",
   "palettes/paper.json",
@@ -37,7 +37,9 @@
   "templates/name-tag.json",
   "templates/title.json",
   "templates/bug.json",
-  "templates/quote.json"
+  "templates/quote.json",
+  "templates/tile-name.json",
+  "templates/tile-name-compact.json"
  ],
  "metadata": {
   "status": "Wave 1 (graphics styles slice 10).",

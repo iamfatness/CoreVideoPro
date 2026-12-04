@@ -404,7 +404,8 @@ describe("scenario 1: a full show, end to end", () => {
       "setPreview",
       "applyLook",
       "setNameplates",
-      "setQuestion"
+      "setQuestion",
+      "setHeadline"
     ]);
     // The WHOLE placement, end to end: `resolveLook` -> `HostCommandEmitter`
     // -> the call the adapter actually received. Task 4 widened `applyLook`
@@ -452,7 +453,7 @@ describe("scenario 1: a full show, end to end", () => {
     // and the plates the host received name this tick's guests.
     expect(paged.tally.onAirSlots).toEqual([1, 2, 4, 5]);
     expect(paged.tally.onAirSlots).toEqual(onAirSlotsOfLook(paged));
-    expect(callKinds(rig.host.calls())).toEqual(["applyLook", "setNameplates", "setQuestion"]);
+    expect(callKinds(rig.host.calls())).toEqual(["applyLook", "setNameplates", "setQuestion", "setHeadline"]);
     expect(rig.host.callsOfKind("applyLook")[0]?.boxes).toEqual([
       [1, 4],
       [2, 5]
@@ -790,6 +791,7 @@ const DISTINCTIVE_SNAPSHOT: ShowSnapshot = buildSnapshot({
   overlays: {
     nameplates: [DISTINCTIVE_NAMEPLATE],
     question: { askerName: "Asker", text: "Why?", tag: "tag", votes: 9 },
+    questionVisible: true,
     headline: { name: "Distinctive Headline", location: "Distinctive City" },
     headlineVisible: true
   },

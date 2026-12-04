@@ -46,7 +46,7 @@ public static class EngineHostWire
         if (!resource.TryGetProperty("type", out var kind)) return null;
         var type = kind.GetString();
         if (type is not ("program-shared-texture" or "preview-shared-texture" or
-            "multiview-shared-texture" or "participant-shared-texture")) return null;
+            "multiview-shared-texture" or "participant-shared-texture" or "graphics-key-preview-shared-texture")) return null;
         if (type != "participant-shared-texture") return type;
         return resource.TryGetProperty("texture", out var texture) && texture.TryGetProperty("participantId", out var id)
             ? type + ":" + id.GetString() : null;
@@ -78,7 +78,7 @@ public static class EngineHostWire
         return type.GetString() switch
         {
             "handshake" or "ping" or "snapshot" or "zoom-snapshot" or "list-capture-devices" or
-            "get-output-session" => true,
+            "get-output-session" or "graphics-template-catalog-fetch" => true,
             "media-core-sync" => payload.TryGetProperty("commands", out var commands) &&
                 commands.ValueKind == JsonValueKind.Array && commands.GetArrayLength() == 0,
             _ => false

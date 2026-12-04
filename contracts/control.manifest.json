@@ -506,8 +506,8 @@
     },
     {
       "Id": "scene.tiles.names.set",
-      "Title": "Tiles name each tile",
-      "Description": "Show one name line (the source\u0027s lower-third name, top line only) inside each Preview Tiles member tile, in the scene\u0027s lower-third style. Tiles too small for a readable line stay unlabelled.",
+      "Title": "Name people on screen",
+      "Description": "Name the people on screen in the Preview scene, a Tiles wall or a solo shot: tie the Tile names row to it (on) or untie it (off). Program is unchanged until the next cut.",
       "OscAddress": "/cvp/scene/tiles/names/set",
       "Params": [
         {
@@ -710,14 +710,14 @@
     {
       "Id": "graphics.lowerThird.toggle",
       "Title": "Lower-third toggle",
-      "Description": "Toggle the program lower-third.",
+      "Description": "Show or hide the Graphics playlist\u0027s Guest row for the Program subject.",
       "OscAddress": "/cvp/graphics/lowerThird/toggle",
       "Params": []
     },
     {
       "Id": "graphics.lowerThird.set",
       "Title": "Lower-third set",
-      "Description": "Show or hide the program lower-third explicitly.",
+      "Description": "Show or hide the Graphics playlist\u0027s Guest row for the Program subject explicitly.",
       "OscAddress": "/cvp/graphics/lowerThird/set",
       "Params": [
         {
@@ -748,7 +748,7 @@
     {
       "Id": "graphics.graphic.toggle",
       "Title": "Toggle graphic",
-      "Description": "Toggle a graphic/overlay by id.",
+      "Description": "Same as graphics.row.toggle: graphicId is a Graphics playlist row id. Hide the row when it is on Program, else Show it. An unknown id is refused.",
       "OscAddress": "/cvp/graphics/graphic/toggle",
       "Params": [
         {
@@ -789,7 +789,7 @@
     {
       "Id": "graphics.authority.set",
       "Title": "Select graphics authority",
-      "Description": "Explicitly select the legacy or instance authority for a migrated family.",
+      "Description": "Select the instance authority for a migrated family. \u0022legacy\u0022 is refused: the legacy lower third was retired in 1.3.",
       "OscAddress": "/cvp/graphics/authority/set",
       "Params": [
         {
@@ -797,6 +797,48 @@
           "Type": "string",
           "Required": true,
           "Description": "Versioned JSON graphics request"
+        }
+      ]
+    },
+    {
+      "Id": "graphics.slots.configure",
+      "Title": "Configure graphics slots",
+      "Description": "Set the show\u0027s slot replace timing and whether a Lower third and Tile names hide each other.",
+      "OscAddress": "/cvp/graphics/slots/configure",
+      "Params": [
+        {
+          "Name": "request",
+          "Type": "string",
+          "Required": true,
+          "Description": "Versioned JSON graphics request with replaceTiming and lowerThirdSuspendsTileNames"
+        }
+      ]
+    },
+    {
+      "Id": "graphics.cut.ties",
+      "Title": "Set scene tie entries for the next cut",
+      "Description": "Arm (or clear) the suppression of scene-tied graphics for the next cut into a scene; a layout that plays out others uses it.",
+      "OscAddress": "/cvp/graphics/cut/ties",
+      "Params": [
+        {
+          "Name": "request",
+          "Type": "string",
+          "Required": true,
+          "Description": "Versioned JSON graphics request with sceneId and suppressEntries"
+        }
+      ]
+    },
+    {
+      "Id": "graphics.group.trigger",
+      "Title": "Show or hide a graphics slot group",
+      "Description": "Show or hide every graphic in a slot group (the Tile names plates) in one atomic command.",
+      "OscAddress": "/cvp/graphics/group/trigger",
+      "Params": [
+        {
+          "Name": "request",
+          "Type": "string",
+          "Required": true,
+          "Description": "Versioned JSON graphics request with slotGroup and action (show, hide, hold or follow: hold re-asserts the group hold an operator Hide set, as the console does after a media core restart, refused outside the scenes of the group; follow applies the group\u0027s scene ties to the scene on Program now, as the console does after a Name people on screen change for that scene)"
         }
       ]
     },
@@ -990,7 +1032,7 @@
     {
       "Id": "graphics.studio.assign",
       "Title": "Assign lower third to Studio",
-      "Description": "Pin the current private lower-third draft for the next Studio Show.",
+      "Description": "Retired in 1.3: always refused (\u0022Studio look assignment was retired in 1.3. Add the design to Show graphics instead.\u0022). Lower thirds play from the Graphics playlist\u0027s Guest row.",
       "OscAddress": "/cvp/graphics/studio/assign",
       "Params": [
         {
@@ -1148,6 +1190,139 @@
           "Type": "string",
           "Required": false,
           "Description": "F1..F12 or blank"
+        }
+      ]
+    },
+    {
+      "Id": "graphics.playlist.slot.set",
+      "Title": "Set graphics row slot",
+      "Description": "Choose the slot a playlist row claims on Show (blank = automatic, the family default) and whether it stacks instead. Program and Preview are unchanged.",
+      "OscAddress": "/cvp/graphics/playlist/slot/set",
+      "Params": [
+        {
+          "Name": "rowId",
+          "Type": "string",
+          "Required": true
+        },
+        {
+          "Name": "slot",
+          "Type": "string",
+          "Required": false,
+          "Description": "blank = automatic, or lower-third | corner-tl | corner-tr | corner-bl | corner-br | scoreboard | ticker | clock | full-screen | free"
+        },
+        {
+          "Name": "stack",
+          "Type": "bool",
+          "Required": false,
+          "Description": "Stack instead: neither replaces nor is replaced"
+        }
+      ]
+    },
+    {
+      "Id": "graphics.playlist.ties.set",
+      "Title": "Set graphics row scene ties",
+      "Description": "Tie a playlist row to scenes: only = it Shows when Program cuts into one of them and Hides when Program cuts away, except = a global row that is held down in them. A blank mode unties the row (All scenes). Program is unchanged; the ties apply from the next cut.",
+      "OscAddress": "/cvp/graphics/playlist/ties/set",
+      "Params": [
+        {
+          "Name": "rowId",
+          "Type": "string",
+          "Required": true
+        },
+        {
+          "Name": "mode",
+          "Type": "string",
+          "Required": false,
+          "Description": "blank = untie, or only | except"
+        },
+        {
+          "Name": "sceneIds",
+          "Type": "string",
+          "Required": false,
+          "Description": "Comma-separated scene ids (1 to 16); required for only and except"
+        }
+      ]
+    },
+    {
+      "Id": "graphics.slots.settings.set",
+      "Title": "Set graphics slot settings",
+      "Description": "Save the show\u0027s slot replace timing and whether a Lower third and Tile names hide each other, and send them to the core. Program is unchanged.",
+      "OscAddress": "/cvp/graphics/slots/settings/set",
+      "Params": [
+        {
+          "Name": "replaceTiming",
+          "Type": "string",
+          "Required": true,
+          "Description": "overlap | wait"
+        },
+        {
+          "Name": "lowerThirdSuspendsTileNames",
+          "Type": "bool",
+          "Required": true
+        }
+      ]
+    },
+    {
+      "Id": "graphics.show.export",
+      "Title": "Export show graphics",
+      "Description": "Write the show\u0027s graphics to a .cvpgraphics file in the graphics folder\u0027s exports and return its path. Fonts and sign-ins are never included. Program is unchanged.",
+      "OscAddress": "/cvp/graphics/show/export",
+      "Params": [
+        {
+          "Name": "fileName",
+          "Type": "string",
+          "Required": false,
+          "Description": "A plain file name (.cvpgraphics is added); the file is always written into the graphics folder\u0027s exports and never overwrites; blank = a generated name"
+        },
+        {
+          "Name": "showName",
+          "Type": "string",
+          "Required": false,
+          "Description": "1 to 80 characters; default Show graphics"
+        },
+        {
+          "Name": "rowIds",
+          "Type": "string",
+          "Required": false,
+          "Description": "Comma-separated playlist row ids; blank = the whole show"
+        },
+        {
+          "Name": "withoutFonts",
+          "Type": "bool",
+          "Required": false,
+          "Description": "Export without the fonts the file cannot carry"
+        }
+      ]
+    },
+    {
+      "Id": "graphics.show.import",
+      "Title": "Import show graphics",
+      "Description": "Preview a .cvpgraphics file from the exports folder (default) or apply it with per-item choices. Apply needs the packageSha256 from the preview, backs up the current show graphics first, and never changes Program.",
+      "OscAddress": "/cvp/graphics/show/import",
+      "Params": [
+        {
+          "Name": "path",
+          "Type": "string",
+          "Required": true,
+          "Description": "A file name in the graphics folder\u0027s exports, or a path inside it; files elsewhere are refused"
+        },
+        {
+          "Name": "apply",
+          "Type": "bool",
+          "Required": false,
+          "Description": "true = apply; default is a dry-run preview"
+        },
+        {
+          "Name": "packageSha256",
+          "Type": "string",
+          "Required": false,
+          "Description": "Required when apply: the packageSha256 the preview returned"
+        },
+        {
+          "Name": "choicesJson",
+          "Type": "string",
+          "Required": false,
+          "Description": "{\u0022items\u0022:{key:add|replace|skip},\u0022palette\u0022:replace|keep,\u0022slotSettings\u0022:replace|keep,\u0022scenes\u0022:{packageSceneId:targetSceneId|drop}}"
         }
       ]
     },
@@ -1316,6 +1491,113 @@
       "Params": [
         {
           "Name": "layoutId",
+          "Type": "string",
+          "Required": true
+        }
+      ]
+    },
+    {
+      "Id": "graphics.row.toggle",
+      "Title": "Toggle graphic",
+      "Description": "Hide the row when any instance of it is on Program, else Show it (Play In). Guest rows take sourceId like graphics.playIn. A names list hides the visible name; the next toggle shows the next name.",
+      "OscAddress": "/cvp/graphics/row/toggle",
+      "Params": [
+        {
+          "Name": "rowId",
+          "Type": "string",
+          "Required": true
+        },
+        {
+          "Name": "sourceId",
+          "Type": "string",
+          "Required": false,
+          "Description": "Guest rows: bound source id; blank = current Program subject"
+        }
+      ]
+    },
+    {
+      "Id": "graphics.row.update",
+      "Title": "Update graphic on air",
+      "Description": "Put a row\u0027s edited text on Program without replaying its entrance. A row that is already up to date succeeds and changes nothing. Refused when the row is not on Program or its design changed (Show it again).",
+      "OscAddress": "/cvp/graphics/row/update",
+      "Params": [
+        {
+          "Name": "rowId",
+          "Type": "string",
+          "Required": true
+        }
+      ]
+    },
+    {
+      "Id": "graphics.show.next",
+      "Title": "Show next graphic",
+      "Description": "Step through the Studio rail\u0027s Show list in playlist order: hide the graphic the last step showed if it is still on Program, then show the next one. After the last graphic it hides that one and says \u0022End of the Show list.\u0022; the next step starts at the first again. A refusal stops the step at that graphic. Refused while the media core reconnects.",
+      "OscAddress": "/cvp/graphics/show/next",
+      "Params": []
+    },
+    {
+      "Id": "graphics.tileNames.fixName",
+      "Title": "Fix tile name",
+      "Description": "Set the Sources name of a person on this show so their tile name plate reads it. Name is 1-128 characters. An unknown source is refused. Changes nothing on Program: a plate on air takes it with Update.",
+      "OscAddress": "/cvp/graphics/tileNames/fixName",
+      "Params": [
+        {
+          "Name": "sourceId",
+          "Type": "string",
+          "Required": true
+        },
+        {
+          "Name": "name",
+          "Type": "string",
+          "Required": true
+        }
+      ]
+    },
+    {
+      "Id": "graphics.tileNames.person.set",
+      "Title": "Show or hide a tile name",
+      "Description": "Show (true) or hide (false) one person\u0027s plate on a Tile names row. A hidden person keeps no plate until shown again. A row that is not a Tile names row is refused.",
+      "OscAddress": "/cvp/graphics/tileNames/person/set",
+      "Params": [
+        {
+          "Name": "rowId",
+          "Type": "string",
+          "Required": true
+        },
+        {
+          "Name": "sourceId",
+          "Type": "string",
+          "Required": true
+        },
+        {
+          "Name": "shown",
+          "Type": "bool",
+          "Required": true
+        }
+      ]
+    },
+    {
+      "Id": "graphics.palette.updateOnAir",
+      "Title": "Update palette on air",
+      "Description": "Carry the show palette to every graphic on Program without replaying entrances.",
+      "OscAddress": "/cvp/graphics/palette/updateOnAir",
+      "Params": []
+    },
+    {
+      "Id": "graphics.layout.cancel",
+      "Title": "Cancel shot layout",
+      "Description": "Cancel the shot layout that is cueing or preparing. Program is unchanged.",
+      "OscAddress": "/cvp/graphics/layout/cancel",
+      "Params": []
+    },
+    {
+      "Id": "graphics.data.publish",
+      "Title": "Publish graphics data",
+      "Description": "Publish the row\u0027s staged local data revision to the graphics that bind it.",
+      "OscAddress": "/cvp/graphics/data/publish",
+      "Params": [
+        {
+          "Name": "rowId",
           "Type": "string",
           "Required": true
         }
@@ -1574,6 +1856,41 @@
           "Name": "on",
           "Type": "bool",
           "Required": true
+        }
+      ]
+    },
+    {
+      "Id": "ui.edit.open",
+      "Title": "Open editor",
+      "Description": "Jump the operator UI to the editor for one object: edit://source/\u003Cid\u003E | scene/\u003Cid\u003E | graphic-row/\u003Cid\u003E | design/\u003Cid\u003E | audio/\u003Cchannel\u003E. Selects and reveals it; never changes Program. Unknown ids are refused.",
+      "OscAddress": "/cvp/ui/edit/open",
+      "Params": [
+        {
+          "Name": "target",
+          "Type": "string",
+          "Required": true,
+          "Description": "edit://\u003Ckind\u003E/\u003Cid\u003E"
+        }
+      ]
+    },
+    {
+      "Id": "ui.edit.back",
+      "Title": "Back from editor",
+      "Description": "Return the operator UI to where the last Edit jump started. Refused when there is nothing to go back to.",
+      "OscAddress": "/cvp/ui/edit/back",
+      "Params": []
+    },
+    {
+      "Id": "ui.graphics.tileNames.design",
+      "Title": "Design tile names",
+      "Description": "Open the Tile names row\u0027s name plate in the Designer: the full plate (default) or the compact plate for small tiles. The linked pair is created from the row\u0027s current look the first time. UI only: the row and Program are unchanged until Save to Tile names. Opens first and moves to the Graphics tab only when the plates opened; a refusal (no Tile names row, an install refused) moves nothing and is reported on the graphics status line.",
+      "OscAddress": "/cvp/ui/graphics/tileNames/design",
+      "Params": [
+        {
+          "Name": "variant",
+          "Type": "string",
+          "Required": false,
+          "Description": "full | compact"
         }
       ]
     },

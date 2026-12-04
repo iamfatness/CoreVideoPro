@@ -101,6 +101,9 @@ public sealed partial class TransportViewModel : ObservableObject
     [ObservableProperty]
     private string _masterLufsLabel = "LUFS —";
 
+    [ObservableProperty]
+    private string _programStatHealthDetail = "Idle";
+
     private Brush _programStatHealthBrush = TransportFormatting.HealthBrush(OutputHealthKind.Idle);
 
     private Brush _streamStatHealthBrush = TransportFormatting.HealthBrush(OutputHealthKind.Idle);
@@ -205,6 +208,7 @@ public sealed partial class TransportViewModel : ObservableObject
         _outputClock.Reset();
         ProgramStatValue = string.IsNullOrWhiteSpace(programResolutionLabel) ? "—" : programResolutionLabel;
         ProgramStatHealthLabel = "Unavailable";
+        ProgramStatHealthDetail = ProgramStatHealthLabel;
         ProgramStatHealthBrush = TransportFormatting.HealthBrush(OutputHealthKind.Idle);
 
         StreamStatValue = "—";
@@ -239,6 +243,7 @@ public sealed partial class TransportViewModel : ObservableObject
 
         ProgramStatValue = programResolutionLabel;
         ProgramStatHealthLabel = programReadout.State;
+        ProgramStatHealthDetail = programReadout.Detail ?? programReadout.State;
         ProgramStatHealthBrush = TransportFormatting.HealthBrush(TransportFormatting.MapNetworkHealth(programReadout.Health));
 
         StreamStatValue = streamingReadout.Progress;

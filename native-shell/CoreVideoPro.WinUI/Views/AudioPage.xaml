@@ -950,7 +950,7 @@
             <!-- Channel select row -->
             <ScrollViewer Grid.Row="1" HorizontalScrollBarVisibility="Hidden" VerticalScrollBarVisibility="Disabled"
                           VerticalScrollMode="Disabled" HorizontalScrollMode="Enabled">
-                <ItemsRepeater ItemsSource="{x:Bind ViewModel.AudioParticipantRows, Mode=OneWay}">
+                <ItemsRepeater x:Name="ChannelSelectRepeater" ItemsSource="{x:Bind ViewModel.AudioParticipantRows, Mode=OneWay}">
                     <ItemsRepeater.Layout>
                         <StackLayout Orientation="Horizontal" Spacing="4" />
                     </ItemsRepeater.Layout>
@@ -960,7 +960,9 @@
                                     Background="#0B2F38" BorderBrush="#1B5E6B" BorderThickness="1"
                                     Command="{Binding ViewModel.SelectParticipantCommand, ElementName=AudioRoot}"
                                     CommandParameter="{x:Bind Id}"
-                                    ToolTipService.ToolTip="{x:Bind Name}">
+                                    ToolTipService.ToolTip="{x:Bind Name}"
+                                    Tag="{x:Bind Id}">
+                                <Button.ContextFlyout><MenuFlyout Opening="OnStripMenuOpening"/></Button.ContextFlyout>
                                 <StackPanel Spacing="0">
                                     <!-- C5d: MaxWidth — long device names can't blow up the row -->
                                     <TextBlock Text="{x:Bind Name}" FontSize="11" FontWeight="SemiBold"
@@ -1324,7 +1326,9 @@
                         <ItemsRepeater.ItemTemplate>
                             <DataTemplate x:DataType="models:AudioParticipantRow">
                                 <Border Width="120" Background="#0B1016" BorderBrush="#1C2630"
-                                        BorderThickness="1" CornerRadius="3" Padding="8,8,8,6">
+                                        BorderThickness="1" CornerRadius="3" Padding="8,8,8,6"
+                                        Tag="{x:Bind Id}">
+                                    <Border.ContextFlyout><MenuFlyout Opening="OnStripMenuOpening"/></Border.ContextFlyout>
                                     <Grid RowSpacing="6">
                                         <Grid.RowDefinitions>
                                             <RowDefinition Height="Auto" />

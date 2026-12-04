@@ -66,12 +66,86 @@ it (`backdropsEnabled_`). A glass look keyed downstream needs the receiver's own
   as it is fixed. Only a compositor that produces the key (`supportsGraphicsKey`,
   D3D11 today) gets the sender; on Metal and stub builds `ndi-graphics-output` reads
   `omitted` (`compositor-has-no-graphics-key`).
+- **Reporting the capability (Task 6.6; the bug shipped in v1.0 to v1.2).** Composition
+  recorded `ndi-graphics-output`, but `capabilityReport` in `CoreStateCapture.cpp` emits only
+  the factory names it lists, and the name was not on that list or in
+  `kNativeMediaCoreCapabilities` (`core/Protocol.h`). So `profile()` never reported it, the
+  shell read it as missing, and `transport.ndi.graphicsKey.set true` was always refused
+  ("missing ndi-graphics-output"): the key never started in any release. Both lists now carry
+  it, the dead duplicate `capabilityReport` in `MediaCore.cpp` is gone, and
+  `ContractParity.EveryRecordedCapabilityIsReportedBy{Stub,Default}Core` fails for any name
+  composition records that `profile()` does not report with the same state. A new
+  factory capability must be added to composition, the report list and the manifest
+  together. On the shell side, `NdiGraphicsKeyOutputTests.EveryCapabilityTheShellGatesOnIsInTheCoreContract`
+  reads `Protocol.h` and fails for any `HasAvailableCapability`/`HasNativeOutputCapability`
+  literal that the core never reports. The Mac shell has no key toggle (Metal makes no key),
+  so no Swift change; Mac parity for the key itself is the existing follow-up.
 - **Program NDI never flaps.** Toggling the key changes only the destination list;
   each sender reacts to its own id, so the Program NDI writer sees `ndi` in every
   sync and is never interrupted or recovered
   (`AsyncOutputSender.TogglingTheGraphicsKeyNeverInterruptsProgramNdi`).
   `encoder->start(destinations)` in `start-program-output` drives only the MF
   recording encoder, not the network senders.
+
+## Studio key preview
+
+Graphics 1.3.0 (W4 Task 4.4). A small live picture of everything the key carries,
+for the top of the Studio graphics rail. It shows exactly the key, so it follows
+**Fade to black** as the key does: graphics at `(1 - black)` mid-fade, fully
+transparent at full black (recorded decision: the preview mirrors the key).
+
+- **Lease.** The shell sends `set-graphics-key-preview-demand {leaseMs}`, answered
+  `graphics-key-preview-demand-leased {leaseMs, state}` with the lease actually
+  granted. `leaseMs` is capped at 3000 (60000 is treated as 3000); `0` releases at
+  once; a missing, negative or non-numeric value is refused. The lease clock is
+  `GraphicsKeyPreviewLease` (`native/src/modules/GraphicsKeyPreview.h`). The core
+  stops within 3 s of the last renewal whatever happens to the shell (rail
+  collapsed, Studio tab left, shell crash): review focus 5.
+- **Plan flag.** MediaCore sets `CompositorRenderPlan::graphicsKeyPreview` only while
+  the lease is live and the compositor supports the preview. The first tick it reads
+  false, the compositor drops the preview target and hands the exporter to bounded
+  retirement (its worker join never runs on the render thread), and frees the key
+  target unless the NDI key still needs it. Idle costs nothing: no target, no
+  exporter, no pass.
+- **GPU pass** (`renderGraphicsKeyPreview`, after `renderGraphicsKeyPass`). The key
+  composite is drawn once at Program resolution by the same code as the NDI key
+  (`drawGraphicsKeyComposite`: `graphicsKeyLayerSelected` layers only, backdrops
+  off, the finished key faded once by Fade to black). When the NDI key is on, the
+  preview reuses that frame's composite and draws no graphics again. One
+  premultiplied pass-through draw scales it into a 480x270 BGRA target cleared to
+  `0,0,0,0`, so the preview holds premultiplied alpha. The graphics are not drawn
+  straight at 480x270 because the overlay raster cache would then prepare a second,
+  preview-sized raster of every graphic beside Program's.
+- **Cadence** (`GraphicsKeyPreviewCadence`). At most every second Program frame
+  (30 Hz at 60), only while leased. With no graphic on Program it exports one
+  transparent frame, then skips every pass until a graphic is on Program again.
+- **Export.** `D3DDecoupledExport` with `Creation::Deferred`, label
+  `graphics-key-preview`: the exporter's D3D device is made on its own thread
+  (`shared-texture-export-cost.md`); until it is ready the pass exports nothing.
+- **Fact and snapshot.** `graphics-key-preview-shared-texture {sharedHandleHex, width,
+  height, format, frameNumber, epoch}` on the same resource event path as the source
+  preview shared textures, only on a structural change (a new exporter is a new
+  `epoch`). The snapshot always carries `graphicsKeyPreview {state, width: 480,
+  height: 270}`, `state` one of `off`, `starting` (leased, no published frame yet),
+  `live`, `unsupported` (Metal and stub compositors). The fact is in
+  `kCoreEventTypes` since the C# shell parses it (`CoreProtocolParser.TryParseGraphicsKeyPreviewSharedTextureEvent`, Task 4.5);
+  `graphicsKeyPreview` is a typed observation field (`NativeGraphicsKeyPreview`).
+- **Program is untouched.** The Program pass, its order and its target do not change,
+  and a lease sends no Program-targeted command.
+- **Measured cost (2026-12-01, RTX 4090, Release, quiet box: no build or test
+  process using CPU).** A private `corevideo-native.exe` with the fake engine,
+  1080p60, Program buffer 3, one compact-solid graphic on Program, the shell lease
+  renewed every second. 6 pairs of interleaved 20 s lease-off / lease-on blocks
+  (order alternating). Render tick p99 (`COREVIDEO_QA_RENDER_WORK_DISTRIBUTION`):
+  pair deltas -197, +133, +187, -38, -122, +248 us (worst +0.25 ms). Program buffer
+  underruns, deadline misses, GPU-not-ready, sequence gaps and render deadline
+  misses: 0 in every block, leased or not. In-process `render()` call alone
+  (`GraphicsKeyPreview.RenderCostIsMeasuredWithAndWithoutTheLease`, 6 pairs):
+  median +0.33 ms, but +0.98 and +0.85 ms in the first two pairs while idle dotnet
+  processes were still alive; a blocking-readback GPU-inclusive proxy read -0.18
+  to -1.09 ms. Not measured: 4K Program, many graphics, a real meeting.
+- **Tests:** `GraphicsKeyPreview.*` (`native/tests/GraphicsKeyPreviewTest.cpp`), each
+  by exact name.
 
 ## Alpha convention
 

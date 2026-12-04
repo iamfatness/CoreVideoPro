@@ -139,15 +139,36 @@ public sealed class OperatorUiTelemetryPlacementTests
     }
 
     [Fact]
-    public void LowerThirdDesigner_ExposesRealTakeRebuildAndTimingControls()
+    public void LegacyLowerThirdKeyerAndDrawerAreRetired()
     {
-        var xaml = ReadView("OverlaysPage.xaml");
+        // P1 Task 10 (#1166): the Graphics page keeps no legacy keyer, Rebuild, timing, Brand kit or drawer;
+        // the Studio footer keeps one Lower third button that toggles the Guest row, without the legacy flyout.
+        var overlays = ReadView("OverlaysPage.xaml");
+        foreach (var retired in new[] { "ExistingOverlayDrawer", "LegacyDesignerExpander", "LowerThirdDesignerControl", "RebuildProgramLowerThirdCommand",
+                     "LowerThirdTimingPresetOptions", "Brand kit", "Live keyer", "AddGraphicCommand", "ToggleProgramLowerThirdCommand" })
+            Assert.DoesNotContain(retired, overlays, StringComparison.Ordinal);
+        // P1 Task 11: Browser overlays and Captions are rows. The interim expander is gone; Add overlay from URL lives in the
+        // Web page flyout of the playlist control and the caption cue list in the Caption row's inspector.
+        Assert.DoesNotContain("InterimOverlaysExpander", overlays, StringComparison.Ordinal);
+        var playlist = ReadView(Path.Combine("..", "Controls", "GraphicsPlayoutControl.NonInstance.cs"));
+        Assert.Contains("AddBrowserOverlayFromUrlCommand", playlist, StringComparison.Ordinal);
+        Assert.Contains("Overlays.CaptionTranscript", playlist, StringComparison.Ordinal);
 
-        Assert.Contains("ViewModel.ToggleProgramLowerThirdCommand", xaml, StringComparison.Ordinal);
-        Assert.Contains("ViewModel.RebuildProgramLowerThirdCommand", xaml, StringComparison.Ordinal);
-        Assert.Contains("ViewModel.LowerThirdTimingPresetOptions", xaml, StringComparison.Ordinal);
-        Assert.Contains("SOURCE BEHAVIOR", xaml, StringComparison.Ordinal);
-        Assert.Contains("stays locked while that source remains on program", xaml, StringComparison.Ordinal);
+        var studio = ReadView("StudioWorkspace.xaml");
+        Assert.Contains("ViewModel.ToggleProgramLowerThirdCommand", studio, StringComparison.Ordinal);
+        foreach (var retired in new[] { "RebuildProgramLowerThirdCommand", "LowerThirdTimingPresetOptions", "Lower third options", "LowerThirdPositionOptions" })
+            Assert.DoesNotContain(retired, studio, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void BrowserOverlayStagingIsReachableOnlyThroughTheWebPageRow()
+    {
+        // P1 Task 11 fix: adding a page from a URL stages nothing, and the preview set is only written by the row's adapter path.
+        var vm = ReadView(Path.Combine("..", "ViewModels", "StudioViewModel.cs"));
+        var add = vm[vm.IndexOf("private async Task AddBrowserOverlayFromUrlAsync()", StringComparison.Ordinal)..vm.IndexOf("public static string NormalizeBrowserOverlayUrl", StringComparison.Ordinal)];
+        Assert.DoesNotContain("_previewBrowserOverlayIds", add, StringComparison.Ordinal);
+        Assert.DoesNotContain("use DSK in", vm, StringComparison.Ordinal);
+        Assert.Equal(1, vm.Split("_previewBrowserOverlayIds.Add(", StringSplitOptions.None).Length - 1);
     }
 
     private static string ReadView(string fileName)

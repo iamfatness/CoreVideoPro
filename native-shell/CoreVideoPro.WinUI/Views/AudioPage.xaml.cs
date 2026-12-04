@@ -1,4 +1,5 @@
 using CoreVideoPro.WinUI.Models;
+using CoreVideoPro.WinUI.Services;
 using CoreVideoPro.WinUI.ViewModels;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -6,11 +7,62 @@ using Microsoft.UI.Xaml.Controls.Primitives;
 
 namespace CoreVideoPro.WinUI.Views;
 
-public sealed partial class AudioPage : UserControl
+public sealed partial class AudioPage : UserControl, IEditRevealSurface
 {
+    private EditNavigationService? _editNavigation;
+
     public AudioPage()
     {
         InitializeComponent();
+        Loaded += (_, _) => { _loaded = true; RegisterForReveal(); };
+        Unloaded += (_, _) => { _loaded = false; _editNavigation?.Unregister(this); _editNavigation = null; };
+    }
+
+    private bool _loaded;
+
+    // The pop-out mixer hosts a second AudioPage (ShowPopOutButton false); only the tab's page is the surface. Runs at Loaded and
+    // whenever ViewModel is set afterwards, so a page whose ViewModel arrives after Loaded still becomes a reveal surface.
+    private void RegisterForReveal()
+    {
+        if (!_loaded || !ShowPopOutButton || ViewModel is null) return;
+        _editNavigation?.Unregister(this);
+        _editNavigation = ViewModel.EditNavigation; _editNavigation.Register(this);
+    }
+
+    private static void OnViewModelChanged(DependencyObject d, DependencyPropertyChangedEventArgs e) => ((AudioPage)d).RegisterForReveal();
+
+    private void OnStripMenuOpening(object? sender, object e)
+    {
+        if (sender is not MenuFlyout flyout) return;
+        AudioStripMenuActions.Render(ViewModel, XamlRoot, flyout, (flyout.Target as FrameworkElement)?.Tag as string, null);
+    }
+
+    public CoreVideoPro.Control.EditTargetKind Kind => CoreVideoPro.Control.EditTargetKind.Audio;
+
+    /// <summary>P6: select the channel as a click on its button does, then scroll to its button and focus it.</summary>
+    public async Task<string?> RevealAsync(string channel)
+    {
+        string Refusal() => $"No audio channel '{channel}'.";
+        if (ViewModel is not { } vm) return Refusal();
+        var index = -1;
+        for (var i = 0; i < vm.AudioParticipantRows.Count; i++) if (vm.AudioParticipantRows[i].Id == channel) { index = i; break; }
+        if (index < 0) return Refusal();
+        vm.SelectParticipantCommand.Execute(channel);
+        // The repeater realizes its buttons after layout: wait low-priority dispatcher ticks, bounded by time.
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        Button? button;
+        while ((button = ChannelSelectRepeater.TryGetElement(index) as Button) is null || button.ActualWidth <= 0)
+        {
+            UpdateLayout();
+            if (ChannelSelectRepeater.GetOrCreateElement(index) is Button made && made.ActualWidth > 0) { button = made; break; }
+            if (clock.ElapsedMilliseconds > 500) return $"Audio channel '{channel}' did not reach the channel row.";
+            var tick = new TaskCompletionSource();
+            if (!DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () => tick.TrySetResult())) return Refusal();
+            await tick.Task;
+        }
+        button.StartBringIntoView();
+        button.Focus(FocusState.Programmatic);
+        return null;
     }
 
     private void OnGuestSyncFlyoutOpening(object sender, object e)
@@ -57,7 +109,7 @@ public sealed partial class AudioPage : UserControl
             nameof(ViewModel),
             typeof(StudioViewModel),
             typeof(AudioPage),
-            new PropertyMetadata(null));
+            new PropertyMetadata(null, OnViewModelChanged));
 
     // B5: false when this console is HOSTED IN the pop-out mixer window
     // (hides the recursive "Pop out mixer" affordance).
@@ -334,52 +386,59 @@ public sealed partial class AudioPage : UserControl
         // plugins — make sure a scan has happened without them asking.
         viewModel.EnsureVstPluginScan();
 
-        flyout.Items.Clear();
-        flyout.Items.Add(new MenuFlyoutItem { Text = "BUILT-IN — processes live", IsEnabled = false });
-        foreach (var builtIn in viewModel.BuiltInInsertOptions)
-        {
-            var item = new MenuFlyoutItem { Text = builtIn, Tag = builtIn };
-            item.Click += OnAddBuiltInInsertClicked;
-            flyout.Items.Add(item);
-        }
-
-        flyout.Items.Add(new MenuFlyoutSeparator());
-        flyout.Items.Add(new MenuFlyoutItem { Text = "VST3 PLUG-INS", IsEnabled = false });
+        var items = new List<GraphicsMenuItem> { Entry("BUILT-IN — processes live", null, null) };
+        items.AddRange(viewModel.BuiltInInsertOptions.Select(builtIn => Entry(builtIn, AddBuiltInAction, builtIn)));
+        items.Add(new GraphicsMenuItem("", null, true, null, true));
+        items.Add(Entry("VST3 PLUG-INS", null, null));
         if (viewModel.VstPlugins.Count == 0)
         {
             var hostStatus = viewModel.VstPluginHostSummary;
-            flyout.Items.Add(new MenuFlyoutItem
-            {
-                Text = hostStatus.StartsWith("Scanning", StringComparison.Ordinal) || hostStatus.StartsWith("Looking", StringComparison.Ordinal)
+            items.Add(Entry(
+                hostStatus.StartsWith("Scanning", StringComparison.Ordinal) || hostStatus.StartsWith("Looking", StringComparison.Ordinal)
                     ? "Scanning for plugins — reopen this menu in a moment"
-                    : "No VST3 plugins found on this machine",
-                IsEnabled = false
-            });
-            return;
+                    : "No VST3 plugins found on this machine", null, null));
+        }
+        else
+        {
+            items.AddRange(BuildValidatedVstItems(viewModel, AddVstAction));
         }
 
-        AddValidatedVstItems(flyout, viewModel, OnAddVstInsertClicked);
+        ContextMenuRenderer.Render(flyout, items, RunAudioMenuAsync, message => viewModel.CommandStatus = message);
     }
 
-    private void OnAddBuiltInInsertClicked(object sender, RoutedEventArgs e)
-    {
-        if (sender is FrameworkElement { Tag: string insertName } && ViewModel is { } viewModel)
-        {
-            // Toggle adds when absent; if it's already on the chain this is a
-            // no-op-with-status via the same path the rack cells use.
-            if (!viewModel.SelectedChannelInsertSlots.Any(slot => string.Equals(slot.Name, insertName, StringComparison.OrdinalIgnoreCase)))
-            {
-                viewModel.ToggleSelectedRackInsert(insertName);
-            }
-        }
-    }
+    private const string AddBuiltInAction = "local.audio.addBuiltIn", AddVstAction = "local.audio.addVst", AddProcessingVstAction = "local.audio.addProcessingVst";
 
-    private void OnAddVstInsertClicked(object sender, RoutedEventArgs e)
+    // A disabled entry when actionId is null (section headers and status lines), else an item carrying one string argument.
+    private static GraphicsMenuItem Entry(string text, string? actionId, string? argument) =>
+        new(text, actionId, actionId is not null, null, false, Args: argument is null ? null : [argument]);
+
+    private Task RunAudioMenuAsync(GraphicsMenuItem item)
     {
-        if (sender is FrameworkElement { Tag: string pluginSelection })
+        if (item.Args is not [string argument] || ViewModel is not { } viewModel)
         {
-            ViewModel?.AddVstInsertToSelectedChannel(pluginSelection);
+            return Task.CompletedTask;
         }
+
+        switch (item.ActionId)
+        {
+            case AddBuiltInAction:
+                // Toggle adds when absent; if it's already on the chain this is a
+                // no-op-with-status via the same path the rack cells use.
+                if (!viewModel.SelectedChannelInsertSlots.Any(slot => string.Equals(slot.Name, argument, StringComparison.OrdinalIgnoreCase)))
+                {
+                    viewModel.ToggleSelectedRackInsert(argument);
+                }
+
+                break;
+            case AddVstAction:
+                viewModel.AddVstInsertToSelectedChannel(argument);
+                break;
+            case AddProcessingVstAction:
+                viewModel.AddVstInsertToSelectedProcessingTarget(argument);
+                break;
+        }
+
+        return Task.CompletedTask;
     }
 
     private void OnAddProcessingVstFlyoutOpening(object sender, object e)
@@ -390,16 +449,8 @@ public sealed partial class AudioPage : UserControl
         }
 
         viewModel.EnsureVstPluginScan();
-        flyout.Items.Clear();
-        AddValidatedVstItems(flyout, viewModel, OnAddProcessingVstInsertClicked);
-    }
-
-    private void OnAddProcessingVstInsertClicked(object sender, RoutedEventArgs e)
-    {
-        if (sender is FrameworkElement { Tag: string pluginSelection })
-        {
-            ViewModel?.AddVstInsertToSelectedProcessingTarget(pluginSelection);
-        }
+        ContextMenuRenderer.Render(flyout, BuildValidatedVstItems(viewModel, AddProcessingVstAction), RunAudioMenuAsync,
+            message => viewModel.CommandStatus = message);
     }
 
     private async void OnProcessingSlotClicked(object sender, RoutedEventArgs e)
@@ -427,11 +478,9 @@ public sealed partial class AudioPage : UserControl
         }
     }
 
-    private static void AddValidatedVstItems(
-        MenuFlyout flyout,
-        StudioViewModel viewModel,
-        RoutedEventHandler clickHandler)
+    private static IReadOnlyList<GraphicsMenuItem> BuildValidatedVstItems(StudioViewModel viewModel, string actionId)
     {
+        var items = new List<GraphicsMenuItem>();
         var added = 0;
         // Respect the browser search field so large shell bundles (Waves can
         // expose hundreds of classes) do not create an unusable flyout.
@@ -439,38 +488,26 @@ public sealed partial class AudioPage : UserControl
         {
             if (!string.Equals(plugin.Probe, "pass", StringComparison.Ordinal) || plugin.ClassNames.Count == 0)
             {
-                flyout.Items.Add(new MenuFlyoutItem
-                {
-                    Text = $"{plugin.Name} · {plugin.ProbeLabel}",
-                    IsEnabled = false
-                });
+                items.Add(Entry($"{plugin.Name} · {plugin.ProbeLabel}", null, null));
                 continue;
             }
 
             foreach (var className in plugin.ClassNames)
             {
-                var selection = $"VST:{plugin.Name}/{className}";
-                var item = new MenuFlyoutItem
-                {
-                    Text = string.IsNullOrWhiteSpace(plugin.Vendor)
-                        ? $"{className} · {plugin.Name}"
-                        : $"{className} · {plugin.Vendor}",
-                    Tag = selection
-                };
-                item.Click += clickHandler;
-                flyout.Items.Add(item);
+                items.Add(Entry(
+                    string.IsNullOrWhiteSpace(plugin.Vendor) ? $"{className} · {plugin.Name}" : $"{className} · {plugin.Vendor}",
+                    actionId,
+                    $"VST:{plugin.Name}/{className}"));
                 added++;
             }
         }
 
         if (added == 0)
         {
-            flyout.Items.Add(new MenuFlyoutItem
-            {
-                Text = viewModel.VstPluginHostSummary,
-                IsEnabled = false
-            });
+            items.Add(Entry(viewModel.VstPluginHostSummary, null, null));
         }
+
+        return items;
     }
 
     // U2a: bus-card delete. ItemsRepeater templates can't x:Bind a parent

@@ -1,0 +1,221 @@
+{
+ "schemaVersion": 1,
+ "templateId": "studio-hour-bug",
+ "templateVersion": 1,
+ "name": "Studio Hour logo",
+ "family": "bug",
+ "canvas": {
+  "width": 1920,
+  "height": 1080
+ },
+ "bounds": {
+  "width": 286,
+  "height": 160
+ },
+ "brandTokens": [
+  "brand.accent",
+  "brand.onAccent",
+  "brand.onPrimary",
+  "brand.onPrimaryMuted"
+ ],
+ "fields": [
+  {
+   "id": "mark",
+   "type": "string",
+   "default": "SH",
+   "bindable": true,
+   "maxLength": 4,
+   "required": true
+  },
+  {
+   "id": "line-1",
+   "type": "string",
+   "default": "Studio",
+   "bindable": true,
+   "maxLength": 24
+  },
+  {
+   "id": "line-2",
+   "type": "string",
+   "default": "Hour",
+   "bindable": true,
+   "maxLength": 24
+  },
+  {
+   "id": "tag",
+   "type": "string",
+   "default": "Live",
+   "bindable": true,
+   "maxLength": 24
+  }
+ ],
+ "layers": [
+  {
+   "id": "square",
+   "type": "rect",
+   "x": 28,
+   "y": 28,
+   "width": 104,
+   "height": 104,
+   "fill": {
+    "token": "brand.accent"
+   },
+   "cornerRadius": 21,
+   "shadow": {
+    "color": "#00000066",
+    "dx": 0,
+    "dy": 6,
+    "blur": 12
+   },
+   "fixed": true
+  },
+  {
+   "id": "square-wash",
+   "type": "rect",
+   "x": 28,
+   "y": 28,
+   "width": 104,
+   "height": 104,
+   "fill": {
+    "type": "linear",
+    "angle": 140,
+    "stops": [
+     "#FFFFFF2E",
+     "#00000038"
+    ]
+   },
+   "cornerRadius": 21,
+   "fixed": true
+  },
+  {
+   "id": "mark-text",
+   "type": "text",
+   "x": 28,
+   "y": 56,
+   "width": 104,
+   "height": 60,
+   "text": {
+    "field": "mark"
+   },
+   "font": "Barlow Condensed",
+   "fontSize": 50,
+   "fontWeight": 700,
+   "lineHeight": 1.2,
+   "color": {
+    "token": "brand.onAccent"
+   },
+   "align": "center",
+   "maxLines": 1,
+   "overflow": "ellipsis",
+   "letterSpacing": -0.02
+  },
+  {
+   "id": "line-1-text",
+   "type": "text",
+   "x": 151,
+   "y": 32,
+   "width": 107,
+   "height": 42,
+   "text": {
+    "field": "line-1"
+   },
+   "font": "Barlow Condensed",
+   "fontSize": 42,
+   "fontWeight": 600,
+   "lineHeight": 0.95,
+   "color": {
+    "token": "brand.onPrimary"
+   },
+   "align": "left",
+   "maxLines": 1,
+   "overflow": "ellipsis",
+   "shadow": {
+    "color": "#00000080",
+    "x": 0,
+    "y": 4,
+    "blur": 10
+   },
+   "fixed": true
+  },
+  {
+   "id": "line-2-text",
+   "type": "text",
+   "x": 151,
+   "y": 72,
+   "width": 107,
+   "height": 42,
+   "text": {
+    "field": "line-2"
+   },
+   "font": "Barlow Condensed",
+   "fontSize": 42,
+   "fontWeight": 600,
+   "lineHeight": 0.95,
+   "color": {
+    "token": "brand.onPrimary"
+   },
+   "align": "left",
+   "maxLines": 1,
+   "overflow": "ellipsis",
+   "shadow": {
+    "color": "#00000080",
+    "x": 0,
+    "y": 4,
+    "blur": 10
+   },
+   "fixed": true
+  },
+  {
+   "id": "tag-text",
+   "type": "text",
+   "x": 151,
+   "y": 111,
+   "width": 107,
+   "height": 24,
+   "text": {
+    "field": "tag"
+   },
+   "font": "Barlow",
+   "fontSize": 20,
+   "fontWeight": 600,
+   "lineHeight": 1.2,
+   "color": {
+    "token": "brand.onPrimaryMuted"
+   },
+   "align": "left",
+   "maxLines": 1,
+   "overflow": "ellipsis",
+   "textTransform": "uppercase",
+   "letterSpacing": 0.12,
+   "shadow": {
+    "color": "#00000080",
+    "x": 0,
+    "y": 2,
+    "blur": 6
+   },
+   "fixed": true
+  }
+ ],
+ "animations": {
+  "in": {
+   "type": "fade",
+   "durationMs": 200,
+   "easing": "ease-out"
+  },
+  "out": {
+   "type": "fade",
+   "durationMs": 200,
+   "easing": "ease-in"
+  }
+ },
+ "defaultPlacement": {
+  "anchor": "upper-right",
+  "x": -41,
+  "y": 41,
+  "scale": 1
+ },
+ "metadata": {
+  "pack": "studio-hour",
+  "generator": "scripts/graphics/generate-style-packs.py"
+ }
+}

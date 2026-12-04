@@ -1,4 +1,5 @@
 using System.Text.Json;
+using CoreVideoPro.MediaCore.Models;
 
 namespace CoreVideoPro.MediaCore.Services;
 
@@ -57,5 +58,12 @@ public sealed partial class MediaCoreSupervisor
             ParticipantSharedTextureReceived?.Invoke(participant.Texture);
         else if (CoreProtocolParser.TryParseMultiviewSharedTextureEvent(line) is { } multiview)
             MultiviewSharedTextureReceived?.Invoke(multiview.Multiview);
+        else if (CoreProtocolParser.TryParseGraphicsKeyPreviewSharedTextureEvent(line) is { } keyPreview)
+            // A hosted fact (live or replayed from the cache) is stamped with the generation of the core the host reports now; the host
+            // clears its cache at every spawn and the client clears its own on an epoch change, so a replay never predates that core.
+            GraphicsKeyPreviewSharedTextureReceived?.Invoke(new GraphicsKeyPreviewSharedTexture
+            {
+                Texture = keyPreview.KeyPreview.Texture, Epoch = keyPreview.KeyPreview.Epoch, CoreGeneration = CoreGeneration
+            });
     }
 }

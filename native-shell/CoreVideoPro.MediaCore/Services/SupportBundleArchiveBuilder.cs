@@ -35,7 +35,7 @@ public sealed class SupportBundleArchiveOptions
     public static SupportBundleArchiveOptions CreateDefault()
     {
         var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-        var appDataDir = System.IO.Path.Combine(localAppData, "CoreVideoPro");
+        var appDataDir = CoreVideoAppData.ResolveRoot(Environment.GetEnvironmentVariable(CoreVideoAppData.RootVariable), localAppData);
         var programData = Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData);
 
         return new SupportBundleArchiveOptions

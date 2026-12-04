@@ -48,12 +48,12 @@ struct Rendered {
   double textTolerance = 1;
 };
 
-Rendered renderFixture(id<MTLDevice> device, const ParityFixture& fixture) {
+Rendered renderFixture(id<MTLDevice> device, const ParityFixture& fixture, bool backdropOnly = false) {
   Rendered out;
   out.textTolerance = fixture.textTolerance;
   ParityInput input;
   std::string error;
-  if (!parityInput(fixture, kFixtures, input, error)) {
+  if (!parityInput(fixture, kFixtures, input, error, backdropOnly)) {
     out.state = "input-failed";
     out.warning = error;
     return out;
@@ -78,6 +78,19 @@ Rendered renderFixture(id<MTLDevice> device, const ParityFixture& fixture) {
         bytesPerRow:texture.width * 4
          fromRegion:MTLRegionMake2D(0, 0, texture.width, texture.height)
         mipmapLevel:0];
+  if (fixture.textBackdrop && !backdropOnly && out.state == "ready") {
+    auto backdrop = renderFixture(device, fixture, true);
+    if (backdrop.state != "ready" || backdrop.image.width != out.image.width ||
+        backdrop.image.height != out.image.height ||
+        backdrop.image.bgraPremultiplied.size() != out.image.bgraPremultiplied.size()) {
+      out.warning = "text backdrop " + backdrop.state + " (" +
+          std::to_string(backdrop.image.width) + "x" + std::to_string(backdrop.image.height) + ", expected " +
+          std::to_string(out.image.width) + "x" + std::to_string(out.image.height) + "): " + backdrop.warning;
+      out.state = "text-backdrop-failed";
+    } else {
+      out.image.textBackdropBgra = std::move(backdrop.image.bgraPremultiplied);
+    }
+  }
   return out;
 }
 
@@ -239,7 +252,16 @@ TEST(GraphicsRasterParity, MacMatchesWindowsReference) {
                     int(windows.bgraPremultiplied[(size_t(y) * windows.width + x) * 4 + c]))
               << fixture.name << " sample " << x << "," << y << " channel " << c << ": the PNG was not read verbatim";
       }
+    if (fixture.textBackdrop) {
+      ParityImage backdrop;
+      const auto path = found->second.getString("textBackdropPng");
+      ASSERT_TRUE(!path.empty() && readParityPng(kRepo + "/" + path, backdrop, error)) << error;
+      ASSERT_EQ(windows.width, backdrop.width);
+      ASSERT_EQ(windows.height, backdrop.height);
+      windows.textBackdropBgra = std::move(backdrop.bgraPremultiplied);
+    }
     const auto mac = renderFixture(device, fixture);
+    if (fixture.textBackdrop) ASSERT_EQ("ready", mac.state) << mac.warning;
     const auto failures = judge(fixture.name, windows, *found->second.get("layout"), mac.image, mac.layout,
                                 mac.textTolerance);
     // A recorded difference is judged and printed like any fixture but does

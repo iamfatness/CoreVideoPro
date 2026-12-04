@@ -15,7 +15,7 @@ public static class GraphicsCompatibilityPolicy
         return new() {Accepted=accepted,Reason=session.Status};
     }
     public static IEnumerable<NativeGraphicsInstance> LowerThirdsForScene(NativeGraphicsState? state,string sceneId)=>
-        (state?.Instances ?? []).Where(i=>(i.Scope=="global" || i.SceneId==sceneId) &&
+        (state?.Instances ?? []).Where(i=>(i.Scope=="global" || i.TiedSceneIds.Contains(sceneId)) &&
             (i.TemplateId is "compact-solid" or "minimal-accent" or "broadcast" || state!.Templates.Any(t=>t.TemplateId==i.TemplateId && t.TemplateVersion==i.TemplateVersion && t.Family=="lower-third")));
     public static IReadOnlyDictionary<string,JsonElement>? SubjectFields(NativeGraphicsInstance instance,NativeGraphicsTemplate? template,string name,string secondary)
     {

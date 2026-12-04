@@ -34,6 +34,7 @@
 
         <Border Grid.Row="1" Background="#0C1118" BorderBrush="#22303A" BorderThickness="1" CornerRadius="6" Padding="6">
             <controls:ShowMultiviewHost
+                TileContextMenuRequested="OnMultiviewTileMenu"
                 Surface="{x:Bind ViewModel.MultiviewSurface, Mode=OneWay}"
                 TileRects="{x:Bind ViewModel.MultiviewTileRects, Mode=OneWay}"
                 TileClickCommand="{x:Bind ViewModel.PreviewMultiviewTileCommand}"

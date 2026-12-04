@@ -45,6 +45,7 @@
 #include "modules/D3DDecoupledExport.h"
 #include "modules/D3DGraphicsKeyTap.h"  // NDI graphics key: off-thread straight-alpha readback
 #include "modules/GraphicsKeyPixels.h"  // which layers are key content
+#include "modules/GraphicsKeyPreview.h"  // Studio key preview: lease cadence
 #include "modules/BoundedResourceRetirement.h"
 #include "modules/MonitorRenderWorker.h"
 #include "modules/MonitorFrameAdmission.h"
@@ -258,8 +259,13 @@ class D3D11Compositor final : public ICompositor {
   void stopProgramDelivery() override {
     // Render production has ceased. Stop the scheduled consumer before monitor
     // cleanup can wait, without releasing textures those owners may still hold.
-    // currentProgramBuffer releases its mutex before callbacks are joined.
-    const auto buffer = currentProgramBuffer();
+    nextProgramBufferAttempt_ = {};
+    std::shared_ptr<D3DProgramBuffer> buffer;
+    {
+      std::lock_guard<std::mutex> lock(programBufferMutex_);
+      programBufferFailure_.reset();
+      buffer = programBuffer_;
+    }
     if (buffer) buffer->stop();
     if (pendingComposition_ && pendingComposition_->buffer != buffer)
       pendingComposition_->buffer->stop();
@@ -358,8 +364,9 @@ class D3D11Compositor final : public ICompositor {
   }
   void configureProgramBuffer(int frames) override { requestedProgramFrames_.store(frames == 2 ? 2 : 3); }
   void prepareProgramBuffer(int width, int height) override {
-    // Called before the display worker establishes its cadence anchor. Device,
-    // texture and shader creation must not consume slot zero's delivery lead.
+    // JsonRpcServer prewarms before creating the render worker. Once it
+    // starts, only that worker creates or retries the Program buffer. Cold
+    // device, texture and shader creation must not consume slot zero's lead.
     if (monitorWorker_) (void)monitorWorker_->waitForInitialization(std::chrono::seconds(2));
     if (width > 0 && height > 0 && ensureRenderTarget(width, height))
       (void)ensureProgramBuffer(width, height);
@@ -378,7 +385,12 @@ class D3D11Compositor final : public ICompositor {
     return false;
   }
   ProgramBufferDiagnostics programBufferDiagnostics() const override {
-    auto buffer = currentProgramBuffer();
+    std::shared_ptr<D3DProgramBuffer> buffer;
+    {
+      std::lock_guard<std::mutex> lock(programBufferMutex_);
+      if (programBufferFailure_) return *programBufferFailure_;
+      buffer = programBuffer_;
+    }
     if (buffer) return buffer->diagnostics();
     ProgramBufferDiagnostics state; state.requestedFrames = programBufferFrames();
     state.status = programBufferFrames() > 0 ? "priming" : "unsupported"; return state;
@@ -395,6 +407,7 @@ class D3D11Compositor final : public ICompositor {
       pendingComposition_->buffer->cancelComposition(pendingComposition_->reservation);
       pendingComposition_.reset();
     }
+    if (!buffer) return produced;
     // Finish the previous choice before advancing demand to a newer CPU token.
     // The original output anchor/deadline remains owned by its existing slot.
     if (pendingComposition_) {
@@ -569,10 +582,21 @@ class D3D11Compositor final : public ICompositor {
     // their own transparent target. Program's target above is already final and
     // is not touched; the pass costs the graphics draws a second time (their
     // rasters are content-cached) plus one GPU->GPU copy into the tap.
+    bool keyComposited = false;
     if (renderPlan.graphicsKeyReadback) {
-      renderGraphicsKeyPass(deterministicPlan, layers);
-    } else if (graphicsKeyTarget_ || graphicsKeyActive()) {
-      releaseGraphicsKey();  // destination gone: free the target + reader rig (runs once)
+      keyComposited = renderGraphicsKeyPass(deterministicPlan, layers);
+    } else if (graphicsKeyActive() || (graphicsKeyTarget_ && !renderPlan.graphicsKeyPreview)) {
+      // Destination gone: free the reader rig (runs once). The key target stays
+      // only while the Studio key preview still draws into it.
+      releaseGraphicsKey(renderPlan.graphicsKeyPreview);
+    }
+    // Studio key preview: a 480x270 picture of what the key carries, only while
+    // the shell holds the lease, at most every second Program frame. Lease gone:
+    // target and exporter retire on this tick (the exporter off this thread).
+    if (renderPlan.graphicsKeyPreview) {
+      renderGraphicsKeyPreview(deterministicPlan, layers, keyComposited);
+    } else if (keyPreviewTarget_ || keyPreviewExport_) {
+      releaseGraphicsKeyPreview();
     }
     // The pixel-signature and base64 preview both do a blocking GPU->CPU Map
     // readback. On the light ~60fps display tick we skip them — only the GPU shared
@@ -649,7 +673,7 @@ class D3D11Compositor final : public ICompositor {
       frame.producedAt100ns = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count() / 100;
       frame.productionSlot = programProductionSlot_; frame.productionAnchorNs = programProductionAnchorNs_;
       frame.renderPlanEvidence = std::make_shared<const CompositorRenderPlan>(std::move(deterministicPlan));
-      buffer->submit(context_.get(), renderTarget_.get(), frame, renderPlan.fullProgramReadback,
+      if (buffer) buffer->submit(context_.get(), renderTarget_.get(), frame, renderPlan.fullProgramReadback,
           activeComposition_ ? &activeComposition_->second : nullptr);
     }
     else if(renderPlan.observeGraphicsSubjects) frame.renderPlanEvidence=std::make_shared<const CompositorRenderPlan>(deterministicPlan);
@@ -1149,17 +1173,67 @@ class D3D11Compositor final : public ICompositor {
   }
   std::shared_ptr<D3DProgramBuffer> ensureProgramBuffer(int width, int height) {
     auto buffer = currentProgramBuffer();
-    if (buffer && buffer->dimensions(width, height, programBufferFrames())) return buffer;
-    buffer = std::make_shared<D3DProgramBuffer>(device_.get(), width, height, programBufferFrames(), ++programBufferGeneration_,
-        [this](const ProgramFrame& delivered) {
-          if (!delivered.programNv12Shared) return;
-          std::lock_guard<std::mutex> lock(vcamSinkMutex_);
-          if (vcamSink_) vcamSink_(delivered.programNv12Shared, delivered.programNv12Width, delivered.programNv12Height);
-          if (identifiedVcamSink_) identifiedVcamSink_(delivered.programNv12Shared,
-              delivered.programNv12Width, delivered.programNv12Height, delivered.frameNumber, delivered.deliveredAt100ns);
-        });
-    std::shared_ptr<D3DProgramBuffer> retired;
-    { std::lock_guard<std::mutex> lock(programBufferMutex_); retired = std::exchange(programBuffer_, buffer); }
+    const int frames = programBufferFrames();
+    if (buffer && buffer->valid() && buffer->dimensions(width, height, frames)) return buffer;
+    const auto now = std::chrono::steady_clock::now();
+    if (now < nextProgramBufferAttempt_) return {};
+
+    // Retire the old generation before allocating its replacement. An
+    // outstanding reader may finish with its existing lease.
+    if (pendingComposition_) {
+      pendingComposition_->buffer->cancelComposition(pendingComposition_->reservation);
+      pendingComposition_.reset();
+    }
+    {
+      std::lock_guard<std::mutex> lock(programBufferMutex_);
+      programBuffer_.reset();
+    }
+    buffer.reset();
+
+    const auto generation = ++programBufferGeneration_;
+    const bool retrying = nextProgramBufferAttempt_ != std::chrono::steady_clock::time_point{};
+    if (retrying) ::corevideo::core::nativeLogf("[program-buffer-retry] generation=%llu\n",
+        static_cast<unsigned long long>(generation));
+    ProgramBufferDiagnostics failure;
+    try {
+      buffer = std::make_shared<D3DProgramBuffer>(device_.get(), width, height, frames, generation,
+          [this](const ProgramFrame& delivered) {
+            if (!delivered.programNv12Shared) return;
+            std::lock_guard<std::mutex> lock(vcamSinkMutex_);
+            if (vcamSink_) vcamSink_(delivered.programNv12Shared, delivered.programNv12Width, delivered.programNv12Height);
+            if (identifiedVcamSink_) identifiedVcamSink_(delivered.programNv12Shared,
+                delivered.programNv12Width, delivered.programNv12Height, delivered.frameNumber, delivered.deliveredAt100ns);
+          });
+      if (!buffer->valid()) {
+        failure = buffer->diagnostics();
+        buffer.reset();  // Free partial GPU allocations during the retry delay.
+      }
+    } catch (const std::bad_alloc&) {
+      failure.requestedFrames = frames;
+      failure.generation = generation;
+      failure.status = "failed";
+      failure.initializationFailure = ProgramBufferInitializationFailure::OutOfMemory;
+      ::corevideo::core::nativeLogf("[program-buffer-failure] stage=initialize step=buffer-storage generation=%llu slot=-1 hr=0x%08lx\n",
+          static_cast<unsigned long long>(generation), static_cast<unsigned long>(E_OUTOFMEMORY));
+      buffer.reset();
+    }
+    if (!buffer) {
+      // Wait a full interval after a failed attempt, even if the allocation
+      // itself took several display ticks.
+      nextProgramBufferAttempt_ = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+      std::lock_guard<std::mutex> lock(programBufferMutex_);
+      programBufferFailure_ = std::move(failure);
+      return {};
+    }
+
+    nextProgramBufferAttempt_ = {};
+    {
+      std::lock_guard<std::mutex> lock(programBufferMutex_);
+      programBuffer_ = buffer;
+      programBufferFailure_.reset();
+    }
+    if (retrying) ::corevideo::core::nativeLogf("[program-buffer-recovered] generation=%llu\n",
+        static_cast<unsigned long long>(generation));
     return buffer;
   }
   ID3D11ShaderResourceView* retainedProgramForMultiview() {
@@ -1371,6 +1445,14 @@ class D3D11Compositor final : public ICompositor {
     blendDesc.RenderTarget[0].SrcBlend = D3D11_BLEND_ONE;
     if (FAILED(device_->CreateBlendState(&blendDesc, premultipliedBlendState_.put()))) {
       initError_ = "CreateBlendState (premultiplied) failed.";
+      return;
+    }
+    // NDI graphics key under Fade to black: scales the finished key,
+    // colour and alpha alike, by (1 - source alpha). Source colour is unused.
+    blendDesc.RenderTarget[0].SrcBlend = D3D11_BLEND_ZERO;
+    blendDesc.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ZERO;
+    if (FAILED(device_->CreateBlendState(&blendDesc, keyFadeBlendState_.put()))) {
+      initError_ = "CreateBlendState (key fade) failed.";
       return;
     }
 
@@ -3710,6 +3792,30 @@ class D3D11Compositor final : public ICompositor {
     std::lock_guard<std::mutex> lock(graphicsKeyTapMutex_);
     return graphicsKeyTap_ != nullptr;
   }
+  bool supportsGraphicsKeyPreview() const override { return true; }
+  ProgramFrameSharedTexture graphicsKeyPreviewTexture(uint64_t& epoch) const override {
+    epoch = 0;
+    ProgramFrameSharedTexture out;
+    if (!keyPreviewExport_ || !keyPreviewExport_->ready()) return out;
+    const auto frame = keyPreviewExport_->publishedFrameNumber()->load(std::memory_order_acquire);
+    if (frame < 0 || !keyPreviewExport_->handle()) return out;
+    out.sharedHandleHex = handleToHex(keyPreviewExport_->handle());
+    out.width = kGraphicsKeyPreviewWidth;
+    out.height = kGraphicsKeyPreviewHeight;
+    out.format = "B8G8R8A8_UNORM";
+    out.frameNumber = frame;
+    epoch = keyPreviewEpoch_;
+    return out;
+  }
+  GraphicsKeyPreviewObservation graphicsKeyPreviewObservation() const override {
+    auto observation = keyPreviewObservation_;
+    observation.targetAllocated = static_cast<bool>(keyPreviewTarget_);
+    observation.exporterAllocated = static_cast<bool>(keyPreviewExport_);
+    observation.exporterReady = keyPreviewExport_ && keyPreviewExport_->ready();
+    observation.exporterCreatedOffCallerThread = observation.exporterReady &&
+        keyPreviewExport_->creationThread() != keyPreviewExportCaller_;
+    return observation;
+  }
 
   bool takeVcamNv12Shared(std::shared_ptr<const std::vector<uint8_t>>& outNv12,
                           int& w, int& h) override {
@@ -3793,6 +3899,7 @@ class D3D11Compositor final : public ICompositor {
   }
   ComPtrLite<ID3D11BlendState> blendState_;
   ComPtrLite<ID3D11BlendState> premultipliedBlendState_;
+  ComPtrLite<ID3D11BlendState> keyFadeBlendState_;
   ComPtrLite<ID3D11RasterizerState> rasterizerState_;
   struct GraphicsSourceDraw { std::string id; uint64_t generation = 0; };
   std::array<GraphicsSourceDraw, 256> graphicsSourceDraws_;
@@ -3926,10 +4033,12 @@ class D3D11Compositor final : public ICompositor {
     return true;
   }
 
-  void releaseGraphicsKey() {
+  // keepTarget: the Studio key preview still draws into the key target.
+  void releaseGraphicsKey(bool keepTarget = false) {
     std::shared_ptr<D3DGraphicsKeyTap> retired;
     { std::lock_guard<std::mutex> lock(graphicsKeyTapMutex_); retired = std::exchange(graphicsKeyTap_, nullptr); }
     retired.reset();  // joins the reader thread outside the handoff mutex
+    if (keepTarget) return;
     graphicsKeyTarget_ = {};
     graphicsKeyTargetView_ = {};
     graphicsKeyWidth_ = 0;
@@ -3942,7 +4051,8 @@ class D3D11Compositor final : public ICompositor {
   // Program keyed over its picture), then hands the target to the tap. No
   // admission/trace frame: the Program pass already recorded both for these
   // layers, and this pass must never add a second "draw-submitted" fact.
-  void renderGraphicsKeyPass(const CompositorRenderPlan& plan, const std::vector<ResolvedLayer>& layers) {
+  // Returns true when the key target now holds this frame's key composite.
+  bool renderGraphicsKeyPass(const CompositorRenderPlan& plan, const std::vector<ResolvedLayer>& layers) {
     // The tap (and its ring) exists FIRST, even if the GPU target below cannot
     // be built: the ring is armed now, so any failure turns into a stale,
     // transparent key after 250 ms instead of the receiver holding its last
@@ -3954,9 +4064,18 @@ class D3D11Compositor final : public ICompositor {
       std::lock_guard<std::mutex> lock(graphicsKeyTapMutex_);
       graphicsKeyTap_ = tap;
     }
-    if (!ensureGraphicsKeyTarget(targetWidth_, targetHeight_)) return;      // backoff + log once
-    if (!tap->ensure(device_.get(), targetWidth_, targetHeight_)) return;  // backoff + log once
+    if (!ensureGraphicsKeyTarget(targetWidth_, targetHeight_)) return false;      // backoff + log once
+    if (!tap->ensure(device_.get(), targetWidth_, targetHeight_)) return false;  // backoff + log once
+    drawGraphicsKeyComposite(plan, layers);
+    tap->submit(context_.get(), graphicsKeyTarget_.get(), frameNumber_);
+    return true;
+  }
 
+  // RENDER THREAD. The key composite itself, shared by the NDI key and the
+  // Studio key preview so the preview is exactly what the key carries
+  // (graphics instances only, backdrops off, Fade to black applied once to the
+  // finished key). The caller has ensured graphicsKeyTarget_.
+  void drawGraphicsKeyComposite(const CompositorRenderPlan& plan, const std::vector<ResolvedLayer>& layers) {
     const float transparent[4] = {0.f, 0.f, 0.f, 0.f};
     ID3D11RenderTargetView* targets[] = {graphicsKeyTargetView_.get()};
     context_->OMSetRenderTargets(1, targets, nullptr);
@@ -3968,15 +4087,152 @@ class D3D11Compositor final : public ICompositor {
     context_->OMSetBlendState(blendState_.get(), nullptr, 0xffffffffu);
     context_->RSSetState(rasterizerState_.get());
     backdropsEnabled_ = false;  // P9: no true backdrop exists in a key (drawBackdrops)
+    const ResolvedLayer* blackout = nullptr;
     for (const auto& layer : layers) {
+      if (layer.plan.programBlackout) blackout = &layer;
       if (!graphicsKeyLayerSelected(layer.plan)) continue;
       drawLayer(layer, plan);
+    }
+    // The key is Program-derived: Fade to black takes the graphics off it too.
+    // The FINISHED key (premultiplied fill and alpha) is scaled once by
+    // (1 - black): dst *= 1 - srcAlpha. Fading each graphic separately made
+    // overlapping graphics key too opaque mid-fade. Fully black -> transparent.
+    if (blackout && keyFadeBlendState_) {
+      const float black = compositorLayerOpacity(blackout->plan);
+      context_->OMSetBlendState(keyFadeBlendState_.get(), nullptr, 0xffffffffu);
+      drawSolidQuad(*blackout, plan, {0.f, 0.f, 1.f, 1.f}, 0xff000000u, black);
+      context_->OMSetBlendState(blendState_.get(), nullptr, 0xffffffffu);
     }
     backdropsEnabled_ = true;
     // Leave the Program target bound again for whatever follows this tick.
     ID3D11RenderTargetView* programTargets[] = {renderTargetView_.get()};
     context_->OMSetRenderTargets(1, programTargets, nullptr);
-    tap->submit(context_.get(), graphicsKeyTarget_.get(), frameNumber_);
+  }
+
+  // Studio key preview (docs/reference/ndi-graphics-key.md, "Studio key
+  // preview"). The graphics are composited at Program resolution into the key
+  // target (or the NDI key's composite of this same frame is reused), then
+  // scaled once into the 480x270 preview target and exported through a
+  // deferred D3DDecoupledExport. Drawing the graphics straight into 480x270
+  // would ask the overlay raster cache for a second, preview-sized raster of
+  // every graphic: new preparation work and budget beside Program's rasters.
+  ComPtrLite<ID3D11Texture2D> keyPreviewTarget_;
+  ComPtrLite<ID3D11RenderTargetView> keyPreviewTargetView_;
+  ComPtrLite<ID3D11ShaderResourceView> keyPreviewSourceView_;  // SRV over graphicsKeyTarget_
+  ID3D11Texture2D* keyPreviewSourceFrom_ = nullptr;             // detects key target recreation
+  std::unique_ptr<D3DDecoupledExport> keyPreviewExport_;
+  std::thread::id keyPreviewExportCaller_;
+  uint64_t keyPreviewEpoch_ = 0;
+  GraphicsKeyPreviewCadence keyPreviewCadence_;
+  GraphicsKeyPreviewObservation keyPreviewObservation_;
+
+  bool ensureGraphicsKeyPreviewTarget() {
+    if (keyPreviewTarget_) return true;
+    D3D11_TEXTURE2D_DESC desc{};
+    desc.Width = kGraphicsKeyPreviewWidth;
+    desc.Height = kGraphicsKeyPreviewHeight;
+    desc.MipLevels = 1;
+    desc.ArraySize = 1;
+    desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    desc.SampleDesc.Count = 1;
+    desc.Usage = D3D11_USAGE_DEFAULT;
+    desc.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+    if (FAILED(device_->CreateTexture2D(&desc, nullptr, keyPreviewTarget_.put())) ||
+        FAILED(device_->CreateRenderTargetView(keyPreviewTarget_.get(), nullptr, keyPreviewTargetView_.put()))) {
+      keyPreviewTarget_ = {};
+      keyPreviewTargetView_ = {};
+      return false;
+    }
+    ++keyPreviewObservation_.allocations;
+    return true;
+  }
+
+  // Lease gone. Runs on the first tick without the plan flag (and again on a
+  // later tick only if the exporter could not be handed to retirement yet).
+  void releaseGraphicsKeyPreview() {
+    keyPreviewTarget_ = {};
+    keyPreviewTargetView_ = {};
+    keyPreviewSourceView_ = {};
+    keyPreviewSourceFrom_ = nullptr;
+    keyPreviewCadence_.reset();
+    // Never destroy the exporter here: that joins its worker on this thread.
+    // Bounded retirement owns the join; if it is full, retry next tick.
+    if (keyPreviewExport_) (void)retireExporter(keyPreviewExport_);
+  }
+
+  void renderGraphicsKeyPreview(const CompositorRenderPlan& plan, const std::vector<ResolvedLayer>& layers,
+                                bool keyComposited) {
+    const bool graphicsOnProgram = std::any_of(layers.begin(), layers.end(),
+        [](const ResolvedLayer& layer) { return graphicsKeyLayerSelected(layer.plan); });
+    const auto action = keyPreviewCadence_.next(graphicsOnProgram);
+    if (action == GraphicsKeyPreviewCadence::Action::Skip) return;
+    if (!ensureGraphicsKeyPreviewTarget()) return;
+    const float transparent[4] = {0.f, 0.f, 0.f, 0.f};
+    context_->ClearRenderTargetView(keyPreviewTargetView_.get(), transparent);
+    if (action == GraphicsKeyPreviewCadence::Action::Draw) {
+      if (!keyComposited) {
+        if (!ensureGraphicsKeyTarget(targetWidth_, targetHeight_)) return;  // backoff + log once
+        drawGraphicsKeyComposite(plan, layers);
+      }
+      if (keyPreviewSourceFrom_ != graphicsKeyTarget_.get()) {
+        keyPreviewSourceView_ = {};
+        keyPreviewSourceFrom_ = nullptr;
+        if (FAILED(device_->CreateShaderResourceView(graphicsKeyTarget_.get(), nullptr, keyPreviewSourceView_.put()))) return;
+        keyPreviewSourceFrom_ = graphicsKeyTarget_.get();
+      }
+      // One premultiplied pass-through draw scales the finished key into the
+      // preview: overlay shader (sampled * alpha 1), ONE/INV_SRC_ALPHA over
+      // the cleared target, so the preview keeps the key's premultiplied alpha.
+      const int savedWidth = targetWidth_, savedHeight = targetHeight_;
+      targetWidth_ = kGraphicsKeyPreviewWidth;
+      targetHeight_ = kGraphicsKeyPreviewHeight;
+      ID3D11RenderTargetView* targets[] = {keyPreviewTargetView_.get()};
+      context_->OMSetRenderTargets(1, targets, nullptr);
+      context_->IASetInputLayout(nullptr);
+      context_->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+      context_->VSSetShader(vertexShader_.get(), nullptr, 0);
+      context_->RSSetState(rasterizerState_.get());
+      setViewportFromRect({0.f, 0.f, 1.f, 1.f});
+      ResolvedLayer full;
+      full.plan.layerId = "graphics-key-preview";
+      const CompositorRenderPlan neutral;  // no grade on a pass-through scale
+      const bool constants = writeLayerConstants(full, neutral, 0xffffffffu, 1.f, 1.f, 1.f, 0.f, 0.f);
+      if (constants) {
+        context_->OMSetBlendState(premultipliedBlendState_.get(), nullptr, 0xffffffffu);
+        context_->PSSetShader(overlayPixelShader_.get(), nullptr, 0);
+        ID3D11ShaderResourceView* views[] = {keyPreviewSourceView_.get()};
+        ID3D11SamplerState* samplers[] = {samplerState_.get()};
+        context_->PSSetShaderResources(0, 1, views);
+        context_->PSSetSamplers(0, 1, samplers);
+        context_->Draw(3, 0);
+        ID3D11ShaderResourceView* nullViews[] = {nullptr};
+        context_->PSSetShaderResources(0, 1, nullViews);
+        context_->PSSetShader(pixelShader_.get(), nullptr, 0);
+        context_->OMSetBlendState(blendState_.get(), nullptr, 0xffffffffu);
+      }
+      targetWidth_ = savedWidth;
+      targetHeight_ = savedHeight;
+      ID3D11RenderTargetView* programTargets[] = {renderTargetView_.get()};
+      context_->OMSetRenderTargets(1, programTargets, nullptr);
+      if (!constants) return;
+      ++keyPreviewObservation_.draws;
+    } else {
+      ++keyPreviewObservation_.clears;
+    }
+    // #724: creating the exporter creates a D3D device; Deferred does that on
+    // the exporter's own thread. Until ready() the pass draws but exports
+    // nothing, and the cadence repeats a pending transparent frame.
+    if (!keyPreviewExport_) {
+      keyPreviewExport_ = std::make_unique<D3DDecoupledExport>(device_.get(), kGraphicsKeyPreviewWidth,
+          kGraphicsKeyPreviewHeight, "graphics-key-preview", D3DDecoupledExport::Creation::Deferred);
+      keyPreviewExportCaller_ = std::this_thread::get_id();
+      ++keyPreviewEpoch_;
+    }
+    if (!keyPreviewExport_->valid()) { (void)retireExporter(keyPreviewExport_); return; }
+    if (!keyPreviewExport_->ready()) return;
+    keyPreviewExport_->submit(context_.get(), keyPreviewTarget_.get(), frameNumber_);
+    keyPreviewCadence_.exported(action == GraphicsKeyPreviewCadence::Action::Clear);
+    ++keyPreviewObservation_.exports;
   }
   ComPtrLite<ID3D11Texture2D> layerTexture_;
   ComPtrLite<ID3D11ShaderResourceView> layerTextureView_;
@@ -4039,6 +4295,8 @@ class D3D11Compositor final : public ICompositor {
   bool sourceBudgetEnabled_ = false;
   mutable std::mutex programBufferMutex_;
   std::shared_ptr<D3DProgramBuffer> programBuffer_;
+  std::optional<ProgramBufferDiagnostics> programBufferFailure_;
+  std::chrono::steady_clock::time_point nextProgramBufferAttempt_{};  // compositor owner only
   const bool profileGpuSubmission_ = GpuSubmissionCpuScope::requested();
   uint64_t programBufferGeneration_ = 0;
   D3DProgramDisplayReader programDisplayReader_;

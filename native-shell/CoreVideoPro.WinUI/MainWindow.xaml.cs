@@ -169,7 +169,8 @@ public sealed partial class MainWindow : Window
             _controlServer = new OscControlServer(_controlSurface, new OscControlServerOptions
             {
                 ListenPort = port,
-                BindAddress = oscLan ? IPAddress.Any : IPAddress.Loopback
+                BindAddress = oscLan ? IPAddress.Any : IPAddress.Loopback,
+                RefusalLog = line => LaunchLog.Write("control: " + line)
             }, catalog);
             _controlServer.Start();
             LaunchLog.Write($"control: OSC server listening on {(oscLan ? "0.0.0.0" : "127.0.0.1")}:{_controlServer.BoundPort}");
@@ -220,9 +221,7 @@ public sealed partial class MainWindow : Window
         adapter = null;
         try
         {
-            var folder = Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "CoreVideoPro");
+            var folder = CoreVideoPro.MediaCore.Services.CoreVideoAppData.Root;
             var store = new ShowConfigStore(folder);
             _ohgConfigFolder = folder;
             _ohgEffectiveConfigPath = Path.Combine(folder, EffectiveConfigFileName);
@@ -426,7 +425,50 @@ public sealed partial class MainWindow : Window
             OhgSnapshotProjection.LookOptionsFromEngine(config.Engine),
             config.Shell.DriveHost);
         show.Attach(bridge);
+        // P1 Task 12: the tab's Question / Headline buttons drive the rail rows; with OHG on, the playlist carries them.
+        show.FeedRows = new StudioOhgFeedRows(ViewModel);
         ViewModel.OhgShow = show;
+        ViewModel.PropertyChanged += OnStudioPropertyForOhgFeedRows;
+        _ = EnsureOhgFeedRowsAsync();
+    }
+
+    private bool _ensuringOhgFeedRows;
+
+    /// <summary>P1 Task 12 fix round 1: on every strip change while OHG is on, re-read the rows' real on-air state for the
+    /// OHG tab, and add the Q&amp;A / Headline rows as soon as the core has reported templates (if they are still missing),
+    /// so the rows exist before the first in/out press rather than being created by it.</summary>
+    private void OnStudioPropertyForOhgFeedRows(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName != nameof(StudioViewModel.GraphicsStrip) || ViewModel.OhgShow is not { } show) return;
+        show.NotifyFeedRowsChanged();
+        var playout = ViewModel.GraphicsPlayout;
+        if (_ensuringOhgFeedRows || (playout.FeedRow(CoreVideoPro.MediaCore.Models.GraphicsPlaylistRow.QuestionFeed) is not null
+                && playout.FeedRow(CoreVideoPro.MediaCore.Models.GraphicsPlaylistRow.HeadlineFeed) is not null)) return;
+        _ = EnsureOhgFeedRowsOnceAsync();
+    }
+
+    private async Task EnsureOhgFeedRowsOnceAsync()
+    {
+        _ensuringOhgFeedRows = true;
+        try { await EnsureOhgFeedRowsAsync().ConfigureAwait(true); }
+        finally { _ensuringOhgFeedRows = false; }
+    }
+
+    /// <summary>Adds the Q&amp;A question and Headline rows when OHG is on. Before the core has reported its templates this
+    /// is refused and logged; the first feed data from the engine adds them then (StudioViewModelOhgFacade).</summary>
+    private async Task EnsureOhgFeedRowsAsync()
+    {
+        try
+        {
+            if (await ViewModel.GraphicsPlayout.EnsureFeedRowsAsync().ConfigureAwait(true) is { } refusal)
+            {
+                LaunchLog.Write($"ohg: feed rows not added yet — {refusal}");
+            }
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            LaunchLog.Write($"ohg: feed rows not added — {ex.Message}");
+        }
     }
 
     /// <summary>Drops the workspace VM and its bridge subscriptions. Null-safe and idempotent —
@@ -441,6 +483,7 @@ public sealed partial class MainWindow : Window
 
         // Cleared FIRST so the page cannot re-render against a view model that is being disposed
         // (Dispose unhooks the bridge events; a snapshot in flight would otherwise land on it).
+        ViewModel.PropertyChanged -= OnStudioPropertyForOhgFeedRows;
         ViewModel.OhgShow = null;
         show.Dispose();
     }
@@ -495,9 +538,7 @@ public sealed partial class MainWindow : Window
 
                     case OhgConfigApplySteps.Materialize:
                     {
-                        var folder = _ohgConfigFolder ?? Path.Combine(
-                            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                            "CoreVideoPro");
+                        var folder = _ohgConfigFolder ?? CoreVideoPro.MediaCore.Services.CoreVideoAppData.Root;
                         _ohgConfigFolder = folder;
                         _ohgEffectiveConfigPath ??= Path.Combine(folder, EffectiveConfigFileName);
                         Directory.CreateDirectory(folder);

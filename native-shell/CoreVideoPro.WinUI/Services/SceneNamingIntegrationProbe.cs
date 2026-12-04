@@ -116,7 +116,7 @@ internal static class SceneNamingIntegrationProbe
             grid.DataContext is SceneDisplayItem item && item.Id == builderTargetId && grid.ContextFlyout is MenuFlyout)) is not null);
         var builderMenu = (MenuFlyout)builderRow!.ContextFlyout;
         builderMenu.ShowAt(builderRow);
-        var builderRename = builderMenu.Items.OfType<MenuFlyoutItem>().Single(item => item.Text == "Rename scene");
+        var builderRename = builderMenu.Items.OfType<MenuFlyoutItem>().Single(item => item.Text == "Rename");
         await Eventually(() => builderRename.IsLoaded);
         ((IInvokeProvider)new MenuFlyoutItemAutomationPeer(builderRename).GetPattern(PatternInterface.Invoke)).Invoke();
         dialog = await OpenDialog(page.XamlRoot);
@@ -196,7 +196,7 @@ internal static class SceneNamingIntegrationProbe
             button.CommandParameter as string == catalogId && button.ContextFlyout is MenuFlyout)) is not null);
         var renameMenu = (MenuFlyout)sceneButton!.ContextFlyout;
         renameMenu.ShowAt(sceneButton);
-        var rename = renameMenu.Items.OfType<MenuFlyoutItem>().Single(item => item.Text == "Rename scene");
+        var rename = renameMenu.Items.OfType<MenuFlyoutItem>().Single(item => item.Text == "Rename");
         await Eventually(() => rename.IsLoaded);
         ((IInvokeProvider)new MenuFlyoutItemAutomationPeer(rename).GetPattern(PatternInterface.Invoke)).Invoke();
         dialog = await OpenDialog(stage.XamlRoot);
@@ -217,6 +217,64 @@ internal static class SceneNamingIntegrationProbe
             reloaded.Scenes.Single(scene => scene.Id == wallId).DynamicGallery!.GutterPercent == 2.25,
             "Restart lost a catalog/custom name, saved content, or scene identity");
         checks.Add("compiled Studio row rename preserves cue/on-air identity; starter and custom names survive a later save and a fresh application model");
+
+        // P6 Task 11: the Scene menu on the compiled Studio rail.
+        async Task<MenuFlyoutItem> SceneMenuItem(string sceneId, string textStart)
+        {
+            // The rail recycles its buttons, so the button is looked up by scene id on every request, and an item counts only while
+            // the open menu's target still belongs to that scene. A ShowAt that lands while the previous menu is still closing is
+            // dropped (pre-existing flake, reproduced on 1c43009a): ask again, at most once a second. A menu left open on a recycled
+            // button is closed before the retry (the retry used to wait for a closed menu that never came).
+            Button? Find() => Descendants(stage).OfType<Button>().FirstOrDefault(b => b.CommandParameter as string == sceneId && b.ContextFlyout is MenuFlyout);
+            Button? button = null;
+            await Eventually(() => (button = Find()) is not null);
+            var flyout = (MenuFlyout)button!.ContextFlyout;
+            flyout.ShowAt(button);
+            var retry = Stopwatch.StartNew();
+            MenuFlyoutItem? item = null;
+            try
+            {
+                await Eventually(() =>
+                {
+                    var ready = flyout.IsOpen && (flyout.Target as Button)?.CommandParameter as string == sceneId
+                        && (item = flyout.Items.OfType<MenuFlyoutItem>().FirstOrDefault(i => i.Text.StartsWith(textStart, StringComparison.Ordinal))) is { IsLoaded: true };
+                    if (ready || retry.ElapsedMilliseconds <= 1000) return ready;
+                    // Not usable after a second. A menu still open on a recycled button (its target now belongs to another scene, or
+                    // its items never loaded) is closed first, so the next poll reopens it on the button that holds this scene now.
+                    if (flyout.IsOpen) { flyout.Hide(); retry.Restart(); return false; }
+                    if (Find() is { } again) { retry.Restart(); button = again; flyout = (MenuFlyout)again.ContextFlyout; flyout.ShowAt(again); }
+                    return false;
+                });
+            }
+            catch (InvalidOperationException) { throw new InvalidOperationException("Scene menu '" + textStart + "' on " + sceneId + " did not open: open " + flyout.IsOpen + ", items " + string.Join(" | ", flyout.Items.OfType<MenuFlyoutItem>().Select(i => i.Text + (i.IsLoaded ? "" : " (not loaded)")))); }
+            return item!;
+        }
+        static void Click(MenuFlyoutItem item) => ((IInvokeProvider)new MenuFlyoutItemAutomationPeer(item).GetPattern(PatternInterface.Invoke)).Invoke();
+        var programBefore = studio.ActiveSceneId;
+        var cueTarget = studio.Scenes.First(scene => scene.Id != studio.PreviewSceneId && scene.Id != programBefore).Id;
+        var cueItem = await SceneMenuItem(cueTarget, "Cue to Preview");
+        Require(cueItem.IsEnabled, "Scene menu Cue to Preview is disabled: " + cueItem.Text);
+        Click(cueItem);
+        try { await Eventually(() => studio.PreviewSceneId == cueTarget); }
+        catch (InvalidOperationException) { throw new InvalidOperationException("Scene menu Cue to Preview did not cue " + cueTarget + ": Preview " + studio.PreviewSceneId + ", status '" + studio.CommandStatus + "'"); }
+        Require(studio.ActiveSceneId == programBefore, "Scene menu Cue to Preview changed Program");
+        checks.Add("scene-menu-cue-and-rename-leave-program");
+
+        var removeItem = await SceneMenuItem(programBefore, "Remove");
+        Require(!removeItem.IsEnabled && removeItem.Text.Contains("The on-air scene cannot be removed", StringComparison.Ordinal),
+            "On-air scene Remove… was enabled or lacked the policy reason: " + removeItem.Text);
+        Require(studio.Scenes.Any(scene => scene.Id == programBefore), "On-air scene vanished");
+        checks.Add("on-air-scene-remove-is-disabled-with-reason");
+
+        var editTarget = studio.Scenes.First(scene => scene.Id != programBefore && scene.Id != studio.PreviewSceneId).Id;
+        Click(await SceneMenuItem(editTarget, "Edit scene"));
+        await Eventually(() => studio.ActiveTab == StudioTab.Sources && studio.PreviewSceneId == editTarget);
+        Require(studio.ActiveSceneId == programBefore, "Scene menu Edit scene… changed Program");
+        checks.Add("scene-button-edit-scene-opens-scenes-on-that-scene");
+        studio.EditNavigation.Back();
+        studio.ActiveTab = StudioTab.Studio;
+        await Eventually(() => stage.IsLoaded);
+
         var otherCatalog = reloaded.Scenes.First(scene => scene.Id != catalogId && !scene.Id.StartsWith("custom-", StringComparison.Ordinal));
         var otherName = otherCatalog.Name;
         Require(reloaded.TryRenameScene(catalogId, "Temporary swap name", out _) &&

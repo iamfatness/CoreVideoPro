@@ -92,6 +92,7 @@ describe("ShowEngine construction", () => {
     expect(snap.overlays).toEqual({
       nameplates: [],
       question: null,
+      questionVisible: false,
       headline: null,
       headlineVisible: false
     });
@@ -2491,6 +2492,25 @@ describe("ShowEngine Mukana polling", () => {
       tag: "topic",
       votes: 3
     });
+  });
+
+  /** P1 Task 12 fix round 1: a Mukana gap (question -> none -> a new question) is data only. */
+  it("ANewQuestionArrivingNeverShowsOrHidesTheRow: a feed gap never moves the visibility request", async () => {
+    const { e, advance, flush, setQuestionBody } = mukanaEngine();
+    setQuestionBody(JSON.stringify({ q: { key: "k1", n: "Ann Lee", q: "Why?", tag: "", v: 0, ts: 1 } }));
+    e.setQuestionVisible(true);
+    const visibility: boolean[] = [];
+    for (const body of [null, JSON.stringify({}), JSON.stringify({ q: { key: "k2", n: "Bo", q: "And then?", tag: "", v: 0, ts: 2 } })]) {
+      if (body !== null) setQuestionBody(body);
+      advance(10_000);
+      await e.tick();
+      await flush();
+      await e.tick();
+      await flush();
+      visibility.push(e.snapshot().overlays.questionVisible);
+    }
+    expect(visibility).toEqual([true, true, true]);
+    expect(e.snapshot().overlays.question?.text).toBe("And then?");
   });
 
   /**

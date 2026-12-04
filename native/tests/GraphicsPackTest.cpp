@@ -99,6 +99,9 @@ TEST(GraphicsPack, ShippedPacksPassTheLint) {
     ++packs;
     const auto problems = lintGraphicsPack(utf8(entry.path()));
     EXPECT_TRUE(problems.empty()) << utf8(entry.path().filename()) << " fails the pack lint:" << joined(problems);
+    // Task 8.1: every shipped tile name plate draws a visible band behind the name.
+    const auto bands = lintGraphicsPackTileNames(utf8(entry.path()));
+    EXPECT_TRUE(bands.empty()) << utf8(entry.path().filename()) << " fails the tile name band rule:" << joined(bands);
   }
   EXPECT_GE(packs, 1) << "no shipped packs found";
 }
@@ -138,6 +141,13 @@ TEST(GraphicsPack, ShippedPackFontsMatchTheirPinnedChecksums) {
       {"minimal-line/fonts/Inter-Italic.ttf", "bbc051dd204b5019a1aa0bc0ae2aa8a05ab13e7a3f979fa357631dc7feb6833a"},
       {"minimal-line/fonts/Inter-Bold.ttf", "288316099b1e0a47a4716d159098005eef7c0066921f34e3200393dbdb01947f"},
       {"minimal-line/fonts/OFL.txt", "262481e844521b326f5ecd053e59b98c8b2da78c8ee1bdbb6e8174305e54935a"},
+      // Task 8.2: Studio Hour (the approved rail mockup's look).
+      {"studio-hour/fonts/BarlowCondensed-Medium.ttf", "262bd143292ce479ee0cd09a42b47ab173fca8e9c6eb5ed0b5c8a845bc371d17"},
+      {"studio-hour/fonts/BarlowCondensed-SemiBold.ttf", "7b619d14bc2327509a9ef32b0890f709626f7ecc9ff61191c2a4314c5499d2d9"},
+      {"studio-hour/fonts/BarlowCondensed-Bold.ttf", "e476562ec9c1e16cf16475895b511f08c804f438cc9a9f80a44ea50a0eeb5b65"},
+      {"studio-hour/fonts/Barlow-Medium.ttf", "f8906f762cb73dca441da034bc363b2d8e2e68bc10d5c05e58717646c20cc4b4"},
+      {"studio-hour/fonts/Barlow-SemiBold.ttf", "86577cb32f8abe3673db53ca0f4221e6856751a4f6730c867e00f720f8bb1fc5"},
+      {"studio-hour/fonts/OFL.txt", "186d750eb496a4c17a76385f82be6aea2ac1cf2de074a811d63786cf374ea73f"},
   };
   std::string mismatched;
   for (const auto& [file, digest] : pinned)
@@ -166,7 +176,7 @@ TEST(GraphicsPack, ReadsTheManifest) {
   EXPECT_EQ("Barlow Semi Condensed", manifest.fonts[1].family);
   EXPECT_EQ("fonts/BarlowSemiCondensed-SemiBold.ttf", manifest.fonts[1].file);
   EXPECT_EQ(600, manifest.fonts[1].weight);
-  ASSERT_EQ(8u, manifest.templates.size());
+  ASSERT_EQ(10u, manifest.templates.size());  // + the P4 tile name pair
   EXPECT_EQ("templates/anchor.json", manifest.templates[0]);
 }
 
@@ -273,6 +283,124 @@ TEST(GraphicsPack, LintChecksPaletteTokensAndValues) {
   EXPECT_TRUE(graphicsPackPaletteTokenKnown("brand.teamB"));
 }
 
+// Owner ruling 2026-12-03: a tile name plate always has a visible band behind the name, in every pack (Task 8.1).
+TEST(GraphicsPack, LintRequiresAVisibleBandBehindATileName) {
+  const auto compactOf = [](const PackCopy& pack) { return Json::parse(readFile(pack.root / "templates" / "tile-name-compact.json"))->asObject(); };
+  const auto writeCompact = [](const PackCopy& pack, const Json::Object& document) {
+    writeFile(pack.root / "templates" / "tile-name-compact.json", Json(document).stringify());
+  };
+  const auto layerIds = [](const Json::Array& layers) {
+    std::vector<std::string> ids;
+    for (const auto& layer : layers) ids.push_back(layer.getString("id"));
+    return ids;
+  };
+  {
+    PackCopy pack;
+    EXPECT_TRUE(lintGraphicsPackTileNames(utf8(pack.root)).empty()) << joined(lintGraphicsPackTileNames(utf8(pack.root)));
+  }
+  {
+    // Bare text: no rect under the name.
+    PackCopy pack;
+    auto document = compactOf(pack);
+    Json::Array kept;
+    for (const auto& layer : document.at("layers").asArray()) if (layer.getString("type") == "text") kept.push_back(layer);
+    document["layers"] = kept;
+    writeCompact(pack, document);
+    const auto problems = lintGraphicsPackTileNames(utf8(pack.root));
+    EXPECT_TRUE(mentions(problems, "templates/tile-name-compact.json: a tile name plate needs a band")) << joined(problems);
+    // Fix round 1 (M1): the band rule is not part of the pack lint, so the pack itself still passes.
+    EXPECT_TRUE(pack.lint().empty()) << joined(pack.lint());
+  }
+  {
+    // The band drawn over the name instead of under it is not a band behind the name.
+    PackCopy pack;
+    auto document = compactOf(pack);
+    Json::Array texts, rects;
+    for (const auto& layer : document.at("layers").asArray()) (layer.getString("type") == "text" ? texts : rects).push_back(layer);
+    for (const auto& rect : rects) texts.push_back(rect);
+    document["layers"] = texts;
+    ASSERT_EQ("name-text", layerIds(texts).front());
+    writeCompact(pack, document);
+    EXPECT_TRUE(mentions(lintGraphicsPackTileNames(utf8(pack.root)), "a tile name plate needs a band")) << joined(lintGraphicsPackTileNames(utf8(pack.root)));
+  }
+  {
+    // A band in a colour the default palette makes transparent is not visible.
+    PackCopy pack;
+    auto document = compactOf(pack);
+    Json::Array layers = document.at("layers").asArray();
+    for (auto& layer : layers) {
+      if (layer.getString("id") != "name-bar") continue;
+      auto object = layer.asObject();
+      object["fill"] = Json::Object{{"token", "brand.primary"}};
+      layer = Json(object);
+    }
+    document["layers"] = layers;
+    writeCompact(pack, document);
+    auto palette = Json::parse(readFile(pack.root / "palettes" / "navy-red.json"))->asObject();
+    palette["brand.primary"] = "#0B1F3A00";
+    writeFile(pack.root / "palettes" / "navy-red.json", Json(palette).stringify());
+    const auto problems = lintGraphicsPackTileNames(utf8(pack.root));
+    EXPECT_TRUE(mentions(problems, "templates/tile-name-compact.json: the tile name band behind the name is not visible")) << joined(problems);
+  }
+  {
+    // Fix round 1 (M1): a band inside a group (no flow) is a band; its children sit at the group's x / y.
+    PackCopy pack;
+    auto document = compactOf(pack);
+    Json::Array layers, grouped;
+    for (const auto& layer : document.at("layers").asArray()) {
+      if (layer.getString("type") == "rect") {
+        auto child = layer.asObject();
+        child["x"] = child.at("x").asNumber() - 2;
+        grouped.push_back(Json(child));
+      } else layers.push_back(layer);
+    }
+    layers.insert(layers.begin(), Json(Json::Object{{"id", "band-group"}, {"type", "group"}, {"x", 2}, {"y", 0}, {"width", 398}, {"height", 52},
+        {"children", grouped}}));
+    document["layers"] = layers;
+    writeCompact(pack, document);
+    EXPECT_TRUE(lintGraphicsPackTileNames(utf8(pack.root)).empty()) << joined(lintGraphicsPackTileNames(utf8(pack.root)));
+  }
+}
+
+// Fix round 1 (M1): a tile name plate without a band rejects only the pack's tile name pair; the pack's other templates install and
+// load, and the pack row says why its tile names are missing.
+TEST(GraphicsPack, ATileNamePlateWithoutABandRejectsOnlyThePair) {
+  PackCopy pack;
+  auto document = Json::parse(readFile(pack.root / "templates" / "tile-name-compact.json"))->asObject();
+  Json::Array kept;
+  for (const auto& layer : document.at("layers").asArray()) if (layer.getString("type") == "text") kept.push_back(layer);
+  document["layers"] = kept;
+  writeFile(pack.root / "templates" / "tile-name-compact.json", Json(document).stringify());
+  std::vector<std::string> manifests;
+  std::string error, rejected;
+  ASSERT_TRUE(graphicsPackInstallManifests(utf8(pack.root), manifests, error, &rejected)) << error;
+  EXPECT_EQ(8u, manifests.size());  // 10 minus the tile name pair
+  for (const auto& manifest : manifests) EXPECT_EQ(std::string::npos, manifest.find("\"tileName\"")) << manifest.substr(0, 120);
+  EXPECT_NE(std::string::npos, rejected.find("a tile name plate needs a band")) << rejected;
+  GraphicsInstances state{"test-core"};
+  ASSERT_TRUE(state.loadBuiltInPacks(utf8(pack.base)));
+  const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+  const Json* row = nullptr;
+  while (std::chrono::steady_clock::now() < until) {
+    state.observe({});
+    const auto* packs = state.snapshot().get("templatePacks");
+    if (packs && !packs->asArray().empty()) { row = &packs->asArray().front(); break; }
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  }
+  ASSERT_TRUE(row != nullptr);
+  const auto snapshot = state.snapshot();
+  const auto& packRow = snapshot.get("templatePacks")->asArray().front();
+  EXPECT_EQ("ready", packRow.getString("state")) << packRow.stringify();
+  EXPECT_NE(std::string::npos, packRow.getString("tileNamesRejected").find("needs a band")) << packRow.stringify();
+  bool anchor = false, tileName = false;
+  for (const auto& t : snapshot.get("templates")->asArray()) {
+    anchor = anchor || t.getString("templateId") == "news-signal-anchor";
+    tileName = tileName || t.getString("templateId").find("tile-name") != std::string::npos;
+  }
+  EXPECT_TRUE(anchor) << "the pack's other templates must still load";
+  EXPECT_FALSE(tileName) << "the band-less tile name pair must not be published";
+}
+
 TEST(GraphicsPack, LintAllowsOnlySmallPngAssets) {
   PackCopy pack;
   static const std::string png("\x89PNG\r\n\x1a\n", 8);
@@ -326,7 +454,7 @@ TEST(GraphicsPack, InstallManifestsRefuseAPackThatFailsTheLint) {
   std::vector<std::string> manifests;
   std::string error;
   ASSERT_TRUE(graphicsPackInstallManifests(utf8(pack.root), manifests, error)) << error;
-  ASSERT_EQ(8u, manifests.size());
+  ASSERT_EQ(10u, manifests.size());  // + the P4 tile name pair
   EXPECT_NE(manifests[0].find("news-signal-anchor"), std::string::npos);
   fs::remove(pack.root / "fonts" / "OFL.txt");
   EXPECT_FALSE(graphicsPackInstallManifests(utf8(pack.root), manifests, error));

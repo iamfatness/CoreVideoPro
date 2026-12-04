@@ -315,6 +315,7 @@ class Layout {
   }
   bool hasUnanimatedLayer() const { return hasUnanimatedLayer_; }
   bool hasCrawl() const { return hasCrawl_; }
+  const std::string& crawlItemsField() const { return crawlItemsField_; }
  private:
   Json resolve(const Json* value, const std::string& type) {
     need(value != nullptr, "template-property-required");
@@ -517,6 +518,7 @@ class Layout {
     const double gap = quantity(node, "gap", 0, 512, 48);
     const auto* items = node.get("items");
     need(items && items->isObject() && items->get("field"), "template-crawl-items-field");
+    if (items->get("field")->isString()) crawlItemsField_ = items->get("field")->asString();
     const auto value = resolve(items, "string");
     need(value.isString() && value.asString().size() <= 4096, "template-crawl-items");
     const auto list = Json::parse(value.asString());
@@ -899,6 +901,7 @@ class Layout {
   std::set<const Json*> measuredNodes_;
   bool hasUnanimatedLayer_ = false;
   bool hasTable_ = false, hasCrawl_ = false;
+  std::string crawlItemsField_;
   size_t layerUnits_ = 0;
   size_t backdrops_ = 0;
   std::set<std::string> declared_, ids_; size_t nodes_ = 0; GraphicsDrawing* draw_ = nullptr;
@@ -1095,6 +1098,7 @@ std::shared_ptr<const GraphicsTemplate> GraphicsTemplate::load(const std::string
     }
     motion.anyFollows = motion.inFollows || motion.outFollows;
     motion.crawl = layout.hasCrawl();
+    motion.crawlItemsField = layout.crawlItemsField();
     for (const auto& field : fields->asArray()) if (boolean(field,"required"))
       need(analysis.usedFields.count(field.getString("id")) != 0,"required-template-field-unused");
     const auto canonical = d.stringify(); definition->hash_ = modules::hashing::sha256(reinterpret_cast<const uint8_t*>(canonical.data()), canonical.size());
@@ -1144,6 +1148,21 @@ std::shared_ptr<GraphicsBackdropSet> collectBackdrops(const GraphicsDrawing& dra
   }
   return set;
 }
+// Items in a crawl's field value: the length of the JSON array the string holds (1..64), else the template maximum (64). Reads at
+// most 4096 bytes; called only while a crawl is still waiting for its preparation.
+uint64_t crawlItemCount(const GraphicsTemplateInput& input) {
+  constexpr uint64_t maximum = 64;
+  const auto& field = input.definition ? input.definition->motionSummary().crawlItemsField : std::string{};
+  if (field.empty()) return maximum;
+  const auto* value = input.fields.isObject() ? input.fields.get(field) : nullptr;
+  const auto defaults = value ? rpc::Json{} : input.definition->defaultFields();
+  if (!value && defaults.isObject()) value = defaults.get(field);
+  if (!value || !value->isString() || value->asString().size() > 4096) return maximum;
+  const auto list = rpc::Json::parse(value->asString());
+  if (!list || !list->isArray() || list->asArray().empty()) return maximum;
+  return std::min<uint64_t>(maximum, list->asArray().size());
+}
+
 uint64_t overlayAdmissionBytes(const GraphicsTemplateInput* input, int width, int height) {
   const uint64_t raster = uint64_t(std::max(width, 0)) * uint64_t(std::max(height, 0)) * 8;
   if (!input || !input->definition || input->definition->height() <= 0) return raster;
@@ -1155,7 +1174,9 @@ uint64_t overlayAdmissionBytes(const GraphicsTemplateInput* input, int width, in
   // crawl item is its own run and splits its surrounding run once more. A
   // staggered text layer's pieces are units too (P6), each one more run.
   const uint64_t units = uint64_t(motion.units) + uint64_t(motion.staggerUnits);
-  const uint64_t maxRuns = (layered ? 2 * units + 1 : 1) + (motion.crawl ? 64 + 1 : 0);
+  // W6 fix round 1: one run per item the crawl actually holds (the fields' JSON list; 64 when it cannot be read). Counting the 64-item
+  // maximum made a short crawl at 4K ask for the whole 256 MiB cache, which the worker refuses whenever any other graphic is resident.
+  const uint64_t maxRuns = (layered ? 2 * units + 1 : 1) + (motion.crawl ? crawlItemCount(*input) + 1 : 0);
   const auto maxHeight = std::min<uint64_t>(16384, maxRuns * (uint64_t(height) + 3) - 2);
   const double sourceWidth = motion.crawl ? 8192. : definition.width();  // bounds and crawl items are <= 8192
   const auto maxWidth = uint64_t(std::min(16384., 1 + std::ceil(height * sourceWidth / definition.height())));

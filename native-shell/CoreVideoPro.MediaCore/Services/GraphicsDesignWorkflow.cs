@@ -102,8 +102,10 @@ public sealed class GraphicsDesignWorkflow
 
     /// <summary>Save the private template edits as the design's next version. A look that is not a
     /// design first becomes the new design "&lt;look&gt; copy"; the draft moves onto that design (keeping
-    /// the edits) before its first save, so a failed save is retried into the same design.</summary>
-    public async Task<GraphicsDesignResult> SaveAsync()
+    /// the edits) before its first save, so a failed save is retried into the same design. A non-null result of
+    /// <paramref name="accept"/> refuses the save after the install (<see cref="GraphicsDesignService.SaveAsync"/>): nothing is stored
+    /// and the edits stay in the draft.</summary>
+    public async Task<GraphicsDesignResult> SaveAsync(Func<NativeGraphicsTemplate, string?>? accept = null)
     {
         if (_session.Busy) return new(false, "Graphics is busy. Try Save again in a moment.", null, null);
         if (_session.Draft is not { Declarative: true } draft || _session.TemplateDocument is not { } document)
@@ -126,7 +128,7 @@ public sealed class GraphicsDesignWorkflow
         } else if (draft.Scratch is null) return new(true, "No design changes to save.", design, _session.Template);
         // The values typed into the draft are not part of the template: carry them onto the saved version.
         var typed = _session.Draft ?? draft;
-        var saved = await _designs.SaveAsync(design.DesignId, document);
+        var saved = await _designs.SaveAsync(design.DesignId, document, accept: accept);
         if (!saved.Ok || saved.Design is null)
             return saved with { Design = design, Message = prefix.Length > 0 ? prefix + "your edits were not saved: " + saved.Message : saved.Message };
         var reopened = await _designs.OpenAsync(saved.Design.DesignId);
@@ -155,8 +157,14 @@ public sealed class GraphicsDesignWorkflow
         return await SaveToRowAsync(zoomLowerThirds: true);
     }
 
+    /// <summary>Why Save to playlist (or Use for Zoom lower thirds) refuses a linked Tile names plate: the Tile names row is re-pinned only
+    /// through <see cref="GraphicsTileNamesDesigns.SaveToRowAsync"/>, which checks the contract and budget and pins both plates.</summary>
+    public const string TileNamesPlateRefusal = "This design is a Tile names plate. Use Save to Tile names to save it and put it on the Tile names row; nothing was saved.";
+
     private async Task<GraphicsDesignResult> SaveToRowAsync(bool zoomLowerThirds)
     {
+        await _library.LoadAsync();
+        if (DesignFor(_session.Draft) is { TileName: not null } plate) return new(false, TileNamesPlateRefusal, plate, null);
         var saved = await SaveAsync();
         if (!saved.Ok || saved.Design is not { } design) return saved;
         if (saved.Template is not { } template || template.TemplateId != design.TemplateId || template.TemplateVersion != design.TemplateVersion
@@ -164,6 +172,12 @@ public sealed class GraphicsDesignWorkflow
             return saved with { Ok = false, Message = saved.Message + " Not added to the playlist: open the design again, then Save to playlist." };
         var rows = _library.Document.Playlist;
         var target = zoomLowerThirds ? rows.FirstOrDefault(r => r.Kind == GraphicsPlaylistRow.Guest) : rows.FirstOrDefault(r => r.TemplateId == design.TemplateId);
+        // A Tile names row only takes a tile name style; a design reaches it only through Save to Tile names (W3), so the row is left
+        // as it is (owner bug 2026-11-30).
+        if (target?.Kind == GraphicsPlaylistRow.TileNames && GraphicsDesignIds.IsDesignTemplateId(template.TemplateId))
+            return saved with { Ok = false, Message = saved.Message + $" Not added to the playlist: {target.Name} changes only through Save to Tile names." };
+        if (GraphicsTileNamesEdits.TemplateRefusal(target, template) is { } refusal)
+            return saved with { Ok = false, Message = saved.Message + " Not added to the playlist: " + refusal };
         var row = PlaylistRow(design, template, draft, rows, target);
         if (zoomLowerThirds && row.Kind != GraphicsPlaylistRow.Guest) row = row with { Kind = GraphicsPlaylistRow.Guest, FollowSources = true };
         if (!await _library.SavePlaylistAsync(GraphicsBuilder.Upsert(rows, row)))
@@ -171,7 +185,7 @@ public sealed class GraphicsDesignWorkflow
         await _designs.ReleaseAsync(design.TemplateId); // the version the row pinned before is now unused
         if (zoomLowerThirds)
             return saved with { Message = saved.Message + $" \"{design.Name}\" is now the Zoom lower third: LT, the lower-third hotkeys and automation use it (playlist row \"{row.Name}\"). After more edits, Save to playlist updates it." };
-        return saved with { Message = saved.Message + $" \"{row.Name}\" is in the playlist{(row.Hotkey.Length > 0 ? " on " + row.Hotkey : "")}. Show it from Operate when you want it on air." };
+        return saved with { Message = saved.Message + $" \"{row.Name}\" is in the playlist{(row.Hotkey.Length > 0 ? " on " + row.Hotkey : "")}. Show it from the Studio rail when you want it on air." };
     }
 
     /// <summary>The F-key Save to playlist will use: the design's existing row's key, else the next free one ("" when all twelve are taken).</summary>
@@ -194,6 +208,8 @@ public sealed class GraphicsDesignWorkflow
         // Text typed on the Operate row survives the re-pin (re-review I1); see GraphicsRowFields.KeepTyped.
         var row = GraphicsRowFields.KeepTyped(GraphicsBuilder.RowFrom(kind, template, draft, existing?.Name ?? design.Name, hotkey, existing?.PlayOutAfterMs ?? (lowerThird ? 8000 : 0),
             existing?.FollowSources ?? lowerThird, rows, existing, existing?.Motion, existing?.Variants, existing?.Clock, existing?.MotionSpeed), existing);
+        // The row's own colours (Manage) survive a re-pin; the Designer's draft carries none of its own unless the operator chose some there.
+        if (draft.Declarative && draft.BrandOverrides is null && existing?.BrandOverrides is { } own) row = row with { BrandOverrides = own };
         if (GraphicsDataTable.Binding(design.Definition) is not { } binding) return row;
         if (existing?.DataBinding is not { } pinned || pinned.SourceId != binding.SourceId)
             return row with { DataBinding = binding };

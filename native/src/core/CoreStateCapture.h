@@ -183,6 +183,7 @@ class CoreStateCapture {
   decltype(MediaCore::renderedProgramSources_) renderedProgramSources_;
   decltype(MediaCore::renderedPreviewSources_) renderedPreviewSources_;
   decltype(MediaCore::sourceSheet_) sourceSheet_;
+  const char* graphicsKeyPreviewState_ = "unsupported";
   decltype(MediaCore::renderedSceneAttributionState_) renderedSceneAttributionState_;
   decltype(MediaCore::renderedSceneAttributionTicks_) renderedSceneAttributionTicks_;
   decltype(MediaCore::routeCount_) routeCount_;

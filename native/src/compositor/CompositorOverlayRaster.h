@@ -45,6 +45,8 @@ namespace corevideo::modules {
 
 class CompositorOverlayRaster {
  public:
+  // The shared overlay preparation cache budget (one cache per D3D11 adapter).
+  static constexpr uint64_t kPreparationBudgetBytes = 256ull * 1024 * 1024;
   CompositorOverlayRaster();
   ~CompositorOverlayRaster();
   void beginFrame() {
@@ -64,6 +66,8 @@ class CompositorOverlayRaster {
   void setPrimitiveCacheEnabled(bool enabled) { primitiveCacheEnabled_.store(enabled, std::memory_order_relaxed); }
   // Read only while no preparation runs (tests).
   compositor::PrimitiveRasterCache::Counters primitiveCacheCounters() const { return primitiveCache_.counters(); }
+  // Admission and completion counters of the preparation cache (tests and diagnostics; safe at any time).
+  auto preparationCounters() const { return cache_.counters(); }
   // The exact cache key of one plain text draw call (public for its tests).
   static std::string textCacheKey(const graphics::GraphicsPrimitive& p, float scale, float offsetX, float offsetY, D2D1_SIZE_U size);
   // P9 glass plates of the last call's prepared raster; null when it has none.
@@ -140,6 +144,8 @@ class CompositorOverlayRaster {
                     float offsetX = 0, float offsetY = 0, bool cachePrimitives = false);
   bool drawVector(ID2D1RenderTarget* target, const graphics::GraphicsPrimitive& p);
   bool drawCachedText(ID2D1RenderTarget* target, const graphics::GraphicsPrimitive& p, float scale, float offsetX, float offsetY);
+  // True when DirectWrite draws this text as outlines (large sizes): such text is never cached (drawCachedText).
+  bool textDrawsAsOutline(const graphics::GraphicsPrimitive& p, float scale);
 
   // DirectWrite/D2D overlay raster cache: overlayContentSignature (FNV-1a over
   // text/brand/font/size, deliberately excluding animation state) -> rendered
@@ -181,6 +187,16 @@ class CompositorOverlayRaster {
   ComPtrLite<IWICImagingFactory> wicFactory_;
   std::string lastWarning_;
   std::shared_ptr<const std::string> sharedWarning_;
+  // Final review I3: the crawl-beyond-budget refusal text, built once per (items, charged bytes, retained) and reused on
+  // every frame the refusal holds, so the render thread does not allocate or format it per frame.
+  struct CrawlRefusalKey {
+    uint64_t items = 0, bytes = 0;
+    bool retained = false;
+    bool operator==(const CrawlRefusalKey&) const = default;
+  };
+  CrawlRefusalKey crawlRefusalKey_{};
+  std::shared_ptr<const std::string> crawlRefusal_;
+  const std::shared_ptr<const std::string>& crawlRefusalWarning(uint64_t items, uint64_t bytes, bool retained);
   std::string workerWarning_;
   bool pendingThisFrame_ = false, failedThisFrame_ = false;
   const char* lastState_ = "unprepared";

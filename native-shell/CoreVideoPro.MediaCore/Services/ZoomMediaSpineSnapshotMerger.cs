@@ -133,6 +133,7 @@ public static class ZoomMediaSpineSnapshotMerger
                     VideoOn = participant.VideoOn,
                     Talking = participant.Talking,
                     SharingScreen = participant.SharingScreen,
+                    IsMe = participant.IsMe,
                     NetworkQuality = participant.NetworkQuality
                 })
                 .ToList()

@@ -103,7 +103,7 @@ extension ShellTests {
                     "the generated catalog's supported set equals the platform file (regenerate if not)")
         let fileIds = (repoJSON("contracts/control.manifest.json")?["Actions"] as? [[String: Any]] ?? [])
             .compactMap { $0["Id"] as? String }
-        expectEqual(ControlCatalog.all.map(\.action.id), fileIds, "all 110 entries, Windows order")
+        expectEqual(ControlCatalog.all.map(\.action.id), fileIds, "all 129 entries, Windows order")
     }
 
     /// Authoring rule 10: drive every supported id through the REAL dispatcher.
@@ -143,7 +143,14 @@ extension ShellTests {
             expectEqual(json(response.body)["error"] as? String, expected, "\(id) says why, in the operator's words")
             checked += 1
         }
-        expectEqual(checked, 58, "110 - 52 unavailable ids checked (each slice updates this)")
+        // 2026-11-30 (graphics-operate): 127 Windows actions - 50 supported = 77 unavailable (75 blocked + 2 N/A).
+        // +17 blocked vs main: GFX x15 (slots.configure, cut.ties, group.trigger, playlist.slot.set,
+        // playlist.ties.set, slots.settings.set, show.export, show.import, row.toggle, row.update,
+        // tileNames.fixName, tileNames.person.set, palette.updateOnAir, layout.cancel, data.publish),
+        // STU x2 (ui.edit.open, ui.edit.back). Supported stays 50.
+        // 2026-12-01 (graphics-operate W3/W4): +2 blocked GFX (ui.graphics.tileNames.design, graphics.show.next) = 129 - 50 = 79.
+        // 2026-12-03 merge of main (RC7 +2 supported, 52): 129 - 52 = 77 (75 blocked + 2 N/A).
+        expectEqual(checked, 77, "129 - 52 unavailable ids checked (each slice updates this)")
         expectEqual(surface.invocations.count, 0, "an unavailable action never reaches the surface")
         let bogus = route(router, "POST", "/invoke", #"{"action":"bogus.id"}"#)
         expectEqual(bogus.status, 400, "an id in neither file keeps Windows' 400")

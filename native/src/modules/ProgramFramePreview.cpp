@@ -30,6 +30,13 @@ bool layerTextContains(const CompositorRenderPlanLayer& layer, const std::string
 }
 
 int semanticLayerDepth(const CompositorRenderPlanLayer& layer) {
+  // Fade to black covers EVERYTHING on Program: video, graphics, lower thirds,
+  // captions. Depth ranks before order, so the black must outrank every
+  // semantic depth; an INT_MAX order alone left it at plain-video depth
+  // (1000) and every graphic drew over it (owner bug, 1.3.0).
+  if (layer.programBlackout) {
+    return 1000000;
+  }
   if (compositorLayerIsLowerThird(layer)) {
     return 3000;
   }

@@ -93,6 +93,7 @@ public sealed class CoreObservationModel
     public JsonElement? ProgramSourceAdmission => Get("programSourceAdmission");
     public JsonElement? DeliveryEvidence => Get("deliveryEvidence");
     public JsonElement? Graphics => Get("graphics");
+    public JsonElement? GraphicsKeyPreview => Get("graphicsKeyPreview");
     public JsonElement? SourceSheet => Get("sourceSheet");
     public JsonElement? PreviewFrame => Get("previewFrame");
     public JsonElement? ColourSample => Get("colourSample");
@@ -198,6 +199,7 @@ public sealed class CoreObservationModel
         "programSourceAdmission" => view switch { View.Typed => 0, View.Qualification => 1, _ => 1 },
         "deliveryEvidence" => view switch { View.Typed => 1, View.Qualification => 1, _ => 1 },
         "graphics" => view switch { View.Typed => 1, View.Qualification => 1, _ => 1 },
+        "graphicsKeyPreview" => view switch { View.Typed => 1, View.Qualification => 1, _ => 1 },
         "sourceSheet" => view switch { View.Typed => 0, View.Qualification => 1, _ => 1 },
         "previewFrame" => view switch { View.Typed => 0, View.Qualification => 1, _ => 1 },
         "colourSample" => view switch { View.Typed => 1, View.Qualification => 0, _ => 0 },

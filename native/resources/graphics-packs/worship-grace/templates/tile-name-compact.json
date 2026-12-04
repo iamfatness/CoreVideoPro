@@ -1,0 +1,120 @@
+{
+ "schemaVersion": 1,
+ "templateId": "worship-grace-tile-name-compact",
+ "templateVersion": 1,
+ "name": "Worship Grace tile name (compact)",
+ "family": "lower-third",
+ "canvas": {
+  "width": 1920,
+  "height": 1080
+ },
+ "bounds": {
+  "width": 400,
+  "height": 56
+ },
+ "brandTokens": [
+  "brand.accent",
+  "brand.onPrimary",
+  "brand.primary",
+  "brand.surface"
+ ],
+ "fields": [
+  {
+   "id": "name",
+   "type": "string",
+   "default": "Ada Otieno",
+   "bindable": true,
+   "maxLength": 128,
+   "required": true
+  }
+ ],
+ "layers": [
+  {
+   "id": "wash",
+   "type": "rect",
+   "x": 0,
+   "y": 0,
+   "width": 400,
+   "height": 56,
+   "fill": {
+    "type": "linear",
+    "angle": 180,
+    "stops": [
+     {
+      "color": {
+       "token": "brand.surface"
+      },
+      "offset": 0
+     },
+     {
+      "color": {
+       "token": "brand.primary"
+      },
+      "offset": 0.55
+     },
+     {
+      "color": {
+       "token": "brand.primary"
+      },
+      "offset": 1
+     }
+    ]
+   }
+  },
+  {
+   "id": "name-text",
+   "type": "text",
+   "x": 16,
+   "y": 4,
+   "width": 368,
+   "height": 42,
+   "text": {
+    "field": "name"
+   },
+   "font": "Cormorant Garamond",
+   "fontSize": 34,
+   "fontWeight": 600,
+   "lineHeight": 1.2,
+   "color": {
+    "token": "brand.onPrimary"
+   },
+   "align": "center",
+   "maxLines": 1,
+   "overflow": "ellipsis"
+  },
+  {
+   "id": "rule",
+   "type": "rect",
+   "x": 140,
+   "y": 46,
+   "width": 120,
+   "height": 2,
+   "fill": {
+    "token": "brand.accent"
+   }
+  }
+ ],
+ "animations": {
+  "in": {
+   "type": "fade",
+   "durationMs": 800,
+   "easing": "ease-in-out"
+  },
+  "out": {
+   "type": "fade",
+   "durationMs": 560,
+   "easing": "ease-in-out"
+  }
+ },
+ "defaultPlacement": {
+  "anchor": "lower-center",
+  "x": 0,
+  "y": -16,
+  "scale": 1
+ },
+ "metadata": {
+  "pack": "worship-grace",
+  "generator": "scripts/graphics/generate-style-packs.py",
+  "tileName": "compact"
+ }
+}

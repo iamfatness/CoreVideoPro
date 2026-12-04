@@ -11,18 +11,14 @@ namespace CoreVideoPro.WinUI.Controls;
 
 public sealed partial class GraphicsWorkspaceControl
 {
-    public event EventHandler? ExistingControlsRequested;
     private readonly StackPanel _contentControls = new() { Spacing = 12 }, _styleControls = new() { Spacing = 12 },
         _layoutControls = new() { Spacing = 12 }, _motionControls = new() { Spacing = 12 };
     private StackPanel _inspectorTarget = null!;
     private readonly SplitView _tools = new() { DisplayMode = SplitViewDisplayMode.Overlay, PanePlacement = SplitViewPanePlacement.Right, OpenPaneLength = 560, IsPaneOpen = false };
     private readonly ScrollViewer _toolScroll = new() { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
     private readonly TextBlock _toolTitle = new() { FontSize = 18 }, _selectionTitle = new() { FontSize = 16 },
-        _selectionSummary = new() { FontSize = 11, TextTrimming = TextTrimming.CharacterEllipsis },
-        _assignmentCaption = new() { FontSize = 11, TextTrimming = TextTrimming.CharacterEllipsis };
+        _selectionSummary = new() { FontSize = 11, TextTrimming = TextTrimming.CharacterEllipsis };
     private readonly Dictionary<string, FrameworkElement> _toolPanels = new(StringComparer.Ordinal);
-    private readonly CheckBox _studioFollowSource = new() { Content = "Use the Program source name and title in Studio", IsChecked = true };
-    private readonly TextBlock _studioTextHelp = Copy("");
     private readonly Button _editGuestText = ChromeButton("Edit source names in Sources →");
     private readonly TextBox _cueSearch = new() { PlaceholderText = "Find a cue" };
     private readonly TextBlock _cueRackTitle = new() { Text="Show cues", FontSize=16 };
@@ -33,14 +29,11 @@ public sealed partial class GraphicsWorkspaceControl
     private int _activeInspectorTab;
     private bool _advancedGraphicsControls;
     private readonly Button _customizeGraphic = ChromeButton("Customize layout & motion");
-    private Button _useInStudioButton = null!;
     private Button _goToStudioButton = null!;
     private readonly Grid _transport = new() { ColumnSpacing = 8, Padding = new Thickness(12, 8, 12, 8) };
 
     private void BuildWorkspace()
     {
-        _studioFollowSource.Checked += (_, _) => RefreshStudioTextHelp();
-        _studioFollowSource.Unchecked += (_, _) => RefreshStudioTextHelp();
         _editGuestText.Click += (_, _) => { RememberStarterEdits(); if (Studio is not null) Studio.ActiveTab = StudioTab.Sources; };
         _inspectorTarget = _contentControls;
         _body.RowDefinitions.Add(new() { Height = new GridLength(1, GridUnitType.Star) });
@@ -116,23 +109,12 @@ public sealed partial class GraphicsWorkspaceControl
         var tabStrip = new ScrollViewer { Content = tabs, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollMode = ScrollMode.Enabled, VerticalScrollBarVisibility = ScrollBarVisibility.Disabled, VerticalScrollMode = ScrollMode.Disabled };
         Grid.SetRow(tabStrip, 1); inspector.Children.Add(tabStrip); Grid.SetRow(_inspectorBodies, 2); inspector.Children.Add(_inspectorBodies); SelectInspectorTab(0);
         var assignment = _assignmentPanel;
-        assignment.Children.Add(_assignmentCaption);
-        _useInStudioButton = Action("Use in Studio", async () => {
-            if(_starterAdding || Studio is null)return;
-            if(_activeStarter is not null)await AddStarterToShowAsync(useInStudio:true);
-            else {
-                foreach (var binding in _textFields.ToArray()) binding.CommitPending();
-                var assigned=await Studio.AssignGraphicsLookToStudioAsync(_studioFollowSource.IsChecked==true);
-                _starterFeedback.Text=assigned?"Look assigned. Go to Studio and use LT in when you want names on air.":Studio.GraphicsLibrary.Status;
-                Refresh();
-            }
-        });
-        _useInStudioButton.Background=Brush(0x91,0xE3,0xBC);_useInStudioButton.Foreground=Brush(0x10,0x23,0x1A);
-        assignment.Children.Add(_useInStudioButton);
+        // P1 Task 10 review: the Studio-look assignment UI (Use in Studio, the Studio look caption, the follow-source
+        // checkbox, Remove Studio assignment) was removed. The Studio Lower third button plays the playlist's Guest row,
+        // so an assigned look had no effect on air. A stored assignment is ignored.
         assignment.Children.Add(_assignmentHelp);
         _goToStudioButton=Action("Go to Studio",()=>{if(Studio is not null)Studio.ActiveTab=StudioTab.Studio;return Task.CompletedTask;});
         assignment.Children.Add(_goToStudioButton);
-        ToolTipService.SetToolTip(_useInStudioButton, "Pin this draft for Studio's next Show. Current Program is unchanged.");
         Grid.SetRow(assignment, 3); inspector.Children.Add(assignment);
         _undoButton = Action("Undo draft", () => { _session?.Undo(); return Task.CompletedTask; }); Grid.SetRow(_undoButton, 4); inspector.Children.Add(_undoButton);
         var inspectorBorder = Panel(inspector); Grid.SetColumn(inspectorBorder, 2); _body.Children.Add(inspectorBorder);
@@ -159,12 +141,10 @@ public sealed partial class GraphicsWorkspaceControl
         manage.Children.Add(Action("Use selected saved style in draft", () => { if (_styles.SelectedItem is string name) _savedLibrary?.ApplyStyle(name); return Task.CompletedTask; }));
         manage.Children.Add(Action("Use current brand look in draft", () => { if (Studio is not null) _session?.SetStyle(Studio.Overlays.AppliedAppearance); return Task.CompletedTask; }));
         manage.Children.Add(Action("Cue and package management", () => { OpenIndividualGraphics(); return Task.CompletedTask; }));
-        manage.Children.Add(Action("Existing overlay controls", () => { _tools.IsPaneOpen = false; ExistingControlsRequested?.Invoke(this, EventArgs.Empty); return Task.CompletedTask; }));
-        manage.Children.Add(Action("Remove Studio assignment", async () => { if (_savedLibrary is not null) await _savedLibrary.ClearStudioLowerThirdAsync(); }));
         _toolPanels["manage"] = manage; _toolPanels["automation"] = _automationDrawer; _automationDrawer.IsExpanded = true;
         var help = new StackPanel { Spacing = 12 };
         help.Children.Add(Copy("Choose or create a cue. Content, Style, Layout and Motion edit a private draft. Cue prepares Preview; Show reveals a prepared cue; Update changes an on-air graphic. Hide affects the selected graphic; Clear removes managed graphics and inhibits automation."));
-        help.Children.Add(Copy("Use in Studio saves an independent copy for the existing Studio lower-third toggle. Browsing or editing another cue never changes that assignment. Reassigning while on air takes effect at the next Show. Loading an assignment never starts an output or arms automation."));
+        help.Children.Add(Copy("To put a graphic on air from Studio, add it to Show graphics, then Show it from the rail in Studio. The Studio Lower third button plays the Graphics playlist's Guest row."));
         help.Children.Add(Copy("Native revision and resource details")); help.Children.Add(_facts); _toolPanels["help"] = help;
         BuildStarters(root); SetGraphicsCustomization(false);
         var pane = new Grid { Padding = new Thickness(16), RowSpacing = 12 }; pane.RowDefinitions.Add(new() { Height = GridLength.Auto }); pane.RowDefinitions.Add(new() { Height = new GridLength(1, GridUnitType.Star) });
@@ -202,23 +182,13 @@ public sealed partial class GraphicsWorkspaceControl
     {
         _selectionTitle.Text = _activeStarter is not null && _starterPreviewIndex>=0 && _starterPreviewIndex<_starterDrafts.Count ? _starterDrafts[_starterPreviewIndex].Name : _session?.Selected?.Label is { Length: > 0 } name ? name : _session?.Template?.Name ?? "Choose a graphic";
         _selectionSummary.Text = _activeStarter is not null ? "Private sample · not added to your show" : _session?.Draft is not null ? (_session.Dirty ? "Private edits · not applied" : "Your graphic") : "Choose a show template or an existing graphic";
-        _assignmentCaption.Text = "Studio look: " + (Studio?.StudioAssignedLowerThirdLabel ?? "Not assigned");
-        _useInStudioButton.Content=_activeStarter is not null?"Use this look in Studio":"Use in Studio";
-        _useInStudioButton.IsEnabled = !_starterAdding && !_starterLogoImporting && Studio?.StudioLowerThirdBusy==false &&
-            (_activeStarter is not null ? _session is {Busy:false} : _session is { Busy: false, Selected: not null, Draft: not null, PreviewSample: "current" } && _session.Template?.Family == "lower-third");
-        _goToStudioButton.Visibility=_activeStarter is null && Studio?.StudioLowerThird.Assignment is not null?Visibility.Visible:Visibility.Collapsed;
-        ToolTipService.SetToolTip(_useInStudioButton,_activeStarter is not null?"Save the four graphics and assign the guest-introduction look to Studio. Nothing is shown on Program.":"Assign this draft to Studio's next LT in. Current Program is unchanged.");
+        _goToStudioButton.Visibility=_activeStarter is null?Visibility.Visible:Visibility.Collapsed;
         RefreshStudioTextHelp();
     }
     private void RefreshStudioTextHelp()
     {
         var relevant = _activeStarter is not null || _session?.Template?.Family == "lower-third";
-        _studioFollowSource.Visibility = _studioTextHelp.Visibility = relevant ? Visibility.Visible : Visibility.Collapsed;
-        var follows = _studioFollowSource.IsChecked == true;
-        _studioTextHelp.Text = follows
-            ? "Each LT in uses the current Program source name and secondary line from Sources. The names here are private examples."
-            : "Studio will use this graphic's text, including the sample name until you edit it. It will not use the Program source text.";
-        _editGuestText.Visibility = relevant && follows ? Visibility.Visible : Visibility.Collapsed;
+        _editGuestText.Visibility = relevant ? Visibility.Visible : Visibility.Collapsed;
     }
     private void BuildMotionControls()
     {

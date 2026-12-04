@@ -1,5 +1,6 @@
 #include "core/ProgramBlackout.h"
 #include "core/MediaCore.h"
+#include "modules/ProgramFramePreview.h"
 #include <gtest/gtest.h>
 
 using namespace corevideo;
@@ -44,4 +45,53 @@ TEST(ProgramBlackout, CorePersistsBlackAcrossSceneTakeAndReportsState) {
   state = core.sessionState();
   EXPECT_FALSE(state.get("programBlackout")->asBool());
   EXPECT_EQ(state.getNumber("programBlackoutOpacity"), 0);
+}
+// Owner bug (1.3.0): "the fade to black needs to be over everything, the
+// graphics are over it". The blackout was appended last with order INT_MAX,
+// but sortCompositorRenderPlan ranks a layer's SEMANTIC depth (overlay 2500,
+// lower third 3000) before its order, and the black layer (a sourceless fill)
+// ranked as plain video (1000): every graphic drew over the black. Both
+// compositors and the CPU preview draw in this sorted order.
+TEST(ProgramBlackout, SortedPlanDrawsTheBlackOverEveryGraphicKind) {
+  core::ProgramBlackout fade; fade.set(true, 0);
+  modules::CompositorRenderPlan plan;
+  plan.layers.push_back({"camera", "participant-video", "zoom:camera", "camera", 0, {0, 0, 1, 1}, 1});
+  modules::CompositorRenderPlanLayer graphic;  // a native graphics instance layer
+  graphic.layerId = "graphics:featured"; graphic.kind = "overlay"; graphic.order = 5;
+  graphic.hasOverlayContent = true; graphic.graphicsInstanceId = "featured";
+  plan.layers.push_back(graphic);
+  modules::CompositorRenderPlanLayer lowerThird = graphic;
+  lowerThird.layerId = "overlay:lower-third"; lowerThird.graphicsInstanceId.clear(); lowerThird.order = 6;
+  plan.layers.push_back(lowerThird);
+  modules::CompositorRenderPlanLayer caption = graphic;
+  caption.layerId = "caption"; caption.overlay.isCaption = true; caption.order = 7;
+  plan.layers.push_back(caption);
+  fade.append(plan);
+  const auto sorted = modules::sortCompositorRenderPlan(plan);
+  ASSERT_EQ(sorted.layers.size(), 5u);
+  EXPECT_EQ(sorted.layers.back().layerId, "program-fade-to-black");
+  EXPECT_TRUE(sorted.layers.back().programBlackout);
+}
+
+// The multiview's cold-start PGM cell re-prefixes every Program layer id
+// ("multiview-pgm:program-fade-to-black") and the multiview plan is sorted the
+// same way, so the black is recognised by its flag, never by its id: it must
+// still draw over the PGM cell's graphics.
+TEST(ProgramBlackout, RemappedBlackStillDrawsOverGraphics) {
+  core::ProgramBlackout fade; fade.set(true, 0);
+  modules::CompositorRenderPlan program;
+  modules::CompositorRenderPlanLayer graphic;
+  graphic.layerId = "graphics:featured"; graphic.kind = "overlay"; graphic.hasOverlayContent = true;
+  program.layers.push_back(graphic);
+  fade.append(program);
+  modules::CompositorRenderPlan multiview;
+  int order = 0;
+  for (const auto& src : program.layers) {
+    auto layer = src;
+    layer.layerId = "multiview-pgm:" + src.layerId;
+    layer.order = order++;
+    multiview.layers.push_back(layer);
+  }
+  const auto sorted = modules::sortCompositorRenderPlan(multiview);
+  EXPECT_EQ(sorted.layers.back().layerId, "multiview-pgm:program-fade-to-black");
 }

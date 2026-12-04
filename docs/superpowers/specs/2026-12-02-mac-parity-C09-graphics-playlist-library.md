@@ -11,7 +11,7 @@ window run the show; this spec is the Graphics tab, which C8 said "C9 turns into
 | ID | The operator must be able to | Windows 1.3 | Mac today (main) |
 |---|---|---|---|
 | GFX-15 | Add a row from any look, remove (asks first), duplicate, reorder, rename, set kind and slot | Manage mode of `W/Controls/GraphicsPlayoutControl.cs:922-966` (move up, move down, remove), row menu Duplicate (`:887`), `MC/GraphicsPlaylistRules.cs`, `MC/GraphicsWorkspaceLibrary.Playlist.cs` | Missing except rename and hotkey. Only "Add default rows" (`M/GraphicsPlaylistPane.swift:34`, `M/GraphicsModel+Playlist.swift:122`) |
-| GFX-33 | Pick one of the seven style packs and one of its looks for a graphic | `MC/GraphicsBuilder.Packs.cs` (`PacksFor`, `Sibling`, `CarryFields`), cards in `W/Controls/GraphicsTemplateCard.cs` | Partial. Packs ship and load in the core (`scripts/make-macos-shell-bundle.sh:152-156`); the core catalog publishes `pack` and `thumbnail` per look (`N/graphics/GraphicsTemplateRegistry.cpp:116-119`) but `M/GraphicsState.swift` parses neither and no screen picks a look |
+| GFX-33 | Pick one of the eight style packs and one of its looks for a graphic | `MC/GraphicsBuilder.Packs.cs` (`PacksFor`, `Sibling`, `CarryFields`), cards in `W/Controls/GraphicsTemplateCard.cs` | Partial. Packs ship and load in the core (`scripts/make-macos-shell-bundle.sh:152-156`); the core catalog publishes `pack` and `thumbnail` per look (`N/graphics/GraphicsTemplateRegistry.cpp:116-119`) but `M/GraphicsState.swift` parses neither and no screen picks a look |
 | GFX-34 | Start a show from Interview, Panel discussion, Webinar or Simple branded show, with "Use my logo…" and an accent colour | `MC/GraphicsShowStarters.cs:40-45`, `W/Controls/GraphicsWorkspaceControl.Starters.cs` | Partial. Interview rows only (`M/GraphicsDefaultRows.swift`), no logo step |
 | GFX-35 | Import a graphics package (`.zip`, `.cvgraphics`) or a `template.json`; export a look as a package; refresh the library | `MC/GraphicsPackageReader.cs`, `GraphicsPackageWriter.cs`, `W/Controls/GraphicsWorkspaceControl.Library.cs:28-36`, `GraphicsWorkspaceControl.cs:429-441` | Missing in the shell. The gateway already carries `graphics.template.install/list/remove` (`M/GraphicsGateway.swift:136-138`) |
 | GFX-41 | Put an image or logo into a graphic (PNG, JPEG) | `MC/GraphicsImageImport.cs`, `GraphicsWorkspaceSession.Logo.cs`, `AssignPlaylistImageAsync` (`Playlist.cs:246`) | Missing. Rows already carry `image` and `imagePath` (`M/GraphicsDocument.swift:103`, `M/GraphicsPlayout.swift:282`) |
@@ -173,7 +173,7 @@ place of four buttons. Finder opening. Saved cues folded into rows.
   ratio, duplicate manifest keys, full cache. Each leaves the cache and document unchanged.
 - **Round trip.** A package exported on Windows installs on the Mac and the reverse, with equal manifest hashes.
 - **Pixels.** Headless core: an imported look and an imported PNG, shown, appear on Program read-back; a row added from
-  each of the seven packs renders non-blank; while rows are added, reordered and removed, Program read-back is unchanged.
+  each of the eight packs renders non-blank; while rows are added, reordered and removed, Program read-back is unchanged.
 - **Source text.** A changed name reaches Preview at once and Program only after Update.
 - **Screens.** Offscreen snapshots at 1360 and 1920: empty with starters, populated, picker, drop highlight, read-only.
 - **Needs a person.** Drag feel, Finder double-click and Dock drop on a signed build, VoiceOver on the list and picker.

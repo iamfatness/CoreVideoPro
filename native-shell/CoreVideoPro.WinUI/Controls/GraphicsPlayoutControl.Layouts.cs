@@ -168,7 +168,7 @@ public sealed partial class GraphicsPlayoutControl
             });
         }
         if (progress.Reason.Length > 0)
-            summary.Children.Add(new TextBlock { Text = progress.Reason, FontSize = 11, Foreground = StudioBrushes.Program, TextWrapping = TextWrapping.Wrap });
+            summary.Children.Add(new TextBlock { Text = progress.Reason, FontSize = 11, Foreground = StudioBrushes.Pending, TextWrapping = TextWrapping.Wrap });
         _layouts.Children.Add(summary);
     }
 }

@@ -29,7 +29,13 @@ public sealed partial class GraphicsDesignerControl : UserControl
         _status = new() { FontSize = 12, Foreground = StudioBrushes.Text, TextWrapping = TextWrapping.Wrap, MaxLines = 2, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center };
     private readonly Button _back = StudioBrushes.GhostButton("← Your designs"), _undo = StudioBrushes.GhostButton("Undo"),
         _save = StudioBrushes.GhostButton("Save"), _saveToPlaylist = StudioBrushes.AccentButton("Save to playlist"),
-        _useForZoom = StudioBrushes.GhostButton("Use for Zoom lower thirds");
+        _useForZoom = StudioBrushes.GhostButton("Use for Zoom lower thirds"),
+        _saveToTileNames = StudioBrushes.AccentButton("Save to Tile names");
+    // Tile names plates (W3): the Full plate / Compact plate tabs, built once, shown only while the draft is a linked plate.
+    private readonly Grid _tileTabs = new() { ColumnSpacing = 6, Visibility = Visibility.Collapsed, Margin = new Thickness(0, 0, 0, 2) };
+    private readonly Button _tileFull = StudioBrushes.GhostButton("Full plate"), _tileCompact = StudioBrushes.GhostButton("Compact plate");
+    private readonly TextBlock _tileNote = new() { FontSize = 12, Foreground = StudioBrushes.Muted, TextWrapping = TextWrapping.Wrap, MaxLines = 2, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center };
+    private string? _tileVariant;
     private readonly StackPanel _samples = new() { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
     private readonly List<(string Id, Button Button)> _sampleButtons = [];
 
@@ -40,15 +46,16 @@ public sealed partial class GraphicsDesignerControl : UserControl
 
     public GraphicsDesignerControl()
     {
-        _root.RowDefinitions.Add(new() { Height = GridLength.Auto }); _root.RowDefinitions.Add(new() { Height = new GridLength(1, GridUnitType.Star) });
+        _root.RowDefinitions.Add(new() { Height = GridLength.Auto }); _root.RowDefinitions.Add(new() { Height = GridLength.Auto }); _root.RowDefinitions.Add(new() { Height = new GridLength(1, GridUnitType.Star) });
         _root.Children.Add(BuildHeader());
+        var tileTabs = BuildTileTabs(); Grid.SetRow(tileTabs, 1); _root.Children.Add(tileTabs);
         _body.ColumnDefinitions.Add(new() { Width = new GridLength(240) });
         _body.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
         _body.ColumnDefinitions.Add(new() { Width = new GridLength(300) });
         var layers = BuildLayersPanel(); _body.Children.Add(layers);
         var centre = BuildCentre(); Grid.SetColumn(centre, 1); _body.Children.Add(centre);
         var inspector = BuildInspector(); Grid.SetColumn(inspector, 2); _body.Children.Add(inspector);
-        Grid.SetRow(_body, 1); _root.Children.Add(_body);
+        Grid.SetRow(_body, 2); _root.Children.Add(_body);
         _root.Background = StudioBrushes.Background; _root.Padding = new Thickness(0, 4, 0, 0);
         Content = _root;
         Loaded += (_, _) => Attach(); Unloaded += (_, _) => Detach();
@@ -69,11 +76,15 @@ public sealed partial class GraphicsDesignerControl : UserControl
         AutomationProperties.SetName(_status, "Design status"); Grid.SetColumn(_status, 2); header.Children.Add(_status);
         var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 5, VerticalAlignment = VerticalAlignment.Center };
         _save.Foreground = StudioBrushes.Accent; _save.BorderBrush = StudioBrushes.Accent;
-        foreach (var button in new[] { _undo, _playPreview, _save, _useForZoom, _saveToPlaylist }) { CompactButton(button); actions.Children.Add(button); }
+        foreach (var button in new[] { _undo, _playPreview, _save, _useForZoom, _saveToPlaylist, _saveToTileNames }) { CompactButton(button); actions.Children.Add(button); }
+        _saveToTileNames.Visibility = Visibility.Collapsed;
+        AutomationProperties.SetAutomationId(_saveToTileNames, "DesignerSaveToTileNames"); AutomationProperties.SetName(_saveToTileNames, "Save to Tile names");
+        ToolTipService.SetToolTip(_saveToTileNames, "Save this plate, then put both plates (full and compact) on the Tile names row. Plates on air keep their look until you Hide and Show them.");
+        _saveToTileNames.Click += async (_, _) => await SaveToTileNamesAsync();
         AutomationProperties.SetName(_undo, "Undo"); AutomationProperties.SetName(_save, "Save design"); AutomationProperties.SetName(_saveToPlaylist, "Save to playlist"); AutomationProperties.SetName(_useForZoom, "Use for Zoom lower thirds");
         ToolTipService.SetToolTip(_undo, "Undo the last change to this draft.");
         ToolTipService.SetToolTip(_save, "Store your edits as the design's next version. Program and Preview are unchanged.");
-        ToolTipService.SetToolTip(_saveToPlaylist, "Save, then put this design in the playlist on the F-key shown. Show it from Operate.");
+        ToolTipService.SetToolTip(_saveToPlaylist, "Save, then put this design in the playlist on the F-key shown. Show it from the Studio graphics rail.");
         ToolTipService.SetToolTip(_useForZoom, "Save, then use this design for every Zoom lower third: the LT button, lower-third hotkeys and automation.");
         AutomationProperties.SetName(_playPreview, "Play preview");
         _playPreview.Click += (_, _) => PlayMotion("cycle");
@@ -83,6 +94,80 @@ public sealed partial class GraphicsDesignerControl : UserControl
         _useForZoom.Click += async (_, _) => await SaveAsync(toPlaylist: true, zoomLowerThirds: true);
         Grid.SetColumn(actions, 3); header.Children.Add(actions);
         return header;
+    }
+
+    /// <summary>The Full plate / Compact plate tabs (W3). Built once; RefreshTileTabs shows them while the draft is a linked Tile names
+    /// plate and restyles the selected one in place.</summary>
+    private Grid BuildTileTabs()
+    {
+        foreach (var width in new[] { GridLength.Auto, GridLength.Auto, new GridLength(1, GridUnitType.Star) }) _tileTabs.ColumnDefinitions.Add(new() { Width = width });
+        foreach (var (tab, id, name, variant, tip) in new[] {
+            (_tileFull, "DesignerTileVariantFull", "Full plate", GraphicsTileNamesDesigns.FullVariant, "The plate in tiles 180 px tall or more, and in a solo shot's lower third."),
+            (_tileCompact, "DesignerTileVariantCompact", "Compact plate", GraphicsTileNamesDesigns.CompactVariant, "The plate in tiles under 180 px tall (none under 90 px). It must be at most 58 px tall.") })
+        {
+            CompactButton(tab); tab.Background = StudioBrushes.Panel; tab.MinWidth = 112;
+            AutomationProperties.SetAutomationId(tab, id); AutomationProperties.SetName(tab, name);
+            ToolTipService.SetToolTip(tab, tip);
+            tab.Click += async (_, _) => await SwitchTileVariantAsync(variant);
+        }
+        _tileTabs.Children.Add(_tileFull); Grid.SetColumn(_tileCompact, 1); _tileTabs.Children.Add(_tileCompact);
+        _tileNote.Text = "Tile names: one plate per person. Each plate needs a text variable called name; title is optional.";
+        Grid.SetColumn(_tileNote, 2); _tileTabs.Children.Add(_tileNote);
+        return _tileTabs;
+    }
+
+    /// <summary>Shows the tabs only for a linked plate and marks the open one (accent text and border; ItemStatus "Selected" for UI
+    /// Automation). In tile mode the save action is Save to Tile names; Save, Save to playlist and Use for Zoom lower thirds are hidden,
+    /// because a plate reaches the row only through Save to Tile names.</summary>
+    private void RefreshTileTabs()
+    {
+        var variant = _attached?.TileNamesDesignVariant;
+        _tileVariant = variant;
+        var tile = variant is not null;
+        var shown = tile ? Visibility.Visible : Visibility.Collapsed;
+        if (_tileTabs.Visibility != shown) _tileTabs.Visibility = shown;
+        if (_saveToTileNames.Visibility != shown) _saveToTileNames.Visibility = shown;
+        var others = tile ? Visibility.Collapsed : Visibility.Visible;
+        if (_save.Visibility != others) _save.Visibility = others;
+        if (_saveToPlaylist.Visibility != others) _saveToPlaylist.Visibility = others;
+        if (tile) _useForZoom.Visibility = Visibility.Collapsed;
+        foreach (var (tab, id) in new[] { (_tileFull, GraphicsTileNamesDesigns.FullVariant), (_tileCompact, GraphicsTileNamesDesigns.CompactVariant) })
+        {
+            var on = variant == id;
+            tab.Foreground = on ? StudioBrushes.Accent : StudioBrushes.Text;
+            tab.BorderBrush = on ? StudioBrushes.Accent : StudioBrushes.Border;
+            tab.BorderThickness = new Thickness(on ? 2 : 1);
+            AutomationProperties.SetItemStatus(tab, on ? "Selected" : "");
+            tab.IsEnabled = !_saving;
+        }
+        _saveToTileNames.Content = _saving ? "Saving…" : "Save to Tile names";
+        _saveToTileNames.IsEnabled = !_saving && _session is { Busy: false, Draft.Declarative: true };
+    }
+
+    private async Task SwitchTileVariantAsync(string variant)
+    {
+        if (_attached is not { } studio || _saving || _tileVariant == variant) return;
+        CommitPendingText();
+        var result = await studio.SwitchTileNamesDesignAsync(variant);
+        if (!result.Ok) Say(result.Message);
+        RefreshAll();
+    }
+
+    /// <summary>Save to Tile names (W3). The status line shows only the final result (coordinator carry-over c): nothing is written to it
+    /// while the save runs (the button reads "Saving…"), so an intermediate "No design changes to save." or "Saving…" never flickers
+    /// before a refusal.</summary>
+    private async Task SaveToTileNamesAsync()
+    {
+        if (_attached is not { } studio || _saving) return;
+        CommitPendingText();
+        _saving = true;
+        RefreshAll();
+        string message;
+        try { message = (await studio.SaveTileNamesDesignAsync()).Message; }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { message = "Tile names were not changed: " + ex.Message; }
+        finally { _saving = false; _rowsSignature = _inspectorSignature = ""; }
+        Say(message);
+        RefreshAll();
     }
 
     private Grid BuildCentre()
@@ -238,7 +323,13 @@ public sealed partial class GraphicsDesignerControl : UserControl
     {
         // A Save re-opens the saved version of the same design: keep the author's tab and status (the
         // selected layer is carried by the workflow). Any other open starts on the Layer tab.
-        if (!_saving) { _status.Text = "Design open. Your edits stay private until you Save."; SelectTab(layerTab: true); }
+        if (!_saving) {
+            Say(_attached?.TileNamesDesignVariant switch {
+                GraphicsTileNamesDesigns.FullVariant => "Full plate open. Your edits stay private until you Save to Tile names.",
+                GraphicsTileNamesDesigns.CompactVariant => "Compact plate open. Your edits stay private until you Save to Tile names.",
+                _ => "Design open. Your edits stay private until you Save." });
+            SelectTab(layerTab: true);
+        }
         RefreshAll();
     }
 
@@ -290,6 +381,7 @@ public sealed partial class GraphicsDesignerControl : UserControl
         _save.Content = design is null ? "Save as new design" : "Save";
         _save.IsEnabled = _saveToPlaylist.IsEnabled = _useForZoom.IsEnabled = !_saving && _session is { Busy: false, Draft.Declarative: true };
         _useForZoom.Visibility = family == "lower-third" ? Visibility.Visible : Visibility.Collapsed;
+        RefreshTileTabs();
         _undo.IsEnabled = !_saving && _session is { Busy: false, CanUndo: true };
         _back.IsEnabled = !_saving;
         _playPreview.IsEnabled = CanEdit;

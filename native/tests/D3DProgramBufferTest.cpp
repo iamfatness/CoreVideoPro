@@ -16,6 +16,7 @@
 #include <dxgi.h>
 #include <mmsystem.h>
 #include "modules/D3DProgramBuffer.h"
+#include "OverlayRasterContractCases.h"
 #include "modules/D3DProgramCopyOwner.h"
 #include "modules/MonitorRenderWorker.h"
 #include "modules/MonitorInputEvidence.h"
@@ -1060,6 +1061,88 @@ TEST(D3DProgramBuffer, FailedProducerKeepsEmptyOutputReadsPaced) {
   const auto elapsed = std::chrono::steady_clock::now() - started;
   EXPECT_GE(std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count(), 60);
   EXPECT_FALSE(buffer.take(frame, 0));
+}
+
+TEST(D3DProgramBuffer, StartupAllocationRetriesAndResumesGraphicsPreparation) {
+  using namespace corevideo::modules;
+  using Clock = std::chrono::steady_clock;
+  ProgramBufferTimerResolution timer;
+  auto compositor = createD3D11Compositor(true);
+  ASSERT_TRUE(compositor != nullptr);
+  if (!compositor) return;
+  struct InitializationFault {
+    static std::atomic<int>& attempts() {
+      static std::atomic<int> value{0};
+      return value;
+    }
+    static std::array<Clock::time_point, 3>& allocationTimes() {
+      static std::array<Clock::time_point, 3> value{};
+      return value;
+    }
+    static long failTwice(int slot) {
+      if (slot != 2) return S_OK;
+      const int attempt = attempts()++;
+      if (attempt < 3) allocationTimes()[attempt] = Clock::now();
+      return attempt < 2 ? E_OUTOFMEMORY : S_OK;
+    }
+    InitializationFault() {
+      attempts() = 0;
+      corevideo::compositor::setProgramBufferTextureFaultForTest(failTwice);
+    }
+    ~InitializationFault() { corevideo::compositor::setProgramBufferTextureFaultForTest(nullptr); }
+  } fault;
+
+  compositor->configureProgramBuffer(3);
+  compositor->prepareProgramBuffer(320, 180);
+  const auto anchor = Clock::now();
+  EXPECT_EQ(compositor->programBufferDiagnostics().status, "failed");
+  CompositorRenderPlan plan;
+  plan.width = 320; plan.height = 180; plan.fps = 60; plan.skipCpuReadback = true;
+  CompositorRenderPlanLayer candidate;
+  candidate.layerId = "graphics:recovery";
+  candidate.graphicsInstanceId = "recovery";
+  candidate.graphicsRevision = 1;
+  candidate.rect = {0.1, 0.7, 0.8, 0.2};
+  candidate.overlay = overlayContract::legacyLowerThird("RECOVERY", "Program buffer");
+  plan.graphicsPreparations.push_back(std::move(candidate));
+
+  bool graphicsPreparing = false;
+  bool graphicsReady = false;
+  for (int slot = 0; slot < 300; ++slot) {
+    timer.waitUntil(anchor + std::chrono::nanoseconds(slot * 1'000'000'000LL / 60));
+    compositor->setProgramProductionTiming(slot,
+        std::chrono::duration_cast<std::chrono::nanoseconds>(anchor.time_since_epoch()).count());
+    const auto frame = compositor->render(plan, {});
+    const auto attempts = fault.attempts().load();
+    const auto state = compositor->programBufferDiagnostics();
+    if (attempts < 3) {
+      EXPECT_EQ(state.status, "failed");
+      EXPECT_EQ(state.initializationFailure, ProgramBufferInitializationFailure::OutOfMemory);
+      EXPECT_TRUE(frame.graphicsFacts.empty());
+    }
+    for (const auto& fact : frame.graphicsFacts) {
+      if (fact.instanceId != "recovery") continue;
+      graphicsPreparing = graphicsPreparing || fact.state == "preparing";
+      graphicsReady = graphicsReady || fact.state == "ready";
+    }
+    if (graphicsReady && state.delivered > 0) break;
+  }
+  EXPECT_EQ(fault.attempts().load(), 3);
+  const auto& times = fault.allocationTimes();
+  EXPECT_GE(times[1] - times[0], std::chrono::seconds(2));
+  EXPECT_GE(times[2] - times[1], std::chrono::seconds(2));
+  EXPECT_TRUE(graphicsPreparing);
+  EXPECT_TRUE(graphicsReady);
+  const auto recovered = compositor->programBufferDiagnostics();
+  EXPECT_EQ(recovered.initializationFailure, ProgramBufferInitializationFailure::None);
+  EXPECT_GT(recovered.delivered, 0u);
+
+  // Teardown while a failed allocation is waiting must clear the active fault.
+  fault.attempts() = 0;
+  compositor->prepareProgramBuffer(640, 360);
+  EXPECT_EQ(compositor->programBufferDiagnostics().initializationFailure, ProgramBufferInitializationFailure::OutOfMemory);
+  compositor->stopProgramDelivery();
+  EXPECT_EQ(compositor->programBufferDiagnostics().initializationFailure, ProgramBufferInitializationFailure::None);
 }
 
 TEST(D3DProgramBuffer, StartupPreparationAllocatesWithoutStartingDeliveryClock) {

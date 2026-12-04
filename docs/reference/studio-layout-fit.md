@@ -28,7 +28,11 @@ stability at 1904x1000, 1600x900, a conservative default-startup client budget o
 1424x860, and 1360x768 with raster-scale evidence. It also
 checks Graphics inside the complete shell, private-authoring footer visibility,
 and restoration on return to Studio. These are geometry/UI checks, not native
-video-presentation or output-performance acceptance.
+video-presentation or output-performance acceptance. `ftb-refusal-bar` (graphics
+1.3.0 final review row 26): with no core, a Fade to black press through
+`SetProgramBlackoutAsync` is refused "media core is offline"; the
+`ProgramBlackoutRefusalBar` error bar must open with that text inside Studio, is
+captured as `studio-ftb-refused.png`, and closing it dismisses the refusal.
 
 `scripts/test-studio-layout.ps1` runs the Studio and Graphics probes against the
 prepared build, rejects old/missing/failed reports, and is part of the Windows
@@ -63,3 +67,74 @@ evidence. Read the fresh screenshots before claiming visual qualification.
 RenderTargetBitmap does not qualify SwapChainPanel video, protected content or
 native Program delivery. The native pixel/output probes own those paths. A
 readable UI PNG is not evidence of a live preview frame or installed behavior.
+
+## Studio graphics rail (P1)
+
+The rail (`GraphicsRailControl`, column 3) defaults to 380 px, 60 px wider than
+the compact panel it replaced. Geometry: width 300..560 (`GraphicsRailLayout.ClampWidth`,
+resized by its left edge, saved on release), collapsed 44 px (expand chevron, AIR label, a red dot per
+on-air graphic and a green ring per cued one, which keeps the tally visible), expanded by default on a
+fresh profile. The rail scrolls vertically only; no action may sit outside it at 1280x720 or 3840x2160. At 1360 px and below the multiviewer header's
+labelled buttons no longer fit and the Graphics rail toggle was clipped. When
+the labelled row does not fit, `StudioWorkspace.OnDirectorHeaderSizeChanged`
+drops the button text and keeps icon, tooltip and automation name.
+
+`--verify-studio-layout` checks the rail with a seeded playlist, a shot layout
+and a fabricated native graphics state (no core): `rail-visible-on-cold-launch`
+(380 px on a fresh profile), `rail-section-order`, the ON AIR chips,
+`rail-layout-card-click-selects-without-cue`, `rail-fits-at-1280x720-and-3840x2160`
+(rail actions inside the rail, no horizontal scroll, multiviewer header buttons
+inside their bar, also at every footer size), `rail-removed-row-keeps-on-air-chip-with-hide`,
+`rail-collapse-keeps-tally` (44 px with the on-air tally) and
+`rail-greys-out-while-core-reconnecting`. Review images land in `rail/`
+(populated, collapsed, empty, core reconnecting, update-dirty, Q&A queue, Clear all confirm, 1280x720, 3840x2160).
+Known gap: at 1280x720 the footer's Health button is clipped at the right edge (not a rail change; unfixed).
+The fit loop also runs at 1360x768 and 1904x1000 (`studio-rail-1360x768.png`, `studio-rail-1904x1000.png`), the rail's
+visual-review sizes.
+
+**Rail look (1.3.0 visual pass).** `GraphicsRailLook` owns the rail's grid and controls; change the look there, not
+per control. 12 px panel padding, 20 px between sections, 8 px header-to-cards, 6 px between cards. Type sizes: 9
+(badges), 11 (secondary lines and field headers), 12 (buttons), 13 (names), 14 (panel and EDIT titles). Every rail
+button is the one filled 26 px Studio control plate (`StudioControlBrush`, the transport buttons' fill), with amber
+fill for Update and a square ✕. Tally fills match the Scenes cards: on-air chips and single-graphic rows get
+`StudioAirTintBrush` and a red border, cued ones get `StudioLiveTintBrush` and a green border; a selected row's
+white border outranks the tally border. Held and armed chips keep the plain card. A row is one 64x36 picture
+tile (F-key tag top-left, tally dot top-right on a dark well), then the text column, then the buttons. The F-key
+moved onto the tile because a separate key column left names about 30 px wide at the 300 px minimum. Text
+sub-lines start under the name (`TextInset`); guest lines, countdown and Q&A start under the tile. Shot layouts
+list vertically at rail width, with no horizontal scroller. EDIT uses the theme's `StudioField` style and
+`StudioFieldHeaderTemplate`, applied as styles so the amber "edits not on air" outline still sets and clears on top.
+Time on air uses `StudioAirTextBrush` (6.2:1 on the tint; `StudioAirBrush` text measured about 4.3:1).
+Critique and before/after captures: `.superpowers/sdd/programme-final/rail-redesign/`.
+
+**Picture rail (1.3.0 W4, Direction A).** The rail is ON AIR (header, a 16:9 key preview capped at 96 px tall and Program-only
+pills: "Names · N" for Tile names, a pill that cannot fit beside the preview wraps to a full-width line under it; only the 300 px
+minimum lets `PillLine` squeeze a name), FOR THIS SHOT, SHOW picture tiles (a changed graphic shows a "Changed · Update" strip under
+its caption, never a button on the picture), BRANDING rows (64x36 picture with the F-key tag, a tally ring, "on air 0:13" / "cued" /
+"off", a tally-red switch), DATA cards (rail type scale, Q&A approval collapsed with its "N waiting" count, Publish data a quiet button)
+and SHOT LAYOUTS. No theme blue anywhere in the rail. The collapsed 44 px column has one entry per row and an amber ring for a changed
+graphic. (The "Rail look" paragraph above describes the retired row list; the tokens and `GraphicsRailLook` still apply.)
+`CaptureRailDirectionAAsync` seeds eleven rows (Headline, Guest, Show title, Coming up next, Tile names, Logo, Live bug, Sponsor, Countdown,
+Q&A, a data-bound League table) with the thumbnail fixture's pictures and checks, each a `checks.Add` line plus a failure:
+`rail-section-order`; `rail-tiles-fit-300|380|560` (4 tiles, 2 / 2 / 3 columns; every tile, F-key tag, edit button, time chip, Changed strip and
+tally border inside the **scroller's viewport** (`ViewportWidth`, without the vertical scrollbar), the F-key tag, edit and Update inside their
+own tile; the per-part viewport checks carry the guarantee. The two whole-content lines (`ExtentWidth` and the sections' `DesiredSize` against `ViewportWidth`) are tripwires only: with horizontal scrolling off the extent is laid out at the viewport width and XAML clamps `DesiredSize`, so they rarely fire and prove nothing alone; `ScrollableWidth` is always 0 and proves nothing at all, nothing); `rail-tile-tally` (border `#E5433F` on air, `#22C86E` cued, the hairline when idle, the amber `#E8A41F` Update fill for changed);
+`rail-focus-survives-state-refresh`; `rail-key-preview-states` (unsupported; graphics on air with no picture; nothing on air; unsupported wins);
+`rail-for-this-shot` (reads what the operator gets: the visible label "Name people", the switch row's tooltip and help text, the exact sentence per
+state, and the no-Program-scene case, which the probe reaches through `GraphicsRailShot.SceneIdForProbe` because `ActiveSceneId` can never be
+empty); `rail-branding-switch-follows-core` (on air = on, cued = off, a click the core ignores snaps back); `rail-text-not-truncated`
+(`IsTextTrimmed`, or a no-wrap line wider than its box, for every visible text at 300 / 380 / 560 px; the one named exception is a SHOW tile caption, allowed to trim only while its tooltip and its tile's automation name carry the full name, and the seed's long caption must trim so that path is exercised; `RailTruncationAllowedAt300` lists any other allowed text, none today); `rail-contrast` (every visible TextBlock at 300, 380 and 560 px: translucent
+scrims composited down to the nearest opaque fill, 4.5:1 for enabled text, 3:1 for text in disabled controls, with the lowest disabled ratio and the foreground and background it read printed in the check line and a failure if a disabled text reads the normal bright foreground; text over a tile picture is judged over both
+black and white beneath its scrim; an unmeasurable foreground fails); `rail-a-fold` and `rail-cued-branding-remove-cue`. Not judged: text in a
+closed flyout (pill detail) because it is not in the visual tree. Captures in `rail/`: `rail-a-300.png`, `rail-a-380.png`, `rail-a-560.png` (whole
+rail on a tall page), `rail-a-1360x768.png` and `rail-a-1904x1000.png` (three people on the shot), `rail-a-1360x768-no-people.png` (the ruled
+fold at its best), `rail-a-collapsed.png`, plus `rail-a-380-one-person.png` and `rail-a-1904x1000-one-person.png`. The probe has no core, so
+the pictures are the fixture's mock-ups and the footer says the slot settings were not applied.
+
+## Edit Back button (P6)
+
+The Studio nav shows **Back to <tab>** after an Edit… jump (`EditBackButton`, Alt+Left). Fit rule: below 1400 px of nav width
+the label is hidden and the arrow, tooltip and automation name remain. At 1360x768 the labelled button grew the nav scroll by
+57 px and pushed Media out, which is why the rule exists. `CheckBackButtonFitsAsync` asserts the nav does not scroll at 1904,
+1600, 1424 and 1360; 1280 and 1400-1423 are not probed. Back must also return focus to the origin control. See
+[context-menus-and-edit-links.md](context-menus-and-edit-links.md).
