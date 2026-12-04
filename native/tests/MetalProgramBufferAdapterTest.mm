@@ -59,7 +59,6 @@ void sleepUntilNs(std::int64_t ns) {
   }
 }
 
-std::int64_t periodsNs(std::int64_t n) { return (n * 1'000'000'000 + 59) / 60; }  // ceil(n * 1e9 / 60)
 
 bool timingMeasurementsEnabled() {
   const char* raw = std::getenv("COREVIDEO_TIMING_TESTS");
@@ -119,94 +118,6 @@ struct PrepareBlockScope {
   }
 };
 
-
-// Forwards to a clock the test scope owns, so the scope can move every
-// generation's clock even after that generation's buffer is destroyed.
-class ForwardingWaiter final : public corevideo::core::IProgramDeliveryWaiter {
- public:
-  explicit ForwardingWaiter(std::shared_ptr<ManualDeliveryClock> clock) : clock_(std::move(clock)) {}
-  std::int64_t nowNs() override { return clock_->nowNs(); }
-  void waitUntil(std::int64_t deadlineNs) override { clock_->waitUntil(deadlineNs); }
-  void waitIdle() override { clock_->waitIdle(); }
-  void wake() override { clock_->wake(); }
-
- private:
-  std::shared_ptr<ManualDeliveryClock> clock_;
-};
-
-// Every Program buffer the compositor creates (startup and each resize
-// generation) runs on its own ManualDeliveryClock, all moved together; each
-// starts at the scope's current time. Records the thread each buffer was
-// created on, and can hold creation number `holdFrom` and later until
-// released (a preparation that takes as long as the test wants).
-struct GenerationClockScope {
-  std::mutex mutex;
-  std::condition_variable cv;
-  std::vector<std::shared_ptr<ManualDeliveryClock>> clocks;
-  std::vector<std::thread::id> creators;
-  std::int64_t now = ManualDeliveryClock::kStartNs;
-  int holdFrom = -1;
-  bool released = false;
-  int holding = 0;  // creations currently held
-  bool isHolding() {
-    std::lock_guard<std::mutex> lock(mutex);
-    return holding > 0;
-  }
-
-  explicit GenerationClockScope(int holdCreationFrom = -1) : holdFrom(holdCreationFrom) {
-    MetalProgramBufferTestAccess::setDeliveryWaiterFactoryForTest([this] {
-      std::unique_lock<std::mutex> lock(mutex);
-      const int index = static_cast<int>(clocks.size());
-      if (holdFrom >= 0 && index >= holdFrom) {
-        ++holding;
-        cv.wait(lock, [this] { return released; });
-        --holding;
-      }
-      auto clock = std::make_shared<ManualDeliveryClock>();
-      clock->advanceTo(now);
-      clocks.push_back(clock);
-      creators.push_back(std::this_thread::get_id());
-      return std::unique_ptr<corevideo::core::IProgramDeliveryWaiter>(new ForwardingWaiter(clock));
-    });
-  }
-  ~GenerationClockScope() {
-    release();
-    MetalProgramBufferTestAccess::setDeliveryWaiterFactoryForTest(nullptr);
-  }
-  void release() {
-    {
-      std::lock_guard<std::mutex> lock(mutex);
-      released = true;
-    }
-    cv.notify_all();
-  }
-  void advanceAll(std::int64_t ns) {
-    std::lock_guard<std::mutex> lock(mutex);
-    now = ns;
-    for (auto& clock : clocks) clock->advanceTo(ns);
-  }
-  std::size_t created() {
-    std::lock_guard<std::mutex> lock(mutex);
-    return clocks.size();
-  }
-  std::thread::id creator(std::size_t i) {
-    std::lock_guard<std::mutex> lock(mutex);
-    return i < creators.size() ? creators[i] : std::thread::id{};
-  }
-};
-
-// Advance every clock to `ns` and wait until exactly `decided` slots have been
-// decided in total, across generations (delivered + underruns: each slot is
-// one or the other, once). Moving one deadline at a time keeps the delivery
-// thread from skipping slots it simply had no time to reach.
-bool advanceAndDecide(ICompositor& c, GenerationClockScope& clocks, std::int64_t ns, std::uint64_t decided) {
-  clocks.advanceAll(ns);
-  const auto total = [&] {
-    const auto d = c.programBufferDiagnostics();
-    return d.delivered + d.underruns;
-  };
-  return eventually([&] { return total() >= decided; }) && total() == decided;
-}
 
 std::int64_t elapsedNs(std::chrono::steady_clock::time_point since) {
   return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - since).count();
@@ -271,8 +182,8 @@ TEST(MetalProgramBufferAdapter, GateOnDeliversRenderedSlotsOnTheScheduleTimeline
   auto& clock = *clockScope.clock;
   auto d = c->programBufferDiagnostics();
   ASSERT_EQ(d.status, "priming");
-  ASSERT_EQ(d.capacity, 7);
-  // Capacity is 7, so 8 back-to-back renders would refuse slot 7: each slot is
+  ASSERT_EQ(d.capacity, 9);
+  // Capacity is 9 (depth 2 + 5 + 2); 8 slots are rendered here: each slot is
   // rendered at its production time on the controlled clock, which at depth 2
   // is also slot s-2's deadline. The delivered FIFO holds depth + 2 = 4 frames,
   // so frames are taken as the renders go (taking all 8 only afterwards would
@@ -326,7 +237,7 @@ TEST(MetalProgramBufferAdapter, RealClockDeliversRenderedSlotsOnSchedule) {
   std::vector<ProgramFrame> taken;
   ProgramFrame pending;
   for (int s = 0; s < 8; ++s) {
-    sleepUntilNs(anchor + periodsNs(s));  // capacity 7: render each slot at its production time
+    sleepUntilNs(anchor + periodsNs(s));  // capacity 9: render each slot at its production time
     const auto frame = renderTimed(*c, plainPlan("real-clock"), s, anchor);
     ASSERT_TRUE(frame.gpuComposed) << "slot " << s;
     while (c->takeDeliveredProgramFrame(pending, 0)) taken.push_back(pending);
@@ -1145,7 +1056,7 @@ TEST(MetalProgramBufferAdapter, DiagnosticsCarryMissReasonsAndSlotBytes) {
   auto d = c->programBufferDiagnostics();
   ASSERT_EQ(d.status, "priming");
   EXPECT_TRUE(d.telemetryMeasured);
-  EXPECT_EQ(d.slotBytes, 1920ull * 1080ull * 4ull * 7ull) << "depth 2: 7 slots of 1920x1080 BGRA";
+  EXPECT_EQ(d.slotBytes, 1920ull * 1080ull * 4ull * 9ull) << "depth 2: 9 slots of 1920x1080 BGRA";
   EXPECT_FALSE(d.realtimePolicyApplied) << "this waiter has applied no time-constraint policy";
   EXPECT_FALSE(d.wakeLatenessMeasured) << "no deadline wake yet: nothing measured, nothing published";
   clock.setRealtimePolicyApplied(true);
@@ -1200,7 +1111,7 @@ TEST(MetalProgramBufferAdapter, ResizeKeepsMissTelemetryCumulative) {
   c->prepareProgramBuffer(1920, 1080);
   std::weak_ptr<corevideo::compositor::MetalProgramBuffer> oldBuffer = MetalProgramBufferTestAccess::of(*c);
   ASSERT_FALSE(oldBuffer.expired());
-  EXPECT_EQ(c->programBufferDiagnostics().slotBytes, 1920ull * 1080ull * 4ull * 8ull);
+  EXPECT_EQ(c->programBufferDiagnostics().slotBytes, 1920ull * 1080ull * 4ull * 10ull);
   const std::int64_t anchor = ManualDeliveryClock::kStartNs + 20'000'000;
   ProgramFrame pending;
   auto drain = [&] {
@@ -1259,7 +1170,7 @@ TEST(MetalProgramBufferAdapter, ResizeKeepsMissTelemetryCumulative) {
   EXPECT_EQ(d.firstMissReason, "generationChange");
   EXPECT_EQ(d.latestMissSlot, 11);
   EXPECT_EQ(d.latestMissReason, "neverProduced");
-  EXPECT_EQ(d.slotBytes, 1280ull * 720ull * 4ull * 8ull) << "the current generation's slots only";
+  EXPECT_EQ(d.slotBytes, 1280ull * 720ull * 4ull * 10ull) << "the current generation's slots only";
   // Task 5: wake lateness is cumulative across generations too. The retired
   // generation's samples stay in, and the published max is the max over all.
   const auto current = MetalProgramBufferTestAccess::of(*c)->wakeLateness();  // read BEFORE the total: it only grows
@@ -1318,6 +1229,22 @@ TEST(MetalProgramBufferAdapter, GenerationMergeKeepsOldestFirstAndNewestLatestMi
   EXPECT_EQ(current.firstMissSlot, 3);
   EXPECT_EQ(current.latestMissSlot, 12);
   EXPECT_EQ(current.latestMissReason, "noCapacity");
+}
+
+// Review round 1 (R-B5, constraint 10): the new per-generation counters are
+// cumulative across a resize (they join addCounters). The compositor-level
+// ones (monitor skips, render-thread waits, fallback skips, scratch uploads)
+// live on the compositor, not on a generation, so a resize cannot reset them.
+TEST(MetalProgramBufferAdapter, GenerationMergeAddsTheReviewRoundOneCounters) {
+  ProgramBufferDiagnostics g1, g2;
+  g1.displayExportBusy = 1; g1.monitorReadBusy = 2; g1.displayExportTimeouts = 3; g1.leaseOverReleases = 4;
+  g2.displayExportBusy = 10; g2.monitorReadBusy = 20; g2.displayExportTimeouts = 30; g2.leaseOverReleases = 40;
+  auto read = g2;
+  MetalProgramBufferTestAccess::addGenerationDiagnostics(read, g1, /*fromIsOlder*/ true);
+  EXPECT_EQ(read.displayExportBusy, 11u);
+  EXPECT_EQ(read.monitorReadBusy, 22u);
+  EXPECT_EQ(read.displayExportTimeouts, 33u);
+  EXPECT_EQ(read.leaseOverReleases, 44u);
 }
 
 #endif

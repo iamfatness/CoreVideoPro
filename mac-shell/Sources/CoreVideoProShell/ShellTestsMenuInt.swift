@@ -32,6 +32,7 @@ extension ShellTests {
     private static let everyMenuActionExample: [MenuAction] = [
         .edit(EditLink(kind: .source, id: "zoom:101")),
         .sceneCue("s1"), .sceneTake("s1"), .sceneRename("s1"), .sceneDuplicate("s1"), .sceneRemove("s1"),
+        .shareCue(sceneId: "s1"),
         .sourcePreview(slot: 1, sourceKey: "zoom:101"), .sourceRename(slot: 1), .sourceGrade(slot: 1),
         .sourceIso(slot: 1, sourceKey: "zoom:101", on: true),
         .sourceRemoveFromScene(sceneId: "s1", layerIndex: 0),
@@ -57,7 +58,7 @@ extension ShellTests {
         case .back: return rule(noRepeat: true, key: .console)                 // a held Cmd+[ walks one step only
         case .sceneDuplicate: return rule(noRepeat: true)                      // creates
         case .sceneRemove, .sourceRemoveFromScene: return rule(noRepeat: true, confirms: true)   // removes
-        case .sceneCue, .sourcePreview, .sourceIso: return rule(onAir: true, noRepeat: true, key: .notWhileTyping)
+        case .sceneCue, .shareCue, .sourcePreview, .sourceIso: return rule(onAir: true, noRepeat: true, key: .notWhileTyping)
         case .audioMute, .audioSolo: return rule(onAir: true, noRepeat: true, audio: true, key: .notWhileTyping)
         case .audioRoute(_, let bus, _):
             return rule(onAir: true, noRepeat: true, audio: MenuSafety.programAudioBusIds.contains(bus), key: .notWhileTyping)
@@ -71,6 +72,7 @@ extension ShellTests {
         switch action {
         case .edit: return "edit"
         case .sceneCue: return "sceneCue"
+        case .shareCue: return "shareCue"
         case .sceneTake: return "sceneTake"
         case .sceneRename: return "sceneRename"
         case .sceneDuplicate: return "sceneDuplicate"
@@ -97,9 +99,9 @@ extension ShellTests {
     }
 
     private static func testEveryMenuActionClassified() {
-        // 24 cases in MenuAction. A new case breaks `caseName` and `expectedRule` at compile time; this count
-        // makes sure the example list was extended too.
-        expectEqual(Set(everyMenuActionExample.map(caseName)).count, 24, "one example of every MenuAction case")
+        // 25 cases in MenuAction (C03 added .shareCue). A new case breaks `caseName` and `expectedRule` at compile
+        // time; this count makes sure the example list was extended too.
+        expectEqual(Set(everyMenuActionExample.map(caseName)).count, 25, "one example of every MenuAction case")
         for action in everyMenuActionExample {
             expectEqual(MenuActionRules.rule(action), expectedRule(action), "\(action) classified")
             expectEqual(MenuKeyGate.togglesOnAir(action), expectedRule(action).changesOnAir, "\(action): repeat guard reads the rule")
@@ -156,7 +158,7 @@ extension ShellTests {
             MenuKeyGate.allows(action, invocation: inv, isRepeat: held, tab: tab, consoleIsKeyWindow: console,
                                textEntryFocus: typing, quitPromptVisible: false)
         }
-        let lane23: [MenuAction] = [.sceneCue("s1"), .sourcePreview(slot: 1, sourceKey: "zoom:101"),
+        let lane23: [MenuAction] = [.sceneCue("s1"), .shareCue(sceneId: "s1"), .sourcePreview(slot: 1, sourceKey: "zoom:101"),
                                     .sourceIso(slot: 1, sourceKey: "zoom:101", on: true),
                                     .audioMute("101", on: true), .audioSolo("101", on: false),
                                     .audioRoute(channel: "101", bus: "master", on: true),

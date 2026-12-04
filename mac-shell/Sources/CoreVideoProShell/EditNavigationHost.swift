@@ -58,7 +58,10 @@ extension AppModel: EditNavigationHost {
     func setStatus(_ text: String) { studioCommandStatus = text }
 
     /// Edit… from a menu or link; `window` is "main" or the pop-out the menu was opened in.
-    func openEdit(_ link: EditLink, window: String) {
+    /// The refusal, or nil when the jump was made. The navigator also writes it to its host status (the Studio
+    /// line); a menu routes it through `showMenuRefusal` so it is shown where the menu was used.
+    @discardableResult
+    func openEdit(_ link: EditLink, window: String) -> String? {
         editNavigator.open(link, fromPopout: window != "main")
     }
 
