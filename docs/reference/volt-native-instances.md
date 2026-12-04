@@ -78,7 +78,10 @@ published one and keeps unchanged leases). A client that sends
 echoes `graphicsCatalog: "fetch"`) gets `graphics.templatesByFetch: true` and,
 in `templates`, one summary row per template instead of the full row:
 `{templateId, templateVersion, revision, tileName?, plateAdmissionBytes?}` (plus `builtIn: false` only on another version of a pack template's id; a row `templatePacks` lists is built in), where `revision`
-is the catalog revision at which that row last changed. The opt-in is per core
+is the catalog revision at which that row last changed. WinUI also sends
+`graphicsCatalogDefaultVersion: 1`. When the core echoes that capability it
+omits `templateVersion` on version-one summary rows. Other versions, full rows
+and fetch keys always carry their explicit versions. The opt-in is per core
 process and sticky. A client that does not opt in (the Mac shell, QA tools, the
 native tests) keeps the full rows exactly as before. The full rows come from the
 top-level request `graphics-template-catalog-fetch {templates: [1..8

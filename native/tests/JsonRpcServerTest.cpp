@@ -1415,6 +1415,21 @@ TEST(JsonRpcServer, HandshakeOptInSwapsTheSnapshotCatalogForASummary) {
   }
 }
 
+TEST(JsonRpcServer, CompactCatalogOmitsVersionOneOnlyForClientsThatReadTheDefault) {
+  using corevideo::rpc::Json;
+  corevideo::core::MediaCore core(corevideo::modules::createStubModules());
+  corevideo::rpc::JsonRpcServer server(core);
+  for (bool compact : {false, true, false}) {
+    auto hello = Json::Object{{"id","hello"},{"type","handshake"},{"graphicsCatalog","fetch"}};
+    if (compact) hello["graphicsCatalogDefaultVersion"] = 1;
+    server.handle(hello);
+    auto response = server.handle(Json::Object{{"id","sync"},{"type","media-core-sync"},{"commands",Json::Array{}}});
+    const auto& rows = response.get("snapshot")->get("graphics")->get("templates")->asArray();
+    ASSERT_FALSE(rows.empty());
+    for (const auto& row : rows)
+      if (row.getNumber("templateVersion", 1) == 1) EXPECT_EQ(row.get("templateVersion") == nullptr, compact);
+  }
+}
 TEST(JsonRpcServer, TemplateCatalogFetchIsAnsweredWithoutCoreMutexOrAResponseAssemblySlot) {
   struct Recorder : std::stringbuf {
     std::mutex mutex; std::condition_variable changed; std::string text;
