@@ -7,7 +7,7 @@ public sealed class ZoomMediaSpineParticipant
     public string? PersistentId { get; init; }
     public long SourceGeneration { get; init; }
     public string Role { get; init; } = "guest";
-    public bool VideoOn { get; init; } = true;
+    public bool VideoOn { get; init; }
     public bool Muted { get; init; }
     public bool Talking { get; init; }
     public bool SharingScreen { get; init; }

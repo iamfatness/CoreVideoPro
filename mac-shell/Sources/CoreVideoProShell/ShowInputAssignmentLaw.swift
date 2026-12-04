@@ -22,8 +22,7 @@ struct ShowInputAssignmentLaw: Equatable {
     /// a Zoom guest in any slot.
     static let maxAutoAssignedZoomSlots = ZoomSourceBudget.maxVideoSubscriptions
 
-    /// Roster ids seen this meeting; REPLACED by every accepted roster (a leaver is forgotten,
-    /// so a real rejoin is a newcomer again). Windows `_autoAssignSeenParticipantIds`.
+    /// Guests offered a slot with their camera on, or explicitly assigned by the operator.
     private(set) var seenThisMeeting: Set<String> = []
     /// Slot NUMBERS the operator emptied. Windows `_operatorClearedSlotNumbers`.
     /// Reservations bind auto-assign only: the operator may still place anything there.
@@ -40,9 +39,8 @@ struct ShowInputAssignmentLaw: Equatable {
     mutating func syncFromMeeting(_ slots: inout [ShowInputSlot],
                                   roster: [RosterParticipant]) -> [Freed] {
         let present = Set(roster.map(\.id))
-        // "Auto-assign only places ids it has NEVER seen" (ShowInputsCoordinator.cs:366-372).
-        let newcomers = roster.filter { !seenThisMeeting.contains($0.id) }
-        seenThisMeeting = present
+        seenThisMeeting.formIntersection(present)
+        let newcomers = roster.filter { $0.hasVideo && seenThisMeeting.insert($0.id).inserted }
         // "Sticky until the MEETING ROSTER EMPTIES" (owner ruling 2026-09-12, :384-385).
         if roster.isEmpty { operatorClearedSlots.removeAll() }
         let freed = Self.freeDeparted(&slots, present: present)
@@ -56,19 +54,16 @@ struct ShowInputAssignmentLaw: Equatable {
         operatorClearedSlots.insert(slotId)
     }
 
-    /// The toggle flipped (either direction, D7): forget both memories, then free departed
-    /// slots and, when enabled, fill from the WHOLE roster ("an explicit 'assign everyone
-    /// now'", :425-438). Unlike Windows, `seenThisMeeting` is set to the roster afterwards,
-    /// so an operator unassign between this reapply and the next roster tick cannot make
-    /// the removed guest look like a newcomer on that tick.
+    mutating func operatorAssignedZoom(_ id: String) {
+        seenThisMeeting.insert(id)
+    }
+
+    /// Reconsider every current camera-on guest when the operator flips the toggle.
     @discardableResult
     mutating func reapply(_ slots: inout [ShowInputSlot], roster: [RosterParticipant]) -> [Freed] {
-        seenThisMeeting = []
+        seenThisMeeting = Set(slots.filter { $0.kind == "zoom" }.map(\.sourceId))
         operatorClearedSlots = []
-        let freed = Self.freeDeparted(&slots, present: Set(roster.map(\.id)))
-        if autoAssignEnabled { fill(&slots, from: roster) }
-        seenThisMeeting = Set(roster.map(\.id))
-        return freed
+        return syncFromMeeting(&slots, roster: roster)
     }
 
     /// "Free slots whose Zoom participant is no longer in the meeting."

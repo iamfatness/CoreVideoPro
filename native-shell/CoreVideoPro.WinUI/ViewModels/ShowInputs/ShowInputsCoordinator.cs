@@ -197,7 +197,7 @@ public sealed class ShowInputsCoordinator
         {
             ShowInputEditors.Add(new ShowInputSlotViewModel(
                 slot,
-                OnShowInputEditorChanged,
+                () => OnShowInputEditorChanged(slot),
                 _host.SetCaptureDeviceAudioSource,
                 _host.ResolveSourceDisplayName,
                 _host.SetSourceDisplayName,
@@ -219,8 +219,11 @@ public sealed class ShowInputsCoordinator
     /// relaunch restored the PRE-change roster over the operator's work. The roster is a
     /// ~2 KB JSON file; a synchronous write per change is nothing.
     /// </summary>
-    private void OnShowInputEditorChanged()
+    private void OnShowInputEditorChanged(ShowInputSlot slot)
     {
+        // A hand-picked camera-off guest may be replaced before their first video report.
+        if (slot.Kind == ShowInputKind.ZoomParticipant && slot.ParticipantId is { Length: > 0 } id)
+            _autoAssignSeenParticipantIds.Add(id);
         SaveShowInputRoster();
         _host.OnShowInputChanged();
     }
@@ -365,13 +368,8 @@ public sealed class ShowInputsCoordinator
     }
 
     // ── auto-assign (roster → free slots) ─────────────────────────────────────────
-    // Participant ids this coordinator has already offered to auto-assign in the
-    // current meeting. Auto-assign only places ids it has NEVER seen — i.e. real
-    // newcomers. Without this memory it refilled every "not currently assigned"
-    // id on every sync tick (~1/s), so an operator's manual unassign/replace on
-    // the Sources screen was reverted within a second. Cleared when the operator
-    // explicitly re-runs auto-assign (ReapplyShowInputAutoAssign) — that request
-    // MEANS "assign everyone".
+    // Remember a guest after their first camera-on report or slot assignment. Only
+    // leaving the roster or an explicit reapply makes them an automatic candidate again.
     private readonly HashSet<string> _autoAssignSeenParticipantIds = new(StringComparer.Ordinal);
 
     // Slot NUMBERS the operator deliberately emptied this meeting. The set above
@@ -387,21 +385,20 @@ public sealed class ShowInputsCoordinator
     private readonly HashSet<int> _operatorClearedSlotNumbers = new();
 
     public void SyncShowInputsFromMeeting(
-        IReadOnlyList<LiveProductionSync.LiveProductionParticipantContext> participants)
+        IReadOnlyList<LiveProductionSync.LiveProductionParticipantContext> participants) =>
+        SyncZoomSlots(participants.Select(p => (p.Id, p.HealthLabel != "video-off")));
+
+    private void SyncZoomSlots(IEnumerable<(string Id, bool CameraOn)> participants)
     {
-        // Free slots whose participant left, and (when auto-assign is on) fill FREE slots
-        // with NEWLY-JOINED participants only — never someone the operator removed.
-        var rosterIds = participants
-            .Select(participant => participant.Id)
-            .Where(id => !string.IsNullOrWhiteSpace(id))
-            .ToList();
-        var newcomers = rosterIds
-            .Where(id => !_autoAssignSeenParticipantIds.Contains(id))
-            .ToList();
-        // Leavers drop out of the set so a genuine leave-and-rejoin (same id,
-        // e.g. breakout return) is a newcomer again.
-        _autoAssignSeenParticipantIds.Clear();
-        _autoAssignSeenParticipantIds.UnionWith(rosterIds);
+        var rosterIds = new List<string>();
+        var newcomers = new List<string>();
+        foreach (var (id, cameraOn) in participants)
+        {
+            if (string.IsNullOrWhiteSpace(id)) continue;
+            rosterIds.Add(id);
+            if (cameraOn && _autoAssignSeenParticipantIds.Add(id)) newcomers.Add(id);
+        }
+        _autoAssignSeenParticipantIds.IntersectWith(rosterIds);
 
         // Owner ruling: the operator's cleared slots are sticky until the MEETING
         // ROSTER EMPTIES. An empty roster is the meeting ending or the engine going
@@ -425,31 +422,16 @@ public sealed class ShowInputsCoordinator
         _host.RefreshMultiviewGridTiles();
     }
 
-    // Re-run the roster→slot auto-assign from the CURRENT room roster (used when the operator
-    // flips the auto-assign toggle). No-op stale-removal when there is no meeting.
-    // MUST use RoomParticipantsForInputs (all in-room, video on OR off) — the SAME set the
-    // meeting-sync path passes. RoomVideoParticipants filters out camera-off participants, so
-    // using it here would make the helper's stale-removal pass free a camera-off participant's
-    // assigned slot the moment the operator flips the toggle.
     public void ReapplyShowInputAutoAssign()
     {
-        // The operator flipped the toggle: that is an explicit "assign everyone
-        // now", so forget which ids were seen and fill from the whole roster
-        // (candidates omitted = every unassigned id is eligible).
         _autoAssignSeenParticipantIds.Clear();
-        // The toggle is an explicit "assign everyone now", so it also releases the
-        // operator's reserved slots - same reasoning as the seen-ids reset above.
+        foreach (var slot in _host.ShowInputs)
+        {
+            if (slot.Kind == ShowInputKind.ZoomParticipant && slot.ParticipantId is { Length: > 0 } id)
+                _autoAssignSeenParticipantIds.Add(id);
+        }
         _operatorClearedSlotNumbers.Clear();
-        ShowInputRosterService.SyncZoomParticipantSlots(
-            _host.ShowInputs,
-            _host.RoomParticipantsForInputs
-                .Select(participant => participant.Id)
-                .Where(id => !string.IsNullOrWhiteSpace(id))
-                .ToList(),
-            _host.AutomationAutoAssignInputsEnabled);
-
-        RefreshShowInputEditors();
-        _host.RefreshMultiviewGridTiles();
+        SyncZoomSlots(_host.RoomParticipantsForInputs.Select(p => (p.Id, p.Health != FeedHealth.VideoOff)));
     }
 
     // ── lifecycle: take offline / unassign ────────────────────────────────────────

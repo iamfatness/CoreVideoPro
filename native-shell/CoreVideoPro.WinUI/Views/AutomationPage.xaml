@@ -6,7 +6,7 @@
         <TextBlock Text="Manual production" FontSize="18" FontWeight="SemiBold" />
         <TextBlock Text="Use CoreVideo Tiles to compose your show, then cue scenes and Take manually from Studio, your keyboard, or Stream Deck. Scene automation is unavailable in this release."
                    TextWrapping="WrapWholeWords" />
-        <ToggleSwitch Header="Fill free inputs when participants join"
+        <ToggleSwitch Header="Fill free inputs with camera-on guests"
                       IsOn="{x:Bind ViewModel.AutomationAutoAssignInputsEnabled, Mode=TwoWay}" />
     </StackPanel>
 </UserControl>
