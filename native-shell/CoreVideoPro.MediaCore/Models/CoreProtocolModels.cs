@@ -423,6 +423,8 @@ public sealed class NativeMediaCoreWireState
     public string? BreakoutRoomId { get; init; }
     public string? BreakoutRoomName { get; init; }
     public string? ActiveSpeakerId { get; init; }
+    public NativeSpeakerControlState? SpeakerControl { get; init; }
+    public NativeScreenShareState? ScreenShare { get; init; }
     public IReadOnlyList<RawParticipantEvent>? Participants { get; init; }
     /// <summary>The roster authority of the participants above (top-level snapshot keys
     /// "rosterEpoch" = "&lt;engine process&gt;:&lt;meeting generation&gt;:&lt;token&gt;" and
