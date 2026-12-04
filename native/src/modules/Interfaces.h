@@ -299,7 +299,10 @@ struct CompositorRenderPlan;
 // delivery or preparation needed it. Metal: a GPU completion that arrived after
 // its slot had already been decided without delivery (the schedule's
 // lateGpuCompletions), whatever that slot's miss reason was.
+enum class ProgramBufferInitializationFailure { None, OutOfMemory, Failed };
+
 struct ProgramBufferDiagnostics {
+  ProgramBufferInitializationFailure initializationFailure = ProgramBufferInitializationFailure::None;
   int requestedFrames = 3;
   int activeFrames = 0;
   int capacity = 0;

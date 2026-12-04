@@ -185,6 +185,7 @@ Windows. The macOS app has its own version line above.
 
 ### Fixed
 
+- Windows Program recovers automatically when its frame buffer can allocate again. Studio and Diagnostics show the failure while the app retries.
 - Hiding the lower third could leave the legacy graphic on Program when a Guest row existed (#1166). Fixed in code; pending
   verification on an installed build.
 

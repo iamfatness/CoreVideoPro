@@ -90,6 +90,37 @@ public sealed class StudioOutputTelemetryTests
         Assert.Equal("Failed", StudioOutputTelemetry.Streaming(snapshot).State);
     }
 
+    [Theory]
+    [InlineData("out-of-memory", "Low memory")]
+    [InlineData("initialize-failed", "Buffer failed")]
+    public void ProgramShowsAStartupFailureAndClearsItOnRecovery(string failureReason, string label)
+    {
+        static NativeMediaCoreStateSnapshot FromWire(System.Text.Json.JsonElement programBuffer) =>
+            NativeMediaCoreStateMapper.MapNativeWireStateToSnapshot(0, 1, new NativeMediaCoreWireState
+            {
+                ProgramFrameCount = 120,
+                Health = new() { ProgramFrameHealth = "live" },
+                ProgramBuffer = programBuffer
+            });
+
+        var failed = FromWire(System.Text.Json.JsonSerializer.SerializeToElement(new
+        {
+            status = "failed",
+            initializationFailure = failureReason
+        }));
+        var failureReadout = StudioOutputTelemetry.Program(failed);
+        Assert.Equal(label, failureReadout.State);
+        Assert.Equal("warning", failureReadout.Health);
+        Assert.Contains("Program can’t", failureReadout.Detail);
+        Assert.Contains("Retrying automatically.", failureReadout.Detail);
+        Assert.Equal(failureReason == "out-of-memory", failureReadout.Detail!.Contains("memory is low"));
+
+        var recovered = FromWire(System.Text.Json.JsonSerializer.SerializeToElement(new { status = "ready" }));
+        Assert.Equal("Rendering", StudioOutputTelemetry.Program(recovered).State);
+        Assert.Equal("live", StudioOutputTelemetry.Program(recovered).Health);
+        Assert.Null(StudioOutputTelemetry.Program(recovered).Detail);
+    }
+
     [Fact]
     public void ProgramMustPublishAFrameBeforeReportingRendering()
     {

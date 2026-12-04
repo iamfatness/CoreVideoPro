@@ -898,6 +898,11 @@ rpc::Json CoreStateCapture::sessionState(const rpc::Json& engineCapture) const {
       {"displayBusy", static_cast<double>(buffer.displayBusy)},
       {"outputSequenceGaps", static_cast<double>(bufferedOutputSequenceGaps_.load())},
       {"displayPresentationVerified", false}, {"destinationCompletionVerified", false}};
+  if (buffer.initializationFailure != modules::ProgramBufferInitializationFailure::None) {
+    programBuffer.emplace("initializationFailure",
+        buffer.initializationFailure == modules::ProgramBufferInitializationFailure::OutOfMemory
+            ? "out-of-memory" : "initialize-failed");
+  }
   // Task 7, additive: only a producer that measures miss attribution (the
   // Metal Program buffer) publishes it. D3D11 and gated-off Metal keep the node
   // exactly as before, so an unmeasured count never reads as a healthy zero.

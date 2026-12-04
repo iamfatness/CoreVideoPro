@@ -2,6 +2,11 @@
 
 _Moved verbatim from `CLAUDE.md` (#737). Paths are relative to the repo root._
 
+- **An invalid Windows Program buffer must expire.** Startup prewarms before the
+  render worker starts. The render owner retries a failed allocation after two
+  seconds and releases its partial resources before waiting. Keep the retry and
+  Program health fact together. See `frame-alloc-failure.md`.
+
 - **Cache one D2D draw call, never a group (perf/designer-layer-cache, 2026-11-28).** On the D2D
   software target, a single draw call rasterised alone and composited back as a 1:1
   nearest-neighbour bitmap at an integer offset is byte-identical to the draw itself; two

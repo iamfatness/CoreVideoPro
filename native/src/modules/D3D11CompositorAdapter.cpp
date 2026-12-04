@@ -259,8 +259,13 @@ class D3D11Compositor final : public ICompositor {
   void stopProgramDelivery() override {
     // Render production has ceased. Stop the scheduled consumer before monitor
     // cleanup can wait, without releasing textures those owners may still hold.
-    // currentProgramBuffer releases its mutex before callbacks are joined.
-    const auto buffer = currentProgramBuffer();
+    nextProgramBufferAttempt_ = {};
+    std::shared_ptr<D3DProgramBuffer> buffer;
+    {
+      std::lock_guard<std::mutex> lock(programBufferMutex_);
+      programBufferFailure_.reset();
+      buffer = programBuffer_;
+    }
     if (buffer) buffer->stop();
     if (pendingComposition_ && pendingComposition_->buffer != buffer)
       pendingComposition_->buffer->stop();
@@ -359,8 +364,9 @@ class D3D11Compositor final : public ICompositor {
   }
   void configureProgramBuffer(int frames) override { requestedProgramFrames_.store(frames == 2 ? 2 : 3); }
   void prepareProgramBuffer(int width, int height) override {
-    // Called before the display worker establishes its cadence anchor. Device,
-    // texture and shader creation must not consume slot zero's delivery lead.
+    // JsonRpcServer prewarms before creating the render worker. Once it
+    // starts, only that worker creates or retries the Program buffer. Cold
+    // device, texture and shader creation must not consume slot zero's lead.
     if (monitorWorker_) (void)monitorWorker_->waitForInitialization(std::chrono::seconds(2));
     if (width > 0 && height > 0 && ensureRenderTarget(width, height))
       (void)ensureProgramBuffer(width, height);
@@ -379,7 +385,12 @@ class D3D11Compositor final : public ICompositor {
     return false;
   }
   ProgramBufferDiagnostics programBufferDiagnostics() const override {
-    auto buffer = currentProgramBuffer();
+    std::shared_ptr<D3DProgramBuffer> buffer;
+    {
+      std::lock_guard<std::mutex> lock(programBufferMutex_);
+      if (programBufferFailure_) return *programBufferFailure_;
+      buffer = programBuffer_;
+    }
     if (buffer) return buffer->diagnostics();
     ProgramBufferDiagnostics state; state.requestedFrames = programBufferFrames();
     state.status = programBufferFrames() > 0 ? "priming" : "unsupported"; return state;
@@ -396,6 +407,7 @@ class D3D11Compositor final : public ICompositor {
       pendingComposition_->buffer->cancelComposition(pendingComposition_->reservation);
       pendingComposition_.reset();
     }
+    if (!buffer) return produced;
     // Finish the previous choice before advancing demand to a newer CPU token.
     // The original output anchor/deadline remains owned by its existing slot.
     if (pendingComposition_) {
@@ -661,7 +673,7 @@ class D3D11Compositor final : public ICompositor {
       frame.producedAt100ns = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count() / 100;
       frame.productionSlot = programProductionSlot_; frame.productionAnchorNs = programProductionAnchorNs_;
       frame.renderPlanEvidence = std::make_shared<const CompositorRenderPlan>(std::move(deterministicPlan));
-      buffer->submit(context_.get(), renderTarget_.get(), frame, renderPlan.fullProgramReadback,
+      if (buffer) buffer->submit(context_.get(), renderTarget_.get(), frame, renderPlan.fullProgramReadback,
           activeComposition_ ? &activeComposition_->second : nullptr);
     }
     else if(renderPlan.observeGraphicsSubjects) frame.renderPlanEvidence=std::make_shared<const CompositorRenderPlan>(deterministicPlan);
@@ -1161,17 +1173,67 @@ class D3D11Compositor final : public ICompositor {
   }
   std::shared_ptr<D3DProgramBuffer> ensureProgramBuffer(int width, int height) {
     auto buffer = currentProgramBuffer();
-    if (buffer && buffer->dimensions(width, height, programBufferFrames())) return buffer;
-    buffer = std::make_shared<D3DProgramBuffer>(device_.get(), width, height, programBufferFrames(), ++programBufferGeneration_,
-        [this](const ProgramFrame& delivered) {
-          if (!delivered.programNv12Shared) return;
-          std::lock_guard<std::mutex> lock(vcamSinkMutex_);
-          if (vcamSink_) vcamSink_(delivered.programNv12Shared, delivered.programNv12Width, delivered.programNv12Height);
-          if (identifiedVcamSink_) identifiedVcamSink_(delivered.programNv12Shared,
-              delivered.programNv12Width, delivered.programNv12Height, delivered.frameNumber, delivered.deliveredAt100ns);
-        });
-    std::shared_ptr<D3DProgramBuffer> retired;
-    { std::lock_guard<std::mutex> lock(programBufferMutex_); retired = std::exchange(programBuffer_, buffer); }
+    const int frames = programBufferFrames();
+    if (buffer && buffer->valid() && buffer->dimensions(width, height, frames)) return buffer;
+    const auto now = std::chrono::steady_clock::now();
+    if (now < nextProgramBufferAttempt_) return {};
+
+    // Retire the old generation before allocating its replacement. An
+    // outstanding reader may finish with its existing lease.
+    if (pendingComposition_) {
+      pendingComposition_->buffer->cancelComposition(pendingComposition_->reservation);
+      pendingComposition_.reset();
+    }
+    {
+      std::lock_guard<std::mutex> lock(programBufferMutex_);
+      programBuffer_.reset();
+    }
+    buffer.reset();
+
+    const auto generation = ++programBufferGeneration_;
+    const bool retrying = nextProgramBufferAttempt_ != std::chrono::steady_clock::time_point{};
+    if (retrying) ::corevideo::core::nativeLogf("[program-buffer-retry] generation=%llu\n",
+        static_cast<unsigned long long>(generation));
+    ProgramBufferDiagnostics failure;
+    try {
+      buffer = std::make_shared<D3DProgramBuffer>(device_.get(), width, height, frames, generation,
+          [this](const ProgramFrame& delivered) {
+            if (!delivered.programNv12Shared) return;
+            std::lock_guard<std::mutex> lock(vcamSinkMutex_);
+            if (vcamSink_) vcamSink_(delivered.programNv12Shared, delivered.programNv12Width, delivered.programNv12Height);
+            if (identifiedVcamSink_) identifiedVcamSink_(delivered.programNv12Shared,
+                delivered.programNv12Width, delivered.programNv12Height, delivered.frameNumber, delivered.deliveredAt100ns);
+          });
+      if (!buffer->valid()) {
+        failure = buffer->diagnostics();
+        buffer.reset();  // Free partial GPU allocations during the retry delay.
+      }
+    } catch (const std::bad_alloc&) {
+      failure.requestedFrames = frames;
+      failure.generation = generation;
+      failure.status = "failed";
+      failure.initializationFailure = ProgramBufferInitializationFailure::OutOfMemory;
+      ::corevideo::core::nativeLogf("[program-buffer-failure] stage=initialize step=buffer-storage generation=%llu slot=-1 hr=0x%08lx\n",
+          static_cast<unsigned long long>(generation), static_cast<unsigned long>(E_OUTOFMEMORY));
+      buffer.reset();
+    }
+    if (!buffer) {
+      // Wait a full interval after a failed attempt, even if the allocation
+      // itself took several display ticks.
+      nextProgramBufferAttempt_ = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+      std::lock_guard<std::mutex> lock(programBufferMutex_);
+      programBufferFailure_ = std::move(failure);
+      return {};
+    }
+
+    nextProgramBufferAttempt_ = {};
+    {
+      std::lock_guard<std::mutex> lock(programBufferMutex_);
+      programBuffer_ = buffer;
+      programBufferFailure_.reset();
+    }
+    if (retrying) ::corevideo::core::nativeLogf("[program-buffer-recovered] generation=%llu\n",
+        static_cast<unsigned long long>(generation));
     return buffer;
   }
   ID3D11ShaderResourceView* retainedProgramForMultiview() {
@@ -4233,6 +4295,8 @@ class D3D11Compositor final : public ICompositor {
   bool sourceBudgetEnabled_ = false;
   mutable std::mutex programBufferMutex_;
   std::shared_ptr<D3DProgramBuffer> programBuffer_;
+  std::optional<ProgramBufferDiagnostics> programBufferFailure_;
+  std::chrono::steady_clock::time_point nextProgramBufferAttempt_{};  // compositor owner only
   const bool profileGpuSubmission_ = GpuSubmissionCpuScope::requested();
   uint64_t programBufferGeneration_ = 0;
   D3DProgramDisplayReader programDisplayReader_;
