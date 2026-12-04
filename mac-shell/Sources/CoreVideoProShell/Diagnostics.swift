@@ -1001,7 +1001,7 @@ enum StreamingDiagnostics {
     static let pacerSentence = "Frames the wall-clock pacer chose not to send, including frames skipped on "
         + "purpose when the stream rate is below the Program rate; it is not network loss."
 
-    static func senderItems(_ sender: JSONObject) -> [DiagItem] {
+    static func senderItems(_ sender: JSONObject, hlsPlaylistUrl: String? = nil) -> [DiagItem] {
         let entry = Snap(sender)
         var items: [DiagItem] = []
         items.append(DiagItem(label: entry.string("destination") ?? "sender",
@@ -1026,6 +1026,12 @@ enum StreamingDiagnostics {
             label: "  encode path",
             value: encodePath.map { ($0["path"] as? String ?? "unknown") + " / " + ($0["reason"] as? String ?? "unknown") },
             tone: encodePath?["path"] as? String == "cpu-fallback" ? .warn : .neutral))
+        // Only the HLS sender has a certificate to report; absent means not reported, never verified.
+        if let tls = HlsTlsNotice.diagnostics(destination: entry.string("destination") ?? "",
+                                              playlistUrl: hlsPlaylistUrl, sender: sender) {
+            items.append(DiagItem(label: "  certificate check", value: tls.text,
+                                  tone: tls.warn ? .warn : .neutral, wrap: true))
+        }
         // Neutral on purpose: below the Program rate this counts intended decimation.
         items.append(DiagItem(
             label: "  pacer refused",
@@ -1430,7 +1436,7 @@ struct DiagnosePane: View {
                      wrap: true),
         ]
         for sender in snap.objects("outputSenderSession.senders") {
-            items.append(contentsOf: StreamingDiagnostics.senderItems(sender))
+            items.append(contentsOf: StreamingDiagnostics.senderItems(sender, hlsPlaylistUrl: model.liveStreamDestinations?.config.hlsPlaylistUrl ?? model.streamConfig.hlsPlaylistUrl))
         }
         for warning in snap.strings("outputSenderSession.warnings") {
             items.append(DiagItem(label: "warning", value: warning, tone: .warn, wrap: true))
