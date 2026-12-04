@@ -529,7 +529,11 @@ TEST(GraphicsPack, InstallsAPackThroughGraphicsTemplateInstall) {
   PackCopy pack;
   // An operator import shares the user library budget. Exercise an import-sized pack.
   auto manifest = Json::parse(readFile(pack.root / "pack.json"))->asObject();
-  manifest["templates"] = Json::Array{"templates/anchor.json", "templates/segment-opener.json"};
+  const Json::Array selected{"templates/anchor.json", "templates/segment-opener.json"};
+  for (const auto& file : manifest.at("templates").asArray())
+    if (file.asString() != selected[0].asString() && file.asString() != selected[1].asString())
+      fs::remove(pack.root / file.asString());
+  manifest["templates"] = selected;
   writeFile(pack.root / "pack.json", Json(manifest).stringify());
   GraphicsInstances state{"test-core"};
   ASSERT_TRUE(state.apply(packRequest("install-pack", {{"packRoot", utf8(pack.root)}})));

@@ -286,7 +286,7 @@ def broadcast_panels(p, name, heading, body, weight, body_weight):
             text('question', pad, 65, width-2*pad, height-126, fld('name'), heading,
                  32 if compact else 44, weight, ink, align=align, maxLines=3,
                  lineHeight=1.12, minFontSize=23 if compact else 32, overflow='wrap-then-ellipsis'),
-            text('attribution', pad, height-43, width-2*pad, 33, fld('title'), body, 22 if compact else 25,
+            text('attribution', pad, height-43, width-2*pad, 33, fld('title'), body, 22,
                  body_weight, ink, align=align, minFontSize=18, collapseWhenEmpty=True)])
         return template(p, 'question-sidebar' if compact else 'qa-question',
                         name + (' question sidebar' if compact else ' audience question'), 'lower-third', width, height,
