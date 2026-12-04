@@ -125,6 +125,28 @@ public sealed partial class GraphicsPlayoutServiceTests
         Assert.True(Queue(service).Current!.Answered);
     }
 
+    /// <summary>Fix round 1b (corrected ruling): Show on the second question, then Next, leaves the second answered and the pointer on the
+    /// third; the pointer survives a reload.</summary>
+    [Fact]
+    public async Task ShowOnTheSecondThenNextLeavesItAnsweredAndAReloadKeepsThePointer()
+    {
+        var (_, service, row) = await BuildWithQuestionRow();
+        Assert.True((await service.AddQuestionsAsync(Drafts((null, "Q1?"), (null, "Q2?"), (null, "Q3?")))).Accepted);
+        Assert.True((await service.NextQuestionAsync()).Accepted);
+        Assert.True((await service.NextQuestionAsync()).Accepted);                    // pointer on Q2, Q1 passed over
+        Assert.Equal("Q2?", (await Reloaded()).Current!.Text);                         // a reload keeps the pointer
+        Assert.True((await service.PlayInAsync(GraphicsPlayoutService.EntryFor(service.FeedRow(GraphicsPlaylistRow.QuestionFeed)!))).Accepted);
+        Assert.Equal("Q2?", QaInstance(row)!.Fields.Name);                             // Show put the loaded Q2 up, not the passed-over Q1
+        Assert.True((await service.NextQuestionAsync()).Accepted);
+        var queue = Queue(service);
+        Assert.Equal("Q3?", queue.Current!.Text);
+        Assert.True(queue.Items.Single(q => q.Text == "Q2?").Answered);
+        Assert.Equal(["Q1?"], queue.Waiting.Select(q => q.Text));
+        var reloaded = await Reloaded();
+        Assert.Equal("Q3?", reloaded.Current!.Text);
+        Assert.Equal(1, reloaded.Skipped);
+    }
+
     [Fact]
     public async Task AShotLayoutNamingTheQaRowLoadsTheFirstQuestionOrIsRefused()
     {

@@ -9,14 +9,16 @@ namespace CoreVideoPro.MediaCore.Services;
 /// <item>Add / paste / reorder / delete edit the queue (<see cref="AddQuestionsAsync"/>, <see cref="MoveQuestionAsync"/>, <see cref="RemoveQuestionAsync"/>).</item>
 /// <item>Fix round 1: every Show and Cue of the row funnels through <see cref="QuestionGuardAsync"/> (<see cref="PlayInAsync"/>,
 /// <see cref="ToPreviewAsync"/>, <see cref="CueLayoutAsync"/>): when no question is on the row yet the first waiting one is loaded first
-/// (<see cref="PrepareQuestionShowAsync"/>; a question already on the row is shown again, never skipped), and with nothing to show the
+/// (<see cref="PrepareQuestionShowAsync"/>; a loaded, unaired question is shown as it is; with the pointer on an answered one the first
+/// unanswered question is loaded), and with nothing to show the
 /// Show or Cue is refused, never an empty plate. Scene ties arm the row's own text in the core and do not pass the funnel (documented).</item>
 /// <item>Next (<see cref="NextQuestionAsync"/>) loads the next waiting question onto the row. Off air that is all; on air the row's text
 /// changes and Program waits for Update (the amber state, no entrance replay), as every row edit does.</item>
 /// </list>
 /// Fix round 1 (coordinator ruling): a question is answered only when it reaches Program: after an accepted Show of the row carrying it,
 /// an accepted Update that carries it, or a Take (or any other path) that puts it on Program, seen in the observed Program text
-/// (<see cref="ObserveQuestionAir"/>). A loaded question that never aired goes back to the front of the waiting list when Next replaces it.
+/// (<see cref="ObserveQuestionAir"/>). Fix round 1b: the list keeps its order and "loaded" is a pointer into it; Next moves the pointer to the
+/// next unanswered question, a question passed over stays waiting in its place, and at the end Next stops (no loop).
 /// Answered questions stay in the show file and never come back. Nothing loops.</summary>
 public sealed partial class GraphicsPlayoutService
 {
@@ -150,8 +152,9 @@ public sealed partial class GraphicsPlayoutService
     {
         await _library.LoadAsync();
         if (FeedRow(GraphicsPlaylistRow.QuestionFeed) is not { } row) return Refuse(NoQuestionRow);
-        var (queue, loaded) = (row.Questions ?? GraphicsQuestionQueue.Empty).Advance();
-        if (loaded is null) return Refuse($"{row.Name} has no questions waiting.");
+        var list = row.Questions ?? GraphicsQuestionQueue.Empty;
+        var (queue, loaded) = list.Advance();
+        if (loaded is null) return Refuse(list.Skipped > 0 ? $"{row.Name} is at the end of its list: {list.Skipped} skipped." : $"{row.Name} has no questions waiting.");
         if (await LoadQuestionAsync(row, queue, loaded, cancellation) is { } failed) return Refuse(failed);
         var onAir = FeedOnAir(GraphicsPlaylistRow.QuestionFeed);
         return new() { Accepted = true, InstanceId = InstanceIdFor(row.Id, ""),
@@ -159,7 +162,8 @@ public sealed partial class GraphicsPlayoutService
     }
 
     /// <summary>Before the row's normal Show with OHG off: when no question is on the row yet, the first waiting one is loaded. Null = go
-    /// ahead and Show; else the refusal (recorded on the row, the rail shows it). A question already loaded is shown again as it is.</summary>
+    /// ahead and Show; else the refusal (recorded on the row, the rail shows it). A loaded, unaired question is shown as it is; with no
+    /// pointer, or the pointer on an answered question, the first unanswered question in the list is loaded (fix round 1b).</summary>
     public async Task<string?> PrepareQuestionShowAsync(string rowId, CancellationToken cancellation = default) => await PrepareQuestionShowAsync(rowId, refreshCue: true, cancellation);
 
     private async Task<string?> PrepareQuestionShowAsync(string rowId, bool refreshCue, CancellationToken cancellation = default)
@@ -167,9 +171,11 @@ public sealed partial class GraphicsPlayoutService
         await _library.LoadAsync();
         if (Row(rowId) is not { Feed: GraphicsPlaylistRow.QuestionFeed } row) return NoQuestionRow;
         var current = row.Questions ?? GraphicsQuestionQueue.Empty;
-        if (current.Current is { } shown)
+        // Fix round 1b: a loaded, unaired question is shown as it is; with no pointer, or the pointer on an answered question, the first
+        // unanswered question in the list is loaded (a passed-over one included).
+        if (current.Current is { Answered: false } shown)
             return FieldString(row, GraphicsPlaylistEntry.NameVariable).Length > 0 ? null : await LoadQuestionAsync(row, current, shown, cancellation, refreshCue);
-        var (queue, loaded) = current.Advance();
+        var (queue, loaded) = current.ForShow();
         if (loaded is null)
         {
             if (FieldString(row, GraphicsPlaylistEntry.NameVariable).Length > 0) return null; // text typed on the row itself (EDIT): show that

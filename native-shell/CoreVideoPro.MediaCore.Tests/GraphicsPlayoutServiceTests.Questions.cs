@@ -79,14 +79,14 @@ public sealed partial class GraphicsPlayoutServiceTests
         var shown = _state.Instances.Single(i => i.InstanceId == GraphicsPlayoutService.InstanceIdFor(row.Id, ""));
         Assert.Equal("Why now?", shown.Fields.Name);
         Assert.NotEqual(0, shown.ProgramRevision);
-        // A second prepare (the row was hidden and is shown again) keeps the same question: Show never advances.
-        Assert.Null(await service.PrepareQuestionShowAsync(row.Id));
-        Assert.Equal("Why now?", Field(service.FeedRow(GraphicsPlaylistRow.QuestionFeed)!, "name"));
         var (reloadedLibrary, reloaded) = Build();
         await reloadedLibrary.LoadAsync();
         var after = reloaded.FeedRow(GraphicsPlaylistRow.QuestionFeed)!.Questions!;
         Assert.Equal(["What is next?"], after.Waiting.Select(q => q.Text));
         Assert.True(after.Items.Single(q => q.Text == "Why now?").Answered);
+        // Fix round 1b (corrected ruling): with the pointer on an answered question, the next Show loads the first unanswered question.
+        Assert.Null(await service.PrepareQuestionShowAsync(row.Id));
+        Assert.Equal("What is next?", Field(service.FeedRow(GraphicsPlaylistRow.QuestionFeed)!, "name"));
     }
 
     [Fact]
@@ -111,16 +111,13 @@ public sealed partial class GraphicsPlayoutServiceTests
         Assert.Equal(("Second?", "from Bo"), (Field(service.FeedRow(GraphicsPlaylistRow.QuestionFeed)!, "name"), Field(service.FeedRow(GraphicsPlaylistRow.QuestionFeed)!, "title")));
         Assert.DoesNotContain(Commands, c => c.Action is "graphics.instance.trigger" or "graphics.instance.create");
         Assert.Empty(service.Strip.OnProgram);
-        // Fix round 1: off air nothing aired, so nothing is answered: the first question waits again at the front and a third Next brings it
-        // back. Exhausted means every other question has reached Program: refused with the reason, no loop back to an answered question.
-        Assert.True((await service.NextQuestionAsync()).Accepted);
-        Assert.Equal("First?", Field(service.FeedRow(GraphicsPlaylistRow.QuestionFeed)!, "name"));
-        Assert.True((await service.PlayInAsync(GraphicsPlayoutService.EntryFor(service.FeedRow(GraphicsPlaylistRow.QuestionFeed)!))).Accepted); // First airs
-        Assert.True((await service.NextQuestionAsync()).Accepted);                                                                          // Second loaded
-        var none = await service.NextQuestionAsync();
-        Assert.False(none.Accepted);
-        Assert.Equal("Q&A question has no questions waiting.", none.Reason);
+        // Fix round 1b: the end of the list. Nothing aired off air, so the first question is passed over, still waiting in its place; Next
+        // never loops back to it and says how many were passed over.
+        var end = await service.NextQuestionAsync();
+        Assert.False(end.Accepted);
+        Assert.Equal("Q&A question is at the end of its list: 1 skipped.", end.Reason);
         Assert.Equal("Second?", Field(service.FeedRow(GraphicsPlaylistRow.QuestionFeed)!, "name"));
+        Assert.Equal(["First?"], service.FeedRow(GraphicsPlaylistRow.QuestionFeed)!.Questions!.Waiting.Select(q => q.Text));
     }
 
     [Fact]

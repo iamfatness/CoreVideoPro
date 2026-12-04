@@ -2458,26 +2458,32 @@ question queue saved on the row in the show file** and the operator types or pas
   (`graphics.row.toggle`), Manage's Show (`graphics.playIn`), Cue (`graphics.toPreview`, the rail's Ctrl+click and Ctrl+F), the
   hosts without a control surface (`GraphicsPlayoutActions.DirectAsync`), and a shot layout naming the row (refused whole before anything
   is staged).
-  - The guard loads the first waiting question onto the row if none is loaded (`PrepareQuestionShowAsync`; a loaded one is shown again,
-    never skipped).
+  - The guard (`PrepareQuestionShowAsync`) shows a loaded, unaired question as it is. With no pointer, or the pointer on an answered
+    question, it loads the first unanswered question in the list (a passed-over one included). So pressing Show again after a question has
+    aired brings the next unanswered question, not a repeat.
   - With nothing to show (no question loaded or waiting, and no text on the row), the Show or Cue is refused on the row ("has no questions
     waiting. Add one in its DATA card."), so an empty plate never goes up.
   - **Scene ties are the gap.** An "Only in" tie arms the row's hidden instance with the row's current text in the core, and the cut
     shows it without passing the funnel. A tied Q&A row with nothing loaded can therefore enter with an empty plate. Load a question
     first (Next, or a Show), or don't tie the Q&A row.
-- **Next** (`NextQuestionAsync`) loads the next waiting question onto the row.
-  - Off air, that is all it does.
+- **Next** (`NextQuestionAsync`; fix round 1b, corrected ruling). The list keeps its order, and "loaded" (`currentId`) is a pointer into it,
+  not a removal.
+  - Next moves the pointer to the next unanswered question after the current one, in list order (`GraphicsQuestionQueue.Advance`,
+    `Upcoming`), and loads it onto the row. Off air and on air behave the same.
   - On air, the row's text changes and Program waits for Update (amber, no entrance replay), like every row edit; a cued copy follows at
     once.
-  - A loaded question that never reached Program goes back to the front of the waiting list, unanswered, so pressing Next twice never
-    loses a question. Off air, two Nexts therefore alternate between the first two questions; to pass one over, delete or reorder it.
-  - Nothing waiting = refused, and Next is disabled with "No more questions waiting." It never loops back to an answered question.
+  - A question passed over stays waiting in its original place and is not answered (`Skipped` counts them).
+  - At the end of the list Next is disabled. The card says "End of list: N skipped", or "No more questions waiting." when none were passed
+    over, and the service refuses with "is at the end of its list: N skipped." It never loops.
+  - Reorder and delete work on the whole waiting list (passed-over questions included), so a passed-over question can be moved after the
+    pointer for Next to reach it again.
+  - The pointer is saved in the show file, so a reload keeps the position.
 - **Answered** (fix round 1, coordinator ruling). A question is `answered` only when it reaches Program:
   - an accepted Show of the row carrying it;
   - an accepted `graphics.row.update` that carries it on air;
   - or Program showing its text, seen in a snapshot (`ObserveQuestionAir`), which covers a Take of its cue and a tie entry.
-  `currentId` means "loaded". An answered question leaves the waiting list and stays in the show file, so a reload never brings it back;
-  a loaded, unaired one is still there after a reload. There is no answered-history UI.
+  `currentId` is the pointer ("loaded"). An answered question leaves the waiting list and stays in the show file, so a reload never brings
+  it back; a loaded, unaired one is still there after a reload. There is no answered-history UI.
 - **Text on the row** is written as the OHG path writes it (`QuestionFields`: `name` = the question, `title` = "from {asker}"); the
   queue's limits keep both under that clip, so it never cuts a local question. The OHG path and its clip are unchanged.
 - **The DATA card** (`GraphicsRailData.Questions.cs`, words and rules in `GraphicsRailQuestions`): the line for the row ("On the row: …"),

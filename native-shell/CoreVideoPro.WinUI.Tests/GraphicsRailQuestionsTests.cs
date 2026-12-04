@@ -57,6 +57,20 @@ public sealed class GraphicsRailQuestionsTests
         Assert.Equal("", GraphicsRailQuestions.NextHint(Queue("Why?")));
     }
 
+    /// <summary>Fix round 1b: at the end of the list Next is off and the card says how many were passed over; it never loops.</summary>
+    [Fact]
+    public void AtTheEndNextIsOffAndTheCardCountsTheSkippedQuestions()
+    {
+        var queue = Queue("Q1?", "Q2?", "Q3?", "Q4?");
+        for (var n = 0; n < 4; n++) queue = queue.Advance().Queue;
+        Assert.False(GraphicsRailQuestions.NextEnabled(queue));
+        Assert.Equal("End of list: 3 skipped", GraphicsRailQuestions.NextHint(queue));
+        Assert.Equal("Questions · 3 waiting", GraphicsRailQuestions.Header(queue));
+        var middle = Queue("Q1?", "Q2?", "Q3?").Advance().Queue.Advance().Queue;    // pointer on Q2: Q3 is still ahead
+        Assert.True(GraphicsRailQuestions.NextEnabled(middle));
+        Assert.Equal("", GraphicsRailQuestions.NextHint(middle));
+    }
+
     [Fact]
     public void TheCurrentLineNamesTheQuestionOnTheRow()
     {

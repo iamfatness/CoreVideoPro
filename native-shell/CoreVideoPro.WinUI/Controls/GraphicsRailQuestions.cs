@@ -27,11 +27,13 @@ internal static class GraphicsRailQuestions
         0 => LocalHeader + " · none waiting", var n => $"{LocalHeader} · {n} waiting" };
 
     /// <summary>Next needs a waiting question; it never loops back.</summary>
-    public static bool NextEnabled(GraphicsQuestionQueue? queue) => queue?.Waiting.Count > 0;
+    public static bool NextEnabled(GraphicsQuestionQueue? queue) => queue?.Upcoming.Count > 0;
 
-    /// <summary>Said beside a disabled Next once every question has been up; empty otherwise.</summary>
+    /// <summary>Said beside a disabled Next: at the end of the list with questions passed over, how many ("End of list: 2 skipped"); with none
+    /// left at all, that more can be added. Empty while Next can move on.</summary>
     public static string NextHint(GraphicsQuestionQueue? queue) =>
-        queue is { Items.Count: > 0 } && !NextEnabled(queue) ? "No more questions waiting. Add or paste more below." : "";
+        queue is not { Items.Count: > 0 } || NextEnabled(queue) ? ""
+        : queue.Skipped > 0 ? $"End of list: {queue.Skipped} skipped" : "No more questions waiting. Add or paste more below.";
 
     /// <summary>What is on the row now.</summary>
     public static string CurrentLine(GraphicsQuestionQueue? queue) => queue?.Current is { } current

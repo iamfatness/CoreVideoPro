@@ -50,8 +50,21 @@ public sealed record GraphicsQuestionQueue
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? CurrentId { get; init; }
 
     [JsonIgnore] public GraphicsQuestionItem? Current => CurrentId is null ? null : Items.FirstOrDefault(q => q.Id == CurrentId);
-    /// <summary>The questions Next can bring, in order: not answered and not the one on the row.</summary>
+    /// <summary>The waiting list, in its order: not answered and not the one on the row (passed-over questions included). Reorder and delete
+    /// work on it.</summary>
     [JsonIgnore] public IReadOnlyList<GraphicsQuestionItem> Waiting => [.. Items.Where(q => !q.Answered && q.Id != CurrentId)];
+
+    /// <summary>The unanswered questions after the pointer, in list order (all of them when there is no pointer): what Next can reach.</summary>
+    [JsonIgnore] public IReadOnlyList<GraphicsQuestionItem> Upcoming
+    {
+        get
+        {
+            var at = CurrentId is null ? -1 : Items.ToList().FindIndex(q => q.Id == CurrentId);
+            return [.. Items.Skip(at + 1).Where(q => !q.Answered)];
+        }
+    }
+    /// <summary>Unanswered questions the pointer has passed over (before it in the list): still waiting, never answered by being passed.</summary>
+    [JsonIgnore] public int Skipped => Waiting.Count - Upcoming.Count(q => q.Id != CurrentId);
 
     [JsonIgnore] public bool IsValid => Items is not null && Items.Count <= MaxItems && Items.All(q => q is { IsValid: true }) &&
         Items.Select(q => q.Id).Distinct(StringComparer.Ordinal).Count() == Items.Count &&
@@ -104,16 +117,16 @@ public sealed record GraphicsQuestionQueue
         return (this with { Items = [.. items, .. added] }, null);
     }
 
-    /// <summary>Loads the first waiting question onto the row: it becomes current, not answered (fix round 1: only reaching Program answers
-    /// it). A current question that never reached Program goes back to the front of the waiting list, so a Next never loses a question.
-    /// Nothing waiting = the same queue and null (no loop back to an answered question).</summary>
-    public (GraphicsQuestionQueue Queue, GraphicsQuestionItem? Loaded) Advance()
-    {
-        if (Waiting.FirstOrDefault() is not { } next) return (this, null);
-        var items = Items.ToList();
-        if (Current is { Answered: false } replaced) { items.Remove(replaced); items.Insert(0, replaced); }
-        return (this with { Items = items, CurrentId = next.Id }, next);
-    }
+    /// <summary>Next (fix round 1b, corrected ruling: the list keeps its order and "loaded" is a pointer into it): moves the pointer to the next
+    /// unanswered question after the current one, in list order (the first unanswered when there is no pointer). A question passed over stays
+    /// waiting in its place, unanswered. At the end of the list = the same queue and null: no loop.</summary>
+    public (GraphicsQuestionQueue Queue, GraphicsQuestionItem? Loaded) Advance() =>
+        Upcoming.FirstOrDefault() is { } next ? (this with { CurrentId = next.Id }, next) : (this, null);
+
+    /// <summary>Show with no pointer, or with the pointer on an answered question: the first unanswered question in the list (a passed-over one
+    /// included). Null when every question is answered.</summary>
+    public (GraphicsQuestionQueue Queue, GraphicsQuestionItem? Loaded) ForShow() =>
+        Items.FirstOrDefault(q => !q.Answered) is { } first ? (this with { CurrentId = first.Id }, first) : (this, null);
 
     /// <summary>The question on the row reached Program (a Show, a Take of its cue, an Update that carried it): it is answered. Null when
     /// there is no current question or it is answered already.</summary>

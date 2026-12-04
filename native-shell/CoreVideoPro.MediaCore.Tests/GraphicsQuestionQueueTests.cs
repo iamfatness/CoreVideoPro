@@ -130,8 +130,8 @@ public sealed class GraphicsQuestionQueueTests : IDisposable
         Assert.Equal(last, same);
     }
 
-    /// <summary>Fix round 1 (coordinator ruling): Next twice off air loses nothing. A loaded question that never reached Program goes back to
-    /// the front of the waiting list when it is replaced, unanswered.</summary>
+    /// <summary>Fix round 1 (corrected in 1b): Next twice off air loses nothing. A loaded question that never reached Program stays waiting in
+    /// its place, unanswered, when the pointer moves on.</summary>
     [Fact]
     public void NextTwiceWithoutAiringLosesNothing()
     {
@@ -140,13 +140,55 @@ public sealed class GraphicsQuestionQueueTests : IDisposable
         var (twice, second) = once.Advance();
         Assert.Equal("Q2?", second!.Text);
         Assert.Equal("Q2?", twice.Current!.Text);
-        Assert.Equal(["Q1?", "Q3?"], twice.Waiting.Select(q => q.Text)); // Q1 is back, at the front
+        Assert.Equal(["Q1?", "Q3?"], twice.Waiting.Select(q => q.Text)); // Q1 is passed over, in its place
         Assert.DoesNotContain(twice.Items, q => q.Answered);
         Assert.True(twice.IsValid);
         // An aired question is not put back: it is answered and stays out of the waiting list.
         var (afterAired, _) = once.MarkAired()!.Advance();
         Assert.Equal(["Q3?"], afterAired.Waiting.Select(q => q.Text));
         Assert.True(afterAired.Items.Single(q => q.Text == "Q1?").Answered);
+    }
+
+    // ---- fix round 1b (corrected ruling): the list keeps its order; "loaded" is a pointer into it ---------------------------------
+
+    [Fact]
+    public void NextThreeTimesOverFourQuestionsLandsOnTheFourthAndPassesNoneOver()
+    {
+        var queue = Queue((null, "Q1?"), (null, "Q2?"), (null, "Q3?"), (null, "Q4?"));
+        for (var n = 0; n < 4; n++) queue = queue.Advance().Queue;     // Q1, Q2, Q3, Q4
+        Assert.Equal("Q4?", queue.Current!.Text);
+        Assert.Equal(["Q1?", "Q2?", "Q3?"], queue.Waiting.Select(q => q.Text)); // still waiting, in their places
+        Assert.DoesNotContain(queue.Items, q => q.Answered);
+        Assert.Equal(["Q1?", "Q2?", "Q3?", "Q4?"], queue.Items.Select(q => q.Text)); // the order never changes
+        Assert.Empty(queue.Upcoming);
+        Assert.Equal(3, queue.Skipped);
+        var (end, none) = queue.Advance();                              // the end: no loop
+        Assert.Null(none);
+        Assert.Equal(queue, end);
+    }
+
+    [Fact]
+    public void ShowOnTheSecondThenNextLeavesTheSecondAnsweredAndThePointerOnTheThird()
+    {
+        var queue = Queue((null, "Q1?"), (null, "Q2?"), (null, "Q3?"));
+        queue = queue.Advance().Queue.Advance().Queue;                  // pointer on Q2 (Q1 passed over)
+        queue = queue.MarkAired()!;                                     // Show: Q2 reached Program
+        var (next, loaded) = queue.Advance();
+        Assert.Equal("Q3?", loaded!.Text);
+        Assert.Equal("Q3?", next.Current!.Text);
+        Assert.True(next.Items.Single(q => q.Text == "Q2?").Answered);
+        Assert.False(next.Items.Single(q => q.Text == "Q1?").Answered);
+        Assert.Equal(["Q1?"], next.Waiting.Select(q => q.Text));
+        Assert.Equal(1, next.Skipped);
+        // Show with the pointer on an answered question, or with none, loads the first unanswered question (the passed-over Q1).
+        var (shown, first) = next.MarkAired()!.ForShow();
+        Assert.Equal("Q1?", first!.Text);
+        Assert.Equal("Q1?", shown.Current!.Text);
+        Assert.Equal("Q1?", Queue((null, "Q1?"), (null, "Q2?")).ForShow().Loaded!.Text);
+        // A passed-over question can be moved back after the pointer, so Next reaches it again.
+        var four = Queue((null, "Q1?"), (null, "Q2?"), (null, "Q3?"), (null, "Q4?")).Advance().Queue.Advance().Queue; // pointer on Q2
+        var moved = four.Move(four.Items.Single(q => q.Text == "Q1?").Id, +1)!;
+        Assert.Equal("Q1?", moved.Advance().Loaded!.Text);              // moved past the pointer: Next reaches it
     }
 
     [Fact]
