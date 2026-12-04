@@ -290,7 +290,7 @@ internal static class SceneNamingIntegrationProbe
     private static ContentDialog? FindDialog(XamlRoot root) => VisualTreeHelper.GetOpenPopupsForXamlRoot(root)
         .Where(popup => popup.IsOpen).Select(popup => popup.Child).Where(child => child is not null)
         .SelectMany(child => Descendants(child).Prepend(child)).OfType<ContentDialog>().FirstOrDefault();
-    private static async Task<ContentDialog> OpenDialog(XamlRoot root)
+    internal static async Task<ContentDialog> OpenDialog(XamlRoot root)
     {
         ContentDialog? dialog = null;
         await Eventually(() => (dialog = FindDialog(root)) is { IsLoaded: true });

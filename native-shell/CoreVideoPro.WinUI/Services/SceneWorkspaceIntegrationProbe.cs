@@ -70,6 +70,23 @@ internal static class SceneWorkspaceIntegrationProbe
             twoBox.Routes[1].ShowInputSlotNumber is null && studio.ActiveSceneId == initialProgram,
             "Host + active speaker lost its fixed host or changed Program");
         checks.Add("Host + active speaker keeps Input 1 fixed and follows guests in the second box.");
+        var openDirector = Controls.SpeakerDirectorDialog.ShowForAsync(studio, page.XamlRoot);
+        var director = await SceneNamingIntegrationProbe.OpenDialog(page.XamlRoot);
+        try
+        {
+            var reservation = Descendants(director).OfType<CheckBox>().Single(item =>
+                Equals(item.Content, "Always exclude the guest on Input 1 (host)"));
+            var toggle = (IToggleProvider)new CheckBoxAutomationPeer(reservation).GetPattern(PatternInterface.Toggle);
+            var previous = studio.ReserveHostInput;
+            toggle.Toggle();
+            Require(studio.ReserveHostInput != previous, "Director did not apply the host input reservation");
+            if (reviewDirectory is not null)
+                await ReviewImageWriter.SaveAsync(director, Path.Combine(reviewDirectory, "speaker-director.png"));
+            toggle.Toggle();
+            Require(studio.ReserveHostInput == previous, "Director did not release the host input reservation");
+        }
+        finally { director.Hide(); await openDirector; }
+        checks.Add("Speaker director reserves and releases Input 1 before the meeting.");
         var sharer = new Participant { Id = "qa-sharer", Name = "Slide presenter", Health = FeedHealth.VideoOff, IsScreenSharing = true };
         typeof(StudioViewModel).GetProperty(nameof(StudioViewModel.RoomParticipantsForInputs))!.SetValue(studio, new[] { sharer });
         studio.CueZoomShareCommand.Execute(null);

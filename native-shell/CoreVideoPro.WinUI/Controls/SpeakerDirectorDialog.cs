@@ -22,12 +22,18 @@ internal static class SpeakerDirectorDialog
         var excludedNames = new TextBlock { TextWrapping = TextWrapping.Wrap };
         var apply = new Button { Content = "Apply timing" };
         var info = new TextBlock { TextWrapping = TextWrapping.Wrap };
+        var timing = new Grid { ColumnSpacing = 12 };
+        timing.ColumnDefinitions.Add(new ColumnDefinition());
+        timing.ColumnDefinitions.Add(new ColumnDefinition());
+        Grid.SetColumn(minimum, 1);
+        timing.Children.Add(sensitivity);
+        timing.Children.Add(minimum);
         var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
         actions.Children.Add(pin);
         actions.Children.Add(follow);
         var body = new StackPanel { Spacing = 10 };
         foreach (var item in new UIElement[] { new TextBlock { Text = "Controls all active-speaker layers, including Program.", TextWrapping = TextWrapping.Wrap },
-                     shot, signals, guest, actions, reserveHost, exclusions, toggleExclusion, excludedNames, sensitivity, minimum, apply, info })
+                     shot, signals, guest, actions, reserveHost, exclusions, toggleExclusion, excludedNames, timing, apply, info })
             body.Children.Add(item);
         var dialog = new ContentDialog { XamlRoot = root, Title = "Speaker director", CloseButtonText = "Close",
             Content = new ScrollViewer { Content = body, MaxHeight = Math.Max(200, root.Size.Height - 175) } };
@@ -81,8 +87,13 @@ internal static class SpeakerDirectorDialog
                     _ => "Waiting for a speaker"
                 };
                 shot.Text = ready ? $"Directed: {Name(state!.DirectedSpeaker)} · {direction}" :
-                    "Connect to a Zoom meeting with the updated core to use the speaker director.";
+                    snapshot?.MeetingState == "in_meeting" ? "Speaker direction is unavailable on this media core." :
+                    "Join Zoom to choose guests and set timing. You can reserve Input 1 now.";
                 signals.Text = ready ? $"Zoom reports: {Name(state!.RawSpeaker)}   Candidate: {Name(state.Candidate)}   Previous: {Name(state.LastSpeaker)}" : "";
+                signals.Visibility = ready ? Visibility.Visible : Visibility.Collapsed;
+                guest.IsEnabled = ready && available.Count > 0;
+                exclusions.IsEnabled = ready && people.Count > 0;
+                sensitivity.IsEnabled = minimum.IsEnabled = ready;
                 if (lastEpoch != snapshot?.RosterEpoch)
                 {
                     pending = 0;
@@ -101,6 +112,7 @@ internal static class SpeakerDirectorDialog
                     info.Text = "No acknowledgment. Check the directed shot before trying again.";
                     pending = 0;
                 }
+                info.Visibility = string.IsNullOrEmpty(info.Text) ? Visibility.Collapsed : Visibility.Visible;
                 pin.IsEnabled = ready && studio.ZoomCaptureSubscribed && pending == 0 && guest.SelectedItem is not null;
                 follow.IsEnabled = ready && pending == 0 && !string.IsNullOrEmpty(state?.HeldGuest);
                 apply.IsEnabled = ready && pending == 0;
@@ -121,7 +133,13 @@ internal static class SpeakerDirectorDialog
             info.Text = pending > 0 ? "Waiting for the director…" : "Meeting or guest changed. Select a current show guest.";
             Refresh();
         }
-        reserveHost.Click += (_, _) => { studio.SetReserveHostInput(reserveHost.IsChecked == true); Refresh(); };
+        void ReserveHostChanged(object sender, RoutedEventArgs args)
+        {
+            studio.SetReserveHostInput(reserveHost.IsChecked == true);
+            Refresh();
+        }
+        reserveHost.Checked += ReserveHostChanged;
+        reserveHost.Unchecked += ReserveHostChanged;
         exclusions.SelectionChanged += (_, _) => Refresh();
         toggleExclusion.Click += (_, _) =>
         {
