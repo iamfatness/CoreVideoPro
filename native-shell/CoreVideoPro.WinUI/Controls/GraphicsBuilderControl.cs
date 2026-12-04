@@ -206,6 +206,20 @@ public sealed partial class GraphicsBuilderControl : UserControl
         SizeChanged += (_, e) => Reflow(e.NewSize.Width);
     }
 
+    // ---- Data crawl… asked for from Manage (Task 8.3) -----------------------------------------
+    private static StudioViewModel? _pendingCrawlFor;
+    private static event Action? CrawlRequested;
+    /// <summary>Manage's "＋ Data crawl…": the builder of this Studio opens its Data crawl… import as soon as it can (now when it is attached,
+    /// else when Design attaches it).</summary>
+    internal static void RequestCrawlImport(StudioViewModel studio) { _pendingCrawlFor = studio; CrawlRequested?.Invoke(); }
+    private void OnCrawlRequested() => DispatcherQueue?.TryEnqueue(OpenPendingCrawl);
+    private void OpenPendingCrawl()
+    {
+        if (_attached is null || !ReferenceEquals(_pendingCrawlFor, _attached) || XamlRoot is null) return;
+        _pendingCrawlFor = null;
+        _ = ShowCrawlDialogAsync();
+    }
+
     // ---- lifecycle -------------------------------------------------------------------------
     private void Attach()
     {
@@ -221,9 +235,12 @@ public sealed partial class GraphicsBuilderControl : UserControl
         if (_attached.GraphicsDesignNotice.Length > 0) { _designStatus.Text = _attached.GraphicsDesignNotice; _attached.GraphicsDesignNotice = ""; }
         if (_attached.GraphicsDesignRowId.Length > 0) LoadRow(_attached.GraphicsDesignRowId); else if (_session.Draft is null) StartNew(); else RefreshAll();
         UpdatePreviewLease();
+        CrawlRequested += OnCrawlRequested;
+        OpenPendingCrawl();
     }
     private void Detach()
     {
+        CrawlRequested -= OnCrawlRequested;
         if (_session is not null) { _session.Changed -= OnSessionChanged; _session.PreviewChanged -= OnPreviewChanged; }
         if (_library is not null) _library.Changed -= OnLibraryChanged;
         if (_attached is not null) _attached.PropertyChanged -= OnStudioProperty;

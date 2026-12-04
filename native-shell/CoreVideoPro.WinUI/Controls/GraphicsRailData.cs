@@ -85,7 +85,7 @@ internal sealed class GraphicsRailDataBehavior
 /// <see cref="DataActions"/> are the one implementation both rails call. Header text is written in place; a card body is replaced only
 /// when its content signature changes (winui-crash-class-0xc000027b.md: UI thread only, no per-tick rebuild), and everything detaches on
 /// <c>Studio = null</c>.</summary>
-internal sealed class GraphicsRailData : UserControl
+internal sealed partial class GraphicsRailData : UserControl
 {
     public static readonly DependencyProperty StudioProperty = DependencyProperty.Register(nameof(Studio), typeof(StudioViewModel),
         typeof(GraphicsRailData), new PropertyMetadata(null, (d, e) => ((GraphicsRailData)d).OnStudioChanged(e.NewValue)));
@@ -107,6 +107,8 @@ internal sealed class GraphicsRailData : UserControl
         public TextBlock Name = null!, State = null!;
         public Button Toggle = null!, Update = null!, Remove = null!;
         public List<Button> ClockChips = []; public TextBlock? ClockReadout;
+        /// <summary>The Q&amp;A row's local queue (Task 8.3, OHG off); built on first need and kept, so typed text survives refreshes.</summary>
+        public LocalQuestionsView? Local;
         public string BodySignature = "";
     }
 
@@ -153,7 +155,8 @@ internal sealed class GraphicsRailData : UserControl
     private void OnLibraryChanged(object? sender, EventArgs e) => Refresh();
     private void OnStudioProperty(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
     {
-        if (e.PropertyName is nameof(StudioViewModel.GraphicsStrip) or nameof(StudioViewModel.GraphicsPlayoutStatus) or nameof(StudioViewModel.GraphicsPlayoutBusy)) Refresh();
+        if (e.PropertyName is nameof(StudioViewModel.GraphicsStrip) or nameof(StudioViewModel.GraphicsPlayoutStatus) or nameof(StudioViewModel.GraphicsPlayoutBusy)
+            or nameof(StudioViewModel.OhgShow)) Refresh();
     }
 
     public void Refresh()
@@ -267,8 +270,10 @@ internal sealed class GraphicsRailData : UserControl
             foreach (var chip in card.ClockChips) if (chip.IsEnabled != enabled) chip.IsEnabled = enabled;
         }
         string signature;
+        // Task 8.3: OHG on keeps the approval queue and its signature exactly as before; OHG off shows the row's local queue.
+        var ohg = studio.OhgShow is not null;
         if (row.Feed == GraphicsPlaylistRow.QuestionFeed)
-            signature = $"q|{playout.NextQuestion?.Text}|{playout.NextQuestion?.Title}|{playout.ApprovedQuestions}";
+            signature = GraphicsRailQuestions.BodySignature(row, ohg, playout.NextQuestion, playout.ApprovedQuestions);
         else if (row.DataBinding is { } b)
         {
             var source = library.Document.DataSources.FirstOrDefault(s => s.Id == b.SourceId);
@@ -279,7 +284,13 @@ internal sealed class GraphicsRailData : UserControl
         if (signature == card.BodySignature) return;
         card.BodySignature = signature;
         foreach (var child in card.Body.Children.Where(c => c is not FrameworkElement { Tag: "rail-data-countdown" }).ToArray()) card.Body.Children.Remove(child);
-        if (row.Feed == GraphicsPlaylistRow.QuestionFeed) card.Body.Children.Add(QuestionQueue(Host, row, () => _questionQueueExpanded, open => _questionQueueExpanded = open));
+        if (GraphicsRailQuestions.UsesLocalQueue(row, ohg))
+        {
+            card.Local ??= new LocalQuestionsView(Host, row);
+            card.Local.Update(row);
+            card.Body.Children.Add(card.Local.Root);
+        }
+        else if (row.Feed == GraphicsPlaylistRow.QuestionFeed) card.Body.Children.Add(QuestionQueue(Host, row, () => _questionQueueExpanded, open => _questionQueueExpanded = open));
         else if (row.DataBinding is { } binding) card.Body.Children.Add(DataActions(Host, row, binding, library));
     }
 

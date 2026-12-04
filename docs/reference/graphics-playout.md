@@ -23,7 +23,7 @@ Studio runs the show; the Graphics tab edits it. Nothing reaches Program until t
 
 - **Rows.** Every graphic in the show is a row in the playlist (Graphics → Manage; on the rail, a SHOW tile, a BRANDING switch, a DATA card or FOR THIS SHOT): Guest name (one row, one entry per
   show-input slot bound to a person or local source), Show title, Logo, LIVE bug, Sponsor card, a Names list, a countdown,
-  Web page and Caption rows, and (OHG on) the Q&A question and Headline rows. Each row has a hotkey (F1..F12 by default, in
+  Web page and Caption rows, the Q&A question row (fed by OHG when it is on, else its local queue) and (OHG on) the Headline row. Each row has a hotkey (F1..F12 by default, in
   row order) and a "hides after" of manual, 8 s or 15 s.
 - **Vocabulary** (`GraphicsOperateWords`, one list for the rail, Manage, menus and refusals): **Cue** stages a graphic on
   Preview so it rides the next Take; **Show** puts it on Program now; **Hide** takes it off Program; **Remove cue** (the X beside
@@ -1748,7 +1748,7 @@ row off Program.
 
 The new rail's BRANDING section is `GraphicsRailBranding`: one row per Logo, Live bug and Sponsor row (`GraphicsRailSections.SectionOf`): the row's 64x36 picture (the SHOW tiles' thumbnail source; the kind label LOGO / BUG / SPONSOR when the core has none) with the F-key tag on it, a 2 px tally ring on the row (red on air, green cued, hairline off), the row name over a second line ("on air 0:13" with live time, "held", "cued", "off") and a ToggleSwitch whose on-fill is the tally red (no theme blue anywhere in the rail; `GraphicsRailLook.TallySwitch`). The switch shows the core's state only (on = `TallyOf.Kind` is on air or held, `GraphicsRailSwitchModel`); a click sends `graphics.row.toggle` through the operator path and changes nothing locally, so a refusal or an ignored toggle snaps the switch back and the core's reason shows under it.
 
-The DATA section is `GraphicsRailData`: a card per Data row with Show / Hide and the amber Update, the Q&A approval queue (collapsed by default, its header carries "N waiting"), Load / Publish data (quiet secondary buttons beside each other, in the rail type scale: 11 px muted lines, plain words such as "Loaded revision 2 · published revision 1") with the crawl transport, and the countdown transport (disabled buttons stay readable, 3:1 or better). The data UI was moved, not copied: `GraphicsRailData.QuestionQueue` and `GraphicsRailData.DataActions` (formerly `GraphicsPlayoutControl.Data.cs` and `.Feeds.cs`) are the one implementation the old rail's EDIT and the new cards both call, and the crawl and countdown enabled rules and words live in `GraphicsRailDataBehavior`. Both controls take a `Studio` property, write in place, replace a card body only when its content signature changes, and detach on `Studio = null`.
+The DATA section is `GraphicsRailData`: a card per Data row with Show / Hide and the amber Update, the Q&A approval queue with OHG on (collapsed by default, its header carries "N waiting") or the Q&A row's local question queue with OHG off (Task 8.3, see "Q&A without the OHG show engine"), Load / Publish data (quiet secondary buttons beside each other, in the rail type scale: 11 px muted lines, plain words such as "Loaded revision 2 · published revision 1") with the crawl transport, and the countdown transport (disabled buttons stay readable, 3:1 or better). The data UI was moved, not copied: `GraphicsRailData.QuestionQueue` and `GraphicsRailData.DataActions` (formerly `GraphicsPlayoutControl.Data.cs` and `.Feeds.cs`) are the one implementation the old rail's EDIT and the new cards both call, and the crawl and countdown enabled rules and words live in `GraphicsRailDataBehavior`. Both controls take a `Studio` property, write in place, replace a card body only when its content signature changes, and detach on `Studio = null`.
 
 **Picture-rail polish (W4 Task 4.10 fix round 1).** A changed on-air tile keeps its picture clean: the amber "Changed · Update" strip sits under the caption in the state line's place (the tile keeps its height; a refusal or notice keeps the line), and the time chip stays on the picture over its scrim. The ON AIR pill for Tile names reads "Names · N"; a pill that cannot fit beside the 16:9 key preview wraps to a full-width line under it (at the 300 px minimum every pill sits under the preview and the name may squeeze). The collapsed 44 px column has one entry per row (Tile names appears once) and an amber ring for a changed graphic. FOR THIS SHOT's switch label is "Name people" (the full phrase and the state sentence are the tooltip and help text; with no Program scene the switch is disabled and the tooltip says so).
 
@@ -1896,7 +1896,7 @@ makes the Take carry them:
 | Motion | `GraphicsDesignerControl.Motion*.cs`, `GraphicsTemplateEditor.Motion.cs`, `GraphicsMotionModel.cs`; native units, phase clock and atlas layout in `GraphicsMotion.*`, drawn by the Windows D3D11 compositor |
 | Rail and Manage UI | `Controls/GraphicsRailControl.cs` (Studio rail), `Controls/GraphicsOnAirStripControl.cs` (ON AIR chips), `Controls/GraphicsPlayoutControl.cs` (`Mode` Full / Rail / Manage), `Views/OverlaysPage.xaml` (Design / Manage toggle), `Views/StudioWorkspace.xaml` (rail column, header compaction), `GraphicsRailLayout`, `GraphicsAirClock`, `GraphicsRailText`, `GraphicsOperateWords`, `StudioBrushes` (Air / Preview / Pending) |
 | Hotkeys, confirms, menus | `Services/GraphicsHotkeyRouter.cs`, `GraphicsPlayoutActions.InvokeFromOperatorAsync`, `GraphicsConfirm`, `GraphicsRowMenuBuilder` |
-| Update, feeds, non-instance rows | `MediaCore/Services/GraphicsPlayoutService.Update.cs`, `.Feeds.cs` (Q&A / Headline), `.NonInstance.cs` (Web page, Caption), `.Palette.cs` |
+| Update, feeds, non-instance rows | `MediaCore/Services/GraphicsPlayoutService.Update.cs`, `.Feeds.cs` (Q&A / Headline), `.Questions.cs` (Q&A local queue, Task 8.3), `.NonInstance.cs` (Web page, Caption), `.Palette.cs` |
 | Companion presets | `companion-module-corevideopro/src/graphicsPresets.ts` |
 | Legacy migration | `WinUI/Services/LegacyOverlayMigration.cs` (once per profile) |
 | Core | `native/src/graphics/GraphicsInstances.*` (`rideTake`, `promoteCuedForTake`, `uncue`), `native/src/core/MediaCore.cpp` (`beginTakeTransition`) |
@@ -2427,6 +2427,46 @@ off Program are no-op successes. A Show never approves: an empty Q&A row refuses
 on the rail row, on the command status line and on the OHG tab's strip, and the next press simply retries. While OHG is on, the rows
 are re-added if missing (on attach, on the first strip with templates, and on engine data), so deleting one in Manage does not stick.
 The OHG question no longer touches the caption track. Host side: [ohg-show-engine-host.md](ohg-show-engine-host.md).
+
+### Q&A without the OHG show engine (Task 8.3, owner ruling 2026-12-03)
+
+One path: with OHG configured (`StudioViewModel.OhgShow` set) everything above is unchanged. Without it, the Q&A row uses a **local
+question queue saved on the row in the show file** and the operator types or pastes the questions. The branch is one predicate,
+`GraphicsRailQuestions.UsesLocalQueue(row, ohgConfigured)` (WinUI), used by the rail's DATA card and by the control surface's row toggle.
+
+- **Adding the row.** Manage has **＋ Q&A question** (always offered; off with the reason while the show has its Q&A row) and
+  **＋ Data crawl…** (opens Design's Data crawl… import through `GraphicsBuilderControl.RequestCrawlImport`). The starter with OHG on
+  is unchanged; with OHG off it adds no Q&A row. `GraphicsPlayoutService.AddQuestionRowAsync` puts the row on
+  `QuestionTemplate(catalog, show)`: the show pack's (`GraphicsTileNames.ShowPack`) `{pack}-qa-question` template when the pack ships one
+  (Studio Hour does), else the lower third the OHG rows use (newest `compact-solid`, else the first lower third). No core = refused out
+  loud ("needs a lower-third template").
+- **The queue** (`GraphicsPlaylistRow.Questions`, `GraphicsQuestionQueue`; additive, omitted when null, valid only on the
+  `ohg.question` row, so older show files load and save unchanged): ordered `items` of `{id, asker?, text, answered}` plus `currentId`
+  (the question on the row). Question 300 characters (the Mukana ruling's budget), asker 60, at most 200 items (a full queue drops its
+  oldest answered questions first, never the current one, then refuses). Value equality. It travels through export/import, the builder
+  and a design re-pin (`GraphicsBuilder.KeepBindings`); Duplicate drops it with the feed (a copy is a plain Title).
+- **Paste** (`GraphicsQuestionQueue.Parse`): one question per line, blank lines skipped; "Name: question" splits on the first ": " only
+  when the part before it is at most 40 characters and has no "?", otherwise the whole line is the question. A line longer than 300
+  characters is left out and named ("Line 3 is longer than 300 characters."), never cut.
+- **Show** is the row's normal Show (`graphics.row.toggle`): before it, `PrepareQuestionShowAsync` loads the first waiting question
+  onto the row if none is loaded (a loaded one is shown again, never skipped); nothing waiting and no text on the row = refused on the row
+  ("has no questions waiting. Add one in its DATA card.").
+- **Next** (`NextQuestionAsync`) loads the next waiting question onto the row. Off air that is all; on air the row's text changes and
+  Program waits for Update (amber, no entrance replay), like every row edit; a cued copy follows at once. Nothing waiting = refused, and
+  Next is disabled with "No more questions waiting." It never loops.
+- **Answered.** A question loaded onto the row (by Show or Next) is `answered`: it leaves the waiting list and stays in the show file, so
+  a reload never brings it back. There is no answered-history UI.
+- **Text on the row** is written as the OHG path writes it (`QuestionFields`: `name` = the question, `title` = "from {asker}"), so the
+  same 256-byte clip applies on the compatibility lower third.
+- **The DATA card** (`GraphicsRailData.Questions.cs`, words and rules in `GraphicsRailQuestions`): the line for the row ("On the row: …"),
+  **Next**, and an expander headed "Questions · N waiting" with the waiting list (↑ / ↓ / ✕, automation names "Move up: …",
+  "Move down: …", "Delete question: …"), the add form (Asker (optional) with 0/60, Question with 0/300, **Add question**) and
+  **Paste several…** (a flyout, **Add all**). Built once per card and written in place; only the waiting list is rebuilt, when the queue
+  changes, so typed text survives refreshes. With OHG on the card is the Question approval expander with its pre-8.3 signature.
+- **Probes.** The layout probe runs the approval check with a probe OHG view model and then `qa-local-data-card` with OHG off (captures
+  `rail/rail-qa-local-300/380/560.png` and `rail-qa-local-after-next.png`); the graphics layout probe checks `qa-and-crawl-add-in-manage`;
+  the acceptance probe's `qa-local:show-first-and-next` adds the row on a real core, Shows the first question, and Next + Update carries
+  the second with no entrance.
 
 ## Context menus
 

@@ -752,6 +752,10 @@ public sealed class StudioControlSurface : IControlSurface, INativeSnapshotObser
                     foreach (var instanceId in _vm.GraphicsPlayout.HideOrder(hide.Select(i => i.InstanceId))) { hidden = await _vm.GraphicsPlayout.PlayOutAsync(instanceId).ConfigureAwait(true); if (!hidden.Accepted) break; }
                     return GraphicsResult(hidden);
                 }
+                // Task 8.3: Q&A without OHG: the Show first loads the first waiting question of the row's local queue (OHG on: untouched).
+                if (Controls.GraphicsRailQuestions.PreparesShow(row, ohgConfigured: _vm.OhgShow is not null) &&
+                    await _vm.GraphicsPlayout.PrepareQuestionShowAsync(rowId).ConfigureAwait(true) is { } noQuestion)
+                    return ControlInvokeResult.Fail(noQuestion);
                 if (ResolvePlaylistEntry(rowId, plan.ShowSourceId.Length > 0 ? plan.ShowSourceId : sourceId, out var entry) is { } refusal) return refusal;
                 var shown = await _vm.GraphicsPlayout.PlayInAsync(entry!).ConfigureAwait(true);
                 if (shown.Accepted && row.HasVariants) _lastShownVariant[rowId] = entry!.SourceId;

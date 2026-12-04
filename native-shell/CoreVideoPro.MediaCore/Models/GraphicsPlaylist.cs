@@ -64,6 +64,11 @@ public sealed record GraphicsPlaylistRow
     /// Null on every other row and omitted from the document then, so older documents load and save unchanged.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? Feed { get; init; }
+    /// <summary>Task 8.3 (owner ruling 2026-12-03, Q&amp;A without OHG): the Q&amp;A question row's local question queue, saved in the show file.
+    /// Valid only on the <see cref="QuestionFeed"/> row. Null on every other row, and on a Q&amp;A row with no questions yet, and omitted from the
+    /// document then, so older show files load and save unchanged.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public GraphicsQuestionQueue? Questions { get; init; }
     public int TemplateVersion { get; init; }
     public IReadOnlyDictionary<string, JsonElement> Fields { get; init; } = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
     public LowerThirdAppearance Style { get; init; } = new();
@@ -159,7 +164,8 @@ public sealed record GraphicsPlaylistRow
         GraphicsPalette.ValidOverrides(BrandOverrides) && ValidKindShape() &&
         (Slot is null || GraphicsSlots.All.Contains(Slot, StringComparer.Ordinal) && (Slot != GraphicsSlots.TileNames || Kind == TileNames)) &&
         (SceneTies is null || SceneTies.IsValid && GraphicsSceneTieRules.Refusal(this, SceneTies.Mode) is null) &&
-        (Feed is null || Kind == Title && Feeds.Contains(Feed, StringComparer.Ordinal) && !HasVariants && DataBinding is null && !FollowSources);
+        (Feed is null || Kind == Title && Feeds.Contains(Feed, StringComparer.Ordinal) && !HasVariants && DataBinding is null && !FollowSources) &&
+        (Questions is null || Feed == QuestionFeed && Questions.IsValid);
 }
 
 /// <summary>One line of a row's names list. <see cref="Id"/> is stable across edits so an

@@ -79,7 +79,9 @@ public sealed class GraphicsEditRoundTripTests : IDisposable
         new() { Id = "sponsor", Kind = GraphicsPlaylistRow.Sponsor, Name = "Sponsor card", Hotkey = "F6", PlayOutAfterMs = 15000, TemplateId = Image, TemplateVersion = 1,
             ImagePath = @"C:\show\sponsor.png", Image = new(Image, 1, "logo"), Slot = GraphicsSlots.FullScreen },
         new() { Id = "qa-question", Kind = GraphicsPlaylistRow.Title, Name = "Q&A question", Feed = GraphicsPlaylistRow.QuestionFeed, TemplateId = LowerThird, TemplateVersion = 1,
-            Fields = F(("name", "What is next?"), ("title", "from Ada"), ("location", "")), Slot = GraphicsSlots.LowerThird },
+            Fields = F(("name", "What is next?"), ("title", "from Ada"), ("location", "")), Slot = GraphicsSlots.LowerThird,
+            // Task 8.3: the local question queue (Q&A without OHG) travels with the row through every edit path.
+            Questions = GraphicsQuestionQueue.Empty.Add([new("Ada", "What is next?"), new(null, "Who pays?"), new("Bo", "When?")]).Queue.Advance().Queue },
         new() { Id = "headline", Kind = GraphicsPlaylistRow.Title, Name = "Headline", Feed = GraphicsPlaylistRow.HeadlineFeed, TemplateId = LowerThird, TemplateVersion = 1,
             Fields = F(("name", "Big news"), ("title", "Today"), ("location", "")), PlayOutAfterMs = 15000 },
         new() { Id = "page", Kind = GraphicsPlaylistRow.WebPage, Name = "Sponsor page", Hotkey = "F7", BrowserSourceId = "browser:1" },
@@ -449,8 +451,8 @@ public sealed class GraphicsEditRoundTripTests : IDisposable
                 Assert.True(await env.Library.SavePlaylistAsync(next!), $"{kind}: {env.Library.Status}");
                 await AssertKept(env, before, []);                                     // the original is untouched
                 var saved = (await Reloaded(env, copy!.Id))!;
-                Assert.Equal(Kept(before, ["id", "name", "hotkey", "feed"]), Kept(saved, ["id", "name", "hotkey", "feed"]));
-                Assert.Equal(("", null), (saved.Hotkey, saved.Feed));
+                Assert.Equal(Kept(before, ["id", "name", "hotkey", "feed", "questions"]), Kept(saved, ["id", "name", "hotkey", "feed", "questions"]));
+                Assert.Equal(("", null, null), (saved.Hotkey, saved.Feed, saved.Questions)); // a feed copy is a plain Title: no queue either
                 await AssertPlays(env, kind, copy.Id, update: before.Feed is null);  // a feed copy is a plain Title: Show it as a row
                 changed = [];
                 break;

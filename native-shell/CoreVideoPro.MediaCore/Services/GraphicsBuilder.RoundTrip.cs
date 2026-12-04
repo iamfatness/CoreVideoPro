@@ -7,15 +7,18 @@ namespace CoreVideoPro.MediaCore.Services;
 public static partial class GraphicsBuilder
 {
     /// <summary>The bindings the form does not show: a Q&amp;A question or Headline row keeps its show-engine feed (without it the OHG engine
-    /// finds no row and its questions never reach air), and a data table row keeps its data binding while it stays on the same template (a
+    /// finds no row and its questions never reach air) and the Q&amp;A row its local question queue (Task 8.3), and a data table row keeps its data binding while it stays on the same template (a
     /// re-pin to a newer design version re-reads the binding from the design: <see cref="GraphicsDesignWorkflow.PlaylistRow(GraphicsDesign, NativeGraphicsTemplate, NativeGraphicsDraft, IReadOnlyList{GraphicsPlaylistRow}, GraphicsPlaylistRow?)"/>).
     /// Each is kept only where the row can still carry it (a Title without a names list or Sources following), so a save never fails on it.</summary>
     internal static GraphicsPlaylistRow KeepBindings(GraphicsPlaylistRow? existing, NativeGraphicsTemplate template, GraphicsPlaylistRow edited)
     {
         if (existing is null) return edited;
         var plainTitle = edited.Kind == GraphicsPlaylistRow.Title && !edited.HasVariants && !edited.FollowSources;
+        var feed = existing.Feed is { } kept && plainTitle ? kept : edited.Feed;
         return edited with {
-            Feed = existing.Feed is { } feed && plainTitle ? feed : edited.Feed,
+            Feed = feed,
+            // Task 8.3: the Q&A row's local question queue stays with its feed.
+            Questions = feed == GraphicsPlaylistRow.QuestionFeed ? existing.Questions ?? edited.Questions : null,
             DataBinding = existing.DataBinding is { } data && plainTitle && existing.TemplateId == template.TemplateId && existing.TemplateVersion == template.TemplateVersion ? data : edited.DataBinding,
         };
     }

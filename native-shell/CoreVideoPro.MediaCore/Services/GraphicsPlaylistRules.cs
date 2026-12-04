@@ -34,7 +34,7 @@ public static class GraphicsPlaylistRules
         var stem = row.Id.Length > 40 ? row.Id[..40].TrimEnd('-') : row.Id; var n = 2; var id = stem + "-copy";
         while (taken.Contains(id)) id = stem + "-copy-" + n++;
         var name = row.Name.Length > 123 ? row.Name[..123] : row.Name;
-        var copy = row with { Id = id, Name = name + " copy", Hotkey = "", Feed = null };
+        var copy = row with { Id = id, Name = name + " copy", Hotkey = "", Feed = null, Questions = null }; // a feed copy is a plain Title: no queue
         var list = rows.ToList();
         list.Insert(Math.Max(0, list.FindIndex(r => r.Id == row.Id)) + 1, copy);
         return (list, copy, null);

@@ -1,0 +1,129 @@
+using System.Text.Json.Serialization;
+
+namespace CoreVideoPro.MediaCore.Models;
+
+/// <summary>One question the operator typed or pasted (Task 8.3): the asker is optional.</summary>
+public sealed record GraphicsQuestionDraft(string? Asker, string Text);
+
+/// <summary>One question in a Q&amp;A row's local queue. <see cref="Answered"/> is set once the question has been loaded onto the row (by
+/// Show or Next): it has left the waiting list for good, and a reload does not bring it back.</summary>
+public sealed record GraphicsQuestionItem
+{
+    public string Id { get; init; } = "";
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? Asker { get; init; }
+    public string Text { get; init; } = "";
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] public bool Answered { get; init; }
+
+    [JsonIgnore] public bool IsValid => GraphicsPlaylistRow.ValidId(Id) && Text.Trim().Length > 0 && Text.Length <= GraphicsQuestionQueue.MaxQuestionLength &&
+        (Asker is null || Asker.Trim().Length > 0 && Asker.Length <= GraphicsQuestionQueue.MaxAskerLength) &&
+        !Text.Any(char.IsControl) && (Asker is null || !Asker.Any(char.IsControl));
+}
+
+/// <summary>Pasted lines as questions, and the lines that were left out with the reason.</summary>
+public sealed record GraphicsQuestionParse(IReadOnlyList<GraphicsQuestionDraft> Drafts, IReadOnlyList<string> Problems);
+
+/// <summary>Task 8.3 (owner ruling 2026-12-03, Q&amp;A without the OHG show engine): the Q&amp;A question row's local queue, saved on the row in the
+/// show file. <see cref="Items"/> is the operator's order; <see cref="CurrentId"/> is the question on the row; every question that has been
+/// on the row is <see cref="GraphicsQuestionItem.Answered"/>. The waiting list is the questions not answered yet, in order. Immutable: each
+/// operation returns a new queue (or null / a refusal when it does not apply). Compared by value.</summary>
+public sealed record GraphicsQuestionQueue
+{
+    /// <summary>The Mukana ruling's question budget (owner, 2026-11-14: "I think 300 is good"); the asker line is short.</summary>
+    public const int MaxQuestionLength = 300, MaxAskerLength = 60;
+    /// <summary>Paste splits "Name: question" only when the name part is at most this long and has no '?'.</summary>
+    public const int MaxPastedAskerLength = 40;
+    /// <summary>Every question the row keeps, answered ones included. A full queue drops its oldest answered questions to take new ones.</summary>
+    public const int MaxItems = 200;
+    public static readonly GraphicsQuestionQueue Empty = new();
+
+    public IReadOnlyList<GraphicsQuestionItem> Items { get; init; } = [];
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? CurrentId { get; init; }
+
+    [JsonIgnore] public GraphicsQuestionItem? Current => CurrentId is null ? null : Items.FirstOrDefault(q => q.Id == CurrentId);
+    [JsonIgnore] public IReadOnlyList<GraphicsQuestionItem> Waiting => [.. Items.Where(q => !q.Answered)];
+
+    [JsonIgnore] public bool IsValid => Items is not null && Items.Count <= MaxItems && Items.All(q => q is { IsValid: true }) &&
+        Items.Select(q => q.Id).Distinct(StringComparer.Ordinal).Count() == Items.Count &&
+        (CurrentId is null || Items.Any(q => q.Id == CurrentId && q.Answered));
+
+    /// <summary>Paste: one question per line. "Name: question" splits on the first ": " only when the part before it is at most
+    /// <see cref="MaxPastedAskerLength"/> characters and has no '?'; otherwise the whole line is the question. Blank lines are skipped. A line
+    /// whose question is longer than <see cref="MaxQuestionLength"/> is left out and named, never cut.</summary>
+    public static GraphicsQuestionParse Parse(string text)
+    {
+        var drafts = new List<GraphicsQuestionDraft>(); var problems = new List<string>();
+        var lines = (text ?? "").Replace("\r\n", "\n").Replace('\r', '\n').Split('\n');
+        for (var n = 0; n < lines.Length; n++)
+        {
+            var line = lines[n].Trim();
+            if (line.Length == 0) continue;
+            var draft = new GraphicsQuestionDraft(null, line);
+            var split = line.IndexOf(": ", StringComparison.Ordinal);
+            if (split > 0)
+            {
+                var asker = line[..split].Trim(); var question = line[(split + 2)..].Trim();
+                if (asker.Length is > 0 and <= MaxPastedAskerLength && !asker.Contains('?') && question.Length > 0) draft = new(asker, question);
+            }
+            if (draft.Text.Length > MaxQuestionLength) { problems.Add($"Line {n + 1} is longer than {MaxQuestionLength} characters."); continue; }
+            drafts.Add(draft);
+        }
+        return new(drafts, problems);
+    }
+
+    /// <summary>Adds the drafts at the end of the queue, in order. Refused (queue unchanged) when a question is empty or too long, an asker is
+    /// too long, or the queue would hold more than <see cref="MaxItems"/> after dropping its oldest answered questions (never the current one).</summary>
+    public (GraphicsQuestionQueue Queue, string? Refusal) Add(IReadOnlyList<GraphicsQuestionDraft> drafts)
+    {
+        var added = new List<GraphicsQuestionItem>();
+        var next = Items.Select(q => q.Id.StartsWith("q-", StringComparison.Ordinal) && int.TryParse(q.Id.AsSpan(2), out var n) ? n : 0).DefaultIfEmpty(0).Max() + 1;
+        foreach (var draft in drafts)
+        {
+            var text = (draft.Text ?? "").Trim(); var asker = draft.Asker?.Trim() is { Length: > 0 } a ? a : null;
+            if (text.Length == 0) return (this, "A question needs its text.");
+            if (text.Length > MaxQuestionLength) return (this, $"A question can be at most {MaxQuestionLength} characters.");
+            if (asker is { Length: > MaxAskerLength }) return (this, $"The asker can be at most {MaxAskerLength} characters.");
+            if (text.Any(char.IsControl) || asker?.Any(char.IsControl) == true) return (this, "A question is one line of text.");
+            added.Add(new GraphicsQuestionItem { Id = "q-" + next++, Asker = asker, Text = text });
+        }
+        var items = Items.ToList();
+        var over = items.Count + added.Count - MaxItems;
+        for (var i = 0; over > 0 && i < items.Count;)
+            if (items[i].Answered && items[i].Id != CurrentId) { items.RemoveAt(i); over--; } else i++;
+        if (over > 0) return (this, $"The question list is full ({MaxItems}). Delete some waiting questions first.");
+        return (this with { Items = [.. items, .. added] }, null);
+    }
+
+    /// <summary>Loads the first waiting question onto the row: it becomes current and answered. Nothing waiting = the same queue and null (no
+    /// loop back to the first question).</summary>
+    public (GraphicsQuestionQueue Queue, GraphicsQuestionItem? Loaded) Advance()
+    {
+        if (Items.FirstOrDefault(q => !q.Answered) is not { } first) return (this, null);
+        var loaded = first with { Answered = true };
+        return (this with { Items = [.. Items.Select(q => q.Id == first.Id ? loaded : q)], CurrentId = first.Id }, loaded);
+    }
+
+    /// <summary>Deletes a waiting question. Null when it is not waiting (the current and answered questions stay).</summary>
+    public GraphicsQuestionQueue? Remove(string id) =>
+        Items.Any(q => q.Id == id && !q.Answered) ? this with { Items = [.. Items.Where(q => q.Id != id)] } : null;
+
+    /// <summary>Moves a waiting question past its waiting neighbour (delta -1 up, +1 down). Null when it is not waiting or is already at that end.</summary>
+    public GraphicsQuestionQueue? Move(string id, int delta)
+    {
+        var waiting = Waiting.ToList();
+        var at = waiting.FindIndex(q => q.Id == id);
+        var to = at + Math.Sign(delta);
+        if (at < 0 || delta == 0 || to < 0 || to >= waiting.Count) return null;
+        (waiting[at], waiting[to]) = (waiting[to], waiting[at]);
+        // Answered questions keep their places; the waiting ones fill the waiting places in the new order.
+        var queue = new Queue<GraphicsQuestionItem>(waiting);
+        return this with { Items = [.. Items.Select(q => q.Answered ? q : queue.Dequeue())] };
+    }
+
+    public bool Equals(GraphicsQuestionQueue? other) => other is not null && CurrentId == other.CurrentId && Items.SequenceEqual(other.Items);
+    public override int GetHashCode()
+    {
+        var hash = new HashCode(); hash.Add(CurrentId);
+        foreach (var item in Items) hash.Add(item);
+        return hash.ToHashCode();
+    }
+}

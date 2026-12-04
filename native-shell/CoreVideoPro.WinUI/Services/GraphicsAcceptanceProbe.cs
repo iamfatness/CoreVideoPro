@@ -93,6 +93,8 @@ internal sealed partial class GraphicsAcceptanceProbe
         if (only is not { Length: > 0 } || only.Contains("branding")) await Case("rail:branding-thumbnails", BrandingThumbnailsAsync);
         // I2 proof: the entrance detector catches a deliberate replay (Hide then Show of the Title).
         if (only is not { Length: > 0 } || only.Contains("title")) await Case("harness:entrance-detector", EntranceDetectorAsync);
+        // Task 8.3: Q&A without the OHG show engine (this probe has none): Show puts the first question up and Next advances; "qa-local" runs it alone.
+        if (only is not { Length: > 0 } || only.Contains("qa-local")) await Case("qa-local:show-first-and-next", QaLocalAsync);
         // W6 Task 6.2: automatic names (solo, multi-up, designed plates, hand-over, no double names); "names" in the focused list runs them alone.
         if (only is not { Length: > 0 } || only.Contains("names")) await RunNamesAsync();
         // W6 Task 6.3: Fade to black with graphics on air; "ftb" in the focused list runs it alone (it still needs the show, not the names cases).

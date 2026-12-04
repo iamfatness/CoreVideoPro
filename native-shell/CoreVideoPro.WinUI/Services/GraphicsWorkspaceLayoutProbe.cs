@@ -51,6 +51,35 @@ internal static partial class GraphicsWorkspaceLayoutProbe
             Require(!captionButton.IsEnabled, "A second Caption row can be added");
             await studio.GraphicsLibrary.SavePlaylistAsync(rowsBeforeCaption); await Task.Delay(120);
             checks.Add($"web-page-and-caption-rows-in-manage: the interim expander is gone; Manage adds a Web page (flyout with Add from URL) or the Caption row ('{captionRow.Id}' shows Caption text and Speaker) and only one Caption row can exist");
+            // qa-and-crawl-add-in-manage (Task 8.3): Manage offers "＋ Q&A question" (always, one per show) and "＋ Data crawl…" beside the other Add
+            // buttons, inside the header. With no core there is no lower third to put the Q&A row on, so the press is refused out loud; with a Q&A
+            // row already in the show the button is off and says why. (The acceptance probe adds the row on a real core; Data crawl… opens a
+            // file picker, which no headless probe may press.)
+            {
+                var qaButton = Button(page, "Add Q&A question"); var crawlButton = Button(page, "Add data crawl");
+                Require(qaButton.Visibility == Visibility.Visible && qaButton.Content as string == GraphicsManageAdd.QuestionLabel && qaButton.IsEnabled, "Manage does not offer an enabled ＋ Q&A question");
+                Require(crawlButton.Visibility == Visibility.Visible && crawlButton.Content as string == GraphicsManageAdd.CrawlLabel && crawlButton.IsEnabled, "Manage does not offer an enabled ＋ Data crawl…");
+                Require(ToolTipService.GetToolTip(crawlButton) as string == GraphicsManageAdd.CrawlTip, "＋ Data crawl… does not say what it opens");
+                // The header lives in Manage's left column: the control less the 300 px inspector and its 12 px gap.
+                var leftColumn = manageControl.ActualWidth - 312;
+                foreach (var add in Descendants(manageControl).OfType<Button>().Where(b => b.Content is string text && text.StartsWith('＋') && b.Visibility == Visibility.Visible))
+                {
+                    var at = add.TransformToVisual(manageControl).TransformPoint(new(0, 0));
+                    Require(at.X >= -1 && at.X + add.ActualWidth <= leftColumn + 1, $"'{add.Content}' leaves the Manage header (x {at.X:F0}..{at.X + add.ActualWidth:F0} of {leftColumn:F0})");
+                }
+                var rowsBeforeQa = studio.GraphicsPlayout.Playlist.ToArray();
+                Invoke(qaButton);
+                await Eventually(() => manageControl.StatusForProbe.Length > 0, "＋ Q&A question with no core said nothing");
+                var noCore = manageControl.StatusForProbe;
+                Require(noCore.Contains("lower-third template") && studio.GraphicsPlayout.Playlist.Count == rowsBeforeQa.Length, $"＋ Q&A question with no core did not refuse out loud: '{noCore}'");
+                var qaRow = new GraphicsPlaylistRow { Id = "qa-question", Kind = GraphicsPlaylistRow.Title, Name = "Q&A question", Feed = GraphicsPlaylistRow.QuestionFeed };
+                Require(await studio.GraphicsLibrary.SavePlaylistAsync([.. rowsBeforeQa, qaRow]), "The Q&A row could not be stored: " + studio.GraphicsLibrary.Status);
+                await Eventually(() => !qaButton.IsEnabled, "＋ Q&A question stays enabled while the show has its Q&A row");
+                Require(ToolTipService.GetToolTip(qaButton) as string == GraphicsManageAdd.QuestionExists, "The disabled ＋ Q&A question does not say why");
+                await ReviewImageWriter.SaveAsync(page, Path.Combine(directory, "graphics-manage-add-qa-crawl.png"));
+                await studio.GraphicsLibrary.SavePlaylistAsync(rowsBeforeQa); await Task.Delay(120);
+                checks.Add($"qa-and-crawl-add-in-manage: Manage offers ＋ Q&A question and ＋ Data crawl… inside its header; with no core ＋ Q&A question refuses out loud ('{noCore}'), and with a Q&A row in the show it is off with the reason");
+            }
             // manage-row-shows-core-thumbnail (P2 Task 10): Manage rows carry the same 64x36 thumbnail between the F-key badge and the name.
             {
                 var fixture = new GraphicsThumbnailProbeFixture(studio);

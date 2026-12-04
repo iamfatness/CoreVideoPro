@@ -1,0 +1,109 @@
+using CoreVideoPro.MediaCore.Models;
+using CoreVideoPro.MediaCore.Services;
+using CoreVideoPro.WinUI.Controls;
+using Xunit;
+
+namespace CoreVideoPro.WinUI.Tests;
+
+/// <summary>Task 8.3 (owner ruling 2026-12-03): Q&amp;A without the OHG show engine. The rail's DATA card for the Q&amp;A row shows the local
+/// question queue when OHG is off, and the OHG approval queue, unchanged, when OHG is on. Manage → Add graphic offers "Q&amp;A question"
+/// always and "Data crawl…". The XAML cannot be built headless, so the words, the enabled rules and the branch live in
+/// <see cref="GraphicsRailQuestions"/> and <see cref="GraphicsManageAdd"/> and are tested here; the layout probe captures the card.</summary>
+public sealed class GraphicsRailQuestionsTests
+{
+    private static GraphicsPlaylistRow QaRow(GraphicsQuestionQueue? queue = null) => new() {
+        Id = "qa-question", Kind = GraphicsPlaylistRow.Title, Name = "Q&A question", Feed = GraphicsPlaylistRow.QuestionFeed, Questions = queue };
+
+    private static GraphicsQuestionQueue Queue(params string[] texts) =>
+        GraphicsQuestionQueue.Empty.Add(texts.Select(t => new GraphicsQuestionDraft(t.StartsWith('A') ? "Ada" : null, t)).ToArray()).Queue;
+
+    [Fact]
+    public void OhgOnKeepsTheApprovalQueueExactlyAsBefore()
+    {
+        var row = QaRow(Queue("Ada asks?"));
+        Assert.False(GraphicsRailQuestions.UsesLocalQueue(row, ohgConfigured: true));
+        Assert.False(GraphicsRailQuestions.PreparesShow(row, ohgConfigured: true)); // the toggle path never loads from the queue with OHG on
+        // The approval card's words and its rebuild signature are the pre-8.3 ones; the local queue is not part of it.
+        Assert.Equal("Question approval · 1 waiting", GraphicsRailDataBehavior.QueueHeader(new GraphicsFeedQuestion("Why?", "from Ada")));
+        Assert.Equal("Question approval · none waiting", GraphicsRailDataBehavior.QueueHeader(null));
+        Assert.Equal("q|Why?|from Ada|2", GraphicsRailQuestions.BodySignature(row, ohgConfigured: true, new GraphicsFeedQuestion("Why?", "from Ada"), approved: 2));
+        Assert.Equal(GraphicsRailQuestions.BodySignature(QaRow(), true, null, 0), GraphicsRailQuestions.BodySignature(row, true, null, 0));
+    }
+
+    [Fact]
+    public void OhgOffUsesTheLocalQueueOnTheQaRowOnly()
+    {
+        var row = QaRow();
+        Assert.True(GraphicsRailQuestions.UsesLocalQueue(row, ohgConfigured: false));
+        Assert.True(GraphicsRailQuestions.PreparesShow(row, ohgConfigured: false));
+        var headline = row with { Id = "headline", Feed = GraphicsPlaylistRow.HeadlineFeed };
+        Assert.False(GraphicsRailQuestions.UsesLocalQueue(headline, false));
+        Assert.False(GraphicsRailQuestions.PreparesShow(headline, false));
+        // The local card rebuilds when the queue changes, never on the OHG offer.
+        Assert.NotEqual(GraphicsRailQuestions.BodySignature(row, false, null, 0), GraphicsRailQuestions.BodySignature(QaRow(Queue("Why?")), false, null, 0));
+        Assert.Equal(GraphicsRailQuestions.BodySignature(row, false, null, 0), GraphicsRailQuestions.BodySignature(row, false, new GraphicsFeedQuestion("x", ""), 5));
+        Assert.NotEqual(GraphicsRailQuestions.BodySignature(row, false, null, 0), GraphicsRailQuestions.BodySignature(row, true, null, 0));
+    }
+
+    [Fact]
+    public void TheCardShowsTheWaitingCountAndNextIsOffWhenNoneWait()
+    {
+        Assert.Equal("Questions · none waiting", GraphicsRailQuestions.Header(null));
+        Assert.Equal("Questions · 1 waiting", GraphicsRailQuestions.Header(Queue("Why?")));
+        Assert.Equal("Questions · 3 waiting", GraphicsRailQuestions.Header(Queue("A?", "B?", "C?")));
+        Assert.False(GraphicsRailQuestions.NextEnabled(null));
+        Assert.True(GraphicsRailQuestions.NextEnabled(Queue("Why?")));
+        var (shown, _) = Queue("Why?").Advance();
+        Assert.False(GraphicsRailQuestions.NextEnabled(shown));
+        Assert.Equal("Questions · none waiting", GraphicsRailQuestions.Header(shown));
+        Assert.Equal("No more questions waiting. Add or paste more below.", GraphicsRailQuestions.NextHint(shown));
+        Assert.Equal("", GraphicsRailQuestions.NextHint(Queue("Why?")));
+    }
+
+    [Fact]
+    public void TheCurrentLineNamesTheQuestionOnTheRow()
+    {
+        Assert.Equal("Nothing on the row yet. Show puts the first question up.", GraphicsRailQuestions.CurrentLine(Queue("Why?")));
+        Assert.Equal("No questions yet. Type one below, or paste several.", GraphicsRailQuestions.CurrentLine(null));
+        var (loaded, _) = Queue("Ada asks?").Advance();
+        Assert.Equal("On the row: Ada asks? · from Ada", GraphicsRailQuestions.CurrentLine(loaded));
+        var (plain, _) = Queue("Who pays?").Advance();
+        Assert.Equal("On the row: Who pays?", GraphicsRailQuestions.CurrentLine(plain));
+    }
+
+    [Fact]
+    public void CountersAndAutomationNamesFollowTheRailPattern()
+    {
+        Assert.Equal("0/300", GraphicsRailQuestions.Counter("", GraphicsQuestionQueue.MaxQuestionLength));
+        Assert.Equal("12/60", GraphicsRailQuestions.Counter("Ada Lovelace", GraphicsQuestionQueue.MaxAskerLength));
+        var item = new GraphicsQuestionItem { Id = "q-1", Text = "Why now?" };
+        Assert.Equal("Move up: Why now?", GraphicsRailQuestions.MoveName(item, -1));
+        Assert.Equal("Move down: Why now?", GraphicsRailQuestions.MoveName(item, +1));
+        Assert.Equal("Delete question: Why now?", GraphicsRailQuestions.DeleteName(item));
+        Assert.Equal("Next question: Q&A question", GraphicsRailQuestions.NextName(QaRow()));
+        Assert.Equal("Questions for Q&A question", GraphicsRailQuestions.QueueName(QaRow()));
+    }
+
+    [Fact]
+    public void PasteReportsWhatItAddedAndWhatItLeftOut()
+    {
+        var parsed = GraphicsQuestionQueue.Parse("Ada: Why?\n\n" + new string('q', 301));
+        Assert.Equal("1 line is longer than 300 characters and was not added (Line 3).", GraphicsRailQuestions.PasteNote(parsed));
+        Assert.Equal("", GraphicsRailQuestions.PasteNote(GraphicsQuestionQueue.Parse("Why?")));
+        Assert.Equal("Nothing to add: paste one question per line.", GraphicsRailQuestions.PasteNote(GraphicsQuestionQueue.Parse("\n \n")));
+    }
+
+    [Fact]
+    public void ManageOffersQaQuestionAlwaysAndDataCrawl()
+    {
+        GraphicsPlaylistRow[] none = [new() { Id = "title", Kind = GraphicsPlaylistRow.Title, Name = "Title" }];
+        Assert.True(GraphicsManageAdd.QuestionEnabled(none, busy: false));
+        Assert.False(GraphicsManageAdd.QuestionEnabled(none, busy: true));
+        Assert.False(GraphicsManageAdd.QuestionEnabled([.. none, QaRow()], busy: false)); // one Q&A row per show
+        Assert.Equal("＋ Q&A question", GraphicsManageAdd.QuestionLabel);
+        Assert.Equal("＋ Data crawl…", GraphicsManageAdd.CrawlLabel);
+        Assert.Contains("type or paste", GraphicsManageAdd.QuestionTip(ohgConfigured: false));
+        Assert.Contains("show engine", GraphicsManageAdd.QuestionTip(ohgConfigured: true));
+        Assert.Equal("There is already a Q&A question row. Add questions in its DATA card on the Studio rail.", GraphicsManageAdd.QuestionExists);
+    }
+}

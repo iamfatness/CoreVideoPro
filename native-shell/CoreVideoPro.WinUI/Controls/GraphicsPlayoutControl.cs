@@ -69,7 +69,9 @@ public sealed partial class GraphicsPlayoutControl : UserControl, IEditRevealSur
     private readonly Button _add;
     private readonly Button _socialReview = StudioBrushes.GhostButton("Social review…");
     private readonly Button _addWeb = StudioBrushes.GhostButton("＋ Web page"), _addCaption = StudioBrushes.GhostButton("＋ Caption"),
-        _addTileNames = StudioBrushes.GhostButton("＋ Tile names");
+        _addTileNames = StudioBrushes.GhostButton("＋ Tile names"),
+        // Task 8.3: Manage offers the Q&A question row always (OHG or not) and the Data crawl import.
+        _addQuestion = StudioBrushes.GhostButton(GraphicsManageAdd.QuestionLabel), _addCrawl = StudioBrushes.GhostButton(GraphicsManageAdd.CrawlLabel);
     private string _selectedKey = "", _listSignature = "", _inspectorSignature = "", _mirroredStatus = "";
     private bool _loading;
     /// <summary>Row variable text typed but not yet saved, and saves still running (re-review m1): Show, Cue and Take wait for them.</summary>
@@ -91,11 +93,17 @@ public sealed partial class GraphicsPlayoutControl : UserControl, IEditRevealSur
         _addCaption.Click += async (_, _) => await AddCaptionRowAsync();
         _addTileNames.Click += async (_, _) => await AddTileNamesRowAsync();
         ToolTipService.SetToolTip(_addTileNames, "Add the Tile names row: one name plate per person on Program, solo or multi-up.");
+        _addQuestion.Click += async (_, _) => await AddQuestionRowAsync();
+        _addCrawl.Click += (_, _) => OpenCrawlImport();
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(_addQuestion, "Add Q&A question");
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(_addCrawl, "Add data crawl");
+        ToolTipService.SetToolTip(_addCrawl, GraphicsManageAdd.CrawlTip);
         ToolTipService.SetToolTip(_addCaption, "Add the Caption row: text pushed to the caption track. One per show.");
         ToolTipService.SetToolTip(_addWeb, "Add a web page (a browser source) as a downstream key you can Show and Hide like any other row.");
         _addWeb.Flyout = new Flyout { Placement = Microsoft.UI.Xaml.Controls.Primitives.FlyoutPlacementMode.BottomEdgeAlignedRight };
         ((Flyout)_addWeb.Flyout).Opening += (_, _) => ((Flyout)_addWeb.Flyout).Content = BuildWebPageFlyout();
-        headerActions.Children.Add(_addWeb); headerActions.Children.Add(_addCaption); headerActions.Children.Add(_addTileNames); headerActions.Children.Add(_socialReview); headerActions.Children.Add(_add);
+        headerActions.Children.Add(_addWeb); headerActions.Children.Add(_addCaption); headerActions.Children.Add(_addTileNames);
+        headerActions.Children.Add(_addQuestion); headerActions.Children.Add(_addCrawl); headerActions.Children.Add(_socialReview); headerActions.Children.Add(_add);
         Grid.SetColumn(headerActions, 1); _header.Children.Add(headerActions);
         ToolTipService.SetToolTip(_add, "Add a graphic. An empty playlist installs the default five rows; otherwise this opens Design.");
         BuildSlotSettings();
@@ -125,6 +133,7 @@ public sealed partial class GraphicsPlayoutControl : UserControl, IEditRevealSur
             stack.Children.Add(inspectorHost);
             _railInspectorHost = inspectorHost;
             _socialReview.Visibility = Visibility.Collapsed; _addWeb.Visibility = Visibility.Collapsed; _addCaption.Visibility = Visibility.Collapsed; _addTileNames.Visibility = Visibility.Collapsed;
+            _addQuestion.Visibility = Visibility.Collapsed; _addCrawl.Visibility = Visibility.Collapsed;
             _releaseForm = () => { stack.Children.Clear(); layoutsHost.Child = null; inspectorHost.Child = null; _railInspectorHost = null; };
             Content = stack;
         }
@@ -152,6 +161,7 @@ public sealed partial class GraphicsPlayoutControl : UserControl, IEditRevealSur
             Grid.SetColumn(inspectorPanel, 1); root.Children.Add(inspectorPanel);
             _socialReview.Visibility = Visibility.Visible; _addWeb.Visibility = IsManage ? Visibility.Visible : Visibility.Collapsed; _addCaption.Visibility = IsManage ? Visibility.Visible : Visibility.Collapsed;
             _addTileNames.Visibility = IsManage ? Visibility.Visible : Visibility.Collapsed;
+            _addQuestion.Visibility = IsManage ? Visibility.Visible : Visibility.Collapsed; _addCrawl.Visibility = IsManage ? Visibility.Visible : Visibility.Collapsed;
             _releaseForm = () => { headerHost.Children.Clear(); left.Children.Clear(); scroll.Content = null; ((ScrollViewer)inspectorPanel.Child).Content = null; };
             Content = root;
         }
@@ -327,6 +337,9 @@ public sealed partial class GraphicsPlayoutControl : UserControl, IEditRevealSur
         _add.IsEnabled = !libraryBusy; // a playlist save is the only thing Add conflicts with
         _addWeb.IsEnabled = !libraryBusy; _addCaption.IsEnabled = !libraryBusy && rows.All(r => r.Kind != GraphicsPlaylistRow.Caption);
         _addTileNames.IsEnabled = !libraryBusy && rows.All(r => r.Kind != GraphicsPlaylistRow.TileNames);
+        _addQuestion.IsEnabled = GraphicsManageAdd.QuestionEnabled(rows, libraryBusy); _addCrawl.IsEnabled = !libraryBusy;
+        var questionTip = _addQuestion.IsEnabled || libraryBusy ? GraphicsManageAdd.QuestionTip(studio.OhgShow is not null) : GraphicsManageAdd.QuestionExists;
+        if (ToolTipService.GetToolTip(_addQuestion) as string != questionTip) ToolTipService.SetToolTip(_addQuestion, questionTip); // written only when it changes
         SyncMigrationNotice(studio); SyncLayoutReferences(studio); SyncSceneTieOffer(studio);
         _add.Content = rows.Count == 0 ? "＋ Add graphic" : "＋ Add graphic ↗";
         var subject = studio.GraphicsProgramSubjectSourceId ?? "";
