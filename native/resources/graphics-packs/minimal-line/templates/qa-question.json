@@ -1,0 +1,159 @@
+{
+ "schemaVersion": 1,
+ "templateId": "minimal-line-qa-question",
+ "templateVersion": 1,
+ "name": "Minimal: Line audience question",
+ "family": "lower-third",
+ "canvas": {
+  "width": 1920,
+  "height": 1080
+ },
+ "bounds": {
+  "width": 840,
+  "height": 270
+ },
+ "brandTokens": [
+  "brand.onSecondary",
+  "brand.secondary"
+ ],
+ "fields": [
+  {
+   "id": "label",
+   "type": "string",
+   "default": "Audience Q&A",
+   "bindable": true,
+   "maxLength": 48
+  },
+  {
+   "id": "name",
+   "type": "string",
+   "default": "How do you plan the opening shot for a live show?",
+   "bindable": true,
+   "maxLength": 512,
+   "required": true
+  },
+  {
+   "id": "title",
+   "type": "string",
+   "default": "from Avery",
+   "bindable": true,
+   "maxLength": 128
+  }
+ ],
+ "layers": [
+  {
+   "id": "panel",
+   "type": "rect",
+   "x": 0,
+   "y": 0,
+   "width": 840,
+   "height": 270,
+   "fill": {
+    "token": "brand.secondary"
+   },
+   "cornerRadius": 0
+  },
+  {
+   "id": "hairline",
+   "type": "rect",
+   "x": 20,
+   "y": 49,
+   "width": 800,
+   "height": 2,
+   "fill": {
+    "token": "brand.onSecondary"
+   }
+  },
+  {
+   "id": "section",
+   "type": "text",
+   "x": 20,
+   "y": 14,
+   "width": 800,
+   "height": 33,
+   "text": {
+    "field": "label"
+   },
+   "font": "Inter",
+   "fontSize": 22,
+   "fontWeight": 700,
+   "lineHeight": 1.2,
+   "color": {
+    "token": "brand.onSecondary"
+   },
+   "align": "left",
+   "maxLines": 1,
+   "overflow": "ellipsis",
+   "textTransform": "uppercase",
+   "letterSpacing": 0.045,
+   "minFontSize": 18
+  },
+  {
+   "id": "question",
+   "type": "text",
+   "x": 20,
+   "y": 65,
+   "width": 800,
+   "height": 144,
+   "text": {
+    "field": "name"
+   },
+   "font": "Inter",
+   "fontSize": 44,
+   "fontWeight": 700,
+   "lineHeight": 1.12,
+   "color": {
+    "token": "brand.onSecondary"
+   },
+   "align": "left",
+   "maxLines": 3,
+   "overflow": "wrap-then-ellipsis",
+   "minFontSize": 32
+  },
+  {
+   "id": "attribution",
+   "type": "text",
+   "x": 20,
+   "y": 227,
+   "width": 800,
+   "height": 33,
+   "text": {
+    "field": "title"
+   },
+   "font": "Inter",
+   "fontSize": 25,
+   "fontWeight": 700,
+   "lineHeight": 1.2,
+   "color": {
+    "token": "brand.onSecondary"
+   },
+   "align": "left",
+   "maxLines": 1,
+   "overflow": "ellipsis",
+   "minFontSize": 18,
+   "collapseWhenEmpty": true
+  }
+ ],
+ "animations": {
+  "in": {
+   "type": "fade",
+   "durationMs": 200,
+   "easing": "ease-out"
+  },
+  "out": {
+   "type": "fade",
+   "durationMs": 200,
+   "easing": "ease-in"
+  }
+ },
+ "defaultPlacement": {
+  "anchor": "upper-left",
+  "x": 96,
+  "y": 100,
+  "scale": 1
+ },
+ "metadata": {
+  "pack": "minimal-line",
+  "generator": "scripts/graphics/generate-style-packs.py"
+ }
+}

@@ -1,0 +1,134 @@
+{
+ "schemaVersion": 1,
+ "templateId": "worship-grace-bulletin-sidebar",
+ "templateVersion": 1,
+ "name": "Worship: Grace bulletin sidebar",
+ "family": "lower-third",
+ "canvas": {
+  "width": 1920,
+  "height": 1080
+ },
+ "bounds": {
+  "width": 308,
+  "height": 120
+ },
+ "brandTokens": [
+  "brand.onSecondary",
+  "brand.secondary"
+ ],
+ "fields": [
+  {
+   "id": "label",
+   "type": "string",
+   "default": "Coming up",
+   "bindable": true,
+   "maxLength": 48
+  },
+  {
+   "id": "crawl-revision",
+   "type": "string",
+   "default": "1",
+   "bindable": true,
+   "maxLength": 32
+  },
+  {
+   "id": "crawl-items",
+   "type": "string",
+   "default": "[\"Meet the panel\",\"Audience questions\",\"Closing remarks\"]",
+   "bindable": true,
+   "maxLength": 4096,
+   "required": true
+  }
+ ],
+ "layers": [
+  {
+   "id": "panel",
+   "type": "rect",
+   "x": 0,
+   "y": 0,
+   "width": 308,
+   "height": 120,
+   "fill": {
+    "token": "brand.secondary"
+   },
+   "cornerRadius": 0
+  },
+  {
+   "id": "divider",
+   "type": "rect",
+   "x": 122,
+   "y": 50,
+   "width": 64,
+   "height": 2,
+   "fill": {
+    "token": "brand.onSecondary"
+   },
+   "opacity": 0.52
+  },
+  {
+   "id": "section",
+   "type": "text",
+   "x": 20,
+   "y": 14,
+   "width": 268,
+   "height": 33,
+   "text": {
+    "field": "label"
+   },
+   "font": "Montserrat",
+   "fontSize": 22,
+   "fontWeight": 500,
+   "lineHeight": 1.2,
+   "color": {
+    "token": "brand.onSecondary"
+   },
+   "align": "center",
+   "maxLines": 1,
+   "overflow": "ellipsis",
+   "textTransform": "uppercase",
+   "letterSpacing": 0.045,
+   "minFontSize": 18
+  },
+  {
+   "id": "headlines",
+   "type": "crawl",
+   "x": 20,
+   "y": 66,
+   "width": 268,
+   "height": 42,
+   "items": {
+    "field": "crawl-items"
+   },
+   "font": "Cormorant Garamond",
+   "fontSize": 30,
+   "fontWeight": 600,
+   "color": {
+    "token": "brand.onSecondary"
+   },
+   "speed": 72,
+   "gap": 66
+  }
+ ],
+ "animations": {
+  "in": {
+   "type": "fade",
+   "durationMs": 200,
+   "easing": "ease-out"
+  },
+  "out": {
+   "type": "fade",
+   "durationMs": 200,
+   "easing": "ease-in"
+  }
+ },
+ "defaultPlacement": {
+  "anchor": "lower-right",
+  "x": -64,
+  "y": -90,
+  "scale": 1
+ },
+ "metadata": {
+  "pack": "worship-grace",
+  "generator": "scripts/graphics/generate-style-packs.py"
+ }
+}

@@ -172,11 +172,146 @@ UPPER_LEFT = {'anchor': 'upper-left', 'x': 64, 'y': 48, 'scale': 1}
 BOTTOM = {'anchor': 'lower-center', 'x': 0, 'y': 0, 'scale': 1}
 
 PACKS = {}
-# A pack whose shipped content changed after 1.0.0 (Task 8.1 fix round 1: Minimal Line's tile name plates gained a band).
-PACK_VERSIONS = {'minimal-line': '1.1.0'}
+# Minimal Line already shipped revised tile plates at 1.1.0.
+PACK_VERSIONS = {'minimal-line': '1.2.0'}
+
+
+# Sidebar and feature treatments have editable placements on the 1080p design canvas.
+def segment_opener(p, name, heading, body, weight, body_weight):
+    """A short section title with a pack-specific station mark on its own field."""
+    width, height = 1200, 280
+    reverse = p in ('worship-grace', 'studio-hour', 'minimal-line')
+    paper = tok('secondary' if reverse else 'primary')
+    ink = tok('onSecondary' if reverse else 'onPrimary')
+    accent = tok('accent')
+    layers = [rect('plate', 0, 0, width, height, paper)]
+    # Keep the signature in the right-hand field so changing copy never obscures it.
+    if p == 'news-signal':
+        layers.extend([rect('strap', 0, 0, 12, height, accent), rect('desk', 920, 0, 280, height, tok('secondary'))])
+        for i, length in enumerate((176, 128, 196, 80, 152)):
+            layers.append(rect('column-' + str(i), 958, 74 + i*32, length, 8 if i == 0 else 3,
+                               accent if i == 0 else tok('onSecondary')))
+    elif p == 'sports-kinetic':
+        for i in range(5):
+            layers.append(node('line', 'lane-' + str(i), 910 + i*34, 28, 96, 224,
+                               diagonal='up', stroke=accent, strokeWidth=14 if i == 2 else 4))
+    elif p == 'worship-grace':
+        for i, size in enumerate((192, 142, 84)):
+            layers.append(ellipse('halo-' + str(i), 1054 - size//2, 140 - size//2, size, size,
+                                  paper, stroke=ink, strokeWidth=2, opacity=0.65))
+        layers.append(rect('horizon', 912, 140, 284, 2, ink))
+    elif p == 'corporate-clarity':
+        for i, h in enumerate((48, 88, 136, 192)):
+            layers.append(rect('step-' + str(i), 932 + 54*i, 224-h, 44, h, accent, opacity=0.35 + i*0.21))
+    elif p == 'esports-neon':
+        for i in range(3):
+            x = 906 + i*80
+            layers.extend([node('line', 'up-' + str(i), x, 62, 64, 78, diagonal='down', stroke=accent, strokeWidth=8),
+                           node('line', 'down-' + str(i), x, 140, 64, 78, diagonal='up', stroke=accent, strokeWidth=8)])
+    elif p == 'talk-studio':
+        for i, h in enumerate((50, 106, 172, 126, 76, 42)):
+            layers.append(rect('voice-' + str(i), 935+i*38, (height-h)//2, 22, h,
+                               accent if i % 2 == 0 else tok('secondary'), cornerRadius=11))
+    elif p == 'studio-hour':
+        layers.append(rect('studio-field', 920, 0, 280, height, tok('primary')))
+        for i, h in enumerate((16, 42, 94, 146, 78, 32, 56, 18)):
+            layers.append(rect('meter-' + str(i), 956+i*27, (height-h)//2, 12, h, accent))
+    else:
+        layers.extend([rect('division', 926, 36, 2, 208, ink),
+                       ellipse('disc', 982, 68, 144, 144, ink),
+                       ellipse('counter', 1014, 100, 80, 80, paper)])
+    layers.extend([
+        text('show', 44, 34, 824, 36, fld('label'), body, 24, body_weight, ink,
+             textTransform='uppercase', letterSpacing=0.1, collapseWhenEmpty=True),
+        text('segment', 42, 84, 834, 108, fld('name'), heading, 78, weight, ink,
+             minFontSize=40, lineHeight=1.1),
+        text('credit', 46, 208, 822, 40, fld('title'), body, 28, body_weight, ink,
+             minFontSize=20, collapseWhenEmpty=True)])
+    return template(p, 'segment-opener', name + ' segment opener', 'title', width, height,
+                    [field('label', name, max_length=64), field('name', 'The opening shot', True, 128),
+                     field('title', 'With Avery Morgan', max_length=128)], layers, CENTER,
+                    {'type': 'fade', 'durationMs': 240, 'easing': 'ease-out'})
+
+
+def broadcast_panels(p, name, heading, body, weight, body_weight):
+    pad = 20
+    light_card = p in ('worship-grace', 'studio-hour', 'minimal-line')
+    paper = tok('secondary' if light_card else 'primary')
+    ink = tok('onSecondary' if light_card else 'onPrimary')
+    contrast = tok('onAccent')
+    accent = tok('accent')
+    centered = p == 'worship-grace'
+    align = 'center' if centered else 'left'
+    radius = {'talk-studio': 20, 'corporate-clarity': 8, 'studio-hour': 12}.get(p, 0)
+
+    def masthead(width, height):
+        layers = [rect('panel', 0, 0, width, height, paper, cornerRadius=radius)]
+        left, right = pad, pad
+        label_ink = ink
+        if p in ('news-signal', 'studio-hour'):
+            header = accent if p == 'news-signal' else tok('primary')
+            label_ink = contrast if p == 'news-signal' else tok('onPrimary')
+            layers.extend([rect('masthead', 0, 0, width, 50, header, cornerRadius=radius),
+                           rect('masthead-base', 0, 25, width, 25, header)])
+        elif p == 'sports-kinetic':
+            layers.append(rect('score-strip', 0, 0, width, 5, accent))
+            for i in range(3):
+                layers.append(node('line', 'pace-' + str(i), width - 53 + 10*i, 16, 9, 20,
+                                   diagonal='up', stroke=accent, strokeWidth=4))
+            right = 68
+        elif p == 'worship-grace':
+            layers.append(rect('divider', (width - 64)//2, 50, 64, 2, tok('onSecondary'), opacity=0.52))
+        elif p == 'corporate-clarity':
+            layers.extend([rect('register', pad, 18, 12, 12, accent),
+                           rect('divider', pad, 50, width - 2*pad, 1, ink, opacity=0.4)])
+            left += 23
+        elif p == 'esports-neon':
+            layers.extend([rect('signal', pad, 10, 50, 3, accent),
+                           node('line', 'notch', width-38, 15, 16, 16, diagonal='up', stroke=accent, strokeWidth=3)])
+            right = 48
+        elif p == 'talk-studio':
+            layers.append(ellipse('mic-light', pad, 20, 12, 12, accent))
+            left += 24
+        else:
+            layers.append(rect('hairline', pad, 49, width - 2*pad, 2, ink))
+        layers.append(text('section', left, 14, width-left-right, 33, fld('label'), body, 22, body_weight,
+                           label_ink, textTransform='uppercase', letterSpacing=0.045, align=align, minFontSize=18))
+        return layers
+
+    question = 'How do you plan the opening shot for a live show?'
+    def question_card(compact):
+        width, height = (308, 234) if compact else (840, 270)
+        layers = masthead(width, height)
+        layers.extend([
+            text('question', pad, 65, width-2*pad, height-126, fld('name'), heading,
+                 32 if compact else 44, weight, ink, align=align, maxLines=3,
+                 lineHeight=1.12, minFontSize=23 if compact else 32, overflow='wrap-then-ellipsis'),
+            text('attribution', pad, height-43, width-2*pad, 33, fld('title'), body, 22 if compact else 25,
+                 body_weight, ink, align=align, minFontSize=18, collapseWhenEmpty=True)])
+        return template(p, 'question-sidebar' if compact else 'qa-question',
+                        name + (' question sidebar' if compact else ' audience question'), 'lower-third', width, height,
+                        [field('label', 'Audience Q&A', max_length=48), field('name', question, True, 512),
+                         field('title', 'from Avery', max_length=128)], layers,
+                        {'anchor': 'upper-left', 'x': 64 if compact else 96, 'y': 160 if compact else 100, 'scale': 1})
+
+    width, height = 308, 120
+    layers = masthead(width, height)
+    layers.append(node('crawl', 'headlines', pad, 66, width-2*pad, 42, items=fld('crawl-items'),
+                       font=heading, fontSize=30, fontWeight=weight, color=ink, speed=72, gap=66))
+    bulletin = template(p, 'bulletin-sidebar', name + ' bulletin sidebar', 'lower-third', width, height,
+                        [field('label', 'Coming up', max_length=48),
+                         field('crawl-revision', '1', max_length=32),
+                         field('crawl-items', '["Meet the panel","Audience questions","Closing remarks"]', True, 4096)],
+                        layers, {'anchor': 'lower-right', 'x': -64, 'y': -90, 'scale': 1})
+    return [segment_opener(p, name, heading, body, weight, body_weight), question_card(True), bulletin] + ([] if p == 'studio-hour' else [question_card(False)])
 
 
 def pack(ident, name, genre, fonts, palettes, templates):
+    heading = fonts[0]['family']
+    body = fonts[-1]['family']
+    heading_weight = 600 if ident in ('corporate-clarity', 'worship-grace', 'talk-studio') else 700
+    body_weight = {'minimal-line': 700, 'worship-grace': 500, 'sports-kinetic': 700}.get(ident, 600)
+    templates = [*templates, *broadcast_panels(ident, name, heading, body, heading_weight, body_weight)]
     PACKS[ident] = {'name': name, 'genre': genre, 'fonts': fonts, 'palettes': palettes, 'templates': templates}
 
 
@@ -1101,7 +1236,7 @@ def main():
         for slug, doc in p['templates']:
             write(os.path.join(base, 'templates', slug + '.json'), doc)
         write(os.path.join(base, 'pack.json'), {
-            'id': ident, 'name': p['name'], 'genre': p['genre'], 'version': PACK_VERSIONS.get(ident, '1.0.0'),
+            'id': ident, 'name': p['name'], 'genre': p['genre'], 'version': PACK_VERSIONS.get(ident, '1.1.0'),
             'palettes': ['palettes/' + n + '.json' for n in p['palettes']],
             'fonts': font_entries(p['fonts']),
             'templates': HAND_WRITTEN.get(ident, []) + ['templates/' + slug + '.json' for slug, _ in p['templates']],

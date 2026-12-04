@@ -2,7 +2,7 @@
  "id": "news-signal",
  "name": "News: Signal",
  "genre": "news",
- "version": "1.0.0",
+ "version": "1.1.0",
  "palettes": [
   "palettes/navy-red.json",
   "palettes/charcoal-gold.json",
@@ -41,7 +41,11 @@
   "templates/clock-bug.json",
   "templates/ticker.json",
   "templates/tile-name.json",
-  "templates/tile-name-compact.json"
+  "templates/tile-name-compact.json",
+  "templates/segment-opener.json",
+  "templates/question-sidebar.json",
+  "templates/bulletin-sidebar.json",
+  "templates/qa-question.json"
  ],
  "metadata": {
   "status": "Wave 1 (graphics styles slice 10).",
