@@ -2458,9 +2458,9 @@ question queue saved on the row in the show file** and the operator types or pas
   (`graphics.row.toggle`), Manage's Show (`graphics.playIn`), Cue (`graphics.toPreview`, the rail's Ctrl+click and Ctrl+F), the
   hosts without a control surface (`GraphicsPlayoutActions.DirectAsync`), and a shot layout naming the row (refused whole before anything
   is staged).
-  - The guard (`PrepareQuestionShowAsync`) shows a loaded, unaired question as it is. With no pointer, or the pointer on an answered
-    question, it loads the first unanswered question in the list (a passed-over one included). So pressing Show again after a question has
-    aired brings the next unanswered question, not a repeat.
+  - The guard (`PrepareQuestionShowAsync`; fix round 1c, corrected ruling) always shows the question the pointer is on, aired or not, so a
+    Hide then a Show brings the same question back. Only with no pointer, or with the pointer's question gone (deleted by hand or by an
+    import), does it load the first unanswered question in the list (`ForShow`, a passed-over one included). Only Next advances.
   - With nothing to show (no question loaded or waiting, and no text on the row), the Show or Cue is refused on the row ("has no questions
     waiting. Add one in its DATA card."), so an empty plate never goes up.
   - **Scene ties are the gap.** An "Only in" tie arms the row's hidden instance with the row's current text in the core, and the cut

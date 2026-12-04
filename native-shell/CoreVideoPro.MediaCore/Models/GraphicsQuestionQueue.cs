@@ -123,8 +123,8 @@ public sealed record GraphicsQuestionQueue
     public (GraphicsQuestionQueue Queue, GraphicsQuestionItem? Loaded) Advance() =>
         Upcoming.FirstOrDefault() is { } next ? (this with { CurrentId = next.Id }, next) : (this, null);
 
-    /// <summary>Show with no pointer, or with the pointer on an answered question: the first unanswered question in the list (a passed-over one
-    /// included). Null when every question is answered.</summary>
+    /// <summary>Show with no pointer, or with the pointer's question gone (fix round 1c): the first unanswered question in the list (a passed-over
+    /// one included). Null when every question is answered. A pointer on a question, aired or not, is shown as it is.</summary>
     public (GraphicsQuestionQueue Queue, GraphicsQuestionItem? Loaded) ForShow() =>
         Items.FirstOrDefault(q => !q.Answered) is { } first ? (this with { CurrentId = first.Id }, first) : (this, null);
 

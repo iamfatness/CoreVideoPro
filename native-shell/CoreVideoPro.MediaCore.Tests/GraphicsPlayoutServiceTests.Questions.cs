@@ -84,9 +84,10 @@ public sealed partial class GraphicsPlayoutServiceTests
         var after = reloaded.FeedRow(GraphicsPlaylistRow.QuestionFeed)!.Questions!;
         Assert.Equal(["What is next?"], after.Waiting.Select(q => q.Text));
         Assert.True(after.Items.Single(q => q.Text == "Why now?").Answered);
-        // Fix round 1b (corrected ruling): with the pointer on an answered question, the next Show loads the first unanswered question.
+        // Fix round 1c (corrected ruling): Show always shows the question the pointer is on, aired or not: a second Show (the row was hidden
+        // and is shown again) keeps the same question. Only Next advances.
         Assert.Null(await service.PrepareQuestionShowAsync(row.Id));
-        Assert.Equal("What is next?", Field(service.FeedRow(GraphicsPlaylistRow.QuestionFeed)!, "name"));
+        Assert.Equal("Why now?", Field(service.FeedRow(GraphicsPlaylistRow.QuestionFeed)!, "name"));
     }
 
     [Fact]

@@ -180,7 +180,7 @@ public sealed class GraphicsQuestionQueueTests : IDisposable
         Assert.False(next.Items.Single(q => q.Text == "Q1?").Answered);
         Assert.Equal(["Q1?"], next.Waiting.Select(q => q.Text));
         Assert.Equal(1, next.Skipped);
-        // Show with the pointer on an answered question, or with none, loads the first unanswered question (the passed-over Q1).
+        // ForShow (Show with no pointer, or the pointer's question gone) loads the first unanswered question: here the passed-over Q1.
         var (shown, first) = next.MarkAired()!.ForShow();
         Assert.Equal("Q1?", first!.Text);
         Assert.Equal("Q1?", shown.Current!.Text);

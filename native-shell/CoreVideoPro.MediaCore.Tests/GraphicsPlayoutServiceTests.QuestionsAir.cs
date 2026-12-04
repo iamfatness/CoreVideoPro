@@ -147,6 +147,43 @@ public sealed partial class GraphicsPlayoutServiceTests
         Assert.Equal(1, reloaded.Skipped);
     }
 
+    /// <summary>Fix round 1c (corrected ruling): Show Q1, Hide, Show again puts Q1 back on air (Show never advances, even on an aired
+    /// question), and Next then moves to Q2.</summary>
+    [Fact]
+    public async Task ShowHideShowBringsTheSameQuestionBackAndNextThenMovesOn()
+    {
+        var (_, service, row) = await BuildWithWaitingQuestions();
+        Assert.True((await service.PlayInAsync(GraphicsPlayoutService.EntryFor(row))).Accepted);
+        var id = QaInstance(row)!.InstanceId;
+        Assert.True(Queue(service).Current is { Text: First, Answered: true });
+        Assert.True((await service.PlayOutAsync(id)).Accepted);
+        Assert.Equal(0, QaInstance(row)!.ProgramRevision);
+        Assert.True((await service.PlayInAsync(GraphicsPlayoutService.EntryFor(service.FeedRow(GraphicsPlaylistRow.QuestionFeed)!))).Accepted);
+        Assert.Equal(First, QaInstance(row)!.Fields.Name);
+        Assert.NotEqual(0, QaInstance(row)!.ProgramRevision);
+        Assert.Equal(First, Queue(service).Current!.Text);
+        Assert.True((await service.NextQuestionAsync()).Accepted);
+        Assert.Equal(Second, Queue(service).Current!.Text);
+        Assert.Equal(Second, Field(service.FeedRow(GraphicsPlaylistRow.QuestionFeed)!, "name"));
+    }
+
+    /// <summary>Fix round 1c: when the pointer's question is gone (deleted from the show file by hand, or an import), Show loads the first
+    /// unanswered question.</summary>
+    [Fact]
+    public async Task ShowWithThePointersQuestionGoneLoadsTheFirstUnanswered()
+    {
+        var (library, service, row) = await BuildWithWaitingQuestions();
+        Assert.True((await service.NextQuestionAsync()).Accepted);                     // pointer on First
+        Assert.True((await service.PlayInAsync(GraphicsPlayoutService.EntryFor(service.FeedRow(GraphicsPlaylistRow.QuestionFeed)!))).Accepted);
+        Assert.True((await service.PlayOutAsync(QaInstance(row)!.InstanceId)).Accepted);
+        var queue = Queue(service);
+        var orphaned = queue with { Items = [.. queue.Items.Where(q => q.Id != queue.CurrentId)], CurrentId = null };
+        Assert.True(await library.SavePlaylistAsync([.. service.Playlist.Select(r => r.Id == row.Id
+            ? GraphicsRowFields.WithText(r with { Questions = orphaned }, "name", "") : r)]), library.Status);
+        Assert.Null(await service.PrepareQuestionShowAsync(row.Id));
+        Assert.Equal(Second, Field(service.FeedRow(GraphicsPlaylistRow.QuestionFeed)!, "name"));
+    }
+
     [Fact]
     public async Task AShotLayoutNamingTheQaRowLoadsTheFirstQuestionOrIsRefused()
     {

@@ -9,8 +9,8 @@ namespace CoreVideoPro.MediaCore.Services;
 /// <item>Add / paste / reorder / delete edit the queue (<see cref="AddQuestionsAsync"/>, <see cref="MoveQuestionAsync"/>, <see cref="RemoveQuestionAsync"/>).</item>
 /// <item>Fix round 1: every Show and Cue of the row funnels through <see cref="QuestionGuardAsync"/> (<see cref="PlayInAsync"/>,
 /// <see cref="ToPreviewAsync"/>, <see cref="CueLayoutAsync"/>): when no question is on the row yet the first waiting one is loaded first
-/// (<see cref="PrepareQuestionShowAsync"/>; a loaded, unaired question is shown as it is; with the pointer on an answered one the first
-/// unanswered question is loaded), and with nothing to show the
+/// (<see cref="PrepareQuestionShowAsync"/>; the question the pointer is on is shown, aired or not; with no pointer, or its question gone,
+/// the first unanswered question is loaded), and with nothing to show the
 /// Show or Cue is refused, never an empty plate. Scene ties arm the row's own text in the core and do not pass the funnel (documented).</item>
 /// <item>Next (<see cref="NextQuestionAsync"/>) loads the next waiting question onto the row. Off air that is all; on air the row's text
 /// changes and Program waits for Update (the amber state, no entrance replay), as every row edit does.</item>
@@ -162,8 +162,8 @@ public sealed partial class GraphicsPlayoutService
     }
 
     /// <summary>Before the row's normal Show with OHG off: when no question is on the row yet, the first waiting one is loaded. Null = go
-    /// ahead and Show; else the refusal (recorded on the row, the rail shows it). A loaded, unaired question is shown as it is; with no
-    /// pointer, or the pointer on an answered question, the first unanswered question in the list is loaded (fix round 1b).</summary>
+    /// ahead and Show; else the refusal (recorded on the row, the rail shows it). The question the pointer is on is shown as it is, aired or
+    /// not; with no pointer, or the pointer's question gone, the first unanswered question in the list is loaded (fix round 1c).</summary>
     public async Task<string?> PrepareQuestionShowAsync(string rowId, CancellationToken cancellation = default) => await PrepareQuestionShowAsync(rowId, refreshCue: true, cancellation);
 
     private async Task<string?> PrepareQuestionShowAsync(string rowId, bool refreshCue, CancellationToken cancellation = default)
@@ -171,9 +171,9 @@ public sealed partial class GraphicsPlayoutService
         await _library.LoadAsync();
         if (Row(rowId) is not { Feed: GraphicsPlaylistRow.QuestionFeed } row) return NoQuestionRow;
         var current = row.Questions ?? GraphicsQuestionQueue.Empty;
-        // Fix round 1b: a loaded, unaired question is shown as it is; with no pointer, or the pointer on an answered question, the first
-        // unanswered question in the list is loaded (a passed-over one included).
-        if (current.Current is { Answered: false } shown)
+        // Fix round 1c (corrected ruling): Show always shows the question the pointer is on, aired or not (a Hide then Show brings it back);
+        // only with no pointer, or the pointer's question gone, is the first unanswered question in the list loaded. Only Next advances.
+        if (current.Current is { } shown)
             return FieldString(row, GraphicsPlaylistEntry.NameVariable).Length > 0 ? null : await LoadQuestionAsync(row, current, shown, cancellation, refreshCue);
         var (queue, loaded) = current.ForShow();
         if (loaded is null)
