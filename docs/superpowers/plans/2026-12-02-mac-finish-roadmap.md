@@ -48,7 +48,7 @@ Starts after #1285 merges. This is the gap an operator sees first.
 | Accept 1.3 documents without rejecting them (`webPage`, `caption`, `tileNames` rows); **do first** | S | - |
 | 16 show-input slots (Mac has 10) | M | - |
 | Palette UI, then colour control and eyedropper | M+M | - |
-| Template picker over the 7 style packs | M | - |
+| Template picker over the 8 style packs | M | - |
 | Slots (replace / overlap / wait), then layout conflict refusal | M+S | - |
 | Scene ties | L | - |
 | New row kinds (caption, then web) | M/L | web needs browser sources (P3) |

@@ -1891,7 +1891,11 @@ TEST(GraphicsCompositionPixel, EveryPacksTileNameDrawsABandBehindTheNameOnTheOwn
       if (layer.getString("type") == "text" && layer.get("text") && layer.get("text")->getString("field") == "name") pack.compactNamePx = layer.getNumber("fontSize");
     packs.push_back(pack);
   }
-  ASSERT_GE(packs.size(), 8u);
+  {
+    size_t shipped = 0;  // every pack.json folder ships a compact plate
+    for (const auto& entry : fs::directory_iterator(packsDir)) shipped += fs::exists(entry.path() / "pack.json") ? 1 : 0;
+    ASSERT_EQ(shipped, packs.size()) << "a shipped pack has no tile-name-compact.json";
+  }
   corevideo::graphics::GraphicsInstances graphics{"test-core"};
   {
     const auto u8 = packsDir.u8string();

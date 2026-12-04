@@ -49,14 +49,14 @@ public sealed class GraphicsTileNamesLookTests
         Assert.Same(kind, GraphicsBuilder.Kind(kind.Id));
 
         var looks = GraphicsBuilder.TemplatesFor(kind, state);
-        Assert.Equal(8, looks.Count); // seven launch packs and Studio Hour (Task 8.2)
+        Assert.Equal(Packs.Length, looks.Count); // one look per pack (the seven launch packs and Studio Hour)
         Assert.All(looks, t => Assert.Equal("full", t.TileName));
         var packs = GraphicsBuilder.PacksFor(kind, state);
         Assert.Equal(Packs.Length, packs.Count);
         Assert.All(packs, p => Assert.Equal(p.Id + "-tile-name", Assert.Single(p.Templates).TemplateId));
         Assert.Empty(GraphicsBuilder.ClassicTemplatesFor(kind, state));
         Assert.Equal("news-signal-tile-name", GraphicsBuilder.DefaultLookFor(kind, state)!.TemplateId);
-        // The editor's own list (all eight cards at once, in launch order; Studio Hour last).
+        // The editor's own list (every pack's card at once, in launch order; Studio Hour last).
         Assert.Equal(Packs.Select(p => p + "-tile-name"), GraphicsTileNamesLook.Looks(state).Select(t => t.TemplateId));
     }
 

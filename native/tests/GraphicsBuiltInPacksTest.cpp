@@ -30,6 +30,13 @@ namespace fs = std::filesystem;
 
 const fs::path kShippedPacks = fs::path(std::string(COREVIDEO_REPO_ROOT)) / "native" / "resources" / "graphics-packs";
 
+// The shipped packs: every folder with a pack.json (Task 8.2 fix round 2: counts follow the folder, never a literal).
+size_t shippedPackCount() {
+  size_t count = 0;
+  for (const auto& entry : fs::directory_iterator(kShippedPacks)) count += fs::exists(entry.path() / "pack.json") ? 1 : 0;
+  return count;
+}
+
 std::string utf8(const fs::path& path) {
   const auto value = path.u8string();
   return std::string(reinterpret_cast<const char*>(value.data()), value.size());
@@ -139,11 +146,11 @@ TEST(GraphicsBuiltInPacks, PlateAdmissionBytesAreComputedOncePerDefinitionNotPer
   std::shared_ptr<const GraphicsTemplateRegistry::Publication> published;
   ASSERT_TRUE(waitFor([&] { published = registry.poll(); 
     const auto& packs = published->packs.asArray();
-    if (packs.size() < 8) return false;
+    if (packs.size() < shippedPackCount()) return false;
     for (const auto& pack : packs) if (pack.getString("state") != "ready") return false;
     return true; }));
   const auto computed = registry.plateAdmissionComputations();
-  EXPECT_EQ(16u, computed) << "one per shipped tile-name template";
+  EXPECT_EQ(2 * shippedPackCount(), computed) << "one per shipped tile-name template (two per pack)";
   // A republish that changes no definition (library thumbnails) recomputes nothing.
   ASSERT_TRUE(registry.requestThumbnails());
   ASSERT_TRUE(waitFor([&] { return registry.poll() != published; }));
@@ -312,7 +319,7 @@ TEST(GraphicsBuiltInPacks, ThumbnailRequestsAreNeverRefusedWhileTheWorkerLoadsAn
   ASSERT_TRUE(waitFor([&] {
     const auto out = registry.poll();
     const auto* applied = out->thumbnailPalette.get("palette");
-    if (!applied || applied->stringify() != last || out->packs.asArray().size() < 8) return false;
+    if (!applied || applied->stringify() != last || out->packs.asArray().size() < shippedPackCount()) return false;
     const double revision = out->thumbnailPalette.getNumber("revision");
     for (const auto& row : out->catalog.asArray()) {
       const auto* thumb = row.get("thumbnail");

@@ -235,7 +235,9 @@ TEST(GraphicsTileNames, PlateRastersFitTheGpuBudget) {
     ASSERT_NE(definition, nullptr) << row.id << ": " << error;
     EXPECT_LE(definition->motionSummary().units + definition->motionSummary().staggerUnits, 5u) << row.id;
   }
-  EXPECT_EQ(16u, tileNameTemplates);
+  size_t packs = 0;
+  for (const auto& pack : fs::directory_iterator(kShippedPacks)) packs += fs::exists(pack.path() / "pack.json") ? 1 : 0;
+  EXPECT_EQ(2 * packs, tileNameTemplates) << "a full and a compact plate in every shipped pack";
   const uint64_t total = 16 * fullBytes + 16 * compactBytes;
   std::printf("[tile-names] tile-name packs: full %s %gx%g admits %llu B; compact %s %gx%g admits %llu B; 16+16 = %llu B (%.2f MiB, limit %llu B)\n",
               full->id.c_str(), full->width, full->height, (unsigned long long)fullBytes,
@@ -2512,7 +2514,9 @@ TEST(GraphicsTileNames, CatalogRowsCarryPlateAdmissionBytes) {
       EXPECT_EQ(nullptr, row.get("plateAdmissionBytes")) << id << ": only tile-name rows carry plate admission bytes";
     }
   }
-  EXPECT_EQ(16u, tileRows);  // eight packs (Studio Hour, Task 8.2), two plates each
+  size_t packs = 0;
+  for (const auto& pack : fs::directory_iterator(kShippedPacks)) packs += fs::exists(pack.path() / "pack.json") ? 1 : 0;
+  EXPECT_EQ(2 * packs, tileRows) << "two plates per shipped pack";
   EXPECT_GT(otherRows, 0u);
   state.setTemplateCatalogByFetch(true);
   size_t summaryTile = 0;

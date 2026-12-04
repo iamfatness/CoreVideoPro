@@ -491,11 +491,14 @@ internal static partial class GraphicsWorkspaceLayoutProbe
             var builder = Descendants(page).OfType<GraphicsBuilderControl>().Single();
             studio.OpenGraphicInDesign(tileRow.Id);
             await Eventually(() => Descendants(builder).OfType<TextBlock>().Any(t => t.Text == "Edit tile names" && t.ActualHeight > 0), "Edit on the Tile names row did not open the Tile names editor");
-            await Eventually(() => Descendants(builder).OfType<GraphicsTemplateCard>().Count(Shown) == 8, () =>
-                $"The Tile names editor shows {Descendants(builder).OfType<GraphicsTemplateCard>().Count(Shown)} looks, expected the 8 packs' tile name looks.");
+            // One look per pack that ships a full tile name plate in the catalog the probe observes (eight with the shipped-shape fixture).
+            var packs = studio.GraphicsWorkspace.State!.Templates.Where(t => t.TileName == "full" && t.Pack is not null).Select(t => t.Pack!.Id).Distinct().Count();
+            Require(packs > 0, "The probe catalog has no pack with a tile name plate.");
+            await Eventually(() => Descendants(builder).OfType<GraphicsTemplateCard>().Count(Shown) == packs, () =>
+                $"The Tile names editor shows {Descendants(builder).OfType<GraphicsTemplateCard>().Count(Shown)} looks, expected the {packs} packs' tile name looks.");
             var cards = Descendants(builder).OfType<GraphicsTemplateCard>().Where(Shown).ToArray();
             Require(cards.All(c => c.Template.TileName == "full"), "The Tile names editor lists a look that is not a tile name look: " + string.Join(", ", cards.Where(c => c.Template.TileName != "full").Select(c => c.Template.TemplateId)));
-            Require(cards.Select(c => c.Template.Pack?.Id).Distinct().Count() == 7, "The Tile names editor does not list one look per pack");
+            Require(cards.Select(c => c.Template.Pack?.Id).Distinct().Count() == packs, $"The Tile names editor does not list one look per pack ({packs} packs)");
             var form = Descendants(builder).OfType<ScrollViewer>().Single(scroll => scroll.Content is StackPanel && Descendants(scroll).OfType<TextBox>().Any(box => box.Header?.ToString() == "Names list (optional)"));
             foreach (var hidden in new[] { "Names list (optional)", "Typeface" })
                 Require(Descendants(form).OfType<Microsoft.UI.Xaml.Controls.Control>().Where(c => (c as TextBox)?.Header?.ToString() == hidden || (c as ComboBox)?.Header?.ToString() == hidden).All(c => !Shown(c)), $"The Tile names editor shows {hidden}, which a plate does not use.");
@@ -542,7 +545,7 @@ internal static partial class GraphicsWorkspaceLayoutProbe
             Require(Descendants(builder).OfType<TextBlock>().Any(t => t.Text == GraphicsTileNamesLook.SavedNote), "The editor does not say how the saved look reaches the plates");
             Require(studio.GraphicsWorkspace.State?.Instances.Count == 0, "The Tile names editor created native instances.");
             await ReviewImageWriter.SaveAsync(page, Path.Combine(directory, "graphics-tile-names-editor-saved.png"));
-            checks.Add("tile-names-editor: Edit on the Tile names row opens 'Edit tile names' with only the 8 packs' tile name looks, colours, place in the tile (6), size S/M/L and motion, and no names list, font, Second line, Safe area, Hides after or Save & Cue; picking News + Top right + L and saving keeps kind tileNames, id, slot, ties and hidden people, and the plates resolve news-signal-tile-name / news-signal-tile-name-compact");
+            checks.Add($"tile-names-editor: Edit on the Tile names row opens 'Edit tile names' with only the packs' tile name looks (one per pack, {packs}), colours, place in the tile (6), size S/M/L and motion, and no names list, font, Second line, Safe area, Hides after or Save & Cue; picking News + Top right + L and saving keeps kind tileNames, id, slot, ties and hidden people, and the plates resolve news-signal-tile-name / news-signal-tile-name-compact");
         } finally {
             await studio.GraphicsLibrary.SavePlaylistAsync(before);
             if (Descendants(page).OfType<GraphicsBuilderControl>().Single() is var b && Descendants(b).OfType<Button>().FirstOrDefault(x => x.Content?.ToString() == "New graphic") is { } fresh) Invoke(fresh);
