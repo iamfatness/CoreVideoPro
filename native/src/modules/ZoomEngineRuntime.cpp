@@ -14,6 +14,9 @@
 #include "modules/ProgramFramePreview.h"
 #include "modules/ZoomShareFrameKey.h"
 #include "modules/ZoomSubscriptionResolutionPolicy.h"
+#if defined(__APPLE__)
+#include "modules/HelperSignature.h"
+#endif
 #if !defined(_WIN32)
 #include "modules/PosixExecutableLocator.h"
 #endif
@@ -977,7 +980,23 @@ bool ZoomEngineRuntime::ensureStarted(const std::function<bool()>& cancelled) {
   // spawn — the studio keeps compositing while the engine boots. Together with
   // the RPC server routing zoom-join around coreMutex, this closes the
   // "whole studio freezes for the length of every join" P0.
+#if defined(__APPLE__)
+  // A shipped core verifies the engine at its spawn. A check that only TIMED OUT (not a real refusal) is
+  // retried once, after the timed-out verification finishes or 30 s; the join status says so meanwhile.
+  std::string startError;
+  const bool started = helper_signature::startWithTimeoutRetry(
+      [&](std::string& error) {
+        helper_signature::ObserveVerification observe(engineVerificationStartedMs_);
+        if (client->start({executablePath, connectTimeoutMs, {}, cancelled})) return true;
+        error = client->lastError();
+        client = std::make_shared<ZoomEngineProcessClient>();  // a fresh client for the one retry
+        return false;
+      },
+      [this](bool retrying) { engineCheckRetrying_.store(retrying); }, std::chrono::seconds(30), cancelled, startError);
+#else
   const bool started = client->start({executablePath, connectTimeoutMs, {}, cancelled});
+  const std::string startError = started ? std::string() : client->lastError();
+#endif
 
   std::unique_lock<EngineMutex> lock(mutex_);
   if ((cancelled && cancelled()) || processGeneration_ != generationAtStart) {
@@ -988,7 +1007,7 @@ bool ZoomEngineRuntime::ensureStarted(const std::function<bool()>& cancelled) {
     return false;
   }
   if (!started) {
-    state_.apply({ZoomEngineEventKind::Error, "error", "", "launch", client->lastError()});
+    state_.apply({ZoomEngineEventKind::Error, "error", "", "launch", startError});
     return false;
   }
   process_ = std::move(client);
@@ -1603,6 +1622,10 @@ rpc::Json ZoomEngineRuntime::rawCaptureSnapshotLocked() {
   }
   if (!snapshot.warnings.empty()) {
     result.emplace("warnings", stringArray(snapshot.warnings));
+  }
+  // A shipped core checking the engine's signature: "checking" past 2 s, "retrying" during the one retry.
+  if (const auto check = engineCheckStatus(); !check.empty()) {
+    result.emplace("engineCheck", check);
   }
   return result;
 }
@@ -2324,4 +2347,15 @@ double ZoomEngineRuntime::runtimeElapsedMs() const {
       std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - startedAt_).count());
 }
 
+}  // namespace corevideo::modules
+
+namespace corevideo::modules {
+std::string ZoomEngineRuntime::engineCheckStatus() const {
+#if defined(__APPLE__)
+  const long long since = engineVerificationStartedMs_.load();
+  return helper_signature::engineCheckLabel(engineCheckRetrying_.load(), since, helper_signature::steadyNowMs());
+#else
+  return {};
+#endif
+}
 }  // namespace corevideo::modules

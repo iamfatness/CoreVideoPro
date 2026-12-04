@@ -140,8 +140,7 @@ inline SpawnResult spawn(const SpawnRequest& request) {
                                     : std::vector<std::string>{request.executable}) {
     const auto name = std::filesystem::path(helper).filename().string();
     auto acquired = helper_signature::acquire(helper, name);
-    if (!acquired.refusal.empty()) {
-      std::fprintf(stderr, "[helper-signature] %s\n", acquired.refusal.c_str());
+    if (!acquired.refusal.empty()) {  // its one structured line was logged by the check itself
       result.error = EPERM;
       result.refusal = acquired.refusal;
       return result;
@@ -294,8 +293,7 @@ inline SpawnResult spawn(const SpawnRequest& request) {
   if (verifyRunning) {
     const auto name = std::filesystem::path(path).filename().string();
     auto refusal = helper_signature::runningRefusalFor(pid, path, name);
-    if (!refusal.empty()) {
-      std::fprintf(stderr, "[helper-signature] %s\n", refusal.c_str());
+    if (!refusal.empty()) {  // logged by the check itself
       ::kill(pid, SIGKILL);
       int status = 0;
       while (::waitpid(pid, &status, 0) < 0 && errno == EINTR) {}

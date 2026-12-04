@@ -623,7 +623,7 @@ extension ShellTests {
     @MainActor static func testRoleChangesAndHolderReResolvesAreLogged() {
         let (model, _, _) = roleCoreModel()   // Program scene s2 has a Host layer
         model.applyZoomForTesting(people(["7", "8"]))
-        ShellLog.harnessLines.removeAll()
+        ShellLog.clearHarnessLines()
         model.setParticipantRole("7", role: "host")
         expect(ShellLog.harnessLines.contains { $0.hasPrefix("role: Host -> 7 by=operator") && $0.contains("by=operator") },
                "an assignment is logged: \(ShellLog.harnessLines)")

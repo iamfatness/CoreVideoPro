@@ -9,6 +9,7 @@
 #include <cstdlib>
 #include <algorithm>
 #include <atomic>
+#include <tuple>
 #include <chrono>
 #include <fstream>
 #include <thread>
@@ -174,6 +175,14 @@ TEST(HelperSignature, VerifiedOncePerFileIdentityAndAgainWhenTheFileChanges) {
   EXPECT_NE(cache.refusal(file, "ffmpeg", policy), "") << "a changed file is verified again and refused";
   EXPECT_EQ(checks, 2);
   ::unlink(file.c_str());
+}
+
+TEST(HelperSignature, NonRegularHelperIsRefusedBeforeSignatureValidation) {
+  helper_signature::Cache cache;
+  int checks = 0;
+  const auto refusal = cache.refusal("/dev/null", "test helper", shippedPolicy(Verdict::Valid, &checks));
+  EXPECT_NE(refusal.find("(code H-file-" + std::to_string(EINVAL) + ")"), std::string::npos);
+  EXPECT_EQ(checks, 0);
 }
 
 TEST(HelperSignature, AFileSwappedDuringTheCheckIsRefusedAndNotCached) {
@@ -392,6 +401,7 @@ TEST(HelperSignature, AStalledVerificationIsRefusedAtItsDeadlineWithItsOwnCode) 
     return helper_signature::Outcome{Verdict::Valid, 0};
   };
   EXPECT_NE(cache.runningRefusal(1, file, "ffmpeg", running).find("(code H-timeout-200)"), std::string::npos);
+  EXPECT_TRUE(helper_signature::waitForAbandonedWorkers(std::chrono::seconds(10))) << "the stalled workers finish and are uncounted";
   ::unlink(file.c_str());
 }
 
@@ -434,12 +444,22 @@ int childrenOf(pid_t parent) {
 TEST(HelperSignature, TheGuardSuccessPathRunsTheChildAndTheLifelineStillEndsIt) {
   int lifeline[2];
   ASSERT_EQ(::pipe(lifeline), 0);
-  const pid_t guard = startTestGuard({"--require-requirement", "anchor apple", "--", "/bin/sleep", "30"}, lifeline[0]);
+  char marker[] = "/tmp/cvp-sig-ran-XXXXXX";
+  const int markerFd = ::mkstemp(marker);
+  ASSERT_GE(markerFd, 0);
+  ::close(markerFd);
+  ::unlink(marker);
+  // /bin/sh is Apple-signed (satisfies `anchor apple`): it proves it RAN by writing the marker, then waits.
+  const pid_t guard = startTestGuard(
+      {"--require-requirement", "anchor apple", "--", "/bin/sh", "-c", std::string("echo ran > ") + marker + "; exec /bin/sleep 30"},
+      lifeline[0]);
   ASSERT_GT(guard, 0);
   ::close(lifeline[0]);
   ::usleep(1500000);
   EXPECT_EQ(::waitpid(guard, nullptr, WNOHANG), 0) << "the guard survived verification and its descriptor close";
   EXPECT_EQ(childrenOf(guard), 1) << "the verified child is running";
+  EXPECT_EQ(::access(marker, F_OK), 0) << "the verified child ran (it wrote its marker)";
+  ::unlink(marker);
   ::close(lifeline[1]);  // the core goes away
   int status = 0;
   pid_t reaped = 0;
@@ -485,3 +505,158 @@ TEST(HelperSignature, AGuardHungInVerificationTimesOutOrFollowsTheLifelineWithNo
   EXPECT_NE(::access(marker, F_OK), 0) << "the suspended target never ran in either case";
 }
 #endif
+
+
+TEST(HelperSignature, ASelfCheckThatStallsIsRefusedWithATimeoutAndRetriedNextTime) {
+  helper_signature::SelfTeamCache cache;
+  const auto stalled = cache.get([] {
+    std::this_thread::sleep_for(std::chrono::milliseconds(800));
+    return helper_signature::TeamResult{std::string("TEAM123456"), 0};
+  }, std::chrono::milliseconds(100));
+  EXPECT_EQ(stalled.team, std::nullopt);
+  EXPECT_EQ(stalled.stage, "timeout");
+  EXPECT_NE(helper_signature::selfRefusalSentence(stalled.status, stalled.stage).find("(code H-timeout-100)"), std::string::npos);
+  const auto completed = cache.get([] { return helper_signature::TeamResult{std::string("TEAM123456"), 0}; }, std::chrono::milliseconds(1000));
+  EXPECT_EQ(completed.team, std::optional<std::string>("TEAM123456")) << "a timed-out attempt is not cached: the next one runs";
+  const auto cached = cache.get([] { return helper_signature::TeamResult{std::nullopt, -1}; }, std::chrono::milliseconds(1000));
+  EXPECT_EQ(cached.team, std::optional<std::string>("TEAM123456")) << "a completed result is cached";
+  // Through the policy: a shipped acquire refuses with the timeout code, stage self.
+  const auto file = tempFile("helper");
+  Policy policy = shippedPolicy(Verdict::Valid, nullptr);
+  auto selfCache = std::make_shared<helper_signature::SelfTeamCache>();
+  policy.ownTeam = [selfCache] {
+    return selfCache->get([] {
+      std::this_thread::sleep_for(std::chrono::milliseconds(800));
+      return helper_signature::TeamResult{std::string("TEAM123456"), 0};
+    }, std::chrono::milliseconds(100));
+  };
+  helper_signature::Cache c;
+  EXPECT_NE(c.refusal(file, "x", policy).find("(code H-timeout-100)"), std::string::npos);
+  EXPECT_TRUE(helper_signature::waitForAbandonedWorkers(std::chrono::seconds(5)));
+  ::unlink(file.c_str());
+}
+
+TEST(HelperSignature, AbandonedWorkersAreCappedAndABusyCheckRefusesAtOnce) {
+  ASSERT_TRUE(helper_signature::waitForAbandonedWorkers(std::chrono::seconds(10)));
+  for (int i = 0; i < helper_signature::kMaxAbandonedWorkers; ++i) {
+    const auto r = helper_signature::runWithDeadline([] {
+      std::this_thread::sleep_for(std::chrono::milliseconds(700));
+      return helper_signature::Outcome{Verdict::Valid, 0};
+    }, std::chrono::milliseconds(10));
+    EXPECT_EQ(r.kind, helper_signature::DeadlineResult::Kind::TimedOut);
+  }
+  EXPECT_EQ(helper_signature::abandonedWorkers().load(), helper_signature::kMaxAbandonedWorkers);
+  const auto busy = helper_signature::runWithDeadline([] { return helper_signature::Outcome{Verdict::Valid, 0}; }, std::chrono::seconds(1));
+  EXPECT_EQ(busy.kind, helper_signature::DeadlineResult::Kind::Busy) << "no fifth thread: refused at once";
+  const auto file = tempFile("helper");
+  helper_signature::Cache cache;
+  EXPECT_NE(cache.refusal(file, "x", shippedPolicy(Verdict::Valid, nullptr)).find("(code H-busy-4)"), std::string::npos);
+  EXPECT_TRUE(helper_signature::waitForAbandonedWorkers(std::chrono::seconds(5))) << "they finish and the count drops";
+  EXPECT_EQ(cache.refusal(file, "x", shippedPolicy(Verdict::Valid, nullptr)), "") << "and checks run again";
+  ::unlink(file.c_str());
+}
+
+TEST(HelperSignature, ConcurrentChecksCannotOverbookWorkerSlots) {
+  ASSERT_TRUE(helper_signature::waitForAbandonedWorkers(std::chrono::seconds(5)));
+  constexpr int attempts = helper_signature::kMaxAbandonedWorkers + 1;
+  std::atomic<int> ready{0};
+  std::atomic<int> busy{0};
+  std::vector<std::thread> callers;
+  for (int i = 0; i < attempts; ++i) {
+    callers.emplace_back([&] {
+      ++ready;
+      while (ready.load() < attempts) std::this_thread::yield();
+      const auto result = helper_signature::runWithDeadline([] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(500));
+        return helper_signature::Outcome{Verdict::Valid};
+      }, std::chrono::milliseconds(100));
+      if (result.kind == helper_signature::DeadlineResult::Kind::Busy) ++busy;
+    });
+  }
+  for (auto& caller : callers) caller.join();
+  EXPECT_EQ(busy.load(), 1);
+  EXPECT_LE(helper_signature::abandonedWorkers().load(), helper_signature::kMaxAbandonedWorkers);
+  EXPECT_TRUE(helper_signature::waitForAbandonedWorkers(std::chrono::seconds(5)));
+}
+
+TEST(HelperSignature, ACachedRefusalStillLogsItsOneLine) {
+  const auto file = tempFile("helper");
+  helper_signature::Cache cache;
+  const auto policy = shippedPolicy(Verdict::WrongTeam, nullptr);
+  (void)cache.refusal(file, "x", policy);
+  int saved = ::dup(2), fds[2];
+  ASSERT_EQ(::pipe(fds), 0);
+  ::dup2(fds[1], 2);
+  const auto again = cache.refusal(file, "x", policy);  // a cache hit
+  std::fflush(stderr);
+  ::dup2(saved, 2);
+  ::close(saved);
+  ::close(fds[1]);
+  char buffer[512] = {};
+  const auto got = ::read(fds[0], buffer, sizeof(buffer) - 1);
+  ::close(fds[0]);
+  const std::string line(buffer, got > 0 ? static_cast<size_t>(got) : 0);
+  EXPECT_NE(again, "");
+  EXPECT_EQ(std::count(line.begin(), line.end(), '\n'), 1) << line;
+  EXPECT_NE(line.find("[helper-signature] refused stage=file"), std::string::npos) << line;
+  ::unlink(file.c_str());
+}
+
+TEST(HelperSignature, AWaiterBehindAStalledCheckGetsOneDeadlineNotTwo) {
+  const auto file = tempFile("helper");
+  helper_signature::Cache cache;
+  Policy policy = shippedPolicy(Verdict::Valid, nullptr);
+  policy.fileDeadline = std::chrono::milliseconds(400);
+  policy.check = [](const std::string&, const std::string&) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    return helper_signature::Outcome{Verdict::Valid, 0};
+  };
+  std::thread first([&] { (void)cache.refusal(file, "x", policy); });
+  std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  const auto start = std::chrono::steady_clock::now();
+  (void)cache.refusal(file, "x", policy);
+  EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::milliseconds(750)) << "wait + check share one deadline";
+  first.join();
+  EXPECT_TRUE(helper_signature::waitForAbandonedWorkers(std::chrono::seconds(5)));
+  ::unlink(file.c_str());
+}
+
+TEST(HelperSignature, UnrelatedVerificationCannotClearEngineStatus) {
+  std::atomic<long long> started{0};
+  helper_signature::ObserveVerification observe(started);
+  {
+    helper_signature::VerificationScope engineCheck;
+    const auto engineStart = started.load();
+    ASSERT_GT(engineStart, 0);
+    std::thread prewarm([] { helper_signature::VerificationScope unrelatedCheck; });
+    prewarm.join();
+    EXPECT_EQ(started.load(), engineStart);
+  }
+  EXPECT_EQ(started.load(), 0);
+}
+
+TEST(HelperSignature, OnlyATimedOutEngineStartIsRetriedOnceAndTheStatusSaysSo) {
+  EXPECT_EQ(helper_signature::engineCheckLabel(false, 0, 10000), "");
+  EXPECT_EQ(helper_signature::engineCheckLabel(false, 9000, 10000), "") << "under 2 s: nothing";
+  EXPECT_EQ(helper_signature::engineCheckLabel(false, 7000, 10000), "checking") << "past 2 s: Checking the Zoom engine…";
+  EXPECT_EQ(helper_signature::engineCheckLabel(true, 0, 10000), "retrying");
+  const std::string timeout = "CoreVideo Pro will not start x: … (code H-timeout-15000)";
+  const std::string refusal = "CoreVideo Pro will not start x: … (code H-bundle--67050)";
+  const std::string busy = "CoreVideo Pro will not start x: … (code H-busy-4)";
+  for (const auto& [first, second, wantOk, wantAttempts] :
+       std::vector<std::tuple<std::string, std::string, bool, int>>{{timeout, "", true, 2}, {timeout, timeout, false, 2}, {refusal, "", false, 1}, {busy, "", false, 1}}) {
+    int attempts = 0;
+    std::vector<bool> retrying;
+    std::string error;
+    const bool ok = helper_signature::startWithTimeoutRetry(
+        [&](std::string& e) {
+          ++attempts;
+          e = attempts == 1 ? first : second;
+          return !e.empty() ? false : true;
+        },
+        [&](bool r) { retrying.push_back(r); }, std::chrono::milliseconds(100), {}, error);
+    EXPECT_EQ(ok, wantOk) << first << " / " << second;
+    EXPECT_EQ(attempts, wantAttempts) << "a real refusal never retries; a timeout retries exactly once";
+    if (wantAttempts == 2) EXPECT_EQ(retrying, (std::vector<bool>{true, false})) << "the status shows the retry while it runs";
+  }
+}

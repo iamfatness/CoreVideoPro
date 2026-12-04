@@ -1,16 +1,14 @@
+#if defined(__APPLE__)
 #include "modules/HelperSignature.h"
 
 #include <thread>
 #include <vector>
 
-#if defined(__APPLE__)
 #include <CoreFoundation/CoreFoundation.h>
 #include <Security/Security.h>
-#endif
 
 namespace corevideo::modules::helper_signature {
 
-#if defined(__APPLE__)
 namespace {
 std::string fromCFString(CFStringRef value) {
   if (value == nullptr) return {};
@@ -126,16 +124,8 @@ Outcome checkRunningProcess(pid_t pid, const std::string& team) {
   if (requirement.empty()) return {Verdict::Invalid, static_cast<int>(errSecCSReqInvalid)};
   return checkPidWithRequirement(pid, requirement);
 }
-#else
-TeamResult runningTeamIdentifier() { return {}; }
-Outcome checkSignature(const std::string&, const std::string&) { return {}; }
-Outcome checkRunningProcess(pid_t, const std::string&) { return {}; }
-Outcome checkPathWithRequirement(const std::string&, const std::string&, bool) { return {}; }
-Outcome checkPidWithRequirement(pid_t, const std::string&) { return {}; }
-std::string securityMessage(int) { return {}; }
-#endif
-
 void prewarm(std::vector<std::pair<std::string, std::string>> pathsAndNames) {
+  if (!activePolicy().shipped) return;
   std::thread([items = std::move(pathsAndNames)] {
     for (const auto& item : items) {
       if (!item.first.empty()) (void)refusalFor(item.first, item.second);
@@ -144,3 +134,5 @@ void prewarm(std::vector<std::pair<std::string, std::string>> pathsAndNames) {
 }
 
 }  // namespace corevideo::modules::helper_signature
+
+#endif  // __APPLE__

@@ -9,7 +9,7 @@
 #include "rpc/JsonRpcServer.h"
 
 #include "core/BuildPolicy.h"
-#if !defined(_WIN32)
+#if defined(__APPLE__)
 #include "modules/HelperSignature.h"
 #include "modules/PosixExecutableLocator.h"
 #endif
@@ -30,7 +30,7 @@ int main(int argc, char** argv) {
   // created; false on every other platform and for every ordinary launch.
   int processModeExit = 0;
   if (corevideo::modules::runVirtualCameraProcessMode(argc, argv, &processModeExit)) return processModeExit;
-#if !defined(_WIN32)
+#if defined(__APPLE__)
   {
     // After the process-mode decision: a sink-helper/probe process never starts it. A shipped core verifies its helpers' signatures (HelperSignature.h); warm the cache on a
     // background thread now so the spawn-time check is a stat, not a verification.

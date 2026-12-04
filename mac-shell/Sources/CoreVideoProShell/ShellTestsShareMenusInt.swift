@@ -424,7 +424,7 @@ extension ShellTests {
     @MainActor
     private static func testR1PreviewNeverHoldsUnknownScene() {
         let model = shareMonitorModel(sharing: "8")
-        ShellLog.harnessLines.removeAll()
+        ShellLog.clearHarnessLines()
         expect(!model.selectPreviewScene("speaker-slides"), "an unknown scene id is refused")
         expectEqual(model.previewSceneId, "v", "Preview unchanged")
         expect(ShellLog.harnessLines.contains { $0 == "scene: refused to cue unknown scene=speaker-slides" }, "logged by id")

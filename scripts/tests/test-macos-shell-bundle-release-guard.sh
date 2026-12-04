@@ -79,6 +79,16 @@ check "a shipped shell with a DEVELOPER core is REFUSED for a real-identity sign
 CORE_DIR_FOR_TEST="$T/core-shipped" bundle "$T/devshell" "$ID" >"$T/devshell-okcore.out" 2>&1; rc=$?
 check "a developer shell with a shipped core is REFUSED too" \
     '[ $rc -eq 2 ] && grep -q "the shell at .* is not a shipped build" "$T/devshell-okcore.out" && ! grep -q "^codesign" "$T/calls.log" 2>/dev/null'
+# Review 10, M3: the bundle refuses the TEST child guard (its --require-requirement seam), ad-hoc or not.
+mkdir -p "$T/core-testguard" "$T/core-prodguard"
+cp "$T/core-shipped/corevideo-native" "$T/core-testguard/" && cp "$T/core-shipped/corevideo-native" "$T/core-prodguard/"
+printf 'static const char *s = "--require-requirement"; int main(void){return s[0] == 0;}\n' >"$T/gt.c" && clang -o "$T/core-testguard/corevideo-child-guard" "$T/gt.c"
+printf 'int main(void){return 0;}\n' >"$T/gp.c" && clang -o "$T/core-prodguard/corevideo-child-guard" "$T/gp.c"
+CORE_DIR_FOR_TEST="$T/core-testguard" bundle "$T/devshell" - >"$T/testguard.out" 2>&1; rc=$?
+check "the TEST child guard is refused at bundling (exit 2), not copied" \
+    '[ $rc -eq 2 ] && grep -q "is the TEST child guard" "$T/testguard.out" && [ ! -e "$T/out/CoreVideo Pro.app/Contents/Resources/corevideo-child-guard" ]'
+CORE_DIR_FOR_TEST="$T/core-prodguard" bundle "$T/devshell" - >"$T/prodguard.out" 2>&1; rc=$?
+check "the production child guard is bundled" '[ $rc -eq 0 ] && [ -x "$T/out/CoreVideo Pro.app/Contents/Resources/corevideo-child-guard" ]'
 bundle "$T/devshell" - >"$T/adhoc.out" 2>&1; rc=$?
 check "ad-hoc bundling of a developer build still works" '[ $rc -eq 0 ] && [ -x "$T/out/CoreVideo Pro.app/Contents/MacOS/CoreVideoProShell" ]'
 check "and says it is not a release build" 'grep -q "not a release build" "$T/adhoc.out"'
@@ -99,6 +109,7 @@ check "a wrong test marker is refused too" '[ $rc -eq 2 ] && [ ! -e "$T/gate-ran
 echo "corevideo-script-test" >"$T/marker"
 COREVIDEO_TEST_PRE_SIGN_GATE="$T/stand-in-gate" COREVIDEO_SCRIPT_TEST_MARKER="$T/marker" bundle "$T/devshell" - >"$T/marker.out" 2>&1; rc=$?
 check "with its test marker the stand-in gate runs" '[ $rc -eq 0 ] && [ -e "$T/gate-ran" ]'
-check "a real-identity sign always uses the fixed gate" \
-    'grep -q "PRE_SIGN_GATE=\"\${TEST_GATE:-scripts/check-macos-no-build-paths.sh}\"" scripts/make-macos-shell-bundle.sh && ! grep -q "COREVIDEO_PRE_SIGN_GATE=" scripts/release-macos.sh'
+COREVIDEO_TEST_PRE_SIGN_GATE="$T/stand-in-gate" COREVIDEO_SCRIPT_TEST_MARKER="$T/marker" bundle "$T/relshell" "$ID" >"$T/release-override.out" 2>&1; rc=$?
+check "a real-identity sign refuses the marked test override before signing" \
+    '[ $rc -eq 2 ] && grep -q "test-only override is only available for ad-hoc builds without notarization" "$T/release-override.out" && ! grep -q "^codesign" "$T/calls.log" 2>/dev/null'
 [ "$fail" = 0 ] && echo "test-macos-shell-bundle-release-guard: PASS" || { echo "test-macos-shell-bundle-release-guard: FAIL"; exit 1; }

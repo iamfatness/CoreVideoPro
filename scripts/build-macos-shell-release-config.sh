@@ -6,7 +6,7 @@
 #   scripts/build-macos-shell-release-config.sh --scratch-path DIR [--product NAME] [--verify]
 #       swift build -c release with the shipped flags into DIR (all products unless --product);
 #       --verify then runs the checks below on DIR/release/CoreVideoProShell
-#   scripts/build-macos-shell-release-config.sh --verify-only BIN [--extra-root DIR] [--core CORE]
+#   scripts/build-macos-shell-release-config.sh --verify-only BIN [--extra-root DIR] [--core CORE] [--guard GUARD]
 #       the checks alone, on an already built shell binary (release-macos.sh, before signing); with
 #       --core, the media core must also answer "policy=shipped" (the bundle and release scripts pass it)
 #   scripts/build-macos-shell-release-config.sh --print-swift-flags [ROOT HOME]
@@ -184,9 +184,24 @@ require_policy() {  # require_policy <bin> <expected line prefix> <what>
     esac
 }
 
-verify() {  # verify <bin> [extra-root] [core]
-    local bin="$1" extra="${2:-}" core="${3:-}" t rc out var lines left
+# The child guard to be bundled must be the PRODUCTION guard: the test guard (corevideo-child-guard-test, built
+# into the same build directory for ctest) carries the "--require-requirement" seam, which takes any requirement.
+check_guard() {  # check_guard <guard>
+    [ -f "$1" ] || die "no child guard at $1 to check"
+    local marker
+    # Read the whole stream so an early match cannot give strings a broken pipe.
+    marker="$(strings -a "$1" | awk '/require-requirement/ { found = 1 } END { print found + 0 }')" \
+        || die "could not inspect the child guard at $1"
+    if [ "$marker" = 1 ]; then
+        die "the child guard at $1 is the TEST child guard (it carries the --require-requirement seam); refusing"
+    fi
+    echo "child guard: production ($1)"
+}
+
+verify() {  # verify <bin> [extra-root] [core] [guard]
+    local bin="$1" extra="${2:-}" core="${3:-}" guard="${4:-}" t rc out var lines left
     [ -x "$bin" ] || die "no shell binary at $bin"
+    [ -z "$guard" ] || check_guard "$guard"
     require_policy "$bin" CoreVideoProShell "the shell"
     if [ -n "$core" ]; then
         [ -x "$core" ] || die "no media core at $core to check"
@@ -237,7 +252,7 @@ verify() {  # verify <bin> [extra-root] [core]
     echo "release configuration verified: $bin"
 }
 
-SCRATCH=""; PRODUCT=""; DO_VERIFY=0; VERIFY_ONLY=""; EXTRA_ROOT=""; CORE_BIN=""
+SCRATCH=""; PRODUCT=""; DO_VERIFY=0; VERIFY_ONLY=""; EXTRA_ROOT=""; CORE_BIN=""; GUARD_BIN=""
 while [ $# -gt 0 ]; do
     case "$1" in
         --print-swift-flags) swift_flags "${2:-$ROOT}" "${3:-$HOME}"; exit $? ;;
@@ -247,10 +262,12 @@ while [ $# -gt 0 ]; do
         --verify-only) VERIFY_ONLY="${2:?--verify-only needs a binary}"; shift 2 ;;
         --extra-root) EXTRA_ROOT="${2:?--extra-root needs a directory}"; shift 2 ;;
         --core) CORE_BIN="${2:?--core needs a binary}"; shift 2 ;;
+        --guard) GUARD_BIN="${2:?--guard needs a binary}"; shift 2 ;;
+        --check-guard) check_guard "${2:?--check-guard needs a binary}"; exit $? ;;
         *) echo "error: unknown argument '$1'" >&2; exit 2 ;;
     esac
 done
-if [ -n "$VERIFY_ONLY" ]; then verify "$VERIFY_ONLY" "$EXTRA_ROOT" "$CORE_BIN"; exit $?; fi
+if [ -n "$VERIFY_ONLY" ]; then verify "$VERIFY_ONLY" "$EXTRA_ROOT" "$CORE_BIN" "$GUARD_BIN"; exit $?; fi
 [ -n "$SCRATCH" ] || { echo "usage: $0 --scratch-path DIR [--product NAME] [--verify] | --verify-only BIN | --print-swift-flags" >&2; exit 2; }
 
 FLAGS=()
@@ -261,5 +278,6 @@ swift build -c release --package-path mac-shell --scratch-path "$SCRATCH" ${PROD
     || die "swift build (release configuration) failed"
 echo "release-configuration build: $((SECONDS - start)) s"
 if [ "$DO_VERIFY" = 1 ]; then
-    mkdir -p "$SCRATCH"; verify "$SCRATCH/release/CoreVideoProShell" "$(cd "$SCRATCH" && pwd -P)"
+    mkdir -p "$SCRATCH"
+    verify "$SCRATCH/release/CoreVideoProShell" "$(cd "$SCRATCH" && pwd -P)" "$CORE_BIN" "$GUARD_BIN"
 fi

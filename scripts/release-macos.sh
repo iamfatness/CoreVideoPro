@@ -318,7 +318,7 @@ SHELL_BIN="$SHELL_SCRATCH/release/CoreVideoProShell"
 # passes, every repository harness refuses with exit 2, and a stripped copy embeds no build path.
 log "self-check the shell this release built"
 scripts/build-macos-shell-release-config.sh --verify-only "$SHELL_BIN" --extra-root "$SHELL_SCRATCH" \
-    --core "$CORE_BUILD/corevideo-native" \
+    --core "$CORE_BUILD/corevideo-native" --guard "$CORE_BUILD/corevideo-child-guard" \
     || die "the release shell failed its self-check or harness refusal (see above); release stopped"
 
 # dSYMs come from the unstripped build products, before anything is bundled or signed.

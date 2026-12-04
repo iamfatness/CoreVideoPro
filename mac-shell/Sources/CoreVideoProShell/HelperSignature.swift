@@ -6,10 +6,12 @@
 // (native/src/modules/HelperSignature.h).
 //
 // Every check passes kSecCSNoNetworkAccess (an offline show Mac or a stalled OCSP host never blocks a
-// launch) and runs under a 5 s deadline on a worker (a timeout refuses with code H-timeout-5000). Verified
-// once per path per process, cached by file identity (device, inode, size, mtime, ctime), one verification
-// at a time. Never on the main thread: the bridge launches on its state queue; the camera probe's main-
-// thread quick read uses only a cached verdict and a team warmed off the main thread at launch.
+// launch) and runs under a 5 s deadline on a worker (a timeout refuses with code H-timeout-5000; the self check
+// too, and only a COMPLETED self check is cached). At most 4 workers may be live, including those abandoned
+// at a deadline. A check that cannot reserve a slot refuses at once (code H-busy-4). Verdicts are cached by
+// file identity (device, inode, size, mtime, ctime), with one verification per path at a time. A caller waiting behind
+// another's check keeps its own single deadline. Never on the main thread: the bridge launches on its state
+// queue; the camera probe's main-thread quick read uses only a cached verdict and an already-completed team.
 //
 // What this check gives, exactly: it defeats a core replaced ON DISK by something not signed by this app's
 // team. It does NOT defeat a same-user process racing the launch: the shell's launch of the core and the
@@ -57,15 +59,21 @@ enum HelperSignature {
     // Seams (tests); production values below. The seam can only make a developer build stricter: a shipped
     // build is always shipped.
     nonisolated(unsafe) static var shippedForTesting: Bool? = nil
-    nonisolated(unsafe) static var ownTeam: () -> String? = { runningTeam.team }
-    nonisolated(unsafe) static var ownTeamStatus: () -> Int32 = { runningTeam.status }
+    nonisolated(unsafe) static var selfCheck: () -> (team: String?, status: Int32) = computeRunningTeam
     nonisolated(unsafe) static var check: (_ path: String, _ team: String) -> Outcome = realCheck
     nonisolated(unsafe) static var deadline: TimeInterval = 5
 
+    /// The self check's result: `stage` is "self", or "timeout"/"busy" when it did not complete.
+    struct TeamResult: Equatable { var team: String?; var status: Int32; var stage = "self" }
+
+    static let maxVerificationWorkers = 4
+
     private static let lock = NSLock()
-    private static let verifyLock = NSLock()
+    nonisolated(unsafe) private static var pathLocks: [String: NSLock] = [:]
     nonisolated(unsafe) private static var cache: [String: (Identity, Outcome)] = [:]
-    nonisolated(unsafe) private static var teamWarmed = false
+    nonisolated(unsafe) private static var completedTeam: TeamResult?
+    nonisolated(unsafe) private static var activeWorkers = 0
+    nonisolated(unsafe) private static var abandoned = 0
 
     static var shipped: Bool { RepositoryHarness.isReleaseBuild || (shippedForTesting ?? false) }
 
@@ -76,10 +84,20 @@ enum HelperSignature {
     static let selfRefusalBase =
         "This copy of CoreVideo Pro is not signed by its developer and will not start its helpers; reinstall CoreVideo Pro."
 
-    static func selfRefusalSentence(status: Int32) -> String { selfRefusalBase + code("self", Int64(status)) }
+    static func selfRefusalSentence(status: Int32, stage: String = "self") -> String {
+        if stage == "timeout" || stage == "busy" {
+            return "CoreVideo Pro could not finish checking its own signature in time and will not start its helpers yet; "
+                + "try again in a moment." + code(stage, Int64(status))
+        }
+        return selfRefusalBase + code("self", Int64(status))
+    }
 
     static func refusalSentence(_ helperName: String, stage: String = "file", status: Int64 = 0) -> String {
-        "CoreVideo Pro will not start \(helperName): its signature does not match this copy of CoreVideo Pro; reinstall CoreVideo Pro."
+        if stage == "timeout" || stage == "busy" {  // no verdict was reached: never "does not match"
+            return "CoreVideo Pro could not finish checking \(helperName) in time and has not started it; try again in a moment."
+                + code(stage, status)
+        }
+        return "CoreVideo Pro will not start \(helperName): its signature does not match this copy of CoreVideo Pro; reinstall CoreVideo Pro."
             + code(stage, status)
     }
 
@@ -99,7 +117,8 @@ enum HelperSignature {
     }
 
     static func logLine(stage: String, status: Int64, path: String) -> String {
-        "helper-signature: refused stage=\(stage) status=\(status) (\(securityMessage(Int32(truncatingIfNeeded: status)))) helper=\(displayName(path))"
+        let text = stage == "timeout" || stage == "busy" ? "-" : securityMessage(Int32(truncatingIfNeeded: status))
+        return "helper-signature: refused stage=\(stage) status=\(status) (\(text)) helper=\(displayName(path))"
     }
 
     private static func refuse(_ helperName: String, stage: String, status: Int64, path: String) -> RefusalError {
@@ -120,32 +139,55 @@ enum HelperSignature {
             + "certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = \"\(team)\""
     }
 
-    /// The print mode's line: nil when this shell may start helpers (or is a developer build).
-    static var selfRefusal: String? {
-        guard shipped else { return nil }
-        guard let team = ownTeam(), plausibleTeam(team) else { return selfRefusalSentence(status: ownTeamStatus()) }
-        return nil
+    /// The self check under the deadline. ONLY a completed result is cached: a timed-out or busy attempt is
+    /// tried again at the next helper start (bounded by the worker cap).
+    static func ownTeamResult() -> TeamResult {
+        lock.lock()
+        if let done = completedTeam { lock.unlock(); return done }
+        lock.unlock()
+        let body = selfCheck
+        switch runWithDeadline(deadline, { body() }) {
+        case .busy(let count): return TeamResult(team: nil, status: Int32(count), stage: "busy")
+        case .timedOut: return TeamResult(team: nil, status: Int32(deadline * 1000), stage: "timeout")
+        case .done(let result):
+            let team = TeamResult(team: result.team, status: result.status)
+            lock.lock(); completedTeam = team; lock.unlock()
+            return team
+        }
     }
 
-    /// Computes the team off the main thread at launch, so the main-thread quick read never does.
+    /// nil when the team is plausible; else the refusal (stage, status) for it.
+    private static func teamRefusal(_ team: TeamResult) -> (stage: String, status: Int32)? {
+        if let value = team.team, plausibleTeam(value) { return nil }
+        return (team.stage, team.status)
+    }
+
+    /// The print mode's line: nil when this shell may start helpers (or is a developer build).
+    static var selfRefusal: String? {
+        guard shipped, let failed = teamRefusal(ownTeamResult()) else { return nil }
+        return selfRefusalSentence(status: failed.status, stage: failed.stage)
+    }
+
+    /// Runs the self check off the main thread at launch, so the main-thread quick read can use its result.
     static func warmTeamInBackground() {
-        DispatchQueue.global(qos: .utility).async {
-            _ = ownTeam()
-            lock.lock(); teamWarmed = true; lock.unlock()
-        }
+        DispatchQueue.global(qos: .utility).async { _ = ownTeamResult() }
     }
 
     // ── files ─────────────────────────────────────────────────────────────────
 
     static func identity(_ path: String) -> Identity? {
         var info = stat()
-        guard stat(path, &info) == 0 else { return nil }
+        guard stat(path, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG else { return nil }
         return Identity(info)
     }
 
     private static func identity(descriptor: Int32) -> Identity? {
         var info = stat()
         guard fstat(descriptor, &info) == 0 else { return nil }
+        guard (info.st_mode & S_IFMT) == S_IFREG else {
+            errno = EINVAL
+            return nil
+        }
         return Identity(info)
     }
 
@@ -154,70 +196,140 @@ enum HelperSignature {
         return realpath(path, &buffer) != nil ? String(cString: buffer) : nil
     }
 
-    /// Runs `body` on a worker; nil when it did not finish within `seconds`.
-    static func withDeadline(_ seconds: TimeInterval, _ body: @escaping () -> Outcome) -> Outcome? {
+    enum DeadlineResult<T> { case done(T), timedOut, busy(Int) }
+
+    /// Reserves a slot before dispatch. A worker that outlives its caller keeps that slot until it finishes.
+    static func runWithDeadline<T>(_ seconds: TimeInterval, _ body: @escaping () -> T) -> DeadlineResult<T> {
+        lock.lock()
+        guard activeWorkers < maxVerificationWorkers else {
+            let count = activeWorkers
+            lock.unlock()
+            return .busy(count)
+        }
+        activeWorkers += 1
+        lock.unlock()
+
         let done = DispatchSemaphore(value: 0)
-        let box = OutcomeBox()
+        let box = Box<T>()
+        let end = DispatchTime.now() + max(0.001, seconds)
         DispatchQueue.global(qos: .userInitiated).async {
-            box.set(body())
+            let value = body()
+            lock.lock()
+            box.value = value
+            if box.abandoned { abandoned -= 1 }
+            activeWorkers -= 1
+            lock.unlock()
             done.signal()
         }
-        return done.wait(timeout: .now() + seconds) == .success ? box.get() : nil
+        _ = done.wait(timeout: end)
+
+        lock.lock()
+        defer { lock.unlock() }
+        if let value = box.value { return .done(value) }
+        box.abandoned = true
+        abandoned += 1
+        return .timedOut
     }
 
-    private final class OutcomeBox: @unchecked Sendable {
-        private let lock = NSLock()
-        private var value: Outcome?
-        func set(_ outcome: Outcome) { lock.lock(); value = outcome; lock.unlock() }
-        func get() -> Outcome? { lock.lock(); defer { lock.unlock() }; return value }
+    static var abandonedWorkerCount: Int { lock.lock(); defer { lock.unlock() }; return abandoned }
+
+    /// Waits (bounded) until no abandoned worker is left; true when none is (tests).
+    static func waitForAbandonedWorkers(_ seconds: TimeInterval) -> Bool {
+        let end = Date().addingTimeInterval(seconds)
+        while abandonedWorkerCount > 0 { if Date() >= end { return false }; usleep(20_000) }
+        return true
     }
 
-    /// Opens the helper (resolved path, O_NOFOLLOW), verifies THAT file and accepts it only when the
-    /// descriptor's identity before and after the check and the path's identity after it are all equal.
-    /// Call off the main thread. `.success` with descriptor -1 = developer build (no check).
-    static func acquire(path: String, helperName: String) -> Result<Verified, RefusalError> {
-        guard shipped else { return .success(Verified(resolvedPath: path, descriptor: -1)) }  // developer build
-        guard let team = ownTeam(), plausibleTeam(team) else {
-            ShellLog.write(logLine(stage: "self", status: Int64(ownTeamStatus()), path: path))
-            return .failure(RefusalError(selfRefusalSentence(status: ownTeamStatus())))  // fail closed
+    // Both fields are accessed under HelperSignature.lock.
+    private final class Box<T>: @unchecked Sendable {
+        var value: T?
+        var abandoned = false
+    }
+
+    private static func selfRefusalError(_ failed: (stage: String, status: Int32), path: String) -> RefusalError {
+        ShellLog.write(logLine(stage: failed.stage, status: Int64(failed.status), path: path))
+        return RefusalError(selfRefusalSentence(status: failed.status, stage: failed.stage))
+    }
+
+    private static func openHelper(path: String, helperName: String) -> Result<(Verified, Identity), RefusalError> {
+        guard let real = resolved(path) else {
+            return .failure(refuse(helperName, stage: "file", status: Int64(errno), path: path))
         }
-        guard let real = resolved(path) else { return .failure(refuse(helperName, stage: "file", status: Int64(errno), path: path)) }
-        let fd = open(real, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+        let fd = open(real, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
         guard fd >= 0, let before = identity(descriptor: fd) else {
             let error = errno
             if fd >= 0 { Darwin.close(fd) }
             return .failure(refuse(helperName, stage: "file", status: Int64(error), path: path))
         }
-        // One verification at a time, never waited on past our own deadline.
-        guard verifyLock.lock(before: Date().addingTimeInterval(deadline)) else {
-            Darwin.close(fd)
+        return .success((Verified(resolvedPath: real, descriptor: fd), before))
+    }
+
+    private static func cachedOutcome(for file: Verified, matching before: Identity) -> Outcome? {
+        lock.lock()
+        let cached = cache[file.resolvedPath]
+        lock.unlock()
+        guard let cached, cached.0 == before,
+              identity(descriptor: file.descriptor) == before, identity(file.resolvedPath) == before else { return nil }
+        return cached.1
+    }
+
+    private static func acquisitionResult(_ file: Verified, _ outcome: Outcome,
+                                          path: String, helperName: String) -> Result<Verified, RefusalError> {
+        guard outcome.verdict == .valid else {
+            file.close()
+            return .failure(refuse(helperName, stage: "file", status: Int64(outcome.status), path: path))
+        }
+        return .success(file)
+    }
+
+    /// Opens the helper (resolved path, O_NOFOLLOW), verifies that file and accepts it only when the
+    /// descriptor's identity before and after the check and the path's identity after it are all equal.
+    /// Call off the main thread. A success with descriptor -1 means verification is disabled for developer builds.
+    static func acquire(path: String, helperName: String) -> Result<Verified, RefusalError> {
+        guard shipped else { return .success(Verified(resolvedPath: path, descriptor: -1)) }
+        let teamResult = ownTeamResult()
+        if let failed = teamRefusal(teamResult) { return .failure(selfRefusalError(failed, path: path)) }
+        let team = teamResult.team ?? ""
+        let file: Verified
+        let before: Identity
+        switch openHelper(path: path, helperName: helperName) {
+        case .success(let opened): (file, before) = opened
+        case .failure(let refusal): return .failure(refusal)
+        }
+        let real = file.resolvedPath
+        // One verification per path at a time; the wait behind another caller and our own check share ONE
+        // deadline (a waiter behind a stalled check is refused at its own deadline, not after the stall).
+        let end = Date().addingTimeInterval(deadline)
+        lock.lock()
+        let pathLock = pathLocks[real] ?? NSLock()
+        pathLocks[real] = pathLock
+        lock.unlock()
+        guard pathLock.lock(before: end) else {
+            file.close()
             return .failure(refuse(helperName, stage: "timeout", status: Int64(deadline * 1000), path: path))
         }
-        defer { verifyLock.unlock() }
-        lock.lock()
-        let cached = cache[real]
-        lock.unlock()
-        if let cached, cached.0 == before, identity(real) == before {
-            if cached.1.verdict == .valid { return .success(Verified(resolvedPath: real, descriptor: fd)) }
-            Darwin.close(fd)
-            return .failure(refuse(helperName, stage: "file", status: Int64(cached.1.status), path: path))
+        defer { pathLock.unlock() }
+        if let outcome = cachedOutcome(for: file, matching: before) {
+            return acquisitionResult(file, outcome, path: path, helperName: helperName)
         }
         let checker = check
-        guard let outcome = withDeadline(deadline, { checker(real, team) }) else {
-            Darwin.close(fd)
+        let outcome: Outcome
+        switch runWithDeadline(end.timeIntervalSinceNow, { checker(real, team) }) {
+        case .done(let value): outcome = value
+        case .busy(let count):
+            file.close()
+            return .failure(refuse(helperName, stage: "busy", status: Int64(count), path: path))
+        case .timedOut:
+            file.close()
             return .failure(refuse(helperName, stage: "timeout", status: Int64(deadline * 1000), path: path))
         }
-        let after = identity(descriptor: fd), pathNow = identity(real)
+        let after = identity(descriptor: file.descriptor), pathNow = identity(real)
         guard after == before, pathNow == before else {
-            Darwin.close(fd)  // swapped or changed while it was checked: refuse, cache nothing
+            file.close()  // swapped or changed while it was checked: refuse, cache nothing
             return .failure(refuse(helperName, stage: "file", status: Int64(errSecCSStaticCodeChanged), path: path))
         }
         lock.lock(); cache[real] = (before, outcome); lock.unlock()
-        guard outcome.verdict == .valid else {
-            Darwin.close(fd)
-            return .failure(refuse(helperName, stage: "file", status: Int64(outcome.status), path: path))
-        }
-        return .success(Verified(resolvedPath: real, descriptor: fd))
+        return acquisitionResult(file, outcome, path: path, helperName: helperName)
     }
 
     /// nil = may launch (or the check does not apply); else the operator sentence.
@@ -228,25 +340,30 @@ enum HelperSignature {
         }
     }
 
-    /// The main-thread form: the cached verdict for the file as it is now, or nil when none (or the team was
-    /// not yet warmed off the main thread): the caller then verifies in the background. `.some(nil)` = may launch.
-    static func cachedVerdictOnly(path: String) -> String?? {
-        guard shipped else { return .some(nil) }
-        lock.lock(); let warmed = teamWarmed; lock.unlock()
-        guard warmed || shippedForTesting != nil else { return nil }
-        guard let team = ownTeam(), plausibleTeam(team) else { return .some(selfRefusalSentence(status: ownTeamStatus())) }
-        _ = team
-        guard let real = resolved(path), let id = identity(real) else { return nil }
-        lock.lock(); defer { lock.unlock() }
-        guard let cached = cache[real], cached.0 == id else { return nil }
-        return .some(cached.1.verdict == .valid ? nil : refusalSentence("its media core", status: Int64(cached.1.status)))
+    /// The main-thread form uses only a cached team and verdict. A miss returns nil for the caller
+    /// to verify in the background. A hit returns the same open file checked against the cached identity.
+    static func acquireCached(path: String, helperName: String) -> Result<Verified, RefusalError>? {
+        guard shipped else { return .success(Verified(resolvedPath: path, descriptor: -1)) }
+        lock.lock()
+        let team = completedTeam
+        lock.unlock()
+        guard let team else { return nil }
+        if let failed = teamRefusal(team) { return .failure(selfRefusalError(failed, path: path)) }
+        switch openHelper(path: path, helperName: helperName) {
+        case .failure(let refusal): return .failure(refusal)
+        case .success(let (file, before)):
+            guard let outcome = cachedOutcome(for: file, matching: before) else {
+                file.close()
+                return nil
+            }
+            return acquisitionResult(file, outcome, path: path, helperName: helperName)
+        }
     }
 
     static func resetForTesting() {
-        lock.lock(); cache = [:]; lock.unlock()
+        lock.lock(); cache = [:]; completedTeam = nil; pathLocks = [:]; lock.unlock()
         shippedForTesting = nil
-        ownTeam = { runningTeam.team }
-        ownTeamStatus = { runningTeam.status }
+        selfCheck = computeRunningTeam
         check = realCheck
         deadline = 5
     }
@@ -258,7 +375,7 @@ enum HelperSignature {
     private static let noNetwork = SecCSFlags(rawValue: noNetworkAccess)
 
     /// This shell's team after a DYNAMIC validity check of itself (no network), with the OSStatus.
-    static let runningTeam: (team: String?, status: Int32) = {
+    static func computeRunningTeam() -> (team: String?, status: Int32) {
         var code: SecCode?
         let copied = SecCodeCopySelf([], &code)
         guard copied == errSecSuccess, let code else { return (nil, copied) }
@@ -272,7 +389,7 @@ enum HelperSignature {
             return (nil, errSecCSReqFailed)
         }
         return (team, 0)
-    }()
+    }
 
     static func realCheck(_ path: String, _ team: String) -> Outcome {
         var code: SecStaticCode?

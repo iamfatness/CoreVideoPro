@@ -82,8 +82,9 @@ int main(int argc, char** argv) {
   // Optional "--require-team <TEAM>" (a shipped core passes it): the target is started suspended and run
   // only when the RUNNING process is signed by that team (HelperSignature.h). A test-only build of this
   // guard (COREVIDEO_GUARD_TEST_REQUIREMENT, never shipped) also takes "--require-requirement <text>".
-  std::string requirement;
   int targetIndex = 4;
+#if defined(__APPLE__)
+  std::string requirement;
   if (argc >= 7 && std::string(argv[3]) == "--require-team" && std::string(argv[5]) == "--") {
     requirement = corevideo::modules::helper_signature::requirementFor(argv[4]);
     if (requirement.empty()) {
@@ -98,8 +99,12 @@ int main(int argc, char** argv) {
     targetIndex = 6;
   }
 #endif
+  constexpr const char* kTeamOption = " [--require-team <TEAM>]";
+#else
+  constexpr const char* kTeamOption = "";
+#endif
   if (argc < targetIndex + 1 || std::string(argv[1]) != "--lifeline-fd" || std::string(argv[targetIndex - 1]) != "--") {
-    std::fprintf(stderr, "usage: corevideo-child-guard --lifeline-fd <N> [--require-team <TEAM>] -- <executable> <args...>\n");
+    std::fprintf(stderr, "usage: corevideo-child-guard --lifeline-fd <N>%s -- <executable> <args...>\n", kTeamOption);
     return 126;
   }
   char* end = nullptr;
@@ -137,7 +142,8 @@ int main(int argc, char** argv) {
     const int rc = ::posix_spawn(&child, argv[targetIndex], nullptr, &attributes, argv + targetIndex, environ);
     posix_spawnattr_destroy(&attributes);
     if (rc != 0) {
-      std::fprintf(stderr, "corevideo-child-guard: cannot execute %s: %s\n", argv[targetIndex], std::strerror(rc));
+      std::fprintf(stderr, "corevideo-child-guard: cannot execute %s: %s\n",
+                   corevideo::modules::helper_signature::displayName(argv[targetIndex]).c_str(), std::strerror(rc));
       return 127;
     }
     for (int fd = 0; fd < 256; ++fd) {
@@ -145,12 +151,15 @@ int main(int argc, char** argv) {
     }
     namespace hs = corevideo::modules::helper_signature;
     const std::string target = argv[targetIndex];
-    const auto kill = [&](const std::string& sentence) -> int {
+    // _exit, never return: a detached Security.framework call may still be live, and exit() would run
+    // static destructors under it.
+    const auto kill = [&](const std::string& sentence) {
       ::kill(child, SIGKILL);
       int status = 0;
       while (::waitpid(child, &status, 0) < 0 && errno == EINTR) {}
       std::fprintf(stderr, "%s\n", sentence.c_str());
-      return 126;
+      std::fflush(stderr);
+      ::_exit(126);
     };
     struct State {
       std::mutex mutex;
@@ -188,7 +197,7 @@ int main(int argc, char** argv) {
       }
       if (nowMs() > deadline) {
         hs::logRefusal("timeout", kDeadlineMs, target, child);
-        return kill(hs::refusalSentence(hs::displayName(target), "timeout", kDeadlineMs));
+        kill(hs::refusalSentence(hs::displayName(target), "timeout", kDeadlineMs));
       }
     }
     hs::Outcome outcome;
@@ -198,7 +207,7 @@ int main(int argc, char** argv) {
     }
     if (outcome.verdict != hs::Verdict::Valid) {
       hs::logRefusal("pid", outcome.status, target, child);
-      return kill(hs::refusalSentence(hs::displayName(target), "pid", outcome.status));
+      kill(hs::refusalSentence(hs::displayName(target), "pid", outcome.status));
     }
     ::kill(child, SIGCONT);
   }
@@ -214,7 +223,8 @@ int main(int argc, char** argv) {
       dfl.sa_handler = SIG_DFL;
       for (int signal : {SIGTERM, SIGINT, SIGHUP}) ::sigaction(signal, &dfl, nullptr);
       ::execv(argv[targetIndex], argv + targetIndex);
-      std::fprintf(stderr, "corevideo-child-guard: cannot execute %s: %s\n", argv[targetIndex], std::strerror(errno));
+      std::fprintf(stderr, "corevideo-child-guard: cannot execute %s: %s\n",
+                   corevideo::modules::helper_signature::displayName(argv[targetIndex]).c_str(), std::strerror(errno));
       ::_exit(127);
     }
     // Our copies of the target's pipes would keep them open after it dies.

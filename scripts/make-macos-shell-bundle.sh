@@ -92,7 +92,8 @@ EXT_ID="us.iamfatness.corevideopro.shell.camera"
 # gate before signing. Ad-hoc bundles stay a developer convenience and say so.
 # The gate is FIXED (scripts/check-macos-no-build-paths.sh): no environment variable can replace it or turn
 # it off. COREVIDEO_PRE_SIGN_GATE used to, so it is refused outright rather than silently ignored. Tests
-# only: COREVIDEO_TEST_PRE_SIGN_GATE names a stand-in gate, honoured only when COREVIDEO_SCRIPT_TEST_MARKER
+# only: for ad-hoc builds without notarization, COREVIDEO_TEST_PRE_SIGN_GATE names a stand-in gate.
+# COREVIDEO_SCRIPT_TEST_MARKER
 # names a file whose whole content is "corevideo-script-test"; set without that marker it is refused.
 if [ -n "${COREVIDEO_PRE_SIGN_GATE:-}" ]; then
     echo "error: COREVIDEO_PRE_SIGN_GATE is no longer read: the pre-sign gate is always scripts/check-macos-no-build-paths.sh; unset it" >&2
@@ -100,6 +101,10 @@ if [ -n "${COREVIDEO_PRE_SIGN_GATE:-}" ]; then
 fi
 TEST_GATE=""
 if [ -n "${COREVIDEO_TEST_PRE_SIGN_GATE:-}" ]; then
+    if [ "$SIGN_ID" != "-" ] || [ -n "$NOTARIZE_PROFILE" ]; then
+        echo "error: the pre-sign test-only override is only available for ad-hoc builds without notarization" >&2
+        exit 2
+    fi
     marker="${COREVIDEO_SCRIPT_TEST_MARKER:-}"
     if [ -z "$marker" ] || [ ! -f "$marker" ] || [ "$(cat "$marker")" != "corevideo-script-test" ]; then
         echo "error: COREVIDEO_TEST_PRE_SIGN_GATE is a test-only override and its test marker is not set; refusing" >&2
@@ -111,12 +116,14 @@ PRE_SIGN_GATE="$TEST_GATE"
 if [ "$SIGN_ID" != "-" ] || [ -n "$NOTARIZE_PROFILE" ]; then
     # The shell AND the media core must be shipped builds: a shipped shell around a developer core is
     # refused here, before any profile check, network call or signature.
-    scripts/build-macos-shell-release-config.sh --verify-only "$BIN" --core "$CORE_DIR/corevideo-native" || {
+    GUARD_ARG=()
+    [ -f "$CORE_DIR/corevideo-child-guard" ] && GUARD_ARG=(--guard "$CORE_DIR/corevideo-child-guard")
+    scripts/build-macos-shell-release-config.sh --verify-only "$BIN" --core "$CORE_DIR/corevideo-native" ${GUARD_ARG[@]+"${GUARD_ARG[@]}"} || {
         echo "error: refusing to sign: the shell ($BIN) and the media core ($CORE_DIR/corevideo-native) must both be shipped builds (see above)." >&2
         echo "       Build the shell with scripts/build-macos-shell-release-config.sh and the core in the shipped configuration (scripts/release-macos.sh sets COREVIDEO_SHIPPED_BUILD), or use scripts/release-macos.sh" >&2
         exit 2
     }
-    PRE_SIGN_GATE="${TEST_GATE:-scripts/check-macos-no-build-paths.sh}"
+    PRE_SIGN_GATE="scripts/check-macos-no-build-paths.sh"
 else
     echo "note: ad-hoc developer bundle of $BIN; not a release build (scripts/release-macos.sh makes releases)"
 fi
@@ -227,6 +234,8 @@ fi
 # the guard a killed core leaves ffmpeg running; without ffmpeg nothing streams
 # on a Mac that has no Homebrew.
 if need_helper "$CORE_DIR/corevideo-child-guard" "ffmpeg child guard"; then
+  # Never the TEST guard (its --require-requirement seam), ad-hoc or not.
+  scripts/build-macos-shell-release-config.sh --check-guard "$CORE_DIR/corevideo-child-guard" || exit 2
   cp "$CORE_DIR/corevideo-child-guard" "$APP/Contents/Resources/"
 fi
 FFMPEG_BUILT="${COREVIDEO_FFMPEG_BUILT_DIR:-}"

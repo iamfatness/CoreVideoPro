@@ -335,15 +335,17 @@ final class FreshProcessCameraDeviceProbe: CameraDeviceProbing {
     /// uses only a cached verdict and, on a miss, verifies in the background and reports "not checked yet".
     static func verifiedCore(_ path: String) -> Result<HelperSignature.Verified, ProbeError> {
         let name = "its media core (corevideo-native)"
+        let acquisition: Result<HelperSignature.Verified, HelperSignature.RefusalError>
         if Thread.isMainThread {
-            guard let cached = HelperSignature.cachedVerdictOnly(path: path) else {
+            guard let cached = HelperSignature.acquireCached(path: path, helperName: name) else {
                 DispatchQueue.global(qos: .utility).async { _ = HelperSignature.refusal(path: path, helperName: name) }
                 return .failure(ProbeError("the core's signature is still being checked"))
             }
-            if let refusal = cached { return .failure(ProbeError(refusal)) }
-            // Cached valid: acquire is a cache hit here (open + stat), never a verification.
+            acquisition = cached
+        } else {
+            acquisition = HelperSignature.acquire(path: path, helperName: name)
         }
-        switch HelperSignature.acquire(path: path, helperName: name) {
+        switch acquisition {
         case .success(let verified): return .success(verified)
         case .failure(let error): return .failure(ProbeError(error.sentence))
         }

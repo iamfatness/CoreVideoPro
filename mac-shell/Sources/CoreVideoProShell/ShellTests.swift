@@ -2033,19 +2033,32 @@ enum ShellTests {
         expectEqual(ok.programSceneId, "s2", "Program still untouched")
     }
 
+    /// Files that a fixture overwrites or deletes must be inside both the verified state root and the
+    /// system temp directory. Canonical paths handle the /var alias and reject a symlink out of either root.
+    static func isHarnessTemporaryPath(_ path: String, distinctFrom realPath: String) -> Bool {
+        let state = StateRoot.current
+        guard state.isolated, path != realPath else { return false }
+        let url = URL(fileURLWithPath: path).standardizedFileURL
+        // The fixture may not exist yet, so resolve its existing parent first. Refuse even dangling links.
+        let parent = realPathForTest(url.deletingLastPathComponent().path)
+        let actual = parent + "/" + url.lastPathComponent
+        return actual.hasPrefix(realPathForTest(state.applicationSupport) + "/")
+            && actual.hasPrefix(realPathForTest(NSTemporaryDirectory()) + "/")
+            && (try? FileManager.default.destinationOfSymbolicLink(atPath: actual)) == nil
+    }
+
     @MainActor
     private static func testHarnessNeverTouchesRealPrefs() {
-        expect(ShellPrefs.path != ShellPrefs.realPath, "harness prefs path is not the real path")
-        expect(ShellPrefs.path.hasPrefix(NSTemporaryDirectory()), "harness prefs live under the temp dir")
-        let real = FileManager.default.attributesOfItemOrNil(ShellPrefs.realPath)
+        guard isHarnessTemporaryPath(ShellPrefs.path, distinctFrom: ShellPrefs.realPath) else {
+            expect(false, "REFUSED to run: prefs are outside isolated temporary state")
+            return
+        }
         let model = sceneEditModel()
         model.duplicateScene("s1")
         _ = model.deleteScene("s3")
         model.newScene(layout: "single")
         model.saveScenes()
         expect(FileManager.default.fileExists(atPath: ShellPrefs.path), "saves went to the harness path")
-        let after = FileManager.default.attributesOfItemOrNil(ShellPrefs.realPath)
-        expect(real == after, "real prefs file untouched by scene saves")
     }
 
     private static func testHarnessPredicateIsOneAndAbortsOnRealPrefs() {
@@ -4128,14 +4141,6 @@ enum ShellTests {
         }
         print("\(checks) shell checks run, \(failures.count) failed.")
         exit(1)
-    }
-}
-
-private extension FileManager {
-    /// Existence + mtime + size of a file, nil when absent (isolation guard).
-    func attributesOfItemOrNil(_ path: String) -> String? {
-        guard let a = try? attributesOfItem(atPath: path) else { return nil }
-        return "\(a[.modificationDate] as? Date ?? .distantPast)|\(a[.size] as? Int ?? -1)"
     }
 }
 

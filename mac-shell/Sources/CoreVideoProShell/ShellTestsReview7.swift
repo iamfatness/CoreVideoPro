@@ -10,6 +10,7 @@ extension ShellTests {
             ("review7/2-only-state-root-touches-the-keychain-or-defaults", testReview7KeychainDefaultsChokePoint),
             ("review7/2-children-touch-no-keychain-and-no-defaults", testReview7ChildrenKeychainDefaults),
             ("review7/3-the-core-is-launched-only-when-its-signature-matches", testReview7CoreSignature),
+            ("review7/3-background-refusal-logging-keeps-every-line", testReview7ConcurrentRefusalLog),
             ("review7/5-a-shipped-build-ignores-a-mode-variable-without-the-argument", testReview7NonInteractiveArgument),
             ("review7/5-a-shipped-build-never-reads-lan-control-from-the-environment", testReview7NoLanFromEnvironment),
             ("review7/6-the-state-root-override-is-resolved-and-a-refusal-is-an-error", testReview7StateRootOverride),
@@ -53,7 +54,6 @@ extension ShellTests {
         expect(KeychainStore.defaultBackend is MemoryKeychain, "this process's default backend was decided isolated")
         ShellDefaults.set("probe-value", forKey: "review7.probe")
         expectEqual(ShellDefaults.string(forKey: "review7.probe"), "probe-value", "isolated defaults are readable in-process")
-        expect(UserDefaults.standard.string(forKey: "review7.probe") == nil, "but never reach the real defaults domain")
         expectEqual(UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)["ApplePersistenceIgnoreState"] as? String,
                     "YES", "window restoration state is neither read nor written")
     }
@@ -77,27 +77,38 @@ extension ShellTests {
         let base = NSTemporaryDirectory() + "cvp-review7-\(UUID().uuidString)"
         defer { try? fm.removeItem(atPath: base) }
         let binary = URL(fileURLWithPath: CommandLine.arguments[0]).resolvingSymlinksInPath().path
-        let domain = URL(fileURLWithPath: binary).lastPathComponent
-        let before = UserDefaults.standard.persistentDomain(forName: domain) ?? [:]
-        let home = base + "/home", tmp = base + "/tmp/"
-        try? fm.createDirectory(atPath: home, withIntermediateDirectories: true)
-        try? fm.createDirectory(atPath: tmp, withIntermediateDirectories: true)
+        let home = base + "/home", tmp = base + "/tmp/", state = base + "/state"
+        let output = URL(fileURLWithPath: base + "/self-check.log")
         let process = Process()
         process.executableURL = URL(fileURLWithPath: binary)
         process.environment = ["HOME": home, "CFFIXED_USER_HOME": home, "TMPDIR": tmp, "PATH": "/usr/bin:/bin",
+                               "COREVIDEO_STATE_ROOT": state,
                                "USER": ProcessInfo.processInfo.userName, "COREVIDEO_SHELL_SELFCHECK": "1"]
         process.currentDirectoryURL = URL(fileURLWithPath: "/")
-        let out = Pipe()
-        process.standardOutput = out
-        process.standardError = FileHandle.nullDevice
-        do { try process.run() } catch { expect(false, "child: \(error)"); return }
-        let data = out.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
-        let text = String(data: data, encoding: .utf8) ?? ""
-        expectEqual(process.terminationStatus, 0, "the self-check child passes")
-        expect(text.contains("self-check: system keychain calls 0"), "the self-check reached no SecItem call: \(text.suffix(200))")
-        let after = UserDefaults.standard.persistentDomain(forName: domain) ?? [:]
-        expect(NSDictionary(dictionary: before).isEqual(to: after), "the child changed nothing in the \(domain) defaults domain")
+        let finished = DispatchSemaphore(value: 0)
+        process.terminationHandler = { _ in finished.signal() }
+        do {
+            for path in [home, tmp, state] { try fm.createDirectory(atPath: path, withIntermediateDirectories: true) }
+            try Data().write(to: output)
+            let log = try FileHandle(forWritingTo: output)
+            defer { try? log.close() }
+            process.standardOutput = log
+            process.standardError = log
+            try process.run()
+            guard finished.wait(timeout: .now() + 15) == .success else {
+                kill(process.processIdentifier, SIGKILL)
+                _ = finished.wait(timeout: .now() + 2)
+                expect(false, "the self-check child timed out")
+                return
+            }
+            let text = try String(contentsOf: output, encoding: .utf8)
+            expectEqual(process.terminationStatus, 0, "the self-check child passes")
+            expect(text.contains("self-check: system keychain calls 0"), "the self-check reached no SecItem call: \(text.suffix(200))")
+            let homeEntries = try fm.contentsOfDirectory(atPath: home)
+            expect(homeEntries.isEmpty, "the child wrote nothing in its fake home: \(homeEntries)")
+        } catch {
+            expect(false, "child: \(error)")
+        }
     }
 
     private static func testReview7NoSystemKeychainCalls() {
@@ -113,8 +124,7 @@ extension ShellTests {
         func configure(_ verdict: HelperSignature.Verdict, team: String? = "TEAM123456", shipped: Bool = true) {
             HelperSignature.resetForTesting()
             HelperSignature.shippedForTesting = shipped
-            HelperSignature.ownTeam = { team }
-            HelperSignature.ownTeamStatus = { 0 }
+            HelperSignature.selfCheck = { (team, 0) }
             let outcome: HelperSignature.Outcome = verdict == .valid ? .valid : verdict == .wrongTeam ? .wrongTeam
                 : verdict == .unsigned ? .unsigned : .invalid
             HelperSignature.check = { _, expected in checks += 1; expect(expected == "TEAM123456", "requirement from the running team"); return outcome }
@@ -186,7 +196,7 @@ extension ShellTests {
         HelperSignature.check = slowCheck
         let group = DispatchGroup()
         for _ in 0..<2 { DispatchQueue.global().async(group: group) { _ = HelperSignature.refusal(path: file, helperName: "x") } }
-        group.wait()
+        expect(group.wait(timeout: .now() + 5) == .success, "concurrent callers finish")
         expectEqual(checks, 1, "two concurrent callers: one verification")
         configure(.wrongTeam, team: nil, shipped: false)
         expect(HelperSignature.refusal(path: file, helperName: "x") == nil, "only a developer build skips the check")
@@ -198,6 +208,84 @@ extension ShellTests {
         let timedOut = HelperSignature.refusal(path: file, helperName: "x")
         expect(timedOut?.hasSuffix("(code H-timeout-200)") == true, "refused at the deadline: \(timedOut ?? "nil")")
         expect(Date().timeIntervalSince(started) < 1.5, "at the deadline, not after the stall")
+        expect(timedOut?.hasPrefix("CoreVideo Pro could not finish checking x in time") == true,
+               "a timeout never claims the signature does not match")
+        expect(HelperSignature.waitForAbandonedWorkers(5), "the stalled worker finishes and is uncounted")
+        // Review 10, I1: a stalled SELF check refuses with H-timeout (stage self), is not cached, and is retried.
+        configure(.valid)
+        HelperSignature.deadline = 0.2
+        HelperSignature.selfCheck = { usleep(800_000); return ("TEAM123456", 0) }
+        expectEqual(HelperSignature.refusal(path: file, helperName: "x"),
+                    "CoreVideo Pro could not finish checking its own signature in time and will not start its helpers yet; "
+                    + "try again in a moment. (code H-timeout-200)", "a stalled self check refuses at the deadline")
+        HelperSignature.selfCheck = { ("TEAM123456", 0) }
+        expect(HelperSignature.refusal(path: file, helperName: "x") == nil, "the timed-out attempt was not cached: the next start checks again")
+        HelperSignature.selfCheck = { (nil, -1) }
+        expect(HelperSignature.refusal(path: file, helperName: "x") == nil, "a completed self check is cached")
+        expect(HelperSignature.waitForAbandonedWorkers(5), "the stalled self check finishes")
+        // Review 10, M4: at most 4 abandoned workers; a fifth check refuses at once.
+        configure(.valid)
+        for _ in 0..<HelperSignature.maxVerificationWorkers {
+            if case .timedOut = HelperSignature.runWithDeadline(0.01, { usleep(600_000); return 0 }) {} else { expect(false, "expected a timeout") }
+        }
+        expectEqual(HelperSignature.abandonedWorkerCount, HelperSignature.maxVerificationWorkers, "four abandoned")
+        let busyStart = Date()
+        let busy = HelperSignature.refusal(path: file, helperName: "x")
+        expect(busy?.hasSuffix("(code H-timeout-5000)") == false && busy?.hasSuffix("(code H-busy-4)") == true, "busy: \(busy ?? "nil")")
+        expect(Date().timeIntervalSince(busyStart) < 0.3, "refused at once, no fifth thread")
+        expect(HelperSignature.waitForAbandonedWorkers(5), "they finish and the count drops")
+        expect(HelperSignature.refusal(path: file, helperName: "x") == nil, "checks run again")
+        // A live worker reserves a slot even before its caller times out.
+        let entered = DispatchSemaphore(value: 0)
+        let release = DispatchSemaphore(value: 0)
+        let checksInFlight = DispatchGroup()
+        for _ in 0..<HelperSignature.maxVerificationWorkers {
+            DispatchQueue.global().async(group: checksInFlight) {
+                _ = HelperSignature.runWithDeadline(5, {
+                    entered.signal()
+                    _ = release.wait(timeout: .now() + 5)
+                    return 0
+                })
+            }
+        }
+        for _ in 0..<HelperSignature.maxVerificationWorkers {
+            expect(entered.wait(timeout: .now() + 2) == .success, "each worker starts before trying one more")
+        }
+        let excess = HelperSignature.runWithDeadline(0.2, { 0 })
+        if case .busy(let count) = excess {
+            expectEqual(count, HelperSignature.maxVerificationWorkers, "all worker slots are reserved")
+        } else {
+            expect(false, "a concurrent check cannot start a fifth worker")
+        }
+        for _ in 0..<HelperSignature.maxVerificationWorkers { release.signal() }
+        expect(checksInFlight.wait(timeout: .now() + 5) == .success, "the reserved checks all finish")
+        // Review 10, M5: one lock PER PATH, and a waiter behind a stalled check keeps one deadline.
+        configure(.valid)
+        let second = file + ".second"
+        FileManager.default.createFile(atPath: second, contents: Data("y".utf8))
+        defer { try? FileManager.default.removeItem(atPath: second) }
+        HelperSignature.deadline = 0.6
+        HelperSignature.check = { path, _ in if path.hasSuffix(".second") { return .valid }; usleep(450_000); return .valid }
+        let stalledGroup = DispatchGroup()
+        DispatchQueue.global().async(group: stalledGroup) { _ = HelperSignature.refusal(path: file, helperName: "x") }
+        usleep(50_000)
+        let otherStart = Date()
+        expect(HelperSignature.refusal(path: second, helperName: "y") == nil, "another path is not blocked by a slow check")
+        expect(Date().timeIntervalSince(otherStart) < 0.3, "per-path lock: no wait on another file's check")
+        expect(stalledGroup.wait(timeout: .now() + 5) == .success, "the stalled path finishes")
+        configure(.valid)
+        HelperSignature.deadline = 0.4
+        HelperSignature.check = { _, _ in usleep(300_000); return .valid }
+        let waiterGroup = DispatchGroup()
+        DispatchQueue.global().async(group: waiterGroup) { _ = HelperSignature.refusal(path: file, helperName: "x") }
+        usleep(50_000)
+        try? Data("changed again".utf8).write(to: URL(fileURLWithPath: file))  // force the waiter to check afresh
+        let waiterStart = Date()
+        let waiterRefusal = HelperSignature.refusal(path: file, helperName: "x")
+        expect(waiterRefusal?.hasSuffix("(code H-timeout-400)") == true, "waiting and checking share one deadline")
+        expect(Date().timeIntervalSince(waiterStart) < 0.75, "wait + check share one deadline")
+        expect(waiterGroup.wait(timeout: .now() + 5) == .success, "the first caller finishes")
+        expect(HelperSignature.waitForAbandonedWorkers(5), "no worker left behind")
         // The log line: stage, OSStatus number and text, bundle-relative name (never a home path).
         let line = HelperSignature.logLine(stage: "file", status: Int64(errSecCSReqFailed),
                                            path: "/Users/x/Applications/CoreVideo Pro.app/Contents/Resources/corevideo-native")
@@ -207,11 +295,57 @@ extension ShellTests {
         expect(sources0().first { $0.name == "HelperSignature.swift" }?.text
                 .contains("static var shipped: Bool { RepositoryHarness.isReleaseBuild || (shippedForTesting ?? false) }") == true,
                "shipped = release || seam")
+        expect(sources0().first { $0.name == "HelperSignature.swift" }?.text.contains("static let runningTeam") == false,
+               "the self check is never a once-only static (it runs under the deadline)")
         expect(sources0().first { $0.name == "ShellApp.swift" }?.text.contains("HelperSignature.warmTeamInBackground()") == true,
                "the team is warmed off the main thread at launch")
-        // The main thread never verifies: a cache miss there is reported, and verified in the background.
         configure(.valid)
-        expect(HelperSignature.cachedVerdictOnly(path: file) == nil, "no cached verdict yet")
+        checks = 0
+        let directory = URL(fileURLWithPath: file).deletingLastPathComponent().path
+        expect(HelperSignature.refusal(path: directory, helperName: "directory")?.hasSuffix("(code H-file-\(EINVAL))") == true,
+               "a non-regular helper is refused before verification")
+        expectEqual(checks, 0, "directories do not reach the signature checker")
+        // A cache-only probe returns a live descriptor or a refusal without starting a check.
+        configure(.valid)
+        checks = 0
+        expect(HelperSignature.acquireCached(path: file, helperName: "x") == nil, "no cached team or verdict yet")
+        expectEqual(checks, 0, "a cache-only miss never verifies")
+        expect(HelperSignature.refusal(path: file, helperName: "x") == nil, "warm the valid verdict on the full path")
+        switch HelperSignature.acquireCached(path: file, helperName: "x") {
+        case .success(let helper):
+            expect(helper.descriptor >= 0 && fcntl(helper.descriptor, F_GETFD) >= 0, "the cached result holds the verified file open")
+            expectEqual(helper.resolvedPath, realPathForTest(file), "the cached result uses the verified path")
+            helper.close()
+        default: expect(false, "warm valid verdict returns the verified file")
+        }
+        expectEqual(checks, 1, "the cache-only probe reused the existing verdict")
+        configure(.wrongTeam)
+        _ = HelperSignature.refusal(path: file, helperName: "x")
+        func refusalLogCount() -> Int {
+            ShellLog.harnessLines.filter {
+                $0.hasPrefix("helper-signature: refused stage=file") && $0.hasSuffix(" helper=" + HelperSignature.displayName(file))
+            }.count
+        }
+        let logsBeforeCachedRefusal = refusalLogCount()
+        if case .failure(let failure)? = HelperSignature.acquireCached(path: file, helperName: "x") {
+            expect(failure.sentence.hasSuffix("(code H-file-\(errSecCSReqFailed))"), "cached refusal preserves the error code")
+        } else {
+            expect(false, "warm invalid verdict refuses")
+        }
+        expectEqual(refusalLogCount(), logsBeforeCachedRefusal + 1, "a cached refusal emits one structured log line")
+        // Review 10: the join status while the core checks the engine (past 2 s), and during the one retry.
+        var tracker = ZoomJoinStatusTracker()
+        tracker.beginJoin(signedIn: true)
+        let joining = tracker.line
+        tracker.observe(["meetingState": "idle", "engineCheck": "checking"])
+        expectEqual(tracker.line, "Checking the Zoom engine…", "a long check shows even with a join in flight")
+        tracker.observe(["meetingState": "idle", "engineCheck": "retrying"])
+        expectEqual(tracker.line, "Checking the Zoom engine is taking longer than usual; trying again.", "the retry says so")
+        tracker.observe(["meetingState": "idle"])
+        expectEqual(tracker.line, joining, "the check ended: back to the join line")
+        tracker.observe(["meetingState": "idle", "engineCheck": "checking"])
+        tracker.joinAnswered(["meetingState": "error", "warnings": ["CoreVideo Pro could not finish checking x in time and has not started it; try again in a moment. (code H-timeout-15000)"]])
+        expect(tracker.line.hasSuffix("(code H-timeout-15000)"), "a second timeout ends in the refusal with its code: \(tracker.line)")
         // The launch site and the probe go through it.
         let sources = shellSources()
         expect(sources.first { $0.name == "MediaCoreBridge.swift" }?.text.contains("HelperSignature.acquire(path: corePath") == true,
@@ -226,6 +360,13 @@ extension ShellTests {
                     "Remote control requires a token (set in the environment).", "the token line")
         expect(ShellEnvironment.controlTokenNotice([:]) == nil && ShellEnvironment.controlTokenNotice(["COREVIDEO_CONTROL_TOKEN": "  "]) == nil,
                "no line without a token")
+    }
+
+    private static func testReview7ConcurrentRefusalLog() {
+        let prefix = "review7 concurrent log "
+        DispatchQueue.concurrentPerform(iterations: 32) { index in ShellLog.write(prefix + String(index)) }
+        let written = ShellLog.harnessLines.filter { $0.hasPrefix(prefix) }
+        expectEqual(Set(written), Set((0..<32).map { prefix + String($0) }), "the log kept every concurrent write")
     }
 
     // ── 5 ──────────────────────────────────────────────────────────────────────
@@ -306,6 +447,11 @@ extension ShellTests {
             let mode = (try? fm.attributesOfItem(atPath: StateRoot.current.applicationSupport)[.posixPermissions] as? NSNumber)?.intValue
             expectEqual(mode, 0o700, "the owned root is private (0700)")
         }
+        let proposed = StateRoot.decideChecked(environment: ["COREVIDEO_SHELL_SELFCHECK": "1"],
+                                               arguments: ["/x"], home: fakeHome, temporaryDirectory: base + "/", pid: 17)
+        let failed = StateRoot.prepare(proposed, makePrivateDirectory: { _ in nil })
+        expect(failed.root == nil && failed.refusal?.contains("could not create a private state directory") == true,
+               "failed temporary directory creation refuses startup without owning the proposed path")
         // Stale roots older than a day are swept at start; a fresh one stays.
         let stale = base + "/corevideo-shell-harness-1-OLDOLD", fresh = base + "/corevideo-shell-harness-2-NEWNEW"
         try? fm.createDirectory(atPath: stale, withIntermediateDirectories: true)

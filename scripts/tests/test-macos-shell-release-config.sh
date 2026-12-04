@@ -85,6 +85,22 @@ check "a shipped shell with a developer core FAILS" '[ $rc -ne 0 ] && grep -q "m
 "$S" --verify-only "$T/good" --core "$T/core-shipped" >"$T/coreok.out" 2>&1; rc=$?
 check "a shipped shell with a shipped core passes, and both policies are printed" \
     '[ $rc -eq 0 ] && grep -q "policy: the shell answers" "$T/coreok.out" && grep -q "policy: the media core answers" "$T/coreok.out"'
+# Review 10, M3: the child guard to be bundled must not be the TEST guard (its --require-requirement seam).
+printf 'int main(void){return 0;}\n' >"$T/g.c" && clang -o "$T/guard-prod" "$T/g.c"
+printf 'static const char *s = "--require-requirement"; int main(void){return s[0] == 0;}\n' >"$T/gt.c" && clang -o "$T/guard-test" "$T/gt.c"
+"$S" --check-guard "$T/guard-test" >"$T/gt.out" 2>&1; rc=$?
+check "the test child guard (seam marker) FAILS the guard check" '[ $rc -ne 0 ] && grep -q "is the TEST child guard" "$T/gt.out"'
+"$S" --check-guard "$T/guard-prod" >"$T/gp.out" 2>&1; rc=$?
+check "the production child guard passes the guard check" '[ $rc -eq 0 ] && grep -q "child guard: production" "$T/gp.out"'
+mkdir "$T/broken-inspector"
+printf '#!/bin/sh\nexit 1\n' >"$T/broken-inspector/strings"
+chmod +x "$T/broken-inspector/strings"
+PATH="$T/broken-inspector:$PATH" "$S" --check-guard "$T/guard-prod" >"$T/broken-inspector.out" 2>&1; rc=$?
+check "a failed guard inspection is refused" '[ $rc -ne 0 ] && grep -q "could not inspect the child guard" "$T/broken-inspector.out"'
+"$S" --verify-only "$T/good" --core "$T/core-shipped" --guard "$T/guard-test" >"$T/vgt.out" 2>&1; rc=$?
+check "--verify with the test guard FAILS" '[ $rc -ne 0 ] && grep -q "is the TEST child guard" "$T/vgt.out"'
+"$S" --verify-only "$T/good" --core "$T/core-shipped" --guard "$T/guard-prod" >"$T/vgp.out" 2>&1; rc=$?
+check "--verify with the production guard passes" '[ $rc -eq 0 ] && grep -q "child guard: production" "$T/vgp.out"'
 "$S" --verify-only "$T/missing" >/dev/null 2>&1; rc=$?
 check "a missing binary FAILS" '[ $rc -ne 0 ]'
 

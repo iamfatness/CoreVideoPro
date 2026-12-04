@@ -104,10 +104,27 @@ enum StateRoot {
         isRelease ? CoreLaunchEnvironment.SystemIdentity.current.home : NSHomeDirectory()
     }
 
+    private static func createPrivateDirectory(_ path: String) -> String? {
+        var template = Array(path.utf8CString)
+        guard mkdtemp(&template) != nil else { return nil }
+        return String(cString: template)
+    }
+
+    /// An automatically chosen root becomes usable and owned only after the private folder is created.
+    static func prepare(_ decision: Decision, makePrivateDirectory: (String) -> String? = createPrivateDirectory) -> Decision {
+        guard var root = decision.root, root.ownsDirectory else { return decision }
+        guard let path = makePrivateDirectory(root.applicationSupport + "-XXXXXX") else {
+            return Decision(refusal: "CoreVideo Pro: could not create a private state directory; refusing to run (exit 2).")
+        }
+        root.applicationSupport = path
+        root.logs = path + "/Logs"
+        return Decision(root: root)
+    }
+
     static let current: Root = {
-        let decision = decideChecked(environment: ShellEnvironment.current, arguments: CommandLine.arguments, home: systemHome(),
-                                     temporaryDirectory: NSTemporaryDirectory(), pid: getpid())
-        guard var root = decision.root else {
+        let decision = prepare(decideChecked(environment: ShellEnvironment.current, arguments: CommandLine.arguments, home: systemHome(),
+                                             temporaryDirectory: NSTemporaryDirectory(), pid: getpid()))
+        guard let root = decision.root else {
             let line = decision.refusal ?? refusalSentence("?", "was refused")
             FileHandle.standardError.write(Data((line + "\n").utf8))
             print(line)
@@ -116,13 +133,7 @@ enum StateRoot {
         }
         if root.ownsDirectory {
             let parent = (root.applicationSupport as NSString).deletingLastPathComponent
-            sweepStaleRoots(in: parent + "/", keeping: "")
-            // A fresh, private (0700), unpredictable folder.
-            var template = Array((root.applicationSupport + "-XXXXXX").utf8CString)
-            if mkdtemp(&template) != nil {
-                root.applicationSupport = String(cString: template)
-                root.logs = root.applicationSupport + "/Logs"
-            }
+            sweepStaleRoots(in: parent + "/", keeping: root.applicationSupport)
             atexit { StateRoot.removeOwnedDirectory() }
         }
         return root

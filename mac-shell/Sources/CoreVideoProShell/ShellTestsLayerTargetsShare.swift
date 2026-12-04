@@ -283,7 +283,7 @@ extension ShellTests {
         expect(!core.bodies.isEmpty, "a scene sync was sent")
         expect(shareHints(core, after: 0).isEmpty, "nobody has shared: the batch is exactly as before C03 (no hint)")
         var sent = core.bodies.count
-        ShellLog.harnessLines.removeAll()
+        ShellLog.clearHarnessLines()
         model.applyZoomForTesting(sharePeople(sharing: "101"))
         flushUntil(timers) { shareHints(core, after: sent).contains("101") && spine.shareSubscriptions.last?.isEmpty == false }
         expectEqual(shareHints(core, after: sent).last, "101", "a share starting reaches the core as the hint")
