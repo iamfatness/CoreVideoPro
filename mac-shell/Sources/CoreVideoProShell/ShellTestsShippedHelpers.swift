@@ -221,7 +221,7 @@ extension ShellTests {
                     "developer: the override still wins")
     }
 
-    private static func shellSources() -> [(name: String, text: String)] {
+    static func shellSources() -> [(name: String, text: String)] {
         let dir = URL(fileURLWithPath: CheckoutSource.file()).deletingLastPathComponent()
         let files = (try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? []
         return files.filter { $0.hasSuffix(".swift") && !$0.hasPrefix("ShellTests") && !$0.contains("Tests") }.sorted().compactMap { name in
@@ -367,13 +367,14 @@ extension ShellTests {
     private static func testShippedHelpersShellEnvironmentRule() {
         var env: [String: String] = [:]
         for name in ShellEnvironment.droppedInShippedBuild { env[name] = "/tmp/evil" }
-        for kept in ["COREVIDEO_HTTP_LAN", "COREVIDEO_CONTROL_TOKEN", "COREVIDEO_SHELL_EXPORT_BUNDLE", "COREVIDEO_SHELL_COMMS",
+        for kept in ["COREVIDEO_SHELL_EXPORT_BUNDLE", "COREVIDEO_SHELL_COMMS",
                      "COREVIDEO_SHELL_TESTS", "COREVIDEO_ZOOM_JOIN_WAIT_MS"] { env[kept] = "1" }
-        let release = ShellEnvironment.filtered(env, isRelease: true)
+        // With the non-interactive argument (review 7: without it the mode variables are ignored too).
+        let release = ShellEnvironment.filtered(env, isRelease: true, arguments: ["/x", ShellEnvironment.noninteractiveArgument])
         let rows: [(String, Bool)] = [
             ("COREVIDEO_SHELL_AUTOJOIN", false), ("COREVIDEO_TELEMETRY_ENDPOINT", false), ("COREVIDEO_TELEMETRY_API_KEY", false),
             ("COREVIDEO_GRAPHICS_DOCUMENT_PATH", false), ("COREVIDEO_SHELL_SOCIAL_TEST_SOURCE", false), ("COREVIDEO_REPO_ROOT", false),
-            ("COREVIDEO_VST3_SCAN_PATH", false), ("COREVIDEO_HTTP_LAN", true), ("COREVIDEO_CONTROL_TOKEN", true),
+            ("COREVIDEO_VST3_SCAN_PATH", false), ("COREVIDEO_HTTP_LAN", false), ("COREVIDEO_CONTROL_TOKEN", false),
             ("COREVIDEO_SHELL_EXPORT_BUNDLE", true), ("COREVIDEO_SHELL_COMMS", true), ("COREVIDEO_SHELL_TESTS", true),
             ("COREVIDEO_ZOOM_JOIN_WAIT_MS", true),
         ]
@@ -402,7 +403,7 @@ extension ShellTests {
         guard let reader = shellSources().first(where: { $0.name == "ShellEnvironment.swift" })?.text else {
             expect(false, "ShellEnvironment.swift is readable"); return
         }
-        expect(reader.contains("filtered(ProcessInfo.processInfo.environment, isRelease: RepositoryHarness.isReleaseBuild)"),
+        expect(reader.contains("filtered(ProcessInfo.processInfo.environment, isRelease: RepositoryHarness.isReleaseBuild, arguments: CommandLine.arguments)"),
                "ShellEnvironment.current applies the rule to the process environment")
     }
 }

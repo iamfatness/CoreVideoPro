@@ -960,6 +960,9 @@ enum DiagnosticsSelfCheck {
         if let prefsFailure = ShellPrefs.roundTripSelfCheck() {
             failures.append("prefs round-trip: \(prefsFailure)")
         }
+        // An isolated run reaches no SecItem call (IsolatedServices): stated, and a failure otherwise.
+        print("self-check: system keychain calls \(SystemKeychain.callCount)")
+        if SystemKeychain.callCount != 0 { failures.append("the self-check reached the system Keychain") }
         if failures.isEmpty {
             print("self-check: PASS — no seeded secret survived export; prefs round-trip intact")
             exit(0)
@@ -1628,6 +1631,8 @@ struct DiagnosePane: View {
 
     private var logItems: [DiagItem] {
         [
+            DiagItem(label: "shell build", value: ShellBuildPolicy.label(ShellBuildPolicy.policy)),
+            DiagItem(label: "core build", value: ShellBuildPolicy.label(ShellBuildPolicy.corePolicy(snapshot: model.lastSnapshot))),
             DiagItem(label: "shell log",
                      value: LogSources.source("shell").path + "  (" + DiagFormat.fileSize(LogSources.source("shell").path) + ")",
                      wrap: true),

@@ -184,10 +184,18 @@ extension CoreLaunchEnvironment {
     /// restore relaunch (/bin/sh + open) in every build.
     static func minimalSystemEnvironment(inherited: [String: String], system: SystemIdentity) -> [String: String] {
         var env = ["PATH": systemPath, "HOME": system.home, "TMPDIR": system.temporaryDirectory]
-        for (key, value) in inherited where forwardedSystemNames.contains(key) || key.hasPrefix("LC_") {
+        for (key, value) in inherited where (forwardedSystemNames.contains(key) || key.hasPrefix("LC_")) && isPlainLocaleValue(value) {
             env[key] = value
         }
         return env
+    }
+
+    /// A forwarded identity/locale value: a conservative character set and length (review round 7), so an
+    /// inherited value can carry nothing but a name ("en_US.UTF-8", "de_DE@euro", "0x1F5:0x0:0x0", a user).
+    static func isPlainLocaleValue(_ value: String) -> Bool {
+        !value.isEmpty && value.count <= 64 && value.unicodeScalars.allSatisfy {
+            CharacterSet.alphanumerics.contains($0) && $0.isASCII || "_.@:+-".unicodeScalars.contains($0)
+        }
     }
 
     /// The working directory of every helper the shell launches (core, camera probe, restore relaunch):

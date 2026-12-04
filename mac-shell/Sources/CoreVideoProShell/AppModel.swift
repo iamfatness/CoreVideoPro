@@ -1530,7 +1530,7 @@ final class AppModel: ObservableObject {
         // shell's inherited environment (CoreLaunchEnvironment.coreEnvironment).
         let coreEnvironment = CoreLaunchEnvironment.coreEnvironment(
             inherited: ShellEnvironment.current, helpers: paths,
-            zoomPublicAppKey: UserDefaults.standard.string(forKey: "zoomPublicAppKey"))
+            zoomPublicAppKey: ShellDefaults.string(forKey: "zoomPublicAppKey"))
         let bridge = MediaCoreBridge(corePath: corePath, environment: coreEnvironment)
         self.bridge = bridge
         bridge.onStatus = { [weak self] status in
@@ -7964,6 +7964,8 @@ final class AppModel: ObservableObject {
     func supportBundleInput() -> SupportBundleInput {
         let paths = ShellPaths.resolve()
         let shellState: JSONObject = [
+            "shellBuild": ShellBuildPolicy.label(ShellBuildPolicy.policy),
+            "coreBuild": ShellBuildPolicy.label(ShellBuildPolicy.corePolicy(snapshot: lastSnapshot)),
             "bridgeStatus": {
                 switch status {
                 case .connected(let renderer): return "connected:\(renderer)"

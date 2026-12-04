@@ -1,0 +1,284 @@
+// Security review round 7: the shell side. Each case names the review item it covers.
+
+import Foundation
+
+extension ShellTests {
+    static var review7Cases: [(String, () -> Void)] {
+        [
+            ("review7/1-the-shell-answers-its-build-policy-and-reports-both", testReview7BuildPolicy),
+            ("review7/2-an-isolated-process-uses-an-in-memory-keychain-and-defaults", testReview7IsolatedKeychainAndDefaults),
+            ("review7/2-only-state-root-touches-the-keychain-or-defaults", testReview7KeychainDefaultsChokePoint),
+            ("review7/2-children-touch-no-keychain-and-no-defaults", testReview7ChildrenKeychainDefaults),
+            ("review7/3-the-core-is-launched-only-when-its-signature-matches", testReview7CoreSignature),
+            ("review7/5-a-shipped-build-ignores-a-mode-variable-without-the-argument", testReview7NonInteractiveArgument),
+            ("review7/5-a-shipped-build-never-reads-lan-control-from-the-environment", testReview7NoLanFromEnvironment),
+            ("review7/6-the-state-root-override-is-resolved-and-a-refusal-is-an-error", testReview7StateRootOverride),
+            ("review7/6-forwarded-locale-values-are-validated", testReview7LocaleValidation),
+            ("review7/6-the-source-scan-also-flags-other-library-spellings", testReview7MoreLibrarySpellings),
+            ("review7/7-quitting-never-rewrites-unchanged-grades", testReview7GradesFlushOnlyWhenDirty),
+            // Last: nothing this whole run reached the system Keychain.
+            ("review7/2-this-run-never-reached-the-system-keychain", testReview7NoSystemKeychainCalls),
+        ]
+    }
+
+    // ── 1 ──────────────────────────────────────────────────────────────────────
+    @MainActor
+    private static func testReview7BuildPolicy() {
+        expectEqual(ShellBuildPolicy.policy, "developer", "this harness run is a developer build")
+        expect(ShellBuildPolicy.line.hasPrefix("CoreVideoProShell policy=developer"), "the answer line: \(ShellBuildPolicy.line)")
+        expectEqual(ShellBuildPolicy.label("shipped"), "shipped build", "label")
+        expectEqual(ShellBuildPolicy.label("developer"), "developer build", "label")
+        expect(ShellBuildPolicy.label("").contains("unknown"), "no answer is unknown, never assumed")
+        expectEqual(ShellBuildPolicy.corePolicy(snapshot: ["buildPolicy": ["policy": "shipped"]]), "shipped", "the core's answer from its snapshot")
+        expectEqual(ShellBuildPolicy.corePolicy(snapshot: [:]), "", "no snapshot: no answer")
+        guard let app = repoFile("mac-shell/Sources/CoreVideoProShell/ShellApp.swift").flatMap({ String(data: $0, encoding: .utf8) }),
+              let answerAt = app.range(of: "ShellBuildPolicy.answerAndExitIfAsked()")?.lowerBound,
+              let guardAt = app.range(of: "RepositoryHarness.refuseInReleaseBuild()")?.lowerBound else {
+            expect(false, "ShellApp answers --corevideo-print-policy"); return
+        }
+        expect(answerAt < guardAt, "the policy is answered before anything else runs")
+        let model = AppModel()
+        let state = (try? JSONSerialization.jsonObject(with: model.supportBundleInput().shellStateJson)) as? JSONObject
+        expectEqual(state?["shellBuild"] as? String, "developer build", "the support bundle states the shell's build")
+        expect((state?["coreBuild"] as? String)?.contains("unknown") == true, "and the core's (unknown with no core running)")
+        guard let diag = repoFile("mac-shell/Sources/CoreVideoProShell/Diagnostics.swift").flatMap({ String(data: $0, encoding: .utf8) }) else { return }
+        expect(diag.contains("\"shell build\"") && diag.contains("\"core build\""), "Diagnostics shows both")
+    }
+
+    // ── 2 ──────────────────────────────────────────────────────────────────────
+    private static func testReview7IsolatedKeychainAndDefaults() {
+        expect(StateRoot.current.isolated, "this run is isolated")
+        expect(IsolatedServices.keychainBackend(isolated: true) is MemoryKeychain, "isolated: in-memory Keychain")
+        expect(IsolatedServices.keychainBackend(isolated: false) is SystemKeychain, "interactive: the login Keychain")
+        expect(KeychainStore.defaultBackend is MemoryKeychain, "this process's default backend was decided isolated")
+        ShellDefaults.set("probe-value", forKey: "review7.probe")
+        expectEqual(ShellDefaults.string(forKey: "review7.probe"), "probe-value", "isolated defaults are readable in-process")
+        expect(UserDefaults.standard.string(forKey: "review7.probe") == nil, "but never reach the real defaults domain")
+        expectEqual(UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)["ApplePersistenceIgnoreState"] as? String,
+                    "YES", "window restoration state is neither read nor written")
+    }
+
+    private static func testReview7KeychainDefaultsChokePoint() {
+        var offenders: [String] = []
+        for (name, text) in shellSources() {
+            for (index, raw) in text.components(separatedBy: "\n").enumerated() {
+                let line = raw.trimmingCharacters(in: .whitespaces)
+                if line.hasPrefix("//") { continue }
+                if line.contains("UserDefaults.standard") && name != "StateRoot.swift" { offenders.append("\(name):\(index + 1)") }
+                if line.contains("SecItem") && name != "KeychainStore.swift" { offenders.append("\(name):\(index + 1)") }
+                if line.contains("@AppStorage") { offenders.append("\(name):\(index + 1)") }
+            }
+        }
+        expect(offenders.isEmpty, "UserDefaults.standard only in StateRoot.swift, SecItem only in KeychainStore.swift: \(offenders)")
+    }
+
+    private static func testReview7ChildrenKeychainDefaults() {
+        let fm = FileManager.default
+        let base = NSTemporaryDirectory() + "cvp-review7-\(UUID().uuidString)"
+        defer { try? fm.removeItem(atPath: base) }
+        let binary = URL(fileURLWithPath: CommandLine.arguments[0]).resolvingSymlinksInPath().path
+        let domain = URL(fileURLWithPath: binary).lastPathComponent
+        let before = UserDefaults.standard.persistentDomain(forName: domain) ?? [:]
+        let home = base + "/home", tmp = base + "/tmp/"
+        try? fm.createDirectory(atPath: home, withIntermediateDirectories: true)
+        try? fm.createDirectory(atPath: tmp, withIntermediateDirectories: true)
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: binary)
+        process.environment = ["HOME": home, "CFFIXED_USER_HOME": home, "TMPDIR": tmp, "PATH": "/usr/bin:/bin",
+                               "USER": ProcessInfo.processInfo.userName, "COREVIDEO_SHELL_SELFCHECK": "1"]
+        process.currentDirectoryURL = URL(fileURLWithPath: "/")
+        let out = Pipe()
+        process.standardOutput = out
+        process.standardError = FileHandle.nullDevice
+        do { try process.run() } catch { expect(false, "child: \(error)"); return }
+        let data = out.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        let text = String(data: data, encoding: .utf8) ?? ""
+        expectEqual(process.terminationStatus, 0, "the self-check child passes")
+        expect(text.contains("self-check: system keychain calls 0"), "the self-check reached no SecItem call: \(text.suffix(200))")
+        let after = UserDefaults.standard.persistentDomain(forName: domain) ?? [:]
+        expect(NSDictionary(dictionary: before).isEqual(to: after), "the child changed nothing in the \(domain) defaults domain")
+    }
+
+    private static func testReview7NoSystemKeychainCalls() {
+        expectEqual(SystemKeychain.callCount, 0, "no SecItem call in this whole isolated run")
+    }
+
+    // ── 3 ──────────────────────────────────────────────────────────────────────
+    private static func testReview7CoreSignature() {
+        let file = NSTemporaryDirectory() + "cvp-review7-core-\(UUID().uuidString)"
+        FileManager.default.createFile(atPath: file, contents: Data("x".utf8))
+        defer { try? FileManager.default.removeItem(atPath: file); HelperSignature.resetForTesting() }
+        var checks = 0
+        func configure(_ verdict: HelperSignature.Verdict, team: String? = "TEAM123456", shipped: Bool = true) {
+            HelperSignature.resetForTesting()
+            HelperSignature.shippedForTesting = shipped
+            HelperSignature.ownTeam = { team }
+            HelperSignature.check = { _, expected in checks += 1; expect(expected == "TEAM123456", "requirement from the running team"); return verdict }
+        }
+        configure(.valid)
+        expect(HelperSignature.refusal(path: file, helperName: "its media core") == nil, "valid: launched")
+        expect(HelperSignature.refusal(path: file, helperName: "its media core") == nil, "valid again")
+        expectEqual(checks, 1, "verified once per file identity")
+        for verdict in [HelperSignature.Verdict.wrongTeam, .unsigned, .invalid] {
+            configure(verdict)
+            expectEqual(HelperSignature.refusal(path: file, helperName: "its media core"),
+                        "CoreVideo Pro will not start its media core: its signature does not match this copy of CoreVideo Pro; reinstall CoreVideo Pro.",
+                        "\(verdict): refused with one sentence")
+        }
+        configure(.valid)
+        checks = 0
+        _ = HelperSignature.refusal(path: file, helperName: "x")
+        try? Data("changed".utf8).write(to: URL(fileURLWithPath: file))
+        HelperSignature.check = { _, _ in checks += 1; return .wrongTeam }
+        expect(HelperSignature.refusal(path: file, helperName: "x") != nil, "a file changed after verification is verified again and refused")
+        expectEqual(checks, 2, "re-verified")
+        configure(.wrongTeam, team: nil)
+        expect(HelperSignature.refusal(path: file, helperName: "x") == nil, "an ad-hoc/unsigned running shell (developer build) skips the check")
+        configure(.wrongTeam, shipped: false)
+        expect(HelperSignature.refusal(path: file, helperName: "x") == nil, "a developer build skips the check")
+        // The main thread never verifies: a cache miss there is reported, and verified in the background.
+        configure(.valid)
+        expect(HelperSignature.cachedVerdictOnly(path: file) == nil, "no cached verdict yet")
+        // The launch site and the probe go through it.
+        let sources = shellSources()
+        expect(sources.first { $0.name == "MediaCoreBridge.swift" }?.text.contains("HelperSignature.refusal(path: corePath") == true,
+               "the core launch checks the signature (on the bridge's state queue)")
+        expect(sources.first { $0.name == "CameraExtensionActivation.swift" }?.text.contains("HelperSignature.") == true,
+               "the camera probe checks it too")
+    }
+
+    // ── 5 ──────────────────────────────────────────────────────────────────────
+    private static func testReview7NonInteractiveArgument() {
+        let arg = ShellEnvironment.noninteractiveArgument
+        let env = ["COREVIDEO_SHELL_SELFCHECK": "1", "COREVIDEO_SHELL_TESTS": "1", "COREVIDEO_SHELL_EXPORT_BUNDLE": "/x",
+                   "COREVIDEO_SHELL_FOOTER_SNAPSHOT": "/x", "COREVIDEO_SHELL_TAB_SNAPSHOT_WIDTHS": "1", "HOME": "/Users/op"]
+        let shippedNoArg = ShellEnvironment.filtered(env, isRelease: true, arguments: ["/App/CoreVideoProShell"])
+        expectEqual(shippedNoArg, ["HOME": "/Users/op"], "shipped, no argument: every mode variable is ignored (the app opens)")
+        let shippedArg = ShellEnvironment.filtered(env, isRelease: true, arguments: ["/App/CoreVideoProShell", arg])
+        expectEqual(shippedArg, env, "shipped, with the argument: the modes run (and the harnesses are refused)")
+        expectEqual(ShellEnvironment.filtered(env, isRelease: false, arguments: ["/x"]), env, "developer: unchanged")
+        let printOnly = ShellEnvironment.filtered([ShippedHelpers.printVariable: "1"], isRelease: true, arguments: ["/x", ShippedHelpers.printFlag])
+        expectEqual(printOnly[ShippedHelpers.printVariable], "1", "the print mode's own flag is its argument")
+        let lines = ShellEnvironment.ignoredLines(env, isRelease: true, arguments: ["/x"])
+        expectEqual(lines.count, 1, "one log line: \(lines)")
+        expect(lines.first.map { $0.contains("COREVIDEO_SHELL_SELFCHECK") && $0.contains(arg) } ?? false, "naming what was ignored and why")
+        expect(RepositoryHarness.refusal(environment: shippedNoArg, isRelease: true) == nil, "no refusal: the shipped app opens")
+        expect(RepositoryHarness.refusal(environment: shippedArg, isRelease: true) != nil, "with the argument the harness is refused")
+        expect(!StateRoot.isNonInteractive(environment: shippedNoArg, arguments: ["/x"]), "and the state root stays interactive")
+    }
+
+    private static func testReview7NoLanFromEnvironment() {
+        let env = ["COREVIDEO_HTTP_LAN": "1", "COREVIDEO_CONTROL_TOKEN": "t", "COREVIDEO_OSC_LAN": "1",
+                   "COREVIDEO_OSC_TRUSTED_NETWORK": "1", "COREVIDEO_HTTP_PORT": "9999", "COREVIDEO_OSC_PORT": "9998"]
+        let shipped = ShellEnvironment.filtered(env, isRelease: true, arguments: ["/x"])
+        expect(shipped.isEmpty, "shipped: no LAN, token or port variable is read: \(shipped)")
+        expectEqual(ShellEnvironment.filtered(env, isRelease: false, arguments: ["/x"]), env, "developer: unchanged")
+        let notice = ShellEnvironment.lanNotice(env, isRelease: true)
+        expectEqual(notice, "COREVIDEO_HTTP_LAN, COREVIDEO_OSC_LAN were set, but this build listens on this Mac only (127.0.0.1); "
+                    + "control from other computers needs a setting in a later version.", "the Diagnostics sentence")
+        expect(ShellEnvironment.lanNotice(env, isRelease: false) == nil, "developer: no notice")
+        expect(ShellEnvironment.lanNotice([:], isRelease: true) == nil, "nothing set: no notice")
+        let options = ControlServerOptions.fromEnvironment(shipped)
+        expect(options.host != "+", "the HTTP control server stays on loopback")
+    }
+
+    // ── 6 ──────────────────────────────────────────────────────────────────────
+    private static func testReview7StateRootOverride() {
+        let fm = FileManager.default
+        let base = realPathForTest(NSTemporaryDirectory()) + "/cvp-review7-root-\(UUID().uuidString)"
+        let fakeHome = base + "/home"
+        try? fm.createDirectory(atPath: fakeHome + "/Library/Application Support", withIntermediateDirectories: true)
+        try? fm.createDirectory(atPath: base + "/given", withIntermediateDirectories: true)
+        try? fm.createSymbolicLink(atPath: base + "/link-to-library", withDestinationPath: fakeHome + "/Library")
+        defer { try? fm.removeItem(atPath: base) }
+        let env = { (root: String) in ["COREVIDEO_SHELL_SELFCHECK": "1", StateRoot.overrideVariable: root] }
+        let ok = StateRoot.decideChecked(environment: env(base + "/given"), arguments: ["/x"], home: fakeHome, temporaryDirectory: base + "/", pid: 1)
+        expectEqual(ok.root?.applicationSupport, base + "/given", "an existing private folder is taken")
+        for (what, path) in [("a symlink into the real Library", base + "/link-to-library/x"),
+                             ("the real Library spelled in another case", fakeHome.uppercased() + "/LIBRARY/Application Support"),
+                             ("a folder that does not exist", base + "/missing"), ("a relative path", "rel")] {
+            let decision = StateRoot.decideChecked(environment: env(path), arguments: ["/x"], home: fakeHome, temporaryDirectory: base + "/", pid: 1)
+            expect(decision.root == nil && decision.refusal?.contains("COREVIDEO_STATE_ROOT") == true,
+                   "\(what) is refused with a sentence, never a silent temp fallback: \(decision)")
+        }
+        let interactive = StateRoot.decideChecked(environment: [StateRoot.overrideVariable: base + "/given"], arguments: ["/x"],
+                                                  home: fakeHome, temporaryDirectory: base + "/", pid: 1)
+        expect(interactive.root?.isolated == false, "an interactive launch ignores the override")
+        expect(StateRoot.systemHome(isRelease: true) == CoreLaunchEnvironment.SystemIdentity.current.home,
+               "shipped builds take the real root from the user database home")
+        expect(StateRoot.current.applicationSupport.range(of: #"corevideo-shell-harness-\d+-[A-Za-z0-9]{6,}$"#, options: .regularExpression) != nil
+               || ShellEnvironment.current[StateRoot.overrideVariable] != nil,
+               "an owned temp root is an unpredictable mkdtemp folder: \(StateRoot.current.applicationSupport)")
+        if StateRoot.current.ownsDirectory {
+            let mode = (try? fm.attributesOfItem(atPath: StateRoot.current.applicationSupport)[.posixPermissions] as? NSNumber)?.intValue
+            expectEqual(mode, 0o700, "the owned root is private (0700)")
+        }
+        // Stale roots older than a day are swept at start; a fresh one stays.
+        let stale = base + "/corevideo-shell-harness-1-OLDOLD", fresh = base + "/corevideo-shell-harness-2-NEWNEW"
+        try? fm.createDirectory(atPath: stale, withIntermediateDirectories: true)
+        try? fm.createDirectory(atPath: fresh, withIntermediateDirectories: true)
+        try? fm.setAttributes([.modificationDate: Date().addingTimeInterval(-2 * 86_400)], ofItemAtPath: stale)
+        StateRoot.sweepStaleRoots(in: base + "/", keeping: "")
+        expect(!fm.fileExists(atPath: stale) && fm.fileExists(atPath: fresh), "only the stale root is swept")
+    }
+
+    private static func testReview7LocaleValidation() {
+        let inherited = ["LANG": "en_US.UTF-8", "LC_ALL": "de_DE@euro", "LC_CTYPE": "$(touch /tmp/x)",
+                         "__CF_USER_TEXT_ENCODING": "0x1F5:0x0:0x0", "LC_TIME": String(repeating: "a", count: 200), "USER": "op"]
+        let env = CoreLaunchEnvironment.coreEnvironment(inherited: inherited, helpers: ShellPaths.Paths(), zoomPublicAppKey: nil,
+                                                        system: .init(home: "/Users/op", temporaryDirectory: "/t/"), isRelease: true)
+        expectEqual(env["LANG"], "en_US.UTF-8", "an ordinary locale is forwarded")
+        expectEqual(env["LC_ALL"], "de_DE@euro", "with a modifier too")
+        expectEqual(env["__CF_USER_TEXT_ENCODING"], "0x1F5:0x0:0x0", "the CF encoding is forwarded")
+        expect(env["LC_CTYPE"] == nil, "shell syntax in a locale value is dropped")
+        expect(env["LC_TIME"] == nil, "an over-long locale value is dropped")
+    }
+
+    private static func testReview7MoreLibrarySpellings() {
+        var offenders: [String] = []
+        for (name, text) in shellSources() where name != "StateRoot.swift" {
+            for (index, raw) in text.components(separatedBy: "\n").enumerated() {
+                let line = raw.trimmingCharacters(in: .whitespaces)
+                if line.hasPrefix("//") { continue }
+                for spelling in ["expandingTildeInPath", ".cachesDirectory", "Library/Preferences", "NSSearchPathForDirectoriesInDomains"]
+                    where line.contains(spelling) {
+                    offenders.append("\(name):\(index + 1) \(spelling)")
+                }
+            }
+        }
+        expect(offenders.isEmpty, "no other spelling of a user Library folder outside StateRoot.swift: \(offenders)")
+        guard let scan = repoFile("mac-shell/Sources/CoreVideoProShell/ShellTestsStateRoot.swift").flatMap({ String(data: $0, encoding: .utf8) }) else { return }
+        expect(scan.contains("expandingTildeInPath") && scan.contains("NSSearchPathForDirectoriesInDomains"), "the choke-point scan lists them")
+    }
+
+    // ── 7 ──────────────────────────────────────────────────────────────────────
+    @MainActor
+    private static func testReview7GradesFlushOnlyWhenDirty() {
+        let fm = FileManager.default
+        let dir = NSTemporaryDirectory() + "cvp-review7-grades-\(UUID().uuidString)"
+        try? fm.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(atPath: dir) }
+        let path = dir + "/source-grades.json"
+        var file = SourceGradeFile()
+        _ = file.remember(SourceColorGrade(lut: "none", exposure: 3), key: "capture:cam-1")
+        try? file.save(to: path)
+        try? file.save(to: path)  // a .bak exists, as on an operator's Mac
+        func identity(_ p: String) -> String {
+            guard let a = try? fm.attributesOfItem(atPath: p) else { return "missing" }
+            return "\(a[.systemFileNumber] ?? 0)-\((a[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0)"
+        }
+        let primary = identity(path), backup = identity(path + ".bak")
+        let store = SourceGradeStore(send: { _ in [:] }, filePath: path, saveDelay: 60)
+        expect(store.flush(), "a clean quit reports success")
+        expectEqual(identity(path), primary, "an unchanged file is not rewritten on quit")
+        expectEqual(identity(path + ".bak"), backup, "and its good .bak is not replaced with an identical copy")
+        var roi = GradeScopeRoi()
+        roi.enabled = true; roi.x = 0.1; roi.y = 0.1; roi.width = 0.2; roi.height = 0.2
+        store.rememberScopeRegion(roi, key: "capture:cam-1")
+        expect(store.flush(), "a dirty store writes on quit")
+        expect(identity(path) != primary, "the changed file is written")
+        guard let model = repoFile("mac-shell/Sources/CoreVideoProShell/AppModel.swift").flatMap({ String(data: $0, encoding: .utf8) }) else { return }
+        expect(model.contains("let gradesSaved = sourceGrades.flush()"), "quit still flushes (now dirty-only)")
+    }
+}

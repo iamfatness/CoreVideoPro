@@ -117,6 +117,9 @@ final class SourceGradeStore: ObservableObject {
         self.saveDelay = saveDelay
         let loaded = SourceGradeFile.loadWithStatus(from: filePath)
         file = loaded.file
+        // Only a cleanly loaded file is "already on disk"; a missing, recovered or normalized one still
+        // needs its first write.
+        savedFile = loaded.status == .loaded && loaded.notices.isEmpty ? loaded.file : nil
         loadStatus = loaded.status
         lastNotice = loaded.notices.last ?? ""
     }
@@ -422,11 +425,17 @@ final class SourceGradeStore: ObservableObject {
     /// True while the last attempt to write the saved file failed.
     @Published private(set) var saveFailed = false
 
-    /// Write the saved file now (quit). False = not written.
+    /// What is on disk as far as this store knows (loaded or last written). A quit writes only when the
+    /// grades differ from it, so quitting never rewrites an unchanged file or rotates a good .bak into an
+    /// identical copy (review round 7: the likeliest signature of a write nobody asked for).
+    private var savedFile: SourceGradeFile?
+
+    /// Write the saved file now (quit) when anything changed. False = a needed write failed.
     @discardableResult
     func flush() -> Bool {
         saveWork?.cancel()
         saveWork = nil
+        guard file != savedFile || saveFailed else { return true }
         let ok = writeNow()
         // A failed write is still retried (the notice says "It keeps trying"): without this
         // a flush that failed at a cancelled quit or a refused restore ended the retries.
@@ -442,6 +451,7 @@ final class SourceGradeStore: ObservableObject {
     @discardableResult
     private func writeNow() -> Bool {
         let ok = (try? file.save(to: filePath)) != nil
+        if ok { savedFile = file }
         saveFailed = !ok && !SafeJSONFile.writesSuspended
         onSaveResult?(ok)
         return ok

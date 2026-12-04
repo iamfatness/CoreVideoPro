@@ -156,6 +156,11 @@
       "qualification": "include",
       "control": "include"
     },
+    "buildPolicy": {
+      "typed": "omit",
+      "qualification": "include",
+      "control": "include"
+    },
     "multiviewer": {
       "typed": "omit",
       "qualification": "include",

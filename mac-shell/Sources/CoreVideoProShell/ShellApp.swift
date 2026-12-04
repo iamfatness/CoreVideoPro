@@ -56,9 +56,16 @@ struct ShellApp: App {
 
     init() {
         setvbuf(stdout, nil, _IOLBF, 0)
+        // `--corevideo-print-policy`: what this shell was built as, then exit (ShellBuildPolicy.swift).
+        ShellBuildPolicy.answerAndExitIfAsked()
         // A shipped build refuses every harness that needs the source checkout, before it reads or
         // writes anything (RepositoryHarness.swift). Developer and CI builds: a no-op.
         RepositoryHarness.refuseInReleaseBuild()
+        // Isolated processes: in-memory Keychain/defaults, no window restoration (StateRoot.swift).
+        IsolatedServices.applyAtLaunch()
+        // A shipped build that ignored a mode variable or a LAN variable says so once.
+        for line in ShellEnvironment.currentIgnoredLines { ShellLog.write(line) }
+        if let notice = ShellEnvironment.currentLanNotice { ShellLog.write("control: " + notice) }
         // Headless: print where every helper resolves and the core's environment, then exit
         // (COREVIDEO_SHELL_PRINT_HELPERS; the release verify runs it with hostile values).
         ShippedHelpers.printAndExit()

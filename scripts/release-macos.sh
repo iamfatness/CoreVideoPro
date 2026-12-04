@@ -266,7 +266,7 @@ cmake -S native -B "$CORE_BUILD" -G Ninja \
     -DCOREVIDEO_WITH_RTMP_OUTPUT=ON \
     -DCOREVIDEO_WITH_MAC_VIRTUALCAM=ON \
     -DCOREVIDEO_WITH_NDI_OUTPUT=ON \
-    -DCOREVIDEO_SHIPPED_BUILD=ON \
+    -DCOREVIDEO_SHIPPED_BUILD=ON -DCOREVIDEO_PRODUCT_VERSION="$VERSION" \
     "-DCMAKE_C_FLAGS=-g$CC_REMAP" "-DCMAKE_CXX_FLAGS=-g$CC_REMAP" "-DCMAKE_OBJC_FLAGS=-g$CC_REMAP" "-DCMAKE_OBJCXX_FLAGS=-g$CC_REMAP"
 cmake --build "$CORE_BUILD" --target corevideo-native corevideo-plugin-host corevideo-child-guard
 
@@ -318,6 +318,7 @@ SHELL_BIN="$SHELL_SCRATCH/release/CoreVideoProShell"
 # passes, every repository harness refuses with exit 2, and a stripped copy embeds no build path.
 log "self-check the shell this release built"
 scripts/build-macos-shell-release-config.sh --verify-only "$SHELL_BIN" --extra-root "$SHELL_SCRATCH" \
+    --core "$CORE_BUILD/corevideo-native" \
     || die "the release shell failed its self-check or harness refusal (see above); release stopped"
 
 # dSYMs come from the unstripped build products, before anything is bundled or signed.

@@ -48,18 +48,20 @@ extension ShellTests {
                 expectEqual(root.logs, home + "/Library/Logs", "\(what): real Logs")
             }
         }
-        let given = StateRoot.decide(environment: ["COREVIDEO_SHELL_SELFCHECK": "1", StateRoot.overrideVariable: "/tmp/given"],
+        // An explicit root (review 7: must exist, is resolved; a refused one is an error, never a temp fallback).
+        let givenDir = realPathForTest(NSTemporaryDirectory()) + "/cvp-given-\(UUID().uuidString)"
+        try? FileManager.default.createDirectory(atPath: givenDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(atPath: givenDir) }
+        let given = StateRoot.decide(environment: ["COREVIDEO_SHELL_SELFCHECK": "1", StateRoot.overrideVariable: givenDir],
                                      arguments: ["/x"], home: home, temporaryDirectory: tmp, pid: 7)
-        expectEqual(given.applicationSupport, "/tmp/given", "a non-interactive run takes the explicit root")
-        expectEqual(given.logs, "/tmp/given/Logs", "logs inside it")
+        expectEqual(given.applicationSupport, givenDir, "a non-interactive run takes the explicit root")
+        expectEqual(given.logs, givenDir + "/Logs", "logs inside it")
         expect(!given.ownsDirectory, "an explicit root is the caller's to remove")
-        let underHome = StateRoot.decide(environment: ["COREVIDEO_SHELL_SELFCHECK": "1",
-                                                       StateRoot.overrideVariable: home + "/Library/Application Support/CoreVideoPro"],
-                                         arguments: ["/x"], home: home, temporaryDirectory: tmp, pid: 7)
-        expect(underHome.applicationSupport.hasPrefix(tmp), "an explicit root inside the real Library is refused (fresh temp instead)")
-        let relative = StateRoot.decide(environment: ["COREVIDEO_SHELL_SELFCHECK": "1", StateRoot.overrideVariable: "rel"],
-                                        arguments: ["/x"], home: home, temporaryDirectory: tmp, pid: 7)
-        expect(relative.applicationSupport.hasPrefix(tmp), "a relative explicit root is refused")
+        for refused in [home + "/Library/Application Support/CoreVideoPro", "rel", "/nonexistent-cvp-root"] {
+            let decision = StateRoot.decideChecked(environment: ["COREVIDEO_SHELL_SELFCHECK": "1", StateRoot.overrideVariable: refused],
+                                                   arguments: ["/x"], home: home, temporaryDirectory: tmp, pid: 7)
+            expect(decision.root == nil && decision.refusal != nil, "\(refused) is refused with an error, not a temp fallback")
+        }
     }
 
     private static func testStateRootHarnessRunIsIsolated() {
@@ -180,7 +182,9 @@ extension ShellTests {
                 let at = "\(name):\(index + 1) \(line)"
                 if name != "StateRoot.swift",
                    line.contains("Library/Application Support") || line.contains("Library/Logs")
-                    || line.contains("applicationSupportDirectory") || line.contains(".libraryDirectory") {
+                    || line.contains("applicationSupportDirectory") || line.contains(".libraryDirectory")
+                    || line.contains("expandingTildeInPath") || line.contains(".cachesDirectory")
+                    || line.contains("Library/Preferences") || line.contains("NSSearchPathForDirectoriesInDomains") {
                     spelled.append(at)
                 }
                 let usesReal = line.range(of: #"\.(realPath|realRoot|realDirectory|realApplicationSupport|realLogs)\b"#, options: .regularExpression) != nil
@@ -235,5 +239,11 @@ extension ShellTests {
             let left = (fm.enumerator(atPath: home)?.allObjects as? [String]) ?? []
             expect(left.isEmpty, "\(filter): nothing was created under the fake home: \(left.prefix(5))")
         }
+    }
+
+    /// realpath(3) (resolves /var -> /private/var, which NSString.resolvingSymlinksInPath does not).
+    static func realPathForTest(_ path: String) -> String {
+        var buffer = [CChar](repeating: 0, count: Int(PATH_MAX))
+        return realpath(path, &buffer) != nil ? String(cString: buffer) : path
     }
 }

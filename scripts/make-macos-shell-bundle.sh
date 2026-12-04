@@ -109,9 +109,11 @@ if [ -n "${COREVIDEO_TEST_PRE_SIGN_GATE:-}" ]; then
 fi
 PRE_SIGN_GATE="$TEST_GATE"
 if [ "$SIGN_ID" != "-" ] || [ -n "$NOTARIZE_PROFILE" ]; then
-    scripts/build-macos-shell-release-config.sh --verify-only "$BIN" || {
-        echo "error: refusing to sign $BIN: it is not a shipped-configuration build (see above). Build it with" >&2
-        echo "       scripts/build-macos-shell-release-config.sh --scratch-path DIR and pass COREVIDEO_SHELL_BIN, or use scripts/release-macos.sh" >&2
+    # The shell AND the media core must be shipped builds: a shipped shell around a developer core is
+    # refused here, before any profile check, network call or signature.
+    scripts/build-macos-shell-release-config.sh --verify-only "$BIN" --core "$CORE_DIR/corevideo-native" || {
+        echo "error: refusing to sign: the shell ($BIN) and the media core ($CORE_DIR/corevideo-native) must both be shipped builds (see above)." >&2
+        echo "       Build the shell with scripts/build-macos-shell-release-config.sh and the core in the shipped configuration (scripts/release-macos.sh sets COREVIDEO_SHIPPED_BUILD), or use scripts/release-macos.sh" >&2
         exit 2
     }
     PRE_SIGN_GATE="${TEST_GATE:-scripts/check-macos-no-build-paths.sh}"

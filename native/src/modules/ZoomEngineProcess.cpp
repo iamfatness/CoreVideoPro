@@ -1,4 +1,8 @@
 #include "modules/ZoomEngineProcess.h"
+#if !defined(_WIN32)
+#include "modules/HelperSignature.h"
+#include "modules/PosixChildProcess.h"
+#endif
 
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -177,19 +181,17 @@ bool ZoomEngineProcessClient::start(const ZoomEngineProcessOptions& options) {
     return false;
   }
 #else
-  const pid_t pid = fork();
-  if (pid < 0) {
-    setError(std::string("fork failed: ") + std::strerror(errno));
+  // posix_spawn with close-on-exec by default (PosixChildProcess.h): the engine inherits only
+  // stdin (/dev/null), stdout and stderr, runs in "/", and never sees another core descriptor
+  // (it used to inherit every one through a bare fork/exec).
+  if (auto refusal = helper_signature::refusalFor(options.executablePath, "the Zoom engine"); !refusal.empty()) {
+    setError(refusal);
     return false;
   }
-  if (pid == 0) {
-    if (!instanceToken_.empty()) {
-      execl(options.executablePath.c_str(), options.executablePath.c_str(), "--ipc-token",
-            instanceToken_.c_str(), static_cast<char*>(nullptr));
-    } else {
-      execl(options.executablePath.c_str(), options.executablePath.c_str(), static_cast<char*>(nullptr));
-    }
-    _exit(127);
+  const pid_t pid = spawnZoomEngineChild(options.executablePath, instanceToken_);
+  if (pid <= 0) {
+    setError(std::string("spawn failed: ") + std::strerror(pid < 0 ? static_cast<int>(-pid) : EIO));
+    return false;
   }
   processId_ = static_cast<int>(pid);
 #endif
@@ -363,3 +365,20 @@ void ZoomEngineProcessClient::setError(std::string message) {
 }
 
 }  // namespace corevideo::modules
+
+#if !defined(_WIN32)
+namespace corevideo::modules {
+pid_t spawnZoomEngineChild(const std::string& executablePath, const std::string& instanceToken) {
+  posix_child::SpawnRequest request;
+  request.executable = executablePath;
+  if (!instanceToken.empty()) request.arguments = {"--ipc-token", instanceToken};
+  request.guard = false;
+  request.newProcessGroup = false;
+  request.workingDirectory = "/";
+  request.stdoutPath.clear();  // inherited, as before
+  request.stderrPath.clear();
+  const auto result = posix_child::spawn(request);
+  return result.pid > 0 ? result.pid : -static_cast<pid_t>(result.error ? result.error : EIO);
+}
+}  // namespace corevideo::modules
+#endif

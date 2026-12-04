@@ -287,7 +287,8 @@ for tool in ninja swift node hdiutil perl curl make pkgbuild productbuild; do
     printf '#!/bin/bash\nexit 0\n' >"$S2/$tool"
 done
 chmod +x "$S2"/* "$TOOLS"/*
-printf 'int main(void){return 0;}\n' >"$T/m.c"
+# The test Mach-O also answers --corevideo-print-policy as a shipped core (the bundle/release scripts require it).
+printf '#include <stdio.h>\n#include <string.h>\nint main(int c,char**v){if(c==2&&!strcmp(v[1],"--corevideo-print-policy"))puts("corevideo-native policy=shipped minos=14.2 version=9.9.9");return 0;}\n' >"$T/m.c"
 clang -g -c -arch arm64 -mmacosx-version-min=14.2 -o "$T/m.o" "$T/m.c" \
     && clang -arch arm64 -mmacosx-version-min=14.2 -o "$T/macho" "$T/m.o" || fail "clang could not build the test binary"
 # The release's dSYM step needs Mach-O build products: the cmake stand-in drops the test binary (built
@@ -313,6 +314,7 @@ cat >"$T/shell-src/main.swift" <<'SWIFT'
 import Foundation
 let env = ProcessInfo.processInfo.environment
 if env["COREVIDEO_SHELL_SELFCHECK"] != nil { print("self-check: PASS — stand-in"); exit(0) }
+answerPolicyStandIn("shipped")
 printHelpersStandIn("good")
 if env.keys.contains(where: { $0.hasPrefix("COREVIDEO_SHELL_") || $0.hasPrefix("COREVIDEO_WRITE_") }) { print("refused"); exit(2) }
 SWIFT
@@ -323,7 +325,7 @@ swiftc -O -swift-version 5 -target arm64-apple-macos14.2 "${SHELL_FLAGS[@]}" "$T
 
 # ── 2a: make-macos-shell-bundle.sh --notarize ────────────────────────────────
 bundle_case() {  # bundle_case <mode> [stapler rc] -> RC, ALL
-    rm -rf "$T/bundle" "$T/xcrun.log"; mkdir -p "$T/bundle/core"
+    rm -rf "$T/bundle" "$T/xcrun.log"; mkdir -p "$T/bundle/core" && cp "$T/macho" "$T/bundle/core/corevideo-native"
     ALL="$(cd "$REPO" && env -i PATH="$S2:$TOOLS:/usr/bin:/bin:/usr/sbin:/sbin" HOME="$FAKE_HOME" TMPDIR="$T" \
         XCRUN=/nonexistent/evil-xcrun COREVIDEO_RELEASE_TEST_TOOLS_DIR="$TOOLS" COREVIDEO_RELEASE_TEST_OUTPUT_DIR="$TOUT" \
         FAKE_NOTARY_MODE="$1" FAKE_STAPLER_RC="${2:-0}" FAKE_XCRUN_LOG="$T/xcrun.log" \
@@ -366,7 +368,7 @@ if [ "$RC" = 0 ] && grep -q "stapler validate" "$T/xcrun.log" && [ "$(tail -1 <<
     pass "bundle --notarize (accepted): exit 0, stapled and validated"
 else fail "bundle --notarize (accepted): rc=$RC out=<<$ALL>>"; fi
 # The preflight runs before anything is assembled or signed.
-rm -rf "$T/bundle"; mkdir -p "$T/bundle/core"
+rm -rf "$T/bundle"; mkdir -p "$T/bundle/core" && cp "$T/macho" "$T/bundle/core/corevideo-native"
 ALL="$(cd "$REPO" && env -i PATH="$S2:$TOOLS:/usr/bin:/bin:/usr/sbin:/sbin" HOME="$FAKE_HOME" TMPDIR="$T" \
     XCRUN=/nonexistent/evil-xcrun COREVIDEO_RELEASE_TEST_TOOLS_DIR="$TOOLS" COREVIDEO_RELEASE_TEST_OUTPUT_DIR="$TOUT" \
     FAKE_HISTORY_MODE=agreement FAKE_XCRUN_LOG="$T/xcrun.log" COREVIDEO_SIGN_IDENTITY="$SIGN_ID" \

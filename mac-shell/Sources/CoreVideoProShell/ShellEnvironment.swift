@@ -28,16 +28,67 @@ enum ShellEnvironment {
         "COREVIDEO_SHELL_AUTOJOIN", "COREVIDEO_TELEMETRY_ENDPOINT", "COREVIDEO_TELEMETRY_API_KEY",
         "COREVIDEO_GRAPHICS_DOCUMENT_PATH", "COREVIDEO_SHELL_SOCIAL_TEST_SOURCE", "COREVIDEO_REPO_ROOT",
         "COREVIDEO_VST3_SCAN_PATH",
+        // Review round 7: a login variable must not change where a shipped app listens. Until a settings
+        // UI exists (owner decision pending) a shipped build serves control on loopback only.
+        "COREVIDEO_HTTP_LAN", "COREVIDEO_CONTROL_TOKEN", "COREVIDEO_HTTP_PORT",
+        "COREVIDEO_OSC_LAN", "COREVIDEO_OSC_TRUSTED_NETWORK", "COREVIDEO_OSC_PORT",
     ]
 
+    /// A shipped build starts a non-interactive mode (self-check, headless export, a refused harness) only
+    /// when launched with this argument too. A mode variable alone is ignored, with one log line: an app
+    /// that will not open because of a stray login variable is a denial of service.
+    static let noninteractiveArgument = "--corevideo-noninteractive"
+
+    /// Variables that select a non-interactive run mode (StateRoot.isNonInteractive's inputs).
+    static func isModeVariable(_ name: String) -> Bool {
+        if ShellHarness.detect(in: [name: ""]) || name == "COREVIDEO_SHELL_EXPORT_BUNDLE" || name == ShippedHelpers.printVariable {
+            return true
+        }
+        return RepositoryHarness.entryPoints.contains { RepositoryHarness.matches(name, $0.variable) }
+    }
+
+    private static func modeAllowed(_ name: String, arguments: [String]) -> Bool {
+        let args = arguments.dropFirst()
+        if args.contains(noninteractiveArgument) { return true }
+        return name == ShippedHelpers.printVariable && args.contains(ShippedHelpers.printFlag)
+    }
+
     /// The environment as the shell may use it. Pure, for the tests.
-    static func filtered(_ environment: [String: String], isRelease: Bool) -> [String: String] {
-        isRelease ? environment.filter { !droppedInShippedBuild.contains($0.key) } : environment
+    static func filtered(_ environment: [String: String], isRelease: Bool, arguments: [String] = []) -> [String: String] {
+        guard isRelease else { return environment }
+        return environment.filter { key, _ in
+            !droppedInShippedBuild.contains(key) && (!isModeVariable(key) || modeAllowed(key, arguments: arguments))
+        }
+    }
+
+    /// The one log line a shipped build writes when it ignored mode variables (nil when none).
+    static func ignoredLines(_ environment: [String: String], isRelease: Bool, arguments: [String]) -> [String] {
+        guard isRelease else { return [] }
+        let ignored = environment.keys.filter { isModeVariable($0) && !modeAllowed($0, arguments: arguments) }.sorted()
+        guard !ignored.isEmpty else { return [] }
+        return ["CoreVideo Pro ignored \(ignored.joined(separator: ", ")): a shipped build starts a non-interactive mode only with \(noninteractiveArgument)."]
+    }
+
+    /// The Diagnostics sentence when a LAN variable was set and ignored (nil when none, or developer builds).
+    static func lanNotice(_ environment: [String: String], isRelease: Bool) -> String? {
+        guard isRelease else { return nil }
+        let set = ["COREVIDEO_HTTP_LAN", "COREVIDEO_OSC_LAN"].filter { environment[$0] != nil }
+        guard !set.isEmpty else { return nil }
+        return "\(set.joined(separator: ", ")) \(set.count == 1 ? "was" : "were") set, but this build listens on this Mac only (127.0.0.1); "
+            + "control from other computers needs a setting in a later version."
     }
 
     /// This process's environment under the shipped rule.
     static var current: [String: String] {
-        filtered(ProcessInfo.processInfo.environment, isRelease: RepositoryHarness.isReleaseBuild)
+        filtered(ProcessInfo.processInfo.environment, isRelease: RepositoryHarness.isReleaseBuild, arguments: CommandLine.arguments)
+    }
+
+    /// For the launch log line and Diagnostics: what this process ignored.
+    static var currentIgnoredLines: [String] {
+        ignoredLines(ProcessInfo.processInfo.environment, isRelease: RepositoryHarness.isReleaseBuild, arguments: CommandLine.arguments)
+    }
+    static var currentLanNotice: String? {
+        lanNotice(ProcessInfo.processInfo.environment, isRelease: RepositoryHarness.isReleaseBuild)
     }
 
     static func value(_ name: String) -> String? { current[name] }

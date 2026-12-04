@@ -8,9 +8,37 @@
 #include "modules/VirtualCameraPublisher.h"
 #include "rpc/JsonRpcServer.h"
 
+#include "core/BuildPolicy.h"
+#if !defined(_WIN32)
+#include "modules/HelperSignature.h"
+#include "modules/PosixExecutableLocator.h"
+#endif
+
+#include <cstring>
 #include <iostream>
 
 int main(int argc, char** argv) {
+  // What this core was built as (shipped | developer, minimum macOS, version): answered before
+  // anything else exists, then exit. The bundle and release scripts require "policy=shipped".
+  if (argc == 2 && std::strcmp(argv[1], corevideo::core::kPrintPolicyArgument) == 0) {
+    std::cout << corevideo::core::buildPolicyLine() << "\n";
+    return 0;
+  }
+#if !defined(_WIN32)
+  {
+    // A shipped core verifies its helpers' signatures (HelperSignature.h); warm the cache on a
+    // background thread now so the spawn-time check is a stat, not a verification.
+    namespace px = corevideo::modules::posix_exec;
+    const auto env = [](const char* name) { return px::acceptHelperEnvironmentPath(std::getenv(name)); };
+    const auto ffmpegDir = env("COREVIDEO_FFMPEG_BIN_DIR");
+    corevideo::modules::helper_signature::prewarm({
+        {env("COREVIDEO_ZOOM_ENGINE_PATH"), "the Zoom engine"},
+        {env("COREVIDEO_PLUGIN_HOST_PATH"), "corevideo-plugin-host"},
+        {env("COREVIDEO_CHILD_GUARD_PATH"), "corevideo-child-guard"},
+        {ffmpegDir.empty() ? std::string() : ffmpegDir + "/ffmpeg", "ffmpeg"},
+    });
+  }
+#endif
   // macOS virtual camera: this executable is also its own sink helper and
   // device probe (modules/VcamSinkHelper.h). Decided before anything else is
   // created; false on every other platform and for every ordinary launch.

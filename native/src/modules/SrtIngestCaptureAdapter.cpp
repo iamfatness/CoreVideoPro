@@ -38,6 +38,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include "modules/HelperSignature.h"
 #include "modules/PosixExecutableLocator.h"
 #endif
 
@@ -813,6 +814,13 @@ class NetworkIngestCaptureDevice final : public ICaptureDevice {
     const std::string executable = resolveFfmpegExecutable();
     int backoffMs = 500;
     while (channel->running.load()) {
+#if !defined(_WIN32)
+      if (const auto refusal = helper_signature::refusalFor(executable, "ffmpeg"); !executable.empty() && !refusal.empty()) {
+        channel->setStatus("failed", refusal);
+        sleepUnlessStopped(*channel, 2000);
+        continue;
+      }
+#endif
       if (executable.empty()) {  // a shipped core with no bundled ffmpeg: never a bare execvp
         channel->setStatus("failed", "ffmpeg-missing: CoreVideo Pro cannot find its own ffmpeg; reinstall CoreVideo Pro.");
         sleepUnlessStopped(*channel, 2000);

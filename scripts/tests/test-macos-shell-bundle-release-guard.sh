@@ -26,6 +26,7 @@ stand_in() {  # stand_in <name> dev|release
 import Foundation
 let env = ProcessInfo.processInfo.environment
 if env["COREVIDEO_SHELL_SELFCHECK"] != nil { print("self-check: PASS — stand-in"); exit(0) }
+answerPolicyStandIn("$2" == "dev" ? "developer" : "shipped")
 printHelpersStandIn("good")
 if env.keys.contains(where: { \$0.hasPrefix("COREVIDEO_SHELL_") || \$0.hasPrefix("COREVIDEO_WRITE_") }) {
     if "$2" == "dev" { print("running harness"); print("  running case"); exit(0) }
@@ -46,11 +47,18 @@ bundle() {  # bundle <shell> <sign-id or -> [args...]
     rm -f "$T/calls.log"
     PATH="$T/bin:$PATH" COREVIDEO_SIGN_IDENTITY="$id" COREVIDEO_SHELL_BIN="$shell" COREVIDEO_CAMERA_EXT_BIN="$T/camera" \
         COREVIDEO_APP_OUT="$T/out/CoreVideo Pro.app" COREVIDEO_REQUIRE_HELPERS=0 \
-        COREVIDEO_CORE_BUILD_DIR="$T/none" COREVIDEO_ENGINE_APP="$T/none/engine.app" COREVIDEO_FFMPEG_BUILT_DIR="$T/none" \
+        COREVIDEO_CORE_BUILD_DIR="${CORE_DIR_FOR_TEST:-$T/core-shipped}" COREVIDEO_ENGINE_APP="$T/none/engine.app" COREVIDEO_FFMPEG_BUILT_DIR="$T/none" \
         COREVIDEO_APP_PROFILE="$T/none/app.provisionprofile" COREVIDEO_CAMERA_PROFILE="$T/none/camera.provisionprofile" \
         scripts/make-macos-shell-bundle.sh "$@"
 }
 
+# Stand-in media cores: each answers --corevideo-print-policy (the bundle script requires "shipped").
+for p in shipped dev; do
+    mkdir -p "$T/core-$p"
+    printf 'int main(int c,char**v){if(c==2){extern int puts(const char*);puts("corevideo-native policy=%s minos=14.2 version=9.9.9");}return 0;}\n' \
+        "$( [ $p = shipped ] && echo shipped || echo developer )" >"$T/core-$p/m.c"
+    clang -o "$T/core-$p/corevideo-native" "$T/core-$p/m.c" || { echo "FAIL clang core-$p"; exit 1; }
+done
 ID="Developer ID Application: Stub Test (STUBTEAM00)"
 bundle "$T/devshell" "$ID" >"$T/dev.out" 2>&1; rc=$?
 check "a developer-build shell is REFUSED for a real-identity sign" '[ $rc -ne 0 ] && grep -q "refusing to sign" "$T/dev.out"'
@@ -60,6 +68,12 @@ check "a developer-build shell is REFUSED for notarization" '[ $rc -ne 0 ] && gr
 bundle "$T/relshell" "$ID" >"$T/rel.out" 2>&1; rc=$?
 check "a release-configuration shell passes the guard (then stops at the missing profiles, unsigned)" \
     'grep -q "release configuration verified" "$T/rel.out" && grep -q "provisioning profiles" "$T/rel.out" && ! grep -q "^codesign" "$T/calls.log" 2>/dev/null'
+CORE_DIR_FOR_TEST="$T/core-dev" bundle "$T/relshell" "$ID" >"$T/devcore.out" 2>&1; rc=$?
+check "a shipped shell with a DEVELOPER core is REFUSED for a real-identity sign, nothing signed" \
+    '[ $rc -eq 2 ] && grep -q "media core at .* is not a shipped build" "$T/devcore.out" && ! grep -q "^codesign" "$T/calls.log" 2>/dev/null'
+CORE_DIR_FOR_TEST="$T/core-shipped" bundle "$T/devshell" "$ID" >"$T/devshell-okcore.out" 2>&1; rc=$?
+check "a developer shell with a shipped core is REFUSED too" \
+    '[ $rc -eq 2 ] && grep -q "the shell at .* is not a shipped build" "$T/devshell-okcore.out" && ! grep -q "^codesign" "$T/calls.log" 2>/dev/null'
 bundle "$T/devshell" - >"$T/adhoc.out" 2>&1; rc=$?
 check "ad-hoc bundling of a developer build still works" '[ $rc -eq 0 ] && [ -x "$T/out/CoreVideo Pro.app/Contents/MacOS/CoreVideoProShell" ]'
 check "and says it is not a release build" 'grep -q "not a release build" "$T/adhoc.out"'

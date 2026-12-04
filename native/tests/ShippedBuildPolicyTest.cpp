@@ -321,3 +321,33 @@ TEST(ShippedBuildPolicy, TheChildGuardSpawnedIsTheResolvedPathInsideTheCoreDirec
   ::unsetenv("COREVIDEO_CHILD_GUARD_PATH");
   fs::remove(link, ignored);
 }
+
+TEST(ShippedBuildPolicy, AnAclThatAllowsWritingFailsTheChainLikeModeBits) {
+  auto tree = rootOwnedNdiTree();
+  EXPECT_TRUE(shipped::rootLockedChain("/usr/local/lib/libndi.dylib", tree.lstat()));
+  tree.nodes["/usr/local/lib"].aclAllowsWrite = true;
+  EXPECT_FALSE(shipped::rootLockedChain("/usr/local/lib/libndi.dylib", tree.lstat())) << "an ACL granting write on a folder";
+#if defined(__APPLE__)
+  TempTree temp;
+  const auto file = temp.file("acl-target");
+  EXPECT_FALSE(shipped::aclAllowsWrite(file.string())) << "no extended ACL";
+  ASSERT_EQ(std::system(("/bin/chmod +a 'everyone allow write' '" + file.string() + "'").c_str()), 0);
+  EXPECT_TRUE(shipped::aclAllowsWrite(file.string())) << "an everyone-allow-write ACL is seen";
+#endif
+}
+
+#if defined(__APPLE__)
+TEST(ShippedBuildPolicy, APresentButUntrustedNdiInstallIsNamedNotCalledMissing) {
+  const auto exists = [](const std::string& path) { return path == "/usr/local/lib/libndi.dylib"; };
+  const auto untrusted = [](const std::string&) -> std::optional<std::string> { return std::nullopt; };
+  const auto path = ndiUntrustedInstall(true, exists, untrusted);
+  EXPECT_EQ(path, "/usr/local/lib/libndi.dylib");
+  EXPECT_EQ(ndiRuntimeMissingWarning("missing", path),
+            "NDI is installed where other software can change it (/usr/local/lib/libndi.dylib); CoreVideo Pro will not "
+            "load it. Reinstall NDI Tools.");
+  EXPECT_EQ(ndiUntrustedInstall(false, exists, untrusted), "") << "developer builds: unchanged";
+  EXPECT_EQ(ndiUntrustedInstall(true, [](const std::string&) { return false; }, untrusted), "") << "nothing installed";
+  EXPECT_EQ(ndiRuntimeMissingWarning("missing", ""),
+            "NDI output needs the NDI runtime. Install NDI Tools from ndi.video, then restart CoreVideo Pro.");
+}
+#endif

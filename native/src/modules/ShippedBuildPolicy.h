@@ -26,6 +26,9 @@
 #include <vector>
 
 #include <sys/stat.h>
+#if defined(__APPLE__)
+#include <sys/acl.h>
+#endif
 
 namespace corevideo::modules::shipped {
 
@@ -39,14 +42,40 @@ inline constexpr bool kShippedBuild = false;
 struct PathStatus {
   uid_t uid = 0;
   mode_t mode = 0;
+  bool aclAllowsWrite = false;  // an extended ACL entry ALLOWS someone to write, add or delete here
 };
 using LstatFn = std::function<std::optional<PathStatus>(const std::string&)>;
 using RealpathFn = std::function<std::optional<std::string>(const std::string&)>;
 
+// True when an extended ACL on `path` (the entry itself, not a link target) allows any write-class right.
+inline bool aclAllowsWrite(const std::string& path) {
+#if defined(__APPLE__)
+  acl_t acl = ::acl_get_link_np(path.c_str(), ACL_TYPE_EXTENDED);
+  if (acl == nullptr) return false;  // no extended ACL
+  bool allows = false;
+  acl_entry_t entry = nullptr;
+  for (int id = ACL_FIRST_ENTRY; ::acl_get_entry(acl, id, &entry) == 0; id = ACL_NEXT_ENTRY) {
+    acl_tag_t tag;
+    if (::acl_get_tag_type(entry, &tag) != 0 || tag != ACL_EXTENDED_ALLOW) continue;
+    acl_permset_t perms = nullptr;
+    if (::acl_get_permset(entry, &perms) != 0) continue;
+    for (const acl_perm_t perm : {ACL_WRITE_DATA, ACL_APPEND_DATA, ACL_ADD_SUBDIRECTORY, ACL_DELETE_CHILD, ACL_DELETE,
+                                  ACL_WRITE_ATTRIBUTES, ACL_WRITE_EXTATTRIBUTES, ACL_WRITE_SECURITY, ACL_CHANGE_OWNER}) {
+      if (::acl_get_perm_np(perms, perm) == 1) allows = true;
+    }
+  }
+  ::acl_free(acl);
+  return allows;
+#else
+  (void)path;
+  return false;
+#endif
+}
+
 inline std::optional<PathStatus> systemLstat(const std::string& path) {
   struct stat info {};
   if (::lstat(path.c_str(), &info) != 0) return std::nullopt;
-  return PathStatus{info.st_uid, info.st_mode};
+  return PathStatus{info.st_uid, info.st_mode, aclAllowsWrite(path)};
 }
 
 inline std::optional<std::string> systemRealpath(const std::string& path) {
@@ -70,6 +99,7 @@ inline bool rootLockedChain(const std::string& path, const LstatFn& lstatFn) {
     const auto status = lstatFn(current);
     if (!status || status->uid != 0) return false;
     if (!S_ISLNK(status->mode) && (status->mode & (S_IWGRP | S_IWOTH)) != 0) return false;
+    if (status->aclAllowsWrite) return false;  // an ACL that lets someone else write is as open as the mode bits
     if (current == "/") return true;
     current = parentOf(current);
   }

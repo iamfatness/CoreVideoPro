@@ -5,6 +5,9 @@
 #include <optional>
 #include <functional>
 #include <string>
+#if !defined(_WIN32)
+#include <sys/types.h>
+#endif
 
 namespace corevideo::modules {
 
@@ -76,5 +79,10 @@ class ZoomEngineProcessClient {
   std::string instanceToken_;
   std::string lastError_;
 };
+
+#if !defined(_WIN32)
+// Starts the engine executable (close-on-exec by default, cwd "/", stdio inherited). The pid, or -errno.
+pid_t spawnZoomEngineChild(const std::string& executablePath, const std::string& instanceToken);
+#endif
 
 }  // namespace corevideo::modules

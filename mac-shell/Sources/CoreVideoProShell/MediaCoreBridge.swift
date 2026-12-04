@@ -167,6 +167,13 @@ final class MediaCoreBridge {
         let token = policy.begin()
         lineBuffer.removeAll(keepingCapacity: true)
         deliver(token) { [weak self] in self?.onStatus?(.launching) }
+        // A shipped shell launches only a core signed by its own team (HelperSignature.swift). This runs on
+        // the bridge's state queue, never the main thread.
+        if let refusal = HelperSignature.refusal(path: corePath, helperName: "its media core (corevideo-native)") {
+            let failureToken = policy.invalidate(stopped: true)
+            deliver(failureToken) { [weak self] in self?.onStatus?(.failed(refusal)) }
+            return
+        }
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: corePath)
         proc.environment = environment

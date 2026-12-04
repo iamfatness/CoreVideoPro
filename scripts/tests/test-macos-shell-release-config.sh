@@ -9,6 +9,7 @@
 #   obeys      the print-helpers mode RUNS the helper COREVIDEO_PLUGIN_HOST_PATH names (the planted script)
 #   leaks      the print-helpers mode reports the inherited COREVIDEO_ZOOM_ENGINE_PATH instead of the bundle
 #   extra      the core environment carries a variable outside the allow-list (a key-set failure)
+#   devpolicy  answers "policy=developer" to --corevideo-print-policy
 # With COREVIDEO_RELEASE_CONFIG_BIN set to a real release-configuration shell, that one is verified too.
 #
 #   scripts/tests/test-macos-shell-release-config.sh
@@ -34,6 +35,7 @@ let mode = "$2"
 if env["COREVIDEO_SHELL_SELFCHECK"] != nil {
     print(mode == "selfbad" ? "self-check: FAIL — seeded" : "self-check: PASS — stand-in"); exit(mode == "selfbad" ? 1 : 0)
 }
+answerPolicyStandIn(mode == "devpolicy" ? "developer" : "shipped")
 printHelpersStandIn(mode)
 if env.keys.contains(where: { \$0.hasPrefix("COREVIDEO_SHELL_TESTS") || \$0.hasPrefix("COREVIDEO_SHELL_TAB_SNAPSHOT") || \$0.hasPrefix("COREVIDEO_WRITE_") || \$0 == "COREVIDEO_SHELL_GRAPHICS_SNAPSHOT" || \$0 == "COREVIDEO_SHELL_LIVE_CORE" || \$0 == "COREVIDEO_SHELL_SNAPSHOT" || \$0 == "COREVIDEO_SHELL_FOOTER_SNAPSHOT" }) {
     if mode == "runs" {
@@ -49,7 +51,7 @@ SWIFT
     mv "$T/$1.swift" "$T/main.swift"; mkdir -p "$T/src-$1"; mv "$T/main.swift" "$T/standin_print.swift" "$T/src-$1/"
     swiftc -O -swift-version 5 "${FLAGS[@]}" "$T/src-$1/main.swift" "$T/src-$1/standin_print.swift" -o "$T/$1" 2>"$T/$1.err" || { cat "$T/$1.err"; echo "FAIL swiftc $1"; exit 1; }
 }
-for m in good runs chatty selfbad obeys leaks extra; do stand_in "$m" "$m"; done
+for m in good runs chatty selfbad obeys leaks extra devpolicy; do stand_in "$m" "$m"; done
 
 "$S" --verify-only "$T/good" >"$T/good.out" 2>&1; rc=$?
 check "a binary that self-checks and refuses every harness passes" '[ $rc -eq 0 ] && grep -q "release configuration verified" "$T/good.out"'
@@ -68,6 +70,16 @@ check "a binary that RUNS a planted helper named by a variable FAILS" '[ $rc -ne
 check "a binary that reports an inherited helper path FAILS" '[ $rc -ne 0 ] && grep -q "hostile value reached the printed locations" "$T/leaks.out"'
 "$S" --verify-only "$T/extra" >"$T/extra.out" 2>&1; rc=$?
 check "a core environment with a name outside the allow-list FAILS" '[ $rc -ne 0 ] && grep -q "not exactly the allow-list" "$T/extra.out"'
+"$S" --verify-only "$T/devpolicy" >"$T/devpolicy.out" 2>&1; rc=$?
+check "a shell that answers policy=developer FAILS" '[ $rc -ne 0 ] && grep -q "is not a shipped build" "$T/devpolicy.out"'
+printf '#!/bin/sh\n[ "$1" = --corevideo-print-policy ] && echo "corevideo-native policy=%s minos=14.2 version=9.9.9"\n' shipped >"$T/core-shipped"
+printf '#!/bin/sh\n[ "$1" = --corevideo-print-policy ] && echo "corevideo-native policy=%s minos=14.2 version=9.9.9"\n' developer >"$T/core-dev"
+chmod +x "$T/core-shipped" "$T/core-dev"
+"$S" --verify-only "$T/good" --core "$T/core-dev" >"$T/coredev.out" 2>&1; rc=$?
+check "a shipped shell with a developer core FAILS" '[ $rc -ne 0 ] && grep -q "media core at .* is not a shipped build" "$T/coredev.out"'
+"$S" --verify-only "$T/good" --core "$T/core-shipped" >"$T/coreok.out" 2>&1; rc=$?
+check "a shipped shell with a shipped core passes, and both policies are printed" \
+    '[ $rc -eq 0 ] && grep -q "policy: the shell answers" "$T/coreok.out" && grep -q "policy: the media core answers" "$T/coreok.out"'
 "$S" --verify-only "$T/missing" >/dev/null 2>&1; rc=$?
 check "a missing binary FAILS" '[ $rc -ne 0 ]'
 

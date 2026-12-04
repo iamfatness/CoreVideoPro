@@ -30,3 +30,10 @@ func printHelpersStandIn(_ mode: String) {
     print("print-helpers: shipped build")
     exit(0)
 }
+
+// The answer to --corevideo-print-policy (argument only), like ShellBuildPolicy in the real shell.
+func answerPolicyStandIn(_ policy: String) {
+    guard CommandLine.arguments.count == 2, CommandLine.arguments[1] == "--corevideo-print-policy" else { return }
+    print("CoreVideoProShell policy=\(policy) version=9.9.9")
+    exit(0)
+}

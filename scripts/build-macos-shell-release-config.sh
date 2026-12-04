@@ -6,8 +6,9 @@
 #   scripts/build-macos-shell-release-config.sh --scratch-path DIR [--product NAME] [--verify]
 #       swift build -c release with the shipped flags into DIR (all products unless --product);
 #       --verify then runs the checks below on DIR/release/CoreVideoProShell
-#   scripts/build-macos-shell-release-config.sh --verify-only BIN [--extra-root DIR]
-#       the checks alone, on an already built shell binary (release-macos.sh, before signing)
+#   scripts/build-macos-shell-release-config.sh --verify-only BIN [--extra-root DIR] [--core CORE]
+#       the checks alone, on an already built shell binary (release-macos.sh, before signing); with
+#       --core, the media core must also answer "policy=shipped" (the bundle and release scripts pass it)
 #   scripts/build-macos-shell-release-config.sh --print-swift-flags [ROOT HOME]
 #       the swiftc flags, one per line (default ROOT = this checkout, HOME = $HOME)
 #
@@ -164,15 +165,30 @@ verify_helpers() {  # verify_helpers <bin> <tmp>
     done
     printf '%s\n' "$out" | grep -qx "helper plugin-host: $app/Contents/Resources/corevideo-plugin-host" \
         || { printf '%s\n' "$out" >&2; die "the stand-in app's own plug-in host was not resolved (positive control)"; }
-    (cd "$t/helpers-cwd" && run_hostile 120 "$t/selfcheck.out" "$plant" COREVIDEO_SHELL_SELFCHECK=1 -- "$app/Contents/MacOS/CoreVideoProShell"); rc=$?
+    (cd "$t/helpers-cwd" && run_hostile 120 "$t/selfcheck.out" "$plant" COREVIDEO_SHELL_SELFCHECK=1 -- "$app/Contents/MacOS/CoreVideoProShell" --corevideo-noninteractive); rc=$?
     [ -e "$marker" ] && die "the self-check RAN a planted helper under hostile variables"
     [ $rc -eq 0 ] || { tail -10 "$t/selfcheck.out" >&2; die "the self-check failed under hostile variables (exit $rc)"; }
     echo "self-check under hostile helper variables: passed, no planted helper ran"
 }
 
-verify() {  # verify <bin> [extra-root]
-    local bin="$1" extra="${2:-}" t rc out var lines left
+# Both binaries say what they were built as (argument only; each exits before anything else runs).
+require_policy() {  # require_policy <bin> <expected line prefix> <what>
+    local out
+    out="$(bounded 20 "$1" --corevideo-print-policy 2>/dev/null | head -1)"
+    case "$out" in
+        "$2 policy=shipped"*) echo "policy: $3 answers \"$out\"" ;;
+        *) die "$3 at $1 is not a shipped build: it answers \"${out:-nothing}\" to --corevideo-print-policy (want \"$2 policy=shipped ...\")" ;;
+    esac
+}
+
+verify() {  # verify <bin> [extra-root] [core]
+    local bin="$1" extra="${2:-}" core="${3:-}" t rc out var lines left
     [ -x "$bin" ] || die "no shell binary at $bin"
+    require_policy "$bin" CoreVideoProShell "the shell"
+    if [ -n "$core" ]; then
+        [ -x "$core" ] || die "no media core at $core to check"
+        require_policy "$core" corevideo-native "the media core"
+    fi
     t="$(mktemp -d "${TMPDIR:-/tmp}/cvp-release-verify.XXXXXX")"; t="$(cd "$t" && pwd -P)"
     VERIFY_TMP="$t"; trap 'rm -rf "$VERIFY_TMP"' EXIT
 
@@ -182,13 +198,15 @@ verify() {  # verify <bin> [extra-root]
     mkdir -p "$t/selfcheck" "$t/home" "$t/state"
     local real_home="$HOME"
     export COREVIDEO_STATE_ROOT="$t/state" CFFIXED_USER_HOME="$t/home" HOME="$t/home"
-    out="$(cd "$t/selfcheck" && COREVIDEO_SHELL_SELFCHECK=1 bounded 120 "$bin" 2>&1)"; rc=$?
+    # A shipped build runs a non-interactive mode only with --corevideo-noninteractive (a variable alone is
+    # ignored, so a stray login variable cannot stop the app opening): the checks pass it.
+    out="$(cd "$t/selfcheck" && COREVIDEO_SHELL_SELFCHECK=1 bounded 120 "$bin" --corevideo-noninteractive 2>&1)"; rc=$?
     printf '%s\n' "$out" | grep "self-check:" | tail -1
     [ $rc -eq 0 ] || { printf '%s\n' "$out" | tail -20 >&2; die "the self-check failed on the release binary (exit $rc)"; }
 
     for var in "${HARNESS_ENTRY_POINTS[@]}"; do
         rm -rf "$t/cwd"; mkdir -p "$t/cwd/a/b/c/d"
-        out="$(cd "$t/cwd/a/b/c/d" && export "$var=$t/cwd/out" && bounded 30 "$bin" 2>&1)"; rc=$?
+        out="$(cd "$t/cwd/a/b/c/d" && export "$var=$t/cwd/out" && bounded 30 "$bin" --corevideo-noninteractive 2>&1)"; rc=$?
         lines="$(printf '%s\n' "$out" | sed '/^$/d' | wc -l | tr -d ' ')"
         left="$(find "$t/cwd" -mindepth 1 -not -path "$t/cwd/a" -not -path "$t/cwd/a/b" -not -path "$t/cwd/a/b/c" -not -path "$t/cwd/a/b/c/d" | head -3)"
         if [ $rc -ne 2 ] || [ "$lines" != 1 ] || [ -n "$left" ]; then
@@ -209,7 +227,7 @@ verify() {  # verify <bin> [extra-root]
     echo "release configuration verified: $bin"
 }
 
-SCRATCH=""; PRODUCT=""; DO_VERIFY=0; VERIFY_ONLY=""; EXTRA_ROOT=""
+SCRATCH=""; PRODUCT=""; DO_VERIFY=0; VERIFY_ONLY=""; EXTRA_ROOT=""; CORE_BIN=""
 while [ $# -gt 0 ]; do
     case "$1" in
         --print-swift-flags) swift_flags "${2:-$ROOT}" "${3:-$HOME}"; exit $? ;;
@@ -218,10 +236,11 @@ while [ $# -gt 0 ]; do
         --verify) DO_VERIFY=1; shift ;;
         --verify-only) VERIFY_ONLY="${2:?--verify-only needs a binary}"; shift 2 ;;
         --extra-root) EXTRA_ROOT="${2:?--extra-root needs a directory}"; shift 2 ;;
+        --core) CORE_BIN="${2:?--core needs a binary}"; shift 2 ;;
         *) echo "error: unknown argument '$1'" >&2; exit 2 ;;
     esac
 done
-if [ -n "$VERIFY_ONLY" ]; then verify "$VERIFY_ONLY" "$EXTRA_ROOT"; exit $?; fi
+if [ -n "$VERIFY_ONLY" ]; then verify "$VERIFY_ONLY" "$EXTRA_ROOT" "$CORE_BIN"; exit $?; fi
 [ -n "$SCRATCH" ] || { echo "usage: $0 --scratch-path DIR [--product NAME] [--verify] | --verify-only BIN | --print-swift-flags" >&2; exit 2; }
 
 FLAGS=()

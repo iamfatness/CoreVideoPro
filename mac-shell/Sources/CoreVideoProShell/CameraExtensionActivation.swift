@@ -293,7 +293,9 @@ final class FreshProcessCameraDeviceProbe: CameraDeviceProbing {
 
     private func read(within limit: TimeInterval) -> CameraDeviceStatus {
         let result: Result<String, ProbeError>
-        if let path = executable() {
+        if let path = executable(), let refusal = Self.signatureRefusal(path) {
+            result = .failure(ProbeError(refusal))
+        } else if let path = executable() {
             result = Self.run(path, arguments, timeout: limit)
         } else {
             result = .failure(ProbeError("no core executable to ask"))
@@ -322,6 +324,15 @@ final class FreshProcessCameraDeviceProbe: CameraDeviceProbing {
             if Thread.isMainThread { ShellLog.write(line) } else { DispatchQueue.main.async { ShellLog.write(line) } }
         }
         return .unreadable(why)
+    }
+
+    /// The core's signature (HelperSignature.swift). Off the main thread it verifies; on it (quickRead) it
+    /// uses only a cached verdict and, on a miss, verifies in the background and reports "not checked yet".
+    static func signatureRefusal(_ path: String) -> String? {
+        guard Thread.isMainThread else { return HelperSignature.refusal(path: path, helperName: "its media core (corevideo-native)") }
+        if let cached = HelperSignature.cachedVerdictOnly(path: path) { return cached }
+        DispatchQueue.global(qos: .utility).async { _ = HelperSignature.refusal(path: path, helperName: "its media core (corevideo-native)") }
+        return "the core's signature is still being checked"
     }
 
     struct ProbeError: Error {

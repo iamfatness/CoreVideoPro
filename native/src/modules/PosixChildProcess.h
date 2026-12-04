@@ -29,6 +29,7 @@
 
 #if !defined(_WIN32)
 
+#include "modules/HelperSignature.h"
 #include "modules/PosixExecutableLocator.h"
 
 #include <cerrno>
@@ -37,6 +38,8 @@
 #include <cstdlib>
 #include <mutex>
 #include <spawn.h>
+#include <cstdio>
+#include <filesystem>
 #include <string>
 #include <thread>
 #include <vector>
@@ -63,17 +66,25 @@ struct SpawnRequest {
   std::string executable;              // absolute path of the target
   std::vector<std::string> arguments;  // argv[1..]
   std::vector<FdMapping> fds;          // every descriptor besides 1/2; fd 0 is /dev/null unless mapped
+  // "" = descriptor 1 / 2 comes from `fds` when mapped there, else is inherited from this process.
   std::string stdoutPath = "/dev/null";
   std::string stderrPath = "/dev/null";
   // "" = resolveChildGuard(); still "" = run unguarded (reported). An explicit
   // path that is not executable is an error, never a silent unguarded child.
   std::string guardExecutable;
+  // false: never wrap in the child guard (the Zoom engine, the plug-in scan: they did not have one).
+  bool guard = true;
+  // false: the child stays in this process's group (the engine and the scan always did).
+  bool newProcessGroup = true;
+  // "" = inherit this process's working directory.
+  std::string workingDirectory;
 };
 
 struct SpawnResult {
   pid_t pid = 0;         // the guard's pid when guarded (also the process group id)
   bool guarded = false;
   int error = 0;         // errno-style, when pid == 0
+  std::string refusal;   // the operator sentence when a helper's signature was refused (error EPERM)
 };
 
 inline constexpr const char* kChildGuardName = "corevideo-child-guard";
@@ -110,8 +121,10 @@ inline int lifelineReadFd() {
 
 inline SpawnResult spawn(const SpawnRequest& request) {
   SpawnResult result;
-  std::string guard = request.guardExecutable;
-  if (!guard.empty()) {
+  std::string guard = request.guard ? request.guardExecutable : std::string();
+  if (!request.guard) {
+    // unguarded by request
+  } else if (!guard.empty()) {
     if (!posix_exec::isExecutableFile(guard)) {
       result.error = ENOENT;
       return result;
@@ -120,13 +133,25 @@ inline SpawnResult spawn(const SpawnRequest& request) {
     guard = resolveChildGuard();
   }
   const bool guarded = !guard.empty();
+  // A shipped core runs only helpers signed like itself (HelperSignature.h); refused = not started.
+  for (const auto& helper : guarded ? std::vector<std::string>{guard, request.executable}
+                                    : std::vector<std::string>{request.executable}) {
+    const auto name = std::filesystem::path(helper).filename().string();
+    if (auto refusal = helper_signature::refusalFor(helper, name); !refusal.empty()) {
+      std::fprintf(stderr, "[helper-signature] %s\n", refusal.c_str());
+      result.error = EPERM;
+      result.refusal = std::move(refusal);
+      return result;
+    }
+  }
   const int lifeline = guarded ? lifelineReadFd() : -1;
   if (guarded && lifeline < 0) {
     result.error = EMFILE;
     return result;
   }
   for (const auto& mapping : request.fds) {
-    if (mapping.childFd == 1 || mapping.childFd == 2 || (guarded && mapping.childFd == kLifelineChildFd)) {
+    if ((mapping.childFd == 1 && !request.stdoutPath.empty()) || (mapping.childFd == 2 && !request.stderrPath.empty())
+        || (guarded && mapping.childFd == kLifelineChildFd)) {
       result.error = EINVAL;
       return result;
     }
@@ -136,7 +161,7 @@ inline SpawnResult spawn(const SpawnRequest& request) {
   posix_spawn_file_actions_init(&actions);
   posix_spawnattr_t attributes;
   posix_spawnattr_init(&attributes);
-  short flags = POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF;
+  short flags = (request.newProcessGroup ? POSIX_SPAWN_SETPGROUP : 0) | POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF;
 #if defined(__APPLE__)
   flags |= POSIX_SPAWN_CLOEXEC_DEFAULT;
 #endif
@@ -153,8 +178,12 @@ inline SpawnResult spawn(const SpawnRequest& request) {
 
   std::vector<FdMapping> mappings = request.fds;
   if (guarded) mappings.push_back({lifeline, kLifelineChildFd});
-  bool stdinMapped = false;
-  for (const auto& mapping : mappings) stdinMapped = stdinMapped || mapping.childFd == 0;
+  bool stdinMapped = false, stdoutMapped = false, stderrMapped = false;
+  for (const auto& mapping : mappings) {
+    stdinMapped = stdinMapped || mapping.childFd == 0;
+    stdoutMapped = stdoutMapped || mapping.childFd == 1;
+    stderrMapped = stderrMapped || mapping.childFd == 2;
+  }
 
 #if defined(__GLIBC__) && (__GLIBC__ > 2 || (__GLIBC__ == 2 && __GLIBC_MINOR__ >= 34))
 #define COREVIDEO_SPAWN_CLOSEFROM 1
@@ -190,8 +219,25 @@ inline SpawnResult spawn(const SpawnRequest& request) {
     posix_spawn_file_actions_adddup2(&actions, mapping.parentFd, mapping.childFd);
   }
   if (!stdinMapped) posix_spawn_file_actions_addopen(&actions, 0, "/dev/null", O_RDONLY, 0);
-  posix_spawn_file_actions_addopen(&actions, 1, request.stdoutPath.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
-  posix_spawn_file_actions_addopen(&actions, 2, request.stderrPath.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+  if (!request.stdoutPath.empty()) {
+    posix_spawn_file_actions_addopen(&actions, 1, request.stdoutPath.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+  } else if (!stdoutMapped) {
+#if defined(__APPLE__)
+    posix_spawn_file_actions_addinherit_np(&actions, 1);  // CLOEXEC_DEFAULT closes it otherwise
+#endif
+  }
+  if (!request.stderrPath.empty()) {
+    posix_spawn_file_actions_addopen(&actions, 2, request.stderrPath.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+  } else if (!stderrMapped) {
+#if defined(__APPLE__)
+    posix_spawn_file_actions_addinherit_np(&actions, 2);
+#endif
+  }
+  if (!request.workingDirectory.empty()) {
+#if defined(__APPLE__) || (defined(__GLIBC__) && (__GLIBC__ > 2 || (__GLIBC__ == 2 && __GLIBC_MINOR__ >= 29)))
+    posix_spawn_file_actions_addchdir_np(&actions, request.workingDirectory.c_str());
+#endif
+  }
 #if defined(COREVIDEO_SPAWN_CLOSEFROM)
   // glibc ignores a close action on an in-range descriptor that is not open.
   for (int fd = 3; fd <= highestTarget; ++fd) {
