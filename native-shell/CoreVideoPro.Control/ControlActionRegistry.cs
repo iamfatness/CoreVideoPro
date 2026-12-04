@@ -49,6 +49,17 @@ public static class ControlActionRegistry
                     new ControlParam("displayName", s, false, "Optional participant display name"),
                     new ControlParam("webinar", b, false, "Join as a webinar attendee")
                 }),
+            new("zoom.speaker.status", "Speaker director status", "Read the directed shot, candidate, previous speaker, manual hold and timing."),
+            new("zoom.speaker.hold", "Hold a guest", "Hold a show guest on all active-speaker layers, including Program.",
+                new[] { new ControlParam("participantId", s, true, "Current Zoom guest ID") }),
+            new("zoom.speaker.exclude", "Exclude guest from active speaker", "Exclude this meeting guest from all active-speaker layers.",
+                new[] { new ControlParam("participantId", s, true, "Current Zoom guest ID") }),
+            new("zoom.speaker.include", "Allow guest in active speaker", "Remove an individual meeting exclusion.",
+                new[] { new ControlParam("participantId", s, true, "Current Zoom guest ID") }),
+            new("zoom.speaker.follow", "Resume speaker follow", "Release the manual hold on active-speaker layers."),
+            new("zoom.speaker.timing", "Set speaker timing", "Set speech stability and minimum shot duration for active-speaker layers.",
+                new[] { new ControlParam("sensitivityMs", i, true, "0–10000 ms"), new ControlParam("holdMs", i, true, "0–30000 ms") }),
+            new("zoom.share.cue", "Cue Zoom share", "Cue the first scene with a visible Zoom share to Preview."),
             new("zoom.leave", "Leave Zoom", "Leave the current embedded Zoom meeting."),
 
             // ---- Transport --------------------------------------------------------------

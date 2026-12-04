@@ -1049,6 +1049,8 @@ public sealed record NativeMediaCoreStateSnapshot
     public string? BreakoutRoomId { get; init; }
     /// <summary>Optional wire field: active breakout room label.</summary>
     public string? BreakoutRoomName { get; init; }
+    public NativeScreenShareState? ScreenShare { get; init; }
+    public NativeSpeakerControlState? SpeakerControl { get; init; }
     /// <summary>Live Zoom roster from media-core sync when the engine is connected.</summary>
     public string? ActiveSpeakerId { get; init; }
     public IReadOnlyList<RawParticipantEvent> Participants { get; init; } = [];
@@ -1151,3 +1153,8 @@ public static class NativeMediaCoreProfileValidator
         };
     }
 }
+
+public sealed record NativeScreenShareState(string? LiveFrameKey, string? HeldSceneId, bool Holding);
+
+public sealed record NativeSpeakerControlState(long Serial, string Error, string HeldGuest, string RawSpeaker,
+    string DirectedSpeaker, string Candidate, string LastSpeaker, int SensitivityMs, int HoldMs);

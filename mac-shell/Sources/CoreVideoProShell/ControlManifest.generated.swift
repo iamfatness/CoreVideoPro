@@ -24,6 +24,36 @@ enum ControlManifestGenerated {
             ]),
             availability: .supported),
         ControlManifestEntry(
+            action: ControlAction(id: "zoom.speaker.status", title: "Speaker director status", description: "Read the directed shot, candidate, previous speaker, manual hold and timing.", params: []),
+            availability: .blocked(workstream: "RC2", label: "Remote control: session and inputs")),
+        ControlManifestEntry(
+            action: ControlAction(id: "zoom.speaker.hold", title: "Hold a guest", description: "Hold a show guest on all active-speaker layers, including Program.", params: [
+                ControlParam(name: "participantId", type: .string, required: true, description: "Current Zoom guest ID"),
+            ]),
+            availability: .blocked(workstream: "RC2", label: "Remote control: session and inputs")),
+        ControlManifestEntry(
+            action: ControlAction(id: "zoom.speaker.exclude", title: "Exclude guest from active speaker", description: "Exclude this meeting guest from all active-speaker layers.", params: [
+                ControlParam(name: "participantId", type: .string, required: true, description: "Current Zoom guest ID"),
+            ]),
+            availability: .blocked(workstream: "RC2", label: "Remote control: session and inputs")),
+        ControlManifestEntry(
+            action: ControlAction(id: "zoom.speaker.include", title: "Allow guest in active speaker", description: "Remove an individual meeting exclusion.", params: [
+                ControlParam(name: "participantId", type: .string, required: true, description: "Current Zoom guest ID"),
+            ]),
+            availability: .blocked(workstream: "RC2", label: "Remote control: session and inputs")),
+        ControlManifestEntry(
+            action: ControlAction(id: "zoom.speaker.follow", title: "Resume speaker follow", description: "Release the manual hold on active-speaker layers.", params: []),
+            availability: .blocked(workstream: "RC2", label: "Remote control: session and inputs")),
+        ControlManifestEntry(
+            action: ControlAction(id: "zoom.speaker.timing", title: "Set speaker timing", description: "Set speech stability and minimum shot duration for active-speaker layers.", params: [
+                ControlParam(name: "sensitivityMs", type: .int, required: true, description: "0–10000 ms"),
+                ControlParam(name: "holdMs", type: .int, required: true, description: "0–30000 ms"),
+            ]),
+            availability: .blocked(workstream: "RC2", label: "Remote control: session and inputs")),
+        ControlManifestEntry(
+            action: ControlAction(id: "zoom.share.cue", title: "Cue Zoom share", description: "Cue the first scene with a visible Zoom share to Preview.", params: []),
+            availability: .blocked(workstream: "RC2", label: "Remote control: session and inputs")),
+        ControlManifestEntry(
             action: ControlAction(id: "zoom.leave", title: "Leave Zoom", description: "Leave the current embedded Zoom meeting.", params: []),
             availability: .supported),
         ControlManifestEntry(

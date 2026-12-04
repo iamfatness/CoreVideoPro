@@ -60,6 +60,8 @@ param(
   # Up to 8 moving test patterns as extra wall tiles ("Tile Test 1".."N"): RTMP ingest listeners on 127.0.0.1 in the COPIED
   # roster only, published by ffmpeg processes this script starts and stops (outputs-drill-tilenames-lib.ps1 says why RTMP, not SRT).
   [ValidateRange(0, 8)][int]$FillWallWithTestPatterns = 0,
+  # Optional previously verified bot roster (people.json) for the Zoom scene checks.
+  [string]$ZoomSceneBotRoster,
   [switch]$DryRun
 )
 $ErrorActionPreference = 'Stop'
@@ -203,6 +205,10 @@ try {
     if ($patternPlan.Note) { $script:context.notes += $patternPlan.Note }
   }
   $copy = Copy-TnOwnerShow -Plan $plan -Stamps $ownerBefore -RecordingFolder (Join-Path $Out 'recordings') -Out $Out -Patterns $patterns
+  if ($ZoomSceneBotRoster) {
+    . (Join-Path $PSScriptRoot 'zoom-scene-drill.ps1')
+    Add-ZoomDrillScene -CopiedPreferences $isolatedProfile.PreferencesPath
+  }
   if ($patterns.Count) {
     $rtmpStore = Join-Path $isolatedProfile.AppDataRoot 'rtmp-ingest-sources.json'
     [IO.File]::WriteAllText($rtmpStore, (New-TnRtmpIngestStoreJson -Patterns $patterns), [Text.UTF8Encoding]::new($false))
@@ -318,6 +324,10 @@ try {
       if (([DateTime]::UtcNow - $script:lastLog).TotalSeconds -ge 15) { $script:lastLog = [DateTime]::UtcNow; Write-TnLog "In the meeting: $($script:people.Count) participant(s), $eligibleNow eligible" }
       $eligibleNow -ge $MinimumEligible
     }
+    if ($ZoomSceneBotRoster) {
+      $allowedBots = @((Get-Content -Raw -LiteralPath $ZoomSceneBotRoster | ConvertFrom-Json) | Where-Object { !$_.isMe -and $_.videoOn } | ForEach-Object { $_.name })
+      Assert-ZoomDrillBots $script:people $allowedBots
+    }
     $script:context.people = $script:people
     Write-DrillJsonFile -Path (Join-Path $Out 'people.json') -Value @($script:people)
     $eligible = @(Get-TnEligiblePeople $script:people)
@@ -342,6 +352,7 @@ try {
     $script:shotIndex = 0
     $capture = {
       param([string]$Name)
+      if ($ZoomSceneBotRoster) { Assert-ZoomDrillBots @(Get-TnPeople (Get-TnEnvelope).snapshot) $allowedBots }
       $stem = '{0:D2}-{1}' -f $script:shotIndex, $Name; $script:shotIndex++
       $relative = "screenshots\$stem.png"
       $ErrorActionPreference = 'Continue'
@@ -379,6 +390,10 @@ try {
     }
     $baseline = & $capture 'before-cut'
     $script:context.notes += "Baseline before the cut: $($baseline.Screenshot) (Program scene '$($baseline.State.nativeActiveSceneId)')."
+
+    if ($ZoomSceneBotRoster) {
+      Test-ZoomDrillScene -Allowed $allowedBots -Capture $capture
+    }
 
     # ------------------------------------------------------------ the owner's steps
     $action = $null

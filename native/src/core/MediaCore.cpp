@@ -718,7 +718,13 @@ std::string MediaCore::followSpeakerForRoutes(const std::vector<modules::VideoFr
     epoch = zoomStubEpoch_;
   }
   followSpeakerHold_.observe(epoch, current);
-  return followSpeakerHold_.pick([&videoFrames](const std::string& id) {
+  return followSpeakerHold_.pick([this, &videoFrames](const std::string& id) {
+    // A fixed host camera can stay warm after the operator excludes it. That frame
+    // must never bring the host back through the director's previous-shot fallback.
+    if (std::any_of(renderEngineInputs_.floorRoster.begin(), renderEngineInputs_.floorRoster.end(),
+                    [&id](const auto& p) {
+                      return (p.isHost || p.isMe || p.directorExcluded) && std::to_string(p.id) == id;
+                    })) return false;
     return std::any_of(videoFrames.begin(), videoFrames.end(), [&id](const modules::VideoFrame& frame) {
       return frame.participantId == id && frame.hasContent();
     });

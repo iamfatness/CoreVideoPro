@@ -16,6 +16,12 @@ public sealed partial class StudioWorkspace
         if (sender is FrameworkElement { Tag: string id }) ViewModel?.EditTiles(id);
     }
 
+    private async void OnOpenSpeakerDirector(object sender, Microsoft.UI.Xaml.RoutedEventArgs e)
+    {
+        if (ViewModel is { } studio && XamlRoot is { } root)
+            await CoreVideoPro.WinUI.Controls.SpeakerDirectorDialog.ShowForAsync(studio, root);
+    }
+
     /// <summary>P6 Task 11: the Scene menu on a rail button, rebuilt from the scene's row on every Opening.</summary>
     private void OnSceneMenuOpening(object? sender, object e)
     {

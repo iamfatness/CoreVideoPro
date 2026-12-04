@@ -297,7 +297,12 @@
       "control": "include"
     },
     "screenShare": {
-      "typed": "omit",
+      "typed": "include",
+      "qualification": "include",
+      "control": "include"
+    },
+    "speakerControl": {
+      "typed": "include",
       "qualification": "include",
       "control": "include"
     },

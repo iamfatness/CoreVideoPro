@@ -79,6 +79,8 @@ class ZoomEngineRuntimeState {
  public:
   void apply(const ZoomEngineEvent& event);
   void apply(const ZoomEngineEvent& event, std::uint64_t nowMs);
+  void applySpeakerControl(const rpc::Json& request, std::uint64_t nowMs);
+  rpc::Json speakerControlStatus() const;
   void advanceActiveSpeaker(std::uint64_t nowMs);
   // #478 R1: restrict speaker direction to the shell's source set (see
   // ZoomActiveSpeakerDirector). `active == false` lifts the restriction.
@@ -178,7 +180,13 @@ class ZoomEngineRuntimeState {
   std::map<std::string, ZoomEngineSubscriptionStats> subscriptionStats_;
   std::vector<std::string> events_;
   std::vector<std::string> warnings_;
+  void refreshSpeakerExclusions();
+  std::vector<uint32_t> policySpeakerExclusions_;
+  std::map<uint32_t, uint64_t> operatorSpeakerExclusions_;
   ZoomActiveSpeakerDirector speakerDirector_;
+  std::uint64_t speakerRequest_ = 0;
+  std::uint64_t heldSourceGeneration_ = 0;
+  std::string speakerControlError_;
 };
 
 }  // namespace corevideo::modules

@@ -1194,6 +1194,7 @@ rpc::Json CoreStateCapture::sessionState(const rpc::Json& engineCapture) const {
   if (zoomCapture.get("rosterEpoch")) {
     state.emplace("rosterEpoch", *zoomCapture.get("rosterEpoch"));
   }
+  if (const auto* speaker = zoomCapture.get("speakerControl")) state.emplace("speakerControl", *speaker);
   if (zoomCapture.get("rosterRevision")) {
     state.emplace("rosterRevision", *zoomCapture.get("rosterRevision"));
   }

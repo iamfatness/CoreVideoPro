@@ -1271,7 +1271,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
 
     public int CamerasOnCount => RoomVideoParticipants.Count;
 
-    public string ScreenShareLabel => RoomVideoParticipants.Any(p => p.IsScreenSharing) ? "Active" : "Off";
+    public string ScreenShareLabel => RoomParticipantsForInputs.Any(p => p.IsScreenSharing) ? "Active" : "Off";
 
     public string AutoProductionReason => MagicScene.Recommendation.Reason;
 
@@ -9002,6 +9002,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
             new ZoomMediaSpinePayloadBuilder.BuildInput
             {
                 Participants = participants,
+                DirectorExcludedParticipantIds = ReservedSpeakerParticipants(),
                 Recording = RecordingRequested,
                 SelectedBreakoutRoomId = _currentRoomId,
                 EngineRunning = ZoomCaptureSubscribed,
@@ -9029,6 +9030,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
                 Multiview = multiview
             };
         var payload = ZoomMediaSpinePayloadBuilder.Build(input);
+        AddSpeakerControlRequest(payload, nativeSnapshot);
         if (_bridge.Supervisor.Hosted && EngineHostSpineIntent.From(input, nativeSnapshot) is { } intent)
             payload[EngineHostSpineIntent.CommandKey] = intent;
 
@@ -9172,7 +9174,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
         if(previewSceneRoutes.Count==0&&PreviewScene.DynamicGallery is null)
             previewSceneRoutes.Add(BuildSceneRouteWire(SceneWorkspacePolicy.EmptySceneRoute(PreviewScene.Id),[],false));
 
-        var participants = RoomVideoParticipants
+        var participants = RoomParticipantsForInputs
             .Select(participant => new MediaCoreParticipantWire(
                 participant.Id,
                 participant.Name,
@@ -10841,6 +10843,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
         _applyingProductionPatch = true;
         try
         {
+        ObserveShareHold();
         ApplyCaptionAndLowerThirdPatch(patch);
 
         ApplyOutputLifecyclePatch(patch);
@@ -11076,6 +11079,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
         SrT("multiviewGrid");
         OnPropertyChanged(nameof(CamerasOnCount));
         OnPropertyChanged(nameof(ScreenShareLabel));
+        RefreshShareCue();
         SchedulePreviewRoutingRefresh();
         SrT("previewRouting");
         RefreshProductionReadouts();
@@ -11182,6 +11186,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
         RefreshMultiviewGridTiles();
         OnPropertyChanged(nameof(CamerasOnCount));
         OnPropertyChanged(nameof(ScreenShareLabel));
+        RefreshShareCue();
         SchedulePreviewRoutingRefresh();
         RefreshProductionReadouts();
     }
@@ -13255,6 +13260,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
             .ToList();
         OnPropertyChanged(nameof(SceneItems));
         OnPropertyChanged(nameof(SceneRailDisplaySummary));
+        RefreshShareCue();
     }
 
     private static bool IsInternalMultiviewSoloScene(string sceneId) =>
@@ -13765,7 +13771,8 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
             RoomVideoParticipants);
 
         PreviewRouteWarnings = SceneRoutingService
-            .GetRouteWarnings(scene, workingRoutes, RoomVideoParticipants)
+            .GetRouteWarnings(scene, workingRoutes, RoomVideoParticipants, HoldingProgramShare(scene.Id),
+                RoomParticipantsForInputs.Any(p => p.IsScreenSharing))
             .Take(3)
             .ToList();
 
@@ -13897,6 +13904,14 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
         // holds the production role. No holder (or holder left) -> ParticipantId
         // stays null and the layer renders the placeholder slate, exactly like
         // a fixed route to an absent participant.
+        if (route.Mode is SourceRouteMode.ActiveSpeaker or SourceRouteMode.ScreenShare)
+        {
+            // Older show files can retain a slot or person when a layer is switched to automatic.
+            resolved.ShowInputSlotNumber = null;
+            resolved.ParticipantId = null;
+            resolved.CaptureDeviceId = null;
+            resolved.ProductionRoleId = null;
+        }
         if (!string.IsNullOrWhiteSpace(resolved.ProductionRoleId))
         {
             resolved.ParticipantId = _participantProductionRoles
@@ -13910,16 +13925,14 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
         // default Speaker + Slides scene immediately testable by resolving its transient
         // role routes to assigned local camera/screen inputs. The stored scene remains
         // role-based and takes over normally once Zoom video participants are present.
-        if (ShowInputRosterService.TryApplyStandaloneRoleFallback(
-                resolved,
-                ShowInputs,
-                RoomVideoParticipants))
+        if (!Settings.IsInMeeting && _bridge.LastSnapshot?.MeetingState != "in_meeting" &&
+            ShowInputRosterService.TryApplyStandaloneRoleFallback(resolved, ShowInputs, RoomParticipantsForInputs))
         {
             ApplyKnownColorGradeToRoute(resolved);
             return resolved;
         }
 
-        if (route.ShowInputSlotNumber is not { } slotNumber ||
+        if (resolved.ShowInputSlotNumber is not { } slotNumber ||
             ShowInputs.FirstOrDefault(slot => slot.SlotNumber == slotNumber) is not { } slot ||
             !slot.IsAssigned)
         {

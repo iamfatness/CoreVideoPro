@@ -506,6 +506,16 @@ rpc::Json ZoomEngineRuntime::syncSpine(const rpc::Json& payload, double elapsedM
     }
     state_.setSpeakerExclusions(std::move(excludedIds), monotonicMs());
   }
+  if (const auto* control = payload.get("speakerControl"); control && !payload.get("captureRefresh")) {
+    const auto epoch = std::to_string(processGeneration_) + ":" +
+                       std::to_string(state_.meetingGeneration()) + ":" + instanceToken_;
+    const auto nowUtc = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+    const auto expires = control->getNumber("expiresAtMs", 0);
+    if (control->getString("rosterEpoch") == epoch && state_.meetingGeneration() != 0 &&
+        expires >= nowUtc && expires <= nowUtc + 10000)
+      state_.applySpeakerControl(*control, monotonicMs());
+  }
   const rpc::Json* subscriptions = payload.get("subscriptions");
   if (process_ && process_->running() && subscriptions && subscriptions->isArray()) {
     // Build THIS tick's desired subscription set, sending a subscribe command ONLY
@@ -1585,6 +1595,7 @@ rpc::Json ZoomEngineRuntime::rawCaptureSnapshotLocked() {
                           std::to_string(snapshot.meetingGeneration) + ":" + instanceToken_},
       {"rosterRevision", static_cast<double>(snapshot.rosterRevision)},
       {"captureGeneration", captureRequested_ ? std::to_string(captureGeneration_) : ""},
+      {"speakerControl", state_.speakerControlStatus()},
       {"tick", fallbackTick_},
       // Engine-reported truth (raw_media_status events), NOT the last command
       // sent: the shell's Capture state/status reads this.

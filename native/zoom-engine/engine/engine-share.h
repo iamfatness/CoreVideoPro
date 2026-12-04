@@ -9,6 +9,7 @@
 #include <mutex>
 #include <string>
 #include <unordered_map>
+#include <vector>
 
 #include <meeting_service_interface.h>
 #if __has_include(<meeting_service_components/meeting_sharing_interface.h>)
@@ -78,6 +79,17 @@ private:
         uint64_t frame_count = 0;
     };
 
+    // subscribe() can call the delegate before it returns. Keep the latest such
+    // picture until the SDK confirms the subscription, then release its memory.
+    struct PendingSlide {
+        uint32_t width = 0, height = 0;
+        bool limited = false;
+        std::vector<uint8_t> pixels;
+    };
+    uint32_t m_subscribing_source_id = 0;
+    PendingSlide m_pending_slide;
+    void publish_frame_locked(uint32_t w, uint32_t h, uint32_t source_id, bool limited,
+                              const uint8_t* y, const uint8_t* u, const uint8_t* v);
     uint32_t active_share_source_id(uint32_t *user_id, std::unique_lock<std::mutex> &lock);
     void subscribe_active_share_locked(const char *reason, std::unique_lock<std::mutex> &lock);
     bool subscribe_to_locked(uint32_t share_source_id, const char *reason, std::unique_lock<std::mutex> &lock);

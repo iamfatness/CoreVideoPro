@@ -336,8 +336,14 @@
                     <StackPanel Spacing="2">
                         <TextBlock Text="Scenes" FontWeight="SemiBold" FontSize="14"
                                    Foreground="{StaticResource StudioTextBrush}" />
+                        <Button Content="Speaker director" Click="OnOpenSpeakerDirector" ToolTipService.ToolTip="Manage every active-speaker layer"/>
                     </StackPanel>
 
+                    <StackPanel Grid.Row="1" Spacing="4" Visibility="{x:Bind ViewModel.HasZoomSharePrompt, Mode=OneWay}">
+                        <TextBlock Text="{x:Bind ViewModel.ZoomShareMessage, Mode=OneWay}" TextWrapping="Wrap"/>
+                        <Button Content="{x:Bind ViewModel.ZoomShareCueLabel, Mode=OneWay}" Command="{x:Bind ViewModel.CueZoomShareCommand}"
+                                Visibility="{x:Bind ViewModel.CanCueZoomShare, Mode=OneWay}" AutomationProperties.Name="Cue Zoom share scene to Preview"/>
+                    </StackPanel>
                     <ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Auto">
                         <ItemsRepeater ItemsSource="{x:Bind ViewModel.SceneItems, Mode=OneWay}">
                             <ItemsRepeater.Layout>

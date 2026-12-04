@@ -13,6 +13,13 @@
   },
   "actions": [
     {"id": "zoom.join", "mac": "supported"},
+    {"id": "zoom.speaker.status", "mac": "blocked", "blockedOn": "RC2"},
+    {"id": "zoom.speaker.hold", "mac": "blocked", "blockedOn": "RC2"},
+    {"id": "zoom.speaker.exclude", "mac": "blocked", "blockedOn": "RC2"},
+    {"id": "zoom.speaker.include", "mac": "blocked", "blockedOn": "RC2"},
+    {"id": "zoom.speaker.follow", "mac": "blocked", "blockedOn": "RC2"},
+    {"id": "zoom.speaker.timing", "mac": "blocked", "blockedOn": "RC2"},
+    {"id": "zoom.share.cue", "mac": "blocked", "blockedOn": "RC2"},
     {"id": "zoom.leave", "mac": "supported"},
     {"id": "transport.ftb.toggle", "mac": "supported"},
     {"id": "transport.ftb.set", "mac": "supported"},

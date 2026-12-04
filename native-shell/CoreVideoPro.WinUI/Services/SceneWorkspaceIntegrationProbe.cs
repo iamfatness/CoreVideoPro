@@ -49,6 +49,36 @@ internal static class SceneWorkspaceIntegrationProbe
                 await ReviewImageWriter.SaveAsync(page,Path.Combine(reviewDirectory,$"scene-{template}.png"));
         }
         checks.Add("compiled starter chooser creates distinct stable Inputs and explicit screen share, persists each look and preserves Program");
+        foreach (var template in new[] { "follow-speaker", "share-speaker" })
+        {
+            studio.NewSceneCommand.Execute(template);
+            var saved = store.Value.CustomScenes.Single(scene => scene.Id == studio.PreviewSceneId);
+            var sync = studio.BuildProductionSyncContextForProbe();
+            Require(saved.Routes[0].Mode == "active-speaker" && saved.Routes[0].ShowInputSlotNumber is null,
+                "Following the speaker persisted a fixed show input");
+            Require(sync.PreviewSceneRoutes[0] is { Mode: "active-speaker", ParticipantId: null },
+                "Preview did not send the director route");
+            if (template == "share-speaker")
+                Require(sync.PreviewSceneRoutes[1] is { Mode: "screen-share", FitMode: "fit" },
+                    "Preview did not send a fitted Zoom share");
+            Require(studio.ActiveSceneId == initialProgram, "Creating a Zoom scene took Program");
+        }
+        studio.NewSceneCommand.Execute("host-speaker");
+        var twoBox = store.Value.CustomScenes.Single(scene => scene.Id == studio.PreviewSceneId);
+        Require(twoBox.Routes.Count == 2 && twoBox.Routes[0].ShowInputSlotNumber == 1 &&
+            twoBox.Routes[0].Mode == "fixed" && twoBox.Routes[1].Mode == "active-speaker" &&
+            twoBox.Routes[1].ShowInputSlotNumber is null && studio.ActiveSceneId == initialProgram,
+            "Host + active speaker lost its fixed host or changed Program");
+        checks.Add("Host + active speaker keeps Input 1 fixed and follows guests in the second box.");
+        var sharer = new Participant { Id = "qa-sharer", Name = "Slide presenter", Health = FeedHealth.VideoOff, IsScreenSharing = true };
+        typeof(StudioViewModel).GetProperty(nameof(StudioViewModel.RoomParticipantsForInputs))!.SetValue(studio, new[] { sharer });
+        studio.CueZoomShareCommand.Execute(null);
+        Require(studio.CanCueZoomShare && studio.ZoomShareMessage.Contains(sharer.Name) &&
+            studio.BuildProductionSyncContextForProbe().PreviewSceneRoutes.Any(route => route.Mode == "screen-share") &&
+            studio.ActiveSceneId == initialProgram, "Cue did not put the camera-off presenter in Preview only");
+        typeof(StudioViewModel).GetProperty(nameof(StudioViewModel.RoomParticipantsForInputs))!.SetValue(studio, Array.Empty<Participant>());
+        checks.Add("A camera-off presenter can cue slides to Preview, preserving Program.");
+        checks.Add("The Active speaker and Zoom share + active speaker starters persist and send automatic Preview routes, preserving Program.");
         studio.NewDynamicGalleryCommand.Execute(null);
         await Eventually(()=>page.Workspace!.Items.Any(i=>i.IsTilesWall));
         var workspace=page.Workspace!;

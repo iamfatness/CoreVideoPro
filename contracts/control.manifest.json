@@ -29,6 +29,89 @@
       ]
     },
     {
+      "Id": "zoom.speaker.status",
+      "Title": "Speaker director status",
+      "Description": "Read the directed shot, candidate, previous speaker, manual hold and timing.",
+      "OscAddress": "/cvp/zoom/speaker/status",
+      "Params": []
+    },
+    {
+      "Id": "zoom.speaker.hold",
+      "Title": "Hold a guest",
+      "Description": "Hold a show guest on all active-speaker layers, including Program.",
+      "OscAddress": "/cvp/zoom/speaker/hold",
+      "Params": [
+        {
+          "Name": "participantId",
+          "Type": "string",
+          "Required": true,
+          "Description": "Current Zoom guest ID"
+        }
+      ]
+    },
+    {
+      "Id": "zoom.speaker.exclude",
+      "Title": "Exclude guest from active speaker",
+      "Description": "Exclude this meeting guest from all active-speaker layers.",
+      "OscAddress": "/cvp/zoom/speaker/exclude",
+      "Params": [
+        {
+          "Name": "participantId",
+          "Type": "string",
+          "Required": true,
+          "Description": "Current Zoom guest ID"
+        }
+      ]
+    },
+    {
+      "Id": "zoom.speaker.include",
+      "Title": "Allow guest in active speaker",
+      "Description": "Remove an individual meeting exclusion.",
+      "OscAddress": "/cvp/zoom/speaker/include",
+      "Params": [
+        {
+          "Name": "participantId",
+          "Type": "string",
+          "Required": true,
+          "Description": "Current Zoom guest ID"
+        }
+      ]
+    },
+    {
+      "Id": "zoom.speaker.follow",
+      "Title": "Resume speaker follow",
+      "Description": "Release the manual hold on active-speaker layers.",
+      "OscAddress": "/cvp/zoom/speaker/follow",
+      "Params": []
+    },
+    {
+      "Id": "zoom.speaker.timing",
+      "Title": "Set speaker timing",
+      "Description": "Set speech stability and minimum shot duration for active-speaker layers.",
+      "OscAddress": "/cvp/zoom/speaker/timing",
+      "Params": [
+        {
+          "Name": "sensitivityMs",
+          "Type": "int",
+          "Required": true,
+          "Description": "0\u201310000 ms"
+        },
+        {
+          "Name": "holdMs",
+          "Type": "int",
+          "Required": true,
+          "Description": "0\u201330000 ms"
+        }
+      ]
+    },
+    {
+      "Id": "zoom.share.cue",
+      "Title": "Cue Zoom share",
+      "Description": "Cue the first scene with a visible Zoom share to Preview.",
+      "OscAddress": "/cvp/zoom/share/cue",
+      "Params": []
+    },
+    {
       "Id": "zoom.leave",
       "Title": "Leave Zoom",
       "Description": "Leave the current embedded Zoom meeting.",

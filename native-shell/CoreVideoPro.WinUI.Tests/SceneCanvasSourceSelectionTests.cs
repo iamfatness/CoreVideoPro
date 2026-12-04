@@ -14,6 +14,26 @@ public sealed class SceneCanvasSourceSelectionTests
         new(0, route, Participants, [], [], [], changed ?? (_ => { }));
 
     [Fact]
+    public void FeedPickerSwitchesBetweenPinnedSpeakerAndSlidesWithoutReplacingTheLayer()
+    {
+        var route = new SourceRoute { Id = "layer", Mode = SourceRouteMode.Fixed, ShowInputSlotNumber = 2 };
+        var layer = Model(route);
+        Assert.True(layer.TrySelectSource("active-speaker"));
+        Assert.Equal(SourceRouteMode.ActiveSpeaker, route.Mode);
+        Assert.Null(route.ShowInputSlotNumber);
+        Assert.Null(route.ParticipantId);
+        Assert.True(layer.TrySelectSource("screen-share"));
+        Assert.Equal(SourceRouteMode.ScreenShare, route.Mode);
+        Assert.Equal("fit", route.FitMode);
+        Assert.True(layer.TrySelectSource("other"));
+        Assert.Equal(SourceRouteMode.Fixed, route.Mode);
+        Assert.Equal("other", route.ParticipantId);
+        Assert.True(layer.TrySelectSource("active-speaker"));
+        Assert.Null(route.ParticipantId);
+        Assert.Equal("layer", route.Id);
+    }
+
+    [Fact]
     public void ClickingAnAutomaticLayerDoesNotPinTheFirstRosterParticipant()
     {
         var route = new SourceRoute { Id = "layer", Mode = SourceRouteMode.ActiveSpeaker };
