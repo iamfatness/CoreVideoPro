@@ -7031,6 +7031,21 @@ final class AppModel: ObservableObject {
         selectedAssetId.isEmpty ? nil : mediaAssets.first { $0.id == selectedAssetId }
     }
 
+    /// #1335 (Mac): the media cue's refusal when the Preview scene is the Program scene.
+    static let cueOnProgramRefusal = "The scene in Preview is on Program. Cue another scene to Preview first."
+
+    /// Why a cue that writes a scene's layers must refuse (#1335): a cue never changes Program; only a Take does.
+    enum CueProgramRefusal: Equatable { case takeRunning, onProgram }
+
+    /// The one guard every layer-writing cue asks before it touches `sceneId` (media cue, scene.cueWithRoutes /
+    /// scene.route.set, media.rundown.preview). A Take in flight refuses any target: its local swap already moved
+    /// the buses, and its rollback would put the edited scene back on air without comparing layers.
+    func cueProgramRefusal(editing sceneId: String) -> CueProgramRefusal? {
+        if takeInFlight { return .takeRunning }
+        if sceneId == programSceneId { return .onProgram }
+        return nil
+    }
+
     /// Why Cue would refuse right now, or nil when it would add the layer.
     /// Status strings are Windows' unless marked Mac.
     var cueRefusalReason: String? {
@@ -7038,6 +7053,14 @@ final class AppModel: ObservableObject {
         // The solo check comes BEFORE the scene lookup: a solo scene is not in `scenes`.
         guard !Self.isSoloScene(previewSceneId), scenes.contains(where: { $0.id == previewSceneId }) else {
             return "Cue in Preview needs an operator scene in Preview."            // Mac
+        }
+        // #1335 (Mac): the cue would seed and append to the on-air scene (Preview == Program, e.g. after a scene
+        // removal) or edit a scene under a running Take. Windows edits a draft of the live scene instead; the Mac
+        // has no draft, so it refuses.
+        switch cueProgramRefusal(editing: previewSceneId) {
+        case .takeRunning: return Self.takeRunning
+        case .onProgram: return Self.cueOnProgramRefusal
+        case nil: break
         }
         if asset.supportsPlayback {
             guard mediaClipPlaybackAvailable else { return "Clip playback is unavailable in this build" }   // Mac

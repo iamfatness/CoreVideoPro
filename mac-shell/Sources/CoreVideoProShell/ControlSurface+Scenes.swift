@@ -257,6 +257,11 @@ indirect enum JSONValue {
 }
 
 extension AppModelControlSurface {
+    /// #1335 (Mac): the refusal when the named scene is on Program. A cue never changes Program.
+    static func cueOnProgramRefusal(_ sceneId: String) -> String {
+        "Scene '\(sceneId)' is on Program; a cue never changes Program."
+    }
+
     /// Windows CuePreviewWithRoutes, all-or-nothing: every route and slot is checked
     /// with nothing changed; only then is the scene put on Preview and each layer's
     /// slot written (nil = follow the active speaker, the Mac's empty-route value), in
@@ -269,6 +274,12 @@ extension AppModelControlSurface {
                                                 routes: routes) {
             return .fail(refusal)
         }
+        // #1335 (Mac): after validation (a malformed request keeps its own answer), before anything moves.
+        switch model.cueProgramRefusal(editing: sceneId) {
+        case .takeRunning: return .fail(AppModel.takeRunning)
+        case .onProgram: return .fail(cueOnProgramRefusal(sceneId))
+        case nil: break
+        }
         guard model.applyPreviewRoutes(sceneId: sceneId, routes: routes) else {
             return .fail("Scene '\(sceneId)' was not queued on Preview.")
         }
@@ -280,8 +291,13 @@ extension AppModel {
     /// scene.cueWithRoutes' apply half, run only after every route and slot was
     /// checked: Preview moves to the scene and each named layer's slot is written
     /// (nil = follow the active speaker; a slot route is no longer a media route),
-    /// in ONE scene sync. False when Preview did not land on the scene.
+    /// in ONE scene sync. False when Preview did not land on the scene, and false with NOTHING changed (no
+    /// Preview move, no seed, no sync) when the scene is on Program or a Take is in flight (#1335).
     func applyPreviewRoutes(sceneId: String, routes: SceneRouteMap) -> Bool {
+        if let refusal = cueProgramRefusal(editing: sceneId) {
+            ShellLog.write("scene: refused cue-with-routes scene=\(sceneId) reason=\(refusal)")
+            return false
+        }
         previewSceneId = sceneId
         ensureLayers(for: sceneId)
         guard previewSceneId == sceneId,
