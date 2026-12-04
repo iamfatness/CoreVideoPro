@@ -513,7 +513,7 @@ struct SupportBundleInput {
     var logSources: [LogSource] = LogSources.all()
     /// The triage summary (TriageSummary.lines); redacted here before it is written.
     var triageLines: [String] = []
-    var crashReportDirectory = NSHomeDirectory() + "/Library/Logs/DiagnosticReports"
+    var crashReportDirectory = StateRoot.crashReportDirectory
     var destinationRoot = SupportBundle.defaultRoot
     var tailByteLimit = 2 * 1024 * 1024
 }
@@ -543,9 +543,8 @@ enum SupportBundleError: LocalizedError {
 }
 
 enum SupportBundle {
-    static let defaultRoot = URL(fileURLWithPath: NSHomeDirectory())
-        .appendingPathComponent("Library/Application Support/CoreVideoPro/support-bundles",
-                                isDirectory: true)
+    static let defaultRoot = URL(fileURLWithPath: StateRoot.current.applicationSupport)
+        .appendingPathComponent("support-bundles", isDirectory: true)
 
     /// Writes a redacted bundle folder (and, when `ditto` succeeds, a zip beside
     /// it). A missing log is never fatal — it becomes a manifest skip note,
@@ -1637,7 +1636,7 @@ struct DiagnosePane: View {
                      wrap: true),
             DiagItem(label: "media bin", value: MediaBin.root, wrap: true),
             DiagItem(label: "crash reports",
-                     value: NSHomeDirectory() + "/Library/Logs/DiagnosticReports", wrap: true),
+                     value: StateRoot.crashReportDirectory, wrap: true),
             DiagItem(label: "bundle folder", value: SupportBundle.defaultRoot.path, wrap: true),
         ]
     }

@@ -550,11 +550,7 @@ struct ShellPrefs: Codable, Equatable {
     /// Structural isolation: under COREVIDEO_SHELL_TESTS or COREVIDEO_SHELL_SELFCHECK
     /// every load/save goes to a per-process temp file, so no harness run (CI or
     /// local) can read or replace the operator's saved scenes and settings.
-    static let path: String = {
-        guard ShellHarness.isActive else { return realPath }
-        let dir = NSTemporaryDirectory() + "corevideo-shell-harness-\(getpid())"
-        return dir + "/shell-preferences.json"
-    }()
+    static let path: String = StateRoot.current.applicationSupport + "/shell-preferences.json"
 
     /// Keys every file this app writes carries (the non-optional fields). A file with none
     /// of them is not a settings file (`{}`, someone else's JSON).

@@ -153,7 +153,7 @@ struct LogSource: Equatable {
 }
 
 enum LogSources {
-    static let defaultDirectory: String = NSHomeDirectory() + "/Library/Logs"
+    static let defaultDirectory: String = StateRoot.current.logs
 
     static func all(directory: String = defaultDirectory) -> [LogSource] {
         [

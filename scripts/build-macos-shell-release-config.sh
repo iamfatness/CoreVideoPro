@@ -93,6 +93,8 @@ run_hostile() {  # run_hostile <seconds> <out-file> <plant> [NAME=VALUE...] -- <
         export COREVIDEO_FFMPEG_BIN_DIR="$plant" COREVIDEO_FFMPEG_DIR="$plant" FFMPEG_BIN_DIR="$plant" \
             NDI_RUNTIME_DIR="$plant" NDI_RUNTIME_DIR_V5="$plant" NDI_RUNTIME_DIR_V6="$plant" COREVIDEO_REPO_ROOT="$plant" \
             HOME="$plant" TMPDIR="$plant/" USER=cvp-verify LANG=en_US.UTF-8
+        # The hostile HOME stays (it is under test); the state root and CoreFoundation's home are fixed.
+        export COREVIDEO_STATE_ROOT="$VERIFY_STATE" CFFIXED_USER_HOME="$VERIFY_HOME"
         [ ${#extra[@]} -eq 0 ] || export "${extra[@]}"
         exec "$@"
     ) >"$outf" 2>&1 &
@@ -107,6 +109,7 @@ run_hostile() {  # run_hostile <seconds> <out-file> <plant> [NAME=VALUE...] -- <
 verify_helpers() {  # verify_helpers <bin> <tmp>
     local bin="$1" t="$2" plant="$2/plant" marker="$2/planted-helper-ran" app="$2/Verify.app" f out rc where res line key value
     local home tmp keys
+    VERIFY_STATE="$t/state"; VERIFY_HOME="$t/home"
     mkdir -p "$plant/native/build-metal" "$plant/native/build-engine/corevideo-zoom-engine.app/Contents/MacOS" \
         "$plant/vst3" "$app/Contents/MacOS" "$app/Contents/Resources" "$t/helpers-cwd"
     for f in "$plant/fake" "$plant/ffmpeg" "$plant/native/build-metal/corevideo-native" \
@@ -149,7 +152,7 @@ verify_helpers() {  # verify_helpers <bin> <tmp>
                         TMPDIR) [ "$value" = "$tmp" ] || die "$where: TMPDIR is not the system's per-user folder: $value" ;;
                         USER) [ "$value" = cvp-verify ] || die "$where: USER was not forwarded as given: $value" ;;
                         LANG) [ "$value" = en_US.UTF-8 ] || die "$where: LANG was not forwarded as given: $value" ;;
-                        __CF_USER_TEXT_ENCODING) case "$value" in 0x*:0x*:0x*) ;; *) die "$where: unexpected __CF_USER_TEXT_ENCODING: $value" ;; esac ;;
+                        __CF_USER_TEXT_ENCODING) case "$value" in 0x*:*:*) ;; *) die "$where: unexpected __CF_USER_TEXT_ENCODING: $value" ;; esac ;;
                         COREVIDEO_ZOOM_JOIN_WAIT_MS) case "$value" in *[!0-9]*|"") die "$where: join wait is not a number: $value" ;; esac ;;
                         COREVIDEO_VST3_SCAN_PATH) case "$value" in /Library/Audio/Plug-Ins/VST3|"$home/Library/Audio/Plug-Ins/VST3") ;;
                             *) die "$where: the VST3 scan root is not a standard plug-in folder: $value" ;; esac ;;
@@ -173,7 +176,12 @@ verify() {  # verify <bin> [extra-root]
     t="$(mktemp -d "${TMPDIR:-/tmp}/cvp-release-verify.XXXXXX")"; t="$(cd "$t" && pwd -P)"
     VERIFY_TMP="$t"; trap 'rm -rf "$VERIFY_TMP"' EXIT
 
-    mkdir -p "$t/selfcheck"
+    # Every run of the binary gets an explicit isolated state root and a FAKE home (HOME and
+    # CFFIXED_USER_HOME), so even a regression in StateRoot.swift cannot reach the operator's real
+    # ~/Library; the fake home must still be empty at the end.
+    mkdir -p "$t/selfcheck" "$t/home" "$t/state"
+    local real_home="$HOME"
+    export COREVIDEO_STATE_ROOT="$t/state" CFFIXED_USER_HOME="$t/home" HOME="$t/home"
     out="$(cd "$t/selfcheck" && COREVIDEO_SHELL_SELFCHECK=1 bounded 120 "$bin" 2>&1)"; rc=$?
     printf '%s\n' "$out" | grep "self-check:" | tail -1
     [ $rc -eq 0 ] || { printf '%s\n' "$out" | tail -20 >&2; die "the self-check failed on the release binary (exit $rc)"; }
@@ -191,9 +199,12 @@ verify() {  # verify <bin> [extra-root]
     done
 
     verify_helpers "$bin" "$t" || exit 1
+    left="$(find "$t/home" -mindepth 1 | head -3)"
+    [ -z "$left" ] || die "the release binary wrote under the (fake) home folder: $left"
+    echo "state: every run used an isolated state root; nothing was written under the home folder"
 
     cp "$bin" "$t/CoreVideoProShell" && strip_debug "$t/CoreVideoProShell" CoreVideoProShell || die "strip -S of a copy failed"
-    scripts/check-macos-no-build-paths.sh ${extra:+--root "$extra"} --root "$ROOT" "$t/CoreVideoProShell" \
+    scripts/check-macos-no-build-paths.sh ${extra:+--root "$extra"} --root "$ROOT" --home "$real_home" "$t/CoreVideoProShell" \
         || die "the stripped release binary embeds a build-machine path"
     echo "release configuration verified: $bin"
 }

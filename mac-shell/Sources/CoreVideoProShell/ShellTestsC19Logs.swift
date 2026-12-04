@@ -139,7 +139,10 @@ extension ShellTests {
         expectEqual(all.map(\.bundleEntry), ["shell-log-tail.txt", "core-log-tail.txt",
                                              "core-previous-log-tail.txt"], "bundle entries")
         expectEqual(LogSources.source("core", directory: "/d"), all[1], "source(id) matches all()")
-        expectEqual(LogSources.defaultDirectory, NSHomeDirectory() + "/Library/Logs", "default directory")
+        // The default directory is the state root's logs: ~/Library/Logs for an interactive launch only (StateRoot.swift).
+        expectEqual(LogSources.defaultDirectory, StateRoot.current.logs, "default directory = the state root's logs")
+        expectEqual(StateRoot.decide(environment: [:], arguments: ["/x"], home: NSHomeDirectory(), temporaryDirectory: "/t/", pid: 1).logs,
+                    NSHomeDirectory() + "/Library/Logs", "an interactive launch logs to ~/Library/Logs")
     }
 
     private static func testLogPreviousSessionIsPatternsOnly() {

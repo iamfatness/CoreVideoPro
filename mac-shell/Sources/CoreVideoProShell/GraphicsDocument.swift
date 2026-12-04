@@ -446,9 +446,12 @@ final class GraphicsDocumentStore: @unchecked Sendable {
     init(path: String) { self.path = (path as NSString).standardizingPath }
 
     static var defaultPath: String {
-        if let override = ShellEnvironment.current["COREVIDEO_GRAPHICS_DOCUMENT_PATH"], !override.isEmpty { return override }
-        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
-        return support.appendingPathComponent("CoreVideoPro/graphics/default.json").path
+        // StateRoot: an override never points a non-interactive run back into the real Library.
+        if let override = ShellEnvironment.current["COREVIDEO_GRAPHICS_DOCUMENT_PATH"], !override.isEmpty,
+           !(StateRoot.current.isolated && (override as NSString).standardizingPath.hasPrefix(NSHomeDirectory() + "/Library")) {
+            return override
+        }
+        return StateRoot.current.applicationSupport + "/graphics/default.json"
     }
 
     func load() -> GraphicsDocumentLoad {
