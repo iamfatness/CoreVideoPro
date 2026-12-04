@@ -331,6 +331,37 @@ struct ProgramBufferDiagnostics {
   // Delivery-thread wake lateness. Published only when wakeLatenessMeasured.
   bool wakeLatenessMeasured = false;
   double wakeLatenessP99Ms = 0, wakeLatenessMaxMs = 0;
+  // --- macOS Stage 2 Task 3 (additive; D3D11 leaves both at 0 and nothing
+  // publishes them yet: Task 7 does, only when telemetryMeasured) ---
+  // Display exports (delivered slot -> the shell's Program monitor surface)
+  // that completed, and that failed or timed out.
+  uint64_t displayExported = 0, displayExportFailures = 0;
+  // --- macOS Stage 2 review round 1 (R-B5; additive; D3D11 leaves every field
+  // below at its default and nothing publishes them unless telemetryMeasured) ---
+  // displayBusy split: a Deliver that found the export busy, and one that found
+  // a monitor read still in flight on the PGM cell's slot (the lease moved anyway).
+  uint64_t displayExportBusy = 0, monitorReadBusy = 0;
+  // Display copies still running when the export's 2 s wait ran out (the lease
+  // stays held until the copy completes).
+  uint64_t displayExportTimeouts = 0;
+  // Lease releases of a lease that was not held (must stay 0).
+  uint64_t leaseOverReleases = 0;
+  // Monitor passes skipped because that kind's in-flight slot was busy.
+  uint64_t monitorPassesSkippedMultiview = 0, monitorPassesSkippedPreview = 0, monitorPassesSkippedSheet = 0;
+  // Blocking GPU waits on the render thread (waitUntilCompleted and blocking
+  // in-flight waits). Must stay 0 while buffered.
+  uint64_t renderThreadGpuWaits = 0;
+  // Fallback (program_) passes skipped because no in-flight slot was free, by
+  // why the render was not buffered: untimed, refused by the schedule, or a
+  // resize in progress. The slot they would have produced is a miss with its own reason.
+  uint64_t renderPassesSkippedNoInflightUntimed = 0, renderPassesSkippedNoInflightRefused = 0,
+           renderPassesSkippedNoInflightGenerationChange = 0;
+  // Source uploads that took the transient scratch-texture fallback.
+  uint64_t scratchUploads = 0;
+  // Age of the multiview PGM cell's picture when it was last drawn (buffer
+  // clock). Published only when pgmCellAgeMeasured (a pass drew a picture).
+  bool pgmCellAgeMeasured = false;
+  double pgmCellAgeMs = 0;
 };
 
 struct ProgramSourceAdmission {
