@@ -25,10 +25,9 @@ extension ShellTests {
             ("cue-program/background-picker-still-works-off-program", testBackgroundPickerStillWorksOffProgram),
             ("cue-program/pending-layout-take-refuses-every-cue-then-refused", testPendingLayoutTakeRefusesEveryCueThenRefused),
             ("cue-program/pending-layout-take-confirmed-cues-again", testPendingLayoutTakeConfirmedCuesAgain),
-            ("cue-program/edit-target-closed-while-a-take-is-busy", testEditTargetClosedWhileTakeBusy),
+            ("cue-program/scene-writes-refused-while-a-take-is-busy", testEditTargetClosedWhileTakeBusy),
             ("cue-program/scene-list-while-a-layout-take-awaits", testSceneListWhileLayoutTakeAwaits),
             ("cue-program/menus-dim-while-a-take-is-busy", testMenusDimWhileTakeBusy),
-            ("cue-program/a-refused-pending-take-never-reaches-air", testRefusedPendingTakeNeverReachesAir),
             ("cue-program/preview-moves-still-work-off-busy", testPreviewMovesStillWorkWhenNotBusy),
         ]
     }
@@ -215,8 +214,9 @@ extension ShellTests {
         let core = FakeTakeCore()
         let model = routesProgramModel(core)
         let surface = AppModelControlSurface(model: model, box: model.controlSnapshotBox)
+        model.ordinaryTakeWaitLimitNs = 60_000_000            // #1341 I5: a remote cue waits out the Take, bounded
         let box = holdTake(model, core)                       // locally: Program s1, Preview s2
-        // Off-air "two-up", the rollback's Program s2 and the attempted Program s1: all refused while it runs.
+        // Off-air "two-up", the rollback's Program s2 and the attempted Program s1: all refused while it still runs.
         let calls: [(String, [Any?])] = [
             ("scene.route.set", ["two-up", "two-up-layer-0", 3]),
             ("scene.cueWithRoutes", ["s2", #"{"s2-layer-0":3}"#]),
@@ -224,7 +224,8 @@ extension ShellTests {
         ]
         for (action, args) in calls {
             expectRefusedChangesNothing(model, sent: { sceneSyncsSent(core.bodies) }, "\(action) \(args)") {
-                expectEqual(invoke(surface, action, args), .fail(AppModel.takeRunning), "\(action) \(args): refused during the Take")
+                expectEqual(invoke(surface, action, args), .fail(AppModelControlSurface.remoteTakeStillRunning),
+                            "\(action) \(args): refused while the Take outlasts the wait")
             }
         }
         releaseTake(core, box)
@@ -265,8 +266,9 @@ extension ShellTests {
         expectRefusedChangesNothing(model, sent: { sceneSyncsSent(core.bodies) }, "Volt on Program") {
             expectEqual(invoke(surface, "media.rundown.preview", ["clip-1", "s2", ""]), volt, "the Program scene: Windows' text")
         }
-        let box = holdTake(model, core)                       // locally: Program s1, Preview s2
         model.scenes[2].layers = [SceneLayer(id: "L9", slotId: 4)]   // off-air s3 with one eligible layer
+        model.ordinaryTakeWaitLimitNs = 60_000_000            // #1341 I5: the cue waits out the Take, bounded
+        let box = holdTake(model, core)                       // locally: Program s1, Preview s2
         expectRefusedChangesNothing(model, sent: { sceneSyncsSent(core.bodies) }, "Volt under a Take") {
             expectEqual(invoke(surface, "media.rundown.preview", ["clip-1", "s3", "L9"]), volt, "an off-air scene under a Take")
         }
@@ -370,7 +372,8 @@ extension ShellTests {
         }
         for (action, args) in [("scene.cueWithRoutes", ["s2", #"{"s2-layer-0":3}"#]), ("scene.route.set", ["s3", "L9", 5])] as [(String, [Any?])] {
             expectRefusedChangesNothing(model, sent: sent, "\(action), pending") {
-                expectEqual(invoke(surface, action, args), .fail(busy), "\(action) refused")
+                expectEqual(invoke(surface, action, args), .fail(AppModelControlSurface.remoteGuardedTakePending),
+                            "\(action) refused, in words for an API caller")
             }
         }
         expectRefusedChangesNothing(model, sent: sent, "Volt, pending") {
@@ -422,8 +425,9 @@ extension ShellTests {
         ]
         for (label, model, busy, sent) in runs {
             let preview = model.previewSceneId                 // the old Program, still on air in the core
-            expect(model.sceneEditTargetId == nil, "\(label): no edit target")
-            expectEqual(model.sceneEditTargetRefusal, busy, "\(label): the editors say why")
+            // #1341 I4: the editors stay on the Preview scene (no teardown); it is the WRITE that is refused.
+            expectEqual(model.sceneEditTargetId, preview, "\(label): the display target is still the Preview scene")
+            expectEqual(model.sceneEditTargetRefusal, busy, "\(label): a write through it says why")
             expectEqual(MonitorMenu.layoutEditReason(model, window: "main"), busy, "\(label): Edit layout dimmed with the reason")
             let edits: [(String, () -> Void)] = [
                 ("Edit layout", { model.toggleStudioLayoutEditing() }),
@@ -441,7 +445,8 @@ extension ShellTests {
                 model.studioCommandStatus = ""
                 expectRefusedChangesNothing(model, sent: sent, "\(label): \(name)") { edit() }
                 // ensureLayers is silent; Remove from scene returns its sentence to the menu that shows it (checked below).
-                if name != "update layer" && name != "remove source" {
+                // Tiles: Preview is no Tiles wall in this fixture (its own sentence); the locked wall is in take-mechanism.
+                if name != "update layer" && name != "remove source" && name != "Tiles" {
                     expect(model.studioCommandStatus == busy || model.studioCommandStatus == SourceMenu.sceneOnProgramReason,
                            "\(label): \(name) says why (\(model.studioCommandStatus))")
                 }
@@ -482,6 +487,7 @@ extension ShellTests {
         let busy = AppModel.takeAwaitingConfirmation
         model.roster = [RosterParticipant.forTests(id: "8", name: "Jordan", sharingScreen: true)]
         model.scenes[2].layers = [SceneLayer(id: "s3-share", target: .screenShare)]
+        spin(until: { model.sceneEditLockShown != nil }, limit: 2)   // shown once the lock has lasted (#1341 I4)
         let strip = MenuBarModel.shareStripItem(model)
         expect(strip?.enabled == false, "the share strip is dimmed while a Take is busy")
         expectEqual(strip?.reason, busy, "with the reason")
@@ -497,52 +503,8 @@ extension ShellTests {
         expect(sourceItems.first { $0.title == "Remove from scene…" }?.reason == busy, "Remove from scene…: dimmed with the reason")
     }
 
-    /// Whatever is attempted while a layout Take awaits confirmation, a refused Take ends with Program's whole
-    /// payload identical to before the Take, locally and in the held sync the core receives.
-    @MainActor
-    private static func testRefusedPendingTakeNeverReachesAir() {
-        typealias Attempt = (AppModel, AppModelControlSurface) -> Void
-        let attempts: [(String, Attempt)] = [
-            ("rail click / Edit… cue", { m, _ in m.selectPreviewScene("s3"); m.cueScene("s3") }),
-            ("menu Cue to Preview", { m, _ in m.dispatchMenu(.sceneCue("s3"), window: "main") }),
-            ("multiview tile click", { m, _ in m.previewMultiviewSlot(5) }),
-            ("menu Send to Preview", { m, _ in m.dispatchMenu(.sourcePreview(slot: 5, sourceKey: m.slots.first { $0.id == 5 }?.sourceKey ?? ""), window: "main") }),
-            ("control scene.select", { m, s in _ = invoke(s, "scene.select", ["s3"]) }),
-            ("control scene.cueWithRoutes", { m, s in _ = invoke(s, "scene.cueWithRoutes", ["s3", #"{"L9":2}"#]) }),
-            ("control scene.route.set (Preview)", { m, s in _ = invoke(s, "scene.route.set", ["s2", "s2-layer-0", 2]) }),
-            ("Volt cue", { m, s in _ = invoke(s, "media.rundown.preview", ["clip-1", "s3", "L9"]) }),
-            ("automation (Magic Scene / auto-direct)", { m, _ in m.selectPreviewScene("s3", automation: true) }),
-            ("Shot Layout scene select", { m, _ in _ = m.graphics.selectPreviewScene("s3") }),
-            ("menu Take this scene", { m, _ in
-                let box = Box<String?>(); Task { @MainActor in box.value = .some(await m.takeScene("s3")) }
-                spin(until: { box.value != nil }, limit: 3) }),
-            ("duplicate", { m, _ in m.duplicateScene("s3"); m.dispatchMenu(.sceneDuplicate("s3"), window: "main") }),
-            ("new scene", { m, _ in m.newScene(layout: "pip") }),
-            ("new Tiles scene", { m, _ in m.newTilesScene() }),
-            ("delete the Preview scene", { m, _ in _ = m.deleteScene("s2") }),
-            ("media cue", { m, _ in m.cueSelectedInPreview() }),
-            ("background picker", { m, _ in m.setPreviewBackground(assetId: pickerBackground) }),
-            ("layer edits on the captured Preview", { m, _ in
-                m.addLayer(to: "s2"); m.resetLayers(for: "s2"); m.setSceneBackground(sceneId: "s2", assetId: pickerBackground)
-                _ = m.removeSourceFromScene(sceneId: "s2", layerIndex: 0) }),
-            ("share cue", { m, _ in m.cueScreenShareScene(promisedSceneId: "s3") }),
-        ]
-        for (label, attempt) in attempts {
-            let (model, core, programBeforeTake) = pendingLayoutTakeApp()
-            let surface = AppModelControlSurface(model: model, box: model.controlSnapshotBox)
-            let previewBefore = model.previewSceneId
-            attempt(model, surface)
-            for _ in 0..<10 { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
-            expectEqual(model.previewSceneId, previewBefore, "\(label): Preview held while the Take awaits confirmation")
-            core.script = ["refused:layout-scene-changed", "none"]
-            _ = runTake(model)                                  // Check Take: the core refuses
-            expectEqual(model.programSceneId, "s2", "\(label): the refused Take rolled back")
-            expectEqual(programPayload(model), programBeforeTake, "\(label): Program's whole payload is as before the Take")
-            spin(until: { !core.bodies.filter(GuardedTakeCore.isOrdinarySync).isEmpty }, limit: 2)
-            let held = core.bodies.filter(GuardedTakeCore.isOrdinarySync).last?["commands"] as? [JSONObject] ?? []
-            expectEqual(programWireOf(held), programBeforeTake, "\(label): and so is what the core received")
-        }
-    }
+    // The round-2 always-test (19 action kinds x one failure mode) is superseded by take-mechanism/* in
+    // ShellTestsTakeMechanism.swift: both Take kinds x every failure mode x the exhaustive action lists.
 
     @MainActor
     private static func testPreviewMovesStillWorkWhenNotBusy() {

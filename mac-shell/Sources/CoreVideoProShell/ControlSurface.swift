@@ -89,6 +89,7 @@ final class AppModelControlSurface: ControlSurface, @unchecked Sendable {
         case "media.rundown.load":
             return model.loadVoltRundownClip(string(0))
         case "media.rundown.preview":
+            await model.waitOutOrdinaryTake()   // #1341 I5: "Take, then cue the next clip" lands behind the Take
             return model.previewVoltRundownClip(string(0), scene: string(1), route: optionalString(2) ?? "")
         case "media.rundown.take":
             if let refusal = model.checkVoltRundownPreview(string(0), scene: string(1), route: optionalString(2) ?? "") {
@@ -141,8 +142,11 @@ final class AppModelControlSurface: ControlSurface, @unchecked Sendable {
                   model.scenes.contains(where: { $0.id == sceneId }) else {
                 return .fail("Unknown scene '\(sceneId)'.")
             }
-            // #1335: a layout Take awaiting confirmation holds Preview (its rollback needs it where the Take left it).
-            if let held = model.previewMoveRefusal { return .fail(held) }
+            // #1341 I5, the same rule as scene.cueWithRoutes: an ordinary Take is waited out (bounded); a guarded
+            // layout Take still pending holds Preview and answers what to do.
+            await model.waitOutOrdinaryTake()
+            if let busy = remoteTakeBusyRefusal(model) { return .fail(busy) }
+            guard model.scenes.contains(where: { $0.id == sceneId }) else { return .fail("Unknown scene '\(sceneId)'.") }
             model.selectPreviewScene(sceneId)
             return model.previewSceneId == sceneId
                 ? .appliedPreview(sceneId) : .fail("Scene '\(sceneId)' was not queued on Preview.")
@@ -152,14 +156,14 @@ final class AppModelControlSurface: ControlSurface, @unchecked Sendable {
         case "scene.cueWithRoutes":
             switch SceneRoutesArgs.parse(string(1)) {
             case .refused(let error): return .fail(error)
-            case .routes(let routes): return cueWithRoutes(model, sceneId: string(0), routes: routes)
+            case .routes(let routes): return await cueWithRoutes(model, sceneId: string(0), routes: routes)
             }
         case "scene.restoreStarters":
             // Windows StudioControlSurface.cs: always Success; the sentence is CommandStatus.
             model.restoreStarterScenes()
             return .success
         case "scene.route.set":
-            return cueWithRoutes(model, sceneId: string(0), routes: SceneRouteMap([(string(1), int(2))]))
+            return await cueWithRoutes(model, sceneId: string(0), routes: SceneRouteMap([(string(1), int(2))]))
         // ── Session (ControlSurface+Session.swift) ──
         case "zoom.join":
             return await model.joinZoomForControl(target: string(0), displayName: optionalString(1), webinar: bool(2))

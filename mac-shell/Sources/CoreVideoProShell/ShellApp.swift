@@ -1200,7 +1200,9 @@ struct SuperSourceBackgroundPicker: View {
     }
 
     /// Why the picker is dimmed (Program in Preview, no Preview scene, a Take busy), or nil.
-    var refusal: String? { model.previewBackgroundRefusal }
+    /// The SHOWN refusal: a busy Take dims the picker only once the lock has lasted (no flash on a cut); the
+    /// click re-checks the real thing (`setPreviewBackground`).
+    var refusal: String? { model.previewBackgroundShownRefusal }
 
     var selected: MediaAsset? {
         guard let id = scene?.backgroundAssetId, !id.isEmpty else { return nil }
@@ -1773,8 +1775,8 @@ struct MediaPane: View {
                 }
                 Button("Cue in Preview") { model.cueSelectedInPreview() }
                     .buttonStyle(GhostButtonStyle())
-                    .disabled(!model.canCueSelectedMedia)
-                    .help(model.cueRefusalReason ?? "Add the selected asset to the Preview scene as a full-canvas layer")
+                    .disabled(model.cueShownRefusal != nil)   // the click re-checks; a cut never flashes it dimmed
+                    .help(model.cueShownRefusal ?? "Add the selected asset to the Preview scene as a full-canvas layer")
                     .accessibilityLabel("Cue the selected asset in Preview")
             }
             if selected?.supportsPlayback == true, let reason = model.auditionAudibility.reason {

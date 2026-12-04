@@ -265,7 +265,10 @@ extension ShellTests {
             guard ns == AppModel.guardedTakeRoundDelayNs else { return }   // the Take's rounds only
             rounds += 1
             if rounds == 1 {
+                // #1341: Preview is held for the WHOLE guarded Take, so the cue itself lands nowhere; any other
+                // scene sync asked for meanwhile (a share started, the roster moved) is the one held.
                 model?.selectPreviewScene("s3")
+                model?.syncScenes()
                 for _ in 0..<20 { await Task.yield() }   // the (injected, instant) scene debounce runs while warming
             }
         }
@@ -277,7 +280,8 @@ extension ShellTests {
         expectEqual(core.bodies.prefix(4).filter(GuardedTakeCore.isOrdinarySync).count, 0, "no scene sync went out while pending")
         expect(core.bodies.last.map(GuardedTakeCore.isOrdinarySync) == true, "the owed sync follows the receipt")
         let owed = core.bodies.last?["commands"] as? [JSONObject] ?? []
-        expectEqual(owed.first { $0["type"] as? String == "set-preview-scene" }?["sceneId"] as? String, "s3", "carrying the newer Preview")
+        expectEqual(owed.first { $0["type"] as? String == "set-preview-scene" }?["sceneId"] as? String, "s2", "Preview held where the Take left it")
+        expectEqual(owed.first { $0["type"] as? String == "load-scene-graph" }?["sceneId"] as? String, "s1", "carrying the committed Program")
         expect(!owed.contains { $0["type"] as? String == "begin-take-transition" }, "an ordinary sync")
     }
 

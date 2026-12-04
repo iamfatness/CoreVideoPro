@@ -271,7 +271,8 @@ extension AppModel {
     /// the Preview scene only, and never a Tiles wall. The same sentences the chip shows.
     func layoutEditRefusal(window: String) -> String? {
         if window != "main" { return PopoutMenuRule.consoleOnlyReason }
-        guard let target = sceneEditTargetId else { return sceneEditTargetRefusal ?? Self.noPreviewSceneMessage }
+        guard let target = sceneEditTargetId else { return Self.noPreviewSceneMessage }
+        if let refusal = sceneMutationRefusal(target) { return refusal }   // a busy Take: the write is closed
         return isTilesScene(target) ? Self.tilesLayersRefusal : nil
     }
 

@@ -233,7 +233,7 @@ enum MenuBarModel {
         let item: MenuItemModel
         if let prompt = model.sharePrompt {
             if let sceneId = prompt.sceneId {
-                if let busy = model.takeBusyRefusal { item = .off(title, .shareCue(sceneId: sceneId), busy) }   // #1335
+                if let busy = model.sceneEditLockShown { item = .off(title, .shareCue(sceneId: sceneId), busy) }   // #1335
                 else { item = prompt.canCue ? .on(title, .shareCue(sceneId: sceneId)) : .off(title, .shareCue(sceneId: sceneId), prompt.reason ?? "") }
             } else {
                 item = .off(title, nil, SharePrompt.addLayerTitle)
@@ -305,8 +305,9 @@ enum MenuBarModel {
     static func shareStripItem(_ model: AppModel) -> MenuItemModel? {
         guard let prompt = model.sharePrompt else { return nil }
         let action = prompt.sceneId.map { MenuAction.shareCue(sceneId: $0) }
-        // #1335: dimmed with the reason while a Take is busy (the click re-checks: cueScreenShareScene).
-        if let busy = model.takeBusyRefusal, action != nil { return .off(prompt.buttonTitle, action, busy) }
+        // #1335: dimmed with the reason while a Take is busy (the click re-checks: cueScreenShareScene). The SHOWN
+        // lock (#1341 I4): the strip never flashes dimmed on an ordinary cut.
+        if let busy = model.sceneEditLockShown, action != nil { return .off(prompt.buttonTitle, action, busy) }
         return prompt.canCue ? .on(prompt.buttonTitle, action ?? .shareCue(sceneId: ""))
             : .off(prompt.buttonTitle, action, prompt.reason ?? SharePrompt.addLayerTitle)
     }

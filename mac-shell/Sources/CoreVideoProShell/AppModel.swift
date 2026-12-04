@@ -693,7 +693,7 @@ final class AppModel: ObservableObject {
         ]),
     ]
     static var starterSceneIds: [String] { starterScenes.map(\.id) }
-    @Published var scenes: [SceneDef] = AppModel.starterScenes { didSet { dropStaleConfirm() } }
+    @Published var scenes: [SceneDef] = AppModel.starterScenes { didSet { scenesChanged(from: oldValue) } }
     /// Starter ids the operator deleted (Windows RemovedCatalogSceneIds), persisted and
     /// cleared by restoreStarterScenes(). BOOKKEEPING ONLY on the Mac: Windows re-seeds its
     /// catalog every launch and needs the set to drop removed scenes again
@@ -4599,63 +4599,63 @@ final class AppModel: ObservableObject {
         // A Tiles scene never gets layers (the wall owns it). Silent here: the
         // scene editor calls this on appear; the explicit layer actions say why.
         if isTilesScene(sceneId) { return }
+        guard let scene = scenes.first(where: { $0.id == sceneId }), scene.layers.isEmpty,
+              Self.layoutRects[scene.layout] != nil else { return }
         // Seeding an on-air scene changes its route ids on Program (#1335/#1340); silent for the same reason.
-        if sceneMutationRefusal(sceneId) != nil { return }
-        guard let index = scenes.firstIndex(where: { $0.id == sceneId }),
-              scenes[index].layers.isEmpty,
-              Self.layoutRects[scenes[index].layout] != nil else { return }
-        scenes[index].layers = Self.seedLayers(sceneId: sceneId, layout: scenes[index].layout, inShow: inShowSlots)
+        let seeded = Self.seedLayers(sceneId: sceneId, layout: scene.layout, inShow: inShowSlots)
+        editScene(sceneId, announce: false) { $0.layers = seeded }
     }
 
     // `sync: false` for live drag deltas — the gesture's onEnded syncs once.
     func updateLayer(sceneId: String, layerId: String, sync: Bool = true,
                      _ apply: (inout SceneLayer) -> Void) {
-        if refuseSceneMutation(sceneId) { return }   // a drag begun before a Take started lands nowhere
-        guard let sceneIndex = scenes.firstIndex(where: { $0.id == sceneId }),
-              let layerIndex = scenes[sceneIndex].layers
-                  .firstIndex(where: { $0.id == layerId }) else { return }
-        let before = scenes[sceneIndex].layers[layerIndex]
-        apply(&scenes[sceneIndex].layers[layerIndex])
-        let after = scenes[sceneIndex].layers[layerIndex]
-        // Windows marks a route WorkspaceAuthored when the operator edits its rect
-        // (SceneCanvasLayerViewModel.cs:97/377); the Mac also counts a target pick.
-        if before.target != after.target || before.x != after.x || before.y != after.y
-            || before.width != after.width || before.height != after.height {
-            scenes[sceneIndex].layers[layerIndex].workspaceAuthored = true
+        // A drag begun before a Take started lands nowhere (editScene refuses at the write).
+        var found = false
+        let ran = editScene(sceneId) { scene in
+            guard let layerIndex = scene.layers.firstIndex(where: { $0.id == layerId }) else { return }
+            found = true
+            let before = scene.layers[layerIndex]
+            apply(&scene.layers[layerIndex])
+            let after = scene.layers[layerIndex]
+            // Windows marks a route WorkspaceAuthored when the operator edits its rect
+            // (SceneCanvasLayerViewModel.cs:97/377); the Mac also counts a target pick.
+            if before.target != after.target || before.x != after.x || before.y != after.y
+                || before.width != after.width || before.height != after.height {
+                scene.layers[layerIndex].workspaceAuthored = true
+            }
         }
-        if sync { syncScenes() }
+        if ran, found, sync { syncScenes() }
     }
 
     func addLayer(to sceneId: String) {
         if refuseSceneMutation(sceneId) { return }
         if refuseLayerEditOnTiles(sceneId) { return }
-        guard let index = scenes.firstIndex(where: { $0.id == sceneId }) else { return }
+        guard sceneExists(sceneId) else { return }
         ensureLayers(for: sceneId)
-        let count = scenes[index].layers.count
-        var added = SceneLayer(
-            id: "\(sceneId)-layer-\(count)-\(UUID().uuidString.lowercased())",
-            slotId: nil, x: 0.55, y: 0.55, width: 0.4, height: 0.4)
-        added.workspaceAuthored = true   // Windows BuildAddedSourceRoute (SceneRoutingService.cs:109)
-        scenes[index].layers.append(added)
-        syncScenes()
+        let ran = editScene(sceneId) { scene in
+            var added = SceneLayer(
+                id: "\(sceneId)-layer-\(scene.layers.count)-\(UUID().uuidString.lowercased())",
+                slotId: nil, x: 0.55, y: 0.55, width: 0.4, height: 0.4)
+            added.workspaceAuthored = true   // Windows BuildAddedSourceRoute (SceneRoutingService.cs:109)
+            scene.layers.append(added)
+        }
+        if ran { syncScenes() }
     }
 
     func removeLayer(sceneId: String, layerId: String) {
-        if refuseSceneMutation(sceneId) { return }
-        guard let index = scenes.firstIndex(where: { $0.id == sceneId }) else { return }
-        scenes[index].layers.removeAll { $0.id == layerId }
-        syncScenes()
+        if editScene(sceneId, { $0.layers.removeAll { $0.id == layerId } }) { syncScenes() }
     }
 
     func moveLayer(sceneId: String, layerId: String, forward: Bool) {
-        if refuseSceneMutation(sceneId) { return }
-        guard let sceneIndex = scenes.firstIndex(where: { $0.id == sceneId }),
-              let from = scenes[sceneIndex].layers
-                  .firstIndex(where: { $0.id == layerId }) else { return }
-        let to = forward ? from + 1 : from - 1
-        guard scenes[sceneIndex].layers.indices.contains(to) else { return }
-        scenes[sceneIndex].layers.swapAt(from, to)
-        syncScenes()
+        var moved = false
+        editScene(sceneId) { scene in
+            guard let from = scene.layers.firstIndex(where: { $0.id == layerId }) else { return }
+            let to = forward ? from + 1 : from - 1
+            guard scene.layers.indices.contains(to) else { return }
+            scene.layers.swapAt(from, to)
+            moved = true
+        }
+        if moved { syncScenes() }
     }
 
     // Explicit save (prefs also autosave on the 5s change tick — this is the
@@ -4787,12 +4787,11 @@ final class AppModel: ObservableObject {
     /// Program (the on-air rail row clicked, or the one-scene launch fallback)
     /// is the on-air scene too, so it is no target either.
     ///
-    /// #1340/#1335: also nil while a Take is busy (in flight, or a Shot Layout Take awaiting confirmation). During
-    /// that window the scene labelled Preview is the OLD Program scene, still on air in the core; an edit would be
-    /// held and reach air if the Take is refused. Every editor that writes through this target (layer canvas, Edit
-    /// layout, overlays, Tiles, background) is closed by this one decision; `sceneEditTargetRefusal` says why.
+    /// This is the DISPLAY target: which scene the editors show. A busy Take never changes it (#1341 I4: a nil
+    /// target on every Take tore the editors down and rebuilt them). What a busy Take closes is the WRITE, at the
+    /// write itself (`sceneMutationRefusal`, asked by `editScene`), and the editors dim in place on
+    /// `sceneEditLockShown`.
     var sceneEditTargetId: String? {
-        if takeBusyRefusal != nil { return nil }
         if previewSceneId.isEmpty || previewSceneId == programSceneId { return nil }
         // A multiview solo cue is not an operator scene: its route is the cued
         // source, and canvas layers on it would never render.
@@ -4800,10 +4799,50 @@ final class AppModel: ObservableObject {
         return previewSceneId
     }
 
-    /// Why there is no scene edit target: a busy Take (its sentence), else no off-air operator scene in Preview.
+    /// Why an edit through the target is refused right now: a busy Take (its sentence), else no off-air operator
+    /// scene in Preview. For the WRITE paths and their status lines; a view shows `sceneEditLockShown` instead.
     var sceneEditTargetRefusal: String? {
         if let busy = takeBusyRefusal { return busy }
         return sceneEditTargetId == nil ? Self.noPreviewSceneMessage : nil
+    }
+
+    /// The scene-edit lock (#1341 I4): the sentence while a Take is busy, nil otherwise. Decided at once; every
+    /// scene write asks it through `sceneMutationRefusal`. Views never read this (it flips on every cut): they read
+    /// `sceneEditLockShown`.
+    var sceneEditLock: String? { takeBusyRefusal }
+
+    /// The Take-busy state changed (`takeInFlight` / `pendingGuardedTake` didSet). Publishes the lock to the views
+    /// only when it has lasted `sceneEditLockShowDelayNs`, so an ordinary cut dims nothing; on release it clears the
+    /// shown lock and the lock sentences it left on the status lines (never a failure message: only the exact
+    /// sentences this lock wrote).
+    private func takeBusyChanged() {
+        let lock = sceneEditLock
+        if let lock {
+            if sceneEditLockShown != nil, sceneEditLockShown != lock { sceneEditLockShown = lock }
+            guard sceneEditLockShown == nil, sceneEditLockShowTask == nil else { return }
+            if sceneEditLockShowDelayNs == 0 { sceneEditLockShown = lock; return }
+            sceneEditLockShowTask = Task { [weak self] in
+                try? await Task.sleep(nanoseconds: self?.sceneEditLockShowDelayNs ?? 0)
+                guard let self, !Task.isCancelled else { return }
+                self.sceneEditLockShowTask = nil
+                if let still = self.sceneEditLock, self.sceneEditLockShown != still { self.sceneEditLockShown = still }
+            }
+            return
+        }
+        sceneEditLockShowTask?.cancel()
+        sceneEditLockShowTask = nil
+        if sceneEditLockShown != nil { sceneEditLockShown = nil }
+        for sentence in sceneLockSentencesSaid {
+            if studioCommandStatus == sentence { studioCommandStatus = "" }
+            if sceneEditMessage == sentence { sceneEditMessage = "" }
+            if mediaStatus == sentence { mediaStatus = "" }
+        }
+        sceneLockSentencesSaid = []
+    }
+
+    /// A lock sentence was put on a status line; it is cleared when the lock releases (`takeBusyChanged`).
+    func noteSceneLockSentence(_ sentence: String) {
+        if sceneEditLock != nil, !sceneLockSentencesSaid.contains(sentence) { sceneLockSentencesSaid.append(sentence) }
     }
 
     /// #1340/#1335: THE decision every mutation of a scene's layers or background asks, whatever path names the
@@ -4820,7 +4859,42 @@ final class AppModel: ObservableObject {
         guard let refusal = sceneMutationRefusal(sceneId) else { return false }
         if studioCommandStatus != refusal { studioCommandStatus = refusal }
         if sceneEditMessage != refusal { sceneEditMessage = refusal }
+        if refusal == sceneEditLock { noteSceneLockSentence(refusal) }   // cleared when the Take ends
         return true
+    }
+
+    /// THE one entry every write to a scene's CONTENT goes through (layers, background, Tiles settings): it asks
+    /// `sceneMutationRefusal` at the write itself, so no writer can skip the guard (#1341 I4). `announce: false`
+    /// is for the silent seeders (ensureLayers); everything else says the refusal on the status lines. Returns true
+    /// when `body` ran. Scene-LIST changes (append / remove / restore) and the rename (metadata, never synced) are
+    /// not content writes; `scenesChanged` backstops all of them while a Take is busy.
+    @discardableResult
+    func editScene(_ sceneId: String, announce: Bool = true, _ body: (inout SceneDef) -> Void) -> Bool {
+        if announce ? refuseSceneMutation(sceneId) : sceneMutationRefusal(sceneId) != nil { return false }
+        guard let index = scenes.firstIndex(where: { $0.id == sceneId }) else { return false }
+        body(&scenes[index])
+        return true
+    }
+
+    /// The backstop behind `editScene` (structural: it runs on EVERY assignment to `scenes`, whoever made it).
+    /// While a Take is busy, the scene that was on Program before it is still on air in the core, so its content
+    /// may not change and it may not leave the list: a write that got past the guards is put back and logged by id.
+    private func scenesChanged(from old: [SceneDef]) {
+        dropStaleConfirm()
+        guard let take = activeTake, !restoringTakeScene else { return }
+        let held = take.programScene
+        let now = scenes.first { $0.id == held.id }
+        if let now, TakeAttempt.sameContent(now, held) { return }
+        ShellLog.write("scene: put back scene=\(held.id), changed under a busy Take")
+        restoringTakeScene = true
+        defer { restoringTakeScene = false }
+        if let index = scenes.firstIndex(where: { $0.id == held.id }) {
+            var restored = held
+            restored.name = scenes[index].name            // a rename is metadata and is kept
+            scenes[index] = restored
+        } else {
+            scenes.insert(held, at: min(old.firstIndex { $0.id == held.id } ?? scenes.count, scenes.count))
+        }
     }
 
     /// Remove from scene: the scene-mutation decision, with the removal's own in-flight sentence.
@@ -4940,10 +5014,7 @@ final class AppModel: ObservableObject {
 
     // Back to the layout preset (drops the edited canvas).
     func resetLayers(for sceneId: String) {
-        if refuseSceneMutation(sceneId) { return }
-        guard let index = scenes.firstIndex(where: { $0.id == sceneId }) else { return }
-        scenes[index].layers = []
-        syncScenes()
+        if editScene(sceneId, { $0.layers = [] }) { syncScenes() }
     }
 
     // ── multiview source bus (StudioViewModel.PreviewMultiviewTile) ──────────
@@ -5065,13 +5136,16 @@ final class AppModel: ObservableObject {
         return true
     }
 
-    /// #1335: why Preview may not move right now. Only while a guarded Shot Layout Take AWAITS CONFIRMATION (pending,
-    /// not in flight): its rollback restores Program only when Preview is where the Take left it, so a moved Preview
-    /// makes a refused Take leave the attempted scene as local Program and the held sync put it on air although the
-    /// core refused it. The short in-flight window keeps the "newer edits are kept" rule shared with Windows.
+    /// #1335/#1341: why Preview may not move right now: for the WHOLE of a guarded Shot Layout Take, while it is
+    /// being resolved and while it awaits confirmation (the core validates the Take against the Preview it was cued
+    /// on). An ordinary Take does not hold Preview: its rollback keeps the operator's newer Preview choice and
+    /// always restores Program (`rollBackTake`).
     var previewMoveRefusal: String? {
-        pendingGuardedTake != nil && !takeInFlight ? Self.takeAwaitingConfirmation : nil
+        pendingGuardedTake != nil ? Self.takeAwaitingConfirmation : nil
     }
+
+    /// What automation (auto-direct, Magic Scene) says while its Preview move is held: never a stale status.
+    static let automationHeldStatus = "Held — a Shot Layout Take is awaiting confirmation"
 
     /// The one Preview-move gate (#1335): every path that moves the Preview pointer asks it (selectPreviewScene,
     /// the multiview tile cue, new / duplicate scene). True = held: an operator sees the sentence on the Studio
@@ -5083,7 +5157,12 @@ final class AppModel: ObservableObject {
             previewMoveHeldLoggedFor = operation
             ShellLog.write("scene: held a Preview move to scene=\(sceneId) while layout Take op=\(operation) awaits confirmation")
         }
-        if !automation, studioCommandStatus != refusal { studioCommandStatus = refusal }
+        if automation {
+            if autoStatus != Self.automationHeldStatus { autoStatus = Self.automationHeldStatus }
+        } else if studioCommandStatus != refusal {
+            studioCommandStatus = refusal
+            noteSceneLockSentence(refusal)
+        }
         return true
     }
 
@@ -5136,10 +5215,28 @@ final class AppModel: ObservableObject {
     /// Session-only like Windows (`_takeTransitionMode`, not persisted).
     @Published var takeTransitionMode = "fade"
     @Published var takeStatus = ""
-    @Published private(set) var takeInFlight = false
+    @Published private(set) var takeInFlight = false { didSet { if takeInFlight != oldValue { takeBusyChanged() } } }
     /// A guarded Shot Layout Take awaiting its receipt (TransportCoordinator._guardedTake).
-    @Published var pendingGuardedTake: PendingGuardedTake?
+    @Published var pendingGuardedTake: PendingGuardedTake? {
+        didSet {
+            if pendingGuardedTake == nil, guardedTakeTimedOut { guardedTakeTimedOut = false }
+            if (pendingGuardedTake == nil) != (oldValue == nil) { takeBusyChanged() }
+        }
+    }
     var owedSceneSync = false
+    /// The Take in progress, from its local bus swap to its end (confirmed, rolled back or abandoned). While it is
+    /// set, the scene that was on Program before it is still on air in the core.
+    private(set) var activeTake: TakeAttempt?
+    private var restoringTakeScene = false
+    /// The scene-edit lock as the VIEWS see it: the busy sentence once the lock has lasted
+    /// `sceneEditLockShowDelayNs`, nil before that and after release. An ordinary cut never publishes it.
+    @Published private(set) var sceneEditLockShown: String?
+    /// How long a Take must be busy before the editors dim (0 = at once; tests).
+    var sceneEditLockShowDelayNs: UInt64 = 250_000_000
+    private var sceneEditLockShowTask: Task<Void, Never>?
+    private var sceneLockSentencesSaid: [String] = []
+    /// A guarded Take's first resolution ran out of rounds without a terminal receipt: Abandon Take is offered.
+    @Published var guardedTakeTimedOut = false
     /// The pending layout Take a held Preview move was last logged for (`previewMoveHeld`: once per Take).
     var previewMoveHeldLoggedFor = ""
     private var takeRevision = 0
@@ -5194,18 +5291,53 @@ final class AppModel: ObservableObject {
     /// The one Take entry (button, and later keyboard / Companion): a port of
     /// `TransportCoordinator.TakeAsync`. Swaps Program/Preview, sends
     /// `begin-take-transition` first in the SAME media-core-sync batch as the
-    /// scene graphs (no 120 ms debounce), and rolls both ids back when the core
-    /// rejects or the request fails, unless the operator has edited them since
-    /// (the #286 rule: newer edits are preserved, never clobbered). A prepared
-    /// Shot Layout makes it a guarded Take (GuardedLayoutTake.swift): the
-    /// transition carries the layout's cues under its attempt id and the core's
-    /// receipt decides it.
+    /// scene graphs (no 120 ms debounce). A prepared Shot Layout makes it a
+    /// guarded Take (GuardedLayoutTake.swift): the transition carries the
+    /// layout's cues under its attempt id and the core's receipt decides it.
+    ///
+    /// #1341, the mechanism: a Take the core refused or that failed ALWAYS puts
+    /// the Program pointer, and the scene it points at, back to what they were
+    /// before the Take (`rollBackTake`). Only the operator's newer Preview
+    /// choice and newer media selection survive it. Every scene sync is held
+    /// while the Take is busy (`pushScenes`) and the one owed sync runs when it
+    /// ends (`takeEnded`), so no sync can carry the attempted scene as Program.
     @discardableResult
     func take() async -> TakeResult {
         if takeInFlight { return .failed("A Take is already in progress.") }
         takeInFlight = true
-        defer { takeInFlight = false }
-        if pendingGuardedTake != nil { return await resolveGuardedTake() }
+        let result = pendingGuardedTake != nil ? await resolveGuardedTake() : await beginTake()
+        takeInFlight = false
+        takeEnded()
+        return result
+    }
+
+    /// The end of a Take, on every path: nothing busy any more, so the attempt is closed, the one scene sync owed
+    /// while it was busy is sent, and remote calls that waited it out go on. A no-op while still busy.
+    func takeEnded() {
+        guard !takeInFlight, pendingGuardedTake == nil else { return }
+        activeTake = nil
+        runOwedSceneSync()
+    }
+
+    /// A Take-level operation outside this file (Abandon Take) holds the same flag the Take does.
+    func beginTakeOperation() { takeInFlight = true }
+    func endTakeOperation() { takeInFlight = false; takeEnded() }
+
+    /// Remote cues wait out an ORDINARY Take instead of failing a "Take, then cue next" macro (#1341 I5): bounded
+    /// by the Take's own request timeout (6 s, MediaCoreBridge.request) plus a margin. Returns at once when no
+    /// ordinary Take is in flight; a guarded layout Take is never waited for (it can stay pending indefinitely).
+    func waitOutOrdinaryTake() async {
+        var waited: UInt64 = 0
+        while takeInFlight, pendingGuardedTake == nil, waited < ordinaryTakeWaitLimitNs {
+            try? await Task.sleep(nanoseconds: Self.ordinaryTakeWaitStepNs)
+            waited += Self.ordinaryTakeWaitStepNs
+        }
+    }
+    /// The bound of that wait (an instance value so a test can shorten it).
+    var ordinaryTakeWaitLimitNs: UInt64 = 6_500_000_000
+    static let ordinaryTakeWaitStepNs: UInt64 = 20_000_000
+
+    private func beginTake() async -> TakeResult {
         func refuse(_ text: String) -> TakeResult { takeStatus = text; return .failed(text) }
         // These three refusals are returned without a status line, as Windows TakeAsync does.
         if graphics.playout.layoutPreparing { return .failed("Wait for all Shot Layout graphics to prepare.") }
@@ -5220,57 +5352,53 @@ final class AppModel: ObservableObject {
         let previousPreview = previewSceneId
         let taken = keepProgram ? previousProgram : previewSceneId
         guard scenes.contains(where: { $0.id == taken }),
-              scenes.contains(where: { $0.id == previousProgram }) else {
+              let programScene = scenes.first(where: { $0.id == previousProgram }) else {
             return refuse("Take unavailable - select an available Preview scene.")
         }
         guard taken != previousProgram || guarded != nil else {
             return refuse("Take unavailable - Preview is already on Program.")
         }
-        // Windows snapshots BOTH scenes' routes and refuses the rollback if either
-        // changed while the Take was pending. Only solo scenes can be re-pointed
-        // without an id change (a mid-Take multiview cue reuses the id not on the
-        // new Program), so their captured cues are the routes to compare.
-        let cuesAtTake = (soloCueByScene[taken], soloCueByScene[previousProgram])
-        // The media selection follows the LOCAL swap, before the sync, and is put
-        // back if the Take is rolled back (Windows TransportCoordinator, T1.3).
-        let mediaBeforeTake = captureMediaSelection()
-        let previousProgramRoutes = buildRoutes(for: previousProgram, isProgram: true)
-        if !keepProgram {
-            previewSceneId = previousProgram
-            programSceneId = taken
-        }
-        let attemptedProgramRoutes = buildRoutes(for: taken, isProgram: true)
-        if !keepProgram {
-            promoteMediaSelectionAfterLocalTake(previous: previousProgramRoutes, current: attemptedProgramRoutes)
-            refreshAudition()   // a clip that just entered Program is muted before the sync is sent
-        }
-        let mediaAfterTake = captureMediaSelection()
-        let expectedPreview = keepProgram ? previousPreview : previousProgram
-        // The #286 rollback, whole: false (nothing restored) when newer edits landed.
-        let rollback: () -> Bool = { [weak self] in
-            guard let self else { return false }
-            let untouched = self.programSceneId == taken && self.previewSceneId == expectedPreview
-                && self.soloCueByScene[taken] == cuesAtTake.0
-                && self.soloCueByScene[previousProgram] == cuesAtTake.1
-            guard untouched else { return false }
-            self.programSceneId = previousProgram
-            self.previewSceneId = previousPreview
-            self.syncScenes()              // reconcile the core with the restored scenes
-            // Only on a real scene rollback; a refused one leaves the selection alone.
-            self.restoreMediaSelection(TakeMediaSelectionRollback.resolve(
-                beforeTake: mediaBeforeTake, afterTake: mediaAfterTake, current: self.captureMediaSelection(),
-                attemptedProgramRoutes: attemptedProgramRoutes,
-                restoredProgramRoutes: self.buildRoutes(for: previousProgram, isProgram: true),
-                rows: self.mediaSources))
-            return true
-        }
-        sceneSyncTask?.cancel()           // the Take batch carries the full current state
-        sceneSyncRequestCount += 1
         guard bridge != nil || quitRequestForTesting != nil else {
+            // Nothing is on air with the core down, and the next core generation starts on whatever this shell
+            // holds: the operator's Program choice stands (Windows: "Program selected locally").
+            if !keepProgram {
+                let previousProgramRoutes = buildRoutes(for: previousProgram, isProgram: true)
+                previewSceneId = previousProgram
+                programSceneId = taken
+                promoteMediaSelectionAfterLocalTake(previous: previousProgramRoutes,
+                                                    current: buildRoutes(for: taken, isProgram: true))
+                refreshAudition()
+            }
+            sceneSyncTask?.cancel()
+            sceneSyncRequestCount += 1
             let offline = "Program selected locally; Take was not sent because the media core is offline."
             takeStatus = offline
             return .failed(offline)
         }
+        // The media selection follows the LOCAL swap, before the sync, and is put
+        // back if the Take is rolled back (Windows TransportCoordinator, T1.3).
+        let mediaBeforeTake = captureMediaSelection()
+        let previousProgramRoutes = buildRoutes(for: previousProgram, isProgram: true)
+        var attempt = TakeAttempt(guarded: guarded != nil, keepProgram: keepProgram, previousProgram: previousProgram,
+                                  previousPreview: previousPreview, taken: taken,
+                                  expectedPreview: keepProgram ? previousPreview : previousProgram,
+                                  programScene: programScene, programSoloCue: soloCueByScene[previousProgram],
+                                  mediaBeforeTake: mediaBeforeTake, mediaAfterTake: mediaBeforeTake,
+                                  attemptedProgramRoutes: [])
+        activeTake = attempt                // from here the pre-Take Program scene is frozen (`scenesChanged`)
+        if !keepProgram {
+            previewSceneId = previousProgram
+            programSceneId = taken
+        }
+        attempt.attemptedProgramRoutes = buildRoutes(for: taken, isProgram: true)
+        if !keepProgram {
+            promoteMediaSelectionAfterLocalTake(previous: previousProgramRoutes, current: attempt.attemptedProgramRoutes)
+            refreshAudition()   // a clip that just entered Program is muted before the sync is sent
+        }
+        attempt.mediaAfterTake = captureMediaSelection()
+        activeTake = attempt
+        sceneSyncTask?.cancel()           // the Take batch carries the full current state
+        sceneSyncRequestCount += 1
         takeRevision += 1
         var transition: JSONObject = [
             "type": "begin-take-transition",
@@ -5283,8 +5411,7 @@ final class AppModel: ObservableObject {
         ]
         if let guarded {
             transition["graphicsLayout"] = guarded.wire
-            pendingGuardedTake = PendingGuardedTake(request: guarded, transition: transition,
-                                                    previousProgramSceneId: previousProgram, rollback: rollback)
+            pendingGuardedTake = PendingGuardedTake(request: guarded, transition: transition, attempt: attempt)
             return await resolveGuardedTake()
         }
         let batch = sceneSyncBatch(transition: transition)
@@ -5296,15 +5423,68 @@ final class AppModel: ObservableObject {
             syncSpine()   // the buses swapped: the source set follows
             return .success
         } catch {
-            let failure = rollback()
-                ? "Take was not confirmed; previous local Program restored. "
-                    + "Verify live output before retrying. \(error.localizedDescription)"
-                : "Take was not confirmed; newer local edits preserved. "
-                    + "Verify live output. \(error.localizedDescription)"
+            // Refused, timed out, errored, or the core went away mid-Take: Program goes back, always.
+            let keptPreview = rollBackTake(attempt)
+            let failure = "Take was not confirmed; previous local Program restored"
+                + (keptPreview ? " (your newer Preview choice was kept). " : ". ")
+                + "Verify live output before retrying. \(error.localizedDescription)"
             takeStatus = failure
             pushWarning(failure)
             return .failed(failure)
         }
+    }
+
+    /// THE rollback of a failed, refused or abandoned Take (#1341). Unconditional for Program: the Program pointer,
+    /// the pre-Take Program scene's content (layers, background, Tiles) and its one-up cue go back exactly, whatever
+    /// happened while the Take was busy. "Newer local edits are kept" is narrowed to what it is for: the operator's
+    /// newer PREVIEW choice and newer media selection survive, and nothing else. The restored state reaches the core
+    /// in the one owed sync when the Take ends. Returns true when a newer Preview choice was kept.
+    @discardableResult
+    func rollBackTake(_ take: TakeAttempt) -> Bool {
+        // 1. The scene that was on Program, exactly as it was (a rename is metadata and stays).
+        restoringTakeScene = true
+        if let index = scenes.firstIndex(where: { $0.id == take.programScene.id }) {
+            if !TakeAttempt.sameContent(scenes[index], take.programScene) {
+                var restored = take.programScene
+                restored.name = scenes[index].name
+                scenes[index] = restored
+            }
+        } else {
+            scenes.append(take.programScene)
+        }
+        restoringTakeScene = false
+        // 2. Its one-up cue. A tile cued during the Take re-pointed the solo scene that was on Program (the cue
+        // lands on the solo id that is not the ATTEMPTED Program): that newer cue moves to the other solo scene.
+        var newerSoloCue: ShowInputSlot?
+        if Self.isSoloScene(take.previousProgram), soloCueByScene[take.previousProgram] != take.programSoloCue {
+            newerSoloCue = soloCueByScene[take.previousProgram]
+            soloCueByScene[take.previousProgram] = take.programSoloCue
+        }
+        // 3. The buses. Program: always. Preview: the operator's newer choice if they made one, else the pre-Take one.
+        var keptPreview = false
+        var preview = take.previousPreview
+        if let newerSoloCue {
+            let other = take.previousProgram == Self.soloSceneA ? Self.soloSceneB : Self.soloSceneA
+            ensureSoloScene(other)
+            soloCueByScene[other] = newerSoloCue
+            preview = other
+            keptPreview = true
+        } else if previewSceneId != take.expectedPreview, sceneExists(previewSceneId) {
+            preview = previewSceneId
+            keptPreview = preview != take.previousPreview
+        }
+        if programSceneId != take.previousProgram { programSceneId = take.previousProgram }
+        if previewSceneId != preview { previewSceneId = preview }
+        ShellLog.write("take: rolled back program=\(take.previousProgram) preview=\(preview) attempted=\(take.taken) keptNewerPreview=\(keptPreview)")
+        // 4. The media selection the Take moved (T1.3): a newer operator selection is kept by the resolver.
+        restoreMediaSelection(TakeMediaSelectionRollback.resolve(
+            beforeTake: take.mediaBeforeTake, afterTake: take.mediaAfterTake, current: captureMediaSelection(),
+            attemptedProgramRoutes: take.attemptedProgramRoutes,
+            restoredProgramRoutes: buildRoutes(for: take.previousProgram, isProgram: true),
+            rows: mediaSources))
+        // 5. Reconcile the core with the restored scenes: the one owed sync, sent when the Take ends.
+        owedSceneSync = true
+        return keptPreview
     }
 
     /// The guarded Take's batch: the ordinary scene batch led by its transition.
@@ -5497,10 +5677,7 @@ final class AppModel: ObservableObject {
     }
 
     func setSceneBackground(sceneId: String, assetId: String) {
-        if refuseSceneMutation(sceneId) { return }
-        guard let index = scenes.firstIndex(where: { $0.id == sceneId }) else { return }
-        scenes[index].backgroundAssetId = assetId
-        syncScenes()
+        if editScene(sceneId, { $0.backgroundAssetId = assetId }) { syncScenes() }
     }
 
     /// The scene-graph half of a sync. A Take prepends `begin-take-transition`
@@ -5573,7 +5750,10 @@ final class AppModel: ObservableObject {
         guard bridge != nil || quitRequestForTesting != nil else { return }
         // D10 (GuardedLayoutTake.swift): the core swallows any scene load while a guarded Take
         // warms, so the sync is held and sent once the receipt resolves.
-        if pendingGuardedTake != nil { owedSceneSync = true; return }
+        // #1341: ANY busy Take holds it. During a Take the local Program is the ATTEMPTED scene; a plain scene
+        // sync sent now would put it on air as a cut whether or not the Take then fails. The one owed sync runs
+        // when the Take ends (`takeEnded`), carrying the confirmed or the rolled-back state.
+        if takeInFlight || pendingGuardedTake != nil { owedSceneSync = true; return }
         let batch = sceneSyncBatch()
         guard !batch.isEmpty else { return }
         do {
@@ -5687,9 +5867,9 @@ final class AppModel: ObservableObject {
                                 autoHoldSeconds - held)
             return
         }
-        // #1335: a layout Take awaiting confirmation holds Preview; automation waits silently (logged once).
-        if previewMoveRefusal != nil { _ = selectPreviewScene(target, automation: true); return }
-        guard selectPreviewScene(target) else {
+        // #1335: a guarded layout Take holds Preview; automation waits (logged once) and its status says "held".
+        if previewMoveHeld(target, automation: true) { return }
+        guard selectPreviewScene(target, automation: true) else {
             autoStatus = "Holding — no scene for \(autoSceneId) in this show"
             pendingAutoSceneId = ""
             return
@@ -7155,12 +7335,30 @@ final class AppModel: ObservableObject {
         return nil
     }
 
+    /// What the picker SHOWS (#1341 I4): the same decision with the busy term replaced by the shown lock, so an
+    /// ordinary cut never flashes it dimmed.
+    var previewBackgroundShownRefusal: String? {
+        if let shown = sceneEditLockShown { return shown }
+        guard sceneEditTargetId != nil else {
+            return !previewSceneId.isEmpty && previewSceneId == programSceneId
+                ? Self.cueOnProgramRefusal : Self.noPreviewSceneMessage
+        }
+        return nil
+    }
+
+    /// What the Cue in Preview button SHOWS: `cueRefusalReason` with the busy term replaced by the shown lock.
+    var cueShownRefusal: String? {
+        guard let reason = cueRefusalReason else { return nil }
+        return reason == takeBusyRefusal ? sceneEditLockShown : reason
+    }
+
     /// The picker's click: re-checked here, never trusted from when the menu was drawn. A refusal changes nothing
     /// and is said on the Studio status line. Returns the refusal, nil when the background was set.
     @discardableResult
     func setPreviewBackground(assetId: String) -> String? {
         if let refusal = previewBackgroundRefusal {
             studioCommandStatus = refusal
+            if refusal == sceneEditLock { noteSceneLockSentence(refusal) }
             return refusal
         }
         guard let target = previewBackgroundSceneId else { return nil }
@@ -7203,23 +7401,26 @@ final class AppModel: ObservableObject {
     func cueSelectedInPreview() -> String {
         if let refusal = cueRefusalReason {
             mediaStatus = refusal
+            if refusal == sceneEditLock { noteSceneLockSentence(refusal) }
             return refusal
         }
-        guard let asset = selectedMediaAsset,
-              let index = scenes.firstIndex(where: { $0.id == previewSceneId }) else { return mediaStatus }
+        guard let asset = selectedMediaAsset, sceneExists(previewSceneId) else { return mediaStatus }
         let sceneId = previewSceneId
         if isTilesScene(sceneId) {   // the wall owns the scene (D5): no layer is added
             mediaStatus = Self.tilesLayersRefusal
             return mediaStatus
         }
         ensureLayers(for: sceneId)
-        var free = 0
-        while scenes[index].layers.contains(where: { $0.id == "\(sceneId)-layer-\(free)" }) { free += 1 }
-        var cued = SceneLayer(
-            id: "\(sceneId)-layer-\(free)", slotId: nil, x: 0, y: 0, width: 1, height: 1,
-            fitMode: "fill", opacity: 1, mediaAssetId: asset.id)
-        cued.workspaceAuthored = true   // an operator-placed media layer
-        scenes[index].layers.append(cued)
+        let ran = editScene(sceneId) { scene in
+            var free = 0
+            while scene.layers.contains(where: { $0.id == "\(sceneId)-layer-\(free)" }) { free += 1 }
+            var cued = SceneLayer(
+                id: "\(sceneId)-layer-\(free)", slotId: nil, x: 0, y: 0, width: 1, height: 1,
+                fitMode: "fill", opacity: 1, mediaAssetId: asset.id)
+            cued.workspaceAuthored = true   // an operator-placed media layer
+            scene.layers.append(cued)
+        }
+        guard ran else { return mediaStatus }
         syncScenes()
         mediaStatus = asset.isStillImage
             ? "\(asset.name) cued in Preview; Take to show it on Program"

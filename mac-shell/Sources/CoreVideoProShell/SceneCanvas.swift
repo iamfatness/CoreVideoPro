@@ -28,14 +28,19 @@ struct ScenesPane: View {
                 Text(scene?.name ?? "No scene")
                     .font(.grotesk(12)).foregroundStyle(Studio.secondary)
                 MonoChip("1920×1080")
+                // #1341 I4: the lock reason, shown in place once a Take has been busy for longer than a cut takes.
+                // Always in the tree (no structural change per Take); empty when nothing is locked.
+                Text(model.sceneEditLockShown ?? "")
+                    .font(.plexMono(10)).foregroundStyle(Studio.amber).lineLimit(1)
+                    .accessibilityHidden(model.sceneEditLockShown == nil)
                 Spacer()
                 // A Tiles wall has no layers on Mac yet (D5): the canvas actions are off.
                 Button("Add layer") { model.addLayer(to: sceneId) }
                     .buttonStyle(GhostButtonStyle())
-                    .disabled(sceneId.isEmpty || model.tilesEditTargetId != nil)
+                    .disabled(sceneId.isEmpty || model.tilesEditTargetId != nil || model.sceneEditLockShown != nil)
                 Button("Reset to preset") { model.resetLayers(for: sceneId) }
                     .buttonStyle(GhostButtonStyle())
-                    .disabled((scene?.layers.isEmpty ?? true) || model.tilesEditTargetId != nil)
+                    .disabled((scene?.layers.isEmpty ?? true) || model.tilesEditTargetId != nil || model.sceneEditLockShown != nil)
                 Button("Save") { model.saveScenes() }
                     .buttonStyle(GhostButtonStyle(tint: Studio.accent))
                 Menu("Scene") {
@@ -79,10 +84,12 @@ struct ScenesPane: View {
             if model.tilesEditTargetId != nil {
                 // A CoreVideo Tiles wall on Preview: the two-column Tiles workspace
                 // (Windows Scene Builder centre + 292 pt inspector), not the canvas.
+                // Its identity does not depend on a Take: it stays mounted and dims in place while locked.
                 TilesWorkspace()
+                    .disabled(model.sceneEditLockShown != nil)
             } else {
             Text(sceneId.isEmpty
-                 ? (model.sceneEditTargetRefusal ?? AppModel.noPreviewSceneMessage)
+                 ? AppModel.noPreviewSceneMessage
                  : "Editing the PREVIEW scene — program is untouched until Take. "
                  + "Drag to move, drag the corner to resize. Scenes persist across "
                  + "relaunches.")
@@ -92,6 +99,7 @@ struct ScenesPane: View {
                 LayerDock(sceneId: sceneId, selectedLayerId: $selectedLayerId)
                     .frame(width: 280)
             }
+            .disabled(model.sceneEditLockShown != nil)   // in place: nothing is rebuilt, the write is refused anyway
             }
         }
         .padding(14)

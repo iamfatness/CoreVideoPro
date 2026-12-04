@@ -119,6 +119,23 @@ set that would empty the rail is applied only as far as one visible scene remain
 | `scene.select` | now refuse-closed like the two below: an unknown scene id is a `422` that changes nothing, and the reply carries `previewSceneId` when applied (it used to answer `ok` and only write a status line) |
 | `scene.cueWithRoutes`, `scene.route.set` | unchanged; an unknown scene id is a `422` that changes nothing |
 
+### macOS: cues and a Take in progress (#1335, #1341)
+
+The macOS shell has no live-scene draft, so a cue that would write the scene on Program is refused instead of
+drafted. These answers are macOS-only; `contracts/control.manifest.json` is the Windows registry export and does
+not carry them.
+
+| Action | While | macOS answer |
+|---|---|---|
+| `scene.cueWithRoutes`, `scene.route.set` | the named scene is on Program | `422` `Scene '<id>' is on Program; a cue never changes Program.` Nothing changes. |
+| `scene.select`, `scene.cueWithRoutes`, `scene.route.set`, `media.rundown.preview` | an ordinary Take is in flight | The call waits for the Take to end (at most 6.5 s, the Take's own request timeout plus a margin), then runs against the buses the Take left. A "Take, then cue next" macro works. |
+| the same four | the Take is still running after that wait | `422` `A Take is still running. Send this action again when it has finished.` Nothing changes. |
+| `scene.select`, `scene.cueWithRoutes`, `scene.route.set`, `media.rundown.take` | a Shot Layout Take is awaiting confirmation | `422` `A Shot Layout Take is awaiting confirmation from the media core, so Preview and scene edits are held. Send transport.take to check that Take, then send this action again.` Nothing changes. |
+| `media.rundown.take` | an ordinary Take is in flight | `422` `A Take is still running. Send this action again when it has finished.` (it used to answer that the clip must be cued on Preview) |
+
+A Take the core refused, or that failed, always puts the previous Program back. A cue made while it was in flight
+is kept on Preview.
+
 ## Tests
 
 `SceneCatalogPolicyTests` (rules, persistence set, restore order, recommendation fallback),

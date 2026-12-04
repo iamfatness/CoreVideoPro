@@ -128,9 +128,11 @@ extension AppModel {
             return
         }
         guard let target = sceneEditTargetId else {
-            studioCommandStatus = sceneEditTargetRefusal ?? Self.noPreviewSceneMessage
+            studioCommandStatus = Self.noPreviewSceneMessage
             return
         }
+        // #1341: opening seeds the scene's layers, which is a write: refused at the write while a Take is busy.
+        if refuseSceneMutation(target) { return }
         if refuseLayerEditOnTiles(target) { return }
         // Seed the editable layers from the preset the scene already shows,
         // so opening the editor never changes what is on screen.
@@ -147,10 +149,10 @@ extension AppModel {
     func addOverlayLayer(placement: String, source: OverlaySource) -> String? {
         guard let sceneId = sceneEditTargetId,
               let index = scenes.firstIndex(where: { $0.id == sceneId }) else {
-            let refusal = sceneEditTargetRefusal ?? Self.noPreviewSceneMessage
-            studioCommandStatus = refusal
-            return refusal
+            studioCommandStatus = Self.noPreviewSceneMessage
+            return Self.noPreviewSceneMessage
         }
+        if refuseSceneMutation(sceneId) { return sceneMutationRefusal(sceneId) }   // #1341: at the write
         if refuseLayerEditOnTiles(sceneId) { return Self.tilesLayersRefusal }
         var aspect: Double?
         var slotId: Int?
@@ -193,7 +195,7 @@ extension AppModel {
             mediaAssetId: mediaAssetId)
         var placed = layer
         placed.workspaceAuthored = true   // the operator placed it (Windows BuildAddedSourceRoute)
-        scenes[index].layers.append(placed)   // last = top-most
+        guard editScene(sceneId, { $0.layers.append(placed) }) else { return sceneMutationRefusal(sceneId) }   // last = top-most
         ShellLog.write("overlay: added scene=\(sceneId) source=\(Self.layerLogSource(placed.target, mediaAssetId: placed.mediaAssetId)) placement=\(placement)")
         studioCommandStatus = "\(label) overlay added to \(scenes[index].name) "
             + "(\(OverlayPlacementPolicy.label(placement))) - drag or use Edit layout to fine-tune"
@@ -257,14 +259,17 @@ struct StudioLayoutEditorOverlay: View {
                         .buttonStyle(GhostButtonStyle())
                 }
                 if let target = model.sceneEditTargetId {
+                    // #1341: the editor stays open across a Take and dims in place once the lock has lasted.
                     CanvasEditor(sceneId: target, selectedLayerId: $selectedLayerId)
+                        .disabled(model.sceneEditLockShown != nil)
+                        .help(model.sceneEditLockShown ?? "")
                         .onAppear { model.ensureLayers(for: target) }
                         .onChange(of: target) { next in
                             selectedLayerId = nil
                             model.ensureLayers(for: next)
                         }
                 } else {
-                    Text(model.sceneEditTargetRefusal ?? AppModel.noPreviewSceneMessage)
+                    Text(AppModel.noPreviewSceneMessage)
                         .font(.grotesk(12)).foregroundStyle(Studio.secondary)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }

@@ -3069,10 +3069,12 @@ enum ShellTests {
         model.previewSceneId = "s3"            // operator re-cues while the Take is pending
         core.hold = false
         spin(until: { box.result != nil }, limit: 3)
-        expectEqual(box.result, .failed("Take was not confirmed; newer local edits preserved. "
-                                        + "Verify live output. gone"), "Windows preserved-edits text")
+        // #1341: "newer edits are kept" is narrowed to the operator's newer Preview choice. Program ALWAYS goes
+        // back: left on the attempted scene, the next sync would put a Take the core never took on air.
+        expectEqual(box.result, .failed("Take was not confirmed; previous local Program restored (your newer Preview choice "
+                                        + "was kept). Verify live output before retrying. gone"), "restored, and it says the cue was kept")
         expectEqual(model.previewSceneId, "s3", "the newer cue is kept")
-        expectEqual(model.programSceneId, "s1", "Program is not clobbered")
+        expectEqual(model.programSceneId, "s2", "Program is the pre-Take Program, never the attempted scene")
     }
 
     @MainActor
@@ -3209,12 +3211,14 @@ enum ShellTests {
         expectEqual(model.previewSceneId, AppModel.soloSceneA, "the mid-Take cue reuses solo A")
         core.hold = false
         spin(until: { box.result != nil }, limit: 3)
-        expectEqual(box.result, .failed("Take was not confirmed; newer local edits preserved. "
-                                        + "Verify live output. gone"),
-                    "a re-pointed solo scene refuses the rollback")
-        expectEqual(model.programSceneId, "s2",
-                    "solo A (now showing a source never Taken) is not put back on Program")
-        expectEqual(soloParticipant(model, AppModel.soloSceneA), "22", "the newer cue is kept")
+        // #1341: Program always goes back, to solo A showing the source that WAS taken (11); the mid-Take cue (22)
+        // is the operator's newer Preview choice and moves to the other one-up.
+        expectEqual(box.result, .failed("Take was not confirmed; previous local Program restored (your newer Preview choice "
+                                        + "was kept). Verify live output before retrying. gone"), "restored")
+        expectEqual(model.programSceneId, AppModel.soloSceneA, "Program is back on solo A")
+        expectEqual(soloParticipant(model, AppModel.soloSceneA), "11", "showing the source that was taken, not one never Taken")
+        expectEqual(model.previewSceneId, AppModel.soloSceneB, "the newer cue is in Preview on the other one-up")
+        expectEqual(soloParticipant(model, AppModel.soloSceneB), "22", "the newer cue is kept")
     }
 
     @MainActor
@@ -4106,7 +4110,7 @@ enum ShellTests {
             ("camera-kit/device-name", testDeviceNamePolicy),
             ("camera-kit/slate-classifier", testSlateClassifier),
             ("camera-kit/producer-attestation", testProducerAttestation),
-        ] + tier0Cases + vcamUpdateCases + mediaCases + c16aAuditionCases + sourcesCases + controlParityCases + controlOscServerCases + gradeCases + graphicsFontsCases + graphicsCases + graphicsGatewayCases + graphicsOperateCases + graphicsDocumentCases + graphicsPlayoutCases + graphicsPlaylistCases + graphicsHotkeyCases + graphicsTakeCases + graphicsAuthorityCases + graphicsLiveCases + graphicsReviewCases + graphicsDesignResyncCases + graphicsLayoutParityCases + graphicsNamesCases + graphicsClockCases + graphicsPaletteCases + audioPhase2Cases + controlPhase2Cases + quickWinCases + streamingCases + ndiPhase4Cases + gradePhase2Cases + sourcesPhase2Cases + commsCases + commsModelCases + commsWiringCases + commsModelReviewCases + commsPageCases + commsKeysCases + controlRC7Cases + leftoverCases + socialCases + socialPlayoutCases + socialSheetCases + socialLiveCases + tilesCases + tilesLiveCases + graphicsDataCases + graphicsDataDesignCases + graphicsDataSheetCases + graphicsDataPublishCases + graphicsDataLiveCases + audioPhase4Cases + graphicsLayoutCases + graphicsGuardedTakeCases + socialYouTubeCases + socialTwitchAuthCases + socialTwitchEventSubCases + telemetryCases + bundleSecretCases + sixteenSlotCases + c16aSyncCases + c16aCases + fileSafetyCases + menuSceneCases + c15StatusCases + c15OptionsCases + layerTargetCases + layerTargetShareCases + c15AdvisoryCases + menuSourceCases + menuAudioCases + menuBarCases + menuIntCases + menuMonitorCases + shareMenusIntCases + cueProgramCases + c15HlsCases
+        ] + tier0Cases + vcamUpdateCases + mediaCases + c16aAuditionCases + sourcesCases + controlParityCases + controlOscServerCases + gradeCases + graphicsFontsCases + graphicsCases + graphicsGatewayCases + graphicsOperateCases + graphicsDocumentCases + graphicsPlayoutCases + graphicsPlaylistCases + graphicsHotkeyCases + graphicsTakeCases + graphicsAuthorityCases + graphicsLiveCases + graphicsReviewCases + graphicsDesignResyncCases + graphicsLayoutParityCases + graphicsNamesCases + graphicsClockCases + graphicsPaletteCases + audioPhase2Cases + controlPhase2Cases + quickWinCases + streamingCases + ndiPhase4Cases + gradePhase2Cases + sourcesPhase2Cases + commsCases + commsModelCases + commsWiringCases + commsModelReviewCases + commsPageCases + commsKeysCases + controlRC7Cases + leftoverCases + socialCases + socialPlayoutCases + socialSheetCases + socialLiveCases + tilesCases + tilesLiveCases + graphicsDataCases + graphicsDataDesignCases + graphicsDataSheetCases + graphicsDataPublishCases + graphicsDataLiveCases + audioPhase4Cases + graphicsLayoutCases + graphicsGuardedTakeCases + socialYouTubeCases + socialTwitchAuthCases + socialTwitchEventSubCases + telemetryCases + bundleSecretCases + sixteenSlotCases + c16aSyncCases + c16aCases + fileSafetyCases + menuSceneCases + c15StatusCases + c15OptionsCases + layerTargetCases + layerTargetShareCases + c15AdvisoryCases + menuSourceCases + menuAudioCases + menuBarCases + menuIntCases + menuMonitorCases + shareMenusIntCases + cueProgramCases + takeMechanismCases + c15HlsCases
         // COREVIDEO_SHELL_TESTS_FILTER=<prefix> runs only the matching cases (mutation runs,
         // iteration); COREVIDEO_SHELL_TEST_FILTER is accepted too. Unset, every case runs.
         let env = ProcessInfo.processInfo.environment
