@@ -206,7 +206,7 @@ internal sealed partial class GraphicsAcceptanceProbe
         // "Name people on screen" is on by default: the solo names step adds the Tile names row to a new show once it has scenes (W1).
         var tileRow = await Until(() => _studio.GraphicsPlayout.Playlist.Any(r => r.Kind == GraphicsPlaylistRow.TileNames), TimeSpan.FromSeconds(30));
         Step(tileRow ? $"Tile names row present: {TileNamesRow()?.Id} ({TileNamesRow()?.SceneTies?.Mode ?? "all scenes"})" : "no Tile names row after 30 s");
-        // The starter rows: the empty show's "Add your first graphic" (rail + Add on an empty playlist) runs graphics.playlist.default.
+        // The starter rows: the empty show's "Add starter graphics" (rail + Add on an empty playlist) runs graphics.playlist.default.
         var before = _studio.GraphicsPlayout.Playlist.Select(r => r.Id).ToArray();
         // The owner-shaped show keeps its own rows (the starter is offered to a new show only).
         var starter = _ownerFixture is null ? await Invoke("graphics.playlist.default", "interview") : CoreVideoPro.Control.ControlInvokeResult.Success;

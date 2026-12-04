@@ -175,7 +175,7 @@ The card is keyed on "no operator-made rows" (`GraphicsWorkspaceLibrary.HasOpera
 row that "Name people on screen" adds to every new show does not count: Manage lists the card above it, the rail shows the card under
 SHOW, and + Add installs the starter rows. `graphics.playlist.default` on such a show adds the starter rows beside the Tile names row
 (`WithStarterRows`: an existing row keeps its id and F-key) instead of refusing.
-"Add your first graphic" installs the default playlist for the first show starter:
+"Add starter graphics" installs the default playlist for the first show starter:
 Guest name (F1, plays out after 8 s), Show title (F2), Logo (F3), LIVE bug (F4)
 and Sponsor card (F5, 15 s, no image until you pick one), plus the four preset
 shot layouts below. With a playlist in place, new graphics are built in Design

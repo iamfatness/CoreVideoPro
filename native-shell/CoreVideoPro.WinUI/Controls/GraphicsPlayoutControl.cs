@@ -60,7 +60,8 @@ public sealed partial class GraphicsPlayoutControl : UserControl, IEditRevealSur
 
     private StudioViewModel? _attached;
     private GraphicsWorkspaceLibrary? _library;
-    private readonly Grid _header = new() { ColumnSpacing = 8 };
+    private readonly Grid _header = new() { ColumnSpacing = 12 };
+    private const string AddStarterGraphics = "＋ Add starter graphics";
     private readonly StackPanel _list = new() { Spacing = 8 };
     private readonly StackPanel _layouts = new() { Spacing = 6 };
     private string _layoutsSignature = "", _selectedLayoutId = "", _lastPreparedLayoutId = "";
@@ -85,11 +86,18 @@ public sealed partial class GraphicsPlayoutControl : UserControl, IEditRevealSur
 
     public GraphicsPlayoutControl()
     {
-        _header.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) }); _header.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
-        _header.Children.Add(GraphicsOnAirStripControl.SectionHeader(GraphicsOperateWords.ShowGraphicsHeader, StudioBrushes.Muted));
-        _add = StudioBrushes.GhostButton("＋ Add graphic"); _add.Click += async (_, _) => await AddGraphicAsync();
+        _add = StudioBrushes.GhostButton(AddStarterGraphics);
+        _add.Click += async (_, _) => await AddGraphicAsync();
+        _header.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+        _header.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
+        _header.Children.Add(new Border
+        {
+            MinHeight = _add.MinHeight,
+            VerticalAlignment = VerticalAlignment.Top,
+            Child = GraphicsOnAirStripControl.SectionHeader(GraphicsOperateWords.ShowGraphicsHeader, StudioBrushes.Muted)
+        });
         _socialReview.Click += async (_, _) => await OpenSocialReviewAsync();
-        var headerActions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        var headerActions = new RailWrapPanel { HorizontalSpacing = 8, VerticalSpacing = 6 };
         _addCaption.Click += async (_, _) => await AddCaptionRowAsync();
         _addTileNames.Click += async (_, _) => await AddTileNamesRowAsync();
         ToolTipService.SetToolTip(_addTileNames, "Add the Tile names row: one name plate per person on Program, solo or multi-up.");
@@ -102,10 +110,10 @@ public sealed partial class GraphicsPlayoutControl : UserControl, IEditRevealSur
         ToolTipService.SetToolTip(_addWeb, "Add a web page (a browser source) as a downstream key you can Show and Hide like any other row.");
         _addWeb.Flyout = new Flyout { Placement = Microsoft.UI.Xaml.Controls.Primitives.FlyoutPlacementMode.BottomEdgeAlignedRight };
         ((Flyout)_addWeb.Flyout).Opening += (_, _) => ((Flyout)_addWeb.Flyout).Content = BuildWebPageFlyout();
-        headerActions.Children.Add(_addWeb); headerActions.Children.Add(_addCaption); headerActions.Children.Add(_addTileNames);
-        headerActions.Children.Add(_addQuestion); headerActions.Children.Add(_addCrawl); headerActions.Children.Add(_socialReview); headerActions.Children.Add(_add);
-        Grid.SetColumn(headerActions, 1); _header.Children.Add(headerActions);
-        ToolTipService.SetToolTip(_add, "Add a graphic. An empty playlist installs the default five rows; otherwise this opens Design.");
+        foreach (var action in new[] { _add, _addWeb, _addCaption, _addTileNames, _addQuestion, _addCrawl, _socialReview })
+            headerActions.Children.Add(action);
+        Grid.SetColumn(headerActions, 1);
+        _header.Children.Add(headerActions);
         BuildSlotSettings();
         _status.Foreground = StudioBrushes.Muted;
         _status.RegisterPropertyChangedCallback(TextBlock.TextProperty, (_, _) => StatusReported?.Invoke(_status.Text));
@@ -341,7 +349,10 @@ public sealed partial class GraphicsPlayoutControl : UserControl, IEditRevealSur
         var questionTip = _addQuestion.IsEnabled || libraryBusy ? GraphicsManageAdd.QuestionTip(studio.OhgShow is not null) : GraphicsManageAdd.QuestionExists;
         if (ToolTipService.GetToolTip(_addQuestion) as string != questionTip) ToolTipService.SetToolTip(_addQuestion, questionTip); // written only when it changes
         SyncMigrationNotice(studio); SyncLayoutReferences(studio); SyncSceneTieOffer(studio);
-        _add.Content = rows.Count == 0 ? "＋ Add graphic" : "＋ Add graphic ↗";
+        var hasOperatorRows = GraphicsWorkspaceLibrary.HasOperatorRows(rows);
+        _add.Content = hasOperatorRows ? "＋ Add graphic ↗" : AddStarterGraphics;
+        var addTip = hasOperatorRows ? "Open Design to add a graphic." : "Add the five starter graphics to this show.";
+        if (ToolTipService.GetToolTip(_add) as string != addTip) ToolTipService.SetToolTip(_add, addTip);
         var subject = studio.GraphicsProgramSubjectSourceId ?? "";
         var playout = studio.GraphicsPlayout;
         _tieNames = studio.GraphicsTieSceneNames;
@@ -999,19 +1010,22 @@ public sealed partial class GraphicsPlayoutControl : UserControl, IEditRevealSur
         var body = new StackPanel { Spacing = 12, Padding = new Thickness(IsRail ? 16 : 28), MaxWidth = 720, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
         body.Children.Add(new TextBlock { Text = "Your graphics will live here", FontSize = IsRail ? 15 : 18, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Foreground = StudioBrushes.Text, HorizontalAlignment = HorizontalAlignment.Center, TextAlignment = TextAlignment.Center });
         body.Children.Add(new TextBlock { Text = "Lower thirds, a title, your logo, a LIVE bug and a sponsor card, each on its own F-key. Nothing goes on air until you say so.", FontSize = 12, Foreground = StudioBrushes.Muted, TextWrapping = TextWrapping.Wrap, TextAlignment = TextAlignment.Center });
-        var add = StudioBrushes.AccentButton("＋ Add your first graphic"); add.HorizontalAlignment = HorizontalAlignment.Center; add.IsEnabled = !libraryBusy;
+        var add = StudioBrushes.AccentButton(AddStarterGraphics); add.HorizontalAlignment = HorizontalAlignment.Center; add.IsEnabled = !libraryBusy;
         add.Click += async (_, _) => await Invoke(GraphicsPlayoutActions.PlaylistDefault, GraphicsShowStarters.All[0].Id); body.Children.Add(add);
         var verbs = new Grid { ColumnSpacing = 12, Margin = new Thickness(0, 6, 0, 0) };
         var steps = new[] { ("1", "Add", "Pick a graphic; it joins the playlist with a hotkey."), ("2", "Show / Cue", "Show puts it on air now; Cue stages it to ride the next Take."), ("3", "Hide", "Hide takes it off, or let it hide itself after 8 or 15 seconds.") };
         if (IsRail) { verbs.RowSpacing = 8; for (var i = 0; i < steps.Length; i++) verbs.RowDefinitions.Add(new() { Height = GridLength.Auto }); }
         else for (var i = 0; i < steps.Length; i++) verbs.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
         for (var i = 0; i < steps.Length; i++) {
-            var step = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-            step.Children.Add(new Border { Width = 22, Height = 22, CornerRadius = new CornerRadius(11), Background = StudioBrushes.SurfaceRaised, BorderBrush = StudioBrushes.Accent, BorderThickness = new Thickness(1),
+            var step = new Grid { ColumnSpacing = 8 };
+            step.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+            step.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
+            step.Children.Add(new Border { Width = 22, Height = 22, VerticalAlignment = VerticalAlignment.Top, CornerRadius = new CornerRadius(11), Background = StudioBrushes.SurfaceRaised, BorderBrush = StudioBrushes.Accent, BorderThickness = new Thickness(1),
                 Child = new TextBlock { Text = steps[i].Item1, FontSize = 11, FontFamily = new FontFamily("Consolas"), Foreground = StudioBrushes.Accent, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center } });
             var copy = new StackPanel { Spacing = 1 };
             copy.Children.Add(new TextBlock { Text = steps[i].Item2, FontSize = 12, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Foreground = StudioBrushes.Text });
             copy.Children.Add(new TextBlock { Text = steps[i].Item3, FontSize = 10, Foreground = StudioBrushes.Muted, TextWrapping = TextWrapping.Wrap });
+            Grid.SetColumn(copy, 1);
             step.Children.Add(copy);
             if (IsRail) Grid.SetRow(step, i); else Grid.SetColumn(step, i);
             verbs.Children.Add(step);

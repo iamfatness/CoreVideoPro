@@ -60,12 +60,33 @@ internal static partial class GraphicsWorkspaceLayoutProbe
                 Require(qaButton.Visibility == Visibility.Visible && qaButton.Content as string == GraphicsManageAdd.QuestionLabel && qaButton.IsEnabled, "Manage does not offer an enabled ＋ Q&A question");
                 Require(crawlButton.Visibility == Visibility.Visible && crawlButton.Content as string == GraphicsManageAdd.CrawlLabel && crawlButton.IsEnabled, "Manage does not offer an enabled ＋ Data crawl…");
                 Require(ToolTipService.GetToolTip(crawlButton) as string == GraphicsManageAdd.CrawlTip, "＋ Data crawl… does not say what it opens");
-                // The header lives in Manage's left column: the control less the 300 px inspector and its 12 px gap.
-                var leftColumn = manageControl.ActualWidth - 312;
-                foreach (var add in Descendants(manageControl).OfType<Button>().Where(b => b.Content is string text && text.StartsWith('＋') && b.Visibility == Visibility.Visible))
+                void CheckHeaderFit()
                 {
-                    var at = add.TransformToVisual(manageControl).TransformPoint(new(0, 0));
-                    Require(at.X >= -1 && at.X + add.ActualWidth <= leftColumn + 1, $"'{add.Content}' leaves the Manage header (x {at.X:F0}..{at.X + add.ActualWidth:F0} of {leftColumn:F0})");
+                    // The left column excludes the 300 px inspector and 12 px gap.
+                    var leftColumn = manageControl.ActualWidth - 312;
+                    foreach (var add in Descendants(manageControl).OfType<Button>().Where(b =>
+                        b.Content is string text && (text.StartsWith('＋') || text == "Social review…") &&
+                        b.Visibility == Visibility.Visible))
+                    {
+                        var at = add.TransformToVisual(manageControl).TransformPoint(new(0, 0));
+                        Require(at.X >= -1 && at.X + add.ActualWidth <= leftColumn + 1,
+                            $"'{add.Content}' leaves the Manage header (x {at.X:F0}..{at.X + add.ActualWidth:F0} of {leftColumn:F0})");
+                    }
+                }
+                CheckHeaderFit();
+                // Pin the CI's compact logical width independently of the host display DPI.
+                var previousMaxWidth = manageControl.MaxWidth;
+                manageControl.MaxWidth = Math.Min(1028, previousMaxWidth);
+                try
+                {
+                    page.UpdateLayout();
+                    await ReviewImageWriter.SaveAsync(manageControl, Path.Combine(directory, "graphics-manage-compact-header.png"));
+                    CheckHeaderFit();
+                }
+                finally
+                {
+                    manageControl.MaxWidth = previousMaxWidth;
+                    page.UpdateLayout();
                 }
                 var rowsBeforeQa = studio.GraphicsPlayout.Playlist.ToArray();
                 Invoke(qaButton);
@@ -77,6 +98,17 @@ internal static partial class GraphicsWorkspaceLayoutProbe
                 await Eventually(() => !qaButton.IsEnabled, "＋ Q&A question stays enabled while the show has its Q&A row");
                 Require(ToolTipService.GetToolTip(qaButton) as string == GraphicsManageAdd.QuestionExists, "The disabled ＋ Q&A question does not say why");
                 await ReviewImageWriter.SaveAsync(page, Path.Combine(directory, "graphics-manage-add-qa-crawl.png"));
+                manageControl.MaxWidth = Math.Min(1028, previousMaxWidth);
+                try
+                {
+                    page.UpdateLayout();
+                    await ReviewImageWriter.SaveAsync(manageControl, Path.Combine(directory, "graphics-manage-compact.png"));
+                }
+                finally
+                {
+                    manageControl.MaxWidth = previousMaxWidth;
+                    page.UpdateLayout();
+                }
                 await studio.GraphicsLibrary.SavePlaylistAsync(rowsBeforeQa); await Task.Delay(120);
                 checks.Add($"qa-and-crawl-add-in-manage: Manage offers ＋ Q&A question and ＋ Data crawl… inside its header; with no core ＋ Q&A question refuses out loud ('{noCore}'), and with a Q&A row in the show it is off with the reason");
             }

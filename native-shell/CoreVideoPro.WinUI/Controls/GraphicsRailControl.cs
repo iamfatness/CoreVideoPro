@@ -265,7 +265,7 @@ public sealed class GraphicsRailControl : UserControl
         _addButton.IsEnabled = !busy;
         if (!GraphicsWorkspaceLibrary.HasOperatorRows(rows))
         {
-            // An empty show (W6 D1: the automatic Tile names row does not count): the starter card (Add your first graphic) under SHOW;
+            // An empty show (W6 D1: the automatic Tile names row does not count): the starter card (Add starter graphics) under SHOW;
             // rebuilt only when the library's busy state flips.
             if (_showEmpty.Content is null || _emptyBusy != busy) { _showEmpty.Content = _playout.RailEmptyState(busy); _emptyBusy = busy; }
             SetVisible(_showEmpty, true);
