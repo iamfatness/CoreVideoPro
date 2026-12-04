@@ -1,8 +1,10 @@
 # Extends the isolated owner-copy drill. The test scene lives only in its copied show.
+$script:ZoomDrillSceneId = 'custom-qa-zoom-scene'
+
 function Add-ZoomDrillScene([string]$CopiedPreferences) {
   $prefs = Get-Content -LiteralPath $CopiedPreferences -Raw | ConvertFrom-Json
-  if (@($prefs.CustomScenes | Where-Object Id -eq 'qa-zoom-scene').Count) { throw 'Test scene ID is already in use.' }
-  $scene = @{ Id = 'qa-zoom-scene'; Name = 'QA guest and slides'; Layout = 'speaker-slides'; Routes = @(
+  if (@($prefs.CustomScenes | Where-Object Id -eq $script:ZoomDrillSceneId).Count) { throw 'Test scene ID is already in use.' }
+  $scene = @{ Id = $script:ZoomDrillSceneId; Name = 'QA guest and slides'; Layout = 'speaker-slides'; Routes = @(
     @{ Id = 'qa-speaker'; WorkspaceAuthored = $true; Mode = 'active-speaker'; AudioRole = 'mix'; RectX = 0; RectY = 0; RectWidth = 0.5; RectHeight = 1; ZIndex = 0 },
     @{ Id = 'qa-slides'; WorkspaceAuthored = $true; Mode = 'screen-share'; AudioRole = 'audience'; RectX = 0.5; RectY = 0; RectWidth = 0.5; RectHeight = 1; ZIndex = 1; FitMode = 'fit' }
   ) }
@@ -16,28 +18,51 @@ function Assert-ZoomDrillBots([object[]]$People, [string[]]$Allowed) {
   }
 }
 
+function Get-ZoomDrillGuestSlots([object[]]$Guests, [object[]]$Inputs) {
+  $free = @($Inputs | Where-Object { $_.kind -eq 'Unassigned' })
+  $choices = foreach ($guest in $Guests) {
+    $sourceId = "zoom:" + $guest.id
+    $existing = $Inputs | Where-Object { $_.sourceId -eq $sourceId } |
+      Sort-Object inShow -Descending | Select-Object -First 1
+    [pscustomobject]@{ Guest = $guest; SourceId = $sourceId; Input = $existing }
+  }
+  # Prefer the bots already in the show, then bots assigned elsewhere on the desk.
+  $selected = @(@($choices | Where-Object { $_.Input.inShow }) +
+    @($choices | Where-Object { $_.Input -and !$_.Input.inShow }) +
+    @($choices | Where-Object { !$_.Input }) | Select-Object -First 2)
+  if ($selected.Count -lt 2) { throw 'This test needs two eligible camera bots.' }
+  if (@($selected | Where-Object { !$_.Input }).Count -gt $free.Count) {
+    throw 'No free test input for a camera bot.'
+  }
+  $next = 0
+  foreach ($choice in $selected) {
+    $inputSlot = $choice.Input
+    if (!$inputSlot) { $inputSlot = $free[$next]; $next++ }
+    [pscustomobject]@{ Guest = $choice.Guest; SourceId = $choice.SourceId; Slot = [int]$inputSlot.slot
+      Assign = !$choice.Input; Enable = !$choice.Input -or !$inputSlot.inShow }
+  }
+}
+
 function Test-ZoomDrillScene([string[]]$Allowed, [scriptblock]$Capture) {
   $snapshot = (Get-TnEnvelope).snapshot
   $people = @(Get-TnPeople $snapshot)
   Assert-ZoomDrillBots $people $Allowed
-  $eligibleIds = @($snapshot.participants | Where-Object { !$_.muted -and $_.role -ne 'host' } | ForEach-Object { $_.userId })
+  $eligibleIds = @($snapshot.participants | Where-Object { !$_.muted -and !$_.directorExcluded -and $_.role -ne 'host' } | ForEach-Object { $_.userId })
   $guests = @(Get-TnEligiblePeople $people | Where-Object { $_.id -in $eligibleIds })
   if ($guests.Count -lt 2) { throw 'This test needs two unmuted camera bots eligible for the director.' }
-  # Bind two verified bots on the copied desk, even if Zoom assigned fresh IDs on rejoin.
-  $slot = 0
-  foreach ($guest in ($guests | Select-Object -First 2)) {
-    $slot++
-    $null = Invoke-TnAction 'input.assign' @($slot, ("zoom:" + $guest.id))
-    $null = Invoke-TnAction 'input.inShow.set' @($slot, $true)
+  $bindings = @(Get-ZoomDrillGuestSlots $guests (Get-TnState).inputs)
+  foreach ($binding in $bindings) {
+    if ($binding.Assign) { $null = Invoke-TnAction 'input.assign' @($binding.Slot, $binding.SourceId) }
+    if ($binding.Enable) { $null = Invoke-TnAction 'input.inShow.set' @($binding.Slot, $true) }
   }
   $prior = (Get-TnState).nativeActiveSceneId
-  $null = Invoke-TnAction 'scene.select' @('qa-zoom-scene')
+  $null = Invoke-TnAction 'scene.select' @($script:ZoomDrillSceneId)
   if (!(Wait-TnUntil 15 { (Get-TnState).canTake }) -or (Get-TnState).nativeActiveSceneId -ne $prior) { throw 'Cue failed or changed Program.' }
   Add-TnStep 'Zoom scene cue' 'PASS' 'Cued speaker and slides together. Program remained on its previous scene.'
   $null = Invoke-TnAction 'transport.take' @()
-  if (!(Wait-TnUntil 15 { (Get-TnState).nativeActiveSceneId -eq 'qa-zoom-scene' })) { throw 'Zoom test scene did not reach Program.' }
-  foreach ($guest in ($guests | Select-Object -First 2)) {
-    $guestId = [string]$guest.id
+  if (!(Wait-TnUntil 15 { (Get-TnState).nativeActiveSceneId -eq $script:ZoomDrillSceneId })) { throw 'Zoom test scene did not reach Program.' }
+  foreach ($binding in $bindings) {
+    $guestId = [string]$binding.Guest.id
     $null = Invoke-TnAction 'zoom.speaker.hold' @($guestId)
     if (!(Wait-TnUntil 12 {
       $s = (Get-TnEnvelope).snapshot

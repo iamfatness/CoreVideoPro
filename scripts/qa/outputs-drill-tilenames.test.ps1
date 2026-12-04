@@ -16,11 +16,46 @@ if ($tnStandalone) {
   function Assert($Condition, [string]$Message) { if (-not $Condition) { throw $Message } }
 }
 . (Join-Path $PSScriptRoot 'outputs-drill-tilenames-lib.ps1')
+. (Join-Path $PSScriptRoot 'zoom-scene-drill.ps1')
 
 $tnTemp = Join-Path ([IO.Path]::GetTempPath()) ('tn-test-' + [Guid]::NewGuid().ToString('N'))
 $null = New-Item -ItemType Directory -Path $tnTemp
 $tnSecretKey = 'FAKE-RTMP-KEY-do-not-leak-7f3a'
 $tnSecretPass = 'FAKE-SRT-PASS-do-not-leak-91c2'
+
+Check 'Zoom speaker and slides scene uses a loadable custom scene ID and preserves existing scenes' {
+  $path = Join-Path $tnTemp 'zoom-scenes.json'
+  Write-DrillJsonFile -Path $path -Value @{ CustomScenes = @(@{ Id = 'custom-existing' }) }
+  Add-ZoomDrillScene $path
+  $scenes = (Get-Content -LiteralPath $path -Raw | ConvertFrom-Json).CustomScenes
+  Assert ($scenes.Count -eq 2 -and $scenes[0].Id -eq 'custom-existing') 'Existing scene changed'
+  Assert ($scenes[1].Id -ceq $script:ZoomDrillSceneId -and $scenes[1].Id.StartsWith('custom-')) 'Scene cannot be loaded and cued'
+  $collision = $false
+  try { Add-ZoomDrillScene $path } catch { $collision = $_.Exception.Message -like '*already in use*' }
+  Assert $collision 'A duplicate scene was added'
+}
+
+Check 'Zoom scene drill chooses two already seated bots without changing the copied roster' {
+  $guests = @(1..3 | ForEach-Object { [pscustomobject]@{ id = "$_" } })
+  $inputs = @([pscustomobject]@{ slot = 2; sourceId = 'zoom:host'; kind = 'ZoomParticipant'; inShow = $true }
+    [pscustomobject]@{ slot = 4; sourceId = 'zoom:2'; kind = 'ZoomParticipant'; inShow = $true }
+    [pscustomobject]@{ slot = 8; sourceId = 'zoom:3'; kind = 'ZoomParticipant'; inShow = $true })
+  $plan = @(Get-ZoomDrillGuestSlots $guests $inputs)
+  Assert (($plan.Slot -join ',') -eq '4,8' -and !@($plan | Where-Object { $_.Assign -or $_.Enable }).Count) 'Moved an assigned guest'
+}
+
+Check 'Zoom scene drill enables existing assignments and puts new guests in unused inputs only' {
+  $guests = @([pscustomobject]@{ id = '1' }, [pscustomobject]@{ id = '2' })
+  $inputs = @([pscustomobject]@{ slot = 1; kind = 'Camera'; sourceId = 'capture:1'; inShow = $true }
+    [pscustomobject]@{ slot = 3; kind = 'ZoomParticipant'; sourceId = 'zoom:1'; inShow = $false }
+    [pscustomobject]@{ slot = 6; kind = 'Unassigned'; sourceId = ''; inShow = $false })
+  $plan = @(Get-ZoomDrillGuestSlots $guests $inputs)
+  Assert ($plan[0].Slot -eq 3 -and !$plan[0].Assign -and $plan[0].Enable) 'Moved an off-show bot'
+  Assert ($plan[1].Slot -eq 6 -and $plan[1].Assign -and $plan[1].Enable) 'Did not use the free slot'
+  $full = $false
+  try { $null = @(Get-ZoomDrillGuestSlots $guests $inputs[0..1]) } catch { $full = $_.Exception.Message -like '*No free test input*' }
+  Assert $full 'Planned to overwrite an occupied input'
+}
 
 function New-TnOwnerShapedRoster {
   # The owner's roster shape (2026-12-02): slots 1-8 Zoom participants of an old meeting, 9-15 free, 16 the screen, in show.
