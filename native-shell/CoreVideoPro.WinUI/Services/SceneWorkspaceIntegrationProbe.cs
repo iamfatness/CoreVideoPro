@@ -74,15 +74,22 @@ internal static class SceneWorkspaceIntegrationProbe
         var director = await SceneNamingIntegrationProbe.OpenDialog(page.XamlRoot);
         try
         {
-            var reservation = Descendants(director).OfType<CheckBox>().Single(item =>
-                Equals(item.Content, "Always exclude the guest on Input 1 (host)"));
-            var toggle = (IToggleProvider)new CheckBoxAutomationPeer(reservation).GetPattern(PatternInterface.Toggle);
+            // Rendering the screenshot can invalidate a UIA provider. Resolve the current
+            // checkbox and its framework-owned peer for each operator action.
+            void ToggleHostReservation()
+            {
+                var reservation = Descendants(director).OfType<CheckBox>().Single(item =>
+                    Equals(item.Content, "Always exclude the guest on Input 1 (host)"));
+                var peer = FrameworkElementAutomationPeer.CreatePeerForElement(reservation);
+                var provider = (IToggleProvider)peer.GetPattern(PatternInterface.Toggle);
+                provider.Toggle();
+            }
             var previous = studio.ReserveHostInput;
-            toggle.Toggle();
+            ToggleHostReservation();
             Require(studio.ReserveHostInput != previous, "Director did not apply the host input reservation");
             if (reviewDirectory is not null)
                 await ReviewImageWriter.SaveAsync(director, Path.Combine(reviewDirectory, "speaker-director.png"));
-            toggle.Toggle();
+            ToggleHostReservation();
             Require(studio.ReserveHostInput == previous, "Director did not release the host input reservation");
         }
         finally { director.Hide(); await openDirector; }
