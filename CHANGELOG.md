@@ -79,6 +79,20 @@ been qualified again.
 
 ## [Unreleased]
 
+## [1.3.1] - 2026-12-04
+
+Windows.
+
+- All eight built-in graphics packs include coordinated segment openers, audience questions and bulletin sidebars.
+- Graphic creation and layer editing keep the operator in the current draft. Scene menus stay attached to the selected row.
+- Scenes can use Zoom screen share and follow the active speaker. A fixed host can be excluded from the speaker selection.
+- Show Inputs wait for confirmed camera video before automatically assigning a guest. A guest who turns video on later becomes eligible for a free input. Screen sharing works independently of the presenter's camera.
+- An assigned guest keeps their slot across camera toggles. Removing a guest prevents their camera from automatically reclaiming an input.
+
+## [1.3.0] - 2026-11-30
+
+Windows. The macOS app has its own version line above.
+
 ### Added
 
 - **Studio Hour, an eighth built-in look.** The look of the approved graphics rail mockup (owner ruling 2026-12-03), pickable like the
@@ -100,10 +114,6 @@ been qualified again.
   the show's look instead of being pinned to one pack. Plates already on air keep their look until Hide, then Show.
 - **Minimal Line 1.1.0.** Its tile name plates (now version 2) sit on a band (60 % black, or 60 % white in the Paper palette), so names
   stay legible over any picture. Its lower thirds are unchanged.
-
-## [1.3.0] - 2026-11-30
-
-Windows. The macOS app has its own version line above.
 
 ### Added
 
