@@ -33,7 +33,12 @@
 #include <utility>
 #include <vector>
 
+#include <climits>
+#include <cstdlib>
+
+#include <fcntl.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 
 
@@ -42,28 +47,44 @@ namespace corevideo::modules::helper_signature {
 enum class Verdict { Valid, WrongTeam, Unsigned, Invalid };
 
 struct FileIdentity {
-  long long device = 0, inode = 0, mtimeSec = 0, mtimeNsec = 0, size = 0;
+  long long device = 0, inode = 0, mtimeSec = 0, mtimeNsec = 0, ctimeSec = 0, ctimeNsec = 0, size = 0;
   bool operator==(const FileIdentity& other) const {
     return device == other.device && inode == other.inode && mtimeSec == other.mtimeSec &&
-           mtimeNsec == other.mtimeNsec && size == other.size;
+           mtimeNsec == other.mtimeNsec && ctimeSec == other.ctimeSec && ctimeNsec == other.ctimeNsec &&
+           size == other.size;
   }
+  bool operator!=(const FileIdentity& other) const { return !(*this == other); }
 };
 
-inline std::optional<FileIdentity> fileIdentity(const std::string& path) {
-  struct stat info {};
-  if (::stat(path.c_str(), &info) != 0) return std::nullopt;
+inline FileIdentity identityOf(const struct stat& info) {
   FileIdentity id;
   id.device = static_cast<long long>(info.st_dev);
   id.inode = static_cast<long long>(info.st_ino);
 #if defined(__APPLE__)
   id.mtimeSec = static_cast<long long>(info.st_mtimespec.tv_sec);
   id.mtimeNsec = static_cast<long long>(info.st_mtimespec.tv_nsec);
+  id.ctimeSec = static_cast<long long>(info.st_ctimespec.tv_sec);
+  id.ctimeNsec = static_cast<long long>(info.st_ctimespec.tv_nsec);
 #else
   id.mtimeSec = static_cast<long long>(info.st_mtim.tv_sec);
   id.mtimeNsec = static_cast<long long>(info.st_mtim.tv_nsec);
+  id.ctimeSec = static_cast<long long>(info.st_ctim.tv_sec);
+  id.ctimeNsec = static_cast<long long>(info.st_ctim.tv_nsec);
 #endif
   id.size = static_cast<long long>(info.st_size);
   return id;
+}
+
+inline std::optional<FileIdentity> fileIdentity(const std::string& path) {
+  struct stat info {};
+  if (::stat(path.c_str(), &info) != 0) return std::nullopt;
+  return identityOf(info);
+}
+
+inline std::optional<FileIdentity> descriptorIdentity(int fd) {
+  struct stat info {};
+  if (::fstat(fd, &info) != 0) return std::nullopt;
+  return identityOf(info);
 }
 
 // The real checks (HelperSignature.cpp; Security.framework on Apple, "no team" elsewhere).
@@ -74,7 +95,6 @@ struct Policy {
   bool shipped = false;
   std::function<std::optional<std::string>()> ownTeam;
   std::function<Verdict(const std::string& path, const std::string& team)> check;
-  std::function<std::optional<FileIdentity>(const std::string&)> identity = fileIdentity;
 };
 
 inline std::string refusalSentence(const std::string& helperName) {
@@ -82,28 +102,77 @@ inline std::string refusalSentence(const std::string& helperName) {
          ": its signature does not match this copy of CoreVideo Pro; reinstall CoreVideo Pro.";
 }
 
+// A verified helper: the resolved path to spawn and the descriptor holding the verified inode open until
+// the spawn has happened (closed by the destructor). There is no fexecve on macOS, so the spawn is by path;
+// the window left is a rename inside the helper's folder after the last stat, which needs write access to
+// the app bundle (the stated boundary). `refusal` non-empty = do not start it.
+struct Acquired {
+  std::string refusal;
+  std::string resolvedPath;
+  int fd = -1;
+  Acquired() = default;
+  Acquired(const Acquired&) = delete;
+  Acquired& operator=(const Acquired&) = delete;
+  Acquired(Acquired&& other) noexcept : refusal(std::move(other.refusal)), resolvedPath(std::move(other.resolvedPath)), fd(other.fd) {
+    other.fd = -1;
+  }
+  ~Acquired() {
+    if (fd >= 0) ::close(fd);
+  }
+};
+
 class Cache {
  public:
-  // "" when the helper may run (or the check does not apply), else the operator sentence.
-  std::string refusal(const std::string& path, const std::string& helperName, const Policy& policy) {
-    if (!policy.shipped) return {};
+  // Opens the helper (resolved path, O_NOFOLLOW on the final component), verifies THAT file, and accepts it
+  // only when the descriptor's identity before and after the check and the path's identity after it are all
+  // equal (device, inode, size, mtime, ctime). A file swapped during the check is refused and nothing is
+  // cached. A cached verdict is reused only while the path still has the cached identity.
+  Acquired acquire(const std::string& path, const std::string& helperName, const Policy& policy) {
+    Acquired result;
+    result.resolvedPath = path;
+    if (!policy.shipped) return result;
     const auto team = policy.ownTeam ? policy.ownTeam() : std::nullopt;
-    if (!team || team->empty()) return {};  // ad-hoc / unsigned running core: a developer build
-    const auto id = policy.identity(path);
-    if (!id) return refusalSentence(helperName);  // missing or unreadable: never run unchecked
+    if (!team || team->empty()) return result;  // ad-hoc / unsigned running core: a developer build
+    char real[PATH_MAX] = {};
+    if (::realpath(path.c_str(), real) == nullptr) {
+      result.refusal = refusalSentence(helperName);
+      return result;
+    }
+    result.resolvedPath = real;
+    const int fd = ::open(real, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    const auto before = fd >= 0 ? descriptorIdentity(fd) : std::nullopt;
+    if (!before) {
+      if (fd >= 0) ::close(fd);
+      result.refusal = refusalSentence(helperName);  // missing or unreadable: never run unchecked
+      return result;
+    }
+    result.fd = fd;
     {
       std::lock_guard<std::mutex> lock(mutex_);
-      const auto found = entries_.find(path);
-      if (found != entries_.end() && found->second.identity == *id) {
-        return found->second.verdict == Verdict::Valid ? std::string() : refusalSentence(helperName);
+      const auto found = entries_.find(result.resolvedPath);
+      if (found != entries_.end() && found->second.identity == *before && fileIdentity(result.resolvedPath) == before) {
+        if (found->second.verdict != Verdict::Valid) result.refusal = refusalSentence(helperName);
+        return result;
       }
     }
-    const Verdict verdict = policy.check(path, *team);
+    const Verdict verdict = policy.check(result.resolvedPath, *team);
+    const auto after = descriptorIdentity(fd);
+    const auto pathNow = fileIdentity(result.resolvedPath);
+    if (after != before || pathNow != before) {
+      result.refusal = refusalSentence(helperName);  // swapped or changed while checked: refuse, cache nothing
+      return result;
+    }
     {
       std::lock_guard<std::mutex> lock(mutex_);
-      entries_[path] = Entry{*id, verdict};
+      entries_[result.resolvedPath] = Entry{*before, verdict};
     }
-    return verdict == Verdict::Valid ? std::string() : refusalSentence(helperName);
+    if (verdict != Verdict::Valid) result.refusal = refusalSentence(helperName);
+    return result;
+  }
+
+  // "" when the helper may run (or the check does not apply), else the operator sentence.
+  std::string refusal(const std::string& path, const std::string& helperName, const Policy& policy) {
+    return acquire(path, helperName, policy).refusal;
   }
 
   void reset() {
@@ -157,7 +226,12 @@ struct ScopedPolicyForTest {
   Policy saved;
 };
 
-// The one call every spawn/load site makes.
+// The calls every spawn/load site makes: acquire() when the site can hold the verified file open across
+// its spawn (posix_child::spawn), refusalFor() otherwise.
+inline Acquired acquire(const std::string& path, const std::string& helperName) {
+  return processCache().acquire(path, helperName, activePolicy());
+}
+
 inline std::string refusalFor(const std::string& path, const std::string& helperName) {
   return processCache().refusal(path, helperName, activePolicy());
 }

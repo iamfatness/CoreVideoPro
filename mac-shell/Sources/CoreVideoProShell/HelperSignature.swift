@@ -18,7 +18,23 @@ enum HelperSignature {
     enum Verdict: Equatable { case valid, wrongTeam, unsigned, invalid }
 
     struct Identity: Equatable {
-        var device = 0, inode = 0, mtimeSec = 0, mtimeNsec = 0, size = 0
+        var device = 0, inode = 0, mtimeSec = 0, mtimeNsec = 0, ctimeSec = 0, ctimeNsec = 0, size = 0
+        init() {}
+        init(_ info: stat) {
+            device = Int(info.st_dev); inode = Int(info.st_ino); size = Int(info.st_size)
+            mtimeSec = Int(info.st_mtimespec.tv_sec); mtimeNsec = Int(info.st_mtimespec.tv_nsec)
+            ctimeSec = Int(info.st_ctimespec.tv_sec); ctimeNsec = Int(info.st_ctimespec.tv_nsec)
+        }
+    }
+
+    /// A verified helper: its resolved path (what to spawn) and the descriptor that holds the verified inode
+    /// open until the spawn has happened (the caller closes it). macOS has no fexecve, so the spawn is by
+    /// path; the window left is a rename inside the helper's folder between the last stat and the exec,
+    /// which only a writer of the app bundle can do (the stated boundary).
+    struct Verified {
+        let resolvedPath: String
+        let descriptor: Int32
+        func close() { if descriptor >= 0 { Darwin.close(descriptor) } }
     }
 
     // Seams (tests); production values below.
@@ -38,24 +54,64 @@ enum HelperSignature {
     static func identity(_ path: String) -> Identity? {
         var info = stat()
         guard stat(path, &info) == 0 else { return nil }
-        return Identity(device: Int(info.st_dev), inode: Int(info.st_ino), mtimeSec: Int(info.st_mtimespec.tv_sec),
-                        mtimeNsec: Int(info.st_mtimespec.tv_nsec), size: Int(info.st_size))
+        return Identity(info)
     }
 
-    /// nil = may launch (or the check does not apply); else the operator sentence. Verifies on a cache miss:
-    /// call it off the main thread.
-    static func refusal(path: String, helperName: String) -> String? {
-        guard shipped, let team = ownTeam(), !team.isEmpty else { return nil }
-        guard let id = identity(path) else { return refusalSentence(helperName) }
-        lock.lock()
-        if let cached = cache[path], cached.0 == id {
-            lock.unlock()
-            return cached.1 == .valid ? nil : refusalSentence(helperName)
+    private static func identity(descriptor: Int32) -> Identity? {
+        var info = stat()
+        guard fstat(descriptor, &info) == 0 else { return nil }
+        return Identity(info)
+    }
+
+    private static func resolved(_ path: String) -> String? {
+        var buffer = [CChar](repeating: 0, count: Int(PATH_MAX))
+        return realpath(path, &buffer) != nil ? String(cString: buffer) : nil
+    }
+
+    /// Opens the helper (its resolved path, O_NOFOLLOW on the final component), verifies THAT file, and
+    /// accepts it only when the descriptor's identity before and after the check and the path's identity
+    /// after it are all the same (device, inode, size, mtime, ctime): a file swapped during the check is
+    /// refused and nothing is cached. A cached verdict is reused only while the path still has the cached
+    /// identity. Call off the main thread (a cache miss verifies). `.success` with descriptor -1 = the check
+    /// does not apply (developer or ad-hoc build).
+    static func acquire(path: String, helperName: String) -> Result<Verified, RefusalError> {
+        guard shipped, let team = ownTeam(), !team.isEmpty else { return .success(Verified(resolvedPath: path, descriptor: -1)) }
+        guard let real = resolved(path) else { return .failure(RefusalError(refusalSentence(helperName))) }
+        let fd = open(real, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+        guard fd >= 0, let before = identity(descriptor: fd) else {
+            if fd >= 0 { Darwin.close(fd) }
+            return .failure(RefusalError(refusalSentence(helperName)))
         }
+        lock.lock()
+        let cached = cache[real]
         lock.unlock()
-        let verdict = check(path, team)
-        lock.lock(); cache[path] = (id, verdict); lock.unlock()
-        return verdict == .valid ? nil : refusalSentence(helperName)
+        if let cached, cached.0 == before, identity(real) == before {
+            if cached.1 == .valid { return .success(Verified(resolvedPath: real, descriptor: fd)) }
+            Darwin.close(fd)
+            return .failure(RefusalError(refusalSentence(helperName)))
+        }
+        let verdict = check(real, team)
+        let after = identity(descriptor: fd), pathNow = identity(real)
+        guard after == before, pathNow == before else {
+            Darwin.close(fd)  // swapped or changed while it was checked: refuse, cache nothing
+            return .failure(RefusalError(refusalSentence(helperName)))
+        }
+        lock.lock(); cache[real] = (before, verdict); lock.unlock()
+        guard verdict == .valid else {
+            Darwin.close(fd)
+            return .failure(RefusalError(refusalSentence(helperName)))
+        }
+        return .success(Verified(resolvedPath: real, descriptor: fd))
+    }
+
+    struct RefusalError: Error, Equatable { let sentence: String; init(_ sentence: String) { self.sentence = sentence } }
+
+    /// nil = may launch (or the check does not apply); else the operator sentence.
+    static func refusal(path: String, helperName: String) -> String? {
+        switch acquire(path: path, helperName: helperName) {
+        case .success(let verified): verified.close(); return nil
+        case .failure(let error): return error.sentence
+        }
     }
 
     /// The main-thread form: the cached verdict for the file as it is now, or nil when none (the caller
@@ -63,9 +119,9 @@ enum HelperSignature {
     static func cachedVerdictOnly(path: String) -> String?? {
         guard shipped, let team = ownTeam(), !team.isEmpty else { return .some(nil) }
         _ = team
-        guard let id = identity(path) else { return nil }
+        guard let real = resolved(path), let id = identity(real) else { return nil }
         lock.lock(); defer { lock.unlock() }
-        guard let cached = cache[path], cached.0 == id else { return nil }
+        guard let cached = cache[real], cached.0 == id else { return nil }
         return .some(cached.1 == .valid ? nil : refusalSentence("its media core"))
     }
 

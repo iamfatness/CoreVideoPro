@@ -5,6 +5,8 @@
 
 #include <gtest/gtest.h>
 
+#include <climits>
+#include <cstdlib>
 #include <fstream>
 #include <string>
 
@@ -12,12 +14,10 @@
 
 namespace {
 using namespace corevideo::modules;
-using helper_signature::FileIdentity;
 using helper_signature::Policy;
 using helper_signature::Verdict;
 
-Policy shippedPolicy(Verdict verdict, int* checks, std::optional<std::string> team = std::string("TEAM123456"),
-                     FileIdentity* identity = nullptr) {
+Policy shippedPolicy(Verdict verdict, int* checks, std::optional<std::string> team = std::string("TEAM123456")) {
   Policy policy;
   policy.shipped = true;
   policy.ownTeam = [team] { return team; };
@@ -26,9 +26,16 @@ Policy shippedPolicy(Verdict verdict, int* checks, std::optional<std::string> te
     EXPECT_EQ(expectedTeam, "TEAM123456") << "the requirement is built from the running team";
     return verdict;
   };
-  if (identity) policy.identity = [identity](const std::string&) { return std::optional<FileIdentity>(*identity); };
-  else policy.identity = [](const std::string&) { return std::optional<FileIdentity>(FileIdentity{1, 2, 3, 4, 5}); };
   return policy;
+}
+
+std::string tempFile(const std::string& contents) {
+  char pattern[] = "/tmp/cvp-sig-helper-XXXXXX";
+  const int fd = ::mkstemp(pattern);
+  EXPECT_GE(fd, 0);
+  (void)!::write(fd, contents.data(), contents.size());
+  ::close(fd);
+  return pattern;
 }
 }  // namespace
 
@@ -44,10 +51,11 @@ TEST(HelperSignature, ADeveloperBuildOrAnAdHocCoreNeverChecks) {
 }
 
 TEST(HelperSignature, ValidRunsWrongTeamUnsignedAndInvalidAreRefusedWithOneSentence) {
+  const auto file = tempFile("helper");
   for (const auto& [verdict, allowed] : std::vector<std::pair<Verdict, bool>>{
            {Verdict::Valid, true}, {Verdict::WrongTeam, false}, {Verdict::Unsigned, false}, {Verdict::Invalid, false}}) {
     helper_signature::Cache cache;
-    const auto refusal = cache.refusal("/x/engine", "the Zoom engine", shippedPolicy(verdict, nullptr));
+    const auto refusal = cache.refusal(file, "the Zoom engine", shippedPolicy(verdict, nullptr));
     if (allowed) {
       EXPECT_EQ(refusal, "");
     } else {
@@ -55,23 +63,50 @@ TEST(HelperSignature, ValidRunsWrongTeamUnsignedAndInvalidAreRefusedWithOneSente
                          "CoreVideo Pro; reinstall CoreVideo Pro.");
     }
   }
+  helper_signature::Cache cache;
+  EXPECT_NE(cache.refusal("/nonexistent/cvp-helper", "ffmpeg", shippedPolicy(Verdict::Valid, nullptr)), "")
+      << "a missing helper is never run unchecked";
+  ::unlink(file.c_str());
 }
 
 TEST(HelperSignature, VerifiedOncePerFileIdentityAndAgainWhenTheFileChanges) {
+  const auto file = tempFile("v1");
   helper_signature::Cache cache;
   int checks = 0;
-  FileIdentity identity{1, 2, 3, 4, 5};
-  auto policy = shippedPolicy(Verdict::Valid, &checks, std::string("TEAM123456"), &identity);
-  EXPECT_EQ(cache.refusal("/x/ffmpeg", "ffmpeg", policy), "");
-  EXPECT_EQ(cache.refusal("/x/ffmpeg", "ffmpeg", policy), "");
-  EXPECT_EQ(checks, 1) << "the second call is a cache hit";
-  identity.mtimeSec = 99;  // replaced after verification
+  auto policy = shippedPolicy(Verdict::Valid, &checks);
+  EXPECT_EQ(cache.refusal(file, "ffmpeg", policy), "");
+  EXPECT_EQ(cache.refusal(file, "ffmpeg", policy), "");
+  EXPECT_EQ(checks, 1) << "an unchanged file is verified once";
+  {
+    std::ofstream out(file, std::ios::app);
+    out << "replaced after verification";
+  }
   policy.check = [&checks](const std::string&, const std::string&) { ++checks; return Verdict::WrongTeam; };
-  EXPECT_NE(cache.refusal("/x/ffmpeg", "ffmpeg", policy), "") << "a changed file is verified again and refused";
+  EXPECT_NE(cache.refusal(file, "ffmpeg", policy), "") << "a changed file is verified again and refused";
   EXPECT_EQ(checks, 2);
-  auto missing = policy;
-  missing.identity = [](const std::string&) { return std::optional<FileIdentity>(); };
-  EXPECT_NE(cache.refusal("/x/gone", "ffmpeg", missing), "") << "a missing helper is never run unchecked";
+  ::unlink(file.c_str());
+}
+
+TEST(HelperSignature, AFileSwappedDuringTheCheckIsRefusedAndNotCached) {
+  const auto file = tempFile("original");
+  const auto other = tempFile("attacker");
+  helper_signature::Cache cache;
+  int checks = 0;
+  auto policy = shippedPolicy(Verdict::Valid, &checks);
+  policy.check = [&](const std::string&, const std::string&) {
+    if (++checks == 1) ::rename(other.c_str(), file.c_str());  // swapped mid-verification
+    return Verdict::Valid;
+  };
+  const auto swapped = cache.acquire(file, "ffmpeg", policy);
+  EXPECT_NE(swapped.refusal, "") << "the verified file is not the one at the path any more";
+  const auto next = cache.acquire(file, "ffmpeg", policy);
+  EXPECT_EQ(next.refusal, "") << "the new file is verified afresh";
+  EXPECT_EQ(checks, 2) << "the swapped verdict was never cached";
+  EXPECT_GE(next.fd, 0) << "the verified file is held open for the spawn";
+  char real[PATH_MAX] = {};
+  ASSERT_NE(::realpath(file.c_str(), real), nullptr);
+  EXPECT_EQ(next.resolvedPath, std::string(real)) << "the resolved path is what gets spawned";
+  ::unlink(file.c_str());
 }
 
 TEST(HelperSignature, TheSpawnSeamStartsNothingForARefusedHelper) {

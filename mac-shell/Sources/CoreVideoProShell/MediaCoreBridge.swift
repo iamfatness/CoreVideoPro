@@ -167,15 +167,23 @@ final class MediaCoreBridge {
         let token = policy.begin()
         lineBuffer.removeAll(keepingCapacity: true)
         deliver(token) { [weak self] in self?.onStatus?(.launching) }
-        // A shipped shell launches only a core signed by its own team (HelperSignature.swift). This runs on
-        // the bridge's state queue, never the main thread.
-        if let refusal = HelperSignature.refusal(path: corePath, helperName: "its media core (corevideo-native)") {
+        // A shipped shell launches only a core signed by its own team (HelperSignature.swift), by the
+        // resolved path that was verified, holding that file open until the launch. This runs on the
+        // bridge's state queue, never the main thread.
+        var launchPath = corePath
+        var verifiedCore: HelperSignature.Verified?
+        switch HelperSignature.acquire(path: corePath, helperName: "its media core (corevideo-native)") {
+        case .success(let verified):
+            launchPath = verified.resolvedPath
+            verifiedCore = verified
+        case .failure(let refusal):
             let failureToken = policy.invalidate(stopped: true)
-            deliver(failureToken) { [weak self] in self?.onStatus?(.failed(refusal)) }
+            deliver(failureToken) { [weak self] in self?.onStatus?(.failed(refusal.sentence)) }
             return
         }
+        defer { verifiedCore?.close() }
         let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: corePath)
+        proc.executableURL = URL(fileURLWithPath: launchPath)
         proc.environment = environment
         proc.currentDirectoryURL = URL(fileURLWithPath: CoreLaunchEnvironment.helperWorkingDirectory)
         let stdinPipe = Pipe(), stdoutPipe = Pipe(), stderrPipe = Pipe()

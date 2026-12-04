@@ -29,9 +29,27 @@ enum ShellEnvironment {
         "COREVIDEO_GRAPHICS_DOCUMENT_PATH", "COREVIDEO_SHELL_SOCIAL_TEST_SOURCE", "COREVIDEO_REPO_ROOT",
         "COREVIDEO_VST3_SCAN_PATH",
         // Review round 7: a login variable must not change where a shipped app listens. Until a settings
-        // UI exists (owner decision pending) a shipped build serves control on loopback only.
-        "COREVIDEO_HTTP_LAN", "COREVIDEO_CONTROL_TOKEN", "COREVIDEO_HTTP_PORT",
+        // UI exists (owner decision pending) a shipped build serves control on loopback only. NOT dropped:
+        // COREVIDEO_CONTROL_TOKEN, which only TIGHTENS (a set token requires Bearer auth even on loopback):
+        // nothing inherited may remove or weaken auth.
+        "COREVIDEO_HTTP_LAN", "COREVIDEO_HTTP_PORT",
         "COREVIDEO_OSC_LAN", "COREVIDEO_OSC_TRUSTED_NETWORK", "COREVIDEO_OSC_PORT",
+    ]
+
+    /// Why each dropped variable is dropped: every one loosens, redirects or acts; none tightens.
+    static let droppedDirection: [String: String] = [
+        "COREVIDEO_SHELL_AUTOJOIN": "acts (joins a meeting chosen by whoever set it)",
+        "COREVIDEO_TELEMETRY_ENDPOINT": "loosens privacy (sends diagnostics to another server)",
+        "COREVIDEO_TELEMETRY_API_KEY": "loosens privacy (enables sending)",
+        "COREVIDEO_GRAPHICS_DOCUMENT_PATH": "redirects data (reads/writes another file)",
+        "COREVIDEO_SHELL_SOCIAL_TEST_SOURCE": "loosens (a test seam)",
+        "COREVIDEO_REPO_ROOT": "redirects code (helpers from a checkout)",
+        "COREVIDEO_VST3_SCAN_PATH": "redirects code (plug-ins loaded)",
+        "COREVIDEO_HTTP_LAN": "loosens (binds control to every interface)",
+        "COREVIDEO_HTTP_PORT": "redirects (where control listens)",
+        "COREVIDEO_OSC_LAN": "loosens (binds OSC to every interface)",
+        "COREVIDEO_OSC_TRUSTED_NETWORK": "loosens (unauthenticated LAN OSC)",
+        "COREVIDEO_OSC_PORT": "redirects (where OSC listens)",
     ]
 
     /// A shipped build starts a non-interactive mode (self-check, headless export, a refused harness) only

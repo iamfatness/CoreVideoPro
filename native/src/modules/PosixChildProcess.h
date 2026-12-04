@@ -133,17 +133,23 @@ inline SpawnResult spawn(const SpawnRequest& request) {
     guard = resolveChildGuard();
   }
   const bool guarded = !guard.empty();
-  // A shipped core runs only helpers signed like itself (HelperSignature.h); refused = not started.
+  // A shipped core runs only helpers signed like itself (HelperSignature.h); refused = not started. The
+  // verified files stay open (close-on-exec) until posix_spawn returns, and their resolved paths are spawned.
+  std::vector<helper_signature::Acquired> verified;
   for (const auto& helper : guarded ? std::vector<std::string>{guard, request.executable}
                                     : std::vector<std::string>{request.executable}) {
     const auto name = std::filesystem::path(helper).filename().string();
-    if (auto refusal = helper_signature::refusalFor(helper, name); !refusal.empty()) {
-      std::fprintf(stderr, "[helper-signature] %s\n", refusal.c_str());
+    auto acquired = helper_signature::acquire(helper, name);
+    if (!acquired.refusal.empty()) {
+      std::fprintf(stderr, "[helper-signature] %s\n", acquired.refusal.c_str());
       result.error = EPERM;
-      result.refusal = std::move(refusal);
+      result.refusal = acquired.refusal;
       return result;
     }
+    verified.push_back(std::move(acquired));
   }
+  if (guarded) guard = verified[0].resolvedPath;
+  const std::string target = verified.back().resolvedPath;
   const int lifeline = guarded ? lifelineReadFd() : -1;
   if (guarded && lifeline < 0) {
     result.error = EMFILE;
@@ -257,12 +263,12 @@ inline SpawnResult spawn(const SpawnRequest& request) {
     argv.push_back(const_cast<char*>(lifelineArg.c_str()));
     argv.push_back(const_cast<char*>("--"));
   }
-  argv.push_back(const_cast<char*>(request.executable.c_str()));
+  argv.push_back(const_cast<char*>(target.c_str()));
   for (const auto& argument : request.arguments) argv.push_back(const_cast<char*>(argument.c_str()));
   argv.push_back(nullptr);
 
   pid_t pid = 0;
-  const char* path = guarded ? guard.c_str() : request.executable.c_str();
+  const char* path = guarded ? guard.c_str() : target.c_str();
   const int rc = ::posix_spawn(&pid, path, &actions, &attributes, argv.data(), environ);
   posix_spawn_file_actions_destroy(&actions);
   posix_spawnattr_destroy(&attributes);

@@ -133,6 +133,30 @@ extension ShellTests {
         HelperSignature.check = { _, _ in checks += 1; return .wrongTeam }
         expect(HelperSignature.refusal(path: file, helperName: "x") != nil, "a file changed after verification is verified again and refused")
         expectEqual(checks, 2, "re-verified")
+        // Swap DURING the check: the verified file is not the one at the path any more: refused, not cached.
+        configure(.valid)
+        checks = 0
+        let other = file + ".other"
+        FileManager.default.createFile(atPath: other, contents: Data("other".utf8))
+        HelperSignature.check = { _, _ in
+            checks += 1
+            if checks == 1 { _ = rename(other, file) }  // an attacker swaps the file mid-verification
+            return .valid
+        }
+        expect(HelperSignature.refusal(path: file, helperName: "x") != nil, "a file swapped during verification is refused")
+        expect(HelperSignature.refusal(path: file, helperName: "x") == nil, "the next attempt verifies the new file afresh")
+        expectEqual(checks, 2, "the swapped verdict was never cached")
+        expect(HelperSignature.refusal(path: file, helperName: "x") == nil, "unchanged: cached")
+        expectEqual(checks, 2, "one verification for an unchanged file")
+        // The spawn site holds the verified file open and spawns its resolved path.
+        configure(.valid)
+        switch HelperSignature.acquire(path: file, helperName: "x") {
+        case .success(let helper):
+            expect(helper.descriptor >= 0, "the verified file is held open while it is spawned")
+            expectEqual(helper.resolvedPath, realPathForTest(file), "the spawn uses the resolved path that was verified")
+            helper.close()
+        case .failure(let refusal): expect(false, "acquire refused a valid helper: \(refusal)")
+        }
         configure(.wrongTeam, team: nil)
         expect(HelperSignature.refusal(path: file, helperName: "x") == nil, "an ad-hoc/unsigned running shell (developer build) skips the check")
         configure(.wrongTeam, shipped: false)
@@ -142,7 +166,7 @@ extension ShellTests {
         expect(HelperSignature.cachedVerdictOnly(path: file) == nil, "no cached verdict yet")
         // The launch site and the probe go through it.
         let sources = shellSources()
-        expect(sources.first { $0.name == "MediaCoreBridge.swift" }?.text.contains("HelperSignature.refusal(path: corePath") == true,
+        expect(sources.first { $0.name == "MediaCoreBridge.swift" }?.text.contains("HelperSignature.acquire(path: corePath") == true,
                "the core launch checks the signature (on the bridge's state queue)")
         expect(sources.first { $0.name == "CameraExtensionActivation.swift" }?.text.contains("HelperSignature.") == true,
                "the camera probe checks it too")
@@ -172,7 +196,8 @@ extension ShellTests {
         let env = ["COREVIDEO_HTTP_LAN": "1", "COREVIDEO_CONTROL_TOKEN": "t", "COREVIDEO_OSC_LAN": "1",
                    "COREVIDEO_OSC_TRUSTED_NETWORK": "1", "COREVIDEO_HTTP_PORT": "9999", "COREVIDEO_OSC_PORT": "9998"]
         let shipped = ShellEnvironment.filtered(env, isRelease: true, arguments: ["/x"])
-        expect(shipped.isEmpty, "shipped: no LAN, token or port variable is read: \(shipped)")
+        expectEqual(shipped, ["COREVIDEO_CONTROL_TOKEN": "t"],
+                    "shipped: no LAN or port variable is read, but a configured token is kept (it only tightens)")
         expectEqual(ShellEnvironment.filtered(env, isRelease: false, arguments: ["/x"]), env, "developer: unchanged")
         let notice = ShellEnvironment.lanNotice(env, isRelease: true)
         expectEqual(notice, "COREVIDEO_HTTP_LAN, COREVIDEO_OSC_LAN were set, but this build listens on this Mac only (127.0.0.1); "
@@ -181,6 +206,17 @@ extension ShellTests {
         expect(ShellEnvironment.lanNotice([:], isRelease: true) == nil, "nothing set: no notice")
         let options = ControlServerOptions.fromEnvironment(shipped)
         expect(options.host != "+", "the HTTP control server stays on loopback")
+        expect(options.isLoopback, "loopback bind")
+        expect(!ControlAuth.isAuthorized(token: options.authToken, authorization: nil, isWebSocketUpgrade: false, queryToken: nil),
+               "with a token set, a loopback request without it is refused (nothing inherited may remove auth)")
+        expect(ControlAuth.isAuthorized(token: options.authToken, authorization: "Bearer t", isWebSocketUpgrade: false, queryToken: nil),
+               "and one with it is admitted")
+        // Direction audit: every variable a shipped build drops must LOOSEN or redirect, never tighten.
+        expect(!ShellEnvironment.droppedInShippedBuild.contains("COREVIDEO_CONTROL_TOKEN"), "the token is never dropped")
+        for name in ShellEnvironment.droppedInShippedBuild {
+            expect(ShellEnvironment.droppedDirection[name] != nil, "\(name) has a recorded direction")
+            expect(ShellEnvironment.droppedDirection[name] != "tightens", "\(name) does not tighten security or privacy")
+        }
     }
 
     // ── 6 ──────────────────────────────────────────────────────────────────────
