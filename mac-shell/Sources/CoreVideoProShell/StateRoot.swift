@@ -70,8 +70,14 @@ enum StateRoot {
         try? FileManager.default.removeItem(atPath: current.applicationSupport)
     }
 
+    /// The operator's REAL folders. Isolation CHECKS only (a harness aborts when a path resolves inside
+    /// them); never a read or write target. The ONLY place the shell spells these folders: every
+    /// `realPath`/`realRoot`/`realDirectory` derives from here and a shell test fails a new literal.
+    static var realApplicationSupport: String { NSHomeDirectory() + "/Library/Application Support/CoreVideoPro" }
+    static var realLogs: String { NSHomeDirectory() + "/Library/Logs" }
+
     /// The crash reports the support bundle lists: the system folder only for an interactive launch.
     static var crashReportDirectory: String {
-        current.isolated ? current.logs + "/DiagnosticReports" : NSHomeDirectory() + "/Library/Logs/DiagnosticReports"
+        current.isolated ? current.logs + "/DiagnosticReports" : realLogs + "/DiagnosticReports"
     }
 }

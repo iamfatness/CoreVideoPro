@@ -121,8 +121,7 @@ struct SourceGradeFile: Equatable {
     static let retiredNotice = " · oldest saved source grade retired (64-source limit)"
 
     /// The operator's file. Never touched by a harness run.
-    static let realPath = NSHomeDirectory()
-        + "/Library/Application Support/CoreVideoPro/source-grades.json"
+    static let realPath = StateRoot.realApplicationSupport + "/source-grades.json"
 
     /// The ShellPrefs.path rule: under the harness, a per-process temp file.
     static let path: String = StateRoot.current.applicationSupport + "/source-grades.json"

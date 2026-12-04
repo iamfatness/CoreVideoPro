@@ -59,7 +59,7 @@ enum MediaBin {
                                       "wav", "mp3", "aac", "m4a"]
 
     /// The operator's real bin. Never touched by a harness run.
-    static let realRoot = NSHomeDirectory() + "/Library/Application Support/CoreVideoPro/media"
+    static let realRoot = StateRoot.realApplicationSupport + "/media"
 
     /// Harness-isolated, the ShellPrefs rule: under COREVIDEO_SHELL_TESTS /
     /// COREVIDEO_SHELL_SELFCHECK the bin is a per-process temp directory, so no

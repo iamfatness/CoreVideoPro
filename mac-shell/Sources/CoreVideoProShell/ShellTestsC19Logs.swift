@@ -233,7 +233,8 @@ extension ShellTests {
         var offenders: [String] = []
         for case let url as URL in walker where url.pathExtension == "swift" {
             let name = url.lastPathComponent
-            if name == "LogSources.swift" || name.hasPrefix("ShellTests") || name.hasPrefix("ControlApiTests") { continue }
+            // StateRoot.swift decides the folder the registry uses (the real ~/Library/Logs or an isolated root).
+            if name == "LogSources.swift" || name == "StateRoot.swift" || name.hasPrefix("ShellTests") || name.hasPrefix("ControlApiTests") { continue }
             guard let text = try? String(contentsOf: url, encoding: .utf8) else { continue }
             scanned += 1
             targets.insert(url.deletingLastPathComponent().lastPathComponent)

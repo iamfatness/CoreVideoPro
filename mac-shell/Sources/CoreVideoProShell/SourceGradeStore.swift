@@ -68,6 +68,8 @@ final class SourceGradeStore: ObservableObject {
 
     private let send: Send
     private let filePath: String
+    /// Where this store reads and writes (StateRoot: isolated in every non-interactive run).
+    var filePathForTesting: String { filePath }
     private let saveDelay: TimeInterval
     private var file: SourceGradeFile
     private var saveWork: DispatchWorkItem?

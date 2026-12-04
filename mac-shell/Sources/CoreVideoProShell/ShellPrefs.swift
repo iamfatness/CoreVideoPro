@@ -544,8 +544,7 @@ struct ShellPrefs: Codable, Equatable {
     }
 
     /// The operator's real preferences file. Never touched by a test run.
-    static let realPath = NSHomeDirectory()
-        + "/Library/Application Support/CoreVideoPro/shell-preferences.json"
+    static let realPath = StateRoot.realApplicationSupport + "/shell-preferences.json"
 
     /// Structural isolation: under COREVIDEO_SHELL_TESTS or COREVIDEO_SHELL_SELFCHECK
     /// every load/save goes to a per-process temp file, so no harness run (CI or
