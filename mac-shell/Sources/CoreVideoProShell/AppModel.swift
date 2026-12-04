@@ -4599,6 +4599,8 @@ final class AppModel: ObservableObject {
         // A Tiles scene never gets layers (the wall owns it). Silent here: the
         // scene editor calls this on appear; the explicit layer actions say why.
         if isTilesScene(sceneId) { return }
+        // Seeding an on-air scene changes its route ids on Program (#1335/#1340); silent for the same reason.
+        if sceneMutationRefusal(sceneId) != nil { return }
         guard let index = scenes.firstIndex(where: { $0.id == sceneId }),
               scenes[index].layers.isEmpty,
               Self.layoutRects[scenes[index].layout] != nil else { return }
@@ -4608,6 +4610,7 @@ final class AppModel: ObservableObject {
     // `sync: false` for live drag deltas — the gesture's onEnded syncs once.
     func updateLayer(sceneId: String, layerId: String, sync: Bool = true,
                      _ apply: (inout SceneLayer) -> Void) {
+        if refuseSceneMutation(sceneId) { return }   // a drag begun before a Take started lands nowhere
         guard let sceneIndex = scenes.firstIndex(where: { $0.id == sceneId }),
               let layerIndex = scenes[sceneIndex].layers
                   .firstIndex(where: { $0.id == layerId }) else { return }
@@ -4624,6 +4627,7 @@ final class AppModel: ObservableObject {
     }
 
     func addLayer(to sceneId: String) {
+        if refuseSceneMutation(sceneId) { return }
         if refuseLayerEditOnTiles(sceneId) { return }
         guard let index = scenes.firstIndex(where: { $0.id == sceneId }) else { return }
         ensureLayers(for: sceneId)
@@ -4637,12 +4641,14 @@ final class AppModel: ObservableObject {
     }
 
     func removeLayer(sceneId: String, layerId: String) {
+        if refuseSceneMutation(sceneId) { return }
         guard let index = scenes.firstIndex(where: { $0.id == sceneId }) else { return }
         scenes[index].layers.removeAll { $0.id == layerId }
         syncScenes()
     }
 
     func moveLayer(sceneId: String, layerId: String, forward: Bool) {
+        if refuseSceneMutation(sceneId) { return }
         guard let sceneIndex = scenes.firstIndex(where: { $0.id == sceneId }),
               let from = scenes[sceneIndex].layers
                   .firstIndex(where: { $0.id == layerId }) else { return }
@@ -4780,12 +4786,47 @@ final class AppModel: ObservableObject {
     /// is live (#1196: editing must not change what is on air). Preview ==
     /// Program (the on-air rail row clicked, or the one-scene launch fallback)
     /// is the on-air scene too, so it is no target either.
+    ///
+    /// #1340/#1335: also nil while a Take is busy (in flight, or a Shot Layout Take awaiting confirmation). During
+    /// that window the scene labelled Preview is the OLD Program scene, still on air in the core; an edit would be
+    /// held and reach air if the Take is refused. Every editor that writes through this target (layer canvas, Edit
+    /// layout, overlays, Tiles, background) is closed by this one decision; `sceneEditTargetRefusal` says why.
     var sceneEditTargetId: String? {
+        if takeBusyRefusal != nil { return nil }
         if previewSceneId.isEmpty || previewSceneId == programSceneId { return nil }
         // A multiview solo cue is not an operator scene: its route is the cued
         // source, and canvas layers on it would never render.
         if Self.isSoloScene(previewSceneId) { return nil }
         return previewSceneId
+    }
+
+    /// Why there is no scene edit target: a busy Take (its sentence), else no off-air operator scene in Preview.
+    var sceneEditTargetRefusal: String? {
+        if let busy = takeBusyRefusal { return busy }
+        return sceneEditTargetId == nil ? Self.noPreviewSceneMessage : nil
+    }
+
+    /// #1340/#1335: THE decision every mutation of a scene's layers or background asks, whatever path names the
+    /// scene (the edit target, a menu's scene id, a drag captured before a Take started): the Program scene is on
+    /// air, and while a Take is busy the Preview scene is too. nil = the edit may run.
+    func sceneMutationRefusal(_ sceneId: String) -> String? {
+        if sceneId == programSceneId { return SourceMenu.sceneOnProgramReason }
+        return takeBusyRefusal
+    }
+
+    /// A refused scene edit, said where the operator is (the Studio line and the Scenes tab line), written only
+    /// when it changes so a refused drag does not republish at frame rate. True when refused.
+    func refuseSceneMutation(_ sceneId: String) -> Bool {
+        guard let refusal = sceneMutationRefusal(sceneId) else { return false }
+        if studioCommandStatus != refusal { studioCommandStatus = refusal }
+        if sceneEditMessage != refusal { sceneEditMessage = refusal }
+        return true
+    }
+
+    /// Remove from scene: the scene-mutation decision, with the removal's own in-flight sentence.
+    func removeSourceRefusal(_ sceneId: String) -> String? {
+        guard let refusal = sceneMutationRefusal(sceneId) else { return nil }
+        return refusal == Self.takeRunning ? Self.takeRunningRemoveRefusal : refusal
     }
 
     /// SceneNamingPolicy.Validate: blank, or another scene's name
@@ -4804,8 +4845,9 @@ final class AppModel: ObservableObject {
 
     func sceneRemovalRefusal(_ sceneId: String) -> String? {
         if sceneId == programSceneId { return Self.sceneOnAirRefusal }
-        // A removal during a Take in flight would change the scenes under that Take's rollback.
-        if takeInFlight { return Self.takeRunningRemoveRefusal }
+        // A removal during a busy Take would change the scenes under that Take's rollback, and while a layout Take
+        // awaits confirmation it would delete the scene that is on air in the core (#1335).
+        if let busy = takeBusyRefusal { return takeInFlight ? Self.takeRunningRemoveRefusal : busy }
         let reserved = Self.isSoloScene(sceneId)
         if !reserved && railScenes.count <= 1 { return Self.sceneLastRefusal }
         return nil
@@ -4831,6 +4873,7 @@ final class AppModel: ObservableObject {
 
     func duplicateScene(_ sceneId: String) {
         guard let source = scenes.first(where: { $0.id == sceneId }) else { return }
+        if previewMoveHeld(sceneId) { return }   // the copy is cued to Preview (#1335)
         var name = source.name + " copy"
         var suffix = 2
         while scenes.contains(where: { $0.name == name }) {
@@ -4854,6 +4897,7 @@ final class AppModel: ObservableObject {
     }
 
     func newScene(layout: String) {
+        if previewMoveHeld("new") { return }   // the new scene is cued to Preview (#1335)
         var newId = "scene-\(Int(Date().timeIntervalSince1970))"
         while scenes.contains(where: { $0.id == newId }) { newId += "-n" }   // two new scenes in one second
         var suffix = railScenes.count + 1
@@ -4896,6 +4940,7 @@ final class AppModel: ObservableObject {
 
     // Back to the layout preset (drops the edited canvas).
     func resetLayers(for sceneId: String) {
+        if refuseSceneMutation(sceneId) { return }
         guard let index = scenes.firstIndex(where: { $0.id == sceneId }) else { return }
         scenes[index].layers = []
         syncScenes()
@@ -4959,6 +5004,7 @@ final class AppModel: ObservableObject {
         guard let slot = slots.first(where: { $0.id == slotId }),
               slot.kind != "unassigned" else { return }
         let sceneId = programSceneId == Self.soloSceneA ? Self.soloSceneB : Self.soloSceneA
+        if previewMoveHeld(sceneId) { return }   // #1335: nothing re-pointed, nothing cued
         ensureSoloScene(sceneId)
         soloCueByScene[sceneId] = slot
         previewSceneId = sceneId
@@ -5005,14 +5051,39 @@ final class AppModel: ObservableObject {
     /// Mirrors StudioViewModel.SelectScene: selection ONLY arms preview; program changes exclusively on Take.
     /// An id that is not in `scenes` is refused (and logged by id): a Preview naming a missing scene sends a blank
     /// route and a Take would put it on air, so nothing may set one (whole-feature review round 1).
+    /// #1335: refused while a guarded layout Take awaits confirmation (`previewMoveHeld`). `automation` = Magic
+    /// Scene / auto-direct: held silently (logged once), never a status line.
     @discardableResult
-    func selectPreviewScene(_ sceneId: String) -> Bool {
+    func selectPreviewScene(_ sceneId: String, automation: Bool = false) -> Bool {
         guard sceneExists(sceneId) else {
             ShellLog.write("scene: refused to cue unknown scene=\(sceneId)")
             return false
         }
+        if previewMoveHeld(sceneId, automation: automation) { return false }
         previewSceneId = sceneId
         syncScenes()
+        return true
+    }
+
+    /// #1335: why Preview may not move right now. Only while a guarded Shot Layout Take AWAITS CONFIRMATION (pending,
+    /// not in flight): its rollback restores Program only when Preview is where the Take left it, so a moved Preview
+    /// makes a refused Take leave the attempted scene as local Program and the held sync put it on air although the
+    /// core refused it. The short in-flight window keeps the "newer edits are kept" rule shared with Windows.
+    var previewMoveRefusal: String? {
+        pendingGuardedTake != nil && !takeInFlight ? Self.takeAwaitingConfirmation : nil
+    }
+
+    /// The one Preview-move gate (#1335): every path that moves the Preview pointer asks it (selectPreviewScene,
+    /// the multiview tile cue, new / duplicate scene). True = held: an operator sees the sentence on the Studio
+    /// line; automation is held silently and logged once per pending Take (ids only).
+    func previewMoveHeld(_ sceneId: String, automation: Bool = false) -> Bool {
+        guard let refusal = previewMoveRefusal else { return false }
+        let operation = pendingGuardedTake?.request.operationId ?? ""
+        if previewMoveHeldLoggedFor != operation {
+            previewMoveHeldLoggedFor = operation
+            ShellLog.write("scene: held a Preview move to scene=\(sceneId) while layout Take op=\(operation) awaits confirmation")
+        }
+        if !automation, studioCommandStatus != refusal { studioCommandStatus = refusal }
         return true
     }
 
@@ -5069,6 +5140,8 @@ final class AppModel: ObservableObject {
     /// A guarded Shot Layout Take awaiting its receipt (TransportCoordinator._guardedTake).
     @Published var pendingGuardedTake: PendingGuardedTake?
     var owedSceneSync = false
+    /// The pending layout Take a held Preview move was last logged for (`previewMoveHeld`: once per Take).
+    var previewMoveHeldLoggedFor = ""
     private var takeRevision = 0
 
     enum TakeResult: Equatable {
@@ -5424,6 +5497,7 @@ final class AppModel: ObservableObject {
     }
 
     func setSceneBackground(sceneId: String, assetId: String) {
+        if refuseSceneMutation(sceneId) { return }
         guard let index = scenes.firstIndex(where: { $0.id == sceneId }) else { return }
         scenes[index].backgroundAssetId = assetId
         syncScenes()
@@ -5613,6 +5687,8 @@ final class AppModel: ObservableObject {
                                 autoHoldSeconds - held)
             return
         }
+        // #1335: a layout Take awaiting confirmation holds Preview; automation waits silently (logged once).
+        if previewMoveRefusal != nil { _ = selectPreviewScene(target, automation: true); return }
         guard selectPreviewScene(target) else {
             autoStatus = "Holding — no scene for \(autoSceneId) in this show"
             pendingAutoSceneId = ""

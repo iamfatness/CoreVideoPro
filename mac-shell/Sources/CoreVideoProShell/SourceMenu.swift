@@ -25,6 +25,10 @@ struct SourceMenuContext: Equatable {
     /// built (`AppModel.layerLogSource`). Remove from scene… promises both; `performMenu` re-checks them at the click.
     var layerId: String? = nil
     var layerSource: String? = nil
+    /// #1335/#1340: why Remove from scene… must refuse (Program, or a busy Take: `removeSourceRefusal`), nil = it can.
+    var removeBlockedReason: String? = nil
+    /// #1335: why Send to Preview must refuse (a layout Take awaiting confirmation: `previewMoveRefusal`).
+    var previewBlockedReason: String? = nil
 }
 
 enum SourceMenu {
@@ -69,6 +73,7 @@ enum SourceMenu {
     private static func preview(_ title: String, _ c: SourceMenuContext) -> MenuItemModel {
         guard let key = c.sourceId else { return .off(title, nil, c.noSourceReason ?? noSourceReason) }
         guard let slot = c.slot else { return .off(title, nil, notOnShowInputReason) }
+        if let held = c.previewBlockedReason { return .off(title, .sourcePreview(slot: slot, sourceKey: key), held) }
         return .on(title, .sourcePreview(slot: slot, sourceKey: key))
     }
 
@@ -119,8 +124,8 @@ enum SourceMenu {
         if let sceneId = c.sceneId, let index = c.layerIndex {
             out.append(.separator)
             let action = MenuAction.sourceRemoveFromScene(sceneId: sceneId, layerIndex: index, layerId: c.layerId)
-            var remove: MenuItemModel = c.sceneOnProgram ? .off("Remove from scene…", action, sceneOnProgramReason)
-                                                         : .on("Remove from scene…", action)
+            let blocked = c.sceneOnProgram ? sceneOnProgramReason : c.removeBlockedReason
+            var remove: MenuItemModel = blocked.map { .off("Remove from scene…", action, $0) } ?? .on("Remove from scene…", action)
             remove.confirm = true
             if let layerId = c.layerId, let source = c.layerSource {
                 remove.promise = .layer(sceneId: sceneId, layerId: layerId, source: source)
@@ -165,7 +170,9 @@ enum SourceMenu {
             sceneId: sceneId, layerIndex: layerIndex,
             sceneOnProgram: sceneId.map { $0 == model.programSceneId } ?? false,
             gradeBlockedReason: gradeBlockedReason(model, window: window),
-            layerId: layer?.id, layerSource: layer.map { AppModel.layerLogSource($0.target, mediaAssetId: $0.mediaAssetId) })
+            layerId: layer?.id, layerSource: layer.map { AppModel.layerLogSource($0.target, mediaAssetId: $0.mediaAssetId) },
+            removeBlockedReason: sceneId.flatMap(model.removeSourceRefusal),
+            previewBlockedReason: model.previewMoveRefusal)
     }
 
     @MainActor

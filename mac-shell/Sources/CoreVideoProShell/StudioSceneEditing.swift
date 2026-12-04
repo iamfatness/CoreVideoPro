@@ -128,7 +128,7 @@ extension AppModel {
             return
         }
         guard let target = sceneEditTargetId else {
-            studioCommandStatus = Self.noPreviewSceneMessage
+            studioCommandStatus = sceneEditTargetRefusal ?? Self.noPreviewSceneMessage
             return
         }
         if refuseLayerEditOnTiles(target) { return }
@@ -147,8 +147,9 @@ extension AppModel {
     func addOverlayLayer(placement: String, source: OverlaySource) -> String? {
         guard let sceneId = sceneEditTargetId,
               let index = scenes.firstIndex(where: { $0.id == sceneId }) else {
-            studioCommandStatus = Self.noPreviewSceneMessage
-            return Self.noPreviewSceneMessage
+            let refusal = sceneEditTargetRefusal ?? Self.noPreviewSceneMessage
+            studioCommandStatus = refusal
+            return refusal
         }
         if refuseLayerEditOnTiles(sceneId) { return Self.tilesLayersRefusal }
         var aspect: Double?
@@ -263,7 +264,7 @@ struct StudioLayoutEditorOverlay: View {
                             model.ensureLayers(for: next)
                         }
                 } else {
-                    Text(AppModel.noPreviewSceneMessage)
+                    Text(model.sceneEditTargetRefusal ?? AppModel.noPreviewSceneMessage)
                         .font(.grotesk(12)).foregroundStyle(Studio.secondary)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }

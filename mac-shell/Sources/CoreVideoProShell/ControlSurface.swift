@@ -141,6 +141,8 @@ final class AppModelControlSurface: ControlSurface, @unchecked Sendable {
                   model.scenes.contains(where: { $0.id == sceneId }) else {
                 return .fail("Unknown scene '\(sceneId)'.")
             }
+            // #1335: a layout Take awaiting confirmation holds Preview (its rollback needs it where the Take left it).
+            if let held = model.previewMoveRefusal { return .fail(held) }
             model.selectPreviewScene(sceneId)
             return model.previewSceneId == sceneId
                 ? .appliedPreview(sceneId) : .fail("Scene '\(sceneId)' was not queued on Preview.")

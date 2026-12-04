@@ -91,7 +91,8 @@ extension AppModel {
 
     /// Windows CheckVoltRundownPreview: nil when Take may run.
     func checkVoltRundownPreview(_ key: String, scene sceneId: String, route: String) -> String? {
-        guard let clip = voltRundownClip(key), previewSceneId == sceneId, programSceneId != sceneId, !takeInFlight,
+        guard let clip = voltRundownClip(key), previewSceneId == sceneId, programSceneId != sceneId,
+              takeBusyRefusal == nil,   // #1335: in flight OR a layout Take awaiting confirmation (Windows VoltClipTakeBusy)
               let layerId = voltClipLayerId(scene: sceneId, route: route),
               let layer = scenes.first(where: { $0.id == sceneId })?.layers.first(where: { $0.id == layerId }),
               layer.slotId == nil, layer.mediaAssetId == clip.id else {

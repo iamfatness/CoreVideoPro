@@ -52,6 +52,7 @@ extension AppModel {
     /// The Tiles starter: a new wall with the Windows defaults, cued to Preview
     /// only. Program never changes without a Take.
     func newTilesScene() {
+        if previewMoveHeld("new") { return }   // the new wall is cued to Preview (#1335)
         var newId = "scene-\(Int(Date().timeIntervalSince1970))"
         while scenes.contains(where: { $0.id == newId }) { newId += "-t" }
         let name = Self.uniqueSceneName(Self.tilesStarterName, existing: scenes.map(\.name))
@@ -203,7 +204,8 @@ extension AppModel {
 
     @discardableResult
     private func refuseTiles(_ error: TilesEditError) -> TilesEditError {
-        studioCommandStatus = error.message
+        // #1340: while a Take is busy the edit target is closed; say that, not "queue a Tiles scene".
+        studioCommandStatus = takeBusyRefusal ?? error.message
         return error
     }
 

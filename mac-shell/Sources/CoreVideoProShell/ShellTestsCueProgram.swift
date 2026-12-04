@@ -25,17 +25,25 @@ extension ShellTests {
             ("cue-program/background-picker-still-works-off-program", testBackgroundPickerStillWorksOffProgram),
             ("cue-program/pending-layout-take-refuses-every-cue-then-refused", testPendingLayoutTakeRefusesEveryCueThenRefused),
             ("cue-program/pending-layout-take-confirmed-cues-again", testPendingLayoutTakeConfirmedCuesAgain),
+            ("cue-program/edit-target-closed-while-a-take-is-busy", testEditTargetClosedWhileTakeBusy),
+            ("cue-program/scene-list-while-a-layout-take-awaits", testSceneListWhileLayoutTakeAwaits),
+            ("cue-program/menus-dim-while-a-take-is-busy", testMenusDimWhileTakeBusy),
+            ("cue-program/a-refused-pending-take-never-reaches-air", testRefusedPendingTakeNeverReachesAir),
+            ("cue-program/preview-moves-still-work-off-busy", testPreviewMovesStillWorkWhenNotBusy),
         ]
     }
 
     // ── fixtures ─────────────────────────────────────────────────────────────
 
-    /// The WHOLE Program payload the shell would sync: the `load-scene-graph` command of the real scene-sync
-    /// batch (routes incl. overlay layers, background, Tiles), byte for byte with sorted keys.
+    /// The WHOLE Program payload the shell would sync: the `load-scene-graph` command of the real scene-sync batch
+    /// (routes incl. overlay layers, background, Tiles) and the `set-media-playback` selection, byte for byte.
     @MainActor
-    static func programPayload(_ model: AppModel) -> String {
-        guard let graph = model.sceneSyncCommandsForTests().first(where: { $0["type"] as? String == "load-scene-graph" }),
-              let data = try? JSONSerialization.data(withJSONObject: graph, options: [.sortedKeys]) else { return "<none>" }
+    static func programPayload(_ model: AppModel) -> String { programWireOf(model.sceneSyncCommandsForTests()) }
+
+    /// The same projection of a batch a core received.
+    static func programWireOf(_ commands: [[String: Any]]) -> String {
+        let kept = commands.filter { ["load-scene-graph", "set-media-playback"].contains($0["type"] as? String ?? "") }
+        guard !kept.isEmpty, let data = try? JSONSerialization.data(withJSONObject: kept, options: [.sortedKeys]) else { return "<none>" }
         return String(decoding: data, as: UTF8.self)
     }
 
@@ -329,6 +337,7 @@ extension ShellTests {
         model.mediaAssets += cueModel().mediaAssets.filter { asset in !model.mediaAssets.contains { $0.id == asset.id } }
         if let index = model.scenes.firstIndex(where: { $0.id == "s3" }) { model.scenes[index].layers = [SceneLayer(id: "L9", slotId: 4)] }
         model.selectedAssetId = "logo"
+        model.assignSlot(5, kind: "zoom", sourceId: "105", name: "Guest five")   // a tile-click / Send to Preview source
         // The setup above re-read a snapshot: restore the core's Preview and re-stamp the prepared layout so the
         // guard still matches (the same values guardedTakeApp used).
         model.lastSnapshot = ["sceneId": "s2", "previewScene": ["sceneId": "s1", "revision": 7]]
@@ -377,9 +386,8 @@ extension ShellTests {
         expectEqual(model.programSceneId, "s2", "rolled back")
         expectEqual(programPayload(model), programBeforeTake, "Program's whole payload is byte-identical to before the Take")
         spin(until: { !core.bodies.filter(GuardedTakeCore.isOrdinarySync).isEmpty }, limit: 2)
-        let program = (core.bodies.filter(GuardedTakeCore.isOrdinarySync).last?["commands"] as? [JSONObject])?.first { $0["type"] as? String == "load-scene-graph" }
-        let wire = program.flatMap { try? JSONSerialization.data(withJSONObject: $0, options: [.sortedKeys]) }
-        expectEqual(wire.map { String(decoding: $0, as: UTF8.self) }, programBeforeTake, "and so is what the held sync sent")
+        let held = core.bodies.filter(GuardedTakeCore.isOrdinarySync).last?["commands"] as? [JSONObject] ?? []
+        expectEqual(programWireOf(held), programBeforeTake, "and so is what the held sync sent")
     }
 
     @MainActor
@@ -395,5 +403,160 @@ extension ShellTests {
         expectEqual(model.cueSelectedInPreview(), "Logo cued in Preview; Take to show it on Program", "cued")
         expectEqual(invoke(surface, "scene.route.set", ["s3", "L9", 5]), .appliedPreview("s3"), "remote cue works again")
         expectEqual(programPayload(model), before, "Program untouched by both cues")
+    }
+
+    // ── round 2: the class, closed at its choke points ──────────────────────
+
+    @MainActor
+    private static func testEditTargetClosedWhileTakeBusy() {
+        // In flight (FakeTakeCore held) and awaiting confirmation (a pending layout Take).
+        let core = FakeTakeCore()
+        let inFlight = cueProgramModel(core)                  // Preview s1, Program s2
+        inFlight.selectedTab = .studio
+        let box = holdTake(inFlight, core)                     // locally: Program s1, Preview s2
+        let (pending, pendingCore, _) = pendingLayoutTakeApp()
+        let runs: [(String, AppModel, String, () -> Int)] = [
+            ("in flight", inFlight, AppModel.takeRunning, { sceneSyncsSent(core.bodies) }),
+            ("awaiting confirmation", pending, AppModel.takeAwaitingConfirmation,
+             { sceneSyncsSent(pendingCore.bodies.filter(GuardedTakeCore.isOrdinarySync)) }),
+        ]
+        for (label, model, busy, sent) in runs {
+            let preview = model.previewSceneId                 // the old Program, still on air in the core
+            expect(model.sceneEditTargetId == nil, "\(label): no edit target")
+            expectEqual(model.sceneEditTargetRefusal, busy, "\(label): the editors say why")
+            expectEqual(MonitorMenu.layoutEditReason(model, window: "main"), busy, "\(label): Edit layout dimmed with the reason")
+            let edits: [(String, () -> Void)] = [
+                ("Edit layout", { model.toggleStudioLayoutEditing() }),
+                ("add layer", { model.addLayer(to: preview) }),
+                ("update layer", { model.ensureLayers(for: preview); model.updateLayer(sceneId: preview, layerId: "\(preview)-layer-0") { $0.x = 0.4 } }),
+                ("move layer", { model.moveLayer(sceneId: preview, layerId: "\(preview)-layer-0", forward: true) }),
+                ("remove layer", { model.removeLayer(sceneId: preview, layerId: "\(preview)-layer-0") }),
+                ("reset layers", { model.resetLayers(for: preview) }),
+                ("overlay", { _ = model.addOverlayLayer(placement: "top-right", source: .activeSpeaker) }),
+                ("remove source", { _ = model.removeSourceFromScene(sceneId: preview, layerIndex: 0) }),
+                ("background", { model.setSceneBackground(sceneId: preview, assetId: pickerBackground) }),
+                ("Tiles", { _ = try? model.updateTiles { $0.autoFill.toggle() } }),
+            ]
+            for (name, edit) in edits {
+                model.studioCommandStatus = ""
+                expectRefusedChangesNothing(model, sent: sent, "\(label): \(name)") { edit() }
+                // ensureLayers is silent; Remove from scene returns its sentence to the menu that shows it (checked below).
+                if name != "update layer" && name != "remove source" {
+                    expect(model.studioCommandStatus == busy || model.studioCommandStatus == SourceMenu.sceneOnProgramReason,
+                           "\(label): \(name) says why (\(model.studioCommandStatus))")
+                }
+            }
+            expect(!model.studioLayoutEditing, "\(label): the layout editor did not open")
+            expectEqual(model.removeSourceFromScene(sceneId: preview, layerIndex: 0),
+                        busy == AppModel.takeRunning ? AppModel.takeRunningRemoveRefusal : busy, "\(label): Remove from scene sentence")
+        }
+        releaseTake(core, box)
+        expect(inFlight.sceneEditTargetId != nil, "the edit target returns when the Take finishes")
+    }
+
+    @MainActor
+    private static func testSceneListWhileLayoutTakeAwaits() {
+        let (model, core, _) = pendingLayoutTakeApp()          // Program s1 (attempted), Preview s2 (still on air)
+        let sent = { sceneSyncsSent(core.bodies.filter(GuardedTakeCore.isOrdinarySync)) }
+        let busy = AppModel.takeAwaitingConfirmation
+        expectEqual(model.sceneRemovalRefusal("s2"), busy, "removing the Preview scene: refused")
+        expectEqual(model.sceneRemovalRefusal("s3"), busy, "removing an off-air scene: refused (it changes the rollback's scene list)")
+        expectRefusedChangesNothing(model, sent: sent, "delete") { expectEqual(model.deleteScene("s2"), busy, "delete refused") }
+        // Rename is metadata only: never synced, never compared by the rollback. It still works.
+        expect(model.renameScene("s3", to: "Closing two") == nil, "rename still works")
+        // Restore starters only inserts missing scenes: neither bus, nor the rollback's scene ids, move.
+        let program = model.programSceneId, preview = model.previewSceneId
+        model.restoreStarterScenes()
+        expectEqual([model.programSceneId, model.previewSceneId], [program, preview], "restore leaves both buses")
+        // Take this scene: refused with the busy sentence, nothing cued.
+        let box = Box<String?>()
+        Task { @MainActor in box.value = .some(await model.takeScene("s3")) }
+        spin(until: { box.value != nil }, limit: 3)
+        expectEqual(box.value ?? nil, busy, "Take this scene: refused")
+        expectEqual(model.previewSceneId, preview, "nothing was cued")
+    }
+
+    @MainActor
+    private static func testMenusDimWhileTakeBusy() {
+        let (model, _, _) = pendingLayoutTakeApp()
+        let busy = AppModel.takeAwaitingConfirmation
+        model.roster = [RosterParticipant.forTests(id: "8", name: "Jordan", sharingScreen: true)]
+        model.scenes[2].layers = [SceneLayer(id: "s3-share", target: .screenShare)]
+        let strip = MenuBarModel.shareStripItem(model)
+        expect(strip?.enabled == false, "the share strip is dimmed while a Take is busy")
+        expectEqual(strip?.reason, busy, "with the reason")
+        expectEqual(MenuBarModel.screenShareCue(model).last?.reason, busy, "Scene > Cue screen share scene too")
+        let sceneItems = SceneMenu.items(SceneMenu.context(model, sceneId: "s3"))
+        for title in ["Cue to Preview", "Take", "Edit scene…", "Duplicate"] {
+            let item = sceneItems.first { $0.title == title }
+            expect(item?.enabled == false && item?.reason == busy, "rail menu \(title): dimmed with the reason")
+        }
+        let slot = model.slots.first { $0.id == 5 }!
+        let sourceItems = SourceMenu.items(SourceMenu.context(model, slot: slot, sceneId: "s2", layerIndex: 0))
+        expect(sourceItems.first { $0.title == "Send to Preview" }?.reason == busy, "Send to Preview: dimmed with the reason")
+        expect(sourceItems.first { $0.title == "Remove from scene…" }?.reason == busy, "Remove from scene…: dimmed with the reason")
+    }
+
+    /// Whatever is attempted while a layout Take awaits confirmation, a refused Take ends with Program's whole
+    /// payload identical to before the Take, locally and in the held sync the core receives.
+    @MainActor
+    private static func testRefusedPendingTakeNeverReachesAir() {
+        typealias Attempt = (AppModel, AppModelControlSurface) -> Void
+        let attempts: [(String, Attempt)] = [
+            ("rail click / Edit… cue", { m, _ in m.selectPreviewScene("s3"); m.cueScene("s3") }),
+            ("menu Cue to Preview", { m, _ in m.dispatchMenu(.sceneCue("s3"), window: "main") }),
+            ("multiview tile click", { m, _ in m.previewMultiviewSlot(5) }),
+            ("menu Send to Preview", { m, _ in m.dispatchMenu(.sourcePreview(slot: 5, sourceKey: m.slots.first { $0.id == 5 }?.sourceKey ?? ""), window: "main") }),
+            ("control scene.select", { m, s in _ = invoke(s, "scene.select", ["s3"]) }),
+            ("control scene.cueWithRoutes", { m, s in _ = invoke(s, "scene.cueWithRoutes", ["s3", #"{"L9":2}"#]) }),
+            ("control scene.route.set (Preview)", { m, s in _ = invoke(s, "scene.route.set", ["s2", "s2-layer-0", 2]) }),
+            ("Volt cue", { m, s in _ = invoke(s, "media.rundown.preview", ["clip-1", "s3", "L9"]) }),
+            ("automation (Magic Scene / auto-direct)", { m, _ in m.selectPreviewScene("s3", automation: true) }),
+            ("Shot Layout scene select", { m, _ in _ = m.graphics.selectPreviewScene("s3") }),
+            ("menu Take this scene", { m, _ in
+                let box = Box<String?>(); Task { @MainActor in box.value = .some(await m.takeScene("s3")) }
+                spin(until: { box.value != nil }, limit: 3) }),
+            ("duplicate", { m, _ in m.duplicateScene("s3"); m.dispatchMenu(.sceneDuplicate("s3"), window: "main") }),
+            ("new scene", { m, _ in m.newScene(layout: "pip") }),
+            ("new Tiles scene", { m, _ in m.newTilesScene() }),
+            ("delete the Preview scene", { m, _ in _ = m.deleteScene("s2") }),
+            ("media cue", { m, _ in m.cueSelectedInPreview() }),
+            ("background picker", { m, _ in m.setPreviewBackground(assetId: pickerBackground) }),
+            ("layer edits on the captured Preview", { m, _ in
+                m.addLayer(to: "s2"); m.resetLayers(for: "s2"); m.setSceneBackground(sceneId: "s2", assetId: pickerBackground)
+                _ = m.removeSourceFromScene(sceneId: "s2", layerIndex: 0) }),
+            ("share cue", { m, _ in m.cueScreenShareScene(promisedSceneId: "s3") }),
+        ]
+        for (label, attempt) in attempts {
+            let (model, core, programBeforeTake) = pendingLayoutTakeApp()
+            let surface = AppModelControlSurface(model: model, box: model.controlSnapshotBox)
+            let previewBefore = model.previewSceneId
+            attempt(model, surface)
+            for _ in 0..<10 { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+            expectEqual(model.previewSceneId, previewBefore, "\(label): Preview held while the Take awaits confirmation")
+            core.script = ["refused:layout-scene-changed", "none"]
+            _ = runTake(model)                                  // Check Take: the core refuses
+            expectEqual(model.programSceneId, "s2", "\(label): the refused Take rolled back")
+            expectEqual(programPayload(model), programBeforeTake, "\(label): Program's whole payload is as before the Take")
+            spin(until: { !core.bodies.filter(GuardedTakeCore.isOrdinarySync).isEmpty }, limit: 2)
+            let held = core.bodies.filter(GuardedTakeCore.isOrdinarySync).last?["commands"] as? [JSONObject] ?? []
+            expectEqual(programWireOf(held), programBeforeTake, "\(label): and so is what the core received")
+        }
+    }
+
+    @MainActor
+    private static func testPreviewMovesStillWorkWhenNotBusy() {
+        // Off a busy Take nothing above is held (the confirmed case is in pending-layout-take-confirmed-cues-again).
+        let core = FakeTakeCore()
+        let model = cueProgramModel(core)
+        let surface = AppModelControlSurface(model: model, box: model.controlSnapshotBox)
+        expect(model.previewMoveRefusal == nil && model.takeBusyRefusal == nil, "not busy")
+        expectEqual(invoke(surface, "scene.select", ["s3"]), .appliedPreview("s3"), "scene.select")
+        model.dispatchMenu(.sceneCue("s1"), window: "main")
+        expectEqual(model.previewSceneId, "s1", "menu cue")
+        model.newScene(layout: "pip")
+        expect(model.previewSceneId.hasPrefix("scene-"), "new scene cued")
+        expect(model.sceneEditTargetId != nil, "the edit target is open")
+        expect(model.deleteScene(model.previewSceneId) == nil, "delete works")
     }
 }

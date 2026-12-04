@@ -142,7 +142,7 @@ extension AppModel {
             autoStatus = "Director idle — no recommendation to apply"
             return
         }
-        guard selectPreviewScene(scene.id) else { return }
+        guard selectPreviewScene(scene.id, automation: true) else { return }   // held silently while a Take awaits confirmation
         evaluateAutomationLowerThird()
         autoStatus = "Magic Scene applied: \(scene.name) queued on preview"
     }

@@ -82,7 +82,7 @@ struct ScenesPane: View {
                 TilesWorkspace()
             } else {
             Text(sceneId.isEmpty
-                 ? "No scene on Preview — cue one to edit it. Program is never edited directly."
+                 ? (model.sceneEditTargetRefusal ?? AppModel.noPreviewSceneMessage)
                  : "Editing the PREVIEW scene — program is untouched until Take. "
                  + "Drag to move, drag the corner to resize. Scenes persist across "
                  + "relaunches.")

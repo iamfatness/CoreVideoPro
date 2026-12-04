@@ -129,8 +129,7 @@ extension AppModel {
             if case .sourceRemoveFromScene(let sceneId, let index, let named) = action {
                 // Refused BEFORE anything is seeded: seeding an on-air preset would freeze its layout and change its
                 // route ids on Program (the scene went on air, or a Take is running, since the menu was built).
-                if sceneId == programSceneId { return refuse(SourceMenu.sceneOnProgramReason) }
-                if takeInFlight { return refuse(Self.takeRunningRemoveRefusal) }
+                if let refusal = removeSourceRefusal(sceneId) { return refuse(refusal) }   // #1335/#1340: one decision
                 guard sceneExists(sceneId) else { return refuse(Self.menuPromiseChanged) }
                 // An off-air preset is seeded with what it already shows (nothing changes on screen), then the
                 // layer the menu named is found by its id at the position it holds now.
@@ -187,16 +186,20 @@ extension AppModel {
         case .shareCue(let id): cueScreenShareScene(promisedSceneId: id, origin: origin, window: window)
         case .sceneCue(let id):
             guard sceneExists(id) else { return }
+            if let held = previewMoveRefusal { return refuse(held) }   // #1335: a layout Take awaits confirmation
             selectPreviewScene(id)
         case .sceneTake(let id): Task { @MainActor in _ = await self.takeScene(id, origin: origin, window: window) }
         case .sceneRename(let id): sceneRenameRequest = id
-        case .sceneDuplicate(let id): duplicateScene(id)
+        case .sceneDuplicate(let id):
+            if let held = previewMoveRefusal { return refuse(held) }   // the copy is cued to Preview (#1335)
+            duplicateScene(id)
         case .sceneRemove(let id):
             // Re-checked here, not trusted from when the menu opened.
             if let refusal = deleteScene(id) { refuse(refusal) }
         case .sourcePreview(let slot, let key):
             // Only the source the operator chose: a slot re-seated since the menu was drawn is not cued.
             guard slotHolds(slot, sourceKey: key) else { return refuse(SourceMenu.sourceChangedReason(slot: slot)) }
+            if let held = previewMoveRefusal { return refuse(held) }   // #1335: a layout Take awaits confirmation
             // Exactly the tile click: cue that source one-up to Preview. Never a Take.
             previewMultiviewSlot(slot)
         case .sourceIso(let slot, let key, let on):
@@ -268,7 +271,7 @@ extension AppModel {
     /// the Preview scene only, and never a Tiles wall. The same sentences the chip shows.
     func layoutEditRefusal(window: String) -> String? {
         if window != "main" { return PopoutMenuRule.consoleOnlyReason }
-        guard let target = sceneEditTargetId else { return Self.noPreviewSceneMessage }
+        guard let target = sceneEditTargetId else { return sceneEditTargetRefusal ?? Self.noPreviewSceneMessage }
         return isTilesScene(target) ? Self.tilesLayersRefusal : nil
     }
 
@@ -337,7 +340,9 @@ extension AppModel {
     /// Why a scene that is not on Preview yet cannot be Taken; the same terms as `canTake`, asked WITHOUT cueing.
     private func takeSceneBlockedReason(_ sceneId: String) -> String? {
         if takeInFlight { return Self.takeRunning }
-        if pendingGuardedTake != nil { return nil }
+        // #1335: a layout Take awaiting confirmation is checked with Check Take, never by cueing another scene (the
+        // cue would move Preview under its rollback).
+        if pendingGuardedTake != nil { return Self.takeAwaitingConfirmation }
         if graphics.playout.layoutPreparing { return Self.takeLayoutPreparing }
         if !sceneExists(programSceneId) { return Self.takeNoProgram }
         if graphics.playout.preparedLayout == nil && sceneId == programSceneId { return Self.takeSceneOnProgram }
@@ -413,8 +418,7 @@ extension AppModel {
     /// Returns the refusal, nil when it went through or there was nothing at that index.
     @discardableResult
     func removeSourceFromScene(sceneId: String, layerIndex: Int) -> String? {
-        if sceneId == programSceneId { return SourceMenu.sceneOnProgramReason }
-        if takeInFlight { return Self.takeRunningRemoveRefusal }
+        if let refusal = removeSourceRefusal(sceneId) { return refusal }   // #1335/#1340: one decision
         guard sceneExists(sceneId) else { return nil }
         ensureLayers(for: sceneId)
         guard let scene = scenes.first(where: { $0.id == sceneId }), scene.layers.indices.contains(layerIndex) else { return nil }
@@ -425,8 +429,7 @@ extension AppModel {
     /// Removes the layer with this id (and nothing in its place); a layer that is gone removes nothing.
     @discardableResult
     func removeSourceFromScene(sceneId: String, layerId: String) -> String? {
-        if sceneId == programSceneId { return SourceMenu.sceneOnProgramReason }
-        if takeInFlight { return Self.takeRunningRemoveRefusal }
+        if let refusal = removeSourceRefusal(sceneId) { return refusal }   // #1335/#1340: one decision
         guard sceneExists(sceneId) else { return nil }
         ensureLayers(for: sceneId)
         guard scenes.first(where: { $0.id == sceneId })?.layers.contains(where: { $0.id == layerId }) == true else { return nil }
