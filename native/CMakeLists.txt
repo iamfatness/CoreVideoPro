@@ -1165,6 +1165,7 @@ if(BUILD_TESTING)
     tests/IsoEncoderPlacementTest.cpp
     tests/IsoEncoderAdmissionTest.cpp
     tests/RtmpFfmpegArgsTest.cpp
+    tests/HlsTlsPolicyTest.cpp
     tests/ProgramAacEncoderTest.cpp
     tests/ProgramStreamClockTest.cpp
     tests/StreamAudioAlignmentPolicyTest.cpp
