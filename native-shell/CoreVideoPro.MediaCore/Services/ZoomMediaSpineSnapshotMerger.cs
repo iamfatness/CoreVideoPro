@@ -76,6 +76,7 @@ public static class ZoomMediaSpineSnapshotMerger
             {
                 MeetingState = existing!.MeetingState,
                 ActiveSpeakerId = existing.ActiveSpeakerId,
+                SpeakerControl = existing.SpeakerControl,
                 Participants = existing.Participants,
                 RosterEpoch = existing.RosterEpoch,
                 RosterRevision = existing.RosterRevision,
@@ -133,6 +134,7 @@ public static class ZoomMediaSpineSnapshotMerger
                     VideoOn = participant.VideoOn,
                     Talking = participant.Talking,
                     SharingScreen = participant.SharingScreen,
+                    DirectorExcluded = participant.DirectorExcluded,
                     IsMe = participant.IsMe,
                     NetworkQuality = participant.NetworkQuality
                 })

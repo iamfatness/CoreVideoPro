@@ -11,6 +11,7 @@ public sealed class ZoomMediaSpineParticipant
     public bool Muted { get; init; }
     public bool Talking { get; init; }
     public bool SharingScreen { get; init; }
+    public bool DirectorExcluded { get; init; }
     /// <summary>The CoreVideo user's own Zoom video (the SDK's <c>is_me</c>).</summary>
     public bool IsMe { get; init; }
     /// <summary>Absent until the SDK reports it; null means unknown, never "good".</summary>

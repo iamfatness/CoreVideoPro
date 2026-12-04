@@ -79,6 +79,12 @@ been qualified again.
 
 ## [Unreleased]
 
+## [1.3.2] - 2026-12-04
+
+Windows.
+
+- The installed app reads live Zoom speaker status so operators can hold a guest, release the hold, and exclude a fixed host from active-speaker scenes.
+
 ## [1.3.1] - 2026-12-04
 
 Windows.
