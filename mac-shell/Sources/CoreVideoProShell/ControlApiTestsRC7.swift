@@ -367,8 +367,8 @@ extension ShellTests {
             expectEqual(AppModel.restoreStatus(names), vector.effects["status"] as? String ?? "<absent>",
                         "restore/\(vector.name): Windows sentence")
         }
-        // Fixture invariant: three Mac starters in catalog order.
-        expectEqual(AppModel.starterSceneIds, ["fullscreen", "two-up", "pip"], "the Mac starter catalog")
+        // Fixture invariant: four Mac starters in catalog order (C03 Task 10 added speaker-slides).
+        expectEqual(AppModel.starterSceneIds, ["fullscreen", "two-up", "pip", "speaker-slides"], "the Mac starter catalog (C03 adds Speaker + Slides)")
 
         func fresh() -> (AppModel, AppModelControlSurface) {
             let model = AppModel()
@@ -415,9 +415,10 @@ extension ShellTests {
             model.programSceneId = custom
             model.previewSceneId = custom
             for id in AppModel.starterSceneIds { expect(model.deleteScene(id) == nil, "\(id) removable") }
-            expectEqual(model.removedStarterSceneIds, AppModel.starterSceneIds, "three recorded, in delete order")
+            expectEqual(model.removedStarterSceneIds, AppModel.starterSceneIds, "every starter recorded, in delete order")
             expectEqual(invoke(surface, "scene.restoreStarters"), .success, "restore three")
-            expectEqual(model.studioCommandStatus, AppModel.restoreStatus(["a", "b", "c"]), "three restored: counted")
+            expectEqual(model.studioCommandStatus, AppModel.restoreStatus(["a", "b", "c", "d"]),
+                        "every starter restored: counted (four since C03 added Speaker + Slides)")
             expectEqual(Set(model.scenes.map(\.id)), Set(AppModel.starterSceneIds + [custom]), "all starters back, custom kept")
             expectEqual(model.scenes.filter { AppModel.starterSceneIds.contains($0.id) }.map(\.id), AppModel.starterSceneIds,
                         "starters back in catalog order")

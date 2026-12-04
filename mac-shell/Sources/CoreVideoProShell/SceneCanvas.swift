@@ -307,7 +307,7 @@ struct LayerCard: View {
                     ForEach(LayerSourceMenu.sections(
                         slots: model.slots, roster: model.roster,
                         roles: model.productionRoles.byParticipant,
-                        includeScreenShare: false), id: \.title) { section in
+                        includeScreenShare: true), id: \.title) { section in
                         Section(section.title) {
                             ForEach(section.items, id: \.title) { item in
                                 Button(item.title) {

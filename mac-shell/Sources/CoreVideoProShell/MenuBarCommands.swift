@@ -3,8 +3,8 @@
 // key gate. No shortcut is declared here: they all come from `MenuItemModel.shortcut`.
 //
 // Window menu: the four pop-outs are single-instance `Window` scenes, and SwiftUI lists those in the Window
-// menu itself, so `MenuBarModel.window()` is NOT installed here (it would duplicate them). Lane 5 adds the
-// Source and Audio menus beside Transport and Scene.
+// menu itself, so `MenuBarModel.window()` is NOT installed here (it would duplicate them). The Source and
+// Audio menus act on what is selected on the Sources tab and in the mixer.
 
 import SwiftUI
 
@@ -21,6 +21,13 @@ struct ConsoleCommands: Commands {
         }
         CommandMenu("Scene") {
             MenuItemsView(items: MenuBarModel.scene(model)) { model.performMenuBar($0) }
+            MenuItemsView(items: MenuBarModel.screenShareCue(model)) { model.performScreenShareCue($0) }
+        }
+        CommandMenu("Source") {
+            MenuItemsView(items: MenuBarModel.source(model)) { model.performMenuBar($0) }
+        }
+        CommandMenu("Audio") {
+            MenuItemsView(items: MenuBarModel.audio(model)) { model.performMenuBar($0) }
         }
     }
 }

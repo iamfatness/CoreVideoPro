@@ -72,7 +72,7 @@ extension AppModel {
     /// director's own ids); the mac catalog is fullscreen/two-up/pip, so it goes
     /// through the existing directorSceneMap.
     private var recommendedScene: SceneDef? {
-        guard let mapped = Self.directorSceneMap[autoSceneId] else { return nil }
+        guard let mapped = Self.resolveDirectorScene(autoSceneId, sceneIds: Set(scenes.map(\.id))).target else { return nil }
         return scenes.first { $0.id == mapped }
     }
 
@@ -142,8 +142,7 @@ extension AppModel {
             autoStatus = "Director idle — no recommendation to apply"
             return
         }
-        previewSceneId = scene.id
-        syncScenes()
+        guard selectPreviewScene(scene.id) else { return }
         evaluateAutomationLowerThird()
         autoStatus = "Magic Scene applied: \(scene.name) queued on preview"
     }
