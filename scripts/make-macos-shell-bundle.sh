@@ -62,6 +62,24 @@ if [ -n "$NOTARIZE_PROFILE" ] && [ "$SIGN_ID" = "-" ]; then
     exit 2
 fi
 . scripts/macos-sign-lib.sh
+# notarytool and stapler: pinned, never taken from the environment (see the
+# tool table in release-macos.sh). Only the release scripts' own test may
+# swap in a fake, with the same pair of variables release-macos.sh accepts.
+XCRUN=/usr/bin/xcrun
+if [ -n "${COREVIDEO_RELEASE_TEST_TOOLS_DIR:-}" ] || [ -n "${COREVIDEO_RELEASE_TEST_OUTPUT_DIR:-}" ]; then
+    [ -n "${COREVIDEO_RELEASE_TEST_TOOLS_DIR:-}" ] && [ -n "${COREVIDEO_RELEASE_TEST_OUTPUT_DIR:-}" ] || {
+        echo "error: COREVIDEO_RELEASE_TEST_TOOLS_DIR and COREVIDEO_RELEASE_TEST_OUTPUT_DIR are only for scripts/tests/test-macos-notarize-lib.sh, and only together; unset them" >&2
+        exit 2; }
+    [ ! -e "$COREVIDEO_RELEASE_TEST_TOOLS_DIR/xcrun" ] || XCRUN="$COREVIDEO_RELEASE_TEST_TOOLS_DIR/xcrun"
+    echo "==== TEST RUN: notarytool and stapler are the fake at $XCRUN; nothing this run makes is notarized ====" >&2
+fi
+. scripts/macos-notarize-lib.sh
+if [ -n "$NOTARIZE_PROFILE" ]; then
+    # Before anything is assembled or signed: a missing profile, a locked
+    # keychain, an unaccepted Apple agreement or no network stop here.
+    PROFILE="$NOTARIZE_PROFILE"
+    notary_preflight || { echo "error: the notary check failed (see above); nothing was built" >&2; exit 1; }
+fi
 APP="${COREVIDEO_APP_OUT:-mac-shell/.build/CoreVideo Pro.app}"
 mkdir -p "$(dirname "$APP")"
 BIN="${COREVIDEO_SHELL_BIN:-mac-shell/.build/release/CoreVideoProShell}"
@@ -86,6 +104,10 @@ if [ "$SIGN_ID" != "-" ]; then
     verify_profile "$CAMERA_PROFILE" "42394L3353.$EXT_ID" 0 || exit 2
 fi
 VERSION="$(scripts/macos-version.sh)"
+# The app's minimum macOS: the one source (the camera extension's hashed block
+# below keeps its own literal on purpose; scripts/tests/test-macos-min-version.sh
+# pins the two equal).
+MIN_OS="$(scripts/macos-min-version.sh)"
 BUILD_NUMBER="${COREVIDEO_BUILD_NUMBER:-$(git rev-list --count HEAD 2>/dev/null || echo 0)}"
 case "$BUILD_NUMBER" in ''|*[!0-9]*) echo "error: build number '$BUILD_NUMBER' is not an integer" >&2; exit 2 ;; esac
 EXT_VERSION="$(scripts/camera-extension-version.sh version)" \
@@ -126,7 +148,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
       <key>CFBundleURLName</key><string>us.iamfatness.corevideopro.oauth</string>
       <key>CFBundleURLSchemes</key><array><string>corevideo</string><string>corevideopro</string></array>
     </dict></array>
-    <key>LSMinimumSystemVersion</key><string>13.0</string>
+    <key>LSMinimumSystemVersion</key><string>$MIN_OS</string>
     <key>NSHighResolutionCapable</key><true/>
     <key>NSCameraUsageDescription</key><string>CoreVideo Pro captures cameras as production sources.</string>
     <key>NSMicrophoneUsageDescription</key><string>CoreVideo Pro captures audio inputs for the production mix.</string>
@@ -203,7 +225,7 @@ cat > "$EXT/Contents/Info.plist" <<PLIST
     <key>CFBundlePackageType</key><string>SYSX</string>
     <key>CFBundleShortVersionString</key><string>$EXT_VERSION</string>
     <key>CFBundleVersion</key><string>$EXT_VERSION</string>
-    <key>LSMinimumSystemVersion</key><string>13.0</string>
+    <key>LSMinimumSystemVersion</key><string>14.2</string>
     <key>CMIOExtension</key>
     <dict>
         <key>CMIOExtensionMachServiceName</key><string>42394L3353.$EXT_ID</string>
@@ -267,11 +289,23 @@ else
 fi
 
 if [ -n "$NOTARIZE_PROFILE" ]; then
-    SUBMIT_ZIP="$(mktemp -d)/CoreVideoPro.zip"
+    # Counted as notarized only when the notary's answer is exactly Accepted
+    # (scripts/macos-notarize-lib.sh). It used to run `notarytool submit
+    # --wait` and never read the status, so an Invalid answer went on to
+    # staple and exit 0 whenever stapler did.
+    NOTARY_WORK="$(mktemp -d "${TMPDIR:-/tmp}/cvp-notarize.XXXXXX")"
+    NOTARY_LOG_DIR="$NOTARY_WORK/logs"
+    SUBMIT_ZIP="$NOTARY_WORK/CoreVideoPro.zip"
     ditto -c -k --keepParent "$APP" "$SUBMIT_ZIP"
-    xcrun notarytool submit "$SUBMIT_ZIP" --keychain-profile "$NOTARIZE_PROFILE" --wait
-    xcrun stapler staple "$APP"
-    xcrun stapler validate "$APP"
-    rm -rf "$(dirname "$SUBMIT_ZIP")"
+    if ! SUBMISSION="$(notarize_submit "$SUBMIT_ZIP" app)"; then
+        echo "error: notarization failed; $APP is signed but NOT notarized. Do not distribute it. Notary output: $NOTARY_LOG_DIR" >&2
+        exit 1
+    fi
+    if ! notarize_staple "$APP"; then
+        echo "error: stapling failed; $APP is signed but NOT notarized on disk (submission $SUBMISSION). Do not distribute it." >&2
+        exit 1
+    fi
+    echo "notarized: submission $SUBMISSION, stapled and validated" >&2
+    rm -f "$SUBMIT_ZIP"
 fi
 echo "$APP"

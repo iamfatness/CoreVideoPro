@@ -40,6 +40,8 @@
 #include <utility>
 #include <vector>
 
+#include "modules/HlsTlsPolicy.h"
+
 #if !defined(_WIN32)
 #include "modules/PosixExecutableLocator.h"
 #include "modules/PosixChildProcess.h"
@@ -277,6 +279,16 @@ bool hasRtmpHostAndPath(const std::string& url) {
 // missing file leaves rtmps on ffmpeg's default and is visible in the args log).
 constexpr const char* kSystemTlsCaBundle = "/etc/ssl/cert.pem";
 #endif
+
+// The CA bundle an rtmps:// or https HLS upload verifies against: macOS's roots
+// when present. Windows: none, so nothing here changes a Windows argument
+// string, and an https HLS sender there reports "unverified".
+std::string systemTlsCaBundle() {
+#if !defined(_WIN32)
+  if (std::filesystem::exists(kSystemTlsCaBundle)) return kSystemTlsCaBundle;
+#endif
+  return {};
+}
 
 std::string validateRtmpSettings(const OutputDestinationSettings& settings) {
   const std::string protocol = lowercaseAscii(settings.protocol);
@@ -814,7 +826,8 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
     const bool ffmpegBinDirectoryChanged = configuredFfmpegBinDirectory_ != settings->ffmpegBinDirectory;
     const std::string requestedEndpoint = protocol_.isSrt
                                               ? buildSrtUrl(srtEndpointConfigFrom(*settings)).url
-                                              : protocol_.isHls ? settings->url : buildRtmpEndpoint(*settings);
+                                              : protocol_.isHls ? normalizeHlsPlaylistUrl(settings->url)
+                                                                : buildRtmpEndpoint(*settings);
     // THE ONE RE-EVALUATION TRIGGER for a latched configuration refusal. This
     // block re-applies desired state on EVERY tick (the repeating sync channel),
     // so the latch is cleared only when an input the verdict actually depends on
@@ -1026,7 +1039,6 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
       } else if (sender_.lastResultCode != "ffmpeg-exited") {
         sender_.lastResultCode = "ffmpeg-write-failed";
       }
-      const auto proofStatus = sender_.lastResultCode;
       // #597: climb the ladder. This is the site the incident hammered — a
       // queue overflow, a 1 s wait, a rebuild, one accepted frame, and round
       // again at 2.5–3.5 s. The streak now survives that one frame.
@@ -1042,10 +1054,22 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
       stopFfmpegProcess();
       // Carry FFmpeg's own reason. Without it this sentence is undiagnosable and
       // reads to an operator as a credential problem (2026-09-12).
-      const auto detailedFailure = describeFfmpegSenderFailure(genericFailure, ffmpegStderrTail());
+      const auto stderrTail = ffmpegStderrTail();
+      const auto detailedFailure = describeFfmpegSenderFailure(genericFailure, stderrTail);
       sender_.warning = detailedFailure;
+      // A refused https certificate (security review item 1): its own code and
+      // a plain sentence; ffmpeg's raw (redacted) words go to the log only. The
+      // code is NOT terminal, so this rides the same retry ladder as above.
+      if (protocol_.isHls && hlsTlsVerification_ != HlsTlsVerification::NotApplicable) {
+        const auto tlsFailure = classifyHlsTlsFailure(stderrTail);
+        if (tlsFailure != HlsTlsFailure::None) {
+          ::corevideo::core::nativeLogf("[hls] certificate refused: %s\n", detailedFailure.c_str());
+          sender_.lastResultCode = kHlsTlsVerificationFailedCode;
+          sender_.warning = hlsTlsFailureSentence(tlsFailure);
+        }
+      }
       sender_.lastError = sender_.warning;
-      appendSendProof(frame, proofStatus);
+      appendSendProof(frame, sender_.lastResultCode);
       return snapshot();
     }
 
@@ -1579,11 +1603,11 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
     config.h264Profile = compatibility.videoCodec == "h264" ? configuredH264Profile_ : "auto";
     config.bFrames = configuredBFrames_;
     config.endpoint = configuredEndpoint_;
-#if !defined(_WIN32)
     // The bundled ffmpeg's static OpenSSL has no default trust store, so an
     // rtmps:// stream would accept any certificate. macOS ships its roots here.
-    if (std::filesystem::exists(kSystemTlsCaBundle)) config.tlsCaFile = kSystemTlsCaBundle;
-#endif
+    config.tlsCaFile = systemTlsCaBundle();
+    // https HLS: decided once per start in resolveHlsTlsVerification().
+    config.hlsTlsVerify = hlsTlsVerification_ == HlsTlsVerification::Verified;
     if (protocol_.container == "flv") {
       if (const char* tap = std::getenv("COREVIDEO_QA_RTMP_TAP_PATH")) {
         const std::string path(tap);
@@ -1673,11 +1697,54 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
     return false;
   }
 
+  // C15 Task 8: does this start verify an https HLS origin's certificate?
+  // Verified only when the launched ffmpeg's hls muxer lists tls_verify and
+  // ca_file (the pinned macOS patch) and there is a bundle to verify against;
+  // otherwise the stream starts exactly as before and says "unverified". Runs on
+  // the sender's writer thread at start, never per frame. The muxer help is read
+  // ONCE per ffmpeg executable (path + size + mtime), only for an https HLS
+  // sender, and only where a bundle exists (never on Windows).
+  void resolveHlsTlsVerification() {
+    hlsTlsVerification_ = HlsTlsVerification::NotApplicable;
+    sender_.tlsVerification.clear();
+    if (!protocol_.isHls) return;
+    const auto bundle = systemTlsCaBundle();
+    bool muxerForwards = false;
+#if !defined(_WIN32)
+    if (!bundle.empty() && configuredEndpoint_.rfind("https://", 0) == 0 && !ffmpegExecutable_.empty()) {
+      std::string identity = ffmpegExecutable_;
+      std::error_code error;
+      const auto size = std::filesystem::file_size(ffmpegExecutable_, error);
+      const auto mtime = std::filesystem::last_write_time(ffmpegExecutable_, error);
+      identity += "|" + std::to_string(error ? 0ULL : static_cast<unsigned long long>(size)) + "|" +
+                  std::to_string(error ? 0LL : static_cast<long long>(mtime.time_since_epoch().count()));
+      if (identity != hlsMuxerProbedIdentity_) {
+        const auto help = posixFfmpegMuxerHelp(ffmpegExecutable_, "hls");
+        hlsMuxerForwardsTls_ = help && hlsMuxerForwardsTlsOptions(*help);
+        // A failed read is not remembered: the next start asks again.
+        hlsMuxerProbedIdentity_ = help ? identity : std::string();
+        ::corevideo::core::nativeLogf("[hls] muxer tls options %s in %s\n",
+                                     help ? (hlsMuxerForwardsTls_ ? "present" : "absent") : "unreadable",
+                                     ffmpegExecutable_.c_str());
+      }
+      muxerForwards = hlsMuxerForwardsTls_;
+    }
+#endif
+    hlsTlsVerification_ = hlsTlsVerification(configuredEndpoint_, bundle, muxerForwards);
+    // Published only once ffmpeg launched with these arguments (both launch
+    // sites call publishHlsTlsVerification), never for a refused start.
+  }
+
+  void publishHlsTlsVerification() {
+    sender_.tlsVerification = publishedHlsTlsVerification(hlsTlsVerification_, ffmpegRunning_);
+  }
+
   bool startFfmpegProcess(int width, int height, const std::string& videoInputPixelFormat) {
     // Phase 4 O4e: this start has not decided a path yet. A start refused
     // before the decision below (FFmpeg missing, a stop still pending, a codec
     // admission refusal) must not keep showing the PREVIOUS start's path.
     sender_.encodePath.reset();
+    resolveHlsTlsVerification();
     startRefusedInadmissible_ = false;
     firstBitstreamToFfmpeg_.store(false, std::memory_order_release);
     muxVideoPayloadBytes_.store(0, std::memory_order_relaxed);
@@ -1944,6 +2011,7 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
     }
     CloseHandle(processInfo.hThread);
     ffmpegRunning_ = true;
+    publishHlsTlsVerification();
     if (useGpuDirect_) activateGpuVideoMuxInput();
     sender_.runtimeDetail = "ffmpeg:" + ffmpegExecutable_;
     writeLine("{\"type\":\"ffmpeg-process-start\",\"destination\":" + jsonString(protocol_.destination) + ",\"width\":" + std::to_string(width) +
@@ -2076,6 +2144,7 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
       ffmpegPid_ = pid;
     }
     ffmpegRunning_ = true;
+    publishHlsTlsVerification();
     if (useGpuDirect_) activateGpuVideoMuxInput();
     sender_.runtimeDetail = "ffmpeg:" + ffmpegExecutable_;
     writeLine("{\"type\":\"ffmpeg-process-start\",\"destination\":" + jsonString(protocol_.destination) + ",\"width\":" + std::to_string(width) +
@@ -3481,6 +3550,9 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
   }
 
   FfmpegSenderProtocol protocol_;
+  HlsTlsVerification hlsTlsVerification_ = HlsTlsVerification::NotApplicable;
+  std::string hlsMuxerProbedIdentity_;  // ffmpeg path|size|mtime the help was read from
+  bool hlsMuxerForwardsTls_ = false;
   // Set when the requested codec has no supported hardware encoder here, so the
   // operator is told rather than silently receiving a different codec.
   RuntimeProbe runtimeProbe_;

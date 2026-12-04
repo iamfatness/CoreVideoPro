@@ -1132,6 +1132,10 @@ struct OutputSender {
     std::string codec;   // the codec sent: h264 | hevc | av1
   };
   std::optional<EncodePath> encodePath;
+  // C15 Task 8 (IO-24): an https HLS sender's last start, "verified" when the
+  // origin's certificate is checked (HlsTlsPolicy.h), else "unverified". Empty
+  // for every other sender: the snapshot then omits the field.
+  std::string tlsVerification;
   int64_t audioFramesSent = 0;
   int64_t audioBytesSent = 0;
   uint64_t droppedAudioPackets = 0;  // destination-local AAC queue shed

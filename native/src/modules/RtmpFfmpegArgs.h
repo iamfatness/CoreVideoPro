@@ -109,6 +109,12 @@ struct RtmpFfmpegArgsConfig {
   // with the bundled static OpenSSL (review finding 6, mac streaming Phase 2).
   // The POSIX sender passes macOS's root bundle, /etc/ssl/cert.pem.
   std::string tlsCaFile;
+  // https HLS only (C15 Task 8): ask the hls muxer to verify the origin's
+  // certificate against tlsCaFile. Set ONLY when HlsTlsPolicy.h says Verified,
+  // i.e. the ffmpeg launched lists the muxer's tls_verify/ca_file options (the
+  // pinned macOS patch). Upstream's muxer has neither, so false (the default,
+  // and always on Windows) keeps today's argument string byte for byte.
+  bool hlsTlsVerify = false;
   // Real program audio over a second FFmpeg input. When `hasAudio` is false the
   // builder falls back to the silent `anullsrc` source so the FLV mux still
   // carries a valid AAC track.
@@ -188,11 +194,23 @@ inline void appendFfmpegMuxerOutput(std::ostringstream& args, const RtmpFfmpegAr
     return;
   }
   if (config.container == "hls") {
+    // NEVER add -http_persistent (or anything that sets it). hlsenc's "retry with
+    // a new http session" path (hlsenc.c:2598, :2808 in the pinned 8.1.3)
+    // reopens with an options dict the first connection already consumed, so
+    // that retry would connect WITHOUT tls_verify/ca_file: an unverified upload
+    // behind a "verified" sender. Pinned by
+    // HlsTlsPolicy.HlsArgumentsNeverAskForPersistentHttp.
     args << " -hls_time 2 -hls_list_size 6"
          << " -hls_flags delete_segments+omit_endlist"
          << " -hls_start_number_source epoch_us"
          << " -hls_segment_filename " << quoteRtmpArgument(hlsSegmentUrl(config.endpoint))
-         << " -method PUT -f hls " << quoteRtmpArgument(config.endpoint);
+         << " -method PUT";
+    if (config.hlsTlsVerify && !config.tlsCaFile.empty()) {
+      // Muxer options of the patched hlsenc: forwarded to every playlist,
+      // segment and delete request's tls:// transport.
+      args << " -tls_verify 1 -ca_file " << quoteRtmpArgument(config.tlsCaFile);
+    }
+    args << " -f hls " << quoteRtmpArgument(config.endpoint);
     return;
   }
   if (!config.tlsCaFile.empty() && config.endpoint.rfind("rtmps://", 0) == 0) {

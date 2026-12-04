@@ -3070,6 +3070,9 @@ rpc::Json CoreStateCapture::outputSenderSessionState(const AudioOutputObservatio
     } else {
       senderJson.emplace("encodePath", rpc::Json(nullptr));
     }
+    if (!sender.tlsVerification.empty()) {
+      senderJson.emplace("tlsVerification", sender.tlsVerification);
+    }
     if (sender.streamClock) {
       const auto& clock = *sender.streamClock;
       senderJson.emplace("streamClock", rpc::Json::Object{
