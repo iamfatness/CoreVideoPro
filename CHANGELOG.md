@@ -91,8 +91,9 @@ been qualified again.
 ### Changed
 
 - **Large text draws the same from the graphics cache as without it.** Text DirectWrite draws as outlines (about 100 px and up) is no
-  longer kept in the per-draw raster cache, where its edges could come out one step off. The template catalog summary the app receives
-  with every core reply is about 15 bytes smaller per style-pack template.
+  longer kept in the per-draw raster cache, where its edges could come out one step off. Core replies carry a smaller template catalog summary.
+- **Local Q&A waits for the new question to reach Program.** When a question repeats, the queue keeps the new entry waiting until its own
+  airing, even if the two submissions use the same words.
 - **Tile names never draw as bare text.** A Tile names row with no look of its own now follows the show's look (the style pack most of
   the show's guest and lower third rows use), then its own customised colours, and only last Minimal Line in the show palette. Every
   plate draws a band behind the name that is never less than 25 % opaque, whatever the palette. Tile names rows the app creates follow

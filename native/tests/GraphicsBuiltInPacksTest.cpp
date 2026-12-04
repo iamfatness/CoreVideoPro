@@ -144,7 +144,7 @@ TEST(GraphicsBuiltInPacks, PlateAdmissionBytesAreComputedOncePerDefinitionNotPer
   GraphicsTemplateRegistry registry;
   ASSERT_TRUE(registry.loadBuiltInPacks(utf8(kShippedPacks)));
   std::shared_ptr<const GraphicsTemplateRegistry::Publication> published;
-  ASSERT_TRUE(waitFor([&] { published = registry.poll(); 
+  ASSERT_TRUE(waitFor([&] { published = registry.poll();
     const auto& packs = published->packs.asArray();
     if (packs.size() < shippedPackCount()) return false;
     for (const auto& pack : packs) if (pack.getString("state") != "ready") return false;

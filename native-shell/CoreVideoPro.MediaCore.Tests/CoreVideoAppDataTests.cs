@@ -120,4 +120,3 @@ public sealed class CoreVideoAppDataTests
         finally { Environment.SetEnvironmentVariable(variable, previous); }
     }
 }
-

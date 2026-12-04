@@ -159,15 +159,15 @@
    "id": "label-text",
    "type": "text",
    "x": 172,
-   "y": 56,
+   "y": 53,
    "width": 370,
-   "height": 30,
+   "height": 32,
    "text": {
     "field": "label"
    },
-   "font": "Barlow",
-   "fontSize": 26,
-   "fontWeight": 600,
+   "font": "Barlow Condensed",
+   "fontSize": 32,
+   "fontWeight": 700,
    "lineHeight": 1.2,
    "color": {
     "token": "brand.onSecondary"

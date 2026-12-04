@@ -127,6 +127,32 @@ public sealed partial class GraphicsPlayoutServiceTests
 
     /// <summary>Fix round 1b (corrected ruling): Show on the second question, then Next, leaves the second answered and the pointer on the
     /// third; the pointer survives a reload.</summary>
+    [Theory]
+    [InlineData("Ada")]
+    [InlineData("Bea")]
+    public async Task SnapshotKeepsTheNextDuplicateQuestionWaitingUntilItReachesProgram(string nextAsker)
+    {
+        var (_, service, row) = await BuildWithQuestionRow();
+        Assert.True((await service.AddQuestionsAsync(Drafts(("Ada", First), (nextAsker, First)))).Accepted);
+        Assert.True((await service.PlayInAsync(GraphicsPlayoutService.EntryFor(row))).Accepted);
+        var previous = QaInstance(row)!;
+        var program = previous with { ProgramFields = previous.Fields };
+        _state = _state with { Instances = [program] };
+        Assert.True((await service.NextQuestionAsync()).Accepted);
+
+        service.Observe(_state);
+        await service.QuestionAiredForTests;
+        Assert.True(Queue(service).Current is { Answered: false } item && item.Asker == nextAsker);
+
+        _state = _state with { Instances = [program with {
+            ProgramFields = program.Fields with { Title = "from " + nextAsker },
+            ProgramRevision = program.ProgramRevision + 1
+        }] };
+        service.Observe(_state);
+        await service.QuestionAiredForTests;
+        Assert.True((await Reloaded()).Current is { Answered: true } aired && aired.Asker == nextAsker);
+    }
+
     [Fact]
     public async Task ShowOnTheSecondThenNextLeavesItAnsweredAndAReloadKeepsThePointer()
     {

@@ -31,7 +31,7 @@ public sealed partial class GraphicsPlayoutService
     /// <summary>Re-entry guard and the last attempt (question id + Program revision): a library save raises Changed, which observes again
     /// synchronously; neither a nested nor a repeated attempt for the same airing may start another save.</summary>
     private bool _questionAirBusy;
-    private string _questionAirAttempt = "";
+    private (string QuestionId, string CoreEpoch, long ProgramRevision)? _questionAirAttempt;
     /// <summary>The answered-mark save started by <see cref="ObserveQuestionAir"/> (tests await it).</summary>
     internal Task QuestionAiredForTests => _questionAired;
 
@@ -41,34 +41,40 @@ public sealed partial class GraphicsPlayoutService
     private async Task<string?> QuestionGuardAsync(string rowId) =>
         UsesLocalQuestions && Row(rowId) is { Feed: GraphicsPlaylistRow.QuestionFeed } ? await PrepareQuestionShowAsync(rowId, refreshCue: false) : null;
 
-    /// <summary>The question on the Q&amp;A row reached Program: mark it answered (saved). Only when the row still carries it (its text is that
-    /// question's) and, when given, Program's text is too. No-op otherwise.</summary>
-    private async Task MarkQuestionAiredAsync(string rowId, string? programName = null)
+    private static bool CarriesQuestion(GraphicsPlaylistRow row, GraphicsQuestionItem question, NativeGraphicsFields? programFields = null)
     {
-        if (!UsesLocalQuestions || Row(rowId) is not { Feed: GraphicsPlaylistRow.QuestionFeed, Questions: { Current: { Answered: false } current } queue } row) return;
-        var carried = QuestionFields(current.Text, current.Asker ?? "")[GraphicsPlaylistEntry.NameVariable];
-        if (FieldString(row, GraphicsPlaylistEntry.NameVariable) != carried || programName is not null && programName != carried) return;
-        if (queue.MarkAired() is not { } aired) return;
+        var fields = QuestionFields(question.Text, question.Asker ?? "");
+        var name = fields[GraphicsPlaylistEntry.NameVariable];
+        var title = fields[GraphicsPlaylistEntry.TitleVariable];
+        return FieldString(row, GraphicsPlaylistEntry.NameVariable) == name &&
+            FieldString(row, GraphicsPlaylistEntry.TitleVariable) == title &&
+            (programFields is null || (programFields.Name == name && programFields.Title == title));
+    }
+
+    /// <summary>An accepted Show or Update, or an observed Program snapshot carrying the question, retires it from the queue.</summary>
+    private async Task MarkQuestionAiredAsync(string rowId)
+    {
+        if (!UsesLocalQuestions || Row(rowId) is not { Feed: GraphicsPlaylistRow.QuestionFeed, Questions: { Current: { Answered: false } current } queue } row ||
+            !CarriesQuestion(row, current) || queue.MarkAired() is not { } aired) return;
         if (await _library.SavePlaylistAsync([.. Playlist.Select(r => r.Id == row.Id ? r with { Questions = aired } : r)])) Changed?.Invoke(this, EventArgs.Empty);
     }
 
-    /// <summary>From <see cref="Observe"/>: a Take, a scene tie or any path that put the row's current question on Program answers it. One
-    /// attempt at a time, never while the library is saving (its Changed brings the next snapshot, so the mark follows), and once per question
-    /// and Program revision, so a refused save never loops.</summary>
+    /// <summary>Answer the question on an observed Take or scene tie once Program carries its question and attribution.</summary>
     private void ObserveQuestionAir(NativeGraphicsState state)
     {
         if (!UsesLocalQuestions || _questionAirBusy || _library.Busy || FeedRow(GraphicsPlaylistRow.QuestionFeed) is not { Questions.Current: { Answered: false } current } row) return;
-        if (state.Instances.FirstOrDefault(i => i.InstanceId == InstanceIdFor(row.Id, "")) is not { ProgramFields.Name: var name } instance || !IsOnProgram(instance)) return;
-        var attempt = current.Id + "|" + instance.ProgramRevision;
+        if (state.Instances.FirstOrDefault(i => i.InstanceId == InstanceIdFor(row.Id, "")) is not { ProgramFields: { } fields } instance ||
+            !IsOnProgram(instance) || !CarriesQuestion(row, current, fields)) return;
+        var attempt = (current.Id, state.CoreEpoch, instance.ProgramRevision);
         if (attempt == _questionAirAttempt) return;
         _questionAirAttempt = attempt;
-        _questionAired = MarkAiredSafelyAsync(row.Id, name);
+        _questionAired = MarkAiredSafelyAsync(row.Id);
     }
 
-    private async Task MarkAiredSafelyAsync(string rowId, string programName)
+    private async Task MarkAiredSafelyAsync(string rowId)
     {
         _questionAirBusy = true;
-        try { await MarkQuestionAiredAsync(rowId, programName); }
+        try { await MarkQuestionAiredAsync(rowId); }
         catch (Exception ex) when (ex is not OutOfMemoryException) { Status = "The question on air could not be marked answered: " + ex.Message; }
         finally { _questionAirBusy = false; }
     }
@@ -192,6 +198,11 @@ public sealed partial class GraphicsPlayoutService
         var values = row.Fields.ToDictionary(p => p.Key, p => p.Value, StringComparer.Ordinal);
         foreach (var (key, value) in fields) values[key] = System.Text.Json.JsonSerializer.SerializeToElement(value);
         var rows = Playlist.Select(r => r.Id == row.Id ? r with { Fields = values, Questions = queue } : r).ToArray();
+        // Ignore the existing Program revision for the newly selected item, even if both items have identical fields.
+        // Set the guard before the synchronous library Changed notification can observe the previous Program.
+        if (row.Questions?.CurrentId != loaded.Id && _observe() is { } state &&
+            state.Instances.FirstOrDefault(i => i.InstanceId == InstanceIdFor(row.Id, "") && i.ProgramRevision > 0) is { } live)
+            _questionAirAttempt = (loaded.Id, state.CoreEpoch, live.ProgramRevision);
         if (!await _library.SavePlaylistAsync(rows, cancellation: cancellation)) return _library.Status;
         // The question is on the row now; a cued copy that could not follow says so on the status line (the next Cue carries it). The Show / Cue
         // funnel skips this: the Cue it is about to send carries the question.

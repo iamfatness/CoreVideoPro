@@ -123,7 +123,7 @@ public sealed class GraphicsOnAirStripControl : UserControl
         public bool Armed { get; set; }
         /// <summary>The pill's line, so the strip can let it squeeze the name at the 300 px minimum only.</summary>
         public PillLine? Line { get; set; }
-        public string PeopleSignature { get; set; } = ""; 
+        public string PeopleSignature { get; set; } = "";
         public required TextBlock Refusal { get; init; }
         public List<Button> Gated { get; } = [];
         public Button? Update { get; set; }

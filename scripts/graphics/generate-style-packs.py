@@ -979,7 +979,7 @@ def studio():
         fixed(rect('card', 0, 0, 540, 119, tok('secondary'), cornerRadius=15, opacity=0.96, shadow=drop)),
         rect('mark', 34, 21, 77, 77, tok('primary'), cornerRadius=17),
         *[wave_segment('wave-%d' % i, *s) for i, s in enumerate(wave)],
-        text('label-text', 136, 20, 370, 30, fld('label'), B, 26, 600, tok('onSecondary'), opacity=0.68, textTransform='uppercase',
+        text('label-text', 136, 17, 370, 32, fld('label'), BC, 32, 700, tok('onSecondary'), opacity=0.68, textTransform='uppercase',
              letterSpacing=0.1),
         text('sponsor-text', 136, 48, 370, 54, fld('sponsor'), BC, 52, 700, tok('onSecondary'), lineHeight=1.0)],
         {'anchor': 'lower-right', 'x': -69, 'y': -182, 'scale': 1},
@@ -1030,7 +1030,7 @@ def studio():
         BOTTOM)
     # Tile names (P4). .g-tn: the name in Barlow Condensed 700 white on an 88 % ink band with a blue rule under it, the title in sky
     # caps. The mockup's title sits on a sky bar; a bar cannot collapse with an empty title (Zoom names have none), so here the
-    # title is sky caps on the ink band. .g-tnc: Barlow Condensed 600 on an 86 % ink band with a 0.4 cqw blue left edge, 240 px wide
+    # title is sky caps on the ink band. .g-tnc: Barlow Condensed 600 on an 88 % ink band with a 0.4 cqw blue left edge, 240 px wide
     # so it fits the owner's 273.8 px wall tiles (16 px insets) at its designed size, a 34 px name. Light by design (see news).
     tn_full, tn_compact = tile_name_fields()
     tn_out = {'type': 'fade', 'durationMs': 200, 'easing': 'ease-in'}

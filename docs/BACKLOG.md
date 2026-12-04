@@ -13,6 +13,19 @@ This is a release exclusion, not completion of the deferred director's acceptanc
 |---|---|---|
 | 1 | [#1203](https://github.com/iamfatness/CoreVideoPro/issues/1203) | Record Windows Zoom camera ISOs at the applied camera size from the start. Decode a 360p → 1080p → 360p take to verify the 1080p file retains HD detail when delivered. |
 
+## Graphics 1.3.0 final QA intake
+
+| Unranked intake | Finding and acceptance |
+|---|---|
+| Crowd-shot graphics composition | In the Studio Hour rehearsal, the crawl covered the bottom-row Tile names and Q&A covered two camera tiles. Check combined graphics in Studio Preview and provide a clear safe placement or overlap cue. Confirm the full crawl tag and long names at the wall size. |
+| Compact Manage identity and Studio fold | At a narrow Manage width, keep the row name readable alongside its tie, stacking and slot settings. Compare a 1,360 × 768 Studio viewport with three people against the current Show-tile fold. |
+| Q&A Only in tie with no text | Keep a blank local Q&A off Program when entering a tied scene. Cover initial arming, saved instances, clearing a previously armed draft, and already-aired or cued content. |
+| Q&A paste corrections | Retain rejected lines after a partial paste, highlight spreadsheet tabs or invalid control characters, and return line numbers as data rather than depending on display copy. |
+| Layout Q&A pointer | Validate all layout inputs before loading a queued question; on refusal, preserve the current pointer and waiting order. Measure the extra library lookup on Cue before optimizing OHG wrappers. |
+| Pack reinstall and count checks | After a failed pack reinstall, converge native and shell pack readiness. Prove an empty pack fixture fails the native pack count tests. |
+| Large-text font fallback | Compare cached and uncached large mixed-script text at scale 1 and 4K. Profile the outline decision before memoizing it. |
+| Graphics QA lifecycle | Make crawl import window-scoped if a second import surface is added, dispose the probe OHG view model, and verify persistent fields when testing old show files. |
+
 ## Graphics 1.3.0 carry-overs — December 2 (PR #1285, unranked intake)
 
 The 1.3.0 final review (`feat/graphics-operate`, `.superpowers/sdd/2026-11-30-graphics-130-completion/final-review.md`) triaged
