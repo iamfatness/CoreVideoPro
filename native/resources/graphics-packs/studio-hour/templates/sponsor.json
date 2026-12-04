@@ -71,9 +71,9 @@
   {
    "id": "wave-0",
    "type": "rect",
-   "x": 83.44,
-   "y": 92.9,
-   "width": 5.76,
+   "x": 83,
+   "y": 93,
+   "width": 6,
    "height": 5,
    "fill": {
     "token": "brand.accent"
@@ -147,9 +147,9 @@
   {
    "id": "wave-6",
    "type": "rect",
-   "x": 121.84,
-   "y": 92.9,
-   "width": 11.52,
+   "x": 122,
+   "y": 93,
+   "width": 11,
    "height": 5,
    "fill": {
     "token": "brand.accent"
@@ -166,8 +166,8 @@
     "field": "label"
    },
    "font": "Barlow",
-   "fontSize": 24,
-   "fontWeight": 500,
+   "fontSize": 26,
+   "fontWeight": 600,
    "lineHeight": 1.2,
    "color": {
     "token": "brand.onSecondary"

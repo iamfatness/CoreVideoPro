@@ -1023,6 +1023,7 @@
   },
   {
    "name": "pack-studio-hour-bug",
+   "textBackdrop": true,
    "source": "manifest:../../../resources/graphics-packs/studio-hour/templates/bug.json",
    "fields": {},
    "brand": {

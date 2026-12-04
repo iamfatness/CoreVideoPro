@@ -51,6 +51,9 @@ namespace corevideo::graphics::parity {
 struct ParityImage {
   int width = 0, height = 0;
   std::vector<uint8_t> bgraPremultiplied;
+  // For text over patterned plates, measure the rendered text against the
+  // identical scene rendered with text removed, pixel by pixel.
+  std::vector<uint8_t> textBackdropBgra;
 };
 
 struct ParityRegion {
@@ -116,6 +119,7 @@ struct ParityFixture {
   rpc::Json fields, brand;
   int width = 0, height = 0;  // 0: the template's bounds
   bool atlas = false;
+  bool textBackdrop = false;
   double textTolerance = 1;
   // An owner-recorded Windows/Mac difference (index "recordedDifference": its
   // reason). The fixture is still rendered, judged and printed on the sheet,
@@ -134,7 +138,8 @@ struct ParityInput {
   GraphicsDrawing drawing;
   double scale = 1;
 };
-bool parityInput(const ParityFixture& fixture, const std::string& fixturesDir, ParityInput& out, std::string& error);
+bool parityInput(const ParityFixture& fixture, const std::string& fixturesDir, ParityInput& out, std::string& error,
+                 bool backdropOnly = false);
 
 // The summary for a fixture: template layout, or the legacy tile layout.
 rpc::Json fixtureLayout(const ParityFixture& fixture, const ParityInput& input);

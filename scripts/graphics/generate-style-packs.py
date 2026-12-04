@@ -967,7 +967,9 @@ def studio():
 
     def wave_segment(ident, x0, y0, x1, y1):
         if y0 == y1:
-            return rect(ident, 34 + x0 * k, 21 + y0 * k - 2.5, (x1 - x0) * k, 5, tok('accent'))
+            # An integer-pixel end cap has the same coverage on D2D and Core Graphics.
+            left, right = round(34 + x0 * k), round(34 + x1 * k)
+            return rect(ident, left, round(21 + y0 * k - 2.5), right - left, 5, tok('accent'))
         return node('line', ident, 34 + x0 * k, 21 + min(y0, y1) * k, (x1 - x0) * k, abs(y1 - y0) * k,
                     diagonal='up' if y1 < y0 else 'down', stroke=tok('accent'), strokeWidth=5)
 
@@ -977,7 +979,7 @@ def studio():
         fixed(rect('card', 0, 0, 540, 119, tok('secondary'), cornerRadius=15, opacity=0.96, shadow=drop)),
         rect('mark', 34, 21, 77, 77, tok('primary'), cornerRadius=17),
         *[wave_segment('wave-%d' % i, *s) for i, s in enumerate(wave)],
-        text('label-text', 136, 20, 370, 30, fld('label'), B, 24, 500, tok('onSecondary'), opacity=0.68, textTransform='uppercase',
+        text('label-text', 136, 20, 370, 30, fld('label'), B, 26, 600, tok('onSecondary'), opacity=0.68, textTransform='uppercase',
              letterSpacing=0.1),
         text('sponsor-text', 136, 48, 370, 54, fld('sponsor'), BC, 52, 700, tok('onSecondary'), lineHeight=1.0)],
         {'anchor': 'lower-right', 'x': -69, 'y': -182, 'scale': 1},

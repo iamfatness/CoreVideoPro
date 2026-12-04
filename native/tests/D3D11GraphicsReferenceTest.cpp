@@ -220,11 +220,11 @@ struct Rendered {
   std::string state, warning;
 };
 
-Rendered renderFixture(const ParityFixture& fixture, const std::string& fixturesDir) {
+Rendered renderFixture(const ParityFixture& fixture, const std::string& fixturesDir, bool backdropOnly = false) {
   Rendered out;
   ParityInput input;
   std::string error;
-  if (!parityInput(fixture, fixturesDir, input, error)) { out.state = "input-failed"; out.warning = error; return out; }
+  if (!parityInput(fixture, fixturesDir, input, error, backdropOnly)) { out.state = "input-failed"; out.warning = error; return out; }
   out.layout = fixtureLayout(fixture, input);
   corevideo::modules::CompositorOverlayRaster raster;
   ID3D11ShaderResourceView* view = nullptr;
@@ -239,6 +239,19 @@ Rendered renderFixture(const ParityFixture& fixture, const std::string& fixtures
   } while (std::chrono::steady_clock::now() < deadline);
   out.warning = raster.lastWarning();
   readBack(view, out.image);
+  if (fixture.textBackdrop && !backdropOnly && out.state == "ready") {
+    auto backdrop = renderFixture(fixture, fixturesDir, true);
+    if (backdrop.state != "ready" || backdrop.image.width != out.image.width ||
+        backdrop.image.height != out.image.height ||
+        backdrop.image.bgraPremultiplied.size() != out.image.bgraPremultiplied.size()) {
+      out.warning = "text backdrop " + backdrop.state + " (" +
+          std::to_string(backdrop.image.width) + "x" + std::to_string(backdrop.image.height) + ", expected " +
+          std::to_string(out.image.width) + "x" + std::to_string(out.image.height) + "): " + backdrop.warning;
+      out.state = "text-backdrop-failed";
+    } else {
+      out.image.textBackdropBgra = std::move(backdrop.image.bgraPremultiplied);
+    }
+  }
   return out;
 }
 
@@ -618,6 +631,12 @@ TEST(GraphicsRasterReference, WriteWindowsReference) {
       row["png"] = relative;
       row["sha256"] = fileSha256(path);
       row["samples"] = samples(rendered.image);
+      if (fixture.textBackdrop) {
+        const std::string backdropPath = "native/tests/golden/windows-graphics/" + fixture.name + "-text-backdrop.png";
+        const ParityImage backdrop{rendered.image.width, rendered.image.height, rendered.image.textBackdropBgra};
+        EXPECT_TRUE(writeParityPng(repo + "/" + backdropPath, backdrop, error)) << error;
+        row["textBackdropPng"] = backdropPath;
+      }
     }
     rows.push_back(std::move(row));
   }
@@ -663,6 +682,14 @@ TEST(GraphicsRasterReference, WindowsMatchesItsOwnReference) {
     const bool read = readParityPng(repo + "/" + found->second.getString("png"), committed, error);
     EXPECT_TRUE(read) << error;
     if (!read) continue;
+    if (fixture.textBackdrop) {
+      ParityImage backdrop;
+      const auto path = found->second.getString("textBackdropPng");
+      ASSERT_TRUE(!path.empty() && readParityPng(repo + "/" + path, backdrop, error)) << error;
+      ASSERT_EQ(committed.width, backdrop.width);
+      ASSERT_EQ(committed.height, backdrop.height);
+      committed.textBackdropBgra = std::move(backdrop.bgraPremultiplied);
+    }
     const auto rendered = renderFixture(fixture, fixturesDir);
     EXPECT_EQ("ready", rendered.state) << fixture.name << ": " << rendered.warning;
     if (rendered.image.bgraPremultiplied.empty()) continue;

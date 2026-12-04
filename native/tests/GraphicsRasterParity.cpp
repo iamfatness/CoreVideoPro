@@ -83,18 +83,23 @@ std::vector<double> coverage(const ParityImage& image, const ParityRegion& regio
   a = measuredArea(image, region);
   std::vector<double> out(size_t(std::max(0, a.x1 - a.x0)) * size_t(std::max(0, a.y1 - a.y0)), 0);
   if (out.empty()) return out;
-  const auto bg = background(image, a);
+  const bool hasBackdrop = image.textBackdropBgra.size() == image.bgraPremultiplied.size();
+  const auto flatBackground = hasBackdrop ? std::array<double, 4>{} : background(image, a);
   const auto fg = premultipliedBgra(region.colorArgb);
-  std::array<double, 4> d{fg[0] - bg[0], fg[1] - bg[1], fg[2] - bg[2], fg[3] - bg[3]};
-  const double norm = d[0] * d[0] + d[1] * d[1] + d[2] * d[2] + d[3] * d[3];
   size_t i = 0;
   for (int y = a.y0; y < a.y1; ++y)
     for (int x = a.x0; x < a.x1; ++x, ++i) {
       const auto* p = pixel(image, x, y);
-      if (norm <= 0) { out[i] = 0; continue; }
-      double dot = 0;
-      for (int c = 0; c < 4; ++c) dot += (double(p[c]) - bg[c]) * d[c];
-      out[i] = std::clamp(dot / norm, 0.0, 1.0) * 255.0;
+      const auto* backing = hasBackdrop
+          ? image.textBackdropBgra.data() + (size_t(y) * size_t(image.width) + size_t(x)) * 4 : nullptr;
+      double dot = 0, norm = 0;
+      for (int c = 0; c < 4; ++c) {
+        const double bg = backing ? backing[c] : flatBackground[c];
+        const double distance = fg[c] - bg;
+        dot += (double(p[c]) - bg) * distance;
+        norm += distance * distance;
+      }
+      if (norm > 0) out[i] = std::clamp(dot / norm, 0.0, 1.0) * 255.0;
     }
   return out;
 }
@@ -454,6 +459,7 @@ std::vector<ParityFixture> loadParityIndex(const std::string& indexPath, std::st
     f.width = int(row.getNumber("width", 0));
     f.height = int(row.getNumber("height", 0));
     f.atlas = row.get("atlas") && row.get("atlas")->isBool() && row.get("atlas")->asBool();
+    f.textBackdrop = row.get("textBackdrop") && row.get("textBackdrop")->isBool() && row.get("textBackdrop")->asBool();
     f.textTolerance = row.getNumber("textTolerance", 1);
     f.recordedDifference = row.getString("recordedDifference");
     out.push_back(std::move(f));
@@ -482,10 +488,12 @@ Json motionBrand() {
 }
 }  // namespace
 
-bool parityInput(const ParityFixture& fixture, const std::string& fixturesDir, ParityInput& out, std::string& error) {
+bool parityInput(const ParityFixture& fixture, const std::string& fixturesDir, ParityInput& out, std::string& error,
+                 bool backdropOnly) {
   out = ParityInput{};
   const auto colon = fixture.source.find(':');
   const auto kind = fixture.source.substr(0, colon), value = fixture.source.substr(colon + 1);
+  if (backdropOnly && kind != "manifest") { error = "text backdrop requires a manifest fixture"; return false; }
   if (kind == "legacy") {
     auto& o = out.overlay;
     o.keyPhase = "on-air";
@@ -518,7 +526,20 @@ bool parityInput(const ParityFixture& fixture, const std::string& fixturesDir, P
     GraphicsAssets assets;
     const auto slash = path.rfind('/');
     if (!loadGraphicsAssets(*parsed, path.substr(0, slash), assets, error)) return false;
-    definition = GraphicsTemplate::load(manifest, error, std::move(assets));
+    if (backdropOnly) {
+      auto back = parsed->asObject();
+      auto layers = back.at("layers").asArray();
+      for (auto& layer : layers) {
+        if (layer.getString("type") != "text") continue;
+        auto invisible = layer.asObject();
+        invisible["opacity"] = 0;
+        layer = std::move(invisible);
+      }
+      back["layers"] = std::move(layers);
+      definition = GraphicsTemplate::load(Json(std::move(back)).stringify(), error, std::move(assets));
+    } else {
+      definition = GraphicsTemplate::load(manifest, error, std::move(assets));
+    }
     if (!definition) return false;
   } else {
     error = "unknown fixture source " + fixture.source;
