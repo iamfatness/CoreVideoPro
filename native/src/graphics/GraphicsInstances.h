@@ -59,7 +59,7 @@ class GraphicsInstances {
   // Without the opt-in (the Mac shell, QA tools, tests) the snapshot carries the
   // full catalog exactly as before. Both name templatesRevision. Sticky; called
   // under the control owner like every other state change.
-  void setTemplateCatalogByFetch(bool byFetch);
+  void setTemplateCatalogByFetch(bool byFetch, bool defaultVersionOne = false);
   // Full catalog rows by key (at most 8). Thread-safe without coreMutex: it
   // reads only the registry's published lease (an atomic load).
   GraphicsTemplateRegistry::CatalogFetch fetchTemplateCatalog(const std::vector<std::pair<std::string, int>>& keys) const {
@@ -470,6 +470,7 @@ class GraphicsInstances {
   rpc::Json authoringInput_,authoringState_;
   std::shared_ptr<const GraphicsTemplateRegistry::Publication> templatesPublication_;
   bool templateCatalogByFetch_ = false;
+  bool catalogDefaultVersionOne_ = false;
   rpc::Json snapshot_ = rpc::Json::Object{{"schemaVersion", 1}, {"instances", rpc::Json::Array{}}};
 };
 }  // namespace corevideo::graphics

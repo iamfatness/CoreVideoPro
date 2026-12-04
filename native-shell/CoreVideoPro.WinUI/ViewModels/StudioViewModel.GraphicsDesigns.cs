@@ -28,16 +28,21 @@ public sealed partial class StudioViewModel
         get {
             if (_graphicsDesignWorkflow is not null) return _graphicsDesignWorkflow;
             _graphicsDesignWorkflow = new(GraphicsDesigns, GraphicsWorkspace, GraphicsLibrary, DesignSnapshot);
-            _graphicsDesignWorkflow.Opened += (_, _) => {
-                GraphicsMode = GraphicsModeDesign; GraphicsDesignerOpen = true; GraphicsDesignAdvanced = false;
-                GraphicsDesignOpened?.Invoke(this, EventArgs.Empty);
-            };
+            _graphicsDesignWorkflow.Opened += (_, _) => OpenCurrentDraftInDesigner();
             return _graphicsDesignWorkflow;
         }
     }
 
     /// <summary>Raised after a design became the workspace's private draft (Design → the Designer).</summary>
     public event EventHandler? GraphicsDesignOpened;
+
+    internal void OpenCurrentDraftInDesigner()
+    {
+        GraphicsMode = GraphicsModeDesign;
+        GraphicsDesignerOpen = true;
+        GraphicsDesignAdvanced = false;
+        GraphicsDesignOpened?.Invoke(this, EventArgs.Empty);
+    }
 
     /// <summary>The design a draft belongs to (by template id), or null for a built-in or package look.</summary>
     public GraphicsDesign? GraphicsDesignFor(NativeGraphicsDraft? draft) => GraphicsDesignWorkflow.DesignFor(draft);

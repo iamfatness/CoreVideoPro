@@ -1,0 +1,173 @@
+{
+ "schemaVersion": 1,
+ "templateId": "studio-hour-question-sidebar",
+ "templateVersion": 1,
+ "name": "Studio Hour question sidebar",
+ "family": "lower-third",
+ "canvas": {
+  "width": 1920,
+  "height": 1080
+ },
+ "bounds": {
+  "width": 308,
+  "height": 234
+ },
+ "brandTokens": [
+  "brand.onPrimary",
+  "brand.onSecondary",
+  "brand.primary",
+  "brand.secondary"
+ ],
+ "fields": [
+  {
+   "id": "label",
+   "type": "string",
+   "default": "Audience Q&A",
+   "bindable": true,
+   "maxLength": 48
+  },
+  {
+   "id": "name",
+   "type": "string",
+   "default": "How do you plan the opening shot for a live show?",
+   "bindable": true,
+   "maxLength": 512,
+   "required": true
+  },
+  {
+   "id": "title",
+   "type": "string",
+   "default": "from Avery",
+   "bindable": true,
+   "maxLength": 128
+  }
+ ],
+ "layers": [
+  {
+   "id": "panel",
+   "type": "rect",
+   "x": 0,
+   "y": 0,
+   "width": 308,
+   "height": 234,
+   "fill": {
+    "token": "brand.secondary"
+   },
+   "cornerRadius": 12
+  },
+  {
+   "id": "masthead",
+   "type": "rect",
+   "x": 0,
+   "y": 0,
+   "width": 308,
+   "height": 50,
+   "fill": {
+    "token": "brand.primary"
+   },
+   "cornerRadius": 12
+  },
+  {
+   "id": "masthead-base",
+   "type": "rect",
+   "x": 0,
+   "y": 25,
+   "width": 308,
+   "height": 25,
+   "fill": {
+    "token": "brand.primary"
+   }
+  },
+  {
+   "id": "section",
+   "type": "text",
+   "x": 20,
+   "y": 14,
+   "width": 268,
+   "height": 33,
+   "text": {
+    "field": "label"
+   },
+   "font": "Barlow",
+   "fontSize": 22,
+   "fontWeight": 600,
+   "lineHeight": 1.2,
+   "color": {
+    "token": "brand.onPrimary"
+   },
+   "align": "left",
+   "maxLines": 1,
+   "overflow": "ellipsis",
+   "textTransform": "uppercase",
+   "letterSpacing": 0.045,
+   "minFontSize": 18
+  },
+  {
+   "id": "question",
+   "type": "text",
+   "x": 20,
+   "y": 65,
+   "width": 268,
+   "height": 108,
+   "text": {
+    "field": "name"
+   },
+   "font": "Barlow Condensed",
+   "fontSize": 32,
+   "fontWeight": 700,
+   "lineHeight": 1.12,
+   "color": {
+    "token": "brand.onSecondary"
+   },
+   "align": "left",
+   "maxLines": 3,
+   "overflow": "wrap-then-ellipsis",
+   "minFontSize": 23
+  },
+  {
+   "id": "attribution",
+   "type": "text",
+   "x": 20,
+   "y": 191,
+   "width": 268,
+   "height": 33,
+   "text": {
+    "field": "title"
+   },
+   "font": "Barlow",
+   "fontSize": 22,
+   "fontWeight": 600,
+   "lineHeight": 1.2,
+   "color": {
+    "token": "brand.onSecondary"
+   },
+   "align": "left",
+   "maxLines": 1,
+   "overflow": "ellipsis",
+   "minFontSize": 18,
+   "collapseWhenEmpty": true
+  }
+ ],
+ "animations": {
+  "in": {
+   "type": "fade",
+   "durationMs": 200,
+   "easing": "ease-out"
+  },
+  "out": {
+   "type": "fade",
+   "durationMs": 200,
+   "easing": "ease-in"
+  }
+ },
+ "defaultPlacement": {
+  "anchor": "upper-left",
+  "x": 64,
+  "y": 160,
+  "scale": 1
+ },
+ "metadata": {
+  "pack": "studio-hour",
+  "generator": "scripts/graphics/generate-style-packs.py"
+ }
+}

@@ -1109,6 +1109,325 @@
     "brand.surface": "#0C1626E0"
    },
    "atlas": true
+  },
+  {
+   "name": "pack-corporate-clarity-segment-opener",
+   "source": "manifest:../../../resources/graphics-packs/corporate-clarity/templates/segment-opener.json",
+   "fields": {},
+   "brand": {
+    "brand.accent": "#1F6FEBFF",
+    "brand.onPrimary": "#14213DFF",
+    "brand.primary": "#FFFFFFFF"
+   }
+  },
+  {
+   "name": "pack-corporate-clarity-question-sidebar",
+   "source": "manifest:../../../resources/graphics-packs/corporate-clarity/templates/question-sidebar.json",
+   "fields": {},
+   "brand": {
+    "brand.accent": "#1F6FEBFF",
+    "brand.onPrimary": "#14213DFF",
+    "brand.primary": "#FFFFFFFF"
+   }
+  },
+  {
+   "name": "pack-corporate-clarity-bulletin-sidebar",
+   "source": "manifest:../../../resources/graphics-packs/corporate-clarity/templates/bulletin-sidebar.json",
+   "fields": {},
+   "brand": {
+    "brand.accent": "#1F6FEBFF",
+    "brand.onPrimary": "#14213DFF",
+    "brand.primary": "#FFFFFFFF"
+   },
+   "atlas": true
+  },
+  {
+   "name": "pack-corporate-clarity-qa-question",
+   "source": "manifest:../../../resources/graphics-packs/corporate-clarity/templates/qa-question.json",
+   "fields": {},
+   "brand": {
+    "brand.accent": "#1F6FEBFF",
+    "brand.onPrimary": "#14213DFF",
+    "brand.primary": "#FFFFFFFF"
+   }
+  },
+  {
+   "name": "pack-esports-neon-segment-opener",
+   "source": "manifest:../../../resources/graphics-packs/esports-neon/templates/segment-opener.json",
+   "fields": {},
+   "brand": {
+    "brand.accent": "#22E5FFFF",
+    "brand.onPrimary": "#F2F7FFFF",
+    "brand.primary": "#0A0D14F2"
+   }
+  },
+  {
+   "name": "pack-esports-neon-question-sidebar",
+   "source": "manifest:../../../resources/graphics-packs/esports-neon/templates/question-sidebar.json",
+   "fields": {},
+   "brand": {
+    "brand.accent": "#22E5FFFF",
+    "brand.onPrimary": "#F2F7FFFF",
+    "brand.primary": "#0A0D14F2"
+   }
+  },
+  {
+   "name": "pack-esports-neon-bulletin-sidebar",
+   "source": "manifest:../../../resources/graphics-packs/esports-neon/templates/bulletin-sidebar.json",
+   "fields": {},
+   "brand": {
+    "brand.accent": "#22E5FFFF",
+    "brand.onPrimary": "#F2F7FFFF",
+    "brand.primary": "#0A0D14F2"
+   },
+   "atlas": true
+  },
+  {
+   "name": "pack-esports-neon-qa-question",
+   "source": "manifest:../../../resources/graphics-packs/esports-neon/templates/qa-question.json",
+   "fields": {},
+   "brand": {
+    "brand.accent": "#22E5FFFF",
+    "brand.onPrimary": "#F2F7FFFF",
+    "brand.primary": "#0A0D14F2"
+   }
+  },
+  {
+   "name": "pack-minimal-line-segment-opener",
+   "source": "manifest:../../../resources/graphics-packs/minimal-line/templates/segment-opener.json",
+   "fields": {},
+   "brand": {
+    "brand.onSecondary": "#111111FF",
+    "brand.secondary": "#FFFFFFFF"
+   }
+  },
+  {
+   "name": "pack-minimal-line-question-sidebar",
+   "source": "manifest:../../../resources/graphics-packs/minimal-line/templates/question-sidebar.json",
+   "fields": {},
+   "brand": {
+    "brand.onSecondary": "#111111FF",
+    "brand.secondary": "#FFFFFFFF"
+   }
+  },
+  {
+   "name": "pack-minimal-line-bulletin-sidebar",
+   "source": "manifest:../../../resources/graphics-packs/minimal-line/templates/bulletin-sidebar.json",
+   "fields": {},
+   "brand": {
+    "brand.onSecondary": "#111111FF",
+    "brand.secondary": "#FFFFFFFF"
+   },
+   "atlas": true
+  },
+  {
+   "name": "pack-minimal-line-qa-question",
+   "source": "manifest:../../../resources/graphics-packs/minimal-line/templates/qa-question.json",
+   "fields": {},
+   "brand": {
+    "brand.onSecondary": "#111111FF",
+    "brand.secondary": "#FFFFFFFF"
+   }
+  },
+  {
+   "name": "pack-news-signal-segment-opener",
+   "source": "manifest:../../../resources/graphics-packs/news-signal/templates/segment-opener.json",
+   "fields": {},
+   "brand": {
+    "brand.accent": "#E63946FF",
+    "brand.onPrimary": "#FFFFFFFF",
+    "brand.onSecondary": "#D8E2F0FF",
+    "brand.primary": "#0B1F3AFF",
+    "brand.secondary": "#13315CFF"
+   }
+  },
+  {
+   "name": "pack-news-signal-question-sidebar",
+   "source": "manifest:../../../resources/graphics-packs/news-signal/templates/question-sidebar.json",
+   "fields": {},
+   "brand": {
+    "brand.accent": "#E63946FF",
+    "brand.onAccent": "#FFFFFFFF",
+    "brand.onPrimary": "#FFFFFFFF",
+    "brand.primary": "#0B1F3AFF"
+   }
+  },
+  {
+   "name": "pack-news-signal-bulletin-sidebar",
+   "source": "manifest:../../../resources/graphics-packs/news-signal/templates/bulletin-sidebar.json",
+   "fields": {},
+   "brand": {
+    "brand.accent": "#E63946FF",
+    "brand.onAccent": "#FFFFFFFF",
+    "brand.onPrimary": "#FFFFFFFF",
+    "brand.primary": "#0B1F3AFF"
+   },
+   "atlas": true
+  },
+  {
+   "name": "pack-news-signal-qa-question",
+   "source": "manifest:../../../resources/graphics-packs/news-signal/templates/qa-question.json",
+   "fields": {},
+   "brand": {
+    "brand.accent": "#E63946FF",
+    "brand.onAccent": "#FFFFFFFF",
+    "brand.onPrimary": "#FFFFFFFF",
+    "brand.primary": "#0B1F3AFF"
+   }
+  },
+  {
+   "name": "pack-sports-kinetic-segment-opener",
+   "source": "manifest:../../../resources/graphics-packs/sports-kinetic/templates/segment-opener.json",
+   "fields": {},
+   "brand": {
+    "brand.accent": "#FFC72CFF",
+    "brand.onPrimary": "#FFFFFFFF",
+    "brand.primary": "#14171CFF"
+   }
+  },
+  {
+   "name": "pack-sports-kinetic-question-sidebar",
+   "source": "manifest:../../../resources/graphics-packs/sports-kinetic/templates/question-sidebar.json",
+   "fields": {},
+   "brand": {
+    "brand.accent": "#FFC72CFF",
+    "brand.onPrimary": "#FFFFFFFF",
+    "brand.primary": "#14171CFF"
+   }
+  },
+  {
+   "name": "pack-sports-kinetic-bulletin-sidebar",
+   "source": "manifest:../../../resources/graphics-packs/sports-kinetic/templates/bulletin-sidebar.json",
+   "fields": {},
+   "brand": {
+    "brand.accent": "#FFC72CFF",
+    "brand.onPrimary": "#FFFFFFFF",
+    "brand.primary": "#14171CFF"
+   },
+   "atlas": true
+  },
+  {
+   "name": "pack-sports-kinetic-qa-question",
+   "source": "manifest:../../../resources/graphics-packs/sports-kinetic/templates/qa-question.json",
+   "fields": {},
+   "brand": {
+    "brand.accent": "#FFC72CFF",
+    "brand.onPrimary": "#FFFFFFFF",
+    "brand.primary": "#14171CFF"
+   }
+  },
+  {
+   "name": "pack-studio-hour-segment-opener",
+   "source": "manifest:../../../resources/graphics-packs/studio-hour/templates/segment-opener.json",
+   "fields": {},
+   "brand": {
+    "brand.accent": "#2F8CFFFF",
+    "brand.onSecondary": "#0C1626FF",
+    "brand.primary": "#0C1626FF",
+    "brand.secondary": "#F5F7FAFF"
+   }
+  },
+  {
+   "name": "pack-studio-hour-question-sidebar",
+   "source": "manifest:../../../resources/graphics-packs/studio-hour/templates/question-sidebar.json",
+   "fields": {},
+   "brand": {
+    "brand.onPrimary": "#FFFFFFFF",
+    "brand.onSecondary": "#0C1626FF",
+    "brand.primary": "#0C1626FF",
+    "brand.secondary": "#F5F7FAFF"
+   }
+  },
+  {
+   "name": "pack-studio-hour-bulletin-sidebar",
+   "source": "manifest:../../../resources/graphics-packs/studio-hour/templates/bulletin-sidebar.json",
+   "fields": {},
+   "brand": {
+    "brand.onPrimary": "#FFFFFFFF",
+    "brand.onSecondary": "#0C1626FF",
+    "brand.primary": "#0C1626FF",
+    "brand.secondary": "#F5F7FAFF"
+   },
+   "atlas": true
+  },
+  {
+   "name": "pack-talk-studio-segment-opener",
+   "source": "manifest:../../../resources/graphics-packs/talk-studio/templates/segment-opener.json",
+   "fields": {},
+   "brand": {
+    "brand.accent": "#FFD166FF",
+    "brand.onPrimary": "#FFFFFFFF",
+    "brand.primary": "#1E1B2EFF",
+    "brand.secondary": "#FF6F59FF"
+   }
+  },
+  {
+   "name": "pack-talk-studio-question-sidebar",
+   "source": "manifest:../../../resources/graphics-packs/talk-studio/templates/question-sidebar.json",
+   "fields": {},
+   "brand": {
+    "brand.accent": "#FFD166FF",
+    "brand.onPrimary": "#FFFFFFFF",
+    "brand.primary": "#1E1B2EFF"
+   }
+  },
+  {
+   "name": "pack-talk-studio-bulletin-sidebar",
+   "source": "manifest:../../../resources/graphics-packs/talk-studio/templates/bulletin-sidebar.json",
+   "fields": {},
+   "brand": {
+    "brand.accent": "#FFD166FF",
+    "brand.onPrimary": "#FFFFFFFF",
+    "brand.primary": "#1E1B2EFF"
+   },
+   "atlas": true
+  },
+  {
+   "name": "pack-talk-studio-qa-question",
+   "source": "manifest:../../../resources/graphics-packs/talk-studio/templates/qa-question.json",
+   "fields": {},
+   "brand": {
+    "brand.accent": "#FFD166FF",
+    "brand.onPrimary": "#FFFFFFFF",
+    "brand.primary": "#1E1B2EFF"
+   }
+  },
+  {
+   "name": "pack-worship-grace-segment-opener",
+   "source": "manifest:../../../resources/graphics-packs/worship-grace/templates/segment-opener.json",
+   "fields": {},
+   "brand": {
+    "brand.onSecondary": "#2B1A12FF",
+    "brand.secondary": "#F3E6D3FF"
+   }
+  },
+  {
+   "name": "pack-worship-grace-question-sidebar",
+   "source": "manifest:../../../resources/graphics-packs/worship-grace/templates/question-sidebar.json",
+   "fields": {},
+   "brand": {
+    "brand.onSecondary": "#2B1A12FF",
+    "brand.secondary": "#F3E6D3FF"
+   }
+  },
+  {
+   "name": "pack-worship-grace-bulletin-sidebar",
+   "source": "manifest:../../../resources/graphics-packs/worship-grace/templates/bulletin-sidebar.json",
+   "fields": {},
+   "brand": {
+    "brand.onSecondary": "#2B1A12FF",
+    "brand.secondary": "#F3E6D3FF"
+   },
+   "atlas": true
+  },
+  {
+   "name": "pack-worship-grace-qa-question",
+   "source": "manifest:../../../resources/graphics-packs/worship-grace/templates/qa-question.json",
+   "fields": {},
+   "brand": {
+    "brand.onSecondary": "#2B1A12FF",
+    "brand.secondary": "#F3E6D3FF"
+   }
   }
  ]
 }

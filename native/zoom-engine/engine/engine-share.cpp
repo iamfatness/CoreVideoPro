@@ -217,10 +217,14 @@ bool EngineShare::subscribe_to_locked(uint32_t share_source_id, const char *reas
         std::to_string(static_cast<int>(res_err)) +
         R"(,"share_source_id":)" + std::to_string(share_source_id) + "}");
 
+    m_subscribing_source_id = share_source_id;
     {
         RendererCallbackGate::Transition transition(m_callback_gate, lock);
         err = renderer->subscribe(share_source_id, ZOOMSDK::RAW_DATA_TYPE_SHARE);
     }
+    m_subscribing_source_id = 0;
+    PendingSlide first = std::move(m_pending_slide);
+    m_pending_slide = {};
     EngineIpc::write(
         R"({"cmd":"debug","stage":"share_subscribe","code":)" +
         std::to_string(static_cast<int>(err)) +
@@ -234,6 +238,12 @@ bool EngineShare::subscribe_to_locked(uint32_t share_source_id, const char *reas
 
     m_renderer = renderer;
     m_current_share_source_id = share_source_id;
+    if (!first.pixels.empty()) {
+        const size_t y_len = size_t(first.width) * first.height;
+        const auto* y = first.pixels.data();
+        publish_frame_locked(first.width, first.height, share_source_id, first.limited,
+                             y, y + y_len, y + y_len + y_len / 4);
+    }
     return true;
 }
 
@@ -307,9 +317,11 @@ void EngineShare::onRendererBeDestroyed()
 
 void EngineShare::onRawDataFrameReceived(YUVRawDataI420 *data)
 {
-    auto lock = m_callback_gate.enter(m_mtx);
-    if (!lock.owns_lock()) return;
-    if (!data)
+    // Transition releases m_mtx across every SDK renderer operation. Only
+    // subscribe may deliver an early picture worth retaining; discard callbacks
+    // from resolution changes, unsubscribe and destruction.
+    std::lock_guard<std::mutex> lock(m_mtx);
+    if (!data || (m_callback_gate.suspended() && !m_subscribing_source_id))
         return;
     const uint32_t w = data->GetStreamWidth();
     const uint32_t h = data->GetStreamHeight();
@@ -321,15 +333,35 @@ void EngineShare::onRawDataFrameReceived(YUVRawDataI420 *data)
         return;
     }
 
-    const uint32_t raw_share_source_id = data->GetSourceID();
+    const uint32_t source = data->GetSourceID();
+    if (m_subscribing_source_id && source && source != m_subscribing_source_id && source != m_current_share_user_id)
+        return;
+    const auto* y = reinterpret_cast<const uint8_t*>(data->GetYBuffer());
+    const auto* u = reinterpret_cast<const uint8_t*>(data->GetUBuffer());
+    const auto* v = reinterpret_cast<const uint8_t*>(data->GetVBuffer());
+    if (m_subscribing_source_id) {
+        if (y_len > kMaxShareShmYLen) return;
+        auto& slide = m_pending_slide;
+        slide.width = w;
+        slide.height = h;
+        slide.limited = data->IsLimitedI420();
+        slide.pixels.resize(y_len + y_len / 2);
+        std::memcpy(slide.pixels.data(), y, y_len);
+        std::memcpy(slide.pixels.data() + y_len, u, y_len / 4);
+        std::memcpy(slide.pixels.data() + y_len + y_len / 4, v, y_len / 4);
+        return;
+    }
+    if (m_renderer)
+        publish_frame_locked(w, h, source, data->IsLimitedI420(), y, u, v);
+}
 
+void EngineShare::publish_frame_locked(uint32_t w, uint32_t h, uint32_t raw_share_source_id,
+                                       bool limited, const uint8_t* y, const uint8_t* u, const uint8_t* v)
+{
+    const size_t y_len = size_t(w) * h;
     const uint32_t share_user_id = m_current_share_user_id;
     const uint64_t share_generation = m_share_generation;
-    const bool limited = data->IsLimitedI420();
-    const auto planes = m_rangeNormalizer.normalize(
-        reinterpret_cast<const uint8_t *>(data->GetYBuffer()),
-        reinterpret_cast<const uint8_t *>(data->GetUBuffer()),
-        reinterpret_cast<const uint8_t *>(data->GetVBuffer()), y_len, limited, kMaxShareShmYLen);
+    const auto planes = m_rangeNormalizer.normalize(y, u, v, y_len, limited, kMaxShareShmYLen);
     if (!planes.y) {
         EngineIpc::write(R"({"cmd":"debug","stage":"share_frame_exceeds_shm_capacity"})");
         return;

@@ -2,7 +2,7 @@
  "id": "studio-hour",
  "name": "Studio Hour",
  "genre": "studio",
- "version": "1.0.0",
+ "version": "1.1.0",
  "palettes": [
   "palettes/studio-blue.json",
   "palettes/studio-gold.json",
@@ -58,7 +58,10 @@
   "templates/qa-question.json",
   "templates/crawl.json",
   "templates/tile-name.json",
-  "templates/tile-name-compact.json"
+  "templates/tile-name-compact.json",
+  "templates/segment-opener.json",
+  "templates/question-sidebar.json",
+  "templates/bulletin-sidebar.json"
  ],
  "metadata": {
   "status": "Task 8.2 (owner ruling 2026-12-03): the approved graphics rail mockup look.",

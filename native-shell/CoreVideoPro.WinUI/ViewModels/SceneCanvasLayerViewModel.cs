@@ -212,7 +212,7 @@ public sealed partial class SceneCanvasLayerViewModel : ObservableObject
         "scene-layer",
         "Source preview");
 
-    public bool IsParticipantPickerEnabled => Mode is "fixed" or "spotlight" or "capture-input" or "active-speaker";
+    public bool IsParticipantPickerEnabled => Mode is "fixed" or "spotlight" or "capture-input" or "active-speaker" or "screen-share";
 
     partial void OnModeChanged(string value)
     {
@@ -221,7 +221,11 @@ public sealed partial class SceneCanvasLayerViewModel : ObservableObject
         if (!_suppressChangeNotification && value is "active-speaker" or "screen-share" or "spotlight" or "none")
         {
             _suppressChangeNotification = true;
-            try { ParticipantId = string.Empty; }
+            try
+            {
+                ParticipantId = string.Empty;
+                if (value == "screen-share") FitMode = "fit";
+            }
             finally { _suppressChangeNotification = false; }
         }
         RefreshSourceOptions();
@@ -262,7 +266,10 @@ public sealed partial class SceneCanvasLayerViewModel : ObservableObject
     {
         if (_suppressChangeNotification || value is null ||
             !ParticipantOptions.Any(option => option.Value == value)) return false;
-        ParticipantId = value;
+        if (value is "active-speaker" or "screen-share")
+            Mode = value;
+        else
+            ParticipantId = value;
         return true;
     }
 
@@ -479,7 +486,7 @@ public sealed partial class SceneCanvasLayerViewModel : ObservableObject
                 _route.ParticipantId = ParticipantId;
                 _route.CaptureDeviceId = null;
             }
-            else if (Mode is "active-speaker" &&
+            else if (Mode is "active-speaker" or "screen-share" &&
                 _participants.Any(participant => string.Equals(participant.Id, ParticipantId, StringComparison.Ordinal)))
             {
                 _route.Mode = SourceRouteMode.Fixed;
@@ -664,6 +671,8 @@ public sealed partial class SceneCanvasLayerViewModel : ObservableObject
             _ => "Choose a source"
         };
         return new[] { new RouteSelectOption { Value = string.Empty, Label = automaticLabel } }
+            .Concat(SceneRoutingService.RouteModeOptions.Where(option =>
+                option.Value != mode && option.Value is "active-speaker" or "screen-share"))
             .Concat(showInputOptions)
             .Concat(roleOptions)
             .Concat(captureOptions)

@@ -15,10 +15,11 @@ struct Harness {
     bool failSubscribe=false, workerCallbacks=false, startupCallbacks=true;
     std::function<void()> duringUnsubscribe;
 } h;
-void notify(ZOOMSDK::IZoomSDKRendererDelegate *delegate) {
-    auto callback=[delegate] {
+void notify(ZOOMSDK::IZoomSDKRendererDelegate *delegate, char luma = 0) {
+    auto callback=[delegate, luma] {
         delegate->onRawDataStatusChanged(ZOOMSDK::IZoomSDKRendererDelegate::RawData_Off);
         YUVRawDataI420 frame;
+        frame.pixels[0] = luma;
         delegate->onRawDataFrameReceived(&frame);
         ++h.callbacks;
     };
@@ -32,7 +33,7 @@ public:
         if(h.startupCallbacks)notify(delegate); return ZOOMSDK::SDKERR_SUCCESS;
     }
     ZOOMSDK::SDKError subscribe(unsigned,ZOOMSDK::ZoomSDKRawDataType) override {
-        ++h.subscribed; if(h.startupCallbacks)notify(delegate);
+        ++h.subscribed; if(h.startupCallbacks)notify(delegate, 93);
         return h.failSubscribe ? ZOOMSDK::SDKERR_FAILED : ZOOMSDK::SDKERR_SUCCESS;
     }
     ZOOMSDK::SDKError unSubscribe() override {
@@ -169,6 +170,28 @@ TEST(RendererCallbackGate, SdkExceptionRestoresStateLockAndCallbackAdmission) {
     try {RendererCallbackGate::Transition transition(gate,lock);throw std::runtime_error("SDK failure");}
     catch(const std::runtime_error&) {}
     EXPECT_TRUE(lock.owns_lock());EXPECT_FALSE(gate.suspended());
+}
+
+TEST(EngineShareLifecycle, OnlyFrameDeliveredInsideSubscribeSurvivesOnEitherCallbackThread) {
+    for (bool worker : {false, true}) {
+        h = {};
+        h.startupCallbacks = true;
+        h.workerCallbacks = worker;
+        Controller controller;
+        EngineShare share;
+        start(share, controller);
+        ShmRegion reader;
+        const bool opened = shm_region_open_read(reader, EngineIpc::shm_prefix() + "share-lifecycle-regression",
+                                                 sizeof(ShmFrameHeader) + 6);
+        EXPECT_TRUE(opened);
+        if (opened) {
+            const auto* header = static_cast<const ShmFrameHeader*>(reader.ptr);
+            EXPECT_TRUE(header->sequence > 0 && (header->sequence & 1u) == 0);
+            EXPECT_EQ(*(static_cast<const uint8_t*>(reader.ptr) + sizeof(ShmFrameHeader)), 93u);
+            EXPECT_EQ(header->width, 2u);
+            shm_region_destroy(reader);
+        }
+    }
 }
 
 TEST(EngineShareLifecycle, FramesResumeWithTargetsIntactAfterRendererRestart) {

@@ -244,10 +244,11 @@ void GraphicsTemplateRegistry::publishLocked() {
   const auto previous = std::atomic_load(&publication_);
   if (!changed && previous) {
     publication->catalog = previous->catalog; publication->catalogSummary = previous->catalogSummary;
+    publication->catalogDefaultVersionSummary = previous->catalogDefaultVersionSummary;
     publication->catalogRows = previous->catalogRows;
   } else {
     templatesRevision_ = next;
-    Json::Array catalog, summary;
+    Json::Array catalog, summary, defaultVersionSummary;
     // Task 8.2: a summary row never says builtIn: true. The snapshot's templatePacks lists every ready pack's template ids, and a
     // pack template is the only built-in row, so the shell reads "built in" from that list. Only the rare row that list would
     // misname, another version of a pack template's id (an operator import), says builtIn: false. This keeps the summary, which
@@ -262,9 +263,13 @@ void GraphicsTemplateRegistry::publishLocked() {
       if (!packKeys_.count(key) && packIds.count(key.first)) brief["builtIn"] = false;
       if (const auto tileName = entry.row.getString("tileName"); !tileName.empty()) brief["tileName"] = tileName;
       if (const auto* bytes = entry.row.get("plateAdmissionBytes")) brief["plateAdmissionBytes"] = *bytes;
-      summary.emplace_back(std::move(brief));
+      summary.emplace_back(brief);
+      // Only clients that advertise the implicit v1 convention receive this shape.
+      if (key.second == 1) brief.erase("templateVersion");
+      defaultVersionSummary.emplace_back(std::move(brief));
     }
     publication->catalog = std::move(catalog); publication->catalogSummary = std::move(summary);
+    publication->catalogDefaultVersionSummary = std::move(defaultVersionSummary);
     catalogRows_ = rows; publication->catalogRows = std::move(rows);
   }
   publication->templatesRevision = templatesRevision_;

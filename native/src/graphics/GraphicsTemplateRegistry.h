@@ -35,6 +35,7 @@ class GraphicsTemplateRegistry {
     // graphics-template-catalog-fetch: the full row and the revision at which
     // it last changed. All three are shared immutable leases.
     rpc::Json catalogSummary = rpc::Json::Array{};
+    rpc::Json catalogDefaultVersionSummary = rpc::Json::Array{};
     uint64_t templatesRevision = 0;
     struct CatalogRow { rpc::Json row; uint64_t revision = 0; };
     std::shared_ptr<const std::map<std::pair<std::string, int>, CatalogRow>> catalogRows;

@@ -188,6 +188,68 @@ TEST(ZoomEngineRuntimeState, HostTalkingKeepsGuestWithFreshFrame) {
   EXPECT_EQ(state.snapshot().activeSpeakerId, "");
 }
 
+TEST(ZoomEngineRuntimeState, OperatorHoldAndResumeRespectSourceGenerationAndShotTiming) {
+  corevideo::modules::ZoomEngineRuntimeState state;
+  state.apply(eventFrom(R"({"cmd":"participants","meeting_generation":1,"roster_revision":1,"active_speaker_id":42,"participants":[{"id":42,"has_video":true,"is_talking":true},{"id":77,"has_video":true}]})"), 1000);
+  state.setSpeakerSources(true, {42, 77}, 1000);
+  for (uint32_t id : {42u, 77u})
+    state.recordFrameIngestSuccess("participant-video-" + std::to_string(id) + "-camera", id, 640, 360, 1, 1001);
+  const auto generation = state.sourceGenerationForParticipant(77);
+  using corevideo::rpc::Json;
+  Json::Object pin{{"serial", 2}, {"action", "hold"}, {"participant", 77},
+                   {"sourceGeneration", static_cast<double>(generation)}};
+  state.applySpeakerControl(Json::Object{{"serial",1},{"action","timing"},{"sensitivityMs",100},{"holdMs",500}}, 1001);
+  state.applySpeakerControl(pin, 1002);
+  EXPECT_EQ(state.speakerControlStatus().getString("heldGuest"), "77");
+  state.apply(eventFrom(R"({"cmd":"active_speaker","participant_id":42})"), 1100);
+  state.advanceActiveSpeaker(3500);
+  EXPECT_EQ(state.snapshot().activeSpeakerId, "77");
+  state.applySpeakerControl(Json::Object{{"serial",3},{"action","follow"}}, 3501);
+  state.applySpeakerControl(pin, 3502);
+  state.advanceActiveSpeaker(3599);
+  EXPECT_EQ(state.snapshot().activeSpeakerId, "77");
+  state.advanceActiveSpeaker(3602);
+  EXPECT_EQ(state.snapshot().activeSpeakerId, "42");
+  pin["serial"] = 4;
+  pin["sourceGeneration"] = static_cast<double>(generation + 1);
+  state.applySpeakerControl(pin, 3603);
+  EXPECT_FALSE(state.speakerControlStatus().getString("error").empty());
+  EXPECT_EQ(state.speakerControlStatus().getString("heldGuest"), "");
+}
+
+TEST(ZoomEngineRuntimeState, OperatorCanExcludeMultipleGuestsWithoutExcludingAReusedMeetingId) {
+  using corevideo::rpc::Json;
+  corevideo::modules::ZoomEngineRuntimeState state;
+  state.apply(eventFrom(R"({"cmd":"participants","meeting_generation":1,"roster_revision":1,"active_speaker_id":42,"participants":[{"id":42,"has_video":true},{"id":77,"has_video":true}]})"), 1000);
+  state.setSpeakerSources(true, {42,77}, 1000);
+  for (uint32_t id : {42u, 77u})
+    state.recordFrameIngestSuccess("participant-video-" + std::to_string(id) + "-camera", id, 640, 360, 1, 1001);
+  int serial = 0;
+  auto command = [&](const char* action, uint32_t id, uint64_t generation) {
+    ++serial;
+    state.applySpeakerControl(Json::Object{{"action",action},{"serial",serial},{"participant",static_cast<double>(id)},
+        {"sourceGeneration",static_cast<double>(generation)}}, 1010 + serial);
+  };
+  const auto hostGeneration = state.sourceGenerationForParticipant(42);
+  command("hold", 42, hostGeneration);
+  command("exclude", 42, hostGeneration);
+  EXPECT_EQ(state.speakerControlStatus().getString("heldGuest"), "");
+  EXPECT_EQ(state.snapshot().activeSpeakerId, "77");
+  state.setSpeakerExclusions({}, 1020); // ordinary shell refresh
+  command("hold", 42, hostGeneration);
+  EXPECT_FALSE(state.speakerControlStatus().getString("error").empty());
+  command("exclude", 77, state.sourceGenerationForParticipant(77));
+  EXPECT_EQ(state.snapshot().activeSpeakerId, "");
+  command("include", 42, hostGeneration);
+  EXPECT_EQ(state.snapshot().activeSpeakerId, "42");
+  command("exclude", 42, hostGeneration);
+  state.apply(eventFrom(R"({"cmd":"participants","meeting_generation":1,"roster_revision":2,"participants":[]})"), 1030);
+  state.apply(eventFrom(R"({"cmd":"participants","meeting_generation":1,"roster_revision":3,"active_speaker_id":42,"participants":[{"id":42,"has_video":true}]})"), 1040);
+  EXPECT_EQ(state.snapshot().activeSpeakerId, "42");
+  command("exclude", 42, hostGeneration);
+  EXPECT_FALSE(state.speakerControlStatus().getString("error").empty());
+}
+
 TEST(ZoomEngineRuntimeState, SelfAndOperatorExcludedPeopleNeverTakeFollowSpeaker) {
   corevideo::modules::ZoomEngineRuntimeState state;
   state.apply(eventFrom(

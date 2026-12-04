@@ -75,6 +75,9 @@
                         <Button.Flyout>
                             <MenuFlyout>
                                 <MenuFlyoutItem Text="Solo · Input 1" Click="OnCreateNamedScene" Tag="solo"/>
+                                <MenuFlyoutItem Text="Active speaker · Follow show guests" Click="OnCreateNamedScene" Tag="follow-speaker"/>
+                                <MenuFlyoutItem Text="Host + active speaker · Input 1 and guest" Click="OnCreateNamedScene" Tag="host-speaker"/>
+                                <MenuFlyoutItem Text="Zoom share + active speaker" Click="OnCreateNamedScene" Tag="share-speaker"/>
                                 <MenuFlyoutItem Text="Two people · Inputs 1 and 2" Click="OnCreateNamedScene" Tag="two-person"/>
                                 <MenuFlyoutItem Text="Screen + presenter · Share and Input 1" Click="OnCreateNamedScene" Tag="screen-presenter"/>
                                 <MenuFlyoutItem Text="CoreVideo Tiles · Auto-reflow wall" Click="OnCreateNamedScene" Tag="tiles"/>

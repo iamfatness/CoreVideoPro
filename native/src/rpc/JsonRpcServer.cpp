@@ -228,7 +228,9 @@ Json JsonRpcServer::handle(const Json& request) {
     // (the WinUI shell); its snapshots then carry only the catalog summary. A
     // shell that does not (the Mac shell) keeps the full catalog. Sticky.
     if (request.getString("graphicsCatalog") == "fetch") {
-      mediaCore_.setGraphicsTemplateCatalogByFetch(true);
+      const bool defaultVersionOne = request.getNumber("graphicsCatalogDefaultVersion") == 1;
+      mediaCore_.setGraphicsTemplateCatalogByFetch(true, defaultVersionOne);
+      if (defaultVersionOne) reply["graphicsCatalogDefaultVersion"] = 1;
       reply["graphicsCatalog"] = "fetch";
     }
     return success(id, std::move(reply));

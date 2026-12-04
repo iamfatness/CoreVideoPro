@@ -176,7 +176,7 @@ TEST(GraphicsPack, ReadsTheManifest) {
   EXPECT_EQ("Barlow Semi Condensed", manifest.fonts[1].family);
   EXPECT_EQ("fonts/BarlowSemiCondensed-SemiBold.ttf", manifest.fonts[1].file);
   EXPECT_EQ(600, manifest.fonts[1].weight);
-  ASSERT_EQ(10u, manifest.templates.size());  // + the P4 tile name pair
+  ASSERT_EQ(14u, manifest.templates.size());  // News includes four broadcast looks.
   EXPECT_EQ("templates/anchor.json", manifest.templates[0]);
 }
 
@@ -374,7 +374,7 @@ TEST(GraphicsPack, ATileNamePlateWithoutABandRejectsOnlyThePair) {
   std::vector<std::string> manifests;
   std::string error, rejected;
   ASSERT_TRUE(graphicsPackInstallManifests(utf8(pack.root), manifests, error, &rejected)) << error;
-  EXPECT_EQ(8u, manifests.size());  // 10 minus the tile name pair
+  EXPECT_EQ(12u, manifests.size());  // Only the two tile plates are excluded.
   for (const auto& manifest : manifests) EXPECT_EQ(std::string::npos, manifest.find("\"tileName\"")) << manifest.substr(0, 120);
   EXPECT_NE(std::string::npos, rejected.find("a tile name plate needs a band")) << rejected;
   GraphicsInstances state{"test-core"};
@@ -454,7 +454,7 @@ TEST(GraphicsPack, InstallManifestsRefuseAPackThatFailsTheLint) {
   std::vector<std::string> manifests;
   std::string error;
   ASSERT_TRUE(graphicsPackInstallManifests(utf8(pack.root), manifests, error)) << error;
-  ASSERT_EQ(10u, manifests.size());  // + the P4 tile name pair
+  ASSERT_EQ(14u, manifests.size());
   EXPECT_NE(manifests[0].find("news-signal-anchor"), std::string::npos);
   fs::remove(pack.root / "fonts" / "OFL.txt");
   EXPECT_FALSE(graphicsPackInstallManifests(utf8(pack.root), manifests, error));
@@ -527,12 +527,21 @@ bool catalogHas(GraphicsInstances& state, const std::string& id) {
 
 TEST(GraphicsPack, InstallsAPackThroughGraphicsTemplateInstall) {
   PackCopy pack;
+  // An operator import shares the user library budget. Exercise an import-sized pack.
+  auto manifest = Json::parse(readFile(pack.root / "pack.json"))->asObject();
+  const Json::Array selected{"templates/anchor.json", "templates/segment-opener.json"};
+  for (const auto& file : manifest.at("templates").asArray())
+    if (file.asString() != selected[0].asString() && file.asString() != selected[1].asString())
+      fs::remove(pack.root / file.asString());
+  manifest["templates"] = selected;
+  writeFile(pack.root / "pack.json", Json(manifest).stringify());
   GraphicsInstances state{"test-core"};
   ASSERT_TRUE(state.apply(packRequest("install-pack", {{"packRoot", utf8(pack.root)}})));
   const auto row = installRow(state, "install-pack");
   ASSERT_EQ("installed", row.getString("state")) << row.stringify();
   EXPECT_EQ(utf8(pack.root), row.getString("packRoot"));
   ASSERT_TRUE(catalogHas(state, "news-signal-anchor"));
+  ASSERT_TRUE(catalogHas(state, "news-signal-segment-opener"));
   for (const auto& item : state.snapshot().get("templates")->asArray())
     if (item.getString("templateId") == "news-signal-anchor") EXPECT_FALSE(item.getString("packageRoot").empty());
   // The same request id with a different pack is refused, as with manifests.

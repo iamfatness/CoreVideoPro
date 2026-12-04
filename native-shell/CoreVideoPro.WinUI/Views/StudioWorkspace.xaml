@@ -336,8 +336,14 @@
                     <StackPanel Spacing="2">
                         <TextBlock Text="Scenes" FontWeight="SemiBold" FontSize="14"
                                    Foreground="{StaticResource StudioTextBrush}" />
+                        <Button Content="Speaker director" Click="OnOpenSpeakerDirector" ToolTipService.ToolTip="Manage every active-speaker layer"/>
                     </StackPanel>
 
+                    <StackPanel Grid.Row="1" Spacing="4" Visibility="{x:Bind ViewModel.HasZoomSharePrompt, Mode=OneWay}">
+                        <TextBlock Text="{x:Bind ViewModel.ZoomShareMessage, Mode=OneWay}" TextWrapping="Wrap"/>
+                        <Button Content="{x:Bind ViewModel.ZoomShareCueLabel, Mode=OneWay}" Command="{x:Bind ViewModel.CueZoomShareCommand}"
+                                Visibility="{x:Bind ViewModel.CanCueZoomShare, Mode=OneWay}" AutomationProperties.Name="Cue Zoom share scene to Preview"/>
+                    </StackPanel>
                     <ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Auto">
                         <ItemsRepeater ItemsSource="{x:Bind ViewModel.SceneItems, Mode=OneWay}">
                             <ItemsRepeater.Layout>
@@ -349,8 +355,7 @@
                                         <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="32"/></Grid.ColumnDefinitions>
                                         <Border Background="{x:Bind ItemBackgroundBrush}" BorderBrush="{x:Bind ItemBorderBrush}" BorderThickness="1" CornerRadius="8">
                                             <StackPanel>
-                                                <Button Background="Transparent" BorderThickness="0" Padding="8,10" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Command="{x:Bind SelectCommand}" CommandParameter="{x:Bind Id}" Tag="{x:Bind Id}">
-                                                    <Button.ContextFlyout><MenuFlyout Opening="OnSceneMenuOpening"/></Button.ContextFlyout>
+                                                <Button Background="Transparent" BorderThickness="0" Padding="8,10" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Command="{x:Bind SelectCommand}" CommandParameter="{x:Bind Id}" Tag="{x:Bind Id}" Loaded="OnSceneRailButtonLoaded">
                                                     <Grid ColumnSpacing="7">
                                                         <Grid.ColumnDefinitions><ColumnDefinition Width="28"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                                                         <Border Width="28" Height="28" CornerRadius="14" Background="{x:Bind SlotBadgeBackground}"><TextBlock Text="{x:Bind SlotNumber}" Foreground="{x:Bind SlotBadgeForeground}" HorizontalAlignment="Center" VerticalAlignment="Center" FontWeight="Bold"/></Border>

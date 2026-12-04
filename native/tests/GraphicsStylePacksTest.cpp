@@ -39,16 +39,18 @@ TEST(GraphicsStylePacks, AllEightPacksShipTheSpecDeliverables) {
     const auto& palettes = manifest->get("palettes")->asArray();
     EXPECT_GE(palettes.size(), 2u) << id;
     EXPECT_LE(palettes.size(), 3u) << id;
-    std::set<std::string> families;
+    std::set<std::string> families, templates;
     for (const auto& file : manifest->get("templates")->asArray()) {
       const auto document = Json::parse(readText(kPacks / id / file.asString()));
       ASSERT_TRUE(document) << id << ": " << file.asString();
       families.insert(document->getString("family"));
+      templates.insert(document->getString("templateId"));
     }
     // Spec 6.3: lower thirds, a full-width title and a corner bug in every pack.
     for (const char* family : {"lower-third", "title", "bug"})
       EXPECT_TRUE(families.count(family)) << id << " has no " << family << " template";
-    EXPECT_GE(manifest->get("templates")->asArray().size(), 6u) << id;
+    for (const char* look : {"segment-opener", "question-sidebar", "qa-question", "bulletin-sidebar"})
+      EXPECT_TRUE(templates.count(std::string(id) + "-" + look)) << id << " has no " << look;
   }
 }
 

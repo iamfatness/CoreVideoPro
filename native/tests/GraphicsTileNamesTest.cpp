@@ -2704,7 +2704,7 @@ TEST(GraphicsTemplateCatalogFetch, FetchReturnsTheFullRowsAndNamesMissingKeys) {
 TEST(GraphicsTemplateCatalogFetch, SummarySnapshotBench) {
   GraphicsInstances state{"test-core"};
   ASSERT_TRUE(loadPacks(state));
-  state.setTemplateCatalogByFetch(true);
+  state.setTemplateCatalogByFetch(true, true);
   constexpr int runs = 50;
   size_t rows = 0, templateBytes = 0, snapshotBytes = 0, fetchBytes = 0;
   double templatesUs = 0, wholeUs = 0, fetchCopyUs = 0, fetchStringifyUs = 0;
@@ -2713,7 +2713,7 @@ TEST(GraphicsTemplateCatalogFetch, SummarySnapshotBench) {
   for (const auto& pack : state.snapshot().get("templatePacks")->asArray())
     for (const auto& id : pack.get("templates")->asArray()) packIds.insert(id.asString());
   for (const auto& row : state.snapshot().get("templates")->asArray())
-    if (sixteen.size() < corevideo::graphics::GraphicsTemplateRegistry::kMaxCatalogFetch && packIds.count(row.getString("templateId"))) sixteen.emplace_back(row.getString("templateId"), int(row.getNumber("templateVersion")));
+    if (sixteen.size() < corevideo::graphics::GraphicsTemplateRegistry::kMaxCatalogFetch && packIds.count(row.getString("templateId"))) sixteen.emplace_back(row.getString("templateId"), int(row.getNumber("templateVersion", 1)));
   for (int i = 0; i < runs; ++i) {
     const auto snapshot = state.snapshot();
     const auto t1 = std::chrono::steady_clock::now();

@@ -66,7 +66,7 @@ public sealed class StudioControlSurface : IControlSurface, INativeSnapshotObser
     /// <see cref="ControlActionRegistry"/> so a new registry action can't silently be unhandled.</summary>
     public static IReadOnlySet<string> SupportedActionIds { get; } = new HashSet<string>(StringComparer.Ordinal)
     {
-        "zoom.join", "zoom.leave",
+        "zoom.join", "zoom.leave", "zoom.speaker.status", "zoom.speaker.hold", "zoom.speaker.exclude", "zoom.speaker.include", "zoom.speaker.follow", "zoom.speaker.timing", "zoom.share.cue",
         "transport.take", "transport.transition.set", "transport.ftb.toggle", "transport.ftb.set",
         "transport.record.toggle", "transport.record.set",
         "transport.stream.toggle", "transport.stream.set",
@@ -272,6 +272,20 @@ public sealed class StudioControlSurface : IControlSurface, INativeSnapshotObser
                 return _vm.Settings.IsInMeeting
                     ? ControlInvokeResult.Success
                     : ControlInvokeResult.Fail(_vm.Settings.JoinStatus);
+            case "zoom.speaker.status":
+                return _vm.SpeakerSnapshot?.SpeakerControl is { } speakerState
+                    ? new ControlInvokeResult(true, Data: JsonSerializer.Serialize(speakerState))
+                    : ControlInvokeResult.Fail("Speaker director status is unavailable.");
+            case "zoom.speaker.exclude":
+            case "zoom.speaker.include":
+            case "zoom.speaker.hold":
+            case "zoom.speaker.follow":
+            case "zoom.speaker.timing":
+                return await SetZoomSpeakerAsync(actionId, args);
+            case "zoom.share.cue":
+                if (!_vm.CanCueZoomShare) return ControlInvokeResult.Fail("No live Zoom share and matching scene.");
+                _vm.CueZoomShareCommand.Execute(null);
+                return new ControlInvokeResult(true, PreviewSceneId: _vm.PreviewSceneId);
             case "zoom.leave":
                 if (!_vm.Settings.LeaveZoomCommand.CanExecute(null))
                 {
@@ -1577,6 +1591,30 @@ public sealed class StudioControlSurface : IControlSurface, INativeSnapshotObser
         var reason = readStatus();
         return ControlInvokeResult.Fail(string.IsNullOrWhiteSpace(reason)
             ? "Lower third request was not accepted." : reason);
+    }
+
+    private async Task<ControlInvokeResult> SetZoomSpeakerAsync(string actionId, IReadOnlyList<object?> args)
+    {
+        var action = actionId["zoom.speaker.".Length..];
+        var choices = action == "hold" ? _vm.SpeakerGuests(_vm.SpeakerSnapshot) : StudioViewModel.ExclusionGuests(_vm.SpeakerSnapshot);
+        var guest = choices.FirstOrDefault(p => p.Id == Str(args, 0));
+        if (action == "include" && _vm.ReservedSpeakerParticipants().Contains(guest?.Id))
+            return ControlInvokeResult.Fail("The input roster reserves this host input.");
+        var sensitivity = Int(args, 0);
+        var hold = Int(args, 1);
+        if (action == "timing" && (sensitivity is < 0 or > 10000 || hold is < 0 or > 30000))
+            return ControlInvokeResult.Fail("Speech stability must be 0–10000 ms and minimum shot 0–30000 ms.");
+        var serial = _vm.RequestSpeakerControl(action, guest, sensitivity, hold);
+        if (serial == 0) return ControlInvokeResult.Fail("Meeting or show guest unavailable.");
+        var deadline = Environment.TickCount64 + 10000;
+        while (Environment.TickCount64 < deadline)
+        {
+            if (_vm.SpeakerSnapshot?.SpeakerControl is { } state && state.Serial >= serial)
+                return state.Serial != serial ? ControlInvokeResult.Fail("A newer speaker request took precedence.") :
+                    string.IsNullOrEmpty(state.Error) ? ControlInvokeResult.Success : ControlInvokeResult.Fail(state.Error);
+            await Task.Delay(100);
+        }
+        return ControlInvokeResult.Fail("The director did not acknowledge the request. Check zoom.speaker.status.");
     }
 
     private static string Str(IReadOnlyList<object?> args, int index) => args.Count > index && args[index] is string s ? s : string.Empty;

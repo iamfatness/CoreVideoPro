@@ -393,13 +393,8 @@ public static class ShowInputRosterService
                  .Select(s => s.ParticipantId!),
             StringComparer.Ordinal);
 
-        // Fill from CANDIDATES (newly-joined participants), not the whole roster.
-        // Filling every not-currently-assigned id re-added participants the
-        // operator had deliberately unassigned or replaced, on the NEXT sync tick
-        // (~1/s) — the Sources screen "keeps reverting after I change it
-        // manually" bug. The coordinator passes only ids it has never seen in
-        // this meeting; null preserves the old fill-everyone behavior for
-        // callers that mean it (the operator flipping the auto-assign toggle).
+        // The coordinator supplies first-time camera-on candidates in roster order.
+        // Roster presence alone only keeps an existing assignment alive.
         foreach (var participantId in autoAssignCandidates ?? participantIdsInRosterOrder)
         {
             if (alreadyShown.Count >= MaxAutoAssignedZoomSlots)

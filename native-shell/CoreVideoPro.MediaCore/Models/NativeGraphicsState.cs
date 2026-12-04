@@ -249,6 +249,8 @@ public sealed class NativeGraphicsTemplateCatalogConverter : JsonConverter<IRead
     {
         if (row.ValueKind != JsonValueKind.Object) throw new JsonException("a template row must be an object");
         var template = row.Deserialize<NativeGraphicsTemplate>(options) ?? throw new JsonException("a template row is null");
+        if (template.Revision > 0 && !row.TryGetProperty("templateVersion", out _))
+            template = template with { TemplateVersion = 1 };
         return row.TryGetProperty("definition", out _) ? template : template with { CatalogRow = row };
     }
 

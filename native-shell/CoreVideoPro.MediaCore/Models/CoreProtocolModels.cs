@@ -362,6 +362,7 @@ public sealed class RawParticipantEvent
     public bool? VideoOn { get; init; }
     public bool? Talking { get; init; }
     public bool? SharingScreen { get; init; }
+    public bool DirectorExcluded { get; init; }
     /// <summary>The CoreVideo user's own Zoom video (the SDK's <c>is_me</c>). Its self-view never gets a tile name (P4 final review M1).</summary>
     public bool? IsMe { get; init; }
     /// <summary>Absent until the SDK reports it (core PR #1023); null means "unknown", never "good".</summary>

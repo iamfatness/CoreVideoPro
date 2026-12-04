@@ -25,6 +25,14 @@ public sealed class GraphicsTemplateCatalogCacheTests
             schemaVersion = 1, coreEpoch = epoch, templatesRevision = revision, templatesByFetch = true, templates = rows, templatePacks = packs
         }, Web), Web)!;
 
+    [Fact]
+    public void SummaryCanOmitTheDefaultVersionAndKeepNondefaultVersions()
+    {
+        var snapshot = SummaryWithPacks("test", 3, [],
+            new { templateId = "opener", revision = 3 }, new { templateId = "opener", revision = 3, templateVersion = 2 });
+        Assert.Equal(new[] { 1, 2 }, snapshot.Templates.Select(row => row.TemplateVersion));
+    }
+
     private static NativeGraphicsState Summary(string epoch, long revision, params (string Id, long Revision)[] rows) =>
         JsonSerializer.Deserialize<NativeGraphicsState>(JsonSerializer.Serialize(new
         {

@@ -1,5 +1,6 @@
 using CoreVideoPro.WinUI.Services;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
 
 namespace CoreVideoPro.WinUI.Views;
 
@@ -16,12 +17,23 @@ public sealed partial class StudioWorkspace
         if (sender is FrameworkElement { Tag: string id }) ViewModel?.EditTiles(id);
     }
 
-    /// <summary>P6 Task 11: the Scene menu on a rail button, rebuilt from the scene's row on every Opening.</summary>
-    private void OnSceneMenuOpening(object? sender, object e)
+    private async void OnOpenSpeakerDirector(object sender, Microsoft.UI.Xaml.RoutedEventArgs e)
     {
-        if (sender is not Microsoft.UI.Xaml.Controls.MenuFlyout flyout) return;
-        var target = flyout.Target as FrameworkElement;
-        var id = (target as Microsoft.UI.Xaml.Controls.Button)?.CommandParameter as string ?? target?.Tag as string;
-        Services.SceneMenuActions.Render(ViewModel, XamlRoot, flyout, id, target);
+        if (ViewModel is { } studio && XamlRoot is { } root)
+            await CoreVideoPro.WinUI.Controls.SpeakerDirectorDialog.ShowForAsync(studio, root);
+    }
+
+    private void OnSceneRailButtonLoaded(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button button || button.ContextFlyout is not null) return;
+        var menu = new MenuFlyout();
+        button.ContextFlyout = menu;
+        // The rail recycles rows. Flyout.Target can still refer to a previous opening.
+        menu.Opening += (_, _) => SceneMenuActions.Render(ViewModel, button.XamlRoot, menu,
+            button.CommandParameter as string, button);
+        button.RegisterPropertyChangedCallback(Button.CommandParameterProperty, (_, _) =>
+        {
+            if (menu.IsOpen) menu.Hide();
+        });
     }
 }

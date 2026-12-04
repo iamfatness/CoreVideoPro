@@ -532,7 +532,8 @@ public sealed partial class MediaCoreSupervisor : IAsyncDisposable
                 ["type"] = "handshake",
                 // Finish task F.0: this shell fetches the graphics template catalog by revision
                 // (GraphicsTemplateCatalogCache), so the core leaves the full catalog out of every snapshot.
-                ["graphicsCatalog"] = "fetch"
+                ["graphicsCatalog"] = "fetch",
+                ["graphicsCatalogDefaultVersion"] = 1
             },
             cancellationToken,
             _options.HandshakeRequestTimeoutMs,

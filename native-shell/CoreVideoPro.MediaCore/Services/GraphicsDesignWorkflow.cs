@@ -120,6 +120,7 @@ public sealed class GraphicsDesignWorkflow
             design = created.Design;
             if (created.Template is not { } template || !Show(template))
                 return created with { Message = $"Created {design.Name}; your edits were not saved: the editor is busy. Open it from Your designs." };
+            Carry(draft, template, document, selectedLayer);
             if (draft.Scratch is null) return created with { Message = $"Saved as a new design: {design.Name}." };
             // Carry the edits onto the new design's draft: a failed save below leaves them there for a retry.
             document = Stamped(document, design);
@@ -236,7 +237,7 @@ public sealed class GraphicsDesignWorkflow
     {
         if (_session.Draft is not { } fresh) return;
         var manifest = template.Definition is { } definition ? NativeGraphicsScratch.From(definition) : saved;
-        _session.Rebase(fresh with { Fields = GraphicsTemplateEditor.SyncFields(typed.Fields, manifest), Style = typed.Style, Placement = typed.Placement, Animations = template.Animations }, selectedLayer);
+        _session.Rebase(fresh with { Fields = GraphicsTemplateEditor.SyncFields(typed.Fields, manifest), Style = typed.Style, Placement = typed.Placement, BrandOverrides = typed.BrandOverrides, Image = typed.Image, Animations = template.Animations }, selectedLayer);
     }
 
     private bool Show(NativeGraphicsTemplate template)

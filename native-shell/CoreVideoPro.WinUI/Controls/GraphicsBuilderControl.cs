@@ -81,6 +81,7 @@ public sealed partial class GraphicsBuilderControl : UserControl
     private string _sponsorPath = ""; private bool _loading, _dirty, _saving, _narrow;
     private readonly DispatcherTimer _debounce = new() { Interval = TimeSpan.FromMilliseconds(350) };
     private Action? _pendingCommit;
+    private readonly Button _editLayers = StudioBrushes.GhostButton("Edit layers");
 
     public GraphicsBuilderControl()
     {
@@ -89,14 +90,18 @@ public sealed partial class GraphicsBuilderControl : UserControl
         _root.ColumnDefinitions.Add(new() { Width = new GridLength(300) }); _root.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) }); _root.ColumnDefinitions.Add(new() { Width = new GridLength(340) });
 
         var title = _title;
-        var openInDesigner = StudioBrushes.AccentButton("Open in Designer"); openInDesigner.Click += async (_, _) => await OpenInDesignerAsync();
-        AutomationProperties.SetName(openInDesigner, "Open in Designer");
-        ToolTipService.SetToolTip(openInDesigner, "Edit the selected design's layers in the Designer. With no design yet, New design starts one.");
+        AutomationProperties.SetName(_editLayers, "Edit look layers");
+        ToolTipService.SetToolTip(_editLayers, "Edit the layers of the look in the preview. A built-in look saves as a new design.");
+        _editLayers.Click += (_, _) => {
+            if (_attached is not { } studio || !_editLayers.IsEnabled) return;
+            FlushFieldEdit();
+            studio.OpenCurrentDraftInDesigner();
+        };
         var advanced = StudioBrushes.GhostButton("Cues & automation"); advanced.Click += (_, _) => { if (_attached is { } s) s.GraphicsDesignAdvanced = true; };
         AutomationProperties.SetName(advanced, "Cues & automation");
         ToolTipService.SetToolTip(advanced, "Show templates, saved cues and styles, package import and export, automation and the existing overlay controls.");
         var headerButtons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
-        headerButtons.Children.Add(openInDesigner); headerButtons.Children.Add(advanced);
+        headerButtons.Children.Add(advanced);
         var yoursLabel = new TextBlock { Text = "YOUR GRAPHICS", FontSize = 10, CharacterSpacing = 160, FontFamily = StudioBrushes.Mono, Foreground = StudioBrushes.Muted, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(14, 0, 0, 0) };
         var yoursScroll = new ScrollViewer { Content = _yours, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalScrollBarVisibility = ScrollBarVisibility.Disabled, VerticalAlignment = VerticalAlignment.Center };
         var headerGrid = new Grid { ColumnSpacing = 10 };
@@ -199,7 +204,7 @@ public sealed partial class GraphicsBuilderControl : UserControl
         _sponsorPick.Click += async (_, _) => await PickSponsorAsync();
         _names.TextChanged += (_, _) => { if (!_loading) { _dirty = true; RefreshNamesNote(); RefreshSaveButton(); } };
         _importCsv.Click += async (_, _) => await ImportCsvAsync();
-        _debounce.Tick += (_, _) => { _debounce.Stop(); var commit = _pendingCommit; _pendingCommit = null; commit?.Invoke(); };
+        _debounce.Tick += (_, _) => FlushFieldEdit();
 
         Content = _root; Padding = new Thickness(0, 4, 0, 0);
         Loaded += (_, _) => Attach(); Unloaded += (_, _) => Detach();
@@ -581,10 +586,18 @@ public sealed partial class GraphicsBuilderControl : UserControl
                 var text = value.ValueKind == JsonValueKind.String ? value.GetString() ?? "" : value.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined ? "" : value.GetRawText();
                 var box = new TextBox { Header = label, Text = text, MaxLength = field.MaxLength is > 0 and <= 4096 ? field.MaxLength.Value : 512, AcceptsReturn = field.MaxLength is > 160, TextWrapping = TextWrapping.Wrap };
                 box.TextChanged += (_, _) => { if (_loading) return; var next = box.Text; _pendingCommit = () => Set(field.Id, JsonSerializer.SerializeToElement(next)); _debounce.Stop(); _debounce.Start(); };
-                box.LostFocus += (_, _) => { if (_pendingCommit is { } commit) { _debounce.Stop(); _pendingCommit = null; commit(); } };
+                box.LostFocus += (_, _) => FlushFieldEdit();
                 return box;
             }
         }
+    }
+
+    private void FlushFieldEdit()
+    {
+        _debounce.Stop();
+        var commit = _pendingCommit;
+        _pendingCommit = null;
+        commit?.Invoke();
     }
 
     private void Set(string field, JsonElement value) { if (_session is { Busy: false }) { _session.SetField(field, value); _dirty = true; RefreshSaveButton(); } }
@@ -687,6 +700,8 @@ public sealed partial class GraphicsBuilderControl : UserControl
 
     private void RefreshSaveButton()
     {
+        _editLayers.Visibility = TileMode || Kind.Id == GraphicsBuilder.SponsorKindId ? Visibility.Collapsed : Visibility.Visible;
+        _editLayers.IsEnabled = !_saving && _session is { Busy: false, Draft.Declarative: true, TemplateDocument: not null };
         var editing = _editingRowId.Length > 0;
         _save.Content = _saving ? "Saving…" : editing ? "Save changes" : "Save to show";
         _save.IsEnabled = !_saving && (_dirty || !editing) && (Kind.Id == GraphicsBuilder.SponsorKindId ? _sponsorPath.Length > 0 || editing : _session?.Draft is not null);
@@ -829,15 +844,19 @@ public sealed partial class GraphicsBuilderControl : UserControl
         var chips = new ScrollViewer { Content = _designChips, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalScrollBarVisibility = ScrollBarVisibility.Disabled, VerticalAlignment = VerticalAlignment.Center };
         var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
         foreach (var button in new[] { _openDesign, _duplicateDesign, _deleteDesign, _newDesign }) { button.FontSize = 14; actions.Children.Add(button); }
-        var dataTable = StudioBrushes.GhostButton("Data table…");
-        dataTable.Click += async (_, _) => await ShowDataTableDialogAsync();
-        actions.Children.Add(dataTable);
-        var crawl = StudioBrushes.GhostButton("Data crawl…");
-        crawl.Click += async (_, _) => await ShowCrawlDialogAsync();
-        actions.Children.Add(crawl);
-        var feeds = StudioBrushes.GhostButton("Remote feeds…");
-        feeds.Click += async (_, _) => await ShowRemoteFeedsAsync();
-        actions.Children.Add(feeds);
+        var dataMenu = new MenuFlyout();
+        void AddDataCommand(string label, Func<Task> open)
+        {
+            var item = new MenuFlyoutItem { Text = label };
+            item.Click += async (_, _) => await open();
+            dataMenu.Items.Add(item);
+        }
+        AddDataCommand("Data table…", () => ShowDataTableDialogAsync());
+        AddDataCommand("Data crawl…", () => ShowCrawlDialogAsync());
+        AddDataCommand("Remote feeds…", ShowRemoteFeedsAsync);
+        var data = StudioBrushes.GhostButton("Data sources");
+        data.Flyout = dataMenu;
+        actions.Children.Insert(0, data);
         AutomationProperties.SetName(_openDesign, "Open design"); AutomationProperties.SetName(_duplicateDesign, "Duplicate design");
         AutomationProperties.SetName(_deleteDesign, "Delete design"); AutomationProperties.SetName(_newDesign, "New design");
         ToolTipService.SetToolTip(_openDesign, "Open the selected design in the editor as a private draft. Program is unchanged.");
@@ -905,15 +924,6 @@ public sealed partial class GraphicsBuilderControl : UserControl
         try { _designStatus.Text = (await operation(studio))?.Message ?? "Choose a design first."; }
         catch (Exception ex) when (ex is not OutOfMemoryException) { _designStatus.Text = "The design operation failed: " + ex.Message; }
         finally { _designBusy = false; _designsSignature = ""; RefreshDesigns(); }
-    }
-
-    /// <summary>"Open in Designer": the selected design (already the draft: the Designer shows it with its
-    /// unsaved edits), else the New design dialog.</summary>
-    private async Task OpenInDesignerAsync()
-    {
-        if (_attached is not { } studio) return;
-        if (SelectedDesign is not { } design) { await ShowStartDialogAsync(); return; }
-        await RunDesignAsync(async s => await s.OpenGraphicsDesignInDesignerAsync(design));
     }
 
     private async Task ShowStartDialogAsync()

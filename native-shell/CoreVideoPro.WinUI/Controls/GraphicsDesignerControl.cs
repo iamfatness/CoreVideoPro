@@ -28,7 +28,7 @@ public sealed partial class GraphicsDesignerControl : UserControl
         _designName = new() { FontSize = 16, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Foreground = StudioBrushes.Text, TextTrimming = TextTrimming.CharacterEllipsis },
         _status = new() { FontSize = 12, Foreground = StudioBrushes.Text, TextWrapping = TextWrapping.Wrap, MaxLines = 2, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center };
     private readonly Button _back = StudioBrushes.GhostButton("← Your designs"), _undo = StudioBrushes.GhostButton("Undo"),
-        _save = StudioBrushes.GhostButton("Save"), _saveToPlaylist = StudioBrushes.AccentButton("Save to playlist"),
+        _save = StudioBrushes.AccentButton("Save"), _saveToPlaylist = StudioBrushes.GhostButton("Save to playlist"),
         _useForZoom = StudioBrushes.GhostButton("Use for Zoom lower thirds"),
         _saveToTileNames = StudioBrushes.AccentButton("Save to Tile names");
     // Tile names plates (W3): the Full plate / Compact plate tabs, built once, shown only while the draft is a linked plate.
@@ -75,8 +75,9 @@ public sealed partial class GraphicsDesignerControl : UserControl
         Grid.SetColumn(title, 1); header.Children.Add(title);
         AutomationProperties.SetName(_status, "Design status"); Grid.SetColumn(_status, 2); header.Children.Add(_status);
         var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 5, VerticalAlignment = VerticalAlignment.Center };
-        _save.Foreground = StudioBrushes.Accent; _save.BorderBrush = StudioBrushes.Accent;
-        foreach (var button in new[] { _undo, _playPreview, _save, _useForZoom, _saveToPlaylist, _saveToTileNames }) { CompactButton(button); actions.Children.Add(button); }
+        _save.KeyboardAccelerators.Add(new Microsoft.UI.Xaml.Input.KeyboardAccelerator {
+            Key = Windows.System.VirtualKey.S, Modifiers = Windows.System.VirtualKeyModifiers.Control, ScopeOwner = this });
+        foreach (var button in new[] { _undo, _useForZoom, _saveToPlaylist, _save, _saveToTileNames }) { CompactButton(button); actions.Children.Add(button); }
         _saveToTileNames.Visibility = Visibility.Collapsed;
         AutomationProperties.SetAutomationId(_saveToTileNames, "DesignerSaveToTileNames"); AutomationProperties.SetName(_saveToTileNames, "Save to Tile names");
         ToolTipService.SetToolTip(_saveToTileNames, "Save this plate, then put both plates (full and compact) on the Tile names row. Plates on air keep their look until you Hide and Show them.");
@@ -88,6 +89,8 @@ public sealed partial class GraphicsDesignerControl : UserControl
         ToolTipService.SetToolTip(_useForZoom, "Save, then use this design for every Zoom lower third: the LT button, lower-third hotkeys and automation.");
         AutomationProperties.SetName(_playPreview, "Play preview");
         _playPreview.Click += (_, _) => PlayMotion("cycle");
+        _undo.KeyboardAccelerators.Add(new Microsoft.UI.Xaml.Input.KeyboardAccelerator {
+            Key = Windows.System.VirtualKey.Z, Modifiers = Windows.System.VirtualKeyModifiers.Control, ScopeOwner = _canvas });
         _undo.Click += (_, _) => { if (!_saving) _session?.Undo(); };
         _save.Click += async (_, _) => await SaveAsync(toPlaylist: false);
         _saveToPlaylist.Click += async (_, _) => await SaveAsync(toPlaylist: true);
@@ -178,7 +181,11 @@ public sealed partial class GraphicsDesignerControl : UserControl
         centre.Children.Add(new Border { Background = StudioBrushes.Field, BorderBrush = StudioBrushes.Border, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(8), Padding = new Thickness(2), Child = _canvas });
         var bar = new Grid { ColumnSpacing = 6 };
         bar.ColumnDefinitions.Add(new() { Width = GridLength.Auto }); bar.ColumnDefinitions.Add(new() { Width = GridLength.Auto }); bar.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
-        bar.Children.Add(new TextBlock { Text = "Sample:", FontSize = 12, Foreground = StudioBrushes.Muted, VerticalAlignment = VerticalAlignment.Center });
+        CompactButton(_playPreview);
+        bar.Children.Add(_playPreview);
+        bar.ColumnDefinitions.Insert(1, new() { Width = GridLength.Auto });
+        var sampleLabel = new TextBlock { Text = "Sample:", FontSize = 12, Foreground = StudioBrushes.Muted, VerticalAlignment = VerticalAlignment.Center };
+        Grid.SetColumn(sampleLabel, 1); bar.Children.Add(sampleLabel);
         foreach (var (id, label) in GraphicsPreviewSamples.Buttons) {
             var button = StudioBrushes.GhostButton(label); CompactButton(button); button.FontWeight = Microsoft.UI.Text.FontWeights.Normal;
             AutomationProperties.SetName(button, label);
@@ -186,13 +193,13 @@ public sealed partial class GraphicsDesignerControl : UserControl
             _sampleButtons.Add((id, button)); _samples.Children.Add(button);
         }
         ToolTipService.SetToolTip(_samples, "Preview only: Typical is your draft's values; Longest name and Empty title test the layout. Drag edits work on Typical.");
-        Grid.SetColumn(_samples, 1); bar.Children.Add(_samples);
+        Grid.SetColumn(_samples, 2); bar.Children.Add(_samples);
         var caption = new TextBlock { Text = "16:9 · Ctrl frees snapping", FontSize = 12, Foreground = StudioBrushes.Muted,
             TextWrapping = TextWrapping.Wrap, MaxLines = 2, TextTrimming = TextTrimming.CharacterEllipsis, HorizontalAlignment = HorizontalAlignment.Right, TextAlignment = TextAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
-        Grid.SetColumn(caption, 2); bar.Children.Add(caption);
+        Grid.SetColumn(caption, 3); bar.Children.Add(caption);
         bar.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
         CompactButton(_motionExpand);
-        Grid.SetColumn(_motionExpand, 3); bar.Children.Add(_motionExpand);
+        Grid.SetColumn(_motionExpand, 4); bar.Children.Add(_motionExpand);
         Grid.SetRow(bar, 1); centre.Children.Add(bar);
         var motion = BuildMotionStrip();
         Grid.SetRow(motion, 2); centre.Children.Add(motion);
@@ -327,6 +334,7 @@ public sealed partial class GraphicsDesignerControl : UserControl
             Say(_attached?.TileNamesDesignVariant switch {
                 GraphicsTileNamesDesigns.FullVariant => "Full plate open. Your edits stay private until you Save to Tile names.",
                 GraphicsTileNamesDesigns.CompactVariant => "Compact plate open. Your edits stay private until you Save to Tile names.",
+                _ when _attached?.GraphicsDesignFor(_session?.Draft) is null => "Editing a private copy. Save creates a design in Your designs.",
                 _ => "Design open. Your edits stay private until you Save." });
             SelectTab(layerTab: true);
         }
