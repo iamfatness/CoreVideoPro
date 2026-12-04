@@ -87,6 +87,13 @@ struct DestinationRowsView: View {
                     .help(line.help)
                     .accessibilityLabel("\(name) encoding: \(line.text)")
             }
+            // HLS over https whose certificate the core is not checking: a plain warning.
+            if let warning = HlsTlsNotice.notice(destination: id, sender: DestinationStatusProjection.sender(id, in: model.lastSnapshot["outputSenderSession"] as? JSONObject)) {
+                Text(warning)
+                    .font(.grotesk(10)).foregroundStyle(Studio.amber)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityLabel("\(name) certificate warning: \(warning)")
+            }
             if let problem {
                 Text(problem)
                     .font(.grotesk(10)).foregroundStyle(Studio.amber)
