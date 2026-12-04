@@ -29,6 +29,10 @@ extension ShellTests {
             ("take-mechanism/remote-cues-wait-out-an-ordinary-take", testRemoteCuesWaitOutAnOrdinaryTake),
             ("take-mechanism/remote-cues-refuse-a-pending-layout-take", testRemoteCuesRefusePendingLayoutTake),
             ("take-mechanism/volt-take-answers-the-busy-reason", testVoltTakeAnswersBusyReason),
+            ("take-mechanism/an-unknown-outcome-is-asked-never-guessed", testUnknownOutcomeIsAskedNeverGuessed),
+            ("take-mechanism/remote-calls-keep-their-arrival-order", testRemoteCallsKeepArrivalOrder),
+            ("take-mechanism/volt-cue-answers-the-busy-reason", testVoltCueAnswersBusyReason),
+            ("take-mechanism/abandon-take-asks-first", testAbandonTakeAsksFirst),
         ]
     }
 
@@ -39,25 +43,47 @@ extension ShellTests {
     final class FailingTakeCore: @unchecked Sendable {
         private let lock = NSLock()
         private var _bodies: [[String: Any]] = []
-        private var _hold = false
+        private var _hold = false, _applyThenFail = false, _silent = false, _dead = false, _diesWithTake = false
         private var _takeError: Error?
+        private var _program = ""
+        private func get<T>(_ read: () -> T) -> T { lock.lock(); defer { lock.unlock() }; return read() }
         var bodies: [[String: Any]] { lock.lock(); defer { lock.unlock() }; return _bodies }
-        var hold: Bool { get { lock.lock(); defer { lock.unlock() }; return _hold }
-                         set { lock.lock(); _hold = newValue; lock.unlock() } }
-        var takeError: Error? { get { lock.lock(); defer { lock.unlock() }; return _takeError }
-                                set { lock.lock(); _takeError = newValue; lock.unlock() } }
+        var hold: Bool { get { get { _hold } } set { lock.lock(); _hold = newValue; lock.unlock() } }
+        var takeError: Error? { get { get { _takeError } } set { lock.lock(); _takeError = newValue; lock.unlock() } }
+        /// The Take batch is APPLIED, then its reply is lost (the request still fails with `takeError`).
+        var applyThenFail: Bool { get { get { _applyThenFail } } set { lock.lock(); _applyThenFail = newValue; lock.unlock() } }
+        /// A stalled core: every later request (a probe, a plain sync) times out unanswered and unapplied.
+        var silent: Bool { get { get { _silent } } set { lock.lock(); _silent = newValue; lock.unlock() } }
+        /// The process is gone: nothing can be written.
+        var dead: Bool { get { get { _dead } } set { lock.lock(); _dead = newValue; lock.unlock() } }
+        /// The core exits while the Take is out.
+        var diesWithTake: Bool { get { get { _diesWithTake } } set { lock.lock(); _diesWithTake = newValue; lock.unlock() } }
+        /// The scene the core itself has on Program: what it last APPLIED (also set by the test for a late apply).
+        var program: String { get { get { _program } } set { lock.lock(); _program = newValue; lock.unlock() } }
         func reset() { lock.lock(); _bodies = []; lock.unlock() }
 
         static func isTake(_ body: [String: Any]) -> Bool {
             ((body["commands"] as? [[String: Any]]) ?? []).contains { $0["type"] as? String == "begin-take-transition" }
         }
+        private func apply(_ body: [String: Any]) {
+            let graph = ((body["commands"] as? [[String: Any]]) ?? []).first { $0["type"] as? String == "load-scene-graph" }
+            if let scene = graph?["sceneId"] as? String { program = scene }
+        }
 
         func handle(_ body: [String: Any]) async throws -> [String: Any] {
             lock.lock(); _bodies.append(body); lock.unlock()
-            guard Self.isTake(body) else { return ["ok": true] }
+            if dead { throw BridgeError.notRunning }
+            guard Self.isTake(body) else {
+                if silent { throw BridgeError.timeout }
+                apply(body)
+                return ["ok": true, "snapshot": ["sceneId": program]]
+            }
             while hold { try? await Task.sleep(nanoseconds: 2_000_000) }
+            if applyThenFail { apply(body) }
+            if diesWithTake { dead = true }
             if let takeError { throw takeError }
-            return ["ok": true]
+            apply(body)
+            return ["ok": true, "snapshot": ["sceneId": program]]
         }
 
         /// Every scene graph the core was sent OUTSIDE a Take batch: what a plain sync would put on Program.
@@ -100,6 +126,7 @@ extension ShellTests {
         model.status = .connected(renderer: "test")
         settle()
         core.reset()
+        core.program = model.programSceneId
         return model
     }
 
@@ -158,6 +185,7 @@ extension ShellTests {
         case .fadeToBlack: return .unrelated("the core's blackout, not a scene or a bus")
         case .recording, .streaming: return .unrelated("an output, not a scene or a bus")
         case .openWindow: return .unrelated("opens a window")
+        case .abandonTake: return .attempted
         }
     }
 
@@ -191,7 +219,8 @@ extension ShellTests {
         case .back: return .recording(on: true)
         case .recording: return .streaming(on: true)
         case .streaming: return .openWindow("mixer")
-        case .openWindow: return nil
+        case .openWindow: return .abandonTake("not-the-waiting-take")
+        case .abandonTake: return nil
         }
     }
 
@@ -325,7 +354,7 @@ extension ShellTests {
                     "every control action the dispatcher supports is classified for the Take invariant")
         expectEqual(Set(controlActionClasses.keys).subtracting(supported).sorted(), [], "and no row names an action that is gone")
         let samples = menuActionSamples(sourceKey: "zoom:105")
-        expectEqual(samples.count, 25, "one sample per MenuAction case (the chain reaches its end)")
+        expectEqual(samples.count, 26, "one sample per MenuAction case (the chain reaches its end)")
         expectEqual(Set(samples.map { String(describing: $0).prefix { $0 != "(" } }).count, samples.count,
                     "each sample is a different case")
         let attempted = takeInvariantAttempts(sourceKey: "zoom:105")
@@ -345,10 +374,12 @@ extension ShellTests {
     @MainActor
     private static func testFailedOrdinaryTakeNeverReachesAir() {
         // refused / error result, timeout, another error, and the core going away mid-Take (then a new generation).
+        // "timeout" and "error" here are a core that did NOT apply the Take and still answers: asked, it says so.
+        // The unknown outcomes (applied and reply lost, applied late, never answers) are the next test.
         let modes: [(String, Error, Bool)] = [
             ("refused", BridgeError.remote("native rejected scene"), false),
-            ("timeout", BridgeError.timeout, false),
-            ("error", SyntheticCoreError(), false),
+            ("timeout, not applied", BridgeError.timeout, false),
+            ("error, not applied", SyntheticCoreError(), false),
             ("core respawn mid-Take", BridgeError.processExited, true),
         ]
         var runs = 0
@@ -363,6 +394,7 @@ extension ShellTests {
                 let graphBefore = programGraph(model), payloadBefore = programPayload(model)
                 core.hold = true
                 core.takeError = error
+                core.diesWithTake = respawn
                 let box = runTake(model, wait: false)
                 spin(until: { model.takeInFlight && !core.bodies.isEmpty }, limit: 2)
                 expectEqual(model.programSceneId, "s1", "\(label): precondition, the local buses swapped")
@@ -374,15 +406,23 @@ extension ShellTests {
                 core.hold = false
                 spin(until: { box.result != nil }, limit: 3)
                 spin(until: { meanwhile.waits.allSatisfy { $0() } && !model.takeInFlight }, limit: 3)
-                // The new core generation: its handshake re-arms the scenes (onConnected -> syncScenes). The real
-                // handshake runs once (it starts the model's timers); the other combinations run its scene sync.
-                if respawn { if attempt.label == "rail click" { model.onConnected() } else { model.syncScenes() } }
+                if respawn {
+                    // The core is gone and cannot be asked: the Take is UNCONFIRMED and busy, nothing is guessed.
+                    expectEqual(box.result, .failed(AppModel.takeUnconfirmedStatus), "\(label): unconfirmed while the core is gone")
+                    expectEqual(core.plainProgramGraphs, [], "\(label): and no scene sync was attempted meanwhile")
+                    // The new core generation: its handshake resolves the Take and re-arms the scenes. The real
+                    // handshake runs once (it starts the model's timers); the others run the two calls it makes.
+                    core.dead = false; core.program = ""
+                    if attempt.label == "rail click" { model.onConnected() }
+                    else { model.resolveUnconfirmedTakeAfterRestart(); model.syncScenes() }
+                } else {
+                    guard case .failed(let text)? = box.result, text.hasPrefix("Take was not confirmed; previous local Program restored") else {
+                        expect(false, "\(label): the Take failed with the restored sentence (\(String(describing: box.result)))")
+                        continue
+                    }
+                }
                 spin(until: { !core.plainProgramGraphs.isEmpty }, limit: 2)
                 settle()
-                guard case .failed(let text)? = box.result, text.hasPrefix("Take was not confirmed; previous local Program restored") else {
-                    expect(false, "\(label): the Take failed with the restored sentence (\(String(describing: box.result)))")
-                    continue
-                }
                 // Program = the pre-Take Program, exactly.
                 expectEqual(model.programSceneId, "s2", "\(label): Program is the pre-Take Program")
                 expectEqual(programGraph(model), graphBefore, "\(label): Program's whole scene graph is identical to before the Take")
@@ -390,7 +430,8 @@ extension ShellTests {
                     expectEqual(programPayload(model), payloadBefore, "\(label): and so is the media selection it rides with")
                 }
                 // Preview = the operator's newer choice if they made one, else the pre-Take Preview.
-                let expectedPreview = attempt.remotePreview ?? (previewDuring != "s2" ? previewDuring : "s1")
+                // (A remote cue behind a Take that ended unconfirmed is refused, so it moves nothing.)
+                let expectedPreview = (respawn ? nil : attempt.remotePreview) ?? (previewDuring != "s2" ? previewDuring : "s1")
                 expectEqual(model.previewSceneId, expectedPreview, "\(label): Preview is the newer choice, else the pre-Take Preview")
                 expect(model.sceneExists(model.previewSceneId), "\(label): Preview names a scene that exists")
                 // No sync that follows a failed Take carries a Program change.
@@ -399,6 +440,7 @@ extension ShellTests {
                 expect(received.allSatisfy { $0 == graphBefore },
                        "\(label): every scene sync the core received carries the pre-Take Program (\(received.filter { $0 != graphBefore }.count) did not)")
                 expect(!model.takeInFlight && model.takeBusyRefusal == nil, "\(label): nothing is left busy")
+                expectEqual(core.program, "s2", "\(label): the core's own Program is the pre-Take scene")
                 runs += 1
             }
         }
@@ -999,5 +1041,239 @@ extension ShellTests {
         core.hold = false
         spin(until: { box.result != nil }, limit: 3)
         expectEqual(invoke(surface, "media.rundown.take", ["clip-1", "s3", "L9"]), notCued, "after the Take: the cue sentence again")
+    }
+
+    // ── an ordinary Take whose outcome is unknown ────────────────────────────
+
+    enum UnknownOutcome: String, CaseIterable {
+        case appliedReplyLost = "core applied it, reply lost"
+        case appliedLate = "core applies it late after the timeout"
+        case neverAnswers = "core never answers"
+    }
+
+    /// The Take's request times out. The shell may not guess: (a) no sync carrying a Program change leaves before
+    /// the outcome is known, (b) the core's final Program is what the core itself applied or the pre-Take scene,
+    /// never a third thing, and the shell agrees with it, (c) a Take the core applied is never cut back.
+    @MainActor
+    private static func testUnknownOutcomeIsAskedNeverGuessed() {
+        let probe = mechanismModel(FailingTakeCore())
+        let sourceKey = probe.slots.first { $0.id == 5 }?.sourceKey ?? ""
+        var runs = 0
+        for outcome in UnknownOutcome.allCases {
+            for attempt in takeInvariantAttempts(sourceKey: sourceKey) {
+                let core = FailingTakeCore()
+                let model = mechanismModel(core)               // Program s2, Preview s1
+                let surface = AppModelControlSurface(model: model, box: model.controlSnapshotBox)
+                let label = "unknown outcome, \(outcome.rawValue), \(attempt.label)"
+                let graphBefore = programGraph(model)
+                func cutBacks() -> [String] { core.plainProgramGraphs.filter { $0.contains("\"sceneId\":\"s2\"") } }
+                core.hold = true
+                core.takeError = BridgeError.timeout
+                core.applyThenFail = outcome == .appliedReplyLost
+                let box = runTake(model, wait: false)
+                spin(until: { model.takeInFlight && !core.bodies.isEmpty }, limit: 2)
+                let meanwhile = Meanwhile()
+                attempt.run(model, surface, meanwhile)
+                settle()
+                core.silent = outcome != .appliedReplyLost     // a stalled core does not answer the question either
+                core.hold = false
+                spin(until: { box.result != nil }, limit: 3)
+                spin(until: { meanwhile.waits.allSatisfy { $0() } && !model.takeInFlight }, limit: 3)
+                settle()
+                switch outcome {
+                case .appliedReplyLost:
+                    expectEqual(box.result, .success, "\(label): the core is asked, it took the scene: the Take is adopted")
+                    expectEqual(model.takeStatus, AppModel.takeConfirmedLate, "\(label): and the status says so plainly")
+                case .appliedLate, .neverAnswers:
+                    expectEqual(box.result, .failed(AppModel.takeUnconfirmedStatus), "\(label): no answer: unconfirmed, not failed")
+                    expectEqual(model.takeBusyRefusal, AppModel.takeUnconfirmedBusy, "\(label): edits and Preview stay held")
+                    expect(model.unconfirmedTake != nil && model.canAbandonTake && model.canTake, "\(label): Check Take and Abandon Take are offered")
+                    expectEqual(model.takeButtonTitle, "Check Take", "\(label): the Take button checks")
+                    expectEqual(core.plainProgramGraphs, [], "\(label): (a) no scene sync at all leaves while the outcome is unknown")
+                    expectEqual(model.deleteScene("s3"), AppModel.takeUnconfirmedBusy, "\(label): a scene edit is refused meanwhile")
+                    model.syncScenes(); settle()
+                    expectEqual(core.plainProgramGraphs, [], "\(label): (a) nor when something asks for a sync")
+                    if outcome == .appliedLate {
+                        core.program = "s1"; core.silent = false          // the stalled core gets to the Take now
+                        expectEqual(runTake(model).result, .success, "\(label): Check Take: the core took it, adopted")
+                        expectEqual(model.takeStatus, AppModel.takeConfirmedLate, "\(label): confirmed late")
+                    } else {
+                        expectEqual(runTake(model).result, .failed(AppModel.takeUnconfirmedStatus), "\(label): Check Take: still no answer")
+                        expectEqual(core.plainProgramGraphs, [], "\(label): (a) still nothing sent")
+                        expectEqual(core.program, "s2", "\(label): (b) the core is where it was")
+                        expectEqual(abandon(model), AppModel.abandonedCoreSilent, "\(label): the operator abandons it, the core silent")
+                        core.silent = false
+                    }
+                }
+                spin(until: { meanwhile.waits.allSatisfy { $0() } && !model.takeInFlight }, limit: 3)
+                model.syncScenes()
+                spin(until: { !core.plainProgramGraphs.isEmpty }, limit: 2)
+                settle()
+                expect(model.unconfirmedTake == nil && model.takeBusyRefusal == nil, "\(label): nothing is left busy")
+                if outcome == .neverAnswers {
+                    expectEqual(model.programSceneId, "s2", "\(label): rolled back by the operator's Abandon")
+                    expectEqual(programGraph(model), graphBefore, "\(label): to the pre-Take Program exactly")
+                    expect(core.plainProgramGraphs.allSatisfy { $0 == graphBefore }, "\(label): and only that was ever sent")
+                } else {
+                    expectEqual(model.programSceneId, "s1", "\(label): the shell holds the scene the core took")
+                    expectEqual(cutBacks(), [], "\(label): (c) no sync cut Program back after the core applied the Take")
+                }
+                expect(["s1", "s2"].contains(core.program), "\(label): (b) the core's Program is the taken or the pre-Take scene, never a third")
+                expectEqual(core.program, model.programSceneId, "\(label): (b) and the shell agrees with the core")
+                runs += 1
+            }
+        }
+        expect(runs >= 150, "the unknown-outcome matrix ran (\(runs) combinations)")
+        expect(!AppModel.takeFailureIsDefinite(BridgeError.timeout) && !AppModel.takeFailureIsDefinite(BridgeError.processExited)
+               && !AppModel.takeFailureIsDefinite(SyntheticCoreError()), "a timeout, a core exit and an unclassified error are unknown")
+        expect(AppModel.takeFailureIsDefinite(BridgeError.remote("no")) && AppModel.takeFailureIsDefinite(BridgeError.notRunning),
+               "the core's own refusal and a request never written are definite")
+    }
+
+    // ── remote calls keep their arrival order ────────────────────────────────
+
+    @MainActor
+    private static func testRemoteCallsKeepArrivalOrder() {
+        func heldTake() -> (AppModel, FailingTakeCore, AppModelControlSurface, TakeBox) {
+            let core = FailingTakeCore()
+            let model = mechanismModel(core)                   // Program s2, Preview s1
+            model.scenes.append(SceneDef(id: "two-up", name: "Side by side", layout: "two-up"))
+            core.hold = true
+            let box = runTake(model, wait: false)
+            spin(until: { model.takeInFlight && !core.bodies.isEmpty }, limit: 2)
+            return (model, core, AppModelControlSurface(model: model, box: model.controlSnapshotBox), box)
+        }
+        // "Take, cue next, Take" sent as one burst: the second Take must run AFTER the cue, never refuse and never
+        // run in the gap before it (which would swap the old Program back to air).
+        do {
+            let (model, core, surface, box) = heldTake()
+            let order = Box<[String]>(); order.value = []
+            let results = Box<[String: ControlInvokeResult]>(); results.value = [:]
+            for (name, id, args) in [("cue", "scene.select", ["s3"]), ("take", "transport.take", [])] as [(String, String, [Any?])] {
+                Task { @MainActor in
+                    let result = await surface.invoke(id, args)
+                    order.value?.append(name); results.value?[name] = result
+                }
+                settle(2)
+            }
+            expectEqual(order.value ?? [], [], "both wait while the first Take is out")
+            core.hold = false
+            spin(until: { box.result != nil && order.value?.count == 2 }, limit: 3)
+            expectEqual(order.value ?? [], ["cue", "take"], "the cue applies first, then the remote Take")
+            expectEqual(results.value?["cue"], .appliedPreview("s3"), "the cue was applied")
+            expectEqual(results.value?["take"], .success, "the remote Take ran behind it")
+            expectEqual([model.programSceneId, model.previewSceneId], ["s3", "s1"], "s3 is on Program: the macro did what it says")
+            expectEqual(core.program, "s3", "and at the core")
+        }
+        // Two cues behind one Take apply in the order they arrived, whichever way round, at any release moment.
+        for first in ["s3", "two-up"] {
+            let second = first == "s3" ? "two-up" : "s3"
+            for delayMs in [0, 3, 7, 11, 16, 23] {
+                let (model, core, surface, box) = heldTake()
+                let order = Box<[String]>(); order.value = []
+                for scene in [first, second] {
+                    Task { @MainActor in
+                        _ = await surface.invoke("scene.select", [scene])
+                        order.value?.append(scene)
+                    }
+                    spin(until: { false }, limit: 0.004)
+                }
+                spin(until: { false }, limit: Double(delayMs) / 1000)
+                core.hold = false
+                spin(until: { box.result != nil && order.value?.count == 2 }, limit: 3)
+                expectEqual(order.value ?? [], [first, second], "\(first) then \(second), released after \(delayMs) ms: arrival order")
+                expectEqual(model.previewSceneId, second, "\(first) then \(second): the later cue is the one left in Preview")
+            }
+        }
+        // Bounded, as before: a waiter past the limit leaves the queue and answers the busy reason.
+        let (model, core, surface, box) = heldTake()
+        model.ordinaryTakeWaitLimitNs = 80_000_000
+        expectEqual(invoke(surface, "scene.select", ["s3"]), .fail(AppModelControlSurface.remoteTakeStillRunning), "bounded")
+        core.hold = false
+        spin(until: { box.result != nil }, limit: 3)
+        expectEqual(invoke(surface, "scene.select", ["s3"]), .appliedPreview("s3"), "and the queue is not left blocked")
+    }
+
+    // ── media.rundown.preview answers the busy reason ────────────────────────
+
+    @MainActor
+    private static func testVoltCueAnswersBusyReason() {
+        let core = FailingTakeCore()
+        let model = mechanismModel(core)
+        let surface = AppModelControlSurface(model: model, box: model.controlSnapshotBox)
+        model.ordinaryTakeWaitLimitNs = 80_000_000
+        core.hold = true
+        let box = runTake(model, wait: false)
+        spin(until: { model.takeInFlight }, limit: 2)
+        expectEqual(invoke(surface, "media.rundown.preview", ["clip-1", "s3", "L9"]), .fail(AppModelControlSurface.remoteTakeStillRunning),
+                    "after the bounded wait: the busy reason, not \"must be off Program\"")
+        core.hold = false
+        spin(until: { box.result != nil }, limit: 3)
+        let (pending, _) = layoutTakeModel(script: ["warming"])
+        let pendingSurface = AppModelControlSurface(model: pending, box: pending.controlSnapshotBox)
+        _ = runTake(pending)
+        expectEqual(invoke(pendingSurface, "media.rundown.preview", ["clip-1", "s3", "L9"]), .fail(AppModelControlSurface.remoteGuardedTakePending),
+                    "a pending layout Take: its own sentence")
+        expectEqual(invoke(surface, "media.rundown.preview", ["clip-1", model.programSceneId, ""]),
+                    .fail("The clip scene must be off Program before cueing another clip."), "the Program scene keeps Windows' sentence")
+        let unconfirmed = AppModelControlSurface.remoteTakeUnconfirmed
+        expect(unconfirmed.contains("unconfirmed") && unconfirmed.contains("transport.take") && !unconfirmed.contains("Press"),
+               "the unconfirmed sentence is written for an API caller")
+    }
+
+    // ── Abandon Take asks first (destructive-action rule) ────────────────────
+
+    @MainActor
+    private static func testAbandonTakeAsksFirst() {
+        let (model, core) = layoutTakeModel(script: ["warming"])
+        model.requestAbandonTake()
+        expect(model.pendingConfirm == nil, "inert before there is a Take to abandon")
+        _ = runTake(model)                                     // waits past its first timeout
+        expect(model.canAbandonTake, "precondition: Abandon is offered")
+        let takeId = model.waitingTakeId ?? ""
+        model.requestAbandonTake()
+        expectEqual(model.pendingConfirm?.sentence, AppModel.abandonConfirmSentence, "the click asks, in the main window")
+        expectEqual(model.pendingConfirm?.window, "main", "in the main window")
+        expectEqual(model.pendingConfirm?.action, .abandonTake(takeId), "holding the waiting Take by its id")
+        expect(model.pendingGuardedTake != nil, "and abandons nothing yet")
+        expect(MenuActionRules.rule(.abandonTake(takeId)).confirms && MenuActionRules.rule(.abandonTake(takeId)).refusesRepeat,
+               "it is classified as an action that asks first and never repeats")
+        let sentence = AppModel.abandonConfirmSentence
+        expect(sentence.contains("asked which scene is on Program") && sentence.contains("stays on Program") && sentence.contains("previous Program is restored"),
+               "the sentence says what is checked and both outcomes")
+        model.cancelConfirm()
+        expect(model.pendingGuardedTake != nil && model.pendingConfirm == nil, "Cancel leaves the Take waiting")
+        // Confirmed: it runs, once, for that Take.
+        model.requestAbandonTake()
+        core.programSceneId = "s2"
+        model.confirmPending()
+        spin(until: { model.pendingGuardedTake == nil }, limit: 3)
+        expectEqual(model.takeStatus, AppModel.abandonedNothingChanged, "confirmed: abandoned, with its sentence")
+        // Re-checked at the confirm: a Take that resolved meanwhile is not abandoned, and the confirm is dropped.
+        let (second, secondCore) = layoutTakeModel(script: ["warming"])
+        _ = runTake(second)
+        second.requestAbandonTake()
+        expect(second.pendingConfirm != nil, "precondition: asked")
+        secondCore.script = ["committed"]
+        expectEqual(runTake(second).result, .success, "Check Take confirms it meanwhile")
+        expect(second.pendingConfirm == nil, "the stale confirm is dropped")
+        second.selectedTab = .studio
+        second.takeStatus = ""
+        second.dispatchMenu(.abandonTake("an-older-take"), window: "main", origin: .menuBar)
+        settle()
+        expectEqual(second.takeStatus, AppModel.abandonTakeGone, "a confirm for a Take that is gone does nothing and says so")
+        expectEqual(second.programSceneId, "s1", "Program is untouched")
+        // The same for an unconfirmed ordinary Take.
+        let silent = FailingTakeCore()
+        let third = mechanismModel(silent)
+        silent.takeError = BridgeError.timeout; silent.silent = true
+        _ = runTake(third)
+        third.requestAbandonTake()
+        expectEqual(third.pendingConfirm?.action, third.unconfirmedTake.map { .abandonTake($0.id) }, "an unconfirmed Take is held by its attempt id")
+        silent.silent = false
+        third.confirmPending()
+        spin(until: { third.unconfirmedTake == nil }, limit: 3)
+        expectEqual(third.takeStatus, AppModel.abandonedNothingChanged, "the core answers the previous Program: nothing changed on air")
+        expectEqual(third.programSceneId, "s2", "rolled back")
     }
 }

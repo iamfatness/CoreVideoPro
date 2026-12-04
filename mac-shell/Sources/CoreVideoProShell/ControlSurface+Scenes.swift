@@ -263,11 +263,15 @@ extension AppModelControlSurface {
         + "and scene edits are held. Send transport.take to check that Take, then send this action again."
     /// An ordinary Take that outlasted the bounded wait (its own request timeout).
     static let remoteTakeStillRunning = "A Take is still running. Send this action again when it has finished."
+    /// An ordinary Take the core never answered: nobody knows which scene is on Program.
+    static let remoteTakeUnconfirmed = "A Take is unconfirmed: the media core has not answered, so Preview and scene edits "
+        + "are held. Send transport.take to check that Take, then send this action again."
 
     /// The busy answer for an API caller, or nil when no Take is busy.
     @MainActor
     static func remoteTakeBusyRefusal(_ model: AppModel) -> String? {
         if model.pendingGuardedTake != nil { return remoteGuardedTakePending }
+        if model.unconfirmedTake != nil { return remoteTakeUnconfirmed }
         return model.takeInFlight ? remoteTakeStillRunning : nil
     }
 
@@ -289,9 +293,9 @@ extension AppModelControlSurface {
                                           routes: routes).map { .fail($0) }
         }
         if let refusal = invalid() { return refusal }
-        // #1341 I5: a "Take, then cue next" macro lands its cue behind an ORDINARY Take: wait it out (bounded),
-        // then check everything again against the buses the Take left.
-        await model.waitOutOrdinaryTake()
+        // #1341 I5: a "Take, then cue next" macro lands its cue behind an ORDINARY Take: it waits its turn (bounded,
+        // in arrival order), then everything is checked again against the buses the Take left.
+        return await model.remoteOrdered(waitsForTake: true) {
         if let refusal = invalid() { return refusal }
         // #1335 (Mac): after validation (a malformed request keeps its own answer), before anything moves.
         if let busy = remoteTakeBusyRefusal(model) { return .fail(busy) }
@@ -304,6 +308,7 @@ extension AppModelControlSurface {
             return .fail("Scene '\(sceneId)' was not queued on Preview.")
         }
         return .appliedPreview(sceneId)
+        }
     }
 }
 

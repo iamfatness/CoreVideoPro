@@ -59,10 +59,14 @@ enum MenuConfirmCopy {
         return layers.indices.contains(index) ? layers[index].id : nil
     }
 
+    /// Where the Abandon Take confirm points: the footer's Abandon Take button.
+    static let abandonTakeAnchor = "take:abandon"
+
     static func anchor(for action: MenuAction) -> String {
         switch action {
         case .sceneRemove(let id): return "scene:\(id)"
         case .sourceRemoveFromScene(let sceneId, let index, _): return "layer:\(sceneId):\(index)"
+        case .abandonTake: return abandonTakeAnchor
         default: return ""
         }
     }
@@ -259,6 +263,10 @@ extension AppModel {
             if streamingDesired == on { return refuse(on ? Self.streamAlreadyStarted : Self.streamAlreadyStopped) }
             toggleStreaming()
         case .openWindow(let id): openWindowById?(id)
+        case .abandonTake(let id):
+            // Re-checked at the confirm: the same Take must still be waiting.
+            guard waitingTakeId == id, canAbandonTake else { return refuse(Self.abandonTakeGone) }
+            Task { @MainActor in _ = await self.abandonGuardedTake() }
         case .editLayoutHere:
             // The monitor menu's entry to the in-place editor (the Studio "Edit layout" chip). Closing always works;
             // opening is refused, where the operator is, when there is nothing editable or the menu was in a pop-out.
@@ -344,6 +352,7 @@ extension AppModel {
         // #1335: a layout Take awaiting confirmation is checked with Check Take, never by cueing another scene (the
         // cue would move Preview under its rollback).
         if pendingGuardedTake != nil { return Self.takeAwaitingConfirmation }
+        if unconfirmedTake != nil { return Self.takeUnconfirmedBusy }
         if graphics.playout.layoutPreparing { return Self.takeLayoutPreparing }
         if !sceneExists(programSceneId) { return Self.takeNoProgram }
         if graphics.playout.preparedLayout == nil && sceneId == programSceneId { return Self.takeSceneOnProgram }

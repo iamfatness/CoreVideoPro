@@ -2469,6 +2469,7 @@ final class AppModel: ObservableObject {
         // it holds every scene sync (D10): resolve it now as the epoch-changed outcome (rollback, the
         // owed sync) instead of leaving Program empty until the operator presses Check Take.
         resolvePendingGuardedTakeAfterRestart()
+        resolveUnconfirmedTakeAfterRestart()
         // One-shot: the brand kit is lost on respawn (L18a, gotchas). Sent at
         // launch and on every generation, not only when the operator edits it.
         pushBrandKitNow()
@@ -4750,6 +4751,10 @@ final class AppModel: ObservableObject {
     /// A confirm whose scene was removed, renamed or put on air must not keep its sentence up.
     func dropStaleConfirm() {
         guard let pending = pendingConfirm else { return }
+        if case .abandonTake(let id) = pending.action {
+            if waitingTakeId != id { pendingConfirm = nil }     // that Take is over (or another one waits)
+            return
+        }
         if MenuConfirmCopy.isStale(pending, scenes: scenes.map { (id: $0.id, name: $0.name) }, programSceneId: programSceneId) {
             pendingConfirm = nil
         } else if case .sourceRemoveFromScene(let sceneId, _, _) = pending.action {
@@ -5141,7 +5146,8 @@ final class AppModel: ObservableObject {
     /// on). An ordinary Take does not hold Preview: its rollback keeps the operator's newer Preview choice and
     /// always restores Program (`rollBackTake`).
     var previewMoveRefusal: String? {
-        pendingGuardedTake != nil ? Self.takeAwaitingConfirmation : nil
+        if pendingGuardedTake != nil { return Self.takeAwaitingConfirmation }
+        return unconfirmedTake != nil ? Self.takeUnconfirmedBusy : nil   // an unconfirmed Take holds the same things
     }
 
     /// What automation (auto-direct, Magic Scene) says while its Preview move is held: never a stale status.
@@ -5278,7 +5284,7 @@ final class AppModel: ObservableObject {
     /// CanTake has no quit term (only Record/Stream do).
     var canTake: Bool {
         guard !takeInFlight else { return false }
-        if pendingGuardedTake != nil { return true }
+        if takeAwaitsOutcome { return true }
         return !graphics.playout.layoutPreparing
             && scenes.contains { $0.id == previewSceneId }
             && scenes.contains { $0.id == programSceneId }
@@ -5286,7 +5292,7 @@ final class AppModel: ObservableObject {
     }
 
     /// "Check Take" while a guarded Shot Layout Take awaits its receipt.
-    var takeButtonTitle: String { pendingGuardedTake != nil ? "Check Take" : "Take" }
+    var takeButtonTitle: String { takeAwaitsOutcome ? "Check Take" : "Take" }
 
     /// The one Take entry (button, and later keyboard / Companion): a port of
     /// `TransportCoordinator.TakeAsync`. Swaps Program/Preview, sends
@@ -5305,17 +5311,160 @@ final class AppModel: ObservableObject {
     func take() async -> TakeResult {
         if takeInFlight { return .failed("A Take is already in progress.") }
         takeInFlight = true
-        let result = pendingGuardedTake != nil ? await resolveGuardedTake() : await beginTake()
+        let result: TakeResult
+        if pendingGuardedTake != nil { result = await resolveGuardedTake() }
+        else if let unconfirmed = unconfirmedTake { result = await settleUnknownTake(unconfirmed, cause: nil) }   // Check Take
+        else { result = await beginTake() }
         takeInFlight = false
         takeEnded()
         return result
     }
 
+    // ── an ordinary Take whose outcome is UNKNOWN ────────────────────────────
+
+    /// An ordinary Take whose request ended without the core's answer (timeout, lost reply, core exit) and the core
+    /// could not be asked either. Nobody knows which scene is on Program, so nothing is guessed: it holds exactly
+    /// what a pending layout Take holds (edits, Preview moves, every scene sync) and offers Check Take and Abandon
+    /// Take. A new core generation resolves it as the layout path does (`resolveTakeAfterCoreRestart`).
+    @Published var unconfirmedTake: TakeAttempt? {
+        didSet { if (unconfirmedTake == nil) != (oldValue == nil) { takeBusyChanged() } }
+    }
+
+    /// A Take is waiting for an outcome only the core can give (a layout Take's receipt, or an unconfirmed Take).
+    var takeAwaitsOutcome: Bool { pendingGuardedTake != nil || unconfirmedTake != nil }
+    /// The waiting Take's identity, held by a confirm so it can never act on a later Take.
+    var waitingTakeId: String? { pendingGuardedTake?.request.operationId ?? unconfirmedTake?.id }
+
+    static let takeUnconfirmedBusy = "A Take is unconfirmed. Press Check Take first."
+    static let takeConfirmedLate = "Take confirmed late. Program is updated."
+    static let takeUnconfirmedStatus =
+        "Take unconfirmed. The core has not answered, so it is not known which scene is on Program. Press Check Take, or Abandon Take."
+
+    /// Is this failure of the Take's request a definite "the core did not take it"? Only an answer from the core
+    /// (its error result) or a request that was never written. A timeout, a lost reply and a core exit are unknown.
+    static func takeFailureIsDefinite(_ error: Error) -> Bool {
+        guard let bridge = error as? BridgeError else { return false }
+        switch bridge {
+        case .remote, .notRunning: return true
+        default: return false
+        }
+    }
+
+    /// One request, normal timeout: the scene the core has on Program, or nil when it does not answer. Requests are
+    /// answered in the order they were written, so an answer here comes after the Take batch was handled.
+    func askCoreProgramScene() async -> String? {
+        guard let snapshot = try? await outputRequest(["type": "media-core-sync", "elapsedMs": elapsedMs(), "commands": []])["snapshot"] as? JSONObject
+        else { return nil }
+        return snapshot["sceneId"] as? String
+    }
+
+    /// Decides an ordinary Take of unknown outcome by asking the core, never by guessing: on the attempted scene
+    /// the Take happened (adopt it, no cut back); on any other scene it did not (roll back); no answer: stay
+    /// unconfirmed and busy. `cause` is the Take's own failure (nil for Check Take).
+    private func settleUnknownTake(_ attempt: TakeAttempt, cause: Error?) async -> TakeResult {
+        let coreScene = await askCoreProgramScene()
+        if let coreScene, !attempt.keepProgram, attempt.taken != attempt.previousProgram, coreScene == attempt.taken {
+            unconfirmedTake = nil
+            takeStatus = Self.takeConfirmedLate
+            ShellLog.write("take: confirmed late program=\(attempt.taken)")
+            syncSpine()
+            return .success
+        }
+        if coreScene != nil {
+            unconfirmedTake = nil
+            let keptPreview = rollBackTake(attempt)
+            let failure = "Take was not confirmed; previous local Program restored"
+                + (keptPreview ? " (your newer Preview choice was kept). " : ". ")
+                + "Verify live output before retrying." + (cause.map { " \($0.localizedDescription)" } ?? "")
+            takeStatus = failure
+            pushWarning(failure)
+            return .failed(failure)
+        }
+        if unconfirmedTake == nil {
+            unconfirmedTake = attempt
+            ShellLog.write("take: unconfirmed attempted=\(attempt.taken) previous=\(attempt.previousProgram)")
+            pushWarning(Self.takeUnconfirmedStatus)
+        }
+        takeStatus = Self.takeUnconfirmedStatus
+        return .failed(Self.takeUnconfirmedStatus)
+    }
+
+    /// Abandon Take for an unconfirmed ordinary Take: the same three outcomes as the layout path.
+    func abandonUnconfirmedTake(_ attempt: TakeAttempt) async -> String {
+        takeInFlight = true
+        let coreScene = await askCoreProgramScene()
+        let outcome: String
+        if let coreScene, coreScene == attempt.taken, attempt.taken != attempt.previousProgram {
+            outcome = Self.abandonedTakeHappened
+        } else {
+            rollBackTake(attempt)
+            outcome = coreScene == nil ? Self.abandonedCoreSilent : Self.abandonedNothingChanged
+        }
+        unconfirmedTake = nil
+        ShellLog.write("take: abandoned unconfirmed attempted=\(attempt.taken) outcome=\(coreScene == nil ? "core-silent" : outcome == Self.abandonedTakeHappened ? "adopted" : "rolled-back")")
+        takeInFlight = false
+        takeEnded()
+        return outcome
+    }
+
+    /// A new core generation cannot have taken it: roll back (the handshake's scene sync carries the result).
+    func resolveUnconfirmedTakeAfterRestart() {
+        guard let attempt = unconfirmedTake, !takeInFlight else { return }
+        unconfirmedTake = nil
+        rollBackTake(attempt)
+        takeStatus = "Core restarted. The Take was not confirmed; previous Program restored."
+        takeEnded()
+    }
+
+    // ── remote calls keep their order around a Take ──────────────────────────
+
+    private struct RemoteWaiter { let id: Int; let waitsForTake: Bool; let resume: CheckedContinuation<Bool, Never> }
+    private var remoteWaiters: [RemoteWaiter] = []
+    private var remoteTurnHeld = false
+    private var remoteWaiterSeq = 0
+    private var ordinaryTakeRunning: Bool { takeInFlight && !takeAwaitsOutcome }
+
+    /// Runs `body` in ARRIVAL order with the other ordered remote calls (#1341): a cue that arrives during an
+    /// ordinary Take waits for it to end; two cues behind one Take apply in the order they arrived; a remote Take
+    /// that arrives while cues wait goes behind them. The wait is bounded (`ordinaryTakeWaitLimitNs`): past it the
+    /// call runs anyway and answers the busy reason. A layout Take or an unconfirmed Take is never waited for.
+    func remoteOrdered<T>(waitsForTake: Bool, _ body: () async -> T) async -> T {
+        var holdsTurn = true
+        if remoteTurnHeld || !remoteWaiters.isEmpty || (waitsForTake && ordinaryTakeRunning) {
+            remoteWaiterSeq += 1
+            let id = remoteWaiterSeq, limit = ordinaryTakeWaitLimitNs
+            holdsTurn = await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+                remoteWaiters.append(RemoteWaiter(id: id, waitsForTake: waitsForTake, resume: continuation))
+                Task { @MainActor [weak self] in
+                    try? await Task.sleep(nanoseconds: limit)
+                    guard let self, let index = self.remoteWaiters.firstIndex(where: { $0.id == id }) else { return }
+                    self.remoteWaiters.remove(at: index).resume.resume(returning: false)   // bounded: out of the queue
+                }
+            }
+        } else {
+            remoteTurnHeld = true
+        }
+        let result = await body()
+        if holdsTurn { remoteTurnHeld = false; resumeRemoteWaiters() }
+        return result
+    }
+
+    /// Hands the turn to the first waiter, when nothing holds it and (for a cue) no ordinary Take is running.
+    private func resumeRemoteWaiters() {
+        guard !remoteTurnHeld, let first = remoteWaiters.first else { return }
+        if first.waitsForTake && ordinaryTakeRunning { return }
+        remoteWaiters.removeFirst()
+        remoteTurnHeld = true
+        first.resume.resume(returning: true)
+    }
+
     /// The end of a Take, on every path: nothing busy any more, so the attempt is closed, the one scene sync owed
     /// while it was busy is sent, and remote calls that waited it out go on. A no-op while still busy.
     func takeEnded() {
-        guard !takeInFlight, pendingGuardedTake == nil else { return }
+        if !takeInFlight { resumeRemoteWaiters() }      // also when a Take stays pending: a waiting cue gets its answer
+        guard !takeInFlight, !takeAwaitsOutcome else { return }
         activeTake = nil
+        dropStaleConfirm()                              // a confirm asked for a Take that is over
         runOwedSceneSync()
     }
 
@@ -5323,19 +5472,14 @@ final class AppModel: ObservableObject {
     func beginTakeOperation() { takeInFlight = true }
     func endTakeOperation() { takeInFlight = false; takeEnded() }
 
-    /// Remote cues wait out an ORDINARY Take instead of failing a "Take, then cue next" macro (#1341 I5): bounded
-    /// by the Take's own request timeout (6 s, MediaCoreBridge.request) plus a margin. Returns at once when no
-    /// ordinary Take is in flight; a guarded layout Take is never waited for (it can stay pending indefinitely).
-    func waitOutOrdinaryTake() async {
-        var waited: UInt64 = 0
-        while takeInFlight, pendingGuardedTake == nil, waited < ordinaryTakeWaitLimitNs {
-            try? await Task.sleep(nanoseconds: Self.ordinaryTakeWaitStepNs)
-            waited += Self.ordinaryTakeWaitStepNs
-        }
-    }
-    /// The bound of that wait (an instance value so a test can shorten it).
+    /// The bound of a remote call's wait behind an ordinary Take (`remoteOrdered`): the Take's own request timeout
+    /// (6 s, MediaCoreBridge.request) plus a margin. An instance value so a test can shorten it.
     var ordinaryTakeWaitLimitNs: UInt64 = 6_500_000_000
-    static let ordinaryTakeWaitStepNs: UInt64 = 20_000_000
+
+    /// Windows' sentence (TransportCoordinator.cs:229), which keeps the operator's choice with the core offline,
+    /// plus what that means when the core returns: its first scene sync loads this shell's Program.
+    static let takeOfflineStatus = "Program selected locally; Take was not sent because the media core is offline. "
+        + "This scene will go to Program when the core returns."
 
     private func beginTake() async -> TakeResult {
         func refuse(_ text: String) -> TakeResult { takeStatus = text; return .failed(text) }
@@ -5371,7 +5515,7 @@ final class AppModel: ObservableObject {
             }
             sceneSyncTask?.cancel()
             sceneSyncRequestCount += 1
-            let offline = "Program selected locally; Take was not sent because the media core is offline."
+            let offline = Self.takeOfflineStatus
             takeStatus = offline
             return .failed(offline)
         }
@@ -5423,7 +5567,11 @@ final class AppModel: ObservableObject {
             syncSpine()   // the buses swapped: the source set follows
             return .success
         } catch {
-            // Refused, timed out, errored, or the core went away mid-Take: Program goes back, always.
+            // The outcome is UNKNOWN (timeout, lost reply, core exit): the core may have applied the Take, or may
+            // still apply it. Ask it; never roll back on a guess (a rollback sync after a late apply is a cut
+            // nobody asked for).
+            if !Self.takeFailureIsDefinite(error) { return await settleUnknownTake(attempt, cause: error) }
+            // The core answered no, or the request was never written: Program goes back, always.
             let keptPreview = rollBackTake(attempt)
             let failure = "Take was not confirmed; previous local Program restored"
                 + (keptPreview ? " (your newer Preview choice was kept). " : ". ")
@@ -5753,7 +5901,7 @@ final class AppModel: ObservableObject {
         // #1341: ANY busy Take holds it. During a Take the local Program is the ATTEMPTED scene; a plain scene
         // sync sent now would put it on air as a cut whether or not the Take then fails. The one owed sync runs
         // when the Take ends (`takeEnded`), carrying the confirmed or the rolled-back state.
-        if takeInFlight || pendingGuardedTake != nil { owedSceneSync = true; return }
+        if takeInFlight || takeAwaitsOutcome { owedSceneSync = true; return }
         let batch = sceneSyncBatch()
         guard !batch.isEmpty else { return }
         do {
@@ -7304,6 +7452,7 @@ final class AppModel: ObservableObject {
     var takeBusyRefusal: String? {
         if takeInFlight { return Self.takeRunning }
         if pendingGuardedTake != nil { return Self.takeAwaitingConfirmation }
+        if unconfirmedTake != nil { return Self.takeUnconfirmedBusy }
         return nil
     }
 

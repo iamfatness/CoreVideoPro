@@ -41,6 +41,8 @@ struct GraphicsLayoutTakeRequest: Equatable {
 /// One Take, from its local bus swap to its end: what Program was before it, so a failed, refused or abandoned
 /// Take can put exactly that back (`AppModel.rollBackTake`), whatever happened while it was busy.
 struct TakeAttempt {
+    /// This attempt's identity (a confirm holds it, so it can never act on a later Take).
+    let id = UUID().uuidString
     let guarded: Bool
     let keepProgram: Bool
     let previousProgram: String
@@ -165,7 +167,21 @@ extension AppModel {
         "Take abandoned. The core did not answer, so the previous Program is restored here and will be sent to the core when it returns."
 
     /// Offered once a guarded Take has waited past its first timeout (`guardedTakeTimedOut`) and is not being checked.
-    var canAbandonTake: Bool { pendingGuardedTake != nil && !takeInFlight && guardedTakeTimedOut }
+    var canAbandonTake: Bool {
+        !takeInFlight && ((pendingGuardedTake != nil && guardedTakeTimedOut) || unconfirmedTake != nil)
+    }
+
+    static let abandonConfirmSentence = "Abandon this Take? The core is asked which scene is on Program. If it took the "
+        + "scene, the scene stays on Program. If it did not, or does not answer, the previous Program is restored here."
+    static let abandonTakeGone = "That Take is no longer waiting, so nothing was abandoned."
+
+    /// The footer button: asks first, in the main window, and holds the waiting Take by its id. Inert until Abandon
+    /// is offered. Confirming runs `dispatchMenu(.abandonTake)`, which re-checks the Take at the click.
+    func requestAbandonTake() {
+        guard canAbandonTake, let id = waitingTakeId else { return }
+        requestConfirm(PendingConfirm(anchor: MenuConfirmCopy.abandonTakeAnchor, window: "main", sentence: Self.abandonConfirmSentence,
+                                      action: .abandonTake(id), target: id, origin: .menuBar))
+    }
 
     /// The operator's way out of a guarded Take the core never answers (only a terminal receipt clears it
     /// otherwise). It asks the core which scene is on Program and resolves by that, never by a guess:
@@ -175,6 +191,10 @@ extension AppModel {
     @discardableResult
     func abandonGuardedTake() async -> String {
         func say(_ text: String) -> String { takeStatus = text; studioCommandStatus = text; return text }
+        if let attempt = unconfirmedTake, pendingGuardedTake == nil {
+            guard canAbandonTake else { return say(Self.takeRunning) }
+            return say(await abandonUnconfirmedTake(attempt))
+        }
         guard let pending = pendingGuardedTake else { return say(Self.abandonUnavailable) }
         guard canAbandonTake else { return say(takeInFlight ? Self.takeRunning : Self.abandonTooEarly) }
         beginTakeOperation()                // no Check Take, no scene sync, no edit while the core is asked

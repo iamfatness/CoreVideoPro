@@ -59,7 +59,9 @@ extension AppModel {
 
     func previewVoltRundownClip(_ key: String, scene sceneId: String, route: String) -> ControlInvokeResult {
         guard let clip = voltRundownClip(key) else { return .fail("The staged clip is missing. Send it from Volt again.") }
-        if cueProgramRefusal(editing: sceneId) != nil {   // #1335: the one cue guard (Program scene or a Take running)
+        // #1341: a busy Take answers the busy reason (what state, what to do), never "must be off Program".
+        if let busy = AppModelControlSurface.remoteTakeBusyRefusal(self) { return .fail(busy) }
+        if cueProgramRefusal(editing: sceneId) != nil {   // #1335: the one cue guard (the Program scene)
             return .fail("The clip scene must be off Program before cueing another clip.")
         }
         guard !Self.isSoloScene(sceneId), scenes.contains(where: { $0.id == sceneId }),

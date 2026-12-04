@@ -671,11 +671,12 @@ struct FooterTransportGroup: View {
                 // #1341 I3: the way out of a Shot Layout Take the core never confirms. Offered only after Check
                 // Take has timed out once; inside the fixed slot, so the transport does not shift.
                 // Always in the tree (never a structural change in the transport): invisible and inert until then.
-                Button("Abandon Take") { Task { await model.abandonGuardedTake() } }
+                Button("Abandon Take…") { model.requestAbandonTake() }   // asks first, in this window
                     .buttonStyle(.plain)
                     .font(.grotesk(10, .semibold)).foregroundStyle(Studio.amber)
-                    .help("Stop waiting for the core. Asks the core which scene is on Program and says what happened.")
-                    .accessibilityLabel("Abandon the Shot Layout Take")
+                    .help("Stop waiting for the core. You are asked to confirm; then the core is asked which scene is on Program.")
+                    .accessibilityLabel("Abandon the waiting Take")
+                    .confirmAnchor(MenuConfirmCopy.abandonTakeAnchor)
                     .opacity(model.canAbandonTake ? 1 : 0)
                     .disabled(!model.canAbandonTake)
                     .allowsHitTesting(model.canAbandonTake)

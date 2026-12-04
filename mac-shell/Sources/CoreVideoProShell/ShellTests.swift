@@ -3109,8 +3109,11 @@ enum ShellTests {
         // Offline: no bridge and no seam.
         let offline = sceneEditModel()
         let off = runTake(offline)
-        expectEqual(off.result, .failed("Program selected locally; Take was not sent because the media core is offline."),
-                    "offline is not reported as on-air success")
+        expectEqual(off.result, .failed("Program selected locally; Take was not sent because the media core is offline. "
+                                        + "This scene will go to Program when the core returns."),
+                    "offline is not reported as on-air success, and says what happens when the core returns")
+        expectEqual(offline.takeStatus, AppModel.takeOfflineStatus, "said on the footer at the time")
+        expect(offline.unconfirmedTake == nil && offline.takeBusyRefusal == nil, "nothing is left busy: the choice stands")
         expectEqual(offline.programSceneId, "s1", "Windows keeps the local selection offline")
     }
 

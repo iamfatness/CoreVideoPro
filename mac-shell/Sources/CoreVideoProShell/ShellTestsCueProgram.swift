@@ -270,7 +270,8 @@ extension ShellTests {
         model.ordinaryTakeWaitLimitNs = 60_000_000            // #1341 I5: the cue waits out the Take, bounded
         let box = holdTake(model, core)                       // locally: Program s1, Preview s2
         expectRefusedChangesNothing(model, sent: { sceneSyncsSent(core.bodies) }, "Volt under a Take") {
-            expectEqual(invoke(surface, "media.rundown.preview", ["clip-1", "s3", "L9"]), volt, "an off-air scene under a Take")
+            expectEqual(invoke(surface, "media.rundown.preview", ["clip-1", "s3", "L9"]),
+                        .fail(AppModelControlSurface.remoteTakeStillRunning), "an off-air scene under a Take: the busy reason")
         }
         releaseTake(core, box)
         expectEqual(invoke(surface, "media.rundown.preview", ["clip-1", "s3", "L9"]), .appliedPreview("s3"),
@@ -378,7 +379,7 @@ extension ShellTests {
         }
         expectRefusedChangesNothing(model, sent: sent, "Volt, pending") {
             expectEqual(invoke(surface, "media.rundown.preview", ["clip-1", "s3", "L9"]),
-                        .fail("The clip scene must be off Program before cueing another clip."), "Volt refused (Windows VoltClipTakeBusy)")
+                        .fail(AppModelControlSurface.remoteGuardedTakePending), "Volt refused with the busy reason")
         }
         expectRefusedChangesNothing(model, sent: sent, "share cue, pending") {
             expectEqual(model.cueScreenShareScene(promisedSceneId: "s3"), busy, "share cue refused through the same predicate")
