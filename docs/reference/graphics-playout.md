@@ -2452,14 +2452,32 @@ question queue saved on the row in the show file** and the operator types or pas
 - **Paste** (`GraphicsQuestionQueue.Parse`): one question per line, blank lines skipped; "Name: question" splits on the first ": " only
   when the part before it is at most 40 characters and has no "?", otherwise the whole line is the question. A line whose question is
   longer than fits on air is left out and named ("Line 3 is longer than fits on air (256 bytes)."), never cut.
-- **Show** is the row's normal Show (`graphics.row.toggle`): before it, `PrepareQuestionShowAsync` loads the first waiting question
-  onto the row if none is loaded (a loaded one is shown again, never skipped); nothing waiting and no text on the row = refused on the row
-  ("has no questions waiting. Add one in its DATA card.").
-- **Next** (`NextQuestionAsync`) loads the next waiting question onto the row. Off air that is all; on air the row's text changes and
-  Program waits for Update (amber, no entrance replay), like every row edit; a cued copy follows at once. Nothing waiting = refused, and
-  Next is disabled with "No more questions waiting." It never loops.
-- **Answered.** A question loaded onto the row (by Show or Next) is `answered`: it leaves the waiting list and stays in the show file, so
-  a reload never brings it back. There is no answered-history UI.
+- **Show and Cue: one funnel** (fix round 1). Every Show and Cue of the Q&A row goes through the playout service's `PlayInAsync` /
+  `ToPreviewAsync`, and a shot layout through `CueLayoutAsync`. With the local queue in use (`GraphicsPlayoutService.LocalQuestions`,
+  bound by the shell to `OhgShow is null`), each passes `QuestionGuardAsync` first. That covers the rail toggle and F-key
+  (`graphics.row.toggle`), Manage's Show (`graphics.playIn`), Cue (`graphics.toPreview`, the rail's Ctrl+click and Ctrl+F), the
+  hosts without a control surface (`GraphicsPlayoutActions.DirectAsync`), and a shot layout naming the row (refused whole before anything
+  is staged).
+  - The guard loads the first waiting question onto the row if none is loaded (`PrepareQuestionShowAsync`; a loaded one is shown again,
+    never skipped).
+  - With nothing to show (no question loaded or waiting, and no text on the row), the Show or Cue is refused on the row ("has no questions
+    waiting. Add one in its DATA card."), so an empty plate never goes up.
+  - **Scene ties are the gap.** An "Only in" tie arms the row's hidden instance with the row's current text in the core, and the cut
+    shows it without passing the funnel. A tied Q&A row with nothing loaded can therefore enter with an empty plate. Load a question
+    first (Next, or a Show), or don't tie the Q&A row.
+- **Next** (`NextQuestionAsync`) loads the next waiting question onto the row.
+  - Off air, that is all it does.
+  - On air, the row's text changes and Program waits for Update (amber, no entrance replay), like every row edit; a cued copy follows at
+    once.
+  - A loaded question that never reached Program goes back to the front of the waiting list, unanswered, so pressing Next twice never
+    loses a question. Off air, two Nexts therefore alternate between the first two questions; to pass one over, delete or reorder it.
+  - Nothing waiting = refused, and Next is disabled with "No more questions waiting." It never loops back to an answered question.
+- **Answered** (fix round 1, coordinator ruling). A question is `answered` only when it reaches Program:
+  - an accepted Show of the row carrying it;
+  - an accepted `graphics.row.update` that carries it on air;
+  - or Program showing its text, seen in a snapshot (`ObserveQuestionAir`), which covers a Take of its cue and a tie entry.
+  `currentId` means "loaded". An answered question leaves the waiting list and stays in the show file, so a reload never brings it back;
+  a loaded, unaired one is still there after a reload. There is no answered-history UI.
 - **Text on the row** is written as the OHG path writes it (`QuestionFields`: `name` = the question, `title` = "from {asker}"); the
   queue's limits keep both under that clip, so it never cuts a local question. The OHG path and its clip are unchanged.
 - **The DATA card** (`GraphicsRailData.Questions.cs`, words and rules in `GraphicsRailQuestions`): the line for the row ("On the row: …"),

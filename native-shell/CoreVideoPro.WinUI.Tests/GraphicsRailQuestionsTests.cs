@@ -22,7 +22,6 @@ public sealed class GraphicsRailQuestionsTests
     {
         var row = QaRow(Queue("Ada asks?"));
         Assert.False(GraphicsRailQuestions.UsesLocalQueue(row, ohgConfigured: true));
-        Assert.False(GraphicsRailQuestions.PreparesShow(row, ohgConfigured: true)); // the toggle path never loads from the queue with OHG on
         // The approval card's words and its rebuild signature are the pre-8.3 ones; the local queue is not part of it.
         Assert.Equal("Question approval · 1 waiting", GraphicsRailDataBehavior.QueueHeader(new GraphicsFeedQuestion("Why?", "from Ada")));
         Assert.Equal("Question approval · none waiting", GraphicsRailDataBehavior.QueueHeader(null));
@@ -35,10 +34,8 @@ public sealed class GraphicsRailQuestionsTests
     {
         var row = QaRow();
         Assert.True(GraphicsRailQuestions.UsesLocalQueue(row, ohgConfigured: false));
-        Assert.True(GraphicsRailQuestions.PreparesShow(row, ohgConfigured: false));
         var headline = row with { Id = "headline", Feed = GraphicsPlaylistRow.HeadlineFeed };
         Assert.False(GraphicsRailQuestions.UsesLocalQueue(headline, false));
-        Assert.False(GraphicsRailQuestions.PreparesShow(headline, false));
         // The local card rebuilds when the queue changes, never on the OHG offer.
         Assert.NotEqual(GraphicsRailQuestions.BodySignature(row, false, null, 0), GraphicsRailQuestions.BodySignature(QaRow(Queue("Why?")), false, null, 0));
         Assert.Equal(GraphicsRailQuestions.BodySignature(row, false, null, 0), GraphicsRailQuestions.BodySignature(row, false, new GraphicsFeedQuestion("x", ""), 5));
@@ -53,7 +50,7 @@ public sealed class GraphicsRailQuestionsTests
         Assert.Equal("Questions · 3 waiting", GraphicsRailQuestions.Header(Queue("A?", "B?", "C?")));
         Assert.False(GraphicsRailQuestions.NextEnabled(null));
         Assert.True(GraphicsRailQuestions.NextEnabled(Queue("Why?")));
-        var (shown, _) = Queue("Why?").Advance();
+        var shown = Queue("Why?").Advance().Queue.MarkAired()!;
         Assert.False(GraphicsRailQuestions.NextEnabled(shown));
         Assert.Equal("Questions · none waiting", GraphicsRailQuestions.Header(shown));
         Assert.Equal("No more questions waiting. Add or paste more below.", GraphicsRailQuestions.NextHint(shown));

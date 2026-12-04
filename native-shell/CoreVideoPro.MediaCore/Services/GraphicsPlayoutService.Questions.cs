@@ -7,15 +7,101 @@ namespace CoreVideoPro.MediaCore.Services;
 /// row from its local queue (<see cref="GraphicsPlaylistRow.Questions"/>, saved in the show file):
 /// <list type="bullet">
 /// <item>Add / paste / reorder / delete edit the queue (<see cref="AddQuestionsAsync"/>, <see cref="MoveQuestionAsync"/>, <see cref="RemoveQuestionAsync"/>).</item>
-/// <item>Show is the row's normal Show. Before it, <see cref="PrepareQuestionShowAsync"/> loads the first waiting question onto the row when
-/// none is loaded yet (a question already on the row is shown again, never skipped).</item>
+/// <item>Fix round 1: every Show and Cue of the row funnels through <see cref="QuestionGuardAsync"/> (<see cref="PlayInAsync"/>,
+/// <see cref="ToPreviewAsync"/>, <see cref="CueLayoutAsync"/>): when no question is on the row yet the first waiting one is loaded first
+/// (<see cref="PrepareQuestionShowAsync"/>; a question already on the row is shown again, never skipped), and with nothing to show the
+/// Show or Cue is refused, never an empty plate. Scene ties arm the row's own text in the core and do not pass the funnel (documented).</item>
 /// <item>Next (<see cref="NextQuestionAsync"/>) loads the next waiting question onto the row. Off air that is all; on air the row's text
 /// changes and Program waits for Update (the amber state, no entrance replay), as every row edit does.</item>
 /// </list>
-/// A question loaded onto the row is answered: it leaves the waiting list and stays in the show file. Nothing loops.</summary>
+/// Fix round 1 (coordinator ruling): a question is answered only when it reaches Program: after an accepted Show of the row carrying it,
+/// an accepted Update that carries it, or a Take (or any other path) that puts it on Program, seen in the observed Program text
+/// (<see cref="ObserveQuestionAir"/>). A loaded question that never aired goes back to the front of the waiting list when Next replaces it.
+/// Answered questions stay in the show file and never come back. Nothing loops.</summary>
 public sealed partial class GraphicsPlayoutService
 {
     private const string NoQuestionRow = "There is no Q&A question row. Add it in Graphics, Manage.";
+    /// <summary>True while the Q&amp;A row runs from its local queue: OHG is not configured (the shell binds <c>StudioViewModel.OhgShow is null</c>).
+    /// Null or false = the OHG path, unchanged: no Show or Cue touches the queue.</summary>
+    public Func<bool>? LocalQuestions { get; set; }
+    private bool UsesLocalQuestions => LocalQuestions?.Invoke() == true;
+    private Task _questionAired = Task.CompletedTask;
+    /// <summary>Re-entry guard and the last attempt (question id + Program revision): a library save raises Changed, which observes again
+    /// synchronously; neither a nested nor a repeated attempt for the same airing may start another save.</summary>
+    private bool _questionAirBusy;
+    private string _questionAirAttempt = "";
+    /// <summary>The answered-mark save started by <see cref="ObserveQuestionAir"/> (tests await it).</summary>
+    internal Task QuestionAiredForTests => _questionAired;
+
+    /// <summary>The one funnel every Show and Cue of the Q&amp;A row passes (fix round 1): with the local queue in use, loads the first waiting
+    /// question when none is on the row; null = go ahead, else the refusal (nothing to show: never an empty plate). Any other row, or OHG on:
+    /// null, untouched.</summary>
+    private async Task<string?> QuestionGuardAsync(string rowId) =>
+        UsesLocalQuestions && Row(rowId) is { Feed: GraphicsPlaylistRow.QuestionFeed } ? await PrepareQuestionShowAsync(rowId, refreshCue: false) : null;
+
+    /// <summary>The question on the Q&amp;A row reached Program: mark it answered (saved). Only when the row still carries it (its text is that
+    /// question's) and, when given, Program's text is too. No-op otherwise.</summary>
+    private async Task MarkQuestionAiredAsync(string rowId, string? programName = null)
+    {
+        if (!UsesLocalQuestions || Row(rowId) is not { Feed: GraphicsPlaylistRow.QuestionFeed, Questions: { Current: { Answered: false } current } queue } row) return;
+        var carried = QuestionFields(current.Text, current.Asker ?? "")[GraphicsPlaylistEntry.NameVariable];
+        if (FieldString(row, GraphicsPlaylistEntry.NameVariable) != carried || programName is not null && programName != carried) return;
+        if (queue.MarkAired() is not { } aired) return;
+        if (await _library.SavePlaylistAsync([.. Playlist.Select(r => r.Id == row.Id ? r with { Questions = aired } : r)])) Changed?.Invoke(this, EventArgs.Empty);
+    }
+
+    /// <summary>From <see cref="Observe"/>: a Take, a scene tie or any path that put the row's current question on Program answers it. One
+    /// attempt at a time, never while the library is saving (its Changed brings the next snapshot, so the mark follows), and once per question
+    /// and Program revision, so a refused save never loops.</summary>
+    private void ObserveQuestionAir(NativeGraphicsState state)
+    {
+        if (!UsesLocalQuestions || _questionAirBusy || _library.Busy || FeedRow(GraphicsPlaylistRow.QuestionFeed) is not { Questions.Current: { Answered: false } current } row) return;
+        if (state.Instances.FirstOrDefault(i => i.InstanceId == InstanceIdFor(row.Id, "")) is not { ProgramFields.Name: var name } instance || !IsOnProgram(instance)) return;
+        var attempt = current.Id + "|" + instance.ProgramRevision;
+        if (attempt == _questionAirAttempt) return;
+        _questionAirAttempt = attempt;
+        _questionAired = MarkAiredSafelyAsync(row.Id, name);
+    }
+
+    private async Task MarkAiredSafelyAsync(string rowId, string programName)
+    {
+        _questionAirBusy = true;
+        try { await MarkQuestionAiredAsync(rowId, programName); }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { Status = "The question on air could not be marked answered: " + ex.Message; }
+        finally { _questionAirBusy = false; }
+    }
+
+    /// <summary>Show (fix round 1 funnel): the Q&amp;A row with the local queue loads its question first, or is refused; an accepted Show answers it.</summary>
+    public async Task<NativeGraphicsOperationResult> PlayInAsync(GraphicsPlaylistEntry entry, CancellationToken cancellation = default)
+    {
+        if (await QuestionGuardAsync(entry.RowId) is { } refused) return Refuse(refused);
+        var shown = await PlayInCoreAsync(entry, cancellation);
+        if (shown.Accepted) await MarkQuestionAiredAsync(entry.RowId);
+        return shown;
+    }
+
+    /// <summary>Cue (fix round 1 funnel): the Q&amp;A row with the local queue loads its question first, or is refused. A cue answers nothing;
+    /// the Take that carries it does (<see cref="ObserveQuestionAir"/>).</summary>
+    public async Task<NativeGraphicsOperationResult> ToPreviewAsync(GraphicsPlaylistEntry entry, CancellationToken cancellation = default) =>
+        await QuestionGuardAsync(entry.RowId) is { } refused ? Refuse(refused) : await ToPreviewCoreAsync(entry, cancellation);
+
+    /// <summary>Update on air; when it carries the Q&amp;A row's current question to Program, that question is answered.</summary>
+    public async Task<NativeGraphicsOperationResult> UpdateRowOnAirAsync(string rowId, CancellationToken cancellation = default)
+    {
+        var updated = await UpdateRowOnAirCoreAsync(rowId, cancellation);
+        if (updated.Accepted) await MarkQuestionAiredAsync(rowId);
+        return updated;
+    }
+
+    /// <summary>A shot layout that names the Q&amp;A row passes the same funnel before anything is staged (refused whole when it has nothing to show).</summary>
+    private async Task<string?> LayoutQuestionGuardAsync(string layoutId)
+    {
+        await _library.LoadAsync();
+        if (Layout(layoutId) is not { } layout) return null;
+        foreach (var rowId in layout.RowIds)
+            if (await QuestionGuardAsync(rowId) is { } refused) return $"{layout.Name}: {refused}";
+        return null;
+    }
 
     /// <summary>The template a new Q&amp;A row uses: the show pack's Q&amp;A question template (<c>{pack}-qa-question</c>, the pack naming rule
     /// tile names follow too) when the show's pack (<see cref="GraphicsTileNames.ShowPack"/>) ships one; otherwise the lower third the OHG
@@ -74,34 +160,36 @@ public sealed partial class GraphicsPlayoutService
 
     /// <summary>Before the row's normal Show with OHG off: when no question is on the row yet, the first waiting one is loaded. Null = go
     /// ahead and Show; else the refusal (recorded on the row, the rail shows it). A question already loaded is shown again as it is.</summary>
-    public async Task<string?> PrepareQuestionShowAsync(string rowId, CancellationToken cancellation = default)
+    public async Task<string?> PrepareQuestionShowAsync(string rowId, CancellationToken cancellation = default) => await PrepareQuestionShowAsync(rowId, refreshCue: true, cancellation);
+
+    private async Task<string?> PrepareQuestionShowAsync(string rowId, bool refreshCue, CancellationToken cancellation = default)
     {
         await _library.LoadAsync();
         if (Row(rowId) is not { Feed: GraphicsPlaylistRow.QuestionFeed } row) return NoQuestionRow;
         var current = row.Questions ?? GraphicsQuestionQueue.Empty;
         if (current.Current is { } shown)
-            return FieldString(row, GraphicsPlaylistEntry.NameVariable).Length > 0 ? null : await LoadQuestionAsync(row, current, shown, cancellation);
+            return FieldString(row, GraphicsPlaylistEntry.NameVariable).Length > 0 ? null : await LoadQuestionAsync(row, current, shown, cancellation, refreshCue);
         var (queue, loaded) = current.Advance();
         if (loaded is null)
         {
             if (FieldString(row, GraphicsPlaylistEntry.NameVariable).Length > 0) return null; // text typed on the row itself (EDIT): show that
             return RefuseOnRow(InstanceIdFor(row.Id, ""), $"{row.Name} has no questions waiting. Add one in its DATA card.").Reason;
         }
-        return await LoadQuestionAsync(row, queue, loaded, cancellation);
+        return await LoadQuestionAsync(row, queue, loaded, cancellation, refreshCue);
     }
 
     /// <summary>Writes the loaded question as the row's text (name = the question, title = "from {asker}", each clipped like the OHG feed's)
     /// with the queue in one save; a cued copy follows at once, Program waits for Update. Null when saved, else the reason.</summary>
-    private async Task<string?> LoadQuestionAsync(GraphicsPlaylistRow row, GraphicsQuestionQueue queue, GraphicsQuestionItem loaded, CancellationToken cancellation)
+    private async Task<string?> LoadQuestionAsync(GraphicsPlaylistRow row, GraphicsQuestionQueue queue, GraphicsQuestionItem loaded, CancellationToken cancellation, bool refreshCue = true)
     {
         var fields = QuestionFields(loaded.Text, loaded.Asker ?? "");
         var values = row.Fields.ToDictionary(p => p.Key, p => p.Value, StringComparer.Ordinal);
         foreach (var (key, value) in fields) values[key] = System.Text.Json.JsonSerializer.SerializeToElement(value);
         var rows = Playlist.Select(r => r.Id == row.Id ? r with { Fields = values, Questions = queue } : r).ToArray();
         if (!await _library.SavePlaylistAsync(rows, cancellation: cancellation)) return _library.Status;
-        // The question is on the row now; a cued copy that could not follow says so on the status line (the next Cue carries it).
-        var cue = await RefreshRowCueAsync(row.Id, cancellation);
-        if (!cue.Accepted) Status = cue.Reason;
+        // The question is on the row now; a cued copy that could not follow says so on the status line (the next Cue carries it). The Show / Cue
+        // funnel skips this: the Cue it is about to send carries the question.
+        if (refreshCue && await RefreshRowCueAsync(row.Id, cancellation) is { Accepted: false } cue) Status = cue.Reason;
         Changed?.Invoke(this, EventArgs.Empty);
         return null;
     }

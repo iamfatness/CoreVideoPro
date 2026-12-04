@@ -14,6 +14,7 @@ public sealed partial class GraphicsPlayoutServiceTests
     private async Task<(GraphicsWorkspaceLibrary Library, GraphicsPlayoutService Service, GraphicsPlaylistRow Row)> BuildWithQuestionRow()
     {
         var (library, service) = await BuildWithDefaultPlaylist();
+        service.LocalQuestions = () => true; // OHG off (the shell sets this from StudioViewModel.OhgShow)
         var added = await service.AddQuestionRowAsync();
         Assert.True(added.Accepted, added.Reason);
         return (library, service, service.FeedRow(GraphicsPlaylistRow.QuestionFeed)!);
@@ -110,7 +111,12 @@ public sealed partial class GraphicsPlayoutServiceTests
         Assert.Equal(("Second?", "from Bo"), (Field(service.FeedRow(GraphicsPlaylistRow.QuestionFeed)!, "name"), Field(service.FeedRow(GraphicsPlaylistRow.QuestionFeed)!, "title")));
         Assert.DoesNotContain(Commands, c => c.Action is "graphics.instance.trigger" or "graphics.instance.create");
         Assert.Empty(service.Strip.OnProgram);
-        // Exhausted: refused with the reason; no loop back to the first question.
+        // Fix round 1: off air nothing aired, so nothing is answered: the first question waits again at the front and a third Next brings it
+        // back. Exhausted means every other question has reached Program: refused with the reason, no loop back to an answered question.
+        Assert.True((await service.NextQuestionAsync()).Accepted);
+        Assert.Equal("First?", Field(service.FeedRow(GraphicsPlaylistRow.QuestionFeed)!, "name"));
+        Assert.True((await service.PlayInAsync(GraphicsPlayoutService.EntryFor(service.FeedRow(GraphicsPlaylistRow.QuestionFeed)!))).Accepted); // First airs
+        Assert.True((await service.NextQuestionAsync()).Accepted);                                                                          // Second loaded
         var none = await service.NextQuestionAsync();
         Assert.False(none.Accepted);
         Assert.Equal("Q&A question has no questions waiting.", none.Reason);
@@ -192,6 +198,7 @@ public sealed partial class GraphicsPlayoutServiceTests
         // OHG on: the engine offers and the operator approves, exactly as before; a queue the row may carry is left as it is.
         var (_, service, row) = await BuildWithQuestionRow();
         await service.AddQuestionsAsync(Drafts(("Ada", "Local?")));
+        service.LocalQuestions = () => false; // OHG configured
         var before = service.FeedRow(GraphicsPlaylistRow.QuestionFeed)!.Questions;
         await service.OfferFeedAsync(GraphicsPlaylistRow.QuestionFeed, GraphicsPlayoutService.QuestionFields("From Mukana?", "Ivy"));
         Assert.True((await service.ApproveQuestionAsync()).Accepted);

@@ -150,7 +150,7 @@ public sealed partial class GraphicsPlayoutService
     /// showing the edits are not sent. An instance whose draft design differs from Program's is refused
     /// ("Design changed: Show again to put it on air"); so is any core refusal. Refusals leave Program as
     /// it was and show on the row.</summary>
-    public Task<NativeGraphicsOperationResult> UpdateRowOnAirAsync(string rowId, CancellationToken cancellation = default)
+    private Task<NativeGraphicsOperationResult> UpdateRowOnAirCoreAsync(string rowId, CancellationToken cancellation)
     {
         if (Row(rowId) is { IsNonInstance: true } plain) return Run(() => Task.FromResult(UpdateCaption(plain)), InstanceIdFor(rowId, ""));
         // A data row's loaded revision waiting on air: its Update is Publish data (the W6 ruling).

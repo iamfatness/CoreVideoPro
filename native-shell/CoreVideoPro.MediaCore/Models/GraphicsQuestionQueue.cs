@@ -7,8 +7,9 @@ namespace CoreVideoPro.MediaCore.Models;
 /// <summary>One question the operator typed or pasted (Task 8.3): the asker is optional.</summary>
 public sealed record GraphicsQuestionDraft(string? Asker, string Text);
 
-/// <summary>One question in a Q&amp;A row's local queue. <see cref="Answered"/> is set once the question has been loaded onto the row (by
-/// Show or Next): it has left the waiting list for good, and a reload does not bring it back.</summary>
+/// <summary>One question in a Q&amp;A row's local queue. <see cref="Answered"/> is set once the question has reached Program (fix round 1,
+/// coordinator ruling: a Show or a Take of the row carrying it, or an Update that carries it on air): it has left the waiting list for good,
+/// and a reload does not bring it back. Being loaded onto the row is not being answered.</summary>
 public sealed record GraphicsQuestionItem
 {
     public string Id { get; init; } = "";
@@ -49,11 +50,12 @@ public sealed record GraphicsQuestionQueue
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? CurrentId { get; init; }
 
     [JsonIgnore] public GraphicsQuestionItem? Current => CurrentId is null ? null : Items.FirstOrDefault(q => q.Id == CurrentId);
-    [JsonIgnore] public IReadOnlyList<GraphicsQuestionItem> Waiting => [.. Items.Where(q => !q.Answered)];
+    /// <summary>The questions Next can bring, in order: not answered and not the one on the row.</summary>
+    [JsonIgnore] public IReadOnlyList<GraphicsQuestionItem> Waiting => [.. Items.Where(q => !q.Answered && q.Id != CurrentId)];
 
     [JsonIgnore] public bool IsValid => Items is not null && Items.Count <= MaxItems && Items.All(q => q is { IsValid: true }) &&
         Items.Select(q => q.Id).Distinct(StringComparer.Ordinal).Count() == Items.Count &&
-        (CurrentId is null || Items.Any(q => q.Id == CurrentId && q.Answered));
+        (CurrentId is null || Items.Any(q => q.Id == CurrentId));
 
     /// <summary>Paste: one question per line. "Name: question" splits on the first ": " only when the part before it is at most
     /// <see cref="MaxPastedAskerLength"/> characters and has no '?'; otherwise the whole line is the question. Blank lines are skipped. A line
@@ -102,18 +104,25 @@ public sealed record GraphicsQuestionQueue
         return (this with { Items = [.. items, .. added] }, null);
     }
 
-    /// <summary>Loads the first waiting question onto the row: it becomes current and answered. Nothing waiting = the same queue and null (no
-    /// loop back to the first question).</summary>
+    /// <summary>Loads the first waiting question onto the row: it becomes current, not answered (fix round 1: only reaching Program answers
+    /// it). A current question that never reached Program goes back to the front of the waiting list, so a Next never loses a question.
+    /// Nothing waiting = the same queue and null (no loop back to an answered question).</summary>
     public (GraphicsQuestionQueue Queue, GraphicsQuestionItem? Loaded) Advance()
     {
-        if (Items.FirstOrDefault(q => !q.Answered) is not { } first) return (this, null);
-        var loaded = first with { Answered = true };
-        return (this with { Items = [.. Items.Select(q => q.Id == first.Id ? loaded : q)], CurrentId = first.Id }, loaded);
+        if (Waiting.FirstOrDefault() is not { } next) return (this, null);
+        var items = Items.ToList();
+        if (Current is { Answered: false } replaced) { items.Remove(replaced); items.Insert(0, replaced); }
+        return (this with { Items = items, CurrentId = next.Id }, next);
     }
+
+    /// <summary>The question on the row reached Program (a Show, a Take of its cue, an Update that carried it): it is answered. Null when
+    /// there is no current question or it is answered already.</summary>
+    public GraphicsQuestionQueue? MarkAired() => Current is { Answered: false } current
+        ? this with { Items = [.. Items.Select(q => q.Id == current.Id ? q with { Answered = true } : q)] } : null;
 
     /// <summary>Deletes a waiting question. Null when it is not waiting (the current and answered questions stay).</summary>
     public GraphicsQuestionQueue? Remove(string id) =>
-        Items.Any(q => q.Id == id && !q.Answered) ? this with { Items = [.. Items.Where(q => q.Id != id)] } : null;
+        Waiting.Any(q => q.Id == id) ? this with { Items = [.. Items.Where(q => q.Id != id)] } : null;
 
     /// <summary>Moves a waiting question past its waiting neighbour (delta -1 up, +1 down). Null when it is not waiting or is already at that end.</summary>
     public GraphicsQuestionQueue? Move(string id, int delta)
@@ -125,7 +134,7 @@ public sealed record GraphicsQuestionQueue
         (waiting[at], waiting[to]) = (waiting[to], waiting[at]);
         // Answered questions keep their places; the waiting ones fill the waiting places in the new order.
         var queue = new Queue<GraphicsQuestionItem>(waiting);
-        return this with { Items = [.. Items.Select(q => q.Answered ? q : queue.Dequeue())] };
+        return this with { Items = [.. Items.Select(q => q.Answered || q.Id == CurrentId ? q : queue.Dequeue())] };
     }
 
     public bool Equals(GraphicsQuestionQueue? other) => other is not null && CurrentId == other.CurrentId && Items.SequenceEqual(other.Items);

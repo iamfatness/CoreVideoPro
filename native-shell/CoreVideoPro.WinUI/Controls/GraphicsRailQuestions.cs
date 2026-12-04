@@ -15,8 +15,6 @@ internal static class GraphicsRailQuestions
     /// <summary>The Q&amp;A row's DATA card shows the local queue: OHG is not configured.</summary>
     public static bool UsesLocalQueue(GraphicsPlaylistRow row, bool ohgConfigured) => row.Feed == GraphicsPlaylistRow.QuestionFeed && !ohgConfigured;
 
-    /// <summary>The row toggle's Show loads the first waiting question first (OHG off only; with OHG on the toggle is untouched).</summary>
-    public static bool PreparesShow(GraphicsPlaylistRow row, bool ohgConfigured) => UsesLocalQueue(row, ohgConfigured);
 
     /// <summary>When the Q&amp;A card body is rebuilt. With OHG on it is the pre-8.3 signature (the offered question and the approved count);
     /// without OHG it is the local queue's content.</summary>

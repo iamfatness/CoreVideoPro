@@ -110,21 +110,43 @@ public sealed class GraphicsQuestionQueueTests : IDisposable
     }
 
     [Fact]
-    public void AdvanceLoadsTheFirstWaitingQuestionAndItLeavesTheWaitingList()
+    public void AdvanceLoadsTheFirstWaitingQuestionWithoutAnsweringIt()
     {
         var queue = Queue(("Ada", "First?"), (null, "Second?"));
         var (next, loaded) = queue.Advance();
         Assert.Equal("First?", loaded!.Text);
         Assert.Equal(loaded.Id, next.CurrentId);
-        Assert.True(next.Current!.Answered);
+        Assert.False(next.Current!.Answered);                 // fix round 1: loaded is not answered; only reaching Program is
         Assert.Equal(["Second?"], next.Waiting.Select(q => q.Text));
-        var (last, second) = next.Advance();
+        var aired = next.MarkAired()!;                         // Show / Take / Update carried it
+        Assert.True(aired.Current!.Answered);
+        Assert.Null(aired.MarkAired());                        // once
+        var (last, second) = aired.Advance();
         Assert.Equal("Second?", second!.Text);
         Assert.Empty(last.Waiting);
         // Exhausted: nothing loads, nothing changes, and there is no loop back to the first.
         var (same, none) = last.Advance();
         Assert.Null(none);
         Assert.Equal(last, same);
+    }
+
+    /// <summary>Fix round 1 (coordinator ruling): Next twice off air loses nothing. A loaded question that never reached Program goes back to
+    /// the front of the waiting list when it is replaced, unanswered.</summary>
+    [Fact]
+    public void NextTwiceWithoutAiringLosesNothing()
+    {
+        var queue = Queue((null, "Q1?"), (null, "Q2?"), (null, "Q3?"));
+        var (once, _) = queue.Advance();
+        var (twice, second) = once.Advance();
+        Assert.Equal("Q2?", second!.Text);
+        Assert.Equal("Q2?", twice.Current!.Text);
+        Assert.Equal(["Q1?", "Q3?"], twice.Waiting.Select(q => q.Text)); // Q1 is back, at the front
+        Assert.DoesNotContain(twice.Items, q => q.Answered);
+        Assert.True(twice.IsValid);
+        // An aired question is not put back: it is answered and stays out of the waiting list.
+        var (afterAired, _) = once.MarkAired()!.Advance();
+        Assert.Equal(["Q3?"], afterAired.Waiting.Select(q => q.Text));
+        Assert.True(afterAired.Items.Single(q => q.Text == "Q1?").Answered);
     }
 
     [Fact]
@@ -149,7 +171,7 @@ public sealed class GraphicsQuestionQueueTests : IDisposable
         var queue = Queue(Enumerable.Range(1, GraphicsQuestionQueue.MaxItems).Select(n => ((string?)null, $"Q{n}?")).ToArray());
         Assert.NotNull(queue.Add([new GraphicsQuestionDraft(null, "One more?")]).Refusal);
         var (one, _) = queue.Advance();
-        var (two, _) = one.Advance();               // Q1 answered and left behind; Q2 is current
+        var (two, _) = one.MarkAired()!.Advance();  // Q1 aired (answered) and left behind; Q2 is current
         var added = two.Add([new GraphicsQuestionDraft(null, "One more?")]);
         Assert.Null(added.Refusal);
         Assert.Equal(GraphicsQuestionQueue.MaxItems, added.Queue.Items.Count);
@@ -186,7 +208,7 @@ public sealed class GraphicsQuestionQueueTests : IDisposable
     public async Task TheQueueRoundTripsThroughTheShowFileWithItsCurrentAndAnsweredFlags()
     {
         var path = Path.Combine(_directory, "show.json");
-        var (queue, _) = Queue(("Ada", "First?"), (null, "Second?")).Advance();
+        var queue = Queue(("Ada", "First?"), (null, "Second?")).Advance().Queue.MarkAired()!;
         await new GraphicsDocumentStore(path).SaveAsync(new GraphicsShowDocument { Playlist = [QaRow(queue)] });
         var loaded = (await new GraphicsDocumentStore(path).LoadAsync()).Document.Playlist.Single();
         Assert.Equal(queue, loaded.Questions);

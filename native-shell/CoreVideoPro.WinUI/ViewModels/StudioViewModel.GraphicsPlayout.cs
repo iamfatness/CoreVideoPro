@@ -40,7 +40,9 @@ public sealed partial class StudioViewModel
             // P4: a Tile names row tied to the Program or Preview scene is in use (armed); any other idle row releases its hidden plates.
             CurrentSceneIds = () => new[] { ActiveSceneId, PreviewSceneId }.Where(id => !string.IsNullOrEmpty(id)).Select(id => id!).ToArray(),
             // P1 Task 11: Web page and Caption rows reach Program through the existing DSK key set and caption cue path.
-            BrowserAir = new BrowserOverlayAirAdapter(this), CaptionAir = new CaptionAirAdapter(this)
+            BrowserAir = new BrowserOverlayAirAdapter(this), CaptionAir = new CaptionAirAdapter(this),
+            // Task 8.3: without the OHG show engine the Q&A row runs from its local question queue (every Show and Cue funnels through it).
+            LocalQuestions = () => OhgShow is null
         };
         service.ProgramShowsZoomWindow = ProgramRoutesAZoomWindow;
         service.RetireLegacyNameLine = RetireLegacyNameLineAsync;

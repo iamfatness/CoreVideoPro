@@ -271,7 +271,9 @@ public sealed partial class GraphicsPlayoutService
         GraphicsPlaylistEntry? programSubject, IReadOnlyList<GraphicsPlaylistEntry>? sceneGuests = null,
         CancellationToken cancellation = default, Func<string>? previewStamp = null)
     {
-        var result = await Run(() => CueLayout(layoutId, sceneSelect, programSubject, sceneGuests, cancellation, previewStamp));
+        // Task 8.3 fix round 1: a layout naming the Q&A row (local queue) loads its question first, or is refused before anything is staged.
+        var result = await LayoutQuestionGuardAsync(layoutId) is { } noQuestion ? Refuse(noQuestion)
+            : await Run(() => CueLayout(layoutId, sceneSelect, programSubject, sceneGuests, cancellation, previewStamp));
         if (!result.Accepted && Layout(layoutId)?.RowSettings.Count > 0 && !cancellation.IsCancellationRequested &&
             LayoutProgress is { LayoutId: var progressId } progress && progressId == layoutId)
             ReportLayoutProgress(progress with { State = "Blocked", Reason = result.Reason });
@@ -424,6 +426,7 @@ public sealed partial class GraphicsPlayoutService
         ReassertGroupHolds(state);
         ReleaseExitedUnderPressure(state);
         SettleShows(state);
+        ObserveQuestionAir(state); // Task 8.3 fix round 1: the Q&A row's question reached Program (a Take, a tie): answered
         var rows = Playlist;
         ObserveCaptions();
         var nonInstance = NonInstanceOnAirRows(rows).ToArray();
@@ -469,13 +472,13 @@ public sealed partial class GraphicsPlayoutService
 
     // ---- operations -------------------------------------------------------------------
     public Task<NativeGraphicsOperationResult> EnsureInstanceAsync(GraphicsPlaylistEntry entry, CancellationToken cancellation = default) => Run(() => Ensure(entry, cancellation, releaseIdle: true), InstanceIdFor(entry));
-    public Task<NativeGraphicsOperationResult> ToPreviewAsync(GraphicsPlaylistEntry entry, CancellationToken cancellation = default) =>
+    private Task<NativeGraphicsOperationResult> ToPreviewCoreAsync(GraphicsPlaylistEntry entry, CancellationToken cancellation) =>
         Row(entry.RowId) is { IsNonInstance: true } plain ? CueNonInstanceAsync(plain, true)
         : Row(entry.RowId) is { Kind: GraphicsPlaylistRow.TileNames } ? CueTileNamesAsync(entry.RowId, cancellation)
         : Run(() => Cue(entry, cancellation), InstanceIdFor(entry));
     /// <summary>Show. Tracked per instance while in flight, so a toggle arriving before it settles queues a Hide instead of a
     /// second Show (<see cref="HideAfterShowAsync"/>).</summary>
-    public Task<NativeGraphicsOperationResult> PlayInAsync(GraphicsPlaylistEntry entry, CancellationToken cancellation = default) =>
+    private Task<NativeGraphicsOperationResult> PlayInCoreAsync(GraphicsPlaylistEntry entry, CancellationToken cancellation) =>
         Row(entry.RowId) is { Kind: GraphicsPlaylistRow.TileNames } ? ShowTileNamesAsync(entry.RowId, cancellation) // tracked per row by the group Show
         : TrackShow(InstanceIdFor(entry), () => PlayInUntrackedAsync(entry, cancellation));
     private Task<NativeGraphicsOperationResult> PlayInUntrackedAsync(GraphicsPlaylistEntry entry, CancellationToken cancellation) =>

@@ -81,7 +81,7 @@ public sealed class GraphicsEditRoundTripTests : IDisposable
         new() { Id = "qa-question", Kind = GraphicsPlaylistRow.Title, Name = "Q&A question", Feed = GraphicsPlaylistRow.QuestionFeed, TemplateId = LowerThird, TemplateVersion = 1,
             Fields = F(("name", "What is next?"), ("title", "from Ada"), ("location", "")), Slot = GraphicsSlots.LowerThird,
             // Task 8.3: the local question queue (Q&A without OHG) travels with the row through every edit path.
-            Questions = GraphicsQuestionQueue.Empty.Add([new("Ada", "What is next?"), new(null, "Who pays?"), new("Bo", "When?")]).Queue.Advance().Queue },
+            Questions = GraphicsQuestionQueue.Empty.Add([new("Ada", "What is next?"), new(null, "Who pays?"), new("Bo", "When?")]).Queue.Advance().Queue.MarkAired()! },
         new() { Id = "headline", Kind = GraphicsPlaylistRow.Title, Name = "Headline", Feed = GraphicsPlaylistRow.HeadlineFeed, TemplateId = LowerThird, TemplateVersion = 1,
             Fields = F(("name", "Big news"), ("title", "Today"), ("location", "")), PlayOutAfterMs = 15000 },
         new() { Id = "page", Kind = GraphicsPlaylistRow.WebPage, Name = "Sponsor page", Hotkey = "F7", BrowserSourceId = "browser:1" },
