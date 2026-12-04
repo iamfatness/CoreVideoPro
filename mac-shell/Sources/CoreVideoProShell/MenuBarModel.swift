@@ -1,6 +1,6 @@
 // C18a Lane 4: the menu bar as pure values (View, Transport, Scene, Window) and the one decision
 // about whether a key stroke may act. Nothing here sends a command; `AppModel.performMenuBar`
-// (MenuDispatch.swift) asks the gate, then the one dispatcher. Lane 5 adds the Source and Audio menus here.
+// (MenuDispatch.swift) asks the gate, then the one dispatcher. Lane 5 added the Source and Audio menus.
 
 import AppKit
 import Foundation
@@ -206,11 +206,7 @@ enum MenuBarModel {
         back.shortcut = MenuShortcut(key: "[", command: true, shift: false)
         items.append(back)
         items.append(.separator)
-        items.append(.submenu("Multiview layout", layouts.map { entry in
-            var item = MenuItemModel.on(entry.title, .multiviewLayout(entry.mode))
-            item.checked = model.multiviewLayoutMode == entry.mode
-            return item
-        }, emptyReason: ""))
+        items.append(.submenu("Multiview layout", MonitorMenu.layoutItems(mode: model.multiviewLayoutMode), emptyReason: ""))
         return items
     }
 
@@ -221,10 +217,30 @@ enum MenuBarModel {
         var ftb: MenuItemModel = model.fadeToBlackRefusal.map { .off("Fade to black", .fadeToBlack, $0) }
             ?? .on("Fade to black", .fadeToBlack)
         ftb.checked = model.programBlackout
+        ftb.promise = .toggled(model.programBlackout)     // a click never does the opposite of the tick it saw
         ftb.shortcut = MenuShortcut(key: "b", command: true, shift: true)
         return [take, ftb, .separator,
                 .on(model.recordingDesired ? "Stop Recording" : "Start Recording", .recording(on: !model.recordingDesired)),
                 .on(model.streamingDesired ? "Stop Stream" : "Start Stream", .streaming(on: !model.streamingDesired))]
+    }
+
+    /// C03: Scene > Cue screen share scene, below the scene items. Its action is `.shareCue`, whose dispatcher arm is
+    /// the same full re-check as the strip button (cueScreenShareScene). Cues to PREVIEW, never a Take. No keyboard
+    /// shortcut (C18 owns the key map): only a deliberate click or menu selection fires it.
+    @MainActor
+    static func screenShareCue(_ model: AppModel) -> [MenuItemModel] {
+        let title = "Cue screen share scene"
+        let item: MenuItemModel
+        if let prompt = model.sharePrompt {
+            if let sceneId = prompt.sceneId {
+                item = prompt.canCue ? .on(title, .shareCue(sceneId: sceneId)) : .off(title, .shareCue(sceneId: sceneId), prompt.reason ?? "")
+            } else {
+                item = .off(title, nil, SharePrompt.addLayerTitle)
+            }
+        } else {
+            item = .off(title, nil, SharePrompt.nobodySharing)
+        }
+        return [.separator, item]
     }
 
     /// The Mac's selected scene is the Preview scene; a one-up cue has no rail scene to act on. The rail menu's
@@ -236,6 +252,67 @@ enum MenuBarModel {
         }
         return SceneMenu.items(SceneMenu.context(model, sceneId: model.previewSceneId))
             .filter { if case .sceneCue? = $0.action { return false } else { return true } }
+    }
+
+    /// New Mac sentences (owner to read): the Source and Audio menus with nothing chosen.
+    static let selectSourceFirst = "Select a source first"
+    static let selectAudioChannelFirst = "Select an audio channel first"
+
+    /// The Sources table's row menu for the input selected there (never one the operator did not choose). The
+    /// selection is not visible from other tabs, so the menu names it: a dimmed header, and every item's
+    /// accessibility label. Nothing selected: the same items, dimmed with the reason.
+    @MainActor
+    static func source(_ model: AppModel) -> [MenuItemModel] {
+        guard let id = model.sourcesWorkspace.selectedSlotId, let slot = model.slots.first(where: { $0.id == id }) else {
+            return ["Edit source…", "Send to Preview", "Rename", "Grade…", "Audio…", "ISO record"].map { .off($0, nil, selectSourceFirst) }
+        }
+        let name = LayerTarget.resolve(.slot(slot.id), slotNumber: 0, slots: model.slots, roster: model.roster,
+                                       roles: model.productionRoles.byParticipant).label
+        return named(SourceMenu.items(SourceMenu.context(model, slot: slot)), header: "Source: \(name)", target: name)
+    }
+
+    /// The strip menu for the channel the operator selected, named the same way. Not the console's first-strip
+    /// fallback (`effectiveAudioStrip`): the menu bar never acts on a strip nobody chose.
+    @MainActor
+    static func audio(_ model: AppModel) -> [MenuItemModel] {
+        guard let id = model.selectedAudioStripId, let context = AudioStripMenu.context(model, stripId: id) else {
+            return ["Edit processing…", "Mute (Program audio)", "Solo (Program audio)", "Lip Sync…", "Route"]
+                .map { .off($0, nil, selectAudioChannelFirst) }
+        }
+        let name = model.audioSourceLabel(id)
+        return named(AudioStripMenu.items(context), header: "Audio channel: \(name)", target: name)
+    }
+
+    /// A dimmed header naming the target, a separator, then the items, each labelled "<shown title>, <target>" for
+    /// VoiceOver: a dimmed item keeps its reason ("Grade… — <reason>, <target>").
+    static func named(_ items: [MenuItemModel], header: String, target: String) -> [MenuItemModel] {
+        func label(_ items: [MenuItemModel]) -> [MenuItemModel] {
+            items.map { item in
+                var item = item
+                if !item.isSeparator { item.accessibilityLabel = "\(item.shownTitle), \(target)" }
+                if let children = item.children { item.children = label(children) }
+                return item
+            }
+        }
+        return [MenuItemModel(title: header, enabled: false), .separator] + label(items)
+    }
+
+    /// The readiness strip's share button, as the one item value the strip renders AND clicks (through
+    /// `performMenu`: the one classification, re-check and refusal routing), so the every-surface table's row is the
+    /// button itself. nil while nobody shares (the strip shows no button).
+    @MainActor
+    static func shareStripItem(_ model: AppModel) -> MenuItemModel? {
+        guard let prompt = model.sharePrompt else { return nil }
+        let action = prompt.sceneId.map { MenuAction.shareCue(sceneId: $0) }
+        return prompt.canCue ? .on(prompt.buttonTitle, action ?? .shareCue(sceneId: ""))
+            : .off(prompt.buttonTitle, action, prompt.reason ?? SharePrompt.addLayerTitle)
+    }
+
+    /// Every menu-bar menu as a value: View, Transport, Scene (with Cue screen share scene, as installed), Source,
+    /// Audio, Window (the last is not installed).
+    @MainActor
+    static func all(_ model: AppModel) -> [[MenuItemModel]] {
+        [view(model), transport(model), scene(model) + screenShareCue(model), source(model), audio(model), window()]
     }
 
     /// Not installed while SwiftUI lists the single-instance pop-out `Window` scenes itself (see MenuBarCommands).

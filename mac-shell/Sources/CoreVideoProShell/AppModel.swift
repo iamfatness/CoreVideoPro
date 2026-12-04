@@ -170,6 +170,13 @@ struct SceneLayer: Identifiable, Equatable {
         return l
     }
 
+    /// The ONE target mutator the source menu uses (via chooseLayerTarget): a screen share
+    /// defaults to fit (share content is rarely 16:9); leaving it keeps the fit the operator has.
+    mutating func applyTarget(_ newTarget: LayerTarget) {
+        target = newTarget
+        if newTarget == .screenShare { fitMode = "fit" }
+    }
+
     /// The slot this layer binds, or nil (setting nil means follow the active speaker).
     var slotId: Int? {
         get { if case .slot(let n) = target { return n } else { return nil } }
@@ -550,7 +557,14 @@ final class AppModel: ObservableObject {
     @Published var zoomCameraApplied = ZoomCameraCeiling()
     var zoomCameraJoinSent: ZoomCameraCeiling?
     @Published var rawMediaActive = false
-    @Published var roster: [RosterParticipant] = []
+    @Published var roster: [RosterParticipant] = [] {
+        didSet {
+            // C03: the share ended (or the sharer left): the core is owed one "" hint.
+            if oldValue.contains(where: \.sharingScreen), !roster.contains(where: \.sharingScreen) {
+                shareHintClearOwed = true
+            }
+        }
+    }
     /// The Zoom audio source set last placed on the spine (participant-audio ids,
     /// in budget order) and whether meeting-audio was subscribed with it. The audio
     /// console builds its strips from these — the FADER LAW needs a strip for
@@ -666,6 +680,17 @@ final class AppModel: ObservableObject {
         SceneDef(id: "fullscreen", name: "Fullscreen", layout: "single"),
         SceneDef(id: "two-up", name: "Side by side", layout: "two-up"),
         SceneDef(id: "pip", name: "Picture in picture", layout: "pip"),
+        // C03: a real two-layer scene: the screen share full-frame (fit), the active speaker
+        // inset. Not operator-authored. An existing install gains it only via Restore starters.
+        // Layout "pip" (identical rects), never a new layout string: an older build keeps an unknown
+        // layout verbatim and sent NO routes for it, and an empty plan makes the core improvise a
+        // grid of decoded sources on Program (review round 1).
+        SceneDef(id: "speaker-slides", name: "Speaker + Slides", layout: "pip", layers: [
+            SceneLayer(id: "speaker-slides-layer-0", target: .screenShare, x: 0, y: 0, width: 1, height: 1,
+                       fitMode: "fit"),
+            SceneLayer(id: "speaker-slides-layer-1", target: .activeSpeaker, x: 0.68, y: 0.68,
+                       width: 0.28, height: 0.28, fitMode: "fill"),
+        ]),
     ]
     static var starterSceneIds: [String] { starterScenes.map(\.id) }
     @Published var scenes: [SceneDef] = AppModel.starterScenes { didSet { dropStaleConfirm() } }
@@ -941,9 +966,8 @@ final class AppModel: ObservableObject {
         // Shot Layouts (G4-G7 Task 14): StudioViewModel.SelectSceneForLayoutAsync, the core's Preview
         // scene, the Program subject, CaptureLayoutPreviewStamp and GuestEntriesRoutedIn's routes.
         model.selectPreviewScene = { [weak self] sceneId in
-            guard let self, self.scenes.contains(where: { $0.id == sceneId }) else { return false }
-            self.selectPreviewScene(sceneId)
-            return true
+            guard let self else { return false }
+            return self.selectPreviewScene(sceneId)
         }
         model.corePreviewSceneId = { [weak self] in (self?.lastSnapshot["previewScene"] as? JSONObject)?["sceneId"] as? String }
         model.programSubjectSourceId = { [weak self] in self?.programLowerThirdSubject()?.source.sourceId }
@@ -1564,7 +1588,9 @@ final class AppModel: ObservableObject {
             ShellLog.write("core connected renderer=\(renderer)")
             self.onConnected()
         }
+        if case .failed = status { self.screenShareHold = nil }   // no core: the share hold is unknown
         if case .exited(let code) = status {
+            self.screenShareHold = nil                            // no core: the share hold is unknown
             self.monitorControl.resetForProcess()
             self.monitorControlNotice = "Monitor edit reconciling with restarted core"
             self.audioRouteControl.resetForProcess()
@@ -2594,6 +2620,7 @@ final class AppModel: ObservableObject {
             observeAudioObservation(snapshot)
         }
         if !snapshot.isEmpty { applyProgramBlackout(snapshot) }
+        if let hold = ScreenShareHoldObservation.parse(snapshot), hold != screenShareHold { screenShareHold = hold }
         if let revision = (snapshot["zoomGuestAvSyncRevision"] as? NSNumber)?.int64Value,
            requestSeq.map({ $0 > guestSyncSeqFloor }) ?? true {
             let rows = (snapshot["zoomGuestAvSync"] as? [JSONObject]) ?? []
@@ -2760,6 +2787,7 @@ final class AppModel: ObservableObject {
             let presentBefore = Set(roster.map(\.id))
             let rolesBefore = productionRoles.byParticipant
             let bindingsBefore = roleBusBindings(roster: roster, roles: productionRoles)
+            let sharerBefore = currentSharer?.id
             roster = RosterParticipant.parse(participants, assignedIds: assignedIds)
             // THE LAW (ShowInputAssignmentLaw): free departed guests, fill only
             // newcomers. Gated like Windows (StudioViewModel.cs:11128): an
@@ -2809,6 +2837,15 @@ final class AppModel: ObservableObject {
             if (presentAfter != presentBefore || productionRoles.byParticipant != rolesBefore),
                roleLayerOnABus() {
                 syncScenes()
+            }
+            // C03: a share starting, ending or changing hands sends a scene sync (it carries the
+            // set-screen-share-source hint) and, after it, the spine (the share subscription).
+            // Ids only in the log: it goes into support bundles.
+            let sharerAfter = currentSharer?.id
+            if sharerAfter != sharerBefore {
+                ShellLog.write("share: sharer \(sharerBefore ?? "none") -> \(sharerAfter ?? "none")")
+                if Self.sharerChangeNeedsSceneSync(sharerBefore ?? "", sharerAfter ?? "", scenes,
+                                                   programSceneId, previewSceneId) { syncScenes() }
             }
             if (cameraOnAfter != cameraOnBefore || presentAfter != presentBefore) && !lawChanged {
                 syncSpine()
@@ -2893,7 +2930,13 @@ final class AppModel: ObservableObject {
             return LayerResolution(label: "Active speaker", warning: nil, participantId: nil)
         }
         var resolution = LayerTarget.resolve(layers[index].target, slotNumber: index + 1, slots: slots,
-                                             roster: roster, roles: productionRoles.byParticipant)
+                                             roster: roster, roles: productionRoles.byParticipant,
+                                             holding: screenShareHoldsScene(sceneId))
+        if let asset = layers[index].mediaAssetId, !mediaAssets.contains(where: { $0.id == asset }) {
+            // A still that left the bin sends nothing (buildRoutes): say so on the card (C03 review round 2).
+            return LayerResolution(label: asset, warning: "Layer \(index + 1): its media is no longer in the media bin, "
+                                   + "so this layer is blank.", participantId: nil)
+        }
         let prefix = "\(sceneId)-layer-"
         let routes = buildRoutes(for: sceneId).compactMap { route -> (Int, JSONObject)? in
             guard let id = route["routeId"] as? String, id.hasPrefix(prefix),
@@ -2926,7 +2969,7 @@ final class AppModel: ObservableObject {
     /// an explicit choice authors the layer, which is what the duplicate sentence asks for.
     func chooseLayerTarget(sceneId: String, layerId: String, _ target: LayerTarget) {
         updateLayer(sceneId: sceneId, layerId: layerId) {
-            $0.target = target
+            $0.applyTarget(target)
             $0.workspaceAuthored = true
         }
     }
@@ -4127,6 +4170,7 @@ final class AppModel: ObservableObject {
         }
         input.multiview = Self.multiviewSourcePayloads(slots, mediaAssets: mediaAssets)
         input.iso = isoRecordingEnabled ? slots.filter { $0.kind == "zoom" && $0.iso }.map(\.sourceId) : []
+        input.sharerId = currentSharer?.id
         return input
     }
 
@@ -4180,7 +4224,7 @@ final class AppModel: ObservableObject {
     // to monitor.
     nonisolated static func spineSubscriptionPayloads(
         _ entries: [ZoomSourceBudget.Entry], audioParticipantIds: [String],
-        meetingHasParticipants: Bool
+        meetingHasParticipants: Bool, share: ZoomSourceBudget.ShareSubscription? = nil
     ) -> [JSONObject] {
         var payloads: [JSONObject] = []
         if meetingHasParticipants {
@@ -4189,6 +4233,19 @@ final class AppModel: ObservableObject {
                 "kind": "meeting-audio",
                 "purpose": "program",
                 "priority": 0,
+            ])
+        }
+        // C03: at most ONE `screen-share`, after meeting-audio and before the cameras, only
+        // while a bus shows a share and someone shares (ZoomSourceBudget.shareSubscription).
+        // The engine identity is "screen-share-<pid>-share" (ZoomEngineRuntime.cpp, purpose-free),
+        // so a Preview -> Program move does not rebuild it; the core requests it at 1080P outside
+        // the 8-camera counter, so it never takes a camera's slot or tier.
+        if let share {
+            payloads.append([
+                "participantId": share.participantId,
+                "kind": "screen-share",
+                "purpose": share.purpose,
+                "priority": 5,
             ])
         }
         for (index, entry) in entries.enumerated() {
@@ -4332,7 +4389,101 @@ final class AppModel: ObservableObject {
          "mediaAssetPath": asset.filePath, "mediaAssetLoop": MediaRoutePlayback.isLoopingKind(asset.kind)]
     }
 
+    /// The route list a scene sends the core. Never EMPTY for a non-Tiles scene (nonEmptyRoutes): an empty
+    /// plan is not "draw nothing", the core improvises a grid of whatever it decodes on Program (CLAUDE.md).
     func buildRoutes(for sceneId: String, isProgram: Bool = false) -> [JSONObject] {
+        nonEmptyRoutes(routesBeforeFallback(for: sceneId, isProgram: isProgram), for: sceneId)
+    }
+
+    /// The ONE final step of route building (C03 review round 2). A Tiles scene's empty list is kept (the wall
+    /// owns the scene; a route beside it composites between tiles). Otherwise, when nothing resolved (a solo cue
+    /// with no source, every layer a media still that left the bin, a layout this build does not know), exactly
+    /// ONE blank fixed route with no ids (the `.unsupported` wire form) plus what the scene carries anyway: the
+    /// logo bug on top (never on a solo cue, which never carries it). Nobody is invented.
+    func nonEmptyRoutes(_ routes: [JSONObject], for sceneId: String) -> [JSONObject] {
+        guard routes.isEmpty, !isTilesScene(sceneId) else { return routes }
+        var fallback = [SceneRoute(routeId: "\(sceneId)-0", mode: "fixed", participantId: nil, captureDeviceId: nil,
+                                   rect: (0, 0, 1, 1), zIndex: 0).json]
+        if !Self.isSoloScene(sceneId), let bug = logoBugRoute(sceneId: sceneId, zIndex: 1) { fallback.append(bug) }
+        return fallback
+    }
+
+    /// The logo bug's route (top-right, fit), or nil without a bug.
+    func logoBugRoute(sceneId: String, zIndex: Int) -> JSONObject? {
+        guard let bug = logoBug else { return nil }
+        let rect = MediaBin.bugRect(naturalWidth: bug.naturalWidth, naturalHeight: bug.naturalHeight)
+        return [
+            "routeId": "\(sceneId)-bug", "mode": "fixed", "audioRole": "mix",
+            "fitMode": "fit", "opacity": 1.0, "zIndex": zIndex,
+            "mediaAssetId": bug.id, "mediaAssetName": bug.name,
+            "mediaAssetKind": bug.kind, "mediaAssetPath": bug.filePath,
+            "mediaAssetLoop": MediaRoutePlayback.isLoopingKind(bug.kind),
+            "rect": ["x": rect.x, "y": rect.y, "width": rect.w, "height": rect.h],
+        ]
+    }
+
+    /// Why a non-Tiles scene shows nothing, when its routes fell back to the blank route; nil otherwise. The
+    /// scene rail shows it for Program and Preview (an all-blank scene must say why somewhere).
+    func blankSceneReason(_ sceneId: String) -> String? {
+        guard !sceneId.isEmpty, !isTilesScene(sceneId) else { return nil }
+        guard routesBeforeFallback(for: sceneId).isEmpty else {
+            // Routes go out, but a screen-share layer with nobody sharing (and no held picture) is blank on air; the
+            // layer card says so, and so does the rail (review round 1: e.g. after a core respawn drops the hold).
+            guard let scene = scenes.first(where: { $0.id == sceneId }), currentSharer == nil,
+                  !screenShareHoldsScene(sceneId),
+                  scene.layers.contains(where: { $0.target == .screenShare && $0.mediaAssetId == nil }) else { return nil }
+            return "\(scene.name): nobody is sharing a screen, so its screen share layer is blank."
+        }
+        if Self.isSoloScene(sceneId) { return "The one-up cue shows nothing: it has no source." }
+        guard let scene = scenes.first(where: { $0.id == sceneId }) else { return nil }
+        if !scene.layers.isEmpty, scene.layers.allSatisfy({ $0.mediaAssetId != nil }) {
+            return "\(scene.name) shows nothing: its media is no longer in the media bin."
+        }
+        if Self.layoutRects[scene.layout] == nil {
+            return "\(scene.name) shows nothing: its layout is not supported by this version."
+        }
+        return "\(scene.name) shows nothing."
+    }
+
+    /// The rail's PGM / PVW reasons, computed ONCE per change of what they depend on (never per view body, which
+    /// SwiftUI re-evaluates on every published change, meters included). The key holds every input route building
+    /// reads for the two bus scenes; a talking flag or a meter is not one of them.
+    struct BusBlankReasons: Equatable { var program: String?; var preview: String? }
+    private struct BusBlankReasonKey: Equatable {
+        struct Scene: Equatable {
+            let id: String, name: String, layout: String, layers: [SceneLayer], background: String, tiles: Bool
+        }
+        let program: String, preview: String
+        let scenes: [Scene]
+        let slots: [ShowInputSlot]
+        let solo: [String: ShowInputSlot]
+        let roster: [String]
+        let roles: [String: String]
+        let media: [String]
+        let bug: String?
+        let hold: ScreenShareHoldObservation?
+    }
+    var busBlankReasons: BusBlankReasons {
+        let buses = [programSceneId, previewSceneId]
+        let key = BusBlankReasonKey(
+            program: programSceneId, preview: previewSceneId,
+            scenes: scenes.filter { buses.contains($0.id) }.map {
+                .init(id: $0.id, name: $0.name, layout: $0.layout, layers: $0.layers, background: $0.backgroundAssetId,
+                      tiles: $0.tiles != nil)
+            },
+            slots: slots, solo: soloCueByScene.filter { buses.contains($0.key) },
+            roster: roster.map { "\($0.id)|\($0.sharingScreen)" }, roles: productionRoles.byParticipant,
+            media: mediaAssets.map(\.id), bug: logoBug?.id, hold: screenShareHold)
+        if let memo = busBlankReasonMemo, memo.key == key { return memo.value }
+        busBlankReasonComputationsForTesting += 1
+        let value = BusBlankReasons(program: blankSceneReason(programSceneId), preview: blankSceneReason(previewSceneId))
+        busBlankReasonMemo = (key, value)
+        return value
+    }
+    private var busBlankReasonMemo: (key: BusBlankReasonKey, value: BusBlankReasons)?
+    private(set) var busBlankReasonComputationsForTesting = 0
+
+    private func routesBeforeFallback(for sceneId: String, isProgram: Bool = false) -> [JSONObject] {
         if Self.isSoloScene(sceneId) {
             // Each solo scene owns its source: re-cueing one never touches the
             // other, so the one on Program never changes without a Take.
@@ -4351,8 +4502,7 @@ final class AppModel: ObservableObject {
         // wall owns the scene, and a route beside it (the logo bug included)
         // shares its order namespace and composites between tiles.
         if isTilesScene(sceneId) { return [] }
-        guard let scene = scenes.first(where: { $0.id == sceneId }),
-              let rects = Self.layoutRects[scene.layout] else { return [] }
+        guard let scene = scenes.first(where: { $0.id == sceneId }) else { return [] }
         let inShow = slots.filter { $0.kind != "unassigned" && $0.inShow && !$0.offline }
         // An edited canvas OWNS its scene: layers carry their own rects, fit
         // and opacity, and bind to a slot (nil = active speaker).
@@ -4411,9 +4561,13 @@ final class AppModel: ObservableObject {
                         route.chromaKey = chromaKeyNode(for: slot)
                     }
                 case .screenShare:
-                    // This version does not request screen shares yet (a later task): blank,
-                    // with the layer card's warning. Never the active speaker.
+                    // C03, the Windows wire: mode screen-share, audience audio, NO participant or
+                    // capture id. The core binds the live share ("share:<pid>"), or on Program the
+                    // held last picture, or nothing (blank). Sent whether or not anyone shares, so
+                    // the core can hold; never the sharer's camera, the speaker or a slot.
                     route = blankRoute()
+                    route.mode = "screen-share"
+                    route.audioRole = "audience"
                 case .unsupported:
                     // A target kind a newer version wrote: blank, the card's warning names it.
                     route = blankRoute()
@@ -4427,7 +4581,8 @@ final class AppModel: ObservableObject {
                 // the flag for every mode). A layer the app made by itself (the editor
                 // materializing the preset, starters) is not authored, so an untouched preset
                 // follow-speaker cell still blanks when the speaker is already in a fixed box.
-                // Screen share and unsupported routes are blank: the flag is irrelevant.
+                // A screen-share route binds no person (the duplicate rule skips it) and an
+                // unsupported route is blank: the flag is irrelevant to both.
                 switch layer.target {
                 case .activeSpeaker, .slot, .role: route.workspaceAuthored = layer.workspaceAuthored
                 case .screenShare, .unsupported: route.workspaceAuthored = false
@@ -4455,6 +4610,10 @@ final class AppModel: ObservableObject {
         // Otherwise slots fill the layout preset in slot order (zoom AND
         // capture); empty cells follow the active speaker so a scene is never
         // a black hole.
+        // A layout this build does not know (a newer file) resolves nothing here; nonEmptyRoutes then sends
+        // ONE blank fixed route plus the logo bug, never zero. (Builds before this one sent [] here, so the
+        // core improvised a grid on Program; that cannot be fixed retroactively.)
+        guard let rects = Self.layoutRects[scene.layout] else { return [] }
         var routes: [JSONObject] = rects.enumerated().map { index, rect in
             var route = SceneRoute(
                 routeId: "\(sceneId)-\(index)", mode: "active-speaker",
@@ -4493,13 +4652,8 @@ final class AppModel: ObservableObject {
         if isTilesScene(sceneId) { return }
         guard let index = scenes.firstIndex(where: { $0.id == sceneId }),
               scenes[index].layers.isEmpty,
-              let rects = Self.layoutRects[scenes[index].layout] else { return }
-        let inShow = slots.filter { $0.kind != "unassigned" && $0.inShow && !$0.offline }
-        scenes[index].layers = rects.enumerated().map { slot, rect in
-            SceneLayer(id: "\(sceneId)-layer-\(slot)",
-                       slotId: slot < inShow.count ? inShow[slot].id : nil,
-                       x: rect.0, y: rect.1, width: rect.2, height: rect.3)
-        }
+              Self.layoutRects[scenes[index].layout] != nil else { return }
+        scenes[index].layers = Self.seedLayers(sceneId: sceneId, layout: scenes[index].layout, inShow: inShowSlots)
     }
 
     // `sync: false` for live drag deltas — the gesture's onEnded syncs once.
@@ -4643,12 +4797,12 @@ final class AppModel: ObservableObject {
         guard let pending = pendingConfirm else { return }
         if MenuConfirmCopy.isStale(pending, scenes: scenes.map { (id: $0.id, name: $0.name) }, programSceneId: programSceneId) {
             pendingConfirm = nil
-        } else if case .sourceRemoveFromScene(let sceneId, _) = pending.action {
+        } else if case .sourceRemoveFromScene(let sceneId, _, _) = pending.action {
             // Followed by the layer's id, never its position: gone (or its scene on air) drops the confirm; a
             // moved or renamed layer keeps it, with the position and the sentence brought up to date.
             guard sceneId != programSceneId, let layerId = pending.target,
                   let now = layerRemoval(sceneId: sceneId, layerId: layerId) else { pendingConfirm = nil; return }
-            let action = MenuAction.sourceRemoveFromScene(sceneId: sceneId, layerIndex: now.index)
+            let action = MenuAction.sourceRemoveFromScene(sceneId: sceneId, layerIndex: now.index, layerId: layerId)
             let refreshed = PendingConfirm(anchor: MenuConfirmCopy.anchor(for: action), window: pending.window,
                                            sentence: now.sentence, action: action, target: layerId, origin: pending.origin)
             if refreshed != pending { pendingConfirm = refreshed }
@@ -4661,9 +4815,9 @@ final class AppModel: ObservableObject {
         pendingConfirm = nil
         // A layer removal goes by the id the confirm was asked for, at the position it holds now.
         var action = pending.action
-        if case .sourceRemoveFromScene(let sceneId, _) = action {
+        if case .sourceRemoveFromScene(let sceneId, _, _) = action {
             guard let layerId = pending.target, let now = layerRemoval(sceneId: sceneId, layerId: layerId) else { return }
-            action = .sourceRemoveFromScene(sceneId: sceneId, layerIndex: now.index)
+            action = .sourceRemoveFromScene(sceneId: sceneId, layerIndex: now.index, layerId: layerId)
         }
         if let seam = menuDispatchForTesting { seam(action) } else { dispatchMenu(action, window: pending.window, origin: pending.origin) }
     }
@@ -4899,11 +5053,63 @@ final class AppModel: ObservableObject {
         }
     }
 
-    func selectPreviewScene(_ sceneId: String) {
-        // Mirrors StudioViewModel.SelectScene: selection ONLY arms preview —
-        // program changes exclusively on Take.
+    /// Mirrors StudioViewModel.SelectScene: selection ONLY arms preview; program changes exclusively on Take.
+    /// An id that is not in `scenes` is refused (and logged by id): a Preview naming a missing scene sends a blank
+    /// route and a Take would put it on air, so nothing may set one (whole-feature review round 1).
+    @discardableResult
+    func selectPreviewScene(_ sceneId: String) -> Bool {
+        guard sceneExists(sceneId) else {
+            ShellLog.write("scene: refused to cue unknown scene=\(sceneId)")
+            return false
+        }
         previewSceneId = sceneId
         syncScenes()
+        return true
+    }
+
+    /// The readiness strip's sharing prompt (C03): who shares and the first rail scene that
+    /// shows a share. nil while nobody shares.
+    var sharePrompt: SharePrompt? {
+        SharePrompt.decide(sharerName: currentSharer.map { $0.name.isEmpty ? "Unnamed guest" : $0.name },
+                           scenes: railScenes, programSceneId: programSceneId, previewSceneId: previewSceneId)
+    }
+
+    /// The strip button AND the Scene menu item: cue the scene the prompt promised to PREVIEW.
+    /// Owner rule: never a Take. Re-checked at the click (SharePrompt.refusal): someone still
+    /// shares, the scene still exists and still shows a share, and it is not already on a bus.
+    /// A refusal cues nothing and is shown where the operator is (showMenuRefusal).
+    @discardableResult
+    func cueScreenShareScene(promisedSceneId: String?, origin: MenuOrigin = .contextMenu, window: String = "main") -> String? {
+        // A cue during a Take in flight would move Preview under that Take's rollback (the rollback then refuses).
+        // Share paths only; the general tile click keeps today's behaviour (noted for a follow-up).
+        if takeInFlight {
+            showMenuRefusal(AppModel.takeRunning, for: .shareCue(sceneId: promisedSceneId ?? ""), origin: origin, window: window)
+            return AppModel.takeRunning
+        }
+        if let refusal = SharePrompt.refusal(promisedSceneId: promisedSceneId, sharing: currentSharer != nil,
+                                             scenes: railScenes, programSceneId: programSceneId,
+                                             previewSceneId: previewSceneId) {
+            showMenuRefusal(refusal, for: .shareCue(sceneId: promisedSceneId ?? ""), origin: origin, window: window)
+            return refusal
+        }
+        let sceneId = promisedSceneId ?? ""
+        guard selectPreviewScene(sceneId) else { return SharePrompt.sceneNoLongerShares }
+        ShellLog.write("share: cued scene=\(sceneId) to Preview by=share-prompt")
+        return nil
+    }
+
+    /// Scene > Cue screen share scene: the menu bar's ONE key gate (performMenuBar), then the one dispatcher,
+    /// whose `.shareCue` arm is the same re-check as the strip button (cueScreenShareScene).
+    func performScreenShareCue(_ item: MenuItemModel, invocation: MenuInvocation? = nil) {
+        performMenuBar(item, invocation: invocation)
+    }
+
+    /// Pure: a sharer change needs a scene sync (the hint, and after it the spine's share
+    /// subscription) only when a scene on Program or Preview shows a share (review round 1).
+    nonisolated static func sharerChangeNeedsSceneSync(_ before: String, _ after: String, _ scenes: [SceneDef],
+                                                       _ programSceneId: String, _ previewSceneId: String) -> Bool {
+        guard before != after else { return false }
+        return scenes.contains { ($0.id == programSceneId || $0.id == previewSceneId) && SharePrompt.showsShare($0) }
     }
 
     /// Session-only like Windows (`_takeTransitionMode`, not persisted).
@@ -5309,8 +5515,35 @@ final class AppModel: ObservableObject {
                 "mediaAssetKind": selected.kind, "mediaAssetPath": selected.filePath,
             ])
         }
+        // C03: while someone shares, who shares rides EVERY scene sync, never a one-shot
+        // (CLAUDE.md one-shot rule): every core generation gets a scene sync (onConnected), and a
+        // sharer change sends one (applyZoom). When the share ends, "" rides the syncs until one
+        // is delivered (shareHintClearOwed); after that nothing is sent, because "" is also what
+        // a fresh core starts with (MediaCore.h shellScreenShareParticipantId_), so a respawn
+        // cannot lose it. The core reads the hint only with no live engine
+        // (MediaCore::setScreenShareSource); with an engine it follows the engine roster.
+        if let sharer = currentSharer {
+            commands.append(["type": "set-screen-share-source", "participantId": sharer.id])
+        } else if shareHintClearOwed {
+            commands.append(["type": "set-screen-share-source", "participantId": ""])
+        }
         return Self.appendSourcePolicies(to: commands, slots: slots)
     }
+
+    /// A share ended and the core has not yet been told "" (see sceneSyncBatch). Set by the
+    /// roster's didSet, cleared when a scene sync carrying the clear is delivered.
+    var shareHintClearOwed = false
+
+    /// The first roster member sharing a screen: the same rule the core applies to the engine
+    /// roster (MediaCore.cpp, the reportedSharer loop), so the shell and the core name one sharer.
+    var currentSharer: RosterParticipant? { roster.first(where: \.sharingScreen) }
+
+    /// The core's share hold, from every non-empty snapshot (sessionState.screenShare).
+    /// nil = UNKNOWN: before the first node, and while the core is down (exited / failed) — the shell never claims a
+    /// hold it cannot see. A respawned core's unconditional node restores it.
+    @Published private(set) var screenShareHold: ScreenShareHoldObservation?
+    /// Whether the core is holding the last share picture for `sceneId` (Program only, by the core's rule).
+    func screenShareHoldsScene(_ sceneId: String) -> Bool { screenShareHold?.holds(sceneId) ?? false }
 
     private func pushScenes() async {
         guard bridge != nil || quitRequestForTesting != nil else { return }
@@ -5324,6 +5557,10 @@ final class AppModel: ObservableObject {
                 "type": "media-core-sync", "elapsedMs": elapsedMs(),
                 "commands": batch,
             ])
+            // The share-ended clear reached the core (and no share started meanwhile).
+            if currentSharer == nil, batch.contains(where: {
+                $0["type"] as? String == "set-screen-share-source" && $0["participantId"] as? String == ""
+            }) { shareHintClearOwed = false }
         } catch {
             pushWarning("scene sync failed: \(error.localizedDescription)")
         }
@@ -5340,8 +5577,26 @@ final class AppModel: ObservableObject {
     // scene's name/layout through the same map.
     static let directorSceneMap = [
         "intro": "fullscreen", "interview": "two-up",
-        "speaker-slides": "pip", "panel": "two-up",
+        "speaker-slides": "speaker-slides", "panel": "two-up",
     ]
+    /// Where a recommendation goes when its mapped scene is not in this show: Speaker + Slides exists only after
+    /// Restore starters (or was deleted), so it falls back to its previous mapping, pip.
+    static let directorFallbackMap = ["speaker-slides": "pip"]
+
+    /// The director's recommendation resolved against the scenes that EXIST: the mapped scene, else its fallback,
+    /// else nothing with the reason (`hold`). Never an id that is not in `sceneIds` (review round 1).
+    static func resolveDirectorScene(_ autoSceneId: String, sceneIds: Set<String>) -> (target: String?, hold: String?) {
+        guard let mapped = directorSceneMap[autoSceneId], !mapped.isEmpty else { return (nil, nil) }
+        if sceneIds.contains(mapped) { return (mapped, nil) }
+        if let fallback = directorFallbackMap[autoSceneId], sceneIds.contains(fallback) { return (fallback, nil) }
+        return (nil, "Holding — no scene for \(autoSceneId) in this show")
+    }
+
+    /// The recommendation resolved against this model's scenes.
+    func resolvedDirectorTarget(for autoSceneId: String) -> String? {
+        Self.resolveDirectorScene(autoSceneId, sceneIds: Set(scenes.map(\.id))).target
+    }
+    private var lastDirectorHoldLogged = ""
 
     private var autoTimer: Timer?
     private var pendingAutoSceneId = ""
@@ -5378,7 +5633,18 @@ final class AppModel: ObservableObject {
             autoStatus = "Holding — confidence \(autoConfidence) below threshold"
             return
         }
-        guard let target = Self.directorSceneMap[autoSceneId], !target.isEmpty else {
+        let resolved = Self.resolveDirectorScene(autoSceneId, sceneIds: Set(scenes.map(\.id)))
+        if let hold = resolved.hold {
+            autoStatus = hold
+            pendingAutoSceneId = ""
+            if lastDirectorHoldLogged != autoSceneId {          // said once, not every 0.5 s tick
+                lastDirectorHoldLogged = autoSceneId
+                ShellLog.write("auto-direct: holding, no scene for recommendation=\(autoSceneId)")
+            }
+            return
+        }
+        lastDirectorHoldLogged = ""
+        guard let target = resolved.target else {
             autoStatus = "Director idle"
             return
         }
@@ -5397,8 +5663,11 @@ final class AppModel: ObservableObject {
                                 autoHoldSeconds - held)
             return
         }
-        previewSceneId = target
-        syncScenes()
+        guard selectPreviewScene(target) else {
+            autoStatus = "Holding — no scene for \(autoSceneId) in this show"
+            pendingAutoSceneId = ""
+            return
+        }
         if autoTakeEnabled {
             autoStatus = "Taking \(target) (\(autoRuleId))…"
             Task { @MainActor in
@@ -7509,6 +7778,8 @@ final class AppModel: ObservableObject {
     func handleEventForTesting(_ event: JSONObject) { handleEvent(event) }
     /// Test seam: feed a zoom-snapshot through the real read path.
     func applyZoomForTesting(_ snapshot: JSONObject) { applyZoom(snapshot) }
+    /// Test seam: the command batch a scene sync sends (no transition).
+    func sceneSyncCommandsForTests() -> [JSONObject] { sceneSyncBatch() }
 
     /// Replies to a deferred idle quit exactly once, when the Comms release-all (if any) has
     /// finished AND session-end (if any) has finished or hit its 2 s cap.

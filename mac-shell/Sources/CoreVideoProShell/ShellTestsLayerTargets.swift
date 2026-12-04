@@ -134,12 +134,12 @@ extension ShellTests {
         let reader = LayerTarget.resolve(.role("reader"), slotNumber: 2, slots: [], roster: roster, roles: [:])
         expectEqual(reader.label, "Reader · not assigned", "free role")
         expectEqual(reader.warning, "Layer 2: Reader is not assigned.", "role warning")
-        // Coordinator ruling (review of edbf4298b): this version does not request shares, so a
-        // share layer names nobody, binds nobody and says so in a plain sentence.
+        // C03 Task 9 (ShellTestsLayerTargetsShare.swift) supersedes the PR A "not available yet"
+        // ruling: the shell now requests the share. It names the sharer and still binds nobody.
         let share = LayerTarget.resolve(.screenShare, slotNumber: 1, slots: [], roster: roster, roles: [:])
-        expectEqual(share.label, "Screen share", "nobody named, even while someone shares")
-        expect(share.participantId == nil, "nobody bound")
-        expectEqual(share.warning, "Layer 1: screen share is not available in this version yet.", "plain sentence")
+        expectEqual(share.label, "Screen share · Jordan", "the sharer is named")
+        expect(share.participantId == nil, "nobody bound: the share is not the sharer's camera")
+        expect(share.warning == nil, "no warning while someone shares")
     }
 
     // MARK: Task 3: source menu and "Used by"
@@ -479,7 +479,7 @@ extension ShellTests {
             ("fixed", nil, nil),            // an unassigned slot: blank
             ("fixed", "7", nil),            // a held role binds its holder
             ("fixed", nil, nil),            // an unknown / unheld role: blank
-            ("fixed", nil, nil),            // screen share: blank until the share route lands (never the speaker)
+            ("screen-share", nil, nil),     // screen share: the share route, no person (C03 Task 9; never the speaker)
             ("fixed", nil, nil),            // unsupported: blank
         ]
         for (i, want) in expected.enumerated() where i < routes.count {
@@ -728,7 +728,7 @@ extension ShellTests {
             (.unsupported(""), [], [:], "Unsupported target", "Layer 2: this layer's target is not supported by this version."),
             (.role("reader"), [], [:], "Reader · not assigned", "Layer 2: Reader is not assigned."),
             (.slot(4), [], [:], "Input 4 · not assigned", "Layer 2: Input 4 is not assigned."),
-            (.screenShare, [], [:], "Screen share", "Layer 2: screen share is not available in this version yet."),
+            (.screenShare, [], [:], "Screen share · nobody sharing", "Layer 2: nobody is sharing a screen."),
         ]
         for (target, roster, roles, label, warning) in rows {
             let r = LayerTarget.resolve(target, slotNumber: 2, slots: [slot], roster: roster, roles: roles)

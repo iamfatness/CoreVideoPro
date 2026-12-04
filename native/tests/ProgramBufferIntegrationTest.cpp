@@ -18,6 +18,7 @@ class BufferedCompositor final : public modules::ICompositor {
   modules::ProgramFrame render(const modules::CompositorRenderPlan& plan,
       const std::vector<modules::VideoFrame>&) override {
     lastSkipCpuReadback = plan.skipCpuReadback;
+    if (!plan.skipCpuReadback) ++fullReadbackRenders;
     modules::ProgramFrame frame;
     frame.frameNumber = ++produced;
     frame.renderPlanId = plan.renderPlanId;
@@ -36,7 +37,7 @@ class BufferedCompositor final : public modules::ICompositor {
   bool takeVcamNv12Shared(std::shared_ptr<const std::vector<uint8_t>>&, int&, int&) override {
     ++legacyTapReads; return false;
   }
-  int depth = 0, produced = 0, legacyTapReads = 0;
+  int depth = 0, produced = 0, legacyTapReads = 0, fullReadbackRenders = 0;
   bool lastSkipCpuReadback = false;
   modules::ProgramFrame latest;
   std::deque<modules::ProgramFrame> packets;
@@ -506,6 +507,95 @@ TEST(ProgramBufferIntegration, MeasuredWakeLatenessIsPublishedAsNumbers) {
   EXPECT_TRUE(snapshot.get("programBuffer")->get("latestMiss")->isNull());
 }
 
+// Review round 1 (R-B5): the Stage 2 monitor and render-thread evidence is
+// published under programBuffer only when measured, as numbers, and the PGM
+// cell's age is null (never 0) until a pass drew a picture.
+TEST(ProgramBufferIntegration, MeasuredStageTwoEvidenceIsPublishedAndAnAbsentCellAgeIsNull) {
+  auto modules = corevideo::modules::createStubModules();
+  auto compositor = std::make_unique<BufferedCompositor>();
+  auto* buffer = compositor.get();
+  auto& d = compositor->diagnostics;
+  d.status = "running";
+  d.telemetryMeasured = true;
+  d.monitorPassesSkippedMultiview = 5;
+  d.monitorPassesSkippedPreview = 6;
+  d.monitorPassesSkippedSheet = 7;
+  d.renderThreadGpuWaits = 0;
+  d.renderPassesSkippedNoInflightUntimed = 1;
+  d.renderPassesSkippedNoInflightRefused = 2;
+  d.renderPassesSkippedNoInflightGenerationChange = 3;
+  d.scratchUploads = 11;
+  d.displayBusy = 4;
+  d.displayExportBusy = 4;
+  d.monitorReadBusy = 8;
+  d.displayExportTimeouts = 1;
+  d.leaseOverReleases = 0;
+  modules.compositor = std::move(compositor);
+  corevideo::core::MediaCore core(std::move(modules));
+  auto snapshot = core.sessionState();
+  const auto* node = snapshot.get("programBuffer");
+  ASSERT_NE(node, nullptr);
+  const auto* skipped = node->get("monitorPassesSkipped");
+  ASSERT_NE(skipped, nullptr);
+  EXPECT_EQ(keysOf(*skipped), (std::set<std::string>{"multiview", "preview", "sheet"}));
+  EXPECT_EQ(skipped->getNumber("multiview", -1), 5);
+  EXPECT_EQ(skipped->getNumber("preview", -1), 6);
+  EXPECT_EQ(skipped->getNumber("sheet", -1), 7);
+  ASSERT_NE(node->get("renderThreadGpuWaits"), nullptr);
+  EXPECT_EQ(node->getNumber("renderThreadGpuWaits", -1), 0) << "a measured 0 is a number";
+  const auto* noInflight = node->get("renderPassesSkippedNoInflight");
+  ASSERT_NE(noInflight, nullptr);
+  EXPECT_EQ(keysOf(*noInflight), (std::set<std::string>{"untimed", "refused", "generationChange"}));
+  EXPECT_EQ(noInflight->getNumber("untimed", -1), 1);
+  EXPECT_EQ(noInflight->getNumber("refused", -1), 2);
+  EXPECT_EQ(noInflight->getNumber("generationChange", -1), 3);
+  EXPECT_EQ(node->getNumber("scratchUploads", -1), 11);
+  EXPECT_EQ(node->getNumber("displayExportBusy", -1), 4);
+  EXPECT_EQ(node->getNumber("monitorReadBusy", -1), 8);
+  EXPECT_EQ(node->getNumber("displayExportTimeouts", -1), 1);
+  ASSERT_NE(node->get("leaseOverReleases"), nullptr);
+  EXPECT_EQ(node->getNumber("leaseOverReleases", -1), 0);
+  ASSERT_NE(node->get("pgmCellAgeMs"), nullptr);
+  EXPECT_TRUE(node->get("pgmCellAgeMs")->isNull()) << "no cell picture yet: null, never 0";
+  buffer->diagnostics.pgmCellAgeMeasured = true;
+  buffer->diagnostics.pgmCellAgeMs = 0.0;
+  snapshot = core.sessionState();
+  ASSERT_NE(snapshot.get("programBuffer")->get("pgmCellAgeMs"), nullptr);
+  EXPECT_FALSE(snapshot.get("programBuffer")->get("pgmCellAgeMs")->isNull());
+  EXPECT_EQ(snapshot.get("programBuffer")->getNumber("pgmCellAgeMs", -1), 0.0) << "a measured 0 ms is a number";
+}
+
+// Review round 1 (R-B3): the buffered render path never asks the compositor
+// for the blocking readback (its GPU wait would land on the render thread).
+// Two facts make that true, pinned here so a future caller cannot reintroduce
+// the wait silently: (1) a display tick sets skipCpuReadback whenever the
+// buffer is configured, recording or not (MediaCore renderTick); (2) the
+// command-path full ticks (applyCommands, start-program-output,
+// start-recording-session, sync-participant-audio-mix) render only while no
+// live worker runs, and the buffer is configured only by the live worker.
+TEST(ProgramBufferIntegration, BufferedRendersNeverAskForTheBlockingReadback) {
+  auto modules = corevideo::modules::createStubModules();
+  auto compositor = std::make_unique<BufferedCompositor>();
+  auto* buffer = compositor.get();
+  modules.compositor = std::move(compositor);
+  modules.encoder = std::make_unique<BufferEncoder>();
+  corevideo::core::MediaCore core(std::move(modules));
+  EXPECT_EQ(buffer->depth, 0) << "nothing configures the buffer before the live worker";
+  core.enableAudioOutputWorker();
+  ASSERT_GT(buffer->depth, 0) << "the live worker configures it";
+  const int rendersBefore = buffer->produced;
+  (void)core.applyCommand(corevideo::rpc::Json::Object{{"type", "start-program-output"},
+      {"destinations", corevideo::rpc::Json::Array{"recording"}}});
+  (void)core.applyCommand(corevideo::rpc::Json::Object{{"type", "start-recording-session"}, {"sessionId", "pin"}});
+  (void)core.applyCommand(corevideo::rpc::Json::Object{{"type", "sync-participant-audio-mix"}});
+  (void)core.applyCommands(corevideo::rpc::Json::Array{
+      corevideo::rpc::Json::Object{{"type", "set-recording-targets"}, {"quality", "high"}}}, 100.0);
+  EXPECT_EQ(buffer->produced, rendersBefore) << "a command rendered on the command path while the worker runs";
+  for (int i = 0; i < 3; ++i) core.renderDisplayTick();
+  EXPECT_EQ(buffer->produced, rendersBefore + 3);
+  EXPECT_EQ(buffer->fullReadbackRenders, 0) << "a buffered render asked for the blocking readback";
+}
+
 // D3D11 and the gated-off Metal path do not measure miss reasons: their
 // programBuffer node keeps exactly its pre-Task-7 key set (absent, not zero).
 TEST(ProgramBufferIntegration, UnmeasuredTelemetryKeepsThePreviousNodeShape) {
@@ -513,6 +603,19 @@ TEST(ProgramBufferIntegration, UnmeasuredTelemetryKeepsThePreviousNodeShape) {
   auto compositor = std::make_unique<BufferedCompositor>();
   compositor->diagnostics.status = "running";
   compositor->diagnostics.underruns = 3;
+  // Review round 1 (R-B5): the Stage 2 fields set, but not measured (what a
+  // producer that does not measure them would leave): still not one new key.
+  auto& d = compositor->diagnostics;
+  d.monitorPassesSkippedPreview = 4;
+  d.renderThreadGpuWaits = 2;
+  d.renderPassesSkippedNoInflightRefused = 1;
+  d.scratchUploads = 9;
+  d.pgmCellAgeMeasured = true;
+  d.pgmCellAgeMs = 12.5;
+  d.displayExportBusy = 3;
+  d.monitorReadBusy = 3;
+  d.displayExportTimeouts = 1;
+  d.leaseOverReleases = 1;
   modules.compositor = std::move(compositor);
   corevideo::core::MediaCore core(std::move(modules));
   const auto snapshot = core.sessionState();
