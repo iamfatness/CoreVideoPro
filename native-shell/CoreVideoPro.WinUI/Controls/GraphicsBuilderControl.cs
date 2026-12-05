@@ -451,7 +451,7 @@ public sealed partial class GraphicsBuilderControl : UserControl
                 if (GraphicsTileNamesEdits.TemplateRefusal(existing, template) is { } tileRefusal) { _status.Text = tileRefusal; return; }
                 var variants = Kind.Family == "lower-third" ? GraphicsBuilder.ParseNamesList(_names.Text, existing?.Variants, NamesVariableIds()) : [];
                 // Safe area on: the saved placement is inside graphics-safe whatever the drag did (spec 5). Never for a plate (it sits in a tile).
-                if ((existing is null || !Equals(_session.OriginalPlacement, draft.Placement)) && !TileMode && template.Pack is not null && _safeArea.IsChecked == true && GraphicsBuilder.SnapsToSafeArea(template) && draft.Placement is { IsValid: true } placed) {
+                if ((existing is null || !Equals(existing.Placement ?? template.DefaultPlacement, draft.Placement)) && !TileMode && template.Pack is not null && _safeArea.IsChecked == true && GraphicsBuilder.SnapsToSafeArea(template) && draft.Placement is { IsValid: true } placed) {
                     var (w, h) = GraphicsBuilder.BoundsOf(template);
                     draft = draft with { Placement = GraphicsBuilder.ClampToSafeArea(placed, w, h) };
                 }
