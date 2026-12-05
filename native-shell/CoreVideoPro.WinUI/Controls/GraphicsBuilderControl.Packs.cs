@@ -164,12 +164,12 @@ public sealed partial class GraphicsBuilderControl
         _packPlacement.Children.Add(SegmentRow(_positionButtons));
         var sizeRow = new Grid { ColumnSpacing = 8 };
         sizeRow.ColumnDefinitions.Add(new() { Width = GridLength.Auto }); sizeRow.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
-        var sizeLabel = new TextBlock { Text = "Size", FontSize = 12, Foreground = StudioBrushes.Text, VerticalAlignment = VerticalAlignment.Center };
+        var sizeLabel = new TextBlock { Text = "On-air scale", FontSize = 12, Foreground = StudioBrushes.Text, VerticalAlignment = VerticalAlignment.Center };
         sizeRow.Children.Add(sizeLabel); var sizes = SegmentRow(_sizeButtons); Grid.SetColumn(sizes, 1); sizeRow.Children.Add(sizes);
         _packPlacement.Children.Add(sizeRow);
         _packPlacement.Children.Add(_safeArea);
         ToolTipService.SetToolTip(_safeArea, "Keep the graphic inside graphics-safe (x 96-1824, y 54-1026). A lower third sits on the band ending at y 1000.");
-        _packPlacement.Children.Add(Note("Drag the preview to nudge. Anything else: Open in Designer."));
+        _packPlacement.Children.Add(Note("Drag the preview to position. Choose Shape & layers to change its dimensions."));
         return _packPlacement;
     }
 

@@ -215,7 +215,7 @@ public sealed partial class GraphicsPlayoutService
         GuestEntries(slots, text).FirstOrDefault(e => e.SourceId == sourceId);
 
     // ---- lower-third intent (P1 Task 10, #1166) -------------------------------------------
-    /// <summary>Why the footer Lower third button / graphics.lowerThird.* refuse Show without a Guest row.</summary>
+    /// <summary>Why graphics.lowerThird.* refuses Show without a Guest row.</summary>
     public const string NoGuestRowReason = "The lower third plays the Graphics playlist's Guest row. Add a Guest row in Graphics, Manage.";
     /// <summary>True when an instance of a Guest row is on Program (strip truth). The toggle reads this, so a
     /// lower-third Design cue on Program never makes the button Hide nothing.</summary>
@@ -228,7 +228,7 @@ public sealed partial class GraphicsPlayoutService
     public static bool GuestLowerThirdHeldOnly(GraphicsStripState strip, IReadOnlyList<GraphicsPlaylistRow> rows) =>
         !strip.OnProgram.Any(i => RowOf(i.InstanceId, rows)?.Kind == GraphicsPlaylistRow.Guest) && strip.Held.Any(i => RowOf(i.InstanceId, rows)?.Kind == GraphicsPlaylistRow.Guest);
     /// <summary>The row's graphics a toggle treats as up: on Program or held (suspended / waiting). Every toggle path (F-key,
-    /// control API, row menu, footer Lower third) reads this, so a toggle on a held graphic is Hide everywhere.</summary>
+    /// control API, row menu) reads this, so a toggle on a held graphic is Hide everywhere.</summary>
     public IReadOnlyList<GraphicsStripItem> RowUp(string rowId) => Strip.OnProgram.Concat(Strip.Held).Where(i => i.RowId == rowId).ToArray();
     /// <summary>The "LT in/out" intent (footer button, graphics.lowerThird.toggle/set). Instances are the only
     /// lower-third authority (the legacy keyer was retired in 1.3, #1166): <paramref name="subject"/> is the

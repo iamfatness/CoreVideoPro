@@ -18,6 +18,7 @@ This is a release exclusion, not completion of the deferred director's acceptanc
 | Unranked intake | Finding and acceptance |
 |---|---|
 | [#1347](https://github.com/iamfatness/CoreVideoPro/issues/1347) | Verify live Zoom speaker holds, release and host exclusion through the installed Windows shell. Preserve speaker and share observations across roster refreshes. |
+| [#1350](https://github.com/iamfatness/CoreVideoPro/issues/1350) | Reshape a question look, save to its original playlist row and verify the named Studio playout path. |
 | Crowd-shot graphics composition | In the Studio Hour rehearsal, the crawl covered the bottom-row Tile names and Q&A covered two camera tiles. Check combined graphics in Studio Preview and provide a clear safe placement or overlap cue. Confirm the full crawl tag and long names at the wall size. |
 | Compact Manage identity and Studio fold | At a narrow Manage width, keep the row name readable alongside its tie, stacking and slot settings. Compare a 1,360 × 768 Studio viewport with three people against the current Show-tile fold. |
 | Q&A Only in tie with no text | Keep a blank local Q&A off Program when entering a tied scene. Cover initial arming, saved instances, clearing a previously armed draft, and already-aired or cued content. |

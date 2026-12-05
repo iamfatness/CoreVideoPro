@@ -23,7 +23,7 @@ namespace CoreVideoPro.WinUI.Views;
 /// <param name="Confirm">True asks "This can't be undone." before running (destructive items).</param>
 public sealed record GraphicsMenuItem(string Text, string? ActionId, bool Enabled, string? DisabledReason, bool Separator,
     string? AccessKey = null, string? Argument = null, IReadOnlyList<GraphicsMenuItem>? Children = null,
-    IReadOnlyList<object?>? Args = null, bool? IsChecked = null, bool Confirm = false)
+    IReadOnlyList<object?>? Args = null, bool? IsChecked = null, bool Confirm = false, string? DesignRowId = null)
 {
     /// <summary>What the menu shows: the label, plus the reason when the item is disabled.</summary>
     public string DisplayText => !Enabled && DisabledReason is { Length: > 0 } ? $"{Text} — {DisabledReason}" : Text;
@@ -185,7 +185,7 @@ internal static class GraphicsRowMenuBuilder
     private static GraphicsMenuItem DesignItem(GraphicsPlaylistRow row, string? designId) => row.IsNonInstance
         ? Off("Edit design…", EditDesign, "D", row.Kind == GraphicsPlaylistRow.Caption ? "a caption has no design" : "a web page has no design")
         : designId is { Length: > 0 } && row.Kind != GraphicsPlaylistRow.TileNames
-            ? On("Edit design…", ContextMenuDispatcher.EditOpen, "D") with { Args = [ContextMenuDispatcher.Link(CoreVideoPro.Control.EditTargetKind.Design, designId)] }
+            ? On("Edit design…", ContextMenuDispatcher.EditOpen, "D") with { Args = [ContextMenuDispatcher.Link(CoreVideoPro.Control.EditTargetKind.Design, designId)], DesignRowId = row.Id }
             : On("Edit design…", EditDesign, "D") with { Args = [row.Id] };
 
     private static GraphicsMenuItem On(string text, string actionId, string key) => new(text, actionId, true, null, false, key);

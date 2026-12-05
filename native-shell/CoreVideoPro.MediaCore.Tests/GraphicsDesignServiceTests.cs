@@ -127,6 +127,64 @@ public sealed class GraphicsDesignServiceTests : IDisposable
         Assert.Equal(design.DesignId, Assert.Single(reloaded.Document.Designs).DesignId);
     }
 
+    [Fact]
+    public async Task SavingAnEditedCrawlToItsRowUpdatesTheBindingAndKeepsLiveFollow()
+    {
+        var (library, _, workflow) = BuildWorkflow();
+        var data = GraphicsLocalData.Parse("item\nAudience questions are open", "csv", null);
+        var source = new GraphicsDataSource("headlines", "Headlines", 1, DateTimeOffset.UtcNow, data);
+        var binding = new GraphicsDataBinding("headlines", null, ["item"], null, 8, 1) { Crawl = new() };
+        var created = await workflow.CreateDataTableAsync("Headlines", source, binding);
+        Assert.True(created.Ok, created.Message);
+        var first = await workflow.SaveToPlaylistAsync();
+        Assert.True(first.Ok, first.Message);
+        var row = Assert.Single(library.Document.Playlist);
+        // A show import may have remapped the dataset ID on the row, while the template still has the original ID.
+        var remapped = await library.SaveLocalDataAsync("headlines-copy", "Imported headlines", data);
+        Assert.NotNull(remapped);
+        row = row with { DataBinding = row.DataBinding! with { SourceId = remapped.Id, LiveFollow = true } };
+        Assert.True(await library.SavePlaylistAsync([row]), library.Status);
+        _session!.BrowseRow(first.Template!, row);
+        _session.EditTemplate(d => GraphicsTemplateEditor.Set(d, "data-crawl", "mode", JsonSerializer.SerializeToElement("single")));
+        var saved = await workflow.SaveToPlaylistAsync(row.Id);
+        Assert.True(saved.Ok, saved.Message);
+        var updated = Assert.Single(library.Document.Playlist).DataBinding!;
+        Assert.Equal("single", updated.Crawl!.Mode);
+        Assert.True(updated.LiveFollow);
+        Assert.Equal(remapped.Id, updated.SourceId);
+        Assert.Equal(row.DataBinding.Revision, updated.Revision);
+    }
+
+    [Fact]
+    public async Task SavingTheQuestionCardAfterTheQueueAdvancesKeepsTheNewCopy()
+    {
+        var (library, _, workflow) = BuildWorkflow();
+        var look = InstallLook("look-question", "lower-third");
+        var queue = new GraphicsQuestionQueue { CurrentId = "first", Items = [
+            new() { Id = "first", Text = "First question?", Asker = "Ada" },
+            new() { Id = "next", Text = "Next question?" }] };
+        GraphicsPlaylistRow Question(GraphicsQuestionQueue q) => new() {
+            Id = "questions", Name = "Audience questions", Kind = GraphicsPlaylistRow.Title, Feed = GraphicsPlaylistRow.QuestionFeed,
+            TemplateId = look.TemplateId, TemplateVersion = look.TemplateVersion, Questions = q,
+            Fields = GraphicsPlayoutService.QuestionFields(q.Current!.Text, q.Current.Asker ?? "")
+                .ToDictionary(p => p.Key, p => JsonSerializer.SerializeToElement(p.Value))
+        };
+        var row = Question(queue);
+        Assert.True(await library.SavePlaylistAsync([row]), library.Status);
+        _session!.Observe(_state);
+        _session.BrowseRow(look, row);
+        _session.EditTemplate(d => GraphicsTemplateEditor.ResizeGraphic(d, 1320, 280));
+        var advanced = Question(queue with { CurrentId = "next" });
+        Assert.True(await library.SavePlaylistAsync([advanced]), library.Status);
+
+        var saved = await workflow.SaveToPlaylistAsync(row.Id);
+        Assert.True(saved.Ok, saved.Message);
+        var updated = Assert.Single(library.Document.Playlist);
+        Assert.Equal("next", updated.Questions!.CurrentId);
+        Assert.Equal("Next question?", updated.Fields["name"].GetString());
+        Assert.Equal("", updated.Fields["title"].GetString());
+    }
+
     [Fact] public async Task CreateFromCopiesABuiltInUnderANewIdAndLeavesTheBuiltInAlone()
     {
         var (library, service) = Build();
@@ -457,6 +515,26 @@ public sealed class GraphicsDesignServiceTests : IDisposable
         Assert.Contains("\"location\"", _session.Draft!.Scratch!.Manifest); // unsaved edits kept
     }
 
+    [Fact] public async Task OpeningTheLibraryFromARowRestoresItsOwnDraftWithoutAConnectedCore()
+    {
+        var (_, service, workflow) = BuildWorkflow();
+        var design = (await service.CreateBlankAsync("lower-third", "Guest strap")).Design!;
+        Assert.True((await workflow.OpenAsync(design.DesignId)).Ok);
+        var template = _session!.Template!;
+        _session.EditTemplate(d => GraphicsTemplateEditor.AddField(d, "libraryfield", "text", 40));
+        var libraryDraft = _session.Draft;
+        var row = new GraphicsPlaylistRow { Id = "guest", TemplateId = template.TemplateId, TemplateVersion = template.TemplateVersion };
+        _session.BrowseRow(template, row);
+        _session.EditTemplate(d => GraphicsTemplateEditor.AddField(d, "rowfield", "text", 40));
+        var rowDraft = _session.Draft;
+        Assert.NotEqual(libraryDraft!.Scratch!.Hash, rowDraft!.Scratch!.Hash);
+        _coreDown = true;
+        Assert.True((await workflow.OpenInDesignerAsync(design)).Ok);
+        Assert.Same(libraryDraft, _session.Draft);
+        _session.BrowseRow(template, row);
+        Assert.Same(rowDraft, _session.Draft);
+    }
+
     [Fact] public async Task OpenForRowOpensTheRowsDesignAndSaysWhyWhenItCannot()
     {
         var (_, service, workflow) = BuildWorkflow();
@@ -487,6 +565,134 @@ public sealed class GraphicsDesignServiceTests : IDisposable
         Assert.False(refused.Ok);
         Assert.Equal("Graphics is busy. Try Open design again in a moment.", refused.Message);
         Assert.True(workflow.IsEditing(first));
+    }
+
+    [Fact]
+    public async Task ReshapingPreservesConcurrentRowPlacementUnlessTheOperatorMovedTheDraft()
+    {
+        var (library, _, workflow) = BuildWorkflow();
+        var look = InstallLook("look-placement", "lower-third");
+        var initial = new NativeGraphicsPlacement { Anchor = "lower-left", X = 10, Y = -20 };
+        var row = new GraphicsPlaylistRow { Id = "placement", Name = "Placement", Kind = GraphicsPlaylistRow.Title,
+            TemplateId = look.TemplateId, TemplateVersion = look.TemplateVersion, Placement = initial };
+        Assert.True(await library.SavePlaylistAsync([row]));
+        _session!.Observe(_state);
+        _session.BrowseRow(look, row);
+        _session.EditTemplate(d => GraphicsTemplateEditor.AddField(d, "caption", "text", 40));
+        var livePlacement = initial with { X = 150 };
+        Assert.True(await library.SavePlaylistAsync([row with { Placement = livePlacement }]));
+        var save = await workflow.SaveToPlaylistAsync(row.Id);
+        Assert.True(save.Ok, save.Message);
+        Assert.Equal(livePlacement, library.Document.Playlist.Single().Placement);
+
+        var operatorPlacement = livePlacement with { X = 210, Scale = 1.2 };
+        _session.SetPlacement(operatorPlacement);
+        _session.EditTemplate(d => GraphicsTemplateEditor.AddField(d, "location", "text", 40));
+        save = await workflow.SaveToPlaylistAsync(row.Id);
+        Assert.True(save.Ok, save.Message);
+        Assert.Equal(operatorPlacement, library.Document.Playlist.Single().Placement);
+        Assert.Equal(operatorPlacement, _session.Draft!.Placement);
+    }
+
+    [Fact]
+    public async Task RetryingAFailedRowWriteKeepsTheMoveAndTheAlreadySavedDesignVersion()
+    {
+        var (library, service, workflow) = BuildWorkflow();
+        var created = await service.CreateBlankAsync("lower-third", "Guest strap");
+        var design = created.Design!;
+        await PinToPlaylist(library, design);
+        var row = library.Document.Playlist.Single();
+        _session!.BrowseRow(created.Template!, row);
+        var move = new NativeGraphicsPlacement { Anchor = "lower-center", X = 43, Y = -28 };
+        _session.SetPlacement(move);
+        _session.EditTemplate(d => GraphicsTemplateEditor.AddField(d, "city", "text", 40));
+
+        // Obstruct only the playlist write after the updated design has reopened. This is an
+        // isolated fixture store. The already-written show is restored before retrying the save.
+        var path = library.DocumentPath;
+        void Obstruct(object? sender, EventArgs args)
+        {
+            if (_session.Draft?.TemplateVersion <= design.TemplateVersion) return;
+            workflow.Opened -= Obstruct;
+            File.Move(path, path + ".held");
+            Directory.CreateDirectory(path);
+        }
+        workflow.Opened += Obstruct;
+        var failed = await workflow.SaveToPlaylistAsync(row.Id);
+        Assert.False(failed.Ok);
+        Assert.True(Directory.Exists(path));
+        Assert.Equal(row.TemplateVersion, library.Document.Playlist.Single().TemplateVersion);
+        Assert.Equal(move, _session.Draft!.Placement);
+        var savedVersion = _session.Draft.TemplateVersion;
+        Assert.True(savedVersion > design.TemplateVersion);
+        Directory.Delete(path);
+        File.Move(path + ".held", path);
+
+        var retried = await workflow.SaveToPlaylistAsync(row.Id);
+        Assert.True(retried.Ok, retried.Message);
+        var pinned = library.Document.Playlist.Single();
+        Assert.Equal(move, pinned.Placement);
+        Assert.Equal(savedVersion, pinned.TemplateVersion);
+    }
+
+    [Fact]
+    public async Task SavingAnEditedQuestionPinsOnlyItsOriginalRowAndKeepsTheQuestionQueue()
+    {
+        var (library, _, workflow) = BuildWorkflow();
+        var look = InstallLook("look-question", "lower-third");
+        var placement = new NativeGraphicsPlacement { Anchor = "lower-center", Y = -40 };
+        var question = new GraphicsPlaylistRow {
+            Id = "audience", Name = "Audience question", Kind = GraphicsPlaylistRow.Title, Feed = GraphicsPlaylistRow.QuestionFeed,
+            TemplateId = look.TemplateId, TemplateVersion = look.TemplateVersion, Slot = "lower-third", Hotkey = "F3", Stack = true,
+            Placement = placement, Questions = new() { Items = [new() { Id = "q-one", Text = "What changes in the second half?", Asker = "Sam" }] }
+        };
+        var other = question with { Id = "other", Name = "Other title", Hotkey = "", Feed = null, Questions = null };
+        Assert.True(await library.SavePlaylistAsync([other, question]), library.Status);
+        _session!.Observe(_state);
+        _session.Browse(look);
+        _session.EditTemplate(d => GraphicsTemplateEditor.AddField(d, "location", "text", 40));
+        var saved = await workflow.SaveToPlaylistAsync(question.Id);
+        Assert.True(saved.Ok, saved.Message);
+        Assert.Equal(2, library.Document.Playlist.Count);
+        Assert.Equal(look.TemplateId, library.Document.Playlist[0].TemplateId);
+        var edited = library.Document.Playlist[1];
+        Assert.False(_session.CanUndo);
+        Assert.Null(_session.Draft!.Scratch);
+        _session.SetCompare(true);
+        Assert.Equal(edited.Placement, _session.Preview!.Placement);
+        Assert.True(JsonElement.DeepEquals(GraphicsBuilder.FieldsElement(edited), _session.Preview.Fields));
+        _session.SetCompare(false);
+        Assert.Equal(saved.Design!.TemplateId, edited.TemplateId);
+        Assert.Equal(question.Id, edited.Id);
+        Assert.Equal(question.Feed, edited.Feed);
+        Assert.Equal(question.Questions!.Items[0], Assert.Single(edited.Questions!.Items));
+        Assert.Equal(placement, edited.Placement);
+        Assert.Equal("F3", edited.Hotkey);
+        Assert.True(edited.Stack);
+
+        // Reopening a shared design from a different row must update the requested row only.
+        Assert.True(await library.SavePlaylistAsync([other with { TemplateId = edited.TemplateId, TemplateVersion = edited.TemplateVersion }, edited]));
+        var priorVersion = edited.TemplateVersion;
+        _session.EditTemplate(d => GraphicsTemplateEditor.AddField(d, "city", "text", 40));
+        Assert.True((await workflow.SaveToPlaylistAsync(question.Id)).Ok);
+        Assert.Equal(priorVersion, library.Document.Playlist[0].TemplateVersion);
+        Assert.True(library.Document.Playlist[1].TemplateVersion > priorVersion);
+        var otherRow = library.Document.Playlist[0];
+        var earlierLook = _state.Templates.Single(t => t.TemplateId == otherRow.TemplateId && t.TemplateVersion == priorVersion);
+        _session.BrowseRow(earlierLook, otherRow);
+        Assert.True((await workflow.SaveToPlaylistAsync(otherRow.Id)).Ok);
+        Assert.Equal(priorVersion, library.Document.Playlist[0].TemplateVersion);
+        Assert.False((await workflow.SaveToPlaylistAsync("removed")).Ok);
+        Assert.Equal(2, library.Document.Playlist.Count);
+        // The older row can still be moved or scaled without taking the other row's newer design.
+        var moved = placement with { X = 185, Scale = 1.25 };
+        _session.SetPlacement(moved);
+        Assert.True((await workflow.SaveToPlaylistAsync(otherRow.Id)).Ok);
+        var placedOlder = library.Document.Playlist.Single(r => r.Id == otherRow.Id);
+        Assert.Equal(priorVersion, placedOlder.TemplateVersion);
+        Assert.Equal(moved, placedOlder.Placement);
+        Assert.Null(_session.Draft!.Scratch);
+        Assert.False(_session.CanUndo);
     }
 
     [Theory]

@@ -5,6 +5,7 @@ using CoreVideoPro.WinUI.ViewModels;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Media;
 
 namespace CoreVideoPro.WinUI.Controls;
@@ -36,8 +37,12 @@ public sealed partial class GraphicsDesignerControl : UserControl
     private readonly Button _tileFull = StudioBrushes.GhostButton("Full plate"), _tileCompact = StudioBrushes.GhostButton("Compact plate");
     private readonly TextBlock _tileNote = new() { FontSize = 12, Foreground = StudioBrushes.Muted, TextWrapping = TextWrapping.Wrap, MaxLines = 2, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center };
     private string? _tileVariant;
+    private readonly ToggleButton _compareOriginal = new() {
+        Content = "Compare original", FontSize = 12, MinHeight = 28, Padding = new Thickness(7, 3, 7, 3),
+        HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center
+    };
     private readonly StackPanel _samples = new() { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
-    private readonly List<(string Id, Button Button)> _sampleButtons = [];
+    private readonly List<Button> _sampleButtons = [];
 
     private GraphicsWorkspaceSession? _session; private StudioViewModel? _attached;
     private NativeGraphicsPreview? _lastPreview;
@@ -69,7 +74,7 @@ public sealed partial class GraphicsDesignerControl : UserControl
         CompactButton(_back);
         _back.VerticalAlignment = VerticalAlignment.Center; AutomationProperties.SetName(_back, "Back to Your designs");
         ToolTipService.SetToolTip(_back, "Back to Your designs. Unsaved edits stay in this private draft.");
-        _back.Click += (_, _) => { if (_attached is { } s) s.GraphicsDesignerOpen = false; };
+        _back.Click += (_, _) => { _attached?.ReturnFromGraphicsDesigner(); };
         header.Children.Add(_back);
         var title = new StackPanel { Spacing = 0, VerticalAlignment = VerticalAlignment.Center, MaxWidth = 240 }; title.Children.Add(_family); title.Children.Add(_designName);
         Grid.SetColumn(title, 1); header.Children.Add(title);
@@ -83,10 +88,11 @@ public sealed partial class GraphicsDesignerControl : UserControl
         ToolTipService.SetToolTip(_saveToTileNames, "Save this plate, then put both plates (full and compact) on the Tile names row. Plates on air keep their look until you Hide and Show them.");
         _saveToTileNames.Click += async (_, _) => await SaveToTileNamesAsync();
         AutomationProperties.SetName(_undo, "Undo"); AutomationProperties.SetName(_save, "Save design"); AutomationProperties.SetName(_saveToPlaylist, "Save to playlist"); AutomationProperties.SetName(_useForZoom, "Use for Zoom lower thirds");
+        AutomationProperties.SetAutomationId(_save, "DesignerSaveDesign");
         ToolTipService.SetToolTip(_undo, "Undo the last change to this draft.");
         ToolTipService.SetToolTip(_save, "Store your edits as the design's next version. Program and Preview are unchanged.");
         ToolTipService.SetToolTip(_saveToPlaylist, "Save, then put this design in the playlist on the F-key shown. Show it from the Studio graphics rail.");
-        ToolTipService.SetToolTip(_useForZoom, "Save, then use this design for every Zoom lower third: the LT button, lower-third hotkeys and automation.");
+        ToolTipService.SetToolTip(_useForZoom, "Save this design to the Guest row used by Studio, lower-third hotkeys and automation.");
         AutomationProperties.SetName(_playPreview, "Play preview");
         _playPreview.Click += (_, _) => PlayMotion("cycle");
         _undo.KeyboardAccelerators.Add(new Microsoft.UI.Xaml.Input.KeyboardAccelerator {
@@ -188,15 +194,17 @@ public sealed partial class GraphicsDesignerControl : UserControl
         Grid.SetColumn(sampleLabel, 1); bar.Children.Add(sampleLabel);
         foreach (var (id, label) in GraphicsPreviewSamples.Buttons) {
             var button = StudioBrushes.GhostButton(label); CompactButton(button); button.FontWeight = Microsoft.UI.Text.FontWeights.Normal;
-            AutomationProperties.SetName(button, label);
-            button.Click += (_, _) => _session?.SetPreviewSample(id);
-            _sampleButtons.Add((id, button)); _samples.Children.Add(button);
+            button.Tag = id;
+            button.Click += (_, _) => { if (button.Tag is string sample) _session?.SetPreviewSample(sample); };
+            _sampleButtons.Add(button); _samples.Children.Add(button);
         }
-        ToolTipService.SetToolTip(_samples, "Preview only: Typical is your draft's values; Longest name and Empty title test the layout. Drag edits work on Typical.");
         Grid.SetColumn(_samples, 2); bar.Children.Add(_samples);
-        var caption = new TextBlock { Text = "16:9 · Ctrl frees snapping", FontSize = 12, Foreground = StudioBrushes.Muted,
-            TextWrapping = TextWrapping.Wrap, MaxLines = 2, TextTrimming = TextTrimming.CharacterEllipsis, HorizontalAlignment = HorizontalAlignment.Right, TextAlignment = TextAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
-        Grid.SetColumn(caption, 3); bar.Children.Add(caption);
+        AutomationProperties.SetAutomationId(_compareOriginal, "DesignerCompareOriginal");
+        AutomationProperties.SetName(_compareOriginal, "Compare original on monitor");
+        ToolTipService.SetToolTip(_compareOriginal, "Compare the original look on this monitor. Select again to return to your draft.");
+        _compareOriginal.Checked += OnCompareChanged;
+        _compareOriginal.Unchecked += OnCompareChanged;
+        Grid.SetColumn(_compareOriginal, 3); bar.Children.Add(_compareOriginal);
         bar.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
         CompactButton(_motionExpand);
         Grid.SetColumn(_motionExpand, 4); bar.Children.Add(_motionExpand);
@@ -204,6 +212,15 @@ public sealed partial class GraphicsDesignerControl : UserControl
         var motion = BuildMotionStrip();
         Grid.SetRow(motion, 2); centre.Children.Add(motion);
         return centre;
+    }
+
+    private void OnCompareChanged(object sender, RoutedEventArgs args)
+    {
+        if (_loading || _saving || _session is not { Busy: false, Draft: not null } session) return;
+        var original = _compareOriginal.IsChecked == true;
+        if (original == session.CompareOriginal) return;
+        CommitPendingText();
+        session.SetCompare(original);
     }
 
     private static void CompactButton(Button button)
@@ -251,7 +268,16 @@ public sealed partial class GraphicsDesignerControl : UserControl
         _session = null; _attached = null; _editor = null; _rowsSignature = _inspectorSignature = "";
     }
     /// <summary>The page holds the private preview only while this is the visible Design surface.</summary>
-    public void SuspendPreview() { _suspended = true; UpdatePreviewLease(); }
+    public void SuspendPreview()
+    {
+        var wasActive = !_suspended;
+        _suspended = true;
+        if (wasActive && _session is { } session) {
+            if (session.CompareOriginal) session.SetCompare(false);
+            if (session.PreviewSample is GraphicsPreviewSamples.WaitingQuestion or GraphicsPreviewSamples.NoAttribution) session.SetPreviewSample("current");
+        }
+        UpdatePreviewLease();
+    }
     public void ResumePreview() { _suspended = false; UpdatePreviewLease(); RefreshAll(); }
     private void UpdatePreviewLease()
     {
@@ -310,9 +336,25 @@ public sealed partial class GraphicsDesignerControl : UserControl
     private void OnStudioProperty(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
     {
         if (e.PropertyName is nameof(StudioViewModel.ActiveTab) or nameof(StudioViewModel.IsOverlaysTab)) UpdatePreviewLease();
+        else if (e.PropertyName == nameof(StudioViewModel.DesignerPlaylistRowId)) {
+            if (!_saving && _attached?.DesignerPlaylistRowName is { } name) Say(RowEditMessage(name));
+            RefreshAll();
+        }
+        else if (e.PropertyName is nameof(StudioViewModel.GraphicsPlayoutStatus) or nameof(StudioViewModel.OhgShow)) SyncQuestionSamples();
         else if (e.PropertyName == nameof(StudioViewModel.IsGraphicsDesignerVisible)) RefreshAll();
     }
-    private void OnLibraryChanged(object? sender, EventArgs e) => RefreshHeader();
+    private void OnLibraryChanged(object? sender, EventArgs e)
+    {
+        RefreshHeader();
+        SyncQuestionSamples();
+    }
+
+    private void SyncQuestionSamples()
+    {
+        if (Visible && _attached is { DesignerPlaylistRowId: { } id } studio)
+            _session?.RefreshQuestionSamples(studio.GraphicsLibrary.Document.Playlist.FirstOrDefault(r => r.Id == id),
+                studio.OhgShow is not null, studio.OhgShow is null ? null : studio.GraphicsPlayout.NextQuestion);
+    }
     // Changed accompanies every draft edit; PreviewChanged alone (clock text, a removed cue) only needs the lease,
     // so one edit refreshes once.
     private void OnSessionChanged(object? sender, EventArgs e) { RefreshAll(); UpdatePreviewLease(); }
@@ -326,6 +368,7 @@ public sealed partial class GraphicsDesignerControl : UserControl
 
     /// <summary>Select a layer, first committing text typed into the inspector for the layer being left.</summary>
     private void SelectLayer(string id) { _pending.Flush(); _session?.SelectLayer(id); }
+    private static string RowEditMessage(string rowName) => $"Editing “{rowName}”. Save prepares this look for the row's next Show.";
     private void OnDesignOpened(object? sender, EventArgs e)
     {
         // A Save re-opens the saved version of the same design: keep the author's tab and status (the
@@ -334,6 +377,7 @@ public sealed partial class GraphicsDesignerControl : UserControl
             Say(_attached?.TileNamesDesignVariant switch {
                 GraphicsTileNamesDesigns.FullVariant => "Full plate open. Your edits stay private until you Save to Tile names.",
                 GraphicsTileNamesDesigns.CompactVariant => "Compact plate open. Your edits stay private until you Save to Tile names.",
+                _ when _attached?.DesignerPlaylistRowName is { } rowName => RowEditMessage(rowName),
                 _ when _attached?.GraphicsDesignFor(_session?.Draft) is null => "Editing a private copy. Save creates a design in Your designs.",
                 _ => "Design open. Your edits stay private until you Save." });
             SelectTab(layerTab: true);
@@ -370,6 +414,9 @@ public sealed partial class GraphicsDesignerControl : UserControl
                 _session.SelectLayer(keep);
             _rowIds = rows.Select(r => r.Id).ToHashSet(StringComparer.Ordinal);
             RefreshHeader(); RefreshRows(rows); RefreshInspector(rows); RefreshSamples();
+            _compareOriginal.IsEnabled = CanEdit;
+            _compareOriginal.IsChecked = _session.CompareOriginal;
+            _compareOriginal.Content = _session.CompareOriginal ? "Viewing original" : "Compare original";
             RefreshMotionStrip(); RefreshMotionPanel(rows);
             _canvas.IsEnabled = !_saving;
             if (_variablesScroll.Visibility == Visibility.Visible) _variables.Refresh();
@@ -384,12 +431,23 @@ public sealed partial class GraphicsDesignerControl : UserControl
         var family = _session.Template?.Family ?? design?.Family ?? "";
         _family.Text = (family.Length == 0 ? "GRAPHIC" : family.Replace('-', ' ').ToUpperInvariant()) + " · DRAFT";
         _designName.Text = design?.Name ?? _session.Template?.Name ?? "No design open";
+        var rowEditing = _attached?.DesignerPlaylistRowId is not null;
+        AutomationProperties.SetName(_save, rowEditing ? "Save to row" : "Save design");
+        _back.Content = rowEditing ? "← Back to row" : "← Your designs";
+        AutomationProperties.SetName(_back, rowEditing ? "Back to row" : "Back to Your designs");
         var hotkey = design is not null && _attached is { } studio ? studio.GraphicsDesignPlaylistHotkey(design) : "";
         _saveToPlaylist.Content = _saving ? "Saving…" : hotkey.Length > 0 ? "Save to playlist · " + hotkey : "Save to playlist";
-        _save.Content = design is null ? "Save as new design" : "Save";
+        _save.Content = rowEditing ? "Save to row" : design is null ? "Save as new design" : "Save";
+        if (rowEditing && _attached?.DesignerPlaylistRowName is { } rowName) _designName.Text = rowName;
+        ToolTipService.SetToolTip(_save, rowEditing ? "Save this look to the open playlist row for its next Show." : "Save the design to this show.");
+        ToolTipService.SetToolTip(_back, rowEditing ? "Return to this graphic in the builder." : "Return to Your designs.");
         _save.IsEnabled = _saveToPlaylist.IsEnabled = _useForZoom.IsEnabled = !_saving && _session is { Busy: false, Draft.Declarative: true };
         _useForZoom.Visibility = family == "lower-third" ? Visibility.Visible : Visibility.Collapsed;
         RefreshTileTabs();
+        if (rowEditing) {
+            _saveToPlaylist.Visibility = Visibility.Collapsed;
+            _useForZoom.Visibility = Visibility.Collapsed;
+        }
         _undo.IsEnabled = !_saving && _session is { Busy: false, CanUndo: true };
         _back.IsEnabled = !_saving;
         _playPreview.IsEnabled = CanEdit;
@@ -399,11 +457,34 @@ public sealed partial class GraphicsDesignerControl : UserControl
     private void RefreshSamples()
     {
         if (_session is null) return;
-        foreach (var (id, button) in _sampleButtons) {
+        SyncQuestionSamples();
+        var choices = _session.HasQuestionSamples ? GraphicsPreviewSamples.QuestionButtons : GraphicsPreviewSamples.Buttons;
+        for (var i = 0; i < choices.Count; i++) {
+            var (id, label) = choices[i];
+            var button = _sampleButtons[i];
+            button.Tag = id;
+            button.Content = label;
+            AutomationProperties.SetName(button, label);
+            AutomationProperties.SetAutomationId(button, id switch {
+                GraphicsPreviewSamples.WaitingQuestion => "DesignerSampleLongestWaiting",
+                GraphicsPreviewSamples.NoAttribution => "DesignerSampleNoAttribution",
+                "current" => "DesignerSampleCurrent",
+                "blank" => "DesignerSampleEmptyTitle",
+                _ => "DesignerSampleLongestName"
+            });
+            var unavailable = id == GraphicsPreviewSamples.WaitingQuestion && !_session.HasWaitingSample;
+            var help = unavailable ? GraphicsPreviewSamples.NoWaitingQuestion : "";
+            AutomationProperties.SetHelpText(button, help);
+            ToolTipService.SetToolTip(button, unavailable ? help : null);
             var on = _session.PreviewSample == id;
-            button.BorderBrush = on ? StudioBrushes.Accent : StudioBrushes.Border; button.Foreground = on ? StudioBrushes.Accent : StudioBrushes.Text;
-            button.IsEnabled = !_saving && _session.Draft is not null;
+            button.BorderBrush = on ? StudioBrushes.Accent : StudioBrushes.Border;
+            button.Foreground = on ? StudioBrushes.Accent : StudioBrushes.Text;
+            button.IsEnabled = !_saving && _session.Draft is not null && !unavailable;
         }
+        var tip = _session.HasQuestionSamples
+            ? (_session.HasWaitingSample ? "Preview questions on this monitor. Current question returns to your draft." : GraphicsPreviewSamples.NoWaitingQuestion)
+            : "Preview this look with sample text. Typical returns to your draft.";
+        ToolTipService.SetToolTip(_samples, tip);
     }
 
     /// <summary>Show a message in the header status line (edit refusals, save results, moves).</summary>

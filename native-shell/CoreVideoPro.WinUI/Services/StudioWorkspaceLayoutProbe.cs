@@ -50,15 +50,16 @@ internal static partial class StudioWorkspaceLayoutProbe
                 page.HorizontalAlignment = HorizontalAlignment.Left; page.VerticalAlignment = VerticalAlignment.Top;
                 await Task.Delay(150); page.UpdateLayout();
                 var footer = (FrameworkElement)page.FindName("ProductionFooter");
-                var automation = (FrameworkElement)page.FindName("FooterAutomation");
+                var outputs = (FrameworkElement)page.FindName("FooterOutputs");
                 var transport = (FrameworkElement)page.FindName("FooterTransport");
-                var a = automation.TransformToVisual(page).TransformPoint(new(0, 0));
+                var o = outputs.TransformToVisual(page).TransformPoint(new(0, 0));
                 var t = transport.TransformToVisual(page).TransformPoint(new(0, 0));
-                metrics.Add(new {width,height,group="footer",automationWidth=automation.DesiredSize.Width,transportWidth=transport.DesiredSize.Width});
-                if (Math.Min(a.X + automation.ActualWidth, t.X + transport.ActualWidth) - Math.Max(a.X, t.X) > 1 &&
-                    Math.Min(a.Y + automation.ActualHeight, t.Y + transport.ActualHeight) - Math.Max(a.Y, t.Y) > 1)
-                    failures.Add($"{width}x{height}: automation and transport overlap");
-                if (width >= 1600 && Math.Abs(a.Y + automation.ActualHeight - t.Y - transport.ActualHeight) > 1) failures.Add($"{width}x{height}: footer wrapped to two rows (automation y={a.Y:F0}, transport y={t.Y:F0}; footer {footer.ActualWidth:F0}px, automation {automation.DesiredSize.Width:F0}px, transport {transport.DesiredSize.Width:F0}px); owner ruling 2026-11-01 requires one row");
+                metrics.Add(new {width,height,group="footer",outputsWidth=outputs.DesiredSize.Width,transportWidth=transport.DesiredSize.Width});
+                if (Math.Min(o.X + outputs.ActualWidth, t.X + transport.ActualWidth) - Math.Max(o.X, t.X) > 1 &&
+                    Math.Min(o.Y + outputs.ActualHeight, t.Y + transport.ActualHeight) - Math.Max(o.Y, t.Y) > 1)
+                    failures.Add($"{width}x{height}: outputs and transport overlap");
+                if (width >= 1600 && Math.Abs(o.Y + outputs.ActualHeight - t.Y - transport.ActualHeight) > 1)
+                    failures.Add($"{width}x{height}: outputs and transport must share one row");
                 studio.ProgramBlackoutLabel = "Restoring picture";
                 var savedHealth = new[] {"ProgramOutputHealth","StreamOutputHealth","RecordOutputHealth"}.ToDictionary(name => name, name => ((Microsoft.UI.Xaml.Controls.TextBlock)page.FindName(name)).Text);
                 foreach(var name in new[] {"ProgramOutputHealth","StreamOutputHealth","RecordOutputHealth"})
@@ -69,9 +70,7 @@ internal static partial class StudioWorkspaceLayoutProbe
                 if(((Microsoft.UI.Xaml.Controls.ScrollViewer)page.FindName("FooterTelemetry")).ScrollableWidth>1)failures.Add($"{width}x{height}: output health or audio controls need horizontal scrolling");
                 var controls = Descendants(footer).OfType<ButtonBase>().Where(Visible).Where(e => e.ActualWidth > 0 && e.ActualHeight > 0).ToArray();
                 var actionRow = (FrameworkElement)page.FindName("FooterOutputActions");
-                var actionTop = actionRow.TransformToVisual(page).TransformPoint(new(0, 0)).Y;
                 if (Math.Abs(actionRow.ActualHeight - 48) > 1) failures.Add($"{width}x{height}: output actions are not a single 48px row");
-                if (Math.Abs(a.Y - t.Y) < 1 && Math.Abs(a.Y + automation.ActualHeight - actionTop - 48) > 1) failures.Add($"{width}x{height}: adjacent automation and output action baselines differ");
                 var telemetry = (FrameworkElement)page.FindName("FooterTelemetry");
                 var headings = Descendants(telemetry).OfType<Microsoft.UI.Xaml.Controls.TextBlock>()
                     .Where(text => text.Text is "PROGRAM" or "STREAM" or "RECORD" or "DROPPED" or "FEEDS").ToArray();
@@ -97,7 +96,7 @@ internal static partial class StudioWorkspaceLayoutProbe
                 studio.Transport.ApplySnapshot(new NativeMediaCoreStateSnapshot(), false, false, "1080p60", false);
                 await Task.Delay(30); page.UpdateLayout();
                 await ReviewImageWriter.SaveAsync(page, Path.Combine(directory, $"studio-{width}x{height}.png"));
-                checks.Add($"Full Studio: {controls.Length} footer actions contained, automation/transport disjoint, FTB and status labels bounded at {width}x{height}; raster scale {page.XamlRoot.RasterizationScale}; native video pixels excluded");
+                checks.Add($"Full Studio: {controls.Length} footer actions contained, outputs/transport disjoint, FTB and status labels bounded at {width}x{height}; raster scale {page.XamlRoot.RasterizationScale}; native video pixels excluded");
             }
             studio.EditTiles(tilesSceneId);
             await Task.Delay(150); page.UpdateLayout();
@@ -554,7 +553,7 @@ internal static partial class StudioWorkspaceLayoutProbe
             checks.Add("clear-all-asks-first: Clear all (button and hotkey path) opens a confirmation that says what leaves Program; Cancel closes it and leaves the on-air graphic and the core untouched; API calls skip it by construction (GraphicsPlayoutActions.InvokeAsync)");
         }
 
-        // issue-1166-hide-leaves-nothing-on-program (P1 Task 10): the footer Lower third button is the Guest row's toggle and the
+        // issue-1166-hide-leaves-nothing-on-program (P1 Task 10): compatibility controls toggle the Guest row and the
         // retired legacy key can never be left on Program. Offline, the core's answers are the native strip observed here (as for
         // every rail check); the core round trip itself is MediaCore LowerThirdToggleAlwaysDrivesTheGuestRow.
         {
@@ -567,51 +566,38 @@ internal static partial class StudioWorkspaceLayoutProbe
                     Revision = revision, ProgramRevision = revision, Visibility = onProgram ? "visible" : "hidden" }]
             };
             using var control = new StudioControlSurface(studio, page.DispatcherQueue);
-            var footer = Descendants(page).OfType<Microsoft.UI.Xaml.Controls.Button>().FirstOrDefault(b => Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(b) == "Lower third");
-            if (footer is null) failures.Add($"{check}: the Studio footer has no Lower third button");
-            else
-            {
-                // A previous session (or an older path) left the legacy key enabled: the shell clears it and every sync sends it hidden.
-                studio.ProgramLowerThirdKey = new Models.LowerThirdKeyState { SourceId = "zoom:old", SourceName = "Old guest", Phase = "on-air", Enabled = true };
-                studio.ProgramLowerThirdEnabled = true;
-                studio.RefreshProgramLowerThirdKeyPosition();
-                if (studio.ProgramLowerThirdKey.IsVisible) failures.Add($"{check}: a legacy key left enabled by an older session stayed visible");
-                studio.ProgramLowerThirdKey = new Models.LowerThirdKeyState { SourceId = "zoom:old", SourceName = "Old guest", Phase = "on-air", Enabled = true };
-                var sync = studio.BuildProductionSyncContextForProbe();
-                var key = MediaCoreCommandBuilder.BuildSyncCommands(sync).Where(c => c.Type == "set-overlay-asset" && c.ExtensionData?["overlayId"].GetString() == "key:lower-third").ToArray();
-                if (sync.LowerThirdKey is not null || key.Length != 1 || key[0].ExtensionData!["enabled"].GetBoolean())
-                    failures.Add($"{check}: the production sync does not send key:lower-third hidden while the shell holds a visible legacy key");
-                studio.RefreshProgramLowerThirdKeyPosition();
+            var footer = (FrameworkElement)page.FindName("ProductionFooter");
+            if (Descendants(footer).OfType<ButtonBase>().Any(button => Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(button) == "Lower third"))
+                failures.Add($"{check}: a standalone Lower third control returned to the transport");
+            // A previous session (or an older path) left the legacy key enabled: the shell clears it and every sync sends it hidden.
+            studio.ProgramLowerThirdKey = new Models.LowerThirdKeyState { SourceId = "zoom:old", SourceName = "Old guest", Phase = "on-air", Enabled = true };
+            studio.ProgramLowerThirdEnabled = true;
+            studio.RefreshProgramLowerThirdKeyPosition();
+            if (studio.ProgramLowerThirdKey.IsVisible) failures.Add($"{check}: a legacy key left enabled by an older session stayed visible");
+            studio.ProgramLowerThirdKey = new Models.LowerThirdKeyState { SourceId = "zoom:old", SourceName = "Old guest", Phase = "on-air", Enabled = true };
+            var sync = studio.BuildProductionSyncContextForProbe();
+            var key = MediaCoreCommandBuilder.BuildSyncCommands(sync).Where(c => c.Type == "set-overlay-asset" && c.ExtensionData?["overlayId"].GetString() == "key:lower-third").ToArray();
+            if (sync.LowerThirdKey is not null || key.Length != 1 || key[0].ExtensionData!["enabled"].GetBoolean())
+                failures.Add($"{check}: the production sync does not send key:lower-third hidden while the shell holds a visible legacy key");
+            studio.RefreshProgramLowerThirdKeyPosition();
 
-                // Show from the footer: the Guest row's path (no Program subject offline, so it refuses saying so), never the legacy key.
-                new Microsoft.UI.Xaml.Automation.Peers.ButtonAutomationPeer(footer).Invoke();
-                var watch = Stopwatch.StartNew();
-                while (!studio.CommandStatus.Contains("Program subject", StringComparison.Ordinal) && watch.Elapsed < TimeSpan.FromSeconds(5)) await Task.Delay(30);
-                if (!studio.CommandStatus.Contains("Program subject", StringComparison.Ordinal)) failures.Add($"{check}: the footer Show did not take the Guest-row path (status '{studio.CommandStatus}')");
-                if (studio.ProgramLowerThirdKey.IsVisible) failures.Add($"{check}: the footer Show lit the retired legacy key");
+            var show = await control.InvokeAsync("graphics.lowerThird.toggle", []);
+            if (show.Ok || show.Error?.Contains("Program subject", StringComparison.Ordinal) != true || studio.ProgramLowerThirdKey.IsVisible)
+                failures.Add($"{check}: compatibility Show must use the Guest row and refuse an unbound Program subject");
 
-                // The Guest row is on Program (native truth): the footer reads On air and the control state agrees.
-                studio.GraphicsPlayout.Observe(Guest(true, 4));
-                await Task.Delay(150); page.UpdateLayout();
-                if (!studio.LowerThirdIntentVisible || studio.GraphicsFooterLowerThirdStatus != "On air" || !control.GetState().LowerThirdOnAir)
-                    failures.Add($"{check}: a Guest row on Program does not read as on air (intent={studio.LowerThirdIntentVisible}, footer='{studio.GraphicsFooterLowerThirdStatus}', state={control.GetState().LowerThirdOnAir})");
-
-                // Hide from the footer: the Guest row's Hide path; then the core's hidden instance leaves Program empty.
-                studio.CommandStatus = "";
-                new Microsoft.UI.Xaml.Automation.Peers.ButtonAutomationPeer(footer).Invoke();
-                watch.Restart();
-                while (studio.CommandStatus.Length == 0 && watch.Elapsed < TimeSpan.FromSeconds(5)) await Task.Delay(30);
-                if (studio.CommandStatus.Contains("Program subject", StringComparison.Ordinal) || studio.CommandStatus.Length == 0)
-                    failures.Add($"{check}: the footer click with the Guest row on Program did not Hide (status '{studio.CommandStatus}')");
-                studio.GraphicsPlayout.Observe(Guest(false, 5));
-                await Task.Delay(150); page.UpdateLayout();
-                if (studio.GraphicsStrip.OnProgram.Count != 0) failures.Add($"{check}: the Program strip still lists [{string.Join(", ", studio.GraphicsStrip.OnProgram.Select(i => i.InstanceId))}] after Hide");
-                if (control.GetState().LowerThirdOnAir || studio.GraphicsLowerThirdOnAir) failures.Add($"{check}: LowerThirdOnAir is still true after Hide");
-                if (studio.ProgramLowerThirdKey.IsVisible) failures.Add($"{check}: the legacy key is visible after Hide");
-                if (studio.GraphicsFooterLowerThirdStatus == "On air") failures.Add($"{check}: the footer still reads On air after Hide");
-                await ReviewImageWriter.SaveAsync(page, Path.Combine(evidence, "issue-1166-footer-after-hide.png"));
-            }
-            checks.Add($"{check}: the footer Lower third button Shows and Hides only the Guest row; after Hide the Program strip is empty, LowerThirdOnAir is false, and a legacy key left by an older session is cleared and synced hidden");
+            studio.GraphicsPlayout.Observe(Guest(true, 4));
+            await Task.Delay(150); page.UpdateLayout();
+            if (!studio.LowerThirdIntentVisible || !control.GetState().LowerThirdOnAir)
+                failures.Add($"{check}: compatibility controls did not reflect the Guest row on Program");
+            var hide = await control.InvokeAsync("graphics.lowerThird.toggle", []);
+            // The offline bridge can refuse the playout request, but Hide must not need a Program subject.
+            if (hide.Error?.Contains("Program subject", StringComparison.Ordinal) == true)
+                failures.Add($"{check}: compatibility toggle requested Show when the Guest row was on air");
+            studio.GraphicsPlayout.Observe(Guest(false, 5));
+            await Task.Delay(150); page.UpdateLayout();
+            if (studio.GraphicsStrip.OnProgram.Count != 0 || control.GetState().LowerThirdOnAir || studio.ProgramLowerThirdKey.IsVisible)
+                failures.Add($"{check}: the strip, external tally or retired legacy key remained on after Hide");
+            checks.Add($"{check}: the Studio rail is the playout surface and compatibility toggles follow the Guest row and its native tally");
             studio.GraphicsPlayout.Observe(State(1));
             await Task.Delay(150); page.UpdateLayout();
         }
