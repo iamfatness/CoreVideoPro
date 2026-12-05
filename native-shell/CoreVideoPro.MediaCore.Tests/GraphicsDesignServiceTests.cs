@@ -127,6 +127,64 @@ public sealed class GraphicsDesignServiceTests : IDisposable
         Assert.Equal(design.DesignId, Assert.Single(reloaded.Document.Designs).DesignId);
     }
 
+    [Fact]
+    public async Task SavingAnEditedCrawlToItsRowUpdatesTheBindingAndKeepsLiveFollow()
+    {
+        var (library, _, workflow) = BuildWorkflow();
+        var data = GraphicsLocalData.Parse("item\nAudience questions are open", "csv", null);
+        var source = new GraphicsDataSource("headlines", "Headlines", 1, DateTimeOffset.UtcNow, data);
+        var binding = new GraphicsDataBinding("headlines", null, ["item"], null, 8, 1) { Crawl = new() };
+        var created = await workflow.CreateDataTableAsync("Headlines", source, binding);
+        Assert.True(created.Ok, created.Message);
+        var first = await workflow.SaveToPlaylistAsync();
+        Assert.True(first.Ok, first.Message);
+        var row = Assert.Single(library.Document.Playlist);
+        // A show import may have remapped the dataset ID on the row, while the template still has the original ID.
+        var remapped = await library.SaveLocalDataAsync("headlines-copy", "Imported headlines", data);
+        Assert.NotNull(remapped);
+        row = row with { DataBinding = row.DataBinding! with { SourceId = remapped.Id, LiveFollow = true } };
+        Assert.True(await library.SavePlaylistAsync([row]), library.Status);
+        _session!.BrowseRow(first.Template!, row);
+        _session.EditTemplate(d => GraphicsTemplateEditor.Set(d, "data-crawl", "mode", JsonSerializer.SerializeToElement("single")));
+        var saved = await workflow.SaveToPlaylistAsync(row.Id);
+        Assert.True(saved.Ok, saved.Message);
+        var updated = Assert.Single(library.Document.Playlist).DataBinding!;
+        Assert.Equal("single", updated.Crawl!.Mode);
+        Assert.True(updated.LiveFollow);
+        Assert.Equal(remapped.Id, updated.SourceId);
+        Assert.Equal(row.DataBinding.Revision, updated.Revision);
+    }
+
+    [Fact]
+    public async Task SavingTheQuestionCardAfterTheQueueAdvancesKeepsTheNewCopy()
+    {
+        var (library, _, workflow) = BuildWorkflow();
+        var look = InstallLook("look-question", "lower-third");
+        var queue = new GraphicsQuestionQueue { CurrentId = "first", Items = [
+            new() { Id = "first", Text = "First question?", Asker = "Ada" },
+            new() { Id = "next", Text = "Next question?" }] };
+        GraphicsPlaylistRow Question(GraphicsQuestionQueue q) => new() {
+            Id = "questions", Name = "Audience questions", Kind = GraphicsPlaylistRow.Title, Feed = GraphicsPlaylistRow.QuestionFeed,
+            TemplateId = look.TemplateId, TemplateVersion = look.TemplateVersion, Questions = q,
+            Fields = GraphicsPlayoutService.QuestionFields(q.Current!.Text, q.Current.Asker ?? "")
+                .ToDictionary(p => p.Key, p => JsonSerializer.SerializeToElement(p.Value))
+        };
+        var row = Question(queue);
+        Assert.True(await library.SavePlaylistAsync([row]), library.Status);
+        _session!.Observe(_state);
+        _session.BrowseRow(look, row);
+        _session.EditTemplate(d => GraphicsTemplateEditor.ResizeGraphic(d, 1320, 280));
+        var advanced = Question(queue with { CurrentId = "next" });
+        Assert.True(await library.SavePlaylistAsync([advanced]), library.Status);
+
+        var saved = await workflow.SaveToPlaylistAsync(row.Id);
+        Assert.True(saved.Ok, saved.Message);
+        var updated = Assert.Single(library.Document.Playlist);
+        Assert.Equal("next", updated.Questions!.CurrentId);
+        Assert.Equal("Next question?", updated.Fields["name"].GetString());
+        Assert.Equal("", updated.Fields["title"].GetString());
+    }
+
     [Fact] public async Task CreateFromCopiesABuiltInUnderANewIdAndLeavesTheBuiltInAlone()
     {
         var (library, service) = Build();

@@ -214,8 +214,12 @@ public sealed class GraphicsDesignWorkflow
         {
             // Keep the row's latest schedule, sources, question queue and any placement the operator
             // left alone. An explicit placement change in the editor travels with the new design.
+            var dataBinding = target.DataBinding;
+            if (dataBinding?.Crawl is not null && row.DataBinding?.Crawl is { } crawl)
+                dataBinding = dataBinding with { Crawl = crawl };
             row = target with { TemplateId = template.TemplateId, TemplateVersion = template.TemplateVersion,
-                Fields = GraphicsRowFields.RowOverrides(target, row, template), Placement = placementEdited ? editedPlacement : target.Placement };
+                DataBinding = dataBinding, SourceMappings = row.SourceMappings, Fields = GraphicsRowFields.RowOverrides(target, row, template),
+                Placement = placementEdited ? editedPlacement : target.Placement };
         }
         if (zoomLowerThirds && row.Kind != GraphicsPlaylistRow.Guest) row = row with { Kind = GraphicsPlaylistRow.Guest, FollowSources = true };
         if (!await _library.SavePlaylistAsync(GraphicsBuilder.Upsert(rows, row)))
