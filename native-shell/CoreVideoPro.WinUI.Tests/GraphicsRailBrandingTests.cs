@@ -104,8 +104,8 @@ public sealed class GraphicsRailBrandingTests
     public void CountdownReadoutIsMeasuredOrNotCued()
     {
         var settings = new NativeGraphicsClockConfiguration { Mode = "countdown", DurationSeconds = 90 };
-        Assert.Equal("1:30 · not cued", GraphicsRailDataBehavior.CountdownReadout(null, settings));
-        Assert.False(GraphicsRailDataBehavior.CountdownEnabled(null, false));
+        Assert.Equal("1:30 · ready", GraphicsRailDataBehavior.CountdownReadout(null, settings));
+        Assert.True(GraphicsRailDataBehavior.CountdownEnabled(null, false));
         Assert.False(GraphicsRailDataBehavior.CountdownEnabled(new NativeGraphicsInstance(), true));
         Assert.True(GraphicsRailDataBehavior.CountdownEnabled(new NativeGraphicsInstance(), false));
     }

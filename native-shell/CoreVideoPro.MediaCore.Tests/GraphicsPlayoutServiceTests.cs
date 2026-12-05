@@ -545,9 +545,12 @@ public sealed partial class GraphicsPlayoutServiceTests : IDisposable
         rows[3] = rows[3] with { Clock = new() { Mode = "countdown", DurationSeconds = 120 } }; // LIVE bug row (clock template)
         Assert.True(await library.SavePlaylistAsync(rows), library.Status);
         var entry = GraphicsPlayoutService.EntryFor(library.Document.Playlist[3]);
-        Assert.True((await service.ClockAsync(entry, "start")).Accepted == false, "transport before an instance exists must be refused");
-        Assert.True((await service.ToPreviewAsync(entry)).Accepted);
-        var configure = Bodies("graphics.clock.control").Single();
+        Assert.True((await service.ClockAsync(entry, "start")).Accepted);
+        Assert.Empty(Bodies("graphics.instance.cue"));
+        Assert.Empty(Bodies("graphics.instance.trigger"));
+        var commands = Bodies("graphics.clock.control").ToArray();
+        Assert.Equal(new[] { "configure", "start" }, commands.Select(c => c.GetProperty("action").GetString()).ToArray());
+        var configure = commands[0];
         Assert.Equal("configure", configure.GetProperty("action").GetString());
         Assert.Equal(1, configure.GetProperty("expectedClockRevision").GetInt64()); // the core's initial clock revision
         Assert.Equal(1, configure.GetProperty("expectedRevision").GetInt64());

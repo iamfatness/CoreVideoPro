@@ -13,6 +13,7 @@ public sealed partial class GraphicsDesignerControl
     private readonly StackPanel _graphicSize = new() { Spacing = 3, Margin = new Thickness(0, 0, 0, 5) };
     private readonly ToggleButton _editFrame = new() { Content = "Edit frame", FontSize = 12, MinHeight = 0,
         Padding = new Thickness(8, 2, 8, 2), HorizontalAlignment = HorizontalAlignment.Right };
+    private readonly Button _framePresets = SmallButton("Frame presets ▾");
     private string? _sizeHash;
     private (double Width, double Height)? _size;
 
@@ -40,6 +41,21 @@ public sealed partial class GraphicsDesignerControl
         _editFrame.Unchecked += (_, _) => _canvas.EditFrame = false;
         _graphicSize.Children.Add(header);
         _graphicSize.Children.Add(Columns([_graphicWidth, _graphicHeight], [1, 1]));
+        var presets = _framePresets;
+        presets.HorizontalAlignment = HorizontalAlignment.Left;
+        AutomationProperties.SetName(presets, "Frame presets");
+        var menu = new MenuFlyout();
+        foreach (var (label, width, height) in new[] { ("Full width", 1d, 0d), ("80% width", .8, 0d), ("80% width · one-third height", .8, 1d / 3) }) {
+            var item = new MenuFlyoutItem { Text = label };
+            item.Click += (_, _) => {
+                if (!CanEdit || _session?.CompareOriginal != false) return;
+                CommitPendingText();
+                Apply(s => GraphicsTemplateEditor.ResizeToCanvas(s, width, height));
+            };
+            menu.Items.Add(item);
+        }
+        presets.Flyout = menu;
+        _graphicSize.Children.Add(presets);
         _inspectorQueueCheck = BuildQueueCheckButton();
         _graphicSize.Children.Add(_inspectorQueueCheck);
         _graphicWidth.ValueChanged += (_, args) => ChangeGraphicSize(args.NewValue, true);
@@ -57,7 +73,7 @@ public sealed partial class GraphicsDesignerControl
         _graphicSize.Visibility = _size.HasValue ? Visibility.Visible : Visibility.Collapsed;
         if (_inspectorQueueCheck is not null)
             _inspectorQueueCheck.Visibility = _session?.HasQuestionSamples == true ? Visibility.Visible : Visibility.Collapsed;
-        _editFrame.IsEnabled = _graphicWidth.IsEnabled = _graphicHeight.IsEnabled = CanEdit && _session?.CompareOriginal == false;
+        _framePresets.IsEnabled = _editFrame.IsEnabled = _graphicWidth.IsEnabled = _graphicHeight.IsEnabled = CanEdit && _session?.CompareOriginal == false;
         if (_size is { } size) {
             if (_graphicWidth.Value != size.Width) _graphicWidth.Value = size.Width;
             if (_graphicHeight.Value != size.Height) _graphicHeight.Value = size.Height;

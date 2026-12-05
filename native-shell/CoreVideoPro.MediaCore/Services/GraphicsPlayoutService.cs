@@ -635,6 +635,11 @@ public sealed partial class GraphicsPlayoutService
             return created with { Reason = "Ready." };
         }
         if (configureClock) await ConfigureClock(row, existing, cancellation);
+        // A running clock can advance between observation and update. Only its controller writes time.
+        if (installed.Family is "clock" or "countdown" && values.ContainsKey("time")) {
+            values = values.Where(pair => pair.Key != "time").ToDictionary(StringComparer.Ordinal);
+            fields = JsonSerializer.SerializeToElement(values, Json);
+        }
         // P3: tie metadata travels alone too (graphics-scene-tie-must-be-separate), before P2's slot update and the cue refresh.
         // It never touches Program: ties apply from the next cut.
         if (!GraphicsSceneTieRules.SameWire(row, existing, RailOrder(row.Id))) {
@@ -694,11 +699,17 @@ public sealed partial class GraphicsPlayoutService
         a.Mode == b.Mode && a.Zone == b.Zone && a.Format == b.Format && a.Finish == b.Finish && a.OffsetMinutes == b.OffsetMinutes && a.DurationSeconds == b.DurationSeconds;
 
     /// <summary>Countdown transport for a playlist row's instance: start | pause | resume | reset.
-    /// Never shows or hides the graphic. Refused when the row has no instance yet.</summary>
+    /// Prepares a hidden countdown when first started.</summary>
     public Task<NativeGraphicsOperationResult> ClockAsync(GraphicsPlaylistEntry entry, string action, CancellationToken cancellation = default) => Run(async () => {
         if (action is not ("start" or "pause" or "resume" or "reset")) return Refuse("Clock action must be start, pause, resume or reset.");
         var id = InstanceIdFor(entry);
-        if (_observe()?.Instances.FirstOrDefault(i => i.InstanceId == id) is not { } instance) return Refuse("That row is not on Preview or Program yet. Cue or Show it first.");
+        var instance = _observe()?.Instances.FirstOrDefault(i => i.InstanceId == id);
+        if (instance is null && Row(entry.RowId)?.Clock?.Mode == "countdown") {
+            var ready = await Ensure(entry, cancellation, releaseIdle: true);
+            if (!ready.Accepted) return ready;
+            instance = _observe()?.Instances.FirstOrDefault(i => i.InstanceId == id);
+        }
+        if (instance is null) return Refuse("That row is not on Preview or Program yet. Cue or Show it first.");
         var result = await Send("graphics.clock.control", new() { ["instanceId"] = id, ["expectedRevision"] = Math.Max(1, instance.Revision), ["action"] = action }, cancellation);
         return result.Accepted ? result with { InstanceId = id, Reason = "Clock " + action + "." } : result;
     }, InstanceIdFor(entry));

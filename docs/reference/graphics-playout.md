@@ -1761,16 +1761,15 @@ The rail's ON AIR section is `GraphicsRailOnAir` (AutomationId `RailKeyPreview`)
 ## Clocks and countdowns
 
 A "Clock or countdown" graphic built in Design stores its settings on the row
-as `clock` (`mode` wall|countdown, `format` hms|hm, `finish` hold-zero|hide,
+as `clock` (`mode` wall|countdown, `format` hms|hm or ms for countdowns, `finish` hold-zero|hide,
 `durationSeconds`; zone is the computer's local time). When the row is cued or
 shown the service sends `graphics.clock.control configure` to its instance
 (with the instance revision and its current clock revision, 1 on a fresh instance;
 the saved settings change; a template without a clock refuses harmlessly). A
-countdown never starts by itself: the rail shows the live readout and Start /
-Pause / Resume / Reset chips under the row, which call
-`graphics.playlist.clock <rowId> <action>` (refused until the row has an
-instance, i.e. after Cue or Show). Start never shows the graphic and Reset never
-hides it.
+countdown starts from the Data section of the rail. Start, Stop and Reset call
+`graphics.playlist.clock <rowId> <action>`. Start prepares a saved countdown
+off air and resumes it after a stop. Show and Hide control its visibility.
+See [sports scoreboards and external game clocks](sports-scoreboard.md).
 
 ## One truth for Preview and Program (#1072)
 

@@ -300,10 +300,11 @@ public static class GraphicsCommandRequest
                 if (operation is not ("configure" or "start" or "pause" or "resume" or "reset")) return false;
                 if (operation == "configure") {
                     if(!body.TryGetProperty("expectedClockRevision",out var clockRevision) || !Integer(clockRevision,1)) return false;
-                    if (!body.TryGetProperty("configuration",out var config) || config.ValueKind != JsonValueKind.Object || config.EnumerateObject().Count() is <6 or >7 ||
+                    if (!body.TryGetProperty("configuration",out var config) || config.ValueKind != JsonValueKind.Object || config.EnumerateObject().Count() is <6 or >8 ||
                         config.EnumerateObject().Select(p=>p.Name).Distinct(StringComparer.Ordinal).Count()!=config.EnumerateObject().Count() ||
-                        config.EnumerateObject().Any(p=>p.Name is not ("mode" or "zone" or "format" or "finish" or "offsetMinutes" or "durationSeconds" or "restoreRemainingSeconds")) ||
+                        config.EnumerateObject().Any(p=>p.Name is not ("mode" or "zone" or "format" or "finish" or "offsetMinutes" or "durationSeconds" or "restoreRemainingSeconds" or "restoreRunning")) ||
                         new[] { "mode","zone","format","finish","offsetMinutes","durationSeconds" }.Any(key=>!config.TryGetProperty(key,out _)) ||
+                        (config.TryGetProperty("restoreRunning", out var running) && (running.ValueKind is not (JsonValueKind.True or JsonValueKind.False) || running.GetBoolean() && (Text(config,"mode") != "countdown" || !config.TryGetProperty("restoreRemainingSeconds", out var remaining) || remaining.ValueKind != JsonValueKind.Number))) ||
                         config.Deserialize<NativeGraphicsClockConfiguration>(JsonOptions)?.IsValid!=true) return false;
                 } else if (body.TryGetProperty("configuration",out _)) return false;
             }

@@ -48,7 +48,7 @@ public sealed partial class GraphicsBuilderControl : UserControl
     private readonly Button _resetPlacement = StudioBrushes.ChipButton("Template default");
     private readonly ComboBox _clockMode = new() { Header = "Clock", ItemsSource = new[] { "Time of day", "Countdown" }, SelectedIndex = 0, HorizontalAlignment = HorizontalAlignment.Stretch };
     private readonly NumberBox _clockMinutes = new() { Header = "Countdown (minutes)", Value = 5, Minimum = 0.25, Maximum = 1440, SmallChange = 0.5, SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Compact, HorizontalAlignment = HorizontalAlignment.Stretch };
-    private readonly ComboBox _clockFormat = new() { Header = "Show", ItemsSource = new[] { "Hours : minutes : seconds", "Hours : minutes" }, SelectedIndex = 0, HorizontalAlignment = HorizontalAlignment.Stretch };
+    private readonly ComboBox _clockFormat = new() { Header = "Show", ItemsSource = new[] { "Hours : minutes : seconds", "Hours : minutes", "Minutes : seconds" }, SelectedIndex = 0, HorizontalAlignment = HorizontalAlignment.Stretch };
     private readonly ComboBox _clockFinish = new() { Header = "At zero", ItemsSource = new[] { "Hold at 0:00", "Hide the graphic" }, SelectedIndex = 0, HorizontalAlignment = HorizontalAlignment.Stretch };
     private readonly StackPanel _clockBlock = new() { Spacing = 8 };
     private readonly ComboBox _motion = new() { Header = "Motion", ItemsSource = GraphicsBuilder.MotionPresets.Select(m => m.Label).ToArray(), SelectedIndex = 0, HorizontalAlignment = HorizontalAlignment.Stretch };
@@ -349,7 +349,10 @@ public sealed partial class GraphicsBuilderControl : UserControl
         // Stay in the chosen style when it has this kind; otherwise its default look.
         var pack = GraphicsBuilder.PacksFor(kind, _session?.State).FirstOrDefault(p => p.Id == _styleId);
         var look = pack is not null ? GraphicsBuilder.FirstLookOf(pack, kind) : GraphicsBuilder.DefaultLookFor(kind, _session?.State);
-        if (look is not null && _session is { Busy: false }) { _session.Browse(look); _styleId = GraphicsBuilder.StyleOf(look); }
+        if (look is not null && _session is { Busy: false }) {
+            _session.Browse(look); _styleId = GraphicsBuilder.StyleOf(look);
+            if (look.Family == "clock") SetClock(GraphicsBuilder.DefaultClock(look));
+        }
         SyncMotionItems(); _loading = true; try { SetMotion(null); } finally { _loading = false; }
         _formSignature = ""; _looksSignature = ""; RefreshAll();
     }
@@ -361,6 +364,7 @@ public sealed partial class GraphicsBuilderControl : UserControl
         // Tile names: another pack's look keeps the plate's place, size and colour overrides (the compact plate follows the same pack).
         var keptPlacement = TileMode ? _session.Draft?.Placement : null; var keptColours = TileMode ? _session.Draft?.BrandOverrides : null;
         _session.Browse(template); _styleId = GraphicsBuilder.StyleOf(template);
+        if (_editingRowId.Length == 0 && template.Family == "clock") SetClock(GraphicsBuilder.DefaultClock(template));
         if (TileMode && _session.Draft is { } fresh)
             _session.Edit(fresh with { Placement = GraphicsTileNamesLook.Normalize(keptPlacement ?? template.DefaultPlacement), BrandOverrides = fresh.Declarative ? keptColours : fresh.BrandOverrides });
         // Moving between looks keeps the name and title already typed (spec 5: one set of fields, many styles).
@@ -758,12 +762,12 @@ public sealed partial class GraphicsBuilderControl : UserControl
 
     private NativeGraphicsClockConfiguration SelectedClock => new() {
         Mode = _clockMode.SelectedIndex == 1 ? "countdown" : "wall", Zone = "local",
-        Format = _clockFormat.SelectedIndex == 1 ? "hm" : "hms", Finish = _clockFinish.SelectedIndex == 1 ? "hide" : "hold-zero",
+        Format = _clockMode.SelectedIndex == 1 && _clockFormat.SelectedIndex == 2 ? "ms" : _clockFormat.SelectedIndex == 1 ? "hm" : "hms", Finish = _clockFinish.SelectedIndex == 1 ? "hide" : "hold-zero",
         DurationSeconds = (int)Math.Clamp(Math.Round((double.IsNaN(_clockMinutes.Value) ? 5 : _clockMinutes.Value) * 60), 1, 86400) };
     private void SetClock(NativeGraphicsClockConfiguration? clock)
     {
         var c = clock ?? new NativeGraphicsClockConfiguration();
-        _clockMode.SelectedIndex = c.Mode == "countdown" ? 1 : 0; _clockFormat.SelectedIndex = c.Format == "hm" ? 1 : 0; _clockFinish.SelectedIndex = c.Finish == "hide" ? 1 : 0;
+        _clockMode.SelectedIndex = c.Mode == "countdown" ? 1 : 0; _clockFormat.SelectedIndex = c.Format == "ms" ? 2 : c.Format == "hm" ? 1 : 0; _clockFinish.SelectedIndex = c.Finish == "hide" ? 1 : 0;
         _clockMinutes.Value = Math.Round(c.DurationSeconds / 60.0, 2); _clockMinutes.IsEnabled = _clockFinish.IsEnabled = c.Mode == "countdown";
     }
 
@@ -842,7 +846,7 @@ public sealed partial class GraphicsBuilderControl : UserControl
         var label = new TextBlock { Text = "YOUR DESIGNS", FontSize = 12, CharacterSpacing = 160, FontFamily = StudioBrushes.Mono, Foreground = StudioBrushes.Muted, VerticalAlignment = VerticalAlignment.Center };
         var chips = new ScrollViewer { Content = _designChips, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalScrollBarVisibility = ScrollBarVisibility.Disabled, VerticalAlignment = VerticalAlignment.Center };
         var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
-        foreach (var button in new[] { _openDesign, _duplicateDesign, _deleteDesign, _newDesign }) { button.FontSize = 14; actions.Children.Add(button); }
+        foreach (var button in new[] { _newDesign, _openDesign, _duplicateDesign, _deleteDesign }) { button.FontSize = 14; actions.Children.Add(button); }
         var dataMenu = new MenuFlyout();
         void AddDataCommand(string label, Func<Task> open)
         {
@@ -855,11 +859,11 @@ public sealed partial class GraphicsBuilderControl : UserControl
         AddDataCommand("Remote feeds…", ShowRemoteFeedsAsync);
         var data = StudioBrushes.GhostButton("Data sources");
         data.Flyout = dataMenu;
-        actions.Children.Insert(0, data);
+        actions.Children.Add(data);
         AutomationProperties.SetName(_openDesign, "Open design"); AutomationProperties.SetName(_duplicateDesign, "Duplicate design");
         AutomationProperties.SetName(_deleteDesign, "Delete design"); AutomationProperties.SetName(_newDesign, "New design");
         ToolTipService.SetToolTip(_openDesign, "Open the selected design in the editor as a private draft. Program is unchanged.");
-        ToolTipService.SetToolTip(_newDesign, "Start a design from a blank lower third, title, bug or full screen, or from a look.");
+        ToolTipService.SetToolTip(_newDesign, "Create a graphic, countdown or sports scoreboard, or copy an existing look.");
         var confirm = StudioBrushes.AccentButton("Delete design"); AutomationProperties.SetName(confirm, "Confirm delete design");
         var confirmText = new TextBlock { FontSize = 14, TextWrapping = TextWrapping.Wrap, MaxWidth = 320, Foreground = StudioBrushes.Text };
         var confirmBody = new StackPanel { Spacing = 10 }; confirmBody.Children.Add(confirmText); confirmBody.Children.Add(confirm);

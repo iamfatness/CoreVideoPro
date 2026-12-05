@@ -436,9 +436,24 @@ enum ControlManifestGenerated {
             ]),
             availability: .blocked(workstream: "GFX", label: "Graphics engine")),
         ControlManifestEntry(
-            action: ControlAction(id: "graphics.playlist.clock", title: "Playlist clock transport", description: "Start, pause, resume or reset the countdown of a clock playlist row's instance without showing or hiding it. Refused until the row is cued or shown.", params: [
+            action: ControlAction(id: "graphics.playlist.clock", title: "Playlist clock transport", description: "Start, pause, resume or reset a countdown. A saved countdown can run before its graphic is shown.", params: [
                 ControlParam(name: "rowId", type: .string, required: true, description: nil),
                 ControlParam(name: "action", type: .string, required: true, description: "start | pause | resume | reset"),
+            ]),
+            availability: .blocked(workstream: "GFX", label: "Graphics engine")),
+        ControlManifestEntry(
+            action: ControlAction(id: "graphics.playlist.clock.sync", title: "Sync game clock", description: "Set remaining milliseconds and running state from one game-clock sample. Keeps the graphic on its current bus.", params: [
+                ControlParam(name: "rowId", type: .string, required: true, description: nil),
+                ControlParam(name: "remainingMilliseconds", type: .int, required: true, description: nil),
+                ControlParam(name: "running", type: .bool, required: true, description: nil),
+            ]),
+            availability: .blocked(workstream: "GFX", label: "Graphics engine")),
+        ControlManifestEntry(
+            action: ControlAction(id: "graphics.scoreboard.set", title: "Set scoreboard", description: "Set absolute home score, away score and period on a scoreboard row. Updates its current airing or cue.", params: [
+                ControlParam(name: "rowId", type: .string, required: true, description: nil),
+                ControlParam(name: "home", type: .int, required: true, description: nil),
+                ControlParam(name: "away", type: .int, required: true, description: nil),
+                ControlParam(name: "period", type: .string, required: true, description: nil),
             ]),
             availability: .blocked(workstream: "GFX", label: "Graphics engine")),
         ControlManifestEntry(

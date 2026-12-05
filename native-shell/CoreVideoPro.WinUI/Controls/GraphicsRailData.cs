@@ -18,7 +18,7 @@ internal sealed record GraphicsRailDataHost(Func<StudioViewModel?> Studio, Actio
 internal sealed class GraphicsRailDataBehavior
 {
     internal const string QuestionQueueHeader = "Question approval";
-    public static readonly (string Label, string Action)[] CountdownActions = [("Start", "start"), ("Pause", "pause"), ("Resume", "resume"), ("Reset", "reset")];
+    public static readonly (string Label, string Action)[] CountdownActions = [("Start", "start"), ("Stop", "pause"), ("Reset", "reset")];
 
     /// <summary>Runs an action id with its args on the operator path (the host binds <c>InvokeFromOperatorAsync(studio, root, ...)</c>).</summary>
     public Func<string, object?[], Task<ControlInvokeResult>>? Invoke { get; set; }
@@ -68,12 +68,12 @@ internal sealed class GraphicsRailDataBehavior
     /// <summary>Pause needs a playing crawl, Resume a paused one, Restart always.</summary>
     public static bool CrawlEnabled(string action, string playback) => action == "restart" || (action == "pause" ? playback == "playing" : playback == "paused");
 
-    /// <summary>The countdown readout: the core's text and state, else the configured length and "not cued".</summary>
+    /// <summary>The countdown readout: the core's text and state, else the configured length before the first start.</summary>
     public static string CountdownReadout(NativeGraphicsInstance? instance, NativeGraphicsClockConfiguration settings) =>
-        instance?.Clock is { } clock ? $"{clock.Text} · {clock.State}" : $"{TimeSpan.FromSeconds(settings.DurationSeconds):m\\:ss} · not cued";
+        instance?.Clock is { } clock ? $"{clock.Text} · {clock.State}" : $"{settings.DurationSeconds / 60}:{settings.DurationSeconds % 60:D2} · ready";
 
     /// <summary>The countdown buttons act on a cued instance with nothing in flight.</summary>
-    public static bool CountdownEnabled(NativeGraphicsInstance? instance, bool pending) => instance is not null && !pending;
+    public static bool CountdownEnabled(NativeGraphicsInstance? instance, bool pending) => !pending;
 
     /// <summary>Which rows get a DATA card, in playlist order.</summary>
     public static IReadOnlyList<GraphicsPlaylistRow> CardRows(IEnumerable<GraphicsPlaylistRow> rows) =>
@@ -106,7 +106,7 @@ internal sealed partial class GraphicsRailData : UserControl
         public Border Frame = null!; public StackPanel Body = null!;
         public TextBlock Name = null!, State = null!;
         public Button Toggle = null!, Update = null!, Remove = null!;
-        public List<Button> ClockChips = []; public TextBlock? ClockReadout;
+        public List<Button> ClockChips = []; public TextBlock? ClockReadout; public TextBlock? ScoreReadout;
         /// <summary>The Q&amp;A row's local queue (Task 8.3, OHG off); built on first need and kept, so typed text survives refreshes.</summary>
         public LocalQuestionsView? Local;
         public string BodySignature = "";
@@ -164,7 +164,7 @@ internal sealed partial class GraphicsRailData : UserControl
         if (_attached is not { } studio || _library is not { } library) return;
         var playout = studio.GraphicsPlayout;
         var rows = GraphicsRailDataBehavior.CardRows(playout.Playlist);
-        var structure = string.Join("|", rows.Select(r => $"{r.Id}:{r.Kind}:{r.Feed}:{r.Clock?.Mode}:{r.DataBinding is not null}"));
+        var structure = string.Join("|", rows.Select(r => $"{r.Id}:{r.Kind}:{r.Feed}:{r.Clock?.Mode}:{r.DataBinding is not null}:{GraphicsPlayoutService.IsScoreboard(r)}"));
         if (structure != _structure)
         {
             _cards.Children.Clear(); _byRow.Clear();
@@ -213,6 +213,7 @@ internal sealed partial class GraphicsRailData : UserControl
         card.Frame = new Border { CornerRadius = new CornerRadius(GraphicsRailLook.TileRadius), BorderThickness = new Thickness(GraphicsRailLook.TileTallyThickness), Background = StudioBrushes.Surface, Padding = new Thickness(GraphicsRailLook.CardPadX, GraphicsRailLook.CardPadY, GraphicsRailLook.CardPadX, GraphicsRailLook.CardPadY), Child = inner, Tag = "rail-data-card" };
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(card.Frame, "rail-data-" + row.Id);
         AttachRowMenu?.Invoke(card.Frame, () => row.Id);
+        if (GraphicsPlayoutService.IsScoreboard(row)) AddScoreControls(card, row);
         if (row.Clock is { Mode: "countdown" })
         {
             var transport = new StackPanel { Spacing = 6, Tag = "rail-data-countdown" };
@@ -229,6 +230,53 @@ internal sealed partial class GraphicsRailData : UserControl
             card.Body.Children.Add(transport);
         }
         return card;
+    }
+
+    private void AddScoreControls(Card card, GraphicsPlaylistRow row)
+    {
+        var panel = new StackPanel { Spacing = 4, Tag = "rail-data-score" };
+        card.ScoreReadout = new TextBlock { FontSize = 16, FontFamily = StudioBrushes.Mono, TextWrapping = TextWrapping.Wrap };
+        panel.Children.Add(card.ScoreReadout);
+        var template = _library?.Document.Designs.FirstOrDefault(d => d.TemplateId == row.TemplateId);
+        var sport = template is not null && template.Definition.TryGetProperty("metadata", out var metadata) && metadata.ValueKind == System.Text.Json.JsonValueKind.Object && metadata.TryGetProperty("sport", out var value) && value.ValueKind == System.Text.Json.JsonValueKind.String ? value.GetString() : null;
+        int[] steps = sport switch { "Basketball" => [-1, 1, 2, 3], "Football" => [-1, 1, 2, 3, 6], _ => [-1, 1] };
+        foreach (var (home, label) in new[] { (true, "Home"), (false, "Away") }) {
+            var line = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+            line.Children.Add(new TextBlock { Text = label, Width = 40, VerticalAlignment = VerticalAlignment.Center });
+            foreach (var delta in steps) {
+                var button = GraphicsRailLook.Button(delta < 0 ? "−1" : $"+{delta}");
+                button.MinWidth = 30; button.Padding = new Thickness(4, 2, 4, 2);
+                Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(button, $"{row.Name} {label} {(delta < 0 ? "subtract" : "add")} {Math.Abs(delta)}");
+                button.Click += async (_, _) => {
+                    if (_attached is not { } studio) return;
+                    await Run(async () => {
+                        var result = await studio.GraphicsPlayout.StepScoreAsync(row.Id, home, delta);
+                        return result.Accepted ? ControlInvokeResult.Success : ControlInvokeResult.Fail(result.Reason);
+                    });
+                };
+                line.Children.Add(button);
+            }
+            panel.Children.Add(line);
+        }
+        var correct = GraphicsRailLook.Button("Edit score and period…");
+        correct.HorizontalAlignment = HorizontalAlignment.Left;
+        correct.Click += async (_, _) => {
+            if (_attached is not { } studio || studio.GraphicsPlayout.Playlist.FirstOrDefault(r => r.Id == row.Id) is not { } current) return;
+            NumberBox Score(string key, string label) => new() { Header = label, Minimum = 0, Maximum = 999,
+                Value = int.TryParse(GraphicsRowFields.Text(current, key), out var n) ? n : 0 };
+            var home = Score("score-a", "Home score"); var away = Score("score-b", "Away score");
+            var period = new TextBox { Header = "Period", Text = GraphicsRowFields.Text(current, "period"), MaxLength = 8 };
+            var form = new StackPanel { Spacing = 8 };
+            form.Children.Add(home); form.Children.Add(away); form.Children.Add(period);
+            var dialog = new ContentDialog { XamlRoot = XamlRoot, Title = "Edit score and period", Content = form, PrimaryButtonText = "Apply", CloseButtonText = "Cancel" };
+            void Validate() => dialog.IsPrimaryButtonEnabled = double.IsFinite(home.Value) && home.Value == Math.Truncate(home.Value) &&
+                double.IsFinite(away.Value) && away.Value == Math.Truncate(away.Value) && period.Text.Trim().Length > 0;
+            home.ValueChanged += (_, _) => Validate(); away.ValueChanged += (_, _) => Validate(); period.TextChanged += (_, _) => Validate();
+            if (await dialog.ShowAsync() == ContentDialogResult.Primary && _behavior.Invoke is { } invoke)
+                await Run(() => invoke("graphics.scoreboard.set", [row.Id, (int)home.Value, (int)away.Value, period.Text.Trim()]));
+        };
+        panel.Children.Add(correct);
+        card.Body.Children.Add(panel);
     }
 
     /// <summary>A refusal names its reason; a result with no error clears the line.</summary>
@@ -260,6 +308,10 @@ internal sealed partial class GraphicsRailData : UserControl
     private void WriteBody(Card card, GraphicsPlaylistRow row, StudioViewModel studio, GraphicsWorkspaceLibrary library, NativeGraphicsState? state)
     {
         var playout = studio.GraphicsPlayout;
+        if (card.ScoreReadout is { } scores) {
+            var line = $"{GraphicsRowFields.Text(row, "team-a")}  {GraphicsRowFields.Text(row, "score-a")}   –   {GraphicsRowFields.Text(row, "score-b")}  {GraphicsRowFields.Text(row, "team-b")}   ·   {GraphicsRowFields.Text(row, "period")}";
+            if (scores.Text != line) scores.Text = line;
+        }
         if (card.ClockReadout is { } readout && row.Clock is { } settings)
         {
             var id = GraphicsPlayoutService.InstanceIdFor(row.Id, "");
@@ -283,7 +335,7 @@ internal sealed partial class GraphicsRailData : UserControl
         else return;
         if (signature == card.BodySignature) return;
         card.BodySignature = signature;
-        foreach (var child in card.Body.Children.Where(c => c is not FrameworkElement { Tag: "rail-data-countdown" }).ToArray()) card.Body.Children.Remove(child);
+        foreach (var child in card.Body.Children.Where(c => c is not FrameworkElement { Tag: "rail-data-countdown" or "rail-data-score" }).ToArray()) card.Body.Children.Remove(child);
         if (GraphicsRailQuestions.UsesLocalQueue(row, ohg))
         {
             card.Local ??= new LocalQuestionsView(Host, row);

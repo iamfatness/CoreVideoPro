@@ -21,6 +21,7 @@ public static class GraphicsRailSections
     /// bound to data or running a clock is data (countdowns keep their transport); everything else is the show's own.</summary>
     public static GraphicsRailSection SectionOf(GraphicsPlaylistRow row) =>
         row.Kind == GraphicsPlaylistRow.TileNames ? GraphicsRailSection.ForThisShot
+        : row.Clock is { Mode: "countdown" } || GraphicsPlayoutService.IsScoreboard(row) ? GraphicsRailSection.Data
         : row.Kind is GraphicsPlaylistRow.Logo or GraphicsPlaylistRow.LiveBug or GraphicsPlaylistRow.Sponsor ? GraphicsRailSection.Branding
         : row.Feed is not null || row.DataBinding is not null || row.Clock is not null ? GraphicsRailSection.Data
         : GraphicsRailSection.Show;

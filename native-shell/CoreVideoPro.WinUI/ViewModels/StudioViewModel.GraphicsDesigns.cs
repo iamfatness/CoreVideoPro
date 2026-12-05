@@ -113,8 +113,8 @@ public sealed partial class StudioViewModel
     public Task<GraphicsDesignResult> CreateGraphicsDataTableAsync(string name, GraphicsDataSource source, GraphicsDataBinding binding) =>
         OpenLibraryDraftAsync(() => GraphicsDesignWorkflow.CreateDataTableAsync(name, source, binding));
 
-    public Task<GraphicsDesignResult> CreateGraphicsDesignAsync(string? kind, string? lookTemplateId, int lookTemplateVersion, string name) =>
-        OpenLibraryDraftAsync(() => GraphicsDesignWorkflow.CreateAsync(kind, lookTemplateId, lookTemplateVersion, name));
+    public Task<GraphicsDesignResult> CreateGraphicsDesignAsync(string? kind, string? lookTemplateId, int lookTemplateVersion, string name, int? durationSeconds = null) =>
+        OpenLibraryDraftAsync(() => GraphicsDesignWorkflow.CreateAsync(kind, lookTemplateId, lookTemplateVersion, name, durationSeconds));
     /// <summary>The design a playlist row shows; null for a built-in or imported look.</summary>
     public GraphicsDesign? GraphicsDesignForRow(GraphicsPlaylistRow row) => GraphicsDesignWorkflow.DesignForRow(row);
     /// <summary>"Open in Designer" for a design: show the Designer when the design is already the private draft

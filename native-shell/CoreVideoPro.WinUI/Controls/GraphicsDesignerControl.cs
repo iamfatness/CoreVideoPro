@@ -470,7 +470,7 @@ public sealed partial class GraphicsDesignerControl : UserControl
         AutomationProperties.SetName(_back, returnLabel ?? (rowEditing ? "Back to row" : "Back to Your designs"));
         var hotkey = design is not null && _attached is { } studio ? studio.GraphicsDesignPlaylistHotkey(design) : "";
         _saveToPlaylist.Content = _saving ? "Saving…" : hotkey.Length > 0 ? "Save to playlist · " + hotkey : "Save to playlist";
-        _save.Content = rowEditing ? "Save to row" : design is null ? "Save as new design" : "Save";
+        _save.Content = rowEditing ? "Save to row" : design is null ? "Save as new design" : "Save design";
         if (rowEditing && _attached?.DesignerPlaylistRowName is { } rowName) _designName.Text = rowName;
         ToolTipService.SetToolTip(_save, rowEditing ? "Save this look to the open playlist row for its next Show." : "Save the design to this show.");
         ToolTipService.SetToolTip(_back, returnLabel ?? (rowEditing ? "Return to this graphic in the builder." : "Return to Your designs."));

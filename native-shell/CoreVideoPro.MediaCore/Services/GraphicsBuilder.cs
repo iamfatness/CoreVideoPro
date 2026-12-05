@@ -77,6 +77,17 @@ public static partial class GraphicsBuilder
         for (var n = 2; ; n++) { var candidate = $"{slug}-{n}"; if (!used.Contains(candidate)) return candidate; }
     }
 
+    public static NativeGraphicsClockConfiguration? DefaultClock(NativeGraphicsTemplate template)
+    {
+        if (template.TemplateId == "studio-hour-countdown") return new() { Mode = "countdown", DurationSeconds = 300 };
+        if (template.Definition is { ValueKind: JsonValueKind.Object } definition &&
+            definition.TryGetProperty("metadata", out var metadata) && metadata.ValueKind == JsonValueKind.Object &&
+            metadata.TryGetProperty("countdownSeconds", out var duration) && duration.ValueKind == JsonValueKind.Number &&
+            duration.TryGetInt32(out var seconds) && seconds is >= 1 and <= 86400)
+            return new() { Mode = "countdown", Format = "ms", DurationSeconds = seconds };
+        return null;
+    }
+
     /// <summary>The row a finished draft saves as. <paramref name="existing"/> keeps its id (so
     /// shot layouts that name it survive), its chosen image path, its slot settings (P2) and its
     /// scene ties (P3): the Builder and a design re-pin edit the graphic, never where it plays
@@ -105,6 +116,7 @@ public static partial class GraphicsBuilder
             : existing?.Feed is not null ? GraphicsPlaylistRow.Title
             : kind.Family == "lower-third" ? (followSources ? GraphicsPlaylistRow.Guest : GraphicsPlaylistRow.Title) : kind.RowKind;
         var hasClock = template.Family == "clock" || template.Fields.Any(f => f.Id == "time");
+        if (hasClock) clock ??= existing?.Clock ?? DefaultClock(template);
         return KeepBindings(existing, template, GraphicsTileNamesEdits.Keep(existing, new GraphicsPlaylistRow {
             Id = existing?.Id ?? NewRowId(trimmed, rows),
             Kind = rowKind, Name = trimmed,
@@ -121,7 +133,7 @@ public static partial class GraphicsBuilder
                 : draft.Placement is { IsValid: true } p && !PlacementEquals(p, template.DefaultPlacement) ? p : null,
             Clock = hasClock && clock is { IsValid: true } ? clock : null,
             // A Tile names slot belongs to Tile names rows only; any other kept slot stays.
-            Slot = existing?.Slot is { } slot && (slot != GraphicsSlots.TileNames || rowKind == GraphicsPlaylistRow.TileNames) ? slot : null,
+            Slot = existing?.Slot is { } slot && (slot != GraphicsSlots.TileNames || rowKind == GraphicsPlaylistRow.TileNames) ? slot : existing is null && fields.ContainsKey("score-a") && fields.ContainsKey("score-b") ? GraphicsSlots.Scoreboard : null,
             Stack = existing?.Stack ?? false,
             SceneTies = existing?.SceneTies,
         }));

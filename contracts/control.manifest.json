@@ -1228,7 +1228,7 @@
     {
       "Id": "graphics.playlist.clock",
       "Title": "Playlist clock transport",
-      "Description": "Start, pause, resume or reset the countdown of a clock playlist row\u0027s instance without showing or hiding it. Refused until the row is cued or shown.",
+      "Description": "Start, pause, resume or reset a countdown. A saved countdown can run before its graphic is shown.",
       "OscAddress": "/cvp/graphics/playlist/clock",
       "Params": [
         {
@@ -1241,6 +1241,57 @@
           "Type": "string",
           "Required": true,
           "Description": "start | pause | resume | reset"
+        }
+      ]
+    },
+    {
+      "Id": "graphics.playlist.clock.sync",
+      "Title": "Sync game clock",
+      "Description": "Set remaining milliseconds and running state from one game-clock sample. Keeps the graphic on its current bus.",
+      "OscAddress": "/cvp/graphics/playlist/clock/sync",
+      "Params": [
+        {
+          "Name": "rowId",
+          "Type": "string",
+          "Required": true
+        },
+        {
+          "Name": "remainingMilliseconds",
+          "Type": "int",
+          "Required": true
+        },
+        {
+          "Name": "running",
+          "Type": "bool",
+          "Required": true
+        }
+      ]
+    },
+    {
+      "Id": "graphics.scoreboard.set",
+      "Title": "Set scoreboard",
+      "Description": "Set absolute home score, away score and period on a scoreboard row. Updates its current airing or cue.",
+      "OscAddress": "/cvp/graphics/scoreboard/set",
+      "Params": [
+        {
+          "Name": "rowId",
+          "Type": "string",
+          "Required": true
+        },
+        {
+          "Name": "home",
+          "Type": "int",
+          "Required": true
+        },
+        {
+          "Name": "away",
+          "Type": "int",
+          "Required": true
+        },
+        {
+          "Name": "period",
+          "Type": "string",
+          "Required": true
         }
       ]
     },

@@ -299,7 +299,7 @@ public sealed partial class GraphicsPlayoutService
         if (!IsPresented(instance) || RowOf(instance.InstanceId) is not { } row || WantedFields(row, instance, state) is not { } wanted) return [];
         var baseline = AiredBaseline(state.CoreEpoch, instance.InstanceId, instance.ProgramRevision) ?? (instance.ProgramFields is { } program ? FieldMap(program) : null);
         if (baseline is null) return [];
-        return wanted.Where(pair => !(baseline.TryGetValue(pair.Key, out var value) && JsonElement.DeepEquals(value, pair.Value))).Select(pair => pair.Key).ToArray();
+        return wanted.Where(pair => (pair.Key != "time" || instance.Clock is null) && !(baseline.TryGetValue(pair.Key, out var value) && JsonElement.DeepEquals(value, pair.Value))).Select(pair => pair.Key).ToArray();
     }
 
     private bool PaletteStale(NativeGraphicsInstance instance) => IsPresented(instance) && DesiredPalette(instance) is { } want &&
