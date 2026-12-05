@@ -55,8 +55,8 @@ class RecordingCutTimeline {
       cuts_.push_back({pts, scene, source, composition});
   }
 
-  void write(const RecordingEditAsset& program, const std::map<std::string, RecordingEditAsset>& isos, int fps) const {
-    if (cuts_.empty() || fps <= 0) return;
+  bool write(const RecordingEditAsset& program, const std::map<std::string, RecordingEditAsset>& isos, int fps) const {
+    if (cuts_.empty() || fps <= 0) return false;
     const auto frame = [fps](int64_t ticks) { return (ticks * fps + 5'000'000) / 10'000'000; };
     const auto time = [fps](int64_t n) { return std::to_string(n) + "/" + std::to_string(fps) + "s"; };
     const auto length = (std::max)(int64_t{1}, frame(program.end));
@@ -118,6 +118,7 @@ class RecordingCutTimeline {
       xml << "</spine></sequence></project></event></library>\n</fcpxml>\n";
       xml.close();
       std::filesystem::rename(temporary, path);
+      return true;
     } catch (...) {
       std::error_code ignored;
       std::filesystem::remove(temporary, ignored);

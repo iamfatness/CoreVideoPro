@@ -17,6 +17,13 @@ endif()
 
 project(CoreVideoNativeMediaCore LANGUAGES CXX)
 
+if(WIN32)
+  set(multicam_xsl "${CMAKE_CURRENT_SOURCE_DIR}/resources/iso-multicam.xsl")
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${multicam_xsl}")
+  file(READ "${multicam_xsl}" CVP_MULTICAM_XSL)
+  configure_file(src/modules/RecordingMulticamTimeline.h.in generated/RecordingMulticamTimeline.h @ONLY)
+endif()
+
 # Keep the owner-supplied RGBA PNG byte-for-byte and embed it in the core.
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/assets/OH_New_Framer.png")
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/assets/OH_New_Framer.png" WEBCAM_FRAMER_HEX HEX)
@@ -467,7 +474,7 @@ if(COREVIDEO_WITH_MF_ENCODER)
   endif()
 
   # ISO conformance uses a D3D11 compute filter even without the compositor.
-  target_link_libraries(corevideo_native PUBLIC mfplat mf mfreadwrite mfuuid wmcodecdspuuid ole32 windowscodecs dxgi d3d11 d3dcompiler)
+  target_link_libraries(corevideo_native PUBLIC mfplat mf mfreadwrite mfuuid wmcodecdspuuid ole32 windowsapp windowscodecs dxgi d3d11 d3dcompiler)
 endif()
 
 if(COREVIDEO_WITH_UVC)

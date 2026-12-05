@@ -79,6 +79,10 @@ been qualified again.
 
 ## [Unreleased]
 
+## [1.3.5] - 2026-12-05
+
+- Windows ISO recordings now save `Program multicam.fcpxml` on Stop. Import it into DaVinci Resolve to switch any recorded camera angle on an existing live cut. The as-aired Program is also available as an angle, and the continuous Program mix stays on its own track.
+
 ## [1.3.4] - 2026-12-05
 
 - Keep the full Participant names label readable in the 300-pixel Studio rail. Includes the recorder and graphics updates listed under 1.3.3.
