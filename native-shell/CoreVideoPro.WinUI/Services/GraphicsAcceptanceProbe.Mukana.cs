@@ -19,6 +19,9 @@ internal sealed partial class GraphicsAcceptanceProbe
                 return "Could not add the standalone Q&A row.";
             var row = playout.FeedRow(GraphicsPlaylistRow.QuestionFeed)!;
             source.Connect(link);
+            if (!File.Exists(Path.Combine(_evidence, "mukana-question-source.json")) ||
+                File.Exists(new CoreVideoPro.ShowEngine.ShowConfigStore(_evidence).FilePath) || !_studio.UsesQuestionFeed)
+                return "Connection requires OHG configuration or did not save the standalone source.";
             if (!await Until(() => playout.NextQuestion is not null, TimeSpan.FromSeconds(45)))
                 return $"No question reached approval. {source.Status}";
             var question = playout.NextQuestion!;
@@ -48,7 +51,10 @@ internal sealed partial class GraphicsAcceptanceProbe
                 if (await WaitForState(s => s.Instances.Any(i => i.InstanceId == id && OnProgram(i) && i.CurrentlyComposed &&
                     i.ProgramFields?.Name == next.Text && i.ProgramFields.Title == next.Title &&
                     i.Entrances == beforeUpdate.Entrances), StepTimeout) is null) return "The new question and asker did not update in place.";
-                return Passed("Show composed the first approved question and asker. The second arrival and approval preserved the first on Program; Update composed the second question and asker without another entrance.");
+                source.Disconnect();
+                if (_studio.UsesQuestionFeed || playout.NextQuestion is not null || !playout.FeedOnAir(row.Feed))
+                    return "Disconnect did not return control to the local queue and preserve Program.";
+                return Passed("Standalone source, OHG absent. Show composed the first approved question and asker. The second arrival and approval preserved the first on Program; Update composed the second question and asker without another entrance.");
             }
             return Passed($"Standalone Mukana, OHG absent. Question received ({question.Text.Length} characters); arrival and approval left the row off air; Show composed matching question and attribution on Program.");
         }

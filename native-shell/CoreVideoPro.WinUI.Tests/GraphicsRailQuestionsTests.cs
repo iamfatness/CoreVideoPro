@@ -130,7 +130,7 @@ public sealed class GraphicsRailQuestionsTests
         Assert.Equal("＋ Q&A question", GraphicsManageAdd.QuestionLabel);
         Assert.Equal("＋ Data crawl…", GraphicsManageAdd.CrawlLabel);
         Assert.Contains("type or paste", GraphicsManageAdd.QuestionTip(ohgConfigured: false));
-        Assert.Contains("show engine", GraphicsManageAdd.QuestionTip(ohgConfigured: true));
+        Assert.Contains("Mukana", GraphicsManageAdd.QuestionTip(ohgConfigured: true));
         Assert.Equal("There is already a Q&A question row. Add questions in its DATA card on the Studio rail.", GraphicsManageAdd.QuestionExists);
     }
 }
