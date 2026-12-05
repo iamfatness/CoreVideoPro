@@ -222,6 +222,12 @@ public sealed partial class GraphicsWorkspaceSession
     public string ImportStatus { get; private set; } = "";
     public bool CanUndo => _undo.Count != 0 || _gesture is not null;
     internal NativeGraphicsPlacement? OriginalPlacement => _original?.Placement;
+    internal JsonElement? OriginalFields => _original?.Fields;
+
+    internal void KeepFieldsPending(JsonElement? original)
+    {
+        if (_original is not null && original is { } fields) _original = _original with { Fields = fields };
+    }
 
     // A saved design version can reopen before its playlist row is written. Keep the row's
     // placement edit pending through that rebase, including if the playlist write is retried.

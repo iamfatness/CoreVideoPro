@@ -174,6 +174,7 @@ public sealed class GraphicsDesignWorkflow
         // Save can open a new version and rebase the draft. Capture placement intent against the
         // operator's original private draft first, including an explicit reset to default.
         var editedPlacement = _session.Draft?.Placement;
+        var originalFields = _session.OriginalFields;
         var originalPlacement = _session.OriginalPlacement;
         var placementEdited = !Equals(editedPlacement, originalPlacement);
         if (rowId is not null && _session.Draft is { Scratch: null } unedited && DesignFor(unedited) is { } unchanged &&
@@ -181,13 +182,16 @@ public sealed class GraphicsDesignWorkflow
             _library.Document.Playlist.FirstOrDefault(row => row.Id == rowId && row.TemplateId == unedited.TemplateId &&
                 row.TemplateVersion == unedited.TemplateVersion) is { } olderPin)
         {
-            if (!placementEdited) return new(true, "No design changes to save.", unchanged, _session.Template);
-            var placed = olderPin with { Placement = editedPlacement };
+            var fieldsEdited = originalFields is { } before && !JsonElement.DeepEquals(before, unedited.Fields);
+            if (!placementEdited && !fieldsEdited) return new(true, "No design changes to save.", unchanged, _session.Template);
+            var placed = olderPin with { Placement = placementEdited ? editedPlacement : olderPin.Placement };
+            if (fieldsEdited && _session.Template is { } sameVersion)
+                placed = placed with { Fields = GraphicsRowFields.ApplyPinnedFieldEdits(olderPin, sameVersion, originalFields!.Value, unedited.Fields) };
             if (!await _library.SavePlaylistAsync(GraphicsBuilder.Upsert(_library.Document.Playlist, placed)))
-                return new(false, "The row placement was not saved: " + _library.Status, unchanged, _session.Template);
+                return new(false, "The row changes were not saved: " + _library.Status, unchanged, _session.Template);
             if (ReferenceEquals(_session.Draft, unedited) && _session.Template is { } pinnedTemplate)
                 _session.AcceptSavedRow(pinnedTemplate, placed);
-            return new(true, $"Saved the placement of “{placed.Name}”.", unchanged, _session.Template);
+            return new(true, $"Saved changes to “{placed.Name}”.", unchanged, _session.Template);
         }
         var saved = await SaveAsync();
         if (rowId is not null && placementEdited && saved.Design is { } savedDesign &&
@@ -209,7 +213,9 @@ public sealed class GraphicsDesignWorkflow
             return saved with { Ok = false, Message = saved.Message + $" Not added to the playlist: {target.Name} changes only through Save to Tile names." };
         if (GraphicsTileNamesEdits.TemplateRefusal(target, template) is { } refusal)
             return saved with { Ok = false, Message = saved.Message + " Not added to the playlist: " + refusal };
-        var row = PlaylistRow(design, template, draft, rows, target);
+        var row = PlaylistRow(design, template, draft, rows, target, originalFields);
+        if (rowId is null && target?.Feed is not null)
+            row = row with { Fields = GraphicsRowFields.RowOverrides(target, row, template) };
         if (rowId is not null && target is not null)
         {
             // Keep the row's latest schedule, sources, question queue and any placement the operator
@@ -218,8 +224,10 @@ public sealed class GraphicsDesignWorkflow
                 Fields = GraphicsRowFields.RowOverrides(target, row, template), Placement = placementEdited ? editedPlacement : target.Placement };
         }
         if (zoomLowerThirds && row.Kind != GraphicsPlaylistRow.Guest) row = row with { Kind = GraphicsPlaylistRow.Guest, FollowSources = true };
-        if (!await _library.SavePlaylistAsync(GraphicsBuilder.Upsert(rows, row)))
+        if (!await _library.SavePlaylistAsync(GraphicsBuilder.Upsert(rows, row))) {
+            if (ReferenceEquals(_session.Draft, draft)) _session.KeepFieldsPending(originalFields);
             return saved with { Ok = false, Message = saved.Message + " Not added to the playlist: " + _library.Status };
+        }
         if (rowId is not null && ReferenceEquals(_session.Draft, draft)) _session.AcceptSavedRow(template, row);
         await _designs.ReleaseAsync(design.TemplateId); // the version the row pinned before is now unused
         if (rowId is not null)
@@ -242,13 +250,17 @@ public sealed class GraphicsDesignWorkflow
 
     /// <summary>As above, re-pinning <paramref name="existing"/> (any row, e.g. the first Guest row) instead of the design's own row.</summary>
     public static GraphicsPlaylistRow PlaylistRow(GraphicsDesign design, NativeGraphicsTemplate template, NativeGraphicsDraft draft, IReadOnlyList<GraphicsPlaylistRow> rows, GraphicsPlaylistRow? existing)
+        => PlaylistRow(design, template, draft, rows, existing, null);
+
+    private static GraphicsPlaylistRow PlaylistRow(GraphicsDesign design, NativeGraphicsTemplate template, NativeGraphicsDraft draft,
+        IReadOnlyList<GraphicsPlaylistRow> rows, GraphicsPlaylistRow? existing, JsonElement? originalFields)
     {
         var kind = GraphicsBuilder.Kinds.FirstOrDefault(k => k.Family.Length > 0 && k.Family == template.Family) ?? GraphicsBuilder.Kind("title")!;
         var lowerThird = kind.Family == "lower-third";
         var hotkey = existing is not null ? existing.Hotkey : GraphicsBuilder.NextFreeHotkey(rows);
         // Text typed on the Operate row survives the re-pin (re-review I1); see GraphicsRowFields.KeepTyped.
         var row = GraphicsRowFields.KeepTyped(GraphicsBuilder.RowFrom(kind, template, draft, existing?.Name ?? design.Name, hotkey, existing?.PlayOutAfterMs ?? (lowerThird ? 8000 : 0),
-            existing?.FollowSources ?? lowerThird, rows, existing, existing?.Motion, existing?.Variants, existing?.Clock, existing?.MotionSpeed), existing);
+            existing?.FollowSources ?? lowerThird, rows, existing, existing?.Motion, existing?.Variants, existing?.Clock, existing?.MotionSpeed), existing, template.Fields, originalFields);
         // The row's own colours (Manage) survive a re-pin; the Designer's draft carries none of its own unless the operator chose some there.
         if (draft.Declarative && draft.BrandOverrides is null && existing?.BrandOverrides is { } own) row = row with { BrandOverrides = own };
         if (GraphicsDataTable.Binding(design.Definition) is not { } binding) return row;

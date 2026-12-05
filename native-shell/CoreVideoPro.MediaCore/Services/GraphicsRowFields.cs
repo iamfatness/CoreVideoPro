@@ -63,13 +63,37 @@ public static class GraphicsRowFields
     // Variables Operate offers no box for (the row name is the row's own Name; clock and LIVE label fill themselves)
     // follow the Designer instead (final re-review I4).
     private static readonly IReadOnlyList<string> NotTypedOnTheRow = ["name", "time", "label"];
-    /// <summary>A re-pin from the Designer (Save to playlist again): <paramref name="pinned"/>'s fields come from the draft,
-    /// which follows the new version. Text the operator typed on <paramref name="existing"/> (a non-empty string) wins for
-    /// every field the new version still has; empty values and new variables take the draft's, dropped ones are gone.</summary>
-    public static GraphicsPlaylistRow KeepTyped(GraphicsPlaylistRow pinned, GraphicsPlaylistRow? existing)
+    internal static IReadOnlyDictionary<string, JsonElement> ApplyPinnedFieldEdits(GraphicsPlaylistRow row, NativeGraphicsTemplate template,
+        JsonElement original, JsonElement edited)
+    {
+        var fields = row.Fields.ToDictionary(StringComparer.Ordinal);
+        foreach (var field in template.Fields) {
+            if (!edited.TryGetProperty(field.Id, out var value) || !original.TryGetProperty(field.Id, out var before) ||
+                JsonElement.DeepEquals(value, before) || !GraphicsOperatorFields.Valid(field, value)) continue;
+            var latest = GraphicsOperatorFields.DisplayValue(field, row.Fields);
+            if (latest.ValueKind != JsonValueKind.Undefined && JsonElement.DeepEquals(before, latest)) fields[field.Id] = value.Clone();
+        }
+        return RowOverrides(row, row with { Fields = fields }, template);
+    }
+    /// <summary>Reconcile the new design with values an operator set on the row.
+    /// Older templates without a published form keep their legacy text editing behavior.</summary>
+    public static GraphicsPlaylistRow KeepTyped(GraphicsPlaylistRow pinned, GraphicsPlaylistRow? existing,
+        IReadOnlyList<NativeGraphicsTemplateField>? schema = null, JsonElement? originalFields = null)
     {
         if (existing is null) return pinned;
         var fields = pinned.Fields.ToDictionary(p => p.Key, p => p.Value, StringComparer.Ordinal);
+        if (schema is not null && GraphicsOperatorFields.Configured(schema)) {
+            foreach (var field in schema.Where(GraphicsOperatorFields.Visible)) {
+                if (!existing.Fields.TryGetValue(field.Id, out var saved) ||
+                    !GraphicsOperatorFields.Valid(field, saved)) continue;
+                // When both editors started with the same value, the author's edit can travel with the
+                // design. A newer override typed in Studio wins a conflict, including false, zero or "".
+                if (originalFields is { ValueKind: JsonValueKind.Object } original &&
+                    original.TryGetProperty(field.Id, out var before) && JsonElement.DeepEquals(saved, before)) continue;
+                fields[field.Id] = saved.Clone();
+            }
+            return pinned with { Fields = fields };
+        }
         foreach (var key in fields.Keys.ToArray())
             if (!NotTypedOnTheRow.Contains(key) && fields[key].ValueKind == JsonValueKind.String && existing.Fields.TryGetValue(key, out var typed) &&
                 typed.ValueKind == JsonValueKind.String && typed.GetString() is { Length: > 0 }) fields[key] = typed.Clone();
