@@ -11,25 +11,38 @@ public sealed partial class StudioViewModel
 {
     private GraphicsDesignService? _graphicsDesigns;
     private GraphicsDesignWorkflow? _graphicsDesignWorkflow;
+    private GraphicsTileNamesDesigns? _tileNamesDesigns;
     private readonly GraphicsDesignResync _graphicsDesignResync = new();
 
-    public GraphicsDesignService GraphicsDesigns => _graphicsDesigns ??= new(GraphicsLibrary, InvokeGraphicsActionAsync, () => _bridge.LastSnapshot?.Graphics);
+    public GraphicsDesignService GraphicsDesigns => _graphicsDesigns ??= new(GraphicsLibrary, DesignInvokeAsync, DesignSnapshot);
+
+    /// <summary>Layout probes only: a stand-in core for design installs (the probe host has no media core). Read on every call, so the
+    /// probe can set and clear it after the design services exist. Null in the app.</summary>
+    internal (Func<string, string, CancellationToken, Task<NativeGraphicsOperationResult>> Invoke, Func<NativeGraphicsState?> Snapshot)? GraphicsDesignCoreForProbe { get; set; }
+    private NativeGraphicsState? DesignSnapshot() => GraphicsDesignCoreForProbe is { } probe ? probe.Snapshot() : _bridge.LastSnapshot?.Graphics;
+    private Task<NativeGraphicsOperationResult> DesignInvokeAsync(string action, string request, CancellationToken cancellationToken) =>
+        GraphicsDesignCoreForProbe is { } probe ? probe.Invoke(action, request, cancellationToken) : InvokeGraphicsActionAsync(action, request, cancellationToken);
 
     private GraphicsDesignWorkflow GraphicsDesignWorkflow
     {
         get {
             if (_graphicsDesignWorkflow is not null) return _graphicsDesignWorkflow;
-            _graphicsDesignWorkflow = new(GraphicsDesigns, GraphicsWorkspace, GraphicsLibrary, () => _bridge.LastSnapshot?.Graphics);
-            _graphicsDesignWorkflow.Opened += (_, _) => {
-                GraphicsMode = GraphicsModeDesign; GraphicsDesignerOpen = true; GraphicsDesignAdvanced = false;
-                GraphicsDesignOpened?.Invoke(this, EventArgs.Empty);
-            };
+            _graphicsDesignWorkflow = new(GraphicsDesigns, GraphicsWorkspace, GraphicsLibrary, DesignSnapshot);
+            _graphicsDesignWorkflow.Opened += (_, _) => OpenCurrentDraftInDesigner();
             return _graphicsDesignWorkflow;
         }
     }
 
     /// <summary>Raised after a design became the workspace's private draft (Design → the Designer).</summary>
     public event EventHandler? GraphicsDesignOpened;
+
+    internal void OpenCurrentDraftInDesigner()
+    {
+        GraphicsMode = GraphicsModeDesign;
+        GraphicsDesignerOpen = true;
+        GraphicsDesignAdvanced = false;
+        GraphicsDesignOpened?.Invoke(this, EventArgs.Empty);
+    }
 
     /// <summary>The design a draft belongs to (by template id), or null for a built-in or package look.</summary>
     public GraphicsDesign? GraphicsDesignFor(NativeGraphicsDraft? draft) => GraphicsDesignWorkflow.DesignFor(draft);
@@ -53,6 +66,43 @@ public sealed partial class StudioViewModel
     public Task<GraphicsDesignResult> UseGraphicsDesignForZoomLowerThirdsAsync() => GraphicsDesignWorkflow.UseForZoomLowerThirdsAsync();
     /// <summary>The F-key Save to playlist will use for <paramref name="design"/> ("" when none is free).</summary>
     public string GraphicsDesignPlaylistHotkey(GraphicsDesign design) => GraphicsDesignWorkflow.PlaylistHotkey(design, GraphicsLibrary.Document.Playlist);
+
+    // ---- Tile names plates (W3) ------------------------------------------------------------
+    /// <summary>The Tile names plate as a linked full and compact design (W3): Design tile names… opens it, the Designer's Full plate /
+    /// Compact plate tabs switch it, and Save to Tile names pins both on the row.</summary>
+    public GraphicsTileNamesDesigns TileNamesDesigns => _tileNamesDesigns ??= new(GraphicsDesigns, GraphicsDesignWorkflow, GraphicsWorkspace, GraphicsLibrary, DesignSnapshot);
+
+    /// <summary>"full" or "compact" while the Designer's draft is a linked Tile names plate; null otherwise (the tab strip hides).</summary>
+    public string? TileNamesDesignVariant => TileNamesDesigns.CurrentVariant;
+
+    public const string NoTileNamesRow = "There is no Tile names row yet. Add one in Graphics → Manage (＋ Tile names), then Design tile names….";
+
+    /// <summary>Design tile names… (row menu, Manage, the look editor, <c>ui.graphics.tileNames.design</c>): the Tile names row's
+    /// <paramref name="variant"/> plate in the Designer, creating the linked pair from the row's current look the first time. The row and
+    /// Program are unchanged; the Designer opens through the workflow's Opened event.</summary>
+    public async Task<GraphicsDesignResult> OpenTileNamesDesignAsync(string variant = GraphicsTileNamesDesigns.FullVariant)
+    {
+        await GraphicsLibrary.LoadAsync();
+        if (GraphicsLibrary.Document.Playlist.FirstOrDefault(r => r.Kind == GraphicsPlaylistRow.TileNames) is not { } row) return new(false, NoTileNamesRow, null, null);
+        try { return await TileNamesDesigns.OpenAsync(row.Id, variant); }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { return new(false, "The Tile names plate did not open: " + ex.Message, null, null); }
+    }
+
+    /// <summary>The Designer's Full plate / Compact plate tabs: the partner design; the plate left keeps its unsaved edits.</summary>
+    public async Task<GraphicsDesignResult> SwitchTileNamesDesignAsync(string variant)
+    {
+        try { return await TileNamesDesigns.SwitchAsync(variant); }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { return new(false, "The other plate did not open: " + ex.Message, null, null); }
+    }
+
+    /// <summary>The Designer's Save to Tile names: the open plate, checked against the contract and the budget, then both plates pinned on
+    /// the Tile names row. The result is the final one only (the Designer shows nothing in between).</summary>
+    public async Task<GraphicsDesignResult> SaveTileNamesDesignAsync()
+    {
+        await GraphicsLibrary.LoadAsync();
+        if (GraphicsLibrary.Document.Playlist.FirstOrDefault(r => r.Kind == GraphicsPlaylistRow.TileNames) is not { } row) return new(false, NoTileNamesRow, null, null);
+        return await TileNamesDesigns.SaveToRowAsync(row.Id);
+    }
 
     public Task<GraphicsDesignResult> DuplicateGraphicsDesignAsync(GraphicsDesign design)
     {

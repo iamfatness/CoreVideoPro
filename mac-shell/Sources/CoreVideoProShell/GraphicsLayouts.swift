@@ -120,10 +120,15 @@ enum GraphicsLayouts {
             return "A shot layout is invalid or duplicated. Previous layouts retained."
         }
         let rowIds = Set(playlist.map(\.id))
-        var missing: [String] = []
-        for id in layouts.flatMap(\.rowIds) where !rowIds.contains(id) && !missing.contains(id) { missing.append(id) }
-        if !missing.isEmpty {
-            return "Shot layouts reference playlist rows that do not exist: \(missing.joined(separator: ", ")). Previous layouts retained."
+        // Names each layout that holds a missing graphic and the way out (GraphicsLayoutReferences.SaveRefusal, same words).
+        var parts: [String] = []
+        for layout in layouts {
+            var missing: [String] = []
+            for id in layout.rowIds where !rowIds.contains(id) && !missing.contains(id) { missing.append(id) }
+            if !missing.isEmpty { parts.append("'\(layout.name)' names \(missing.joined(separator: ", "))") }
+        }
+        if !parts.isEmpty {
+            return "Shot layouts name graphics that are no longer in the playlist: \(parts.joined(separator: "; ")). Open each named layout in Edit layouts and remove or replace the missing graphics, then save again. Previous layouts retained."
         }
         let keys = layouts.map(\.hotkey).filter { !$0.isEmpty }
         if Set(keys).count != keys.count { return "Two shot layouts share a hotkey. Previous layouts retained." }

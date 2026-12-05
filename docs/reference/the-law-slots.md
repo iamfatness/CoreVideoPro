@@ -32,7 +32,9 @@ one operator entry point (`UnassignShowInput`), `SyncZoomParticipantSlots` takes
 it as `operatorClearedSlotNumbers` and skips those slots when filling, and it is
 released when the roster goes empty (the meeting ending — the point the slot
 layout stops meaning anything) or when the operator flips the auto-assign toggle,
-which is an explicit "assign everyone now". It reserves against AUTO-assign only:
+which reconsiders guests whose cameras are on. A new guest first becomes eligible
+when Zoom confirms video is on. An assigned guest keeps their input across a camera toggle.
+The slot reservation applies only to auto-assign:
 the operator may still place anything there, and a roster refresh never undoes
 that.
 

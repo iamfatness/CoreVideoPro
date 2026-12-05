@@ -8,11 +8,12 @@ namespace CoreVideoPro.MediaCore.Tests;
 
 public sealed class GraphicsDesignServiceTests : IDisposable
 {
-    private const string LibraryFull = "The graphics library is full. Delete designs you no longer use, or remove graphics from the playlist.";
+    private const string LibraryFull = "The graphics library is full. Remove an unused design or graphic, then try again.";
     private readonly string _directory = Path.Combine(Path.GetTempPath(), "cvp-graphics-designs-" + Guid.NewGuid().ToString("N"));
     private readonly List<(string Action, JsonElement Body)> _commands = [];
     private int _hex, _busyRemoves;
     private bool _coreDown, _cancelRemoves;
+    private string? _refuseInstall, _failInstall;
     private GraphicsWorkspaceSession? _session;
     private static readonly string[] BuiltIns = ["compact-solid", "minimal-accent", "broadcast", "centered-title", "corner-logo", "clock-panel"];
 
@@ -38,6 +39,11 @@ public sealed class GraphicsDesignServiceTests : IDisposable
         switch (action) {
             case "graphics.template.install": {
                 var definition = JsonDocument.Parse(input.GetProperty("manifest").GetString()!).RootElement.Clone();
+                if (_refuseInstall is { } refused) return Done(requestId, false, refused);
+                if (_failInstall is { } failed) {
+                    _state = _state with { TemplateInstalls = [.. _state.TemplateInstalls, new() { RequestId = requestId, State = "failed", Reason = failed }] };
+                    return Done(requestId, true, "template-install-queued");
+                }
                 if (_state.Templates.Count >= 16) {
                     _state = _state with { TemplateInstalls = [.. _state.TemplateInstalls, new() { RequestId = requestId, ClientId = input.GetProperty("clientId").GetString()!, State = "failed", Reason = "template-library-capacity" }] };
                 } else {
@@ -184,6 +190,31 @@ public sealed class GraphicsDesignServiceTests : IDisposable
         Assert.Equal(3, Bodies("graphics.template.remove").Count());
     }
 
+    [Fact] public async Task SaveWithARefusingAcceptRemovesTheInstalledVersionAndStoresNothing()
+    {
+        var (library, service) = Build();
+        var design = (await service.CreateBlankAsync("lower-third", "Guest strap")).Design!;
+        var before = library.Document;
+        NativeGraphicsTemplate? judged = null;
+        var saved = await service.SaveAsync(design.DesignId, Edited(design, "v2"), accept: template => { judged = template; return "Not this one."; });
+        Assert.False(saved.Ok);
+        Assert.Equal("Not this one.", saved.Message);
+        Assert.Equal((design.TemplateId, 2), (judged!.TemplateId, judged.TemplateVersion));
+        Assert.False(IsInstalled(design.TemplateId, 2));
+        Assert.True(IsInstalled(design.TemplateId, 1));
+        Assert.Equal(2, Assert.Single(Bodies("graphics.template.remove")).GetProperty("templateVersion").GetInt32());
+        Assert.Same(before, library.Document);
+    }
+
+    [Fact] public async Task SaveWithAnAcceptingAcceptStoresAsBefore()
+    {
+        var (library, service) = Build();
+        var design = (await service.CreateBlankAsync("lower-third", "Guest strap")).Design!;
+        var saved = await service.SaveAsync(design.DesignId, Edited(design, "v2"), accept: _ => null);
+        Assert.True(saved.Ok, saved.Message);
+        Assert.Equal(2, Assert.Single(library.Document.Designs).TemplateVersion);
+    }
+
     [Fact] public async Task DeleteIsRefusedWithTheRowNamesWhileAPlaylistRowPinsTheDesign()
     {
         var (library, service) = Build();
@@ -234,6 +265,23 @@ public sealed class GraphicsDesignServiceTests : IDisposable
         var result = await service.CreateBlankAsync("lower-third", "One too many");
         Assert.False(result.Ok);
         Assert.Equal(LibraryFull, result.Message);
+        Assert.Empty(library.Document.Designs);
+    }
+
+    /// <summary>Fix round 2: the core's refusal codes reach the operator as sentences, whether the core refuses the request at once or the
+    /// install fails after it was queued.</summary>
+    [Theory]
+    [InlineData("template-import-busy", null, "The graphics engine is busy. Try again in a moment.")]
+    [InlineData("template-manifest-size", null, "This design is too large to install (the graphics engine takes up to 256 KB per design). Remove layers or images, then try again.")]
+    [InlineData(null, "template-version-immutable", "A different copy of this design version is already installed. Save the design again to make a new version.")]
+    [InlineData(null, "template-layer-limit", "The design has a setting the graphics engine cannot draw (code: template-layer-limit). Undo the last change, then save again.")]
+    public async Task AnInstallRefusalReadsAsASentence(string? refuse, string? fail, string expected)
+    {
+        var (library, service) = Build();
+        _refuseInstall = refuse; _failInstall = fail;
+        var result = await service.CreateBlankAsync("lower-third", "Refused");
+        Assert.False(result.Ok);
+        Assert.Equal(expected, result.Message);
         Assert.Empty(library.Document.Designs);
     }
 
@@ -439,6 +487,28 @@ public sealed class GraphicsDesignServiceTests : IDisposable
         Assert.False(refused.Ok);
         Assert.Equal("Graphics is busy. Try Open design again in a moment.", refused.Message);
         Assert.True(workflow.IsEditing(first));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SavingAnEditedLookToPlaylistKeepsTheBuilderDraft(bool editLayers)
+    {
+        var (library, _, workflow) = BuildWorkflow();
+        var look = InstallLook("look-strap", "lower-third");
+        _session!.Observe(_state); _session.Browse(look);
+        _session.SetField("name", JsonSerializer.SerializeToElement("Jamie Torres"));
+        var position = new NativeGraphicsPlacement { Anchor = "upper-right", X = -72, Y = 110, Scale = .8 };
+        _session.SetPlacement(position);
+        _session.SetBrandOverride("brand.accent", "#55CCEEFF");
+        if (editLayers) _session.EditTemplate(d => GraphicsTemplateEditor.AddField(d, "location", "text", 40));
+        var result = await workflow.SaveToPlaylistAsync();
+        Assert.True(result.Ok, result.Message);
+        var row = Assert.Single(library.Document.Playlist);
+        Assert.NotEqual(look.TemplateId, row.TemplateId);
+        Assert.Equal("Jamie Torres", row.Fields["name"].GetString());
+        Assert.Equal(position, row.Placement);
+        Assert.Equal("#55CCEEFF", row.BrandOverrides!["brand.accent"]);
     }
 
     [Fact] public async Task SaveOnALookMakesOneCopyAndARetryAfterAFailedSaveGoesIntoThatCopy()

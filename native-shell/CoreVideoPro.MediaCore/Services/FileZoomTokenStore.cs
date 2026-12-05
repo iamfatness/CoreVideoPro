@@ -32,12 +32,15 @@ public sealed class FileZoomTokenStore : IZoomTokenStore
         _decrypt = decrypt;
     }
 
+    /// <summary>Points the token file elsewhere (fix round 3: the outputs drill's meeting runs use a drill-owned sign-in file outside the
+    /// owner's folder; refreshed tokens are written back to it normally). Must be an absolute path; a blank or relative value is refused.</summary>
+    public const string PathVariable = "COREVIDEO_ZOOM_TOKEN_PATH";
+
     public static string DefaultTokenStorePath()
     {
-        var root = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "CoreVideoPro");
-        return Path.Combine(root, "zoom-oauth.json");
+        var path = Environment.GetEnvironmentVariable(PathVariable);
+        if (CoreVideoAppData.OverrideRefusal(PathVariable, path) is { } refusal) throw new InvalidOperationException(refusal);
+        return string.IsNullOrEmpty(path) ? CoreVideoAppData.PathOf("zoom-oauth.json") : path;
     }
 
     public async Task<ZoomOAuthTokens?> LoadAsync(CancellationToken cancellationToken = default)

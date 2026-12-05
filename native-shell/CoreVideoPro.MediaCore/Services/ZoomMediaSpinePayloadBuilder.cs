@@ -120,7 +120,8 @@ public static class ZoomMediaSpinePayloadBuilder
         var subscriptions = BuildSubscriptions(
             participants,
             videoDecision.Subscribed,
-            ZoomSourceSetPolicy.AudioParticipantIds(sources));
+            ZoomSourceSetPolicy.AudioParticipantIds(sources),
+            input.ProgramSceneRoutes, input.PreviewSceneRoutes);
         var readiness = BuildReadiness(input);
         var warnings = new List<string>();
         if (videoDecision.OverBudget.Count > 0)
@@ -323,7 +324,9 @@ public static class ZoomMediaSpinePayloadBuilder
     private static List<Dictionary<string, object?>> BuildSubscriptions(
         IReadOnlyList<Dictionary<string, object?>> participants,
         IReadOnlyList<ZoomSourceSetPolicy.Source> video,
-        IReadOnlyList<string> audioParticipantIds)
+        IReadOnlyList<string> audioParticipantIds,
+        IReadOnlyList<MediaCoreSceneRouteWire> programRoutes,
+        IReadOnlyList<MediaCoreSceneRouteWire> previewRoutes)
     {
         var subscriptions = new List<Dictionary<string, object?>>();
         if (participants.Count > 0)
@@ -342,6 +345,24 @@ public static class ZoomMediaSpinePayloadBuilder
                 ["purpose"] = "program",
                 ["priority"] = 0
             });
+        }
+
+        // A guest can share slides with their camera off. Keep the share outside the
+        // camera budget and the speaker director's eligible source set.
+        var sharer = participants.FirstOrDefault(person => person["sharingScreen"] is true);
+        if (sharer is not null)
+        {
+            var onProgram = programRoutes.Any(route => route.Mode == "screen-share");
+            if (onProgram || previewRoutes.Any(route => route.Mode == "screen-share"))
+            {
+                subscriptions.Add(new Dictionary<string, object?>
+                {
+                    ["participantId"] = sharer["sdkUserId"],
+                    ["kind"] = "screen-share",
+                    ["purpose"] = onProgram ? "program" : "preview",
+                    ["priority"] = 5
+                });
+            }
         }
 
         // WHO gets raw video, in what order and at what purpose is ZoomSourceSetPolicy's

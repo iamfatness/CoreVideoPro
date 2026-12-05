@@ -2,6 +2,11 @@
 
 _Moved verbatim from `CLAUDE.md` (#737). Paths are relative to the repo root._
 
+- **An invalid Windows Program buffer must expire.** Startup prewarms before the
+  render worker starts. The render owner retries a failed allocation after two
+  seconds and releases its partial resources before waiting. Keep the retry and
+  Program health fact together. See `frame-alloc-failure.md`.
+
 - **Cache one D2D draw call, never a group (perf/designer-layer-cache, 2026-11-28).** On the D2D
   software target, a single draw call rasterised alone and composited back as a 1:1
   nearest-neighbour bitmap at an integer offset is byte-identical to the draw itself; two
@@ -619,3 +624,19 @@ _Moved verbatim from `CLAUDE.md` (#737). Paths are relative to the repo root._
   `coreMutex` → `audioOutputMutex_`, and `coreMutex` → `ZoomEngineRuntime::mutex_` →
   `::sendMutex_` (never reversed). `coreMutex` holds are budgeted sub-ms outside
   sanctioned sites — `core/LockHoldGuardrail` warns (rate-capped) on violations.
+- **A WinUI `TextBox` hands line breaks back as a lone `\r`** (edit round trip, 2026-11-30). Text set
+  with `\r\n` or `\n` (or typed with Enter, `AcceptsReturn`) reads back with `\r` only. Every parser of a
+  multi-line box splits through `GraphicsTextLines.Split`: the builder's and Manage's names lists
+  (`GraphicsBuilder.ParseNamesList`) and the Custom API column mappings (`GraphicsFeedMapping.Parse`, which
+  also refuses a control character in a line). Both used to split on `\n` only: Save collapsed a names list
+  to its first name and a feed's mappings to one broken mapping.
+- **A playlist instance id belongs to a row only by an EXACT match** (`GraphicsPlayoutService.RowOf`):
+  `playlist-<row>` or `playlist-<row>-<12 hex>`. Duplicate names its copy `<id>-copy`, so a prefix match gave
+  `playlist-title-copy` to `title`, and a removed copy's leftover graphic lit the original. A leftover now has no
+  row (its own chip, still hideable). Any new code mapping an instance id back to a row must use `RowOf`; test
+  fixtures must build ids with `InstanceIdFor`.
+- **Edits of a row must keep what the form does not show.** The builder rebuilds a row from its form
+  (`GraphicsBuilder.RowFrom`); the feed, data binding, slot, ties, hidden people and per-row colours
+  are put back from the saved row (`KeepBindings`, `GraphicsTileNamesEdits.Keep`,
+  `GraphicsDesignWorkflow.PlaylistRow`). `GraphicsEditRoundTripTests` drives every row kind through
+  every operator edit path; add a kind or a path there when you add one.

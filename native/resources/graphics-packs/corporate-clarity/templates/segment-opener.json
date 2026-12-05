@@ -1,0 +1,196 @@
+{
+ "schemaVersion": 1,
+ "templateId": "corporate-clarity-segment-opener",
+ "templateVersion": 1,
+ "name": "Corporate: Clarity segment opener",
+ "family": "title",
+ "canvas": {
+  "width": 1920,
+  "height": 1080
+ },
+ "bounds": {
+  "width": 1200,
+  "height": 280
+ },
+ "brandTokens": [
+  "brand.accent",
+  "brand.onPrimary",
+  "brand.primary"
+ ],
+ "fields": [
+  {
+   "id": "label",
+   "type": "string",
+   "default": "Corporate: Clarity",
+   "bindable": true,
+   "maxLength": 64
+  },
+  {
+   "id": "name",
+   "type": "string",
+   "default": "The opening shot",
+   "bindable": true,
+   "maxLength": 128,
+   "required": true
+  },
+  {
+   "id": "title",
+   "type": "string",
+   "default": "With Avery Morgan",
+   "bindable": true,
+   "maxLength": 128
+  }
+ ],
+ "layers": [
+  {
+   "id": "plate",
+   "type": "rect",
+   "x": 0,
+   "y": 0,
+   "width": 1200,
+   "height": 280,
+   "fill": {
+    "token": "brand.primary"
+   }
+  },
+  {
+   "id": "step-0",
+   "type": "rect",
+   "x": 932,
+   "y": 176,
+   "width": 44,
+   "height": 48,
+   "fill": {
+    "token": "brand.accent"
+   },
+   "opacity": 0.35
+  },
+  {
+   "id": "step-1",
+   "type": "rect",
+   "x": 986,
+   "y": 136,
+   "width": 44,
+   "height": 88,
+   "fill": {
+    "token": "brand.accent"
+   },
+   "opacity": 0.5599999999999999
+  },
+  {
+   "id": "step-2",
+   "type": "rect",
+   "x": 1040,
+   "y": 88,
+   "width": 44,
+   "height": 136,
+   "fill": {
+    "token": "brand.accent"
+   },
+   "opacity": 0.77
+  },
+  {
+   "id": "step-3",
+   "type": "rect",
+   "x": 1094,
+   "y": 32,
+   "width": 44,
+   "height": 192,
+   "fill": {
+    "token": "brand.accent"
+   },
+   "opacity": 0.98
+  },
+  {
+   "id": "show",
+   "type": "text",
+   "x": 44,
+   "y": 34,
+   "width": 824,
+   "height": 36,
+   "text": {
+    "field": "label"
+   },
+   "font": "Montserrat",
+   "fontSize": 24,
+   "fontWeight": 600,
+   "lineHeight": 1.2,
+   "color": {
+    "token": "brand.onPrimary"
+   },
+   "align": "left",
+   "maxLines": 1,
+   "overflow": "ellipsis",
+   "textTransform": "uppercase",
+   "letterSpacing": 0.1,
+   "collapseWhenEmpty": true
+  },
+  {
+   "id": "segment",
+   "type": "text",
+   "x": 42,
+   "y": 84,
+   "width": 834,
+   "height": 108,
+   "text": {
+    "field": "name"
+   },
+   "font": "Montserrat",
+   "fontSize": 78,
+   "fontWeight": 600,
+   "lineHeight": 1.1,
+   "color": {
+    "token": "brand.onPrimary"
+   },
+   "align": "left",
+   "maxLines": 1,
+   "overflow": "ellipsis",
+   "minFontSize": 40
+  },
+  {
+   "id": "credit",
+   "type": "text",
+   "x": 46,
+   "y": 208,
+   "width": 822,
+   "height": 40,
+   "text": {
+    "field": "title"
+   },
+   "font": "Montserrat",
+   "fontSize": 28,
+   "fontWeight": 600,
+   "lineHeight": 1.2,
+   "color": {
+    "token": "brand.onPrimary"
+   },
+   "align": "left",
+   "maxLines": 1,
+   "overflow": "ellipsis",
+   "minFontSize": 20,
+   "collapseWhenEmpty": true
+  }
+ ],
+ "animations": {
+  "in": {
+   "type": "fade",
+   "durationMs": 240,
+   "easing": "ease-out"
+  },
+  "out": {
+   "type": "fade",
+   "durationMs": 200,
+   "easing": "ease-in"
+  }
+ },
+ "defaultPlacement": {
+  "anchor": "center",
+  "x": 0,
+  "y": 0,
+  "scale": 1
+ },
+ "metadata": {
+  "pack": "corporate-clarity",
+  "generator": "scripts/graphics/generate-style-packs.py"
+ }
+}

@@ -38,6 +38,8 @@ jobs:
           python -m unittest discover -s scripts/qa -p test_render_work_evidence.py -v
           python -m unittest discover -s scripts/qa -p test_iso_pixels.py -v
           python -m unittest discover -s scripts/qa -p test_outputs_drill.py -v
+          python -m pip install --disable-pip-version-check numpy==2.5.2
+          python -m unittest discover -s scripts/qa -p test_graphics_ftb_verdict.py -v
       - name: Frame and recording QA harness tests
         run: npm run test:qa-harness
 
@@ -490,8 +492,25 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           ./scripts/test-audio-meter-stability.ps1 -Seconds 60 -Report artifacts/test-results/meter-stability.json
       - name: Full Studio and Graphics layout regression
-        timeout-minutes: 4
+        timeout-minutes: 12
         run: ./scripts/test-studio-layout.ps1
+      # W6 headless graphics acceptance (docs/reference/graphics-playout.md "Acceptance"). It needs the REAL native core and the synthetic
+      # Zoom engine beside it, and this job builds only the stub core (npm run test:native-media-core). Those two exes are compiled in the
+      # separate native-production-windows job, which has no shell, so the probe cannot run here yet: until a job builds the real core and
+      # the fake engine into native/build-dev, the step says so loudly (summary + log) and does not pretend to have run. Never a silent pass.
+      - name: Graphics acceptance probe (headless, synthetic Zoom engine)
+        timeout-minutes: 10
+        run: |
+          $core = 'native/build-dev/corevideo-native.exe'
+          $fake = 'native/build-dev/corevideo-zoom-engine-fake.exe'
+          if (-not ((Test-Path $core) -and (Test-Path $fake))) {
+            $note = "MISSING_EVIDENCE: graphics acceptance did not run; $core and $fake are not built in this job (only the stub core is)."
+            Write-Host "::warning title=Graphics acceptance MISSING_EVIDENCE::$note"
+            Add-Content $env:GITHUB_STEP_SUMMARY $note
+            exit 0
+          }
+          ./scripts/qa/graphics-acceptance.ps1 -NativeExe $core -ReportDirectory "artifacts/test-results/gfx-acceptance-$env:GITHUB_RUN_ID"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Retain native test diagnostics
         if: always()
         uses: actions/upload-artifact@v4

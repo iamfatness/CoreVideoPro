@@ -1,0 +1,134 @@
+{
+ "schemaVersion": 1,
+ "templateId": "news-signal-tile-name-compact",
+ "templateVersion": 1,
+ "name": "News Signal tile name (compact)",
+ "family": "lower-third",
+ "canvas": {
+  "width": 1920,
+  "height": 1080
+ },
+ "bounds": {
+  "width": 400,
+  "height": 52
+ },
+ "brandTokens": [
+  "brand.accent",
+  "brand.onPrimary",
+  "brand.primary",
+  "brand.surface"
+ ],
+ "fields": [
+  {
+   "id": "name",
+   "type": "string",
+   "default": "Ada Otieno",
+   "bindable": true,
+   "maxLength": 128,
+   "required": true
+  }
+ ],
+ "layers": [
+  {
+   "id": "strip",
+   "type": "rect",
+   "x": 0,
+   "y": 0,
+   "width": 8,
+   "height": 52,
+   "fill": {
+    "token": "brand.accent"
+   },
+   "animations": {
+    "in": {
+     "type": "wipe",
+     "startMs": 0,
+     "durationMs": 200,
+     "easing": "expo-out",
+     "direction": "down"
+    },
+    "out": {
+     "type": "wipe",
+     "startMs": 0,
+     "durationMs": 140,
+     "easing": "ease-in",
+     "direction": "down"
+    }
+   }
+  },
+  {
+   "id": "name-bar",
+   "type": "rect",
+   "x": 6,
+   "y": 0,
+   "width": 394,
+   "height": 52,
+   "fill": {
+    "type": "linear",
+    "angle": 180,
+    "stops": [
+     {
+      "token": "brand.primary"
+     },
+     {
+      "token": "brand.surface"
+     }
+    ]
+   }
+  },
+  {
+   "id": "highlight",
+   "type": "rect",
+   "x": 6,
+   "y": 0,
+   "width": 394,
+   "height": 2,
+   "fill": "#FFFFFF33",
+   "fixed": true
+  },
+  {
+   "id": "name-text",
+   "type": "text",
+   "x": 22,
+   "y": 5,
+   "width": 366,
+   "height": 42,
+   "text": {
+    "field": "name"
+   },
+   "font": "Barlow Semi Condensed",
+   "fontSize": 32,
+   "fontWeight": 600,
+   "lineHeight": 1.2,
+   "color": {
+    "token": "brand.onPrimary"
+   },
+   "align": "left",
+   "maxLines": 1,
+   "overflow": "ellipsis"
+  }
+ ],
+ "animations": {
+  "in": {
+   "type": "fade",
+   "durationMs": 200,
+   "easing": "ease-out"
+  },
+  "out": {
+   "type": "fade",
+   "durationMs": 200,
+   "easing": "ease-in"
+  }
+ },
+ "defaultPlacement": {
+  "anchor": "lower-left",
+  "x": 16,
+  "y": -16,
+  "scale": 1
+ },
+ "metadata": {
+  "pack": "news-signal",
+  "generator": "scripts/graphics/generate-style-packs.py",
+  "tileName": "compact"
+ }
+}

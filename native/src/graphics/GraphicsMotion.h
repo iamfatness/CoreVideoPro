@@ -82,6 +82,8 @@ struct GraphicsMotionSummary {
   // The template declares a crawl (visible or not): it prepares into an atlas
   // of one slice per item, like layered motion.
   bool crawl = false;
+  // The field the crawl reads its items from (a JSON array in a string): the admission bound counts the items the fields hold (W6).
+  std::string crawlItemsField;
   // Units a resolved drawing can add by staggering text into pieces (the
   // admission bound counts them), and whether any layer loops.
   size_t staggerUnits = 0;
@@ -169,6 +171,8 @@ class GraphicsLayerClock {
   std::string visibility(double nowMs) const;
   GraphicsMotionState state(double nowMs) const;
   bool settle(double nowMs);
+  // When a running exit (or a reversing entrance) reaches hidden, wall-clock ms.
+  double exitEndsAtMs(double nowMs) const;
  private:
   enum class Mode { Hidden, In, OnAir, Out };
   Mode mode_ = Mode::Hidden;

@@ -5,6 +5,7 @@
 #include "modules/Interfaces.h"
 #include "rpc/Json.h"
 #include "compositor/TilesPinnedLayout.h"
+#include "compositor/TilesPlanAnimation.h"
 #include "compositor/CompositorLayout.h"
 
 #include <gtest/gtest.h>
@@ -2218,6 +2219,69 @@ TEST(TilesNameLines, TheSceneLowerThirdAppearanceIsTheLook) {
   // Anchored at the tile's lower-right corner, inset by the gutter.
   EXPECT_GT(line->rect.x, tile->rect.x + tile->rect.width * .3f);
   EXPECT_NEAR(line->rect.x + line->rect.width, tile->rect.x + tile->rect.width - 0.00741f / (16.f / 9.f), 1e-4f);
+}
+
+// P4 Task 3: a tile plate (a graphics layer naming the tile it rides in
+// graphicsTileLayerId) moves with its member while the wall animates. It keeps
+// its offset from the anchored corner, is never resized (ruling 3), and fades
+// with the tile.
+TEST(TilesRenderPlan, PlateFollowsItsMemberWhileTheWallAnimates) {
+  corevideo::compositor::TilesPlanAnimation animation;
+  corevideo::modules::CompositorRenderPlanLayer tile;
+  tile.kind = "participant-video"; tile.layerId = "tile:zoom:7"; tile.participantId = "7";
+  tile.rect = {0.f, 0.f, .5f, .5f};
+  corevideo::modules::CompositorRenderPlanLayer plate;
+  plate.kind = "overlay"; plate.hasOverlayContent = true; plate.layerId = "graphics:plate-7";
+  plate.graphicsInstanceId = "plate-7"; plate.graphicsTileLayerId = "tile:zoom:7";
+  plate.overlay.keyPosition = "lower-left";
+  plate.opacity = .8f;
+  const float plateW = 560.f / 1920.f, plateH = 84.f / 1080.f;
+  const auto placeIn = [&](const corevideo::modules::CompositorLayerRect& r) {
+    plate.rect = {r.x + 16.f / 1920.f, r.y + r.height - 16.f / 1080.f - plateH, plateW, plateH};
+  };
+  // Settle the wall at x 0.0.
+  corevideo::modules::CompositorRenderPlan plan;
+  plan.layers = {tile};
+  animation.advance(plan, "scene:wall", true, true, 400, 0);
+  plan.layers = {tile};
+  animation.advance(plan, "scene:wall", true, true, 400, 1000);
+  EXPECT_NEAR(plan.layers[0].opacity, 1.f, 1e-6);
+  // The member moves to x 0.5: the plan carries the target rects, and the
+  // plate was placed by append() against the target tile.
+  tile.rect.x = .5f;
+  placeIn(tile.rect);
+  const float settledPlateX = plate.rect.x;
+  plan.layers = {tile, plate};
+  animation.advance(plan, "scene:wall", true, true, 400, 1200);  // mid-flight
+  const auto& sampled = plan.layers[0];
+  const auto& moved = plan.layers[1];
+  ASSERT_GT(sampled.rect.x, 0.f);
+  ASSERT_LT(sampled.rect.x, .5f);
+  // x moved by the sampled delta (the tile is short of its target by .5 - sampled.x).
+  EXPECT_NEAR(moved.rect.x, settledPlateX - (.5f - sampled.rect.x), 1e-6);
+  EXPECT_NEAR(moved.rect.x - sampled.rect.x, 16.f / 1920.f, 1e-6);
+  // Bottom stays inset from the sampled tile's bottom.
+  EXPECT_NEAR(moved.rect.y + moved.rect.height, sampled.rect.y + sampled.rect.height - 16.f / 1080.f, 1e-6);
+  // Never resized.
+  EXPECT_NEAR(moved.rect.width, plateW, 1e-6);
+  EXPECT_NEAR(moved.rect.height, plateH, 1e-6);
+  // Opacity multiplied by the tile's alpha (here: a moving member keeps alpha 1).
+  EXPECT_NEAR(moved.opacity, .8f * sampled.opacity, 1e-6);
+  // A plate whose tile is not a wall member (a route) is left where append put it.
+  plate.graphicsTileLayerId = "route:zoom:7";
+  plan.layers = {tile, plate};
+  animation.applyLatest(plan, "scene:wall");
+  EXPECT_NEAR(plan.layers[1].rect.x, settledPlateX, 1e-6);
+  EXPECT_NEAR(plan.layers[1].opacity, .8f, 1e-6);
+  // A member entering the wall fades its plate in with it.
+  corevideo::modules::CompositorRenderPlanLayer joiner = tile;
+  joiner.layerId = "tile:zoom:8"; joiner.participantId = "8"; joiner.rect = {0.f, .5f, .5f, .5f};
+  auto joinerPlate = plate; joinerPlate.graphicsTileLayerId = "tile:zoom:8"; joinerPlate.opacity = 1.f;
+  placeIn(joiner.rect); joinerPlate.rect = plate.rect;
+  plan.layers = {tile, joiner, joinerPlate};
+  animation.advance(plan, "scene:wall", true, true, 400, 1300);
+  EXPECT_LT(plan.layers[1].opacity, 1.f);
+  EXPECT_NEAR(plan.layers[2].opacity, plan.layers[1].opacity, 1e-6);
 }
 
 // ---------------------------------------------------------------------------

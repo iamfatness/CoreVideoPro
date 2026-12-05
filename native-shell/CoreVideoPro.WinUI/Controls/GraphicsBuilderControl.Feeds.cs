@@ -141,8 +141,7 @@ public sealed partial class GraphicsBuilderControl
                 interval.Value = feed?.PollSeconds ?? 15;
                 enabled.IsOn = feed?.Enabled == true;
                 rowsPointer.Text = feed?.Mapping?.RowsPointer ?? "";
-                columnMappings.Text = feed?.Mapping is { } mapping ?
-                    string.Join("\n", mapping.Columns.Select(column => $"{column.Column} = {column.Pointer}")) : "";
+                columnMappings.Text = GraphicsFeedMapping.MappingText(feed?.Mapping);
                 bearer.Password = "";
                 removeBearer.IsChecked = false;
                 error.Text = "";
@@ -201,7 +200,7 @@ public sealed partial class GraphicsBuilderControl
                         name.Text.Trim(), provider, endpoint.Text.Trim(), provider == "rss" ? "id" : key.Text.Trim(),
                         enabled.IsOn, double.IsFinite(interval.Value) ? (int)Math.Round(interval.Value) : 15, current?.Generation ?? 0)
                     {
-                        Mapping = provider == "custom-json" ? ParseMapping(rowsPointer.Text, columnMappings.Text) : null,
+                        Mapping = provider == "custom-json" ? GraphicsFeedMapping.Parse(rowsPointer.Text, columnMappings.Text) : null,
                         CredentialReference = custom ? current?.CredentialReference : null
                     };
                     var saved = await feeds.SaveFeedAsync(definition,
@@ -248,16 +247,4 @@ public sealed partial class GraphicsBuilderControl
         }
     }
 
-    private static GraphicsFeedMapping? ParseMapping(string rowsPointer, string text)
-    {
-        var columns = new List<GraphicsFeedColumnMapping>();
-        foreach (var line in text.Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
-        {
-            var equals = line.IndexOf('=');
-            if (equals <= 0) throw new InvalidDataException("Enter one column mapping per line as column = /pointer.");
-            columns.Add(new(line[..equals].Trim(), line[(equals + 1)..].Trim()));
-        }
-        var root = rowsPointer.Trim();
-        return root.Length == 0 && columns.Count == 0 ? null : new(root, columns.ToArray());
-    }
 }

@@ -278,7 +278,10 @@ CapabilityReport capabilityReport(const modules::ModuleSet& modules, bool zoomCo
         : modules::ModuleSet::CapabilityConstruction{"omitted",
               encoderName.empty() ? "no-platform-gpu-encoder" : "compositor-exports-no-encoder-texture", ""});
   }
-  for (const char* name : {"rtmp-output", "ndi-output", "ndi-ingest", "srt-output", "hls-output",
+  // Every name ModuleComposition records must be listed here (and in Protocol.h kNativeMediaCoreCapabilities); a name
+  // left off is never reported and the shell reads it as missing. ContractParity.EveryRecordedCapabilityIsReported
+  // guards it (Task 6.6: ndi-graphics-output was recorded but dropped here from v1.0 to v1.2).
+  for (const char* name : {"rtmp-output", "ndi-output", "ndi-graphics-output", "ndi-ingest", "srt-output", "hls-output",
                            "srt-ingest", "rtmp-ingest",
                            "decklink-capture", "aja-capture", "uvc-capture", "media-clip-playback"}) factory(name);
   return report;
@@ -599,6 +602,7 @@ CoreStateCapture::CoreStateCapture(const MediaCore& core)
   renderedProgramSources_ = core.renderedProgramSources_;
   renderedPreviewSources_ = core.renderedPreviewSources_;
   sourceSheet_ = core.sourceSheet_;
+  graphicsKeyPreviewState_ = core.graphicsKeyPreviewStateName();
   renderedSceneAttributionState_ = core.renderedSceneAttributionState_;
   renderedSceneAttributionTicks_ = core.renderedSceneAttributionTicks_;
   routeCount_ = core.routeCount_;
@@ -804,6 +808,11 @@ rpc::Json CoreStateCapture::sessionState(const rpc::Json& engineCapture) const {
       {"renderPlanId", lastProgramFrame_.renderPlanId},
       {"compositorRenderer", lastProgramFrame_.renderer},
       {"sourceSheet", sourceSheetJson()},
+      // Studio key preview (graphics 1.3.0). Always present; the picture itself
+      // arrives as the graphics-key-preview-shared-texture fact.
+      {"graphicsKeyPreview", rpc::Json::Object{{"state", std::string(graphicsKeyPreviewState_)},
+                                               {"width", modules::kGraphicsKeyPreviewWidth},
+                                               {"height", modules::kGraphicsKeyPreviewHeight}}},
       // Always present (the multiviewer-node rule): what the core put on the Preview plan
       // it last built for a render, empty when no Preview scene is up.
       {"previewFrame",
@@ -890,6 +899,11 @@ rpc::Json CoreStateCapture::sessionState(const rpc::Json& engineCapture) const {
       {"displayBusy", static_cast<double>(buffer.displayBusy)},
       {"outputSequenceGaps", static_cast<double>(bufferedOutputSequenceGaps_.load())},
       {"displayPresentationVerified", false}, {"destinationCompletionVerified", false}};
+  if (buffer.initializationFailure != modules::ProgramBufferInitializationFailure::None) {
+    programBuffer.emplace("initializationFailure",
+        buffer.initializationFailure == modules::ProgramBufferInitializationFailure::OutOfMemory
+            ? "out-of-memory" : "initialize-failed");
+  }
   // Task 7, additive: only a producer that measures miss attribution (the
   // Metal Program buffer) publishes it. D3D11 and gated-off Metal keep the node
   // exactly as before, so an unmeasured count never reads as a healthy zero.
@@ -1181,6 +1195,7 @@ rpc::Json CoreStateCapture::sessionState(const rpc::Json& engineCapture) const {
   if (zoomCapture.get("rosterEpoch")) {
     state.emplace("rosterEpoch", *zoomCapture.get("rosterEpoch"));
   }
+  if (const auto* speaker = zoomCapture.get("speakerControl")) state.emplace("speakerControl", *speaker);
   if (zoomCapture.get("rosterRevision")) {
     state.emplace("rosterRevision", *zoomCapture.get("rosterRevision"));
   }

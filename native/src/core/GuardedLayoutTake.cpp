@@ -82,7 +82,7 @@ bool MediaCore::handleGuardedLayoutBatch(const rpc::Json::Array& commands) {
   const auto* playOut = guard.get("playOutOthers");
   const auto sceneId = guard.getString("sceneId");
   const auto previewRevision = guard.getNumber("previewRevision", -1);
-  if (!cues || !cues->isArray() || cues->asArray().empty() || cues->asArray().size() > 8 ||
+  if (!cues || !cues->isArray() || cues->asArray().empty() || cues->asArray().size() > graphics::kMaxGraphicsInstances ||
       (keep && !keep->isBool()) || !playOut || !playOut->isBool() ||
       sceneId.empty() || sceneId == "unloaded" || incoming->getString("sceneId") != sceneId ||
       !layoutRevision(previewRevision, keep && keep->asBool() ? 0 : 1))
@@ -128,6 +128,10 @@ std::string MediaCore::validateGuardedLayout(const GuardedLayoutTake& take) cons
     return "layout-scene-changed";
   if (const auto instance = graphicsInstances_.unavailableLayoutCue(take.operationId, take.cues); !instance.empty())
     return "layout-cue-unavailable:" + instance;
+  // Slots (P2): two cues in one capacity-1 slot would replace each other in
+  // the same Take, so the whole layout is refused rather than half shown.
+  if (const auto instance = graphicsInstances_.layoutSlotConflict(take.cues); !instance.empty())
+    return "layout-slot-conflict:" + instance;
   return {};
 }
 
@@ -178,6 +182,9 @@ void MediaCore::commitGuardedLayout(GuardedLayoutTake take) {
     ++appliedControlRevision_;
   }
   committingLayoutTake_ = false;
+  // A layout that keeps Program's scene sends no scene load: report the
+  // unchanged scene so its riders and suppression end here (scene ties, P3).
+  if (take.keepProgramScene) syncGraphicsProgramScene();
   recordLayoutTake(take.operationId, "committed");
 }
 

@@ -1839,6 +1839,56 @@
         "error": "invalid-graphics-request",
         "requestId": "req-1"
       }
+    },
+    {
+      "id": "cut-ties-suppress",
+      "operation": "tryBuild",
+      "input": {
+        "action": "graphics.cut.ties",
+        "request": "{\"schemaVersion\":1,\"requestId\":\"req-1\",\"clientId\":\"graphics-playout\",\"coreEpoch\":\"epoch-1\",\"sceneId\":\"interview\",\"suppressEntries\":true}",
+        "observed": {
+          "schemaVersion": 1,
+          "coreEpoch": "epoch-1",
+          "instances": [
+            {
+              "instanceId": "featured",
+              "revision": 3,
+              "templateId": "compact-solid",
+              "templateVersion": 1
+            }
+          ],
+          "templates": [
+            {
+              "templateId": "corporate-lower-third",
+              "templateVersion": 1,
+              "runtime": "declarative",
+              "fields": [
+                {
+                  "id": "name",
+                  "type": "string",
+                  "maxLength": 256
+                },
+                {
+                  "id": "title",
+                  "type": "string"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expected": {
+        "ok": true,
+        "type": "graphics-cut-ties",
+        "graphics": {
+          "schemaVersion": 1,
+          "requestId": "req-1",
+          "clientId": "graphics-playout",
+          "coreEpoch": "epoch-1",
+          "sceneId": "interview",
+          "suppressEntries": true
+        }
+      }
     }
   ]
 }

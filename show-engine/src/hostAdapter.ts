@@ -35,6 +35,20 @@ export type LookPlacement = {
   boxes: ReadonlyMap<number, number | null>;
 };
 
+/**
+ * What `setHeadline` hands a host (P1 Task 12): the headline as one line of
+ * text (`"name · location"`, or just the name when there is no location;
+ * `""` when no headline was ever typed) plus a visibility REQUEST. The text
+ * rides even while `visible` is false, because a host that renders the
+ * headline as an operator-owned graphic (the WinUI rail row) needs the
+ * content to show it from its own controls. `visible` is the engine asking,
+ * never a render instruction: the host decides.
+ */
+export type HeadlinePayload = {
+  text: string;
+  visible: boolean;
+};
+
 export interface HostAdapter {
   capabilities(): HostCapabilities;
   assignSlot(slot: number, participantId: string | null): void;
@@ -44,5 +58,13 @@ export interface HostAdapter {
   auto(transitionId?: string): void;
   setGallery(cells: ReadonlyMap<number, number>): void;
   setNameplates(plates: readonly Nameplate[]): void;
-  setQuestion(question: QuestionOverlay | null): void;
+  /**
+   * The audience question as DATA (`null` when the feed has none up) and,
+   * separately, the operator's explicit visibility REQUEST (P1 Task 12): it
+   * moves only on `ohg.gfx.question.in/out`, never because a question arrived,
+   * changed or cleared. The data rides while hidden so a host can stage it.
+   * The host decides what goes on air.
+   */
+  setQuestion(question: QuestionOverlay | null, visible: boolean): void;
+  setHeadline(headline: HeadlinePayload): void;
 }

@@ -365,6 +365,12 @@ void GraphicsLayerClock::hide(double nowMs) {
 
 void GraphicsLayerClock::clear() { mode_ = Mode::Hidden; }
 
+double GraphicsLayerClock::exitEndsAtMs(double nowMs) const {
+  if (mode_ == Mode::Out && direction_ > 0) return anchorMs_ + std::max(0., outMs_ - anchorPos_) / speed_;
+  if (mode_ == Mode::In && direction_ < 0) return anchorMs_ + std::max(0., anchorPos_) / speed_;
+  return nowMs;
+}
+
 GraphicsMotionState GraphicsLayerClock::state(double nowMs) const {
   auto current = *this;
   current.settle(nowMs);

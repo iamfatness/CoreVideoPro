@@ -2809,6 +2809,43 @@
           },
           {
             "command": {
+              "type": "graphics-cut-ties",
+              "graphics": {
+                "sceneId": "intro",
+                "suppressEntries": false
+              }
+            },
+            "nodeAfter": {
+              "familyAuthorities": {},
+              "authoring": null,
+              "automation": null,
+              "schemaVersion": 1,
+              "layoutTakeReceipts": [],
+              "coreEpoch": "epoch-1",
+              "instances": [],
+              "operations": [],
+              "lastResult": null,
+              "sources": [
+                {
+                  "identity": {
+                    "sourceId": "zoom:100",
+                    "instanceId": "zoom:100-gen-1",
+                    "processEpoch": "zoom-a",
+                    "generation": 1
+                  },
+                  "displayName": "Ada",
+                  "videoOn": true
+                }
+              ],
+              "sourceBindingStatus": "unavailable",
+              "resourceBudgetAtStatePublication": null,
+              "templateInstalls": [],
+              "encodedTemplateAssetBytes": 0,
+              "encodedTemplateAssetLimit": 0
+            }
+          },
+          {
+            "command": {
               "type": "graphics-instance-create",
               "graphics": {
                 "instanceId": "playlist-title",

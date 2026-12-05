@@ -2861,7 +2861,7 @@ final class AppModel: ObservableObject {
     /// THE LAW's memory: who was seen this meeting and which slots the operator
     /// emptied. The only writer of auto-assignment.
     private(set) var assignmentLaw = ShowInputAssignmentLaw()
-    /// The auto-assign toggle ("Fill free inputs when participants join"), mirrored
+    /// The auto-assign toggle ("Fill free inputs with camera-on guests"), mirrored
     /// from `assignmentLaw.autoAssignEnabled` for the views.
     @Published private(set) var autoAssignInputsEnabled = true
     /// The Sources status line (a guest left, a stale picker choice, a device offline).
@@ -3315,6 +3315,7 @@ final class AppModel: ObservableObject {
         slot.sourceName = named.sourceName
         slot.inShow = true
         slot.offline = false
+        if kind == "zoom" { assignmentLaw.operatorAssignedZoom(sourceId) }
         ShowInputWriteScope.run("operator-assign") { slots[index] = slot }
         recomputeFromSlots()
     }

@@ -52,6 +52,9 @@
 //                                        last baseline guest, 0 = none (Comms delta, Edge delta 8)
 //   COREVIDEO_FAKE_COMMS_ROLE            "attendee": the station is not host/co-host (Comms delta)
 //   COREVIDEO_FAKE_COMMS_UNSUPPORTED     "1": the meeting does not support talkback (Comms delta)
+//   COREVIDEO_FAKE_ACTIVE_SPEAKER_FILE   path a test writes a participant id into (e.g. "102"); polled
+//                                        every 50 ms, a new id in the roster becomes the active speaker
+//                                        (works with COREVIDEO_FAKE_NO_CHURN, which freezes the rotation)
 //   COREVIDEO_FAKE_SHARE_PARTICIPANT_ID  baseline participant id (101..) who shares the screen;
 //                                        absent or 0 = nobody (C03)
 //   COREVIDEO_FAKE_SHARE_START_MS        share starts this long after `joined` (default 0)
@@ -1023,6 +1026,39 @@ static void churn_loop() {
     }
 }
 
+// ── Scripted active speaker: a test names the speaker through a file ─────────
+// COREVIDEO_FAKE_ACTIVE_SPEAKER_FILE lets a headless acceptance probe change the
+// active speaker on demand (W6 Task 6.2, the solo-shot hand-over) while the roster
+// stays frozen. Same messages as the rotation above: active_speaker, then the
+// roster so is_talking follows.
+static void speaker_file_loop(std::string path) {
+    uint32_t last_requested = 0;
+    while (g_running.load(std::memory_order_acquire)) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        uint32_t requested = 0;
+        {
+            std::ifstream in(path);
+            if (!in) continue;
+            unsigned long value = 0;
+            if (!(in >> value)) continue;
+            requested = static_cast<uint32_t>(value);
+        }
+        if (requested == 0 || requested == last_requested) continue;
+        std::string speaker_msg;
+        {
+            std::lock_guard<std::mutex> lk(g_mtx);
+            if (!g_joined || !roster_has(requested)) continue;
+            last_requested = requested;
+            if (g_active_speaker == requested) continue;
+            g_active_speaker = requested;
+            speaker_msg = R"({"cmd":"active_speaker","participant_id":)" + std::to_string(requested) + "}";
+        }
+        EngineIpc::write(speaker_msg);
+        { std::lock_guard<std::mutex> lk(g_mtx); send_participants_locked(); }
+        diag("active_speaker (file) -> " + std::to_string(requested));
+    }
+}
+
 // ── Heartbeat thread: {"cmd":"ping"} every ~2s (mirrors the real engine) ──────
 static void heartbeat_loop() {
     while (g_running.load(std::memory_order_acquire)) {
@@ -1102,6 +1138,9 @@ int main(int argc, char** argv) {
     std::thread producer(producer_loop);
     std::thread churn(churn_loop);
     std::thread heartbeat(heartbeat_loop);
+    std::thread speaker_file;
+    if (const char* speakerFile = std::getenv("COREVIDEO_FAKE_ACTIVE_SPEAKER_FILE"); speakerFile && speakerFile[0])
+        speaker_file = std::thread(speaker_file_loop, std::string(speakerFile));
 
     // Comms delta: talkback, over the shared comms core and a scripted SDK.
     {
@@ -1299,6 +1338,7 @@ int main(int argc, char** argv) {
     if (producer.joinable()) producer.join();
     if (churn.joinable()) churn.join();
     if (heartbeat.joinable()) heartbeat.join();
+    if (speaker_file.joinable()) speaker_file.join();
 
     {
         std::lock_guard<std::mutex> lk(g_mtx);

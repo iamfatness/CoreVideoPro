@@ -2,7 +2,7 @@
  "id": "esports-neon",
  "name": "Esports: Neon",
  "genre": "esports",
- "version": "1.0.0",
+ "version": "1.1.0",
  "palettes": [
   "palettes/neon-cyan.json",
   "palettes/toxic.json",
@@ -38,7 +38,13 @@
   "templates/title.json",
   "templates/bug.json",
   "templates/player-card.json",
-  "templates/caster-duo.json"
+  "templates/caster-duo.json",
+  "templates/tile-name.json",
+  "templates/tile-name-compact.json",
+  "templates/segment-opener.json",
+  "templates/question-sidebar.json",
+  "templates/bulletin-sidebar.json",
+  "templates/qa-question.json"
  ],
  "metadata": {
   "status": "Wave 1 (graphics styles slice 10).",

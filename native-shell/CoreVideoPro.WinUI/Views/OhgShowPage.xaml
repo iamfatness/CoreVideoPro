@@ -296,7 +296,7 @@
                                                 CommandParameter="{x:Bind Slot, Mode=OneWay}"
                                                 AutomationProperties.Name="{x:Bind views:OhgShowPage.SlotAutomationName(Slot), Mode=OneWay}">
                                             <Button.ContextFlyout>
-                                                <MenuFlyout>
+                                                <MenuFlyout Opening="OnStaticContextMenuOpening">
                                                     <MenuFlyoutItem Text="Remove from seat"
                                                                     Command="{Binding ViewModel.OhgShow.RemoveSlotCommand, ElementName=OhgShowPageRoot}"
                                                                     CommandParameter="{x:Bind Slot, Mode=OneWay}"
@@ -472,7 +472,7 @@
                                                 CommandParameter="{x:Bind Box, Mode=OneWay}"
                                                 AutomationProperties.Name="{x:Bind views:OhgShowPage.BoxAutomationName(Box), Mode=OneWay}">
                                             <Button.ContextFlyout>
-                                                <MenuFlyout>
+                                                <MenuFlyout Opening="OnStaticContextMenuOpening">
                                                     <MenuFlyoutItem Text="Preview this box"
                                                                     Tag="{x:Bind}"
                                                                     Click="OnPreviewBoxSlotClick"
@@ -540,7 +540,7 @@
                                             CommandParameter="{x:Bind Cell, Mode=OneWay}"
                                             AutomationProperties.Name="{x:Bind views:OhgShowPage.GalleryCellAutomationName(Cell), Mode=OneWay}">
                                         <Button.ContextFlyout>
-                                            <MenuFlyout>
+                                            <MenuFlyout Opening="OnStaticContextMenuOpening">
                                                 <MenuFlyoutItem Text="Remove from gallery"
                                                                 Command="{Binding ViewModel.OhgShow.RemoveCellCommand, ElementName=OhgShowPageRoot}"
                                                                 CommandParameter="{x:Bind Cell, Mode=OneWay}"

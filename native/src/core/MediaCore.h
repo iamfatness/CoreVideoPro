@@ -5,6 +5,7 @@
 #include "graphics/GraphicsInstances.h"
 
 #include "core/SourcePreviewDemand.h"
+#include "modules/GraphicsKeyPreview.h"
 #include "core/SourceSheetPlan.h"
 #include "compositor/TilesMembership.h"
 #include "compositor/TilesHoldEpisodeLog.h"
@@ -119,6 +120,25 @@ class MediaCore {
   // Production startup only (main.cpp): the built-in style packs under
   // graphicsPacksDirectory() join the graphics catalog (slice 11).
   bool loadBuiltInGraphicsPacks(const std::string& dir) { return graphicsInstances_.loadBuiltInPacks(dir); }
+  // Row thumbnail pixels for graphics-template-thumbnail-fetch (P2 Task 12).
+  // Called WITHOUT coreMutex by the RPC loop: it reads only the thumbnail
+  // cache under that cache's own lock (graphicsInstances_ lives as long as
+  // the core), so a cosmetic fetch never queues for the core lock.
+  std::vector<graphics::GraphicsInstanceThumbnails::Fetched> graphicsThumbnailsUnlocked(const std::vector<std::string>& keys) const {
+    return graphicsInstances_.fetchThumbnails(keys);
+  }
+  // Finish task F.0: full template catalog rows for graphics-template-catalog-fetch.
+  // Called WITHOUT coreMutex by the RPC loop: it reads only the registry's
+  // published lease (an atomic load), so the fetch never queues for the core lock.
+  graphics::GraphicsTemplateRegistry::CatalogFetch graphicsTemplateCatalogUnlocked(
+      const std::vector<std::pair<std::string, int>>& keys) const {
+    return graphicsInstances_.fetchTemplateCatalog(keys);
+  }
+  // The handshake opt-in ("graphicsCatalog":"fetch"): snapshots carry the
+  // catalog summary and templatesRevision instead of the full rows. Under coreMutex.
+  void setGraphicsTemplateCatalogByFetch(bool byFetch, bool defaultVersionOne = false) {
+    graphicsInstances_.setTemplateCatalogByFetch(byFetch, defaultVersionOne);
+  }
   explicit MediaCore(modules::ModuleSet modules = modules::createDefaultModules());
   // Clears the compositor's vcam sink before members are destroyed (see the
   // definition — the publisher outlives nothing without it).
@@ -203,6 +223,13 @@ class MediaCore {
   // G0: {present, sourceEpoch, revision} from the last render tick (SourceGradeState::query).
   [[nodiscard]] rpc::Json querySourceGrade(const std::string& sourceId) const;
   bool configureSourcePreviewDemand(const rpc::Json& command);
+  // Studio key preview lease (set-graphics-key-preview-demand {leaseMs}).
+  // False for a missing, non-numeric, negative or non-finite leaseMs;
+  // otherwise renews (capped at 3000 ms) or, for 0, releases at once and
+  // reports the lease actually granted in `grantedMs`.
+  bool configureGraphicsKeyPreviewDemand(const rpc::Json& command, int64_t* grantedMs = nullptr);
+  // "off" | "starting" | "live" | "unsupported" (snapshot graphicsKeyPreview.state).
+  [[nodiscard]] const char* graphicsKeyPreviewStateName() const;
   bool configureGradePreview(const rpc::Json& command, bool* overloaded = nullptr);
   // Publishes an in-flight Designer revision that settled on the worker
   // (GradePreviewController::observe), then admits the waiting draft
@@ -515,6 +542,11 @@ class MediaCore {
   // discarding a full session snapshot per command repeatedly takes module locks.
   void applyCommandMutation(const rpc::Json& command);
   void loadSceneGraph(const rpc::Json& command);
+  // Scene ties (P3): reports the on-air Program scene to the graphics funnel.
+  // During a cold-media hold the outgoing scene is still on air (unsettled).
+  // Called at the end of loadSceneGraph and on the render tick after the
+  // cold-media release, both under the core lock; a repeated id is a no-op.
+  void syncGraphicsProgramScene();
   void setParticipantTransform(const rpc::Json& command);
   void setOverlayAsset(const rpc::Json& command);
   void setColorGrade(const rpc::Json& command);
@@ -651,6 +683,7 @@ class MediaCore {
   // present. The handle is tiny (like the program one) so it is emitted every
   // render to drive the preview GPU present at the full render rate.
   void enqueuePreviewSharedTextureEvent();
+  void enqueueGraphicsKeyPreviewSharedTextureEvent();
   void updateProgramLoudnessMeter(const std::vector<float>& interleaved, int channels, int sampleRate);
   [[nodiscard]] rpc::Json captureDevicesState() const;
   [[nodiscard]] rpc::Json zoomReadinessState() const;
@@ -1013,6 +1046,12 @@ class MediaCore {
   int previewOverlayCount_ = 0;
   modules::CompositorColorGrade previewColorGrade_;
   SourcePreviewDemand sourcePreviewDemand_;
+  // Studio key preview (graphics 1.3.0): the shell's lease, the texture the
+  // compositor last published for it, and the identity of the last fact sent.
+  modules::GraphicsKeyPreviewLease graphicsKeyPreviewLease_;
+  modules::ProgramFrameSharedTexture graphicsKeyPreviewTexture_;
+  uint64_t graphicsKeyPreviewEpoch_ = 0;
+  std::string graphicsKeyPreviewEmittedIdentity_;
   GradePreviewController gradePreviews_;
   SourceGradeState sourceGrades_;
   std::map<std::string, OverlayAssetState> previewOverlayAssets_;

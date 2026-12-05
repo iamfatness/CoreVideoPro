@@ -1,0 +1,135 @@
+{
+ "schemaVersion": 1,
+ "templateId": "studio-hour-crawl",
+ "templateVersion": 1,
+ "name": "Studio Hour crawl",
+ "family": "lower-third",
+ "canvas": {
+  "width": 1920,
+  "height": 1080
+ },
+ "bounds": {
+  "width": 1920,
+  "height": 88
+ },
+ "brandTokens": [
+  "brand.accent",
+  "brand.onPrimary",
+  "brand.primary"
+ ],
+ "fields": [
+  {
+   "id": "label",
+   "type": "string",
+   "default": "Coming up",
+   "bindable": true,
+   "maxLength": 32
+  },
+  {
+   "id": "items",
+   "type": "string",
+   "default": "[\"Next: Dr. Lena Park on sleep\",\"Send questions with #StudioHour\",\"Live every Thursday at 8\"]",
+   "bindable": true,
+   "maxLength": 4096,
+   "required": true
+  }
+ ],
+ "layers": [
+  {
+   "id": "band",
+   "type": "rect",
+   "x": 0,
+   "y": 0,
+   "width": 1920,
+   "height": 88,
+   "fill": {
+    "token": "brand.primary"
+   },
+   "opacity": 0.97
+  },
+  {
+   "id": "rule",
+   "type": "rect",
+   "x": 0,
+   "y": 0,
+   "width": 1920,
+   "height": 5,
+   "fill": {
+    "token": "brand.accent"
+   }
+  },
+  {
+   "id": "crawl",
+   "type": "crawl",
+   "x": 358,
+   "y": 21,
+   "width": 1562,
+   "height": 56,
+   "items": {
+    "field": "items"
+   },
+   "font": "Barlow Condensed",
+   "fontSize": 46,
+   "fontWeight": 500,
+   "color": {
+    "token": "brand.onPrimary"
+   },
+   "speed": 140,
+   "gap": 96
+  },
+  {
+   "id": "tag-plate",
+   "type": "rect",
+   "x": 0,
+   "y": 5,
+   "width": 320,
+   "height": 83,
+   "fill": "#FFC857FF",
+   "fixed": true
+  },
+  {
+   "id": "label-text",
+   "type": "text",
+   "x": 106,
+   "y": 27,
+   "width": 200,
+   "height": 48,
+   "text": {
+    "field": "label"
+   },
+   "font": "Barlow Condensed",
+   "fontSize": 40,
+   "fontWeight": 700,
+   "lineHeight": 1.2,
+   "color": "#0C1626FF",
+   "align": "left",
+   "maxLines": 1,
+   "overflow": "ellipsis",
+   "textTransform": "uppercase",
+   "letterSpacing": 0.08,
+   "fixed": true
+  }
+ ],
+ "animations": {
+  "in": {
+   "type": "fade",
+   "durationMs": 200,
+   "easing": "ease-out"
+  },
+  "out": {
+   "type": "fade",
+   "durationMs": 200,
+   "easing": "ease-in"
+  }
+ },
+ "defaultPlacement": {
+  "anchor": "lower-center",
+  "x": 0,
+  "y": 0,
+  "scale": 1
+ },
+ "metadata": {
+  "pack": "studio-hour",
+  "generator": "scripts/graphics/generate-style-packs.py"
+ }
+}

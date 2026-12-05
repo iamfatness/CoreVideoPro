@@ -143,14 +143,16 @@ struct GraphicsTemplateInput {
 // template (or a legacy overlay, input == nullptr) prepares one raster:
 // width x height x 8. Layered motion (not whole-graphic) and crawls prepare an
 // atlas of one slice per run, so the bound is the atlas's: at most
-// 2 * units + 1 runs of the raster width, plus one run per crawl item (64 at
-// most) and one split of the surrounding run, each item at most 8192 template
+// 2 * units + 1 runs of the raster width, plus one run per crawl item (the
+// items the fields hold, 64 at most; W6) and one split of the surrounding run, each item at most 8192 template
 // units wide. Capped at the 256 MiB cache budget. The worker charges the
 // actual atlas against the process budget after layout.
 // The drawing's glass plates, or null when it has none (the common case costs
 // nothing). The caller attaches `motion` once the drawing is retained by a run layout.
 std::shared_ptr<GraphicsBackdropSet> collectBackdrops(const GraphicsDrawing& drawing);
 uint64_t overlayAdmissionBytes(const GraphicsTemplateInput* input, int width, int height);
+// The items a crawl template's fields hold (its items field's JSON list, 1..64), else 64 (W6).
+uint64_t crawlItemCount(const GraphicsTemplateInput& input);
 // The start and end points {x0, y0, x1, y1} of a linear gradient across `box`
 // (graphics styles P2), shared by both rasters. 90 and 180 degrees are the V1
 // horizontal and vertical forms, from the box's top-left corner exactly as V1

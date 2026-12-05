@@ -61,6 +61,7 @@ public sealed class EngineHostSpineRefresh
         var payload = ZoomMediaSpinePayloadBuilder.Build(input with
         {
             Participants = participants,
+            DirectorExcludedParticipantIds = input.DirectorExcludedParticipantIds.Where(sourceIds.Contains).ToArray(),
             StickyAudioParticipantIds = input.StickyAudioParticipantIds.Where(sourceIds.Contains).ToArray()
         });
         payload.Remove("startCapture");

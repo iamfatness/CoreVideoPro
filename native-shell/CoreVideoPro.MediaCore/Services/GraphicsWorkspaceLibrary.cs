@@ -17,8 +17,17 @@ public sealed partial class GraphicsWorkspaceLibrary
     public bool Busy { get; private set; }
     public string Status { get; private set; } = "Graphics library has not been loaded.";
     public event EventHandler? Changed;
+    /// <summary>Where every playlist row removal, kind change and newly dangling shot layout reference is written (the shell sets launch.log).
+    /// Loud failures: a row never leaves the playlist without a line.</summary>
+    public Action<string>? Log { get; set; }
     public GraphicsWorkspaceLibrary(GraphicsDocumentStore store, GraphicsWorkspaceSession session) => (_store, _session) = (store, session);
+    /// <summary>A one-time copy of the saved document beside it (see <see cref="GraphicsDocumentStore.BackupOnceAsync"/>).</summary>
+    public Task<(string? Path, bool Created)> BackupOnceAsync(string tag, DateTime localNow) => _store.BackupOnceAsync(tag, localNow);
+    /// <summary>The full path of the show document (its one-time backups sit beside it).</summary>
+    public string DocumentPath => _store.DocumentPath;
     public Task LoadAsync() => _load ??= LoadCore();
+    /// <summary>True once the saved document has been read (its settings are the show's, not defaults).</summary>
+    public bool Loaded => _load is { IsCompletedSuccessfully: true };
     private async Task LoadCore()
     {
         var result = await _store.LoadAsync(); ReadOnly = result.ReadOnly; Status = result.Status;
@@ -31,7 +40,7 @@ public sealed partial class GraphicsWorkspaceLibrary
         if (_session.Draft is not { } draft || _session.Selected is not { } selected) return Fail("Select a cue before saving.");
         if (string.IsNullOrWhiteSpace(name) || name.Length > 128) return Fail("Use a cue name of 1–128 characters.");
         var cues = Document.Cues.ToList(); var index = cues.FindIndex(c => c.Id == selected.InstanceId);
-        var saved = new GraphicsSavedCue { Id = selected.InstanceId, Name = name.Trim(), Scope = selected.Scope, SceneId = selected.SceneId, SourceId = draft.Binding?.SourceId ?? "", Draft = draft, ClockConfiguration=selected.Clock is { } clock ? clock.Configuration with { RestoreRemainingSeconds=clock.Configuration.Mode=="countdown" ? clock.RemainingSeconds : null } : null };
+        var saved = new GraphicsSavedCue { Id = selected.InstanceId, Name = name.Trim(), Scope = selected.Scope, SceneId = selected.TiedSceneIds.Count == 1 ? selected.TiedSceneIds[0] : "", SceneIds = selected.TiedSceneIds.Count > 1 ? selected.TiedSceneIds : null, SourceId = draft.Binding?.SourceId ?? "", Draft = draft, ClockConfiguration=selected.Clock is { } clock ? clock.Configuration with { RestoreRemainingSeconds=clock.Configuration.Mode=="countdown" ? clock.RemainingSeconds : null } : null };
         if (index < 0) cues.Add(saved); else cues[index] = saved;
         var templates = Document.Templates.ToList();
         var pins=new HashSet<(string Id,int Version)>();
@@ -194,15 +203,12 @@ public sealed partial class GraphicsWorkspaceLibrary
         }
         Status = _session.Status; Changed?.Invoke(this, EventArgs.Empty); return restored;
     }
-    /// <summary>Every template version the document still needs pinned: playlist rows (template and
-    /// image), saved cues (draft and image) and the Studio lower-third assignment.</summary>
+    /// <summary>Every template version the document still needs pinned: playlist rows (<see cref="GraphicsPlaylistRow.TemplateRefs"/>:
+    /// template, image and the Tile names compact pin), saved cues (draft and image) and the Studio lower-third assignment.</summary>
     public static HashSet<(string Id, int Version)> ReferencedTemplates(GraphicsShowDocument document)
     {
         var referenced = new HashSet<(string, int)>();
-        foreach (var row in document.Playlist) {
-            if (row.TemplateId.Length > 0) referenced.Add((row.TemplateId, row.TemplateVersion));
-            if (row.Image is { } image) referenced.Add((image.TemplateId, image.TemplateVersion));
-        }
+        foreach (var row in document.Playlist) referenced.UnionWith(row.TemplateRefs()); // template, image and the Tile names compact pin (W3)
         foreach (var draft in document.Cues.Select(c => c.Draft).Append(document.StudioLowerThird?.Cue.Draft)) {
             if (draft is null) continue;
             referenced.Add((draft.TemplateId, draft.TemplateVersion));
@@ -228,9 +234,20 @@ public sealed partial class GraphicsWorkspaceLibrary
         if (Busy) return Fail("A graphics save is in progress. Wait for completion before another edit.");
         document = PruneTemplates(document);
         Busy = true; Changed?.Invoke(this, EventArgs.Empty);
-        try { await _store.SaveAsync(document, cancellation); Document = document; _session.SetPalette(EffectivePalette); Status = success; Changed?.Invoke(this, EventArgs.Empty); return true; }
+        try {
+            await _store.SaveAsync(document, cancellation);
+            var before = Document; Document = document; _session.SetPalette(EffectivePalette); Status = success;
+            LogPlaylistChanges(before, document);
+            Changed?.Invoke(this, EventArgs.Empty); return true;
+        }
         catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or InvalidOperationException) { return Fail(ex.Message); }
         finally { Busy = false; Changed?.Invoke(this, EventArgs.Empty); }
+    }
+    private void LogPlaylistChanges(GraphicsShowDocument before, GraphicsShowDocument after)
+    {
+        if (Log is not { } log) return;
+        try { foreach (var line in GraphicsLayoutReferences.ChangeLog(before, after)) log(line); }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { /* logging never fails a save that is already on disk */ }
     }
     private bool Fail(string reason) { Status = reason; Changed?.Invoke(this, EventArgs.Empty); return false; }
 }

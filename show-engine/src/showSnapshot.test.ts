@@ -70,6 +70,7 @@ function input() {
     overlays: {
       nameplates: overlayNameplates,
       question: null,
+      questionVisible: false,
       headline: null,
       headlineVisible: false
     },

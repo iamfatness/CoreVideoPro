@@ -248,6 +248,17 @@ struct GraphicsState {
         }
     }
 
+    /// The keys the core adds to a template document in a catalog row (GraphicsTemplateRegistry::publishLocked). A document may not
+    /// carry any of them (the core refuses unknown top-level keys), so dropping them gives the exact document back.
+    static let coreCatalogKeys: Set<String> = ["runtime", "thumbnail", "packageRoot", "pack", "builtIn", "tileName", "plateAdmissionBytes", "manifestHash"]
+
+    /// P4 final review I3: the core sends each template document once, as the catalog row itself (no duplicate `definition`). The exact
+    /// package document is the row without the core's keys; nil for a compatibility preset.
+    static func documentOf(row json: JSONObject) -> JSONObject? {
+        guard GraphicsJSON.string(json["runtime"]) == "declarative" else { return nil }
+        return json.filter { !coreCatalogKeys.contains($0.key) }
+    }
+
     private static func template(_ json: JSONObject) -> GraphicsTemplate {
         var t = GraphicsTemplate()
         t.templateId = GraphicsJSON.string(json["templateId"])
@@ -257,7 +268,7 @@ struct GraphicsState {
         t.runtime = GraphicsJSON.string(json["runtime"])
         t.manifestHash = GraphicsJSON.string(json["manifestHash"])
         t.packageRoot = GraphicsJSON.string(json["packageRoot"])
-        t.definition = json["definition"] as? JSONObject
+        t.definition = json["definition"] as? JSONObject ?? documentOf(row: json)
         t.fields = fields(json["fields"])
         t.defaultPlacement = json["defaultPlacement"] as? JSONObject
         t.animations = json["animations"] as? JSONObject

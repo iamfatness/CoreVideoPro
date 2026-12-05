@@ -23,29 +23,32 @@ public sealed partial class SourcesPage
         var help=new TextBlock{Text="Choose a type, then reuse a feed or create an authored source.",TextWrapping=TextWrapping.Wrap,FontSize=12};
         var content=new StackPanel{Spacing=10,MinWidth=catalogWidth};content.Children.Add(search);content.Children.Add(list);content.Children.Add(help);
         var dialog=new ContentDialog{XamlRoot=XamlRoot,Title="Add source",Content=content,PrimaryButtonText="Next",CloseButtonText="Cancel",IsPrimaryButtonEnabled=false};
-        CatalogChoice[] types=[new("tiles","▦  CoreVideo Tiles","One auto-reflowing wall, mixed with your other layers."),new("camera","◉  Camera / Zoom guest","Reuse a guest, role, camera or show input."),new("share","▤  Screen share","Reuse the meeting’s shared screen or application."),new("image","▧  Image / logo","Reuse media or import an image."),new("text","T  Text","Create an editable title."),new("color","▰  Color background","Create a color layer.")];
+        CatalogChoice[] types=[new("tiles","▦  CoreVideo Tiles","One auto-reflowing wall, mixed with your other layers."),new("camera","◉  Camera / Zoom guest","Reuse a guest, role, camera or show input."),new("active-speaker","Active speaker","Follow the speaking guest among your show sources."),new("screen-share","Zoom screen share","Follow slides or an application shared by a meeting participant."),new("share","Local screen or window","Capture a display or application on this computer."),new("image","▧  Image / logo","Reuse media or import an image."),new("text","T  Text","Create an editable title."),new("color","▰  Color background","Create a color layer.")];
         IReadOnlyList<CatalogChoice> choices=types;
         void Filter()=>list.ItemsSource=choices.Where(c=>(c.Label+" "+c.Description).Contains(search.Text??"",StringComparison.OrdinalIgnoreCase)).ToList();
+        var choosingType=true;string? requested=null;
+        static bool Direct(string value) => value is "tiles" or "text" or "color" or "active-speaker" or "screen-share";
         search.TextChanged+=(_,_)=>Filter();
         list.SelectionChanged+=(_,_)=>
         {
             dialog.IsPrimaryButtonEnabled=list.SelectedItem is CatalogChoice choice&&(choice.Value!="tiles"||workspace.AddTilesCommand.CanExecute(null));
+            dialog.PrimaryButtonText = choosingType && list.SelectedItem is CatalogChoice item && !Direct(item.Value) ? "Next" : "Add source";
+            if (choosingType) help.Text = "Choose a source to add to this scene.";
             if(list.SelectedItem is CatalogChoice {Value:"tiles"}&&!workspace.AddTilesCommand.CanExecute(null))help.Text="This scene already has a Tiles wall. Select it in Sources to edit it.";
         };
         Filter();
-        var choosingType=true;string? requested=null;
         dialog.PrimaryButtonClick+=(_,args)=>
         {
             if(list.SelectedItem is not CatalogChoice choice){args.Cancel=true;return;}
             if(!choosingType){requested=choice.Value;return;}
-            if(choice.Value is "tiles" or "text" or "color"){requested=choice.Value;return;}
-            choosingType=false;args.Cancel=true;dialog.Title="Add "+choice.Label[3..];dialog.PrimaryButtonText="Add source";
+            if(Direct(choice.Value)){requested=choice.Value;return;}
+            choosingType=false;args.Cancel=true;dialog.Title="Add "+(choice.Value=="share" ? "local screen or window" : choice.Label[3..]);dialog.PrimaryButtonText="Add source";
             list.ItemsPanel=(ItemsPanelTemplate)Microsoft.UI.Xaml.Markup.XamlReader.Load("<ItemsPanelTemplate xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation'><ItemsStackPanel/></ItemsPanelTemplate>");
             choices=choice.Value switch
             {
                 "image"=>studio.OverlayMediaAssets.Where(a=>!Path.GetFileName(a.FilePath).StartsWith("scene-graphic-",StringComparison.OrdinalIgnoreCase)).Select(a=>new CatalogChoice("media:"+a.Id,a.Name,"Reuse existing image/media")).Prepend(new("import-image","Import image…","Create a media feed from a file.")).ToList(),
-                "share"=>studio.CaptureDevices.Where(d=>d.Id.StartsWith("screen:",StringComparison.Ordinal)||d.Id.StartsWith("window:",StringComparison.Ordinal)).Select(d=>new CatalogChoice("capture:"+d.Id,d.Name,"Reuse existing screen capture")).Prepend(new("screen-share","Meeting screen share","Follow the shared screen in this meeting.")).ToList(),
-                _=>studio.AddSourceOptions.Where(o=>o.Value is not ("media" or "screen-share")).Select(o=>new CatalogChoice(o.Value,o.Label,"Reuse show input, role or live mode"))
+                "share"=>studio.CaptureDevices.Where(d=>d.Id.StartsWith("screen:",StringComparison.Ordinal)||d.Id.StartsWith("window:",StringComparison.Ordinal)).Select(d=>new CatalogChoice("capture:"+d.Id,d.Name,"Reuse existing screen capture")).ToList(),
+                _=>studio.AddSourceOptions.Where(o=>o.Value is not ("media" or "screen-share" or "active-speaker")).Select(o=>new CatalogChoice(o.Value,o.Label,"Reuse show input, role or live mode"))
                     .Concat(studio.CaptureDevices.Select(d=>new CatalogChoice("capture:"+d.Id,d.Name,"Reuse existing capture")))
                     .Concat(studio.RoomVideoParticipants.Select(p=>new CatalogChoice("zoom:"+p.Id,p.Name,"Reuse meeting participant"))).ToList()
             };

@@ -37,6 +37,9 @@ public sealed partial class GraphicsWorkspaceSession
     public event EventHandler<string>? EditRefused;
     private void RefuseEdit(string message) { Status=message; Changed?.Invoke(this,EventArgs.Empty); EditRefused?.Invoke(this,message); }
     public NativeGraphicsState? State { get; private set; }
+    /// <summary>P2: Design creates and restores send the template's family slot (production). Off for the preview probe and vectors.</summary>
+    public bool SlotsEnabled { get; init; }
+    private void AddSlot(Dictionary<string, object?> body, NativeGraphicsTemplate? template) { if (SlotsEnabled) body["slot"] = GraphicsSlotDefaults.ForTemplate(template); }
     /// <summary>The show palette every declarative draft resolves against (graphics styles slice 1).
     /// Set by <see cref="GraphicsWorkspaceLibrary"/>; changing it refreshes the private preview only.</summary>
     public GraphicsPalette? Palette { get; private set; }
@@ -368,8 +371,10 @@ public sealed partial class GraphicsWorkspaceSession
         Run(async () => {
             var draft = Selected is null && Draft?.TemplateId == template.TemplateId && Draft.TemplateVersion == template.TemplateVersion ? Draft : NewDraft(template);
             var id = "graphic-" + Guid.NewGuid().ToString("N");
-            if (!await Send("graphics.instance.create", new() { ["instanceId"] = id, ["templateId"] = template.TemplateId,
-                ["templateVersion"] = template.TemplateVersion, ["scope"] = scope, ["sceneId"] = sceneId, ["fields"] = draft.Fields, ["style"] = draft.StyleWire(), ["palette"] = draft.PaletteWire(Palette), ["animations"] = draft.Animations, ["placement"] = draft.Placement, ["image"] = draft.Image, ["binding"] = draft.Binding }, cancellation)) return false;
+            var body = new Dictionary<string, object?> { ["instanceId"] = id, ["templateId"] = template.TemplateId,
+                ["templateVersion"] = template.TemplateVersion, ["scope"] = scope, ["sceneId"] = sceneId, ["fields"] = draft.Fields, ["style"] = draft.StyleWire(), ["palette"] = draft.PaletteWire(Palette), ["animations"] = draft.Animations, ["placement"] = draft.Placement, ["image"] = draft.Image, ["binding"] = draft.Binding };
+            AddSlot(body, template);
+            if (!await Send("graphics.instance.create", body, cancellation)) return false;
             // Selection here is deliberate operator intent, not metadata refresh.
             Busy = false; Select(id); Busy = true; if(draft.Scratch is not null) {Draft=draft;NotifyPreview();} return true;
         });
@@ -470,8 +475,10 @@ public sealed partial class GraphicsWorkspaceSession
         catch (Exception ex) when (ex is not OutOfMemoryException) { ImportStatus = ex.Message; return false; }
         finally { ImportBusy = false; Changed?.Invoke(this, EventArgs.Empty); }
     }
+    /// <summary>The graphics image folder this session uses (the show file service stages imported images there).</summary>
+    public string AssetRootPath => AssetRoot;
     private string AssetRoot => _assetRoot ?? Environment.GetEnvironmentVariable("COREVIDEO_GRAPHICS_ASSET_ROOT") ??
-        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "CoreVideoPro", "graphics");
+        CoreVideoAppData.PathOf("graphics");
 
     public async Task<bool> ImportDesignImageAsync(string path, CancellationToken cancellation = default)
     {
@@ -528,8 +535,10 @@ public sealed partial class GraphicsWorkspaceSession
         if (cue.SourceId.Length != 0 && binding is null) { Status = "Choose the current source explicitly before restoring this bound cue."; return false; }
         var id = "graphic-" + Guid.NewGuid().ToString("N");
         var body = new Dictionary<string, object?> { ["instanceId"] = id, ["templateId"] = draft.TemplateId, ["templateVersion"] = draft.TemplateVersion,
-            ["scope"] = cue.Scope, ["sceneId"] = cue.SceneId, ["fields"] = draft.Fields, ["style"] = draft.StyleWire(), ["palette"] = draft.PaletteWire(Palette), ["animations"] = draft.Animations, ["placement"] = draft.Placement, ["image"] = draft.Image };
+            ["scope"] = cue.Scope, ["fields"] = draft.Fields, ["style"] = draft.StyleWire(), ["palette"] = draft.PaletteWire(Palette), ["animations"] = draft.Animations, ["placement"] = draft.Placement, ["image"] = draft.Image };
+        if (cue.SceneIds is { Count: > 0 }) body["sceneIds"] = cue.SceneIds; else body["sceneId"] = cue.SceneId;
         if (binding is not null) body["binding"] = binding;
+        AddSlot(body, State?.Templates.FirstOrDefault(t => t.TemplateId == draft.TemplateId && t.TemplateVersion == draft.TemplateVersion));
         if (!await Send("graphics.instance.create", body, cancellation)) return false;
         Busy = false; Select(id); Busy = true;
         Draft=draft with {Binding=binding};NotifyPreview();
@@ -540,7 +549,7 @@ public sealed partial class GraphicsWorkspaceSession
     public Task<bool> DuplicateAsync(CancellationToken cancellation = default)
     {
         if (Selected is not { } selected || Draft is not { } draft) return Task.FromResult(false);
-        return RestoreAsync(new() { Id = selected.InstanceId, Draft = draft, Scope = selected.Scope, SceneId = selected.SceneId, SourceId = selected.SourceId, ClockConfiguration=selected.Clock is { } clock ? clock.Configuration with { RestoreRemainingSeconds=clock.Configuration.Mode=="countdown" ? clock.RemainingSeconds : null } : null }, selected.Binding, cancellation);
+        return RestoreAsync(new() { Id = selected.InstanceId, Draft = draft, Scope = selected.Scope, SceneId = selected.TiedSceneIds.Count == 1 ? selected.TiedSceneIds[0] : "", SceneIds = selected.TiedSceneIds.Count > 1 ? selected.TiedSceneIds : null, SourceId = selected.SourceId, ClockConfiguration=selected.Clock is { } clock ? clock.Configuration with { RestoreRemainingSeconds=clock.Configuration.Mode=="countdown" ? clock.RemainingSeconds : null } : null }, selected.Binding, cancellation);
     }
 
     private async Task<bool> CommitDraft(string target, CancellationToken cancellation)
@@ -570,7 +579,10 @@ public sealed partial class GraphicsWorkspaceSession
         var result = await _invoke(action, JsonSerializer.Serialize(body, Json), cancellation);
         Observe(_observe());
         if(State?.CoreEpoch!=epoch) result=new() {RequestId=result.RequestId,Reason="Native core restarted. The old operation was not replayed."};
-        Status = result.Reason; return result;
+        // Final review M2: a refusal reads in words on the status line (the 4.9 table), never the raw core code.
+        Status = result.Accepted ? result.Reason
+            : action == "graphics.template.install" ? GraphicsInstallReasons.Describe(result.Reason) : GraphicsCoreReasons.Describe(result.Reason);
+        return result;
     }
     private async Task<bool> Run(Func<Task<bool>> action)
     {
@@ -593,5 +605,5 @@ public sealed partial class GraphicsWorkspaceSession
             program ? item.ProgramAnimations ?? item.Animations : item.Animations, program ? item.ProgramPlacement : item.Placement) {Binding=program ? item.ProgramBinding : item.Binding,Image=program?item.ProgramImage:item.Image};
     }
     private static bool Same(NativeGraphicsDraft a, NativeGraphicsDraft b) =>
-        a.Image == b.Image && a.Binding == b.Binding && a.TemplateId == b.TemplateId && a.TemplateVersion == b.TemplateVersion && a.Style == b.Style && a.Animations == b.Animations && a.Placement == b.Placement && a.Scratch?.Hash==b.Scratch?.Hash && JsonElement.DeepEquals(a.Fields, b.Fields);
+        GraphicsPalette.SameResolved(a.BrandOverrides, b.BrandOverrides) && a.Image == b.Image && a.Binding == b.Binding && a.TemplateId == b.TemplateId && a.TemplateVersion == b.TemplateVersion && a.Style == b.Style && a.Animations == b.Animations && a.Placement == b.Placement && a.Scratch?.Hash==b.Scratch?.Hash && JsonElement.DeepEquals(a.Fields, b.Fields);
 }

@@ -21,6 +21,9 @@ Program, a guest joining, a capture device connecting, a stream or recording sta
     either calls `resize()`, which reuses the exporter's device. Neither has a handle for a
     pass or two after first creation; the core repeats that pass every tick until it does.
     Tests that expected the multiview event on the first tick now tick until it arrives.
+  - **The Studio key preview export** (`graphics-key-preview`, graphics 1.3.0) is created
+    deferred too, only while the shell holds its lease, and retired through bounded
+    retirement when the lease lapses (`ndi-graphics-key.md`, "Studio key preview").
 - **Measured (streaming stand-in harness, `youtube-same-run-av.mjs --local-standin`):**
   before, 5 of 5 runs missed slots 17-18 and/or 21-22; after, 0 of 6. Participant creation on
   the render thread went from about 21,000 us to 60-1,500 us.

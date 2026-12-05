@@ -79,9 +79,132 @@ been qualified again.
 
 ## [Unreleased]
 
+## [1.3.2] - 2026-12-04
+
+Windows.
+
+- The installed app reads live Zoom speaker status so operators can hold a guest, release the hold, and exclude a fixed host from active-speaker scenes.
+
+## [1.3.1] - 2026-12-04
+
+Windows.
+
+- All eight built-in graphics packs include coordinated segment openers, audience questions and bulletin sidebars.
+- Graphic creation and layer editing keep the operator in the current draft. Scene menus stay attached to the selected row.
+- Scenes can use Zoom screen share and follow the active speaker. A fixed host can be excluded from the speaker selection.
+- Show Inputs wait for confirmed camera video before automatically assigning a guest. A guest who turns video on later becomes eligible for a free input. Screen sharing works independently of the presenter's camera.
+- An assigned guest keeps their slot across camera toggles. Removing a guest prevents their camera from automatically reclaiming an input.
+
+## [1.3.0] - 2026-11-30
+
+Windows. The macOS app has its own version line above.
+
 ### Added
 
-- 
+- **Studio Hour, an eighth built-in look.** The look of the approved graphics rail mockup (owner ruling 2026-12-03), pickable like the
+  other seven packs: lower thirds (name on a paper bar with a blue edge, title in sky caps on ink), a name with tag, a headline, a centered
+  title, a logo, a LIVE bug, a sponsor card, a countdown, a Q&A question card, a crawl with a gold tag, and Tile names plates. Its compact
+  Tile names plate is 240 px wide, so on a narrow eight-person wall (273.8 px tiles) names draw at full size (34 px) instead of shrunk.
+  Three palettes (Blue, Gold, Red). Fonts: Barlow Condensed and Barlow (SIL Open Font License). A show whose lower thirds use Studio
+  Hour gets Studio Hour tile names.
+
+### Changed
+
+- **Large text draws the same from the graphics cache as without it.** Text DirectWrite draws as outlines (about 100 px and up) is no
+  longer kept in the per-draw raster cache, where its edges could come out one step off. Core replies carry a smaller template catalog summary.
+- **Local Q&A waits for the new question to reach Program.** When a question repeats, the queue keeps the new entry waiting until its own
+  airing, even if the two submissions use the same words.
+- **Tile names never draw as bare text.** A Tile names row with no look of its own now follows the show's look (the style pack most of
+  the show's guest and lower third rows use), then its own customised colours, and only last Minimal Line in the show palette. Every
+  plate draws a band behind the name that is never less than 25 % opaque, whatever the palette. Tile names rows the app creates follow
+  the show's look instead of being pinned to one pack. Plates already on air keep their look until Hide, then Show.
+- **Minimal Line 1.1.0.** Its tile name plates (now version 2) sit on a band (60 % black, or 60 % white in the Paper palette), so names
+  stay legible over any picture. Its lower thirds are unchanged.
+
+### Added
+
+- **Q&A without the show engine.** Manage → **＋ Q&A question** adds the Q&A row to any show. Without the OHG show engine, you type or paste the questions in the row's DATA card on the Studio rail (asker optional; the question counter counts what fits on air, 256 bytes, and a longer question is refused or, when pasted, named and left out rather than cut; paste one per line, "Name: question" names the asker), reorder or delete them, and the card shows how many are waiting. Show or Cue puts the current question up (Manage's Show and Cue included; with no question to show they are refused, never an empty plate); Next moves to the next question in the list (on air it waits for Update, with no replay of the entrance); a question passed over stays waiting in its place, and at the end of the list Next stops and the card says how many were skipped. Questions are saved in the show file, a question that has been on Program does not come back after a restart, and they travel in a show graphics export. With the show engine on, Q&A works exactly as before. Manage also gets **＋ Data crawl…**.
+- **Show graphics export and import.** Manage has Export… and Import…, and the row menu has Export…: a show's graphics (rows, hotkeys, slots, scene ties, palette, layouts, designs with their images, data bindings) travel in one `.cvpgraphics` file. Import is a per-item review (New, Same name, Same content; Add, Replace, Skip), scenes are matched by name with Drop tie for the rest, the current graphics are backed up first (`backups\before-import-*.cvpgraphics` plus a `.bak`), and Program never changes (a replaced on-air graphic turns amber). Sign-ins, feed tokens, font files and the built-in packs are never included. The checksums detect damage, not who made the file. Adds `graphics.show.export` and `graphics.show.import`, which only touch the graphics folder's `exports` folder. The Tie to scene menu access key moved from E to I.
+- **Scene-tied graphics.** Tie a graphic to scenes (Tie to scene in the row menu or Manage Scenes: Only in, or All except) and a cut
+  between scenes brings it and takes it away. One core decision covers a Take, Auto, a multiview solo and a layout Take. Preview shows
+  "with <scene>" before the Take, an operator Hide holds until the next entry, and the Take's own graphics win. Purple scene badges
+  mark tied rows; shot layouts can be converted to ties through an offer that is never silent. Adds `graphics.playlist.ties.set` and
+  `graphics.cut.ties`.
+- **Graphics slots.** A graphic now claims a place on screen: showing a second Lower third replaces the first, a bug and a clock coexist, and a full-screen card (the Sponsor row) hides the Lower third and restores it when it leaves. Each row has a default slot by kind (override in Manage or the row menu, or Stack instead), the rail says "will replace ..." before every Show, and hidden graphics show as held chips. Two show settings choose overlap or wait when replacing and whether a Lower third hides Tile names. Held rows are reported to Companion and OSC.
+- **Row thumbnails.** Rail and Manage rows show a small picture rendered by the core from the row's template and text. The pictures travel in their own request, fetched only when one changes, so no operator command or status update carries them.
+- **Graphics template catalog off the reply path.** On Windows the template library (about 184 KB) no longer rides every graphics command reply and status update; the shell fetches only the templates that changed, in the background, so operator presses are not slowed by it. The Mac shell is unchanged.
+- **Smart tile names.** A Tile names row puts a designed name plate on each named person in a multi-up scene, placed by the core every frame so plates follow swapped tiles and screen shares get none. Plates use the pack's own tile-name style (all eight packs), switch to a compact plate when the tile is under 180 px or the full plate does not fit (a 16-up is compact), and disappear under 90 px. Names come from Sources, then Zoom; junk names (device names, emoji, e-mail) are flagged with Fix name, and Hide tile name removes one person. On a one-up scene the row stays armed and appears on the next multi-up cut. A rename of a plate on air waits for Update on air. Names leave with the picture on any scene change; the 200 ms fade is for joins and leaves inside a scene. Show and Hide are one group command; layouts, scene ties, Companion and OSC (armed) work with the row, and the rail has a People list and one grouped ON AIR chip. "Name each tile" becomes a one-time tie of this row to those scenes (backup `pre-name-each-tile`). The core now holds up to 32 graphics (on air, cued, held or armed), up from 8.
+- **Shot layouts refuse graphics that would hide each other.** A layout whose rows cannot both be on air after one Take (a
+  Full screen with a Lower third or Tile names, or a Lower third with Tile names while "Lower third hides tile names" is on) is
+  disabled with the reason and refused before its scene is staged, instead of claiming both ride the Take.
+- **Studio graphics rail.** Graphics now run from a rail on the right of Studio: ON AIR (what is live and cued, with time on
+  air and "hides in Ns"), SHOW GRAPHICS, SHOT LAYOUTS and a quick EDIT. It opens expanded at 380 px, resizes from its left edge
+  (300 to 560 px) and collapses to a 44 px column that still shows what is on air (red) and cued (green). The Graphics tab is now
+  Design | Manage; Manage edits the playlist and has no Show or Hide.
+- **Keyboard.** F1 to F12 toggle a graphic on air and off; Ctrl+F1 to F12 cue it; Shift+F1 to F11 cue a shot layout;
+  Ctrl+Shift+F12 clears everything (asking first). The Menu key opens a row's menu, and right-click does too.
+- **Update on air.** Fix a typo in a graphic that is already on Program and press Update: only the edited text changes, with no
+  replay of the entrance. Edits stay in Preview until you do.
+- **Web page and Caption rows**, and **Q&A and Headline rows** when the show engine is on, sit in the same list with the same
+  buttons. Nothing is shown automatically; a new question waits for Approve, and on air it asks for Update.
+- **A full show never stops on the graphics limit.** Hidden graphics stay loaded in the core, so a busy show can reach its 32. A Cue or
+  Show that would go past it first releases one hidden graphic nothing is using (least recently used first; never one on air, cued,
+  held, automated, tied to the Program or Preview scene, or a Tile names plate in use) and tries again; Hide releases an ordinary
+  graphic after its exit when the core is nearly full. If nothing can be released the refusal says "The show already has 32 graphics
+  loaded. Hide or remove one, then try again." everywhere (rail, Companion, OSC, control API), never the core's code.
+- **Companion** gets a toggle, Cue and Update preset per graphic with red (on Program), green (cued) and amber (update waiting)
+  feedback, plus `graphics.row.toggle`, `graphics.row.update`, `graphics.palette.updateOnAir`, `graphics.layout.cancel` and
+  `graphics.data.publish` actions.
+
+### Changed
+
+- One vocabulary everywhere: Cue, Show, Hide, Remove cue, Update, Clear all. Red means on Program, green cued, amber an update
+  waiting.
+- Graphics no longer grey out together while one is busy, refusals show on the row that was refused, and Remove asks first.
+- `graphics.graphic.toggle` now toggles a playlist row by its id.
+- Hiding a Caption row takes the caption off Program (the core now accepts an explicit caption clear), and the row reads on air
+  only while the core shows its text. Duplicate is not offered on Web page and Caption rows: one row drives one graphic.
+- A second F-key, Companion or API press while a graphic is still coming up hides it once it lands, instead of replaying the
+  entrance. Keyboard focus stays on the rail button you pressed while the rail updates.
+- Arming scene-tied graphics (after a core restart, a palette edit or a roster change) no longer makes F-key presses wait for it: a press
+  runs between two arm steps.
+- A style-pack graphic cued while the template library is still loading (just after a start or a core restart) plays its pack's own
+  entrance, not the default fade.
+- **Right-click and jump to edit.** Right-click (or the Menu key) a source row, multiview tile, scene button, graphic row or chip, shot layout, Program or Preview monitor, or audio strip for a menu of what you can do with it, and Edit… takes you to where it is edited. Back (or Alt+Left) returns to Studio as it was, including the scene on Preview. Anything that changes Program says so in its label, such as Hide <name> from Program and Mute (Program audio). Disabled items say why. New `ui.edit.open` and `ui.edit.back` control actions (Windows only). Shift+F10 is still shot layout 10. There is no Snapshot item yet.
+
+### Upgrade notes
+
+- **The first launch of 1.3.0 keeps a copy of your 1.2 files.** Before any 1.3 upgrade step or any new kind of graphics row is
+  written, it copies, once (the production settings file is first re-saved by its loader with only additive fields that v1.2.0 ignores, so
+  that copy is the same settings with those fields added):
+  - the graphics document `%LOCALAPPDATA%\CoreVideoPro\graphics\default.json` to `default.json.pre-1.3.0-<yyyyMMddHHmmss>.bak`;
+  - the production settings `production-output-preferences.json` (in the app's local data folder:
+    `%LOCALAPPDATA%\Packages\<CoreVideo Pro package>\LocalState` for the installed app, else `%LOCALAPPDATA%\CoreVideoPro`) to
+    `production-output-preferences.json.pre-1.3.0-<yyyyMMddHHmmss>.bak`.
+
+  Each copy sits beside its original. launch.log lists both paths (`upgrade: pre-1.3.0 backup: ...`), and the first upgrade notice in
+  Manage names them. If a copy cannot be written, the upgrade steps wait and the next launch tries again.
+- **Why you need it to go back.** v1.2.0 cannot read Web page, Caption or Tile names rows. 1.3 creates them by hand, from
+  `graphics.caption.set` (Companion or a script), from a browser overlay, and in the Tile names and Name each tile upgrade steps. With
+  any of them in the document, v1.2.0 opens graphics read-only and empty. 1.3 also removes the converted legacy overlays and the
+  per-scene "Name each tile" option from the production settings.
+- **Rolling back to v1.2.0.** Quit CoreVideo Pro. In each folder above, rename the current file aside (for example to
+  `default.json.1.3`), then rename the `.pre-1.3.0-<yyyyMMddHHmmss>.bak` copy to the original name (`default.json`,
+  `production-output-preferences.json`). Delete `graphics\pre-1.3.0-backup.json` (the flag that says the copies exist; if it stays, a later upgrade takes no fresh copy). Then install and start v1.2.0. Anything you changed in graphics or settings after the
+  upgrade is lost, including every Web page, Caption and Tile names row. The older per-step copies (`default.json.pre-tile-names-*.bak`,
+  `default.json.pre-name-each-tile-*.bak`) were taken later, so use the `pre-1.3.0` copies.
+
+### Removed
+
+- The legacy lower-third keyer, the "Use in Studio" look assignment and the "Existing overlay controls" drawer. Old overlays are
+  converted to playlist rows once. `graphics.studio.assign` and `graphics.authority.set legacy` are refused with a retired
+  message.
+
+### Fixed
+
+- Windows Program recovers automatically when its frame buffer can allocate again. Studio and Diagnostics show the failure while the app retries.
+- Hiding the lower third could leave the legacy graphic on Program when a Guest row existed (#1166). Fixed in code; pending
+  verification on an installed build.
 
 ## [1.2.0] - 2026-11-28
 

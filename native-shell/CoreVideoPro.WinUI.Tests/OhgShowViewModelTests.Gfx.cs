@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using System.Threading.Tasks;
 using Xunit;
 
@@ -137,6 +138,59 @@ public sealed partial class OhgShowViewModelTests
         vm.OnSnapshot(Snapshot(GfxSnapshot(revision: "11", headlineName: "Cid", headlineLocation: "Vaasa")));
 
         Assert.Equal("Someone Else", vm.HeadlineName);
+    }
+
+    // ── P1 Task 12: with the rail rows attached, the In/Out buttons drive the rows ─────────
+
+    private sealed class FakeFeedRows : CoreVideoPro.WinUI.Services.IOhgFeedRows
+    {
+        public List<string> Calls { get; } = new();
+        public string? Refusal { get; set; }
+        public Task<string?> ShowAsync(string feed) { Calls.Add("show " + feed); return Task.FromResult(Refusal); }
+        public Task<string?> HideAsync(string feed) { Calls.Add("hide " + feed); return Task.FromResult(Refusal); }
+        public HashSet<string> OnAir { get; } = new();
+        public bool IsOnAir(string feed) => OnAir.Contains(feed);
+    }
+
+    [Fact]
+    public void HeadlineOnAirTag_WithRailRows_ReadsTheRowNotTheEngineFlag()
+    {
+        var vm = NewVm(latest: () => Snapshot(GfxSnapshot(headlineVisible: true)));
+        Assert.True(vm.HeadlineVisible); // no rows attached: the engine's flag (tests / no Studio)
+
+        var rows = new FakeFeedRows();
+        vm.FeedRows = rows;
+        Assert.False(vm.HeadlineVisible); // the engine requests it, but the row is not on Program
+        rows.OnAir.Add("ohg.headline");
+        Assert.True(vm.HeadlineVisible);
+    }
+
+    [Fact]
+    public async Task QuestionAndHeadlineInOut_WithRailRows_CallTheRowsAndNotTheEngine()
+    {
+        var invoker = new FakeOhgActionInvoker();
+        var rows = new FakeFeedRows();
+        var vm = NewVm(invoker);
+        vm.FeedRows = rows;
+
+        await vm.QuestionInCommand.ExecuteAsync(null);
+        await vm.QuestionOutCommand.ExecuteAsync(null);
+        await vm.HeadlineInCommand.ExecuteAsync(null);
+        await vm.HeadlineOutCommand.ExecuteAsync(null);
+
+        Assert.Equal(new[] { "show ohg.question", "hide ohg.question", "show ohg.headline", "hide ohg.headline" }, rows.Calls);
+        Assert.Empty(invoker.Invocations);
+    }
+
+    [Fact]
+    public async Task QuestionIn_WithRailRows_ReportsTheRowsRefusal()
+    {
+        var vm = NewVm();
+        vm.FeedRows = new FakeFeedRows { Refusal = "Q&A question has no text yet." };
+
+        await vm.QuestionInCommand.ExecuteAsync(null);
+
+        Assert.Equal("Q&A question has no text yet.", vm.LastActionStatus);
     }
 
     // ── question / mukana ───────────────────────────────────────────────────────────────

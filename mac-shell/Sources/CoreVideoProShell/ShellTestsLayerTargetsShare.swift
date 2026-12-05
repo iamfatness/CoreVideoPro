@@ -52,7 +52,7 @@ extension ShellTests {
             // Task 11
             ("share/route-set-slot-replaces-share-or-role", testRouteSetWithASlotReplacesAShareOrRoleTarget),
             ("share/unnamed-share-layer-left-alone", testAnUnnamedShareLayerIsLeftAlone),
-            ("share/remote-control-gains-no-share-action", testRemoteControlGainsNoShareActionOrFeedback),
+            ("share/windows-only-remote-cue", testShareCueIsWindowsOnly),
             // Review round 1
             ("share/r1-menu-cue-rechecked-at-click", testR1TheMenuCueIsReCheckedAtTheClick),
             ("share/r1-strip-cue-refusal-is-shown", testR1AStripCueRefusalIsShown),
@@ -559,11 +559,11 @@ extension ShellTests {
         expectEqual(layers[1].target, .slot(3), "the named layer moved")
         expectEqual(model.buildRoutes(for: "s")[0]["mode"] as? String, "screen-share", "it still goes out as the share route")
     }
-    /// No control action, feedback field or manifest entry for the share or role targeting:
-    /// Windows has none, and ControlManifest.generated.swift is byte-identical after C03.
-    static func testRemoteControlGainsNoShareActionOrFeedback() {
-        let ids = ControlManifestGenerated.entries.map(\.action.id)
-        expect(!ids.contains { $0.localizedCaseInsensitiveContains("share") }, "no share action: \(ids.filter { $0.contains("hare") })")
+    static func testShareCueIsWindowsOnly() {
+        let shares = ControlManifestGenerated.entries.filter { $0.action.id.localizedCaseInsensitiveContains("share") }
+        expectEqual(shares.map { $0.action.id }, ["zoom.share.cue"], "the registry exposes one Windows share cue")
+        expectEqual(shares.first?.availability, .blocked(workstream: "RC2", label: "Remote control: session and inputs"),
+                    "the Mac remote surface reports the share cue as unavailable")
         let fields = ControlManifestGenerated.feedbackFields.map(\.field)
         expect(!fields.contains { $0.localizedCaseInsensitiveContains("share") }, "no share feedback field")
         let routeSet = ControlManifestGenerated.entries.first { $0.action.id == "scene.route.set" }

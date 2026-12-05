@@ -1,0 +1,248 @@
+{
+ "schemaVersion": 1,
+ "templateId": "studio-hour-segment-opener",
+ "templateVersion": 1,
+ "name": "Studio Hour segment opener",
+ "family": "title",
+ "canvas": {
+  "width": 1920,
+  "height": 1080
+ },
+ "bounds": {
+  "width": 1200,
+  "height": 280
+ },
+ "brandTokens": [
+  "brand.accent",
+  "brand.onSecondary",
+  "brand.primary",
+  "brand.secondary"
+ ],
+ "fields": [
+  {
+   "id": "label",
+   "type": "string",
+   "default": "Studio Hour",
+   "bindable": true,
+   "maxLength": 64
+  },
+  {
+   "id": "name",
+   "type": "string",
+   "default": "The opening shot",
+   "bindable": true,
+   "maxLength": 128,
+   "required": true
+  },
+  {
+   "id": "title",
+   "type": "string",
+   "default": "With Avery Morgan",
+   "bindable": true,
+   "maxLength": 128
+  }
+ ],
+ "layers": [
+  {
+   "id": "plate",
+   "type": "rect",
+   "x": 0,
+   "y": 0,
+   "width": 1200,
+   "height": 280,
+   "fill": {
+    "token": "brand.secondary"
+   }
+  },
+  {
+   "id": "studio-field",
+   "type": "rect",
+   "x": 920,
+   "y": 0,
+   "width": 280,
+   "height": 280,
+   "fill": {
+    "token": "brand.primary"
+   }
+  },
+  {
+   "id": "meter-0",
+   "type": "rect",
+   "x": 956,
+   "y": 132,
+   "width": 12,
+   "height": 16,
+   "fill": {
+    "token": "brand.accent"
+   }
+  },
+  {
+   "id": "meter-1",
+   "type": "rect",
+   "x": 983,
+   "y": 119,
+   "width": 12,
+   "height": 42,
+   "fill": {
+    "token": "brand.accent"
+   }
+  },
+  {
+   "id": "meter-2",
+   "type": "rect",
+   "x": 1010,
+   "y": 93,
+   "width": 12,
+   "height": 94,
+   "fill": {
+    "token": "brand.accent"
+   }
+  },
+  {
+   "id": "meter-3",
+   "type": "rect",
+   "x": 1037,
+   "y": 67,
+   "width": 12,
+   "height": 146,
+   "fill": {
+    "token": "brand.accent"
+   }
+  },
+  {
+   "id": "meter-4",
+   "type": "rect",
+   "x": 1064,
+   "y": 101,
+   "width": 12,
+   "height": 78,
+   "fill": {
+    "token": "brand.accent"
+   }
+  },
+  {
+   "id": "meter-5",
+   "type": "rect",
+   "x": 1091,
+   "y": 124,
+   "width": 12,
+   "height": 32,
+   "fill": {
+    "token": "brand.accent"
+   }
+  },
+  {
+   "id": "meter-6",
+   "type": "rect",
+   "x": 1118,
+   "y": 112,
+   "width": 12,
+   "height": 56,
+   "fill": {
+    "token": "brand.accent"
+   }
+  },
+  {
+   "id": "meter-7",
+   "type": "rect",
+   "x": 1145,
+   "y": 131,
+   "width": 12,
+   "height": 18,
+   "fill": {
+    "token": "brand.accent"
+   }
+  },
+  {
+   "id": "show",
+   "type": "text",
+   "x": 44,
+   "y": 34,
+   "width": 824,
+   "height": 36,
+   "text": {
+    "field": "label"
+   },
+   "font": "Barlow",
+   "fontSize": 24,
+   "fontWeight": 600,
+   "lineHeight": 1.2,
+   "color": {
+    "token": "brand.onSecondary"
+   },
+   "align": "left",
+   "maxLines": 1,
+   "overflow": "ellipsis",
+   "textTransform": "uppercase",
+   "letterSpacing": 0.1,
+   "collapseWhenEmpty": true
+  },
+  {
+   "id": "segment",
+   "type": "text",
+   "x": 42,
+   "y": 84,
+   "width": 834,
+   "height": 108,
+   "text": {
+    "field": "name"
+   },
+   "font": "Barlow Condensed",
+   "fontSize": 78,
+   "fontWeight": 700,
+   "lineHeight": 1.1,
+   "color": {
+    "token": "brand.onSecondary"
+   },
+   "align": "left",
+   "maxLines": 1,
+   "overflow": "ellipsis",
+   "minFontSize": 40
+  },
+  {
+   "id": "credit",
+   "type": "text",
+   "x": 46,
+   "y": 208,
+   "width": 822,
+   "height": 40,
+   "text": {
+    "field": "title"
+   },
+   "font": "Barlow",
+   "fontSize": 28,
+   "fontWeight": 600,
+   "lineHeight": 1.2,
+   "color": {
+    "token": "brand.onSecondary"
+   },
+   "align": "left",
+   "maxLines": 1,
+   "overflow": "ellipsis",
+   "minFontSize": 20,
+   "collapseWhenEmpty": true
+  }
+ ],
+ "animations": {
+  "in": {
+   "type": "fade",
+   "durationMs": 240,
+   "easing": "ease-out"
+  },
+  "out": {
+   "type": "fade",
+   "durationMs": 200,
+   "easing": "ease-in"
+  }
+ },
+ "defaultPlacement": {
+  "anchor": "center",
+  "x": 0,
+  "y": 0,
+  "scale": 1
+ },
+ "metadata": {
+  "pack": "studio-hour",
+  "generator": "scripts/graphics/generate-style-packs.py"
+ }
+}

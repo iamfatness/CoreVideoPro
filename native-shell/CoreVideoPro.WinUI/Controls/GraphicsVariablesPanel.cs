@@ -90,7 +90,7 @@ public sealed class GraphicsVariablesPanel : UserControl
             try
             {
                 _status.Text = await library.AddSourceColumnAsync(id)
-                    ? $"Added {id} to Sources. Map the variable on the Operate playlist row." : library.Status;
+                    ? $"Added {id} to Sources. Map the variable on the playlist row in Graphics → Manage." : library.Status;
             }
             catch (Exception ex) when (ex is not OutOfMemoryException) { _status.Text = ex.Message; }
             finally { _addColumn.IsEnabled = true; }
@@ -103,6 +103,17 @@ public sealed class GraphicsVariablesPanel : UserControl
     }
 
     public GraphicsWorkspaceSession? Session { get => _session; set { _session = value; _signature = ""; Refresh(); } }
+
+    internal void EditTextSample(string id)
+    {
+        _selected = id;
+        Refresh();
+        if (_variables.Any(v => v.Id == id && v.Kind == "text")) {
+            _sampleText.Focus(FocusState.Programmatic);
+            _sampleText.SelectAll();
+            _sampleText.StartBringIntoView();
+        }
+    }
 
     /// <summary>Rebuilds rows and the editor only when the edited manifest or the selection changed,
     /// so typing in the editor is never overwritten by a model refresh.</summary>

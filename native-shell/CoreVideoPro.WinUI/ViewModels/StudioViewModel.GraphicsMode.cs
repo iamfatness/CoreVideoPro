@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using CommunityToolkit.Mvvm.ComponentModel;
+using CoreVideoPro.Control;
 using CoreVideoPro.MediaCore.Models;
 using CoreVideoPro.MediaCore.Services;
 using CoreVideoPro.WinUI.Models;
@@ -12,17 +13,18 @@ namespace CoreVideoPro.WinUI.ViewModels;
 /// preferences (production output preferences); it never changes Program or Preview.</summary>
 public sealed partial class StudioViewModel
 {
-    public const string GraphicsModePlayout = "playout", GraphicsModeDesign = "design";
-    private string _graphicsMode = GraphicsModePlayout;
+    public const string GraphicsModeManage = "manage", GraphicsModeDesign = "design";
+    private string _graphicsMode = GraphicsModeManage;
     private bool _graphicsFooterBound;
 
-    /// <summary>"playout" (default) or "design". Any other value normalises to playout.</summary>
+    /// <summary>"manage" (default) or "design". Any other value normalises to manage, including the retired
+    /// "playout" an older profile saved. Running the show (Show / Hide / Cue) lives in the Studio rail, not here.</summary>
     public string GraphicsMode
     {
         get => _graphicsMode;
         set { if (ApplyGraphicsMode(value)) SaveProductionOutputPreferences(); }
     }
-    public bool IsGraphicsPlayoutMode => _graphicsMode == GraphicsModePlayout;
+    public bool IsGraphicsManageMode => _graphicsMode == GraphicsModeManage;
     public bool IsGraphicsDesignMode => _graphicsMode == GraphicsModeDesign;
 
     /// <summary>Restore from saved preferences without writing them back.</summary>
@@ -30,15 +32,71 @@ public sealed partial class StudioViewModel
 
     private bool ApplyGraphicsMode(string? value)
     {
-        var next = value == GraphicsModeDesign ? GraphicsModeDesign : GraphicsModePlayout;
+        var next = value == GraphicsModeDesign ? GraphicsModeDesign : GraphicsModeManage;
         if (!SetProperty(ref _graphicsMode, next, nameof(GraphicsMode))) return false;
-        OnPropertyChanged(nameof(IsGraphicsPlayoutMode)); OnPropertyChanged(nameof(IsGraphicsDesignMode));
+        OnPropertyChanged(nameof(IsGraphicsManageMode)); OnPropertyChanged(nameof(IsGraphicsDesignMode));
         NotifyGraphicsDesignSurface();
         return true;
     }
 
-    /// <summary>The compact playlist column in the Studio tab (spec: right panel of the console).</summary>
-    [ObservableProperty] private bool _showGraphicsPanel;
+    private bool _showGraphicsPanel = true;
+    private double _graphicsRailWidth = GraphicsRailLayout.DefaultWidth;
+
+    /// <summary>The Studio graphics rail (the compact playlist column). Expanded by default; the open state is
+    /// an operator UI preference persisted with the other production preferences.</summary>
+    public bool ShowGraphicsPanel
+    {
+        get => _showGraphicsPanel;
+        set { if (SetProperty(ref _showGraphicsPanel, value)) SaveProductionOutputPreferences(); }
+    }
+
+    /// <summary>Width of the Studio graphics rail in device-independent pixels, always within 300..560.
+    /// Persisted with the production preferences.</summary>
+    public double GraphicsRailWidth
+    {
+        get => _graphicsRailWidth;
+        set { if (SetProperty(ref _graphicsRailWidth, GraphicsRailLayout.ClampWidth(value))) SaveProductionOutputPreferences(); }
+    }
+
+    private bool _graphicsRailStepKeyEnabled;
+
+    /// <summary>W4 step key: Ctrl+Space steps through the rail's SHOW tiles (<c>graphics.show.next</c>). Off by default; the rail title menu turns
+    /// it on. An operator UI preference persisted with the production preferences. The control action works whether or not the key is on.</summary>
+    public bool GraphicsRailStepKeyEnabled
+    {
+        get => _graphicsRailStepKeyEnabled;
+        set { if (SetProperty(ref _graphicsRailStepKeyEnabled, value)) SaveProductionOutputPreferences(); }
+    }
+
+    /// <summary>The one step state for the hotkey, the rail and the control API (the next press continues where the last one stopped).</summary>
+    internal GraphicsShowStepper GraphicsShowStepper { get; } = new();
+
+    /// <summary>One step through the Show list (<c>graphics.show.next</c>). <paramref name="invoke"/> runs each row toggle on the caller's path.
+    /// Refused while the core reconnects; the result line goes to the rail footer.</summary>
+    internal Task<ControlInvokeResult> StepGraphicsShowAsync(Func<string, object?[], Task<ControlInvokeResult>> invoke) =>
+        GraphicsShowStepper.StepAsync(new GraphicsShowStepContext(GraphicsPlayout.Playlist, rowId => GraphicsPlayout.ToggleUp(rowId).Count > 0,
+            GraphicsRailBlockedReason, invoke, GraphicsPlayout.ReportStatus, rowId => GraphicsPlayout.ShowsPending(rowId).Count > 0));
+
+    private string _graphicsRailBlockedReason = "";
+
+    /// <summary>Why every Studio graphics rail control is disabled ("" when the core is healthy). Spec 6.1:
+    /// while the core is reconnecting the rail greys out with the reason and nothing is clickable.</summary>
+    public string GraphicsRailBlockedReason => _graphicsRailBlockedReason;
+
+    /// <summary>Fed from the bridge health (UI thread) and by the layout probe.</summary>
+    internal void ObserveGraphicsRailHealth(MediaCoreHealth health) =>
+        SetProperty(ref _graphicsRailBlockedReason, GraphicsRailText.BlockedReason(health.Recovering, health.Stopped, health.RestartCount), nameof(GraphicsRailBlockedReason));
+
+    /// <summary>A core handshake completed (fresh profile): nothing blocks the rail any more.</summary>
+    internal void ObserveGraphicsRailCoreReady() => SetProperty(ref _graphicsRailBlockedReason, "", nameof(GraphicsRailBlockedReason));
+
+    /// <summary>Restore the rail from saved preferences without writing them back.</summary>
+    internal void RestoreGraphicsRail(bool? show, double? width, bool stepKey = false)
+    {
+        SetProperty(ref _graphicsRailStepKeyEnabled, stepKey, nameof(GraphicsRailStepKeyEnabled));
+        SetProperty(ref _showGraphicsPanel, show ?? true, nameof(ShowGraphicsPanel));
+        SetProperty(ref _graphicsRailWidth, GraphicsRailLayout.ClampWidth(width), nameof(GraphicsRailWidth));
+    }
 
     /// <summary>Design mode shows the template-first builder by default; the old workspace
     /// (show templates, saved cues and styles, packages, automation) sits behind "Cues &amp; automation".
@@ -68,7 +126,8 @@ public sealed partial class StudioViewModel
     public void OpenGraphicInDesign(string rowId)
     {
         GraphicsDesignAdvanced = false; GraphicsMode = GraphicsModeDesign; ActiveTab = StudioTab.Overlays;
-        if (GraphicsLibrary.Document.Playlist.FirstOrDefault(r => r.Id == rowId) is { } row && GraphicsDesignForRow(row) is not null) {
+        // The Tile names row opens its look editor even with designed plates (W3): Design tile names… is the way into the Designer.
+        if (GraphicsLibrary.Document.Playlist.FirstOrDefault(r => r.Id == rowId) is { } row && row.Kind != GraphicsPlaylistRow.TileNames && GraphicsDesignForRow(row) is not null) {
             _ = OpenRowDesignAsync(row);
             return;
         }
@@ -95,10 +154,16 @@ public sealed partial class StudioViewModel
     public bool GraphicsStripLowerThirdOnAir =>
         _graphicsPlayout is { } playout && playout.Strip.OnProgram.Any(i => i.RowId.Length > 0 && playout.Row(i.RowId)?.Kind == GraphicsPlaylistRow.Guest);
 
-    /// <summary>Footer / header LT button text: the strip's lower-third chip wins when a playlist
-    /// lower third is on air; otherwise the legacy key label as before.</summary>
-    public string GraphicsFooterLowerThirdLabel { get { EnsureGraphicsFooterBound(); return GraphicsStripLowerThirdOnAir ? FormatStudioLowerThirdActionLabel(true) : StudioLowerThirdCompactLabel; } }
-    public string GraphicsFooterLowerThirdStatus { get { EnsureGraphicsFooterBound(); return GraphicsStripLowerThirdOnAir ? "On air" : StudioLowerThirdCompactStatus; } }
+    /// <summary>Footer / header LT button text, from the Guest row's strip truth only (P1 Task 10: the legacy key is gone).
+    /// It says what a press does: a held lower third (P2) reads "LT out", because the toggle hides it.</summary>
+    public string GraphicsFooterLowerThirdLabel { get { EnsureGraphicsFooterBound(); return FooterLowerThirdLabelFor(GraphicsPlayout.Strip, GraphicsPlayout.Playlist); } }
+    public string GraphicsFooterLowerThirdStatus { get { EnsureGraphicsFooterBound(); return FooterLowerThirdStatusFor(GraphicsPlayout.Strip, GraphicsPlayout.Playlist, HasPlaylistGuestRow, StudioLowerThirdCompactStatus); } }
+    /// <summary>The footer LT label: the same rule as the toggle (<see cref="LowerThirdIntentVisible"/>).</summary>
+    public static string FooterLowerThirdLabelFor(GraphicsStripState strip, IReadOnlyList<GraphicsPlaylistRow> rows) =>
+        FormatStudioLowerThirdActionLabel(GraphicsPlayoutService.GuestLowerThirdUp(strip, rows));
+    public static string FooterLowerThirdStatusFor(GraphicsStripState strip, IReadOnlyList<GraphicsPlaylistRow> rows, bool hasGuestRow, string idle) =>
+        GraphicsPlayoutService.GuestLowerThirdHeldOnly(strip, rows) ? "Held"
+        : GraphicsPlayoutService.GuestLowerThirdUp(strip, rows) ? "On air" : !hasGuestRow ? "No Guest row" : idle;
 
     private void EnsureGraphicsFooterBound()
     {
@@ -110,7 +175,7 @@ public sealed partial class StudioViewModel
 
     private void OnGraphicsFooterSourceChanged(object? sender, PropertyChangedEventArgs e)
     {
-        if (e.PropertyName is nameof(GraphicsStrip) or nameof(StudioLowerThirdCompactLabel) or nameof(StudioLowerThirdCompactStatus)) {
+        if (e.PropertyName is nameof(GraphicsStrip) or nameof(GraphicsPlayoutStatus) or nameof(StudioLowerThirdCompactLabel) or nameof(StudioLowerThirdCompactStatus)) {
             OnPropertyChanged(nameof(GraphicsStripLowerThirdOnAir));
             OnPropertyChanged(nameof(GraphicsFooterLowerThirdLabel));
             OnPropertyChanged(nameof(GraphicsFooterLowerThirdStatus));

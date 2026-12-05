@@ -115,7 +115,7 @@ describe("control-state projection exports", () => {
       page: 0,
       manualBoxes: {},
       tally: { mode: "none", onAirSlots: [], onAirPins: [], onAirParticipantIds: [] },
-      overlays: { nameplates: [], question: null, headline: null, headlineVisible: false },
+      overlays: { nameplates: [], question: null, questionVisible: false, headline: null, headlineVisible: false },
       capabilities: {
         registry: { state: "disabled", detail: null },
         handsQueue: { state: "disabled", detail: null },

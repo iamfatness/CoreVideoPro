@@ -45,6 +45,12 @@ internal sealed class RecordingOhgHostFacade : IOhgHostFacade
         return true;
     }
 
+    public bool SetInputTitle(int slot, string title)
+    {
+        _records.Add($"SetInputTitle({slot}, {title})");
+        return true;
+    }
+
     public bool SceneExists(string sceneId)
     {
         _records.Add($"SceneExists({sceneId})");
@@ -75,7 +81,8 @@ internal sealed class RecordingOhgHostFacade : IOhgHostFacade
         return true;
     }
 
-    public void SetCaption(string text) => _records.Add($"SetCaption({text})");
+    public void OfferFeedData(string feed, IReadOnlyDictionary<string, string> fields) =>
+        _records.Add($"OfferFeedData({feed}, {string.Join(", ", fields.OrderBy(p => p.Key, StringComparer.Ordinal).Select(p => $"{p.Key}={p.Value}"))})");
 
     public void ReportStatus(string line) => _records.Add($"ReportStatus({line})");
 }

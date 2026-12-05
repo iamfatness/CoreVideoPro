@@ -302,6 +302,7 @@ public sealed class LiveProductionSyncTests
                 BreakoutRoomId = "green-room",
                 BreakoutRoomName = "Green Room",
                 Talking = false,
+                VideoOn = true,
                 SharingScreen = true,
                 NetworkQuality = "good"
             },

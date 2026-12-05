@@ -12,12 +12,16 @@ internal sealed class MediaCoreSyncScheduler
     private readonly SemaphoreSlim _slot = new(1, 1);
     private readonly SemaphoreSlim _stopSlot = new(1, 1);
     private int _waitingCommands;
+    private int _activeCommands;
     private int _waitingNormalCommands;
     private int _waitingStopCommands;
     private long _overloadCount;
     private long _coalescedPollCount;
 
     public int WaitingCommands => Volatile.Read(ref _waitingCommands);
+    /// <summary>An operator/production command is waiting for the slot or being sent (polls are not commands). Cosmetic work
+    /// (the F.0 template catalog fetch) yields while this is true.</summary>
+    public bool CommandActive => Volatile.Read(ref _waitingCommands) != 0 || Volatile.Read(ref _activeCommands) != 0;
     public long OverloadCount => Interlocked.Read(ref _overloadCount);
     public long CoalescedPollCount => Interlocked.Read(ref _coalescedPollCount);
 
@@ -47,6 +51,7 @@ internal sealed class MediaCoreSyncScheduler
             Interlocked.Decrement(ref _waitingCommands);
         }
 
+        Interlocked.Increment(ref _activeCommands);
         try
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -54,6 +59,7 @@ internal sealed class MediaCoreSyncScheduler
         }
         finally
         {
+            Interlocked.Decrement(ref _activeCommands);
             slot.Release();
         }
     }

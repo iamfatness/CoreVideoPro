@@ -266,7 +266,7 @@ struct ShellPrefs: Codable, Equatable {
     // disconnected device can still be named). nil = system default output.
     var monitorDeviceId: String?
     var monitorDeviceName: String?
-    // "Fill free inputs when participants join" (Sources plan Task 3). nil = never
+    // "Fill free inputs with camera-on guests" (Sources plan Task 3). nil = never
     // set → on, the Windows default (MagicSceneCoordinator.cs:458).
     var autoAssignInputs: Bool?
     // Sources table column visibility + inspector open (sources plan Task 6).

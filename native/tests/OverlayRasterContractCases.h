@@ -186,7 +186,7 @@ struct ResidentHold {
   std::vector<std::shared_ptr<corevideo::graphics::GraphicsResourceBudget::Lease>> leases;
   bool fill() {
     auto& budget = corevideo::graphics::GraphicsResourceBudget::process();
-    for (int i = 0; i < 64 && budget.counters().residentResources < budget.counters().residentLimit; ++i) {
+    for (int i = 0; i < 256 && budget.counters().residentResources < budget.counters().residentLimit; ++i) {
       auto lease = budget.tryReserve(1, 1, "contract-hold-" + std::to_string(i), true);
       if (!lease) return false;
       lease->finishPreparation();

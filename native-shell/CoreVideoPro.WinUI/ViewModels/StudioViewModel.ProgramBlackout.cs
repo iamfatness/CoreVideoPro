@@ -1,8 +1,8 @@
-using System.Text.Json;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using CoreVideoPro.Control;
 using CoreVideoPro.MediaCore.Models;
+using CoreVideoPro.MediaCore.Services;
 
 namespace CoreVideoPro.WinUI.ViewModels;
 
@@ -14,7 +14,37 @@ public sealed partial class StudioViewModel
     public Microsoft.UI.Xaml.Media.SolidColorBrush ProgramBlackoutBrush => new(ProgramBlackout
         ? Windows.UI.Color.FromArgb(255, 240, 82, 82) : Windows.UI.Color.FromArgb(255, 65, 72, 78));
     [ObservableProperty] private string _programBlackoutLabel = "Fade to Black";
-    private bool _blackoutInFlight;
+
+    private ProgramBlackoutAdmission? _programBlackoutAdmission;
+    private ProgramBlackoutAdmission BlackoutAdmission
+    {
+        get
+        {
+            if (_programBlackoutAdmission is not null) return _programBlackoutAdmission;
+            var admission = new ProgramBlackoutAdmission(new BridgeBlackoutCore(_bridge), () => ProgramBlackout);
+            admission.Acknowledged += ApplyProgramBlackoutSnapshot;
+            admission.RefusalNoticeChanged += () =>
+            {
+                OnPropertyChanged(nameof(ProgramBlackoutRefusal));
+                OnPropertyChanged(nameof(HasProgramBlackoutRefusal));
+            };
+            return _programBlackoutAdmission = admission;
+        }
+    }
+
+    /// <summary>The last FTB refusal, shown in the Studio console (an error bar over the monitors) until the next press
+    /// succeeds or the operator closes it.</summary>
+    public string ProgramBlackoutRefusal => _programBlackoutAdmission?.RefusalNotice ?? "";
+    public bool HasProgramBlackoutRefusal
+    {
+        get => _programBlackoutAdmission?.RefusalNotice is not null;
+        set { if (!value) _programBlackoutAdmission?.DismissNotice(); }
+    }
+
+    /// <summary>Final review I5: a respawned core is given back the operator's black. Called at each core handshake (with no
+    /// snapshot: the cached one is the old core's) and with each published snapshot.</summary>
+    private void ObserveProgramBlackoutCore(NativeMediaCoreStateSnapshot? snapshot) =>
+        BlackoutAdmission.ObserveCore(snapshot, mayReassert: !_bridge.Supervisor.HostedReadOnly);
 
     private void ApplyProgramBlackoutSnapshot(NativeMediaCoreStateSnapshot snapshot)
     {
@@ -28,45 +58,28 @@ public sealed partial class StudioViewModel
         };
     }
 
-    [RelayCommand]
-    private async Task ToggleProgramBlackout()
-    {
-        var result = await SetProgramBlackoutAsync(null);
-        if (!result.Ok) CommandStatus = result.Error ?? "FTB unavailable";
-    }
+    // Concurrent executions are allowed so a quick second press (button or Ctrl+Shift+B) queues instead of being refused
+    // by CanExecute while the first is in flight; the admission serializes them in press order.
+    [RelayCommand(AllowConcurrentExecutions = true)]
+    private async Task ToggleProgramBlackout() => await SetProgramBlackoutAsync(null);
 
     // All callers share admission and native observation, including remote set/toggle.
     public async Task<ControlInvokeResult> SetProgramBlackoutAsync(bool? enabled)
     {
-        if (_blackoutInFlight) return ControlInvokeResult.Fail("FTB command is already in progress.");
-        if (!_bridge.Running) return ControlInvokeResult.Fail("FTB unavailable: media core is offline.");
-        _blackoutInFlight = true;
-        try
-        {
-            var before = await _bridge.PollSnapshotAsync();
-            if (before.ProgramBlackout is not bool current)
-                return ControlInvokeResult.Fail("This media core does not support Fade to Black.");
-            var target = enabled ?? !current;
-            var snapshot = await _bridge.SyncAsync([new NativeMediaCoreCommand
-            {
-                Type = "program-blackout",
-                ExtensionData = new()
-                {
-                    ["enabled"] = JsonSerializer.SerializeToElement(target),
-                    ["durationMs"] = JsonSerializer.SerializeToElement(300)
-                }
-            }]);
-            ApplyProgramBlackoutSnapshot(snapshot);
-            if (snapshot.ProgramBlackout != target)
-                return ControlInvokeResult.Fail("Media core did not acknowledge FTB.");
-            CommandStatus = target ? "Fading Program to black — audio continues" : "Restoring Program picture";
-            return ControlInvokeResult.Success;
-        }
-        catch (Exception ex)
-        {
-            CommandStatus = $"FTB unavailable: {ex.Message}";
-            return ControlInvokeResult.Fail(CommandStatus);
-        }
-        finally { _blackoutInFlight = false; }
+        var result = await BlackoutAdmission.SetAsync(enabled);
+        CommandStatus = result.Ok
+            ? (ProgramBlackout ? "Fading Program to black — audio continues" : "Restoring Program picture")
+            : result.Error ?? "FTB unavailable";
+        if (!result.Ok) LaunchLog.Write($"ftb: refused: {result.Error}");
+        return result;
+    }
+
+    private sealed class BridgeBlackoutCore(MediaCoreBridgeService bridge) : IProgramBlackoutCore
+    {
+        public bool Running => bridge.Running;
+        public int Generation => bridge.CoreGeneration;
+        public NativeMediaCoreStateSnapshot? LastSnapshot => bridge.LastSnapshot;
+        public Task<NativeMediaCoreStateSnapshot> SendOnStopLaneAsync(IReadOnlyList<NativeMediaCoreCommand> commands) =>
+            bridge.SyncWithStopIntentAsync(commands, stopIntent: true);
     }
 }

@@ -4,7 +4,7 @@
 // prepared (#1073 review). The overlay raster cache is keyed by content AND
 // band pixel size, so a wall reflow that resizes every tile's name band sends
 // every name back to "preparing" at once; the raster queue is bounded (one
-// serial worker, 32 queued, 64 resident), so on a big wall the new textures
+// serial worker, 32 queued, 128 resident), so on a big wall the new textures
 // land over several frames. Without this, each of those frames would show
 // either nothing or the legacy bare accent bar in place of the text.
 //

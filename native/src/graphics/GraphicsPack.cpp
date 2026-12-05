@@ -6,12 +6,15 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <cctype>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <set>
 
 #if defined(_WIN32)
@@ -164,6 +167,104 @@ void lintLayers(const Json& layers, const std::string& templateName,
     }
     if (const auto* children = node.get("children")) lintLayers(*children, templateName, faces, problems, count);
   }
+}
+
+// Alpha (0..255) of one colour value: "#RGB", "#RGBA", "#RRGGBB", "#RRGGBBAA", or {"token": t} looked up
+// in `palette` (-1 when the token is not in it), or {"color": ...} (a gradient stop).
+int colourAlpha(const Json& value, const Json* palette) {
+  if (value.isObject()) {
+    if (const auto* colour = value.get("color")) return colourAlpha(*colour, palette);
+    const auto token = value.getString("token");
+    if (token.empty() || !palette) return -1;
+    const auto* entry = palette->get(token);
+    return entry && entry->isString() ? colourAlpha(*entry, nullptr) : -1;
+  }
+  if (!value.isString() || !isHexColour(value.asString())) return -1;
+  const auto& hex = value.asString();
+  const auto digits = hex.size() - 1;
+  if (digits == 3 || digits == 6) return 255;
+  const auto a = digits == 4 ? std::string(2, hex[4]) : hex.substr(7, 2);
+  return int(std::strtol(a.c_str(), nullptr, 16));
+}
+
+// How opaque a rect fill is at the point (px, py) of a rect (x, y, w, h): a solid colour or token, or a linear gradient
+// evaluated there (CSS angle: 180 runs top to bottom, 90 left to right; stops without an offset are spread evenly).
+int fillAlphaAt(const Json& fill, const Json* palette, double x, double y, double w, double h, double px, double py) {
+  const auto* stops = fill.isObject() ? fill.get("stops") : nullptr;
+  if (!stops || !stops->isArray()) return colourAlpha(fill, palette);
+  const auto& list = stops->asArray();
+  if (list.empty()) return -1;
+  constexpr double kPi = 3.14159265358979323846;
+  const double angle = (fill.isObject() && fill.get("angle") ? fill.getNumber("angle") : 180.0) * kPi / 180.0;
+  const double length = std::abs(w * std::sin(angle)) + std::abs(h * std::cos(angle));
+  const double t = length <= 0 ? 0.0
+      : std::clamp(0.5 + ((px - (x + w / 2)) * std::sin(angle) - (py - (y + h / 2)) * std::cos(angle)) / length, 0.0, 1.0);
+  std::vector<std::pair<double, int>> points;
+  for (size_t i = 0; i < list.size(); ++i) {
+    const auto& stop = list[i];
+    const double offset = stop.isObject() && stop.get("offset") ? stop.getNumber("offset") : list.size() == 1 ? 0.0 : double(i) / double(list.size() - 1);
+    const int alpha = colourAlpha(stop, palette);
+    if (alpha < 0) return -1;
+    points.emplace_back(offset, alpha);
+  }
+  if (t <= points.front().first) return points.front().second;
+  for (size_t i = 1; i < points.size(); ++i) {
+    if (t > points[i].first) continue;
+    const double span = points[i].first - points[i - 1].first;
+    const double k = span <= 0 ? 1.0 : (t - points[i - 1].first) / span;
+    return int(std::lround(points[i - 1].second + (points[i].second - points[i - 1].second) * k));
+  }
+  return points.back().second;
+}
+
+// Owner ruling 2026-12-03: a tile name plate always has a visible background or band, so the name stays legible over any
+// picture. A template tagged metadata.tileName needs a top-level rect drawn before (under) its name text layer that covers the
+// name text's box, with a fill at least 25 % opaque in the pack's default palette where the name sits (a gradient is judged at the
+// centre of the name text's box).
+void lintTileNameBand(const Json& document, const std::string& templateName, const Json* palette, std::vector<std::string>& problems) {
+  const auto* metadata = document.get("metadata");
+  if (!metadata || metadata->getString("tileName").empty()) return;
+  const auto* layers = document.get("layers");
+  if (!layers || !layers->isArray()) return;
+  const auto& list = layers->asArray();
+  size_t name = list.size();
+  for (size_t i = 0; i < list.size(); ++i) {
+    const auto* text = list[i].get("text");
+    if (list[i].getString("type") == "text" && text && text->isObject() && text->getString("field") == "name") { name = i; break; }
+  }
+  if (name == list.size()) { problems.push_back(templateName + ": a tile name plate needs a top-level text layer for the name field"); return; }
+  const auto& label = list[name];
+  const double lx = label.getNumber("x"), ly = label.getNumber("y"), lw = label.getNumber("width"), lh = label.getNumber("height");
+  constexpr double kSlack = 0.5;
+  constexpr int kVisibleAlpha = 64;  // 25 %
+  bool covered = false;
+  int best = -1;
+  // A band is a rect, at the top level or inside a group without flow (its children sit at the group's x / y plus their own), drawn
+  // before the name; a group's opacity multiplies its children's.
+  std::function<void(const Json&, double, double, double)> consider = [&](const Json& node, double ox, double oy, double parentOpacity) {
+    double opacity = parentOpacity;
+    if (const auto* own = node.get("opacity"); own && own->isNumber()) opacity *= own->asNumber();
+    if (node.getString("type") == "group") {
+      const auto flow = node.getString("flow");
+      const auto* children = node.get("children");
+      if ((flow.empty() || flow == "none") && children && children->isArray())
+        for (const auto& child : children->asArray()) consider(child, ox + node.getNumber("x"), oy + node.getNumber("y"), opacity);
+      return;
+    }
+    const auto* fill = node.get("fill");
+    if (node.getString("type") != "rect" || !fill) return;
+    const double x = ox + node.getNumber("x"), y = oy + node.getNumber("y"), w = node.getNumber("width"), h = node.getNumber("height");
+    if (x > lx + kSlack || y > ly + kSlack || x + w < lx + lw - kSlack || y + h < ly + lh - kSlack) return;
+    covered = true;
+    best = std::max(best, int(fillAlphaAt(*fill, palette, x, y, w, h, lx + lw / 2, ly + lh / 2) * opacity));
+  };
+  for (size_t i = 0; i < name; ++i) consider(list[i], 0, 0, 1.0);
+  if (!covered)
+    problems.push_back(templateName + ": a tile name plate needs a band: a rect drawn under the name text that covers it, so the name "
+                       "stays legible over any picture");
+  else if (best < kVisibleAlpha)
+    problems.push_back(templateName + ": the tile name band behind the name is not visible in the pack's default palette (less than 25 % opaque where the name sits, "
+                       "or a token the palette does not set)");
 }
 
 std::vector<std::string> folderFiles(const fs::path& folder) {
@@ -333,7 +434,9 @@ bool readGraphicsPackManifest(const std::string& dir, GraphicsPackManifest& out,
   return true;
 }
 
-std::vector<std::string> lintGraphicsPack(const std::string& dir) {
+namespace {
+// The full lint. Tile name band problems go to `bands` (they reject only the pack's tile name pair, never the pack).
+std::vector<std::string> lintPack(const std::string& dir, std::vector<std::string>& bands) {
   std::vector<std::string> problems;
   GraphicsPackManifest manifest;
   std::string error;
@@ -404,6 +507,21 @@ std::vector<std::string> lintGraphicsPack(const std::string& dir) {
   }
   if (assetBytes > kGraphicsPackAssetBytesLimit) problems.push_back("assets/: more than 2 MB in one pack");
 
+  // The pack's default palette (pack.json metadata.defaultPalette, else the first palette): what a tile name band is judged in.
+  std::optional<Json> defaultPalette;
+  {
+    std::string packText, paletteText;
+    std::string chosen = manifest.palettes.empty() ? std::string() : manifest.palettes.front();
+    if (readBytes(root / "pack.json", 64 * 1024, packText))
+      if (const auto pack = Json::parse(packText); pack && pack->isObject())
+        if (const auto* metadata = pack->get("metadata"); metadata && metadata->isObject())
+          if (const auto named = metadata->getString("defaultPalette");
+              !named.empty() && std::find(manifest.palettes.begin(), manifest.palettes.end(), named) != manifest.palettes.end())
+            chosen = named;
+    if (!chosen.empty() && readBytes(root / pathFromUtf8(chosen), 16 * 1024, paletteText))
+      if (auto parsed = Json::parse(paletteText); parsed && parsed->isObject()) defaultPalette = std::move(*parsed);
+  }
+
   // Templates.
   std::set<std::string> templateIds;
   for (const auto& relative : manifest.templates) {
@@ -425,6 +543,7 @@ std::vector<std::string> lintGraphicsPack(const std::string& dir) {
     size_t layers = 0;
     if (const auto* list = document->get("layers")) lintLayers(*list, relative, faces, problems, layers);
     if (layers > 64) problems.push_back(relative + ": more than 64 layers");
+    lintTileNameBand(*document, relative, defaultPalette ? &*defaultPalette : nullptr, bands);
   }
   for (const auto& name : folderFiles(root / "templates")) {
     const auto relative = "templates/" + name;
@@ -434,9 +553,25 @@ std::vector<std::string> lintGraphicsPack(const std::string& dir) {
   return problems;
 }
 
-bool graphicsPackInstallManifests(const std::string& dir, std::vector<std::string>& manifests, std::string& error) {
+}  // namespace
+
+std::vector<std::string> lintGraphicsPack(const std::string& dir) {
+  std::vector<std::string> bands;
+  return lintPack(dir, bands);
+}
+
+std::vector<std::string> lintGraphicsPackTileNames(const std::string& dir) {
+  std::vector<std::string> bands;
+  lintPack(dir, bands);
+  return bands;
+}
+
+bool graphicsPackInstallManifests(const std::string& dir, std::vector<std::string>& manifests, std::string& error,
+                                  std::string* tileNamesRejected) {
   manifests.clear();
-  const auto problems = lintGraphicsPack(dir);
+  if (tileNamesRejected) tileNamesRejected->clear();
+  std::vector<std::string> bands;
+  const auto problems = lintPack(dir, bands);
   if (!problems.empty()) { error = problems.front(); return false; }
   GraphicsPackManifest manifest;
   if (!readGraphicsPackManifest(dir, manifest, error)) return false;
@@ -447,8 +582,16 @@ bool graphicsPackInstallManifests(const std::string& dir, std::vector<std::strin
       manifests.clear();
       return false;
     }
+    // Task 8.1 fix round 1 (M1): a tile name plate without a visible band rejects the pack's tile name pair (both plates, a pair is
+    // only ever used whole) and nothing else; its lower thirds and other templates install as usual.
+    if (!bands.empty()) {
+      const auto document = Json::parse(text);
+      const auto* metadata = document && document->isObject() ? document->get("metadata") : nullptr;
+      if (metadata && metadata->isObject() && !metadata->getString("tileName").empty()) continue;
+    }
     manifests.push_back(std::move(text));
   }
+  if (!bands.empty() && tileNamesRejected) *tileNamesRejected = bands.front();
   error.clear();
   return true;
 }

@@ -394,11 +394,14 @@ bool CompositorOverlayRaster::drawOverlayTextLine(
 
 CompositorOverlayRaster::CompositorOverlayRaster()
     : cache_([this](const Request& request) { return prepareRaster(request); },
-             256ull * 1024 * 1024, 32, [this] {
+             kPreparationBudgetBytes, 32, [this] {
                // Release apartment-owned factories before the owner's thread-local
                // COM lifetime ends, including tests with no process-wide MTA.
                wicFactory_ = {}; textRenderingParams_ = {}; dwriteFactory_ = {}; d2dFactory_ = {};
-             }, 64) {}
+               // 128 live/retiring entries (P4): the 96 resident revisions of 32
+               // instances (Program, Cue, private draft) plus retirement headroom.
+               // The process GraphicsResourceBudget (96 residents) stays the cap.
+             }, 128) {}
 CompositorOverlayRaster::~CompositorOverlayRaster() = default;
 
 namespace {
@@ -729,6 +732,32 @@ std::string CompositorOverlayRaster::textCacheKey(const graphics::GraphicsPrimit
 // bitmap draw at an integer offset, which equals the direct draw byte for byte
 // (PrimitiveRasterCache.h). False: nothing was drawn; the caller draws directly
 // (a failed draw keeps the uncached path's warnings and incompleteness).
+// Task 8.2 fix round 1 (root cause of a 1 LSB cold/warm mismatch on 100 px+ text): DirectWrite renders a glyph run as glyph
+// bitmaps (8-bit coverage) at ordinary sizes and as outlines at large ones (DWRITE_RENDERING_MODE_OUTLINE, chosen per face
+// and pixel size). The cache's exactness rests on the drawn coverage being 8-bit: a draw on a transparent target keeps exactly
+// what one SrcOver of it adds. Outline coverage is not quantized to 8 bits before D2D blends it onto the target, so the stored
+// premultiplied pixels, composited later, differ from the direct draw by 1 LSB at some edge pixels (on an opaque plate). Such
+// text is drawn directly. The mode is asked of the same face, rendering params and pixel size D2D uses.
+bool CompositorOverlayRaster::textDrawsAsOutline(const graphics::GraphicsPrimitive& p, float scale) {
+  const auto font = graphics::resolveDirectWriteGraphicsFont(dwriteFactory_.get(), p.font);
+  if (!font.available()) return true;  // never cache what may not draw as asked
+  UINT32 index = 0; BOOL exists = FALSE;
+  ComPtrLite<IDWriteFontFamily> family;
+  ComPtrLite<IDWriteFont> face;
+  ComPtrLite<IDWriteFontFace> fontFace;
+  if (FAILED(font.collection->FindFamilyName(font.family.c_str(), &index, &exists)) || !exists ||
+      FAILED(font.collection->GetFontFamily(index, family.put())) ||
+      FAILED(family->GetFirstMatchingFont(DWRITE_FONT_WEIGHT(p.fontWeight), DWRITE_FONT_STRETCH_NORMAL,
+          p.italic ? DWRITE_FONT_STYLE_ITALIC : DWRITE_FONT_STYLE_NORMAL, face.put())) ||
+      FAILED(face->CreateFontFace(fontFace.put())))
+    return true;
+  DWRITE_RENDERING_MODE mode = DWRITE_RENDERING_MODE_DEFAULT;
+  if (FAILED(fontFace->GetRecommendedRenderingMode(float(p.fontSize) * scale, 1.f, DWRITE_MEASURING_MODE_NATURAL,
+          textRenderingParams_.get(), &mode)))
+    return true;
+  return mode == DWRITE_RENDERING_MODE_OUTLINE;
+}
+
 bool CompositorOverlayRaster::drawCachedText(ID2D1RenderTarget* target, const graphics::GraphicsPrimitive& p, float scale,
                                              float offsetX, float offsetY) {
   const auto size = target->GetPixelSize();
@@ -737,6 +766,7 @@ bool CompositorOverlayRaster::drawCachedText(ID2D1RenderTarget* target, const gr
   compositor::PrimitiveRasterCache::Entry miss;
   const auto* entry = primitiveCache_.find(key);
   if (!entry) {
+    if (textDrawsAsOutline(p, scale)) return false;  // drawn directly: see textDrawsAsOutline
     // Pixels the aliased clip can touch (one pixel of margin either side).
     const auto& c = p.clip;
     const double left = c.x * scale + offsetX, top = c.y * scale + offsetY;
@@ -851,6 +881,16 @@ std::shared_ptr<const std::string> CompositorOverlayRaster::internedWarning(cons
   return compositor::overlayRasterFront::internedWarning(text);
 }
 
+const std::shared_ptr<const std::string>& CompositorOverlayRaster::crawlRefusalWarning(uint64_t items, uint64_t bytes, bool retained) {
+  const CrawlRefusalKey key{items, bytes, retained};
+  if (!crawlRefusal_ || !(key == crawlRefusalKey_)) {
+    crawlRefusalKey_ = key;
+    crawlRefusal_ = std::make_shared<const std::string>(compositor::overlayRasterFront::crawlBeyondBudgetReason(items, bytes) +
+                                                        (retained ? compositor::overlayRasterFront::kRetainingSuffix : ""));
+  }
+  return crawlRefusal_;
+}
+
 void CompositorOverlayRaster::setWarning(std::shared_ptr<const std::string> warning) {
   if (warning) lastWarning_.assign(*warning);  // reuses capacity: no steady-state allocation
   else lastWarning_.clear();
@@ -895,8 +935,25 @@ ID3D11ShaderResourceView* CompositorOverlayRaster::rasterOverlayTexture(
     // Bounds the atlas for layered motion AND crawls (shared with Metal).
     // The worker charges the actual atlas dimensions after layout.
     const uint64_t admissionBytes = graphics::overlayAdmissionBytes(overlay.graphicsTemplate.get(), width, height);
-    activeLease_ = cache_.findOrRequest(key, std::move(request),
-        admissionBytes + (overlay.imageUri.empty() ? 0 : 128ull * 1024 * 1024), preparationSlot);
+    // The request is charged its atlas plus 128 MiB when it carries an image; the refusal below compares that same charge.
+    const uint64_t chargedBytes = admissionBytes + (overlay.imageUri.empty() ? 0 : 128ull * 1024 * 1024);
+    // W6 fix round 2: a crawl that can never fit beside a resident graphic fails now, with its reason, instead of waiting forever.
+    // Final review I3: a crawl already on Program (a compatible prepared picture) keeps drawing that picture and the resize is
+    // refused loudly, the same way a failed scale retains the accepted raster; Program never loses it without an operator action.
+    if (overlay.graphicsTemplate && overlay.graphicsTemplate->definition &&
+        overlay.graphicsTemplate->definition->motionSummary().crawl && chargedBytes >= kPreparationBudgetBytes) {
+      lastState_ = "failed"; failedThisFrame_ = true;
+      const auto& reason = crawlRefusalWarning(graphics::crawlItemCount(*overlay.graphicsTemplate), chargedBytes, compatible);
+      if (!compatible) { activeLease_.reset(); setWarning(reason); return nullptr; }
+      activeLease_ = std::static_pointer_cast<const Cache::Result>(prepared->native);
+      activeResource_ = prepared;
+      activeDevice_ = key.device; activeSignature_ = key.signature;
+      activeContentHash_ = overlay.graphicsContentHash; activeHasContentHash_ = overlay.hasGraphicsContentHash;
+      activeWidth_ = width; activeHeight_ = height;
+      setWarning(reason);
+      return activeLease_ && activeLease_->asset ? activeLease_->asset->view.get() : nullptr;
+    }
+    activeLease_ = cache_.findOrRequest(key, std::move(request), chargedBytes, preparationSlot);
   }
   const bool failedScale = activeLease_ && !activeLease_->asset && compatible;
   const std::string scaleWarning = failedScale ? activeLease_->warning : "";

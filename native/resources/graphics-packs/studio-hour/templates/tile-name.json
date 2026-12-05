@@ -1,0 +1,148 @@
+{
+ "schemaVersion": 1,
+ "templateId": "studio-hour-tile-name",
+ "templateVersion": 1,
+ "name": "Studio Hour tile name",
+ "family": "lower-third",
+ "canvas": {
+  "width": 1920,
+  "height": 1080
+ },
+ "bounds": {
+  "width": 560,
+  "height": 92
+ },
+ "brandTokens": [
+  "brand.accent",
+  "brand.onPrimary",
+  "brand.onPrimaryMuted",
+  "brand.surface"
+ ],
+ "fields": [
+  {
+   "id": "name",
+   "type": "string",
+   "default": "Ada Otieno",
+   "bindable": true,
+   "maxLength": 128,
+   "required": true
+  },
+  {
+   "id": "title",
+   "type": "string",
+   "default": "Head of Engineering",
+   "bindable": true,
+   "maxLength": 128
+  }
+ ],
+ "layers": [
+  {
+   "id": "band",
+   "type": "rect",
+   "x": 0,
+   "y": 0,
+   "width": 560,
+   "height": 92,
+   "fill": {
+    "token": "brand.surface"
+   }
+  },
+  {
+   "id": "rule",
+   "type": "rect",
+   "x": 0,
+   "y": 58,
+   "width": 560,
+   "height": 4,
+   "fill": {
+    "token": "brand.accent"
+   },
+   "animations": {
+    "in": {
+     "type": "reveal",
+     "startMs": 0,
+     "durationMs": 300,
+     "easing": "expo-out",
+     "direction": "left",
+     "feather": 24
+    },
+    "out": {
+     "type": "reveal",
+     "startMs": 0,
+     "durationMs": 200,
+     "easing": "ease-in",
+     "direction": "left",
+     "feather": 24
+    }
+   }
+  },
+  {
+   "id": "name-text",
+   "type": "text",
+   "x": 24,
+   "y": 6,
+   "width": 520,
+   "height": 55,
+   "text": {
+    "field": "name"
+   },
+   "font": "Barlow Condensed",
+   "fontSize": 46,
+   "fontWeight": 700,
+   "lineHeight": 1.2,
+   "color": {
+    "token": "brand.onPrimary"
+   },
+   "align": "left",
+   "maxLines": 1,
+   "overflow": "ellipsis"
+  },
+  {
+   "id": "title-text",
+   "type": "text",
+   "x": 24,
+   "y": 64,
+   "width": 520,
+   "height": 24,
+   "text": {
+    "field": "title"
+   },
+   "font": "Barlow",
+   "fontSize": 19,
+   "fontWeight": 600,
+   "lineHeight": 1.2,
+   "color": {
+    "token": "brand.onPrimaryMuted"
+   },
+   "align": "left",
+   "maxLines": 1,
+   "overflow": "ellipsis",
+   "textTransform": "uppercase",
+   "letterSpacing": 0.1,
+   "collapseWhenEmpty": true
+  }
+ ],
+ "animations": {
+  "in": {
+   "type": "fade",
+   "durationMs": 200,
+   "easing": "ease-out"
+  },
+  "out": {
+   "type": "fade",
+   "durationMs": 200,
+   "easing": "ease-in"
+  }
+ },
+ "defaultPlacement": {
+  "anchor": "lower-left",
+  "x": 16,
+  "y": -16,
+  "scale": 1
+ },
+ "metadata": {
+  "pack": "studio-hour",
+  "generator": "scripts/graphics/generate-style-packs.py",
+  "tileName": "full"
+ }
+}

@@ -19,6 +19,8 @@ public static class LiveProductionSync
         public bool IsActiveSpeaker { get; init; }
         public bool IsScreenSharing { get; init; }
         public bool IsMuted { get; init; }
+        /// <summary>The CoreVideo user's own Zoom video (the SDK's <c>is_me</c>).</summary>
+        public bool IsMe { get; init; }
         public string HealthLabel { get; init; } = "live";
         public string? PersistentId { get; init; }
         public long SourceGeneration { get; init; }
@@ -160,6 +162,7 @@ public static class LiveProductionSync
                     IsActiveSpeaker = isActiveSpeaker,
                     IsScreenSharing = participant.SharingScreen == true,
                     IsMuted = participant.Muted == true,
+                    IsMe = participant.IsMe == true,
                     HealthLabel = healthLabel,
                     PersistentId = string.IsNullOrWhiteSpace(participant.PersistentId)
                         ? null
@@ -552,14 +555,14 @@ public static class LiveProductionSync
     }
 
     /// <summary>
-    /// The feed-health label for a raw participant: "video-off" when the camera is off, else the
+    /// The feed-health label for a raw participant: "video-off" until the SDK confirms video is on, else the
     /// network-quality label. Public so the spine payload's live-roster path uses the SAME
     /// mapping (#478: it used to pass raw NetworkQuality, so a camera-off guest read as
     /// video-on and was handed a video subscription).
     /// </summary>
     public static string NormalizeFeedHealthLabel(RawParticipantEvent participant)
     {
-        if (participant.VideoOn == false)
+        if (participant.VideoOn != true)
         {
             return "video-off";
         }

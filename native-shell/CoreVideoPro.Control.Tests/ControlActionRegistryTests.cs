@@ -15,6 +15,18 @@ public sealed class ControlActionRegistryTests
     }
 
     [Fact]
+    public void RegistryExposesUiEditOpenAndBack()
+    {
+        var open = Assert.Single(ControlActionRegistry.Actions, a => a.Id == "ui.edit.open");
+        var p = Assert.Single(open.Params);
+        Assert.Equal("target", p.Name);
+        Assert.Equal(ControlParamType.String, p.Type);
+        Assert.True(p.Required);
+        var back = Assert.Single(ControlActionRegistry.Actions, a => a.Id == "ui.edit.back");
+        Assert.Empty(back.Params);
+    }
+
+    [Fact]
     public void Actions_HaveUniqueDotNamespacedIds()
     {
         var ids = ControlActionRegistry.Actions.Select(a => a.Id).ToList();
@@ -225,6 +237,81 @@ public sealed class ControlActionRegistryTests
         // Existing graphics ids are untouched.
         foreach (var id in new[] { "graphics.lowerThird.toggle", "graphics.lowerThird.set", "graphics.instance.cue", "graphics.cue.action" })
             Assert.True(ControlActionRegistry.Contains(id), id);
+    }
+
+    [Fact]
+    public void RegistryExposesTheFiveNewGraphicsIds()
+    {
+        var s = ControlParamType.String;
+        void Params(string id, params (string Name, ControlParamType Type, bool Required)[] expected)
+        {
+            Assert.True(ControlActionRegistry.TryGet(id, out var action), $"missing action {id}");
+            Assert.Equal(expected, action.Params.Select(p => (p.Name, p.Type, p.Required)).ToArray());
+        }
+        Params("graphics.row.toggle", ("rowId", s, true), ("sourceId", s, false));
+        Params("graphics.row.update", ("rowId", s, true));
+        Params("graphics.palette.updateOnAir");
+        Params("graphics.layout.cancel");
+        Params("graphics.data.publish", ("rowId", s, true));
+        Assert.False(ControlActionRegistry.TryBind("graphics.row.update", System.Array.Empty<object?>(), out _, out var error));
+        Assert.Contains("rowId", error);
+    }
+
+    [Fact]
+    public void RegistryExposesTheTiesId()
+    {
+        var s = ControlParamType.String;
+        Assert.True(ControlActionRegistry.TryGet("graphics.playlist.ties.set", out var action), "missing action graphics.playlist.ties.set");
+        Assert.Equal([("rowId", s, true), ("mode", s, false), ("sceneIds", s, false)], action.Params.Select(p => (p.Name, p.Type, p.Required)).ToArray());
+        var ids = ControlActionRegistry.Actions.Select(a => a.Id).ToList();
+        Assert.Equal(ids.IndexOf("graphics.playlist.slot.set") + 1, ids.IndexOf("graphics.playlist.ties.set"));
+        // An untie needs only the row: mode and sceneIds are optional.
+        Assert.True(ControlActionRegistry.TryBind("graphics.playlist.ties.set", new object?[] { "title" }, out _, out _));
+        Assert.False(ControlActionRegistry.TryBind("graphics.playlist.ties.set", Array.Empty<object?>(), out _, out _));
+    }
+
+    [Fact]
+    public void RegistryExposesTheSlotIds()
+    {
+        var s = ControlParamType.String; var b = ControlParamType.Bool;
+        void Params(string id, params (string Name, ControlParamType Type, bool Required)[] expected)
+        {
+            Assert.True(ControlActionRegistry.TryGet(id, out var action), $"missing action {id}");
+            Assert.Equal(expected, action.Params.Select(p => (p.Name, p.Type, p.Required)).ToArray());
+        }
+        Params("graphics.playlist.slot.set", ("rowId", s, true), ("slot", s, false), ("stack", b, false));
+        Params("graphics.slots.settings.set", ("replaceTiming", s, true), ("lowerThirdSuspendsTileNames", b, true));
+        // The slot ids sit right after graphics.playlist.hotkey.set in the registry (manifest order).
+        var ids = ControlActionRegistry.Actions.Select(a => a.Id).ToList();
+        var hotkey = ids.IndexOf("graphics.playlist.hotkey.set");
+        Assert.Equal(["graphics.playlist.slot.set", "graphics.playlist.ties.set", "graphics.slots.settings.set"], ids.Skip(hotkey + 1).Take(3));
+        Assert.True(ControlActionRegistry.TryBind("graphics.playlist.slot.set", new object?[] { "guest" }, out var bound, out _));
+        Assert.Equal("guest", bound[0]); Assert.Null(bound[1]); Assert.Null(bound[2]);
+        Assert.False(ControlActionRegistry.TryBind("graphics.slots.settings.set", new object?[] { "wait" }, out _, out var error));
+        Assert.Contains("lowerThirdSuspendsTileNames", error);
+    }
+
+    [Fact]
+    public void RegistryExposesShowExportAndImport()
+    {
+        var s = ControlParamType.String; var b = ControlParamType.Bool;
+        void Params(string id, params (string Name, ControlParamType Type, bool Required)[] expected)
+        {
+            Assert.True(ControlActionRegistry.TryGet(id, out var action), $"missing action {id}");
+            Assert.Equal(expected, action.Params.Select(p => (p.Name, p.Type, p.Required)).ToArray());
+        }
+        Params("graphics.show.export", ("fileName", s, false), ("showName", s, false), ("rowIds", s, false), ("withoutFonts", b, false));
+        Params("graphics.show.import", ("path", s, true), ("apply", b, false), ("packageSha256", s, false), ("choicesJson", s, false));
+        var ids = ControlActionRegistry.Actions.Select(a => a.Id).ToList();
+        Assert.Equal(["graphics.slots.settings.set", "graphics.show.export", "graphics.show.import"], ids.Skip(ids.IndexOf("graphics.slots.settings.set")).Take(3));
+        Assert.True(ControlActionRegistry.TryGet("graphics.show.export", out var export));
+        Assert.Equal("Export show graphics", export.Title);
+        Assert.Equal("Write the show's graphics to a .cvpgraphics file in the graphics folder's exports and return its path. Fonts and sign-ins are never included. Program is unchanged.", export.Description);
+        Assert.True(ControlActionRegistry.TryGet("graphics.show.import", out var import));
+        Assert.Equal("Import show graphics", import.Title);
+        Assert.Equal("Preview a .cvpgraphics file from the exports folder (default) or apply it with per-item choices. Apply needs the packageSha256 from the preview, backs up the current show graphics first, and never changes Program.", import.Description);
+        Assert.False(ControlActionRegistry.TryBind("graphics.show.import", Array.Empty<object?>(), out _, out _));
+        Assert.True(ControlActionRegistry.TryBind("graphics.show.export", Array.Empty<object?>(), out _, out _));
     }
 
     [Fact]

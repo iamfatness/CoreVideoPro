@@ -164,4 +164,16 @@ public sealed class MediaBinServiceTests : IDisposable
 
     private static readonly byte[] ValidPng = Convert.FromBase64String(
         "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=");
+
+    // Final review I6: the outputs drill stages its motion clip into an isolated media bin, never the owner's.
+    [Fact]
+    public void TheMediaBinOverrideReplacesTheOwnersFolder()
+    {
+        var local = Path.Combine(Path.GetTempPath(), "fake-local");
+        Assert.Equal(Path.Combine(local, "CoreVideoPro", "media"), MediaBinClassifier.ResolveDefaultMediaRoot(null, local));
+        Assert.Equal(Path.Combine(local, "CoreVideoPro", "media"), MediaBinClassifier.ResolveDefaultMediaRoot("  ", local));
+        var isolated = Path.Combine(Path.GetTempPath(), "drill", "media");
+        Assert.Equal(isolated, MediaBinClassifier.ResolveDefaultMediaRoot(isolated, local));
+        Assert.Equal("COREVIDEO_MEDIA_BIN_DIR", MediaBinClassifier.MediaRootVariable);
+    }
 }

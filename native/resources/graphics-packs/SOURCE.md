@@ -101,3 +101,23 @@ A pack with two families carries both licence texts, verbatim, one after the oth
 | minimal-line/fonts/Inter-Italic.ttf | bbc051dd204b5019a1aa0bc0ae2aa8a05ab13e7a3f979fa357631dc7feb6833a | https://github.com/rsms/inter/releases/download/v4.1/Inter-4.1.zip (extras/ttf/Inter-Italic.ttf) |
 | minimal-line/fonts/Inter-Bold.ttf | 288316099b1e0a47a4716d159098005eef7c0066921f34e3200393dbdb01947f | https://github.com/rsms/inter/releases/download/v4.1/Inter-4.1.zip (extras/ttf/Inter-Bold.ttf) |
 | minimal-line/fonts/OFL.txt | 262481e844521b326f5ecd053e59b98c8b2da78c8ee1bdbb6e8174305e54935a | licence text, verbatim |
+
+## studio-hour
+
+Task 8.2 (owner ruling 2026-12-03). Fetched on 2026-12-03 and checked byte for byte against the upstream commit: each file's git blob
+hash equals the blob at the named commit (GitHub contents API), the same commit the other google/fonts packs use.
+`BarlowCondensed-Bold.ttf` is byte-identical to sports-kinetic's copy. The two families' upstream licence files
+(`ofl/barlowcondensed/OFL.txt` and `ofl/barlow/OFL.txt`) are byte-identical (blob `2f22ba6ca4dbc12145ae40b14c3368f387cba0e2`, both
+"Copyright 2017 The Barlow Project Authors"), so the pack's `OFL.txt` is that one text, verbatim, once.
+
+- Source: https://github.com/google/fonts at `5026800714d07231937d92eb4cceabf06e05d74e`
+- Licence: SIL Open Font License 1.1; copyright notices in `studio-hour/fonts/OFL.txt`
+
+| file | SHA-256 | from |
+|---|---|---|
+| studio-hour/fonts/BarlowCondensed-Medium.ttf | 262bd143292ce479ee0cd09a42b47ab173fca8e9c6eb5ed0b5c8a845bc371d17 | https://raw.githubusercontent.com/google/fonts/5026800714d07231937d92eb4cceabf06e05d74e/ofl/barlowcondensed/BarlowCondensed-Medium.ttf |
+| studio-hour/fonts/BarlowCondensed-SemiBold.ttf | 7b619d14bc2327509a9ef32b0890f709626f7ecc9ff61191c2a4314c5499d2d9 | https://raw.githubusercontent.com/google/fonts/5026800714d07231937d92eb4cceabf06e05d74e/ofl/barlowcondensed/BarlowCondensed-SemiBold.ttf |
+| studio-hour/fonts/BarlowCondensed-Bold.ttf | e476562ec9c1e16cf16475895b511f08c804f438cc9a9f80a44ea50a0eeb5b65 | https://raw.githubusercontent.com/google/fonts/5026800714d07231937d92eb4cceabf06e05d74e/ofl/barlowcondensed/BarlowCondensed-Bold.ttf |
+| studio-hour/fonts/Barlow-Medium.ttf | f8906f762cb73dca441da034bc363b2d8e2e68bc10d5c05e58717646c20cc4b4 | https://raw.githubusercontent.com/google/fonts/5026800714d07231937d92eb4cceabf06e05d74e/ofl/barlow/Barlow-Medium.ttf |
+| studio-hour/fonts/Barlow-SemiBold.ttf | 86577cb32f8abe3673db53ca0f4221e6856751a4f6730c867e00f720f8bb1fc5 | https://raw.githubusercontent.com/google/fonts/5026800714d07231937d92eb4cceabf06e05d74e/ofl/barlow/Barlow-SemiBold.ttf |
+| studio-hour/fonts/OFL.txt | 186d750eb496a4c17a76385f82be6aea2ac1cf2de074a811d63786cf374ea73f | licence text, verbatim (https://raw.githubusercontent.com/google/fonts/5026800714d07231937d92eb4cceabf06e05d74e/ofl/barlow/OFL.txt) |

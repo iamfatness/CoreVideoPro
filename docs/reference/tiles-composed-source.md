@@ -201,6 +201,25 @@ staying live across many ticks keeps the SAME registry identity — pinned by
 guard works" from "every tick refuses `Conflict` while quietly taking the
 registry mutex 60x/s").
 
+> **Retired by P4 (2026-11, ruling 10).** The per-tile name line below is no longer reachable from the shell. "Name each tile" is
+> now the Tile names row (graphics rail). `scene.tiles.names.set` keeps its id; the switch means exactly "a cut into this scene enters
+> the Tile names row", which only an "Only in" row that lists the scene does (an untied row, which is manual Show only, and an
+> "All except" row read off in every scene). On adds the scene to the row's Only ties (creating the row when absent; an untied or
+> All except row becomes Only this scene, nothing wider); off removes it (the last one leaves the row untied). The operator's action
+> also turns the scene's old `NameEachTile` off. `previewTilesNamesOn` reads the same state.
+> Solo names (2026-11-30): the switch is now titled "Name people on screen", is also a check item on every scene's menu, and
+> `scene.tiles.names.set` acts on any Preview scene (a solo shot's person gets the full plate in the frame's lower third); see
+> "Solo shots" in `graphics-playout.md`.
+> A one-time, flag-guarded migration (`NameEachTileMigrated`, `TileNamesSceneMigrationRunner`, backup tag `pre-name-each-tile`, one
+> document write, logged in `launch.log`, not run on a read-only EngineHost console) turns each scene that had the option on into a
+> tie. An untied ("All scenes") Tile names row enters on no cut, so it becomes "Only in" the migrated scenes, and the Manage notice
+> and launch.log say so; an "All except" row is skipped with a note. The old line is turned off after that, on every launch, only
+> where a cut would enter the row and it cannot change Program by itself: the scene on Program keeps it until Program leaves the
+> scene or Tile names plates are on Program, and the operator's Tile names Show (Program scene) or Cue (Preview scene) turns it off
+> and sends the scene to the core BEFORE the plates are triggered (no frame has both; if that update fails the Show is refused).
+> A scene under an "All except" row keeps it until the operator uses the switch. The core's `tile-name:` emission and `style.nameEachTile`
+> stay in code, unreachable by new shows; deleting them is a cleanup. The rest of this section is history.
+
 # Per-tile name line, "Name each tile" (#1073, 2026-10-31)
 
 Owner request (live show, 2026-10-31): "a lower third for each person in a
@@ -272,10 +291,20 @@ the tiles themselves. A shown/suppressed flip (a tile crossing the threshold
 during a reflow) still appears or disappears with the reflow rather than
 animating; that is a known, accepted pop.
 
+**Smart tile plates (graphics operate P4) ride the wall the same way, minus
+the scale.** A graphics layer whose `graphicsTileLayerId` starts `tile:` is a
+plate placed by `GraphicsInstances::append` against the member's SETTLED
+rect. `applyLatest` moves it with `followTilePlate` (offset from the anchored
+corner, or centre on a centred axis, kept) and multiplies its opacity by the
+tile's alpha, but never resizes it: its raster is prepared at one size and
+the compositors (D3D11 and Metal) gain no new field (P4 ruling 3). For one
+wall animation a plate can overhang a tile that is growing in; it is faded by
+that tile's alpha meanwhile. See `docs/reference/graphics-playout.md`.
+
 **While a raster is preparing, the previous one is drawn, never a bare bar.**
 The overlay raster cache keys on band PIXEL SIZE, so one reflow resizes every
 band and sends every name back to "preparing" at once, and the raster queue
-is bounded (one serial worker, 32 queued, 64 resident). `holdLastRaster` on
+is bounded (one serial worker, 32 queued, 128 resident). `holdLastRaster` on
 `CompositorOverlayContent` (set only for name lines) makes
 `D3D11CompositorAdapter::drawOverlayLayer` keep the last ready raster per
 resolved layer id (`compositor/OverlayRasterRetention.h`, pruned after 120

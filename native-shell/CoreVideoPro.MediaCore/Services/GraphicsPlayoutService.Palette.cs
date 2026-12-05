@@ -14,16 +14,22 @@ public sealed partial class GraphicsPlayoutService
     public IReadOnlyDictionary<string, string>? DesiredPalette(NativeGraphicsInstance instance)
     {
         if (RowOf(instance.InstanceId) is not { } row) return null;
-        var templateId = row.Image?.TemplateId ?? row.TemplateId;
+        var templateId = IsTileNamesRow(row) ? instance.TemplateId : row.Image?.TemplateId ?? row.TemplateId; // a plate's own pack template
         if (templateId.Length == 0 || !GraphicsPaletteMigration.Declarative(templateId) || !GraphicsPaletteMigration.Declarative(instance.TemplateId)) return null;
-        return _library.EffectivePalette.Resolve(row.BrandOverrides);
+        return RowPalette(row);
     }
+
+    /// <summary>The resolved palette a row's instances carry (row override -> show palette). A Tile names row's plates use
+    /// <see cref="GraphicsTileNames.PlatePalette"/>: its customised style's colours when that is its look, and every plate colour at least
+    /// 25 % opaque (Task 8.1 and fix round 1, I1).</summary>
+    private IReadOnlyDictionary<string, string> RowPalette(GraphicsPlaylistRow row) =>
+        IsTileNamesRow(row) ? GraphicsTileNames.PlatePalette(_library.EffectivePalette, row, _observe()?.TemplateSummary ?? [], Playlist)
+            : _library.EffectivePalette.Resolve(row.BrandOverrides);
 
     /// <summary>Playlist graphics on Program whose Program revision was drawn with a different
     /// palette than the one they would get now. Native truth only (<c>programPalette</c>).</summary>
     public IReadOnlyList<NativeGraphicsInstance> PaletteStaleOnAir(NativeGraphicsState? state = null) =>
-        (state ?? _observe())?.Instances.Where(i => IsOnProgram(i) && DesiredPalette(i) is { } want &&
-            !GraphicsPalette.SameResolved(GraphicsPalette.FromWire(i.ProgramPalette), want)).ToArray() ?? [];
+        (state ?? _observe())?.Instances.Where(PaletteStale).ToArray() ?? [];
 
     /// <summary>Re-cue every ordinary playlist cue whose cue revision has an older palette, so
     /// Preview shows the new colours now. Layout-owned cues are guarded by their Take and are left

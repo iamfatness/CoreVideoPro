@@ -1,6 +1,7 @@
 using System.Threading.Tasks;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using CoreVideoPro.Control;
 using CoreVideoPro.WinUI.Services;
 
 namespace CoreVideoPro.WinUI.ViewModels;
@@ -42,7 +43,12 @@ public sealed partial class OhgShowViewModel
 
     public string? QuestionText => Current?.Overlays.QuestionText;
     public string? QuestionAsker => Current?.Overlays.QuestionAsker;
-    public bool HeadlineVisible => Current?.Overlays.HeadlineVisible ?? false;
+    /// <summary>The headline's ON AIR tag: the Headline row's REAL state when the rail rows are attached (fix round 1: the
+    /// engine's request flag is not what is on Program); the engine's flag only without rows (tests, no Studio).</summary>
+    public bool HeadlineVisible => FeedRows is { } rows ? rows.IsOnAir(HeadlineFeedId) : Current?.Overlays.HeadlineVisible ?? false;
+
+    /// <summary>Re-read the rows' on-air state (raised by the composition root when the graphics strip changes).</summary>
+    public void NotifyFeedRowsChanged() => _marshal(() => OnPropertyChanged(nameof(HeadlineVisible)));
 
     // ── apply hook (Task 3's Apply calls this after every applied snapshot) ────────────
 
@@ -76,9 +82,24 @@ public sealed partial class OhgShowViewModel
 
     // ── headline commands ───────────────────────────────────────────────────────────────
 
+    /// <summary>P1 Task 12: the rail rows behind Question / Headline In and Out. Null (tests, no Studio) = the old engine
+    /// actions. Set by the composition root when it attaches this view model.</summary>
+    public IOhgFeedRows? FeedRows { get; set; }
+
+    private const string QuestionFeedId = "ohg.question", HeadlineFeedId = "ohg.headline";
+
+    private async Task<bool> TryRowsAsync(string feed, bool show)
+    {
+        if (FeedRows is not { } rows) return false;
+        var refusal = show ? await rows.ShowAsync(feed).ConfigureAwait(false) : await rows.HideAsync(feed).ConfigureAwait(false);
+        ReportResult(refusal is null ? ControlInvokeResult.Success : ControlInvokeResult.Fail(refusal));
+        return true;
+    }
+
     [RelayCommand]
     private async Task HeadlineInAsync()
     {
+        if (await TryRowsAsync(HeadlineFeedId, show: true).ConfigureAwait(false)) return;
         var (id, args) = OhgActionArgs.HeadlineIn();
         var result = await _invoker.InvokeAsync(id, args).ConfigureAwait(false);
         ReportResult(result);
@@ -87,6 +108,7 @@ public sealed partial class OhgShowViewModel
     [RelayCommand]
     private async Task HeadlineOutAsync()
     {
+        if (await TryRowsAsync(HeadlineFeedId, show: false).ConfigureAwait(false)) return;
         var (id, args) = OhgActionArgs.HeadlineOut();
         var result = await _invoker.InvokeAsync(id, args).ConfigureAwait(false);
         ReportResult(result);
@@ -113,6 +135,7 @@ public sealed partial class OhgShowViewModel
     [RelayCommand]
     private async Task QuestionInAsync()
     {
+        if (await TryRowsAsync(QuestionFeedId, show: true).ConfigureAwait(false)) return;
         var (id, args) = OhgActionArgs.QuestionIn();
         var result = await _invoker.InvokeAsync(id, args).ConfigureAwait(false);
         ReportResult(result);
@@ -121,6 +144,7 @@ public sealed partial class OhgShowViewModel
     [RelayCommand]
     private async Task QuestionOutAsync()
     {
+        if (await TryRowsAsync(QuestionFeedId, show: false).ConfigureAwait(false)) return;
         var (id, args) = OhgActionArgs.QuestionOut();
         var result = await _invoker.InvokeAsync(id, args).ConfigureAwait(false);
         ReportResult(result);

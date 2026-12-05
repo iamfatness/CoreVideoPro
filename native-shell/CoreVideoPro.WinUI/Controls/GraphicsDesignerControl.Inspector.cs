@@ -187,6 +187,16 @@ public sealed partial class GraphicsDesignerControl
         fixedText.KeyDown += (_, e) => { if (e.Key == Windows.System.VirtualKey.Enter) { e.Handled = true; _pending.Clear(); CommitFixed(); } };
         fixedText.LostFocus += (_, _) => { if (_pending.Owner == id) _pending.Flush(); else CommitFixed(); };
         _layerBody.Children.Add(shows); _layerBody.Children.Add(fixedText);
+        if (layer.ShowsVariable is { } variableId) {
+            var editSample = SmallButton("Edit sample text");
+            ToolTipService.SetToolTip(editSample, $"Edit the sample for {variableId} wherever this design uses it.");
+            editSample.Click += (_, _) => {
+                SelectTab(layerTab: false);
+                _variables.EditTextSample(variableId);
+            };
+            _inspectorInputs.Add(editSample);
+            _layerBody.Children.Add(editSample);
+        }
 
         var typeface = Choice("Typeface", GraphicsDesignerModel.FontChoices(layer.FontChoice), layer.FontChoice);
         typeface.SelectionChanged += (_, _) => { if (!_loading && typeface.SelectedValue is string font && font != CurrentInspection()?.FontChoice) AfterSelectionChanged(() => Apply(s => GraphicsDesignerModel.SetTypeface(s, id, font))); };

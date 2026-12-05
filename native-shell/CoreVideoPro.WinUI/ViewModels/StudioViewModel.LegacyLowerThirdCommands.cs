@@ -1,67 +1,12 @@
 using CommunityToolkit.Mvvm.Input;
-using CoreVideoPro.WinUI.Models;
 namespace CoreVideoPro.WinUI.ViewModels;
 public sealed partial class StudioViewModel
 {
+    /// <summary>The Studio footer "Lower third" button: toggles the Graphics playlist's Guest row (graphics.lowerThird.toggle).
+    /// The legacy keyer, its Rebuild and its position/timing flyout were retired in 1.3 (P1 Task 10, #1166).</summary>
     [RelayCommand]
     private async Task ToggleProgramLowerThirdAsync()
     {
         await ApplyStudioLowerThirdIntentAsync(!LowerThirdIntentVisible);
     }
-
-    private void ToggleLegacyProgramLowerThird()
-    {
-        if (ProgramLowerThirdKey.IsVisible || ProgramLowerThirdEnabled)
-        {
-            ProgramLowerThirdEnabled = false;
-            _programLowerThirdAutomationSuppressed = true;
-            foreach (var graphic in Graphics.Where(graphic =>
-                graphic.Kind.Equals("lower-third", StringComparison.OrdinalIgnoreCase)))
-            {
-                graphic.Enabled = false;
-            }
-
-            CommandStatus = "Lower third keyed out";
-        }
-        else
-        {
-            if (ResolveProgramLowerThirdSource(ProgramSceneRoutes) is null)
-            {
-                CommandStatus = "Lower third needs a program source";
-                OnPropertyChanged(nameof(StudioLowerThirdCompactStatus));
-                OnPropertyChanged(nameof(StudioLowerThirdSourceLabel));
-                OnPropertyChanged(nameof(StudioLowerThirdToolTip));
-                return;
-            }
-
-            _programLowerThirdAutomationSuppressed = false;
-            ProgramLowerThirdEnabled = true;
-            CommandStatus = "Lower third keyed in";
-        }
-
-        OnPropertyChanged(nameof(EnabledGraphics));
-        RefreshProgramLowerThirdKeyPosition();
-        _ = TrySyncMediaCoreAsync();
-    }
-
-    [RelayCommand]
-    private void RebuildProgramLowerThird()
-    {
-        if(ManagedLowerThirdAuthority) {_ = ApplyManagedLowerThirdIntentAsync(true,true);return;}
-        if (ResolveProgramLowerThirdSource(ProgramSceneRoutes) is not { } source)
-        {
-            CommandStatus = "Lower third needs a program source";
-            OnPropertyChanged(nameof(StudioLowerThirdCompactStatus));
-            OnPropertyChanged(nameof(StudioLowerThirdSourceLabel));
-            OnPropertyChanged(nameof(StudioLowerThirdToolTip));
-            return;
-        }
-
-        _programLowerThirdAutomationSuppressed = false;
-        ProgramLowerThirdEnabled = true;
-        UpdateProgramLowerThirdKey(source, force: true);
-        CommandStatus = "Lower third rebuilt";
-        _ = TrySyncMediaCoreAsync();
-    }
-
 }

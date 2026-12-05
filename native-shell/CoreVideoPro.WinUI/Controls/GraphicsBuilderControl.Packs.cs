@@ -35,6 +35,103 @@ public sealed partial class GraphicsBuilderControl
     private string _styleId = "", _stylesSignature = "", _styleTemplateKey = "";
     private bool _packMotion;
 
+    // ---- Tile names editor (owner requirement 2026-11-30) ------------------------------------
+    // Opened only for the Tile names row: its looks are the packs' tile name plates, and its knobs are the ones a plate honours
+    // (GraphicsTileNamesLook): colours by role, the plate's place inside the tile, its size, and motion.
+    private Button _tileNamesTile = null!;
+    private readonly StackPanel _tilePlacement = new() { Spacing = 6, Margin = new Thickness(0, 6, 0, 0), Visibility = Visibility.Collapsed };
+    // Short words on the buttons (Left / Centre / Right) beside a Top / Bottom label, so the six fit the 300 px inspector; the automation
+    // name is the full place ("Top right").
+    private readonly ToggleButton[] _tilePositionButtons = GraphicsTileNamesLook.PositionChoices.Select(c => Segment(c.Label.Split(' ')[1] is var w ? char.ToUpperInvariant(w[0]) + w[1..] : c.Label, c.Id)).ToArray();
+    private readonly ToggleButton[] _tileSizeButtons = GraphicsTileNamesLook.SizeChoices.Select(c => Segment(c.Label, c.Id)).ToArray();
+    private bool TileMode => _kindId == GraphicsBuilder.TileNamesKind.Id;
+
+    // ---- Designing tile names (W3) -----------------------------------------------------------
+    // The look editor's way into the Designer (Design tile names…) and, on a row with designed plates, what picking a look does.
+    private StackPanel _lookStep = null!;
+    private readonly StackPanel _tileDesignEntry = new() { Spacing = 6, Visibility = Visibility.Collapsed };
+    private readonly Button _designTileNames = StudioBrushes.AccentButton(GraphicsTileNamesLook.DesignTileNames);
+    private readonly TextBlock _tileDesignLine = Note("");
+    private readonly TextBlock _startFromLookNote = Note(GraphicsTileNamesLook.StartFromLookNote);
+
+    private FrameworkElement BuildTileNamesDesignEntry()
+    {
+        _designTileNames.HorizontalAlignment = HorizontalAlignment.Stretch;
+        AutomationProperties.SetAutomationId(_designTileNames, "BuilderTileNamesDesignButton");
+        AutomationProperties.SetName(_designTileNames, "Design tile names");
+        ToolTipService.SetToolTip(_designTileNames, "Design the plate yourself in the Designer: a full plate for big tiles and a compact one for small tiles, starting from this look.");
+        _designTileNames.Click += async (_, _) => await DesignTileNamesAsync();
+        _tileDesignEntry.Children.Add(_designTileNames); _tileDesignEntry.Children.Add(_tileDesignLine);
+        _startFromLookNote.Tag = "tile-names-start-from-look-note"; _startFromLookNote.Visibility = Visibility.Collapsed;
+        _startFromLookNote.Foreground = StudioBrushes.Text;
+        return _tileDesignEntry;
+    }
+
+    /// <summary>In the Tile names editor: the Design tile names… entry, the looks heading "Start from a look", and (on a row with designed
+    /// plates) the note that picking a look replaces them. Written in place.</summary>
+    private void RefreshTileNamesDesignEntry()
+    {
+        var tile = TileMode;
+        var designed = tile && Rows.FirstOrDefault(r => r.Id == _editingRowId) is { } row && GraphicsTileNamesLook.HasDesignedPlates(row);
+        var entry = tile ? Visibility.Visible : Visibility.Collapsed;
+        if (_tileDesignEntry.Visibility != entry) _tileDesignEntry.Visibility = entry;
+        var line = designed ? "This row uses your designed plates."
+            : "Or design the full and compact plates yourself, starting from this look.";
+        if (_tileDesignLine.Text != line) _tileDesignLine.Text = line;
+        var note = designed ? Visibility.Visible : Visibility.Collapsed;
+        if (_startFromLookNote.Visibility != note) _startFromLookNote.Visibility = note;
+        var heading = (TextBlock)_lookStep.Children[1];
+        var text = tile ? GraphicsTileNamesLook.StartFromLookHeading.ToUpperInvariant() : "PICK A STYLE";
+        if (heading.Text != text) { heading.Text = text; AutomationProperties.SetName(heading, tile ? GraphicsTileNamesLook.StartFromLookHeading : "Pick a style"); }
+    }
+
+    /// <summary>Design tile names… from the look editor. Unsaved look changes would be lost when the Designer takes the private draft, so
+    /// they are refused with the way out instead.</summary>
+    private async Task DesignTileNamesAsync()
+    {
+        if (_attached is not { } studio) return;
+        if (_dirty) { _status.Text = "Your look changes are not saved. Save changes first, then Design tile names…."; return; }
+        var result = await studio.OpenTileNamesDesignAsync();
+        if (!result.Ok) _status.Text = result.Message;
+    }
+
+    private static System.Text.Json.JsonElement TileSample() =>
+        System.Text.Json.JsonSerializer.SerializeToElement(new Dictionary<string, string> { ["name"] = "Ada Otieno", ["title"] = "Head of Engineering" });
+
+    private FrameworkElement BuildTilePlacement()
+    {
+        _tilePlacement.Children.Add(new TextBlock { Text = "PLACE IN THE TILE", FontSize = 10, CharacterSpacing = 160, FontFamily = StudioBrushes.Mono, Foreground = StudioBrushes.Muted });
+        foreach (var (word, buttons) in new[] { ("Top", _tilePositionButtons[3..]), ("Bottom", _tilePositionButtons[..3]) }) {
+            var line = new Grid { ColumnSpacing = 8 };
+            line.ColumnDefinitions.Add(new() { Width = new GridLength(52) }); line.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
+            line.Children.Add(new TextBlock { Text = word, FontSize = 12, Foreground = StudioBrushes.Text, VerticalAlignment = VerticalAlignment.Center });
+            var segments = SegmentRow(buttons); Grid.SetColumn(segments, 1); line.Children.Add(segments);
+            _tilePlacement.Children.Add(line);
+        }
+        for (var i = 0; i < _tilePositionButtons.Length; i++) AutomationProperties.SetName(_tilePositionButtons[i], GraphicsTileNamesLook.PositionChoices[i].Label);
+        var sizeRow = new Grid { ColumnSpacing = 8 };
+        sizeRow.ColumnDefinitions.Add(new() { Width = GridLength.Auto }); sizeRow.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
+        sizeRow.Children.Add(new TextBlock { Text = "Size", FontSize = 12, Foreground = StudioBrushes.Text, VerticalAlignment = VerticalAlignment.Center });
+        var sizes = SegmentRow(_tileSizeButtons); Grid.SetColumn(sizes, 1); sizeRow.Children.Add(sizes);
+        _tilePlacement.Children.Add(sizeRow);
+        _tilePlacement.Children.Add(Note("Each plate sits in its person's tile, 16 px in from the edges. A tile too narrow for the full plate gets the compact one; under 90 px tall, none."));
+        foreach (var button in _tilePositionButtons) {
+            ToolTipService.SetToolTip(button, "Put each name plate at the " + AutomationProperties.GetName(button).ToLowerInvariant() + " of its tile.");
+            button.Click += (_, _) => ApplyTilePlacement(position: (string)button.Tag);
+        }
+        foreach (var button in _tileSizeButtons) button.Click += (_, _) => ApplyTilePlacement(size: (string)button.Tag);
+        return _tilePlacement;
+    }
+
+    private void ApplyTilePlacement(string? position = null, string? size = null)
+    {
+        if (_session is not { Busy: false, Draft: { } draft }) return;
+        var current = draft.Placement ?? _session.Template?.DefaultPlacement;
+        position ??= GraphicsTileNamesLook.PositionOf(current); size ??= GraphicsTileNamesLook.SizeOf(current);
+        _session.SetPlacement(GraphicsTileNamesLook.Placement(position, GraphicsTileNamesLook.SizeChoices.First(c => c.Id == size).Scale));
+        _dirty = true; RefreshPackControls(); RefreshSaveButton();
+    }
+
     private static ToggleButton Segment(string label, string id) => new() {
         Content = label, Tag = id, FontSize = 12, MinWidth = 0, Padding = new Thickness(10, 4, 10, 4), HorizontalAlignment = HorizontalAlignment.Stretch };
 
@@ -46,7 +143,7 @@ public sealed partial class GraphicsBuilderControl
         header.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
         header.Children.Add(Step("3", "PREVIEW"));
         var transport = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
-        transport.Children.Add(_playIn); transport.Children.Add(_playOutButton); transport.Children.Add(_loop);
+        transport.Children.Add(_editLayers); transport.Children.Add(_playIn); transport.Children.Add(_playOutButton); transport.Children.Add(_loop);
         AutomationProperties.SetName(_playIn, "Play in"); AutomationProperties.SetName(_playOutButton, "Play out"); AutomationProperties.SetName(_loop, "Loop preview");
         ToolTipService.SetToolTip(_playIn, "Play the entrance in the private preview, at the chosen speed. Nothing goes on air.");
         ToolTipService.SetToolTip(_playOutButton, "Play the exit in the private preview.");
@@ -166,10 +263,18 @@ public sealed partial class GraphicsBuilderControl
     private void RefreshPackControls()
     {
         var template = _session?.Template; var pack = template?.Pack is not null && Kind.Id != GraphicsBuilder.SponsorKindId;
-        _packPlacement.Visibility = pack ? Visibility.Visible : Visibility.Collapsed;
-        _placementRow.Visibility = _placementNote.Visibility = pack ? Visibility.Collapsed : Visibility.Visible;
+        var tile = TileMode;
+        _packPlacement.Visibility = pack && !tile ? Visibility.Visible : Visibility.Collapsed;
+        _placementRow.Visibility = _placementNote.Visibility = pack || tile ? Visibility.Collapsed : Visibility.Visible;
+        _tilePlacement.Visibility = tile ? Visibility.Visible : Visibility.Collapsed;
+        if (tile) {
+            var placed = GraphicsTileNamesLook.Normalize(_session?.Draft?.Placement ?? template?.DefaultPlacement);
+            foreach (var b in _tilePositionButtons) b.IsChecked = (string)b.Tag == placed.Anchor;
+            foreach (var b in _tileSizeButtons) b.IsChecked = (string)b.Tag == GraphicsTileNamesLook.SizeOf(placed);
+        }
         var family = CurrentPack;
-        var plain = pack && family is not null && template is not null && GraphicsBuilder.IsPlainLowerThird(template);
+        // A tile name plate has no sibling looks (Second line / Tag would leave the tile name looks): never offered in the Tile names editor.
+        var plain = !tile && pack && family is not null && template is not null && GraphicsBuilder.IsPlainLowerThird(template);
         _elements.Visibility = plain ? Visibility.Visible : Visibility.Collapsed;
         if (plain) {
             var two = GraphicsBuilder.HasSecondLine(template!); var tag = GraphicsBuilder.HasTag(template!);
@@ -182,7 +287,7 @@ public sealed partial class GraphicsBuilderControl
             foreach (var b in _positionButtons) b.IsChecked = (string)b.Tag == position;
             foreach (var b in _sizeButtons) b.IsChecked = (string)b.Tag == size;
         }
-        _addSpeaker.Visibility = Kind.Family == "lower-third" && template?.Fields.Any(f => f.Id == "name") == true ? Visibility.Visible : Visibility.Collapsed;
+        _addSpeaker.Visibility = !tile && Kind.Family == "lower-third" && template?.Fields.Any(f => f.Id == "name") == true ? Visibility.Visible : Visibility.Collapsed;
         var speakers = GraphicsBuilder.Speakers(_names.Text, NamesVariableIds());
         _speakers.Text = speakers.Count == 0 ? "" : "Speakers: " + string.Join(" · ", speakers);
         _speakers.Visibility = speakers.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
@@ -220,7 +325,7 @@ public sealed partial class GraphicsBuilderControl
     /// <summary>Safe area on: a placement outside graphics-safe (a drag, an old row) is pulled back in. Never mid-drag.</summary>
     private void SnapToSafeArea(bool force = false)
     {
-        if (_snapping || _session is not { Busy: false, Template: { Pack: not null } template, Draft.Placement: { IsValid: true } placement } || _safeArea.IsChecked != true ||
+        if (_snapping || TileMode || _session is not { Busy: false, Template: { Pack: not null } template, Draft.Placement: { IsValid: true } placement } || _safeArea.IsChecked != true ||
             !GraphicsBuilder.SnapsToSafeArea(template) || (_canvas.IsDragging && !force)) return;
         var (w, h) = GraphicsBuilder.BoundsOf(template);
         if (GraphicsBuilder.InsideSafeArea(placement, w, h)) return;

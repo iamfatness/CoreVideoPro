@@ -57,6 +57,10 @@ public static class ZoomCaptureSnapshotMerger
             RosterEpoch = capture.RosterEpoch,
             RosterRevision = capture.RosterRevision,
             ActiveSpeakerId = inMeeting ? capture.ActiveSpeakerId : null,
+            // Capture and spine rosters do not supply the compositor or its full session state.
+            // Keep a director acknowledgement only while the same meeting still owns it.
+            SpeakerControl = inMeeting && capture.RosterEpoch == baseSnapshot.RosterEpoch
+                ? baseSnapshot.SpeakerControl : null,
             Participants = inMeeting ? capture.Participants : [],
             SourceSnapshot = sourceSnapshot,
             CaptionTrack = captionTrack,
