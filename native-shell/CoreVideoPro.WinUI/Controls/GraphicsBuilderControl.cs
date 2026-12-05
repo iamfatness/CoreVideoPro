@@ -25,6 +25,9 @@ public sealed partial class GraphicsBuilderControl : UserControl
     private static readonly string[] HotkeyChoices = ["None", .. Enumerable.Range(1, 12).Select(n => "F" + n)];
     private static readonly (string Label, int Ms)[] PlayOutChoices = [("Stays until Hide", 0), ("8 seconds", 8000), ("15 seconds", 15000)];
 
+    private string? _pendingRowId;
+    private readonly TextBlock _rowLoadingNote = Note("");
+    private readonly StackPanel _rowLoading = new() { Spacing = 12, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, Visibility = Visibility.Collapsed };
     private readonly Grid _root = new() { ColumnSpacing = 16, RowSpacing = 12 };
     private readonly TextBlock _title = new() { Text = "Build a graphic", FontSize = 18, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Foreground = StudioBrushes.Text, VerticalAlignment = VerticalAlignment.Center };
     private readonly StackPanel _header = new() { Orientation = Orientation.Horizontal, Spacing = 10 };
@@ -95,7 +98,10 @@ public sealed partial class GraphicsBuilderControl : UserControl
         _editLayers.Click += (_, _) => {
             if (_attached is not { } studio || !_editLayers.IsEnabled) return;
             FlushFieldEdit();
-            studio.OpenBuilderDraftInDesigner(_editingRowId);
+            if (_session?.Draft?.Declarative == false && EditableQuestionLook() is { } questionLook &&
+                Rows.FirstOrDefault(r => r.Id == _editingRowId) is { } questionRow)
+                _session.BrowseRow(questionLook, questionRow);
+            if (_session?.TemplateDocument is not null) studio.OpenBuilderDraftInDesigner(_editingRowId);
         };
         var advanced = StudioBrushes.GhostButton("Cues & automation"); advanced.Click += (_, _) => { if (_attached is { } s) s.GraphicsDesignAdvanced = true; };
         AutomationProperties.SetName(advanced, "Cues & automation");
@@ -206,7 +212,15 @@ public sealed partial class GraphicsBuilderControl : UserControl
         _importCsv.Click += async (_, _) => await ImportCsvAsync();
         _debounce.Tick += (_, _) => FlushFieldEdit();
 
-        Content = _root; Padding = new Thickness(0, 4, 0, 0);
+        var back = StudioBrushes.GhostButton("Back to Manage");
+        back.Click += (_, _) => {
+            if (_attached is not { } studio) return;
+            SetPendingRow(null); studio.RequestedLayerRowId = null; studio.GraphicsDesignRowId = "";
+            studio.GraphicsMode = StudioViewModel.GraphicsModeManage;
+        };
+        _rowLoading.Children.Add(_rowLoadingNote); _rowLoading.Children.Add(back);
+        var surfaces = new Grid(); surfaces.Children.Add(_root); surfaces.Children.Add(_rowLoading);
+        Content = surfaces; Padding = new Thickness(0, 4, 0, 0);
         Loaded += (_, _) => Attach(); Unloaded += (_, _) => Detach();
         SizeChanged += (_, e) => Reflow(e.NewSize.Width);
     }
@@ -278,7 +292,7 @@ public sealed partial class GraphicsBuilderControl : UserControl
         else if (e.PropertyName == nameof(StudioViewModel.GraphicsDesignNotice) && _attached is { GraphicsDesignNotice.Length: > 0 } n) { _designStatus.Text = n.GraphicsDesignNotice; n.GraphicsDesignNotice = ""; RefreshDesigns(); }
         else if (e.PropertyName is nameof(StudioViewModel.ActiveTab) or nameof(StudioViewModel.IsOverlaysTab)) UpdatePreviewLease();
     }
-    private void OnSessionChanged(object? sender, EventArgs e) { SnapToSafeArea(); if (_hiddenRefresh.Defer()) return; RefreshAll(); RequestThumbnails(); UpdatePreviewLease(); }
+    private void OnSessionChanged(object? sender, EventArgs e) { RetryPendingRow(); SnapToSafeArea(); if (_hiddenRefresh.Defer()) return; RefreshAll(); RequestThumbnails(); UpdatePreviewLease(); }
     // A palette change raises PreviewChanged: the cards re-render in the new palette (slice 11).
     private void OnPreviewChanged(object? sender, EventArgs e) { if (_hiddenRefresh.Defer()) return; RefreshForm(); RefreshLooks(); RequestThumbnails(); UpdatePreviewLease(); RefreshTransport(); }
     // While the Designer or the Cues & automation workspace is the visible surface this control is collapsed and suspended:
@@ -286,7 +300,7 @@ public sealed partial class GraphicsBuilderControl : UserControl
     // only mark it stale. SnapToSafeArea still runs (it edits the draft). Shown again, it refreshes once.
     private GraphicsHiddenRefresh _hiddenRefresh = null!;
     private void CatchUpAfterHidden() { if (_session is null) return; RefreshAll(); RefreshTransport(); RequestThumbnails(); UpdatePreviewLease(); }
-    private void OnLibraryChanged(object? sender, EventArgs e) { RefreshYours(); RefreshDesigns(); }
+    private void OnLibraryChanged(object? sender, EventArgs e) { RetryPendingRow(); RefreshYours(); RefreshDesigns(); }
     private void RequestThumbnails()
     {
         // Keyed on the core epoch and the show palette: the cards are drawn in the palette, never static art.
@@ -313,10 +327,36 @@ public sealed partial class GraphicsBuilderControl : UserControl
         _formSignature = ""; RefreshAll();
     }
 
+    private void RetryPendingRow()
+    {
+        if (_pendingRowId is { } id && _attached?.IsGraphicsBuilderVisible == true) LoadRow(id);
+    }
+
+    private void SetPendingRow(string? rowId, string message = "")
+    {
+        _pendingRowId = rowId;
+        _rowLoadingNote.Text = message;
+        _rowLoading.Visibility = rowId is null ? Visibility.Collapsed : Visibility.Visible;
+        _root.Visibility = rowId is null ? Visibility.Visible : Visibility.Collapsed;
+    }
+
     private void LoadRow(string rowId)
     {
-        if (_session is null || Rows.FirstOrDefault(r => r.Id == rowId) is not { } row) { if (_attached is { } s) s.GraphicsDesignRowId = ""; return; }
+        if (_session is null) return;
+        if (Rows.FirstOrDefault(r => r.Id == rowId) is not { } row) {
+            SetPendingRow(rowId, _library?.Loaded == true ? "This graphic is no longer in the playlist." : "Loading the selected graphic…");
+            return;
+        }
         var kind = GraphicsBuilder.KindOf(row, _session.State);
+        var (lookId, lookVersion) = GraphicsTileNamesLook.EditorLook(row, _session.State?.TemplateSummary ?? [], Rows);
+        var template = _session.State?.Templates.FirstOrDefault(t => t.TemplateId == lookId && t.TemplateVersion == lookVersion);
+        if (kind.Id != GraphicsBuilder.SponsorKindId && (_session.Busy || template is null)) {
+            var missing = !_session.Busy && _session.State is { TemplatesComplete: true } && template is null;
+            SetPendingRow(rowId, missing ? $"{row.Name} uses an unavailable template ({lookId}, version {lookVersion})." : $"Loading the look for {row.Name}…");
+            return;
+        }
+        // BrowseRow notifies synchronously. Consume the pending request before it does.
+        SetPendingRow(null);
         _kindId = kind.Id; _editingRowId = row.Id; _sponsorPath = row.ImagePath ?? ""; _dirty = false; _operate.Visibility = Visibility.Collapsed; _status.Text = "";
         _loading = true;
         try {
@@ -325,10 +365,8 @@ public sealed partial class GraphicsBuilderControl : UserControl
             _hotkey.SelectedIndex = Math.Max(0, Array.IndexOf(HotkeyChoices, row.Hotkey));
             SetMotion(row.Motion); SetClock(row.Clock);
         } finally { _loading = false; }
-        // A Tile names row with no look of its own opens on the look it follows now (Task 8.1 fix round 1, M5).
-        var (lookId, lookVersion) = GraphicsTileNamesLook.EditorLook(row, _session.State?.TemplateSummary ?? [], Rows);
         _followedLook = row.Kind == GraphicsPlaylistRow.TileNames && row.TemplateId.Length == 0 ? (lookId, lookVersion) : null;
-        if (kind.Id != GraphicsBuilder.SponsorKindId && _session.State?.Templates.FirstOrDefault(t => t.TemplateId == lookId && t.TemplateVersion == lookVersion) is { } template && !_session.Busy) {
+        if (kind.Id != GraphicsBuilder.SponsorKindId && template is not null) {
             // A Tile names row carries no text of its own: the private preview shows a sample person, at the plate's place and size.
             var tileRow = kind.Id == GraphicsBuilder.TileNamesKind.Id;
             var fields = tileRow ? TileSample() : GraphicsBuilder.FieldsElement(row);
@@ -339,6 +377,12 @@ public sealed partial class GraphicsBuilderControl : UserControl
         SyncMotionItems(); _loading = true; try { SetMotion(row.Motion, row.MotionSpeed); } finally { _loading = false; }
         if (_attached is { } studio && studio.GraphicsDesignRowId == rowId) studio.GraphicsDesignRowId = "";
         _formSignature = ""; _looksSignature = ""; RefreshAll();
+        if (_attached is { } owner && owner.RequestedLayerRowId == rowId) {
+            owner.RequestedLayerRowId = null;
+            if (row.Kind != GraphicsPlaylistRow.TileNames && template?.Runtime == "declarative" &&
+                _session.BrowseRowId == rowId && _session.TemplateDocument is not null)
+                owner.OpenBuilderDraftInDesigner(rowId);
+        }
     }
 
     private void ChooseKind(GraphicsBuilderKind kind)
@@ -701,10 +745,25 @@ public sealed partial class GraphicsBuilderControl : UserControl
         try { _hotkey.ItemsSource = HotkeyChoices.Select(k => owners.TryGetValue(k, out var who) ? $"{k} · {who}" : k).ToArray(); _hotkey.SelectedIndex = index; } finally { _loading = false; }
     }
 
+    private NativeGraphicsTemplate? EditableQuestionLook()
+    {
+        if (_session is not { Draft.Declarative: false, State: { } state } ||
+            Rows.FirstOrDefault(r => r.Id == _editingRowId)?.Feed != GraphicsPlaylistRow.QuestionFeed) return null;
+        var looks = state.Templates.Where(t => t.Runtime == "declarative" && t.Pack?.Id is { } pack &&
+            t.TemplateId == pack + "-qa-question").ToArray();
+        var preferred = GraphicsTileNames.ShowPack(Rows, state.TemplateSummary);
+        return looks.OrderByDescending(t => t.Pack?.Id == preferred).ThenByDescending(t => t.Pack?.Id == "studio-hour")
+            .ThenBy(t => t.TemplateId, StringComparer.Ordinal).ThenByDescending(t => t.TemplateVersion).FirstOrDefault();
+    }
+
     private void RefreshSaveButton()
     {
         _editLayers.Visibility = TileMode || Kind.Id == GraphicsBuilder.SponsorKindId ? Visibility.Collapsed : Visibility.Visible;
-        _editLayers.IsEnabled = !_saving && _session is { Busy: false, Draft.Declarative: true, TemplateDocument: not null };
+        var alternative = EditableQuestionLook();
+        _editLayers.Content = alternative is null ? "Shape & layers" : $"Use {alternative.Name}…";
+        ToolTipService.SetToolTip(_editLayers, alternative is null ? "Edit this graphic’s frame and layers."
+            : "This classic template has no editable layers. Open an editable question look with this row’s text and placement. Save to apply it.");
+        _editLayers.IsEnabled = !_saving && _session is { Busy: false } && (_session is { Draft.Declarative: true, TemplateDocument: not null } || alternative is not null);
         var editing = _editingRowId.Length > 0;
         _save.Content = _saving ? "Saving…" : editing ? "Save changes" : "Save to show";
         _save.IsEnabled = !_saving && (_dirty || !editing) && (Kind.Id == GraphicsBuilder.SponsorKindId ? _sponsorPath.Length > 0 || editing : _session?.Draft is not null);

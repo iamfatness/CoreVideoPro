@@ -43,13 +43,22 @@ internal static partial class GraphicsWorkspaceLayoutProbe
         try {
             session.Observe(core.State);
             Require(await library.SavePlaylistAsync([row]), "Could not create the isolated Q&A row: " + library.Status);
-            studio.OpenGraphicInDesign(row.Id);
-            var builder = Descendants(page).OfType<GraphicsBuilderControl>().Single();
+            var manage = Descendants(page).OfType<GraphicsPlayoutControl>().Single(c => c.Mode == GraphicsPlayoutMode.Manage);
             var designer = Descendants(page).OfType<GraphicsDesignerControl>().Single();
-            await Eventually(() => VisibleInTree(builder) && session.Draft?.TemplateId == template.TemplateId, "Q&A row did not open on the shipped Studio Hour look");
-            Invoke(Button(builder, "Edit look layers"));
-            await Eventually(() => studio.IsGraphicsDesignerVisible && session.Draft?.Fields.TryGetProperty("name", out var name) == true && name.GetString() == question,
-                "Opening the Q&A layer editor lost the row's question");
+            studio.GraphicsDesignerOpen = false;
+            studio.GraphicsMode = StudioViewModel.GraphicsModeManage;
+            manage.SelectRow(row.Id);
+            // The row is known, but the full template can arrive after the operator has clicked Design.
+            var cold = core.State with { Templates = core.State.Templates.Where(t => t.TemplateId != template.TemplateId).ToArray(), TemplatesComplete = false };
+            session.Observe(cold);
+            Invoke((Button)page.FindName("DesignModeButton"));
+            await Eventually(() => studio.GraphicsDesignRowId == row.Id && Descendants(page).OfType<TextBlock>().Any(t =>
+                VisibleInTree(t) && t.Text.Contains("Loading the look for " + row.Name)), "Manage → Design lost the pending Q&A row");
+            session.Observe(core.State);
+            await Eventually(() => studio.IsGraphicsDesignerVisible && studio.DesignerPlaylistRowId == row.Id &&
+                session.Draft?.TemplateId == template.TemplateId && session.Draft.TemplateVersion == template.TemplateVersion &&
+                session.Draft.Fields.TryGetProperty("name", out var name) && name.GetString() == question,
+                "Manage → Design lost the selected question, text or pinned template version");
             Require(Descendants(designer).OfType<TextBlock>().Any(t => VisibleInTree(t) && t.Text.Contains(row.Name) && t.Text.Contains("next Show")),
                 "The edit status does not name the row or explain when it uses the saved look");
             NumberBox Box(string id) => Descendants(designer).OfType<NumberBox>().Single(box => AutomationProperties.GetAutomationId(box) == id);

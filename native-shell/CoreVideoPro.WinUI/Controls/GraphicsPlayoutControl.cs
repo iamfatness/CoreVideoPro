@@ -1208,6 +1208,12 @@ public sealed partial class GraphicsPlayoutControl : UserControl, IEditRevealSur
             var hotkey = new ComboBox { Header = "Hotkey", ItemsSource = HotkeyChoices, SelectedIndex = Math.Max(0, Array.IndexOf(HotkeyChoices, row.Hotkey)), HorizontalAlignment = HorizontalAlignment.Stretch };
             hotkey.SelectionChanged += async (_, _) => { if (_loading || hotkey.SelectedIndex < 0) return; var next = hotkey.SelectedIndex == 0 ? "" : HotkeyChoices[hotkey.SelectedIndex]; if (next != row.Hotkey) await Invoke(GraphicsPlayoutActions.HotkeySet, id, next); };
             _inspector.Children.Add(hotkey);
+            if (!row.IsNonInstance) {
+                var design = StudioBrushes.GhostButton("Open in Design"); design.HorizontalAlignment = HorizontalAlignment.Stretch;
+                ToolTipService.SetToolTip(design, $"Edit the look used by {row.Name}.");
+                design.Click += async (_, _) => await OpenSelectedRowInDesignAsync();
+                _inspector.Children.Add(design);
+            }
             if (IsRail) {
                 var more = StudioBrushes.GhostButton("More in Manage →"); more.HorizontalAlignment = HorizontalAlignment.Stretch;
                 ToolTipService.SetToolTip(more, "The full row inspector: name, names list, source columns and design.");
@@ -1218,10 +1224,6 @@ public sealed partial class GraphicsPlayoutControl : UserControl, IEditRevealSur
             _inspector.Children.Add(new TextBlock { Text = "Hotkeys work on the Studio and Graphics tabs when no text box has focus. Ctrl+Shift+F12 clears all (it asks first when something is on Program).", FontSize = 10, Foreground = StudioBrushes.Muted, TextWrapping = TextWrapping.Wrap });
 
             if (row.IsNonInstance) return; // no design of its own to open (a Tile names row opens its template)
-            var design = StudioBrushes.GhostButton("Open in Design"); design.HorizontalAlignment = HorizontalAlignment.Stretch;
-            ToolTipService.SetToolTip(design, "Switch to Design to change the look. Program and Preview are unchanged.");
-            design.Click += (_, _) => _attached?.OpenGraphicInDesign(id);
-            _inspector.Children.Add(design);
             if (row.TemplateId.Length == 0 && row.Image is null)
                 _inspector.Children.Add(new TextBlock { Text = "This row has no graphic yet. Open it in Design and import a full-canvas image to give it one.", FontSize = 11, Foreground = StudioBrushes.Pending, TextWrapping = TextWrapping.Wrap });
         } finally { _loading = false; if (IsRail) GraphicsRailLook.StyleForm(_inspector); }

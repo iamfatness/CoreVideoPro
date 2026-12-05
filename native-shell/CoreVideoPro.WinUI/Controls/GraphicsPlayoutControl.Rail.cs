@@ -25,6 +25,16 @@ public sealed partial class GraphicsPlayoutControl
     /// <summary>The selected row id ("" when EDIT is closed).</summary>
     internal string SelectedRowId => _selectedKey.Split('|')[0];
 
+    internal async Task<bool> OpenSelectedRowInDesignAsync()
+    {
+        var rowId = SelectedRowId;
+        if (_attached is not { } studio || studio.GraphicsPlayout.Row(rowId) is not { IsNonInstance: false }) return false;
+        await FlushRowTextAsync();
+        if (_attached == studio && SelectedRowId == rowId && studio.GraphicsPlayout.Row(rowId) is not null)
+            studio.OpenGraphicInDesign(rowId, editLayers: true);
+        return true;
+    }
+
     /// <summary>Attaches this control's row menu (right-click and the Menu key; Shift+F10 is never a menu, ContextMenuKeys) to a rail tile.</summary>
     internal void AttachRowMenu(FrameworkElement target, Func<string> rowId) =>
         ContextMenuRenderer.Attach(target, () => RowMenuItems(rowId()), item => RunRowMenuAsync(rowId(), item, target), text => _status.Text = text);

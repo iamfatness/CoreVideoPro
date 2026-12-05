@@ -50,7 +50,11 @@ public sealed partial class OverlaysPage : UserControl
         if (e.PropertyName is nameof(StudioViewModel.GraphicsMode) or nameof(StudioViewModel.GraphicsDesignAdvanced) or nameof(StudioViewModel.GraphicsDesignerOpen)) ApplyGraphicsMode();
     }
     private void OnManageModeClick(object sender, RoutedEventArgs e) { if (ViewModel is { } vm) vm.GraphicsMode = StudioViewModel.GraphicsModeManage; }
-    private void OnDesignModeClick(object sender, RoutedEventArgs e) { if (ViewModel is { } vm) vm.GraphicsMode = StudioViewModel.GraphicsModeDesign; }
+    private async void OnDesignModeClick(object sender, RoutedEventArgs e)
+    {
+        if (ViewModel is not { } vm || vm.IsGraphicsDesignMode) return;
+        if (!await GraphicsPlayout.OpenSelectedRowInDesignAsync()) vm.GraphicsMode = StudioViewModel.GraphicsModeDesign;
+    }
 
     /// <summary>Segmented-toggle chrome plus the workspace preview lease: the Design canvas only
     /// holds its private preview while it is the visible mode.</summary>
