@@ -17,14 +17,20 @@ public static class GraphicsRowFields
     {
         // A private draft includes the template defaults for preview. A geometry-only save
         // must let a sparse row continue following those defaults the next time its look changes.
-        Dictionary<string, JsonElement>? overrides = null;
+        var overrides = new Dictionary<string, JsonElement>(edited.Fields, StringComparer.Ordinal);
         foreach (var field in template.Fields) {
             if (existing.Fields.ContainsKey(field.Id) || field.Default is not { } sample ||
                 !edited.Fields.TryGetValue(field.Id, out var value) || !JsonElement.DeepEquals(value, sample)) continue;
-            overrides ??= new(edited.Fields, StringComparer.Ordinal);
             overrides.Remove(field.Id);
         }
-        return overrides ?? edited.Fields;
+        // The feed can advance while the Designer holds the previous question or headline.
+        if (existing.Feed is not null) {
+            foreach (var id in new[] { GraphicsPlaylistEntry.NameVariable, GraphicsPlaylistEntry.TitleVariable }) {
+                if (existing.Fields.TryGetValue(id, out var value)) overrides[id] = value;
+                else overrides.Remove(id);
+            }
+        }
+        return overrides;
     }
 
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
