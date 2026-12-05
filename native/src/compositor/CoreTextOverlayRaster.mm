@@ -363,46 +363,37 @@ void appendGlyphOutlines(CGMutablePathRef path, CTLineRef line, CGFloat x, CGFlo
   }
 }
 
-// Grayscale enhanced contrast of the Windows text raster: the value pinned as
-// kOverlayTextGrayscaleEnhancedContrast in CompositorOverlayRaster.cpp. Keep
-// the two equal; the G4 parity test judges the pair.
-constexpr double kWindowsTextGrayscaleContrast = 1.0;
-
-// Coverage a in [0,1] -> a * (k + 1) / (a * k + 1), the contrast-enhancement
-// form DirectWrite applies to grayscale glyph coverage. Fitted check against
-// the G4 reference (2026-11-27): with k = 1 the text-only fixtures' summed
-// alpha moves from 8-10% under Windows to 2-3.4% under.
-//
-// Very dark text gets a lower k (slice 10, 2026-11-28). D2D's grayscale
-// alpha correction follows the brush: drawn alone on Windows (build 26300,
-// Arial 700 28 px + Georgia 26 px), black glyphs carry 0.876 of the white
-// alpha and #14213D 0.900, which fits k = -0.54 and -0.41 against the white
-// curve. On the parity fixtures, where text sits on an opaque plate, that
-// holds for near-black text (#05070B, #14213D, #1E1B2E on light plates read
-// 8-14% heavy on the Mac with k = 1 and pass with these k), while mid and light
-// text (#5A6578, #D8DCE3 and every earlier fixture) matches k = 1 and reads
-// 8-10% light with k near 0. #5A6578 (luma 0.39) sits between: +8.8% with
-// k = 1 and -9.6% with k = 0 on the webinar card. So k rises from the two
-// measured dark points to 1 at luma 0.45.
-double windowsTextContrastForColor(uint32_t argb) {
-  const double r = ((argb >> 16) & 0xff) / 255.0, g = ((argb >> 8) & 0xff) / 255.0, b = (argb & 0xff) / 255.0;
-  const double luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-  constexpr std::array<std::pair<double, double>, 4> points{{
-      {0.0, -0.54}, {0.127, -0.41}, {0.45, kWindowsTextGrayscaleContrast}, {1.0, kWindowsTextGrayscaleContrast}}};
-  for (size_t i = 1; i < points.size(); ++i)
-    if (luma <= points[i].first) {
-      const double t = (luma - points[i - 1].first) / (points[i].first - points[i - 1].first);
-      return points[i - 1].second + t * (points[i].second - points[i - 1].second);
-    }
-  return kWindowsTextGrayscaleContrast;
-}
-
+// Match D2D's grayscale contrast and gamma correction on the encoded BGRA
+// target. Keep gamma (2.2) and grayscale contrast (1.0) in sync with
+// CompositorOverlayRaster.cpp. The polynomials use the encoded-target
+// coefficients from Microsoft Terminal's DirectWrite blend model:
+// https://github.com/microsoft/terminal/blob/1283c0f5b99a2961673249fa77c6b986efb5086c/src/renderer/atlas/dwrite.cpp
 std::array<uint8_t, 256> windowsTextCoverageCurve(uint32_t argb) {
+  const double red = ((argb >> 16) & 0xff) / 255.0;
+  const double green = ((argb >> 8) & 0xff) / 255.0;
+  const double blue = (argb & 0xff) / 255.0;
+  const double lightness = 0.30 * red + 0.59 * green + 0.11 * blue;
+  const double contrast = std::clamp(3.0 - 4.0 * lightness, 0.0, 1.0);
+  const double intensity = (red + 2 * green + blue) / 4;
+  constexpr double kSquaredByteNormalization = 65536.0 / (255 * 255);
+  constexpr double kByteNormalization = 256.0 / 255;
+  const double slope = 0.2031 * kSquaredByteNormalization * intensity - 1.3864 * kByteNormalization;
+  const double intercept = 1.9851 * kSquaredByteNormalization * intensity - 0.3501 * kByteNormalization;
+  const int brushAlpha = argb >> 24;
+
   std::array<uint8_t, 256> out{};
-  const double k = windowsTextContrastForColor(argb);
-  for (int i = 0; i < 256; ++i) {
-    const double a = i / 255.0;
-    out[size_t(i)] = uint8_t(std::clamp(std::lround(255.0 * a * (k + 1) / (a * k + 1)), 0L, 255L));
+  for (int i = 0; i < int(out.size()); ++i) {
+    // Core Text already multiplied coverage by the brush alpha. Correct the
+    // coverage and reapply the brush alpha. Preserve full coverage and any
+    // intrinsic color-glyph alpha above the brush alpha.
+    if (i >= brushAlpha) {
+      out[size_t(i)] = uint8_t(i);
+      continue;
+    }
+    const double coverage = double(i) / brushAlpha;
+    const double contrasted = coverage * (1 + contrast) / (1 + coverage * contrast);
+    const double corrected = contrasted + contrasted * (1 - contrasted) * (slope * contrasted + intercept);
+    out[size_t(i)] = uint8_t(std::clamp(std::lround(corrected * brushAlpha), 0L, long(brushAlpha)));
   }
   return out;
 }
@@ -467,13 +458,9 @@ bool drawTemplateText(CGContextRef cg, CGColorSpaceRef space, const graphics::Gr
     }
   }
   // Text coverage matches the Windows raster (owner ruling 2026-11-27). D2D
-  // draws grayscale glyphs with pinned params (CompositorOverlayRaster.cpp:
-  // gamma 2.2, grayscale enhanced contrast 1.0), which lifts edge coverage
-  // above Core Text's linear coverage. The lines are drawn unsmoothed into an
-  // offscreen bitmap over the text clip, every pixel's coverage goes through
-  // the same contrast curve (kWindowsTextGrayscaleContrast), and the result is
-  // composited at the primitive's opacity. Font smoothing (the old small-text
-  // dilation, plan default D9) is off: the curve replaces it at every size.
+  // draws grayscale glyphs with pinned parameters. Draw Core Text's coverage
+  // without font smoothing into the clipped bitmap, apply the corresponding
+  // contrast and gamma curve, and composite at the primitive's opacity.
   const CGRect textClip = CGRectMake(b.x, b.y, b.width, layoutHeight);  // D2D1_DRAW_TEXT_OPTIONS_CLIP
   // D2D's DrawTextLayout (no D2D1_DRAW_TEXT_OPTIONS_NO_SNAP) rounds each
   // line's baseline to the nearest whole device pixel; the outline and shadow
