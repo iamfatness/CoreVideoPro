@@ -1511,6 +1511,8 @@ struct MonitorRenderResult {
   std::vector<MultiviewTileRect> tiles;
   std::vector<ParticipantSharedTexture> sources;
   std::vector<GradePreviewSurface> gradePreviews;
+  // Cumulative private grade/rehearsal worker source texture allocations and uploads.
+  uint64_t sourceTextureCreates = 0, sourceTextureUploads = 0;
   double workMs = 0;
   // An authored preview in this result is still preparing on an asynchronous
   // owner (private template compile, overlay raster, decoupled export). The

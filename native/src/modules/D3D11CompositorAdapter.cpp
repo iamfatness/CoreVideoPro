@@ -1138,8 +1138,12 @@ class D3D11Compositor final : public ICompositor {
       return std::any_of(request.gradePreviews.begin(), request.gradePreviews.end(),
           [&](const auto& demand) { return "grade:" + demand.instanceId == alias; });
     };
-    for (auto it = sourceTextures_.begin(); it != sourceTextures_.end();)
-      it = demanded(it->first) ? std::next(it) : sourceTextures_.erase(it);
+    for (auto it = sourceTextures_.begin(); it != sourceTextures_.end();) {
+      // Scene rehearsal draws real participant IDs. Keep the worker-owned
+      // upload textures it actually drew, without pinning incoming GPU leases.
+      const bool usedUpload = !it->second.gpuImage && it->second.lastUsedFrame == frameNumber_;
+      it = usedUpload || demanded(it->first) ? std::next(it) : sourceTextures_.erase(it);
+    }
     for (auto it = gradeStamps_.begin(); it != gradeStamps_.end();)
       it = demanded(it->first) ? std::next(it) : gradeStamps_.erase(it);
     for (auto it = gradeScopes_.begin(); it != gradeScopes_.end();)
@@ -1151,6 +1155,8 @@ class D3D11Compositor final : public ICompositor {
           ? gradeHistory_.erase(it) : std::next(it);
     if (gpuReadLeases_) gpuReadLeases_->finish();
     context_->Flush();
+    result.sourceTextureCreates = sourceTexStats_.textureCreates;
+    result.sourceTextureUploads = sourceTexStats_.cachedUploads;
     return result;
   }
   struct GradeStamp {
@@ -1361,6 +1367,7 @@ class D3D11Compositor final : public ICompositor {
     int height = 0;
     bool isI420 = false;
     int64_t lastFrameId = -1;
+    uint64_t lastSourceEpoch = 0;
     // Identity backstop for frameId==0 sources: the zero-copy buffers are
     // immutable, so a pointer change means new content. Never dereferenced.
     const void* lastBuffer = nullptr;
@@ -2640,7 +2647,7 @@ class D3D11Compositor final : public ICompositor {
     }
     const void* buffer = isI420 ? static_cast<const void*>(frame.i420->data())
                                 : static_cast<const void*>(frame.pixels->data());
-    if (frame.frameId != entry.lastFrameId || buffer != entry.lastBuffer) {
+    if (frame.sourceEpoch != entry.lastSourceEpoch || frame.frameId != entry.lastFrameId || buffer != entry.lastBuffer) {
       bool uploaded = false;
       if (isI420) {
         const auto* base = frame.i420->data();
@@ -2660,6 +2667,7 @@ class D3D11Compositor final : public ICompositor {
         return nullptr;
       }
       entry.lastFrameId = frame.frameId;
+      entry.lastSourceEpoch = frame.sourceEpoch;
       entry.lastBuffer = buffer;
       ++sourceTexStats_.cachedUploads;
     } else {

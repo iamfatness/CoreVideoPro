@@ -441,6 +441,50 @@ TEST(GradePreviewPixels, SceneRehearsalShowsRoutedVideoItsGraphicsAndThePrivateD
   compositor->submitGradePreviews({});
 }
 
+TEST(GradePreviewPixels, SceneRehearsalReusesCameraTexturesAndReleasesDepartedSources) {
+  auto compositor = isolatedCompositor();
+  ASSERT_TRUE(compositor);
+  auto request = requestAtSize(64);
+  request.multiviewActive = false;
+  auto secondCamera = request.frames.front();
+  secondCamera.participantId = "panelist";
+  secondCamera.pixels.reset();
+  secondCamera.i420Width = secondCamera.i420Height = 64;
+  secondCamera.i420 = std::make_shared<std::vector<uint8_t>>(64 * 64 * 3 / 2, 110);
+  request.frames.push_back(secondCamera);
+  auto secondTile = request.previewPlan.layers.front();
+  secondTile.participantId = secondTile.sourceId = "panelist";
+  secondTile.layerId = "panelist-tile";
+  secondTile.rect = {.5f, 0, .5f, 1};
+  request.previewPlan.layers.front().rect.width = .5f;
+  request.previewPlan.layers.push_back(secondTile);
+  GradePreviewDemand demand{"rehearsal-textures", "preview:lower-third", 0, {}};
+  demand.lowerThirdPreview.emplace();
+  demand.lowerThirdPreview->text = "Private editor";
+  demand.rehearsalReplace.emplace();
+  request.gradePreviews = {demand};
+
+  const auto check = [&](uint64_t creates, uint64_t uploads) {
+    const auto revision = ++request.gradePreviews.front().revision;
+    ASSERT_FALSE(awaitGrade(*compositor, request, demand.instanceId, revision).texture.sharedHandleHex.empty());
+    const auto result = compositor->latestGradePreviews();
+    ASSERT_TRUE(result);
+    EXPECT_EQ(creates, result->sourceTextureCreates);
+    EXPECT_EQ(uploads, result->sourceTextureUploads);
+  };
+  check(2, 2);
+  check(2, 2); // A held BGRA and I420 camera both reuse their uploaded frames.
+  ++request.frames.back().frameId;
+  check(2, 3);
+  ++request.frames.back().sourceEpoch; // A restarted source may reuse frame IDs and buffer addresses.
+  check(2, 4);
+  request.previewPlan.layers.pop_back();
+  check(2, 4); // The source is still available but no longer routed in the scene.
+  request.previewPlan.layers.push_back(secondTile);
+  check(3, 5);
+  compositor->submitGradePreviews({});
+}
+
 TEST(GradePreviewPixels, ScratchLayerEditsProducePrivateNativePixelsWithoutInstallingOrChangingProgram) {
   using J=corevideo::rpc::Json; corevideo::graphics::GraphicsInstances graphics{"scratch-core"};const auto unchanged=graphics.snapshot().stringify();
   auto compositor=isolatedCompositor();ASSERT_TRUE(compositor);auto request=requestAtSize(64);request.programPlan.skipCpuReadback=false;
