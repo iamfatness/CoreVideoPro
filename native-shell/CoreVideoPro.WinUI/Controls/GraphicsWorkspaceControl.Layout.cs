@@ -110,7 +110,7 @@ public sealed partial class GraphicsWorkspaceControl
         Grid.SetRow(tabStrip, 1); inspector.Children.Add(tabStrip); Grid.SetRow(_inspectorBodies, 2); inspector.Children.Add(_inspectorBodies); SelectInspectorTab(0);
         var assignment = _assignmentPanel;
         // P1 Task 10 review: the Studio-look assignment UI (Use in Studio, the Studio look caption, the follow-source
-        // checkbox, Remove Studio assignment) was removed. The Studio Lower third button plays the playlist's Guest row,
+        // checkbox, Remove Studio assignment) was removed. Studio plays the playlist's Guest row,
         // so an assigned look had no effect on air. A stored assignment is ignored.
         assignment.Children.Add(_assignmentHelp);
         _goToStudioButton=Action("Go to Studio",()=>{if(Studio is not null)Studio.ActiveTab=StudioTab.Studio;return Task.CompletedTask;});
@@ -144,7 +144,7 @@ public sealed partial class GraphicsWorkspaceControl
         _toolPanels["manage"] = manage; _toolPanels["automation"] = _automationDrawer; _automationDrawer.IsExpanded = true;
         var help = new StackPanel { Spacing = 12 };
         help.Children.Add(Copy("Choose or create a cue. Content, Style, Layout and Motion edit a private draft. Cue prepares Preview; Show reveals a prepared cue; Update changes an on-air graphic. Hide affects the selected graphic; Clear removes managed graphics and inhibits automation."));
-        help.Children.Add(Copy("To put a graphic on air from Studio, add it to Show graphics, then Show it from the rail in Studio. The Studio Lower third button plays the Graphics playlist's Guest row."));
+        help.Children.Add(Copy("Add a graphic to the playlist, then use Show on its row in the Studio graphics rail."));
         help.Children.Add(Copy("Native revision and resource details")); help.Children.Add(_facts); _toolPanels["help"] = help;
         BuildStarters(root); SetGraphicsCustomization(false);
         var pane = new Grid { Padding = new Thickness(16), RowSpacing = 12 }; pane.RowDefinitions.Add(new() { Height = GridLength.Auto }); pane.RowDefinitions.Add(new() { Height = new GridLength(1, GridUnitType.Star) });

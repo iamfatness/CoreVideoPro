@@ -44,7 +44,7 @@ public sealed partial class GraphicsBuilderControl : UserControl
     private readonly Slider _titleSize = new() { Header = "Second line size", Minimum = 12, Maximum = 80, StepFrequency = 2, Value = 28 };
     private readonly StackPanel _typeBlock = new() { Spacing = 6 };
     private readonly ComboBox _anchor = new() { Header = "Position", ItemsSource = GraphicsBuilder.AnchorChoices.Select(a => a.Label).ToArray(), HorizontalAlignment = HorizontalAlignment.Stretch };
-    private readonly Slider _scale = new() { Header = "Size", Minimum = 50, Maximum = 150, StepFrequency = 5, TickFrequency = 25, Value = 100 };
+    private readonly Slider _scale = new() { Header = "On-air scale", Minimum = 50, Maximum = 150, StepFrequency = 5, TickFrequency = 25, Value = 100 };
     private readonly Button _resetPlacement = StudioBrushes.ChipButton("Template default");
     private readonly ComboBox _clockMode = new() { Header = "Clock", ItemsSource = new[] { "Time of day", "Countdown" }, SelectedIndex = 0, HorizontalAlignment = HorizontalAlignment.Stretch };
     private readonly NumberBox _clockMinutes = new() { Header = "Countdown (minutes)", Value = 5, Minimum = 0.25, Maximum = 1440, SmallChange = 0.5, SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Compact, HorizontalAlignment = HorizontalAlignment.Stretch };
@@ -81,7 +81,7 @@ public sealed partial class GraphicsBuilderControl : UserControl
     private string _sponsorPath = ""; private bool _loading, _dirty, _saving, _narrow;
     private readonly DispatcherTimer _debounce = new() { Interval = TimeSpan.FromMilliseconds(350) };
     private Action? _pendingCommit;
-    private readonly Button _editLayers = StudioBrushes.GhostButton("Edit layers");
+    private readonly Button _editLayers = StudioBrushes.GhostButton("Shape & layers");
 
     public GraphicsBuilderControl()
     {
@@ -91,11 +91,11 @@ public sealed partial class GraphicsBuilderControl : UserControl
 
         var title = _title;
         AutomationProperties.SetName(_editLayers, "Edit look layers");
-        ToolTipService.SetToolTip(_editLayers, "Edit the layers of the look in the preview. A built-in look saves as a new design.");
+        ToolTipService.SetToolTip(_editLayers, "Change the graphic width, height, or individual layers in the private draft.");
         _editLayers.Click += (_, _) => {
             if (_attached is not { } studio || !_editLayers.IsEnabled) return;
             FlushFieldEdit();
-            studio.OpenCurrentDraftInDesigner();
+            studio.OpenBuilderDraftInDesigner(_editingRowId);
         };
         var advanced = StudioBrushes.GhostButton("Cues & automation"); advanced.Click += (_, _) => { if (_attached is { } s) s.GraphicsDesignAdvanced = true; };
         AutomationProperties.SetName(advanced, "Cues & automation");
@@ -329,12 +329,11 @@ public sealed partial class GraphicsBuilderControl : UserControl
         var (lookId, lookVersion) = GraphicsTileNamesLook.EditorLook(row, _session.State?.TemplateSummary ?? [], Rows);
         _followedLook = row.Kind == GraphicsPlaylistRow.TileNames && row.TemplateId.Length == 0 ? (lookId, lookVersion) : null;
         if (kind.Id != GraphicsBuilder.SponsorKindId && _session.State?.Templates.FirstOrDefault(t => t.TemplateId == lookId && t.TemplateVersion == lookVersion) is { } template && !_session.Busy) {
-            _session.Browse(template);
             // A Tile names row carries no text of its own: the private preview shows a sample person, at the plate's place and size.
             var tileRow = kind.Id == GraphicsBuilder.TileNamesKind.Id;
             var fields = tileRow ? TileSample() : GraphicsBuilder.FieldsElement(row);
             var placement = tileRow ? GraphicsTileNamesLook.Normalize(row.Placement ?? template.DefaultPlacement) : row.Placement ?? template.DefaultPlacement;
-            if (_session.Draft is { } draft) _session.Edit(draft with { Fields = fields, Style = row.Style, BrandOverrides = row.BrandOverrides, Image = row.Image, Placement = placement });
+            _session.BrowseRow(template, row, fields, placement);
             _styleId = GraphicsBuilder.StyleOf(template);
         }
         SyncMotionItems(); _loading = true; try { SetMotion(row.Motion, row.MotionSpeed); } finally { _loading = false; }

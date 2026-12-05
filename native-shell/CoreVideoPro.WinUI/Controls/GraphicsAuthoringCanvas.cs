@@ -18,7 +18,7 @@ namespace CoreVideoPro.WinUI.Controls;
 /// The selection outline follows <see cref="GraphicsHandleHold"/>: at the pointer during a drag, at the draft's
 /// position otherwise, and on the native layout only once the pixels on screen show the newest draft revision
 /// (<see cref="ObservePreview"/>), so it neither trails the pointer nor snaps back.</summary>
-public sealed class GraphicsAuthoringCanvas : UserControl
+public sealed partial class GraphicsAuthoringCanvas : UserControl
 {
     private readonly Grid _root=new(),_viewport=new();
     private readonly VideoSurfaceHost _video=new();
@@ -57,7 +57,7 @@ public sealed class GraphicsAuthoringCanvas : UserControl
     private Microsoft.UI.Dispatching.DispatcherQueueTimer? _pendingTimer;private bool _pendingShown;
     private bool _wholeGraphic;
     public bool WholeGraphic {get=>_wholeGraphic;set {Cancel();EndNudge();_wholeGraphic=value;_optimistic=null;Draw();}}
-    private bool Whole=>_wholeGraphic || Down(VirtualKey.Menu);
+    private bool Whole=>EditFrame || _wholeGraphic || Down(VirtualKey.Menu);
     public VideoSurfaceState? SurfaceState {get=>_video.SurfaceState;set=>_video.SurfaceState=value;}
     public GraphicsWorkspaceSession? Session {
         get=>_session;
@@ -67,7 +67,7 @@ public sealed class GraphicsAuthoringCanvas : UserControl
     {
         IsTabStop=true;_viewport.HorizontalAlignment=HorizontalAlignment.Center;_viewport.VerticalAlignment=VerticalAlignment.Center;
         _viewport.Children.Add(_video);_viewport.Children.Add(_guides);_viewport.Children.Add(_hint);_root.Children.Add(_viewport);Content=_root;
-        _guides.Children.Add(_safe);_guides.Children.Add(_vertical);_guides.Children.Add(_horizontal);_guides.Children.Add(_selection);_guides.Children.Add(_handle);_guides.Children.Add(_snapX);_guides.Children.Add(_snapY);
+        _guides.Children.Add(_safe);_guides.Children.Add(_vertical);_guides.Children.Add(_horizontal);_guides.Children.Add(_selection);_guides.Children.Add(_handle);_guides.Children.Add(_widthGrip);_guides.Children.Add(_heightGrip);_guides.Children.Add(_snapX);_guides.Children.Add(_snapY);
         SizeChanged+=(_,_)=>Draw();_guides.PointerPressed+=Pressed;_guides.PointerMoved+=Moved;
         _guides.PointerReleased+=Released;_guides.PointerCaptureLost+=(_,_)=>Cancel();KeyDown+=Key;KeyUp+=KeyReleased;LostFocus+=(_,_)=>EndNudge();
         AutomationProperties.SetName(this,"Graphics native canvas. Click a layer; drag to move; drag its corner to resize. Alt drags the whole graphic. Arrows nudge; Shift nudges ten pixels; Escape cancels.");
@@ -116,17 +116,23 @@ public sealed class GraphicsAuthoringCanvas : UserControl
         var current=_session?.AuthoringLayout;
         if(current is not null && !ReferenceEquals(current,_lastLayout) && GraphicsHandleHold.ShouldAdopt(_lastLayout is not null,InGesture,_previewRequested,_previewDisplayed))
             {_lastLayout=current;_referenceDocument=_session!.TemplateDocument;_referenceFields=_session.Draft?.Fields ?? default;}
-        _hint.Text=_session?.Preview?.Declarative==true && current is null ? "Updating native layer layout…" : Whole ? "Whole graphic — drag to move; corner to scale" : "Click a layer; drag to move; corner to resize";
+        var original = _session?.CompareOriginal == true;
+        _hint.Text=original ? "Original · monitor only" : EditFrame ? "Drag an edge to reshape • corner to scale" : _session?.Preview?.Declarative==true && current is null ? "Updating native layer layout…" : Whole ? "Whole graphic — drag to move; corner to scale" : "Click a layer; drag to move; corner to resize" + (SnapToGuides ? "; Ctrl bypasses snap" : "");
         _vertical.X1=_vertical.X2=960*fit;_vertical.Y1=0;_vertical.Y2=1080*fit;
         _horizontal.Y1=_horizontal.Y2=540*fit;_horizontal.X1=0;_horizontal.X2=1920*fit;
         _viewport.Width=1920*fit;_viewport.Height=1080*fit;_guides.Clip=new RectangleGeometry {Rect=new(0,0,_viewport.Width,_viewport.Height)};
         _safe.Width=1728*fit;_safe.Height=972*fit;Canvas.SetLeft(_safe,96*fit);Canvas.SetTop(_safe,54*fit);
-        var draft=_session?.Preview;_selection.Visibility=_handle.Visibility=draft is null?Visibility.Collapsed:Visibility.Visible;if(draft is null) {ShowPending(false);return;}
-        if((_lastLayout ?? current) is { } layout) {_width=layout.Width;_height=layout.Height;}
+        var draft=_session?.Preview;
+        _selection.Visibility=_handle.Visibility=draft is null || original?Visibility.Collapsed:Visibility.Visible;
+        _widthGrip.Visibility=_heightGrip.Visibility=FrameEditable ? Visibility.Visible : Visibility.Collapsed;
+        if(draft is null || original) {_pendingTimer?.Stop();ShowPending(false);return;}
+        if(FrameEditable && FrameSize() is { } size) { _width=size.Width;_height=size.Height; }
+        else if((_lastLayout ?? current) is { } layout) {_width=layout.Width;_height=layout.Height;}
         else if(_session?.Template?.Bounds is { } bounds) {_width=bounds.GetProperty("width").GetDouble();_height=bounds.GetProperty("height").GetDouble();}
         else {_width=Math.Min(draft.Style.Width,1-draft.Style.SafeOffsetX)*1920;_height=Math.Min(.4,(draft.Style.NameSize+draft.Style.TitleSize+draft.Style.Padding*3)/1080)*1080;}
         var rect=SelectionBounds();_selection.Width=Math.Max(0,rect.Width*fit);_selection.Height=Math.Max(0,rect.Height*fit);
         Canvas.SetLeft(_selection,rect.X*fit);Canvas.SetTop(_selection,rect.Y*fit);Canvas.SetLeft(_handle,rect.Right*fit-5);Canvas.SetTop(_handle,rect.Bottom*fit-5);
+        if(FrameEditable) PositionFrameGrips(rect,Placement(),fit);
         UpdatePending();
     }
     private void UpdatePending()
@@ -168,6 +174,9 @@ public sealed class GraphicsAuthoringCanvas : UserControl
         var selection=Whole?Bounds(p):SelectionBounds();_resize=Math.Abs(reference.X-selection.Right)*fit<14 && Math.Abs(reference.Y-selection.Bottom)*fit<14;
         var layout=_session.AuthoringLayout;
         NativeGraphicsNodeGeometry? node=null;
+        if(!_resize && TryBeginFrameEdge(reference,p,fit)) {
+            if(!_guides.CapturePointer(e.Pointer)) Cancel();e.Handled=true;return;
+        }
         if(!Whole && layout is not null) node=_resize?layout.Nodes.FirstOrDefault(n=>n.Id==_session.SelectedLayerId):layout.Nodes.Reverse().FirstOrDefault(n=>n.Visible && CanvasRect(n,p,true).Contains(reference));
         if(node is not null) {
             if(_session.TemplateDocument is not { } document || GraphicsTemplateEditor.Layers(document).FirstOrDefault(l=>l.Id==node.Id)?.Locked==true) return;
@@ -204,7 +213,8 @@ public sealed class GraphicsAuthoringCanvas : UserControl
     {
         if(_before is not { } before || _session is null) return;
         var dx=reference.X-_start.X;var dy=reference.Y-_start.Y;
-        if(_nodeBefore is { } node) {
+        if(_frameStart is { } frame) { ResizeFrame(frame,before,dx,dy); }
+        else if(_nodeBefore is { } node) {
             if(!_resize) {
                 var x=Math.Clamp(_localX+dx/before.Scale,0,8192);var y=Math.Clamp(_localY+dy/before.Scale,0,8192);var rect=CanvasRect(node,before);
                 if(Snapping) {
@@ -240,10 +250,10 @@ public sealed class GraphicsAuthoringCanvas : UserControl
     // place: the drag's last edit is the draft) and switches to the native layout once the pixels show it.
     private void EndDrag()
     {
-        if(_before is null) return;_before=null;_nodeBefore=null;_optimistic=null;ShowSnap([]);_session?.EndGesture();Draw();GestureEnded?.Invoke(this,EventArgs.Empty);
+        if(_before is null) return;_before=null;_frameStart=null;_nodeBefore=null;_optimistic=null;ShowSnap([]);_session?.EndGesture();Draw();GestureEnded?.Invoke(this,EventArgs.Empty);
     }
     private void Released(object sender,PointerRoutedEventArgs e) {if(_before is null) return;EndDrag();_guides.ReleasePointerCapture(e.Pointer);e.Handled=true;}
-    private void Cancel() {if(_before is null) return;_before=null;_nodeBefore=null;ShowSnap([]);_optimistic=null;_session?.CancelGesture();Draw();GestureEnded?.Invoke(this,EventArgs.Empty);}
+    private void Cancel() {if(_before is null) return;_before=null;_frameStart=null;_nodeBefore=null;ShowSnap([]);_optimistic=null;_session?.CancelGesture();Draw();GestureEnded?.Invoke(this,EventArgs.Empty);}
     private static bool IsArrow(VirtualKey key)=>key is VirtualKey.Left or VirtualKey.Right or VirtualKey.Up or VirtualKey.Down;
     private void Key(object sender,KeyRoutedEventArgs e)
     {

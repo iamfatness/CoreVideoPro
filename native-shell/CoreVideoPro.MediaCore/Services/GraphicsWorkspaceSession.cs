@@ -19,12 +19,13 @@ public sealed partial class GraphicsWorkspaceSession
     private long _draftBaseRevision;
     private sealed record EditState(NativeGraphicsDraft Draft, NativeGraphicsDraft Original, long BaseRevision, NativeGraphicsDraft[] Undo,string SelectedLayer="");
     private readonly Dictionary<string,EditState> _privateEdits = new(StringComparer.Ordinal);
-    private readonly Dictionary<(string,int),EditState> _browseEdits=[];
+    public string? BrowseRowId { get; private set; }
+    private readonly Dictionary<(string TemplateId, int TemplateVersion, string? RowId), EditState> _browseEdits = [];
     private void RememberDraft()
     {
         if (SelectedId.Length != 0 && Draft is not null && _original is not null)
             _privateEdits[SelectedId] = new(Draft,_original,_draftBaseRevision,_undo.ToArray(),SelectedLayerId);
-        else if(Draft is not null && _original is not null) _browseEdits[(Draft.TemplateId,Draft.TemplateVersion)]=new(Draft,_original,0,_undo.ToArray(),SelectedLayerId);
+        else if(Draft is not null && _original is not null) _browseEdits[(Draft.TemplateId,Draft.TemplateVersion,BrowseRowId)]=new(Draft,_original,0,_undo.ToArray(),SelectedLayerId);
     }
 
     public GraphicsWorkspaceSession(Func<string, string, CancellationToken, Task<NativeGraphicsOperationResult>> invoke,
@@ -70,7 +71,7 @@ public sealed partial class GraphicsWorkspaceSession
     /// off) holds unsaved template edits. Observe drops those edits if the version is uninstalled;
     /// value-only design drafts survive that uninstall (they hold no slot) and never appear here.</summary>
     public IEnumerable<(string TemplateId, int TemplateVersion)> UnsavedTemplateEdits =>
-        _browseEdits.Where(p => p.Value.Draft.Scratch is not null).Select(p => p.Key).ToArray();
+        _browseEdits.Where(p => p.Value.Draft.Scratch is not null).Select(p => (p.Key.TemplateId, p.Key.TemplateVersion)).Distinct().ToArray();
     public NativeGraphicsDraft? Preview {
         get {
             var preview=CompareOriginal?_original:Draft;
@@ -80,9 +81,10 @@ public sealed partial class GraphicsWorkspaceSession
             }
             if(preview is not null && PreviewSample!="current") {
                 var template=State?.Templates.FirstOrDefault(t=>t.TemplateId==preview.TemplateId && t.TemplateVersion==preview.TemplateVersion);
-                var sampled=GraphicsPreviewSamples.Apply(preview,template,PreviewSample);
-                var values=sampled.EnumerateObject().ToDictionary(p=>p.Name,p=>p.Value.Clone());
-                preview=preview with {Fields=JsonSerializer.SerializeToElement(values,Json)};
+                var fields = PreviewSample is GraphicsPreviewSamples.WaitingQuestion or GraphicsPreviewSamples.NoAttribution
+                    ? GraphicsPreviewSamples.ApplyQuestion(preview, PreviewSample, _longestWaiting)
+                    : GraphicsPreviewSamples.Apply(preview, template, PreviewSample);
+                preview = preview with { Fields = fields };
             }
             return preview;
         }
@@ -124,12 +126,55 @@ public sealed partial class GraphicsWorkspaceSession
     }
 
     public string PreviewSample { get; private set; }="current";
-    public void SetPreviewSample(string sample) {if(!GraphicsPreviewSamples.All.Any(s=>s.Id==sample)) return;PreviewSample=sample;StopOneShotPreview();NotifyPreview();}
+    private (GraphicsQuestionQueue? Queue, GraphicsFeedQuestion? Offered) _questionSampleSource;
+    private GraphicsFeedQuestion? _longestWaiting;
+    public bool HasQuestionSamples => _questionSampleSource.Queue is not null;
+    public bool HasWaitingSample => _longestWaiting is not null;
+
+    public void SetPreviewSample(string sample)
+    {
+        var available = sample switch {
+            GraphicsPreviewSamples.WaitingQuestion => HasWaitingSample,
+            GraphicsPreviewSamples.NoAttribution => HasQuestionSamples,
+            _ => GraphicsPreviewSamples.All.Any(s => s.Id == sample)
+        };
+        if (!available || sample == PreviewSample) return;
+        PreviewSample = sample;
+        StopOneShotPreview();
+        NotifyPreview();
+    }
+
+    private static GraphicsQuestionQueue? SampleQueue(GraphicsPlaylistRow row) =>
+        row.Feed == GraphicsPlaylistRow.QuestionFeed ? row.Questions ?? GraphicsQuestionQueue.Empty : null;
+
+    private bool SetQuestionSamples(GraphicsQuestionQueue? queue, GraphicsFeedQuestion? offered = null)
+    {
+        // An OHG row supplies its one offered question and an empty local queue. Only one source drives the row.
+        if (_questionSampleSource == (queue, offered)) return false;
+        _questionSampleSource = (queue, offered);
+        _longestWaiting = offered;
+        if (queue?.Waiting.MaxBy(q => new System.Globalization.StringInfo(q.Text).LengthInTextElements) is { } longest) {
+            var fields = GraphicsPlayoutService.QuestionFields(longest.Text, longest.Asker ?? "");
+            _longestWaiting = new(fields[GraphicsPlaylistEntry.NameVariable], fields[GraphicsPlaylistEntry.TitleVariable]);
+        }
+        if ((PreviewSample == GraphicsPreviewSamples.WaitingQuestion && !HasWaitingSample) ||
+            (PreviewSample == GraphicsPreviewSamples.NoAttribution && !HasQuestionSamples)) PreviewSample = "current";
+        return true;
+    }
+
+    public void RefreshQuestionSamples(GraphicsPlaylistRow? row, bool showFeed = false, GraphicsFeedQuestion? offered = null)
+    {
+        if (row is not null && row.Id != BrowseRowId) return;
+        var queue = row is null ? null : SampleQueue(row);
+        var useOffer = showFeed && queue is not null;
+        if (SetQuestionSamples(useOffer ? GraphicsQuestionQueue.Empty : queue, useOffer ? offered : null)) NotifyPreview();
+    }
     public bool CompareOriginal { get; private set; }
     public bool Busy { get; private set; }
     public bool ImportBusy { get; private set; }
     public string ImportStatus { get; private set; } = "";
     public bool CanUndo => _undo.Count != 0 || _gesture is not null;
+    internal bool PlacementEdited => Draft is not null && _original is not null && !Equals(Draft.Placement, _original.Placement);
     public bool Dirty => Draft is not null && _original is not null && !Same(Draft, _original);
     public string Status { get; private set; } = "Waiting for native Graphics state.";
     public string PreviewValidation
@@ -180,7 +225,7 @@ public sealed partial class GraphicsWorkspaceSession
             !state.Templates.Any(t=>t.TemplateId==p.Key.Item1 && t.TemplateVersion==p.Key.Item2)).Select(p=>p.Key).ToArray()) _browseEdits.Remove(key);
         foreach (var id in _privateEdits.Keys.Where(id=>!state.Instances.Any(i=>i.InstanceId==id)).ToArray()) _privateEdits.Remove(id);
         if (epochChanged) {
-            SelectedId = ""; SelectedLayerId=""; Draft = _original = null; _undo.Clear(); _gesture = null; _privateEdits.Clear(); _browseEdits.Clear();
+            SetQuestionSamples(null); BrowseRowId = null; SelectedId = ""; SelectedLayerId=""; Draft = _original = null; _undo.Clear(); _gesture = null; _privateEdits.Clear(); _browseEdits.Clear();
             Status = "Native core restarted. Graphics remain hidden; choose a saved cue explicitly.";
             PreviewChanged?.Invoke(this, EventArgs.Empty);
         }
@@ -199,7 +244,7 @@ public sealed partial class GraphicsWorkspaceSession
         var item = State?.Instances.FirstOrDefault(i => i.InstanceId == id);
         if (item is null || Busy) return;
         EndGesture();RememberDraft();
-        SelectedId = id; SelectedLayerId=""; PreviewSample="current"; _undo.Clear(); _gesture = null; CompareOriginal = false;
+        SetQuestionSamples(null); BrowseRowId = null; SelectedId = id; SelectedLayerId=""; PreviewSample="current"; _undo.Clear(); _gesture = null; CompareOriginal = false;
         _draftBaseRevision = item.Revision;
         Draft = From(item, false); _original = From(item, item.ProgramRevision > 0);
         if (_privateEdits.TryGetValue(id,out var saved)) { Draft=saved.Draft; _original=saved.Original; _draftBaseRevision=saved.BaseRevision; _undo.AddRange(saved.Undo); SelectedLayerId=saved.SelectedLayer; }
@@ -339,13 +384,56 @@ public sealed partial class GraphicsWorkspaceSession
         return new(template.TemplateId,template.TemplateVersion,JsonSerializer.SerializeToElement(fields,Json),
             LowerThirdAppearance.FromPreset(template.TemplateId),template.Animations,template.DefaultPlacement);
     }
-    public void Browse(NativeGraphicsTemplate template)
+    public void Browse(NativeGraphicsTemplate template) => OpenBrowseDraft(template, null, null);
+
+    /// <summary>Compare against this row's saved values. Rows using the same look keep independent edits and undo histories.</summary>
+    public void BrowseRow(NativeGraphicsTemplate template, GraphicsPlaylistRow row, JsonElement? fields = null, NativeGraphicsPlacement? placement = null)
+        => OpenBrowseDraft(template, row.Id, RowBaseline(template, row, fields, placement), SampleQueue(row));
+
+    private static NativeGraphicsDraft RowBaseline(NativeGraphicsTemplate template, GraphicsPlaylistRow row, JsonElement? fields = null, NativeGraphicsPlacement? placement = null)
+        => new(template.TemplateId, template.TemplateVersion, fields ?? GraphicsBuilder.FieldsElement(row),
+            row.Style, GraphicsBuilder.EffectiveMotion(template, row.Motion, row.MotionSpeed, GraphicsPlayoutService.Motion),
+            placement ?? row.Placement ?? template.DefaultPlacement, Image: row.Image) { BrandOverrides = row.BrandOverrides };
+
+    internal void AcceptSavedRow(NativeGraphicsTemplate template, GraphicsPlaylistRow row)
     {
-        if (Busy || (Selected is null && Draft?.TemplateId==template.TemplateId && Draft.TemplateVersion==template.TemplateVersion)) return;
-        EndGesture();RememberDraft(); SelectedId=""; SelectedLayerId=""; PreviewSample="current"; _undo.Clear(); _gesture=null; CompareOriginal=false; _draftBaseRevision=0;
-        Draft=_original=NewDraft(template); StopOneShotPreview();
-        if(_browseEdits.TryGetValue((template.TemplateId,template.TemplateVersion),out var saved)) {Draft=saved.Draft;_original=saved.Original;_undo.AddRange(saved.Undo);SelectedLayerId=saved.SelectedLayer;}
-        Status="Private library preview — edit this look, then Create hidden cue. Program is unchanged."; NotifyPreview();
+        foreach (var key in _browseEdits.Keys.Where(k => k.RowId == row.Id).ToArray()) _browseEdits.Remove(key);
+        BrowseRowId = row.Id;
+        SetQuestionSamples(SampleQueue(row));
+        Rebase(RowBaseline(template, row), SelectedLayerId);
+    }
+
+    private void OpenBrowseDraft(NativeGraphicsTemplate template, string? rowId, NativeGraphicsDraft? rowBaseline, GraphicsQuestionQueue? questions = null)
+    {
+        if (Busy) return;
+        var samplesChanged = SetQuestionSamples(questions);
+        if (SelectedId.Length == 0 && BrowseRowId == rowId && Draft?.TemplateId == template.TemplateId && Draft.TemplateVersion == template.TemplateVersion &&
+            (rowBaseline is null || (_original is not null && Same(rowBaseline, _original)))) {
+            if (samplesChanged) NotifyPreview();
+            return;
+        }
+        EndGesture();
+        RememberDraft();
+        BrowseRowId = rowId;
+        SelectedId = SelectedLayerId = "";
+        PreviewSample = "current";
+        _undo.Clear();
+        _gesture = null;
+        CompareOriginal = false;
+        _draftBaseRevision = 0;
+        Draft = _original = rowBaseline ?? NewDraft(template);
+        StopOneShotPreview();
+        var key = (template.TemplateId, template.TemplateVersion, rowId);
+        if (_browseEdits.TryGetValue(key, out var saved)) {
+            if (rowBaseline is null || Same(rowBaseline, saved.Original)) {
+                Draft = saved.Draft;
+                _original = saved.Original;
+                _undo.AddRange(saved.Undo);
+                SelectedLayerId = saved.SelectedLayer;
+            } else _browseEdits.Remove(key);
+        }
+        Status = rowId is null ? "Private library preview — edit this look, then Create hidden cue. Program is unchanged." : "Editing a private copy of this playlist row.";
+        NotifyPreview();
     }
     /// <summary>Make <paramref name="value"/> the browse draft's new baseline (after a design save): the
     /// draft and its original both become it, with no undo entry. Same template id and version only.
@@ -363,9 +451,9 @@ public sealed partial class GraphicsWorkspaceSession
     }
     /// <summary>Drop remembered browse drafts of every version of <paramref name="templateId"/> except
     /// <paramref name="keepVersion"/>: a saved design supersedes them, so they must not pin old versions.</summary>
-    public void ForgetBrowseEdits(string templateId, int keepVersion)
+    public void ForgetBrowseEdits(string templateId, int keepVersion, string? savedRowId = null)
     {
-        foreach (var key in _browseEdits.Keys.Where(k => k.Item1 == templateId && k.Item2 != keepVersion).ToArray()) _browseEdits.Remove(key);
+        foreach (var key in _browseEdits.Keys.Where(k => k.TemplateId == templateId && k.TemplateVersion != keepVersion && (k.RowId is null || k.RowId == savedRowId)).ToArray()) _browseEdits.Remove(key);
     }
     public Task<bool> CreateAsync(NativeGraphicsTemplate template, string scope = "global", string sceneId = "", CancellationToken cancellation = default) =>
         Run(async () => {

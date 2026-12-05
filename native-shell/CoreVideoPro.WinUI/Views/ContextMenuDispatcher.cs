@@ -65,6 +65,7 @@ internal static class ContextMenuDispatcher
                     result = EditLink.TryParse(args.Count > 0 ? args[0] as string : null, out var link, out var linkError)
                         ? await studio.EditNavigation.OpenAsync(link!, focusOrigin)
                         : ControlInvokeResult.Fail(linkError!);
+                    if (result.Ok && item.DesignRowId is { } rowId) studio.AttachOpenDesignToRow(rowId);
                     break;
                 case ContextMenuRoute.Local:
                     if (!local.TryGetValue(id, out var handler)) { result = ControlInvokeResult.Fail($"{item.Text} is not available here."); break; }
