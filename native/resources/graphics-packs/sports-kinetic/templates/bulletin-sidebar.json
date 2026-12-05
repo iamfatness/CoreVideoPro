@@ -1,0 +1,173 @@
+{
+ "schemaVersion": 1,
+ "templateId": "sports-kinetic-bulletin-sidebar",
+ "templateVersion": 1,
+ "name": "Sports: Kinetic bulletin sidebar",
+ "family": "lower-third",
+ "canvas": {
+  "width": 1920,
+  "height": 1080
+ },
+ "bounds": {
+  "width": 308,
+  "height": 120
+ },
+ "brandTokens": [
+  "brand.accent",
+  "brand.onPrimary",
+  "brand.primary"
+ ],
+ "fields": [
+  {
+   "id": "label",
+   "type": "string",
+   "default": "Coming up",
+   "bindable": true,
+   "maxLength": 48
+  },
+  {
+   "id": "crawl-revision",
+   "type": "string",
+   "default": "1",
+   "bindable": true,
+   "maxLength": 32
+  },
+  {
+   "id": "crawl-items",
+   "type": "string",
+   "default": "[\"Meet the panel\",\"Audience questions\",\"Closing remarks\"]",
+   "bindable": true,
+   "maxLength": 4096,
+   "required": true
+  }
+ ],
+ "layers": [
+  {
+   "id": "panel",
+   "type": "rect",
+   "x": 0,
+   "y": 0,
+   "width": 308,
+   "height": 120,
+   "fill": {
+    "token": "brand.primary"
+   },
+   "cornerRadius": 0
+  },
+  {
+   "id": "score-strip",
+   "type": "rect",
+   "x": 0,
+   "y": 0,
+   "width": 308,
+   "height": 5,
+   "fill": {
+    "token": "brand.accent"
+   }
+  },
+  {
+   "id": "pace-0",
+   "type": "line",
+   "x": 255,
+   "y": 16,
+   "width": 9,
+   "height": 20,
+   "diagonal": "up",
+   "stroke": {
+    "token": "brand.accent"
+   },
+   "strokeWidth": 4
+  },
+  {
+   "id": "pace-1",
+   "type": "line",
+   "x": 265,
+   "y": 16,
+   "width": 9,
+   "height": 20,
+   "diagonal": "up",
+   "stroke": {
+    "token": "brand.accent"
+   },
+   "strokeWidth": 4
+  },
+  {
+   "id": "pace-2",
+   "type": "line",
+   "x": 275,
+   "y": 16,
+   "width": 9,
+   "height": 20,
+   "diagonal": "up",
+   "stroke": {
+    "token": "brand.accent"
+   },
+   "strokeWidth": 4
+  },
+  {
+   "id": "section",
+   "type": "text",
+   "x": 20,
+   "y": 14,
+   "width": 220,
+   "height": 33,
+   "text": {
+    "field": "label"
+   },
+   "font": "Barlow Condensed",
+   "fontSize": 22,
+   "fontWeight": 700,
+   "lineHeight": 1.2,
+   "color": {
+    "token": "brand.onPrimary"
+   },
+   "align": "left",
+   "maxLines": 1,
+   "overflow": "ellipsis",
+   "textTransform": "uppercase",
+   "letterSpacing": 0.045,
+   "minFontSize": 18
+  },
+  {
+   "id": "headlines",
+   "type": "crawl",
+   "x": 20,
+   "y": 66,
+   "width": 268,
+   "height": 42,
+   "items": {
+    "field": "crawl-items"
+   },
+   "font": "Barlow Condensed",
+   "fontSize": 30,
+   "fontWeight": 700,
+   "color": {
+    "token": "brand.onPrimary"
+   },
+   "speed": 72,
+   "gap": 66
+  }
+ ],
+ "animations": {
+  "in": {
+   "type": "fade",
+   "durationMs": 200,
+   "easing": "ease-out"
+  },
+  "out": {
+   "type": "fade",
+   "durationMs": 200,
+   "easing": "ease-in"
+  }
+ },
+ "defaultPlacement": {
+  "anchor": "lower-right",
+  "x": -64,
+  "y": -90,
+  "scale": 1
+ },
+ "metadata": {
+  "pack": "sports-kinetic",
+  "generator": "scripts/graphics/generate-style-packs.py"
+ }
+}

@@ -1,0 +1,146 @@
+{
+ "schemaVersion": 1,
+ "templateId": "corporate-clarity-bulletin-sidebar",
+ "templateVersion": 1,
+ "name": "Corporate: Clarity bulletin sidebar",
+ "family": "lower-third",
+ "canvas": {
+  "width": 1920,
+  "height": 1080
+ },
+ "bounds": {
+  "width": 308,
+  "height": 120
+ },
+ "brandTokens": [
+  "brand.accent",
+  "brand.onPrimary",
+  "brand.primary"
+ ],
+ "fields": [
+  {
+   "id": "label",
+   "type": "string",
+   "default": "Coming up",
+   "bindable": true,
+   "maxLength": 48
+  },
+  {
+   "id": "crawl-revision",
+   "type": "string",
+   "default": "1",
+   "bindable": true,
+   "maxLength": 32
+  },
+  {
+   "id": "crawl-items",
+   "type": "string",
+   "default": "[\"Meet the panel\",\"Audience questions\",\"Closing remarks\"]",
+   "bindable": true,
+   "maxLength": 4096,
+   "required": true
+  }
+ ],
+ "layers": [
+  {
+   "id": "panel",
+   "type": "rect",
+   "x": 0,
+   "y": 0,
+   "width": 308,
+   "height": 120,
+   "fill": {
+    "token": "brand.primary"
+   },
+   "cornerRadius": 8
+  },
+  {
+   "id": "register",
+   "type": "rect",
+   "x": 20,
+   "y": 18,
+   "width": 12,
+   "height": 12,
+   "fill": {
+    "token": "brand.accent"
+   }
+  },
+  {
+   "id": "divider",
+   "type": "rect",
+   "x": 20,
+   "y": 50,
+   "width": 268,
+   "height": 1,
+   "fill": {
+    "token": "brand.onPrimary"
+   },
+   "opacity": 0.4
+  },
+  {
+   "id": "section",
+   "type": "text",
+   "x": 43,
+   "y": 14,
+   "width": 245,
+   "height": 33,
+   "text": {
+    "field": "label"
+   },
+   "font": "Montserrat",
+   "fontSize": 22,
+   "fontWeight": 600,
+   "lineHeight": 1.2,
+   "color": {
+    "token": "brand.onPrimary"
+   },
+   "align": "left",
+   "maxLines": 1,
+   "overflow": "ellipsis",
+   "textTransform": "uppercase",
+   "letterSpacing": 0.045,
+   "minFontSize": 18
+  },
+  {
+   "id": "headlines",
+   "type": "crawl",
+   "x": 20,
+   "y": 66,
+   "width": 268,
+   "height": 42,
+   "items": {
+    "field": "crawl-items"
+   },
+   "font": "Montserrat",
+   "fontSize": 30,
+   "fontWeight": 600,
+   "color": {
+    "token": "brand.onPrimary"
+   },
+   "speed": 72,
+   "gap": 66
+  }
+ ],
+ "animations": {
+  "in": {
+   "type": "fade",
+   "durationMs": 200,
+   "easing": "ease-out"
+  },
+  "out": {
+   "type": "fade",
+   "durationMs": 200,
+   "easing": "ease-in"
+  }
+ },
+ "defaultPlacement": {
+  "anchor": "lower-right",
+  "x": -64,
+  "y": -90,
+  "scale": 1
+ },
+ "metadata": {
+  "pack": "corporate-clarity",
+  "generator": "scripts/graphics/generate-style-packs.py"
+ }
+}

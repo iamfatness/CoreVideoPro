@@ -26,7 +26,7 @@ enum ShowFilePaths {
             : nil
     }
 
-    static let realDirectory = NSHomeDirectory() + "/Library/Application Support/CoreVideoPro"
+    static let realDirectory = StateRoot.realApplicationSupport
 
     /// Whether `data` is a usable copy of the tracked file `original` (restore checks every
     /// file with this before it swaps anything). Settings and grades use their loaders' own

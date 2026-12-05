@@ -1249,7 +1249,7 @@
       },
       "expected": {
         "ok": false,
-        "error": "Shot layouts reference playlist rows that do not exist: nowhere. Previous layouts retained.",
+        "error": "Shot layouts name graphics that are no longer in the playlist: 'Ghost row' names nowhere. Open each named layout in Edit layouts and remove or replace the missing graphics, then save again. Previous layouts retained.",
         "layouts": [
           {
             "id": "open",
@@ -1306,7 +1306,7 @@
       },
       "expected": {
         "ok": false,
-        "error": "Shot layouts reference playlist rows that do not exist: missing-row. Previous layouts retained.",
+        "error": "Shot layouts name graphics that are no longer in the playlist: 'Solo' names missing-row. Open each named layout in Edit layouts and remove or replace the missing graphics, then save again. Previous layouts retained.",
         "layouts": [
           {
             "id": "open",

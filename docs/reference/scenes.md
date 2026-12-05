@@ -29,9 +29,13 @@ double-click one-up; they never appear on the rail (`VisibleScenes`).
 
 The Sources tab's **+** starter chooser asks for a name before creating a scene.
 **Rename** above the Scene Builder list renames the selected Preview scene; a
-**Rename scene** context menu on either the Builder row or Studio scene button
-targets that row's stable ID without cueing it. Blank and case-insensitive duplicate
+**Scene menu** (P6: Cue to Preview, Take, Edit scene…, Rename, Duplicate, Remove… disabled with the policy reason; `SceneMenuBuilder`) on either the Builder row or Studio scene button
+targets that row's stable ID without cueing it.
+Edit scene… cues the scene to Preview like a rail click, which pauses Magic Scene Set & Forget. The pause is shown on
+the status line, and Back resumes it when it re-cues ([context-menus-and-edit-links.md](context-menus-and-edit-links.md#navigation-and-back), rule 6). Blank and case-insensitive duplicate
 names are rejected; surrounding whitespace is trimmed. Cancel changes nothing.
+
+**Program / Preview monitor menu** (P6: Take, Fade to black, Edit current scene…, Graphics on Program ▸ with one submenu per on-air graphic, its chip items relabelled (Hide becomes "Hide <name> from Program"), the source under the pointer, Sources in this scene ▸; `MonitorMenuBuilder`, `MonitorMenuActions`, wired in `StudioMenus.OnMultiviewTileMenu` for `pgm` / `pvw` tiles). Take, Fade to black and on-air Hide / Update are the labelled Program changes; Edit current scene… cues the scene to Preview for the Scene Builder. The pointer is hit-tested through the aspect-fit content rect (letterbox bars and ambiguous points yield no source items) against the monitor scene's layout (`SceneHitTest.RouteAt`); Tiles wall members have no shell geometry and are not individually hit. Snapshot is omitted: no still-capture path exists (backlog: Program snapshot). Shared model, navigation and safety rules: [context-menus-and-edit-links.md](context-menus-and-edit-links.md).
 
 `SceneNamingDialog` uses `StudioViewModel.SceneNaming` and `SceneNamingPolicy`.
 Rename updates metadata only, including the saved draft and current Preview draft
@@ -108,6 +112,10 @@ set that would empty the rail is applied only as far as one visible scene remain
   (`docs/qa/outputs-drill.md` step 6). The restore does not outlive the run: the drill puts the
   preferences file back byte-for-byte after the app exits. An installed app that predates
   `scene.list` (HTTP 400) skips the check with a note.
+- **Graphics scene ties** (`graphics.playlist.ties.set`, `GraphicsSceneTies`). Ties persist by scene id plus name. Every rename path
+  refreshes the stored names; a removed scene leaves its ties marked "(scene removed)" (removal itself is refused while a row is
+  tied, with the rows named, unless the scene is gone). A multiview double-click solo is a cut like any other and obeys the same
+  rules.
 - `DirectorBindingHoldPolicy` compares ids only; a missing id simply never matches.
 
 ## Control API

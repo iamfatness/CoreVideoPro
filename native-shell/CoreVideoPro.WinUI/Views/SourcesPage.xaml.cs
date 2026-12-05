@@ -8,7 +8,7 @@ using Microsoft.UI.Xaml.Controls;
 
 namespace CoreVideoPro.WinUI.Views;
 
-public sealed partial class SourcesPage : UserControl, INotifyPropertyChanged
+public sealed partial class SourcesPage : UserControl, INotifyPropertyChanged, IEditRevealSurface
 {
     public event PropertyChangedEventHandler? PropertyChanged;
     private readonly LoadedViewModelSubscription<StudioViewModel> _subscriptions;
@@ -56,10 +56,35 @@ public sealed partial class SourcesPage : UserControl, INotifyPropertyChanged
         if(Workspace is null)SetWorkspace(ViewModel);
         _subscriptions.Load(ViewModel);
         RefreshSceneCanvasEditor();
+        _editNavigation = ViewModel?.EditNavigation; _editNavigation?.Register(this);
+    }
+
+    private EditNavigationService? _editNavigation;
+    public CoreVideoPro.Control.EditTargetKind Kind => CoreVideoPro.Control.EditTargetKind.Scene;
+
+    /// <summary>P6: the host already cued the scene; wait for the picker to show it, then scroll and focus it.</summary>
+    public async Task<string?> RevealAsync(string sceneId)
+    {
+        string Refusal() => $"Scene '{sceneId}' did not reach the Scenes list.";
+        var clock = System.Diagnostics.Stopwatch.StartNew(); // bounded by elapsed time: low-priority ticks can be starved
+        while (clock.ElapsedMilliseconds < 500 && !Equals(ScenePicker.SelectedValue, sceneId))
+        {
+            var tick = new TaskCompletionSource();
+            if (!DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () => tick.TrySetResult())) break;
+            await tick.Task;
+        }
+        if (!Equals(ScenePicker.SelectedValue, sceneId) || ScenePicker.SelectedItem is null) return Refusal();
+        UpdateLayout();
+        ScenePicker.ScrollIntoView(ScenePicker.SelectedItem);
+        UpdateLayout();
+        (ScenePicker.ContainerFromItem(ScenePicker.SelectedItem) as ListViewItem)?.Focus(FocusState.Programmatic);
+        return null;
     }
 
     private void OnUnloaded(object sender, RoutedEventArgs e)
     {
+        _editNavigation?.Unregister(this); _editNavigation = null;
+        if(ViewModel is {} owner&&ReferenceEquals(owner.SceneWorkspace,Workspace))owner.SceneWorkspace=null;
         Workspace?.Dispose();Workspace=null;
         _subscriptions.Unload();
         SceneCanvasEditor.SetCompositeSurface(null);

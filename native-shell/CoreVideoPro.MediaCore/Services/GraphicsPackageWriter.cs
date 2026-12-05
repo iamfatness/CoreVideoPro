@@ -25,16 +25,7 @@ public static class GraphicsPackageWriter
                             var optional=asset.TryGetProperty("optional",out var flag) && flag.ValueKind==JsonValueKind.True;
                             var extension=Path.GetExtension(file);
                             if(hash.Length!=64 || !hash.All(Uri.IsHexDigit) || extension is not (".png" or ".jpg" or ".jpeg") || file!="assets/"+hash+extension || !seen.Add(file)) throw new InvalidDataException("Invalid package asset path.");
-                            Stream? input=null;
-                            if(template.PackageRoot.Length>0) {
-                                var root=Path.TrimEndingDirectorySeparator(Path.GetFullPath(template.PackageRoot));var path=Path.GetFullPath(Path.Combine(root,file));
-                                if(!path.StartsWith(root+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase)) throw new InvalidDataException("Asset escaped package root.");
-                                GraphicsPackageReader.NoReparse(path);
-                                if(File.Exists(path)) input=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read);
-                            } else {
-                                var builtin=typeof(GraphicsPackageWriter).Assembly.GetManifestResourceStream("CoreVideoPro.Graphics.BuiltinLogo.png");
-                                if(builtin is not null && Convert.ToHexString(SHA256.HashData(builtin)).Equals(hash,StringComparison.OrdinalIgnoreCase)) {builtin.Position=0;input=builtin;} else builtin?.Dispose();
-                            }
+                            var input=OpenAsset(template.PackageRoot,file,hash);
                             if(input is null) {if(optional) continue;throw new InvalidDataException("A required image is missing. Repair the package before export; the existing destination is retained.");}
                             using(input) {
                                 if(input.Length is <1 or >16*1024*1024 || expanded>128L*1024*1024-input.Length) throw new InvalidDataException("Package exceeds its image or expanded byte budget.");
@@ -52,4 +43,17 @@ public static class GraphicsPackageWriter
             cancellation.ThrowIfCancellationRequested();GraphicsPackageReader.NoReparse(destination);File.Move(temporary,destination,true);
         } finally {if(File.Exists(temporary)) File.Delete(temporary);}
     },cancellation);
+
+    /// <summary>Opens an asset for a package writer: a file under <paramref name="packageRoot"/>, or (empty root) the built-in logo when its hash matches. Null when absent.</summary>
+    internal static Stream? OpenAsset(string packageRoot,string file,string sha256) {
+        if(packageRoot.Length>0) {
+            var root=Path.TrimEndingDirectorySeparator(Path.GetFullPath(packageRoot));var path=Path.GetFullPath(Path.Combine(root,file));
+            if(!path.StartsWith(root+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase)) throw new InvalidDataException("Asset escaped package root.");
+            GraphicsPackageReader.NoReparse(path);
+            return File.Exists(path)?new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read):null;
+        }
+        var builtin=typeof(GraphicsPackageWriter).Assembly.GetManifestResourceStream("CoreVideoPro.Graphics.BuiltinLogo.png");
+        if(builtin is not null && Convert.ToHexString(SHA256.HashData(builtin)).Equals(sha256,StringComparison.OrdinalIgnoreCase)) {builtin.Position=0;return builtin;}
+        builtin?.Dispose();return null;
+    }
 }

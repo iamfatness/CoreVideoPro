@@ -251,7 +251,7 @@ public sealed class CvColorField : UserControl
         panel.Children.Clear();
         foreach (var warning in warnings) {
             var line = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
-            line.Children.Add(new TextBlock { Text = "⚠ " + warning.Message, FontSize = 11, Foreground = StudioBrushes.Program, TextWrapping = TextWrapping.WrapWholeWords, MaxWidth = 300 });
+            line.Children.Add(new TextBlock { Text = "⚠ " + warning.Message, FontSize = 11, Foreground = StudioBrushes.Pending, TextWrapping = TextWrapping.WrapWholeWords, MaxWidth = 300 });
             if (warning.FixValue is { } fix && warning.FixLabel is { } fixLabel) {
                 var apply = StudioBrushes.ChipButton(fixLabel);
                 apply.Click += (_, _) => { if (Parse(fix) is { } capped) { _choiceMade = true; if (_boundToken is null) CommitLiteral(capped); else { _staged = capped; _flyout.ShowAt(_swatch); } } };

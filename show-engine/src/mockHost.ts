@@ -7,7 +7,7 @@
 import type { ProgramSource } from "./contracts.js";
 import type { Nameplate } from "./lookDirector.js";
 import type { QuestionOverlay } from "./overlayDirector.js";
-import type { HostAdapter, HostCapabilities, LookPlacement } from "./hostAdapter.js";
+import type { HeadlinePayload, HostAdapter, HostCapabilities, LookPlacement } from "./hostAdapter.js";
 
 export type HostCall =
   | { kind: "assignSlot"; slot: number; participantId: string | null }
@@ -24,7 +24,8 @@ export type HostCall =
   | { kind: "auto"; transitionId: string | undefined }
   | { kind: "setGallery"; cells: Array<[number, number]> }
   | { kind: "setNameplates"; plates: Nameplate[] }
-  | { kind: "setQuestion"; question: QuestionOverlay | null };
+  | { kind: "setQuestion"; question: QuestionOverlay | null; visible: boolean }
+  | { kind: "setHeadline"; headline: HeadlinePayload };
 
 const DEFAULT_CAPABILITIES: HostCapabilities = {
   hasPreviewBus: true,
@@ -113,7 +114,11 @@ export class MockHost implements HostAdapter {
     this.calls_.push({ kind: "setNameplates", plates: [...plates] });
   }
 
-  setQuestion(question: QuestionOverlay | null): void {
-    this.calls_.push({ kind: "setQuestion", question });
+  setQuestion(question: QuestionOverlay | null, visible: boolean): void {
+    this.calls_.push({ kind: "setQuestion", question: question === null ? null : { ...question }, visible });
+  }
+
+  setHeadline(headline: HeadlinePayload): void {
+    this.calls_.push({ kind: "setHeadline", headline: { ...headline } });
   }
 }

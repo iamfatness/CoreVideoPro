@@ -108,7 +108,7 @@ public sealed partial class GraphicsWorkspaceControl : UserControl
     private void OnStudioProperty(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
     {
         if (e.PropertyName == nameof(StudioViewModel.IsOverlaysTab)) UpdatePreviewLease();
-        if (e.PropertyName is nameof(StudioViewModel.ActiveSceneId) or nameof(StudioViewModel.StudioAssignedLowerThirdLabel) or nameof(StudioViewModel.StudioLowerThirdBusy)) Refresh();
+        if (e.PropertyName is nameof(StudioViewModel.ActiveSceneId)) Refresh();
     }
     public void SuspendPreview() { _previewSuspended = true; UpdatePreviewLease(); }
     public void ResumePreview() { _previewSuspended = false; UpdatePreviewLease(); }
@@ -172,7 +172,7 @@ public sealed partial class GraphicsWorkspaceControl : UserControl
             }
             RefreshLibrary();
             var cueRows = (_session.State?.Instances ?? []).Where(i =>
-                (_cueScopeFilter.SelectedIndex != 1 || i.Scope == "global" || i.SceneId == Studio?.ActiveSceneId) &&
+                (_cueScopeFilter.SelectedIndex != 1 || i.Scope == "global" || i.TiedSceneIds.Contains(Studio?.ActiveSceneId ?? "")) &&
                 (_cueSearch.Text.Length == 0 || (i.Label + " " + i.Fields.Name + " " + i.TemplateId).Contains(_cueSearch.Text, StringComparison.OrdinalIgnoreCase))).ToArray();
             var key = string.Join('|', cueRows.Select(i => $"{i.InstanceId}:{i.Label}:{i.Fields.Name}:{i.Revision}:{i.RackOrder}:{i.TemplateId}:{i.Visibility}:{i.ProgramRevision}:{i.CueRevision}"));
             if (key != _cueKey) {
@@ -217,8 +217,6 @@ public sealed partial class GraphicsWorkspaceControl : UserControl
     {
         RetireTextFields();
         foreach(var button in _inspectorActions) _actions.Remove(button); _inspectorActions.Clear();
-        if (_studioFollowSource.Parent is Panel followParent) followParent.Children.Remove(_studioFollowSource);
-        if (_studioTextHelp.Parent is Panel helpParent) helpParent.Children.Remove(_studioTextHelp);
         if (_editGuestText.Parent is Panel guestParent) guestParent.Children.Remove(_editGuestText);
         foreach (var panel in new[] { _contentControls, _styleControls, _layoutControls, _motionControls }) panel.Children.Clear();
         _inspectorTarget = _contentControls;
@@ -303,8 +301,6 @@ public sealed partial class GraphicsWorkspaceControl : UserControl
             var logo = new GraphicsImageControl(_session); _inspector.Children.Add(logo); _refreshFields.Add(logo.Refresh);
         }
         BuildClockControls();
-        _inspector.Children.Add(_studioFollowSource);
-        _inspector.Children.Add(_studioTextHelp);
         _inspector.Children.Add(_editGuestText);
         if (Compatibility || UsesToken("brand.fontBody") || UsesToken("brand.fontHeading")) {
         _inspectorTarget = _styleControls;

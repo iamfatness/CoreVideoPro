@@ -16,6 +16,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -28,6 +29,13 @@ using namespace corevideo::graphics;
 namespace fs = std::filesystem;
 
 const fs::path kShippedPacks = fs::path(std::string(COREVIDEO_REPO_ROOT)) / "native" / "resources" / "graphics-packs";
+
+// The shipped packs: every folder with a pack.json (Task 8.2 fix round 2: counts follow the folder, never a literal).
+size_t shippedPackCount() {
+  size_t count = 0;
+  for (const auto& entry : fs::directory_iterator(kShippedPacks)) count += fs::exists(entry.path() / "pack.json") ? 1 : 0;
+  return count;
+}
 
 std::string utf8(const fs::path& path) {
   const auto value = path.u8string();
@@ -131,6 +139,23 @@ bool applyWhenIdle(GraphicsInstances& state, const std::string& busy, const std:
   return accepted;
 }
 }  // namespace
+
+TEST(GraphicsBuiltInPacks, PlateAdmissionBytesAreComputedOncePerDefinitionNotPerPublish) {
+  GraphicsTemplateRegistry registry;
+  ASSERT_TRUE(registry.loadBuiltInPacks(utf8(kShippedPacks)));
+  std::shared_ptr<const GraphicsTemplateRegistry::Publication> published;
+  ASSERT_TRUE(waitFor([&] { published = registry.poll();
+    const auto& packs = published->packs.asArray();
+    if (packs.size() < shippedPackCount()) return false;
+    for (const auto& pack : packs) if (pack.getString("state") != "ready") return false;
+    return true; }));
+  const auto computed = registry.plateAdmissionComputations();
+  EXPECT_EQ(2 * shippedPackCount(), computed) << "one per shipped tile-name template (two per pack)";
+  // A republish that changes no definition (library thumbnails) recomputes nothing.
+  ASSERT_TRUE(registry.requestThumbnails());
+  ASSERT_TRUE(waitFor([&] { return registry.poll() != published; }));
+  EXPECT_EQ(computed, registry.plateAdmissionComputations());
+}
 
 TEST(GraphicsBuiltInPacks, ShippedPacksJoinTheCatalogAsBuiltInRowsThatNamePack) {
   GraphicsTemplateRegistry registry;
@@ -270,6 +295,39 @@ TEST(GraphicsBuiltInPacks, ThumbnailsRenderInTheRequestedPaletteAndRerenderWhenI
   EXPECT_NE(a->get("thumbnail")->getString("pngBase64"), b->get("thumbnail")->getString("pngBase64"))
       << "the card must show the palette, not static art";
 #endif
+}
+
+TEST(GraphicsBuiltInPacks, ThumbnailRequestsAreNeverRefusedWhileTheWorkerLoadsAndPublishes) {
+  // The library worker holds the registry mutex for every publish (each pack it
+  // loads, each thumbnail it renders). A palette request that arrives meanwhile
+  // is the normal case (the Builder opens while packs load), not contention:
+  // it must be admitted, never refused as template-library-busy.
+  GraphicsTemplateRegistry registry;
+  ASSERT_TRUE(registry.requestThumbnails());
+  ASSERT_TRUE(registry.loadBuiltInPacks(utf8(kShippedPacks)));
+  auto palette = Json::Object{{"brand.primary", "#0B1F3AFF"}, {"brand.accent", "#E63946FF"}};
+  std::string last;
+  size_t refused = 0;
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+  for (int i = 0; std::chrono::steady_clock::now() < deadline; ++i) {
+    char hex[16]; std::snprintf(hex, sizeof hex, "#%06XFF", unsigned(i) & 0xFFFFFFu);
+    palette["brand.primary"] = std::string(hex);
+    if (registry.requestThumbnails(palette)) last = Json(palette).stringify(); else ++refused;
+  }
+  EXPECT_EQ(0u, refused) << "palette requests refused while the worker published";
+  // The newest admitted palette wins, and every declarative thumbnail settles in it.
+  ASSERT_TRUE(waitFor([&] {
+    const auto out = registry.poll();
+    const auto* applied = out->thumbnailPalette.get("palette");
+    if (!applied || applied->stringify() != last || out->packs.asArray().size() < shippedPackCount()) return false;
+    const double revision = out->thumbnailPalette.getNumber("revision");
+    for (const auto& row : out->catalog.asArray()) {
+      const auto* thumb = row.get("thumbnail");
+      if (!thumb || thumb->getString("state") == "pending" || thumb->getString("state") == "not-requested") return false;
+      if (row.getString("runtime") == "declarative" && thumb->getNumber("paletteRevision", -1) != revision) return false;
+    }
+    return true;
+  }, std::chrono::seconds(60))) << "the last admitted palette must settle";
 }
 
 TEST(GraphicsBuiltInPacks, TemplateListCarriesThePaletteAndObservesPacksAndThumbnailPalette) {

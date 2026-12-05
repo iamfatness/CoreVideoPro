@@ -32,6 +32,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cstring>
 #include <map>
@@ -219,11 +220,11 @@ struct Rendered {
   std::string state, warning;
 };
 
-Rendered renderFixture(const ParityFixture& fixture, const std::string& fixturesDir) {
+Rendered renderFixture(const ParityFixture& fixture, const std::string& fixturesDir, bool backdropOnly = false) {
   Rendered out;
   ParityInput input;
   std::string error;
-  if (!parityInput(fixture, fixturesDir, input, error)) { out.state = "input-failed"; out.warning = error; return out; }
+  if (!parityInput(fixture, fixturesDir, input, error, backdropOnly)) { out.state = "input-failed"; out.warning = error; return out; }
   out.layout = fixtureLayout(fixture, input);
   corevideo::modules::CompositorOverlayRaster raster;
   ID3D11ShaderResourceView* view = nullptr;
@@ -238,6 +239,19 @@ Rendered renderFixture(const ParityFixture& fixture, const std::string& fixtures
   } while (std::chrono::steady_clock::now() < deadline);
   out.warning = raster.lastWarning();
   readBack(view, out.image);
+  if (fixture.textBackdrop && !backdropOnly && out.state == "ready") {
+    auto backdrop = renderFixture(fixture, fixturesDir, true);
+    if (backdrop.state != "ready" || backdrop.image.width != out.image.width ||
+        backdrop.image.height != out.image.height ||
+        backdrop.image.bgraPremultiplied.size() != out.image.bgraPremultiplied.size()) {
+      out.warning = "text backdrop " + backdrop.state + " (" +
+          std::to_string(backdrop.image.width) + "x" + std::to_string(backdrop.image.height) + ", expected " +
+          std::to_string(out.image.width) + "x" + std::to_string(out.image.height) + "): " + backdrop.warning;
+      out.state = "text-backdrop-failed";
+    } else {
+      out.image.textBackdropBgra = std::move(backdrop.image.bgraPremultiplied);
+    }
+  }
   return out;
 }
 
@@ -347,6 +361,150 @@ TEST(OverlayRasterContract, ImageDecodeFailureWording) { overlayContract::contra
 TEST(OverlayRasterContract, CrawlAtTheItemLimitPreparesOrFailsWithAtlasWording) {
   overlayContract::contractCrawlAtTheItemLimitPreparesOrFailsWithAtlasWording<B>();
 }
+// W6 fix round 1 (D3): a data crawl as the Designer makes it (GraphicsCrawlData.Manifest: 1440x64 bounds, 34 px text, three items)
+// prepares on a 3840x2160 Program canvas, where its raster is 2880x128. It used to stay "Graphics preparation pending." forever.
+TEST(D3D11OverlayRaster, DataCrawlPreparesOnA4KCanvas) {
+  auto* device = B::device();
+  if (!device) { std::fprintf(stderr, "[d3d11-raster] unavailable: no graphics device\n"); return; }
+  std::string error;
+  const auto overlay = overlayContract::templateOverlay(overlayContract::simpleManifest("w6-crawl-4k", 1440, 64,
+      R"([{"id":"data-crawl","type":"crawl","x":0,"y":0,"width":1440,"height":64,"speed":120,"gap":48,"direction":"left","mode":"loop",)"
+      R"("font":"Arial","fontSize":34,"color":"#FFFFFF","items":{"field":"crawl-items"}}])",
+      R"([{"id":"crawl-items","type":"string","default":"[\"Alpha headline\",\"Second headline\",\"Third headline\"]","maxLength":4096}])"), {}, &error);
+  ASSERT_TRUE(overlay.graphicsTemplate && overlay.graphicsTemplate->definition) << error;
+  if (!overlay.graphicsTemplate || !overlay.graphicsTemplate->definition) return;
+  corevideo::modules::CompositorOverlayRaster raster;
+  // As on air: another graphic is prepared and its resource is held (a Tile names plate, a lower third), so the cache is never empty.
+  const auto other = overlayContract::legacyLowerThird("W6 HELD PLATE", "ON AIR");
+  ASSERT_EQ(overlayContract::waitTerminal<B>(raster, device, other, 600, 120).state, "ready");
+  const auto held = raster.preparedResource();
+  ASSERT_TRUE(held);
+  const auto admission = overlayAdmissionBytes(overlay.graphicsTemplate.get(), 2880, 128);
+  // Cost of the bound on the render thread (called each frame only while this crawl waits for its preparation).
+  const auto timed = std::chrono::steady_clock::now();
+  uint64_t sink = 0;
+  for (int i = 0; i < 1000; ++i) sink += overlayAdmissionBytes(overlay.graphicsTemplate.get(), 2880, 128);
+  const double perCallUs = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - timed).count() / 1000;
+  std::fprintf(stderr, "[w6-crawl-4k] overlayAdmissionBytes %.2f us per call (sink %llu)\n", perCallUs, (unsigned long long)(sink & 1));
+  const auto out = overlayContract::waitTerminal<B>(raster, device, overlay, 2880, 128, true);
+  const auto counters = raster.preparationCounters();
+  std::fprintf(stderr, "[w6-crawl-4k] admission=%llu state=%s warning=%s admitted=%llu refused=%llu completed=%llu failed=%llu\n",
+      (unsigned long long)admission, out.state.c_str(), out.warning.c_str(), (unsigned long long)counters.admitted,
+      (unsigned long long)counters.refused, (unsigned long long)counters.completed, (unsigned long long)counters.failed);
+  ASSERT_EQ(out.state, "ready") << out.warning;
+  EXPECT_TRUE(out.texture);
+  // The bound counts this crawl's three items, not the 64-item maximum: well inside the 256 MiB budget beside resident graphics.
+  EXPECT_LT(admission, 64ull * 1024 * 1024);
+}
+
+// W6 fix round 1 review: the bound counts the items the instance's own fields hold, not the template default.
+TEST(D3D11OverlayRaster, CrawlAdmissionCountsTheFieldsItems) {
+  std::string error;
+  const auto overlay = overlayContract::templateOverlay(overlayContract::limitCrawlManifest(), {}, &error);
+  ASSERT_TRUE(overlay.graphicsTemplate && overlay.graphicsTemplate->definition) << error;
+  if (!overlay.graphicsTemplate || !overlay.graphicsTemplate->definition) return;
+  auto two = std::make_shared<corevideo::graphics::GraphicsTemplateInput>(*overlay.graphicsTemplate);
+  two->fields = *corevideo::rpc::Json::parse(R"({"crawl-items":"[\"One\",\"Two\"]"})");
+  EXPECT_EQ(2u, corevideo::graphics::crawlItemCount(*two));
+  EXPECT_EQ(64u, corevideo::graphics::crawlItemCount(*overlay.graphicsTemplate));
+  EXPECT_LT(corevideo::graphics::overlayAdmissionBytes(two.get(), 1920, 96), corevideo::graphics::overlayAdmissionBytes(overlay.graphicsTemplate.get(), 1920, 96));
+}
+
+// W6 fix round 2 (ruling I5): a crawl whose bound reaches the whole 256 MiB budget (64 long items on a 4K canvas) can never be
+// admitted beside a resident graphic. It fails on the first call with the reason code and its numbers, never "pending" forever.
+TEST(D3D11OverlayRaster, CrawlBeyondThePreparationBudgetFailsAtOnceWithItsReason) {
+  auto* device = B::device();
+  if (!device) { std::fprintf(stderr, "[d3d11-raster] unavailable: no graphics device\n"); return; }
+  std::string error;
+  const auto overlay = overlayContract::templateOverlay(overlayContract::limitCrawlManifest(), {}, &error);
+  ASSERT_TRUE(overlay.graphicsTemplate && overlay.graphicsTemplate->definition) << error;
+  if (!overlay.graphicsTemplate || !overlay.graphicsTemplate->definition) return;
+  corevideo::modules::CompositorOverlayRaster raster;
+  const auto other = overlayContract::legacyLowerThird("W6 HELD PLATE B", "ON AIR");
+  ASSERT_EQ(overlayContract::waitTerminal<B>(raster, device, other, 600, 120).state, "ready");
+  const auto held = raster.preparedResource();
+  const auto admission = overlayAdmissionBytes(overlay.graphicsTemplate.get(), 3840, 192);
+  ASSERT_GE(admission, corevideo::modules::CompositorOverlayRaster::kPreparationBudgetBytes) << "fixture must reach the budget";
+  const auto first = overlayContract::call<B>(raster, device, overlay, 3840, 192, true);
+  EXPECT_EQ(first.state, "failed");
+  EXPECT_EQ(first.warning, "crawl-exceeds-preparation-space:64:256");
+  EXPECT_FALSE(first.texture);
+  EXPECT_TRUE(held);
+  EXPECT_EQ(1u, raster.preparationCounters().admitted) << "only the held plate was admitted";
+}
+
+// Final review I3: an on-air crawl whose new size can no longer fit (a resize, an output-resolution change, a re-prepare)
+// keeps drawing the picture already on Program and refuses the resize loudly. It never stops drawing: Program changes only
+// through an operator action. The refusal text is built once per refusal, not on every frame.
+TEST(D3D11OverlayRaster, AnOnAirCrawlResizedBeyondTheBudgetKeepsItsPictureAndRefusesLoudly) {
+  auto* device = B::device();
+  if (!device) { std::fprintf(stderr, "[d3d11-raster] unavailable: no graphics device\n"); return; }
+  std::string error;
+  const auto overlay = overlayContract::templateOverlay(overlayContract::limitCrawlManifest(), {}, &error);
+  ASSERT_TRUE(overlay.graphicsTemplate && overlay.graphicsTemplate->definition) << error;
+  if (!overlay.graphicsTemplate || !overlay.graphicsTemplate->definition) return;
+  ASSERT_LT(overlayAdmissionBytes(overlay.graphicsTemplate.get(), 1920, 96), corevideo::modules::CompositorOverlayRaster::kPreparationBudgetBytes)
+      << "fixture: the 1080p crawl must fit";
+  ASSERT_GE(overlayAdmissionBytes(overlay.graphicsTemplate.get(), 3840, 192), corevideo::modules::CompositorOverlayRaster::kPreparationBudgetBytes)
+      << "fixture: the 4K crawl must not fit";
+  corevideo::modules::CompositorOverlayRaster onAir;
+  const auto accepted = overlayContract::waitTerminal<B>(onAir, device, overlay, 1920, 96, true);
+  ASSERT_EQ(accepted.state, "ready") << accepted.warning;
+  const auto prepared = onAir.preparedResource();
+  ASSERT_TRUE(prepared);
+  const auto admittedBefore = onAir.preparationCounters().admitted;
+
+  // Program re-plans the same crawl at 4K, with the accepted picture as its prepared resource.
+  const auto first = overlayContract::call<B>(onAir, device, overlay, 3840, 192, true, prepared);
+  EXPECT_TRUE(first.texture) << "the crawl on Program stopped drawing";
+  EXPECT_EQ(first.state, "failed");
+  EXPECT_EQ(first.warning, "crawl-exceeds-preparation-space:64:256 Retaining the accepted raster.");
+  EXPECT_TRUE(onAir.failedThisFrame());
+  const auto warning = onAir.sharedWarning();
+  for (int frame = 0; frame < 120; ++frame) {
+    const auto again = overlayContract::call<B>(onAir, device, overlay, 3840, 192, true, prepared);
+    EXPECT_TRUE(again.texture) << "frame " << frame;
+    EXPECT_EQ(again.warning, first.warning);
+    EXPECT_EQ(onAir.sharedWarning().get(), warning.get()) << "frame " << frame << ": the refusal text was rebuilt";
+  }
+  EXPECT_EQ(onAir.preparationCounters().admitted, admittedBefore) << "an unfittable crawl was queued";
+
+  // With nothing on Program it is still refused at once, with its reason.
+  corevideo::modules::CompositorOverlayRaster fresh;
+  const auto refused = overlayContract::call<B>(fresh, device, overlay, 3840, 192, true);
+  EXPECT_FALSE(refused.texture);
+  EXPECT_EQ(refused.state, "failed");
+  EXPECT_EQ(refused.warning, "crawl-exceeds-preparation-space:64:256");
+}
+
+// Final review I3 (b): an image crawl is charged its atlas plus 128 MiB for the image. The refusal compares that charge, so
+// an image crawl between budget - 128 MiB and the budget fails with its reason instead of waiting forever.
+TEST(D3D11OverlayRaster, AnImageCrawlIsRefusedOnItsWholeCharge) {
+  auto* device = B::device();
+  if (!device) { std::fprintf(stderr, "[d3d11-raster] unavailable: no graphics device\n"); return; }
+  std::string error;
+  auto overlay = overlayContract::templateOverlay(overlayContract::limitCrawlManifest(), {}, &error);
+  ASSERT_TRUE(overlay.graphicsTemplate && overlay.graphicsTemplate->definition) << error;
+  if (!overlay.graphicsTemplate || !overlay.graphicsTemplate->definition) return;
+  constexpr uint64_t budget = corevideo::modules::CompositorOverlayRaster::kPreparationBudgetBytes;
+  constexpr uint64_t image = 128ull * 1024 * 1024;
+  int width = 0, height = 0;
+  uint64_t atlas = 0;
+  for (int h = 96; h <= 192 && !width; h += 2) {
+    const int w = h * 20;
+    const auto bytes = overlayAdmissionBytes(overlay.graphicsTemplate.get(), w, h);
+    if (bytes + image >= budget && bytes < budget) { width = w; height = h; atlas = bytes; }
+  }
+  ASSERT_GT(width, 0) << "fixture: no size whose atlas fits but whose atlas plus the image charge does not";
+  overlay.imageUri = "data:image/png;base64,iVBORw0KGgo=";
+  corevideo::modules::CompositorOverlayRaster raster;
+  const auto out = overlayContract::call<B>(raster, device, overlay, width, height, true);
+  EXPECT_FALSE(out.texture);
+  EXPECT_EQ(out.state, "failed") << "the image crawl waits instead of failing (" << width << "x" << height << ", atlas " << atlas << ")";
+  EXPECT_TRUE(overlayContract::startsWith(out.warning, "crawl-exceeds-preparation-space:64:")) << out.warning;
+  EXPECT_EQ(0u, raster.preparationCounters().admitted);
+}
+
 TEST(OverlayRasterContract, StaggeredWordsPrepareWithinTheirAdmission) {
   overlayContract::contractStaggeredWordsPrepareWithinTheirAdmission<B>();
 }
@@ -473,6 +631,12 @@ TEST(GraphicsRasterReference, WriteWindowsReference) {
       row["png"] = relative;
       row["sha256"] = fileSha256(path);
       row["samples"] = samples(rendered.image);
+      if (fixture.textBackdrop) {
+        const std::string backdropPath = "native/tests/golden/windows-graphics/" + fixture.name + "-text-backdrop.png";
+        const ParityImage backdrop{rendered.image.width, rendered.image.height, rendered.image.textBackdropBgra};
+        EXPECT_TRUE(writeParityPng(repo + "/" + backdropPath, backdrop, error)) << error;
+        row["textBackdropPng"] = backdropPath;
+      }
     }
     rows.push_back(std::move(row));
   }
@@ -518,6 +682,14 @@ TEST(GraphicsRasterReference, WindowsMatchesItsOwnReference) {
     const bool read = readParityPng(repo + "/" + found->second.getString("png"), committed, error);
     EXPECT_TRUE(read) << error;
     if (!read) continue;
+    if (fixture.textBackdrop) {
+      ParityImage backdrop;
+      const auto path = found->second.getString("textBackdropPng");
+      ASSERT_TRUE(!path.empty() && readParityPng(repo + "/" + path, backdrop, error)) << error;
+      ASSERT_EQ(committed.width, backdrop.width);
+      ASSERT_EQ(committed.height, backdrop.height);
+      committed.textBackdropBgra = std::move(backdrop.bgraPremultiplied);
+    }
     const auto rendered = renderFixture(fixture, fixturesDir);
     EXPECT_EQ("ready", rendered.state) << fixture.name << ": " << rendered.warning;
     if (rendered.image.bgraPremultiplied.empty()) continue;
@@ -617,6 +789,23 @@ bool overlayFor(const Revision& revision, const std::string& packRoot, corevideo
   return true;
 }
 
+// Where two same-size images first differ, and how many pixels do (for a failure message).
+std::string firstDifference(const ParityImage& a, const ParityImage& b) {
+  if (a.width != b.width || a.height != b.height || a.bgraPremultiplied.size() != b.bgraPremultiplied.size())
+    return " (sizes differ: " + std::to_string(a.width) + "x" + std::to_string(a.height) + " vs " + std::to_string(b.width) + "x" + std::to_string(b.height) + ")";
+  size_t pixels = 0; std::string first;
+  for (size_t i = 0; i < a.bgraPremultiplied.size(); i += 4) {
+    if (std::equal(a.bgraPremultiplied.begin() + i, a.bgraPremultiplied.begin() + i + 4, b.bgraPremultiplied.begin() + i)) continue;
+    if (pixels++ == 0) {
+      const size_t p = i / 4;
+      first = " first at " + std::to_string(p % a.width) + "," + std::to_string(p / a.width) + ": direct bgra " +
+          std::to_string(a.bgraPremultiplied[i]) + "/" + std::to_string(a.bgraPremultiplied[i + 1]) + "/" + std::to_string(a.bgraPremultiplied[i + 2]) + "/" + std::to_string(a.bgraPremultiplied[i + 3]) +
+          " vs " + std::to_string(b.bgraPremultiplied[i]) + "/" + std::to_string(b.bgraPremultiplied[i + 1]) + "/" + std::to_string(b.bgraPremultiplied[i + 2]) + "/" + std::to_string(b.bgraPremultiplied[i + 3]);
+    }
+  }
+  return pixels ? " (" + std::to_string(pixels) + " pixels differ;" + first + ")" : std::string();
+}
+
 size_t differingBytes(const ParityImage& a, const ParityImage& b) {
   if (a.width != b.width || a.height != b.height || a.bgraPremultiplied.size() != b.bgraPremultiplied.size()) return SIZE_MAX;
   size_t count = 0;
@@ -651,6 +840,52 @@ TEST(PrimitiveRasterCache, EveryParityFixtureIsByteIdenticalColdAndWarm) {
     EXPECT_EQ(0u, differingBytes(expected, hot)) << fixture.name << ": warm cache differs from the direct raster";
   }
   EXPECT_GT(hits, 0u) << "no fixture exercised a cache hit";
+}
+
+// Task 8.2 fix round 1: large plain text (no shadow, no outline, so it goes through the primitive cache) must be byte-identical
+// to the direct draw on the first (missing) raster and on a hit, at every size, on a plate and on nothing. Found by Studio Hour's
+// 180 px countdown digits (Barlow Condensed 700 on an ink card): from about 100 px DirectWrite draws outlines, whose coverage the
+// cache could not keep exactly (1 LSB off at a few edge pixels); such text is now drawn directly. Ordinary sizes still hit.
+TEST(PrimitiveRasterCache, LargePlainTextIsByteIdenticalColdAndWarm) {
+  ASSERT_TRUE(sharedDevice().device) << "no D3D11 device";
+  uint64_t smallHits = 0;
+  for (const auto& [font, weight] : {std::pair<std::string, int>{"Barlow Condensed", 700}, {"Barlow Condensed", 600}, {"Segoe UI", 700}, {"Segoe UI", 400}})
+    for (const std::string text : {"00:05:00", "Ada Otieno"})
+      for (const int size : {40, 60, 80, 96, 99, 100, 101, 110, 120, 140, 180, 240})
+        for (const bool plate : {true, false}) {
+          const auto label = font + " " + std::to_string(weight) + " " + std::to_string(size) + "px '" + text + "'" + (plate ? " on a plate" : "");
+          const int lineBox = int(size * 1.2), height = lineBox + 40;
+          std::string layers = plate
+              ? R"({"id":"card","type":"rect","x":0,"y":0,"width":1200,"height":)" + std::to_string(height) + R"(,"fill":"#0C1626FF","cornerRadius":27},)"
+              : std::string();
+          layers += R"({"id":"t","type":"text","text":")" + text + R"(","x":40,"y":20,"width":1120,"height":)" + std::to_string(lineBox) +
+              R"(,"font":")" + font + R"(","fontWeight":)" + std::to_string(weight) + R"(,"fontSize":)" + std::to_string(size) +
+              R"(,"lineHeight":1.2,"color":"#FFFFFFFF","align":"center","maxLines":1,"overflow":"ellipsis"})";
+          const auto manifest = R"({"schemaVersion":1,"templateId":"large-text-probe","templateVersion":1,"name":"Large text","family":"title",)"
+              R"("canvas":{"width":1920,"height":1080},"bounds":{"width":1200,"height":)" + std::to_string(height) +
+              R"(},"brandTokens":[],"fields":[],"layers":[)" + layers +
+              R"(],"animations":{"in":{"type":"none"},"out":{"type":"none"}},"defaultPlacement":{"anchor":"center","x":0,"y":0,"scale":1}})";
+          const auto parsed = Json::parse(manifest);
+          ASSERT_TRUE(parsed) << label;
+          Revision revision{label, *parsed, Json::Object{}, Json::Object{}};
+          corevideo::modules::CompositorOverlayContent overlay;
+          int width = 0, h = 0;
+          std::string error;
+          ASSERT_TRUE(overlayFor(revision, "", overlay, width, h, error)) << label << ": " << error;
+          corevideo::modules::CompositorOverlayRaster direct;
+          direct.setPrimitiveCacheEnabled(false);
+          corevideo::modules::CompositorOverlayRaster cached;  // a fresh cache: the first raster misses
+          const auto expected = renderExact(direct, overlay, width, h);
+          const auto cold = renderExact(cached, overlay, width, h);
+          auto again = overlay;
+          again.graphicsContentHash = revisionHash(label + ":again");
+          const auto before = cached.primitiveCacheCounters().hits;
+          const auto hot = renderExact(cached, again, width, h);
+          if (size <= 60) smallHits += cached.primitiveCacheCounters().hits - before;
+          EXPECT_EQ(0u, differingBytes(expected, cold)) << label << ": cold cache differs from the direct raster" << firstDifference(expected, cold);
+          EXPECT_EQ(0u, differingBytes(expected, hot)) << label << ": warm cache differs from the direct raster" << firstDifference(expected, hot);
+        }
+  EXPECT_GT(smallHits, 0u) << "ordinary-size text must still be drawn from the cache";
 }
 
 TEST(PrimitiveRasterCache, DesignerEditsStayByteIdenticalToAFreshRaster) {

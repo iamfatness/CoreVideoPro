@@ -17,6 +17,7 @@ public sealed class ZoomOAuthAppCoordinator
 
     private readonly ZoomOAuthService _oauth;
     private readonly DispatcherQueue _dispatcher;
+    private readonly OAuthCallbackDedup _handled = new();
     private Action<string>? _statusChanged;
 
     public ZoomOAuthAppCoordinator(ZoomOAuthService oauth, DispatcherQueue dispatcher)
@@ -73,8 +74,12 @@ public sealed class ZoomOAuthAppCoordinator
         }
     }
 
-    private void OnAppActivated(object? sender, AppActivationArguments args) =>
-        HandleActivationArguments(args);
+    // Raised on the activation worker thread for every second launch: nothing may escape into the running app (fix round 5).
+    private void OnAppActivated(object? sender, AppActivationArguments args)
+    {
+        try { HandleActivationArguments(args); }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { LaunchLog.Write($"oauth: activation handling failed: {ex.GetType().Name}: {ex.Message}"); }
+    }
 
     private void TryHandleActivationArguments(string[] args)
     {
@@ -94,6 +99,14 @@ public sealed class ZoomOAuthAppCoordinator
     {
         if (!IsOAuthCallbackUrl(callbackUrl))
         {
+            return;
+        }
+
+        // Fix round 4: the same callback can arrive from the pending file and from the redirected activation's arguments (and an
+        // activation is handled twice, by AppInstance and by the window). It is handled once.
+        if (!_handled.TryClaim(callbackUrl!))
+        {
+            LaunchLog.Write("oauth: duplicate callback ignored");
             return;
         }
 
@@ -117,14 +130,33 @@ public sealed class ZoomOAuthAppCoordinator
     public void HandleActivationArguments(AppActivationArguments args)
     {
         LaunchLog.Write($"activation: kind={args.Kind}");
-        var callback = OAuthCallbackRelay.ExtractFromActivation(args);
-        if (!string.IsNullOrWhiteSpace(callback))
-        {
+        // One planner, shared with the tests (fix round 5): the activation's own callback alone; else this process's command line, then
+        // the pending file (a normal user's path, unchanged), then the redirected Launch activation's arguments (fix round 4: the only copy
+        // an isolated primary gets; read in a try, logged on failure). The same callback from two sources is handled once.
+        foreach (var callback in OAuthCallbackRelay.ActivationCallbacks(OAuthCallbackRelay.ExtractFromActivation(args), Environment.GetCommandLineArgs(),
+                     OAuthCallbackRelay.TryConsume, () => OAuthCallbackRelay.LaunchArgumentsOf(args), LaunchLog.Write))
             TryHandleOAuthCallback(callback);
-            return;
-        }
+    }
+}
 
-        TryHandleActivationArguments(Environment.GetCommandLineArgs());
-        TryDrainPendingCallback();
+/// <summary>Each OAuth callback (unique code and state) is handled once per process; bounded to the most recent <see cref="Capacity"/>.</summary>
+public sealed class OAuthCallbackDedup
+{
+    public const int Capacity = 16;
+    private readonly object _gate = new();
+    private readonly LinkedList<string> _order = new();
+    private readonly HashSet<string> _seen = new(StringComparer.Ordinal);
+
+    public int Count { get { lock (_gate) return _seen.Count; } }
+
+    public bool TryClaim(string callback)
+    {
+        lock (_gate)
+        {
+            if (!_seen.Add(callback)) return false;
+            _order.AddLast(callback);
+            while (_order.Count > Capacity) { _seen.Remove(_order.First!.Value); _order.RemoveFirst(); }
+            return true;
+        }
     }
 }

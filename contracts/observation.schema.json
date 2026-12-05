@@ -156,6 +156,11 @@
       "qualification": "include",
       "control": "include"
     },
+    "buildPolicy": {
+      "typed": "omit",
+      "qualification": "include",
+      "control": "include"
+    },
     "multiviewer": {
       "typed": "omit",
       "qualification": "include",
@@ -297,7 +302,12 @@
       "control": "include"
     },
     "screenShare": {
-      "typed": "omit",
+      "typed": "include",
+      "qualification": "include",
+      "control": "include"
+    },
+    "speakerControl": {
+      "typed": "include",
       "qualification": "include",
       "control": "include"
     },
@@ -357,6 +367,11 @@
       "control": "include"
     },
     "graphics": {
+      "typed": "include",
+      "qualification": "include",
+      "control": "include"
+    },
+    "graphicsKeyPreview": {
       "typed": "include",
       "qualification": "include",
       "control": "include"

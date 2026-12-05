@@ -41,7 +41,7 @@ extension ShellTests {
         let fonts = ProcessInfo.processInfo.environment["COREVIDEO_GRAPHICS_FONTS_DIR"]
             ?? repoRoot.appendingPathComponent("native/resources/graphics-fonts").path
         let paths = ShellPaths.Paths(corePath: corePath, engineBinaryPath: nil, pluginHostPath: nil, graphicsFontsDirectory: fonts)
-        let bridge = MediaCoreBridge(corePath: corePath, environmentExtras: CoreLaunchEnvironment.extras(paths: paths, processEnvironment: [:], zoomPublicAppKey: nil))
+        let bridge = MediaCoreBridge(corePath: corePath, environment: ProcessInfo.processInfo.environment.merging(CoreLaunchEnvironment.extras(paths: paths, processEnvironment: [:], zoomPublicAppKey: nil)) { $1 })
         let flag = LiveFlag()
         bridge.onStatus = { status in if case .connected = status { flag.connected = true } }
         bridge.start()

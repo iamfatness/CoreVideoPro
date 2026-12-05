@@ -117,11 +117,11 @@ struct GraphicsOnAirStrip: View {
         HStack(alignment: .center, spacing: 12) {
             section("ON AIR", Studio.red, strip.onProgram, empty: "No graphics on air", action: "Hide") { graphics.hide($0) }
             section("CUED", Studio.amber, strip.onPreview, empty: "Nothing staged for the next Take", action: "Clear cue") { graphics.clearCue($0) }
-            Button("Clear all") { graphics.clearAll() }
+            Button("Hide all") { graphics.clearAll() }
                 .buttonStyle(GhostButtonStyle())
                 .disabled(busy || strip.onProgram.isEmpty)
                 .help("Hide every graphic on Program (F12 with Shift)")
-                .accessibilityLabel("Clear all graphics")
+                .accessibilityLabel("Hide all graphics")
             Button("Clear cued") { graphics.clearCued() }
                 .buttonStyle(GhostButtonStyle())
                 .disabled(busy || strip.onPreview.isEmpty)

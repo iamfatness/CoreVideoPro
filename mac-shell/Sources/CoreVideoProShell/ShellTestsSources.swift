@@ -23,7 +23,7 @@ extension ShellTests {
             ("sources-law/rejected-roster-frees-nothing", testARejectedRosterFreesNothing),
             ("sources-law/toggle-assigns-everyone", testTheAutoAssignToggleMeansAssignEveryoneNow),
             ("sources-law/toggle-off-places-no-newcomer", testAutoAssignOffPlacesNoNewcomerButStillFrees),
-            ("sources-law/camera-off-newcomer-and-self", testCameraOffNewcomersArePlacedButNeverOurself),
+            ("sources-law/camera-off-newcomer-and-self", testAutoAssignWaitsForCamera),
             ("sources-law/property-newcomers-only", testAutoAssignPlacesOnlyNewcomersProperty),
             // Task 2: every slot write logged with its writer; saved at once; one restore.
             ("sources-log/write-scope-chains-restores-throws", testWriteScopeChainsRestoresAndSurvivesAThrow),
@@ -237,14 +237,23 @@ extension ShellTests {
         expectEqual(model.slots[4].kind, "unassigned", "off still frees a departed guest's slot")
     }
 
-    /// D3 and D6. The isMe assertion passes on e98436fc too (the bot is camera-off):
-    /// CONFIRMATORY there, INDEPENDENT once camera-off newcomers are placed.
     @MainActor
-    static func testCameraOffNewcomersArePlacedButNeverOurself() {
+    static func testAutoAssignWaitsForCamera() {
         let model = AppModel()
-        model.applyZoomForTesting(lawRoster(["me", "A"], revision: 1, videoOff: ["me", "A"], isMe: ["me"]))
-        expectEqual(zoomSlot(model, holding: "A"), 1, "a camera-off newcomer is placed (Windows passes the whole roster)")
-        expectEqual(zoomSlot(model, holding: "me"), nil, "the CoreVideo participant itself is never placed")
+        let ids = ["me", "A", "B"]
+        model.applyZoomForTesting(lawRoster(ids, revision: 1, videoOff: ["A"], isMe: ["me"]))
+        expectEqual(zoomSlot(model, holding: "B"), 1, "the first live guest gets the first input")
+        expectEqual(zoomSlot(model, holding: "me"), nil, "the shell never auto-assigns itself")
+        model.setAutoAssignInputs(false)
+        model.setAutoAssignInputs(true)
+        expectEqual(zoomSlot(model, holding: "A"), nil, "reapply waits for guest video too")
+        model.applyZoomForTesting(lawRoster(ids, revision: 2, isMe: ["me"]))
+        expectEqual(zoomSlot(model, holding: "A"), 2, "camera-on makes the guest eligible")
+        model.applyZoomForTesting(lawRoster(ids, revision: 3, videoOff: ["A"], isMe: ["me"]))
+        expectEqual(zoomSlot(model, holding: "A"), 2, "camera-off preserves an existing input")
+        model.unassignSlot(2)
+        model.applyZoomForTesting(lawRoster(ids, revision: 4, isMe: ["me"]))
+        expectEqual(zoomSlot(model, holding: "A"), nil, "camera-on respects an operator unassign")
     }
 
     /// Quantification (rule 3): 120 seeds × 8 ticks over a pool of 20 ids; roster size 0…18
@@ -260,7 +269,7 @@ extension ShellTests {
             let model = AppModel()
             if seed % 3 == 2 { model.setAutoAssignInputs(false) }
             let autoOn = model.autoAssignInputsEnabled
-            var previous: Set<String> = []          // the test's own memory of the last accepted roster
+            var previouslyEligible: Set<String> = []
             var reserved: Set<Int> = []             // slots the test emptied since the last empty roster
             var violations: [String] = []
             for tick in 1...8 {
@@ -273,7 +282,7 @@ extension ShellTests {
                 let presentSet = Set(present)
                 let before = model.slots
                 // Expected fill, computed independently: departed Zoom slots free first; then
-                // newcomers (present − previous − already slotted), in roster order, take the
+                // first-time camera-on guests without a slot, in roster order, take the
                 // lowest-numbered unassigned slots outside `reserved`, until the Zoom slots
                 // (survivors included) reach the auto-assign budget.
                 let freed = before.filter { $0.kind == "zoom" && !presentSet.contains($0.sourceId) }.map(\.id)
@@ -281,7 +290,7 @@ extension ShellTests {
                 let slotted = Set(before.filter { $0.kind == "zoom" && presentSet.contains($0.sourceId) }.map(\.sourceId))
                 let free = before.filter { ($0.kind == "unassigned" || freed.contains($0.id)) && !reserved.contains($0.id) }
                     .map(\.id).sorted()
-                let newcomers = present.filter { !previous.contains($0) && !slotted.contains($0) }
+                let newcomers = present.filter { !off.contains($0) && !previouslyEligible.contains($0) && !slotted.contains($0) }
                 var expected: [Int: String] = [:]
                 let budget = max(0, ShowInputAssignmentLaw.maxAutoAssignedZoomSlots - slotted.count)
                 if autoOn { for (slot, id) in zip(free, newcomers.prefix(budget)) { expected[slot] = id } }
@@ -303,7 +312,7 @@ extension ShellTests {
                 }
                 let ids = model.slots.filter { $0.kind == "zoom" }.map(\.sourceId)
                 if Set(ids).count != ids.count { violations.append("tick \(tick): a guest holds two slots \(ids)") }
-                previous = presentSet
+                previouslyEligible = previouslyEligible.intersection(presentSet).union(presentSet.subtracting(off))
             }
             expect(violations.isEmpty, "seed \(seed): \(violations.first ?? "")")
         }

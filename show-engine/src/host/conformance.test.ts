@@ -54,7 +54,8 @@ const HOST_ADAPTER_METHODS = {
   auto: true,
   setGallery: true,
   setNameplates: true,
-  setQuestion: true
+  setQuestion: true,
+  setHeadline: true
 } satisfies Record<keyof HostAdapter, true>;
 
 describe("RecordingStdioFacade (the wrapper law)", () => {

@@ -158,10 +158,7 @@ public sealed class DismissedUpdateVersionStore
         _filePath = filePath;
     }
 
-    public static string DefaultStorePath() => Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "CoreVideoPro",
-        "update-dismissed.json");
+    public static string DefaultStorePath() => CoreVideoAppData.PathOf("update-dismissed.json");
 
     private sealed record Payload(string? DismissedVersion);
 

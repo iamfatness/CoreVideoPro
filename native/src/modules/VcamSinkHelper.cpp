@@ -3,6 +3,7 @@
 #include "core/BoundedAsyncLog.h"
 #include "modules/SinkVirtualCameraPublisher.h"
 #include "modules/VirtualCameraFrame.h"
+#include "modules/HelperSignature.h"
 
 #include <atomic>
 #include <cerrno>
@@ -219,6 +220,11 @@ class PosixVcamHelperLauncher final : public IVcamHelperLauncher {
     };
     if (executable_.empty()) {
       if (error != nullptr) *error = "the core's own path is unknown";
+      return nullptr;
+    }
+    // A shipped core starts only a helper signed like itself (HelperSignature.h): here its own binary.
+    if (auto refusal = helper_signature::refusalFor(executable_, "the virtual camera helper"); !refusal.empty()) {
+      if (error != nullptr) *error = refusal;
       return nullptr;
     }
     const std::uint32_t slotBytes = static_cast<std::uint32_t>(nv12FrameSize(width, height));

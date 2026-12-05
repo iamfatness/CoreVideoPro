@@ -15,12 +15,15 @@ namespace CoreVideoPro.WinUI.Services;
 
 // Compiled operator controls at the usable 1080p shell content budget. No core,
 // camera, meeting or production preference store. Swapchain video is not sampled.
-internal static class GraphicsWorkspaceLayoutProbe
+internal static partial class GraphicsWorkspaceLayoutProbe
 {
     internal static async Task CheckAsync(Window window, List<string> checks, string directory)
     {
         var previousPath = Environment.GetEnvironmentVariable("COREVIDEO_GRAPHICS_DOCUMENT_PATH");
         Environment.SetEnvironmentVariable("COREVIDEO_GRAPHICS_DOCUMENT_PATH", Path.Combine(directory, "isolated-graphics-" + Guid.NewGuid().ToString("N") + ".json"));
+        // P5 Task 7: the graphics image folder is isolated too (imports stage images there), restored in finally.
+        var previousAssetRoot = Environment.GetEnvironmentVariable("COREVIDEO_GRAPHICS_ASSET_ROOT");
+        Environment.SetEnvironmentVariable("COREVIDEO_GRAPHICS_ASSET_ROOT", Path.Combine(directory, "isolated-graphics-assets-" + Guid.NewGuid().ToString("N")));
         try {
             await using var studio = new StudioViewModel(StudioStartupBootstrap.Create(new InMemoryProductionOutputPreferencesStore(), startInteractiveServices: false));
             var page = new OverlaysPage { ViewModel = studio, RequestedTheme = ElementTheme.Dark };
@@ -28,13 +31,155 @@ internal static class GraphicsWorkspaceLayoutProbe
             window.AppWindow.MoveAndResize(new RectInt32(-20000, -20000, 1920, 1080));
             window.AppWindow.Show(false);
             await Eventually(() => page.IsLoaded);
-            // #1076: Playout is the default mode; the strip and playlist mount above/instead of the
-            // workspace, which stays in the tree (exactly one) with Visibility toggled.
-            Require(studio.IsGraphicsPlayoutMode && Descendants(page).OfType<GraphicsPlayoutControl>().Single().Visibility == Visibility.Visible, "Graphics did not open in Playout mode");
-            Require(Descendants(page).OfType<GraphicsOnAirStripControl>().Any(), "On Air strip is missing from the Graphics tab");
-            Require(Descendants(page).OfType<GraphicsWorkspaceControl>().Single().Visibility == Visibility.Collapsed, "Design workspace is visible in Playout mode");
+            if (Environment.GetEnvironmentVariable("COREVIDEO_GRAPHICS_REHEARSAL_LAYOUT_ONLY") == "1") {
+                await studio.GraphicsLibrary.LoadAsync();
+                studio.GraphicsWorkspace.Observe(new() { CoreEpoch = "rehearsal-layout", SchemaVersion = 1 });
+                await CheckOperatorTitleAsync(page, studio, checks, directory);
+                await CheckQuestionCardAsync(page, studio, checks, directory);
+                return;
+            }
+            // Task 5: Manage is the default mode (the playlist with its inspector); the On Air strip left this tab for the Studio rail.
+            // The workspace stays in the tree (exactly one) with Visibility toggled.
+            Require(studio.IsGraphicsManageMode && Descendants(page).OfType<GraphicsPlayoutControl>().Single() is { Visibility: Visibility.Visible, Mode: GraphicsPlayoutMode.Manage }, "Graphics did not open in Manage mode");
+            Require(!Descendants(page).OfType<GraphicsOnAirStripControl>().Any(), "The On Air strip is still on the Graphics tab");
+            Require(Descendants(page).OfType<GraphicsWorkspaceControl>().Single().Visibility == Visibility.Collapsed, "Design workspace is visible in Manage mode");
+            // P1 Task 11: Browser overlays (DSK) and Captions are Web page and Caption rows; the interim expander is gone.
+            Require(!Descendants(page).OfType<Expander>().Any(e => e.Name == "InterimOverlaysExpander"), "The interim Browser overlays and captions expander is still on the Graphics tab");
+            var manageControl = Descendants(page).OfType<GraphicsPlayoutControl>().Single();
+            var webButton = Button(page, "＋ Web page"); var captionButton = Button(page, "＋ Caption");
+            Require(webButton.Visibility == Visibility.Visible && captionButton.Visibility == Visibility.Visible, "Manage lost the Add web page / Add caption controls");
+            Require(webButton.Flyout is Flyout, "The Add web page button has no flyout (Add overlay from URL lives there)");
+            var rowsBeforeCaption = studio.GraphicsPlayout.Playlist.ToArray();
+            await Task.Delay(100); // the library finished loading; Add is disabled while it saves
+            Invoke(captionButton); await Eventually(() => studio.GraphicsPlayout.Playlist.Any(r => r.Kind == GraphicsPlaylistRow.Caption)); await Task.Delay(120); page.UpdateLayout();
+            var captionRow = studio.GraphicsPlayout.Playlist.Single(r => r.Kind == GraphicsPlaylistRow.Caption);
+            Require(Descendants(manageControl).OfType<TextBlock>().Any(t => t.Text == "Caption") && Descendants(manageControl).OfType<TextBox>().Any(t => Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(t) == "Caption text"),
+                "The Caption row or its Caption text field did not appear in Manage");
+            Require(!captionButton.IsEnabled, "A second Caption row can be added");
+            await studio.GraphicsLibrary.SavePlaylistAsync(rowsBeforeCaption); await Task.Delay(120);
+            checks.Add($"web-page-and-caption-rows-in-manage: the interim expander is gone; Manage adds a Web page (flyout with Add from URL) or the Caption row ('{captionRow.Id}' shows Caption text and Speaker) and only one Caption row can exist");
+            // qa-and-crawl-add-in-manage (Task 8.3): Manage offers "＋ Q&A question" (always, one per show) and "＋ Data crawl…" beside the other Add
+            // buttons, inside the header. With no core there is no lower third to put the Q&A row on, so the press is refused out loud; with a Q&A
+            // row already in the show the button is off and says why. (The acceptance probe adds the row on a real core; Data crawl… opens a
+            // file picker, which no headless probe may press.)
+            {
+                var qaButton = Button(page, "Add Q&A question"); var crawlButton = Button(page, "Add data crawl");
+                Require(qaButton.Visibility == Visibility.Visible && qaButton.Content as string == GraphicsManageAdd.QuestionLabel && qaButton.IsEnabled, "Manage does not offer an enabled ＋ Q&A question");
+                Require(crawlButton.Visibility == Visibility.Visible && crawlButton.Content as string == GraphicsManageAdd.CrawlLabel && crawlButton.IsEnabled, "Manage does not offer an enabled ＋ Data crawl…");
+                Require(ToolTipService.GetToolTip(crawlButton) as string == GraphicsManageAdd.CrawlTip, "＋ Data crawl… does not say what it opens");
+                void CheckHeaderFit()
+                {
+                    // The left column excludes the 300 px inspector and 12 px gap.
+                    var leftColumn = manageControl.ActualWidth - 312;
+                    foreach (var add in Descendants(manageControl).OfType<Button>().Where(b =>
+                        b.Content is string text && (text.StartsWith('＋') || text == "Social review…") &&
+                        b.Visibility == Visibility.Visible))
+                    {
+                        var at = add.TransformToVisual(manageControl).TransformPoint(new(0, 0));
+                        Require(at.X >= -1 && at.X + add.ActualWidth <= leftColumn + 1,
+                            $"'{add.Content}' leaves the Manage header (x {at.X:F0}..{at.X + add.ActualWidth:F0} of {leftColumn:F0})");
+                    }
+                }
+                CheckHeaderFit();
+                // Pin the CI's compact logical width independently of the host display DPI.
+                var previousMaxWidth = manageControl.MaxWidth;
+                manageControl.MaxWidth = Math.Min(1028, previousMaxWidth);
+                try
+                {
+                    page.UpdateLayout();
+                    await ReviewImageWriter.SaveAsync(manageControl, Path.Combine(directory, "graphics-manage-compact-header.png"));
+                    CheckHeaderFit();
+                }
+                finally
+                {
+                    manageControl.MaxWidth = previousMaxWidth;
+                    page.UpdateLayout();
+                }
+                var rowsBeforeQa = studio.GraphicsPlayout.Playlist.ToArray();
+                Invoke(qaButton);
+                await Eventually(() => manageControl.StatusForProbe.Length > 0, "＋ Q&A question with no core said nothing");
+                var noCore = manageControl.StatusForProbe;
+                Require(noCore.Contains("lower-third template") && studio.GraphicsPlayout.Playlist.Count == rowsBeforeQa.Length, $"＋ Q&A question with no core did not refuse out loud: '{noCore}'");
+                var qaRow = new GraphicsPlaylistRow { Id = "qa-question", Kind = GraphicsPlaylistRow.Title, Name = "Q&A question", Feed = GraphicsPlaylistRow.QuestionFeed };
+                Require(await studio.GraphicsLibrary.SavePlaylistAsync([.. rowsBeforeQa, qaRow]), "The Q&A row could not be stored: " + studio.GraphicsLibrary.Status);
+                await Eventually(() => !qaButton.IsEnabled, "＋ Q&A question stays enabled while the show has its Q&A row");
+                Require(ToolTipService.GetToolTip(qaButton) as string == GraphicsManageAdd.QuestionExists, "The disabled ＋ Q&A question does not say why");
+                await ReviewImageWriter.SaveAsync(page, Path.Combine(directory, "graphics-manage-add-qa-crawl.png"));
+                manageControl.MaxWidth = Math.Min(1028, previousMaxWidth);
+                try
+                {
+                    page.UpdateLayout();
+                    await ReviewImageWriter.SaveAsync(manageControl, Path.Combine(directory, "graphics-manage-compact.png"));
+                }
+                finally
+                {
+                    manageControl.MaxWidth = previousMaxWidth;
+                    page.UpdateLayout();
+                }
+                await studio.GraphicsLibrary.SavePlaylistAsync(rowsBeforeQa); await Task.Delay(120);
+                checks.Add($"qa-and-crawl-add-in-manage: Manage offers ＋ Q&A question and ＋ Data crawl… inside its header; with no core ＋ Q&A question refuses out loud ('{noCore}'), and with a Q&A row in the show it is off with the reason");
+            }
+            // manage-row-shows-core-thumbnail (P2 Task 10): Manage rows carry the same 64x36 thumbnail between the F-key badge and the name.
+            {
+                var fixture = new GraphicsThumbnailProbeFixture(studio);
+                var thRows = new[]
+                {
+                    new GraphicsPlaylistRow { Id = "guest", Kind = GraphicsPlaylistRow.Guest, Name = "Guest name", Hotkey = "F1", FollowSources = true, TemplateId = "compact-solid", TemplateVersion = 1 },
+                    new GraphicsPlaylistRow { Id = "headline", Kind = GraphicsPlaylistRow.Title, Name = "Show headline", Hotkey = "F2", TemplateId = "centered-title", TemplateVersion = 1,
+                        Fields = new Dictionary<string, System.Text.Json.JsonElement>(StringComparer.Ordinal) { ["heading"] = System.Text.Json.JsonSerializer.SerializeToElement("Tonight on the show") } },
+                    new GraphicsPlaylistRow { Id = "sponsor", Kind = GraphicsPlaylistRow.Sponsor, Name = "Sponsor card", Hotkey = "F3" },
+                    captionRow,
+                };
+                NativeGraphicsState thState = new()
+                {
+                    CoreEpoch = "manage-thumbs", SchemaVersion = 1,
+                    Templates = [
+                        new NativeGraphicsTemplate { TemplateId = "compact-solid", TemplateVersion = 1, Name = "Compact solid", Family = "lower-third", Runtime = "compatibility", ManifestHash = "compact-solid" },
+                        new NativeGraphicsTemplate { TemplateId = "centered-title", TemplateVersion = 1, Name = "Centered title", Family = "title", Runtime = "declarative", ManifestHash = "centered-title",
+                            Fields = [new NativeGraphicsTemplateField { Id = "heading", Type = "string" }] }],
+                };
+                fixture.Pending(thState);
+                Require(await studio.GraphicsLibrary.SavePlaylistAsync(thRows), "Manage thumbnail rows could not be stored: " + studio.GraphicsLibrary.Status);
+                fixture.Thumbnails.Observe(thState);
+                await fixture.Thumbnails.WhenIdleAsync();
+                await Task.Delay(150); page.UpdateLayout();
+                Image? ImageOf(string rowId) => manageControl.RowCardForProbe(rowId) is { } card ? Descendants(card).OfType<Image>().FirstOrDefault(i => i.Tag as string == "row-thumbnail") : null;
+                var guestImageBefore = ImageOf("guest");
+                var buildsBefore = manageControl.CardBuildsForProbe;
+                Require(guestImageBefore is not null && guestImageBefore.Source is null, "Manage Guest row has no empty thumbnail before the core publishes");
+                fixture.Thumbnails.Observe(fixture.Publish(thState));
+                // Each row's thumbnail is fetched and decoded on its own, so the rows fill in any order: wait for both before measuring
+                // (the probe used to wait for Guest only and read the declarative row a frame too early, review round 2).
+                await Eventually(() => ImageOf("guest")?.Source is not null, "The Manage Guest row never showed its thumbnail");
+                await Eventually(() => ImageOf("headline")?.Source is not null, "The Manage declarative row shows no thumbnail");
+                page.UpdateLayout();
+                var guestImage = ImageOf("guest")!;
+                var host = Descendants(manageControl.RowCardForProbe("guest")!).OfType<FrameworkElement>().First(e => e.Tag as string == "row-thumbnail-host");
+                Require(Math.Abs(host.ActualWidth - 64) < .5 && Math.Abs(host.ActualHeight - 36) < .5, $"The Manage thumbnail box is {host.ActualWidth:F1}x{host.ActualHeight:F1}, expected 64x36");
+                Require(ReferenceEquals(guestImage, guestImageBefore) && manageControl.CardBuildsForProbe == buildsBefore, "Publishing a thumbnail rebuilt a Manage row card or its Image");
+                Require(ImageOf("headline")?.Source is not null, "The Manage declarative row shows no thumbnail");
+                Require(ImageOf("sponsor")?.Source is null && ImageOf("caption")?.Source is null && fixture.RequestsFor("sponsor") == 0 && fixture.RequestsFor("caption") == 0,
+                    "A row with no template render got a picture or a request in Manage");
+                // Order inside the row: F-key badge, then the thumbnail, then the name.
+                var texts = Descendants(manageControl.RowCardForProbe("guest")!).OfType<TextBlock>().Where(t => t.Text == "F1" || t.Text == "Guest name").ToArray();
+                var xs = texts.Select(t => t.TransformToVisual(manageControl).TransformPoint(new(0, 0)).X).ToArray();
+                var hostX = host.TransformToVisual(manageControl).TransformPoint(new(0, 0)).X;
+                Require(texts.Length == 2 && xs[0] < hostX && hostX < xs[1], $"The Manage row order is not F-key, thumbnail, name (x: badge {xs.FirstOrDefault():F0}, thumbnail {hostX:F0}, name {xs.LastOrDefault():F0})");
+                await ReviewImageWriter.SaveAsync(page, Path.Combine(directory, "graphics-manage-thumbnails.png"));
+                checks.Add("manage-row-shows-core-thumbnail: Manage rows show the 64x36 core thumbnail between the F-key badge and the name, written in place; template-less rows keep their placeholder");
+            }
+            // legacy-playout-mode-restores-as-manage: a profile saved before Task 5 holds "playout".
+            studio.GraphicsMode = StudioViewModel.GraphicsModeDesign; studio.RestoreGraphicsMode("playout");
+            Require(studio.GraphicsMode == StudioViewModel.GraphicsModeManage && studio.IsGraphicsManageMode && !studio.IsGraphicsDesignMode, $"A saved \"playout\" mode did not restore as Manage (got '{studio.GraphicsMode}')");
+            studio.RestoreGraphicsMode("design"); Require(studio.IsGraphicsDesignMode, "A saved \"design\" mode did not restore");
+            studio.RestoreGraphicsMode(null); Require(studio.IsGraphicsManageMode, "No saved mode did not open Manage");
+            checks.Add("legacy-playout-mode-restores-as-manage: a saved \"playout\" graphics mode restores as Manage, \"design\" stays Design, and a missing value opens Manage");
             foreach (var provider in new[] { "YouTube", "Twitch" })
                 await CheckSocialReviewAsync(window, page, studio, checks, directory, provider);
+            // The page budgets below are logical units. The offscreen host must contain the entire XAML
+            // tree at the monitor DPI, or RenderTargetBitmap crops the inspector on scaled desktops.
+            var scale = page.XamlRoot.RasterizationScale;
+            window.AppWindow.ResizeClient(new SizeInt32((int)Math.Ceiling(1920 * scale), (int)Math.Ceiling(1080 * scale)));
             // Graphics Designer slice 1: one stored design (document only; no core needed to list it).
             var seedManifest = GraphicsDesignSeeds.Manifest("lower-third", "design-probe-strap-a1b2c3", 1, "Probe strap");
             var seedDefinition = System.Text.Json.JsonSerializer.SerializeToElement(seedManifest);
@@ -43,7 +188,9 @@ internal static class GraphicsWorkspaceLayoutProbe
             // #1076 slice 3: Design opens on the template-first builder; the old workspace sits behind "Cues & automation".
             Require(studio.IsGraphicsDesignMode && Descendants(page).OfType<GraphicsBuilderControl>().Single().Visibility == Visibility.Visible, "Design toggle did not reveal the builder");
             Require(Descendants(page).OfType<GraphicsWorkspaceControl>().Single().Visibility == Visibility.Collapsed, "The Cues & automation workspace is visible before it is chosen");
-            Require(Descendants(page).OfType<Microsoft.UI.Xaml.Controls.Button>().Count(b => b.Tag is GraphicsBuilderKind) == GraphicsBuilder.Kinds.Count, "Builder does not offer every kind of graphic");
+            Require(Descendants(page).OfType<Microsoft.UI.Xaml.Controls.Button>().Count(b => b.Tag is GraphicsBuilderKind && b.Visibility == Visibility.Visible) == GraphicsBuilder.Kinds.Count, "Builder does not offer every kind of graphic");
+            // The Tile names editor's tile is never offered for a new graphic (a show has one Tile names row; Edit on it opens the editor).
+            Require(Descendants(page).OfType<Microsoft.UI.Xaml.Controls.Button>().Single(b => b.Tag == GraphicsBuilder.TileNamesKind).Visibility == Visibility.Collapsed, "Builder offers Tile names as a new graphic");
             await Eventually(() => Descendants(page).OfType<Button>().Any(b => b.Content?.ToString() == "Probe strap"), "Design does not list the stored design under Your designs");
             Require(Descendants(page).OfType<TextBlock>().Any(t => t.Text == "YOUR DESIGNS" && t.ActualHeight > 0), "Design does not show Your designs");
             foreach (var action in new[] { "New design", "Open design", "Duplicate design", "Delete design" })
@@ -85,11 +232,20 @@ internal static class GraphicsWorkspaceLayoutProbe
             var blankKinds = Descendants(startDialog!).OfType<Microsoft.UI.Xaml.Controls.Primitives.ToggleButton>().Where(b => b.Tag is string kind && GraphicsDesignSeeds.Kinds.Contains(kind)).Select(b => (string)b.Tag).ToArray();
             Require(blankKinds.SequenceEqual(GraphicsDesignSeeds.Kinds), "Start dialog does not list the four blank kinds: " + string.Join(",", blankKinds));
             Require(Descendants(startDialog!).OfType<TextBox>().Any(t => t.Header as string == "Name"), "Start dialog has no name field");
-            Require(Descendants(startDialog!).OfType<ComboBox>().Any(c => c.Header as string == "Or start from a look"), "Start dialog does not offer starting from a look");
-            Require(!startDialog!.IsPrimaryButtonEnabled, "Open in the designer is enabled before a start and a name are chosen");
-            Descendants(startDialog!).OfType<Microsoft.UI.Xaml.Controls.Primitives.ToggleButton>().First(b => b.Tag as string == "lower-third").IsChecked = true;
-            Descendants(startDialog!).OfType<TextBox>().Single(t => t.Header as string == "Name").Text = "Probe lower third";
-            await Eventually(() => startDialog!.IsPrimaryButtonEnabled, "Choosing a blank kind and a name did not enable Open in the designer");
+            var nameInput = Descendants(startDialog!).OfType<TextBox>().Single(t => t.Header as string == "Name");
+            Require(startDialog!.IsPrimaryButtonEnabled && nameInput.Text == "Lower third", "A new blank design should start ready to create");
+            nameInput.Text = "Evening panel";
+            Descendants(startDialog!).OfType<RadioButton>().Single(b => b.Content as string == "From a look").IsChecked = true;
+            var lookSearch = Descendants(startDialog!).OfType<TextBox>().Single(t => t.PlaceholderText == "Search by look or pack");
+            var results = Descendants(startDialog!).OfType<ListView>().Single();
+            lookSearch.Text = "not-a-probe-graphic";
+            await Eventually(() => results.Items.Count == 0 && !startDialog.IsPrimaryButtonEnabled, "An unmatched query offered a stale template");
+            lookSearch.Text = "strap probe";
+            await Eventually(() => results.Items.Count == 1, "Search did not match both words in the saved look");
+            results.SelectedIndex = 0;
+            await Eventually(() => startDialog.IsPrimaryButtonEnabled && nameInput.Text == "Evening panel", "Selecting a look replaced the operator's name");
+            await ReviewImageWriter.SaveAsync(startDialog, Path.Combine(directory, "graphics-design-search.png"));
+            Descendants(startDialog!).OfType<RadioButton>().Single(b => b.Content as string == "Blank graphic").IsChecked = true;
             await ReviewImageWriter.SaveAsync(startDialog!, Path.Combine(directory, "graphics-design-start-dialog.png"));
             startDialog!.Hide(); await Task.Delay(150);
             checks.Add("Design lists Your designs (Open / Duplicate / Delete) and New design opens the start dialog with the four blank kinds, a look picker and a name");
@@ -99,7 +255,7 @@ internal static class GraphicsWorkspaceLayoutProbe
             var cuesWorkspace = Descendants(page).OfType<GraphicsWorkspaceControl>().Single();
             Require(!Descendants(cuesWorkspace).OfType<Button>().Any(b => b.Content?.ToString() is "Edit layers ↗" or "Save design" || Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(b) is "Save design" or "Save to playlist"),
                 "Cues & automation still offers Edit layers or the design save actions");
-            checks.Add("Graphics opens in Playout (strip + playlist); Design reveals the builder with every kind; Cues & automation reveals the single existing workspace control, with no Edit layers or design save actions");
+            checks.Add("Graphics opens in Manage (playlist + inspector, no On Air strip); Design reveals the builder with every kind; Cues & automation reveals the single existing workspace control, with no Edit layers or design save actions");
             var backToBuilder = Button(cuesWorkspace, "← Build a graphic");
             Require(backToBuilder.ActualHeight > 0 && backToBuilder.IsEnabled, "Cues & automation has no visible way back to the builder");
             Invoke(backToBuilder); await Task.Delay(80); page.UpdateLayout();
@@ -122,12 +278,15 @@ internal static class GraphicsWorkspaceLayoutProbe
             if(Environment.GetEnvironmentVariable("COREVIDEO_GRAPHICS_PROBE_CATALOG") is {Length:>0} catalogPath)
                 catalog=System.Text.Json.JsonSerializer.Deserialize<NativeGraphicsState>(await File.ReadAllTextAsync(catalogPath),new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web))!.Templates.ToArray();
             // Graphics styles slice 11: two built-in News pack looks join the fixture so the style strip and the pack knobs are measured.
-            if(Environment.GetEnvironmentVariable("COREVIDEO_GRAPHICS_PROBE_CATALOG") is not {Length:>0}) catalog=[..catalog, ..PackFixture()];
+            if(Environment.GetEnvironmentVariable("COREVIDEO_GRAPHICS_PROBE_CATALOG") is not {Length:>0}) catalog=[..catalog, ..PackFixture(), ..TileNameFixture()];
             studio.GraphicsWorkspace.Observe(new() {CoreEpoch="isolated-layout",SchemaVersion=1,Templates=catalog,
                 TemplatePacks=[new() {Id="news-signal",Name="News: Signal",Genre="news",Version="1.0.0",State="ready",Templates=PackFixture().Select(t=>t.TemplateId).ToArray()}]});
             await Task.Delay(150);page.UpdateLayout();
             await CheckPopulatedBuilderAsync(page, studio, template, checks, directory);
             if(catalog.Any(t=>t.Pack is not null)) await CheckPackBuilderAsync(page, studio, checks, directory);
+            if(catalog.Any(t=>t.TemplateId=="compact-solid")) await CheckEditRoundTripAsync(page, studio, checks);
+            if(catalog.Count(t=>t.TileName=="full")>=2) await CheckTileNamesEditorAsync(page, studio, checks, directory);
+            if(catalog.Count(t=>t.TileName=="full")>=2) await CheckTileNamesDesignerAsync(page, studio, checks, directory);
             var workspace = Descendants(page).OfType<GraphicsWorkspaceControl>().Single();
             await Eventually(()=>Descendants(workspace).OfType<Image>().Count(i=>Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(i).StartsWith("Show template reference: ",StringComparison.Ordinal) && i.Source is Microsoft.UI.Xaml.Media.Imaging.BitmapImage {PixelWidth:320})==4);
             foreach(var name in GraphicsShowStarters.All.Select(s=>s.Name)) {
@@ -135,10 +294,12 @@ internal static class GraphicsWorkspaceLayoutProbe
                 Require(card.ActualHeight>100 && point.Y>=0 && point.Y+card.ActualHeight<=workspace.ActualHeight+1,"Show template card is clipped: "+name);
             }
             await ReviewImageWriter.SaveAsync(page,Path.Combine(directory,"graphics-show-templates-1080.png"));
+            RequireNoStudioLookUi(workspace, "on the show-template home");
             Invoke(Button(workspace,"Interview"));await Task.Delay(100);page.UpdateLayout();
             Require(studio.GraphicsWorkspace.Selected is null && studio.GraphicsWorkspace.Preview?.Fields.GetProperty("name").GetString()=="Alex Rivera","Show template did not provide private sample content");
             Require(studio.GraphicsWorkspace.State?.Instances.Count==0 && studio.GraphicsLibrary.Document.StudioLowerThird is null,"Trying a template mutated the show or Studio assignment");
-            Require(Button(workspace,"Save graphics only").ActualHeight>0 && Button(workspace,"Use this look in Studio").IsEnabled,"The direct sample-to-Studio action is unavailable");
+            Require(Button(workspace,"Save graphics").ActualHeight>0,"Save graphics is unavailable while trying a show template");
+            RequireNoStudioLookUi(workspace, "while trying a show template");
             var sampleList=Descendants(workspace).OfType<ListView>().Single(l=>Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(l)=="Show template sample graphics");
             sampleList.SelectedIndex=1;
             var heading = Descendants(workspace).OfType<TextBox>().Single(t=>t.Text=="In conversation");
@@ -162,15 +323,13 @@ internal static class GraphicsWorkspaceLayoutProbe
             Require(studio.GraphicsWorkspace.Draft?.Fields.GetProperty("heading").GetString()=="My weekly show","Edited welcome title was lost while recoloring or choosing another graphic");
             sampleList.SelectedIndex=0;
             Require(studio.GraphicsWorkspace.Draft?.Fields.GetProperty("name").GetString()=="My guest","Switching sample graphics lost private edits");
-            var sourceText = Descendants(workspace).OfType<CheckBox>().Single(c => c.Content as string == "Use the Program source name and title in Studio");
-            sourceText.IsChecked = false;
-            Require(Descendants(workspace).OfType<TextBlock>().Any(t => t.Text.Contains("including the sample name")), "Fixed sample text has no Studio warning");
-            sourceText.IsChecked = true;
+            // P1 Task 10 review: the Studio follow-source checkbox is gone with the Studio-look assignment; the Sources shortcut stays.
+            Require(!Descendants(workspace).OfType<CheckBox>().Any(c => c.Content as string == "Use the Program source name and title in Studio"), "The retired Studio follow-source checkbox is still offered");
             Invoke(Button(workspace,"Edit source names in Sources →"));
             Require(studio.ActiveTab == CoreVideoPro.WinUI.Models.StudioTab.Sources, "Guest text shortcut did not navigate to existing Sources");
             Require(studio.GraphicsWorkspace.Draft?.Fields.GetProperty("name").GetString()=="My guest", "Guest text handoff lost the private sample draft");
             studio.ActiveTab = CoreVideoPro.WinUI.Models.StudioTab.Overlays;
-            checks.Add("Studio text choice explains sample versus Program guest text; Sources handoff retains private draft and never assigns or shows it");
+            checks.Add("No Studio follow-source choice; the Sources handoff retains the private draft and never assigns or shows it");
             await ReviewImageWriter.SaveAsync(page,Path.Combine(directory,"graphics-try-interview-1080.png"));
             checks.Add("Four visible show-template starters; Interview opens populated private samples; branding and per-graphic edits survive navigation without creating native instances or assigning Studio");
             Invoke(Button(workspace,"Show templates"));Invoke(Button(workspace,"Browse individual graphics"));await Task.Delay(80);
@@ -203,7 +362,7 @@ internal static class GraphicsWorkspaceLayoutProbe
             var canvas = Descendants(workspace).OfType<GraphicsAuthoringCanvas>().Single();
             await ReviewImageWriter.SaveAsync(page,Path.Combine(directory,"graphics-942-initial-1080.png"));
             Require(canvas.ActualWidth > 700 && canvas.ActualHeight > 350, $"Native canvas was crowded out: {canvas.ActualWidth} x {canvas.ActualHeight}; workspace {workspace.ActualWidth} x {workspace.ActualHeight}");
-            foreach (var title in new[] {"Cue to Preview","Show on Program","Hide","Update on air","Cancel draft","Clear graphics","Use in Studio"}) {
+            foreach (var title in new[] {"Cue to Preview","Show on Program","Hide","Update on air","Cancel draft","Clear graphics"}) {
                 var button=Button(workspace,title); var point=button.TransformToVisual(workspace).TransformPoint(new(0,0));
                 Require(button.ActualHeight>0 && point.Y>=0 && point.Y+button.ActualHeight<=workspace.ActualHeight+1 && point.X+button.ActualWidth<=workspace.ActualWidth+1, $"{title} is clipped or below the workspace");
             }
@@ -219,16 +378,15 @@ internal static class GraphicsWorkspaceLayoutProbe
             Require(Button(workspace,"Import PNG / JPEG graphic…").IsEnabled,"Standalone transparent artwork import is unreachable");
             Invoke(Button(workspace,"Close"));
             checks.Add("Standalone PNG/JPEG graphic import is available in the library without changing the current cue");
+            // P1 Task 10 (#1166): the legacy "Existing overlay controls" drawer (Live keyer, Brand kit) is gone.
             Invoke(Button(workspace,"Manage")); await Task.Delay(80);
-            Invoke(Button(workspace,"Existing overlay controls")); await Task.Delay(80);
-            var legacyDrawer=Descendants(page).OfType<SplitView>().Single(s=>s.Name=="ExistingOverlayDrawer");
-            Require(legacyDrawer.IsPaneOpen,"Existing overlay controls are unreachable");
-            Invoke(Button(page,"Close existing overlay controls"));
-            Require(!legacyDrawer.IsPaneOpen,"Existing controls cannot be closed");
+            Require(!Descendants(workspace).OfType<Button>().Any(b=>b.Content as string=="Existing overlay controls"),"The retired Existing overlay controls action is still offered");
+            Require(!Descendants(page).OfType<SplitView>().Any(s=>s.Name=="ExistingOverlayDrawer"),"The retired legacy overlay drawer is still in the Graphics page");
+            Require(!Descendants(page).OfType<LowerThirdDesignerControl>().Any(),"The retired legacy lower-third designer is still in the Graphics page");
             Invoke(Button(workspace,"Automation")); await Task.Delay(80);
             Require(Descendants(workspace).OfType<GraphicsAutomationControl>().Any(),"Existing automation editor was lost");
             Invoke(Button(workspace,"Close"));
-            checks.Add("Manage to existing overlays and Automation drawers open and close without replacing the workspace");
+            checks.Add("legacy-drawer-retired: no Existing overlay controls action, legacy drawer or legacy lower-third designer; the Automation drawer still opens and closes without replacing the workspace");
             Require(studio.GraphicsWorkspace.SelectedId=="fixture-1" && studio.GraphicsWorkspace.Draft?.Fields.GetProperty("name").GetString()=="Alex Rivera", "Navigation mutated the cue draft");
             Require(studio.GraphicsLibrary.Document.StudioLowerThird is null,"Rendering assigned a look implicitly");
             checks.Add("Tab/drawer navigation preserves selection and draft and never assigns a Studio look");
@@ -247,35 +405,60 @@ internal static class GraphicsWorkspaceLayoutProbe
             Require(cueList.Items.Count==8 && studio.GraphicsWorkspace.SelectedId=="fixture-1","Clearing cue filters lost the selected cue ("+CueState()+")");
             checks.Add("Cue search and Program-scene filtering retain the selected private draft and restore all cue rows");
             using var control = new StudioControlSurface(studio, window.DispatcherQueue);
-            // #1166: playlist rows do not own the legacy key until authority migrates.
+            // P1 Task 10 (#1166): instances are the only lower-third authority; graphics.lowerThird.* always drive the Guest row.
             var previousPlaylist = studio.GraphicsLibrary.Document.Playlist;
-            Require(await studio.GraphicsLibrary.SavePlaylistAsync([new GraphicsPlaylistRow { Id = "legacy-hide-probe", Kind = GraphicsPlaylistRow.Guest, Name = "Guest" }]), "Could not seed Guest row for legacy Hide regression");
-            Require(studio.HasPlaylistGuestRow && !studio.ManagedLowerThirdAuthority, "Legacy/playlist regression precondition is missing");
-            studio.ProgramLowerThirdEnabled = true;
+            Require(await studio.GraphicsLibrary.SavePlaylistAsync([new GraphicsPlaylistRow { Id = "lower-third-probe", Kind = GraphicsPlaylistRow.Guest, Name = "Guest" }]), "Could not seed the Guest row for the lower-third checks");
+            var retired = await control.InvokeAsync("graphics.authority.set", new object?[] { "{\"schemaVersion\":1,\"requestId\":\"probe-legacy\",\"clientId\":\"probe\",\"coreEpoch\":\"isolated-layout\",\"family\":\"lower-third\",\"authority\":\"legacy\"}" });
+            Require(!retired.Ok && retired.Error == GraphicsCommandGateway.LegacyAuthorityRetired, $"graphics.authority.set legacy was not refused with the retired reason (ok={retired.Ok}, error='{retired.Error}')");
+            studio.ProgramLowerThirdEnabled = true; // a leftover legacy intent must not light the toggle or the key
+            Require(!studio.LowerThirdIntentVisible && !studio.ProgramLowerThirdKey.IsVisible, "A leftover legacy lower-third intent lit the toggle or the key");
             var hidden = await control.InvokeAsync("graphics.lowerThird.set", new object?[] { false });
-            Require(hidden.Ok && !studio.ProgramLowerThirdEnabled, "Accepted Hide left the legacy lower third enabled when a Guest playlist row exists");
-            studio.ProgramLowerThirdEnabled = true;
-            Require(studio.LowerThirdIntentVisible, "Toggle ignored the visible legacy lower third under legacy authority");
+            Require(hidden.Ok && studio.CommandStatus == "No playlist lower third is on Program.", $"Hide did not take the Guest-row path (ok={hidden.Ok}, status='{studio.CommandStatus}')");
             var toggled = await control.InvokeAsync("graphics.lowerThird.toggle", Array.Empty<object?>());
-            Require(toggled.Ok && !studio.ProgramLowerThirdEnabled, "Toggle showed a playlist row instead of hiding the legacy key");
-            hidden = await control.InvokeAsync("graphics.lowerThird.set", new object?[] { false });
-            Require(hidden.Ok,"Idempotent legacy Hide was rejected");
-            checks.Add("Hide and toggle target the legacy lower third even while Guest playlist rows exist");
+            Require(!toggled.Ok && toggled.Error?.Contains("Program subject", StringComparison.Ordinal) == true && !studio.ProgramLowerThirdKey.IsVisible,
+                $"Toggle with nothing on air did not ask the Guest row to Show for the Program subject (ok={toggled.Ok}, error='{toggled.Error}')");
+            checks.Add("graphics.authority.set refuses legacy with the retired reason; graphics.lowerThird.set/toggle drive only the Guest row and never light the legacy key");
             Require(await studio.GraphicsLibrary.SavePlaylistAsync(previousPlaylist), "Could not restore isolated probe playlist");
-            Invoke(Button(workspace,"Use in Studio"));
-            await Eventually(()=>studio.GraphicsLibrary.Document.StudioLowerThird is not null && !studio.GraphicsLibrary.Busy);
-            Require(studio.StudioAssignedLowerThirdLabel=="Guest introduction","Assigned look label did not update after explicit assignment");
-            studio.GraphicsWorkspace.Select("fixture-2");
-            Require(studio.StudioAssignedLowerThirdLabel=="Guest introduction","Browsing changed the assigned look label");
+            // no-studio-look-assignment-ui (P1 Task 10 review): an assigned look had no effect on air, so its UI is gone and the
+            // guidance points to the Studio rail. Checked on a selected lower-third cue, in the Manage drawer and in Help.
+            RequireNoStudioLookUi(workspace, "on a selected lower-third cue");
+            Require(Descendants(workspace).OfType<TextBlock>().Any(t=>t.Text=="Add it to Show graphics, then Show it from the rail in Studio."),"The workspace guidance does not point to the Studio rail");
+            Invoke(Button(workspace,"Manage")); await Task.Delay(80); RequireNoStudioLookUi(workspace, "in the Manage drawer"); Invoke(Button(workspace,"Close"));
+            Require(studio.GraphicsLibrary.Document.StudioLowerThird is null,"Workspace navigation assigned a Studio look");
             Invoke(Button(workspace,"Go to Studio"));
             Require(studio.ActiveTab==CoreVideoPro.WinUI.Models.StudioTab.Studio,"Go to Studio did not select the existing Studio workspace");
-            checks.Add("Use in Studio saves the selected look and updates the bound Studio label; later cue selection preserves assignment");
+            checks.Add("no-studio-look-assignment-ui: no Use in Studio, Studio look caption, follow-source checkbox or Remove Studio assignment anywhere in the workspace; guidance says to add to Show graphics and Show from the Studio rail; Go to Studio still navigates");
+            // graphics.graphic.toggle is graphics.row.toggle under its old id (P1 Task 10 review).
+            var playInUnknown = await control.InvokeAsync("graphics.playIn", new object?[] { "nope" });
+            var assign = await control.InvokeAsync("graphics.studio.assign", new object?[] { true });
+            Require(!assign.Ok && assign.Error == StudioControlSurface.StudioLookAssignmentRetired && studio.GraphicsLibrary.Document.StudioLowerThird is null,
+                $"graphics.studio.assign did not refuse with the retired reason (ok={assign.Ok}, error='{assign.Error}')");
+            checks.Add("graphics.studio.assign refuses with the retired reason and assigns nothing");
+            var graphicUnknown = await control.InvokeAsync("graphics.graphic.toggle", new object?[] { "nope" });
+            Require(!graphicUnknown.Ok && graphicUnknown.Error == playInUnknown.Error && graphicUnknown.Error == "Playlist row 'nope' does not exist.",
+                $"graphics.graphic.toggle did not refuse an unknown id like graphics.playIn (got '{graphicUnknown.Error}', playIn '{playInUnknown.Error}')");
+            checks.Add("graphics.graphic.toggle refuses an unknown id with graphics.playIn's row-not-found text");
             var unavailable = await control.InvokeAsync("graphics.lowerThird.set", new object?[] { true });
-            Require(!unavailable.Ok && unavailable.Error?.Contains("Native Graphics is unavailable",StringComparison.Ordinal)==true,"Assigned API Show fell through to a legacy cue or falsely reported success");
-            checks.Add("API Hide remains idempotent; assigned API Show refuses unavailable native Graphics without legacy fallback or false success");
+            Require(!unavailable.Ok && unavailable.Error == GraphicsPlayoutService.NoGuestRowReason, $"API Show without a Guest row fell through to an assigned look or legacy cue, or falsely reported success (error='{unavailable.Error}')");
+            checks.Add("API Show without a Guest row is refused with what to add, no legacy fallback and no false success");
+            await CheckNewDesignWorkflowAsync(page, studio, checks);
+            await CheckOperatorTitleAsync(page, studio, checks, directory);
+            await CheckQuestionCardAsync(page, studio, checks, directory);
             await CheckBusyTextBindingAsync(window, checks);
             await CheckAutomationEditingAsync(window, studio, checks);
-        } finally { Environment.SetEnvironmentVariable("COREVIDEO_GRAPHICS_DOCUMENT_PATH",previousPath); }
+        } finally { Environment.SetEnvironmentVariable("COREVIDEO_GRAPHICS_DOCUMENT_PATH",previousPath); Environment.SetEnvironmentVariable("COREVIDEO_GRAPHICS_ASSET_ROOT", previousAssetRoot); }
+    }
+    private static void RequireNoStudioLookUi(DependencyObject root, string where)
+    {
+        // Substring match over every visible text (TextBlocks, button/checkbox content, tooltips) under root.
+        string[] banned = ["Use in Studio", "Use this look in Studio", "Studio look", "Remove Studio assignment", "Use the Program source name and title in Studio", "LT in"];
+        static bool Shown(FrameworkElement e) { for (DependencyObject? d = e; d is not null; d = VisualTreeHelper.GetParent(d)) if (d is UIElement { Visibility: Visibility.Collapsed }) return false; return true; }
+        var texts = Descendants(root).OfType<FrameworkElement>().Where(Shown).SelectMany(e => new[] {
+            (e as TextBlock)?.Text, (e as ContentControl)?.Content as string, ToolTipService.GetToolTip(e) as string }).Where(t => !string.IsNullOrEmpty(t)).Select(t => t!).ToArray();
+        foreach (var word in banned) {
+            var hit = texts.FirstOrDefault(t => t.Contains(word, StringComparison.Ordinal));
+            Require(hit is null, $"'{word}' is still shown {where}: \"{hit}\"");
+        }
     }
     private static async Task CheckPopulatedBuilderAsync(OverlaysPage page, StudioViewModel studio,
         NativeGraphicsTemplate template, List<string> checks, string directory)
@@ -348,6 +531,116 @@ internal static class GraphicsWorkspaceLayoutProbe
             page.Width = width; page.Height = height;
             studio.GraphicsDesignAdvanced = advanced;
         }
+    }
+
+    /// <summary>The eight packs' tile name plates (P4 Task 5; Studio Hour, Task 8.2): a full look and its compact pair each, shaped like the shipped ones.</summary>
+    private static NativeGraphicsTemplate[] TileNameFixture()
+    {
+        static NativeGraphicsTemplateField Text(string id, string value) => new() { Id = id, Type = "string", MaxLength = 128, Default = System.Text.Json.JsonSerializer.SerializeToElement(value) };
+        var layers = System.Text.Json.JsonSerializer.SerializeToElement(new object[] {
+            new { id = "plate", type = "rect", fill = new { token = "brand.primary" } }, new { id = "accent", type = "rect", fill = new { token = "brand.accent" } },
+            new { id = "name-label", type = "text", color = new { token = "brand.onPrimary" } }, new { id = "title-label", type = "text", color = new { token = "brand.onPrimaryMuted" } } });
+        (string Id, string Name, string Genre)[] packs = [("news-signal", "News: Signal", "news"), ("sports-arena", "Sports: Arena", "sports"), ("worship-grace", "Worship: Grace", "worship"),
+            ("corporate-clarity", "Corporate: Clarity", "corporate"), ("esports-neon", "Esports: Neon", "esports"), ("talk-studio", "Talk: Studio", "talk"), ("minimal-line", "Minimal: Line", "minimal"),
+            ("studio-hour", "Studio Hour", "studio")];
+        return [.. packs.SelectMany(p => {
+            var pack = new NativeGraphicsTemplatePack { Id = p.Id, Name = p.Name, Genre = p.Genre };
+            var anchor = p.Genre == "worship" ? "lower-center" : "lower-left";
+            var full = new NativeGraphicsTemplate { TemplateId = p.Id + "-tile-name", TemplateVersion = 1, Name = p.Name.Split(':')[0] + " tile name", Family = "lower-third", Runtime = "declarative",
+                Pack = pack, BuiltIn = true, TileName = "full", Layers = layers, Bounds = System.Text.Json.JsonSerializer.SerializeToElement(new { width = 560, height = 84 }),
+                DefaultPlacement = new() { Anchor = anchor, X = anchor == "lower-left" ? 16 : 0, Y = -16, Scale = 1 },
+                Animations = new() { In = new() { Type = "fade", DurationMs = 200, Easing = "ease-out" }, Out = new() { Type = "fade", DurationMs = 140, Easing = "ease-in" } },
+                Fields = [Text("name", "Ada Otieno"), Text("title", "Head of Engineering")] };
+            return new[] { full, full with { TemplateId = p.Id + "-tile-name-compact", Name = p.Name.Split(':')[0] + " tile name (compact)", TileName = "compact",
+                Bounds = System.Text.Json.JsonSerializer.SerializeToElement(p.Id == "studio-hour" ? new { width = 240, height = 50 } : new { width = 400, height = 52 }), Fields = [Text("name", "Ada Otieno")] } };
+        })];
+    }
+
+    /// <summary>Owner requirement 2026-11-30 ("edit tile names and the look of those"): Edit on the Tile names row opens the Tile names editor
+    /// through the same path as the rail's EDIT, the row menu's Edit design… and Manage (<see cref="StudioViewModel.OpenGraphicInDesign"/>). It lists
+    /// only the eight packs' tile name looks, offers colours, place in the tile, size and motion (no font, names list, Second line or Hides
+    /// after), and saving another pack's look keeps the row a Tile names row whose plates resolve that pack's full and compact templates.</summary>
+    private static async Task CheckTileNamesEditorAsync(OverlaysPage page, StudioViewModel studio, List<string> checks, string directory)
+    {
+        var advanced = studio.GraphicsDesignAdvanced;
+        var width = page.Width; var height = page.Height;
+        var before = studio.GraphicsLibrary.Document.Playlist.ToArray();
+        var ties = new GraphicsSceneTies { Mode = GraphicsSceneTies.Only, Scenes = [new GraphicsSceneTie("probe-panel", "Panel")] };
+        var tileRow = new GraphicsPlaylistRow { Id = "tile-names", Kind = GraphicsPlaylistRow.TileNames, Name = "Tile names", TemplateId = "talk-studio-tile-name", TemplateVersion = 1,
+            HiddenSourceIds = ["zoom:probe-me"], Slot = GraphicsSlots.TileNames, SceneTies = ties };
+        static bool Shown(DependencyObject? element) { for (; element is not null; element = VisualTreeHelper.GetParent(element)) if (element is UIElement { Visibility: Visibility.Collapsed }) return false; return true; }
+        studio.GraphicsDesignAdvanced = false;
+        try {
+            Require(await studio.GraphicsLibrary.SavePlaylistAsync([.. before.Where(r => r.Kind != GraphicsPlaylistRow.TileNames), tileRow]), "The probe Tile names row was not saved: " + studio.GraphicsLibrary.Status);
+            var builder = Descendants(page).OfType<GraphicsBuilderControl>().Single();
+            studio.OpenGraphicInDesign(tileRow.Id);
+            await Eventually(() => Descendants(builder).OfType<TextBlock>().Any(t => t.Text == "Edit tile names" && t.ActualHeight > 0), "Edit on the Tile names row did not open the Tile names editor");
+            // One look per pack that ships a full tile name plate in the catalog the probe observes (eight with the shipped-shape fixture).
+            var packs = studio.GraphicsWorkspace.State!.Templates.Where(t => t.TileName == "full" && t.Pack is not null).Select(t => t.Pack!.Id).Distinct().Count();
+            Require(packs > 0, "The probe catalog has no pack with a tile name plate.");
+            await Eventually(() => Descendants(builder).OfType<GraphicsTemplateCard>().Count(Shown) == packs, () =>
+                $"The Tile names editor shows {Descendants(builder).OfType<GraphicsTemplateCard>().Count(Shown)} looks, expected the {packs} packs' tile name looks.");
+            var cards = Descendants(builder).OfType<GraphicsTemplateCard>().Where(Shown).ToArray();
+            Require(cards.All(c => c.Template.TileName == "full"), "The Tile names editor lists a look that is not a tile name look: " + string.Join(", ", cards.Where(c => c.Template.TileName != "full").Select(c => c.Template.TemplateId)));
+            Require(cards.Select(c => c.Template.Pack?.Id).Distinct().Count() == packs, $"The Tile names editor does not list one look per pack ({packs} packs)");
+            var form = Descendants(builder).OfType<ScrollViewer>().Single(scroll => scroll.Content is StackPanel && Descendants(scroll).OfType<TextBox>().Any(box => box.Header?.ToString() == "Names list (optional)"));
+            foreach (var hidden in new[] { "Names list (optional)", "Typeface" })
+                Require(Descendants(form).OfType<Microsoft.UI.Xaml.Controls.Control>().Where(c => (c as TextBox)?.Header?.ToString() == hidden || (c as ComboBox)?.Header?.ToString() == hidden).All(c => !Shown(c)), $"The Tile names editor shows {hidden}, which a plate does not use.");
+            Require(Descendants(form).OfType<ComboBox>().Where(c => c.Header?.ToString() is "Hides after" or "Position").All(c => !Shown(c)), "The Tile names editor shows Hides after or the nine-anchor Position list.");
+            Require(Descendants(form).OfType<CheckBox>().Where(c => c.Content?.ToString() is "Second line" or "Tag" or "Safe area 90 %").All(c => !Shown(c)), "The Tile names editor offers Second line, Tag or Safe area (they leave the tile name looks or move plates out of the tile).");
+            Require(Descendants(form).OfType<ToggleSwitch>().Where(c => c.Header?.ToString() == "Names from Sources").All(c => !Shown(c)), "The Tile names editor offers Names from Sources.");
+            Require(Descendants(builder).OfType<Button>().Where(b => Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(b) == "Save and Cue").All(b => !Shown(b)), "The Tile names editor offers Save & Cue.");
+            Require(Descendants(form).OfType<TextBlock>().Any(t => t.Text == "PLACE IN THE TILE" && Shown(t)), "The Tile names editor has no place-in-the-tile control.");
+            static string NameOf(Microsoft.UI.Xaml.Controls.Primitives.ToggleButton b) => Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(b);
+            foreach (var label in GraphicsTileNamesLook.PositionChoices.Select(c => c.Label).Concat(["S", "M", "L"]))
+                Require(Descendants(form).OfType<Microsoft.UI.Xaml.Controls.Primitives.ToggleButton>().Any(b => NameOf(b) == label && Shown(b) && b.ActualWidth >= 24), $"Tile names control {label} is missing or squeezed.");
+            Require(Descendants(form).OfType<CvColorField>().Count(Shown) >= 3, "The Tile names editor shows no colour roles.");
+            Require(Descendants(form).OfType<ComboBox>().Single(c => c.Header?.ToString() == "Motion").SelectedItem as string == "Pack default", "Tile names motion does not start on Pack default.");
+            Require(Descendants(form).OfType<TextBlock>().Any(t => t.Text == GraphicsTileNamesLook.NamesNote && Shown(t)), "The Tile names editor does not say where each plate's name comes from.");
+            foreach (var (w, h, suffix) in new[] { (1320d, 640d, "1360x768"), (1840d, 820d, "1080p") })
+            {
+                page.Width = w; page.Height = h; page.UpdateLayout(); await Task.Delay(80); page.UpdateLayout();
+                form.ChangeView(null, 0, null, true); await Task.Delay(40); page.UpdateLayout();
+                await ReviewImageWriter.SaveAsync(page, Path.Combine(directory, $"graphics-tile-names-editor-{suffix}.png"));
+                form.ChangeView(null, form.ScrollableHeight, null, true); await Task.Delay(60); page.UpdateLayout();
+                await ReviewImageWriter.SaveAsync(page, Path.Combine(directory, $"graphics-tile-names-editor-bottom-{suffix}.png"));
+            }
+            // Pick another pack's look, Top right, size L, then Save changes.
+            var news = cards.Single(c => c.Template.TemplateId == "news-signal-tile-name");
+            Invoke((Button)FindAncestor<Button>(news)!);
+            await Eventually(() => studio.GraphicsWorkspace.Template?.TemplateId == "news-signal-tile-name", "Choosing the News tile name look did not load it");
+            new Microsoft.UI.Xaml.Automation.Peers.ToggleButtonAutomationPeer(Descendants(form).OfType<Microsoft.UI.Xaml.Controls.Primitives.ToggleButton>().Single(b => NameOf(b) == "Top right")).Toggle();
+            new Microsoft.UI.Xaml.Automation.Peers.ToggleButtonAutomationPeer(Descendants(form).OfType<Microsoft.UI.Xaml.Controls.Primitives.ToggleButton>().Single(b => b.Content?.ToString() == "L" && Shown(b))).Toggle();
+            await Eventually(() => studio.GraphicsWorkspace.Draft?.Placement is { Anchor: "upper-right", Scale: 1.15 }, "Top right / L did not place the plate");
+            form.ChangeView(null, 0, null, true); await Task.Delay(60); page.UpdateLayout();
+            await ReviewImageWriter.SaveAsync(page, Path.Combine(directory, "graphics-tile-names-editor-news-picked.png"));
+            var saveChanges = Descendants(builder).OfType<Button>().Single(b => b.Content?.ToString() == "Save changes");
+            Require(saveChanges.IsEnabled, "Save changes is not enabled after a new look was picked");
+            Invoke(saveChanges);
+            await Eventually(() => studio.GraphicsLibrary.Document.Playlist.FirstOrDefault(r => r.Id == tileRow.Id)?.TemplateId == "news-signal-tile-name", () =>
+                "Saving did not move the Tile names row to the News look: " + studio.GraphicsLibrary.Status);
+            var saved = studio.GraphicsLibrary.Document.Playlist.Single(r => r.Id == tileRow.Id);
+            Require(saved.Kind == GraphicsPlaylistRow.TileNames, $"The saved row is a {saved.Kind}, not Tile names");
+            Require(saved.HiddenSourceIds?.SequenceEqual(["zoom:probe-me"]) == true && saved.Slot == GraphicsSlots.TileNames && saved.SceneTies is { Mode: GraphicsSceneTies.Only } savedTies && savedTies.Scenes.Select(t => t.SceneId).SequenceEqual(["probe-panel"]), "The saved row lost its hidden people, slot or ties");
+            Require(saved.Placement is { Anchor: "upper-right", X: -16, Y: 16, Scale: 1.15 }, "The saved plate placement is not Top right / L inside the tile: " + System.Text.Json.JsonSerializer.Serialize(saved.Placement));
+            Require(saved.Fields.Count == 0 && saved.PlayOutAfterMs == 0, "The saved Tile names row carries typed text or an auto-hide");
+            var pair = GraphicsTileNames.Templates(saved, studio.GraphicsWorkspace.State!.Templates, studio.GraphicsLibrary.Document.Playlist);
+            Require(pair is { Full: "news-signal-tile-name", Compact: "news-signal-tile-name-compact", Chosen: true }, $"The plates resolve {pair.Full} / {pair.Compact}, not the News pair");
+            Require(Descendants(builder).OfType<TextBlock>().Any(t => t.Text == GraphicsTileNamesLook.SavedNote), "The editor does not say how the saved look reaches the plates");
+            Require(studio.GraphicsWorkspace.State?.Instances.Count == 0, "The Tile names editor created native instances.");
+            await ReviewImageWriter.SaveAsync(page, Path.Combine(directory, "graphics-tile-names-editor-saved.png"));
+            checks.Add($"tile-names-editor: Edit on the Tile names row opens 'Edit tile names' with only the packs' tile name looks (one per pack, {packs}), colours, place in the tile (6), size S/M/L and motion, and no names list, font, Second line, Safe area, Hides after or Save & Cue; picking News + Top right + L and saving keeps kind tileNames, id, slot, ties and hidden people, and the plates resolve news-signal-tile-name / news-signal-tile-name-compact");
+        } finally {
+            await studio.GraphicsLibrary.SavePlaylistAsync(before);
+            if (Descendants(page).OfType<GraphicsBuilderControl>().Single() is var b && Descendants(b).OfType<Button>().FirstOrDefault(x => x.Content?.ToString() == "New graphic") is { } fresh) Invoke(fresh);
+            page.Width = width; page.Height = height;
+            studio.GraphicsDesignAdvanced = advanced;
+        }
+    }
+    private static T? FindAncestor<T>(DependencyObject? element) where T : DependencyObject
+    {
+        for (element = element is null ? null : VisualTreeHelper.GetParent(element); element is not null; element = VisualTreeHelper.GetParent(element)) if (element is T found) return found;
+        return null;
     }
 
     /// <summary>Two looks shaped like the shipped News pack (slice 10/11): built-in, tagged with their pack.</summary>
@@ -472,21 +765,78 @@ internal static class GraphicsWorkspaceLayoutProbe
         checks.Add("Designer held arrow-key nudge (30 repeats) is one undo step");
     }
 
-    /// <summary>Graphics Designer slice 2: the builder's "Open in Designer" with "Probe strap" selected (already the
+    private static async Task CheckNewDesignWorkflowAsync(OverlaysPage page, StudioViewModel studio, List<string> checks)
+    {
+        var session = studio.GraphicsWorkspace;
+        studio.ActiveTab = CoreVideoPro.WinUI.Models.StudioTab.Overlays;
+        var before = session.State!;
+        var core = new TileDesignProbeCore(before);
+        studio.GraphicsDesignCoreForProbe = (core.InvokeAsync, () => core.State);
+        session.Observe(core.State);
+        try {
+            studio.GraphicsMode = StudioViewModel.GraphicsModeDesign;
+            studio.GraphicsDesignerOpen = studio.GraphicsDesignAdvanced = false;
+            var builder = Descendants(page).OfType<GraphicsBuilderControl>().Single();
+            var designer = Descendants(page).OfType<GraphicsDesignerControl>().Single();
+            await Eventually(() => builder.Visibility == Visibility.Visible, "Builder did not return");
+            Invoke(Button(builder, "New design"));
+            GraphicsDesignStartDialog? dialog = null;
+            await Eventually(() => (dialog = VisualTreeHelper.GetOpenPopupsForXamlRoot(page.XamlRoot)
+                .SelectMany(p => Descendants(p.Child).Prepend(p.Child)).OfType<GraphicsDesignStartDialog>().FirstOrDefault())?.IsLoaded == true, "New design did not open");
+            var name = Descendants(dialog!).OfType<TextBox>().Single(t => t.Header as string == "Name");
+            name.Text = "Evening panel";
+            Invoke(Button(dialog!, "Create design"));
+            await Eventually(() => studio.IsGraphicsDesignerVisible && studio.GraphicsDesignFor(session.Draft)?.Name == "Evening panel",
+                () => "Creating a named lower third did not open its layers: " + studio.GraphicsLibrary.Status);
+            session.SelectLayer("name-label");
+            Invoke(Button(designer, "Edit sample text"));
+            var vars = Descendants(designer).OfType<GraphicsVariablesPanel>().Single();
+            var sample = Descendants(vars).OfType<TextBox>().Single(t => t.Header as string == "Sample value");
+            await Eventually(() => sample.FocusState != FocusState.Unfocused, "Edit sample text did not focus the selected variable");
+            sample.Text = "Jamie Torres";
+            Invoke(Button(vars, "Apply"));
+            await Eventually(() => session.Draft!.Fields.TryGetProperty("name", out var value) && value.GetString() == "Jamie Torres",
+                "Editing the bound name sample did not reach the private draft");
+            Invoke(Button(designer, "Save to playlist"));
+            await Eventually(() => studio.GraphicsLibrary.Document.Playlist.Any(r => r.Name == "Evening panel" &&
+                r.Fields.TryGetValue("name", out var value) && value.GetString() == "Jamie Torres"),
+                () => "The saved row did not carry its edited text: " + studio.GraphicsLibrary.Status);
+            await Eventually(() => Button(designer, "Back to Your designs").IsEnabled, "Save did not finish");
+            Invoke(Button(designer, "Back to Your designs"));
+            await Eventually(() => builder.Visibility == Visibility.Visible, "Back did not return to the builder");
+            Invoke(Button(builder, "Probe strap"));
+            Invoke(Button(builder, "Edit look layers"));
+            await Eventually(() => studio.IsGraphicsDesignerVisible && studio.GraphicsDesignFor(session.Draft)?.Name == "Evening panel",
+                "Edit layers followed the library selection instead of the preview");
+            Require(core.Actions.All(a => a is "graphics.template.install" or "graphics.template.list" or "graphics.template.remove"),
+                "Editing a new design issued a playout command");
+            checks.Add("New design creates a named lower third, Edit sample text focuses its bound name, Apply updates the draft, and Save to playlist stores the edited graphic without playing it.");
+        } finally {
+            studio.GraphicsDesignerOpen = false;
+            studio.GraphicsDesignCoreForProbe = null;
+            session.Observe(before);
+        }
+    }
+
+    /// <summary>Graphics Designer slice 2: the builder's "Edit layers" with "Probe strap" open (already the
     /// private draft) shows it in the Designer; then, at the 1360x768 and
     /// 1600x900 shell budgets (page 1320x640 and 1560x772): one surface, the seed's layer rows, every fixed action
     /// inside the designer, a canvas that is not crowded out, the Variables tab, and Add text / Undo.</summary>
     private static async Task CheckDesignerAsync(Window window, OverlaysPage page, StudioViewModel studio, NativeGraphicsTemplate seedTemplate, List<string> checks, string directory)
     {
+        var hostScale = page.XamlRoot.RasterizationScale;
+        window.AppWindow.ResizeClient(new SizeInt32((int)Math.Ceiling(1920 * hostScale), (int)Math.Ceiling(1080 * hostScale)));
         studio.GraphicsWorkspace.Browse(seedTemplate);
         studio.GraphicsDesignAdvanced = false; await Task.Delay(80); page.UpdateLayout();
         var builder = Descendants(page).OfType<GraphicsBuilderControl>().Single();
-        Require(builder.Visibility == Visibility.Visible, "The builder is not shown before Open in Designer");
+        Require(builder.Visibility == Visibility.Visible, "The builder is not shown before Edit layers");
         Invoke(Button(builder, "Probe strap")); await Task.Delay(50);
-        Invoke(Button(builder, "Open in Designer"));
+        var draft = studio.GraphicsWorkspace.Draft;
+        Invoke(Button(builder, "Edit look layers"));
+        Require(ReferenceEquals(draft, studio.GraphicsWorkspace.Draft), "Edit layers replaced the preview draft");
         var designer = Descendants(page).OfType<GraphicsDesignerControl>().Single();
-        await Eventually(() => studio.GraphicsDesignerOpen && designer.Visibility == Visibility.Visible, () => $"Open in Designer with Probe strap selected did not show the Designer (open={studio.GraphicsDesignerOpen}, surface={studio.GraphicsDesignSurface})");
-        checks.Add("Builder: Open in Designer with the Probe strap design selected shows it in the Designer");
+        await Eventually(() => studio.GraphicsDesignerOpen && designer.Visibility == Visibility.Visible, () => $"Edit layers with Probe strap in the preview did not show the Designer (open={studio.GraphicsDesignerOpen}, surface={studio.GraphicsDesignSurface})");
+        checks.Add("Builder: Edit layers opens the preview draft in place and preserves its edits");
         IReadOnlyList<GraphicsDesignerRow> Rows() => Descendants(designer).OfType<FrameworkElement>().Select(e => e.Tag).OfType<GraphicsDesignerRow>().ToArray();
         foreach (var (width, height, shot, minCanvasWidth, minCanvasHeight) in new[] { (1320d, 640d, "graphics-designer-1360x768.png", 640d, 360d), (1560d, 772d, "graphics-designer-1600x900.png", 640d, 360d), (1840d, 820d, "graphics-designer-1080p.png", 640d, 360d) }) {
             page.Width = width; page.Height = height; await Task.Delay(150); page.UpdateLayout();
@@ -549,6 +899,20 @@ internal static class GraphicsWorkspaceLayoutProbe
         await Eventually(() => Rows().Count == 5, () => $"Add text layer did not add a row (rows={Rows().Count}, status='{studio.GraphicsWorkspace.Status}')");
         Require(studio.GraphicsWorkspace.SelectedLayerId == "text-1", $"Add text layer did not select the new layer (selected '{studio.GraphicsWorkspace.SelectedLayerId}')");
         Require(Button(designer, "Undo").IsEnabled, "Undo is disabled after an edit");
+        var comparisonSession = studio.GraphicsWorkspace;
+        var editedDraft = comparisonSession.Draft;
+        var editedManifest = comparisonSession.Preview?.Scratch?.Hash;
+        var compare = Descendants(designer).OfType<Microsoft.UI.Xaml.Controls.Primitives.ToggleButton>()
+            .Single(b => Microsoft.UI.Xaml.Automation.AutomationProperties.GetAutomationId(b) == "DesignerCompareOriginal");
+        var comparePeer = new ToggleButtonAutomationPeer(compare);
+        comparePeer.Toggle();
+        Require(compare.IsChecked == true && compare.Content as string == "Viewing original" && comparisonSession.CompareOriginal &&
+            editedManifest is not null && comparisonSession.Preview?.Scratch?.Hash != editedManifest && ReferenceEquals(comparisonSession.Draft, editedDraft) &&
+            comparisonSession.SelectedLayerId == "text-1" && comparisonSession.CanUndo, "Comparing the original did not preserve the edited layer and undo");
+        comparePeer.Toggle();
+        Require(compare.IsChecked == false && compare.Content as string == "Compare original" && !comparisonSession.CompareOriginal &&
+            comparisonSession.Preview?.Scratch?.Hash == editedManifest && ReferenceEquals(comparisonSession.Draft, editedDraft), "Returning from comparison did not restore the draft monitor");
+        checks.Add("Designer Compare original switches the monitor between the opened look and the edit, preserving layer selection and Undo");
         Invoke(Button(designer, "Undo"));
         await Eventually(() => Rows().Count == 4, () => $"Undo did not remove the added layer (rows={Rows().Count})");
         checks.Add("Designer Add text layer adds and selects text-1; Undo removes it");
@@ -566,9 +930,11 @@ internal static class GraphicsWorkspaceLayoutProbe
         studio.GraphicsMode = StudioViewModel.GraphicsModeDesign;
         await Task.Delay(80);
         page.UpdateLayout();
-        Require(Button(page, "Data table…").ActualHeight > 0, "Design did not show the local data import entry.");
-        Require(Button(page, "Data crawl…").ActualHeight > 0, "Design did not show the crawl import entry.");
-        Require(Button(page, "Remote feeds…").ActualHeight > 0, "Design did not show remote feed configuration.");
+        var dataButton = Button(page, "Data sources");
+        Require(dataButton.ActualHeight > 0 && dataButton.Flyout is MenuFlyout, "The builder has no Data sources menu");
+        var menu = (MenuFlyout)dataButton.Flyout;
+        Require(menu.Items.OfType<MenuFlyoutItem>().Select(item => item.Text).SequenceEqual(new[] { "Data table…", "Data crawl…", "Remote feeds…" }),
+            "The Data sources menu lost an import or configuration command");
         var remote = await studio.GraphicsLibrary.SaveFeedAsync(new GraphicsFeedDefinition("probe-feed", "Probe HTTPS feed",
             "custom-json", "https://example.com/fixture", "id", Enabled: true)
         {
@@ -590,7 +956,10 @@ internal static class GraphicsWorkspaceLayoutProbe
         Require(await studio.GraphicsLibrary.StagePushSnapshotAsync(push!, firstPush, old, default) == GraphicsFeedStage.Updated &&
             await studio.GraphicsLibrary.StagePushSnapshotAsync(push!, secondPush, old, default) == GraphicsFeedStage.Updated,
             "Could not stage the isolated push fixture.");
-        Invoke(Button(page, "Remote feeds…"));
+        Invoke(dataButton);
+        var remoteCommand = menu.Items.OfType<MenuFlyoutItem>().Single(item => item.Text == "Remote feeds…");
+        await Eventually(() => remoteCommand.IsLoaded, "The data menu did not open");
+        ((IInvokeProvider)new MenuFlyoutItemAutomationPeer(remoteCommand).GetPattern(PatternInterface.Invoke)).Invoke();
         ContentDialog? feedDialog = null;
         await Eventually(() => (feedDialog = VisualTreeHelper.GetOpenPopupsForXamlRoot(page.XamlRoot)
             .Select(p => p.Child).Where(c => c is not null).SelectMany(c => Descendants(c).Prepend(c))
@@ -648,7 +1017,7 @@ internal static class GraphicsWorkspaceLayoutProbe
             TemplateId = "design-probe-data", TemplateVersion = 1, DataBinding = binding, Fields = GraphicsDataTable.Fields(data, binding)
         };
         Require(await studio.GraphicsLibrary.SavePlaylistAsync([row]), "The probe data row could not be saved.");
-        studio.GraphicsMode = StudioViewModel.GraphicsModePlayout;
+        studio.GraphicsMode = StudioViewModel.GraphicsModeManage;
         await Task.Delay(100);
         var playout = Descendants(page).OfType<GraphicsPlayoutControl>().Single();
         playout.SelectRow(row.Id);
@@ -729,7 +1098,7 @@ internal static class GraphicsWorkspaceLayoutProbe
             Require(Descendants(playout).OfType<TextBlock>().Any(text => text.Text.Contains("Program data 1 · requested 2")) &&
                 Descendants(playout).OfType<TextBlock>().Any(text => text.Text.Contains("Feed stale") &&
                     text.Text.Contains("Next retry") && text.Text.Contains("Accepted sequence · 2")) &&
-                Descendants(playout).OfType<TextBlock>().Any(text => text.Text.Contains("published 1 · loaded 2")),
+                Descendants(playout).OfType<TextBlock>().Any(text => text.Text.Contains("Loaded revision 2 · published revision 1")),
                 "Remote table freshness and Program revision are missing.");
             await ReviewImageWriter.SaveAsync(page, Path.Combine(directory, $"graphics-feed-operate-{label}.png"));
         }
@@ -806,6 +1175,7 @@ internal static class GraphicsWorkspaceLayoutProbe
         Require(await studio.GraphicsLibrary.SaveShotLayoutsAsync([]), "Could not clear the probe layouts.");
         checks.Add("A blocked Shot Layout shows its reason and a Cancel action.");
         Require(await studio.GraphicsLibrary.SavePlaylistAsync([]), "Could not clear the probe playlist.");
+        await CheckShowFileFeedsAsync(page, studio, playout, checks, directory);
         studio.GraphicsMode = mode;
         checks.Add("Design exposes data-table import and Operate exposes independent load and publish actions at both viewport sizes.");
     }
@@ -995,10 +1365,271 @@ internal static class GraphicsWorkspaceLayoutProbe
             TemplateId = v2.TemplateId, TemplateVersion = 2, Fields = new Dictionary<string, System.Text.Json.JsonElement> { ["name"] = Text("Name"), ["title"] = Text("Title"), ["location"] = Text("Oslo") } };
         Require(await studio.GraphicsLibrary.SavePlaylistAsync([row]), "The probe design row could not be saved: " + studio.GraphicsLibrary.Status);
         var mode = studio.GraphicsMode;
-        studio.GraphicsMode = StudioViewModel.GraphicsModePlayout; await Task.Delay(100); page.UpdateLayout();
+        studio.GraphicsMode = StudioViewModel.GraphicsModeManage; await Task.Delay(100); page.UpdateLayout();
         var playout = Descendants(page).OfType<GraphicsPlayoutControl>().Single();
-        Require(playout.Visibility == Visibility.Visible, "Operate did not show the playlist");
+        Require(playout.Visibility == Visibility.Visible, "Manage did not show the playlist");
         playout.SelectRow("probe-strap"); await Task.Delay(100); page.UpdateLayout();
+        // manage-mode-has-no-show-buttons: Manage edits the playlist; running it (Show / Hide / Cue / Take / transport) is the Studio rail's.
+        var banned = new[] { GraphicsOperateWords.Show, GraphicsOperateWords.Hide, GraphicsOperateWords.Cue, GraphicsOperateWords.RemoveCue, GraphicsOperateWords.CueAndTake, GraphicsOperateWords.Take, GraphicsOperateWords.ClearAll, "Start", "Reset" };
+        var shown = Descendants(playout).OfType<Microsoft.UI.Xaml.Controls.Primitives.ButtonBase>().Where(b => b.ActualHeight > 0).Select(b => b.Content as string ?? "").Where(c => banned.Contains(c)).ToArray();
+        Require(shown.Length == 0, "Manage still offers run-the-show buttons: " + string.Join(", ", shown));
+        foreach (var name in new[] { GraphicsOperateWords.MoveUp, GraphicsOperateWords.MoveDown, GraphicsOperateWords.RemoveGraphic })
+            Require(Descendants(playout).OfType<Microsoft.UI.Xaml.Controls.Primitives.ButtonBase>().Any(b => b.ActualHeight > 0 && Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(b).StartsWith(name, StringComparison.Ordinal)), $"Manage has no '{name}' row button");
+        Require(Descendants(playout).OfType<TextBox>().Any(t => t.Header as string == "Name" && t.ActualHeight > 0), "Manage's inspector lost the full Name field");
+        await ReviewImageWriter.SaveAsync(page, Path.Combine(directory, "graphics-manage-mode.png"));
+        // remove-asks-first-and-is-refused-while-on-air (fix round 1): Remove confirms by name; Cancel keeps the row; on air it is disabled with the reason.
+        Microsoft.UI.Xaml.Controls.ContentDialog? FindRemoveDialog() => VisualTreeHelper.GetOpenPopupsForXamlRoot(page.XamlRoot).Where(popup => popup.IsOpen)
+            .Select(popup => popup.Child).Where(child => child is not null).SelectMany(child => Descendants(child).Prepend(child)).OfType<Microsoft.UI.Xaml.Controls.ContentDialog>()
+            .FirstOrDefault(d => d.Title as string == "Remove Probe strap?");
+        Button RemoveButton() => Descendants(playout).OfType<Button>().Single(b => Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(b) == GraphicsOperateWords.RemoveGraphic + " Probe strap");
+        Invoke(RemoveButton());
+        await Eventually(() => FindRemoveDialog() is { IsLoaded: true }, "Remove did not ask before deleting the row");
+        var removeDialog = FindRemoveDialog()!;
+        Require(Descendants(removeDialog).OfType<TextBlock>().Any(t => t.Text.Contains("\"Probe strap\"")), "The Remove confirmation does not name the row");
+        Invoke(Button(removeDialog, GraphicsOperateWords.Cancel));
+        await Eventually(() => FindRemoveDialog() is null && !GraphicsConfirm.IsOpen, "The Remove confirmation did not close on Cancel");
+        Require(studio.GraphicsLibrary.Document.Playlist.Any(r => r.Id == "probe-strap"), "Cancel on the Remove confirmation still deleted the row");
+        studio.GraphicsPlayout.Observe(new NativeGraphicsState { CoreEpoch = "probe-remove", Instances = [new NativeGraphicsInstance { InstanceId = GraphicsPlayoutService.InstanceIdFor("probe-strap", ""), Label = "Probe strap", TemplateId = "probe", Revision = 1, ProgramRevision = 1, Visibility = "visible" }] });
+        await Task.Delay(150); page.UpdateLayout();
+        Require(!RemoveButton().IsEnabled && Microsoft.UI.Xaml.Controls.ToolTipService.GetToolTip(RemoveButton()) as string == "On air: hide it first", "Remove is not disabled with \"On air: hide it first\" while the row is on Program");
+        studio.GraphicsPlayout.Observe(new NativeGraphicsState { CoreEpoch = "probe-remove" });
+        await Task.Delay(150); page.UpdateLayout();
+        Require(RemoveButton().IsEnabled, "Remove stayed disabled after the row left Program");
+        checks.Add("remove-asks-first-and-is-refused-while-on-air: Remove opens a confirmation naming the row, Cancel keeps the row, and while the row is on Program Remove is disabled with \"On air: hide it first\"");
+        checks.Add("manage-mode-has-no-show-buttons: Manage lists the rows with move up, move down and remove and the full inspector, and offers no Show, Hide, Cue, Take, Hide all or transport button");
+        // ---- P2 Task 7: Manage's slot column and show settings ----
+        {
+            var picker = playout.SlotPickerForProbe("probe-strap");
+            Require(picker is not null && picker.ActualHeight > 0, "Manage has no slot picker on the Guest row");
+            // manage-slot-column-shows-family-default
+            Require(picker!.SelectedItem as string == "Automatic (Lower third)", $"The Guest row's slot column reads '{picker.SelectedItem}', expected 'Automatic (Lower third)'");
+            var expectedItems = new List<string> { "Automatic (Lower third)" };
+            expectedItems.AddRange(GraphicsSlots.All.Where(slot => slot != GraphicsSlots.TileNames).Select(GraphicsSlots.Label));
+            Require(picker.Items.Cast<string>().SequenceEqual(expectedItems), "The slot picker lists [" + string.Join(", ", picker.Items.Cast<string>()) + "], expected Automatic then every slot but Tile names");
+            Require(playout.StackBoxForProbe("probe-strap") is { ActualHeight: > 0 } stackBox && stackBox.Content as string == GraphicsOperateWords.StackInstead && stackBox.IsChecked != true, "The Guest row has no unchecked 'Stack instead' box");
+            Require(playout.ReplaceTimingForProbe is { ActualHeight: > 0 } timing && timing.Items.Cast<string>().SequenceEqual(["Overlap (wipe through)", "Wait for exit"]) && timing.SelectedIndex == 0,
+                "Manage's 'When replacing' picker is missing or does not read Overlap (wipe through) / Wait for exit");
+            Require(playout.LowerThirdHidesTileNamesForProbe is { ActualHeight: > 0 } hides && hides.Content as string == "Lower third hides tile names" && hides.IsChecked != true,
+                "Manage's 'Lower third hides tile names' box is missing or checked by default (off by default since solo names S10)");
+            await ReviewImageWriter.SaveAsync(page, Path.Combine(directory, "graphics-manage-slots.png"));
+            checks.Add("manage-slot-column-shows-family-default: the Guest row's slot column reads 'Automatic (Lower third)' and lists every slot but Tile names, with Stack instead; the header carries When replacing and Lower third hides tile names");
+
+            // manage-slot-change-leaves-program-unchanged
+            string ProgramFacts() => string.Join("|", studio.GraphicsStrip.OnProgram.Concat(studio.GraphicsStrip.OnPreview).Concat(studio.GraphicsStrip.Held).Select(i => $"{i.InstanceId}:{i.Revision}:{i.Visibility}")) + "#" + studio.GraphicsStrip.OnProgram.Count;
+            var programBefore = ProgramFacts(); var cardBefore = playout.RowCardForProbe("probe-strap");
+            picker.SelectedIndex = expectedItems.IndexOf("Ticker");
+            await Eventually(() => studio.GraphicsLibrary.Document.Playlist.Single(r => r.Id == "probe-strap").Slot == GraphicsSlots.Ticker, () => $"Choosing Ticker did not save the row's slot (status '{studio.GraphicsLibrary.Status}')");
+            await Task.Delay(150); page.UpdateLayout();
+            Require(picker.SelectedItem as string == "Ticker" && ReferenceEquals(playout.SlotPickerForProbe("probe-strap"), picker), "The slot picker was rebuilt or lost the Ticker choice after the save");
+            new Microsoft.UI.Xaml.Automation.Peers.ToggleButtonAutomationPeer(playout.StackBoxForProbe("probe-strap")!).Toggle();
+            await Eventually(() => studio.GraphicsLibrary.Document.Playlist.Single(r => r.Id == "probe-strap").Stack, "Checking Stack instead did not save");
+            await Task.Delay(150); page.UpdateLayout();
+            Require(studio.GraphicsLibrary.Document.Playlist.Single(r => r.Id == "probe-strap").Slot == GraphicsSlots.Ticker, "Stack instead lost the row's slot choice");
+            Require(ProgramFacts() == programBefore, "A slot change moved Program or Preview: '" + programBefore + "' -> '" + ProgramFacts() + "'");
+            Require(ReferenceEquals(playout.RowCardForProbe("probe-strap"), cardBefore), "A slot change rebuilt the row card");
+            // The show settings save the document; the core refuses offline, which must say so and leave the saved choice alone.
+            playout.ReplaceTimingForProbe.SelectedIndex = 1;
+            await Eventually(() => studio.GraphicsLibrary.Document.SlotSettings?.ReplaceTiming == GraphicsSlots.Wait, () => $"Choosing Wait for exit did not save the show settings (status '{studio.GraphicsLibrary.Status}')");
+            new Microsoft.UI.Xaml.Automation.Peers.ToggleButtonAutomationPeer(playout.LowerThirdHidesTileNamesForProbe).Toggle();
+            await Eventually(() => studio.GraphicsLibrary.Document.SlotSettings is { ReplaceTiming: GraphicsSlots.Wait, LowerThirdSuspendsTileNames: true }, "Checking 'Lower third hides tile names' did not save");
+            await Task.Delay(150); page.UpdateLayout();
+            Require(ProgramFacts() == programBefore, "Changing the show's slot settings moved Program or Preview");
+            await ReviewImageWriter.SaveAsync(page, Path.Combine(directory, "graphics-manage-slots-changed.png"));
+            // Put the saved choices back.
+            // Quick successive choices must all land (saves are serialized): put everything back without waiting between them.
+            playout.ReplaceTimingForProbe.SelectedIndex = 0;
+            new Microsoft.UI.Xaml.Automation.Peers.ToggleButtonAutomationPeer(playout.LowerThirdHidesTileNamesForProbe).Toggle();
+            new Microsoft.UI.Xaml.Automation.Peers.ToggleButtonAutomationPeer(playout.StackBoxForProbe("probe-strap")!).Toggle();
+            picker.SelectedIndex = 0;
+            await Eventually(() => studio.GraphicsLibrary.Document.Playlist.Single(r => r.Id == "probe-strap") is { Slot: null, Stack: false } && studio.GraphicsLibrary.Document.SlotSettings is { ReplaceTiming: GraphicsSlots.Overlap, LowerThirdSuspendsTileNames: false },
+                "The probe could not put the slot choices back");
+            checks.Add("manage-slot-change-leaves-program-unchanged: choosing a slot, Stack instead, When replacing and Lower third hides tile names saves them in the show; the picker and row card are not rebuilt and Program and Preview are exactly as before");
+        }
+        // ---- P3 Task 7: Manage's Scenes column, the tie picker and the conflicts line ----
+        {
+            var tieOriginal = studio.GraphicsLibrary.Document.Playlist.ToArray();
+            static System.Text.Json.JsonElement TitleText(string value) => System.Text.Json.JsonSerializer.SerializeToElement(value);
+            var docRow = new GraphicsPlaylistRow { Id = "probe-doc", Kind = GraphicsPlaylistRow.Title, Name = "Document", Slot = GraphicsSlots.LowerThird, Fields = new Dictionary<string, System.Text.Json.JsonElement> { ["title"] = TitleText("Doc") } };
+            var noteRow = new GraphicsPlaylistRow { Id = "probe-note", Kind = GraphicsPlaylistRow.Title, Name = "Note", Slot = GraphicsSlots.LowerThird, Fields = new Dictionary<string, System.Text.Json.JsonElement> { ["title"] = TitleText("Note") } };
+            Require(await studio.GraphicsLibrary.SavePlaylistAsync([.. tieOriginal, docRow, noteRow]), "The probe could not save the tie rows: " + studio.GraphicsLibrary.Status);
+            await Eventually(() => playout.ScenesButtonForProbe("probe-doc") is { ActualHeight: > 0 }, "Manage has no Scenes column button on the Document row");
+            Require(playout.ScenesButtonForProbe("probe-doc")!.Content as string == GraphicsOperateWords.AllScenes, "An untied row's Scenes button does not read 'All scenes'");
+            var actions = new List<string>(); studio.GraphicsActionObserverForProbe = action => actions.Add(action);
+            var programScene = studio.ActiveSceneId;
+            string TieProgramFacts() => string.Join("|", studio.GraphicsStrip.OnProgram.Concat(studio.GraphicsStrip.OnPreview).Concat(studio.GraphicsStrip.Held).Select(i => $"{i.InstanceId}:{i.Revision}:{i.Visibility}")) + "#" + studio.GraphicsStrip.OnProgram.Count;
+            var factsBefore = TieProgramFacts();
+            async Task<GraphicsSceneTiePicker> OpenPicker(string rowId)
+            {
+                Invoke(playout.ScenesButtonForProbe(rowId)!);
+                await Eventually(() => playout.OpenPickerForProbe is { IsLoaded: true }, "The Scenes button did not open the tie picker");
+                return playout.OpenPickerForProbe!;
+            }
+            async Task ClosePicker(GraphicsSceneTiePicker picker)
+            {
+                Invoke(Descendants(picker).OfType<Button>().Single(b => b.Tag as string == "tie-cancel"));
+                await Eventually(() => playout.OpenPickerForProbe is null, "Cancel did not close the tie picker");
+            }
+            // manage-tie-picker-guest-only-in-disabled-with-reason: a Guest row cannot be tied "only in"; the picker says why and offers All except.
+            {
+                var guestPicker = await OpenPicker("probe-strap");
+                Require(!guestPicker.ModeForProbe(GraphicsSceneTies.Only).IsEnabled && guestPicker.ModeForProbe(GraphicsSceneTies.Except).IsEnabled && guestPicker.ModeForProbe("").IsEnabled,
+                    "The Guest row's picker does not disable only 'Only in'");
+                Require(Descendants(guestPicker).OfType<TextBlock>().Any(t => t.Tag as string == "tie-refusal" && t.Text.Contains("use All except", StringComparison.Ordinal)),
+                    "The Guest row's picker shows no inline refusal naming All except");
+                await ReviewImageWriter.SaveAsync(guestPicker, Path.Combine(directory, "graphics-manage-tie-picker-guest.png"));
+                await ClosePicker(guestPicker);
+                checks.Add("manage-tie-picker-guest-only-in-disabled-with-reason: a Guest row's tie picker greys 'Only in', keeps All scenes and All except, and shows the refusal 'use All except' inline");
+            }
+            // manage-tie-picker-only-in-saves-scene-id-and-name
+            {
+                var picker = await OpenPicker("probe-doc");
+                picker.ModeForProbe(GraphicsSceneTies.Only).IsChecked = true;
+                Require(picker.SceneBoxForProbe("interview") is { IsEnabled: true }, "'Only in' did not enable the scene boxes");
+                picker.SceneBoxForProbe("interview")!.IsChecked = true;
+                await Task.Delay(100);
+                await ReviewImageWriter.SaveAsync(picker, Path.Combine(directory, "graphics-manage-tie-picker.png"));
+                Invoke(picker.SaveForProbe);
+                await Eventually(() => studio.GraphicsLibrary.Document.Playlist.Single(r => r.Id == "probe-doc").SceneTies is
+                    { Mode: GraphicsSceneTies.Only, Scenes: [{ SceneId: "interview", SceneName: "Interview" }] }, () => $"Save did not store Only in Interview (status '{studio.GraphicsLibrary.Status}', error '{picker.ErrorForProbe}')");
+                await Eventually(() => playout.OpenPickerForProbe is null, "Save did not close the tie picker");
+                await Eventually(() => playout.ScenesButtonForProbe("probe-doc")!.Content as string == "Interview", () => $"The Scenes button reads '{playout.ScenesButtonForProbe("probe-doc")!.Content}', expected 'Interview'");
+                checks.Add("manage-tie-picker-only-in-saves-scene-id-and-name: choosing Only in and ticking Interview saves {mode only, scene id interview, name Interview} on the row and the Scenes button reads 'Interview'");
+            }
+            // manage-tie-change-leaves-program-unchanged
+            {
+                await Task.Delay(300);
+                Require(!actions.Contains("graphics.instance.trigger"), "A tie edit sent graphics.instance.trigger (sent: " + string.Join(", ", actions) + ")");
+                Require(studio.ActiveSceneId == programScene && TieProgramFacts() == factsBefore, "A tie edit moved Program: '" + factsBefore + "' -> '" + TieProgramFacts() + "'");
+                checks.Add("manage-tie-change-leaves-program-unchanged: saving ties sent no graphics.instance.trigger (sent: " + (actions.Count == 0 ? "nothing" : string.Join(", ", actions.Distinct())) + "), the Program scene and the strip are exactly as before");
+            }
+            // manage-tie-conflict-line-names-both-rows
+            {
+                Require(await studio.GraphicsLibrary.SaveRowTiesAsync("probe-note", new GraphicsSceneTies { Mode = GraphicsSceneTies.Only, Scenes = [new("interview", "Interview")] }), "The probe could not tie the Note row: " + studio.GraphicsLibrary.Status);
+                await Eventually(() => playout.TieConflictsForProbe.Contains("Document", StringComparison.Ordinal) && playout.TieConflictsForProbe.Contains("Note", StringComparison.Ordinal),
+                    () => $"The conflicts line reads '{playout.TieConflictsForProbe}'");
+                var line = playout.TieConflictsForProbe;
+                Require(line.Contains("Interview", StringComparison.Ordinal) && line.Contains("only Document enters", StringComparison.Ordinal), "The conflicts line does not name the scene and the winning row: " + line);
+                await Task.Delay(150); page.UpdateLayout();
+                await ReviewImageWriter.SaveAsync(page, Path.Combine(directory, "graphics-manage-tie-scenes-column.png"));
+                checks.Add("manage-tie-conflict-line-names-both-rows: two 'Only in Interview' rows in the Lower third slot show '" + line + "' under the header");
+            }
+            studio.GraphicsActionObserverForProbe = null;
+            Require(await studio.GraphicsLibrary.SavePlaylistAsync(tieOriginal), "The probe could not restore its playlist after the tie checks: " + studio.GraphicsLibrary.Status);
+            playout.SelectRow("probe-strap"); await Task.Delay(150); page.UpdateLayout();
+        }
+        // ---- P3 Task 8: Shot layouts can travel as scene ties (the offer is never silent) ----
+        {
+            var offerRowsBefore = studio.GraphicsLibrary.Document.Playlist.ToArray(); var offerLayoutsBefore = studio.GraphicsLibrary.Document.ShotLayouts.ToArray();
+            var flagBefore = studio.GraphicsLibrary.Document.TileNamesMigrated;
+            var sceneA = studio.Scenes[0]; var sceneB = studio.Scenes[1];
+            static System.Text.Json.JsonElement OfferText(string value) => System.Text.Json.JsonSerializer.SerializeToElement(value);
+            var offerDoc = new GraphicsPlaylistRow { Id = "probe-doc", Kind = GraphicsPlaylistRow.Title, Name = "Document", Slot = GraphicsSlots.LowerThird, Fields = new Dictionary<string, System.Text.Json.JsonElement> { ["title"] = OfferText("Doc") } };
+            var offerNote = new GraphicsPlaylistRow { Id = "probe-note", Kind = GraphicsPlaylistRow.Title, Name = "Note", Slot = GraphicsSlots.Free, Fields = new Dictionary<string, System.Text.Json.JsonElement> { ["title"] = OfferText("Note") },
+                SceneTies = new GraphicsSceneTies { Mode = GraphicsSceneTies.Only, Scenes = [new GraphicsSceneTie(sceneA.Id, sceneA.Name)] } };
+            ShotLayout[] offerLayouts = [new() { Id = "probe-offer", Name = "Probe offer", SceneId = sceneA.Id, RowIds = ["probe-doc"] },
+                new() { Id = "probe-offer-2", Name = "Probe offer two", SceneId = sceneB.Id, RowIds = ["probe-note"] }];
+            // The flag is set so the Tile names migration has "run"; the offer waits for it.
+            Require(await studio.GraphicsLibrary.SavePlaylistAsync([.. offerRowsBefore, offerDoc, offerNote], offerLayouts, tileNamesMigrated: true, sceneTieOfferDismissed: false), "The probe could not save the offer fixture: " + studio.GraphicsLibrary.Status);
+            page.Width = 1560; page.Height = 772;
+            await Task.Delay(150); playout.Refresh(); page.UpdateLayout();
+            ContentDialog? FindOfferDialog() => VisualTreeHelper.GetOpenPopupsForXamlRoot(page.XamlRoot).Where(popup => popup.IsOpen).Select(popup => popup.Child).Where(child => child is not null)
+                .SelectMany(child => Descendants(child).Prepend(child)).OfType<ContentDialog>().FirstOrDefault(d => d.Title as string == GraphicsPlayoutControl.OfferDialogTitle);
+            string DocumentJson() => System.Text.Json.JsonSerializer.Serialize(studio.GraphicsLibrary.Document);
+            string OfferProgramFacts() => string.Join("|", studio.GraphicsStrip.OnProgram.Concat(studio.GraphicsStrip.OnPreview).Concat(studio.GraphicsStrip.Held).Select(i => $"{i.InstanceId}:{i.Revision}:{i.Visibility}")) + "#" + studio.GraphicsStrip.OnProgram.Count;
+            var documentBefore = DocumentJson(); var documentObject = studio.GraphicsLibrary.Document;
+            var programFacts = OfferProgramFacts();
+            var programScene = studio.ActiveSceneId;
+
+            // manage-scene-tie-offer-lists-layouts-unchecked
+            await Eventually(() => playout.OfferNoticeVisibilityForProbe == Visibility.Visible && playout.OfferReviewForProbe is { ActualHeight: > 0 }, "Manage did not show the scene tie notice");
+            Require(Descendants(playout).OfType<TextBlock>().Any(t => t.Text == GraphicsPlayoutControl.OfferNoticeText && t.ActualHeight > 0), "The notice does not say 'Shot layouts can travel as scene ties.'");
+            Invoke(playout.OfferReviewForProbe!);
+            await Eventually(() => FindOfferDialog() is { IsLoaded: true }, "Review did not open 'Scene ties from shot layouts'");
+            var offerDialog = FindOfferDialog()!;
+            var boxes = Descendants(offerDialog).OfType<CheckBox>().ToArray();
+            Require(boxes.Length == 2 && boxes.All(b => b.IsChecked == false), $"The offer should list two unchecked layouts, found {boxes.Length} ({string.Join(",", boxes.Select(b => b.IsChecked))})");
+            Require(boxes[0].Content as string == $"Probe offer ({sceneA.Name})" && boxes[1].Content as string == $"Probe offer two ({sceneB.Name})", "The offer's layout labels are wrong: " + string.Join(" | ", boxes.Select(b => b.Content)));
+            var notes = Descendants(offerDialog).OfType<TextBlock>().Select(t => t.Text).ToArray();
+            Require(notes.Contains($"Document will hide when you cut away from {sceneA.Name}; today it stays up."), "The offer does not carry the 'will hide when you cut away' note for Document: " + string.Join(" | ", notes));
+            Require(notes.Contains(GraphicsPlayoutControl.OfferFlagNote), "The offer does not say that unticked layouts are not offered again");
+            foreach (var label in new[] { "Convert selected", "Not now", "Don" + (char)39 + "t ask again" })
+                Require(Descendants(offerDialog).OfType<Button>().Any(b => b.Content as string == label && b.ActualHeight > 0), $"The offer dialog has no '{label}' button");
+            await Task.Delay(100);
+            await ReviewImageWriter.SaveAsync(offerDialog, Path.Combine(directory, "graphics-scene-tie-offer.png"));
+            offerDialog.Hide();
+            await Eventually(() => FindOfferDialog() is null, "Not now did not close the offer");
+            checks.Add("manage-scene-tie-offer-lists-layouts-unchecked: Manage shows 'Shot layouts can travel as scene ties.' with Review; the dialog lists each layout with an unchecked box, its 'will hide when you cut away' note, and the buttons Convert selected, Not now and Don't ask again");
+
+            // scene-tie-offer-never-applies-on-load: the offer, opening it and Not now write nothing (document unchanged) and move nothing on air.
+            Require(ReferenceEquals(documentObject, studio.GraphicsLibrary.Document) && DocumentJson() == documentBefore, "Opening the offer and Not now changed the saved show");
+            Require(studio.GraphicsLibrary.Document.Playlist.Single(r => r.Id == "probe-doc").SceneTies is null && !studio.GraphicsLibrary.Document.SceneTieOfferDismissed, "The offer applied or dismissed itself");
+            Require(playout.OfferNoticeVisibilityForProbe == Visibility.Visible, "Not now hid the notice for good");
+            checks.Add("scene-tie-offer-never-applies-on-load: loading the show, opening the offer and choosing Not now leave the saved show exactly as it was (same document, no tie, no flag) and the notice stays");
+
+            // manage-layout-hint-also-brings-tied: the layout editor says what the scene's tied graphics do on this layout's Take.
+            Invoke(Button(playout, "Edit layouts"));
+            ContentDialog? editor = null;
+            await Eventually(() => (editor = VisualTreeHelper.GetOpenPopupsForXamlRoot(page.XamlRoot).Where(popup => popup.IsOpen).Select(popup => popup.Child).Where(child => child is not null)
+                .SelectMany(child => Descendants(child).Prepend(child)).OfType<ContentDialog>().FirstOrDefault(d => d.Title as string == "Edit Shot Layout")) is { IsLoaded: true }, "The layout editor did not open");
+            Require(Descendants(editor!).OfType<TextBlock>().Any(t => t.Tag as string == "layout-hint" && t.Visibility == Visibility.Visible && t.Text == $"Also brings Note, tied to {sceneA.Name}."),
+                "The layout editor hint reads '" + string.Join(" | ", Descendants(editor!).OfType<TextBlock>().Where(t => t.Tag as string == "layout-hint").Select(t => t.Text)) + "'");
+            editor!.Hide();
+            await Eventually(() => VisualTreeHelper.GetOpenPopupsForXamlRoot(page.XamlRoot).All(popup => !popup.IsOpen || !Descendants(popup.Child).Prepend(popup.Child).OfType<ContentDialog>().Any()), "The layout editor did not close");
+            await Task.Delay(500); page.UpdateLayout();
+            checks.Add("manage-layout-hint-also-brings-tied: a layout on a scene with a tied row the layout does not carry shows 'Also brings Note, tied to <scene>.' under it in the layout editor");
+
+            // Convert selected: one layout, one save (rows, layouts, flag); Program untouched.
+            Invoke(playout.OfferReviewForProbe!);
+            await Eventually(() => FindOfferDialog() is { IsLoaded: true }, "Review did not reopen");
+            var again = FindOfferDialog()!;
+            Descendants(again).OfType<CheckBox>().First().IsChecked = true;
+            Invoke(Button(again, "Convert selected"));
+            await Eventually(() => studio.GraphicsLibrary.Document.SceneTieOfferDismissed && studio.GraphicsLibrary.Document.Playlist.Single(r => r.Id == "probe-doc").SceneTies is { Mode: GraphicsSceneTies.Only }, () => $"Convert selected did not save the tie (status '{studio.GraphicsLibrary.Status}')");
+            var converted = studio.GraphicsLibrary.Document;
+            Require(converted.Playlist.Single(r => r.Id == "probe-doc").SceneTies!.Scenes.Single() == new GraphicsSceneTie(sceneA.Id, sceneA.Name), "The converted row is not tied to the layout's scene");
+            Require(converted.ShotLayouts.Single(l => l.Id == "probe-offer").RowIds.Count == 0 && converted.ShotLayouts.Single(l => l.Id == "probe-offer-2").RowIds.SequenceEqual(["probe-note"]), "Convert trimmed the wrong layouts");
+            Require(studio.ActiveSceneId == programScene && OfferProgramFacts() == programFacts, "Converting moved Program or Preview");
+            await Eventually(() => playout.OfferNoticeVisibilityForProbe == Visibility.Collapsed, "The notice stayed after the offer was answered");
+            checks.Add("manage-scene-tie-offer-convert-selected-saves-and-leaves-program: Convert selected on one layout ties its row to the scene, trims only that layout, sets the flag in one save, hides the notice and leaves Program and Preview exactly as before");
+
+            Require(await studio.GraphicsLibrary.SavePlaylistAsync(offerRowsBefore, offerLayoutsBefore, tileNamesMigrated: flagBefore, sceneTieOfferDismissed: false), "The probe could not restore the show after the offer checks: " + studio.GraphicsLibrary.Status);
+            await Task.Delay(150); playout.Refresh(); page.UpdateLayout();
+        }
+        await CheckShowFileAsync(page, studio, playout, checks, directory);
+        // ---- P2 Task 8: the one-time Tile names migration lists the layouts it changed ----
+        {
+            // manage-migration-notice-lists-changed-layouts: a show saved before Tile names (a Guest layout on a scene that routes two or more
+            // people, the flag unset) is migrated once when the library and scenes are known; Manage names the changed layouts and the row appears.
+            var original = studio.GraphicsLibrary.Document.Playlist.ToArray();
+            var sceneWithPeople = studio.Scenes.Select(scene => (scene.Id, People: studio.PersonRoutesInScene(scene.Id))).FirstOrDefault(scene => scene.People >= 2);
+            Require(sceneWithPeople.Id is { Length: > 0 }, "No probe scene routes two or more people: " + string.Join(", ", studio.Scenes.Select(scene => scene.Id + "=" + studio.PersonRoutesInScene(scene.Id))));
+            var multi = new ShotLayout { Id = "probe-multi", Name = "Probe multi", SceneId = sceneWithPeople.Id, RowIds = ["probe-strap"] };
+            var solo = new ShotLayout { Id = "probe-solo", Name = "Probe solo", SceneId = "", RowIds = ["probe-strap"] };
+            Require(await studio.GraphicsLibrary.SavePlaylistAsync(original, [multi, solo], tileNamesMigrated: false), "The probe could not save the pre-migration show: " + studio.GraphicsLibrary.Status);
+            studio.TileNamesMigrationNotice = "";
+            studio.MaybeMigrateTileNames();
+            await Eventually(() => studio.GraphicsLibrary.Document.TileNamesMigrated && studio.TileNamesMigrationNotice.Length > 0, () => $"The migration did not run (flag={studio.GraphicsLibrary.Document.TileNamesMigrated}, status '{studio.GraphicsLibrary.Status}')");
+            await Task.Delay(150); page.UpdateLayout();
+            var document = studio.GraphicsLibrary.Document;
+            Require(studio.TileNamesMigrationNotice.StartsWith("Tile names: changed layouts Probe multi. The previous show is saved as ", StringComparison.Ordinal) &&
+                studio.TileNamesMigrationNotice.Contains(".pre-tile-names-", StringComparison.Ordinal), "The notice reads '" + studio.TileNamesMigrationNotice + "'");
+            Require(document.ShotLayouts.Single(l => l.Id == "probe-multi").RowIds.SequenceEqual(["tile-names"]) && document.ShotLayouts.Single(l => l.Id == "probe-solo").RowIds.SequenceEqual(["probe-strap"]),
+                "The migration changed the wrong layouts");
+            Require(document.Playlist.Count(r => r.Kind == GraphicsPlaylistRow.TileNames) == 1 && document.Playlist.Any(r => r.Id == "probe-strap"), "The Tile names row was not added once beside the Guest row");
+            var noticeText = Descendants(playout).OfType<TextBlock>().FirstOrDefault(t => t.Text == studio.TileNamesMigrationNotice && t.ActualHeight > 0);
+            Require(noticeText is not null, "Manage does not show the Tile names notice");
+            Require(Descendants(playout).OfType<Button>().Any(b => Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(b) == "Dismiss Tile names notice" && b.ActualHeight > 0), "The Tile names notice has no Dismiss button");
+            await ReviewImageWriter.SaveAsync(page, Path.Combine(directory, "graphics-manage-tile-names-notice.png"));
+            Invoke(Descendants(playout).OfType<Button>().Single(b => Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(b) == "Dismiss Tile names notice"));
+            await Eventually(() => studio.TileNamesMigrationNotice.Length == 0, "Dismiss did not clear the Tile names notice");
+            await Task.Delay(150); page.UpdateLayout();
+            Require(Descendants(playout).OfType<Border>().Single(b => b.Tag as string == "tile-names-migration-notice").Visibility == Visibility.Collapsed, "Dismiss did not hide the Tile names notice");
+            Require(studio.GraphicsLibrary.Document.TileNamesMigrated, "Dismissing the notice cleared the saved migration flag");
+            checks.Add("manage-migration-notice-lists-changed-layouts: a show saved with a Guest layout on a multi-person scene is migrated once; Manage lists \"Tile names: changed layouts Probe multi.\" and the pre-migration backup file with Dismiss (session only), the one-guest layout is untouched, and the Tile names row appears beside the Guest row");
+            // Put the probe's own playlist back (the saved flag stays set, so nothing migrates again).
+            Require(await studio.GraphicsLibrary.SavePlaylistAsync(original, []), "The probe could not restore its playlist: " + studio.GraphicsLibrary.Status);
+            playout.SelectRow("probe-strap"); await Task.Delay(150); page.UpdateLayout();
+        }
         TextBox? Location() => Descendants(playout).OfType<TextBox>().SingleOrDefault(t => Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(t) == "Row variable location");
         await Eventually(() => Location() is { ActualHeight: > 0 }, "Operate's row inspector has no box for the design's location variable");
         var box = Location()!;

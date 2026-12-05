@@ -623,7 +623,7 @@ extension ShellTests {
     @MainActor static func testRoleChangesAndHolderReResolvesAreLogged() {
         let (model, _, _) = roleCoreModel()   // Program scene s2 has a Host layer
         model.applyZoomForTesting(people(["7", "8"]))
-        ShellLog.harnessLines.removeAll()
+        ShellLog.clearHarnessLines()
         model.setParticipantRole("7", role: "host")
         expect(ShellLog.harnessLines.contains { $0.hasPrefix("role: Host -> 7 by=operator") && $0.contains("by=operator") },
                "an assignment is logged: \(ShellLog.harnessLines)")
@@ -817,7 +817,7 @@ extension ShellTests {
     /// Source-level: the layer card's source menu goes through chooseLayerTarget (F3), not a
     /// bare target write that would leave the layer unauthored on a same-source choice.
     static func testTheSourceMenuCallsChooseLayerTarget() {
-        let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("SceneCanvas.swift")
+        let file = URL(fileURLWithPath: CheckoutSource.file()).deletingLastPathComponent().appendingPathComponent("SceneCanvas.swift")
         let text = (try? String(contentsOf: file, encoding: .utf8)) ?? ""
         expect(!text.isEmpty, "SceneCanvas.swift is readable")
         guard let menu = text.range(of: "ForEach(LayerSourceMenu.sections(") else {

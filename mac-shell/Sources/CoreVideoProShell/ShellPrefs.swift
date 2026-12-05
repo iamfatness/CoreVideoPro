@@ -19,7 +19,7 @@ enum ShellHarness {
             || environment["COREVIDEO_SHELL_GRAPHICS_SNAPSHOT"] != nil
     }
 
-    static let isActive: Bool = detect(in: ProcessInfo.processInfo.environment)
+    static let isActive: Bool = detect(in: ShellEnvironment.current)
 
     /// Why a harness run must not proceed, or nil when prefs are isolated.
     static func prefsIsolationFailure(path: String, realPath: String) -> String? {
@@ -266,7 +266,7 @@ struct ShellPrefs: Codable, Equatable {
     // disconnected device can still be named). nil = system default output.
     var monitorDeviceId: String?
     var monitorDeviceName: String?
-    // "Fill free inputs when participants join" (Sources plan Task 3). nil = never
+    // "Fill free inputs with camera-on guests" (Sources plan Task 3). nil = never
     // set → on, the Windows default (MagicSceneCoordinator.cs:458).
     var autoAssignInputs: Bool?
     // Sources table column visibility + inspector open (sources plan Task 6).
@@ -544,17 +544,12 @@ struct ShellPrefs: Codable, Equatable {
     }
 
     /// The operator's real preferences file. Never touched by a test run.
-    static let realPath = NSHomeDirectory()
-        + "/Library/Application Support/CoreVideoPro/shell-preferences.json"
+    static let realPath = StateRoot.realApplicationSupport + "/shell-preferences.json"
 
     /// Structural isolation: under COREVIDEO_SHELL_TESTS or COREVIDEO_SHELL_SELFCHECK
     /// every load/save goes to a per-process temp file, so no harness run (CI or
     /// local) can read or replace the operator's saved scenes and settings.
-    static let path: String = {
-        guard ShellHarness.isActive else { return realPath }
-        let dir = NSTemporaryDirectory() + "corevideo-shell-harness-\(getpid())"
-        return dir + "/shell-preferences.json"
-    }()
+    static let path: String = StateRoot.current.applicationSupport + "/shell-preferences.json"
 
     /// Keys every file this app writes carries (the non-optional fields). A file with none
     /// of them is not a settings file (`{}`, someone else's JSON).

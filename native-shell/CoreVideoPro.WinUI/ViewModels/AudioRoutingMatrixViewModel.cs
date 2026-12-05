@@ -175,6 +175,22 @@ public sealed partial class AudioRoutingMatrixViewModel : ObservableObject
         RefreshBusRoutedCounts();
     }
 
+    /// <summary>Routes or unroutes ONE cell the way the matrix does (P6 audio strip menu): on goes through
+    /// <see cref="SelectCrosspointCommand"/> so the isolated-bus rule holds; off is the explicit remove. False when the cell is missing.</summary>
+    public bool SetRouted(string sourceId, string busId, bool routed)
+    {
+        var cell = Rows.FirstOrDefault(r => string.Equals(r.SourceId, sourceId, StringComparison.Ordinal))?.Cells
+            .FirstOrDefault(c => string.Equals(c.Bus.Id, busId, StringComparison.Ordinal));
+        if (cell is null) return false;
+        if (routed && !cell.IsRouted) SelectCrosspointCommand.Execute(cell);
+        else if (!routed && cell.IsRouted)
+        {
+            SelectedCrosspoint = cell;
+            RemoveSelectedRouteCommand.Execute(null);
+        }
+        return true;
+    }
+
     // Lifecycle L3 (source-lifecycle-spec 3.2): clear EVERY send of one source
     // in one act - the per-cell remove made unrouting a source a 5-click chore.
     [RelayCommand]

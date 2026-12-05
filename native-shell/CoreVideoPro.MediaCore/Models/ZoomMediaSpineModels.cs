@@ -7,10 +7,13 @@ public sealed class ZoomMediaSpineParticipant
     public string? PersistentId { get; init; }
     public long SourceGeneration { get; init; }
     public string Role { get; init; } = "guest";
-    public bool VideoOn { get; init; } = true;
+    public bool VideoOn { get; init; }
     public bool Muted { get; init; }
     public bool Talking { get; init; }
     public bool SharingScreen { get; init; }
+    public bool DirectorExcluded { get; init; }
+    /// <summary>The CoreVideo user's own Zoom video (the SDK's <c>is_me</c>).</summary>
+    public bool IsMe { get; init; }
     /// <summary>Absent until the SDK reports it; null means unknown, never "good".</summary>
     public string? NetworkQuality { get; init; }
 }

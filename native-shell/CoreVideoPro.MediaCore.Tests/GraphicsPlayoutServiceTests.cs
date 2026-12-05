@@ -6,14 +6,15 @@ using Xunit;
 
 namespace CoreVideoPro.MediaCore.Tests;
 
-public sealed class GraphicsPlayoutServiceTests : IDisposable
+public sealed partial class GraphicsPlayoutServiceTests : IDisposable
 {
     private readonly string _directory = Path.Combine(Path.GetTempPath(), "cvp-graphics-playout-" + Guid.NewGuid().ToString("N"));
     private readonly List<(string Action, JsonElement Body)> _commands = [];
     private readonly List<TimeSpan> _delays = [];
     private readonly Dictionary<TimeSpan, TaskCompletionSource> _heldDelays = [];
     private int _cuePendingPolls;
-    private bool _showDoesNotLand;
+    private string? _failCuePreparation;
+    private bool _showDoesNotLand, _refuseHide;
     private string? _holdCueInstance;
     private string? _lostCueReply;
     private readonly TaskCompletionSource _heldCueReached = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -46,8 +47,9 @@ public sealed class GraphicsPlayoutServiceTests : IDisposable
     {
         var session = new GraphicsWorkspaceSession(Invoke, Observe); session.Observe(_state);
         var library = new GraphicsWorkspaceLibrary(new GraphicsDocumentStore(Path.Combine(_directory, "show.json")), session);
-        return (library, new GraphicsPlayoutService(library, Invoke, Observe, Delay, () => DateTime.UtcNow));
+        return (library, new GraphicsPlayoutService(library, Invoke, Observe, Delay, () => _now ?? DateTime.UtcNow));
     }
+    private DateTime? _now;
     private async Task<(GraphicsWorkspaceLibrary Library, GraphicsPlayoutService Service)> BuildWithDefaultPlaylist()
     {
         var built = Build();
@@ -81,11 +83,13 @@ public sealed class GraphicsPlayoutServiceTests : IDisposable
                 break;
             case "graphics.instance.cue":
                 var expected = input.GetProperty("expectedRevision").GetInt64();
-                _state = _state with { Instances = Map(i => i with { CueRevision = expected, CuePending = _cuePendingPolls > 0 || id == _holdCueInstance, Cued = true, CueOwner = input.TryGetProperty("cueOwner", out var owner) ? owner.GetString()! : "" }) };
+                _state = _state with { Instances = Map(i => i with { CueRevision = expected, CuePending = _cuePendingPolls > 0 || id == _holdCueInstance || _failCuePreparation is not null, Cued = true, CueOwner = input.TryGetProperty("cueOwner", out var owner) ? owner.GetString()! : "" }) };
+                if (_failCuePreparation is { } failure) _state = _state with { Instances = Map(i => i with { CuePreparation = "failed", CueWarning = failure }) };
                 if (id == _holdCueInstance) _heldCueReached.TrySetResult();
                 if (id == _lostCueReply) throw new InvalidOperationException("Cue response was lost.");
                 break;
             case "graphics.instance.trigger":
+                if (_refuseHide && input.GetProperty("action").GetString() == "hide") return Task.FromResult(new NativeGraphicsOperationResult { Reason = "hide-refused" });
                 _state = input.GetProperty("action").GetString() switch {
                     "show" => _showDoesNotLand ? _state : _state with { Instances = Map(i => i with { ProgramRevision = i.CueRevision, ProgramTemplateVersion = i.TemplateVersion, Visibility = "visible", CueRevision = 0, Cued = false }) },
                     "hide" => _state with { Instances = Map(i => i with { ProgramRevision = 0, Visibility = "hidden" }) },
@@ -119,6 +123,37 @@ public sealed class GraphicsPlayoutServiceTests : IDisposable
     private void ClearCommands() { lock (_commands) _commands.Clear(); }
     private IEnumerable<string> Actions => Commands.Select(c => c.Action);
     private IEnumerable<JsonElement> Bodies(string action) => Commands.Where(c => c.Action == action).Select(c => c.Body);
+
+    /// <summary>F.0 fix I1: right after a core restart or an install, the summary lists a template whose full row is still being fetched.
+    /// An operator press never waits for that fetch and never reinstalls it: it uses the show's own pin and goes straight to the core.</summary>
+    [Fact] public async Task CueOfAListedTemplateWhoseRowIsStillBeingFetchedNeitherReinstallsNorWaits()
+    {
+        const string pinned = "design-guest-a1b2c3";
+        var row = new GraphicsPlaylistRow { Id = "guest", Kind = GraphicsPlaylistRow.Guest, Name = "Guest name", TemplateId = pinned, TemplateVersion = 1 };
+        await new GraphicsDocumentStore(Path.Combine(_directory, "show.json")).SaveAsync(new GraphicsShowDocument {
+            Playlist = [row], Templates = [new GraphicsSavedTemplate(pinned, 1, Hash(pinned), JsonSerializer.SerializeToElement(new { templateId = pinned, templateVersion = 1 }))] });
+        var listed = Template(pinned, "lower-third", "declarative") with { SummaryOnly = true };
+        _state = _state with { TemplateSummary = [.. _state.Templates, listed], TemplatesComplete = false };
+        var (_, service) = Build();
+        var result = await service.EnsureInstanceAsync(GraphicsPlayoutService.EntryFor(row));
+        Assert.True(result.Accepted, result.Reason);
+        Assert.DoesNotContain(Commands, c => c.Action is "graphics.template.install" or "graphics.template.list" or "graphics.template.remove");
+        Assert.Empty(_delays);
+        Assert.Contains(_state.Instances, i => i.TemplateId == pinned);
+    }
+
+    [Fact] public async Task CueOfAListedTemplateWithNoPinWhileRowsArriveSaysGraphicsAreStillLoading()
+    {
+        var row = new GraphicsPlaylistRow { Id = "lt", Kind = GraphicsPlaylistRow.Guest, Name = "News lower third", TemplateId = "news-lower-third", TemplateVersion = 1 };
+        await new GraphicsDocumentStore(Path.Combine(_directory, "show.json")).SaveAsync(new GraphicsShowDocument { Playlist = [row] });
+        _state = _state with { TemplateSummary = [.. _state.Templates, Template("news-lower-third", "lower-third", "declarative") with { SummaryOnly = true, BuiltIn = true }], TemplatesComplete = false };
+        var (_, service) = Build();
+        var result = await service.EnsureInstanceAsync(GraphicsPlayoutService.EntryFor(row));
+        Assert.False(result.Accepted);
+        Assert.Equal("News lower third: " + GraphicsShowFileWords.CatalogLoading, result.Reason);
+        Assert.DoesNotContain(Commands, c => c.Action == "graphics.template.install");
+        Assert.DoesNotContain("not installed", result.Reason);
+    }
 
     [Fact] public async Task PlaylistReinstallEvictsUnusedDesignVersionsWhenTheLibraryIsFull()
     {
@@ -327,6 +362,61 @@ public sealed class GraphicsPlayoutServiceTests : IDisposable
         Assert.Equal(3, later.Document.Playlist.Single().DataBinding!.Revision);
         Assert.True((await service.PlayOutAsync(cue.InstanceId)).Accepted);
         Assert.Equal("hide", Bodies("graphics.instance.trigger").Last().GetProperty("action").GetString());
+    }
+
+    /// <summary>W6 ruling I5: a preparation the core failed (here a crawl too long for the canvas) refuses Show and Cue at once with the
+    /// plain words, never after the 5 s wait with "still preparing".</summary>
+    [Fact]
+    public async Task AFailedPreparationRefusesShowAndCueAtOnceWithItsWords()
+    {
+        var (library, service) = await BuildWithDefaultPlaylist();
+        _failCuePreparation = "crawl-exceeds-preparation-space:64:256";
+        var row = library.Document.Playlist.Single(r => r.Id == "title");
+        var shown = await service.PlayInAsync(GraphicsPlayoutService.EntryFor(row));
+        Assert.False(shown.Accepted);
+        Assert.Equal("This crawl is too long for a 4K canvas: 64 items need 256 MiB of the 256 MiB preparation space. Shorten it or use a 1080p canvas.", shown.Reason);
+        Assert.DoesNotContain(TimeSpan.FromMilliseconds(50), _delays);          // no waiting loop
+        Assert.DoesNotContain(Bodies("graphics.instance.trigger"), b => b.GetProperty("action").GetString() == "show");
+        var cued = await service.ToPreviewAsync(GraphicsPlayoutService.EntryFor(row));
+        Assert.False(cued.Accepted);
+        Assert.StartsWith("This crawl is too long for a 4K canvas", cued.Reason);
+    }
+
+    /// <summary>W6 ruling (amber = changed, every kind): a data row on air whose loaded revision differs from the published one is dirty on air;
+    /// Update on air is Publish data and clears it; Program never changes before that explicit action.</summary>
+    [Fact]
+    public async Task LoadedDataOnAirIsAmberUntilUpdatePublishesIt()
+    {
+        const string design = "design-crawl";
+        var first = GraphicsLocalData.Parse("line\nFirst\nSecond", "csv", null);
+        var binding = new GraphicsDataBinding("crawl", null, ["line"], null, 64, 1) { Crawl = new() };
+        var fields = GraphicsDataTable.Fields(first, binding);
+        _state = _state with { Templates = [.. _state.Templates, Template(design, "title", "declarative", fields.Keys.ToArray())] };
+        var (library, service) = Build();
+        Assert.NotNull(await library.SaveLocalDataAsync("crawl", "Crawl", first));
+        var row = new GraphicsPlaylistRow { Id = "crawl", Kind = GraphicsPlaylistRow.Title, Name = "Crawl", TemplateId = design, TemplateVersion = 1, DataBinding = binding, Fields = fields };
+        Assert.True(await library.SavePlaylistAsync([row]), library.Status);
+        Assert.True((await service.ToPreviewAsync(GraphicsPlayoutService.EntryFor(row))).Accepted);
+        _state = _state with { Instances = _state.Instances.Select(i => i with {
+            Cued = false, CueRevision = 0, ProgramRevision = i.Revision, ProgramTemplateVersion = 1, Visibility = "on-air", ProgramFields = i.Fields }).ToArray() };
+        service.Observe(_state);
+        Assert.False(service.RowDirtyOnAir(row.Id));
+
+        var staged = await service.StageDataAsync(row.Id, service.Row(row.Id)!.DataBinding!, GraphicsLocalData.Parse("line\nRevised", "csv", null));
+        Assert.True(staged.Accepted, staged.Reason);
+        service.Observe(_state);
+        Assert.True(service.RowDirtyOnAir(row.Id));                        // amber: a loaded revision waits
+        Assert.True(service.InstanceDirtyOnAir(_state.Instances.Single().InstanceId));
+        Assert.Empty(Bodies("graphics.instance.update"));                   // Program untouched
+
+        var updated = await service.UpdateRowOnAirAsync(row.Id);            // the row's Update = Publish data
+        Assert.True(updated.Accepted, updated.Reason);
+        var update = Bodies("graphics.instance.update").Single();
+        Assert.Equal("program", update.GetProperty("target").GetString());
+        Assert.Equal("2", update.GetProperty("fields").GetProperty(GraphicsCrawlData.RevisionField).GetString());
+        Assert.Empty(Bodies("graphics.instance.trigger"));                  // no entrance
+        service.Observe(_state);
+        Assert.False(service.RowDirtyOnAir(row.Id));
     }
 
     [Theory]
@@ -618,6 +708,42 @@ public sealed class GraphicsPlayoutServiceTests : IDisposable
         Assert.DoesNotContain(_delays, d => d >= TimeSpan.FromSeconds(1)); Assert.False(service.Strip.OnProgram.Single().AutoOutArmed);
     }
 
+    [Fact] public async Task StopAutoHideCancelsTheTimerAndKeepsTheGraphicOnProgram()
+    {
+        var (_, service) = await BuildWithDefaultPlaylist();
+        var held = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _heldDelays[TimeSpan.FromMilliseconds(8000)] = held;
+        var entry = service.GuestEntryFor("zoom:7", [new(1, "zoom:7", "Ada")], (_, name) => (name + " Lovelace", "Guest"))!;
+        Assert.True((await service.PlayInAsync(entry)).Accepted);
+        var instanceId = GraphicsPlayoutService.InstanceIdFor(entry);
+        Assert.True(Assert.Single(service.Strip.OnProgram).AutoOutArmed);
+        Assert.True(service.StopAutoHide(instanceId));
+        var item = Assert.Single(service.Strip.OnProgram);
+        Assert.False(item.AutoOutArmed); Assert.Null(item.AutoOutDeadlineUtc);
+        held.TrySetResult(); await Task.Delay(50);
+        Assert.DoesNotContain(Commands, c => c.Action == "graphics.instance.trigger" && c.Body.GetProperty("action").GetString() == "hide");
+        Assert.False(service.StopAutoHide(instanceId));
+    }
+
+    [Fact] public async Task AFiredAutoHideThatIsRefusedLeavesNoDeadline()
+    {
+        var (_, service) = await BuildWithDefaultPlaylist();
+        var held = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _heldDelays[TimeSpan.FromMilliseconds(8000)] = held;
+        var entry = service.GuestEntryFor("zoom:7", [new(1, "zoom:7", "Ada")], (_, name) => (name + " Lovelace", "Guest"))!;
+        Assert.True((await service.PlayInAsync(entry)).Accepted);
+        var armed = Assert.Single(service.Strip.OnProgram);
+        Assert.True(armed.AutoOutArmed); Assert.NotNull(armed.AutoOutDeadlineUtc);
+        _refuseHide = true;
+        held.SetResult();
+        var limit = DateTime.UtcNow.AddSeconds(5);
+        while (!Commands.Any(c => c.Action == "graphics.instance.trigger" && c.Body.GetProperty("action").GetString() == "hide") && DateTime.UtcNow < limit) await Task.Delay(5);
+        await Task.Delay(50);
+        service.Observe(_state);
+        var item = Assert.Single(service.Strip.OnProgram);
+        Assert.False(item.AutoOutArmed); Assert.Null(item.AutoOutDeadlineUtc);
+    }
+
     [Fact] public async Task GuestEntriesEnumerateEveryBoundSlotIncludingCapture()
     {
         var (library, service) = await BuildWithDefaultPlaylist();
@@ -641,28 +767,28 @@ public sealed class GraphicsPlayoutServiceTests : IDisposable
         Assert.Empty(GraphicsPlayoutService.GuestEntries(library.Document.Playlist[0], [new(1, null, "")], (_, n) => (n, "")));
     }
 
-    // Stage C1 (#1076): the legacy "LT in/out" intent (footer button, graphics.lowerThird.*)
-    // routes into the Guest row for the current Program subject; authority flips to instances
-    // only after the first ACCEPTED Play In.
-    [Fact] public async Task LegacyLowerThirdIntentMapsToGuestRowOfProgramSubject()
+    // P1 Task 10 (#1166): instances are the only lower-third authority. The footer button and
+    // graphics.lowerThird.* always drive the Guest row for the current Program subject; there is
+    // no legacy fallback and no authority hand-over inside the intent.
+    [Fact] public async Task LowerThirdToggleAlwaysDrivesTheGuestRow()
     {
         var (library, service) = await BuildWithDefaultPlaylist();
         Assert.True(service.HasGuestRow);
-        var adopted = 0; Task<bool> Adopt(CancellationToken _) { adopted++; return Task.FromResult(true); }
         var subject = service.GuestEntryFor("zoom:7", [new(1, "zoom:7", "Ada"), new(2, "capture:camera", "HD60")], (_, name) => (name + " Lovelace", "Guest"))!;
         var guestId = GraphicsPlayoutService.InstanceIdFor("guest", "zoom:7");
         // The guest row auto-plays-out after 8 s; hold that timer so the strip stays readable.
         _heldDelays[TimeSpan.FromMilliseconds(8000)] = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        // No Program subject: refused, nothing sent, authority untouched.
-        var refused = await service.ApplyLowerThirdIntentAsync(true, null, authorityIsInstances: false, Adopt);
-        Assert.False(refused.Accepted); Assert.Empty(Commands); Assert.Equal(0, adopted);
+        // No Program subject: refused, nothing sent.
+        var refused = await service.ApplyLowerThirdIntentAsync(true, null);
+        Assert.False(refused.Accepted); Assert.Empty(Commands);
 
         // A title on Program must survive an LT in/out.
         Assert.True((await service.PlayInAsync(GraphicsPlayoutService.EntryFor(library.Document.Playlist[1]))).Accepted); ClearCommands();
 
-        var played = await service.ApplyLowerThirdIntentAsync(true, subject, authorityIsInstances: false, Adopt);
+        var played = await service.ApplyLowerThirdIntentAsync(true, subject);
         Assert.True(played.Accepted, played.Reason);
+        // Only instance commands: the intent never sends graphics.authority.set (the shell adopts instances on core ready).
         Assert.Equal(new[] { "graphics.instance.create", "graphics.instance.cue", "graphics.instance.trigger" }, Actions);
         var create = Bodies("graphics.instance.create").Single();
         Assert.Equal(guestId, create.GetProperty("instanceId").GetString());
@@ -670,25 +796,32 @@ public sealed class GraphicsPlayoutServiceTests : IDisposable
         Assert.Equal("zoom:7", create.GetProperty("binding").GetProperty("sourceId").GetString());
         var show = Bodies("graphics.instance.trigger").Single();
         Assert.Equal(("show", "cue", guestId), (show.GetProperty("action").GetString(), show.GetProperty("target").GetString(), show.GetProperty("instanceId").GetString()));
-        Assert.Equal(1, adopted);
-        Assert.True(service.LowerThirdOnAir);
+        Assert.True(service.LowerThirdOnAir); Assert.True(service.GuestLowerThirdOnProgram);
         Assert.Equal(new[] { "playlist-title", guestId }.OrderBy(x => x), service.Strip.OnProgram.Select(i => i.InstanceId).OrderBy(x => x));
 
-        // Already on air: idempotent, no replay, no second authority flip.
+        // Already on air: idempotent, no replay.
         ClearCommands();
-        Assert.True((await service.ApplyLowerThirdIntentAsync(true, subject, authorityIsInstances: true, Adopt)).Accepted);
-        Assert.Empty(Commands); Assert.Equal(1, adopted);
+        Assert.True((await service.ApplyLowerThirdIntentAsync(true, subject)).Accepted);
+        Assert.Empty(Commands);
 
         // LT out hides only the guest-row lower third; the title stays.
-        var hidden = await service.ApplyLowerThirdIntentAsync(false, subject, authorityIsInstances: true, Adopt);
+        var hidden = await service.ApplyLowerThirdIntentAsync(false, subject);
         Assert.True(hidden.Accepted, hidden.Reason);
         var hide = Assert.Single(Commands);
         Assert.Equal(("graphics.instance.trigger", "hide", guestId), (hide.Action, hide.Body.GetProperty("action").GetString(), hide.Body.GetProperty("instanceId").GetString()));
         Assert.Equal(new[] { "playlist-title" }, service.Strip.OnProgram.Select(i => i.InstanceId));
-        Assert.False(service.LowerThirdOnAir);
+        Assert.False(service.LowerThirdOnAir); Assert.False(service.GuestLowerThirdOnProgram);
         // LT out with nothing on air is an accepted no-op.
         ClearCommands();
-        Assert.True((await service.ApplyLowerThirdIntentAsync(false, subject, authorityIsInstances: true, Adopt)).Accepted); Assert.Empty(Commands);
+        Assert.True((await service.ApplyLowerThirdIntentAsync(false, subject)).Accepted); Assert.Empty(Commands);
+
+        // Without a Guest row the button says what to add; it never falls back to another path.
+        Assert.True(await library.SavePlaylistAsync(library.Document.Playlist.Where(r => r.Kind != GraphicsPlaylistRow.Guest).ToArray()), library.Status);
+        ClearCommands();
+        var noRow = await service.ApplyLowerThirdIntentAsync(true, subject);
+        Assert.False(noRow.Accepted);
+        Assert.Equal(GraphicsPlayoutService.NoGuestRowReason, noRow.Reason);
+        Assert.Empty(Commands);
     }
 
     [Fact] public async Task LowerThirdOnAirFollowsTheStripLowerThirdChip()
@@ -817,6 +950,25 @@ public sealed class GraphicsPlayoutServiceTests : IDisposable
             Assert.Equal("uncue", body.GetProperty("action").GetString()));
     }
 
+    // P3 Task 8: the prepared layout armed (or cleared) the scene's tie suppression; cancelling it clears the arm.
+    [Fact]
+    public async Task CancelPreparedLayoutClearsTheArm()
+    {
+        var (library, service, layout) = await DataLayout(2, "crawl", "\"Final\"");
+        Assert.True(await library.SaveShotLayoutsAsync([layout]), library.Status);
+        var cued = await service.CueLayoutAsync(layout.Id, SelectScene, null);
+        Assert.True(cued.Accepted, cued.Reason);
+        Assert.NotNull(service.PreparedLayout);
+        var armed = Assert.Single(Bodies("graphics.cut.ties"));
+        Assert.Equal("intro", armed.GetProperty("sceneId").GetString());
+        Assert.True(armed.GetProperty("suppressEntries").GetBoolean());   // the layout plays out others
+        Assert.True((await service.CancelLayoutAsync()).Accepted);
+        var sent = Bodies("graphics.cut.ties").ToArray();
+        Assert.Equal(2, sent.Length);
+        Assert.Equal("", sent[1].GetProperty("sceneId").GetString());
+        Assert.False(sent[1].GetProperty("suppressEntries").GetBoolean());
+    }
+
     [Fact]
     public async Task GuardedLayoutDetectsPreviewEditAndPreservesAReplacementCue()
     {
@@ -928,19 +1080,20 @@ public sealed class GraphicsPlayoutServiceTests : IDisposable
         var result = await service.CueLayoutAsync("open", SelectScene, programSubject: null);
         Assert.True(result.Accepted, result.Reason);
         Assert.Equal(new[] { "intro" }, _sceneSelects);
-        // Scene first, then create+cue per row; nothing is shown (the Take carries it).
-        Assert.Equal(new[] { "graphics.instance.create", "graphics.instance.cue", "graphics.instance.create", "graphics.instance.cue" }, Actions);
+        // Scene first, then the scene's tie arm (P3), then create+cue per row; nothing is shown (the Take carries it).
+        Assert.Equal(new[] { "graphics.cut.ties", "graphics.instance.create", "graphics.instance.cue", "graphics.instance.create", "graphics.instance.cue" }, Actions);
         Assert.Equal(new[] { "playlist-title", "playlist-logo" }, Bodies("graphics.instance.cue").Select(b => b.GetProperty("instanceId").GetString()));
         Assert.All(Bodies("graphics.instance.cue"), b => Assert.True(b.GetProperty("rideTake").GetBoolean()));
         Assert.Equal(new[] { "playlist-title", "playlist-logo" }, service.Strip.OnPreview.Select(i => i.InstanceId)); Assert.Empty(service.Strip.OnProgram);
         Assert.Contains("Open cued", result.Reason);
-        // A Guest-row layout cues the entries routed in that scene when given, else the Program subject.
+        // A Guest-row layout cues one plate: the Program subject when routed in that scene, else the first routed guest, else the subject.
         ClearCommands(); _sceneSelects.Clear();
         var ada = service.GuestEntryFor("zoom:7", [new(1, "zoom:7", "Ada"), new(2, "capture:camera", "HD60")], (_, n) => (n, "Guest"))!;
         var hd60 = service.GuestEntryFor("capture:camera", [new(1, "zoom:7", "Ada"), new(2, "capture:camera", "HD60")], (_, n) => (n, "Guest"))!;
         var panel = await service.CueLayoutAsync("panel", SelectScene, programSubject: ada, sceneGuests: [ada, hd60]);
         Assert.True(panel.Accepted, panel.Reason); Assert.Equal(new[] { "panel" }, _sceneSelects);
-        Assert.Equal(new[] { GraphicsPlayoutService.InstanceIdFor(ada), GraphicsPlayoutService.InstanceIdFor(hd60), "playlist-logo" }, Bodies("graphics.instance.cue").Select(b => b.GetProperty("instanceId").GetString()));
+        // P2 Task 8 (owner ruling): the Lower third is strictly one at a time, so the Guest row cues only the Program subject.
+        Assert.Equal(new[] { GraphicsPlayoutService.InstanceIdFor(ada), "playlist-logo" }, Bodies("graphics.instance.cue").Select(b => b.GetProperty("instanceId").GetString()));
         ClearCommands();
         var twoUp = await service.CueLayoutAsync("two-up", SelectScene, programSubject: ada, sceneGuests: []);
         Assert.True(twoUp.Accepted, twoUp.Reason);
@@ -968,9 +1121,10 @@ public sealed class GraphicsPlayoutServiceTests : IDisposable
         Assert.Empty(Commands); Assert.Empty(service.Strip.OnPreview);
         // A layout naming a playlist row that no longer exists is refused before the scene is touched.
         _sceneSelects.Clear();
-        Assert.True(await library.SavePlaylistAsync(library.Document.Playlist.Where(r => r.Id != "logo").ToArray()), library.Status);
+        // (Passing the layouts keeps the reference: a plain save that drops a row takes it out of the layouts, owner bug 2026-11-30.)
+        Assert.True(await library.SavePlaylistAsync(library.Document.Playlist.Where(r => r.Id != "logo").ToArray(), library.Document.ShotLayouts), library.Status);
         var broken = await service.CueLayoutAsync("open", SelectScene, programSubject: null);
-        Assert.False(broken.Accepted); Assert.Contains("'logo'", broken.Reason); Assert.Empty(_sceneSelects); Assert.Empty(Commands);
+        Assert.False(broken.Accepted); Assert.Equal("Open: this graphic is no longer in the playlist: logo. Edit the layout.", broken.Reason); Assert.Empty(_sceneSelects); Assert.Empty(Commands);
         Assert.False((await service.CueLayoutAsync("no-such-layout", SelectScene, null)).Accepted);
     }
 
@@ -1076,5 +1230,66 @@ public sealed class GraphicsPlayoutServiceTests : IDisposable
         ClearCommands();
         Assert.True((await service.PlayInAsync(entry)).Accepted);
         Assert.Empty(Bodies("graphics.instance.update"));
+    }
+
+    [Fact] public async Task PendingIsPerInstanceSoOtherRowsStayEnabled()
+    {
+        var (library, service) = await BuildWithDefaultPlaylist();
+        var rowA = library.Document.Playlist[1]; var rowB = library.Document.Playlist[0];
+        var idA = GraphicsPlayoutService.InstanceIdFor(GraphicsPlayoutService.EntryFor(rowA)); var idB = GraphicsPlayoutService.InstanceIdFor(GraphicsPlayoutService.EntryFor(rowB));
+        var hold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _heldDelays[TimeSpan.FromMilliseconds(50)] = hold; _holdCueInstance = idA;
+        var cue = service.ToPreviewAsync(GraphicsPlayoutService.EntryFor(rowA));
+        await _heldCueReached.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(service.IsPending(idA)); Assert.False(service.IsPending(idB)); Assert.True(service.Busy);
+        hold.SetResult(); _holdCueInstance = null; _state = _state with { Instances = _state.Instances.Select(i => i with { CuePending = false }).ToArray() };
+        await cue;
+        Assert.False(service.IsPending(idA)); Assert.False(service.Busy);
+    }
+
+    [Fact] public async Task AnotherRowsOperationDoesNotDisableAddOrLayouts()
+    {
+        var (library, service) = await BuildWithDefaultPlaylist();
+        var rowA = library.Document.Playlist[1]; var rowB = library.Document.Playlist[0];
+        var hold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _heldDelays[TimeSpan.FromMilliseconds(50)] = hold; _holdCueInstance = GraphicsPlayoutService.InstanceIdFor(GraphicsPlayoutService.EntryFor(rowA));
+        var cue = service.ToPreviewAsync(GraphicsPlayoutService.EntryFor(rowA));
+        await _heldCueReached.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        // What Add, Edit layouts, layout cards and a layout of other rows gate on: row-level pending and layout preparation, not Busy.
+        Assert.True(service.IsRowPending(rowA.Id)); Assert.False(service.IsRowPending(rowB.Id)); Assert.False(service.LayoutPreparing);
+        Assert.True(service.Busy); // compatibility flag stays true, and no UI gate reads it
+        hold.SetResult(); _holdCueInstance = null; _state = _state with { Instances = _state.Instances.Select(i => i with { CuePending = false }).ToArray() };
+        await cue;
+        Assert.False(service.IsRowPending(rowA.Id));
+    }
+
+    [Fact] public async Task ARefusalIsVisibleOnItsRowForSixSecondsThenClears()
+    {
+        var (library, service) = await BuildWithDefaultPlaylist();
+        var row = library.Document.Playlist[1]; var entry = GraphicsPlayoutService.EntryFor(row);
+        var raised = new List<string>(); service.RefusalChanged += raised.Add;
+        _now = new DateTime(2026, 11, 28, 12, 0, 0, DateTimeKind.Utc);
+        Assert.True((await service.PlayInAsync(entry)).Accepted);
+        _refuseHide = true;
+        Assert.False((await service.PlayOutAsync(entry)).Accepted);
+        Assert.Contains(row.Id, raised);
+        _now = new DateTime(2026, 11, 28, 12, 0, 5, 900, DateTimeKind.Utc);
+        Assert.NotNull(service.Refusal(row.Id)); Assert.NotNull(service.NewestRefusal());
+        _now = new DateTime(2026, 11, 28, 12, 0, 6, DateTimeKind.Utc);
+        Assert.Null(service.Refusal(row.Id)); Assert.Null(service.NewestRefusal());
+    }
+
+    [Fact] public async Task RefusalTextIsTheCoreReasonVerbatim()
+    {
+        var (library, service) = await BuildWithDefaultPlaylist();
+        var row = library.Document.Playlist[1]; var entry = GraphicsPlayoutService.EntryFor(row);
+        Assert.True((await service.PlayInAsync(entry)).Accepted);
+        _refuseHide = true;
+        Assert.False((await service.PlayOutAsync(entry)).Accepted);
+        Assert.Equal("hide-refused", service.Refusal(row.Id));
+        Assert.Null(service.Refusal(library.Document.Playlist[0].Id));
+        _refuseHide = false;
+        Assert.True((await service.PlayOutAsync(entry)).Accepted);
+        Assert.Null(service.Refusal(row.Id)); // a later accepted operation on the row clears it
     }
 }

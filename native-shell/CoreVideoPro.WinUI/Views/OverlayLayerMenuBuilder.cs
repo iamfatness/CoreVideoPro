@@ -14,6 +14,9 @@ namespace CoreVideoPro.WinUI.Views;
 /// </summary>
 internal static class OverlayLayerMenuBuilder
 {
+    public const string AddAction = "local.overlay.add";
+    public const string EmptyMediaText = "No media assets - import logos on the Media tab";
+
     public static void Populate(MenuFlyout flyout, StudioViewModel? viewModel)
     {
         flyout.Items.Clear();
@@ -22,88 +25,76 @@ internal static class OverlayLayerMenuBuilder
             return;
         }
 
-        // Media assets first — logos/bugs are the primary overlay case. Empty state is
-        // explicit and LOUD (a disabled row), never a silent blank menu.
-        // Browser graphics are normally full-canvas alpha overlays. List them by
-        // URL/name so the operator never has to remember a generic Show Input slot.
-        var browserSources = viewModel.BrowserCaptureDevices;
-        if (browserSources.Count > 0)
+        var items = BuildItems(
+            [.. viewModel.BrowserCaptureDevices.Select(b => (b.Name, $"capture:{b.Id}"))],
+            [.. viewModel.OverlayMediaAssets.Select(a => (a.Name, ShowInputRosterService.ToMediaSourceId(a.Id)))],
+            [.. SceneRoutingService.AddSourceOptions.Select(o => (o.Label, o.Value))],
+            [.. OverlayLayerService.PlacementOptions.Select(p => (p.Label, p.Value))]);
+        ContextMenuRenderer.Render(flyout, items, item =>
         {
-            var browsers = new MenuFlyoutSubItem { Text = "Browser overlays" };
-            foreach (var browser in browserSources)
+            if (item.ActionId == AddAction && item.Args is [string parameter] && viewModel.AddOverlayLayerCommand.CanExecute(parameter))
             {
-                browsers.Items.Add(BuildSourceSubMenu(
-                    viewModel,
-                    browser.Name,
-                    $"capture:{browser.Id}"));
+                viewModel.AddOverlayLayerCommand.Execute(parameter);
             }
 
-            flyout.Items.Add(browsers);
-            flyout.Items.Add(new MenuFlyoutSeparator());
+            return Task.CompletedTask;
+        }, message => viewModel.CommandStatus = message);
+    }
+
+    /// <summary>The pure menu: Browser overlays (when any), separator, media assets (or the disabled import hint), separator, then
+    /// Show inputs, Live sources and Roles. The <c>media</c> add-source option is skipped (the per-asset entries cover it). Leaves
+    /// are <c>local.overlay.add</c> with <c>Args = ["placement|option"]</c>. Browsers and media are (Name, Option) pairs.</summary>
+    internal static IReadOnlyList<GraphicsMenuItem> BuildItems(
+        IReadOnlyList<(string Name, string Option)> browsers,
+        IReadOnlyList<(string Name, string Option)> media,
+        IReadOnlyList<(string Label, string Value)> addSourceOptions,
+        IReadOnlyList<(string Label, string Value)> placements)
+    {
+        var items = new List<GraphicsMenuItem>();
+        if (browsers.Count > 0)
+        {
+            items.Add(Group("Browser overlays", [.. browsers.Select(b => SourceSubMenu(b.Name, b.Option, placements))]));
+            items.Add(Separator());
         }
 
-        var mediaAssets = viewModel.OverlayMediaAssets;
-        if (mediaAssets.Count == 0)
+        if (media.Count == 0)
         {
-            flyout.Items.Add(new MenuFlyoutItem
-            {
-                Text = "No media assets - import logos on the Media tab",
-                IsEnabled = false
-            });
+            items.Add(new GraphicsMenuItem(EmptyMediaText, null, false, null, false));
         }
         else
         {
-            foreach (var asset in mediaAssets)
-            {
-                flyout.Items.Add(BuildSourceSubMenu(
-                    viewModel,
-                    asset.Name,
-                    ShowInputRosterService.ToMediaSourceId(asset.Id)));
-            }
+            items.AddRange(media.Select(m => SourceSubMenu(m.Name, m.Option, placements)));
         }
 
-        flyout.Items.Add(new MenuFlyoutSeparator());
+        items.Add(Separator());
 
-        // Everything the scene "Add source" picker offers is overlay-able too, grouped
-        // so the menu stays scannable (10 inputs + live modes + 8 roles).
-        var inputs = new MenuFlyoutSubItem { Text = "Show inputs" };
-        var live = new MenuFlyoutSubItem { Text = "Live sources" };
-        var roles = new MenuFlyoutSubItem { Text = "Roles" };
-        foreach (var option in SceneRoutingService.AddSourceOptions)
+        var inputs = new List<GraphicsMenuItem>();
+        var live = new List<GraphicsMenuItem>();
+        var roles = new List<GraphicsMenuItem>();
+        foreach (var option in addSourceOptions)
         {
             if (string.Equals(option.Value, "media", StringComparison.OrdinalIgnoreCase))
             {
-                // Covered by the per-asset entries above (no Media-tab selection needed).
                 continue;
             }
 
             var group = option.Value.StartsWith("input-", StringComparison.OrdinalIgnoreCase)
                 ? inputs
                 : ProductionRoleService.IsRoleOption(option.Value) ? roles : live;
-            group.Items.Add(BuildSourceSubMenu(viewModel, option.Label, option.Value));
+            group.Add(SourceSubMenu(option.Label, option.Value, placements));
         }
 
-        flyout.Items.Add(inputs);
-        flyout.Items.Add(live);
-        flyout.Items.Add(roles);
+        items.Add(Group("Show inputs", inputs));
+        items.Add(Group("Live sources", live));
+        items.Add(Group("Roles", roles));
+        return items;
     }
 
-    private static MenuFlyoutSubItem BuildSourceSubMenu(
-        StudioViewModel viewModel,
-        string label,
-        string optionValue)
-    {
-        var item = new MenuFlyoutSubItem { Text = label };
-        foreach (var placement in OverlayLayerService.PlacementOptions)
-        {
-            item.Items.Add(new MenuFlyoutItem
-            {
-                Text = placement.Label,
-                Command = viewModel.AddOverlayLayerCommand,
-                CommandParameter = $"{placement.Value}|{optionValue}"
-            });
-        }
+    private static GraphicsMenuItem Separator() => new("", null, true, null, true);
 
-        return item;
-    }
+    private static GraphicsMenuItem Group(string text, IReadOnlyList<GraphicsMenuItem> children) =>
+        new(text, null, true, null, false, Children: children);
+
+    private static GraphicsMenuItem SourceSubMenu(string label, string option, IReadOnlyList<(string Label, string Value)> placements) =>
+        Group(label, [.. placements.Select(p => new GraphicsMenuItem(p.Label, AddAction, true, null, false, Args: [$"{p.Value}|{option}"]))]);
 }

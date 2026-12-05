@@ -52,7 +52,7 @@ extension ShellTests {
             // Task 11
             ("share/route-set-slot-replaces-share-or-role", testRouteSetWithASlotReplacesAShareOrRoleTarget),
             ("share/unnamed-share-layer-left-alone", testAnUnnamedShareLayerIsLeftAlone),
-            ("share/remote-control-gains-no-share-action", testRemoteControlGainsNoShareActionOrFeedback),
+            ("share/windows-only-remote-cue", testShareCueIsWindowsOnly),
             // Review round 1
             ("share/r1-menu-cue-rechecked-at-click", testR1TheMenuCueIsReCheckedAtTheClick),
             ("share/r1-strip-cue-refusal-is-shown", testR1AStripCueRefusalIsShown),
@@ -283,7 +283,7 @@ extension ShellTests {
         expect(!core.bodies.isEmpty, "a scene sync was sent")
         expect(shareHints(core, after: 0).isEmpty, "nobody has shared: the batch is exactly as before C03 (no hint)")
         var sent = core.bodies.count
-        ShellLog.harnessLines.removeAll()
+        ShellLog.clearHarnessLines()
         model.applyZoomForTesting(sharePeople(sharing: "101"))
         flushUntil(timers) { shareHints(core, after: sent).contains("101") && spine.shareSubscriptions.last?.isEmpty == false }
         expectEqual(shareHints(core, after: sent).last, "101", "a share starting reaches the core as the hint")
@@ -485,7 +485,7 @@ extension ShellTests {
     static func testTheMenuNowOffersScreenShare() {
         let sections = LayerSourceMenu.sections(slots: [], roster: [], roles: [:], includeScreenShare: true)
         expectEqual(sections[0].items.map(\.title), ["Active speaker", "Screen share"], "Follow section")
-        let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("SceneCanvas.swift")
+        let file = URL(fileURLWithPath: CheckoutSource.file()).deletingLastPathComponent().appendingPathComponent("SceneCanvas.swift")
         let text = (try? String(contentsOf: file, encoding: .utf8)) ?? ""
         expect(text.contains("includeScreenShare: true"), "the layer card's menu offers the share")
         expect(!text.contains("includeScreenShare: false"), "nowhere hidden any more")
@@ -498,7 +498,7 @@ extension ShellTests {
         let added = model.scenes.first { $0.id == "s" }?.layers.last
         expectEqual(added?.target, .screenShare, "a share overlay")
         expectEqual(added?.fitMode, "fit", "and it fits")
-        let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("StudioSceneEditing.swift")
+        let file = URL(fileURLWithPath: CheckoutSource.file()).deletingLastPathComponent().appendingPathComponent("StudioSceneEditing.swift")
         let text = (try? String(contentsOf: file, encoding: .utf8)) ?? ""
         expect(text.contains("placements(\"Screen share\", .screenShare)"), "Add overlay > Live sources offers it")
     }
@@ -521,12 +521,12 @@ extension ShellTests {
         model.previewSceneId = "s"
         expectEqual(item()?.enabled, false, "already on Preview")
         expectEqual(item()?.reason, "Already on Preview", "the rail's own words")
-        let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("MenuBarCommands.swift")
+        let file = URL(fileURLWithPath: CheckoutSource.file()).deletingLastPathComponent().appendingPathComponent("MenuBarCommands.swift")
         let text = (try? String(contentsOf: file, encoding: .utf8)) ?? ""
         expect(text.contains("MenuBarModel.screenShareCue(model)"), "the Scene menu installs it")
     }
     static func testTheStripRendersThePromptAndCuesOnly() {
-        let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("ShellApp.swift")
+        let file = URL(fileURLWithPath: CheckoutSource.file()).deletingLastPathComponent().appendingPathComponent("ShellApp.swift")
         let text = (try? String(contentsOf: file, encoding: .utf8)) ?? ""
         guard let strip = text.range(of: "struct ReadinessStrip: View") else { expect(false, "the strip exists"); return }
         let body = String(text[strip.lowerBound...].prefix(3200))
@@ -559,11 +559,11 @@ extension ShellTests {
         expectEqual(layers[1].target, .slot(3), "the named layer moved")
         expectEqual(model.buildRoutes(for: "s")[0]["mode"] as? String, "screen-share", "it still goes out as the share route")
     }
-    /// No control action, feedback field or manifest entry for the share or role targeting:
-    /// Windows has none, and ControlManifest.generated.swift is byte-identical after C03.
-    static func testRemoteControlGainsNoShareActionOrFeedback() {
-        let ids = ControlManifestGenerated.entries.map(\.action.id)
-        expect(!ids.contains { $0.localizedCaseInsensitiveContains("share") }, "no share action: \(ids.filter { $0.contains("hare") })")
+    static func testShareCueIsWindowsOnly() {
+        let shares = ControlManifestGenerated.entries.filter { $0.action.id.localizedCaseInsensitiveContains("share") }
+        expectEqual(shares.map { $0.action.id }, ["zoom.share.cue"], "the registry exposes one Windows share cue")
+        expectEqual(shares.first?.availability, .blocked(workstream: "RC2", label: "Remote control: session and inputs"),
+                    "the Mac remote surface reports the share cue as unavailable")
         let fields = ControlManifestGenerated.feedbackFields.map(\.field)
         expect(!fields.contains { $0.localizedCaseInsensitiveContains("share") }, "no share feedback field")
         let routeSet = ControlManifestGenerated.entries.first { $0.action.id == "scene.route.set" }
@@ -607,7 +607,7 @@ extension ShellTests {
         model.performScreenShareCue(item, invocation: .pointer)
         expectEqual(model.previewSceneId, "s", "still valid: cued to Preview")
         expectEqual(model.programSceneId, "a", "never a Take")
-        let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("MenuBarCommands.swift")
+        let file = URL(fileURLWithPath: CheckoutSource.file()).deletingLastPathComponent().appendingPathComponent("MenuBarCommands.swift")
         let text = (try? String(contentsOf: file, encoding: .utf8)) ?? ""
         expect(text.contains("MenuItemsView(items: MenuBarModel.screenShareCue(model)) { model.performScreenShareCue($0) }"),
                "the Scene menu sends the click through the re-check")
@@ -672,7 +672,7 @@ extension ShellTests {
         expectEqual(model.sharePrompt?.reason, "Already on Program", "on Program")
         let item = MenuBarModel.screenShareCue(model).first { !$0.isSeparator }
         expectEqual(item?.reason, model.sharePrompt?.reason, "the menu and the strip say the same thing")
-        let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("ShellApp.swift")
+        let file = URL(fileURLWithPath: CheckoutSource.file()).deletingLastPathComponent().appendingPathComponent("ShellApp.swift")
         let text = (try? String(contentsOf: file, encoding: .utf8)) ?? ""
         expect(text.contains("if let reason = prompt.reason"), "the strip renders the reason")
     }
@@ -813,7 +813,7 @@ extension ShellTests {
                     "unknown layout")
         expectEqual(model.blankSceneReason(AppModel.soloSceneA), "The one-up cue shows nothing: it has no source.", "solo")
         expect(model.blankSceneReason("fine") == nil, "a scene with routes has no reason")
-        let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("ShellApp.swift")
+        let file = URL(fileURLWithPath: CheckoutSource.file()).deletingLastPathComponent().appendingPathComponent("ShellApp.swift")
         let text = (try? String(contentsOf: file, encoding: .utf8)) ?? ""
         expect(text.contains("model.busBlankReasons") && text.contains("reasons.program") && text.contains("reasons.preview"),
                "the scene rail shows the reason for Program and Preview (computed once per change, review round 1)")

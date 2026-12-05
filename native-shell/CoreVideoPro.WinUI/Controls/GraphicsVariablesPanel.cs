@@ -23,7 +23,9 @@ public sealed class GraphicsVariablesPanel : UserControl
     private readonly StackPanel _editor = new() { Spacing = 5, Padding = new Thickness(6), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(8) };
     private readonly TextBlock _editorTitle = new() { FontSize = 13, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap };
     private readonly TextBlock _usedBy = Body("");
-    private readonly TextBox _name = new() { Header = "Name", MaxLength = 64, FontSize = 12 };
+    private readonly TextBox _operatorLabel = new() { Header = "Operator label", MaxLength = 128, FontSize = 12 };
+    private readonly CheckBox _operatorVisible = new() { Content = "Show on operator form" };
+    private readonly TextBox _name = new() { Header = "Variable ID", MaxLength = 64, FontSize = 12 };
     private readonly NumberBox _maxLength = new() { Header = "Max length (characters)", Minimum = 1, Maximum = 4096, SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Compact, FontSize = 12 };
     private readonly TextBox _sampleText = new() { Header = "Sample value", MaxLength = 4096, FontSize = 12 };
     private readonly NumberBox _sampleNumber = new() { Header = "Sample value", SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Compact, FontSize = 12 };
@@ -55,6 +57,9 @@ public sealed class GraphicsVariablesPanel : UserControl
         var renameRow = new Grid { ColumnSpacing = 5 }; renameRow.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) }); renameRow.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
         renameRow.Children.Add(_name); _rename.VerticalAlignment = VerticalAlignment.Bottom; Grid.SetColumn(_rename, 1); renameRow.Children.Add(_rename);
         _editor.Children.Add(renameRow);
+        _editor.Children.Add(_operatorLabel); _editor.Children.Add(_operatorVisible);
+        AutomationProperties.SetAutomationId(_operatorLabel, "DesignerOperatorFieldLabel");
+        AutomationProperties.SetAutomationId(_operatorVisible, "DesignerOperatorFieldVisible");
         foreach (var control in new FrameworkElement[] { _maxLength, _sampleText, _sampleNumber, _sampleOn, _ifEmpty }) { control.HorizontalAlignment = HorizontalAlignment.Stretch; _editor.Children.Add(control); }
         var editActions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 5 }; editActions.Children.Add(_apply); editActions.Children.Add(_delete);
         foreach (var button in new[] { _rename, _apply, _delete, _addColumn, _add })
@@ -90,7 +95,7 @@ public sealed class GraphicsVariablesPanel : UserControl
             try
             {
                 _status.Text = await library.AddSourceColumnAsync(id)
-                    ? $"Added {id} to Sources. Map the variable on the Operate playlist row." : library.Status;
+                    ? $"Added {id} to Sources. Map the variable on the playlist row in Graphics → Manage." : library.Status;
             }
             catch (Exception ex) when (ex is not OutOfMemoryException) { _status.Text = ex.Message; }
             finally { _addColumn.IsEnabled = true; }
@@ -103,6 +108,17 @@ public sealed class GraphicsVariablesPanel : UserControl
     }
 
     public GraphicsWorkspaceSession? Session { get => _session; set { _session = value; _signature = ""; Refresh(); } }
+
+    internal void EditTextSample(string id)
+    {
+        _selected = id;
+        Refresh();
+        if (_variables.Any(v => v.Id == id && v.Kind == "text")) {
+            _sampleText.Focus(FocusState.Programmatic);
+            _sampleText.SelectAll();
+            _sampleText.StartBringIntoView();
+        }
+    }
 
     /// <summary>Rebuilds rows and the editor only when the edited manifest or the selection changed,
     /// so typing in the editor is never overwritten by a model refresh.</summary>
@@ -149,6 +165,10 @@ public sealed class GraphicsVariablesPanel : UserControl
         _editorTitle.Text = $"{variable.Id} · {KindLabel(variable)}";
         _usedBy.Text = UsedBy(variable);
         _name.Text = variable.Id;
+        if (_session?.TemplateDocument is { } document && GraphicsTemplateEditor.TemplateFields(document).FirstOrDefault(f => f.Id == variable.Id) is { } descriptor) {
+            _operatorLabel.Text = GraphicsOperatorFields.Label(descriptor, _session.HasQuestionSamples || GraphicsOperatorFields.IsQuestionLook(_session.Draft?.TemplateId ?? ""));
+            _operatorVisible.IsChecked = GraphicsOperatorFields.Visible(descriptor);
+        }
         var text = variable.Kind == "text";
         _maxLength.Visibility = text ? Visibility.Visible : Visibility.Collapsed; _maxLength.Value = variable.MaxLength ?? double.NaN;
         _sampleText.Visibility = variable.Kind is "text" or "colour" or "image" ? Visibility.Visible : Visibility.Collapsed;
@@ -190,7 +210,8 @@ public sealed class GraphicsVariablesPanel : UserControl
             _ => JsonSerializer.SerializeToElement(_sampleText.Text),
         };
         var hide = variable.Kind is "text" or "image" ? _ifEmpty.SelectedIndex == 0 : variable.HideWhenEmpty;
-        Apply(s => GraphicsTemplateEditor.SetFieldOptions(s, variable.Id, maxLength, sample, hide), $"Updated {variable.Id}.", seedSample: variable.Id);
+        Apply(s => GraphicsTemplateEditor.SetOperatorField(GraphicsTemplateEditor.SetFieldOptions(s, variable.Id, maxLength, sample, hide),
+            variable.Id, _operatorLabel.Text, _operatorVisible.IsChecked == true), $"Updated {variable.Id}.", seedSample: variable.Id);
     }
 
     private void DeleteVariable()

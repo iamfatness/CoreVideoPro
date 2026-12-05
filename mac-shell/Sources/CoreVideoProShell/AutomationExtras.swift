@@ -403,17 +403,17 @@ private struct AutomationReadoutTile: View {
     }
 }
 
-/// "Fill free inputs when participants join" (Windows Views/AutomationPage.xaml:9).
+/// "Fill free inputs with camera-on guests" (Windows Views/AutomationPage.xaml:9).
 /// Drawn on Automation and in the Sources header; both bind the same model flag.
 struct AutoAssignInputsToggle: View {
     @EnvironmentObject var model: AppModel
 
     var body: some View {
-        Toggle("Fill free inputs when participants join", isOn: Binding(
+        Toggle("Fill free inputs with camera-on guests", isOn: Binding(
             get: { model.autoAssignInputsEnabled },
             set: { model.setAutoAssignInputs($0) }))
             .font(.grotesk(12))
-            .accessibilityLabel("Fill free inputs when participants join")
+            .accessibilityLabel("Fill free inputs with camera-on guests")
     }
 }
 

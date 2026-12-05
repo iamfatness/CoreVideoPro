@@ -85,6 +85,19 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
 endif()
 
 option(COREVIDEO_STUB "Build portable stub media-core modules" ON)
+# The shipped (signed, released) macOS core. Set ONLY by scripts/release-macos.sh. Under it a core runs
+# helpers only from its own bundle and loads libndi only from a root-locked install
+# (src/modules/ShippedBuildPolicy.h). OFF: developer, CI and Windows builds are unchanged.
+option(COREVIDEO_SHIPPED_BUILD "Shipped macOS core: trust only bundle helpers and root-locked libraries" OFF)
+if(COREVIDEO_SHIPPED_BUILD)
+  add_compile_definitions(COREVIDEO_SHIPPED_BUILD=1)
+endif()
+# The product version the core reports (core/BuildPolicy.h): package.json unless the release passes its own.
+if(NOT COREVIDEO_PRODUCT_VERSION)
+  file(READ "${CMAKE_CURRENT_SOURCE_DIR}/../package.json" COREVIDEO_PACKAGE_JSON)
+  string(JSON COREVIDEO_PRODUCT_VERSION GET "${COREVIDEO_PACKAGE_JSON}" version)
+endif()
+add_compile_definitions(COREVIDEO_PRODUCT_VERSION="${COREVIDEO_PRODUCT_VERSION}")
 option(COREVIDEO_ENABLE_DEV_ADAPTERS "Build SDK/GPU/hardware adapters that require a dev machine" OFF)
 option(COREVIDEO_WITH_ZOOM "Build the Zoom Meeting SDK capture adapter. Requires COREVIDEO_ENABLE_DEV_ADAPTERS and a local Windows SDK root." OFF)
 option(COREVIDEO_WITH_D3D11 "Build the Windows D3D11 GPU compositor adapter. Requires COREVIDEO_ENABLE_DEV_ADAPTERS." OFF)
@@ -141,6 +154,9 @@ add_library(corevideo_native
   src/core/ProgramBufferSchedule.cpp
   src/core/LockHoldGuardrail.cpp
   src/graphics/GraphicsInstances.cpp
+  src/graphics/GraphicsInstancesSceneTies.cpp
+  src/graphics/GraphicsInstancesTileNames.cpp
+  src/graphics/GraphicsInstanceThumbnails.cpp
   src/graphics/GraphicsTemplate.cpp
   src/graphics/GraphicsTemplateRegistry.cpp
   src/graphics/GraphicsPack.cpp
@@ -206,6 +222,7 @@ add_library(corevideo_native
   src/modules/ZoomEngineClient.cpp
   src/modules/ZoomCommsRelay.cpp
   src/modules/ZoomEngineProcess.cpp
+  src/modules/HelperSignature.cpp
   src/modules/ZoomEngineRuntime.cpp
   src/modules/ZoomEngineState.cpp
   src/modules/ZoomMeetingSdkAdapter.cpp
@@ -278,6 +295,8 @@ endif()
 # AudioToolbox on Apple for the shared stream AAC.
 if(APPLE)
   target_link_libraries(corevideo_native PUBLIC "-framework AudioToolbox" "-framework CoreFoundation")
+  # HelperSignature.cpp: a shipped core verifies each helper's code signature (Security.framework).
+  target_link_libraries(corevideo_native PUBLIC "-framework Security")
 endif()
 target_include_directories(corevideo_native PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_include_directories(corevideo_native PRIVATE zoom-engine/shared)
@@ -757,7 +776,12 @@ target_link_libraries(corevideo-native PRIVATE corevideo_native)
 # on SIGKILL of the core (modules/PosixChildProcess.h). Ships beside the core;
 # building the core always builds it.
 if(NOT WIN32)
-  add_executable(corevideo-child-guard child-guard/main.cpp)
+  # HelperSignature.cpp: PosixChildProcess.h verifies a shipped core's helpers before spawning them.
+  add_executable(corevideo-child-guard child-guard/main.cpp src/modules/HelperSignature.cpp)
+  if(APPLE)
+    target_link_libraries(corevideo-child-guard PRIVATE "-framework Security" "-framework CoreFoundation")
+  endif()
+  target_include_directories(corevideo-child-guard PRIVATE src)
   add_dependencies(corevideo-native corevideo-child-guard)
 endif()
 
@@ -1001,7 +1025,7 @@ if(BUILD_TESTING)
     tests/TestMain.cpp
     tests/GraphicsPreparationCacheTest.cpp
     tests/ColourSampleTest.cpp
-    tests/GraphicsInstancesTest.cpp tests/GraphicsAutomationTest.cpp
+    tests/GraphicsInstancesTest.cpp tests/GraphicsSlotsTest.cpp tests/GraphicsSceneTiesTest.cpp tests/GraphicsTileNamesTest.cpp tests/GraphicsAutomationTest.cpp tests/GraphicsInstanceThumbnailsTest.cpp
     tests/GraphicsTemplateTest.cpp
     tests/GraphicsStylePrimitivesTest.cpp
     tests/GraphicsPackTest.cpp tests/GraphicsPackFontsD3D11Test.cpp tests/GraphicsBuiltInPacksTest.cpp
@@ -1125,6 +1149,7 @@ if(BUILD_TESTING)
     tests/SubscriptionEvidenceLinesTest.cpp
     tests/RenderedPreviewSourcesTest.cpp
     tests/SourceSheetPlanTest.cpp
+    tests/GraphicsKeyPreviewTest.cpp
     tests/AvfProgramTailTest.cpp
     tests/EncoderRecordingSessionTest.cpp
     tests/JsonRpcServerTest.cpp
@@ -1302,16 +1327,32 @@ if(BUILD_TESTING)
   # POSIX-only ffmpeg discovery (modules/PosixExecutableLocator.h); Windows
   # resolves ffmpeg on its own unchanged path, so the test is not built there.
   if(NOT WIN32)
-    target_sources(corevideo-native-tests PRIVATE tests/PosixExecutableLocatorTest.cpp)
+    target_sources(corevideo-native-tests PRIVATE tests/PosixExecutableLocatorTest.cpp tests/ShippedBuildPolicyTest.cpp tests/ChildDescriptorTest.cpp tests/BuildPolicyTest.cpp)
     # P1: the real guard plus a probe child / stand-in core (never shipped).
-    add_executable(corevideo-posix-child-probe tests/PosixChildProbe.cpp)
+    if(APPLE)
+      target_sources(corevideo-native-tests PRIVATE tests/HelperSignatureTest.cpp)
+      # The explicit signature requirement is available only in this test guard.
+      add_executable(corevideo-child-guard-test child-guard/main.cpp src/modules/HelperSignature.cpp)
+      target_include_directories(corevideo-child-guard-test PRIVATE src)
+      target_compile_definitions(corevideo-child-guard-test PRIVATE COREVIDEO_GUARD_TEST_REQUIREMENT=1)
+      target_link_libraries(corevideo-child-guard-test PRIVATE "-framework Security" "-framework CoreFoundation")
+      target_compile_definitions(corevideo-native-tests PRIVATE
+        COREVIDEO_CHILD_GUARD_TEST_PATH="$<TARGET_FILE:corevideo-child-guard-test>")
+      add_dependencies(corevideo-native-tests corevideo-child-guard-test)
+    endif()
+    add_executable(corevideo-posix-child-probe tests/PosixChildProbe.cpp src/modules/HelperSignature.cpp)
+    if(APPLE)
+      target_link_libraries(corevideo-posix-child-probe PRIVATE "-framework Security" "-framework CoreFoundation")
+    endif()
     target_include_directories(corevideo-posix-child-probe PRIVATE src)
     target_sources(corevideo-native-tests PRIVATE tests/PosixChildProcessTest.cpp tests/PosixEncoderProbeTest.cpp
       tests/BitstreamQueuePosixTest.cpp)
     target_compile_definitions(corevideo-native-tests PRIVATE
       COREVIDEO_CHILD_GUARD_PATH="$<TARGET_FILE:corevideo-child-guard>"
-      COREVIDEO_POSIX_CHILD_PROBE_PATH="$<TARGET_FILE:corevideo-posix-child-probe>")
-    add_dependencies(corevideo-native-tests corevideo-child-guard corevideo-posix-child-probe)
+      COREVIDEO_POSIX_CHILD_PROBE_PATH="$<TARGET_FILE:corevideo-posix-child-probe>"
+      COREVIDEO_NATIVE_CORE_PATH="$<TARGET_FILE:corevideo-native>"
+      COREVIDEO_EXPECTED_MINOS="${CMAKE_OSX_DEPLOYMENT_TARGET}")
+    add_dependencies(corevideo-native-tests corevideo-child-guard corevideo-posix-child-probe corevideo-native)
   endif()
   # The sink helper's process half exists only in the macOS virtual-camera build.
   if(APPLE AND COREVIDEO_WITH_MAC_VIRTUALCAM)
@@ -1331,7 +1372,7 @@ if(BUILD_TESTING)
   # target remains the CI gate; share its exact compile contract and fixtures.
   add_executable(corevideo-graphics-tests EXCLUDE_FROM_ALL
     tests/TestMain.cpp tests/GraphicsPreparationCacheTest.cpp
-    tests/GraphicsInstancesTest.cpp tests/GraphicsAutomationTest.cpp tests/GraphicsRpcPixelTest.cpp
+    tests/GraphicsInstancesTest.cpp tests/GraphicsSlotsTest.cpp tests/GraphicsSceneTiesTest.cpp tests/GraphicsTileNamesTest.cpp tests/GraphicsAutomationTest.cpp tests/GraphicsRpcPixelTest.cpp tests/GraphicsInstanceThumbnailsTest.cpp
     tests/GraphicsTemplateTest.cpp
     tests/GraphicsStylePrimitivesTest.cpp
     tests/GraphicsPackTest.cpp tests/GraphicsBuiltInPacksTest.cpp

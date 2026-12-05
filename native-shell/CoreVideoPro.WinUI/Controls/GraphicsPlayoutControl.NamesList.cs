@@ -50,11 +50,7 @@ public sealed partial class GraphicsPlayoutControl
             save.IsEnabled = false;
             try
             {
-                                var updated = current with
-                {
-                    Variants = variants,
-                    Kind = variants.Count > 0 ? GraphicsPlaylistRow.Title : current.FollowSources ? GraphicsPlaylistRow.Guest : current.Kind
-                };
+                var updated = GraphicsBuilder.WithNamesList(current, variants);
                 var rows = GraphicsBuilder.Upsert(studio.GraphicsPlayout.Playlist, updated);
                 if (await studio.GraphicsLibrary.SavePlaylistAsync(rows)) flyout.Hide();
                 else status.Text = studio.GraphicsLibrary.Status;

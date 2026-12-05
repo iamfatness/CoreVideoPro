@@ -9,6 +9,10 @@ using System.ComponentModel;
 using System.Text.Json;
 using GraphicsPlaylistEntry = CoreVideoPro.MediaCore.Models.GraphicsPlaylistEntry;
 using GraphicsPlaylistRow = CoreVideoPro.MediaCore.Models.GraphicsPlaylistRow;
+using GraphicsSlots = CoreVideoPro.MediaCore.Models.GraphicsSlots;
+using GraphicsSceneTie = CoreVideoPro.MediaCore.Models.GraphicsSceneTie;
+using GraphicsSceneTies = CoreVideoPro.MediaCore.Models.GraphicsSceneTies;
+using GraphicsSlotSettings = CoreVideoPro.MediaCore.Models.GraphicsSlotSettings;
 using NativeGraphicsOperationResult = CoreVideoPro.MediaCore.Models.NativeGraphicsOperationResult;
 using ShotLayout = CoreVideoPro.MediaCore.Models.ShotLayout;
 
@@ -62,7 +66,7 @@ public sealed class StudioControlSurface : IControlSurface, INativeSnapshotObser
     /// <see cref="ControlActionRegistry"/> so a new registry action can't silently be unhandled.</summary>
     public static IReadOnlySet<string> SupportedActionIds { get; } = new HashSet<string>(StringComparer.Ordinal)
     {
-        "zoom.join", "zoom.leave",
+        "zoom.join", "zoom.leave", "zoom.speaker.status", "zoom.speaker.hold", "zoom.speaker.exclude", "zoom.speaker.include", "zoom.speaker.follow", "zoom.speaker.timing", "zoom.share.cue",
         "transport.take", "transport.transition.set", "transport.ftb.toggle", "transport.ftb.set",
         "transport.record.toggle", "transport.record.set",
         "transport.stream.toggle", "transport.stream.set",
@@ -71,18 +75,20 @@ public sealed class StudioControlSurface : IControlSurface, INativeSnapshotObser
         "transport.engine.toggle", "transport.engine.set",
         "transport.virtualcam.toggle", "transport.virtualcam.set", "transport.virtualcam.mirror.set",
         "transport.virtualcam.name.set",
-        "scene.select", "scene.cueWithRoutes", "scene.route.set", "scene.list", "scene.restoreStarters", "scene.dynamicGallery.create", "view.setMode",
+        "scene.select", "scene.cueWithRoutes", "scene.route.set", "scene.list", "scene.restoreStarters", "scene.dynamicGallery.create", "view.setMode", "ui.edit.open", "ui.edit.back", GraphicsPlayoutActions.TileNamesDesign,
         "source.capture.online.set", "input.assign", "input.unassign", "input.name", "input.inShow.set", "source.dropout.set",
         "media.rundown.load", "media.rundown.preview", "media.rundown.take",
         "graphics.lowerThird.toggle", "graphics.lowerThird.set", "graphics.caption.set", "graphics.graphic.toggle",
         "graphics.instance.create", "graphics.instance.update", "graphics.instance.cue",
         "graphics.clock.control", "graphics.instance.trigger", "graphics.instance.remove", "graphics.program.clear",
         "graphics.template.select", "graphics.cue.create", "graphics.studio.assign", "graphics.image.import", "graphics.logo.import", "graphics.cue.select", "graphics.cue.action", "graphics.cue.save", "graphics.saved.restore",
-        "graphics.template.install", "graphics.template.list", "graphics.template.remove", "graphics.authority.set", "graphics.automation.configure", "graphics.automation.control",
+        "graphics.template.install", "graphics.template.list", "graphics.template.remove", "graphics.authority.set", "graphics.slots.configure", "graphics.cut.ties", "graphics.group.trigger", "graphics.automation.configure", "graphics.automation.control",
         // Graphics playout (#1076): the ids the Graphics tab, the F-key router and Companion share.
-        "graphics.playlist.list", "graphics.playlist.clock", "graphics.playlist.row.set", "graphics.playlist.row.remove", "graphics.playlist.hotkey.set", "graphics.playlist.default",
+        "graphics.playlist.list", "graphics.playlist.clock", "graphics.playlist.row.set", "graphics.playlist.row.remove", "graphics.playlist.hotkey.set", "graphics.playlist.slot.set", "graphics.playlist.ties.set", "graphics.slots.settings.set", "graphics.show.export", "graphics.show.import", "graphics.playlist.default",
         "graphics.playIn", "graphics.toPreview", "graphics.playOut", "graphics.preview.remove", "graphics.playOutAll", "graphics.preview.clear", "graphics.strip",
         "graphics.layout.list", "graphics.layout.set", "graphics.layout.remove", "graphics.layout.cue", "graphics.layout.take",
+        "graphics.row.toggle", "graphics.row.update", "graphics.show.next", "graphics.palette.updateOnAir", "graphics.layout.cancel", "graphics.data.publish",
+        "graphics.tileNames.fixName", "graphics.tileNames.person.set",
         "audio.zoomMode.set", "audio.monitor.set", "audio.monitor.volume", "audio.route.set", "audio.masterLimiter.set",
         "audio.mastering.set", "audio.mastering.target", "audio.vst.scan",
         "multiview.layout.set", "multiview.tileCount.set",
@@ -170,6 +176,14 @@ public sealed class StudioControlSurface : IControlSurface, INativeSnapshotObser
 
     public Task<ControlInvokeResult> InvokeAsync(string actionId, IReadOnlyList<object?> args, CancellationToken cancellationToken = default)
     {
+        // P1 Task 12 fix round 1: the Q&A / Headline in/out ids are explicit operator actions the SHELL owns. They run
+        // against the rows' real state on the UI thread (idempotent; a refusal is reported and the next press retries),
+        // then the engine is told so its snapshot follows. Every other ohg.* id stays marshal-free below.
+        if (GraphicsPlayoutService.FeedAction(actionId) is not null)
+        {
+            return RunFeedActionAsync(actionId, args, cancellationToken);
+        }
+
         // Marshal-free paths, taken BEFORE the dispatcher enqueue below.
         if (IsBridgeAction(actionId))
         {
@@ -197,11 +211,15 @@ public sealed class StudioControlSurface : IControlSurface, INativeSnapshotObser
                     tcs.TrySetResult(ControlInvokeResult.Fail("Control surface is shutting down."));
                     return;
                 }
-                tcs.TrySetResult(await DispatchAsync(actionId, args).ConfigureAwait(true));
+                var result = await DispatchAsync(actionId, args).ConfigureAwait(true);
+                LogGraphicsPress(actionId, args, result);
+                tcs.TrySetResult(result);
             }
             catch (Exception ex)
             {
-                tcs.TrySetResult(ControlInvokeResult.Fail(ex.Message));
+                var failed = ControlInvokeResult.Fail(ex.Message);
+                LogGraphicsPress(actionId, args, failed);
+                tcs.TrySetResult(failed);
             }
         }
 
@@ -217,10 +235,24 @@ public sealed class StudioControlSurface : IControlSurface, INativeSnapshotObser
         return tcs.Task;
     }
 
+    /// <summary>Owner defect 2026-12-02 (ruling 3): one launch.log line per graphics show / hide / step press, whatever sent it (rail, F-key,
+    /// Companion, HTTP): the row and its kind, the scene on Program, and the result or the refusal. Runs on the UI thread after the press.</summary>
+    private void LogGraphicsPress(string actionId, IReadOnlyList<object?> args, ControlInvokeResult result)
+    {
+        if (!GraphicsOperatorLog.IsPress(actionId)) return;
+        try
+        {
+            var instanceId = actionId == "graphics.playOut" ? PlayOutInstanceId(args) : "";
+            var rowId = instanceId.Length > 0 ? _vm.GraphicsPlayout.RowOf(instanceId)?.Id ?? instanceId : actionId == "graphics.playOutAll" || actionId == GraphicsPlayoutActions.ShowNext ? "" : Str(args, 0);
+            if (GraphicsOperatorLog.Press(actionId, args, rowId, rowId.Length > 0 ? _vm.GraphicsPlayout.Row(rowId)?.Kind : null, _vm.ActiveSceneId, result) is { } line) LaunchLog.Write(line);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { LaunchLog.Write("graphics: press log failed: " + ex.Message); }
+    }
+
     // Runs ON the UI thread. Maps a stable action id onto the concrete VM command/property.
     private async Task<ControlInvokeResult> DispatchAsync(string actionId, IReadOnlyList<object?> args)
     {
-        switch (actionId)
+        switch (RouteActionId(actionId))
         {
             case "settings.programBuffer.set":
                 return ApplyProgramBufferRequest(args.Count > 0 ? args[0] : null, _vm.SaveProgramBufferFrames);
@@ -240,6 +272,20 @@ public sealed class StudioControlSurface : IControlSurface, INativeSnapshotObser
                 return _vm.Settings.IsInMeeting
                     ? ControlInvokeResult.Success
                     : ControlInvokeResult.Fail(_vm.Settings.JoinStatus);
+            case "zoom.speaker.status":
+                return _vm.SpeakerSnapshot?.SpeakerControl is { } speakerState
+                    ? new ControlInvokeResult(true, Data: JsonSerializer.Serialize(speakerState))
+                    : ControlInvokeResult.Fail("Speaker director status is unavailable.");
+            case "zoom.speaker.exclude":
+            case "zoom.speaker.include":
+            case "zoom.speaker.hold":
+            case "zoom.speaker.follow":
+            case "zoom.speaker.timing":
+                return await SetZoomSpeakerAsync(actionId, args);
+            case "zoom.share.cue":
+                if (!_vm.CanCueZoomShare) return ControlInvokeResult.Fail("No live Zoom share and matching scene.");
+                _vm.CueZoomShareCommand.Execute(null);
+                return new ControlInvokeResult(true, PreviewSceneId: _vm.PreviewSceneId);
             case "zoom.leave":
                 if (!_vm.Settings.LeaveZoomCommand.CanExecute(null))
                 {
@@ -348,7 +394,7 @@ public sealed class StudioControlSurface : IControlSurface, INativeSnapshotObser
                 _vm.ClearTilesOverride(Str(args, 0));
                 return ControlInvokeResult.Success;
             case "scene.tiles.names.set":
-                _vm.SetTilesNames(Bool(args, 0));
+                await _vm.SetTilesNames(Bool(args, 0)).ConfigureAwait(true);
                 return ControlInvokeResult.Success;
             case "view.setMode":
                 if (!ViewModeContract.TryNormalize(Str(args, 0), out var viewMode))
@@ -357,6 +403,15 @@ public sealed class StudioControlSurface : IControlSurface, INativeSnapshotObser
                 }
                 _vm.SetViewModeCommand.Execute(viewMode);
                 return ControlInvokeResult.Success;
+
+            case "ui.edit.open":
+                return EditLink.TryParse(Str(args, 0), out var link, out var linkError)
+                    ? await _vm.EditNavigation.OpenAsync(link!).ConfigureAwait(true)
+                    : ControlInvokeResult.Fail(linkError!);
+            case "ui.edit.back":
+                return _vm.EditNavigation.Back();
+            case GraphicsPlayoutActions.TileNamesDesign:
+                return await GraphicsPlayoutActions.OpenTileNamesDesignAsync(_vm, Str(args, 0)).ConfigureAwait(true);
 
             case "media.rundown.load":
                 return _vm.LoadVoltRundownClip(Str(args, 0));
@@ -426,7 +481,8 @@ public sealed class StudioControlSurface : IControlSurface, INativeSnapshotObser
                     ? ControlInvokeResult.Success : ControlInvokeResult.Fail(workspace.Status);
             }
             case "graphics.studio.assign":
-                return await _vm.AssignGraphicsLookToStudioAsync(Bool(args,0)) ? ControlInvokeResult.Success : ControlInvokeResult.Fail(_vm.CommandStatus);
+                // P1 Task 10: a Studio look no longer does anything on air, so the id stays but never reports success.
+                return ControlInvokeResult.Fail(StudioLookAssignmentRetired);
             case "graphics.cue.select":
                 if (_vm.GraphicsWorkspace.Busy || _vm.GraphicsWorkspace.State?.Instances.Any(i=>i.InstanceId==Str(args,0)) != true)
                     return ControlInvokeResult.Fail("The cue is unavailable or busy.");
@@ -474,16 +530,25 @@ public sealed class StudioControlSurface : IControlSurface, INativeSnapshotObser
             case "graphics.automation.configure":
             case "graphics.automation.control":
             case "graphics.authority.set":
+            case "graphics.slots.configure":
+            case "graphics.cut.ties":
+            case "graphics.group.trigger":
             case "graphics.template.list":
             {
+                // Programme final review M1: a Tile names row's group goes through the row (hidden people, the legacy name line), never raw.
+                if (actionId == "graphics.group.trigger" && TileNamesGroupIntent(Str(args, 0), _vm.GraphicsPlayout.Playlist) is { } tileIntent)
+                {
+                    var (tileRowId, tileShow) = tileIntent;
+                    return GraphicsResult(await (tileShow ? _vm.GraphicsPlayout.ShowTileNamesAsync(tileRowId) : _vm.GraphicsPlayout.HideTileNamesAsync(tileRowId)).ConfigureAwait(true));
+                }
                 var result = await _vm.InvokeGraphicsActionAsync(actionId, Str(args, 0)).ConfigureAwait(true);
                 return result.Accepted ? ControlInvokeResult.Success : ControlInvokeResult.Fail(result.Reason);
             }
             case "graphics.lowerThird.toggle":
             case "graphics.lowerThird.set":
             {
-                // With a playlist Guest row the ViewModel routes this into graphics.playIn/playOut
-                // of the Program subject's entry (#1076 C1); otherwise the legacy/managed path.
+                // Always the Guest row: Play In / Play Out of the Program subject's entry. The legacy
+                // keyer was retired in 1.3 (P1 Task 10, #1166); there is no other path.
                 var visible = _vm.LowerThirdIntentVisible;
                 var result = await _vm.ApplyStudioLowerThirdIntentAsync(actionId.EndsWith("toggle", StringComparison.Ordinal) ? !visible : Bool(args,0)).ConfigureAwait(true);
                 return result.Accepted ? ControlInvokeResult.Success : ControlInvokeResult.Fail(result.Reason);
@@ -496,7 +561,7 @@ public sealed class StudioControlSurface : IControlSurface, INativeSnapshotObser
             case "graphics.playlist.clock":
             {
                 if (_vm.GraphicsPlayout.Row(Str(args, 0)) is not { } clockRow) return ControlInvokeResult.Fail("That playlist row does not exist.");
-                return Graphics(await _vm.GraphicsPlayout.ClockAsync(GraphicsPlayoutService.EntryFor(clockRow), Str(args, 1)).ConfigureAwait(true));
+                return GraphicsResult(await _vm.GraphicsPlayout.ClockAsync(GraphicsPlayoutService.EntryFor(clockRow), Str(args, 1)).ConfigureAwait(true));
             }
             case "graphics.playlist.row.set":
             {
@@ -527,10 +592,55 @@ public sealed class StudioControlSurface : IControlSurface, INativeSnapshotObser
                 // One key, one row: a key already assigned elsewhere moves here.
                 return await SavePlaylist(rows.Select(r => r.Id == rowId ? r with { Hotkey = key } : key.Length > 0 && r.Hotkey == key ? r with { Hotkey = "" } : r).ToList()).ConfigureAwait(true);
             }
+            case "graphics.playlist.slot.set":
+            {
+                var rowId = Str(args, 0); var slot = Str(args, 1).Trim(); var stack = args.Count > 2 && args[2] is bool stacked && stacked;
+                if (SlotSetRefusal(slot) is { } badSlot) return badSlot;
+                await _vm.GraphicsLibrary.LoadAsync().ConfigureAwait(true);
+                if (_vm.GraphicsPlayout.Row(rowId) is not { } slotRow) return ControlInvokeResult.Fail("That playlist row does not exist.");
+                if (slotRow.Kind == TileNamesKind) return ControlInvokeResult.Fail("Tile names rows always use the Tile names slot.");
+                return await _vm.GraphicsLibrary.SaveRowSlotAsync(rowId, slot.Length == 0 ? null : slot, stack).ConfigureAwait(true)
+                    ? ControlInvokeResult.Success : ControlInvokeResult.Fail(_vm.GraphicsLibrary.Status);
+            }
+            case "graphics.playlist.ties.set":
+            {
+                await _vm.GraphicsLibrary.LoadAsync().ConfigureAwait(true);
+                var names = _vm.GraphicsTieSceneNames;
+                var rowId = Str(args, 0); var mode = Str(args, 1).Trim().ToLowerInvariant();
+                var row = _vm.GraphicsPlayout.Row(rowId);
+                if (TiesSetRefusal(row, mode, Str(args, 2), names, out var ties) is { } badTies) return badTies;
+                var tileBefore = _vm.GraphicsPlayout.Playlist.FirstOrDefault(r => r.Kind == TileNamesKind);
+                if (!await _vm.GraphicsLibrary.SaveRowTiesAsync(rowId, ties).ConfigureAwait(true)) return ControlInvokeResult.Fail(_vm.GraphicsLibrary.Status);
+                // Owner defect 2026-12-02: a Tile names tie change for the scene on Program takes effect at once (and is logged).
+                if (row?.Kind == TileNamesKind && await _vm.AfterTileNamesTiesEditAsync(tileBefore, "graphics.playlist.ties.set").ConfigureAwait(true) is { Accepted: false } live)
+                    return ControlInvokeResult.Fail(live.Reason);
+                // Arm the core with the saved ties. Program is unchanged; the ties apply from the next cut.
+                var armed = await _vm.GraphicsPlayout.ArmTiedRowsAsync().ConfigureAwait(true);
+                return TiesArmReply(armed, rowId, _vm.GraphicsPlayout.NotArmedRowIds().Select(id => (id, _vm.GraphicsPlayout.Row(id)?.Name ?? id)).ToArray(),
+                    _vm.GraphicsPlayout.SavedRowArmFailure(rowId));
+            }
+            case "graphics.slots.settings.set":
+            {
+                var settings = new GraphicsSlotSettings { ReplaceTiming = Str(args, 0).Trim(), LowerThirdSuspendsTileNames = args.Count > 1 && args[1] is bool suspends && suspends };
+                if (!settings.IsValid) return ControlInvokeResult.Fail("replaceTiming must be overlap or wait.");
+                if (!await _vm.GraphicsLibrary.SaveSlotSettingsAsync(settings).ConfigureAwait(true)) return ControlInvokeResult.Fail(_vm.GraphicsLibrary.Status);
+                return GraphicsResult(await _vm.GraphicsPlayout.ConfigureSlotsAsync(settings).ConfigureAwait(true));
+            }
+            // Graphics operate P5: show graphics file. Neither action changes Program; the paths come from remote clients and are validated first.
+            case "graphics.show.export":
+                return await (_showControl ??= new GraphicsShowControl(_vm.GraphicsShowFile)).ExportAsync(Str(args, 0), Str(args, 1), Str(args, 2), Bool(args, 3)).ConfigureAwait(true);
+            case "graphics.show.import":
+                return await (_showControl ??= new GraphicsShowControl(_vm.GraphicsShowFile)).ImportAsync(Str(args, 0), Bool(args, 1), Str(args, 2), Str(args, 3)).ConfigureAwait(true);
+            // P4 Task 8: Tile names controls. Unauthenticated API: ids are validated strictly, no client-supplied paths; they persist only the existing Sources name or row HiddenSourceIds. Program is untouched.
+            case "graphics.tileNames.fixName":
+                return GraphicsPlayoutService.FixNameRefusal(Str(args, 0), Str(args, 1), KnownTileSource) is { } badName ? ControlInvokeResult.Fail(badName) : FixTileName(Str(args, 0), Str(args, 1));
+            case "graphics.tileNames.person.set":
+                return await SetTilePersonAsync(Str(args, 0), Str(args, 1), args.Count > 2 ? args[2] : null).ConfigureAwait(true);
             case "graphics.playlist.default":
             {
                 await _vm.GraphicsLibrary.LoadAsync().ConfigureAwait(true);
-                if (_vm.GraphicsPlayout.Playlist.Count > 0) return ControlInvokeResult.Fail("A graphics playlist already exists; edit its rows instead.");
+                // W6 D1: only operator-made rows block the starter; the automatic Tile names row ("Name people on screen") stays beside it.
+                if (GraphicsWorkspaceLibrary.HasOperatorRows(_vm.GraphicsPlayout.Playlist)) return ControlInvokeResult.Fail("A graphics playlist already exists; edit its rows instead.");
                 var starterId = Str(args, 0);
                 var starter = starterId.Length == 0 ? GraphicsShowStarters.All[0] : GraphicsShowStarters.All.FirstOrDefault(s => s.Id == starterId);
                 if (starter is null) return ControlInvokeResult.Fail($"Unknown show starter '{starterId}'. Use one of: {string.Join(", ", GraphicsShowStarters.All.Select(s => s.Id))}.");
@@ -549,7 +659,7 @@ public sealed class StudioControlSurface : IControlSurface, INativeSnapshotObser
                 var presetLayouts = _vm.GraphicsPlayout.Layouts.Count == 0 ? GraphicsWorkspaceLibrary.DefaultShotLayouts() : null;
                 try
                 {
-                    var rows = GraphicsWorkspaceLibrary.DefaultPlaylistFor(starter, graphicsState);
+                    var rows = GraphicsWorkspaceLibrary.WithStarterRows(GraphicsWorkspaceLibrary.DefaultPlaylistFor(starter, graphicsState, ohgEnabled: _vm.OhgShow is not null), _vm.GraphicsPlayout.Playlist);
                     return await _vm.GraphicsLibrary.SavePlaylistAsync(rows, presetLayouts).ConfigureAwait(true) ? ControlInvokeResult.Success : ControlInvokeResult.Fail(_vm.GraphicsLibrary.Status);
                 }
                 catch (InvalidOperationException ex) { return ControlInvokeResult.Fail(ex.Message); }
@@ -559,34 +669,34 @@ public sealed class StudioControlSurface : IControlSurface, INativeSnapshotObser
             {
                 if (ResolvePlaylistEntry(Str(args, 0), Str(args, 1), out var entry) is { } refusal) return refusal;
                 var result = actionId == "graphics.playIn" ? await _vm.GraphicsPlayout.PlayInAsync(entry!).ConfigureAwait(true) : await _vm.GraphicsPlayout.ToPreviewAsync(entry!).ConfigureAwait(true);
-                return Graphics(result);
+                return GraphicsResult(result);
             }
             case "graphics.playOut":
             {
                 // The playlist/strip chips (and OSC) pass the instance id as the only argument; the
                 // registry's named form puts it third. Either spelling hides that one instance.
                 var instanceId = PlayOutInstanceId(args);
-                if (instanceId.Length > 0) return Graphics(await _vm.GraphicsPlayout.PlayOutAsync(instanceId).ConfigureAwait(true));
+                if (instanceId.Length > 0) return GraphicsResult(await _vm.GraphicsPlayout.PlayOutAsync(instanceId).ConfigureAwait(true));
                 var rowId = Str(args, 0); var sourceId = Str(args, 1);
                 if (rowId.Length == 0) return ControlInvokeResult.Fail("graphics.playOut needs rowId (plus sourceId for a guest entry) or instanceId.");
                 if (_vm.GraphicsPlayout.Row(rowId) is not { } row) return ControlInvokeResult.Fail("That playlist row does not exist.");
                 if ((row.Kind == GraphicsPlaylistRow.Guest || row.HasVariants) && sourceId.Length == 0)
                 {
                     // "Hide guest" / "Hide names list" with no source: every entry of that row on Program goes out.
-                    var onAir = _vm.GraphicsStrip.OnProgram.Where(i => i.RowId == rowId).Select(i => i.InstanceId).ToArray();
+                    var onAir = _vm.GraphicsPlayout.HideOrder(_vm.GraphicsStrip.OnProgram.Concat(_vm.GraphicsStrip.Held).Where(i => i.RowId == rowId).Select(i => i.InstanceId)).ToArray();
                     if (onAir.Length == 0) return ControlInvokeResult.Fail($"{row.Name} is not on Program.");
                     NativeGraphicsOperationResult last = new() { Accepted = true };
                     foreach (var id in onAir) { last = await _vm.GraphicsPlayout.PlayOutAsync(id).ConfigureAwait(true); if (!last.Accepted) break; }
-                    return Graphics(last);
+                    return GraphicsResult(last);
                 }
-                return Graphics(await _vm.GraphicsPlayout.PlayOutAsync(GraphicsPlayoutService.InstanceIdFor(rowId, row.Kind == GraphicsPlaylistRow.Guest ? sourceId : "")).ConfigureAwait(true));
+                return GraphicsResult(await _vm.GraphicsPlayout.PlayOutAsync(GraphicsPlayoutService.InstanceIdFor(rowId, row.Kind == GraphicsPlaylistRow.Guest ? sourceId : "")).ConfigureAwait(true));
             }
             case "graphics.preview.remove":
-                return Graphics(await _vm.GraphicsPlayout.RemoveFromPreviewAsync(Str(args, 0)).ConfigureAwait(true));
+                return GraphicsResult(await _vm.GraphicsPlayout.RemoveFromPreviewAsync(Str(args, 0)).ConfigureAwait(true));
             case "graphics.playOutAll":
-                return Graphics(await _vm.GraphicsPlayout.PlayOutAllAsync().ConfigureAwait(true));
+                return GraphicsResult(await _vm.GraphicsPlayout.PlayOutAllAsync().ConfigureAwait(true));
             case "graphics.preview.clear":
-                return Graphics(await _vm.GraphicsPlayout.ClearPreviewAsync().ConfigureAwait(true));
+                return GraphicsResult(await _vm.GraphicsPlayout.ClearPreviewAsync().ConfigureAwait(true));
             case "graphics.strip":
                 return ControlInvokeResult.WithData(JsonSerializer.Serialize(ControlStrip(), PlayoutJson));
 
@@ -620,19 +730,64 @@ public sealed class StudioControlSurface : IControlSurface, INativeSnapshotObser
                 return await SaveLayouts(layouts).ConfigureAwait(true);
             }
             case "graphics.layout.cue":
-                return Graphics(await _vm.CueLayoutAsync(Str(args, 0)).ConfigureAwait(true));
+                return GraphicsResult(await _vm.CueLayoutAsync(Str(args, 0)).ConfigureAwait(true));
             case "graphics.layout.take":
-                return Graphics(await _vm.CueAndTakeLayoutAsync(Str(args, 0)).ConfigureAwait(true));
-            case "graphics.caption.set":
-                _vm.CaptionText = Str(args, 0);
-                if (args.Count > 1 && args[1] is string speaker)
+                return GraphicsResult(await _vm.CueAndTakeLayoutAsync(Str(args, 0)).ConfigureAwait(true));
+            // ---- Studio graphics rail (P1). Never confirms: confirmation is UI-only. ------------
+            case "graphics.row.toggle":
+            {
+                var rowId = Str(args, 0); var sourceId = Str(args, 1);
+                if (RowToggleRefusal(_vm.GraphicsPlayout.Row, rowId) is { } missing) return missing;
+                var row = _vm.GraphicsPlayout.Row(rowId)!;
+                // P4: Tile names is one group Show or Hide (armed counts as up); the service owns the whole decision.
+                if (row.Kind == GraphicsPlaylistRow.TileNames)
+                    return GraphicsResult(await _vm.GraphicsPlayout.ToggleTileNamesAsync(rowId, args.Count > 2 ? Str(args, 2) : null).ConfigureAwait(true));
+                // P1 final review I2: a toggle while this row's Show is still pending means Hide once it settles, never a
+                // second Show (the strip has not caught up yet). A named source toggles only its own instance.
+                var pendingShows = _vm.GraphicsPlayout.ShowsPending(rowId);
+                if (GraphicsRowToggle.UsesSource(row) && sourceId.Length > 0)
+                    pendingShows = pendingShows.Where(id => id == GraphicsPlayoutService.InstanceIdFor(rowId, sourceId)).ToArray();
+                if (pendingShows.Count > 0)
                 {
-                    _vm.CaptionSpeaker = speaker;
+                    if (args.Count > 2 && Str(args, 2) == GraphicsRowToggle.DirectionShow) return ControlInvokeResult.Success; // a stale Show item never hides
+                    return GraphicsResult(await _vm.GraphicsPlayout.HideAfterShowAsync(rowId, pendingShows).ConfigureAwait(true));
                 }
-                return ControlInvokeResult.Success;
-            case "graphics.graphic.toggle":
-                await _vm.ToggleGraphicCommand.ExecuteAsync(Str(args, 0)).ConfigureAwait(true);
-                return ControlInvokeResult.Success;
+                // P2: a held row (suspended under a Full screen, or waiting for a slot) toggles off: Hide cancels it, never a replay.
+                var onAir = _vm.GraphicsPlayout.RowUp(rowId).ToArray();
+                if (row.HasVariants && onAir.Select(i => i.SourceId).LastOrDefault(s => s.Length > 0) is { } visible) _lastShownVariant[rowId] = visible;
+                _lastShownVariant.TryGetValue(rowId, out var last);
+                var plan = GraphicsRowToggle.Plan(row, onAir.Select(i => i.SourceId).ToArray(), sourceId, last);
+                if (args.Count > 2 && GraphicsRowToggle.Contradicts(plan, Str(args, 2))) return ControlInvokeResult.Success; // a stale menu item never inverts
+                if (plan.Hide)
+                {
+                    var hide = plan.HideSourceId.Length > 0 ? onAir.Where(i => i.SourceId == plan.HideSourceId) : onAir;
+                    NativeGraphicsOperationResult hidden = new() { Accepted = true };
+                    // P2: held graphics before their suspenders, so none replays its entrance on the way out.
+                    foreach (var instanceId in _vm.GraphicsPlayout.HideOrder(hide.Select(i => i.InstanceId))) { hidden = await _vm.GraphicsPlayout.PlayOutAsync(instanceId).ConfigureAwait(true); if (!hidden.Accepted) break; }
+                    return GraphicsResult(hidden);
+                }
+                // Task 8.3: Q&A without OHG loads its first waiting question inside PlayInAsync (the playout's one Show / Cue funnel).
+                if (ResolvePlaylistEntry(rowId, plan.ShowSourceId.Length > 0 ? plan.ShowSourceId : sourceId, out var entry) is { } refusal) return refusal;
+                var shown = await _vm.GraphicsPlayout.PlayInAsync(entry!).ConfigureAwait(true);
+                if (shown.Accepted && row.HasVariants) _lastShownVariant[rowId] = entry!.SourceId;
+                return GraphicsResult(shown);
+            }
+            case GraphicsPlayoutActions.ShowNext:
+                // W4 step key: each step runs this surface's own row toggle (never confirms, like every API call).
+                return await _vm.StepGraphicsShowAsync((id, a) => InvokeAsync(id, a, CancellationToken.None)).ConfigureAwait(true);
+            case "graphics.row.update":
+                if (_vm.GraphicsPlayout.Row(Str(args, 0)) is null) return RowNotFound(Str(args, 0));
+                return GraphicsResult(await _vm.GraphicsPlayout.UpdateRowOnAirAsync(Str(args, 0)).ConfigureAwait(true));
+            case "graphics.palette.updateOnAir":
+                return GraphicsResult(await _vm.GraphicsPlayout.UpdateOnAirAsync().ConfigureAwait(true));
+            case "graphics.layout.cancel":
+                return GraphicsResult(await _vm.GraphicsPlayout.CancelLayoutAsync().ConfigureAwait(true));
+            case "graphics.data.publish":
+                if (_vm.GraphicsPlayout.Row(Str(args, 0)) is null) return RowNotFound(Str(args, 0));
+                return GraphicsResult(await _vm.GraphicsPlayout.PublishDataAsync(Str(args, 0)).ConfigureAwait(true));
+            case "graphics.caption.set":
+                // P1 Task 11: sets the Caption row's text (and speaker); when that row is on air it updates at once.
+                return GraphicsResult(await _vm.GraphicsPlayout.SetCaptionAsync(Str(args, 0), args.Count > 1 && args[1] is string speaker ? speaker : null).ConfigureAwait(true));
 
             // ---- Audio --------------------------------------------------------------
             case "audio.zoomMode.set":
@@ -698,14 +853,12 @@ public sealed class StudioControlSurface : IControlSurface, INativeSnapshotObser
                 _vm.AutomationAutoAssignInputsEnabled = Bool(args, 0);
                 return ControlInvokeResult.Success;
             case "automation.lowerThirds.set":
-                // A playlist Guest row means lower thirds are native instances: arm the native
-                // rules, never the legacy MagicScene key (#1076 C1).
-                if(_vm.ManagedLowerThirdAuthority || _vm.HasPlaylistGuestRow) {
-                    var result=await _vm.ApplyManagedGraphicsAutomationAsync(Bool(args,0));
-                    return result.Accepted?ControlInvokeResult.Success:ControlInvokeResult.Fail(result.Reason);
-                }
-                _vm.AutomationLowerThirdsEnabled = Bool(args, 0);
-                return ControlInvokeResult.Success;
+            {
+                // Lower thirds are native instances only (P1 Task 10, #1166): arm the native rules, never the
+                // retired legacy MagicScene key.
+                var result=await _vm.ApplyManagedGraphicsAutomationAsync(Bool(args,0));
+                return result.Accepted?ControlInvokeResult.Success:ControlInvokeResult.Fail(result.Reason);
+            }
             case "automation.captions.set":
                 return Bool(args, 0)
                     ? ControlInvokeResult.Fail(CoreVideoPro.WinUI.ViewModels.MagicScene.MagicSceneCoordinator.AutomaticCaptionsUnavailable)
@@ -763,8 +916,13 @@ public sealed class StudioControlSurface : IControlSurface, INativeSnapshotObser
     // ---- Graphics playout helpers (#1076) ---------------------------------------------------
     private static readonly JsonSerializerOptions PlayoutJson = new(JsonSerializerDefaults.Web);
 
-    private static ControlInvokeResult Graphics(NativeGraphicsOperationResult result) =>
-        result.Accepted ? ControlInvokeResult.Success : ControlInvokeResult.Fail(result.Reason);
+    /// <summary>The control reply for a graphics operation. An accepted Show that replaced or suspended other graphics
+    /// (graphics operate P2) answers with their instance ids as data, so a surface can say what left Program.</summary>
+    internal static ControlInvokeResult GraphicsResult(NativeGraphicsOperationResult result) =>
+        !result.Accepted ? ControlInvokeResult.Fail(result.Reason)
+        : result.ReplacedInstanceIds.Count > 0 || result.SuspendedInstanceIds.Count > 0
+            ? ControlInvokeResult.WithData(JsonSerializer.Serialize(new { replaced = result.ReplacedInstanceIds, suspended = result.SuspendedInstanceIds }))
+            : ControlInvokeResult.Success;
 
     private async Task<ControlInvokeResult> SavePlaylist(IReadOnlyList<GraphicsPlaylistRow> rows) =>
         await _vm.GraphicsLibrary.SavePlaylistAsync(rows).ConfigureAwait(true) ? ControlInvokeResult.Success : ControlInvokeResult.Fail(_vm.GraphicsLibrary.Status);
@@ -790,12 +948,89 @@ public sealed class StudioControlSurface : IControlSurface, INativeSnapshotObser
         previewSceneId = _vm.PreviewSceneId, activeSceneId = _vm.ActiveSceneId,
     }, PlayoutJson);
 
+    private GraphicsShowControl? _showControl;
+
+    /// <summary>Parses the import's <c>choicesJson</c>; null with <paramref name="error"/> set when it is not valid.</summary>
+    internal static GraphicsShowImportChoices? ParseImportChoices(string json, out string? error) => GraphicsShowControl.ParseChoices(json, out error);
+
+    /// <summary>The Tile names playlist kind (P2 Task 8 adds it to the model; until then no row has it).</summary>
+    private const string TileNamesKind = "tileNames";
+    /// <summary>graphics.playlist.slot.set: blank (automatic) or any slot but Tile names, which only Tile names rows use.</summary>
+    internal static ControlInvokeResult? SlotSetRefusal(string slot) =>
+        slot.Length == 0 || (GraphicsSlots.All.Contains(slot, StringComparer.Ordinal) && slot != GraphicsSlots.TileNames) ? null
+            : ControlInvokeResult.Fail("slot must be blank or one of: " + string.Join(", ", GraphicsSlots.All.Where(s => s != GraphicsSlots.TileNames)) + ".");
+    /// <summary>The words a successful graphics.playlist.ties.set carries (the control surface's reply text is the operator-facing note).</summary>
+    public const string TiesSavedNote = "Saved. Program is unchanged; the ties apply from the next cut.";
+    /// <summary>The reply to a saved tie set. The note when the core took the saved row's ties; "Saved, but not armed (name)" with the core's
+    /// reason when it refused that row; another row's refusal is never blamed on the saved row (it is listed as data on a success). When the
+    /// saved row itself failed to arm for any other reason (<paramref name="savedRowFailure"/>, from
+    /// <see cref="GraphicsPlayoutService.ArmFailure"/>), the reply is "Saved, but not ready: name: reason" even while another row is
+    /// capacity-unarmed (final review T6).</summary>
+    internal static ControlInvokeResult TiesArmReply(NativeGraphicsOperationResult armed, string savedRowId, IReadOnlyList<(string Id, string Name)> notArmed,
+        (string Name, string Reason)? savedRowFailure = null)
+    {
+        if (savedRowFailure is { } failure && notArmed.All(r => r.Id != savedRowId))
+            return ControlInvokeResult.Fail($"Saved, but not ready: {failure.Name}: {failure.Reason}");
+        if (notArmed.Any(r => r.Id == savedRowId))
+            return ControlInvokeResult.Fail($"Saved, but not armed ({string.Join(", ", notArmed.Select(r => r.Name))}): " + armed.Reason);
+        if (!armed.Accepted && notArmed.Count == 0) return ControlInvokeResult.Fail("Saved, but not armed: " + armed.Reason);
+        var others = notArmed.Select(r => r.Name).ToArray();
+        return ControlInvokeResult.WithData(others.Length == 0 ? JsonSerializer.Serialize(new { note = TiesSavedNote })
+            : JsonSerializer.Serialize(new { note = TiesSavedNote, notArmed = others }));
+    }
+    /// <summary>graphics.playlist.ties.set validation, in the documented order: mode, row, scenes in this show, at most 16, "Only in" needs one,
+    /// then the row rules. Null when valid; <paramref name="ties"/> is null for an untie (blank mode) and the names come from the live scenes.</summary>
+    internal static ControlInvokeResult? TiesSetRefusal(GraphicsPlaylistRow? row, string mode, string sceneIdsText, IReadOnlyDictionary<string, string> sceneNames, out GraphicsSceneTies? ties)
+    {
+        ties = null;
+        if (mode.Length > 0 && mode is not (GraphicsSceneTies.Only or GraphicsSceneTies.Except)) return ControlInvokeResult.Fail("mode must be blank, only or except.");
+        if (row is null) return ControlInvokeResult.Fail("That playlist row does not exist.");
+        if (mode.Length == 0) return null;
+        var ids = sceneIdsText.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries).Distinct(StringComparer.Ordinal).ToArray();
+        foreach (var id in ids)
+            if (!sceneNames.ContainsKey(id)) return ControlInvokeResult.Fail($"scene '{id}' is not in this show.");
+        if (ids.Length > GraphicsSceneTies.MaxScenes) return ControlInvokeResult.Fail($"Choose at most {GraphicsSceneTies.MaxScenes} scenes.");
+        if (ids.Length == 0) return ControlInvokeResult.Fail(mode == GraphicsSceneTies.Only ? "Only in needs at least one scene." : "All except needs at least one scene.");
+        if (GraphicsSceneTieRules.Refusal(row, mode) is { } refusal) return ControlInvokeResult.Fail(refusal);
+        ties = new GraphicsSceneTies { Mode = mode, Scenes = ids.Select(id => new GraphicsSceneTie(id, sceneNames[id])).ToArray() };
+        return null;
+    }
+    /// <summary>The refusal every graphics row action gives for an unknown rowId (the graphics.playIn text).</summary>
+    /// <summary>P1 Task 10 review: graphics.graphic.toggle keeps its id and parameter but is graphics.row.toggle (its id
+    /// argument is a playlist row id). The retired overlay list is no longer reachable from the control API.</summary>
+    /// <summary>graphics.studio.assign keeps its id but refuses: a Studio look no longer reaches air (P1 Task 10).</summary>
+    public const string StudioLookAssignmentRetired = "Studio look assignment was retired in 1.3. Add the design to Show graphics instead.";
+    /// <summary>The Tile names row and direction a raw <c>graphics.group.trigger</c> request names (its <c>slotGroup</c> is that row's id and
+    /// its action is show or hide), or null for any other group or a malformed request (sent raw; the core validates it).</summary>
+    internal static (string RowId, bool Show)? TileNamesGroupIntent(string request, IReadOnlyList<GraphicsPlaylistRow> rows)
+    {
+        try
+        {
+            using var document = System.Text.Json.JsonDocument.Parse(request);
+            var root = document.RootElement;
+            if (root.ValueKind != System.Text.Json.JsonValueKind.Object || !root.TryGetProperty("slotGroup", out var group) || group.ValueKind != System.Text.Json.JsonValueKind.String ||
+                !root.TryGetProperty("action", out var action) || action.ValueKind != System.Text.Json.JsonValueKind.String) return null;
+            var show = action.GetString() switch { "show" => true, "hide" => false, _ => (bool?)null };
+            var rowId = group.GetString()!;
+            return show is { } direction && rows.Any(r => r.Id == rowId && r.Kind == GraphicsPlaylistRow.TileNames) ? (rowId, direction) : null;
+        }
+        catch (System.Text.Json.JsonException) { return null; }
+    }
+
+    internal static string RouteActionId(string actionId) => actionId == "graphics.graphic.toggle" ? "graphics.row.toggle" : actionId;
+    /// <summary>The row toggle's refusal for a row id that is not in the playlist: the same text graphics.playIn gives.</summary>
+    internal static ControlInvokeResult? RowToggleRefusal(Func<string, GraphicsPlaylistRow?> row, string rowId) => row(rowId) is null ? RowNotFound(rowId) : null;
+    private static ControlInvokeResult RowNotFound(string rowId) => ControlInvokeResult.Fail(rowId.Length == 0 ? "rowId is required." : $"Playlist row '{rowId}' does not exist.");
+
+    /// <summary>The names-list line graphics.row.toggle last showed per row, so the toggle after a Hide shows the next line.</summary>
+    private readonly Dictionary<string, string> _lastShownVariant = new(StringComparer.Ordinal);
+
     /// <summary>rowId (+ optional sourceId) -> playable entry. Guest rows need a bound source: the
     /// given one, else the current Program subject. Other rows ignore sourceId.</summary>
     private ControlInvokeResult? ResolvePlaylistEntry(string rowId, string sourceId, out GraphicsPlaylistEntry? entry)
     {
         entry = null;
-        if (_vm.GraphicsPlayout.Row(rowId) is not { } row) return ControlInvokeResult.Fail(rowId.Length == 0 ? "rowId is required." : $"Playlist row '{rowId}' does not exist.");
+        if (_vm.GraphicsPlayout.Row(rowId) is not { } row) return RowNotFound(rowId);
         if (row.HasVariants)
         {
             // Names list: a named variant, else the next one after whatever is on Program.
@@ -827,8 +1062,29 @@ public sealed class StudioControlSurface : IControlSurface, INativeSnapshotObser
         };
     }
 
+    private bool KnownTileSource(string sourceId) => _vm.TileNameCandidates().Any(c => c.SourceId == sourceId);
+
+    private ControlInvokeResult FixTileName(string sourceId, string name) { _vm.SetSourceDisplayName(sourceId, name); return ControlInvokeResult.Success; }
+
+    /// <summary>graphics.tileNames.person.set: save the row's hidden people, then let the plates follow. Hiding needs a person who is on the
+    /// show; showing again only removes the id from the list.</summary>
+    private async Task<ControlInvokeResult> SetTilePersonAsync(string rowId, string sourceId, object? shownArg)
+    {
+        if (shownArg is not bool shown) return ControlInvokeResult.Fail("shown must be true or false.");
+        await _vm.GraphicsLibrary.LoadAsync().ConfigureAwait(true);
+        var (rows, refusal) = GraphicsPlayoutService.WithPersonShown(_vm.GraphicsPlayout.Playlist, rowId, sourceId, shown);
+        if (refusal is not null) return ControlInvokeResult.Fail(refusal);
+        if (!shown && !KnownTileSource(sourceId)) return ControlInvokeResult.Fail($"No source {sourceId} on this show.");
+        if (!await _vm.GraphicsLibrary.SavePlaylistAsync(rows!).ConfigureAwait(true)) return ControlInvokeResult.Fail(_vm.GraphicsLibrary.Status);
+        await _vm.GraphicsPlayout.SyncTileNamesAsync().ConfigureAwait(true);
+        return ControlInvokeResult.Success;
+    }
+
     private IReadOnlyList<ControlGraphicsPlaylistRow> ControlPlaylist() =>
-        _vm.GraphicsPlayout.Playlist.Select(r => new ControlGraphicsPlaylistRow(r.Id, r.Kind, r.Name, r.Hotkey, r.PlayOutAfterMs)).ToArray();
+        _vm.GraphicsPlayout.Playlist.Select(r => new ControlGraphicsPlaylistRow(r.Id, r.Kind, r.Name, r.Hotkey, r.PlayOutAfterMs,
+            _vm.GraphicsStrip.OnProgram.Any(i => i.RowId == r.Id), _vm.GraphicsStrip.OnPreview.Any(i => i.RowId == r.Id), _vm.GraphicsPlayout.RowDirtyOnAir(r.Id),
+            _vm.GraphicsPlayout.EffectiveSlot(r), _vm.GraphicsStrip.Held.Any(i => i.RowId == r.Id),
+            r.SceneTies?.Mode ?? "", r.SceneTies?.Scenes.Select(t => t.SceneId).ToArray(), GraphicsPlayoutService.RowArmed(_vm.GraphicsStrip, r.Id))).ToArray();
 
     private string PlaylistJson() => JsonSerializer.Serialize(new
     {
@@ -991,15 +1247,15 @@ public sealed class StudioControlSurface : IControlSurface, INativeSnapshotObser
             EngineOn = _vm.ZoomCaptureSubscribed,
             CanTake = _vm.CanTake,
             ProgramBlackout = _vm.ProgramBlackout,
-            // Under instances authority the strip's lower-third chip is the evidence (#1076 C2);
-            // NativeLowerThirdVisible below stays the legacy key's own observation.
-            LowerThirdOnAir = _vm.ManagedLowerThirdAuthority ? _vm.GraphicsLowerThirdOnAir : _vm.ProgramLowerThirdKey.IsVisible,
+            // The strip's lower-third chip is the only evidence (#1076 C2, P1 Task 10): the legacy key was retired.
+            // NativeLowerThirdVisible below stays the core's own observation of key:lower-third.
+            LowerThirdOnAir = _vm.GraphicsLowerThirdOnAir,
             ZoomStatus = _vm.ZoomStatus,
             EngineStatus = _vm.EngineStatus,
             CommandStatus = _vm.CommandStatus,
             ActiveSceneId = _vm.ActiveSceneId,
             PreviewSceneId = _vm.PreviewSceneId,
-            PreviewTilesNamesOn = _vm.PreviewScene.DynamicGallery?.NameEachTile ?? false,
+            PreviewTilesNamesOn = _vm.PreviewNamesOn,
             ViewMode = _vm.ViewMode.ToString(),
             MultiviewLayoutMode = _vm.MultiviewLayoutMode,
             MultiviewTileCount = _vm.MultiviewTileCount,
@@ -1115,6 +1371,51 @@ public sealed class StudioControlSurface : IControlSurface, INativeSnapshotObser
             // legitimate refusal, not a crash.
             return ControlInvokeResult.Fail(ex.Message);
         }
+    }
+
+    /// <summary><c>ohg.gfx.question.in/out</c> and <c>ohg.gfx.headline.in/out</c>: Show / Hide the row on the UI thread through
+    /// <see cref="GraphicsPlayoutService.FeedActionAsync"/>, which reads the row's real state. A refusal goes to the command
+    /// status line, the OHG tab's strip and (from playout) the rail row. The engine is then informed best-effort so its own
+    /// request flag tracks; its answer never decides what is on air.</summary>
+    private Task<ControlInvokeResult> RunFeedActionAsync(string actionId, IReadOnlyList<object?> args, CancellationToken cancellationToken)
+    {
+        var tcs = new TaskCompletionSource<ControlInvokeResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        async void RunOnUi()
+        {
+            try
+            {
+                if (_disposed) { tcs.TrySetResult(ControlInvokeResult.Fail("Control surface is shutting down.")); return; }
+                if (await _vm.GraphicsPlayout.EnsureFeedRowsAsync().ConfigureAwait(true) is { } missing)
+                {
+                    ReportFeedRefusal(missing);
+                    tcs.TrySetResult(ControlInvokeResult.Fail(missing));
+                    return;
+                }
+
+                var result = await _vm.GraphicsPlayout.FeedActionAsync(actionId, cancellationToken).ConfigureAwait(true);
+                if (!result.Accepted) ReportFeedRefusal(result.Reason);
+                tcs.TrySetResult(result.Accepted ? ControlInvokeResult.Success : ControlInvokeResult.Fail(result.Reason));
+                if (result.Accepted && _bridge is not null)
+                {
+                    try { await _bridge.InvokeAsync(actionId, args, CancellationToken.None).ConfigureAwait(true); }
+                    catch (Exception ex) when (ex is not OutOfMemoryException) { LaunchLog.Write($"ohg: {actionId} not forwarded to the engine :: {ex.Message}"); }
+                }
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                LaunchLog.Write($"ohg: {actionId} failed :: {ex}");
+                tcs.TrySetResult(ControlInvokeResult.Fail(ex.Message));
+            }
+        }
+
+        UiDispatch.Run(_dispatcher, RunOnUi, "control-surface.ohg-feed-row");
+        return tcs.Task;
+    }
+
+    private void ReportFeedRefusal(string reason)
+    {
+        _vm.CommandStatus = reason;
+        _vm.OhgShow?.NoteAdapterRefusal(reason);
     }
 
     // Reader thread -> the EXISTING 150 ms feedback debounce, so an engine ticking at 4 Hz
@@ -1290,6 +1591,30 @@ public sealed class StudioControlSurface : IControlSurface, INativeSnapshotObser
         var reason = readStatus();
         return ControlInvokeResult.Fail(string.IsNullOrWhiteSpace(reason)
             ? "Lower third request was not accepted." : reason);
+    }
+
+    private async Task<ControlInvokeResult> SetZoomSpeakerAsync(string actionId, IReadOnlyList<object?> args)
+    {
+        var action = actionId["zoom.speaker.".Length..];
+        var choices = action == "hold" ? _vm.SpeakerGuests(_vm.SpeakerSnapshot) : StudioViewModel.ExclusionGuests(_vm.SpeakerSnapshot);
+        var guest = choices.FirstOrDefault(p => p.Id == Str(args, 0));
+        if (action == "include" && _vm.ReservedSpeakerParticipants().Contains(guest?.Id))
+            return ControlInvokeResult.Fail("The input roster reserves this host input.");
+        var sensitivity = Int(args, 0);
+        var hold = Int(args, 1);
+        if (action == "timing" && (sensitivity is < 0 or > 10000 || hold is < 0 or > 30000))
+            return ControlInvokeResult.Fail("Speech stability must be 0–10000 ms and minimum shot 0–30000 ms.");
+        var serial = _vm.RequestSpeakerControl(action, guest, sensitivity, hold);
+        if (serial == 0) return ControlInvokeResult.Fail("Meeting or show guest unavailable.");
+        var deadline = Environment.TickCount64 + 10000;
+        while (Environment.TickCount64 < deadline)
+        {
+            if (_vm.SpeakerSnapshot?.SpeakerControl is { } state && state.Serial >= serial)
+                return state.Serial != serial ? ControlInvokeResult.Fail("A newer speaker request took precedence.") :
+                    string.IsNullOrEmpty(state.Error) ? ControlInvokeResult.Success : ControlInvokeResult.Fail(state.Error);
+            await Task.Delay(100);
+        }
+        return ControlInvokeResult.Fail("The director did not acknowledge the request. Check zoom.speaker.status.");
     }
 
     private static string Str(IReadOnlyList<object?> args, int index) => args.Count > index && args[index] is string s ? s : string.Empty;

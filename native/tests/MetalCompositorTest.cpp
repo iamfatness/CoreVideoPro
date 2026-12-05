@@ -810,6 +810,69 @@ TEST(MetalCompositor, FadeToBlackProducesBlackPixelsAndRestoresHeldVideo) {
   EXPECT_EQ(compositor->render(restored, {source}).preview.bgra, baseline.preview.bgra);
 }
 
+// Port of D3D11Compositor.FadeToBlackCoversOnAirGraphicsAtEveryOpacity (owner
+// bug, 1.3.0: "the graphics are over" the fade to black). Metal draws in
+// sortCompositorRenderPlan order too, where graphics (overlay depth) used to
+// outrank the black. Every pixel, the graphic's included, must be dimmed by the
+// half-way black and covered by the full black.
+TEST(MetalCompositor, FadeToBlackCoversGraphicsAtEveryOpacity) {
+  MAKE_COMPOSITOR_OR_SKIP(compositor);
+  CompositorRenderPlan plan;
+  plan.renderPlanId = "plan-ftb-graphics";
+  plan.width = 640;
+  plan.height = 360;
+  plan.layers.push_back(solidLayer("camera", 0.f, 0.f, 1.f, 1.f));
+  CompositorRenderPlanLayer overlay;
+  overlay.layerId = "overlay:lower-third";
+  overlay.kind = "overlay-lower-third";
+  overlay.order = 1;
+  overlay.rect = {0.05f, 0.78f, 0.55f, 0.16f};
+  overlay.hasOverlayContent = true;
+  overlay.overlay.title = "ADA OTIENO";
+  overlay.overlay.org = "AETHELRED LABS";
+  overlay.overlay.keyPhase = "on-air";
+  overlay.overlay.keyProgress = 1.f;
+  plan.layers.push_back(overlay);
+  const auto source = bgraFrame("camera", 64, 36, 0xee, 0xee, 0xee);
+  const auto renderReady = [&](const CompositorRenderPlan& value) {
+    ProgramFrame gpu;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    do {
+      gpu = compositor->render(value, {source});
+      if (std::find(gpu.warnings.begin(), gpu.warnings.end(), "graphics-preparing") == gpu.warnings.end()) break;
+      std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    } while (std::chrono::steady_clock::now() < deadline);
+    return gpu;
+  };
+  const auto unfaded = renderReady(plan);
+  ASSERT_FALSE(unfaded.preview.bgra.empty());
+
+  corevideo::core::ProgramBlackout fade;
+  fade.set(true);
+  fade.advance(150);
+  auto half = plan;
+  fade.append(half);
+  const auto middle = renderReady(half);
+  ASSERT_EQ(middle.preview.bgra.size(), unfaded.preview.bgra.size());
+  size_t punchedThrough = 0;
+  for (size_t i = 0; i < middle.preview.bgra.size(); i += 4) {
+    for (size_t c = 0; c < 3; ++c) {
+      const int expected = static_cast<int>(std::lround(unfaded.preview.bgra[i + c] * 0.5));
+      if (std::abs(static_cast<int>(middle.preview.bgra[i + c]) - expected) > 3) { ++punchedThrough; break; }
+    }
+  }
+  EXPECT_EQ(0u, punchedThrough);
+
+  fade.advance(150);
+  auto black = plan;
+  fade.append(black);
+  const auto full = renderReady(black);
+  size_t notBlack = 0;
+  for (size_t i = 0; i < full.preview.bgra.size(); i += 4)
+    if (full.preview.bgra[i] > 2 || full.preview.bgra[i + 1] > 2 || full.preview.bgra[i + 2] > 2) ++notBlack;
+  EXPECT_EQ(0u, notBlack);
+}
+
 TEST(MetalCompositor, SourcelessFillColorLayerPaintsItsParsedColour) {
   MAKE_COMPOSITOR_OR_SKIP(compositor);
   CompositorRenderPlan plan;

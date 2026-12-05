@@ -4,10 +4,12 @@
 #include "core/BoundedAsyncLog.h"
 #include "core/DeliveryTrace.h"
 #include "core/ScopedVideoScheduling.h"
+#include "core/SystemMemoryPolicy.h"
 
 // Windows-only implementation, included by the D3D adapter after the SDK headers.
 #include "compositor/ComPtrLite.h"
 #include "compositor/CompositorShaders.h"
+#include "compositor/CompositorFaultInjection.h"
 #include "modules/Interfaces.h"
 #include "modules/D3DProgramDisplaySnapshots.h"
 #include "core/ProgramPlayoutTimeline.h"
@@ -39,7 +41,12 @@ class D3DProgramBuffer {
     diagnostics_.requestedFrames = depth_;
     diagnostics_.generation = generation;
     diagnostics_.capacity = depth_ + 3;
-    if (!initialize(producer)) { fail("initialize"); return; }
+    try {
+      if (!initialize(producer)) return;
+    } catch (const std::bad_alloc&) {
+      initializationStep("cpu-bookkeeping", E_OUTOFMEMORY);
+      return;
+    }
     diagnostics_.activeFrames = depth_;
     diagnostics_.status = "priming";
     // Auto-reset. Delivery waits on this together with a high-resolution timer
@@ -54,7 +61,7 @@ class D3DProgramBuffer {
       multiviewThread_ = std::thread([this] { exportLoop(multiviewBranch_, false); });
       deliveryThread_ = std::thread([this] { try { deliveryLoop(); } catch (...) { fail("delivery-worker"); } });
     } catch (...) {
-      fail("start-workers");
+      fail("start-workers", ProgramBufferInitializationFailure::Failed);
       if (prepareThread_.joinable()) prepareThread_.join();
       if (shellThread_.joinable()) shellThread_.join();
       if (multiviewThread_.joinable()) multiviewThread_.join();
@@ -86,6 +93,8 @@ class D3DProgramBuffer {
       if (diagnostics_.status != "failed") diagnostics_.status = "stopped";
     });
   }
+  // Validity describes startup. Runtime worker faults keep their existing
+  // terminal status and device recovery paths; they do not re-enter allocation.
   bool valid() const { return initialized_; }
   bool dimensions(int width, int height, int depth) const {
     return width == width_ && height == height_ && depth == depth_;
@@ -244,8 +253,14 @@ class D3DProgramBuffer {
     event.programGpuReadyNs = gpuReadyNs; event.programDeadlineNs = deadlineNs;
     core::recordDeliveryTrace(event);
   }
-  void fail(const char* stage) {
-    { std::lock_guard<std::mutex> lock(mutex_); diagnostics_.status = "failed"; diagnostics_.activeFrames = 0; stopped_ = true; }
+  void fail(const char* stage, ProgramBufferInitializationFailure failure = ProgramBufferInitializationFailure::None) {
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      diagnostics_.status = "failed";
+      if (failure != ProgramBufferInitializationFailure::None) diagnostics_.initializationFailure = failure;
+      diagnostics_.activeFrames = 0;
+      stopped_ = true;
+    }
     ::corevideo::core::nativeLogf("[program-buffer-failure] stage=%s prepare_device_hr=0x%08lx shell_export_device_hr=0x%08lx\n",
         stage, static_cast<unsigned long>(prepareDevice_ ? prepareDevice_->GetDeviceRemovedReason() : E_FAIL),
         static_cast<unsigned long>(shellBranch_.device ? shellBranch_.device->GetDeviceRemovedReason() : E_FAIL));
@@ -305,77 +320,120 @@ class D3DProgramBuffer {
     return std::chrono::duration_cast<std::chrono::nanoseconds>(
         std::chrono::steady_clock::now().time_since_epoch()).count() / 100;
   }
-  static bool makeDevice(IDXGIAdapter* adapter, ComPtrLite<ID3D11Device>& device,
+  static HRESULT makeDevice(IDXGIAdapter* adapter, ComPtrLite<ID3D11Device>& device,
       ComPtrLite<ID3D11DeviceContext>& context) {
-    return SUCCEEDED(D3D11CreateDevice(adapter, D3D_DRIVER_TYPE_UNKNOWN, nullptr,
+    return D3D11CreateDevice(adapter, D3D_DRIVER_TYPE_UNKNOWN, nullptr,
         D3D11_CREATE_DEVICE_BGRA_SUPPORT, nullptr, 0, D3D11_SDK_VERSION,
-        device.put(), nullptr, context.put()));
+        device.put(), nullptr, context.put());
   }
-  static bool share(ID3D11Texture2D* texture, HANDLE& handle, ComPtrLite<IDXGIKeyedMutex>& mutex) {
+  static HRESULT share(ID3D11Texture2D* texture, HANDLE& handle, ComPtrLite<IDXGIKeyedMutex>& mutex) {
     ComPtrLite<IDXGIResource> resource;
-    return SUCCEEDED(texture->QueryInterface(__uuidof(IDXGIResource), reinterpret_cast<void**>(resource.put()))) &&
-        SUCCEEDED(resource->GetSharedHandle(&handle)) && handle &&
-        SUCCEEDED(texture->QueryInterface(__uuidof(IDXGIKeyedMutex), reinterpret_cast<void**>(mutex.put())));
+    auto hr = texture->QueryInterface(__uuidof(IDXGIResource), reinterpret_cast<void**>(resource.put()));
+    if (FAILED(hr)) return hr;
+    hr = resource->GetSharedHandle(&handle);
+    if (FAILED(hr)) return hr;
+    if (!handle) return E_HANDLE;
+    return texture->QueryInterface(__uuidof(IDXGIKeyedMutex), reinterpret_cast<void**>(mutex.put()));
+  }
+  bool initializationStep(const char* step, HRESULT hr, int slot = -1, ID3D11Device* producer = nullptr) {
+    if (SUCCEEDED(hr)) return true;
+    const auto memory = core::sampleSystemMemory();
+    const auto level = core::classifySystemMemory(memory);
+    const auto isMemoryError = [](HRESULT code) {
+      return code == E_OUTOFMEMORY || code == HRESULT_FROM_WIN32(ERROR_COMMITMENT_LIMIT) ||
+          code == HRESULT_FROM_WIN32(ERROR_NOT_ENOUGH_MEMORY);
+    };
+    const auto producerReason = producer ? producer->GetDeviceRemovedReason() : S_OK;
+    const auto prepareReason = prepareDevice_ ? prepareDevice_->GetDeviceRemovedReason() : S_OK;
+    const auto shellReason = shellBranch_.device ? shellBranch_.device->GetDeviceRemovedReason() : S_OK;
+    const auto multiviewReason = multiviewBranch_.device ? multiviewBranch_.device->GetDeviceRemovedReason() : S_OK;
+    const bool lowMemory = isMemoryError(hr) || isMemoryError(producerReason) || isMemoryError(prepareReason) ||
+        isMemoryError(shellReason) || isMemoryError(multiviewReason) ||
+        level == core::SystemMemoryLevel::Low || level == core::SystemMemoryLevel::Critical;
+    diagnostics_.initializationFailure = lowMemory ? ProgramBufferInitializationFailure::OutOfMemory
+                                                 : ProgramBufferInitializationFailure::Failed;
+    diagnostics_.status = "failed";
+    stopped_ = true;
+    ::corevideo::core::nativeLogf("[program-buffer-failure] stage=initialize step=%s generation=%llu slot=%d hr=0x%08lx "
+        "producer_device_hr=0x%08lx prepare_device_hr=0x%08lx shell_export_device_hr=0x%08lx multiview_device_hr=0x%08lx "
+        "memory=%s commit_available_mb=%llu\n",
+        step, static_cast<unsigned long long>(diagnostics_.generation), slot, static_cast<unsigned long>(hr),
+        static_cast<unsigned long>(producerReason), static_cast<unsigned long>(prepareReason),
+        static_cast<unsigned long>(shellReason), static_cast<unsigned long>(multiviewReason),
+        core::systemMemoryLevelName(level), static_cast<unsigned long long>(memory.commitAvailableBytes / (1024 * 1024)));
+    return false;
   }
   bool initialize(ID3D11Device* producer) {
     ComPtrLite<IDXGIDevice> dxgi;
     ComPtrLite<IDXGIAdapter> adapter;
-    if (FAILED(producer->QueryInterface(__uuidof(IDXGIDevice), reinterpret_cast<void**>(dxgi.put()))) ||
-        FAILED(dxgi->GetAdapter(adapter.put())) || !makeDevice(adapter.get(), prepareDevice_, prepareContext_) ||
-        !makeDevice(adapter.get(), shellBranch_.device, shellBranch_.context) ||
-        !makeDevice(adapter.get(), multiviewBranch_.device, multiviewBranch_.context)) return false;
+    if (!initializationStep("producer-dxgi", producer->QueryInterface(__uuidof(IDXGIDevice), reinterpret_cast<void**>(dxgi.put()))) ||
+        !initializationStep("producer-adapter", dxgi->GetAdapter(adapter.put())) ||
+        !initializationStep("prepare-device", makeDevice(adapter.get(), prepareDevice_, prepareContext_)) ||
+        !initializationStep("shell-device", makeDevice(adapter.get(), shellBranch_.device, shellBranch_.context)) ||
+        !initializationStep("multiview-device", makeDevice(adapter.get(), multiviewBranch_.device, multiviewBranch_.context))) return false;
     D3D11_TEXTURE2D_DESC desc{};
     desc.Width = width_; desc.Height = height_; desc.MipLevels = desc.ArraySize = 1;
     desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM; desc.SampleDesc.Count = 1;
     desc.Usage = D3D11_USAGE_DEFAULT; desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
     desc.MiscFlags = D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX;
+    const auto textureFault = compositor::programBufferTextureFaultSlot().load(std::memory_order_acquire);
     for (int i = 0; i < diagnostics_.capacity; ++i) {
       auto slot = std::make_unique<Slot>();
       HANDLE handle = nullptr;
-      if (FAILED(producer->CreateTexture2D(&desc, nullptr, slot->producerTexture.put())) ||
-          !share(slot->producerTexture.get(), handle, slot->producerMutex) ||
-          FAILED(prepareDevice_->OpenSharedResource(handle, __uuidof(ID3D11Texture2D), reinterpret_cast<void**>(slot->prepareTexture.put()))) ||
-          FAILED(slot->prepareTexture->QueryInterface(__uuidof(IDXGIKeyedMutex), reinterpret_cast<void**>(slot->prepareMutex.put()))) ||
-          FAILED(prepareDevice_->CreateShaderResourceView(slot->prepareTexture.get(), nullptr, slot->sourceView.put()))) return false;
+      auto textureResult = textureFault ? textureFault(i) : S_OK;
+      if (SUCCEEDED(textureResult)) textureResult = producer->CreateTexture2D(&desc, nullptr, slot->producerTexture.put());
+      if (!initializationStep("producer-texture", textureResult, i, producer) ||
+          !initializationStep("producer-share", share(slot->producerTexture.get(), handle, slot->producerMutex), i) ||
+          !initializationStep("prepare-import", prepareDevice_->OpenSharedResource(handle, __uuidof(ID3D11Texture2D), reinterpret_cast<void**>(slot->prepareTexture.put())), i) ||
+          !initializationStep("prepare-mutex", slot->prepareTexture->QueryInterface(__uuidof(IDXGIKeyedMutex), reinterpret_cast<void**>(slot->prepareMutex.put())), i) ||
+          !initializationStep("prepare-view", prepareDevice_->CreateShaderResourceView(slot->prepareTexture.get(), nullptr, slot->sourceView.put()), i)) return false;
       auto snapshotDesc = desc;
       snapshotDesc.MiscFlags = D3D11_RESOURCE_MISC_SHARED;
       ComPtrLite<IDXGIResource> resource;
-      if (FAILED(prepareDevice_->CreateTexture2D(&snapshotDesc, nullptr, slot->snapshot.put())) ||
-          FAILED(slot->snapshot->QueryInterface(__uuidof(IDXGIResource), reinterpret_cast<void**>(resource.put()))) ||
-          FAILED(resource->GetSharedHandle(&handle)) ||
-          FAILED(shellBranch_.device->OpenSharedResource(handle, __uuidof(ID3D11Texture2D), reinterpret_cast<void**>(slot->shellSnapshot.put()))) ||
-          FAILED(multiviewBranch_.device->OpenSharedResource(handle, __uuidof(ID3D11Texture2D), reinterpret_cast<void**>(slot->multiviewSnapshot.put())))) return false;
+      handle = nullptr;
+      if (!initializationStep("snapshot-texture", prepareDevice_->CreateTexture2D(&snapshotDesc, nullptr, slot->snapshot.put()), i) ||
+          !initializationStep("snapshot-resource", slot->snapshot->QueryInterface(__uuidof(IDXGIResource), reinterpret_cast<void**>(resource.put())), i) ||
+          !initializationStep("snapshot-handle", resource->GetSharedHandle(&handle), i) ||
+          !initializationStep("snapshot-no-handle", handle ? S_OK : E_HANDLE, i) ||
+          !initializationStep("shell-import", shellBranch_.device->OpenSharedResource(handle, __uuidof(ID3D11Texture2D), reinterpret_cast<void**>(slot->shellSnapshot.put())), i) ||
+          !initializationStep("multiview-import", multiviewBranch_.device->OpenSharedResource(handle, __uuidof(ID3D11Texture2D), reinterpret_cast<void**>(slot->multiviewSnapshot.put())), i)) return false;
       slots_.push_back(std::move(slot));
     }
     output_ = std::make_shared<Output>();
     HANDLE handle = nullptr;
-    if (FAILED(shellBranch_.device->CreateTexture2D(&desc, nullptr, output_->texture.put())) ||
-        !share(output_->texture.get(), handle, output_->mutex)) return false;
+    if (!initializationStep("shell-output-texture", shellBranch_.device->CreateTexture2D(&desc, nullptr, output_->texture.put())) ||
+        !initializationStep("shell-output-share", share(output_->texture.get(), handle, output_->mutex))) return false;
     char encoded[32]; std::snprintf(encoded, sizeof(encoded), "0x%llX", static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(handle)));
     output_->handle = encoded;
-    if (!displaySnapshots_.initialize(multiviewBranch_.device.get(), width_, height_, diagnostics_.generation)) return false;
+    HRESULT displayFailure = E_FAIL;
+    if (!displaySnapshots_.initialize(multiviewBranch_.device.get(), width_, height_, diagnostics_.generation, &displayFailure))
+      return initializationStep("display-snapshots", displayFailure);
     if (!initializeNv12()) return false;
     D3D11_QUERY_DESC complete{D3D11_QUERY_EVENT, 0};
-    for (auto& slot : slots_)
-      if (FAILED(prepareDevice_->CreateQuery(&complete, slot->prepareComplete.put()))) return false;
-    if (FAILED(shellBranch_.device->CreateQuery(&complete, shellBranch_.complete.put())) ||
-        FAILED(multiviewBranch_.device->CreateQuery(&complete, multiviewBranch_.complete.put()))) return false;
+    for (int i = 0; i < diagnostics_.capacity; ++i)
+      if (!initializationStep("prepare-query", prepareDevice_->CreateQuery(&complete, slots_[i]->prepareComplete.put()), i)) return false;
+    if (!initializationStep("shell-query", shellBranch_.device->CreateQuery(&complete, shellBranch_.complete.put())) ||
+        !initializationStep("multiview-query", multiviewBranch_.device->CreateQuery(&complete, multiviewBranch_.complete.put()))) return false;
     initialized_ = true;
     return true;
   }
   bool initializeNv12() {
     std::string error;
-    const auto vs = compileShader(kCompositorVertexShader, "main", "vs_5_0", error);
-    const auto y = compileShader(kVcamNv12YPixelShader, "main", "ps_5_0", error);
-    const auto uv = compileShader(kVcamNv12UvPixelShader, "main", "ps_5_0", error);
-    if (!vs || !y || !uv || FAILED(prepareDevice_->CreateVertexShader(vs->GetBufferPointer(), vs->GetBufferSize(), nullptr, vs_.put())) ||
-        FAILED(prepareDevice_->CreatePixelShader(y->GetBufferPointer(), y->GetBufferSize(), nullptr, psY_.put())) ||
-        FAILED(prepareDevice_->CreatePixelShader(uv->GetBufferPointer(), uv->GetBufferSize(), nullptr, psUv_.put()))) return false;
+    HRESULT hr = S_OK;
+    const auto vs = compileShader(kCompositorVertexShader, "main", "vs_5_0", error, &hr);
+    if (!initializationStep("nv12-compile-vertex", hr)) return false;
+    const auto y = compileShader(kVcamNv12YPixelShader, "main", "ps_5_0", error, &hr);
+    if (!initializationStep("nv12-compile-y", hr)) return false;
+    const auto uv = compileShader(kVcamNv12UvPixelShader, "main", "ps_5_0", error, &hr);
+    if (!initializationStep("nv12-compile-uv", hr) ||
+        !initializationStep("nv12-vertex-shader", prepareDevice_->CreateVertexShader(vs->GetBufferPointer(), vs->GetBufferSize(), nullptr, vs_.put())) ||
+        !initializationStep("nv12-y-shader", prepareDevice_->CreatePixelShader(y->GetBufferPointer(), y->GetBufferSize(), nullptr, psY_.put())) ||
+        !initializationStep("nv12-uv-shader", prepareDevice_->CreatePixelShader(uv->GetBufferPointer(), uv->GetBufferSize(), nullptr, psUv_.put()))) return false;
     D3D11_SAMPLER_DESC sampler{};
     sampler.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
     sampler.AddressU = sampler.AddressV = sampler.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
     sampler.MaxLOD = D3D11_FLOAT32_MAX;
-    if (FAILED(prepareDevice_->CreateSamplerState(&sampler, sampler_.put()))) return false;
+    if (!initializationStep("nv12-sampler", prepareDevice_->CreateSamplerState(&sampler, sampler_.put()))) return false;
     auto make = [&](int w, int h, DXGI_FORMAT format, bool staging, ComPtrLite<ID3D11Texture2D>& texture) {
       D3D11_TEXTURE2D_DESC desc{};
       desc.Width = w; desc.Height = h; desc.MipLevels = desc.ArraySize = 1;
@@ -383,18 +441,18 @@ class D3DProgramBuffer {
       desc.Usage = staging ? D3D11_USAGE_STAGING : D3D11_USAGE_DEFAULT;
       desc.BindFlags = staging ? 0 : D3D11_BIND_RENDER_TARGET;
       desc.CPUAccessFlags = staging ? D3D11_CPU_ACCESS_READ : 0;
-      return SUCCEEDED(prepareDevice_->CreateTexture2D(&desc, nullptr, texture.put()));
+      return prepareDevice_->CreateTexture2D(&desc, nullptr, texture.put());
     };
     // Same 1080p GPU NV12 tap as the existing output path; Program export keeps
     // its native resolution, and GPU sampling scales only the output tap.
-    for (auto& slot : slots_) {
-      if (!make(1920, 1080, DXGI_FORMAT_R8_UNORM, true, slot->yRead) ||
-          !make(960, 540, DXGI_FORMAT_R8G8_UNORM, true, slot->uvRead)) return false;
+    for (int i = 0; i < diagnostics_.capacity; ++i) {
+      if (!initializationStep("nv12-y-staging", make(1920, 1080, DXGI_FORMAT_R8_UNORM, true, slots_[i]->yRead), i) ||
+          !initializationStep("nv12-uv-staging", make(960, 540, DXGI_FORMAT_R8G8_UNORM, true, slots_[i]->uvRead), i)) return false;
     }
-    return make(1920, 1080, DXGI_FORMAT_R8_UNORM, false, y_) &&
-        make(960, 540, DXGI_FORMAT_R8G8_UNORM, false, uv_) &&
-        SUCCEEDED(prepareDevice_->CreateRenderTargetView(y_.get(), nullptr, yView_.put())) &&
-        SUCCEEDED(prepareDevice_->CreateRenderTargetView(uv_.get(), nullptr, uvView_.put()));
+    return initializationStep("nv12-y-texture", make(1920, 1080, DXGI_FORMAT_R8_UNORM, false, y_)) &&
+        initializationStep("nv12-uv-texture", make(960, 540, DXGI_FORMAT_R8G8_UNORM, false, uv_)) &&
+        initializationStep("nv12-y-view", prepareDevice_->CreateRenderTargetView(y_.get(), nullptr, yView_.put())) &&
+        initializationStep("nv12-uv-view", prepareDevice_->CreateRenderTargetView(uv_.get(), nullptr, uvView_.put()));
   }
   bool waitForPreparationPoll() {
     // A condition-variable 100 us wait is rounded to the system timer tick.

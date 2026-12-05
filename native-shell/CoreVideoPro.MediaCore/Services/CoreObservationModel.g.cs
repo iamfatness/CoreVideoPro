@@ -52,6 +52,7 @@ public sealed class CoreObservationModel
     public JsonElement? MediaSources => Get("mediaSources");
     public JsonElement? MeetingState => Get("meetingState");
     public JsonElement? MultiviewSharedTexture => Get("multiviewSharedTexture");
+    public JsonElement? BuildPolicy => Get("buildPolicy");
     public JsonElement? Multiviewer => Get("multiviewer");
     public JsonElement? NativeDiagnostics => Get("nativeDiagnostics");
     public JsonElement? OutputProfile => Get("outputProfile");
@@ -81,6 +82,7 @@ public sealed class CoreObservationModel
     public JsonElement? Sources => Get("sources");
     public JsonElement? TakeRecords => Get("takeRecords");
     public JsonElement? ScreenShare => Get("screenShare");
+    public JsonElement? SpeakerControl => Get("speakerControl");
     public JsonElement? TakeTransition => Get("takeTransition");
     public JsonElement? Tiles => Get("tiles");
     public JsonElement? TransformCount => Get("transformCount");
@@ -93,6 +95,7 @@ public sealed class CoreObservationModel
     public JsonElement? ProgramSourceAdmission => Get("programSourceAdmission");
     public JsonElement? DeliveryEvidence => Get("deliveryEvidence");
     public JsonElement? Graphics => Get("graphics");
+    public JsonElement? GraphicsKeyPreview => Get("graphicsKeyPreview");
     public JsonElement? SourceSheet => Get("sourceSheet");
     public JsonElement? PreviewFrame => Get("previewFrame");
     public JsonElement? ColourSample => Get("colourSample");
@@ -157,6 +160,7 @@ public sealed class CoreObservationModel
         "mediaSources" => view switch { View.Typed => 1, View.Qualification => 1, _ => 1 },
         "meetingState" => view switch { View.Typed => 1, View.Qualification => 1, _ => 1 },
         "multiviewSharedTexture" => view switch { View.Typed => 0, View.Qualification => 1, _ => 1 },
+        "buildPolicy" => view switch { View.Typed => 0, View.Qualification => 1, _ => 1 },
         "multiviewer" => view switch { View.Typed => 0, View.Qualification => 1, _ => 1 },
         "nativeDiagnostics" => view switch { View.Typed => 0, View.Qualification => 1, _ => 1 },
         "outputProfile" => view switch { View.Typed => 1, View.Qualification => 1, _ => 1 },
@@ -185,7 +189,8 @@ public sealed class CoreObservationModel
         "sceneId" => view switch { View.Typed => 1, View.Qualification => 1, _ => 1 },
         "sources" => view switch { View.Typed => 1, View.Qualification => 1, _ => 1 },
         "takeRecords" => view switch { View.Typed => 0, View.Qualification => 1, _ => 1 },
-        "screenShare" => view switch { View.Typed => 0, View.Qualification => 1, _ => 1 },
+        "screenShare" => view switch { View.Typed => 1, View.Qualification => 1, _ => 1 },
+        "speakerControl" => view switch { View.Typed => 1, View.Qualification => 1, _ => 1 },
         "takeTransition" => view switch { View.Typed => 0, View.Qualification => 1, _ => 1 },
         "tiles" => view switch { View.Typed => 0, View.Qualification => 1, _ => 1 },
         "transformCount" => view switch { View.Typed => 1, View.Qualification => 1, _ => 1 },
@@ -198,6 +203,7 @@ public sealed class CoreObservationModel
         "programSourceAdmission" => view switch { View.Typed => 0, View.Qualification => 1, _ => 1 },
         "deliveryEvidence" => view switch { View.Typed => 1, View.Qualification => 1, _ => 1 },
         "graphics" => view switch { View.Typed => 1, View.Qualification => 1, _ => 1 },
+        "graphicsKeyPreview" => view switch { View.Typed => 1, View.Qualification => 1, _ => 1 },
         "sourceSheet" => view switch { View.Typed => 0, View.Qualification => 1, _ => 1 },
         "previewFrame" => view switch { View.Typed => 0, View.Qualification => 1, _ => 1 },
         "colourSample" => view switch { View.Typed => 1, View.Qualification => 0, _ => 0 },

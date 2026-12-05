@@ -132,6 +132,9 @@ class ZoomEngineRuntime {
   // reader thread. Mirrors ensureStarted's restart semantics: bumps the
   // process generation, purges lines queued for the previous process, and clears
   // the subscription dedup so the new process is subscribed from scratch.
+  // The join status while a shipped core checks the engine's signature: "checking" (past 2 s), "retrying"
+  // (the one automatic retry after a timed-out check), or "".
+  std::string engineCheckStatus() const;
   void installEngineProcessForTest(std::shared_ptr<ZoomEngineProcessClient> process);
   // TEST SEAM: lines queued but not yet handed to the sender thread.
   [[nodiscard]] std::size_t pendingEngineSendCountForTest();
@@ -232,6 +235,8 @@ class ZoomEngineRuntime {
   // shared_ptr so the sender thread can hold the client alive across a blocking
   // sendLine while ensureStarted replaces process_ after a crash — the old
   // client is destroyed only when the last reference drops.
+  std::atomic<long long> engineVerificationStartedMs_{0};
+  std::atomic<bool> engineCheckRetrying_{false};
   std::shared_ptr<ZoomEngineProcessClient> process_;
   ZoomEngineRuntimeState state_;
   mutable EngineMutex mutex_;

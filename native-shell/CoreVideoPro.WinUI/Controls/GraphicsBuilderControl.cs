@@ -26,6 +26,7 @@ public sealed partial class GraphicsBuilderControl : UserControl
     private static readonly (string Label, int Ms)[] PlayOutChoices = [("Stays until Hide", 0), ("8 seconds", 8000), ("15 seconds", 15000)];
 
     private readonly Grid _root = new() { ColumnSpacing = 16, RowSpacing = 12 };
+    private readonly TextBlock _title = new() { Text = "Build a graphic", FontSize = 18, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Foreground = StudioBrushes.Text, VerticalAlignment = VerticalAlignment.Center };
     private readonly StackPanel _header = new() { Orientation = Orientation.Horizontal, Spacing = 10 };
     private readonly StackPanel _yours = new() { Orientation = Orientation.Horizontal, Spacing = 6 };
     private readonly StackPanel _shelf = new() { Spacing = 14, MinWidth = 260 };
@@ -34,7 +35,7 @@ public sealed partial class GraphicsBuilderControl : UserControl
     private readonly TextBlock _looksNote = Note("");
     private readonly Grid _center = new() { RowSpacing = 8 };
     private readonly GraphicsAuthoringCanvas _canvas = new() { WholeGraphic = true };
-    private readonly TextBlock _previewLine = Note("Private preview. Nothing here is on air until you Show it from Operate.");
+    private readonly TextBlock _previewLine = Note("Private preview. Nothing here is on air until you Show it from the Studio rail.");
     private readonly StackPanel _form = new() { Spacing = 10, MinWidth = 280 };
     private readonly StackPanel _fields = new() { Spacing = 8 };
     private readonly StackPanel _colors = new() { Spacing = 6 };
@@ -43,7 +44,7 @@ public sealed partial class GraphicsBuilderControl : UserControl
     private readonly Slider _titleSize = new() { Header = "Second line size", Minimum = 12, Maximum = 80, StepFrequency = 2, Value = 28 };
     private readonly StackPanel _typeBlock = new() { Spacing = 6 };
     private readonly ComboBox _anchor = new() { Header = "Position", ItemsSource = GraphicsBuilder.AnchorChoices.Select(a => a.Label).ToArray(), HorizontalAlignment = HorizontalAlignment.Stretch };
-    private readonly Slider _scale = new() { Header = "Size", Minimum = 50, Maximum = 150, StepFrequency = 5, TickFrequency = 25, Value = 100 };
+    private readonly Slider _scale = new() { Header = "On-air scale", Minimum = 50, Maximum = 150, StepFrequency = 5, TickFrequency = 25, Value = 100 };
     private readonly Button _resetPlacement = StudioBrushes.ChipButton("Template default");
     private readonly ComboBox _clockMode = new() { Header = "Clock", ItemsSource = new[] { "Time of day", "Countdown" }, SelectedIndex = 0, HorizontalAlignment = HorizontalAlignment.Stretch };
     private readonly NumberBox _clockMinutes = new() { Header = "Countdown (minutes)", Value = 5, Minimum = 0.25, Maximum = 1440, SmallChange = 0.5, SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Compact, HorizontalAlignment = HorizontalAlignment.Stretch };
@@ -59,12 +60,14 @@ public sealed partial class GraphicsBuilderControl : UserControl
     private readonly TextBox _names = new() { Header = "Names list (optional)", AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, MinHeight = 72, MaxHeight = 180, PlaceholderText = "One per line: Name, Title\nAda Lovelace, Analyst\nAlan Turing, Mathematician" };
     private readonly Button _importCsv = StudioBrushes.GhostButton("Import CSV…");
     private readonly TextBlock _namesNote = Note("");
+    /// <summary>On a Q&amp;A question or Headline row: why there is no names list and no Names from Sources (GraphicsBuilder.FeedNote).</summary>
+    private readonly TextBlock _feedNote = Note("");
     private readonly StackPanel _namesBlock = new() { Spacing = 6 };
     private readonly Button _save = StudioBrushes.AccentButton("Save to show");
     private readonly Grid _placementRow = new() { ColumnSpacing = 8, Margin = new Thickness(0, 6, 0, 0) };
     private readonly StackPanel _placementNote = new() { Orientation = Orientation.Horizontal, Spacing = 8 };
     private readonly Button _discard = StudioBrushes.GhostButton("Start over");
-    private readonly Button _operate = StudioBrushes.GhostButton("Open in Operate →");
+    private readonly Button _operate = StudioBrushes.GhostButton("Open in Manage →");
     private readonly TextBlock _status = Note("");
     private readonly Button _sponsorPick = StudioBrushes.GhostButton("Choose image…");
     private readonly TextBlock _sponsorFile = Note("PNG or JPG, 1920×1080 works best.");
@@ -72,9 +75,13 @@ public sealed partial class GraphicsBuilderControl : UserControl
     private GraphicsWorkspaceSession? _session; private StudioViewModel? _attached; private GraphicsWorkspaceLibrary? _library;
     private ColorGradeEditorViewModel? _editor; private IDisposable? _previewOwner; private bool _suspended = true;
     private string _kindId = GraphicsBuilder.Kinds[0].Id, _editingRowId = "", _formSignature = "", _looksSignature = "", _thumbnailEpoch = "";
+    /// <summary>Task 8.1 fix round 1 (M5): the look a Tile names row with none of its own opened on (it follows the show); saving that look
+    /// keeps it following the show (<see cref="GraphicsTileNamesLook.EditorSave"/>).</summary>
+    private (string TemplateId, int TemplateVersion)? _followedLook;
     private string _sponsorPath = ""; private bool _loading, _dirty, _saving, _narrow;
     private readonly DispatcherTimer _debounce = new() { Interval = TimeSpan.FromMilliseconds(350) };
     private Action? _pendingCommit;
+    private readonly Button _editLayers = StudioBrushes.GhostButton("Shape & layers");
 
     public GraphicsBuilderControl()
     {
@@ -82,15 +89,19 @@ public sealed partial class GraphicsBuilderControl : UserControl
         _root.RowDefinitions.Add(new() { Height = GridLength.Auto }); _root.RowDefinitions.Add(new() { Height = new GridLength(1, GridUnitType.Star) });
         _root.ColumnDefinitions.Add(new() { Width = new GridLength(300) }); _root.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) }); _root.ColumnDefinitions.Add(new() { Width = new GridLength(340) });
 
-        var title = new TextBlock { Text = "Build a graphic", FontSize = 18, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Foreground = StudioBrushes.Text, VerticalAlignment = VerticalAlignment.Center };
-        var openInDesigner = StudioBrushes.AccentButton("Open in Designer"); openInDesigner.Click += async (_, _) => await OpenInDesignerAsync();
-        AutomationProperties.SetName(openInDesigner, "Open in Designer");
-        ToolTipService.SetToolTip(openInDesigner, "Edit the selected design's layers in the Designer. With no design yet, New design starts one.");
+        var title = _title;
+        AutomationProperties.SetName(_editLayers, "Edit look layers");
+        ToolTipService.SetToolTip(_editLayers, "Change the graphic width, height, or individual layers in the private draft.");
+        _editLayers.Click += (_, _) => {
+            if (_attached is not { } studio || !_editLayers.IsEnabled) return;
+            FlushFieldEdit();
+            studio.OpenBuilderDraftInDesigner(_editingRowId);
+        };
         var advanced = StudioBrushes.GhostButton("Cues & automation"); advanced.Click += (_, _) => { if (_attached is { } s) s.GraphicsDesignAdvanced = true; };
         AutomationProperties.SetName(advanced, "Cues & automation");
         ToolTipService.SetToolTip(advanced, "Show templates, saved cues and styles, package import and export, automation and the existing overlay controls.");
         var headerButtons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
-        headerButtons.Children.Add(openInDesigner); headerButtons.Children.Add(advanced);
+        headerButtons.Children.Add(advanced);
         var yoursLabel = new TextBlock { Text = "YOUR GRAPHICS", FontSize = 10, CharacterSpacing = 160, FontFamily = StudioBrushes.Mono, Foreground = StudioBrushes.Muted, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(14, 0, 0, 0) };
         var yoursScroll = new ScrollViewer { Content = _yours, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalScrollBarVisibility = ScrollBarVisibility.Disabled, VerticalAlignment = VerticalAlignment.Center };
         var headerGrid = new Grid { ColumnSpacing = 10 };
@@ -102,8 +113,13 @@ public sealed partial class GraphicsBuilderControl : UserControl
         // 1 + 2: what and look
         _shelf.Children.Add(Step("1", "WHAT ARE YOU MAKING"));
         foreach (var kind in GraphicsBuilder.Kinds) _kinds.Children.Add(KindTile(kind));
+        // The Tile names editor's own tile: shown (selected) only while the Tile names row is open; never a way to make a second one.
+        _tileNamesTile = KindTile(GraphicsBuilder.TileNamesKind); _tileNamesTile.Visibility = Visibility.Collapsed; _kinds.Children.Add(_tileNamesTile);
         _shelf.Children.Add(_kinds);
-        _shelf.Children.Add(Step("2", "PICK A STYLE"));
+        // Tile names (W3): Design tile names… opens the plates in the Designer; the looks below are "Start from a look".
+        _shelf.Children.Add(BuildTileNamesDesignEntry());
+        _lookStep = Step("2", "PICK A STYLE"); _shelf.Children.Add(_lookStep);
+        _shelf.Children.Add(_startFromLookNote);
         // Graphics styles slice 11: the style strip (installed packs + Classic) above that style's live cards.
         _shelf.Children.Add(_styles);
         _shelf.Children.Add(_looks); _shelf.Children.Add(_looksNote);
@@ -127,7 +143,7 @@ public sealed partial class GraphicsBuilderControl : UserControl
         clockRow.Children.Add(_clockMode); Grid.SetColumn(_clockMinutes, 1); clockRow.Children.Add(_clockMinutes);
         var clockRow2 = new Grid { ColumnSpacing = 8 }; clockRow2.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) }); clockRow2.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
         clockRow2.Children.Add(_clockFormat); Grid.SetColumn(_clockFinish, 1); clockRow2.Children.Add(_clockFinish);
-        _clockBlock.Children.Add(clockRow); _clockBlock.Children.Add(clockRow2); _clockBlock.Children.Add(Note("A countdown starts from Operate (Start / Pause / Reset on the row) once the graphic is cued or shown."));
+        _clockBlock.Children.Add(clockRow); _clockBlock.Children.Add(clockRow2); _clockBlock.Children.Add(Note("A countdown starts from the Studio graphics rail (Start / Pause / Reset on the row) once the graphic is cued or shown."));
         _form.Children.Add(_clockBlock);
         _typeBlock.Children.Add(new TextBlock { Text = "TEXT", FontSize = 10, CharacterSpacing = 160, FontFamily = StudioBrushes.Mono, Foreground = StudioBrushes.Muted, Margin = new Thickness(0, 6, 0, 0) });
         _typeBlock.Children.Add(_typeface);
@@ -139,12 +155,13 @@ public sealed partial class GraphicsBuilderControl : UserControl
         _placementNote.Children.Add(_resetPlacement); _placementNote.Children.Add(Note("Drag the preview to nudge.")); _form.Children.Add(_placementNote);
         // A style pack look: Position Left/Centre/Right, Safe area and Size instead of the nine anchors (spec 5).
         _form.Children.Add(BuildPackPlacement());
+        _form.Children.Add(BuildTilePlacement());
         ToolTipService.SetToolTip(_anchor, "Which corner or edge the graphic hangs from. Drag the preview to fine-tune.");
         var motionRow = new Grid { ColumnSpacing = 8, Margin = new Thickness(0, 6, 0, 0) }; motionRow.ColumnDefinitions.Add(new() { Width = new GridLength(3, GridUnitType.Star) }); motionRow.ColumnDefinitions.Add(new() { Width = new GridLength(2, GridUnitType.Star) });
         motionRow.Children.Add(_motion); Grid.SetColumn(_speed, 1); motionRow.Children.Add(_speed); _form.Children.Add(motionRow);
         ToolTipService.SetToolTip(_motion, "How the graphic comes in and goes out on air. Shown on Program when you Show it; the preview here is still.");
         _form.Children.Add(Step("5", "SAVE TO PLAYLIST"));
-        _form.Children.Add(_name); _form.Children.Add(_follow);
+        _form.Children.Add(_name); _form.Children.Add(_follow); _form.Children.Add(_feedNote);
         _namesBlock.Children.Add(_names); var namesRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 }; namesRow.Children.Add(_addSpeaker); namesRow.Children.Add(_importCsv); _namesBlock.Children.Add(namesRow); _namesBlock.Children.Add(_speakers); _namesBlock.Children.Add(_namesNote);
         ToolTipService.SetToolTip(_names, "A names list makes this one row play several people in turn: each line is one lower third; the hotkey steps to the next line. Leave empty for a single graphic.");
         _form.Children.Add(_namesBlock);
@@ -170,7 +187,7 @@ public sealed partial class GraphicsBuilderControl : UserControl
         _saveCue.Click += async (_, _) => await SaveAsync(cue: true);
         WirePackControls();
         _discard.Click += (_, _) => StartNew();
-        _operate.Click += (_, _) => { if (_attached is { } s) s.GraphicsMode = StudioViewModel.GraphicsModePlayout; };
+        _operate.Click += (_, _) => { if (_attached is { } s) s.GraphicsMode = StudioViewModel.GraphicsModeManage; };
         _follow.Toggled += (_, _) => { if (!_loading) { _dirty = true; RefreshSaveButton(); } };
         _clockMode.SelectionChanged += (_, _) => { if (!_loading) { _dirty = true; _clockMinutes.IsEnabled = _clockFinish.IsEnabled = _clockMode.SelectedIndex == 1; RefreshSaveButton(); } };
         foreach (var box in new ComboBox[] { _clockFormat, _clockFinish }) box.SelectionChanged += (_, _) => { if (!_loading) { _dirty = true; RefreshSaveButton(); } };
@@ -187,11 +204,25 @@ public sealed partial class GraphicsBuilderControl : UserControl
         _sponsorPick.Click += async (_, _) => await PickSponsorAsync();
         _names.TextChanged += (_, _) => { if (!_loading) { _dirty = true; RefreshNamesNote(); RefreshSaveButton(); } };
         _importCsv.Click += async (_, _) => await ImportCsvAsync();
-        _debounce.Tick += (_, _) => { _debounce.Stop(); var commit = _pendingCommit; _pendingCommit = null; commit?.Invoke(); };
+        _debounce.Tick += (_, _) => FlushFieldEdit();
 
         Content = _root; Padding = new Thickness(0, 4, 0, 0);
         Loaded += (_, _) => Attach(); Unloaded += (_, _) => Detach();
         SizeChanged += (_, e) => Reflow(e.NewSize.Width);
+    }
+
+    // ---- Data crawl… asked for from Manage (Task 8.3) -----------------------------------------
+    private static StudioViewModel? _pendingCrawlFor;
+    private static event Action? CrawlRequested;
+    /// <summary>Manage's "＋ Data crawl…": the builder of this Studio opens its Data crawl… import as soon as it can (now when it is attached,
+    /// else when Design attaches it).</summary>
+    internal static void RequestCrawlImport(StudioViewModel studio) { _pendingCrawlFor = studio; CrawlRequested?.Invoke(); }
+    private void OnCrawlRequested() => DispatcherQueue?.TryEnqueue(OpenPendingCrawl);
+    private void OpenPendingCrawl()
+    {
+        if (_attached is null || !ReferenceEquals(_pendingCrawlFor, _attached) || XamlRoot is null) return;
+        _pendingCrawlFor = null;
+        _ = ShowCrawlDialogAsync();
     }
 
     // ---- lifecycle -------------------------------------------------------------------------
@@ -209,9 +240,12 @@ public sealed partial class GraphicsBuilderControl : UserControl
         if (_attached.GraphicsDesignNotice.Length > 0) { _designStatus.Text = _attached.GraphicsDesignNotice; _attached.GraphicsDesignNotice = ""; }
         if (_attached.GraphicsDesignRowId.Length > 0) LoadRow(_attached.GraphicsDesignRowId); else if (_session.Draft is null) StartNew(); else RefreshAll();
         UpdatePreviewLease();
+        CrawlRequested += OnCrawlRequested;
+        OpenPendingCrawl();
     }
     private void Detach()
     {
+        CrawlRequested -= OnCrawlRequested;
         if (_session is not null) { _session.Changed -= OnSessionChanged; _session.PreviewChanged -= OnPreviewChanged; }
         if (_library is not null) _library.Changed -= OnLibraryChanged;
         if (_attached is not null) _attached.PropertyChanged -= OnStudioProperty;
@@ -291,9 +325,15 @@ public sealed partial class GraphicsBuilderControl : UserControl
             _hotkey.SelectedIndex = Math.Max(0, Array.IndexOf(HotkeyChoices, row.Hotkey));
             SetMotion(row.Motion); SetClock(row.Clock);
         } finally { _loading = false; }
-        if (kind.Id != GraphicsBuilder.SponsorKindId && _session.State?.Templates.FirstOrDefault(t => t.TemplateId == row.TemplateId && t.TemplateVersion == row.TemplateVersion) is { } template && !_session.Busy) {
-            _session.Browse(template);
-            if (_session.Draft is { } draft) _session.Edit(draft with { Fields = GraphicsBuilder.FieldsElement(row), Style = row.Style, BrandOverrides = row.BrandOverrides, Image = row.Image, Placement = row.Placement ?? template.DefaultPlacement });
+        // A Tile names row with no look of its own opens on the look it follows now (Task 8.1 fix round 1, M5).
+        var (lookId, lookVersion) = GraphicsTileNamesLook.EditorLook(row, _session.State?.TemplateSummary ?? [], Rows);
+        _followedLook = row.Kind == GraphicsPlaylistRow.TileNames && row.TemplateId.Length == 0 ? (lookId, lookVersion) : null;
+        if (kind.Id != GraphicsBuilder.SponsorKindId && _session.State?.Templates.FirstOrDefault(t => t.TemplateId == lookId && t.TemplateVersion == lookVersion) is { } template && !_session.Busy) {
+            // A Tile names row carries no text of its own: the private preview shows a sample person, at the plate's place and size.
+            var tileRow = kind.Id == GraphicsBuilder.TileNamesKind.Id;
+            var fields = tileRow ? TileSample() : GraphicsBuilder.FieldsElement(row);
+            var placement = tileRow ? GraphicsTileNamesLook.Normalize(row.Placement ?? template.DefaultPlacement) : row.Placement ?? template.DefaultPlacement;
+            _session.BrowseRow(template, row, fields, placement);
             _styleId = GraphicsBuilder.StyleOf(template);
         }
         SyncMotionItems(); _loading = true; try { SetMotion(row.Motion, row.MotionSpeed); } finally { _loading = false; }
@@ -318,7 +358,11 @@ public sealed partial class GraphicsBuilderControl : UserControl
     {
         if (_session is not { Busy: false }) return;
         var typed = _session.Draft?.Fields;
+        // Tile names: another pack's look keeps the plate's place, size and colour overrides (the compact plate follows the same pack).
+        var keptPlacement = TileMode ? _session.Draft?.Placement : null; var keptColours = TileMode ? _session.Draft?.BrandOverrides : null;
         _session.Browse(template); _styleId = GraphicsBuilder.StyleOf(template);
+        if (TileMode && _session.Draft is { } fresh)
+            _session.Edit(fresh with { Placement = GraphicsTileNamesLook.Normalize(keptPlacement ?? template.DefaultPlacement), BrandOverrides = fresh.Declarative ? keptColours : fresh.BrandOverrides });
         // Moving between looks keeps the name and title already typed (spec 5: one set of fields, many styles).
         if (typed is { ValueKind: JsonValueKind.Object } values && _session.Draft is { } browsed && _session.Template is { } now)
             _session.Edit(browsed with { Fields = GraphicsBuilder.CarryFields(values, now, browsed.Fields) });
@@ -349,27 +393,36 @@ public sealed partial class GraphicsBuilderControl : UserControl
             GraphicsPlaylistRow row; bool ok;
             if (Kind.Id == GraphicsBuilder.SponsorKindId) {
                 if (_sponsorPath.Length == 0 && existing?.Image is null) { _status.Text = "Choose an image first."; return; }
-                var name = _name.Text.Trim().Length > 0 ? _name.Text.Trim() : "Sponsor card";
-                row = (existing ?? new GraphicsPlaylistRow { Id = GraphicsBuilder.NewRowId(name, rows), Kind = GraphicsPlaylistRow.Sponsor }) with { Name = name, Hotkey = hotkey, PlayOutAfterMs = playOut, Motion = SelectedMotion };
+                row = GraphicsBuilder.SponsorRow(rows, existing, _name.Text, hotkey, playOut, SelectedMotion);
                 ok = await _library.SavePlaylistAsync(GraphicsBuilder.Upsert(rows, row));
                 if (ok && _sponsorPath.Length > 0 && _sponsorPath != existing?.ImagePath) ok = await _library.AssignPlaylistImageAsync(row.Id, _sponsorPath);
             } else {
                 if (_session?.Draft is not { } draft || _session.Template is not { } template) { _status.Text = "Pick a look first."; return; }
+                // A Tile names row only takes a tile name style; any other look is refused, never converted (owner bug 2026-11-30).
+                if (GraphicsTileNamesEdits.TemplateRefusal(existing, template) is { } tileRefusal) { _status.Text = tileRefusal; return; }
                 var variants = Kind.Family == "lower-third" ? GraphicsBuilder.ParseNamesList(_names.Text, existing?.Variants, NamesVariableIds()) : [];
-                // Safe area on: the saved placement is inside graphics-safe whatever the drag did (spec 5).
-                if (template.Pack is not null && _safeArea.IsChecked == true && GraphicsBuilder.SnapsToSafeArea(template) && draft.Placement is { IsValid: true } placed) {
+                // Safe area on: the saved placement is inside graphics-safe whatever the drag did (spec 5). Never for a plate (it sits in a tile).
+                if (!TileMode && template.Pack is not null && _safeArea.IsChecked == true && GraphicsBuilder.SnapsToSafeArea(template) && draft.Placement is { IsValid: true } placed) {
                     var (w, h) = GraphicsBuilder.BoundsOf(template);
                     draft = draft with { Placement = GraphicsBuilder.ClampToSafeArea(placed, w, h) };
                 }
                 row = GraphicsBuilder.RowFrom(Kind, template, draft, _name.Text, hotkey, playOut, _follow.IsOn, rows, existing, SelectedMotion, variants, Kind.Family == "clock" ? SelectedClock : null, SelectedSpeed);
+                if (TileMode) {
+                    // W3 carry-over a: colours, place, size and motion keep the designed pair's compact pin; a picked look is Start from a look.
+                    row = GraphicsTileNamesLook.EditorSave(existing, row, template, existing?.Id == _editingRowId ? _followedLook : null);
+                    // W3 carry-over b: 16 full + 16 compact plates at this size must fit the 64 MiB plate budget, measured for designed plates
+                    // (an unmeasured plate is refused), refused here before anything is saved.
+                    if (GraphicsTileNamesLook.EditorBudgetRefusal(row, _session.State, GraphicsTileNamesLook.Normalize(draft.Placement ?? template.DefaultPlacement).Scale) is { } budget) { _status.Text = budget; return; }
+                }
                 ok = await _library.SavePlaylistAsync(GraphicsBuilder.Upsert(rows, row));
             }
             if (!ok) { _status.Text = _library.Status; return; }
             _editingRowId = row.Id; _dirty = false;
-            _status.Text = $"Saved. \"{row.Name}\" is in the playlist{(row.Hotkey.Length > 0 ? " on " + row.Hotkey : "")}. Show it from Operate when you want it on air.";
+            _status.Text = row.Kind == GraphicsPlaylistRow.TileNames ? GraphicsTileNamesLook.SavedNote
+                : $"Saved. \"{row.Name}\" is in the playlist{(row.Hotkey.Length > 0 ? " on " + row.Hotkey : "")}. Show it from the Studio rail when you want it on air.";
             if (cue) _status.Text = await CueSavedRowAsync(studio, row);
             _operate.Visibility = Visibility.Visible;
-            RefreshYours(); RefreshSaveButton();
+            RefreshYours(); RefreshSaveButton(); RefreshTileNamesDesignEntry();
         } finally { _saving = false; RefreshSaveButton(); }
     }
 
@@ -378,6 +431,9 @@ public sealed partial class GraphicsBuilderControl : UserControl
 
     private void RefreshKinds()
     {
+        _tileNamesTile.Visibility = TileMode ? Visibility.Visible : Visibility.Collapsed;
+        _title.Text = TileMode ? "Edit tile names" : "Build a graphic";
+        RefreshTileNamesDesignEntry();
         foreach (var child in _kinds.Children.OfType<Button>()) {
             var selected = child.Tag is GraphicsBuilderKind k && k.Id == _kindId;
             child.BorderBrush = selected ? StudioBrushes.Accent : StudioBrushes.Border; child.BorderThickness = new Thickness(selected ? 2 : 1);
@@ -398,7 +454,9 @@ public sealed partial class GraphicsBuilderControl : UserControl
             _styleId = GraphicsBuilder.StyleOf(_session?.Template) is var own && (packs.Any(p => p.Id == own) || own == GraphicsBuilder.ClassicStyleId && classic.Count > 0) ? own
                 : packs.Count > 0 ? packs[0].Id : GraphicsBuilder.ClassicStyleId;
         RefreshStyles(kind, packs, classic.Count > 0);
-        var templates = packs.FirstOrDefault(p => p.Id == _styleId)?.Templates ?? classic;
+        // The Tile names editor lists every pack's tile name look at once (one each): no style strip, nothing else.
+        if (TileMode) _styles.Visibility = Visibility.Collapsed;
+        var templates = TileMode ? GraphicsTileNamesLook.Looks(state) : packs.FirstOrDefault(p => p.Id == _styleId)?.Templates ?? classic;
         var current = _session?.Draft; var selected = current is null ? "" : current.TemplateId + ":" + current.TemplateVersion;
         var palette = CurrentPalette();
         var signature = kind.Id + "|" + _styleId + "|" + selected + "|" + _sponsorPath + "|" + string.Join(",", templates.Select(t => t.TemplateId + ":" + t.TemplateVersion + ":" + t.Thumbnail?.State + ":" + GraphicsBuilder.ThumbnailCurrent(t, state, palette) + ":" + (t.Thumbnail?.PngBase64.Length ?? 0)));
@@ -418,7 +476,8 @@ public sealed partial class GraphicsBuilderControl : UserControl
             card.Click += (_, _) => ChooseLook(template);
             _looks.Children.Add(card);
         }
-        _looksNote.Text = templates.Count == 0 ? (state is null ? "Waiting for native graphics." : $"No {kind.Label.ToLowerInvariant()} looks are installed. Import a package in Cues & automation.")
+        _looksNote.Text = TileMode ? (templates.Count == 0 ? (state is null ? "Waiting for native graphics." : "No tile name looks are installed: the style packs did not load.") : GraphicsTileNamesLook.LooksNote)
+            : templates.Count == 0 ? (state is null ? "Waiting for native graphics." : $"No {kind.Label.ToLowerInvariant()} looks are installed. Import a package in Cues & automation.")
             : _styleId == GraphicsBuilder.ClassicStyleId ? "Looks come from the installed templates. Your colors apply to any of them."
             : "Every card is drawn by the core in your show palette. Change a colour and they redraw.";
         if (state?.TemplatePacks?.Where(p => p.State == "invalid").ToArray() is { Length: > 0 } invalid)
@@ -429,19 +488,29 @@ public sealed partial class GraphicsBuilderControl : UserControl
     {
         var kind = Kind; var draft = _session?.Draft; var template = _session?.Template;
         var signature = kind.Id + "|" + _editingRowId + "|" + (template is null ? "" : template.TemplateId + ":" + template.TemplateVersion) + "|" + GraphicsWorkspaceSession.SupportsLogo(template) + "|" + (draft?.Image?.AssetId ?? "");
-        _follow.Visibility = kind.Family == "lower-third" ? Visibility.Visible : Visibility.Collapsed;
-        _namesBlock.Visibility = kind.Family == "lower-third" ? Visibility.Visible : Visibility.Collapsed; RefreshNamesNote();
+        // A feed row's text is the show engine's: no names list or Names from Sources to type into and lose (review round 1).
+        var editing = Rows.FirstOrDefault(r => r.Id == _editingRowId);
+        var lowerThird = GraphicsBuilder.OffersNamesAndSources(TileMode ? GraphicsBuilder.TileNamesKind : kind, editing);
+        _feedNote.Text = GraphicsBuilder.FeedNote(editing) ?? "";
+        _feedNote.Visibility = _feedNote.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        _follow.Visibility = lowerThird ? Visibility.Visible : Visibility.Collapsed;
+        _namesBlock.Visibility = lowerThird ? Visibility.Visible : Visibility.Collapsed; RefreshNamesNote();
+        // Plates stay until Hide and are cued from the rail's Tile names row: no Hides after, no Save & Cue here.
+        _playOut.Visibility = _saveCue.Visibility = TileMode ? Visibility.Collapsed : Visibility.Visible;
+        Grid.SetColumnSpan(_save, TileMode ? 2 : 1);
         _clockBlock.Visibility = kind.Family == "clock" ? Visibility.Visible : Visibility.Collapsed;
         RefreshPlacementControls(); RefreshTypographyControls(); SyncMotionItems(); RefreshPackControls();
-        _typeBlock.Visibility = kind.Id == GraphicsBuilder.SponsorKindId ? Visibility.Collapsed : Visibility.Visible;
+        // A style pack look draws with its own fonts and sizes; the Tile names editor says so instead of offering controls that do nothing.
+        _typeBlock.Visibility = kind.Id == GraphicsBuilder.SponsorKindId || TileMode ? Visibility.Collapsed : Visibility.Visible;
         if (signature == _formSignature) { RefreshColorSwatches(); return; }
         _formSignature = signature; _fields.Children.Clear(); _colors.Children.Clear(); _colorRefresh.Clear(); _loading = true;
         try {
             if (kind.Id == GraphicsBuilder.SponsorKindId) { _fields.Children.Add(Note("Nothing to fill in: the image is the graphic. Give it a name and a hotkey below.")); return; }
-            if (draft is null || template is null) { _fields.Children.Add(Note("Pick a look to fill it in.")); return; }
-            var fields = template.Fields.Count > 0 ? template.Fields : [new() { Id = "name", Type = "string", MaxLength = 256 }, new() { Id = "title", Type = "string", MaxLength = 512 }];
+            if (draft is null || template is null) { _fields.Children.Add(Note(TileMode ? "Pick a tile name look." : "Pick a look to fill it in.")); return; }
+            if (TileMode) { _fields.Children.Add(Note(GraphicsTileNamesLook.NamesNote)); _fields.Children.Add(Note(GraphicsTileNamesLook.TextNote)); }
+            IReadOnlyList<NativeGraphicsTemplateField> fields = TileMode ? [] : template.Fields.Count > 0 ? template.Fields : [new() { Id = "name", Type = "string", MaxLength = 256 }, new() { Id = "title", Type = "string", MaxLength = 512 }];
             foreach (var field in fields) {
-                if (field.Id == "time" && template.Family is "clock" or "countdown") { _fields.Children.Add(Note("The time is live on air; set the clock mode from Operate once this is in the playlist.")); continue; }
+                if (field.Id == "time" && template.Family is "clock" or "countdown") { _fields.Children.Add(Note("The time is live on air; set the clock mode from Graphics → Manage once this is in the playlist.")); continue; }
                 if (field.Type == "image" && field.Id == "logo" && GraphicsWorkspaceSession.SupportsLogo(template)) continue;
                 var value = draft.Fields.ValueKind == JsonValueKind.Object && draft.Fields.TryGetProperty(field.Id, out var v) ? v : field.Default ?? JsonSerializer.SerializeToElement("");
                 _fields.Children.Add(FieldControl(field, value));
@@ -516,10 +585,18 @@ public sealed partial class GraphicsBuilderControl : UserControl
                 var text = value.ValueKind == JsonValueKind.String ? value.GetString() ?? "" : value.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined ? "" : value.GetRawText();
                 var box = new TextBox { Header = label, Text = text, MaxLength = field.MaxLength is > 0 and <= 4096 ? field.MaxLength.Value : 512, AcceptsReturn = field.MaxLength is > 160, TextWrapping = TextWrapping.Wrap };
                 box.TextChanged += (_, _) => { if (_loading) return; var next = box.Text; _pendingCommit = () => Set(field.Id, JsonSerializer.SerializeToElement(next)); _debounce.Stop(); _debounce.Start(); };
-                box.LostFocus += (_, _) => { if (_pendingCommit is { } commit) { _debounce.Stop(); _pendingCommit = null; commit(); } };
+                box.LostFocus += (_, _) => FlushFieldEdit();
                 return box;
             }
         }
+    }
+
+    private void FlushFieldEdit()
+    {
+        _debounce.Stop();
+        var commit = _pendingCommit;
+        _pendingCommit = null;
+        commit?.Invoke();
     }
 
     private void Set(string field, JsonElement value) { if (_session is { Busy: false }) { _session.SetField(field, value); _dirty = true; RefreshSaveButton(); } }
@@ -622,13 +699,15 @@ public sealed partial class GraphicsBuilderControl : UserControl
 
     private void RefreshSaveButton()
     {
+        _editLayers.Visibility = TileMode || Kind.Id == GraphicsBuilder.SponsorKindId ? Visibility.Collapsed : Visibility.Visible;
+        _editLayers.IsEnabled = !_saving && _session is { Busy: false, Draft.Declarative: true, TemplateDocument: not null };
         var editing = _editingRowId.Length > 0;
         _save.Content = _saving ? "Saving…" : editing ? "Save changes" : "Save to show";
         _save.IsEnabled = !_saving && (_dirty || !editing) && (Kind.Id == GraphicsBuilder.SponsorKindId ? _sponsorPath.Length > 0 || editing : _session?.Draft is not null);
         // Save & Cue stays available on an unchanged saved row: it then only cues it on Preview.
         _saveCue.IsEnabled = !_saving && (Kind.Id == GraphicsBuilder.SponsorKindId ? _sponsorPath.Length > 0 || editing : _session?.Draft is not null);
         _discard.Content = editing ? "New graphic" : "Start over";
-        _previewLine.Text = _session?.PreviewValidation is { Length: > 0 } problem ? problem : _session?.Status is { Length: > 0 } s && s.StartsWith("Waiting", StringComparison.Ordinal) ? s : "Private preview. Nothing here is on air until you Show it from Operate.";
+        _previewLine.Text = _session?.PreviewValidation is { Length: > 0 } problem ? problem : _session?.Status is { Length: > 0 } s && s.StartsWith("Waiting", StringComparison.Ordinal) ? s : "Private preview. Nothing here is on air until you Show it from the Studio rail.";
     }
 
     private void Reflow(double width)
@@ -764,15 +843,19 @@ public sealed partial class GraphicsBuilderControl : UserControl
         var chips = new ScrollViewer { Content = _designChips, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalScrollBarVisibility = ScrollBarVisibility.Disabled, VerticalAlignment = VerticalAlignment.Center };
         var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
         foreach (var button in new[] { _openDesign, _duplicateDesign, _deleteDesign, _newDesign }) { button.FontSize = 14; actions.Children.Add(button); }
-        var dataTable = StudioBrushes.GhostButton("Data table…");
-        dataTable.Click += async (_, _) => await ShowDataTableDialogAsync();
-        actions.Children.Add(dataTable);
-        var crawl = StudioBrushes.GhostButton("Data crawl…");
-        crawl.Click += async (_, _) => await ShowCrawlDialogAsync();
-        actions.Children.Add(crawl);
-        var feeds = StudioBrushes.GhostButton("Remote feeds…");
-        feeds.Click += async (_, _) => await ShowRemoteFeedsAsync();
-        actions.Children.Add(feeds);
+        var dataMenu = new MenuFlyout();
+        void AddDataCommand(string label, Func<Task> open)
+        {
+            var item = new MenuFlyoutItem { Text = label };
+            item.Click += async (_, _) => await open();
+            dataMenu.Items.Add(item);
+        }
+        AddDataCommand("Data table…", () => ShowDataTableDialogAsync());
+        AddDataCommand("Data crawl…", () => ShowCrawlDialogAsync());
+        AddDataCommand("Remote feeds…", ShowRemoteFeedsAsync);
+        var data = StudioBrushes.GhostButton("Data sources");
+        data.Flyout = dataMenu;
+        actions.Children.Insert(0, data);
         AutomationProperties.SetName(_openDesign, "Open design"); AutomationProperties.SetName(_duplicateDesign, "Duplicate design");
         AutomationProperties.SetName(_deleteDesign, "Delete design"); AutomationProperties.SetName(_newDesign, "New design");
         ToolTipService.SetToolTip(_openDesign, "Open the selected design in the editor as a private draft. Program is unchanged.");
@@ -840,15 +923,6 @@ public sealed partial class GraphicsBuilderControl : UserControl
         try { _designStatus.Text = (await operation(studio))?.Message ?? "Choose a design first."; }
         catch (Exception ex) when (ex is not OutOfMemoryException) { _designStatus.Text = "The design operation failed: " + ex.Message; }
         finally { _designBusy = false; _designsSignature = ""; RefreshDesigns(); }
-    }
-
-    /// <summary>"Open in Designer": the selected design (already the draft: the Designer shows it with its
-    /// unsaved edits), else the New design dialog.</summary>
-    private async Task OpenInDesignerAsync()
-    {
-        if (_attached is not { } studio) return;
-        if (SelectedDesign is not { } design) { await ShowStartDialogAsync(); return; }
-        await RunDesignAsync(async s => await s.OpenGraphicsDesignInDesignerAsync(design));
     }
 
     private async Task ShowStartDialogAsync()

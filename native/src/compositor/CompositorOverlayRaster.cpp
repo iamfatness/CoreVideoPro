@@ -18,7 +18,7 @@
 #include "compositor/OverlayRasterFrontHalf.h"
 #include "compositor/ShapeShadowRaster.h"
 #include "compositor/PrimitiveRasterCache.h"
-#include "graphics/GraphicsFontsDirectWrite.h"
+#include "graphics/GraphicsTextLayoutDirectWrite.h"
 #include "modules/OverlayTileRaster.h"
 #include "core/ComApartmentLifetime.h"
 
@@ -394,11 +394,14 @@ bool CompositorOverlayRaster::drawOverlayTextLine(
 
 CompositorOverlayRaster::CompositorOverlayRaster()
     : cache_([this](const Request& request) { return prepareRaster(request); },
-             256ull * 1024 * 1024, 32, [this] {
+             kPreparationBudgetBytes, 32, [this] {
                // Release apartment-owned factories before the owner's thread-local
                // COM lifetime ends, including tests with no process-wide MTA.
                wicFactory_ = {}; textRenderingParams_ = {}; dwriteFactory_ = {}; d2dFactory_ = {};
-             }, 64) {}
+               // 128 live/retiring entries (P4): the 96 resident revisions of 32
+               // instances (Program, Cue, private draft) plus retirement headroom.
+               // The process GraphicsResourceBudget (96 residents) stays the cap.
+             }, 128) {}
 CompositorOverlayRaster::~CompositorOverlayRaster() = default;
 
 namespace {
@@ -660,36 +663,11 @@ bool CompositorOverlayRaster::drawVector(ID2D1RenderTarget* target, const graphi
       // System family, else a pack font from the private collection, else a
       // missing pack font's fallback with a warning (graphics styles P8).
       const auto font = graphics::resolveDirectWriteGraphicsFont(dwriteFactory_.get(), p.font);
-      ComPtrLite<IDWriteTextFormat> format;
       ComPtrLite<IDWriteTextLayout> layout;
-      const bool ready = font.available() &&
-          SUCCEEDED(dwriteFactory_->CreateTextFormat(font.family.c_str(), font.collection.get(), DWRITE_FONT_WEIGHT(p.fontWeight),
-              p.italic ? DWRITE_FONT_STYLE_ITALIC : DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
-              float(p.fontSize), L"", format.put()));
-      if (!ready) { complete = false; workerWarning_ = font.error.empty() ? "Requested graphics font is unavailable: " + p.font : font.error; }
+      if (!font.available()) { complete = false; workerWarning_ = font.error.empty() ? "Requested graphics font is unavailable: " + p.font : font.error; }
       else {
         if (!font.warning.empty() && workerWarning_.empty()) workerWarning_ = font.warning;
-        bool textReady = SUCCEEDED(format->SetTextAlignment(p.align == "center" ? DWRITE_TEXT_ALIGNMENT_CENTER : p.align == "right" ? DWRITE_TEXT_ALIGNMENT_TRAILING : DWRITE_TEXT_ALIGNMENT_LEADING)) &&
-            SUCCEEDED(format->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR)) &&
-            SUCCEEDED(format->SetWordWrapping(p.overflow == "wrap-then-ellipsis" ? DWRITE_WORD_WRAPPING_WRAP : DWRITE_WORD_WRAPPING_NO_WRAP));
-        const float lineHeight = float(p.fontSize * p.lineHeight);
-        textReady = textReady && SUCCEEDED(dwriteFactory_->CreateTextLayout(text.c_str(), UINT32(text.size()), format.get(),
-            float(b.width), float(std::min(b.height, double(lineHeight) * p.maxLines)), layout.put()));
-        if (textReady) {
-          ComPtrLite<IDWriteInlineObject> ellipsis;
-          DWRITE_TRIMMING trim{DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0};
-          textReady = SUCCEEDED(layout->SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, lineHeight, float(p.fontSize * .8))) &&
-              SUCCEEDED(dwriteFactory_->CreateEllipsisTrimmingSign(format.get(), ellipsis.put())) &&
-              SUCCEEDED(layout->SetTrimming(&trim, ellipsis.get()));
-        }
-        // letterSpacing (graphics styles P1): trailing spacing after every
-        // character, as GraphicsTemplate measured it. Core Text's twin is
-        // kCTKernAttributeName (GraphicsTextLayout).
-        if (textReady && p.letterSpacing != 0) {
-          ComPtrLite<IDWriteTextLayout1> spaced;
-          textReady = SUCCEEDED(layout->QueryInterface(__uuidof(IDWriteTextLayout1), reinterpret_cast<void**>(spaced.put()))) &&
-              SUCCEEDED(spaced->SetCharacterSpacing(0.f, float(p.letterSpacing), 0.f, DWRITE_TEXT_RANGE{0, UINT32(text.size())}));
-        }
+        bool textReady = graphics::layoutGraphicsText(dwriteFactory_.get(), font, p, text, layout);
         if (textReady && (p.outline || p.shadow))
           textReady = drawTextEffects(*d2dFactory_.get(), *target, *layout.get(), p);
         if (textReady) target->DrawTextLayout(D2D1::Point2F(float(b.x), float(b.y)), layout.get(), brush, D2D1_DRAW_TEXT_OPTIONS_CLIP);
@@ -729,6 +707,32 @@ std::string CompositorOverlayRaster::textCacheKey(const graphics::GraphicsPrimit
 // bitmap draw at an integer offset, which equals the direct draw byte for byte
 // (PrimitiveRasterCache.h). False: nothing was drawn; the caller draws directly
 // (a failed draw keeps the uncached path's warnings and incompleteness).
+// Task 8.2 fix round 1 (root cause of a 1 LSB cold/warm mismatch on 100 px+ text): DirectWrite renders a glyph run as glyph
+// bitmaps (8-bit coverage) at ordinary sizes and as outlines at large ones (DWRITE_RENDERING_MODE_OUTLINE, chosen per face
+// and pixel size). The cache's exactness rests on the drawn coverage being 8-bit: a draw on a transparent target keeps exactly
+// what one SrcOver of it adds. Outline coverage is not quantized to 8 bits before D2D blends it onto the target, so the stored
+// premultiplied pixels, composited later, differ from the direct draw by 1 LSB at some edge pixels (on an opaque plate). Such
+// text is drawn directly. The mode is asked of the same face, rendering params and pixel size D2D uses.
+bool CompositorOverlayRaster::textDrawsAsOutline(const graphics::GraphicsPrimitive& p, float scale) {
+  const auto font = graphics::resolveDirectWriteGraphicsFont(dwriteFactory_.get(), p.font);
+  if (!font.available()) return true;  // never cache what may not draw as asked
+  UINT32 index = 0; BOOL exists = FALSE;
+  ComPtrLite<IDWriteFontFamily> family;
+  ComPtrLite<IDWriteFont> face;
+  ComPtrLite<IDWriteFontFace> fontFace;
+  if (FAILED(font.collection->FindFamilyName(font.family.c_str(), &index, &exists)) || !exists ||
+      FAILED(font.collection->GetFontFamily(index, family.put())) ||
+      FAILED(family->GetFirstMatchingFont(DWRITE_FONT_WEIGHT(p.fontWeight), DWRITE_FONT_STRETCH_NORMAL,
+          p.italic ? DWRITE_FONT_STYLE_ITALIC : DWRITE_FONT_STYLE_NORMAL, face.put())) ||
+      FAILED(face->CreateFontFace(fontFace.put())))
+    return true;
+  DWRITE_RENDERING_MODE mode = DWRITE_RENDERING_MODE_DEFAULT;
+  if (FAILED(fontFace->GetRecommendedRenderingMode(float(p.fontSize) * scale, 1.f, DWRITE_MEASURING_MODE_NATURAL,
+          textRenderingParams_.get(), &mode)))
+    return true;
+  return mode == DWRITE_RENDERING_MODE_OUTLINE;
+}
+
 bool CompositorOverlayRaster::drawCachedText(ID2D1RenderTarget* target, const graphics::GraphicsPrimitive& p, float scale,
                                              float offsetX, float offsetY) {
   const auto size = target->GetPixelSize();
@@ -737,6 +741,7 @@ bool CompositorOverlayRaster::drawCachedText(ID2D1RenderTarget* target, const gr
   compositor::PrimitiveRasterCache::Entry miss;
   const auto* entry = primitiveCache_.find(key);
   if (!entry) {
+    if (textDrawsAsOutline(p, scale)) return false;  // drawn directly: see textDrawsAsOutline
     // Pixels the aliased clip can touch (one pixel of margin either side).
     const auto& c = p.clip;
     const double left = c.x * scale + offsetX, top = c.y * scale + offsetY;
@@ -851,6 +856,16 @@ std::shared_ptr<const std::string> CompositorOverlayRaster::internedWarning(cons
   return compositor::overlayRasterFront::internedWarning(text);
 }
 
+const std::shared_ptr<const std::string>& CompositorOverlayRaster::crawlRefusalWarning(uint64_t items, uint64_t bytes, bool retained) {
+  const CrawlRefusalKey key{items, bytes, retained};
+  if (!crawlRefusal_ || !(key == crawlRefusalKey_)) {
+    crawlRefusalKey_ = key;
+    crawlRefusal_ = std::make_shared<const std::string>(compositor::overlayRasterFront::crawlBeyondBudgetReason(items, bytes) +
+                                                        (retained ? compositor::overlayRasterFront::kRetainingSuffix : ""));
+  }
+  return crawlRefusal_;
+}
+
 void CompositorOverlayRaster::setWarning(std::shared_ptr<const std::string> warning) {
   if (warning) lastWarning_.assign(*warning);  // reuses capacity: no steady-state allocation
   else lastWarning_.clear();
@@ -895,8 +910,25 @@ ID3D11ShaderResourceView* CompositorOverlayRaster::rasterOverlayTexture(
     // Bounds the atlas for layered motion AND crawls (shared with Metal).
     // The worker charges the actual atlas dimensions after layout.
     const uint64_t admissionBytes = graphics::overlayAdmissionBytes(overlay.graphicsTemplate.get(), width, height);
-    activeLease_ = cache_.findOrRequest(key, std::move(request),
-        admissionBytes + (overlay.imageUri.empty() ? 0 : 128ull * 1024 * 1024), preparationSlot);
+    // The request is charged its atlas plus 128 MiB when it carries an image; the refusal below compares that same charge.
+    const uint64_t chargedBytes = admissionBytes + (overlay.imageUri.empty() ? 0 : 128ull * 1024 * 1024);
+    // W6 fix round 2: a crawl that can never fit beside a resident graphic fails now, with its reason, instead of waiting forever.
+    // Final review I3: a crawl already on Program (a compatible prepared picture) keeps drawing that picture and the resize is
+    // refused loudly, the same way a failed scale retains the accepted raster; Program never loses it without an operator action.
+    if (overlay.graphicsTemplate && overlay.graphicsTemplate->definition &&
+        overlay.graphicsTemplate->definition->motionSummary().crawl && chargedBytes >= kPreparationBudgetBytes) {
+      lastState_ = "failed"; failedThisFrame_ = true;
+      const auto& reason = crawlRefusalWarning(graphics::crawlItemCount(*overlay.graphicsTemplate), chargedBytes, compatible);
+      if (!compatible) { activeLease_.reset(); setWarning(reason); return nullptr; }
+      activeLease_ = std::static_pointer_cast<const Cache::Result>(prepared->native);
+      activeResource_ = prepared;
+      activeDevice_ = key.device; activeSignature_ = key.signature;
+      activeContentHash_ = overlay.graphicsContentHash; activeHasContentHash_ = overlay.hasGraphicsContentHash;
+      activeWidth_ = width; activeHeight_ = height;
+      setWarning(reason);
+      return activeLease_ && activeLease_->asset ? activeLease_->asset->view.get() : nullptr;
+    }
+    activeLease_ = cache_.findOrRequest(key, std::move(request), chargedBytes, preparationSlot);
   }
   const bool failedScale = activeLease_ && !activeLease_->asset && compatible;
   const std::string scaleWarning = failedScale ? activeLease_->warning : "";

@@ -322,7 +322,7 @@ extension ShellTests {
     // ── Task 7 ───────────────────────────────────────────────────────────────
 
     static func loadTilesFixtures() -> [[String: Any]]? {
-        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+        let root = URL(fileURLWithPath: CheckoutSource.file()).deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         guard let data = try? Data(contentsOf: root.appendingPathComponent("contracts/tiles.fixtures.json")),
               let doc = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
@@ -728,7 +728,7 @@ extension ShellTests {
     // ── Task 10 ──────────────────────────────────────────────────────────────
 
     static func loadSpineFixtures() -> [[String: Any]]? {
-        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+        let root = URL(fileURLWithPath: CheckoutSource.file()).deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         guard let data = try? Data(contentsOf: root.appendingPathComponent("contracts/tiles-spine.fixtures.json")),
               let doc = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }

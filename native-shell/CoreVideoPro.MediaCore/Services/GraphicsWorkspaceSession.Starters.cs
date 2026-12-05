@@ -9,7 +9,7 @@ public sealed partial class GraphicsWorkspaceSession
     {
         if (Busy || State?.Templates.Any(t => t.TemplateId == graphic.Template.TemplateId && t.TemplateVersion == graphic.Template.TemplateVersion) != true) return;
         EndGesture(); RememberDraft();
-        SelectedId = ""; SelectedLayerId = ""; PreviewSample = "current"; CompareOriginal = false;
+        SetQuestionSamples(null); BrowseRowId = null; SelectedId = ""; SelectedLayerId = ""; PreviewSample = "current"; CompareOriginal = false;
         _undo.Clear(); _gesture = null; _draftBaseRevision = 0;
         Draft = _original = graphic.Draft;
         Status = "Try the sample privately. Add this show template when you are ready; nothing is on air.";

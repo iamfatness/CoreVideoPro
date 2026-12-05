@@ -1667,7 +1667,7 @@ extension ShellTests {
     /// carries no number, so a literal that could drift from the constants is red.
     /// Mutation: write `minWidth: 900` (or any literal size) in ShellApp (red).
     static func testFix7PopoutWindowUsesLayout() {
-        let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("ShellApp.swift")
+        let file = URL(fileURLWithPath: CheckoutSource.file()).deletingLastPathComponent().appendingPathComponent("ShellApp.swift")
         guard let source = try? String(contentsOf: file, encoding: .utf8),
               let start = source.range(of: "Window(\"Audio Mixer\""),
               let end = source.range(of: ".defaultSize(", range: start.upperBound..<source.endIndex),

@@ -120,6 +120,8 @@ public sealed partial class GraphicsShellVectorTests
             ("first-fault-wins-bad-type-then-unknown", "graphics.instance.trigger", Request("\"action\":5,\"bogus\":true")),
             ("rideTake-on-trigger", "graphics.instance.trigger", Request("\"action\":\"hide\",\"rideTake\":true")),
             ("string-with-nul", "graphics.instance.update", Request("\"target\":\"cue\",\"label\":\"a\\u0000b\"")),
+            // P3 carry-over (3): the one cross-shell check of graphics.cut.ties until Mac CI runs (GraphicsGateway.swift replays it).
+            ("cut-ties-suppress", "graphics.cut.ties", Request("\"sceneId\":\"interview\",\"suppressEntries\":true", instance: false, revision: false)),
         };
         var rows = new JsonArray();
         foreach (var (id, action, request) in cases)

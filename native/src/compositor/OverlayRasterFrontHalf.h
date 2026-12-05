@@ -33,6 +33,13 @@ namespace corevideo::compositor::overlayRasterFront {
 inline constexpr const char* kMetadataBudgetWarning = "Graphics content exceeds preparation metadata budget.";
 inline constexpr const char* kInvalidDimensionsWarning = "Invalid graphics raster dimensions.";
 inline constexpr const char* kPendingWarning = "Graphics preparation pending.";
+// W6 fix round 2: a crawl whose admission bound is at or above the whole preparation budget can never be admitted beside any
+// resident graphic. It fails at once with this code, then ":<items>:<MiB>"; the shell's GraphicsCoreReasons.Describe words it.
+inline constexpr const char* kCrawlBeyondBudgetCode = "crawl-exceeds-preparation-space";
+inline std::string crawlBeyondBudgetReason(uint64_t items, uint64_t admissionBytes) {
+  const uint64_t mib = (admissionBytes + 1024 * 1024 - 1) / (1024 * 1024);
+  return std::string(kCrawlBeyondBudgetCode) + ":" + std::to_string(items) + ":" + std::to_string(mib);
+}
 inline constexpr const char* kScalePendingWarning =
     "Graphics scale preparation pending; retaining the accepted raster.";
 inline constexpr const char* kRetainingSuffix = " Retaining the accepted raster.";

@@ -692,8 +692,10 @@ class AVFoundationEncoderSink final : public IEncoderSink {
         // open is refused loudly rather than silently cropped/padded.
         if (!entry.loggedSizeChange) {
           entry.loggedSizeChange = true;
-          entry.status.warning = "ISO " + entry.status.displayName + " (" + source.sourceId +
-                                 ") changed size " + std::to_string(frame.pixelWidth) + "x" +
+          // The source id, never the guest's name: this warning reaches the triage summary and
+          // the support bundle, where a bare name cannot be scrubbed (finalization below already
+          // names the source id).
+          entry.status.warning = "ISO " + source.sourceId + " changed size " + std::to_string(frame.pixelWidth) + "x" +
                                  std::to_string(frame.pixelHeight) + " after its writer opened at " +
                                  std::to_string(entry.writer->openedWidth()) + "x" +
                                  std::to_string(entry.writer->openedHeight()) +
@@ -707,7 +709,7 @@ class AVFoundationEncoderSink final : public IEncoderSink {
       }
       if (!ok) {
         entry.status.warning = "ISO video write failed: " + error;
-        raiseWarning("ISO " + entry.status.displayName + ": " + entry.status.warning);
+        raiseWarning("ISO " + entry.status.sourceId + ": " + entry.status.warning);
       }
       entry.status.videoFrameCount = entry.writer->videoFrameCount();
       entry.status.bytesWritten = entry.writer->bytesWritten();
@@ -737,16 +739,16 @@ class AVFoundationEncoderSink final : public IEncoderSink {
         if (!entry.departureLogged) {
           entry.departureLogged = true;
           ::corevideo::core::nativeLogf(
-                       "[recording] iso %s (%s) participant left the meeting; stem "
+                       "[recording] iso %s participant left the meeting; stem "
                        "silence-fill stopped, file ends at its last real media\n",
-                       entry.status.displayName.c_str(), source.sourceId.c_str());
+                       source.sourceId.c_str());
         }
         continue;
       }
       if (entry.departureLogged && !source.departed) {
         entry.departureLogged = false;
-        ::corevideo::core::nativeLogf("[recording] iso %s (%s) participant is back in the meeting\n",
-                     entry.status.displayName.c_str(), source.sourceId.c_str());
+        ::corevideo::core::nativeLogf("[recording] iso %s participant is back in the meeting\n",
+                     source.sourceId.c_str());
       }
       const int64_t timelineNow =
           source.timelineTimestamp100ns > 0 ? source.timelineTimestamp100ns : now100ns();
@@ -756,7 +758,7 @@ class AVFoundationEncoderSink final : public IEncoderSink {
       if (advance.silenceFrames > 0 &&
           !entry.writer->writeAudioSilence(advance.silenceFrames, advance.silencePts100ns, error)) {
         entry.status.warning = "ISO silence-fill failed: " + error;
-        raiseWarning("ISO " + entry.status.displayName + ": " + entry.status.warning);
+        raiseWarning("ISO " + entry.status.sourceId + ": " + entry.status.warning);
         continue;
       }
       if (source.frameCount > 0 && !source.pcm.empty()) {
@@ -764,7 +766,7 @@ class AVFoundationEncoderSink final : public IEncoderSink {
         if (!entry.writer->writeAudio(entry.stereoScratch.data(), source.frameCount,
                                       advance.realPts100ns, error)) {
           entry.status.warning = "ISO audio write failed: " + error;
-          raiseWarning("ISO " + entry.status.displayName + ": " + entry.status.warning);
+          raiseWarning("ISO " + entry.status.sourceId + ": " + entry.status.warning);
         }
       }
       entry.status.audioSampleCount = entry.writer->audioSampleCount();
@@ -1039,7 +1041,7 @@ class AVFoundationEncoderSink final : public IEncoderSink {
         !entry.writer->beginWriting(error)) {
       entry.failed = true;
       entry.status.warning = "ISO writer open failed: " + error;
-      raiseWarning("ISO " + entry.status.displayName + ": " + entry.status.warning);
+      raiseWarning("ISO " + entry.status.sourceId + ": " + entry.status.warning);
       return false;
     }
     entry.opened = true;

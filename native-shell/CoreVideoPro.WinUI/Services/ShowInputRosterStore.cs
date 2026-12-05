@@ -17,6 +17,8 @@ public sealed class ShowInputSlotRecord
     public string? CaptureDeviceId { get; set; }
     public string? AudioDeviceId { get; set; }
     public bool InShow { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool ExcludeFromSpeakerDirector { get; set; }
 }
 
 public sealed class ShowInputRosterSnapshot
@@ -80,6 +82,7 @@ public static class ShowInputRosterSerializer
                     ParticipantId = slot.ParticipantId,
                     CaptureDeviceId = slot.CaptureDeviceId,
                     AudioDeviceId = slot.AudioDeviceId,
+                    ExcludeFromSpeakerDirector = slot.ExcludeFromSpeakerDirector,
                     InShow = slot.InShow
                 })
                 .ToList()
@@ -167,6 +170,7 @@ public static class ShowInputRosterSerializer
             slot.CaptureDeviceId = record.CaptureDeviceId;
             slot.AudioDeviceId = record.AudioDeviceId;
             slot.InShow = record.InShow;
+            slot.ExcludeFromSpeakerDirector = record.ExcludeFromSpeakerDirector;
         }
     }
 }

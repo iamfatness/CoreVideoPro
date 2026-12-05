@@ -22,6 +22,16 @@ namespace CoreVideoPro.WinUI.Controls;
 /// active-speaker change. This avoids the per-tile CPU/swap-chain churn that fail-fasts the WinUI
 /// (CoreMessagingXP 0xc000027b).
 /// </summary>
+public sealed class TileContextMenuEventArgs(MultiviewTile tile, Windows.Foundation.Point pointInTile, MenuFlyout flyout, double tileAspect = 0) : EventArgs
+{
+    /// <summary>The tile's on-screen width / height (0 when not laid out). A pgm / pvw tile shows its scene aspect-fit inside this box.</summary>
+    public double TileAspect { get; } = tileAspect;
+    public MultiviewTile Tile { get; } = tile;
+    /// <summary>Where the menu was requested, normalised 0..1 within the tile (the Menu key passes the centre).</summary>
+    public Windows.Foundation.Point PointInTile { get; } = pointInTile;
+    public MenuFlyout Flyout { get; } = flyout;
+}
+
 public sealed partial class ShowMultiviewHost : UserControl
 {
     private static readonly Color TallyProgramColor = Color.FromArgb(255, 235, 64, 52);   // red
@@ -290,9 +300,45 @@ public sealed partial class ShowMultiviewHost : UserControl
             Source = this,
             Path = new PropertyPath(nameof(TileClickCommand))
         });
+        // The tile menu: one flyout per pooled button, created once (never per rebuild). Right-click records the pointer
+        // position for its Opening; the Menu key has no pointer, so it gets the tile centre.
+        var flyout = new MenuFlyout();
+        var pointInTile = TileCentre;
+        button.ContextRequested += (_, e) =>
+        {
+            if (Views.ContextMenuKeys.IsShiftKeyboardRequest(button, e)) { e.Handled = true; return; }
+            pointInTile = e.TryGetPosition(button, out var p) && button.ActualWidth > 0 && button.ActualHeight > 0
+                ? new Windows.Foundation.Point(Math.Clamp(p.X / button.ActualWidth, 0, 1), Math.Clamp(p.Y / button.ActualHeight, 0, 1))
+                : TileCentre;
+        };
+        flyout.Opening += (_, _) => RaiseTileMenu(button, flyout, pointInTile);
+        flyout.Closed += (_, _) => pointInTile = TileCentre;
+        button.ContextFlyout = flyout;
         _overlayButtons.Add(button);
         ClickOverlay.Children.Add(button);
         return button;
+    }
+
+    private static readonly Windows.Foundation.Point TileCentre = new(0.5, 0.5);
+
+    /// <summary>Raised when a tile's context menu is about to open. The handler fills <see cref="TileContextMenuEventArgs.Flyout"/>
+    /// (and leaves it empty for a tile with no menu, which then does not open).</summary>
+    public event EventHandler<TileContextMenuEventArgs>? TileContextMenuRequested;
+
+    private void RaiseTileMenu(Button button, MenuFlyout flyout, Windows.Foundation.Point pointInTile)
+    {
+        if (button.Tag is not MultiviewTile tile || TileContextMenuRequested is null) { flyout.Items.Clear(); return; }
+        TileContextMenuRequested.Invoke(this, new TileContextMenuEventArgs(tile, pointInTile, flyout, button.ActualHeight > 0 ? button.ActualWidth / button.ActualHeight : 0));
+    }
+
+    /// <summary>Probe hook: raises the tile-menu event for overlay button <paramref name="index"/> (the tile centre, or
+    /// <paramref name="point"/> normalised within the tile) and returns its flyout.</summary>
+    internal MenuFlyout OpenTileMenuForProbe(int index, Windows.Foundation.Point? point = null)
+    {
+        var button = _overlayButtons[index];
+        var flyout = (MenuFlyout)button.ContextFlyout;
+        RaiseTileMenu(button, flyout, point ?? TileCentre);
+        return flyout;
     }
 
     // Per-tile broadcast decorations (tally border, name label bar, audio meter), POOLED:
@@ -580,40 +626,9 @@ public sealed partial class ShowMultiviewHost : UserControl
 
     private void UpdateClock() => ClockText.Text = MultiviewOverlayFormatting.FormatClock(DateTime.Now);
 
-    // Resolves the source identity the tile-click command (PreviewMultiviewTile / BuildSoloRoute)
-    // expects: a Participant.Id of the raw participant id for Zoom, or "capture:{id}" / "media:{id}".
-    private static ParticipantSurfaceTile ToSurfaceTile(MultiviewTile tile)
-    {
-        var routingId = ResolveRoutingId(tile);
-        return new ParticipantSurfaceTile
-        {
-            IsEmpty = string.IsNullOrWhiteSpace(routingId),
-            SourceIndex = tile.Slot + 1,
-            Participant = new Participant
-            {
-                Id = routingId,
-                Name = tile.Label,
-                Role = ParticipantRole.Guest,
-                Health = FeedHealth.Live
-            }
-        };
-    }
-
-    private static string ResolveRoutingId(MultiviewTile tile)
-    {
-        if (!string.IsNullOrWhiteSpace(tile.SourceId))
-        {
-            if (tile.SourceId.StartsWith("zoom:", StringComparison.Ordinal))
-            {
-                return tile.SourceId["zoom:".Length..];
-            }
-
-            // capture:{deviceId} and media:{assetId} are already the routing identity.
-            return tile.SourceId;
-        }
-
-        return tile.ParticipantId;
-    }
+    // The source identity the tile-click command expects lives in MultiviewSurfaceTiles (shared with the Source menu).
+    private static ParticipantSurfaceTile ToSurfaceTile(MultiviewTile tile) =>
+        MultiviewSurfaceTiles.ForSource(string.IsNullOrWhiteSpace(tile.SourceId) ? tile.ParticipantId : tile.SourceId, tile.Label, tile.Slot);
 
     // ----- Drag-to-reorder (EIC rearranges the source wall) -----
 

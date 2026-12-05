@@ -155,4 +155,42 @@ inline LayerRect followTilesNameLine(const LayerRect& nameRect,
   return out;
 }
 
+// Moves a tile plate (graphics operate P4) with its tile while the wall
+// animates. The plate keeps its offset from the anchored corner (or centre,
+// on a centred axis) of the SETTLED (target) tile, applied to the sampled
+// tile. Unlike the name line, the plate is never scaled (P4 ruling 3): its
+// raster is prepared at one size, so width and height are unchanged and, for
+// at most one wall animation, a plate can overhang a tile growing in (it is
+// faded by the tile's alpha meanwhile). Allocation-free.
+inline LayerRect followTilePlate(const LayerRect& plate,
+                                 const LayerRect& targetTile,
+                                 const LayerRect& sampledTile,
+                                 const std::string& anchor) {
+  const bool left = anchor.find("left") != std::string::npos;
+  const bool right = !left && anchor.find("right") != std::string::npos;
+  const bool upper = anchor.find("upper") != std::string::npos;
+  const bool lower = !upper && anchor.find("lower") != std::string::npos;
+  LayerRect out{plate.x, plate.y, plate.width, plate.height};
+  if (!std::isfinite(sampledTile.x) || !std::isfinite(sampledTile.y) || !std::isfinite(sampledTile.width) ||
+      !std::isfinite(sampledTile.height))
+    return out;
+  if (left) {
+    out.x = sampledTile.x + (plate.x - targetTile.x);
+  } else if (right) {
+    out.x = sampledTile.x + sampledTile.width - ((targetTile.x + targetTile.width) - (plate.x + plate.width)) - plate.width;
+  } else {
+    const float offset = (plate.x + plate.width / 2.f) - (targetTile.x + targetTile.width / 2.f);
+    out.x = sampledTile.x + sampledTile.width / 2.f + offset - plate.width / 2.f;
+  }
+  if (upper) {
+    out.y = sampledTile.y + (plate.y - targetTile.y);
+  } else if (lower) {
+    out.y = sampledTile.y + sampledTile.height - ((targetTile.y + targetTile.height) - (plate.y + plate.height)) - plate.height;
+  } else {
+    const float offset = (plate.y + plate.height / 2.f) - (targetTile.y + targetTile.height / 2.f);
+    out.y = sampledTile.y + sampledTile.height / 2.f + offset - plate.height / 2.f;
+  }
+  return out;
+}
+
 }  // namespace corevideo::compositor

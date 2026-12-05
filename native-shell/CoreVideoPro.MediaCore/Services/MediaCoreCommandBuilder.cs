@@ -667,17 +667,21 @@ public static class MediaCoreCommandBuilder
     // #767: no set-caption-enabled. The shell never had a control that could send false (the
     // automation "Captions" toggle drives the caption GRAPHIC, not the core's track), so the
     // command only restated the core's default on every sync.
-    private static IEnumerable<NativeMediaCoreCommand> BuildCaptionCommands(string? captionText, string? captionSpeaker)
+    // P1 final review C1: the shell is the caption's only writer, so no text means an explicit clear. The core ignores an
+    // empty push, which left a hidden Caption row's band on Program; clear=true takes it off (idempotent in the core).
+    internal static IEnumerable<NativeMediaCoreCommand> BuildCaptionCommands(string? captionText, string? captionSpeaker)
     {
-        if (!string.IsNullOrWhiteSpace(captionText))
+        if (string.IsNullOrWhiteSpace(captionText))
         {
-            yield return Command("push-caption-cue", new Dictionary<string, object?>
-            {
-                ["text"] = captionText.Trim(),
-                ["speaker"] = captionSpeaker,
-                ["atMs"] = 0
-            });
+            yield return Command("push-caption-cue", new Dictionary<string, object?> { ["clear"] = true });
+            yield break;
         }
+        yield return Command("push-caption-cue", new Dictionary<string, object?>
+        {
+            ["text"] = captionText.Trim(),
+            ["speaker"] = captionSpeaker,
+            ["atMs"] = 0
+        });
     }
 
     public static NativeMediaCoreCommand? BuildMediaPlaybackCommand(MediaCoreProductionSyncContext context)

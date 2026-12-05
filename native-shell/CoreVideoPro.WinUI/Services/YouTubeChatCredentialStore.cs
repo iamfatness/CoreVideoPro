@@ -8,8 +8,7 @@ internal sealed class YouTubeChatCredentialStore
 {
     private readonly AtomicJsonFile _file;
 
-    public YouTubeChatCredentialStore() : this(Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "CoreVideoPro", "graphics", "social")) { }
+    public YouTubeChatCredentialStore() : this(CoreVideoPro.MediaCore.Services.CoreVideoAppData.PathOf("graphics", "social")) { }
 
     internal YouTubeChatCredentialStore(string directory) => _file = new(Path.Combine(directory, "youtube-key.json"));
 

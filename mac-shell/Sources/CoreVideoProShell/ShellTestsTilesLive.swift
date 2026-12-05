@@ -47,7 +47,7 @@ extension ShellTests {
         extras["COREVIDEO_FAKE_PRIMARY_COLORS"] = "1"
         extras["COREVIDEO_FAKE_ENGINE_FPS"] = "30"
         extras["COREVIDEO_FAKE_NO_CHURN"] = "1"
-        let bridge = MediaCoreBridge(corePath: corePath, environmentExtras: extras)
+        let bridge = MediaCoreBridge(corePath: corePath, environment: ProcessInfo.processInfo.environment.merging(extras) { $1 })
         let flag = LiveFlag()
         bridge.onStatus = { status in if case .connected = status { flag.connected = true } }
         bridge.start()
@@ -172,7 +172,7 @@ extension ShellTests {
             extras["COREVIDEO_FAKE_ENGINE_PARTICIPANTS"] = String(participants)
             extras["COREVIDEO_FAKE_ENGINE_FPS"] = "30"
             for (k, v) in extra { extras[k] = v }
-            bridge = MediaCoreBridge(corePath: core, environmentExtras: extras)
+            bridge = MediaCoreBridge(corePath: core, environment: ProcessInfo.processInfo.environment.merging(extras) { $1 })
             let flag = LiveFlag()
             bridge.onStatus = { status in if case .connected = status { flag.connected = true } }
             bridge.start()

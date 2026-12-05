@@ -13,9 +13,20 @@
     <SolidColorBrush x:Key="StudioLine2Brush" Color="#0DFFFFFF" />       <!-- line2 subtle divider -->
     <!-- Status tokens (LOAD-BEARING - encode live-production state). -->
     <SolidColorBrush x:Key="StudioLiveBrush" Color="#22C86E" />          <!-- live green -->
+    <SolidColorBrush x:Key="StudioSceneTieBrush" Color="#A78BFA" />      <!-- scene ties (P3), 4.5:1 on StudioPanelBrush -->
     <SolidColorBrush x:Key="StudioProgramBrush" Color="#E8A41F" />       <!-- pgm amber -->
     <SolidColorBrush x:Key="StudioWarningBrush" Color="#E8A41F" />       <!-- pgm alias -->
     <SolidColorBrush x:Key="StudioAirBrush" Color="#E5433F" />           <!-- air red - on-air, record -->
+    <!-- Tally fills and small-text tints (the Scenes column's PROGRAM / PREVIEW card fills; the graphics rail uses them too). -->
+    <SolidColorBrush x:Key="StudioAirTintBrush" Color="#241518" />       <!-- on-air card fill -->
+    <SolidColorBrush x:Key="StudioLiveTintBrush" Color="#12241E" />      <!-- cued / preview card fill -->
+    <SolidColorBrush x:Key="StudioAirTextBrush" Color="#F07470" />       <!-- air red for small text on dark fills, 6.2:1 on StudioAirTintBrush -->
+    <SolidColorBrush x:Key="StudioControlBrush" Color="#1A2229" />       <!-- filled control plate (Studio transport buttons) -->
+
+    <!-- A form field's header in dense panels (the graphics rail's EDIT): small, muted, not Fluent's 14 px white. -->
+    <DataTemplate x:Key="StudioFieldHeaderTemplate">
+        <TextBlock Text="{Binding}" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource StudioTextSecondaryBrush}" Margin="0,0,0,2" />
+    </DataTemplate>
 
     <!-- Design-system fonts (bundled OFL): Space Grotesk = display/UI;
          IBM Plex Mono = labels, telemetry, numeric values. -->

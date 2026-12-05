@@ -718,13 +718,18 @@ TEST(MetalProgramBufferOutputs, PgmCellShowsTheDeliveredFrameNotTheProducedOne) 
 // renderMultiview(marker) as MediaCore calls them, then delivery.
 TEST(MetalProgramBufferOutputs, AMonitorReadThatOutlivesManyDeliveriesKeepsItsSlotAndReleasesOnce) {
   BUFFERED_OR_SKIP(c, clockScope);
+  auto buffer = MetalProgramBufferTestAccess::of(*c);
   for (int s = 0; s < 3; ++s) renderTimed(*c, solidPlan("first", s == 0 ? kRed : kBlue), s, kAnchor);
   ASSERT_TRUE(gpuDone(*c, 3));
   ASSERT_TRUE(advanceAndDeliver(*c, *clockScope.clock, deadline3(0), 1));
+  ASSERT_TRUE(eventually([&] { return exportedOf(*c) == 1; }));
+  // The Monitor reader must be the only pin on delivery 1 after delivery
+  // moves on. Hold delivery 2's Display export to make the extra lease at
+  // the final delivery deterministic without protecting the reader's slot.
+  GateGuard display{MetalProgramBufferTestAccess::holdDisplayExport(*buffer)};
   GateGuard monitors{cc::stallMetalMonitorQueueForTest(*c)};
   const auto mv = c->renderMultiview(pgmMarkerPlan(), {});  // a read of sequence 1, now in flight
   ASSERT_NE(mv.iosurfaceId, 0u);
-  auto buffer = MetalProgramBufferTestAccess::of(*c);
   for (int s = 3; s <= 32; ++s) {  // 30 more slots, paced; deliveries 2..30
     if (s > 3) {
       ASSERT_TRUE(advanceAndDeliver(*c, *clockScope.clock, deadline3(s - 3), static_cast<std::uint64_t>(s) - 2));
@@ -747,6 +752,12 @@ TEST(MetalProgramBufferOutputs, AMonitorReadThatOutlivesManyDeliveriesKeepsItsSl
   for (int s = 30; s <= 32; ++s)  // the three frames still waiting
     ASSERT_TRUE(advanceAndDeliver(*c, *clockScope.clock, deadline3(s), static_cast<std::uint64_t>(s) + 1));
   EXPECT_EQ(monitorSequenceOf(*c), 33u);
+  d = c->programBufferDiagnostics();
+  EXPECT_EQ(d.displayBusy, 31u) << "deliveries 3 through 33 skipped the held export";
+  EXPECT_EQ(d.occupancy, 2) << "delivery 2's Display lease and the newest Monitor lease";
+  display.release();
+  display.release = nullptr;
+  ASSERT_TRUE(eventually([&] { return exportedOf(*c) == 2; })) << "the Display lease ended";
   d = c->programBufferDiagnostics();
   EXPECT_EQ(d.occupancy, 1) << "only the newest slot's Monitor lease is left";
   EXPECT_EQ(d.leaseOverReleases, 0u) << "released exactly once";

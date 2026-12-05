@@ -7,6 +7,31 @@ namespace CoreVideoPro.WinUI.ViewModels;
 // live in SceneWorkspaceViewModel rather than in the production controller.
 public sealed partial class StudioViewModel
 {
+    /// <summary>The Scenes page's workspace while that page exists (set by <c>SourcesPage</c>), so a menu removal shares its undo history.</summary>
+    public SceneWorkspaceViewModel? SceneWorkspace { get; set; }
+
+    /// <summary>Removes a layer from a scene's Preview draft (the Source menu's Remove from scene…). Returns null on success or the
+    /// reason it was refused. Nothing reaches Program until Take: a scene on Program is refused, and so is any scene that is not the
+    /// one in Preview (it would otherwise edit a draft the operator is not looking at).</summary>
+    public string? RemovePreviewSceneRoute(string sceneId, string routeId)
+    {
+        if (string.Equals(sceneId, ActiveSceneId, StringComparison.Ordinal)) return "On air: the scene is on Program";
+        if (!string.Equals(sceneId, PreviewSceneId, StringComparison.Ordinal)) return "Cue the scene to Preview first";
+        var workspace = SceneWorkspace;
+        var temporary = workspace is null;
+        workspace ??= new SceneWorkspaceViewModel(this);
+        try
+        {
+            var item = workspace.Items.FirstOrDefault(i => string.Equals(i.Route.Id, routeId, StringComparison.Ordinal));
+            if (item is null) return "That layer is not in the scene any more";
+            workspace.Selected = item;
+            if (!workspace.RemoveCommand.CanExecute(null)) return "That layer is locked";
+            workspace.RemoveCommand.Execute(null);
+            return null;
+        }
+        finally { if (temporary) workspace.Dispose(); }
+    }
+
     public event EventHandler? WorkspaceContentChanged;
     private void NotifyWorkspaceContentChanged()=>WorkspaceContentChanged?.Invoke(this,EventArgs.Empty);
     private Scene? _workspacePreviewScene;

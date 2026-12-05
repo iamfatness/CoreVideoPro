@@ -12,7 +12,8 @@ public sealed partial class ColorGradeEditorViewModel
     {
         var previous = _lowerThirdPreview?.Graphics;
         var next = preview.Graphics;
-        if (previous is not null && next is not null &&
+        var sameBackground = CoreVideoPro.MediaCore.Models.LowerThirdPreview.SameRehearsal(_lowerThirdPreview?.RehearsalReplace, preview.RehearsalReplace);
+        if (previous is not null && next is not null && sameBackground &&
             previous with { Fields = default, Style = default, Palette = null } == next with { Fields = default, Style = default, Palette = null } &&
             System.Text.Json.JsonElement.DeepEquals(previous.Fields, next.Fields) &&
             System.Text.Json.JsonElement.DeepEquals(previous.Style, next.Style) &&
@@ -20,7 +21,7 @@ public sealed partial class ColorGradeEditorViewModel
             return;
 
         _lowerThirdPreview = preview;
-        var keepFrame = continuous && previous is not null && next is not null &&
+        var keepFrame = continuous && sameBackground && previous is not null && next is not null &&
             previous.TemplateId == next.TemplateId && previous.TemplateVersion == next.TemplateVersion &&
             previous.Play == next.Play;
         RequestPreview(keepFrame);

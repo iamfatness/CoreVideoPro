@@ -2,6 +2,11 @@
 
 _Moved verbatim from `CLAUDE.md` (#737). Paths are relative to the repo root._
 
+- **An invalid Windows Program buffer must expire.** Startup prewarms before the
+  render worker starts. The render owner retries a failed allocation after two
+  seconds and releases its partial resources before waiting. Keep the retry and
+  Program health fact together. See `frame-alloc-failure.md`.
+
 - **Cache one D2D draw call, never a group (perf/designer-layer-cache, 2026-11-28).** On the D2D
   software target, a single draw call rasterised alone and composited back as a 1:1
   nearest-neighbour bitmap at an integer offset is byte-identical to the draw itself; two
@@ -29,12 +34,9 @@ _Moved verbatim from `CLAUDE.md` (#737). Paths are relative to the repo root._
   With no rendering params set, D2D took gamma and grayscale contrast from the PC's ClearType
   tuning (`HKCU/Software/Microsoft/Avalon.Graphics/DISPLAYn`), so on-air text weight varied by
   customer PC. `CompositorOverlayRaster.cpp` now pins grayscale params (gamma 2.2, enhanced contrast 0.5,
-  grayscale enhanced contrast 1.0). `CoreTextOverlayRaster.mm` draws text unsmoothed into an
-  offscreen layer and lifts coverage with `a*(k+1)/(a*k+1)`, k = the same 1.0
-  (`kWindowsTextGrayscaleContrast`). Line breaks and positions already matched; only edge coverage
-  differed (mean edge alpha 177 on Windows vs 120 on Mac). Changing either constant means regenerating
-  `contracts/graphics-raster-reference.json` and the Mac goldens, and rerunning
-  `GraphicsRasterParity.MacMatchesWindowsReference`.
+  grayscale enhanced contrast 1.0). The Metal compositor applies the corresponding encoded-target
+  model to an unsmoothed Core Text mask. If the pinned Windows settings change, regenerate the
+  Windows reference and Mac goldens, then rerun `GraphicsRasterParity.MacMatchesWindowsReference`.
   Baselines are snapped too: D2D's `DrawTextLayout` (no `D2D1_DRAW_TEXT_OPTIONS_NO_SNAP`) rounds each
   line's baseline to the nearest device pixel, so the Mac rounds the fill's baseline the same way. Outlines
   and shadows go through a custom text renderer with `IsPixelSnappingDisabled = TRUE` and stay unsnapped
@@ -69,11 +71,11 @@ _Moved verbatim from `CLAUDE.md` (#737). Paths are relative to the repo root._
   composites them 1:1 in device pixels inside `shadowClip`. The shadow paints outside the box, so
   `planRuns` adds `shadowClip` to the run's source or an atlas slice would cut it off, and the parity
   layout judges `shadowClip` as its own tier 1 region (`<id>.shadow`).
-  Text colour changes the coverage curve (slice 10, 2026-11-28): D2D's grayscale alpha correction
-  follows the brush, so the same glyphs carry 0.876 of the white alpha in black and 0.90 in #14213D.
-  The Mac's `a*(k+1)/(a*k+1)` lowers k only for dark text (rising to k = 1 at luma 0.45: black -0.54,
-  #14213D -0.41, `windowsTextContrastForColor`); with k = 1, dark text on light plates read 8-14%
-  heavier on the Mac, while mid and light text matches k = 1 and must keep it. Pack fonts on Windows are added to the private collection
+  Template text on Metal uses Core Text for glyph coverage, then applies the DirectWrite
+  grayscale contrast and gamma model for an encoded BGRA target. With the Windows settings
+  pinned to gamma 2.2 and grayscale contrast 1.0, the previous luminance-only curve rendered
+  some broadcast-pack text too light. Apply the paint alpha after correcting coverage to
+  preserve translucent text. Pack fonts on Windows are added to the private collection
   under their pack.json family, weight and style (`AddFontFaceReference` with properties), never the
   file's own names: Barlow Semi Condensed Regular/Bold say typographic family "Barlow" and only its
   SemiBold says "Barlow Semi Condensed", so every Barlow weight drew SemiBold until slice 10's
@@ -619,3 +621,19 @@ _Moved verbatim from `CLAUDE.md` (#737). Paths are relative to the repo root._
   `coreMutex` → `audioOutputMutex_`, and `coreMutex` → `ZoomEngineRuntime::mutex_` →
   `::sendMutex_` (never reversed). `coreMutex` holds are budgeted sub-ms outside
   sanctioned sites — `core/LockHoldGuardrail` warns (rate-capped) on violations.
+- **A WinUI `TextBox` hands line breaks back as a lone `\r`** (edit round trip, 2026-11-30). Text set
+  with `\r\n` or `\n` (or typed with Enter, `AcceptsReturn`) reads back with `\r` only. Every parser of a
+  multi-line box splits through `GraphicsTextLines.Split`: the builder's and Manage's names lists
+  (`GraphicsBuilder.ParseNamesList`) and the Custom API column mappings (`GraphicsFeedMapping.Parse`, which
+  also refuses a control character in a line). Both used to split on `\n` only: Save collapsed a names list
+  to its first name and a feed's mappings to one broken mapping.
+- **A playlist instance id belongs to a row only by an EXACT match** (`GraphicsPlayoutService.RowOf`):
+  `playlist-<row>` or `playlist-<row>-<12 hex>`. Duplicate names its copy `<id>-copy`, so a prefix match gave
+  `playlist-title-copy` to `title`, and a removed copy's leftover graphic lit the original. A leftover now has no
+  row (its own chip, still hideable). Any new code mapping an instance id back to a row must use `RowOf`; test
+  fixtures must build ids with `InstanceIdFor`.
+- **Edits of a row must keep what the form does not show.** The builder rebuilds a row from its form
+  (`GraphicsBuilder.RowFrom`); the feed, data binding, slot, ties, hidden people and per-row colours
+  are put back from the saved row (`KeepBindings`, `GraphicsTileNamesEdits.Keep`,
+  `GraphicsDesignWorkflow.PlaylistRow`). `GraphicsEditRoundTripTests` drives every row kind through
+  every operator edit path; add a kind or a path there when you add one.

@@ -36,3 +36,6 @@ mac-shell/.build-release/
 
 # SDD scratch (ledger, briefs, review packages)
 .superpowers/
+
+__pycache__/
+*.pyc

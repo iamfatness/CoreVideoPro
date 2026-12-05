@@ -1,0 +1,237 @@
+{
+ "schemaVersion": 1,
+ "templateId": "studio-hour-lower-third-2-line",
+ "templateVersion": 1,
+ "name": "Studio Hour two-line",
+ "family": "lower-third",
+ "canvas": {
+  "width": 1920,
+  "height": 1080
+ },
+ "bounds": {
+  "width": 1072,
+  "height": 238
+ },
+ "brandTokens": [
+  "brand.accent",
+  "brand.onPrimaryMuted",
+  "brand.onSecondary",
+  "brand.primary",
+  "brand.secondary"
+ ],
+ "fields": [
+  {
+   "id": "name",
+   "type": "string",
+   "default": "Ada Otieno",
+   "bindable": true,
+   "maxLength": 256,
+   "required": true
+  },
+  {
+   "id": "title",
+   "type": "string",
+   "default": "Head of Engineering, Northwind",
+   "bindable": true,
+   "maxLength": 512
+  }
+ ],
+ "layers": [
+  {
+   "id": "title-bar",
+   "type": "rect",
+   "x": 36,
+   "y": 140,
+   "width": 800,
+   "height": 62,
+   "fill": {
+    "token": "brand.primary"
+   },
+   "shadow": {
+    "color": "#00000059",
+    "dx": 0,
+    "dy": 8,
+    "blur": 15
+   },
+   "fixed": true,
+   "animations": {
+    "in": {
+     "type": "reveal",
+     "startMs": 150,
+     "durationMs": 400,
+     "easing": "expo-out",
+     "direction": "left",
+     "feather": 24
+    },
+    "out": {
+     "type": "reveal",
+     "startMs": 0,
+     "durationMs": 260,
+     "easing": "ease-in",
+     "direction": "left",
+     "feather": 24
+    }
+   }
+  },
+  {
+   "id": "name-edge",
+   "type": "rect",
+   "x": 36,
+   "y": 36,
+   "width": 940,
+   "height": 104,
+   "fill": {
+    "token": "brand.accent"
+   },
+   "shadow": {
+    "color": "#00000059",
+    "dx": 0,
+    "dy": 8,
+    "blur": 15
+   },
+   "fixed": true,
+   "animations": {
+    "in": {
+     "type": "reveal",
+     "startMs": 0,
+     "durationMs": 400,
+     "easing": "expo-out",
+     "direction": "left",
+     "feather": 24
+    },
+    "out": {
+     "type": "reveal",
+     "startMs": 0,
+     "durationMs": 260,
+     "easing": "ease-in",
+     "direction": "left",
+     "feather": 24
+    }
+   }
+  },
+  {
+   "id": "name-bar",
+   "type": "rect",
+   "x": 51,
+   "y": 36,
+   "width": 925,
+   "height": 104,
+   "fill": {
+    "token": "brand.secondary"
+   },
+   "animations": {
+    "in": {
+     "type": "reveal",
+     "startMs": 80,
+     "durationMs": 400,
+     "easing": "expo-out",
+     "direction": "left",
+     "feather": 24
+    },
+    "out": {
+     "type": "reveal",
+     "startMs": 0,
+     "durationMs": 260,
+     "easing": "ease-in",
+     "direction": "left",
+     "feather": 24
+    }
+   }
+  },
+  {
+   "id": "name-text",
+   "type": "text",
+   "x": 82,
+   "y": 60,
+   "width": 864,
+   "height": 84,
+   "text": {
+    "field": "name"
+   },
+   "font": "Barlow Condensed",
+   "fontSize": 69,
+   "fontWeight": 700,
+   "lineHeight": 1.2,
+   "color": {
+    "token": "brand.onSecondary"
+   },
+   "align": "left",
+   "maxLines": 1,
+   "overflow": "ellipsis",
+   "letterSpacing": 0.01,
+   "animations": {
+    "in": {
+     "type": "rise",
+     "startMs": 250,
+     "durationMs": 300,
+     "easing": "quint-out",
+     "distance": 10
+    },
+    "out": {
+     "type": "fade",
+     "startMs": 0,
+     "durationMs": 140,
+     "easing": "ease-in"
+    }
+   }
+  },
+  {
+   "id": "title-text",
+   "type": "text",
+   "x": 82,
+   "y": 155,
+   "width": 724,
+   "height": 40,
+   "text": {
+    "field": "title"
+   },
+   "font": "Barlow",
+   "fontSize": 34,
+   "fontWeight": 600,
+   "lineHeight": 1.2,
+   "color": {
+    "token": "brand.onPrimaryMuted"
+   },
+   "align": "left",
+   "maxLines": 1,
+   "overflow": "ellipsis",
+   "textTransform": "uppercase",
+   "letterSpacing": 0.08,
+   "animations": {
+    "in": {
+     "type": "rise",
+     "startMs": 330,
+     "durationMs": 300,
+     "easing": "quint-out",
+     "distance": 10
+    },
+    "out": {
+     "type": "fade",
+     "startMs": 0,
+     "durationMs": 140,
+     "easing": "ease-in"
+    }
+   }
+  }
+ ],
+ "animations": {
+  "in": {
+   "type": "none"
+  },
+  "out": {
+   "type": "fade",
+   "durationMs": 200,
+   "easing": "ease-in"
+  }
+ },
+ "defaultPlacement": {
+  "anchor": "lower-left",
+  "x": 70,
+  "y": -146,
+  "scale": 1
+ },
+ "metadata": {
+  "pack": "studio-hour",
+  "generator": "scripts/graphics/generate-style-packs.py"
+ }
+}

@@ -3,7 +3,10 @@
 #include "graphics/GraphicsThumbnail.h"
 #include <algorithm>
 #include <atomic>
+#include <chrono>
+#include <cstdio>
 #include <filesystem>
+#include <set>
 
 namespace corevideo::graphics {
 using rpc::Json;
@@ -25,9 +28,28 @@ std::shared_ptr<const GraphicsTemplateRegistry::Publication> GraphicsTemplateReg
   return std::atomic_load(&publication_);
 }
 bool GraphicsTemplateRegistry::requestThumbnails(const Json& palette) {
-  std::unique_lock lock(mutex_,std::try_to_lock);if(!lock.owns_lock() || stopping_) return false;
   // An empty map is the reference appearance, the same as no palette.
   const Json next = palette.isObject() && !palette.asObject().empty() ? palette : Json{};
+  if (!workerRunning_.load(std::memory_order_acquire)) {
+    // First request only: the worker thread is created under the mutex.
+    std::unique_lock lock(mutex_, std::try_to_lock);
+    if (!lock.owns_lock() || stopping_) return false;
+    startWorkerLocked();
+  }
+  // Never the registry mutex once the worker runs: the worker holds it for every
+  // publish (each pack it loads, each thumbnail it renders), so a try-lock here
+  // refused ordinary palette changes as template-library-busy. The newest
+  // palette waits in this mailbox (its own short lock) and the worker applies it.
+  { std::lock_guard request(requestMutex_); requestedPalette_ = next; }
+  thumbnailRequestDirty_.store(true, std::memory_order_release);
+  // A notify lost while the worker holds the mutex is covered by its bounded wait.
+  wake_.notify_one();
+  return true;
+}
+void GraphicsTemplateRegistry::applyThumbnailRequestLocked() {
+  if (!thumbnailRequestDirty_.exchange(false, std::memory_order_acq_rel)) return;
+  Json next;
+  { std::lock_guard request(requestMutex_); next = requestedPalette_; }
   const bool recolour = next.stringify() != thumbnailPalette_.stringify();
   if (recolour) {
     thumbnailPalette_ = next; ++thumbnailPaletteRevision_;
@@ -35,10 +57,38 @@ bool GraphicsTemplateRegistry::requestThumbnails(const Json& palette) {
     for (auto it = thumbnails_.begin(); it != thumbnails_.end();)
       it = definitions_.count(it->first) ? thumbnails_.erase(it) : std::next(it);
   }
-  if(thumbnailsRequested_ && !recolour) return true;
-  thumbnailsRequested_=thumbnailsPending_=true;
+  if (thumbnailsRequested_ && !recolour) return;
+  thumbnailsRequested_ = thumbnailsPending_ = true;
   if (recolour) publishLocked();
-  if(!worker_.joinable()) worker_=std::thread([this]{run();});wake_.notify_one();return true;
+}
+void GraphicsTemplateRegistry::startWorkerLocked() {
+  if (worker_.joinable()) return;
+  worker_ = std::thread([this] { run(); });
+  workerRunning_.store(true, std::memory_order_release);
+}
+std::string GraphicsTemplateRegistry::requestInstanceThumbnail(GraphicsInstanceThumbnails::Job job) {
+  if (!workerRunning_.load(std::memory_order_acquire)) {
+    // First request only: the worker thread is created under the mutex.
+    std::unique_lock lock(mutex_, std::try_to_lock);
+    if (!lock.owns_lock() || stopping_) return "template-library-busy";
+    startWorkerLocked();
+  }
+  // No registry mutex: the cache is thread-safe and below the registry in lock order.
+  const auto result = instanceThumbnails_.submit(std::move(job));
+  if (result == "thumbnail-queue-full") return result;
+  // The worker publishes the pending/cached entry; the caller never builds a
+  // publication. A notify lost while the worker holds the mutex is covered by
+  // the worker's bounded wait.
+  instanceThumbnailsDirty_.store(true, std::memory_order_release);
+  wake_.notify_one();
+  return result;
+}
+std::string GraphicsTemplateRegistry::retainInstanceThumbnails(const std::set<std::string>& subjectIds) {
+  instanceThumbnails_.retain(subjectIds);
+  // A worker that is not running yet has published no row thumbnails to prune.
+  instanceThumbnailsDirty_.store(true, std::memory_order_release);
+  wake_.notify_one();
+  return "thumbnail-subjects-retained";
 }
 bool GraphicsTemplateRegistry::loadBuiltInPacks(const std::string& dir) {
   if (dir.empty() || dir.size() > 2048 || dir.find('\0') != std::string::npos) return false;
@@ -48,7 +98,7 @@ bool GraphicsTemplateRegistry::loadBuiltInPacks(const std::string& dir) {
   job->state = "queued"; job->builtInPacks = dir;
   // Not an operator install: never in history_/templateInstalls, never refused as busy.
   jobs_.push_back(job);
-  if (!worker_.joinable()) worker_ = std::thread([this] { run(); });
+  startWorkerLocked();
   wake_.notify_one();
   return true;
 }
@@ -98,29 +148,131 @@ std::string GraphicsTemplateRegistry::admit(std::shared_ptr<Job> job) {
     history_.pop_front();
   }
   history_.push_back(job); jobs_.push_back(job);
-  if (!worker_.joinable()) worker_ = std::thread([this] { run(); });
+  startWorkerLocked();
   wake_.notify_one();
   return "template-install-queued";
 }
+namespace {
+// Structural equality with a shared-lease fast path: unchanged rows reuse the
+// document's own subtrees and the stored thumbnail, so most comparisons stop at
+// a pointer check.
+bool sameJson(const Json& a, const Json& b) {
+  const auto& left = a.value();
+  const auto& right = b.value();
+  if (left.index() != right.index()) return false;
+  switch (left.index()) {
+    case 0: return true;
+    case 1: return std::get<bool>(left) == std::get<bool>(right);
+    case 2: return std::get<double>(left) == std::get<double>(right);
+    case 3: {
+      const auto& x = std::get<Json::StringValue>(left);
+      const auto& y = std::get<Json::StringValue>(right);
+      return x == y || (x && y && *x == *y);
+    }
+    case 4: {
+      const auto& x = std::get<Json::ArrayValue>(left);
+      const auto& y = std::get<Json::ArrayValue>(right);
+      if (x == y) return true;
+      if (!x || !y || x->size() != y->size()) return false;
+      for (size_t i = 0; i < x->size(); ++i) if (!sameJson((*x)[i], (*y)[i])) return false;
+      return true;
+    }
+    default: {
+      const auto& x = std::get<Json::ObjectValue>(left);
+      const auto& y = std::get<Json::ObjectValue>(right);
+      if (x == y) return true;
+      if (!x || !y || x->size() != y->size()) return false;
+      for (auto i = x->begin(), j = y->begin(); i != x->end(); ++i, ++j)
+        if (i->first != j->first || !sameJson(i->second, j->second)) return false;
+      return true;
+    }
+  }
+}
+}  // namespace
+
 void GraphicsTemplateRegistry::publishLocked() {
   auto publication = std::make_shared<Publication>();
-  Json::Array catalog, installs;
+  using Key = std::pair<std::string, int>;
+  std::vector<std::pair<Key, Json>> built;
+  Json::Array installs;
   const auto thumbnail=[&](const std::pair<std::string,int>& key)->Json {const auto found=thumbnails_.find(key);return found==thumbnails_.end()?Json::Object{{"state",thumbnailsRequested_?"pending":"not-requested"}}:found->second;};
   for (const auto& preset : {"compact-solid", "minimal-accent", "broadcast"})
-    catalog.emplace_back(Json::Object{{"templateId", preset}, {"templateVersion", 1}, {"name", preset}, {"family", "lower-third"}, {"runtime", "compatibility"},{"thumbnail",thumbnail({preset,1})}});
+    built.emplace_back(Key{preset, 1}, Json::Object{{"templateId", preset}, {"templateVersion", 1}, {"name", preset}, {"family", "lower-third"}, {"runtime", "compatibility"},{"thumbnail",thumbnail({preset,1})}});
   for (const auto& [key, definition] : definitions_) {
+    // The row IS the exact package document plus the core's own keys below
+    // (runtime, thumbnail, packageRoot, pack, builtIn, tileName, plateAdmissionBytes, manifestHash),
+    // sent once. A document may not carry any of those keys, so the shells
+    // rebuild the exact document for save/export by dropping exactly them (P4
+    // final review I3: the old duplicate `definition` copy doubled every
+    // graphics reply). Keep the shells' key lists in step when adding a key.
     auto row = definition->document().asObject(); row["runtime"] = "declarative";
-    // Exact package document for save/export. Typed UI descriptors cannot
-    // reconstruct omitted defaults or round-trip arbitrary metadata faithfully.
-    row["definition"] = definition->document();
     row["thumbnail"]=thumbnail(key);
     const auto origin = origins_.find(key); if (origin != origins_.end()) row["packageRoot"] = origin->second;
     // Built-in style pack templates (slice 11) say which pack they belong to.
     if (const auto pack = packKeys_.find(key); pack != packKeys_.end()) { row["pack"] = pack->second; row["builtIn"] = true; }
+    // Smart tile names (P4): a tile-name template says which variant it is.
+    if (const auto* metadata = definition->document().get("metadata"); metadata && metadata->isObject())
+      if (const auto variant = metadata->getString("tileName"); variant == "full" || variant == "compact") {
+        row["tileName"] = variant;
+        // W3 3.2: what the preparation cache admits this plate with at its own bounds (a 1920x1080 canvas), so the shell's
+        // 16 + 16 budget check uses the measured figure. Computed once per definition (cached by its hash) on the publishing (package) thread from the loaded
+        // definition, never on the render thread; the row is cached, so it is not recomputed until the row changes.
+        auto& cached = plateBytes_[key];
+        if (cached.second == 0 || cached.first != definition->hash()) {
+          GraphicsTemplateInput input; input.definition = definition;
+          cached = {definition->hash(), overlayAdmissionBytes(&input, int(definition->width()), int(definition->height()))};
+          ++plateComputations_;
+        }
+        row["plateAdmissionBytes"] = double(cached.second);
+      }
     std::string hash; static constexpr char hex[] = "0123456789abcdef";
     for (auto byte : definition->hash()) { hash += hex[byte >> 4]; hash += hex[byte & 15]; }
-    row["manifestHash"] = std::move(hash); catalog.emplace_back(std::move(row));
+    row["manifestHash"] = std::move(hash); built.emplace_back(key, Json(std::move(row)));
   }
+  // F.0: a row keeps the revision at which it last changed; any added, changed
+  // or removed row moves templatesRevision. Publishes that change no row (row
+  // thumbnails, install progress) keep the previous catalog leases as they are.
+  auto rows = std::make_shared<std::map<Key, Publication::CatalogRow>>();
+  const uint64_t next = templatesRevision_ + 1;
+  bool changed = !catalogRows_ || catalogRows_->size() != built.size();
+  for (auto& [key, row] : built) {
+    const Publication::CatalogRow* old = nullptr;
+    if (catalogRows_) if (const auto found = catalogRows_->find(key); found != catalogRows_->end()) old = &found->second;
+    if (old && sameJson(old->row, row)) rows->emplace(key, *old);
+    else { changed = true; rows->emplace(key, Publication::CatalogRow{std::move(row), next}); }
+  }
+  const auto previous = std::atomic_load(&publication_);
+  if (!changed && previous) {
+    publication->catalog = previous->catalog; publication->catalogSummary = previous->catalogSummary;
+    publication->catalogDefaultVersionSummary = previous->catalogDefaultVersionSummary;
+    publication->catalogRows = previous->catalogRows;
+  } else {
+    templatesRevision_ = next;
+    Json::Array catalog, summary, defaultVersionSummary;
+    // Task 8.2: a summary row never says builtIn: true. The snapshot's templatePacks lists every ready pack's template ids, and a
+    // pack template is the only built-in row, so the shell reads "built in" from that list. Only the rare row that list would
+    // misname, another version of a pack template's id (an operator import), says builtIn: false. This keeps the summary, which
+    // rides every opted-in reply, about 15 B a pack row smaller (GraphicsTemplateCatalogFetch.SummarySnapshotBench).
+    std::set<std::string> packIds;
+    for (const auto& [packKeyEntry, _] : packKeys_) packIds.insert(packKeyEntry.first);
+    for (const auto& item : built) {
+      const auto& key = item.first;
+      const auto& entry = rows->at(key);
+      catalog.push_back(entry.row);
+      Json::Object brief{{"templateId", key.first}, {"templateVersion", key.second}, {"revision", double(entry.revision)}};
+      if (!packKeys_.count(key) && packIds.count(key.first)) brief["builtIn"] = false;
+      if (const auto tileName = entry.row.getString("tileName"); !tileName.empty()) brief["tileName"] = tileName;
+      if (const auto* bytes = entry.row.get("plateAdmissionBytes")) brief["plateAdmissionBytes"] = *bytes;
+      summary.emplace_back(brief);
+      // Only clients that advertise the implicit v1 convention receive this shape.
+      if (key.second == 1) brief.erase("templateVersion");
+      defaultVersionSummary.emplace_back(std::move(brief));
+    }
+    publication->catalog = std::move(catalog); publication->catalogSummary = std::move(summary);
+    publication->catalogDefaultVersionSummary = std::move(defaultVersionSummary);
+    catalogRows_ = rows; publication->catalogRows = std::move(rows);
+  }
+  publication->templatesRevision = templatesRevision_;
   for (const auto& job : history_) {
     Json::Object row{{"clientId", job->client}, {"requestId", job->request}, {"state", job->state}, {"reason", job->reason}};
     // A pack install names its folder and, on failure, the first lint problem.
@@ -128,11 +280,29 @@ void GraphicsTemplateRegistry::publishLocked() {
     if (!job->detail.empty()) row["detail"] = job->detail;
     installs.emplace_back(std::move(row));
   }
-  publication->definitions = definitions_; publication->catalog = std::move(catalog); publication->installs = std::move(installs);
+  publication->definitions = definitions_; publication->installs = std::move(installs);
   publication->packs = packs_;
+  publication->instanceThumbnails = instanceThumbnails_.snapshot(&publication->instanceThumbnailsRevision);
   publication->thumbnailPalette = Json::Object{{"revision", double(thumbnailPaletteRevision_)}, {"palette", thumbnailPalette_}};
   publication->encodedAssetBytes = assetBytes_; publication->documentBytes = documentBytes_;
   std::atomic_store(&publication_, std::shared_ptr<const Publication>(std::move(publication)));
+}
+GraphicsTemplateRegistry::CatalogFetch GraphicsTemplateRegistry::fetchCatalog(const std::vector<std::pair<std::string, int>>& keys) const {
+  CatalogFetch out;
+  // The published lease only: no registry mutex, no copy of a document.
+  const auto publication = poll();
+  if (!publication || !publication->catalogRows) return out;
+  out.revision = publication->templatesRevision;
+  const auto& rows = *publication->catalogRows;
+  std::set<std::pair<std::string, int>> seen;
+  for (const auto& key : keys) {
+    if (seen.size() == kMaxCatalogFetch) break;
+    if (!seen.insert(key).second) continue;
+    if (const auto found = rows.find(key); found != rows.end())
+      out.rows.push_back({key.first, key.second, found->second.revision, found->second.row});
+    else out.missing.push_back(key);
+  }
+  return out;
 }
 std::shared_ptr<const GraphicsTemplate> GraphicsTemplateRegistry::prepare(const std::string& manifest, const std::string& packageRoot,
     std::map<std::string, std::shared_ptr<const std::vector<uint8_t>>>& newAssets, uint64_t& addedBytes, std::string& error) {
@@ -185,23 +355,44 @@ void GraphicsTemplateRegistry::run() {
     std::map<std::pair<std::string,int>,std::shared_ptr<const GraphicsTemplate>> thumbnailWork;
     Json thumbnailPalette; uint64_t thumbnailRevision = 0;
     {
-      std::unique_lock lock(mutex_); wake_.wait(lock, [&] { return stopping_ || !jobs_.empty() || thumbnailsPending_; });
+      std::unique_lock lock(mutex_);
+      const auto ready = [&] {
+        return stopping_ || !jobs_.empty() || thumbnailsPending_ || thumbnailRequestDirty_.load(std::memory_order_acquire) ||
+            instanceThumbnailsDirty_.load(std::memory_order_acquire) || instanceThumbnails_.hasWork();
+      };
+      // Row and library thumbnail requests are admitted without this mutex, so
+      // their notify can race the predicate; a bounded wait re-checks within 100 ms.
+      while (!ready()) wake_.wait_for(lock, std::chrono::milliseconds(100));
       if (stopping_) return;
+      applyThumbnailRequestLocked();
+      if (instanceThumbnailsDirty_.exchange(false, std::memory_order_acq_rel)) publishLocked();
       if(thumbnailsPending_) {
         thumbnailsPending_=false;
         thumbnailPalette=thumbnailPalette_; thumbnailRevision=thumbnailPaletteRevision_;
         for(const auto& preset:{"compact-solid","minimal-accent","broadcast"}) if(!thumbnails_.contains({preset,1})) thumbnailWork[{preset,1}]={};
         for(const auto& item:definitions_) if(!thumbnails_.contains(item.first)) thumbnailWork.emplace(item);
-      } else {job = jobs_.front(); jobs_.pop_front(); job->state = "validating"; publishLocked();}
+      } else if (!jobs_.empty()) {job = jobs_.front(); jobs_.pop_front(); job->state = "validating"; publishLocked();}
     }
     if(!job) {
       for(const auto& [key,definition]:thumbnailWork) {
         auto result=renderGraphicsThumbnail(key.first,definition,definition?thumbnailPalette:Json{});
         if(definition && result.isObject()) {auto row=result.asObject();row["paletteRevision"]=double(thumbnailRevision);result=std::move(row);}
         std::lock_guard lock(mutex_);if(stopping_) return;
+        applyThumbnailRequestLocked();
         // A newer palette arrived mid-pass: drop this render; the pending pass redraws in it.
         if(definition && thumbnailRevision!=thumbnailPaletteRevision_) break;
         thumbnails_[key]=std::move(result);publishLocked();
+      }
+      // Row thumbnails (P2) after library thumbnails: render off every lock,
+      // then complete and publish. Install jobs wait at most one render each.
+      while (auto work = instanceThumbnails_.takeWork()) {
+        // Over 32 KiB at 256x144: re-rendered smaller (one fetch reply carries up to 16 ready PNGs).
+        const auto png = GraphicsInstanceThumbnails::renderWithinCap([&](int width, int height) {
+          return renderGraphicsInstanceThumbnail(work->input, work->appearance, work->name, work->title, width, height);
+        });
+        std::lock_guard lock(mutex_); if (stopping_) return;
+        instanceThumbnails_.complete(work->key, png); publishLocked();
+        if (!jobs_.empty() || thumbnailsPending_ || thumbnailRequestDirty_.load(std::memory_order_acquire)) break;
       }
       continue;
     }
@@ -211,7 +402,8 @@ void GraphicsTemplateRegistry::run() {
     std::string packageRoot = job->packageRoot;
     if (job->packRoot.empty()) manifests.push_back(job->manifest);
     else {
-      // The full pack lint runs first; a pack with any problem installs nothing.
+      // The full pack lint runs first; a pack with any problem installs nothing (a tile name band problem leaves out only the
+      // tile name pair, Task 8.1 fix round 1).
       GraphicsPackManifest pack;
       if (!graphicsPackInstallManifests(job->packRoot, manifests, detail) ||
           !readGraphicsPackManifest(job->packRoot, pack, detail)) { error = "graphics-pack-invalid"; manifests.clear(); }
@@ -276,9 +468,9 @@ void GraphicsTemplateRegistry::loadPacks(const std::string& dir) {
   for (const auto& folder : folders) {
     GraphicsPackManifest pack;
     std::vector<std::string> manifests;
-    std::string error, detail;
+    std::string error, detail, tileNamesRejected;
     // The same lint and loader an operator pack install runs (off every lock).
-    if (!graphicsPackInstallManifests(folder, manifests, detail) || !readGraphicsPackManifest(folder, pack, detail)) error = "graphics-pack-invalid";
+    if (!graphicsPackInstallManifests(folder, manifests, detail, &tileNamesRejected) || !readGraphicsPackManifest(folder, pack, detail)) error = "graphics-pack-invalid";
     std::vector<std::shared_ptr<const GraphicsTemplate>> definitions;
     std::map<std::string, std::shared_ptr<const std::vector<uint8_t>>> newAssets;
     uint64_t addedBytes = 0;
@@ -292,6 +484,8 @@ void GraphicsTemplateRegistry::loadPacks(const std::string& dir) {
     }
     std::lock_guard lock(mutex_);
     if (stopping_) return;
+    // A palette requested while packs load applies now, not after the last pack.
+    applyThumbnailRequestLocked();
     for (const auto& definition : definitions) {
       if (!error.empty()) break;
       const auto key = std::make_pair(definition->id(), definition->version());
@@ -321,6 +515,11 @@ void GraphicsTemplateRegistry::loadPacks(const std::string& dir) {
     Json::Object status{{"id", id}, {"name", pack.name}, {"genre", pack.genre}, {"version", pack.version},
         {"state", error.empty() ? "ready" : "invalid"}, {"templates", std::move(ids)}};
     if (!error.empty()) status["detail"] = detail.empty() ? error : detail;
+    // Task 8.1 fix round 1 (M1): the pack is ready without its tile name pair; say why.
+    if (error.empty() && !tileNamesRejected.empty()) {
+      status["tileNamesRejected"] = tileNamesRejected;
+      std::fprintf(stderr, "graphics pack %s: tile name plates rejected: %s\n", id.c_str(), tileNamesRejected.c_str());
+    }
     packs_.erase(std::remove_if(packs_.begin(), packs_.end(), [&](const Json& row) { return row.getString("id") == id; }), packs_.end());
     packs_.emplace_back(std::move(status));
     publishLocked();

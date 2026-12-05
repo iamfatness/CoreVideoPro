@@ -12,6 +12,9 @@ public static class StarterSceneFactory
         // (Speaker + Slides, Panel, Closing) can be made again from New scene.
         var (name, layout) = template switch
         {
+            "follow-speaker" => ("Active speaker", "host-focus"),
+            "share-speaker" => ("Zoom share + active speaker", "speaker-slides"),
+            "host-speaker" => ("Host + active speaker", "two-up"),
             "two-person" => ("Two people", "two-up"),
             "screen-presenter" => ("Screen + presenter", "speaker-slides"),
             "tiles" => ("CoreVideo Tiles", "dynamic-gallery"),
@@ -31,6 +34,16 @@ public static class StarterSceneFactory
         var routes = scene.DynamicGallery is null
             ? SceneRoutingService.GetStarterRoutes(scene).Select(route => route.Clone()).ToList()
             : new List<SourceRoute>();
+        if (template is "follow-speaker" or "share-speaker")
+        {
+            routes[0].Mode = SourceRouteMode.ActiveSpeaker;
+            routes[0].ShowInputSlotNumber = null;
+        }
+        if (template == "host-speaker")
+        {
+            routes[1].Mode = SourceRouteMode.ActiveSpeaker;
+            routes[1].ShowInputSlotNumber = null;
+        }
         SceneCanvasLayoutService.EnsureCanvasRects(routes, layout);
         return (scene, routes);
     }

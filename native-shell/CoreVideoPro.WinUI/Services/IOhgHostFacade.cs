@@ -31,6 +31,10 @@ public interface IOhgHostFacade
     /// assigned.</summary>
     bool SetInputDisplayName(int slot, string name);
 
+    /// <summary>P4 ruling 11: set the Show Input's Sources secondary line (the title Tile names and lower thirds read) from a nameplate's
+    /// location; a blank title clears it. False when the slot is not assigned.</summary>
+    bool SetInputTitle(int slot, string title);
+
     /// <summary>Does a scene with this id exist right now?</summary>
     bool SceneExists(string sceneId);
 
@@ -54,8 +58,11 @@ public interface IOhgHostFacade
     /// <summary>Is this a transition the shell can perform?</summary>
     bool IsKnownTransition(string transition);
 
-    /// <summary>Set the on-air caption text (empty clears it). The caption speaker is untouched.</summary>
-    void SetCaption(string text);
+    /// <summary>P1 Task 12: the show engine's current data for a feed row (<c>ohg.question</c> / <c>ohg.headline</c>), as the
+    /// row's template fields (<c>name</c>, <c>title</c>). DATA ONLY: never shows, hides or touches Program. (The question waits
+    /// for the operator's approval; headline text on an on-air row waits for Update.) There is deliberately no show/hide
+    /// member: visibility is changed only by explicit actions the shell routes to the rows (fix round 1).</summary>
+    void OfferFeedData(string feed, IReadOnlyDictionary<string, string> fields);
 
     /// <summary>Publish one operator-visible status line (the shell's <c>CommandStatus</c>).
     /// This is TEXT, not show state — the adapter is allowed to call it in shadow mode.</summary>

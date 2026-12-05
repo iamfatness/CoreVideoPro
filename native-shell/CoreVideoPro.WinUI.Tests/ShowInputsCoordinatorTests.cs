@@ -797,6 +797,61 @@ public sealed class ShowInputsCoordinatorTests
     }
 
     [Fact]
+    public void OnlyConfirmedCamerasTakeFreeInputsOnJoinOrReapply()
+    {
+        var (coordinator, host) = Build();
+        host.AutomationAutoAssignInputsEnabled = true;
+        var roster = Enumerable.Range(0, ShowInputRosterService.MaxAutoAssignedZoomSlots)
+            .Select(i => new RawParticipantEvent { UserId = $"off{i}", DisplayName = "Listener", VideoOn = false })
+            .Append(new RawParticipantEvent { UserId = "share", DisplayName = "Slides", SharingScreen = true })
+            .Append(new RawParticipantEvent { UserId = "cam", DisplayName = "Guest", VideoOn = true, NetworkQuality = "low" })
+            .ToList();
+
+        void Apply()
+        {
+            var participants = LiveProductionSync.MapRawParticipants(roster);
+            host.RoomParticipantsForInputs = ParticipantMapper.ToParticipants(participants);
+            coordinator.SyncShowInputsFromMeeting(participants);
+        }
+        string?[] Assigned() => host.ShowInputs.Where(s => s.Kind == ShowInputKind.ZoomParticipant)
+            .Select(s => s.ParticipantId).ToArray();
+
+        Apply();
+        Assert.Equal(new[] { "cam" }, Assigned());
+        Assert.Contains(host.RoomParticipantsForInputs, p => p.Id == "share" && p.IsScreenSharing);
+        coordinator.ReapplyShowInputAutoAssign();
+        Assert.Equal(new[] { "cam" }, Assigned());
+
+        roster[0] = new RawParticipantEvent { UserId = "off0", DisplayName = "Listener", VideoOn = true };
+        Apply();
+        Assert.Equal(new[] { "cam", "off0" }, Assigned());
+        roster[0] = new RawParticipantEvent { UserId = "off0", DisplayName = "Listener", VideoOn = false };
+        Apply();
+        Assert.Equal(new[] { "cam", "off0" }, Assigned());
+        coordinator.UnassignShowInput(coordinator.ShowInputEditors.Single(e => e.ParticipantId == "off0"));
+        roster[0] = new RawParticipantEvent { UserId = "off0", DisplayName = "Listener", VideoOn = true };
+        Apply();
+        Assert.Equal(new[] { "cam" }, Assigned());
+    }
+
+    [Fact]
+    public void ReplacedManualCameraOffGuestStaysUnassignedWhenCameraComesOn()
+    {
+        var (coordinator, host) = Build();
+        host.AutomationAutoAssignInputsEnabled = true;
+        var off = Context("p1") with { HealthLabel = "video-off" };
+        host.RoomParticipantsForInputs = [ParticipantMapper.ToParticipant(off)];
+        coordinator.SyncShowInputsFromMeeting([off]);
+        Assert.All(host.ShowInputs, slot => Assert.Equal(ShowInputKind.Unassigned, slot.Kind));
+
+        coordinator.ShowInputEditors[0].SelectedUnifiedSourceId = "zoom:p1";
+        Assert.Equal("p1", host.ShowInputs[0].ParticipantId);
+        coordinator.UnassignShowInput(coordinator.ShowInputEditors[0]);
+        coordinator.SyncShowInputsFromMeeting([Context("p1")]);
+        Assert.All(host.ShowInputs, slot => Assert.Equal(ShowInputKind.Unassigned, slot.Kind));
+    }
+
+    [Fact]
     public void ReapplyAutoAssign_Disabled_DoesNotAssignFreeSlots()
     {
         var (coordinator, host) = Build();
@@ -841,10 +896,9 @@ public sealed class ShowInputsCoordinatorTests
         var (coordinator, host) = Build();
         host.AutomationAutoAssignInputsEnabled = true;
 
-        // Fill every slot, so the slot the operator clears is the FIRST free one -
-        // the only arrangement that can reproduce the defect.
+        // Fill the Zoom budget. Slot 4 will be reserved and slot 9 will be free.
         host.RoomParticipantsForInputs = Enumerable
-            .Range(0, host.ShowInputs.Count)
+            .Range(0, ShowInputRosterService.MaxAutoAssignedZoomSlots)
             .Select(index => new Participant { Id = $"p{index}", Name = $"Guest {index}" })
             .ToList();
         coordinator.ReapplyShowInputAutoAssign();
@@ -857,7 +911,6 @@ public sealed class ShowInputsCoordinatorTests
 
         // A newcomer joins while everyone else stays.
         var roster = host.RoomParticipantsForInputs
-            .Where(participant => participant.Id != evictedId)
             .Select(participant => Context(participant.Id))
             .Append(Context("p-newcomer"))
             .ToList();
@@ -867,7 +920,8 @@ public sealed class ShowInputsCoordinatorTests
         var slot4 = host.ShowInputs.First(s => s.SlotNumber == 4);
         Assert.Equal(ShowInputKind.Unassigned, slot4.Kind);
         Assert.Null(slot4.ParticipantId);
-        Assert.DoesNotContain(host.ShowInputs, slot => slot.ParticipantId == "p-newcomer");
+        Assert.DoesNotContain(host.ShowInputs, slot => slot.ParticipantId == evictedId);
+        Assert.Equal("p-newcomer", host.ShowInputs.Single(s => s.SlotNumber == 9).ParticipantId);
     }
 
     // Owner ruling: sticky until the MEETING ROSTER EMPTIES - not for the app session.
@@ -1325,6 +1379,7 @@ public sealed class ShowInputsCoordinatorTests
         public event Action<ProgramSharedTexture>? PreviewSharedTextureReceived;
         public event Action<ParticipantSharedTexture>? ParticipantSharedTextureReceived;
         public event Action<MultiviewSharedTexture>? MultiviewSharedTextureReceived;
+        public event Action<GraphicsKeyPreviewSharedTexture>? GraphicsKeyPreviewSharedTextureReceived;
 #pragma warning restore CS0067
 
         public void ConfigureZoomSpineSync(Func<CancellationToken, Task<Dictionary<string, object?>>>? payloadFactory) { }

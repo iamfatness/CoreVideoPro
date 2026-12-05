@@ -13,6 +13,63 @@ This is a release exclusion, not completion of the deferred director's acceptanc
 |---|---|---|
 | 1 | [#1203](https://github.com/iamfatness/CoreVideoPro/issues/1203) | Record Windows Zoom camera ISOs at the applied camera size from the start. Decode a 360p → 1080p → 360p take to verify the 1080p file retains HD detail when delivered. |
 
+## Graphics 1.3.0 final QA intake
+
+| Unranked intake | Finding and acceptance |
+|---|---|
+| [#1347](https://github.com/iamfatness/CoreVideoPro/issues/1347) | Verify live Zoom speaker holds, release and host exclusion through the installed Windows shell. Preserve speaker and share observations across roster refreshes. |
+| [#1350](https://github.com/iamfatness/CoreVideoPro/issues/1350) | Reshape a question look, save to its original playlist row and verify the named Studio playout path. |
+| [#1354](https://github.com/iamfatness/CoreVideoPro/issues/1354) | Build a graphic, publish its operator fields, rehearse it against the scene and test the question queue before taking the intended row. |
+| Crowd-shot graphics composition | In the Studio Hour rehearsal, the crawl covered the bottom-row Tile names and Q&A covered two camera tiles. Check combined graphics in Studio Preview and provide a clear safe placement or overlap cue. Confirm the full crawl tag and long names at the wall size. |
+| Compact Manage identity and Studio fold | At a narrow Manage width, keep the row name readable alongside its tie, stacking and slot settings. Compare a 1,360 × 768 Studio viewport with three people against the current Show-tile fold. |
+| Q&A Only in tie with no text | Keep a blank local Q&A off Program when entering a tied scene. Cover initial arming, saved instances, clearing a previously armed draft, and already-aired or cued content. |
+| Q&A paste corrections | Retain rejected lines after a partial paste, highlight spreadsheet tabs or invalid control characters, and return line numbers as data rather than depending on display copy. |
+| Layout Q&A pointer | Validate all layout inputs before loading a queued question; on refusal, preserve the current pointer and waiting order. Measure the extra library lookup on Cue before optimizing OHG wrappers. |
+| Pack reinstall and count checks | After a failed pack reinstall, converge native and shell pack readiness. Prove an empty pack fixture fails the native pack count tests. |
+| Large-text font fallback | Compare cached and uncached large mixed-script text at scale 1 and 4K. Profile the outline decision before memoizing it. |
+| Graphics QA lifecycle | Make crawl import window-scoped if a second import surface is added, dispose the probe OHG view model, and verify persistent fields when testing old show files. |
+
+## Graphics 1.3.0 carry-overs — December 2 (PR #1285, unranked intake)
+
+The 1.3.0 final review (`feat/graphics-operate`, `.superpowers/sdd/2026-11-30-graphics-130-completion/final-review.md`) triaged
+these to BACKLOG; the final fix wave fixed every must-fix row. No GitHub issue is filed yet: the owner ranks them and an issue
+follows. Mac rows are parity work ruled out of scope for 1.3.0 (Mac UI is a non-goal of the 1.3.0 spec).
+
+| Unranked intake | Finding |
+|---|---|
+| Mac parity: picture rail | The Mac shell has no Studio graphics rail (W4 Direction A: ON AIR key preview, FOR THIS SHOT, SHOW picture tiles, BRANDING, DATA, SHOT LAYOUTS, EDIT). |
+| Mac parity: designed tile names | Design tile names… (the linked full/compact pair, Save to Tile names, the plate budget) and solo-shot names are Windows-only. |
+| Mac parity: key preview | The Metal core reports the key preview `unsupported`; the leased graphics-only key picture is D3D11 only. |
+| Mac parity: FTB second press and respawn | Swift `AppModel.performProgramBlackout` pre-reads with an empty `media-core-sync` and refuses a second press while one is in flight (`blackoutInFlight`); it has neither the coalesced admission, the toggle-against-confirmed-state rule (R2-1) nor the respawn re-assert (final review I5). |
+| Mac parity: `ndi-graphics-output` | Confirm the Metal core reports `ndi-graphics-output` in its capability list (Windows fixed in 6.6, bdf68e07). |
+| Mac parity: crawl budget check (I5 on Metal) | `CoreTextOverlayRaster` has no crawl-beyond-budget refusal and no on-air retain (final review I3); a crawl that cannot fit can wait "preparing" forever on Metal. |
+| Designer preview of an oversize crawl | The Designer's private preview shows no picture and no reason for a crawl over the 256 MiB preparation space; it has no channel for a preparation reason. Not Program. |
+| 4K crawl limit | About 64 long items on a 4K canvas exceed the 256 MiB preparation space and are refused loudly (on air the picture is kept). Tiling the strip would remove the limit. |
+| FTB log noise (6.6 R1-3) | Every waiter in a failed FTB batch writes its own `ftb: refused:` line: 30 presses sharing one failure give 30 identical `launch.log` lines. Cosmetic. |
+| Acceptance probe in CI | The Windows CI job builds only the stub core, so `graphics-acceptance` writes MISSING_EVIDENCE with a warning. Needs one Windows job building shell + real core + fake engine. |
+| Crawl probe strength (6.1) | The 25 s hold is not proven against the loop; the entrance count is watched about 1 s; reasons are shown generically. Probe strength only. |
+| Key preview respawn edges (4.5 parked) | A clear depends on a rail refresh; the host `CacheHostedResource` lacks a process gate; the duplicate filter resets on a host epoch. Preview only, never Program. |
+| Remove… on a tie-preview-only row (4.9) | Enabled although nothing can be removed; refused with a message when clicked. Cosmetic. |
+| Rail switch label at 300 px (4.9) | Truncates; the tooltip and automation name carry it (accepted by the 4.10 truncation rule). |
+| Branding decode retry (4.10, final review M8) | A PNG that fails to decode is decoded again on every 1 Hz refresh on the UI thread. Remember failed byte arrays by reference. |
+| Rail polish (4.10) | Pill focus restore not exercised; floating Q&A notice; the ✎ always visible; plain-text F-keys in DATA and SHOT LAYOUTS. |
+| Re-pin right after Hide (6.2) | A re-pin less than 100 ms after Hide reads "Show again". Wording only; Program correct. |
+| Group hold outlives a Take (final review M5) | A Tile names row riding a Take presents plates while `sceneTies.groupHolds` still lists the group; after a respawn the hold is re-asserted for a group the operator last showed. Clear the hold when a Take rider presents a member; needs a native test. |
+| Rail fit at 16 rows (final review M6) | `rail-tiles-fit-*` seeds 4 tiles; Review Focus 4 asks for 16 rows with long names plus a live refresh at 300 px. |
+| Trimmed paste in the tile edit (final review M9) | A paste longer than `MaxLength` is cut with no message; show "Trimmed to N characters". |
+| Save to Tile names asks for a retry (final review M10) | "Try Save again in a moment" while the plate is unmeasured; await the measurement for a bounded time instead. |
+| Key tap join on the render thread (final review M11) | Pre-existing: `releaseGraphicsKey` joins the key tap's reader thread on the render thread (`D3D11CompositorAdapter.cpp`). |
+| Full-frame vcam FTB judgement (6.5) | The OS virtual camera's FTB row is SAMPLED (256 points per frame), not full-frame. |
+| Outputs drill measurement items (6.4/6.5) | Key/Program skew, receiver CPU, snapshot cadence, maxStepMs and NDI names are measured in the owner-gated drill, not gated. |
+| FTB toggle during the respawn re-assert (fix round 2 re-review, minor 2) | A toggle queued behind an in-flight respawn re-assert is computed against the re-assert's target (black), not the confirmed state the button shows (clear): the operator's "go black" becomes black then fade up. Narrow window (the re-assert's own flight, after the new core reported). Count toggles from the pre-re-assert confirmed state. |
+| Snapshots carry no core generation (fix round 2 re-review, minor 4) | `ProgramBlackoutAdmission.ObserveCore` reads the generation at call time; an old core's queued snapshot reporting black, applied after the bump and before the handshake, would clear the owed re-assert. Needs the UI thread stalled across crash-to-respawn. Stamp snapshots with the core generation. |
+| Template remove/install refused as busy (thumbnail flake, 2026-12-02) | `GraphicsTemplateRegistry::remove()` and `admit()` (install) try-lock the registry mutex and refuse with `template-library-busy` / `template-import-busy` whenever the package worker publishes (each pack load, each thumbnail render). The shell retries (3 tries, 300 + 700 ms) and tests use the same bounded retry (`native/tests/GraphicsRegistryBusyRetry.h`), but busy is routine during the cold-start pack load. Give them the mailbox admission `requestThumbnails` and row thumbnails use (a461a169), so they are never refused while the worker is publishing. |
+| Wasted render after a mid-pass recolour (a461a169 review, minor 1) | `GraphicsTemplateRegistry::run`: a palette applied in a compatibility preset's locked section skips the drop check (`definition` is null), so the next declarative thumbnail still renders in the old palette before it is dropped. One wasted render; correctness is fine. Break on the revision change regardless of `definition`, or check it before each declarative render. |
+| requestThumbnails wording after stop (a461a169 review, minor 2) | The header and graphics-playout.md say false happens only for a contended first request; it is also false for a first call after stop, and once the worker runs a call after `stopping_` returns true and is never applied. Destruction-time only; fix the wording. |
+| Thumbnail mailbox: mid-render drop untested (a461a169 review, minor 3) | No test covers the mid-render drop of a render overtaken by a newer palette. (The hard-coded pack count is fixed: the test counts the shipped `pack.json` folders, Task 8.2.) |
+| Cue restore resets the library thumbnail palette (a461a169 review, minor 4; pre-existing) | `GraphicsWorkspaceLibrary.cs:188` polls `RefreshCatalogAsync` with no palette while restoring a cue whose template had to be imported. Each poll resets the library thumbnails to the reference appearance, so an open Builder shows "Recolouring in your show palette…" until something re-lists. The restore needs only the catalog: send the list without `includeThumbnails`, or with the resolved show palette. |
+| OAuth callback dedup on raw text (fix round 4 re-review, nit 4) | `OAuthCallbackDedup` compares the URL text, so the pending-file copy and the Launch-arguments copy dedupe only when byte-identical; a differently quoted or encoded copy would be handled twice ("no sign-in is in progress" on the second). Normalize (parse code and state) before comparing. |
+
 ## Completed — owner-reported Tiles scene shortcut, November 6
 
 The owner requested a quick Tiles scene option immediately after the scene naming fix. The fix merged in #1200. No subagents are authorized.
@@ -45,6 +102,8 @@ The prior window is complete: beta `beta-2026-11-06-74495ad` is public; #867 and
 | [#1335](https://github.com/iamfatness/CoreVideoPro/issues/1335) | A media cue or a remote cue can change Program without a Take. Mac fix in #1341; Windows edits a draft of the live scene instead, owner decision on matching. |
 | [#1339](https://github.com/iamfatness/CoreVideoPro/issues/1339) | Windows: a shipped build lets environment variables choose which helper programs and libraries it runs. Read from the code, not tried on Windows. |
 | [#1340](https://github.com/iamfatness/CoreVideoPro/issues/1340) | Mac: editing a scene while a Take is in flight can reach air through the Take's rollback. Fix in #1341. |
+| [#1352](https://github.com/iamfatness/CoreVideoPro/issues/1352) | Metal graphics raster parity fails on the expanded broadcast catalog on main and #1344. Preserve the alpha tolerance while identifying the renderer or fixture difference. |
+| [#1353](https://github.com/iamfatness/CoreVideoPro/issues/1353) | Hosted Metal CI observed a Program Buffer Monitor lease remaining after an older Monitor read ended. Determine whether delivery ordering in the test or a retained lease caused it. |
 
 ## Active replenishing eight-hour window — November 6, 07:36–15:36 Eastern
 
@@ -96,7 +155,7 @@ The owner-authorized conditional batch is triggered: the initial bounded work fi
 | Order | Issue | Work and acceptance | Budget |
 |---|---|---|---|
 | 1 | [#1168](https://github.com/iamfatness/CoreVideoPro/issues/1168) | Reproduce stale missing-source eligibility after same-kind reassignment; repair the focused assignment path and prove eight actual ISO writers. [Spec](reference/drill-source-warmup-1168.md). Warmup alone failed and is not the fix. | 45 min |
-| 2 | [#1166](https://github.com/iamfatness/CoreVideoPro/issues/1166) | Fix Hide/toggle routing for the active lower-third authority with Guest playlist rows present; retain manual suppression and verify actual packaged output. [Spec](reference/lower-third-authority-1166.md). | 45 min |
+| 2 | [#1166](https://github.com/iamfatness/CoreVideoPro/issues/1166) | **Fixed in code on `feat/graphics-operate` (P1, legacy keyer retired, instances are the only lower-third authority); pending owner pixel verification on an installed build, not closed.** Fix Hide/toggle routing for the active lower-third authority with Guest playlist rows present; retain manual suppression and verify actual packaged output. [Spec](reference/lower-third-authority-1166.md). | 45 min |
 | Done | [#1165](https://github.com/iamfatness/CoreVideoPro/issues/1165) | Credential-safe harness prerequisite #1167 merged after hosted checks passed. | Within baseline/handoff |
 
 Remaining allocation: baseline/spec reconciliation 15 min; matched package/regression 45 min; real rehearsal plus 30-minute output collection/judgment 60 min; evidence/issue reconciliation and exact configuration restoration 30 min (240 min total). No local build overlaps live output collection. The full gate remains #989/#1056/#517/#823; source geometry, physical webcam and registered-camera identity limits must be explicit. Do not waive missing frames or substitute counters for decoded output evidence.
@@ -126,7 +185,7 @@ The four bounded fixes above are merged (#1161–#1164). Continue the authorized
 
 Additional output-rehearsal prerequisite: [#1168](https://github.com/iamfatness/CoreVideoPro/issues/1168), establish all requested remote source readiness before Record freezes eligible ISO selection; [specification and plan](reference/drill-source-warmup-1168.md). Preserve the initial seven-writer failure and verify every writer after start. This does not relax source geometry or delivery acceptance.
 
-Unranked intake: [#1166](https://github.com/iamfatness/CoreVideoPro/issues/1166), live rehearsal reproduces accepted lower-third Hide leaving the legacy graphic on Program when a Guest playlist row exists. Preserve this failed acceptance for the conditional next-batch triage.
+Unranked intake: [#1166](https://github.com/iamfatness/CoreVideoPro/issues/1166), live rehearsal reproduces accepted lower-third Hide leaving the legacy graphic on Program when a Guest playlist row exists. Preserve this failed acceptance for the conditional next-batch triage. Update: fixed in code on the graphics-operate integration branch (P1); verify on an installed build before closing.
 
 ### Eight-hour allocation
 
@@ -611,6 +670,8 @@ Owner rulings outstanding: [#743](https://github.com/iamfatness/CoreVideoPro/iss
 ## Unranked — show survival and operator findings
 
 - [#1088](https://github.com/iamfatness/CoreVideoPro/issues/1088): WinUI adapter conformance has a stale nameplate golden and Windows CI skips the test without a built show engine.
+
+- (not filed): Program snapshot. The Program monitor menu (P6) omits Snapshot because no still-capture path exists in the shell or core; add the capture path, then the menu item. Owner decides whether to file.
 
 - [#1114](https://github.com/iamfatness/CoreVideoPro/issues/1114): Owner-reported Graphics drag feedback. Keep private artwork visible and show completed native revisions while moving or resizing it.
 

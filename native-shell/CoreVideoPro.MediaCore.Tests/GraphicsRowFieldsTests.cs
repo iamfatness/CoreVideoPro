@@ -9,6 +9,23 @@ namespace CoreVideoPro.MediaCore.Tests;
 /// inspector offers a box for every extra text variable of the row's template.</summary>
 public sealed class GraphicsRowFieldsTests
 {
+    [Fact]
+    public void RepinningPreservesOmissionsExplicitClearsAndNewOverrides()
+    {
+        var sample = JsonSerializer.SerializeToElement("Default");
+        var clear = JsonSerializer.SerializeToElement("");
+        var changed = JsonSerializer.SerializeToElement("New text");
+        var ids = new[] { "implicit", "cleared", "explicitDefault", "typed" };
+        var template = new NativeGraphicsTemplate { Fields = ids.Select(id => new NativeGraphicsTemplateField { Id = id, Type = "string", Default = sample }).ToArray() };
+        var existing = new GraphicsPlaylistRow { Fields = new Dictionary<string, JsonElement> { ["cleared"] = clear, ["explicitDefault"] = sample } };
+        var edited = existing with { Fields = new Dictionary<string, JsonElement> { ["implicit"] = sample, ["cleared"] = clear, ["explicitDefault"] = sample, ["typed"] = changed } };
+        var saved = GraphicsRowFields.RowOverrides(existing, edited, template);
+        Assert.False(saved.ContainsKey("implicit"));
+        Assert.Equal("", saved["cleared"].GetString());
+        Assert.Equal("Default", saved["explicitDefault"].GetString());
+        Assert.Equal("New text", saved["typed"].GetString());
+    }
+
     private const string DesignId = "design-lower-third-a1b2c3";
     private static NativeGraphicsTemplateField Text(string id, int? max = null) => new() { Id = id, Type = "string", Default = JsonSerializer.SerializeToElement(""), MaxLength = max };
     private static NativeGraphicsState Installed(params NativeGraphicsTemplateField[] fields) => new() {

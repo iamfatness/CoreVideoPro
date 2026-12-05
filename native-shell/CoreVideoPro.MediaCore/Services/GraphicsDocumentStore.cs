@@ -12,6 +12,9 @@ public sealed record GraphicsSavedCue
     public string Name { get; init; } = "";
     public string Scope { get; init; } = "global";
     public string SceneId { get; init; } = "";
+    /// <summary>P3: several scenes (a multi-scene row saved as a cue). Null = <see cref="SceneId"/> alone. Additive; omitted while null.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<string>? SceneIds { get; init; }
     public string SourceId { get; init; } = "";
     public NativeGraphicsDraft? Draft { get; init; }
     public NativeGraphicsClockConfiguration? ClockConfiguration { get; init; }
@@ -61,6 +64,44 @@ public sealed record GraphicsShowDocument
     /// written before the palette, which loads with the app default (see GraphicsWorkspaceLibrary).</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public GraphicsPalette? Palette { get; init; }
+    /// <summary>Per-show slot settings (P2). Additive in schema 3; null = defaults.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public GraphicsSlotSettings? SlotSettings { get; init; }
+    /// <summary>P2 Task 8: the one-time move of multi-guest shot layouts to a Tile names row has run for this show.
+    /// Additive in schema 3; absent (false) in every older document, and omitted again while false.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool TileNamesMigrated { get; init; }
+    /// <summary>P4 Task 10: the one-time move of the per-scene "Name each tile" option to Tile names scene ties has run for this show.
+    /// Additive in schema 3; omitted while false. Show files do not carry it: an import keeps this show's flag (a package's scenes are
+    /// matched by name and its rows arrive with their own ties, so the option is never re-read from a file).</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool NameEachTileMigrated { get; init; }
+    /// <summary>The one-time Tile names repair has run for this show (owner bug 2026-11-30: a Tile names row the builder saved as a Title, or
+    /// removed while a shot layout still names it). Additive in schema 3; omitted while false.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool TileNamesRepaired { get; init; }
+    /// <summary>The one-time Tile names placement step has run for this show (review fix round 1 of the Tile names look editor): a Tile names
+    /// row saved by an earlier 1.3.0 test build with a frame placement was rewritten as the plate placement the editor shows. Additive in
+    /// schema 3; omitted while false.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool TileNamesPlacementNormalized { get; init; }
+    /// <summary>Solo names (owner ruling 2026-11-30): the one-time step that ties each solo scene to an "Only in" Tile names row has run for
+    /// this show. Additive in schema 3; omitted while false. Show files do not carry it (like <see cref="NameEachTileMigrated"/>).</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool SoloNamesMigrated { get; init; }
+    /// <summary>Solo names round 2: the round-1 upgrade (names on for every scene: All except, "Lower third hides tile names" off) has run.
+    /// A new flag so a show that ran the first build's step (<see cref="SoloNamesMigrated"/> only) runs the round-1 upgrade once more.
+    /// Additive in schema 3; omitted while false.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool SoloNamesMigrated2 { get; init; }
+    /// <summary>Owner defect 2026-12-02: the one-time repair of a show the round-1 upgrade made "All except" every Tiles wall FROM AN UNTIED
+    /// ROW (it should have been names on in every scene) has run, or was not needed (a show the fixed upgrade ran on sets it with
+    /// <see cref="SoloNamesMigrated2"/>). Additive in schema 3; omitted while false.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool SoloNamesUntiedRepaired { get; init; }
+    /// <summary>P3 Task 8: the operator chose "Don't ask again" on the layouts-to-scene-ties offer. Additive in schema 3; omitted while false.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool SceneTieOfferDismissed { get; init; }
     [JsonExtensionData] public Dictionary<string, JsonElement>? Metadata { get; init; }
 }
 
@@ -78,6 +119,10 @@ public sealed class GraphicsDocumentStore
     private bool _loaded, _readOnly, _recovered, _olderOnDisk;
     private string _fingerprint = "";
     public GraphicsDocumentStore(string path) => _path = Path.GetFullPath(path);
+    /// <summary>The full path of the document this store owns (the graphics folder is its directory).</summary>
+    public string DocumentPath => _path;
+    /// <summary>The document's JSON options (camelCase, depth 32); show packages serialize through the same options.</summary>
+    public static JsonSerializerOptions JsonOptions => Options;
 
     public async Task<GraphicsDocumentLoad> LoadAsync(CancellationToken cancellation = default)
     {
@@ -145,6 +190,48 @@ public sealed class GraphicsDocumentStore
             }, cancellation).ConfigureAwait(false);
         } finally { _owner.Release(); }
     }
+    /// <summary>Copies the document as it is on disk now to <c>&lt;name&gt;.&lt;tag&gt;-&lt;yyyyMMddHHmmss&gt;.bak</c> beside it, once: when a copy with
+    /// this tag already exists, that copy is kept and returned (Created false), never replaced. Null when there is no document on
+    /// disk yet (nothing to roll back to). Throws when the copy cannot be written, so the caller does not go on without it.
+    /// Used before a write an older build cannot read (the Tile names migration, final review I3).</summary>
+    public async Task<(string? Path, bool Created)> BackupOnceAsync(string tag, DateTime localNow, CancellationToken cancellation = default)
+    {
+        if (string.IsNullOrEmpty(tag) || tag.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0) throw new ArgumentException("Invalid backup tag.", nameof(tag));
+        await _owner.WaitAsync(cancellation).ConfigureAwait(false);
+        try {
+            return await Task.Run<(string?, bool)>(() => {
+                if (!File.Exists(_path)) return (null, false);
+                var directory = Path.GetDirectoryName(_path)!; var name = Path.GetFileName(_path);
+                var existing = Directory.EnumerateFiles(directory, name + "." + tag + "-*.bak").Order(StringComparer.Ordinal).FirstOrDefault();
+                if (existing is not null) return (existing, false);
+                var backup = Path.Combine(directory, $"{name}.{tag}-{localNow:yyyyMMddHHmmss}.bak");
+                File.Copy(_path, backup, false);   // never overwrites
+                return (backup, true);
+            }, cancellation).ConfigureAwait(false);
+        } finally { _owner.Release(); }
+    }
+    /// <summary>Always writes a copy of the document to <c>&lt;name&gt;.&lt;tag&gt;-&lt;yyyyMMddHHmmss&gt;.bak</c> beside it (<c>-2</c>, <c>-3</c> when that
+    /// name exists), never overwriting, and returns its path. When no document is on disk yet (a clean profile) the copy is an empty show, so there is
+    /// always something to roll back to. Throws when the copy cannot be written, so the caller does not go on without it.</summary>
+    public async Task<string> BackupCopyAsync(string tag, DateTime localNow, CancellationToken ct = default)
+    {
+        if (string.IsNullOrEmpty(tag) || tag.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0) throw new ArgumentException("Invalid backup tag.", nameof(tag));
+        await _owner.WaitAsync(ct).ConfigureAwait(false);
+        try {
+            return await Task.Run(() => {
+                var directory = Path.GetDirectoryName(_path)!; var name = Path.GetFileName(_path);
+                Directory.CreateDirectory(directory);
+                var stem = Path.Combine(directory, $"{name}.{tag}-{localNow:yyyyMMddHHmmss}");
+                var backup = stem + ".bak";
+                for (var n = 2; File.Exists(backup); n++) backup = $"{stem}-{n}.bak";
+                if (File.Exists(_path)) File.Copy(_path, backup, false);   // never overwrites
+                else using (var file = new FileStream(backup, FileMode.CreateNew, FileAccess.Write, FileShare.None)) {
+                    file.Write(JsonSerializer.SerializeToUtf8Bytes(new GraphicsShowDocument(), Options)); file.Flush(true);
+                }
+                return backup;
+            }, ct).ConfigureAwait(false);
+        } finally { _owner.Release(); }
+    }
     private static byte[]? Read(string path)
     {
         if (!File.Exists(path)) return null;
@@ -161,6 +248,8 @@ public sealed class GraphicsDocumentStore
             foreach (var property in node.EnumerateObject()) { if (!keys.Add(property.Name)) throw new InvalidDataException("Duplicate graphics key."); UniqueKeys(property.Value); }
         } else if (node.ValueKind == JsonValueKind.Array) foreach (var item in node.EnumerateArray()) UniqueKeys(item);
     }
+    /// <summary>The same rules <see cref="SaveAsync"/> applies, for the import planner (P5): throws <see cref="InvalidDataException"/>.</summary>
+    internal static void ValidateForImport(GraphicsShowDocument document) => Validate(document);
     private static void Validate(GraphicsShowDocument document)
     {
         if (document.StudioLowerThird is { } assigned) {
@@ -175,7 +264,9 @@ public sealed class GraphicsDocumentStore
         var ids = new HashSet<string>(StringComparer.Ordinal);
         foreach (var cue in document.Cues) {
             if (cue is null || string.IsNullOrEmpty(cue.Id) || cue.Id.Length > 64 || !ids.Add(cue.Id) || cue.Name is null || cue.Name.Length > 128 ||
-                cue.Scope is not ("global" or "scene") || (cue.Scope == "scene" && string.IsNullOrEmpty(cue.SceneId)) ||
+                cue.Scope is not ("global" or "scene") || (cue.Scope == "scene" && string.IsNullOrEmpty(cue.SceneId) == (cue.SceneIds is not { Count: > 0 })) ||
+                (cue.Scope == "global" && cue.SceneIds is { Count: > 0 }) ||
+                (cue.SceneIds is { } sceneIds && (sceneIds.Count > GraphicsSceneTies.MaxScenes || sceneIds.Any(id => string.IsNullOrEmpty(id) || id.Length > 256) || sceneIds.Distinct(StringComparer.Ordinal).Count() != sceneIds.Count)) ||
                 cue.SceneId is null || cue.SceneId.Length > 256 || cue.SourceId is null || cue.SourceId.Length > 256 || cue.Draft is not { } draft ||
                 string.IsNullOrEmpty(draft.TemplateId) || draft.TemplateId.Length > 64 || draft.TemplateVersion < 1 || draft.Style?.IsValid != true ||
                 (cue.ClockConfiguration is not null && !cue.ClockConfiguration.IsValid) || draft.Animations?.In is null || draft.Animations.Out is null || (draft.Placement is not null && !draft.Placement.IsValid) ||
@@ -213,6 +304,7 @@ public sealed class GraphicsDocumentStore
                 (source.FeedSequence is not null) != document.Feeds.Any(feed => feed.Id == source.Id && feed.Format == "wss")) ||
             document.DataSources.Select(source => source.Id).Distinct(StringComparer.Ordinal).Count() != document.DataSources.Count)
             throw new InvalidDataException("Invalid graphics datasets.");
+        if (document.SlotSettings is { IsValid: false }) throw new InvalidDataException("Invalid graphics slot settings.");
         if (document.Palette is { IsValid: false }) throw new InvalidDataException("Invalid graphics palette.");
         if (document.SourceColumns is not { Count: <= GraphicsSourceColumn.MaxColumns } ||
             document.SourceColumns.Any(column => column is null || !column.IsValid()) ||
@@ -228,7 +320,7 @@ public sealed class GraphicsDocumentStore
                 template.Definition.ValueKind != JsonValueKind.Object || Encoding.UTF8.GetByteCount(template.Definition.GetRawText()) > 256 * 1024)
                 throw new InvalidDataException("Invalid saved template document.");
     }
-    private static bool ValidDesign(GraphicsDesign? d) => d is not null &&
+    internal static bool ValidDesign(GraphicsDesign? d) => d is not null &&
         d.DesignId is { Length: > 0 and <= 64 } && d.Name is { Length: > 0 and <= GraphicsDesignIds.MaxNameLength } && d.Family is { Length: > 0 and <= 32 } &&
         d.TemplateId is not null && GraphicsDesignIds.IsDesignTemplateId(d.TemplateId) && d.TemplateVersion >= 1 &&
         d.Definition.ValueKind == JsonValueKind.Object && Encoding.UTF8.GetByteCount(d.Definition.GetRawText()) <= 256 * 1024 &&

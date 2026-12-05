@@ -1,0 +1,161 @@
+{
+  "Version": 19,
+  "CustomScenes": [
+    {
+      "Id": "custom-3356fc09",
+      "Name": "CoreVideo Tiles 2",
+      "Layout": "five-up",
+      "DynamicGallery": {
+        "WallRect": {
+          "X": 0,
+          "Y": 0,
+          "Width": 1,
+          "Height": 1
+        },
+        "WallOrder": 0,
+        "WallOpacity": 1,
+        "WallVisible": true,
+        "WallLocked": false,
+        "TransparentBackground": false,
+        "BackgroundColor": "#000000",
+        "BackgroundSourceId": "",
+        "Overrides": {},
+        "ManualSlots": [],
+        "ExcludedSourceIds": [],
+        "OmittedSourceIds": [],
+        "BoundMeetingId": null,
+        "AutoFill": true,
+        "MembershipMode": "routed",
+        "MaxTiles": 8,
+        "TileAspect": "9:16",
+        "CustomAspectRatio": 1.7777777777777777,
+        "GutterPercent": 1.2299999725073576,
+        "MarginPercent": 4.3199999034404755,
+        "BorderShape": "rounded",
+        "BorderColor": "#8AE0CA",
+        "BorderThickness": 4.769999893382192,
+        "CornerRadius": 4.809999892488122,
+        "GlowColor": "#1803FF",
+        "GlowSize": 12,
+        "GlowIntensity": 100,
+        "GlowSoftness": 2,
+        "AnimateLayout": true,
+        "AnimationDurationMs": 750,
+        "NameEachTile": false
+      },
+      "Routes": []
+    },
+    {
+      "Id": "custom-ccea6d56",
+      "Name": "Solo camera",
+      "Layout": "host-focus",
+      "DynamicGallery": null,
+      "Routes": [
+        {
+          "Graphic": null,
+          "WorkspaceAuthored": false,
+          "DisplayName": "Input 1",
+          "Visible": true,
+          "EditorLocked": false,
+          "Id": "custom-ccea6d56-1",
+          "Mode": "capture-input",
+          "AudioRole": "mix",
+          "ParticipantId": null,
+          "CaptureDeviceId": null,
+          "ShowInputSlotNumber": 1,
+          "ProductionRoleId": null,
+          "RectX": 0,
+          "RectY": 0,
+          "RectWidth": 1,
+          "RectHeight": 1,
+          "FitMode": "fill",
+          "BorderStyle": "none",
+          "BorderColor": "#44C1A1",
+          "BorderThickness": 2,
+          "SourceScale": 1,
+          "SourceOffsetX": 0,
+          "SourceOffsetY": 0,
+          "Opacity": 1,
+          "ZIndex": 0
+        }
+      ]
+    },
+    {
+      "Id": "custom-54a7eda9",
+      "Name": "Solo guest",
+      "Layout": "host-focus",
+      "DynamicGallery": null,
+      "Routes": [
+        {
+          "Graphic": null,
+          "WorkspaceAuthored": false,
+          "DisplayName": "Input 1",
+          "Visible": true,
+          "EditorLocked": false,
+          "Id": "custom-54a7eda9-1",
+          "Mode": "fixed",
+          "AudioRole": "mix",
+          "ParticipantId": "101",
+          "CaptureDeviceId": null,
+          "ShowInputSlotNumber": 1,
+          "ProductionRoleId": null,
+          "RectX": 0,
+          "RectY": 0,
+          "RectWidth": 1,
+          "RectHeight": 1,
+          "FitMode": "fill",
+          "BorderStyle": "none",
+          "BorderColor": "#44C1A1",
+          "BorderThickness": 2,
+          "SourceScale": 1,
+          "SourceOffsetX": 0,
+          "SourceOffsetY": 0,
+          "Opacity": 1,
+          "ZIndex": 0
+        }
+      ]
+    },
+    {
+      "Id": "custom-18f11a5b",
+      "Name": "Screen share",
+      "Layout": "host-focus",
+      "DynamicGallery": null,
+      "Routes": [
+        {
+          "Graphic": null,
+          "WorkspaceAuthored": true,
+          "DisplayName": "Screen share",
+          "Visible": true,
+          "EditorLocked": false,
+          "Id": "custom-18f11a5b-add-a01c108",
+          "Mode": "screen-share",
+          "AudioRole": "audience",
+          "ParticipantId": null,
+          "CaptureDeviceId": null,
+          "ShowInputSlotNumber": null,
+          "ProductionRoleId": null,
+          "RectX": 0,
+          "RectY": 0,
+          "RectWidth": 1,
+          "RectHeight": 1,
+          "FitMode": "fill",
+          "BorderStyle": "none",
+          "BorderColor": "#44C1A1",
+          "BorderThickness": 2,
+          "SourceScale": 1,
+          "SourceOffsetX": 0,
+          "SourceOffsetY": 0,
+          "Opacity": 1,
+          "ZIndex": 0
+        }
+      ]
+    }
+  ],
+  "RemovedCatalogSceneIds": [],
+  "SceneNames": {
+    "custom-3356fc09": "CoreVideo Tiles 2",
+    "custom-ccea6d56": "Solo camera",
+    "custom-54a7eda9": "Solo guest",
+    "custom-18f11a5b": "Screen share"
+  }
+}

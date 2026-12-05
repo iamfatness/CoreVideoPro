@@ -1,0 +1,173 @@
+{
+ "schemaVersion": 1,
+ "templateId": "esports-neon-question-sidebar",
+ "templateVersion": 1,
+ "name": "Esports: Neon question sidebar",
+ "family": "lower-third",
+ "canvas": {
+  "width": 1920,
+  "height": 1080
+ },
+ "bounds": {
+  "width": 308,
+  "height": 234
+ },
+ "brandTokens": [
+  "brand.accent",
+  "brand.onPrimary",
+  "brand.primary"
+ ],
+ "fields": [
+  {
+   "id": "label",
+   "type": "string",
+   "default": "Audience Q&A",
+   "bindable": true,
+   "maxLength": 48
+  },
+  {
+   "id": "name",
+   "type": "string",
+   "default": "How do you plan the opening shot for a live show?",
+   "bindable": true,
+   "maxLength": 512,
+   "required": true
+  },
+  {
+   "id": "title",
+   "type": "string",
+   "default": "from Avery",
+   "bindable": true,
+   "maxLength": 128
+  }
+ ],
+ "layers": [
+  {
+   "id": "panel",
+   "type": "rect",
+   "x": 0,
+   "y": 0,
+   "width": 308,
+   "height": 234,
+   "fill": {
+    "token": "brand.primary"
+   },
+   "cornerRadius": 0
+  },
+  {
+   "id": "signal",
+   "type": "rect",
+   "x": 20,
+   "y": 10,
+   "width": 50,
+   "height": 3,
+   "fill": {
+    "token": "brand.accent"
+   }
+  },
+  {
+   "id": "notch",
+   "type": "line",
+   "x": 270,
+   "y": 15,
+   "width": 16,
+   "height": 16,
+   "diagonal": "up",
+   "stroke": {
+    "token": "brand.accent"
+   },
+   "strokeWidth": 3
+  },
+  {
+   "id": "section",
+   "type": "text",
+   "x": 20,
+   "y": 14,
+   "width": 240,
+   "height": 33,
+   "text": {
+    "field": "label"
+   },
+   "font": "Chakra Petch",
+   "fontSize": 22,
+   "fontWeight": 600,
+   "lineHeight": 1.2,
+   "color": {
+    "token": "brand.onPrimary"
+   },
+   "align": "left",
+   "maxLines": 1,
+   "overflow": "ellipsis",
+   "textTransform": "uppercase",
+   "letterSpacing": 0.045,
+   "minFontSize": 18
+  },
+  {
+   "id": "question",
+   "type": "text",
+   "x": 20,
+   "y": 65,
+   "width": 268,
+   "height": 108,
+   "text": {
+    "field": "name"
+   },
+   "font": "Chakra Petch",
+   "fontSize": 32,
+   "fontWeight": 700,
+   "lineHeight": 1.12,
+   "color": {
+    "token": "brand.onPrimary"
+   },
+   "align": "left",
+   "maxLines": 3,
+   "overflow": "wrap-then-ellipsis",
+   "minFontSize": 23
+  },
+  {
+   "id": "attribution",
+   "type": "text",
+   "x": 20,
+   "y": 191,
+   "width": 268,
+   "height": 33,
+   "text": {
+    "field": "title"
+   },
+   "font": "Chakra Petch",
+   "fontSize": 22,
+   "fontWeight": 600,
+   "lineHeight": 1.2,
+   "color": {
+    "token": "brand.onPrimary"
+   },
+   "align": "left",
+   "maxLines": 1,
+   "overflow": "ellipsis",
+   "minFontSize": 18,
+   "collapseWhenEmpty": true
+  }
+ ],
+ "animations": {
+  "in": {
+   "type": "fade",
+   "durationMs": 200,
+   "easing": "ease-out"
+  },
+  "out": {
+   "type": "fade",
+   "durationMs": 200,
+   "easing": "ease-in"
+  }
+ },
+ "defaultPlacement": {
+  "anchor": "upper-left",
+  "x": 64,
+  "y": 160,
+  "scale": 1
+ },
+ "metadata": {
+  "pack": "esports-neon",
+  "generator": "scripts/graphics/generate-style-packs.py"
+ }
+}

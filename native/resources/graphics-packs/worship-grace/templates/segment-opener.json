@@ -1,0 +1,206 @@
+{
+ "schemaVersion": 1,
+ "templateId": "worship-grace-segment-opener",
+ "templateVersion": 1,
+ "name": "Worship: Grace segment opener",
+ "family": "title",
+ "canvas": {
+  "width": 1920,
+  "height": 1080
+ },
+ "bounds": {
+  "width": 1200,
+  "height": 280
+ },
+ "brandTokens": [
+  "brand.onSecondary",
+  "brand.secondary"
+ ],
+ "fields": [
+  {
+   "id": "label",
+   "type": "string",
+   "default": "Worship: Grace",
+   "bindable": true,
+   "maxLength": 64
+  },
+  {
+   "id": "name",
+   "type": "string",
+   "default": "The opening shot",
+   "bindable": true,
+   "maxLength": 128,
+   "required": true
+  },
+  {
+   "id": "title",
+   "type": "string",
+   "default": "With Avery Morgan",
+   "bindable": true,
+   "maxLength": 128
+  }
+ ],
+ "layers": [
+  {
+   "id": "plate",
+   "type": "rect",
+   "x": 0,
+   "y": 0,
+   "width": 1200,
+   "height": 280,
+   "fill": {
+    "token": "brand.secondary"
+   }
+  },
+  {
+   "id": "halo-0",
+   "type": "ellipse",
+   "x": 958,
+   "y": 44,
+   "width": 192,
+   "height": 192,
+   "fill": {
+    "token": "brand.secondary"
+   },
+   "stroke": {
+    "token": "brand.onSecondary"
+   },
+   "strokeWidth": 2,
+   "opacity": 0.65
+  },
+  {
+   "id": "halo-1",
+   "type": "ellipse",
+   "x": 983,
+   "y": 69,
+   "width": 142,
+   "height": 142,
+   "fill": {
+    "token": "brand.secondary"
+   },
+   "stroke": {
+    "token": "brand.onSecondary"
+   },
+   "strokeWidth": 2,
+   "opacity": 0.65
+  },
+  {
+   "id": "halo-2",
+   "type": "ellipse",
+   "x": 1012,
+   "y": 98,
+   "width": 84,
+   "height": 84,
+   "fill": {
+    "token": "brand.secondary"
+   },
+   "stroke": {
+    "token": "brand.onSecondary"
+   },
+   "strokeWidth": 2,
+   "opacity": 0.65
+  },
+  {
+   "id": "horizon",
+   "type": "rect",
+   "x": 912,
+   "y": 140,
+   "width": 284,
+   "height": 2,
+   "fill": {
+    "token": "brand.onSecondary"
+   }
+  },
+  {
+   "id": "show",
+   "type": "text",
+   "x": 44,
+   "y": 34,
+   "width": 824,
+   "height": 36,
+   "text": {
+    "field": "label"
+   },
+   "font": "Montserrat",
+   "fontSize": 24,
+   "fontWeight": 500,
+   "lineHeight": 1.2,
+   "color": {
+    "token": "brand.onSecondary"
+   },
+   "align": "left",
+   "maxLines": 1,
+   "overflow": "ellipsis",
+   "textTransform": "uppercase",
+   "letterSpacing": 0.1,
+   "collapseWhenEmpty": true
+  },
+  {
+   "id": "segment",
+   "type": "text",
+   "x": 42,
+   "y": 84,
+   "width": 834,
+   "height": 108,
+   "text": {
+    "field": "name"
+   },
+   "font": "Cormorant Garamond",
+   "fontSize": 78,
+   "fontWeight": 600,
+   "lineHeight": 1.1,
+   "color": {
+    "token": "brand.onSecondary"
+   },
+   "align": "left",
+   "maxLines": 1,
+   "overflow": "ellipsis",
+   "minFontSize": 40
+  },
+  {
+   "id": "credit",
+   "type": "text",
+   "x": 46,
+   "y": 208,
+   "width": 822,
+   "height": 40,
+   "text": {
+    "field": "title"
+   },
+   "font": "Montserrat",
+   "fontSize": 28,
+   "fontWeight": 500,
+   "lineHeight": 1.2,
+   "color": {
+    "token": "brand.onSecondary"
+   },
+   "align": "left",
+   "maxLines": 1,
+   "overflow": "ellipsis",
+   "minFontSize": 20,
+   "collapseWhenEmpty": true
+  }
+ ],
+ "animations": {
+  "in": {
+   "type": "fade",
+   "durationMs": 240,
+   "easing": "ease-out"
+  },
+  "out": {
+   "type": "fade",
+   "durationMs": 200,
+   "easing": "ease-in"
+  }
+ },
+ "defaultPlacement": {
+  "anchor": "center",
+  "x": 0,
+  "y": 0,
+  "scale": 1
+ },
+ "metadata": {
+  "pack": "worship-grace",
+  "generator": "scripts/graphics/generate-style-packs.py"
+ }
+}

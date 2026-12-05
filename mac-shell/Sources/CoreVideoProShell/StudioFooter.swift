@@ -795,6 +795,32 @@ struct FooterStat: View {
     }
 }
 
+/// OPS-49: CPU / memory pressure / recording-disk space / thermal state. Display only;
+/// amber when memory pressure or thermal state is not normal, or the recording disk is nearly full.
+struct FooterSystemStat: View {
+    @EnvironmentObject var model: AppModel
+
+    private var recording: Bool {
+        model.recordingStatus == "recording" || model.recordingStatus == "warning"
+    }
+
+    var body: some View {
+        let sample = model.systemSample
+        let amber = sample.map {
+            SystemReadout.isAmber($0, recording: recording,
+                                  megabitsPerSecond: model.recordingProfile.targetBitrateMbps
+                                      + Double(model.recordingProfile.audioBitrateKbps) / 1000)
+        } ?? false
+        FooterStat(title: "System",
+                   value: sample.map(SystemReadout.line1) ?? "\u{2014}",
+                   valueColor: amber ? Studio.amber : Studio.textPrimary,
+                   health: sample.map(SystemReadout.line2) ?? "",
+                   healthColor: amber ? Studio.amber : Studio.secondary,
+                   width: 150)
+            .help(sample.map(SystemReadout.hover) ?? "System readings are not available yet.")
+    }
+}
+
 struct FooterTelemetry: View {
     @EnvironmentObject var model: AppModel
 
@@ -833,6 +859,7 @@ struct FooterTelemetry: View {
                     .accessibilityLabel(model.stalledFeedsLine.map { "Stream health: \($0)" } ?? "")
             }
             .frame(width: 130, alignment: .leading)
+            FooterSystemStat()
             if recording, let started = model.recordingStartedAt {
                 TimelineView(.periodic(from: started, by: 1)) { context in
                     FooterStat(title: "Record",

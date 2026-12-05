@@ -60,6 +60,8 @@ class GraphicsTimeline {
   bool settled(double nowMs) const { return durationMs_ == 0 || nowMs - startedMs_ >= durationMs_; }
   std::string phase(double nowMs) const { return settled(nowMs) ? (shown_ ? "on-air" : "hidden") : (shown_ ? "entering" : "exiting"); }
   bool targetingVisible() const { return shown_; }
+  // When the running transition ends (wall-clock ms).
+  double endsAtMs() const { return startedMs_ + durationMs_; }
   void show(const GraphicsTransition& transition, double nowMs) {
     if (shown_) return; // duplicate/repeated Show does not restart an entrance
     const auto current = phase(nowMs) == "hidden" ? hidden(transition) : sample(nowMs);

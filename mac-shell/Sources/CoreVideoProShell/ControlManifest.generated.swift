@@ -24,6 +24,36 @@ enum ControlManifestGenerated {
             ]),
             availability: .supported),
         ControlManifestEntry(
+            action: ControlAction(id: "zoom.speaker.status", title: "Speaker director status", description: "Read the directed shot, candidate, previous speaker, manual hold and timing.", params: []),
+            availability: .blocked(workstream: "RC2", label: "Remote control: session and inputs")),
+        ControlManifestEntry(
+            action: ControlAction(id: "zoom.speaker.hold", title: "Hold a guest", description: "Hold a show guest on all active-speaker layers, including Program.", params: [
+                ControlParam(name: "participantId", type: .string, required: true, description: "Current Zoom guest ID"),
+            ]),
+            availability: .blocked(workstream: "RC2", label: "Remote control: session and inputs")),
+        ControlManifestEntry(
+            action: ControlAction(id: "zoom.speaker.exclude", title: "Exclude guest from active speaker", description: "Exclude this meeting guest from all active-speaker layers.", params: [
+                ControlParam(name: "participantId", type: .string, required: true, description: "Current Zoom guest ID"),
+            ]),
+            availability: .blocked(workstream: "RC2", label: "Remote control: session and inputs")),
+        ControlManifestEntry(
+            action: ControlAction(id: "zoom.speaker.include", title: "Allow guest in active speaker", description: "Remove an individual meeting exclusion.", params: [
+                ControlParam(name: "participantId", type: .string, required: true, description: "Current Zoom guest ID"),
+            ]),
+            availability: .blocked(workstream: "RC2", label: "Remote control: session and inputs")),
+        ControlManifestEntry(
+            action: ControlAction(id: "zoom.speaker.follow", title: "Resume speaker follow", description: "Release the manual hold on active-speaker layers.", params: []),
+            availability: .blocked(workstream: "RC2", label: "Remote control: session and inputs")),
+        ControlManifestEntry(
+            action: ControlAction(id: "zoom.speaker.timing", title: "Set speaker timing", description: "Set speech stability and minimum shot duration for active-speaker layers.", params: [
+                ControlParam(name: "sensitivityMs", type: .int, required: true, description: "0–10000 ms"),
+                ControlParam(name: "holdMs", type: .int, required: true, description: "0–30000 ms"),
+            ]),
+            availability: .blocked(workstream: "RC2", label: "Remote control: session and inputs")),
+        ControlManifestEntry(
+            action: ControlAction(id: "zoom.share.cue", title: "Cue Zoom share", description: "Cue the first scene with a visible Zoom share to Preview.", params: []),
+            availability: .blocked(workstream: "RC2", label: "Remote control: session and inputs")),
+        ControlManifestEntry(
             action: ControlAction(id: "zoom.leave", title: "Leave Zoom", description: "Leave the current embedded Zoom meeting.", params: []),
             availability: .supported),
         ControlManifestEntry(
@@ -186,7 +216,7 @@ enum ControlManifestGenerated {
             ]),
             availability: .blocked(workstream: "TIL", label: "CoreVideo Tiles")),
         ControlManifestEntry(
-            action: ControlAction(id: "scene.tiles.names.set", title: "Tiles name each tile", description: "Show one name line (the source's lower-third name, top line only) inside each Preview Tiles member tile, in the scene's lower-third style. Tiles too small for a readable line stay unlabelled.", params: [
+            action: ControlAction(id: "scene.tiles.names.set", title: "Name people on screen", description: "Name the people on screen in the Preview scene, a Tiles wall or a solo shot: tie the Tile names row to it (on) or untie it (off). Program is unchanged until the next cut.", params: [
                 ControlParam(name: "enabled", type: .bool, required: true, description: nil),
             ]),
             availability: .blocked(workstream: "TIL", label: "CoreVideo Tiles")),
@@ -250,10 +280,10 @@ enum ControlManifestGenerated {
             ]),
             availability: .supported),
         ControlManifestEntry(
-            action: ControlAction(id: "graphics.lowerThird.toggle", title: "Lower-third toggle", description: "Toggle the program lower-third.", params: []),
+            action: ControlAction(id: "graphics.lowerThird.toggle", title: "Lower-third toggle", description: "Show or hide the Graphics playlist's Guest row for the Program subject.", params: []),
             availability: .supported),
         ControlManifestEntry(
-            action: ControlAction(id: "graphics.lowerThird.set", title: "Lower-third set", description: "Show or hide the program lower-third explicitly.", params: [
+            action: ControlAction(id: "graphics.lowerThird.set", title: "Lower-third set", description: "Show or hide the Graphics playlist's Guest row for the Program subject explicitly.", params: [
                 ControlParam(name: "on", type: .bool, required: true, description: nil),
             ]),
             availability: .supported),
@@ -264,7 +294,7 @@ enum ControlManifestGenerated {
             ]),
             availability: .blocked(workstream: "GFX", label: "Graphics engine")),
         ControlManifestEntry(
-            action: ControlAction(id: "graphics.graphic.toggle", title: "Toggle graphic", description: "Toggle a graphic/overlay by id.", params: [
+            action: ControlAction(id: "graphics.graphic.toggle", title: "Toggle graphic", description: "Same as graphics.row.toggle: graphicId is a Graphics playlist row id. Hide the row when it is on Program, else Show it. An unknown id is refused.", params: [
                 ControlParam(name: "graphicId", type: .string, required: true, description: nil),
             ]),
             availability: .blocked(workstream: "GFX", label: "Graphics engine")),
@@ -279,8 +309,23 @@ enum ControlManifestGenerated {
             ]),
             availability: .blocked(workstream: "GFX", label: "Graphics engine")),
         ControlManifestEntry(
-            action: ControlAction(id: "graphics.authority.set", title: "Select graphics authority", description: "Explicitly select the legacy or instance authority for a migrated family.", params: [
+            action: ControlAction(id: "graphics.authority.set", title: "Select graphics authority", description: "Select the instance authority for a migrated family. \"legacy\" is refused: the legacy lower third was retired in 1.3.", params: [
                 ControlParam(name: "request", type: .string, required: true, description: "Versioned JSON graphics request"),
+            ]),
+            availability: .blocked(workstream: "GFX", label: "Graphics engine")),
+        ControlManifestEntry(
+            action: ControlAction(id: "graphics.slots.configure", title: "Configure graphics slots", description: "Set the show's slot replace timing and whether a Lower third and Tile names hide each other.", params: [
+                ControlParam(name: "request", type: .string, required: true, description: "Versioned JSON graphics request with replaceTiming and lowerThirdSuspendsTileNames"),
+            ]),
+            availability: .blocked(workstream: "GFX", label: "Graphics engine")),
+        ControlManifestEntry(
+            action: ControlAction(id: "graphics.cut.ties", title: "Set scene tie entries for the next cut", description: "Arm (or clear) the suppression of scene-tied graphics for the next cut into a scene; a layout that plays out others uses it.", params: [
+                ControlParam(name: "request", type: .string, required: true, description: "Versioned JSON graphics request with sceneId and suppressEntries"),
+            ]),
+            availability: .blocked(workstream: "GFX", label: "Graphics engine")),
+        ControlManifestEntry(
+            action: ControlAction(id: "graphics.group.trigger", title: "Show or hide a graphics slot group", description: "Show or hide every graphic in a slot group (the Tile names plates) in one atomic command.", params: [
+                ControlParam(name: "request", type: .string, required: true, description: "Versioned JSON graphics request with slotGroup and action (show, hide, hold or follow: hold re-asserts the group hold an operator Hide set, as the console does after a media core restart, refused outside the scenes of the group; follow applies the group's scene ties to the scene on Program now, as the console does after a Name people on screen change for that scene)"),
             ]),
             availability: .blocked(workstream: "GFX", label: "Graphics engine")),
         ControlManifestEntry(
@@ -348,7 +393,7 @@ enum ControlManifestGenerated {
             ]),
             availability: .blocked(workstream: "GFX", label: "Graphics engine")),
         ControlManifestEntry(
-            action: ControlAction(id: "graphics.studio.assign", title: "Assign lower third to Studio", description: "Pin the current private lower-third draft for the next Studio Show.", params: [
+            action: ControlAction(id: "graphics.studio.assign", title: "Assign lower third to Studio", description: "Retired in 1.3: always refused (\"Studio look assignment was retired in 1.3. Add the design to Show graphics instead.\"). Lower thirds play from the Graphics playlist's Guest row.", params: [
                 ControlParam(name: "followProgramSource", type: .bool, required: true, description: nil),
             ]),
             availability: .blocked(workstream: "GFX", label: "Graphics engine")),
@@ -405,6 +450,42 @@ enum ControlManifestGenerated {
             action: ControlAction(id: "graphics.playlist.hotkey.set", title: "Set graphics hotkey", description: "Assign F1..F12 to a playlist row (blank clears). A key already on another row moves to this one.", params: [
                 ControlParam(name: "rowId", type: .string, required: true, description: nil),
                 ControlParam(name: "key", type: .string, required: false, description: "F1..F12 or blank"),
+            ]),
+            availability: .blocked(workstream: "GFX", label: "Graphics engine")),
+        ControlManifestEntry(
+            action: ControlAction(id: "graphics.playlist.slot.set", title: "Set graphics row slot", description: "Choose the slot a playlist row claims on Show (blank = automatic, the family default) and whether it stacks instead. Program and Preview are unchanged.", params: [
+                ControlParam(name: "rowId", type: .string, required: true, description: nil),
+                ControlParam(name: "slot", type: .string, required: false, description: "blank = automatic, or lower-third | corner-tl | corner-tr | corner-bl | corner-br | scoreboard | ticker | clock | full-screen | free"),
+                ControlParam(name: "stack", type: .bool, required: false, description: "Stack instead: neither replaces nor is replaced"),
+            ]),
+            availability: .blocked(workstream: "GFX", label: "Graphics engine")),
+        ControlManifestEntry(
+            action: ControlAction(id: "graphics.playlist.ties.set", title: "Set graphics row scene ties", description: "Tie a playlist row to scenes: only = it Shows when Program cuts into one of them and Hides when Program cuts away, except = a global row that is held down in them. A blank mode unties the row (All scenes). Program is unchanged; the ties apply from the next cut.", params: [
+                ControlParam(name: "rowId", type: .string, required: true, description: nil),
+                ControlParam(name: "mode", type: .string, required: false, description: "blank = untie, or only | except"),
+                ControlParam(name: "sceneIds", type: .string, required: false, description: "Comma-separated scene ids (1 to 16); required for only and except"),
+            ]),
+            availability: .blocked(workstream: "GFX", label: "Graphics engine")),
+        ControlManifestEntry(
+            action: ControlAction(id: "graphics.slots.settings.set", title: "Set graphics slot settings", description: "Save the show's slot replace timing and whether a Lower third and Tile names hide each other, and send them to the core. Program is unchanged.", params: [
+                ControlParam(name: "replaceTiming", type: .string, required: true, description: "overlap | wait"),
+                ControlParam(name: "lowerThirdSuspendsTileNames", type: .bool, required: true, description: nil),
+            ]),
+            availability: .blocked(workstream: "GFX", label: "Graphics engine")),
+        ControlManifestEntry(
+            action: ControlAction(id: "graphics.show.export", title: "Export show graphics", description: "Write the show's graphics to a .cvpgraphics file in the graphics folder's exports and return its path. Fonts and sign-ins are never included. Program is unchanged.", params: [
+                ControlParam(name: "fileName", type: .string, required: false, description: "A plain file name (.cvpgraphics is added); the file is always written into the graphics folder's exports and never overwrites; blank = a generated name"),
+                ControlParam(name: "showName", type: .string, required: false, description: "1 to 80 characters; default Show graphics"),
+                ControlParam(name: "rowIds", type: .string, required: false, description: "Comma-separated playlist row ids; blank = the whole show"),
+                ControlParam(name: "withoutFonts", type: .bool, required: false, description: "Export without the fonts the file cannot carry"),
+            ]),
+            availability: .blocked(workstream: "GFX", label: "Graphics engine")),
+        ControlManifestEntry(
+            action: ControlAction(id: "graphics.show.import", title: "Import show graphics", description: "Preview a .cvpgraphics file from the exports folder (default) or apply it with per-item choices. Apply needs the packageSha256 from the preview, backs up the current show graphics first, and never changes Program.", params: [
+                ControlParam(name: "path", type: .string, required: true, description: "A file name in the graphics folder's exports, or a path inside it; files elsewhere are refused"),
+                ControlParam(name: "apply", type: .bool, required: false, description: "true = apply; default is a dry-run preview"),
+                ControlParam(name: "packageSha256", type: .string, required: false, description: "Required when apply: the packageSha256 the preview returned"),
+                ControlParam(name: "choicesJson", type: .string, required: false, description: "{\"items\":{key:add|replace|skip},\"palette\":replace|keep,\"slotSettings\":replace|keep,\"scenes\":{packageSceneId:targetSceneId|drop}}"),
             ]),
             availability: .blocked(workstream: "GFX", label: "Graphics engine")),
         ControlManifestEntry(
@@ -466,6 +547,44 @@ enum ControlManifestGenerated {
         ControlManifestEntry(
             action: ControlAction(id: "graphics.layout.take", title: "Cue and Take shot layout", description: "graphics.layout.cue followed by the ordinary Take. A layout with no scene and no rows (Clean) only plays out.", params: [
                 ControlParam(name: "layoutId", type: .string, required: true, description: nil),
+            ]),
+            availability: .blocked(workstream: "GFX", label: "Graphics engine")),
+        ControlManifestEntry(
+            action: ControlAction(id: "graphics.row.toggle", title: "Toggle graphic", description: "Hide the row when any instance of it is on Program, else Show it (Play In). Guest rows take sourceId like graphics.playIn. A names list hides the visible name; the next toggle shows the next name.", params: [
+                ControlParam(name: "rowId", type: .string, required: true, description: nil),
+                ControlParam(name: "sourceId", type: .string, required: false, description: "Guest rows: bound source id; blank = current Program subject"),
+            ]),
+            availability: .blocked(workstream: "GFX", label: "Graphics engine")),
+        ControlManifestEntry(
+            action: ControlAction(id: "graphics.row.update", title: "Update graphic on air", description: "Put a row's edited text on Program without replaying its entrance. A row that is already up to date succeeds and changes nothing. Refused when the row is not on Program or its design changed (Show it again).", params: [
+                ControlParam(name: "rowId", type: .string, required: true, description: nil),
+            ]),
+            availability: .blocked(workstream: "GFX", label: "Graphics engine")),
+        ControlManifestEntry(
+            action: ControlAction(id: "graphics.show.next", title: "Show next graphic", description: "Step through the Studio rail's Show list in playlist order: hide the graphic the last step showed if it is still on Program, then show the next one. After the last graphic it hides that one and says \"End of the Show list.\"; the next step starts at the first again. A refusal stops the step at that graphic. Refused while the media core reconnects.", params: []),
+            availability: .blocked(workstream: "GFX", label: "Graphics engine")),
+        ControlManifestEntry(
+            action: ControlAction(id: "graphics.tileNames.fixName", title: "Fix tile name", description: "Set the Sources name of a person on this show so their tile name plate reads it. Name is 1-128 characters. An unknown source is refused. Changes nothing on Program: a plate on air takes it with Update.", params: [
+                ControlParam(name: "sourceId", type: .string, required: true, description: nil),
+                ControlParam(name: "name", type: .string, required: true, description: nil),
+            ]),
+            availability: .blocked(workstream: "GFX", label: "Graphics engine")),
+        ControlManifestEntry(
+            action: ControlAction(id: "graphics.tileNames.person.set", title: "Show or hide a tile name", description: "Show (true) or hide (false) one person's plate on a Tile names row. A hidden person keeps no plate until shown again. A row that is not a Tile names row is refused.", params: [
+                ControlParam(name: "rowId", type: .string, required: true, description: nil),
+                ControlParam(name: "sourceId", type: .string, required: true, description: nil),
+                ControlParam(name: "shown", type: .bool, required: true, description: nil),
+            ]),
+            availability: .blocked(workstream: "GFX", label: "Graphics engine")),
+        ControlManifestEntry(
+            action: ControlAction(id: "graphics.palette.updateOnAir", title: "Update palette on air", description: "Carry the show palette to every graphic on Program without replaying entrances.", params: []),
+            availability: .blocked(workstream: "GFX", label: "Graphics engine")),
+        ControlManifestEntry(
+            action: ControlAction(id: "graphics.layout.cancel", title: "Cancel shot layout", description: "Cancel the shot layout that is cueing or preparing. Program is unchanged.", params: []),
+            availability: .blocked(workstream: "GFX", label: "Graphics engine")),
+        ControlManifestEntry(
+            action: ControlAction(id: "graphics.data.publish", title: "Publish graphics data", description: "Publish the row's staged local data revision to the graphics that bind it.", params: [
+                ControlParam(name: "rowId", type: .string, required: true, description: nil),
             ]),
             availability: .blocked(workstream: "GFX", label: "Graphics engine")),
         ControlManifestEntry(
@@ -553,6 +672,19 @@ enum ControlManifestGenerated {
                 ControlParam(name: "on", type: .bool, required: true, description: nil),
             ]),
             availability: .supported),
+        ControlManifestEntry(
+            action: ControlAction(id: "ui.edit.open", title: "Open editor", description: "Jump the operator UI to the editor for one object: edit://source/<id> | scene/<id> | graphic-row/<id> | design/<id> | audio/<channel>. Selects and reveals it; never changes Program. Unknown ids are refused.", params: [
+                ControlParam(name: "target", type: .string, required: true, description: "edit://<kind>/<id>"),
+            ]),
+            availability: .blocked(workstream: "STU", label: "Studio and Settings follow-ons")),
+        ControlManifestEntry(
+            action: ControlAction(id: "ui.edit.back", title: "Back from editor", description: "Return the operator UI to where the last Edit jump started. Refused when there is nothing to go back to.", params: []),
+            availability: .blocked(workstream: "STU", label: "Studio and Settings follow-ons")),
+        ControlManifestEntry(
+            action: ControlAction(id: "ui.graphics.tileNames.design", title: "Design tile names", description: "Open the Tile names row's name plate in the Designer: the full plate (default) or the compact plate for small tiles. The linked pair is created from the row's current look the first time. UI only: the row and Program are unchanged until Save to Tile names. Opens first and moves to the Graphics tab only when the plates opened; a refusal (no Tile names row, an install refused) moves nothing and is reported on the graphics status line.", params: [
+                ControlParam(name: "variant", type: .string, required: false, description: "full | compact"),
+            ]),
+            availability: .blocked(workstream: "STU", label: "Studio and Settings follow-ons")),
         ControlManifestEntry(
             action: ControlAction(id: "automation.autoAssignInputs.set", title: "Auto-assign inputs", description: "Toggle auto-assigning roster participants to Show Inputs.", params: [
                 ControlParam(name: "on", type: .bool, required: true, description: nil),

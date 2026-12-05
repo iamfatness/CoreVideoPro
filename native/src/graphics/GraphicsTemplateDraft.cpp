@@ -1,4 +1,5 @@
 #include "graphics/GraphicsTemplateDraft.h"
+#include "graphics/GraphicsQuestionFit.h"
 #include "modules/Sha256.h"
 #include <algorithm>
 #include <atomic>
@@ -13,18 +14,20 @@ std::string hex(const std::array<uint8_t,32>& bytes) {
 }
 }
 GraphicsTemplateDraft::~GraphicsTemplateDraft() { {std::lock_guard lock(mutex_);stopping_=true;} wake_.notify_one(); if(worker_.joinable()) worker_.join(); }
-bool GraphicsTemplateDraft::submit(std::string manifest,const std::string& expectedHash,std::shared_ptr<const GraphicsTemplate> parent,std::string& key,Json fields,Json brand,std::string packageRoot, bool* busy) {
+bool GraphicsTemplateDraft::submit(std::string manifest,const std::string& expectedHash,std::shared_ptr<const GraphicsTemplate> parent,std::string& key,Json fields,Json brand,std::string packageRoot, bool* busy, Json fitCheck, std::optional<GraphicsPlacement> fitPlacement) {
   if (busy) *busy = false;
   if(!parent || manifest.empty() || manifest.size()>256*1024 || expectedHash.size()!=64 ||
       !std::all_of(expectedHash.begin(),expectedHash.end(),[](char c){return (c>='0'&&c<='9')||(c>='a'&&c<='f');})) return false;
   std::string assets; for(const auto& entry:parent->assets()) assets+=entry.first+":"+entry.second->sha256+";";
-  const auto values=fields.stringify()+brand.stringify()+packageRoot;
+  if (!fitCheck.isNull() && !validQuestionFitRequest(fitCheck)) return false;
+  const auto values=fields.stringify()+brand.stringify()+packageRoot+(fitCheck.isNull() ? "" :
+      fitCheck.stringify() + (fitPlacement ? fitPlacement->json().stringify() : ""));
   key=expectedHash+":"+hex(parent->hash())+":"+hex(modules::hashing::sha256(reinterpret_cast<const uint8_t*>(assets.data()),assets.size()))+":"+hex(modules::hashing::sha256(reinterpret_cast<const uint8_t*>(values.data()),values.size()));
   std::unique_lock lock(mutex_,std::try_to_lock);
   if (!lock.owns_lock()) { if (busy) *busy = true; return false; }
   if (stopping_) return false;
   if(wanted_==key) return true;
-  wanted_=key; pending_=std::make_shared<const Request>(Request{std::move(manifest),expectedHash,key,std::move(packageRoot),std::move(parent),std::move(fields),std::move(brand)});
+  wanted_=key; pending_=std::make_shared<const Request>(Request{std::move(manifest),expectedHash,key,std::move(packageRoot),std::move(parent),std::move(fields),std::move(brand),std::move(fitCheck),std::move(fitPlacement)});
   if(!worker_.joinable()) worker_=std::thread([this]{run();}); wake_.notify_one(); return true;
 }
 void GraphicsTemplateDraft::run() {
@@ -58,7 +61,13 @@ void GraphicsTemplateDraft::run() {
         for(const auto& node:drawing.nodes) nodes.emplace_back(Json::Object{{"id",node.id},{"parent",node.parent},{"type",node.type},
           {"x",node.box.x},{"y",node.box.y},{"width",node.box.width},{"height",node.box.height},
           {"clipX",node.clip.x},{"clipY",node.clip.y},{"clipWidth",node.clip.width},{"clipHeight",node.clip.height},{"visible",node.visible}});
-        result->layout=Json::Object{{"width",drawing.width},{"height",drawing.height},{"nodes",std::move(nodes)}};
+        Json::Object layout{{"width",drawing.width},{"height",drawing.height},{"nodes",std::move(nodes)}};
+        if (!request->fitCheck.isNull())
+          layout["fitCheck"] = checkQuestionFit(*result->definition, request->fields, request->brand, request->fitCheck, [&] {
+            std::lock_guard lock(mutex_);
+            return stopping_ || wanted_ != request->key;
+          }, request->fitPlacement);
+        result->layout=std::move(layout);
       }
     }
     result->compileMs=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-compileStarted).count();

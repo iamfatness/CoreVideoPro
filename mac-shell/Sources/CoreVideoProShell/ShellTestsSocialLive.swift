@@ -66,7 +66,7 @@ extension ShellTests {
             ?? repoRoot.appendingPathComponent("native/resources/graphics-fonts").path
         let paths = ShellPaths.Paths(corePath: corePath, engineBinaryPath: nil, pluginHostPath: nil, graphicsFontsDirectory: fonts)
         let bridge = MediaCoreBridge(corePath: corePath,
-                                     environmentExtras: CoreLaunchEnvironment.extras(paths: paths, processEnvironment: [:], zoomPublicAppKey: nil))
+                                     environment: ProcessInfo.processInfo.environment.merging(CoreLaunchEnvironment.extras(paths: paths, processEnvironment: [:], zoomPublicAppKey: nil)) { $1 })
         let live = LiveSurfaces()
         bridge.onStatus = { if case .connected = $0 { live.connected = true } }
         bridge.onEvent = { event in

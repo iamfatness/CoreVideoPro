@@ -100,6 +100,23 @@ public sealed class GraphicsBuilderTests
     }
 
     [Fact]
+    public void EditingKeepsTheRowsSceneTiesAndSlotSettings()
+    {
+        // P3 final review I3: the Builder and a design re-pin edit the graphic, never where it plays.
+        var t = Template("centered-title", "title", 1, "heading");
+        var ties = new GraphicsSceneTies { Mode = GraphicsSceneTies.Only, Scenes = [new GraphicsSceneTie("interview", "Interview")] };
+        var existing = Row("title", GraphicsPlaylistRow.Title, "F2", "centered-title") with { SceneTies = ties, Slot = GraphicsSlots.CornerTopRight, Stack = true };
+        var row = GraphicsBuilder.RowFrom(GraphicsBuilder.Kind("title")!, t, Draft(t, new { heading = "Fixed typo" }), "Title", "F2", 0, false, [existing], existing);
+        Assert.Same(ties, row.SceneTies);
+        Assert.Equal(GraphicsSlots.CornerTopRight, row.Slot);
+        Assert.True(row.Stack);
+        Assert.True(row.IsValid);
+        // A new row has none of them.
+        var fresh = GraphicsBuilder.RowFrom(GraphicsBuilder.Kind("title")!, t, Draft(t, new { heading = "New" }), "New", "", 0, false, [existing]);
+        Assert.Null(fresh.SceneTies); Assert.Null(fresh.Slot); Assert.False(fresh.Stack);
+    }
+
+    [Fact]
     public void NewRowsLandBeforeTheSponsorPlaceholder()
     {
         var placeholder = new GraphicsPlaylistRow { Id = "sponsor", Kind = GraphicsPlaylistRow.Sponsor, Name = "Sponsor card" };

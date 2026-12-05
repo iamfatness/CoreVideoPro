@@ -1,5 +1,7 @@
 using CommunityToolkit.Mvvm.Input;
 using CommunityToolkit.Mvvm.ComponentModel;
+using CoreVideoPro.MediaCore.Models;
+using CoreVideoPro.MediaCore.Services;
 using CoreVideoPro.WinUI.Models;
 using CoreVideoPro.WinUI.Services;
 
@@ -144,13 +146,60 @@ public sealed partial class StudioViewModel
         RequireTilesPreview();
         GalleryMembershipMode = enabled ? "eligible" : "manual";
     }
-    /// <summary>#1073 control action <c>scene.tiles.names.set</c>: name each tile on/off
-    /// for the Tiles scene in Preview. Refused (like every other Tiles action) when
-    /// Preview is not a Tiles scene.</summary>
-    public void SetTilesNames(bool enabled)
+    /// <summary>#1073 control action <c>scene.tiles.names.set</c> ("Name people on screen"): P4 ruling 10 made it the Tile names row's
+    /// "Only in" tie to the Preview scene (the row is created when absent). Solo names (2026-11-30, ruling S5): it now acts on ANY Preview
+    /// scene, Tiles or solo, since Tile names names a solo shot's person too. A tie edit never changes Program before the next cut.</summary>
+    public Task SetTilesNames(bool enabled) => SetSceneNames(PreviewScene.Id, enabled);
+
+    /// <summary>The per-scene names switch for <paramref name="sceneId"/> (the rail's Name people switch, Scene menu "Name people on screen",
+    /// the Sources switch and <c>scene.tiles.names.set</c>): adds or removes the scene in the Tile names row's ties. It clears the scene's legacy
+    /// <c>NameEachTile</c> line (an operator action, so a scene the migration skipped can still lose it). Owner defect 2026-12-02: for the scene
+    /// on Program the change takes effect at once (<see cref="AfterTileNamesTiesEditAsync"/>); any other scene changes at its next cut. A
+    /// Program that could not follow at once is an error (the switch shows it): the change is saved and applies at the next cut.</summary>
+    public async Task SetSceneNames(string sceneId, bool enabled)
     {
-        RequireTilesPreview();
-        GalleryNameEachTile = enabled;
+        if (Scenes.FirstOrDefault(s => s.Id == sceneId) is not { } scene) throw new InvalidOperationException("That scene no longer exists.");
+        await GraphicsLibrary.LoadAsync().ConfigureAwait(true);
+        if (GraphicsLibrary.ReadOnly) throw new InvalidOperationException("The graphics show is read-only; Tile names cannot change.");
+        var before = GraphicsPlayout.Playlist;
+        var after = TileNamesSceneMigration.ToggleTie(before, scene.Id, scene.Name, enabled, GraphicsDefaultTileNameTemplate);
+        if (!ReferenceEquals(after, before) && !await GraphicsLibrary.SavePlaylistAsync(after).ConfigureAwait(true)) throw new InvalidOperationException(GraphicsLibrary.Status);
+        var live = ReferenceEquals(after, before) ? null
+            : await AfterTileNamesTiesEditAsync(before.FirstOrDefault(r => r.Kind == GraphicsPlaylistRow.TileNames), "Name people on screen, scene " + scene.Id).ConfigureAwait(true);
+        // The operator's own action on Tile names also retires the scene's old name line (review I1/I2): otherwise a scene the migration
+        // skipped could never lose it, and Tile names would draw a second name beside it.
+        if (scene.DynamicGallery is { NameEachTile: true } gallery)
+        {
+            gallery.NameEachTile = false; SaveProductionOutputPreferences();
+            // The monitors must not keep the line: push the scene now (Program is untouched unless it is the same scene, which the operator just chose).
+            if (_startupBootstrap.AllowMediaCore && !_bridge.Supervisor.HostedReadOnly) await SyncActiveSceneAsync("tile-names-switch").ConfigureAwait(true);
+        }
+        OnPropertyChanged(nameof(GalleryNameEachTile));
+        if (live is { Accepted: false }) { CommandStatus = $"Name people on screen saved for {scene.Name}. {live.Reason}"; throw new InvalidOperationException(CommandStatus); }
+        CommandStatus = live is not null ? (enabled ? $"Names people on screen in {scene.Name}, on Program now." : $"Stopped naming people on screen in {scene.Name}; the names leave Program now.")
+            : sceneId == ActiveSceneId ? (enabled ? $"Names people on screen in {scene.Name}." : $"Stopped naming people on screen in {scene.Name}.")
+            : enabled ? $"Names people on screen in {scene.Name} from the next cut into it." : $"Stopped naming people on screen in {scene.Name} from the next cut into it.";
+    }
+
+    /// <summary>Owner defect 2026-12-02 (coordinator rulings 2 and 3), after an operator saved a change to the Tile names row's scene ties
+    /// (<paramref name="before"/> is the row as it was): when the change alters whether the scene on Program is named, Program follows at once
+    /// (<see cref="GraphicsPlayoutService.ApplyTileNamesTiesToProgramAsync"/>: the ties reach the core, then one group follow; the hold and
+    /// step-aside rules are the core's). One launch.log line records the old and new ties and what Program did. Null when Program did not need
+    /// to follow (no tie change, or another scene's); else the result (refused = Program did not follow; the change applies at the next cut).
+    /// An isolated editor (no media core) or a read-only host console logs the change and sends nothing.</summary>
+    internal async Task<NativeGraphicsOperationResult?> AfterTileNamesTiesEditAsync(GraphicsPlaylistRow? before, string via)
+    {
+        var after = GraphicsPlayout.Playlist.FirstOrDefault(r => r.Kind == GraphicsPlaylistRow.TileNames);
+        if (before is not null == after is not null && SoloNames.DescribeTies(before?.SceneTies) == SoloNames.DescribeTies(after?.SceneTies)) return null;
+        var program = ActiveSceneId ?? "";
+        NativeGraphicsOperationResult? applied = null;
+        if (_startupBootstrap.AllowMediaCore && !_bridge.Supervisor.HostedReadOnly)
+        {
+            try { applied = await GraphicsPlayout.ApplyTileNamesTiesToProgramAsync(before, after, program).ConfigureAwait(true); }
+            catch (Exception ex) when (ex is not OutOfMemoryException) { applied = new NativeGraphicsOperationResult { Reason = "Program did not follow the change at once (" + ex.Message + "); it applies at the next cut." }; }
+        }
+        LaunchLog.Write(GraphicsOperatorLog.TieChange(via, before?.SceneTies, before is not null, after?.SceneTies, after is not null, program, applied));
+        return applied;
     }
     public void AssignTilesSlot(int slot, string sourceId)
     {

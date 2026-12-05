@@ -38,45 +38,131 @@ public sealed partial class StudioWorkspace : UserControl
             () => ParticipantListView.ItemsSource = _boundViewModel?.ParticipantListItems);
         Loaded += OnLoaded;
         Unloaded += OnUnloaded;
+        AttachShiftF10Guard();
         AttachGraphicsHotkeys();
         AttachTransportHotkeys();
     }
 
     // ==== #1076 graphics hotkeys ====
-    // F1..F12 play in the playlist row with that hotkey; Shift+F12 plays everything out;
-    // Shift+F1..F11 are reserved for shot layouts. The router is pure; the focus check lives
+    // F1..F12 toggle the playlist row with that hotkey; Ctrl+F cues it; Shift+F1..F11 cue shot layouts;
+    // Ctrl+Shift+F12 clears all. Confirmations (Clear all, multi-instance hide) live in
+    // GraphicsPlayoutActions.InvokeFromOperatorAsync. Graphics actions fire only when no text input has
+    // focus, but every Shift+F key press is handled regardless (never a context menu, see IsHandled; Shift+F10 is handled window-wide in
+    // StudioWorkspace.ShiftF10.cs before any ContextRequested). The router is pure; the focus check lives
     // here in Invoked so typing in any text box never fires a graphic (Handled stays false).
     private void AttachGraphicsHotkeys()
     {
         for (var number = 1; number <= 12; number++)
         {
-            foreach (var modifiers in new[] { Windows.System.VirtualKeyModifiers.None, Windows.System.VirtualKeyModifiers.Shift })
+            foreach (var modifiers in new[] { Windows.System.VirtualKeyModifiers.None, Windows.System.VirtualKeyModifiers.Shift, Windows.System.VirtualKeyModifiers.Control, Windows.System.VirtualKeyModifiers.Control | Windows.System.VirtualKeyModifiers.Shift })
             {
+                // Shift+F10 is owned by the window-level PreviewKeyDown (StudioWorkspace.ShiftF10.cs): no accelerator, so it never fires twice.
+                if (number == 10 && modifiers == Windows.System.VirtualKeyModifiers.Shift) continue;
                 var accelerator = new KeyboardAccelerator { Key = (Windows.System.VirtualKey)((int)Windows.System.VirtualKey.F1 + number - 1), Modifiers = modifiers };
                 accelerator.Invoked += OnGraphicsHotkeyInvoked;
                 KeyboardAccelerators.Add(accelerator);
             }
         }
+        // W4 step key: Ctrl+Space steps through the rail's SHOW tiles, only while the operator has it on (otherwise the press is not handled).
+        var step = new KeyboardAccelerator { Key = Windows.System.VirtualKey.Space, Modifiers = Windows.System.VirtualKeyModifiers.Control };
+        step.Invoked += OnGraphicsHotkeyInvoked;
+        KeyboardAccelerators.Add(step);
     }
 
     private void OnGraphicsHotkeyInvoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
     {
         var vm = _boundViewModel ?? ViewModel;
-        if (vm is null || vm.ActiveTab is not (CoreVideoPro.WinUI.Models.StudioTab.Studio or CoreVideoPro.WinUI.Models.StudioTab.Overlays))
-        {
-            return;
-        }
-
-        var focused = XamlRoot is null ? null : FocusManager.GetFocusedElement(XamlRoot);
-        var typing = focused is TextBox or RichEditBox or AutoSuggestBox or NumberBox or PasswordBox;
-        var route = GraphicsHotkeyRouter.TryRoute(sender.Key, sender.Modifiers, typing, vm.GraphicsPlayout.Playlist, vm.GraphicsPlayout.Layouts);
+        if (vm is null) return;
+        var route = ResolveGraphicsHotkey(vm, sender.Key, sender.Modifiers, out var handled);
+        if (handled) args.Handled = true;
         if (route is null)
         {
             return;
         }
 
-        args.Handled = true;
-        _ = GraphicsPlayoutActions.InvokeAsync(vm, route.ActionId, route.Args.ToArray());
+        _ = GraphicsPlayoutActions.InvokeFromOperatorAsync(vm, XamlRoot, route.ActionId, route.Args.ToArray());
+    }
+
+    /// <summary>The body of <see cref="OnGraphicsHotkeyInvoked"/>, shared with the probe seam so the probe judges the real routing:
+    /// null route and not handled outside Studio / Graphics; otherwise the router's answer for the current focus.</summary>
+    private GraphicsHotkeyRouter.Route? ResolveGraphicsHotkey(StudioViewModel vm, Windows.System.VirtualKey key, Windows.System.VirtualKeyModifiers modifiers, out bool handled)
+    {
+        handled = false;
+        if (vm.ActiveTab is not (CoreVideoPro.WinUI.Models.StudioTab.Studio or CoreVideoPro.WinUI.Models.StudioTab.Overlays)) return null;
+        var focused = XamlRoot is null ? null : FocusManager.GetFocusedElement(XamlRoot);
+        var typing = focused is TextBox or RichEditBox or AutoSuggestBox or NumberBox or PasswordBox;
+        var route = GraphicsHotkeyRouter.TryRoute(key, modifiers, typing, vm.GraphicsPlayout.Playlist, vm.GraphicsPlayout.Layouts, vm.GraphicsRailStepKeyEnabled);
+        handled = GraphicsHotkeyRouter.IsHandled(key, modifiers, route);
+        return route;
+    }
+
+    /// <summary>Probe seam (P6 Task 15): what the hotkey handler would do for this key right now, without running it. The result is
+    /// the route (never a menu) and whether the key press is consumed.</summary>
+    internal (GraphicsHotkeyRouter.Route? Route, bool Handled) RouteGraphicsHotkeyForProbe(Windows.System.VirtualKey key, Windows.System.VirtualKeyModifiers modifiers)
+    {
+        var vm = _boundViewModel ?? ViewModel;
+        if (vm is null) return (null, false);
+        var route = ResolveGraphicsHotkey(vm, key, modifiers, out var handled);
+        return (route, handled);
+    }
+
+    /// <summary>P6 Back: read the origin BEFORE <c>Back()</c> (it clears the return point), then restore focus once the
+    /// tab has laid out. The wait is bounded by elapsed time, not ticks: low-priority ticks can be starved.</summary>
+    private async void OnEditBackClicked(object sender, RoutedEventArgs args)
+    {
+        var vm = _boundViewModel ?? ViewModel;
+        if (vm is null) return;
+        object? origin = null;
+        vm.EditNavigation.ReturnPoint?.Focus?.TryGetTarget(out origin);
+        var result = vm.EditNavigation.Back();
+        if (!result.Ok) return;
+        try
+        {
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            while (clock.ElapsedMilliseconds < 500)
+            {
+                await NextTickAsync();
+                if (XamlRoot is null) return;
+                if (origin is Microsoft.UI.Xaml.Controls.Control c && c.IsLoaded && c.Visibility == Visibility.Visible && c.ActualWidth > 0
+                    && c.Focus(FocusState.Programmatic)) return;
+            }
+            if (XamlRoot is not null) FindActiveSceneButton(vm)?.Focus(FocusState.Programmatic);
+        }
+        catch (Exception ex) { System.Diagnostics.Debug.WriteLine("Back focus restore failed: " + ex.Message); }
+    }
+
+    // The nav bar has no room for "Back to Graphics" at 1360 px (it would push Media under the scroll edge):
+    // below 1400 px the button keeps its arrow, tooltip and automation name, and drops the visible label.
+    private void OnNavTitleBarSizeChanged(object sender, SizeChangedEventArgs args) =>
+        EditBackLabel.Visibility = args.NewSize.Width < 1400 ? Visibility.Collapsed : Visibility.Visible;
+
+    private Task NextTickAsync()
+    {
+        var tcs = new TaskCompletionSource();
+        if (_dispatcher is null || !_dispatcher.TryEnqueue(DispatcherQueuePriority.Low, () => tcs.TrySetResult())) return Task.Delay(16);
+        return tcs.Task;
+    }
+
+    private Button? FindActiveSceneButton(StudioViewModel vm)
+    {
+        static IEnumerable<DependencyObject> Walk(DependencyObject n)
+        {
+            for (var i = 0; i < Microsoft.UI.Xaml.Media.VisualTreeHelper.GetChildrenCount(n); i++)
+            {
+                var c = Microsoft.UI.Xaml.Media.VisualTreeHelper.GetChild(n, i);
+                yield return c;
+                foreach (var d in Walk(c)) yield return d;
+            }
+        }
+        return Walk(this).OfType<Button>().FirstOrDefault(b => b.Command is not null && b.IsLoaded
+            && b.CommandParameter is string id && string.Equals(id, vm.ActiveSceneId, StringComparison.Ordinal)
+            && b.Content is Grid);
+    }
+
+    private void OnMultiviewTileMenu(object? sender, Controls.TileContextMenuEventArgs e)
+    {
+        if (ViewModel is { } studio) Services.StudioMenus.OnMultiviewTileMenu(studio, XamlRoot, e);
+        else e.Flyout.Items.Clear();
     }
 
     private void OnNdiOutputTileClicked(object sender, RoutedEventArgs args) =>
@@ -85,11 +171,42 @@ public sealed partial class StudioWorkspace : UserControl
     private void OnNdiTextBoxKeyDown(object sender, KeyRoutedEventArgs args) =>
         NdiOutputControls.CommitTextOnEnter(ViewModel, sender, args);
 
-    private void OnHideGraphicsPanelClicked(object sender, RoutedEventArgs args)
+    // ==== Multiviewer header fit (P1 graphics rail) ====
+    // The 380 px rail narrows the multiviewer column; at 1360 px and below the header's labelled
+    // buttons no longer fit and the Graphics rail toggle was clipped. When the labelled row does not
+    // fit, the buttons drop their text and keep icon, tooltip and automation name.
+    private List<TextBlock>? _directorHeaderLabels;
+    private double _directorHeaderFullWidth;
+
+    private void OnDirectorHeaderSizeChanged(object sender, SizeChangedEventArgs args)
     {
-        if (ViewModel is not null)
+        if (DirectorHeader.Child is not Grid grid) return;
+        if (_directorHeaderLabels is null)
         {
-            ViewModel.ShowGraphicsPanel = false;
+            var found = DescendantsOf(grid).OfType<TextBlock>().Where(t => t.Tag as string == "DirectorHeaderLabel").ToList();
+            if (found.Count == 0) return; // button templates not applied yet; the next size change finds them
+            _directorHeaderLabels = found;
+        }
+        var labelled = _directorHeaderLabels[0].Visibility == Visibility.Visible;
+        if (labelled || _directorHeaderFullWidth <= 0)
+        {
+            foreach (var label in _directorHeaderLabels) label.Visibility = Visibility.Visible;
+            grid.Measure(new Windows.Foundation.Size(double.PositiveInfinity, double.PositiveInfinity));
+            // The live-inputs summary (the star column) trims, so it only needs a short stub of room.
+            var summary = grid.Children.OfType<TextBlock>().FirstOrDefault(t => Grid.GetColumn(t) == 2);
+            var summarySlack = summary is null ? 0 : Math.Max(0, summary.DesiredSize.Width - 80);
+            _directorHeaderFullWidth = grid.DesiredSize.Width - summarySlack + DirectorHeader.Padding.Left + DirectorHeader.Padding.Right + DirectorHeader.BorderThickness.Left + DirectorHeader.BorderThickness.Right;
+        }
+        var fits = args.NewSize.Width >= _directorHeaderFullWidth;
+        foreach (var label in _directorHeaderLabels) label.Visibility = fits ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private static IEnumerable<DependencyObject> DescendantsOf(DependencyObject root)
+    {
+        for (var i = 0; i < Microsoft.UI.Xaml.Media.VisualTreeHelper.GetChildrenCount(root); i++)
+        {
+            var child = Microsoft.UI.Xaml.Media.VisualTreeHelper.GetChild(root, i); yield return child;
+            foreach (var descendant in DescendantsOf(child)) yield return descendant;
         }
     }
 

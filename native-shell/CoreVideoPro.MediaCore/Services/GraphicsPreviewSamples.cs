@@ -13,7 +13,25 @@ public static class GraphicsPreviewSamples
     /// <summary>The Designer's sample buttons (and the first entries of the workspace's sample list):
     /// the draft as typed, the longest name, and the secondary line empty.</summary>
     public static IReadOnlyList<(string Id, string Label)> Buttons { get; } = [("current", "Typical"), ("longest-name", "Longest name"), ("blank", "Empty title")];
-    /// <summary>Every sample the session accepts, <see cref="Buttons"/> first.</summary>
+    public const string WaitingQuestion = "longest-waiting";
+    public const string NoAttribution = "no-attribution";
+    public static IReadOnlyList<(string Id, string Label)> QuestionButtons { get; } =
+        [("current", "Current question"), (WaitingQuestion, "Longest waiting"), (NoAttribution, "No attribution")];
+    public const string NoWaitingQuestion = "There is no other question waiting to preview.";
+
+    public static JsonElement ApplyQuestion(NativeGraphicsDraft draft, string sample, GraphicsFeedQuestion? waiting)
+    {
+        var fields = draft.Fields.EnumerateObject().ToDictionary(p => p.Name, p => p.Value.Clone());
+        if (sample == WaitingQuestion && waiting is not null) {
+            foreach (var (id, value) in GraphicsPlayoutService.FeedFields(waiting.Text, waiting.Title))
+                fields[id] = JsonSerializer.SerializeToElement(value);
+        } else if (sample == NoAttribution) {
+            fields[GraphicsPlaylistEntry.TitleVariable] = JsonSerializer.SerializeToElement("");
+        }
+        return JsonSerializer.SerializeToElement(fields);
+    }
+
+    /// <summary>The cue workspace's sample list, <see cref="Buttons"/> first.</summary>
     public static IReadOnlyList<(string Id, string Label)> All { get; } = [.. Buttons, ("short", "Short text"), ("long", "Long text"), ("unicode", "Unicode example")];
 
     public static JsonElement Apply(NativeGraphicsDraft draft, NativeGraphicsTemplate? template, string sample)

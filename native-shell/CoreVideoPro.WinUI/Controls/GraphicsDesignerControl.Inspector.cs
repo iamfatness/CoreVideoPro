@@ -26,20 +26,21 @@ public sealed partial class GraphicsDesignerControl
     private Border BuildInspector()
     {
         var grid = new Grid { RowSpacing = 5 };
-        foreach (var height in new[] { GridLength.Auto, GridLength.Auto, new GridLength(1, GridUnitType.Star) }) grid.RowDefinitions.Add(new() { Height = height });
-        grid.Children.Add(_inspectorTitle);
+        foreach (var height in new[] { GridLength.Auto, GridLength.Auto, GridLength.Auto, new GridLength(1, GridUnitType.Star) }) grid.RowDefinitions.Add(new() { Height = height });
+        grid.Children.Add(BuildGraphicSize());
+        Grid.SetRow(_inspectorTitle, 1); grid.Children.Add(_inspectorTitle);
         var tabs = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 3 };
         foreach (var tab in new[] { _layerTab, _variablesTab, _motionTab }) { CompactButton(tab); tabs.Children.Add(tab); }
         AutomationProperties.SetName(_layerTab, "Layer tab"); AutomationProperties.SetName(_variablesTab, "Variables tab");
         AutomationProperties.SetName(_motionTab, "Motion tab");
         _motionTab.Click += (_, _) => { CommitPendingText(); SelectTab(layerTab: false, motionTab: true); };
         _layerTab.Click += (_, _) => SelectTab(layerTab: true); _variablesTab.Click += (_, _) => SelectTab(layerTab: false);
-        Grid.SetRow(tabs, 1); grid.Children.Add(tabs);
+        Grid.SetRow(tabs, 2); grid.Children.Add(tabs);
         _layerScroll.Content = _layerBody; AutomationProperties.SetName(_layerScroll, "Layer properties");
         _variablesScroll.Content = _variables; AutomationProperties.SetName(_variablesScroll, "Design variables");
         _motionScroll.Content = _motionPanel; AutomationProperties.SetName(_motionScroll, "Layer motion");
         var bodies = new Grid(); bodies.Children.Add(_layerScroll); bodies.Children.Add(_variablesScroll); bodies.Children.Add(_motionScroll);
-        Grid.SetRow(bodies, 2); grid.Children.Add(bodies);
+        Grid.SetRow(bodies, 3); grid.Children.Add(bodies);
         SelectTab(layerTab: true);
         return Panel(grid);
     }
@@ -59,10 +60,28 @@ public sealed partial class GraphicsDesignerControl
         RefreshAll();
     }
 
-    private void CommitPendingText() => _pending.Flush();
+    private void CommitPendingText()
+    {
+        // Ctrl+S can run while the NumberBox still owns an uncommitted keyboard edit.
+        var focused = XamlRoot is null ? null : Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(XamlRoot) as DependencyObject;
+        TextBox? entry = null;
+        while (focused is not null) {
+            entry ??= focused as TextBox;
+            if (focused is NumberBox box && (box == _graphicWidth || box == _graphicHeight)) {
+                if (entry is not null && box.NumberFormatter is Windows.Globalization.NumberFormatting.INumberParser parser &&
+                    parser.ParseDouble(entry.Text) is double value && double.IsFinite(value))
+                    box.Value = Math.Clamp(value, box.Minimum, box.Maximum);
+                _canvas.Focus(FocusState.Programmatic);
+                break;
+            }
+            focused = Microsoft.UI.Xaml.Media.VisualTreeHelper.GetParent(focused);
+        }
+        _pending.Flush();
+    }
 
     private void RefreshInspector(IReadOnlyList<GraphicsDesignerRow> rows)
     {
+        RefreshGraphicSize();
         if (_session is not { } session || _motionScroll.Visibility == Visibility.Visible) return;
         var document = session.Draft is { Declarative: true } ? session.TemplateDocument : null;
         var row = rows.FirstOrDefault(r => r.Id == session.SelectedLayerId);
@@ -187,6 +206,16 @@ public sealed partial class GraphicsDesignerControl
         fixedText.KeyDown += (_, e) => { if (e.Key == Windows.System.VirtualKey.Enter) { e.Handled = true; _pending.Clear(); CommitFixed(); } };
         fixedText.LostFocus += (_, _) => { if (_pending.Owner == id) _pending.Flush(); else CommitFixed(); };
         _layerBody.Children.Add(shows); _layerBody.Children.Add(fixedText);
+        if (layer.ShowsVariable is { } variableId) {
+            var editSample = SmallButton("Edit sample text");
+            ToolTipService.SetToolTip(editSample, $"Edit the sample for {variableId} wherever this design uses it.");
+            editSample.Click += (_, _) => {
+                SelectTab(layerTab: false);
+                _variables.EditTextSample(variableId);
+            };
+            _inspectorInputs.Add(editSample);
+            _layerBody.Children.Add(editSample);
+        }
 
         var typeface = Choice("Typeface", GraphicsDesignerModel.FontChoices(layer.FontChoice), layer.FontChoice);
         typeface.SelectionChanged += (_, _) => { if (!_loading && typeface.SelectedValue is string font && font != CurrentInspection()?.FontChoice) AfterSelectionChanged(() => Apply(s => GraphicsDesignerModel.SetTypeface(s, id, font))); };

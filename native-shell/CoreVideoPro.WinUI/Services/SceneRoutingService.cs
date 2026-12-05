@@ -154,6 +154,12 @@ public static class SceneRoutingService
             };
         }
 
+        if (route.Mode == SourceRouteMode.ScreenShare)
+        {
+            route.FitMode = "fit";
+            route.SourceFramingModified = true;
+        }
+
         return route;
     }
 
@@ -197,6 +203,8 @@ public static class SceneRoutingService
             Mode = scene.Layout == "speaker-slides" && index == count-1 ? SourceRouteMode.ScreenShare : SourceRouteMode.Fixed,
             ShowInputSlotNumber = scene.Layout == "speaker-slides" && index == count-1 ? null : index+1,
             AudioRole = scene.Layout == "speaker-slides" && index == count-1 ? SourceAudioRole.Audience : SourceAudioRole.Mix,
+            FitMode = scene.Layout == "speaker-slides" && index == count-1 ? "fit" : SourceRouteVisualDefaults.FitMode,
+            SourceFramingModified = scene.Layout == "speaker-slides" && index == count-1,
             ZIndex = index
         }).ToList();
     }
@@ -260,7 +268,8 @@ public static class SceneRoutingService
     public static IReadOnlyList<string> GetRouteWarnings(
         Scene scene,
         IReadOnlyList<SourceRoute> routes,
-        IReadOnlyList<Participant> participants)
+        IReadOnlyList<Participant> participants,
+        bool holdingShareOnProgram = false, bool? anyoneSharing = null)
     {
         var warnings = new List<string>();
         var fixedParticipantIds = routes
@@ -311,10 +320,12 @@ public static class SceneRoutingService
                 warnings.Add($"Slot {index + 1} active speaker is unavailable.");
             }
 
-            if (route.Mode == SourceRouteMode.ScreenShare &&
-                !participants.Any(item => item.IsScreenSharing))
+            if (route.Mode == SourceRouteMode.ScreenShare)
             {
-                warnings.Add($"Slot {index + 1} screen share is unavailable.");
+                if (holdingShareOnProgram)
+                    warnings.Add($"Slot {index + 1} share ended. Program is holding the last picture.");
+                else if (!(anyoneSharing ?? participants.Any(item => item.IsScreenSharing)))
+                    warnings.Add($"Slot {index + 1} screen share is unavailable.");
             }
 
             if (route.Mode == SourceRouteMode.Spotlight && participant is null)

@@ -191,7 +191,7 @@ extension ShellTests {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("cvp-social-sentinel-\(getpid())")
         try? FileManager.default.removeItem(at: dir)
         input.destinationRoot = dir
-        input.shellLogPath = "/nonexistent"; input.coreLogPath = "/nonexistent"; input.crashReportDirectory = "/nonexistent"
+        input.logSources = []; input.crashReportDirectory = "/nonexistent"
         guard let result = try? SupportBundle.write(input) else { expect(false, "bundle written"); return }
         defer { try? FileManager.default.removeItem(at: dir) }
         var scanned = 0
