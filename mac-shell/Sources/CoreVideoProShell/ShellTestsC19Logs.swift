@@ -276,25 +276,41 @@ extension ShellTests {
     private static func testLogTwoWritersNeverInterleave() {
         let d = c19TempDir(); defer { try? FileManager.default.removeItem(at: d) }
         let path = d.appendingPathComponent("shared.log").path
-        let writers = 4, perWriter = 3000
-        // Separate opens per call behave as separate processes for O_APPEND and flock. A tiny cap
+        let writers = 4, perWriter = 3000, cap = 64 * 1024
+        func record(_ writer: Int, _ index: Int) -> String {
+            "w\(writer) rec-\(String(format: "%05d", index)) payload-payload-payload"
+        }
+
+        // Separate opens per call behave as separate processes for O_APPEND and flock. The same cap
         // forces many rollovers while the writers race.
         DispatchQueue.concurrentPerform(iterations: writers) { w in
-            for i in 0..<perWriter {
-                BoundedLog.append(path: path, text: "w\(w) rec-\(String(format: "%05d", i)) payload-payload-payload\n", maxBytes: 64 * 1024)
+            for i in 0..<(perWriter - 1) {
+                BoundedLog.append(path: path, text: record(w, i) + "\n", maxBytes: cap)
             }
         }
-        let text = c19Read(path)
-        let lines = text.split(separator: "\n", omittingEmptySubsequences: true).map(String.init)
-        let whole = lines.filter { $0.range(of: #"^w\d rec-\d{5} payload-payload-payload$"#, options: .regularExpression) != nil }
-        let markers = lines.filter { $0.hasPrefix("[log-rollover] ") }
-        expectEqual(whole.count + markers.count, lines.count, "every line is a whole record or a rollover marker (no half records)")
-        for w in 0..<writers {
-            expect(lines.contains("w\(w) rec-\(String(format: "%05d", perWriter - 1)) payload-payload-payload"),
-                   "writer \(w)'s newest line was not lost")
+
+        // A writer that finishes its burst early can lose its last record to later rollovers.
+        // Synchronize only between phases: all writers race to append their terminal record, and
+        // the whole terminal batch fits in the newest half even if one of those appends rolls over.
+        let terminal = (0..<writers).map { record($0, perWriter - 1) }
+        let terminalBytes = terminal.reduce(0) { $0 + $1.utf8.count + 1 }
+        expect(terminalBytes <= cap / 2, "the terminal batch fits in the retained rollover tail")
+        DispatchQueue.concurrentPerform(iterations: writers) { w in
+            BoundedLog.append(path: path, text: terminal[w] + "\n", maxBytes: cap)
         }
-        let size = (try? FileManager.default.attributesOfItem(atPath: path)[.size] as? Int) ?? 0
-        expect((size ?? 0) <= 64 * 1024, "the cap held under contention")
+
+        let text = c19Read(path)
+        let lines = text.split(separator: "\n", omittingEmptySubsequences: false).dropLast().map(String.init)
+        let whole = lines.filter { $0.range(of: #"^w\d rec-\d{5} payload-payload-payload$"#, options: .regularExpression) != nil }
+        let markers = lines.filter {
+            $0.range(of: #"^\[log-rollover\] older entries removed; retained newest \d+ bytes at [^ ]+$"#,
+                     options: .regularExpression) != nil
+        }
+        expect(!markers.isEmpty, "the concurrent write burst exercised rollover")
+        expect(text.hasSuffix("\n") && whole.count + markers.count == lines.count,
+               "every line is a whole record or rollover marker")
+        expectEqual(Set(lines.suffix(writers)), Set(terminal), "every writer's terminal record is retained at the end")
+        expect(text.utf8.count <= cap, "the cap held under contention")
         let leftovers = ((try? FileManager.default.contentsOfDirectory(atPath: d.path)) ?? []).filter { $0.hasSuffix(".tmp") }
         expect(leftovers.isEmpty, "no temp file is left behind: \(leftovers)")
     }
