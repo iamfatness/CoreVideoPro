@@ -365,10 +365,9 @@ try {
   let programAudioStartSec = null;
   if (programPath) {
     const programAbs = isAbsolute(programPath) ? programPath : resolve(buildDir, programPath);
-    artifacts.push(programAbs);
+    const takeFolder = dirname(programAbs);
+    artifacts.push(programAbs, join(takeFolder, "Program cuts.fcpxml"), join(takeFolder, "Program multicam.fcpxml"));
     if (checkTimeline) {
-      const xml = join(dirname(programAbs), "Program cuts.fcpxml");
-      artifacts.push(xml);
       const check = spawnSync("python", [join(here, "qa", "verify-iso-cut-timeline.py"), dirname(programAbs)], {encoding: "utf8"});
       console.log(check.stdout);
       if (check.status !== 0) failures.push("Decoded Program cut verification failed: " + (check.stderr || check.error));

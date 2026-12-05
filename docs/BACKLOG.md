@@ -12,7 +12,7 @@ This is a release exclusion, not completion of the deferred director's acceptanc
 | Order | Issue | Scope and acceptance |
 |---|---|---|
 | 1 | [#1203](https://github.com/iamfatness/CoreVideoPro/issues/1203) | Record Windows Zoom camera ISOs at the applied camera size from the start. Decode a 360p → 1080p → 360p take to verify the 1080p file retains HD detail when delivered. |
-| 2 | [#1358](https://github.com/iamfatness/CoreVideoPro/issues/1358) | Write an editable Program cut timeline beside Windows ISO recordings on Stop and verify the recorded edits in Resolve. |
+| 2 | [#1358](https://github.com/iamfatness/CoreVideoPro/issues/1358) | Write an editable Program cut timeline beside Windows ISO recordings on Stop and verify the recorded edits and ISO angle switching in Resolve. |
 
 ## Graphics 1.3.0 final QA intake
 

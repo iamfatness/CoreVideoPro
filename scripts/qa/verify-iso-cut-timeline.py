@@ -66,6 +66,23 @@ def verify(folder):
     # edge. The actual three shot changes must still be exact.
     interior = [(at, name) for at, name in imported if 2 < at < length - 2]
     assert interior == shots[1:], (interior, shots)
+    multicam = ET.parse(folder / "Program multicam.fcpxml")
+    master = multicam.find("./resources/media")
+    angles = {a.get("angleID"): a.find("asset-clip").get("ref")
+              for a in master.findall("multicam/mc-angle")}
+    assert set(angles.values()) == {asset_id for asset_id in assets if asset_id != "mix"}
+    segments = multicam.findall(".//spine/mc-clip")
+    assert len(segments) == len(clips)
+    for segment, original in zip(segments, clips):
+        assert segment.get("ref") == master.get("id")
+        assert all(segment.get(k) == original.get(k) for k in ("start", "offset", "duration"))
+        source = segment.find("mc-source")
+        assert source.get("srcEnable") == "video"
+        assert angles[source.get("angleID")] == original.find("video").get("ref")
+    mix, = multicam.findall(".//spine/mc-clip/clip")
+    assert mix.get("lane") == "1" and mix.find("audio").get("ref") == "mix"
+    assert frames(mix.get("start")) == frames(mix.get("offset")) == 0
+    assert frames(mix.get("duration")) == length
     cursor = 0
     for c in clips:
         assert frames(c.get("start")) == frames(c.get("offset")) == cursor

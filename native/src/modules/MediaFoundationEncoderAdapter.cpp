@@ -23,6 +23,7 @@
 #define NOMINMAX
 #endif
 #include "modules/D3DIsoFrameConformer.h"
+#include "RecordingMulticamTimeline.h"
 #include <mfapi.h>
 #include <mferror.h>
 #include <mfidl.h>
@@ -2870,6 +2871,7 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
     }
     if (!programAbandoned_ && writeEditTimeline_) {
       writeEditTimeline_ = false;
+      const char* editFile = "Program cuts.fcpxml";
       try {
         std::map<std::string, RecordingEditAsset> assets;
         for (const auto& iso : isoWriters_) {
@@ -2878,11 +2880,15 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
               iso->openedWidth, iso->openedHeight, iso->hasAudio ? iso->writer.audioChannels() : 0,
               iso->firstPicturePts, iso->writer.videoEnd()});
         }
-        editTimeline_.write({program_.path(), "Program", program_.width(), program_.height(),
+        const bool saved = editTimeline_.write({program_.path(), "Program", program_.width(), program_.height(),
             program_.audioSampleCount() ? program_.audioChannels() : 0, 0, program_.videoEnd()}, assets, program_.fps());
+        if (saved && !assets.empty()) {
+          editFile = "Program multicam.fcpxml";
+          writeRecordingMulticam(program_.path().parent_path());
+        }
       } catch (const std::exception& e) {
         if (!report.recordingWarning.empty()) report.recordingWarning += " ";
-        report.recordingWarning += std::string("Could not save Program cuts.fcpxml: ") + e.what();
+        report.recordingWarning += std::string("Could not save ") + editFile + ": " + e.what();
         ::corevideo::core::nativeLogf("[recording] %s\n", report.recordingWarning.c_str());
       }
     }
