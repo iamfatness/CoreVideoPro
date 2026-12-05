@@ -140,8 +140,13 @@ extension ShellTests {
         expect(model.scenes[1].layers.isEmpty, "reading never seeds")
         let seeded = AppModel.seedLayers(sceneId: "s2", layout: "two-up",
                                          inShow: model.slots.filter { $0.kind != "unassigned" && $0.inShow && !$0.offline })
+        // #1335/#1340: the on-air scene is never seeded (it would change Program's route ids); off air it seeds exactly.
         model.ensureLayers(for: "s2")
-        expectEqual(model.scenes[1].layers, seeded, "ensureLayers seeds exactly seedLayers")
+        expect(model.scenes[1].layers.isEmpty, "ensureLayers never seeds the Program scene")
+        let offAir = monitorModel()
+        offAir.programSceneId = "s1"
+        offAir.ensureLayers(for: "s2")
+        expectEqual(offAir.scenes[1].layers, seeded, "ensureLayers seeds exactly seedLayers")
 
         // A one-up cue: the source captured at cue time, full frame, not removable (no scene layer).
         model.previewMultiviewSlot(1)
@@ -629,6 +634,7 @@ extension ShellTests {
             case .studioConsole: key = "Studio tab, console window, not typing"
             case .console: key = "console window, not typing"
             case .notWhileTyping: key = "not while typing"
+            case .never: key = "no key equivalent"
             case .open: key = "none"
             }
             let refusal = refusalLineName(MenuNotice.line(action: action, origin: row.origin, window: row.window, tab: row.tab))
@@ -951,7 +957,8 @@ extension ShellTests {
 
         // No menu path seeds before the on-air check.
         let perform = functionBody(named: "func performMenu(", in: "MenuDispatch.swift") ?? ""
-        if let check = perform.range(of: "programSceneId"), let seed = perform.range(of: "ensureLayers") {
+        // #1335/#1340: the Program check is the one scene-mutation decision (removeSourceRefusal → sceneMutationRefusal).
+        if let check = perform.range(of: "removeSourceRefusal"), let seed = perform.range(of: "ensureLayers") {
             expect(check.lowerBound < seed.lowerBound, "performMenu checks Program before it seeds")
         } else { expect(false, "performMenu checks Program and seeds") }
         let sentence = functionBody(named: "static func sentence(for action: MenuAction", in: "MenuDispatch.swift") ?? ""

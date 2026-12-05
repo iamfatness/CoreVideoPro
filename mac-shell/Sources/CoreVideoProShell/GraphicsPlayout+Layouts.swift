@@ -197,20 +197,31 @@ extension GraphicsPlayout {
         guard observe()?.coreEpoch == epoch else { return }
         self.epoch = epoch
         for cue in cues {
+            guard observe()?.coreEpoch == epoch else { return }
             _ = try? await send("graphics.instance.trigger", ["instanceId": cue.instanceId, "expectedRevision": cue.cueRevision,
                                                               "cueOwner": attemptId, "action": "uncue"])
         }
     }
 
     /// CancelLayoutAsync: stop a running preparation, release a prepared layout's own cues.
-    func cancelLayout() async -> GraphicsOperationResult {
-        if layoutPreparing { layoutCancelRequested = true }
+    func cancelLayout(expected: (attemptId: String, coreEpoch: String)? = nil) async -> GraphicsOperationResult {
+        if expected == nil, layoutPreparing { layoutCancelRequested = true }
         return await run {
+            if let expected {
+                guard self.preparedLayout?.attemptId == expected.attemptId,
+                      self.preparedLayout?.coreEpoch == expected.coreEpoch,
+                      self.observe()?.coreEpoch == expected.coreEpoch else { return self.refuse(self.status) }
+            }
             var cleared = ""
             if let prepared = self.preparedLayout {
                 self.preparedLayout = nil
                 await self.releaseLayoutCues(epoch: prepared.coreEpoch, attemptId: prepared.attemptId, cues: prepared.cues)
-                if !prepared.layout.sceneId.isEmpty, self.observe()?.coreEpoch == prepared.coreEpoch { cleared = await self.clearCutTies() }
+                if !prepared.layout.sceneId.isEmpty, self.observe()?.coreEpoch == prepared.coreEpoch, self.preparedLayout == nil {
+                    cleared = await self.clearCutTies()
+                }
+            }
+            if let expected, self.observe()?.coreEpoch != expected.coreEpoch || self.preparedLayout != nil {
+                return self.refuse(self.status)
             }
             self.reportLayoutProgress(nil)
             return GraphicsOperationResult(accepted: true, reason: "Shot Layout cue cancelled." + cleared)
@@ -299,11 +310,14 @@ extension GraphicsModel {
     /// else is cued first. A layout with no scene and no rows has nothing to Take.
     @discardableResult
     func cueAndTakeLayout(_ id: String) -> Task<GraphicsOperationResult, Never> {
-        Task { @MainActor in
+        let generation = takeGeneration()
+        return Task { @MainActor in
+            guard generation == takeGeneration() else { return playout.refuse(AppModel.guardedTakeRestarted) }
             var cued: GraphicsOperationResult
             if playout.preparedLayout?.layout.id == id { cued = GraphicsOperationResult(accepted: true, reason: "Shot Layout is ready.") }
             else { cued = await cueLayout(id).value }
             guard cued.accepted else { return cued }
+            guard generation == takeGeneration() else { return playout.refuse(AppModel.guardedTakeRestarted) }
             let layout = playout.preparedLayout?.layout ?? document.shotLayouts.first { $0.id == id }
             guard let layout, !(layout.sceneId.isEmpty && layout.rowIds.isEmpty) else {
                 cued.reason += " Nothing to Take."; report(cued); return cued
@@ -311,7 +325,7 @@ extension GraphicsModel {
             let result: GraphicsOperationResult
             if let error = await takeForLayout() { result = GraphicsOperationResult(accepted: false, reason: "\(layout.name): \(error)") }
             else { cued.reason = "\(layout.name) taken."; result = cued }
-            report(result)
+            if generation == takeGeneration() { report(result) }
             return result
         }
     }

@@ -127,6 +127,36 @@ set that would empty the rail is applied only as far as one visible scene remain
 | `scene.select` | now refuse-closed like the two below: an unknown scene id is a `422` that changes nothing, and the reply carries `previewSceneId` when applied (it used to answer `ok` and only write a status line) |
 | `scene.cueWithRoutes`, `scene.route.set` | unchanged; an unknown scene id is a `422` that changes nothing |
 
+### macOS: cues and a Take in progress (#1335, #1341)
+
+The macOS shell has no live-scene draft, so a cue that would write the scene on Program is refused instead of
+drafted. These answers are macOS-only; `contracts/control.manifest.json` is the Windows registry export and does
+not carry them.
+
+| Action | While | macOS answer |
+|---|---|---|
+| `scene.cueWithRoutes`, `scene.route.set` | the named scene is on Program | `422` `Scene '<id>' is on Program; a cue never changes Program.` Nothing changes. |
+| `media.rundown.preview` | the named scene is on Program | `422` `The clip scene must be off Program before cueing another clip.` (Windows' sentence) |
+| `scene.select`, `scene.cueWithRoutes`, `scene.route.set`, `media.rundown.preview` | an ordinary Take is in flight | The call waits for the Take to end (at most 6.5 s, the Take's own request timeout plus a margin), then runs against the buses the Take left. Calls that wait run in the order they arrived, and a `transport.take` or `media.rundown.take` that arrives while one waits runs after it. A "Take, cue next, Take" macro works. |
+| the same four | the Take is still running after that wait | `422` `A Take is still running. Send this action again when it has finished.` Nothing changes. |
+| the same four, and `media.rundown.take` | a Shot Layout Take is awaiting confirmation | `422` `A Shot Layout Take is awaiting confirmation from the media core, so Preview and scene edits are held. Send transport.take to check that Take, then send this action again.` Nothing changes. |
+| the same five | an ordinary Take is unconfirmed (its request timed out and the core has not said which scene is on Program) | `422` `A Take is unconfirmed: the media core has not answered, so Preview and scene edits are held. Send transport.take to check that Take, then send this action again.` Nothing changes. |
+| `media.rundown.take` | an ordinary Take is in flight | `422` `A Take is still running. Send this action again when it has finished.` (it used to answer that the clip must be cued on Preview) |
+| `transport.take` | the previous Take is unconfirmed or a Shot Layout Take is pending | checks that Take: `ok` when the core took it, else the reason |
+
+A Take the core refused always puts the previous Program back; a cue made while it was in flight is kept on
+Preview. A Take whose request timed out is not guessed: the core is asked which scene is on Program. If it took
+the scene the Take stands ("Take confirmed late."); if it did not, the previous Program comes back; if it does not
+answer, the Take stays unconfirmed and holds Preview and scene edits until it is checked or abandoned.
+A source slot can still be assigned during an unconfirmed Take. Sources reports that scene changes are held
+until the Take settles.
+
+If the media core restarts while a Take is awaiting an outcome, the shell restores the previous Program and sends
+the replacement core the full scene state before it sends another Take. A late reply from the former core cannot
+resolve the Take.
+Abandon Take asks for confirmation. If the core is silent, the shell restores the previous Program locally.
+Program may cut back when the core returns and receives that scene state.
+
 ## Tests
 
 `SceneCatalogPolicyTests` (rules, persistence set, restore order, recommendation fallback),

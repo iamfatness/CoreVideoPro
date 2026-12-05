@@ -59,7 +59,9 @@ extension AppModel {
 
     func previewVoltRundownClip(_ key: String, scene sceneId: String, route: String) -> ControlInvokeResult {
         guard let clip = voltRundownClip(key) else { return .fail("The staged clip is missing. Send it from Volt again.") }
-        if sceneId == programSceneId || takeInFlight {
+        // #1341: a busy Take answers the busy reason (what state, what to do), never "must be off Program".
+        if let busy = AppModelControlSurface.remoteTakeBusyRefusal(self) { return .fail(busy) }
+        if cueProgramRefusal(editing: sceneId) != nil {   // #1335: the one cue guard (the Program scene)
             return .fail("The clip scene must be off Program before cueing another clip.")
         }
         guard !Self.isSoloScene(sceneId), scenes.contains(where: { $0.id == sceneId }),
@@ -82,16 +84,20 @@ extension AppModel {
     /// preserved file keys: an operator retarget, exactly as Windows overwrites the route and
     /// clears ProductionRoleId (StudioViewModel.VoltRundown.cs:63-69).
     func retargetLayerToVoltClip(sceneId: String, layerIndex: Int, clipId: String) {
-        guard let sceneIndex = scenes.firstIndex(where: { $0.id == sceneId }),
-              scenes[sceneIndex].layers.indices.contains(layerIndex) else { return }
-        scenes[sceneIndex].layers[layerIndex].target = .activeSpeaker   // drops preservedTarget
-        scenes[sceneIndex].layers[layerIndex].mediaAssetId = clipId
-        scenes[sceneIndex].layers[layerIndex].workspaceAuthored = true   // an operator-placed media route
+        editScene(sceneId) { scene in
+            guard scene.layers.indices.contains(layerIndex) else { return }
+            scene.layers[layerIndex].target = .activeSpeaker   // drops preservedTarget
+            scene.layers[layerIndex].mediaAssetId = clipId
+            scene.layers[layerIndex].workspaceAuthored = true   // an operator-placed media route
+        }
     }
 
     /// Windows CheckVoltRundownPreview: nil when Take may run.
     func checkVoltRundownPreview(_ key: String, scene sceneId: String, route: String) -> String? {
-        guard let clip = voltRundownClip(key), previewSceneId == sceneId, programSceneId != sceneId, !takeInFlight,
+        // #1341 I5: a busy Take is its own answer (Windows VoltClipTakeBusy is the same condition), never "must be
+        // cued on Preview": the clip may be cued correctly and the caller only has to wait or check the Take.
+        if let busy = AppModelControlSurface.remoteTakeBusyRefusal(self) { return busy }
+        guard let clip = voltRundownClip(key), previewSceneId == sceneId, programSceneId != sceneId,
               let layerId = voltClipLayerId(scene: sceneId, route: route),
               let layer = scenes.first(where: { $0.id == sceneId })?.layers.first(where: { $0.id == layerId }),
               layer.slotId == nil, layer.mediaAssetId == clip.id else {

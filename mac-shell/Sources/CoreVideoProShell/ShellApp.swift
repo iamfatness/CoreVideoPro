@@ -1208,11 +1208,16 @@ struct SceneRail: View {
 struct SuperSourceBackgroundPicker: View {
     @EnvironmentObject var model: AppModel
 
+    /// The scene editor's target (#1335): the PREVIEW scene only, never a fallback to Program, never a solo cue.
+    /// A picker labelled Preview must never reach air.
     var scene: SceneDef? {
-        // Solo scenes have no background to pick (they are not operator scenes).
-        model.railScenes.first(where: { $0.id == model.previewSceneId })
-            ?? model.railScenes.first(where: { $0.id == model.programSceneId })
+        model.previewBackgroundSceneId.flatMap { id in model.railScenes.first(where: { $0.id == id }) }
     }
+
+    /// Why the picker is dimmed (Program in Preview, no Preview scene, a Take busy), or nil.
+    /// The SHOWN refusal: a busy Take dims the picker only once the lock has lasted (no flash on a cut); the
+    /// click re-checks the real thing (`setPreviewBackground`).
+    var refusal: String? { model.previewBackgroundShownRefusal }
 
     var selected: MediaAsset? {
         guard let id = scene?.backgroundAssetId, !id.isEmpty else { return nil }
@@ -1233,16 +1238,11 @@ struct SuperSourceBackgroundPicker: View {
             Text("SuperSource background")
                 .font(.grotesk(11, .semibold)).foregroundStyle(Studio.secondary)
             Menu {
-                Button("No background") {
-                    if let scene { model.setSceneBackground(sceneId: scene.id, assetId: "") }
-                }
+                // Re-checked at the click (setPreviewBackground): a Take or a bus change since the menu opened.
+                Button("No background") { model.setPreviewBackground(assetId: "") }
                 if !options.isEmpty { Divider() }
                 ForEach(options) { asset in
-                    Button(asset.name) {
-                        if let scene {
-                            model.setSceneBackground(sceneId: scene.id, assetId: asset.id)
-                        }
-                    }
+                    Button(asset.name) { model.setPreviewBackground(assetId: asset.id) }
                 }
             } label: {
                 Text(selected?.name ?? "No background")
@@ -1251,7 +1251,8 @@ struct SuperSourceBackgroundPicker: View {
                     .lineLimit(1)
             }
             .menuStyle(.borderlessButton)
-            .disabled(scene == nil)
+            .disabled(refusal != nil)
+            .help(refusal ?? "The background behind every source in the Preview scene")
             .frame(maxWidth: .infinity)
             .padding(.horizontal, 8).padding(.vertical, 5)
             .background(RoundedRectangle(cornerRadius: 6).fill(Studio.field))
@@ -1270,6 +1271,7 @@ struct SuperSourceBackgroundPicker: View {
     }
 
     var summary: String {
+        if let refusal { return refusal }
         guard let scene else { return "No scene selected." }
         if options.isEmpty {
             return "No stills or videos in the media bin — import one to use as a "
@@ -1788,8 +1790,8 @@ struct MediaPane: View {
                 }
                 Button("Cue in Preview") { model.cueSelectedInPreview() }
                     .buttonStyle(GhostButtonStyle())
-                    .disabled(!model.canCueSelectedMedia)
-                    .help(model.cueRefusalReason ?? "Add the selected asset to the Preview scene as a full-canvas layer")
+                    .disabled(model.cueShownRefusal != nil)   // the click re-checks; a cut never flashes it dimmed
+                    .help(model.cueShownRefusal ?? "Add the selected asset to the Preview scene as a full-canvas layer")
                     .accessibilityLabel("Cue the selected asset in Preview")
             }
             if selected?.supportsPlayback == true, let reason = model.auditionAudibility.reason {

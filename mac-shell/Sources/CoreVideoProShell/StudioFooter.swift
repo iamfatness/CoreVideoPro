@@ -662,12 +662,27 @@ struct FooterTransportGroup: View {
         HStack(spacing: 12) {
             // Last take / transition feedback, in a FIXED slot: text replaces text,
             // the transport never shifts.
-            Text(model.takeStatus)
-                .font(.grotesk(10)).foregroundStyle(Studio.secondary)
-                .lineLimit(2).truncationMode(.tail)
-                .multilineTextAlignment(.trailing)
-                .frame(width: 150, height: 48, alignment: .trailing)
-                .help(model.takeStatus)
+            VStack(alignment: .trailing, spacing: 2) {
+                Text(model.takeStatus)
+                    .font(.grotesk(10)).foregroundStyle(Studio.secondary)
+                    .lineLimit(2).truncationMode(.tail)
+                    .multilineTextAlignment(.trailing)
+                    .help(model.takeStatus)
+                // #1341 I3: the way out of a Shot Layout Take the core never confirms. Offered only after Check
+                // Take has timed out once; inside the fixed slot, so the transport does not shift.
+                // Always in the tree (never a structural change in the transport): invisible and inert until then.
+                Button("Abandon Take…") { model.requestAbandonTake() }   // asks first, in this window
+                    .buttonStyle(.plain)
+                    .font(.grotesk(10, .semibold)).foregroundStyle(Studio.amber)
+                    .help("Stop waiting for the core. You are asked to confirm; then the core is asked which scene is on Program.")
+                    .accessibilityLabel("Abandon the waiting Take")
+                    .confirmAnchor(MenuConfirmCopy.abandonTakeAnchor)
+                    .opacity(model.canAbandonTake ? 1 : 0)
+                    .disabled(!model.canAbandonTake)
+                    .allowsHitTesting(model.canAbandonTake)
+                    .accessibilityHidden(!model.canAbandonTake)
+            }
+            .frame(width: 150, height: 48, alignment: .trailing)
             Button {
                 Task { await model.take() }
             } label: {

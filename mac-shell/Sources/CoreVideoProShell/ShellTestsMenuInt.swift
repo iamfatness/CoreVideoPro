@@ -41,6 +41,7 @@ extension ShellTests {
         .audioLipSync("101"),
         .take, .fadeToBlack, .editLayoutHere, .multiviewLayout("grid"),
         .selectTab(.audio), .back, .recording(on: true), .streaming(on: false), .openWindow(PopoutWindow.audioMixer),
+        .abandonTake("layout-take-1"),
     ]
 
     /// The classification written out longhand, independently of the production function.
@@ -58,6 +59,7 @@ extension ShellTests {
         case .back: return rule(noRepeat: true, key: .console)                 // a held Cmd+[ walks one step only
         case .sceneDuplicate: return rule(noRepeat: true)                      // creates
         case .sceneRemove, .sourceRemoveFromScene: return rule(noRepeat: true, confirms: true)   // removes
+        case .abandonTake: return rule(onAir: true, noRepeat: true, confirms: true, key: .never)         // asks first (#1341)
         case .sceneCue, .shareCue, .sourcePreview, .sourceIso: return rule(onAir: true, noRepeat: true, key: .notWhileTyping)
         case .audioMute, .audioSolo: return rule(onAir: true, noRepeat: true, audio: true, key: .notWhileTyping)
         case .audioRoute(_, let bus, _):
@@ -95,13 +97,14 @@ extension ShellTests {
         case .recording: return "recording"
         case .streaming: return "streaming"
         case .openWindow: return "openWindow"
+        case .abandonTake: return "abandonTake"
         }
     }
 
     private static func testEveryMenuActionClassified() {
-        // 25 cases in MenuAction (C03 added .shareCue). A new case breaks `caseName` and `expectedRule` at compile
+        // 26 cases in MenuAction (C03 added .shareCue, #1341 .abandonTake). A new case breaks `caseName` and `expectedRule` at compile
         // time; this count makes sure the example list was extended too.
-        expectEqual(Set(everyMenuActionExample.map(caseName)).count, 25, "one example of every MenuAction case")
+        expectEqual(Set(everyMenuActionExample.map(caseName)).count, 26, "one example of every MenuAction case")
         for action in everyMenuActionExample {
             expectEqual(MenuActionRules.rule(action), expectedRule(action), "\(action) classified")
             expectEqual(MenuKeyGate.togglesOnAir(action), expectedRule(action).changesOnAir, "\(action): repeat guard reads the rule")

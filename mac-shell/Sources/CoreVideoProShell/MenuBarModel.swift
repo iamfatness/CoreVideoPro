@@ -76,7 +76,7 @@ enum MenuInvocationClassifier {
 
 /// Why the gate refused a menu item. Read in this order, so the most specific situation names the refusal:
 /// a held key, the quit prompt, a pop-out is key, a field has focus, another tab.
-enum MenuRefusal: Equatable { case repeatPress, quitPrompt, notConsole, textEntry, offStudio }
+enum MenuRefusal: Equatable { case repeatPress, quitPrompt, notConsole, textEntry, offStudio, keyUnavailable }
 
 enum MenuKeyGate {
     /// The actions that change what is on air, on Preview, recorded, streamed or heard (MenuActionRules). A held
@@ -106,6 +106,8 @@ enum MenuKeyGate {
             return textEntryFocus ? .textEntry : nil
         case .notWhileTyping:
             return textEntryFocus ? .textEntry : nil
+        case .never:
+            return .keyUnavailable
         case .open:
             return nil
         }
@@ -233,7 +235,8 @@ enum MenuBarModel {
         let item: MenuItemModel
         if let prompt = model.sharePrompt {
             if let sceneId = prompt.sceneId {
-                item = prompt.canCue ? .on(title, .shareCue(sceneId: sceneId)) : .off(title, .shareCue(sceneId: sceneId), prompt.reason ?? "")
+                if let busy = model.sceneEditLockShown { item = .off(title, .shareCue(sceneId: sceneId), busy) }   // #1335
+                else { item = prompt.canCue ? .on(title, .shareCue(sceneId: sceneId)) : .off(title, .shareCue(sceneId: sceneId), prompt.reason ?? "") }
             } else {
                 item = .off(title, nil, SharePrompt.addLayerTitle)
             }
@@ -304,6 +307,9 @@ enum MenuBarModel {
     static func shareStripItem(_ model: AppModel) -> MenuItemModel? {
         guard let prompt = model.sharePrompt else { return nil }
         let action = prompt.sceneId.map { MenuAction.shareCue(sceneId: $0) }
+        // #1335: dimmed with the reason while a Take is busy (the click re-checks: cueScreenShareScene). The SHOWN
+        // lock (#1341 I4): the strip never flashes dimmed on an ordinary cut.
+        if let busy = model.sceneEditLockShown, action != nil { return .off(prompt.buttonTitle, action, busy) }
         return prompt.canCue ? .on(prompt.buttonTitle, action ?? .shareCue(sceneId: ""))
             : .off(prompt.buttonTitle, action, prompt.reason ?? SharePrompt.addLayerTitle)
     }

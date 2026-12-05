@@ -594,7 +594,7 @@ extension ShellTests {
         let rollback = "Take was not confirmed; previous local Program restored. Verify live output before retrying. boom"
         let important = [rollback,
                          "Take was not confirmed; newer local edits preserved. Verify live output. boom",
-                         "Program selected locally; Take was not sent because the media core is offline.",
+                         AppModel.takeOfflineStatus, AppModel.takeUnconfirmedStatus,
                          "Shot Layout Take is awaiting confirmation. Retry Take to check the same operation.",
                          "Take unavailable - Preview is already on Program.",
                          AppModel.ftbNotConfirmed, AppModel.ftbOffline,

@@ -792,7 +792,10 @@ extension ShellTests {
         model.previewSceneId = "outro"
         core.hold = false
         spin(until: { box.result != nil }, limit: 3)
-        expectEqual(model.selectedAssetId, "y", "Take_RefusedRollbackLeavesTheSelectionAlone")
+        // #1341: there is no refused rollback any more. A newer Preview choice is kept, Program always goes back,
+        // and the selection the Take moved goes back with it (the operator did not move it meanwhile).
+        expectEqual(model.selectedAssetId, "bed", "a newer Preview choice no longer leaves the Take's selection standing")
+        expectEqual(model.previewSceneId, "outro", "the newer Preview choice is kept")
     }
 
     @MainActor

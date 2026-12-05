@@ -66,6 +66,9 @@ enum MenuAction: Equatable {
     case take, fadeToBlack, editLayoutHere, multiviewLayout(String)
     /// Start/Stop Recording and Start/Stop Stream carry the direction their title promised (`on`).
     case selectTab(StudioTab), back, recording(on: Bool), streaming(on: Bool), openWindow(String)
+    /// Abandon the waiting Take with this id (a layout Take's operation id, or an unconfirmed Take's attempt id).
+    /// Always asked first (`requestAbandonTake`); re-checked by id at the confirm.
+    case abandonTake(String)
 }
 
 struct MenuShortcut: Equatable {
@@ -139,6 +142,8 @@ enum MenuActionRules {
         case console
         /// Changes what is on air, on Preview, recorded, streamed or heard: never by a key while a field has focus.
         case notWhileTyping
+        /// No key equivalent can invoke this action.
+        case never
         /// No extra rule: nothing on air changes.
         case open
     }
@@ -175,6 +180,8 @@ enum MenuActionRules {
         case .sceneDuplicate: return r(repeatGuard: true)                          // creates a scene
         // Removes ask first, and refuse the Program scene and a Take in flight.
         case .sceneRemove, .sourceRemoveFromScene: return r(repeatGuard: true, confirms: true)
+        // Decides which scene this shell holds as Program (by asking the core): asked first, never repeated.
+        case .abandonTake: return r(onAir: true, confirms: true, key: .never)
         case .sourcePreview: return r(onAir: true, key: .notWhileTyping)          // cues a one-up to Preview
         case .sourceIso: return r(onAir: true, key: .notWhileTyping)              // arms or disarms an ISO recording
         case .sourceRename, .sourceGrade: return r()
