@@ -17,6 +17,8 @@ The operator is cutting an eight-camera discussion. Panelists occupy the top two
 3. Save to the named row. Reopen it and check the question, attribution, hotkey and next item in the queue. A second row using the same starting look should keep its own saved appearance.
 4. Show the row from Studio. While it is up, prepare another edit and compare it privately. Check Program before and after the deliberate playout action. Run the next question from the rail without reopening Designer.
 
+The same question at the same type size appears in these two 1920 × 1080 frames from the Windows D3D11 compositor. The gray video source makes the card boundaries visible. The factory 971 × 339 frame ends at “how does the…”. The edited 1700 × 430 frame shows the question through “in sync?” and retains the attribution. [Factory frame](question-card-before.png) · [Reshaped frame](question-card-reshaped.png)
+
 ## What would make the next rehearsal faster
 
 **Read the queue against the actual design.** A producer can enter a question that meets the 256-byte feed limit and still lose its final words on a tight card. A rehearsal view could render each queued question at its saved placement, flag the ones whose glyphs are clipped, and jump straight to the first problematic card. Word count alone cannot answer that question.

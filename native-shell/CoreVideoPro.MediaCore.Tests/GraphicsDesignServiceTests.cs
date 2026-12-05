@@ -537,6 +537,47 @@ public sealed class GraphicsDesignServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task RetryingAFailedRowWriteKeepsTheMoveAndTheAlreadySavedDesignVersion()
+    {
+        var (library, service, workflow) = BuildWorkflow();
+        var created = await service.CreateBlankAsync("lower-third", "Guest strap");
+        var design = created.Design!;
+        await PinToPlaylist(library, design);
+        var row = library.Document.Playlist.Single();
+        _session!.BrowseRow(created.Template!, row);
+        var move = new NativeGraphicsPlacement { Anchor = "lower-center", X = 43, Y = -28 };
+        _session.SetPlacement(move);
+        _session.EditTemplate(d => GraphicsTemplateEditor.AddField(d, "city", "text", 40));
+
+        // Obstruct only the playlist write after the updated design has reopened. This is an
+        // isolated fixture store. The already-written show is restored before retrying the save.
+        var path = library.DocumentPath;
+        void Obstruct(object? sender, EventArgs args)
+        {
+            if (_session.Draft?.TemplateVersion <= design.TemplateVersion) return;
+            workflow.Opened -= Obstruct;
+            File.Move(path, path + ".held");
+            Directory.CreateDirectory(path);
+        }
+        workflow.Opened += Obstruct;
+        var failed = await workflow.SaveToPlaylistAsync(row.Id);
+        Assert.False(failed.Ok);
+        Assert.True(Directory.Exists(path));
+        Assert.Equal(row.TemplateVersion, library.Document.Playlist.Single().TemplateVersion);
+        Assert.Equal(move, _session.Draft!.Placement);
+        var savedVersion = _session.Draft.TemplateVersion;
+        Assert.True(savedVersion > design.TemplateVersion);
+        Directory.Delete(path);
+        File.Move(path + ".held", path);
+
+        var retried = await workflow.SaveToPlaylistAsync(row.Id);
+        Assert.True(retried.Ok, retried.Message);
+        var pinned = library.Document.Playlist.Single();
+        Assert.Equal(move, pinned.Placement);
+        Assert.Equal(savedVersion, pinned.TemplateVersion);
+    }
+
+    [Fact]
     public async Task SavingAnEditedQuestionPinsOnlyItsOriginalRowAndKeepsTheQuestionQueue()
     {
         var (library, _, workflow) = BuildWorkflow();

@@ -173,8 +173,9 @@ public sealed class GraphicsDesignWorkflow
             return new(false, "This graphic was removed from the playlist. Reopen a row to edit it.", null, null);
         // Save can open a new version and rebase the draft. Capture placement intent against the
         // operator's original private draft first, including an explicit reset to default.
-        var placementEdited = _session.PlacementEdited;
         var editedPlacement = _session.Draft?.Placement;
+        var originalPlacement = _session.OriginalPlacement;
+        var placementEdited = !Equals(editedPlacement, originalPlacement);
         if (rowId is not null && _session.Draft is { Scratch: null } unedited && DesignFor(unedited) is { } unchanged &&
             unedited.TemplateVersion != unchanged.TemplateVersion &&
             _library.Document.Playlist.FirstOrDefault(row => row.Id == rowId && row.TemplateId == unedited.TemplateId &&
@@ -189,6 +190,9 @@ public sealed class GraphicsDesignWorkflow
             return new(true, $"Saved the placement of “{placed.Name}”.", unchanged, _session.Template);
         }
         var saved = await SaveAsync();
+        if (rowId is not null && placementEdited && saved.Design is { } savedDesign &&
+            _session.Draft is { } current && current.TemplateId == savedDesign.TemplateId && Equals(current.Placement, editedPlacement))
+            _session.KeepPlacementPending(originalPlacement);
         if (!saved.Ok || saved.Design is not { } design) return saved;
         if (saved.Template is not { } template || template.TemplateId != design.TemplateId || template.TemplateVersion != design.TemplateVersion
             || _session.Draft is not { } draft || draft.TemplateId != template.TemplateId || draft.TemplateVersion != template.TemplateVersion)

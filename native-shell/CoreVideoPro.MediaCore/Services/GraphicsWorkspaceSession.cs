@@ -174,7 +174,15 @@ public sealed partial class GraphicsWorkspaceSession
     public bool ImportBusy { get; private set; }
     public string ImportStatus { get; private set; } = "";
     public bool CanUndo => _undo.Count != 0 || _gesture is not null;
-    internal bool PlacementEdited => Draft is not null && _original is not null && !Equals(Draft.Placement, _original.Placement);
+    internal NativeGraphicsPlacement? OriginalPlacement => _original?.Placement;
+
+    // A saved design version can reopen before its playlist row is written. Keep the row's
+    // placement edit pending through that rebase, including if the playlist write is retried.
+    internal void KeepPlacementPending(NativeGraphicsPlacement? original)
+    {
+        if (_original is not null && !Equals(_original.Placement, original))
+            _original = _original with { Placement = original };
+    }
     public bool Dirty => Draft is not null && _original is not null && !Same(Draft, _original);
     public string Status { get; private set; } = "Waiting for native Graphics state.";
     public string PreviewValidation
