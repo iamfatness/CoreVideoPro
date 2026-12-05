@@ -22,7 +22,7 @@ internal static partial class GraphicsWorkspaceLayoutProbe
         using var original = JsonDocument.Parse(await File.ReadAllTextAsync(Path.Combine(packs, "studio-hour", "templates", "qa-question.json")));
         var definition = original.RootElement;
         var template = NativeGraphicsTemplateCatalogConverter.FromDocument(definition, NativeGraphicsScratch.From(definition).Hash, "",
-            new JsonSerializerOptions(JsonSerializerDefaults.Web), new NativeGraphicsTemplate { BuiltIn = true, Family = "lower-third" }) with { BodyFromPin = false, Definition = definition.Clone() };
+            new JsonSerializerOptions(JsonSerializerDefaults.Web), new NativeGraphicsTemplate { BuiltIn = true, Family = "lower-third" }) with { BodyFromPin = false, Definition = definition.Clone(), Pack = new() { Id = "studio-hour" } };
         var session = studio.GraphicsWorkspace;
         var library = studio.GraphicsLibrary;
         var state = session.State!;
@@ -144,6 +144,30 @@ internal static partial class GraphicsWorkspaceLayoutProbe
             await File.WriteAllTextAsync(Path.Combine(directory, "question-card-saved.json"), installed.Definition.Value.GetRawText());
             await File.WriteAllTextAsync(Path.Combine(directory, "question-card-fields.json"), JsonSerializer.Serialize(saved.Fields));
             await File.WriteAllTextAsync(Path.Combine(directory, "question-card-placement.json"), JsonSerializer.Serialize(saved.Placement, new JsonSerializerOptions(JsonSerializerDefaults.Web)));
+            studio.GraphicsMode = StudioViewModel.GraphicsModeManage;
+            manage.SelectRow(saved.Id);
+            session.Observe(core.State);
+            Invoke(Button(manage, "Open in Design"));
+            await Eventually(() => studio.IsGraphicsDesignerVisible && studio.DesignerPlaylistRowId == saved.Id &&
+                session.Draft?.TemplateId == saved.TemplateId && session.Draft.TemplateVersion == saved.TemplateVersion &&
+                Body(session.TemplateDocument!.Value).GetProperty("width").GetDouble() == Body(installed.Definition!.Value).GetProperty("width").GetDouble(),
+                "The inspector reopened a different design after Save to row");
+            var classic = new NativeGraphicsTemplate { TemplateId = "compact-solid", TemplateVersion = 1, Name = "Compact solid", Family = "lower-third", Runtime = "compatibility" };
+            session.Observe(core.State with { Templates = [.. core.State.Templates.Where(t => t.TemplateId != classic.TemplateId), classic] });
+            var legacy = row with { TemplateId = classic.TemplateId, TemplateVersion = 1 };
+            Require(await library.SavePlaylistAsync([legacy]), "Could not seed the legacy question row");
+            studio.GraphicsMode = StudioViewModel.GraphicsModeManage;
+            Invoke(Button(manage, "Open in Design"));
+            var builder = Descendants(page).OfType<GraphicsBuilderControl>().Single();
+            await Eventually(() => studio.IsGraphicsBuilderVisible && session.Draft?.TemplateId == classic.TemplateId, "Classic question did not open on its own look");
+            var convert = Button(builder, "Edit look layers");
+            Require(convert.IsEnabled && convert.Content?.ToString() == $"Use {template.Name}…", "A classic question did not offer the editable Q&A look");
+            Invoke(convert);
+            await Eventually(() => studio.IsGraphicsDesignerVisible && session.Draft?.TemplateId == template.TemplateId && studio.DesignerPlaylistRowId == legacy.Id,
+                "The editable copy lost the classic question row");
+            Require(library.Document.Playlist.Single().TemplateId == classic.TemplateId && session.Draft!.Fields.GetProperty("name").GetString() == question,
+                "Opening the editable look modified the playlist or dropped the question");
+            checks.Add("Manage’s Design tab waits for the selected question’s exact template. Open in Design reopens the saved shape on the same row. A classic question offers an explicit editable copy with its text and placement.");
             Require(core.Actions.All(a => a is "graphics.template.install" or "graphics.template.list" or "graphics.template.remove"), "Question editing sent a playout command");
             checks.Add("Question card: preview current and waiting questions with and without attribution, reshape the shipped Studio Hour graphic by dimensions and frame handles, undo each gesture, compare its original, and save three-line geometry to the same row with its placement, queue, hotkey and slot intact.");
         } finally {

@@ -136,7 +136,8 @@ public sealed partial class StudioViewModel
         RequestedLayerRowId = editLayers ? rowId : null;
         GraphicsDesignAdvanced = false; GraphicsMode = GraphicsModeDesign; ActiveTab = StudioTab.Overlays;
         // The Tile names row opens its look editor even with designed plates (W3): Design tile names… is the way into the Designer.
-        if (GraphicsLibrary.Document.Playlist.FirstOrDefault(r => r.Id == rowId) is { } row && row.Kind != GraphicsPlaylistRow.TileNames && GraphicsDesignForRow(row) is not null) {
+        if (GraphicsLibrary.Document.Playlist.FirstOrDefault(r => r.Id == rowId) is { } row && row.Kind != GraphicsPlaylistRow.TileNames && GraphicsDesignForRow(row) is not null &&
+            !(editLayers && GraphicsWorkspace.State?.HasTemplate(row.TemplateId, row.TemplateVersion) == true)) {
             _ = OpenRowDesignAsync(row);
             return;
         }

@@ -1217,7 +1217,12 @@ public sealed partial class GraphicsPlayoutControl : UserControl, IEditRevealSur
             if (IsRail) {
                 var more = StudioBrushes.GhostButton("More in Manage →"); more.HorizontalAlignment = HorizontalAlignment.Stretch;
                 ToolTipService.SetToolTip(more, "The full row inspector: name, names list, source columns and design.");
-                more.Click += (_, _) => { if (_attached is { } s) { s.GraphicsMode = StudioViewModel.GraphicsModeManage; s.ActiveTab = StudioTab.Overlays; } };
+                more.Click += async (_, _) => {
+                    await FlushRowTextAsync();
+                    if (_attached is not { } studio) return;
+                    var result = await studio.EditNavigation.OpenAsync(new(CoreVideoPro.Control.EditTargetKind.GraphicRow, id), more);
+                    if (!result.Ok) _status.Text = result.Error;
+                };
                 _inspector.Children.Add(more);
                 return;
             }

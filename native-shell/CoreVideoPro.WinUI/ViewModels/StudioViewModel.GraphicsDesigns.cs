@@ -51,11 +51,12 @@ public sealed partial class StudioViewModel
             return;
         }
         var template = GraphicsWorkspace.State?.Templates.FirstOrDefault(t => t.TemplateId == row.TemplateId && t.TemplateVersion == row.TemplateVersion);
-        if (template is null)
+        if (template is null || GraphicsWorkspace.Busy)
         {
             GraphicsDesignerOpen = false;
+            RequestedLayerRowId = row.Id;
             GraphicsDesignRowId = row.Id;
-            GraphicsDesignNotice = "The version used by this row is unavailable. Choose a look in the builder.";
+            GraphicsDesignNotice = $"Waiting for {row.Name}’s saved look.";
             return;
         }
         DesignerPlaylistRowId = row.Id;
