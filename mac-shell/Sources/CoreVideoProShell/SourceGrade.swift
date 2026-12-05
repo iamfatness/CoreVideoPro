@@ -121,14 +121,10 @@ struct SourceGradeFile: Equatable {
     static let retiredNotice = " · oldest saved source grade retired (64-source limit)"
 
     /// The operator's file. Never touched by a harness run.
-    static let realPath = NSHomeDirectory()
-        + "/Library/Application Support/CoreVideoPro/source-grades.json"
+    static let realPath = StateRoot.realApplicationSupport + "/source-grades.json"
 
     /// The ShellPrefs.path rule: under the harness, a per-process temp file.
-    static let path: String = {
-        guard ShellHarness.isActive else { return realPath }
-        return NSTemporaryDirectory() + "corevideo-shell-harness-\(getpid())/source-grades.json"
-    }()
+    static let path: String = StateRoot.current.applicationSupport + "/source-grades.json"
 
     static func isPersistableKey(_ key: String) -> Bool {
         key.hasPrefix("capture:") || key.hasPrefix("zoom-person:")

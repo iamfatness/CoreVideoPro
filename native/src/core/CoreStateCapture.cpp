@@ -1,4 +1,5 @@
 #include "core/BoundedAsyncLog.h"
+#include "core/BuildPolicy.h"
 #include "modules/SharedGpuVideoEncoder.h"
 #include "modules/RecordingQueuePolicy.h"
 #include "core/MediaCore.h"
@@ -1299,6 +1300,10 @@ rpc::Json CoreStateCapture::sessionState(const rpc::Json& engineCapture) const {
   // wall and degraded it to a bare source grid, and the shell could not detect it
   // because the applied mode was reported NOWHERE. Reporting it is what lets the
   // shell reconcile a core generation it did not configure (2026-08-08).
+  // What this core was built as (core/BuildPolicy.h), the same answer as --corevideo-print-policy.
+  state.emplace("buildPolicy", rpc::Json::Object{{"policy", std::string(buildPolicyName())},
+                                                 {"minos", buildMinimumOs()},
+                                                 {"version", std::string(COREVIDEO_PRODUCT_VERSION)}});
   state.emplace("multiviewer", rpc::Json::Object{
                                    {"layoutMode", multiviewLayoutMode_},
                                    {"tileCount", multiviewTileCount_},

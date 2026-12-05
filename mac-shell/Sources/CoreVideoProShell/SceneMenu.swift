@@ -10,6 +10,8 @@ struct SceneMenuContext: Equatable {
     let onProgram: Bool
     let onPreview: Bool
     let removalRefusal: String?
+    /// #1335: a layout Take awaiting confirmation holds Preview, so Cue, Take, Edit and Duplicate (each cues) dim.
+    var previewMoveRefusal: String? = nil
 }
 
 enum SceneMenu {
@@ -18,20 +20,24 @@ enum SceneMenu {
 
     static func items(_ c: SceneMenuContext) -> [MenuItemModel] {
         // Titles are Windows SceneMenuBuilder.cs, verbatim.
-        let cue: MenuItemModel = c.onPreview
+        func held(_ item: MenuItemModel) -> MenuItemModel {
+            guard let reason = c.previewMoveRefusal, item.enabled else { return item }
+            return .off(item.title, item.action, reason)
+        }
+        let cue: MenuItemModel = held(c.onPreview
             ? .off("Cue to Preview", .sceneCue(c.sceneId), "Already on Preview")
-            : .on("Cue to Preview", .sceneCue(c.sceneId))
-        let take: MenuItemModel = c.onProgram
+            : .on("Cue to Preview", .sceneCue(c.sceneId)))
+        let take: MenuItemModel = held(c.onProgram
             ? .off("Take", .sceneTake(c.sceneId), "Already on Program")
-            : .on("Take", .sceneTake(c.sceneId))
+            : .on("Take", .sceneTake(c.sceneId)))
         let editAction = MenuAction.edit(EditLink(kind: .scene, id: c.sceneId))
-        let edit: MenuItemModel = c.onProgram
+        let edit: MenuItemModel = held(c.onProgram
             ? .off("Edit scene…", editAction, onProgramEditReason)
-            : .on("Edit scene…", editAction)
+            : .on("Edit scene…", editAction))
         var remove: MenuItemModel = c.removalRefusal.map { .off("Remove…", .sceneRemove(c.sceneId), $0) }
             ?? .on("Remove…", .sceneRemove(c.sceneId))
         remove.confirm = true
-        return [cue, take, edit, .on("Rename", .sceneRename(c.sceneId)), .on("Duplicate", .sceneDuplicate(c.sceneId)),
+        return [cue, take, edit, .on("Rename", .sceneRename(c.sceneId)), held(.on("Duplicate", .sceneDuplicate(c.sceneId))),
                 .separator, remove]
     }
 
@@ -39,6 +45,6 @@ enum SceneMenu {
     static func context(_ model: AppModel, sceneId: String) -> SceneMenuContext {
         SceneMenuContext(sceneId: sceneId, name: model.sceneName(sceneId),
                          onProgram: model.programSceneId == sceneId, onPreview: model.previewSceneId == sceneId,
-                         removalRefusal: model.sceneRemovalRefusal(sceneId))
+                         removalRefusal: model.sceneRemovalRefusal(sceneId), previewMoveRefusal: model.previewMoveRefusal)
     }
 }

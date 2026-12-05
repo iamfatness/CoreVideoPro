@@ -10,7 +10,7 @@ import SwiftUI
 @MainActor
 enum GradeSnapshotHarness {
     static func render(model: AppModel, dir: String) {
-        guard let mode = ProcessInfo.processInfo.environment["COREVIDEO_SHELL_GRADE"] else { return }
+        guard let mode = ShellEnvironment.current["COREVIDEO_SHELL_GRADE"] else { return }
         // The window as an operator grades in it: preview available, scopes on (no core, so the
         // picture and scope image are their dark wells; the layout is what is under test).
         model.gradePreviewSupported = true

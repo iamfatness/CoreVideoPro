@@ -74,12 +74,6 @@ if [ -n "${COREVIDEO_RELEASE_TEST_TOOLS_DIR:-}" ] || [ -n "${COREVIDEO_RELEASE_T
     echo "==== TEST RUN: notarytool and stapler are the fake at $XCRUN; nothing this run makes is notarized ====" >&2
 fi
 . scripts/macos-notarize-lib.sh
-if [ -n "$NOTARIZE_PROFILE" ]; then
-    # Before anything is assembled or signed: a missing profile, a locked
-    # keychain, an unaccepted Apple agreement or no network stop here.
-    PROFILE="$NOTARIZE_PROFILE"
-    notary_preflight || { echo "error: the notary check failed (see above); nothing was built" >&2; exit 1; }
-fi
 APP="${COREVIDEO_APP_OUT:-mac-shell/.build/CoreVideo Pro.app}"
 mkdir -p "$(dirname "$APP")"
 BIN="${COREVIDEO_SHELL_BIN:-mac-shell/.build/release/CoreVideoProShell}"
@@ -91,6 +85,55 @@ CAMERA_PROFILE="${COREVIDEO_CAMERA_PROFILE:-$HOME/Library/Developer/CoreVideoPro
 EXT_ID="us.iamfatness.corevideopro.shell.camera"
 [ -x "$BIN" ] || { echo "build the shell first (swift build -c release)"; exit 2; }
 [ -x "$CAMERA_BIN" ] || { echo "error: no camera extension at $CAMERA_BIN (swift build -c release builds it)" >&2; exit 2; }
+# Release-grade signing (a real identity, or notarization) signs ONLY a shell built in the shipped
+# configuration: one code path, scripts/build-macos-shell-release-config.sh (release-macos.sh builds with
+# it). A developer build has the repository harness live and build paths embedded, so it is refused here,
+# before any profile check or signature. Its assembled bundle then always goes through the build-path
+# gate before signing. Ad-hoc bundles stay a developer convenience and say so.
+# The gate is FIXED (scripts/check-macos-no-build-paths.sh): no environment variable can replace it or turn
+# it off. COREVIDEO_PRE_SIGN_GATE used to, so it is refused outright rather than silently ignored. Tests
+# only: for ad-hoc builds without notarization, COREVIDEO_TEST_PRE_SIGN_GATE names a stand-in gate.
+# COREVIDEO_SCRIPT_TEST_MARKER
+# names a file whose whole content is "corevideo-script-test"; set without that marker it is refused.
+if [ -n "${COREVIDEO_PRE_SIGN_GATE:-}" ]; then
+    echo "error: COREVIDEO_PRE_SIGN_GATE is no longer read: the pre-sign gate is always scripts/check-macos-no-build-paths.sh; unset it" >&2
+    exit 2
+fi
+TEST_GATE=""
+if [ -n "${COREVIDEO_TEST_PRE_SIGN_GATE:-}" ]; then
+    if [ "$SIGN_ID" != "-" ] || [ -n "$NOTARIZE_PROFILE" ]; then
+        echo "error: the pre-sign test-only override is only available for ad-hoc builds without notarization" >&2
+        exit 2
+    fi
+    marker="${COREVIDEO_SCRIPT_TEST_MARKER:-}"
+    if [ -z "$marker" ] || [ ! -f "$marker" ] || [ "$(cat "$marker")" != "corevideo-script-test" ]; then
+        echo "error: COREVIDEO_TEST_PRE_SIGN_GATE is a test-only override and its test marker is not set; refusing" >&2
+        exit 2
+    fi
+    TEST_GATE="$COREVIDEO_TEST_PRE_SIGN_GATE"
+fi
+PRE_SIGN_GATE="$TEST_GATE"
+if [ "$SIGN_ID" != "-" ] || [ -n "$NOTARIZE_PROFILE" ]; then
+    # The shell AND the media core must be shipped builds: a shipped shell around a developer core is
+    # refused here, before any profile check, network call or signature.
+    GUARD_ARG=()
+    [ -f "$CORE_DIR/corevideo-child-guard" ] && GUARD_ARG=(--guard "$CORE_DIR/corevideo-child-guard")
+    scripts/build-macos-shell-release-config.sh --verify-only "$BIN" --core "$CORE_DIR/corevideo-native" ${GUARD_ARG[@]+"${GUARD_ARG[@]}"} || {
+        echo "error: refusing to sign: the shell ($BIN) and the media core ($CORE_DIR/corevideo-native) must both be shipped builds (see above)." >&2
+        echo "       Build the shell with scripts/build-macos-shell-release-config.sh and the core in the shipped configuration (scripts/release-macos.sh sets COREVIDEO_SHIPPED_BUILD), or use scripts/release-macos.sh" >&2
+        exit 2
+    }
+    PRE_SIGN_GATE="scripts/check-macos-no-build-paths.sh"
+else
+    echo "note: ad-hoc developer bundle of $BIN; not a release build (scripts/release-macos.sh makes releases)"
+fi
+# After the shipped-configuration guard (a developer build is refused before any network call):
+if [ -n "$NOTARIZE_PROFILE" ]; then
+    # Before anything is assembled or signed: a missing profile, a locked
+    # keychain, an unaccepted Apple agreement or no network stop here.
+    PROFILE="$NOTARIZE_PROFILE"
+    notary_preflight || { echo "error: the notary check failed (see above); nothing was built" >&2; exit 1; }
+fi
 if [ "$SIGN_ID" != "-" ]; then
     # A Developer ID build without its profiles would sign restricted
     # entitlements nothing authorizes: AMFI kills the app at launch.
@@ -191,6 +234,8 @@ fi
 # the guard a killed core leaves ffmpeg running; without ffmpeg nothing streams
 # on a Mac that has no Homebrew.
 if need_helper "$CORE_DIR/corevideo-child-guard" "ffmpeg child guard"; then
+  # Never the TEST guard (its --require-requirement seam), ad-hoc or not.
+  scripts/build-macos-shell-release-config.sh --check-guard "$CORE_DIR/corevideo-child-guard" || exit 2
   cp "$CORE_DIR/corevideo-child-guard" "$APP/Contents/Resources/"
 fi
 FFMPEG_BUILT="${COREVIDEO_FFMPEG_BUILT_DIR:-}"
@@ -235,6 +280,11 @@ cat > "$EXT/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 # <<< camera-extension-hashed
+# Release gate (always for a real identity or notarization; fixed, see PRE_SIGN_GATE above): the
+# assembled bundle, BEFORE any signature, must embed no build-machine path. A failure stops here.
+if [ -n "$PRE_SIGN_GATE" ]; then
+    "$PRE_SIGN_GATE" "$APP" || { echo "error: pre-sign gate failed: $PRE_SIGN_GATE" >&2; exit 1; }
+fi
 if [ "$SIGN_ID" = "-" ]; then
     # Extension first: signing the app seals it, and a nested signature made
     # afterwards would break that seal.

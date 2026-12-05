@@ -311,7 +311,7 @@ enum ShellTests {
             expectEqual(RecordingLifecycleReadModel.status(["lifecycle": lifecycle]), expected,
                         "live state requires observed healthy or degraded media")
         }
-        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+        let root = URL(fileURLWithPath: CheckoutSource.file()).deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         do {
             let lifecycleData = try Data(contentsOf: root.appendingPathComponent("contracts/lifecycle.fixtures.json"))
@@ -1882,7 +1882,7 @@ enum ShellTests {
     /// payload-wrapper contract test does: a rename in C++ fails here, not live.
     @MainActor
     private static func testAudioSubscriptionKindsMatchTheCoreSource() {
-        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+        let root = URL(fileURLWithPath: CheckoutSource.file()).deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         guard let runtime = try? String(contentsOf: root.appendingPathComponent(
             "native/src/modules/ZoomEngineRuntime.cpp"), encoding: .utf8) else {
@@ -2033,19 +2033,32 @@ enum ShellTests {
         expectEqual(ok.programSceneId, "s2", "Program still untouched")
     }
 
+    /// Files that a fixture overwrites or deletes must be inside both the verified state root and the
+    /// system temp directory. Canonical paths handle the /var alias and reject a symlink out of either root.
+    static func isHarnessTemporaryPath(_ path: String, distinctFrom realPath: String) -> Bool {
+        let state = StateRoot.current
+        guard state.isolated, path != realPath else { return false }
+        let url = URL(fileURLWithPath: path).standardizedFileURL
+        // The fixture may not exist yet, so resolve its existing parent first. Refuse even dangling links.
+        let parent = realPathForTest(url.deletingLastPathComponent().path)
+        let actual = parent + "/" + url.lastPathComponent
+        return actual.hasPrefix(realPathForTest(state.applicationSupport) + "/")
+            && actual.hasPrefix(realPathForTest(NSTemporaryDirectory()) + "/")
+            && (try? FileManager.default.destinationOfSymbolicLink(atPath: actual)) == nil
+    }
+
     @MainActor
     private static func testHarnessNeverTouchesRealPrefs() {
-        expect(ShellPrefs.path != ShellPrefs.realPath, "harness prefs path is not the real path")
-        expect(ShellPrefs.path.hasPrefix(NSTemporaryDirectory()), "harness prefs live under the temp dir")
-        let real = FileManager.default.attributesOfItemOrNil(ShellPrefs.realPath)
+        guard isHarnessTemporaryPath(ShellPrefs.path, distinctFrom: ShellPrefs.realPath) else {
+            expect(false, "REFUSED to run: prefs are outside isolated temporary state")
+            return
+        }
         let model = sceneEditModel()
         model.duplicateScene("s1")
         _ = model.deleteScene("s3")
         model.newScene(layout: "single")
         model.saveScenes()
         expect(FileManager.default.fileExists(atPath: ShellPrefs.path), "saves went to the harness path")
-        let after = FileManager.default.attributesOfItemOrNil(ShellPrefs.realPath)
-        expect(real == after, "real prefs file untouched by scene saves")
     }
 
     private static func testHarnessPredicateIsOneAndAbortsOnRealPrefs() {
@@ -2676,7 +2689,7 @@ enum ShellTests {
 
     private static func testBridgeAppExitClosesStdinAndGivesTheCoreAGraceBeforeTerminating() {
         // /bin/cat exits on stdin EOF, like the core (it finalizes on EOF).
-        let polite = MediaCoreBridge(corePath: "/bin/cat", environmentExtras: [:])
+        let polite = MediaCoreBridge(corePath: "/bin/cat", environment: ProcessInfo.processInfo.environment)
         polite.start()
         Thread.sleep(forTimeInterval: 0.4)
         let t0 = Date()
@@ -2688,7 +2701,7 @@ enum ShellTests {
         try? "#!/bin/sh\nexec sleep 30\n".write(toFile: script, atomically: true, encoding: .utf8)
         try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script)
         defer { try? FileManager.default.removeItem(atPath: script) }
-        let stubborn = MediaCoreBridge(corePath: script, environmentExtras: [:])
+        let stubborn = MediaCoreBridge(corePath: script, environment: ProcessInfo.processInfo.environment)
         stubborn.start()
         Thread.sleep(forTimeInterval: 0.4)
         let t1 = Date()
@@ -3069,10 +3082,12 @@ enum ShellTests {
         model.previewSceneId = "s3"            // operator re-cues while the Take is pending
         core.hold = false
         spin(until: { box.result != nil }, limit: 3)
-        expectEqual(box.result, .failed("Take was not confirmed; newer local edits preserved. "
-                                        + "Verify live output. gone"), "Windows preserved-edits text")
+        // #1341: "newer edits are kept" is narrowed to the operator's newer Preview choice. Program ALWAYS goes
+        // back: left on the attempted scene, the next sync would put a Take the core never took on air.
+        expectEqual(box.result, .failed("Take was not confirmed; previous local Program restored (your newer Preview choice "
+                                        + "was kept). Verify live output before retrying. gone"), "restored, and it says the cue was kept")
         expectEqual(model.previewSceneId, "s3", "the newer cue is kept")
-        expectEqual(model.programSceneId, "s1", "Program is not clobbered")
+        expectEqual(model.programSceneId, "s2", "Program is the pre-Take Program, never the attempted scene")
     }
 
     @MainActor
@@ -3107,8 +3122,11 @@ enum ShellTests {
         // Offline: no bridge and no seam.
         let offline = sceneEditModel()
         let off = runTake(offline)
-        expectEqual(off.result, .failed("Program selected locally; Take was not sent because the media core is offline."),
-                    "offline is not reported as on-air success")
+        expectEqual(off.result, .failed("Program selected locally; Take was not sent because the media core is offline. "
+                                        + "This scene will go to Program when the core returns."),
+                    "offline is not reported as on-air success, and says what happens when the core returns")
+        expectEqual(offline.takeStatus, AppModel.takeOfflineStatus, "said on the footer at the time")
+        expect(offline.unconfirmedTake == nil && offline.takeBusyRefusal == nil, "nothing is left busy: the choice stands")
         expectEqual(offline.programSceneId, "s1", "Windows keeps the local selection offline")
     }
 
@@ -3209,12 +3227,14 @@ enum ShellTests {
         expectEqual(model.previewSceneId, AppModel.soloSceneA, "the mid-Take cue reuses solo A")
         core.hold = false
         spin(until: { box.result != nil }, limit: 3)
-        expectEqual(box.result, .failed("Take was not confirmed; newer local edits preserved. "
-                                        + "Verify live output. gone"),
-                    "a re-pointed solo scene refuses the rollback")
-        expectEqual(model.programSceneId, "s2",
-                    "solo A (now showing a source never Taken) is not put back on Program")
-        expectEqual(soloParticipant(model, AppModel.soloSceneA), "22", "the newer cue is kept")
+        // #1341: Program always goes back, to solo A showing the source that WAS taken (11); the mid-Take cue (22)
+        // is the operator's newer Preview choice and moves to the other one-up.
+        expectEqual(box.result, .failed("Take was not confirmed; previous local Program restored (your newer Preview choice "
+                                        + "was kept). Verify live output before retrying. gone"), "restored")
+        expectEqual(model.programSceneId, AppModel.soloSceneA, "Program is back on solo A")
+        expectEqual(soloParticipant(model, AppModel.soloSceneA), "11", "showing the source that was taken, not one never Taken")
+        expectEqual(model.previewSceneId, AppModel.soloSceneB, "the newer cue is in Preview on the other one-up")
+        expectEqual(soloParticipant(model, AppModel.soloSceneB), "22", "the newer cue is kept")
     }
 
     @MainActor
@@ -3912,7 +3932,10 @@ enum ShellTests {
         FreshProcessCameraDeviceProbe.defaultExecutable = { nil }
         // No test touches a real secret: every KeychainStore user (stream key,
         // Zoom tokens, later feed credentials) gets an in-memory Keychain.
-        KeychainStore.defaultBackend = MemoryKeychain()
+        // StateRoot decided an in-memory Keychain for this isolated process; a run that did not is aborted.
+        guard KeychainStore.defaultBackend is MemoryKeychain else {
+            print("shell harness ABORTED: the Keychain backend is not in-memory in an isolated run"); exit(3)
+        }
 
         let cases: [(String, () -> Void)] = [
             ("monitor/revisioned-projection", testMonitorControlProjection),
@@ -4106,7 +4129,7 @@ enum ShellTests {
             ("camera-kit/device-name", testDeviceNamePolicy),
             ("camera-kit/slate-classifier", testSlateClassifier),
             ("camera-kit/producer-attestation", testProducerAttestation),
-        ] + tier0Cases + vcamUpdateCases + mediaCases + c16aAuditionCases + sourcesCases + controlParityCases + controlOscServerCases + gradeCases + graphicsFontsCases + graphicsCases + graphicsGatewayCases + graphicsOperateCases + graphicsDocumentCases + graphicsPlayoutCases + graphicsPlaylistCases + graphicsHotkeyCases + graphicsTakeCases + graphicsAuthorityCases + graphicsLiveCases + graphicsReviewCases + graphicsDesignResyncCases + graphicsLayoutParityCases + graphicsNamesCases + graphicsClockCases + graphicsPaletteCases + audioPhase2Cases + controlPhase2Cases + quickWinCases + streamingCases + ndiPhase4Cases + gradePhase2Cases + sourcesPhase2Cases + commsCases + commsModelCases + commsWiringCases + commsModelReviewCases + commsPageCases + commsKeysCases + controlRC7Cases + leftoverCases + socialCases + socialPlayoutCases + socialSheetCases + socialLiveCases + tilesCases + tilesLiveCases + graphicsDataCases + graphicsDataDesignCases + graphicsDataSheetCases + graphicsDataPublishCases + graphicsDataLiveCases + audioPhase4Cases + graphicsLayoutCases + graphicsGuardedTakeCases + socialYouTubeCases + socialTwitchAuthCases + socialTwitchEventSubCases + telemetryCases + bundleSecretCases + sixteenSlotCases + c16aSyncCases + c16aCases + fileSafetyCases + menuSceneCases + c15StatusCases + c15OptionsCases + layerTargetCases + layerTargetShareCases + c15AdvisoryCases + menuSourceCases + menuAudioCases + menuBarCases + menuIntCases + menuMonitorCases + shareMenusIntCases + c15HlsCases
+        ] + tier0Cases + vcamUpdateCases + mediaCases + c16aAuditionCases + sourcesCases + controlParityCases + controlOscServerCases + gradeCases + graphicsFontsCases + graphicsCases + graphicsGatewayCases + graphicsOperateCases + graphicsDocumentCases + graphicsPlayoutCases + graphicsPlaylistCases + graphicsHotkeyCases + graphicsTakeCases + graphicsAuthorityCases + graphicsLiveCases + graphicsReviewCases + graphicsDesignResyncCases + graphicsLayoutParityCases + graphicsNamesCases + graphicsClockCases + graphicsPaletteCases + audioPhase2Cases + controlPhase2Cases + quickWinCases + streamingCases + ndiPhase4Cases + gradePhase2Cases + sourcesPhase2Cases + commsCases + commsModelCases + commsWiringCases + commsModelReviewCases + commsPageCases + commsKeysCases + controlRC7Cases + leftoverCases + socialCases + socialPlayoutCases + socialSheetCases + socialLiveCases + tilesCases + tilesLiveCases + graphicsDataCases + graphicsDataDesignCases + graphicsDataSheetCases + graphicsDataPublishCases + graphicsDataLiveCases + audioPhase4Cases + graphicsLayoutCases + graphicsGuardedTakeCases + socialYouTubeCases + socialTwitchAuthCases + socialTwitchEventSubCases + telemetryCases + bundleSecretCases + sixteenSlotCases + c16aSyncCases + c16aCases + fileSafetyCases + menuSceneCases + c15StatusCases + c15OptionsCases + layerTargetCases + layerTargetShareCases + c15AdvisoryCases + menuSourceCases + menuAudioCases + menuBarCases + menuIntCases + menuMonitorCases + shareMenusIntCases + cueProgramCases + takeMechanismCases + c15HlsCases + c19LogCases + c19SystemCases + c19TriageCases + releaseGuardCases + shippedHelperCases + stateRootCases + review7Cases
         // COREVIDEO_SHELL_TESTS_FILTER=<prefix> runs only the matching cases (mutation runs,
         // iteration); COREVIDEO_SHELL_TEST_FILTER is accepted too. Unset, every case runs.
         let env = ProcessInfo.processInfo.environment
@@ -4125,14 +4148,6 @@ enum ShellTests {
         }
         print("\(checks) shell checks run, \(failures.count) failed.")
         exit(1)
-    }
-}
-
-private extension FileManager {
-    /// Existence + mtime + size of a file, nil when absent (isolation guard).
-    func attributesOfItemOrNil(_ path: String) -> String? {
-        guard let a = try? attributesOfItem(atPath: path) else { return nil }
-        return "\(a[.modificationDate] as? Date ?? .distantPast)|\(a[.size] as? Int ?? -1)"
     }
 }
 

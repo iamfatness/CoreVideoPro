@@ -28,7 +28,7 @@ struct FakeEnv {
 #if defined(__APPLE__)
 TEST(NdiRuntimeCandidates, AppleOrderAndEnvironment) {
   FakeEnv env{{{"NDI_RUNTIME_DIR_V6", "/opt/x"}}};
-  const auto candidates = ndiLibraryCandidates(env);
+  const auto candidates = ndiLibraryCandidates(env, /*shippedBuild=*/false);
   ASSERT_FALSE(candidates.empty());
   EXPECT_EQ(candidates.front(), "/opt/x/libndi.dylib");
   EXPECT_EQ(candidates.back(), "libndi.dylib");
@@ -47,7 +47,7 @@ TEST(NdiRuntimeCandidates, AppleEnvironmentVariablesComeFirstInVersionOrder) {
   FakeEnv env{{{"NDI_RUNTIME_DIR", "/opt/base"},
                {"NDI_RUNTIME_DIR_V5", "/opt/v5/"},
                {"NDI_RUNTIME_DIR_V6", "/opt/v6"}}};
-  const auto candidates = ndiLibraryCandidates(env);
+  const auto candidates = ndiLibraryCandidates(env, /*shippedBuild=*/false);
   ASSERT_GE(candidates.size(), 4u);
   EXPECT_EQ(candidates[0], "/opt/v6/libndi.dylib");
   EXPECT_EQ(candidates[1], "/opt/v5/libndi.dylib");  // a trailing slash does not double up
@@ -62,8 +62,8 @@ TEST(NdiRuntimeCandidates, AppleUnsetOrEmptyVariablesAddNothing) {
       "/Library/NDI SDK for Apple/lib/macOS/libndi.dylib",
       "libndi.dylib",
   };
-  EXPECT_EQ(ndiLibraryCandidates(env), expected);
-  EXPECT_EQ(ndiLibraryCandidates(FakeEnv{}), expected);
+  EXPECT_EQ(ndiLibraryCandidates(env, /*shippedBuild=*/false), expected);
+  EXPECT_EQ(ndiLibraryCandidates(FakeEnv{}, /*shippedBuild=*/false), expected);
 }
 
 TEST(NdiRuntimeCandidates, AppleMissingRuntimeSentenceNamesNdiTools) {

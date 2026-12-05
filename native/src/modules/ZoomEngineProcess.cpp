@@ -1,4 +1,8 @@
 #include "modules/ZoomEngineProcess.h"
+#if !defined(_WIN32)
+#include "modules/HelperSignature.h"
+#include "modules/PosixChildProcess.h"
+#endif
 
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -177,20 +181,19 @@ bool ZoomEngineProcessClient::start(const ZoomEngineProcessOptions& options) {
     return false;
   }
 #else
-  const pid_t pid = fork();
-  if (pid < 0) {
-    setError(std::string("fork failed: ") + std::strerror(errno));
+  // posix_spawn with close-on-exec by default (PosixChildProcess.h): the engine inherits only
+  // stdin (/dev/null), stdout and stderr, runs in "/", and never sees another core descriptor
+  // (it used to inherit every one through a bare fork/exec).
+  // One bundle verification per start, next to the spawn (posix_child::spawn: file/bundle check, then the
+  // running process by pid), on this engine-start thread, before the join. Measured cost on this Mac for a
+  // 611 MB engine bundle: 0.35-0.6 s, once per engine start.
+  const auto spawned = spawnZoomEngineChild(options.executablePath, instanceToken_);
+  if (spawned.pid <= 0) {
+    setError(!spawned.refusal.empty() ? spawned.refusal
+                                      : std::string("spawn failed: ") + std::strerror(spawned.error ? spawned.error : EIO));
     return false;
   }
-  if (pid == 0) {
-    if (!instanceToken_.empty()) {
-      execl(options.executablePath.c_str(), options.executablePath.c_str(), "--ipc-token",
-            instanceToken_.c_str(), static_cast<char*>(nullptr));
-    } else {
-      execl(options.executablePath.c_str(), options.executablePath.c_str(), static_cast<char*>(nullptr));
-    }
-    _exit(127);
-  }
+  const pid_t pid = spawned.pid;
   processId_ = static_cast<int>(pid);
 #endif
 
@@ -363,3 +366,19 @@ void ZoomEngineProcessClient::setError(std::string message) {
 }
 
 }  // namespace corevideo::modules
+
+#if !defined(_WIN32)
+namespace corevideo::modules {
+posix_child::SpawnResult spawnZoomEngineChild(const std::string& executablePath, const std::string& instanceToken) {
+  posix_child::SpawnRequest request;
+  request.executable = executablePath;
+  if (!instanceToken.empty()) request.arguments = {"--ipc-token", instanceToken};
+  request.guard = false;
+  request.newProcessGroup = false;
+  request.workingDirectory = "/";
+  request.stdoutPath.clear();  // inherited, as before
+  request.stderrPath.clear();
+  return posix_child::spawn(request);
+}
+}  // namespace corevideo::modules
+#endif

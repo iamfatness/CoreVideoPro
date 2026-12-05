@@ -280,6 +280,7 @@ enum MonitorMenu {
     static func layoutEditReason(_ model: AppModel, window: String) -> String? {
         if window != "main" { return PopoutMenuRule.consoleOnlyReason }
         if model.studioLayoutEditing { return nil }
+        if let busy = model.takeBusyRefusal { return busy }   // #1340: the edit target is closed while a Take is busy
         guard let target = model.sceneEditTargetId else {
             return AppModel.isSoloScene(model.previewSceneId) ? oneUpReason : noPreviewReason
         }

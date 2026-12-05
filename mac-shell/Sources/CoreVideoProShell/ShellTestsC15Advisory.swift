@@ -108,8 +108,8 @@ extension ShellTests {
         model.streamKey = "key-sentinel"
         expectEqual(model.streamConfig.rtmpUrl, "rtmp://example.test/live", "streamUrl is the RTMP destination URL")
         expectEqual(model.streamSecrets.rtmpKey, "key-sentinel", "streamKey is the RTMP destination key")
-        guard let source = try? String(contentsOfFile: #filePath.replacingOccurrences(
-            of: "ShellTestsC15Advisory.swift", with: "SettingsPane.swift"), encoding: .utf8) else {
+        guard let source = try? String(contentsOf: URL(fileURLWithPath: CheckoutSource.file())
+            .deletingLastPathComponent().appendingPathComponent("SettingsPane.swift"), encoding: .utf8) else {
             expect(false, "SettingsPane.swift is readable"); return
         }
         func at(_ needle: String) -> Int? { source.range(of: needle).map { source.distance(from: source.startIndex, to: $0.lowerBound) } }

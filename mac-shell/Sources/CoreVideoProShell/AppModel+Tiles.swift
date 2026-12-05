@@ -52,6 +52,7 @@ extension AppModel {
     /// The Tiles starter: a new wall with the Windows defaults, cued to Preview
     /// only. Program never changes without a Take.
     func newTilesScene() {
+        if previewMoveHeld("new") { return }   // the new wall is cued to Preview (#1335)
         var newId = "scene-\(Int(Date().timeIntervalSince1970))"
         while scenes.contains(where: { $0.id == newId }) { newId += "-t" }
         let name = Self.uniqueSceneName(Self.tilesStarterName, existing: scenes.map(\.name))
@@ -140,8 +141,11 @@ extension AppModel {
     enum TilesSave { case now, debounced }
 
     func updateTiles(save: TilesSave = .now, _ edit: (inout TilesSettings) -> Void) throws {
-        guard let id = tilesEditTargetId, let index = scenes.firstIndex(where: { $0.id == id }),
-              var settings = scenes[index].tiles else { throw refuseTiles(.notTilesPreview) }
+        guard let id = tilesEditTargetId, var settings = scenes.first(where: { $0.id == id })?.tiles else {
+            throw refuseTiles(.notTilesPreview)
+        }
+        // #1341: the wall stays on screen while a Take is busy; the write is what is refused, here.
+        if refuseSceneMutation(id) { throw TilesEditError.notTilesPreview }
         // Windows hit a stack overflow from a two-way binding echo re-entering the
         // gallery setter (StudioViewModel `_galleryEditGuard`). A re-entrant edit is
         // dropped here, never recursed into; the depth is observable for the test.
@@ -150,7 +154,7 @@ extension AppModel {
         defer { tilesEditDepth -= 1 }
         tilesEditMaxDepth = max(tilesEditMaxDepth, tilesEditDepth)
         edit(&settings)
-        scenes[index].tiles = settings
+        guard editScene(id, { $0.tiles = settings }) else { throw TilesEditError.notTilesPreview }
         syncScenes()   // debounced (120 ms): a drag sends one sync with the last value
         switch save {
         case .now: saveScenes()

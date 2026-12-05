@@ -56,29 +56,44 @@ struct ShellApp: App {
 
     init() {
         setvbuf(stdout, nil, _IOLBF, 0)
+        // `--corevideo-print-policy`: what this shell was built as, then exit (ShellBuildPolicy.swift).
+        ShellBuildPolicy.answerAndExitIfAsked()
+        // A shipped build refuses every harness that needs the source checkout, before it reads or
+        // writes anything (RepositoryHarness.swift). Developer and CI builds: a no-op.
+        RepositoryHarness.refuseInReleaseBuild()
+        // Isolated processes: in-memory Keychain/defaults, no window restoration (StateRoot.swift).
+        IsolatedServices.applyAtLaunch()
+        // The team the signature checks need, computed off the main thread (HelperSignature.swift).
+        HelperSignature.warmTeamInBackground()
+        // A shipped build that ignored a mode variable or a LAN variable says so once.
+        for line in ShellEnvironment.currentIgnoredLines { ShellLog.write(line) }
+        if let notice = ShellEnvironment.currentLanNotice { ShellLog.write("control: " + notice) }
+        // Headless: print where every helper resolves and the core's environment, then exit
+        // (COREVIDEO_SHELL_PRINT_HELPERS; the release verify runs it with hostile values).
+        ShippedHelpers.printAndExit()
         // Redaction self-check harness (there is no XCTest target in this SPM
         // package): seeds every secret shape the product handles, exports a REAL
         // support bundle to a temp dir and greps it. Runs before any UI.
         //   COREVIDEO_SHELL_SELFCHECK=1 .build/release/CoreVideoProShell
-        if ProcessInfo.processInfo.environment["COREVIDEO_SHELL_TESTS"] != nil {
+        if ShellEnvironment.current["COREVIDEO_SHELL_TESTS"] != nil {
             ShellTests.runAndExit()
         }
-        if ProcessInfo.processInfo.environment["COREVIDEO_SHELL_SELFCHECK"] != nil {
+        if ShellEnvironment.current["COREVIDEO_SHELL_SELFCHECK"] != nil {
             DiagnosticsSelfCheck.runAndExit()
         }
         // Headless bundle export for the case the UI is what's broken.
         if let destination =
-            ProcessInfo.processInfo.environment["COREVIDEO_SHELL_EXPORT_BUNDLE"] {
+            ShellEnvironment.current["COREVIDEO_SHELL_EXPORT_BUNDLE"] {
             DiagnosticsSelfCheck.exportHeadlessAndExit(destination: destination)
         }
         DesignFonts.register()
-        if let dir = ProcessInfo.processInfo.environment["COREVIDEO_SHELL_FOOTER_SNAPSHOT"] {
+        if let dir = ShellEnvironment.current["COREVIDEO_SHELL_FOOTER_SNAPSHOT"] {
             MainActor.assumeIsolated { FooterSnapshotHarness.runAndExit(dir: dir) }
         }
-        if let dir = ProcessInfo.processInfo.environment["COREVIDEO_SHELL_GRAPHICS_SNAPSHOT"] {
+        if let dir = ShellEnvironment.current["COREVIDEO_SHELL_GRAPHICS_SNAPSHOT"] {
             MainActor.assumeIsolated { GraphicsLayoutSnapshot.runAndExit(dir: dir) }
         }
-        if let dir = ProcessInfo.processInfo.environment["COREVIDEO_SHELL_TAB_SNAPSHOT"] {
+        if let dir = ShellEnvironment.current["COREVIDEO_SHELL_TAB_SNAPSHOT"] {
             MainActor.assumeIsolated { TabSnapshotHarness.runAndExit(dir: dir) }
         }
         // A bare (non-bundled) executable defaults to an activation policy
@@ -193,7 +208,7 @@ struct PopoutAutoOpen: ViewModifier {
 
     func body(content: Content) -> some View {
         content.onAppear {
-            guard let raw = ProcessInfo.processInfo.environment["COREVIDEO_OPEN_POPOUTS"],
+            guard let raw = ShellEnvironment.current["COREVIDEO_OPEN_POPOUTS"],
                   !raw.isEmpty else { return }
             let wanted = raw.split(separator: ",").map {
                 $0.trimmingCharacters(in: .whitespaces).lowercased()
@@ -1193,11 +1208,16 @@ struct SceneRail: View {
 struct SuperSourceBackgroundPicker: View {
     @EnvironmentObject var model: AppModel
 
+    /// The scene editor's target (#1335): the PREVIEW scene only, never a fallback to Program, never a solo cue.
+    /// A picker labelled Preview must never reach air.
     var scene: SceneDef? {
-        // Solo scenes have no background to pick (they are not operator scenes).
-        model.railScenes.first(where: { $0.id == model.previewSceneId })
-            ?? model.railScenes.first(where: { $0.id == model.programSceneId })
+        model.previewBackgroundSceneId.flatMap { id in model.railScenes.first(where: { $0.id == id }) }
     }
+
+    /// Why the picker is dimmed (Program in Preview, no Preview scene, a Take busy), or nil.
+    /// The SHOWN refusal: a busy Take dims the picker only once the lock has lasted (no flash on a cut); the
+    /// click re-checks the real thing (`setPreviewBackground`).
+    var refusal: String? { model.previewBackgroundShownRefusal }
 
     var selected: MediaAsset? {
         guard let id = scene?.backgroundAssetId, !id.isEmpty else { return nil }
@@ -1218,16 +1238,11 @@ struct SuperSourceBackgroundPicker: View {
             Text("SuperSource background")
                 .font(.grotesk(11, .semibold)).foregroundStyle(Studio.secondary)
             Menu {
-                Button("No background") {
-                    if let scene { model.setSceneBackground(sceneId: scene.id, assetId: "") }
-                }
+                // Re-checked at the click (setPreviewBackground): a Take or a bus change since the menu opened.
+                Button("No background") { model.setPreviewBackground(assetId: "") }
                 if !options.isEmpty { Divider() }
                 ForEach(options) { asset in
-                    Button(asset.name) {
-                        if let scene {
-                            model.setSceneBackground(sceneId: scene.id, assetId: asset.id)
-                        }
-                    }
+                    Button(asset.name) { model.setPreviewBackground(assetId: asset.id) }
                 }
             } label: {
                 Text(selected?.name ?? "No background")
@@ -1236,7 +1251,8 @@ struct SuperSourceBackgroundPicker: View {
                     .lineLimit(1)
             }
             .menuStyle(.borderlessButton)
-            .disabled(scene == nil)
+            .disabled(refusal != nil)
+            .help(refusal ?? "The background behind every source in the Preview scene")
             .frame(maxWidth: .infinity)
             .padding(.horizontal, 8).padding(.vertical, 5)
             .background(RoundedRectangle(cornerRadius: 6).fill(Studio.field))
@@ -1255,6 +1271,7 @@ struct SuperSourceBackgroundPicker: View {
     }
 
     var summary: String {
+        if let refusal { return refusal }
         guard let scene else { return "No scene selected." }
         if options.isEmpty {
             return "No stills or videos in the media bin — import one to use as a "
@@ -1773,8 +1790,8 @@ struct MediaPane: View {
                 }
                 Button("Cue in Preview") { model.cueSelectedInPreview() }
                     .buttonStyle(GhostButtonStyle())
-                    .disabled(!model.canCueSelectedMedia)
-                    .help(model.cueRefusalReason ?? "Add the selected asset to the Preview scene as a full-canvas layer")
+                    .disabled(model.cueShownRefusal != nil)   // the click re-checks; a cut never flashes it dimmed
+                    .help(model.cueShownRefusal ?? "Add the selected asset to the Preview scene as a full-canvas layer")
                     .accessibilityLabel("Cue the selected asset in Preview")
             }
             if selected?.supportsPlayback == true, let reason = model.auditionAudibility.reason {

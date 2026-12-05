@@ -176,9 +176,21 @@ jobs:
       - name: Build shell
         run: cd mac-shell && swift build -c release
       - name: Shell test suite
-        run: COREVIDEO_SHELL_TESTS=1 mac-shell/.build/release/CoreVideoProShell
+        run: |
+          cvp_fixture="$(mktemp -d "$(getconf DARWIN_USER_TEMP_DIR)cvp-tests.XXXXXX")"
+          mkdir "$cvp_fixture/home" "$cvp_fixture/state"
+          HOME="$cvp_fixture/home" CFFIXED_USER_HOME="$cvp_fixture/home" COREVIDEO_STATE_ROOT="$cvp_fixture/state" COREVIDEO_SHELL_TESTS=1 mac-shell/.build/release/CoreVideoProShell
       - name: Redaction + prefs self-check
-        run: COREVIDEO_SHELL_SELFCHECK=1 mac-shell/.build/release/CoreVideoProShell
+        run: |
+          cvp_fixture="$(mktemp -d "$(getconf DARWIN_USER_TEMP_DIR)cvp-selfcheck.XXXXXX")"
+          mkdir "$cvp_fixture/home" "$cvp_fixture/state"
+          HOME="$cvp_fixture/home" CFFIXED_USER_HOME="$cvp_fixture/home" COREVIDEO_STATE_ROOT="$cvp_fixture/state" COREVIDEO_SHELL_SELFCHECK=1 mac-shell/.build/release/CoreVideoProShell
+      # The SHIPPED configuration (prefix maps, ConciseMagicFile, -DCOREVIDEO_RELEASE) is a different
+      # compile from the build above, so it is built here too, with the same script release-macos.sh uses:
+      # the self-check passes on it, every repository harness refuses with exit 2, and a stripped copy
+      # embeds no build path. Shell product only, separate scratch path (a second Swift build: ~3 min locally).
+      - name: Shipped configuration builds, self-checks, refuses the harness, embeds no build path
+        run: COREVIDEO_STATE_ROOT="$RUNNER_TEMP/cvp-state-verify" scripts/build-macos-shell-release-config.sh --scratch-path "$RUNNER_TEMP/shell-release-config" --product CoreVideoProShell --verify
       # Camera extension (roadmap M9.2). The runner cannot activate a system
       # extension, so CI proves the STRUCTURE: the ad-hoc bundle embeds it with
       # the right keys and no restricted entitlement without a profile, and

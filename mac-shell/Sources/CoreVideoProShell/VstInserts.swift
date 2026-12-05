@@ -199,23 +199,35 @@ enum VstCapability: Equatable {
 // KNOWN LIMIT: the core accepts exactly one override path, so the per-user root
 // (~/Library/Audio/Plug-Ins/VST3) is NOT scanned unless the operator points
 // COREVIDEO_VST3_SCAN_PATH at it. Widening this needs a core change.
+//
+// A SHIPPED build (COREVIDEO_RELEASE) ignores COREVIDEO_VST3_SCAN_PATH: the variable
+// decides which plug-in code the host loads, and the host's use of it is charged to
+// this app (ShippedHelpers.swift). There the root is the system folder, or the user's
+// own folder (home from the user database, not $HOME) when only that one exists.
 enum VstScanRoots {
     static let systemRoot = "/Library/Audio/Plug-Ins/VST3"
-    static var userRoot: String { NSHomeDirectory() + "/Library/Audio/Plug-Ins/VST3" }
+    static func userRoot(home: String) -> String { home + "/Library/Audio/Plug-Ins/VST3" }
 
-    // An operator-set value always wins; otherwise the system root, falling
-    // back to the per-user root when only that one exists on this machine.
-    static var effectiveRoot: String {
-        if let override = ProcessInfo.processInfo.environment["COREVIDEO_VST3_SCAN_PATH"],
-           !override.isEmpty {
+    /// Developer builds: an operator-set value wins. Otherwise (and always in a shipped
+    /// build) the system root, falling back to the per-user root when only that one exists.
+    static func effectiveRoot(environment: [String: String], home: String,
+                              isRelease: Bool = RepositoryHarness.isReleaseBuild,
+                              isDirectory: (String) -> Bool = {
+                                  var isDir: ObjCBool = false
+                                  return FileManager.default.fileExists(atPath: $0, isDirectory: &isDir) && isDir.boolValue
+                              }) -> String {
+        if !isRelease, let override = environment["COREVIDEO_VST3_SCAN_PATH"], !override.isEmpty {
             return override
         }
-        var isDir: ObjCBool = false
-        if FileManager.default.fileExists(atPath: systemRoot, isDirectory: &isDir),
-           isDir.boolValue {
-            return systemRoot
-        }
-        return userRoot
+        return isDirectory(systemRoot) ? systemRoot : userRoot(home: home)
+    }
+
+    /// This process's root, as the core launch computes it.
+    static var effectiveRoot: String {
+        let release = RepositoryHarness.isReleaseBuild
+        return effectiveRoot(environment: ShellEnvironment.current,
+                             home: release ? CoreLaunchEnvironment.SystemIdentity.current.home : NSHomeDirectory(),
+                             isRelease: release)
     }
 }
 
@@ -658,8 +670,10 @@ struct VstInsertsSurface: View {
             Text(model.vstStatusLine)
                 .font(.grotesk(12)).foregroundStyle(Studio.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-            Text("Scanning \(VstScanRoots.effectiveRoot) — one root only; set "
-                 + "COREVIDEO_VST3_SCAN_PATH to scan a different folder.")
+            Text(RepositoryHarness.isReleaseBuild
+                 ? "Scanning \(VstScanRoots.effectiveRoot) — one root only."
+                 : "Scanning \(VstScanRoots.effectiveRoot) — one root only; set "
+                   + "COREVIDEO_VST3_SCAN_PATH to scan a different folder.")
                 .font(.plexMono(9)).foregroundStyle(Studio.textDim)
                 .fixedSize(horizontal: false, vertical: true)
             if model.vstInsertsLive, !model.vstHost.activePlugin.isEmpty {

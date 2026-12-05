@@ -53,7 +53,9 @@ struct BridgeGenerationPolicy {
 
 final class MediaCoreBridge {
     private let corePath: String
-    private let environmentExtras: [String: String]
+    /// The core's WHOLE environment, built by CoreLaunchEnvironment.coreEnvironment: the bridge
+    /// never adds the shell's inherited environment (a shipped build hands the core an allow-list).
+    private let environment: [String: String]
     // Process identity, framing, pending requests and recovery scheduling all
     // belong to one serial executor. Blocking pipe writes never run on it.
     private let stateQueue = DispatchQueue(label: "us.iamfatness.corevideopro.bridge-state")
@@ -71,9 +73,9 @@ final class MediaCoreBridge {
     var onEvent: ((JSONObject) -> Void)?
     var onStderrLine: ((String) -> Void)?
 
-    init(corePath: String, environmentExtras: [String: String]) {
+    init(corePath: String, environment: [String: String]) {
         self.corePath = corePath
-        self.environmentExtras = environmentExtras
+        self.environment = environment
     }
 
     func start() {
@@ -165,11 +167,25 @@ final class MediaCoreBridge {
         let token = policy.begin()
         lineBuffer.removeAll(keepingCapacity: true)
         deliver(token) { [weak self] in self?.onStatus?(.launching) }
+        // A shipped shell launches only a core signed by its own team (HelperSignature.swift), by the
+        // resolved path that was verified, holding that file open until the launch. This runs on the
+        // bridge's state queue, never the main thread.
+        var launchPath = corePath
+        var verifiedCore: HelperSignature.Verified?
+        switch HelperSignature.acquire(path: corePath, helperName: "its media core (corevideo-native)") {
+        case .success(let verified):
+            launchPath = verified.resolvedPath
+            verifiedCore = verified
+        case .failure(let refusal):
+            let failureToken = policy.invalidate(stopped: true)
+            deliver(failureToken) { [weak self] in self?.onStatus?(.failed(refusal.sentence)) }
+            return
+        }
+        defer { verifiedCore?.close() }
         let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: corePath)
-        var env = ProcessInfo.processInfo.environment
-        for (key, value) in environmentExtras { env[key] = value }
-        proc.environment = env
+        proc.executableURL = URL(fileURLWithPath: launchPath)
+        proc.environment = environment
+        proc.currentDirectoryURL = URL(fileURLWithPath: CoreLaunchEnvironment.helperWorkingDirectory)
         let stdinPipe = Pipe(), stdoutPipe = Pipe(), stderrPipe = Pipe()
         proc.standardInput = stdinPipe
         proc.standardOutput = stdoutPipe

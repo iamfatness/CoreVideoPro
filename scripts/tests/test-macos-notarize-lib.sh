@@ -283,16 +283,54 @@ cat >"$S2/ctest" <<'CT'
 #!/bin/bash
 case " $* " in *" -N "*) echo "Total Tests: 4" ;; *) echo "100% tests passed, 0 tests failed out of 1" ;; esac
 CT
-for tool in cmake ninja swift node hdiutil perl curl make pkgbuild productbuild; do
+for tool in ninja swift node hdiutil perl curl make pkgbuild productbuild; do
     printf '#!/bin/bash\nexit 0\n' >"$S2/$tool"
 done
 chmod +x "$S2"/* "$TOOLS"/*
-printf 'int main(void){return 0;}\n' >"$T/m.c"
-clang -arch arm64 -mmacosx-version-min=14.2 -o "$T/macho" "$T/m.c" || fail "clang could not build the test binary"
+# The test Mach-O also answers --corevideo-print-policy as a shipped core (the bundle/release scripts require it).
+printf '#include <stdio.h>\n#include <string.h>\nint main(int c,char**v){if(c==2&&!strcmp(v[1],"--corevideo-print-policy"))puts("corevideo-native policy=shipped minos=14.2 version=9.9.9");return 0;}\n' >"$T/m.c"
+clang -g -c -arch arm64 -mmacosx-version-min=14.2 -o "$T/m.o" "$T/m.c" \
+    && clang -arch arm64 -mmacosx-version-min=14.2 -o "$T/macho" "$T/m.o" || fail "clang could not build the test binary"
+# The release's dSYM step needs Mach-O build products: the cmake stand-in drops the test binary (built
+# with -g) where each build would put its target.
+cat >"$S2/cmake" <<CM
+#!/bin/bash
+while [ \$# -gt 0 ]; do
+    if [ "\$1" = --build ]; then
+        mkdir -p "\$2"
+        for b in corevideo-native corevideo-plugin-host corevideo-child-guard corevideo-zoom-engine; do cp "$T/macho" "\$2/\$b"; done
+    fi
+    shift
+done
+exit 0
+CM
+chmod +x "$S2/cmake"
+# The shell must be a shipped-configuration build to be signed (make-macos-shell-bundle.sh runs
+# build-macos-shell-release-config.sh --verify-only first): a stand-in built with the release flags that
+# self-checks, refuses every repository harness and answers the print-helpers mode.
+mkdir -p "$T/shell-src"
+cp scripts/tests/print-helpers-stand-in.swift.txt "$T/shell-src/standin_print.swift"
+cat >"$T/shell-src/main.swift" <<'SWIFT'
+import Foundation
+let env = ProcessInfo.processInfo.environment
+if env["COREVIDEO_SHELL_SELFCHECK"] != nil { print("self-check: PASS — stand-in"); exit(0) }
+if let dir = env["COREVIDEO_SHELL_EXPORT_BUNDLE"] {
+    try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+    FileManager.default.createFile(atPath: dir + "/stand-in-bundle.json", contents: Data("{}".utf8))
+    print("support bundle: stand-in"); exit(0)
+}
+answerPolicyStandIn("shipped")
+printHelpersStandIn("good")
+if env.keys.contains(where: { $0.hasPrefix("COREVIDEO_SHELL_") || $0.hasPrefix("COREVIDEO_WRITE_") }) { print("refused"); exit(2) }
+SWIFT
+SHELL_FLAGS=()
+while IFS= read -r f; do SHELL_FLAGS+=("$f"); done < <(scripts/build-macos-shell-release-config.sh --print-swift-flags)
+swiftc -O -swift-version 5 -target arm64-apple-macos14.2 "${SHELL_FLAGS[@]}" "$T/shell-src/main.swift" "$T/shell-src/standin_print.swift" \
+    -o "$T/shell" 2>"$T/shell.err" || { cat "$T/shell.err"; fail "swiftc could not build the shipped-configuration stand-in shell"; }
 
 # ── 2a: make-macos-shell-bundle.sh --notarize ────────────────────────────────
 bundle_case() {  # bundle_case <mode> [stapler rc] -> RC, ALL
-    rm -rf "$T/bundle" "$T/xcrun.log"; mkdir -p "$T/bundle/core"
+    rm -rf "$T/bundle" "$T/xcrun.log"; mkdir -p "$T/bundle/core" && cp "$T/macho" "$T/bundle/core/corevideo-native"
     ALL="$(cd "$REPO" && env -i PATH="$S2:$TOOLS:/usr/bin:/bin:/usr/sbin:/sbin" HOME="$FAKE_HOME" TMPDIR="$T" \
         XCRUN=/nonexistent/evil-xcrun COREVIDEO_RELEASE_TEST_TOOLS_DIR="$TOOLS" COREVIDEO_RELEASE_TEST_OUTPUT_DIR="$TOUT" \
         FAKE_NOTARY_MODE="$1" FAKE_STAPLER_RC="${2:-0}" FAKE_XCRUN_LOG="$T/xcrun.log" \
@@ -300,7 +338,7 @@ bundle_case() {  # bundle_case <mode> [stapler rc] -> RC, ALL
         COREVIDEO_SIGN_IDENTITY="$SIGN_ID" \
         COREVIDEO_APP_PROFILE="$T/profiles/app.provisionprofile" \
         COREVIDEO_CAMERA_PROFILE="$T/profiles/camera.provisionprofile" \
-        COREVIDEO_SHELL_BIN="$T/macho" COREVIDEO_CAMERA_EXT_BIN="$T/macho" \
+        COREVIDEO_SHELL_BIN="$T/shell" COREVIDEO_CAMERA_EXT_BIN="$T/macho" \
         COREVIDEO_CORE_BUILD_DIR="$T/bundle/core" COREVIDEO_ENGINE_APP="$T/bundle/no-engine.app" \
         COREVIDEO_BUILD_NUMBER=1 COREVIDEO_RELEASE_VERSION=9.9.9 \
         COREVIDEO_APP_OUT="$T/bundle/CoreVideo Pro.app" \
@@ -335,12 +373,12 @@ if [ "$RC" = 0 ] && grep -q "stapler validate" "$T/xcrun.log" && [ "$(tail -1 <<
     pass "bundle --notarize (accepted): exit 0, stapled and validated"
 else fail "bundle --notarize (accepted): rc=$RC out=<<$ALL>>"; fi
 # The preflight runs before anything is assembled or signed.
-rm -rf "$T/bundle"; mkdir -p "$T/bundle/core"
+rm -rf "$T/bundle"; mkdir -p "$T/bundle/core" && cp "$T/macho" "$T/bundle/core/corevideo-native"
 ALL="$(cd "$REPO" && env -i PATH="$S2:$TOOLS:/usr/bin:/bin:/usr/sbin:/sbin" HOME="$FAKE_HOME" TMPDIR="$T" \
     XCRUN=/nonexistent/evil-xcrun COREVIDEO_RELEASE_TEST_TOOLS_DIR="$TOOLS" COREVIDEO_RELEASE_TEST_OUTPUT_DIR="$TOUT" \
     FAKE_HISTORY_MODE=agreement FAKE_XCRUN_LOG="$T/xcrun.log" COREVIDEO_SIGN_IDENTITY="$SIGN_ID" \
     COREVIDEO_APP_PROFILE="$T/profiles/app.provisionprofile" COREVIDEO_CAMERA_PROFILE="$T/profiles/camera.provisionprofile" \
-    COREVIDEO_SHELL_BIN="$T/macho" COREVIDEO_CAMERA_EXT_BIN="$T/macho" COREVIDEO_CORE_BUILD_DIR="$T/bundle/core" \
+    COREVIDEO_SHELL_BIN="$T/shell" COREVIDEO_CAMERA_EXT_BIN="$T/macho" COREVIDEO_CORE_BUILD_DIR="$T/bundle/core" \
     COREVIDEO_ENGINE_APP="$T/bundle/no-engine.app" COREVIDEO_BUILD_NUMBER=1 COREVIDEO_RELEASE_VERSION=9.9.9 \
     COREVIDEO_APP_OUT="$T/bundle/CoreVideo Pro.app" bash scripts/make-macos-shell-bundle.sh --notarize "CoreVideo Pro" 2>&1)"; RC=$?
 if [ "$RC" != 0 ] && grep -qF "$AGREEMENT" <<<"$ALL" && [ ! -e "$T/bundle/CoreVideo Pro.app" ]; then
@@ -357,6 +395,16 @@ for f in release-macos.sh macos-notarize-lib.sh macos-sign-lib.sh macos-version.
          camera-extension-version.record; do
     [ -f "scripts/$f" ] && cp "scripts/$f" "$R/scripts/$f"
 done
+[ -f scripts/macos-dsym-lib.sh ] && cp scripts/macos-dsym-lib.sh "$R/scripts/"
+# Stand-in for the shipped-configuration shell build (its own test is test-macos-shell-release-config.sh).
+cat >"$R/scripts/build-macos-shell-release-config.sh" <<X
+#!/bin/bash
+case "\$1" in
+    --scratch-path) mkdir -p "\$2/release"; cp "$T/macho" "\$2/release/CoreVideoProShell"; cp "$T/macho" "\$2/release/CoreVideoProCamera" ;;
+    --verify-only) echo "release configuration verified (stand-in)" ;;
+esac
+exit 0
+X
 cat >"$R/scripts/camera-extension-version.sh" <<'X'
 #!/bin/bash
 case "$1" in version) echo 3004 ;; check) echo "ok: stub" ;; esac
@@ -371,9 +419,12 @@ d="$T/ffmpeg-built"; mkdir -p "\$d/bin"
 printf '#!/bin/sh\necho "ffmpeg version 8.1.3 Copyright"\n' >"\$d/bin/ffmpeg"; chmod +x "\$d/bin/ffmpeg"
 echo "\$d"
 X
-cat >"$R/scripts/make-macos-engine-bundle.sh" <<'X'
+cat >"$R/scripts/make-macos-engine-bundle.sh" <<X
 #!/bin/bash
-exit 0
+# Stand-in: the engine app's layout around the test binary (the release strips and dSYMs it).
+while [ \$# -gt 0 ]; do case "\$1" in --build-dir) d="\$2"; shift 2 ;; *) shift ;; esac; done
+mkdir -p "\$d/corevideo-zoom-engine.app/Contents/MacOS"
+cp "$T/macho" "\$d/corevideo-zoom-engine.app/Contents/MacOS/corevideo-zoom-engine"
 X
 cat >"$R/scripts/make-macos-shell-bundle.sh" <<X
 #!/bin/bash
@@ -384,6 +435,8 @@ mkdir -p "\$A/Contents/MacOS" "\$A/Contents/Resources/notices/ffmpeg"
 cp "$T/macho" "\$A/Contents/MacOS/CoreVideoProShell"
 \$PB -c "Add :CFBundleShortVersionString string 9.9.9" -c "Add :LSMinimumSystemVersion string 14.2" "\$A/Contents/Info.plist" >/dev/null
 for h in corevideo-native corevideo-plugin-host corevideo-child-guard; do cp "$T/macho" "\$A/Contents/Resources/\$h"; done
+mkdir -p "\$A/Contents/Resources/corevideo-zoom-engine.app/Contents/MacOS"
+cp "$T/macho" "\$A/Contents/Resources/corevideo-zoom-engine.app/Contents/MacOS/corevideo-zoom-engine"
 cp "\$COREVIDEO_FFMPEG_BUILT_DIR/bin/ffmpeg" "\$A/Contents/Resources/ffmpeg"
 printf '  Licence: GNU LGPL version 3 or later\n' >"\$A/Contents/Resources/notices/ffmpeg/PROVENANCE.txt"
 for n in SOURCE.txt FFMPEG-COPYING.LGPLv3 FFMPEG-COPYING.GPLv3; do echo x >"\$A/Contents/Resources/notices/ffmpeg/\$n"; done

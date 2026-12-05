@@ -34,12 +34,9 @@ _Moved verbatim from `CLAUDE.md` (#737). Paths are relative to the repo root._
   With no rendering params set, D2D took gamma and grayscale contrast from the PC's ClearType
   tuning (`HKCU/Software/Microsoft/Avalon.Graphics/DISPLAYn`), so on-air text weight varied by
   customer PC. `CompositorOverlayRaster.cpp` now pins grayscale params (gamma 2.2, enhanced contrast 0.5,
-  grayscale enhanced contrast 1.0). `CoreTextOverlayRaster.mm` draws text unsmoothed into an
-  offscreen layer and lifts coverage with `a*(k+1)/(a*k+1)`, k = the same 1.0
-  (`kWindowsTextGrayscaleContrast`). Line breaks and positions already matched; only edge coverage
-  differed (mean edge alpha 177 on Windows vs 120 on Mac). Changing either constant means regenerating
-  `contracts/graphics-raster-reference.json` and the Mac goldens, and rerunning
-  `GraphicsRasterParity.MacMatchesWindowsReference`.
+  grayscale enhanced contrast 1.0). The Metal compositor applies the corresponding encoded-target
+  model to an unsmoothed Core Text mask. If the pinned Windows settings change, regenerate the
+  Windows reference and Mac goldens, then rerun `GraphicsRasterParity.MacMatchesWindowsReference`.
   Baselines are snapped too: D2D's `DrawTextLayout` (no `D2D1_DRAW_TEXT_OPTIONS_NO_SNAP`) rounds each
   line's baseline to the nearest device pixel, so the Mac rounds the fill's baseline the same way. Outlines
   and shadows go through a custom text renderer with `IsPixelSnappingDisabled = TRUE` and stay unsnapped
@@ -74,11 +71,11 @@ _Moved verbatim from `CLAUDE.md` (#737). Paths are relative to the repo root._
   composites them 1:1 in device pixels inside `shadowClip`. The shadow paints outside the box, so
   `planRuns` adds `shadowClip` to the run's source or an atlas slice would cut it off, and the parity
   layout judges `shadowClip` as its own tier 1 region (`<id>.shadow`).
-  Text colour changes the coverage curve (slice 10, 2026-11-28): D2D's grayscale alpha correction
-  follows the brush, so the same glyphs carry 0.876 of the white alpha in black and 0.90 in #14213D.
-  The Mac's `a*(k+1)/(a*k+1)` lowers k only for dark text (rising to k = 1 at luma 0.45: black -0.54,
-  #14213D -0.41, `windowsTextContrastForColor`); with k = 1, dark text on light plates read 8-14%
-  heavier on the Mac, while mid and light text matches k = 1 and must keep it. Pack fonts on Windows are added to the private collection
+  Template text on Metal uses Core Text for glyph coverage, then applies the DirectWrite
+  grayscale contrast and gamma model for an encoded BGRA target. With the Windows settings
+  pinned to gamma 2.2 and grayscale contrast 1.0, the previous luminance-only curve rendered
+  some broadcast-pack text too light. Apply the paint alpha after correcting coverage to
+  preserve translucent text. Pack fonts on Windows are added to the private collection
   under their pack.json family, weight and style (`AddFontFaceReference` with properties), never the
   file's own names: Barlow Semi Condensed Regular/Bold say typographic family "Barlow" and only its
   SemiBold says "Barlow Semi Condensed", so every Barlow weight drew SemiBold until slice 10's

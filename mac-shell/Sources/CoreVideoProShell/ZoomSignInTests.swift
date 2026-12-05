@@ -224,6 +224,8 @@ extension ShellTests {
         expectEqual(Z.joinRequestTimeout(environment: ["COREVIDEO_ZOOM_JOIN_WAIT_MS": "60000",
                                                        "COREVIDEO_ZOOM_ENGINE_CONNECT_TIMEOUT_MS": "10000"]),
                     160, "an environment override moves the bridge with the core")
+        expectEqual(Z.joinRequestTimeout(environment: [:], shippedBuild: true), 230,
+                    "shipped builds budget for both signature checks and the retry wait")
     }
 
     /// Fix round 1 (review I1): 504 -> sign in -> join again. While the new

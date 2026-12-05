@@ -226,7 +226,7 @@ extension ShellTests {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("cvp-yt-sentinel-\(getpid())")
         try? FileManager.default.removeItem(at: dir)
         input.destinationRoot = dir
-        input.shellLogPath = "/nonexistent"; input.coreLogPath = "/nonexistent"; input.crashReportDirectory = "/nonexistent"
+        input.logSources = []; input.crashReportDirectory = "/nonexistent"
         _ = try? SupportBundle.write(input)
         defer { try? FileManager.default.removeItem(at: dir); SocialCredentials.youTubeKey.delete() }
         for file in FileManager.default.enumerator(at: dir, includingPropertiesForKeys: nil)?.compactMap({ $0 as? URL }) ?? []

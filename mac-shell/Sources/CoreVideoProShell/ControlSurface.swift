@@ -84,17 +84,23 @@ final class AppModelControlSurface: ControlSurface, @unchecked Sendable {
         case "transport.ftb.set":
             return blackout(await model.setProgramBlackout(bool(0)))
         case "transport.take":
-            return await runTake(model)
+            // Behind any cue that is waiting for a Take to end (arrival order), never ahead of it.
+            return await model.remoteOrdered(waitsForTake: false) { await runTake(model) }
         // ── Volt rundown (RC6, VoltRundown.swift; Windows StudioControlSurface.cs:361-369) ──
         case "media.rundown.load":
             return model.loadVoltRundownClip(string(0))
         case "media.rundown.preview":
-            return model.previewVoltRundownClip(string(0), scene: string(1), route: optionalString(2) ?? "")
-        case "media.rundown.take":
-            if let refusal = model.checkVoltRundownPreview(string(0), scene: string(1), route: optionalString(2) ?? "") {
-                return .fail(refusal)
+            // #1341 I5: "Take, then cue the next clip" lands behind the Take, in arrival order.
+            return await model.remoteOrdered(waitsForTake: true) {
+                model.previewVoltRundownClip(string(0), scene: string(1), route: optionalString(2) ?? "")
             }
-            return await runTake(model)
+        case "media.rundown.take":
+            return await model.remoteOrdered(waitsForTake: false) {
+                if let refusal = model.checkVoltRundownPreview(string(0), scene: string(1), route: optionalString(2) ?? "") {
+                    return .fail(refusal)
+                }
+                return await runTake(model)
+            }
         case "transport.record.toggle":
             return toggle(model, what: "recording", desired: { $0.recordingDesired }, model.toggleRecording)
         case "transport.record.set":
@@ -141,23 +147,29 @@ final class AppModelControlSurface: ControlSurface, @unchecked Sendable {
                   model.scenes.contains(where: { $0.id == sceneId }) else {
                 return .fail("Unknown scene '\(sceneId)'.")
             }
-            model.selectPreviewScene(sceneId)
-            return model.previewSceneId == sceneId
-                ? .appliedPreview(sceneId) : .fail("Scene '\(sceneId)' was not queued on Preview.")
+            // #1341 I5, the same rule as scene.cueWithRoutes: an ordinary Take is waited out (bounded); a guarded
+            // layout Take still pending holds Preview and answers what to do.
+            return await model.remoteOrdered(waitsForTake: true) {
+                if let busy = remoteTakeBusyRefusal(model) { return .fail(busy) }
+                guard model.scenes.contains(where: { $0.id == sceneId }) else { return .fail("Unknown scene '\(sceneId)'.") }
+                model.selectPreviewScene(sceneId)
+                return model.previewSceneId == sceneId
+                    ? .appliedPreview(sceneId) : .fail("Scene '\(sceneId)' was not queued on Preview.")
+            }
         case "scene.list":
             return .withData(sceneListJSON(model))
         // RC7 (ControlSurface+Scenes.swift; Windows StudioControlSurface.cs:316-324).
         case "scene.cueWithRoutes":
             switch SceneRoutesArgs.parse(string(1)) {
             case .refused(let error): return .fail(error)
-            case .routes(let routes): return cueWithRoutes(model, sceneId: string(0), routes: routes)
+            case .routes(let routes): return await cueWithRoutes(model, sceneId: string(0), routes: routes)
             }
         case "scene.restoreStarters":
             // Windows StudioControlSurface.cs: always Success; the sentence is CommandStatus.
             model.restoreStarterScenes()
             return .success
         case "scene.route.set":
-            return cueWithRoutes(model, sceneId: string(0), routes: SceneRouteMap([(string(1), int(2))]))
+            return await cueWithRoutes(model, sceneId: string(0), routes: SceneRouteMap([(string(1), int(2))]))
         // ── Session (ControlSurface+Session.swift) ──
         case "zoom.join":
             return await model.joinZoomForControl(target: string(0), displayName: optionalString(1), webinar: bool(2))
@@ -476,7 +488,7 @@ final class ControlApiHost {
     private var terminate: NSObjectProtocol?
     private var lastPushKey = ""
 
-    func start(model: AppModel, environment: [String: String] = ProcessInfo.processInfo.environment) {
+    func start(model: AppModel, environment: [String: String] = ShellEnvironment.current) {
         guard server == nil, Self.shouldAutoStart(environment: environment) else { return }
         let osc = ControlOscOptions.fromEnvironment(environment)
         if let notice = osc.notice { ShellLog.write(notice) }

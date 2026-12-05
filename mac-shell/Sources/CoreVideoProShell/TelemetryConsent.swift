@@ -61,9 +61,7 @@ final class TelemetryConsentStore {
 
     /// ~/Library/Application Support/CoreVideoPro/telemetry-consent.json
     static func defaultPath() -> String {
-        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?.path
-            ?? NSHomeDirectory() + "/Library/Application Support"
-        return base + "/CoreVideoPro/telemetry-consent.json"
+        StateRoot.current.applicationSupport + "/telemetry-consent.json"
     }
 
     // ── JSON (Windows camelCase, indented, nil omitted, DateTimeOffset "+00:00") ──

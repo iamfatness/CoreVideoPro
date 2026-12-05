@@ -117,15 +117,15 @@ extension ShellTests {
 
     @MainActor
     private static func testMediaRootIsIsolatedUnderTheHarness() {
-        expect(MediaBin.root != MediaBin.realRoot, "the harness never touches the operator's bin")
-        expect(MediaBin.root.hasPrefix(NSTemporaryDirectory()), "harness bin is under the temp dir")
+        expect(isHarnessTemporaryPath(MediaBin.root, distinctFrom: MediaBin.realRoot),
+               "the harness bin is inside the isolated temporary state root")
     }
 
     @MainActor
     private static func testMediaRemoveIsRefusedWhileInUseAndTrashesOtherwise() {
         // SAFETY (added to the plan's body): this test creates files in the bin and deletes the bin
         // root when it is done. If isolation ever regressed, that would be the operator's real bin.
-        guard MediaBin.root != MediaBin.realRoot, MediaBin.root.hasPrefix(NSTemporaryDirectory()) else {
+        guard isHarnessTemporaryPath(MediaBin.root, distinctFrom: MediaBin.realRoot) else {
             expect(false, "REFUSED to run: the media bin is not isolated under the harness")
             return
         }
@@ -163,7 +163,7 @@ extension ShellTests {
     private static func testMediaImportStatusIsWindowsWording() {
         // SAFETY (added to the plan's body): this test creates files in the bin and deletes the bin
         // root when it is done. If isolation ever regressed, that would be the operator's real bin.
-        guard MediaBin.root != MediaBin.realRoot, MediaBin.root.hasPrefix(NSTemporaryDirectory()) else {
+        guard isHarnessTemporaryPath(MediaBin.root, distinctFrom: MediaBin.realRoot) else {
             expect(false, "REFUSED to run: the media bin is not isolated under the harness")
             return
         }
@@ -253,7 +253,7 @@ extension ShellTests {
 
     @MainActor
     private static func testMediaDurationsProbeRealFiles() {
-        guard MediaBin.root != MediaBin.realRoot, MediaBin.root.hasPrefix(NSTemporaryDirectory()) else {
+        guard isHarnessTemporaryPath(MediaBin.root, distinctFrom: MediaBin.realRoot) else {
             expect(false, "REFUSED to run: the media bin is not isolated under the harness")
             return
         }
@@ -792,7 +792,10 @@ extension ShellTests {
         model.previewSceneId = "outro"
         core.hold = false
         spin(until: { box.result != nil }, limit: 3)
-        expectEqual(model.selectedAssetId, "y", "Take_RefusedRollbackLeavesTheSelectionAlone")
+        // #1341: there is no refused rollback any more. A newer Preview choice is kept, Program always goes back,
+        // and the selection the Take moved goes back with it (the operator did not move it meanwhile).
+        expectEqual(model.selectedAssetId, "bed", "a newer Preview choice no longer leaves the Take's selection standing")
+        expectEqual(model.previewSceneId, "outro", "the newer Preview choice is kept")
     }
 
     @MainActor

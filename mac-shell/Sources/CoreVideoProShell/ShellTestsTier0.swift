@@ -629,7 +629,7 @@ extension ShellTests {
     /// rendered Program" gate, read from MediaCore.cpp (like the payload
     /// contract test reads JsonRpcServer.cpp).
     static func lowerThirdGateFromCoreSource() -> (kinds: Set<String>, comparesIds: Bool)? {
-        var dir = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+        var dir = URL(fileURLWithPath: CheckoutSource.file()).deletingLastPathComponent()
         var source: String?
         for _ in 0..<8 {
             let candidate = dir.appendingPathComponent("native/src/core/MediaCore.cpp")
@@ -1180,7 +1180,7 @@ extension ShellTests {
     // ── source-reading helpers ───────────────────────────────────────────────
 
     static func sourceFile(_ name: String) -> String? {
-        let dir = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+        let dir = URL(fileURLWithPath: CheckoutSource.file()).deletingLastPathComponent()
         return try? String(contentsOf: dir.appendingPathComponent(name), encoding: .utf8)
     }
 
