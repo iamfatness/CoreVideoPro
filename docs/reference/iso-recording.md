@@ -1,5 +1,11 @@
 # ISO recording
 
+## Edit the live cut in post
+
+When a Windows ISO take finishes, its recording folder contains `Program cuts.fcpxml`. In DaVinci Resolve, use **File → Import → Timeline** and select the XML. Keep the MP4s together if you move the folder. If Resolve asks for media, point it to the new location.
+
+The timeline uses the recorded camera ISO for an unmodified full-screen shot when that ISO covers the edit. Composites, graphics, transforms, and unavailable cameras use the Program recording to preserve the on-air picture. The Program mix runs continuously beneath the edit. Preview changes do not create edits.
+
 ## Operator readouts (#987)
 
 Explicit ISO re-arm refreshes eligibility-based readouts even when the saved
