@@ -22,7 +22,8 @@ internal sealed partial class GraphicsAcceptanceProbe
         };
         await vm.SaveCommand.ExecuteAsync(null);
         if (!store.Exists) return "Question-only settings did not save: " + vm.ValidationMessage + " " + vm.SaveStatus;
-        var config = vm.Model.ToConfig();
+        var config = store.Load(out var loadError);
+        if (config is null) return loadError ?? "Saved settings could not be loaded.";
         var configPath = Path.Combine(_evidence, "effective.json");
         File.WriteAllText(configPath, store.MaterializeEngineConfig(config));
         var paths = ShowEnginePaths.Resolve(File.Exists, AppContext.BaseDirectory, MediaCorePaths.RepoRoot,
@@ -53,6 +54,24 @@ internal sealed partial class GraphicsAcceptanceProbe
                 i.CurrentlyComposed && i.FirstDrawSubmittedFrame > 0 && i.ProgramFields?.Name == question.Text &&
                 i.ProgramFields.Title == question.Title), TimeSpan.FromSeconds(20));
             if (composed is null) return "Program did not compose the approved question and attribution.";
+            if (Environment.GetEnvironmentVariable("COREVIDEO_QA_MUKANA_HANDOFF") == "1")
+            {
+                // A loopback feed fixture waits for this marker before replacing the current question.
+                File.WriteAllText(Path.Combine(_evidence, "first-question-on-program"), "");
+                if (!await Until(() => playout.NextQuestion is not null, TimeSpan.FromSeconds(30))) return "The second feed question did not arrive.";
+                var next = playout.NextQuestion!;
+                var secondApproval = await playout.ApproveQuestionAsync();
+                if (!secondApproval.Accepted || next == question) return "The second question was not distinct and approved.";
+                var beforeUpdate = (await GraphicsNowAsync())?.Instances.FirstOrDefault(i => i.InstanceId == id);
+                if (beforeUpdate?.ProgramFields?.Name != question.Text || beforeUpdate.ProgramFields.Title != question.Title)
+                    return "The second question changed Program before Update.";
+                var update = await Invoke("graphics.row.update", row.Id);
+                if (!update.Ok) return "On-air Update failed: " + update.Error;
+                if (await WaitForState(s => s.Instances.Any(i => i.InstanceId == id && OnProgram(i) && i.CurrentlyComposed &&
+                    i.ProgramFields?.Name == next.Text && i.ProgramFields.Title == next.Title &&
+                    i.Entrances == beforeUpdate.Entrances), StepTimeout) is null) return "The new question and asker did not update in place.";
+                return Passed("Show composed the first approved question and asker. The second arrival and approval preserved the first on Program; Update composed the second question and asker without another entrance.");
+            }
             return Passed($"Question received ({question.Text.Length} characters); arrival and approval left the row off air; Show composed matching question and attribution on Program.");
         }
         finally

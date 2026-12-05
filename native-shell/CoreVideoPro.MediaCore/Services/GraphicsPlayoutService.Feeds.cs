@@ -112,7 +112,8 @@ public sealed partial class GraphicsPlayoutService
         if (FeedRow(GraphicsPlaylistRow.QuestionFeed) is not { } row) return Refuse("There is no Q&A question row. Add it in Graphics, Manage.");
         var fields = new Dictionary<string, string>(StringComparer.Ordinal) { [GraphicsPlaylistEntry.NameVariable] = next.Text, [GraphicsPlaylistEntry.TitleVariable] = next.Title };
         if (!await WriteFeedFieldsAsync(GraphicsPlaylistRow.QuestionFeed, fields, cancellation)) return Refuse(_library.Status);
-        NextQuestion = null; ApprovedQuestions++;
+        if (NextQuestion == next) NextQuestion = null;
+        ApprovedQuestions++;
         Changed?.Invoke(this, EventArgs.Empty);
         return new() { Accepted = true, InstanceId = InstanceIdFor(row.Id, ""), Reason = $"{row.Name} has the approved question. Show it when ready." };
     }
