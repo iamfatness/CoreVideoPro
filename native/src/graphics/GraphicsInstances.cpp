@@ -135,9 +135,9 @@ bool GraphicsInstances::validId(const std::string& value) {
 std::optional<modules::CompositorOverlayContent> GraphicsInstances::authoringPreview(const Json& draft, bool* busy) {
   if (busy) *busy = false;
   updateTemplates();
-  if (!draft.isObject() || draft.asObject().size() > 10) return {};
+  if (!draft.isObject() || draft.asObject().size() > 11) return {};
   for (const auto& [key, _] : draft.asObject())
-    if (key != "templateId" && key != "templateVersion" && key != "fields" && key != "style" && key != "animations" && key != "placement" && key != "scratch" && key != "image" && key != "play" && key != "palette") return {};
+    if (key != "templateId" && key != "templateVersion" && key != "fields" && key != "style" && key != "animations" && key != "placement" && key != "scratch" && key != "image" && key != "play" && key != "palette" && key != "fitCheck") return {};
   if (const auto* play = draft.get("play"); play && !play->isNull()) {
     if (!play->isObject() || play->asObject().size() != 2) return {};
     const auto mode = play->getString("mode");
@@ -175,7 +175,8 @@ std::optional<modules::CompositorOverlayContent> GraphicsInstances::authoringPre
     }
     if(!authoringCompiler_) authoringCompiler_=std::make_shared<GraphicsTemplateDraft>();
     std::string key;
-    if(!authoringCompiler_->submit(std::move(manifest),expected,revision.definition,key,revision.templateFields,revision.templateInput->brand,std::move(packageRoot),busy)) return {};
+    const auto* fitCheck = draft.get("fitCheck");
+    if(!authoringCompiler_->submit(std::move(manifest),expected,revision.definition,key,revision.templateFields,revision.templateInput->brand,std::move(packageRoot),busy, fitCheck ? *fitCheck : Json{},revision.placement)) return {};
     authoringKey_=key;
     authoringInput_=Json::Object{{"templateId",templateId},{"templateVersion",int(version)},{"manifestHash",expected},{"fields",revision.templateFields},
       {"style",draft.get("style") ? *draft.get("style") : Json{Json::Object{}}}};
@@ -1280,6 +1281,18 @@ void GraphicsInstances::append(modules::CompositorRenderPlan& plan, bool preview
       resource = instance.draftResource;
       compactResource = &instance.draftCompactResource;
     }
+    // An operator rehearses the Preview shot with its queued/tied graphics plus
+    // continuing live rows (e.g. the crawl and armed tile names). Resolve the
+    // latter against this shot's people and geometry, never Program positions.
+    bool continuing = false;
+    if (!revision && preview && scope == ScopePass::Rehearsal && instance.program &&
+        instance.suspendedBy.empty() && instance.slotWaitFor.empty() && motionPhase(instance, now) != "hidden" &&
+        instance.ties.follows(plan.sceneId)) {
+      revision = instance.program;
+      resource = instance.programResource;
+      compactResource = &instance.programCompactResource;
+      continuing = true;
+    }
     if (!revision) continue;
     // Tile plates (P4): the tile layer this plate rides, decided every frame.
     const modules::CompositorRenderPlanLayer* tile = nullptr;
@@ -1414,6 +1427,12 @@ void GraphicsInstances::append(modules::CompositorRenderPlan& plan, bool preview
     }
     auto content = layer(instance, *drawn, plan.width, plan.height);
     content.graphicsPreparedResource = *drawnResource;
+    if (scope == ScopePass::Rehearsal && !slotSettings_.lowerThirdSuspendsTileNames) {
+      using Role = modules::RehearsalNameRole;
+      if (tile) content.rehearsalNameRole = solo ? Role::SoloName : Role::TileName;
+      else if (!instance.tile && effectiveSlot(instance) == GraphicsSlot::LowerThird)
+        content.rehearsalNameRole = Role::LowerThird;
+    }
     if (tile && moving) {
       // S14: fading out at the old place, at its prepared size; it rides no
       // tile, and a plate leaving a tile stays inside that tile.
@@ -1457,7 +1476,7 @@ void GraphicsInstances::append(modules::CompositorRenderPlan& plan, bool preview
     }
     if (content.graphicsPreparedResource && content.graphicsPreparedResource->crawl) {
       const auto& playback = *content.graphicsPreparedResource->crawl;
-      const auto& clock = preview ? instance.cueCrawlClock : instance.crawlClock;
+      const auto& clock = preview && !continuing ? instance.cueCrawlClock : instance.crawlClock;
       content.overlay.graphicsCrawlDistance = clock.sample(now, playback.speed, playback.passWidth, playback.loop).distance;
     }
     if (preview && layered(*revision) && revision->definition->motionSummary().loops) {

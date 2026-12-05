@@ -27,7 +27,8 @@ public sealed partial class GraphicsAuthoringCanvas
         set { if (_editFrame == value) return; Cancel(); EndNudge(); _editFrame = value; Draw(); }
     }
 
-    private bool FrameEditable => EditFrame && _session is { CompareOriginal: false, PreviewSample: "current", Draft.Declarative: true };
+    private bool FrameEditable => EditFrame && _session is { OperatorTestActive: false, CompareOriginal: false,
+        PreviewSample: "current" or GraphicsWorkspaceSession.QueueItemSample, Draft.Declarative: true };
 
     private (double Width, double Height)? FrameSize()
     {

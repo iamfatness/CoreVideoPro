@@ -97,6 +97,10 @@ internal sealed partial class GraphicsAcceptanceProbe
         if (only is not { Length: > 0 } || only.Contains("qa-local")) await Case("qa-local:show-first-and-next", QaLocalAsync);
         // Task 8.3 fix round 1: Manage's Show and Cue (then Take) on a fresh Q&A row, with and without questions waiting.
         if (only is not { Length: > 0 } || only.Contains("qa-local")) await Case("qa-local:manage-show-and-cue", QaManageShowCueAsync);
+        if (only is not { Length: > 0 } || only.Contains("operator-rehearsal")) {
+            await Case("operator-rehearsal:create-test-cue-take", RehearseNewGraphicAsync);
+            await Case("operator-rehearsal:question-fit-on-preview", QuestionFitOnPreviewAsync);
+        }
         // W6 Task 6.2: automatic names (solo, multi-up, designed plates, hand-over, no double names); "names" in the focused list runs them alone.
         if (only is not { Length: > 0 } || only.Contains("names")) await RunNamesAsync();
         // W6 Task 6.3: Fade to black with graphics on air; "ftb" in the focused list runs it alone (it still needs the show, not the names cases).

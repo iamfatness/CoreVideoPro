@@ -411,4 +411,11 @@ inline modules::CompositorLayerRect tileNameIntersect(const modules::CompositorL
   return {x, y, std::max(0.f, right - x), std::max(0.f, bottom - y)};
 }
 
+inline bool lowerThirdCoversSoloName(const modules::CompositorLayerRect& plate, const modules::CompositorLayerRect& lower) {
+  const double area = double(plate.width) * plate.height;
+  const double width = std::min(double(plate.x) + plate.width, double(lower.x) + lower.width) - std::max(double(plate.x), double(lower.x));
+  const double height = std::min(double(plate.y) + plate.height, double(lower.y) + lower.height) - std::max(double(plate.y), double(lower.y));
+  return area > 0.0 && width > 0.0 && height > 0.0 && width * height > 0.01 * area;
+}
+
 }  // namespace corevideo::graphics

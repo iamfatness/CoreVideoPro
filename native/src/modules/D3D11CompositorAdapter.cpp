@@ -1,4 +1,5 @@
 #include "graphics/GraphicsCrawl.h"
+#include "modules/GraphicsRehearsalPlan.h"
 #include "graphics/GraphicsTemplateDraft.h"
 #include "compositor/AdvancedGrade.h"
 #include "core/FrameAllocation.h"
@@ -1004,9 +1005,21 @@ class D3D11Compositor final : public ICompositor {
 
         overlayRaster_.beginFrame();
         CompositorRenderPlan preview; preview.width=1920; preview.height=1080; preview.skipCpuReadback=true;
-        // Native sample canvas deliberately contains no live media. The same
-        // cached DirectWrite/WIC raster and composition path serves program.
-        for (int i=0;i<3;++i) {
+        if (demand.rehearsalReplace) {
+          if (!request.previewActive) {
+            observation.reason = "Select a scene on Studio Preview to rehearse this graphic.";
+            result.gradePreviews.push_back(std::move(observation));
+            continue;
+          }
+          preview = request.previewPlan;
+          // The Designer monitor is HD. All scene rects, crops and tile-name
+          // anchors are normalized and stay at their native aspect ratio.
+          if (preview.width > 1920) {
+            preview.height = std::max(1, int(std::lround(preview.height * 1920.0 / preview.width)));
+            preview.width = 1920;
+          }
+          preview.skipCpuReadback = true;
+        } else for (int i=0;i<3;++i) {
           CompositorRenderPlanLayer bg; bg.layerId="appearance-bg-"+std::to_string(i); bg.kind="background"; bg.order=i;
           bg.rect={float(i)/3,0,1.f/3,1}; bg.hasFillColor=true; bg.fillColor=i==0?"#101828":i==1?"#60758C":"#B8C6D4"; preview.layers.push_back(bg);
         }
@@ -1052,11 +1065,13 @@ class D3D11Compositor final : public ICompositor {
               demand.playMode == "out" ? outMs + 500 : inMs + 1000 + outMs + 500;
           if (demand.playMode != "loop" && demand.playElapsedMs >= endMs) observation.demand.playMode.clear();
         }
-        if (!hidden) preview.layers.push_back(key);
+        if (demand.rehearsalReplace) replaceRehearsalGraphic(preview, std::move(key), *demand.rehearsalReplace, hidden);
+        else if (!hidden) preview.layers.push_back(std::move(key));
         observation.sourceEpoch = 1;
-        observation.sourceFrameId = demand.playMode.empty() ? demand.revision : request.sequence;
+        observation.sourceFrameId = demand.playMode.empty() && !demand.rehearsalReplace ? demand.revision : request.sequence;
         observation.status = "ready";
-        const auto image=renderPreview(preview,{});
+        const std::vector<VideoFrame> noFrames;
+        const auto image=renderPreview(preview, demand.rehearsalReplace ? request.frames : noFrames);
         observation.compileMs = compileMs; observation.rasterMs = overlayRaster_.activePrepareMs();
         if (overlayRaster_.failedThisFrame()) { observation.status="unavailable"; observation.reason=overlayRaster_.lastWarning(); }
         else if (overlayRaster_.pendingThisFrame()) { observation.status="preparing"; observation.reason="awaiting-native-appearance"; }
@@ -1123,8 +1138,12 @@ class D3D11Compositor final : public ICompositor {
       return std::any_of(request.gradePreviews.begin(), request.gradePreviews.end(),
           [&](const auto& demand) { return "grade:" + demand.instanceId == alias; });
     };
-    for (auto it = sourceTextures_.begin(); it != sourceTextures_.end();)
-      it = demanded(it->first) ? std::next(it) : sourceTextures_.erase(it);
+    for (auto it = sourceTextures_.begin(); it != sourceTextures_.end();) {
+      // Scene rehearsal draws real participant IDs. Keep the worker-owned
+      // upload textures it actually drew, without pinning incoming GPU leases.
+      const bool usedUpload = !it->second.gpuImage && it->second.lastUsedFrame == frameNumber_;
+      it = usedUpload || demanded(it->first) ? std::next(it) : sourceTextures_.erase(it);
+    }
     for (auto it = gradeStamps_.begin(); it != gradeStamps_.end();)
       it = demanded(it->first) ? std::next(it) : gradeStamps_.erase(it);
     for (auto it = gradeScopes_.begin(); it != gradeScopes_.end();)
@@ -1136,6 +1155,8 @@ class D3D11Compositor final : public ICompositor {
           ? gradeHistory_.erase(it) : std::next(it);
     if (gpuReadLeases_) gpuReadLeases_->finish();
     context_->Flush();
+    result.sourceTextureCreates = sourceTexStats_.textureCreates;
+    result.sourceTextureUploads = sourceTexStats_.cachedUploads;
     return result;
   }
   struct GradeStamp {
@@ -1346,6 +1367,7 @@ class D3D11Compositor final : public ICompositor {
     int height = 0;
     bool isI420 = false;
     int64_t lastFrameId = -1;
+    uint64_t lastSourceEpoch = 0;
     // Identity backstop for frameId==0 sources: the zero-copy buffers are
     // immutable, so a pointer change means new content. Never dereferenced.
     const void* lastBuffer = nullptr;
@@ -2625,7 +2647,7 @@ class D3D11Compositor final : public ICompositor {
     }
     const void* buffer = isI420 ? static_cast<const void*>(frame.i420->data())
                                 : static_cast<const void*>(frame.pixels->data());
-    if (frame.frameId != entry.lastFrameId || buffer != entry.lastBuffer) {
+    if (frame.sourceEpoch != entry.lastSourceEpoch || frame.frameId != entry.lastFrameId || buffer != entry.lastBuffer) {
       bool uploaded = false;
       if (isI420) {
         const auto* base = frame.i420->data();
@@ -2645,6 +2667,7 @@ class D3D11Compositor final : public ICompositor {
         return nullptr;
       }
       entry.lastFrameId = frame.frameId;
+      entry.lastSourceEpoch = frame.sourceEpoch;
       entry.lastBuffer = buffer;
       ++sourceTexStats_.cachedUploads;
     } else {

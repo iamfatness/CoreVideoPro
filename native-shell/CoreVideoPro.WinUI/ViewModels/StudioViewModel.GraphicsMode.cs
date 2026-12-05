@@ -113,7 +113,11 @@ public sealed partial class StudioViewModel
     partial void OnGraphicsDesignAdvancedChanged(bool value) => NotifyGraphicsDesignSurface();
     partial void OnGraphicsDesignerOpenChanged(bool value)
     {
-        if (!value) DesignerPlaylistRowId = null;
+        if (!value) {
+            DesignerPlaylistRowId = null;
+            _rehearsalOrigin = null;
+            _rehearsalRowToOpen = null;
+        }
         NotifyGraphicsDesignSurface();
     }
     private void NotifyGraphicsDesignSurface()

@@ -19,8 +19,21 @@ The operator is cutting an eight-camera discussion. Panelists occupy the top two
 
 The same question at the same type size appears in these two 1920 × 1080 frames from the Windows D3D11 compositor. The gray video source makes the card boundaries visible. The factory 971 × 339 frame ends at “how does the…”. The edited 1700 × 430 frame shows the question through “in sync?” and retains the attribution. [Factory frame](question-card-before.png) · [Reshaped frame](question-card-reshaped.png)
 
-## What would make the next rehearsal faster
+## Build a new graphic and hand it to the operator
 
-**Read the queue against the actual design.** A producer can enter a question that meets the 256-byte feed limit and still lose its final words on a tight card. A rehearsal view could render each queued question at its saved placement, flag the ones whose glyphs are clipped, and jump straight to the first problematic card. Word count alone cannot answer that question.
+1. In Graphics, choose **New design**, start from **Title**, give the graphic a name and choose **Create design**.
+2. Open **Variables**. Give each field a label an operator will recognize and choose which fields appear in Studio. For a panel opener, publish the headline and keep the show strap fixed. Apply the variable options.
+3. Choose **Test as operator**. Click the headline in the picture to focus its field, type alternate copy, and use **Play in**, **Hold** and **Play out**. Toggle **Preview scene** to see the graphic over the shot prepared in Studio.
+4. Choose **Done testing** to return to the authored copy. **Save to playlist** makes the graphic available as a row. Cue it to Preview, take the shot, and hide the row when the director calls for it.
 
-**Judge a look against the scene it will cover.** A private composite of the operator's chosen panel scene, tile names and draft card would reveal when an attribution crosses a nameplate. Guides for thirds and title-safe could be optional. The operator should retain the final call on placement and overlap.
+The [Studio Hour panel opener](studio-hour-panel-opener.cvpgraphics) is the exported graphic from this workflow. Import it from Graphics Manage to try the published **Panel headline** field with the fixed Studio Hour strap.
+
+![Exported panel opener rendered on a neutral slate background](studio-hour-panel-opener.png)
+
+## Check every audience question before air
+
+Choose **Rehearse…** on the Q&A row, then **Check queue…**. The Windows text renderer checks the current question and waiting items at the draft's size and placement. It reports the question and attribution separately and puts flagged items first. Select a result to see that copy privately. The selection preserves the queue position. Return to the shape controls to widen the card or make it taller, then run the check again.
+
+The camera wall, tile names and crawl make it possible to judge overlap in the private monitor. Their placement stays under the operator's control. This 1920 × 1080 capture uses eight synthetic camera feeds and the Studio Hour graphics.
+
+![Eight named camera tiles over an audience question and crawl in the private monitor](studio-hour-private-rehearsal.png)

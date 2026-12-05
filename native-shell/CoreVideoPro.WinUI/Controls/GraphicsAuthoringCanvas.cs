@@ -117,14 +117,18 @@ public sealed partial class GraphicsAuthoringCanvas : UserControl
         if(current is not null && !ReferenceEquals(current,_lastLayout) && GraphicsHandleHold.ShouldAdopt(_lastLayout is not null,InGesture,_previewRequested,_previewDisplayed))
             {_lastLayout=current;_referenceDocument=_session!.TemplateDocument;_referenceFields=_session.Draft?.Fields ?? default;}
         var original = _session?.CompareOriginal == true;
-        _hint.Text=original ? "Original · monitor only" : EditFrame ? "Drag an edge to reshape • corner to scale" : _session?.Preview?.Declarative==true && current is null ? "Updating native layer layout…" : Whole ? "Whole graphic — drag to move; corner to scale" : "Click a layer; drag to move; corner to resize" + (SnapToGuides ? "; Ctrl bypasses snap" : "");
+        _hint.Text=_session?.OperatorTestActive == true ? "Click a text field to test its copy" : original ? "Original · monitor only" : EditFrame ? "Drag an edge to reshape • corner to scale" : _session?.Preview?.Declarative==true && current is null ? "Updating native layer layout…" : Whole ? "Whole graphic — drag to move; corner to scale" : "Click a layer; drag to move; corner to resize" + (SnapToGuides ? "; Ctrl bypasses snap" : "");
+        var queuedSample = _session?.PreviewSample == GraphicsWorkspaceSession.QueueItemSample;
+        if (queuedSample && _session?.OperatorTestActive == false && !original)
+            _hint.Text = EditFrame ? "Queued question · Drag an edge to reshape" : "Queued question · Choose Edit frame to reshape";
         _vertical.X1=_vertical.X2=960*fit;_vertical.Y1=0;_vertical.Y2=1080*fit;
         _horizontal.Y1=_horizontal.Y2=540*fit;_horizontal.X1=0;_horizontal.X2=1920*fit;
         _viewport.Width=1920*fit;_viewport.Height=1080*fit;_guides.Clip=new RectangleGeometry {Rect=new(0,0,_viewport.Width,_viewport.Height)};
         _safe.Width=1728*fit;_safe.Height=972*fit;Canvas.SetLeft(_safe,96*fit);Canvas.SetTop(_safe,54*fit);
         var draft=_session?.Preview;
-        _selection.Visibility=_handle.Visibility=draft is null || original?Visibility.Collapsed:Visibility.Visible;
-        _widthGrip.Visibility=_heightGrip.Visibility=FrameEditable ? Visibility.Visible : Visibility.Collapsed;
+        _selection.Visibility=_handle.Visibility=draft is null || original || _session?.OperatorTestActive == true?Visibility.Collapsed:Visibility.Visible;
+        if (queuedSample) _handle.Visibility = Visibility.Collapsed;
+        _widthGrip.Visibility=_heightGrip.Visibility=FrameEditable && _session?.OperatorTestActive != true ? Visibility.Visible : Visibility.Collapsed;
         if(draft is null || original) {_pendingTimer?.Stop();ShowPending(false);return;}
         if(FrameEditable && FrameSize() is { } size) { _width=size.Width;_height=size.Height; }
         else if((_lastLayout ?? current) is { } layout) {_width=layout.Width;_height=layout.Height;}
@@ -165,18 +169,40 @@ public sealed partial class GraphicsAuthoringCanvas : UserControl
         if(value.ValueKind==JsonValueKind.Object && value.TryGetProperty("field",out var field) && fields.ValueKind==JsonValueKind.Object && fields.TryGetProperty(field.GetString()!,out var bound)) value=bound;
         return value.ValueKind==JsonValueKind.Number?value.GetDouble():fallback;
     }
+    internal Func<string, bool>? PickOperatorField { get; set; }
+
+    private bool PickOperatorFieldAt(Point point, NativeGraphicsPlacement placement)
+    {
+        if (_session?.OperatorTestActive != true || _session.AuthoringLayout is not { } layout || PickOperatorField is null) return false;
+        return layout.Nodes.Reverse().Any(node => node.Visible && CanvasRect(node, placement, true).Contains(point) && PickOperatorField(node.Id));
+    }
+
+    internal bool ProbePickOperatorField(string layer)
+    {
+        if (_session?.AuthoringLayout?.Nodes.FirstOrDefault(n => n.Id == layer) is not { } node) return false;
+        var placement = Placement();
+        var rect = CanvasRect(node, placement, true);
+        return PickOperatorFieldAt(new(rect.X + rect.Width / 2, rect.Y + rect.Height / 2), placement);
+    }
+
     private void Pressed(object sender,PointerRoutedEventArgs e)
     {
-        if(_session?.Draft is null || _session.Busy || _session.CompareOriginal || _session.PreviewSample!="current" || !e.GetCurrentPoint(_guides).Properties.IsLeftButtonPressed) return;
+        if(_session?.Draft is null || _session.Busy || _session.CompareOriginal || !e.GetCurrentPoint(_guides).Properties.IsLeftButtonPressed) return;
         var fit=_viewport.Width/1920;if(fit<=0 || !double.IsFinite(fit)) return;
         EndNudge();
         Focus(FocusState.Pointer);var point=e.GetCurrentPoint(_guides).Position;var reference=new Point(point.X/fit,point.Y/fit);var p=Placement();
+        if (_session.OperatorTestActive) {
+            PickOperatorFieldAt(reference, p);
+            e.Handled = true;
+            return;
+        }
         var selection=Whole?Bounds(p):SelectionBounds();_resize=Math.Abs(reference.X-selection.Right)*fit<14 && Math.Abs(reference.Y-selection.Bottom)*fit<14;
         var layout=_session.AuthoringLayout;
         NativeGraphicsNodeGeometry? node=null;
-        if(!_resize && TryBeginFrameEdge(reference,p,fit)) {
+        if((!_resize || _session.PreviewSample == GraphicsWorkspaceSession.QueueItemSample) && TryBeginFrameEdge(reference,p,fit)) {
             if(!_guides.CapturePointer(e.Pointer)) Cancel();e.Handled=true;return;
         }
+        if (_session.PreviewSample != "current") return;
         if(!Whole && layout is not null) node=_resize?layout.Nodes.FirstOrDefault(n=>n.Id==_session.SelectedLayerId):layout.Nodes.Reverse().FirstOrDefault(n=>n.Visible && CanvasRect(n,p,true).Contains(reference));
         if(node is not null) {
             if(_session.TemplateDocument is not { } document || GraphicsTemplateEditor.Layers(document).FirstOrDefault(l=>l.Id==node.Id)?.Locked==true) return;
@@ -257,7 +283,8 @@ public sealed partial class GraphicsAuthoringCanvas : UserControl
     private static bool IsArrow(VirtualKey key)=>key is VirtualKey.Left or VirtualKey.Right or VirtualKey.Up or VirtualKey.Down;
     private void Key(object sender,KeyRoutedEventArgs e)
     {
-        if(_session?.Draft is null || _session.Busy || _session.CompareOriginal || _session.PreviewSample!="current") return;
+        if(_session?.Draft is null || _session.Busy || _session.OperatorTestActive || _session.CompareOriginal) return;
+        if(_session.PreviewSample!="current" && !(e.Key==VirtualKey.Escape && _frameStart is not null)) return;
         if(e.Key==VirtualKey.Escape) {if(_nudging) EndNudge(cancel:true);else {Cancel();_guides.ReleasePointerCaptures();}e.Handled=true;return;}
         var dx=e.Key==VirtualKey.Left?-1:e.Key==VirtualKey.Right?1:0;var dy=e.Key==VirtualKey.Up?-1:e.Key==VirtualKey.Down?1:0;if(dx==0 && dy==0) return;
         e.Handled=true;

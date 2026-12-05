@@ -972,7 +972,9 @@ class MediaCore {
       const TilesLayerState& wall) const;
   // Builds the render plan for the PREVIEW scene from the preview-scene members,
   // mirroring buildCompositorRenderPlan for the program scene.
-  [[nodiscard]] modules::CompositorRenderPlan buildPreviewCompositorRenderPlan(const std::vector<modules::VideoFrame>& videoFrames) const;
+  [[nodiscard]] modules::CompositorRenderPlan buildPreviewCompositorRenderPlan(const std::vector<modules::VideoFrame>& videoFrames,
+      bool rehearsal = false) const;
+  void tickGradeMonitors(const std::vector<modules::VideoFrame>& frames);
   // True when a preview scene with at least one route/overlay/background is set, so
   // the render tick knows to run the (opt-in) third preview composite.
   [[nodiscard]] bool hasPreviewScene() const;

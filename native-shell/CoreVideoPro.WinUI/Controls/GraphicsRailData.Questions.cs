@@ -13,6 +13,22 @@ namespace CoreVideoPro.WinUI.Controls;
 /// the form survives every refresh (winui-crash-class-0xc000027b.md: UI thread only, no bound collections).</summary>
 internal sealed partial class GraphicsRailData
 {
+    private static Button RehearseButton(GraphicsRailDataHost host, GraphicsPlaylistRow row)
+    {
+        var button = GraphicsRailLook.Button("Rehearse…");
+        AutomationProperties.SetName(button, "Rehearse " + row.Name);
+        ToolTipService.SetToolTip(button, "Test this row on the Preview scene and check waiting questions for fit.");
+        button.Click += async (_, _) => {
+            if (host.Studio() is not { } studio) return;
+            button.IsEnabled = false;
+            try {
+                if (await GraphicsRailDataBehavior.FlushRefusalAsync(host.FlushRowText) is { } reason) host.Status(reason);
+                else if (await studio.OpenRowRehearsalAsync(row.Id) is { } refusal) host.Status(refusal);
+            } catch (Exception ex) when (ex is not OutOfMemoryException) { host.Status(ex.Message); }
+            finally { button.IsEnabled = true; }
+        };
+        return button;
+    }
     private static bool _localQueueExpanded = true;
 
     internal sealed class LocalQuestionsView
@@ -45,6 +61,9 @@ internal sealed partial class GraphicsRailData
             nowLine.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) }); nowLine.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
             nowLine.Children.Add(_current); Grid.SetColumn(Next, 1); Next.VerticalAlignment = VerticalAlignment.Top; nowLine.Children.Add(Next);
             Root.Children.Add(nowLine); Root.Children.Add(_nextHint);
+            var rehearse = RehearseButton(host, row);
+            rehearse.HorizontalAlignment = HorizontalAlignment.Left;
+            Root.Children.Add(rehearse);
 
             var body = new StackPanel { Spacing = 8 };
             body.Children.Add(_waiting);

@@ -4732,7 +4732,7 @@ void MediaCore::advanceTakeTransition(double frameIntervalMs) {
   takeTransition_.outgoingTiles = {};
 }
 
-modules::CompositorRenderPlan MediaCore::buildPreviewCompositorRenderPlan(const std::vector<modules::VideoFrame>& videoFrames) const {
+modules::CompositorRenderPlan MediaCore::buildPreviewCompositorRenderPlan(const std::vector<modules::VideoFrame>& videoFrames, bool rehearsal) const {
   // The preview scene composites its own routes/background/overlays/grade. Captions
   // are a program broadcast element, so the preview bus renders no caption band.
   auto plan = previewSceneActive_ ? buildRenderPlanForScene(previewSceneId_, previewRouteCount_, previewOverlayCount_,
@@ -4755,7 +4755,7 @@ modules::CompositorRenderPlan MediaCore::buildPreviewCompositorRenderPlan(const 
   // the very source the slice exists to keep whole.
   // R3: preview keeps the held frame — never a black cut — regardless of the
   // stored per-source policy; only the real Program pass reads it.
-  graphicsInstances_.append(plan, true, videoFrames);
+  graphicsInstances_.append(plan, true, videoFrames, rehearsal ? graphics::GraphicsInstances::ScopePass::Rehearsal : graphics::GraphicsInstances::ScopePass::All);
   holdDropoutForMonitoring(plan);
   return plan;
 }
@@ -6511,7 +6511,7 @@ void MediaCore::renderSyntheticTick(bool videoOnly, int64_t mediaPresentationTim
   // number to stamp audio with, but must not take coreMutex to read one.
   lastProgramFrameNumberAtomic_.store(lastProducedFrameNumber_,
                                       std::memory_order_relaxed);
-  gradePreviews_.tick(videoFrames, *modules_.compositor, lastProducedFrameNumber_);
+  tickGradeMonitors(videoFrames);
   // Mark a new program frame for the video-out tick. Only the COUNTER moves here
   // (atomic, free); the wakeup itself is deliberately NOT sent under coreMutex —
   // the caller sends it via notifyProgramFramePublished() after releasing the

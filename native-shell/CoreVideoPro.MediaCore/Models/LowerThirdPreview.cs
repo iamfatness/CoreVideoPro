@@ -3,7 +3,15 @@ public sealed record LowerThirdPreview(
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.Never)]
     LowerThirdAppearance? Appearance,string Name="Example guest",string Title="Producer",
     string BrandColor="#44C1A1",string BackgroundColor="#0C1118",string ImageUri="",string Position="lower-left",string FontFamily="Inter",
-    NativeGraphicsPreview? Graphics=null);
+    NativeGraphicsPreview? Graphics=null)
+{
+    // Null shows the standard sample background. An empty list rehearses a new graphic.
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string[]? RehearsalReplace { get; init; }
+
+    public static bool SameRehearsal(string[]? a, string[]? b) =>
+        ReferenceEquals(a, b) || a is not null && b is not null && a.SequenceEqual(b, StringComparer.Ordinal);
+}
 
 public sealed record NativeGraphicsDraft(string TemplateId, int TemplateVersion,
     System.Text.Json.JsonElement Fields, LowerThirdAppearance Style, NativeGraphicsAnimations Animations, NativeGraphicsPlacement? Placement = null, NativeGraphicsScratch? Scratch = null, NativeGraphicsImageReference? Image = null)
@@ -33,12 +41,18 @@ public sealed record NativeGraphicsDraft(string TemplateId, int TemplateVersion,
         new(TemplateId, TemplateVersion, Fields, StyleWire(), Animations, Placement, Scratch, Image, play) { Palette = PaletteWire(palette) };
 }
 public sealed record NativeGraphicsPreviewPlay(string Mode, int Token);
+public sealed record GraphicsFitCopy(string Text, string Title);
+public sealed record GraphicsFitRequest(string Token, IReadOnlyList<GraphicsFitCopy> Items);
+public sealed record GraphicsFitResult(string Text, string Title);
+public sealed record GraphicsFitReceipt(string Token, IReadOnlyList<GraphicsFitResult> Items);
 
 public sealed record NativeGraphicsPreview(string TemplateId, int TemplateVersion,
     System.Text.Json.JsonElement Fields, System.Text.Json.JsonElement Style, NativeGraphicsAnimations Animations, NativeGraphicsPlacement? Placement = null, NativeGraphicsScratch? Scratch = null, NativeGraphicsImageReference? Image = null, NativeGraphicsPreviewPlay? Play = null)
 {
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyDictionary<string, string>? Palette { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public GraphicsFitRequest? FitCheck { get; init; }
 }
 
 public sealed record NativeGraphicsPlacement

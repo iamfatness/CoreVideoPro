@@ -26,6 +26,7 @@ public sealed class GraphicsDesignServiceTests : IDisposable
         TemplateId = definition.GetProperty("templateId").GetString()!, TemplateVersion = definition.GetProperty("templateVersion").GetInt32(),
         Name = definition.TryGetProperty("name", out var name) ? name.GetString()! : "", Family = definition.TryGetProperty("family", out var family) ? family.GetString()! : "",
         Runtime = "declarative", ManifestHash = Hash(definition.GetRawText()), Definition = definition.Clone(), PackageRoot = packageRoot,
+        Fields = GraphicsTemplateEditor.TemplateFields(NativeGraphicsScratch.From(definition)),
         Animations = GraphicsTemplateEditor.GraphicMotion(NativeGraphicsScratch.From(definition)) };
     private static string Hash(string text) => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(text))).ToLowerInvariant();
 
@@ -660,7 +661,11 @@ public sealed class GraphicsDesignServiceTests : IDisposable
         Assert.Null(_session.Draft!.Scratch);
         _session.SetCompare(true);
         Assert.Equal(edited.Placement, _session.Preview!.Placement);
-        Assert.True(JsonElement.DeepEquals(GraphicsBuilder.FieldsElement(edited), _session.Preview.Fields));
+        foreach (var field in saved.Template!.Fields) {
+            var effective = edited.Fields.GetValueOrDefault(field.Id, field.Default ?? default);
+            if (effective.ValueKind != JsonValueKind.Undefined)
+                Assert.True(JsonElement.DeepEquals(effective, _session.Preview.Fields.GetProperty(field.Id)));
+        }
         _session.SetCompare(false);
         Assert.Equal(saved.Design!.TemplateId, edited.TemplateId);
         Assert.Equal(question.Id, edited.Id);
@@ -687,10 +692,12 @@ public sealed class GraphicsDesignServiceTests : IDisposable
         // The older row can still be moved or scaled without taking the other row's newer design.
         var moved = placement with { X = 185, Scale = 1.25 };
         _session.SetPlacement(moved);
+        _session.SetField("title", JsonSerializer.SerializeToElement("Revised subtitle"));
         Assert.True((await workflow.SaveToPlaylistAsync(otherRow.Id)).Ok);
         var placedOlder = library.Document.Playlist.Single(r => r.Id == otherRow.Id);
         Assert.Equal(priorVersion, placedOlder.TemplateVersion);
         Assert.Equal(moved, placedOlder.Placement);
+        Assert.Equal("Revised subtitle", placedOlder.Fields["title"].GetString());
         Assert.Null(_session.Draft!.Scratch);
         Assert.False(_session.CanUndo);
     }
@@ -1040,6 +1047,40 @@ public sealed class GraphicsDesignServiceTests : IDisposable
         Assert.Equal("Oslo", row.Fields["location"].GetString());
         Assert.Equal("Main hall", row.Fields["venue"].GetString());
         Assert.False(row.Fields.ContainsKey("extra"));
+    }
+
+    [Fact] public async Task RepinningFromYourDesignsKeepsOperatorOverridesAndAcceptsAnEditedHouseStrap()
+    {
+        var (library, _, workflow) = BuildWorkflow();
+        var created = await workflow.CreateAsync("title", null, 0, "Round score");
+        Assert.True(created.Ok, created.Message);
+        var session = _session!;
+        session.EditTemplate(d => GraphicsTemplateEditor.AddField(d, "score", "number"));
+        session.EditTemplate(d => GraphicsTemplateEditor.SetOperatorField(d, "score", "Score", true));
+        session.EditTemplate(d => GraphicsTemplateEditor.AddField(d, "featured", "on-off"));
+        session.EditTemplate(d => GraphicsTemplateEditor.SetOperatorField(d, "featured", "Featured", true));
+        session.EditTemplate(d => GraphicsTemplateEditor.SetOperatorField(d, "subheading", "House strap", false));
+        session.SetField("heading", JsonSerializer.SerializeToElement("Opening round"));
+        session.SetField("score", JsonSerializer.SerializeToElement(9));
+        session.SetField("featured", JsonSerializer.SerializeToElement(true));
+        Assert.True((await workflow.SaveToPlaylistAsync()).Ok);
+
+        var row = Assert.Single(library.Document.Playlist);
+        var fields = row.Fields.ToDictionary(StringComparer.Ordinal);
+        fields["heading"] = JsonSerializer.SerializeToElement("");
+        fields["score"] = JsonSerializer.SerializeToElement(0);
+        fields["featured"] = JsonSerializer.SerializeToElement(false);
+        Assert.True(await library.SavePlaylistAsync([row with { Fields = fields }]), library.Status);
+
+        session.SetField("subheading", JsonSerializer.SerializeToElement("Round two"));
+        session.SetLayerNumbers("heading-label", new Dictionary<string, double> { ["x"] = 40 });
+        var save = await workflow.SaveToPlaylistAsync();
+        Assert.True(save.Ok, save.Message);
+        var saved = Assert.Single(library.Document.Playlist);
+        Assert.Equal("", saved.Fields["heading"].GetString());
+        Assert.Equal(0, saved.Fields["score"].GetInt32());
+        Assert.False(saved.Fields["featured"].GetBoolean());
+        Assert.Equal("Round two", saved.Fields["subheading"].GetString());
     }
 
     [Fact] public async Task OpeningTwelveDesignsInSequenceNeverFillsTheLibrary()

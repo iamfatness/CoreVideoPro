@@ -33,7 +33,7 @@ inline constexpr std::size_t kMaxGraphicsInstances = 32, kMaxRevisionKeys = 96, 
 // are the first consumer; unsupported template families are refused explicitly.
 class GraphicsInstances {
  public:
-  enum class ScopePass { All, Scene, Global };
+  enum class ScopePass { All, Scene, Global, Rehearsal };
   explicit GraphicsInstances(std::string epoch = {}, std::function<double()> monotonicMs = {});
   bool apply(const rpc::Json& command);
   void append(modules::CompositorRenderPlan& plan, bool preview,

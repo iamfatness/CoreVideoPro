@@ -72,7 +72,13 @@ public sealed partial class StudioViewModel
     internal void ReturnFromGraphicsDesigner()
     {
         var rowId = DesignerPlaylistRowId;
+        var origin = _rehearsalOrigin;
         GraphicsDesignerOpen = false;
+        if (origin is { } returnTo && returnTo.Row == rowId) {
+            GraphicsMode = returnTo.Mode;
+            ActiveTab = returnTo.Tab;
+            return;
+        }
         if (rowId is not null) GraphicsDesignRowId = rowId;
     }
 

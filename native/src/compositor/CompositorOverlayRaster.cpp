@@ -18,7 +18,7 @@
 #include "compositor/OverlayRasterFrontHalf.h"
 #include "compositor/ShapeShadowRaster.h"
 #include "compositor/PrimitiveRasterCache.h"
-#include "graphics/GraphicsFontsDirectWrite.h"
+#include "graphics/GraphicsTextLayoutDirectWrite.h"
 #include "modules/OverlayTileRaster.h"
 #include "core/ComApartmentLifetime.h"
 
@@ -663,36 +663,11 @@ bool CompositorOverlayRaster::drawVector(ID2D1RenderTarget* target, const graphi
       // System family, else a pack font from the private collection, else a
       // missing pack font's fallback with a warning (graphics styles P8).
       const auto font = graphics::resolveDirectWriteGraphicsFont(dwriteFactory_.get(), p.font);
-      ComPtrLite<IDWriteTextFormat> format;
       ComPtrLite<IDWriteTextLayout> layout;
-      const bool ready = font.available() &&
-          SUCCEEDED(dwriteFactory_->CreateTextFormat(font.family.c_str(), font.collection.get(), DWRITE_FONT_WEIGHT(p.fontWeight),
-              p.italic ? DWRITE_FONT_STYLE_ITALIC : DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
-              float(p.fontSize), L"", format.put()));
-      if (!ready) { complete = false; workerWarning_ = font.error.empty() ? "Requested graphics font is unavailable: " + p.font : font.error; }
+      if (!font.available()) { complete = false; workerWarning_ = font.error.empty() ? "Requested graphics font is unavailable: " + p.font : font.error; }
       else {
         if (!font.warning.empty() && workerWarning_.empty()) workerWarning_ = font.warning;
-        bool textReady = SUCCEEDED(format->SetTextAlignment(p.align == "center" ? DWRITE_TEXT_ALIGNMENT_CENTER : p.align == "right" ? DWRITE_TEXT_ALIGNMENT_TRAILING : DWRITE_TEXT_ALIGNMENT_LEADING)) &&
-            SUCCEEDED(format->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR)) &&
-            SUCCEEDED(format->SetWordWrapping(p.overflow == "wrap-then-ellipsis" ? DWRITE_WORD_WRAPPING_WRAP : DWRITE_WORD_WRAPPING_NO_WRAP));
-        const float lineHeight = float(p.fontSize * p.lineHeight);
-        textReady = textReady && SUCCEEDED(dwriteFactory_->CreateTextLayout(text.c_str(), UINT32(text.size()), format.get(),
-            float(b.width), float(std::min(b.height, double(lineHeight) * p.maxLines)), layout.put()));
-        if (textReady) {
-          ComPtrLite<IDWriteInlineObject> ellipsis;
-          DWRITE_TRIMMING trim{DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0};
-          textReady = SUCCEEDED(layout->SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, lineHeight, float(p.fontSize * .8))) &&
-              SUCCEEDED(dwriteFactory_->CreateEllipsisTrimmingSign(format.get(), ellipsis.put())) &&
-              SUCCEEDED(layout->SetTrimming(&trim, ellipsis.get()));
-        }
-        // letterSpacing (graphics styles P1): trailing spacing after every
-        // character, as GraphicsTemplate measured it. Core Text's twin is
-        // kCTKernAttributeName (GraphicsTextLayout).
-        if (textReady && p.letterSpacing != 0) {
-          ComPtrLite<IDWriteTextLayout1> spaced;
-          textReady = SUCCEEDED(layout->QueryInterface(__uuidof(IDWriteTextLayout1), reinterpret_cast<void**>(spaced.put()))) &&
-              SUCCEEDED(spaced->SetCharacterSpacing(0.f, float(p.letterSpacing), 0.f, DWRITE_TEXT_RANGE{0, UINT32(text.size())}));
-        }
+        bool textReady = graphics::layoutGraphicsText(dwriteFactory_.get(), font, p, text, layout);
         if (textReady && (p.outline || p.shadow))
           textReady = drawTextEffects(*d2dFactory_.get(), *target, *layout.get(), p);
         if (textReady) target->DrawTextLayout(D2D1::Point2F(float(b.x), float(b.y)), layout.get(), brush, D2D1_DRAW_TEXT_OPTIONS_CLIP);
