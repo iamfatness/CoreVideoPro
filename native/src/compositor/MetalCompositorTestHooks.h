@@ -55,6 +55,11 @@ BufferedLiveReads bufferedLiveReadsForTest(modules::ICompositor& compositor);
 // its own in-flight slots, this many, and a pass that finds its kind's slot
 // busy is SKIPPED (counted per kind) and republishes its surface.
 constexpr long kMetalMonitorInflightPerKind = 1;
+// Buffered Preview also keeps one replaceable CPU-side request.
+constexpr long kMetalPreviewPendingLimit = 1;
+std::uint64_t metalPreviewSubmissionsForTest(modules::ICompositor& compositor);
+std::uint64_t metalPreviewPublicationsForTest(modules::ICompositor& compositor);
+bool metalPreviewWorkerExitedForTest(modules::ICompositor& compositor);
 // Commits a command buffer that blocks the MONITOR queue until the returned
 // function is called (as stallMetalCompositorQueueForTest does for the render queue).
 std::function<void()> stallMetalMonitorQueueForTest(modules::ICompositor& compositor);

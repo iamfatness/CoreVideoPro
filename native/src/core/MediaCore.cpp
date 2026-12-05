@@ -1182,7 +1182,8 @@ void MediaCore::enqueueMultiviewSharedTextureEvent() {
 }
 
 void MediaCore::enqueuePreviewSharedTextureEvent() {
-  if (!ResourceEventStaging::valid(lastProgramFrame_.previewSharedTexture)) return;
+  const auto& texture = lastProgramFrame_.previewSharedTexture;
+  if (!ResourceEventStaging::valid(texture)) return;
   // Emit only on structural change (handle/dims) or cold start â€” the live pixels
   // flow through the stable keyed-mutex texture, presented continuously by the
   // host, so a per-frame event would only flood the pipe (see the program event).
@@ -1195,15 +1196,16 @@ void MediaCore::enqueuePreviewSharedTextureEvent() {
     signature ^= 0xffu;
     signature *= 16777619u;
   };
-  auto mixInt = [&signature](int value) {
+  auto mixInt = [&signature](uint32_t value) {
     for (int shift = 0; shift < 32; shift += 8) {
-      signature ^= static_cast<uint8_t>((static_cast<uint32_t>(value) >> shift) & 0xffu);
+      signature ^= static_cast<uint8_t>((value >> shift) & 0xffu);
       signature *= 16777619u;
     }
   };
-  mix(lastProgramFrame_.previewSharedTexture.sharedHandleHex);
-  mixInt(lastProgramFrame_.previewWidth);
-  mixInt(lastProgramFrame_.previewHeight);
+  mix(texture.sharedHandleHex);
+  mixInt(texture.iosurfaceId);
+  mixInt(texture.width);
+  mixInt(texture.height);
   if (signature == 0u) {
     signature = 1u;
   }
@@ -6645,6 +6647,7 @@ void MediaCore::renderSyntheticTick(bool videoOnly, int64_t mediaPresentationTim
   // path). Reuses the same videoFrames, stays on the light videoOnly tick (no CPU
   // readback), and never touches the audio/output lock.
   const bool previewActive = hasPreviewScene();
+  modules_.compositor->beginPreviewTick(previewActive, previewSceneRevision_);
   const bool previewCached = lastPreviewTexture_.iosurfaceId != 0 ||
                              !lastPreviewTexture_.sharedHandleHex.empty();
   // Phase 1 of the shed cycle (see the multiview block). At divisor 1 this is

@@ -10,6 +10,7 @@ extension ShellTests {
     @MainActor
     static var menuMonitorCases: [(String, () -> Void)] {
         [
+            ("menu-monitor/preview-surface-replacement", testPreviewSurfaceReplacement),
             ("menu-monitor/hit-test-geometry", testMonitorHitGeometry),
             ("menu-monitor/hit-test-pop-out-aspect", testMonitorHitPopoutAspect),
             ("menu-monitor/scene-sources", testMonitorSceneSources),
@@ -39,6 +40,20 @@ extension ShellTests {
             ("menu-monitor/r2-pop-out-clock-on-the-picture", testR2ClockOnPicture),
             ("menu-monitor/r2-rename-and-grade-follow-the-source", testR2RenameGradeFollowSource),
         ]
+    }
+
+    @MainActor
+    private static func testPreviewSurfaceReplacement() {
+        let model = monitorModel()
+        model.handleEventForTesting(["type": "preview-shared-texture",
+                                     "iosurfaceId": NSNumber(value: 101)])
+        expectEqual(model.previewSurfaceId, 101, "legacy Preview event supplies the surface")
+        model.handleEventForTesting(["type": "preview-shared-texture",
+                                     "texture": ["iosurfaceId": NSNumber(value: 102),
+                                                 "width": 1280, "height": 720]])
+        expectEqual(model.previewSurfaceId, 102, "native replacement uses the nested texture")
+        model.handleEventForTesting(["type": "preview-shared-texture", "texture": ["width": 1280]])
+        expectEqual(model.previewSurfaceId, 102, "an event without a surface keeps the current Preview")
     }
 
     // ── fixtures ─────────────────────────────────────────────────────────────

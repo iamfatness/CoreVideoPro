@@ -3440,7 +3440,8 @@ final class AppModel: ObservableObject {
             }
             applyMultiviewTiles(event["tiles"] as? [JSONObject])
         case "preview-shared-texture":
-            if let id = event["iosurfaceId"] as? NSNumber {
+            let texture = event["texture"] as? JSONObject
+            if let id = (texture?["iosurfaceId"] as? NSNumber) ?? (event["iosurfaceId"] as? NSNumber) {
                 previewSurfaceId = id.uint32Value
             }
         case "grade-preview":

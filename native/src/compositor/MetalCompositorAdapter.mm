@@ -55,6 +55,7 @@
 #include "compositor/MetalGradePreview.h"
 #include "modules/DeliveryCounterPattern.h"
 #include "modules/Interfaces.h"
+#include "modules/MonitorFrameAdmission.h"
 #include "compositor/CoreTextOverlayRaster.h"
 #include "compositor/OverlayRasterRetention.h"
 #include "graphics/GraphicsCrawl.h"
@@ -150,11 +151,16 @@ class MetalCompositor final : public ICompositor {
   using MonitorPass = core::RenderTickPhases::MonitorPass;
 
  public:
+  explicit MetalCompositor(bool previewOnly = false)
+      : previewMailbox_(previewOnly ? nullptr : std::make_shared<PreviewMailbox>()),
+        gradePreview_(previewOnly ? nullptr : MetalGradePreview::create()) {}
+
   ~MetalCompositor() override {
     // The Program buffer's stop joins its delivery thread. The compositor is
     // destroyed by its owner (never on the render thread, never under
     // coreMutex), so this is where the blocking half runs (review carry c).
     stopProgramBuffers();
+    stopPreviewWorker();
 #if COREVIDEO_WITH_MAC_VIRTUALCAM
     stopVcamTap();
 #endif
@@ -225,7 +231,10 @@ class MetalCompositor final : public ICompositor {
       config.displayExport = true;  // Stage 2 Task 3: the Program monitor follows delivered slots
       config.monitorLease = true;   // Stage 2 Task 5: the multiview PGM cell samples delivered slots
       made = compositor::MetalProgramBuffer::create(device_, config, compositor::makeProgramDeliveryWaiter(), error);
-      if (made) made->shareLogKeys(logKeys_);  // one host-sleep line per sleep, not per generation
+      if (made) {
+        made->shareLogKeys(logKeys_);  // one host-sleep line per sleep, not per generation
+        startPreviewWorker();
+      }
     }
     {
       ProgramBufferLock guard(bufferMutex_);
@@ -307,7 +316,8 @@ class MetalCompositor final : public ICompositor {
     // Review round 1 (R-B5): the compositor's own counters. They live on the
     // compositor, not on a generation, so they are cumulative across a resize.
     d.monitorPassesSkippedMultiview = monitorPassesSkipped_[0].load(std::memory_order_relaxed);
-    d.monitorPassesSkippedPreview = monitorPassesSkipped_[1].load(std::memory_order_relaxed);
+    d.monitorPassesSkippedPreview = monitorPassesSkipped_[1].load(std::memory_order_relaxed) +
+        previewMailbox_->skipped.load(std::memory_order_relaxed);
     d.monitorPassesSkippedSheet = monitorPassesSkipped_[2].load(std::memory_order_relaxed);
     d.renderThreadGpuWaits = renderThreadGpuWaits_.load(std::memory_order_relaxed);
     const auto skippedBy = [this](FallbackReason reason) {
@@ -337,7 +347,10 @@ class MetalCompositor final : public ICompositor {
 
   // Terminal barrier, called after the render producer joined (never on the
   // render thread or under coreMutex): the blocking stop is allowed here.
-  void stopProgramDelivery() override { stopProgramBuffers(); }
+  void stopProgramDelivery() override {
+    stopProgramBuffers();
+    stopPreviewWorker();
+  }
 
   void setProgramProductionTiming(int64_t slot, int64_t anchorNs) override {
     productionSlot_ = slot;
@@ -633,10 +646,22 @@ class MetalCompositor final : public ICompositor {
     if (gradePreview_) gradePreview_->setMonitorShedDivisor(divisor);
   }
 
+  void beginPreviewTick(bool active, std::uint64_t sceneRevision) override {
+    if (!bufferEnabled_ || (previewActive_ == active && previewRevision_ == sceneRevision)) return;
+    previewActive_ = active;
+    previewRevision_ = sceneRevision;
+    previewMailbox_->epoch->fetch_add(1, std::memory_order_release);
+  }
+
   // Third compositor pass: the PREVIEW scene into its own IOSurface-backed
   // texture, identical machinery to renderMultiview.
   ProgramFrameSharedTexture renderPreview(const CompositorRenderPlan& renderPlan,
                                           const std::vector<VideoFrame>& frames) override {
+    if (monitorsUnwaited_ && monitorQueue_) return submitPreview(renderPlan, frames);
+    if (previewBuffered_) {
+      previewBuffered_ = false;
+      previewMailbox_->epoch->fetch_add(1, std::memory_order_release);
+    }
     return renderSecondaryPass(preview_, renderPlan, frames, /*waitForCompletion=*/true, MonitorPass::Preview);
   }
 
@@ -1813,11 +1838,23 @@ class MetalCompositor final : public ICompositor {
   // of its kind's kMetalMonitorInflightPerKind slots, released by the completion
   // handler), never wait for completion, and stamp the target's completed frame
   // number on completion.
+  struct PreviewGpuCompletion {
+    dispatch_semaphore_t ready = dispatch_semaphore_create(0);
+    std::atomic<bool> succeeded{false};
+    std::shared_ptr<std::atomic<std::uint64_t>> epoch;
+    std::uint64_t submittedEpoch = 0;
+
+    bool current() const {
+      return epoch->load(std::memory_order_acquire) == submittedEpoch;
+    }
+  };
+
   struct MonitorEncode {
     id<MTLCommandQueue> queue = nil;
     dispatch_semaphore_t acquired = nullptr;
     std::shared_ptr<std::atomic<int64_t>> completedFrame;
     int64_t frameNumber = 0;
+    std::shared_ptr<PreviewGpuCompletion> previewCompletion;
   };
   id<MTLCommandBuffer> renderPassInto(PassTarget& target,
                                       const CompositorRenderPlan& deterministicPlan,
@@ -1861,14 +1898,19 @@ class MetalCompositor final : public ICompositor {
     }
     @autoreleasepool {
       id<MTLCommandBuffer> commandBuffer = [(monitor ? monitor->queue : queue_) commandBuffer];
-      if (monitor) {
-        // Test seam only (armMonitorPassHoldsForTest): never armed in the product.
+      if (monitor && !commandBuffer) {
+        dispatch_semaphore_signal(monitor->acquired);
+        if (monitor->previewCompletion) dispatch_semaphore_signal(monitor->previewCompletion->ready);
+        return nil;
+      }
+      if (monitor && monitorPassHolds_->armed.load(std::memory_order_relaxed)) {
+        // Test seam only (armMonitorPassHoldsForTest): no lock in the product.
         id<MTLSharedEvent> hold = nil;
         {
-          std::lock_guard<std::mutex> guard(monitorHoldsMutex_);
-          if (holdMonitorPasses_) {
+          std::lock_guard<std::mutex> guard(monitorPassHolds_->mutex);
+          if (monitorPassHolds_->armed.load(std::memory_order_relaxed)) {
             hold = [device_ newSharedEvent];
-            monitorHolds_.push_back(hold);
+            monitorPassHolds_->events.push_back(hold);
           }
         }
         if (hold) [commandBuffer encodeWaitForEvent:hold value:1];
@@ -1923,11 +1965,17 @@ class MetalCompositor final : public ICompositor {
       std::shared_ptr<GpuPassTimes> gpuTimes =
           (passKind == MonitorPass::Program || passKind == MonitorPass::Multiview) ? gpuPassTimes_ : nullptr;
       const bool multiviewPass = passKind == MonitorPass::Multiview;
+      const auto previewCompletion = monitor ? monitor->previewCompletion : nullptr;
       [commandBuffer addCompletedHandler:^(id<MTLCommandBuffer> completed) {
         if (monitorRead) compositor::MetalProgramBuffer::endMonitorRead(*monitorRead);  // Task 5: the slot is free to swap
         if (completedFrame) completedFrame->store(encodedFrame, std::memory_order_release);  // G2: identity on completion
         if (monitorCompletions) monitorCompletions->fetch_add(1, std::memory_order_release);
         if (inflight) dispatch_semaphore_signal(inflight);
+        if (previewCompletion) {
+          previewCompletion->succeeded.store(completed.status == MTLCommandBufferStatusCompleted,
+                                            std::memory_order_release);
+          dispatch_semaphore_signal(previewCompletion->ready);
+        }
         if (gpuTimes) {
           const double seconds = completed.GPUEndTime - completed.GPUStartTime;
           const auto ns = seconds > 0 ? static_cast<uint64_t>(seconds * 1e9) : 0;
@@ -1982,11 +2030,227 @@ class MetalCompositor final : public ICompositor {
     return pass == MonitorPass::Multiview ? multiviewSurface_ : pass == MonitorPass::Preview ? previewSurface_ : sheetSurface_;
   }
 
+  struct PreviewJob {
+    CompositorRenderPlan plan;
+    std::vector<VideoFrame> frames;
+    std::uint64_t epoch = 0;
+    int64_t frameNumber = 0;
+  };
+
+  struct PreviewPublication {
+    ProgramFrameSharedTexture info;
+    id<MTLTexture> texture = nil;
+    std::uint64_t epoch = 0;
+  };
+
+  struct PreviewMailbox {
+    // Capture only this mailbox and the private renderer in the worker. A
+    // quarantined worker may outlive the publishing compositor.
+    std::mutex mutex;
+    std::condition_variable wake;
+    std::condition_variable exited;
+    std::atomic<bool> stopping{false};
+    bool workerExited = false;  // under mutex, after private renderer destruction
+    std::shared_ptr<std::atomic<std::uint64_t>> epoch = std::make_shared<std::atomic<std::uint64_t>>(0);
+    std::optional<PreviewJob> pending;
+    std::optional<PreviewPublication> completed;
+    std::atomic<std::uint64_t> skipped{0};
+    std::atomic<std::uint64_t> submissions{0};
+    std::atomic<std::uint64_t> publications{0};
+  };
+
+  void startPreviewWorker() {
+    if (previewWorker_.joinable() || !monitorQueue_) return;
+    try {
+      // Own all mutable render state. Only immutable pipelines and the monitor
+      // command queue are shared; cross-queue Program resources never enter this context.
+      auto renderer = std::make_unique<MetalCompositor>(/*previewOnly=*/true);
+      renderer->device_ = device_;
+      renderer->monitorQueue_ = monitorQueue_;
+      renderer->solidPipeline_ = solidPipeline_;
+      renderer->texturedPipeline_ = texturedPipeline_;
+      renderer->i420Pipeline_ = i420Pipeline_;
+      renderer->overlayPipeline_ = overlayPipeline_;
+      renderer->sampler_ = sampler_;
+      renderer->tilesEffectsAvailable_ = tilesEffectsAvailable_;
+      renderer->pixelBufferTextures_ = std::make_unique<compositor::MetalPixelBufferTextures>(device_);
+      renderer->monitorPassHolds_ = monitorPassHolds_;
+      renderer->monitorPassesCompleted_ = monitorPassesCompleted_;
+      renderer->monitorsUnwaited_ = true;
+      std::string error;
+      if (!renderer->monitorBackdropBlur_.initialize(device_, error))
+        ::corevideo::core::nativeLogf("[backdrop] Preview glass pass unavailable: %s\n", error.c_str());
+      renderer->pipelineReady_.store(true, std::memory_order_release);
+      previewWorker_ = std::thread([mailbox = previewMailbox_, renderer = std::move(renderer)]() mutable {
+        @autoreleasepool {
+          try {
+            runPreviewWorker(*mailbox, *renderer);
+          } catch (const std::exception& error) {
+            if (!mailbox->stopping.load(std::memory_order_acquire))
+              ::corevideo::core::nativeLogf("[compositor] Preview worker failed: %s\n", error.what());
+          }
+          renderer.reset();
+          // Release payloads outside the mailbox lock before reporting exit.
+          std::optional<PreviewJob> pending;
+          std::optional<PreviewPublication> completed;
+          {
+            std::lock_guard<std::mutex> lock(mailbox->mutex);
+            mailbox->stopping.store(true, std::memory_order_release);
+            pending.swap(mailbox->pending);
+            completed.swap(mailbox->completed);
+          }
+        }
+        {
+          std::lock_guard<std::mutex> lock(mailbox->mutex);
+          mailbox->workerExited = true;
+        }
+        mailbox->exited.notify_one();
+      });
+    } catch (const std::exception& error) {
+      ::corevideo::core::nativeLogf("[compositor] Preview worker unavailable: %s\n", error.what());
+    }
+  }
+
+  void stopPreviewWorker() {
+    if (!previewWorker_.joinable()) return;
+    auto& mailbox = *previewMailbox_;
+    {
+      std::lock_guard<std::mutex> lock(mailbox.mutex);
+      mailbox.stopping.store(true, std::memory_order_release);
+      mailbox.epoch->fetch_add(1, std::memory_order_release);
+    }
+    mailbox.wake.notify_one();
+    // A waiting worker checks every 5 ms; 100 ms gives it several frame periods
+    // to unwind ordinary work. A wedged optional encode/cache must not hold quit.
+    constexpr auto kPreviewShutdownWait = std::chrono::milliseconds(100);
+    bool exited = false;
+    {
+      std::unique_lock<std::mutex> lock(mailbox.mutex);
+      exited = mailbox.exited.wait_for(lock, kPreviewShutdownWait, [&] { return mailbox.workerExited; });
+    }
+    if (exited) previewWorker_.join();
+    else {
+      previewWorker_.detach();
+      ::corevideo::core::nativeLogf("[compositor] Preview worker quarantined at shutdown\n");
+    }
+  }
+
+  ProgramFrameSharedTexture submitPreview(const CompositorRenderPlan& plan, const std::vector<VideoFrame>& frames) {
+    auto& mailbox = *previewMailbox_;
+    if (!previewBuffered_ || previewBufferGeneration_ != bufferGeneration_ ||
+        previewWidth_ != plan.width || previewHeight_ != plan.height || previewScene_ != plan.sceneId) {
+      previewBuffered_ = true;
+      previewBufferGeneration_ = bufferGeneration_;
+      previewWidth_ = plan.width;
+      previewHeight_ = plan.height;
+      previewScene_ = plan.sceneId;
+      mailbox.epoch->fetch_add(1, std::memory_order_release);
+    }
+    const auto epoch = mailbox.epoch->load(std::memory_order_relaxed);
+    auto& skipped = monitorPassesSkipped_[monitorKindIndex(MonitorPass::Preview)];
+    if (!previewWorker_.joinable() || mailbox.stopping.load(std::memory_order_acquire)) {
+      skipped.fetch_add(1, std::memory_order_relaxed);
+      return previewPublished_.info;
+    }
+    std::optional<PreviewPublication> previous;
+    std::optional<PreviewJob> previousPending;
+    {
+      std::unique_lock<std::mutex> lock(mailbox.mutex, std::try_to_lock);
+      if (!lock.owns_lock() || mailbox.stopping.load(std::memory_order_acquire)) {
+        skipped.fetch_add(1, std::memory_order_relaxed);
+        return previewPublished_.info;
+      }
+      if (mailbox.completed) {
+        previous.swap(mailbox.completed);
+        if (previous->epoch == epoch) std::swap(previewPublished_, *previous);
+      }
+      previousPending.swap(mailbox.pending);
+      if (previousPending) skipped.fetch_add(1, std::memory_order_relaxed);
+      auto& job = mailbox.pending.emplace(PreviewJob{plan, {}, epoch, frameNumber_});
+      job.frames.reserve(frames.size());
+      // CPU buffers and Mac decoder CVPixelBuffers have immutable, retained backing.
+      // Optional Preview work never holds a prepared Program view or capture timeline.
+      for (const auto& source : frames) {
+        if (!monitorPlanNeedsFrame(plan, source)) continue;
+        auto& frame = job.frames.emplace_back(source);
+        frame.preparedGpu.reset();
+        frame.capturePresentation.reset();
+        frame.readyCapture.reset();
+        frame.monitorGpuPixels.reset();
+        if (frame.gpuPixels && frame.gpuPixels->backend != GpuVideoFrame::Backend::AppleIOSurfaceBgra)
+          frame.gpuPixels.reset();
+      }
+    }
+    mailbox.wake.notify_one();
+    return previewPublished_.info;
+  }
+
+  static void runPreviewWorker(PreviewMailbox& mailbox, MetalCompositor& renderer) {
+    std::uint64_t renderedEpoch = 0;
+    for (;;) {
+      std::optional<PreviewJob> job;
+      {
+        std::unique_lock<std::mutex> lock(mailbox.mutex);
+        mailbox.wake.wait(lock, [&mailbox] { return mailbox.stopping.load() || mailbox.pending.has_value(); });
+        if (mailbox.stopping.load()) return;
+        job.swap(mailbox.pending);
+      }
+      @autoreleasepool {
+        auto completed = std::make_shared<PreviewGpuCompletion>();
+        completed->epoch = mailbox.epoch;
+        completed->submittedEpoch = job->epoch;
+        if (!completed->current()) {
+          mailbox.skipped.fetch_add(1, std::memory_order_relaxed);
+          continue;
+        }
+        if (renderedEpoch != job->epoch) {
+          // A new epoch has its own surface and source cache, even at the same dimensions.
+          renderer.preview_.release();
+          renderer.sourceTextures_.clear();
+          renderedEpoch = job->epoch;
+        }
+        renderer.frameNumber_ = job->frameNumber;
+        renderer.retainedOverlayRasters_.prune(static_cast<std::uint64_t>(renderer.frameNumber_));
+        auto surface = renderer.renderSecondaryPass(renderer.preview_, job->plan, job->frames,
+                                                     false, MonitorPass::Preview, completed);
+        if (surface.iosurfaceId == 0) {
+          mailbox.skipped.fetch_add(1, std::memory_order_relaxed);
+          continue;
+        }
+        mailbox.submissions.fetch_add(1, std::memory_order_release);
+        // The worker owns at most one GPU submission. Shutdown can break the wait;
+        // Metal and the completion handler own all of the outstanding GPU resources.
+        while (dispatch_semaphore_wait(completed->ready, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_MSEC)) != 0) {
+          if (mailbox.stopping.load(std::memory_order_acquire)) return;
+        }
+        for (auto it = renderer.sourceTextures_.begin(); it != renderer.sourceTextures_.end();) {
+          it = (renderer.frameNumber_ - it->second.lastUsedFrame > 300 || it->second.zeroCopy)
+                   ? renderer.sourceTextures_.erase(it)
+                   : std::next(it);
+        }
+        if (!completed->succeeded.load(std::memory_order_acquire) || !completed->current()) {
+          mailbox.skipped.fetch_add(1, std::memory_order_relaxed);
+          continue;
+        }
+        surface.frameNumber = job->frameNumber;
+        std::optional<PreviewPublication> oldPublication;
+        {
+          std::lock_guard<std::mutex> lock(mailbox.mutex);
+          if (mailbox.stopping.load(std::memory_order_acquire) || !completed->current()) continue;
+          oldPublication.swap(mailbox.completed);
+          mailbox.completed.emplace(PreviewPublication{surface, renderer.preview_.texture, job->epoch});
+          mailbox.publications.fetch_add(1, std::memory_order_release);
+        }
+      }
+    }
+  }
+
   ProgramFrameSharedTexture renderSecondaryPass(PassTarget& target,
                                                 const CompositorRenderPlan& renderPlan,
                                                 const std::vector<VideoFrame>& frames,
                                                 bool waitForCompletion,
-                                                MonitorPass pass) {
+                                                MonitorPass pass,
+                                                std::shared_ptr<PreviewGpuCompletion> previewCompletion = {}) {
     // The monitor fault seam (test-only, inert in a shipped build: see
     // compositor/CompositorFaultInjection.h), D3D11 parity. Gate on or off.
     if (pass != MonitorPass::Sheet && compositor::monitorRenderStallArmed()) {
@@ -1994,6 +2258,7 @@ class MetalCompositor final : public ICompositor {
                                                                           : compositor::MonitorPass::Preview);
     }
     ProgramFrameSharedTexture out;
+    if (previewCompletion && !previewCompletion->current()) return out;
     if (!ensurePipeline()) {
       return out;
     }
@@ -2040,7 +2305,10 @@ class MetalCompositor final : public ICompositor {
     }
     pgmCellDrawnThisPass_ = false;
     if (unwaited) {
-      const MonitorEncode monitor{monitorQueue_, kindInflight, surface.completedFrame, frameNumber_};
+      const MonitorEncode monitor{monitorQueue_, kindInflight, surface.completedFrame, frameNumber_, previewCompletion};
+      if (previewCompletion && monitorBackdropBlur_.ready()) {
+        monitorBackdropBlur_.reserve(device_, target.width, target.height);
+      }
       struct OnMonitorQueue {  // reset however the pass exits, a throw included
         bool& flag;
         explicit OnMonitorQueue(bool& f) : flag(f) { flag = true; }
@@ -2077,15 +2345,14 @@ class MetalCompositor final : public ICompositor {
     return nullptr;
   }
 
-  static void warnUnmatchedCaptureLayer(const std::string& sourceKey,
-                                        const std::vector<VideoFrame>& frames) {
+  void warnUnmatchedCaptureLayer(const std::string& sourceKey,
+                                 const std::vector<VideoFrame>& frames) const {
     const bool warnable = sourceKey.rfind("capture:", 0) == 0 || sourceKey.rfind("media:", 0) == 0;
     if (!warnable) {
       return;
     }
-    static std::unordered_map<std::string, int64_t> lastWarnMs;
     const int64_t nowMs = static_cast<int64_t>([NSDate date].timeIntervalSince1970 * 1000.0);
-    auto& last = lastWarnMs[sourceKey];
+    auto& last = unmatchedLayerWarnings_[sourceKey];
     if (nowMs - last < 5000) {
       return;
     }
@@ -2663,7 +2930,17 @@ class MetalCompositor final : public ICompositor {
   std::uint64_t monitorPassesSkippedForTest() const {
     std::uint64_t total = 0;
     for (const auto& skipped : monitorPassesSkipped_) total += skipped.load(std::memory_order_relaxed);
-    return total;
+    return total + previewMailbox_->skipped.load(std::memory_order_relaxed);
+  }
+  std::uint64_t previewSubmissionsForTest() const {
+    return previewMailbox_->submissions.load(std::memory_order_acquire);
+  }
+  std::uint64_t previewPublicationsForTest() const {
+    return previewMailbox_->publications.load(std::memory_order_acquire);
+  }
+  bool previewWorkerExitedForTest() const {
+    std::lock_guard<std::mutex> lock(previewMailbox_->mutex);
+    return previewMailbox_->workerExited;
   }
   compositor::MetalMonitorResources monitorResourcesForTest() const {
     return {monitorQueue_ != nil, monitorBackdropBlur_.ready()};
@@ -2674,19 +2951,19 @@ class MetalCompositor final : public ICompositor {
   void armMonitorPassHoldsForTest(bool armed) {
     std::deque<id<MTLSharedEvent>> release;
     {
-      std::lock_guard<std::mutex> guard(monitorHoldsMutex_);
-      holdMonitorPasses_ = armed;
-      if (!armed) release.swap(monitorHolds_);
+      std::lock_guard<std::mutex> guard(monitorPassHolds_->mutex);
+      monitorPassHolds_->armed.store(armed, std::memory_order_relaxed);
+      if (!armed) release.swap(monitorPassHolds_->events);
     }
     for (id<MTLSharedEvent> event : release) event.signaledValue = 1;
   }
   bool releaseOldestMonitorPassHoldForTest() {
     id<MTLSharedEvent> event = nil;
     {
-      std::lock_guard<std::mutex> guard(monitorHoldsMutex_);
-      if (monitorHolds_.empty()) return false;
-      event = monitorHolds_.front();
-      monitorHolds_.pop_front();
+      std::lock_guard<std::mutex> guard(monitorPassHolds_->mutex);
+      if (monitorPassHolds_->events.empty()) return false;
+      event = monitorPassHolds_->events.front();
+      monitorPassHolds_->events.pop_front();
     }
     event.signaledValue = 1;
     return true;
@@ -3286,11 +3563,24 @@ class MetalCompositor final : public ICompositor {
   std::array<std::atomic<std::uint64_t>, static_cast<std::size_t>(FallbackReason::Count)> renderPassesSkippedNoInflight_{};
   std::atomic<std::uint64_t> scratchUploadsTotal_{0};
   // Test seam (armMonitorPassHoldsForTest); never armed in the product.
-  std::mutex monitorHoldsMutex_;
-  bool holdMonitorPasses_ = false;
-  std::deque<id<MTLSharedEvent>> monitorHolds_;
+  struct MonitorPassHolds {
+    std::mutex mutex;
+    std::atomic<bool> armed{false};
+    std::deque<id<MTLSharedEvent>> events;
+  };
+  std::shared_ptr<MonitorPassHolds> monitorPassHolds_ = std::make_shared<MonitorPassHolds>();
+  mutable std::unordered_map<std::string, int64_t> unmatchedLayerWarnings_;
   // Completion handlers (any thread): monitor passes completed (test observation).
   std::shared_ptr<std::atomic<uint64_t>> monitorPassesCompleted_ = std::make_shared<std::atomic<uint64_t>>(0);
+  // Preview's render caller only try-locks this two-job mailbox. Published
+  // texture ownership outlives a worker resize until its replacement is harvested.
+  const std::shared_ptr<PreviewMailbox> previewMailbox_;
+  std::thread previewWorker_;
+  PreviewPublication previewPublished_;
+  bool previewBuffered_ = false, previewActive_ = false;
+  std::uint64_t previewBufferGeneration_ = 0, previewRevision_ = 0;
+  int previewWidth_ = 0, previewHeight_ = 0;
+  std::string previewScene_;
   PassTarget program_;
   // macOS Program buffer (S3). Gate and depth latched by configureProgramBuffer.
   // programBuffer_ is written by prepareProgramBuffer (startup) and by the
@@ -3404,7 +3694,7 @@ class MetalCompositor final : public ICompositor {
   uint64_t sourceUploadSeq_ = 0;
   uint64_t sourceRingWaits_ = 0;
   uint64_t sourceRingGrows_ = 0;
-  std::unique_ptr<MetalGradePreview> gradePreview_ = MetalGradePreview::create();
+  std::unique_ptr<MetalGradePreview> gradePreview_;
   CompositorSourceTexStats stats_;
   // Task 9 instrumentation. The pass renderPassInto is drawing (tags uploads
   // and per-pass detail), the current pass's upload time, and the GPU time the
@@ -3470,6 +3760,21 @@ std::function<void()> stallMetalCompositorQueueForTest(modules::ICompositor& com
 std::function<void()> stallMetalMonitorQueueForTest(modules::ICompositor& compositor) {
   auto* metal = dynamic_cast<modules::MetalCompositor*>(&compositor);
   return metal ? metal->stallMonitorQueueForTest() : std::function<void()>{};
+}
+
+std::uint64_t metalPreviewSubmissionsForTest(modules::ICompositor& compositor) {
+  auto* metal = dynamic_cast<modules::MetalCompositor*>(&compositor);
+  return metal ? metal->previewSubmissionsForTest() : 0;
+}
+
+std::uint64_t metalPreviewPublicationsForTest(modules::ICompositor& compositor) {
+  auto* metal = dynamic_cast<modules::MetalCompositor*>(&compositor);
+  return metal ? metal->previewPublicationsForTest() : 0;
+}
+
+bool metalPreviewWorkerExitedForTest(modules::ICompositor& compositor) {
+  auto* metal = dynamic_cast<modules::MetalCompositor*>(&compositor);
+  return metal && metal->previewWorkerExitedForTest();
 }
 
 MetalMonitorResources metalMonitorResourcesForTest(modules::ICompositor& compositor) {
@@ -3572,6 +3877,7 @@ void MetalProgramBufferTestAccess::addGenerationDiagnostics(modules::ProgramBuff
 #include <memory>
 
 #include "modules/Interfaces.h"
+#include "modules/MonitorFrameAdmission.h"
 
 namespace corevideo::modules {
 
@@ -3589,6 +3895,9 @@ MetalSourceRingDiagnostics metalSourceRingForTest(modules::ICompositor&, const s
 std::function<void()> stallMetalCompositorQueueForTest(modules::ICompositor&) { return {}; }
 BufferedLiveReads bufferedLiveReadsForTest(modules::ICompositor&) { return {}; }
 std::function<void()> stallMetalMonitorQueueForTest(modules::ICompositor&) { return {}; }
+std::uint64_t metalPreviewSubmissionsForTest(modules::ICompositor&) { return 0; }
+std::uint64_t metalPreviewPublicationsForTest(modules::ICompositor&) { return 0; }
+bool metalPreviewWorkerExitedForTest(modules::ICompositor&) { return false; }
 MetalMonitorResources metalMonitorResourcesForTest(modules::ICompositor&) { return {}; }
 void armMetalMonitorPassHoldsForTest(modules::ICompositor&, bool) {}
 bool releaseOldestMetalMonitorPassHoldForTest(modules::ICompositor&) { return false; }
