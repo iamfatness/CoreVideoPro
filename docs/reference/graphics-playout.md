@@ -2407,7 +2407,7 @@ ohgEnabled)` adds them on the starter's lower third, and `GraphicsPlayoutService
 question, `title` = "from {asker}"; Headline: `name` = "name · location". Text is clipped to 256 UTF-8 bytes with an ellipsis (the
 compatibility lower third's field limit; Mukana questions run to 279 characters).
 
-To receive Office Hours questions, open Production Settings, enable the Mukana question feed, paste the attendee event link in **Mukana event link or feed URL**, and save. Restart if prompted. Drive Host can stay off and the scene presets can stay unassigned. In Studio, expand **Question approval** on the Q&A row, select **Approve**, then **Show**. When the row is already on Program, use **Update** after approving the next question.
+To receive Mukana questions, open Studio graphics, add a **Q&A question** row if needed, then select **Connect Mukana…** on its DATA card. Paste the event link and select **Connect**. The connection starts immediately and is remembered on this computer. In **Question approval**, select **Approve**, then **Show**. For a question already on Program, approve the next one and select **Update**. **Disconnect** returns a standalone row to its saved local queue. The OHG show engine is optional.
 
 
 **The engine supplies data; the row owns visibility** (`GraphicsPlayoutService.Feeds.cs`). Headline text is written into the row; on

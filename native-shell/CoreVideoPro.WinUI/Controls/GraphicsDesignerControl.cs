@@ -365,7 +365,7 @@ public sealed partial class GraphicsDesignerControl : UserControl
     {
         if (Visible && _attached is { DesignerPlaylistRowId: { } id } studio)
             _session?.RefreshQuestionSamples(studio.GraphicsLibrary.Document.Playlist.FirstOrDefault(r => r.Id == id),
-                studio.OhgShow is not null, studio.OhgShow is null ? null : studio.GraphicsPlayout.NextQuestion);
+                studio.UsesQuestionFeed, !studio.UsesQuestionFeed ? null : studio.GraphicsPlayout.NextQuestion);
     }
     // Changed accompanies every draft edit; PreviewChanged alone (clock text, a removed cue) only needs the lease,
     // so one edit refreshes once.

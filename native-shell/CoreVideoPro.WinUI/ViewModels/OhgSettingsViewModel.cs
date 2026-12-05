@@ -262,7 +262,7 @@ public sealed partial class OhgSettingsViewModel : ObservableObject
             SaveStatus = error ?? (_engineStartedAtLaunch
                 ? "Saved and applied"
                 : "Saved. Restart CoreVideo Pro to start the show engine.");
-            NeedsAppRestart = !_engineStartedAtLaunch;
+            NeedsAppRestart = !_engineStartedAtLaunch && error is null;
         }
         catch (Exception ex)
         {

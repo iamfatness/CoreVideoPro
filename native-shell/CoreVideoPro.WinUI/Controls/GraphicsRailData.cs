@@ -323,9 +323,9 @@ internal sealed partial class GraphicsRailData : UserControl
         }
         string signature;
         // Task 8.3: OHG on keeps the approval queue and its signature exactly as before; OHG off shows the row's local queue.
-        var ohg = studio.OhgShow is not null;
+        var ohg = studio.UsesQuestionFeed;
         if (row.Feed == GraphicsPlaylistRow.QuestionFeed)
-            signature = GraphicsRailQuestions.BodySignature(row, ohg, playout.NextQuestion, playout.ApprovedQuestions);
+            signature = GraphicsRailQuestions.BodySignature(row, ohg, playout.NextQuestion, playout.ApprovedQuestions) + "|" + studio.MukanaQuestions.Status;
         else if (row.DataBinding is { } b)
         {
             var source = library.Document.DataSources.FirstOrDefault(s => s.Id == b.SourceId);
@@ -336,6 +336,7 @@ internal sealed partial class GraphicsRailData : UserControl
         if (signature == card.BodySignature) return;
         card.BodySignature = signature;
         foreach (var child in card.Body.Children.Where(c => c is not FrameworkElement { Tag: "rail-data-countdown" or "rail-data-score" }).ToArray()) card.Body.Children.Remove(child);
+        if (row.Feed == GraphicsPlaylistRow.QuestionFeed) card.Body.Children.Add(MukanaConnection(studio));
         if (GraphicsRailQuestions.UsesLocalQueue(row, ohg))
         {
             card.Local ??= new LocalQuestionsView(Host, row);
@@ -344,6 +345,33 @@ internal sealed partial class GraphicsRailData : UserControl
         }
         else if (row.Feed == GraphicsPlaylistRow.QuestionFeed) card.Body.Children.Add(QuestionQueue(Host, row, () => _questionQueueExpanded, open => _questionQueueExpanded = open));
         else if (row.DataBinding is { } binding) card.Body.Children.Add(DataActions(Host, row, binding, library));
+    }
+
+    private Button MukanaConnection(StudioViewModel studio)
+    {
+        var source = studio.MukanaQuestions;
+        var button = GraphicsRailLook.Button(source.Endpoint is null ? "Connect Mukana…" : $"Mukana · {source.EventName}…");
+        button.HorizontalAlignment = HorizontalAlignment.Left;
+        button.Click += async (_, _) =>
+        {
+            var input = new TextBox { Header = "Mukana event link", PlaceholderText = "Paste your event link", Text = source.Endpoint?.AbsoluteUri ?? "" };
+            var feedback = new TextBlock { TextWrapping = TextWrapping.Wrap };
+            var panel = new StackPanel { Spacing = 8 }; panel.Children.Add(input); panel.Children.Add(feedback);
+            var dialog = new ContentDialog { XamlRoot = XamlRoot, Title = "Mukana questions", Content = panel,
+                PrimaryButtonText = "Connect", CloseButtonText = "Cancel", SecondaryButtonText = source.Endpoint is null ? "" : "Disconnect" };
+            dialog.PrimaryButtonClick += (_, args) => {
+                try { source.Connect(input.Text); }
+                catch (Exception ex) when (ex is ArgumentException or IOException or UnauthorizedAccessException or InvalidOperationException)
+                { args.Cancel = true; feedback.Text = ex.Message; }
+            };
+            dialog.SecondaryButtonClick += (_, args) => {
+                try { source.Disconnect(); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
+                { args.Cancel = true; feedback.Text = ex.Message; }
+            };
+            await dialog.ShowAsync();
+        };
+        return button;
     }
 
     /// <summary>The Q&amp;A approval queue (moved from the old rail): Mukana offers the question that is up; the operator approves it onto the row or skips it. Approve never shows anything.</summary>
@@ -362,8 +390,10 @@ internal sealed partial class GraphicsRailData : UserControl
         expander.Collapsed += (_, _) => setExpanded(false);
         var body = new StackPanel { Spacing = 6 };
         body.Children.Add(new TextBlock { Text = $"Approved this session: {playout.ApprovedQuestions}", FontSize = 11, Foreground = StudioBrushes.Muted });
+        if (studio.MukanaQuestions.Endpoint is not null)
+            body.Children.Add(new TextBlock { Text = studio.MukanaQuestions.Status, TextWrapping = TextWrapping.Wrap, Foreground = StudioBrushes.Muted });
         if (next is null)
-            body.Children.Add(new TextBlock { Text = "No question waiting. The next question the show engine has up appears here.", FontSize = 11, Foreground = StudioBrushes.Muted, TextWrapping = TextWrapping.Wrap });
+            body.Children.Add(new TextBlock { Text = "Waiting for the next Mukana question.", FontSize = 11, Foreground = StudioBrushes.Muted, TextWrapping = TextWrapping.Wrap });
         else
         {
             body.Children.Add(new TextBlock { Text = next.Text, Tag = "next-question", FontSize = 12, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Foreground = StudioBrushes.Text, TextWrapping = TextWrapping.Wrap });
@@ -388,7 +418,9 @@ internal sealed partial class GraphicsRailData : UserControl
         ToolTipService.SetToolTip(approve, "Puts the question on this row. It does not show it: press Show when ready. On air, Update puts it on Program.");
         Make("Skip", "Skip question", next is not null, () => { playout.SkipQuestion(); return Task.CompletedTask; });
         // The existing OHG action: ask the engine to poll Mukana now (only when the show engine is running).
-        if (studio.OhgShow is { } ohg)
+        if (studio.MukanaQuestions.Endpoint is not null)
+            Make("Sync", "Sync Mukana now", true, () => { studio.MukanaQuestions.Refresh(); return Task.CompletedTask; });
+        else if (studio.OhgShow is { } ohg)
             Make("Sync", "Sync Mukana now", true, () => ohg.MukanaSyncCommand.ExecuteAsync(null));
         body.Children.Add(buttons);
         var rehearse = RehearseButton(host, row);

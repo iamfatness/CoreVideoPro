@@ -85,7 +85,7 @@ public sealed partial class GraphicsPlayoutControl
         var key = $"{row.Id}:{row.Kind}:{row.Feed}:{row.Name}:{row.Hotkey}:{row.PlayOutAfterMs}:{row.FollowSources}:{row.TemplateId}:{row.HasVariants}:{row.Clock?.Mode}:{row.Clock?.DurationSeconds}:{CurrentText(row)}:{(IsManage ? $"{index}/{count}" : "")}|" +
             string.Join('|', guests.Select(e => $"{e.SourceId}:{e.Label}:{e.Title}:{e.SourceId == subject}"));
         if (row.Feed == GraphicsPlaylistRow.QuestionFeed)
-            key += $"|q:{playout.NextQuestion?.Text}\u001f{playout.NextQuestion?.Title}|{playout.ApprovedQuestions}|{_attached?.OhgShow is not null}";
+            key += $"|q:{playout.NextQuestion?.Text}\u001f{playout.NextQuestion?.Title}|{playout.ApprovedQuestions}|{_attached?.UsesQuestionFeed == true}";
         return key;
     }
 

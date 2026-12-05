@@ -346,7 +346,7 @@ public sealed partial class GraphicsPlayoutControl : UserControl, IEditRevealSur
         _addWeb.IsEnabled = !libraryBusy; _addCaption.IsEnabled = !libraryBusy && rows.All(r => r.Kind != GraphicsPlaylistRow.Caption);
         _addTileNames.IsEnabled = !libraryBusy && rows.All(r => r.Kind != GraphicsPlaylistRow.TileNames);
         _addQuestion.IsEnabled = GraphicsManageAdd.QuestionEnabled(rows, libraryBusy); _addCrawl.IsEnabled = !libraryBusy;
-        var questionTip = _addQuestion.IsEnabled || libraryBusy ? GraphicsManageAdd.QuestionTip(studio.OhgShow is not null) : GraphicsManageAdd.QuestionExists;
+        var questionTip = _addQuestion.IsEnabled || libraryBusy ? GraphicsManageAdd.QuestionTip(studio.UsesQuestionFeed) : GraphicsManageAdd.QuestionExists;
         if (ToolTipService.GetToolTip(_addQuestion) as string != questionTip) ToolTipService.SetToolTip(_addQuestion, questionTip); // written only when it changes
         SyncMigrationNotice(studio); SyncLayoutReferences(studio); SyncSceneTieOffer(studio);
         var hasOperatorRows = GraphicsWorkspaceLibrary.HasOperatorRows(rows);

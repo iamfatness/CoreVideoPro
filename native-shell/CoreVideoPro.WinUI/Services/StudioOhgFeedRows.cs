@@ -12,7 +12,7 @@ internal sealed class StudioOhgFeedRows(StudioViewModel studio) : IOhgFeedRows
     {
         var show = new OhgShowViewModel(new BridgeOhgActionInvoker(bridge), dispatch,
             () => bridge.Latest, () => bridge.Health, OhgSnapshotProjection.LookOptionsFromEngine(config.Engine),
-            config.Shell.DriveHost, (text, asker) => studio.GraphicsPlayout.OfferQuestion(GraphicsPlayoutService.QuestionFields(text, asker)));
+            config.Shell.DriveHost, (text, asker) => { if (studio.MukanaQuestions.Endpoint is null) studio.GraphicsPlayout.OfferQuestion(GraphicsPlayoutService.QuestionFields(text, asker)); });
         show.FeedRows = new StudioOhgFeedRows(studio);
         show.Attach(bridge);
         studio.OhgShow = show;

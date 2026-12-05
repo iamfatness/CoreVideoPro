@@ -13,6 +13,12 @@ namespace CoreVideoPro.WinUI.ViewModels;
 public sealed partial class StudioViewModel
 {
     private GraphicsPlayoutService? _graphicsPlayout;
+    private MukanaQuestionSource? _mukanaQuestions;
+    internal MukanaQuestionSource MukanaQuestions => _mukanaQuestions ??= new(question =>
+        GraphicsPlayout.OfferQuestion(GraphicsPlayoutService.FeedFields(question?.Text ?? "", question?.Title ?? "")),
+        () => OnPropertyChanged(nameof(GraphicsPlayoutStatus)));
+    internal bool UsesQuestionFeed => _mukanaQuestions?.Endpoint is not null || OhgShow is not null;
+
     private string _guestEntriesSignature = "";
 
     /// <summary>The bridge's last typed core snapshot, for refusal detail only (never for decisions).</summary>
@@ -42,7 +48,7 @@ public sealed partial class StudioViewModel
             // P1 Task 11: Web page and Caption rows reach Program through the existing DSK key set and caption cue path.
             BrowserAir = new BrowserOverlayAirAdapter(this), CaptionAir = new CaptionAirAdapter(this),
             // Task 8.3: without the OHG show engine the Q&A row runs from its local question queue (every Show and Cue funnels through it).
-            LocalQuestions = () => OhgShow is null
+            LocalQuestions = () => !UsesQuestionFeed
         };
         service.ProgramShowsZoomWindow = ProgramRoutesAZoomWindow;
         service.RetireLegacyNameLine = RetireLegacyNameLineAsync;
