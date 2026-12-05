@@ -79,6 +79,10 @@ been qualified again.
 
 ## [Unreleased]
 
+## [1.3.4] - 2026-12-05
+
+- Keep the full Participant names label readable in the 300-pixel Studio rail. Includes the recorder and graphics updates listed under 1.3.3.
+
 ## [1.3.3] - 2026-12-05
 
 - Stopping a Windows ISO recording saves Program cuts.fcpxml beside the media. Full-screen shots link to their camera ISOs, composites keep the Program picture, and the Program mix spans the edit.
