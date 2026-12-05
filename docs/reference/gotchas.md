@@ -34,12 +34,9 @@ _Moved verbatim from `CLAUDE.md` (#737). Paths are relative to the repo root._
   With no rendering params set, D2D took gamma and grayscale contrast from the PC's ClearType
   tuning (`HKCU/Software/Microsoft/Avalon.Graphics/DISPLAYn`), so on-air text weight varied by
   customer PC. `CompositorOverlayRaster.cpp` now pins grayscale params (gamma 2.2, enhanced contrast 0.5,
-  grayscale enhanced contrast 1.0). `CoreTextOverlayRaster.mm` draws text unsmoothed into an
-  offscreen layer and lifts coverage with `a*(k+1)/(a*k+1)`, k = the same 1.0
-  (`kWindowsTextGrayscaleContrast`). Line breaks and positions already matched; only edge coverage
-  differed (mean edge alpha 177 on Windows vs 120 on Mac). Changing either constant means regenerating
-  `contracts/graphics-raster-reference.json` and the Mac goldens, and rerunning
-  `GraphicsRasterParity.MacMatchesWindowsReference`.
+  grayscale enhanced contrast 1.0). The Metal compositor applies the corresponding encoded-target
+  model to an unsmoothed Core Text mask. If the pinned Windows settings change, regenerate the
+  Windows reference and Mac goldens, then rerun `GraphicsRasterParity.MacMatchesWindowsReference`.
   Baselines are snapped too: D2D's `DrawTextLayout` (no `D2D1_DRAW_TEXT_OPTIONS_NO_SNAP`) rounds each
   line's baseline to the nearest device pixel, so the Mac rounds the fill's baseline the same way. Outlines
   and shadows go through a custom text renderer with `IsPixelSnappingDisabled = TRUE` and stay unsnapped
