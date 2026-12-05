@@ -79,6 +79,11 @@ been qualified again.
 
 ## [Unreleased]
 
+## [1.3.3] - 2026-12-04
+
+- Resize an audience question card independently of its type size and check the current and waiting questions for clipping.
+- Publish operator fields, rehearse copy and motion over the Preview scene, and save the graphic to its originating playlist row.
+
 ## [1.3.2] - 2026-12-04
 
 Windows.
