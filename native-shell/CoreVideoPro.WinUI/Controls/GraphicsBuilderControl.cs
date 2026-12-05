@@ -201,9 +201,10 @@ public sealed partial class GraphicsBuilderControl : UserControl
         _typeface.SelectionChanged += (_, _) => { if (!_loading && _typeface.SelectedIndex >= 0 && _session?.Draft is { } d) { _session.SetStyle(d.Style with { FontFamily = GraphicsBuilder.TypefaceChoices[_typeface.SelectedIndex] }); _dirty = true; RefreshSaveButton(); } };
         _nameSize.ValueChanged += (_, _) => { if (!_loading && _session?.Draft is { } d && Math.Abs(d.Style.NameSize - _nameSize.Value) >= 1) { _session.SetStyle(d.Style with { NameSize = Math.Round(_nameSize.Value) }); _dirty = true; RefreshSaveButton(); } };
         _titleSize.ValueChanged += (_, _) => { if (!_loading && _session?.Draft is { } d && Math.Abs(d.Style.TitleSize - _titleSize.Value) >= 1) { _session.SetStyle(d.Style with { TitleSize = Math.Round(_titleSize.Value) }); _dirty = true; RefreshSaveButton(); } };
-        _anchor.SelectionChanged += (_, _) => { if (!_loading && _anchor.SelectedIndex >= 0 && _session?.Draft is not null && EffectivePlacement() is { } p) { _session.SetPlacement(p with { Anchor = GraphicsBuilder.AnchorChoices[_anchor.SelectedIndex].Id }); _dirty = true; RefreshSaveButton(); } };
-        _scale.ValueChanged += (_, _) => { if (!_loading && _session?.Draft is not null && EffectivePlacement() is { } p) { _session.SetPlacement(p with { Scale = Math.Round(_scale.Value / 100, 2) }); _dirty = true; RefreshSaveButton(); } };
-        _resetPlacement.Click += (_, _) => { if (_session?.Draft is not null) { _session.SetPlacement(_session.Template?.DefaultPlacement); _dirty = true; RefreshPlacementControls(); RefreshSaveButton(); } };
+        _canvas.GestureEnded += (_, _) => SnapToSafeArea();
+        _anchor.SelectionChanged += (_, _) => { if (!_loading && _anchor.SelectedIndex >= 0 && _session?.Draft is not null && EffectivePlacement() is { } p) { _session.SetPlacement(p with { Anchor = GraphicsBuilder.AnchorChoices[_anchor.SelectedIndex].Id }); SnapToSafeArea(); _dirty = true; RefreshSaveButton(); } };
+        _scale.ValueChanged += (_, _) => { if (!_loading && _session?.Draft is not null && EffectivePlacement() is { } p) { _session.SetPlacement(p with { Scale = Math.Round(_scale.Value / 100, 2) }); SnapToSafeArea(); _dirty = true; RefreshSaveButton(); } };
+        _resetPlacement.Click += (_, _) => { if (_session?.Draft is not null) { _session.SetPlacement(_session.Template?.DefaultPlacement); SnapToSafeArea(); _dirty = true; RefreshPlacementControls(); RefreshSaveButton(); } };
         _motion.SelectionChanged += (_, _) => { if (!_loading) { _dirty = true; _speed.IsEnabled = SelectedMotionPreset != "cut" || _packMotion; RefreshSaveButton(); } };
         _speed.SelectionChanged += (_, _) => { if (!_loading) { _dirty = true; RefreshSaveButton(); } };
         _name.TextChanged += (_, _) => { if (!_loading) { _dirty = true; RefreshSaveButton(); } };
@@ -292,12 +293,12 @@ public sealed partial class GraphicsBuilderControl : UserControl
         else if (e.PropertyName == nameof(StudioViewModel.GraphicsDesignNotice) && _attached is { GraphicsDesignNotice.Length: > 0 } n) { _designStatus.Text = n.GraphicsDesignNotice; n.GraphicsDesignNotice = ""; RefreshDesigns(); }
         else if (e.PropertyName is nameof(StudioViewModel.ActiveTab) or nameof(StudioViewModel.IsOverlaysTab)) UpdatePreviewLease();
     }
-    private void OnSessionChanged(object? sender, EventArgs e) { RetryPendingRow(); SnapToSafeArea(); if (_hiddenRefresh.Defer()) return; RefreshAll(); RequestThumbnails(); UpdatePreviewLease(); }
+    private void OnSessionChanged(object? sender, EventArgs e) { RetryPendingRow(); if (_hiddenRefresh.Defer()) return; RefreshAll(); RequestThumbnails(); UpdatePreviewLease(); }
     // A palette change raises PreviewChanged: the cards re-render in the new palette (slice 11).
     private void OnPreviewChanged(object? sender, EventArgs e) { if (_hiddenRefresh.Defer()) return; RefreshForm(); RefreshLooks(); RequestThumbnails(); UpdatePreviewLease(); RefreshTransport(); }
     // While the Designer or the Cues & automation workspace is the visible surface this control is collapsed and suspended:
     // its cards, form and private preview are not on screen, so session edits (a Designer drag sends one per pointer move)
-    // only mark it stale. SnapToSafeArea still runs (it edits the draft). Shown again, it refreshes once.
+    // only mark it stale. Shown again, it refreshes once.
     private GraphicsHiddenRefresh _hiddenRefresh = null!;
     private void CatchUpAfterHidden() { if (_session is null) return; RefreshAll(); RefreshTransport(); RequestThumbnails(); UpdatePreviewLease(); }
     private void OnLibraryChanged(object? sender, EventArgs e) { RetryPendingRow(); RefreshYours(); RefreshDesigns(); }
@@ -450,7 +451,7 @@ public sealed partial class GraphicsBuilderControl : UserControl
                 if (GraphicsTileNamesEdits.TemplateRefusal(existing, template) is { } tileRefusal) { _status.Text = tileRefusal; return; }
                 var variants = Kind.Family == "lower-third" ? GraphicsBuilder.ParseNamesList(_names.Text, existing?.Variants, NamesVariableIds()) : [];
                 // Safe area on: the saved placement is inside graphics-safe whatever the drag did (spec 5). Never for a plate (it sits in a tile).
-                if (!TileMode && template.Pack is not null && _safeArea.IsChecked == true && GraphicsBuilder.SnapsToSafeArea(template) && draft.Placement is { IsValid: true } placed) {
+                if ((existing is null || !Equals(_session.OriginalPlacement, draft.Placement)) && !TileMode && template.Pack is not null && _safeArea.IsChecked == true && GraphicsBuilder.SnapsToSafeArea(template) && draft.Placement is { IsValid: true } placed) {
                     var (w, h) = GraphicsBuilder.BoundsOf(template);
                     draft = draft with { Placement = GraphicsBuilder.ClampToSafeArea(placed, w, h) };
                 }

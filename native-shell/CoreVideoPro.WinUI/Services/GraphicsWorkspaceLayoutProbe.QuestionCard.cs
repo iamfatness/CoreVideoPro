@@ -66,6 +66,7 @@ internal static partial class GraphicsWorkspaceLayoutProbe
             var height = Box("DesignerGraphicHeight");
             Require((width.Value, height.Value) == (971, 339), "Editor did not read the Studio Hour graphic's authored size");
             var placement = session.Draft!.Placement;
+            Require(Equals(placement, row.Placement), "Opening a shipped question changed its saved placement.");
             Button Sample(string id) => Descendants(designer).OfType<Button>().Single(b => AutomationProperties.GetAutomationId(b) == id);
             void RequireValidPreview() => Require(session.PreviewValidation.Length == 0 &&
                 session.Preview!.Fields.GetProperty("label").GetString() == "Your questions",
@@ -140,7 +141,7 @@ internal static partial class GraphicsWorkspaceLayoutProbe
                 saved.Questions?.Items.Count == 3 && saved.Questions.Current?.Text == question && saved.Questions.Waiting.Select(q => q.Text).SequenceEqual([waiting, "Why?"]) &&
                 !saved.Fields.ContainsKey("label") && saved.Fields["name"].GetString() == question &&
                 Body(installed.Definition!.Value).GetProperty("width").GetDouble() == body.GetProperty("width").GetDouble(),
-                "Saving the reshaped question changed the queue, row controls, or installed dimensions");
+                $"Saving the reshaped question changed the row: slot={saved.Slot}, hotkey={saved.Hotkey}, placement={saved.Placement}, expected={row.Placement}, fields={string.Join(",",saved.Fields.Keys)}, queue={saved.Questions?.Items.Count}, width={Body(installed.Definition!.Value).GetProperty("width")} expected={body.GetProperty("width")}");
             await File.WriteAllTextAsync(Path.Combine(directory, "question-card-saved.json"), installed.Definition.Value.GetRawText());
             await File.WriteAllTextAsync(Path.Combine(directory, "question-card-fields.json"), JsonSerializer.Serialize(saved.Fields));
             await File.WriteAllTextAsync(Path.Combine(directory, "question-card-placement.json"), JsonSerializer.Serialize(saved.Placement, new JsonSerializerOptions(JsonSerializerDefaults.Web)));
