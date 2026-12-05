@@ -142,7 +142,7 @@ internal static class EditNavigationProbe
         Require(await Settles(() => manageFlyout.IsOpen), "manage-row-has-the-row-menu: the menu did not open");
         var manageTexts = manageFlyout.Items.OfType<MenuFlyoutItemBase>().Select(i => (i as MenuFlyoutItem)?.Text ?? (i as MenuFlyoutSubItem)?.Text ?? "").Where(t => t.Length > 0).ToList();
         var expectedTexts = ContextMenuKeys.AssignAccessKeys(GraphicsRowMenuBuilder.BuildItems(studio.GraphicsPlayout.Row("edit-row-b")!,
-            false, false, false, studio.GraphicsDesignForRow(studio.GraphicsPlayout.Row("edit-row-b")!)?.DesignId, scenes: studio.GraphicsTieScenes)).Where(i => !i.Separator).Select(i => i.DisplayText).ToList();
+            false, false, false, studio.GraphicsDesignForRow(studio.GraphicsPlayout.Row("edit-row-b")!)?.DesignId, scenes: studio.GraphicsTieScenes, canRehearse: studio.CanRehearseRow(studio.GraphicsPlayout.Row("edit-row-b")!))).Where(i => !i.Separator).Select(i => i.DisplayText).ToList();
         Require(manageTexts.SequenceEqual(expectedTexts) && manageTexts.Any(t => t.StartsWith("Edit text", StringComparison.Ordinal)) && manageTexts.Any(t => t.StartsWith("Remove", StringComparison.Ordinal)),
             "manage-row-has-the-row-menu: items " + string.Join(" | ", manageTexts) + " expected " + string.Join(" | ", expectedTexts));
         Require(manageFlyout.Items.All(i => i.KeyboardAccelerators.Count == 0 && (i is MenuFlyoutSeparator || i.AccessKey.Length == 1)), "manage-row-has-the-row-menu: access key or accelerator rule broken");

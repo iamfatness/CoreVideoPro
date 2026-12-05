@@ -36,7 +36,8 @@ internal static partial class GraphicsWorkspaceLayoutProbe
             Slot = GraphicsSlots.LowerThird, Hotkey = "F8", TemplateId = template.TemplateId, TemplateVersion = template.TemplateVersion,
             Placement = new() { Anchor = "lower-left", X = 64, Y = -40, Scale = 1 },
             Fields = new Dictionary<string, JsonElement> { ["name"] = JsonSerializer.SerializeToElement(question), ["title"] = JsonSerializer.SerializeToElement("From Avery") },
-            Questions = new() { CurrentId = "first", Items = [new() { Id = "first", Text = question, Asker = "Avery" }, new() { Id = "next", Text = waiting, Asker = "Sam" }] }
+            Questions = new() { CurrentId = "first", Items = [new() { Id = "first", Text = question, Asker = "Avery" },
+                new() { Id = "next", Text = waiting, Asker = "Sam" }, new() { Id = "short", Text = "Why?", Asker = "Avery" }] }
         };
         studio.GraphicsDesignCoreForProbe = (core.InvokeAsync, () => core.State);
         try {
@@ -74,6 +75,7 @@ internal static partial class GraphicsWorkspaceLayoutProbe
                 RequireValidPreview();
             }
             await CheckSamples();
+            await CheckQueueFitDialogAsync(page, studio, designer, row, waiting, checks, directory);
             var before = session.TemplateDocument!;
             await File.WriteAllTextAsync(Path.Combine(directory, "question-card-before.json"), before.Manifest);
             width.Value = 1700;
@@ -126,7 +128,7 @@ internal static partial class GraphicsWorkspaceLayoutProbe
             var saved = library.Document.Playlist.Single();
             var installed = core.State.Templates.Single(t => t.TemplateId == saved.TemplateId && t.TemplateVersion == saved.TemplateVersion);
             Require(saved.Feed == row.Feed && saved.Slot == row.Slot && saved.Hotkey == row.Hotkey && Equals(saved.Placement, row.Placement) &&
-                saved.Questions?.Items.Count == 2 && saved.Questions.Current?.Text == question && saved.Questions.Waiting.Single().Text == waiting &&
+                saved.Questions?.Items.Count == 3 && saved.Questions.Current?.Text == question && saved.Questions.Waiting.Select(q => q.Text).SequenceEqual([waiting, "Why?"]) &&
                 !saved.Fields.ContainsKey("label") && saved.Fields["name"].GetString() == question &&
                 Body(installed.Definition!.Value).GetProperty("width").GetDouble() == body.GetProperty("width").GetDouble(),
                 "Saving the reshaped question changed the queue, row controls, or installed dimensions");

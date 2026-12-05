@@ -125,6 +125,14 @@ class GradePreviewController {
         if (!prepareDraft) return false;
         draftInput = graphics;
       }
+      if (const auto* replace = preview->get("rehearsalReplace"); replace && !replace->isNull()) {
+        if (!draftInput || !replace->isArray() || replace->asArray().size() > 64) return false;
+        auto& ids = demand.rehearsalReplace.emplace();
+        for (const auto& value : replace->asArray()) {
+          if (!value.isString() || value.asString().empty() || value.asString().size() > 128) return false;
+          ids.push_back(value.asString());
+        }
+      }
       if (const auto* graphics = preview->get("graphics")) {
         if (const auto* play = graphics->get("play"); play && !play->isNull())
           demand.playMode = play->getString("mode");
@@ -240,16 +248,18 @@ class GradePreviewController {
   // core lock held, off the render thread, right after promote() admits.
   bool submitAuthored(modules::ICompositor& compositor, Clock::time_point now) {
     if (active_.empty() || !std::all_of(active_.begin(), active_.end(), [](const auto& entry) {
-          return entry.second.authored && entry.second.demand.lowerThirdPreview.has_value(); })) return false;
+          return entry.second.authored && entry.second.demand.lowerThirdPreview.has_value() &&
+              !entry.second.demand.rehearsalReplace; })) return false;
     compositor.submitGradePreviews(buildRequest(lastSequence_ + 1, now));
     submitted_ = true;
     return true;
   }
 
   void tick(const std::vector<modules::VideoFrame>& frames, modules::ICompositor& compositor,
-            int64_t sequence, Clock::time_point now = Clock::now()) {
+            int64_t sequence, Clock::time_point now = Clock::now(),
+            const std::function<modules::CompositorRenderPlan()>& rehearsalScene = {}) {
     const bool playing = std::any_of(active_.begin(), active_.end(), [](const auto& entry) {
-      return !entry.second.demand.playMode.empty();
+      return !entry.second.demand.playMode.empty() || entry.second.demand.rehearsalReplace.has_value();
     });
     if (!inFlight(now) && now - lastTick_ < (playing ? PlayInterval : Interval)) return;
     lastTick_ = now;
@@ -258,8 +268,18 @@ class GradePreviewController {
     }
     if (active_.empty() && !submitted_) return;
     auto request = buildRequest(sequence, now);
+    if (rehearsalScene && std::any_of(request.gradePreviews.begin(), request.gradePreviews.end(),
+            [](const auto& demand) { return demand.rehearsalReplace.has_value(); })) {
+      request.previewPlan = rehearsalScene();
+      request.previewActive = !request.previewPlan.sceneId.empty() && request.previewPlan.sceneId != "unloaded";
+    }
     for (const auto& frame : frames) {
-      if (std::any_of(request.gradePreviews.begin(), request.gradePreviews.end(),
+      const bool routed = request.previewActive && std::any_of(request.previewPlan.layers.begin(), request.previewPlan.layers.end(),
+          [&](const auto& layer) {
+            return layer.participantId == frame.participantId || layer.sourceId == frame.participantId ||
+                (!layer.mediaAssetId.empty() && "media:" + layer.mediaAssetId == frame.participantId);
+          });
+      if (routed || std::any_of(request.gradePreviews.begin(), request.gradePreviews.end(),
           [&](const auto& demand) { return demand.sourceId == frame.participantId; })) request.frames.push_back(frame);
     }
     compositor.submitGradePreviews(std::move(request));

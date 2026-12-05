@@ -313,6 +313,7 @@ public sealed class GraphicsDesignWorkflow
     private static NativeGraphicsScratch Stamped(NativeGraphicsScratch document, GraphicsDesign design)
     {
         var manifest = JsonNode.Parse(document.Manifest)!.AsObject();
+        GraphicsOperatorFields.PrepareNewDesign(manifest, GraphicsOperatorFields.IsQuestionLook(manifest["templateId"]?.ToString() ?? ""));
         manifest["templateId"] = design.TemplateId; manifest["templateVersion"] = design.TemplateVersion; manifest["name"] = design.Name;
         return NativeGraphicsScratch.From(JsonSerializer.SerializeToElement(manifest));
     }

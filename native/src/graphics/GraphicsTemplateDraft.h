@@ -16,11 +16,11 @@ class GraphicsTemplateDraft {
   struct Publication { std::string key,error; std::shared_ptr<const GraphicsTemplate> definition; rpc::Json layout; double compileMs=0; };
   GraphicsTemplateDraft()=default;
   ~GraphicsTemplateDraft();
-  bool submit(std::string manifest,const std::string& expectedHash,std::shared_ptr<const GraphicsTemplate> parent,std::string& key,rpc::Json fields = {},rpc::Json brand = {},std::string packageRoot = {}, bool* busy = nullptr);
+  bool submit(std::string manifest,const std::string& expectedHash,std::shared_ptr<const GraphicsTemplate> parent,std::string& key,rpc::Json fields = {},rpc::Json brand = {},std::string packageRoot = {}, bool* busy = nullptr, rpc::Json fitCheck = {}, std::optional<GraphicsPlacement> fitPlacement = {});
   std::shared_ptr<const Publication> poll() const { return std::atomic_load(&publication_); }
  private:
   friend struct GraphicsTemplateDraftTestAccess;
-  struct Request { std::string manifest,expectedHash,key,packageRoot; std::shared_ptr<const GraphicsTemplate> parent; rpc::Json fields,brand; };
+  struct Request { std::string manifest,expectedHash,key,packageRoot; std::shared_ptr<const GraphicsTemplate> parent; rpc::Json fields,brand,fitCheck; std::optional<GraphicsPlacement> fitPlacement; };
   void run();
   std::mutex mutex_; std::condition_variable wake_; std::thread worker_;
   std::shared_ptr<const Request> pending_; std::string wanted_; bool stopping_=false;

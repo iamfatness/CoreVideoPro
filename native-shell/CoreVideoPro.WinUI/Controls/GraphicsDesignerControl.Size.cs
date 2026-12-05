@@ -40,6 +40,8 @@ public sealed partial class GraphicsDesignerControl
         _editFrame.Unchecked += (_, _) => _canvas.EditFrame = false;
         _graphicSize.Children.Add(header);
         _graphicSize.Children.Add(Columns([_graphicWidth, _graphicHeight], [1, 1]));
+        _inspectorQueueCheck = BuildQueueCheckButton();
+        _graphicSize.Children.Add(_inspectorQueueCheck);
         _graphicWidth.ValueChanged += (_, args) => ChangeGraphicSize(args.NewValue, true);
         _graphicHeight.ValueChanged += (_, args) => ChangeGraphicSize(args.NewValue, false);
         return _graphicSize;
@@ -53,6 +55,8 @@ public sealed partial class GraphicsDesignerControl
             _size = document is null ? null : GraphicsTemplateEditor.GraphicSize(document);
         }
         _graphicSize.Visibility = _size.HasValue ? Visibility.Visible : Visibility.Collapsed;
+        if (_inspectorQueueCheck is not null)
+            _inspectorQueueCheck.Visibility = _session?.HasQuestionSamples == true ? Visibility.Visible : Visibility.Collapsed;
         _editFrame.IsEnabled = _graphicWidth.IsEnabled = _graphicHeight.IsEnabled = CanEdit && _session?.CompareOriginal == false;
         if (_size is { } size) {
             if (_graphicWidth.Value != size.Width) _graphicWidth.Value = size.Width;

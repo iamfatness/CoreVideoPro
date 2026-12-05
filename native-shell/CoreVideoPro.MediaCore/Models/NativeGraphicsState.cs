@@ -656,6 +656,7 @@ public sealed record NativeGraphicsAuthoringInput
 }
 public sealed record NativeGraphicsLayout
 {
+    public GraphicsFitReceipt? FitCheck { get; init; }
     public double Width { get; init; }
     public double Height { get; init; }
     public IReadOnlyList<NativeGraphicsNodeGeometry> Nodes { get; init; } = [];

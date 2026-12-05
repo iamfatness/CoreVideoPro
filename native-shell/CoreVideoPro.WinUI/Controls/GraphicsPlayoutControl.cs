@@ -867,7 +867,7 @@ public sealed partial class GraphicsPlayoutControl : UserControl, IEditRevealSur
         var cued = GraphicsRailCues.CuedIds(strip, rowId).Count > 0;
         var tied = !cued && strip.OnPreview.Any(i => i.RowId == rowId && i.WithScene);
         return GraphicsRowMenuBuilder.BuildItems(row, studio.GraphicsPlayout.ToggleUp(rowId).Count > 0, cued, studio.GraphicsPlayout.RowDirtyOnAir(rowId),
-            studio.GraphicsDesignForRow(row)?.DesignId, studio.GraphicsPlayout.DefaultSlot(row), studio.GraphicsTieScenes, tiedPreview: tied);
+            studio.GraphicsDesignForRow(row)?.DesignId, studio.GraphicsPlayout.DefaultSlot(row), studio.GraphicsTieScenes, tiedPreview: tied, canRehearse: studio.CanRehearseRow(row));
     }
 
     /// <summary>Runs a row menu item through the shared <see cref="ContextMenuDispatcher"/>. Edit text, the builder fallback of Edit
@@ -880,6 +880,11 @@ public sealed partial class GraphicsPlayoutControl : UserControl, IEditRevealSur
         {
             [GraphicsRowMenuBuilder.EditText] = _ => { Select(row.Id); return Task.CompletedTask; },
             [GraphicsRowMenuBuilder.EditDesign] = _ => { studio.OpenGraphicInDesign(row.Id); return Task.CompletedTask; },
+            [GraphicsRowMenuBuilder.Rehearse] = async _ => {
+                await FlushRowTextAsync();
+                Select(row.Id);
+                if (await studio.OpenRowRehearsalAsync(row.Id) is { } refusal) _status.Text = refusal;
+            },
             [GraphicsRowMenuBuilder.Duplicate] = _ => DuplicateRowAsync(row),
             [GraphicsRowMenuBuilder.Export] = _ => ExportWithPickerAsync(row.Id),
             [GraphicsRowMenuBuilder.Remove] = _ => RemoveRowAsync(row),
@@ -1045,13 +1050,17 @@ public sealed partial class GraphicsPlayoutControl : UserControl, IEditRevealSur
         var rowId = _selectedKey.Split('|')[0]; var sourceId = _selectedKey.Contains('|') ? _selectedKey[(rowId.Length + 1)..] : "";
         var row = rows.FirstOrDefault(r => r.Id == rowId);
         var entry = row is null ? null : sourceId.Length == 0 ? null : entries.FirstOrDefault(e => e.RowId == rowId && e.SourceId == sourceId);
-        var typeable = row is null ? [] : TypeableFields(row);
+        var schema = row is null ? [] : OperatorSchema(row);
+        var published = row is not null && UsePublishedForm(row, schema);
+        var typeable = row is null || published ? [] : TypeableFields(row);
         var columns = _library?.Document.SourceColumns ?? [];
         var mappedFields = row is not null && _attached is { } studio
             ? GraphicsRowFields.TemplateFieldsOf(row, studio.GraphicsWorkspace.State, studio.GraphicsLibrary.Document.Templates).Where(GraphicsMappedValues.Eligible).ToArray()
             : [];
-        var signature = row is null ? "no-row" : $"{row.Id}:{row.Kind}:{row.TemplateId}:{row.TemplateVersion}:{row.Name}:{row.Hotkey}:{row.PlayOutAfterMs}:{row.FollowSources}:{row.HasVariants}:{row.BrowserSourceId}:{TitleFieldKey(row)}:{(TitleFieldKey(row) is { } k ? FieldText(row, k) : "")}:{entry?.SourceId}:{entry?.Label}:{entry?.Title}:" +
+        var signature = row is null ? "no-row" : $"{row.Id}:{row.Kind}:{row.TemplateId}:{row.TemplateVersion}:{row.Name}:{row.Hotkey}:{row.PlayOutAfterMs}:{row.FollowSources}:{row.HasVariants}:{row.BrowserSourceId}:{TitleFieldKey(row)}:{(!published && TitleFieldKey(row) is { } k ? FieldText(row, k) : "")}:{entry?.SourceId}:{entry?.Label}:{entry?.Title}:" +
             string.Join('\u001f', typeable.Select(f => $"{f.Id}={f.Label}={f.MaxLength}"));
+        if (published && row is not null)
+            signature += "|published:" + string.Join('|', schema.Select(f => $"{f.Id}:{GraphicsOperatorFields.Visible(f)}:{GraphicsOperatorFields.Label(f, row.Feed == GraphicsPlaylistRow.QuestionFeed)}:{FieldSource(row, f.Id)}"));
         if (row is not null && mappedFields.Length > 0)
             signature += string.Join('|', columns.Select(c => $"{c.Id}:{c.Label}")) +
                 string.Join('|', mappedFields.Select(f => $"{f.Id}:{row.SourceMappings.GetValueOrDefault(f.Id)}"));
@@ -1071,11 +1080,13 @@ public sealed partial class GraphicsPlayoutControl : UserControl, IEditRevealSur
         // Variable values are not in the signature: a commit (Enter / LostFocus) must not rebuild the inspector under the
         // box being typed in. Boxes without focus show the row's current value instead.
         if (signature == _inspectorSignature) {
+            if (row is not null) _publishedForm?.SetValues(OperatorValues(row, entry));
             if (row is not null) foreach (var (boxRow, key, box) in _fieldBoxes)
                 if (boxRow == row.Id && box.FocusState == FocusState.Unfocused && box.Text != FieldText(row, key)) { _loading = true; try { box.Text = FieldText(row, key); } finally { _loading = false; } }
             return;
         }
         _ = _rowText.Flush(); // text typed in a box about to be removed still lands on its row
+        _publishedForm = null;
         _inspectorSignature = signature; _inspector.Children.Clear(); _fieldBoxes.Clear(); _dirtyTargets.Clear(); _editsNote = null; _loading = true;
         try {
             var editHeader = new Grid { ColumnSpacing = 8 };
@@ -1110,11 +1121,13 @@ public sealed partial class GraphicsPlayoutControl : UserControl, IEditRevealSur
                 _inspector.Children.Add(name);
             }
 
-            if (row.Kind == GraphicsPlaylistRow.Guest && row.FollowSources) {
+            if (published) {
+                _publishedForm = MakePublishedForm(row, entry, schema);
+                _inspector.Children.Add(_publishedForm);
+                foreach (var (key, box) in _publishedForm.TextInputs) _dirtyTargets.Add((id, key, box));
+            } else if (row.Kind == GraphicsPlaylistRow.Guest && row.FollowSources) {
                 var sourced = new TextBox { Header = "Title line", Text = entry?.Title ?? "", IsReadOnly = true, PlaceholderText = "From the Sources page" };
                 _dirtyTargets.Add((id, "title", sourced)); _inspector.Children.Add(sourced);
-                var edit = StudioBrushes.GhostButton("Edit names in Sources →"); edit.HorizontalAlignment = HorizontalAlignment.Stretch;
-                edit.Click += (_, _) => { if (_attached is { } s) s.ActiveTab = StudioTab.Sources; }; _inspector.Children.Add(edit);
             } else if (TitleFieldKey(row) is { } key) {
                 var title = new TextBox { Header = "Title line", Text = FieldText(row, key), MaxLength = 512 };
                 void CommitTitle() { if (!_loading && title.Text != FieldText(row, key)) _ = SaveRowAsync(id, r => WithField(r, key, title.Text)); }
@@ -1139,6 +1152,10 @@ public sealed partial class GraphicsPlayoutControl : UserControl, IEditRevealSur
                 _inspector.Children.Add(box);
             }
 
+            if (row.Kind == GraphicsPlaylistRow.Guest && row.FollowSources) {
+                var edit = StudioBrushes.GhostButton("Edit names in Sources →"); edit.HorizontalAlignment = HorizontalAlignment.Stretch;
+                edit.Click += (_, _) => { if (_attached is { } s) s.ActiveTab = StudioTab.Inputs; }; _inspector.Children.Add(edit);
+            }
             if (full && row.Kind == GraphicsPlaylistRow.Guest) {
                 var follow = new ToggleSwitch { Header = "From Sources", IsOn = row.FollowSources, OnContent = "Names and titles follow the Sources page", OffContent = "Uses this row's own text" };
                 follow.Toggled += (_, _) => { if (!_loading && follow.IsOn != row.FollowSources) _ = SaveRowAsync(id, r => r with { FollowSources = follow.IsOn }); };

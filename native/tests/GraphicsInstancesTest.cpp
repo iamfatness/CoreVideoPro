@@ -45,6 +45,36 @@ TEST(GraphicsInstances, AuthoringPreviewUsesInstalledDefinitionWithoutCreatingOr
   invalid = draft; invalid["style"] = Json::Object{{"width", .8}}; EXPECT_FALSE(state.authoringPreview(invalid));
 }
 
+TEST(GraphicsInstances, PrivateQueueFitReturnsMatchingResultsAndLeavesPlayoutUntouched) {
+  GraphicsInstances state{"fit-test"};
+  const std::string token(32, 'b');
+  const auto items = Json::Array{Json::Object{{"text","Ada"},{"title","Host"}},
+      Json::Object{{"text",std::string(120,'W')},{"title","Host"}}};
+  auto draft = Json::Object{{"templateId","corporate-lower-third"},{"templateVersion",1},
+    {"fields",Json::Object{{"name","Current"},{"title",""}}},{"fitCheck",Json::Object{{"token",token},{"items",items}}}};
+  ASSERT_TRUE(state.authoringPreview(draft));
+  Json layout;
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  while (std::chrono::steady_clock::now() < deadline) {
+    state.observe(ProgramFrame{});
+    const auto* authoring = state.snapshot().get("authoring");
+    if (authoring && authoring->get("layout")) { layout = *authoring->get("layout"); break; }
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  const auto* result = layout.get("fitCheck");
+  ASSERT_TRUE(result);
+  EXPECT_EQ(token,result->getString("token"));
+  ASSERT_EQ(2u,result->get("items")->asArray().size());
+#if !COREVIDEO_STUB && COREVIDEO_ENABLE_DEV_ADAPTERS && COREVIDEO_WITH_D3D11
+  EXPECT_EQ("fits", result->get("items")->asArray()[0].getString("text"));
+  EXPECT_EQ("clips",result->get("items")->asArray()[1].getString("text"));
+#endif
+  EXPECT_TRUE(state.snapshot().get("instances")->asArray().empty());
+  EXPECT_FALSE(state.hasCue());
+  draft["fitCheck"] = Json::Object{{"token",token},{"items",Json::Array(202,items[0])}};
+  EXPECT_FALSE(state.authoringPreview(draft));
+}
+
 TEST(GraphicsInstances, TypedExactEntryScientificNumbersReachTheNativeCommandWithoutWireLoss) {
   GraphicsInstances state{"test-core"};
   const auto command = Json::parse(R"({"type":"graphics-instance-create","graphics":{"schemaVersion":1e0,
@@ -228,6 +258,27 @@ TEST(GraphicsInstances, CueDoesNotAffectProgramAndShowWaitsForCompletePreparatio
   ASSERT_EQ(1u, plan.layers.size());
   EXPECT_EQ("Guest", plan.layers[0].overlay.title);
   EXPECT_EQ("Engineer", plan.layers[0].overlay.org);
+}
+
+TEST(GraphicsInstances, RehearsalCarriesLiveRowOntoPreviewShotWithoutCueingIt) {
+  double now = 100;
+  GraphicsInstances state{"test-core", [&] { return now; }};
+  ASSERT_TRUE(create(state));
+  ready(state, 1);
+  ASSERT_TRUE(state.apply(request("graphics-instance-trigger", {{"action","show"}})));
+  ProgramFrame drawn; drawn.frameNumber = 10;
+  drawn.graphicsFacts.push_back({"featured",1,"draw-submitted",""});
+  state.observe(drawn);
+  now += 1000;
+  auto saved = state.snapshot().stringify();
+  CompositorRenderPlan rehearsal; rehearsal.sceneId = "panel";
+  state.append(rehearsal, true, {}, GraphicsInstances::ScopePass::Rehearsal);
+  ASSERT_EQ(1u, rehearsal.layers.size());
+  EXPECT_EQ(std::string("featured"), rehearsal.layers.front().graphicsInstanceId);
+  CompositorRenderPlan ordinary; ordinary.sceneId = "panel";
+  state.append(ordinary, true);
+  EXPECT_TRUE(ordinary.layers.empty());
+  EXPECT_EQ(saved, state.snapshot().stringify());
 }
 
 TEST(GraphicsInstances, DraftAndAtomicProgramUpdateKeepIndependentRevisions) {

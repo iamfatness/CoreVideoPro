@@ -1397,6 +1397,9 @@ struct GradePreviewDemand {
   // Template-time elapsed: wall time since Play times playSpeed (animations.speed).
   double playElapsedMs = 0;
   double playSpeed = 1;
+  // Present only on the private graphics monitor. The row's exact live instance IDs
+  // are replaced by the draft in the monitor copy of the Preview scene.
+  std::optional<std::vector<std::string>> rehearsalReplace;
 };
 struct GradePreviewSurface {
   GradePreviewDemand demand;

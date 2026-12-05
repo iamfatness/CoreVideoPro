@@ -192,6 +192,14 @@ public sealed class GraphicsDesignerSmoothnessTests
         session.SetField("name", JsonSerializer.SerializeToElement("Edited question?"));
         var edited = session.Draft;
         string Field(string name) => session.Preview!.Fields.GetProperty(name).GetString()!;
+        var copies = session.QuestionFitCopies();
+        Assert.Equal(["Original question?", "When?", "How will this work in practice?"], copies.Select(c => c.Text));
+        Assert.True(session.PreviewQueueCopy(copies[1]));
+        Assert.Equal("When?", Field("name"));
+        Assert.Empty(Field("title"));
+        Assert.Same(edited, session.Draft);
+        Assert.Equal("on-row", queue.CurrentId);
+        Assert.False(session.PreviewQueueCopy(new("Not on the row or in its queue", "")));
         session.SetPreviewSample(GraphicsPreviewSamples.WaitingQuestion);
         Assert.True(session.HasWaitingSample);
         Assert.Equal("How will this work in practice?", Field("name"));

@@ -403,6 +403,44 @@ TEST(GradePreviewPixels, DeclarativeDraftAndCompareProduceIndependentNativePixel
   compositor->submitGradePreviews({});
 }
 
+TEST(GradePreviewPixels, SceneRehearsalShowsRoutedVideoItsGraphicsAndThePrivateDraftOnce) {
+  using J = corevideo::rpc::Json;
+  corevideo::graphics::GraphicsInstances graphics{"rehearsal"};
+  const auto untouched = graphics.snapshot().stringify();
+  auto compositor = isolatedCompositor();
+  ASSERT_TRUE(compositor);
+  auto request = requestAtSize(64);
+  request.programPlan.skipCpuReadback = false;
+  const auto program = previewCenter(compositor->render(request.programPlan, request.frames));
+  request.previewPlan.width = 1280; request.previewPlan.height = 720;
+  request.previewPlan.sceneId = "panel";
+  CompositorRenderPlanLayer plate;
+  plate.kind = "background"; plate.hasFillColor = true;
+  plate.graphicsInstanceId = "playlist-question"; plate.layerId = "old-card";
+  plate.rect = {.05f, .1f, .3f, .3f}; plate.fillColor = "#FF00FF"; plate.order = 5;
+  request.previewPlan.layers.push_back(plate);
+  plate.graphicsInstanceId = "playlist-question-copy"; plate.layerId = "other-graphic";
+  plate.rect = {.65f, .1f, .3f, .3f}; plate.fillColor = "#00FF00"; plate.order = 6;
+  request.previewPlan.layers.push_back(plate);
+  auto overlay = graphics.authoringPreview(J::Object{{"templateId", "corporate-lower-third"}, {"templateVersion", 1},
+      {"fields", J::Object{{"name", "Private rehearsal"}, {"title", ""}}},
+      {"style", J::Object{{"backgroundColor", "#FF0000"}, {"backgroundOpacity", 1}}}});
+  ASSERT_TRUE(overlay.has_value());
+  GradePreviewDemand demand{"rehearsal-test", "preview:lower-third", 1, {}};
+  demand.lowerThirdPreview = *overlay; demand.rehearsalReplace = {"playlist-question"};
+  request.gradePreviews = {demand};
+  const auto result = awaitGrade(*compositor, request, demand.instanceId, 1);
+  ASSERT_FALSE(result.texture.sharedHandleHex.empty());
+  const auto pixels = consumeSamples(result.texture, {{.15f,.2f}, {.75f,.2f}, {.5f,.90f}});
+  ASSERT_EQ(3u, pixels.size());
+  EXPECT_EQ(program, pixels[0]); // actual camera where the superseded card used to be
+  EXPECT_GT((pixels[1] >> 8) & 255, 230u); EXPECT_LT((pixels[1] >> 16) & 255, 25u);
+  EXPECT_GT((pixels[2] >> 16) & 255, 220u); EXPECT_LT((pixels[2] >> 8) & 255, 30u);
+  EXPECT_EQ(program, previewCenter(compositor->render(request.programPlan, request.frames)));
+  EXPECT_EQ(untouched, graphics.snapshot().stringify());
+  compositor->submitGradePreviews({});
+}
+
 TEST(GradePreviewPixels, ScratchLayerEditsProducePrivateNativePixelsWithoutInstallingOrChangingProgram) {
   using J=corevideo::rpc::Json; corevideo::graphics::GraphicsInstances graphics{"scratch-core"};const auto unchanged=graphics.snapshot().stringify();
   auto compositor=isolatedCompositor();ASSERT_TRUE(compositor);auto request=requestAtSize(64);request.programPlan.skipCpuReadback=false;

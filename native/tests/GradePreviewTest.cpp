@@ -295,6 +295,34 @@ TEST(GradePreviewControl, DraftPreparationRefusalPreservesTheAcceptedPreview) {
   EXPECT_EQ(accepted.lowerThirdPreview->text, "Accepted title");
 }
 
+TEST(GradePreviewControl, RehearsalWaitsForSceneAndForwardsOnlyItsRoutedFrames) {
+  using J = rpc::Json;
+  core::GradePreviewController control;
+  PreviewCompositor compositor;
+  const auto now = core::GradePreviewController::Clock::now();
+  J::Object request{{"instanceId","rehearsal"}, {"sourceId","preview:lower-third"}, {"revision",1},
+      {"lowerThirdPreview", J::Object{{"appearance", J{}}, {"graphics", J::Object{}},
+                                      {"rehearsalReplace",J::Array{"playlist-qa"}}}}};
+  ASSERT_TRUE(control.configure(request, {}, true, now, [](const J&) {
+    return std::optional<modules::CompositorOverlayContent>{modules::CompositorOverlayContent{}};
+  }));
+  EXPECT_FALSE(control.submitAuthored(compositor, now));
+  modules::VideoFrame panel, other; panel.participantId = "panelist"; other.participantId = "other";
+  control.tick({panel, other}, compositor, 1, now, [] {
+    modules::CompositorRenderPlan plan; plan.sceneId = "panel";
+    modules::CompositorRenderPlanLayer tile; tile.participantId = "panelist";
+    plan.layers.push_back(tile);
+    return plan;
+  });
+  EXPECT_TRUE(compositor.request.previewActive);
+  EXPECT_EQ(std::string("panel"), compositor.request.previewPlan.sceneId);
+  ASSERT_EQ(1u, compositor.request.frames.size());
+  EXPECT_EQ(std::string("panelist"), compositor.request.frames[0].participantId);
+  ASSERT_TRUE(compositor.request.gradePreviews[0].rehearsalReplace);
+  EXPECT_EQ(std::string("playlist-qa"), compositor.request.gradePreviews[0].rehearsalReplace->front());
+  EXPECT_EQ(0, compositor.renders);
+}
+
 // Grading Phase 2, Task 5 (shared, reaches Windows): the grade-preview texture objects carry the
 // macOS IOSurface id ONLY when one is set, so a Windows event keeps exactly its old key set
 // (the ProgramFramePreview.cpp program-shared-texture rule).

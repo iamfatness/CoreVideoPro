@@ -57,9 +57,11 @@ public sealed partial class GraphicsDesignerControl : UserControl
         _body.ColumnDefinitions.Add(new() { Width = new GridLength(240) });
         _body.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
         _body.ColumnDefinitions.Add(new() { Width = new GridLength(300) });
-        var layers = BuildLayersPanel(); _body.Children.Add(layers);
+        _authorLayers = BuildLayersPanel(); _body.Children.Add(_authorLayers);
+        _canvas.PickOperatorField = FocusOperatorFieldForLayer;
         var centre = BuildCentre(); Grid.SetColumn(centre, 1); _body.Children.Add(centre);
-        var inspector = BuildInspector(); Grid.SetColumn(inspector, 2); _body.Children.Add(inspector);
+        _authorInspector = BuildInspector(); Grid.SetColumn(_authorInspector, 2); _body.Children.Add(_authorInspector);
+        _operatorPanel = BuildOperatorPanel(); Grid.SetColumn(_operatorPanel, 2); _body.Children.Add(_operatorPanel);
         Grid.SetRow(_body, 2); _root.Children.Add(_body);
         _root.Background = StudioBrushes.Background; _root.Padding = new Thickness(0, 4, 0, 0);
         Content = _root;
@@ -82,7 +84,12 @@ public sealed partial class GraphicsDesignerControl : UserControl
         var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 5, VerticalAlignment = VerticalAlignment.Center };
         _save.KeyboardAccelerators.Add(new Microsoft.UI.Xaml.Input.KeyboardAccelerator {
             Key = Windows.System.VirtualKey.S, Modifiers = Windows.System.VirtualKeyModifiers.Control, ScopeOwner = this });
-        foreach (var button in new[] { _undo, _useForZoom, _saveToPlaylist, _save, _saveToTileNames }) { CompactButton(button); actions.Children.Add(button); }
+        AutomationProperties.SetAutomationId(_operatorTest, "DesignerTestAsOperator");
+        _operatorTest.Click += (_, _) => SetOperatorTest(_session?.OperatorTestActive != true);
+        CompactButton(_operatorTest);
+        actions.Children.Add(_operatorTest);
+        foreach (var button in new[] { _undo, _useForZoom, _saveToPlaylist, _save, _saveToTileNames }) { CompactButton(button); _authorCommands.Children.Add(button); }
+        actions.Children.Add(_authorCommands);
         _saveToTileNames.Visibility = Visibility.Collapsed;
         AutomationProperties.SetAutomationId(_saveToTileNames, "DesignerSaveToTileNames"); AutomationProperties.SetName(_saveToTileNames, "Save to Tile names");
         ToolTipService.SetToolTip(_saveToTileNames, "Save this plate, then put both plates (full and compact) on the Tile names row. Plates on air keep their look until you Hide and Show them.");
@@ -184,7 +191,7 @@ public sealed partial class GraphicsDesignerControl : UserControl
         var centre = new Grid { RowSpacing = 4 };
         centre.RowDefinitions.Add(new() { Height = new GridLength(1, GridUnitType.Star) }); centre.RowDefinitions.Add(new() { Height = GridLength.Auto });
         centre.RowDefinitions.Add(new() { Height = GridLength.Auto });
-        centre.Children.Add(new Border { Background = StudioBrushes.Field, BorderBrush = StudioBrushes.Border, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(8), Padding = new Thickness(2), Child = _canvas });
+        centre.Children.Add(BuildRehearsalMonitor());
         var bar = new Grid { ColumnSpacing = 6 };
         bar.ColumnDefinitions.Add(new() { Width = GridLength.Auto }); bar.ColumnDefinitions.Add(new() { Width = GridLength.Auto }); bar.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
         CompactButton(_playPreview);
@@ -236,7 +243,7 @@ public sealed partial class GraphicsDesignerControl : UserControl
     private void Reflow(double width)
     {
         var wide = width >= WideBreakpoint;
-        _body.ColumnDefinitions[0].Width = new GridLength(210);
+        _body.ColumnDefinitions[0].Width = new GridLength(_session?.OperatorTestActive == true ? 0 : 210);
         _body.ColumnDefinitions[2].Width = new GridLength(wide ? 272 : 254);
 
     }
@@ -254,10 +261,12 @@ public sealed partial class GraphicsDesignerControl : UserControl
         _editor = new("preview:lower-third", "Graphics designer preview", new() { Lut = "none" }) { LiveEditing = false };
         _editor.PropertyChanged += OnEditorProperty;
         RefreshAll(); UpdatePreviewLease();
+        OpenRequestedRehearsal();
     }
     private void Detach()
     {
         if (_session is not null) { _session.Changed -= OnSessionChanged; _session.PreviewChanged -= OnPreviewChanged; _session.EditRefused -= OnEditRefused; }
+        ClosePrivateTest();
         _pending.Clear();
         if (_motionDrag is not null) EndMotionDrag();
         _motionSignature = _motionPanelSignature = "";
@@ -272,9 +281,10 @@ public sealed partial class GraphicsDesignerControl : UserControl
     {
         var wasActive = !_suspended;
         _suspended = true;
+        ClosePrivateTest();
         if (wasActive && _session is { } session) {
             if (session.CompareOriginal) session.SetCompare(false);
-            if (session.PreviewSample is GraphicsPreviewSamples.WaitingQuestion or GraphicsPreviewSamples.NoAttribution) session.SetPreviewSample("current");
+            if (session.PreviewSample is GraphicsPreviewSamples.WaitingQuestion or GraphicsPreviewSamples.NoAttribution or GraphicsWorkspaceSession.QueueItemSample) session.SetPreviewSample("current");
         }
         UpdatePreviewLease();
     }
@@ -287,14 +297,16 @@ public sealed partial class GraphicsDesignerControl : UserControl
         if (!_suspended && _attached?.IsOverlaysTab == true) {
             // Text being typed in the inspector previews per keystroke before it is committed (TypedPreview).
             var typed = TypedPreview();
-            var preview = (typed ?? draft).ForPreview(_session.PreviewPlay, _session.Palette);
+            var preview = (typed ?? draft).ForPreview(_session.PreviewPlay, _session.Palette) with { FitCheck = _fitRequest };
             // Authoring observations and the session's paired notifications can repeat the same draft.
             // Reissuing it would reset the native playback clock before a cycle could finish.
-            if (_lastPreview is not { } last || !SamePreview(last, preview)) {
+            var replace = RehearsalInstances();
+            if (_lastPreview is not { } last || !SamePreview(last, preview) ||
+                !LowerThirdPreview.SameRehearsal(_editor.LowerThirdPreview?.RehearsalReplace, replace)) {
                 _lastPreview = preview;
                 // A drag, a nudge burst or typing keeps the last native frame on screen until the next one is ready
                 // (the coordinator's mailbox sends only the newest edit); other edits show the preparing state.
-                _editor.SetLowerThirdPreview(new(null, Graphics: preview), continuous: _canvas.InGesture || typed is not null);
+                _editor.SetLowerThirdPreview(new(null, Graphics: preview) { RehearsalReplace = replace }, continuous: _canvas.InGesture || typed is not null);
             }
             _previewOwner ??= _attached.CreateAppearancePreview(_editor);
         } else { _previewOwner?.Dispose(); _previewOwner = null; _lastPreview = null; }
@@ -369,6 +381,24 @@ public sealed partial class GraphicsDesignerControl : UserControl
     /// <summary>Select a layer, first committing text typed into the inspector for the layer being left.</summary>
     private void SelectLayer(string id) { _pending.Flush(); _session?.SelectLayer(id); }
     private static string RowEditMessage(string rowName) => $"Editing “{rowName}”. Save prepares this look for the row's next Show.";
+    private bool? _sceneBeforeRehearsal;
+
+    private void ClosePrivateTest()
+    {
+        _session?.SetOperatorTest(false);
+        if (_sceneBeforeRehearsal is { } previous) {
+            _sceneBeforeRehearsal = null;
+            SetPreviewScene(previous);
+        }
+    }
+
+    private void OpenRequestedRehearsal()
+    {
+        if (_attached?.ConsumeRowRehearsal() != true) return;
+        _sceneBeforeRehearsal ??= _previewScene.IsChecked == true;
+        SetOperatorTest(true);
+        SetPreviewScene(true);
+    }
     private void OnDesignOpened(object? sender, EventArgs e)
     {
         // A Save re-opens the saved version of the same design: keep the author's tab and status (the
@@ -382,6 +412,7 @@ public sealed partial class GraphicsDesignerControl : UserControl
                 _ => "Design open. Your edits stay private until you Save." });
             SelectTab(layerTab: true);
         }
+        OpenRequestedRehearsal();
         RefreshAll();
     }
 
@@ -421,6 +452,7 @@ public sealed partial class GraphicsDesignerControl : UserControl
             _canvas.IsEnabled = !_saving;
             if (_variablesScroll.Visibility == Visibility.Visible) _variables.Refresh();
             _variablesScroll.IsEnabled = !_saving;
+            RefreshOperatorTest();
         } finally { _loading = false; }
     }
 
@@ -433,14 +465,15 @@ public sealed partial class GraphicsDesignerControl : UserControl
         _designName.Text = design?.Name ?? _session.Template?.Name ?? "No design open";
         var rowEditing = _attached?.DesignerPlaylistRowId is not null;
         AutomationProperties.SetName(_save, rowEditing ? "Save to row" : "Save design");
-        _back.Content = rowEditing ? "← Back to row" : "← Your designs";
-        AutomationProperties.SetName(_back, rowEditing ? "Back to row" : "Back to Your designs");
+        var returnLabel = _attached?.RehearsalBackLabel;
+        _back.Content = "← " + (returnLabel ?? (rowEditing ? "Back to row" : "Your designs"));
+        AutomationProperties.SetName(_back, returnLabel ?? (rowEditing ? "Back to row" : "Back to Your designs"));
         var hotkey = design is not null && _attached is { } studio ? studio.GraphicsDesignPlaylistHotkey(design) : "";
         _saveToPlaylist.Content = _saving ? "Saving…" : hotkey.Length > 0 ? "Save to playlist · " + hotkey : "Save to playlist";
         _save.Content = rowEditing ? "Save to row" : design is null ? "Save as new design" : "Save";
         if (rowEditing && _attached?.DesignerPlaylistRowName is { } rowName) _designName.Text = rowName;
         ToolTipService.SetToolTip(_save, rowEditing ? "Save this look to the open playlist row for its next Show." : "Save the design to this show.");
-        ToolTipService.SetToolTip(_back, rowEditing ? "Return to this graphic in the builder." : "Return to Your designs.");
+        ToolTipService.SetToolTip(_back, returnLabel ?? (rowEditing ? "Return to this graphic in the builder." : "Return to Your designs."));
         _save.IsEnabled = _saveToPlaylist.IsEnabled = _useForZoom.IsEnabled = !_saving && _session is { Busy: false, Draft.Declarative: true };
         _useForZoom.Visibility = family == "lower-third" ? Visibility.Visible : Visibility.Collapsed;
         RefreshTileTabs();

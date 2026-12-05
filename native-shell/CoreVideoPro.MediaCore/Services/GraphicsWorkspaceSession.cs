@@ -81,12 +81,14 @@ public sealed partial class GraphicsWorkspaceSession
             }
             if(preview is not null && PreviewSample!="current") {
                 var template=State?.Templates.FirstOrDefault(t=>t.TemplateId==preview.TemplateId && t.TemplateVersion==preview.TemplateVersion);
-                var fields = PreviewSample is GraphicsPreviewSamples.WaitingQuestion or GraphicsPreviewSamples.NoAttribution
+                var fields = PreviewSample == QueueItemSample
+                    ? GraphicsPreviewSamples.ApplyQuestion(preview, GraphicsPreviewSamples.WaitingQuestion, _selectedQueueCopy)
+                    : PreviewSample is GraphicsPreviewSamples.WaitingQuestion or GraphicsPreviewSamples.NoAttribution
                     ? GraphicsPreviewSamples.ApplyQuestion(preview, PreviewSample, _longestWaiting)
                     : GraphicsPreviewSamples.Apply(preview, template, PreviewSample);
                 preview = preview with { Fields = fields };
             }
-            return preview;
+            return ApplyOperatorTestCopy(preview);
         }
     }
     public NativeGraphicsLayout? AuthoringLayout {
@@ -130,6 +132,48 @@ public sealed partial class GraphicsWorkspaceSession
     private GraphicsFeedQuestion? _longestWaiting;
     public bool HasQuestionSamples => _questionSampleSource.Queue is not null;
     public bool HasWaitingSample => _longestWaiting is not null;
+    public const string QueueItemSample = "queue-item";
+    private GraphicsFeedQuestion? _selectedQueueCopy;
+    private GraphicsFitCopy? _loadedQueueCopy;
+
+    private static GraphicsFitCopy? LoadedQueueCopy(GraphicsPlaylistRow? row)
+    {
+        if (row?.Feed != GraphicsPlaylistRow.QuestionFeed) return null;
+        if (row.Fields.TryGetValue("name", out var field) && field.ValueKind == JsonValueKind.String &&
+            field.GetString() is { Length: > 0 } text) {
+            var title = row.Fields.TryGetValue("title", out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : "";
+            return new(text, title ?? "");
+        }
+        if (row.Questions?.Current is not { } current) return null;
+        return QueueCopy(current);
+    }
+
+    private static GraphicsFitCopy QueueCopy(GraphicsQuestionItem item)
+    {
+        var values = GraphicsPlayoutService.QuestionFields(item.Text, item.Asker ?? "");
+        return new(values["name"], values["title"]);
+    }
+
+    public IReadOnlyList<GraphicsFitCopy> QuestionFitCopies()
+    {
+        if (_questionSampleSource.Queue is not { } queue) return [];
+        var copies = new List<GraphicsFitCopy>();
+        if (_loadedQueueCopy is { } current) copies.Add(current);
+        copies.AddRange(queue.Waiting.Select(QueueCopy));
+        if (_questionSampleSource.Offered is { } offered) copies.Add(new(offered.Text, offered.Title));
+        return copies;
+    }
+
+    public bool PreviewQueueCopy(GraphicsFitCopy copy)
+    {
+        if (!QuestionFitCopies().Contains(copy)) return false;
+        PreviewSample = QueueItemSample;
+        _selectedQueueCopy = new(copy.Text, copy.Title);
+        _operatorValues.Clear();
+        StopOneShotPreview();
+        NotifyPreview();
+        return true;
+    }
 
     public void SetPreviewSample(string sample)
     {
@@ -140,6 +184,7 @@ public sealed partial class GraphicsWorkspaceSession
         };
         if (!available || sample == PreviewSample) return;
         PreviewSample = sample;
+        _operatorValues.Clear();
         StopOneShotPreview();
         NotifyPreview();
     }
@@ -152,6 +197,7 @@ public sealed partial class GraphicsWorkspaceSession
         // An OHG row supplies its one offered question and an empty local queue. Only one source drives the row.
         if (_questionSampleSource == (queue, offered)) return false;
         _questionSampleSource = (queue, offered);
+        if (PreviewSample == QueueItemSample) { PreviewSample = "current"; _selectedQueueCopy = null; }
         _longestWaiting = offered;
         if (queue?.Waiting.MaxBy(q => new System.Globalization.StringInfo(q.Text).LengthInTextElements) is { } longest) {
             var fields = GraphicsPlayoutService.QuestionFields(longest.Text, longest.Asker ?? "");
@@ -165,6 +211,7 @@ public sealed partial class GraphicsWorkspaceSession
     public void RefreshQuestionSamples(GraphicsPlaylistRow? row, bool showFeed = false, GraphicsFeedQuestion? offered = null)
     {
         if (row is not null && row.Id != BrowseRowId) return;
+        _loadedQueueCopy = LoadedQueueCopy(row);
         var queue = row is null ? null : SampleQueue(row);
         var useOffer = showFeed && queue is not null;
         if (SetQuestionSamples(useOffer ? GraphicsQuestionQueue.Empty : queue, useOffer ? offered : null)) NotifyPreview();
@@ -396,7 +443,11 @@ public sealed partial class GraphicsWorkspaceSession
 
     /// <summary>Compare against this row's saved values. Rows using the same look keep independent edits and undo histories.</summary>
     public void BrowseRow(NativeGraphicsTemplate template, GraphicsPlaylistRow row, JsonElement? fields = null, NativeGraphicsPlacement? placement = null)
-        => OpenBrowseDraft(template, row.Id, RowBaseline(template, row, fields, placement), SampleQueue(row));
+    {
+        if (Busy) return;
+        _loadedQueueCopy = LoadedQueueCopy(row);
+        OpenBrowseDraft(template, row.Id, RowBaseline(template, row, fields, placement), SampleQueue(row));
+    }
 
     private static NativeGraphicsDraft RowBaseline(NativeGraphicsTemplate template, GraphicsPlaylistRow row, JsonElement? fields = null, NativeGraphicsPlacement? placement = null)
         => new(template.TemplateId, template.TemplateVersion, RowPreviewFields(template, fields ?? GraphicsBuilder.FieldsElement(row)),
@@ -417,6 +468,7 @@ public sealed partial class GraphicsWorkspaceSession
 
     internal void AcceptSavedRow(NativeGraphicsTemplate template, GraphicsPlaylistRow row)
     {
+        _loadedQueueCopy = LoadedQueueCopy(row);
         foreach (var key in _browseEdits.Keys.Where(k => k.RowId == row.Id).ToArray()) _browseEdits.Remove(key);
         BrowseRowId = row.Id;
         SetQuestionSamples(SampleQueue(row));
@@ -488,7 +540,7 @@ public sealed partial class GraphicsWorkspaceSession
         });
 
     public Task<bool> CueAsync(CancellationToken cancellation = default) => Run(async () => {
-        if(PreviewSample!="current") {Status="Return to your draft values before cueing; samples never change accepted copy.";return false;}
+        if(OperatorTestActive || PreviewSample!="current") {Status="Return to your draft values before cueing; samples never change accepted copy.";return false;}
         if (!await CommitDraft("cue", cancellation)) return false;
         // The commit result identifies the accepted revision. A newer snapshot
         // may already contain another client's edit; never cue that edit.
@@ -496,7 +548,7 @@ public sealed partial class GraphicsWorkspaceSession
             ["expectedRevision"] = _draftBaseRevision }, cancellation);
     });
     public Task<bool> UpdateProgramAsync(CancellationToken cancellation = default) => Run(() => {
-        if(PreviewSample!="current") {Status="Return to your draft values before updating on air.";return Task.FromResult(false);}
+        if(OperatorTestActive || PreviewSample!="current") {Status="Return to your draft values before updating on air.";return Task.FromResult(false);}
         if (Selected is not { ProgramRevision: > 0 }) { Status = "Show a prepared Cue before updating it on air."; return Task.FromResult(false); }
         return CommitDraft("program", cancellation);
     });

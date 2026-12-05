@@ -1,6 +1,7 @@
 #include "graphics/GraphicsTemplate.h"
 #include "graphics/GraphicsTemplateRegistry.h"
 #include "graphics/GraphicsTemplateDraft.h"
+#include "graphics/GraphicsQuestionFit.h"
 #include "modules/Sha256.h"
 #include "gtest/gtest.h"
 #include "GraphicsAssetFixture.h"
@@ -319,6 +320,38 @@ TEST(GraphicsTemplateDraft, PrivateCompilerCoalescesWithoutInstallingAndFencesHa
   while((!compiler->poll() || compiler->poll()->key!=key) && std::chrono::steady_clock::now()<until) std::this_thread::sleep_for(std::chrono::milliseconds(1));
   ASSERT_TRUE(compiler->poll());EXPECT_EQ("private-template-hash-mismatch",compiler->poll()->error);
   EXPECT_EQ(initial,installed.poll());
+}
+
+TEST(GraphicsTemplateDraft, QuestionFitUsesTheRenderedGlyphsAndReportsBothFields) {
+  using namespace corevideo::graphics;
+  auto document = manifest();
+  auto text = [](const char* field, int y) {
+    return Json::Object{{"id", field}, {"type","text"}, {"text",Json::Object{{"field",field}}},
+      {"x",10},{"y",y},{"width",100},{"height",50},{"font","Segoe UI"},{"fontSize",32},{"color","#FFFFFFFF"}};
+  };
+  document["layers"] = Json::Array{text("name",0), text("title",55)};
+  std::string error;
+  auto definition = GraphicsTemplate::load(Json(document).stringify(), error);
+  ASSERT_TRUE(definition) << error;
+  Json request = Json::Object{{"token",std::string(32,'a')},{"items",Json::Array{
+    Json::Object{{"text","iiiiiiii"},{"title","WWWWWWWW"}},
+    Json::Object{{"text","WWWWWWWW"},{"title","iiiiiiii"}}}}};
+  ASSERT_TRUE(validQuestionFitRequest(request));
+  EXPECT_FALSE(validQuestionFitRequest(Json::Object{{"token","x"},{"items",Json::Array{}}}));
+  EXPECT_TRUE(checkQuestionFit(*definition,definition->defaultFields(),brand(),request,[]{return true;}).isNull());
+  const auto result = checkQuestionFit(*definition, definition->defaultFields(), brand(), request, []{return false;});
+  ASSERT_EQ(std::string(32,'a'), result.getString("token"));
+  const auto& items = result.get("items")->asArray();
+  ASSERT_EQ(2u, items.size());
+#if !COREVIDEO_STUB && COREVIDEO_ENABLE_DEV_ADAPTERS && COREVIDEO_WITH_D3D11
+  EXPECT_EQ("fits",items[0].getString("text")); EXPECT_EQ("clips",items[0].getString("title"));
+  EXPECT_EQ("clips",items[1].getString("text")); EXPECT_EQ("fits",items[1].getString("title"));
+  auto moved = checkQuestionFit(*definition,definition->defaultFields(),brand(),request,[]{return false;},
+      GraphicsPlacement{"upper-left",1920,0,1});
+  EXPECT_EQ("clips",moved.get("items")->asArray()[0].getString("text"));
+#else
+  EXPECT_EQ("unknown",items[0].getString("text"));
+#endif
 }
 
 TEST(GraphicsTemplateDraft, AdmissionContentionIsRetryableAndInvalidInputIsNotBusy) {
