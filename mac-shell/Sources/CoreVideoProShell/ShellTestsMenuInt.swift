@@ -59,7 +59,7 @@ extension ShellTests {
         case .back: return rule(noRepeat: true, key: .console)                 // a held Cmd+[ walks one step only
         case .sceneDuplicate: return rule(noRepeat: true)                      // creates
         case .sceneRemove, .sourceRemoveFromScene: return rule(noRepeat: true, confirms: true)   // removes
-        case .abandonTake: return rule(noRepeat: true, confirms: true)         // asks first (#1341)
+        case .abandonTake: return rule(onAir: true, noRepeat: true, confirms: true, key: .never)         // asks first (#1341)
         case .sceneCue, .shareCue, .sourcePreview, .sourceIso: return rule(onAir: true, noRepeat: true, key: .notWhileTyping)
         case .audioMute, .audioSolo: return rule(onAir: true, noRepeat: true, audio: true, key: .notWhileTyping)
         case .audioRoute(_, let bus, _):

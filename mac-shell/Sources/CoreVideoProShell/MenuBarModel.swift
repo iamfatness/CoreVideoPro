@@ -76,7 +76,7 @@ enum MenuInvocationClassifier {
 
 /// Why the gate refused a menu item. Read in this order, so the most specific situation names the refusal:
 /// a held key, the quit prompt, a pop-out is key, a field has focus, another tab.
-enum MenuRefusal: Equatable { case repeatPress, quitPrompt, notConsole, textEntry, offStudio }
+enum MenuRefusal: Equatable { case repeatPress, quitPrompt, notConsole, textEntry, offStudio, keyUnavailable }
 
 enum MenuKeyGate {
     /// The actions that change what is on air, on Preview, recorded, streamed or heard (MenuActionRules). A held
@@ -106,6 +106,8 @@ enum MenuKeyGate {
             return textEntryFocus ? .textEntry : nil
         case .notWhileTyping:
             return textEntryFocus ? .textEntry : nil
+        case .never:
+            return .keyUnavailable
         case .open:
             return nil
         }

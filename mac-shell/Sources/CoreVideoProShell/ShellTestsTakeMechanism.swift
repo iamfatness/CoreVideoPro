@@ -30,6 +30,11 @@ extension ShellTests {
             ("take-mechanism/remote-cues-refuse-a-pending-layout-take", testRemoteCuesRefusePendingLayoutTake),
             ("take-mechanism/volt-take-answers-the-busy-reason", testVoltTakeAnswersBusyReason),
             ("take-mechanism/an-unknown-outcome-is-asked-never-guessed", testUnknownOutcomeIsAskedNeverGuessed),
+            ("take-mechanism/restart-ignores-a-suspended-outcome-answer", testRestartIgnoresSuspendedOutcomeAnswer),
+            ("take-mechanism/reconnect-sync-precedes-the-replacement-take", testReconnectSyncPrecedesReplacementTake),
+            ("take-mechanism/queued-abandon-keeps-the-confirmed-id", testQueuedAbandonKeepsConfirmedId),
+            ("take-mechanism/empty-layout-snapshot-is-inconclusive", testEmptyLayoutSnapshotIsInconclusive),
+            ("take-mechanism/sources-assignment-is-held-only-for-scene-output", testUnconfirmedTakeShowsHeldAssignment),
             ("take-mechanism/remote-calls-keep-their-arrival-order", testRemoteCallsKeepArrivalOrder),
             ("take-mechanism/volt-cue-answers-the-busy-reason", testVoltCueAnswersBusyReason),
             ("take-mechanism/abandon-take-asks-first", testAbandonTakeAsksFirst),
@@ -414,7 +419,7 @@ extension ShellTests {
                     // handshake runs once (it starts the model's timers); the others run the two calls it makes.
                     core.dead = false; core.program = ""
                     if attempt.label == "rail click" { model.onConnected() }
-                    else { model.resolveUnconfirmedTakeAfterRestart(); model.syncScenes() }
+                    else { model.resolveTakeAfterCoreRestart(); model.syncScenes() }
                 } else {
                     guard case .failed(let text)? = box.result, text.hasPrefix("Take was not confirmed; previous local Program restored") else {
                         expect(false, "\(label): the Take failed with the restored sentence (\(String(describing: box.result)))")
@@ -562,7 +567,7 @@ extension ShellTests {
                         expectEqual(runTake(model).result, .failed("Core restarted. Cue the Shot Layout again."), "\(label): core restarted")
                     case .respawnHandshake:
                         core.script = ["none"]
-                        model.resolvePendingGuardedTakeAfterRestart()   // what onConnected runs on a new generation
+                        model.resolveTakeAfterCoreRestart()   // what onConnected runs on a new generation
                         spin(until: { model.pendingGuardedTake == nil }, limit: 3)
                         model.syncScenes()                               // and its scene sync
                     case .refusedWhileResolving: break
@@ -1130,6 +1135,197 @@ extension ShellTests {
                "the core's own refusal and a request never written are definite")
     }
 
+    @MainActor
+    private static func testRestartIgnoresSuspendedOutcomeAnswer() {
+        enum Operation { case initial, check, abandon }
+        let cases: [(guarded: Bool, operation: Operation)] =
+            [(false, .initial), (false, .check), (false, .abandon), (true, .check), (true, .abandon)]
+        for (guarded, operation) in cases {
+            let label = "\(guarded ? "layout" : "ordinary") Take \(operation)"
+            let ordinary = FailingTakeCore()
+            let (model, layout) = guarded ? layoutTakeModel(script: ["warming"]) : (mechanismModel(ordinary), GuardedTakeCore())
+            defer { model.stopTimersForTesting() }
+            let originalGraph = programGraph(model)
+            let fullSyncCount = model.sceneSyncCommandsForTests().count
+            guard let request = model.quitRequestForTesting else { expect(false, "\(label): request seam"); continue }
+            ordinary.takeError = BridgeError.timeout
+            if operation != .initial {
+                ordinary.silent = true
+                _ = runTake(model)
+                expect(model.takeAwaitsOutcome, "\(label): Take is waiting before the check or abandon")
+            }
+            var answer: CheckedContinuation<JSONObject, Never>?
+            var holdAnswer = true
+            model.quitRequestForTesting = { body, timeout in
+                let isOutcome = body["type"] as? String == "media-core-sync" && (body["commands"] as? [JSONObject])?.isEmpty == true
+                if isOutcome && holdAnswer {
+                    holdAnswer = false
+                    return await withCheckedContinuation { answer = $0 }
+                }
+                return try await request(body, timeout)
+            }
+            let result = TakeBox()
+            Task { @MainActor in
+                if operation == .abandon { result.result = .failed(await model.abandonGuardedTake()) }
+                else { result.result = await model.take() }
+            }
+            spin(until: { answer != nil }, limit: 2)
+            holdAnswer = false
+            guard let late = answer else { expect(false, "\(label): the outcome request is suspended"); continue }
+            answer = nil
+            let lateSnapshot: JSONObject = ["sceneId": "s1", "graphics": [
+                "coreEpoch": layout.graphics.node["coreEpoch"] as? String ?? "",
+                "layoutTakeReceipts": [["operationId": layout.operationId, "disposition": "committed"]],
+            ]]
+            var replacementSync: [[JSONObject]] = []
+            model.quitRequestForTesting = { body, _ in
+                if let commands = body["commands"] as? [JSONObject],
+                   commands.contains(where: { $0["type"] as? String == "load-scene-graph" }) {
+                    replacementSync.append(commands)
+                }
+                return ["ok": true]
+            }
+            model.onConnected()
+            spin(until: { !replacementSync.isEmpty }, limit: 2)
+            expectEqual(model.programSceneId, "s2", "\(label): restart restores Program while the old answer is still out")
+            expect(!model.takeInFlight && !model.takeAwaitsOutcome, "\(label): restart clears the old Take")
+            expectEqual(replacementSync.last?.count, fullSyncCount, "\(label): new core receives the full scene sync")
+            expectEqual(replacementSync.last.map { wire($0.filter { $0["type"] as? String == "load-scene-graph" }) },
+                        originalGraph, "\(label): replacement Program is exactly the pre-Take graph")
+            let status = guarded ? AppModel.guardedTakeRestarted : AppModel.ordinaryTakeRestarted
+            expectEqual(model.takeStatus, status, "\(label): reports restart before the answer returns")
+            late.resume(returning: ["snapshot": lateSnapshot])
+            spin(until: { result.result != nil && !model.takeInFlight }, limit: 2)
+            expectEqual(result.result, .failed(status), "\(label): suspended operation returns the restart outcome")
+            expectEqual(model.takeStatus, status, "\(label): the late answer cannot replace the restart status")
+            expectEqual(model.programSceneId, "s2", "\(label): the old answer cannot change Program")
+        }
+    }
+
+    @MainActor
+    private static func testReconnectSyncPrecedesReplacementTake() {
+        let core = FailingTakeCore()
+        let model = mechanismModel(core)
+        defer { model.stopTimersForTesting() }
+        let preTakeGraph = programGraph(model)
+        core.takeError = BridgeError.timeout
+        var oldAnswer: CheckedContinuation<JSONObject, Never>?
+        var restoredAnswer: CheckedContinuation<JSONObject, Never>?
+        var newTakeAnswer: CheckedContinuation<JSONObject, Never>?
+        var restoredBatch: [JSONObject]?
+        var transitionCount = 0
+        var holdOld = true, holdReplacement = true
+        model.quitRequestForTesting = { body, _ in
+            let isQuestion = body["type"] as? String == "media-core-sync" && (body["commands"] as? [JSONObject])?.isEmpty == true
+            if holdOld, isQuestion {
+                return await withCheckedContinuation { oldAnswer = $0 }
+            }
+            return try await core.handle(body)
+        }
+        let oldTake = runTake(model, wait: false)
+        spin(until: { oldAnswer != nil }, limit: 2)
+        holdOld = false
+        guard let old = oldAnswer else { expect(false, "initial outcome request is waiting"); return }
+        defer {
+            oldAnswer?.resume(returning: [:])
+            restoredAnswer?.resume(returning: [:])
+            newTakeAnswer?.resume(returning: [:])
+        }
+
+        model.quitRequestForTesting = { body, _ in
+            guard let commands = body["commands"] as? [JSONObject] else { return ["ok": true] }
+            if FailingTakeCore.isTake(body) {
+                transitionCount += 1
+                if holdReplacement { return await withCheckedContinuation { newTakeAnswer = $0 } }
+            } else if restoredBatch == nil && commands.contains(where: { $0["type"] as? String == "load-scene-graph" }) {
+                restoredBatch = commands
+                if holdReplacement { return await withCheckedContinuation { restoredAnswer = $0 } }
+            }
+            return ["ok": true]
+        }
+        model.onConnected()
+        let replacement = runTake(model, wait: false)
+        spin(until: { restoredAnswer != nil || newTakeAnswer != nil }, limit: 2)
+        expectEqual(transitionCount, 0, "the replacement Take waits for its generation's restored sync")
+        expect(restoredBatch?.contains(where: { $0["type"] as? String == "set-preview-scene" }) == true,
+               "the reconnect sync carries both buses")
+        expectEqual(restoredBatch.map { wire($0.filter { $0["type"] as? String == "load-scene-graph" }) },
+                    preTakeGraph, "the first batch to the replacement core restores Program")
+        restoredAnswer?.resume(returning: ["ok": true])
+        restoredAnswer = nil
+        spin(until: { newTakeAnswer != nil }, limit: 2)
+        holdReplacement = false
+        expectEqual(transitionCount, 1, "the new Take goes out once after the restore")
+        expect(model.takeInFlight, "the replacement Take is still in flight before the old reply")
+        old.resume(returning: ["snapshot": ["sceneId": "s1"]])
+        oldAnswer = nil
+        spin(until: { oldTake.result != nil }, limit: 2)
+        expectEqual(oldTake.result, .failed(AppModel.ordinaryTakeRestarted), "the old reply is fenced")
+        expect(model.takeInFlight && replacement.result == nil, "the old task cannot release the replacement Take")
+        newTakeAnswer?.resume(returning: ["ok": true])
+        newTakeAnswer = nil
+        spin(until: { replacement.result != nil }, limit: 2)
+        expectEqual(replacement.result, .success, "the new Take owns its own outcome")
+        expectEqual(model.takeStatus, TakeStatusText.programUpdated, "only the new result updates the footer")
+    }
+
+    @MainActor
+    private static func testQueuedAbandonKeepsConfirmedId() {
+        let core = FailingTakeCore()
+        let model = mechanismModel(core)
+        core.takeError = BridgeError.timeout
+        core.silent = true
+        _ = runTake(model)
+        guard let first = model.unconfirmedTake else { expect(false, "requires a waiting Take"); return }
+        let successor = TakeAttempt(guarded: first.guarded, keepProgram: first.keepProgram,
+                                    previousProgram: first.previousProgram, previousPreview: first.previousPreview,
+                                    taken: first.taken, expectedPreview: first.expectedPreview,
+                                    programScene: first.programScene, programSoloCue: first.programSoloCue,
+                                    mediaBeforeTake: first.mediaBeforeTake, mediaAfterTake: first.mediaAfterTake,
+                                    attemptedProgramRoutes: first.attemptedProgramRoutes)
+        let requestCount = core.bodies.count
+        model.requestAbandonTake()
+        model.confirmPending()
+        model.unconfirmedTake = successor
+        settle()
+        expectEqual(model.unconfirmedTake?.id, successor.id, "the queued confirmation does not abandon the successor")
+        expectEqual(core.bodies.count, requestCount, "the stale confirmation sends no outcome query")
+    }
+
+    @MainActor
+    private static func testEmptyLayoutSnapshotIsInconclusive() {
+        let (model, _) = layoutTakeModel(script: ["warming"])
+        _ = runTake(model)
+        let request = model.quitRequestForTesting
+        model.quitRequestForTesting = { body, timeout in
+            if body["type"] as? String == "media-core-sync", (body["commands"] as? [JSONObject])?.isEmpty == true {
+                return ["snapshot": ["graphics": ["coreEpoch": "epoch-1"]]]
+            }
+            return try await request?(body, timeout) ?? [:]
+        }
+        expectEqual(abandon(model), AppModel.abandonedCoreSilent, "a snapshot with no Program or receipt does not confirm the output")
+        expectEqual(model.programSceneId, "s2", "an inconclusive abandon restores local Program")
+    }
+
+    @MainActor
+    private static func testUnconfirmedTakeShowsHeldAssignment() {
+        let core = FailingTakeCore()
+        let model = mechanismModel(core)
+        core.takeError = BridgeError.timeout
+        core.silent = true
+        _ = runTake(model)
+        model.assignSlot(5, kind: "zoom", sourceId: "106", name: "Guest six")
+        expectEqual(model.slots.first { $0.id == 5 }?.sourceId, "106", "Sources assignment is applied")
+        expect(model.sourcesStatus.contains("held"), "Sources says the scene output sync is held")
+        expect(core.plainProgramGraphs.isEmpty, "the allowed assignment does not send a scene sync yet")
+        core.silent = false
+        _ = runTake(model)
+        expect(model.sourcesStatus.isEmpty, "the held Sources notice clears when the Take settles")
+        spin(until: { !core.plainProgramGraphs.isEmpty }, limit: 2)
+        expect(core.plainProgramGraphs.last?.contains("\"participantId\":\"106\"") == true,
+               "the owed scene sync uses the assigned source")
+    }
+
     // ── remote calls keep their arrival order ────────────────────────────────
 
     @MainActor
@@ -1238,6 +1434,13 @@ extension ShellTests {
         expect(model.pendingGuardedTake != nil, "and abandons nothing yet")
         expect(MenuActionRules.rule(.abandonTake(takeId)).confirms && MenuActionRules.rule(.abandonTake(takeId)).refusesRepeat,
                "it is classified as an action that asks first and never repeats")
+        let abandonAction = MenuAction.abandonTake(takeId)
+        expect(MenuActionRules.rule(abandonAction).changesOnAir, "abandoning can affect what is on air")
+        expect(!MenuKeyGate.allows(abandonAction, invocation: .keyEquivalent, isRepeat: false, tab: .studio,
+                                   consoleIsKeyWindow: true, textEntryFocus: false, quitPromptVisible: false),
+               "even a fresh shortcut from Studio cannot abandon a Take")
+        expect(AppModel.abandonConfirmSentence.contains("Program may be cut back when the core returns"),
+               "confirmation warns of a cutback when the core returns")
         let sentence = AppModel.abandonConfirmSentence
         expect(sentence.contains("asked which scene is on Program") && sentence.contains("stays on Program") && sentence.contains("previous Program is restored"),
                "the sentence says what is checked and both outcomes")

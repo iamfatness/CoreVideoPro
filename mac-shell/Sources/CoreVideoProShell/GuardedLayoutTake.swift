@@ -93,9 +93,14 @@ extension GraphicsModel {
 
     /// ITransportHost.FinishGuardedTakeAsync: a committed Take confirms the prepared layout; anything else
     /// cancels it (releasing the attempt's own cues).
-    func finishGuardedTake(operationId: String, committed: Bool) async {
-        if committed { playout.confirmLayoutTake(attemptId: operationId) }
-        else if playout.preparedLayout?.attemptId == operationId { report(await playout.cancelLayout()) }
+    func finishGuardedTake(operationId: String, coreEpoch: String, committed: Bool) async {
+        if committed {
+            guard state?.coreEpoch == coreEpoch else { return }
+            playout.confirmLayoutTake(attemptId: operationId)
+        } else {
+            let result = await playout.cancelLayout(expected: (attemptId: operationId, coreEpoch: coreEpoch))
+            if result.accepted, state?.coreEpoch == coreEpoch, playout.preparedLayout == nil { report(result) }
+        }
     }
 }
 
@@ -105,7 +110,8 @@ extension AppModel {
 
     /// ResolveGuardedTakeAsync: up to 16 rounds, each sending the batch (first round, or after a `ready`
     /// receipt: the same transition, a fresh batch) or polling, then reading the operation's receipt.
-    func resolveGuardedTake() async -> TakeResult {
+    func resolveGuardedTake(generation: UInt64) async -> TakeResult {
+        guard generation == takeCoreGeneration else { return .failed(Self.guardedTakeRestarted) }
         guard var pending = pendingGuardedTake else { return .failed("No Shot Layout Take is pending.") }
         let request = pending.request
         var latest: JSONObject?
@@ -120,10 +126,11 @@ extension AppModel {
             } catch {
                 // The request may have been committed. Read the operation receipt before doing anything else.
             }
+            guard generation == takeCoreGeneration else { return .failed(Self.guardedTakeRestarted) }
             latest = observation ?? latest
             if let graphics = observation?["graphics"] as? JSONObject {
                 if graphics["coreEpoch"] as? String != request.coreEpoch {
-                    return await finishGuardedTake(pending, refusal: "Core restarted. Cue the Shot Layout again.")
+                    return await finishGuardedTake(pending, refusal: Self.guardedTakeRestarted)
                 }
                 let receipt = (graphics["layoutTakeReceipts"] as? [JSONObject] ?? []).first { $0["operationId"] as? String == request.operationId }
                 switch receipt?["disposition"] as? String {
@@ -135,7 +142,10 @@ extension AppModel {
                     pendingGuardedTake = pending
                 }
             }
-            if round < Self.guardedTakeRounds - 1 { await timerSleep(nanoseconds: Self.guardedTakeRoundDelayNs) }
+            if round < Self.guardedTakeRounds - 1 {
+                await timerSleep(nanoseconds: Self.guardedTakeRoundDelayNs)
+                guard generation == takeCoreGeneration else { return .failed(Self.guardedTakeRestarted) }
+            }
         }
         if let latest, let graphics = latest["graphics"] as? JSONObject, graphics["coreEpoch"] as? String == request.coreEpoch,
            !(graphics["layoutTakeReceipts"] as? [JSONObject] ?? []).contains(where: { $0["operationId"] as? String == request.operationId }) {
@@ -172,7 +182,8 @@ extension AppModel {
     }
 
     static let abandonConfirmSentence = "Abandon this Take? The core is asked which scene is on Program. If it took the "
-        + "scene, the scene stays on Program. If it did not, or does not answer, the previous Program is restored here."
+        + "scene, the scene stays on Program. If it did not, or does not answer, the previous Program is restored here. "
+        + "Program may be cut back when the core returns."
     static let abandonTakeGone = "That Take is no longer waiting, so nothing was abandoned."
 
     /// The footer button: asks first, in the main window, and holds the waiting Take by its id. Inert until Abandon
@@ -189,70 +200,59 @@ extension AppModel {
     /// roll back here, and the next core generation is synced from that (`onConnected`). Returns the sentence it
     /// put on the footer and the Studio line.
     @discardableResult
-    func abandonGuardedTake() async -> String {
+    func abandonGuardedTake(expectedTakeId: String? = nil) async -> String {
+        guard expectedTakeId == nil || waitingTakeId == expectedTakeId else { return Self.abandonTakeGone }
         func say(_ text: String) -> String { takeStatus = text; studioCommandStatus = text; return text }
-        if let attempt = unconfirmedTake, pendingGuardedTake == nil {
-            guard canAbandonTake else { return say(Self.takeRunning) }
-            return say(await abandonUnconfirmedTake(attempt))
-        }
-        guard let pending = pendingGuardedTake else { return say(Self.abandonUnavailable) }
+        let pending = pendingGuardedTake
+        guard let attempt = pending?.attempt ?? unconfirmedTake else { return say(Self.abandonUnavailable) }
         guard canAbandonTake else { return say(takeInFlight ? Self.takeRunning : Self.abandonTooEarly) }
-        beginTakeOperation()                // no Check Take, no scene sync, no edit while the core is asked
-        var snapshot: JSONObject?
-        do {
-            snapshot = try await outputRequest(["type": "media-core-sync", "elapsedMs": elapsedMs(), "commands": []])["snapshot"] as? JSONObject
-        } catch {
-            snapshot = nil
+        let generation = takeCoreGeneration
+        beginTakeOperation()
+        defer { endTakeOperation(generation: generation) }
+
+        let snapshot = await askCoreTakeOutcome()
+        let restarted = pending == nil ? Self.ordinaryTakeRestarted : Self.guardedTakeRestarted
+        guard generation == takeCoreGeneration else { return restarted }
+        let graphicsSnapshot = snapshot?["graphics"] as? JSONObject
+        if let pending, let epoch = graphicsSnapshot?["coreEpoch"] as? String, epoch != pending.request.coreEpoch {
+            _ = await finishGuardedTake(pending, refusal: restarted)
+            return generation == takeCoreGeneration ? say(restarted) : restarted
         }
-        let receipts = ((snapshot?["graphics"] as? JSONObject)?["layoutTakeReceipts"] as? [JSONObject]) ?? []
-        let committed = receipts.contains {
-            $0["operationId"] as? String == pending.request.operationId && $0["disposition"] as? String == "committed"
+        let receipts = graphicsSnapshot?["layoutTakeReceipts"] as? [JSONObject] ?? []
+        let disposition = pending.flatMap { layout in
+            receipts.first { $0["operationId"] as? String == layout.request.operationId }?["disposition"] as? String
         }
-        let outcome: String
-        if let snapshot, committed || Self.coreTookScene(snapshot, pending.attempt) {
-            outcome = Self.abandonedTakeHappened
-            _ = await finishGuardedTake(pending, refusal: nil)
-        } else {
-            outcome = snapshot == nil ? Self.abandonedCoreSilent : Self.abandonedNothingChanged
-            _ = await finishGuardedTake(pending, refusal: outcome)
-        }
-        ShellLog.write("take: abandoned op=\(pending.request.operationId) outcome=\(snapshot == nil ? "core-silent" : outcome == Self.abandonedTakeHappened ? "adopted" : "rolled-back")")
-        endTakeOperation()
-        if outcome != Self.abandonedTakeHappened {
-            // The core may hold the unconfirmed Take for up to 5 s of warm-up and swallows scene loads until it
-            // expires (GuardedLayoutTake.cpp): re-assert the restored scenes once after that. Bounded, one shot.
-            Task { @MainActor [weak self] in
-                await self?.timerSleep(nanoseconds: Self.abandonReassertDelayNs)
-                guard let self, self.pendingGuardedTake == nil, !self.takeInFlight else { return }
-                self.syncScenes()
+        let adopted = disposition == "committed" || snapshot.map { Self.coreTookScene($0, attempt) } == true
+        let answered = snapshot?["sceneId"] is String || disposition == "committed" || disposition == "refused"
+        let outcome = adopted ? Self.abandonedTakeHappened
+            : answered ? Self.abandonedNothingChanged : Self.abandonedCoreSilent
+        if let pending {
+            _ = await finishGuardedTake(pending, refusal: adopted ? nil : outcome)
+            guard generation == takeCoreGeneration else { return restarted }
+            if !adopted {
+                // A retained layout batch can hold scene loads for up to 5 s. Re-assert once after that.
+                Task { @MainActor [weak self] in
+                    await self?.timerSleep(nanoseconds: Self.abandonReassertDelayNs)
+                    guard let self, self.takeCoreGeneration == generation, !self.takeAwaitsOutcome, !self.takeInFlight else { return }
+                    self.syncScenes()
+                }
             }
+        } else {
+            settleTake(attempt, restoreProgram: !adopted)
         }
+        ShellLog.write("take: abandoned id=\(pending?.request.operationId ?? attempt.id) outcome=\(!answered ? "core-silent" : adopted ? "adopted" : "rolled-back")")
         return say(outcome)
     }
     static let abandonReassertDelayNs: UInt64 = 5_500_000_000
 
-    /// A new core generation: a pending guarded Take (not mid-resolution) ends as "Core restarted".
-    func resolvePendingGuardedTakeAfterRestart() {
-        guard let pending = pendingGuardedTake, !takeInFlight else { return }
-        Task { @MainActor in
-            guard self.pendingGuardedTake != nil, !self.takeInFlight else { return }
-            _ = await self.finishGuardedTake(pending, refusal: "Core restarted. Cue the Shot Layout again.")
-        }
-    }
-
-    /// FinishGuardedTakeAsync. A Take that did not commit is rolled back, always (`restore: false` only when the
-    /// core itself is on the attempted scene). The one scene sync held while the Take was busy runs when the Take
-    /// ends (`takeEnded`: at once here, or when the caller clears `takeInFlight`).
+    /// Settle with the same rollback and owed-sync path as an ordinary Take, then release the
+    /// layout’s cues. A receipt-free failure can preserve Program if the core is already on it.
     func finishGuardedTake(_ pending: PendingGuardedTake, refusal: String?, restore: Bool = true) async -> TakeResult {
-        if refusal != nil && restore { rollBackTake(pending.attempt) }
-        pendingGuardedTake = nil
-        await graphics.finishGuardedTake(operationId: pending.request.operationId, committed: refusal == nil)
-        takeEnded()
-        guard let refusal else {
-            takeStatus = TakeStatusText.programUpdated
-            return .success
-        }
-        takeStatus = refusal
-        return .failed(refusal)
+        settleTake(pending.attempt, restoreProgram: refusal != nil && restore)
+        takeStatus = refusal ?? TakeStatusText.programUpdated
+        await graphics.finishGuardedTake(operationId: pending.request.operationId, coreEpoch: pending.request.coreEpoch,
+                                         committed: refusal == nil)
+        if let refusal { return .failed(refusal) }
+        return .success
     }
 }

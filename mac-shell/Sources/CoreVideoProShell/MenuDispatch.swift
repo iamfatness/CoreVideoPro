@@ -266,7 +266,7 @@ extension AppModel {
         case .abandonTake(let id):
             // Re-checked at the confirm: the same Take must still be waiting.
             guard waitingTakeId == id, canAbandonTake else { return refuse(Self.abandonTakeGone) }
-            Task { @MainActor in _ = await self.abandonGuardedTake() }
+            Task { @MainActor in _ = await self.abandonGuardedTake(expectedTakeId: id) }
         case .editLayoutHere:
             // The monitor menu's entry to the in-place editor (the Studio "Edit layout" chip). Closing always works;
             // opening is refused, where the operator is, when there is nothing editable or the menu was in a pop-out.
@@ -373,7 +373,11 @@ extension AppModel {
         selectPreviewScene(sceneId)
         guard previewSceneId == sceneId else { return fail(Self.sceneQueueFailure) }
         if let reason = takeBlockedReason { return fail(reason) }
-        if case .failed(let text) = await take() { return fail(text.isEmpty ? Self.takeNotConfirmed : text) }
+        let generation = takeCoreGeneration
+        if case .failed(let text) = await take() {
+            let reason = text.isEmpty ? Self.takeNotConfirmed : text
+            return generation == takeCoreGeneration ? fail(reason) : reason
+        }
         return nil
     }
 

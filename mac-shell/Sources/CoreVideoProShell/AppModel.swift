@@ -976,6 +976,7 @@ final class AppModel: ObservableObject {
         model.sceneNames = { [weak self] in self?.scenes.map { (id: $0.id, name: $0.name) } ?? [] }
         model.guardedTakePending = { [weak self] in self?.pendingGuardedTake != nil }
         model.previewSceneIdProvider = { [weak self] in self?.previewSceneId ?? "" }
+        model.takeGeneration = { [weak self] in self?.takeCoreGeneration ?? 0 }
         model.takeForLayout = { [weak self] in
             guard let self else { return "Take is unavailable." }
             if !self.canTake { return AppModelControlSurface.takeUnavailable }
@@ -2483,11 +2484,9 @@ final class AppModel: ObservableObject {
         sourceGrades.coreGenerationChanged()
         // Graphics: a new core has none of the old one's instances (spec 5.3).
         graphics.coreGenerationChanged()
-        // A guarded Shot Layout Take pending on the old core can never be confirmed by this one, and
-        // it holds every scene sync (D10): resolve it now as the epoch-changed outcome (rollback, the
-        // owed sync) instead of leaving Program empty until the operator presses Check Take.
-        resolvePendingGuardedTakeAfterRestart()
-        resolveUnconfirmedTakeAfterRestart()
+        // An unfinished Take belongs to the old core. Resolve it here before seeding the replacement
+        // core’s Program, including when the old outcome question is still suspended.
+        let needsRestoredTakeSync = resolveTakeAfterCoreRestart()
         // One-shot: the brand kit is lost on respawn (L18a, gotchas). Sent at
         // launch and on every generation, not only when the operator edits it.
         pushBrandKitNow()
@@ -2513,7 +2512,8 @@ final class AppModel: ObservableObject {
         if previewSceneId.isEmpty {
             previewSceneId = scenes.first { $0.id != programSceneId }?.id ?? programSceneId
         }
-        syncScenes()
+        if needsRestoredTakeSync { syncRestoredTakeAfterRestart() }
+        else { syncScenes() }
         if let auto = ShellEnvironment.current["COREVIDEO_SHELL_AUTOJOIN"],
            !auto.isEmpty, joinMeetingId.isEmpty {
             joinMeetingId = auto
@@ -3319,6 +3319,10 @@ final class AppModel: ObservableObject {
         if kind == "zoom" { assignmentLaw.operatorAssignedZoom(sourceId) }
         ShowInputWriteScope.run("operator-assign") { slots[index] = slot }
         recomputeFromSlots()
+        if unconfirmedTake != nil {
+            sourcesStatus = Self.sourceAssignmentHeldForTake
+            noteSceneLockSentence(Self.sourceAssignmentHeldForTake)
+        }
     }
 
     func unassignSlot(_ slotId: Int) {
@@ -4893,6 +4897,7 @@ final class AppModel: ObservableObject {
             if studioCommandStatus == sentence { studioCommandStatus = "" }
             if sceneEditMessage == sentence { sceneEditMessage = "" }
             if mediaStatus == sentence { mediaStatus = "" }
+            if sourcesStatus == sentence { sourcesStatus = "" }
         }
         sceneLockSentencesSaid = []
     }
@@ -5362,14 +5367,16 @@ final class AppModel: ObservableObject {
     @discardableResult
     func take() async -> TakeResult {
         if takeInFlight { return .failed("A Take is already in progress.") }
-        takeInFlight = true
-        let result: TakeResult
-        if pendingGuardedTake != nil { result = await resolveGuardedTake() }
-        else if let unconfirmed = unconfirmedTake { result = await settleUnknownTake(unconfirmed, cause: nil) }   // Check Take
-        else { result = await beginTake() }
-        takeInFlight = false
-        takeEnded()
-        return result
+        let generation = takeCoreGeneration
+        beginTakeOperation()
+        defer { endTakeOperation(generation: generation) }
+        if let takeRestartSceneSync {
+            await takeRestartSceneSync.value
+            guard generation == takeCoreGeneration else { return .failed(Self.ordinaryTakeRestarted) }
+        }
+        if pendingGuardedTake != nil { return await resolveGuardedTake(generation: generation) }
+        if let attempt = unconfirmedTake { return await settleUnknownTake(attempt, cause: nil, generation: generation) }
+        return await beginTake(generation: generation)
     }
 
     // ── an ordinary Take whose outcome is UNKNOWN ────────────────────────────
@@ -5387,6 +5394,12 @@ final class AppModel: ObservableObject {
     /// The waiting Take's identity, held by a confirm so it can never act on a later Take.
     var waitingTakeId: String? { pendingGuardedTake?.request.operationId ?? unconfirmedTake?.id }
 
+    static let sourceAssignmentHeldForTake = "Input assigned. Scene changes are held until the Take is resolved."
+    static let ordinaryTakeRestarted = "Core restarted. The Take was not confirmed; previous Program restored."
+    static let guardedTakeRestarted = "Core restarted. Cue the Shot Layout again."
+    private(set) var takeCoreGeneration: UInt64 = 0
+    private var takeRestartSceneSync: Task<Void, Never>?
+
     static let takeUnconfirmedBusy = "A Take is unconfirmed. Press Check Take first."
     static let takeConfirmedLate = "Take confirmed late. Program is updated."
     static let takeUnconfirmedStatus =
@@ -5402,36 +5415,44 @@ final class AppModel: ObservableObject {
         }
     }
 
-    /// One request, normal timeout: the scene the core has on Program, or nil when it does not answer. Requests are
-    /// answered in the order they were written, so an answer here comes after the Take batch was handled.
-    func askCoreProgramScene() async -> String? {
-        guard let snapshot = try? await outputRequest(["type": "media-core-sync", "elapsedMs": elapsedMs(), "commands": []])["snapshot"] as? JSONObject
-        else { return nil }
-        return snapshot["sceneId"] as? String
+    /// The empty sync answers after the attempted Take batch and includes Program and any layout receipt.
+    func askCoreTakeOutcome() async -> JSONObject? {
+        try? await outputRequest(["type": "media-core-sync", "elapsedMs": elapsedMs(), "commands": []])["snapshot"] as? JSONObject
     }
 
-    /// Decides an ordinary Take of unknown outcome by asking the core, never by guessing: on the attempted scene
-    /// the Take happened (adopt it, no cut back); on any other scene it did not (roll back); no answer: stay
-    /// unconfirmed and busy. `cause` is the Take's own failure (nil for Check Take).
-    private func settleUnknownTake(_ attempt: TakeAttempt, cause: Error?) async -> TakeResult {
-        let coreScene = await askCoreProgramScene()
-        if let coreScene, !attempt.keepProgram, attempt.taken != attempt.previousProgram, coreScene == attempt.taken {
-            unconfirmedTake = nil
+    /// A single terminal settlement for ordinary and guarded Takes. The caller classifies the core’s
+    /// evidence. When the operation releases the busy flag, takeEnded sends any owed scene sync.
+    @discardableResult
+    func settleTake(_ attempt: TakeAttempt, restoreProgram: Bool) -> Bool {
+        let keptPreview = restoreProgram && rollBackTake(attempt)
+        pendingGuardedTake = nil
+        unconfirmedTake = nil
+        activeTake = nil
+        return keptPreview
+    }
+
+    private func reportOrdinaryTakeFailure(_ attempt: TakeAttempt, cause: Error?) -> TakeResult {
+        let keptPreview = settleTake(attempt, restoreProgram: true)
+        let failure = "Take was not confirmed; previous local Program restored"
+            + (keptPreview ? " (your newer Preview choice was kept). " : ". ")
+            + "Verify live output before retrying." + (cause.map { " \($0.localizedDescription)" } ?? "")
+        takeStatus = failure
+        pushWarning(failure)
+        return .failed(failure)
+    }
+
+    /// A missing reply leaves the Take unconfirmed unless it belongs to a core that has already restarted.
+    private func settleUnknownTake(_ attempt: TakeAttempt, cause: Error?, generation: UInt64) async -> TakeResult {
+        let snapshot = await askCoreTakeOutcome()
+        guard generation == takeCoreGeneration else { return .failed(Self.ordinaryTakeRestarted) }
+        if let snapshot, Self.coreTookScene(snapshot, attempt) {
+            settleTake(attempt, restoreProgram: false)
             takeStatus = Self.takeConfirmedLate
             ShellLog.write("take: confirmed late program=\(attempt.taken)")
             syncSpine()
             return .success
         }
-        if coreScene != nil {
-            unconfirmedTake = nil
-            let keptPreview = rollBackTake(attempt)
-            let failure = "Take was not confirmed; previous local Program restored"
-                + (keptPreview ? " (your newer Preview choice was kept). " : ". ")
-                + "Verify live output before retrying." + (cause.map { " \($0.localizedDescription)" } ?? "")
-            takeStatus = failure
-            pushWarning(failure)
-            return .failed(failure)
-        }
+        if snapshot?["sceneId"] is String { return reportOrdinaryTakeFailure(attempt, cause: cause) }
         if unconfirmedTake == nil {
             unconfirmedTake = attempt
             ShellLog.write("take: unconfirmed attempted=\(attempt.taken) previous=\(attempt.previousProgram)")
@@ -5441,31 +5462,38 @@ final class AppModel: ObservableObject {
         return .failed(Self.takeUnconfirmedStatus)
     }
 
-    /// Abandon Take for an unconfirmed ordinary Take: the same three outcomes as the layout path.
-    func abandonUnconfirmedTake(_ attempt: TakeAttempt) async -> String {
-        takeInFlight = true
-        let coreScene = await askCoreProgramScene()
-        let outcome: String
-        if let coreScene, coreScene == attempt.taken, attempt.taken != attempt.previousProgram {
-            outcome = Self.abandonedTakeHappened
-        } else {
-            rollBackTake(attempt)
-            outcome = coreScene == nil ? Self.abandonedCoreSilent : Self.abandonedNothingChanged
+    /// Invalidate the old operation before rolling it back. The handshake sends the full restored
+    /// scenes to the new core even when the previous core’s request is still suspended.
+    @discardableResult
+    func resolveTakeAfterCoreRestart() -> Bool {
+        takeCoreGeneration &+= 1
+        let attempt = activeTake ?? pendingGuardedTake?.attempt ?? unconfirmedTake
+        let needsRestoredSync = attempt != nil || takeRestartSceneSync != nil
+        takeRestartSceneSync?.cancel()
+        takeRestartSceneSync = nil
+        if let attempt {
+            settleTake(attempt, restoreProgram: true)
+            takeStatus = attempt.guarded ? Self.guardedTakeRestarted : Self.ordinaryTakeRestarted
         }
-        unconfirmedTake = nil
-        ShellLog.write("take: abandoned unconfirmed attempted=\(attempt.taken) outcome=\(coreScene == nil ? "core-silent" : outcome == Self.abandonedTakeHappened ? "adopted" : "rolled-back")")
-        takeInFlight = false
+        if takeInFlight { takeInFlight = false }
         takeEnded()
-        return outcome
+        return needsRestoredSync
     }
 
-    /// A new core generation cannot have taken it: roll back (the handshake's scene sync carries the result).
-    func resolveUnconfirmedTakeAfterRestart() {
-        guard let attempt = unconfirmedTake, !takeInFlight else { return }
-        unconfirmedTake = nil
-        rollBackTake(attempt)
-        takeStatus = "Core restarted. The Take was not confirmed; previous Program restored."
-        takeEnded()
+    /// The reconnect batch owns its own task. A new Take can reserve the busy flag while it waits,
+    /// but cannot cancel the restored sync or send its transition ahead of it.
+    private func syncRestoredTakeAfterRestart() {
+        sceneSyncRequestCount += 1
+        sceneSyncTask?.cancel()
+        let generation = takeCoreGeneration
+        let batch = sceneSyncBatch()
+        takeRestartSceneSync = Task { [weak self] in
+            guard let self, generation == self.takeCoreGeneration else { return }
+            await self.sendSceneBatch(batch, generation: generation)
+            guard generation == self.takeCoreGeneration else { return }
+            self.takeRestartSceneSync = nil
+            self.takeEnded()
+        }
     }
 
     // ── remote calls keep their order around a Take ──────────────────────────
@@ -5522,7 +5550,11 @@ final class AppModel: ObservableObject {
 
     /// A Take-level operation outside this file (Abandon Take) holds the same flag the Take does.
     func beginTakeOperation() { takeInFlight = true }
-    func endTakeOperation() { takeInFlight = false; takeEnded() }
+    func endTakeOperation(generation: UInt64) {
+        guard generation == takeCoreGeneration else { return }
+        takeInFlight = false
+        takeEnded()
+    }
 
     /// The bound of a remote call's wait behind an ordinary Take (`remoteOrdered`): the Take's own request timeout
     /// (6 s, MediaCoreBridge.request) plus a margin. An instance value so a test can shorten it.
@@ -5533,7 +5565,8 @@ final class AppModel: ObservableObject {
     static let takeOfflineStatus = "Program selected locally; Take was not sent because the media core is offline. "
         + "This scene will go to Program when the core returns."
 
-    private func beginTake() async -> TakeResult {
+    private func beginTake(generation: UInt64) async -> TakeResult {
+        guard generation == takeCoreGeneration else { return .failed(Self.ordinaryTakeRestarted) }
         func refuse(_ text: String) -> TakeResult { takeStatus = text; return .failed(text) }
         // These three refusals are returned without a status line, as Windows TakeAsync does.
         if graphics.playout.layoutPreparing { return .failed("Wait for all Shot Layout graphics to prepare.") }
@@ -5608,29 +5641,25 @@ final class AppModel: ObservableObject {
         if let guarded {
             transition["graphicsLayout"] = guarded.wire
             pendingGuardedTake = PendingGuardedTake(request: guarded, transition: transition, attempt: attempt)
-            return await resolveGuardedTake()
+            return await resolveGuardedTake(generation: generation)
         }
         let batch = sceneSyncBatch(transition: transition)
         do {
             _ = try await outputRequest([
                 "type": "media-core-sync", "elapsedMs": elapsedMs(), "commands": batch,
             ])
+            guard generation == takeCoreGeneration else { return .failed(Self.ordinaryTakeRestarted) }
+            settleTake(attempt, restoreProgram: false)
             takeStatus = TakeStatusText.programUpdated
-            syncSpine()   // the buses swapped: the source set follows
+            syncSpine()
             return .success
         } catch {
-            // The outcome is UNKNOWN (timeout, lost reply, core exit): the core may have applied the Take, or may
-            // still apply it. Ask it; never roll back on a guess (a rollback sync after a late apply is a cut
-            // nobody asked for).
-            if !Self.takeFailureIsDefinite(error) { return await settleUnknownTake(attempt, cause: error) }
-            // The core answered no, or the request was never written: Program goes back, always.
-            let keptPreview = rollBackTake(attempt)
-            let failure = "Take was not confirmed; previous local Program restored"
-                + (keptPreview ? " (your newer Preview choice was kept). " : ". ")
-                + "Verify live output before retrying. \(error.localizedDescription)"
-            takeStatus = failure
-            pushWarning(failure)
-            return .failed(failure)
+            guard generation == takeCoreGeneration else { return .failed(Self.ordinaryTakeRestarted) }
+            // A timeout or disconnect leaves the outcome unknown. Ask the same core before restoring Program.
+            if !Self.takeFailureIsDefinite(error) {
+                return await settleUnknownTake(attempt, cause: error, generation: generation)
+            }
+            return reportOrdinaryTakeFailure(attempt, cause: error)
         }
     }
 
@@ -5953,19 +5982,24 @@ final class AppModel: ObservableObject {
         // #1341: ANY busy Take holds it. During a Take the local Program is the ATTEMPTED scene; a plain scene
         // sync sent now would put it on air as a cut whether or not the Take then fails. The one owed sync runs
         // when the Take ends (`takeEnded`), carrying the confirmed or the rolled-back state.
-        if takeInFlight || takeAwaitsOutcome { owedSceneSync = true; return }
-        let batch = sceneSyncBatch()
-        guard !batch.isEmpty else { return }
+        if takeInFlight || takeAwaitsOutcome || takeRestartSceneSync != nil { owedSceneSync = true; return }
+        await sendSceneBatch(sceneSyncBatch(), generation: takeCoreGeneration)
+    }
+
+    private func sendSceneBatch(_ batch: [JSONObject], generation: UInt64) async {
+        guard !batch.isEmpty, generation == takeCoreGeneration else { return }
         do {
             _ = try await outputRequest([
                 "type": "media-core-sync", "elapsedMs": elapsedMs(),
                 "commands": batch,
             ])
+            guard generation == takeCoreGeneration else { return }
             // The share-ended clear reached the core (and no share started meanwhile).
             if currentSharer == nil, batch.contains(where: {
                 $0["type"] as? String == "set-screen-share-source" && $0["participantId"] as? String == ""
             }) { shareHintClearOwed = false }
         } catch {
+            guard generation == takeCoreGeneration else { return }
             pushWarning("scene sync failed: \(error.localizedDescription)")
         }
         // A scene or bus change changes the source set (a wall's members, a
@@ -6076,8 +6110,12 @@ final class AppModel: ObservableObject {
         }
         if autoTakeEnabled {
             autoStatus = "Taking \(target) (\(autoRuleId))…"
+            let generation = takeCoreGeneration
             Task { @MainActor in
-                switch await self.take() {
+                guard generation == self.takeCoreGeneration else { return }
+                let result = await self.take()
+                guard generation == self.takeCoreGeneration else { return }
+                switch result {
                 case .success: self.autoStatus = "Took \(target) (\(self.autoRuleId))"
                 case .failed(let why): self.autoStatus = "Take of \(target) failed — \(why)"
                 }

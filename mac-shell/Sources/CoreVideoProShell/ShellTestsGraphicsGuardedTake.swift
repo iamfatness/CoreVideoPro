@@ -23,6 +23,7 @@ extension ShellTests {
             ("graphics-guarded-take/warming-for-16-rounds-awaits", testWarmingForSixteenRoundsAwaitsConfirmation),
             ("graphics-guarded-take/refused-runs-the-owed-sync", testRefusedTakeRunsTheOwedSync),
             ("graphics-guarded-take/core-restart-resolves-pending", testCoreRestartResolvesThePendingTake),
+            ("graphics-guarded-take/queued-cleanup-keeps-a-newer-layout", testQueuedCleanupKeepsNewerLayout),
         ]
     }
 
@@ -110,6 +111,40 @@ extension ShellTests {
             layout: layout, coreEpoch: "epoch-1", attemptId: guardedAttempt,
             cues: [GraphicsLayoutCue(instanceId: "playlist-title", cueRevision: 3)], previewStamp: model.layoutPreviewStamp())
         return (model, core)
+    }
+
+    @MainActor
+    private static func testQueuedCleanupKeepsNewerLayout() {
+        let (model, _) = guardedTakeApp(script: [])
+        guard let playout = model.graphics.playout, let first = playout.preparedLayout else {
+            expect(false, "requires prepared layout")
+            return
+        }
+        var unblock: CheckedContinuation<Void, Never>?
+        var hold = true
+        Task { @MainActor in
+            _ = await playout.run {
+                if hold { await withCheckedContinuation { unblock = $0 } }
+                return GraphicsOperationResult(accepted: true, reason: "fixture operation")
+            }
+        }
+        spin(until: { unblock != nil }, limit: 2)
+        hold = false
+        guard let gate = unblock else { expect(false, "playout queue is held"); return }
+        var finished = false
+        Task { @MainActor in
+            await model.graphics.finishGuardedTake(operationId: first.attemptId, coreEpoch: first.coreEpoch, committed: false)
+            finished = true
+        }
+        spin(until: { playout.pending == 2 }, limit: 2)
+        expectEqual(playout.pending, 2, "cleanup is queued behind another operation")
+        let successor = GraphicsPreparedLayout(layout: first.layout, coreEpoch: first.coreEpoch,
+                                               attemptId: "layout-successor", cues: first.cues, previewStamp: first.previewStamp)
+        playout.preparedLayout = successor
+        gate.resume()
+        spin(until: { finished }, limit: 2)
+        expect(finished, "the stale cleanup has completed")
+        expectEqual(playout.preparedLayout, successor, "cleanup leaves the newer prepared layout untouched")
     }
 
     @MainActor

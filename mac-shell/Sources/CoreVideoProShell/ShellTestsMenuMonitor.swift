@@ -634,6 +634,7 @@ extension ShellTests {
             case .studioConsole: key = "Studio tab, console window, not typing"
             case .console: key = "console window, not typing"
             case .notWhileTyping: key = "not while typing"
+            case .never: key = "no key equivalent"
             case .open: key = "none"
             }
             let refusal = refusalLineName(MenuNotice.line(action: action, origin: row.origin, window: row.window, tab: row.tab))

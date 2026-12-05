@@ -65,6 +65,7 @@ final class GraphicsModel: ObservableObject {
     var sceneNames: () -> [(id: String, name: String)] = { [] }
     var guardedTakePending: () -> Bool = { false }
     var previewSceneIdProvider: () -> String = { "" }
+    var takeGeneration: () -> UInt64 = { 0 }
     var takeForLayout: () async -> String? = { "Take is unavailable." }
     /// The layout the band shows as selected (Windows _selectedLayoutId).
     @Published var selectedLayoutId = ""

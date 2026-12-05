@@ -148,6 +148,14 @@ A Take the core refused always puts the previous Program back; a cue made while 
 Preview. A Take whose request timed out is not guessed: the core is asked which scene is on Program. If it took
 the scene the Take stands ("Take confirmed late."); if it did not, the previous Program comes back; if it does not
 answer, the Take stays unconfirmed and holds Preview and scene edits until it is checked or abandoned.
+A source slot can still be assigned during an unconfirmed Take. Sources reports that scene changes are held
+until the Take settles.
+
+If the media core restarts while a Take is awaiting an outcome, the shell restores the previous Program and sends
+the replacement core the full scene state before it sends another Take. A late reply from the former core cannot
+resolve the Take.
+Abandon Take asks for confirmation. If the core is silent, the shell restores the previous Program locally.
+Program may cut back when the core returns and receives that scene state.
 
 ## Tests
 
