@@ -117,8 +117,8 @@ Studio runs the show; the Graphics tab edits it. Nothing reaches Program until t
   Program or cued. Manage has no Show, Hide, Cue, Take or transport button: the rail runs the show. The Graphics tab has no
   On Air strip and no "Existing overlay controls" drawer (retired in P1).
 - **Retired.** The legacy lower-third keyer, the footer's lower-third flyout, the "Use in Studio" look assignment and the
-  Graphics page's legacy overlay drawer are gone (see "One truth for Preview and Program"). The Studio footer **Lower third**
-  button remains and drives the Guest row.
+  Graphics page's legacy overlay drawer are gone (see "One truth for Preview and Program"). Use the **Guest name** row in the Studio graphics rail for a guest lower third.
+  Its Show and Hide actions use the same row, design and tally as the rest of the playlist.
 
 ### Per-row busy, refusals, confirmation
 
@@ -245,7 +245,7 @@ numbered steps left to right:
 
 The builder has separate actions for the graphic in preview and the saved design library.
 
-- **Edit layers**, beside the preview transport, opens the current declarative draft in Designer. Text, placement and custom colours carry into the editor. Saving a pack look creates a personal design.
+- **Shape & layers**, beside the preview transport, opens the current declarative draft in Designer. Text, placement and custom colours carry into the editor. Saving a pack look creates a personal design.
 - **Open design** opens the selected item under **Your designs**. **Data sources** groups local table and crawl imports with remote feeds.
 - **Cues & automation** is the previous workspace without its layer editor and
   design actions: show templates, saved cues and styles, package import and
@@ -530,7 +530,7 @@ strip and a pack look brings the pack knobs. Code: `GraphicsBuilder.Packs.cs`
   name template (its own, or its pack's pair, ruling 9) with the first plate's name (`FirstTilePlate`), else the sample name "Ada Otieno":
   one representative picture, not one per person, because a plate's content hash includes its compact copy and would never match what
   Program draws. No request for Web page, Caption, a row with no template yet, or a template this core has not installed: those rows keep an
-  empty box (a short WEB / CC / TILES label for the first two and Tile names until its picture is ready). **Per row and per person (W5 Task 5.2):** a Guest row thumbnails `ProgramSubject` when that entry belongs to the row (else its first routed entry, else the row itself), the entry the LT button and `graphics.playIn` without a source use, so a rename of the Program subject is a new key. `RequestPeople` asks for one picture per person on air, subject `person-<rowId>-<first 12 hex of sha256(sourceId)>`, body = the row design with that person's name and title (a Tile names row sends its full plate); `PersonBytes(rowId, sourceId)` and `PersonThumbnailChanged` mirror `Bytes`/`ThumbnailChanged`, and people who leave are pruned. Rows and people share the decoded-picture cache by key, so equal pictures are fetched once; `retainSubjects` names both (at most 32). `IsSample(rowId)` is true for a Tile names row drawn with the sample name because nobody is named; the rail labels it "Sample". Rules: the request is debounced 300 ms and runs on a background loop, so no UI call waits on the
+  empty box (a short WEB / CC / TILES label for the first two and Tile names until its picture is ready). **Per row and per person (W5 Task 5.2):** a Guest row thumbnails `ProgramSubject` when that entry belongs to the row (else its first routed entry, else the row itself), the entry that lower-third shortcuts and `graphics.playIn` without a source use, so a rename of the Program subject is a new key. `RequestPeople` asks for one picture per person on air, subject `person-<rowId>-<first 12 hex of sha256(sourceId)>`, body = the row design with that person's name and title (a Tile names row sends its full plate); `PersonBytes(rowId, sourceId)` and `PersonThumbnailChanged` mirror `Bytes`/`ThumbnailChanged`, and people who leave are pruned. Rows and people share the decoded-picture cache by key, so equal pictures are fetched once; `retainSubjects` names both (at most 32). `IsSample(rowId)` is true for a Tile names row drawn with the sample name because nobody is named; the rail labels it "Sample". Rules: the request is debounced 300 ms and runs on a background loop, so no UI call waits on the
   core; a body the core accepted is never re-sent (fields are sorted, so order cannot make a new key); at most 16 rows
   are asked (the core carries 32 subjects: those 16 rows plus up to 16 people, `MaxPeople`); a new `coreEpoch` forgets accepted bodies and every refusal and re-asks every row once;
   rows that leave the list (or lose their template) are pruned from the core's snapshot with `retainSubjects`. Busy refusals
@@ -578,7 +578,7 @@ strip and a pack look brings the pack knobs. Code: `GraphicsBuilder.Packs.cs`
   same pack (`GraphicsBuilder.Sibling`: one-line, two-line, name + tag lower
   thirds; a tag rides with the second line), carrying every typed text field
   across (`CarryFields`). Logo stays the existing logo slot for looks that have
-  one. Anything else: **Open in Designer**.
+  one. Choose **Shape & layers** to edit the graphic itself.
 - **Private preview.** Play in / Play out / Loop set the draft's animations to
   `EffectiveMotion` and use the existing private preview play
   (`GraphicsWorkspaceSession.PlayPreview`, the Designer's lease); nothing is
@@ -830,7 +830,7 @@ locks are shell-only metadata; native round-trips them untouched, pinned by the
 ## The Designer (Graphics Designer slice 2)
 
 The Designer is where a design's layers are edited (mockup D1). It opens from
-**Edit layers** beside the preview, **Open design** / double-click under Your designs, New
+**Shape & layers** beside the preview, **Open design** / double-click under Your designs, New
 design, and the "Open in Design" button on a design's row. A design that is
 already the private draft is shown as is (unsaved edits kept, no core needed);
 one open runs at a time ("Graphics is busy. Try Open design again in a
@@ -838,6 +838,8 @@ moment."). When the "Open in Design" button cannot open the design, the builder
 opens the row instead and its design status says why. It replaces the old
 workspace's layer pane. Everything you do here edits the private draft;
 nothing reaches Preview or Program until you Show or Cue the row on the Studio rail.
+
+To widen a question card, change **Width** under **Graphic size (px)** or turn on **Edit frame** and drag the side handle in the preview. Drag the horizontal handle or set **Height** for another line. The card and question box grow around the placement anchor, keeping their margins and type size. The corner handle changes on-air scale. Turn **Edit frame** off to select individual layers again.
 
 A text layer bound to a variable has an **Edit sample text** action. It opens that variable and focuses its sample. **Apply** updates the draft. **Ctrl+S** saves the design. With focus on the canvas, **Ctrl+D** duplicates the selected layer, **Delete** removes it, and **Ctrl+Z** undoes the last change.
 
@@ -850,7 +852,7 @@ runs; afterwards the inspector stays on the tab you were on, with the same layer
 selected (when the saved version still has it).
 
 **Use for Zoom lower thirds** (lower-third designs only) saves the design and puts
-it on the playlist's **first Guest row**, the row the footer LT button, the
+it on the playlist's **first Guest row**, the row that
 lower-third hotkeys and automation always use (a later Guest row is never used
 for them). The row keeps its name, hotkey, "Hides after" and Sources link; a
 Guest row is added when the playlist has none. After further edits, **Save to
@@ -1811,7 +1813,7 @@ makes the Take carry them:
   replay its entrance on Program before its own hide.
   Owner rulings (round 2): a toggle on a held graphic is Hide, it ends the hold and the graphic does not come back
   (`RowUp` = OnProgram + Held for the row toggle, F-key and row menu; `GuestLowerThirdOnProgram` counts held for the
-  footer Lower third; "set on" for a held subject replays nothing). Update on air works on a held row with a Program
+  compatibility lower-third commands; "set on" for a held subject replays nothing). Update on air works on a held row with a Program
   copy (`IsPresented`): only edited keys reach the Program copy, so the restored graphic shows the edit, and the amber
   Update state shows as for on-air rows. A held chip's air clock reads "held" (`GraphicsRailText.AirTime`); the clock
   keeps running while held, so time on air resumes from the original Show. A failed auto-configure that is not
@@ -1846,7 +1848,7 @@ makes the Take carry them:
   production sync sends it hidden (`RetiredLegacyLowerThirdKey` is null) and
   `UpdateProgramLowerThirdKey` only ever drives `ProgramLowerThirdKey` hidden,
   so a key an older session left enabled is cleared on the first sync.
-- The Studio footer **Lower third** button and `graphics.lowerThird.toggle/set`
+- The compatibility commands `graphics.lowerThird.toggle/set`
   always drive the Guest row for the current Program subject
   (`GraphicsPlayoutService.ApplyLowerThirdIntentAsync`); the toggle state is
   `GuestLowerThirdOnProgram` (strip truth). Without a Guest row Show is refused
@@ -1887,7 +1889,7 @@ makes the Take carry them:
 | Default playlist and preset layouts from the curated templates | `Services/GraphicsWorkspaceLibrary.Playlist.cs` (`DefaultPlaylistFor`, `DefaultShotLayouts`, `SaveShotLayoutsAsync`) |
 | ViewModel seam (strangler partial; scene select + routed guests for layouts) | `ViewModels/StudioViewModel.GraphicsPlayout.cs`, routing in `StudioViewModel.StudioLowerThird.cs` |
 | Control API and state | `CoreVideoPro.Control/ControlActionRegistry.cs`, `ControlState.cs` (`GraphicsStrip`, `GraphicsPlaylist`, `GraphicsLayouts`, `LowerThirdOnAir`), `WinUI/Services/StudioControlSurface.cs` |
-| Design surfaces | `Controls/GraphicsBuilderControl.cs` (builder, Your designs, Edit layers, Cues & automation), `Controls/GraphicsDesignerControl*.cs` (Designer), `Controls/GraphicsWorkspaceControl*.cs` (Cues & automation), `Services/GraphicsDesignSurfaces.cs` (one surface at a time); decisions in MediaCore `GraphicsBuilder`, `GraphicsDesignWorkflow`, `GraphicsDesignerModel`, `GraphicsSnap`, `GraphicsPreviewSamples` |
+| Design surfaces | `Controls/GraphicsBuilderControl.cs` (builder, Your designs, Shape & layers, Cues & automation), `Controls/GraphicsDesignerControl*.cs` (Designer), `Controls/GraphicsWorkspaceControl*.cs` (Cues & automation), `Services/GraphicsDesignSurfaces.cs` (one surface at a time); decisions in MediaCore `GraphicsBuilder`, `GraphicsDesignWorkflow`, `GraphicsDesignerModel`, `GraphicsSnap`, `GraphicsPreviewSamples` |
 | Motion | `GraphicsDesignerControl.Motion*.cs`, `GraphicsTemplateEditor.Motion.cs`, `GraphicsMotionModel.cs`; native units, phase clock and atlas layout in `GraphicsMotion.*`, drawn by the Windows D3D11 compositor |
 | Rail and Manage UI | `Controls/GraphicsRailControl.cs` (Studio rail), `Controls/GraphicsOnAirStripControl.cs` (ON AIR chips), `Controls/GraphicsPlayoutControl.cs` (`Mode` Full / Rail / Manage), `Views/OverlaysPage.xaml` (Design / Manage toggle), `Views/StudioWorkspace.xaml` (rail column, header compaction), `GraphicsRailLayout`, `GraphicsAirClock`, `GraphicsRailText`, `GraphicsOperateWords`, `StudioBrushes` (Air / Preview / Pending) |
 | Hotkeys, confirms, menus | `Services/GraphicsHotkeyRouter.cs`, `GraphicsPlayoutActions.InvokeFromOperatorAsync`, `GraphicsConfirm`, `GraphicsRowMenuBuilder` |

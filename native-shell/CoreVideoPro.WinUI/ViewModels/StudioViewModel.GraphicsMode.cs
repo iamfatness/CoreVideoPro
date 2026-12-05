@@ -1,4 +1,3 @@
-using System.ComponentModel;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CoreVideoPro.Control;
 using CoreVideoPro.MediaCore.Models;
@@ -15,7 +14,6 @@ public sealed partial class StudioViewModel
 {
     public const string GraphicsModeManage = "manage", GraphicsModeDesign = "design";
     private string _graphicsMode = GraphicsModeManage;
-    private bool _graphicsFooterBound;
 
     /// <summary>"manage" (default) or "design". Any other value normalises to manage, including the retired
     /// "playout" an older profile saved. Running the show (Show / Hide / Cue) lives in the Studio rail, not here.</summary>
@@ -113,7 +111,15 @@ public sealed partial class StudioViewModel
     public bool IsGraphicsAdvancedVisible => GraphicsDesignSurface == GraphicsDesignSurface.Workspace;
     public bool IsGraphicsDesignerVisible => GraphicsDesignSurface == GraphicsDesignSurface.Designer;
     partial void OnGraphicsDesignAdvancedChanged(bool value) => NotifyGraphicsDesignSurface();
-    partial void OnGraphicsDesignerOpenChanged(bool value) => NotifyGraphicsDesignSurface();
+    partial void OnGraphicsDesignerOpenChanged(bool value)
+    {
+        if (!value) {
+            DesignerPlaylistRowId = null;
+            _rehearsalOrigin = null;
+            _rehearsalRowToOpen = null;
+        }
+        NotifyGraphicsDesignSurface();
+    }
     private void NotifyGraphicsDesignSurface()
     {
         OnPropertyChanged(nameof(GraphicsDesignSurface)); OnPropertyChanged(nameof(IsGraphicsBuilderVisible));
@@ -141,7 +147,11 @@ public sealed partial class StudioViewModel
         GraphicsDesignResult? result;
         try { result = await GraphicsDesignWorkflow.OpenForRowAsync(row); }
         catch (Exception ex) when (ex is not OutOfMemoryException) { result = new(false, ex.Message, null, null); }
-        if (result is { Ok: true }) return;
+        if (result is { Ok: true })
+        {
+            AttachOpenDesignToRow(row.Id);
+            return;
+        }
         GraphicsDesignerOpen = false; GraphicsDesignRowId = row.Id;
         GraphicsDesignNotice = $"Could not open \"{row.Name}\" in the Designer: {result?.Message} It is open here in the builder instead.";
     }
@@ -149,36 +159,4 @@ public sealed partial class StudioViewModel
     /// <summary>Canonical source id of the source currently occupying Program (the Guest-row
     /// subject a bare hotkey or "LT in" plays), or null when Program shows no eligible source.</summary>
     public string? GraphicsProgramSubjectSourceId => ResolveProgramLowerThirdSource(ProgramSceneRoutes)?.SourceId;
-
-    /// <summary>True when a playlist Guest-row instance is on Program per native strip truth.</summary>
-    public bool GraphicsStripLowerThirdOnAir =>
-        _graphicsPlayout is { } playout && playout.Strip.OnProgram.Any(i => i.RowId.Length > 0 && playout.Row(i.RowId)?.Kind == GraphicsPlaylistRow.Guest);
-
-    /// <summary>Footer / header LT button text, from the Guest row's strip truth only (P1 Task 10: the legacy key is gone).
-    /// It says what a press does: a held lower third (P2) reads "LT out", because the toggle hides it.</summary>
-    public string GraphicsFooterLowerThirdLabel { get { EnsureGraphicsFooterBound(); return FooterLowerThirdLabelFor(GraphicsPlayout.Strip, GraphicsPlayout.Playlist); } }
-    public string GraphicsFooterLowerThirdStatus { get { EnsureGraphicsFooterBound(); return FooterLowerThirdStatusFor(GraphicsPlayout.Strip, GraphicsPlayout.Playlist, HasPlaylistGuestRow, StudioLowerThirdCompactStatus); } }
-    /// <summary>The footer LT label: the same rule as the toggle (<see cref="LowerThirdIntentVisible"/>).</summary>
-    public static string FooterLowerThirdLabelFor(GraphicsStripState strip, IReadOnlyList<GraphicsPlaylistRow> rows) =>
-        FormatStudioLowerThirdActionLabel(GraphicsPlayoutService.GuestLowerThirdUp(strip, rows));
-    public static string FooterLowerThirdStatusFor(GraphicsStripState strip, IReadOnlyList<GraphicsPlaylistRow> rows, bool hasGuestRow, string idle) =>
-        GraphicsPlayoutService.GuestLowerThirdHeldOnly(strip, rows) ? "Held"
-        : GraphicsPlayoutService.GuestLowerThirdUp(strip, rows) ? "On air" : !hasGuestRow ? "No Guest row" : idle;
-
-    private void EnsureGraphicsFooterBound()
-    {
-        if (_graphicsFooterBound) return;
-        _graphicsFooterBound = true;
-        _ = GraphicsPlayout; // strip truth needs the service observing native state
-        PropertyChanged += OnGraphicsFooterSourceChanged;
-    }
-
-    private void OnGraphicsFooterSourceChanged(object? sender, PropertyChangedEventArgs e)
-    {
-        if (e.PropertyName is nameof(GraphicsStrip) or nameof(GraphicsPlayoutStatus) or nameof(StudioLowerThirdCompactLabel) or nameof(StudioLowerThirdCompactStatus)) {
-            OnPropertyChanged(nameof(GraphicsStripLowerThirdOnAir));
-            OnPropertyChanged(nameof(GraphicsFooterLowerThirdLabel));
-            OnPropertyChanged(nameof(GraphicsFooterLowerThirdStatus));
-        }
-    }
 }

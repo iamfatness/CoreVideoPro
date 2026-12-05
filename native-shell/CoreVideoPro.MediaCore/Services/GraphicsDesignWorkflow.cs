@@ -43,7 +43,10 @@ public sealed class GraphicsDesignWorkflow
     public Task<GraphicsDesignResult> OpenInDesignerAsync(GraphicsDesign design)
     {
         if (!IsEditing(design)) return OpenAsync(design.DesignId);
-        if (_session.Template is { } template) RestoreTableValues(template);
+        if (_session.Template is { } template) {
+            if (_session.BrowseRowId is not null) _session.Browse(template);
+            RestoreTableValues(template);
+        }
         Opened?.Invoke(this, EventArgs.Empty);
         return Task.FromResult(new GraphicsDesignResult(true, "", design, _session.Template));
     }
@@ -110,6 +113,7 @@ public sealed class GraphicsDesignWorkflow
         if (_session.Busy) return new(false, "Graphics is busy. Try Save again in a moment.", null, null);
         if (_session.Draft is not { Declarative: true } draft || _session.TemplateDocument is not { } document)
             return new(false, "Open a design (or a look to copy) before saving.", null, null);
+        var savedRowId = _session.BrowseRowId;
         var selectedLayer = _session.SelectedLayerId; // the re-open below clears it; Carry restores it
         await _library.LoadAsync();
         var design = DesignFor(draft);
@@ -135,9 +139,8 @@ public sealed class GraphicsDesignWorkflow
         var reopened = await _designs.OpenAsync(saved.Design.DesignId);
         var message = prefix + saved.Message;
         var current = reopened is { Ok: true, Template: { } latest } && Show(latest) ? latest : null;
-        // The saved version supersedes every remembered draft of the design's older versions (Show just
-        // remembered the pre-save one): they must not keep an old, perhaps on-air, version from eviction.
-        _session.ForgetBrowseEdits(design.TemplateId, saved.Design.TemplateVersion);
+        // Release superseded versions remembered for this editor. Other rows can still pin and edit the older version.
+        _session.ForgetBrowseEdits(design.TemplateId, saved.Design.TemplateVersion, savedRowId);
         if (current is not null) {
             Carry(typed, current, document, selectedLayer);
             return saved with { Message = message, Template = current };
@@ -146,10 +149,10 @@ public sealed class GraphicsDesignWorkflow
     }
 
     /// <summary>Save, then add (or re-pin) the design's playlist row.</summary>
-    public Task<GraphicsDesignResult> SaveToPlaylistAsync() => SaveToRowAsync(zoomLowerThirds: false);
+    public Task<GraphicsDesignResult> SaveToPlaylistAsync(string? rowId = null) => SaveToRowAsync(zoomLowerThirds: false, rowId: rowId);
 
     /// <summary>Save, then make the design the Zoom lower third: it goes on the first Guest row, the row the
-    /// LT button, the lower-third hotkeys and automation use (a Guest row is added when there is none). The
+    /// lower-third hotkeys and automation use (a Guest row is added when there is none). The
     /// row keeps its name, hotkey, timing and Sources link. Later, Save to playlist re-pins that same row.</summary>
     public async Task<GraphicsDesignResult> UseForZoomLowerThirdsAsync()
     {
@@ -162,30 +165,79 @@ public sealed class GraphicsDesignWorkflow
     /// through <see cref="GraphicsTileNamesDesigns.SaveToRowAsync"/>, which checks the contract and budget and pins both plates.</summary>
     public const string TileNamesPlateRefusal = "This design is a Tile names plate. Use Save to Tile names to save it and put it on the Tile names row; nothing was saved.";
 
-    private async Task<GraphicsDesignResult> SaveToRowAsync(bool zoomLowerThirds)
+    private async Task<GraphicsDesignResult> SaveToRowAsync(bool zoomLowerThirds, string? rowId = null)
     {
         await _library.LoadAsync();
         if (DesignFor(_session.Draft) is { TileName: not null } plate) return new(false, TileNamesPlateRefusal, plate, null);
+        if (rowId is not null && !_library.Document.Playlist.Any(row => row.Id == rowId))
+            return new(false, "This graphic was removed from the playlist. Reopen a row to edit it.", null, null);
+        // Save can open a new version and rebase the draft. Capture placement intent against the
+        // operator's original private draft first, including an explicit reset to default.
+        var editedPlacement = _session.Draft?.Placement;
+        var originalFields = _session.OriginalFields;
+        var originalPlacement = _session.OriginalPlacement;
+        var placementEdited = !Equals(editedPlacement, originalPlacement);
+        if (rowId is not null && _session.Draft is { Scratch: null } unedited && DesignFor(unedited) is { } unchanged &&
+            unedited.TemplateVersion != unchanged.TemplateVersion &&
+            _library.Document.Playlist.FirstOrDefault(row => row.Id == rowId && row.TemplateId == unedited.TemplateId &&
+                row.TemplateVersion == unedited.TemplateVersion) is { } olderPin)
+        {
+            var fieldsEdited = originalFields is { } before && !JsonElement.DeepEquals(before, unedited.Fields);
+            if (!placementEdited && !fieldsEdited) return new(true, "No design changes to save.", unchanged, _session.Template);
+            var placed = olderPin with { Placement = placementEdited ? editedPlacement : olderPin.Placement };
+            if (fieldsEdited && _session.Template is { } sameVersion)
+                placed = placed with { Fields = GraphicsRowFields.ApplyPinnedFieldEdits(olderPin, sameVersion, originalFields!.Value, unedited.Fields) };
+            if (!await _library.SavePlaylistAsync(GraphicsBuilder.Upsert(_library.Document.Playlist, placed)))
+                return new(false, "The row changes were not saved: " + _library.Status, unchanged, _session.Template);
+            if (ReferenceEquals(_session.Draft, unedited) && _session.Template is { } pinnedTemplate)
+                _session.AcceptSavedRow(pinnedTemplate, placed);
+            return new(true, $"Saved changes to “{placed.Name}”.", unchanged, _session.Template);
+        }
         var saved = await SaveAsync();
+        if (rowId is not null && placementEdited && saved.Design is { } savedDesign &&
+            _session.Draft is { } current && current.TemplateId == savedDesign.TemplateId && Equals(current.Placement, editedPlacement))
+            _session.KeepPlacementPending(originalPlacement);
         if (!saved.Ok || saved.Design is not { } design) return saved;
         if (saved.Template is not { } template || template.TemplateId != design.TemplateId || template.TemplateVersion != design.TemplateVersion
             || _session.Draft is not { } draft || draft.TemplateId != template.TemplateId || draft.TemplateVersion != template.TemplateVersion)
             return saved with { Ok = false, Message = saved.Message + " Not added to the playlist: open the design again, then Save to playlist." };
         var rows = _library.Document.Playlist;
-        var target = zoomLowerThirds ? rows.FirstOrDefault(r => r.Kind == GraphicsPlaylistRow.Guest) : rows.FirstOrDefault(r => r.TemplateId == design.TemplateId);
+        var target = rowId is not null
+            ? rows.FirstOrDefault(r => r.Id == rowId)
+            : rows.FirstOrDefault(r => zoomLowerThirds ? r.Kind == GraphicsPlaylistRow.Guest : r.TemplateId == design.TemplateId);
+        if (rowId is not null && target is null)
+            return saved with { Ok = false, Message = "The design was saved, but its playlist row was removed during the save." };
         // A Tile names row only takes a tile name style; a design reaches it only through Save to Tile names (W3), so the row is left
         // as it is (owner bug 2026-11-30).
         if (target?.Kind == GraphicsPlaylistRow.TileNames && GraphicsDesignIds.IsDesignTemplateId(template.TemplateId))
             return saved with { Ok = false, Message = saved.Message + $" Not added to the playlist: {target.Name} changes only through Save to Tile names." };
         if (GraphicsTileNamesEdits.TemplateRefusal(target, template) is { } refusal)
             return saved with { Ok = false, Message = saved.Message + " Not added to the playlist: " + refusal };
-        var row = PlaylistRow(design, template, draft, rows, target);
+        var row = PlaylistRow(design, template, draft, rows, target, originalFields);
+        if (rowId is null && target?.Feed is not null)
+            row = row with { Fields = GraphicsRowFields.RowOverrides(target, row, template) };
+        if (rowId is not null && target is not null)
+        {
+            // Keep the row's latest schedule, sources, question queue and any placement the operator
+            // left alone. An explicit placement change in the editor travels with the new design.
+            var dataBinding = target.DataBinding;
+            if (dataBinding?.Crawl is not null && row.DataBinding?.Crawl is { } crawl)
+                dataBinding = dataBinding with { Crawl = crawl };
+            row = target with { TemplateId = template.TemplateId, TemplateVersion = template.TemplateVersion,
+                DataBinding = dataBinding, SourceMappings = row.SourceMappings, Fields = GraphicsRowFields.RowOverrides(target, row, template),
+                Placement = placementEdited ? editedPlacement : target.Placement };
+        }
         if (zoomLowerThirds && row.Kind != GraphicsPlaylistRow.Guest) row = row with { Kind = GraphicsPlaylistRow.Guest, FollowSources = true };
-        if (!await _library.SavePlaylistAsync(GraphicsBuilder.Upsert(rows, row)))
+        if (!await _library.SavePlaylistAsync(GraphicsBuilder.Upsert(rows, row))) {
+            if (ReferenceEquals(_session.Draft, draft)) _session.KeepFieldsPending(originalFields);
             return saved with { Ok = false, Message = saved.Message + " Not added to the playlist: " + _library.Status };
+        }
+        if (rowId is not null && ReferenceEquals(_session.Draft, draft)) _session.AcceptSavedRow(template, row);
         await _designs.ReleaseAsync(design.TemplateId); // the version the row pinned before is now unused
+        if (rowId is not null)
+            return saved with { Message = $"Saved to “{row.Name}”. The new design will play the next time you show this row." };
         if (zoomLowerThirds)
-            return saved with { Message = saved.Message + $" \"{design.Name}\" is now the Zoom lower third: LT, the lower-third hotkeys and automation use it (playlist row \"{row.Name}\"). After more edits, Save to playlist updates it." };
+            return saved with { Message = saved.Message + $" \"{design.Name}\" is now the Zoom lower third on playlist row \"{row.Name}\". Show it from the Studio rail, a lower-third hotkey or automation. After more edits, Save to playlist updates it." };
         return saved with { Message = saved.Message + $" \"{row.Name}\" is in the playlist{(row.Hotkey.Length > 0 ? " on " + row.Hotkey : "")}. Show it from the Studio rail when you want it on air." };
     }
 
@@ -202,13 +254,17 @@ public sealed class GraphicsDesignWorkflow
 
     /// <summary>As above, re-pinning <paramref name="existing"/> (any row, e.g. the first Guest row) instead of the design's own row.</summary>
     public static GraphicsPlaylistRow PlaylistRow(GraphicsDesign design, NativeGraphicsTemplate template, NativeGraphicsDraft draft, IReadOnlyList<GraphicsPlaylistRow> rows, GraphicsPlaylistRow? existing)
+        => PlaylistRow(design, template, draft, rows, existing, null);
+
+    private static GraphicsPlaylistRow PlaylistRow(GraphicsDesign design, NativeGraphicsTemplate template, NativeGraphicsDraft draft,
+        IReadOnlyList<GraphicsPlaylistRow> rows, GraphicsPlaylistRow? existing, JsonElement? originalFields)
     {
         var kind = GraphicsBuilder.Kinds.FirstOrDefault(k => k.Family.Length > 0 && k.Family == template.Family) ?? GraphicsBuilder.Kind("title")!;
         var lowerThird = kind.Family == "lower-third";
         var hotkey = existing is not null ? existing.Hotkey : GraphicsBuilder.NextFreeHotkey(rows);
         // Text typed on the Operate row survives the re-pin (re-review I1); see GraphicsRowFields.KeepTyped.
         var row = GraphicsRowFields.KeepTyped(GraphicsBuilder.RowFrom(kind, template, draft, existing?.Name ?? design.Name, hotkey, existing?.PlayOutAfterMs ?? (lowerThird ? 8000 : 0),
-            existing?.FollowSources ?? lowerThird, rows, existing, existing?.Motion, existing?.Variants, existing?.Clock, existing?.MotionSpeed), existing);
+            existing?.FollowSources ?? lowerThird, rows, existing, existing?.Motion, existing?.Variants, existing?.Clock, existing?.MotionSpeed), existing, template.Fields, originalFields);
         // The row's own colours (Manage) survive a re-pin; the Designer's draft carries none of its own unless the operator chose some there.
         if (draft.Declarative && draft.BrandOverrides is null && existing?.BrandOverrides is { } own) row = row with { BrandOverrides = own };
         if (GraphicsDataTable.Binding(design.Definition) is not { } binding) return row;
@@ -273,6 +329,7 @@ public sealed class GraphicsDesignWorkflow
     private static NativeGraphicsScratch Stamped(NativeGraphicsScratch document, GraphicsDesign design)
     {
         var manifest = JsonNode.Parse(document.Manifest)!.AsObject();
+        GraphicsOperatorFields.PrepareNewDesign(manifest, GraphicsOperatorFields.IsQuestionLook(manifest["templateId"]?.ToString() ?? ""));
         manifest["templateId"] = design.TemplateId; manifest["templateVersion"] = design.TemplateVersion; manifest["name"] = design.Name;
         return NativeGraphicsScratch.From(JsonSerializer.SerializeToElement(manifest));
     }

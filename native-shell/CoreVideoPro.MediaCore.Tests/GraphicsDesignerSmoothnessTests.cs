@@ -125,6 +125,125 @@ public sealed class GraphicsDesignerSmoothnessTests
         Assert.False(session.CanUndo);
     }
 
+    [Fact]
+    public void TwoRowsSharingALookCompareAgainstTheirOwnSavedGraphicAndKeepSeparateEdits()
+    {
+        var session = Session();
+        var template = Assert.Single(session.State!.Templates);
+        GraphicsPlaylistRow Row(string id, double y) => new() {
+            Id = id, TemplateId = template.TemplateId, TemplateVersion = template.TemplateVersion, Placement = new() { Y = y },
+            Fields = new Dictionary<string, JsonElement> { ["name"] = JsonSerializer.SerializeToElement(id) }
+        };
+        var first = Row("first", -42);
+        var second = Row("second", -90);
+        session.BrowseRow(template, first);
+        Assert.False(session.CanUndo);
+        session.SelectLayer("caption");
+        session.SetLayerNumbers("caption", new Dictionary<string, double> { ["width"] = 700 });
+        var firstEdit = session.Draft;
+        Assert.NotNull(firstEdit!.Scratch);
+        session.SetCompare(true);
+        Assert.Null(session.Preview!.Scratch);
+        Assert.Equal("first", session.Preview.Fields.GetProperty("name").GetString());
+        Assert.Equal(first.Placement, session.Preview.Placement);
+        Assert.Same(firstEdit, session.Draft);
+
+        session.BrowseRow(template, second);
+        Assert.False(session.CompareOriginal);
+        Assert.False(session.CanUndo);
+        Assert.Null(session.Draft!.Scratch);
+        Assert.Equal("second", session.Preview!.Fields.GetProperty("name").GetString());
+        Assert.Equal(second.Placement, session.Preview.Placement);
+        session.Browse(template);
+        Assert.Null(session.Draft!.Scratch);
+        Assert.Equal("Ada", session.Preview!.Fields.GetProperty("name").GetString());
+
+        session.BrowseRow(template, first);
+        Assert.Same(firstEdit, session.Draft);
+        Assert.Equal("caption", session.SelectedLayerId);
+        Assert.True(session.CanUndo);
+        session.Undo();
+        Assert.Null(session.Draft!.Scratch);
+        Assert.False(session.CanUndo);
+        session.BrowseRow(template, Row("first", -120));
+        Assert.Equal(-120, session.Preview!.Placement!.Y);
+        Assert.False(session.CanUndo);
+    }
+
+    [Fact]
+    public void QuestionSamplesUseWaitingCopyAndKeepTheCurrentQuestionAndOriginalSeparate()
+    {
+        var session = Session(); // Any request to the production command path fails this test.
+        var template = Assert.Single(session.State!.Templates);
+        var queue = new GraphicsQuestionQueue {
+            CurrentId = "on-row",
+            Items = [
+                new() { Id = "on-row", Text = new string('x', 100), Asker = "Current" },
+                new() { Id = "past", Text = new string('x', 99), Answered = true },
+                new() { Id = "short", Text = "When?" },
+                new() { Id = "waiting", Text = "How will this work in practice?", Asker = "Jordan" }
+            ]
+        };
+        var row = new GraphicsPlaylistRow { Id = "qa", TemplateId = template.TemplateId, TemplateVersion = template.TemplateVersion,
+            Feed = GraphicsPlaylistRow.QuestionFeed, Questions = queue, Fields = new Dictionary<string, JsonElement> {
+                ["name"] = JsonSerializer.SerializeToElement("Original question?"), ["title"] = JsonSerializer.SerializeToElement("from Ada"),
+                ["accent"] = JsonSerializer.SerializeToElement("#778899") } };
+        session.BrowseRow(template, row);
+        session.SetField("name", JsonSerializer.SerializeToElement("Edited question?"));
+        var edited = session.Draft;
+        string Field(string name) => session.Preview!.Fields.GetProperty(name).GetString()!;
+        var copies = session.QuestionFitCopies();
+        Assert.Equal(["Original question?", "When?", "How will this work in practice?"], copies.Select(c => c.Text));
+        Assert.True(session.PreviewQueueCopy(copies[1]));
+        Assert.Equal("When?", Field("name"));
+        Assert.Empty(Field("title"));
+        Assert.Same(edited, session.Draft);
+        Assert.Equal("on-row", queue.CurrentId);
+        Assert.False(session.PreviewQueueCopy(new("Not on the row or in its queue", "")));
+        session.SetPreviewSample(GraphicsPreviewSamples.WaitingQuestion);
+        Assert.True(session.HasWaitingSample);
+        Assert.Equal("How will this work in practice?", Field("name"));
+        Assert.Equal("from Jordan", Field("title"));
+        Assert.Equal("#778899", Field("accent"));
+
+        session.SetPreviewSample(GraphicsPreviewSamples.NoAttribution);
+        Assert.Equal("Edited question?", Field("name"));
+        Assert.Empty(Field("title"));
+        session.SetCompare(true);
+        Assert.Equal("Original question?", Field("name"));
+        Assert.Empty(Field("title"));
+        session.SetPreviewSample("current");
+        Assert.Equal("from Ada", Field("title"));
+        session.SetCompare(false);
+        Assert.Same(edited, session.Draft);
+        Assert.Equal("Edited question?", Field("name"));
+        Assert.Equal("on-row", row.Questions!.CurrentId);
+        Assert.Equal(2, row.Questions.Waiting.Count);
+
+        session.RefreshQuestionSamples(row, showFeed: true, offered: new("An OHG question?", "from Morgan"));
+        session.SetPreviewSample(GraphicsPreviewSamples.WaitingQuestion);
+        Assert.Equal("An OHG question?", Field("name"));
+        Assert.Equal("from Morgan", Field("title"));
+        session.RefreshQuestionSamples(row, showFeed: true); // a linked show has no offer, even though a local queue is saved
+        Assert.False(session.HasWaitingSample);
+        Assert.Equal("current", session.PreviewSample);
+        session.RefreshQuestionSamples(row);
+
+        session.SetPreviewSample(GraphicsPreviewSamples.WaitingQuestion);
+        session.RefreshQuestionSamples(row with { Questions = queue with { Items = [queue.Current!] } });
+        Assert.False(session.HasWaitingSample);
+        Assert.Equal("current", session.PreviewSample);
+        session.SetPreviewSample(GraphicsPreviewSamples.WaitingQuestion);
+        Assert.Equal("current", session.PreviewSample);
+        session.Undo();
+        Assert.False(session.CanUndo);
+        Assert.Equal("Original question?", Field("name"));
+        session.Browse(template);
+        Assert.False(session.HasQuestionSamples);
+        session.SetPreviewSample(GraphicsPreviewSamples.NoAttribution);
+        Assert.Equal("current", session.PreviewSample);
+    }
+
     // ---- typing -----------------------------------------------------------------------------
     [Theory]
     [InlineData("Hell", "Hello", false)]

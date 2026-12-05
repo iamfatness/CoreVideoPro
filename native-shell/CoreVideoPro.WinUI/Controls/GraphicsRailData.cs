@@ -339,6 +339,9 @@ internal sealed partial class GraphicsRailData : UserControl
         if (studio.OhgShow is { } ohg)
             Make("Sync", "Sync Mukana now", true, () => ohg.MukanaSyncCommand.ExecuteAsync(null));
         body.Children.Add(buttons);
+        var rehearse = RehearseButton(host, row);
+        rehearse.HorizontalAlignment = HorizontalAlignment.Left;
+        body.Children.Add(rehearse);
         expander.Content = body;
         return expander;
     }

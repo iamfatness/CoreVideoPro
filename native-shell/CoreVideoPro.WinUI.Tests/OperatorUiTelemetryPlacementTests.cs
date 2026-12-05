@@ -142,7 +142,7 @@ public sealed class OperatorUiTelemetryPlacementTests
     public void LegacyLowerThirdKeyerAndDrawerAreRetired()
     {
         // P1 Task 10 (#1166): the Graphics page keeps no legacy keyer, Rebuild, timing, Brand kit or drawer;
-        // the Studio footer keeps one Lower third button that toggles the Guest row, without the legacy flyout.
+        // Studio plays named rows in the graphics rail.
         var overlays = ReadView("OverlaysPage.xaml");
         foreach (var retired in new[] { "ExistingOverlayDrawer", "LegacyDesignerExpander", "LowerThirdDesignerControl", "RebuildProgramLowerThirdCommand",
                      "LowerThirdTimingPresetOptions", "Brand kit", "Live keyer", "AddGraphicCommand", "ToggleProgramLowerThirdCommand" })
@@ -155,7 +155,8 @@ public sealed class OperatorUiTelemetryPlacementTests
         Assert.Contains("Overlays.CaptionTranscript", playlist, StringComparison.Ordinal);
 
         var studio = ReadView("StudioWorkspace.xaml");
-        Assert.Contains("ViewModel.ToggleProgramLowerThirdCommand", studio, StringComparison.Ordinal);
+        Assert.Contains("GraphicsRailControl", studio, StringComparison.Ordinal);
+        Assert.DoesNotContain("ToggleProgramLowerThirdCommand", studio, StringComparison.Ordinal);
         foreach (var retired in new[] { "RebuildProgramLowerThirdCommand", "LowerThirdTimingPresetOptions", "Lower third options", "LowerThirdPositionOptions" })
             Assert.DoesNotContain(retired, studio, StringComparison.Ordinal);
     }

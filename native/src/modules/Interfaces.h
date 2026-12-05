@@ -629,6 +629,8 @@ struct TilesDecoration {
   std::string glowColor = "#FFFFFF";
 };
 
+enum class RehearsalNameRole : uint8_t { None, TileName, SoloName, LowerThird };
+
 struct CompositorRenderPlanLayer {
   std::string layerId;
   std::string kind;
@@ -698,6 +700,7 @@ struct CompositorRenderPlanLayer {
   std::string graphicsInstanceId;
   uint64_t graphicsRevision = 0;
   bool graphicsAwaitingEntrance = false;
+  RehearsalNameRole rehearsalNameRole = RehearsalNameRole::None;
   std::shared_ptr<const graphics::GraphicsPreparedResource> graphicsPreparedResource;
   std::string graphicsBoundParticipantId;
   uint64_t graphicsBoundSourceGeneration = 0;
@@ -1397,6 +1400,9 @@ struct GradePreviewDemand {
   // Template-time elapsed: wall time since Play times playSpeed (animations.speed).
   double playElapsedMs = 0;
   double playSpeed = 1;
+  // Present only on the private graphics monitor. The row's exact live instance IDs
+  // are replaced by the draft in the monitor copy of the Preview scene.
+  std::optional<std::vector<std::string>> rehearsalReplace;
 };
 struct GradePreviewSurface {
   GradePreviewDemand demand;
@@ -1508,6 +1514,8 @@ struct MonitorRenderResult {
   std::vector<MultiviewTileRect> tiles;
   std::vector<ParticipantSharedTexture> sources;
   std::vector<GradePreviewSurface> gradePreviews;
+  // Cumulative private grade/rehearsal worker source texture allocations and uploads.
+  uint64_t sourceTextureCreates = 0, sourceTextureUploads = 0;
   double workMs = 0;
   // An authored preview in this result is still preparing on an asynchronous
   // owner (private template compile, overlay raster, decoupled export). The

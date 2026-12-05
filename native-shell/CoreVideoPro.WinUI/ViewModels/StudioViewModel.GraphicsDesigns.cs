@@ -36,6 +36,52 @@ public sealed partial class StudioViewModel
     /// <summary>Raised after a design became the workspace's private draft (Design → the Designer).</summary>
     public event EventHandler? GraphicsDesignOpened;
 
+    internal string? DesignerPlaylistRowId { get; private set; }
+    internal string? DesignerPlaylistRowName => GraphicsLibrary.Document.Playlist.FirstOrDefault(r => r.Id == DesignerPlaylistRowId)?.Name;
+
+    internal void AttachOpenDesignToRow(string rowId)
+    {
+        if (!GraphicsDesignerOpen) return;
+        var row = GraphicsLibrary.Document.Playlist.FirstOrDefault(r => r.Id == rowId);
+        if (row is null || row.TemplateId != GraphicsWorkspace.Draft?.TemplateId)
+        {
+            GraphicsDesignerOpen = false;
+            GraphicsDesignRowId = row?.Id ?? "";
+            GraphicsDesignNotice = row is null ? "This row was removed while opening its design." : "The look changed while opening this row. Its current look is open in the builder.";
+            return;
+        }
+        var template = GraphicsWorkspace.State?.Templates.FirstOrDefault(t => t.TemplateId == row.TemplateId && t.TemplateVersion == row.TemplateVersion);
+        if (template is null)
+        {
+            GraphicsDesignerOpen = false;
+            GraphicsDesignRowId = row.Id;
+            GraphicsDesignNotice = "The version used by this row is unavailable. Choose a look in the builder.";
+            return;
+        }
+        DesignerPlaylistRowId = row.Id;
+        GraphicsWorkspace.BrowseRow(template, row);
+        OnPropertyChanged(nameof(DesignerPlaylistRowId));
+    }
+
+    internal void OpenBuilderDraftInDesigner(string rowId)
+    {
+        DesignerPlaylistRowId = GraphicsLibrary.Document.Playlist.FirstOrDefault(r => r.Id == rowId && r.Kind != GraphicsPlaylistRow.TileNames)?.Id;
+        OpenCurrentDraftInDesigner();
+    }
+
+    internal void ReturnFromGraphicsDesigner()
+    {
+        var rowId = DesignerPlaylistRowId;
+        var origin = _rehearsalOrigin;
+        GraphicsDesignerOpen = false;
+        if (origin is { } returnTo && returnTo.Row == rowId) {
+            GraphicsMode = returnTo.Mode;
+            ActiveTab = returnTo.Tab;
+            return;
+        }
+        if (rowId is not null) GraphicsDesignRowId = rowId;
+    }
+
     internal void OpenCurrentDraftInDesigner()
     {
         GraphicsMode = GraphicsModeDesign;
@@ -47,22 +93,42 @@ public sealed partial class StudioViewModel
     /// <summary>The design a draft belongs to (by template id), or null for a built-in or package look.</summary>
     public GraphicsDesign? GraphicsDesignFor(NativeGraphicsDraft? draft) => GraphicsDesignWorkflow.DesignFor(draft);
 
+    // A refused library open leaves the previous row draft on screen. Keep its Save destination too.
+    private async Task<GraphicsDesignResult> OpenLibraryDraftAsync(Func<Task<GraphicsDesignResult>> open)
+    {
+        var previous = DesignerPlaylistRowId;
+        var previousDraft = GraphicsWorkspace.Draft;
+        DesignerPlaylistRowId = null;
+        try { return await open(); }
+        finally {
+            if (previous is not null && GraphicsDesignerOpen && DesignerPlaylistRowId is null &&
+                ReferenceEquals(GraphicsWorkspace.Draft, previousDraft) && GraphicsWorkspace.BrowseRowId == previous)
+            {
+                DesignerPlaylistRowId = previous;
+                OnPropertyChanged(nameof(DesignerPlaylistRowId));
+            }
+        }
+    }
+
     public Task<GraphicsDesignResult> CreateGraphicsDataTableAsync(string name, GraphicsDataSource source, GraphicsDataBinding binding) =>
-        GraphicsDesignWorkflow.CreateDataTableAsync(name, source, binding);
+        OpenLibraryDraftAsync(() => GraphicsDesignWorkflow.CreateDataTableAsync(name, source, binding));
 
     public Task<GraphicsDesignResult> CreateGraphicsDesignAsync(string? kind, string? lookTemplateId, int lookTemplateVersion, string name) =>
-        GraphicsDesignWorkflow.CreateAsync(kind, lookTemplateId, lookTemplateVersion, name);
+        OpenLibraryDraftAsync(() => GraphicsDesignWorkflow.CreateAsync(kind, lookTemplateId, lookTemplateVersion, name));
     /// <summary>The design a playlist row shows; null for a built-in or imported look.</summary>
     public GraphicsDesign? GraphicsDesignForRow(GraphicsPlaylistRow row) => GraphicsDesignWorkflow.DesignForRow(row);
     /// <summary>"Open in Designer" for a design: show the Designer when the design is already the private draft
     /// (unsaved edits kept), else open it (its Opened event shows the Designer). Program is unchanged.</summary>
-    public Task<GraphicsDesignResult> OpenGraphicsDesignInDesignerAsync(GraphicsDesign design) => GraphicsDesignWorkflow.OpenInDesignerAsync(design);
+    public Task<GraphicsDesignResult> OpenGraphicsDesignInDesignerAsync(GraphicsDesign design) =>
+        OpenLibraryDraftAsync(() => GraphicsDesignWorkflow.OpenInDesignerAsync(design));
     /// <summary>A design message raised outside the builder (Operate's "Open in Design" that could not open the
     /// design); the builder shows it in its design status. Session-only.</summary>
     [CommunityToolkit.Mvvm.ComponentModel.ObservableProperty] private string _graphicsDesignNotice = "";
-    public Task<GraphicsDesignResult> SaveGraphicsDesignAsync() => GraphicsDesignWorkflow.SaveAsync();
-    public Task<GraphicsDesignResult> SaveGraphicsDesignToPlaylistAsync() => GraphicsDesignWorkflow.SaveToPlaylistAsync();
-    /// <summary>Save the open design and put it on the first Guest row: the Zoom lower third (LT, lower-third hotkeys, automation).</summary>
+    public Task<GraphicsDesignResult> SaveGraphicsDesignAsync() => DesignerPlaylistRowId is { } rowId
+        ? GraphicsDesignWorkflow.SaveToPlaylistAsync(rowId)
+        : GraphicsDesignWorkflow.SaveAsync();
+    public Task<GraphicsDesignResult> SaveGraphicsDesignToPlaylistAsync() => GraphicsDesignWorkflow.SaveToPlaylistAsync(DesignerPlaylistRowId);
+    /// <summary>Save the open design to the first Guest row for the rail, lower-third hotkeys and automation.</summary>
     public Task<GraphicsDesignResult> UseGraphicsDesignForZoomLowerThirdsAsync() => GraphicsDesignWorkflow.UseForZoomLowerThirdsAsync();
     /// <summary>The F-key Save to playlist will use for <paramref name="design"/> ("" when none is free).</summary>
     public string GraphicsDesignPlaylistHotkey(GraphicsDesign design) => GraphicsDesignWorkflow.PlaylistHotkey(design, GraphicsLibrary.Document.Playlist);
@@ -84,7 +150,7 @@ public sealed partial class StudioViewModel
     {
         await GraphicsLibrary.LoadAsync();
         if (GraphicsLibrary.Document.Playlist.FirstOrDefault(r => r.Kind == GraphicsPlaylistRow.TileNames) is not { } row) return new(false, NoTileNamesRow, null, null);
-        try { return await TileNamesDesigns.OpenAsync(row.Id, variant); }
+        try { return await OpenLibraryDraftAsync(() => TileNamesDesigns.OpenAsync(row.Id, variant)); }
         catch (Exception ex) when (ex is not OutOfMemoryException) { return new(false, "The Tile names plate did not open: " + ex.Message, null, null); }
     }
 

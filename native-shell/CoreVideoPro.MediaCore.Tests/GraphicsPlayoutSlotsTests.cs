@@ -478,7 +478,7 @@ public sealed class GraphicsPlayoutSlotsTests : IDisposable
         _state = SponsorOverGuest();
         var (_, service) = await Build();
         service.Observe(_state);
-        // Footer Lower third / graphics.lowerThird.toggle read GuestLowerThirdOnProgram: held counts as up, so the toggle Hides.
+        // graphics.lowerThird.toggle reads GuestLowerThirdOnProgram: held counts as up, so the toggle Hides.
         Assert.True(service.GuestLowerThirdOnProgram);
         // graphics.row.toggle, the F-key and the row menu read RowUp: the held guest is up there too (GraphicsRowToggle plans Hide).
         Assert.Equal(GuestId, Assert.Single(service.RowUp("guest")).InstanceId);

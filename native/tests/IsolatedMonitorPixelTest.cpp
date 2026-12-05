@@ -403,6 +403,88 @@ TEST(GradePreviewPixels, DeclarativeDraftAndCompareProduceIndependentNativePixel
   compositor->submitGradePreviews({});
 }
 
+TEST(GradePreviewPixels, SceneRehearsalShowsRoutedVideoItsGraphicsAndThePrivateDraftOnce) {
+  using J = corevideo::rpc::Json;
+  corevideo::graphics::GraphicsInstances graphics{"rehearsal"};
+  const auto untouched = graphics.snapshot().stringify();
+  auto compositor = isolatedCompositor();
+  ASSERT_TRUE(compositor);
+  auto request = requestAtSize(64);
+  request.programPlan.skipCpuReadback = false;
+  const auto program = previewCenter(compositor->render(request.programPlan, request.frames));
+  request.previewPlan.width = 1280; request.previewPlan.height = 720;
+  request.previewPlan.sceneId = "panel";
+  CompositorRenderPlanLayer plate;
+  plate.kind = "background"; plate.hasFillColor = true;
+  plate.graphicsInstanceId = "playlist-question"; plate.layerId = "old-card";
+  plate.rect = {.05f, .1f, .3f, .3f}; plate.fillColor = "#FF00FF"; plate.order = 5;
+  request.previewPlan.layers.push_back(plate);
+  plate.graphicsInstanceId = "playlist-question-copy"; plate.layerId = "other-graphic";
+  plate.rect = {.65f, .1f, .3f, .3f}; plate.fillColor = "#00FF00"; plate.order = 6;
+  request.previewPlan.layers.push_back(plate);
+  auto overlay = graphics.authoringPreview(J::Object{{"templateId", "corporate-lower-third"}, {"templateVersion", 1},
+      {"fields", J::Object{{"name", "Private rehearsal"}, {"title", ""}}},
+      {"style", J::Object{{"backgroundColor", "#FF0000"}, {"backgroundOpacity", 1}}}});
+  ASSERT_TRUE(overlay.has_value());
+  GradePreviewDemand demand{"rehearsal-test", "preview:lower-third", 1, {}};
+  demand.lowerThirdPreview = *overlay; demand.rehearsalReplace = {"playlist-question"};
+  request.gradePreviews = {demand};
+  const auto result = awaitGrade(*compositor, request, demand.instanceId, 1);
+  ASSERT_FALSE(result.texture.sharedHandleHex.empty());
+  const auto pixels = consumeSamples(result.texture, {{.15f,.2f}, {.75f,.2f}, {.5f,.90f}});
+  ASSERT_EQ(3u, pixels.size());
+  EXPECT_EQ(program, pixels[0]); // actual camera where the superseded card used to be
+  EXPECT_GT((pixels[1] >> 8) & 255, 230u); EXPECT_LT((pixels[1] >> 16) & 255, 25u);
+  EXPECT_GT((pixels[2] >> 16) & 255, 220u); EXPECT_LT((pixels[2] >> 8) & 255, 30u);
+  EXPECT_EQ(program, previewCenter(compositor->render(request.programPlan, request.frames)));
+  EXPECT_EQ(untouched, graphics.snapshot().stringify());
+  compositor->submitGradePreviews({});
+}
+
+TEST(GradePreviewPixels, SceneRehearsalReusesCameraTexturesAndReleasesDepartedSources) {
+  auto compositor = isolatedCompositor();
+  ASSERT_TRUE(compositor);
+  auto request = requestAtSize(64);
+  request.multiviewActive = false;
+  auto secondCamera = request.frames.front();
+  secondCamera.participantId = "panelist";
+  secondCamera.pixels.reset();
+  secondCamera.i420Width = secondCamera.i420Height = 64;
+  secondCamera.i420 = std::make_shared<std::vector<uint8_t>>(64 * 64 * 3 / 2, 110);
+  request.frames.push_back(secondCamera);
+  auto secondTile = request.previewPlan.layers.front();
+  secondTile.participantId = secondTile.sourceId = "panelist";
+  secondTile.layerId = "panelist-tile";
+  secondTile.rect = {.5f, 0, .5f, 1};
+  request.previewPlan.layers.front().rect.width = .5f;
+  request.previewPlan.layers.push_back(secondTile);
+  GradePreviewDemand demand{"rehearsal-textures", "preview:lower-third", 0, {}};
+  demand.lowerThirdPreview.emplace();
+  demand.lowerThirdPreview->text = "Private editor";
+  demand.rehearsalReplace.emplace();
+  request.gradePreviews = {demand};
+
+  const auto check = [&](uint64_t creates, uint64_t uploads) {
+    const auto revision = ++request.gradePreviews.front().revision;
+    ASSERT_FALSE(awaitGrade(*compositor, request, demand.instanceId, revision).texture.sharedHandleHex.empty());
+    const auto result = compositor->latestGradePreviews();
+    ASSERT_TRUE(result);
+    EXPECT_EQ(creates, result->sourceTextureCreates);
+    EXPECT_EQ(uploads, result->sourceTextureUploads);
+  };
+  check(2, 2);
+  check(2, 2); // A held BGRA and I420 camera both reuse their uploaded frames.
+  ++request.frames.back().frameId;
+  check(2, 3);
+  ++request.frames.back().sourceEpoch; // A restarted source may reuse frame IDs and buffer addresses.
+  check(2, 4);
+  request.previewPlan.layers.pop_back();
+  check(2, 4); // The source is still available but no longer routed in the scene.
+  request.previewPlan.layers.push_back(secondTile);
+  check(3, 5);
+  compositor->submitGradePreviews({});
+}
+
 TEST(GradePreviewPixels, ScratchLayerEditsProducePrivateNativePixelsWithoutInstallingOrChangingProgram) {
   using J=corevideo::rpc::Json; corevideo::graphics::GraphicsInstances graphics{"scratch-core"};const auto unchanged=graphics.snapshot().stringify();
   auto compositor=isolatedCompositor();ASSERT_TRUE(compositor);auto request=requestAtSize(64);request.programPlan.skipCpuReadback=false;

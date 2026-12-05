@@ -31,6 +31,13 @@ internal static partial class GraphicsWorkspaceLayoutProbe
             window.AppWindow.MoveAndResize(new RectInt32(-20000, -20000, 1920, 1080));
             window.AppWindow.Show(false);
             await Eventually(() => page.IsLoaded);
+            if (Environment.GetEnvironmentVariable("COREVIDEO_GRAPHICS_REHEARSAL_LAYOUT_ONLY") == "1") {
+                await studio.GraphicsLibrary.LoadAsync();
+                studio.GraphicsWorkspace.Observe(new() { CoreEpoch = "rehearsal-layout", SchemaVersion = 1 });
+                await CheckOperatorTitleAsync(page, studio, checks, directory);
+                await CheckQuestionCardAsync(page, studio, checks, directory);
+                return;
+            }
             // Task 5: Manage is the default mode (the playlist with its inspector); the On Air strip left this tab for the Studio rail.
             // The workspace stays in the tree (exactly one) with Visibility toggled.
             Require(studio.IsGraphicsManageMode && Descendants(page).OfType<GraphicsPlayoutControl>().Single() is { Visibility: Visibility.Visible, Mode: GraphicsPlayoutMode.Manage }, "Graphics did not open in Manage mode");
@@ -435,6 +442,8 @@ internal static partial class GraphicsWorkspaceLayoutProbe
             Require(!unavailable.Ok && unavailable.Error == GraphicsPlayoutService.NoGuestRowReason, $"API Show without a Guest row fell through to an assigned look or legacy cue, or falsely reported success (error='{unavailable.Error}')");
             checks.Add("API Show without a Guest row is refused with what to add, no legacy fallback and no false success");
             await CheckNewDesignWorkflowAsync(page, studio, checks);
+            await CheckOperatorTitleAsync(page, studio, checks, directory);
+            await CheckQuestionCardAsync(page, studio, checks, directory);
             await CheckBusyTextBindingAsync(window, checks);
             await CheckAutomationEditingAsync(window, studio, checks);
         } finally { Environment.SetEnvironmentVariable("COREVIDEO_GRAPHICS_DOCUMENT_PATH",previousPath); Environment.SetEnvironmentVariable("COREVIDEO_GRAPHICS_ASSET_ROOT", previousAssetRoot); }
@@ -890,6 +899,20 @@ internal static partial class GraphicsWorkspaceLayoutProbe
         await Eventually(() => Rows().Count == 5, () => $"Add text layer did not add a row (rows={Rows().Count}, status='{studio.GraphicsWorkspace.Status}')");
         Require(studio.GraphicsWorkspace.SelectedLayerId == "text-1", $"Add text layer did not select the new layer (selected '{studio.GraphicsWorkspace.SelectedLayerId}')");
         Require(Button(designer, "Undo").IsEnabled, "Undo is disabled after an edit");
+        var comparisonSession = studio.GraphicsWorkspace;
+        var editedDraft = comparisonSession.Draft;
+        var editedManifest = comparisonSession.Preview?.Scratch?.Hash;
+        var compare = Descendants(designer).OfType<Microsoft.UI.Xaml.Controls.Primitives.ToggleButton>()
+            .Single(b => Microsoft.UI.Xaml.Automation.AutomationProperties.GetAutomationId(b) == "DesignerCompareOriginal");
+        var comparePeer = new ToggleButtonAutomationPeer(compare);
+        comparePeer.Toggle();
+        Require(compare.IsChecked == true && compare.Content as string == "Viewing original" && comparisonSession.CompareOriginal &&
+            editedManifest is not null && comparisonSession.Preview?.Scratch?.Hash != editedManifest && ReferenceEquals(comparisonSession.Draft, editedDraft) &&
+            comparisonSession.SelectedLayerId == "text-1" && comparisonSession.CanUndo, "Comparing the original did not preserve the edited layer and undo");
+        comparePeer.Toggle();
+        Require(compare.IsChecked == false && compare.Content as string == "Compare original" && !comparisonSession.CompareOriginal &&
+            comparisonSession.Preview?.Scratch?.Hash == editedManifest && ReferenceEquals(comparisonSession.Draft, editedDraft), "Returning from comparison did not restore the draft monitor");
+        checks.Add("Designer Compare original switches the monitor between the opened look and the edit, preserving layer selection and Undo");
         Invoke(Button(designer, "Undo"));
         await Eventually(() => Rows().Count == 4, () => $"Undo did not remove the added layer (rows={Rows().Count})");
         checks.Add("Designer Add text layer adds and selects text-1; Undo removes it");

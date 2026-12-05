@@ -111,6 +111,7 @@ public sealed class ContextMenuModelTests
         var withDesign = GraphicsRowMenuBuilder.BuildItems(Title(), false, false, false, designId: "d 1").Single(i => i.Text == "Edit design…");
         Assert.Equal(ContextMenuDispatcher.EditOpen, withDesign.ActionId);
         Assert.Equal(new object?[] { "edit://design/d%201" }, withDesign.Args);
+        Assert.Equal(Title().Id, withDesign.DesignRowId);
         var fallback = GraphicsRowMenuBuilder.BuildItems(Title(), false, false, false).Single(i => i.Text == "Edit design…");
         Assert.Equal(GraphicsRowMenuBuilder.EditDesign, fallback.ActionId);
         var chip = GraphicsRowMenuBuilder.BuildChipItems(Title(), false, false, "graphics:t", inRail: true, designId: "d1").Single(i => i.Text == "Edit design…");

@@ -114,17 +114,12 @@ GraphicsInstances::PlatePlacement GraphicsInstances::placeSoloPlate(const Revisi
 std::string_view GraphicsInstances::stepsAsideFor(const Revision& plate, bool solo, const modules::CompositorLayerRect& plateRect,
                                                   int width, int height, double now) const {
   if (slotSettings_.lowerThirdSuspendsTileNames) return {};
-  const double plateArea = double(plateRect.width) * double(plateRect.height);
   for (const auto& [id, other] : instances_) {
     if (other.tile || !other.program || effectiveSlot(other) != GraphicsSlot::LowerThird) continue;
     if (!other.suspendedBy.empty() || motionPhase(other, now) == "hidden") continue;
     const auto& binding = other.program->binding;
     if (binding && plate.binding && binding->sourceId == plate.binding->sourceId && binding->generation == plate.binding->generation) return id;
-    if (!solo || !(plateArea > 0.0)) continue;
-    const auto rect = revisionRect(*other.program, width, height);
-    const double w = std::min(double(rect.x) + rect.width, double(plateRect.x) + plateRect.width) - std::max(double(rect.x), double(plateRect.x));
-    const double h = std::min(double(rect.y) + rect.height, double(plateRect.y) + plateRect.height) - std::max(double(rect.y), double(plateRect.y));
-    if (w > 0.0 && h > 0.0 && w * h > 0.01 * plateArea) return id;
+    if (solo && lowerThirdCoversSoloName(plateRect, revisionRect(*other.program, width, height))) return id;
   }
   return {};
 }

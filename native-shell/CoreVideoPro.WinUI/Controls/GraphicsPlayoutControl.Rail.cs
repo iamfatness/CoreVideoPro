@@ -30,6 +30,8 @@ public sealed partial class GraphicsPlayoutControl
         ContextMenuRenderer.Attach(target, () => RowMenuItems(rowId()), item => RunRowMenuAsync(rowId(), item, target), text => _status.Text = text);
 
     /// <summary>Commits text typed in EDIT and waits for every row save, so a Show / Cue / Update / Publish reads what the operator typed.</summary>
+    internal string PendingRowFieldForProbe => _rowText.Owner;
+
     internal Task FlushRowTextAsync() => _rowText.BeforeAirAsync();
 
     /// <summary>The EDIT save path for one text field (the tile's inline edit): saves the row, then refreshes its cued copy (Preview follows at
@@ -50,6 +52,12 @@ public sealed partial class GraphicsPlayoutControl
     /// from Sources), then its template's extra text variables.</summary>
     internal IReadOnlyList<GraphicsRowTypeableField> TileFields(GraphicsPlaylistRow row)
     {
+        var schema = OperatorSchema(row);
+        if (UsePublishedForm(row, schema)) {
+            bool question = row.Feed == GraphicsPlaylistRow.QuestionFeed || GraphicsOperatorFields.IsQuestionLook(row.TemplateId);
+            return schema.Where(f => GraphicsOperatorFields.Visible(f) && f.Type == "string" && f.Choices.Count == 0 && FieldSource(row, f.Id) is null)
+                .Select(f => new GraphicsRowTypeableField(f.Id, GraphicsOperatorFields.Label(f, question), f.MaxLength)).ToArray();
+        }
         var fields = new List<GraphicsRowTypeableField>();
         if (!row.IsNonInstance && !(row.Kind == GraphicsPlaylistRow.Guest && row.FollowSources) && TitleFieldKey(row) is { } key
             && (row.Kind != GraphicsPlaylistRow.Guest || row.Fields.ContainsKey(key)))

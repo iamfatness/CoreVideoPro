@@ -4,6 +4,15 @@
 
 namespace corevideo::core {
 
+void MediaCore::tickGradeMonitors(const std::vector<modules::VideoFrame>& frames) {
+  gradePreviews_.tick(frames, *modules_.compositor, lastProducedFrameNumber_, GradePreviewController::Clock::now(), [&] {
+    auto plan = buildPreviewCompositorRenderPlan(frames, true);
+    if (const auto* wall = tilesWallSources_.find(previewTilesLayer_.layerId))
+      wall->applyLatest(plan, previewTilesLayer_.layerId);
+    return plan;
+  });
+}
+
 // Assemble only refs, plans and bounded export demand. Pixels remain on the
 // independent monitor owner; Program rendering never gates this dispatch.
 void MediaCore::submitIsolatedMonitorTick(const modules::CompositorRenderPlan& renderPlan,

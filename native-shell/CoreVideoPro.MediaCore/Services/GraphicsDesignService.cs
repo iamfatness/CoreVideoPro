@@ -54,7 +54,7 @@ public sealed class GraphicsDesignService
         if (CleanName(name) is not { } clean) return Fail(NameRule);
         if (Full()) return Fail(TooMany);
         var templateId = NewTemplateId(clean);
-        return await Create(GraphicsDesignSeeds.Manifest(kind, templateId, 1, clean), "", clean, ct);
+        return await Create(GraphicsOperatorFields.PrepareNewDesign(GraphicsDesignSeeds.Manifest(kind, templateId, 1, clean)), "", clean, ct);
     });
 
     public Task<GraphicsDesignResult> CreateDataTableAsync(string name, GraphicsDataSource source, GraphicsDataBinding binding, CancellationToken ct = default) => Run(async () =>
@@ -239,6 +239,7 @@ public sealed class GraphicsDesignService
     {
         JsonNode parsed = JsonNode.Parse(definition.GetRawText())!.AsObject();
         var manifest = (tileNameVariant is null ? parsed : GraphicsTileNamesDesign.Stamp(parsed, tileNameVariant)).AsObject();
+        GraphicsOperatorFields.PrepareNewDesign(manifest, GraphicsOperatorFields.IsQuestionLook(manifest["templateId"]?.ToString() ?? ""));
         manifest["templateId"] = templateId; manifest["templateVersion"] = version; manifest["name"] = name;
         return manifest;
     }

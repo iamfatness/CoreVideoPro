@@ -23,7 +23,7 @@ namespace CoreVideoPro.WinUI.Views;
 /// <param name="Confirm">True asks "This can't be undone." before running (destructive items).</param>
 public sealed record GraphicsMenuItem(string Text, string? ActionId, bool Enabled, string? DisabledReason, bool Separator,
     string? AccessKey = null, string? Argument = null, IReadOnlyList<GraphicsMenuItem>? Children = null,
-    IReadOnlyList<object?>? Args = null, bool? IsChecked = null, bool Confirm = false)
+    IReadOnlyList<object?>? Args = null, bool? IsChecked = null, bool Confirm = false, string? DesignRowId = null)
 {
     /// <summary>What the menu shows: the label, plus the reason when the item is disabled.</summary>
     public string DisplayText => !Enabled && DisabledReason is { Length: > 0 } ? $"{Text} — {DisabledReason}" : Text;
@@ -34,7 +34,7 @@ public sealed record GraphicsMenuItem(string Text, string? ActionId, bool Enable
 /// click runs through <see cref="ContextMenuDispatcher"/>, so wording, keys and safety match every other menu.</summary>
 internal static class GraphicsRowMenuBuilder
 {
-    public const string EditText = "local.editText", EditDesign = "local.editDesign", Duplicate = "local.duplicate", Export = "local.export", Remove = "local.remove",
+    public const string EditText = "local.editText", EditDesign = "local.editDesign", Rehearse = "local.rehearse", Duplicate = "local.duplicate", Export = "local.export", Remove = "local.remove",
         StopAutoHide = "local.stopAutoHide", RemoveCue = "local.removeCue", HotkeyParent = "local.hotkey", SlotParent = "local.slot", TieParent = "local.tie";
     /// <summary>Design tile names… on the Tile names row (W3): the full and compact plates in the Designer. A control action
     /// (<c>ui.graphics.tileNames.design</c>), so the dispatcher's operator path runs it and reports a refusal on the owner's status line. UI only;
@@ -58,7 +58,7 @@ internal static class GraphicsRowMenuBuilder
     /// <param name="onPreview">The row has an operator cue (Remove cue removes it).</param>
     /// <param name="tiedPreview">The row is cued only by its scene tie: Remove cue shows disabled with <see cref="TiedCueReason"/>.</param>
     public static IReadOnlyList<GraphicsMenuItem> BuildItems(GraphicsPlaylistRow row, bool onProgram, bool onPreview, bool dirty, string? designId = null,
-        string effectiveSlot = GraphicsSlots.Free, IReadOnlyList<(string SceneId, string Name)>? scenes = null, bool tiedPreview = false)
+        string effectiveSlot = GraphicsSlots.Free, IReadOnlyList<(string SceneId, string Name)>? scenes = null, bool tiedPreview = false, bool canRehearse = false)
     {
         object?[] target = [row.Id];
         var cue = (row.Kind == GraphicsPlaylistRow.Caption ? Off(GraphicsOperateWords.Cue, GraphicsPlayoutActions.ToPreview, "C", "a caption has no Preview")
@@ -82,6 +82,7 @@ internal static class GraphicsRowMenuBuilder
             On("Edit text…", EditText, "T") with { Args = target },
             DesignItem(row, designId),
         };
+        if (canRehearse) items.Add(On("Rehearse…", Rehearse, "B") with { Args = target });
         // W3: the Tile names row's plates are designed in the Designer (Edit design… stays the look editor: looks, colours, place, size, motion).
         if (row.Kind == GraphicsPlaylistRow.TileNames) items.Add(On(GraphicsTileNamesLook.DesignTileNames, DesignTileNames, "N") with { Args = [GraphicsTileNamesDesigns.FullVariant] });
         items.Add(SlotItem(row, effectiveSlot));
@@ -185,7 +186,7 @@ internal static class GraphicsRowMenuBuilder
     private static GraphicsMenuItem DesignItem(GraphicsPlaylistRow row, string? designId) => row.IsNonInstance
         ? Off("Edit design…", EditDesign, "D", row.Kind == GraphicsPlaylistRow.Caption ? "a caption has no design" : "a web page has no design")
         : designId is { Length: > 0 } && row.Kind != GraphicsPlaylistRow.TileNames
-            ? On("Edit design…", ContextMenuDispatcher.EditOpen, "D") with { Args = [ContextMenuDispatcher.Link(CoreVideoPro.Control.EditTargetKind.Design, designId)] }
+            ? On("Edit design…", ContextMenuDispatcher.EditOpen, "D") with { Args = [ContextMenuDispatcher.Link(CoreVideoPro.Control.EditTargetKind.Design, designId)], DesignRowId = row.Id }
             : On("Edit design…", EditDesign, "D") with { Args = [row.Id] };
 
     private static GraphicsMenuItem On(string text, string actionId, string key) => new(text, actionId, true, null, false, key);
