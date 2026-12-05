@@ -150,7 +150,7 @@ internal static partial class GraphicsWorkspaceLayoutProbe
             Invoke(Button(manage, "Open in Design"));
             await Eventually(() => studio.IsGraphicsDesignerVisible && studio.DesignerPlaylistRowId == saved.Id &&
                 session.Draft?.TemplateId == saved.TemplateId && session.Draft.TemplateVersion == saved.TemplateVersion &&
-                Body(session.TemplateDocument!.Value).GetProperty("width").GetDouble() == Body(installed.Definition!.Value).GetProperty("width").GetDouble(),
+                session.TemplateDocument is { } reopened && GraphicsTemplateEditor.GraphicSize(reopened) == GraphicsTemplateEditor.GraphicSize(edited),
                 "The inspector reopened a different design after Save to row");
             var classic = new NativeGraphicsTemplate { TemplateId = "compact-solid", TemplateVersion = 1, Name = "Compact solid", Family = "lower-third", Runtime = "compatibility" };
             session.Observe(core.State with { Templates = [.. core.State.Templates.Where(t => t.TemplateId != classic.TemplateId), classic] });
