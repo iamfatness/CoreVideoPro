@@ -101,7 +101,7 @@ extension ShellTests {
         }
         let registry = Set((repoJSON("contracts/control.manifest.json")?["Actions"] as? [[String: Any]] ?? [])
             .compactMap { $0["Id"] as? String })
-        expect(registry.count == 136, "the Windows registry has 136 actions (fixture-derived operand)")
+        expect(registry.count == 138, "the Windows registry has 138 actions (fixture-derived operand)")
         for (name, value) in sections.sorted(by: { $0.key < $1.key }) {
             guard let section = value as? [String: Any] else { expect(false, "\(name) is an object"); continue }
             expect(!((section["source"] as? String) ?? "").isEmpty, "\(name) names its Windows source")
