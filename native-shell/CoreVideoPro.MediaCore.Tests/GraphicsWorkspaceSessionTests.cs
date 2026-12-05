@@ -6,6 +6,29 @@ using Xunit;
 namespace CoreVideoPro.MediaCore.Tests;
 public sealed class GraphicsWorkspaceSessionTests
 {
+    [Theory]
+    [InlineData("{}", "Your questions", true)]
+    [InlineData("{\"label\":\"\"}", "", true)]
+    [InlineData("{\"label\":12}", null, false)]
+    public void RowPreviewUsesDeclaredDefaultsOnlyForOmittedFields(string values, string? expected, bool valid)
+    {
+        var template = new NativeGraphicsTemplate {
+            TemplateId = "test-question", TemplateVersion = 1, Family = "lower-third", Runtime = "declarative",
+            Fields = [new() { Id = "label", Type = "string", Default = JsonSerializer.SerializeToElement("Your questions") }]
+        };
+        var state = Initial with { Templates = [template] };
+        var session = new GraphicsWorkspaceSession((_, _, _) => throw new InvalidOperationException(), () => state);
+        session.Observe(state);
+        var row = new GraphicsPlaylistRow { Id = "question", Fields = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(values)! };
+        session.BrowseRow(template, row);
+        session.SetCompare(true);
+        Assert.Equal(valid, session.PreviewValidation.Length == 0);
+        var actual = session.Preview!.Fields.GetProperty("label");
+        if (valid) Assert.Equal(expected, actual.GetString());
+        else Assert.Equal(12, actual.GetInt32());
+        Assert.Equal(values, JsonSerializer.Serialize(row.Fields));
+    }
+
     private static NativeGraphicsState Initial => new() {
         SchemaVersion = 1, CoreEpoch = "core-one", Instances = [new() { InstanceId = "featured", TemplateId = "compact-solid", TemplateVersion = 1,
             Revision = 3, ProgramRevision = 1, CueRevision = 2, Preparation = "ready", Fields = new() { Name = "Private", Title = "" },

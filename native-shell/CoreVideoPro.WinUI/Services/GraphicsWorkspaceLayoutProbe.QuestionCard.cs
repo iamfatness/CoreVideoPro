@@ -57,12 +57,23 @@ internal static partial class GraphicsWorkspaceLayoutProbe
             Require((width.Value, height.Value) == (971, 339), "Editor did not read the Studio Hour graphic's authored size");
             var placement = session.Draft!.Placement;
             Button Sample(string id) => Descendants(designer).OfType<Button>().Single(b => AutomationProperties.GetAutomationId(b) == id);
-            Invoke(Sample("DesignerSampleLongestWaiting"));
-            await Eventually(() => session.Preview?.Fields.GetProperty("name").GetString() == waiting, "Longest waiting did not use the actual Q&A queue");
-            Invoke(Sample("DesignerSampleNoAttribution"));
-            await Eventually(() => session.Preview?.Fields.GetProperty("title").GetString() == "", "No attribution still showed the author");
-            Invoke(Sample("DesignerSampleCurrent"));
-            await Eventually(() => session.Preview?.Fields.GetProperty("name").GetString() == question, "Current question failed to restore the row text");
+            void RequireValidPreview() => Require(session.PreviewValidation.Length == 0 &&
+                session.Preview!.Fields.GetProperty("label").GetString() == "Your questions",
+                "Studio Hour's sparse Q&A row did not resolve its default label on the monitor: " + session.PreviewValidation);
+            async Task CheckSamples()
+            {
+                RequireValidPreview();
+                Invoke(Sample("DesignerSampleLongestWaiting"));
+                await Eventually(() => session.Preview?.Fields.GetProperty("name").GetString() == waiting, "Longest waiting did not use the actual Q&A queue");
+                RequireValidPreview();
+                Invoke(Sample("DesignerSampleNoAttribution"));
+                await Eventually(() => session.Preview?.Fields.GetProperty("title").GetString() == "", "No attribution still showed the author");
+                RequireValidPreview();
+                Invoke(Sample("DesignerSampleCurrent"));
+                await Eventually(() => session.Preview?.Fields.GetProperty("name").GetString() == question, "Current question failed to restore the row text");
+                RequireValidPreview();
+            }
+            await CheckSamples();
             var before = session.TemplateDocument!;
             await File.WriteAllTextAsync(Path.Combine(directory, "question-card-before.json"), before.Manifest);
             width.Value = 1700;
@@ -70,6 +81,7 @@ internal static partial class GraphicsWorkspaceLayoutProbe
             height.Value = 430;
             await Eventually(() => GraphicsTemplateEditor.GraphicSize(session.TemplateDocument!) == (1700, 430), "Height changed the graphic width or failed to commit");
             var edited = session.TemplateDocument!;
+            await CheckSamples();
             if (Descendants(designer).OfType<Button>().FirstOrDefault(b => b.Content as string == "Hide motion") is { } hideMotion)
                 Invoke(hideMotion);
             var frameMode = Descendants(designer).OfType<ToggleButton>().Single(b => AutomationProperties.GetName(b) == "Edit graphic frame");
@@ -101,6 +113,7 @@ internal static partial class GraphicsWorkspaceLayoutProbe
             var compare = Descendants(designer).OfType<ToggleButton>().Single(t => AutomationProperties.GetAutomationId(t) == "DesignerCompareOriginal");
             compare.IsChecked = true;
             await Eventually(() => session.CompareOriginal && compare.Content?.ToString() == "Viewing original", "Original comparison did not engage");
+            RequireValidPreview();
             await ReviewImageWriter.SaveAsync(page, Path.Combine(directory, "question-card-editor-original.png"));
             compare.IsChecked = false;
             await Eventually(() => !session.CompareOriginal && session.TemplateDocument == edited, "Returning from comparison changed the draft");
@@ -114,7 +127,8 @@ internal static partial class GraphicsWorkspaceLayoutProbe
             var installed = core.State.Templates.Single(t => t.TemplateId == saved.TemplateId && t.TemplateVersion == saved.TemplateVersion);
             Require(saved.Feed == row.Feed && saved.Slot == row.Slot && saved.Hotkey == row.Hotkey && Equals(saved.Placement, row.Placement) &&
                 saved.Questions?.Items.Count == 2 && saved.Questions.Current?.Text == question && saved.Questions.Waiting.Single().Text == waiting &&
-                saved.Fields["name"].GetString() == question && Body(installed.Definition!.Value).GetProperty("width").GetDouble() == body.GetProperty("width").GetDouble(),
+                !saved.Fields.ContainsKey("label") && saved.Fields["name"].GetString() == question &&
+                Body(installed.Definition!.Value).GetProperty("width").GetDouble() == body.GetProperty("width").GetDouble(),
                 "Saving the reshaped question changed the queue, row controls, or installed dimensions");
             await File.WriteAllTextAsync(Path.Combine(directory, "question-card-saved.json"), installed.Definition.Value.GetRawText());
             await File.WriteAllTextAsync(Path.Combine(directory, "question-card-fields.json"), JsonSerializer.Serialize(saved.Fields));

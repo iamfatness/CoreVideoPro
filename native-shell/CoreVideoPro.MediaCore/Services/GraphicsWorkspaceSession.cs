@@ -399,9 +399,21 @@ public sealed partial class GraphicsWorkspaceSession
         => OpenBrowseDraft(template, row.Id, RowBaseline(template, row, fields, placement), SampleQueue(row));
 
     private static NativeGraphicsDraft RowBaseline(NativeGraphicsTemplate template, GraphicsPlaylistRow row, JsonElement? fields = null, NativeGraphicsPlacement? placement = null)
-        => new(template.TemplateId, template.TemplateVersion, fields ?? GraphicsBuilder.FieldsElement(row),
+        => new(template.TemplateId, template.TemplateVersion, RowPreviewFields(template, fields ?? GraphicsBuilder.FieldsElement(row)),
             row.Style, GraphicsBuilder.EffectiveMotion(template, row.Motion, row.MotionSpeed, GraphicsPlayoutService.Motion),
             placement ?? row.Placement ?? template.DefaultPlacement, Image: row.Image) { BrandOverrides = row.BrandOverrides };
+
+    private static JsonElement RowPreviewFields(NativeGraphicsTemplate template, JsonElement fields)
+    {
+        if (template.Runtime != "declarative" || fields.ValueKind != JsonValueKind.Object) return fields;
+        Dictionary<string, JsonElement>? merged = null;
+        foreach (var field in template.Fields) {
+            if (field.Default is not { } value || fields.TryGetProperty(field.Id, out _)) continue;
+            merged ??= fields.EnumerateObject().ToDictionary(p => p.Name, p => p.Value, StringComparer.Ordinal);
+            merged[field.Id] = value;
+        }
+        return merged is null ? fields : JsonSerializer.SerializeToElement(merged, Json);
+    }
 
     internal void AcceptSavedRow(NativeGraphicsTemplate template, GraphicsPlaylistRow row)
     {

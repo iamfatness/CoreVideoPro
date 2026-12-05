@@ -12,6 +12,21 @@ public sealed record GraphicsRowTypeableField(string Id, string Label, int? MaxL
 /// keys (name, title) on a Guest row that follows Sources, so a typed extra variable reaches air.</summary>
 public static class GraphicsRowFields
 {
+    internal static IReadOnlyDictionary<string, JsonElement> RowOverrides(
+        GraphicsPlaylistRow existing, GraphicsPlaylistRow edited, NativeGraphicsTemplate template)
+    {
+        // A private draft includes the template defaults for preview. A geometry-only save
+        // must let a sparse row continue following those defaults the next time its look changes.
+        Dictionary<string, JsonElement>? overrides = null;
+        foreach (var field in template.Fields) {
+            if (existing.Fields.ContainsKey(field.Id) || field.Default is not { } sample ||
+                !edited.Fields.TryGetValue(field.Id, out var value) || !JsonElement.DeepEquals(value, sample)) continue;
+            overrides ??= new(edited.Fields, StringComparer.Ordinal);
+            overrides.Remove(field.Id);
+        }
+        return overrides ?? edited.Fields;
+    }
+
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     /// <summary>Keys the inspector already handles (row name, Title line / Sources) or the template fills itself (clock, LIVE label).</summary>
     public static readonly IReadOnlyList<string> Handled = ["name", "title", "time", "label"];

@@ -215,7 +215,7 @@ public sealed class GraphicsDesignWorkflow
             // Keep the row's latest schedule, sources, question queue and any placement the operator
             // left alone. An explicit placement change in the editor travels with the new design.
             row = target with { TemplateId = template.TemplateId, TemplateVersion = template.TemplateVersion,
-                Fields = row.Fields, Placement = placementEdited ? editedPlacement : target.Placement };
+                Fields = GraphicsRowFields.RowOverrides(target, row, template), Placement = placementEdited ? editedPlacement : target.Placement };
         }
         if (zoomLowerThirds && row.Kind != GraphicsPlaylistRow.Guest) row = row with { Kind = GraphicsPlaylistRow.Guest, FollowSources = true };
         if (!await _library.SavePlaylistAsync(GraphicsBuilder.Upsert(rows, row)))
