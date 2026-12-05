@@ -79,7 +79,11 @@ been qualified again.
 
 ## [Unreleased]
 
-## [1.3.3] - 2026-12-04
+## [1.3.3] - 2026-12-05
+
+- Stopping a Windows ISO recording saves Program cuts.fcpxml beside the media. Full-screen shots link to their camera ISOs, composites keep the Program picture, and the Program mix spans the edit.
+- Connect Mukana questions directly in Studio graphics and open the selected question row in Design with its saved placement.
+- Build sports scoreboards with operator fields, start and stop a countdown, and drive a sports clock from the local API.
 
 - Resize an audience question card independently of its type size and check the current and waiting questions for clipping.
 - Publish operator fields, rehearse copy and motion over the Preview scene, and save the graphic to its originating playlist row.
