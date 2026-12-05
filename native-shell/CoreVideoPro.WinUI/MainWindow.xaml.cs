@@ -417,17 +417,7 @@ public sealed partial class MainWindow : Window
     {
         DetachOhgShowViewModel();
 
-        var show = new OhgShowViewModel(
-            new BridgeOhgActionInvoker(bridge),
-            action => UiDispatch.Run(_dispatcher, action, "ohg-show"),
-            () => bridge.Latest,
-            () => bridge.Health,
-            OhgSnapshotProjection.LookOptionsFromEngine(config.Engine),
-            config.Shell.DriveHost);
-        show.Attach(bridge);
-        // P1 Task 12: the tab's Question / Headline buttons drive the rail rows; with OHG on, the playlist carries them.
-        show.FeedRows = new StudioOhgFeedRows(ViewModel);
-        ViewModel.OhgShow = show;
+        StudioOhgFeedRows.Attach(ViewModel, bridge, config, action => UiDispatch.Run(_dispatcher, action, "ohg-show"));
         ViewModel.PropertyChanged += OnStudioPropertyForOhgFeedRows;
         _ = EnsureOhgFeedRowsAsync();
     }

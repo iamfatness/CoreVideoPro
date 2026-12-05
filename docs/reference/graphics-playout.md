@@ -2407,6 +2407,9 @@ ohgEnabled)` adds them on the starter's lower third, and `GraphicsPlayoutService
 question, `title` = "from {asker}"; Headline: `name` = "name · location". Text is clipped to 256 UTF-8 bytes with an ellipsis (the
 compatibility lower third's field limit; Mukana questions run to 279 characters).
 
+To receive Office Hours questions, open Production Settings, enable the Mukana question feed, paste the attendee event link in **Mukana event link or feed URL**, and save. Restart if prompted. Drive Host can stay off and the scene presets can stay unassigned. In Studio, expand **Question approval** on the Q&A row, select **Approve**, then **Show**. When the row is already on Program, use **Update** after approving the next question.
+
+
 **The engine supplies data; the row owns visibility** (`GraphicsPlayoutService.Feeds.cs`). Headline text is written into the row; on
 air it waits for Update like any edit. A new question is NOT written: it waits as `NextQuestion` (owner ruling 2026-11-14: the
 operator approves each question). The rail's Q&A row has a **Question approval** expander: approved count (this session, counted by

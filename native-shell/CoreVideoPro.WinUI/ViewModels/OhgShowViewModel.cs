@@ -65,7 +65,7 @@ public sealed partial class OhgShowViewModel : ObservableObject, IDisposable
         Func<ShowEngineSnapshot?> latest,
         Func<ShowEngineHealth> health,
         IReadOnlyList<OhgLookOption> looks,
-        bool driveHost)
+        bool driveHost, Action<string, string>? offerShadowQuestion = null)
     {
         _invoker = invoker ?? throw new ArgumentNullException(nameof(invoker));
         _marshal = marshal ?? throw new ArgumentNullException(nameof(marshal));
@@ -74,6 +74,7 @@ public sealed partial class OhgShowViewModel : ObservableObject, IDisposable
         Looks = looks ?? Array.Empty<OhgLookOption>();
 
         isShadowMode = !driveHost;
+        _offerShadowQuestion = driveHost ? null : offerShadowQuestion;
 
         // Apply what the bridge already holds BEFORE the first event, so the page never renders a
         // blank frame while a perfectly good snapshot sits in the bridge.

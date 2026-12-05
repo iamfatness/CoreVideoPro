@@ -52,8 +52,19 @@ public sealed partial class OhgShowViewModel
 
     // ── apply hook (Task 3's Apply calls this after every applied snapshot) ────────────
 
+    private readonly Action<string, string>? _offerShadowQuestion;
+    private (string Text, string Asker)? _lastShadowQuestion;
+
     partial void OnAppliedGfx(OhgSnapshotView view)
     {
+        // Shadow mode observes the feed without applying host commands. Approval
+        // remains local and only an operator Show or Update can put it on Program.
+        var sample = (Text: view.Overlays.QuestionText ?? "", Asker: view.Overlays.QuestionAsker ?? "");
+        if (_offerShadowQuestion is not null && _lastShadowQuestion != sample)
+        {
+            _lastShadowQuestion = sample;
+            _offerShadowQuestion(sample.Text, sample.Asker);
+        }
         RegistryLamp = view.Registry.State;
         RegistryLampDetail = view.Registry.Detail;
         HandsLamp = view.HandsQueue.State;

@@ -92,9 +92,14 @@ public sealed partial class GraphicsPlayoutService
             if (name.Length > 0) await WriteFeedFieldsAsync(feed, fields, cancellation);
             return;
         }
-        if (feed != GraphicsPlaylistRow.QuestionFeed) return;
+        if (feed == GraphicsPlaylistRow.QuestionFeed) OfferQuestion(fields);
+    }
+
+    public void OfferQuestion(IReadOnlyDictionary<string, string> fields)
+    {
+        var name = fields.GetValueOrDefault(GraphicsPlaylistEntry.NameVariable, "");
         var offered = name.Length == 0 ? null : new GraphicsFeedQuestion(name, fields.GetValueOrDefault(GraphicsPlaylistEntry.TitleVariable, ""));
-        if (offered is not null && (_skippedQuestions.Contains(Signature(offered)) || FeedRow(feed) is { } row && FieldsMatch(row, fields))) offered = null;
+        if (offered is not null && (_skippedQuestions.Contains(Signature(offered)) || FeedRow(GraphicsPlaylistRow.QuestionFeed) is { } row && FieldsMatch(row, fields))) offered = null;
         if (NextQuestion == offered) return;
         NextQuestion = offered;
         Changed?.Invoke(this, EventArgs.Empty);

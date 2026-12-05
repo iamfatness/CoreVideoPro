@@ -89,6 +89,8 @@ internal sealed partial class GraphicsAcceptanceProbe
         var only = Environment.GetEnvironmentVariable("COREVIDEO_GRAPHICS_ACCEPTANCE_KINDS")?.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         if (only is { Length: > 0 }) _setup.Add("focused run: only " + string.Join(", ", only));
         if (only is not { Length: > 0 } || only.Contains("sports")) await Case("sports:scoreboard-and-clock", SportsClockAsync);
+        // Opt-in, because the remote feed is read-only but its contents are outside this fixture's control.
+        if (only?.Contains("mukana") == true) await Case("mukana:feed-to-program", MukanaQuestionAsync);
         foreach (var kind in Kinds().Where(k => only is not { Length: > 0 } || only.Contains(k.Kind))) await RunKindAsync(kind);
         // Final review row 17: the real core renders the BRANDING rows' thumbnails; "branding" in the focused list runs it alone.
         if (only is not { Length: > 0 } || only.Contains("branding")) await Case("rail:branding-thumbnails", BrandingThumbnailsAsync);
