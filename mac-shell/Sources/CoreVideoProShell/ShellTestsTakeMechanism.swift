@@ -916,7 +916,7 @@ extension ShellTests {
     private static func testEverySceneWriteIsGuarded() {
         // 1. Structural, from the sources: outside the one entry point, nothing writes a scene's layers,
         // background or Tiles settings in place.
-        let folder = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+        let folder = URL(fileURLWithPath: CheckoutSource.file()).deletingLastPathComponent()
         let files = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
         let production = files.filter { $0.hasSuffix(".swift") && !$0.hasPrefix("ShellTests") && !$0.hasPrefix("ControlApiTests") && !$0.contains(".generated") }
         expect(production.count > 50, "the sources were found (\(production.count) files)")
