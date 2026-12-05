@@ -629,6 +629,8 @@ struct TilesDecoration {
   std::string glowColor = "#FFFFFF";
 };
 
+enum class RehearsalNameRole : uint8_t { None, TileName, SoloName, LowerThird };
+
 struct CompositorRenderPlanLayer {
   std::string layerId;
   std::string kind;
@@ -698,6 +700,7 @@ struct CompositorRenderPlanLayer {
   std::string graphicsInstanceId;
   uint64_t graphicsRevision = 0;
   bool graphicsAwaitingEntrance = false;
+  RehearsalNameRole rehearsalNameRole = RehearsalNameRole::None;
   std::shared_ptr<const graphics::GraphicsPreparedResource> graphicsPreparedResource;
   std::string graphicsBoundParticipantId;
   uint64_t graphicsBoundSourceGeneration = 0;

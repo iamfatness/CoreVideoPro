@@ -1427,6 +1427,12 @@ void GraphicsInstances::append(modules::CompositorRenderPlan& plan, bool preview
     }
     auto content = layer(instance, *drawn, plan.width, plan.height);
     content.graphicsPreparedResource = *drawnResource;
+    if (scope == ScopePass::Rehearsal && !slotSettings_.lowerThirdSuspendsTileNames) {
+      using Role = modules::RehearsalNameRole;
+      if (tile) content.rehearsalNameRole = solo ? Role::SoloName : Role::TileName;
+      else if (!instance.tile && effectiveSlot(instance) == GraphicsSlot::LowerThird)
+        content.rehearsalNameRole = Role::LowerThird;
+    }
     if (tile && moving) {
       // S14: fading out at the old place, at its prepared size; it rides no
       // tile, and a plate leaving a tile stays inside that tile.

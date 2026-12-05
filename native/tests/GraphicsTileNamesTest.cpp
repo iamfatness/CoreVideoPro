@@ -1,6 +1,7 @@
 #include "graphics/GraphicsInstances.h"
 #include "graphics/GraphicsResourceBudget.h"
 #include "graphics/GraphicsTemplate.h"
+#include "modules/GraphicsRehearsalPlan.h"
 #include "gtest/gtest.h"
 #include "GraphicsRegistryBusyRetry.h"
 
@@ -2194,6 +2195,7 @@ TEST(GraphicsTileNames, ALowerThirdForThePersonStopsTheirPlateWhileItDoesNotHide
   // A Guest lower third bound to 44 goes on air.
   auto guest = fullPlateBody(bindingOf(state, "zoom:44"), "Guest 44");
   guest.erase("tile"); guest.erase("slotGroup"); guest["slot"] = "lower-third";
+  guest["exceptSceneIds"] = Json::Array{"slides"};
   ASSERT_TRUE(state.apply(requestFor("guest", "graphics-instance-create", guest))) << reason(state);
   ASSERT_TRUE(state.apply(requestFor("guest", "graphics-instance-trigger", {{"action", "show"}, {"expectedRevision", rev(state, "guest")}}))) << reason(state);
   prepareAll(state, "guest", frames);
@@ -2212,6 +2214,19 @@ TEST(GraphicsTileNames, ALowerThirdForThePersonStopsTheirPlateWhileItDoesNotHide
   auto plates = namePlatesIn(plan9);
   ASSERT_EQ(1u, plates.size());
   EXPECT_EQ("graphics:b45", plates[0]->layerId);
+  const auto rehearse = [&](std::string scene, bool hideGuest) {
+    auto plan = twoUp;
+    plan.sceneId = std::move(scene);
+    state.append(plan, true, frames, GraphicsInstances::ScopePass::Rehearsal);
+    corevideo::modules::replaceRehearsalGraphic(plan, {}, hideGuest ? std::vector<std::string>{"guest"} : std::vector<std::string>{}, true);
+    std::set<std::string> drawn;
+    for (const auto& layer : plan.layers)
+      if (!layer.graphicsInstanceId.empty()) drawn.insert(layer.graphicsInstanceId);
+    return drawn;
+  };
+  EXPECT_EQ((std::set<std::string>{"b45", "guest"}), rehearse("panel", false));
+  EXPECT_EQ((std::set<std::string>{"a44", "b45"}), rehearse("slides", false));
+  EXPECT_EQ((std::set<std::string>{"a44", "b45"}), rehearse("panel", true));
   // The same in a solo shot of 44: no plate for 44 while the Guest lower third names them (b45 only fades out, leaving).
   const auto soloPlan = appended(state, soloOf(44), frames);
   for (const auto* plate : namePlatesIn(soloPlan)) EXPECT_NE("graphics:a44", plate->layerId);
@@ -2404,6 +2419,28 @@ TEST(GraphicsTileNames, AnUnboundLowerThirdOverTheSoloSpotMakesTheSoloPlateStepA
   state.observeTiles(solo);
   const auto stepped = appended(state, solo, frames);
   EXPECT_EQ(nullptr, plateNamed(namePlatesIn(stepped), "a44"));
+  auto rehearsal = solo;
+  rehearsal.sceneId = "panel";
+  state.append(rehearsal, true, frames, GraphicsInstances::ScopePass::Rehearsal);
+  auto moved = rehearsal;
+  corevideo::modules::replaceRehearsalGraphic(rehearsal, {}, {}, true);
+  EXPECT_EQ(nullptr, plateNamed(namePlatesIn(rehearsal), "a44"));
+  CompositorRenderPlanLayer draft;
+  draft.rect = {.05f, .05f, .4f, .1f};
+  corevideo::modules::replaceRehearsalGraphic(moved, draft, {"lt"}, false);
+  const auto* visibleName = plateNamed(namePlatesIn(moved), "a44");
+  ASSERT_NE(nullptr, visibleName);
+  // A new custom question may deliberately overlap both a camera and a name.
+  // Only a row in the Lower third slot participates in the name rule.
+  CompositorRenderPlanLayer question;
+  question.layerId = "custom-question";
+  question.rect = visibleName->rect;
+  const auto cameraRect = moved.layers.front().rect;
+  corevideo::modules::replaceRehearsalGraphic(moved, question, {}, false);
+  EXPECT_NE(nullptr, plateNamed(namePlatesIn(moved), "a44"));
+  EXPECT_EQ(moved.layers.back().layerId, question.layerId);
+  expectRect(moved.layers.back().rect, question.rect);
+  expectRect(moved.layers.front().rect, cameraRect);
   // In a multi-up the plates sit inside their tiles: the strap leaves them alone.
   clock = 2500;
   state.observeProgramScene("a", true); state.observeProgramScene("b", true);  // a cut to the 2-up

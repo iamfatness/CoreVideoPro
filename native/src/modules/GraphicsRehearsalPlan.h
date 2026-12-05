@@ -1,4 +1,5 @@
 #pragma once
+#include "graphics/GraphicsTileNames.h"
 #include "modules/Interfaces.h"
 #include <algorithm>
 
@@ -17,6 +18,9 @@ inline void replaceRehearsalGraphic(CompositorRenderPlan& preview, CompositorRen
     if (!replacedOrder || *replacedOrder < layer.order) {
       replacedOrder = layer.order;
       key.layerId = layer.layerId;
+      key.rehearsalNameRole = layer.rehearsalNameRole;
+      key.graphicsBoundParticipantId = layer.graphicsBoundParticipantId;
+      key.graphicsBoundSourceGeneration = layer.graphicsBoundSourceGeneration;
     }
     return true;
   });
@@ -24,6 +28,26 @@ inline void replaceRehearsalGraphic(CompositorRenderPlan& preview, CompositorRen
     key.order = replacedOrder.value_or(highest + 1);
     preview.layers.push_back(std::move(key));
   }
+  // Resolve names against the lower thirds actually present in the finished
+  // shot, after the operator's draft has moved, replaced or hidden its row.
+  for (auto& plate : preview.layers) {
+    const bool solo = plate.rehearsalNameRole == RehearsalNameRole::SoloName;
+    if (!solo && plate.rehearsalNameRole != RehearsalNameRole::TileName) continue;
+    for (const auto& lower : preview.layers) {
+      if (lower.rehearsalNameRole != RehearsalNameRole::LowerThird || lower.opacity <= 0.f) continue;
+      const bool samePerson = !plate.graphicsBoundParticipantId.empty() &&
+          plate.graphicsBoundParticipantId == lower.graphicsBoundParticipantId &&
+          plate.graphicsBoundSourceGeneration == lower.graphicsBoundSourceGeneration;
+      if (samePerson || (solo && graphics::lowerThirdCoversSoloName(plate.rect, lower.rect))) {
+        plate.opacity = 0.f;
+        break;
+      }
+    }
+  }
+  std::erase_if(preview.layers, [](const auto& layer) {
+    return (layer.rehearsalNameRole == RehearsalNameRole::TileName ||
+            layer.rehearsalNameRole == RehearsalNameRole::SoloName) && layer.opacity <= 0.f;
+  });
 }
 
 }  // namespace corevideo::modules
