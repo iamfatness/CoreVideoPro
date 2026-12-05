@@ -45,6 +45,22 @@ internal sealed partial class GraphicsAcceptanceProbe
             if (!reset.Ok || !await Observed(i => i.Clock?.RemainingSeconds == row.Clock.DurationSeconds && i.Clock.State == "paused")) return kind + " reset: " + reset.Error;
             var hide = await Invoke("graphics.row.toggle", row.Id, "", GraphicsRowToggle.DirectionHide);
             if (!hide.Ok || !await Observed(i => !OnProgram(i))) return kind + " hide: " + hide.Error;
+            // Each synthetic game owns one template slot. Return it before the next scenario.
+            var session = _studio.GraphicsWorkspace;
+            var state = await GraphicsNowAsync();
+            if (state is null) return kind + " missing graphics state after Hide.";
+            session.Observe(state);
+            if (state.Instances.Any(i => i.InstanceId == id)) {
+                session.Select(id);
+                if (session.SelectedId != id || !await session.RemoveAsync()) return kind + " cleanup: " + session.Status;
+                if (await WaitForState(s => s.Instances.All(i => i.InstanceId != id), StepTimeout) is null) return kind + " instance survived removal.";
+            }
+            session.Browse(state.Templates.First(t => t.TemplateId == "centered-title"));
+            var remove = await Invoke("graphics.playlist.row.remove", row.Id);
+            if (!remove.Ok) return kind + " row cleanup: " + remove.Error;
+            if (saved.Design is null) return kind + " saved design missing.";
+            var deleted = await _studio.DeleteGraphicsDesignAsync(saved.Design.DesignId);
+            if (!deleted.Ok) return kind + " design cleanup: " + deleted.Message;
         }
         return Passed("Created four designs, started and stopped them off air, corrected time, showed them, updated live scores and period, ran a simulated external clock, reset and hid each graphic.");
     }
