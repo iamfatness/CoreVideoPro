@@ -260,7 +260,6 @@ internal sealed class GraphicsRailShot : UserControl
         // Fold ruling (fix round 0b): the switch, its label and Show / Hide names share one line; the "changes apply from the next cut" note is
         // the tooltip of the label and the switch (it stays in the tree, collapsed, for automation). Refusals still show under the line.
         _namesRow.MinHeight = 22; _namesRow.Height = 22; _namesRow.Padding = new Thickness(8, 0, 8, 1); _namesRow.FontSize = GraphicsRailLook.SecondarySize; _namesRow.VerticalAlignment = VerticalAlignment.Center;
-        _switchLabel.TextWrapping = TextWrapping.NoWrap; _switchLabel.TextTrimming = TextTrimming.CharacterEllipsis;
         _note.Visibility = Visibility.Collapsed;
         var line = new Grid { ColumnSpacing = 8 };
         line.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) }); line.ColumnDefinitions.Add(new() { Width = GridLength.Auto }); line.ColumnDefinitions.Add(new() { Width = GridLength.Auto }); line.ColumnDefinitions.Add(new() { Width = GridLength.Auto });

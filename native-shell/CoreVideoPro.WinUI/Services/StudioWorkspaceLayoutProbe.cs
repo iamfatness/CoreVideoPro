@@ -267,7 +267,7 @@ internal static partial class StudioWorkspaceLayoutProbe
             if (!Listed(texts, name)) failures.Add($"rail: row '{name}' is not listed");
         foreach (var tileRow in new[] { "rail-title", "rail-guest", "rail-names" })
             if (rail.TileForProbe(tileRow) is not { } shownTile || !Visible(shownTile)) failures.Add($"rail: the SHOW row '{tileRow}' has no picture tile");
-        foreach (var transport in new[] { "Start", "Pause", "Resume", "Reset" })
+        foreach (var transport in new[] { "Start", "Stop", "Reset" })
             if (!Descendants(rail).OfType<ButtonBase>().Where(Visible).Any(b => b.Content as string == transport)) failures.Add($"rail: the countdown row lost its {transport} transport");
         checks.Add("rail: the on-air pill (Hide, m:ss, current text) renders from the native strip, a cued graphic has no pill and is counted in the header; every row, the countdown transport and no retired wording are listed");
         await ReviewImageWriter.SaveAsync(rail, Path.Combine(evidence, "rail-populated.png"));
@@ -459,7 +459,7 @@ internal static partial class StudioWorkspaceLayoutProbe
                 Templates = [new NativeGraphicsTemplate { TemplateId = "probe-title", TemplateVersion = 1, Name = "Probe title", Family = "title", Runtime = "declarative",
                     Fields = [new NativeGraphicsTemplateField { Id = "title", Type = "string", Default = JsonSerializer.SerializeToElement("") }] }],
                 // Program carries the draft's design (as after a Show), so only the text differs.
-                Instances = State(5).Instances.Select(i => i.InstanceId == titleInstance ? i with { TemplateVersion = 1, ProgramTemplateVersion = 1, ProgramAnimations = i.Animations,
+                Instances = State(5).Instances.Select(i => i.InstanceId == titleInstance ? i with { TemplateId = "probe-title", TemplateVersion = 1, ProgramTemplateVersion = 1, ProgramAnimations = i.Animations,
                     ProgramStyle = i.Style, ProgramFields = new NativeGraphicsFields { Title = "Old headline" } } : i).ToArray()
             };
             studio.GraphicsPlayout.Observe(dirtyState);
@@ -1720,20 +1720,22 @@ internal static partial class StudioWorkspaceLayoutProbe
             if (sw is null || sw.IsEnabled != enabled) failures.Add($"{check}: {state}: the names switch is {(sw?.IsEnabled == true ? "enabled" : "disabled")}, expected {(enabled ? "enabled" : "disabled")}");
         }
         if (scene.Length == 0) { failures.Add($"{check}: the probe has no Program scene (precondition)"); return; }
-        Expect("untied", "Participant names are off for this scene.", on: false, enabled: true);
+        // This fixture has a manually aired row. Its actual tile sizes stay on Program across tie edits.
+        const string onAirFit = "2 named on screen. 1 tile too small for names. Enlarge the tiles to show their names.";
+        Expect("untied", onAirFit, on: false, enabled: true);
         var followed = rows.Select(r => r.Kind == GraphicsPlaylistRow.TileNames ? r with { SceneTies = new GraphicsSceneTies { Mode = GraphicsSceneTies.Except, Scenes = [] } } : r).ToArray();
         try
         {
             if (!await save(followed)) { failures.Add($"{check}: could not save the following Tile names row: {studio.GraphicsLibrary.Status}"); return; }
             await settle();
-            Expect("following the scene", "2 named on screen.", on: true, enabled: true);
+            Expect("following the scene", onAirFit, on: true, enabled: true);
         }
         finally
         {
             if (!await save(rows)) failures.Add($"{check}: could not restore the seeded rows");
             await settle();
         }
-        Expect("untied again", "Participant names are off for this scene.", on: false, enabled: true);
+        Expect("untied again", onAirFit, on: false, enabled: true);
         // No Program scene: nothing to name; the switch is disabled and its row says why.
         try
         {
@@ -1742,8 +1744,8 @@ internal static partial class StudioWorkspaceLayoutProbe
             if (Microsoft.UI.Xaml.Controls.ToolTipService.GetToolTip(Switch()!) is not string switchTip || !switchTip.Contains("No scene is on Program", StringComparison.Ordinal)) failures.Add($"{check}: no Program scene: the disabled switch's own tooltip does not say why");
         }
         finally { shot.SceneIdForProbe = null; shot.Refresh(); await settle(); }
-        Expect("Program scene back", "Participant names are off for this scene.", on: false, enabled: true);
-        checks.Add($"{check}: the visible label reads 'Participant names'; the switch row's tooltip and help text read 'Participant names are off for this scene.' untied, '2 named on screen.' once a Tile names tie follows the scene, and with no Program scene the switch is disabled and says why");
+        Expect("Program scene back", onAirFit, on: false, enabled: true);
+        checks.Add($"{check}: the visible label reads 'Participant names'; the switch tracks the scene tie, its tooltip and help text report the aired row's named and too-small tiles, and with no Program scene the switch is disabled and says why");
     }
 
     /// <summary>rail-branding-switch-follows-core: a BRANDING switch shows the core's state (on air = on, cued or idle = off), changes only when the core's state
