@@ -365,7 +365,7 @@ public sealed partial class GraphicsDesignerControl : UserControl
     {
         if (Visible && _attached is { DesignerPlaylistRowId: { } id } studio)
             _session?.RefreshQuestionSamples(studio.GraphicsLibrary.Document.Playlist.FirstOrDefault(r => r.Id == id),
-                studio.OhgShow is not null, studio.OhgShow is null ? null : studio.GraphicsPlayout.NextQuestion);
+                studio.UsesQuestionFeed, !studio.UsesQuestionFeed ? null : studio.GraphicsPlayout.NextQuestion);
     }
     // Changed accompanies every draft edit; PreviewChanged alone (clock text, a removed cue) only needs the lease,
     // so one edit refreshes once.
@@ -470,7 +470,7 @@ public sealed partial class GraphicsDesignerControl : UserControl
         AutomationProperties.SetName(_back, returnLabel ?? (rowEditing ? "Back to row" : "Back to Your designs"));
         var hotkey = design is not null && _attached is { } studio ? studio.GraphicsDesignPlaylistHotkey(design) : "";
         _saveToPlaylist.Content = _saving ? "Saving…" : hotkey.Length > 0 ? "Save to playlist · " + hotkey : "Save to playlist";
-        _save.Content = rowEditing ? "Save to row" : design is null ? "Save as new design" : "Save";
+        _save.Content = rowEditing ? "Save to row" : design is null ? "Save as new design" : "Save design";
         if (rowEditing && _attached?.DesignerPlaylistRowName is { } rowName) _designName.Text = rowName;
         ToolTipService.SetToolTip(_save, rowEditing ? "Save this look to the open playlist row for its next Show." : "Save the design to this show.");
         ToolTipService.SetToolTip(_back, returnLabel ?? (rowEditing ? "Return to this graphic in the builder." : "Return to Your designs."));

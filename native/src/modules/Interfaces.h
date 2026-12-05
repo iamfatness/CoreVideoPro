@@ -506,6 +506,8 @@ struct ProgramFrame {
   std::shared_ptr<const CompositorRenderPlan> renderPlanEvidence;
   bool cpuSourceReadyOnly = false;
   std::vector<ProgramSourceAdmission> sourceAdmissions;
+  // Empty for compositions that must use the recorded Program picture in an edit.
+  std::string recordingIsoSourceId;
 };
 
 // The tick a stream timestamps this frame with (see ProgramFrame::programTick).

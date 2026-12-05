@@ -14,6 +14,8 @@ namespace CoreVideoPro.WinUI.Controls;
 public sealed class GraphicsDesignStartDialog : ContentDialog
 {
     private static readonly IReadOnlyDictionary<string, (string Label, string Blurb)> KindText = new Dictionary<string, (string, string)>(StringComparer.Ordinal) {
+        ["countdown"] = ("Countdown", "A timer with start and stop controls."),
+        ["scoreboard"] = ("Scoreboard", "Team scores, period and game clock."),
         ["lower-third"] = ("Lower third", "A name and a title over the picture."),
         ["title"] = ("Title", "A heading and a subheading."),
         ["bug"] = ("Bug or corner", "A logo or tag in a corner."),
@@ -22,10 +24,12 @@ public sealed class GraphicsDesignStartDialog : ContentDialog
 
     private readonly StudioViewModel _studio;
     private readonly List<ToggleButton> _kinds = [];
-    private readonly RadioButton _blankMode = new() { Content = "Blank graphic", GroupName = "DesignStart" };
+    private readonly RadioButton _blankMode = new() { Content = "Graphic type", GroupName = "DesignStart" };
     private readonly RadioButton _lookMode = new() { Content = "From a look", GroupName = "DesignStart" };
     private readonly Grid _blankGrid = new() { ColumnSpacing = 8, RowSpacing = 8 };
     private readonly StackPanel _lookPanel = new() { Spacing = 6, Visibility = Visibility.Collapsed };
+    private readonly ComboBox _sport = new() { Header = "Sport", ItemsSource = GraphicsDesignSeeds.Sports, SelectedIndex = 0, Visibility = Visibility.Collapsed };
+    private readonly TextBox _length = new() { Header = "Duration (m:ss)", Visibility = Visibility.Collapsed, MaxLength = 7 };
     private readonly TextBox _search = new() { PlaceholderText = "Search by look or pack" };
     private readonly ListView _look = new() { SelectionMode = ListViewSelectionMode.Single, MaxHeight = 180 };
     private readonly TextBlock _empty = new() { Text = "No matching looks", Foreground = StudioBrushes.Muted };
@@ -48,7 +52,8 @@ public sealed class GraphicsDesignStartDialog : ContentDialog
         var grid = _blankGrid;
         grid.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) }); grid.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
         grid.RowDefinitions.Add(new() { Height = GridLength.Auto }); grid.RowDefinitions.Add(new() { Height = GridLength.Auto });
-        foreach (var (kind, index) in GraphicsDesignSeeds.Kinds.Select((k, i) => (k, i))) {
+        grid.RowDefinitions.Add(new() { Height = GridLength.Auto });
+        foreach (var (kind, index) in GraphicsDesignSeeds.Kinds.Concat(["countdown", "scoreboard"]).Select((k, i) => (k, i))) {
             var (label, blurb) = KindText.TryGetValue(kind, out var text) ? text : (kind, "");
             var content = new StackPanel { Spacing = 2 };
             content.Children.Add(new TextBlock { Text = label, FontSize = 15, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
@@ -65,6 +70,10 @@ public sealed class GraphicsDesignStartDialog : ContentDialog
             Grid.SetRow(tile, index / 2); Grid.SetColumn(tile, index % 2); grid.Children.Add(tile); _kinds.Add(tile);
         }
         body.Children.Add(grid);
+        body.Children.Add(_sport);
+        body.Children.Add(_length);
+        _length.TextChanged += (_, _) => RefreshPrimary();
+        _sport.SelectionChanged += (_, _) => { if (SelectedKind == "scoreboard") { SetLength(); SuggestName(_sport.SelectedItem + " scoreboard"); } };
 
         foreach (var design in studio.GraphicsLibrary.Document.Designs) _looks.Add((design.TemplateId, design.TemplateVersion, "Your design · " + design.Name));
         foreach (var template in (studio.GraphicsWorkspace.State?.Templates ?? []).Where(t => t.Runtime == "declarative" && !GraphicsDesignIds.IsDesignTemplateId(t.TemplateId))
@@ -101,10 +110,12 @@ public sealed class GraphicsDesignStartDialog : ContentDialog
     {
         _blankGrid.Visibility = fromLook ? Visibility.Collapsed : Visibility.Visible;
         _lookPanel.Visibility = fromLook ? Visibility.Visible : Visibility.Collapsed;
+        _sport.Visibility = !fromLook && SelectedKind == "scoreboard" ? Visibility.Visible : Visibility.Collapsed;
+        _length.Visibility = !fromLook && SelectedKind is ("scoreboard" or "countdown") ? Visibility.Visible : Visibility.Collapsed;
         if (fromLook) {
             ChooseLook();
             _search.Focus(FocusState.Programmatic);
-        } else if (SelectedKind is { } kind) SuggestName(KindText[kind].Label);
+        } else if (SelectedKind is { } kind) SuggestName(kind == "scoreboard" ? _sport.SelectedItem + " scoreboard" : KindText[kind].Label);
         RefreshPrimary();
     }
 
@@ -128,7 +139,11 @@ public sealed class GraphicsDesignStartDialog : ContentDialog
         _choosing = true;
         try { foreach (var tile in _kinds) if (!ReferenceEquals(tile, chosen)) tile.IsChecked = false; }
         finally { _choosing = false; }
-        SuggestName(label);
+        var scoreboard = chosen.Tag as string == "scoreboard";
+        _sport.Visibility = scoreboard ? Visibility.Visible : Visibility.Collapsed;
+        _length.Visibility = scoreboard || chosen.Tag as string == "countdown" ? Visibility.Visible : Visibility.Collapsed;
+        if (_length.Visibility == Visibility.Visible) SetLength();
+        SuggestName(scoreboard ? _sport.SelectedItem + " scoreboard" : label);
     }
 
     private void ChooseLook()
@@ -145,18 +160,40 @@ public sealed class GraphicsDesignStartDialog : ContentDialog
         RefreshPrimary();
     }
 
+    private void SetLength()
+    {
+        _length.Header = SelectedKind == "scoreboard" ? "Period length (m:ss)" : "Duration (m:ss)";
+        var seconds = GraphicsDesignSeeds.DefaultSeconds(SelectedKind == "scoreboard" ? (string)_sport.SelectedItem : "countdown");
+        _length.Text = $"{seconds / 60}:{seconds % 60:D2}";
+    }
+
+    private int? Duration()
+    {
+        var parts = _length.Text.Trim().Split(':');
+        if (parts.Length != 2 || parts[0].Length is < 1 or > 4 || parts[1].Length != 2 ||
+            !parts.All(p => p.All(char.IsAsciiDigit)) || !int.TryParse(parts[0], out var minutes) ||
+            !int.TryParse(parts[1], out var seconds) || seconds > 59) return null;
+        var total = minutes * 60 + seconds;
+        return total is >= 1 and <= 86400 ? total : null;
+    }
+
     private void RefreshPrimary() =>
-        IsPrimaryButtonEnabled = (SelectedKind is not null || (_lookMode.IsChecked == true && _look.SelectedIndex >= 0)) && _name.Text.Trim().Length > 0;
+        IsPrimaryButtonEnabled = (SelectedKind is not null || (_lookMode.IsChecked == true && _look.SelectedIndex >= 0)) && _name.Text.Trim().Length > 0 && (_length.Visibility != Visibility.Visible || Duration() is not null);
 
     private async void OnPrimaryButtonClick(ContentDialog sender, ContentDialogButtonClickEventArgs args)
     {
         var deferral = args.GetDeferral();
         try {
-            var kind = SelectedKind;
+            var kind = SelectedKind == "scoreboard" ? _sport.SelectedItem as string : SelectedKind;
             var look = kind is null && _look.SelectedIndex >= 0 && _look.SelectedIndex < _matches.Count ? _matches[_look.SelectedIndex] : default;
             if (kind is null && look.TemplateId is null) { _status.Text = "Choose a blank kind or a look to start from."; args.Cancel = true; return; }
+            if (_length.Visibility == Visibility.Visible && Duration() is null) {
+                _status.Text = "Enter minutes and two digits for seconds, for example 8:00.";
+                args.Cancel = true;
+                return;
+            }
             IsPrimaryButtonEnabled = false; _status.Text = "Creating the design…";
-            var result = await _studio.CreateGraphicsDesignAsync(kind, look.TemplateId, look.Version, _name.Text);
+            var result = await _studio.CreateGraphicsDesignAsync(kind, look.TemplateId, look.Version, _name.Text, _length.Visibility == Visibility.Visible ? Duration() : null);
             if (!result.Ok) { _status.Text = result.Message; args.Cancel = true; return; }
             Result = result;
         } catch (Exception ex) when (ex is not OutOfMemoryException) {

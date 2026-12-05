@@ -85,7 +85,7 @@ public sealed partial class GraphicsPlayoutControl
         var key = $"{row.Id}:{row.Kind}:{row.Feed}:{row.Name}:{row.Hotkey}:{row.PlayOutAfterMs}:{row.FollowSources}:{row.TemplateId}:{row.HasVariants}:{row.Clock?.Mode}:{row.Clock?.DurationSeconds}:{CurrentText(row)}:{(IsManage ? $"{index}/{count}" : "")}|" +
             string.Join('|', guests.Select(e => $"{e.SourceId}:{e.Label}:{e.Title}:{e.SourceId == subject}"));
         if (row.Feed == GraphicsPlaylistRow.QuestionFeed)
-            key += $"|q:{playout.NextQuestion?.Text}\u001f{playout.NextQuestion?.Title}|{playout.ApprovedQuestions}|{_attached?.OhgShow is not null}";
+            key += $"|q:{playout.NextQuestion?.Text}\u001f{playout.NextQuestion?.Title}|{playout.ApprovedQuestions}|{_attached?.UsesQuestionFeed == true}";
         return key;
     }
 
@@ -93,7 +93,7 @@ public sealed partial class GraphicsPlayoutControl
     {
         var playout = studio.GraphicsPlayout;
         // _listSignature is the list's global key: a mode change (or a reset to "") rebuilds every card.
-        // W6 D1: the starter card shows while the show has no operator-made rows; the automatic Tile names row ("Name people on screen")
+        // W6 D1: the starter card shows while the show has no operator-made rows; the automatic Tile names row ("Participant names")
         // does not count, and its card is listed under the starter card.
         var starter = !GraphicsWorkspaceLibrary.HasOperatorRows(rows);
         var global = $"{Mode}|{starter && libraryBusy}";
@@ -180,7 +180,7 @@ public sealed partial class GraphicsPlayoutControl
                 dot.Fill = DotBrush(state);
                 // Armed is a hollow red dot: up, but not on air.
                 dot.Stroke = state == AirState.Armed ? StudioBrushes.Air : null; dot.StrokeThickness = state == AirState.Armed ? 1.5 : 0;
-                ToolTipService.SetToolTip(dot, state == AirState.Armed ? "Armed: the tile names are up but nothing is drawn yet (nobody on screen to name: no multi-up tile and no solo shot). Not on air." : null);
+                ToolTipService.SetToolTip(dot, state == AirState.Armed ? GraphicsOperateWords.TileNamesWaiting : null);
             }
             ApplyButtons(instance, state, playout.IsPending(instance.InstanceId));
             instance.Shown = state;

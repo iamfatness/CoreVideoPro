@@ -31,6 +31,25 @@ internal static partial class GraphicsWorkspaceLayoutProbe
             window.AppWindow.MoveAndResize(new RectInt32(-20000, -20000, 1920, 1080));
             window.AppWindow.Show(false);
             await Eventually(() => page.IsLoaded);
+            if (Environment.GetEnvironmentVariable("COREVIDEO_GRAPHICS_SPORTS_LAYOUT_ONLY") == "1") {
+                var dialog = new GraphicsDesignStartDialog(studio) { XamlRoot = page.XamlRoot };
+                _ = dialog.ShowAsync();
+                await Eventually(() => dialog.IsLoaded);
+                Descendants(dialog).OfType<Microsoft.UI.Xaml.Controls.Primitives.ToggleButton>().Single(b => b.Tag as string == "scoreboard").IsChecked = true;
+                var sport = Descendants(dialog).OfType<ComboBox>().Single(b => b.Header as string == "Sport");
+                sport.SelectedItem = "Hockey";
+                var length = Descendants(dialog).OfType<TextBox>().Single(b => b.Header as string == "Period length (m:ss)");
+                Require(length.Text == "20:00", "Hockey starter did not offer a 20-minute period");
+                length.Text = "8:99";
+                await Eventually(() => !dialog.IsPrimaryButtonEnabled, "Invalid clock length could be submitted");
+                length.Text = "8:00";
+                await Eventually(() => dialog.IsPrimaryButtonEnabled, "Could not set a custom period");
+                dialog.UpdateLayout();
+                await ReviewImageWriter.SaveAsync(dialog, Path.Combine(directory, "new-scoreboard.png"));
+                dialog.Hide();
+                checks.Add("Selected Hockey, rejected an invalid time, and entered a custom period in New design.");
+                return;
+            }
             if (Environment.GetEnvironmentVariable("COREVIDEO_GRAPHICS_REHEARSAL_LAYOUT_ONLY") == "1") {
                 await studio.GraphicsLibrary.LoadAsync();
                 studio.GraphicsWorkspace.Observe(new() { CoreEpoch = "rehearsal-layout", SchemaVersion = 1 });
@@ -229,8 +248,8 @@ internal static partial class GraphicsWorkspaceLayoutProbe
             GraphicsDesignStartDialog? startDialog = null;
             await Eventually(() => (startDialog = VisualTreeHelper.GetOpenPopupsForXamlRoot(page.XamlRoot).Select(p => p.Child).Where(c => c is not null)
                 .SelectMany(c => Descendants(c).Prepend(c)).OfType<GraphicsDesignStartDialog>().FirstOrDefault()) is { IsLoaded: true }, "New design did not open the start dialog");
-            var blankKinds = Descendants(startDialog!).OfType<Microsoft.UI.Xaml.Controls.Primitives.ToggleButton>().Where(b => b.Tag is string kind && GraphicsDesignSeeds.Kinds.Contains(kind)).Select(b => (string)b.Tag).ToArray();
-            Require(blankKinds.SequenceEqual(GraphicsDesignSeeds.Kinds), "Start dialog does not list the four blank kinds: " + string.Join(",", blankKinds));
+            var blankKinds = Descendants(startDialog!).OfType<Microsoft.UI.Xaml.Controls.Primitives.ToggleButton>().Where(b => b.Tag is string kind && (GraphicsDesignSeeds.Kinds.Contains(kind) || kind is "countdown" or "scoreboard")).Select(b => (string)b.Tag).ToArray();
+            Require(blankKinds.SequenceEqual(GraphicsDesignSeeds.Kinds.Concat(["countdown", "scoreboard"])), "Start dialog does not list the available graphic types: " + string.Join(",", blankKinds));
             Require(Descendants(startDialog!).OfType<TextBox>().Any(t => t.Header as string == "Name"), "Start dialog has no name field");
             var nameInput = Descendants(startDialog!).OfType<TextBox>().Single(t => t.Header as string == "Name");
             Require(startDialog!.IsPrimaryButtonEnabled && nameInput.Text == "Lower third", "A new blank design should start ready to create");
@@ -245,7 +264,7 @@ internal static partial class GraphicsWorkspaceLayoutProbe
             results.SelectedIndex = 0;
             await Eventually(() => startDialog.IsPrimaryButtonEnabled && nameInput.Text == "Evening panel", "Selecting a look replaced the operator's name");
             await ReviewImageWriter.SaveAsync(startDialog, Path.Combine(directory, "graphics-design-search.png"));
-            Descendants(startDialog!).OfType<RadioButton>().Single(b => b.Content as string == "Blank graphic").IsChecked = true;
+            Descendants(startDialog!).OfType<RadioButton>().Single(b => b.Content as string == "Graphic type").IsChecked = true;
             await ReviewImageWriter.SaveAsync(startDialog!, Path.Combine(directory, "graphics-design-start-dialog.png"));
             startDialog!.Hide(); await Task.Delay(150);
             checks.Add("Design lists Your designs (Open / Duplicate / Delete) and New design opens the start dialog with the four blank kinds, a look picker and a name");

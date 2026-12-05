@@ -991,7 +991,7 @@ internal static partial class StudioWorkspaceLayoutProbe
                     if (namesButton?.Content as string != "Hide names") failures.Add($"{check}: FOR THIS SHOT's names button reads '{namesButton?.Content}' while armed, expected Hide names (a press hides it)");
                     await Shoot("rail-tile-names-armed-380");
                     await ShootChip("rail-tile-names-armed-chip-380");
-                    checks.Add($"{check}: with the group up and nothing drawn the chip reads 'Tile names · armed (nobody on screen)' outlined in red, FOR THIS SHOT offers Hide names, and the ON AIR count says '1 armed', never on air");
+                    checks.Add($"{check}: with the group up and nothing drawn the chip reads 'Tile names · armed' outlined in red, FOR THIS SHOT offers Hide names, and the ON AIR count says '1 armed', never on air");
                 }
                 // source-menu-tile-names: the Source menu's items, rendered through the real renderer (a flyout is not capturable, so its items are hosted in a presenter).
                 {
@@ -1697,7 +1697,7 @@ internal static partial class StudioWorkspaceLayoutProbe
         checks.Add($"{check}: with nothing on Program the preview reads 'Nothing on air', and unsupported still wins over it");
     }
 
-    /// <summary>rail-for-this-shot: reads what the operator gets: the visible switch-row label ("Name people"), the switch row's tooltip and its automation help text.
+    /// <summary>rail-for-this-shot: reads what the operator gets: the visible switch-row label ("Participant names"), the switch row's tooltip and its automation help text.
     /// Each state asserts the exact sentence: untied (off), a Tile names tie following the scene (on, "N named on screen."), and no Program scene (the
     /// switch is disabled and says why).</summary>
     private static async Task CheckRailForThisShotAsync(StudioViewModel studio, Controls.GraphicsRailControl rail, GraphicsPlaylistRow[] rows, Func<GraphicsPlaylistRow[], Task<bool>> save,
@@ -1713,14 +1713,14 @@ internal static partial class StudioWorkspaceLayoutProbe
         void Expect(string state, string words, bool on, bool enabled)
         {
             var sw = Switch();
-            if (!Visible(shot.SwitchLabelForProbe) || shot.SwitchLabelForProbe.Text != "Name people") failures.Add($"{check}: {state}: the visible switch label reads '{shot.SwitchLabelForProbe.Text}', expected 'Name people'");
+            if (!Visible(shot.SwitchLabelForProbe) || shot.SwitchLabelForProbe.Text != "Participant names") failures.Add($"{check}: {state}: the visible switch label reads '{shot.SwitchLabelForProbe.Text}', expected 'Participant names'");
             if (Tip() != words) failures.Add($"{check}: {state}: the switch row's tooltip reads '{Tip()}', expected '{words}'");
             if (Help() != words) failures.Add($"{check}: {state}: the switch row's help text reads '{Help()}', expected '{words}'");
             if (sw is null || sw.IsOn != on) failures.Add($"{check}: {state}: the names switch is {(sw?.IsOn == true ? "on" : "off")}, expected {(on ? "on" : "off")}");
             if (sw is null || sw.IsEnabled != enabled) failures.Add($"{check}: {state}: the names switch is {(sw?.IsEnabled == true ? "enabled" : "disabled")}, expected {(enabled ? "enabled" : "disabled")}");
         }
         if (scene.Length == 0) { failures.Add($"{check}: the probe has no Program scene (precondition)"); return; }
-        Expect("untied", "Name people on screen is off for this scene.", on: false, enabled: true);
+        Expect("untied", "Participant names are off for this scene.", on: false, enabled: true);
         var followed = rows.Select(r => r.Kind == GraphicsPlaylistRow.TileNames ? r with { SceneTies = new GraphicsSceneTies { Mode = GraphicsSceneTies.Except, Scenes = [] } } : r).ToArray();
         try
         {
@@ -1733,7 +1733,7 @@ internal static partial class StudioWorkspaceLayoutProbe
             if (!await save(rows)) failures.Add($"{check}: could not restore the seeded rows");
             await settle();
         }
-        Expect("untied again", "Name people on screen is off for this scene.", on: false, enabled: true);
+        Expect("untied again", "Participant names are off for this scene.", on: false, enabled: true);
         // No Program scene: nothing to name; the switch is disabled and its row says why.
         try
         {
@@ -1742,8 +1742,8 @@ internal static partial class StudioWorkspaceLayoutProbe
             if (Microsoft.UI.Xaml.Controls.ToolTipService.GetToolTip(Switch()!) is not string switchTip || !switchTip.Contains("No scene is on Program", StringComparison.Ordinal)) failures.Add($"{check}: no Program scene: the disabled switch's own tooltip does not say why");
         }
         finally { shot.SceneIdForProbe = null; shot.Refresh(); await settle(); }
-        Expect("Program scene back", "Name people on screen is off for this scene.", on: false, enabled: true);
-        checks.Add($"{check}: the visible label reads 'Name people'; the switch row's tooltip and help text read 'Name people on screen is off for this scene.' untied, '2 named on screen.' once a Tile names tie follows the scene, and with no Program scene the switch is disabled and says why");
+        Expect("Program scene back", "Participant names are off for this scene.", on: false, enabled: true);
+        checks.Add($"{check}: the visible label reads 'Participant names'; the switch row's tooltip and help text read 'Participant names are off for this scene.' untied, '2 named on screen.' once a Tile names tie follows the scene, and with no Program scene the switch is disabled and says why");
     }
 
     /// <summary>rail-branding-switch-follows-core: a BRANDING switch shows the core's state (on air = on, cued or idle = off), changes only when the core's state

@@ -1761,16 +1761,15 @@ The rail's ON AIR section is `GraphicsRailOnAir` (AutomationId `RailKeyPreview`)
 ## Clocks and countdowns
 
 A "Clock or countdown" graphic built in Design stores its settings on the row
-as `clock` (`mode` wall|countdown, `format` hms|hm, `finish` hold-zero|hide,
+as `clock` (`mode` wall|countdown, `format` hms|hm or ms for countdowns, `finish` hold-zero|hide,
 `durationSeconds`; zone is the computer's local time). When the row is cued or
 shown the service sends `graphics.clock.control configure` to its instance
 (with the instance revision and its current clock revision, 1 on a fresh instance;
 the saved settings change; a template without a clock refuses harmlessly). A
-countdown never starts by itself: the rail shows the live readout and Start /
-Pause / Resume / Reset chips under the row, which call
-`graphics.playlist.clock <rowId> <action>` (refused until the row has an
-instance, i.e. after Cue or Show). Start never shows the graphic and Reset never
-hides it.
+countdown starts from the Data section of the rail. Start, Stop and Reset call
+`graphics.playlist.clock <rowId> <action>`. Start prepares a saved countdown
+off air and resumes it after a stop. Show and Hide control its visibility.
+See [sports scoreboards and external game clocks](sports-scoreboard.md).
 
 ## One truth for Preview and Program (#1072)
 
@@ -2407,6 +2406,9 @@ ohgEnabled)` adds them on the starter's lower third, and `GraphicsPlayoutService
 `compact-solid`, else any lower third) when the OHG view model attaches or the engine first sends data. Question: `name` = the
 question, `title` = "from {asker}"; Headline: `name` = "name · location". Text is clipped to 256 UTF-8 bytes with an ellipsis (the
 compatibility lower third's field limit; Mukana questions run to 279 characters).
+
+To receive Mukana questions, open Studio graphics, add a **Q&A question** row if needed, then select **Connect Mukana…** on its DATA card. Paste the event link and select **Connect**. The connection starts immediately and is remembered on this computer. In **Question approval**, select **Approve**, then **Show**. For a question already on Program, approve the next one and select **Update**. **Disconnect** returns a standalone row to its saved local queue. The OHG show engine is optional.
+
 
 **The engine supplies data; the row owns visibility** (`GraphicsPlayoutService.Feeds.cs`). Headline text is written into the row; on
 air it waits for Update like any edit. A new question is NOT written: it waits as `NextQuestion` (owner ruling 2026-11-14: the

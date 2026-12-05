@@ -116,6 +116,8 @@ foreach ($helper in @('Install-VirtualCamera.ps1','VirtualCameraRegistration.psm
 }
 $testerGuide = switch ($channel) { 'release' { 'docs/release-guide.md' } 'beta' { 'docs/beta-tester-guide.md' } default { 'docs/alpha-tester-guide.md' } }
 Copy-Item -LiteralPath (Join-Path $repoRoot $testerGuide) -Destination (Join-Path $app 'README.md')
+Copy-Item -LiteralPath (Join-Path $repoRoot 'scripts/graphics/daktronics-scoreboard.mjs') -Destination $app
+Copy-Item -LiteralPath (Join-Path $repoRoot 'docs/reference/sports-scoreboard.md') -Destination $app
 $notices = Join-Path $app 'notices'
 New-Item -ItemType Directory -Path $notices -Force | Out-Null
 Get-ChildItem -LiteralPath (Join-Path $repoRoot 'docs/alpha-third-party-inputs') -File |

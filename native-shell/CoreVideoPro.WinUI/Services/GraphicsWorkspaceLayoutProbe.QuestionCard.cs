@@ -22,7 +22,7 @@ internal static partial class GraphicsWorkspaceLayoutProbe
         using var original = JsonDocument.Parse(await File.ReadAllTextAsync(Path.Combine(packs, "studio-hour", "templates", "qa-question.json")));
         var definition = original.RootElement;
         var template = NativeGraphicsTemplateCatalogConverter.FromDocument(definition, NativeGraphicsScratch.From(definition).Hash, "",
-            new JsonSerializerOptions(JsonSerializerDefaults.Web), new NativeGraphicsTemplate { BuiltIn = true, Family = "lower-third" }) with { BodyFromPin = false, Definition = definition.Clone() };
+            new JsonSerializerOptions(JsonSerializerDefaults.Web), new NativeGraphicsTemplate { BuiltIn = true, Family = "lower-third" }) with { BodyFromPin = false, Definition = definition.Clone(), Pack = new() { Id = "studio-hour" } };
         var session = studio.GraphicsWorkspace;
         var library = studio.GraphicsLibrary;
         var state = session.State!;
@@ -43,13 +43,22 @@ internal static partial class GraphicsWorkspaceLayoutProbe
         try {
             session.Observe(core.State);
             Require(await library.SavePlaylistAsync([row]), "Could not create the isolated Q&A row: " + library.Status);
-            studio.OpenGraphicInDesign(row.Id);
-            var builder = Descendants(page).OfType<GraphicsBuilderControl>().Single();
+            var manage = Descendants(page).OfType<GraphicsPlayoutControl>().Single(c => c.Mode == GraphicsPlayoutMode.Manage);
             var designer = Descendants(page).OfType<GraphicsDesignerControl>().Single();
-            await Eventually(() => VisibleInTree(builder) && session.Draft?.TemplateId == template.TemplateId, "Q&A row did not open on the shipped Studio Hour look");
-            Invoke(Button(builder, "Edit look layers"));
-            await Eventually(() => studio.IsGraphicsDesignerVisible && session.Draft?.Fields.TryGetProperty("name", out var name) == true && name.GetString() == question,
-                "Opening the Q&A layer editor lost the row's question");
+            studio.GraphicsDesignerOpen = false;
+            studio.GraphicsMode = StudioViewModel.GraphicsModeManage;
+            manage.SelectRow(row.Id);
+            // The row is known, but the full template can arrive after the operator has clicked Design.
+            var cold = core.State with { Templates = core.State.Templates.Where(t => t.TemplateId != template.TemplateId).ToArray(), TemplatesComplete = false };
+            session.Observe(cold);
+            Invoke((Button)page.FindName("DesignModeButton"));
+            await Eventually(() => studio.GraphicsDesignRowId == row.Id && Descendants(page).OfType<TextBlock>().Any(t =>
+                VisibleInTree(t) && t.Text.Contains("Loading the look for " + row.Name)), "Manage → Design lost the pending Q&A row");
+            session.Observe(core.State);
+            await Eventually(() => studio.IsGraphicsDesignerVisible && studio.DesignerPlaylistRowId == row.Id &&
+                session.Draft?.TemplateId == template.TemplateId && session.Draft.TemplateVersion == template.TemplateVersion &&
+                session.Draft.Fields.TryGetProperty("name", out var name) && name.GetString() == question,
+                "Manage → Design lost the selected question, text or pinned template version");
             Require(Descendants(designer).OfType<TextBlock>().Any(t => VisibleInTree(t) && t.Text.Contains(row.Name) && t.Text.Contains("next Show")),
                 "The edit status does not name the row or explain when it uses the saved look");
             NumberBox Box(string id) => Descendants(designer).OfType<NumberBox>().Single(box => AutomationProperties.GetAutomationId(box) == id);
@@ -57,6 +66,7 @@ internal static partial class GraphicsWorkspaceLayoutProbe
             var height = Box("DesignerGraphicHeight");
             Require((width.Value, height.Value) == (971, 339), "Editor did not read the Studio Hour graphic's authored size");
             var placement = session.Draft!.Placement;
+            Require(Equals(placement, row.Placement), "Opening a shipped question changed its saved placement.");
             Button Sample(string id) => Descendants(designer).OfType<Button>().Single(b => AutomationProperties.GetAutomationId(b) == id);
             void RequireValidPreview() => Require(session.PreviewValidation.Length == 0 &&
                 session.Preview!.Fields.GetProperty("label").GetString() == "Your questions",
@@ -131,10 +141,34 @@ internal static partial class GraphicsWorkspaceLayoutProbe
                 saved.Questions?.Items.Count == 3 && saved.Questions.Current?.Text == question && saved.Questions.Waiting.Select(q => q.Text).SequenceEqual([waiting, "Why?"]) &&
                 !saved.Fields.ContainsKey("label") && saved.Fields["name"].GetString() == question &&
                 Body(installed.Definition!.Value).GetProperty("width").GetDouble() == body.GetProperty("width").GetDouble(),
-                "Saving the reshaped question changed the queue, row controls, or installed dimensions");
+                $"Saving the reshaped question changed the row: slot={saved.Slot}, hotkey={saved.Hotkey}, placement={saved.Placement}, expected={row.Placement}, fields={string.Join(",",saved.Fields.Keys)}, queue={saved.Questions?.Items.Count}, width={Body(installed.Definition!.Value).GetProperty("width")} expected={body.GetProperty("width")}");
             await File.WriteAllTextAsync(Path.Combine(directory, "question-card-saved.json"), installed.Definition.Value.GetRawText());
             await File.WriteAllTextAsync(Path.Combine(directory, "question-card-fields.json"), JsonSerializer.Serialize(saved.Fields));
             await File.WriteAllTextAsync(Path.Combine(directory, "question-card-placement.json"), JsonSerializer.Serialize(saved.Placement, new JsonSerializerOptions(JsonSerializerDefaults.Web)));
+            studio.GraphicsMode = StudioViewModel.GraphicsModeManage;
+            manage.SelectRow(saved.Id);
+            session.Observe(core.State);
+            Invoke(Button(manage, "Open in Design"));
+            await Eventually(() => studio.IsGraphicsDesignerVisible && studio.DesignerPlaylistRowId == saved.Id &&
+                session.Draft?.TemplateId == saved.TemplateId && session.Draft.TemplateVersion == saved.TemplateVersion &&
+                session.TemplateDocument is { } reopened && GraphicsTemplateEditor.GraphicSize(reopened) == GraphicsTemplateEditor.GraphicSize(edited),
+                "The inspector reopened a different design after Save to row");
+            var classic = new NativeGraphicsTemplate { TemplateId = "compact-solid", TemplateVersion = 1, Name = "Compact solid", Family = "lower-third", Runtime = "compatibility" };
+            session.Observe(core.State with { Templates = [.. core.State.Templates.Where(t => t.TemplateId != classic.TemplateId), classic] });
+            var legacy = row with { TemplateId = classic.TemplateId, TemplateVersion = 1 };
+            Require(await library.SavePlaylistAsync([legacy]), "Could not seed the legacy question row");
+            studio.GraphicsMode = StudioViewModel.GraphicsModeManage;
+            Invoke(Button(manage, "Open in Design"));
+            var builder = Descendants(page).OfType<GraphicsBuilderControl>().Single();
+            await Eventually(() => studio.IsGraphicsBuilderVisible && session.Draft?.TemplateId == classic.TemplateId, "Classic question did not open on its own look");
+            var convert = Button(builder, "Edit look layers");
+            Require(convert.IsEnabled && convert.Content?.ToString() == $"Use {template.Name}…", "A classic question did not offer the editable Q&A look");
+            Invoke(convert);
+            await Eventually(() => studio.IsGraphicsDesignerVisible && session.Draft?.TemplateId == template.TemplateId && studio.DesignerPlaylistRowId == legacy.Id,
+                "The editable copy lost the classic question row");
+            Require(library.Document.Playlist.Single().TemplateId == classic.TemplateId && session.Draft!.Fields.GetProperty("name").GetString() == question,
+                "Opening the editable look modified the playlist or dropped the question");
+            checks.Add("Manage’s Design tab waits for the selected question’s exact template. Open in Design reopens the saved shape on the same row. A classic question offers an explicit editable copy with its text and placement.");
             Require(core.Actions.All(a => a is "graphics.template.install" or "graphics.template.list" or "graphics.template.remove"), "Question editing sent a playout command");
             checks.Add("Question card: preview current and waiting questions with and without attribution, reshape the shipped Studio Hour graphic by dimensions and frame handles, undo each gesture, compare its original, and save three-line geometry to the same row with its placement, queue, hotkey and slot intact.");
         } finally {

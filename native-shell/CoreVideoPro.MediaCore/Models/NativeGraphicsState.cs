@@ -634,7 +634,7 @@ public sealed record NativeGraphicsClockConfiguration
     public int OffsetMinutes { get; init; }
     public int DurationSeconds { get; init; } = 300;
     public double? RestoreRemainingSeconds { get; init; }
-    [JsonIgnore] public bool IsValid => Mode is "wall" or "countdown" && Zone is "local" or "utc" or "fixed" && Format is "hms" or "hm" &&
+    [JsonIgnore] public bool IsValid => Mode is "wall" or "countdown" && Zone is "local" or "utc" or "fixed" && (Format is "hms" or "hm" || Mode == "countdown" && Format == "ms") &&
         Finish is "hold-zero" or "hide" or "suggest-next" && OffsetMinutes is >=-840 and <=840 && DurationSeconds is >=1 and <=86400 && (RestoreRemainingSeconds is null || double.IsFinite(RestoreRemainingSeconds.Value) && RestoreRemainingSeconds >= 0 && RestoreRemainingSeconds <= DurationSeconds);
 }
 

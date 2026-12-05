@@ -16,6 +16,15 @@ public static partial class GraphicsTemplateEditor
         return (width, height);
     }
 
+    public static NativeGraphicsScratch ResizeToCanvas(NativeGraphicsScratch scratch, double widthFraction, double heightFraction)
+    {
+        using var doc = JsonDocument.Parse(scratch.Manifest);
+        var canvas = doc.RootElement.GetProperty("canvas");
+        var height = heightFraction == 0 ? doc.RootElement.GetProperty("bounds").GetProperty("height").GetDouble()
+            : Math.Round(canvas.GetProperty("height").GetDouble() * heightFraction);
+        return ResizeGraphic(scratch, Math.Round(canvas.GetProperty("width").GetDouble() * widthFraction), height);
+    }
+
     /// <summary>Reshape the authored graphic, in reference pixels. A wrapping paragraph provides the
     /// stretch region, so its header stays at the top and its attribution follows the bottom edge.
     /// Keep type, strokes, padding, images and small decorations at their designed size.</summary>

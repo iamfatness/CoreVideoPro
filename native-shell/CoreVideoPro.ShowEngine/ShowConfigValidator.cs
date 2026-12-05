@@ -29,7 +29,7 @@ public static class ShowConfigValidator
             return capacityProblem;
         }
 
-        var lookProblem = ValidateLooks(config.Engine, sceneIds);
+        var lookProblem = ValidateLooks(config.Engine, sceneIds, config.Shell.DriveHost);
         if (lookProblem is not null)
         {
             return lookProblem;
@@ -66,7 +66,7 @@ public static class ShowConfigValidator
         return $"config.capacity must be {hostCapacity} (the Show Input count); found {capacityElement.GetRawText()}";
     }
 
-    private static string? ValidateLooks(JsonElement engine, IReadOnlySet<string> sceneIds)
+    private static string? ValidateLooks(JsonElement engine, IReadOnlySet<string> sceneIds, bool driveHost)
     {
         if (!engine.TryGetProperty("looks", out var looksElement) || looksElement.ValueKind != JsonValueKind.Array)
         {
@@ -87,7 +87,7 @@ public static class ShowConfigValidator
             }
 
             var preset = presetElement.GetString() ?? string.Empty;
-            if (sceneIds.Contains(preset))
+            if ((!driveHost && preset.Length == 0) || sceneIds.Contains(preset))
             {
                 continue;
             }

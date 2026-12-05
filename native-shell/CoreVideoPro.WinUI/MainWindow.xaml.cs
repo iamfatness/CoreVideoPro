@@ -78,6 +78,7 @@ public sealed partial class MainWindow : Window
         _appWindow.Closing += OnAppWindowClosing;
         Closed += OnWindowClosed;
 
+        ViewModel.MukanaQuestions.Load(CoreVideoAppData.Root);
         StartResourceMonitoring();
         StartControlServer();
         StartUpdateCheck();
@@ -216,6 +217,18 @@ public sealed partial class MainWindow : Window
     //
     // EVERY failure is a LaunchLog line and a fall back to ControlCatalog.StaticOnly. The app
     // runs without OHG; it never fails to launch because of it.
+    private bool ApplyStandaloneQuestionConfig(ShowConfig config)
+    {
+        var settings = OhgConfigEditModel.FromConfig(config, out _);
+        var standalone = !settings.DriveHost && !settings.RegistryEnabled && !settings.HandsQueueEnabled &&
+            settings.Looks.All(look => string.IsNullOrWhiteSpace(look.ScenePreset)) &&
+            new[] { settings.PresetSolo, settings.PresetActiveSpeaker, settings.PresetBlack, settings.PresetGallery }.All(string.IsNullOrWhiteSpace);
+        if (standalone && settings.QuestionFeedEnabled && settings.MukanaBaseUrl is { } url)
+            ViewModel.MukanaQuestions.ApplyLegacy(MukanaQuestionSource.QuestionEndpoint(url, settings.MukanaEvent));
+        else ViewModel.MukanaQuestions.ApplyLegacy(null);
+        return standalone;
+    }
+
     private ControlCatalog StartShowEngine(out OhgHostAdapter? adapter)
     {
         adapter = null;
@@ -239,6 +252,7 @@ public sealed partial class MainWindow : Window
                 return ControlCatalog.StaticOnly;
             }
 
+            if (ApplyStandaloneQuestionConfig(config)) return ControlCatalog.StaticOnly;
             var sceneIds = new HashSet<string>(ViewModel.Scenes.Select(scene => scene.Id), StringComparer.Ordinal);
             var validationError = ShowConfigValidator.Validate(config, sceneIds);
             if (validationError is not null)
@@ -417,17 +431,7 @@ public sealed partial class MainWindow : Window
     {
         DetachOhgShowViewModel();
 
-        var show = new OhgShowViewModel(
-            new BridgeOhgActionInvoker(bridge),
-            action => UiDispatch.Run(_dispatcher, action, "ohg-show"),
-            () => bridge.Latest,
-            () => bridge.Health,
-            OhgSnapshotProjection.LookOptionsFromEngine(config.Engine),
-            config.Shell.DriveHost);
-        show.Attach(bridge);
-        // P1 Task 12: the tab's Question / Headline buttons drive the rail rows; with OHG on, the playlist carries them.
-        show.FeedRows = new StudioOhgFeedRows(ViewModel);
-        ViewModel.OhgShow = show;
+        StudioOhgFeedRows.Attach(ViewModel, bridge, config, action => UiDispatch.Run(_dispatcher, action, "ohg-show"));
         ViewModel.PropertyChanged += OnStudioPropertyForOhgFeedRows;
         _ = EnsureOhgFeedRowsAsync();
     }
@@ -520,6 +524,10 @@ public sealed partial class MainWindow : Window
 
         try
         {
+            if (ApplyStandaloneQuestionConfig(config) && bridge is null)
+                return config.Engine.TryGetProperty("integrations", out var integrations) &&
+                    integrations.TryGetProperty("questionFeed", out var enabled) && enabled.ValueKind == System.Text.Json.JsonValueKind.True
+                    ? "Saved. Mukana questions are available in Graphics." : "Saved.";
             foreach (var step in OhgConfigApplySteps.Order(bridge is not null))
             {
                 switch (step)
@@ -907,6 +915,7 @@ public sealed partial class MainWindow : Window
         TryShutdownStep("activation", ApplicationLifecycle.PrepareShutdown);
         TryShutdownStep("resource monitor", StopResourceMonitoring);
         TryShutdownStep("window chrome", () => WindowChromeService.ClearScheduledReapply(this));
+        TryShutdownStep("Mukana questions", ViewModel.MukanaQuestions.Dispose);
         TryShutdownStep("workspace detach", () => RootContent.PrepareForShutdown());
         TryShutdownStep("UI preparation", () => ViewModel.PrepareForShutdown());
 

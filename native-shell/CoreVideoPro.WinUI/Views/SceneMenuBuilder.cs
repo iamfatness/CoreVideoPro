@@ -6,7 +6,7 @@ namespace CoreVideoPro.WinUI.Views;
 /// <c>SceneCatalogPolicy.RemovalRefusal(...)</c>: the reason the scene cannot be removed now, or null. <paramref name="TiedRows"/>
 /// is null until P3's scene-tied graphics slice supplies it; when not null the menu gains Graphics tied to this scene. <paramref name="NamesOn"/>
 /// (solo names, 2026-11-30): whether a cut into this scene enters the Tile names row; when not null the menu gains the
-/// "Name people on screen" check item, the per-scene switch for every scene (solo shots included).</summary>
+/// "Participant names" check item, the per-scene switch for every scene (solo shots included).</summary>
 public sealed record SceneMenuContext(string SceneId, string Name, bool OnProgram, bool OnPreview, string? RemovalRefusal,
     IReadOnlyList<(string RowId, string Name)>? TiedRows = null, bool? NamesOn = null);
 
@@ -18,7 +18,7 @@ internal static class SceneMenuBuilder
     public const string Select = "scene.select", Take = "local.scene.take", Rename = "local.scene.rename",
         Duplicate = "local.scene.duplicate", Remove = "local.scene.remove", Names = "local.scene.names";
     /// <summary>The per-scene names switch (solo names ruling S5): the same tie as <c>scene.tiles.names.set</c> and the Sources switch.</summary>
-    public const string NamesText = "Name people on screen";
+    public const string NamesText = "Participant names";
     public const string OnPreviewReason = "Already on Preview", OnProgramReason = "Already on Program";
 
     public static IReadOnlyList<GraphicsMenuItem> BuildItems(SceneMenuContext c)

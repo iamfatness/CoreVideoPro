@@ -8,12 +8,13 @@
 namespace corevideo::graphics {
 using rpc::Json;
 bool GraphicsClockConfig::read(const Json& value,GraphicsClockConfig& out) {
-  if (!value.isObject() || (value.asObject().size()!=6 && value.asObject().size()!=7)) return false;
+  if (!value.isObject() || (value.asObject().size()<6 || value.asObject().size()>8)) return false;
   for (const auto* key : {"mode","zone","format","finish","offsetMinutes","durationSeconds"}) if (!value.get(key)) return false;
   GraphicsClockConfig c;
   for (const auto& entry:value.asObject()) {
     const auto& key=entry.first; const auto& v=entry.second;
     if (key=="restoreRemainingSeconds") { if(v.isNull()) continue; if(!v.isNumber() || !std::isfinite(v.asNumber()) || v.asNumber()<0 || v.asNumber()>86400) return false; c.restoreRemainingSeconds=v.asNumber(); }
+    else if (key=="restoreRunning") { if (!v.isBool()) return false; c.restoreRunning=v.asBool(); }
     else if (key=="offsetMinutes" || key=="durationSeconds") {
       if (!v.isNumber() || !std::isfinite(v.asNumber()) || std::floor(v.asNumber())!=v.asNumber() || v.asNumber() < -840 || v.asNumber()>86400) return false;
       if (key=="offsetMinutes") c.offsetMinutes=int(v.asNumber()); else c.durationSeconds=int(v.asNumber());
@@ -24,13 +25,14 @@ bool GraphicsClockConfig::read(const Json& value,GraphicsClockConfig& out) {
     }
   }
   if ((c.mode!="wall" && c.mode!="countdown") || (c.zone!="local" && c.zone!="utc" && c.zone!="fixed") ||
-      (c.format!="hms" && c.format!="hm") || (c.finish!="hold-zero" && c.finish!="hide" && c.finish!="suggest-next") ||
+      (c.format!="hms" && c.format!="hm" && !(c.format=="ms" && c.mode=="countdown")) || (c.finish!="hold-zero" && c.finish!="hide" && c.finish!="suggest-next") ||
       c.offsetMinutes < -840 || c.offsetMinutes>840 || c.durationSeconds<1 || c.durationSeconds>86400 || (c.restoreRemainingSeconds && *c.restoreRemainingSeconds>c.durationSeconds)) return false;
+  if (c.restoreRunning && (c.mode!="countdown" || !c.restoreRemainingSeconds)) return false;
   out=c; return true;
 }
 Json GraphicsClockConfig::json() const { return Json::Object{{"mode",mode},{"zone",zone},{"format",format},{"finish",finish},{"offsetMinutes",offsetMinutes},{"durationSeconds",durationSeconds}}; }
 void GraphicsClock::control(const std::string& action,double now,const GraphicsClockConfig* replacement) {
-  if (replacement) { config=*replacement; remainingSeconds_=config.restoreRemainingSeconds.value_or(config.durationSeconds); config.restoreRemainingSeconds.reset(); running_=false; anchorMs_=now; return; }
+  if (replacement) { config=*replacement; remainingSeconds_=config.restoreRemainingSeconds.value_or(config.durationSeconds); running_=config.restoreRunning && remainingSeconds_>0; config.restoreRemainingSeconds.reset(); config.restoreRunning=false; anchorMs_=now; return; }
   if (config.mode!="countdown") return;
   const auto remaining=std::max(0.,remainingSeconds_-(running_ ? (now-anchorMs_)/1000. : 0.));
   if (action=="reset") { remainingSeconds_=config.durationSeconds; running_=false; anchorMs_=now; }
@@ -42,7 +44,8 @@ Json GraphicsClock::sample(double now,int64_t wallSeconds) const {
   if (config.mode=="countdown") {
     remaining=std::max(0.,remainingSeconds_-(running_ ? std::max(0.,now-anchorMs_)/1000. : 0.));
     const int seconds=int(std::ceil(remaining)); finished=seconds==0;
-    std::snprintf(text,sizeof(text),"%02d:%02d:%02d",seconds/3600,(seconds/60)%60,seconds%60);
+    if (config.format=="ms") std::snprintf(text,sizeof(text),"%02d:%02d",seconds/60,seconds%60);
+    else std::snprintf(text,sizeof(text),"%02d:%02d:%02d",seconds/3600,(seconds/60)%60,seconds%60);
   } else {
     const auto shifted=std::time_t(wallSeconds+(config.zone=="fixed" ? config.offsetMinutes*60 : 0)); std::tm time{};
 #ifdef _WIN32

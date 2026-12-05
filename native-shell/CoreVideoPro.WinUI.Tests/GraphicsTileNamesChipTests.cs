@@ -25,8 +25,18 @@ public sealed class GraphicsTileNamesChipTests
     [Fact]
     public void ArmedReadsArmed()
     {
-        Assert.Equal("Tile names · armed (nobody on screen)", GraphicsTileNamesChip.Text(0, armed: true));
-        Assert.Equal("Tile names · armed (nobody on screen)", GraphicsTileNamesChip.Text(5, armed: true));
+        Assert.Equal("Tile names · armed", GraphicsTileNamesChip.Text(0, armed: true));
+        Assert.Equal("Tile names · armed", GraphicsTileNamesChip.Text(5, armed: true));
+    }
+
+    [Fact]
+    public void ArmedGroupCountsOnlyUndersizedTilesInItsOwnRow()
+    {
+        var plates = Enumerable.Range(1, 8).Select(i => Plate("tile-names", i.ToString()) with { TileState = "too-small" }).ToList();
+        plates.Add(Plate("tile-names", "offscreen") with { TileState = "not-in-scene" });
+        plates.Add(Plate("tile-names-2", "other") with { TileState = "lower-third" });
+        var chips = GraphicsTileNamesChip.Group(plates, RowOf, armed: true);
+        Assert.Equal(["8 tiles too small", GraphicsOperateWords.TileNamesArmed], chips.Select(c => c.Label));
     }
 
     [Fact]

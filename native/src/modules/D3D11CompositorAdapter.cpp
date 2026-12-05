@@ -2049,6 +2049,17 @@ class D3D11Compositor final : public ICompositor {
     context_->RSSetState(scissorRasterizerState_.get());
     setScissorFromRect(rect);
     context_->Draw(3, 0);
+    if (traceFrame && renderPlan.layers.size() == 1 && textured && layer.frame &&
+        traceReason == core::DeliveryReason::Ready && !layer.retainedProgram &&
+        !qaCounterContext_ && !layer.plan.tilesDecoration.enabled && !layer.plan.hasClipRect &&
+        !layer.plan.hasChromaKey && layer.plan.borderStyle == "none" && layerAlpha == 1.f &&
+        rect.x == 0.f && rect.y == 0.f && rect.width == 1.f && rect.height == 1.f &&
+        sourceWidth * targetHeight_ == sourceHeight * targetWidth_ &&
+        layer.plan.sourceScale == 1.f && layer.plan.sourceOffsetX == 0.f && layer.plan.sourceOffsetY == 0.f &&
+        layer.plan.sourceCropLeftPercent == 0.f && layer.plan.sourceCropRightPercent == 0.f &&
+        gradeIsIdentity(layer.plan.hasColorGrade ? layer.plan.colorGrade : renderPlan.colorGrade)) {
+      traceFrame->recordingIsoSourceId = layer.plan.sourceId;
+    }
     if (traceFrame && layer.frame) {
       core::DeliveryTraceEvent event;
       event.stage = core::DeliveryStage::SourceAdmitted;

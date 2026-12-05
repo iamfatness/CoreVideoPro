@@ -237,6 +237,13 @@ public sealed partial class OhgSettingsViewModel : ObservableObject
         NeedsAppRestart = false;
         try
         {
+            if (Uri.TryCreate(MukanaBaseUrl.Trim(), UriKind.Absolute, out var link) &&
+                link.Scheme is "http" or "https" && link.IdnHost == "mukana.pxclabs.com" && link.AbsolutePath == "/" &&
+                System.Web.HttpUtility.ParseQueryString(link.Query)["event"]?.Trim() is { Length: > 0 } eventId)
+            {
+                MukanaEvent = eventId;
+                MukanaBaseUrl = "https://hoka.pxclabs.com/phpsdk/php-panel-rest.php";
+            }
             var problem = Validate();
             if (problem is not null)
             {
@@ -255,7 +262,7 @@ public sealed partial class OhgSettingsViewModel : ObservableObject
             SaveStatus = error ?? (_engineStartedAtLaunch
                 ? "Saved and applied"
                 : "Saved. Restart CoreVideo Pro to start the show engine.");
-            NeedsAppRestart = !_engineStartedAtLaunch;
+            NeedsAppRestart = !_engineStartedAtLaunch && error is null;
         }
         catch (Exception ex)
         {

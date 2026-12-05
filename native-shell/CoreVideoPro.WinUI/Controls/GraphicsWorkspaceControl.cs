@@ -348,13 +348,13 @@ public sealed partial class GraphicsWorkspaceControl : UserControl
         var panel=new StackPanel { Spacing=8 };
         var mode=ClockChoice("Clock mode",current.Mode,("wall","Wall clock"),("countdown","Countdown"));
         var zone=ClockChoice("Wall-clock timezone",current.Zone,("local","Computer local time"),("utc","UTC"),("fixed","UTC with fixed offset"));
-        var format=ClockChoice("Wall-clock display",current.Format,("hms","Hours : minutes : seconds"),("hm","Hours : minutes"));
+        var format=ClockChoice("Time display",current.Format,("hms","Hours : minutes : seconds"),("hm","Hours : minutes"),("ms","Countdown minutes : seconds"));
         var offset=new SliderValueControl { Header="UTC offset",Minimum=-840,Maximum=840,StepFrequency=15,Unit="min",Value=current.OffsetMinutes };
         var duration=new SliderValueControl { Header="Countdown duration",Minimum=1,Maximum=86400,StepFrequency=1,Unit="s",Value=current.DurationSeconds };
         var finish=ClockChoice("At zero",current.Finish,("hold-zero","Hold at zero"),("hide","Hide graphic"),("suggest-next","Suggest next cue"));
         foreach(var control in new UIElement[] { mode,zone,format,offset,duration,finish }) panel.Children.Add(control);
         panel.Children.Add(Copy("Applying configuration pauses and resets the countdown. Start never shows the graphic. Suggest next is a status, never an automatic Take."));
-        panel.Children.Add(InspectorAction("Apply clock settings",async()=>{ if(_session is not null) await _session.ClockAsync("configure",new() { Mode=mode.SelectedValue as string ?? "wall",Zone=zone.SelectedValue as string ?? "local",Format=format.SelectedValue as string ?? "hms",Finish=finish.SelectedValue as string ?? "hold-zero",OffsetMinutes=(int)offset.Value,DurationSeconds=(int)duration.Value },expectedClockRevision:item.ClockConfigurationRevision); }));
+        panel.Children.Add(InspectorAction("Apply clock settings",async()=>{ if(_session is not null) await _session.ClockAsync("configure",new() { Mode=mode.SelectedValue as string ?? "wall",Zone=zone.SelectedValue as string ?? "local",Format=mode.SelectedValue as string == "wall" && format.SelectedValue as string == "ms" ? "hms" : format.SelectedValue as string ?? "hms",Finish=finish.SelectedValue as string ?? "hold-zero",OffsetMinutes=(int)offset.Value,DurationSeconds=(int)duration.Value },expectedClockRevision:item.ClockConfigurationRevision); }));
         var transport=new StackPanel { Orientation=Orientation.Horizontal,Spacing=6 };
         foreach(var command in new[] { "start","pause","resume","reset" }) transport.Children.Add(InspectorAction(char.ToUpperInvariant(command[0])+command[1..],async()=>{if(_session is not null) await _session.ClockAsync(command);}));
         panel.Children.Add(transport); _inspector.Children.Add(new Expander { Header="Clock and countdown",Content=panel,HorizontalAlignment=HorizontalAlignment.Stretch });

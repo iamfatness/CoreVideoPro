@@ -92,9 +92,14 @@ public sealed partial class GraphicsPlayoutService
             if (name.Length > 0) await WriteFeedFieldsAsync(feed, fields, cancellation);
             return;
         }
-        if (feed != GraphicsPlaylistRow.QuestionFeed) return;
+        if (feed == GraphicsPlaylistRow.QuestionFeed) OfferQuestion(fields);
+    }
+
+    public void OfferQuestion(IReadOnlyDictionary<string, string> fields)
+    {
+        var name = fields.GetValueOrDefault(GraphicsPlaylistEntry.NameVariable, "");
         var offered = name.Length == 0 ? null : new GraphicsFeedQuestion(name, fields.GetValueOrDefault(GraphicsPlaylistEntry.TitleVariable, ""));
-        if (offered is not null && (_skippedQuestions.Contains(Signature(offered)) || FeedRow(feed) is { } row && FieldsMatch(row, fields))) offered = null;
+        if (offered is not null && (_skippedQuestions.Contains(Signature(offered)) || FeedRow(GraphicsPlaylistRow.QuestionFeed) is { } row && FieldsMatch(row, fields))) offered = null;
         if (NextQuestion == offered) return;
         NextQuestion = offered;
         Changed?.Invoke(this, EventArgs.Empty);
@@ -107,7 +112,8 @@ public sealed partial class GraphicsPlayoutService
         if (FeedRow(GraphicsPlaylistRow.QuestionFeed) is not { } row) return Refuse("There is no Q&A question row. Add it in Graphics, Manage.");
         var fields = new Dictionary<string, string>(StringComparer.Ordinal) { [GraphicsPlaylistEntry.NameVariable] = next.Text, [GraphicsPlaylistEntry.TitleVariable] = next.Title };
         if (!await WriteFeedFieldsAsync(GraphicsPlaylistRow.QuestionFeed, fields, cancellation)) return Refuse(_library.Status);
-        NextQuestion = null; ApprovedQuestions++;
+        if (NextQuestion == next) NextQuestion = null;
+        ApprovedQuestions++;
         Changed?.Invoke(this, EventArgs.Empty);
         return new() { Accepted = true, InstanceId = InstanceIdFor(row.Id, ""), Reason = $"{row.Name} has the approved question. Show it when ready." };
     }

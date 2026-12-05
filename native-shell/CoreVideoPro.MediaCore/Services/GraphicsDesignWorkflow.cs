@@ -56,10 +56,10 @@ public sealed class GraphicsDesignWorkflow
     public async Task<GraphicsDesignResult?> OpenForRowAsync(GraphicsPlaylistRow row) =>
         DesignForRow(row) is { } design ? await OpenInDesignerAsync(design) : null;
 
-    public async Task<GraphicsDesignResult> CreateAsync(string? kind, string? lookTemplateId, int lookTemplateVersion, string name)
+    public async Task<GraphicsDesignResult> CreateAsync(string? kind, string? lookTemplateId, int lookTemplateVersion, string name, int? durationSeconds = null)
     {
         var leaving = Leaving();
-        var created = kind is { Length: > 0 } ? await _designs.CreateBlankAsync(kind, name)
+        var created = kind is { Length: > 0 } ? await _designs.CreateBlankAsync(kind, name, durationSeconds: durationSeconds)
             : lookTemplateId is { Length: > 0 } ? await _designs.CreateFromAsync(lookTemplateId, lookTemplateVersion, name)
             : new GraphicsDesignResult(false, "Choose a blank kind or a look to start from.", null, null);
         if (!created.Ok || created.Template is not { } template) return created;

@@ -49,12 +49,13 @@ public sealed class GraphicsDesignService
     public string Status { get; private set; } = "";
     public IReadOnlyList<GraphicsDesign> Designs => _library.Document.Designs;
 
-    public Task<GraphicsDesignResult> CreateBlankAsync(string kind, string name, CancellationToken ct = default) => Run(async () => {
-        if (!GraphicsDesignSeeds.Kinds.Contains(kind)) return Fail("Choose a lower third, title, bug or full screen to start from.");
+    public Task<GraphicsDesignResult> CreateBlankAsync(string kind, string name, CancellationToken ct = default, int? durationSeconds = null) => Run(async () => {
+        if (durationSeconds is < 1 or > 86400) return Fail("Choose a duration from one second to 24 hours.");
+        if (!GraphicsDesignSeeds.Supports(kind)) return Fail("Choose a graphic type to start from.");
         if (CleanName(name) is not { } clean) return Fail(NameRule);
         if (Full()) return Fail(TooMany);
         var templateId = NewTemplateId(clean);
-        return await Create(GraphicsOperatorFields.PrepareNewDesign(GraphicsDesignSeeds.Manifest(kind, templateId, 1, clean)), "", clean, ct);
+        return await Create(GraphicsOperatorFields.PrepareNewDesign(GraphicsDesignSeeds.Manifest(kind, templateId, 1, clean, durationSeconds)), "", clean, ct);
     });
 
     public Task<GraphicsDesignResult> CreateDataTableAsync(string name, GraphicsDataSource source, GraphicsDataBinding binding, CancellationToken ct = default) => Run(async () =>

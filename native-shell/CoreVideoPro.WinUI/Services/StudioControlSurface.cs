@@ -84,7 +84,7 @@ public sealed class StudioControlSurface : IControlSurface, INativeSnapshotObser
         "graphics.template.select", "graphics.cue.create", "graphics.studio.assign", "graphics.image.import", "graphics.logo.import", "graphics.cue.select", "graphics.cue.action", "graphics.cue.save", "graphics.saved.restore",
         "graphics.template.install", "graphics.template.list", "graphics.template.remove", "graphics.authority.set", "graphics.slots.configure", "graphics.cut.ties", "graphics.group.trigger", "graphics.automation.configure", "graphics.automation.control",
         // Graphics playout (#1076): the ids the Graphics tab, the F-key router and Companion share.
-        "graphics.playlist.list", "graphics.playlist.clock", "graphics.playlist.row.set", "graphics.playlist.row.remove", "graphics.playlist.hotkey.set", "graphics.playlist.slot.set", "graphics.playlist.ties.set", "graphics.slots.settings.set", "graphics.show.export", "graphics.show.import", "graphics.playlist.default",
+        "graphics.playlist.list", "graphics.playlist.clock", "graphics.playlist.clock.sync", "graphics.scoreboard.set", "graphics.playlist.row.set", "graphics.playlist.row.remove", "graphics.playlist.hotkey.set", "graphics.playlist.slot.set", "graphics.playlist.ties.set", "graphics.slots.settings.set", "graphics.show.export", "graphics.show.import", "graphics.playlist.default",
         "graphics.playIn", "graphics.toPreview", "graphics.playOut", "graphics.preview.remove", "graphics.playOutAll", "graphics.preview.clear", "graphics.strip",
         "graphics.layout.list", "graphics.layout.set", "graphics.layout.remove", "graphics.layout.cue", "graphics.layout.take",
         "graphics.row.toggle", "graphics.row.update", "graphics.show.next", "graphics.palette.updateOnAir", "graphics.layout.cancel", "graphics.data.publish",
@@ -558,6 +558,10 @@ public sealed class StudioControlSurface : IControlSurface, INativeSnapshotObser
             case "graphics.playlist.list":
                 await _vm.GraphicsLibrary.LoadAsync().ConfigureAwait(true);
                 return ControlInvokeResult.WithData(PlaylistJson());
+            case "graphics.playlist.clock.sync":
+                return GraphicsResult(await _vm.GraphicsPlayout.SyncGameClockAsync(Str(args, 0), Int(args, 1), Bool(args, 2)).ConfigureAwait(true));
+            case "graphics.scoreboard.set":
+                return GraphicsResult(await _vm.GraphicsPlayout.SetScoreAsync(Str(args, 0), Int(args, 1), Int(args, 2), Str(args, 3)).ConfigureAwait(true));
             case "graphics.playlist.clock":
             {
                 if (_vm.GraphicsPlayout.Row(Str(args, 0)) is not { } clockRow) return ControlInvokeResult.Fail("That playlist row does not exist.");

@@ -51,11 +51,12 @@ public sealed partial class StudioViewModel
             return;
         }
         var template = GraphicsWorkspace.State?.Templates.FirstOrDefault(t => t.TemplateId == row.TemplateId && t.TemplateVersion == row.TemplateVersion);
-        if (template is null)
+        if (template is null || GraphicsWorkspace.Busy)
         {
             GraphicsDesignerOpen = false;
+            RequestedLayerRowId = row.Id;
             GraphicsDesignRowId = row.Id;
-            GraphicsDesignNotice = "The version used by this row is unavailable. Choose a look in the builder.";
+            GraphicsDesignNotice = $"Waiting for {row.Name}’s saved look.";
             return;
         }
         DesignerPlaylistRowId = row.Id;
@@ -113,8 +114,8 @@ public sealed partial class StudioViewModel
     public Task<GraphicsDesignResult> CreateGraphicsDataTableAsync(string name, GraphicsDataSource source, GraphicsDataBinding binding) =>
         OpenLibraryDraftAsync(() => GraphicsDesignWorkflow.CreateDataTableAsync(name, source, binding));
 
-    public Task<GraphicsDesignResult> CreateGraphicsDesignAsync(string? kind, string? lookTemplateId, int lookTemplateVersion, string name) =>
-        OpenLibraryDraftAsync(() => GraphicsDesignWorkflow.CreateAsync(kind, lookTemplateId, lookTemplateVersion, name));
+    public Task<GraphicsDesignResult> CreateGraphicsDesignAsync(string? kind, string? lookTemplateId, int lookTemplateVersion, string name, int? durationSeconds = null) =>
+        OpenLibraryDraftAsync(() => GraphicsDesignWorkflow.CreateAsync(kind, lookTemplateId, lookTemplateVersion, name, durationSeconds));
     /// <summary>The design a playlist row shows; null for a built-in or imported look.</summary>
     public GraphicsDesign? GraphicsDesignForRow(GraphicsPlaylistRow row) => GraphicsDesignWorkflow.DesignForRow(row);
     /// <summary>"Open in Designer" for a design: show the Designer when the design is already the private draft

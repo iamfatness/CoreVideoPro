@@ -346,7 +346,7 @@ public sealed partial class GraphicsPlayoutControl : UserControl, IEditRevealSur
         _addWeb.IsEnabled = !libraryBusy; _addCaption.IsEnabled = !libraryBusy && rows.All(r => r.Kind != GraphicsPlaylistRow.Caption);
         _addTileNames.IsEnabled = !libraryBusy && rows.All(r => r.Kind != GraphicsPlaylistRow.TileNames);
         _addQuestion.IsEnabled = GraphicsManageAdd.QuestionEnabled(rows, libraryBusy); _addCrawl.IsEnabled = !libraryBusy;
-        var questionTip = _addQuestion.IsEnabled || libraryBusy ? GraphicsManageAdd.QuestionTip(studio.OhgShow is not null) : GraphicsManageAdd.QuestionExists;
+        var questionTip = _addQuestion.IsEnabled || libraryBusy ? GraphicsManageAdd.QuestionTip(studio.UsesQuestionFeed) : GraphicsManageAdd.QuestionExists;
         if (ToolTipService.GetToolTip(_addQuestion) as string != questionTip) ToolTipService.SetToolTip(_addQuestion, questionTip); // written only when it changes
         SyncMigrationNotice(studio); SyncLayoutReferences(studio); SyncSceneTieOffer(studio);
         var hasOperatorRows = GraphicsWorkspaceLibrary.HasOperatorRows(rows);
@@ -1208,20 +1208,27 @@ public sealed partial class GraphicsPlayoutControl : UserControl, IEditRevealSur
             var hotkey = new ComboBox { Header = "Hotkey", ItemsSource = HotkeyChoices, SelectedIndex = Math.Max(0, Array.IndexOf(HotkeyChoices, row.Hotkey)), HorizontalAlignment = HorizontalAlignment.Stretch };
             hotkey.SelectionChanged += async (_, _) => { if (_loading || hotkey.SelectedIndex < 0) return; var next = hotkey.SelectedIndex == 0 ? "" : HotkeyChoices[hotkey.SelectedIndex]; if (next != row.Hotkey) await Invoke(GraphicsPlayoutActions.HotkeySet, id, next); };
             _inspector.Children.Add(hotkey);
+            if (!row.IsNonInstance) {
+                var design = StudioBrushes.GhostButton("Open in Design"); design.HorizontalAlignment = HorizontalAlignment.Stretch;
+                ToolTipService.SetToolTip(design, $"Edit the look used by {row.Name}.");
+                design.Click += async (_, _) => await OpenSelectedRowInDesignAsync();
+                _inspector.Children.Add(design);
+            }
             if (IsRail) {
                 var more = StudioBrushes.GhostButton("More in Manage →"); more.HorizontalAlignment = HorizontalAlignment.Stretch;
                 ToolTipService.SetToolTip(more, "The full row inspector: name, names list, source columns and design.");
-                more.Click += (_, _) => { if (_attached is { } s) { s.GraphicsMode = StudioViewModel.GraphicsModeManage; s.ActiveTab = StudioTab.Overlays; } };
+                more.Click += async (_, _) => {
+                    await FlushRowTextAsync();
+                    if (_attached is not { } studio) return;
+                    var result = await studio.EditNavigation.OpenAsync(new(CoreVideoPro.Control.EditTargetKind.GraphicRow, id), more);
+                    if (!result.Ok) _status.Text = result.Error;
+                };
                 _inspector.Children.Add(more);
                 return;
             }
             _inspector.Children.Add(new TextBlock { Text = "Hotkeys work on the Studio and Graphics tabs when no text box has focus. Ctrl+Shift+F12 clears all (it asks first when something is on Program).", FontSize = 10, Foreground = StudioBrushes.Muted, TextWrapping = TextWrapping.Wrap });
 
             if (row.IsNonInstance) return; // no design of its own to open (a Tile names row opens its template)
-            var design = StudioBrushes.GhostButton("Open in Design"); design.HorizontalAlignment = HorizontalAlignment.Stretch;
-            ToolTipService.SetToolTip(design, "Switch to Design to change the look. Program and Preview are unchanged.");
-            design.Click += (_, _) => _attached?.OpenGraphicInDesign(id);
-            _inspector.Children.Add(design);
             if (row.TemplateId.Length == 0 && row.Image is null)
                 _inspector.Children.Add(new TextBlock { Text = "This row has no graphic yet. Open it in Design and import a full-canvas image to give it one.", FontSize = 11, Foreground = StudioBrushes.Pending, TextWrapping = TextWrapping.Wrap });
         } finally { _loading = false; if (IsRail) GraphicsRailLook.StyleForm(_inspector); }

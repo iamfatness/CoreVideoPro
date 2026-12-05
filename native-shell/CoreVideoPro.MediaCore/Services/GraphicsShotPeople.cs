@@ -47,9 +47,16 @@ public static class GraphicsShotPeople
 
     public static string Summary(IReadOnlyList<GraphicsShotPerson> people, bool namesOn, bool rowUp)
     {
-        if (people.Count == 0) return "Nobody on screen to name.";
-        if (!namesOn) return "Name people on screen is off for this scene.";
-        if (!rowUp) return "Name people on screen is on for this scene. Tile names are hidden: press Show names.";
-        return $"{people.Count(p => p.Name.Length > 0 && (p.PlateDrawn || p.LowerThirdOnAir))} named on screen.";
+        if (people.Count == 0) return "No participant names available for this shot.";
+        var named = people.Count(p => p.Name.Length > 0 && (p.PlateDrawn || p.LowerThirdOnAir));
+        var small = people.Count(p => p.TileState == "too-small" && !p.LowerThirdOnAir);
+        if (rowUp && small > 0)
+        {
+            var fit = $"{GraphicsOperateWords.SmallTiles(small)} for names. Enlarge the tiles to show their names.";
+            return named == 0 ? fit : $"{named} named on screen. {fit}";
+        }
+        if (!namesOn) return "Participant names are off for this scene.";
+        if (!rowUp) return "Participant names are on for this scene. Tile names are hidden: press Show names.";
+        return $"{named} named on screen.";
     }
 }

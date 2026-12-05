@@ -21,7 +21,7 @@ public sealed record GraphicsRosterSlot(int SlotNumber, string? SourceId, string
 /// marks tiePreview, or (Stays) a tied row on Program that the core says stays on air through the cut (tieStays).</summary>
 public sealed record GraphicsStripItem(string InstanceId, string Label, string Owner, string RowId, string SourceId,
     long Revision, string Visibility, bool CuePending, bool AutoOutArmed, string RuleId = "",
-    DateTime? OnAirSinceUtc = null, DateTime? AutoOutDeadlineUtc = null, string Held = "", string HeldBy = "", bool WithScene = false, bool Stays = false);
+    DateTime? OnAirSinceUtc = null, DateTime? AutoOutDeadlineUtc = null, string Held = "", string HeldBy = "", bool WithScene = false, bool Stays = false, string TileState = "");
 
 /// <summary>Strip truth derived ONLY from <see cref="NativeGraphicsState.Instances"/>:
 /// never from a locally accepted command. Program = ProgramRevision>0 and not
@@ -445,7 +445,7 @@ public sealed partial class GraphicsPlayoutService
             var held = HeldState(i);
             var heldBy = held switch { "suspended" when i.SuspendedBy.Count > 0 => i.SuspendedBy[0] == SceneHold ? GraphicsOperateWords.HiddenInThisScene : LabelOf(i.SuspendedBy[0]), "waiting" when i.SlotWaitFor.Length > 0 => LabelOf(i.SlotWaitFor), _ => "" };
             return new(i.InstanceId, StripLabel(i, rows), owner, row?.Id ?? "", source, i.Revision, i.Visibility, i.CuePending, armed.Contains(i.InstanceId), rule?.Id ?? "",
-                _clock.OnAirSinceUtc(i.InstanceId), _clock.DeadlineUtc(i.InstanceId), held, heldBy);
+                _clock.OnAirSinceUtc(i.InstanceId), _clock.DeadlineUtc(i.InstanceId), held, heldBy, TileState: i.Tile?.State ?? "");
         }
         var next = new GraphicsStripState {
             CoreEpoch = state.CoreEpoch,
@@ -461,7 +461,7 @@ public sealed partial class GraphicsPlayoutService
             AutomationMode = state.Automation?.Mode ?? "manual", AutomationArmed = state.Automation?.Armed == true
         };
         var signature = next.CoreEpoch + "|" + next.AutomationMode + ":" + next.AutomationArmed + "|" +
-            string.Join('|', next.OnProgram.Concat(next.OnPreview).Concat(next.Auto).Concat(next.Held).Concat(next.Armed.Select(a => a with { Visibility = "armed" })).Select(i => $"{i.InstanceId}:{i.Label}:{i.Owner}:{i.Revision}:{i.Visibility}:{i.CuePending}:{i.AutoOutArmed}:{i.RuleId}:{i.Held}:{i.HeldBy}:{i.WithScene}:{i.Stays}")) +
+            string.Join('|', next.OnProgram.Concat(next.OnPreview).Concat(next.Auto).Concat(next.Held).Concat(next.Armed.Select(a => a with { Visibility = "armed" })).Select(i => $"{i.InstanceId}:{i.Label}:{i.Owner}:{i.Revision}:{i.Visibility}:{i.CuePending}:{i.AutoOutArmed}:{i.RuleId}:{i.Held}:{i.HeldBy}:{i.WithScene}:{i.Stays}:{i.TileState}")) +
             "|" + next.OnProgram.Count + ":" + next.OnPreview.Count + ":" + next.Auto.Count + ":" + next.Held.Count + ":" + next.Armed.Count;
         signature += "|" + string.Join('|', state.Instances.Where(i => i.CrawlPlayback.Length > 0 || RowOf(i.InstanceId, rows)?.DataBinding?.Remote == true)
             .Select(i => $"{i.InstanceId}:{i.CrawlPlayback}:{i.ProgramRevision}:{i.CrawlPendingRevision}:{i.Preparation}:{i.Warning}"));
@@ -603,7 +603,17 @@ public sealed partial class GraphicsPlayoutService
         // P2: the slot this row claims on Show (its choice or the family default); never sent when slots are off.
         var (slot, stack) = SlotFields(row, installed);
         var tileWire = tileNames ? new Dictionary<string, object?> { ["compactTemplateId"] = compactId, ["compactTemplateVersion"] = compactVersion } : null;
-        if (state.Instances.FirstOrDefault(i => i.InstanceId == id) is not { } existing) {
+        var existing = state.Instances.FirstOrDefault(i => i.InstanceId == id);
+        // A native instance's template ID is immutable. Validate the new pin above before retiring
+        // a hidden instance. An ordinary cue is rebuilt by its caller; a layout owns its guarded cue.
+        if (!tileNames && existing is not null && existing.TemplateId != templateId) {
+            if (IsPresented(existing) || existing.ShowPending || existing.Visibility == "exiting" || existing.CueOwner.Length > 0)
+                return Refuse($"{row.Name}: hide the current graphic or remove its layout cue before showing the new design.");
+            var removed = await Send("graphics.instance.remove", new() { ["instanceId"] = id, ["expectedRevision"] = existing.Revision }, cancellation);
+            if (!removed.Accepted) return removed;
+            existing = null;
+        }
+        if (existing is null) {
             if (tileNames && identity is null) return Refuse($"{(entry.Label.Length > 0 ? entry.Label : entry.SourceId)}: its video is off, so it has no tile to name yet.");
             var body = new Dictionary<string, object?> {
                 ["instanceId"] = id, ["templateId"] = templateId, ["templateVersion"] = version, ["scope"] = "global", ["sceneId"] = "",
@@ -625,6 +635,11 @@ public sealed partial class GraphicsPlayoutService
             return created with { Reason = "Ready." };
         }
         if (configureClock) await ConfigureClock(row, existing, cancellation);
+        // A running clock can advance between observation and update. Only its controller writes time.
+        if (installed.Family is "clock" or "countdown" && values.ContainsKey("time")) {
+            values = values.Where(pair => pair.Key != "time").ToDictionary(StringComparer.Ordinal);
+            fields = JsonSerializer.SerializeToElement(values, Json);
+        }
         // P3: tie metadata travels alone too (graphics-scene-tie-must-be-separate), before P2's slot update and the cue refresh.
         // It never touches Program: ties apply from the next cut.
         if (!GraphicsSceneTieRules.SameWire(row, existing, RailOrder(row.Id))) {
@@ -647,7 +662,7 @@ public sealed partial class GraphicsPlayoutService
         var paletteChanged = declarative && !GraphicsPalette.SameResolved(GraphicsPalette.FromWire(existing.Palette), palette);
         var tileChanged = tileNames && (existing.Tile is null || existing.Tile.CompactTemplateId != compactId || existing.Tile.CompactTemplateVersion != compactVersion);
         // A plate's place and size in the tile (Tile names look editor): the draft follows the row. On air it waits for a Show (RowDesignChangedOnAir).
-        var placementChanged = tileNames && !GraphicsBuilder.PlacementEquals(existing.Placement, placement);
+        var placementChanged = !GraphicsBuilder.PlacementEquals(existing.Placement, placement);
         if (!designChanged && !paletteChanged && !tileChanged && !placementChanged && SameFields(existing.Fields, values) && (identity is null || existing.Binding == identity)) {
             RecordAired(epoch, id, existing.Revision, rowFields);
             return new() { Accepted = true, InstanceId = id, CurrentRevision = existing.Revision, Reason = "Ready." };
@@ -684,11 +699,17 @@ public sealed partial class GraphicsPlayoutService
         a.Mode == b.Mode && a.Zone == b.Zone && a.Format == b.Format && a.Finish == b.Finish && a.OffsetMinutes == b.OffsetMinutes && a.DurationSeconds == b.DurationSeconds;
 
     /// <summary>Countdown transport for a playlist row's instance: start | pause | resume | reset.
-    /// Never shows or hides the graphic. Refused when the row has no instance yet.</summary>
+    /// Prepares a hidden countdown when first started.</summary>
     public Task<NativeGraphicsOperationResult> ClockAsync(GraphicsPlaylistEntry entry, string action, CancellationToken cancellation = default) => Run(async () => {
         if (action is not ("start" or "pause" or "resume" or "reset")) return Refuse("Clock action must be start, pause, resume or reset.");
         var id = InstanceIdFor(entry);
-        if (_observe()?.Instances.FirstOrDefault(i => i.InstanceId == id) is not { } instance) return Refuse("That row is not on Preview or Program yet. Cue or Show it first.");
+        var instance = _observe()?.Instances.FirstOrDefault(i => i.InstanceId == id);
+        if (instance is null && Row(entry.RowId)?.Clock?.Mode == "countdown") {
+            var ready = await Ensure(entry, cancellation, releaseIdle: true);
+            if (!ready.Accepted) return ready;
+            instance = _observe()?.Instances.FirstOrDefault(i => i.InstanceId == id);
+        }
+        if (instance is null) return Refuse("That row is not on Preview or Program yet. Cue or Show it first.");
         var result = await Send("graphics.clock.control", new() { ["instanceId"] = id, ["expectedRevision"] = Math.Max(1, instance.Revision), ["action"] = action }, cancellation);
         return result.Accepted ? result with { InstanceId = id, Reason = "Clock " + action + "." } : result;
     }, InstanceIdFor(entry));

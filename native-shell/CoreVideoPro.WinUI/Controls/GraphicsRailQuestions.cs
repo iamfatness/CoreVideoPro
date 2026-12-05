@@ -73,6 +73,6 @@ internal static class GraphicsManageAdd
     public static bool QuestionEnabled(IReadOnlyList<GraphicsPlaylistRow> rows, bool busy) => !busy && rows.All(r => r.Feed != GraphicsPlaylistRow.QuestionFeed);
 
     public static string QuestionTip(bool ohgConfigured) => ohgConfigured
-        ? "Add the Q&A question row. The OHG show engine supplies its questions for you to approve."
-        : "Add the Q&A question row. You type or paste the questions in its DATA card on the Studio rail; Show puts the current one up and Next moves on.";
+        ? "Add the Q&A question row. Approve incoming Mukana questions on the DATA card."
+        : "Add the Q&A question row. On its DATA card, connect Mukana or type or paste questions.";
 }

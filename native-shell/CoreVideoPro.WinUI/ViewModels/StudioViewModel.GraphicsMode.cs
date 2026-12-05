@@ -129,11 +129,15 @@ public sealed partial class StudioViewModel
     /// <summary>Operate → Design for one row. A design's row opens the design in the Designer; any other row
     /// opens in the builder with its look and fields (also the fallback when the design cannot be opened).
     /// Program and Preview are unchanged.</summary>
-    public void OpenGraphicInDesign(string rowId)
+    internal string? RequestedLayerRowId { get; set; }
+
+    public void OpenGraphicInDesign(string rowId, bool editLayers = false)
     {
+        RequestedLayerRowId = editLayers ? rowId : null;
         GraphicsDesignAdvanced = false; GraphicsMode = GraphicsModeDesign; ActiveTab = StudioTab.Overlays;
         // The Tile names row opens its look editor even with designed plates (W3): Design tile names… is the way into the Designer.
-        if (GraphicsLibrary.Document.Playlist.FirstOrDefault(r => r.Id == rowId) is { } row && row.Kind != GraphicsPlaylistRow.TileNames && GraphicsDesignForRow(row) is not null) {
+        if (GraphicsLibrary.Document.Playlist.FirstOrDefault(r => r.Id == rowId) is { } row && row.Kind != GraphicsPlaylistRow.TileNames && GraphicsDesignForRow(row) is not null &&
+            !(editLayers && GraphicsWorkspace.State?.HasTemplate(row.TemplateId, row.TemplateVersion) == true)) {
             _ = OpenRowDesignAsync(row);
             return;
         }
@@ -149,6 +153,7 @@ public sealed partial class StudioViewModel
         catch (Exception ex) when (ex is not OutOfMemoryException) { result = new(false, ex.Message, null, null); }
         if (result is { Ok: true })
         {
+            RequestedLayerRowId = null;
             AttachOpenDesignToRow(row.Id);
             return;
         }

@@ -107,7 +107,7 @@ public sealed class SoloNamesOwnerFixTests : IDisposable
         Assert.True(result.Saved);
         Assert.Equal([Wall], TileTies(library)!.Scenes.Select(s => s.SceneId));
         // On screen (the Manage notice), not only in launch.log.
-        Assert.Contains($"Name people on screen stays off in: {WallName}", result.Notice);
+        Assert.Contains($"Participant names stay off in: {WallName}", result.Notice);
         Assert.Contains(log, l => l.StartsWith("decision: Tile names only[custom-54a7eda9] -> except[custom-3356fc09]", StringComparison.Ordinal));
     }
 
@@ -139,7 +139,7 @@ public sealed class SoloNamesOwnerFixTests : IDisposable
         Assert.True(library.Document.SoloNamesUntiedRepaired);
         var backup = Assert.Single(Backups(SoloNames.RepairBackupTag));
         Assert.Equal(before, await File.ReadAllBytesAsync(backup));
-        Assert.Contains($"Name people on screen is back on in: {WallName}", result.Notice);
+        Assert.Contains($"Participant names are back on in: {WallName}", result.Notice);
         Assert.Contains(Path.GetFileName(backup), result.Notice);
         Assert.Contains(log, l => l.StartsWith("decision: repair: Tile names except[custom-3356fc09] -> except[]", StringComparison.Ordinal));
         // The repair tag is not mistaken for the upgrade's backup (BackupOnceAsync matches by glob).

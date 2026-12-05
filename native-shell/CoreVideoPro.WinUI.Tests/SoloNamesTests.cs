@@ -8,7 +8,7 @@ using Xunit;
 namespace CoreVideoPro.WinUI.Tests;
 
 /// <summary>Solo names (owner ruling 2026-11-30, "Tile names covers solo shots"; fix round 1 rulings S12): who a scene can name, the one-time
-/// upgrade that makes "Name people on screen" on for every scene (a Tile names row "All except" the scenes it is off in), the switch on
+/// upgrade that makes "Participant names" on for every scene (a Tile names row "All except" the scenes it is off in), the switch on
 /// the Scene menu, and on-Program priority past the 16-plate cap.</summary>
 public sealed class SoloNamesTests : IDisposable
 {
@@ -78,7 +78,7 @@ public sealed class SoloNamesTests : IDisposable
         Assert.Equal(["wall2"], ties.Scenes.Select(s => s.SceneId));
         Assert.True(TileNamesSceneMigration.Tied(after, "panel"));   // a route-built scene with no switch before: on
         Assert.False(TileNamesSceneMigration.Tied(after, "wall2"));  // a Tiles wall whose switch read off: stays off
-        Assert.Equal(["Tile names now names people in every scene except: WALL2 (its Name people on screen switch was off)."], log);
+        Assert.Equal(["Tile names now names people in every scene except: WALL2 (its Participant names switch was off)."], log);
     }
 
     [Fact]
@@ -123,7 +123,7 @@ public sealed class SoloNamesTests : IDisposable
         Assert.False(library.Document.SlotSettings!.LowerThirdSuspendsTileNames);
         Assert.Contains(SoloNames.SlotRuleLine, log);
         Assert.True(library.Document.SoloNamesMigrated2);
-        Assert.Contains("Name people on screen is now on for every scene", result.Notice);
+        Assert.Contains("Participant names are now on for every scene", result.Notice);
         // Round 2: the notice names the exact control that brings the old rule back.
         Assert.Contains("check 'Lower third hides tile names' in Graphics > Manage", result.Notice);
         Assert.Contains("Program is unchanged until the next cut.", result.Notice);
@@ -185,7 +185,7 @@ public sealed class SoloNamesTests : IDisposable
     {
         var off = SceneMenuBuilder.BuildItems(new SceneMenuContext("solo", "Host", false, false, null, NamesOn: false));
         var item = Assert.Single(off, i => i.ActionId == SceneMenuBuilder.Names);
-        Assert.Equal("Name people on screen", item.Text);
+        Assert.Equal("Participant names", item.Text);
         Assert.False(item.IsChecked);
         Assert.Equal(new object?[] { "solo", true }, item.Args!);
         var on = SceneMenuBuilder.BuildItems(new SceneMenuContext("solo", "Host", true, false, null, NamesOn: true));

@@ -39,7 +39,7 @@ public static class TileNamesSceneMigrationRunner
         var skipped = lines.Count(l => l.Contains("could not become a tie", StringComparison.Ordinal));
         var notice = migrated.Count > 0 ? $"Name each tile moved to Tile names ties for {migrated.Count} scene{(migrated.Count == 1 ? "" : "s")}." : "Name each tile could not move to Tile names.";
         if (lines.FirstOrDefault(l => l.StartsWith(TileNamesSceneMigration.UntiedLine, StringComparison.Ordinal)) is { } untied) notice += " " + untied;
-        if (skipped > 0) notice += $" {skipped} scene{(skipped == 1 ? "" : "s")} keep{(skipped == 1 ? "s" : "")} the old name line because Tile names uses All except; turn Name people on screen off in Sources (formerly Name each tile) to switch it to Tile names (see launch.log).";
+        if (skipped > 0) notice += $" {skipped} scene{(skipped == 1 ? "" : "s")} keep{(skipped == 1 ? "s" : "")} the old name line because Tile names uses All except; turn Participant names off in Sources (formerly Name each tile) to switch it to Tile names (see launch.log).";
         if (backup is not null) notice += $" The previous show is saved as {Path.GetFileName(backup)}; CoreVideo Pro v1.2.0 and older need it to open this show. Scene options live in the app settings, which are not part of that copy.";
         return new(true, migrated, notice);
     }

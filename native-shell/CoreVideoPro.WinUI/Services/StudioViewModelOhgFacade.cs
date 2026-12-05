@@ -1,3 +1,4 @@
+using CoreVideoPro.MediaCore.Models;
 using CoreVideoPro.MediaCore.Services;
 using CoreVideoPro.WinUI.Models;
 using CoreVideoPro.WinUI.ViewModels;
@@ -140,6 +141,7 @@ public sealed class StudioViewModelOhgFacade : IOhgHostFacade
                 _log($"ohg: {refusal}");
             }
 
+            if (feed == GraphicsPlaylistRow.QuestionFeed && _vm.MukanaQuestions.Endpoint is not null) return;
             await _vm.GraphicsPlayout.OfferFeedAsync(feed, values).ConfigureAwait(true);
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)

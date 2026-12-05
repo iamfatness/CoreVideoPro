@@ -589,8 +589,8 @@
     },
     {
       "Id": "scene.tiles.names.set",
-      "Title": "Name people on screen",
-      "Description": "Name the people on screen in the Preview scene, a Tiles wall or a solo shot: tie the Tile names row to it (on) or untie it (off). Program is unchanged until the next cut.",
+      "Title": "Participant names",
+      "Description": "Enable or disable participant names for the Preview scene. Applies immediately if the scene is also on Program, otherwise on the next cut.",
       "OscAddress": "/cvp/scene/tiles/names/set",
       "Params": [
         {
@@ -921,7 +921,7 @@
           "Name": "request",
           "Type": "string",
           "Required": true,
-          "Description": "Versioned JSON graphics request with slotGroup and action (show, hide, hold or follow: hold re-asserts the group hold an operator Hide set, as the console does after a media core restart, refused outside the scenes of the group; follow applies the group\u0027s scene ties to the scene on Program now, as the console does after a Name people on screen change for that scene)"
+          "Description": "Versioned JSON graphics request with slotGroup and action (show, hide, hold or follow: hold re-asserts the group hold an operator Hide set, as the console does after a media core restart, refused outside the scenes of the group; follow applies the group\u0027s scene ties to the scene on Program now, as the console does after a Participant names change for that scene)"
         }
       ]
     },
@@ -1228,7 +1228,7 @@
     {
       "Id": "graphics.playlist.clock",
       "Title": "Playlist clock transport",
-      "Description": "Start, pause, resume or reset the countdown of a clock playlist row\u0027s instance without showing or hiding it. Refused until the row is cued or shown.",
+      "Description": "Start, pause, resume or reset a countdown. A saved countdown can run before its graphic is shown.",
       "OscAddress": "/cvp/graphics/playlist/clock",
       "Params": [
         {
@@ -1241,6 +1241,57 @@
           "Type": "string",
           "Required": true,
           "Description": "start | pause | resume | reset"
+        }
+      ]
+    },
+    {
+      "Id": "graphics.playlist.clock.sync",
+      "Title": "Sync game clock",
+      "Description": "Set remaining milliseconds and running state from one game-clock sample. Keeps the graphic on its current bus.",
+      "OscAddress": "/cvp/graphics/playlist/clock/sync",
+      "Params": [
+        {
+          "Name": "rowId",
+          "Type": "string",
+          "Required": true
+        },
+        {
+          "Name": "remainingMilliseconds",
+          "Type": "int",
+          "Required": true
+        },
+        {
+          "Name": "running",
+          "Type": "bool",
+          "Required": true
+        }
+      ]
+    },
+    {
+      "Id": "graphics.scoreboard.set",
+      "Title": "Set scoreboard",
+      "Description": "Set absolute home score, away score and period on a scoreboard row. Updates its current airing or cue.",
+      "OscAddress": "/cvp/graphics/scoreboard/set",
+      "Params": [
+        {
+          "Name": "rowId",
+          "Type": "string",
+          "Required": true
+        },
+        {
+          "Name": "home",
+          "Type": "int",
+          "Required": true
+        },
+        {
+          "Name": "away",
+          "Type": "int",
+          "Required": true
+        },
+        {
+          "Name": "period",
+          "Type": "string",
+          "Required": true
         }
       ]
     },
