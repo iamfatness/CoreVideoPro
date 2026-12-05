@@ -25,6 +25,9 @@ internal sealed partial class GraphicsAcceptanceProbe
         var added = await playout.AddQuestionRowAsync();
         if (!added.Accepted) return "Add Q&A question refused: " + added.Reason;
         var row = playout.FeedRow(GraphicsPlaylistRow.QuestionFeed)!;
+        // Start with a compatibility instance, as in shows created before pack-based Q&A.
+        row = row with { TemplateId = "compact-solid", TemplateVersion = 1 };
+        if (await SavePlaylistAsync(GraphicsBuilder.Upsert(playout.Playlist, row)) is { } seedFailure) return seedFailure;
         var id = GraphicsPlayoutService.InstanceIdFor(row.Id, "");
         GraphicsQuestionQueue? Queue() => playout.FeedRow(GraphicsPlaylistRow.QuestionFeed)?.Questions;
 
@@ -45,6 +48,15 @@ internal sealed partial class GraphicsAcceptanceProbe
         if (await WaitForState(s => s.Instances.FirstOrDefault(i => i.InstanceId == id) is { } i && OnProgram(i) && ProgramText(i).Contains(ManageFirst), TimeSpan.FromSeconds(15)) is null)
             return $"Manage's Show did not put the first question on Program ({Describe(await GraphicsNowAsync(), id)})";
         if (!await Until(() => Queue()?.Items.FirstOrDefault(q => q.Text == ManageFirst)?.Answered == true, StepTimeout)) return "the shown question is not marked answered";
+        // Rehearsal already follows the saved row. Exercise the more difficult case: Program
+        // has a deployed instance on a different template when the operator saves the new look.
+        var placement = new NativeGraphicsPlacement { Anchor = "lower-left", X = 240, Y = -54, Scale = 1.1 };
+        var redesigned = playout.Row(row.Id)! with { TemplateId = "studio-hour-qa-question", TemplateVersion = 1, Placement = placement };
+        if (await SavePlaylistAsync(GraphicsBuilder.Upsert(playout.Playlist, redesigned)) is { } pinFailure) return pinFailure;
+        var update = await playout.UpdateRowOnAirAsync(row.Id);
+        if (update.Accepted || !playout.RowDesignChangedOnAir(row.Id)) return "the live question did not report that its saved design needs a new Show";
+        if (await WaitForState(s => s.Instances.Any(i => i.InstanceId == id && i.TemplateId == "compact-solid" && OnProgram(i) && ProgramText(i).Contains(ManageFirst)), StepTimeout) is null)
+            return "saving the replacement design disturbed the question already on Program";
         var hide = await Invoke("graphics.row.toggle", row.Id);
         if (await WaitForState(s => s.Instances.FirstOrDefault(i => i.InstanceId == id) is not { } i || !OnProgram(i), StepTimeout) is null) return "the row did not leave Program: " + Describe(hide);
 
@@ -61,7 +73,8 @@ internal sealed partial class GraphicsAcceptanceProbe
         var program = _studio.ActiveSceneId!;
         var other = _studio.Scenes.First(s => s.Id != program).Id;
         if (await TakeAsync(other) is { } takeFailed) return takeFailed;
-        var taken = await WaitForState(s => s.Instances.FirstOrDefault(i => i.InstanceId == id) is { } i && OnProgram(i) && ProgramText(i).Contains(ManageSecond), TimeSpan.FromSeconds(15));
+        var taken = await WaitForState(s => s.Instances.FirstOrDefault(i => i.InstanceId == id) is { CurrentlyComposed: true, FirstDrawSubmittedFrame: > 0 } i &&
+            OnProgram(i) && i.TemplateId == redesigned.TemplateId && GraphicsBuilder.PlacementEquals(i.ProgramPlacement, placement) && ProgramText(i).Contains(ManageSecond), TimeSpan.FromSeconds(15));
         var answered = await Until(() => Queue()?.Current is { Text: ManageSecond, Answered: true }, StepTimeout);
         // Leave the show as the later cases expect it: the Q&A row hidden, the original scene on Program.
         await Invoke("graphics.row.toggle", row.Id);
@@ -71,7 +84,7 @@ internal sealed partial class GraphicsAcceptanceProbe
         if (!answered) return "the Take carried the question to Program but it is not marked answered";
         return Passed($"no OHG, fresh Q&A row: with none waiting graphics.playIn and graphics.toPreview were refused (\"{emptyShow.Error}\") and nothing reached Program or Preview; " +
             $"graphics.playIn put \"{ManageFirst}\" on Program and answered it; Next off air loaded \"{ManageSecond}\" unanswered; graphics.toPreview cued it, " +
-            $"still unanswered; transport.take to {other} carried it to Program and answered it{(back is null ? "" : $" (returning to {program}: {back})")}");
+            $"still unanswered; transport.take to {other} composed the saved Studio Hour design and placement on Program and answered it{(back is null ? "" : $" (returning to {program}: {back})")}");
     }
 
     private static string JsonFields(NativeGraphicsInstance instance) => System.Text.Json.JsonSerializer.Serialize(instance.Fields);

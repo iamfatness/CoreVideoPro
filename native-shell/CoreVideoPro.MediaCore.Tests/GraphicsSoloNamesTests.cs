@@ -22,7 +22,7 @@ public sealed class GraphicsSoloNamesTests
     [Fact]
     public void ArmedMeansNobodyOnScreenNotNoMultiUpScene()
     {
-        Assert.Equal("Tile names · armed (nobody on screen)", GraphicsOperateWords.TileNamesArmed);
+        Assert.Equal("Tile names · armed", GraphicsOperateWords.TileNamesArmed);
         Assert.DoesNotContain("multi-up", GraphicsOperateWords.TileNamesArmed);
     }
 

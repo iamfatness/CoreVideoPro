@@ -84,7 +84,21 @@ public sealed class GraphicsShotPeopleTests
         Assert.Equal(words, GraphicsShotPeople.StateText(new("a", "A", "", "sources", state, state is "shown" or "one-up", null, false, [])));
 
     [Fact]
-    public void SummaryNobody() => Assert.Equal("Nobody on screen to name.", GraphicsShotPeople.Summary([], true, true));
+    public void SmallWallKeepsEightPeopleAndExplainsHowToShowTheirNames()
+    {
+        var wall = Enumerable.Range(1, 8).Select(i => P($"zoom:{i}", i, $"Guest {i}", "too-small")).ToArray();
+        var people = GraphicsShotPeople.OnProgram(wall, [], None);
+        Assert.Equal(8, people.Count);
+        Assert.All(people, p => Assert.False(p.PlateDrawn));
+        Assert.Equal("8 tiles too small for names. Enlarge the tiles to show their names.", GraphicsShotPeople.Summary(people, true, true));
+        wall[0] = wall[0] with { TileState = "shown" };
+        Assert.StartsWith("1 named on screen. 7 tiles too small", GraphicsShotPeople.Summary(GraphicsShotPeople.OnProgram(wall, [], None), true, true));
+        var enlarged = GraphicsShotPeople.OnProgram(wall.Select(p => p with { TileState = "shown" }).ToArray(), [], None);
+        Assert.Equal("8 named on screen.", GraphicsShotPeople.Summary(enlarged, true, true));
+    }
+
+    [Fact]
+    public void SummaryNobody() => Assert.Equal("No participant names available for this shot.", GraphicsShotPeople.Summary([], true, true));
 
     [Fact]
     public void SummaryNamedAndDrawn()
@@ -95,12 +109,12 @@ public sealed class GraphicsShotPeopleTests
 
     [Fact]
     public void SummaryRowNotUp() =>
-        Assert.Equal("Name people on screen is on for this scene. Tile names are hidden: press Show names.",
+        Assert.Equal("Participant names are on for this scene. Tile names are hidden: press Show names.",
             GraphicsShotPeople.Summary(GraphicsShotPeople.OnProgram([P("a", 1, "A", "shown")], [], None), true, false));
 
     [Fact]
     public void SummaryNamesOff() =>
-        Assert.Equal("Name people on screen is off for this scene.",
+        Assert.Equal("Participant names are off for this scene.",
             GraphicsShotPeople.Summary(GraphicsShotPeople.OnProgram([P("a", 1, "A", "shown")], [], None), false, false));
 
     [Fact]

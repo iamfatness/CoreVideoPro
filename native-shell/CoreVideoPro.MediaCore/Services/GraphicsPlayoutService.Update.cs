@@ -51,7 +51,7 @@ public sealed partial class GraphicsPlayoutService
     /// <summary>True when an on-Program instance of the row has edits that Update cannot carry because
     /// the draft's design differs from Program's: Show it again instead.</summary>
     public bool RowDesignChangedOnAir(string rowId) => Observed() is { } state &&
-        OnAirOf(state, rowId).Any(i => (DesignDiffers(i) && ContentDirty(i, state)) || PinMovedOnAir(i, Row(rowId)) || TileLookChangedOnAir(i, state));
+        OnAirOf(state, rowId).Any(i => (DesignDiffers(i) && ContentDirty(i, state)) || PinMovedOnAir(i, Row(rowId), state) || TileLookChangedOnAir(i, state));
 
     /// <summary>A Tile names plate on Program whose look the OPERATOR moved on (Tile names look editor): another pack's look or compact pair, or a
     /// new place, size or motion in its draft. The core keeps a drawn plate's template, and Update never carries a design without its entrance,
@@ -85,9 +85,14 @@ public sealed partial class GraphicsPlayoutService
     /// <summary>The row is now pinned to another version of the template Program shows (a design replaced or re-pinned,
     /// e.g. by a show graphics import) although the text and palette are unchanged. Native truth: Program's own template
     /// version. Program keeps the old look until the operator shows the row again.</summary>
-    private static bool PinMovedOnAir(NativeGraphicsInstance instance, GraphicsPlaylistRow? row) =>
-        row is not null && instance.ProgramTemplateVersion > 0 && row.TemplateId.Length > 0 && row.TemplateId == instance.TemplateId &&
-        row.TemplateVersion != instance.ProgramTemplateVersion;
+    private bool PinMovedOnAir(NativeGraphicsInstance instance, GraphicsPlaylistRow? row, NativeGraphicsState state)
+    {
+        if (row is null || IsTileNamesRow(row) || instance.ProgramTemplateVersion <= 0) return false;
+        var id = row.Image?.TemplateId ?? row.TemplateId;
+        if (id.Length == 0) return false;
+        if (id != instance.TemplateId || (row.Image?.TemplateVersion ?? row.TemplateVersion) != instance.ProgramTemplateVersion) return true;
+        return !GraphicsBuilder.PlacementEquals(instance.ProgramPlacement, row.Placement ?? Installed(row, state)?.DefaultPlacement);
+    }
 
     /// <summary>Review fix round 2 (ruling): people on air whose plate is drawn compact although they now have a title. The core keeps a drawn
     /// plate's template, and swapping compact for full on Update would replay the entrance in a still scene (a Show of the new instance; the
@@ -167,7 +172,7 @@ public sealed partial class GraphicsPlayoutService
                 if (UpdatePreparing(instance)) continue;
                 // A Tile names plate first: a re-pinned design on it is a new tile names look (Hide, then Show), not a plain design change.
                 if (TileLookChangedOnAir(instance, state)) { tileLookChanged = true; continue; }
-                if (PinMovedOnAir(instance, row)) { designChanged.Add(Label(row, instance)); continue; }
+                if (PinMovedOnAir(instance, row, state)) { designChanged.Add(Label(row, instance)); continue; }
                 if (!ContentDirty(instance, state)) continue;
                 if (DesignDiffers(instance)) { designChanged.Add(Label(row, instance)); continue; }
                 // Program's own text with only the operator's edited keys swapped in: a Shot Layout override the
@@ -308,7 +313,7 @@ public sealed partial class GraphicsPlayoutService
 
     private bool ContentDirty(NativeGraphicsInstance instance, NativeGraphicsState state) => DirtyFields(instance, state).Count > 0 || PaletteStale(instance);
     private bool Dirty(NativeGraphicsInstance instance, NativeGraphicsState state) =>
-        ContentDirty(instance, state) && !DesignDiffers(instance) && !UpdatePreparing(instance) && !TileLookChangedOnAir(instance, state);
+        ContentDirty(instance, state) && !DesignDiffers(instance) && !UpdatePreparing(instance) && !TileLookChangedOnAir(instance, state) && !PinMovedOnAir(instance, RowOf(instance.InstanceId), state);
 
     private IEnumerable<NativeGraphicsInstance> OnAirOf(NativeGraphicsState state, string rowId) =>
         state.Instances.Where(i => IsPresented(i) && RowOf(i.InstanceId)?.Id == rowId);

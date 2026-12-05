@@ -8,7 +8,7 @@ namespace CoreVideoPro.WinUI.Services;
 public sealed record SoloNamesResult(bool Saved, string Notice);
 
 /// <summary>Solo names (owner ruling 2026-11-30, "Tile names covers solo shots"; design note rulings S4, S12, S15). Pure decisions plus the
-/// one-time upgrade runner: who an Active speaker or Spotlight route can show, who is on Program now, and the step that makes "Name people
+/// one-time upgrade runner: who an Active speaker or Spotlight route can show, who is on Program now, and the step that makes "Participant names
 /// on screen" on for every scene: the Tile names row "All except" the scenes it is off in, which a cut enters (the core's global follow
 /// rule), so new, duplicated and route-built scenes are named with no further step.</summary>
 public static class SoloNames
@@ -73,7 +73,7 @@ public static class SoloNames
     public static string DescribeTies(GraphicsSceneTies? ties) =>
         ties is null ? "untied" : $"{ties.Mode}[{string.Join(',', ties.Scenes.Select(s => s.SceneId))}]";
 
-    /// <summary>The one-time upgrade (ruling S12; owner defect 2026-12-02): "Name people on screen" on for every scene. No Tile names row: one is
+    /// <summary>The one-time upgrade (ruling S12; owner defect 2026-12-02): "Participant names" on for every scene. No Tile names row: one is
     /// added, "All except" nothing. An untied row becomes "All except" nothing too (names on in every scene; no Tiles wall is read as off). An
     /// "Only in" row becomes "All except" the Tiles walls it did not list (their switch read off: the row's own meaning), and scenes that never
     /// had a switch (solo and route-built scenes) become on. An "All except" row already follows every scene and is left alone. At most 16
@@ -102,7 +102,7 @@ public static class SoloNames
             log.Add($"Only {GraphicsSceneTies.MaxScenes} scenes can have names off; these Tiles walls now have names on: {string.Join(", ", off.Skip(GraphicsSceneTies.MaxScenes).Select(s => s.SceneName))}.");
         var kept = off.Take(GraphicsSceneTies.MaxScenes).Select(s => new GraphicsSceneTie(s.SceneId, s.SceneName.Length <= MaxSceneNameLength ? s.SceneName : s.SceneName[..MaxSceneNameLength])).ToArray();
         log.Insert(0, kept.Length == 0 ? "Tile names now names people in every scene."
-            : $"Tile names now names people in every scene except: {string.Join(", ", kept.Select(s => s.SceneName))} (its Name people on screen switch was off).");
+            : $"Tile names now names people in every scene except: {string.Join(", ", kept.Select(s => s.SceneName))} (its Participant names switch was off).");
         var updated = row with { SceneTies = new GraphicsSceneTies { Mode = GraphicsSceneTies.Except, Scenes = kept } };
         return ([.. rows.Select(r => ReferenceEquals(r, row) ? updated : r)], log);
     }
@@ -110,7 +110,7 @@ public static class SoloNames
     /// <summary>The on-screen words for exceptions the upgrade kept (an "Only in" row's unlisted Tiles walls): shown in the Manage notice, never
     /// only in launch.log (owner defect 2026-12-02).</summary>
     public static string StaysOffLine(IEnumerable<string> sceneNames) =>
-        $"Name people on screen stays off in: {string.Join(", ", sceneNames)} (the Tile names row was 'Only in' other scenes). Turn it on for a scene from the scene menu or the rail's Name people switch.";
+        $"Participant names stay off in: {string.Join(", ", sceneNames)} (the Tile names row was 'Only in' other scenes). Turn it on for a scene from the scene menu or the rail's Participant names switch.";
 
     /// <summary>Runs <see cref="MigrateToEveryScene"/> once: backs the document up before the first write that changes rows (a backup that cannot
     /// be written stops it with the show unchanged), recomputes from the live document after the backup, then saves rows and the flags
@@ -136,7 +136,7 @@ public static class SoloNames
         if (!await library.SavePlaylistAsync(rows, soloNamesMigrated: true, soloNamesMigrated2: true, soloNamesUntiedRepaired: true))
         {
             log("not saved: " + library.Status);
-            return new(false, $"Name people on screen could not be turned on for every scene: {library.Status}");
+            return new(false, $"Participant names could not be turned on for every scene: {library.Status}");
         }
         var afterTies = rows.FirstOrDefault(r => r.Kind == GraphicsPlaylistRow.TileNames)?.SceneTies;
         log($"decision: Tile names {(beforeRow is null ? "absent" : DescribeTies(beforeRow.SceneTies))} -> {DescribeTies(afterTies)}" +
@@ -148,7 +148,7 @@ public static class SoloNames
             else log("'Lower third hides tile names' could not be turned off: " + library.Status);
         }
         if (lines.Count == 0) return new(true, "");
-        var notice = "Name people on screen is now on for every scene: Tile names names each person when Program cuts to them. Turn it off per scene from the scene menu. Program is unchanged until the next cut.";
+        var notice = "Participant names are now on for every scene: Tile names shows each person’s name when Program cuts to them. Turn it off per scene from the scene menu. Program is unchanged until the next cut.";
         // Owner defect 2026-12-02: any scene the upgrade leaves with names off is named on screen, never only in launch.log.
         if (afterTies is { Scenes.Count: > 0 } kept) notice += " " + StaysOffLine(kept.Scenes.Select(s => s.SceneName));
         // Every show changes here (the old default hid all names under any lower third), so the way back is always named.
@@ -250,7 +250,7 @@ public static class SoloNames
         if (!await library.SavePlaylistAsync(rows, soloNamesUntiedRepaired: true))
         {
             log("repair not saved: " + library.Status);
-            return new(false, $"Name people on screen could not be turned back on: {library.Status}");
+            return new(false, $"Participant names could not be turned back on: {library.Status}");
         }
         if (turned.Count == 0)
         {
@@ -259,9 +259,9 @@ public static class SoloNames
         }
         var after = rows.First(r => r.Kind == GraphicsPlaylistRow.TileNames).SceneTies;
         log($"decision: repair: Tile names {DescribeTies(before)} -> {DescribeTies(after)} (pre-upgrade backup: {evidence}; turned back on: {string.Join(", ", turned.Select(t => t.SceneName))}).");
-        var notice = $"Name people on screen is back on in: {string.Join(", ", turned.Select(t => t.SceneName))}. The solo names upgrade had turned it off there " +
+        var notice = $"Participant names are back on in: {string.Join(", ", turned.Select(t => t.SceneName))}. The solo names upgrade had turned it off there " +
             (rule == ConservativeRuleLine ? "when it should not have. " + rule : rule + "; it should not have.") +
-            " To turn it off again for a scene, use the scene menu or the rail's Name people switch. Program is unchanged until the next cut.";
+            " To turn it off again for a scene, use the scene menu or the rail's Participant names switch. Program is unchanged until the next cut.";
         if (backup is not null) notice += $" The previous show is saved as {Path.GetFileName(backup)}.";
         return new(true, notice);
     }

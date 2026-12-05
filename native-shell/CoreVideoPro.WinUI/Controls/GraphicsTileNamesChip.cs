@@ -4,7 +4,7 @@ using CoreVideoPro.MediaCore.Services;
 namespace CoreVideoPro.WinUI.Controls;
 
 /// <summary>P4 Task 9: the plates of one Tile names row render as ONE ON AIR chip, "Tile names · 4 people" (red), expandable to the
-/// per-person list, with Hide acting on the group. An armed group (up, nothing drawn) reads "Tile names · armed (nobody on screen)" with
+/// per-person list, with Hide acting on the group. An armed group (up, nothing drawn) reads "Tile names · armed" with
 /// the red outline only: armed is never on air (ruling 5). Pure helpers; <see cref="GraphicsOnAirStripControl"/> draws the chip.</summary>
 internal static class GraphicsTileNamesChip
 {
@@ -18,16 +18,21 @@ internal static class GraphicsTileNamesChip
     /// <summary>Collapses each Tile names row's plates into its first item, whose label carries the count ("Tile names · N people").
     /// Order follows the first plate of each row; every other item passes through untouched. <paramref name="rowOf"/> finds a playlist row by
     /// id (null for an unknown row, which is left alone).</summary>
-    public static IReadOnlyList<GraphicsStripItem> Group(IReadOnlyList<GraphicsStripItem> items, Func<string, GraphicsPlaylistRow?> rowOf)
+    public static IReadOnlyList<GraphicsStripItem> Group(IReadOnlyList<GraphicsStripItem> items, Func<string, GraphicsPlaylistRow?> rowOf, bool armed = false)
     {
+        var small = new Dictionary<string, int>(StringComparer.Ordinal);
         var counts = new Dictionary<string, int>(StringComparer.Ordinal);
         foreach (var item in items)
-            if (IsPlate(item, rowOf)) counts[item.RowId] = counts.GetValueOrDefault(item.RowId) + 1;
+        {
+            if (!IsPlate(item, rowOf)) continue;
+            counts[item.RowId] = counts.GetValueOrDefault(item.RowId) + 1;
+            if (armed && item.TileState == "too-small") small[item.RowId] = small.GetValueOrDefault(item.RowId) + 1;
+        }
         var result = new List<GraphicsStripItem>(items.Count); var placed = new HashSet<string>(StringComparer.Ordinal);
         foreach (var item in items)
         {
             if (!IsPlate(item, rowOf)) { result.Add(item); continue; }
-            if (placed.Add(item.RowId)) result.Add(item with { Label = Text(counts[item.RowId], armed: false) });
+            if (placed.Add(item.RowId)) result.Add(item with { Label = small.TryGetValue(item.RowId, out var n) ? GraphicsOperateWords.SmallTiles(n) : Text(counts[item.RowId], armed) });
         }
         return result;
     }

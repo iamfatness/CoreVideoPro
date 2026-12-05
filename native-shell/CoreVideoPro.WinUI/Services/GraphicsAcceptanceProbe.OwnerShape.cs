@@ -4,7 +4,7 @@ using CoreVideoPro.MediaCore.Services;
 namespace CoreVideoPro.WinUI.Services;
 
 /// <summary>Owner defect 2026-12-02 (coordinator rulings 1, 2 and 4). <c>names:live-tie-on-program</c> runs in the normal names run: turning
-/// "Name people on screen" off and on for the scene on Program (the rail's switch, <see cref="ViewModels.StudioViewModel.SetSceneNames"/>)
+/// "Participant names" off and on for the scene on Program (the rail's switch, <see cref="ViewModels.StudioViewModel.SetSceneNames"/>)
 /// takes the plates off and brings them back with no cut. The owner-shaped run (<c>COREVIDEO_GRAPHICS_ACCEPTANCE_OWNER_FIXTURE</c> = the
 /// test project's <c>Fixtures/owner-shaped-show</c> folder; the script's <c>-OwnerShape</c>) starts the probe on a sanitized copy of the
 /// owner's show (a Tile names row with no scene ties, a custom Tiles wall with Name each tile off, solo and route scenes), copied into the
@@ -123,16 +123,16 @@ internal sealed partial class GraphicsAcceptanceProbe
         var program = _studio.ActiveSceneId;
         string? NoCut(NativeGraphicsState s) => _studio.ActiveSceneId != program ? $"Program changed scene {program} -> {_studio.ActiveSceneId}"
             : (s.SceneTies?.LastCut?.Sequence ?? -1) != sequence ? $"the core made a cut (sequence {sequence} -> {s.SceneTies?.LastCut?.Sequence})" : null;
-        // The rail's Name people switch is the view model's SetSceneNames for the Program scene (GraphicsRailShot).
+        // The rail's Participant names switch is the view model's SetSceneNames for the Program scene (GraphicsRailShot).
         try { await _studio.SetSceneNames(sceneId, false); }
-        catch (Exception ex) when (ex is not OutOfMemoryException) { return "Name people on screen off was refused: " + ex.Message; }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { return "Participant names off was refused: " + ex.Message; }
         var offStatus = _studio.CommandStatus;
         var off = await WaitForState(s => DrawnPlates(s).Count == 0 && Plates(s).All(p => !IsUp(p) && p.Visibility != "exiting"), StepTimeout);
         var afterOff = off ?? await GraphicsNowAsync();
         if (afterOff is not null && NoCut(afterOff) is { } cutOff) return "turning names off: " + cutOff;
         if (off is null) return $"names off for {sceneId} (on Program) left plates up with no cut: {DrawnSummary(afterOff)}; status \"{offStatus}\"";
         try { await _studio.SetSceneNames(sceneId, true); }
-        catch (Exception ex) when (ex is not OutOfMemoryException) { return "Name people on screen on was refused: " + ex.Message; }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { return "Participant names on was refused: " + ex.Message; }
         var onStatus = _studio.CommandStatus;
         var on = await WaitForState(s => DrawnPlates(s).Count >= drawnBefore, StepTimeout);
         var afterOn = on ?? await GraphicsNowAsync();

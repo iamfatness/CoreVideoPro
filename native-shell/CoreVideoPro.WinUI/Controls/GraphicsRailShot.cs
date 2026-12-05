@@ -174,7 +174,7 @@ internal sealed class GraphicsRailShotBehavior
 
 /// <summary>The rail's FOR THIS SHOT section (Direction A): the people on Program, each with their picture, name, title, an honest state
 /// ("steps aside for Headline", "too small", ...) and a one-click Show name / Hide (or Fix name… when they have none); the summary line; this
-/// scene's "Name people on screen" switch with its note; and Show names / Hide names for the Tile names row. Follows Program, never Preview.
+/// scene's "Participant names" switch with its note; and Show names / Hide names for the Tile names row. Follows Program, never Preview.
 /// Rows are keyed by source id and written in place (<see cref="KeyedRows{T}"/>; winui-crash-class-0xc000027b.md: UI thread only, no bound
 /// collections, focus survives a refresh, detach on <c>Studio = null</c>). The switch shows the document's tie and nothing local; a refusal
 /// snaps it back and says why.</summary>
@@ -191,7 +191,7 @@ internal sealed class GraphicsRailShot : UserControl
     private readonly StackPanel _list = new() { Spacing = 4 };
     private readonly TextBlock _summary = new() { FontSize = GraphicsRailLook.SecondarySize, Foreground = StudioBrushes.Muted, TextWrapping = TextWrapping.Wrap, Tag = "rail-shot-summary" };
     private readonly ToggleSwitch _switch = new() { OnContent = "", OffContent = "", MinWidth = 0, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
-    private readonly TextBlock _switchLabel = new() { Text = "Name people", FontSize = GraphicsRailLook.ControlSize, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Foreground = StudioBrushes.Text, VerticalAlignment = VerticalAlignment.Center, TextWrapping = TextWrapping.Wrap };
+    private readonly TextBlock _switchLabel = new() { Text = "Participant names", FontSize = GraphicsRailLook.ControlSize, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Foreground = StudioBrushes.Text, VerticalAlignment = VerticalAlignment.Center, TextWrapping = TextWrapping.Wrap };
     private readonly TextBlock _note = new() { FontSize = GraphicsRailLook.SecondarySize, Foreground = StudioBrushes.Muted, TextWrapping = TextWrapping.Wrap, Tag = "rail-shot-note" };
     private readonly TextBlock _switchReason = new() { FontSize = GraphicsRailLook.SecondarySize, Foreground = StudioBrushes.Pending, TextWrapping = TextWrapping.Wrap, Visibility = Visibility.Collapsed, Tag = "rail-shot-switch-reason" };
     private readonly Button _namesRow = GraphicsRailLook.Button("Show names");
@@ -207,7 +207,7 @@ internal sealed class GraphicsRailShot : UserControl
     private Action<FrameworkElement>? AttachNamesMenu;
     private Border? _switchBox;
     internal const int VisiblePeople = 3;
-    internal const string NoSceneWords = "No scene is on Program, so there is nobody to name. The Name people on screen switch is off until a scene is on Program.";
+    internal const string NoSceneWords = "No scene is on Program, so there is nobody to name. The Participant names switch is off until a scene is on Program.";
     private readonly TextBlock _namesRowReason = new() { FontSize = GraphicsRailLook.SecondarySize, Foreground = StudioBrushes.Pending, TextWrapping = TextWrapping.Wrap, Visibility = Visibility.Collapsed, Tag = "rail-shot-names-row-reason" };
     private StudioViewModel? _attached;
     private GraphicsWorkspaceLibrary? _library;
@@ -240,7 +240,7 @@ internal sealed class GraphicsRailShot : UserControl
         GraphicsRailLook.TallySwitch(_switch);
         _switch.Tag = SwitchAutomationId;
         AutomationProperties.SetAutomationId(_switch, SwitchAutomationId);
-        AutomationProperties.SetName(_switch, "Name people on screen");
+        AutomationProperties.SetName(_switch, "Participant names");
         _switch.Toggled += async (_, _) =>
         {
             if (_syncing || _attached is null || _sceneId.Length == 0) return;
@@ -279,8 +279,8 @@ internal sealed class GraphicsRailShot : UserControl
         _more.MinHeight = 22; _more.Height = 24; _more.Padding = new Thickness(8, 0, 8, 1); _more.FontSize = GraphicsRailLook.SecondarySize; _more.HorizontalAlignment = HorizontalAlignment.Left;
         _more.Click += (_, _) => { _expanded = !_expanded; Refresh(); };
         var root = new StackPanel { Spacing = 4 };
-        // Fold ruling (round 0c): the summary ("Name people on screen is off for this scene.", "Nobody on screen to name.") is the switch row's
-        // tooltip and help text, not a line of its own; it stays in the tree, collapsed, for automation and probes.
+        // Fold ruling (round 0c): the summary ("Participant names are off for this scene.", "No participant names available for this shot.") is the switch row's
+        // tooltip and help text. An undersized tile also gets visible guidance below.
         _summary.Visibility = Visibility.Collapsed;
         root.Children.Add(_summary); root.Children.Add(_list); root.Children.Add(_more); root.Children.Add(switchBox);
         _switchBox = switchBox;
@@ -360,6 +360,8 @@ internal sealed class GraphicsRailShot : UserControl
         // No Program scene: nothing to name and the switch is disabled; the tooltip and help text say why (never a silent grey switch).
         var summaryWords = _sceneId.Length == 0 ? NoSceneWords : shot.Summary;
         Set(_summary, summaryWords);
+        _summary.Visibility = rowUp && _people.Any(p => p.TileState == "too-small" && !p.LowerThirdOnAir)
+            ? Visibility.Visible : Visibility.Collapsed;
         if (_switchBox is { } box && !Equals(ToolTipService.GetToolTip(box), summaryWords)) { ToolTipService.SetToolTip(box, summaryWords); AutomationProperties.SetHelpText(box, summaryWords); }
 
         // Rows: keyed by source id, inserted / removed / moved in place; a person who stayed is the same element.
@@ -393,7 +395,7 @@ internal sealed class GraphicsRailShot : UserControl
         finally { _syncing = false; }
         _switch.IsEnabled = _sceneId.Length > 0 && !_behavior.SwitchBusy;
         Set(_note, GraphicsRailShotBehavior.NamesNote(sceneName));
-        var tip = _sceneId.Length == 0 ? NoSceneWords : "Name people on screen. " + _note.Text;
+        var tip = _sceneId.Length == 0 ? NoSceneWords : "Participant names. " + _note.Text;
         if (!Equals(ToolTipService.GetToolTip(_switch), tip)) { ToolTipService.SetToolTip(_switch, tip); ToolTipService.SetToolTip(_switchLabel, tip); AutomationProperties.SetHelpText(_switch, _note.Text); }
         SetReason(_switchReason, _behavior.SwitchNotice);
 

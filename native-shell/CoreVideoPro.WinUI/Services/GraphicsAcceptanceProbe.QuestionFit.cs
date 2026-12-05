@@ -60,9 +60,27 @@ internal sealed partial class GraphicsAcceptanceProbe
                 _studio.ActiveSceneId != originalScene || (await GraphicsNowAsync())?.Instances.Any(i => i.InstanceId == id) == true)
                 return "The private check changed the queue, Program scene or playout instances.";
             await File.WriteAllTextAsync(Path.Combine(_evidence, "question-fit.json"), JsonSerializer.Serialize(new { factory, wide }));
-            return Passed("Studio Hour fit checked two questions on the private scene monitor. The long question clipped at factory size and fit at 1700 × 430. Checking and inspecting left the live queue and Program unchanged.");
+            session.SetPreviewSample("current");
+            var saved = await _studio.SaveGraphicsDesignToPlaylistAsync();
+            if (!saved.Ok || saved.Template is null) return "Saving the resized Q&A card: " + saved.Message;
+            var savedRow = library.Document.Playlist.Single(r => r.Id == row.Id);
+            if (savedRow.TemplateId != saved.Template.TemplateId || savedRow.TemplateId == template.TemplateId)
+                return "The Q&A row did not pin the resized design.";
+            var show = await Invoke("graphics.playIn", row.Id);
+            bool Composed(NativeGraphicsState state, string copy) => state.Instances.Any(i => i.InstanceId == id &&
+                i.TemplateId == savedRow.TemplateId && i.ProgramTemplateVersion == savedRow.TemplateVersion &&
+                i.CurrentlyComposed && i.FirstDrawSubmittedFrame > 0 && ProgramText(i).Contains(copy));
+            if (!show.Ok || await WaitForState(s => Composed(s, "Why?"), StepTimeout) is null)
+                return "Showing the saved card on Program: " + Describe(await GraphicsNowAsync(), id);
+            var next = await _studio.GraphicsPlayout.NextQuestionAsync();
+            var update = await _studio.GraphicsPlayout.UpdateRowOnAirAsync(row.Id);
+            if (!next.Accepted || !update.Accepted || await WaitForState(s => Composed(s, longQuestion), StepTimeout) is null)
+                return $"Updating the long question on the resized Program card: {next.Reason} / {update.Reason}. " + Describe(await GraphicsNowAsync(), id);
+            return Passed("The long question clipped at factory size and fit at 1700 × 430. After the private rehearsal, Save and Show composed the resized Studio Hour design on Program. Next and Update composed the long question on the same row.");
         } finally {
             session.SetPreviewSample("current");
+            if (_studio.GraphicsPlayout.RowUp(row.Id).Count > 0)
+                await Invoke("graphics.row.toggle", row.Id, "", GraphicsRowToggle.DirectionHide);
             _studio.GraphicsDesignerOpen = false;
             await library.SavePlaylistAsync(previousRows);
         }

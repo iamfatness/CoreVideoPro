@@ -1704,7 +1704,7 @@ public sealed class GraphicsPlayoutTileNamesTests : IDisposable
         Assert.False(guarded.GetProperty("fields").TryGetProperty("title", out _));                   // the compact design has no title variable
     }
 
-    // ---- Owner defect 2026-12-02 (coordinator ruling 2): a Name people on screen change for the Program scene takes effect at once ----
+    // ---- Owner defect 2026-12-02 (coordinator ruling 2): a Participant names change for the Program scene takes effect at once ----
     private static GraphicsPlaylistRow ExceptRow(params string[] scenes) =>
         Row with { SceneTies = new GraphicsSceneTies { Mode = GraphicsSceneTies.Except, Scenes = scenes.Select(s => new GraphicsSceneTie(s, s)).ToArray() } };
     private static GraphicsPlaylistRow TitleRow() => new() { Id = "title", Kind = GraphicsPlaylistRow.Title, Name = "Title", TemplateId = Full, TemplateVersion = 1 };
@@ -1726,7 +1726,7 @@ public sealed class GraphicsPlayoutTileNamesTests : IDisposable
         var result = await service.ApplyTileNamesTiesToProgramAsync(before, after, "custom-wall");
         Assert.NotNull(result);
         Assert.True(result!.Accepted, result.Reason);
-        Assert.Equal("Names are on Program now.", result.Reason);
+        Assert.Equal("Participant names are enabled on Program.", result.Reason);
         var commands = Commands;
         var follow = Array.FindIndex(commands, c => c.Action == "graphics.group.trigger");
         Assert.True(follow >= 0, "no group follow was sent");

@@ -327,7 +327,7 @@
    </StackPanel></ContentControl>
    <Border Style="{StaticResource WorkspaceDivider}"/>
    <TextBlock Text="NAMES" Style="{StaticResource WorkspaceSectionTitle}"/>
-   <ToggleSwitch Header="Name people on screen" IsOn="{x:Bind ViewModel.GalleryNameEachTile, Mode=TwoWay}" GotFocus="OnDiscreteEditStarted" AutomationProperties.Name="Name people on screen" AutomationProperties.AutomationId="NameEachTileSwitch"/>
+   <ToggleSwitch Header="Participant names" IsOn="{x:Bind ViewModel.GalleryNameEachTile, Mode=TwoWay}" GotFocus="OnDiscreteEditStarted" AutomationProperties.Name="Participant names" AutomationProperties.AutomationId="NameEachTileSwitch"/>
    <TextBlock Text="A cut into this scene puts the show’s Tile names plate on each person in it: the name from Sources, else from Zoom. Small tiles get the compact plate; tiles too small for it stay unlabelled. The same switch is on every scene’s menu, so a solo shot can name its person too." Style="{StaticResource WorkspaceHelp}"/>
    <Expander Header="Advanced membership" HorizontalAlignment="Stretch">
     <StackPanel Spacing="10">

@@ -146,12 +146,12 @@ public sealed partial class StudioViewModel
         RequireTilesPreview();
         GalleryMembershipMode = enabled ? "eligible" : "manual";
     }
-    /// <summary>#1073 control action <c>scene.tiles.names.set</c> ("Name people on screen"): P4 ruling 10 made it the Tile names row's
+    /// <summary>#1073 control action <c>scene.tiles.names.set</c> ("Participant names"): P4 ruling 10 made it the Tile names row's
     /// "Only in" tie to the Preview scene (the row is created when absent). Solo names (2026-11-30, ruling S5): it now acts on ANY Preview
     /// scene, Tiles or solo, since Tile names names a solo shot's person too. A tie edit never changes Program before the next cut.</summary>
     public Task SetTilesNames(bool enabled) => SetSceneNames(PreviewScene.Id, enabled);
 
-    /// <summary>The per-scene names switch for <paramref name="sceneId"/> (the rail's Name people switch, Scene menu "Name people on screen",
+    /// <summary>The per-scene names switch for <paramref name="sceneId"/> (the rail's Participant names switch, Scene menu "Participant names",
     /// the Sources switch and <c>scene.tiles.names.set</c>): adds or removes the scene in the Tile names row's ties. It clears the scene's legacy
     /// <c>NameEachTile</c> line (an operator action, so a scene the migration skipped can still lose it). Owner defect 2026-12-02: for the scene
     /// on Program the change takes effect at once (<see cref="AfterTileNamesTiesEditAsync"/>); any other scene changes at its next cut. A
@@ -165,7 +165,7 @@ public sealed partial class StudioViewModel
         var after = TileNamesSceneMigration.ToggleTie(before, scene.Id, scene.Name, enabled, GraphicsDefaultTileNameTemplate);
         if (!ReferenceEquals(after, before) && !await GraphicsLibrary.SavePlaylistAsync(after).ConfigureAwait(true)) throw new InvalidOperationException(GraphicsLibrary.Status);
         var live = ReferenceEquals(after, before) ? null
-            : await AfterTileNamesTiesEditAsync(before.FirstOrDefault(r => r.Kind == GraphicsPlaylistRow.TileNames), "Name people on screen, scene " + scene.Id).ConfigureAwait(true);
+            : await AfterTileNamesTiesEditAsync(before.FirstOrDefault(r => r.Kind == GraphicsPlaylistRow.TileNames), "Participant names, scene " + scene.Id).ConfigureAwait(true);
         // The operator's own action on Tile names also retires the scene's old name line (review I1/I2): otherwise a scene the migration
         // skipped could never lose it, and Tile names would draw a second name beside it.
         if (scene.DynamicGallery is { NameEachTile: true } gallery)
@@ -175,10 +175,10 @@ public sealed partial class StudioViewModel
             if (_startupBootstrap.AllowMediaCore && !_bridge.Supervisor.HostedReadOnly) await SyncActiveSceneAsync("tile-names-switch").ConfigureAwait(true);
         }
         OnPropertyChanged(nameof(GalleryNameEachTile));
-        if (live is { Accepted: false }) { CommandStatus = $"Name people on screen saved for {scene.Name}. {live.Reason}"; throw new InvalidOperationException(CommandStatus); }
-        CommandStatus = live is not null ? (enabled ? $"Names people on screen in {scene.Name}, on Program now." : $"Stopped naming people on screen in {scene.Name}; the names leave Program now.")
-            : sceneId == ActiveSceneId ? (enabled ? $"Names people on screen in {scene.Name}." : $"Stopped naming people on screen in {scene.Name}.")
-            : enabled ? $"Names people on screen in {scene.Name} from the next cut into it." : $"Stopped naming people on screen in {scene.Name} from the next cut into it.";
+        if (live is { Accepted: false }) { CommandStatus = $"Participant names saved for {scene.Name}. {live.Reason}"; throw new InvalidOperationException(CommandStatus); }
+        var state = enabled ? "enabled" : "disabled";
+        CommandStatus = sceneId == ActiveSceneId ? $"Participant names {state} for {scene.Name}."
+            : $"Participant names {state} for the next cut to {scene.Name}.";
     }
 
     /// <summary>Owner defect 2026-12-02 (coordinator rulings 2 and 3), after an operator saved a change to the Tile names row's scene ties

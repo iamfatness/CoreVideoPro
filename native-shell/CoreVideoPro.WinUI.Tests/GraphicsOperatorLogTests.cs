@@ -36,9 +36,9 @@ public sealed class GraphicsOperatorLogTests
     [Fact]
     public void ATieChangeLineHasTheOldAndNewTiesAndWhatProgramDid()
     {
-        Assert.Equal("graphics: Tile names ties (Name people on screen, scene custom-3356fc09): except[custom-3356fc09] -> except[]; Program custom-3356fc09: applied to Program now: Names are on Program now.",
-            GraphicsOperatorLog.TieChange("Name people on screen, scene custom-3356fc09", Except("custom-3356fc09"), true, Except(), true, "custom-3356fc09",
-                new NativeGraphicsOperationResult { Accepted = true, Reason = "Names are on Program now." }));
+        Assert.Equal("graphics: Tile names ties (Participant names, scene custom-3356fc09): except[custom-3356fc09] -> except[]; Program custom-3356fc09: applied to Program now: Participant names are enabled on Program.",
+            GraphicsOperatorLog.TieChange("Participant names, scene custom-3356fc09", Except("custom-3356fc09"), true, Except(), true, "custom-3356fc09",
+                new NativeGraphicsOperationResult { Accepted = true, Reason = "Participant names are enabled on Program." }));
         Assert.Equal("graphics: Tile names ties (graphics.playlist.ties.set): untied -> only[intro]; Program interview: Program scene unchanged (other scenes change at their next cut)",
             GraphicsOperatorLog.TieChange("graphics.playlist.ties.set", null, true, new GraphicsSceneTies { Mode = GraphicsSceneTies.Only, Scenes = [new("intro", "Intro")] }, true, "interview", null));
         Assert.Equal("graphics: Tile names ties (x): no-row -> except[]; Program intro: Program did not follow: Program did not follow the change at once (busy); it applies at the next cut.",

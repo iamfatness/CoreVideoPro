@@ -266,8 +266,8 @@ public sealed class GraphicsOnAirStripControl : UserControl
         Entry[] Entries(IEnumerable<GraphicsStripItem> source, bool air, string place, bool armedGroup = false)
         {
             var items = source.ToArray();
-            return [.. GraphicsTileNamesChip.Group(items, rowOf).Select(i => GraphicsTileNamesChip.IsPlate(i, rowOf)
-                ? new Entry(armedGroup ? i with { Label = GraphicsTileNamesChip.Text(0, armed: true) } : i, air, "", true, armedGroup, place, [.. items.Where(m => m.RowId == i.RowId)])
+            return [.. GraphicsTileNamesChip.Group(items, rowOf, armedGroup).Select(i => GraphicsTileNamesChip.IsPlate(i, rowOf)
+                ? new Entry(i, air, "", true, armedGroup, place, [.. items.Where(m => m.RowId == i.RowId)])
                 : new Entry(i, air, CurrentText(studio, i), false, false, place, []))];
         }
         var onAir = Entries(strip.OnProgram, true, "air");
@@ -475,7 +475,7 @@ public sealed class GraphicsOnAirStripControl : UserControl
             if (text.Length > 0) detail.Add(text);
             if (item.Owner != "playlist") detail.Add(item.Owner);
             if (item.CuePending) detail.Add("preparing");
-            if (isArmed) detail.Add("Nothing is drawn yet: nobody is on screen to name (no multi-up tile and no solo shot). Not on air.");
+            if (isArmed) detail.Add(GraphicsOperateWords.TileNamesWaiting);
             if (detail.Count > 0) { var words = new TextBlock { Text = string.Join(" · ", detail), FontSize = GraphicsRailLook.SecondarySize, Foreground = StudioBrushes.Muted, TextWrapping = TextWrapping.Wrap }; panel.Children.Add(words); view.Parts.Add(words); }
             if (held)
             {
@@ -508,7 +508,7 @@ public sealed class GraphicsOnAirStripControl : UserControl
             }
             var hide = GraphicsRailLook.Button(GraphicsOperateWords.Hide); view.Gated.Add(hide);
             Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(hide, GraphicsOperateWords.Hide + " " + (group || isArmed ? "tile names" : item.Label));
-            if (isArmed) ToolTipService.SetToolTip(hide, "Take the tile names down. Nothing is drawn yet: nobody is on screen to name (no multi-up tile and no solo shot).");
+            if (isArmed) ToolTipService.SetToolTip(hide, "Disarm participant names.");
             // A grouped (or armed) chip's Hide is the group's, read from the chip as it is now (never the plate it was built from).
             if (group || isArmed) hide.Click += async (_, _) => { if (Inert(hide)) return; view.Menu?.Hide(); await Invoke(GraphicsPlayoutActions.RowToggle, view.Item.RowId, "", GraphicsRowToggle.DirectionHide); };
             else hide.Click += async (_, _) => { if (Inert(hide)) return; view.Menu?.Hide(); await Invoke(GraphicsPlayoutActions.PlayOut, item.InstanceId); };
@@ -522,7 +522,7 @@ public sealed class GraphicsOnAirStripControl : UserControl
             };
             Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(opener, state + item.Label + (dirty ? ", edited: Update" : ""));
             ToolTipService.SetToolTip(opener, group
-                ? (isArmed ? "Tile names are up but nothing is drawn: nobody is on screen to name on Program (no multi-up tile and no solo shot). Not on air." : "One name plate per person on screen: a compact plate per tile, or the full plate in a solo shot. Click for the people, Update and Hide.")
+                ? (isArmed ? GraphicsOperateWords.TileNamesWaiting : "One name plate per person on screen: a compact plate per tile, or the full plate in a solo shot. Click for the people, Update and Hide.")
                 : $"{item.Label}{(text.Length > 0 ? " · " + text : "")}. Click for Update and Hide." + (item.AutoOutArmed ? " Hides automatically." : ""));
             view.Opener = opener; view.Menu = flyout;
             chip.Child = opener;
@@ -555,7 +555,12 @@ public sealed class GraphicsOnAirStripControl : UserControl
     private void SyncGroupChip(ChipView view, TextBlock title, GraphicsPlayoutService playout)
     {
         var label = view.Item.Label;
-        if (title.Text != label) title.Text = label;
+        if (title.Text != label)
+        {
+            title.Text = label;
+            if (view.Opener is { } opener && view.Armed)
+                Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(opener, "Armed: " + label);
+        }
         if (view.People is not { } list) return;
         var names = playout.PlatesOf(view.Item.RowId).ToDictionary(p => p.SourceId, p => p.Name, StringComparer.Ordinal);
         var ordered = view.Members.Select(m => (m.SourceId, Name: names.TryGetValue(m.SourceId, out var n) && n.Length > 0 ? n : m.SourceId)).ToArray();

@@ -163,11 +163,11 @@ public sealed class GraphicsRailShotTests
     public void NobodyOnScreenShowsTheSummaryOnly()
     {
         var shot = GraphicsRailShotBehavior.Describe([], namesOn: true, rowUp: true);
-        Assert.Equal("Nobody on screen to name.", shot.Summary);
+        Assert.Equal("No participant names available for this shot.", shot.Summary);
         Assert.Empty(shot.Keys);
         var two = GraphicsRailShotBehavior.Describe([Person("zoom:7"), Person("zoom:8")], namesOn: true, rowUp: true);
         Assert.Equal(["zoom:7", "zoom:8"], two.Keys);
         Assert.Equal("2 named on screen.", two.Summary);
-        Assert.Equal("Name people on screen is off for this scene.", GraphicsRailShotBehavior.Describe([Person("zoom:7")], namesOn: false, rowUp: true).Summary);
+        Assert.Equal("Participant names are off for this scene.", GraphicsRailShotBehavior.Describe([Person("zoom:7")], namesOn: false, rowUp: true).Summary);
     }
 }

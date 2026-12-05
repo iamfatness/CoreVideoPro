@@ -216,7 +216,7 @@ enum ControlManifestGenerated {
             ]),
             availability: .blocked(workstream: "TIL", label: "CoreVideo Tiles")),
         ControlManifestEntry(
-            action: ControlAction(id: "scene.tiles.names.set", title: "Name people on screen", description: "Name the people on screen in the Preview scene, a Tiles wall or a solo shot: tie the Tile names row to it (on) or untie it (off). Program is unchanged until the next cut.", params: [
+            action: ControlAction(id: "scene.tiles.names.set", title: "Participant names", description: "Enable or disable participant names for the Preview scene. Applies immediately if the scene is also on Program, otherwise on the next cut.", params: [
                 ControlParam(name: "enabled", type: .bool, required: true, description: nil),
             ]),
             availability: .blocked(workstream: "TIL", label: "CoreVideo Tiles")),
@@ -325,7 +325,7 @@ enum ControlManifestGenerated {
             availability: .blocked(workstream: "GFX", label: "Graphics engine")),
         ControlManifestEntry(
             action: ControlAction(id: "graphics.group.trigger", title: "Show or hide a graphics slot group", description: "Show or hide every graphic in a slot group (the Tile names plates) in one atomic command.", params: [
-                ControlParam(name: "request", type: .string, required: true, description: "Versioned JSON graphics request with slotGroup and action (show, hide, hold or follow: hold re-asserts the group hold an operator Hide set, as the console does after a media core restart, refused outside the scenes of the group; follow applies the group's scene ties to the scene on Program now, as the console does after a Name people on screen change for that scene)"),
+                ControlParam(name: "request", type: .string, required: true, description: "Versioned JSON graphics request with slotGroup and action (show, hide, hold or follow: hold re-asserts the group hold an operator Hide set, as the console does after a media core restart, refused outside the scenes of the group; follow applies the group's scene ties to the scene on Program now, as the console does after a Participant names change for that scene)"),
             ]),
             availability: .blocked(workstream: "GFX", label: "Graphics engine")),
         ControlManifestEntry(
