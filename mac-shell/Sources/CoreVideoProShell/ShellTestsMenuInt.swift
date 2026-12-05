@@ -284,7 +284,7 @@ extension ShellTests {
 
     @MainActor
     private static func testHostsInTheConsoleOnly() {
-        let dir = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+        let dir = URL(fileURLWithPath: CheckoutSource.file()).deletingLastPathComponent()
         let files = (try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? []
         var confirmHosts = 0, renameHosts = 0
         for name in files where name.hasSuffix(".swift") && !name.hasPrefix("ShellTests") && !name.hasPrefix("ControlApiTests") {

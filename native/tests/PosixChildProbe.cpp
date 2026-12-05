@@ -14,6 +14,9 @@
 //
 //   argv-to <file>                  writes argv[1..] joined by single spaces to <file>, exits 0
 //   copy-stdin-to <file>            copies stdin to <file> until EOF, exits 0
+//   report-fds                      prints "fds=<n> <n> ..." (every open descriptor 0..1023) and
+//                                   "cwd=<dir>" on stdout, exits 0 (the descriptor-leak tests)
+//   report-fds-to <file>            the same into <file> (env form, for a child whose argv is fixed)
 //   stubborn-stream <pidfile>       exits 0 when argv carries "null" (the encoder
 //                                   probe's `-f null -`), else behaves as stubborn:
 //                                   a wedged stream ffmpeg whose probe still passes
@@ -35,6 +38,7 @@
 #include <fstream>
 #include <string>
 
+#include <fcntl.h>
 #include <spawn.h>
 #include <unistd.h>
 
@@ -87,6 +91,25 @@ int copyStdinTo(const char* path) {
   }
 }
 
+std::string fdReport() {
+  std::string out = "fds=";
+  for (int fd = 0; fd < 1024; ++fd) {
+    if (::fcntl(fd, F_GETFD) != -1) out += std::to_string(fd) + " ";
+  }
+  char cwd[4096] = {};
+  out += "\ncwd=";
+  out += ::getcwd(cwd, sizeof(cwd)) ? cwd : "?";
+  out += "\n";
+  return out;
+}
+
+int reportFdsTo(const char* path) {
+  const auto report = fdReport();  // before opening the output file
+  std::ofstream out(path, std::ios::trunc);
+  out << report;
+  return 0;
+}
+
 int fakeCore(const char* probe, const char* guard, const char* pidfile) {
   corevideo::modules::posix_child::SpawnRequest request;
   request.executable = probe;
@@ -109,6 +132,10 @@ int fakeCore(const char* probe, const char* guard, const char* pidfile) {
 }  // namespace
 
 int main(int argc, char** argv) {
+#if defined(__APPLE__)
+  // An unsigned test helper: its own spawns (fake-core) use the developer policy even in a shipped test build.
+  corevideo::modules::helper_signature::activePolicy().shipped = false;
+#endif
   if (const char* mode = std::getenv("COREVIDEO_TEST_PROBE_MODE"); mode && *mode) {
     const std::string spec(mode);
     const auto space = spec.find(' ');
@@ -118,6 +145,7 @@ int main(int argc, char** argv) {
       return stubborn(arg.empty() ? std::getenv("COREVIDEO_TEST_FFMPEG_PID_FILE") : arg.c_str());
     }
     if (name == "eof-exit") return eofExit();
+    if (name == "report-fds-to" && !arg.empty()) return reportFdsTo(arg.c_str());
     if (name == "exit" && !arg.empty()) return std::atoi(arg.c_str());
     if (name == "argv-to" && !arg.empty()) return argvTo(arg.c_str(), argc, argv);
     if (name == "copy-stdin-to" && !arg.empty()) return copyStdinTo(arg.c_str());
@@ -133,6 +161,11 @@ int main(int argc, char** argv) {
   const std::string mode = argv[1];
   if (mode == "stubborn" && argc >= 3) return stubborn(argv[2]);
   if (mode == "eof-exit") return eofExit();
+  if (mode == "report-fds") {
+    const auto report = fdReport();
+    std::fwrite(report.data(), 1, report.size(), stdout);
+    return 0;
+  }
   if (mode == "sleep" && argc >= 4) {
     writePid(argv[3]);
     ::sleep(static_cast<unsigned>(std::atoi(argv[2])));

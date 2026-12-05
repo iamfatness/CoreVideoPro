@@ -102,6 +102,8 @@ The prior window is complete: beta `beta-2026-11-06-74495ad` is public; #867 and
 | [#1335](https://github.com/iamfatness/CoreVideoPro/issues/1335) | A media cue or a remote cue can change Program without a Take. Mac fix in #1341; Windows edits a draft of the live scene instead, owner decision on matching. |
 | [#1339](https://github.com/iamfatness/CoreVideoPro/issues/1339) | Windows: a shipped build lets environment variables choose which helper programs and libraries it runs. Read from the code, not tried on Windows. |
 | [#1340](https://github.com/iamfatness/CoreVideoPro/issues/1340) | Mac: editing a scene while a Take is in flight can reach air through the Take's rollback. Fix in #1341. |
+| [#1352](https://github.com/iamfatness/CoreVideoPro/issues/1352) | Metal graphics raster parity fails on the expanded broadcast catalog on main and #1344. Preserve the alpha tolerance while identifying the renderer or fixture difference. |
+| [#1353](https://github.com/iamfatness/CoreVideoPro/issues/1353) | Hosted Metal CI observed a Program Buffer Monitor lease remaining after an older Monitor read ended. Determine whether delivery ordering in the test or a retained lease caused it. |
 
 ## Active replenishing eight-hour window — November 6, 07:36–15:36 Eastern
 

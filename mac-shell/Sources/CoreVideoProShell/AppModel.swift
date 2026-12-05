@@ -1447,22 +1447,23 @@ final class AppModel: ObservableObject {
         refreshMediaBin()
         restorePrefs()
         startTelemetry()
+        startSystemSampler()
         // Local control API (Companion / Stream Deck): 127.0.0.1:8011 by default.
         // Never in the TESTS/SELFCHECK harness; a bind failure is a warning.
         controlApi.start(model: self)
         // Camera extension (roadmap M9.2): activate after an earlier opt-in,
         // else only query. Proof shots stage their own state instead.
-        if !Self.vcamProofRequested(ProcessInfo.processInfo.environment) {
+        if !Self.vcamProofRequested(ShellEnvironment.current) {
             startCameraExtensionAtLaunch()
         }
         // Self-snapshot harness: render our own window to PNG (no TCC, no
         // focus games — AX/screen-recording automation proved unreliable) and
         // exit. Pairs with COREVIDEO_SHELL_TAB for per-tab proof shots.
         if let snapshotPath =
-            ProcessInfo.processInfo.environment["COREVIDEO_SHELL_SNAPSHOT"] {
+            ShellEnvironment.current["COREVIDEO_SHELL_SNAPSHOT"] {
             // Proof-shot only: COREVIDEO_SHELL_FTB=black shows the transport in its
             // settled-black state.
-            if ProcessInfo.processInfo.environment["COREVIDEO_SHELL_FTB"] == "black" {
+            if ShellEnvironment.current["COREVIDEO_SHELL_FTB"] == "black" {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 6) { [weak self] in
                     self?.applyProgramBlackout(["programBlackout": true, "programBlackoutOpacity": 1.0])
                     self?.blackoutProofHold = true
@@ -1470,7 +1471,7 @@ final class AppModel: ObservableObject {
             }
             // Proof-shot only: COREVIDEO_SHELL_WINDOW=WxH sizes the window for the
             // narrow/wide footer comparison.
-            if let size = ProcessInfo.processInfo.environment["COREVIDEO_SHELL_WINDOW"] {
+            if let size = ShellEnvironment.current["COREVIDEO_SHELL_WINDOW"] {
                 let parts = size.split(separator: "x").compactMap { Double($0) }
                 if parts.count == 2 {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 5) {
@@ -1481,7 +1482,7 @@ final class AppModel: ObservableObject {
             }
             // Proof-shot only: COREVIDEO_SHELL_QUITPANEL=1 raises the main-window-closed
             // quit panel and snapshots THAT panel at its real size (clipping check).
-            let quitPanelProof = ProcessInfo.processInfo.environment["COREVIDEO_SHELL_QUITPANEL"] == "1"
+            let quitPanelProof = ShellEnvironment.current["COREVIDEO_SHELL_QUITPANEL"] == "1"
             if quitPanelProof {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak self] in
                     guard let self else { return }
@@ -1493,8 +1494,8 @@ final class AppModel: ObservableObject {
             // the virtual camera flyout in that state. It is staged on a SEPARATE,
             // never-started model, so nothing is sent, persisted or activated.
             var vcamProofView: NSView?
-            if Self.vcamProofRequested(ProcessInfo.processInfo.environment),
-               let vcamProof = ProcessInfo.processInfo.environment["COREVIDEO_SHELL_VCAM"] {
+            if Self.vcamProofRequested(ShellEnvironment.current),
+               let vcamProof = ShellEnvironment.current["COREVIDEO_SHELL_VCAM"] {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 4) {
                     let proofModel = AppModel()
                     proofModel.stageVirtualCameraProof(vcamProof)
@@ -1525,7 +1526,7 @@ final class AppModel: ObservableObject {
         // Screenshot/verification harness: open on a named tab. Harness runs
         // skip the Keychain read — every ad-hoc rebuild is a new signing
         // identity and the access prompt would nag the operator.
-        if let tabName = ProcessInfo.processInfo.environment["COREVIDEO_SHELL_TAB"],
+        if let tabName = ShellEnvironment.current["COREVIDEO_SHELL_TAB"],
            let tab = StudioTab(name: tabName) {
             selectedTab = tab
         } else {
@@ -1540,14 +1541,21 @@ final class AppModel: ObservableObject {
             Task { @MainActor in self.autosaveTick() }
         }
         let paths = ShellPaths.resolveForLaunch()
+        // A shipped build resolves helpers only inside its own bundle and says
+        // which are missing; it never looks anywhere else (ShippedHelpers.swift).
+        for helper in ShellPaths.missingHelpers(paths) where RepositoryHarness.isReleaseBuild {
+            ShellLog.write("helpers: " + ShellPaths.missingSentence(helper))
+        }
         guard let corePath = paths.corePath else {
-            status = .failed("corevideo-native not found — run scripts/run-mac-shell.sh")
+            status = .failed(ShellPaths.coreMissingStatus())
             return
         }
-        let env = CoreLaunchEnvironment.extras(
-            paths: paths, processEnvironment: ProcessInfo.processInfo.environment,
-            zoomPublicAppKey: UserDefaults.standard.string(forKey: "zoomPublicAppKey"))
-        let bridge = MediaCoreBridge(corePath: corePath, environmentExtras: env)
+        // The core's whole environment: an allow-list in a shipped build, never the
+        // shell's inherited environment (CoreLaunchEnvironment.coreEnvironment).
+        let coreEnvironment = CoreLaunchEnvironment.coreEnvironment(
+            inherited: ShellEnvironment.current, helpers: paths,
+            zoomPublicAppKey: ShellDefaults.string(forKey: "zoomPublicAppKey"))
+        let bridge = MediaCoreBridge(corePath: corePath, environment: coreEnvironment)
         self.bridge = bridge
         bridge.onStatus = { [weak self] status in
             Task { @MainActor in self?.handleBridgeStatus(status) }
@@ -1563,6 +1571,8 @@ final class AppModel: ObservableObject {
             FileHandle.standardError.write(Data((line + "\n").utf8))
             CoreLog.write(line)
         }
+        // One rotation per process, before the new core writes its first line.
+        CoreLog.startSession()
         bridge.start()
     }
 
@@ -1570,6 +1580,10 @@ final class AppModel: ObservableObject {
     /// (`.connected` after a launch or a respawn).
     func handleBridgeStatus(_ status: BridgeStatus) {
         self.status = status
+        if case .exited(let code) = status {
+            coreExitCount += 1
+            lastCoreExit = (Int(code), ISO8601DateFormatter().string(from: Date()))
+        }
         if case .connected(let renderer) = status {
             ShellLog.write("core connected renderer=\(renderer)")
             self.onConnected()
@@ -1902,6 +1916,10 @@ final class AppModel: ObservableObject {
             task.executableURL = URL(fileURLWithPath: "/bin/sh")
             task.arguments = RestoreRelaunch.arguments(bundlePath: Bundle.main.bundlePath,
                                                        pid: ProcessInfo.processInfo.processIdentifier)
+            // A clean environment and "/" (never the shell's inherited ones), like every helper.
+            task.environment = CoreLaunchEnvironment.minimalSystemEnvironment(
+                inherited: ShellEnvironment.current, system: .current)
+            task.currentDirectoryURL = URL(fileURLWithPath: CoreLaunchEnvironment.helperWorkingDirectory)
             try? task.run()
             NSApp.terminate(nil)
             DispatchQueue.main.asyncAfter(deadline: .now() + restoreQuitWatchdog) { [weak self] in
@@ -2495,7 +2513,7 @@ final class AppModel: ObservableObject {
             previewSceneId = scenes.first { $0.id != programSceneId }?.id ?? programSceneId
         }
         syncScenes()
-        if let auto = ProcessInfo.processInfo.environment["COREVIDEO_SHELL_AUTOJOIN"],
+        if let auto = ShellEnvironment.current["COREVIDEO_SHELL_AUTOJOIN"],
            !auto.isEmpty, joinMeetingId.isEmpty {
             joinMeetingId = auto
             DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
@@ -3524,6 +3542,39 @@ final class AppModel: ObservableObject {
     /// profile.capabilityStates["ndi-output"] == available; nil before a core answered.
     @Published var coreHasNdiOutput: Bool?
 
+    /// C19 OPS-49: CPU, memory pressure, recording-disk space, thermal state. Display only.
+    @Published var systemSample: SystemSample?
+    /// Core process exits this session (the "Media core restarts" triage line).
+    private(set) var coreExitCount = 0
+    private(set) var lastCoreExit: (code: Int, at: String)?
+    private var systemSampler: SystemResourceSampler?
+    private let systemSamplerFolder = SystemSamplerFolderBox()
+    nonisolated static func shouldStartSystemSampler(harness: Bool) -> Bool { !harness }
+
+    nonisolated static func shouldPublishSystemSample(previous: SystemSample?, new: SystemSample) -> Bool { previous != new }
+
+    private func systemSamplerInputs() -> SystemSamplerFolderBox.Inputs {
+        .init(recording: recordingStatus == "recording" || recordingStatus == "warning",
+              coreTargetFolder: (lastSnapshot["recording"] as? JSONObject)?["targetFolder"] as? String,
+              chosen: recordingFolderChoice, defaultFolder: RecordingFolderPolicy.defaultFolder())
+    }
+
+    private func startSystemSampler() {
+        guard systemSampler == nil, Self.shouldStartSystemSampler(harness: ShellHarness.isActive) else { return }
+        systemSamplerFolder.set(systemSamplerInputs())
+        let folder = systemSamplerFolder
+        let sampler = SystemResourceSampler(recordingFolder: { folder.resolve() }, publish: { [weak self] sample in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                // An unchanged sample must not invalidate every view that observes the model.
+                if Self.shouldPublishSystemSample(previous: self.systemSample, new: sample) { self.systemSample = sample }
+                self.systemSamplerFolder.set(self.systemSamplerInputs())
+            }
+        })
+        systemSampler = sampler
+        sampler.start()
+    }
+
     @Published var recordFormat = "mp4"
     /// The operator's recording folder ("" = default). See RecordingFolder.swift.
     @Published var recordingFolderChoice = ""
@@ -3728,7 +3779,7 @@ final class AppModel: ObservableObject {
         // A timeout is not the operator coming back from the browser: don't
         // steal focus five minutes later for it.
         if error != ZoomOAuth.signInTimedOut,
-           !ShellHarness.detect(in: ProcessInfo.processInfo.environment) {
+           !ShellHarness.detect(in: ShellEnvironment.current) {
             NSApp.activate(ignoringOtherApps: true)
         }
     }
@@ -3819,7 +3870,7 @@ final class AppModel: ObservableObject {
             let response = try await quitRequest(
                 ["type": "zoom-join", "payload": payload],
                 timeout: ZoomJoinStatus.joinRequestTimeout(
-                    environment: ProcessInfo.processInfo.environment))
+                    environment: ShellEnvironment.current))
             let snapshot = response["snapshot"] as? JSONObject
             zoomJoin.joinAnswered(snapshot)
             if let snapshot {
@@ -8166,9 +8217,27 @@ final class AppModel: ObservableObject {
     // in the payload — only their presence is. Every held secret
     // (SupportBundleSecrets) is still passed as `knownSecretLiterals` so the writer can scrub them out of the LOG TAILS
     // by identity and then verify no copy survived anywhere in the bundle.
+    /// OPS-46: the summary lines. Counts and ids only (TriageSummary.swift).
+    func triageLines() -> [String] {
+        let runtimeStatus: String
+        switch status {
+        case .connected: runtimeStatus = "running"
+        case .launching, .exited: runtimeStatus = "recovering"
+        case .failed: runtimeStatus = "stopped"
+        }
+        let facts = TriageShellFacts(runtimeLabel: "Native media core", runtimeStatus: runtimeStatus,
+                                     coreRestarts: coreExitCount,
+                                     pendingCrashReports: 0,   // the crash-offer lane supplies this
+                                     system: systemSample,
+                                     latestCrashExit: lastCoreExit?.code, latestCrashAt: lastCoreExit?.at)
+        return TriageSummary.lines(snapshot: Snap(lastSnapshot), shell: facts)
+    }
+
     func supportBundleInput() -> SupportBundleInput {
         let paths = ShellPaths.resolve()
         let shellState: JSONObject = [
+            "shellBuild": ShellBuildPolicy.label(ShellBuildPolicy.policy),
+            "coreBuild": ShellBuildPolicy.label(ShellBuildPolicy.corePolicy(snapshot: lastSnapshot)),
             "bridgeStatus": {
                 switch status {
                 case .connected(let renderer): return "connected:\(renderer)"
@@ -8260,6 +8329,7 @@ final class AppModel: ObservableObject {
             (try? JSONSerialization.data(withJSONObject: lastZoomSnapshot)) ?? Data()
         input.shellStateJson = (try? JSONSerialization.data(withJSONObject: shellState)) ?? Data()
         input.warnings = warnings
+        input.triageLines = triageLines()
         input.knownSecretLiterals = liveSecretLiterals()
         // The floor: do not add to it, reorder it or trim it (Redactor.scrub).
         input.floorSecretLiterals = ([streamKey, joinPasscode] + SocialRedaction.secretLiterals()).filter { !$0.isEmpty }
@@ -8273,17 +8343,30 @@ final class AppModel: ObservableObject {
 /// The Comms tab is hidden until the live co-host acceptance passes (owner
 /// decision 2; plan Task 11). Until then COREVIDEO_SHELL_COMMS=1 shows it.
 enum CommsGate {
-    static var enabled: Bool { ProcessInfo.processInfo.environment["COREVIDEO_SHELL_COMMS"] == "1" }
+    static var enabled: Bool { ShellEnvironment.current["COREVIDEO_SHELL_COMMS"] == "1" }
 }
 
 enum CoreLaunchEnvironment {
+    /// The variables the shell itself sets for the core (helper locations and launch settings). In a
+    /// shipped build each comes from the bundle or the shell, never from an inherited value
+    /// (ShippedHelpers.swift); in a developer build an inherited value still wins where it always did.
+    static let shellSetVariables: Set<String> = [
+        "COREVIDEO_ZOOM_ENGINE_PATH", "COREVIDEO_PLUGIN_HOST_PATH", "COREVIDEO_CHILD_GUARD_PATH",
+        "COREVIDEO_FFMPEG_BIN_DIR", "COREVIDEO_VST3_SCAN_PATH", "COREVIDEO_GRAPHICS_FONTS_DIR",
+        "COREVIDEO_GRAPHICS_PACKS_DIR", "COREVIDEO_ZOOM_PUBLIC_APP_KEY", "COREVIDEO_ZOOM_JOIN_WAIT_MS",
+    ]
+
     static func extras(paths: ShellPaths.Paths, processEnvironment: [String: String],
-                       zoomPublicAppKey: String?) -> [String: String] {
+                       zoomPublicAppKey: String?, home: String = NSHomeDirectory(),
+                       isRelease: Bool = RepositoryHarness.isReleaseBuild) -> [String: String] {
         var env: [String: String] = [:]
-        // A pre-set engine path wins (Windows run-studio.ps1 rule): it is how a
-        // developer points the shell at the fake engine on a machine that also
-        // has a real engine build.
-        if let preset = processEnvironment["COREVIDEO_ZOOM_ENGINE_PATH"], !preset.isEmpty {
+        // Developer builds: a pre-set engine path wins (Windows run-studio.ps1 rule): it is how a
+        // developer points the shell at the fake engine on a machine that also has a real engine
+        // build. A shipped build names ONLY its own engine, and names it even when it is missing,
+        // so the core fails to start a missing engine instead of searching for one.
+        if isRelease {
+            if let resources = paths.bundleResources { env["COREVIDEO_ZOOM_ENGINE_PATH"] = ShellPaths.Helper.zoomEngine.path(in: resources) }
+        } else if let preset = processEnvironment["COREVIDEO_ZOOM_ENGINE_PATH"], !preset.isEmpty {
             env["COREVIDEO_ZOOM_ENGINE_PATH"] = preset
         } else if let enginePath = paths.engineBinaryPath {
             env["COREVIDEO_ZOOM_ENGINE_PATH"] = enginePath
@@ -8304,40 +8387,47 @@ enum CoreLaunchEnvironment {
         // permanently "absent". Likewise `scanRoots` (plugin-host.cpp) reads the
         // Windows COMMONPROGRAMFILES vars plus this single override, so a macOS
         // scan walks nothing unless we name a root. See VstInserts.swift.
-        if let hostPath = paths.pluginHostPath {
-            env["COREVIDEO_PLUGIN_HOST_PATH"] = hostPath
-        }
-        if processEnvironment["COREVIDEO_VST3_SCAN_PATH"] == nil {
-            env["COREVIDEO_VST3_SCAN_PATH"] = VstScanRoots.effectiveRoot
+        if isRelease {
+            if let resources = paths.bundleResources { env["COREVIDEO_PLUGIN_HOST_PATH"] = ShellPaths.Helper.pluginHost.path(in: resources) }
+            env["COREVIDEO_VST3_SCAN_PATH"] = VstScanRoots.effectiveRoot(environment: processEnvironment, home: home, isRelease: true)
+        } else {
+            if let hostPath = paths.pluginHostPath {
+                env["COREVIDEO_PLUGIN_HOST_PATH"] = hostPath
+            }
+            if processEnvironment["COREVIDEO_VST3_SCAN_PATH"] == nil {
+                env["COREVIDEO_VST3_SCAN_PATH"] = VstScanRoots.effectiveRoot(environment: processEnvironment, home: home, isRelease: false)
+            }
         }
         // Graphics fonts (Metal graphics backend G2). On a pkg install the core
         // runs from /Library/Application Support/CoreVideo Pro/ (CoreLocation),
         // where make-macos-pkg.sh stages ONLY the binary, so the core's own
         // lookup (GraphicsFonts/ beside the executable) finds nothing and Segoe
         // UI graphics would fail strict. Name the app's folder explicitly.
-        if let override = processEnvironment["COREVIDEO_GRAPHICS_FONTS_DIR"], !override.isEmpty {
+        // A shipped build ignores the inherited overrides (the bundle's folders only).
+        if !isRelease, let override = processEnvironment["COREVIDEO_GRAPHICS_FONTS_DIR"], !override.isEmpty {
             env["COREVIDEO_GRAPHICS_FONTS_DIR"] = override
         } else if let fonts = paths.graphicsFontsDirectory {
             env["COREVIDEO_GRAPHICS_FONTS_DIR"] = fonts
         }
         // Graphics style packs (pack fonts, templates): same installed-layout rule.
-        if let override = processEnvironment["COREVIDEO_GRAPHICS_PACKS_DIR"], !override.isEmpty {
+        if !isRelease, let override = processEnvironment["COREVIDEO_GRAPHICS_PACKS_DIR"], !override.isEmpty {
             env["COREVIDEO_GRAPHICS_PACKS_DIR"] = override
         } else if let packs = paths.graphicsPacksDirectory {
             env["COREVIDEO_GRAPHICS_PACKS_DIR"] = packs
         }
         // Streaming helpers (mac streaming Phase 2): the same pkg layout means
         // nothing sits beside the core, so name the bundle's corevideo-child-guard
-        // and the directory of its LGPL ffmpeg (an operator's own
-        // COREVIDEO_FFMPEG_BIN_DIR wins). Without these the core ran Homebrew's
-        // GPL ffmpeg, or none, and ran it unguarded.
-        env.merge(ShellPaths.streamingEnvironment(paths, inherited: processEnvironment)) { $1 }
+        // and the directory of its LGPL ffmpeg (in a developer build an
+        // operator's own COREVIDEO_FFMPEG_BIN_DIR wins). Without these the core ran
+        // Homebrew's GPL ffmpeg, or none, and ran it unguarded.
+        env.merge(ShellPaths.streamingEnvironment(paths, inherited: processEnvironment, isRelease: isRelease)) { $1 }
         return env
     }
 }
 
-// Locates the core + engine relative to the app bundle (Resources) or the
-// repo build tree (dev runs from run-mac-shell.sh).
+// Locates the core + engine relative to the app bundle (Resources) or, in a
+// developer build only, the repo build tree (dev runs from run-mac-shell.sh).
+// The pure decision is ShellPaths.helperLocations (ShippedHelpers.swift).
 enum ShellPaths {
     struct Paths {
         var corePath: String?
@@ -8358,6 +8448,9 @@ enum ShellPaths {
         /// True when corePath is the pkg-installed copy the camera extension can
         /// verify (CoreLocation); false means the camera refuses this core's frames.
         var coreCameraEligible = false
+        /// The app's Contents/Resources the helpers were resolved in. A shipped
+        /// build pins every helper variable inside it, present or not.
+        var bundleResources: String?
     }
 
     private static let launchLock = NSLock()
@@ -8366,13 +8459,7 @@ enum ShellPaths {
     /// For the core LAUNCH only: decides which core copy runs (reads both
     /// binaries once, CoreLocation) and remembers the decision.
     static func resolveForLaunch() -> Paths {
-        let bundleResources = Bundle.main.resourcePath ?? ""
-        let candidates = [
-            bundleResources + "/corevideo-native",
-            repoRoot() + "/native/build-metal/corevideo-native",
-        ]
-        let core = CoreLocation.resolve(
-            bundledCore: candidates.first { FileManager.default.isExecutableFile(atPath: $0) })
+        let core = CoreLocation.resolve(bundledCore: helperLocations().corePath)
         launchLock.lock(); launchedCore = core; launchLock.unlock()
         return resolve()
     }
@@ -8381,42 +8468,13 @@ enum ShellPaths {
     /// the last launch chose, so it names the binary actually running and never
     /// re-reads it. Before any launch it decides fresh without remembering.
     static func resolve() -> Paths {
-        var paths = Paths()
-        let bundleResources = Bundle.main.resourcePath ?? ""
+        var paths = helperLocations()
         launchLock.lock(); let remembered = launchedCore; launchLock.unlock()
-        let core = remembered ?? CoreLocation.resolve(bundledCore: [
-            bundleResources + "/corevideo-native",
-            repoRoot() + "/native/build-metal/corevideo-native",
-        ].first { FileManager.default.isExecutableFile(atPath: $0) })
+        // CoreLocation runs the pkg-installed copy only while it is byte-identical
+        // to the bundled core (the camera can verify only that copy), else the bundle's.
+        let core = remembered ?? CoreLocation.resolve(bundledCore: paths.corePath)
         paths.corePath = core.path
         paths.coreCameraEligible = core.cameraEligible
-        let engineCandidates = [
-            bundleResources + "/corevideo-zoom-engine.app/Contents/MacOS/corevideo-zoom-engine",
-            repoRoot()
-                + "/native/build-engine/corevideo-zoom-engine.app/Contents/MacOS/corevideo-zoom-engine",
-        ]
-        paths.engineBinaryPath = engineCandidates.first {
-            FileManager.default.isExecutableFile(atPath: $0)
-        }
-        let pluginHostCandidates = [
-            bundleResources + "/corevideo-plugin-host",
-            repoRoot() + "/native/build-metal/corevideo-plugin-host",
-        ]
-        paths.pluginHostPath = pluginHostCandidates.first {
-            FileManager.default.isExecutableFile(atPath: $0)
-        }
-        paths.graphicsFontsDirectory = graphicsFontsDirectory(bundleResources: bundleResources, repoRoot: repoRoot())
-        paths.graphicsPacksDirectory = graphicsPacksDirectory(bundleResources: bundleResources, repoRoot: repoRoot())
-        var helpers = streamingHelpers(resources: bundleResources) {
-            FileManager.default.isExecutableFile(atPath: $0)
-        }
-        if helpers.childGuardPath == nil {
-            // Dev runs: the guard is built beside the dev core.
-            let dev = repoRoot() + "/native/build-metal/corevideo-child-guard"
-            if FileManager.default.isExecutableFile(atPath: dev) { helpers.childGuardPath = dev }
-        }
-        paths.childGuardPath = helpers.childGuardPath
-        paths.bundledFfmpegDirectory = helpers.bundledFfmpegDirectory
         return paths
     }
 
@@ -8447,9 +8505,19 @@ enum ShellPaths {
     }
 
     /// Environment the core needs to use the bundle's guard and ffmpeg wherever
-    /// the core itself runs from. An operator's own COREVIDEO_FFMPEG_BIN_DIR wins.
-    static func streamingEnvironment(_ paths: Paths, inherited: [String: String]) -> [String: String] {
+    /// the core itself runs from. Developer builds: an operator's own
+    /// COREVIDEO_FFMPEG_BIN_DIR wins. A shipped build names the bundle's guard and
+    /// ffmpeg directory even when they are missing, so the core never takes an
+    /// inherited value or looks beside itself for a guard.
+    static func streamingEnvironment(_ paths: Paths, inherited: [String: String],
+                                     isRelease: Bool = RepositoryHarness.isReleaseBuild) -> [String: String] {
         var env: [String: String] = [:]
+        if isRelease {
+            guard let resources = paths.bundleResources else { return env }
+            env["COREVIDEO_CHILD_GUARD_PATH"] = Helper.childGuard.path(in: resources)
+            env["COREVIDEO_FFMPEG_BIN_DIR"] = resources
+            return env
+        }
         if let guardPath = paths.childGuardPath { env["COREVIDEO_CHILD_GUARD_PATH"] = guardPath }
         if let directory = paths.bundledFfmpegDirectory, inherited["COREVIDEO_FFMPEG_BIN_DIR"] == nil {
             env["COREVIDEO_FFMPEG_BIN_DIR"] = directory
@@ -8457,55 +8525,11 @@ enum ShellPaths {
         return env
     }
 
+    /// Developer builds only: a shipped build never calls this (helperLocations).
     static func repoRoot() -> String {
-        if let override = ProcessInfo.processInfo.environment["COREVIDEO_REPO_ROOT"] {
+        if let override = ShellEnvironment.current["COREVIDEO_REPO_ROOT"] {
             return override
         }
         return NSHomeDirectory() + "/Developer/CoreVideoPro"
-    }
-}
-
-
-// Core stderr mirror (~/Library/Logs/CoreVideoPro-core.log), size-capped by
-// truncation on launch. Serial queue keeps line writes ordered off-main.
-enum CoreLog {
-    static let path = NSHomeDirectory() + "/Library/Logs/CoreVideoPro-core.log"
-    private static let queue = DispatchQueue(label: "us.iamfatness.corevideopro.corelog")
-    private static let handle: FileHandle? = {
-        FileManager.default.createFile(atPath: path, contents: nil)
-        return FileHandle(forWritingAtPath: path)
-    }()
-
-    static func write(_ line: String) {
-        queue.async {
-            handle?.write(Data((line + "\n").utf8))
-        }
-    }
-}
-
-// Always-on file log (~/Library/Logs/CoreVideoPro-shell.log): LaunchServices
-// launches have no attached stdout, which made GUI sessions undiagnosable.
-enum ShellLog {
-    /// Harness runs only: the lines written this process (bounded), so tests can assert them.
-    nonisolated(unsafe) static var harnessLines: [String] = []
-    static let path = NSHomeDirectory() + "/Library/Logs/CoreVideoPro-shell.log"
-
-    static func write(_ message: String) {
-        let line = "\(Date()) \(message)\n"
-        print("shell: \(message)")
-        // The in-binary harness must never touch the operator's real log.
-        // Cached harness predicate (tests AND selfcheck), not an env read per line.
-        if ShellHarness.isActive {
-            harnessLines.append(message)
-            if harnessLines.count > 2000 { harnessLines.removeFirst(harnessLines.count - 2000) }
-            return
-        }
-        if let handle = FileHandle(forWritingAtPath: path) {
-            handle.seekToEndOfFile()
-            handle.write(Data(line.utf8))
-            try? handle.close()
-        } else {
-            try? line.write(toFile: path, atomically: true, encoding: .utf8)
-        }
     }
 }

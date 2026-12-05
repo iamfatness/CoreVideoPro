@@ -260,7 +260,7 @@ extension ShellTests {
         let encoded = (try? JSONSerialization.data(withJSONObject: fixture, options: [.prettyPrinted, .sortedKeys])) ?? Data()
         let relative = "companion-module-corevideopro/src/fixtures/mac-control.json"
         if ProcessInfo.processInfo.environment["COREVIDEO_WRITE_COMPANION_FIXTURE"] == "1" {
-            let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            let root = URL(fileURLWithPath: CheckoutSource.file()).deletingLastPathComponent().deletingLastPathComponent()
                 .deletingLastPathComponent().deletingLastPathComponent()
             let url = root.appendingPathComponent(relative)
             try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)

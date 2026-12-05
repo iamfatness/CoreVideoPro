@@ -41,7 +41,7 @@ struct AudioPane: View {
     /// The running app always opens on SHOW.
     static var initialSurface: (surface: String, vstBrowserOpen: Bool) {
         guard ShellHarness.isActive else { return ("SHOW", false) }
-        return resolveSurface(ProcessInfo.processInfo.environment["COREVIDEO_SHELL_AUDIO_SURFACE"])
+        return resolveSurface(ShellEnvironment.current["COREVIDEO_SHELL_AUDIO_SURFACE"])
     }
     // The selection is model state (AppModel.selectedAudioStripId, A7 Task 3):
     // the pop-out and the main window share it.

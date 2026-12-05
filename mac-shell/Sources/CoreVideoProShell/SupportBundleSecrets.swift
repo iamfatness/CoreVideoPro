@@ -80,7 +80,7 @@ enum SupportBundleSecrets {
     /// Held values plus the stored sign-ins and environment secrets. The core
     /// is sent (and logs) the trimmed value.
     static func literals(_ held: Held,
-                         environment: [String: String] = ProcessInfo.processInfo.environment) -> [String] {
+                         environment: [String: String] = ShellEnvironment.current) -> [String] {
         // The editable stream key, the passcode and the social sign-ins come
         // first, in the order the bundle has always replaced them.
         var values = [held.destinations.first?.secrets.rtmpKey ?? "", held.joinPasscode]

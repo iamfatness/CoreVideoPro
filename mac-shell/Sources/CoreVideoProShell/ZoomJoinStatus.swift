@@ -17,6 +17,10 @@ enum ZoomJoinStatus {
     static let coreJoinWaitMs = "45000"
     /// The core's helper-connect budget (ZoomEngineRuntime::Config::connectTimeoutMs).
     static let coreConnectTimeoutMs = 30_000
+    /// Budget from HelperSignature.h and ZoomEngineRuntime::ensureStarted: each of two attempts can
+    /// spend 5 s on the core's signature, 15 s on the engine bundle, and 5 s on its running process.
+    /// Up to 30 s can elapse between attempts while the timed-out verification finishes.
+    private static let shippedVerificationBudget: TimeInterval = 2 * (5 + 15 + 5) + 30
 
     /// The bridge must outlast the core's WORST honest join, or the shell says
     /// "join failed: timed out" while the core is still waiting. Every rejoin
@@ -24,11 +28,13 @@ enum ZoomJoinStatus {
     /// connect (30 s) + auth wait (45 s) + join wait (45 s) = 120 s, plus 30 s
     /// for the old helper's terminate and pipe/scheduling slack = 150 s. Read
     /// from the same environment the core gets, so an override moves both.
-    static func joinRequestTimeout(environment: [String: String]) -> TimeInterval {
+    static func joinRequestTimeout(environment: [String: String],
+                                   shippedBuild: Bool = RepositoryHarness.isReleaseBuild) -> TimeInterval {
         let wait = environment["COREVIDEO_ZOOM_JOIN_WAIT_MS"].flatMap(Int.init) ?? Int(coreJoinWaitMs)!
         let connect = environment["COREVIDEO_ZOOM_ENGINE_CONNECT_TIMEOUT_MS"].flatMap(Int.init)
             ?? coreConnectTimeoutMs
-        return TimeInterval(max(0, connect) + 2 * max(0, wait)) / 1000 + 30
+        let verification = shippedBuild ? shippedVerificationBudget : 0
+        return TimeInterval(max(0, connect) + 2 * max(0, wait)) / 1000 + 30 + verification
     }
 
     static let signInMayBeRequired =
@@ -71,6 +77,18 @@ enum ZoomJoinStatus {
         return warnings.last ?? "Zoom did not say why the join failed."
     }
 
+    static let checkingEngine = "Checking the Zoom engine…"
+    static let retryingEngineCheck = "Checking the Zoom engine is taking longer than usual; trying again."
+
+    /// The line for the core's engine signature check (snapshot "engineCheck"), or "" when none is running.
+    static func engineCheckLine(_ snapshot: JSONObject) -> String {
+        switch snapshot["engineCheck"] as? String {
+        case "checking": return checkingEngine
+        case "retrying": return retryingEngineCheck
+        default: return ""
+        }
+    }
+
     /// Next pane line from the current one and a fresh snapshot. A failure
     /// shows its reason (so a later snapshot carrying Zoom's verdict replaces
     /// the timeout text); a joined meeting clears it; idle/joining keep what
@@ -93,7 +111,11 @@ enum ZoomJoinStatus {
 /// decides while it is in flight; after it, polls take over again (which is
 /// how the core's late verdict still replaces a timeout).
 struct ZoomJoinStatusTracker: Equatable {
-    private(set) var line = ""
+    private(set) var baseLine = ""
+    /// Review 10: while a shipped core checks the Zoom engine's signature (snapshot "engineCheck"), that
+    /// shows instead, even with a join in flight; it clears with the next snapshot without it.
+    private(set) var engineCheckLine = ""
+    var line: String { engineCheckLine.isEmpty ? baseLine : engineCheckLine }
     private(set) var joinInFlight = false
     /// Windows CanEndOtherZoomSession: true only after a join failed because
     /// this account is already in the meeting; cleared at the start of EVERY
@@ -103,26 +125,28 @@ struct ZoomJoinStatusTracker: Equatable {
     mutating func beginJoin(signedIn: Bool) {
         joinInFlight = true
         canEndOtherSession = false
-        line = ZoomJoinStatus.atJoin(signedIn: signedIn)
+        baseLine = ZoomJoinStatus.atJoin(signedIn: signedIn)
     }
 
     /// No ZAK came back: this join is a guest join after all.
     mutating func joiningAsGuest() {
-        if joinInFlight { line = ZoomJoinStatus.signInMayBeRequired }
+        if joinInFlight { baseLine = ZoomJoinStatus.signInMayBeRequired }
     }
 
     /// A polled zoom-snapshot.
     mutating func observe(_ snapshot: JSONObject) {
+        engineCheckLine = ZoomJoinStatus.engineCheckLine(snapshot)
         guard !joinInFlight else { return }
-        line = ZoomJoinStatus.reconcile(current: line, snapshot: snapshot)
+        baseLine = ZoomJoinStatus.reconcile(current: baseLine, snapshot: snapshot)
         noteTakeoverOffer(snapshot)
     }
 
     /// The zoom-join reply (nil when the request itself failed).
     mutating func joinAnswered(_ snapshot: JSONObject?) {
         joinInFlight = false
+        engineCheckLine = ""
         if let snapshot {
-            line = ZoomJoinStatus.reconcile(current: line, snapshot: snapshot)
+            baseLine = ZoomJoinStatus.reconcile(current: baseLine, snapshot: snapshot)
             noteTakeoverOffer(snapshot)
         }
     }
@@ -139,6 +163,6 @@ struct ZoomJoinStatusTracker: Equatable {
 
     /// Sign-in completed: the guest hint no longer applies.
     mutating func signedIn() {
-        if line == ZoomJoinStatus.signInMayBeRequired { line = "" }
+        if baseLine == ZoomJoinStatus.signInMayBeRequired { baseLine = "" }
     }
 }

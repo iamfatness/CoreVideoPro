@@ -52,20 +52,14 @@ extension ShellTests {
         expect(!ZoomOAuth.keychain.service.contains("OBS"), "never the OBS plugin's item")
     }
 
-    /// One real login-Keychain round trip under a throwaway service. Skipped
-    /// (loudly) where the Keychain is not usable, e.g. a locked CI keychain.
+    /// Review round 7: an isolated process (this harness) never reaches the login Keychain, so the real
+    /// round trip this case used to make (a throwaway item in the operator's login Keychain) is gone. What
+    /// remains testable here: a store made without a backend uses the in-memory one in this process.
     static func testKeychainStoreSystemRoundTrip() {
-        let store = KeychainStore(service: "us.iamfatness.corevideopro.shell-test.\(UUID().uuidString)",
-                                  account: "roundtrip", backend: SystemKeychain.shared)
+        let store = KeychainStore(service: "us.iamfatness.corevideopro.shell-test.\(UUID().uuidString)", account: "roundtrip")
         defer { store.delete() }
-        guard store.write(Data("secret".utf8)) else {
-            FileHandle.standardError.write(Data("  [skip] login Keychain not writable here\n".utf8))
-            return
-        }
-        expectEqual(store.readString(), "secret", "system Keychain read back")
-        expect(store.write(Data("updated".utf8)), "system overwrite")
-        expectEqual(store.readString(), "updated", "update replaces the existing item")
-        expect(store.delete(), "system delete")
-        expect(store.read() == nil, "gone after delete")
+        expect(store.write(Data("secret".utf8)), "in-memory write")
+        expectEqual(store.readString(), "secret", "in-memory read back")
+        expect(KeychainStore.defaultBackend is MemoryKeychain, "an isolated process never uses the login Keychain")
     }
 }

@@ -52,6 +52,7 @@ public sealed class CoreObservationModel
     public JsonElement? MediaSources => Get("mediaSources");
     public JsonElement? MeetingState => Get("meetingState");
     public JsonElement? MultiviewSharedTexture => Get("multiviewSharedTexture");
+    public JsonElement? BuildPolicy => Get("buildPolicy");
     public JsonElement? Multiviewer => Get("multiviewer");
     public JsonElement? NativeDiagnostics => Get("nativeDiagnostics");
     public JsonElement? OutputProfile => Get("outputProfile");
@@ -159,6 +160,7 @@ public sealed class CoreObservationModel
         "mediaSources" => view switch { View.Typed => 1, View.Qualification => 1, _ => 1 },
         "meetingState" => view switch { View.Typed => 1, View.Qualification => 1, _ => 1 },
         "multiviewSharedTexture" => view switch { View.Typed => 0, View.Qualification => 1, _ => 1 },
+        "buildPolicy" => view switch { View.Typed => 0, View.Qualification => 1, _ => 1 },
         "multiviewer" => view switch { View.Typed => 0, View.Qualification => 1, _ => 1 },
         "nativeDiagnostics" => view switch { View.Typed => 0, View.Qualification => 1, _ => 1 },
         "outputProfile" => view switch { View.Typed => 1, View.Qualification => 1, _ => 1 },

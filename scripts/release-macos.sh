@@ -11,7 +11,13 @@
 #                                            notarized, stapled
 #   CoreVideoPro-<version>-arm64.pkg.sha256
 #   manifest.json                            version, build, git sha, identity,
-#                                            notarization ids, helper inventory
+#                                            notarization ids, helper inventory,
+#                                            dSYM archive + per-binary UUIDs
+#   ../private-symbols/<version>/CoreVideoPro-<version>-arm64-dSYMs.zip
+#                                            dSYMs of the four binaries we build, for
+#                                            symbolicating crash reports. A sibling of this
+#                                            folder, NOT in it: symbols are not for public
+#                                            release. Never inside the .pkg, never uploaded here.
 #
 # Steps: clean Release build of the media core (CI's mac Metal config plus the
 # adapters the shipped app uses: AVF capture, ScreenCaptureKit, RTMP output),
@@ -158,11 +164,21 @@ case "$PKG_SIGN_ID" in *"Developer ID Installer"*) ;; *) die "COREVIDEO_PKG_SIGN
 PKG_IDENTITIES="$("$SECURITY" find-identity -v)"
 grep -qF "\"$PKG_SIGN_ID\"" <<<"$PKG_IDENTITIES" \
     || die "installer signing identity not in keychain: $PKG_SIGN_ID (the .pkg needs the Developer ID Installer certificate, not the Application one)"
+# The Apple tools are pinned in TOOL_TABLE above; the dSYM tools come from the toolchain.
+for tool in dsymutil dwarfdump; do
+    command -v "$tool" >/dev/null || die "missing tool: $tool"
+done
 # Provisioning profiles + certificate lifetime, before a 20-minute build (a
 # mismatched profile does not fail codesign; it fails activation silently).
 # verify_profile checks the profile's app id, team, expiry, the signing
 # certificate's expiry and that certificate's membership in the profile.
 . scripts/macos-sign-lib.sh
+. scripts/macos-dsym-lib.sh
+# The release build embeds no absolute build path: -ffile-prefix-map for C/C++/ObjC here; the shell's
+# Swift flags live in ONE place, scripts/build-macos-shell-release-config.sh, which builds it below.
+case "$ROOT$HOME" in *" "*) die "a space in the repository or home path breaks the prefix-map flags" ;; esac
+CC_REMAP=""
+while IFS= read -r pair; do CC_REMAP="$CC_REMAP -ffile-prefix-map=$pair"; done < <(path_remap_pairs "$ROOT" "$HOME")
 APP_PROFILE="${COREVIDEO_APP_PROFILE:-$HOME/Library/Developer/CoreVideoPro/profiles/CoreVideo_Pro_macOS_Developer_ID.provisionprofile}"
 CAMERA_PROFILE="${COREVIDEO_CAMERA_PROFILE:-$HOME/Library/Developer/CoreVideoPro/profiles/CoreVideo_Pro_Camera_Extension_Developer_ID.provisionprofile}"
 for pair in "COREVIDEO_APP_PROFILE|$APP_PROFILE|42394L3353.us.iamfatness.corevideopro.shell" \
@@ -235,7 +251,9 @@ cleanup() {
 trap cleanup EXIT
 
 # ── Clean builds ────────────────────────────────────────────────────────────
-log "core (clean Release: Metal + AVF encoder/capture + SCK + CoreAudio + RTMP + NDI output)"
+# COREVIDEO_SHIPPED_BUILD: the core runs helpers only from its own bundle and loads libndi only from a
+# root-locked install (native/src/modules/ShippedBuildPolicy.h). Set here and nowhere else.
+log "core (clean Release, shipped: Metal + AVF encoder/capture + SCK + CoreAudio + RTMP + NDI output)"
 rm -rf "$CORE_BUILD"
 cmake -S native -B "$CORE_BUILD" -G Ninja \
     -DCMAKE_BUILD_TYPE=Release \
@@ -247,7 +265,9 @@ cmake -S native -B "$CORE_BUILD" -G Ninja \
     -DCOREVIDEO_WITH_AVF_CAPTURE=ON -DCOREVIDEO_WITH_SCK=ON \
     -DCOREVIDEO_WITH_RTMP_OUTPUT=ON \
     -DCOREVIDEO_WITH_MAC_VIRTUALCAM=ON \
-    -DCOREVIDEO_WITH_NDI_OUTPUT=ON
+    -DCOREVIDEO_WITH_NDI_OUTPUT=ON \
+    -DCOREVIDEO_SHIPPED_BUILD=ON -DCOREVIDEO_PRODUCT_VERSION="$VERSION" \
+    "-DCMAKE_C_FLAGS=-g$CC_REMAP" "-DCMAKE_CXX_FLAGS=-g$CC_REMAP" "-DCMAKE_OBJC_FLAGS=-g$CC_REMAP" "-DCMAKE_OBJCXX_FLAGS=-g$CC_REMAP"
 cmake --build "$CORE_BUILD" --target corevideo-native corevideo-plugin-host corevideo-child-guard
 
 # The LGPL ffmpeg the app ships (cached by SHA-256 of the lock + build script).
@@ -281,7 +301,8 @@ rm -rf "$ENGINE_BUILD"
 cmake -S native -B "$ENGINE_BUILD" -G Ninja \
     -DCMAKE_BUILD_TYPE=Release \
     -DCOREVIDEO_ENABLE_DEV_ADAPTERS=ON -DCOREVIDEO_STUB=OFF \
-    -DCOREVIDEO_BUILD_ZOOM_ENGINE=ON -DZOOM_SDK_DIR="$ZOOM_SDK"
+    -DCOREVIDEO_BUILD_ZOOM_ENGINE=ON -DZOOM_SDK_DIR="$ZOOM_SDK" \
+    "-DCMAKE_C_FLAGS=-g$CC_REMAP" "-DCMAKE_CXX_FLAGS=-g$CC_REMAP" "-DCMAKE_OBJC_FLAGS=-g$CC_REMAP" "-DCMAKE_OBJCXX_FLAGS=-g$CC_REMAP"
 cmake --build "$ENGINE_BUILD" --target corevideo-zoom-engine
 # Ad-hoc here on purpose: make-macos-shell-bundle.sh re-signs the whole engine
 # (SDK deepest-first) with the Developer ID once it sits inside the app, so a
@@ -289,10 +310,43 @@ cmake --build "$ENGINE_BUILD" --target corevideo-zoom-engine
 scripts/make-macos-engine-bundle.sh --build-dir "$ENGINE_BUILD" \
     --zoom-sdk "$ZOOM_SDK" --sign -
 
-log "shell (clean swift build -c release)"
+log "shell (clean swift build -c release, shipped flags)"
 rm -rf "$SHELL_SCRATCH"
-swift build -c release --package-path mac-shell --scratch-path "$SHELL_SCRATCH"
+scripts/build-macos-shell-release-config.sh --scratch-path "$SHELL_SCRATCH" || die "shell build failed"
 SHELL_BIN="$SHELL_SCRATCH/release/CoreVideoProShell"
+# The shipped shell, BEFORE anything is stripped, bundled or signed: the repository-free self-check
+# passes, every repository harness refuses with exit 2, and a stripped copy embeds no build path.
+log "self-check the shell this release built"
+scripts/build-macos-shell-release-config.sh --verify-only "$SHELL_BIN" --extra-root "$SHELL_SCRATCH" \
+    --core "$CORE_BUILD/corevideo-native" --guard "$CORE_BUILD/corevideo-child-guard" \
+    || die "the release shell failed its self-check or harness refusal (see above); release stopped"
+
+# dSYMs come from the unstripped build products, before anything is bundled or signed.
+# Copies are staged so the build outputs the bundle script reads are never touched.
+log "dSYMs (dsymutil on the four binaries we build)"
+DSYM_IN="$WORK/dsym-in"
+mkdir -p "$DSYM_IN"
+cp "$SHELL_BIN" "$DSYM_IN/CoreVideoProShell"
+cp "$CORE_BUILD/corevideo-native" "$DSYM_IN/corevideo-native"
+cp "$ENGINE_BUILD/corevideo-zoom-engine" "$DSYM_IN/corevideo-zoom-engine"
+cp "$SHELL_SCRATCH/release/CoreVideoProCamera" "$DSYM_IN/CoreVideoProCamera"
+# Stripped helpers need dSYMs too, or their crashes cannot be symbolicated.
+cp "$CORE_BUILD/corevideo-plugin-host" "$DSYM_IN/corevideo-plugin-host"
+cp "$CORE_BUILD/corevideo-child-guard" "$DSYM_IN/corevideo-child-guard"
+make_dsyms "$DSYM_IN" || die "dsymutil failed (see above); release stopped"
+
+# Debug symbols and the debug map carry absolute build paths (the build machine's user name), so
+# they must not ship. The dSYMs above came from the copies; now strip -S what goes into the bundle,
+# BEFORE signing (no signing step changes). Skipped on purpose: the Zoom SDK (vendor binaries, already
+# signed, not ours) and the bundled ffmpeg (a pinned-source build with its own audit and recorded
+# sha256; the bundle audit re-checks it).
+log "strip debug symbols from the binaries we build (before signing)"
+strip_debug "$SHELL_BIN" CoreVideoProShell || die "strip failed: CoreVideoProShell"
+strip_debug "$SHELL_SCRATCH/release/CoreVideoProCamera" CoreVideoProCamera || die "strip failed: CoreVideoProCamera"
+strip_debug "$CORE_BUILD/corevideo-native" corevideo-native || die "strip failed: corevideo-native"
+strip_debug "$CORE_BUILD/corevideo-plugin-host" corevideo-plugin-host || die "strip failed: corevideo-plugin-host"
+strip_debug "$CORE_BUILD/corevideo-child-guard" corevideo-child-guard || die "strip failed: corevideo-child-guard"
+strip_debug "$ENGINE_BUILD/corevideo-zoom-engine.app/Contents/MacOS/corevideo-zoom-engine" corevideo-zoom-engine || die "strip failed: corevideo-zoom-engine"
 
 # ── Bundle + sign ───────────────────────────────────────────────────────────
 log "assemble + sign $APP"
@@ -408,6 +462,25 @@ fi
 # Assembled in $WORK; published to $OUT only after verification.
 PUB="$WORK/out"
 mkdir -p "$PUB"
+# dSYM archive: beside the pkg, never inside it. Fails the release on a missing dSYM or a UUID gap.
+DSYM_NAME="${PKG_NAME%.pkg}-dSYMs.zip"
+# Private: a sibling of the folder of files to publish, never inside it.
+PRIVATE_SYMBOLS="$(dirname "$OUT")/private-symbols/$(basename "$OUT")"
+DSYM_ZIP="$WORK/private-symbols/$DSYM_NAME"
+mkdir -p "$WORK/private-symbols"
+DSYM_MAP_FILE="$WORK/dsym-uuids.txt"
+archive_dsyms "$DSYM_IN" "$DSYM_ZIP" CoreVideoProShell corevideo-native corevideo-zoom-engine CoreVideoProCamera corevideo-plugin-host corevideo-child-guard \
+    >"$DSYM_MAP_FILE" || die "dSYM archive failed (see above); release stopped"
+EXT_BIN_DIR="$APP/Contents/Library/SystemExtensions/us.iamfatness.corevideopro.shell.camera.systemextension/Contents/MacOS"
+dsym_expect_uuid "$APP/Contents/MacOS/CoreVideoProShell" CoreVideoProShell "$DSYM_MAP_FILE" || die "dSYM does not match the shipped shell"
+dsym_expect_uuid "$APP/Contents/Resources/corevideo-native" corevideo-native "$DSYM_MAP_FILE" || die "dSYM does not match the shipped core"
+dsym_expect_uuid "$APP/Contents/Resources/corevideo-zoom-engine.app/Contents/MacOS/corevideo-zoom-engine" corevideo-zoom-engine "$DSYM_MAP_FILE" || die "dSYM does not match the shipped engine"
+dsym_expect_uuid "$APP/Contents/Resources/corevideo-plugin-host" corevideo-plugin-host "$DSYM_MAP_FILE" || die "dSYM does not match the shipped plugin host"
+dsym_expect_uuid "$APP/Contents/Resources/corevideo-child-guard" corevideo-child-guard "$DSYM_MAP_FILE" || die "dSYM does not match the shipped child guard"
+dsym_expect_uuid "$EXT_BIN_DIR/CoreVideoProCamera" CoreVideoProCamera "$DSYM_MAP_FILE" || die "dSYM does not match the shipped camera extension"
+DSYM_SHA256="$(shasum -a 256 "$DSYM_ZIP" | cut -d' ' -f1)"
+DSYM_UUIDS_JSON="$(awk '$1=="uuid" {printf "%s\"%s\": \"%s\"", (n++ ? ", " : ""), $2, $3}' "$DSYM_MAP_FILE")"
+echo "dSYMs: $DSYM_NAME ($(cat "$DSYM_MAP_FILE" | wc -l | tr -d ' ') binaries, UUIDs verified against the shipped app)"
 # The corresponding source the ffmpeg notice (SOURCE.txt) promises, published
 # with the pkg (owner decision 2026-11-21: assets on every Mac GitHub release).
 log "stage the ffmpeg corresponding source (release assets)"
@@ -493,6 +566,8 @@ manifest = {
             "submissionId": "$PKG_SUBMISSION",
             "notarized": $( [ "$NOTARIZE" = 1 ] && [ "$TEST_RUN" = 0 ] && echo True || echo False ),
             "stapled": $( [ "$NOTARIZE" = 1 ] && [ "$TEST_RUN" = 0 ] && echo True || echo False )},
+    "dsyms": {"file": "../private-symbols/$(basename "$OUT")/$DSYM_NAME", "fileIsRelativeToThisManifest": True, "sha256": "$DSYM_SHA256",
+              "uuids": {$DSYM_UUIDS_JSON}},
     "cameraExtension": {"bundleVersion": "$EXT_BUNDLE_VERSION",
                         "sourceHash": "$EXT_SOURCE_HASH",
                         "profileUUID": "$EXT_PROFILE_UUID",
@@ -528,8 +603,12 @@ if ! mv "$PUB" "$OUT"; then
     exit 1
 fi
 rm -rf "$OLD"
+# The private symbols go beside, not inside, the folder of files to publish.
+mkdir -p "$PRIVATE_SYMBOLS"
+mv -f "$DSYM_ZIP" "$PRIVATE_SYMBOLS/$DSYM_NAME" || die "could not store the dSYM archive in $PRIVATE_SYMBOLS"
 cat "$OUT/manifest.json"
 [ "$NOTARIZE" = "1" ] || echo "NOTE: --skip-notarize build; NOT distributable"
 [ "$TEST_RUN" = 0 ] || echo "==== TEST RUN: fake Apple tools; written to $OUT (not dist/); NOT signed, NOT notarized, NOT a release ===="
 echo "release: $OUT/$PKG_NAME"
+echo "dSYMs stored in $PRIVATE_SYMBOLS/$DSYM_NAME: symbols are NOT for public release; do not upload them with the release assets"
 echo "ffmpeg source assets (upload every file to the same GitHub release): $OUT/ffmpeg-source/"

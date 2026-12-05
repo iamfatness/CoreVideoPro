@@ -47,9 +47,9 @@ enum GraphicsLayoutSnapshot {
         ] as [JSONObject]
         graphics.observe(snapshot: ["graphics": node, "profile": ["capabilityStates": ["graphics-instances": ["state": "available"]]]])
         graphics.status = "Show title cued. Take carries it to Program."
-        graphics.selectedKey = ProcessInfo.processInfo.environment["COREVIDEO_SHELL_GRAPHICS_SELECT"] ?? "guest"
+        graphics.selectedKey = ShellEnvironment.current["COREVIDEO_SHELL_GRAPHICS_SELECT"] ?? "guest"
         model.selectedTab = .overlays
-        if ProcessInfo.processInfo.environment["COREVIDEO_SHELL_GRAPHICS_LAYOUTS"] == "1" { seedLayouts(model) }
+        if ShellEnvironment.current["COREVIDEO_SHELL_GRAPHICS_LAYOUTS"] == "1" { seedLayouts(model) }
     }
 
     /// Three layouts on the Mac scenes (one guarded, with a title override) and the guarded one preparing.
@@ -114,11 +114,11 @@ enum GraphicsLayoutSnapshot {
     static func runAndExit(dir: String) -> Never {
         try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
         _ = stageDocument()
-        let design = ProcessInfo.processInfo.environment["COREVIDEO_SHELL_GRAPHICS_SURFACE"] == "design"
+        let design = ShellEnvironment.current["COREVIDEO_SHELL_GRAPHICS_SURFACE"] == "design"
         if design { GraphicsSurface.initial = .design }
         let model = AppModel()
         seed(model)
-        let sizes = (ProcessInfo.processInfo.environment["COREVIDEO_SHELL_GRAPHICS_SIZES"] ?? "1360x860,1600x900,1920x1080")
+        let sizes = (ShellEnvironment.current["COREVIDEO_SHELL_GRAPHICS_SIZES"] ?? "1360x860,1600x900,1920x1080")
             .split(separator: ",").compactMap { spec -> CGSize? in
                 let parts = spec.split(separator: "x").compactMap { Double($0) }
                 return parts.count == 2 ? CGSize(width: parts[0], height: parts[1]) : nil
@@ -138,11 +138,11 @@ enum GraphicsLayoutSnapshot {
                 print("graphics snapshot \(url.path) ok")
             }
         }
-        if ProcessInfo.processInfo.environment["COREVIDEO_SHELL_GRAPHICS_LAYOUTS"] == "1" {
+        if ShellEnvironment.current["COREVIDEO_SHELL_GRAPHICS_LAYOUTS"] == "1" {
             renderSheet(GraphicsLayoutEditorSheet(graphics: model.graphics, isPresented: .constant(true)),
                         to: URL(fileURLWithPath: dir).appendingPathComponent("graphics-layout-editor-sheet.png"))
         }
-        let tag = (ProcessInfo.processInfo.environment["COREVIDEO_SHELL_GRAPHICS_LAYOUTS"] == "1" ? "layouts-" : "") + (design ? "design-" : "") + (ProcessInfo.processInfo.environment["COREVIDEO_SHELL_GRAPHICS_SELECT"] ?? "guest")
+        let tag = (ShellEnvironment.current["COREVIDEO_SHELL_GRAPHICS_LAYOUTS"] == "1" ? "layouts-" : "") + (design ? "design-" : "") + (ShellEnvironment.current["COREVIDEO_SHELL_GRAPHICS_SELECT"] ?? "guest")
             .replacingOccurrences(of: "|", with: "_").replacingOccurrences(of: ":", with: "-")
         for size in sizes {
             let url = URL(fileURLWithPath: dir).appendingPathComponent("graphics-\(tag)-\(Int(size.width))x\(Int(size.height)).png")

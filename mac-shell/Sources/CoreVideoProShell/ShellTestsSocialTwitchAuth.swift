@@ -229,7 +229,7 @@ extension ShellTests {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("cvp-tw-sentinel-\(getpid())")
         try? FileManager.default.removeItem(at: dir)
         input.destinationRoot = dir
-        input.shellLogPath = "/nonexistent"; input.coreLogPath = "/nonexistent"; input.crashReportDirectory = "/nonexistent"
+        input.logSources = []; input.crashReportDirectory = "/nonexistent"
         _ = try? SupportBundle.write(input)
         defer { try? FileManager.default.removeItem(at: dir) }
         var scanned = 0

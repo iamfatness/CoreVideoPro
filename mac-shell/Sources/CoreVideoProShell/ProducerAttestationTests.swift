@@ -73,7 +73,7 @@ extension ShellTests {
         // cmioextension profile cannot compile one (macOS 26.3), and the
         // extension then dies before main with "failed to compile sandbox profile".
         for name in ["macos-camera-extension.entitlements", "macos-camera-extension-adhoc.entitlements"] {
-            let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            let url = URL(fileURLWithPath: CheckoutSource.file()).deletingLastPathComponent()
                 .appendingPathComponent("../../../scripts/\(name)").standardizedFileURL
             guard let data = try? Data(contentsOf: url),
                   let plist = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any]

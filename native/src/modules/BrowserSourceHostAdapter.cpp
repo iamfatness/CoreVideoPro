@@ -19,6 +19,9 @@
 #include <sys/mman.h>
 #include <unistd.h>
 #include <cstring>
+
+#include "modules/HelperSignature.h"
+#include "modules/PosixExecutableLocator.h"
 #endif
 
 #ifdef _WIN32
@@ -57,7 +60,12 @@ bool hasScheme(const std::string& url, const char* scheme) {
 std::string resolveDefaultHostPath() {
   if (const char* fromEnv = std::getenv("COREVIDEO_BROWSER_HOST_PATH");
       fromEnv != nullptr && fromEnv[0] != '\0') {
+#ifndef _WIN32
+    // A shipped core: only a host inside its own bundle (ShippedBuildPolicy.h), as its real path.
+    return posix_exec::acceptHelperEnvironmentPath(fromEnv);
+#else
     return fromEnv;
+#endif
   }
 #ifdef _WIN32
   char moduleName[MAX_PATH] = {};
@@ -651,6 +659,12 @@ bool BrowserSourceHostAdapter::spawnHost(const Source& snapshot, void*& processH
   }
   argv.push_back(nullptr);
 
+  if (auto refusal = helper_signature::refusalFor(hostExecutablePath_, "the browser host"); !refusal.empty()) {
+    ::close(controlPipe[0]);
+    ::close(controlPipe[1]);
+    error = refusal;
+    return false;
+  }
   const pid_t pid = ::fork();
   if (pid < 0) {
     ::close(controlPipe[0]);

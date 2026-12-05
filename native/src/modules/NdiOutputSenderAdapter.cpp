@@ -372,7 +372,7 @@ class NdiOutputSender final : public IOutputSender {
 #if defined(_WIN32)
       sender_.warning = "NDI sender requires the libNDI runtime on this machine (" + runtimeDetail_ + ").";
 #else
-      sender_.warning = ndiRuntimeMissingWarning(runtimeDetail_);
+      sender_.warning = ndiRuntimeMissingWarning(runtimeDetail_, ndiUntrustedInstall());
 #endif
       sender_.destinationHealth = "warning";
       sender_.lastResultCode = "runtime-missing";

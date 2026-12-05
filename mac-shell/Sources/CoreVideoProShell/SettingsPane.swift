@@ -406,9 +406,9 @@ struct SettingsPane: View {
                 }
                 labeled("Logs") {
                     HStack(spacing: 6) {
-                        Button("Shell log") { reveal("CoreVideoPro-shell.log") }
+                        Button("Shell log") { reveal(LogSources.source("shell")) }
                             .buttonStyle(GhostButtonStyle())
-                        Button("Core log") { reveal("CoreVideoPro-core.log") }
+                        Button("Core log") { reveal(LogSources.source("core")) }
                             .buttonStyle(GhostButtonStyle())
                     }
                 }
@@ -441,10 +441,9 @@ struct SettingsPane: View {
         return "—"
     }
 
-    func reveal(_ name: String) {
-        let path = NSHomeDirectory() + "/Library/Logs/" + name
-        NSWorkspace.shared.selectFile(path,
-                                      inFileViewerRootedAtPath: NSHomeDirectory() + "/Library/Logs")
+    func reveal(_ source: LogSource) {
+        NSWorkspace.shared.selectFile(source.path,
+                                      inFileViewerRootedAtPath: LogSources.defaultDirectory)
     }
 
     func card(_ title: String, @ViewBuilder content: () -> some View) -> some View {

@@ -416,7 +416,7 @@ extension ShellTests {
         model.roster = [RosterParticipant.forTests(id: "7", name: guest)]
         model.assignSlot(2, kind: "zoom", sourceId: "7", name: guest)
         model.setParticipantRole("7", role: "host")
-        ShellLog.harnessLines.removeAll()
+        ShellLog.clearHarnessLines()
         _ = model.addOverlayLayer(placement: "bottom-right", source: .role("host"))
         _ = model.addOverlayLayer(placement: "bottom-left", source: .slot(2))
         _ = model.addOverlayLayer(placement: "top-left", source: .activeSpeaker)
