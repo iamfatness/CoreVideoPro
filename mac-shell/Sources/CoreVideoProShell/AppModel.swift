@@ -589,6 +589,7 @@ final class AppModel: ObservableObject {
     @Published var recordingArtifactPath = ""
     @Published var recordingWarning = ""
     @Published var masterLevel = 0
+    let audioMeters = AudioMeterFeed()
     // Footer MASTER L/R (StudioFooterReadout.masterLevels): measured bus-tap
     // peaks per side, else the mono masterLevel on both.
     @Published var masterLevelLeft = 0
@@ -1556,14 +1557,16 @@ final class AppModel: ObservableObject {
         }
         // The core's whole environment: an allow-list in a shipped build, never the
         // shell's inherited environment (CoreLaunchEnvironment.coreEnvironment).
-        let coreEnvironment = CoreLaunchEnvironment.coreEnvironment(
+        var coreEnvironment = CoreLaunchEnvironment.coreEnvironment(
             inherited: ShellEnvironment.current, helpers: paths,
             zoomPublicAppKey: ShellDefaults.string(forKey: "zoomPublicAppKey"))
+        coreEnvironment["COREVIDEO_AUDIO_METER_EVENTS"] = "1"
         let bridge = MediaCoreBridge(corePath: corePath, environment: coreEnvironment)
         self.bridge = bridge
         bridge.onStatus = { [weak self] status in
-            Task { @MainActor in self?.handleBridgeStatus(status) }
+            DispatchQueue.main.async { [weak self] in self?.handleBridgeStatus(status) }
         }
+        bridge.onAudioMeters = { [weak self] event in self?.handleEvent(event) }
         bridge.onEvent = { [weak self] event in
             guard let self else { return }
             Task { @MainActor in self.handleEvent(event) }
@@ -2573,7 +2576,7 @@ final class AppModel: ObservableObject {
         syncTimer?.invalidate()
         // Keep full-state work at 2 Hz with at most one poll in flight. The
         // timer skips a poll when the bridge is still waiting on the previous one.
-        // The meter-age policy allows exactly this period (AudioObservationPolicy).
+        // Program surfaces and meters have separate push events on current cores.
         syncTimer = Timer.scheduledForOperatorUpdates(
             withTimeInterval: AudioObservationPolicy.snapshotPollInterval
         ) { [weak self] _ in
@@ -2645,6 +2648,8 @@ final class AppModel: ObservableObject {
     /// the last value when a key is absent, so without this a respawned core
     /// showed the DEAD core's loudness, peak and levels (never fabricate a level).
     func resetMasterMetersForProcess() {
+        audioMeters.resetForProcess()
+        audioObservation = nil
         masterLevel = 0; masterLevelLeft = 0; masterLevelRight = 0
         shortTermLufs = -120; integratedLufs = -120; momentaryLufs = -120; loudnessLufs = -120
         truePeakDbfs = -120; mixedFrameCount = 0
@@ -2652,7 +2657,8 @@ final class AppModel: ObservableObject {
     }
 
     func meterWarning(now: Date = Date()) -> String? {
-        AudioObservationPolicy.warning(audioObservation, receivedAt: audioObservationReceivedAt, now: now)
+        if let latest = audioMeters.latest { return latest.warning(nowNs: AudioMeterFeed.clockNowNs()) }
+        return AudioObservationPolicy.warning(audioObservation, receivedAt: audioObservationReceivedAt, now: now)
     }
 
     /// `requestSeq` is the `issueSnapshotRequest()` stamp of the request this
@@ -3482,6 +3488,8 @@ final class AppModel: ObservableObject {
 
     private func handleEvent(_ event: JSONObject) {
         switch event["type"] as? String {
+        case "audio-meters":
+            if !quitFinishing { audioMeters.observe(event) }
         case "program-shared-texture":
             applySharedTexture(event)
         case "program-frame-preview":

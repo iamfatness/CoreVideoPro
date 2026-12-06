@@ -928,7 +928,8 @@ struct MultiviewerCanvas: View {
                             let cell = MultiviewGeometry.tileFrame(tile, in: CGRect(origin: .zero, size: picture.size))
                             MultiviewTileChrome(tile: tile, overlays: model.multiviewOverlays,
                                                 masterLeft: Double(model.masterLevelLeft) / 100,
-                                                masterRight: Double(model.masterLevelRight) / 100)
+                                                masterRight: Double(model.masterLevelRight) / 100,
+                                                audioMeters: model.audioMeters)
                                 // The PGM / PVW cells: the Program / Preview menu, at the pointer (C18a Lane 5). Only
                                 // right / Control clicks land on the host; the cells take no other input.
                                 .overlay {
@@ -1016,6 +1017,7 @@ struct MultiviewTileChrome: View {
     var overlays = MultiviewOverlays()
     var masterLeft = 0.0
     var masterRight = 0.0
+    var audioMeters: AudioMeterFeed?
 
     var meter: (Double, Double)? {
         MultiviewOverlayFormatting.programMeter(
@@ -1051,9 +1053,13 @@ struct MultiviewTileChrome: View {
         ZStack(alignment: .bottomLeading) {
             Rectangle().fill(Color.clear)
             if let meter {
-                HStack(alignment: .bottom, spacing: 2) {
-                    SegmentedMeter(level: Int((meter.0 * 100).rounded())).frame(width: 6)
-                    SegmentedMeter(level: Int((meter.1 * 100).rounded())).frame(width: 6)
+                let fallback = (Int((meter.0 * 100).rounded()), Int((meter.1 * 100).rounded()))
+                Group {
+                    if let audioMeters {
+                        MultiviewLiveAudioMeter(meters: audioMeters, fallback: fallback)
+                    } else {
+                        MultiviewStereoBars(left: fallback.0, right: fallback.1)
+                    }
                 }
                 .padding(.vertical, 22).padding(.trailing, 6)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
@@ -1079,6 +1085,27 @@ struct MultiviewTileChrome: View {
         .overlay(Rectangle().stroke(overlays.showTally ? accent : Color.clear, lineWidth: isBus ? 3 : 2))
         .contentShape(Rectangle())
         .allowsHitTesting(!isBus)
+    }
+}
+
+private struct MultiviewLiveAudioMeter: View {
+    @ObservedObject var meters: AudioMeterFeed
+    let fallback: (Int, Int)
+
+    var body: some View {
+        MultiviewStereoBars(left: meters.latest?.left ?? fallback.0, right: meters.latest?.right ?? fallback.1)
+    }
+}
+
+private struct MultiviewStereoBars: View {
+    let left: Int
+    let right: Int
+
+    var body: some View {
+        HStack(alignment: .bottom, spacing: 2) {
+            SegmentedMeter(level: left).frame(width: 6)
+            SegmentedMeter(level: right).frame(width: 6)
+        }
     }
 }
 

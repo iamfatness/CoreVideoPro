@@ -6903,6 +6903,61 @@ void MediaCore::captureObservationMemory(AudioOutputObservation& observation) co
   }
 }
 
+void MediaCore::captureMeterChannels(AudioOutputObservation& observation, const AudioOutputWorkItem& work,
+    const AudioOutputResults& results) const {
+  const auto& mix = observation.mixer;
+  observation.meterMasteringRideDb = results.masteringRideDb;
+  if (work.channels.empty()) {
+    observation.meterMasterLevel = mix.masterLevel;
+    observation.meterLoudnessLufs = mix.loudnessLufs;
+    observation.meterLimiterActive = work.limiterEnabled && mix.limiterActive;
+    observation.meterChannels.reserve(mix.participants.size());
+    for (const auto& measured : mix.participants) {
+      observation.meterChannels.push_back({measured.participantId, measured.inputLevel,
+          measured.muted ? 0 : measured.outputLevel, std::nullopt, 0});
+    }
+    return;
+  }
+
+  std::unordered_map<std::string_view, const modules::AudioParticipantMixMetrics*> byId;
+  byId.reserve(mix.participants.size());
+  for (const auto& participant : mix.participants) byId[participant.participantId] = &participant;
+  modules::AudioParticipantMixMetrics media;
+  if (results.mediaPreSumMetered) {
+    media.rmsLevel = std::clamp(results.mediaPreSumRmsLevel, 0.0, 1.0);
+    media.peakLevel = std::clamp(results.mediaPreSumPeakLevel, media.rmsLevel, 1.0);
+    media.inputLevel = static_cast<int>(std::lround(media.rmsLevel * 100.0));
+    media.limiterActive = media.peakLevel >= 0.92;
+    byId[kMediaAudioControlSourceId] = &media;
+  }
+
+  int masterTotal = 0, audibleCount = 0;
+  bool limiterWouldReduce = false;
+  observation.meterChannels.reserve(work.channels.size());
+  for (const auto& channel : work.channels) {
+    const auto source = byId.find(channel.participantId);
+    AudioOutputObservation::MeterChannel levels{channel.participantId, 0, 0, modules::kAudioDbfsFloor, 0};
+    if (source != byId.end()) {
+      const auto& measured = *source->second;
+      levels.inputLevel = measured.inputLevel;
+      levels.inputPeakDbfs = std::round(modules::linearToDbfs(measured.peakLevel) * 10.0) / 10.0;
+      if (!channel.muted) {
+        const auto gain = audioMeterGainDb(levels.inputLevel, false, channel.hasManualGain ? channel.manualGainDb : 0);
+        levels.outputLevel = std::clamp(levels.inputLevel + gain * 4, 0, 100);
+        masterTotal += levels.outputLevel;
+        ++audibleCount;
+      }
+      limiterWouldReduce |= measured.limiterActive || levels.outputLevel >= 88;
+    }
+    if (const auto reduction = results.compGainReductionDbBySource.find(channel.participantId);
+        reduction != results.compGainReductionDbBySource.end()) levels.gainReductionDb = reduction->second;
+    observation.meterChannels.push_back(std::move(levels));
+  }
+  observation.meterMasterLevel = audibleCount ? std::clamp(masterTotal / audibleCount + 8, 0, 100) : 0;
+  observation.meterLoudnessLufs = observation.shortTermLufs > -119.0 ? observation.shortTermLufs : observation.momentaryLufs;
+  observation.meterLimiterActive = work.limiterEnabled && (limiterWouldReduce || observation.meterMasterLevel >= 88);
+}
+
 AudioObservationStore::View MediaCore::audioObservation() const {
   if (!audioWorkerActive_) {
     // Explicit single-owner mode, before live threads exist. Never used to
@@ -6916,7 +6971,7 @@ AudioObservationStore::View MediaCore::audioObservation() const {
   return audioObservations_.acquire();
 }
 
-void MediaCore::enableAudioOutputWorker() {
+void MediaCore::enableAudioOutputWorker(bool publishMeterChannels) {
   if (audioWorkerActive_) return;
   if (modules_.monitorOutput && !dynamic_cast<modules::AsyncAudioMonitorOutput*>(modules_.monitorOutput.get())) {
     asyncMonitorAcceptedBaseline_ = audioMonitorFramesPlayed_;
@@ -6931,6 +6986,7 @@ void MediaCore::enableAudioOutputWorker() {
   modules_.compositor->configureProgramBuffer(frames);
   modules_.compositor->prepareProgramBuffer(outputWidth_, outputHeight_);
   publishProgramOutputConfiguration();
+  publishMeterChannels_ = publishMeterChannels;
   audioWorkerActive_ = true;
 }
 
@@ -8230,6 +8286,7 @@ void MediaCore::renderAudioOutputTick(std::mutex& coreMutex) {
       std::lock_guard<std::mutex> lock(audioOutputMutex_);
       captureAudioObservation(observation, &results);
     }
+    if (publishMeterChannels_) captureMeterChannels(observation, work, results);
     return audioObservationBytes(observation);
   });
   {

@@ -215,7 +215,7 @@ struct AudioSetupSurface: View {
                     Text("Program L/R · processing order")   // XAML:199
                         .font(.grotesk(11)).foregroundStyle(Studio.secondary)
                 }
-                MasteringGuideMeters()
+                MasteringGuideMeters(feed: model.audioMeters)
                 MasteringRack()
                 Rectangle().fill(Studio.border).frame(height: 1).padding(.vertical, 4)   // XAML:629
                 InsertsAndPlugins(vstBrowserOpen: $vstBrowserOpen)

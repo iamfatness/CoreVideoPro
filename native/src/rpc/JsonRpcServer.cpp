@@ -24,6 +24,8 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
+#include <cstdlib>
+#include <ctime>
 #include <deque>
 #include <iostream>
 #include <mutex>
@@ -60,6 +62,45 @@ Json::Array commandBatch(const Json& request) {
     return commands->asArray();
   }
   return Json::Array{request};
+}
+
+Json audioMeterEvent(const core::AudioObservationStore::View& view, const std::string& epoch) {
+  const auto now = core::AudioObservationStore::Clock::now();
+  auto metadata = core::audioObservationMetadata(view, epoch, now).asObject();
+#if defined(__APPLE__)
+  // Name the cross-process clock explicitly. Mapping the steady-clock age onto
+  // Darwin's raw monotonic clock also ages samples held in stdout or by the UI.
+  const auto rawNow = static_cast<double>(clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW));
+  const auto elapsed = std::chrono::duration<double, std::nano>(now - view.payload->publishedAt).count();
+  metadata["clockDomain"] = "darwin-monotonic-raw-ns-v1";
+  metadata["publishedAtNs"] = (std::max)(0.0, rawNow - elapsed);
+#endif
+  const auto& levels = view.payload->value;
+  Json::Array participants;
+  participants.reserve(levels.meterChannels.size());
+  for (const auto& channel : levels.meterChannels) {
+    Json::Object row{{"participantId", channel.participantId}, {"inputLevel", channel.inputLevel},
+        {"outputLevel", channel.outputLevel}, {"gainReductionDb", channel.gainReductionDb}};
+    if (channel.inputPeakDbfs) row.emplace("inputPeakDbfs", *channel.inputPeakDbfs);
+    participants.emplace_back(std::move(row));
+  }
+  Json::Array busTaps;
+  for (const auto& tap : levels.busTaps) {
+    if (tap.busId == "master" || tap.busId == "pgm-l" || tap.busId == "pgm-r") {
+      busTaps.emplace_back(Json::Object{{"busId", tap.busId}, {"frames", static_cast<int>(tap.samples / 2)},
+          {"peakDbfs", tap.peakDbfs}});
+    }
+  }
+  return Json::Object{{"type", "audio-meters"}, {"audioObservation", std::move(metadata)},
+      {"audioRoutingMatrix", Json::Object{{"busTaps", std::move(busTaps)}}},
+      {"audioMixSession", Json::Object{{"masterLevel", levels.meterMasterLevel},
+          {"loudnessLufs", levels.meterLoudnessLufs}, {"limiterActive", levels.meterLimiterActive},
+          {"masteringRideDb", levels.meterMasteringRideDb},
+          {"mixedFrameCount", static_cast<double>(levels.mixer.mixedFrameCount)},
+          {"masterMeter", Json::Object{{"momentaryLufs", levels.momentaryLufs},
+              {"shortTermLufs", levels.shortTermLufs}, {"integratedLufs", levels.integratedLufs},
+              {"truePeakDbfs", levels.truePeakDbfs}}},
+          {"participants", std::move(participants)}}}};
 }
 
 // #1048: names the command behind an over-budget cmd.handle hold.
@@ -564,6 +605,10 @@ void JsonRpcServer::run(std::istream& input, std::ostream& output) {
   // A few frames absorbs jitter while keeping the live feed low-latency.
   constexpr std::size_t kMaxPendingFrameEvents = 6;
   constexpr auto kFramePumpInterval = std::chrono::milliseconds(33);  // ~30fps (kept: faster starves RPC)
+  constexpr auto kAudioMeterInterval = kFramePumpInterval * 2;
+  constexpr std::size_t kMaxAudioMeterBytes = 64 * 1024;
+  const auto* meterPreference = std::getenv("COREVIDEO_AUDIO_METER_EVENTS");
+  const bool audioMetersEnabled = meterPreference && std::string_view(meterPreference) == "1";
 
   std::mutex outMx;
   std::condition_variable outCv;
@@ -577,6 +622,7 @@ void JsonRpcServer::run(std::istream& input, std::ostream& output) {
   ResourceEventLane outResources;
   BoundedResponseLane outHi;  // command responses / failures, depth-capped
   std::deque<std::pair<std::string, Stamp>> outLo;  // frame-preview events (droppable)
+  std::optional<std::pair<std::string, Stamp>> outAudioMeter; // latest value, never blocks an owner
   std::atomic<bool> stopping{false};
   std::atomic<bool> writerStopping{false};
   std::uint64_t resourceCancelled = 0, resourceOversized = 0; // resource pump, then joined final drain
@@ -605,6 +651,15 @@ void JsonRpcServer::run(std::istream& input, std::ostream& output) {
         outLo.pop_front();  // retire the discarded thumbnail after unlocking
       }
       outLo.emplace_back(std::move(message), std::chrono::steady_clock::now());
+    }
+    outCv.notify_all();
+  };
+  auto enqueueAudioMeter = [&](std::string message, Stamp stamp) {
+    if (message.size() > kMaxAudioMeterBytes) return;
+    std::optional<std::pair<std::string, Stamp>> latest(std::in_place, std::move(message), stamp);
+    {
+      std::lock_guard<std::mutex> lock(outMx);
+      latest.swap(outAudioMeter);
     }
     outCv.notify_all();
   };
@@ -651,11 +706,11 @@ void JsonRpcServer::run(std::istream& input, std::ostream& output) {
     std::unique_lock<std::mutex> lock(outMx);
     for (;;) {
       outCv.wait(lock, [&] {
-        const bool ready = !outHi.empty() || !outResources.empty() || !outLo.empty() || writerStopping.load();
+        const bool ready = !outHi.empty() || !outResources.empty() || outAudioMeter || !outLo.empty() || writerStopping.load();
         if (!ready && writerWaitHooks_.beforeWait) writerWaitHooks_.beforeWait(outCv);
         return ready;
       });
-      while (!outHi.empty() || !outResources.empty() || !outLo.empty()) {
+      while (!outHi.empty() || !outResources.empty() || outAudioMeter || !outLo.empty()) {
         std::string message;
         Stamp enqueuedAt;
         bool isResponse;
@@ -670,6 +725,11 @@ void JsonRpcServer::run(std::istream& input, std::ostream& output) {
           auto item = outResources.popFront();
           message = std::move(item.message);
           enqueuedAt = item.stamp;
+          isResponse = false;
+        } else if (outAudioMeter) {
+          message = std::move(outAudioMeter->first);
+          enqueuedAt = outAudioMeter->second;
+          outAudioMeter.reset();
           isResponse = false;
         } else {
           message = std::move(outLo.front().first);
@@ -704,7 +764,7 @@ void JsonRpcServer::run(std::istream& input, std::ostream& output) {
         }
         lock.lock();
       }
-      if (writerStopping.load() && outHi.empty() && outResources.empty() && outLo.empty()) {
+      if (writerStopping.load()) {
         break;
       }
     }
@@ -795,7 +855,7 @@ void JsonRpcServer::run(std::istream& input, std::ostream& output) {
   // command thread inside renderSyntheticTick — the audioOutputThread below drives it.
   // (Set before any thread starts so the bool is published before concurrent reads.)
   mediaCore_.setProgramPreviewPumpActive(true);
-  mediaCore_.enableAudioOutputWorker();
+  mediaCore_.enableAudioOutputWorker(audioMetersEnabled);
 
   // Dedicated render thread: drives the light, video-only display render (GPU
   // compositor + tiny shared-texture handle, no audio/encoder/output I/O) at
@@ -1309,8 +1369,18 @@ void JsonRpcServer::run(std::istream& input, std::ostream& output) {
   // Optional thumbnail work owns its pump, independently of command/response
   // pressure. No readback is requested; only an existing bounded preview moves.
   std::thread programPreviewPumpThread([&] {
+    Stamp nextAudioMeter{};
+    std::uint64_t lastAudioSequence = 0;
     while (!stopping.load()) {
       const auto p0 = std::chrono::steady_clock::now();
+      if (audioMetersEnabled && p0 >= nextAudioMeter) {
+        nextAudioMeter = p0 + kAudioMeterInterval;
+        const auto observation = mediaCore_.publishedAudioObservation();
+        if (observation.payload && observation.payload->sequence != lastAudioSequence) {
+          lastAudioSequence = observation.payload->sequence;
+          enqueueAudioMeter(audioMeterEvent(observation, mediaCore_.audioObservationEpoch()).stringify(), p0);
+        }
+      }
       std::vector<Json> previewEvents;
       std::unique_ptr<modules::ProgramFrame> previewJob;
       {
