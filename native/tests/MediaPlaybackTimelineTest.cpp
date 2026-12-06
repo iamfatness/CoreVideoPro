@@ -1214,15 +1214,15 @@ struct AudioDecodeGate {
 };
 class PendableAudioReader final : public IClipAudioReader {
  public:
-  PendableAudioReader(int64_t start100ns, std::shared_ptr<AudioDecodeGate> gate)
-      : frame_(start100ns * 48000 / 10'000'000), gate_(std::move(gate)) {}
+  PendableAudioReader(int64_t start100ns, std::shared_ptr<AudioDecodeGate> gate, int64_t totalMs = kLongTailAudioMs)
+      : frame_(start100ns * 48000 / 10'000'000), gate_(std::move(gate)), totalMs_(totalMs) {}
   ClipReadStatus take(ClipAudioSample& out, std::string&) override {
     if (gate_->block.load()) {
       gate_->blocked.store(true);
       while (gate_->block.load()) std::this_thread::yield();
     }
     if (gate_->pending.load()) return ClipReadStatus::Pending;
-    const int64_t total = int64_t{kLongTailAudioMs} * 48;
+    const int64_t total = totalMs_ * 48;
     if (frame_ >= total) return ClipReadStatus::EndOfStream;
     const int64_t count = (std::min)(int64_t{480}, total - frame_);
     out.pcm.resize(static_cast<size_t>(count) * 2u);
@@ -1238,21 +1238,24 @@ class PendableAudioReader final : public IClipAudioReader {
  private:
   int64_t frame_ = 0;
   std::shared_ptr<AudioDecodeGate> gate_;
+  int64_t totalMs_;
 };
 class PendableAudioReaders final : public IClipReaderFactory {
  public:
-  explicit PendableAudioReaders(std::shared_ptr<AudioDecodeGate> gate) : gate_(std::move(gate)) {}
+  explicit PendableAudioReaders(std::shared_ptr<AudioDecodeGate> gate, int64_t totalMs = kLongTailAudioMs)
+      : gate_(std::move(gate)), totalMs_(totalMs) {}
   std::unique_ptr<IClipVideoReader> openVideo(const std::string&, std::function<void()>, std::string&) override {
     return std::make_unique<EndFakeVideoReader>();
   }
   std::unique_ptr<IClipAudioReader> openAudio(const std::string&, int64_t start100ns, std::function<void()>,
                                               std::string& error) override {
     error.clear();
-    return std::make_unique<PendableAudioReader>(start100ns, gate_);
+    return std::make_unique<PendableAudioReader>(start100ns, gate_, totalMs_);
   }
   bool decodeStill(const std::string&, VideoFrame&, std::string&) override { return false; }
  private:
   std::shared_ptr<AudioDecodeGate> gate_;
+  int64_t totalMs_;
 };
 }  // namespace
 
@@ -1357,6 +1360,73 @@ TEST(MediaTransports, AClipPausedBetweenItsVideoEndAndItsAudioEndPlaysItsAudioTa
   ASSERT_TRUE(rig.ended()) << "the clip never reached Ended after its audio ran out";
   EXPECT_GE(rig.lastHeardMs, kLongTailAudioMs - 1 - 20) << "the time spent paused counted against the drain cap";
   EXPECT_EQ(gap, -1) << "media ms " << gap << " was skipped across the pause";
+}
+
+// #1323. AUDIO THAT OUTLASTS THE PICTURE PLAYS TO ITS END. A music tail or a
+// VO over a held end card runs past the last video frame. The owner used to
+// give the audio a fixed 500 ms after the video reader's EOS and then end the
+// clip, cutting a longer tail although the decoder said its audio had not
+// ended and was still delivering windows. Fixture: the 1 s, 30-frame video
+// above with timecoded audio running `tailMs` past it. The 7 s case also
+// outlasts kEndedBackstopNoNewFrameMs (6 s with no new picture).
+namespace {
+void expectAudioTailPlaysToItsEnd(int64_t tailMs) {
+  const int64_t audioMs = kEndClipAudioMs + tailMs;
+  const auto gate = std::make_shared<AudioDecodeGate>();
+  LockstepTransport rig([gate, audioMs] {
+    return std::make_unique<MediaClipDecoder>(std::make_shared<PendableAudioReaders>(gate, audioMs));
+  });
+  ASSERT_TRUE(rig.open("/fixture/audio-outlasts-video.mp4"));
+  const auto start = rig.nowMs();
+  int64_t lastFrameOnAirMs = -1;
+  while (!rig.ended() && rig.nowMs() - start < audioMs + 3000) {
+    ASSERT_TRUE(rig.step()) << "the decoder worker stopped running";
+    if (lastFrameOnAirMs < 0 && rig.lastColour == kEndClipFrames) lastFrameOnAirMs = rig.nowMs();
+  }
+  const int firstHeard = rig.firstHeardMs();
+  const int gap = rig.firstGap((std::max)(firstHeard, 0), static_cast<int>(audioMs) - 1);
+  std::fprintf(stderr, "[audio-outlasts-video] tail %lld ms: last frame on air at +%lld ms, ended at +%lld ms, "
+               "last audio ms heard %d of %lld, first unheard ms %d\n", static_cast<long long>(tailMs),
+               static_cast<long long>(lastFrameOnAirMs - start), static_cast<long long>(rig.nowMs() - start),
+               rig.lastHeardMs, static_cast<long long>(audioMs), gap);
+  ASSERT_GE(lastFrameOnAirMs, 0) << "fixture: the last frame never went on air";
+  ASSERT_TRUE(rig.ended()) << "the clip never reached Ended after its audio ran out";
+  EXPECT_EQ(rig.lastColour, kEndClipFrames) << "the held end card is not the last frame";
+  EXPECT_GE(rig.lastHeardMs, audioMs - 1 - 20) << "the audio that outlasts the picture was cut";
+  EXPECT_EQ(gap, -1) << "media ms " << gap << " was never heard";
+}
+}  // namespace
+
+TEST(MediaTransports, AClipWhoseAudioOutlastsItsVideoByTwoSecondsPlaysItsWholeAudio) {
+  expectAudioTailPlaysToItsEnd(2000);
+}
+
+TEST(MediaTransports, AClipWhoseAudioOutlastsItsVideoPastTheNoNewFrameBackstopPlaysItsWholeAudio) {
+  expectAudioTailPlaysToItsEnd(7000);
+}
+
+// #1323, the bound that stays. A reader that stops producing after the video
+// ends and NEVER reports its end (Pending forever) must still end the clip:
+// the drain cap measures from the last window it delivered.
+TEST(MediaTransports, AnAudioReaderThatStallsForeverAfterTheVideoEndsStillEndsTheClip) {
+  const auto gate = std::make_shared<AudioDecodeGate>();
+  LockstepTransport rig([gate] {
+    return std::make_unique<MediaClipDecoder>(std::make_shared<PendableAudioReaders>(gate, kEndClipAudioMs + 3000));
+  });
+  ASSERT_TRUE(rig.open("/fixture/stalls-forever.mp4"));
+  const auto start = rig.nowMs();
+  while (rig.lastColour != kEndClipFrames && rig.nowMs() - start < 3000) ASSERT_TRUE(rig.step());
+  ASSERT_EQ(rig.lastColour, kEndClipFrames) << "fixture: the last frame never went on air";
+  // Let the tail play for a while (past the old fixed cap), then stall for good.
+  while (rig.nowMs() - start < 2000) ASSERT_TRUE(rig.step());
+  ASSERT_FALSE(rig.ended()) << "fixture: the clip ended while its audio was still being delivered";
+  gate->pending.store(true);
+  const auto stalledAt = rig.nowMs();
+  while (!rig.ended() && rig.nowMs() - stalledAt < 3000) ASSERT_TRUE(rig.step());
+  std::fprintf(stderr, "[audio-stalls-forever] ended %lld ms after the reader stalled\n",
+               static_cast<long long>(rig.nowMs() - stalledAt));
+  ASSERT_TRUE(rig.ended()) << "a reader that never reports its end kept the clip Live";
+  EXPECT_LE(rig.nowMs() - stalledAt, 1000) << "the drain cap no longer bounds a silent reader";
 }
 
 namespace {

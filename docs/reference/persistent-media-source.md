@@ -265,6 +265,24 @@ decoder" reasoning is unchanged and still true.**
   and its rate-limited `[media-decoder]` refusal moved into `MediaTransports`; the
   two-identities warning is gone because the collision is impossible by
   construction — one source id is one entry with one identity.
+- **A clip ends when its decoder says its audio ended, not on an empty poll
+  (#1321, #1323, 2026-12-05).** `MediaTransports` ends a non-looping clip once the
+  video reader is at EOS, every prepared frame is on air, and the audio tail is
+  delivered. `IMediaVideoPrefetch::mediaAudioEnded()` says whether the decoder's
+  audio reader has reported its end. `MediaClipDecoder` (Mac) and the Windows Media
+  Foundation adapter both report it; a reader that is open and has not reported end
+  of stream is behind (asynchronous, Pending), not finished. With no reader (not
+  opened, failed open, no audio track) it is true and the old rule applies. Audio
+  that outlasts the picture (a music tail, a VO over a held end card) keeps the clip
+  Live while windows keep arriving: `kEndedAudioDrainCapMs` (500 ms) then measures
+  from the last window delivered, and that audio also counts as progress for the
+  6 s no-new-frame backstop. A reader that stops producing without reporting its end
+  is still ended 500 ms after its last window. A decoder that cannot say keeps the
+  cap from the video's EOS. Tests: `MediaTransports.AClipWhoseAudioOutlastsItsVideo*`,
+  `AnAudioReaderThatStallsForeverAfterTheVideoEndsStillEndsTheClip`,
+  `MediaFrameSourceCompatibility.MediaFoundationReportsTheRealEndOfClipAudio`
+  (Windows production build only: the hosted Windows job compiles but does not run
+  it).
 
 Tests: `native/tests/MediaCoreCommandTest.cpp` (media identity across buses),
 `native/tests/MediaPlaybackTimelineTest.cpp` (the `OwnedMediaFrameSource.*` cases

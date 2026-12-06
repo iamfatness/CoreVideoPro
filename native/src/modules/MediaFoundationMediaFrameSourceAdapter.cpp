@@ -628,6 +628,16 @@ class MediaFoundationMediaFrameSource final : public IMediaDecoder, public IMedi
     const auto& state = states_.begin()->second;
     return state.ended && !state.loop;
   }
+  // #1321. The audio reader is asynchronous: a poll with no sample ready
+  // returns empty while the reader is still decoding, which is NOT the end of
+  // the clip's audio. False while a reader is open and has not reported end
+  // of stream. No reader (not opened yet, a failed open, or no audio track,
+  // which sets audioEnded) has nothing to wait for: true, the old rule.
+  bool mediaAudioEnded() const override {
+    if (states_.size() != 1) return true;
+    const auto& state = states_.begin()->second;
+    return state.audioEnded || !state.audioReader;
+  }
 
   void syncMediaClock(const MediaDecodeRequest& request, int64_t nowMs) override {
     if (request.assetId.empty() || request.assetPath.empty()) return;

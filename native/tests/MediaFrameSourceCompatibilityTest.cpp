@@ -1,4 +1,5 @@
 #include "modules/Interfaces.h"
+#include "modules/MediaVideoPresentation.h"
 
 #include <gtest/gtest.h>
 
@@ -183,5 +184,76 @@ TEST(MediaFrameSourceCompatibility, ConfiguredFlashFixtureKeepsAllVideoPulseEdge
         << "pulse=" << i << " width=" << widths[i];
   }
   EXPECT_TRUE(source->warnings().empty());
+#endif
+}
+
+// #1321. The Media Foundation decoder says when its clip audio has really
+// ended. Its audio reader is asynchronous: a poll with no sample ready comes
+// back empty while the reader is still decoding, and the transport used to end
+// a clip on that empty poll once the video was done, cutting the rest of its
+// audio. mediaAudioEnded() is false while the reader is open and has not
+// reported end of stream, and true once it has. With no reader (never opened,
+// a failed open) it is true: the transport keeps its old rule there.
+TEST(MediaFrameSourceCompatibility, MediaFoundationReportsTheRealEndOfClipAudio) {
+#if defined(_WIN32) && !COREVIDEO_STUB && COREVIDEO_ENABLE_DEV_ADAPTERS && COREVIDEO_WITH_MF_ENCODER
+  const auto path = std::filesystem::temp_directory_path() / ("corevideo-audio-end-" +
+      std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".wav");
+  struct Cleanup { std::filesystem::path path; ~Cleanup() { std::error_code ignored; std::filesystem::remove(path, ignored); } } cleanup{path};
+  constexpr uint32_t kSamples = 48000 * 3 / 10;  // 300 ms, stereo 16-bit
+  {
+    std::ofstream file(path, std::ios::binary);
+    const auto word = [&](uint32_t value, int bytes) {
+      for (int n = 0; n < bytes; ++n) file.put(static_cast<char>((value >> (n * 8)) & 255));
+    };
+    constexpr uint32_t dataBytes = kSamples * 4;
+    file.write("RIFF", 4); word(36 + dataBytes, 4); file.write("WAVEfmt ", 8);
+    word(16, 4); word(1, 2); word(2, 2); word(48000, 4); word(192000, 4); word(4, 2); word(16, 2);
+    file.write("data", 4); word(dataBytes, 4);
+    for (uint32_t n = 0; n < kSamples; ++n) {
+      const auto value = n % 48 < 24 ? 8192u : static_cast<uint16_t>(-8192);
+      word(value, 2); word(value, 2);
+    }
+    ASSERT_TRUE(file.good());
+  }
+  auto source = corevideo::modules::createMediaFoundationMediaDecoderFactory()();
+  ASSERT_TRUE(source != nullptr);
+  auto* prefetch = dynamic_cast<corevideo::modules::IMediaVideoPrefetch*>(source.get());
+  ASSERT_TRUE(prefetch != nullptr);
+  EXPECT_TRUE(prefetch->mediaAudioEnded()) << "no clip yet: nothing to wait for";
+
+  corevideo::modules::MediaDecodeRequest request;
+  request.kind = "media-video"; request.assetId = "audio-end";
+  request.sourceId = "media:audio-end"; request.assetPath = path.string();
+  request.playing = true;
+  // Poll on a 20 ms media grid, giving the asynchronous reader real time to
+  // decode between polls.
+  int64_t nowMs = 1'000'000;
+  int windows = 0;
+  bool sawNotEndedWhileProducing = false;
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+  while (!prefetch->mediaAudioEnded() || windows == 0) {
+    ASSERT_TRUE(std::chrono::steady_clock::now() < deadline) << "the reader never reported the end of its audio";
+    const auto frames = source->pollMediaAudioFrames(request, nowMs);
+    if (!frames.empty()) {
+      ++windows; nowMs += 20;
+      if (!prefetch->mediaAudioEnded()) sawNotEndedWhileProducing = true;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  }
+  // The tail window can be emitted by the poll that reads the end of stream.
+  EXPECT_TRUE(sawNotEndedWhileProducing) << "the decoder said its audio had ended while it was still producing";
+  EXPECT_GE(windows, 14) << "the clip's 300 ms of audio was not delivered before the end was reported";
+  EXPECT_TRUE(source->pollMediaAudioFrames(request, nowMs).empty()) << "audio after the reported end";
+  EXPECT_TRUE(prefetch->mediaAudioEnded());
+
+  // A failed open has no reader to wait for: the old rule applies.
+  auto missing = corevideo::modules::createMediaFoundationMediaDecoderFactory()();
+  auto* missingPrefetch = dynamic_cast<corevideo::modules::IMediaVideoPrefetch*>(missing.get());
+  ASSERT_TRUE(missingPrefetch != nullptr);
+  auto missingRequest = request;
+  missingRequest.assetId = "missing"; missingRequest.sourceId = "media:missing";
+  missingRequest.assetPath = (path.string() + ".does-not-exist.wav");
+  EXPECT_TRUE(missing->pollMediaAudioFrames(missingRequest, 1'000'000).empty());
+  EXPECT_TRUE(missingPrefetch->mediaAudioEnded()) << "a failed open must not hold a clip Live";
 #endif
 }
