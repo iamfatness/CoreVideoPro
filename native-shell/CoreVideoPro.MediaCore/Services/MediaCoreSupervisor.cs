@@ -72,6 +72,9 @@ public sealed partial class MediaCoreSupervisor : IAsyncDisposable
     private NativeMediaCoreProfile? _profile;
     private string? _handshakeFailure;
     private Dictionary<string, object?>? _zoomJoinRecoveryPayload;
+    // Promote a pending join to crash-recovery intent only after SDK admission.
+    private Dictionary<string, object?>? _waitingJoinPayload;
+    private long _zoomJoinAttempt;
     private bool _zoomRawCapturePaused;
     // A crash was observed and its recovery (respawn if still needed, then the Zoom rejoin)
     // has not started yet. Cleared by a deliberate Stop. See OnChildExited.
@@ -237,6 +240,8 @@ public sealed partial class MediaCoreSupervisor : IAsyncDisposable
             _stopped = true;
             _recovering = false;
             _crashRecoveryOwed = false;
+            ++_zoomJoinAttempt;
+            _waitingJoinPayload = null;
             _zoomJoinRecoveryPayload = null;
             _zoomRawCapturePaused = false;
             StopFrameDrain();
@@ -609,6 +614,12 @@ public sealed partial class MediaCoreSupervisor : IAsyncDisposable
             payload["userZak"] = userZak;
         }
 
+        long attempt;
+        lock (_gate)
+        {
+            attempt = ++_zoomJoinAttempt;
+            _waitingJoinPayload = null;
+        }
         var response = await SendAsync(
             new Dictionary<string, object?>
             {
@@ -624,19 +635,20 @@ public sealed partial class MediaCoreSupervisor : IAsyncDisposable
             var snapshot = CoreProtocolParser.TryParseCaptureSnapshot(response, "zoom-join");
             if (snapshot is not null)
             {
-                if (ZoomMediaSpineSnapshotMerger.NormalizeMeetingState(snapshot.MeetingState) == "in_meeting")
+                lock (_gate)
                 {
-                    lock (_gate)
+                    if (attempt == _zoomJoinAttempt && snapshot.MeetingState == ZoomMeetingAdmission.WaitingRoom)
                     {
-                        _zoomJoinRecoveryPayload = new Dictionary<string, object?>(payload, StringComparer.Ordinal);
-                        // A successful join can precede Zoom granting raw-recording
-                        // privilege by a few hundred milliseconds. That transient
-                        // false is not an operator pause; only StopZoomCaptureAsync
-                        // is allowed to set the recovery pause intent.
+                        _waitingJoinPayload = payload;
+                        _zoomJoinRecoveryPayload = null;
+                    }
+                    else if (attempt == _zoomJoinAttempt &&
+                             ZoomMediaSpineSnapshotMerger.NormalizeMeetingState(snapshot.MeetingState) == "in_meeting")
+                    {
+                        _zoomJoinRecoveryPayload = payload;
                         _zoomRawCapturePaused = false;
                     }
                 }
-
                 return snapshot;
             }
 
@@ -651,6 +663,8 @@ public sealed partial class MediaCoreSupervisor : IAsyncDisposable
         // this request, the operator's explicit leave must win over auto-rejoin.
         lock (_gate)
         {
+            ++_zoomJoinAttempt;
+            _waitingJoinPayload = null;
             _zoomJoinRecoveryPayload = null;
             _zoomRawCapturePaused = false;
         }
@@ -768,6 +782,8 @@ public sealed partial class MediaCoreSupervisor : IAsyncDisposable
 
     public async Task<RawCaptureSnapshot> GetZoomSnapshotAsync(CancellationToken cancellationToken = default)
     {
+        Dictionary<string, object?>? waiting;
+        lock (_gate) waiting = _waitingJoinPayload;
         var response = await SendAsync(
             new Dictionary<string, object?>
             {
@@ -781,6 +797,21 @@ public sealed partial class MediaCoreSupervisor : IAsyncDisposable
             var snapshot = CoreProtocolParser.TryParseCaptureSnapshot(response, "zoom-snapshot");
             if (snapshot is not null)
             {
+                if (waiting is not null && snapshot.MeetingState != ZoomMeetingAdmission.WaitingRoom)
+                {
+                    lock (_gate)
+                    {
+                        if (ReferenceEquals(waiting, _waitingJoinPayload))
+                        {
+                            if (snapshot.MeetingState == "in_meeting")
+                            {
+                                _zoomJoinRecoveryPayload = waiting;
+                                _zoomRawCapturePaused = false;
+                            }
+                            _waitingJoinPayload = null;
+                        }
+                    }
+                }
                 return snapshot;
             }
 
@@ -1647,9 +1678,11 @@ public sealed partial class MediaCoreSupervisor : IAsyncDisposable
             await EnsureHandshakeProfileAsync(CancellationToken.None).ConfigureAwait(false);
 
             Dictionary<string, object?>? joinPayload;
+            long recoveryJoinAttempt;
             bool rawCapturePaused;
             lock (_gate)
             {
+                recoveryJoinAttempt = _zoomJoinAttempt;
                 joinPayload = _zoomJoinRecoveryPayload is null
                     ? null
                     : new Dictionary<string, object?>(_zoomJoinRecoveryPayload, StringComparer.Ordinal);
@@ -1694,6 +1727,22 @@ public sealed partial class MediaCoreSupervisor : IAsyncDisposable
                     snapshot = CoreProtocolParser.TryParseCaptureSnapshot(response, "zoom-join")
                         ?? throw new InvalidOperationException(
                             CoreProtocolParser.DescribeUnexpectedCaptureResponse(response, "zoom-join"));
+                }
+
+                if (snapshot.MeetingState == ZoomMeetingAdmission.WaitingRoom)
+                {
+                    // An accepted lobby join is already running. Retrying would
+                    // discard the helper the host is about to admit.
+                    ZoomRosterFactReceived?.Invoke(snapshot);
+                    StatusChanged?.Invoke(ZoomMeetingAdmission.WaitingForAdmission);
+                    bool Superseded()
+                    {
+                        lock (_gate) return recoveryJoinAttempt != _zoomJoinAttempt;
+                    }
+                    snapshot = await ZoomMeetingAdmission.ObserveAsync(snapshot, GetZoomSnapshotAsync,
+                        CancellationToken.None, superseded: Superseded).ConfigureAwait(false);
+                    if (snapshot is null) return;
+                    break;
                 }
 
                 if (ZoomMediaSpineSnapshotMerger.NormalizeMeetingState(snapshot.MeetingState) == "in_meeting")

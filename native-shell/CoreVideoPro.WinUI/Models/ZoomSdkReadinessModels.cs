@@ -68,5 +68,6 @@ public enum ZoomMeetingState
     Joining,
     InMeeting,
     Reconnecting,
+    WaitingRoom,
     Error
 }
