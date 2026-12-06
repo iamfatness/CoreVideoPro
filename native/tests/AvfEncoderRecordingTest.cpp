@@ -11,6 +11,8 @@
 #include <cstdio>
 #include <sstream>
 #include <filesystem>
+#include <future>
+#include <fstream>
 #include <memory>
 #include <string>
 #include <thread>
@@ -90,6 +92,94 @@ void recordSomeAv(IEncoderSink& encoder, int frames) {
     const auto pcm = tonePcm(960, 2);
     encoder.submitAudio(pcm.data(), 960, 2, 48000);
   }
+}
+
+TEST(AvfEncoderRecording, SequentialProgramTakesKeepBothRecordedPictures) {
+  MAKE_ENCODER_OR_SKIP(encoder);
+  const auto dir = freshTempDir("separate-takes");
+  auto request = testRequest(dir.string());
+  for (const auto* format : {"mp4", "mov"}) {
+    request.format = format;
+    std::vector<std::string> paths;
+    for (int take = 0; take < 2; ++take) {
+      request.sessionId = "take-" + std::to_string(take);
+      encoder->configureRecording(request);
+      const auto started = encoder->start({"recording"}, {});
+      ASSERT_EQ(started.recordingStatus, "recording");
+      auto frame = frameWithFullBgra(1, request.width, request.height);
+      // Distinct pictures establish which take survived, even if both files decode.
+      std::fill(frame.programFullBgra.bgra.begin(), frame.programFullBgra.bgra.end(), take ? 224 : 32);
+      encoder->submit(frame);
+      encoder->stopRecording();
+      const auto stopped = encoder->session();
+      ASSERT_EQ(stopped.recordingStatus, "stopped");
+      ASSERT_EQ(stopped.recordingArtifactPath, started.recordingArtifactPath);
+      paths.push_back(stopped.recordingArtifactPath);
+    }
+    EXPECT_EQ(fs::path(paths.front()), dir / ("avftest-program-0." + request.format));
+    ASSERT_NE(paths[0], paths[1]) << "the second take reused the first take's filename";
+    for (int take = 0; take < 2; ++take) {
+      const auto decoded = corevideo::testing::decodeMp4VideoToBgra(paths[take]);
+      ASSERT_TRUE(decoded.error.empty()) << decoded.error;
+      ASSERT_EQ(decoded.frames.size(), 1u);
+      const auto level = decoded.frames.front()[0];
+      EXPECT_TRUE(take ? level > 180 : level < 80) << "wrong take at " << paths[take];
+    }
+  }
+  fs::remove_all(dir);
+}
+
+TEST(AvfEncoderRecording, SimultaneousProgramStartsCannotOverwriteOneAnother) {
+  MAKE_ENCODER_OR_SKIP(left);
+  MAKE_ENCODER_OR_SKIP(right);
+  const auto dir = freshTempDir("racing-takes");
+  const auto request = testRequest(dir.string());
+  left->configureRecording(request);
+  right->configureRecording(request);
+  std::promise<void> go;
+  auto signal = go.get_future().share();
+  auto start = [&](IEncoderSink& sink) {
+    signal.wait();
+    return sink.start({"recording"}, {});
+  };
+  auto pending = std::async(std::launch::async, start, std::ref(*left));
+  go.set_value();
+  const auto rightStart = start(*right);
+  const auto leftStart = pending.get();
+  ASSERT_EQ(leftStart.recordingStatus, "recording");
+  ASSERT_EQ(rightStart.recordingStatus, "recording");
+  const std::vector<std::string> paths{leftStart.recordingArtifactPath, rightStart.recordingArtifactPath};
+  ASSERT_NE(paths[0], paths[1]) << "two live writers own one path";
+  left->submit(frameWithFullBgra(1, 640, 360));
+  right->submit(frameWithFullBgra(1, 640, 360));
+  left->stopRecording();
+  right->stopRecording();
+  for (const auto& path : paths) {
+    const auto decoded = corevideo::testing::decodeMp4VideoToBgra(path);
+    ASSERT_TRUE(decoded.error.empty()) << decoded.error;
+    EXPECT_EQ(decoded.frames.size(), 1u);
+  }
+  fs::remove_all(dir);
+}
+
+TEST(AvfEncoderRecording, APreexistingLinkAndDirectoryRemainUntouched) {
+  MAKE_ENCODER_OR_SKIP(encoder);
+  const auto dir = freshTempDir("occupied-names");
+  const auto link = dir / "avftest-program-0.mp4";
+  const auto occupied = dir / "avftest-program-1.mp4";
+  const auto target = dir / "missing-link-target";
+  fs::create_symlink(target, link);
+  fs::create_directory(occupied);
+  encoder->configureRecording(testRequest(dir.string()));
+  const auto started = encoder->start({"recording"}, {});
+  ASSERT_EQ(started.recordingStatus, "recording");
+  EXPECT_EQ(fs::path(started.recordingArtifactPath), dir / "avftest-program-2.mp4");
+  encoder->submit(frameWithFullBgra(1, 640, 360));
+  encoder->stopRecording();
+  EXPECT_EQ(fs::read_symlink(link), target);
+  EXPECT_FALSE(fs::exists(target));
+  EXPECT_TRUE(fs::is_directory(occupied));
+  fs::remove_all(dir);
 }
 
 TEST(AvfEncoderRecording, RecordsProgramAvToPlayableFile) {
@@ -266,6 +356,34 @@ RecordingSessionRequest isoRequest(const std::string& folder) {
   bob.hasAudio = false;  // video-only capture ISO: no fabricated stem
   request.isoSources = {alice, bob};
   return request;
+}
+
+TEST(AvfEncoderRecording, IsoTakesOwnSeparateDirectoriesAndManifests) {
+  MAKE_ENCODER_OR_SKIP(first);
+  MAKE_ENCODER_OR_SKIP(second);
+  const auto dir = freshTempDir("iso-session-collision");
+  auto request = isoRequest(dir.string());
+  request.sessionId = "first";
+  first->configureRecording(request);
+  const auto a = first->start({"recording"}, {"zoom:101", "capture:cam1"});
+  request.sessionId = "second";
+  second->configureRecording(request);
+  const auto b = second->start({"recording"}, {"zoom:101", "capture:cam1"});
+  ASSERT_EQ(a.recordingStatus, "recording");
+  ASSERT_EQ(b.recordingStatus, "recording");
+  ASSERT_NE(a.recordingSessionDir, b.recordingSessionDir);
+  for (const auto& session : {a, b}) {
+    EXPECT_EQ(fs::path(session.recordingArtifactPath), fs::path(session.recordingSessionDir) / "Program.mp4");
+    std::ifstream manifest(fs::path(session.recordingSessionDir) / "manifest.json");
+    std::ostringstream contents;
+    contents << manifest.rdbuf();
+    EXPECT_NE(contents.str().find("\"sessionId\":\"" + session.recordingSessionId + "\""), std::string::npos);
+  }
+  first->submit(frameWithFullBgra(1, 640, 360));
+  second->submit(frameWithFullBgra(1, 640, 360));
+  first->stopRecording();
+  second->stopRecording();
+  fs::remove_all(dir);
 }
 
 TEST(AvfEncoderRecording, IsoWritersProduceIndependentFilesWithManifest) {

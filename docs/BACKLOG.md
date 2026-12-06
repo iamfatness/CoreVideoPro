@@ -673,6 +673,8 @@ Owner rulings outstanding: [#743](https://github.com/iamfatness/CoreVideoPro/iss
 
 ## Unranked — show survival and operator findings
 
+- Preserve earlier macOS Program recordings when successive takes use the same folder, prefix and format. [#1366](https://github.com/iamfatness/CoreVideoPro/issues/1366)
+
 - [#1088](https://github.com/iamfatness/CoreVideoPro/issues/1088): WinUI adapter conformance has a stale nameplate golden and Windows CI skips the test without a built show engine.
 
 - (not filed): Program snapshot. The Program monitor menu (P6) omits Snapshot because no still-capture path exists in the shell or core; add the capture path, then the menu item. Owner decides whether to file.
