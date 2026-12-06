@@ -1053,6 +1053,7 @@ final class AppModel: ObservableObject {
     var cameraExtensionQueryTimeout: TimeInterval = 5
     private var cameraExtensionQueryToken: UUID?
     private var cameraExtensionInstallsToken: UUID?
+    private var cameraExtensionChangeToken: UUID?
     /// A NEW process's CoreMediaIO view of our camera device (registered? in
     /// use?), never this process's own: see FreshProcessCameraDeviceProbe.
     /// Tests swap in FakeCameraDeviceProbe. A read blocks until that process
@@ -1706,13 +1707,21 @@ final class AppModel: ObservableObject {
     /// label reads "off" whenever the intent is off.
     func removeVirtualCamera() {
         cameraExtensionQueryToken = nil
+        cameraRegistrationToken = nil
+        let token = UUID()
+        cameraExtensionChangeToken = token
+        // Removal supersedes any activation that was holding the producer off.
+        virtualCameraRefusalRearmPending = false
+        virtualCameraPausedForUpdate = false
+        virtualCameraHeldForLaunch = false
+        cameraUpdateInProgress = false
         virtualCameraRemovalStatus = nil
         var next = virtualCamera
         next.enabled = false
         applyVirtualCamera(next)
         cameraExtension.deactivate { [weak self] state in
             Task { @MainActor in
-                guard let self else { return }
+                guard let self, self.cameraExtensionChangeToken == token else { return }
                 // A removal that needs a restart says so in
                 // virtualCameraRemovalStatus; the state must not read as an
                 // unfinished UPDATE ("Restart your Mac to finish updating").
@@ -2361,13 +2370,18 @@ final class AppModel: ObservableObject {
 
     private func activateCameraExtension() {
         cameraExtensionQueryToken = nil  // an activation outranks any pending query
+        let token = UUID()
+        cameraExtensionChangeToken = token
         // Re-checked at the moment macOS offers the replacement (main queue).
         let inUse: () -> Bool = { [weak self] in
-            MainActor.assumeIsolated { self?.cameraInUseNow() ?? false }
+            MainActor.assumeIsolated {
+                guard let self, self.cameraExtensionChangeToken == token else { return true }
+                return self.cameraInUseNow()
+            }
         }
         cameraExtension.activate(deferringReplacementWhile: inUse) { [weak self] state in
             Task { @MainActor in
-                guard let self else { return }
+                guard let self, self.cameraExtensionChangeToken == token else { return }
                 self.setCameraExtensionState(state)
                 // An already-refused producer stays paused through approval.
                 // That OS request can still complete and register the new provider.

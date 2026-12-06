@@ -27,6 +27,7 @@ extension ShellTests {
             ("vcam-update/approval-defers-refused-producer", {
                 testActivationRearmsRefusedProducer(needsApproval: true)
             }),
+            ("vcam-update/removal-supersedes-pending-approval", testRemovalSupersedesPendingApproval),
             ("vcam-update/update-button-pauses-our-output", testUpdateCameraButtonPausesOurOutputThenReplaces),
             ("vcam-update/update-button-race-never-resumes-mid-swap", testUpdateCameraNeverResumesOurOutputMidSwap),
             ("vcam-update/launch-holds-our-output-until-the-swap", testLaunchHoldsOurOutputUntilTheSwap),
@@ -262,6 +263,69 @@ extension ShellTests {
         expectEqual(log.ons, [false, true], "the old producer refusal gets a new probe")
         expectEqual(model.virtualCamera.enabled, true, "the saved intent stays enabled")
         model.stopTimersForTesting()
+    }
+
+    @MainActor
+    static func testRemovalSupersedesPendingApproval() {
+        final class PendingActivation: CameraExtensionActivating {
+            let installed: CameraExtensionInstall
+            var activations: [(CameraExtensionState) -> Void] = []
+
+            init(installed: CameraExtensionInstall) { self.installed = installed }
+            func query(_ done: @escaping (CameraExtensionState) -> Void) { done(.notInstalled) }
+            func installs(_ done: @escaping ([CameraExtensionInstall]?) -> Void) { done([installed]) }
+            func activate(_ update: @escaping (CameraExtensionState) -> Void) {
+                activations.append(update)
+                update(.activating)
+            }
+            func deactivate(_ update: @escaping (CameraExtensionState) -> Void) { update(.notInstalled) }
+        }
+
+        let model = AppModel()
+        let fake = PendingActivation(installed: olderInstall)
+        let probe = FakeCameraDeviceProbe(ourDevice(running: true))
+        let log = WireLog()
+        model.cameraExtension = fake
+        model.cameraDeviceProbe = probe
+        model.cameraExtensionOptedIn = true
+        model.virtualCamera = PersistedVirtualCamera(enabled: true)
+        wire(model, probe, log)
+        defer { model.stopTimersForTesting() }
+
+        model.startCameraExtensionAtLaunch()
+        settleCamera(model)
+        expectEqual(model.cameraExtensionState, .updateReady, "the other app initially holds the device")
+        probe.releaseAfterReads = 0
+        probe.wire(on: false)
+        probe.status.runningSomewhere = false
+        var refusal = VirtualCameraReadModel()
+        refusal.status = "failed"
+        refusal.warning = VirtualCameraPresentation.producerRefusedPrefix
+        model.virtualCameraCore = refusal
+
+        model.retryCameraUpdateIfFree()
+        settle(until: { fake.activations.count == 1 })
+        guard let oldActivation = fake.activations.first else {
+            expect(false, "the free camera submits the replacement")
+            return
+        }
+        oldActivation(.needsApproval)
+        settle(until: { model.cameraExtensionState == .needsApproval })
+        expect(model.virtualCameraPausedForUpdate, "the refused producer stays paused while approval is pending")
+
+        log.sent.removeAll()
+        model.removeVirtualCamera()
+        settle(until: { model.cameraExtensionState == .notInstalled })
+        expectEqual(log.ons, [false], "removal sends off once")
+        expectEqual(model.virtualCamera.enabled, false, "removal clears the saved on intent")
+
+        model.setVirtualCamera(enabled: true)
+        settle(until: { fake.activations.count == 2 }, limit: 0.25)
+        expectEqual(fake.activations.count, 2, "On submits a fresh activation after removal")
+        expectEqual(log.ons, [false, true], "On no longer inherits the removed request's pause")
+        oldActivation(.active)
+        settle(until: { model.cameraExtensionState == .active }, limit: 0.25)
+        expectEqual(model.cameraExtensionState, .activating, "the old result cannot complete the new request")
     }
 
     /// The production path of the button: our output is streaming (the HAL
