@@ -156,6 +156,9 @@ public sealed partial class MediaAssetPreviewHost : UserControl
             _loadedImagePath = null;
             ImagePreview.Source = null;
             _player ??= new MediaPlayer();
+            // Picture-only: the engine owns every clip's sound through its strip (fader law). An unmuted preview
+            // plays the file straight to the Windows default device, unsynced and outside any fader.
+            _player.IsMuted = true;
             _player.IsLoopingEnabled = IsLooping;
             _player.MediaEnded -= OnMediaEnded;
             _player.MediaEnded += OnMediaEnded;

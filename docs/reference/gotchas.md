@@ -637,3 +637,9 @@ _Moved verbatim from `CLAUDE.md` (#737). Paths are relative to the repo root._
   are put back from the saved row (`KeepBindings`, `GraphicsTileNamesEdits.Keep`,
   `GraphicsDesignWorkflow.PlaylistRow`). `GraphicsEditRoundTripTests` drives every row kind through
   every operator edit path; add a kind or a path there when you add one.
+- **Shell media previews are picture-only.** The engine owns every clip's sound through its strip
+  (fader law). `MediaAssetPreviewHost` (Media page, tiles, scene canvas, scene preview, video surface)
+  plays files through a WinRT `MediaPlayer`; unmuted, it sent the clip straight to the Windows default
+  device, unsynced and outside any fader (owner heard a Media-page clip on PC sound, 2026-12-06). It
+  sets `IsMuted = true`; `ShellMediaPlayersAreMutedTests` fails any shell file that creates a
+  `MediaPlayer` without muting it.
