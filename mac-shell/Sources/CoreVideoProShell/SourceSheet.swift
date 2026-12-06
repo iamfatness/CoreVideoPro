@@ -133,7 +133,7 @@ final class SourceThumbnailTicker {
     func add(_ view: SourceThumbnailNSView) {
         views.add(view)
         if timer == nil {
-            timer = Timer.scheduledTimer(withTimeInterval: 1.0 / 15.0, repeats: true) { _ in
+            timer = Timer.scheduledForOperatorUpdates(withTimeInterval: 1.0 / 15.0) { _ in
                 MainActor.assumeIsolated { SourceThumbnailTicker.shared.fire() }
             }
         }
