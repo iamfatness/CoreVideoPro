@@ -1193,6 +1193,8 @@ void ZoomEngineRuntime::applyEvent(const ZoomEngineEvent& event, std::optional<s
     // Disconnecting/Ended callbacks carry no attempt ID. Publish their empty
     // roster now and retire this helper before they can erase the SDK verdict.
     state_.apply({ZoomEngineEventKind::Left});
+  }
+  if (rejectedJoin || (waiting && event.kind == ZoomEngineEventKind::Left)) {
     acceptJoinEvents_ = false;
     restartBeforeJoin_ = true;
   }
@@ -1413,10 +1415,7 @@ void ZoomEngineRuntime::senderLoop() {
     // in-flight write fail rather than hang.
     const bool sent = process->sendLine(item.line);
     if (!sent) {
-      std::lock_guard<EngineMutex> lock(mutex_);
-      if (item.generation == processGeneration_) {
-        state_.apply({ZoomEngineEventKind::Error, "error", "", item.context, process->lastError()});
-      }
+      applyEvent({ZoomEngineEventKind::Error, "error", "", item.context, process->lastError()}, item.generation);
     }
   }
 }

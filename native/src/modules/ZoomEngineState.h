@@ -169,6 +169,9 @@ class ZoomEngineRuntimeState {
 
   std::string meetingState_ = "idle";
   bool authoritativeRoster_ = false;
+  // Both helpers advance meeting_generation when they attach a roster after
+  // admission. Higher revisions from the previous attachment are still stale.
+  bool awaitingReadmissionRoster_ = false;
   bool sdkAuthenticated_ = false;
   bool rawMediaActive_ = false;
   std::uint32_t activeSpeakerId_ = 0;

@@ -54,7 +54,10 @@ void ZoomEngineRuntimeState::apply(const ZoomEngineEvent& event, std::uint64_t n
       break;
     case ZoomEngineEventKind::Joined:
       // The SDK's first roster after admission starts a new meeting generation.
-      if (meetingState_ == "waiting_room") ++rosterRevision_;
+      if (meetingState_ == "waiting_room") {
+        ++rosterRevision_;
+        awaitingReadmissionRoster_ = meetingGeneration_ != 0;
+      }
       sdkEvidence_.reset();
       meetingState_ = "in-meeting";
       events_.emplace_back("Zoom meeting joined.");
@@ -73,8 +76,8 @@ void ZoomEngineRuntimeState::apply(const ZoomEngineEvent& event, std::uint64_t n
     case ZoomEngineEventKind::Error:
       // A mid-meeting error (e.g. raw_media_start_failed while the record
       // privilege is pending) is a WARNING — demoting meetingState_ made the
-      // shell read "not in a meeting" while live. Only pre-join errors are
-      // join failures. A lost helper/IPC connection is fatal even mid-meeting.
+      // shell read "not in a meeting" while live. Media warnings can also
+      // arrive in the lobby and must leave the admission attempt active.
       if (event.stage == "engine_disconnected") {
         authoritativeRoster_ = false;
         meetingState_ = "error";
@@ -83,7 +86,8 @@ void ZoomEngineRuntimeState::apply(const ZoomEngineEvent& event, std::uint64_t n
         activeSpeakerId_ = 0;
         screenShareParticipantId_ = 0;
         shareGeneration_ = 0;
-      } else if (meetingState_ != "in-meeting") {
+      } else if (meetingState_ != "in-meeting" &&
+                 (meetingState_ != "waiting_room" || isJoinFailure(event))) {
         meetingState_ = "error";
       }
       // #475: a join_failed reason is wire vocabulary. Operators read this.
@@ -95,10 +99,11 @@ void ZoomEngineRuntimeState::apply(const ZoomEngineEvent& event, std::uint64_t n
       if (event.meetingGeneration != 0 && event.rosterRevision != 0) {
         if (event.meetingGeneration < meetingGeneration_ ||
             (event.meetingGeneration == meetingGeneration_ &&
-             event.rosterRevision <= rosterRevision_)) {
+             (awaitingReadmissionRoster_ || event.rosterRevision <= rosterRevision_))) {
           break;
         }
         if (event.meetingGeneration != meetingGeneration_) {
+          awaitingReadmissionRoster_ = false;
           if (meetingGeneration_ != 0) sdkEvidence_.reset();
           subscriptionStats_.clear();
           speakerDirector_.reset();
@@ -372,7 +377,9 @@ bool ZoomEngineRuntimeState::isJoinTimeoutWarning(const std::string& warning) {
 bool ZoomEngineRuntimeState::isJoinFailure(const ZoomEngineEvent& event) {
   return event.kind == ZoomEngineEventKind::AuthFail ||
       (event.kind == ZoomEngineEventKind::Error &&
-       (event.message.starts_with("meeting_failed") || event.message.starts_with("join_failed")));
+       (event.stage == "join" || event.stage == "init" || event.message == "identity_expired" ||
+        event.message == "invalid_meeting_id" || event.message.starts_with("meeting_failed") ||
+        event.message.starts_with("join_failed")));
 }
 
 bool ZoomEngineRuntimeState::applyLateJoinFailure(const ZoomEngineEvent& event) {
@@ -399,6 +406,7 @@ void ZoomEngineRuntimeState::clearMeetingRoster() {
 }
 
 void ZoomEngineRuntimeState::reset() {
+  awaitingReadmissionRoster_ = false;
   authoritativeRoster_ = false;
   sdkEvidence_.reset();
   meetingState_ = "idle";

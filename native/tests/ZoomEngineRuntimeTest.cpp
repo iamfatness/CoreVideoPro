@@ -1610,6 +1610,98 @@ TEST(ZoomEngineRuntime, WaitingRoomAnswersJoinAndAdmitsAfterTheJoinDeadline) {
   unsetEnv("COREVIDEO_ZOOM_JOIN_WAIT_MS");
 }
 
+TEST(ZoomEngineRuntime, WaitingRoomMediaWarningKeepsStaleRosterAndFramesOutsideUntilAdmission) {
+  using namespace corevideo::modules;
+  setEnv("COREVIDEO_ZOOM_ENGINE_PATH", "C:/fake/corevideo-zoom-engine.exe");
+  ZoomEngineRuntime runtime;
+  unsetEnv("COREVIDEO_ZOOM_ENGINE_PATH");
+  runtime.installEngineProcessForTest(std::make_shared<FakeZoomEngineProcessClient>());
+  const auto emit = [&](const char* line) { runtime.applyEngineEventForTest(parseZoomEngineEvent(line).value()); };
+  emit(R"({"cmd":"waiting_room"})");
+  emit(R"({"cmd":"error","msg":"raw_media_start_failed","reason":"not_in_meeting"})");
+  emit(R"({"cmd":"participants","meeting_generation":1,"roster_revision":4,"participants":[{"id":42}]})");
+  emit(R"({"cmd":"frame","participant_id":42,"source_uuid":"participant-video-42-camera","w":4,"h":4,"byte_len":24})");
+  const auto waiting = runtime.snapshot();
+  EXPECT_EQ(waiting.getString("meetingState"), "waiting_room");
+  ASSERT_TRUE(waiting.get("warnings") != nullptr);
+  EXPECT_EQ(waiting.get("warnings")->asArray().back().asString(), "raw_media_start_failed");
+  EXPECT_TRUE(waiting.get("participants")->asArray().empty());
+  EXPECT_FALSE(ZoomEngineRuntimeTestAccess::hasVideoCaches(runtime, "participant-video-42-camera", 42));
+  emit(R"({"cmd":"joined"})");
+  emit(R"({"cmd":"participants","meeting_generation":1,"roster_revision":1,"participants":[{"id":43}]})");
+  const auto admitted = runtime.snapshot();
+  EXPECT_EQ(admitted.getString("meetingState"), "in_meeting");
+  ASSERT_EQ(admitted.get("participants")->asArray().size(), 1u);
+  EXPECT_EQ(admitted.get("participants")->asArray().front().getString("userId"), "43");
+}
+
+TEST(ZoomEngineRuntime, WaitingRoomRejectionAuthenticationFailureAndHelperLossAreTerminal) {
+  using namespace corevideo::modules;
+  for (const auto* verdict : {R"({"cmd":"error","msg":"meeting_failed","reason":"MEETING_FAIL_PASSWORD_ERR"})",
+                              R"({"cmd":"auth_fail","stage":"sdk_auth"})",
+                              R"({"cmd":"error","msg":"identity_expired"})", ""}) {
+    setEnv("COREVIDEO_ZOOM_ENGINE_PATH", "C:/fake/corevideo-zoom-engine.exe");
+    ZoomEngineRuntime runtime;
+    unsetEnv("COREVIDEO_ZOOM_ENGINE_PATH");
+    auto fake = std::make_shared<FakeZoomEngineProcessClient>();
+    runtime.installEngineProcessForTest(fake);
+    runtime.applyEngineEventForTest({ZoomEngineEventKind::WaitingRoom});
+    if (*verdict) {
+      runtime.applyEngineEventForTest(parseZoomEngineEvent(verdict).value());
+    } else {
+      fake->setRunning(false);
+      ZoomEngineRuntimeTestAccess::runReader(runtime);
+    }
+    runtime.applyEngineEventForTest({ZoomEngineEventKind::Joined});
+    EXPECT_EQ(runtime.snapshot().getString("meetingState"), "error");
+  }
+}
+
+TEST(ZoomEngineRuntime, HostEndingTheWaitingSessionFencesLateAdmission) {
+  using namespace corevideo::modules;
+  setEnv("COREVIDEO_ZOOM_ENGINE_PATH", "C:/fake/corevideo-zoom-engine.exe");
+  ZoomEngineRuntime runtime;
+  unsetEnv("COREVIDEO_ZOOM_ENGINE_PATH");
+  runtime.applyEngineEventForTest({ZoomEngineEventKind::WaitingRoom});
+  runtime.applyEngineEventForTest({ZoomEngineEventKind::Left});
+  runtime.applyEngineEventForTest({ZoomEngineEventKind::Joined});
+  EXPECT_EQ(runtime.snapshot().getString("meetingState"), "idle");
+}
+
+TEST(ZoomEngineRuntime, LegacyUnversionedRosterStillWorksAfterReadmission) {
+  using namespace corevideo::modules;
+  setEnv("COREVIDEO_ZOOM_ENGINE_PATH", "C:/fake/corevideo-zoom-engine.exe");
+  ZoomEngineRuntime runtime;
+  unsetEnv("COREVIDEO_ZOOM_ENGINE_PATH");
+  const auto emit = [&](const char* line) { runtime.applyEngineEventForTest(parseZoomEngineEvent(line).value()); };
+  emit(R"({"cmd":"joined"})");
+  emit(R"({"cmd":"participants","participants":[{"id":42}]})");
+  emit(R"({"cmd":"waiting_room"})");
+  emit(R"({"cmd":"joined"})");
+  emit(R"({"cmd":"participants","participants":[{"id":43}]})");
+  const auto admitted = runtime.snapshot();
+  ASSERT_EQ(admitted.get("participants")->asArray().size(), 1u);
+  EXPECT_EQ(admitted.get("participants")->asArray().front().getString("userId"), "43");
+}
+
+TEST(ZoomEngineRuntime, ReadmissionRequiresANewerVersionedRosterGeneration) {
+  using namespace corevideo::modules;
+  setEnv("COREVIDEO_ZOOM_ENGINE_PATH", "C:/fake/corevideo-zoom-engine.exe");
+  ZoomEngineRuntime runtime;
+  unsetEnv("COREVIDEO_ZOOM_ENGINE_PATH");
+  const auto emit = [&](const char* line) { runtime.applyEngineEventForTest(parseZoomEngineEvent(line).value()); };
+  emit(R"({"cmd":"joined"})");
+  emit(R"({"cmd":"participants","meeting_generation":1,"roster_revision":4,"participants":[{"id":42}]})");
+  emit(R"({"cmd":"waiting_room"})");
+  emit(R"({"cmd":"joined"})");
+  emit(R"({"cmd":"participants","meeting_generation":1,"roster_revision":9,"participants":[{"id":42}]})");
+  EXPECT_TRUE(runtime.snapshot().get("participants")->asArray().empty());
+  emit(R"({"cmd":"participants","meeting_generation":2,"roster_revision":1,"participants":[{"id":43}]})");
+  const auto admitted = runtime.snapshot();
+  ASSERT_EQ(admitted.get("participants")->asArray().size(), 1u);
+  EXPECT_EQ(admitted.get("participants")->asArray().front().getString("userId"), "43");
+}
+
 TEST(ZoomEngineRuntime, CancellingOrReplacingWaitingJoinFencesStaleAdmission) {
   using namespace corevideo::modules;
   setEnv("COREVIDEO_ZOOM_ENGINE_PATH", "C:/missing/corevideo-zoom-engine.exe");
