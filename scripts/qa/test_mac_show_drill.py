@@ -2,6 +2,7 @@ import importlib.util
 from pathlib import Path
 import subprocess
 import sys
+import time
 import unittest
 from unittest.mock import patch
 
@@ -25,6 +26,9 @@ for line in sys.stdin:
     if late_id is not None:
         print(json.dumps({"id": late_id, "snapshot": {"marker": "late reply"}}), flush=True)
         late_id = None
+    if request["type"] == "flush-late":
+        print(json.dumps({"type": "late-flushed"}), flush=True)
+        continue
     response = {"id": request["id"], "snapshot": {
         "payload": "x" * 330000,
         "nativeDiagnostics": {"logDropped": 7},
@@ -64,3 +68,23 @@ class DrillReplyLifetimeTests(unittest.TestCase):
         self.assertFalse(self.core.request_evidence[1]["timedOut"])
         self.assertEqual(len(self.core.responses), 0)
         self.assertEqual(len(self.core.response_times), 0)
+
+    def test_reply_arriving_during_timeout_reporting_has_no_reader_timing(self):
+        observe_request = self.core._observe_request
+
+        def report_after_late_reply(*args):
+            self.core.proc.stdin.write('{"type":"flush-late"}\n')
+            self.core.proc.stdin.flush()
+            deadline = time.monotonic() + 2
+            while not self.core.events and time.monotonic() < deadline:
+                time.sleep(0.001)
+            self.assertEqual(self.core.events[-1]["type"], "late-flushed")
+            observe_request(*args)
+
+        with patch.object(self.core, "_observe_request", side_effect=report_after_late_reply):
+            self.assertIsNone(self.core.request({"type": "late"}, timeout=0))
+        observed = self.core.request_evidence[0]
+        self.assertTrue(observed["timedOut"])
+        self.assertIsNone(observed["readerReceivedMs"])
+        self.assertIsNone(observed["readerParseMs"])
+        self.assertIsNone(observed["callerAfterReaderMs"])

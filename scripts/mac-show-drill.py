@@ -200,8 +200,6 @@ class Core:
                     self._observe_request(rid, body, step, started, finished, diagnostic_start, False)
                     return response
                 time.sleep(0.001)
-            self._observe_request(rid, body, step, started, time.monotonic(), diagnostic_start, True)
-            return None
         finally:
             # The evidence keeps phase timings and counters. Once the caller
             # has the reply, retaining its entire snapshot only adds GC work.
@@ -209,6 +207,8 @@ class Core:
                 self.pending_reply_id = None
                 self.responses.pop(rid, None)
                 self.response_times.pop(rid, None)
+        self._observe_request(rid, body, step, started, time.monotonic(), diagnostic_start, True)
+        return None
 
     def _observe_request(self, rid, body, step, started, finished, diagnostic_start, timed_out):
         if len(self.request_evidence) >= 4096:
