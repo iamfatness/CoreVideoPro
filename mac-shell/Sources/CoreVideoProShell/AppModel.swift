@@ -2530,8 +2530,8 @@ final class AppModel: ObservableObject {
         // an unbounded sync backlog). Status/meters are fine at 2Hz; the
         // program surface rides push events.
         // The meter-age policy allows exactly this period (AudioObservationPolicy).
-        syncTimer = Timer.scheduledTimer(
-            withTimeInterval: AudioObservationPolicy.snapshotPollInterval, repeats: true
+        syncTimer = Timer.scheduledForOperatorUpdates(
+            withTimeInterval: AudioObservationPolicy.snapshotPollInterval
         ) { [weak self] _ in
             guard let self else { return }
             Task { @MainActor in await self.syncTick() }
@@ -2550,16 +2550,18 @@ final class AppModel: ObservableObject {
     // ── ticks ────────────────────────────────────────────────────────────────
 
     private func syncTick() async {
-        guard let bridge else { return }
+        guard let bridge, !quitFinishing else { return }
         let commands: [JSONObject] = []
         let requestSeq = issueSnapshotRequest()
         do {
             let response = try await bridge.request([
                 "type": "media-core-sync", "elapsedMs": elapsedMs(), "commands": commands,
             ])
+            guard !quitFinishing else { return }
             applySnapshot(response["snapshot"] as? JSONObject ?? [:], requestSeq: requestSeq)
             statusDetail = ""  // a recovered core clears the transient error
         } catch {
+            guard !quitFinishing else { return }
             statusDetail = error.localizedDescription
         }
     }
@@ -3662,7 +3664,7 @@ final class AppModel: ObservableObject {
         let visible = selectedTab == .sources
         sourcePreviewDemand.tabVisible(visible)
         if visible, sourcePreviewDemandTimer == nil {
-            sourcePreviewDemandTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+            sourcePreviewDemandTimer = Timer.scheduledForOperatorUpdates(withTimeInterval: 1) { [weak self] _ in
                 MainActor.assumeIsolated { self?.sourcePreviewDemand.tick() }
             }
         } else if !visible {
@@ -8234,8 +8236,8 @@ final class AppModel: ObservableObject {
                     // A missing or exited core can write nothing more: terminal
                     // (Windows treats core exit as the end of the wait).
                     if self.quitCoreGone { return true }
-                    // Poll a snapshot directly. The 0.5 s syncTimer is default-mode
-                    // only and does not fire while AppKit holds a .terminateLater.
+                    // Quit owns its snapshot polls so each one uses the remaining
+                    // stop budget and measures progress after the Stop acknowledgment.
                     do {
                         let response = try await self.quitRequest(
                             ["type": "media-core-sync", "elapsedMs": self.elapsedMs(),

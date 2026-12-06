@@ -3,6 +3,7 @@
 // here asserts a SwiftUI view.
 
 import AppKit
+import CoreFoundation
 import Foundation
 
 extension ShellTests {
@@ -10,6 +11,7 @@ extension ShellTests {
     @MainActor
     static var menuMonitorCases: [(String, () -> Void)] {
         [
+            ("menu-monitor/operator-timer-continues-while-tracking", testOperatorTimerContinuesWhileTracking),
             ("menu-monitor/preview-surface-replacement", testPreviewSurfaceReplacement),
             ("menu-monitor/hit-test-geometry", testMonitorHitGeometry),
             ("menu-monitor/hit-test-pop-out-aspect", testMonitorHitPopoutAspect),
@@ -40,6 +42,24 @@ extension ShellTests {
             ("menu-monitor/r2-pop-out-clock-on-the-picture", testR2ClockOnPicture),
             ("menu-monitor/r2-rename-and-grade-follow-the-source", testR2RenameGradeFollowSource),
         ]
+    }
+
+    @MainActor
+    private static func testOperatorTimerContinuesWhileTracking() {
+        // A headless shell test has no open menu to register AppKit's tracking mode.
+        let trackingMode = RunLoop.Mode.eventTracking
+        CFRunLoopAddCommonMode(CFRunLoopGetMain(), CFRunLoopMode(trackingMode.rawValue as CFString))
+        let ticks = Box<Int>()
+        ticks.value = 0
+        let timer = Timer.scheduledForOperatorUpdates(withTimeInterval: 0.01) { _ in
+            ticks.value = (ticks.value ?? 0) + 1
+        }
+        defer { timer.invalidate() }
+        let deadline = Date().addingTimeInterval(0.25)
+        while (ticks.value ?? 0) == 0 && Date() < deadline {
+            _ = RunLoop.main.run(mode: trackingMode, before: deadline)
+        }
+        expect((ticks.value ?? 0) > 0, "operator updates keep running while AppKit tracks a menu")
     }
 
     @MainActor
