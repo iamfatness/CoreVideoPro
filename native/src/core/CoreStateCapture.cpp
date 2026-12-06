@@ -450,10 +450,6 @@ int clampInt(int value, int minValue, int maxValue) {
   return std::max(minValue, std::min(maxValue, value));
 }
 
-double clampDouble(double value, double minValue, double maxValue) {
-  return std::max(minValue, std::min(maxValue, value));
-}
-
 std::string audioStatusFor(bool muted, int gainDb) {
   if (muted) return "muted";
   if (gainDb > 0) return "boosting";
