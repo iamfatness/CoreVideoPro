@@ -230,7 +230,7 @@ TEST(VcamHelperRespawnPolicy, AConnectionLostAtOnceAfterALongAbsenceStaysOnTheSl
 
 TEST(VcamHelperRespawnPolicy, WarningsAreClassifiedByTheirCameraPrefix) {
   EXPECT_EQ(classifyVcamHelperWarning("CAMERA_EXTENSION_NOT_FOUND: x"), VcamHelperOutcome::CameraUnreachable);
-  EXPECT_EQ(classifyVcamHelperWarning("CAMERA_PRODUCER_REFUSED: x"), VcamHelperOutcome::CameraUnreachable);
+  EXPECT_EQ(classifyVcamHelperWarning("CAMERA_PRODUCER_REFUSED: x"), VcamHelperOutcome::ProducerRefused);
   EXPECT_EQ(classifyVcamHelperWarning("CAMERA_SINK_FAILED: x"), VcamHelperOutcome::CameraUnreachable);
   EXPECT_EQ(classifyVcamHelperWarning("CAMERA_EXTENSION_LOST: x"), VcamHelperOutcome::CameraUnreachable);
   // Unknown is a helper failure: it must reach give-up, not retry silently forever.

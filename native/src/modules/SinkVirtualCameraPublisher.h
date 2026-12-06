@@ -34,7 +34,7 @@ inline bool shouldLogRepeatedSinkConnectFailure(std::uint64_t consecutiveFailure
 // client gets when the extension's authorizedToStartStream says no (measured
 // live 2026-11-15: every "producer pid N denied" in the extension's auth log
 // paired with -4 here). The reason itself is only in the extension's log, so
-// the warning says what to do. CAMERA_-prefixed: the 1 s retry continues.
+// the warning explains how to recover so the publisher can stop retrying.
 inline std::string sinkStartStreamWarning(std::int32_t status) {
   if (status == -4) {
     return "CAMERA_PRODUCER_REFUSED: CoreVideo Pro Camera refused this copy of CoreVideo Pro. "

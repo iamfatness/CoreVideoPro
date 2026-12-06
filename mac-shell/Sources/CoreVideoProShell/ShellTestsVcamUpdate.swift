@@ -23,6 +23,10 @@ extension ShellTests {
             ("vcam-update/in-use-defers-to-update-ready", testInUseUpdateIsDeferredAndNothingSubmitted),
             ("vcam-update/free-camera-replaces", testFreeCameraUpdateReplaces),
             ("vcam-update/update-ready-retries-when-free", testUpdateReadyRetriesWhenTheCameraFrees),
+            ("vcam-update/activation-rearms-refused-producer", testActivationRearmsRefusedProducer),
+            ("vcam-update/approval-defers-refused-producer", {
+                testActivationRearmsRefusedProducer(needsApproval: true)
+            }),
             ("vcam-update/update-button-pauses-our-output", testUpdateCameraButtonPausesOurOutputThenReplaces),
             ("vcam-update/update-button-race-never-resumes-mid-swap", testUpdateCameraNeverResumesOurOutputMidSwap),
             ("vcam-update/launch-holds-our-output-until-the-swap", testLaunchHoldsOurOutputUntilTheSwap),
@@ -224,6 +228,39 @@ extension ShellTests {
         settle(until: { model.cameraExtensionState == .active && !model.cameraExtensionCheckPending }, extra: 0.15)
         expectEqual(fake.calls, ["installs", "activate"], "the other app quit: the retry installs the update once")
         expectEqual(model.cameraExtensionState, .active, "and the update completes")
+        model.stopTimersForTesting()
+    }
+
+    @MainActor
+    static func testActivationRearmsRefusedProducer() {
+        testActivationRearmsRefusedProducer(needsApproval: false)
+    }
+
+    @MainActor
+    static func testActivationRearmsRefusedProducer(needsApproval: Bool) {
+        let script: [CameraExtensionState] = needsApproval ? [.activating, .needsApproval, .active] : [.activating, .active]
+        let (model, fake, probe, log) = launchedModel(
+            installed: [olderInstall], device: ourDevice(running: true), intentOn: true, script: script)
+        expectEqual(model.cameraExtensionState, .updateReady, "an update is waiting")
+        var status = VirtualCameraReadModel()
+        status.status = "failed"
+        status.warning = VirtualCameraPresentation.producerRefusedPrefix
+        model.virtualCameraCore = status
+        model.cameraRegistrationPollInterval = 0.04
+        probe.releaseAfterReads = 0
+        probe.wire(on: false)
+        probe.status.runningSomewhere = false
+        probe.status.version = olderInstall.version
+        expect(!probe.read().runningSomewhere, "the refused producer holds no stream")
+        log.sent.removeAll()
+        model.retryCameraUpdateIfFree()
+        settle(until: { model.cameraExtensionState == .active })
+        expectEqual(fake.calls, ["installs", "activate"], "the free camera gets the update")
+        expectEqual(log.ons, [false], "the old provider is still registered, so the producer must wait")
+        probe.status.version = CameraExtensionPolicy.bundledVersion
+        settle(until: { log.ons.last == true })
+        expectEqual(log.ons, [false, true], "the old producer refusal gets a new probe")
+        expectEqual(model.virtualCamera.enabled, true, "the saved intent stays enabled")
         model.stopTimersForTesting()
     }
 

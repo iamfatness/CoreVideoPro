@@ -1094,6 +1094,7 @@ final class AppModel: ObservableObject {
     /// True only while an operator's Update camera has paused our own output
     /// (the wire says off; the persisted intent is untouched).
     @Published private(set) var virtualCameraPausedForUpdate = false
+    private var virtualCameraRefusalRearmPending = false
     /// An operator's Update camera is running (from the click until the
     /// replacement finishes or the wait gives up). A second click and the 5 s
     /// retry do nothing meanwhile, and the status reads "Updating camera…".
@@ -1687,7 +1688,8 @@ final class AppModel: ObservableObject {
             if cameraExtensionOptedIn != true { cameraExtensionOptedIn = true }
             // .updateReady: the installed copy works, the update waits;
             // .needsReboot: only a restart finishes it. Neither re-submits.
-            if ![.active, .activating, .updateReady, .needsReboot].contains(cameraExtensionState) {
+            if !virtualCameraRefusalRearmPending,
+               ![.active, .activating, .updateReady, .needsReboot].contains(cameraExtensionState) {
                 activateCameraExtension()
             }
         }
@@ -2069,12 +2071,19 @@ final class AppModel: ObservableObject {
 
     /// CameraExtensionPolicy.inUse over a device reading and our own intent.
     func cameraInUse(given device: CameraDeviceStatus) -> Bool {
-        // Our output off (or held off): a running device is someone else.
-        if device.runningSomewhere && (!virtualCamera.enabled || virtualCameraHeldForLaunch) {
+        let producerIntent = virtualCamera.enabled && !virtualCameraProducerRefused
+        // A refused producer has no stream. A device that is still running
+        // can belong to another app and continues to block replacement.
+        if device.runningSomewhere && (!producerIntent || virtualCameraHeldForLaunch) {
             cameraUpdateOthersHolding = true
         }
-        return CameraExtensionPolicy.inUse(device: device, intentOn: virtualCamera.enabled,
+        return CameraExtensionPolicy.inUse(device: device, intentOn: producerIntent,
                                            pausedForUpdate: virtualCameraPausedForUpdate || virtualCameraHeldForLaunch)
+    }
+
+    private var virtualCameraProducerRefused: Bool {
+        guard let core = virtualCameraCore, core.status == "failed" else { return false }
+        return core.warning.hasPrefix(VirtualCameraPresentation.producerRefusedPrefix)
     }
 
     private func releaseCameraLaunchHold() {
@@ -2189,6 +2198,7 @@ final class AppModel: ObservableObject {
         if device.isOurs(CameraExtensionPolicy.bundledVersion) {
             cameraRegistrationToken = nil
             ShellLog.write("vcam-ext: device registered (version \(CameraExtensionPolicy.bundledVersion))")
+            if virtualCameraRefusalRearmPending { finishCameraUpdate() }
             return
         }
         if Date() < deadline {
@@ -2198,6 +2208,7 @@ final class AppModel: ObservableObject {
             return
         }
         cameraRegistrationToken = nil
+        if virtualCameraRefusalRearmPending { finishCameraUpdate() }
         ShellLog.write("vcam-ext: no device \(cameraRegistrationTimeout) s after activation; asking what is installed")
         queryCameraExtensionInstalls { [weak self] installs in
             guard let self, self.cameraExtensionState == .active else { return }
@@ -2222,6 +2233,10 @@ final class AppModel: ObservableObject {
             // camera, or another result, may have landed meanwhile).
             guard self.cameraExtensionState == .updateReady, !self.cameraUpdateInProgress, !inUse else { return }
             ShellLog.write("vcam-ext: the camera is free; installing the update")
+            if self.virtualCameraProducerRefused && self.virtualCamera.enabled {
+                self.cameraUpdateInProgress = true
+                self.pauseVirtualCameraForUpdate()
+            }
             self.activateCameraExtension()
         }
     }
@@ -2235,11 +2250,15 @@ final class AppModel: ObservableObject {
         guard cameraExtensionState == .updateReady, !cameraUpdateInProgress else { return }
         cameraUpdateInProgress = true
         ShellLog.write("vcam-ext: Update camera clicked")
-        if virtualCamera.enabled && !virtualCameraPausedForUpdate {
-            virtualCameraPausedForUpdate = true
-            sendVirtualCameraSync()
-        }
+        pauseVirtualCameraForUpdate()
         waitForCameraRelease(until: Date().addingTimeInterval(cameraUpdateReleaseWait))
+    }
+
+    private func pauseVirtualCameraForUpdate() {
+        guard virtualCamera.enabled, !virtualCameraPausedForUpdate else { return }
+        virtualCameraRefusalRearmPending = virtualCameraProducerRefused
+        virtualCameraPausedForUpdate = true
+        sendVirtualCameraSync()
     }
 
     private func waitForCameraRelease(until deadline: Date) {
@@ -2283,7 +2302,14 @@ final class AppModel: ObservableObject {
     }
 
     /// Ends an operator's Update camera: our output resumes, the button returns.
-    private func finishCameraUpdate() {
+    private func finishCameraUpdate(waitForRegistration: Bool = false) {
+        // Activation can return before a new provider replaces the old one.
+        // Starting too early could repeat the refusal and latch retries again.
+        if waitForRegistration && virtualCameraRefusalRearmPending {
+            cameraUpdateInProgress = true
+            return
+        }
+        virtualCameraRefusalRearmPending = false
         cameraUpdateInProgress = false
         resumeVirtualCameraAfterUpdate()
     }
@@ -2343,11 +2369,15 @@ final class AppModel: ObservableObject {
             Task { @MainActor in
                 guard let self else { return }
                 self.setCameraExtensionState(state)
-                // Any result but "still working" ends an Update camera (a
-                // needsApproval included: staying paused gains nothing).
+                // An already-refused producer stays paused through approval.
+                // That OS request can still complete and register the new provider.
                 if state != .activating {
                     self.recordCameraExtensionResult("activation: \(state)")
-                    self.finishCameraUpdate()
+                    if state == .needsApproval && self.virtualCameraRefusalRearmPending {
+                        self.cameraUpdateInProgress = false
+                    } else {
+                        self.finishCameraUpdate(waitForRegistration: state == .active)
+                    }
                     self.releaseCameraLaunchHold()
                 }
             }
@@ -2377,10 +2407,12 @@ final class AppModel: ObservableObject {
 
     private func setCameraExtensionState(_ state: CameraExtensionState) {
         guard state != cameraExtensionState else { return }
+        let leftRegistration = cameraExtensionState == .active && state != .active
         ShellLog.write("vcam-ext: shell state \(cameraExtensionState) -> \(state)")
         cameraExtensionState = state
         if state != .updateReady { cameraUpdateOthersHolding = false }
         updateCameraUpdateTimer()
+        if leftRegistration && virtualCameraRefusalRearmPending { finishCameraUpdate() }
         if state == .active { verifyCameraRegistration() } else { cameraRegistrationToken = nil }
     }
 
