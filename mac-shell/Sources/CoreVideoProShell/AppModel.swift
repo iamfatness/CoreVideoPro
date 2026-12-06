@@ -2664,7 +2664,7 @@ final class AppModel: ObservableObject {
                 recordingStartedAt = Date()
             }
             recordingStatus = nextStatus
-            recordingArtifactPath = recording["artifactPath"] as? String ?? recordingArtifactPath
+            recordingArtifactPath = recording["programPath"] as? String ?? recording["artifactPath"] as? String ?? ""
             // FRAME DROPS. The core has always published these; nothing read
             // them, so a recording could be losing frames with no sign of it
             // anywhere in the operator's view. A dropped frame is a compromised
@@ -2678,6 +2678,8 @@ final class AppModel: ObservableObject {
                 pushWarning("recording: \(warning)")
             }
             recordingWarning = warning
+        } else if snapshot["recording"] is NSNull {
+            recordingArtifactPath = ""
         }
         if let mix = snapshot["audioMixSession"] as? JSONObject {
             let monitorAccepted = monitorControl.observe(mix)
