@@ -71,6 +71,23 @@ test("missing pictures are counted and reported, not hidden", () => {
   assert.equal(verdict.report.missingPictures, 2);
 });
 
+test("strict receiver delivery rejects a single missing picture at a healthy average rate", () => {
+  const delivered = video(60, 20).filter((_, i) => i !== 342);
+  const verdict = judgeStreamTiming({
+    video: delivered, audio: audio(20), fps: 60, requireContinuousVideo: true
+  });
+  assert.ok(verdict.report.picturesPerAudioSecond > 59.9);
+  failed(verdict, /1 missing picture/);
+});
+
+test("strict receiver delivery rejects an abnormally early picture", () => {
+  const delivered = video(60, 20);
+  delivered.splice(342, 0, delivered[342] - 0.002);
+  failed(judgeStreamTiming({
+    video: delivered, audio: audio(20), fps: 60, requireContinuousVideo: true
+  }), /1 short step/);
+});
+
 test("backward timestamps fail", () => {
   const v = video(30, 10);
   [v[50], v[51]] = [v[51], v[50]];

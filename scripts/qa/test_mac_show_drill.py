@@ -13,6 +13,25 @@ spec = importlib.util.spec_from_file_location(
 drill = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(drill)
 
+
+class StrictTilesTrafficTests(unittest.TestCase):
+    def test_takes_alternate_distinct_tiles_without_removing_sources(self):
+        members = ["zoom:101", "zoom:102"]
+        traffic = drill.StrictTilesTraffic(members, "rounded-glow")
+        initial = traffic.scene("set-preview-scene", traffic.preview)
+        first = traffic.take(10)
+        self.assertEqual(first[0]["operationId"], "drill-take-10")
+        self.assertEqual([row["type"] for row in first],
+                         ["begin-take-transition", "load-scene-graph", "set-preview-scene"])
+        self.assertEqual(first[1]["tiles"], initial["tiles"])
+        self.assertNotEqual(first[1]["tiles"]["style"], first[2]["tiles"]["style"])
+        self.assertEqual(first[1]["tiles"]["members"], members)
+        self.assertEqual(first[2]["tiles"]["members"], members)
+        second = traffic.take(20)
+        self.assertEqual(second[1]["sceneId"], first[2]["sceneId"])
+        self.assertEqual(second[2]["sceneId"], first[1]["sceneId"])
+
+
 FAKE_CORE = """
 import json
 import sys

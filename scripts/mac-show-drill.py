@@ -25,6 +25,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 
@@ -382,7 +383,7 @@ class SrtStreamReceiver:
         return any(line.strip() == "srt" for line in out.splitlines())
 
     @classmethod
-    def prepare(cls, args):
+    def prepare(cls, args, folder):
         """A ready receiver, or the sentence saying why there is none."""
         sender_dir = args.stream_ffmpeg_bin_dir or os.environ.get("COREVIDEO_FFMPEG_BIN_DIR")
         if not sender_dir or not os.path.isfile(os.path.join(sender_dir, "ffmpeg" + _EXE)):
@@ -393,8 +394,6 @@ class SrtStreamReceiver:
         receiver = next((c for c in candidates if c and os.path.isfile(c) and cls.has_srt(c)), None)
         if not receiver:
             return "--stream-srt found no ffmpeg built with the srt protocol to receive with"
-        folder = os.path.join(REPO, "artifacts", "show-drill")
-        os.makedirs(folder, exist_ok=True)
         stream = cls(args.stream_srt, receiver, sender_dir, folder)
         stream.listen(args.seconds)
         # Every early `return 1` in main() must not leave a listener running.
@@ -407,7 +406,7 @@ class SrtStreamReceiver:
         under load) would find nobody listening. Re-arm the listener after
         every exit, one capture file per connection; the verdict reports how
         many connections there were and judges the longest."""
-        url = (f"srt://0.0.0.0:{self.port}?mode=listener&transtype=live"
+        url = (f"srt://127.0.0.1:{self.port}?mode=listener&transtype=live"
                f"&listen_timeout={int((seconds + 60) * 1_000_000)}")
 
         def serve():
@@ -432,7 +431,7 @@ class SrtStreamReceiver:
         print(f"STREAM SRT listener on :{self.port} ({self.receiver}) -> {self.stem}-N.ts")
 
     def start_command(self, destinations):
-        self.started_at = self.started_at or time.time()
+        self.started_at = self.started_at or time.monotonic()
         return {"type": "start-program-output", "destinations": destinations,
                 "isoSourceIds": [], "isoParticipantIds": [],
                 "destinationSettings": [{
@@ -456,7 +455,7 @@ class SrtStreamReceiver:
         if self.watcher:
             self.watcher.join(timeout=15)
 
-    def verdict(self, snapshot, core_stderr):
+    def verdict(self, snapshot, core_stderr, expected_end=None):
         """Failures for the received stream; prints the evidence either way."""
         failures = []
         starts = sum(1 for line in core_stderr if "destination=srt mux-input=" in line)
@@ -474,6 +473,8 @@ class SrtStreamReceiver:
         if not captured:
             failures.append(f"--stream-srt: the receiver got nothing (last listener error: {self.last_error})")
             return failures
+        if expected_end is not None and len(captured) != 1:
+            failures.append(f"--strict-output-delivery: receiver used {len(captured)} connections")
         self.path = max(captured, key=os.path.getsize)
         ffprobe = shutil.which("ffprobe") or os.path.join(os.path.dirname(self.receiver), "ffprobe" + _EXE)
         try:
@@ -499,7 +500,31 @@ class SrtStreamReceiver:
             failures.append(f"--stream-srt: received {video.get('width')}x{video.get('height')}, not 1920x1080")
         if fps < self.MIN_FPS:
             failures.append(f"--stream-srt: received {fps:.1f} fps, below {self.MIN_FPS:.0f}")
+        if expected_end is not None:
+            failures.extend(check_delivered_media(self.path, ffprobe, self.receiver,
+                                                  expected_end - self.started_at, "srt"))
         return failures
+
+
+def check_delivered_media(path, ffprobe, ffmpeg, seconds, destination):
+    failures = []
+    judge = os.path.join(REPO, "scripts", "qa", "check-output-timing.mjs")
+    checks = [
+        ("timestamps", ["node", judge, path, ffprobe, str(seconds), destination]),
+        ("decode", [ffmpeg, "-v", "error", "-xerror", "-threads", "2", "-i", path,
+                    "-map", "0:v:0", "-map", "0:a:0", "-f", "null", "-"]),
+    ]
+    for label, command in checks:
+        try:
+            result = subprocess.run(command, capture_output=True, text=True, timeout=120)
+        except (OSError, subprocess.TimeoutExpired) as error:
+            failures.append(f"--strict-output-delivery: could not check {destination} {label}: {error}")
+            continue
+        if result.stdout.strip():
+            print(f"OUTPUT {destination} {label}: {result.stdout.strip()}")
+        if result.returncode != 0:
+            failures.append(f"--strict-output-delivery: {destination} {label}: {result.stderr.strip()[:500]}")
+    return failures
 
 
 def find_ffmpeg(explicit):
@@ -614,6 +639,30 @@ def tiles_wall(scene_id, members, style_name=None):
             "rect": {"x": 0, "y": 0, "w": 1, "h": 1}, "opacity": 1,
             "transparentBackground": False, "members": list(members), "overrides": {},
             "style": style}
+
+
+class StrictTilesTraffic:
+    """Alternate two populated Tiles scenes using the normal Take batch."""
+
+    def __init__(self, members, style):
+        self.members = members
+        self.program, self.preview = "tiles-a", "tiles-b"
+        self.styles = {self.program: style,
+                       self.preview: "rounded-glow" if style == "plain" else "plain"}
+
+    def scene(self, verb, scene_id):
+        return {"type": verb, "sceneId": scene_id, "routes": [],
+                "tiles": tiles_wall(scene_id, self.members, self.styles[scene_id])}
+
+    def take(self, revision):
+        self.program, self.preview = self.preview, self.program
+        return [
+            {"type": "begin-take-transition", "operationId": f"drill-take-{revision}",
+             "revision": revision, "mode": "wipe", "durationMs": 300,
+             "direction": "left-to-right", "dipColor": "#000000"},
+            self.scene("load-scene-graph", self.program),
+            self.scene("set-preview-scene", self.preview),
+        ]
 
 
 def tiles_verdict(snapshot, load):
@@ -864,7 +913,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--seconds", type=float, default=40.0)
     parser.add_argument("--core", default=DEFAULT_CORE)
-    parser.add_argument("--evidence", default=os.path.join(REPO, "artifacts", "show-drill", "command-timing.json"))
+    parser.add_argument("--evidence", help="timing JSON path (default: the drill artifact directory)")
     # The recorded-rate gate measures the MACHINE as much as the code, and a
     # shared CI runner cannot hold 60 Hz: measured on macos-14 across three
     # commits with identical code paths, the COMPOSITOR itself rendered 48.7,
@@ -922,7 +971,20 @@ def main():
     parser.add_argument("--stream-ffmpeg-bin-dir", default=None,
                         help="the bundled LGPL ffmpeg bin dir the core's SENDER runs for --stream-srt "
                              "(default: COREVIDEO_FFMPEG_BIN_DIR). Never Homebrew's GPL build.")
+    parser.add_argument("--strict-output-delivery", action="store_true",
+                        help="record during operator traffic and require one continuously decodable SRT capture")
     args = parser.parse_args()
+    if args.strict_output_delivery and not args.stream_srt:
+        parser.error("--strict-output-delivery requires --stream-srt")
+    if args.strict_output_delivery and args.advisory_recorded_rate:
+        parser.error("--strict-output-delivery requires the recording rate gate")
+    folder = os.path.join(REPO, "artifacts", "show-drill")
+    os.makedirs(folder, exist_ok=True)
+    if args.strict_output_delivery:
+        folder = tempfile.mkdtemp(prefix="strict-", dir=folder)
+        print(f"OUTPUT delivery artifacts: {folder}")
+    if args.evidence is None:
+        args.evidence = os.path.join(folder, "command-timing.json")
 
     media_clip = media_background = None
     if args.media:
@@ -932,7 +994,7 @@ def main():
             return 1
         try:
             media_clip, media_background = media_fixtures(
-                ffmpeg, os.path.join(REPO, "artifacts", "show-drill"))
+                ffmpeg, folder)
         except RuntimeError as error:
             print(f"FAIL harness: {error}")
             return 1
@@ -946,7 +1008,7 @@ def main():
 
     stream = None
     if args.stream_srt:
-        stream = SrtStreamReceiver.prepare(args)
+        stream = SrtStreamReceiver.prepare(args, folder)
         if isinstance(stream, str):
             print(f"FAIL harness: {stream}")
             return 1
@@ -988,6 +1050,7 @@ def main():
     # 1. Arm the wall and put scenes on both buses (the shell's connect path).
     #    Under load this is the owner's real wall: PGM + PVW large, N source
     #    tiles below, every tile a live 1080p feed.
+    strict_tiles = None
     configure = [
         {"type": "configure-multiviewer", "layoutMode": "pgmPvwTop",
          "tileCount": max(10, args.load)},
@@ -1019,8 +1082,14 @@ def main():
             return 1
         tiles_members = [f"zoom:{101 + i}" for i in range(args.load)]
         tiles_style = args.tiles_style if args.tiles_style != "plain" else None
+        if args.strict_output_delivery:
+            strict_tiles = StrictTilesTraffic(tiles_members, args.tiles_style)
         for command in configure:
-            if command["type"] in ("load-scene-graph", "set-preview-scene"):
+            verb = command["type"]
+            if strict_tiles and verb in ("load-scene-graph", "set-preview-scene"):
+                scene_id = strict_tiles.program if verb == "load-scene-graph" else strict_tiles.preview
+                command.update(strict_tiles.scene(verb, scene_id))
+            elif verb in ("load-scene-graph", "set-preview-scene"):
                 command["sceneId"] = "tiles-a"
                 command["routes"] = []
                 command["tiles"] = tiles_wall("tiles-a", tiles_members, tiles_style)
@@ -1103,11 +1172,29 @@ def main():
                 print(f"GRADE-PREVIEW {editor['instanceId']}: refused ({answer.get('error') or answer})")
         print(f"GRADE-PREVIEW {len(preview_editors)} editors open (scopes {'on' if args.scopes else 'off'})")
 
+    def start_recording(elapsed):
+        # Output configuration replaces the destination set. Keep SRT in the batch.
+        return step("record-start", [
+            stream.start_command(["recording", "srt"]) if stream else
+            {"type": "start-program-output", "destinations": ["recording"],
+             "isoSourceIds": [], "isoParticipantIds": []},
+            {"type": "set-recording-targets", "targetFolder": folder,
+             "filenamePrefix": "drill", "format": "mp4", "quality": "high",
+             "isoSourceIds": [], "isoParticipantIds": []},
+            {"type": "start-recording-session", "sessionId": "drill"},
+        ], elapsed)
+
+    if args.strict_output_delivery:
+        record_started_at = time.time()
+        record_start = start_recording(900)
+
     # 2. Operator traffic at the cadence the shell produces, for the whole run:
     #    2Hz snapshot syncs plus scene re-cues, while the render loop is live.
     start = time.time()
     tick = 0
     graphics_second = -1
+    completed_takes = 0
+    pending_take = None
     media_first = media_last = None
     media_first_at = media_last_at = 0.0
     while time.time() - start < args.seconds:
@@ -1117,10 +1204,16 @@ def main():
             second = int(time.time() - start)
             graphics.traffic(second, second != graphics_second)
             graphics_second = second
-        if tick % 5 == 0:
+        if strict_tiles and not pending_take and tick % 10 == 0 and time.time() - start < args.seconds - 1:
+            commands = strict_tiles.take(tick)
+            pending_take = commands[0]["operationId"]
+            response = step("tiles-take", commands, elapsed)
+        elif tick % 5 == 0:
             # Re-cue preview (the solo-scene path) — the traffic that flooded.
             solo = "mv-solo-a" if tick % 10 == 0 else "mv-solo-b"
-            if args.tiles:
+            if strict_tiles:
+                response = step("recue", [strict_tiles.scene("set-preview-scene", strict_tiles.preview)], elapsed)
+            elif args.tiles:
                 # Under --tiles the re-cue re-sends the same Preview wall.
                 response = step("recue", [{"type": "set-preview-scene", "sceneId": "tiles-a",
                                            "routes": [],
@@ -1145,6 +1238,11 @@ def main():
                             if args.source_preview_demand else [], elapsed)
             if graphics and response is not None:
                 graphics.observe(response.get("snapshot", {}))
+        if pending_take and response:
+            observed = response.get("snapshot", {}).get("takeTransition", {})
+            if observed.get("operationId") == pending_take and observed.get("status") == "completed":
+                pending_take = None
+                completed_takes += 1
         for editor in preview_editors:
             core.request(dict(editor, type="set-grade-preview", renewOnly=True), step="grade-preview-renew")
         # Both ends of the operator-traffic window, for the --media block. The
@@ -1156,22 +1254,12 @@ def main():
             media_last, media_last_at = response.get("snapshot", {}), time.time()
         time.sleep(0.5)
 
-    # 3. Record a short session and confirm the artifact is real.
-    folder = os.path.join(REPO, "artifacts", "show-drill")
-    os.makedirs(folder, exist_ok=True)
-    record_started_at = time.time()
-    # start-program-output REPLACES the destination set, so a streaming drill
-    # names the SRT destination again (same settings: the sender is kept).
-    record_start = step("record-start", [
-        stream.start_command(["recording", "srt"]) if stream else
-        {"type": "start-program-output", "destinations": ["recording"],
-         "isoSourceIds": [], "isoParticipantIds": []},
-        {"type": "set-recording-targets", "targetFolder": folder,
-         "filenamePrefix": "drill", "format": "mp4", "quality": "high",
-         "isoSourceIds": [], "isoParticipantIds": []},
-        {"type": "start-recording-session", "sessionId": "drill"},
-    ], 60000)
-    if graphics:
+    # 3. The ordinary drill finishes with a short recording. The strict
+    # drill has been recording during the operator loop above.
+    if not args.strict_output_delivery:
+        record_started_at = time.time()
+        record_start = start_recording(60000)
+    if not args.strict_output_delivery and graphics:
         # Graphics stay on air with traffic through the recorded window, so the
         # recorded-rate and render-window gates measure Program WITH graphics.
         recording_until = time.time() + 6
@@ -1181,17 +1269,19 @@ def main():
             graphics_second = second
             graphics.poll()
             time.sleep(0.5)
-    else:
+    elif not args.strict_output_delivery:
         time.sleep(6)
     # Stop the SESSION first so the writer flushes its moov box, then let the
     # file settle before probing. Killing the core (below) is a hard kill: an
     # unfinalised mp4 has no moov atom and is unplayable, no matter how many
     # bytes are on disk.
+    stop_elapsed = int((time.time() - start) * 1000) + 1000 if args.strict_output_delivery else 66000
     stop = step("record-stop", [{"type": "stop-recording-session",
-                                 "reason": "drill complete"}], 66000)
+                                 "reason": "drill complete"}], stop_elapsed)
     record_stopped_at = time.time()
+    expected_stream_end = time.monotonic() if args.strict_output_delivery else None
     step("encoder-stop", [{"type": "stop-encoder-session",
-                           "reason": "drill complete"}], 67000)
+                           "reason": "drill complete"}], stop_elapsed + 1000)
     time.sleep(2.5)
     # The last [render] window the gates read below was rendered with the
     # graphics still on air; only now clear Program and prove the limit is not wedged.
@@ -1205,6 +1295,10 @@ def main():
     # ── assertions ───────────────────────────────────────────────────────────
     snapshot = (stop or {}).get("snapshot", {})
     if args.tiles:
+        if strict_tiles:
+            print(f"TILES completed {completed_takes} Takes while recording and streaming")
+            if not completed_takes or pending_take:
+                failures.append("--strict-output-delivery: at least one Tiles Take must complete, with none left pending")
         verdict = tiles_verdict(snapshot, args.load)
         if verdict:
             failures.append(verdict)
@@ -1300,7 +1394,9 @@ def main():
                 f"unfinalised mp4 has no moov atom")
         else:
             width, height = int(fields[0]), int(fields[1])
-            if width < 1280 or height < 720:
+            if args.strict_output_delivery and (width, height) != (1920, 1080):
+                failures.append(f"--strict-output-delivery: recording is {width}x{height}, expected 1920x1080")
+            elif width < 1280 or height < 720:
                 failures.append(
                     f"recording is {width}x{height} — the program was composited "
                     f"at a higher resolution, so this is a downscaled proxy")
@@ -1651,7 +1747,10 @@ def main():
 
     core.kill()
     if stream:
-        failures.extend(stream.verdict(snapshot, core.stderr))
+        failures.extend(stream.verdict(snapshot, core.stderr, expected_stream_end))
+        if args.strict_output_delivery and artifact and os.path.isfile(artifact):
+            failures.extend(check_delivered_media(artifact, "ffprobe", stream.receiver,
+                                                  record_window_s, "recording"))
 
     if failures:
         print("\nNative pipeline diagnostics:")
