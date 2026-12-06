@@ -25,7 +25,7 @@
 #include "compositor/CompositorFaultInjection.h"
 #include "compositor/CompositorLayout.h"
 #include "compositor/CompositorShaderParams.h"
-#include "compositor/MetalCompositorTestHooks.h"
+#include "MetalMonitorTestSupport.h"
 #include "modules/Interfaces.h"
 #include "core/ProgramBlackout.h"
 #include "core/SourceSheetPlan.h"
@@ -35,6 +35,8 @@
 namespace {
 
 using namespace corevideo::modules;
+using corevideo::compositor::MonitorPass;
+using corevideo::testing::waitForMetalMonitorPublication;
 
 std::unique_ptr<ICompositor> makeCompositorOrSkipReason(std::string& skipReason) {
   auto compositor = createMetalCompositor();
@@ -478,9 +480,8 @@ TEST(MetalCompositor, SourceTexCacheUploadsOncePerFrameId) {
   EXPECT_EQ(afterAdvance.cachedUploads, 2u);
 }
 
-// Task 9 instrumentation: each upload is charged to the pass that paid for it.
-// The source cache is per adapter, so a source on both Program and multiview
-// uploads once per new frame, in whichever pass drew it first.
+// Each upload is charged to the pass that paid for it. The monitors have
+// independent caches and cannot put a reader fence on a Program source slot.
 TEST(MetalCompositor, UploadsAreAttributedToThePassThatPaidForThem) {
   MAKE_COMPOSITOR_OR_SKIP(compositor);
   CompositorRenderPlan plan;
@@ -495,9 +496,10 @@ TEST(MetalCompositor, UploadsAreAttributedToThePassThatPaidForThem) {
 
   (void)compositor->render(plan, {frame});
   (void)compositor->renderMultiview(plan, {frame});
+  ASSERT_NE(waitForMetalMonitorPublication(*compositor, MonitorPass::Multiview, 1).iosurfaceId, 0u);
   auto stats = compositor->sourceTexStats();
-  EXPECT_EQ(stats.uploadsByPass[0] - start.uploadsByPass[0], 1u) << "Program drew it first and paid";
-  EXPECT_EQ(stats.uploadsByPass[1] - start.uploadsByPass[1], 0u) << "multiview hit the cache";
+  EXPECT_EQ(stats.uploadsByPass[0] - start.uploadsByPass[0], 1u);
+  EXPECT_EQ(stats.uploadsByPass[1] - start.uploadsByPass[1], 1u) << "Multiview owns its upload";
 
   // A new frame that only the multiview draws is the multiview's upload.
   frame.frameId = 2;
@@ -505,11 +507,14 @@ TEST(MetalCompositor, UploadsAreAttributedToThePassThatPaidForThem) {
   frame.frameId = 3;
   (void)compositor->renderPreview(plan, {frame});
   (void)compositor->renderSourceSheet(plan, {frame});
+  ASSERT_NE(waitForMetalMonitorPublication(*compositor, MonitorPass::Multiview, 2).iosurfaceId, 0u);
+  ASSERT_NE(waitForMetalMonitorPublication(*compositor, MonitorPass::Preview, 1).iosurfaceId, 0u);
+  ASSERT_NE(waitForMetalMonitorPublication(*compositor, MonitorPass::Sheet, 1).iosurfaceId, 0u);
   stats = compositor->sourceTexStats();
-  EXPECT_EQ(stats.uploadsByPass[1] - start.uploadsByPass[1], 1u);
+  EXPECT_EQ(stats.uploadsByPass[1] - start.uploadsByPass[1], 2u);
   EXPECT_EQ(stats.uploadsByPass[2] - start.uploadsByPass[2], 1u);
-  EXPECT_EQ(stats.uploadsByPass[3] - start.uploadsByPass[3], 0u) << "the sheet reused preview's upload";
-  EXPECT_EQ(stats.cachedUploads - start.cachedUploads, 3u);
+  EXPECT_EQ(stats.uploadsByPass[3] - start.uploadsByPass[3], 1u);
+  EXPECT_EQ(stats.cachedUploads - start.cachedUploads, 5u);
 }
 
 // GPU truth: the completed handlers record GPUEndTime - GPUStartTime for the
@@ -610,7 +615,8 @@ TEST(MetalCompositor, MultiviewPassRendersIntoItsOwnSurface) {
   multiviewPlan.layers.push_back(solidLayer("cell-a", 0.0f, 0.0f, 0.5f, 0.5f));
   multiviewPlan.layers.push_back(solidLayer("cell-b", 0.5f, 0.0f, 0.5f, 0.5f, "failed"));
 
-  const auto texture = compositor->renderMultiview(multiviewPlan, {});
+  compositor->renderMultiview(multiviewPlan, {});
+  const auto texture = waitForMetalMonitorPublication(*compositor, MonitorPass::Multiview, 1);
   ASSERT_NE(texture.iosurfaceId, 0u);
   EXPECT_EQ(texture.width, multiviewPlan.width);
   EXPECT_EQ(texture.height, multiviewPlan.height);
@@ -652,7 +658,8 @@ TEST(MetalCompositor, MultiviewBordersRenderInMultiviewOnly) {
   cell.borderThickness = 6.f;
   plan.layers.push_back(cell);
 
-  const auto texture = compositor->renderMultiview(plan, {});
+  compositor->renderMultiview(plan, {});
+  const auto texture = waitForMetalMonitorPublication(*compositor, MonitorPass::Multiview, 1);
   ASSERT_NE(texture.iosurfaceId, 0u);
   bool ok = false;
   // Sample just inside the cell's top edge, where the border stroke lands.
@@ -670,7 +677,8 @@ TEST(MetalCompositor, PreviewPassIsIndependentOfProgramAndMultiview) {
   previewPlan.renderPlanId = "plan-preview-bus";
   previewPlan.layers.push_back(solidLayer("preview-only", 0.0f, 0.0f, 1.0f, 1.0f));
 
-  const auto texture = compositor->renderPreview(previewPlan, {});
+  compositor->renderPreview(previewPlan, {});
+  const auto texture = waitForMetalMonitorPublication(*compositor, MonitorPass::Preview, 1);
   ASSERT_NE(texture.iosurfaceId, 0u);
   bool ok = false;
   const auto pixel = iosurfacePixel(texture.iosurfaceId, 0.5f, 0.5f, ok);
@@ -687,16 +695,16 @@ TEST(MetalCompositor, PreviewPassIsIndependentOfProgramAndMultiview) {
   CompositorRenderPlan programPlan;
   programPlan.renderPlanId = "plan-any";
   const auto program = compositor->render(programPlan, {});
-  const auto multiview = compositor->renderMultiview(previewPlan, {});
+  compositor->renderMultiview(previewPlan, {});
+  const auto multiview = waitForMetalMonitorPublication(*compositor, MonitorPass::Multiview, 1);
+  ASSERT_NE(multiview.iosurfaceId, 0u);
   EXPECT_NE(texture.iosurfaceId, program.sharedTexture.iosurfaceId);
   EXPECT_NE(texture.iosurfaceId, multiview.iosurfaceId);
   EXPECT_NE(program.sharedTexture.iosurfaceId, multiview.iosurfaceId);
 }
 
 // Sources Phase 2 (S6): the source sheet. Two sources in slots 0 and 15 land in cells 0 and 15
-// of a 2560x1440 (4x4) surface of its own; every other cell stays clear. The pass is not waited, so
-// the test follows it with a waited Preview pass: one command queue runs its buffers in order,
-// so the sheet is complete when the Preview's wait returns.
+// of a 2560x1440 (4x4) surface of its own; every other cell stays clear.
 TEST(MetalCompositor, SourceSheetPutsEachSourceInItsSlotCell) {
   MAKE_COMPOSITOR_OR_SKIP(compositor);
   auto plan = ::corevideo::core::buildSourceSheetRenderPlan(
@@ -705,13 +713,16 @@ TEST(MetalCompositor, SourceSheetPutsEachSourceInItsSlotCell) {
   for (auto& layer : plan.layers) layer.sourceHealth = "producing";
   const auto a = bgraFrame("a", 320, 180, 10, 200, 60);
   const auto b = bgraFrame("b", 320, 180, 220, 30, 90);
-  const auto sheet = compositor->renderSourceSheet(plan, {a, b});
+  compositor->renderSourceSheet(plan, {a, b});
+  const auto sheet = waitForMetalMonitorPublication(*compositor, MonitorPass::Sheet, 1);
   ASSERT_NE(sheet.iosurfaceId, 0u);
   EXPECT_EQ(sheet.width, 2560);
   EXPECT_EQ(sheet.height, 1440);
   CompositorRenderPlan drain;
   drain.renderPlanId = "plan-drain";
-  const auto preview = compositor->renderPreview(drain, {});
+  compositor->renderPreview(drain, {});
+  const auto preview = waitForMetalMonitorPublication(*compositor, MonitorPass::Preview, 1);
+  ASSERT_NE(preview.iosurfaceId, 0u);
   EXPECT_NE(sheet.iosurfaceId, preview.iosurfaceId) << "the sheet owns its own surface";
 
   auto cellCentre = [&](int slot, bool& ok) {
@@ -1033,7 +1044,7 @@ TEST(MetalCompositor, ABlockedOverlayPreparationNeverStallsTheRenderTick) {
   EXPECT_GE(brightIn(ready.preview, name), 30) << "the prepared text never reached Program";
 }
 
-TEST(MetalCompositor, TwoOverlaysAndTwoPassesRasterOncePerContent) {
+TEST(MetalCompositor, ProgramAndPreviewEachRasterTheirOverlaysOnce) {
   MAKE_COMPOSITOR_OR_SKIP(compositor);
   OverlayPrepareHookScope hook(/*block=*/false);
   auto plan = overlayPlan("plan-two-overlays");
@@ -1044,9 +1055,10 @@ TEST(MetalCompositor, TwoOverlaysAndTwoPassesRasterOncePerContent) {
   for (int tick = 0; tick < 30; ++tick) {
     const auto frame = compositor->render(plan, frames);
     EXPECT_FALSE(hasWarning(frame, "graphics-preparing")) << "tick " << tick;
-    compositor->renderPreview(plan, frames);  // same canvas size: same keys
+    compositor->renderPreview(plan, frames);
+    ASSERT_NE(waitForMetalMonitorPublication(*compositor, MonitorPass::Preview, tick + 1).iosurfaceId, 0u);
   }
-  EXPECT_EQ(gOverlayPrepares.load(), 2) << "one preparation per distinct content, never per pass or frame";
+  EXPECT_EQ(gOverlayPrepares.load(), 4) << "two distinct overlays in each private raster cache";
 }
 
 TEST(MetalCompositor, LegacyLowerThirdTextLandsInsideItsBand) {

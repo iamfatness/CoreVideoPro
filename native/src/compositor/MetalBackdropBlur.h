@@ -29,6 +29,16 @@ namespace corevideo::modules {
 class MetalBackdropBlur {
  public:
   bool initialize(id<MTLDevice> device, std::string& error);
+  // Metal pipeline states are immutable. A monitor gets the same shaders
+  // with its own unallocated scratch so no cross-queue hazards are shared.
+  MetalBackdropBlur withPrivateScratch() const {
+    MetalBackdropBlur copy;
+    copy.ready_ = ready_;
+    copy.downsample_ = downsample_;
+    copy.blur_ = blur_;
+    copy.composite_ = composite_;
+    return copy;
+  }
   bool reserve(id<MTLDevice> device, int width, int height);
   bool ready() const { return ready_; }
   int capacityWidth() const { return capacityWidth_; }
