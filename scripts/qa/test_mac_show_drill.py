@@ -15,6 +15,15 @@ spec.loader.exec_module(drill)
 
 
 class StrictTilesTrafficTests(unittest.TestCase):
+    def test_strict_audio_uses_real_meeting_pcm_and_routes_to_both_outputs(self):
+        spine = drill.strict_audio_spine()
+        self.assertTrue(spine["startCapture"])
+        self.assertEqual(spine["subscriptions"],
+                         [{"participantId": "101", "kind": "meeting-audio", "purpose": "program", "priority": 0}])
+        routes = drill.strict_audio_routes()
+        self.assertEqual({send["sourceId"] for send in routes["sends"]}, {"zoom-mix"})
+        self.assertEqual({send["busId"] for send in routes["sends"]}, {"master", "stream"})
+
     def test_takes_alternate_distinct_tiles_without_removing_sources(self):
         members = ["zoom:101", "zoom:102"]
         traffic = drill.StrictTilesTraffic(members, "rounded-glow")
