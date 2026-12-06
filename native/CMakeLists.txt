@@ -1023,7 +1023,8 @@ if(BUILD_TESTING)
     target_link_libraries(mac-zoom-camera-test PRIVATE
       $<TARGET_PROPERTY:corevideo-zoom-engine,LINK_LIBRARIES>)
     set_target_properties(mac-zoom-camera-test PROPERTIES BUILD_RPATH "${ZOOM_SDK_DIR}")
-    foreach(scenario late-privilege bounded-failure stale-callbacks)
+    foreach(scenario late-privilege bounded-failure stale-callbacks
+                     preframe-destruction established-destruction revoked-privilege nested-grant)
       add_test(NAME mac-zoom-camera-${scenario} COMMAND mac-zoom-camera-test ${scenario})
     endforeach()
   endif()

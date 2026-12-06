@@ -32,6 +32,7 @@ static void queueRetry(dispatch_time_t delay, dispatch_queue_t, dispatch_block_t
 #undef dispatch_async
 
 static bool granted = false;
+static bool grantDuringStop = false;
 static bool camerasReady = false;
 static ZoomSDKError createResult = ZoomSDKError_Success;
 static bool controllerAvailable = true;
@@ -47,9 +48,27 @@ static std::map<unsigned, unsigned> subscriptions;
 - (ZoomSDKError)subscribe:(unsigned)pid rawDataType:(ZoomSDKRawDataType)type
 {
     ++subscriptions[pid];
-    return camerasReady || pid == 1 ? ZoomSDKError_Success : ZoomSDKError_WrongUsage;
+    return camerasReady || pid == 1 || type == ZoomSDKRawDataType_Share ? ZoomSDKError_Success : ZoomSDKError_WrongUsage;
 }
 - (ZoomSDKError)unSubscribe { return ZoomSDKError_Success; }
+@end
+
+@interface ScriptedAudio : NSObject
+@property(assign) id<ZoomSDKAudioRawDataDelegate> delegate;
+@end
+@implementation ScriptedAudio
+- (ZoomSDKError)subscribe { return ZoomSDKError_Success; }
+- (ZoomSDKError)unSubscribe { return ZoomSDKError_Success; }
+@end
+static ScriptedAudio *audioHelper;
+
+@interface PcmPacket : NSObject { char _pcm[4]; }
+@end
+@implementation PcmPacket
+- (char *)getBuffer { return _pcm; }
+- (unsigned)getBufferLen { return sizeof(_pcm); }
+- (unsigned)getSampleRate { return 48000; }
+- (unsigned)getChannelNum { return 1; }
 @end
 
 @interface ScriptedControllers : NSObject
@@ -58,13 +77,29 @@ static std::map<unsigned, unsigned> subscriptions;
 @implementation ScriptedControllers
 - (id)getRawDataController { return controllerAvailable ? self : nil; }
 - (id)getMeetingActionController { return nil; }
+- (ZoomSDKError)getAudioRawDataHelper:(ZoomSDKAudioRawDataHelper **)helper
+{
+    *helper = (ZoomSDKAudioRawDataHelper *)audioHelper;
+    return ZoomSDKError_Success;
+}
+- (id)getASController { return self; }
+- (NSArray *)getViewableSharingUserList { return @[@77]; }
+- (NSArray *)getSharingSourceInfoList:(unsigned)userID { return @[self]; }
+- (unsigned)shareSourceID { return 77; }
 - (id)getMeetingService { return self; }
 - (id)getRecordController { return self; }
 - (ZoomSDKError)canStartRawRecording { return granted ? ZoomSDKError_Success : ZoomSDKError_NoPermission; }
 - (ZoomSDKError)isSupportRequestLocalRecordingPrivilege { return ZoomSDKError_Success; }
 - (ZoomSDKError)requestLocalRecordingPrivilege { ++prompts; return ZoomSDKError_Success; }
 - (ZoomSDKError)startRawRecording { ++starts; return ZoomSDKError_Success; }
-- (ZoomSDKError)stopRawRecording { return ZoomSDKError_Success; }
+- (ZoomSDKError)stopRawRecording {
+    if (grantDuringStop) {
+        grantDuringStop = false;
+        granted = true;
+        [self.delegate onRecordPrivilegeChange:YES];
+    }
+    return ZoomSDKError_Success;
+}
 - (ZoomSDKError)createRender:(ZoomSDKRenderer **)renderer
 {
     if (createResult != ZoomSDKError_Success) return createResult;
@@ -141,13 +176,16 @@ static void latePrivilege()
     video_subscribe(2, "second-view", 2);
     handle_start_media("manual_start");
     [controllers.delegate onLocalRecordingPrivilegeRequestStatus:ZoomSDKRequestLocalRecordingStatus_Denied];
+    drain(mainQueue);
     check(prompts == 1 && subscriptions.empty(), "pending permission makes no renderer calls");
     granted = true;
     [controllers.delegate onRecordPrivilegeChange:YES];
+    drain(mainQueue);
     check(g_video.size() == 6 && g_video.at(2).targets.size() == 2,
           "all six desired cameras and both fan-out targets survive the failed grant replay");
     repeatedJoined();
     [controllers.delegate onLocalRecordingPrivilegeRequestStatus:ZoomSDKRequestLocalRecordingStatus_Granted];
+    drain(mainQueue);
     check(starts == 1 && prompts == 1, "duplicate grant does not restart recording or prompt again");
     for (unsigned pid = 1; pid <= 6; ++pid)
         video_subscribe(pid, "camera" + std::to_string(pid), 2);
@@ -166,8 +204,9 @@ static void latePrivilege()
     }
 }
 
-static NSDictionary *eventFor(unsigned pid, NSString *failure, NSString *stage)
+static NSArray *ipcEvents()
 {
+    NSMutableArray *rows = [NSMutableArray array];
     const auto size = lseek(fileno(events), 0, SEEK_CUR);
     std::string data(size, '\0');
     check(pread(fileno(events), data.data(), data.size(), 0) == size, "read helper IPC");
@@ -176,6 +215,14 @@ static NSDictionary *eventFor(unsigned pid, NSString *failure, NSString *stage)
         NSDictionary *event = [NSJSONSerialization JSONObjectWithData:
             [line dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nullptr];
         check(event != nil, "helper IPC events are valid JSON");
+        [rows addObject:event];
+    }
+    return rows;
+}
+
+static NSDictionary *eventFor(unsigned pid, NSString *failure, NSString *stage)
+{
+    for (NSDictionary *event in ipcEvents()) {
         if ([event[@"participant_id"] unsignedIntValue] == pid &&
             [event[@"failed_stage"] isEqual:failure] &&
             ([event[@"stage"] isEqual:stage] || [event[@"msg"] isEqual:stage])) return event;
@@ -195,6 +242,7 @@ static void boundedFailure()
           "persistent rejection stops after four rounds and retains demand");
     repeatedJoined();
     [controllers.delegate onRecordPrivilegeChange:YES];
+    drain(mainQueue);
     video_subscribe(9, "stalled", 2);
     check(timers.empty() && subscriptions[9] == 12, "duplicate demand cannot restart exhausted retries");
     NSDictionary *rejection = eventFor(9, @"subscribe", @"video_subscribe_failed");
@@ -246,13 +294,16 @@ static void staleCallbacks()
     CVRenderer *oldRenderer = [g_video.at(1).delegate retain];
     handle_stop_media("fixture_stop");
     [oldRecord onRecordPrivilegeChange:YES];
+    drain(mainQueue);
     check(starts == 1, "an old grant cannot restart stopped capture");
     granted = false;
     handle_start_media("manual_start");
     granted = true;
     [oldRecord onRecordPrivilegeChange:YES];
+    drain(mainQueue);
     check(starts == 1, "prior generation grant cannot activate new capture");
     [controllers.delegate onRecordPrivilegeChange:YES];
+    drain(mainQueue);
     video_subscribe(1, "live", 1);
     const size_t oldTimers = timers.size();
     video_subscribe(2, "pending", 1);
@@ -289,6 +340,126 @@ static void staleCallbacks()
     [during release];
 }
 
+static void destroyCamera(unsigned pid)
+{
+    auto &sub = g_video.at(pid);
+    check(sub.renderer && sub.delegate, "script has an attached camera to destroy");
+    [sub.delegate onRendererBeDestroyed];
+    [sub.renderer release]; // the fake SDK has destroyed its object
+    drain(mainQueue);
+}
+
+static void destroyedCamera(bool established)
+{
+    granted = true;
+    camerasReady = true;
+    handle_start_media("manual_start");
+    video_subscribe(9, "camera", 2);
+    for (int attempt = 1; attempt <= 4; ++attempt) {
+        if (established && attempt == 4) sendFrame(g_video.at(9).delegate);
+        destroyCamera(9);
+        if (attempt < 4) drain(timers);
+    }
+    if (!established) {
+        check(timers.empty() && subscriptions[9] == 4,
+              "pre-frame destruction shares one bounded budget");
+        auto *error = eventFor(9, @"renderer_destroyed", @"video_subscribe_failed");
+        check(error && [error[@"attempt"] intValue] == 4 && !error[@"code"],
+              "destruction before the fourth renderer's first frame reports terminal failure");
+        return;
+    }
+    check(timers.size() == 1, "destruction after a delivered frame starts a new outage budget");
+    camerasReady = false;
+    drain(timers);
+    check(subscriptions[9] == 4 + 4 * 3,
+          "new outage receives four attach attempts after established delivery");
+}
+
+static void revokedPrivilege()
+{
+    granted = true;
+    handle_start_media("manual_start");
+    video_subscribe(1, "camera", 2);
+    video_subscribe(1, "fanout", 1);
+    video_subscribe(2, "pending", 0);
+    audioHelper = [[ScriptedAudio alloc] init];
+    audio_init("mixed", 0, false, false);
+    auto *oldAudio = [audioHelper.delegate retain];
+    auto *pcm = (ZoomSDKAudioRawData *)[[PcmPacket alloc] init];
+    [oldAudio onMixedAudioRawDataReceived:pcm];
+    camerasReady = true;
+    share_subscribe("slides");
+    camerasReady = false;
+    check(g_share_renderer && g_audio.at("mixed").frame_count == 1, "share and audio start on the original grant");
+    CVRenderer *before = [g_video.at(1).delegate retain];
+    sendFrame(before);
+    granted = false;
+    [controllers.delegate onRecordPrivilegeChange:NO];
+    drain(mainQueue);
+    check(!g_raw_media_active && g_capture_requested && !g_video.at(1).renderer,
+          "revocation suspends active capture and retains operator intent");
+    check(g_video.at(1).targets.size() == 2 && g_video.count(2),
+          "revocation retains live and pending camera routes");
+    [oldAudio onMixedAudioRawDataReceived:pcm];
+    check(!g_audio_subscribed && !g_share_renderer && g_share_targets.count("slides") &&
+          g_audio.at("mixed").frame_count == 1, "revoked audio and share suspend while retaining routes");
+    [controllers.delegate onLocalRecordingPrivilegeRequestStatus:ZoomSDKRequestLocalRecordingStatus_Granted];
+    drain(mainQueue);
+    check(!g_raw_media_active && starts == 1 && prompts == 0, "a stale request grant cannot reprompt the host");
+    sendFrame(before);
+    check(g_video.at(1).targets.at("camera").frame_count == 1,
+          "revoked renderer cannot deliver a frame");
+    granted = true;
+    [controllers.delegate onRecordPrivilegeChange:YES];
+    drain(mainQueue);
+    [controllers.delegate onLocalRecordingPrivilegeRequestStatus:ZoomSDKRequestLocalRecordingStatus_Granted];
+    drain(mainQueue);
+    const auto afterGrant = subscriptions;
+    check(starts == 2 && prompts == 0 && afterGrant.at(1) == 2 && g_raw_media_active,
+          "regrant starts raw once without asking again and reattaches the live camera");
+    camerasReady = true;
+    drain(timers);
+    check(subscriptions[2] == afterGrant.at(2) + 1 && g_video.at(2).renderer,
+          "only the new privilege generation can retry a pending camera");
+    check(g_audio_subscribed && g_share_renderer, "regranted audio and share can deliver on retained routes");
+    [oldAudio onMixedAudioRawDataReceived:pcm];
+    [audioHelper.delegate onMixedAudioRawDataReceived:pcm];
+    check(g_audio.at("mixed").frame_count == 2, "only regranted audio may write into the retained ring");
+    [oldAudio release];
+    [pcm release];
+    [before onRendererBeDestroyed];
+    drain(mainQueue);
+    sendFrame(g_video.at(1).delegate);
+    check(g_video.at(1).targets.at("fanout").frame_count == 2,
+          "stale destruction cannot stop regranted fan-out delivery");
+    [before release];
+    auto *record = [controllers.delegate retain];
+    [record onRecordPrivilegeChange:NO];
+    drain(mainQueue);
+    handle_stop_media("manual_stop");
+    [record onRecordPrivilegeChange:YES];
+    drain(mainQueue);
+    check(starts == 2 && !g_raw_media_active && g_video.empty(), "Stop wins over a later regrant");
+    [record release];
+    [audioHelper release];
+}
+
+static void grantWhileRevoking()
+{
+    granted = true;
+    handle_start_media("manual_start");
+    video_subscribe(1, "camera", 1);
+    granted = false;
+    grantDuringStop = true;
+    [controllers.delegate onRecordPrivilegeChange:NO];
+    drain(mainQueue);
+    NSMutableArray *statuses = [NSMutableArray array];
+    for (NSDictionary *event in ipcEvents())
+        if ([event[@"cmd"] isEqual:@"raw_media_status"]) [statuses addObject:event[@"active"]];
+    check([statuses isEqualToArray:@[@YES, @NO, @YES]],
+          "nested grant publishes resumed status after suspension finishes");
+}
+
 int main(int argc, char **argv)
 {
     @autoreleasepool {
@@ -304,6 +475,10 @@ int main(int argc, char **argv)
         if (test == "late-privilege") latePrivilege();
         else if (test == "bounded-failure") boundedFailure();
         else if (test == "stale-callbacks") staleCallbacks();
+        else if (test == "preframe-destruction") destroyedCamera(false);
+        else if (test == "established-destruction") destroyedCamera(true);
+        else if (test == "nested-grant") grantWhileRevoking();
+        else if (test == "revoked-privilege") revokedPrivilege();
         else check(false, "unknown scenario");
         handle_stop_media("fixture");
         drain(timers);

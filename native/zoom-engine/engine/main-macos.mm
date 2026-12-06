@@ -119,7 +119,7 @@ static void trace_engine_stage(const std::string &stage)
 // Defined with the raw-media code further down; the meeting delegate has to
 // release renderers and SHM regions when the meeting ends, and attach the
 // screen-share controller once the meeting is up.
-static void handle_stop_media(const char *reason);
+static void handle_stop_media(const char *reason, bool preserve_routes = false);
 static bool g_capture_requested = false; // main queue; cleared before Stop/Leave
 static void share_attach();
 static void share_teardown();
@@ -1004,10 +1004,17 @@ struct VideoTarget {
 struct VideoSubscription {
     uint32_t participant_id = 0;
     ZoomSDKRenderer *renderer = nil;
-    CVRenderer *delegate = nil;     // identity of this renderer, including late SDK callbacks
+    CVRenderer *delegate = nil;
+    uint64_t renderer_epoch = 0;    // changes even when a replacement reuses a delegate address
     uint64_t binding_id = 0;
-    unsigned attempts = 0;
+    unsigned attempts = 0;         // consecutive attaches without a published frame
     std::unordered_map<std::string, VideoTarget> targets;
+    uint32_t requested_resolution() const {
+        uint32_t tier = 0;
+        for (const auto &target : targets)
+            tier = std::max(tier, target.second.requested_resolution);
+        return tier;
+    }
     // Per-frame limited-range normalization, the Windows engine's
     // ParticipantSubscription state (engine-video.cpp:228-250). One tracker per
     // subscription, like Windows: every fan-out target carries the same frame.
@@ -1047,27 +1054,32 @@ static std::unordered_map<uint32_t, VideoSubscription> g_video;      // by parti
 static std::unordered_map<std::string, uint32_t> g_source_participant;
 static bool g_raw_media_active = false;
 
-static void video_on_frame(uint32_t participant_id, CVRenderer *sender, ZoomSDKYUVRawDataI420 *data);
+static void video_on_frame(uint32_t participant_id, uint64_t epoch, ZoomSDKYUVRawDataI420 *data);
 
 static uint64_t g_next_video_binding = 0;
+static uint64_t g_next_renderer_epoch = 0;
 static constexpr unsigned kMaxCameraAttempts = 4;
 static void schedule_video_retry_locked(const VideoSubscription &sub);
+static void report_video_failure_locked(const VideoSubscription &sub, const char *failed_stage,
+                                        std::optional<int> code, const std::string &failures);
 
 @interface CVRenderer : NSObject <ZoomSDKRendererDelegate>
 {
     uint32_t _participantId;
+    uint64_t _epoch;
     std::atomic<bool> _destroyed;
 }
 - (BOOL)isDestroyed;
-- (instancetype)initWithParticipant:(uint32_t)participantId;
+- (instancetype)initWithParticipant:(uint32_t)participantId epoch:(uint64_t)epoch;
 @end
 
 @implementation CVRenderer
 
-- (instancetype)initWithParticipant:(uint32_t)participantId
+- (instancetype)initWithParticipant:(uint32_t)participantId epoch:(uint64_t)epoch
 {
     if ((self = [super init])) {
         _participantId = participantId;
+        _epoch = epoch;
         _destroyed.store(false);
     }
     return self;
@@ -1075,7 +1087,7 @@ static void schedule_video_retry_locked(const VideoSubscription &sub);
 
 - (void)onRawDataReceived:(ZoomSDKYUVRawDataI420 *)data
 {
-    video_on_frame(_participantId, self, data);
+    video_on_frame(_participantId, _epoch, data);
 }
 
 - (void)onSubscribedUserDataOn
@@ -1104,9 +1116,13 @@ static void schedule_video_retry_locked(const VideoSubscription &sub);
         auto it = g_video.find(_participantId);
         if (it == g_video.end() || it->second.delegate != self) return;
         it->second.renderer = nil;
+        it->second.renderer_epoch = 0;
         [it->second.delegate release];
         it->second.delegate = nil;
-        schedule_video_retry_locked(it->second);
+        if (it->second.attempts == 0) // the previous renderer had delivered frames
+            schedule_video_retry_locked(it->second);
+        else
+            report_video_failure_locked(it->second, "renderer_destroyed", std::nullopt, "");
     });
 }
 
@@ -1179,7 +1195,7 @@ static bool video_ensure_shm(VideoTarget &target, const std::string &source_uuid
     return shm_region_create(target.shm, region_name, total);
 }
 
-static void video_on_frame(uint32_t participant_id, CVRenderer *sender, ZoomSDKYUVRawDataI420 *data)
+static void video_on_frame(uint32_t participant_id, uint64_t epoch, ZoomSDKYUVRawDataI420 *data)
 {
     if (!data) return;
     const uint32_t src_w = [data getStreamWidth];
@@ -1202,7 +1218,7 @@ static void video_on_frame(uint32_t participant_id, CVRenderer *sender, ZoomSDKY
     std::unique_lock<std::mutex> lock(g_video_mtx, std::try_to_lock);
     if (!lock.owns_lock()) return;
     auto sub = g_video.find(participant_id);
-    if (sub == g_video.end() || sub->second.delegate != sender || [sender isDestroyed]) return;
+    if (sub == g_video.end() || sub->second.renderer_epoch != epoch || [sub->second.delegate isDestroyed]) return;
 
     // Limited-range normalization (owner decision D1, mac Tiles Task 5): the
     // SDK flag can stay limited while raw content alternates between full and
@@ -1248,7 +1264,7 @@ static void video_on_frame(uint32_t participant_id, CVRenderer *sender, ZoomSDKY
         });
         if (!prepared) return;
         sub = g_video.find(participant_id);
-        if (sub == g_video.end() || sub->second.delegate != sender || [sender isDestroyed]) return;
+        if (sub == g_video.end() || sub->second.renderer_epoch != epoch || [sub->second.delegate isDestroyed]) return;
     }
     VideoSubscription &live = sub->second;
     const size_t frame_bytes = y_len + 2 * (y_len / 4);
@@ -1274,6 +1290,7 @@ static void video_on_frame(uint32_t participant_id, CVRenderer *sender, ZoomSDKY
         }
     }
 
+    const bool first_renderer_frame = live.attempts != 0;
     for (auto &entry : live.targets) {
         const std::string &source_uuid = entry.first;
         VideoTarget &target = entry.second;
@@ -1317,6 +1334,7 @@ static void video_on_frame(uint32_t participant_id, CVRenderer *sender, ZoomSDKY
         std::atomic_thread_fence(std::memory_order_release);
         hdr->sequence = seq + 1;
 
+        live.attempts = 0; // a frame reached SHM; a subsequent outage starts a new budget
         ++target.frame_count;
         if (target.frame_count == 1 && (w != src_w || h != src_h)) {
             EngineIpc::write(
@@ -1340,7 +1358,7 @@ static void video_on_frame(uint32_t participant_id, CVRenderer *sender, ZoomSDKY
         // (mirrors engine-video.cpp). A dims change also tells the core to
         // remap a region the resize above just recreated.
         const bool dimsChanged = w != target.last_beacon_w || h != target.last_beacon_h;
-        if (target.frame_count == 1 || dimsChanged || target.frame_count % 30 == 0) {
+        if (first_renderer_frame || target.frame_count == 1 || dimsChanged || target.frame_count % 30 == 0) {
             target.last_beacon_w = w;
             target.last_beacon_h = h;
             EngineIpc::write(
@@ -1352,21 +1370,27 @@ static void video_on_frame(uint32_t participant_id, CVRenderer *sender, ZoomSDKY
 }
 
 // Caller must hold g_video_mtx.
+static void video_release_renderer_locked(VideoSubscription &sub)
+{
+    if (sub.renderer && ![sub.delegate isDestroyed]) {
+        // destroyRender may invoke its delegate synchronously. Detach before
+        // our deliberate teardown so it cannot schedule SDK-loss recovery.
+        sub.renderer.delegate = nil;
+        [sub.renderer unSubscribe];
+        ZoomSDKRawDataController *rdc = raw_data_controller();
+        if (rdc) [rdc destroyRender:sub.renderer];
+    }
+    sub.renderer = nil;
+    sub.renderer_epoch = 0;
+    [sub.delegate release];
+    sub.delegate = nil;
+}
+
 static void video_teardown_locked(uint32_t participant_id)
 {
     auto it = g_video.find(participant_id);
     if (it == g_video.end()) return;
-    if (it->second.renderer && ![it->second.delegate isDestroyed]) {
-        // destroyRender may invoke its delegate synchronously. Detach before
-        // our deliberate teardown so it cannot schedule SDK-loss recovery.
-        it->second.renderer.delegate = nil;
-        [it->second.renderer unSubscribe];
-        ZoomSDKRawDataController *rdc = raw_data_controller();
-        if (rdc) [rdc destroyRender:it->second.renderer];
-        it->second.renderer = nil;
-    }
-    [it->second.delegate release];
-    it->second.delegate = nil;
+    video_release_renderer_locked(it->second);
     for (auto &t : it->second.targets) shm_region_destroy(t.second.shm);
     g_video.erase(it);
 }
@@ -1441,7 +1465,7 @@ static void schedule_video_retry_locked(const VideoSubscription &sub)
     if (!g_capture_requested || !g_raw_media_active || sub.attempts >= kMaxCameraAttempts) return;
     const uint32_t pid = sub.participant_id;
     const uint64_t binding = sub.binding_id;
-    const int64_t delay = NSEC_PER_SEC * (1LL << (sub.attempts - 1));
+    const int64_t delay = NSEC_PER_SEC * (1LL << (std::max(1u, sub.attempts) - 1));
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, delay), dispatch_get_main_queue(), ^{
         std::lock_guard<std::mutex> lock(g_video_mtx);
         auto it = g_video.find(pid);
@@ -1456,9 +1480,7 @@ static void attach_video_locked(VideoSubscription &sub)
 {
     ++sub.attempts;
     const uint32_t participant_id = sub.participant_id;
-    uint32_t resolution = 0;
-    for (const auto &target : sub.targets)
-        resolution = std::max(resolution, target.second.requested_resolution);
+    const uint32_t resolution = sub.requested_resolution();
     const std::string &source_uuid = sub.targets.begin()->first;
     ZoomSDKRawDataController *rdc = raw_data_controller();
     const char *failed_stage = "raw_data_controller_unavailable";
@@ -1485,7 +1507,8 @@ static void attach_video_locked(VideoSubscription &sub)
             continue;
         }
 
-        CVRenderer *delegate = [[CVRenderer alloc] initWithParticipant:participant_id];
+        const uint64_t epoch = ++g_next_renderer_epoch;
+        CVRenderer *delegate = [[CVRenderer alloc] initWithParticipant:participant_id epoch:epoch];
         renderer.delegate = delegate;
 
         const ZoomSDKError res_err =
@@ -1511,6 +1534,7 @@ static void attach_video_locked(VideoSubscription &sub)
         }
         if (sub_err == ZoomSDKError_Success) {
             sub.renderer = renderer;
+            sub.renderer_epoch = epoch;
             sub.delegate = delegate;
             if (static_cast<uint32_t>(candidate) != resolution) {
                 EngineIpc::write(corevideo::engine::evidence::resolutionDowngraded(
@@ -1527,15 +1551,21 @@ static void attach_video_locked(VideoSubscription &sub)
 
     EngineIpc::write(corevideo::engine::evidence::subscribeFailedAll(
         source_uuid, participant_id, static_cast<int>(resolution)));
+    report_video_failure_locked(sub, failed_stage, sdk_code, failures);
+}
+
+static void report_video_failure_locked(const VideoSubscription &sub, const char *failed_stage,
+                                        std::optional<int> sdk_code, const std::string &failures)
+{
     const bool retry = sub.attempts < kMaxCameraAttempts;
     const std::string event = retry
         ? R"({"cmd":"debug","stage":"video_subscribe_retry")"
         : R"({"cmd":"error","msg":"video_subscribe_failed")";
-    EngineIpc::write(event + R"(,"source_uuid":")" + source_uuid +
-                     R"(","participant_id":)" + std::to_string(participant_id) +
+    EngineIpc::write(event + R"(,"source_uuid":")" + sub.targets.begin()->first +
+                     R"(","participant_id":)" + std::to_string(sub.participant_id) +
                      R"(,"failed_stage":")" + failed_stage + "\"" +
                      (sdk_code ? R"(,"code":)" + std::to_string(*sdk_code) : "") +
-                     R"(,"requested":)" + std::to_string(resolution) +
+                     R"(,"requested":)" + std::to_string(sub.requested_resolution()) +
                      R"(,"attempt":)" + std::to_string(sub.attempts) +
                      R"(,"failures":[)" + failures + "]}");
     if (retry) schedule_video_retry_locked(sub);
@@ -1860,7 +1890,7 @@ static void share_unsubscribe_renderer_locked()
 // Caller must hold g_share_mtx.
 static bool share_subscribe_to_locked(uint32_t share_source_id, const char *reason)
 {
-    if (share_source_id == 0) return false;
+    if (!g_raw_media_active || share_source_id == 0) return false;
     if (g_share_renderer && g_share_source_id == share_source_id) return true;
 
     share_unsubscribe_renderer_locked();
@@ -2226,12 +2256,16 @@ static void audio_output_frame(AudioTarget &target, const std::string &source_uu
 @interface CVAudioDelegate : NSObject <ZoomSDKAudioRawDataDelegate>
 @end
 
+static CVAudioDelegate *g_audio_delegate = nil; // guarded by g_audio_mtx
+static ZoomSDKAudioRawDataHelper *g_audio_helper = nil; // main queue, retained until detach
+
 @implementation CVAudioDelegate
 
 - (void)onMixedAudioRawDataReceived:(ZoomSDKAudioRawData *)data
 {
     if (!data || [data getBufferLen] == 0) return;
     std::lock_guard<std::mutex> lock(g_audio_mtx);
+    if (self != g_audio_delegate) return;
     for (auto &entry : g_audio) {
         // isolate and audience targets both take one-way audio only.
         if (entry.second.isolate_audio || entry.second.audience_audio) continue;
@@ -2243,6 +2277,7 @@ static void audio_output_frame(AudioTarget &target, const std::string &source_uu
 {
     if (!data || [data getBufferLen] == 0) return;
     std::lock_guard<std::mutex> lock(g_audio_mtx);
+    if (self != g_audio_delegate) return;
 
     bool claimed_by_isolate = false;
     for (auto &entry : g_audio) {
@@ -2269,7 +2304,21 @@ static void audio_output_frame(AudioTarget &target, const std::string &source_uu
 
 @end
 
-static CVAudioDelegate *g_audio_delegate = nil;
+static void audio_release_helper()
+{
+    CVAudioDelegate *retired = nil;
+    {
+        std::lock_guard<std::mutex> lock(g_audio_mtx);
+        retired = g_audio_delegate;
+        g_audio_delegate = nil;
+    }
+    g_audio_helper.delegate = nil;
+    if (g_audio_subscribed) [g_audio_helper unSubscribe];
+    g_audio_subscribed = false;
+    [g_audio_helper release];
+    g_audio_helper = nil;
+    [retired release];
+}
 
 static bool audio_subscribe_if_needed(const std::string &source_uuid,
                                       const char *stage)
@@ -2289,14 +2338,21 @@ static bool audio_subscribe_if_needed(const std::string &source_uuid,
         return false;
     }
 
-    if (!g_audio_delegate) g_audio_delegate = [[CVAudioDelegate alloc] init];
+    g_audio_helper = [helper retain];
+    {
+        std::lock_guard<std::mutex> lock(g_audio_mtx);
+        g_audio_delegate = [[CVAudioDelegate alloc] init];
+    }
     helper.delegate = g_audio_delegate;
     const ZoomSDKError err = [helper subscribe];
     EngineIpc::write(
         R"({"cmd":"debug","stage":")" + std::string(stage) +
         R"(","source_uuid":")" + source_uuid + R"(","code":)" +
         std::to_string(static_cast<int>(err)) + "}");
-    if (err != ZoomSDKError_Success) return false;
+    if (err != ZoomSDKError_Success) {
+        audio_release_helper();
+        return false;
+    }
 
     g_audio_subscribed = true;
     return true;
@@ -2338,7 +2394,7 @@ static void resubscribe_raw_media(const char *reason)
     {
         std::lock_guard<std::mutex> lock(g_video_mtx);
         for (const auto &entry : g_video)
-            if (entry.second.attempts == 0) pending.push_back(entry.first);
+            if (!entry.second.renderer && entry.second.attempts == 0) pending.push_back(entry.first);
     }
     EngineIpc::write(R"({"cmd":"debug","stage":"raw_media_resubscribe","reason":")" +
                      std::string(reason ? reason : "") + R"(","count":)" +
@@ -2347,7 +2403,8 @@ static void resubscribe_raw_media(const char *reason)
         // Let active camera callbacks publish between SDK calls for different participants.
         std::lock_guard<std::mutex> lock(g_video_mtx);
         auto it = g_video.find(pid);
-        if (it != g_video.end() && it->second.attempts == 0) attach_video_locked(it->second);
+        if (it != g_video.end() && !it->second.renderer && it->second.attempts == 0)
+            attach_video_locked(it->second);
     }
 
     std::vector<std::string> audio_sources;
@@ -2371,6 +2428,7 @@ static void resubscribe_raw_media(const char *reason)
 // Guards the privilege-request retry loop: without it, a host who denies the
 // request would have us re-ask on every callback.
 static bool g_privilege_requested = false;
+static bool g_privilege_revoked = false; // wait for the host; never reprompt on a stale grant
 
 // Defined below; the record delegate retries the start once the host grants
 // local-recording permission.
@@ -2383,27 +2441,38 @@ static CVRecordDelegate *g_record_delegate = nil;
 
 @implementation CVRecordDelegate
 
+// SDK callbacks can arrive inside start/stopRawRecording. Apply them in order
+// after the SDK call returns and only to the capture that installed this delegate.
 - (void)onLocalRecordingPrivilegeRequestStatus:(ZoomSDKRequestLocalRecordingStatus)status
 {
-    if (self != g_record_delegate || !g_capture_requested || g_raw_media_active) return;
-    EngineIpc::write(
-        R"({"cmd":"debug","stage":"local_recording_privilege_status","status":)" +
-        std::to_string(static_cast<int>(status)) + "}");
-    if (status == ZoomSDKRequestLocalRecordingStatus_Granted) {
-        handle_start_media("privilege_granted");
-        return;
-    }
-    EngineIpc::write(
-        R"({"cmd":"error","msg":"raw_media_start_failed","reason":"local_recording_privilege_denied","status":)" +
-        std::to_string(static_cast<int>(status)) + "}");
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (self != g_record_delegate || !g_capture_requested || g_raw_media_active) return;
+        EngineIpc::write(
+            R"({"cmd":"debug","stage":"local_recording_privilege_status","status":)" +
+            std::to_string(static_cast<int>(status)) + "}");
+        if (status == ZoomSDKRequestLocalRecordingStatus_Granted) {
+            handle_start_media("privilege_granted");
+            return;
+        }
+        EngineIpc::write(
+            R"({"cmd":"error","msg":"raw_media_start_failed","reason":"local_recording_privilege_denied","status":)" +
+            std::to_string(static_cast<int>(status)) + "}");
+    });
 }
 
 - (void)onRecordPrivilegeChange:(BOOL)canRec
 {
-    if (self != g_record_delegate || !g_capture_requested || g_raw_media_active) return;
-    EngineIpc::write(R"({"cmd":"debug","stage":"record_privilege_change","can_record":)" +
-                     std::string(canRec ? "true" : "false") + "}");
-    if (canRec) handle_start_media("privilege_changed");
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (self != g_record_delegate || !g_capture_requested) return;
+        EngineIpc::write(R"({"cmd":"debug","stage":"record_privilege_change","can_record":)" +
+                         std::string(canRec ? "true" : "false") + "}");
+        if (canRec) {
+            handle_start_media("privilege_changed");
+        } else if (g_raw_media_active) {
+            g_privilege_revoked = true;
+            handle_stop_media("recording_privilege_revoked", true);
+        }
+    });
 }
 
 - (void)onRecord2MP4Done:(BOOL)success Path:(NSString *)recordPath {}
@@ -2446,6 +2515,7 @@ static void handle_start_media(const char *reason)
     const ZoomSDKError can_raw = [rec canStartRawRecording];
     EngineIpc::write(R"({"cmd":"debug","stage":"can_start_raw_recording","code":)" +
                      std::to_string(static_cast<int>(can_raw)) + "}");
+    if (can_raw != ZoomSDKError_Success && g_privilege_revoked) return;
     if (can_raw != ZoomSDKError_Success && g_privilege_requested) {
         // Already asked once this meeting; do not re-prompt the host on every
         // retry. Report and stop.
@@ -2470,7 +2540,6 @@ static void handle_start_media(const char *reason)
         EngineIpc::write(
             R"({"cmd":"debug","stage":"request_recording_privilege","code":)" +
             std::to_string(static_cast<int>(req)) + "}");
-        if (g_raw_media_active) return; // a synchronous grant already started capture
         EngineIpc::write(
             R"({"cmd":"error","msg":"raw_media_start_failed","reason":"cannot_start_raw_recording",)"
             R"("code":)" + std::to_string(static_cast<int>(can_raw)) +
@@ -2492,6 +2561,7 @@ static void handle_start_media(const char *reason)
     }
 
     g_raw_media_active = true;
+    g_privilege_revoked = false;
     // Kept for log parity with the plugin engine; Pro's core keys off the
     // first-class raw_media_status event below, not this debug stage.
     EngineIpc::write(R"({"cmd":"debug","stage":"raw_media_ready","reason":")" +
@@ -2506,38 +2576,49 @@ static void handle_start_media(const char *reason)
     resubscribe_raw_media(reason);
 }
 
-static void handle_stop_media(const char *reason)
+static void handle_stop_media(const char *reason, bool preserve_routes)
 {
-    g_capture_requested = false;
     g_raw_media_active = false;
-    // Per-meeting state: a fresh meeting should be allowed to ask again.
-    g_privilege_requested = false;
+    if (!preserve_routes) {
+        g_capture_requested = false;
+        g_privilege_requested = false;
+        g_privilege_revoked = false;
+    }
     {
         std::lock_guard<std::mutex> lock(g_video_mtx);
-        std::vector<uint32_t> ids;
-        ids.reserve(g_video.size());
-        for (auto &entry : g_video) ids.push_back(entry.first);
-        for (uint32_t id : ids) video_teardown_locked(id);
-        g_source_participant.clear();
+        for (auto &[pid, sub] : g_video) {
+            video_release_renderer_locked(sub);
+            if (preserve_routes) {
+                sub.binding_id = ++g_next_video_binding; // retire timers from the old grant
+                sub.attempts = 0;
+            } else {
+                for (auto &target : sub.targets) shm_region_destroy(target.second.shm);
+            }
+        }
+        if (!preserve_routes) {
+            g_video.clear();
+            g_source_participant.clear();
+        }
     }
-    {
-        std::lock_guard<std::mutex> lock(g_audio_mtx);
-        for (auto &entry : g_audio) shm_region_destroy(entry.second.shm);
-        g_audio.clear();
-    }
-    share_teardown();
-    if (g_audio_subscribed) {
-        ZoomSDKRawDataController *rdc = raw_data_controller();
-        ZoomSDKAudioRawDataHelper *helper = nil;
-        if (rdc && [rdc getAudioRawDataHelper:&helper] == ZoomSDKError_Success && helper)
-            [helper unSubscribe];
-        g_audio_subscribed = false;
+    audio_release_helper();
+    if (preserve_routes) {
+        ShareLockGuard lock;
+        share_unsubscribe_renderer_locked();
+    } else {
+        {
+            std::lock_guard<std::mutex> lock(g_audio_mtx);
+            for (auto &entry : g_audio) shm_region_destroy(entry.second.shm);
+            g_audio.clear();
+        }
+        share_teardown();
     }
     ZoomSDKMeetingService *svc = meeting_service();
     ZoomSDKMeetingRecordController *rec = svc ? [svc getRecordController] : nil;
-    if (g_record_delegate && rec.delegate == g_record_delegate) rec.delegate = nil;
-    [g_record_delegate release];
-    g_record_delegate = nil;
+    if (!preserve_routes) {
+        if (g_record_delegate && rec.delegate == g_record_delegate) rec.delegate = nil;
+        [g_record_delegate release];
+        g_record_delegate = nil;
+    }
     if (rec) {
         const ZoomSDKError err = [rec stopRawRecording];
         EngineIpc::write(R"({"cmd":"debug","stage":"stop_raw_recording","code":)" +
