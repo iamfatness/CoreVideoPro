@@ -540,6 +540,8 @@ TEST(ZoomEngineDebugLog, HdVideoEvidenceIsProductionLoggedButOrdinaryDebugIsNot)
       R"({"cmd":"debug","stage":"create_setting_service_failed","code":-1})"));
   EXPECT_TRUE(zoomEngineDebugLineIsProductionLogged(
       R"({"cmd":"debug","stage":"video_range_classified"})"));
+  EXPECT_TRUE(zoomEngineDebugLineIsProductionLogged(
+      R"({"cmd":"debug","stage":"video_subscribe_retry","failed_stage":"subscribe","code":7})"));
   EXPECT_FALSE(zoomEngineDebugLineIsProductionLogged(
       R"({"cmd":"debug","stage":"video_subscribe","code":0})"));
   EXPECT_FALSE(zoomEngineDebugLineIsProductionLogged(R"({"cmd":"debug","stage":"before_init_sdk"})"));

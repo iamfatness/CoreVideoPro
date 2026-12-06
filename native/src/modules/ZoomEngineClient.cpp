@@ -230,6 +230,7 @@ bool zoomEngineDebugLineIsProductionLogged(const std::string& line) {
   // production log; the rest of the helper's debug telemetry stays verbose-only.
   static constexpr const char* kStages[] = {
       R"("stage":"video_range_excursion")",
+      R"("stage":"video_subscribe_retry")",
       R"("stage":"video_range_classified")",
       R"("stage":"enable_hd_video")",
       R"("stage":"create_setting_service_failed")",
