@@ -53,6 +53,26 @@ public sealed class ZoomJoinReconciliationTests
         Assert.Same(initial, result);
     }
 
+    [Theory]
+    [InlineData(2, "Disconnected from Zoom.")]
+    [InlineData(3, "Joining meeting…")]
+    public void CancelledJoinFailureCannotOverwriteLeaveOrANewJoin(int nextGeneration, string nextStatus)
+    {
+        long generation = 1;
+        var status = ZoomMeetingAdmission.WaitingForAdmission;
+        Action? posted = null;
+        ZoomJoinReconciliation.PostForAttempt(action => posted = action, () => generation == 1,
+            () => status = "Could not join Zoom.");
+        generation = nextGeneration;
+        status = nextStatus;
+        Assert.NotNull(posted);
+        posted();
+        Assert.Equal(nextStatus, status);
+        ZoomJoinReconciliation.PostForAttempt(action => action(), () => generation == nextGeneration,
+            () => status = "Current answer");
+        Assert.Equal("Current answer", status);
+    }
+
     [Fact]
     public async Task WaitingRoomPersistsUntilSdkAdmission()
     {
@@ -62,6 +82,7 @@ public sealed class ZoomJoinReconciliationTests
         var observations = new Queue<RawCaptureSnapshot>(new[] { waiting, waiting, joined });
         var result = await ZoomMeetingAdmission.ObserveAsync(waiting,
             _ => Task.FromResult(observations.Dequeue()), CancellationToken.None, pollIntervalMs: 0);
+        Assert.NotNull(result);
         Assert.Same(joined, result);
         Assert.Equal(ZoomMeetingState.InMeeting, ZoomJoinReconciliation.ParseMeetingState(result.MeetingState));
         Assert.Empty(observations);

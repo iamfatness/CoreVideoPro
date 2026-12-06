@@ -6,6 +6,10 @@ namespace CoreVideoPro.WinUI.Services;
 
 public static class ZoomJoinReconciliation
 {
+    // Leave or a new Join can supersede the reply while its UI update is queued.
+    public static void PostForAttempt(Action<Action> dispatch, Func<bool> isCurrent, Action update) =>
+        dispatch(() => { if (isCurrent()) update(); });
+
     private const string JoinTimeout = "Timed out waiting for Zoom meeting join result.";
 
     // Zoom may emit Joined just after the core's join wait expires. Observe that

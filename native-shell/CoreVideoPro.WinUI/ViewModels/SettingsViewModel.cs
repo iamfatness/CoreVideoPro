@@ -765,7 +765,7 @@ public sealed partial class SettingsViewModel : ObservableObject
 
         if (IsWaitingForAdmission) return;
         var generation = Interlocked.Increment(ref _joinGeneration);
-        SetJoinProgress(ZoomMeetingState.Joining, "Joining meeting…");
+        SetJoinProgress(generation, "Joining meeting…");
         LaunchLog.Write($"zoom-join: starting meetingNumber={joinDetails.MeetingNumber ?? "unknown"}");
 
         try
@@ -775,7 +775,7 @@ public sealed partial class SettingsViewModel : ObservableObject
 
             if (!_bridge.Running || _bridge.Profile is null)
             {
-                SetJoinProgress(ZoomMeetingState.Joining, "Preparing Zoom…");
+                SetJoinProgress(generation, "Preparing Zoom…");
                 LaunchLog.Write("zoom-join: starting media core");
                 var profile = await _bridge.StartAsync().ConfigureAwait(false);
                 LaunchLog.Write(
@@ -798,7 +798,7 @@ public sealed partial class SettingsViewModel : ObservableObject
                     {
                         const string missingJwt = "Zoom sign-in needs to be refreshed. Sign out and sign in again.";
                         LaunchLog.Write($"zoom-join: {missingJwt}");
-                        SetJoinFailure(missingJwt);
+                        PostForJoin(generation, () => ApplyJoinFailure(missingJwt));
                         return;
                     }
                 }
@@ -810,7 +810,7 @@ public sealed partial class SettingsViewModel : ObservableObject
                     // state immediately instead of leaving the page showing Sign out
                     // until the next app launch.
                     await RefreshOAuthStatusAsync().ConfigureAwait(false);
-                    SetJoinFailure("Zoom sign-in expired. Sign in with Zoom and try again.");
+                    PostForJoin(generation, () => ApplyJoinFailure("Zoom sign-in expired. Sign in with Zoom and try again."));
                     return;
                 }
             }
@@ -819,7 +819,7 @@ public sealed partial class SettingsViewModel : ObservableObject
                 LaunchLog.Write("zoom-join: credentials oauth=unavailable (public app key only)");
             }
 
-            SetJoinProgress(ZoomMeetingState.Joining, "Joining meeting…");
+            SetJoinProgress(generation, "Joining meeting…");
             var cameraMaxTier = Math.Clamp(_cameraMaxResolutionTier(), 0, 2);
             var cameraMaxFps = ZoomCameraFrameRatePreference.Normalize(_cameraMaxFps());
             var snapshot = await _bridge.JoinZoomAsync(
@@ -841,9 +841,8 @@ public sealed partial class SettingsViewModel : ObservableObject
             if (generation != Interlocked.Read(ref _joinGeneration)) return;
             if (snapshot.MeetingState == ZoomMeetingAdmission.WaitingRoom)
             {
-                RunOnUiThread(() =>
+                PostForJoin(generation, () =>
                 {
-                    if (generation != Interlocked.Read(ref _joinGeneration)) return;
                     _admissionWait?.Cancel();
                     var wait = new CancellationTokenSource();
                     _admissionWait = wait;
@@ -859,7 +858,7 @@ public sealed partial class SettingsViewModel : ObservableObject
         {
             var message = DescribeJoinException(ex);
             LaunchLog.Write($"zoom-join: failed {ex.GetType().Name}: {message}");
-            SetJoinFailure(message);
+            PostForJoin(generation, () => ApplyJoinFailure(message));
         }
     }
 
@@ -875,14 +874,7 @@ public sealed partial class SettingsViewModel : ObservableObject
         catch (OperationCanceledException) when (wait.IsCancellationRequested) { }
         catch (Exception ex)
         {
-            RunOnUiThread(() =>
-            {
-                if (generation == Interlocked.Read(ref _joinGeneration))
-                {
-                    MeetingState = ZoomMeetingState.Error;
-                    JoinStatus = DescribeJoinException(ex);
-                }
-            });
+            PostForJoin(generation, () => ApplyJoinFailure(DescribeJoinException(ex)));
         }
         finally
         {
@@ -897,9 +889,8 @@ public sealed partial class SettingsViewModel : ObservableObject
     private async Task FinishJoinAsync(RawCaptureSnapshot snapshot, int tier, int fps, long generation)
     {
         var joined = IsSuccessfulJoinState(snapshot.MeetingState);
-        RunOnUiThread(() =>
+        PostForJoin(generation, () =>
         {
-            if (generation != Interlocked.Read(ref _joinGeneration)) return;
             if (!joined)
             {
                 CanEndOtherZoomSession = ZoomJoinReconciliation.CanEndOtherSessionAndRetry(snapshot);
@@ -1445,18 +1436,22 @@ public sealed partial class SettingsViewModel : ObservableObject
         UiDispatch.Run(_dispatcher, action, "SettingsViewModel");
     }
 
-    private void SetJoinProgress(ZoomMeetingState state, string status) =>
-        RunOnUiThread(() =>
+    private void PostForJoin(long generation, Action update) =>
+        ZoomJoinReconciliation.PostForAttempt(RunOnUiThread, () => generation == Interlocked.Read(ref _joinGeneration), update);
+
+    private void SetJoinProgress(long generation, string status) =>
+        PostForJoin(generation, () =>
         {
-            MeetingState = state;
+            MeetingState = ZoomMeetingState.Joining;
             JoinStatus = status;
         });
 
-    private void SetJoinFailure(string status) =>
-        RunOnUiThread(() =>
-        {
-            MeetingState = ZoomMeetingState.Error;
-            JoinStatus = status;
-            NotifyMeetingUi();
-        });
+    private void SetJoinFailure(string status) => RunOnUiThread(() => ApplyJoinFailure(status));
+
+    private void ApplyJoinFailure(string status)
+    {
+        MeetingState = ZoomMeetingState.Error;
+        JoinStatus = status;
+        NotifyMeetingUi();
+    }
 }
