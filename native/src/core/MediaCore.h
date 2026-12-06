@@ -405,7 +405,13 @@ class MediaCore {
   // the display worker drives video rendering. Command batches and startup command
   // helpers stop rendering synthetic ticks, including nonempty batches and polls.
   // Direct/unit-test callers leave this false so applyCommands stays synchronous.
-  void enableAudioOutputWorker();
+  void enableAudioOutputWorker(bool publishMeterChannels = false);
+  // Leaf-store read, valid before the first observation as well as during live
+  // operation. Does not touch the core or audio/output work locks.
+  [[nodiscard]] AudioObservationStore::View publishedAudioObservation() const {
+    return audioObservations_.acquire();
+  }
+  const std::string& audioObservationEpoch() const { return audioMonitorControlEpoch_; }
 
   // Deterministic on-device AI director: derives the richer signal bundle from
   // the core's current state (participant feeds, audio metrics, screen share,
@@ -1582,8 +1588,11 @@ class MediaCore {
   std::unique_ptr<modules::ProgramFrame> pendingProgramPreviewJob_;
   bool programPreviewPumpActive_ = false;
   mutable AudioObservationStore audioObservations_;
+  bool publishMeterChannels_ = false;  // latched before starting the worker
   std::uint64_t appliedControlRevision_ = 0;
   void captureAudioObservation(AudioOutputObservation& observation, const AudioOutputResults* results = nullptr) const;
+  void captureMeterChannels(AudioOutputObservation& observation, const AudioOutputWorkItem& work,
+      const AudioOutputResults& results) const;
   void captureObservationMemory(AudioOutputObservation& observation) const;
   [[nodiscard]] AudioObservationStore::View audioObservation() const;
   // Video encoder/sender submission must never make the 20 ms audio worker wait.
