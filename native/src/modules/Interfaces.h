@@ -1583,6 +1583,8 @@ class ICompositor {
   virtual void warmUp() {}
   virtual void setProgramProductionTiming(int64_t /*slot*/, int64_t /*anchorNs*/) {}
   virtual void beginMonitorTick(bool /*multiviewActive*/) {}
+  // An isolated Preview can fence queued work even when the next pass is shed or absent.
+  virtual void beginPreviewTick(bool /*active*/, uint64_t /*sceneRevision*/) {}
   [[nodiscard]] virtual int programBufferFrames() const { return 0; }
   // True when render() stamps ProgramFrame::programTick (strictly increasing per composite):
   // the core then publishes it as `compositedProgramTick`. Metal only; D3D11 accounts skipped
