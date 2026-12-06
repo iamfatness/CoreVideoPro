@@ -1655,6 +1655,14 @@ void MediaCore::publishProgramOutputConfiguration() {
   config->destinations = outputDestinations_;
   config->settings = outputDestinationSettings_;
   config->expectsAudio = !audioRoutingSends_.empty();
+  config->recordingActive = recordingStatus_ == "recording" || recordingStatus_ == "warning";
+  config->recordingTakeId = recordingTake_;
+  config->recordingStopTakeId = recordingStopTake_;
+  config->recordingStopDeferred = recordingStopDeferred_;
+  config->hasPendingRecordingStart = pendingRecordingStart_.has_value();
+  config->recordingStopOrdinal = recordingStopDeferred_ ? lastStampedOrdinal_ : 0;
+  config->recordingStopLastTick = recordingStopLastTick_;
+  config->recordingStopRequestedNs = recordingStopRequestedNs_;
   std::atomic_store_explicit(
       &programOutputConfiguration_,
       std::shared_ptr<const ProgramOutputConfiguration>(std::move(config)),
@@ -2843,6 +2851,22 @@ void MediaCore::startRecordingSession(const rpc::Json& command) {
     }
     return;
   }
+  // A replacement Start is desired state. Keep A's generation until its last
+  // admitted picture is settled and the writer has applied A's Stop barrier.
+  if (recordingStatus_ == "recording" && lastStampedTake_ != 0 &&
+      lastStampedTake_ == recordingTake_ && videoOutputTickRunning_.load(std::memory_order_acquire))
+    stopRecordingSession(rpc::Json::Object{});
+  if (recordingStopDeferred_ && recordingSettledTake_.load(std::memory_order_acquire) < recordingStopTake_) {
+    pendingRecordingStart_ = command;
+    return;
+  }
+  pendingRecordingStart_.reset();
+  lastStampedOrdinal_ = 0;
+  ++recordingTake_;
+  recordingStopTake_ = 0;
+  recordingStopDeferred_ = false;
+  recordingStopLastTick_ = 0;
+  recordingStopRequestedNs_ = 0;
   recordingCaptureEpoch100ns_ = std::chrono::duration_cast<std::chrono::nanoseconds>(
       std::chrono::steady_clock::now().time_since_epoch()).count() / 100;
   setRecordingTargets(command);
@@ -2882,6 +2906,8 @@ void MediaCore::startRecordingSession(const rpc::Json& command) {
 }
 
 void MediaCore::stopRecordingSession(const rpc::Json& command) {
+  // Record-on followed by Record-off before activation cancels the queued take.
+  pendingRecordingStart_.reset();
   // Desired-state synchronization also sends Stop before any recording exists.
   // That idle assertion has no barrier/lifecycle to complete and must not claim
   // finalization or take ownership of the shared encoder generation (#859).
@@ -2892,12 +2918,32 @@ void MediaCore::stopRecordingSession(const rpc::Json& command) {
       std::find(before.destinations.begin(), before.destinations.end(), "recording") != before.destinations.end();
   if (recordingStatus_ == "stopped" && recordingSessionId_.empty() && !sinkHasRecording) return;
 
+  // Repeated desired-state commands refer to the same Stop. Keep its original
+  // drain deadline, including after the writer has finalized the take.
+  if (recordingStopDeferred_ && recordingStopTake_ == recordingTake_) return;
+
   // A real Stop begins finalization; only the writer's observed result can
   // claim completion. AsyncEncoderSink owns its FIFO barrier and terminal state.
   recordingStatus_ = "stopping";
   recordingWriterStatus_ = "finalizing";
   recordingWarning_ = command.getString("reason", "");
-  modules_.encoder->stopRecording();
+  // Task 8 review round 1 (spec 6.6, tail): a take whose slots are stamped by a
+  // buffered compositor ends with the last slot COMPOSED before this Stop. Those
+  // slots are still in the buffer for up to depth periods, so the encoder's Stop
+  // barrier is enqueued by the video output thread after that slot is delivered
+  // (bounded: depth + 2 periods). The RPC still returns "stopping" at once.
+  // Audio rides the depth-delayed delivery path, so the audio queued ahead of the
+  // barrier covers the drained slots; exact first/last audio trimming is Task 13.
+  const bool deferStop = recordingTake_ != 0 && lastStampedTake_ == recordingTake_ &&
+                         modules_.compositor->programBufferFrames() > 0 &&
+                         videoOutputTickRunning_.load(std::memory_order_acquire);
+  recordingStopTake_ = recordingTake_;
+  recordingStopDeferred_ = deferStop;
+  recordingStopLastTick_ = deferStop ? lastStampedProgramTick_ : 0;
+  recordingStopRequestedNs_ = std::chrono::duration_cast<std::chrono::nanoseconds>(
+      std::chrono::steady_clock::now().time_since_epoch()).count();
+  if (deferStop) return;  // the configuration published after this command carries the request
+  if (recordingTake_ == 0 || claimRecordingStop(recordingTake_)) modules_.encoder->stopRecording();
   const auto after = modules_.encoder->session();
   // Synchronous sinks have no lifecycle callback. Their returned stopped state
   // is completion evidence; do not leave the fallback stuck in finalizing.
@@ -6355,6 +6401,13 @@ void MediaCore::renderSyntheticTick(bool videoOnly, int64_t mediaPresentationTim
       ((recordingStatus_ == "recording" || recordingStatus_ == "warning") &&
        modules_.compositor->wantsFullProgramReadbackForRecording());
 #endif
+  // macOS Stage 2 Task 8: a buffered Metal slot carries its own recording picture
+  // (a blit in the slot's command buffer). Every other compositor ignores it.
+  // Review round 1 (spec 6.6): the slot is stamped with the take it is composed
+  // for; that stamp, not the delivery time, makes it the recording's.
+  renderPlan.programRecordingDerivative = recordingStatus_ == "recording" || recordingStatus_ == "warning";
+  renderPlan.recordingTakeId = renderPlan.programRecordingDerivative ? recordingTake_ : 0;
+  renderPlan.recordingOrdinal = renderPlan.recordingTakeId ? lastStampedOrdinal_ + 1 : 0;
   // Phase 4 O4b: the GPU-direct stream encoder's texture, only while a
   // stream destination (rtmp/srt/hls) is in the output set.
   renderPlan.encoderTextureExport = std::any_of(outputDestinations_.begin(), outputDestinations_.end(),
@@ -6423,6 +6476,13 @@ void MediaCore::renderSyntheticTick(bool videoOnly, int64_t mediaPresentationTim
   auto producedFrame = modules_.compositor->render(renderPlan, videoFrames);
   compositorProvidesProgramTick_ = modules_.compositor->providesProgramTick();
   if (compositorProvidesProgramTick_) compositedProgramTick_ = producedFrame.programTick;
+  // Task 8 review round 1: the newest slot composed (and admitted) for a take.
+  // Under coreMutex, so a Stop reads the take's true last stamped slot.
+  if (producedFrame.recordingTakeId != 0) {
+    lastStampedOrdinal_ = producedFrame.recordingOrdinal;
+    lastStampedTake_ = producedFrame.recordingTakeId;
+    lastStampedProgramTick_ = producedFrame.programTick;
+  }
   if (renderPlan.graphicsKeyPreview) {
     uint64_t epoch = 0;
     auto texture = modules_.compositor->graphicsKeyPreviewTexture(epoch);
@@ -8017,6 +8077,178 @@ void MediaCore::publishAudioOutputResults(const AudioOutputResults& results) {
 // fan-out. Video never takes audioOutputMutex_: even a slow encoder/sender queue
 // cannot steal a 20 ms audio deadline. The async sinks provide their own queue
 // synchronization for concurrent audio/video submissions.
+// Stage 2 Task 7: which ledger rows are enabled follows the published output
+// configuration (network destinations) and the recording state. Video output
+// thread only; no allocation (string compares over the published vector). The
+// virtual camera, display and multiview PGM rows are not driven from here: the
+// camera feed leaves at delivery from Task 11, and display / PGM cell rows are
+// built from the buffer's own counters at snapshot time.
+void MediaCore::applyProgramOutputLedgerEnabled(const ProgramOutputConfiguration* config) {
+  std::array<bool, core::kProgramOutputCount> want{};
+  if (config) {
+    for (const auto& destination : config->destinations) {
+      if (destination == "rtmp") want[static_cast<std::size_t>(core::ProgramOutputId::Rtmp)] = true;
+      else if (destination == "srt") want[static_cast<std::size_t>(core::ProgramOutputId::Srt)] = true;
+      else if (destination == "hls") want[static_cast<std::size_t>(core::ProgramOutputId::Hls)] = true;
+      else if (destination == "ndi") want[static_cast<std::size_t>(core::ProgramOutputId::Ndi)] = true;
+    }
+  }
+  // Task 8: the recording row is a take's (updateRecordingRow), not a destination's.
+  want[static_cast<std::size_t>(core::ProgramOutputId::Recording)] =
+      programOutputLedgerEnabled_[static_cast<std::size_t>(core::ProgramOutputId::Recording)];
+  for (std::size_t i = 0; i < core::kProgramOutputCount; ++i) {
+    if (want[i] == programOutputLedgerEnabled_[i]) continue;
+    programOutputLedgerEnabled_[i] = want[i];
+    programOutputLedger_.setEnabled(static_cast<core::ProgramOutputId>(i), want[i]);
+  }
+}
+
+// Stage 2 Task 8, review round 1 (spec 6.6). The recording row is ONE take: it
+// opens when a new take appears in the configuration (a new row session and new
+// bases), and closes after its final pull once the writer reports the take
+// terminal (pullRecordingLedger). Slots are eligible for it by their stamp.
+void MediaCore::updateRecordingRow(const ProgramOutputConfiguration* config) {
+  const auto id = core::ProgramOutputId::Recording;
+  const auto index = static_cast<std::size_t>(id);
+  const uint64_t take = config ? config->recordingTakeId : 0;
+  if (take == 0 || take == recordingRowTake_) return;
+  if (programOutputLedgerEnabled_[index]) {
+    pullRecordingLedger(true);  // the previous take's last word
+    programOutputLedger_.setEnabled(id, false);
+  }
+  programOutputLedger_.setEnabled(id, true);
+  programOutputLedgerEnabled_[index] = true;
+  recordingRowTake_ = take;
+  recordingLastDeliveredOrdinal_ = 0;
+  recordingRowFirstSequence_ = 0;
+  // Metal measures recording even if the take ends before its first delivery.
+  recordingLedgerMeasured_ = modules_.compositor->providesProgramTick();
+  recordingLedgerSession_ = programOutputLedger_.session(id);
+  recordingLedgerLastPull_ = {};
+}
+
+bool MediaCore::claimRecordingStop(uint64_t take) {
+  uint64_t enqueued = recordingStopEnqueuedTake_.load(std::memory_order_acquire);
+  while (enqueued < take) {
+    if (recordingStopEnqueuedTake_.compare_exchange_weak(enqueued, take, std::memory_order_acq_rel))
+      return true;
+  }
+  return false;
+}
+
+// Video output thread, or the shutdown path once that thread has joined.
+// `delivered` is the slot this tick handed out (already submitted), or null.
+void MediaCore::maybeEnqueueDeferredRecordingStop(const ProgramOutputConfiguration* config,
+                                                  const modules::ProgramFrame* delivered) {
+  if (!config || !config->recordingStopDeferred || config->recordingStopTakeId == 0) return;
+  const uint64_t take = config->recordingStopTakeId;
+  if (recordingStopEnqueuedTake_.load(std::memory_order_acquire) >= take) return;
+  const char* reason = nullptr;
+  const bool tailDelivered = recordingRowTake_ == take && config->recordingStopOrdinal > 0 &&
+                             recordingLastDeliveredOrdinal_ >= config->recordingStopOrdinal;
+  if (!tailDelivered && delivered && delivered->programTick > config->recordingStopLastTick) {
+    reason = "last-slot-missed";
+  } else if (!tailDelivered && !videoOutputTickRunning_.load(std::memory_order_acquire)) {
+    reason = "shutdown";
+  } else if (!tailDelivered) {
+    // ProgramPlayoutTimeline's rate: 60 Program periods a second.
+    constexpr std::int64_t kProgramRateHz = 60;
+    const std::int64_t depth = std::max(1, modules_.compositor->programBufferFrames());
+    const std::int64_t boundNs = ((depth + 2) * 1'000'000'000 + kProgramRateHz - 1) / kProgramRateHz;
+    const std::int64_t nowNs = std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+    if (nowNs - config->recordingStopRequestedNs < boundNs) return;
+    reason = "timeout";
+  }
+  if (!claimRecordingStop(take)) return;
+  if (config->recordingStopOrdinal > recordingLastDeliveredOrdinal_ && recordingRowTake_ == take)
+    programOutputLedger_.retireUndelivered(core::ProgramOutputId::Recording,
+                                          config->recordingStopOrdinal - recordingLastDeliveredOrdinal_);
+  modules_.encoder->stopRecording();
+  // Unresolved admitted slots have been counted once; later deliveries never
+  // re-open the row or reach another take's writer.
+  if (reason)
+    ::corevideo::core::nativeLogf("[recording] take %llu stop barrier enqueued before its last slot (tick %lld) "
+                                  "was delivered: %s\n",
+                                  static_cast<unsigned long long>(take),
+                                  static_cast<long long>(config->recordingStopLastTick), reason);
+}
+
+void MediaCore::setVideoOutputTickRunning(bool running) {
+  videoOutputTickRunning_.store(running, std::memory_order_release);
+  if (running) return;
+  pendingRecordingStart_.reset();  // shutdown never starts a new writer
+  // The worker has joined: a Stop it was still draining toward is enqueued now.
+  const auto config = std::atomic_load_explicit(&programOutputConfiguration_, std::memory_order_acquire);
+  maybeEnqueueDeferredRecordingStop(config.get(), nullptr);
+}
+
+// Stage 2 Task 8 (S5a, S0 AVF counters). Video output thread, buffered Metal
+// path only (a delivered frame carrying a programTick: the recorder behind it is the
+// AVFoundation sink, whose counters these are; the D3D11 path is untouched, and
+// the Media Foundation session() is too costly to read per frame anyway). At
+// most every 100 ms (the async sink refreshes its snapshot on that backstop):
+// completion is the writer's own append count, and each loss the recorder
+// counted is written as an absolute total for the row's CURRENT session, with
+// the delivery sequence of the first frame lost under that reason.
+// The row is one recorder take (see updateRecordingRow), so the recorder's
+// per-take counts are this session's once its Start is applied.
+void MediaCore::pullRecordingLedger(bool force) {
+  using core::ProgramOutputDrop;
+  constexpr auto kRecordingLedgerPullMs = std::chrono::milliseconds(100);
+  const auto id = core::ProgramOutputId::Recording;
+  if (!programOutputLedgerEnabled_[static_cast<std::size_t>(id)] || !recordingLedgerMeasured_) return;
+  const auto session = programOutputLedger_.session(id);
+  const auto now = std::chrono::steady_clock::now();
+  if (!force && now - recordingLedgerLastPull_ < kRecordingLedgerPullMs) return;
+  recordingLedgerLastPull_ = now;
+  // Observe the async cleanup barrier before reading its counters. Failure is
+  // published before cleanup, and a stale snapshot cannot close the take.
+  const bool stopEnqueued = recordingStopEnqueuedTake_.load(std::memory_order_acquire) >= recordingRowTake_;
+  auto* async = dynamic_cast<modules::AsyncEncoderSink*>(modules_.encoder.get());
+  const bool stopApplied = stopEnqueued && (!async || async->recordingStopApplied());
+  const auto recorder = modules_.encoder->session();
+  // The async writer resets its snapshot when a take's Start is queued, but may
+  // still publish the PREVIOUS take's counts until that Start is applied; its
+  // lifecycle reads "requested" until then. Those counts are not this session's.
+  if (recorder.lifecycle && recorder.lifecycle->state == "requested") return;
+  if (session != recordingLedgerSession_) return;  // enabled again since this pull began: nothing of ours
+  // Review round 1: a queue drop recorded before this take's first eligible slot
+  // is not this take's first failure.
+  const int64_t queueFirst = recorder.encoderQueueFirstDroppedVideoSequence >= recordingRowFirstSequence_ &&
+                                     recordingRowFirstSequence_ > 0
+                                 ? recorder.encoderQueueFirstDroppedVideoSequence
+                                 : 0;
+  // Review round 1 (fix 4): a frame given no presentation time is an append
+  // failure on the row (one reason per frame), with the earlier first sequence.
+  const auto earliest = [](int64_t a, int64_t b) { return a <= 0 ? b : (b <= 0 ? a : std::min(a, b)); };
+  const auto count = [](int64_t value) { return static_cast<std::uint64_t>(value > 0 ? value : 0); };
+  programOutputLedger_.setCompleted(id, session, count(recorder.recordingVideoFrameCount), "writer-append");
+  programOutputLedger_.setConsumerDrops(id, session, ProgramOutputDrop::ConsumerNotReady,
+                                        count(recorder.recordingDroppedNotReady),
+                                        recorder.recordingFirstNotReadySequence);
+  programOutputLedger_.setConsumerDrops(id, session, ProgramOutputDrop::NoPicture,
+                                        count(recorder.recordingDroppedNoPicture),
+                                        recorder.recordingFirstNoPictureSequence);
+  programOutputLedger_.setConsumerDrops(id, session, ProgramOutputDrop::AppendFailed,
+                                        count(recorder.recordingAppendFailures + recorder.recordingDroppedNoPts),
+                                        earliest(recorder.recordingFirstAppendFailureSequence,
+                                                 recorder.recordingFirstNoPtsSequence));
+  programOutputLedger_.setConsumerDrops(id, session, ProgramOutputDrop::ConsumerQueueFull,
+                                        count(recorder.recordingQueueDroppedProgramFrames), queueFirst);
+  // Review round 1 (fix 1): once this take's Stop barrier is enqueued and the
+  // writer reports the take terminal, these were its final counts: the row closes
+  // (a later take opens a new one).
+  const bool terminal = recorder.lifecycle
+                            ? (recorder.lifecycle->state == "completed" || recorder.lifecycle->state == "failed")
+                            : (recorder.recordingStatus == "stopped" || recorder.recordingStatus == "failed");
+  if (stopApplied && terminal) {
+    programOutputLedger_.setEnabled(id, false);
+    programOutputLedgerEnabled_[static_cast<std::size_t>(id)] = false;
+    recordingSettledTake_.store(recordingRowTake_, std::memory_order_release);
+  }
+}
+
 void MediaCore::renderVideoOutputTick(std::mutex& coreMutex) {
   const bool buffered = modules_.compositor->programBufferFrames() > 0;
   modules::ProgramFrame frame;
@@ -8024,14 +8256,42 @@ void MediaCore::renderVideoOutputTick(std::mutex& coreMutex) {
   std::vector<modules::OutputDestinationSettings> senderSettings;
   bool senderExpectsAudio = false;
   bool bufferedFrameAvailable = false;
+  // Task 8 review round 1 (spec 6.6): this delivered slot was composed for the
+  // recording row's take (its stamp): counted on that row once, as appended,
+  // or under one loss reason.
+  bool recordingEligible = false;
+  // A stamped slot delivered after its take's Stop barrier was enqueued (only
+  // possible after the drain's time bound): counted `retired`, not submitted.
+  bool recordingLate = false;
+  std::shared_ptr<const ProgramOutputConfiguration> outputConfig;
   if (buffered) {
     bufferedFrameAvailable = modules_.compositor->takeDeliveredProgramFrame(frame, 20);
-    const auto config = std::atomic_load_explicit(
-        &programOutputConfiguration_, std::memory_order_acquire);
+    outputConfig = std::atomic_load_explicit(&programOutputConfiguration_, std::memory_order_acquire);
+    if (outputConfig && outputConfig->hasPendingRecordingStart &&
+        recordingSettledTake_.load(std::memory_order_acquire) >= outputConfig->recordingStopTakeId) {
+      // Retry on the next output tick if control or render owns the mutex.
+      // No encoder calls or output locks from A are in flight on this thread.
+      std::unique_lock<std::mutex> control(coreMutex, std::try_to_lock);
+      if (control && pendingRecordingStart_ && videoOutputTickRunning_.load(std::memory_order_acquire)) {
+        auto next = std::move(*pendingRecordingStart_);
+        pendingRecordingStart_.reset();
+        startRecordingSession(next);
+        publishProgramOutputConfiguration();
+      }
+      outputConfig = std::atomic_load_explicit(&programOutputConfiguration_, std::memory_order_acquire);
+    }
+    const auto& config = outputConfig;
     if (config) {
       senderDestinations = config->destinations;
       senderSettings = config->settings;
       senderExpectsAudio = config->expectsAudio;
+    }
+    applyProgramOutputLedgerEnabled(config.get());
+    updateRecordingRow(config.get());
+    if (!bufferedFrameAvailable) {
+      maybeEnqueueDeferredRecordingStop(config.get(), nullptr);
+      // Writer finalization can finish after the last Program delivery.
+      if (config && config->recordingStopTakeId != 0) pullRecordingLedger(true);
     }
     const bool destinationsChanged = senderDestinations != lastVideoOutDestinations_;
     if (!bufferedFrameAvailable && !destinationsChanged) return;
@@ -8040,6 +8300,21 @@ void MediaCore::renderVideoOutputTick(std::mutex& coreMutex) {
       if (lastBufferedDeliverySequence_ > 0 && frame.deliverySequence > lastBufferedDeliverySequence_ + 1)
         bufferedOutputSequenceGaps_.fetch_add(frame.deliverySequence - lastBufferedDeliverySequence_ - 1);
       lastBufferedDeliverySequence_ = frame.deliverySequence;
+      // Every output enabled now is eligible for this delivered slot (disabled
+      // rows ignore the call).
+      recordingEligible = frame.recordingTakeId != 0 && frame.recordingTakeId == recordingRowTake_ &&
+                          programOutputLedgerEnabled_[static_cast<std::size_t>(core::ProgramOutputId::Recording)];
+      if (recordingEligible) {
+        recordingLate = recordingStopEnqueuedTake_.load(std::memory_order_acquire) >= frame.recordingTakeId;
+        if (!recordingLate) {
+          programOutputLedger_.eligible(core::ProgramOutputId::Recording, frame.deliverySequence);
+          recordingLastDeliveredOrdinal_ = frame.recordingOrdinal;
+          if (recordingRowFirstSequence_ == 0) recordingRowFirstSequence_ = frame.deliverySequence;
+        }
+      }
+      for (const auto id : {core::ProgramOutputId::Rtmp, core::ProgramOutputId::Srt, core::ProgramOutputId::Hls,
+                            core::ProgramOutputId::Ndi})
+        programOutputLedger_.eligible(id, frame.deliverySequence);
     }
   } else {
   // Block until the compositor publishes a new program frame. The bounded wait
@@ -8151,8 +8426,63 @@ void MediaCore::renderVideoOutputTick(std::mutex& coreMutex) {
     }
   }
   if (!buffered) frame.timelineTimestamp100ns = monotonic100ns();
-  const bool programSubmitted = !buffered || bufferedFrameAvailable;
-  if (programSubmitted) modules_.encoder->submit(frame);
+  // Task 8 review round 1: a buffered Metal slot (it carries a programTick)
+  // reaches the recorder only when it is the running take's and can be written:
+  // a slot composed outside the take is not the recording's, a slot the pool
+  // refused is lost as poolExhausted (it never enters the queue, so it cannot
+  // also be a queue drop), a slot after the take's barrier is retired. Other
+  // compositors (D3D11) and the unbuffered path submit as before.
+  const bool stampingCompositor = buffered && frame.programTick > 0;
+  if (recordingEligible && !recordingLate && frame.recordingDerivativeRefused) {
+    programOutputLedger_.dropped(core::ProgramOutputId::Recording, core::ProgramOutputDrop::PoolExhausted,
+                                 frame.deliverySequence);
+  }
+  bool programSubmitted =
+      !buffered || (bufferedFrameAvailable &&
+                    (!stampingCompositor || (recordingEligible && !recordingLate && !frame.recordingDerivativeRefused)));
+  if (programSubmitted) {
+    try {
+      auto* async = recordingEligible ? dynamic_cast<modules::AsyncEncoderSink*>(modules_.encoder.get()) : nullptr;
+      if (async) {
+        programSubmitted = async->submitRecordingFrame(frame);
+        if (!programSubmitted)
+          programOutputLedger_.dropped(core::ProgramOutputId::Recording, core::ProgramOutputDrop::AppendFailed,
+                                       frame.deliverySequence);
+      } else {
+        modules_.encoder->submit(frame);
+      }
+    } catch (...) {
+      // Stage 2 Task 7 review round 1 (M5): the slot is settled once, as a failed
+      // hand-off, and the exception propagates exactly as it always did.
+      if (recordingEligible)
+        programOutputLedger_.dropped(core::ProgramOutputId::Recording, core::ProgramOutputDrop::AppendFailed,
+                                     frame.deliverySequence);
+      // The take's barrier still follows its last slot, even on this path.
+      if (buffered && bufferedFrameAvailable) maybeEnqueueDeferredRecordingStop(outputConfig.get(), &frame);
+      throw;
+    }
+  }
+  // The recorder now owns its copy. Network senders queue this frame and must
+  // be able to retain it without pinning a recording-pool picture.
+  frame.recordingPixelBuffer.reset();
+  // Stage 2 Task 7: the recording row's hand-off returned. Accepted is the
+  // encoder taking the frame, not the file holding it (completion is the
+  // recorder's own evidence, Task 8).
+  if (recordingEligible && programSubmitted) {
+    programOutputLedger_.accepted(core::ProgramOutputId::Recording, frame.deliverySequence,
+                                  frame.timelineTimestamp100ns, monotonic100ns());
+  }
+  if (recordingEligible && frame.programTick > 0) recordingLedgerMeasured_ = true;
+  if (buffered && bufferedFrameAvailable) {
+    // The barrier goes in AFTER the take's last slot was submitted (same thread,
+    // FIFO in the writer), so no slot of the take is refused as late media.
+    maybeEnqueueDeferredRecordingStop(outputConfig.get(), &frame);
+    // Until the take is terminal: every tick once its barrier is in (the final
+    // counts arrive with finalization), otherwise at most every 100 ms.
+    const bool draining = outputConfig && outputConfig->recordingStopTakeId != 0 &&
+                          outputConfig->recordingStopTakeId == recordingRowTake_;
+    pullRecordingLedger(draining);
+  }
 
   // ISO video is NOT submitted here. It used to be, gated on `programSubmitted`
   // — which made this Program-paced tick a second, independent 60Hz sampler
@@ -8180,6 +8510,15 @@ void MediaCore::renderVideoOutputTick(std::mutex& coreMutex) {
     } catch (...) {
     }
   };
+  // Stage 2 Task 7: a sync that threw handed this slot to no destination; each
+  // enabled one counts it once, as a failed hand-off, so it is never left
+  // eligible and unaccounted.
+  const auto countSenderHandOffFailed = [&] {
+    if (!buffered || !bufferedFrameAvailable) return;
+    for (const auto id : {core::ProgramOutputId::Rtmp, core::ProgramOutputId::Srt, core::ProgramOutputId::Hls,
+                          core::ProgramOutputId::Ndi})
+      programOutputLedger_.dropped(id, core::ProgramOutputDrop::AppendFailed, frame.deliverySequence);
+  };
   try {
     // Pacing follows WALL TIME, never ProgramFrame::frameNumber: a frameNumber
     // clock advanced with the tick rate and pushed a declared 30fps stream at
@@ -8201,12 +8540,22 @@ void MediaCore::renderVideoOutputTick(std::mutex& coreMutex) {
     (void)modules_.outputSender->sync(
         senderDestinations, (!buffered || bufferedFrameAvailable) ? &frame : nullptr, outputElapsedMs,
         senderSettings, nullptr, declaredChannels, declaredSampleRate);
+    // Stage 2 Task 7: every network destination enabled for this slot was handed
+    // the frame by that one sync call.
+    if (buffered && bufferedFrameAvailable) {
+      const auto acceptedAt = monotonic100ns();
+      for (const auto id : {core::ProgramOutputId::Rtmp, core::ProgramOutputId::Srt, core::ProgramOutputId::Hls,
+                            core::ProgramOutputId::Ndi})
+        programOutputLedger_.accepted(id, frame.deliverySequence, frame.timelineTimestamp100ns, acceptedAt);
+    }
     // The shared encoder receives every Program frame. A destination's
     // backpressure state may discard only its own queued packets; it cannot
     // reduce the compositor export cadence for healthy siblings.
   } catch (const std::exception& ex) {
+    countSenderHandOffFailed();
     failOutputSenderSync(std::string("Output sender failed during sync: ") + ex.what());
   } catch (...) {
+    countSenderHandOffFailed();
     failOutputSenderSync("Output sender failed during sync.");
   }
 }

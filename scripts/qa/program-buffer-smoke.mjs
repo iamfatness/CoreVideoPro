@@ -6,6 +6,15 @@ import { performance } from 'node:perf_hooks';
 
 const counters = ['produced', 'delivered', 'underruns', 'overflows', 'gpuNotReady', 'deadlineMisses', 'outputSequenceGaps', 'displayBusy', 'displayUnconsumed'];
 const numeric = value => Number.isSafeInteger(value) && value >= 0;
+// Counters a producer may publish as an explicit null when it cannot measure
+// them (macOS Stage 2 Task 7, G5: Metal cannot see the shell consume the display
+// surface). Null is "not measured": no delta, no error, but ONLY when the core
+// says so explicitly (`<key>Measured === false`, published with measured
+// telemetry): a D3D11 node that regressed to null still fails. An absent key is
+// always missing evidence.
+const nullableWhenUnmeasured = new Set(['displayUnconsumed']);
+const unmeasured = (buffer, key) =>
+  nullableWhenUnmeasured.has(key) && buffer != null && buffer[`${key}Measured`] === false && buffer[key] === null;
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 let stopRequested = false;
 
@@ -17,6 +26,7 @@ export function summarizeBufferInterval(baseline, end, frames, samples = []) {
   for (const [index, buffer] of [baseline, ...samples.map(sample => sample?.programBuffer), end].entries()) {
     const label = index === 0 ? 'baseline' : index === samples.length + 1 ? 'end' : `sample ${index}`;
     for (const key of counters) {
+      if (unmeasured(buffer, key)) continue;
       if (!numeric(buffer?.[key])) errors.push(`${label}: missing valid ${key} evidence.`);
       else if (previous && numeric(previous[key]) && buffer[key] < previous[key])
         errors.push(`${label}: ${key} reset within the measurement interval.`);

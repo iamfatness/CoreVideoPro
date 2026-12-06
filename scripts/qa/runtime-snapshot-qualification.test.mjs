@@ -49,3 +49,17 @@ test('historical baseline losses are not attributed to a later interval', () => 
   const c = clean(); for (const s of c.samples) s.snapshot.programBuffer.underruns = 5;
   assert.equal(assessRuntimeSnapshots(c).issues.length, 0);
 });
+// macOS Stage 2 Task 7 (G5): Metal publishes displayUnconsumed as null. An
+// explicit null is "not measured" (no missing-evidence entry); an absent key is
+// still missing.
+test('an explicit null displayUnconsumed is unmeasured, an absent one is missing', () => {
+  const c = clean();
+  for (const row of c.samples) Object.assign(row.snapshot.programBuffer, { displayUnconsumed: null, displayUnconsumedMeasured: false });
+  assert.ok(!assessRuntimeSnapshots(c).missingEvidence.some(x => x.includes('displayUnconsumed')));
+  // Review rounds 1-2 (M4, D): without the explicit flag (D3D11), a null is still
+  // missing, even next to other measured telemetry.
+  const e = clean(); for (const row of e.samples) Object.assign(row.snapshot.programBuffer, { displayUnconsumed: null, misses: {} });
+  assert.ok(assessRuntimeSnapshots(e).missingEvidence.some(x => x.includes('displayUnconsumed')));
+  const d = clean(); for (const row of d.samples) delete row.snapshot.programBuffer.displayUnconsumed;
+  assert.ok(assessRuntimeSnapshots(d).missingEvidence.some(x => x.includes('displayUnconsumed')));
+});

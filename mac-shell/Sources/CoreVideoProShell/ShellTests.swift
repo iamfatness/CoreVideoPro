@@ -160,14 +160,14 @@ enum ShellTests {
         expect(!policy.desired, "pending Stop expresses stopped intent")
         policy.observe("recording")
         expect(!policy.desired, "live polls do not undo pending Stop intent")
-        expect(policy.finish(stop, failed: true), "failed Stop owns its completion")
+        expect(policy.finish(stop, .refused), "failed Stop owns its completion")
         expect(!policy.desired, "failed Stop preserves stopped intent despite observed media")
         policy.observe("recording")
         expect(!policy.desired, "live poll after failed Stop cannot re-arm recording")
         let retry = policy.begin()
         expect(retry.stop, "retry of failed Stop sends Stop, matching Stop Rec label")
         policy.observe("finalizing")
-        policy.finish(retry, failed: true)
+        policy.finish(retry, .refused)
         expect(!policy.desired, "lost Stop reply after observed finalization stays stopped")
 
         policy.observe("completed")
@@ -177,25 +177,25 @@ enum ShellTests {
         expect(cancelStart.stop, "pending Start can be cancelled")
         let newestStart = policy.begin()
         expect(!newestStart.stop, "new Start after cancellation expresses fresh intent")
-        expect(!policy.finish(firstStart, failed: true), "old Start failure is ignored")
-        expect(!policy.finish(cancelStart, failed: false), "old Stop success is ignored")
+        expect(!policy.finish(firstStart, .refused), "old Start failure is ignored")
+        expect(!policy.finish(cancelStart, .accepted), "old Stop success is ignored")
         expect(policy.desired, "old completions cannot clear newest Start intent")
         policy.interrupted()
-        expect(!policy.finish(newestStart, failed: true), "process exit invalidates pending completion")
+        expect(!policy.finish(newestStart, .refused), "process exit invalidates pending completion")
         expect(!policy.desired, "process exit clears recording intent")
 
         policy.observe("idle")
         let failedStart = policy.begin()
-        policy.finish(failedStart, failed: true)
+        policy.finish(failedStart, .refused)
         expect(!policy.desired, "failed Start while idle permits retrying Start")
         let acceptedStart = policy.begin()
         policy.observe("recording")
-        policy.finish(acceptedStart, failed: true)
+        policy.finish(acceptedStart, .refused)
         expect(policy.desired, "lost Start reply preserves observed recording")
 
         policy.observe("completed")
         let acknowledgedStart = policy.begin()
-        policy.finish(acknowledgedStart, failed: false)
+        policy.finish(acknowledgedStart, .accepted)
         policy.observe("idle")
         expect(policy.desired, "old idle poll cannot undo acknowledged Start")
         policy.observe("completed")
@@ -203,7 +203,7 @@ enum ShellTests {
         policy.observe("starting")
         expect(policy.desired, "fresh starting progress keeps Start intent")
         let stopWhileStarting = policy.begin()
-        policy.finish(stopWhileStarting, failed: true)
+        policy.finish(stopWhileStarting, .refused)
         expect(!policy.desired, "failed Stop while starting does not re-arm unproven media")
         policy.observe("starting")
         expect(!policy.desired, "starting polls cannot re-arm stopped intent")
@@ -213,7 +213,7 @@ enum ShellTests {
         var stopped = RecordingCommandPolicy()
         stopped.observe("recording")
         let acknowledgedStop = stopped.begin()
-        stopped.finish(acknowledgedStop, failed: false)
+        stopped.finish(acknowledgedStop, .accepted)
         stopped.observe("recording")
         expect(!stopped.desired, "stale live poll after acknowledged Stop cannot re-arm recording")
         stopped.observe("warning")
@@ -222,7 +222,7 @@ enum ShellTests {
         stopped.observe("completed")
         let restarted = stopped.begin()
         expect(!restarted.stop && stopped.desired, "fresh Start after completion clears stopped intent")
-        stopped.finish(restarted, failed: false)
+        stopped.finish(restarted, .accepted)
         stopped.observe("recording")
         expect(stopped.desired, "fresh recording after explicit Start remains armed")
     }
@@ -236,7 +236,7 @@ enum ShellTests {
             expect(!start.stop && policy.desired, "\(terminal): Start arms intent")
             policy.observe(terminal, sessionId: "take-1")
             expect(policy.desired, "\(terminal): retained previous-take state cannot cancel pending Start")
-            policy.finish(start, failed: false)
+            policy.finish(start, .accepted)
             policy.observe(terminal, sessionId: "take-1")
             expect(policy.desired, "\(terminal): retained state after ack cannot cancel the Start")
             policy.observe("starting", sessionId: "take-2")
@@ -247,24 +247,77 @@ enum ShellTests {
         }
         var missing = RecordingCommandPolicy()
         missing.observe("failed", sessionId: "take-1")
-        missing.finish(missing.begin(), failed: false)
+        missing.finish(missing.begin(), .accepted)
         missing.observe("failed", sessionId: nil)
         expect(!missing.desired, "missing identity is never proof of an old failure")
         var bounded = RecordingCommandPolicy()
         bounded.observe("failed", sessionId: "take-1")
-        bounded.finish(bounded.begin(), failed: false)
+        bounded.finish(bounded.begin(), .accepted)
         bounded.observe("recording", sessionId: nil)
         bounded.observe("failed", sessionId: "take-1")
         expect(!bounded.desired, "supersession ends once the new take shows progress")
         var reused = RecordingCommandPolicy()
         reused.observe("failed", sessionId: "take-1")
-        reused.finish(reused.begin(), failed: false)
+        reused.finish(reused.begin(), .accepted)
         reused.observe("failed", sessionId: "take-9")
         expect(!reused.desired, "a different session's failure cancels the Start")
         expectEqual(RecordingLifecycleReadModel.sessionId(
             ["lifecycle": ["sessionId": "abc"], "sessionId": "zzz"]), "abc", "lifecycle sessionId read")
         expectEqual(RecordingLifecycleReadModel.sessionId(["sessionId": "zzz"]), "zzz", "legacy sessionId read")
         expect(RecordingLifecycleReadModel.sessionId(["status": "idle"]) == nil, "no sessionId -> nil")
+    }
+
+    private static func testDeferredRecordingStartUsesTheNewTakesLifecycle() {
+        for closeState in ["stopping", "finalizing"] {
+            var policy = RecordingCommandPolicy()
+            policy.observe("stopping", sessionId: "A:epoch:1", commandSessionId: "A")
+            let start = policy.begin(startSessionId: "B")
+            policy.finish(start, .accepted)
+            // An outstanding poll can still report A writing while the core drains it.
+            policy.observe("recording", sessionId: "A:epoch:1", commandSessionId: "A")
+            policy.observe(closeState, sessionId: "A:epoch:1", commandSessionId: "A")
+            expect(policy.desired, "A's \(closeState) keeps the accepted Start for B")
+            var cancelling = policy
+            expect(cancelling.begin().stop, "Record cancels B during A's \(closeState)")
+            policy.observe(closeState, sessionId: "B:epoch:2", commandSessionId: "B")
+            expect(!policy.desired, "B's own \(closeState) clears its intent")
+        }
+        var unobserved = RecordingCommandPolicy()
+        let start = unobserved.begin(startSessionId: "B")
+        unobserved.finish(start, .accepted)
+        unobserved.observe("producing", sessionId: "A:epoch:1", commandSessionId: "A")
+        unobserved.observe("finalizing", sessionId: "A:epoch:1", commandSessionId: "A")
+        expect(unobserved.desired, "an old take first observed after Start still belongs to A")
+        unobserved.observe("failed", sessionId: "B:epoch:2", commandSessionId: "B")
+        expect(!unobserved.desired, "B's own first failure permits a retry")
+        let retry = unobserved.begin(startSessionId: "C")
+        unobserved.finish(retry, .accepted)
+        unobserved.observe("failed", sessionId: "unknown:epoch:4", commandSessionId: "unknown")
+        expect(!unobserved.desired, "an unrecognized failure is never attributed to the old writer")
+    }
+
+    private static func testUnconfirmedRecordingStartObligationEnds() {
+        var policy = RecordingCommandPolicy()
+        policy.observe("finalizing", sessionId: "A:epoch:1", commandSessionId: "A", writerCommandSessionId: "A")
+        let start = policy.begin(startSessionId: "B")
+        policy.finish(start, .unconfirmed)
+        expect(!policy.desired && policy.needsExplicitStopOnQuit, "an unanswered Start keeps only a Stop obligation")
+        policy.observe("completed", sessionId: "A:epoch:1", commandSessionId: "A", writerCommandSessionId: "A")
+        let replacement = policy.begin(startSessionId: "C")
+        policy.finish(replacement, .refused)
+        expect(policy.needsExplicitStopOnQuit, "a refused replacement cannot erase B")
+        policy.observe("producing", sessionId: "B:epoch:2", commandSessionId: "B", writerCommandSessionId: "B")
+        expect(!policy.desired && policy.needsExplicitStopOnQuit, "a live B still needs the unconfirmed cancellation")
+        var stopped = policy
+        let stop = stopped.beginStop()
+        stopped.finish(stop, .accepted)
+        expect(!stopped.needsExplicitStopOnQuit, "an accepted Stop settles the possible Start")
+        policy.observe("completed", sessionId: "B:epoch:2", commandSessionId: "B", writerCommandSessionId: "B")
+        expect(!policy.desired && !policy.needsExplicitStopOnQuit, "B's terminal writer settles the possible Start")
+        let retry = policy.begin(startSessionId: "D")
+        policy.observe("failed", sessionId: "D:epoch:3", commandSessionId: "D", writerCommandSessionId: "D")
+        policy.finish(retry, .accepted)
+        expect(!policy.desired && !policy.needsExplicitStopOnQuit, "B's successor failed before its acknowledgement")
     }
 
     private static func testBridgeGenerationRejectsStaleWork() {
@@ -2880,6 +2933,190 @@ enum ShellTests {
                     "the stream stop is the operator's stop; no second recording stop while finalizing")
     }
 
+    private static func writerSnapshot(command: String, owner: String, state: String, health: String = "healthy") -> JSONObject {
+        let lifecycle: JSONObject = ["sessionId": "writer-" + owner, "desiredActive": state == "producing",
+                                     "state": state, "health": health, "finalized": state == "completed"]
+        return ["recording": ["sessionId": command, "lifecycleCommandSessionId": owner, "lifecycle": lifecycle] as JSONObject]
+    }
+
+    @MainActor
+    private static func testFirstWriterSnapshotDuringRollover() {
+        let model = AppModel()
+        var next: String?, acknowledged = false
+        model.quitRequestForTesting = { body, _ in
+            next = (body["commands"] as? [JSONObject])?.last?["sessionId"] as? String
+            return ["ok": true]
+        }
+        let ack = model.$recordingDesired.dropFirst().sink { if next != nil && $0 { acknowledged = true } }
+        defer { ack.cancel() }
+        model.toggleRecording()
+        spin(until: { acknowledged }, limit: 2)
+        guard let next, acknowledged else { expect(false, "the core accepted the replacement Start"); return }
+        for state in ["completed", "failed"] {
+            model.applySnapshotForTesting(writerSnapshot(command: next, owner: "A", state: state))
+            expect(model.recordingDesired, "a first cached \(state) for A belongs to A even when command B has activated")
+        }
+        model.applySnapshotForTesting(writerSnapshot(command: next, owner: next, state: "failed"))
+        expect(!model.recordingDesired, "B's own observed failure ends the Start")
+    }
+
+    @MainActor
+    private static func testStopRetryForProducingWriter(remote: Bool) {
+        let core = FakeQuitCore()
+        let (model, _) = quitModel(core: core)
+        startRecordingThroughTheRealPath(model, core)
+        var commands: [String] = []
+        model.quitRequestForTesting = { body, _ in
+            commands += (body["commands"] as? [JSONObject] ?? []).compactMap { $0["type"] as? String }
+            if commands.count == 1 { throw BridgeError.timeout }
+            return ["ok": true]
+        }
+        model.toggleRecording()
+        spin(until: { model.warnings.contains { $0.contains("recording command failed") } }, limit: 2)
+        expect(!model.recordingDesired, "intent stays off after an unconfirmed Stop")
+        model.applySnapshotForTesting(writerSnapshot(command: "B", owner: "B", state: "producing",
+                                                      health: remote ? "degraded" : "healthy"))
+        expectEqual(model.recordingStatus, remote ? "warning" : "recording", "the active writer has the core's recording status")
+        if remote {
+            let surface = AppModelControlSurface(model: model, box: model.controlSnapshotBox)
+            expectEqual(invoke(surface, "transport.record.set", [false]), .success, "remote Stop is accepted")
+        } else {
+            model.toggleRecording()
+        }
+        spin(until: { commands.count >= 2 }, limit: 2)
+        expectEqual(commands, ["stop-recording-session", "stop-recording-session"], "the observed writer gets a Stop retry")
+    }
+
+    @MainActor
+    private static func testQuitWaitsForTheStoppedWritersTerminal() {
+        let model = AppModel()
+        model.status = .connected(renderer: "test")
+        var next: String?, acknowledged = false, stopped = false, polls = 0, replies: [Bool] = []
+        model.quitRequestForTesting = { body, _ in
+            let commands = body["commands"] as? [JSONObject] ?? []
+            if let start = commands.first(where: { $0["type"] as? String == "start-recording-session" }) {
+                next = start["sessionId"] as? String
+            }
+            // B activated before the core applied Stop. The observer is one writer behind.
+            if commands.contains(where: { $0["type"] as? String == "stop-recording-session" }) { stopped = true }
+            if stopped && commands.isEmpty { polls += 1 }
+            let active = next ?? "A"
+            let state = polls == 2 ? "finalizing" : "completed"
+            return ["ok": true, "snapshot": writerSnapshot(command: active, owner: polls < 2 ? "A" : active, state: state)]
+        }
+        model.quitReplyForTesting = { replies.append($0) }
+        model.quitFinishTimeout = 2
+        model.quitPollInterval = 0.01
+        model.applySnapshotForTesting(writerSnapshot(command: "A", owner: "A", state: "finalizing"))
+        let ack = model.$recordingDesired.dropFirst().sink { if next != nil && $0 { acknowledged = true } }
+        defer { ack.cancel() }
+        model.toggleRecording()
+        spin(until: { acknowledged }, limit: 2)
+        expect(model.handleQuitRequest() == .terminateLater, "the replacement recording guards Quit")
+        model.confirmQuit()
+        spin(until: { !replies.isEmpty }, limit: 3)
+        expectEqual(replies, [true], "Quit replied once after the writer finished")
+        expect(stopped && polls == 3, "Quit passed A's cached terminal and B's finalizing state to reach B's own terminal")
+    }
+
+    private enum DeferredRecordingAction { case toggle, remoteStop, menuStop, quit }
+    private enum DeferredRecordingFailure { case none, startTimeout, cancelRefused, quitStopTimeout }
+
+    /// The core has accepted B but is still reporting A. Only a Stop before
+    /// the next poll cancels B, otherwise it starts as A closes.
+    @MainActor
+    private static func testDeferredRecordingCancellation(_ action: DeferredRecordingAction, failure: DeferredRecordingFailure = .none) {
+        let quit = action == .quit
+        let model = AppModel()
+        model.status = .connected(renderer: "test")
+        var pendingTake = false, startedNextTake = false, startAcknowledged = false
+        var sent: [JSONObject] = [], replies: [Bool] = []
+        var refusedStop = false
+        var nextSessionId: String?
+        func snapshot(_ state: String) -> JSONObject {
+            let activeId = startedNextTake ? (nextSessionId ?? "missing") : "A"
+            return writerSnapshot(command: activeId, owner: activeId, state: state)
+        }
+        model.quitRequestForTesting = { body, _ in
+            let commands = body["commands"] as? [JSONObject] ?? []
+            sent += commands
+            let types = commands.compactMap { $0["type"] as? String }
+            if let start = commands.first(where: { $0["type"] as? String == "start-recording-session" }) {
+                pendingTake = true
+                nextSessionId = start["sessionId"] as? String
+                if failure == .startTimeout { throw BridgeError.timeout }
+            }
+            if types.contains("stop-recording-session") {
+                if !refusedStop && (failure == .quitStopTimeout || failure == .cancelRefused) {
+                    refusedStop = true
+                    if failure == .cancelRefused { throw BridgeError.remote("Stop refused") }
+                    throw BridgeError.timeout
+                }
+                pendingTake = false
+            }
+            if pendingTake && (commands.isEmpty || types.contains("stop-encoder-session")) { startedNextTake = true }
+            let state = commands.isEmpty ? (startedNextTake ? "producing" : "completed") : "finalizing"
+            return ["ok": true, "snapshot": snapshot(state)]
+        }
+        model.quitReplyForTesting = { replies.append($0) }
+        model.quitFinishTimeout = 3
+        model.quitPollInterval = 0.01
+        model.applySnapshotForTesting(snapshot("stopping"))
+        let ack = model.$recordingDesired.dropFirst().sink { desired in
+            if pendingTake && desired { startAcknowledged = true }
+        }
+        defer { ack.cancel() }
+        model.toggleRecording()
+        if failure == .startTimeout {
+            spin(until: { model.warnings.contains { $0.contains("recording command failed") } }, limit: 2)
+            expect(pendingTake && !model.recordingDesired, "B may exist after its reply was lost, with intent off")
+            model.applySnapshotForTesting(snapshot("completed"))
+        } else {
+            spin(until: { startAcknowledged }, limit: 2)
+            expect(startAcknowledged, "B's Start completed before A's next snapshot")
+            model.applySnapshotForTesting(snapshot("finalizing"))
+            expect(model.recordingDesired, "B stays armed after A reports finalizing")
+        }
+        let offeredStop = MenuBarModel.transport(model).first { $0.action == .recording(on: false) }
+        if failure == .cancelRefused {
+            model.toggleRecording()
+            spin(until: { model.warnings.contains { $0.contains("recording command failed") } }, limit: 2)
+            model.applySnapshotForTesting(snapshot("finalizing"))
+            expect(pendingTake && !model.recordingDesired, "a refused Stop leaves B queued with intent off")
+        }
+        sent.removeAll()
+        if quit {
+            model.streamingDesired = failure != .startTimeout
+            expect(model.handleQuitRequest() == .terminateLater, "a possible queued take guards Quit")
+            model.confirmQuit()
+            spin(until: { !replies.isEmpty }, limit: 4)
+            expectEqual(replies, [true], "Stop and Quit replied once")
+            expect(!startedNextTake && model.recordingStatus == "completed",
+                   "Quit cancelled B and observed A finish")
+            expect(!model.warnings.contains { $0.contains("did not finish") }, "Quit finished before timeout")
+        } else {
+            switch action {
+            case .remoteStop:
+                let surface = AppModelControlSurface(model: model, box: model.controlSnapshotBox)
+                expectEqual(invoke(surface, "transport.record.set", [false]), .success, "directed remote Stop is accepted")
+            case .menuStop:
+                expect(MenuBarModel.transport(model).contains { $0.action == .recording(on: false) },
+                       "Stop remains available while cancellation is unconfirmed")
+                if let offeredStop { model.performMenu(offeredStop, origin: .menuBar) }
+            case .toggle: model.toggleRecording()
+            case .quit: break
+            }
+            spin(until: { !sent.isEmpty }, limit: 2)
+        }
+        expect(!pendingTake && !model.recordingDesired, "the next take was cancelled at the core and the shell")
+        let types = sent.compactMap { $0["type"] as? String }
+        expectEqual(types.filter { $0 == "stop-recording-session" }.count, failure == .quitStopTimeout ? 2 : 1,
+                    "the recording Stop reached the core")
+        expect(!types.contains("start-recording-session") && !recordingDestinations(sent).contains { $0.contains("recording") },
+               "cancelling cannot request a new writer")
+        if quit && failure != .startTimeout { expect(types.contains("stop-encoder-session"), "Quit also stopped the stream") }
+    }
+
     /// Whole-branch quit: ISO take armed, roster emptied mid-take, stream up,
     /// operator stops the recording, then quits. Asserts EXACTLY what reached the
     /// wire, in order, and that no ISO re-arms from presence afterwards.
@@ -3942,6 +4179,19 @@ enum ShellTests {
             ("audio-route/revisioned-projection", testAudioRouteControlProjection),
             ("zoom-roster/recovery-projection", testZoomRosterProjection),
             ("recording/command-retry", testRecordingCommandRetriesAndSupersession),
+            ("recording/deferred/lifecycle", testDeferredRecordingStartUsesTheNewTakesLifecycle),
+            ("recording/deferred/exit-owner/quit", testQuitWaitsForTheStoppedWritersTerminal),
+            ("recording/deferred/exit-owner/remote-stop", { testDeferredRecordingCancellation(.remoteStop, failure: .cancelRefused) }),
+            ("recording/deferred/exit-owner/menu-stop", { testDeferredRecordingCancellation(.menuStop, failure: .cancelRefused) }),
+            ("recording/deferred/unconfirmed-resolution", testUnconfirmedRecordingStartObligationEnds),
+            ("recording/deferred/writer-owner", testFirstWriterSnapshotDuringRollover),
+            ("recording/deferred/producing-toggle-retry", { testStopRetryForProducingWriter(remote: false) }),
+            ("recording/deferred/producing-remote-retry", { testStopRetryForProducingWriter(remote: true) }),
+            ("recording/deferred/toggle", { testDeferredRecordingCancellation(.toggle) }),
+            ("recording/deferred/quit", { testDeferredRecordingCancellation(.quit) }),
+            ("recording/deferred/quit-retry", { testDeferredRecordingCancellation(.quit, failure: .quitStopTimeout) }),
+            ("recording/deferred/unconfirmed-stop-then-quit", { testDeferredRecordingCancellation(.quit, failure: .cancelRefused) }),
+            ("recording/deferred/unconfirmed-start-then-quit", { testDeferredRecordingCancellation(.quit, failure: .startTimeout) }),
             ("recording/retained-terminal-vs-new-start", testRecordingRetainedTerminalStateDoesNotCancelNewStart),
             ("bridge/generation-lifecycle", testBridgeGenerationRejectsStaleWork),
             ("wire/shared-lifecycle-contracts", testSharedLifecycleContracts),

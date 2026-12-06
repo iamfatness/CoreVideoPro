@@ -20,7 +20,10 @@
 //  - The render target uses storageModeShared (Apple-silicon unified memory),
 //    so the CPU readbacks are a plain getBytes after waitUntilCompleted — no
 //    staging-texture dance. fullProgramReadback fills ProgramFrame::
-//    programFullBgra (the recording/encoder feed). The virtual camera has its
+//    programFullBgra (the unbuffered recording/encoder feed). With the Program
+//    buffer on, an admitted slot never reads back: programRecordingDerivative
+//    blits it into a recording pool buffer in the slot's own command buffer
+//    (ProgramFrame::recordingPixelBuffer, Stage 2 Task 8). The virtual camera has its
 //    own GPU NV12 tap under COREVIDEO_WITH_MAC_VIRTUALCAM (vcamNv12Tap).
 //  - programPixelSignature hashes the preview pixels (the stub's semantics)
 //    rather than a center-pixel staging read.
@@ -230,6 +233,8 @@ class MetalCompositor final : public ICompositor {
       config.generation = generation;
       config.displayExport = true;  // Stage 2 Task 3: the Program monitor follows delivered slots
       config.monitorLease = true;   // Stage 2 Task 5: the multiview PGM cell samples delivered slots
+      config.lateAbandonSink = lateDisplayAbandons_;  // Task 7 review round 2 (Minor C)
+      config.recordingPool = true;  // Stage 2 Task 8: the recording derivative pool lives with the generation
       made = compositor::MetalProgramBuffer::create(device_, config, compositor::makeProgramDeliveryWaiter(), error);
       if (made) {
         made->shareLogKeys(logKeys_);  // one host-sleep line per sleep, not per generation
@@ -312,7 +317,16 @@ class MetalCompositor final : public ICompositor {
     for (auto it = retiring_.rbegin(); it != retiring_.rend(); ++it)
       addCounters(d, (*it)->diagnosticsQuiet(), Generation::Older);
     addCounters(d, retiredTotals_, Generation::Older);
-    if (!programBuffer_) d.telemetryMeasured = true;  // the counts above are measured; no slots exist
+    // Task 7 review round 2 (Minor C): abandons that landed after their retired
+    // generation's final totals were taken.
+    d.displayExportAbandoned += lateDisplayAbandons_->load(std::memory_order_relaxed);
+    if (!programBuffer_) {
+      d.telemetryMeasured = true;  // the counts above are measured; no slots exist
+      // Stage 2 Task 7 (G5): the same unmeasurable fields as a live generation.
+      d.displayUnconsumedMeasured = false;
+      d.queueWaitMeasured = false;
+      d.preparationMeasured = false;
+    }
     // Review round 1 (R-B5): the compositor's own counters. They live on the
     // compositor, not on a generation, so they are cumulative across a resize.
     d.monitorPassesSkippedMultiview = monitorPassesSkipped_[0].load(std::memory_order_relaxed);
@@ -517,6 +531,17 @@ class MetalCompositor final : public ICompositor {
 #endif
 
     frame.gpuComposed = !programPassSkipped_;
+    // Stage 2 Task 8 (S5a): the recording derivative. Encoded INTO the slot's
+    // command buffer, after the Program pass and before commitFrame, so the one
+    // GPU completion that makes the slot deliverable has also finished the
+    // recording picture. Recording never holds the slot: the picture lives in a
+    // pool buffer that travels with the delivered frame. An exhausted pool costs
+    // only the recording's picture of this slot (named on the frame, counted by
+    // the pool), never the slot or Program.
+    if (buffered.slot && buffered.commandBuffer && renderPlan.programRecordingDerivative) {
+      attachRecordingDerivative(*activeBuffer, buffered.commandBuffer, frame, renderPlan.recordingTakeId);
+      if (frame.recordingTakeId) frame.recordingOrdinal = renderPlan.recordingOrdinal;
+    }
     if (buffered.slot) {
       // The frame is complete: hand a copy to the buffer, then commit. The
       // taps below encode on the same queue after this commit, so they read
@@ -754,6 +779,35 @@ class MetalCompositor final : public ICompositor {
     }
   };
 
+  // Stage 2 Task 8 (render thread): stamp the admitted slot with the recording
+  // take it was composed for, and encode one blit, slot -> pool buffer, into the
+  // slot's still-uncommitted command buffer. Never blocks, never allocates a
+  // buffer; an exhausted pool sets a flag on the frame (no string, no log).
+  void attachRecordingDerivative(compositor::MetalProgramBuffer& buffer, id<MTLCommandBuffer> commandBuffer,
+                                 ProgramFrame& frame, std::uint64_t take) {
+    compositor::MetalRecordingPool* pool = buffer.recordingPool();
+    if (!pool || take == 0) return;
+    frame.recordingTakeId = take;
+    auto lease = pool->acquire();
+    if (!lease) {
+      frame.recordingDerivativeRefused = true;
+      return;
+    }
+    // Test seam only: one relaxed load when disarmed, nothing stored.
+    if (recordingCopyHoldArmedForTest_.load(std::memory_order_acquire)) {
+      recordingCopyHoldArmedForTest_.store(false, std::memory_order_relaxed);
+      id<MTLSharedEvent> hold = recordingCopyHoldForTest_;
+      recordingCopyHoldForTest_ = nil;
+      // The copy (real work after the wait) is held on the GPU, and with it the
+      // slot's completion.
+      if (hold) [commandBuffer encodeWaitForEvent:hold value:1];
+    }
+    id<MTLBlitCommandEncoder> blit = [commandBuffer blitCommandEncoder];
+    [blit copyFromTexture:slotTarget_.texture toTexture:lease->texture];
+    [blit endEncoding];
+    frame.recordingPixelBuffer = std::move(lease->pixelBuffer);
+  }
+
   // Every reader of this tick's Program pixels goes through here: the current
   // buffer slot during a buffered render(), program_ otherwise.
   PassTarget& programTarget() { return *programTarget_; }
@@ -871,7 +925,9 @@ class MetalCompositor final : public ICompositor {
     config.height = program_.height;
     config.generation = programBufferGeneration_ + 1;
     config.displayExport = true;  // every generation exports to its own display surface (G1)
+    config.lateAbandonSink = lateDisplayAbandons_;  // Task 7 review round 2 (Minor C)
     config.monitorLease = true;
+    config.recordingPool = true;  // Stage 2 Task 8: allocated by the preparer, never on the render thread
     if (!preparer_.post([this, config] { prepareGenerationJob(config); }))
       return;  // the preparer is stopped (after stopProgramDelivery): stay on this buffer
     ++programBufferGeneration_;
@@ -1013,7 +1069,9 @@ class MetalCompositor final : public ICompositor {
         carryover_.pop_front();
         ++retiredTotals_.overflows;
       }
-      addCounters(retiredTotals_, mine->diagnosticsQuiet(), Generation::Newer);  // final: its thread is joined
+      // Final: its thread is joined. A copy quarantined by the stop that completes
+      // later is credited to lateDisplayAbandons_ (Task 7 review round 2).
+      addCounters(retiredTotals_, mine->finalDiagnostics(), Generation::Newer);
       const auto counters = mine->scheduleCounters();
       for (std::size_t i = 0; i < retiredMisses_.size(); ++i) retiredMisses_[i] += counters.misses[i];
       retiredWake_.merge(mine->wakeLateness());  // final too
@@ -1053,7 +1111,10 @@ class MetalCompositor final : public ICompositor {
     into.displayExportBusy += from.displayExportBusy;
     into.monitorReadBusy += from.monitorReadBusy;
     into.displayExportTimeouts += from.displayExportTimeouts;
+    into.displayOffered += from.displayOffered;                  // Task 7 review round 1 (I1)
+    into.displayExportAbandoned += from.displayExportAbandoned;  // Task 7 review round 1 (I1)
     into.leaseOverReleases += from.leaseOverReleases;
+    into.recordingPoolExhausted += from.recordingPoolExhausted;  // Stage 2 Task 8
     into.missNeverProduced += from.missNeverProduced;
     into.missGpuLate += from.missGpuLate;
     into.missCompletionPending += from.missCompletionPending;
@@ -3597,6 +3658,10 @@ class MetalCompositor final : public ICompositor {
   uint64_t bufferGeneration_ = 0;  // bufferMutex_: programBuffer_'s generation (reported when it is null)
   std::vector<std::shared_ptr<compositor::MetalProgramBuffer>> retiring_;  // bufferMutex_: beginStop()ped, finishStop pending
   ProgramBufferDiagnostics retiredTotals_;  // bufferMutex_: final counters of every retired generation
+  // Task 7 review round 2 (Minor C): display exports abandoned by a retired
+  // generation's stop that completed after its final totals were taken. Shared
+  // with every generation (config.lateAbandonSink); outlives them all.
+  std::shared_ptr<std::atomic<std::uint64_t>> lateDisplayAbandons_ = std::make_shared<std::atomic<std::uint64_t>>(0);
   // bufferMutex_: the retired generations' miss reasons (Task 7 reports them).
   std::array<std::uint64_t, static_cast<std::size_t>(core::ProgramMissReason::Count)> retiredMisses_{};
   core::WakeLatenessStats retiredWake_;  // bufferMutex_: wake lateness of every retired generation
@@ -3610,6 +3675,8 @@ class MetalCompositor final : public ICompositor {
   int64_t lastTimedAnchorNs_ = 0;
   std::atomic<bool> preparedReady_{false};
   std::atomic<bool> failNextPreparationForTest_{false};  // test seam
+  id<MTLSharedEvent> recordingCopyHoldForTest_ = nil;    // test seam (render thread), one-shot
+  std::atomic<bool> recordingCopyHoldArmedForTest_{false};
   std::mutex preparedMutex_;  // the preparer's result
   std::shared_ptr<compositor::MetalProgramBuffer> preparedBuffer_;
   std::string preparedError_;
@@ -3830,6 +3897,15 @@ void MetalProgramBufferTestAccess::setCarryoverCapForTest(modules::ICompositor& 
 bool MetalProgramBufferTestAccess::resizePrepared(modules::ICompositor& compositor) {
   auto* metal = dynamic_cast<modules::MetalCompositor*>(&compositor);
   return metal && metal->preparedReady_.load(std::memory_order_acquire);
+}
+
+std::function<void()> MetalProgramBufferTestAccess::holdRecordingCopy(modules::ICompositor& compositor) {
+  auto* metal = dynamic_cast<modules::MetalCompositor*>(&compositor);
+  if (!metal || !metal->device_) return [] {};
+  id<MTLSharedEvent> event = [metal->device_ newSharedEvent];
+  metal->recordingCopyHoldForTest_ = event;
+  metal->recordingCopyHoldArmedForTest_.store(true, std::memory_order_release);
+  return [event] { event.signaledValue = 1; };
 }
 
 void MetalProgramBufferTestAccess::failNextPreparation(modules::ICompositor& compositor) {

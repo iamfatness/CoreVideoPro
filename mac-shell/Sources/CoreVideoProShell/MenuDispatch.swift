@@ -258,7 +258,7 @@ extension AppModel {
         case .recording(let on):
             // The direction the title promised. Already there (changed elsewhere since the menu was drawn): nothing.
             if let refusal = recordingMenuRefusal(on: on) { return refuse(refusal) }
-            toggleRecording()
+            if on { toggleRecording() } else { stopRecording() }
         case .streaming(let on):
             if streamingDesired == on { return refuse(on ? Self.streamAlreadyStarted : Self.streamAlreadyStopped) }
             toggleStreaming()
@@ -298,7 +298,7 @@ extension AppModel {
             if recordingObservedLive { return Self.recordingStillFinishing }
             return nil
         }
-        return recordingDesired || recordingObservedLive ? nil : Self.recordingAlreadyStopped
+        return recordingNeedsStop ? nil : Self.recordingAlreadyStopped
     }
 
     /// "<name> was not run. Press it again from the Studio tab." (new Mac sentence, owner to read.)

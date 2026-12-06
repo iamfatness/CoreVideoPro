@@ -251,6 +251,7 @@ if(APPLE)
     src/compositor/MetalPixelBufferTextures.mm
     src/compositor/MetalGradePreview.mm
     src/compositor/MetalProgramBuffer.mm
+    src/compositor/MetalRecordingPool.mm
     src/modules/AVFoundationEncoderAdapter.mm
     src/modules/AVFoundationMediaDecoderAdapter.mm
     src/modules/AvfCaptureDeviceAdapter.mm
@@ -262,6 +263,7 @@ if(APPLE)
     src/compositor/MetalPixelBufferTextures.mm
     src/compositor/MetalGradePreview.mm
     src/compositor/MetalProgramBuffer.mm
+    src/compositor/MetalRecordingPool.mm
     src/modules/AVFoundationEncoderAdapter.mm
     src/modules/AVFoundationMediaDecoderAdapter.mm
     src/modules/AvfCaptureDeviceAdapter.mm
@@ -1185,6 +1187,7 @@ if(BUILD_TESTING)
     tests/AsyncAudioMonitorOutputTest.cpp
     tests/ImmutableJsonCaptureTest.cpp
     tests/ProgramBufferIntegrationTest.cpp
+    tests/ProgramOutputLedgerTest.cpp
     tests/OverlayTileRasterTest.cpp
     tests/PluginHostRespawnPolicyTest.cpp
     tests/NdiPixelConvertTest.cpp

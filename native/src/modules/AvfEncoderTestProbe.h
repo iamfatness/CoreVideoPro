@@ -17,6 +17,10 @@ struct AvfStoppedWriterProbe {
   double tailMs = 0;
   bool finalizeRefused = false;
   std::string finalizeError;
+  // Stage 2 Task 8 review round 1: a video append to the stopped writer is a
+  // failure (appendFailed), decided at once, never a not-ready wait-and-drop.
+  bool pixelBufferAppendFailed = false, pixelBufferAppendNotReady = false;
+  bool bgraAppendFailed = false, bgraAppendNotReady = false;
 };
 
 // Opens a real writer at `path`, writes one picture and 0.1 s of audio, then

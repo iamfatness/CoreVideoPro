@@ -585,6 +585,9 @@ final class AppModel: ObservableObject {
     }
     private var recordingIso = RecordingIsoSelection()
     private var recordingCommands = RecordingCommandPolicy()
+    var recordingNeedsStop: Bool {
+        recordingDesired || recordingObservedLive || recordingCommands.needsExplicitStopOnQuit
+    }
     @Published var recordingStartedAt: Date?
     @Published var recordingArtifactPath = ""
     @Published var recordingWarning = ""
@@ -2658,7 +2661,9 @@ final class AppModel: ObservableObject {
         if let recording = snapshot["recording"] as? JSONObject {
             let nextStatus = RecordingLifecycleReadModel.status(recording)
             recordingCommands.observe(
-                nextStatus, sessionId: RecordingLifecycleReadModel.sessionId(recording))
+                nextStatus, sessionId: RecordingLifecycleReadModel.sessionId(recording),
+                commandSessionId: recording["sessionId"] as? String,
+                writerCommandSessionId: recording["lifecycleCommandSessionId"] as? String)
             recordingDesired = recordingCommands.desired
             if nextStatus == "recording", recordingStatus != "recording" {
                 recordingStartedAt = Date()
@@ -8129,7 +8134,8 @@ final class AppModel: ObservableObject {
     // ── quit guard ───────────────────────────────────────────────────────────
 
     var quitOutputs: QuitOutputs {
-        QuitOutputs(recordingStatus: recordingStatus, recordingDesired: recordingDesired,
+        QuitOutputs(recordingStatus: recordingStatus,
+                    recordingDesired: recordingDesired || recordingCommands.needsExplicitStopOnQuit,
                     streamingDesired: streamingDesired, streamStatus: streamStatus)
     }
 
@@ -8211,6 +8217,7 @@ final class AppModel: ObservableObject {
         quitFinishing = true        // before the prompt flips off: the panel stays up
         quitPromptVisible = false
         let recordingWasLive = QuitGuardPolicy.recordingLive(quitOutputs)
+        let cancelRecordingStart = recordingCommands.needsExplicitStopOnQuit
         let streamWasLive = QuitGuardPolicy.streamLive(quitOutputs)
         ShellLog.write("quit: stopping outputs recording=\(recordingWasLive) stream=\(streamWasLive)")
         let timeout = quitFinishTimeout
@@ -8224,6 +8231,7 @@ final class AppModel: ObservableObject {
                 stop: { @MainActor [weak self] remaining in
                     guard let self else { return true }
                     let landed = await self.sendQuitStops(recording: recordingWasLive,
+                                                          cancelRecordingStart: cancelRecordingStart,
                                                           stream: streamWasLive,
                                                           budget: remaining)
                     if landed { baseline = self.snapshotSequence }
@@ -8236,12 +8244,16 @@ final class AppModel: ObservableObject {
                     if self.quitCoreGone { return true }
                     // Poll a snapshot directly. The 0.5 s syncTimer is default-mode
                     // only and does not fire while AppKit holds a .terminateLater.
+                    var recordingDone = !recordingWasLive
                     do {
                         let response = try await self.quitRequest(
                             ["type": "media-core-sync", "elapsedMs": self.elapsedMs(),
                              "commands": []], timeout: min(2, max(0.1, remaining)))
                         if let snapshot = response["snapshot"] as? JSONObject {
                             self.applySnapshot(snapshot)
+                            if recordingWasLive {
+                                recordingDone = RecordingLifecycleReadModel.finishedForQuit(snapshot["recording"] as? JSONObject)
+                            }
                         }
                     } catch {
                         if self.quitCoreGone { return true }
@@ -8249,8 +8261,6 @@ final class AppModel: ObservableObject {
                         if case BridgeError.processExited = error { return true }
                     }
                     guard self.snapshotSequence > baseline else { return false }
-                    let recordingDone = !recordingWasLive
-                        || QuitGuardPolicy.recordingTerminal(self.recordingStatus)
                     let streamDone = !streamWasLive
                         || !QuitGuardPolicy.streamLive(
                             QuitOutputs(streamStatus: self.streamStatus))
@@ -8380,40 +8390,43 @@ final class AppModel: ObservableObject {
     /// The same transport stops the operator's buttons send: streams first, then
     /// the recording session, each bounded by what is left of the quit deadline.
     /// True when every needed stop was accepted.
-    private func sendQuitStops(recording: Bool, stream: Bool, budget: TimeInterval) async -> Bool {
+    private func sendQuitStops(recording: Bool, cancelRecordingStart: Bool, stream: Bool,
+                               budget: TimeInterval) async -> Bool {
         if quitCoreGone { return true }   // no core: nothing left to stop
         let deadline = Date().addingTimeInterval(budget)
         func left(_ cap: TimeInterval) -> TimeInterval { min(cap, max(0.1, deadline.timeIntervalSinceNow)) }
         var ok = true
+        var commands: [JSONObject] = []
         if stream {
             streamingDesired = false
-            // Keep recording in the destination set ONLY while the operator still
-            // wants it (toggleStreaming's rule). A stop already in flight
-            // (finalizing/stopping, intent off) must NOT be re-requested: the
-            // core no longer owns it and would open a NEW session that nothing
-            // ever stops (final review CRITICAL 1).
-            let commands: [JSONObject] = recording && recordingDesired
+            // Keep an active writer while stopping the stream. Reasserting a
+            // recording destination for a deferred Start could open a new writer.
+            commands = recording && recordingDesired && !cancelRecordingStart
                 ? [startProgramOutput(recording: true, streaming: false)]
                 : [["type": "stop-encoder-session", "reason": "Streaming stopped on quit."]]
+            if !cancelRecordingStart {
+                do {
+                    _ = try await quitRequest([
+                        "type": "media-core-sync", "elapsedMs": elapsedMs(), "commands": commands,
+                    ], timeout: left(15))
+                } catch { ok = false }
+                commands.removeAll()
+            }
+        }
+        // A's Stop does not cancel B. Include the cancellation in the same
+        // batch as the stream stop, and repeat it if that batch was unconfirmed.
+        let recordingInFlight = ["stopping", "finalizing"].contains(recordingStatus)
+        if recording, cancelRecordingStart || !recordingInFlight {
+            let operation = recordingCommands.beginStop()
+            recordingDesired = recordingCommands.desired
+            commands.append(["type": "stop-recording-session", "reason": "Quit."])
             do {
                 _ = try await quitRequest([
                     "type": "media-core-sync", "elapsedMs": elapsedMs(), "commands": commands,
-                ], timeout: left(15))
-            } catch { ok = false }
-        }
-        // Already stopping/finalizing: the stop landed on an earlier attempt.
-        let recordingInFlight = ["stopping", "finalizing"].contains(recordingStatus)
-        if recording, !recordingInFlight {
-            let operation = recordingCommands.beginStop()
-            recordingDesired = recordingCommands.desired
-            do {
-                _ = try await quitRequest([
-                    "type": "media-core-sync", "elapsedMs": elapsedMs(),
-                    "commands": [["type": "stop-recording-session", "reason": "Quit."]],
                 ], timeout: left(30))
-                recordingCommands.finish(operation, failed: false)
+                recordingCommands.finish(operation, .accepted)
             } catch {
-                recordingCommands.finish(operation, failed: true)
+                recordingCommands.finish(operation, .unconfirmed)
                 ok = false
             }
             recordingDesired = recordingCommands.desired
@@ -8421,11 +8434,15 @@ final class AppModel: ObservableObject {
         return ok
     }
 
-    func toggleRecording() {
+    func toggleRecording() { sendRecordingCommand(stopOnly: false) }
+    func stopRecording() { sendRecordingCommand(stopOnly: true) }
+
+    private func sendRecordingCommand(stopOnly: Bool) {
         guard bridge != nil || quitRequestForTesting != nil else { return }
         // Windows CanSetRecording: no Record/Stop while outputs are closing.
         guard !quitFinishing else { return }
-        let operation = recordingCommands.begin()
+        let sessionId = UUID().uuidString
+        let operation = stopOnly ? recordingCommands.beginStop() : recordingCommands.begin(startSessionId: sessionId)
         let stop = operation.stop
         recordingDesired = recordingCommands.desired
         Task {
@@ -8469,15 +8486,20 @@ final class AppModel: ObservableObject {
                                 "renderProfile": recordingProfile.payload(fps: canvasFps),
                                 "isoSourceIds": isoIds, "isoParticipantIds": isoLegacy,
                             ],
-                            ["type": "start-recording-session", "sessionId": UUID().uuidString,
+                            ["type": "start-recording-session", "sessionId": sessionId,
                              "isoSourceIds": isoIds, "isoParticipantIds": isoLegacy],
                         ],
                     ])
                 }
-                recordingCommands.finish(operation, failed: false)
+                recordingCommands.finish(operation, .accepted)
                 recordingDesired = recordingCommands.desired
             } catch {
-                guard recordingCommands.finish(operation, failed: true) else { return }
+                let completion: RecordingCommandPolicy.Completion
+                switch error {
+                case BridgeError.notRunning, BridgeError.processExited, BridgeError.remote: completion = .refused
+                default: completion = .unconfirmed   // timeout or a transport write with no reply
+                }
+                guard recordingCommands.finish(operation, completion) else { return }
                 recordingDesired = recordingCommands.desired
                 pushWarning("recording command failed: \(error.localizedDescription)")
             }

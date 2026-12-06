@@ -146,9 +146,18 @@ export const WINDOW_TOLERANCES = Object.freeze({
 });
 // The lag of a buffered output behind the composited tick. Separate and explicit so Task 8 adds
 // the buffered lag deliberately (measured on a gated recording) instead of loosening a tolerance.
-// Gate off: the recording is fed the frame just composited, so the lag is 0. Gate on has NO
-// declared value yet: the CLI passes none, and the window is `unverified` until Task 8 sets it.
-export const BUFFER_DEPTH_TICKS = Object.freeze({ gateOff: 0 });
+// Gate off: the recording is fed the frame just composited, so the lag is 0.
+// Gate on (Task 8 review round 1, spec 6.6): a recording is the slots COMPOSED for its take,
+// from the first slot composed after Start to the last composed before Stop (the Stop barrier
+// waits for it to be delivered), so the file's identities track the composited tick with lag 0
+// at both depths. MEASURED (2026-12-03, this Mac, advisory: busy machine, 1-min load 3.5-4.8,
+// 20 s runs of this CLI): depth 3 first - startAfter 1, last - stopBefore 0, count - window 0;
+// depth 2 first - startAfter 0, last - stopBefore 1, count - window 2. Both depths agree: 0.
+export const BUFFER_DEPTH_TICKS = Object.freeze({ gateOff: 0, gateOn: 0 });
+// Gate on, the composite in flight at Stop is drained into the file (it is not with the gate off,
+// see endSkewTicks), so a file missing its last frame fails: last - stopBefore >= 0 measured at
+// both depths above (0 and 1).
+export const WINDOW_TOLERANCES_GATE_ON = Object.freeze({ ...WINDOW_TOLERANCES, endSkewTicks: 0 });
 
 const isTick = (v) => Number.isInteger(v) && v > 0;
 const windowComplete = (w) => !!w && ['startBefore', 'startAfter', 'stopBefore', 'stopAfter'].every((k) => isTick(w[k]));
@@ -501,11 +510,12 @@ export async function main(argv) {
     }
     if (results.length) pixels.recording = results.length === 1 ? results[0] : results;
   }
-  // Gate off: the recording takes the frame just composited (lag 0). Gate on: not declared until
-  // Task 8 measures the buffered lag, so the window reads `unverified` rather than guessing.
-  const bufferDepthTicks = o.gate === '0' ? BUFFER_DEPTH_TICKS.gateOff : undefined;
+  // Gate off: the recording takes the frame just composited (lag 0). Gate on: the take's composed
+  // slots (lag 0, and the Stop drain means no end skew).
+  const bufferDepthTicks = o.gate === '0' ? BUFFER_DEPTH_TICKS.gateOff : BUFFER_DEPTH_TICKS.gateOn;
+  const tolerances = o.gate === '0' ? WINDOW_TOLERANCES : WINDOW_TOLERANCES_GATE_ON;
   const verdict = judgeRun({ before: evidence.before ?? {}, after: evidence.after ?? {}, depth: o.depth, outputs: o.outputs,
-    pixels, window: evidence.window, seconds: o.seconds, bufferDepthTicks });
+    pixels, window: evidence.window, seconds: o.seconds, bufferDepthTicks, tolerances });
   const final = finalVerdict(verdict.verdict, { discoveryProblems, decodeErrors });
   const reasons = [...verdict.reasons, ...discoveryProblems, ...decodeErrors];
   const windowRows = verdict.rows.map((r) => ({ output: r.output, pixelVerdict: r.pixelVerdict, bounds: r.window?.bounds ?? null,

@@ -108,6 +108,7 @@ The prior window is complete: beta `beta-2026-11-06-74495ad` is public; #867 and
 | [#1356](https://github.com/iamfatness/CoreVideoPro/issues/1356) | Qualify eight 1080p60 sources with one local recording on Mac. The source selector intermittently drops accepted feeds while Program holds 60 fps. Preserve the existing 95% source-delivery and 100 ms command gates. |
 | [#1357](https://github.com/iamfatness/CoreVideoPro/issues/1357) | A synchronous Preview stall starves Program production at both Mac buffer depths. Qualification holds Preview on its worker and verifies Program keeps its cadence. |
 | [#1363](https://github.com/iamfatness/CoreVideoPro/issues/1363) | The matching-macOS release golden for 14 px text exceeds its existing 8% alpha tolerance on main. Verify the intended text-alpha baseline before release. |
+| [#1366](https://github.com/iamfatness/CoreVideoPro/issues/1366) | Sequential Mac Program-only recordings with the same folder, prefix, and format can replace the earlier file. Preserve both takes and publish their actual artifact paths. |
 
 ## Active replenishing eight-hour window — November 6, 07:36–15:36 Eastern
 
@@ -672,6 +673,9 @@ October 14 follow-through: [#873](https://github.com/iamfatness/CoreVideoPro/iss
 Owner rulings outstanding: [#743](https://github.com/iamfatness/CoreVideoPro/issues/743) with [#767](https://github.com/iamfatness/CoreVideoPro/issues/767) (owner direction 2026-10-02: remove the mock licensing and caption panels and the stub services for beta; deployed workers are deleted only on explicit confirmation), [#750](https://github.com/iamfatness/CoreVideoPro/issues/750), [#427](https://github.com/iamfatness/CoreVideoPro/issues/427), [#425](https://github.com/iamfatness/CoreVideoPro/issues/425), [#426](https://github.com/iamfatness/CoreVideoPro/issues/426).
 
 ## Unranked — show survival and operator findings
+
+- [#1356](https://github.com/iamfatness/CoreVideoPro/issues/1356) tracks the eight-source delivery gate on Mac. The valid quiet matrix missed 95% in three of five gate-off runs, three of five depth-3 runs, and all five depth-2 runs.
+- [#1357](https://github.com/iamfatness/CoreVideoPro/issues/1357) tracks Program production starvation under a synchronous Preview stall. All three valid quiet fault trials reproduced 57–59 `neverProduced` underruns in two seconds at the two buffered depths.
 
 - [#1088](https://github.com/iamfatness/CoreVideoPro/issues/1088): WinUI adapter conformance has a stale nameplate golden and Windows CI skips the test without a built show engine.
 

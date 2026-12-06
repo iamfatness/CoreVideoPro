@@ -61,7 +61,14 @@ export function assessRuntimeSnapshots(capture) {
     else {
       generation(index, 'programBuffer', buffer.generation);
       for (const field of ['underruns', 'overflows', 'gpuNotReady', 'deadlineMisses', 'outputSequenceGaps']) counter(index, 'programBuffer', field, buffer[field]);
-      for (const field of ['produced', 'delivered', 'displayUnconsumed', 'displayBusy']) counter(index, 'programBuffer', field, buffer[field], false);
+      // displayUnconsumed may be an explicit null: the producer cannot measure it
+      // (macOS Stage 2 Task 7, G5). Null is "not measured", never a zero, and is
+      // accepted only when the core says so (displayUnconsumedMeasured === false);
+      // a D3D11 null, or an absent key, is still missing evidence.
+      for (const field of ['produced', 'delivered', 'displayUnconsumed', 'displayBusy']) {
+        if (field === 'displayUnconsumed' && buffer.displayUnconsumedMeasured === false && buffer[field] === null) continue;
+        counter(index, 'programBuffer', field, buffer[field], false);
+      }
       if (buffer.status === 'failed') add(index, 'programBuffer', 'failed');
       observations.push({ sample: index, component: 'programBuffer', occupancy: buffer.occupancy, capacity: buffer.capacity,
         displayUnconsumed: buffer.displayUnconsumed, displayBusy: buffer.displayBusy });

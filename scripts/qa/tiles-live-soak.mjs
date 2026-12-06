@@ -83,7 +83,11 @@ function health(s) {
   if (s.activeSceneId === values['tiles-scene']) check(tileSources.length > 0, 'Tiles has no admitted live video sources');
   const now = performance.now(), b = s.nativeProgramBuffer;
   check(b && Number.isSafeInteger(b.generation) && b.activeFrames > 0, 'Active Program buffer diagnostics required');
-  for (const name of counterNames) check(Number.isSafeInteger(b[name]) && b[name] >= 0, `Missing counter ${name}`);
+  // macOS Stage 2 Task 7 (G5): displayUnconsumed is an explicit null on a producer
+  // that cannot measure it, accepted only when the core says so
+  // (displayUnconsumedMeasured === false). Null is "not measured": skipped, never read as 0.
+  const unmeasured = name => name === 'displayUnconsumed' && b[name] === null && b.displayUnconsumedMeasured === false;
+  for (const name of counterNames) if (!unmeasured(name)) check(Number.isSafeInteger(b[name]) && b[name] >= 0, `Missing counter ${name}`);
   if (previous) {
     check(s.nativeProgramFrameCount > previous.frame, 'Renderer frame freeze/reset');
     check(b.generation === previous.generation, 'Program buffer generation changed');
@@ -91,7 +95,9 @@ function health(s) {
     check(b.delivered > previous.buffer.delivered, 'Program delivery froze');
   } else { bufferInitial = { ...b }; firstFrame = s.nativeProgramFrameCount; firstSampleAt = now; }
   const counters = Object.fromEntries(counterNames.map(name => [name, b[name]]));
-  const misses = Object.fromEntries(missNames.map(name => [name, b[name] - bufferInitial[name]]));
+  // An unmeasured (null) counter has no delta: null, never null - null = 0 (review round 2).
+  const misses = Object.fromEntries(missNames.map(name =>
+    [name, b[name] === null || bufferInitial[name] === null ? null : b[name] - bufferInitial[name]]));
   if (Object.values(misses).some(value => value > 0)) report.internalCountersClean = false;
   report.health.push({ elapsedMs: Math.round(now - firstSampleAt), frame: s.nativeProgramFrameCount,
     programSceneId: s.activeSceneId, tileSourceIds: tileSources.map(source => source.sourceId),

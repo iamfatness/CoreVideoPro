@@ -1,5 +1,7 @@
 #include "AvfMp4Decode.h"
 
+#include <algorithm>
+
 #import <AVFoundation/AVFoundation.h>
 #import <CoreMedia/CoreMedia.h>
 #import <CoreVideo/CoreVideo.h>
@@ -68,8 +70,12 @@ Mp4Extents mp4TrackExtents(const std::string& path) {
         extent.lastPts = pts;
         extent.end = pts + dur;
         extent.samples += static_cast<size_t>(CMSampleBufferGetNumSamples(sample));
+        // Marker buffers carry no sample (and may carry no time): not a sample.
+        if (type == AVMediaTypeVideo && CMSampleBufferGetNumSamples(sample) > 0 && pts == pts)
+          extent.pts.push_back(pts);
         CFRelease(sample);
       }
+      std::sort(extent.pts.begin(), extent.pts.end());  // decode order -> presentation order
     }
   }
   return out;
@@ -124,4 +130,38 @@ DecodedMp4Video decodeMp4VideoToBgra(const std::string& path) {
   return out;
 }
 
+}  // namespace corevideo::testing
+
+namespace corevideo::testing {
+namespace {
+std::string extensionString(CMFormatDescriptionRef desc, CFStringRef key) {
+  CFTypeRef value = CMFormatDescriptionGetExtension(desc, key);
+  if (!value) return "";
+  if (CFGetTypeID(value) == CFStringGetTypeID()) return [(__bridge NSString*)value UTF8String];
+  if (CFGetTypeID(value) == CFBooleanGetTypeID()) return CFBooleanGetValue((CFBooleanRef)value) ? "true" : "false";
+  return [[(__bridge id)value description] UTF8String];
+}
+}  // namespace
+
+Mp4ColorTags mp4VideoColorTags(const std::string& path) {
+  Mp4ColorTags out;
+  @autoreleasepool {
+    AVURLAsset* asset =
+        [AVURLAsset URLAssetWithURL:[NSURL fileURLWithPath:[NSString stringWithUTF8String:path.c_str()]] options:nil];
+    NSArray<AVAssetTrack*>* tracks = loadTracks(asset, AVMediaTypeVideo);
+    if (tracks.count == 0) return out;
+    NSArray* descs = tracks[0].formatDescriptions;
+    if (descs.count == 0) return out;
+    CMFormatDescriptionRef desc = (__bridge CMFormatDescriptionRef)descs[0];
+    out.primaries = extensionString(desc, kCMFormatDescriptionExtension_ColorPrimaries);
+    out.transfer = extensionString(desc, kCMFormatDescriptionExtension_TransferFunction);
+    out.matrix = extensionString(desc, kCMFormatDescriptionExtension_YCbCrMatrix);
+    out.fullRange = extensionString(desc, kCMFormatDescriptionExtension_FullRangeVideo);
+    const FourCharCode code = CMFormatDescriptionGetMediaSubType(desc);
+    const char c[5] = {static_cast<char>(code >> 24), static_cast<char>(code >> 16), static_cast<char>(code >> 8),
+                       static_cast<char>(code), 0};
+    out.codec = c;
+  }
+  return out;
+}
 }  // namespace corevideo::testing

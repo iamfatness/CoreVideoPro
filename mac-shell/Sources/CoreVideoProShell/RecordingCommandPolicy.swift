@@ -1,53 +1,75 @@
+import Foundation
+
 // Main-actor owned command intent. Observed media status remains independent.
 struct RecordingCommandPolicy {
     struct Operation {
         let token: UInt64
         let stop: Bool
-        let previousDesired: Bool
+        fileprivate let previousStartId: String?
     }
+
+    enum Completion { case accepted, refused, unconfirmed }
 
     private(set) var desired = false
     private var status = "idle"
     private var generation: UInt64 = 0
     private var pending: UInt64?
-    private var awaitingStartProgress = false
+    // The operator can want Stop while an unconfirmed command still leaves a Start in the core.
+    private var unsettledStartId: String?
+    var needsExplicitStopOnQuit: Bool { unsettledStartId != nil }
     private var lastSessionId: String?
-    // #976 (Windows 53c3efaf): the take that was retained when a Start was admitted.
-    // Its terminal state can still be reported until the new take shows progress.
     private var supersededSessionId: String?
 
     private var observedLive: Bool { status == "recording" || status == "warning" }
 
-    mutating func observe(_ status: String, sessionId: String? = nil) {
-        let retainedFromPreviousTake = (status == "failed" || status == "interrupted")
-            && sessionId != nil && sessionId == supersededSessionId
+    mutating func observe(_ status: String, sessionId: String? = nil, commandSessionId: String? = nil,
+                          writerCommandSessionId: String? = nil) {
         self.status = status
-        if status == "starting" || observedLive { awaitingStartProgress = false }
-        if !retainedFromPreviousTake {
-            // Any observation that is not the old take's terminal replay ends supersession;
-            // a missing identity is never proof of an old failure.
-            if let sessionId { lastSessionId = sessionId }
-            if status == "starting" || observedLive || (sessionId != nil && sessionId != supersededSessionId) {
-                supersededSessionId = nil
+        let closing = status == "stopping" || status == "finalizing"
+        let progress = ["requested", "preparing", "producing", "starting"].contains(status) || observedLive
+        let terminal = status == "failed" || status == "interrupted" || status == "completed"
+        if let unsettledStartId {
+            // A cached writer may still belong to A even after the top-level command
+            // names B. New cores attach the owning Start to the writer observation.
+            let owner = writerCommandSessionId.flatMap { $0.isEmpty ? nil : $0 }
+            let previousCommand = commandSessionId.map { !$0.isEmpty && $0 != unsettledStartId } ?? false
+            let retained = sessionId != nil && (sessionId == supersededSessionId || (previousCommand && (progress || closing)))
+            if owner.map({ $0 != unsettledStartId }) ?? retained {
+                if let sessionId {
+                    supersededSessionId = sessionId
+                    lastSessionId = sessionId
+                }
+                return
             }
-        } else if pending == nil && desired {
-            return
+            let current = owner == unsettledStartId || (owner == nil && sessionId == unsettledStartId)
+            if (status == "idle" || status == "completed") && !current { return }
+            // A live or temporarily interrupted writer still needs the Stop if
+            // the operator wanted it off and its cancellation was unconfirmed.
+            if current && (closing || status == "completed" || status == "failed") {
+                self.unsettledStartId = nil
+                desired = false
+            } else if desired && (progress || closing || terminal || status == "idle") {
+                self.unsettledStartId = nil
+            }
+        }
+        if let sessionId {
+            lastSessionId = sessionId
+            if sessionId != supersededSessionId { supersededSessionId = nil }
         }
         guard pending == nil else { return }
-        // A poll issued before Start can finish after its acknowledgement.
-        // Idle/completed from that poll cannot revoke the newer Start intent.
-        if awaitingStartProgress && (status == "idle" || status == "completed") { return }
         reconcile(fallback: desired)
     }
 
-    mutating func begin() -> Operation {
+    mutating func begin(startSessionId: String = UUID().uuidString) -> Operation {
         generation &+= 1
         let operation = Operation(token: generation, stop: observedLive || desired,
-                                  previousDesired: desired)
+                                  previousStartId: unsettledStartId)
         pending = generation
         desired = !operation.stop
-        awaitingStartProgress = !operation.stop
-        if !operation.stop { supersededSessionId = lastSessionId }
+        if desired {
+            unsettledStartId = startSessionId
+            supersededSessionId = lastSessionId
+        }
         return operation
     }
 
@@ -55,22 +77,26 @@ struct RecordingCommandPolicy {
     /// the same intent bookkeeping as `begin()` but can never become a start.
     mutating func beginStop() -> Operation {
         generation &+= 1
-        let operation = Operation(token: generation, stop: true, previousDesired: desired)
+        let operation = Operation(token: generation, stop: true, previousStartId: unsettledStartId)
         pending = generation
         desired = false
-        awaitingStartProgress = false
         return operation
     }
 
     // Returns false for a completion superseded by a later command or exit.
     @discardableResult
-    mutating func finish(_ operation: Operation, failed: Bool) -> Bool {
+    mutating func finish(_ operation: Operation, _ completion: Completion) -> Bool {
         guard pending == operation.token else { return false }
         pending = nil
-        if failed {
-            awaitingStartProgress = false
-            // Stop remains a safety intent even when its acknowledgement is lost.
-            reconcile(fallback: operation.stop ? false : (operation.previousDesired || observedLive))
+        if completion == .accepted {
+            if operation.stop { unsettledStartId = nil }
+        } else {
+            let observedStart = unsettledStartId == nil && observedLive
+            if !operation.stop && completion == .refused && unsettledStartId != nil {
+                // A rejected replacement cannot dispose of an earlier unresolved Start.
+                unsettledStartId = operation.previousStartId
+            }
+            reconcile(fallback: !operation.stop && observedStart)
         }
         return true
     }
@@ -80,7 +106,7 @@ struct RecordingCommandPolicy {
         pending = nil
         status = "interrupted"
         desired = false
-        awaitingStartProgress = false
+        unsettledStartId = nil
     }
 
     private mutating func reconcile(fallback: Bool) {

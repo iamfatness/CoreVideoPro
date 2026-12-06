@@ -26,8 +26,19 @@ struct Mp4TrackExtent {
   size_t samples = 0;
   double firstPts = 0, lastPts = 0, end = 0;
   double trackEnd = 0;  // the track's own timeRange end (what a player seeks to)
+  // Video only (Stage 2 Task 8): every sample's PTS in presentation order.
+  // firstPts/lastPts above are in DECODE order (B-frames reorder them).
+  std::vector<double> pts;
 };
 struct Mp4Extents { Mp4TrackExtent video, audio; };
 Mp4Extents mp4TrackExtents(const std::string& path);
+
+// The first video track's colour tags as the container states them (format
+// description extensions); "" when absent. Stage 2 Task 8 review round 1.
+struct Mp4ColorTags {
+  std::string primaries, transfer, matrix, fullRange, codec;
+  bool operator==(const Mp4ColorTags&) const = default;
+};
+Mp4ColorTags mp4VideoColorTags(const std::string& path);
 
 }  // namespace corevideo::testing

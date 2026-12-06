@@ -83,3 +83,23 @@ test('absent samples or invalid timestamps cannot establish sustained progress',
     assert.ok(summarizeBufferInterval(baseline, end, 3, samples).errors.length);
   }
 });
+
+// macOS Stage 2 Task 7 (G5): Metal publishes displayUnconsumed as null (it cannot
+// see the shell consume). An explicit null is "not measured": no delta, no
+// error. An ABSENT key is still missing evidence.
+// Review round 1 (M4): only a producer that publishes its measured telemetry
+// (the `misses` object, emitted only when telemetryMeasured) may publish null;
+// a D3D11 node that regressed to null still fails.
+test('an explicit null displayUnconsumed is unmeasured, not missing', () => {
+  const baseline = { ...sample(), displayUnconsumed: null, displayUnconsumedMeasured: false }, end = { ...baseline, delivered: 617 };
+  const result = summarizeBufferInterval(baseline, end, 3, [{ elapsedMs: 500, programBuffer: end }]);
+  assert.deepEqual(result.errors, []);
+  assert.equal(result.delta.displayUnconsumed, null);
+  const absent = { ...sample() };
+  delete absent.displayUnconsumed;
+  assert.ok(summarizeBufferInterval(absent, { ...absent, delivered: 617 }, 3,
+    [{ elapsedMs: 500, programBuffer: { ...absent, delivered: 617 } }]).errors.some(error => error.includes('displayUnconsumed')));
+  const d3d = { ...sample(), displayUnconsumed: null, misses: {} };  // no explicit flag: still missing
+  assert.ok(summarizeBufferInterval(d3d, { ...d3d, delivered: 617 }, 3,
+    [{ elapsedMs: 500, programBuffer: { ...d3d, delivered: 617 } }]).errors.some(error => error.includes('displayUnconsumed')));
+});

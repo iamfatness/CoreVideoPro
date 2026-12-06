@@ -363,8 +363,34 @@ struct ProgramBufferDiagnostics {
   uint64_t scratchUploads = 0;
   // Age of the multiview PGM cell's picture when it was last drawn (buffer
   // clock). Published only when pgmCellAgeMeasured (a pass drew a picture).
+  // Note (PR-B review): pgmCellAgeMs is refreshed only by a multiview pass that
+  // draws the cell, so it stops moving while multiview passes are skipped
+  // (monitorPassesSkippedMultiview advancing). monitorReadBusy counts
+  // deliveries that found a monitor read still in flight (pin STARTS), not how
+  // long any read held its slot.
   bool pgmCellAgeMeasured = false;
   double pgmCellAgeMs = 0;
+  // --- macOS Stage 2 Task 7 (additive; the defaults keep D3D11 exactly as it
+  // is). False means the producer cannot measure that pre-existing field, and
+  // sessionState publishes it as null instead of a healthy-looking 0 (G5).
+  // displayUnconsumed: Metal has no keyed mutex, so the shell's consumption of
+  // the display surface is invisible. queueWait: Metal has no such queue.
+  // preparation (prepared, last/maxPreparationMs): Metal has none until Task 11.
+  bool displayUnconsumedMeasured = true, preparationMeasured = true, queueWaitMeasured = true;
+  // Task 7 review round 1 (additive; D3D11 leaves both at 0 and nothing
+  // publishes them unless telemetryMeasured). displayOffered: delivered slots
+  // offered to the display export, counted in the same lock section that
+  // decides exported-or-busy, so a snapshot never sees more settled than offered.
+  // displayExportAbandoned: exports a generation's stop abandoned (in the
+  // mailbox or still on the GPU); every resize retires a generation. So
+  //   displayOffered = displayExported + displayBusy + displayExportFailures
+  //                    + displayExportAbandoned + exports still in flight.
+  uint64_t displayOffered = 0, displayExportAbandoned = 0;
+  // macOS Stage 2 Task 8 (additive; D3D11 leaves it at 0 and nothing publishes
+  // it unless telemetryMeasured): admitted slots whose recording derivative
+  // could not be made because every recording pool buffer was still held. The
+  // slot was delivered as usual; only the recording lost that picture.
+  uint64_t recordingPoolExhausted = 0;
 };
 
 struct ProgramSourceAdmission {
@@ -508,6 +534,26 @@ struct ProgramFrame {
   std::vector<ProgramSourceAdmission> sourceAdmissions;
   // Empty for compositions that must use the recorded Program picture in an edit.
   std::string recordingIsoSourceId;
+  // macOS Stage 2 Task 8 (additive; null everywhere else): a retained
+  // CVPixelBufferRef holding THIS frame's Program at canvas size, BGRA, written
+  // by the frame's own command buffer (so the GPU completion that made the slot
+  // deliverable also completed it). Set by the Metal compositor on an admitted
+  // slot stamped for a recording take. In-process only, never serialized. The
+  // Program buffer keeps it OUT of the slot's stored frame (it travels only with
+  // the delivered packet: FIFO entry, carry-over, take() copy), so a slot
+  // waiting for reuse pins no pool buffer, and latest() copies never carry it.
+  // The last copy's release returns the buffer to its pool. Consumers must not
+  // write to it.
+  std::shared_ptr<const void> recordingPixelBuffer;
+  // macOS Stage 2 Task 8, review round 1 (spec 6.6): the recording take this
+  // slot was COMPOSED for (0 = none). Stamped at render time on an admitted slot
+  // while a recording is running; a delivered slot belongs to a recording only
+  // by this stamp. recordingDerivativeRefused: the slot was stamped but the
+  // recording pool had no free buffer, so it carries no picture (a counted
+  // poolExhausted loss on that take's row, never noPicture).
+  uint64_t recordingTakeId = 0;
+  uint64_t recordingOrdinal = 0;  // 1-based admitted slot within this take
+  bool recordingDerivativeRefused = false;
 };
 
 // The tick a stream timestamps this frame with (see ProgramFrame::programTick).
@@ -759,6 +805,14 @@ struct CompositorRenderPlan {
   // Program frame. With it off, the preview target and exporter are retired
   // on the next tick. Program's target and pass are untouched either way.
   bool graphicsKeyPreview = false;
+  // macOS Stage 2 Task 8: while a recording is running, the Metal compositor
+  // blits each ADMITTED Program slot into a recording pool pixel buffer inside
+  // the slot's command buffer (ProgramFrame::recordingPixelBuffer) and stamps
+  // the slot with recordingTakeId (ProgramFrame::recordingTakeId). Ignored by
+  // every other compositor and by unbuffered Metal renders.
+  bool programRecordingDerivative = false;
+  uint64_t recordingTakeId = 0;
+  uint64_t recordingOrdinal = 0;  // 1-based admitted slot within this take
 };
 
 // Per-ISO-writer health (ISO-1). One node per selected ISO source, surfaced in
@@ -858,6 +912,9 @@ struct OutputSession {
   // Cumulative Program video write work (independent writer lane only).
   std::optional<uint64_t> programVideoWorkUs;
   std::string recordingSessionId;
+  // The Start command that owns this observed lifecycle generation, including
+  // requested and failed-before-open. Empty for sinks without this association.
+  std::string recordingLifecycleCommandSessionId;
   std::string recordingStatus = "idle";
   std::string recordingTargetFolder;
   std::string recordingFilenamePrefix;
@@ -868,6 +925,18 @@ struct OutputSession {
   int64_t recordingProgramBytesWritten = 0;
   int64_t recordingDurationMs = 0;
   int64_t recordingVideoFrameCount = 0;
+  // macOS Stage 2 Task 8 (additive; reset by start() with the rest of the
+  // session). Program frames the recorder received and did not write, by
+  // reason: the writer stayed not-ready past its bounded wait; a buffered frame
+  // carried no picture (or an unbuffered tick had no full-resolution tap, the
+  // first after start() excepted); the append itself failed. Each first-loss
+  // sequence is the deliverySequence of the first frame lost under that reason
+  // this session (0 = none, or unknown for an unbuffered frame).
+  int64_t recordingDroppedNotReady = 0, recordingDroppedNoPicture = 0, recordingAppendFailures = 0;
+  int64_t recordingFirstNotReadySequence = 0, recordingFirstNoPictureSequence = 0, recordingFirstAppendFailureSequence = 0;
+  // Review round 1: a buffered frame the writer could give no presentation time
+  // (its deadline precedes the take's epoch). Reported as appendFailed.
+  int64_t recordingDroppedNoPts = 0, recordingFirstNoPtsSequence = 0;
   // Scheduled Program slots absent between accepted real samples. Overlaps
   // encoder queue losses; do not sum the counters. Head/tail are unverified.
   int64_t recordingProgramMissingFrames = 0;
@@ -908,6 +977,13 @@ struct OutputSession {
   // audio counter: it is a clipped head, not steady-state loss, and folding the
   // two together made every clean run report drops to a fail-closed judge.
   int64_t recordingStartupDroppedVideoFrames = 0;
+  // macOS Stage 2 Task 8 (additive): the deliverySequence of the first Program
+  // video item the async writer queue dropped (steady state or startup) since
+  // its last Start; 0 = none, or the dropped frame carried no sequence.
+  int64_t encoderQueueFirstDroppedVideoSequence = 0;
+  // Program pictures shed in this take, including writer startup. ISO losses
+  // contribute only to the existing aggregate video counters.
+  int64_t recordingQueueDroppedProgramFrames = 0;
 };
 
 // One selected ISO source at recording start: the canonical id + the roster
