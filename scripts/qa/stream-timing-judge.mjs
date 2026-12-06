@@ -27,7 +27,7 @@ const steps = (times) => times.slice(1).map((t, i) => t - times[i]);
 const ms = (seconds) => Math.round(seconds * 10000) / 10;
 
 export function judgeStreamTiming({ video: videoInFileOrder, videoDecodeTimes, audio, fps, runSeconds = 0,
-  audioTailSeconds = 0 }) {
+  audioTailSeconds = 0, requireContinuousVideo = false }) {
   // With decode times, file order is decode order: judge pictures as presented.
   const video = videoDecodeTimes ? [...videoInFileOrder].sort((a, b) => a - b) : videoInFileOrder;
   const failures = [];
@@ -78,6 +78,12 @@ export function judgeStreamTiming({ video: videoInFileOrder, videoDecodeTimes, a
   report.missingPictures = videoHoles.reduce((sum, step) => sum + Math.round(step / period) - 1, 0);
   report.maxVideoStepMs = ms(Math.max(...videoSteps));
   report.shortVideoSteps = videoSteps.filter((step) => step > 0 && step < period * 0.5).length;
+  if (requireContinuousVideo && report.videoGaps) {
+    failures.push(`video has ${report.videoGaps} gap(s) and ${report.missingPictures} missing picture(s)`);
+  }
+  if (requireContinuousVideo && report.shortVideoSteps) {
+    failures.push(`video has ${report.shortVideoSteps} short step(s)`);
+  }
 
   if (runSeconds > 0 && audioSpan < runSeconds * MIN_CAPTURE_SHARE) {
     failures.push(`the stream stopped early: ${Math.round(audioSpan * 10) / 10}s of audio from a ${runSeconds}s run`);
