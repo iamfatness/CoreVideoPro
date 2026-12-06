@@ -217,7 +217,7 @@ rpc::Json ZoomEngineRuntime::join(const rpc::Json& payload, const std::function<
   bool replacingActiveMeeting;
   {
     std::lock_guard<EngineMutex> lock(mutex_);
-    replacingActiveMeeting = state_.snapshot().meetingState == "in-meeting";
+    replacingActiveMeeting = state_.meetingState() == "in-meeting" || state_.meetingState() == "waiting_room";
   }
   if (replacingActiveMeeting) {
     // The SDK's implicit Leave during Join unsubscribes every raw-video target.
@@ -366,22 +366,21 @@ rpc::Json ZoomEngineRuntime::join(const rpc::Json& payload, const std::function<
   }
 
   const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(config_.joinWaitMs);
-  while (std::chrono::steady_clock::now() < deadline) {
+  for (;;) {
     {
       std::lock_guard<EngineMutex> lock(mutex_);
       if (cancelled && cancelled()) return nullptr;
-      const auto snapshot = state_.snapshot();
-      if (snapshot.meetingState == "in-meeting" || snapshot.meetingState == "error") {
+      const auto& state = state_.meetingState();
+      if (state == "in-meeting" || state == "waiting_room" || state == "error" || !acceptJoinEvents_) {
+        return rawCaptureSnapshotLocked();
+      }
+      if (std::chrono::steady_clock::now() >= deadline) {
+        retireTimedOutJoinLocked("join", "Timed out waiting for Zoom meeting join result.");
         return rawCaptureSnapshotLocked();
       }
     }
     std::this_thread::sleep_for(std::chrono::milliseconds(50));
   }
-
-  std::lock_guard<EngineMutex> lock(mutex_);
-  if (cancelled && cancelled()) return nullptr;
-  retireTimedOutJoinLocked("join", "Timed out waiting for Zoom meeting join result.");
-  return rawCaptureSnapshotLocked();
 }
 
 void ZoomEngineRuntime::retireTimedOutJoinLocked(const char* stage, const char* message) {
@@ -411,6 +410,12 @@ rpc::Json ZoomEngineRuntime::leave() {
   // reset discards its meeting generation and revision, so the shell rejects
   // the resulting revision-zero snapshot and keeps stale participant strips.
   state_.apply({ZoomEngineEventKind::Left});
+  clearMeetingMediaLocked();
+  ++fallbackTick_;
+  return rawCaptureSnapshotLocked();
+}
+
+void ZoomEngineRuntime::clearMeetingMediaLocked() {
   mediaStarted_ = false;
   clearDecodedFramesLocked();
   isoArrivalQueues_.clear();
@@ -420,9 +425,9 @@ rpc::Json ZoomEngineRuntime::leave() {
   closeVideoStreamsLocked();
   sentSubscriptions_.clear();  // a rejoin must re-subscribe from scratch
   resetSubscriptionChurnLocked();
-  clearCommsLocked();  // the engine's later reports are dropped until the rejoin
-  ++fallbackTick_;
-  return rawCaptureSnapshotLocked();
+  clearCommsLocked();
+  pendingFrameEvents_.clear();
+  pendingSourceFormatEvents_.clear();
 }
 
 rpc::Json ZoomEngineRuntime::stopCapture() {
@@ -1152,6 +1157,10 @@ void ZoomEngineRuntime::applyEvent(const ZoomEngineEvent& event, std::optional<s
     return;
   }
   if (shuttingDown_ || restartBeforeJoin_ || (generation && *generation != processGeneration_)) return;
+  const bool waiting = state_.meetingState() == "waiting_room";
+  if (waiting && (event.kind == ZoomEngineEventKind::Participants ||
+                  event.kind == ZoomEngineEventKind::ActiveSpeaker || event.kind == ZoomEngineEventKind::Frame ||
+                  event.kind == ZoomEngineEventKind::Audio || event.kind == ZoomEngineEventKind::RawMediaStatus)) return;
   if (event.kind == ZoomEngineEventKind::CommsState) {
     // Comms reports never touch the meeting/roster state machine.
     if (event.commsState) {
@@ -1168,7 +1177,10 @@ void ZoomEngineRuntime::applyEvent(const ZoomEngineEvent& event, std::optional<s
     enqueueEngineSendLocked("leave", buildZoomEngineLeaveCommand());
     return;
   }
-  const bool rosterEvent = event.kind == ZoomEngineEventKind::Participants ||
+  const bool rejectedJoin = state_.meetingState() != "in-meeting" && ZoomEngineRuntimeState::isJoinFailure(event);
+  const bool enteredWaitingRoom = !waiting && event.kind == ZoomEngineEventKind::WaitingRoom;
+  const bool rosterEvent = rejectedJoin || enteredWaitingRoom || (waiting && event.kind == ZoomEngineEventKind::Joined) ||
+                           event.kind == ZoomEngineEventKind::Participants ||
                            event.kind == ZoomEngineEventKind::Left;
   // #1037: detect a roster change by generation/revision. This used to build
   // two full state_.snapshot() copies per roster event while holding mutex_,
@@ -1177,6 +1189,14 @@ void ZoomEngineRuntime::applyEvent(const ZoomEngineEvent& event, std::optional<s
   const auto generationBefore = state_.meetingGeneration();
   const auto revisionBefore = state_.rosterRevision();
   const auto sharerBefore = rosterEvent ? state_.sharingParticipantId() : 0;
+  if (rejectedJoin) {
+    // Disconnecting/Ended callbacks carry no attempt ID. Publish their empty
+    // roster now and retire this helper before they can erase the SDK verdict.
+    state_.apply({ZoomEngineEventKind::Left});
+    acceptJoinEvents_ = false;
+    restartBeforeJoin_ = true;
+  }
+  if (enteredWaitingRoom || rejectedJoin) clearMeetingMediaLocked();
   state_.apply(event);
   if (rosterEvent) {
     // C03 SHARE GENERATIONS (review round 4). Share frames (shared memory +

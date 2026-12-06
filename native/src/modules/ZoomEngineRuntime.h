@@ -391,6 +391,7 @@ class ZoomEngineRuntime {
   void publishDecodedFrameLocked(const std::string& key, DecodedFrame incoming);
   void retireDecodedFrameLocked(const std::string& key);
   void clearDecodedFramesLocked();
+  void clearMeetingMediaLocked();
   long long pendingDecodedFramesLocked() const;
 
   // Handoff accounting under mutex_. A held image only increments starved.

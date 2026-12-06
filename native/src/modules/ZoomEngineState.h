@@ -89,6 +89,7 @@ class ZoomEngineRuntimeState {
   void setSpeakerExclusions(std::vector<std::uint32_t> excludedParticipantIds,
                             std::uint64_t nowMs);
   void reset();
+  [[nodiscard]] static bool isJoinFailure(const ZoomEngineEvent& event);
   // A join the core already retired as timed out can still get the SDK's real
   // verdict a moment later (Mac 1.0.0, 2026-11-15: meeting_failed 504 landed
   // just after "Timed out waiting for Zoom meeting join result."). The later
@@ -162,6 +163,7 @@ class ZoomEngineRuntimeState {
 
  private:
   ZoomSubscriptionSdkEvidence sdkEvidence_;
+  void clearMeetingRoster();
   void addWarning(const std::string& warning);
   void refreshSpeakerFrameReadiness();
 

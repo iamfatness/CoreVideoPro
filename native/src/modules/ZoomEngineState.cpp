@@ -41,24 +41,28 @@ void ZoomEngineRuntimeState::apply(const ZoomEngineEvent& event, std::uint64_t n
         meetingState_ = "joining";
       }
       break;
+    case ZoomEngineEventKind::WaitingRoom:
+      if (meetingState_ != "waiting_room") {
+        // A host may also return a connected guest to the lobby. Publish an
+        // empty roster barrier so previous meeting tiles are cleared.
+        const bool authenticated = sdkAuthenticated_;
+        clearMeetingRoster();
+        sdkAuthenticated_ = authenticated;
+        meetingState_ = "waiting_room";
+        events_.emplace_back("Waiting for the host to admit you.");
+      }
+      break;
     case ZoomEngineEventKind::Joined:
+      // The SDK's first roster after admission starts a new meeting generation.
+      if (meetingState_ == "waiting_room") ++rosterRevision_;
       sdkEvidence_.reset();
       meetingState_ = "in-meeting";
       events_.emplace_back("Zoom meeting joined.");
       break;
     case ZoomEngineEventKind::Left:
-    {
-      const auto meetingGeneration = meetingGeneration_;
-      const auto rosterRevision = rosterRevision_;
-      reset();
-      // Leaving is an authoritative empty-roster barrier. Keep the meeting
-      // identity so an older in-meeting snapshot cannot revive it in the shell.
-      meetingGeneration_ = meetingGeneration;
-      rosterRevision_ = rosterRevision > 0 ? rosterRevision + 1 : 0;
-      authoritativeRoster_ = true;
+      clearMeetingRoster();
       events_.emplace_back("Zoom meeting left.");
       break;
-    }
     case ZoomEngineEventKind::AuthFail:
       sdkAuthenticated_ = false;
       meetingState_ = "error";
@@ -365,11 +369,14 @@ bool ZoomEngineRuntimeState::isJoinTimeoutWarning(const std::string& warning) {
   return warning.rfind("Timed out waiting for Zoom ", 0) == 0;
 }
 
+bool ZoomEngineRuntimeState::isJoinFailure(const ZoomEngineEvent& event) {
+  return event.kind == ZoomEngineEventKind::AuthFail ||
+      (event.kind == ZoomEngineEventKind::Error &&
+       (event.message.starts_with("meeting_failed") || event.message.starts_with("join_failed")));
+}
+
 bool ZoomEngineRuntimeState::applyLateJoinFailure(const ZoomEngineEvent& event) {
-  const bool joinFailure =
-      event.kind == ZoomEngineEventKind::Error &&
-      (event.message.rfind("meeting_failed", 0) == 0 || event.message.rfind("join_failed", 0) == 0);
-  if (!joinFailure && event.kind != ZoomEngineEventKind::AuthFail) {
+  if (!isJoinFailure(event)) {
     return false;
   }
   warnings_.erase(std::remove_if(warnings_.begin(), warnings_.end(), isJoinTimeoutWarning),
@@ -378,6 +385,17 @@ bool ZoomEngineRuntimeState::applyLateJoinFailure(const ZoomEngineEvent& event) 
   // text for AuthFail); state is already "error" from the timeout.
   apply(event);
   return true;
+}
+
+void ZoomEngineRuntimeState::clearMeetingRoster() {
+  // A lifecycle callback explicitly establishes an empty roster, even if this
+  // helper had no participants yet. A stale poll must not revive a prior room.
+  const auto generation = meetingGeneration_;
+  const auto revision = rosterRevision_;
+  reset();
+  meetingGeneration_ = generation;
+  rosterRevision_ = revision + 1;
+  authoritativeRoster_ = true;
 }
 
 void ZoomEngineRuntimeState::reset() {

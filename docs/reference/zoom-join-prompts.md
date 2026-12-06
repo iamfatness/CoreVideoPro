@@ -68,3 +68,18 @@ Tests: `ZoomEngineClient.TheTakeoverChoiceRidesTheJoinCommandAndDefaultsOff`,
 (+ the every-other-failure and already-joined refusals). **The engine half has no
 test** — it links the Zoom SDK and the prompt only fires against live Zoom, so
 the callback itself is verified by a live join, not by CI.
+
+### Waiting-room admission and rejection cleanup (#1370, #1371)
+
+The SDK reports arrival in the waiting room through
+`ZoomSDKMeetingStatus_InWaitingRoom` on macOS and
+`MEETING_STATUS_IN_WAITING_ROOM` on Windows. Both helpers emit
+`{"cmd":"waiting_room"}`. The core returns `meetingState: "waiting_room"`
+and keeps reading that helper. Admission can arrive at any time. Cancel or
+Leave retires the helper, and a replacement join gets a fresh generation.
+The existing timeout still bounds an SDK that gives no verdict or lobby status.
+The distinct waiting-for-host callback refers to a meeting that has yet to start.
+
+A pre-admission SDK rejection clears the roster and retires the helper with its
+translated failure. Disconnecting and Ended callbacks cannot replace that
+failure. An explicit Leave clears it.
