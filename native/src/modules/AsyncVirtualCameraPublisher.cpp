@@ -10,6 +10,13 @@
 #include <objbase.h>
 #endif
 namespace corevideo::modules {
+namespace {
+bool shouldRetryCamera(const VirtualCameraStatus& status) {
+  return !status.enabled && status.state == "failed" && !status.sinkHelperGaveUp &&
+      status.warning.starts_with("CAMERA_");
+}
+}  // namespace
+
 AsyncVirtualCameraPublisher::AsyncVirtualCameraPublisher(std::unique_ptr<IVirtualCameraPublisher> backend)
     : backend_(std::move(backend)), worker_([this] { run(); }) {}
 AsyncVirtualCameraPublisher::~AsyncVirtualCameraPublisher() {
@@ -21,6 +28,7 @@ bool AsyncVirtualCameraPublisher::start(int w, int h, int fps) {
   std::lock_guard<std::mutex> lock(mutex_);
   if (desiredOn_) return true;
   desiredOn_ = true; width_ = w; height_ = h; fps_ = fps; ++revision_;
+  ++enableGeneration_;
   cached_.enabled = true; cached_.state = "starting"; cached_.warning.clear();
   cached_.width = w; cached_.height = h; cached_.fps = fps;
   wake_.notify_one();
@@ -106,6 +114,7 @@ void AsyncVirtualCameraPublisher::run() {
   const auto comHr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
 #endif
   uint64_t appliedRevision = 0;
+  uint64_t appliedEnableGeneration = 0;
   bool appliedOn = false, framerHasProcessedFrame = false;
   auto retryAt = (std::chrono::steady_clock::time_point::max)();
   std::unique_ptr<GpuWebcamFramer> framer;
@@ -128,6 +137,7 @@ void AsyncVirtualCameraPublisher::run() {
     else wake_.wait(lock, ready);
     if (shutdown_) break;
     const auto revision = revision_;
+    const auto enableGeneration = enableGeneration_;
     const bool on = desiredOn_, mirror = mirror_;
     const bool framerEnabled = framerEnabled_;
     const auto loudness = loudness_.read();
@@ -144,15 +154,20 @@ void AsyncVirtualCameraPublisher::run() {
     try {
       backend_->setMirror(mirror);
       backend_->setDeviceName(name);
-      if (on && (!appliedOn || std::chrono::steady_clock::now() >= retryAt)) {
-        if (!appliedOn) backend_->rearmRetryBudget();  // operator-on, never the 1 s retry
+      const bool newlyEnabled = enableGeneration != appliedEnableGeneration;
+      if (on && (newlyEnabled || std::chrono::steady_clock::now() >= retryAt)) {
+        // Preserve an off/on cycle even when the worker sees only the final
+        // desired state after finishing an earlier start.
+        if (newlyEnabled) {
+          appliedEnableGeneration = enableGeneration;
+          backend_->rearmRetryBudget();
+        }
         backend_->stop(); backend_->start(w, h, fps);
         const auto started = backend_->status();
         // Registration can be repaired while this process remains alive.
         // Retry only registration failures, off the media/control threads,
         // at most once per second even with incoming 60 Hz frames.
-        retryAt = !started.enabled && started.state == "failed" &&
-            started.warning.rfind("CAMERA_", 0) == 0
+        retryAt = shouldRetryCamera(started)
             ? std::chrono::steady_clock::now() + std::chrono::seconds(1)
             : (std::chrono::steady_clock::time_point::max)();
       }
@@ -213,8 +228,7 @@ void AsyncVirtualCameraPublisher::run() {
       // as a failed registration, with no operator toggle. Only CAMERA_ failures,
       // and never re-armed while a retry is already scheduled. Inert for the
       // Windows backend, which never fails during publish.
-      if (on && !observed.enabled && observed.state == "failed" &&
-          observed.warning.rfind("CAMERA_", 0) == 0 &&
+      if (on && shouldRetryCamera(observed) &&
           retryAt == (std::chrono::steady_clock::time_point::max)())
         retryAt = std::chrono::steady_clock::now() + std::chrono::seconds(1);
       observed.framerEnabled = framerEnabled;

@@ -12,11 +12,11 @@
 // is by construction after whatever registered before it was born. The core
 // never restarts to recover a camera.
 //
-// Pure decision: value in, value out, injected clock, no processes. Two classes
+// Pure decision: value in, value out, injected clock, no processes. Three classes
 // of failed attempt, on purpose:
 //
-//   * The camera is not reachable (not installed, awaiting approval, mid-update,
-//     producer refused). The helper ran correctly and said so. This is an
+//   * The camera is not reachable (not installed, awaiting approval, mid-update).
+//     The helper ran correctly and said so. This is an
 //     ordinary long-lived state (an operator approves the extension minutes
 //     after turning the camera on), so it is retried FOREVER, 1 s apart at
 //     first (an update's gap is under a second) and slower once it has
@@ -24,6 +24,8 @@
 //     for the whole show. A camera that connects and is lost again before the
 //     run counts as healthy (kVcamHelperHealthyRunMs) is on this same backoff:
 //     connecting does not reset it, only a run that lasted does.
+//   * The extension refused this producer. Hold the exact refusal until the
+//     operator enables the camera again after addressing it.
 //   * The helper itself failed (could not be spawned, crashed, hung). That is
 //     the house ladder (OutputDestinationSupervisorPolicy.h): 5 -> 10 -> 20 ->
 //     40 -> 60 s, give up loudly after 5 CONSECUTIVE failures, a healthy run
@@ -41,7 +43,8 @@ namespace corevideo::modules {
 
 enum class VcamHelperOutcome {
   Connected,          // the helper reached the sink and is streaming
-  CameraUnreachable,  // CAMERA_EXTENSION_NOT_FOUND / _LOST, CAMERA_PRODUCER_REFUSED, CAMERA_SINK_FAILED
+  CameraUnreachable,  // CAMERA_EXTENSION_NOT_FOUND / _LOST, CAMERA_SINK_FAILED
+  ProducerRefused,    // CAMERA_PRODUCER_REFUSED
   HelperFailed,       // spawn failure, crash, no answer in time
 };
 
@@ -57,6 +60,7 @@ inline constexpr std::int64_t kVcamHelperHealthyRunMs = 30'000;
 // a helper that did not connect is a helper failure: guessing "unreachable"
 // would retry a broken helper forever without ever saying so.
 inline VcamHelperOutcome classifyVcamHelperWarning(const std::string& warning) {
+  if (warning.starts_with("CAMERA_PRODUCER_REFUSED:")) return VcamHelperOutcome::ProducerRefused;
   return warning.rfind("CAMERA_", 0) == 0 ? VcamHelperOutcome::CameraUnreachable
                                            : VcamHelperOutcome::HelperFailed;
 }
@@ -120,6 +124,11 @@ class VcamHelperRespawnPolicy {
         consecutiveHelperFailures_ = 0;  // the helper answered: it works
         ++consecutiveUnreachable_;
         nextAllowedMs_ = nowMs + vcamUnreachableRetryMs(consecutiveUnreachable_);
+        return;
+      case VcamHelperOutcome::ProducerRefused:
+        settleRun(nowMs);
+        consecutiveHelperFailures_ = 0;
+        gaveUp_ = true;
         return;
       case VcamHelperOutcome::HelperFailed:
         settleRun(nowMs);
