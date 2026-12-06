@@ -27,6 +27,7 @@ extension ShellTests {
             ("audio-meters/scale-vectors", testAudioMeterScaleIsWindows),
             ("audio-meters/readout-labels", testMasterMeterReadoutLabels),
             ("audio-meters/decode", testMasterMeterDecodeFromTheSnapshot),
+            ("audio-meters/full-state-poll-does-not-stack", testFullStatePollDoesNotStack),
             ("audio-meters/zoom-muted-is-display-only", testZoomMutedIsDisplayOnly),
             // Task 7: buses (ports of WT/RoutingMatrixViewModelTests bus cases).
             ("audio-buses/fixed-list-and-custom", testAudioBusListAndCustomBusesAreWindows),
@@ -40,6 +41,38 @@ extension ShellTests {
             ("audio-buses/bus-state-with-nothing-routed", testBusStateReachesTheCoreWithNothingRouted),
             ("audio-mastering/quit-flushes-the-rack", testQuitFlushesARackEditMadeJustBefore),
         ]
+    }
+
+    @MainActor
+    static func testFullStatePollDoesNotStack() {
+        let model = AppModel()
+        let core = FakeTakeCore()
+        var completed = 0
+        func poll() {
+            Task { @MainActor in
+                await model.pollCoreState { try await core.handle($0) }
+                completed += 1
+            }
+        }
+
+        core.hold = true
+        poll()
+        spin(until: { core.bodies.count == 1 }, limit: 2)
+        for _ in 0..<8 { poll() }
+        spin(until: { completed == 8 || core.bodies.count > 1 }, limit: 2)
+        expectEqual(core.bodies.count, 1, "an outstanding full-state poll absorbs newer ticks")
+        expectEqual(completed, 8, "skipped ticks each finish without waiting for the core")
+        core.hold = false
+        spin(until: { completed == 9 }, limit: 2)
+
+        core.failure = "test core failure"
+        poll()
+        spin(until: { completed == 10 }, limit: 2)
+        expect(model.statusDetail.contains("test core failure"), "the next poll runs and reports failure")
+        core.failure = nil
+        poll()
+        spin(until: { completed == 11 }, limit: 2)
+        expectEqual(model.statusDetail, "", "a failed poll releases the next tick")
     }
 
     // ── Task 2 ───────────────────────────────────────────────────────────────

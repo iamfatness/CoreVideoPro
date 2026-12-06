@@ -108,6 +108,7 @@ The prior window is complete: beta `beta-2026-11-06-74495ad` is public; #867 and
 | [#1356](https://github.com/iamfatness/CoreVideoPro/issues/1356) | Qualify eight 1080p60 sources with one local recording on Mac. The source selector intermittently drops accepted feeds while Program holds 60 fps. Preserve the existing 95% source-delivery and 100 ms command gates. |
 | [#1357](https://github.com/iamfatness/CoreVideoPro/issues/1357) | A synchronous Preview stall starves Program production at both Mac buffer depths. Qualification holds Preview on its worker and verifies Program keeps its cadence. |
 | [#1363](https://github.com/iamfatness/CoreVideoPro/issues/1363) | The matching-macOS release golden for 14 px text exceeds its existing 8% alpha tolerance on main. Verify the intended text-alpha baseline before release. |
+| [#1369](https://github.com/iamfatness/CoreVideoPro/issues/1369) | Mac operators saw sluggish meters and controls on a populated rehearsal. Keep one full-state poll in flight and verify meter response, command latency, and monitor delivery under load before closing. |
 
 ## Active replenishing eight-hour window — November 6, 07:36–15:36 Eastern
 

@@ -1012,6 +1012,7 @@ final class AppModel: ObservableObject {
     var quitCoreGrace = QuitGuardPolicy.coreExitGrace
     var quitPollInterval: TimeInterval = 0.1
     private var syncTimer: Timer?
+    private var fullStatePollInFlight = false
     private var zoomTimer: Timer?
     private var startedAt = Date()
     private var programOutputStarted = false
@@ -2524,11 +2525,8 @@ final class AppModel: ObservableObject {
         startedAt = Date()
         programOutputStarted = false
         syncTimer?.invalidate()
-        // 2Hz, not 10Hz: every sync renders inside applyCommands (~100ms+ with
-        // readbacks on the Metal path today), so a faster cadence outruns the
-        // RPC thread and queues starve one-shot requests (zoom-join sat behind
-        // an unbounded sync backlog). Status/meters are fine at 2Hz; the
-        // program surface rides push events.
+        // Keep full-state work at 2 Hz with at most one poll in flight. The
+        // timer skips a poll when the bridge is still waiting on the previous one.
         // The meter-age policy allows exactly this period (AudioObservationPolicy).
         syncTimer = Timer.scheduledTimer(
             withTimeInterval: AudioObservationPolicy.snapshotPollInterval, repeats: true
@@ -2551,10 +2549,17 @@ final class AppModel: ObservableObject {
 
     private func syncTick() async {
         guard let bridge else { return }
+        await pollCoreState { try await bridge.request($0) }
+    }
+
+    func pollCoreState(_ request: (JSONObject) async throws -> JSONObject) async {
+        guard !fullStatePollInFlight else { return }
+        fullStatePollInFlight = true
+        defer { fullStatePollInFlight = false }
         let commands: [JSONObject] = []
         let requestSeq = issueSnapshotRequest()
         do {
-            let response = try await bridge.request([
+            let response = try await request([
                 "type": "media-core-sync", "elapsedMs": elapsedMs(), "commands": commands,
             ])
             applySnapshot(response["snapshot"] as? JSONObject ?? [:], requestSeq: requestSeq)
