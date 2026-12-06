@@ -28,8 +28,7 @@
 #include <thread>
 #include <vector>
 
-#include "compositor/CompositorFaultInjection.h"
-#include "compositor/MetalCompositorTestHooks.h"
+#include "MetalMonitorTestSupport.h"
 #include "modules/PixelBufferVideoFrame.h"
 
 #include <array>
@@ -172,6 +171,18 @@ std::uint64_t exportedOf(ICompositor& c) {
 
 namespace cc = corevideo::compositor;
 
+using cc::MonitorPass;
+constexpr auto kMultiview = MonitorPass::Multiview;
+constexpr auto kPreview = MonitorPass::Preview;
+constexpr auto kSheet = MonitorPass::Sheet;
+
+bool waitForMonitorSubmission(ICompositor& c, MonitorPass pass, std::uint64_t count) {
+  return eventually([&] { return cc::metalMonitorSubmissionsForTest(c, pass) >= count; });
+}
+ProgramFrameSharedTexture completedMonitor(ICompositor& c, MonitorPass pass, std::uint64_t count) {
+  return corevideo::testing::waitForMetalMonitorPublication(c, pass, count);
+}
+
 CompositorRenderPlan monitorPlan(const std::string& id, std::uint32_t argb) {
   return solidPlan(id, argb, 1280, 720);
 }
@@ -281,12 +292,14 @@ TEST(MetalProgramBufferOutputs, QaCounterPaintsTheProgramTickWithItsComplementRo
   EXPECT_EQ(lightCells(surfaceRow(frame, 16), 1920), (std::set<int>{0, 3, 5, 35}));
   EXPECT_TRUE(lightCells(surfaceRow(frame, 40), 1920).empty()) << "nothing below the band";
   // Program pass only: the monitor passes carry no counter.
-  const auto preview = c->renderPreview(fullTickPlan("qa-preview"), {});
+  c->renderPreview(fullTickPlan("qa-preview"), {});
+  const auto preview = completedMonitor(*c, kPreview, 1);
   ASSERT_NE(preview.iosurfaceId, 0u);
   ASSERT_GE(preview.width, 144);
   ASSERT_GE(preview.height, 64);
   EXPECT_TRUE(lightCells(surfaceRow(preview, 16), preview.width).empty()) << "preview pass";
-  const auto multiview = c->renderMultiview(fullTickPlan("qa-multiview"), {});
+  c->renderMultiview(fullTickPlan("qa-multiview"), {});
+  const auto multiview = completedMonitor(*c, kMultiview, 1);
   ASSERT_NE(multiview.iosurfaceId, 0u);
   ASSERT_GE(multiview.width, 144);
   ASSERT_GE(multiview.height, 64);
@@ -566,7 +579,11 @@ TEST(MetalProgramBufferOutputs, MonitorPassesNeverWaitOnTheGpuWhenBuffered) {
       renderTimed(*c, solidPlan("program", kRed), i, kAnchor);
       c->renderMultiview(monitorPlan("multiview", kGreen), {});
       c->renderPreview(monitorPlan("preview", kBlue), {});
-      if (i == 0) paced = paced && eventually([&] { return cc::metalPreviewSubmissionsForTest(*c) == 1; });
+      c->renderSourceSheet(monitorPlan("sources", kRed), {});
+      if (i == 0) {
+        for (const auto pass : {kMultiview, kPreview, kSheet})
+          paced = paced && waitForMonitorSubmission(*c, pass, 1);
+      }
     }
     done = true;
   });
@@ -576,21 +593,19 @@ TEST(MetalProgramBufferOutputs, MonitorPassesNeverWaitOnTheGpuWhenBuffered) {
   ASSERT_TRUE(returned) << "a monitor pass waited on the held monitor queue";
   ASSERT_TRUE(paced.load());
   EXPECT_EQ(cc::metalRenderThreadGpuWaitsForTest(*c), 0u);
-  // Each kind has one GPU slot. Preview also holds one latest pending job
-  // while its active submission is stalled on the GPU.
-  const auto perKind = static_cast<std::uint64_t>(cc::kMetalMonitorInflightPerKind);
+  // Each monitor has one GPU submission and one replaceable pending job.
+  const auto perKind = cc::kMetalMonitorInflightPerKind + cc::kMetalMonitorPendingLimit;
   const auto d = c->programBufferDiagnostics();
   EXPECT_EQ(d.monitorPassesSkippedMultiview, 10u - perKind);
-  EXPECT_EQ(cc::metalPreviewSubmissionsForTest(*c), perKind);
-  EXPECT_EQ(d.monitorPassesSkippedPreview, 10u - perKind - cc::kMetalPreviewPendingLimit);
-  EXPECT_EQ(d.monitorPassesSkippedSheet, 0u);
-  EXPECT_EQ(cc::metalMonitorPassesSkippedForTest(*c), 20u - 2 * perKind - cc::kMetalPreviewPendingLimit);
+  EXPECT_EQ(d.monitorPassesSkippedPreview, 10u - perKind);
+  EXPECT_EQ(d.monitorPassesSkippedSheet, 10u - perKind);
+  EXPECT_EQ(cc::metalMonitorPassesSkippedForTest(*c), 30u - 3 * perKind);
   EXPECT_EQ(d.renderThreadGpuWaits, 0u) << "published, and 0 while buffered";
   EXPECT_EQ(d.produced, 10u) << "every Program render was admitted";
   monitors.release();
   monitors.release = nullptr;
   EXPECT_TRUE(gpuDone(*c, 10)) << "every Program slot completed (Program is on the other queue)";
-  EXPECT_TRUE(cc::waitForMonitorPassesForTest(*c, 2 * perKind + cc::kMetalPreviewPendingLimit, kGpuTimeoutMs));
+  EXPECT_TRUE(cc::waitForMonitorPassesForTest(*c, 3 * perKind, kGpuTimeoutMs));
 }
 
 // G3: with every ring slot still being read (Program GPU held, monitor queue
@@ -656,33 +671,32 @@ TEST(MetalProgramBufferOutputs, AFullReaderFenceFallsBackToAScratchUploadNotAWai
   EXPECT_EQ(MetalProgramBufferTestAccess::centerPixel(*buffer, 8), 0xFFE6780Au) << "the scratch-drawn slot shows the source";
 }
 
-// Gate off: today's behaviour exactly. The multiview pass waits for the GPU on
-// the render queue. Production path: renderMultiview, gate unset.
-TEST(MetalProgramBufferOutputs, GateOffKeepsTheMonitorWaits) {
+// With the default Program-buffer gate, a hold on the Program queue cannot
+// stall the monitor caller or prevent the monitors from completing on their own.
+TEST(MetalProgramBufferOutputs, GateOffKeepsMonitorGpuWorkOffTheProgramQueue) {
   GateEnvGuard env;
   COMPOSITOR_OR_SKIP(c);
   c->configureProgramBuffer(3);
   c->prepareProgramBuffer(1920, 1080);
-  // MediaCore's order: the Program render first (it latches the monitor mode),
-  // then the monitor passes. Rendered before the stall, so only the pass waits.
   ASSERT_TRUE(renderTimed(*c, plainPlan("program"), 0, steadyNowNs()).gpuComposed);
+  const auto waitsBeforeMonitors = cc::metalRenderThreadGpuWaitsForTest(*c);
   GateGuard queue{cc::stallMetalCompositorQueueForTest(*c)};
   ASSERT_TRUE(static_cast<bool>(queue.release));
   std::atomic<bool> done{false};
   std::thread pass([&] {
     c->renderMultiview(monitorPlan("multiview", kGreen), {});
+    c->renderPreview(monitorPlan("preview", kBlue), {});
+    c->renderSourceSheet(monitorPlan("sources", kRed), {});
     done = true;
   });
-  std::this_thread::sleep_for(std::chrono::milliseconds(200));
-  const bool returnedWhileHeld = done.load();
+  const bool returnedWhileHeld = eventually([&] { return done.load(); }, std::chrono::milliseconds(750));
+  const bool completedWhileHeld = returnedWhileHeld && cc::waitForMonitorPassesForTest(*c, 3, 750);
   queue.release();
   queue.release = nullptr;
-  const bool returnedAfter = eventually([&] { return done.load(); });
   pass.join();
-  EXPECT_FALSE(returnedWhileHeld) << "gate off, the multiview pass must still wait for the GPU";
-  EXPECT_TRUE(returnedAfter);
-  EXPECT_EQ(cc::metalMonitorPassesSkippedForTest(*c), 0u);
-  EXPECT_GE(cc::metalRenderThreadGpuWaitsForTest(*c), 1u) << "the wait is counted";
+  EXPECT_TRUE(returnedWhileHeld) << "a gate-off monitor caller waited on the held Program GPU queue";
+  EXPECT_TRUE(completedWhileHeld) << "Preview, Multiview and the source sheet complete independently";
+  EXPECT_EQ(cc::metalRenderThreadGpuWaitsForTest(*c), waitsBeforeMonitors);
 }
 
 // ── Task 5: the multiview PGM cell samples the delivered frame ─────────────
@@ -695,15 +709,15 @@ TEST(MetalProgramBufferOutputs, PgmCellShowsTheDeliveredFrameNotTheProducedOne) 
   renderTimed(*c, solidPlan("s1", kGreen), 1, kAnchor);
   ASSERT_TRUE(gpuDone(*c, 2));
   ASSERT_TRUE(advanceAndDeliver(*c, *clockScope.clock, 1'070'000'000, 1));  // slot 1 (green) is rendered, not due
-  auto mv = c->renderMultiview(pgmMarkerPlan(), {});
+  c->renderMultiview(pgmMarkerPlan(), {});
+  auto mv = completedMonitor(*c, kMultiview, 1);
   ASSERT_NE(mv.iosurfaceId, 0u);
-  ASSERT_TRUE(cc::waitForMonitorPassesForTest(*c, 1, 5000));
   EXPECT_EQ(surfacePixel(mv.iosurfaceId, 960, 180), kRed) << "the DELIVERED slot, although green is already rendered";
   EXPECT_EQ(surfacePixel(mv.iosurfaceId, 320, 540), kClear) << "outside the cell";
   EXPECT_EQ(monitorSequenceOf(*c), 1u);
   ASSERT_TRUE(advanceAndDeliver(*c, *clockScope.clock, 1'086'666'667, 2));
-  mv = c->renderMultiview(pgmMarkerPlan(), {});
-  ASSERT_TRUE(cc::waitForMonitorPassesForTest(*c, 2, 5000));
+  c->renderMultiview(pgmMarkerPlan(), {});
+  mv = completedMonitor(*c, kMultiview, 2);
   EXPECT_EQ(surfacePixel(mv.iosurfaceId, 960, 180), kGreen);
   EXPECT_EQ(monitorSequenceOf(*c), 2u);
   // Lease invariant at stop: finishStop releases the held Monitor lease.
@@ -731,8 +745,8 @@ TEST(MetalProgramBufferOutputs, AMonitorReadThatOutlivesManyDeliveriesKeepsItsSl
   // the final delivery deterministic without protecting the reader's slot.
   GateGuard display{MetalProgramBufferTestAccess::holdDisplayExport(*buffer)};
   GateGuard monitors{cc::stallMetalMonitorQueueForTest(*c)};
-  const auto mv = c->renderMultiview(pgmMarkerPlan(), {});  // a read of sequence 1, now in flight
-  ASSERT_NE(mv.iosurfaceId, 0u);
+  EXPECT_EQ(c->renderMultiview(pgmMarkerPlan(), {}).iosurfaceId, 0u);
+  ASSERT_TRUE(waitForMonitorSubmission(*c, kMultiview, 1));  // sequence 1 is now pinned
   for (int s = 3; s <= 32; ++s) {  // 30 more slots, paced; deliveries 2..30
     if (s > 3) {
       ASSERT_TRUE(advanceAndDeliver(*c, *clockScope.clock, deadline3(s - 3), static_cast<std::uint64_t>(s) - 2));
@@ -749,7 +763,7 @@ TEST(MetalProgramBufferOutputs, AMonitorReadThatOutlivesManyDeliveriesKeepsItsSl
   EXPECT_EQ(d.monitorReadBusy, 1u) << "only delivery 2 found the read in flight on the newest slot";
   monitors.release();
   monitors.release = nullptr;
-  ASSERT_TRUE(cc::waitForMonitorPassesForTest(*c, 1, kGpuTimeoutMs));
+  const auto mv = completedMonitor(*c, kMultiview, 1);
   EXPECT_EQ(surfacePixel(mv.iosurfaceId, 960, 180), kRed) << "the slot under the read was never rewritten";
   EXPECT_EQ(MetalProgramBufferTestAccess::monitorPinnedSlots(*buffer), 1) << "the read's last end released its slot";
   for (int s = 30; s <= 32; ++s)  // the three frames still waiting
@@ -777,6 +791,7 @@ TEST(MetalProgramBufferOutputs, AHeldDisplayExportAndAMonitorReadNeverStarveRend
   ASSERT_TRUE(advanceAndDeliver(*c, *clockScope.clock, deadline3(0), 1));  // pinned by Display and Monitor
   GateGuard monitors{cc::stallMetalMonitorQueueForTest(*c)};
   c->renderMultiview(pgmMarkerPlan(), {});
+  ASSERT_TRUE(waitForMonitorSubmission(*c, kMultiview, 1));
   for (int s = 3; s <= 32; ++s) {
     if (s > 3) ASSERT_TRUE(advanceAndDeliver(*c, *clockScope.clock, deadline3(s - 3), static_cast<std::uint64_t>(s) - 2));
     renderTimed(*c, solidPlan("paced", kGreen), s, kAnchor);
@@ -801,17 +816,18 @@ TEST(MetalProgramBufferOutputs, PgmCellIsEmptyBeforeTheFirstDeliveryAndAfterFail
   BUFFERED_OR_SKIP(c, clockScope);
   auto buffer = MetalProgramBufferTestAccess::of(*c);
   renderTimed(*c, solidPlan("s0", kRed), 0, kAnchor);
-  auto mv = c->renderMultiview(pgmMarkerPlan(), {});
-  ASSERT_TRUE(cc::waitForMonitorPassesForTest(*c, 1, 5000));
+  c->renderMultiview(pgmMarkerPlan(), {});
+  auto mv = completedMonitor(*c, kMultiview, 1);
   EXPECT_EQ(surfacePixel(mv.iosurfaceId, 960, 180), kClear) << "nothing delivered yet: the cell draws nothing";
   corevideo::compositor::MetalProgramBuffer::MonitorImage image;
   EXPECT_FALSE(buffer->beginMonitorRead(image));
   MetalProgramBufferTestAccess::failNextCompletion(*buffer);
   renderTimed(*c, solidPlan("s1", kGreen), 1, kAnchor);
   ASSERT_TRUE(eventually([&] { return c->programBufferDiagnostics().status == "failed"; }));
-  renderTimed(*c, solidPlan("s2", kGreen), 2, kAnchor);  // into program_: the monitor mode follows the failure
+  renderTimed(*c, solidPlan("s2", kGreen), 2, kAnchor);  // into the degraded live Program fallback
   EXPECT_FALSE(buffer->beginMonitorRead(image)) << "no monitor image after a failure";
-  mv = c->renderMultiview(pgmMarkerPlan(), {});
+  c->renderMultiview(pgmMarkerPlan(), {});
+  mv = completedMonitor(*c, kMultiview, 2);
   EXPECT_NE(mv.iosurfaceId, 0u) << "the multiview still renders";
   EXPECT_EQ(surfacePixel(mv.iosurfaceId, 960, 180), kClear);
   EXPECT_FALSE(c->programBufferDiagnostics().pgmCellAgeMeasured) << "no cell picture: the age is absent, not 0";
@@ -819,30 +835,35 @@ TEST(MetalProgramBufferOutputs, PgmCellIsEmptyBeforeTheFirstDeliveryAndAfterFail
   EXPECT_EQ(c->programBufferDiagnostics().leaseOverReleases, 0u) << "GPU failure then stop";
 }
 
-// Failed keeps today's behaviour too: once the buffer has failed, the monitor
-// passes wait for the GPU again exactly as gate off. Production path: render
-// (latches the mode after the failure), then renderMultiview.
-TEST(MetalProgramBufferOutputs, AFailedBufferKeepsTheMonitorWaits) {
+// A failed Program buffer retains its live Program fallback and the monitors
+// continue to render on their own queues.
+TEST(MetalProgramBufferOutputs, AFailedBufferKeepsMonitorGpuWorkOffTheProgramQueue) {
   BUFFERED_OR_SKIP(c, clockScope);
   MetalProgramBufferTestAccess::failNextCompletion(*MetalProgramBufferTestAccess::of(*c));
   renderTimed(*c, plainPlan("fails"), 0, kAnchor);
   ASSERT_TRUE(eventually([&] { return c->programBufferDiagnostics().status == "failed"; }));
-  ASSERT_TRUE(renderTimed(*c, plainPlan("program"), 1, kAnchor).gpuComposed);  // into program_, degraded
+  const auto fallback = renderTimed(*c, plainPlan("program"), 1, kAnchor);
+  ASSERT_TRUE(fallback.gpuComposed);
+  EXPECT_EQ(fallback.health, "degraded");
+  EXPECT_NE(fallback.sharedTexture.iosurfaceId, 0u);
+  const auto waitsBeforeMonitors = cc::metalRenderThreadGpuWaitsForTest(*c);
   GateGuard queue{cc::stallMetalCompositorQueueForTest(*c)};
+  ASSERT_TRUE(static_cast<bool>(queue.release));
   std::atomic<bool> done{false};
   std::thread pass([&] {
     c->renderMultiview(monitorPlan("multiview", kGreen), {});
+    c->renderPreview(monitorPlan("preview", kBlue), {});
+    c->renderSourceSheet(monitorPlan("sources", kRed), {});
     done = true;
   });
-  std::this_thread::sleep_for(std::chrono::milliseconds(200));
-  const bool returnedWhileHeld = done.load();
+  const bool returnedWhileHeld = eventually([&] { return done.load(); }, std::chrono::milliseconds(750));
+  const bool completedWhileHeld = returnedWhileHeld && cc::waitForMonitorPassesForTest(*c, 3, 750);
   queue.release();
   queue.release = nullptr;
-  const bool returnedAfter = eventually([&] { return done.load(); });
   pass.join();
-  EXPECT_FALSE(returnedWhileHeld) << "a failed buffer must restore the monitor waits";
-  EXPECT_TRUE(returnedAfter);
-  EXPECT_EQ(cc::metalMonitorPassesSkippedForTest(*c), 0u);
+  EXPECT_TRUE(returnedWhileHeld) << "a failed Program buffer restored monitor waits on the Program queue";
+  EXPECT_TRUE(completedWhileHeld) << "Preview, Multiview and the source sheet still complete independently";
+  EXPECT_EQ(cc::metalRenderThreadGpuWaitsForTest(*c), waitsBeforeMonitors);
 }
 
 // ── Review round 1 ───────────────────────────────────────────────────────────
@@ -868,11 +889,10 @@ TEST(MetalProgramBufferOutputs, PgmCellFollowsEveryDeliveryWhileAMonitorReadIsAl
   for (int s = 0; s < 3; ++s) renderTimed(*c, solidPlan("paced", paletteColour(s)), s, kAnchor);
   ASSERT_TRUE(gpuDone(*c, 3));
   ASSERT_TRUE(advanceAndDeliver(*c, *clockScope.clock, deadline3(0), 1));
-  std::uint32_t multiview = 0;
-  for (int k = 1; k <= 6; ++k) {
-    GateGuard monitors{cc::stallMetalMonitorQueueForTest(*c)};
-    const auto mv = c->renderMultiview(pgmMarkerPlan(), {});  // reads sequence k (slot k-1)
-    if (mv.iosurfaceId != 0) multiview = mv.iosurfaceId;
+  for (std::uint64_t k = 1; k <= 6; ++k) {
+    GateGuard monitors{cc::stallMetalMonitorQueueForTest(*c, kMultiview)};
+    c->renderMultiview(pgmMarkerPlan(), {});  // reads sequence k (slot k-1)
+    ASSERT_TRUE(waitForMonitorSubmission(*c, kMultiview, k));
     renderTimed(*c, solidPlan("paced", paletteColour(k + 2)), k + 2, kAnchor);
     ASSERT_TRUE(gpuDone(*c, static_cast<std::uint64_t>(k) + 3));
     ASSERT_TRUE(advanceAndDeliver(*c, *clockScope.clock, deadline3(k), static_cast<std::uint64_t>(k) + 1));
@@ -880,9 +900,9 @@ TEST(MetalProgramBufferOutputs, PgmCellFollowsEveryDeliveryWhileAMonitorReadIsAl
     EXPECT_LE(MetalProgramBufferTestAccess::monitorPinnedSlots(*buffer), corevideo::core::kMonitorSlotPins);
     monitors.release();
     monitors.release = nullptr;
-    ASSERT_TRUE(cc::waitForMonitorPassesForTest(*c, static_cast<std::uint64_t>(k), kGpuTimeoutMs));
-    ASSERT_NE(multiview, 0u);
-    EXPECT_EQ(surfacePixel(multiview, 960, 180), paletteColour(k - 1)) << "tick " << k << ": the newest delivered slot";
+    const auto completed = completedMonitor(*c, kMultiview, k);
+    ASSERT_NE(completed.iosurfaceId, 0u);
+    EXPECT_EQ(surfacePixel(completed.iosurfaceId, 960, 180), paletteColour(k - 1)) << "tick " << k << ": the newest delivered slot";
   }
   const auto d = c->programBufferDiagnostics();
   EXPECT_EQ(d.monitorReadBusy, 6u) << "every delivery found a read in flight";
@@ -1048,92 +1068,105 @@ TEST(MetalProgramBufferOutputs, ARefusedRenderSkippedForNoInflightIsStillCounted
   EXPECT_EQ(d.leaseOverReleases, 0u);
 }
 
-// R-B4: the monitor GPU falls one pass behind and stays there (the fault seam
-// holds every monitor pass; the test completes exactly one per tick, oldest
-// first). Before the fix the two monitor slots were one pool: multiview (called
-// first) took the slot freed each tick and preview never ran again. Now each
-// kind has its own slot: preview keeps its own cadence, and each kind's skips
-// are counted separately. Production path: render, renderMultiview,
-// renderPreview in MediaCore's order; diagnostics.
-TEST(MetalProgramBufferOutputs, ASlowMonitorSkipsOnlyItselfAndPreviewKeepsItsCadence) {
-  BUFFERED_OR_SKIP(c, clockScope);
-  renderTimed(*c, solidPlan("program", kRed), 0, kAnchor);  // latches the buffered monitor mode
-  cc::armMetalMonitorPassHoldsForTest(*c, true);
-  struct Disarm {
-    ICompositor& c;
-    ~Disarm() { cc::armMetalMonitorPassHoldsForTest(c, false); }
-  } disarm{*c};
-  constexpr int kTicks = 12;
-  std::uint64_t completed = 0;
-  for (int tick = 0; tick < kTicks; ++tick) {
-    if (tick > 0) {
-      ASSERT_TRUE(cc::releaseOldestMetalMonitorPassHoldForTest(*c)) << "tick " << tick;
-      ASSERT_TRUE(cc::waitForMonitorPassesForTest(*c, ++completed, kGpuTimeoutMs)) << "tick " << tick;
-      if (tick % 2 == 0) {
-        const auto previewSubmissions = static_cast<std::uint64_t>(tick / 2 + 1);
-        ASSERT_TRUE(eventually([&] { return cc::metalPreviewSubmissionsForTest(*c) == previewSubmissions; }));
-      }
-    }
-    c->renderMultiview(monitorPlan("multiview", kGreen), {});
-    c->renderPreview(monitorPlan("preview", kBlue), {});
-    if (tick == 0) ASSERT_TRUE(eventually([&] { return cc::metalPreviewSubmissionsForTest(*c) == 1; }));
+TEST(MetalProgramBufferOutputs, HeldSourceSheetGpuDoesNotStarvePreviewMultiviewOrProgram) {
+  GateEnvGuard env;
+  COMPOSITOR_OR_SKIP(c);
+  c->configureProgramBuffer(3);
+  auto program = monitorPlan("program", kRed);
+  program.skipCpuReadback = false;
+  const auto first = c->render(program, {});
+  GateGuard sheet{cc::stallMetalMonitorQueueForTest(*c, kSheet)};
+  ASSERT_TRUE(static_cast<bool>(sheet.release));
+  EXPECT_EQ(c->renderSourceSheet(monitorPlan("sources", kRed), {}).iosurfaceId, 0u);
+  ASSERT_TRUE(waitForMonitorSubmission(*c, kSheet, 1));
+  for (int i = 0; i < 4; ++i) {
+    EXPECT_EQ(c->renderSourceSheet(monitorPlan("sources", kGreen), {}).iosurfaceId, 0u);
   }
-  const auto d = c->programBufferDiagnostics();
-  const std::uint64_t previewEncoded = cc::metalPreviewSubmissionsForTest(*c);
-  const std::uint64_t multiviewEncoded = kTicks - d.monitorPassesSkippedMultiview;
-  EXPECT_EQ(previewEncoded, 6u) << "Preview ran every other tick, with one independent pending slot";
-  EXPECT_EQ(kTicks - d.monitorPassesSkippedPreview, previewEncoded + cc::kMetalPreviewPendingLimit);
-  EXPECT_EQ(multiviewEncoded, 7u);
-  EXPECT_EQ(d.monitorPassesSkippedPreview, 5u);
-  EXPECT_EQ(d.monitorPassesSkippedMultiview, 5u);
-  EXPECT_EQ(d.monitorPassesSkippedSheet, 0u);
-  EXPECT_EQ(d.renderThreadGpuWaits, 0u);
+  c->renderPreview(monitorPlan("preview", kBlue), {});
+  c->renderMultiview(monitorPlan("multiview", kGreen), {});
+  const auto next = c->render(program, {});
+  EXPECT_TRUE(next.gpuComposed);
+  EXPECT_EQ(next.frameNumber, first.frameNumber + 1);
+  EXPECT_EQ(surfaceCenter(next.sharedTexture.iosurfaceId), kRed);
+  EXPECT_EQ(surfaceCenter(completedMonitor(*c, kPreview, 1).iosurfaceId), kBlue);
+  EXPECT_EQ(surfaceCenter(completedMonitor(*c, kMultiview, 1).iosurfaceId), kGreen);
+  EXPECT_EQ(cc::metalMonitorSubmissionsForTest(*c, kSheet), 1u);
+  EXPECT_EQ(cc::metalMonitorPublicationsForTest(*c, kSheet), 0u);
+  EXPECT_EQ(cc::metalMonitorPassesSkippedForTest(*c), 3u);
+  sheet.release();
+  sheet.release = nullptr;
+  const auto newest = completedMonitor(*c, kSheet, 2);
+  EXPECT_EQ(surfaceCenter(newest.iosurfaceId), kGreen);
+  EXPECT_EQ(cc::metalMonitorSubmissionsForTest(*c, kSheet), 2u);
 }
 
-// Finding 5 (gate off unchanged): the monitor queue and its glass scratch (a
-// second blur shader library compile) exist only with the Program buffer on.
-// Production path: configure/prepare + render + renderMultiview, gate unset then set.
-TEST(MetalProgramBufferOutputs, GateOffBuildsNoMonitorQueueAndNoSecondGlassLibrary) {
-  {
+TEST(MetalProgramBufferOutputs, MonitorQueuesWarmUpWithEitherProgramBufferSetting) {
+  for (bool enabled : {false, true}) {
     GateEnvGuard env;
     COMPOSITOR_OR_SKIP(c);
+    if (enabled) setenv(kGate, "1", 1);
     c->configureProgramBuffer(3);
     c->prepareProgramBuffer(1920, 1080);
-    ASSERT_TRUE(renderTimed(*c, plainPlan("program"), 0, steadyNowNs()).gpuComposed);
-    c->renderMultiview(monitorPlan("multiview", kGreen), {});
-    const auto r = cc::metalMonitorResourcesForTest(*c);
-    EXPECT_FALSE(r.queue) << "gate off: no monitor queue";
-    EXPECT_FALSE(r.glassScratch) << "gate off: no second glass library";
+    c->warmUp();
+    const auto resources = cc::metalMonitorResourcesForTest(*c);
+    EXPECT_TRUE(resources.queue);
+    EXPECT_TRUE(resources.glassScratch);
   }
-  BUFFERED_OR_SKIP(c, clockScope);
-  const auto r = cc::metalMonitorResourcesForTest(*c);
-  EXPECT_TRUE(r.queue);
-  EXPECT_TRUE(r.glassScratch);
 }
 
-// Finding 5: after a monitor target is resized (a new IOSurface), the published
-// frame number never belongs to the old surface: the new surface reads 0 until
-// a pass on it completes. Production path: renderMultiview (buffered).
-TEST(MetalProgramBufferOutputs, AResizedMonitorTargetNeverCarriesTheOldSurfacesFrameNumber) {
+TEST(MetalProgramBufferOutputs, AResizedMonitorTargetIsOnlyPublishedAfterOwnCompletion) {
   BUFFERED_OR_SKIP(c, clockScope);
   renderTimed(*c, solidPlan("program", kRed), 0, kAnchor);
   c->renderMultiview(monitorPlan("mv", kGreen), {});
-  ASSERT_TRUE(cc::waitForMonitorPassesForTest(*c, 1, kGpuTimeoutMs));
-  const auto before = c->renderMultiview(monitorPlan("mv", kGreen), {});
+  const auto before = completedMonitor(*c, kMultiview, 1);
   ASSERT_NE(before.iosurfaceId, 0u);
   ASSERT_GT(before.frameNumber, 0) << "a pass on this surface completed";
-  ASSERT_TRUE(cc::waitForMonitorPassesForTest(*c, 2, kGpuTimeoutMs));
-  GateGuard monitors{cc::stallMetalMonitorQueueForTest(*c)};
-  const auto resized = c->renderMultiview(solidPlan("mv-small", kBlue, 960, 540), {});
-  ASSERT_NE(resized.iosurfaceId, 0u);  // (the kernel may hand the new surface the old id)
-  EXPECT_EQ(resized.width, 960);
-  EXPECT_EQ(resized.frameNumber, 0) << "no pass on the NEW surface has completed";
-  monitors.release();
-  monitors.release = nullptr;
-  ASSERT_TRUE(cc::waitForMonitorPassesForTest(*c, 3, kGpuTimeoutMs));
-  const auto after = c->renderMultiview(solidPlan("mv-small", kBlue, 960, 540), {});
-  EXPECT_EQ(after.iosurfaceId, resized.iosurfaceId);
-  EXPECT_GT(after.frameNumber, 0) << "its own pass completed";
+
+  GateGuard monitor{cc::stallMetalMonitorQueueForTest(*c, kMultiview)};
+  auto small = solidPlan("mv-small", kBlue, 960, 540);
+  EXPECT_EQ(c->renderMultiview(small, {}).iosurfaceId, 0u);
+  ASSERT_TRUE(waitForMonitorSubmission(*c, kMultiview, 2));
+  EXPECT_EQ(cc::takeMetalMonitorPublicationForTest(*c, kMultiview).iosurfaceId, 0u);
+  EXPECT_EQ(surfaceCenter(before.iosurfaceId), kGreen);
+  monitor.release();
+  monitor.release = nullptr;
+
+  const auto after = completedMonitor(*c, kMultiview, 2);
+  EXPECT_NE(after.iosurfaceId, 0u);
+  EXPECT_NE(after.iosurfaceId, before.iosurfaceId);
+  EXPECT_EQ(after.width, 960);
+  EXPECT_GT(after.frameNumber, 0);
+  EXPECT_EQ(surfaceCenter(after.iosurfaceId), kBlue);
+}
+
+TEST(MetalProgramBufferOutputs, SourceSheetDropsObsoleteGpuCompletionAcrossDemandAndRouteChanges) {
+  GateEnvGuard env;
+  COMPOSITOR_OR_SKIP(c);
+  const auto first = sourcePlan("sources", "first", 640, 360);
+  const auto second = sourcePlan("sources", "second", 640, 360);
+  const std::vector<VideoFrame> green{bgraSource("first", {0, 255, 0}, 1)};
+  const std::vector<VideoFrame> blue{bgraSource("first", {255, 0, 0}, 2)};
+  const std::vector<VideoFrame> red{bgraSource("second", {0, 0, 255}, 1)};
+  c->beginMonitorTick(false, true);
+  c->renderSourceSheet(first, green);
+  const auto previous = completedMonitor(*c, kSheet, 1);
+  ASSERT_EQ(surfaceCenter(previous.iosurfaceId), kGreen);
+
+  GateGuard sheet{cc::stallMetalMonitorQueueForTest(*c, kSheet)};
+  EXPECT_EQ(c->renderSourceSheet(first, blue).iosurfaceId, previous.iosurfaceId);
+  ASSERT_TRUE(waitForMonitorSubmission(*c, kSheet, 2));
+  c->beginMonitorTick(false, false);
+  c->beginMonitorTick(false, true);
+  EXPECT_EQ(c->renderSourceSheet(second, red).iosurfaceId, 0u);
+  EXPECT_EQ(surfaceCenter(previous.iosurfaceId), kGreen);
+  sheet.release();
+  sheet.release = nullptr;
+
+  ASSERT_TRUE(waitForMonitorSubmission(*c, kSheet, 3));
+  const auto current = completedMonitor(*c, kSheet, 2);
+  EXPECT_NE(current.iosurfaceId, previous.iosurfaceId);
+  EXPECT_EQ(surfaceCenter(current.iosurfaceId), kRed);
+  EXPECT_EQ(cc::metalMonitorPublicationsForTest(*c, kSheet), 2u) << "the late blue frame must not publish";
 }
 
 // Finding 5 (leases across a host sleep): a delivered slot holding the Display
@@ -1228,6 +1261,40 @@ TEST(MetalProgramBufferOutputs, HeldPreviewCpuPassDoesNotStarveProgramOrMultivie
     EXPECT_EQ(during.renderThreadGpuWaits, 0u);
     EXPECT_GT(during.monitorPassesSkippedPreview, 0u);
   }
+}
+
+TEST(MetalProgramBufferOutputs, HeldMultiviewCpuPassDoesNotStarveProgramOrPreview) {
+  BUFFERED_OR_SKIP(c, clockScope);
+  PreviewCpuHold fault;
+  previewCpuHold = &fault;
+  cc::setMonitorRenderStallForTest(+[](cc::MonitorPass pass) {
+    if (pass == cc::MonitorPass::Multiview) holdPreviewCpu(cc::MonitorPass::Preview);
+  });
+
+  std::atomic<bool> done{false};
+  std::thread tick([&] {
+    renderTimed(*c, solidPlan("program", kRed), 0, kAnchor);
+    c->renderMultiview(monitorPlan("multiview", kGreen), {});
+    c->renderPreview(monitorPlan("preview", kBlue), {});
+    renderTimed(*c, solidPlan("program", kRed), 1, kAnchor);
+    done = true;
+  });
+  const bool entered = eventually([&] { return fault.entered.load(); }, std::chrono::seconds(2));
+  const bool continued = eventually([&] { return done.load(); }, std::chrono::milliseconds(750));
+  const bool previewCompleted = continued &&
+      eventually([&] { return cc::metalPreviewPublicationsForTest(*c) == 1; }, std::chrono::milliseconds(750));
+  const auto during = c->programBufferDiagnostics();
+  fault.released = true;
+  tick.join();
+  cc::setMonitorRenderStallForTest(nullptr);
+  c->stopProgramDelivery();
+  previewCpuHold = nullptr;
+
+  EXPECT_TRUE(entered);
+  EXPECT_TRUE(continued) << "a held Multiview CPU encode stalled the next Program render";
+  EXPECT_TRUE(previewCompleted) << "Preview completes while Multiview's CPU encode is held";
+  EXPECT_EQ(during.produced, 2u);
+  EXPECT_EQ(during.renderThreadGpuWaits, 0u);
 }
 
 TEST(MetalProgramBufferOutputs, TerminalStopDoesNotJoinAHeldPreviewCpuPass) {

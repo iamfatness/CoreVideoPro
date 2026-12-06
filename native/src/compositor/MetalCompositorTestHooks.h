@@ -12,6 +12,7 @@
 
 namespace corevideo::modules {
 class ICompositor;
+struct ProgramFrameSharedTexture;
 }
 
 namespace corevideo::compositor {
@@ -49,37 +50,31 @@ struct BufferedLiveReads {
 };
 BufferedLiveReads bufferedLiveReadsForTest(modules::ICompositor& compositor);
 
-// Stage 2 Task 4: monitor passes (multiview, preview, source sheet) while the
-// Program buffer is enabled and not failed. They encode on their own queue and
-// never wait on the render thread. Review round 1 (R-B4): each pass KIND has
-// its own in-flight slots, this many, and a pass that finds its kind's slot
-// busy is SKIPPED (counted per kind) and republishes its surface.
-constexpr long kMetalMonitorInflightPerKind = 1;
-// Buffered Preview also keeps one replaceable CPU-side request.
-constexpr long kMetalPreviewPendingLimit = 1;
+// Every monitor has one active job and one replaceable pending request.
+enum class MonitorPass;
+constexpr unsigned kMetalMonitorInflightPerKind = 1;
+constexpr unsigned kMetalMonitorPendingLimit = 1;
+std::uint64_t metalMonitorSubmissionsForTest(modules::ICompositor& compositor, MonitorPass pass);
+std::uint64_t metalMonitorPublicationsForTest(modules::ICompositor& compositor, MonitorPass pass);
+// Read the completed texture on the producer thread without queuing another job.
+modules::ProgramFrameSharedTexture takeMetalMonitorPublicationForTest(modules::ICompositor& compositor, MonitorPass pass);
 std::uint64_t metalPreviewSubmissionsForTest(modules::ICompositor& compositor);
 std::uint64_t metalPreviewPublicationsForTest(modules::ICompositor& compositor);
 bool metalPreviewWorkerExitedForTest(modules::ICompositor& compositor);
-// Commits a command buffer that blocks the MONITOR queue until the returned
-// function is called (as stallMetalCompositorQueueForTest does for the render queue).
+// Hold one monitor command queue, or all of them, until the returned function is called.
 std::function<void()> stallMetalMonitorQueueForTest(modules::ICompositor& compositor);
+std::function<void()> stallMetalMonitorQueueForTest(modules::ICompositor& compositor, MonitorPass pass);
 // Every waitUntilCompleted and every blocking semaphore wait executed inside
 // render, renderMultiview, renderPreview and renderSourceSheet.
 std::uint64_t metalRenderThreadGpuWaitsForTest(modules::ICompositor& compositor);
-// Monitor passes skipped (every kind) because their kind's slot was busy.
+// Monitor work dropped due to contention, a replaced job, a stale epoch or a failed pass.
 std::uint64_t metalMonitorPassesSkippedForTest(modules::ICompositor& compositor);
-// Review round 1 (finding 5): the monitor queue and its glass scratch exist
-// only once the Program buffer is prepared (gate on).
+// Independent monitor queues and glass-pipeline availability after warm-up.
 struct MetalMonitorResources {
   bool queue = false;
   bool glassScratch = false;
 };
 MetalMonitorResources metalMonitorResourcesForTest(modules::ICompositor& compositor);
-// Review round 1 (R-B4): while armed, every monitor pass encoded on the monitor
-// queue waits on the GPU for its own event; release completes the OLDEST held
-// pass (false if none is held). Disarming releases every held pass.
-void armMetalMonitorPassHoldsForTest(modules::ICompositor& compositor, bool armed);
-bool releaseOldestMetalMonitorPassHoldForTest(modules::ICompositor& compositor);
 // Waits (real time as a ceiling only) until `completed` monitor passes have
 // completed on the GPU. False on timeout.
 bool waitForMonitorPassesForTest(modules::ICompositor& compositor, std::uint64_t completed, int timeoutMs);

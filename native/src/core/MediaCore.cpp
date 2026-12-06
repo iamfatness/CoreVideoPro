@@ -1143,13 +1143,14 @@ void MediaCore::enqueueMultiviewSharedTextureEvent() {
     signature ^= 0xffu;
     signature *= 16777619u;
   };
-  auto mixInt = [&signature](int value) {
+  auto mixInt = [&signature](uint32_t value) {
     for (int shift = 0; shift < 32; shift += 8) {
-      signature ^= static_cast<uint8_t>((static_cast<uint32_t>(value) >> shift) & 0xffu);
+      signature ^= static_cast<uint8_t>((value >> shift) & 0xffu);
       signature *= 16777619u;
     }
   };
   mix(lastProgramFrame_.multiviewSharedTexture.sharedHandleHex);
+  mixInt(lastProgramFrame_.multiviewSharedTexture.iosurfaceId);
   mixInt(lastProgramFrame_.multiviewWidth);
   mixInt(lastProgramFrame_.multiviewHeight);
   for (const auto& tile : lastProgramFrame_.multiviewTiles) {
@@ -5570,7 +5571,9 @@ void MediaCore::renderDisplayTick(int64_t productionSlot, int64_t productionAnch
 void MediaCore::renderDisplayTick(int64_t productionSlot, int64_t productionAnchorNs,
                                   RenderEngineInputs inputs) {
   modules_.compositor->setProgramProductionTiming(productionSlot, productionAnchorNs);
-  modules_.compositor->beginMonitorTick(!multiviewSources_.empty() || multiviewLayoutMode_ != "grid");
+  const bool multiviewActive = !multiviewSources_.empty() || multiviewLayoutMode_ != "grid";
+  const bool sheetActive = sourcePreviewDemand_.active() && !multiviewSources_.empty();
+  modules_.compositor->beginMonitorTick(multiviewActive, sheetActive);
   // Sample file media on the scheduled content slot, before Program buffering.
   // Work earlier in the render tick must not move source-frame selection.
   const auto mediaPresentationTime100ns = productionSlot >= 0 && productionAnchorNs > 0
@@ -6553,7 +6556,6 @@ void MediaCore::renderSyntheticTick(bool videoOnly, int64_t mediaPresentationTim
   // operator with nothing assigned yet must still see the program and preview
   // buses (every hardware multiviewer shows them from power-on). Gating the
   // whole pass on sources left the mac shell with a black box and no P/P.
-  const bool multiviewHasProgramPreview = multiviewLayoutMode_ != "grid";
   // The multiviewer is a MONITOR WALL, not the program bus: compositing it on
   // every 60fps tick (it builds the full program AND preview plans, then runs
   // a second GPU pass) pushed coreMutex holds to 20-35ms and starved the RPC
@@ -6582,7 +6584,7 @@ void MediaCore::renderSyntheticTick(bool videoOnly, int64_t mediaPresentationTim
   // instead of stacking both passes on one. Structural changes and the first
   // tick still render immediately (the *StructureEmitted_ gates).
   const auto monitorDivisor = static_cast<std::uint64_t>(kMultiviewTickDivisor * monitorShed_.divisor());
-  const bool multiviewActive = !multiviewSources_.empty() || multiviewHasProgramPreview;
+  const bool multiviewActive = !multiviewSources_.empty() || multiviewLayoutMode_ != "grid";
   const bool multiviewDue = !multiviewStructureEmitted_ ||
                             (multiviewTickCounter_ % monitorDivisor) == 0;
   if (multiviewActive && multiviewDue) {
@@ -6721,8 +6723,8 @@ void MediaCore::renderSyntheticTick(bool videoOnly, int64_t mediaPresentationTim
   // Fourth pass (Sources Phase 2, S6): the SOURCE SHEET, only while the Sources tab holds
   // the 3 s demand lease and the wall has a source. Every 4th monitor cycle on its own phase
   // (2) so it never stacks on the multiview (0) or Preview (1) pass; the first one renders at
-  // once. The Metal pass does not wait for the GPU. Its CPU time joins the shed cost as a
-  // quarter (it runs on one tick in four). With demand off there is no target and no pass.
+  // once. With demand off no new pass is queued. Tell asynchronous compositors
+  // about the transition so obsolete work cannot publish when demand returns.
   const bool sheetActive = sourcePreviewDemand_.active() && !multiviewSources_.empty();
   if (sheetActive) {
     const auto sheetDivisor = monitorDivisor * 4;
