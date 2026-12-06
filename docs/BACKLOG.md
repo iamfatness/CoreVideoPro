@@ -109,6 +109,7 @@ The prior window is complete: beta `beta-2026-11-06-74495ad` is public; #867 and
 | [#1356](https://github.com/iamfatness/CoreVideoPro/issues/1356) | Qualify eight 1080p60 sources with one local recording on Mac. The source selector intermittently drops accepted feeds while Program holds 60 fps. Preserve the existing 95% source-delivery and 100 ms command gates. |
 | [#1357](https://github.com/iamfatness/CoreVideoPro/issues/1357) | A synchronous Preview stall starves Program production at both Mac buffer depths. Qualification holds Preview on its worker and verifies Program keeps its cadence. |
 | [#1363](https://github.com/iamfatness/CoreVideoPro/issues/1363) | The matching-macOS release golden for 14 px text exceeds its existing 8% alpha tolerance on main. Verify the intended text-alpha baseline before release. |
+| [#1366](https://github.com/iamfatness/CoreVideoPro/issues/1366) | Sequential Mac Program-only recordings with the same folder, prefix, and format can replace the earlier file. Preserve both takes and publish their actual artifact paths. |
 | [#1367](https://github.com/iamfatness/CoreVideoPro/issues/1367) | Mac source context menus pause picture and meter refresh until dismissal. Keep observations advancing during AppKit menu tracking. |
 | [#1369](https://github.com/iamfatness/CoreVideoPro/issues/1369) | Keep Metal monitor waits off the Program worker and deliver meters from measured audio on their own feed. Qualify meter response, command latency, and Program delivery on a populated Mac show. |
 | [#1378](https://github.com/iamfatness/CoreVideoPro/issues/1378) | Mac Preview and Multiview re-upload inputs already uploaded by Program. Measure the shared GPU cost and reuse completed source textures without blocking Program. |
@@ -680,6 +681,8 @@ Owner rulings outstanding: [#743](https://github.com/iamfatness/CoreVideoPro/iss
 - [#1370](https://github.com/iamfatness/CoreVideoPro/issues/1370) Preserve Zoom's sign-in requirement after SDK rejection and disconnect cleanup.
 - [#1371](https://github.com/iamfatness/CoreVideoPro/issues/1371) Keep the Zoom join active while the host decides admission, with waiting-room status and cancellation on macOS and Windows.
 - [#1368](https://github.com/iamfatness/CoreVideoPro/issues/1368) Mac Studio Tiles parity. Preserve tile bounds, wipe clipping, and Preview grading when composing Studio's monitor cells. Visual acceptance remains open pending a comparison of Scene Builder, the dedicated bus monitors, and Studio at matching scene revisions and display scales.
+- [#1356](https://github.com/iamfatness/CoreVideoPro/issues/1356) tracks the eight-source delivery gate on Mac. Before the current fixes, the valid quiet matrix missed 95% in three of five gate-off runs, three of five depth-3 runs, and all five depth-2 runs.
+- [#1357](https://github.com/iamfatness/CoreVideoPro/issues/1357) tracks Program production starvation under a synchronous Preview stall. Before monitor isolation, all three valid quiet fault trials reproduced 57–59 `neverProduced` underruns in two seconds at the two buffered depths.
 
 - [#1088](https://github.com/iamfatness/CoreVideoPro/issues/1088): WinUI adapter conformance has a stale nameplate golden and Windows CI skips the test without a built show engine.
 

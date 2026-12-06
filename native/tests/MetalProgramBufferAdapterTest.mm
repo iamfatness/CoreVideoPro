@@ -139,6 +139,8 @@ TEST(MetalProgramBufferAdapter, GateOffIsUnsupportedAndUnchanged) {
   EXPECT_EQ(d.capacity, 0);
   EXPECT_EQ(d.requestedFrames, 3);  // today's default, unchanged
   EXPECT_FALSE(d.telemetryMeasured) << "gated off: no Task 7 field is published";
+  // Stage 2 Task 7: gated off keeps the defaults, so the node is exactly today's.
+  EXPECT_TRUE(d.displayUnconsumedMeasured && d.queueWaitMeasured && d.preparationMeasured);
   std::uint32_t surface = 0;
   for (int s = 0; s < 3; ++s) {
     const auto frame = renderTimed(*c, plainPlan("gate-off"), s, steadyNowNs());
@@ -583,6 +585,8 @@ TEST(MetalProgramBufferAdapter, FailedStartupPrepareKeepsDepthAndDegradesAndNeve
   EXPECT_EQ(d.requestedFrames, 3);
   EXPECT_EQ(d.activeFrames, 0);
   EXPECT_EQ(d.generation, 1u);
+  EXPECT_FALSE(d.displayUnconsumedMeasured || d.queueWaitMeasured || d.preparationMeasured)
+      << "a failed buffer cannot measure them either (Task 7, G5)";
   const std::int64_t anchor = steadyNowNs() + 20'000'000;
   const auto frame = renderTimed(*c, plainPlan("prepare-failed"), 0, anchor);
   EXPECT_TRUE(frame.gpuComposed);
@@ -1056,6 +1060,10 @@ TEST(MetalProgramBufferAdapter, DiagnosticsCarryMissReasonsAndSlotBytes) {
   auto d = c->programBufferDiagnostics();
   ASSERT_EQ(d.status, "priming");
   EXPECT_TRUE(d.telemetryMeasured);
+  // Stage 2 Task 7 (G5): what Metal cannot measure is flagged, so it publishes null.
+  EXPECT_FALSE(d.displayUnconsumedMeasured) << "no keyed mutex: the shell's consumption is invisible";
+  EXPECT_FALSE(d.queueWaitMeasured);
+  EXPECT_FALSE(d.preparationMeasured) << "no preparation thread before Task 11";
   EXPECT_EQ(d.slotBytes, 1920ull * 1080ull * 4ull * 9ull) << "depth 2: 9 slots of 1920x1080 BGRA";
   EXPECT_FALSE(d.realtimePolicyApplied) << "this waiter has applied no time-constraint policy";
   EXPECT_FALSE(d.wakeLatenessMeasured) << "no deadline wake yet: nothing measured, nothing published";
@@ -1239,12 +1247,18 @@ TEST(MetalProgramBufferAdapter, GenerationMergeAddsTheReviewRoundOneCounters) {
   ProgramBufferDiagnostics g1, g2;
   g1.displayExportBusy = 1; g1.monitorReadBusy = 2; g1.displayExportTimeouts = 3; g1.leaseOverReleases = 4;
   g2.displayExportBusy = 10; g2.monitorReadBusy = 20; g2.displayExportTimeouts = 30; g2.leaseOverReleases = 40;
+  g1.displayOffered = 5; g1.displayExportAbandoned = 6;    // Task 7 review round 1 (I1)
+  g2.displayOffered = 50; g2.displayExportAbandoned = 60;
+  g1.recordingPoolExhausted = 7; g2.recordingPoolExhausted = 70;  // Stage 2 Task 8
   auto read = g2;
   MetalProgramBufferTestAccess::addGenerationDiagnostics(read, g1, /*fromIsOlder*/ true);
   EXPECT_EQ(read.displayExportBusy, 11u);
   EXPECT_EQ(read.monitorReadBusy, 22u);
   EXPECT_EQ(read.displayExportTimeouts, 33u);
   EXPECT_EQ(read.leaseOverReleases, 44u);
+  EXPECT_EQ(read.displayOffered, 55u);
+  EXPECT_EQ(read.displayExportAbandoned, 66u);
+  EXPECT_EQ(read.recordingPoolExhausted, 77u);
 }
 
 #endif

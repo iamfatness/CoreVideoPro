@@ -117,6 +117,36 @@ constexpr int kProgramSlotHeadroom = 1 + kDisplaySlotPins + kMonitorSlotPins + 1
 constexpr int kEncoderSlotHeadroom = 2;
 constexpr int programSlotCapacity(int depth) { return depth + kProgramSlotHeadroom + kEncoderSlotHeadroom; }
 constexpr int deliveredFifoCapacity(int depth) { return depth + 2; }
+// Stage 2 Task 8 (S5a): the recording derivative pool. Recording never holds a
+// slot (G8): the slot's command buffer blits the Program into one of these
+// pixel buffers, which then travels with the delivered packet only (review
+// round 1: it is moved out of the slot's store at Deliver or at a Miss, and
+// latest()/the displayed frame/MediaCore's lastProgramFrame_ never carry it).
+// Every simultaneous holder at its bound:
+//  - slots composed and not yet delivered: depth, plus the one being rendered
+//    (recordingSlotsInFlight);
+//  - the delivered FIFO: deliveredFifoCapacity(depth);
+//  - a FIFO-overflow victim waiting in the graveyard for the render thread: 1;
+//  - the frame in the video output thread's hands: 1;
+//  - the recorder's queue (AsyncEncoderSink::Options::maxVideoQueue): 6;
+//  - the writer: the frame being appended, the last appended picture it keeps
+//    for the tail hold, and what AVAssetWriter / VideoToolbox still retain while
+//    encoding (kRecorderWriterRetains, measured; see its comment).
+inline constexpr int kRecorderQueueDepth = 6;
+// Retains beyond the frame being appended: the writer's tail-hold picture (1)
+// plus what VideoToolbox keeps while encoding. MEASURED (Task 8 review round 1,
+// 2026-12-03, this Mac, 1080p60 H.264 through the production AsyncEncoderSink ->
+// AVFoundation path, 600 frames at the Program rate, peak sampled every 200 us,
+// MetalProgramBufferOutputs.DISABLED_RecordingWriterRetentionReport, two runs):
+// peak held by queue + writer = 2 = the frame handed over + the tail hold, so
+// VideoToolbox's own retention was never observed above 0. Tail hold 1 + the
+// measured 0 + 1 tick of margin (the plan's measured-plus-one rule) = 2.
+inline constexpr int kRecorderWriterRetains = 2;
+constexpr int recordingSlotsInFlight(int depth) { return depth + 1; }
+constexpr int recordingPoolCapacity(int depth) {
+  return recordingSlotsInFlight(depth) + deliveredFifoCapacity(depth) + 1 /*graveyard*/ + 1 /*output thread*/ +
+         kRecorderQueueDepth + 1 /*being appended*/ + kRecorderWriterRetains;
+}
 
 enum class ProgramAdmitRefusal : std::uint8_t {
   None, Stopped, NoTiming, AnchorMismatch, Expired, NotMonotonic, NoCapacity,

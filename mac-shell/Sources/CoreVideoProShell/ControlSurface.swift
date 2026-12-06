@@ -104,18 +104,18 @@ final class AppModelControlSurface: ControlSurface, @unchecked Sendable {
         case "transport.record.toggle":
             return toggle(model, what: "recording", desired: { $0.recordingDesired }, model.toggleRecording)
         case "transport.record.set":
-            return outputSet(model, what: "recording", target: bool(0),
-                             desired: { $0.recordingDesired }, observedLive: model.recordingObservedLive,
-                             // toggleRecording stops when media is still live even with intent off
-                             // (RecordingCommandPolicy.begin), so a stop retry is safe; a START while
-                             // the previous take is still live would invert into a stop.
+            let target = bool(0)
+            return outputSet(model, what: "recording", target: target,
+                             desired: { $0.recordingDesired }, needsStop: model.recordingNeedsStop,
+                             // Starting while the previous take is still live would toggle it off.
+                             // A directed Stop always sends the Stop operation.
                              canInvert: { target in !(target && model.recordingObservedLive) },
-                             model.toggleRecording)
+                             target ? model.toggleRecording : model.stopRecording)
         case "transport.stream.toggle":
             return toggle(model, what: "streaming", desired: { $0.streamingDesired }, model.toggleStreaming)
         case "transport.stream.set":
             return outputSet(model, what: "streaming", target: bool(0),
-                             desired: { $0.streamingDesired }, observedLive: model.streamingObservedLive,
+                             desired: { $0.streamingDesired }, needsStop: model.streamingObservedLive,
                              // toggleStreaming flips intent only: with intent off it would START.
                              canInvert: { target in target || !model.streamingObservedLive || model.streamingDesired },
                              model.toggleStreaming)
@@ -335,13 +335,13 @@ final class AppModelControlSurface: ControlSurface, @unchecked Sendable {
     }
 
     /// Windows `RunOutputSet`: an identical request is an idempotent success —
-    /// except a Stop is retried while media is still live (a disarmed intent is
+    /// except a Stop is retried while media is live or a recording Start is unresolved (a disarmed intent is
     /// not proof the previous Stop reached the core).
     @MainActor
     private static func outputSet(_ model: AppModel, what: String, target: Bool, desired: (AppModel) -> Bool,
-                                  observedLive: Bool, canInvert: (Bool) -> Bool,
+                                  needsStop: Bool, canInvert: (Bool) -> Bool,
                                   _ command: () -> Void) -> ControlInvokeResult {
-        if desired(model) == target && (target || !observedLive) { return .success }
+        if desired(model) == target && (target || !needsStop) { return .success }
         guard model.canSetOutputs, canInvert(target) else {
             return .fail("Cannot set \(what) right now (the control is unavailable in the current state).")
         }

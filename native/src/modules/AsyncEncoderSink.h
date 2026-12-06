@@ -90,6 +90,10 @@ class AsyncEncoderSink final : public IEncoderSink {
   OutputSession start(const std::vector<std::string>& destinations,
                       const std::vector<std::string>& isoParticipantIds) override;
   void submit(const ProgramFrame& frame) override;
+  // A buffered Program packet needs an explicit handoff result when the
+  // writer has failed and closed its gate. Queue shedding is counted separately.
+  bool submitRecordingFrame(const ProgramFrame& frame);
+  bool recordingStopApplied() const;
   void submitIsoVideo(const std::vector<IsoSourceVideoFrame>& sources) override;
   void submitIsoAudio(const std::vector<IsoSourceAudio>& sources) override;
   void submitAudio(const float* interleaved, int frameCount, int channels, int sampleRate) override;
@@ -271,6 +275,12 @@ class AsyncEncoderSink final : public IEncoderSink {
     std::atomic<uint64_t> droppedVideo{0};
     std::atomic<uint64_t> droppedAudio{0};
     std::atomic<uint64_t> startupDroppedVideo{0};
+    // macOS Stage 2 Task 8: deliverySequence of the first Program video item
+    // dropped since the last Start (0 = none). Written under queueMutex,
+    // read by session() without it.
+    std::atomic<int64_t> firstDroppedVideoSequence{0};
+    std::atomic<int64_t> droppedProgramFramesThisTake{0};
+    std::atomic<int64_t> skippedFailedProgramFrames{0}, firstSkippedFailedSequence{0};
     // Audio shed while a Start is OUTSTANDING (!startApplied: enqueued, inner->start
     // not yet returned), e.g. while the writer waits for the encoder-capacity probe.
     // Kept OUT of droppedAudio so it never raises mediaLost. Unlike video it is NOT
@@ -290,7 +300,7 @@ class AsyncEncoderSink final : public IEncoderSink {
 
   // Enqueue `item`, assigning it a seq. Applies the drop policy for Video/Audio.
   // Returns the assigned seq.
-  uint64_t enqueue(Item&& item);
+  uint64_t enqueue(Item&& item, bool* gateClosed = nullptr);
   // Wait until the writer has applied the item with seq >= `seq`, or `timeout`.
   bool waitApplied(uint64_t seq, std::chrono::milliseconds timeout);
   static void writerLoop(std::shared_ptr<State> state);

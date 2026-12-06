@@ -80,6 +80,10 @@ struct MetalProgramBuffer::Shared {
     std::int64_t productionSlot = -1;
     std::int64_t productionAnchorNs = 0;
     int ticketIndex = -1;
+    // Stage 2 Task 8 (review round 1): the recording derivative travels with the
+    // FIFO entry only (never latest/displayed/the export mailbox), moved out of
+    // the slot's store at Deliver.
+    std::shared_ptr<const void> recording;
   };
 
   Shared(int depth, int capacity) : schedule(depth, capacity) {}
@@ -104,6 +108,7 @@ struct MetalProgramBuffer::Shared {
   // a completion handler that outlives the buffer can still read it.
   std::shared_ptr<core::IProgramDeliveryWaiter> clock;
   std::vector<SlotResource> slots;
+  std::shared_ptr<MetalRecordingPool> recordingPool;  // Stage 2 Task 8; immutable after create()
   int depth = 3;
   int width = 0, height = 0;
   std::uint64_t generation = 0;
@@ -112,6 +117,11 @@ struct MetalProgramBuffer::Shared {
   os_unfair_lock lock = OS_UNFAIR_LOCK_INIT;
   ProgramBufferSchedule schedule;
   std::vector<FramePtr> stored;               // per ticket index: the committed frame
+  // Stage 2 Task 8 (review round 1): per ticket index, the committed frame's
+  // recording derivative, kept OUT of `stored` so a slot waiting for reuse pins
+  // no pool buffer. Moved (never copied, never destroyed) into the FIFO entry at
+  // Deliver; moved to the graveyard at a Miss.
+  std::vector<std::shared_ptr<const void>> storedRecording;
   std::vector<std::int64_t> storedAnchorNs;   // per ticket index
   std::vector<std::int64_t> slotProduction;   // per ticket index: last admitted production slot
   std::uint64_t nextSignal = 0;
@@ -141,6 +151,19 @@ struct MetalProgramBuffer::Shared {
   std::uint64_t displayExported = 0;        // exports that completed
   std::uint64_t displayExportFailures = 0;  // exports that failed (or never reached the GPU)
   std::uint64_t displayExportTimeouts = 0;  // copies still running when the export's wait ran out (R-B2)
+  // Task 7 review round 1 (I1): offers are counted in the same lock section as
+  // the exported-or-busy decision, so settled <= offered in every snapshot; an
+  // export a stop abandons is counted once, so a resize settles every offer.
+  std::uint64_t displayOffered = 0;         // a Deliver offered its slot to the export
+  std::uint64_t displayExportAbandoned = 0;  // abandoned at stop (mailbox, test pause, or late on the GPU)
+  // Review round 2 (Minor C), guarded by `lock`: set when the adapter took the
+  // final totals; a later abandon goes to lateAbandonSink (set at create()).
+  bool totalsFinal = false;
+  std::shared_ptr<std::atomic<std::uint64_t>> lateAbandonSink;
+  void countAbandonLocked() {
+    if (totalsFinal && lateAbandonSink) lateAbandonSink->fetch_add(1, std::memory_order_relaxed);
+    else ++displayExportAbandoned;
+  }
   // Monitor image (Stage 2 Task 5; review round 1, R-B1), guarded by `lock`.
   // monitorTicket is the NEWEST delivered slot (the one a new read samples).
   // Readers are counted PER TICKET, and monitorHeld[i] is the ticket whose
@@ -338,6 +361,10 @@ struct MetalProgramBuffer::Shared {
   Delivered latest;
   std::vector<FramePtr> graveyard;  // ring of 2 * capacity; drained by beginFrame and take()
   int graveCount = 0;
+  // Task 8: recording derivatives displaced on the delivery thread (a FIFO
+  // overflow, a missed slot), released by drainGraveyard on another thread.
+  std::vector<std::shared_ptr<const void>> recordingGraveyard;
+  int recordingGraveCount = 0;
   std::vector<FramePtr> parked;     // release-build fallback when the graveyard is full
   // Display export (Stage 2 Task 3). The mailbox is filled only by the delivery
   // thread, only while the export is idle (so it is always empty then: nothing
@@ -369,14 +396,30 @@ struct MetalProgramBuffer::Shared {
     new FramePtr(std::move(p));
   }
 
+  // Delivery thread, under takeMutex: a recording derivative is never released
+  // here (the bound is 2 x capacity, one per FIFO overflow or miss between drains).
+  void buryRecording(std::shared_ptr<const void>&& p) {
+    if (!p) return;
+    if (recordingGraveCount < static_cast<int>(recordingGraveyard.size())) {
+      recordingGraveyard[static_cast<std::size_t>(recordingGraveCount++)] = std::move(p);
+      return;
+    }
+    assert(false && "MetalProgramBuffer recording graveyard full: the bound is by construction");
+    new std::shared_ptr<const void>(std::move(p));  // leak rather than release on this thread
+  }
+
   // Any thread but the delivery thread: destroys displaced frames after unlocking.
   void drainGraveyard() {
     std::array<FramePtr, kMaxGraveyard> local;
+    std::array<std::shared_ptr<const void>, kMaxGraveyard> localRecording;
     int n = 0;
     {
       std::lock_guard<std::mutex> guard(takeMutex);
       for (int i = 0; i < graveCount; ++i) local[static_cast<std::size_t>(n++)] = std::move(graveyard[i]);
       graveCount = 0;
+      for (int i = 0; i < recordingGraveCount && i < kMaxGraveyard; ++i)
+        localRecording[static_cast<std::size_t>(i)] = std::move(recordingGraveyard[i]);
+      recordingGraveCount = 0;
       for (auto& p : parked)
         if (p && n < kMaxGraveyard) local[static_cast<std::size_t>(n++)] = std::move(p);
     }
@@ -435,6 +478,8 @@ struct MetalProgramBuffer::Shared {
           if (!stopping) {
             if (ok) ++self->displayExported;
             else ++self->displayExportFailures;
+          } else {
+            self->countAbandonLocked();  // counted once; publishes nothing
           }
           // The one release of this Display lease (header: LEASE INVARIANT).
           self->schedule.release(owned->ticket, ProgramLeaseKind::Display);
@@ -482,7 +527,8 @@ struct MetalProgramBuffer::Shared {
       if (stopping || !commitBlit(self, std::move(job), done)) {
         // Nothing reached the GPU: this thread is the one release.
         UnfairLockGuard guard(lock);
-        if (!stopping) ++displayExportFailures;  // abandoned at stop: not a failure
+        if (!stopping) ++displayExportFailures;
+        else countAbandonLocked();  // abandoned at stop: not a failure, counted once
         schedule.release(ticket, ProgramLeaseKind::Display);
         exportBusy = false;
         continue;  // `job` (never displayed) dies here, unlocked
@@ -510,6 +556,7 @@ struct MetalProgramBuffer::Shared {
     ref.timelineTimestamp100ns = entry.timelineTimestamp100ns;
     ref.productionSlot = entry.productionSlot;
     ref.productionAnchorNs = entry.productionAnchorNs;
+    ref.recording = std::move(entry.recording);
     return ref;
   }
 };
@@ -548,6 +595,8 @@ std::shared_ptr<MetalProgramBuffer> MetalProgramBuffer::create(id<MTLDevice> dev
   shared->slotProduction.assign(static_cast<std::size_t>(capacity), -1);
   shared->fifo.resize(static_cast<std::size_t>(core::deliveredFifoCapacity(depth)));
   shared->graveyard.resize(static_cast<std::size_t>(2 * capacity));
+  shared->recordingGraveyard.resize(static_cast<std::size_t>(2 * capacity));
+  shared->storedRecording.resize(static_cast<std::size_t>(capacity));
   shared->parked.resize(static_cast<std::size_t>(capacity));
   shared->slots.resize(static_cast<std::size_t>(capacity));
   shared->monitorReaders.assign(static_cast<std::size_t>(capacity), 0);
@@ -621,8 +670,17 @@ std::shared_ptr<MetalProgramBuffer> MetalProgramBuffer::create(id<MTLDevice> dev
         return nullptr;
       }
       shared->displayExport = true;
+      shared->lateAbandonSink = config.lateAbandonSink;
     }
     shared->monitorLease = config.monitorLease;
+    if (config.recordingPool) {
+      shared->recordingPool = MetalRecordingPool::create(device, config.width, config.height,
+                                                         core::recordingPoolCapacity(depth), error);
+      if (!shared->recordingPool) {
+        error = "Program recording pool: " + error;
+        return nullptr;
+      }
+    }
   }
 
   std::shared_ptr<MetalProgramBuffer> buffer(new MetalProgramBuffer());
@@ -705,6 +763,8 @@ void MetalProgramBuffer::commitFrame(const Slot& slot, id<MTLCommandBuffer> comm
   frame.preview = {};
   frame.gpuOwner.reset();  // take()/latest() set it on the copy they hand out
   frame.productionSlot = slot.ticket.slot;
+  // Task 8 (review round 1): the derivative is held beside the stored frame.
+  std::shared_ptr<const void> recording = std::move(frame.recordingPixelBuffer);
   // A plain deleter plus the test observer (null in production).
   FramePtr stored(new modules::ProgramFrame(std::move(frame)), [](const modules::ProgramFrame* p) {
     if (auto observe = g_onFrameDestroy.load(std::memory_order_acquire)) observe();
@@ -761,13 +821,18 @@ void MetalProgramBuffer::commitFrame(const Slot& slot, id<MTLCommandBuffer> comm
   }];
 
   FramePtr displaced;
+  std::shared_ptr<const void> displacedRecording;
   {
     UnfairLockGuard guard(s.lock);
     s.schedule.submitted(ticket, signal, s.clock->nowNs());
     displaced = std::move(s.stored[static_cast<std::size_t>(ticket.index)]);
     s.stored[static_cast<std::size_t>(ticket.index)] = std::move(stored);
+    displacedRecording = std::move(s.storedRecording[static_cast<std::size_t>(ticket.index)]);
+    s.storedRecording[static_cast<std::size_t>(ticket.index)] = std::move(recording);
   }
-  // `displaced` (a frame from this slot's previous use) is destroyed here, unlocked.
+  // `displaced` (a frame from this slot's previous use) and any derivative it
+  // left (normally none: it moved out at Deliver or Miss) are released here,
+  // unlocked, on the render thread.
 }
 
 void MetalProgramBuffer::abandonFrame(const Slot& slot) {
@@ -836,6 +901,7 @@ void MetalProgramBuffer::stamp(modules::ProgramFrame& out, const DeliveredRef& r
   out.productionSlot = ref.productionSlot;
   out.productionAnchorNs = ref.productionAnchorNs;
   out.gpuOwner = ref.owner;
+  out.recordingPixelBuffer = ref.recording;  // Task 8: only a take()n packet (or carry-over) has one
   if (auto observe = g_onStamp.load(std::memory_order_acquire)) observe();
 }
 
@@ -935,6 +1001,7 @@ void MetalProgramBuffer::deliveryLoop() {
     const std::uint64_t signalled = s.event.signaledValue;
     ProgramDecision decision;
     FramePtr frame;
+    std::shared_ptr<const void> recording;  // moved only; buried or handed to the FIFO, never released here
     std::int64_t anchor = 0;
     std::uint64_t sequenceBase = 0;
     bool exportThis = false;  // Stage 2 Task 3: this delivery goes to the display export
@@ -956,11 +1023,18 @@ void MetalProgramBuffer::deliveryLoop() {
       s.deliveryIdle = decision.kind == ProgramDecision::Kind::Idle;
       if (decision.kind == ProgramDecision::Kind::Deliver || decision.kind == ProgramDecision::Kind::Miss)
         s.anyDecided = true;
+      // Task 8: a missed slot's derivative will never be delivered: off the slot
+      // now (buried below), so it cannot pin a pool buffer until the slot is reused.
+      if (decision.kind == ProgramDecision::Kind::Miss && decision.ticket.valid() &&
+          decision.ticket.index < static_cast<int>(s.storedRecording.size()))
+        recording = std::move(s.storedRecording[static_cast<std::size_t>(decision.ticket.index)]);
       if (decision.kind == ProgramDecision::Kind::Deliver) {
         const auto index = static_cast<std::size_t>(decision.ticket.index);
         frame = s.stored[index];  // a copy: the slot's field keeps its own reference
+        recording = std::move(s.storedRecording[index]);  // Task 8: a move; the slot keeps none
         anchor = s.storedAnchorNs[index];
         if (s.displayExport) {
+          ++s.displayOffered;  // same lock section as the exported-or-busy decision below
           // Display lease BEFORE the Delivered lease is released below, so the
           // slot can never be Free (and rewritten) while the export reads it.
           if (!s.exportBusy && s.schedule.retain(decision.ticket, ProgramLeaseKind::Display)) {
@@ -1005,6 +1079,10 @@ void MetalProgramBuffer::deliveryLoop() {
         waiter_->waitUntil(decision.untilNs);
         break;
       case ProgramDecision::Kind::Miss:
+        if (recording) {
+          std::lock_guard<std::mutex> guard(s.takeMutex);
+          s.buryRecording(std::move(recording));
+        }
         break;  // counters already moved
       case ProgramDecision::Kind::Deliver: {
         // Test seam only (holdNextPublish): a frame decided before beginStop()
@@ -1029,6 +1107,7 @@ void MetalProgramBuffer::deliveryLoop() {
           if (s.fifoCount == cap) {
             auto& oldest = s.fifo[static_cast<std::size_t>(s.fifoHead)];
             s.bury(std::move(oldest.frame), oldest.ticketIndex);
+            s.buryRecording(std::move(oldest.recording));
             s.fifoHead = (s.fifoHead + 1) % cap;
             --s.fifoCount;
             dropped = true;
@@ -1037,6 +1116,7 @@ void MetalProgramBuffer::deliveryLoop() {
           auto& dst = s.fifo[static_cast<std::size_t>(tail)];
           dst = entry;
           dst.frame = frame;
+          dst.recording = std::move(recording);  // only the FIFO entry carries it
           ++s.fifoCount;
           if (exportThis) {
             // Empty by construction (the export was idle): assigning destroys nothing.
@@ -1163,7 +1243,11 @@ modules::ProgramBufferDiagnostics MetalProgramBuffer::diagnostics() const {
   return diagnosticsQuiet();
 }
 
-modules::ProgramBufferDiagnostics MetalProgramBuffer::diagnosticsQuiet() const {
+modules::ProgramBufferDiagnostics MetalProgramBuffer::diagnosticsQuiet() const { return collectDiagnostics(false); }
+
+modules::ProgramBufferDiagnostics MetalProgramBuffer::finalDiagnostics() const { return collectDiagnostics(true); }
+
+modules::ProgramBufferDiagnostics MetalProgramBuffer::collectDiagnostics(bool markFinal) const {
   auto& s = *shared_;
   core::ProgramScheduleCounters c;
   std::uint64_t delivered = 0;
@@ -1171,12 +1255,16 @@ modules::ProgramBufferDiagnostics MetalProgramBuffer::diagnosticsQuiet() const {
   core::WakeLatenessStats wake;
   std::uint64_t displayBusy = 0, displayExported = 0, displayExportFailures = 0;
   std::uint64_t displayExportTimeouts = 0, monitorReadBusy = 0, monitorOverReleases = 0;
+  std::uint64_t displayOffered = 0, displayExportAbandoned = 0;
   {
     UnfairLockGuard guard(s.lock);
+    if (markFinal) s.totalsFinal = true;  // same section as the copy below: no abandon is lost or doubled
     displayBusy = s.displayBusy;
     displayExported = s.displayExported;
     displayExportFailures = s.displayExportFailures;
     displayExportTimeouts = s.displayExportTimeouts;
+    displayOffered = s.displayOffered;
+    displayExportAbandoned = s.displayExportAbandoned;
     monitorReadBusy = s.monitorReadBusy;
     monitorOverReleases = s.monitorOverReleases;
     c = s.schedule.counters();
@@ -1204,6 +1292,8 @@ modules::ProgramBufferDiagnostics MetalProgramBuffer::diagnosticsQuiet() const {
   d.displayExportBusy = displayBusy;
   d.monitorReadBusy = monitorReadBusy;
   d.displayExportTimeouts = displayExportTimeouts;
+  d.displayOffered = displayOffered;
+  d.displayExportAbandoned = displayExportAbandoned;
   d.leaseOverReleases = c.leaseOverReleases + monitorOverReleases;
   if (failed) d.status = "failed";
   else if (stopFinished) d.status = "stopped";
@@ -1213,6 +1303,10 @@ modules::ProgramBufferDiagnostics MetalProgramBuffer::diagnosticsQuiet() const {
   d.activeFrames = (d.status == "priming" || d.status == "running") ? s.depth : 0;
   // Task 7 telemetry (built here, outside the lock).
   d.telemetryMeasured = true;
+  // Stage 2 Task 7 (G5): fields this buffer cannot measure publish null, never 0.
+  d.displayUnconsumedMeasured = false;  // no keyed mutex: the shell's consumption is invisible
+  d.queueWaitMeasured = false;          // no such queue on Metal
+  d.preparationMeasured = false;        // no preparation thread until Task 11
   const auto miss = [&c](ProgramMissReason reason) { return c.misses[static_cast<std::size_t>(reason)]; };
   d.missNeverProduced = miss(ProgramMissReason::NeverProduced);
   d.missGpuLate = miss(ProgramMissReason::GpuLate);
@@ -1237,9 +1331,13 @@ modules::ProgramBufferDiagnostics MetalProgramBuffer::diagnosticsQuiet() const {
   d.realtimePolicyApplied = s.clock->realtimePolicyApplied();
   d.slotBytes = static_cast<std::uint64_t>(s.width) * static_cast<std::uint64_t>(s.height) * 4u *
                 static_cast<std::uint64_t>(s.slots.size());
+  // Stage 2 Task 8: the pool counts its own refusals (render thread).
+  d.recordingPoolExhausted = s.recordingPool ? s.recordingPool->exhausted() : 0;
   applyWakeLateness(d, wake);
   return d;
 }
+
+MetalRecordingPool* MetalProgramBuffer::recordingPool() const { return shared_->recordingPool.get(); }
 
 void MetalProgramBuffer::beginStop() {
   // Review fix 2: a stop on the first render tick after a host sleep (a resize

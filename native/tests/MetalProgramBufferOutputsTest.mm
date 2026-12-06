@@ -17,6 +17,7 @@
 
 #include <gtest/gtest.h>
 
+#import <CoreVideo/CoreVideo.h>
 #import <IOSurface/IOSurface.h>
 
 #include <algorithm>
@@ -34,6 +35,15 @@
 #include <array>
 
 #include "MetalProgramBufferTestSupport.h"
+#include "compositor/MetalRecordingPool.h"
+#include "modules/AsyncEncoderSink.h"
+#include "modules/DeliveryCounterPattern.h"
+#if COREVIDEO_WITH_AVF_ENCODER
+#include "AvfMp4Decode.h"
+#endif
+#include <mach/mach.h>
+#include <filesystem>
+#include <optional>
 
 namespace {
 
@@ -538,6 +548,59 @@ TEST(MetalProgramBufferOutputs, AResizeRetiresAHeldDisplayExportAndTheNewGenerat
   EXPECT_EQ(d.displayBusy, 0u);
   EXPECT_EQ(d.missGenerationChange, 3u);
   EXPECT_EQ(d.leaseOverReleases, 0u) << "resize: every lease of both generations released exactly once";
+  // Task 7 review round 1 (I1): the copy waiting in generation 1's held export
+  // was abandoned at its stop. It is counted once, so every slot offered to the
+  // display is settled once across the resize (the display row's inFlight is 0).
+  EXPECT_EQ(d.displayExportAbandoned, 1u);
+  EXPECT_EQ(d.displayOffered, 6u) << "generation 1 offered 2, generation 2 offered 4";
+  EXPECT_EQ(d.displayOffered,
+            d.displayExported + d.displayBusy + d.displayExportFailures + d.displayExportAbandoned);
+}
+
+// Task 7 review round 2 (Minor C): a display copy still on the GPU when a resize
+// retires its generation outlives finishStop's 2 s wait (quarantined), so the
+// generation's final totals are taken before the copy completes. Its late
+// abandon is credited to the adapter's own counter, so the display row
+// reconciles (offered = exported + busy + failed + abandoned) once it lands. A
+// copy that never completed would correctly stay in flight. ASan run.
+// Production path: ICompositor::render (the resize), programBufferDiagnostics.
+TEST(MetalProgramBufferOutputs, ACopyQuarantinedByAResizeIsCountedWhenItCompletesLate) {
+  GateEnvGuard env;
+  GenerationClockScope clocks;
+  COMPOSITOR_OR_SKIP(c);
+  setenv(kGate, "1", 1);
+  c->configureProgramBuffer(3);
+  c->prepareProgramBuffer(1920, 1080);
+  std::weak_ptr<corevideo::compositor::MetalProgramBuffer> gen1 = MetalProgramBufferTestAccess::of(*c);
+  ASSERT_FALSE(gen1.expired());
+  MetalProgramBufferTestAccess::setDisplayExportTimeoutMsForTest(*gen1.lock(), 50);
+  auto releaseBlit = MetalProgramBufferTestAccess::holdDisplayBlit(*gen1.lock());
+  GateGuard releaseOnExit{releaseBlit};
+  for (int s = 0; s < 3; ++s) {
+    clocks.advanceAll(kAnchor + periodsNs(s));
+    renderTimed(*c, solidPlan("gen-1", kRed), s, kAnchor);
+  }
+  ASSERT_TRUE(gpuDone(*c, 3));
+  ASSERT_TRUE(advanceAndDecide(*c, clocks, deadline3(0), 1));  // its copy is held on the GPU
+  ASSERT_TRUE(eventually([&] { return c->programBufferDiagnostics().displayExportTimeouts == 1; }));
+  renderTimed(*c, solidPlan("gen-2", kGreen, 1280, 720), 3, kAnchor);  // starts the resize
+  ASSERT_TRUE(eventually([&] { return MetalProgramBufferTestAccess::resizePrepared(*c); }));
+  for (int s = 4; s <= 7; ++s) renderTimed(*c, solidPlan("gen-2", kGreen, 1280, 720), s, kAnchor);
+  ASSERT_EQ(c->programBufferDiagnostics().generation, 2u);
+  // The retirer's stop waits 2 s for the held copy, quarantines it and takes the
+  // generation's final totals: the copy is now neither settled nor counted.
+  ASSERT_TRUE(eventually([&] { return gen1.expired(); }, std::chrono::seconds(8)))
+      << "generation 1 never finished retiring";
+  auto before = c->programBufferDiagnostics();
+  EXPECT_EQ(before.displayExportAbandoned, 0u) << "the copy has not completed yet: still in flight";
+  releaseBlit();
+  releaseBlit = nullptr;
+  ASSERT_TRUE(eventually([&] { return c->programBufferDiagnostics().displayExportAbandoned == 1; }))
+      << "the late abandon of a retired generation was lost";
+  const auto d = c->programBufferDiagnostics();
+  EXPECT_EQ(d.displayOffered, d.displayExported + d.displayBusy + d.displayExportFailures + d.displayExportAbandoned)
+      << "every offered slot settled once";
+  EXPECT_EQ(d.displayExported, 0u) << "an abandoned copy publishes nothing";
 }
 
 // The anti-goal (spec 1, constraint 2): with the buffer on, no tap reads the
@@ -550,11 +613,21 @@ TEST(MetalProgramBufferOutputs, NoEnabledOutputReadsTheLiveTargetWhenBuffered) {
   auto plan = plainPlan("forgot-the-rule");
   plan.skipCpuReadback = false;
   plan.fullProgramReadback = true;
+  plan.programRecordingDerivative = true;  // Task 8: recording is running
+  plan.recordingTakeId = 1;
   for (int s = 0; s < 3; ++s) renderTimed(*c, plan, s, kAnchor);
   ASSERT_EQ(c->programBufferDiagnostics().produced, 3u) << "all three renders were admitted";
   const auto reads = corevideo::compositor::bufferedLiveReadsForTest(*c);
   EXPECT_EQ(reads.preview, 0u);
   EXPECT_EQ(reads.fullRes, 0u);
+  // Task 8: recording takes its picture from the delivered frame (the slot's
+  // own derivative), never from a readback of the live target.
+  ASSERT_TRUE(gpuDone(*c, 3));
+  ASSERT_TRUE(advanceAndDeliver(*c, *clockScope.clock, deadline3(0), 1));
+  ProgramFrame delivered;
+  ASSERT_TRUE(c->takeDeliveredProgramFrame(delivered, 0));
+  EXPECT_NE(delivered.recordingPixelBuffer, nullptr);
+  EXPECT_TRUE(delivered.programFullBgra.bgra.empty());
 }
 
 // ── Task 4: no GPU wait on the render thread when buffered ──────────────────
@@ -1000,6 +1073,9 @@ TEST(MetalProgramBufferOutputs, StopWithADisplayCopyStillRunningQuarantinesItsSl
   EXPECT_EQ(d.leaseOverReleases, 0u) << "exactly once";
   EXPECT_EQ(d.displayExported, 0u) << "a copy abandoned at stop publishes nothing";
   EXPECT_EQ(d.displayExportFailures, 0u);
+  // Task 7 review round 1 (I1): ... but it is counted, once, as abandoned.
+  EXPECT_EQ(d.displayExportAbandoned, 1u);
+  EXPECT_EQ(d.displayOffered, 1u);
 }
 
 // R-B3: an untimed render while buffered goes to program_. Before the fix its
@@ -1467,6 +1543,593 @@ TEST(MetalProgramBufferOutputs, DISABLED_MonitorStallReport) {
                  static_cast<unsigned long long>(cc::metalMonitorPassesSkippedForTest(*c)),
                  static_cast<unsigned long long>(cc::metalRenderThreadGpuWaitsForTest(*c)));
   }
+}
+
+// ── Task 8: the recording derivative (S5a) ───────────────────────────────────
+// Production path: render (blit into the slot's command buffer) -> delivery
+// thread -> takeDeliveredProgramFrame (the frame the video output thread hands
+// to AsyncEncoderSink::submit -> AVFoundationEncoderSink::submit).
+
+namespace {
+
+CompositorRenderPlan recordingPlan(const std::string& id, std::uint32_t argb, int width = 1920, int height = 1080) {
+  auto plan = solidPlan(id, argb, width, height);
+  plan.programRecordingDerivative = true;
+  plan.recordingTakeId = 1;
+  return plan;
+}
+
+CVPixelBufferRef asPixelBuffer(const ProgramFrame& frame) {
+  return static_cast<CVPixelBufferRef>(const_cast<void*>(frame.recordingPixelBuffer.get()));
+}
+
+// The pixel at the centre of a BGRA pixel buffer, as a little-endian load.
+std::uint32_t pixelBufferCenter(CVPixelBufferRef buffer) {
+  if (!buffer) return 0;
+  CVPixelBufferLockBaseAddress(buffer, kCVPixelBufferLock_ReadOnly);
+  const auto* base = static_cast<const std::uint8_t*>(CVPixelBufferGetBaseAddress(buffer));
+  const std::size_t x = CVPixelBufferGetWidth(buffer) / 2, y = CVPixelBufferGetHeight(buffer) / 2;
+  const auto* p = base + y * CVPixelBufferGetBytesPerRow(buffer) + x * 4;
+  const std::uint32_t px = std::uint32_t{p[0]} | (std::uint32_t{p[1]} << 8) | (std::uint32_t{p[2]} << 16) |
+                           (std::uint32_t{p[3]} << 24);
+  CVPixelBufferUnlockBaseAddress(buffer, kCVPixelBufferLock_ReadOnly);
+  return px;
+}
+
+bool carriesPoolWarning(const ProgramFrame& frame) { return frame.recordingDerivativeRefused; }
+
+// Render slot s at its production time (slot s-3's deadline, after delivering
+// it), wait for its GPU, so `s + 1` slots have completed. Depth 3, kAnchor.
+void renderPacedSlot(ICompositor& c, ManualDeliveryClock& clock, int s, const CompositorRenderPlan& plan) {
+  if (s >= 3) ASSERT_TRUE(advanceAndDeliver(c, clock, kAnchor + periodsNs(s), static_cast<std::uint64_t>(s) - 2));
+  renderTimed(c, plan, s, kAnchor);
+  ASSERT_TRUE(gpuDone(c, static_cast<std::uint64_t>(s) + 1)) << "slot " << s;
+}
+
+}  // namespace
+
+TEST(MetalProgramBufferOutputs, RecordingDerivativeCarriesTheDeliveredFramesPixels) {
+  BUFFERED_OR_SKIP(c, clockScope);
+  auto buffer = MetalProgramBufferTestAccess::of(*c);
+  ASSERT_NE(buffer->recordingPool(), nullptr);
+  EXPECT_EQ(buffer->recordingPool()->capacity(), corevideo::core::recordingPoolCapacity(3));
+  const std::uint32_t colours[3] = {kRed, kGreen, kBlue};
+  for (int s = 0; s < 3; ++s) renderTimed(*c, recordingPlan("rec", colours[s]), s, kAnchor);
+  ASSERT_TRUE(gpuDone(*c, 3));
+  for (int s = 0; s < 3; ++s)
+    ASSERT_TRUE(advanceAndDeliver(*c, *clockScope.clock, deadline3(s), static_cast<std::uint64_t>(s) + 1));
+  std::vector<ProgramFrame> taken(3);
+  for (int i = 0; i < 3; ++i) {
+    ASSERT_TRUE(c->takeDeliveredProgramFrame(taken[i], 0)) << "take " << i;
+    CVPixelBufferRef pb = asPixelBuffer(taken[i]);
+    ASSERT_NE(pb, nullptr) << "frame " << i << " carries no recording picture";
+    EXPECT_EQ(CVPixelBufferGetWidth(pb), 1920u);
+    EXPECT_EQ(CVPixelBufferGetHeight(pb), 1080u);
+    EXPECT_EQ(CVPixelBufferGetPixelFormatType(pb), kCVPixelFormatType_32BGRA);
+    EXPECT_EQ(pixelBufferCenter(pb), colours[i]) << "frame " << i;
+    EXPECT_FALSE(carriesPoolWarning(taken[i]));
+  }
+  // Frame 0 is kept (a recorder still holding it); 12 more slots are rendered,
+  // delivered and dropped. Its picture never changes under it.
+  taken.resize(1);
+  for (int s = 3; s < 15; ++s) {
+    renderTimed(*c, recordingPlan("rec-more", s % 2 ? kGreen : kBlue), s, kAnchor);
+    ASSERT_TRUE(gpuDone(*c, static_cast<std::uint64_t>(s) + 1)) << s;
+    ASSERT_TRUE(advanceAndDeliver(*c, *clockScope.clock, deadline3(s), static_cast<std::uint64_t>(s) + 1)) << s;
+    ProgramFrame f;
+    ASSERT_TRUE(c->takeDeliveredProgramFrame(f, 0)) << s;
+    ASSERT_NE(asPixelBuffer(f), nullptr) << s;
+    EXPECT_EQ(pixelBufferCenter(asPixelBuffer(f)), s % 2 ? kGreen : kBlue) << s;
+    EXPECT_NE(asPixelBuffer(f), asPixelBuffer(taken[0])) << "a held buffer was handed out again at slot " << s;
+  }
+  EXPECT_EQ(pixelBufferCenter(asPixelBuffer(taken[0])), kRed) << "the kept frame's picture was rewritten";
+  // A plan WITHOUT the flag: no picture, and no pool buffer is taken.
+  const int available = buffer->recordingPool()->availableForTest();
+  renderTimed(*c, solidPlan("no-rec", kRed), 15, kAnchor);
+  ASSERT_TRUE(gpuDone(*c, 16));
+  ASSERT_TRUE(advanceAndDeliver(*c, *clockScope.clock, deadline3(15), 16));
+  ProgramFrame plain;
+  ASSERT_TRUE(c->takeDeliveredProgramFrame(plain, 0));
+  EXPECT_EQ(plain.recordingPixelBuffer, nullptr);
+  EXPECT_FALSE(carriesPoolWarning(plain));
+  // Never fewer free: the plain render took nothing (it may free one, by
+  // displacing a stored frame that held a picture from its slot).
+  EXPECT_GE(buffer->recordingPool()->availableForTest(), available);
+  const auto d = c->programBufferDiagnostics();
+  EXPECT_EQ(d.underruns, 0u);
+  EXPECT_EQ(d.recordingPoolExhausted, 0u);
+}
+
+TEST(MetalProgramBufferOutputs, RecordingPoolExhaustionCostsOnlyTheRecordingPicture) {
+  BUFFERED_OR_SKIP(c, clockScope);
+  std::vector<ProgramFrame> kept;
+  const int cap = corevideo::core::recordingPoolCapacity(3);
+  // cap + 1 slots, every frame taken and kept: cap carry a picture, the last cannot.
+  for (int s = 0; s <= cap; ++s) {
+    renderTimed(*c, recordingPlan("exhaust", s % 2 ? kGreen : kRed), s, kAnchor);
+    ASSERT_TRUE(gpuDone(*c, static_cast<std::uint64_t>(s) + 1)) << s;
+    ASSERT_TRUE(advanceAndDeliver(*c, *clockScope.clock, deadline3(s), static_cast<std::uint64_t>(s) + 1)) << s;
+    kept.emplace_back();
+    ASSERT_TRUE(c->takeDeliveredProgramFrame(kept.back(), 0)) << s;
+  }
+  for (int i = 0; i < cap; ++i) {
+    ASSERT_NE(asPixelBuffer(kept[i]), nullptr) << "frame " << i + 1;
+    EXPECT_EQ(pixelBufferCenter(asPixelBuffer(kept[i])), i % 2 ? kGreen : kRed) << "frame " << i + 1;
+  }
+  EXPECT_EQ(kept[cap].recordingPixelBuffer, nullptr) << "the last frame: the pool was exhausted";
+  EXPECT_TRUE(carriesPoolWarning(kept[cap])) << "the loss is named on the frame";
+  EXPECT_EQ(kept[cap].recordingTakeId, 1u) << "it was still composed for the take";
+  EXPECT_EQ(kept[cap].deliverySequence, cap + 1) << "the slot itself was delivered";
+  auto d = c->programBufferDiagnostics();
+  EXPECT_EQ(d.delivered, static_cast<std::uint64_t>(cap + 1));
+  EXPECT_EQ(d.underruns, 0u);
+  EXPECT_EQ(d.recordingPoolExhausted, 1u);
+  // Frame 1 dropped while a reader (AVAssetWriter, here a plain CF retain) still
+  // holds its pixel buffer: the buffer is not reused under the reader.
+  CVPixelBufferRef reader = asPixelBuffer(kept[0]);
+  CVPixelBufferRetain(reader);
+  kept[0] = ProgramFrame{};
+  renderTimed(*c, recordingPlan("exhaust", kBlue), cap + 1, kAnchor);
+  ASSERT_TRUE(gpuDone(*c, cap + 2));
+  ASSERT_TRUE(advanceAndDeliver(*c, *clockScope.clock, deadline3(cap + 1), cap + 2));
+  ProgramFrame f15;
+  ASSERT_TRUE(c->takeDeliveredProgramFrame(f15, 0));
+  EXPECT_EQ(f15.recordingPixelBuffer, nullptr) << "a buffer still retained by a reader was handed out again";
+  EXPECT_EQ(pixelBufferCenter(reader), kRed) << "the reader's picture changed";
+  // The reader lets go: the next delivered frame carries a picture again.
+  CVPixelBufferRelease(reader);
+  renderTimed(*c, recordingPlan("exhaust", kBlue), cap + 2, kAnchor);
+  ASSERT_TRUE(gpuDone(*c, cap + 3));
+  ASSERT_TRUE(advanceAndDeliver(*c, *clockScope.clock, deadline3(cap + 2), cap + 3));
+  ProgramFrame f16;
+  ASSERT_TRUE(c->takeDeliveredProgramFrame(f16, 0));
+  ASSERT_NE(asPixelBuffer(f16), nullptr);
+  EXPECT_EQ(pixelBufferCenter(asPixelBuffer(f16)), kBlue);
+  d = c->programBufferDiagnostics();
+  EXPECT_EQ(d.delivered, static_cast<std::uint64_t>(cap + 3));
+  EXPECT_EQ(d.underruns, 0u);
+  EXPECT_EQ(d.recordingPoolExhausted, 2u);
+}
+
+// Constraint 3 / Review Focus 2: a recorder that holds every frame it is given
+// (a stalled writer) for 30 paced slots costs only recording pictures. Recording
+// pins no slot, so render is never refused and Program never underruns.
+TEST(MetalProgramBufferOutputs, AStalledRecorderHoldingEveryFrameNeverStarvesRender) {
+  BUFFERED_OR_SKIP(c, clockScope);
+  std::vector<ProgramFrame> kept;
+  for (int s = 0; s <= 30; ++s) {
+    renderPacedSlot(*c, *clockScope.clock, s, recordingPlan("stalled", s % 2 ? kGreen : kBlue));
+    ProgramFrame f;
+    while (c->takeDeliveredProgramFrame(f, 0)) kept.push_back(f);
+  }
+  for (int s = 28; s <= 30; ++s)
+    ASSERT_TRUE(advanceAndDeliver(*c, *clockScope.clock, deadline3(s), static_cast<std::uint64_t>(s) + 1));
+  ProgramFrame f;
+  while (c->takeDeliveredProgramFrame(f, 0)) kept.push_back(f);
+  ASSERT_EQ(kept.size(), 31u);
+  int withPicture = 0;
+  for (const auto& frame : kept) withPicture += frame.recordingPixelBuffer ? 1 : 0;
+  const int cap = corevideo::core::recordingPoolCapacity(3);
+  EXPECT_EQ(withPicture, cap) << "every pool buffer is held by the stalled recorder";
+  const auto d = c->programBufferDiagnostics();
+  EXPECT_EQ(d.produced, 31u) << "every render was admitted";
+  EXPECT_EQ(d.delivered, 31u);
+  EXPECT_EQ(d.underruns, 0u);
+  EXPECT_EQ(d.missNoCapacity, 0u);
+  EXPECT_EQ(d.recordingPoolExhausted, static_cast<std::uint64_t>(31 - cap));
+}
+
+// Review Focus 4 / "one GPU completion proves both": the recording copy is part
+// of the slot's own command buffer. While the copy is held on the GPU the slot
+// cannot complete, so no frame can be delivered whose recording picture is not
+// finished. (A copy committed in a second command buffer after the slot's would
+// let the slot complete, and be delivered, with its picture still pending.)
+TEST(MetalProgramBufferOutputs, TheRecordingCopyCompletesWithItsSlot) {
+  BUFFERED_OR_SKIP(c, clockScope);
+  auto buffer = MetalProgramBufferTestAccess::of(*c);
+  auto release = MetalProgramBufferTestAccess::holdRecordingCopy(*c);
+  GateGuard releaseOnExit{release};
+  renderTimed(*c, recordingPlan("held-copy", kRed), 0, kAnchor);
+  EXPECT_FALSE(MetalProgramBufferTestAccess::waitForCompletions(*buffer, 1, 300))
+      << "the slot completed while its recording copy was still held";
+  release();
+  releaseOnExit.release = nullptr;
+  ASSERT_TRUE(gpuDone(*c, 1));
+  ASSERT_TRUE(advanceAndDeliver(*c, *clockScope.clock, deadline3(0), 1));
+  ProgramFrame f;
+  ASSERT_TRUE(c->takeDeliveredProgramFrame(f, 0));
+  ASSERT_NE(asPixelBuffer(f), nullptr);
+  EXPECT_EQ(pixelBufferCenter(asPixelBuffer(f)), kRed);
+}
+
+// Constraint 10: each generation has its own pool at its own size, created with
+// it off the render thread; a frame of the retired generation keeps its picture.
+TEST(MetalProgramBufferOutputs, ResizeGivesTheNewGenerationItsOwnPool) {
+  GateEnvGuard env;
+  GenerationClockScope clocks;
+  COMPOSITOR_OR_SKIP(c);
+  setenv(kGate, "1", 1);
+  c->configureProgramBuffer(3);
+  c->prepareProgramBuffer(1920, 1080);
+  ASSERT_NE(MetalProgramBufferTestAccess::of(*c), nullptr);
+  for (int s = 0; s < 3; ++s) {
+    clocks.advanceAll(kAnchor + periodsNs(s));
+    renderTimed(*c, recordingPlan("gen-1", kRed), s, kAnchor);
+  }
+  ASSERT_TRUE(gpuDone(*c, 3));
+  ASSERT_TRUE(advanceAndDecide(*c, clocks, deadline3(0), 1));
+  ASSERT_TRUE(advanceAndDecide(*c, clocks, deadline3(1), 2));
+  ProgramFrame kept1080, other;
+  ASSERT_TRUE(c->takeDeliveredProgramFrame(kept1080, 0));
+  ASSERT_TRUE(c->takeDeliveredProgramFrame(other, 0));
+  ASSERT_NE(asPixelBuffer(kept1080), nullptr);
+  other = ProgramFrame{};
+  renderTimed(*c, recordingPlan("gen-2", kGreen, 1280, 720), 3, kAnchor);  // starts the resize (refused)
+  ASSERT_TRUE(eventually([&] { return MetalProgramBufferTestAccess::resizePrepared(*c); }));
+  for (int s = 4; s <= 7; ++s) renderTimed(*c, recordingPlan("gen-2", kGreen, 1280, 720), s, kAnchor);  // 4 swaps
+  ASSERT_EQ(c->programBufferDiagnostics().generation, 2u);
+  EXPECT_NE(clocks.creator(1), std::this_thread::get_id()) << "generation 2 (and its pool) was made on the render thread";
+  ASSERT_TRUE(gpuDone(*c, 4));
+  for (int s = 2; s <= 7; ++s)  // 2 (lost at the stop) and 3 (refused) are GenerationChange misses
+    ASSERT_TRUE(advanceAndDecide(*c, clocks, deadline3(s), static_cast<std::uint64_t>(s) + 1)) << s;
+  ProgramFrame resized;
+  ASSERT_TRUE(c->takeDeliveredProgramFrame(resized, 0));
+  EXPECT_EQ(resized.width, 1280);
+  ASSERT_NE(asPixelBuffer(resized), nullptr);
+  EXPECT_EQ(CVPixelBufferGetWidth(asPixelBuffer(resized)), 1280u);
+  EXPECT_EQ(CVPixelBufferGetHeight(asPixelBuffer(resized)), 720u);
+  EXPECT_EQ(pixelBufferCenter(asPixelBuffer(resized)), kGreen);
+  auto gen2 = MetalProgramBufferTestAccess::of(*c);
+  ASSERT_NE(gen2->recordingPool(), nullptr);
+  EXPECT_EQ(gen2->recordingPool()->width(), 1280);
+  EXPECT_EQ(gen2->recordingPool()->height(), 720);
+  EXPECT_EQ(CVPixelBufferGetWidth(asPixelBuffer(kept1080)), 1920u);
+  EXPECT_EQ(pixelBufferCenter(asPixelBuffer(kept1080)), kRed) << "the retired generation's picture changed";
+  const auto d = c->programBufferDiagnostics();
+  EXPECT_EQ(d.underruns, d.missGenerationChange);
+  EXPECT_EQ(d.missGenerationChange, 2u);
+}
+
+// ── Task 8 review round 1 ────────────────────────────────────────────────────
+
+namespace {
+
+// Counter bands (rows [0,32) and the bottom 32 rows, complement) for `identity`,
+// mid-grey elsewhere, written into a BGRA pixel buffer on the CPU.
+void paintCounter(CVPixelBufferRef buffer, std::uint32_t identity) {
+  CVPixelBufferLockBaseAddress(buffer, 0);
+  auto* base = static_cast<std::uint8_t*>(CVPixelBufferGetBaseAddress(buffer));
+  const std::size_t stride = CVPixelBufferGetBytesPerRow(buffer);
+  const int w = static_cast<int>(CVPixelBufferGetWidth(buffer)), h = static_cast<int>(CVPixelBufferGetHeight(buffer));
+  const int cellWidth = (w / corevideo::modules::kDeliveryCounterCells) & ~1;
+  for (int y = 0; y < h; ++y) {
+    std::uint8_t* row = base + static_cast<std::size_t>(y) * stride;
+    const bool band = y < 32 || y >= h - 32;
+    for (int x = 0; x < w; ++x) {
+      std::uint8_t v = 128;
+      const int cell = x / cellWidth;
+      if (band && cell < corevideo::modules::kDeliveryCounterCells) {
+        const bool bit = corevideo::modules::deliveryCounterBit(identity, cell);
+        v = (y < 32 ? bit : !bit) ? 255 : 0;
+      }
+      row[x * 4] = v; row[x * 4 + 1] = v; row[x * 4 + 2] = v; row[x * 4 + 3] = 255;
+    }
+  }
+  CVPixelBufferUnlockBaseAddress(buffer, 0);
+}
+
+// The identity decoded from BGRA rows 16 and h-16 by the documented rule; -1 if none.
+std::int64_t decodedCounter(const std::vector<std::uint8_t>& bgra, int w, int h) {
+  const int cellWidth = (w / 36) & ~1;
+  std::uint32_t value = 0;
+  for (int cell = 0; cell < 36; ++cell) {
+    const std::size_t x = static_cast<std::size_t>(cell * cellWidth + cellWidth / 2);
+    const bool top = bgra[(static_cast<std::size_t>(16) * w + x) * 4 + 1] > 128;
+    const bool bottom = bgra[(static_cast<std::size_t>(h - 16) * w + x) * 4 + 1] > 128;
+    if (top == bottom) return -1;
+    if (cell == 0 || cell == 35) { if (!top) return -1; }
+    else if (cell == 1 || cell == 34) { if (top) return -1; }
+    else if (top) value |= std::uint32_t{1} << (cell - 2);
+  }
+  return value;
+}
+
+std::optional<cc::MetalRecordingPool::Lease> acquireWithin(cc::MetalRecordingPool& pool, int ms, int& retries) {
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
+  for (;;) {
+    if (auto lease = pool.acquire()) return lease;
+    if (std::chrono::steady_clock::now() >= deadline) return std::nullopt;
+    ++retries;
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+}
+
+std::uint64_t physFootprint() {
+  task_vm_info_data_t info{};
+  mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
+  if (task_info(mach_task_self(), TASK_VM_INFO, reinterpret_cast<task_info_t>(&info), &count) != KERN_SUCCESS) return 0;
+  return info.phys_footprint;
+}
+
+}  // namespace
+
+#if COREVIDEO_WITH_AVF_ENCODER
+// Review Focus 4, the most important test of the task: a pool buffer is never
+// rewritten while the REAL writer (AVAssetWriter / VideoToolbox, through the
+// production AsyncEncoderSink) still reads it. A minimum-size pool (3 buffers),
+// more frames than buffers, each frame a distinct counter picture painted into
+// the buffer just acquired. A buffer reused too early would carry a LATER
+// counter into the file at an earlier frame's presentation time. The decoded
+// file is judged: every frame shows the counter its own PTS belongs to.
+TEST(MetalProgramBufferOutputs, APoolBufferIsNeverRewrittenWhileTheWriterStillReadsIt) {
+  auto inner = createAVFoundationEncoderSink();
+  id<MTLDevice> device = MTLCreateSystemDefaultDevice();
+  if (!inner || !device) {
+    std::fprintf(stderr, "[ SKIPPED ] no AVFoundation encoder or Metal device\n");
+    return;
+  }
+  std::string error;
+  auto pool = cc::MetalRecordingPool::create(device, 1920, 1080, 3, error);
+  ASSERT_NE(pool, nullptr) << error;
+  const auto dir = std::filesystem::temp_directory_path() / "metal-recording-pool-reuse";
+  std::filesystem::remove_all(dir);
+  std::filesystem::create_directories(dir);
+  AsyncEncoderSink sink(std::move(inner));
+  RecordingSessionRequest request;
+  request.sessionId = "pool-reuse";
+  request.targetFolder = dir.string();
+  request.filenamePrefix = "reuse";
+  request.format = "mp4";
+  request.width = 1920;
+  request.height = 1080;
+  request.fps = 60;
+  request.targetBitrateMbps = 12.0;
+  request.audioBitrateKbps = 128;
+  sink.configureRecording(request);
+  (void)sink.start({"recording"}, {});
+  ASSERT_TRUE(sink.drainForTest(std::chrono::seconds(10)));
+  constexpr int kFrames = 40;
+  int retries = 0;
+  // NOT paced: frames are handed over as fast as a buffer comes back, so the
+  // queue and the writer (the item being appended, its tail-hold picture) are
+  // holding buffers whenever the next one is acquired and painted.
+  for (int i = 1; i <= kFrames; ++i) {
+    auto lease = acquireWithin(*pool, 2000, retries);
+    ASSERT_TRUE(lease.has_value()) << "the pool never got a buffer back (frame " << i << ")";
+    auto* pb = static_cast<CVPixelBufferRef>(const_cast<void*>(lease->pixelBuffer.get()));
+    paintCounter(pb, static_cast<std::uint32_t>(i));
+    ProgramFrame frame;
+    frame.width = 1920;
+    frame.height = 1080;
+    frame.frameNumber = frame.programTick = frame.deliverySequence = i;
+    frame.recordingTakeId = 1;
+    frame.timelineTimestamp100ns = 10'700'000 + (i - 1) * 166'667;
+    frame.recordingPixelBuffer = std::move(lease->pixelBuffer);
+    sink.submit(frame);
+    if (i == 1) {
+      // Establish the known picture at the start of the file independently of its pixels.
+      ASSERT_TRUE(sink.drainForTest(std::chrono::seconds(2)));
+      ASSERT_EQ(sink.session().recordingVideoFrameCount, 1);
+    }
+  }
+  sink.stopRecording();
+  ASSERT_TRUE(sink.drainForTest(std::chrono::seconds(20)));
+  const auto session = sink.session();
+  std::fprintf(stderr, "[pool-reuse] written=%lld notReady=%lld retries=%d\n",
+               static_cast<long long>(session.recordingVideoFrameCount),
+               static_cast<long long>(session.recordingDroppedNotReady), retries);
+  ASSERT_FALSE(session.recordingArtifactPath.empty());
+  const auto decoded = corevideo::testing::decodeMp4VideoToBgra(session.recordingArtifactPath);
+  ASSERT_TRUE(decoded.error.empty()) << decoded.error;
+  const auto extents = corevideo::testing::mp4TrackExtents(session.recordingArtifactPath);
+  ASSERT_EQ(decoded.frames.size(), extents.video.pts.size());
+  ASSERT_GE(decoded.frames.size(), static_cast<std::size_t>(kFrames / 2)) << "the writer lost most of the take";
+  // Every frame is in the file or counted (back-pressure may drop a few; each is counted).
+  EXPECT_EQ(static_cast<std::int64_t>(decoded.frames.size()) + session.recordingDroppedNotReady, kFrames);
+  // The identity a frame must show is the one its PTS was stamped with.
+  // AVAssetReader's compressed-sample PTS can include the codec reorder offset.
+  // Identity 1 was appended first. Use that known identity and each packet's
+  // time relative to the first presentation, independently of decoded pixels.
+  const double firstPts = extents.video.pts.front();
+  for (std::size_t k = 0; k < decoded.frames.size(); ++k) {
+    const auto expected = 1 + std::llround((extents.video.pts[k] - firstPts) * 60.0);
+    const auto actual = decodedCounter(decoded.frames[k], decoded.width, decoded.height);
+    EXPECT_EQ(actual, expected) << "decoded frame " << k << " at PTS " << extents.video.pts[k]
+                                << " shows identity " << actual << ", expected " << expected;
+  }
+  std::filesystem::remove_all(dir);
+}
+
+namespace {
+// One short take through the production writer, fed either the unbuffered way
+// (programFullBgra, gate off) or the buffered way (a recording pool buffer).
+std::string recordColourProbe(const std::filesystem::path& dir, cc::MetalRecordingPool* pool) {
+  auto inner = createAVFoundationEncoderSink();
+  if (!inner) return {};
+  std::filesystem::remove_all(dir);
+  std::filesystem::create_directories(dir);
+  RecordingSessionRequest request;
+  request.sessionId = "colour"; request.targetFolder = dir.string(); request.filenamePrefix = "c";
+  request.format = "mp4"; request.width = 1920; request.height = 1080; request.fps = 60;
+  request.targetBitrateMbps = 12.0; request.audioBitrateKbps = 128;
+  inner->configureRecording(request);
+  (void)inner->start({"recording"}, {});
+  for (int i = 1; i <= 10; ++i) {
+    ProgramFrame frame;
+    frame.width = 1920; frame.height = 1080;
+    frame.frameNumber = i;
+    frame.timelineTimestamp100ns = 10'700'000 + (i - 1) * 166'667;
+    if (pool) {
+      int retries = 0;
+      auto lease = acquireWithin(*pool, 2000, retries);
+      if (!lease) return {};
+      paintCounter(static_cast<CVPixelBufferRef>(const_cast<void*>(lease->pixelBuffer.get())), i);
+      frame.programTick = frame.deliverySequence = i;
+      frame.recordingTakeId = 1;
+      frame.recordingPixelBuffer = std::move(lease->pixelBuffer);
+    } else {
+      frame.programFullBgra.width = 1920; frame.programFullBgra.height = 1080;
+      frame.programFullBgra.bgra.assign(1920u * 1080u * 4u, 128);
+    }
+    inner->submit(frame);
+    std::this_thread::sleep_for(std::chrono::milliseconds(17));
+  }
+  inner->stopRecording();
+  return inner->session().recordingArtifactPath;
+}
+}  // namespace
+
+// Review round 1 (fix 7): a buffered recording is tagged exactly like an
+// unbuffered one (primaries, transfer function, matrix, range): the pool's
+// pixel buffers carry the same colour attachments the gate-off path's do.
+TEST(MetalProgramBufferOutputs, ABufferedRecordingCarriesTheSameColourTagsAsAnUnbufferedOne) {
+  id<MTLDevice> device = MTLCreateSystemDefaultDevice();
+  if (!device || !createAVFoundationEncoderSink()) return;
+  std::string error;
+  auto pool = cc::MetalRecordingPool::create(device, 1920, 1080, 3, error);
+  ASSERT_NE(pool, nullptr) << error;
+  const auto base = std::filesystem::temp_directory_path() / "metal-recording-colour";
+  const auto gateOff = recordColourProbe(base / "off", nullptr);
+  const auto gateOn = recordColourProbe(base / "on", pool.get());
+  ASSERT_FALSE(gateOff.empty());
+  ASSERT_FALSE(gateOn.empty());
+  const auto off = corevideo::testing::mp4VideoColorTags(gateOff);
+  const auto on = corevideo::testing::mp4VideoColorTags(gateOn);
+  std::fprintf(stderr, "[colour] off: %s/%s/%s/%s %s | on: %s/%s/%s/%s %s\n", off.primaries.c_str(),
+               off.transfer.c_str(), off.matrix.c_str(), off.fullRange.c_str(), off.codec.c_str(),
+               on.primaries.c_str(), on.transfer.c_str(), on.matrix.c_str(), on.fullRange.c_str(), on.codec.c_str());
+  EXPECT_EQ(on.primaries, off.primaries);
+  EXPECT_EQ(on.transfer, off.transfer);
+  EXPECT_EQ(on.matrix, off.matrix);
+  EXPECT_EQ(on.fullRange, off.fullRange);
+  EXPECT_EQ(on.codec, off.codec);
+  std::filesystem::remove_all(base);
+}
+
+// Measurement (run by name): how many pool buffers the production writer path
+// holds at once at the Program rate, which the pool capacity must cover.
+TEST(MetalProgramBufferOutputs, DISABLED_RecordingWriterRetentionReport) {
+  auto inner = createAVFoundationEncoderSink();
+  id<MTLDevice> device = MTLCreateSystemDefaultDevice();
+  if (!inner || !device) return;
+  std::string error;
+  auto pool = cc::MetalRecordingPool::create(device, 1920, 1080, 32, error);
+  ASSERT_NE(pool, nullptr);
+  const auto dir = std::filesystem::temp_directory_path() / "metal-recording-retention";
+  std::filesystem::remove_all(dir);
+  std::filesystem::create_directories(dir);
+  AsyncEncoderSink sink(std::move(inner));
+  RecordingSessionRequest request;
+  request.sessionId = "retention"; request.targetFolder = dir.string(); request.filenamePrefix = "r";
+  request.format = "mp4"; request.width = 1920; request.height = 1080; request.fps = 60;
+  request.targetBitrateMbps = 12.0; request.audioBitrateKbps = 128;
+  sink.configureRecording(request);
+  (void)sink.start({"recording"}, {});
+  sink.drainForTest(std::chrono::seconds(10));
+  int maxHeld = 0, retries = 0;
+  std::atomic<bool> sampling{true};
+  std::atomic<int> sampledMax{0};
+  std::thread sampler([&] {  // the peak, not the value at submit instants
+    while (sampling.load()) {
+      const int held = pool->capacity() - pool->availableForTest();
+      if (held > sampledMax.load()) sampledMax.store(held);
+      std::this_thread::sleep_for(std::chrono::microseconds(200));
+    }
+  });
+  auto next = std::chrono::steady_clock::now();
+  for (int i = 1; i <= 600; ++i) {
+    std::this_thread::sleep_until(next);
+    next += std::chrono::microseconds(16'667);
+    auto lease = acquireWithin(*pool, 1000, retries);
+    ASSERT_TRUE(lease.has_value());
+    ProgramFrame frame;
+    frame.frameNumber = frame.programTick = frame.deliverySequence = i;
+    frame.recordingTakeId = 1;
+    frame.timelineTimestamp100ns = 10'700'000 + (i - 1) * 166'667;
+    frame.recordingPixelBuffer = std::move(lease->pixelBuffer);
+    sink.submit(frame);
+    frame = ProgramFrame{};
+    maxHeld = std::max(maxHeld, pool->capacity() - pool->availableForTest());
+  }
+  sampling.store(false);
+  sampler.join();
+  sink.stopRecording();
+  sink.drainForTest(std::chrono::seconds(20));
+  std::fprintf(stderr,
+               "[recording-retention] frames=600 heldAtSubmit max=%d sampledPeak=%d (includes the one just handed over) "
+               "notReady=%lld\n",
+               maxHeld, sampledMax.load(), static_cast<long long>(sink.session().recordingDroppedNotReady));
+  std::filesystem::remove_all(dir);
+}
+#endif  // COREVIDEO_WITH_AVF_ENCODER
+
+// Measurement (run by name), Ruling B: are the pool's IOSurface pages committed
+// at allocation, or only when first written?
+static void reportRecordingPoolFootprint(int depth) {
+  const int capacity = corevideo::core::recordingPoolCapacity(depth);
+  id<MTLDevice> device = MTLCreateSystemDefaultDevice();
+  ASSERT_TRUE(device != nil);
+  const auto before = physFootprint();
+  std::string error;
+  auto pool = cc::MetalRecordingPool::create(device, 1920, 1080, capacity, error);
+  ASSERT_NE(pool, nullptr);
+  const auto allocated = physFootprint();
+  std::vector<cc::MetalRecordingPool::Lease> leases;
+  for (int i = 0; i < capacity; ++i) {
+    auto lease = pool->acquire();
+    ASSERT_TRUE(lease.has_value());
+    paintCounter(static_cast<CVPixelBufferRef>(const_cast<void*>(lease->pixelBuffer.get())), i);
+    leases.push_back(std::move(*lease));
+  }
+  const auto touched = physFootprint();
+  std::fprintf(stderr,
+               "[recording-pool-footprint] depth=%d capacity=%d pool bytes=%zu footprint before=%llu after create=+%lld after every buffer "
+               "written=+%lld (bytes)\n",
+               depth, capacity, pool->bytes(), static_cast<unsigned long long>(before),
+               static_cast<long long>(allocated) - static_cast<long long>(before),
+               static_cast<long long>(touched) - static_cast<long long>(before));
+}
+
+TEST(MetalProgramBufferOutputs, DISABLED_RecordingPoolFootprintReport) {
+  reportRecordingPoolFootprint(3);
+}
+
+TEST(MetalProgramBufferOutputs, DISABLED_RecordingPoolFootprintReportDepthTwo) {
+  reportRecordingPoolFootprint(2);
+}
+
+// Review round 1, fix 2: every simultaneous holder of a pool buffer fits the
+// capacity. Downstream of delivery, everything a recording can hold at once is
+// parked (core::kRecorderDownstreamHolders(depth) frames kept, as the FIFO, the
+// output thread, the sink queue and the writer would), and paced slots keep
+// being rendered: every one still gets its picture (the slots composed and not
+// yet delivered hold their own), and the parked ones never change.
+TEST(MetalProgramBufferOutputs, ThePoolCoversEveryHolderAtItsBoundAndStillAdmits) {
+  BUFFERED_OR_SKIP(c, clockScope);
+  const int depth = 3;
+  const int parkedMax = corevideo::core::recordingPoolCapacity(depth) - corevideo::core::recordingSlotsInFlight(depth);
+  ASSERT_GT(parkedMax, 0);
+  std::vector<ProgramFrame> parked;
+  int withPicture = 0, refused = 0;
+  for (int s = 0; s <= 40; ++s) {
+    renderPacedSlot(*c, *clockScope.clock, s, recordingPlan("park", s % 2 ? kGreen : kBlue));
+    ProgramFrame f;
+    while (c->takeDeliveredProgramFrame(f, 0)) {
+      if (f.recordingPixelBuffer) ++withPicture;
+      if (f.recordingDerivativeRefused) ++refused;
+      if (static_cast<int>(parked.size()) < parkedMax) parked.push_back(f);  // the downstream holders, at their bound
+    }
+  }
+  EXPECT_EQ(static_cast<int>(parked.size()), parkedMax);
+  EXPECT_EQ(refused, 0) << "a holder the capacity does not account for exhausted the pool";
+  const auto d = c->programBufferDiagnostics();
+  EXPECT_EQ(d.recordingPoolExhausted, 0u);
+  EXPECT_EQ(d.underruns, 0u);
+  for (std::size_t i = 0; i < parked.size(); ++i)
+    EXPECT_EQ(pixelBufferCenter(asPixelBuffer(parked[i])), i % 2 ? kGreen : kBlue) << "parked frame " << i;
+  // latest() never carries a picture (it would be one more holder).
+  ProgramFrame latest;
+  if (c->latestDeliveredProgramFrame(latest)) EXPECT_EQ(latest.recordingPixelBuffer, nullptr);
 }
 
 #endif

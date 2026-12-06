@@ -46,6 +46,13 @@ TEST(ProgramBufferSchedule, DepthNormalizesOnlyToTwoOrThreeAndCapacityFollowsDep
   EXPECT_EQ(programSlotCapacity(2), 9);
   EXPECT_EQ(programSlotCapacity(3), 10);
   EXPECT_EQ(deliveredFifoCapacity(3), 5);
+  // Stage 2 Task 8 (review round 1): the recording pool covers every holder
+  // (literals): depth + 1 composed and undelivered, the FIFO (depth + 2), one
+  // graveyard victim, one on the output thread, the sink queue (6), one being
+  // appended, the tail hold + VideoToolbox (2, measured + 1). Recording pins no
+  // slot, so programSlotCapacity is unchanged by it.
+  EXPECT_EQ(recordingPoolCapacity(3), 4 + 5 + 1 + 1 + 6 + 1 + 2);
+  EXPECT_EQ(recordingPoolCapacity(2), 3 + 4 + 1 + 1 + 6 + 1 + 2);
 }
 
 // Stage 2 review round 1 (R-B1): the slot budget is the sum of every holder at

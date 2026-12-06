@@ -75,12 +75,12 @@ class ControllableEncoder final : public IEncoderSink {
 
   OutputSession start(const std::vector<std::string>& destinations,
                       const std::vector<std::string>& /*isoParticipantIds*/) override {
-    if (throwOnStart.load()) throw std::runtime_error("writer open failed");
     startEntered.store(true);
     while (blockStart->load()) {
       std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
     std::lock_guard<std::mutex> lock(mutex_);
+    if (throwOnStart.load()) throw std::runtime_error("writer open failed");
     session_.active = true;
     session_.recordingError.clear();
     session_.destinations = destinations;
@@ -394,6 +394,82 @@ TEST(AsyncEncoderSink, SubmitIsNonBlockingAndDropsToLatestUnderBacklog) {
   EXPECT_EQ(sink.session().encoderQueueDroppedVideoFrames,
             static_cast<int64_t>(sink.droppedVideoFrames()));
   EXPECT_GT(sink.session().encoderQueueDroppedVideoFrames, 0);
+}
+
+// macOS Stage 2 Task 8: the session names the delivery sequence of the first
+// Program picture the queue dropped (the OLDEST pending one), so a recording
+// ledger row's first failure is the frame actually lost, and a Start clears it.
+TEST(AsyncEncoderSink, TheFirstQueueDropNamesTheDroppedFramesDeliverySequence) {
+  AsyncEncoderSink::Options options;
+  options.maxVideoQueue = 4;
+  options.maxIsoVideoQueuePerSource = 1;
+  auto inner = std::make_unique<ControllableEncoder>();
+  auto* raw = inner.get();
+  AsyncEncoderSink sink(std::move(inner), options);
+  sink.start({"recording"}, {});
+  sink.submit(videoFrame(0));
+  ASSERT_TRUE(sink.drainForTest(std::chrono::seconds(2)));
+  EXPECT_EQ(sink.session().encoderQueueFirstDroppedVideoSequence, 0) << "nothing dropped yet";
+  raw->submitEntered.store(false);
+  raw->blockSubmit->store(true);
+  auto delivered = [](int64_t n) {
+    auto frame = videoFrame(n);
+    frame.deliverySequence = 100 + n;
+    return frame;
+  };
+  sink.submit(delivered(1));
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+  while (!raw->submitEntered.load() && std::chrono::steady_clock::now() < deadline)
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  ASSERT_TRUE(raw->submitEntered.load()) << "the writer never took frame 1";
+  for (int64_t n = 2; n <= 7; ++n) sink.submit(delivered(n));  // 2..5 fill the queue; 6 drops 2, 7 drops 3
+  EXPECT_EQ(sink.droppedVideoFrames(), 2u);
+  EXPECT_EQ(sink.session().encoderQueueFirstDroppedVideoSequence, 102);
+  IsoSourceVideoFrame iso;
+  iso.sourceId = "camera:one";
+  iso.frame.frameId = 1;
+  sink.submitIsoVideo({iso});
+  iso.frame.frameId = 2;
+  sink.submitIsoVideo({iso});
+  EXPECT_EQ(sink.droppedVideoFrames(), 3u);
+  EXPECT_EQ(sink.session().recordingQueueDroppedProgramFrames, 2)
+      << "an ISO queue loss does not belong to the Program file";
+  raw->blockSubmit->store(false);
+  ASSERT_TRUE(sink.drainForTest(std::chrono::seconds(2)));
+  sink.start({"recording"}, {});
+  ASSERT_TRUE(sink.drainForTest(std::chrono::seconds(2)));
+  EXPECT_EQ(sink.session().encoderQueueFirstDroppedVideoSequence, 0) << "a new take starts clean";
+  EXPECT_EQ(sink.session().recordingQueueDroppedProgramFrames, 0);
+}
+
+TEST(AsyncEncoderSink, FailedOpenSettlesQueuedStampedPicturesAndRejectsNewHandoffs) {
+  auto inner = std::make_unique<ControllableEncoder>();
+  auto* writer = inner.get();
+  writer->blockStart->store(true);
+  writer->throwOnStart.store(true);
+  AsyncEncoderSink sink(std::move(inner));
+  sink.start({"recording"}, {});
+  auto picture = videoFrame(40);
+  picture.recordingTakeId = 1;
+  picture.deliverySequence = 40;
+  sink.submit(picture);
+  ++picture.frameNumber;
+  ++picture.deliverySequence;
+  sink.submit(picture);
+  writer->blockStart->store(false);
+  ASSERT_TRUE(sink.drainForTest(std::chrono::seconds(2)));
+  EXPECT_EQ(sink.session().recordingAppendFailures, 2);
+  EXPECT_EQ(sink.session().recordingFirstAppendFailureSequence, 40);
+  EXPECT_EQ(writer->submitCount.load(), 0);
+  ++picture.frameNumber;
+  ++picture.deliverySequence;
+  EXPECT_FALSE(sink.submitRecordingFrame(picture));
+  EXPECT_EQ(sink.session().recordingAppendFailures, 2);
+  sink.stopRecording();
+  writer->throwOnStart.store(false);
+  sink.start({"recording"}, {});
+  ASSERT_TRUE(sink.drainForTest(std::chrono::seconds(2)));
+  EXPECT_EQ(sink.session().recordingAppendFailures, 0);
 }
 
 TEST(AsyncEncoderSink, RepeatedGenerationsShareMediaBudgetAndPreserveStoppedTail) {
@@ -898,6 +974,9 @@ TEST(AsyncEncoderSink, OldFinalizeCannotCompleteOrReactivateNewGeneration) {
   auto inner = std::make_unique<ControllableEncoder>();
   auto* raw = inner.get();
   AsyncEncoderSink sink(std::move(inner));
+  RecordingSessionRequest request;
+  request.sessionId = "take:A";
+  sink.configureRecording(request);
   const auto first = sink.start({"recording"}, {});
   sink.submit(videoFrame(1));
   ASSERT_TRUE(sink.drainForTest(std::chrono::seconds(2)));
@@ -906,10 +985,15 @@ TEST(AsyncEncoderSink, OldFinalizeCannotCompleteOrReactivateNewGeneration) {
   const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
   while (!raw->stopEntered.load() && std::chrono::steady_clock::now() < deadline)
     std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  request.sessionId = "take:B";
+  sink.configureRecording(request);
+  EXPECT_EQ(sink.session().recordingLifecycleCommandSessionId, "take:A");
   const auto second = sink.start({"recording"}, {});
+  EXPECT_EQ(second.recordingLifecycleCommandSessionId, "take:B");
   EXPECT_NE(first.lifecycle->sessionId, second.lifecycle->sessionId);
   raw->blockStop->store(false);
   ASSERT_TRUE(sink.drainForTest(std::chrono::seconds(2)));
+  EXPECT_EQ(sink.session().recordingLifecycleCommandSessionId, "take:B");
   EXPECT_EQ(sink.session().lifecycle->sessionId, second.lifecycle->sessionId);
   EXPECT_EQ(sink.session().lifecycle->state, "preparing");
   EXPECT_FALSE(sink.session().lifecycle->finalized);
@@ -922,8 +1006,12 @@ TEST(AsyncEncoderSink, WriterExceptionsReportFailureAndNextGenerationCanRecover)
   auto* raw = inner.get();
   raw->throwOnStart.store(true);
   AsyncEncoderSink sink(std::move(inner));
+  RecordingSessionRequest request;
+  request.sessionId = "failed:take";
+  sink.configureRecording(request);
   sink.start({"recording"}, {});
   ASSERT_TRUE(sink.drainForTest(std::chrono::seconds(2)));
+  EXPECT_EQ(sink.session().recordingLifecycleCommandSessionId, "failed:take");
   EXPECT_EQ(sink.session().lifecycle->state, "failed");
   EXPECT_EQ(sink.session().lifecycle->error, "writer open failed");
   EXPECT_FALSE(sink.session().active);

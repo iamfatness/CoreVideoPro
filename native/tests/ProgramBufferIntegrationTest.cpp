@@ -1,9 +1,14 @@
 #include "core/MediaCore.h"
+#include "modules/AsyncEncoderSink.h"
+#include <algorithm>
+#include <chrono>
+#include <cstdio>
 #include <set>
 #include <gtest/gtest.h>
 #include <deque>
 #include <future>
 #include <thread>
+#include <stdexcept>
 
 namespace {
 using namespace corevideo;
@@ -23,8 +28,16 @@ class BufferedCompositor final : public modules::ICompositor {
     frame.frameNumber = ++produced;
     frame.renderPlanId = plan.renderPlanId;
     frame.gpuComposed = true;
+    if (stampsTakes) {  // Task 8: behave like the Metal buffer (programTick + the take stamp)
+      frame.programTick = produced;
+      frame.recordingTakeId = plan.programRecordingDerivative ? plan.recordingTakeId : 0;
+      frame.recordingOrdinal = frame.recordingTakeId ? plan.recordingOrdinal : 0;
+      rendered.push_back(frame);
+    }
     return frame;
   }
+  bool stampsTakes = false;
+  std::deque<modules::ProgramFrame> rendered;  // composed, not yet delivered (stampsTakes)
   bool latestDeliveredProgramFrame(modules::ProgramFrame& out) const override {
     if (!latest.frameNumber) return false;
     out = latest;
@@ -45,21 +58,36 @@ class BufferedCompositor final : public modules::ICompositor {
 class BufferEncoder final : public modules::IEncoderSink {
  public:
   void configureRecording(const modules::RecordingSessionRequest& request) override { requests.push_back(request); }
-  modules::OutputSession start(const std::vector<std::string>&, const std::vector<std::string>&) override { return {}; }
-  void submit(const modules::ProgramFrame& frame) override { frames.push_back(frame); }
-  modules::OutputSession session() const override { return {}; }
+  modules::OutputSession start(const std::vector<std::string>&, const std::vector<std::string>&) override {
+    events.push_back("start");
+    return {};
+  }
+  void submit(const modules::ProgramFrame& frame) override {
+    frames.push_back(frame);
+    events.push_back("frame:" + std::to_string(frame.deliverySequence));
+  }
+  void stopRecording() override { events.push_back("stop"); }
+  modules::OutputSession session() const override { return reported; }
+  std::vector<std::string> events;  // Task 8: submits and Stop barriers, in order
   std::vector<modules::ProgramFrame> frames;
   std::vector<modules::RecordingSessionRequest> requests;
+  modules::OutputSession reported;  // what the recorder says it wrote and lost (Task 8)
 };
 class BufferSender final : public modules::IOutputSender {
  public:
   modules::OutputSenderSession sync(const std::vector<std::string>& destinations,
-      const modules::ProgramFrame*, double, const std::vector<modules::OutputDestinationSettings>&,
-      const std::vector<float>*, int, int) override { last = destinations; ++calls; return {}; }
+      const modules::ProgramFrame* frame, double, const std::vector<modules::OutputDestinationSettings>&,
+      const std::vector<float>*, int, int) override {
+    last = destinations;
+    if (frame) retainedFrame = *frame;
+    ++calls;
+    return {};
+  }
   modules::OutputSenderSession fail(const std::string&, const std::string&, double) override { return {}; }
   modules::OutputSenderSession recover(const std::string&, double, const std::string&) override { return {}; }
   modules::OutputSenderSession session() const override { return {}; }
   std::vector<std::string> last;
+  std::optional<modules::ProgramFrame> retainedFrame;
   int calls = 0;
 };
 // #535 slice 3b: scheduled content time no longer reaches a media MODULE (the
@@ -525,6 +553,7 @@ TEST(ProgramBufferIntegration, MeasuredStageTwoEvidenceIsPublishedAndAnAbsentCel
   d.renderPassesSkippedNoInflightRefused = 2;
   d.renderPassesSkippedNoInflightGenerationChange = 3;
   d.scratchUploads = 11;
+  d.recordingPoolExhausted = 12;  // Stage 2 Task 8
   d.displayBusy = 4;
   d.displayExportBusy = 4;
   d.monitorReadBusy = 8;
@@ -550,6 +579,7 @@ TEST(ProgramBufferIntegration, MeasuredStageTwoEvidenceIsPublishedAndAnAbsentCel
   EXPECT_EQ(noInflight->getNumber("refused", -1), 2);
   EXPECT_EQ(noInflight->getNumber("generationChange", -1), 3);
   EXPECT_EQ(node->getNumber("scratchUploads", -1), 11);
+  EXPECT_EQ(node->getNumber("recordingPoolExhausted", -1), 12);
   EXPECT_EQ(node->getNumber("displayExportBusy", -1), 4);
   EXPECT_EQ(node->getNumber("monitorReadBusy", -1), 8);
   EXPECT_EQ(node->getNumber("displayExportTimeouts", -1), 1);
@@ -623,4 +653,682 @@ TEST(ProgramBufferIntegration, UnmeasuredTelemetryKeepsThePreviousNodeShape) {
   ASSERT_NE(buffer, nullptr);
   EXPECT_EQ(keysOf(*buffer), kPreTask7ProgramBufferKeys);
   EXPECT_EQ(buffer->getNumber("underruns", -1), 3);
+}
+
+// ---- macOS Stage 2 Task 7: the per-output ledger and honest nulls ----------
+namespace {
+struct LedgerRig {
+  std::unique_ptr<corevideo::core::MediaCore> core;
+  BufferedCompositor* buffer = nullptr;
+  BufferEncoder* encoder = nullptr;
+  BufferSender* sender = nullptr;
+};
+LedgerRig makeLedgerRig(bool telemetryMeasured) {
+  auto modules = corevideo::modules::createStubModules();
+  auto compositor = std::make_unique<BufferedCompositor>();
+  auto encoder = std::make_unique<BufferEncoder>();
+  LedgerRig rig;
+  rig.buffer = compositor.get();
+  rig.encoder = encoder.get();
+  rig.buffer->diagnostics.status = "running";
+  rig.buffer->diagnostics.telemetryMeasured = telemetryMeasured;
+  modules.compositor = std::move(compositor);
+  modules.encoder = std::move(encoder);
+  auto sender = std::make_unique<BufferSender>();
+  rig.sender = sender.get();
+  modules.outputSender = std::move(sender);
+  rig.core = std::make_unique<corevideo::core::MediaCore>(std::move(modules));
+  rig.core->enableAudioOutputWorker();
+  return rig;
+}
+void deliverThree(LedgerRig& rig) {
+  const std::int64_t timeline[] = {10'700'000, 10'866'666, 11'033'333};
+  std::mutex coreMutex;
+  for (std::int64_t s = 1; s <= 3; ++s) {
+    corevideo::modules::ProgramFrame packet;
+    packet.frameNumber = 40 + s;
+    packet.deliverySequence = s;
+    packet.recordingTakeId = 1;  // Task 8: composed for the first take
+    packet.timelineTimestamp100ns = timeline[s - 1];
+    rig.buffer->packets.push_back(packet);
+    rig.core->renderVideoOutputTick(coreMutex);
+  }
+}
+void startRecording(LedgerRig& rig) {
+  (void)rig.core->applyCommand(corevideo::rpc::Json::Object{
+      {"type", "start-recording-session"}, {"sessionId", "ledger-test"}});
+}
+const corevideo::rpc::Json* outputRow(const corevideo::rpc::Json& outputs, const std::string& id) {
+  for (const auto& row : outputs.asArray())
+    if (row.getString("id") == id) return &row;
+  return nullptr;
+}
+std::set<std::string> outputIds(const corevideo::rpc::Json& outputs) {
+  std::set<std::string> ids;
+  for (const auto& row : outputs.asArray()) ids.insert(row.getString("id"));
+  return ids;
+}
+const std::set<std::string> kOutputRowKeys{"id", "enabled", "eligible", "accepted", "completed", "missedDeadline",
+                                           "drops", "maxLatenessMs", "firstFailure", "lastSequence", "inFlight",
+                                           "completionEvidence"};
+const std::set<std::string> kDropKeys{"noPicture", "poolExhausted", "consumerQueueFull", "consumerNotReady",
+                                      "encoderBusy", "appendFailed", "pacerRejected", "retired"};
+}  // namespace
+
+// D3D11 (telemetry not measured): delivering frames with recording on adds no
+// key, and displayUnconsumed stays the number D3D11 measures.
+TEST(ProgramBufferIntegration, OutputsAreAbsentUnlessTelemetryIsMeasured) {
+  auto rig = makeLedgerRig(/*telemetryMeasured*/ false);
+  startRecording(rig);
+  deliverThree(rig);
+  ASSERT_EQ(rig.encoder->frames.size(), 3u);
+  const auto snapshot = rig.core->sessionState();
+  const auto* buffer = snapshot.get("programBuffer");
+  ASSERT_NE(buffer, nullptr);
+  EXPECT_EQ(buffer->get("outputs"), nullptr);
+  EXPECT_EQ(buffer->get("displayExported"), nullptr);
+  EXPECT_EQ(buffer->get("displayExportFailures"), nullptr);
+  EXPECT_EQ(keysOf(*buffer), kPreTask7ProgramBufferKeys);
+  ASSERT_NE(buffer->get("displayUnconsumed"), nullptr);
+  ASSERT_TRUE(buffer->get("displayUnconsumed")->isNumber());
+  EXPECT_EQ(buffer->getNumber("displayUnconsumed", -1), 0);
+  for (const auto* key : {"prepared", "lastPreparationMs", "maxPreparationMs", "lastQueueWaitMs", "maxQueueWaitMs"}) {
+    ASSERT_NE(buffer->get(key), nullptr) << key;
+    EXPECT_TRUE(buffer->get(key)->isNumber()) << key;
+  }
+}
+
+// Metal (telemetry measured): the recording row counts the frames the buffer
+// delivered and the encoder accepted; nothing unmeasured is published as 0.
+TEST(ProgramBufferIntegration, OutputsRowFollowsDeliveredFramesWhileRecording) {
+  auto rig = makeLedgerRig(/*telemetryMeasured*/ true);
+  auto& d = rig.buffer->diagnostics;
+  d.displayUnconsumedMeasured = false;
+  d.preparationMeasured = false;
+  d.queueWaitMeasured = false;
+  d.delivered = 3;
+  d.displayOffered = 3;
+  d.displayExported = 2;
+  d.displayBusy = 1;
+  d.displayExportFailures = 0;
+  startRecording(rig);
+  deliverThree(rig);
+  ASSERT_EQ(rig.encoder->frames.size(), 3u);
+  const auto snapshot = rig.core->sessionState();
+  const auto* buffer = snapshot.get("programBuffer");
+  ASSERT_NE(buffer, nullptr);
+  for (const auto& key : kPreTask7ProgramBufferKeys) EXPECT_NE(buffer->get(key), nullptr) << key;
+  ASSERT_NE(buffer->get("displayUnconsumed"), nullptr);
+  EXPECT_TRUE(buffer->get("displayUnconsumed")->isNull()) << "Metal cannot see the shell consume: null, never 0";
+  // Review round 2 (D): the flag is published explicitly, so a judge never infers it.
+  ASSERT_NE(buffer->get("displayUnconsumedMeasured"), nullptr);
+  ASSERT_TRUE(buffer->get("displayUnconsumedMeasured")->isBool());
+  EXPECT_FALSE(buffer->get("displayUnconsumedMeasured")->asBool(true));
+  for (const auto* key : {"prepared", "lastPreparationMs", "maxPreparationMs", "lastQueueWaitMs", "maxQueueWaitMs"}) {
+    ASSERT_NE(buffer->get(key), nullptr) << key;
+    EXPECT_TRUE(buffer->get(key)->isNull()) << key;
+  }
+  EXPECT_EQ(buffer->getNumber("displayExported", -1), 2);
+  EXPECT_EQ(buffer->getNumber("displayExportFailures", -1), 0);
+  const auto* outputs = buffer->get("outputs");
+  ASSERT_NE(outputs, nullptr);
+  ASSERT_TRUE(outputs->isArray());
+  EXPECT_EQ(outputIds(*outputs), (std::set<std::string>{"recording", "display", "multiviewPgm"}));
+  const auto* recording = outputRow(*outputs, "recording");
+  ASSERT_NE(recording, nullptr);
+  EXPECT_EQ(keysOf(*recording), kOutputRowKeys);
+  EXPECT_TRUE(recording->get("enabled")->asBool(false));
+  EXPECT_EQ(recording->getNumber("eligible", -1), 3);
+  EXPECT_EQ(recording->getNumber("accepted", -1), 3);
+  EXPECT_EQ(recording->getNumber("lastSequence", -1), 3);
+  ASSERT_NE(recording->get("completed"), nullptr);
+  EXPECT_TRUE(recording->get("completed")->isNull());
+  ASSERT_NE(recording->get("inFlight"), nullptr);
+  EXPECT_TRUE(recording->get("inFlight")->isNull());
+  EXPECT_EQ(recording->getString("completionEvidence"), "unverified");
+  ASSERT_NE(recording->get("maxLatenessMs"), nullptr);
+  EXPECT_TRUE(recording->get("maxLatenessMs")->isNumber()) << "three accepted frames: lateness was measured";
+  const auto* drops = recording->get("drops");
+  ASSERT_NE(drops, nullptr);
+  EXPECT_EQ(keysOf(*drops), kDropKeys);
+  for (const auto& key : kDropKeys) EXPECT_EQ(drops->getNumber(key, -1), 0) << key;
+  // The display row: delivered slots, completed exports, busy exports.
+  const auto* display = outputRow(*outputs, "display");
+  ASSERT_NE(display, nullptr);
+  EXPECT_EQ(keysOf(*display), kOutputRowKeys);
+  EXPECT_EQ(display->getNumber("eligible", -1), 3);
+  EXPECT_EQ(display->getNumber("completed", -1), 2);
+  EXPECT_EQ(display->get("drops")->getNumber("consumerNotReady", -1), 1);
+  EXPECT_EQ(display->getString("completionEvidence"), "export-complete");
+  EXPECT_EQ(display->getNumber("inFlight", -1), 0);
+  // The PGM cell has no per-slot counts yet: every count is null, never 0.
+  const auto* pgm = outputRow(*outputs, "multiviewPgm");
+  ASSERT_NE(pgm, nullptr);
+  EXPECT_EQ(keysOf(*pgm), kOutputRowKeys);
+  ASSERT_NE(pgm->get("enabled"), nullptr);
+  EXPECT_FALSE(pgm->get("enabled")->asBool(true)) << "no multiview pass drew the cell: it is not claimed sampled";
+  for (const auto* key : {"eligible", "accepted", "completed", "missedDeadline", "lastSequence", "inFlight", "maxLatenessMs"}) {
+    ASSERT_NE(pgm->get(key), nullptr) << key;
+    EXPECT_TRUE(pgm->get(key)->isNull()) << key;
+  }
+  EXPECT_EQ(pgm->getString("completionEvidence"), "unverified");
+  EXPECT_FALSE(buffer->get("displayPresentationVerified")->asBool(true));
+}
+
+// Stage 2 Task 8: on the buffered Metal path (frames carry a programTick) the
+// recording row's completion is the recorder's own append count, and every loss
+// lands on the row once, under one reason, with the first lost frame's sequence.
+// A slot the recording pool refused is counted poolExhausted and never enters the
+// recorder's queue (review round 1, fix 3: it cannot also be a queue drop).
+// Queue drops from before this take are not this take's. Production path:
+// renderVideoOutputTick -> encoder->session() -> sessionState.
+TEST(ProgramBufferIntegration, TheRecordingRowCompletesFromTheRecordersOwnCounts) {
+  auto rig = makeLedgerRig(/*telemetryMeasured*/ true);
+  auto& r = rig.encoder->reported;
+  r.recordingVideoFrameCount = 2;
+  r.recordingDroppedNoPicture = 1;
+  r.recordingFirstNoPictureSequence = 2;
+  r.encoderQueueDroppedVideoFrames = 5;  // an earlier take's queue losses
+  startRecording(rig);
+  std::mutex coreMutex;
+  // Deadlines a second ahead of the steady clock, so no accept is late and the
+  // first failure is decided by the losses alone.
+  const std::int64_t base100ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                     std::chrono::steady_clock::now().time_since_epoch()).count() / 100 + 10'000'000;
+  for (std::int64_t s = 1; s <= 4; ++s) {
+    corevideo::modules::ProgramFrame packet;
+    packet.frameNumber = 40 + s;
+    packet.programTick = 40 + s;
+    packet.deliverySequence = s;
+    packet.recordingTakeId = 1;
+    packet.timelineTimestamp100ns = base100ns + (s - 1) * 166'667;
+    packet.recordingDerivativeRefused = s == 3;
+    rig.buffer->packets.push_back(packet);
+    rig.core->renderVideoOutputTick(coreMutex);
+  }
+  ASSERT_EQ(rig.encoder->frames.size(), 3u) << "the refused slot never enters the recorder's queue";
+  const auto snapshot = rig.core->sessionState();
+  const auto* recording = outputRow(*snapshot.get("programBuffer")->get("outputs"), "recording");
+  ASSERT_NE(recording, nullptr);
+  EXPECT_EQ(recording->getNumber("eligible", -1), 4);
+  EXPECT_EQ(recording->getNumber("accepted", -1), 3);
+  ASSERT_TRUE(recording->get("completed")->isNumber());
+  EXPECT_EQ(recording->getNumber("completed", -1), 2);
+  EXPECT_EQ(recording->getString("completionEvidence"), "writer-append");
+  const auto* drops = recording->get("drops");
+  EXPECT_EQ(drops->getNumber("noPicture", -1), 1);
+  EXPECT_EQ(drops->getNumber("poolExhausted", -1), 1);
+  EXPECT_EQ(drops->getNumber("consumerQueueFull", -1), 0) << "the earlier take's queue drops are not this session's";
+  EXPECT_EQ(drops->getNumber("consumerNotReady", -1), 0);
+  EXPECT_EQ(drops->getNumber("appendFailed", -1), 0);
+  EXPECT_EQ(recording->getNumber("inFlight", -1), 0) << "4 eligible = 2 completed + 2 lost";
+  const auto* first = recording->get("firstFailure");
+  ASSERT_NE(first, nullptr);
+  ASSERT_TRUE(first->isObject());
+  EXPECT_EQ(first->getNumber("sequence", -1), 2);
+  EXPECT_EQ(first->getString("reason"), "noPicture");
+}
+
+// Review round 1, fix 3: one frame, one reason. A slot the pool refused while the
+// recorder's queue is also shedding is poolExhausted only: it never reaches the
+// queue, so the queue's drops are other frames (here: none of the refused ones).
+TEST(ProgramBufferIntegration, APoolRefusedSlotIsNeverAlsoAQueueDrop) {
+  auto rig = makeLedgerRig(/*telemetryMeasured*/ true);
+  startRecording(rig);
+  std::mutex coreMutex;
+  const std::int64_t base100ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                     std::chrono::steady_clock::now().time_since_epoch()).count() / 100 + 10'000'000;
+  for (std::int64_t s = 1; s <= 6; ++s) {
+    corevideo::modules::ProgramFrame packet;
+    packet.frameNumber = packet.programTick = 10 + s;
+    packet.deliverySequence = s;
+    packet.recordingTakeId = 1;
+    packet.timelineTimestamp100ns = base100ns + (s - 1) * 166'667;
+    packet.recordingDerivativeRefused = s >= 3;  // a stalled writer: the pool runs dry
+    rig.buffer->packets.push_back(packet);
+    rig.core->renderVideoOutputTick(coreMutex);
+  }
+  for (const auto& submitted : rig.encoder->frames)
+    EXPECT_FALSE(submitted.recordingDerivativeRefused) << "a refused slot reached the queue: it could be counted twice";
+  const auto snapshot = rig.core->sessionState();
+  const auto* recording = outputRow(*snapshot.get("programBuffer")->get("outputs"), "recording");
+  ASSERT_NE(recording, nullptr);
+  EXPECT_EQ(recording->get("drops")->getNumber("poolExhausted", -1), 4);
+  EXPECT_EQ(recording->getNumber("accepted", -1), 2);
+}
+
+namespace {
+// A Metal-shaped rig: renders stamp the take, delivered later (depth 3).
+struct TakeRig {
+  LedgerRig rig;
+  std::mutex coreMutex;
+  std::int64_t sequence = 0;
+  std::int64_t base100ns = 0;
+  explicit TakeRig() : rig(makeLedgerRig(/*telemetryMeasured*/ true)) {
+    rig.buffer->stampsTakes = true;
+    rig.core->setVideoOutputTickRunning(true);  // the worker that drains a take's Stop
+    base100ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                    std::chrono::steady_clock::now().time_since_epoch()).count() / 100 + 10'000'000;
+  }
+  ~TakeRig() { rig.core->setVideoOutputTickRunning(false); }
+  void render(int n) { for (int i = 0; i < n; ++i) rig.core->renderDisplayTick(); }
+  // Deliver the oldest composed slot (in composition order) to the output thread.
+  void deliver(int n = 1) {
+    for (int i = 0; i < n; ++i) {
+      ASSERT_FALSE(rig.buffer->rendered.empty());
+      auto packet = rig.buffer->rendered.front();
+      rig.buffer->rendered.pop_front();
+      packet.deliverySequence = ++sequence;
+      packet.timelineTimestamp100ns = base100ns + sequence * 166'667;
+      rig.buffer->packets.push_back(packet);
+      rig.core->renderVideoOutputTick(coreMutex);
+    }
+  }
+  int stops() const {
+    return static_cast<int>(std::count(rig.encoder->events.begin(), rig.encoder->events.end(), "stop"));
+  }
+  corevideo::rpc::Json row() {
+    const auto snapshot = rig.core->sessionState();
+    const auto* found = outputRow(*snapshot.get("programBuffer")->get("outputs"), "recording");
+    return found ? *found : corevideo::rpc::Json(nullptr);
+  }
+  std::int64_t defects() {
+    return static_cast<std::int64_t>(rig.core->sessionState().get("programBuffer")->get("outputLedgerDefects")
+                                         ->getNumber("inFlightNegative", -1));
+  }
+};
+}  // namespace
+
+// Review round 1 (Ruling A, spec 6.6; fix 1; fix 4b). A slot belongs to a take by
+// COMPOSITION. Three Start/Stop takes in one process:
+// - head: slots composed before Start and delivered after it are not the take's
+//   (not eligible, not submitted, no noPicture);
+// - tail: Stop's barrier is enqueued only after the last slot composed before
+//   Stop was delivered and submitted, so the file ends with it and no slot of the
+//   take is refused as late media;
+// - each take is its own row session (new bases), which closes once the writer
+//   reports the take terminal: completed never exceeds accepted, inFlight 0.
+TEST(ProgramBufferIntegration, EachTakeIsTheSlotsComposedForItFromStartThroughItsDrainedStop) {
+  TakeRig t;
+  auto& r = t.rig.encoder->reported;
+  for (int take = 1; take <= 3; ++take) {
+    t.render(3);  // composed before Start: the take's head is NOT these
+    r = corevideo::modules::OutputSession{};
+    r.lifecycle = corevideo::contracts::OutputLifecycle{"take", true, "requested", "unknown", false, std::nullopt};
+    (void)t.rig.core->applyCommand(corevideo::rpc::Json::Object{
+        {"type", "start-recording-session"}, {"sessionId", "take-" + std::to_string(take)}});
+    const auto submittedBefore = t.rig.encoder->frames.size();
+    t.deliver(3);
+    EXPECT_EQ(t.rig.encoder->frames.size(), submittedBefore) << "a slot composed before Start was submitted";
+    r.lifecycle->state = "producing";
+    t.render(4);  // the take: 4 stamped slots
+    t.deliver(2);
+    const int stopsBefore = t.stops();
+    (void)t.rig.core->applyCommand(corevideo::rpc::Json::Object{{"type", "stop-recording-session"}, {"reason", "t"}});
+    EXPECT_EQ(t.stops(), stopsBefore) << "the barrier went in before the take's last composed slot was delivered";
+    t.render(2);  // composed after Stop: not the take's
+    t.deliver(2);  // the take's last two slots
+    EXPECT_EQ(t.stops(), stopsBefore + 1) << "the barrier follows the take's last slot at once";
+    ASSERT_GE(t.rig.encoder->events.size(), 2u);
+    EXPECT_EQ(t.rig.encoder->events.back(), "stop");
+    EXPECT_EQ(t.rig.encoder->events[t.rig.encoder->events.size() - 2], "frame:" + std::to_string(t.sequence))
+        << "the take's last slot is submitted, then the barrier";
+    t.deliver(2);  // after Stop: not submitted, not counted
+    EXPECT_EQ(t.rig.encoder->frames.size(), submittedBefore + 4);
+    // The writer finishes the take's four frames and completes.
+    r.recordingVideoFrameCount = 4;
+    r.lifecycle->state = "completed";
+    t.render(1);
+    t.deliver(1);
+    const auto row = t.row();
+    ASSERT_TRUE(row.isObject());
+    EXPECT_FALSE(row.get("enabled")->asBool(true)) << "a terminal take's row closes";
+    EXPECT_EQ(row.getNumber("eligible", -1), 4) << "exactly the slots composed for the take";
+    EXPECT_EQ(row.getNumber("accepted", -1), 4);
+    EXPECT_EQ(row.getNumber("completed", -1), 4);
+    EXPECT_LE(row.getNumber("completed", -1), row.getNumber("accepted", -1));
+    EXPECT_EQ(row.get("drops")->getNumber("noPicture", -1), 0) << "the head is not counted";
+    EXPECT_EQ(row.get("drops")->getNumber("retired", -1), 0);
+    EXPECT_EQ(row.getNumber("inFlight", -1), 0);
+    EXPECT_EQ(t.defects(), 0);
+  }
+  EXPECT_EQ(t.stops(), 3);
+}
+
+// Review round 1 (Ruling A, the bound): when the take's last composed slot never
+// arrives, the barrier goes in after depth + 2 periods, and a slot of the take
+// delivered later is counted `retired` (never submitted, never silent).
+TEST(ProgramBufferIntegration, ATakesStopDrainIsBoundedAndALateSlotIsRetired) {
+  TakeRig t;
+  auto& r = t.rig.encoder->reported;
+  r.lifecycle = corevideo::contracts::OutputLifecycle{"take", true, "producing", "ok", false, std::nullopt};
+  startRecording(t.rig);
+  t.render(3);
+  t.deliver(1);
+  (void)t.rig.core->applyCommand(corevideo::rpc::Json::Object{{"type", "stop-recording-session"}, {"reason", "t"}});
+  EXPECT_EQ(t.stops(), 0);
+  // Nothing more is delivered for longer than (3 + 2) periods = 83.3 ms.
+  std::this_thread::sleep_for(std::chrono::milliseconds(150));
+  t.rig.core->renderVideoOutputTick(t.coreMutex);  // no packet: the bound
+  EXPECT_EQ(t.stops(), 1) << "the drain waited past depth + 2 periods";
+  const auto submitted = t.rig.encoder->frames.size();
+  t.deliver(1);  // a slot of the take, after its barrier
+  EXPECT_EQ(t.rig.encoder->frames.size(), submitted) << "a late slot was handed to a stopped take";
+  const auto row = t.row();
+  ASSERT_TRUE(row.isObject());
+  EXPECT_EQ(row.getNumber("eligible", -1), 3);
+  EXPECT_EQ(row.get("drops")->getNumber("retired", -1), 2);
+}
+
+// The desired-state channel can repeat Stop while the Program buffer is stalled.
+// Its first deadline still applies. Final writer evidence can arrive while the
+// compositor has no more frames to deliver.
+TEST(ProgramBufferIntegration, RepeatedStopKeepsItsDeadlineAndTerminalCountsWithoutAnotherFrame) {
+  TakeRig t;
+  auto& r = t.rig.encoder->reported;
+  r.lifecycle = corevideo::contracts::OutputLifecycle{"take", true, "producing", "ok", false, std::nullopt};
+  startRecording(t.rig);
+  t.render(2);
+  t.deliver(1);
+  const auto stop = corevideo::rpc::Json::Object{{"type", "stop-recording-session"}};
+  (void)t.rig.core->applyCommand(stop);
+  std::this_thread::sleep_for(std::chrono::milliseconds(150));
+  (void)t.rig.core->applyCommand(stop);
+  t.rig.core->renderVideoOutputTick(t.coreMutex);
+  EXPECT_EQ(t.stops(), 1) << "a repeated Stop restarted the first drain deadline";
+
+  r.recordingVideoFrameCount = 1;
+  r.lifecycle->state = "completed";
+  t.rig.core->renderVideoOutputTick(t.coreMutex);
+  const auto row = t.row();
+  ASSERT_TRUE(row.isObject());
+  EXPECT_FALSE(row.get("enabled")->asBool(true));
+  EXPECT_EQ(row.getNumber("completed", -1), 1);
+  EXPECT_EQ(row.getNumber("inFlight", -1), 0);
+}
+
+TEST(ProgramBufferIntegration, ImmediateStartWaitsForThePreviousTailAndTerminalWriter) {
+  TakeRig t;
+  auto& writer = *t.rig.encoder;
+  writer.reported.lifecycle = corevideo::contracts::OutputLifecycle{"A", true, "producing", "ok", false, std::nullopt};
+  startRecording(t.rig);
+  t.render(3);
+  t.deliver(1);
+  const auto stop = corevideo::rpc::Json::Object{{"type", "stop-recording-session"}};
+  (void)t.rig.core->applyCommand(stop);
+  const auto next = corevideo::rpc::Json::Object{{"type", "start-recording-session"}, {"sessionId", "B"}};
+  (void)t.rig.core->applyCommand(next);
+  (void)t.rig.core->applyCommand(next);
+  EXPECT_EQ(t.stops(), 0);
+  t.deliver(2);
+  EXPECT_EQ(writer.frames.size(), 3u);
+  ASSERT_EQ(writer.events.back(), "stop");
+  EXPECT_EQ(std::count(writer.events.begin(), writer.events.end(), "start"), 1);
+  writer.reported.recordingVideoFrameCount = 3;
+  writer.reported.lifecycle->state = "completed";
+  for (int tick = 0; tick < 3; ++tick) t.rig.core->renderVideoOutputTick(t.coreMutex);
+  EXPECT_EQ(std::count(writer.events.begin(), writer.events.end(), "start"), 2);
+  writer.reported.recordingVideoFrameCount = 0;
+  writer.reported.lifecycle->state = "producing";
+  t.render(1);
+  t.deliver();
+  ASSERT_EQ(writer.frames.size(), 4u);
+  EXPECT_EQ(writer.frames.back().recordingTakeId, 2u);
+  EXPECT_EQ(t.row().getNumber("eligible", -1), 1);
+  EXPECT_EQ(t.stops(), 1);
+}
+
+TEST(ProgramBufferIntegration, TimeoutRetiresTheUndeliveredTailOnceEvenAfterFinalization) {
+  TakeRig t;
+  auto& r = t.rig.encoder->reported;
+  r.lifecycle = corevideo::contracts::OutputLifecycle{"A", true, "producing", "ok", false, std::nullopt};
+  startRecording(t.rig);
+  t.render(3);
+  t.deliver(1);
+  (void)t.rig.core->applyCommand(corevideo::rpc::Json::Object{{"type", "stop-recording-session"}});
+  std::this_thread::sleep_for(std::chrono::milliseconds(150));
+  t.rig.core->renderVideoOutputTick(t.coreMutex);
+  r.recordingVideoFrameCount = 1;
+  r.lifecycle->state = "completed";
+  t.rig.core->renderVideoOutputTick(t.coreMutex);
+  auto row = t.row();
+  EXPECT_FALSE(row.get("enabled")->asBool(true));
+  EXPECT_EQ(row.getNumber("eligible", -1), 3);
+  EXPECT_EQ(row.get("drops")->getNumber("retired", -1), 2);
+  t.deliver(2);
+  row = t.row();
+  EXPECT_EQ(row.getNumber("eligible", -1), 3);
+  EXPECT_EQ(row.get("drops")->getNumber("retired", -1), 2);
+  EXPECT_EQ(row.getNumber("inFlight", -1), 0);
+  EXPECT_EQ(t.rig.encoder->frames.size(), 1u);
+}
+
+TEST(ProgramBufferIntegration, StopOrShutdownCancelsAQueuedNextTake) {
+  for (bool shutdown : {false, true}) {
+    TakeRig t;
+    auto& r = t.rig.encoder->reported;
+    r.lifecycle = corevideo::contracts::OutputLifecycle{"A", true, "producing", "ok", false, std::nullopt};
+    startRecording(t.rig);
+    t.render(2);
+    t.deliver(1);
+    const auto stop = corevideo::rpc::Json::Object{{"type", "stop-recording-session"}};
+    (void)t.rig.core->applyCommand(stop);
+    (void)t.rig.core->applyCommand(corevideo::rpc::Json::Object{{"type", "start-recording-session"}, {"sessionId", "B"}});
+    if (shutdown) t.rig.core->setVideoOutputTickRunning(false);
+    else (void)t.rig.core->applyCommand(stop);
+    t.deliver(1);
+    r.lifecycle->state = "completed";
+    for (int tick = 0; tick < 3; ++tick) t.rig.core->renderVideoOutputTick(t.coreMutex);
+    EXPECT_EQ(std::count(t.rig.encoder->events.begin(), t.rig.encoder->events.end(), "start"), 1);
+    EXPECT_EQ(t.stops(), 1);
+  }
+}
+
+TEST(ProgramBufferIntegration, FailedAsyncWriterRefusesAStampedHandoffOnItsOwnRow) {
+  auto modules = corevideo::modules::createStubModules();
+  auto compositor = std::make_unique<BufferedCompositor>();
+  compositor->diagnostics.telemetryMeasured = true;
+  compositor->stampsTakes = true;
+  auto* buffer = compositor.get();
+  modules.compositor = std::move(compositor);
+  auto writer = std::make_unique<BufferEncoder>();
+  writer->reported.recordingError = "recording writer could not open";
+  auto encoder = std::make_unique<corevideo::modules::AsyncEncoderSink>(std::move(writer));
+  auto* async = encoder.get();
+  modules.encoder = std::move(encoder);
+  corevideo::core::MediaCore core(std::move(modules));
+  core.enableAudioOutputWorker();
+  core.setVideoOutputTickRunning(true);
+  std::mutex mutex;
+  (void)core.applyCommand(corevideo::rpc::Json::Object{{"type", "start-recording-session"}, {"sessionId", "A"}});
+  ASSERT_TRUE(async->drainForTest(std::chrono::seconds(2)));
+  ASSERT_TRUE(async->session().lifecycle.has_value());
+  ASSERT_EQ(async->session().lifecycle->state, "failed");
+  core.renderDisplayTick();
+  auto packet = buffer->rendered.back();
+  packet.deliverySequence = 1;
+  buffer->packets.push_back(packet);
+  core.renderVideoOutputTick(mutex);
+  const auto snap = core.sessionState();
+  const auto* row = outputRow(*snap.get("programBuffer")->get("outputs"), "recording");
+  ASSERT_NE(row, nullptr);
+  EXPECT_EQ(row->getNumber("eligible", -1), 1);
+  EXPECT_EQ(row->getNumber("accepted", -1), 0);
+  EXPECT_EQ(row->get("drops")->getNumber("appendFailed", -1), 1);
+  EXPECT_EQ(row->getNumber("inFlight", -1), 0);
+  core.setVideoOutputTickRunning(false);
+}
+
+TEST(ProgramBufferIntegration, NetworkSenderCanRetainProgramWithoutPinningTheRecordingPicture) {
+  auto rig = makeLedgerRig(true);
+  (void)rig.core->applyCommand(corevideo::rpc::Json::Object{{"type", "start-program-output"},
+      {"destinations", corevideo::rpc::Json::Array{"rtmp", "recording"}}});
+  startRecording(rig);
+  modules::ProgramFrame packet;
+  packet.frameNumber = packet.programTick = 41;
+  packet.deliverySequence = packet.recordingTakeId = 1;
+  packet.recordingPixelBuffer = std::make_shared<int>(1);
+  packet.gpuOwner = std::make_shared<int>(2);
+  std::weak_ptr<const void> picture = packet.recordingPixelBuffer;
+  rig.buffer->packets.push_back(std::move(packet));
+  std::mutex mutex;
+  rig.core->renderVideoOutputTick(mutex);
+
+  ASSERT_EQ(rig.encoder->frames.size(), 1u);
+  ASSERT_NE(rig.encoder->frames.front().recordingPixelBuffer, nullptr);
+  EXPECT_EQ(rig.encoder->frames.front().recordingPixelBuffer, picture.lock());
+  ASSERT_TRUE(rig.sender->retainedFrame.has_value());
+  EXPECT_EQ(rig.sender->last, (std::vector<std::string>{"rtmp"}));
+  EXPECT_EQ(rig.sender->retainedFrame->frameNumber, 41);
+  EXPECT_EQ(rig.sender->retainedFrame->gpuOwner, rig.encoder->frames.front().gpuOwner);
+  EXPECT_EQ(rig.sender->retainedFrame->recordingPixelBuffer, nullptr)
+      << "a queued network frame retained the recorder's pool lease";
+  rig.encoder->frames.clear();
+  EXPECT_TRUE(picture.expired()) << "the sender copy outlived the final recording reference";
+}
+
+// No recording and no destination: only the two always-present rows.
+TEST(ProgramBufferIntegration, ADisabledOutputHasNoRow) {
+  auto rig = makeLedgerRig(/*telemetryMeasured*/ true);
+  deliverThree(rig);
+  const auto snapshot = rig.core->sessionState();
+  const auto* outputs = snapshot.get("programBuffer")->get("outputs");
+  ASSERT_NE(outputs, nullptr);
+  EXPECT_EQ(outputIds(*outputs), (std::set<std::string>{"display", "multiviewPgm"}));
+}
+
+// A network destination gets its row; frames handed to the sender count as accepted.
+TEST(ProgramBufferIntegration, AStreamDestinationGetsItsRowAndCountsSyncedFrames) {
+  auto rig = makeLedgerRig(/*telemetryMeasured*/ true);
+  (void)rig.core->applyCommand(corevideo::rpc::Json::Object{{"type", "start-program-output"},
+      {"destinations", corevideo::rpc::Json::Array{"rtmp"}}});
+  deliverThree(rig);
+  const auto snapshot = rig.core->sessionState();
+  const auto* outputs = snapshot.get("programBuffer")->get("outputs");
+  ASSERT_NE(outputs, nullptr);
+  EXPECT_EQ(outputIds(*outputs), (std::set<std::string>{"rtmp", "display", "multiviewPgm"}));
+  const auto* rtmp = outputRow(*outputs, "rtmp");
+  ASSERT_NE(rtmp, nullptr);
+  EXPECT_EQ(rtmp->getNumber("eligible", -1), 3);
+  EXPECT_EQ(rtmp->getNumber("accepted", -1), 3);
+  EXPECT_EQ(rtmp->getNumber("lastSequence", -1), 3);
+}
+
+// ---- Task 7 review round 1 ----------------------------------------------------
+namespace {
+class ThrowingEncoder final : public modules::IEncoderSink {
+ public:
+  void configureRecording(const modules::RecordingSessionRequest&) override {}
+  modules::OutputSession start(const std::vector<std::string>&, const std::vector<std::string>&) override { return {}; }
+  void submit(const modules::ProgramFrame&) override { throw std::runtime_error("encoder submit failed"); }
+  modules::OutputSession session() const override { return {}; }
+};
+const corevideo::rpc::Json* displayRowOf(const corevideo::rpc::Json& snapshot) {
+  const auto* outputs = snapshot.get("programBuffer")->get("outputs");
+  return outputs ? outputRow(*outputs, "display") : nullptr;
+}
+}  // namespace
+
+// I1: an export abandoned when its generation stops (every resize retires one)
+// is counted once as `retired`, so the display row reconciles across a resize:
+// eligible (slots offered to the export) = completed + drops + inFlight, and
+// inFlight returns to 0. Numbers are a resize with one copy pending: generation
+// 1 offered 2 (1 exported, 1 abandoned at its stop), generation 2 offered 4 (4
+// exported), summed by the adapter.
+TEST(ProgramBufferIntegration, TheDisplayRowReconcilesAnExportAbandonedByAResize) {
+  auto rig = makeLedgerRig(/*telemetryMeasured*/ true);
+  auto& d = rig.buffer->diagnostics;
+  d.delivered = 6;
+  d.displayOffered = 6;
+  d.displayExported = 5;
+  d.displayExportAbandoned = 1;
+  const auto snapshot = rig.core->sessionState();
+  const auto* display = displayRowOf(snapshot);
+  ASSERT_NE(display, nullptr);
+  EXPECT_EQ(display->getNumber("eligible", -1), 6);
+  EXPECT_EQ(display->getNumber("completed", -1), 5);
+  EXPECT_EQ(display->get("drops")->getNumber("retired", -1), 1);
+  ASSERT_NE(display->get("inFlight"), nullptr);
+  ASSERT_TRUE(display->get("inFlight")->isNumber());
+  EXPECT_EQ(display->getNumber("inFlight", -1), 0);
+  const auto* defects = snapshot.get("programBuffer")->get("outputLedgerDefects");
+  ASSERT_NE(defects, nullptr);
+  EXPECT_EQ(defects->getNumber("inFlightNegative", -1), 0);
+}
+
+// I1: more settled than offered is a defect: inFlight is null (never a clamped
+// 0) and the defect is counted where a judge can see it.
+TEST(ProgramBufferIntegration, AMoreSettledThanOfferedDisplayRowIsACountedDefect) {
+  auto rig = makeLedgerRig(/*telemetryMeasured*/ true);
+  auto& d = rig.buffer->diagnostics;
+  d.displayOffered = 1;
+  d.displayExported = 1;
+  d.displayBusy = 1;
+  const auto snapshot = rig.core->sessionState();
+  const auto* display = displayRowOf(snapshot);
+  ASSERT_NE(display, nullptr);
+  ASSERT_NE(display->get("inFlight"), nullptr);
+  EXPECT_TRUE(display->get("inFlight")->isNull());
+  EXPECT_GE(snapshot.get("programBuffer")->get("outputLedgerDefects")->getNumber("inFlightNegative", -1), 1);
+}
+
+// M3: the PGM cell row is enabled only when the last multiview pass drew it
+// from a delivered slot.
+TEST(ProgramBufferIntegration, ThePgmCellRowIsEnabledOnlyWhileTheCellIsSampled) {
+  auto rig = makeLedgerRig(/*telemetryMeasured*/ true);
+  rig.buffer->diagnostics.pgmCellAgeMeasured = true;
+  const auto snapshot = rig.core->sessionState();
+  const auto* pgm = outputRow(*snapshot.get("programBuffer")->get("outputs"), "multiviewPgm");
+  ASSERT_NE(pgm, nullptr);
+  EXPECT_TRUE(pgm->get("enabled")->asBool(false));
+}
+
+// M5: an encoder submit that throws still settles the recording row's slot (one
+// appendFailed) and the exception propagates exactly as before.
+TEST(ProgramBufferIntegration, AThrowingEncoderSubmitIsCountedAndStillPropagates) {
+  auto modules = corevideo::modules::createStubModules();
+  auto compositor = std::make_unique<BufferedCompositor>();
+  auto* buffer = compositor.get();
+  buffer->diagnostics.status = "running";
+  buffer->diagnostics.telemetryMeasured = true;
+  modules.compositor = std::move(compositor);
+  modules.encoder = std::make_unique<ThrowingEncoder>();
+  modules.outputSender = std::make_unique<BufferSender>();
+  corevideo::core::MediaCore core(std::move(modules));
+  core.enableAudioOutputWorker();
+  (void)core.applyCommand(corevideo::rpc::Json::Object{
+      {"type", "start-recording-session"}, {"sessionId", "throwing"}});
+  corevideo::modules::ProgramFrame packet;
+  packet.frameNumber = 1; packet.deliverySequence = 1; packet.timelineTimestamp100ns = 10'700'000;
+  packet.recordingTakeId = 1;  // Task 8: composed for the first take
+  buffer->packets.push_back(packet);
+  std::mutex coreMutex;
+  bool threw = false;
+  try {
+    core.renderVideoOutputTick(coreMutex);
+  } catch (const std::runtime_error&) {
+    threw = true;
+  }
+  EXPECT_TRUE(threw) << "the encoder's exception propagates as before";
+  const auto snapshot = core.sessionState();
+  const auto* recording = outputRow(*snapshot.get("programBuffer")->get("outputs"), "recording");
+  ASSERT_NE(recording, nullptr);
+  EXPECT_EQ(recording->getNumber("eligible", -1), 1);
+  EXPECT_EQ(recording->getNumber("accepted", -1), 0);
+  EXPECT_EQ(recording->get("drops")->getNumber("appendFailed", -1), 1);
+}
+
+// M1 publish rule: an enabled output that has accepted nothing has no lateness.
+TEST(ProgramBufferIntegration, NoAcceptMeansNoLateness) {
+  auto rig = makeLedgerRig(/*telemetryMeasured*/ true);
+  (void)rig.core->applyCommand(corevideo::rpc::Json::Object{{"type", "start-program-output"},
+      {"destinations", corevideo::rpc::Json::Array{"srt"}}});
+  std::mutex coreMutex;
+  rig.core->renderVideoOutputTick(coreMutex);  // enables the row; no frame delivered
+  const auto snapshot = rig.core->sessionState();
+  const auto* srt = outputRow(*snapshot.get("programBuffer")->get("outputs"), "srt");
+  ASSERT_NE(srt, nullptr);
+  EXPECT_EQ(srt->getNumber("accepted", -1), 0);
+  ASSERT_NE(srt->get("maxLatenessMs"), nullptr);
+  EXPECT_TRUE(srt->get("maxLatenessMs")->isNull());
 }

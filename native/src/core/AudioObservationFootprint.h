@@ -47,7 +47,7 @@ inline std::size_t audioObservationBytes(const AudioOutputObservation& value) {
   bytes += observationExtraBytes(value.busTaps) + observationExtraBytes(value.meterChannels);
   const auto& e = value.encoder;
   for (const auto* field : {&e.recordingSessionDir, &e.recordingManifestPath, &e.encoderName,
-      &e.codec, &e.recordingSessionId, &e.recordingStatus, &e.recordingTargetFolder,
+      &e.codec, &e.recordingSessionId, &e.recordingLifecycleCommandSessionId, &e.recordingStatus, &e.recordingTargetFolder,
       &e.recordingFilenamePrefix, &e.recordingFormat, &e.recordingQuality, &e.recordingArtifactPath,
       &e.recordingContainerFormat, &e.recordingVideoCodec, &e.recordingAudioCodec,
       &e.recordingWarning, &e.recordingError, &e.programEncoderPath}) bytes += observationExtraBytes(*field);

@@ -207,5 +207,20 @@ TEST(AvfWriterFailFast, AStoppedWriterRefusesTheTailWithoutWaiting) {
   EXPECT_TRUE(probe.finalizeRefused) << "a cancelled writer is reported, never finishWriting'd";
   std::filesystem::remove_all(dir);
 }
+// Stage 2 Task 8 review round 1 (fix 5): once the writer has failed, its input
+// is never ready again, so a video append must be an append FAILURE decided at
+// once, never an 8 ms wait followed by a "not ready" drop (which would charge
+// every frame of a dead take to back-pressure and cost the writer thread 8 ms).
+TEST(AvfWriterFailFast, AStoppedWriterFailsAVideoAppendInsteadOfWaitingNotReady) {
+  const auto dir = std::filesystem::temp_directory_path() / "avf-failfast-video";
+  std::filesystem::remove_all(dir); std::filesystem::create_directories(dir);
+  const auto probe = probeStoppedWriterForTest((dir / "stopped.mp4").string());
+  ASSERT_TRUE(probe.setUp) << probe.setUpError;
+  EXPECT_TRUE(probe.pixelBufferAppendFailed) << "a pixel buffer append to a stopped writer is appendFailed";
+  EXPECT_FALSE(probe.pixelBufferAppendNotReady) << "a stopped writer was treated as back-pressure";
+  EXPECT_TRUE(probe.bgraAppendFailed);
+  EXPECT_FALSE(probe.bgraAppendNotReady);
+  std::filesystem::remove_all(dir);
+}
 }  // namespace
 #endif
