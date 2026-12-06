@@ -381,17 +381,29 @@ class ZoomEngineRuntime {
   // this source alignment unchanged. COREVIDEO_FRAME_SYNC=0 bypasses the reserve.
   struct FrameSyncQueue {
     std::deque<DecodedFrame> frames;
+#if defined(__APPLE__)
+    ZoomMacCameraPlayout cameraPlayout;
+#endif
   };
   std::map<std::string, FrameSyncQueue> frameSync_;
   bool frameSyncEnabled_ = true;
 
-  // Slot accounting for the ingest->render handoff (all touched under mutex_).
-  // published = fresh + overwritten, so the three numbers close the books on
-  // every decoded frame; starved counts render ticks that found no new frame.
+  void publishDecodedFrameLocked(const std::string& key, DecodedFrame incoming);
+  void retireDecodedFrameLocked(const std::string& key);
+  void clearDecodedFramesLocked();
+  long long pendingDecodedFramesLocked() const;
+
+  // Handoff accounting under mutex_. A held image only increments starved.
   long long slotPublished_ = 0;
-  long long slotOverwritten_ = 0;
+  long long slotQueueEvicted_ = 0;
+  long long slotCoalesced_ = 0;
+  long long slotReplaced_ = 0;
+  long long slotRetired_ = 0;
+  long long slotPendingAtStart_ = 0;
   long long slotFresh_ = 0;
   long long slotStarved_ = 0;
+  std::vector<double> handoffLatencySamples_;
+  std::chrono::steady_clock::time_point handoffWindowBegan_ = std::chrono::steady_clock::now();
 
   // Pending real PCM per participantId. The reader thread appends a chunk on
   // every engine audio event (snapshot-read from the per-source audio SHM

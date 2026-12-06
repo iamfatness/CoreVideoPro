@@ -256,6 +256,7 @@ Each template is a one-click apply: selecting it maps current participants into 
 ### P0-8: Recording + Streaming (YouTube, RTMP)
 
 - Local MP4 recording, 1080p, 30/60fps where hardware permits.
+- Mac release qualification target is eight 1080p60 sources with Program, Preview, multiview, and one local 1080p60 H.264 MP4 recording. The supported hardware floor depends on qualification on the lowest Mac we intend to support.
 - RTMP streaming with a YouTube preset (pre-filled ingest URL, stream key field) and a generic custom RTMP preset.
 - Hardware H.264 encoding: Windows (NVENC, Quick Sync, AMF), macOS (VideoToolbox).
 - Output health: bitrate, dropped frames, encoder load, network warning, disk-space warning.

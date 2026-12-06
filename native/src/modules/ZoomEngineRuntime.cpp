@@ -183,10 +183,9 @@ void ZoomEngineRuntime::applyJoinCredentialsFromPayload(const rpc::Json& payload
     state_.reset();
     initialized_ = false;
     mediaStarted_ = false;
-    latestDecodedFrames_.clear();
+    clearDecodedFramesLocked();
   isoArrivalQueues_.clear();
   isoRingReaders_.clear();
-    frameSync_.clear();
     pendingAudio_.clear();
     closeAudioStreamsLocked();
   closeVideoStreamsLocked();
@@ -239,8 +238,10 @@ rpc::Json ZoomEngineRuntime::join(const rpc::Json& payload, const std::function<
     // slide in its slot. Share generations cannot rule that out across a
     // fresh engine process (they restart), so the join drops share slots,
     // queues and stream registrations; the first Frame event re-registers.
-    std::erase_if(latestDecodedFrames_, [](const auto& entry) { return isZoomShareFrameKey(entry.first); });
-    std::erase_if(frameSync_, [](const auto& entry) { return isZoomShareFrameKey(entry.first); });
+    for (auto it = latestDecodedFrames_.begin(); it != latestDecodedFrames_.end();) {
+      const auto slot = it++;
+      if (isZoomShareFrameKey(slot->first)) retireDecodedFrameLocked(slot->first);
+    }
     std::erase_if(videoStreams_, [](const auto& entry) { return isZoomShareStream(entry.first); });
     restart = restartBeforeJoin_;
     lateJoinTruthGeneration_ = 0;  // a new join owns the warnings from here
@@ -411,10 +412,9 @@ rpc::Json ZoomEngineRuntime::leave() {
   // the resulting revision-zero snapshot and keeps stale participant strips.
   state_.apply({ZoomEngineEventKind::Left});
   mediaStarted_ = false;
-  latestDecodedFrames_.clear();
+  clearDecodedFramesLocked();
   isoArrivalQueues_.clear();
   isoRingReaders_.clear();
-  frameSync_.clear();
   pendingAudio_.clear();
   closeAudioStreamsLocked();
   closeVideoStreamsLocked();
@@ -689,8 +689,7 @@ rpc::Json ZoomEngineRuntime::syncSpine(const rpc::Json& payload, double elapsedM
       if (hasActiveVideoStream) {
         continue;
       }
-      latestDecodedFrames_.erase(key);
-      frameSync_.erase(key);
+      retireDecodedFrameLocked(key);
       // ISO queues and ring readers are keyed by the numeric participant id and
       // belong to the CAMERA; a share stream never feeds or resets them.
       if (!isZoomShareFrameKey(key)) {
@@ -857,6 +856,55 @@ void ZoomEngineRuntime::appendCpuVideoFrames(std::vector<VideoFrame>& destinatio
   }
 }
 
+void ZoomEngineRuntime::publishDecodedFrameLocked(const std::string& key, DecodedFrame incoming) {
+  DecodedFrame& decoded = latestDecodedFrames_[key];
+  ++slotPublished_;
+  if (frameSyncEnabled_) {
+    // Preserve source order throughout the reserve, including during recovery.
+    auto& sync = frameSync_[key];
+#if defined(__APPLE__)
+    if (!isZoomShareFrameKey(key)) {
+      const auto& previous = sync.frames.empty() ? decoded : sync.frames.back();
+      if (previous.sourceEpoch != incoming.sourceEpoch ||
+          previous.sourceGeneration != incoming.sourceGeneration) {
+        sync.cameraPlayout = {};
+      }
+      sync.cameraPlayout.observe(incoming.observedAt);
+    }
+#endif
+    slotQueueEvicted_ += pushZoomVideo(sync.frames, std::move(incoming));
+  } else {
+    if (decoded.i420 && !decoded.fetched) ++slotReplaced_;
+    decoded = std::move(incoming);
+  }
+}
+
+void ZoomEngineRuntime::retireDecodedFrameLocked(const std::string& key) {
+  if (const auto queue = frameSync_.find(key); queue != frameSync_.end()) {
+    slotRetired_ += queue->second.frames.size();
+    frameSync_.erase(queue);
+  }
+  if (const auto slot = latestDecodedFrames_.find(key); slot != latestDecodedFrames_.end()) {
+    if (slot->second.i420 && !slot->second.fetched) ++slotRetired_;
+    latestDecodedFrames_.erase(slot);
+  }
+}
+
+long long ZoomEngineRuntime::pendingDecodedFramesLocked() const {
+  long long pending = 0;
+  for (const auto& entry : frameSync_) pending += entry.second.frames.size();
+  for (const auto& entry : latestDecodedFrames_) {
+    if (entry.second.i420 && !entry.second.fetched) ++pending;
+  }
+  return pending;
+}
+
+void ZoomEngineRuntime::clearDecodedFramesLocked() {
+  slotRetired_ += pendingDecodedFramesLocked();
+  latestDecodedFrames_.clear();
+  frameSync_.clear();
+}
+
 std::vector<VideoFrame> ZoomEngineRuntime::latestDecodedVideoFrames(int64_t timestampMs) {
   ZoomHandoffCpuScope timing(profileVideoHandoff_, "latest-decoded");
   std::lock_guard<EngineMutex> lock(mutex_);
@@ -864,11 +912,8 @@ std::vector<VideoFrame> ZoomEngineRuntime::latestDecodedVideoFrames(int64_t time
   // INGEST -> RENDER HANDOFF LATENCY. This is called from the render thread, so
   // `now - observedAt` is exactly how long a decoded frame waited between the
   // ingest thread seeing it in shared memory and the compositor picking it up.
-  // Reported as a DISTRIBUTION, not a mean: a switcher is judged on its worst
-  // frames. The unmeasured head of the path (engine SHM write -> ingest thread
-  // observing it) is bounded above by the 8ms ingest poll interval.
-  static std::vector<double> s_samples;
-  static auto s_stamp = std::chrono::steady_clock::now();
+  // Report the age of each first fetch. The SHM write before observation is
+  // outside this measurement.
   const auto nowTp = std::chrono::steady_clock::now();
 
   std::vector<VideoFrame> frames;
@@ -876,7 +921,15 @@ std::vector<VideoFrame> ZoomEngineRuntime::latestDecodedVideoFrames(int64_t time
   for (auto& [participantId, decoded] : latestDecodedFrames_) {
     if (frameSyncEnabled_) {
       auto& sync = frameSync_[participantId];
-      slotOverwritten_ += takeDueZoomVideo(sync.frames, nowTp, decoded);
+      ZoomMacCameraPlayout* camera = nullptr;
+#if defined(__APPLE__)
+      if (!isZoomShareFrameKey(participantId) && (sync.frames.empty() ||
+          (sync.frames.front().sourceEpoch == sync.frames.back().sourceEpoch &&
+           sync.frames.front().sourceGeneration == sync.frames.back().sourceGeneration))) {
+        camera = &sync.cameraPlayout;
+      }
+#endif
+      slotCoalesced_ += takeDueZoomVideo(sync.frames, nowTp, decoded, camera);
     }
     if (!decoded.i420 || decoded.width <= 0 || decoded.height <= 0) {
       continue;
@@ -888,18 +941,8 @@ std::vector<VideoFrame> ZoomEngineRuntime::latestDecodedVideoFrames(int64_t time
     } else {
       ++slotFresh_;
       decoded.fetched = true;
-    }
-    // Sample each frame EXACTLY ONCE, on the first fetch after it was published.
-    // latestDecodedFrames_ holds the latest frame per participant and re-serves it
-    // on ticks where nothing new arrived, so sampling every fetch measures how
-    // stale the held frame is, not how long a new frame waited — which inflates
-    // the tail with frames that were already on screen.
-    static std::map<std::string, std::int64_t> s_lastSampled;
-    if (decoded.observedAt.time_since_epoch().count() != 0) {
-      auto& lastId = s_lastSampled[participantId];
-      if (lastId != decoded.frameId) {
-        lastId = decoded.frameId;
-        s_samples.push_back(
+      if (decoded.observedAt != std::chrono::steady_clock::time_point{}) {
+        handoffLatencySamples_.push_back(
             std::chrono::duration<double, std::milli>(nowTp - decoded.observedAt).count());
       }
     }
@@ -922,32 +965,39 @@ std::vector<VideoFrame> ZoomEngineRuntime::latestDecodedVideoFrames(int64_t time
     frames.push_back(std::move(frame));
   }
 
-  const double windowSec = std::chrono::duration<double>(nowTp - s_stamp).count();
-  if (windowSec >= 2.0 && !s_samples.empty()) {
-    std::sort(s_samples.begin(), s_samples.end());
-    const auto at = [&](double q) {
-      const auto idx = static_cast<std::size_t>(q * (s_samples.size() - 1));
-      return s_samples[idx];
-    };
-    ::corevideo::core::nativeVerboseLogf("[zoom-latency] ingest->render p50=%.1fms p99=%.1fms max=%.1fms "
-                 "(n=%zu, +<=2ms upstream poll)\n",
-                 at(0.50), at(0.99), s_samples.back(), s_samples.size());
-    // Where every decoded frame went. published = fresh + overwritten (+ one
-    // in-flight per source); starved = render ticks that re-served a frame the
-    // compositor already had. Overwritten is the only true motion loss.
-    ::corevideo::core::nativeVerboseLogf("[zoom-slot] published=%lld fresh=%lld overwritten=%lld (%.1f%%) "
-                 "starved=%lld over %.2fs\n",
-                 slotPublished_, slotFresh_, slotOverwritten_,
-                 slotPublished_ > 0 ? 100.0 * slotOverwritten_ / slotPublished_ : 0.0,
-                 slotStarved_, windowSec);
+  const double windowSec = std::chrono::duration<double>(nowTp - handoffWindowBegan_).count();
+  if (windowSec >= 2.0 || handoffLatencySamples_.size() > 20000) {
+    auto& samples = handoffLatencySamples_;
+    if (!samples.empty()) {
+      std::sort(samples.begin(), samples.end());
+      const auto at = [&](double q) {
+        return samples[static_cast<std::size_t>(q * (samples.size() - 1))];
+      };
+      ::corevideo::core::nativeVerboseLogf("[zoom-latency] ingest->render p50=%.1fms p99=%.1fms max=%.1fms "
+                   "(n=%zu, +<=2ms upstream poll)\n",
+                   at(0.50), at(0.99), samples.back(), samples.size());
+    }
+    const auto pending = pendingDecodedFramesLocked();
+    if (slotPublished_ || slotFresh_ || slotStarved_ || slotRetired_ || pending || slotPendingAtStart_) {
+      const auto overwritten = slotQueueEvicted_ + slotCoalesced_ + slotReplaced_;
+      ::corevideo::core::nativeVerboseLogf("[zoom-slot] published=%lld fresh=%lld overwritten=%lld (%.1f%%) "
+                   "starved=%lld over %.2fs evicted=%lld coalesced=%lld replaced=%lld retired=%lld "
+                   "pending_start=%lld pending_end=%lld\n",
+                   slotPublished_, slotFresh_, overwritten,
+                   slotPublished_ > 0 ? 100.0 * overwritten / slotPublished_ : 0.0,
+                   slotStarved_, windowSec, slotQueueEvicted_, slotCoalesced_, slotReplaced_,
+                   slotRetired_, slotPendingAtStart_, pending);
+    }
     slotPublished_ = 0;
-    slotOverwritten_ = 0;
+    slotQueueEvicted_ = 0;
+    slotCoalesced_ = 0;
+    slotReplaced_ = 0;
+    slotRetired_ = 0;
+    slotPendingAtStart_ = pending;
     slotFresh_ = 0;
     slotStarved_ = 0;
-    s_samples.clear();
-    s_stamp = nowTp;
-  } else if (s_samples.size() > 20000) {
-    s_samples.clear();  // never let the sample buffer grow unbounded
+    samples.clear();
+    handoffWindowBegan_ = nowTp;
   }
   return frames;
 }
@@ -1079,10 +1129,9 @@ void ZoomEngineRuntime::reportEngineLossLocked(const std::string& message) {
   initialized_ = false;
   mediaStarted_ = false;
   ++processGeneration_; // reject video/audio work captured before helper loss
-  latestDecodedFrames_.clear();
+  clearDecodedFramesLocked();
   isoArrivalQueues_.clear();
   isoRingReaders_.clear();
-  frameSync_.clear();
   pendingAudio_.clear();
   closeAudioStreamsLocked();
   closeVideoStreamsLocked();
@@ -1167,8 +1216,7 @@ void ZoomEngineRuntime::applyEvent(const ZoomEngineEvent& event, std::optional<s
       // (the round-4 defect, unfixable without the generation), but an old
       // slide is never shown as the new share.
       const auto key = std::string(kZoomShareKeyPrefix) + std::to_string(sharerAfter);
-      latestDecodedFrames_.erase(key);
-      frameSync_.erase(key);
+      retireDecodedFrameLocked(key);
     }
   }
   if (rosterEvent && (state_.meetingGeneration() != generationBefore ||
@@ -1197,9 +1245,9 @@ void ZoomEngineRuntime::dropShareFramesOlderThanLocked(std::uint32_t participant
   bool queued = false;
   if (const auto sync = frameSync_.find(key); sync != frameSync_.end()) {
     auto& frames = sync->second.frames;
-    frames.erase(std::remove_if(frames.begin(), frames.end(), [&](const DecodedFrame& frame) {
+    slotRetired_ += std::erase_if(frames, [&](const DecodedFrame& frame) {
       return frame.shareGeneration < shareGeneration;
-    }), frames.end());
+    });
     queued = !frames.empty();
     if (!queued) frameSync_.erase(sync);
   }
@@ -1207,6 +1255,7 @@ void ZoomEngineRuntime::dropShareFramesOlderThanLocked(std::uint32_t participant
       slot != latestDecodedFrames_.end() && slot->second.shareGeneration < shareGeneration) {
     // The fetch walks latestDecodedFrames_, so a current frame still waiting
     // in the frame-sync queue needs its (now empty) slot entry kept.
+    if (slot->second.i420 && !slot->second.fetched) ++slotRetired_;
     if (queued) slot->second = {};
     else latestDecodedFrames_.erase(slot);
   }
@@ -1237,8 +1286,6 @@ void ZoomEngineRuntime::publishDecodedVideoFrameForTest(const std::string& parti
     std::shared_ptr<const std::vector<std::uint8_t>> i420, int width, int height,
     std::chrono::steady_clock::time_point observedAt, std::uint64_t shareGeneration) {
   std::lock_guard<EngineMutex> lock(mutex_);
-  DecodedFrame& decoded = latestDecodedFrames_[participantId];
-  ++slotPublished_;
   DecodedFrame incoming;
   incoming.i420 = std::move(i420);
   incoming.observedAt = observedAt;
@@ -1248,12 +1295,7 @@ void ZoomEngineRuntime::publishDecodedVideoFrameForTest(const std::string& parti
   incoming.sourceEpoch = 1;
   incoming.sourceGeneration = 1;
   incoming.shareGeneration = shareGeneration;
-  if (frameSyncEnabled_) {
-    slotOverwritten_ += pushZoomVideo(frameSync_[participantId].frames, std::move(incoming));
-  } else {
-    if (decoded.i420 && !decoded.fetched) ++slotOverwritten_;
-    decoded = std::move(incoming);
-  }
+  publishDecodedFrameLocked(participantId, std::move(incoming));
 }
 
 void ZoomEngineRuntime::publishDecodedVideoFrameForTest(const std::string& sourceUuid,
@@ -1276,8 +1318,7 @@ void ZoomEngineRuntime::publishDecodedVideoFrameForTest(const std::string& sourc
 
 void ZoomEngineRuntime::retireDecodedVideoFrameForTest(const std::string& key) {
   std::lock_guard<EngineMutex> lock(mutex_);
-  latestDecodedFrames_.erase(key);
-  frameSync_.erase(key);
+  retireDecodedFrameLocked(key);
 }
 
 void ZoomEngineRuntime::stopReader() {
@@ -1741,8 +1782,7 @@ void ZoomEngineRuntime::enqueueFrameEventLocked(const ZoomEngineEvent& event) {
   // behind, or Program would keep (or later resurface) the previous share.
   if (shareStream && ref.participantId != 0 && ref.participantId != event.participantId) {
     const auto oldKey = zoomDecodedFrameKey(event.sourceUuid, std::to_string(ref.participantId));
-    latestDecodedFrames_.erase(oldKey);
-    frameSync_.erase(oldKey);
+    retireDecodedFrameLocked(oldKey);
   }
   if (!ref.preparationLifetime || retiredSource)
     ref.preparationLifetime = nextVideoSourceEpoch.fetch_add(1);
@@ -2181,9 +2221,6 @@ void ZoomEngineRuntime::publishVideoFrameLocked(
   if (!frame.participantId.empty() && frame.i420Width > 0 && frame.i420Height > 0 && i420 &&
       !i420->empty()) {
     const auto decodedKey = zoomDecodedFrameKey(uuid, frame.participantId);
-    DecodedFrame& decoded = latestDecodedFrames_[decodedKey];
-    ++slotPublished_;
-
     DecodedFrame incoming;
     incoming.i420 = std::move(i420);
     incoming.observedAt = observedAt;
@@ -2195,20 +2232,7 @@ void ZoomEngineRuntime::publishVideoFrameLocked(
     incoming.shareGeneration = shareStream ? ref.shareGeneration : 0;
     incoming.preparedGpu = std::move(preparedGpu);
 
-    if (frameSyncEnabled_) {
-      // Queue behind whatever is already waiting — never jump the line, or a
-      // parked frame surfaces later and OUT OF ORDER (measured once as an 800ms
-      // p99 while the delivery number happily read 97%).
-      auto& sync = frameSync_[decodedKey];
-      slotOverwritten_ += pushZoomVideo(sync.frames, std::move(incoming));
-    } else {
-      if (decoded.i420 && !decoded.fetched) {
-        // Latest-wins fallback (COREVIDEO_FRAME_SYNC=0): a decoded frame is
-        // destroyed before the compositor ever took it. Real lost motion.
-        ++slotOverwritten_;
-      }
-      decoded = std::move(incoming);
-    }
+    publishDecodedFrameLocked(decodedKey, std::move(incoming));
   }
 
   // Thumbnail-throttled frames carry only the I420 tap (above) — no event. The
