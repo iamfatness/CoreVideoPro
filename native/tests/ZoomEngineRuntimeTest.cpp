@@ -2421,6 +2421,40 @@ TEST(ZoomFramePlayout, MaintainsTimeReserveAcrossCameraRateAndFrameIdChanges) {
   EXPECT_GE(fresh, 75);
 }
 
+TEST(ZoomFramePlayout, ClusteredNear60HzPublicationsSurviveRenderPhase) {
+  std::deque<PlayoutTestFrame> queue;
+  PlayoutTestFrame current;
+  corevideo::modules::ZoomMacCameraPlayout camera;
+  const auto tick = std::chrono::microseconds(16667);
+  const auto jitter = std::chrono::milliseconds(9);
+  const auto start = playoutTime(1);
+  int published = 0;
+  std::size_t lost = 0;
+  int fresh = 0;
+  for (int render = 0; render < 125; ++render) {
+    const auto now = start + render * tick;
+    while (published < 120) {
+      const auto observedAt = start + published * tick +
+          (published % 2 == 0 ? jitter : std::chrono::milliseconds(0));
+      if (observedAt > now) break;
+      camera.observe(observedAt);
+      lost += corevideo::modules::pushZoomVideo(queue, PlayoutTestFrame{published + 1, observedAt});
+      ++published;
+    }
+    const auto prior = current.frameId;
+    lost += corevideo::modules::takeDueZoomVideo(queue, now, current, &camera);
+    if (prior != current.frameId) {
+      ++fresh;
+      EXPECT_EQ(current.frameId, fresh);
+      EXPECT_GE(now - current.observedAt, corevideo::modules::kZoomVideoReserve);
+      EXPECT_LE(now - current.observedAt, std::chrono::milliseconds(85));
+    }
+  }
+  EXPECT_EQ(lost, 0u);
+  EXPECT_EQ(fresh, 120);
+  EXPECT_EQ(static_cast<std::size_t>(published), fresh + lost + queue.size());
+}
+
 TEST(ZoomFramePlayout, RendererStallSkipsExpiredFramesWithoutAccumulatingLatency) {
   std::deque<PlayoutTestFrame> queue;
   for (int id = 0; id < 8; ++id) queue.push_back({id, playoutTime(id * 10)});
@@ -2435,9 +2469,31 @@ TEST(ZoomFramePlayout, RendererStallSkipsExpiredFramesWithoutAccumulatingLatency
   EXPECT_EQ(current.frameId, 7);
 }
 
+TEST(ZoomFramePlayout, MacCameraRenderGapCoalescesEvenWithinPhaseAllowance) {
+  using corevideo::modules::pushZoomVideo;
+  using corevideo::modules::takeDueZoomVideo;
+  corevideo::modules::ZoomMacCameraPlayout camera;
+  std::deque<PlayoutTestFrame> queue;
+  PlayoutTestFrame current;
+  const int observedAtMs[] = {19, 26, 52, 59, 85};
+  for (int index = 0; index < 5; ++index) {
+    camera.observe(playoutTime(observedAtMs[index]));
+    pushZoomVideo(queue, PlayoutTestFrame{index, playoutTime(observedAtMs[index])});
+    if (index == 2) takeDueZoomVideo(queue, playoutTime(58), current, &camera);
+  }
+  EXPECT_EQ(takeDueZoomVideo(queue, playoutTime(90), current, &camera), 1u);
+  EXPECT_EQ(current.frameId, 1);
+  EXPECT_EQ(queue.size(), 3u);
+  EXPECT_EQ(takeDueZoomVideo(queue, playoutTime(107), current, &camera), 0u);
+  EXPECT_EQ(current.frameId, 1);
+  EXPECT_EQ(takeDueZoomVideo(queue, playoutTime(124), current, &camera), 0u);
+  EXPECT_EQ(current.frameId, 2);
+}
+
 TEST(ZoomFramePlayout, HighRateProducerCannotEvictEveryFrameBeforeItBecomesDue) {
   std::deque<PlayoutTestFrame> queue;
   PlayoutTestFrame current;
+  corevideo::modules::ZoomMacCameraPlayout camera;
   int shown = 0;
   int lastId = -1;
   size_t lost = 0;
@@ -2446,10 +2502,11 @@ TEST(ZoomFramePlayout, HighRateProducerCannotEvictEveryFrameBeforeItBecomesDue) 
   for (int tick = 0; tick < 240; ++tick) {
     const auto now = std::chrono::steady_clock::time_point{} +
         std::chrono::microseconds(static_cast<long long>(tick) * 1000000 / 120);
+    camera.observe(now);
     lost += corevideo::modules::pushZoomVideo(queue, PlayoutTestFrame{tick, now});
     EXPECT_LE(queue.size(), corevideo::modules::kZoomVideoQueueCapacity);
     if (tick % 2 != 0) continue;
-    lost += corevideo::modules::takeDueZoomVideo(queue, now, current);
+    lost += corevideo::modules::takeDueZoomVideo(queue, now, current, &camera);
     if (current.frameId >= 0 && current.frameId != lastId) {
       ++shown;
       lastId = current.frameId;
@@ -2460,6 +2517,37 @@ TEST(ZoomFramePlayout, HighRateProducerCannotEvictEveryFrameBeforeItBecomesDue) 
   }
   EXPECT_GE(shown, 115);
   EXPECT_EQ(static_cast<size_t>(shown) + lost + queue.size(), 240u);
+}
+
+TEST(ZoomFramePlayout, MacCameraModerateOverspeedCoalescesToNewest) {
+  using corevideo::modules::pushZoomVideo;
+  using corevideo::modules::takeDueZoomVideo;
+  corevideo::modules::ZoomMacCameraPlayout camera;
+  std::deque<PlayoutTestFrame> queue;
+  PlayoutTestFrame current;
+  const auto sourcePeriod = std::chrono::microseconds(14286); // about 70 Hz
+  const auto renderPeriod = std::chrono::microseconds(16667);
+  auto observedAt = playoutTime(1);
+  int published = 0;
+  int shown = 0;
+  std::size_t skipped = 0;
+  for (int render = 0; render < 120; ++render) {
+    const auto now = playoutTime(1) + render * renderPeriod;
+    while (observedAt <= now) {
+      camera.observe(observedAt);
+      skipped += pushZoomVideo(queue, PlayoutTestFrame{published++, observedAt});
+      observedAt += sourcePeriod;
+    }
+    const auto prior = current.frameId;
+    skipped += takeDueZoomVideo(queue, now, current, &camera);
+    if (prior != current.frameId) {
+      ++shown;
+      EXPECT_GE(now - current.observedAt, corevideo::modules::kZoomVideoReserve);
+      EXPECT_LT(now - current.observedAt, corevideo::modules::kZoomVideoReserve + sourcePeriod);
+    }
+  }
+  EXPECT_GT(skipped, 0u);
+  EXPECT_EQ(static_cast<std::size_t>(published), shown + skipped + queue.size());
 }
 
 TEST(ZoomEngineRuntime, DeadHelperReportsLossInsteadOfReturningSilently) {
