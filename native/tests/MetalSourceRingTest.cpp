@@ -21,7 +21,7 @@
 #include <vector>
 
 #include "compositor/CompositorShaderParams.h"
-#include "compositor/MetalCompositorTestHooks.h"
+#include "MetalMonitorTestSupport.h"
 #include "modules/Interfaces.h"
 
 namespace {
@@ -222,8 +222,10 @@ PassSurfaces renderScene(ICompositor& compositor) {
   grid.layers[0].rect = {0.0f, 0.0f, 0.25f, 0.25f};
   grid.layers[1].rect = {0.25f, 0.0f, 0.75f, 0.75f};
   grid.layers[2].rect = {0.0f, 0.5f, 0.2f, 0.2f};
-  out.multiview = readSurface(compositor.renderMultiview(grid, frames).iosurfaceId);
-  out.preview = readSurface(compositor.renderPreview(plan, frames).iosurfaceId);
+  compositor.renderMultiview(grid, frames);
+  compositor.renderPreview(plan, frames);
+  out.multiview = readSurface(corevideo::testing::waitForMetalMonitorPublication(compositor, cc::MonitorPass::Multiview, 1).iosurfaceId);
+  out.preview = readSurface(corevideo::testing::waitForMetalMonitorPublication(compositor, cc::MonitorPass::Preview, 1).iosurfaceId);
   return out;
 }
 
@@ -282,6 +284,7 @@ TEST(MetalSourceRing, ChangingFramesOverManyTicksAreNeverStaleOrTorn) {
   auto yBottom = [](int k) { return uint8_t(32 + (k * 16 + 96) % 192); };
 
   int checks = 0;
+  std::uint64_t multiviewPasses = 0;
   for (int k = 1; k <= 150; ++k) {
     // Source "a" changes resolution half way; "b" leaves for ticks 70-89.
     const int aw = k < 75 ? 64 : 96;
@@ -300,8 +303,15 @@ TEST(MetalSourceRing, ChangingFramesOverManyTicksAreNeverStaleOrTorn) {
     }
 
     // Every 4th tick checks Program (a waited full tick), else the multiview.
-    const uint32_t surface = k % 4 == 0 ? compositor->render(full, frames).sharedTexture.iosurfaceId
-                                        : compositor->renderMultiview(grid, frames).iosurfaceId;
+    uint32_t surface;
+    if (k % 4 == 0) {
+      surface = compositor->render(full, frames).sharedTexture.iosurfaceId;
+    } else {
+      compositor->renderMultiview(grid, frames);
+      surface = corevideo::testing::waitForMetalMonitorPublication(*compositor, cc::MonitorPass::Multiview,
+                                                                 ++multiviewPasses).iosurfaceId;
+    }
+    ASSERT_NE(surface, 0u);
     const float topY = 0.125f;
     const float bottomY = 0.375f;
     const auto aTop = surfaceRgb(surface, 0.25f, topY);
