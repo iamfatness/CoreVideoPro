@@ -135,6 +135,8 @@ class Core:
             env={**os.environ, **(env or {})})
         self.responses = {}
         self.response_times = {}
+        self.response_lock = threading.Lock()
+        self.pending_reply_id = None
         self.evidence_path = evidence_path
         self.started_at = time.monotonic()
         self.request_evidence = []
@@ -157,9 +159,12 @@ class Core:
                 obj = json.loads(line)
             except json.JSONDecodeError:
                 continue
-            if obj.get("id"):
-                self.response_times[obj["id"]] = (received_at, time.monotonic())
-                self.responses[obj["id"]] = obj
+            reply_id = obj.get("id")
+            if reply_id:
+                with self.response_lock:
+                    if reply_id == self.pending_reply_id and reply_id not in self.responses:
+                        self.response_times[reply_id] = (received_at, time.monotonic())
+                        self.responses[reply_id] = obj
             elif obj.get("type"):
                 self.events.append(obj)
 
@@ -179,18 +184,29 @@ class Core:
         body = dict(body, id=rid)
         started = time.monotonic()
         diagnostic_start = len(self.stderr)
-        self.proc.stdin.write(json.dumps(body, separators=(",", ":")) + "\n")
-        self.proc.stdin.flush()
-        deadline = started + timeout
-        # 1ms poll: this now measures OPERATOR RESPONSIVENESS (the round trip a
-        # Take rides), so a 10ms poll would be most of the number being measured.
-        while time.monotonic() < deadline:
-            if rid in self.responses:
-                finished = time.monotonic()
-                self.round_trips.append((body.get("type", "?"), finished - started))
-                self._observe_request(rid, body, step, started, finished, diagnostic_start, False)
-                return self.responses[rid]
-            time.sleep(0.001)
+        with self.response_lock:
+            self.pending_reply_id = rid
+        try:
+            self.proc.stdin.write(json.dumps(body, separators=(",", ":")) + "\n")
+            self.proc.stdin.flush()
+            deadline = started + timeout
+            # Poll at 1 ms to measure the round trip a Take rides.
+            while time.monotonic() < deadline:
+                with self.response_lock:
+                    response = self.responses.get(rid)
+                if response is not None:
+                    finished = time.monotonic()
+                    self.round_trips.append((body.get("type", "?"), finished - started))
+                    self._observe_request(rid, body, step, started, finished, diagnostic_start, False)
+                    return response
+                time.sleep(0.001)
+        finally:
+            # The evidence keeps phase timings and counters. Once the caller
+            # has the reply, retaining its entire snapshot only adds GC work.
+            with self.response_lock:
+                self.pending_reply_id = None
+                self.responses.pop(rid, None)
+                self.response_times.pop(rid, None)
         self._observe_request(rid, body, step, started, time.monotonic(), diagnostic_start, True)
         return None
 
@@ -198,10 +214,11 @@ class Core:
         if len(self.request_evidence) >= 4096:
             self.evidence_truncated += 1
             return
-        reader = self.response_times.get(rid)
+        with self.response_lock:
+            reader = self.response_times.get(rid)
+            snapshot = self.responses.get(rid, {}).get("snapshot", {})
         diagnostics = [line for line in self.stderr[diagnostic_start:]
                        if line.startswith(("[render]", "[lock-guardrail]", "[video-out]") + NATIVE_TIMING_PREFIXES)]
-        snapshot = self.responses.get(rid, {}).get("snapshot", {})
         native_log = snapshot.get("nativeDiagnostics") if isinstance(snapshot, dict) else None
         log_keys = ("logDropped", "logTruncated", "logSinkFailures", "logQueued")
         native_log = {key: native_log.get(key) for key in log_keys} if isinstance(native_log, dict) else None
