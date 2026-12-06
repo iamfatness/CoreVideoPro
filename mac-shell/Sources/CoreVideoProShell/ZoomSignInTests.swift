@@ -228,6 +228,40 @@ extension ShellTests {
                     "shipped builds budget for both signature checks and the retry wait")
     }
 
+    @MainActor
+    static func testWaitingRoomContinuesUntilAdmissionOrLeave() {
+        let model = AppModel()
+        let waiting: JSONObject = ["meetingState": "waiting_room", "rosterEpoch": "4:0:helper",
+                                   "rosterRevision": 1, "participants": []]
+        model.applyZoomForTesting(waiting)
+        expectEqual(model.meetingState, "waiting_room", "a known waiting room is pending")
+        expectEqual(model.zoomJoinStatus, "Waiting for the host to admit you.", "the host is the next actor")
+        let admitted: JSONObject = ["meetingState": "in_meeting", "rosterEpoch": "4:1:helper",
+                                   "rosterRevision": 1, "participants": [["userId": "42", "displayName": "Guest"]]]
+        model.applyZoomForTesting(admitted)
+        expectEqual(model.meetingState, "in_meeting", "admission on the same helper connects")
+        expectEqual(model.zoomJoinStatus, "", "admission clears the waiting line")
+        expectEqual(model.roster.count, 1, "admission installs the room's participants")
+        let nextWaiting: JSONObject = ["meetingState": "waiting_room", "rosterEpoch": "5:0:new",
+                                       "rosterRevision": 1, "participants": []]
+        model.applyZoomForTesting(nextWaiting)
+        expect(model.roster.isEmpty, "a fresh waiting room clears the prior participants")
+        let core = FakeTakeCore()
+        model.quitRequestForTesting = { body, _ in
+            _ = try await core.handle(body)
+            return ["snapshot": ["meetingState": "idle", "rosterEpoch": "5:0:new",
+                                 "rosterRevision": 2, "participants": []]]
+        }
+        model.leaveZoom()
+        spin(until: { model.meetingState == "idle" }, limit: 3)
+        expectEqual(core.bodies.map { $0["type"] as? String }, ["zoom-leave"], "Cancel leaves the active helper")
+        model.applyZoomForTesting(nextWaiting)
+        model.applyZoomForTesting(admitted)
+        expectEqual(model.meetingState, "idle", "late lobby and admission snapshots cannot undo Cancel")
+        expect(model.roster.isEmpty, "a retired room's roster cannot return after Cancel")
+        expectEqual(model.zoomJoinStatus, "", "leave clears the waiting line")
+    }
+
     /// Fix round 1 (review I1): 504 -> sign in -> join again. While the new
     /// join is in flight the core still reports the OLD failure; the pane must
     /// keep the new join's line until the new join answers.

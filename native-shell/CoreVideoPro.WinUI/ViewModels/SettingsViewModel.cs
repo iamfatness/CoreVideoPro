@@ -14,6 +14,8 @@ namespace CoreVideoPro.WinUI.ViewModels;
 public sealed partial class SettingsViewModel : ObservableObject
 {
     private readonly MediaCoreBridgeService _bridge;
+    private CancellationTokenSource? _admissionWait;
+    private long _joinGeneration;
     private readonly ZoomOAuthService? _oauth;
     private readonly Func<bool> _captureRunning;
     private readonly Action? _onMeetingPresenceChanged;
@@ -228,11 +230,14 @@ public sealed partial class SettingsViewModel : ObservableObject
 
     public bool IsInMeeting => MeetingState == ZoomMeetingState.InMeeting;
 
-    public bool CanEditJoinFields => !IsInMeeting;
+    public bool IsWaitingForAdmission => MeetingState == ZoomMeetingState.WaitingRoom;
 
-    public bool ShowLeaveButton => IsInMeeting;
+    public bool CanEditJoinFields => !IsInMeeting && !IsWaitingForAdmission;
 
-    public bool ShowJoinButton => !IsInMeeting;
+    public bool ShowLeaveButton => IsInMeeting || IsWaitingForAdmission;
+    public string LeaveButtonLabel => IsWaitingForAdmission ? "Cancel join" : "Leave meeting";
+
+    public bool ShowJoinButton => CanEditJoinFields;
 
     public bool JoinBlockedBySdk => ZoomSdkReadinessService.ShouldBlockZoomJoin(_captureRunning(), _sdkReadiness);
 
@@ -270,9 +275,9 @@ public sealed partial class SettingsViewModel : ObservableObject
 
     public bool ZoomOperatorIsReady => !ZoomOperatorIsBlocked;
 
-    public string SdkChipLabel => FormatZoomOperatorStatus(_sdkReadiness.Status, IsInMeeting);
+    public string SdkChipLabel => IsWaitingForAdmission ? "In waiting room" : FormatZoomOperatorStatus(_sdkReadiness.Status, IsInMeeting);
 
-    public string ZoomStatusGuidance => FormatZoomOperatorGuidance(_sdkReadiness.Status, IsInMeeting);
+    public string ZoomStatusGuidance => IsWaitingForAdmission ? ZoomMeetingAdmission.WaitingForAdmission : FormatZoomOperatorGuidance(_sdkReadiness.Status, IsInMeeting);
 
     public static string FormatZoomOperatorStatus(ZoomSdkReadinessStatus readinessStatus, bool isInMeeting)
     {
@@ -319,6 +324,7 @@ public sealed partial class SettingsViewModel : ObservableObject
             {
                 ZoomMeetingState.InMeeting => $"Connected · {LiveParticipantCount} {participantLabel}",
                 ZoomMeetingState.Joining => "Joining Zoom…",
+                ZoomMeetingState.WaitingRoom => "In waiting room",
                 ZoomMeetingState.Reconnecting => "Reconnecting to Zoom…",
                 ZoomMeetingState.Error => "Connection needs attention",
                 _ => "Not connected"
@@ -757,6 +763,8 @@ public sealed partial class SettingsViewModel : ObservableObject
             return;
         }
 
+        if (IsWaitingForAdmission) return;
+        var generation = Interlocked.Increment(ref _joinGeneration);
         SetJoinProgress(ZoomMeetingState.Joining, "Joining meeting…");
         LaunchLog.Write($"zoom-join: starting meetingNumber={joinDetails.MeetingNumber ?? "unknown"}");
 
@@ -811,7 +819,7 @@ public sealed partial class SettingsViewModel : ObservableObject
                 LaunchLog.Write("zoom-join: credentials oauth=unavailable (public app key only)");
             }
 
-            SetJoinProgress(ZoomMeetingState.Joining, "Joining meeting… (up to 60s)");
+            SetJoinProgress(ZoomMeetingState.Joining, "Joining meeting…");
             var cameraMaxTier = Math.Clamp(_cameraMaxResolutionTier(), 0, 2);
             var cameraMaxFps = ZoomCameraFrameRatePreference.Normalize(_cameraMaxFps());
             var snapshot = await _bridge.JoinZoomAsync(
@@ -830,34 +838,22 @@ public sealed partial class SettingsViewModel : ObservableObject
             LaunchLog.Write(
                 $"zoom-join: snapshot meetingState={snapshot.MeetingState} participants={snapshot.Participants.Count} warnings={(snapshot.Warnings?.Count ?? 0)}");
 
-            if (!IsSuccessfulJoinState(snapshot.MeetingState))
+            if (generation != Interlocked.Read(ref _joinGeneration)) return;
+            if (snapshot.MeetingState == ZoomMeetingAdmission.WaitingRoom)
             {
-                var failure = MediaCoreBridgeService.SummarizeJoinLeaveMessage(snapshot, "Join");
-                LaunchLog.Write($"zoom-join: {failure}");
-                // #475. The same-account collision is the one join failure an
-                // operator can act on without leaving this screen, and the core
-                // has already phrased it. Sending them to Health for a sentence
-                // we are holding is what made this cost 52 s and a hunt.
-                var canTakeOver = ZoomJoinReconciliation.CanEndOtherSessionAndRetry(snapshot);
-                var actionable = canTakeOver
-                    ? snapshot.Warnings?.FirstOrDefault(warning =>
-                        warning.Contains("already in this meeting", StringComparison.Ordinal))
-                    : null;
-                RunOnUiThread(() => CanEndOtherZoomSession = canTakeOver);
-                SetJoinFailure(actionable ?? "Could not join Zoom. Open Health for details.");
+                RunOnUiThread(() =>
+                {
+                    if (generation != Interlocked.Read(ref _joinGeneration)) return;
+                    _admissionWait?.Cancel();
+                    var wait = new CancellationTokenSource();
+                    _admissionWait = wait;
+                    ApplyCaptureSnapshot(snapshot);
+                    JoinStatus = ZoomMeetingAdmission.WaitingForAdmission;
+                    _ = FinishAdmissionAsync(snapshot, cameraMaxTier, cameraMaxFps, generation, wait);
+                });
                 return;
             }
-
-            RunOnUiThread(() =>
-            {
-                BeginFirstFrameTiming();
-                ApplyCaptureSnapshot(snapshot);
-                JoinStatus = "Connected to Zoom.";
-                LaunchLog.Write($"zoom-join: {JoinStatus}");
-                _zoomStatusChanged?.Invoke("Zoom Live");
-                _onMeetingJoined?.Invoke(cameraMaxTier, cameraMaxFps);
-            });
-            await RememberRecentMeetingAsync(JoinMeetingUrl, DisplayName, IsWebinar).ConfigureAwait(false);
+            await FinishJoinAsync(snapshot, cameraMaxTier, cameraMaxFps, generation).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
@@ -865,6 +861,62 @@ public sealed partial class SettingsViewModel : ObservableObject
             LaunchLog.Write($"zoom-join: failed {ex.GetType().Name}: {message}");
             SetJoinFailure(message);
         }
+    }
+
+    private async Task FinishAdmissionAsync(RawCaptureSnapshot waiting, int tier, int fps, long generation,
+        CancellationTokenSource wait)
+    {
+        try
+        {
+            var result = await ZoomMeetingAdmission.ObserveAsync(
+                waiting, token => _bridge.GetZoomSnapshotAsync(token), wait.Token).ConfigureAwait(false);
+            if (result is not null) await FinishJoinAsync(result, tier, fps, generation).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (wait.IsCancellationRequested) { }
+        catch (Exception ex)
+        {
+            RunOnUiThread(() =>
+            {
+                if (generation == Interlocked.Read(ref _joinGeneration))
+                {
+                    MeetingState = ZoomMeetingState.Error;
+                    JoinStatus = DescribeJoinException(ex);
+                }
+            });
+        }
+        finally
+        {
+            RunOnUiThread(() =>
+            {
+                if (_admissionWait == wait) _admissionWait = null;
+                wait.Dispose();
+            });
+        }
+    }
+
+    private async Task FinishJoinAsync(RawCaptureSnapshot snapshot, int tier, int fps, long generation)
+    {
+        var joined = IsSuccessfulJoinState(snapshot.MeetingState);
+        RunOnUiThread(() =>
+        {
+            if (generation != Interlocked.Read(ref _joinGeneration)) return;
+            if (!joined)
+            {
+                CanEndOtherZoomSession = ZoomJoinReconciliation.CanEndOtherSessionAndRetry(snapshot);
+                MeetingState = ZoomMeetingState.Error;
+                JoinStatus = ZoomJoinReconciliation.FailureMessage(snapshot);
+                LaunchLog.Write($"zoom-join: {JoinStatus}");
+                return;
+            }
+            BeginFirstFrameTiming();
+            ApplyCaptureSnapshot(snapshot);
+            JoinStatus = "Connected to Zoom.";
+            LaunchLog.Write($"zoom-join: {JoinStatus}");
+            _zoomStatusChanged?.Invoke("Zoom Live");
+            _onMeetingJoined?.Invoke(tier, fps);
+        });
+        if (joined && generation == Interlocked.Read(ref _joinGeneration))
+            await RememberRecentMeetingAsync(JoinMeetingUrl, DisplayName, IsWebinar).ConfigureAwait(false);
     }
 
     [RelayCommand]
@@ -916,6 +968,8 @@ public sealed partial class SettingsViewModel : ObservableObject
     [RelayCommand]
     private async Task LeaveZoomAsync()
     {
+        Interlocked.Increment(ref _joinGeneration);
+        _admissionWait?.Cancel();
         JoinStatus = "Leaving meeting…";
         try
         {
@@ -971,7 +1025,7 @@ public sealed partial class SettingsViewModel : ObservableObject
     public void ApplyCaptureSnapshot(RawCaptureSnapshot snapshot)
     {
         RawMediaActive = snapshot.RawMediaActive;
-        MeetingState = ParseMeetingState(snapshot.MeetingState);
+        MeetingState = ZoomJoinReconciliation.ParseMeetingState(snapshot.MeetingState);
         LiveParticipantCount = snapshot.Participants.Count;
         RefreshZoomEngineEvidence(_bridge.LastSnapshot, throttle: true);
         NotifyMeetingUi();
@@ -1011,7 +1065,10 @@ public sealed partial class SettingsViewModel : ObservableObject
             return;
         }
 
-        MeetingState = ParseMeetingState(meetingStateLabel);
+        var wasWaiting = IsWaitingForAdmission;
+        MeetingState = ZoomJoinReconciliation.ParseMeetingState(meetingStateLabel);
+        if (IsWaitingForAdmission) JoinStatus = ZoomMeetingAdmission.WaitingForAdmission;
+        else if (wasWaiting && IsInMeeting) JoinStatus = "Connected to Zoom.";
         RawMediaActive = rawMediaActive;
         if (participantCount > 0)
         {
@@ -1086,6 +1143,8 @@ public sealed partial class SettingsViewModel : ObservableObject
     private void NotifyMeetingUi()
     {
         OnPropertyChanged(nameof(IsInMeeting));
+        OnPropertyChanged(nameof(IsWaitingForAdmission));
+        OnPropertyChanged(nameof(LeaveButtonLabel));
         OnPropertyChanged(nameof(CanEditJoinFields));
         OnPropertyChanged(nameof(ShowLeaveButton));
         OnPropertyChanged(nameof(ShowJoinButton));
@@ -1364,16 +1423,6 @@ public sealed partial class SettingsViewModel : ObservableObject
 
         return string.Empty;
     }
-
-    private static ZoomMeetingState ParseMeetingState(string? meetingState) =>
-        meetingState?.Trim().ToLowerInvariant() switch
-        {
-            "in_meeting" or "in-meeting" or "joining" => ZoomMeetingState.InMeeting,
-            "idle" or "leaving" => ZoomMeetingState.Idle,
-            "reconnecting" => ZoomMeetingState.Reconnecting,
-            "error" => ZoomMeetingState.Error,
-            _ => ZoomMeetingState.Idle
-        };
 
     private static bool IsSuccessfulJoinState(string? meetingState) =>
         ZoomMediaSpineSnapshotMerger.NormalizeMeetingState(meetingState)

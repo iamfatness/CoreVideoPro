@@ -1,4 +1,6 @@
 using CoreVideoPro.MediaCore.Models;
+using CoreVideoPro.MediaCore.Services;
+using CoreVideoPro.WinUI.Models;
 
 namespace CoreVideoPro.WinUI.Services;
 
@@ -28,6 +30,23 @@ public static class ZoomJoinReconciliation
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested) { return initial; }
         catch (Exception) when (!cancellationToken.IsCancellationRequested) { return initial; }
     }
+
+    public static ZoomMeetingState ParseMeetingState(string? meetingState) =>
+        meetingState?.Trim().ToLowerInvariant() switch
+        {
+            "in_meeting" or "in-meeting" or "joining" => ZoomMeetingState.InMeeting,
+            "idle" or "leaving" => ZoomMeetingState.Idle,
+            "reconnecting" => ZoomMeetingState.Reconnecting,
+            ZoomMeetingAdmission.WaitingRoom => ZoomMeetingState.WaitingRoom,
+            "error" => ZoomMeetingState.Error,
+            _ => ZoomMeetingState.Idle
+        };
+
+    public static string FailureMessage(RawCaptureSnapshot snapshot) =>
+        (CanEndOtherSessionAndRetry(snapshot)
+            ? snapshot.Warnings?.First(warning => warning.Contains(AccountBusyElsewhere, StringComparison.Ordinal))
+            : snapshot.Warnings?.LastOrDefault(warning => !string.IsNullOrWhiteSpace(warning)))
+        ?? "Could not join Zoom. Open Health for details.";
 
     // #475. The one failure the takeover retry answers: the operator's own Zoom
     // account is already in the meeting, the engine cancelled the SDK's prompt,
