@@ -855,6 +855,12 @@ void JsonRpcServer::run(std::istream& input, std::ostream& output) {
   // command thread inside renderSyntheticTick — the audioOutputThread below drives it.
   // (Set before any thread starts so the bool is published before concurrent reads.)
   mediaCore_.setProgramPreviewPumpActive(true);
+  // The handshake profile can publish a synchronous startup observation. The
+  // meter feed starts at the first observation projected by the audio worker.
+  const auto startupAudioSequence = [&] {
+    const auto initial = mediaCore_.publishedAudioObservation();
+    return initial.payload ? initial.payload->sequence : 0;
+  }();
   mediaCore_.enableAudioOutputWorker(audioMetersEnabled);
 
   // Dedicated render thread: drives the light, video-only display render (GPU
@@ -1361,7 +1367,7 @@ void JsonRpcServer::run(std::istream& input, std::ostream& output) {
   // pressure. No readback is requested; only an existing bounded preview moves.
   std::thread programPreviewPumpThread([&] {
     Stamp nextAudioMeter{};
-    std::uint64_t lastAudioSequence = 0;
+    auto lastAudioSequence = startupAudioSequence;
     while (!stopping.load()) {
       const auto p0 = std::chrono::steady_clock::now();
       if (audioMetersEnabled && p0 >= nextAudioMeter) {
