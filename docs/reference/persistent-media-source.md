@@ -283,6 +283,21 @@ decoder" reasoning is unchanged and still true.**
   `MediaFrameSourceCompatibility.MediaFoundationReportsTheRealEndOfClipAudio`
   (Windows production build only: the hosted Windows job compiles but does not run
   it).
+- **A cued clip is heard from its first audio sample on the Take (#1322,
+  2026-12-05).** While a clip is cued (not playing, never rolled) the transport
+  worker calls `IMediaVideoPrefetch::primeMediaAudio()` every pass: `MediaClipDecoder`
+  and the Windows Media Foundation adapter open the audio reader at 0 and buffer up
+  to eight 20 ms windows, emitting nothing (failures stay silent there; the playing
+  poll warns as before). At the first roll the clip clock starts on the next audio
+  grid slot not yet taken (`entry->audioNextTime`, within 20 ms of now), so that
+  slot is media sample 0; the picture moves by the same at most 20 ms. Before: a
+  Take lost the reader's open time plus 0-20 ms of grid phase (lockstep: 74 ms with
+  a 60 ms open). A **cold cut** (never cued) can only open its reader at go-live and
+  still loses that open time, stated by `AColdCutLosesOnlyTheAudioReadersOpenTime`
+  (60 ms with a 60 ms open; was 80). Tests:
+  `MediaTransports.AClipCuedInPreviewIsHeardFromItsFirstAudioSampleOnTheTake`,
+  `MediaFrameSourceCompatibility.MediaFoundationPrimedWhileCuedIsHeardFromItsFirstSample`
+  (real MF decoder; fails with priming disabled).
 
 Tests: `native/tests/MediaCoreCommandTest.cpp` (media identity across buses),
 `native/tests/MediaPlaybackTimelineTest.cpp` (the `OwnedMediaFrameSource.*` cases

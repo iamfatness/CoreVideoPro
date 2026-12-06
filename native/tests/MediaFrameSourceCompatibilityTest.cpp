@@ -10,6 +10,7 @@
 #include <filesystem>
 #include <fstream>
 #include <cstdio>
+#include <cmath>
 
 TEST(MediaFrameSourceCompatibility, DecodesConfiguredProductionMov) {
 #if defined(_WIN32) && !COREVIDEO_STUB && COREVIDEO_ENABLE_DEV_ADAPTERS && COREVIDEO_WITH_MF_ENCODER
@@ -255,5 +256,84 @@ TEST(MediaFrameSourceCompatibility, MediaFoundationReportsTheRealEndOfClipAudio)
   missingRequest.assetPath = (path.string() + ".does-not-exist.wav");
   EXPECT_TRUE(missing->pollMediaAudioFrames(missingRequest, 1'000'000).empty());
   EXPECT_TRUE(missingPrefetch->mediaAudioEnded()) << "a failed open must not hold a clip Live";
+#endif
+}
+
+// #1322 on the real Windows decoder. A clip cued in Preview primes its Media
+// Foundation audio reader (an MF open is 95-250 ms) and emits nothing; the
+// first playing poll after the Take then returns the clip's FIRST window,
+// starting at media sample 0. Without priming, that poll finds a reader that
+// is only now opening and the clip's start is cut at the clock position.
+// The WAV's samples carry a timecode: sample n holds ((n / 48) + 1) * 8, so a
+// decoded float of v means media millisecond round(v * 4096) - 1.
+TEST(MediaFrameSourceCompatibility, MediaFoundationPrimedWhileCuedIsHeardFromItsFirstSample) {
+#if defined(_WIN32) && !COREVIDEO_STUB && COREVIDEO_ENABLE_DEV_ADAPTERS && COREVIDEO_WITH_MF_ENCODER
+  const auto path = std::filesystem::temp_directory_path() / ("corevideo-audio-prime-" +
+      std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".wav");
+  struct Cleanup { std::filesystem::path path; ~Cleanup() { std::error_code ignored; std::filesystem::remove(path, ignored); } } cleanup{path};
+  constexpr uint32_t kSamples = 48000 / 2;  // 500 ms, stereo 16-bit
+  {
+    std::ofstream file(path, std::ios::binary);
+    const auto word = [&](uint32_t value, int bytes) {
+      for (int n = 0; n < bytes; ++n) file.put(static_cast<char>((value >> (n * 8)) & 255));
+    };
+    constexpr uint32_t dataBytes = kSamples * 4;
+    file.write("RIFF", 4); word(36 + dataBytes, 4); file.write("WAVEfmt ", 8);
+    word(16, 4); word(1, 2); word(2, 2); word(48000, 4); word(192000, 4); word(4, 2); word(16, 2);
+    file.write("data", 4); word(dataBytes, 4);
+    for (uint32_t n = 0; n < kSamples; ++n) { const uint32_t value = (n / 48 + 1) * 8; word(value, 2); word(value, 2); }
+    ASSERT_TRUE(file.good());
+  }
+  const auto firstMs = [](const corevideo::modules::AudioFrame& frame) {
+    for (size_t i = 0; i < frame.pcm.size(); i += 2)
+      if (frame.pcm[i] != 0.f) return static_cast<int>(std::lround(frame.pcm[i] * 4096.f)) - 1;
+    return -1;
+  };
+  const auto steadyMs = [] {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+  };
+  corevideo::modules::MediaDecodeRequest request;
+  request.kind = "media-video"; request.assetId = "audio-prime";
+  request.sourceId = "media:audio-prime"; request.assetPath = path.string();
+
+  auto source = corevideo::modules::createMediaFoundationMediaDecoderFactory()();
+  auto* prefetch = dynamic_cast<corevideo::modules::IMediaVideoPrefetch*>(source.get());
+  ASSERT_TRUE(prefetch != nullptr);
+  // Cued: the owner syncs the paused clock, then primes on every pass.
+  request.playing = false;
+  prefetch->syncMediaClock(request, steadyMs());
+  for (const auto until = steadyMs() + 400; steadyMs() < until;) {
+    prefetch->primeMediaAudio(request);
+    EXPECT_TRUE(source->pollMediaAudioFrames(request, steadyMs()).empty()) << "a cued clip emitted audio";
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  // The Take: the clock starts on a slot, and that slot is polled at once.
+  request.playing = true;
+  const auto takeMs = steadyMs();
+  prefetch->syncMediaClock(request, takeMs);
+  const auto first = source->pollMediaAudioFrames(request, takeMs);
+  ASSERT_EQ(first.size(), 1u) << "no window ready on the first poll after the Take: the reader was not primed";
+  const int heard = firstMs(first.front());
+  std::fprintf(stderr, "[mf-prime] first window after the Take starts at media ms %d\n", heard);
+  EXPECT_EQ(heard, 0) << "the clip's first " << heard << " ms were lost on the Take";
+  // And the clip keeps going from there.
+  const auto second = source->pollMediaAudioFrames(request, takeMs + 20);
+  if (!second.empty()) EXPECT_EQ(firstMs(second.front()), 20);
+
+  // A cold start (never primed) on the same file, for comparison: the first
+  // poll finds the asynchronous reader still opening.
+  auto cold = corevideo::modules::createMediaFoundationMediaDecoderFactory()();
+  auto* coldPrefetch = dynamic_cast<corevideo::modules::IMediaVideoPrefetch*>(cold.get());
+  ASSERT_TRUE(coldPrefetch != nullptr);
+  auto coldRequest = request;
+  coldRequest.assetId = "audio-cold"; coldRequest.sourceId = "media:audio-cold";
+  const auto coldStart = steadyMs();
+  coldPrefetch->syncMediaClock(coldRequest, coldStart);
+  int64_t coldReadyAfterMs = -1;
+  for (const auto until = coldStart + 2000; coldReadyAfterMs < 0 && steadyMs() < until;) {
+    if (!cold->pollMediaAudioFrames(coldRequest, coldStart).empty()) coldReadyAfterMs = steadyMs() - coldStart;
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  std::fprintf(stderr, "[mf-prime] a cold start on the same file has its first window %lld ms after go-live (the open time a live grid loses)\n", static_cast<long long>(coldReadyAfterMs));
 #endif
 }

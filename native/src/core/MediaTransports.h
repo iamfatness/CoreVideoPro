@@ -799,6 +799,16 @@ class MediaTransports final {
               if (decoderEndedSinceMs != 0) decoderEndedSinceMs += pausedForMs;
               if (lastAudioWindowMs != 0) lastAudioWindowMs += pausedForMs;
               entry->clockFrozen = false;
+            } else if (playing && !playedOnce && entry->audioNextTime > 0 &&
+                       entry->audioNextTime >= nowMs - 20 && entry->audioNextTime <= nowMs + 20) {
+              // THE FIRST ROLL STARTS ON THE AUDIO GRID (#1322). Audio leaves in
+              // 20 ms windows on the pacer's fixed grid and a clip's first
+              // window is cut at (slot - epoch). An epoch at `nowMs` put the
+              // clip's first 0-20 ms before the first slot it could fill, so
+              // they were never heard. Starting the clock on the next slot not
+              // yet taken makes that slot media sample 0; the picture moves by
+              // the same (at most 20 ms) span, so A/V stay locked.
+              clockAtMs = entry->audioNextTime;
             }
           }
           if (prefetchDecoder) prefetchDecoder->syncMediaClock(request, clockAtMs);
@@ -849,6 +859,10 @@ class MediaTransports final {
             for (auto& frame : decoder->pollMediaFrames(request, nowMs)) video.push_back({std::move(frame), nowMs * 10000});
           }
         }
+        // #1322. A cued clip primes its audio reader (opened at 0, first
+        // windows buffered, nothing emitted) so the Take is heard from its
+        // first sample. A paused clip that has rolled never gets here.
+        if (prefetchDecoder && !playing && !playedOnce) prefetchDecoder->primeMediaAudio(request);
         bool sawNewFrame = false;
         for (auto& sample : video) arrival.prepare(sample.frame);
         for (const auto& sample : video) {

@@ -1052,7 +1052,7 @@ struct LockstepTransport {
 
   explicit LockstepTransport(MediaTransports::DecoderFactory factory) : t(std::move(factory)) {}
   ~LockstepTransport() { holdWorker.store(false); }
-  bool open(const std::string& path) {
+  bool open(const std::string& path, bool cued = false) {
     t.setWorkerClockForTesting([this] {
       clockReads.fetch_add(1);
       if (holdWorker.load()) {
@@ -1061,13 +1061,21 @@ struct LockstepTransport {
       }
       return virtualMs.load();
     });
-    auto desired = testDesired(true, false);
+    auto desired = cued ? testDesired(false, true) : testDesired(true, false);
     desired.path = path;
+    path_ = path;
     auto opened = t.apply({desired}, 0);
     if (opened.size() != 1u) return false;
     e = opened.front().entry;
     return true;
   }
+  // The Take of a clip cued in Preview: the same entry goes Live in place.
+  void takeToProgram() {
+    auto desired = testDesired(true, true);
+    desired.path = path_;
+    (void)t.apply({desired}, 0);
+  }
+  std::string path_;
   int64_t nowMs() const { return virtualMs.load(); }
   std::optional<MediaTransportState> state() const {
     const auto status = statusOf(t, "media:test");
@@ -1427,6 +1435,106 @@ TEST(MediaTransports, AnAudioReaderThatStallsForeverAfterTheVideoEndsStillEndsTh
                static_cast<long long>(rig.nowMs() - stalledAt));
   ASSERT_TRUE(rig.ended()) << "a reader that never reports its end kept the clip Live";
   EXPECT_LE(rig.nowMs() - stalledAt, 1000) << "the drain cap no longer bounds a silent reader";
+}
+
+// #1322. THE START OF A CLIP'S AUDIO IS NOT LOST. A real audio reader takes
+// time to open (a Media Foundation open is 95-250 ms; AVFoundation decodes
+// asynchronously), and the transport used to open it only once the clip went
+// Live: slots before the first window were skipped and the decoder then cut
+// audio at the clock position, so a sting or a VO lost its first transient.
+// Fixture: the 1 s video / 1.2 s timecoded audio clip; each audio reader says
+// Pending for its first 60 virtual ms after it is opened.
+namespace {
+class SlowOpenAudioReader final : public IClipAudioReader {
+ public:
+  SlowOpenAudioReader(std::unique_ptr<IClipAudioReader> inner, std::function<int64_t()> clock, int64_t openMs)
+      : inner_(std::move(inner)), clock_(std::move(clock)), readyAtMs_(clock_() + openMs) {}
+  ClipReadStatus take(ClipAudioSample& out, std::string& error) override {
+    if (clock_() < readyAtMs_) return ClipReadStatus::Pending;
+    return inner_->take(out, error);
+  }
+ private:
+  std::unique_ptr<IClipAudioReader> inner_;
+  std::function<int64_t()> clock_;
+  int64_t readyAtMs_;
+};
+class SlowOpenAudioReaders final : public IClipReaderFactory {
+ public:
+  SlowOpenAudioReaders(std::shared_ptr<AudioDecodeGate> gate, std::function<int64_t()> clock)
+      : gate_(std::move(gate)), clock_(std::move(clock)) {}
+  std::unique_ptr<IClipVideoReader> openVideo(const std::string&, std::function<void()>, std::string&) override {
+    return std::make_unique<EndFakeVideoReader>();
+  }
+  std::unique_ptr<IClipAudioReader> openAudio(const std::string&, int64_t start100ns, std::function<void()>,
+                                              std::string& error) override {
+    error.clear();
+    opened += 1;
+    return std::make_unique<SlowOpenAudioReader>(std::make_unique<PendableAudioReader>(start100ns, gate_), clock_,
+                                                 kSlowAudioOpenMs);
+  }
+  bool decodeStill(const std::string&, VideoFrame&, std::string&) override { return false; }
+  static constexpr int64_t kSlowAudioOpenMs = 60;
+  std::atomic<int> opened{0};
+ private:
+  std::shared_ptr<AudioDecodeGate> gate_;
+  std::function<int64_t()> clock_;
+};
+int heardWindowsSoFar(const LockstepTransport& rig) {
+  int count = 0;
+  for (const auto first : rig.windowFirstMs) count += first >= 0 ? 1 : 0;
+  return count;
+}
+}  // namespace
+
+TEST(MediaTransports, AClipCuedInPreviewIsHeardFromItsFirstAudioSampleOnTheTake) {
+  const auto gate = std::make_shared<AudioDecodeGate>();
+  LockstepTransport* rigPtr = nullptr;
+  std::shared_ptr<SlowOpenAudioReaders> readers;
+  LockstepTransport rig([&] {
+    readers = std::make_shared<SlowOpenAudioReaders>(gate, [&rigPtr] { return rigPtr->nowMs(); });
+    return std::make_unique<MediaClipDecoder>(readers);
+  });
+  rigPtr = &rig;
+  ASSERT_TRUE(rig.open("/fixture/sting.mp4", /*cued=*/true));
+  // Cued for 300 ms (with the audio grid running): it must stay silent.
+  for (int i = 0; i < 300; ++i) ASSERT_TRUE(rig.step()) << "the decoder worker stopped running";
+  ASSERT_EQ(rig.state(), MediaTransportState::Cued) << "fixture: the clip is not cued";
+  EXPECT_EQ(heardWindowsSoFar(rig), 0) << "a cued clip was heard";
+  // Take it at several phases of the 20 ms audio grid.
+  for (int i = 0; i < 7; ++i) ASSERT_TRUE(rig.step());
+  rig.takeToProgram();
+  const auto takenAt = rig.nowMs();
+  while (rig.lastHeardMs < 300 && rig.nowMs() - takenAt < 1500) ASSERT_TRUE(rig.step());
+  const int firstHeard = rig.firstHeardMs();
+  std::fprintf(stderr, "[cue-take-start] first media ms heard %d (reader opens in %lld ms; readers opened %d)\n",
+               firstHeard, static_cast<long long>(SlowOpenAudioReaders::kSlowAudioOpenMs), readers->opened.load());
+  ASSERT_GE(firstHeard, 0) << "the clip was never heard after the Take";
+  EXPECT_EQ(firstHeard, 0) << "the first " << firstHeard << " ms of the clip's audio were lost on the Take";
+  EXPECT_EQ(rig.firstGap(0, 300), -1) << "a gap in the clip's first 300 ms";
+}
+
+// #1322, a cold cut: a clip never cued goes straight to Program. Its reader can
+// only open now, so the open time is lost, and is STATED here; the clock still
+// starts on the audio grid, so nothing beyond the open is lost.
+TEST(MediaTransports, AColdCutLosesOnlyTheAudioReadersOpenTime) {
+  const auto gate = std::make_shared<AudioDecodeGate>();
+  LockstepTransport* rigPtr = nullptr;
+  LockstepTransport rig([&] {
+    return std::make_unique<MediaClipDecoder>(
+        std::make_shared<SlowOpenAudioReaders>(gate, [&rigPtr] { return rigPtr->nowMs(); }));
+  });
+  rigPtr = &rig;
+  for (int i = 0; i < 13; ++i) rig.virtualMs.fetch_add(1);
+  ASSERT_TRUE(rig.open("/fixture/cold.mp4"));
+  const auto start = rig.nowMs();
+  while (rig.lastHeardMs < 300 && rig.nowMs() - start < 1500) ASSERT_TRUE(rig.step());
+  const int firstHeard = rig.firstHeardMs();
+  std::fprintf(stderr, "[cold-cut-start] first media ms heard %d with a %lld ms reader open\n", firstHeard,
+               static_cast<long long>(SlowOpenAudioReaders::kSlowAudioOpenMs));
+  ASSERT_GE(firstHeard, 0) << "the clip was never heard";
+  EXPECT_LE(firstHeard, SlowOpenAudioReaders::kSlowAudioOpenMs + 20)
+      << "a cold cut lost more than the reader's open time and one grid window";
+  EXPECT_EQ(rig.firstGap(firstHeard, 300), -1) << "a gap after the first window heard";
 }
 
 namespace {
