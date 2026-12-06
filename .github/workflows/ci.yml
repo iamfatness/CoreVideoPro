@@ -38,6 +38,7 @@ jobs:
           python -m unittest discover -s scripts/qa -p test_render_work_evidence.py -v
           python -m unittest discover -s scripts/qa -p test_iso_pixels.py -v
           python -m unittest discover -s scripts/qa -p test_outputs_drill.py -v
+          python -m unittest discover -s scripts/qa -p test_mac_show_drill.py -v
           python -m pip install --disable-pip-version-check numpy==2.5.2
           python -m unittest discover -s scripts/qa -p test_graphics_ftb_verdict.py -v
       - name: Frame and recording QA harness tests
