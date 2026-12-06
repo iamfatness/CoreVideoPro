@@ -10,6 +10,10 @@
 
 #include <gtest/gtest.h>
 
+#if COREVIDEO_WITH_METAL
+#include "MetalGradeTestSupport.h"
+#endif
+
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
@@ -205,8 +209,16 @@ class RecordingCompositor final : public corevideo::modules::ICompositor {
     return {};
   }
 
+  corevideo::modules::ProgramFrameSharedTexture renderMultiview(
+      const corevideo::modules::CompositorRenderPlan& renderPlan,
+      const std::vector<corevideo::modules::VideoFrame>&) override {
+    lastMultiviewPlan = renderPlan;
+    return {};
+  }
+
   corevideo::modules::CompositorRenderPlan lastPlan;
   corevideo::modules::CompositorRenderPlan lastPreviewPlan;
+  corevideo::modules::CompositorRenderPlan lastMultiviewPlan;
   size_t lastFrameCount = 0;
   std::vector<std::string> lastFrameIds;  // content frames handed to the last Program render
   int64_t renderCount = 0;
@@ -302,7 +314,116 @@ class ControllableZoomSource final : public corevideo::core::ISource {
 // frameIntervalMs = round(1000 / 60) = 17 (MediaCore::renderSyntheticTick).
 constexpr int64_t kTickMs = 17;
 
+// A square source in a pinned widescreen tile must crop vertically. Its
+// rectangle leaves enough space around it to detect a spill in either cell.
+struct TilesStudioFixture {
+  using Json = corevideo::rpc::Json;
+
+  TilesStudioFixture() {
+    auto modules = corevideo::modules::createStubModules();
+    auto recorder = std::make_unique<RecordingCompositor>();
+    compositor = recorder.get();
+    modules.compositor = std::move(recorder);
+    core = std::make_unique<MediaCore>(std::move(modules));
+    core->useZoomSourcesForTest({std::make_shared<ControllableZoomSource>("42")});
+    (void)core->applyCommands({Json::Object{{"type", "configure-multiviewer"}, {"layoutMode", "pgmPvwTop"}}});
+  }
+
+  Json wallCommand(const char* type, const char* sceneId, const char* wallId) {
+    auto wall = Json::parse(R"({"members":["zoom:42"],"transparentBackground":true,
+      "style":{"borderShape":"square","borderThickness":0},
+      "overrides":{"zoom:42":{"rect":{"x":0.25,"y":0.25,"w":0.5,"h":0.5}}}})");
+    auto tiles = wall->asObject();
+    tiles["layerId"] = wallId;
+    return Json::Object{{"type", type}, {"sceneId", sceneId}, {"tiles", std::move(tiles)}};
+  }
+
+  void showSameCleanWallOnBothBuses() {
+    (void)core->applyCommands({wallCommand("load-scene-graph", "pgm", "tiles:pgm"),
+                               wallCommand("set-preview-scene", "pvw", "tiles:pvw")});
+  }
+
+  RecordingCompositor* compositor = nullptr;
+  std::unique_ptr<MediaCore> core;
+};
+
 }  // namespace
+
+TEST(TilesStudioTest, CleanVideoUsesTileBoundsAsItsClipInBothCells) {
+  TilesStudioFixture fixture;
+  fixture.showSameCleanWallOnBothBuses();
+
+  for (const char* id : {"multiview-pgm:tile:zoom:42", "multiview-pvw:tile:zoom:42"}) {
+    const auto* tile = findLayer(fixture.compositor->lastMultiviewPlan, id);
+    ASSERT_NE(tile, nullptr) << id;
+    EXPECT_EQ(tile->fitMode, "fill");
+    ASSERT_TRUE(tile->hasClipRect);
+    EXPECT_NEAR(tile->clipRect.x, tile->rect.x, 1e-6f) << id;
+    EXPECT_NEAR(tile->clipRect.y, tile->rect.y, 1e-6f) << id;
+    EXPECT_NEAR(tile->clipRect.width, tile->rect.width, 1e-6f) << id;
+    EXPECT_NEAR(tile->clipRect.height, tile->rect.height, 1e-6f) << id;
+  }
+}
+
+TEST(TilesStudioTest, ProgramCellClipsTheIncomingTileToTheWipeReveal) {
+  TilesStudioFixture fixture;
+  (void)fixture.core->applyCommands({fixture.wallCommand("load-scene-graph", "old", "tiles:old")});
+  (void)fixture.core->applyCommands({TilesStudioFixture::Json::Object{{"type", "begin-take-transition"}, {"mode", "wipe"},
+                                          {"direction", "left-to-right"}, {"durationMs", 1000}},
+                             fixture.wallCommand("load-scene-graph", "new", "tiles:new")});
+  for (int tick = 0; tick < 24; ++tick) (void)fixture.core->applyCommands({});
+
+  const auto* tile = findLayer(fixture.compositor->lastMultiviewPlan, "multiview-pgm:take-in:tile:zoom:42");
+  ASSERT_NE(tile, nullptr);
+  ASSERT_TRUE(tile->hasClipRect);
+  EXPECT_NEAR(tile->clipRect.x, tile->rect.x, 1e-6f);
+  EXPECT_NEAR(tile->clipRect.y, tile->rect.y, 1e-6f);
+  EXPECT_GT(tile->clipRect.width, 0.f);
+  EXPECT_LT(tile->clipRect.width, tile->rect.width);
+  EXPECT_NEAR(tile->clipRect.height, tile->rect.height, 1e-6f);
+}
+
+TEST(TilesStudioTest, PreviewCellUsesItsSceneGradeAndKeepsAnExplicitLayerGrade) {
+  TilesStudioFixture fixture;
+  const auto preview = TilesStudioFixture::Json::parse(R"({"type":"set-preview-scene","sceneId":"pvw",
+    "colorGrade":{"exposure":-0.75},"routes":[
+      {"routeId":"inherited","mode":"fixed","participantId":"42"},
+      {"routeId":"explicit","mode":"fixed","participantId":"43","colorGrade":{"exposure":0.25}}
+    ]})");
+  ASSERT_TRUE(preview.has_value());
+  (void)fixture.core->applyCommands({TilesStudioFixture::Json::Object{{"type", "set-color-grade"}, {"exposure", 0.5}}, *preview});
+
+  const auto& multiview = fixture.compositor->lastMultiviewPlan;
+  EXPECT_NEAR(multiview.colorGrade.exposure, 0.5f, 1e-6f);
+  const auto* inherited = findLayer(multiview, "multiview-pvw:route:inherited");
+  ASSERT_NE(inherited, nullptr);
+  EXPECT_NEAR(inherited->hasColorGrade ? inherited->colorGrade.exposure : multiview.colorGrade.exposure, -0.75f, 1e-6f);
+  const auto* explicitGrade = findLayer(multiview, "multiview-pvw:route:explicit");
+  ASSERT_NE(explicitGrade, nullptr);
+  EXPECT_NEAR(explicitGrade->hasColorGrade ? explicitGrade->colorGrade.exposure : multiview.colorGrade.exposure, 0.25f, 1e-6f);
+}
+
+#if COREVIDEO_WITH_METAL
+TEST(TilesStudioTest, CleanVideoLeavesTheGuttersClearOnMetal) {
+  TilesStudioFixture fixture;
+  fixture.showSameCleanWallOnBothBuses();
+  METAL_GRADE_OR_SKIP(metal);
+  const auto frame = metal_grade_test::bgraFrame("42", 64, 64, 255, 255, 255);
+  const auto& plan = fixture.compositor->lastMultiviewPlan;
+  const auto rendered = metal->renderMultiview(plan, {frame});
+  ASSERT_NE(rendered.iosurfaceId, 0u);
+  for (const char* id : {"multiview-pgm:tile:zoom:42", "multiview-pvw:tile:zoom:42"}) {
+    const auto* tile = findLayer(plan, id);
+    ASSERT_NE(tile, nullptr) << id;
+    const float x = tile->rect.x + 0.5f * tile->rect.width;
+    const auto middle = metal_grade_test::surfacePixel(rendered.iosurfaceId, x, tile->rect.y + 0.5f * tile->rect.height);
+    const auto gutter = metal_grade_test::surfacePixel(rendered.iosurfaceId, x, tile->rect.y - 0.15f * tile->rect.height);
+    EXPECT_GT(middle[0], 240) << id << " should contain the white source (blue=" << middle[0] << ')';
+    EXPECT_GE(gutter[0], 0) << id << " should have readable pixels";
+    EXPECT_LT(gutter[0], 40) << id << " gutter should remain clear (blue=" << gutter[0] << ')';
+  }
+}
+#endif
 
 TEST(TilesRenderPlan, EachAdmittedMemberBecomesOneTileLayer) {
   MediaCore core; loadWall(core, {"zoom:1", "zoom:2", "zoom:3"});

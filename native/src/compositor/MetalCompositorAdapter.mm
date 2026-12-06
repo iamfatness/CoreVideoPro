@@ -3098,6 +3098,12 @@ class MetalCompositor final : public ICompositor {
                                                           layer.plan.sourceOffsetX,
                                                           layer.plan.sourceOffsetY, layer.plan.sourceCropLeftPercent, layer.plan.sourceCropRightPercent);
 
+    // Apply the layer's wipe or cell clip to both the backing and the image.
+    const compositor::LayerRect clip = layer.plan.hasClipRect
+        ? compositor::LayerRect{layer.plan.clipRect.x, layer.plan.clipRect.y,
+                                layer.plan.clipRect.width, layer.plan.clipRect.height}
+        : rect;
+    setScissorFromRect(encoder, clip);
     if (framing.hasLetterbox) {
       drawSolidQuad(encoder, layer, renderPlan, rect, 0xff05080cu, layerAlpha);
     }
@@ -3111,8 +3117,7 @@ class MetalCompositor final : public ICompositor {
                                           imageFracH * rect.height};
 
     const auto crop = compositor::sourceCropInterval(layer.plan.sourceCropLeftPercent, layer.plan.sourceCropRightPercent);
-    // Main content pass: viewport = full rendered source layer; scissor = slot
-    // (or the explicit clipRect for remapped composites).
+    // The image viewport can extend beyond the layer clip in fill mode.
     setViewportFromRect(encoder, imageRect);
     setLayerConstants(encoder, layer, renderPlan, layer.color, layerAlpha, crop.width, 1.f, crop.left, 0.f);
 
@@ -3142,11 +3147,6 @@ class MetalCompositor final : public ICompositor {
     } else {
       [encoder setRenderPipelineState:solidPipeline_];
     }
-    const compositor::LayerRect clip = layer.plan.hasClipRect
-        ? compositor::LayerRect{layer.plan.clipRect.x, layer.plan.clipRect.y,
-                                layer.plan.clipRect.width, layer.plan.clipRect.height}
-        : rect;
-    setScissorFromRect(encoder, clip);
     [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
     resetScissor(encoder);
 
