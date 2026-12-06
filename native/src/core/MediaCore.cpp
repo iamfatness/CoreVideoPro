@@ -4152,7 +4152,7 @@ modules::CompositorRenderPlan MediaCore::buildMultiviewRenderPlan(const std::vec
 
     // Buffered Program samples the delivered frame. The fallback remaps the
     // current scene, as Preview still does. Sharing both completed bus frames
-    // would also preserve frame timing and decoration sampling (#1369).
+    // would also preserve frame timing and decoration sampling.
     if (modules_.compositor->programBufferFrames() > 0) {
       // Always retain the cell geometry, even when the current scene is empty.
       // The compositor samples the delivered Program texture from this marker.
