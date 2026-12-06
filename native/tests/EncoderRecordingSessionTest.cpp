@@ -366,6 +366,8 @@ TEST(EncoderRecordingSession, MediaCorePropagatesRecordingTargetsIntoEncoderSess
   ASSERT_NE(recording, nullptr);
   EXPECT_EQ(recording->getString("sessionId"), "session-b4");
   EXPECT_EQ(recording->getString("artifactPath"), "Recordings/CoreVideo Pro/tests/director-cut-program-0.mp4");
+  EXPECT_EQ(recording->getString("programPath"), recording->getString("artifactPath"));
+  EXPECT_EQ(recording->get("streams")->asArray().front().getString("path"), recording->getString("artifactPath"));
   EXPECT_EQ(recording->get("proof")->getString("containerFormat"), "mp4");
   EXPECT_EQ(recording->get("proof")->getString("videoCodec"), "h264");
   EXPECT_EQ(recording->get("proof")->getString("audioCodec"), "aac");
