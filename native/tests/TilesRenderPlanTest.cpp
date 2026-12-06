@@ -12,6 +12,7 @@
 
 #if COREVIDEO_WITH_METAL
 #include "MetalGradeTestSupport.h"
+#include "MetalMonitorTestSupport.h"
 #endif
 
 #include <algorithm>
@@ -410,7 +411,9 @@ TEST(TilesStudioTest, CleanVideoLeavesTheGuttersClearOnMetal) {
   METAL_GRADE_OR_SKIP(metal);
   const auto frame = metal_grade_test::bgraFrame("42", 64, 64, 255, 255, 255);
   const auto& plan = fixture.compositor->lastMultiviewPlan;
-  const auto rendered = metal->renderMultiview(plan, {frame});
+  (void)metal->renderMultiview(plan, {frame});
+  const auto rendered = corevideo::testing::waitForMetalMonitorPublication(
+      *metal, corevideo::compositor::MonitorPass::Multiview, 1);
   ASSERT_NE(rendered.iosurfaceId, 0u);
   for (const char* id : {"multiview-pgm:tile:zoom:42", "multiview-pvw:tile:zoom:42"}) {
     const auto* tile = findLayer(plan, id);
