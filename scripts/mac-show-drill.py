@@ -509,10 +509,16 @@ class SrtStreamReceiver:
 def check_delivered_media(path, ffprobe, ffmpeg, seconds, destination):
     failures = []
     judge = os.path.join(REPO, "scripts", "qa", "check-output-timing.mjs")
+    pixels = os.path.join(REPO, "scripts", "qa", "recording-pixel-verdict.py")
     checks = [
         ("timestamps", ["node", judge, path, ffprobe, str(seconds), destination]),
         ("decode", [ffmpeg, "-v", "error", "-xerror", "-threads", "2", "-i", path,
                     "-map", "0:v:0", "-map", "0:a:0", "-f", "null", "-"]),
+        # The timestamp check already gates capture duration. This check
+        # catches repeated content that carries fresh, regular timestamps.
+        ("frame identities", [sys.executable, pixels, path, "--ffmpeg", ffmpeg, "--ffprobe", ffprobe,
+                              "--minimum-seconds", "1", "--frame-rate", "any", "--allow-container",
+                              "ts" if destination == "srt" else "mp4"]),
     ]
     for label, command in checks:
         try:
@@ -1014,7 +1020,10 @@ def main():
             return 1
 
     failures = []
-    core = Core(args.core, env=load_env(args.load) if args.load else None, evidence_path=args.evidence)
+    core_env = load_env(args.load) if args.load else {}
+    if args.strict_output_delivery:
+        core_env["COREVIDEO_QA_PROGRAM_COUNTER"] = "1"
+    core = Core(args.core, env=core_env or None, evidence_path=args.evidence)
     time.sleep(1.5)
 
     # Production mode intentionally suppresses the frame/timing lines this
