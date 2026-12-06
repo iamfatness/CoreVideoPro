@@ -227,6 +227,34 @@ enum ShellTests {
         expect(stopped.desired, "fresh recording after explicit Start remains armed")
     }
 
+    @MainActor
+    private static func testRecordingArtifactPathBelongsToCurrentTake() {
+        let model = AppModel()
+        let firstPath = "/recordings/show-program-0.mp4"
+        model.applySnapshotForTesting(["recording": [
+            "sessionId": "A", "status": "completed", "programPath": firstPath, "artifactPath": firstPath,
+        ]])
+        expectEqual(model.recordingArtifactPath, firstPath, "completed take reports its file")
+        model.applySnapshotForTesting(["programBlackout": false])
+        expectEqual(model.recordingArtifactPath, firstPath, "partial snapshot retains the last observed file")
+
+        model.applySnapshotForTesting(["recording": [
+            "sessionId": "B", "status": "failed", "programPath": "",
+        ]])
+        expectEqual(model.recordingArtifactPath, "", "failed take has no file for Diagnostics to display")
+        let exported = (try? JSONSerialization.jsonObject(with: model.supportBundleInput().shellStateJson)) as? JSONObject
+        expectEqual((exported?["recording"] as? JSONObject)?["artifactPath"] as? String, "",
+                    "support bundle reports no file for the failed take")
+
+        let thirdPath = "/recordings/show-program-1.mp4"
+        model.applySnapshotForTesting(["recording": [
+            "sessionId": "C", "status": "completed", "programPath": thirdPath,
+        ]])
+        expectEqual(model.recordingArtifactPath, thirdPath, "the program path alone identifies the file")
+        model.applySnapshotForTesting(["recording": NSNull()])
+        expectEqual(model.recordingArtifactPath, "", "a core with no recording session has no file")
+    }
+
     // #976: a retained terminal state from the PREVIOUS take must not cancel a new Start.
     private static func testRecordingRetainedTerminalStateDoesNotCancelNewStart() {
         for terminal in ["failed", "interrupted"] {
@@ -3941,6 +3969,7 @@ enum ShellTests {
             ("monitor/revisioned-projection", testMonitorControlProjection),
             ("audio-route/revisioned-projection", testAudioRouteControlProjection),
             ("zoom-roster/recovery-projection", testZoomRosterProjection),
+            ("recording/artifact-path-belongs-to-current-take", testRecordingArtifactPathBelongsToCurrentTake),
             ("recording/command-retry", testRecordingCommandRetriesAndSupersession),
             ("recording/retained-terminal-vs-new-start", testRecordingRetainedTerminalStateDoesNotCancelNewStart),
             ("bridge/generation-lifecycle", testBridgeGenerationRejectsStaleWork),

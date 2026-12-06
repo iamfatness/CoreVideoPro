@@ -35,6 +35,7 @@
 #include <string>
 #include <thread>
 #include <vector>
+#include <unistd.h>
 
 #include "modules/AvfEncoderTestProbe.h"
 #include "modules/Interfaces.h"
@@ -102,11 +103,8 @@ class AvfMp4Writer {
     height_ = std::max(16, height);
     fps_ = std::max(1, fps);
     path_ = path;
-    // AVAssetWriter refuses to overwrite ("Cannot Save"), unlike the MF sink
-    // writer — a restarted session (the live flow's double start()) reopens
-    // the same artifact path, so replace any prior file explicitly.
-    std::error_code removeEc;
-    std::filesystem::remove(path_, removeEc);
+    // AVAssetWriter refuses existing output URLs. Keep that check intact:
+    // another writer can acquire the chosen name before startWriting.
     NSError* error = nil;
     // The container follows the artifact's extension: the operator's
     // recording format ("mov" -> QuickTime, anything else -> MPEG-4). The
@@ -624,13 +622,17 @@ class AVFoundationEncoderSink final : public IEncoderSink {
     session_.hardwareAccelerated = true;
   }
 
-  ~AVFoundationEncoderSink() override { writer_.finalize(); }
+  ~AVFoundationEncoderSink() override {
+    writer_.finalize();
+    releaseProgramName();
+  }
 
   void configureRecording(const RecordingSessionRequest& request) override { request_ = request; }
 
   OutputSession start(const std::vector<std::string>& destinations,
                       const std::vector<std::string>& isoParticipantIds) override {
     writer_.finalize();
+    releaseProgramName();
     session_ = OutputSession{};
     session_.encoderName = "videotoolbox";
     session_.codec = "h264";
@@ -866,11 +868,45 @@ class AVFoundationEncoderSink final : public IEncoderSink {
       session_.recordingStatus = "stopped";
     }
     recordingArmed_ = false;
+    releaseProgramName();
   }
 
   OutputSession session() const override { return session_; }
 
  private:
+  // AVAssetWriter checks its URL but simultaneous starts can both accept the
+  // same previously absent path. An exclusive directory claim works across
+  // recorder processes and keeps the visible movie at its final flat path.
+  std::filesystem::path reserveProgramName(const std::filesystem::path& dir, const std::string& prefix,
+                                           const std::string& ext, std::error_code& ec) {
+    namespace fs = std::filesystem;
+    for (uint64_t take = 0; ; ++take) {
+      const auto movie = dir / (prefix + "-program-" + std::to_string(take) + ext);
+      const auto claim = movie.parent_path() / ("." + movie.filename().string() + ".recording");
+      if (!fs::create_directory(claim, ec)) {
+        if (ec && ec != std::errc::file_exists) return {};
+        continue;  // another recorder owns this name (possibly an interrupted take)
+      }
+      programNameClaim_ = claim;
+      // Inspect after gaining the claim: a previous recorder could have closed
+      // between filename selection and acquisition. Dangling links count too.
+      const auto status = fs::symlink_status(movie, ec);
+      if (ec && ec != std::errc::no_such_file_or_directory) {
+        releaseProgramName();
+        return {};
+      }
+      if (status.type() == fs::file_type::not_found) return movie;
+      releaseProgramName();
+    }
+  }
+
+  void releaseProgramName() {
+    if (programNameClaim_.empty()) return;
+    // Remove only our empty reservation directory, never a movie or a file.
+    ::rmdir(programNameClaim_.c_str());
+    programNameClaim_.clear();
+  }
+
   void openRecordingWriter() {
     namespace fs = std::filesystem;
     fs::path dir = request_.targetFolder.empty() ? fs::temp_directory_path()
@@ -889,11 +925,15 @@ class AVFoundationEncoderSink final : public IEncoderSink {
     // scheme with the MF sink); program-only sessions keep the flat artifact.
     fs::path artifact;
     if (!request_.isoSources.empty()) {
-      dir = dir / (prefix + "-" + sessionTimestampFolder());
-      fs::create_directories(dir, ec);
-      if (!fs::exists(dir)) {
-        failRecording("recording session folder could not be created: " + dir.string());
-        return;
+      const auto base = dir / (prefix + "-" + sessionTimestampFolder());
+      dir = base;
+      // Claim the entire ISO session before writing the manifest or any stems.
+      for (uint64_t suffix = 1; !fs::create_directory(dir, ec); ++suffix) {
+        if (ec && ec != std::errc::file_exists) {
+          failRecording("recording session folder could not be created: " + dir.string() + " (" + ec.message() + ")");
+          return;
+        }
+        dir = base.string() + "-" + std::to_string(suffix);
       }
       artifact = dir / ("Program" + ext);
       int index = 0;
@@ -915,7 +955,11 @@ class AVFoundationEncoderSink final : public IEncoderSink {
       writeManifest(dir);
       session_.recordingSessionDir = dir.string();
     } else {
-      artifact = dir / (prefix + "-program-0" + ext);
+      artifact = reserveProgramName(dir, prefix, ext, ec);
+      if (artifact.empty()) {
+        failRecording("recording path could not be reserved in " + dir.string() + ": " + ec.message());
+        return;
+      }
     }
     std::string error;
     const int width = request_.width > 0 ? request_.width : 1920;
@@ -924,6 +968,8 @@ class AVFoundationEncoderSink final : public IEncoderSink {
                       request_.targetBitrateMbps, request_.videoCodec, error) ||
         !writer_.ensureAudioStream(2, 48000, request_.audioBitrateKbps, error) ||
         !writer_.beginWriting(error)) {
+      writer_.finalize();
+      releaseProgramName();
       failRecording("recording writer open failed: " + error);
       return;
     }
@@ -1051,6 +1097,7 @@ class AVFoundationEncoderSink final : public IEncoderSink {
 
   RecordingSessionRequest request_;
   OutputSession session_;
+  std::filesystem::path programNameClaim_;
   AvfMp4Writer writer_;
   std::map<std::string, IsoWriterEntry> isoWriters_;
   RecordingPtsClock clock_;
