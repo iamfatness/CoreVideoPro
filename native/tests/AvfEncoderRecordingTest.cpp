@@ -19,6 +19,7 @@
 #include <vector>
 
 #include "AvfMp4Decode.h"
+#include "core/MediaCore.h"
 #include "modules/Interfaces.h"
 
 namespace {
@@ -126,6 +127,48 @@ TEST(AvfEncoderRecording, SequentialProgramTakesKeepBothRecordedPictures) {
       EXPECT_TRUE(take ? level > 180 : level < 80) << "wrong take at " << paths[take];
     }
   }
+  fs::remove_all(dir);
+}
+
+TEST(AvfEncoderRecording, FailedSecondTakeDoesNotPublishTheFirstTakesProgramPath) {
+  MAKE_ENCODER_OR_SKIP(encoder);
+  auto* writer = encoder.get();
+  auto modules = createStubModules();
+  modules.encoder = std::move(encoder);
+  corevideo::core::MediaCore core(std::move(modules));
+  const auto dir = freshTempDir("failed-take-snapshot");
+  using Json = corevideo::rpc::Json;
+  const auto start = [&](const char* id, const char* codec) {
+    return core.applyCommands(Json::Array{
+        Json::Object{{"type", "set-recording-targets"}, {"targetFolder", dir.string()},
+                     {"filenamePrefix", "show"}, {"format", "mp4"},
+                     {"renderProfile", Json::Object{{"width", 640}, {"height", 360}, {"codec", codec}}}},
+        Json::Object{{"type", "start-recording-session"}, {"sessionId", id}}});
+  };
+
+  const auto first = start("first", "h264");
+  const auto path = (dir / "show-program-0.mp4").string();
+  ASSERT_NE(first.get("recording"), nullptr);
+  ASSERT_EQ(first.get("recording")->getString("programPath"), path);
+  writer->submit(frameWithFullBgra(1000, 640, 360));
+  (void)core.applyCommand(Json::Object{{"type", "stop-recording-session"}});
+
+  const auto second = start("second", "av1");
+  ASSERT_EQ(writer->session().recordingStatus, "failed");
+  ASSERT_TRUE(writer->session().recordingArtifactPath.empty());
+  const auto* recording = second.get("recording");
+  ASSERT_NE(recording, nullptr);
+  EXPECT_EQ(recording->getString("sessionId"), "second");
+  EXPECT_TRUE(recording->getString("artifactPath").empty());
+  EXPECT_TRUE(recording->getString("programPath").empty()) << "failed take advertises the first take's file";
+  ASSERT_NE(recording->get("streams"), nullptr);
+  const auto& streams = recording->get("streams")->asArray();
+  ASSERT_FALSE(streams.empty());
+  EXPECT_EQ(streams.front().getString("kind"), "program");
+  EXPECT_TRUE(streams.front().getString("path").empty());
+  const auto decoded = corevideo::testing::decodeMp4VideoToBgra(path);
+  ASSERT_TRUE(decoded.error.empty()) << decoded.error;
+  EXPECT_FALSE(decoded.frames.empty());
   fs::remove_all(dir);
 }
 

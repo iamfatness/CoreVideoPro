@@ -2100,12 +2100,9 @@ rpc::Json CoreStateCapture::recordingState(const modules::OutputSession& session
   const bool metadataValid = session.recordingMetadataValid ||
                              (programFramesWritten > 0 && !containerFormat.empty() && !videoCodec.empty() && recordingWidth > 0 && recordingHeight > 0 &&
                               recordingFps > 0 && !audioCodec.empty());
-  // Prefer the sink's REAL artifact path (the MF sink writes into a per-session
-  // subfolder, spec §5); fall back to the synthesized flat path for the stub.
-  const std::string programPath = !session.recordingArtifactPath.empty()
-                                      ? session.recordingArtifactPath
-                                      : recordingTargetFolder_ + "/" + recordingFilenamePrefix_ +
-                                            "-program-0." + recordingFormat_;
+  // Only the writer knows which filename it acquired. The synthetic recorder
+  // reports its own path too. An unopened take has no Program file.
+  const auto& programPath = session.recordingArtifactPath;
   rpc::Json::Object programStream{
           {"kind", "program"},
           {"path", programPath},
