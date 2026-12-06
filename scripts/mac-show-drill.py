@@ -297,6 +297,26 @@ def load_env(sources):
     }
 
 
+def strict_audio_spine():
+    # The fake engine auto-subscribes video only. A meeting-audio subscription
+    # publishes its deterministic tone through the production Zoom PCM ring.
+    return {
+        "readiness": {"status": "ready", "platform": "macos", "sdkVersion": "fake-engine",
+                      "checks": [], "blockers": [], "warnings": []},
+        "participants": [{"sdkUserId": "101", "displayName": "show-drill", "role": "guest",
+                          "videoOn": True, "muted": False, "talking": True, "audioLevel": 60}],
+        "subscriptions": [{"participantId": "101", "kind": "meeting-audio", "purpose": "program",
+                           "priority": 0}],
+        "startCapture": True, "blocked": False, "warnings": [], "summary": "Show drill meeting audio",
+    }
+
+
+def strict_audio_routes():
+    return {"type": "sync-audio-routing-matrix",
+            "sends": [{"sourceId": "zoom-mix", "busId": bus, "gainDb": 0}
+                      for bus in ("master", "stream")]}
+
+
 def _counter(node, *path):
     """Read one numeric counter out of a snapshot, or None if it is absent."""
     for key in path:
@@ -514,6 +534,8 @@ def check_delivered_media(path, ffprobe, ffmpeg, seconds, destination):
         ("timestamps", ["node", judge, path, ffprobe, str(seconds), destination]),
         ("decode", [ffmpeg, "-v", "error", "-xerror", "-threads", "2", "-i", path,
                     "-map", "0:v:0", "-map", "0:a:0", "-f", "null", "-"]),
+        ("audible PCM", [ffmpeg, "-nostats", "-v", "info", "-xerror", "-i", path,
+                         "-map", "0:a:0", "-af", "volumedetect", "-f", "null", "-"]),
         # The timestamp check already gates capture duration. This check
         # catches repeated content that carries fresh, regular timestamps.
         ("frame identities", [sys.executable, pixels, path, "--ffmpeg", ffmpeg, "--ffprobe", ffprobe,
@@ -530,6 +552,13 @@ def check_delivered_media(path, ffprobe, ffmpeg, seconds, destination):
             print(f"OUTPUT {destination} {label}: {result.stdout.strip()}")
         if result.returncode != 0:
             failures.append(f"--strict-output-delivery: {destination} {label}: {result.stderr.strip()[:500]}")
+        elif label == "audible PCM":
+            peak = re.search(r"max_volume:\s*(-?\d+(?:\.\d+)?) dB", result.stderr)
+            # A deterministic test tone should be well above a silence/noise floor.
+            if not peak or float(peak[1]) <= -60:
+                failures.append(f"--strict-output-delivery: {destination} carries no audible test signal")
+            else:
+                print(f"OUTPUT {destination} decoded audio peak: {peak[1]} dBFS")
     return failures
 
 
@@ -982,6 +1011,8 @@ def main():
     args = parser.parse_args()
     if args.strict_output_delivery and not args.stream_srt:
         parser.error("--strict-output-delivery requires --stream-srt")
+    if args.strict_output_delivery and args.load < 1:
+        parser.error("--strict-output-delivery requires synthetic sources via --load")
     if args.strict_output_delivery and args.advisory_recorded_rate:
         parser.error("--strict-output-delivery requires the recording rate gate")
     folder = os.path.join(REPO, "artifacts", "show-drill")
@@ -1043,6 +1074,13 @@ def main():
             print("FAIL zoom-join timed out")
             core.kill()
             return 1
+        if args.strict_output_delivery:
+            audio = core.request({"type": "zoom-media-spine-sync", "elapsedMs": 250,
+                                  "spinePayload": strict_audio_spine()}, step="synthetic-audio")
+            if not audio or audio.get("ok") is False:
+                print("FAIL could not subscribe the synthetic Zoom test tone")
+                core.kill()
+                return 1
         print(f"LOAD  {args.load} x 1080p synthetic feeds joining…")
         time.sleep(4.0)  # engine spin-up + first frames on every source
 
@@ -1114,6 +1152,8 @@ def main():
             "rect": {"x": 0.5, "y": 0, "width": 0.5, "height": 0.5}}]
         program["background"] = {"mediaAssetId": MEDIA_BG_ID, "mediaAssetName": MEDIA_BG_ID,
                                  "mediaAssetKind": "stinger", "mediaAssetPath": media_background}
+    if args.strict_output_delivery:
+        configure.append(strict_audio_routes())
     step("configure", configure, 500)
     if stream:
         # Streaming runs through the whole drill, so every poll, take and the
