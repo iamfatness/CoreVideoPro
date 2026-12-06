@@ -3,6 +3,7 @@
 // branches extending ShellTests.swift do not collide. ContractParity scans this
 // file: no `"type": "<name>"` literal for a request the core does not handle.
 
+import Combine
 import Foundation
 
 extension ShellTests {
@@ -27,6 +28,7 @@ extension ShellTests {
             ("audio-meters/scale-vectors", testAudioMeterScaleIsWindows),
             ("audio-meters/readout-labels", testMasterMeterReadoutLabels),
             ("audio-meters/decode", testMasterMeterDecodeFromTheSnapshot),
+            ("audio-meters/independent-feed", testIndependentAudioMeterFeed),
             ("audio-meters/zoom-muted-is-display-only", testZoomMutedIsDisplayOnly),
             // Task 7: buses (ports of WT/RoutingMatrixViewModelTests bus cases).
             ("audio-buses/fixed-list-and-custom", testAudioBusListAndCustomBusesAreWindows),
@@ -40,6 +42,57 @@ extension ShellTests {
             ("audio-buses/bus-state-with-nothing-routed", testBusStateReachesTheCoreWithNothingRouted),
             ("audio-mastering/quit-flushes-the-rack", testQuitFlushesARackEditMadeJustBefore),
         ]
+    }
+
+    @MainActor
+    static func testIndependentAudioMeterFeed() {
+        let model = AppModel()
+        let strip = AudioStrip(id: "capture:camera", outputLevel: 0, manualGainDb: 0,
+                               muted: true, solo: false, pan: 0, status: "")
+        func event(_ sequence: Int, epoch: String = "core-a", output: Int = 0) -> JSONObject {
+            var payload: JSONObject = [
+                "audioObservation": ["epoch": epoch, "generation": 1, "sequence": sequence,
+                                     "status": "fresh", "ageMs": 10.0,
+                                     "clockDomain": "darwin-monotonic-raw-ns-v1", "publishedAtNs": 1_000_000_000.0],
+                "audioMixSession": ["masterLevel": 40, "masterMeter": ["shortTermLufs": -17.0],
+                                    "participants": [["participantId": strip.id, "outputLevel": output,
+                                                      "inputPeakDbfs": -18.0, "gainReductionDb": 2.0]]],
+                "audioRoutingMatrix": ["busTaps": [["busId": "pgm-l", "frames": 480, "peakDbfs": -6.0],
+                                                   ["busId": "pgm-r", "frames": 480, "peakDbfs": -30.0]]],
+            ]
+            payload["type"] = "audio-meters"
+            return payload
+        }
+        var modelChanges = 0
+        let subscription = model.objectWillChange.sink { modelChanges += 1 }
+        model.handleEventForTesting(event(3))
+        expectEqual(modelChanges, 0, "meter event leaves the app-wide publisher idle")
+        expectEqual(model.snapshotSequence, 0, "meter event needs no full-state snapshot")
+        expectEqual(model.audioMeters.latest?.left, 90, "left follows the measured tap")
+        expectEqual(model.audioMeters.latest?.right, 50, "right follows its own measured tap")
+        expectEqual(model.audioMeters.latest?.stripReading(strip).level, 70, "muted strip shows measured pre-mute input")
+        expectEqual(model.audioMeters.latest?.stripReading(strip).dimmed, true, "muted input stays dimmed")
+        var unknown = AudioStrip(id: "camera", outputLevel: 100, manualGainDb: 0,
+                                 muted: false, solo: false, pan: 0, status: "")
+        expectEqual(model.audioMeters.latest?.stripReading(unknown).level, 0, "meter lookup uses exact routing source id")
+        unknown = strip
+        unknown.muted = false
+        expectEqual(model.audioMeters.latest?.stripReading(unknown).level, 0, "output from the muted core strip is silent")
+        model.handleEventForTesting(event(4, output: 28))
+        model.handleEventForTesting(event(3))
+        model.handleEventForTesting(event(20, epoch: "old-core"))
+        model.applySnapshotForTesting(["audioMixSession": ["masterLevel": 1]])
+        expectEqual(model.audioMeters.latest?.observation.sequence, 4, "older and foreign samples cannot rewind the feed")
+        expectEqual(model.audioMeters.latest?.stripReading(unknown).level, 28, "late full state cannot stomp a measured feed")
+        withExtendedLifetime(subscription) {}
+
+        let sample = AudioMeterSample(event(4), receivedAtNs: 1_240_000_000)
+        expectEqual(sample?.warning(nowNs: 1_260_000_000), "meters aging", "publication age includes pipe and main-thread delay")
+        expectEqual(sample?.warning(nowNs: 2_001_000_000), "meters stale \u{2014} last values held", "staleness gets no 500 ms poll allowance")
+        model.resetMasterMetersForProcess()
+        expect(model.audioMeters.latest == nil, "old process samples clear on reconnect")
+        model.handleEventForTesting(event(1, epoch: "core-b"))
+        expectEqual(model.audioMeters.latest?.observation.sequence, 1, "sequence restarts with the replacement process")
     }
 
     // ── Task 2 ───────────────────────────────────────────────────────────────

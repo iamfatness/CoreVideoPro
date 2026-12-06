@@ -454,15 +454,6 @@ double clampDouble(double value, double minValue, double maxValue) {
   return std::max(minValue, std::min(maxValue, value));
 }
 
-int calculateSmartGainDb(int inputLevel) {
-  const int delta = 68 - inputLevel;
-  if (delta > 28) return 6;
-  if (delta > 14) return 3;
-  if (delta < -12) return -4;
-  if (delta < -4) return -2;
-  return 0;
-}
-
 std::string audioStatusFor(bool muted, int gainDb) {
   if (muted) return "muted";
   if (gainDb > 0) return "boosting";
@@ -1577,8 +1568,8 @@ rpc::Json CoreStateCapture::audioMixSessionState(const AudioOutputObservation& o
     }
     const bool hasPcm = measured != nullptr;
     const int measuredInputLevel = hasPcm ? measured->inputLevel : 0;
-    const int smartGainDb = calculateSmartGainDb(measuredInputLevel);
-    const int gainDb = channel.muted ? -60 : static_cast<int>(clampDouble(smartGainDb + (channel.hasManualGain ? channel.manualGainDb : 0), -12, 12));
+    const int gainDb = audioMeterGainDb(measuredInputLevel, channel.muted,
+        channel.hasManualGain ? channel.manualGainDb : 0);
     const bool noiseSuppression = hasPcm && (channel.noiseSuppression || measuredInputLevel < 35 ||
                                   (measured && measured->noiseSuppressionActive));
     const int outputLevel = channel.muted || !hasPcm ? 0 : clampInt(measuredInputLevel + gainDb * 4, 0, 100);

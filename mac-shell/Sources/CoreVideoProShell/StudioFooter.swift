@@ -880,7 +880,7 @@ struct FooterTelemetry: View {
                        health: model.streamingDesired ? model.streamHealthLabel : "Idle",
                        healthColor: model.streamingDesired ? Studio.blue : Studio.secondary,
                        width: 100)
-            FooterMasterCard()
+            FooterMasterCard(meters: model.audioMeters)
                 .frame(minWidth: 280, maxWidth: .infinity)
             FooterGhostButton(title: model.monitorEnabled ? "Monitor on" : "Monitor",
                               lit: model.monitorEnabled) {
@@ -933,24 +933,25 @@ struct FooterGhostButton: View {
 /// column. The meter-age warning occupies the status line in place.
 struct FooterMasterCard: View {
     @EnvironmentObject var model: AppModel
+    @ObservedObject var meters: AudioMeterFeed
 
     var body: some View {
         HStack(alignment: .center, spacing: 10) {
             VStack(alignment: .leading, spacing: 4) {
                 Text("MASTER").font(.plexMono(10, .bold)).tracking(10 * 0.06)
                     .foregroundStyle(Studio.accent)
-                meterRow("L", model.masterLevelLeft)
-                meterRow("R", model.masterLevelRight)
+                meterRow("L", meters.latest?.left ?? model.masterLevelLeft)
+                meterRow("R", meters.latest?.right ?? model.masterLevelRight)
             }
             TimelineView(.periodic(from: .now, by: 0.25)) { context in
                 let warning = model.meterWarning(now: context.date)
                 VStack(alignment: .trailing, spacing: 2) {
-                    Text(StudioFooterReadout.lufsLabel(model.shortTermLufs))
+                    Text(StudioFooterReadout.lufsLabel(meters.latest?.shortTermLufs ?? model.shortTermLufs))
                         .font(.plexMono(12, .semibold)).foregroundStyle(Studio.textPrimary)
-                    Text(StudioFooterReadout.truePeakLabel(model.truePeakDbfs))
+                    Text(StudioFooterReadout.truePeakLabel(meters.latest?.truePeakDbfs ?? model.truePeakDbfs))
                         .font(.plexMono(10)).foregroundStyle(Studio.secondary)
                     Text(StudioFooterReadout.masterStatusLine(warning: warning,
-                                                               limiterActive: model.limiterActive))
+                                                               limiterActive: meters.latest?.limiterActive ?? model.limiterActive))
                         .font(.plexMono(10, warning == nil ? .regular : .bold))
                         .foregroundStyle(warning == nil ? Studio.secondary : Studio.amber)
                 }

@@ -59,11 +59,13 @@ enum AudioObservationPolicy {
     /// Windows MeterWarning wording. nil = healthy, or a legacy core with no envelope.
     static func warning(_ observation: AudioObservation?, receivedAt: Date, now: Date) -> String? {
         guard let observation else { return nil }
-        switch state(observation, receivedAt: receivedAt, now: now) {
-        case "unobserved": return "awaiting measured audio"
-        case "aging": return "meters aging"
-        case "stale": return "meters stale \u{2014} last values held"
-        default: return nil
-        }
+        guard observation.status != "unobserved", observation.sequence != 0 else { return "awaiting measured audio" }
+        return warning(ageMs: ageMs(observation, receivedAt: receivedAt, now: now))
+    }
+
+    static func warning(ageMs: Double) -> String? {
+        if ageMs > agingMs { return "meters stale \u{2014} last values held" }
+        if ageMs > freshMs { return "meters aging" }
+        return nil
     }
 }

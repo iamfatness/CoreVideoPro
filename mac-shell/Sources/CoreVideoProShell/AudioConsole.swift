@@ -251,9 +251,8 @@ struct ConsoleStrip: View {
                         .frame(width: geo.size.width, height: geo.size.height)
                         .accessibilityLabel("\(label) gain")
                 }
-                let reading = AudioConsolePolicy.meterReading(strip)
                 HStack(spacing: 3) {
-                    SegmentedMeter(level: reading.level, dimmed: reading.dimmed).frame(width: 14)
+                    ConsoleChannelMeter(strip: strip, meters: model.audioMeters).frame(width: 14)
                     MeterTickScale().frame(width: 22)
                 }
                 .frame(width: 42)
@@ -284,6 +283,16 @@ struct ConsoleStrip: View {
     }
 }
 
+private struct ConsoleChannelMeter: View {
+    let strip: AudioStrip
+    @ObservedObject var meters: AudioMeterFeed
+
+    var body: some View {
+        let reading = meters.latest?.stripReading(strip) ?? AudioConsolePolicy.meterReading(strip)
+        SegmentedMeter(level: reading.level, dimmed: reading.dimmed)
+    }
+}
+
 extension View {
     /// The strip's right-click menu (C18a). The items are rebuilt from the model each time the menu opens and
     /// every click goes through `performMenu`. None of them confirms, so no confirm host is needed here, and the
@@ -302,38 +311,10 @@ extension View {
 struct MasterLufsRail: View {
     @EnvironmentObject var model: AppModel
 
-    /// Windows MasterLufsLabel: the core's loudnessLufs (short-term, else momentary).
-    var lufsLabel: String {
-        MasterMeterReadout.railLufsLabel(loudnessLufs: model.loudnessLufs, mixedFrames: model.mixedFrameCount)
-    }
-
     var body: some View {
         VStack(spacing: 6) {
             Text("MASTER").font(.plexMono(11, .heavy)).tracking(0.6).foregroundStyle(AudioConsoleColor.title)
-            Text(lufsLabel).font(.grotesk(22, .bold))
-                .lineLimit(1).minimumScaleFactor(0.6)
-                .accessibilityLabel("Master loudness \(lufsLabel)")
-            // #870: the clock re-evaluates the observation age between snapshots,
-            // so a stalled audio worker cannot leave held meters looking live.
-            TimelineView(.periodic(from: .now, by: 0.25)) { context in
-                if let warning = model.meterWarning(now: context.date) {
-                    Text(warning).font(.grotesk(10, .medium)).foregroundStyle(Studio.amber)
-                        .multilineTextAlignment(.center).lineLimit(2)
-                } else {
-                    Text(model.masterLevel > 0 ? "Live" : "Standing by")
-                        .font(.grotesk(10)).foregroundStyle(Studio.secondary)
-                }
-            }
-            // L and R from the pgm-l / pgm-r bus taps (StudioFooterReadout.masterLevels,
-            // Windows ResolveMasterMeterReadout) — no longer the mono level twice.
-            HStack(spacing: 6) {
-                MeterTickScale().frame(width: 20)
-                SegmentedMeter(level: model.masterLevelLeft).frame(width: 16)
-                    .accessibilityLabel("Master left")
-                SegmentedMeter(level: model.masterLevelRight).frame(width: 16)
-                    .accessibilityLabel("Master right")
-            }
-            .frame(maxHeight: .infinity)
+            MasterRailMeters(meters: model.audioMeters)
             VStack(spacing: 2) {
                 Toggle("Monitor", isOn: Binding(
                     get: { model.monitorEnabled },
@@ -362,6 +343,40 @@ struct MasterLufsRail: View {
     }
 }
 
+private struct MasterRailMeters: View {
+    @EnvironmentObject var model: AppModel
+    @ObservedObject var meters: AudioMeterFeed
+
+    var body: some View {
+        let sample = meters.latest
+        let label = MasterMeterReadout.railLufsLabel(
+            loudnessLufs: sample?.loudnessLufs ?? model.loudnessLufs,
+            mixedFrames: sample?.mixedFrameCount ?? model.mixedFrameCount)
+        Group {
+            Text(label).font(.grotesk(22, .bold))
+                .lineLimit(1).minimumScaleFactor(0.6)
+                .accessibilityLabel("Master loudness \(label)")
+            TimelineView(.periodic(from: .now, by: 0.25)) { context in
+                if let warning = model.meterWarning(now: context.date) {
+                    Text(warning).font(.grotesk(10, .medium)).foregroundStyle(Studio.amber)
+                        .multilineTextAlignment(.center).lineLimit(2)
+                } else {
+                    Text((sample?.masterLevel ?? model.masterLevel) > 0 ? "Live" : "Standing by")
+                        .font(.grotesk(10)).foregroundStyle(Studio.secondary)
+                }
+            }
+            HStack(spacing: 6) {
+                MeterTickScale().frame(width: 20)
+                SegmentedMeter(level: sample?.left ?? model.masterLevelLeft).frame(width: 16)
+                    .accessibilityLabel("Master left")
+                SegmentedMeter(level: sample?.right ?? model.masterLevelRight).frame(width: 16)
+                    .accessibilityLabel("Master right")
+            }
+            .frame(maxHeight: .infinity)
+        }
+    }
+}
+
 /// The Windows AudioMeterScale major ticks beside a 0..100 meter.
 struct MeterTickScale: View {
     var body: some View {
@@ -381,6 +396,7 @@ struct MeterTickScale: View {
 /// Measured post-master values only; no evidence reads a dash.
 struct MasteringGuideMeters: View {
     @EnvironmentObject var model: AppModel
+    @ObservedObject var feed: AudioMeterFeed
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -396,16 +412,18 @@ struct MasteringGuideMeters: View {
     }
 
     var meters: some View {
-        HStack(spacing: 16) {
+        let integrated = feed.latest?.integratedLufs ?? model.integratedLufs
+        let peak = feed.latest?.truePeakDbfs ?? model.truePeakDbfs
+        return HStack(spacing: 16) {
             meter(title: "INTEGRATED · POST-MASTER",
-                  value: model.integratedLufs, min: -36, max: 0,
+                  value: integrated, min: -36, max: 0,
                   guide: model.mastering.targetLufs, warnAbove: false,
-                  label: MasterMeterReadout.integratedLabel(model.integratedLufs),
+                  label: MasterMeterReadout.integratedLabel(integrated),
                   guideLabel: MasterMeterReadout.targetLabel(model.mastering.targetLufs))
             meter(title: "TRUE PEAK · POST-MASTER",
-                  value: model.truePeakDbfs, min: -24, max: 0,
+                  value: peak, min: -24, max: 0,
                   guide: model.mastering.ceilingDbfs, warnAbove: true,
-                  label: MasterMeterReadout.truePeakLabel(model.truePeakDbfs),
+                  label: MasterMeterReadout.truePeakLabel(peak),
                   guideLabel: MasterMeterReadout.ceilingLabel(model.mastering.ceilingDbfs))
         }
     }
@@ -684,9 +702,8 @@ struct MasteringRack: View {
                     .font(.plexMono(9, .semibold))
                     .foregroundStyle(params.enabled ? Studio.accent : Studio.textDim)
                 Spacer()
-                if params.enabled, abs(model.masteringRideDb) > 0.05 {
-                    Text(String(format: "ride %+.1f dB", model.masteringRideDb))
-                        .font(.plexMono(10)).foregroundStyle(Studio.secondary)
+                if params.enabled {
+                    MasteringRideLabel(feed: model.audioMeters, fallback: model.masteringRideDb)
                 }
             }
             compareRow
@@ -843,6 +860,19 @@ struct MasteringRack: View {
                     .font(.plexMono(9)).foregroundStyle(Studio.textPrimary)
             }
             Slider(value: value, in: range)
+        }
+    }
+}
+
+private struct MasteringRideLabel: View {
+    @ObservedObject var feed: AudioMeterFeed
+    let fallback: Double
+
+    var body: some View {
+        let ride = feed.latest?.masteringRideDb ?? fallback
+        if abs(ride) > 0.05 {
+            Text(String(format: "ride %+.1f dB", ride))
+                .font(.plexMono(10)).foregroundStyle(Studio.secondary)
         }
     }
 }
