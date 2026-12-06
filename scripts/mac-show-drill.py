@@ -18,7 +18,9 @@ Exit 0 = the rehearsal passed.
 """
 import argparse
 import atexit
+from collections import deque
 import json
+import math
 import os
 import re
 import shutil
@@ -28,6 +30,7 @@ import sys
 import tempfile
 import threading
 import time
+from typing import NamedTuple
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # Cross-platform: the drill gates SHARED core code, so it must run on every
@@ -126,6 +129,31 @@ MAX_DROPPED_FRAMES = 0
 NATIVE_TIMING_PREFIXES = ("[request-timing]", "[response-timing]", "[writer-timing]",
                           "[req]", "[cmd]", "[response]", "[writer]", "[command-lock]",
                           "[render]", "[lock-guardrail]", "[lock-hold-attribution]")
+METER_STEP_BUDGET_MS = 250
+
+
+class MeterSample(NamedTuple):
+    sequence: int
+    received_at: float
+    peak_dbfs: float
+
+    @classmethod
+    def parse(cls, event, received_at):
+        sequence = event.get("audioObservation", {}).get("sequence", 0)
+        if not isinstance(sequence, (int, float)) or not math.isfinite(sequence) or sequence <= 0:
+            return None
+        for bus in event.get("audioRoutingMatrix", {}).get("busTaps", []):
+            if bus.get("busId") != "master" or not bus.get("frames"):
+                continue
+            peak = bus.get("peakDbfs")
+            if isinstance(peak, (int, float)) and math.isfinite(peak):
+                return cls(int(sequence), received_at, peak)
+        return None
+
+
+def first_meter_step(samples, baseline_sequence, sent_at, matches):
+    return next((sample for sample in samples if sample.sequence > baseline_sequence
+                 and sample.received_at >= sent_at and matches(sample.peak_dbfs)), None)
 
 
 class Core:
@@ -143,6 +171,8 @@ class Core:
         self.request_evidence = []
         self.evidence_truncated = 0
         self.events = []
+        self._meter_samples = deque(maxlen=128)
+        self._meter_changed = threading.Condition()
         self.stderr = []
         self.native_timing = []
         self.native_timing_omitted = 0
@@ -166,6 +196,12 @@ class Core:
                     if reply_id == self.pending_reply_id and reply_id not in self.responses:
                         self.response_times[reply_id] = (received_at, time.monotonic())
                         self.responses[reply_id] = obj
+            elif obj.get("type") == "audio-meters":
+                sample = MeterSample.parse(obj, received_at)
+                if sample:
+                    with self._meter_changed:
+                        self._meter_samples.append(sample)
+                        self._meter_changed.notify()
             elif obj.get("type"):
                 self.events.append(obj)
 
@@ -239,6 +275,18 @@ class Core:
         return self.request({"type": "media-core-sync", "elapsedMs": elapsed_ms,
                              "commands": commands}, step=step)
 
+    def meter_sequence(self):
+        with self._meter_changed:
+            return self._meter_samples[-1].sequence if self._meter_samples else 0
+
+    def wait_for_meter_step(self, previous, sent_at, matches):
+        deadline = sent_at + METER_STEP_BUDGET_MS / 1000
+        with self._meter_changed:
+            self._meter_changed.wait_for(
+                lambda: first_meter_step(self._meter_samples, previous, sent_at, matches) is not None,
+                timeout=max(0, deadline - time.monotonic()))
+            return first_meter_step(self._meter_samples, previous, sent_at, matches)
+
     def kill(self):
         self.proc.kill()
         self.proc.wait(timeout=10)
@@ -311,10 +359,30 @@ def strict_audio_spine():
     }
 
 
-def strict_audio_routes():
+def strict_audio_routes(gain_db=0):
     return {"type": "sync-audio-routing-matrix",
-            "sends": [{"sourceId": "zoom-mix", "busId": bus, "gainDb": 0}
+            "sends": [{"sourceId": "zoom-mix", "busId": bus, "gainDb": gain_db}
                       for bus in ("master", "stream")]}
+
+
+def measure_meter_latency(core, elapsed_ms):
+    failures = []
+    for gain, label, matches in ((-40, "fall", lambda peak: peak < -45),
+                                 (0, "rise", lambda peak: peak > -36)):
+        previous = core.meter_sequence()
+        sent_at = time.monotonic()
+        reply = core.sync([strict_audio_routes(gain)], elapsed_ms(), step=f"meter-step-{label}")
+        if not reply or reply.get("ok") is False:
+            failures.append(f"meter {label}: audio route command failed")
+            continue
+        sample = core.wait_for_meter_step(previous, sent_at, matches)
+        milliseconds = (sample.received_at - sent_at) * 1000 if sample else None
+        if milliseconds is None or milliseconds > METER_STEP_BUDGET_MS:
+            failures.append(f"meter {label}: no measured step reached the client within {METER_STEP_BUDGET_MS} ms")
+        else:
+            print(f"METER {label}: command to measurement receipt {milliseconds:.1f} ms, "
+                  f"master peak {sample.peak_dbfs:.1f} dBFS, sequence {sample.sequence}")
+    return failures
 
 
 def _counter(node, *path):
@@ -1008,6 +1076,8 @@ def main():
                              "(default: COREVIDEO_FFMPEG_BIN_DIR). Never Homebrew's GPL build.")
     parser.add_argument("--strict-output-delivery", action="store_true",
                         help="record during operator traffic and require one continuously decodable SRT capture")
+    parser.add_argument("--measure-meter-latency", action="store_true",
+                        help="measure two synthetic audio steps through the separate Mac meter event feed")
     args = parser.parse_args()
     if args.strict_output_delivery and not args.stream_srt:
         parser.error("--strict-output-delivery requires --stream-srt")
@@ -1015,6 +1085,8 @@ def main():
         parser.error("--strict-output-delivery requires synthetic sources via --load")
     if args.strict_output_delivery and args.advisory_recorded_rate:
         parser.error("--strict-output-delivery requires the recording rate gate")
+    if args.measure_meter_latency and not args.strict_output_delivery:
+        parser.error("--measure-meter-latency requires --strict-output-delivery")
     folder = os.path.join(REPO, "artifacts", "show-drill")
     os.makedirs(folder, exist_ok=True)
     if args.strict_output_delivery:
@@ -1054,6 +1126,8 @@ def main():
     core_env = load_env(args.load) if args.load else {}
     if args.strict_output_delivery:
         core_env["COREVIDEO_QA_PROGRAM_COUNTER"] = "1"
+    if args.measure_meter_latency:
+        core_env["COREVIDEO_AUDIO_METER_EVENTS"] = "1"
     core = Core(args.core, env=core_env or None, evidence_path=args.evidence)
     time.sleep(1.5)
 
@@ -1240,6 +1314,8 @@ def main():
     # 2. Operator traffic at the cadence the shell produces, for the whole run:
     #    2Hz snapshot syncs plus scene re-cues, while the render loop is live.
     start = time.time()
+    if args.measure_meter_latency:
+        failures.extend(measure_meter_latency(core, lambda: int((time.time() - start) * 1000) + 1000))
     tick = 0
     graphics_second = -1
     completed_takes = 0

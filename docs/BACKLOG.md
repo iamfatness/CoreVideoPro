@@ -110,6 +110,7 @@ The prior window is complete: beta `beta-2026-11-06-74495ad` is public; #867 and
 | [#1357](https://github.com/iamfatness/CoreVideoPro/issues/1357) | A synchronous Preview stall starves Program production at both Mac buffer depths. Qualification holds Preview on its worker and verifies Program keeps its cadence. |
 | [#1363](https://github.com/iamfatness/CoreVideoPro/issues/1363) | The matching-macOS release golden for 14 px text exceeds its existing 8% alpha tolerance on main. Verify the intended text-alpha baseline before release. |
 | [#1367](https://github.com/iamfatness/CoreVideoPro/issues/1367) | Mac source context menus pause picture and meter refresh until dismissal. Keep observations advancing during AppKit menu tracking. |
+| [#1369](https://github.com/iamfatness/CoreVideoPro/issues/1369) | Keep Metal monitor waits off the Program worker and deliver meters from measured audio on their own feed. Qualify meter response, command latency, and Program delivery on a populated Mac show. |
 
 ## Active replenishing eight-hour window — November 6, 07:36–15:36 Eastern
 
