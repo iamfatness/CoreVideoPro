@@ -34,6 +34,7 @@ class AsyncVirtualCameraPublisher final : public IVirtualCameraPublisher {
   bool framerEnabled_ = false;
   WebcamLoudnessState loudness_;
   uint64_t revision_ = 0;
+  uint64_t enableGeneration_ = 0;
   uint64_t framesAccepted_ = 0, pendingFramesReplaced_ = 0, publicationExceptions_ = 0;
   VirtualCameraStatus cached_;
   std::string name_ = "CoreVideo Pro Camera";

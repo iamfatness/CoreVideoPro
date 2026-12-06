@@ -29,6 +29,7 @@ constexpr const char* kLost = "CAMERA_EXTENSION_LOST: CoreVideo Pro Camera resta
 
 struct World {
   bool providerRegistered = false;
+  bool producerRefused = false;
 };
 
 // A process's view of the camera: taken once, at its first CoreMediaIO touch.
@@ -170,10 +171,11 @@ std::unique_ptr<IVcamHelperChannel> FakeLauncher::launch(int width, int height, 
   const ProcessView view(rig_->world);
   switch (rig_->script.behaviour) {
     case HelperScript::Behaviour::AnswerFromView:
-      if (view.seesCamera) {
+      if (view.seesCamera && !rig_->world.producerRefused) {
         vcamHelperPublishState(channel->shared(), VcamHelperState::Live, "");
       } else {
-        vcamHelperPublishState(channel->shared(), VcamHelperState::Failed, kNotFound);
+        vcamHelperPublishState(channel->shared(), VcamHelperState::Failed,
+                               view.seesCamera ? sinkStartStreamWarning(-4).c_str() : kNotFound);
         helper->exited = true;
         helper->exitCode = 3;
       }
@@ -239,6 +241,27 @@ TEST(VcamProviderArrival, AHelperStartedAfterTheProviderArrivesConnectsWithNoTog
   EXPECT_GT(after.lastConnectedAtUnixMs, 0);
   EXPECT_GT(after.sinkAttempts, 1u);
   EXPECT_EQ(after.sinkHelperPid, rig.helpers.back()->pid);
+}
+
+TEST(HelperVirtualCameraPublisher, ProducerRefusalStopsNewProcessesUntilRearm) {
+  Rig rig;
+  rig.world.providerRegistered = true;
+  rig.world.producerRefused = true;
+  ASSERT_FALSE(rig.camera->start(1920, 1080, 60));
+  EXPECT_EQ(rig.camera->status().warning, sinkStartStreamWarning(-4));
+  EXPECT_TRUE(rig.camera->status().sinkHelperGaveUp);
+  EXPECT_EQ(rig.camera->status().sinkNextAttemptInMs, 0);
+
+  rig.nowMs += 60'000;
+  EXPECT_FALSE(rig.retry());
+  EXPECT_EQ(rig.helpers.size(), 1u);
+  EXPECT_EQ(rig.camera->status().warning, sinkStartStreamWarning(-4));
+
+  rig.world.producerRefused = false;
+  rig.camera->rearmRetryBudget();
+  EXPECT_TRUE(rig.retry());
+  EXPECT_EQ(rig.helpers.size(), 2u);
+  EXPECT_FALSE(rig.camera->status().sinkHelperGaveUp);
 }
 
 TEST(HelperVirtualCameraPublisher, EveryAttemptIsANewProcessAndTheOldOneIsGone) {
