@@ -162,6 +162,9 @@ members + per-hand match result (Linked | NumberInName | NameGuess | Unmatched |
      if no linked or named input already covers that person.
    - Hand-raisers who can't get a picture (budget full, no input, video off) appear in the Hands
      list as "no video". They are never shown as a blank tile.
+4. **Mukana disconnects while the wall is on Program (owner ruling, after the build):** the wall
+   keeps the members who had their hand up when it went to Program, until it leaves Program.
+   This is the built behaviour. Members who leave Zoom still drop off after the 4 s hold.
 
 ## Calls made after the builder check (owner can overrule)
 - **Panelist list source:** MukanaAPI `GET /api/panelist` (verified live 2026-12-08). It returns
