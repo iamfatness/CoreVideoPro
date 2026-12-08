@@ -16,7 +16,7 @@ public sealed partial class StudioViewModel
     private MukanaQuestionSource? _mukanaQuestions;
     internal MukanaQuestionSource MukanaQuestions => _mukanaQuestions ??= new(question =>
         GraphicsPlayout.OfferQuestion(GraphicsPlayoutService.FeedFields(question?.Text ?? "", question?.Title ?? "")),
-        () => OnPropertyChanged(nameof(GraphicsPlayoutStatus)));
+        () => { OnPropertyChanged(nameof(GraphicsPlayoutStatus)); RunOnUiThread(OnMukanaHandsChanged); });
     internal bool UsesQuestionFeed => _mukanaQuestions?.Endpoint is not null || OhgShow is not null;
 
     private string _guestEntriesSignature = "";

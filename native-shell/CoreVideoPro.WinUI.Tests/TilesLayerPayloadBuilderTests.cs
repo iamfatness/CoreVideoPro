@@ -188,6 +188,16 @@ public class TilesLayerPayloadBuilderTests
     }
 
     [Fact]
+    public void MukanaHandMemberWithoutShowInputIsAWireMember()
+    {
+        var payload = TilesLayerPayloadBuilder.Build(
+            GalleryScene(new DynamicGallerySettings { MembershipMode = "mukana-hands" }),
+            [Guest("1"), Guest("2")], routedSourceIds: new HashSet<string>(), mukanaHandMembers: ["zoom:1"]);
+
+        Assert.Contains("zoom:1", payload!.Members);
+    }
+
+    [Fact]
     public void Build_RoutedModeFiltersLocalMembersLikeZoomOnes()
     {
         var payload = TilesLayerPayloadBuilder.Build(

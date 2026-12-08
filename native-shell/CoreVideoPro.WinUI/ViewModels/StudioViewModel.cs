@@ -13532,7 +13532,8 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
         var payload = TilesLayerPayloadBuilder.Build(
             scene, RoomVideoParticipants, routedSourceIds, RoomParticipantsForInputs, CurrentTilesMeetingId(),
             // #1071: in-show slots bound to a local source with video are eligible too.
-            localVideoSourceIds: TilesLocalVideoSources().Select(source => source.Id).ToList());
+            localVideoSourceIds: TilesLocalVideoSources().Select(source => source.Id).ToList(),
+            mukanaHandMembers: MukanaHandMembersFor(scene));
         return TilesLayerWire.From(payload);
     }
 
