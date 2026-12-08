@@ -623,10 +623,12 @@ class MediaTransports final {
   // kAudioQueueWindows audio windows (plus whatever the decoder buffered
   // ahead). Ended holds the picture and silences the clip, so it waits for
   // those to play out. This cap bounds the AUDIO half for a decoder that says
-  // "ended" yet never stops handing back audio, AND for an audio reader that
-  // never reports its end (mediaAudioEnded() stays false); a healthy tail is
-  // ~100 ms. It counts PLAYING time only: a pause shifts its origin by the
-  // paused duration (pause is a clock state).
+  // "ended" yet never stops handing back audio (measured from the video's
+  // EOS), AND for an audio reader that stops producing without reporting its
+  // end (measured from its last window: audio a decoder says has not ended
+  // may legitimately outlast the picture by seconds, #1323). It counts
+  // PLAYING time only: a pause shifts its origin by the paused duration
+  // (pause is a clock state).
   static constexpr int64_t kEndedAudioDrainCapMs = 500;
   // How long a source absent from BOTH desired sets is kept before its decoder
   // is retired. See the Release case in apply() for why this is not zero.
@@ -698,6 +700,15 @@ class MediaTransports final {
       int64_t lastFrameId = 0, lastNewFrameMs = 0;
       // When the decoder was first seen at EOS in this run of it (0 = not at EOS).
       int64_t decoderEndedSinceMs = 0;
+      // When the decoder last handed back an audio window (0 = never). After
+      // the video's EOS, audio a decoder says has NOT ended keeps the clip
+      // Live for as long as windows keep coming (#1323).
+      int64_t lastAudioWindowMs = 0;
+      // Sticky for this run of the decoder at EOS: its audio was seen still
+      // running after the video ended. Stays set when the audio then reports
+      // its end, so the windows still queued (up to kAudioQueueWindows) play
+      // out before the cap, measured from the last window, can fire.
+      bool audioOutlastedVideo = false;
       while (!entry->stop.load()) {
         const int64_t nowMs = workerClockForTesting_ ? workerClockForTesting_()
             : std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -720,7 +731,8 @@ class MediaTransports final {
           prefetchDecoder = dynamic_cast<modules::IMediaVideoPrefetch*>(decoder.get());
           attachWake();
           haveSyncedPlaying = false; playedOnce = false; everProducedFrame = false;
-          lastFrameId = 0; lastNewFrameMs = nowMs; decoderEndedSinceMs = 0;
+          lastFrameId = 0; lastNewFrameMs = nowMs; decoderEndedSinceMs = 0; lastAudioWindowMs = 0;
+          audioOutlastedVideo = false;
           std::lock_guard<std::mutex> lock(entry->mutex);
           entry->video.dropQueued(); entry->clockFrozen = false; entry->audio.clear();
           entry->pauseHeardThroughMs = -1;
@@ -785,7 +797,18 @@ class MediaTransports final {
               // between its video EOS and its audio end otherwise ended on the
               // first iteration after a >= 500 ms pause and cut its audio tail.
               if (decoderEndedSinceMs != 0) decoderEndedSinceMs += pausedForMs;
+              if (lastAudioWindowMs != 0) lastAudioWindowMs += pausedForMs;
               entry->clockFrozen = false;
+            } else if (playing && !playedOnce && entry->audioNextTime > 0 &&
+                       entry->audioNextTime >= nowMs - 20 && entry->audioNextTime <= nowMs + 20) {
+              // THE FIRST ROLL STARTS ON THE AUDIO GRID (#1322). Audio leaves in
+              // 20 ms windows on the pacer's fixed grid and a clip's first
+              // window is cut at (slot - epoch). An epoch at `nowMs` put the
+              // clip's first 0-20 ms before the first slot it could fill, so
+              // they were never heard. Starting the clock on the next slot not
+              // yet taken makes that slot media sample 0; the picture moves by
+              // the same (at most 20 ms) span, so A/V stay locked.
+              clockAtMs = entry->audioNextTime;
             }
           }
           if (prefetchDecoder) prefetchDecoder->syncMediaClock(request, clockAtMs);
@@ -836,6 +859,10 @@ class MediaTransports final {
             for (auto& frame : decoder->pollMediaFrames(request, nowMs)) video.push_back({std::move(frame), nowMs * 10000});
           }
         }
+        // #1322. A cued clip primes its audio reader (opened at 0, first
+        // windows buffered, nothing emitted) so the Take is heard from its
+        // first sample. A paused clip that has rolled never gets here.
+        if (prefetchDecoder && !playing && !playedOnce) prefetchDecoder->primeMediaAudio(request);
         bool sawNewFrame = false;
         for (auto& sample : video) arrival.prepare(sample.frame);
         for (const auto& sample : video) {
@@ -891,8 +918,22 @@ class MediaTransports final {
         // true and keep the old rule; kEndedAudioDrainCapMs still bounds a
         // decoder whose audio never ends.
         const bool decoderAudioEnded = prefetchDecoder && prefetchDecoder->mediaAudioEnded();
-        if (!decoderEnded) decoderEndedSinceMs = 0;
+        if (!decoderEnded) { decoderEndedSinceMs = 0; audioOutlastedVideo = false; }
         else if (decoderEndedSinceMs == 0) decoderEndedSinceMs = nowMs;
+        if (!audio.empty()) lastAudioWindowMs = nowMs;
+        // AUDIO THAT OUTLASTS THE PICTURE (#1323). A music tail or a VO over a
+        // held end card runs past the last video frame. While the decoder says
+        // its audio has NOT ended and windows keep arriving, the drain cap
+        // measures from the last window delivered, not from the video's EOS,
+        // and that audio is the progress the no-new-frame backstop measures
+        // (as for an audio bed). A reader that stops producing without ever
+        // reporting its end is still bounded: kEndedAudioDrainCapMs after its
+        // last window. A decoder that cannot say (mediaAudioEnded() true)
+        // keeps the cap from the video's EOS, as before.
+        if (decoderEnded && !decoderAudioEnded) audioOutlastedVideo = true;
+        if (audioOutlastedVideo && !audio.empty()) lastNewFrameMs = nowMs;
+        const int64_t drainFromMs = audioOutlastedVideo ? (std::max)(decoderEndedSinceMs, lastAudioWindowMs)
+                                                        : decoderEndedSinceMs;
         {
           std::lock_guard<std::mutex> lock(entry->mutex);
           if (!entry->stop.load()) {
@@ -940,7 +981,7 @@ class MediaTransports final {
                          // and the audio tail must have been delivered first.
                          (!entry->wantsAudio.load() ||
                           (decoderAudioDry && decoderAudioEnded && entry->audio.empty()) ||
-                          nowMs - decoderEndedSinceMs >= kEndedAudioDrainCapMs)) ||
+                          nowMs - drainFromMs >= kEndedAudioDrainCapMs)) ||
                         nowMs - lastNewFrameMs >= kEndedBackstopNoNewFrameMs)) {
               // ENDED is bookkeeping, not a teardown: the decoder already holds
               // its last picture at EOS and the worker keeps holding it. The
