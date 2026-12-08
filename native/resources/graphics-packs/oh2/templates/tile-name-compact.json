@@ -86,7 +86,8 @@
    "align": "left",
    "maxLines": 1,
    "overflow": "ellipsis",
-   "textTransform": "uppercase"
+   "textTransform": "uppercase",
+   "minFontSize": 20
   }
  ],
  "animations": {

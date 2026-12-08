@@ -6,18 +6,22 @@
 // one of its palettes. Pixels are judged by the parity fixtures.
 
 #include <algorithm>
+#include <cctype>
 #include <filesystem>
 #include <fstream>
 #include <functional>
 #include <iterator>
 #include <map>
+#include <memory>
 #include <set>
 #include <string>
 #include <utility>
 #include <vector>
 
+#include "graphics/GraphicsAssets.h"
 #include "graphics/GraphicsCompatibility.h"
 #include "graphics/GraphicsMotion.h"
+#include "graphics/GraphicsPack.h"
 #include "graphics/GraphicsTemplate.h"
 #include "gtest/gtest.h"
 
@@ -39,6 +43,37 @@ const char* const kWaveOne[] = {"news-signal", "sports-kinetic", "worship-grace"
 // Office Hours (OH2 SPX look, design 2026-12-08-oh2-graphics-pack-design.md): a question lower third and the tile
 // name pair only, deliberately no title, bug or shared broadcast panels, so it is not part of the wave 1 deliverables.
 const char* const kOh2 = "oh2";
+
+// The oh2 question with its flag PNGs, loaded the way a pack install loads it (GraphicsTemplateRegistry::prepare with the pack root).
+std::string utf8Path(const fs::path& path) {
+  const auto value = path.u8string();
+  return std::string(value.begin(), value.end());
+}
+
+std::shared_ptr<const GraphicsTemplate> loadOh2Question(std::string& error) {
+  const auto text = readText(kPacks / kOh2 / "templates" / "qa-question.json");
+  const auto document = Json::parse(text);
+  if (!document) { error = "qa-question.json does not parse"; return {}; }
+  corevideo::graphics::GraphicsAssets assets;
+  if (!corevideo::graphics::loadGraphicsAssets(*document, utf8Path(kPacks / kOh2), assets, error)) return {};
+  return GraphicsTemplate::load(text, error, std::move(assets));
+}
+
+Json oh2Brand() {
+  const auto colors = Json::parse(readText(kPacks / kOh2 / "palettes" / "oh2-teal.json"));
+  return corevideo::graphics::graphicsBrand(corevideo::graphics::defaultAppearance("compact-solid"),
+                                            colors->getString("brand.primary"), false, *colors);
+}
+
+const corevideo::graphics::GraphicsPrimitive* primitiveById(const GraphicsDrawing& drawing, const std::string& id) {
+  for (const auto& p : drawing.primitives) if (p.id == id) return &p;
+  return nullptr;
+}
+
+const corevideo::graphics::GraphicsNodeGeometry* nodeById(const GraphicsDrawing& drawing, const std::string& id) {
+  for (const auto& n : drawing.nodes) if (n.id == id) return &n;
+  return nullptr;
+}
 
 TEST(GraphicsStylePacks, AllEightPacksShipTheSpecDeliverables) {
   for (const char* id : kWaveOne) {
@@ -185,12 +220,10 @@ TEST(GraphicsStylePacks, Oh2QuestionTextNeverShowsOutsideTheOpeningPanel) {
   using corevideo::graphics::GraphicsMotionPhase;
   using corevideo::graphics::GraphicsMotionState;
   std::string error;
-  const auto definition = GraphicsTemplate::load(readText(kPacks / kOh2 / "templates" / "qa-question.json"), error);
+  // Loaded with its flag PNGs, so the location and the flag (default flag-ng) are judged too (Plan 2 Task 2).
+  const auto definition = loadOh2Question(error);
   ASSERT_TRUE(definition) << error;
-  const auto colors = Json::parse(readText(kPacks / kOh2 / "palettes" / "oh2-teal.json"));
-  ASSERT_TRUE(colors && colors->isObject());
-  const auto brand = corevideo::graphics::graphicsBrand(corevideo::graphics::defaultAppearance("compact-solid"),
-                                                        colors->getString("brand.primary"), false, *colors);
+  const auto brand = oh2Brand();
   GraphicsDrawing drawing;
   ASSERT_TRUE(definition->resolve(definition->defaultFields(), brand, drawing, error)) << error;
   const auto primitive = [&](const char* id) -> const corevideo::graphics::GraphicsPrimitive* {
@@ -204,7 +237,7 @@ TEST(GraphicsStylePacks, Oh2QuestionTextNeverShowsOutsideTheOpeningPanel) {
   ASSERT_TRUE(corevideo::graphics::GraphicsTransition::read(*document.get("animations")->get("in"), state.graphicIn));
   ASSERT_TRUE(corevideo::graphics::GraphicsTransition::read(*document.get("animations")->get("out"), state.graphicOut));
   size_t visibleSamples = 0;
-  for (const char* id : {"question-text", "asker-text"}) {
+  for (const char* id : {"question-text", "asker-text", "location-text", "flag-image"}) {
     const auto* text = primitive(id);
     ASSERT_TRUE(text && text->unit >= 0) << id;
     for (const auto phase : {GraphicsMotionPhase::In, GraphicsMotionPhase::Out}) {
@@ -233,6 +266,139 @@ TEST(GraphicsStylePacks, Oh2QuestionTextNeverShowsOutsideTheOpeningPanel) {
     }
   }
   EXPECT_GT(visibleSamples, 100u) << "the texts were never visible: the sampling proves nothing";
+}
+
+TEST(GraphicsStylePacks, Oh2QuestionShowsAskerLocationAndFlag) {
+  // OH2 #personZone (Plan 2 Task 2): the asker in bold caps, the location under it, the country flag right of the location.
+  std::string error;
+  const auto definition = loadOh2Question(error);
+  ASSERT_TRUE(definition) << error;
+  const auto brand = oh2Brand();
+  auto fields = definition->defaultFields().asObject();
+  fields["asker"] = "Jeff Veley";
+  fields["location"] = "Henderson, TX";
+  fields["flag"] = "flag-us";
+  GraphicsDrawing drawing;
+  ASSERT_TRUE(definition->resolve(Json(fields), brand, drawing, error)) << error;
+  const auto* asker = primitiveById(drawing, "asker-text");
+  const auto* location = primitiveById(drawing, "location-text");
+  const auto* flag = primitiveById(drawing, "flag-image");
+  const auto* panel = primitiveById(drawing, "panel");
+  const auto* question = primitiveById(drawing, "question-text");
+  ASSERT_TRUE(asker && location && flag && panel && question);
+  EXPECT_EQ("JEFF VELEY", asker->text);
+  EXPECT_EQ("HENDERSON, TX", location->text);
+  EXPECT_GE(location->box.y, asker->box.y + asker->box.height - 1e-6) << "the location is not below the asker";
+  ASSERT_TRUE(flag->image) << "flag-us has no PNG loaded";
+  EXPECT_EQ("flag-us", flag->image->id);
+  const auto* flagNode = nodeById(drawing, "flag-image");
+  ASSERT_TRUE(flagNode);
+  EXPECT_TRUE(flagNode->visible);
+  EXPECT_GE(flag->box.x, location->box.x + location->box.width - 1e-6) << "the flag is not right of the location";
+  // Within the person zone (the asker's column, left of the question) and within the panel and the bounds.
+  EXPECT_GE(flag->box.x, asker->box.x - 1e-6);
+  EXPECT_LE(flag->box.x + flag->box.width, asker->box.x + asker->box.width + 1e-6);
+  EXPECT_LE(flag->box.x + flag->box.width, question->box.x);
+  EXPECT_GE(flag->box.y, panel->box.y);
+  EXPECT_LE(flag->box.y + flag->box.height, panel->box.y + panel->box.height);
+  EXPECT_LE(flag->box.x + flag->box.width, drawing.width);
+  EXPECT_LE(flag->box.y + flag->box.height, drawing.height);
+
+  // No location and no flag: both collapse, the asker and the question still draw.
+  fields["location"] = "";
+  fields["flag"] = "";
+  GraphicsDrawing bare;
+  ASSERT_TRUE(definition->resolve(Json(fields), brand, bare, error)) << error;
+  for (const char* id : {"location-text", "flag-image"}) {
+    const auto* node = nodeById(bare, id);
+    ASSERT_TRUE(node) << id;
+    EXPECT_FALSE(node->visible) << id;
+    EXPECT_FALSE(primitiveById(bare, id)) << id;
+  }
+  ASSERT_TRUE(primitiveById(bare, "asker-text"));
+  EXPECT_EQ("JEFF VELEY", primitiveById(bare, "asker-text")->text);
+  EXPECT_TRUE(primitiveById(bare, "question-text"));
+}
+
+TEST(GraphicsStylePacks, Oh2QuestionAppendsTheTopicToTheBar) {
+  // The topic follows the label in the bar as "·  TOPIC", and leaves no stray dot when it is empty.
+  std::string error;
+  const auto definition = loadOh2Question(error);
+  ASSERT_TRUE(definition) << error;
+  const auto brand = oh2Brand();
+  auto fields = definition->defaultFields().asObject();
+  fields["topic"] = "General Questions";
+  GraphicsDrawing drawing;
+  ASSERT_TRUE(definition->resolve(Json(fields), brand, drawing, error)) << error;
+  const auto* label = primitiveById(drawing, "label-text");
+  const auto* dot = primitiveById(drawing, "topic-dot");
+  const auto* topic = primitiveById(drawing, "topic-text");
+  ASSERT_TRUE(label && dot && topic);
+  EXPECT_EQ("GENERAL QUESTIONS", topic->text);
+  EXPECT_LT(label->box.width, 1300.) << "the label box is not its measured width: the topic would sit far right";
+  EXPECT_GT(dot->clip.width, 0.) << "the dot is clipped away while a topic shows";
+  EXPECT_GE(dot->box.x, label->box.x + label->box.width) << "the dot overlaps the label";
+  EXPECT_GE(topic->box.x, dot->box.x + dot->box.width) << "the topic overlaps the dot";
+  EXPECT_LE(topic->clip.x + topic->clip.width, drawing.width);
+
+  fields["topic"] = "";
+  GraphicsDrawing bare;
+  ASSERT_TRUE(definition->resolve(Json(fields), brand, bare, error)) << error;
+  const auto* bareNode = nodeById(bare, "topic-text");
+  ASSERT_TRUE(bareNode);
+  EXPECT_FALSE(bareNode->visible);
+  if (const auto* bareDot = primitiveById(bare, "topic-dot"))
+    EXPECT_LE(bareDot->clip.width * bareDot->clip.height, 0.) << "a dot is left in the bar with no topic";
+  ASSERT_TRUE(primitiveById(bare, "label-text"));
+}
+
+TEST(GraphicsStylePacks, Oh2QuestionDeclaresEveryShippedFlag) {
+  std::string error;
+  const auto document = Json::parse(readText(kPacks / kOh2 / "templates" / "qa-question.json"));
+  ASSERT_TRUE(document && document->get("assets") && document->get("assets")->isArray()) << "qa-question.json declares no assets";
+  const auto& declared = document->get("assets")->asArray();
+  EXPECT_EQ(125u, declared.size());
+  std::set<std::string> ids;
+  for (const auto& asset : declared) {
+    const auto id = asset.getString("id");
+    EXPECT_TRUE(id.size() == 7 && id.rfind("flag-", 0) == 0 && std::islower(static_cast<unsigned char>(id[5])) &&
+                std::islower(static_cast<unsigned char>(id[6]))) << id;
+    EXPECT_TRUE(ids.insert(id).second) << id << " declared twice";
+  }
+  const auto definition = loadOh2Question(error);
+  ASSERT_TRUE(definition) << error;
+  EXPECT_EQ(125u, definition->assets().size()) << "a declared flag PNG is missing from the pack";
+  const auto problems = corevideo::graphics::lintGraphicsPack(utf8Path(kPacks / kOh2));
+  std::string joined;
+  for (const auto& problem : problems) joined += problem + "\n";
+  EXPECT_TRUE(problems.empty()) << joined;
+}
+
+TEST(GraphicsStylePacks, Oh2CompactPlateShrinksALongNameBeforeEllipsis) {
+  // Review focus 4: a long name-only Zoom name on the 240 px compact plate shrinks before it ellipsizes.
+  std::string error;
+  const auto definition = GraphicsTemplate::load(readText(kPacks / kOh2 / "templates" / "tile-name-compact.json"), error);
+  ASSERT_TRUE(definition) << error;
+  double minimum = 0;
+  for (const auto& layer : definition->document().get("layers")->asArray())
+    if (layer.getString("id") == "name-text" && layer.get("minFontSize")) minimum = layer.getNumber("minFontSize");
+  ASSERT_GT(minimum, 0.) << "name-text declares no minFontSize";
+  auto fields = definition->defaultFields().asObject();
+  fields["name"] = "JONAS LINDQVIST";
+  GraphicsDrawing drawing;
+  ASSERT_TRUE(definition->resolve(Json(fields), oh2Brand(), drawing, error)) << error;
+  const auto* name = primitiveById(drawing, "name-text");
+  ASSERT_TRUE(name);
+  EXPECT_EQ("JONAS LINDQVIST", name->text);
+  EXPECT_GE(name->fontSize, minimum);
+  EXPECT_LE(name->box.x + name->box.width, drawing.width);
+  EXPECT_LE(name->box.y + name->box.height, drawing.height);
+  // Only a native measurer knows real glyph widths (the same guard as Oh2QuestionFitsTheLongestMukanaQuestion). The minFontSize
+  // search only rises above its floor when a size fits, so a size above the floor means the whole name fits: no ellipsis.
+#if !COREVIDEO_STUB && COREVIDEO_ENABLE_DEV_ADAPTERS && (COREVIDEO_WITH_D3D11 || COREVIDEO_WITH_METAL)
+  EXPECT_LT(name->fontSize, 30.) << "JONAS LINDQVIST fit at the full 30 px: the test no longer proves the shrink";
+  EXPECT_GT(name->fontSize, minimum) << "JONAS LINDQVIST does not fit above the floor: it ends in an ellipsis";
+#endif
 }
 
 // P4 smart tile names: every pack ships a full plate and a compact plate, found by metadata.tileName.

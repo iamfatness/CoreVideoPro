@@ -1,3 +1,4 @@
+using System.Text.Json;
 using CoreVideoPro.MediaCore.Services;
 using Xunit;
 
@@ -74,4 +75,29 @@ public sealed class GraphicsQuestionFlagsTests
             }
             else Assert.Equal(GraphicsQuestionFlags.AssetIdFor(code), GraphicsQuestionFlags.AssetId("Somewhere, " + name));
         });
+
+    /// <summary>Plan 2 Task 2: the oh2 question template declares exactly one <c>flag-xx</c> asset per shipped code, so every id the shell
+    /// writes into the flag field has a PNG to draw, and no PNG ships that the shell can never ask for.</summary>
+    [Fact]
+    public void PackFlagsMatchTheShellTable()
+    {
+        using var document = JsonDocument.Parse(File.ReadAllText(FindRepoFile(Path.Combine(
+            "native", "resources", "graphics-packs", "oh2", "templates", "qa-question.json"))));
+        Assert.True(document.RootElement.TryGetProperty("assets", out var assets), "qa-question.json declares no assets");
+        var declared = assets.EnumerateArray().Select(asset => asset.GetProperty("id").GetString()!).ToList();
+        var flags = declared.Where(id => id.StartsWith("flag-", StringComparison.Ordinal)).ToList();
+        Assert.Equal(flags.Count, flags.Distinct(StringComparer.Ordinal).Count());
+        Assert.Equal(GraphicsQuestionFlags.ShippedCodes.Select(GraphicsQuestionFlags.AssetIdFor).OrderBy(id => id, StringComparer.Ordinal),
+            flags.OrderBy(id => id, StringComparer.Ordinal));
+    }
+
+    private static string FindRepoFile(string relativePath)
+    {
+        for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)
+        {
+            var candidate = Path.Combine(dir.FullName, relativePath);
+            if (File.Exists(candidate)) return candidate;
+        }
+        throw new FileNotFoundException($"Could not locate {relativePath} above {AppContext.BaseDirectory}.");
+    }
 }

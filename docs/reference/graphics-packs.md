@@ -192,9 +192,24 @@ plates' sizes differ, see below). Tokens: `--accentColor` `#05A5AF`
 (`brand.accent`, `brand.secondary`), `#slim` black 90 % (`brand.primary`), `#thick` black 60 % (`brand.surface`, also the tile plates'
 band), `--white` light grey `#AAAAAA` (`brand.onPrimary`, kept; `oh2-white-text` makes it white), `--leaderColor` `#A7F9FF`
 (`brand.onPrimaryMuted`); the panel's inset teal shadow `rgba(6,114,133,.3)` is a `fixed` 20 px gradient. `oh2-blue` swaps the accent
-for `#2F6BFF`. The question card is 1872 x 292: a 44 px topic bar (`label`, Barlow 700 caps) riding on a 248 px panel with a 13 px
-accent edge; the asker (`title`, Barlow 700 caps, right-aligned in 526 px) left of the question (`name`, Barlow 400 at 38 px, line
-height 1.2, 1240 px wide); an 11 x 185 accent pill at the right. The panel opens from the bottom up (a `reveal`, direction `down`, 800 ms
+for `#2F6BFF`. The question card is 1872 x 292: a 44 px topic bar (`label`, Barlow 700 caps, then the `topic` as `·  TOPIC` in
+Barlow 400 caps) riding on a 248 px panel with a 13 px accent edge; OH2's `#personZone` right-aligned in 526 px left of the question
+(`name`, Barlow 400 at 38 px, line height 1.2, 1240 px wide): the `asker` (Barlow 700 caps, 38 px, one line, shrinking to 24 px
+before it ellipsizes), under it the `location` (Barlow 400 caps, 30 px, 70 % opacity) and, right of the location, its country
+`flag` (an image, 27 px tall, `fit: contain`, fading in 400-800 ms as in OH2's `changeFlag`); an 11 x 185 accent pill at the right.
+**Question fields** (Plan 2): the Q&A feed writes `name` (the question), `title` (`from <asker>`, still declared so older rows
+validate, no longer drawn), `asker`, `location`, `flag` and `topic` on every question (`GraphicsPlayoutService.QuestionFields`;
+absent values are `""`, so a local question after a Mukana one never keeps the old location or flag). `flag` is a `flag-xx` asset
+id from `GraphicsQuestionFlags` (the location → country rule, spec 6.3), or `""` for no location or an unshipped country; the
+location and the flag each collapse when empty. An empty `topic` leaves the bar as the label alone: the topic and its dot sit in a
+width `auto` group whose 1 px minimum clips the dot away (the dot is an auto-width rect sized from the topic like a plate), because
+a horizontal flow advances by declared, not measured, widths. **Flags:** `oh2` is the first pack that ships assets: 125 PNGs
+(`oh2/assets/<sha256>.png`, flagcdn.com `h40`, 43,779 B; provenance in `SOURCE.md`), one per code in
+`GraphicsQuestionFlags.ShippedCodes`, declared on `oh2-qa-question` under the engine's cap of 127 asset declarations per template
+(`graphics-assets-limit`). The declarations are `optional` and the flag layer is `missing: "hide"`, so a lost file hides one flag
+instead of failing the pack (a pack with any problem installs nothing); `GraphicsStylePacks.Oh2QuestionDeclaresEveryShippedFlag`
+fails if any declared PNG does not load, and the shell test `GraphicsQuestionFlagsTests.PackFlagsMatchTheShellTable` keeps the
+declared ids equal to the shell's table. `scripts/graphics/fetch-oh2-flags.py` refetches them; `oh2-flags.json` maps code to hash. The panel opens from the bottom up (a `reveal`, direction `down`, 800 ms
 ease-in-out) while the bar slides up on its top edge, opaque (a `slide`, not a `rise`, which would fade it); the question rises 40 px
 (200-800 ms, quint-out), the asker fades in at 800 ms; the out reverses the in (texts fade 0-250 ms, then the panel closes downward
 and the bar rides back down, 150-850 ms). The asker, question and pill sit in one group with the panel's geometry that carries the
@@ -216,10 +231,14 @@ one with `news-signal`). Deliberate differences from OH2 (and from design §5):
   flows freely at 38 px; a real 300-character question fits above the floor, and 300 wide capitals end the third line in an ellipsis
   (`GraphicsStylePacks.Oh2QuestionFitsTheLongestMukanaQuestion`).
 - The question is mixed case, as in OH2's `#questionZone`; the topic, asker and tile names are uppercase.
-- The asker is one field in Barlow 700 caps, wrapping to 2 lines then ellipsizing. OH2's `#personZone` has a bold name, a regular
-  location line at 70 % opacity, a flag image and age / up-vote bubbles; none are drawn.
-- The bar is a fixed 1872 px (the label ellipsizes at 1300 px); there is no `#leader` flash, no URL block and no headline-only bar.
-- The divider pill and both texts are clipped by the panel's own reveal (a group with the panel's geometry), so they never show over
+- The asker is one line (it is a name now), shrinking to 24 px before it ellipsizes, so the location always has its line. The
+  location box ends 8 px before a 54 x 27 flag box (the flag hugs the location, align left), so with no flag the location still ends
+  there. OH2's age / up-vote bubbles are not drawn.
+- The topic is appended to the label (`OFFICE HOURS · GENERAL QUESTIONS`), not swapped in for it: the template has no fallback or
+  switch from feed strings. The dot is a 7 px round rect, not a glyph.
+- The bar is a fixed 1872 px (the label ellipsizes at 1300 px, the topic at 466 px); there is no `#leader` flash, no URL block and
+  no headline-only bar.
+- The divider pill and every panel text and the flag are clipped by the panel's own reveal (a group with the panel's geometry), so they never show over
   the bar.
 - The accent edge is continuous from the bar down the panel (13 px, one colour). OH2's `.accent` (bar) and `.accentShaded` (panel)
   are separate elements with a small gap between them, and the panel's edge carries the inset shadow; neither is drawn.
@@ -271,7 +290,8 @@ stores only the full template; the compact one is the same pack's pair).
   draw it (a text child advances the flow by its declared box width, not its measured width), so the full plate is the name (Barlow
   700, 34 px) over the title (Barlow 400 caps, 22 px) on a 60 % black band, without the pill. The accent edge keeps `.backBar`'s
   0.6 em border: 20 px on the full plate, 18 px on the 240 x 50 compact plate (Barlow 700, 30 px), which draws at its designed size
-  on the owner's wall. Each plate fades 200 ms with a wiped edge (1 motion unit).
+  on the owner's wall. A long name on the compact plate shrinks to 20 px (`minFontSize`) before it ellipsizes
+  (`GraphicsStylePacks.Oh2CompactPlateShrinksALongNameBeforeEllipsis`: `JONAS LINDQVIST` draws below 30 px with no ellipsis). Each plate fades 200 ms with a wiped edge (1 motion unit).
 - **Fields:** full = `name` (required, bindable, maxLength 128) and an optional `title`; compact =
   `name`. The title collapses when empty (the Zoom-name fallback has no title).
 - **Placement:** `lower-left` x=16 y=-16 (worship-grace `lower-center` x=0 y=-16), the inset from the
@@ -287,6 +307,7 @@ stores only the full template; the compact one is the same pack's pair).
 - **Parity:** eighteen fixtures `pack-<pack>-tile-name` and `pack-<pack>-tile-name-compact` (atlas,
   default palette), Windows reference rows in `contracts/graphics-raster-reference.json`. **Mac goldens
   are pending:** regenerate `native/tests/golden/metal-graphics` for these 18 fixtures (Office Hours' `pack-oh2-tile-name` and
-  `pack-oh2-tile-name-compact` among them), Studio Hour's other 11 (`pack-studio-hour-*`) and Office Hours' two question fixtures
-  (`pack-oh2-qa-question`, `pack-oh2-qa-question-no-asker` with an empty `title`) on the owner's Mac after merge (`COREVIDEO_WRITE_MAC_GOLDENS=1`); until then Mac parity for them is
+  `pack-oh2-tile-name-compact` among them), Studio Hour's other 11 (`pack-studio-hour-*`) and Office Hours' three question fixtures
+  (`pack-oh2-qa-question`, `pack-oh2-qa-question-no-asker` with empty `title`, `asker`, `location` and `flag`, and
+  `pack-oh2-qa-question-location`: Jeff Veley, Henderson, TX, the US flag and the topic General Questions) on the owner's Mac after merge (`COREVIDEO_WRITE_MAC_GOLDENS=1`); until then Mac parity for them is
   unverified.
