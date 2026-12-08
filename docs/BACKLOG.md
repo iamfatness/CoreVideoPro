@@ -674,6 +674,8 @@ Owner rulings outstanding: [#743](https://github.com/iamfatness/CoreVideoPro/iss
 
 ## Unranked — show survival and operator findings
 
+- [#1383](https://github.com/iamfatness/CoreVideoPro/issues/1383): A 9:16 phone clip on a 16:9 box showed forehead-to-nose only (every route defaulted to Fill). Owner rulings 2026-12-07: media / image layers whose aspect differs from the box default to **Fit + blur** (`fit-blur`: whole clip sharp over a blurred, darkened Fill copy, the P9 glass blur confined to the box); Fill / Fit / Fit + blur / Stretch from the Studio Preview monitor's layer menu (Take carries it); explicit choices kept. Branch `fix/1383-fit-blur`, not pushed. Windows D3D11 and the CPU preview tested; Metal compiled only in Mac CI; not run in the app. Mac Studio menu entry and Mac default rule are parity rows (`docs/mac-parity-plan.md` §4). `docs/reference/source-fit-modes.md`.
+
 - [#1088](https://github.com/iamfatness/CoreVideoPro/issues/1088): WinUI adapter conformance has a stale nameplate golden and Windows CI skips the test without a built show engine.
 
 - (not filed): Program snapshot. The Program monitor menu (P6) omits Snapshot because no still-capture path exists in the shell or core; add the capture path, then the menu item. Owner decides whether to file.

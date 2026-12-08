@@ -22,6 +22,14 @@ Program pixels already composited beneath the plate, tints them, masks them to t
 rectangle, and then draws the graphic over them. Fill opacity, the plate's node opacity, layer opacity,
 key/motion opacity, motion transforms and clips all apply to the glass exactly as they apply to the plate.
 
+## Second user: Fit + blur layers (#1383)
+
+A scene layer in `fit-blur` mode reuses this pass to blur its own Fill-framed source behind the sharp Fit picture
+([source-fit-modes.md](source-fit-modes.md)). Its region comes from `backdropLayerRegion` (`FitBlur.h`): no padding,
+not grid-aligned, and `BackdropRegion::clampX1/clampY1` stop every load at the layer box, on D3D11 (copy of the box
+only), Metal (clamp in `MetalBackdropBlur::apply`) and the CPU reference. Glass plates leave the clamp at 0 (the
+frame edge), so everything below is unchanged for them. Its failure warning is `source-fit-blur-unavailable`.
+
 ## Where the code is
 
 | Piece | File |
