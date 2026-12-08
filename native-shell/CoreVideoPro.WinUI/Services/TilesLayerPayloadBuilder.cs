@@ -27,7 +27,8 @@ public static class TilesLayerPayloadBuilder
         IReadOnlyCollection<string>? routedSourceIds = null,
         IReadOnlyList<Participant>? identityRoster = null,
         string? meetingId = null,
-        IReadOnlyList<string>? localVideoSourceIds = null)
+        IReadOnlyList<string>? localVideoSourceIds = null,
+        IReadOnlyList<string>? mukanaHandMembers = null)
     {
         if (scene.DynamicGallery is not { } settings)
         {
@@ -52,7 +53,7 @@ public static class TilesLayerPayloadBuilder
         var roster = (identityRoster ?? roomVideoParticipants)
             .Select(TilesIdentityPolicy.FromParticipant)
             .ToList();
-        var members = TilesMembershipPolicy.Resolve(settings, eligible, routedSourceIds, roster, meetingId);
+        var members = TilesMembershipPolicy.Resolve(settings, eligible, routedSourceIds, roster, meetingId, mukanaHandMembers);
 
         return new TilesLayerPayload(
             LayerId: $"tiles:{scene.Id}",

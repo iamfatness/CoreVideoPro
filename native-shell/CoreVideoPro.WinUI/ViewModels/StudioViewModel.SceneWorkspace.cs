@@ -126,7 +126,7 @@ public sealed partial class StudioViewModel
         PreviewScene.DynamicGallery,GalleryMemberChoices.Select(c=>c.Id),TilesLocalSourcePolicy.RoutedSourceIds(ShowInputs),TilesIdentityRoster(),CurrentTilesMeetingId());
     public void WorkspaceIncludeMember(string id,bool included)
     {
-        var wall=PreviewScene.DynamicGallery;if(wall is null||wall.MembershipMode=="eligible")return;
+        var wall=PreviewScene.DynamicGallery;if(wall is null||wall.MembershipMode is "eligible" or "mukana-hands")return;
         if(wall.MembershipMode=="manual"&&included&&!WorkspaceMemberIncluded(id))
         {
             var empty=wall.ManualSlots.FindIndex(string.IsNullOrEmpty);

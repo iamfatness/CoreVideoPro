@@ -8,6 +8,7 @@ public static class TilesMembershipPolicy
     {
         "manual" => "manual",
         "routed" => "routed",
+        "mukana-hands" => "mukana-hands",
         _ => "eligible"
     };
 
@@ -16,7 +17,8 @@ public static class TilesMembershipPolicy
         IReadOnlyList<string> eligible,
         IReadOnlyCollection<string>? routed = null,
         IReadOnlyList<TilesIdentityPolicy.Person>? roster = null,
-        string? currentMeetingId = null)
+        string? currentMeetingId = null,
+        IReadOnlyList<string>? handMembers = null)
     {
         var mode = NormalizeMode(settings.MembershipMode);
         var excluded = new HashSet<string>(StringComparer.Ordinal);
@@ -29,6 +31,17 @@ public static class TilesMembershipPolicy
             {
                 excluded.Add(live);
             }
+        }
+
+        if (mode == "mukana-hands")
+        {
+            // Membership is exactly the raised hands (already in raise order), minus
+            // exclusions, capped. ManualSlots and OmittedSourceIds play no part.
+            return (handMembers ?? [])
+                .Where(id => !string.IsNullOrWhiteSpace(id) && !excluded.Contains(id))
+                .Distinct(StringComparer.Ordinal)
+                .Take(Math.Clamp(settings.MaxTiles, 1, 64))
+                .ToList();
         }
 
         var available = eligible.Where(id => !string.IsNullOrWhiteSpace(id) && !excluded.Contains(id)).Distinct(StringComparer.Ordinal).ToList();
