@@ -145,6 +145,23 @@ public sealed class CoreMultiviewSharedTextureEvent
     public required MultiviewSharedTexture Multiview { get; init; }
 }
 
+/// <summary>The Studio key preview's shared texture (graphics 1.3.0, W4): the graphics-only key the core renders while the shell holds
+/// a <c>set-graphics-key-preview-demand</c> lease. <see cref="Epoch"/> is a new exporter; a new epoch is a new surface.</summary>
+public sealed class GraphicsKeyPreviewSharedTexture
+{
+    public ProgramSharedTexture Texture { get; init; } = new();
+    public long Epoch { get; init; }
+    /// <summary>The incarnation of the core that wrote this fact (<c>CoreGenerationCounter</c>), stamped by the supervisor; 0 when unstamped.</summary>
+    public int CoreGeneration { get; init; }
+    public bool IsValid => Texture.IsValid;
+}
+
+public sealed class CoreGraphicsKeyPreviewSharedTextureEvent
+{
+    public string Type => "graphics-key-preview-shared-texture";
+    public required GraphicsKeyPreviewSharedTexture KeyPreview { get; init; }
+}
+
 public sealed class CoreError
 {
     public required string Code { get; init; }
@@ -345,12 +362,17 @@ public sealed class RawParticipantEvent
     public bool? VideoOn { get; init; }
     public bool? Talking { get; init; }
     public bool? SharingScreen { get; init; }
+    public bool DirectorExcluded { get; init; }
+    /// <summary>The CoreVideo user's own Zoom video (the SDK's <c>is_me</c>). Its self-view never gets a tile name (P4 final review M1).</summary>
+    public bool? IsMe { get; init; }
     /// <summary>Absent until the SDK reports it (core PR #1023); null means "unknown", never "good".</summary>
     public string? NetworkQuality { get; init; }
 }
 
 public sealed class NativeMediaCoreWireState
 {
+    public bool? ProgramBlackout { get; init; }
+    public double ProgramBlackoutOpacity { get; init; }
     public System.Text.Json.JsonElement? ProgramBuffer { get; init; }
     public NativeMediaCoreProgramFrame? ProgramFrame { get; init; }
     public NativeMediaCorePreviewScene? PreviewScene { get; init; }
@@ -382,6 +404,8 @@ public sealed class NativeMediaCoreWireState
     public NativeMediaCoreBrandKit? BrandKit { get; init; }
     public NativeMediaCoreOverlayState? OverlayState { get; init; }
     public NativeGraphicsState? Graphics { get; init; }
+    /// <summary>The eyedropper's frozen Program thumbnail and last pick (graphics styles slice 3).</summary>
+    public NativeColourSampleState? ColourSample { get; init; }
     /// <summary>The core's deterministic director recommendation (snapshot node "autoProduction":
     /// ruleId, recommendedSceneId, confidence, rationale, slotBindings). #761: this was never bound,
     /// so Set &amp; Forget and Magic Scene only ever saw the shell's count-only fallback, whose
@@ -399,6 +423,8 @@ public sealed class NativeMediaCoreWireState
     public string? BreakoutRoomId { get; init; }
     public string? BreakoutRoomName { get; init; }
     public string? ActiveSpeakerId { get; init; }
+    public NativeSpeakerControlState? SpeakerControl { get; init; }
+    public NativeScreenShareState? ScreenShare { get; init; }
     public IReadOnlyList<RawParticipantEvent>? Participants { get; init; }
     /// <summary>The roster authority of the participants above (top-level snapshot keys
     /// "rosterEpoch" = "&lt;engine process&gt;:&lt;meeting generation&gt;:&lt;token&gt;" and

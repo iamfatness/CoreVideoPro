@@ -1,0 +1,50 @@
+#pragma once
+
+#include <winrt/Windows.Data.Xml.Dom.h>
+#include <winrt/Windows.Data.Xml.Xsl.h>
+#include <filesystem>
+#include <fstream>
+#include <sstream>
+#include <stdexcept>
+
+namespace corevideo::modules {
+
+// Run on the Windows file-control lane after the flat edit has been committed.
+// Embed the same stylesheet used by the converter for previously recorded takes.
+inline void writeRecordingMulticam(const std::filesystem::path& folder) {
+  namespace dom = winrt::Windows::Data::Xml::Dom;
+  const auto temporary = folder / "Program multicam.fcpxml.tmp";
+  try {
+    std::ifstream file;
+    file.exceptions(std::ios::badbit | std::ios::failbit);
+    file.open(folder / "Program cuts.fcpxml", std::ios::binary);
+    std::ostringstream contents;
+    contents << file.rdbuf();
+    std::string text;
+    try {
+      dom::XmlDocument flat;
+      dom::XmlLoadSettings options;
+      options.ProhibitDtd(false); // The recorder writes a bare <!DOCTYPE fcpxml>.
+      options.ResolveExternals(false);
+      flat.LoadXml(winrt::to_hstring(contents.str()), options);
+      dom::XmlDocument style;
+      style.LoadXml(LR"cvpxsl(@CVP_MULTICAM_XSL@)cvpxsl");
+      winrt::Windows::Data::Xml::Xsl::XsltProcessor transform(style);
+      text = winrt::to_string(transform.TransformToString(flat));
+    } catch (const winrt::hresult_error& error) {
+      throw std::runtime_error(winrt::to_string(error.message()));
+    }
+    std::ofstream output;
+    output.exceptions(std::ios::badbit | std::ios::failbit);
+    output.open(temporary, std::ios::binary | std::ios::trunc);
+    output << text;
+    output.close();
+    std::filesystem::rename(temporary, folder / "Program multicam.fcpxml");
+  } catch (...) {
+    std::error_code ignored;
+    std::filesystem::remove(temporary, ignored);
+    throw;
+  }
+}
+
+} // namespace corevideo::modules

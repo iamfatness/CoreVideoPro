@@ -34,10 +34,17 @@
  * so everything reads as changed.
  */
 
-import type { GalleryCell, Slot } from "./contracts.js";
+import type { GalleryCell, Headline, Slot } from "./contracts.js";
 import type { HostAdapter, LookPlacement } from "./hostAdapter.js";
 import type { LookResolution } from "./lookDirector.js";
 import type { OverlayState } from "./overlayDirector.js";
+
+/** The headline as the one line of text `setHeadline` carries: `"name · location"`, the name alone
+ * when there is no location, `""` when no headline was ever typed. */
+export function headlineText(headline: Headline | null): string {
+  if (headline === null) return "";
+  return headline.location === "" ? headline.name : `${headline.name} · ${headline.location}`;
+}
 
 /** Structural equality for two maps with the same key/value types — used to decide whether a whole-collection command is worth re-sending. */
 function mapsEqual<K, V>(a: ReadonlyMap<K, V>, b: ReadonlyMap<K, V>): boolean {
@@ -186,6 +193,10 @@ export class HostCommandEmitter {
   emitOverlays(overlays: OverlayState, changed: boolean): void {
     if (!changed) return;
     this.host.setNameplates(overlays.nameplates);
-    this.host.setQuestion(overlays.question);
+    // P1 Task 12: data plus the operator's explicit visibility request, verbatim. The flags move
+    // only on ohg.gfx.*.in/out — never because data arrived, changed or cleared. The host owns
+    // what is on air (the WinUI shell renders both as rail rows and reads their real state).
+    this.host.setQuestion(overlays.question, overlays.questionVisible);
+    this.host.setHeadline({ text: headlineText(overlays.headline), visible: overlays.headlineVisible });
   }
 }

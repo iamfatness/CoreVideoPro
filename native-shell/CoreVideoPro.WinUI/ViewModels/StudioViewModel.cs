@@ -26,7 +26,8 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
     private const string MultiviewSoloSceneAId = "multiview-solo-a";
     private const string MultiviewSoloSceneBId = "multiview-solo-b";
     private const string ManualOneUpLayout = "full";
-    private const int MaxSrtIngestSources = 8;
+    // Owner ruling 2026-11-13: two CoreVideo Edge nodes over SRT = 16 feeds (ports 10000-10015).
+    private const int MaxSrtIngestSources = ShowInputRosterService.MaxShowInputs;
     private const double DefaultAudioMonitorVolume = 0.75;
 
     private readonly MediaCoreBridgeService _bridge;
@@ -1100,7 +1101,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
     public ObservableCollection<SceneCanvasLayerViewModel> PreviewCanvasLayers { get; } = [];
 
     /// <summary>
-    /// "Add source" picker for the scene canvas (§4 IA): Inputs 1-10 plus the auto roles
+    /// "Add source" picker for the scene canvas (§4 IA): Inputs 1-16 plus the auto roles
     /// (Active Speaker / Screen Share / Media). Sourced from <see cref="SceneRoutingService"/>
     /// so the layer references an Input directly.
     /// </summary>
@@ -1270,7 +1271,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
 
     public int CamerasOnCount => RoomVideoParticipants.Count;
 
-    public string ScreenShareLabel => RoomVideoParticipants.Any(p => p.IsScreenSharing) ? "Active" : "Off";
+    public string ScreenShareLabel => RoomParticipantsForInputs.Any(p => p.IsScreenSharing) ? "Active" : "Off";
 
     public string AutoProductionReason => MagicScene.Recommendation.Reason;
 
@@ -1660,8 +1661,10 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
         Overlays = new OverlaysViewModel(this);
         MagicScene = new global::CoreVideoPro.WinUI.ViewModels.MagicScene.MagicSceneCoordinator(this);
         MagicScene.PropertyChanged += OnMagicScenePropertyChanged;
+        BackUpBeforeTheFirst130Launch(); // programme final review I2: before anything can migrate or write a 1.3-only row
         LoadProductionOutputPreferences();
         InitializeGraphicsCatalog();
+        _ = MigrateLegacyOverlaysAsync();
         InitializeSceneRoutes();
         RefreshPreviewRoutingState();
         RefreshMediaBin();
@@ -1676,6 +1679,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
         _snapshotDelivery = new(action => _dispatcher.TryEnqueue(() =>
             UiDispatch.Run(_dispatcher, action, "ApplySnapshotChanged")), ApplySnapshotChanged);
         _bridge.SnapshotChanged += OnSnapshotChanged;
+        InitializeComms();
         _bridge.ZoomVideoFrameReceived += OnZoomVideoFrameReceived;
         _bridge.ProgramFramePreviewReceived += OnProgramFramePreviewReceived;
         _bridge.ProgramSharedTextureReceived += OnProgramSharedTextureReceived;
@@ -1744,7 +1748,15 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
     // #1073: per-tile name line, the Tiles option "Name each tile". Same
     // UpdateGallery path as every other wall option (persisted with the scene,
     // re-sent to the core on the next sync as style.nameEachTile).
-    public bool GalleryNameEachTile { get => PreviewScene.DynamicGallery?.NameEachTile ?? false; set => UpdateGallery(s => s.NameEachTile = value); }
+    /// <summary>P4 ruling 10: "the Preview scene is in the Tile names row's Only ties". Setting it adds or removes that tie (never <c>NameEachTile</c>).</summary>
+    public bool GalleryNameEachTile
+    {
+        get => _graphicsPlayout is not null && PreviewScene.DynamicGallery is not null && TileNamesSceneMigration.Tied(_graphicsPlayout.Playlist, PreviewSceneId);
+        set { if (value == GalleryNameEachTile) return; _ = SetTilesNamesFromUiAsync(value); }
+    }
+
+    /// <summary>Solo names (2026-11-30): "Name people on screen" for the Preview scene, Tiles or solo (<c>previewTilesNamesOn</c>).</summary>
+    internal bool PreviewNamesOn => _graphicsPlayout is not null && TileNamesSceneMigration.Tied(_graphicsPlayout.Playlist, PreviewSceneId);
 
     public IReadOnlyList<Participant> RoomVideoParticipants { get; private set; }
 
@@ -2099,11 +2111,11 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
 
     public Brush RecordButtonBackground => Recording
         ? new SolidColorBrush(Windows.UI.Color.FromArgb(255, 229, 72, 77))
-        : new SolidColorBrush(Windows.UI.Color.FromArgb(255, 74, 32, 32));
+        : new SolidColorBrush(Windows.UI.Color.FromArgb(255, 32, 38, 40));
 
     public Brush RecordButtonBorder => Recording
         ? new SolidColorBrush(Windows.UI.Color.FromArgb(255, 229, 72, 77))
-        : new SolidColorBrush(Windows.UI.Color.FromArgb(255, 224, 90, 90));
+        : new SolidColorBrush(Windows.UI.Color.FromArgb(255, 43, 51, 55));
 
     public Brush RecordButtonForeground => Recording
         ? new SolidColorBrush(Windows.UI.Color.FromArgb(255, 255, 248, 248))
@@ -2111,11 +2123,11 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
 
     public Brush StreamButtonBackground => Streaming
         ? new SolidColorBrush(Windows.UI.Color.FromArgb(255, 61, 220, 151))
-        : new SolidColorBrush(Windows.UI.Color.FromArgb(255, 30, 48, 64));
+        : new SolidColorBrush(Windows.UI.Color.FromArgb(255, 32, 38, 40));
 
     public Brush StreamButtonBorder => Streaming
         ? new SolidColorBrush(Windows.UI.Color.FromArgb(255, 61, 220, 151))
-        : new SolidColorBrush(Windows.UI.Color.FromArgb(255, 90, 159, 212));
+        : new SolidColorBrush(Windows.UI.Color.FromArgb(255, 43, 51, 55));
 
     public Brush StreamButtonForeground => Streaming
         ? new SolidColorBrush(Windows.UI.Color.FromArgb(255, 7, 17, 14))
@@ -2897,8 +2909,8 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
             if (assigned == 0)
             {
                 return Settings.IsInMeeting
-                    ? "Zoom is live. Next: open Sources and assign guests, media, or a camera to Inputs 1-10."
-                    : "Start by joining Zoom or adding a camera, screen, or media source, then assign sources to Inputs 1-10.";
+                    ? "Zoom is live. Next: open Sources and assign guests, media, or a camera to Inputs 1-16."
+                    : "Start by joining Zoom or adding a camera, screen, or media source, then assign sources to Inputs 1-16.";
             }
 
             if (inShow == 0)
@@ -2992,11 +3004,12 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
     // layout (PGM + PVW cells on top over the source-feed tiles) rather than a bare source grid,
     // so it ALWAYS shows Preview/Program plus the enabled sources.
     public const string DefaultMultiviewLayoutMode = "pgmPvwTop";
-    // Tile capacity matches the 10 Show Input slots (ShowInputRosterService.MaxMultiviewBoxes),
-    // so every enabled input can be on the wall at once.
-    public const int DefaultMultiviewTileCount = 10;
+    // Tile capacity matches the 16 Show Input slots (ShowInputRosterService.MaxMultiviewBoxes),
+    // so every enabled input can be on the wall at once. A fresh profile takes the GPU tier's
+    // default (GpuTierPolicy.EffectiveDefaultTileCount); this is the fallback.
+    public const int DefaultMultiviewTileCount = ShowInputRosterService.MaxMultiviewBoxes;
     public const int MinMultiviewTileCount = 1;
-    public const int MaxMultiviewTileCount = 10;
+    public const int MaxMultiviewTileCount = ShowInputRosterService.MaxMultiviewBoxes;
 
     public static int ClampMultiviewTileCount(int value) =>
         Math.Clamp(value, MinMultiviewTileCount, MaxMultiviewTileCount);
@@ -3901,10 +3914,12 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
     partial void OnActiveTabChanged(StudioTab value)
     {
         if (!KeepNavigationAvailable(value)) return;
+        EditNavigationTabChanged?.Invoke(value);
         foreach (var name in StudioTabPlumbing.ActiveTabDependentProperties)
         {
             OnPropertyChanged(name);
         }
+        OnActiveTabChangedForComms(value);
 
         if (value == StudioTab.Inputs)
         {
@@ -4141,7 +4156,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
         var missing = SceneCatalogPolicy.MissingCatalogScenes(_scenes);
         if (missing.Count == 0)
         {
-            CommandStatus = "All starter scenes are already present";
+            CommandStatus = SceneCatalogPolicy.RestoreStatus([]);
             return;
         }
 
@@ -4154,9 +4169,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
                 .ToList();
         }
 
-        CommandStatus = missing.Count == 1
-            ? $"{missing[0].Scene.Name} restored"
-            : $"{missing.Count} starter scenes restored";
+        CommandStatus = SceneCatalogPolicy.RestoreStatus(missing.Select(entry => entry.Scene.Name).ToList());
         RefreshSceneItems();
         RefreshProductionReadouts();
         SaveProductionOutputPreferences();
@@ -4334,47 +4347,6 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
     }
 
     [RelayCommand]
-    private void NewScene(string? template)
-    {
-        var newId = NewCustomSceneId();
-        var (scene, routes) = StarterSceneFactory.Create(newId, template, _scenes.Select(item => item.Name));
-
-        _scenes.Add(scene);
-        _sceneRoutes[newId] = routes;
-
-        RefreshSceneItems();
-        PreviewSceneId = newId;
-        CommandStatus = $"{scene.Name} created and queued on preview";
-        SchedulePreviewRoutingRefresh();
-        SaveProductionOutputPreferences();
-    }
-
-    [RelayCommand]
-    private void NewDynamicGallery()
-    {
-        var newId = NewCustomSceneId();
-        var galleryNumber = _scenes.Count(scene => scene.DynamicGallery is not null) + 1;
-        var scene = new Scene
-        {
-            Id = newId,
-            Name = galleryNumber == 1 ? "CoreVideo Tiles" : $"CoreVideo Tiles {galleryNumber}",
-            Layout = "dynamic-gallery",
-            Automation = "Auto-reflow Zoom gallery",
-            DynamicGallery = new DynamicGallerySettings()
-        };
-
-        _scenes.Add(scene);
-        _sceneRoutes[newId] = [];
-        ReconcileDynamicGalleryRoutes(scene, _sceneRoutes[newId]);
-        RefreshSceneItems();
-        PreviewSceneId = newId;
-        ActiveTab = StudioTab.Sources;
-        CommandStatus = $"{scene.Name} created with {RoomVideoParticipants.Count} live Zoom sources";
-        SchedulePreviewRoutingRefresh();
-        SaveProductionOutputPreferences();
-    }
-
-    [RelayCommand]
     private void DuplicateScene(string? sceneId)
     {
         var source = _scenes.FirstOrDefault(scene => string.Equals(scene.Id, sceneId, StringComparison.Ordinal));
@@ -4497,7 +4469,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
 
         if (!string.Equals(scene.Name, trimmed, StringComparison.Ordinal))
         {
-            RenameScene(scene.Id, trimmed);
+            RenameSceneAndRefreshTies(scene.Id, trimmed);
         }
 
         SceneBuilderName = trimmed;
@@ -4511,32 +4483,6 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
             OutputStatus = "Program updated";
             _ = TrySyncMediaCoreAsync();
         }
-    }
-
-    private void RenameScene(string sceneId, string name)
-    {
-        var index = _scenes.ToList().FindIndex(scene => string.Equals(scene.Id, sceneId, StringComparison.Ordinal));
-        if (index < 0)
-        {
-            return;
-        }
-
-        var scene = _scenes[index];
-        _scenes[index] = new Scene
-        {
-            Id = scene.Id,
-            Name = name,
-            Layout = scene.Layout,
-            Automation = scene.Automation,
-            DurationLabel = scene.DurationLabel,
-            DynamicGallery = scene.DynamicGallery
-        };
-
-        OnPropertyChanged(nameof(ProgramScene));
-        OnPropertyChanged(nameof(PreviewScene));
-        OnPropertyChanged(nameof(ProgramSceneSummary));
-        OnPropertyChanged(nameof(PreviewSceneSummary));
-        OnPropertyChanged(nameof(SceneRailDisplaySummary));
     }
 
     // Take promotes Preview → Program. Because the compositor is always on, the program
@@ -5971,9 +5917,10 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
     public bool HasCaptionTranscript => CaptionTranscript.Count > 0;
 
     // #767: honest about the source. CoreVideo has no speech-to-text; the caption track only
-    // carries cues the show engine (setQuestion) or a control client pushed.
+    // carries cues a Caption row or a control client pushed. (P1 Task 12: the show engine's
+    // question is a Q&A row now, not a caption.)
     public string CaptionTranscriptEmptyGuidance =>
-        "No caption cues yet. Cues come from the show engine's question feed or a control client; CoreVideo does not transcribe speech.";
+        "No caption cues yet. Cues come from a Caption row or a control client; CoreVideo does not transcribe speech.";
 
     [RelayCommand]
     private void RefreshMediaBin()
@@ -9055,6 +9002,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
             new ZoomMediaSpinePayloadBuilder.BuildInput
             {
                 Participants = participants,
+                DirectorExcludedParticipantIds = ReservedSpeakerParticipants(),
                 Recording = RecordingRequested,
                 SelectedBreakoutRoomId = _currentRoomId,
                 EngineRunning = ZoomCaptureSubscribed,
@@ -9082,6 +9030,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
                 Multiview = multiview
             };
         var payload = ZoomMediaSpinePayloadBuilder.Build(input);
+        AddSpeakerControlRequest(payload, nativeSnapshot);
         if (_bridge.Supervisor.Hosted && EngineHostSpineIntent.From(input, nativeSnapshot) is { } intent)
             payload[EngineHostSpineIntent.CommandKey] = intent;
 
@@ -9173,6 +9122,9 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
         return snapshot;
     }
 
+    /// <summary>The compiled Studio probe reads what a production sync would send (P1 Task 10: key:lower-third hidden).</summary>
+    internal MediaCoreProductionSyncContext BuildProductionSyncContextForProbe() => BuildProductionSyncContext();
+
     private MediaCoreProductionSyncContext BuildProductionSyncContext()
     {
         ObserveLowerThirdProgramIntent();
@@ -9222,7 +9174,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
         if(previewSceneRoutes.Count==0&&PreviewScene.DynamicGallery is null)
             previewSceneRoutes.Add(BuildSceneRouteWire(SceneWorkspacePolicy.EmptySceneRoute(PreviewScene.Id),[],false));
 
-        var participants = RoomVideoParticipants
+        var participants = RoomParticipantsForInputs
             .Select(participant => new MediaCoreParticipantWire(
                 participant.Id,
                 participant.Name,
@@ -9418,18 +9370,10 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
                     graphic.Enabled,
                     graphic.Kind))
                 .ToList(),
-            LowerThirdKey = ProgramLowerThirdKey.IsVisible
-                ? new MediaCoreLowerThirdKeyWire(
-                    ProgramLowerThirdKey.SourceId,
-                    ProgramLowerThirdKey.SourceName,
-                    ProgramLowerThirdKey.Title,
-                    ProgramLowerThirdKey.Org,
-                    ProgramLowerThirdKey.Position,
-                    ProgramLowerThirdKey.Phase,
-                    ProgramLowerThirdKey.Enabled,
-                    ProgramLowerThirdKey.BuildInMs,
-                    ProgramLowerThirdKey.BuildOutMs)
-                : null,
+            // P1 Task 10 (#1166): the legacy key:lower-third was retired in 1.3. Every production sync sends it
+            // hidden (MediaCoreCommandBuilder emits enabled=false for a null key), whatever ProgramLowerThirdKey
+            // holds, so a key an older session or path left enabled is cleared on the first sync after startup.
+            LowerThirdKey = RetiredLegacyLowerThirdKey,
             ColorGrade = new MediaCoreColorGradeWire(
                 ColorGrade.Lut,
                 ColorGrade.Exposure,
@@ -10353,7 +10297,11 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
         {
             OnPropertyChanged(nameof(NativeCoreRuntimeStatus));
             OnPropertyChanged(nameof(NativeAudioRuntimeStatus));
+            // A handshake profile means the core is back; the respawn path raises no healthy HealthChanged.
+            ObserveGraphicsRailCoreReady();
             if (_bridge.Supervisor.HostedReadOnly) return;
+            // FTB first: the new core is given back the operator's black before outputs resume (final review I5).
+            ObserveProgramBlackoutCore(null);
             ScheduleMultiviewerConfigResend();
             ReannounceCaptureShmToNewCore();
             ArmGraphicsDesignResync();
@@ -10456,6 +10404,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
 
     private void ApplyBridgeHealthChanged(MediaCoreHealth health)
     {
+        ObserveGraphicsRailHealth(health);
         if (health.Stopped || health.Recovering)
         {
             // A stopped or respawning core sends no more snapshots; its NDI senders are gone.
@@ -10645,6 +10594,8 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
 
         // The compositor is always on, so surfaces always accept the latest program frame.
         _surfaces.OnMediaCoreSnapshot(snapshot);
+        ApplyProgramBlackoutSnapshot(snapshot);
+        ObserveProgramBlackoutCore(snapshot);
         ApplyRtmpIngestSnapshot(snapshot);
         Tm("surfaces");
 
@@ -10711,6 +10662,11 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
             // Output sessions are independent of Zoom capture. Keep observed state and
             // terminal-failure disarming current even when only local inputs are used.
             ApplyOutputLifecyclePatch(LiveProductionSync.MapSnapshotToStudioPatch(snapshot, BuildLiveProductionContext()));
+            // P4 final review I1: graphics are observed on every snapshot, Zoom capture or not. With Engine off (local cameras or NDI only)
+            // the strip, ON AIR / armed, Companion and OSC tally, the Tile names sync and its retry, tied-row arming and the migrations
+            // would otherwise advance only when an operator graphics action ran. (With capture on, the tail below observes them after the
+            // roster patch, so Tile names reads this snapshot's people.)
+            ObserveGraphicsState(snapshot.Graphics);
             LogIfSlow("notSubscribed");
             return;
         }
@@ -10753,7 +10709,8 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
                     RoleLabel = participant.RoleLabel,
                     BreakoutRoomName = participant.BreakoutRoomName,
                     IsActiveSpeaker = participant.IsActiveSpeaker,
-                    IsScreenSharing = participant.IsScreenSharing
+                    IsScreenSharing = participant.IsScreenSharing,
+                    IsMe = participant.IsMe
                 })
                 .ToList()
         };
@@ -10886,6 +10843,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
         _applyingProductionPatch = true;
         try
         {
+        ObserveShareHold();
         ApplyCaptionAndLowerThirdPatch(patch);
 
         ApplyOutputLifecyclePatch(patch);
@@ -11121,6 +11079,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
         SrT("multiviewGrid");
         OnPropertyChanged(nameof(CamerasOnCount));
         OnPropertyChanged(nameof(ScreenShareLabel));
+        RefreshShareCue();
         SchedulePreviewRoutingRefresh();
         SrT("previewRouting");
         RefreshProductionReadouts();
@@ -11227,6 +11186,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
         RefreshMultiviewGridTiles();
         OnPropertyChanged(nameof(CamerasOnCount));
         OnPropertyChanged(nameof(ScreenShareLabel));
+        RefreshShareCue();
         SchedulePreviewRoutingRefresh();
         RefreshProductionReadouts();
     }
@@ -11234,8 +11194,8 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
     private void ClearLiveProductionState()
     {
         ClearLiveProductionParticipants();
-        CaptionText = string.Empty;
-        CaptionSpeaker = string.Empty;
+        // CaptionText/CaptionSpeaker are NOT cleared here: an empty CaptionText makes the sync send an explicit caption clear,
+        // and only an operator Hide / Clear all may take a Caption row off Program (not leaving the meeting or Engine off).
         LowerThirdName = string.Empty;
         LowerThirdTitle = string.Empty;
         LowerThirdOrg = string.Empty;
@@ -11272,15 +11232,8 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
 
     private void ApplyCaptionAndLowerThirdPatch(LiveProductionSync.StudioLiveProductionPatch patch)
     {
-        if (patch.CaptionText is { Length: > 0 } captionText)
-        {
-            CaptionText = captionText;
-        }
-
-        if (patch.CaptionSpeaker is { Length: > 0 } captionSpeaker)
-        {
-            CaptionSpeaker = captionSpeaker;
-        }
+        // P1 final review C1: the core's caption cue is NOT copied back into CaptionText. The shell is the caption's only
+        // writer, so the read-back could only resurrect text a Caption row Hide cleared (and the next sync re-pushed it).
 
         if (patch.LowerThirdName is { Length: > 0 } lowerThirdName)
         {
@@ -11991,6 +11944,12 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
 
     private static IProductionOutputPreferencesStore CreateProductionOutputPreferencesStore()
     {
+        // A verification run points this at its own folder (VerificationIsolation): the owner's preferences are never touched.
+        if (Environment.GetEnvironmentVariable(VerificationIsolation.OutputPreferencesFolderVariable) is { Length: > 0 } isolatedFolder)
+        {
+            Directory.CreateDirectory(isolatedFolder);
+            return CreateFileStore(isolatedFolder);
+        }
         try
         {
             var folder = Windows.Storage.ApplicationData.Current.LocalFolder.Path;
@@ -12000,10 +11959,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
         {
             try
             {
-                var folder = Path.Combine(
-                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                    "CoreVideoPro");
-                return CreateFileStore(folder);
+                return CreateFileStore(CoreVideoAppData.Root);
             }
             catch (Exception)
             {
@@ -12175,6 +12131,11 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
             MultiviewShowMeters = MultiviewShowMeters,
             MultiviewShowClock = MultiviewShowClock,
             GraphicsMode = GraphicsMode,
+            ShowGraphicsRail = ShowGraphicsPanel,
+            GraphicsRailWidth = GraphicsRailWidth,
+            GraphicsRailStepKeyEnabled = GraphicsRailStepKeyEnabled,
+            LegacyOverlaysMigrated = _legacyOverlaysMigrated,
+            CommsPrivate = CommsPrivateForSave(),
             SceneBackgroundAssetIds = CaptureWorkspaceSavedBackgrounds(),
             SourceDisplayNames = _sourceDisplayNames.ToDictionary(
                 pair => pair.Key,
@@ -12210,6 +12171,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
                 .ToList(),
             // v15 (#1070): catalog scenes the operator removed stay removed across launches.
             RemovedCatalogSceneIds = SceneCatalogPolicy.RemovedCatalogSceneIds(_scenes),
+            SceneNames = CaptureSceneNames(),
             // B2 (v6): the whole master rack — live settings, both A/B slots,
             // the active slot, and the operator's saved presets. The ACTIVE
             // slot's stored copy is refreshed from the live controls first so
@@ -12481,6 +12443,9 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
         MultiviewShowMeters = preferences.MultiviewShowMeters;
         MultiviewShowClock = preferences.MultiviewShowClock;
         RestoreGraphicsMode(preferences.GraphicsMode);
+        RestoreGraphicsRail(preferences.ShowGraphicsRail, preferences.GraphicsRailWidth, preferences.GraphicsRailStepKeyEnabled);
+        RestoreLegacyOverlaysMigrated(preferences.LegacyOverlaysMigrated);
+        RestoreCommsPrivate(preferences.CommsPrivate);
 
         _sceneBackgroundAssetIds.Clear();
         foreach (var pair in preferences.SceneBackgroundAssetIds)
@@ -12553,6 +12518,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
         // #1070: after the custom scenes are back (so the last-scene guard counts them),
         // drop the catalog scenes removed in an earlier session.
         ApplyPersistedCatalogSceneRemovals(preferences.RemovedCatalogSceneIds);
+        RestoreSceneNames(preferences.SceneNames);
 
         RefreshAudioMonitorBindings();
         RefreshSceneBackgroundSelection();
@@ -12639,10 +12605,16 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
         RefreshMasteringStageBindings();
     }
 
-    // Persistence for Input 1-10 slot assignments (alpha #2). The store is abstracted so the
+    // Persistence for Input 1-16 slot assignments (alpha #2). The store is abstracted so the
     // round-trip is unit-testable without a running WinUI/ApplicationData host.
     private static IShowInputRosterStore CreateShowInputRosterStore()
     {
+        // A verification run or the outputs drill points this at its own folder: the owner's roster is never touched.
+        if (VerificationIsolation.IsolatedFolder(VerificationIsolation.ShowInputRosterFolderVariable) is { } isolatedFolder)
+        {
+            Directory.CreateDirectory(isolatedFolder);
+            return new FileShowInputRosterStore(isolatedFolder);
+        }
         try
         {
             var folder = Windows.Storage.ApplicationData.Current.LocalFolder.Path;
@@ -12654,10 +12626,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
             // local-folder JSON file when possible, otherwise in-memory.
             try
             {
-                var folder = Path.Combine(
-                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                    "CoreVideoPro");
-                return new FileShowInputRosterStore(folder);
+                return new FileShowInputRosterStore(CoreVideoAppData.Root);
             }
             catch (Exception)
             {
@@ -13291,6 +13260,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
             .ToList();
         OnPropertyChanged(nameof(SceneItems));
         OnPropertyChanged(nameof(SceneRailDisplaySummary));
+        RefreshShareCue();
     }
 
     private static bool IsInternalMultiviewSoloScene(string sceneId) =>
@@ -13300,6 +13270,8 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
     // #1070: catalog scenes are removable like custom ones. The on-air scene and the
     // last visible scene are the only protected ones (SceneCatalogPolicy).
     private bool CanRemoveScene(string sceneId) => SceneRemovalRefusal(sceneId) is null;
+
+    internal string? SceneRemovalRefusalFor(string sceneId) => SceneRemovalRefusal(sceneId);
 
     private string? SceneRemovalRefusal(string sceneId) =>
         SceneCatalogPolicy.RemovalRefusal(
@@ -13561,30 +13533,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
             scene, RoomVideoParticipants, routedSourceIds, RoomParticipantsForInputs, CurrentTilesMeetingId(),
             // #1071: in-show slots bound to a local source with video are eligible too.
             localVideoSourceIds: TilesLocalVideoSources().Select(source => source.Id).ToList());
-        if (payload is null)
-        {
-            return null;
-        }
-
-        return new MediaCoreTilesLayerWire(
-            payload.LayerId,
-            payload.Order,
-            payload.Members,
-            payload.Style.TileAspect,
-            payload.Style.CustomAspectRatio,
-            payload.Style.GutterPercent,
-            payload.Style.MarginPercent,
-            payload.Style.BackgroundColor,
-            payload.Style.BorderShape, payload.Style.BorderColor, payload.Style.BorderThickness,
-            payload.Style.CornerRadius, payload.Style.GlowColor, payload.Style.GlowSize,
-            payload.Style.GlowIntensity, payload.Style.GlowSoftness,
-            payload.Style.AnimateLayout, payload.Style.AnimationDurationMs, payload.Style.FillMode, payload.Style.BackgroundSourceId,
-            payload.Overrides?.ToDictionary(p => p.Key, p => new MediaCoreTilesOverrideWire(
-                p.Value.Rect is { } r ? new MediaCoreTilesRectWire(r.X, r.Y, r.Width, r.Height) : null,
-                p.Value.CropLeftPercent, p.Value.CropRightPercent, p.Value.Z)),
-            payload.Rect is { } wallRect ? new MediaCoreTilesRectWire(wallRect.X, wallRect.Y, wallRect.Width, wallRect.Height) : null,
-            payload.Opacity, payload.TransparentBackground,
-            NameEachTile: payload.Style.NameEachTile);
+        return TilesLayerWire.From(payload);
     }
 
     // RE-ENTRANCY GUARD — without it this recurses until the stack dies (crash
@@ -13682,165 +13631,19 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
     public void RefreshProgramLowerThirdKeyPosition() =>
         UpdateProgramLowerThirdKey(ResolveProgramLowerThirdSource(ProgramSceneRoutes));
 
+    /// <summary>The legacy keyer was retired in 1.3 (P1 Task 10, #1166): instances are the only lower-third
+    /// authority and the shell never enables key:lower-third. Whatever asked for a refresh, the key is driven hidden
+    /// (a visible key left by an older path is cleared and synced once).</summary>
+    internal static MediaCoreLowerThirdKeyWire? RetiredLegacyLowerThirdKey => null;
+
     private void UpdateProgramLowerThirdKey(LowerThirdSource? source, bool force = false)
     {
-        var lowerThirdEnabled = ShouldEnableProgramLowerThird(
-            ProgramLowerThirdEnabled,
-            ProductionMode,
-            AutomationLowerThirdsEnabled,
-            _programLowerThirdAutomationSuppressed,
-            LegacyLowerThirdVisibilityPolicy.HasEnabledGraphic(Graphics, _programLowerThirdAutomationSuppressed));
-
-        if (source is null)
-        {
-            _lowerThirdKeyTransitionCts?.Cancel();
-            _lowerThirdTargetSourceId = string.Empty;
-            if (ProgramLowerThirdKey.IsVisible)
-            {
-                ProgramLowerThirdKey = LowerThirdKeyState.Hidden(Overlays.LowerThirdPosition);
-                _ = TrySyncMediaCoreAsync();
-            }
-            return;
-        }
-        if (!lowerThirdEnabled)
-        {
-            // Keep the shell preview and compositor on the same out phase.
-            // Jumping directly to hidden made the UI vanish while the native
-            // graphic was still moving and let refreshes assert conflicting states.
-            if (ProgramLowerThirdKey.IsVisible &&
-                !string.Equals(ProgramLowerThirdKey.Phase, "building-out", StringComparison.Ordinal))
-            {
-                _lowerThirdKeyTransitionCts?.Cancel();
-                _lowerThirdTargetSourceId = string.Empty;
-                var outTransitionCts = new CancellationTokenSource();
-                _lowerThirdKeyTransitionCts = outTransitionCts;
-                _ = RunLowerThirdKeyOutAsync(outTransitionCts.Token);
-            }
-            return;
-        }
-
-        // Re-key (slide out/in) ONLY on a genuine source SWITCH, compared against the
-        // TARGET we are already showing / animating toward -- NOT the currently-displayed
-        // key. During a build-OUT the displayed key still holds the OLD source id while the
-        // resolver already returns the NEW one, so comparing against the displayed key
-        // restarted the transition on every sync tick = the "weird looping when you change
-        // sources with LT on". Same target => no-op while a transition is mid-flight, or an
-        // in-place text refresh once settled on-air. Never restarts the slide. (2026-07-11)
-        if (!force && string.Equals(_lowerThirdTargetSourceId, source.SourceId, StringComparison.Ordinal))
-        {
-            if (ProgramLowerThirdKey.Enabled &&
-                string.Equals(ProgramLowerThirdKey.Phase, "on-air", StringComparison.Ordinal))
-            {
-                var next = BuildLowerThirdKey(source, "on-air");
-                if (ProgramLowerThirdKey != next)
-                {
-                    ProgramLowerThirdKey = next;
-                    _ = TrySyncMediaCoreAsync();
-                }
-            }
-            return;
-        }
-
-        // The old source has left actual Program. Never animate its name over
-        // the replacement while waiting for the new source's build-in.
-        if (ProgramLowerThirdKey.IsVisible && _lowerThirdTargetSourceId != source.SourceId)
-            ProgramLowerThirdKey = LowerThirdKeyState.Hidden(Overlays.LowerThirdPosition);
-
-        LaunchLog.Write($"lower-third: key -> '{source.SourceId}' (name '{source.SourceName}')");
-        _lowerThirdTargetSourceId = source.SourceId;
+        _ = source; _ = force;
         _lowerThirdKeyTransitionCts?.Cancel();
-        var transitionCts = new CancellationTokenSource();
-        _lowerThirdKeyTransitionCts = transitionCts;
-        _ = RunLowerThirdKeyTransitionAsync(source, ProgramLowerThirdKey.IsVisible, transitionCts.Token);
-    }
-
-    private async Task RunLowerThirdKeyTransitionAsync(LowerThirdSource source, bool hasCurrentKey, CancellationToken cancellationToken)
-    {
-        try
-        {
-            if (hasCurrentKey)
-            {
-                ProgramLowerThirdKey = ProgramLowerThirdKey with { Phase = "building-out" };
-                if (!await SyncLowerThirdPhaseAsync(cancellationToken).ConfigureAwait(true))
-                {
-                    return;
-                }
-                await WaitForLowerThirdPhaseAsync(
-                    () => NormalizeLowerThirdTimingMs(LowerThirdBuildOutMs),
-                    cancellationToken).ConfigureAwait(true);
-            }
-
-            ProgramLowerThirdKey = BuildLowerThirdKey(source, "building-in");
-            LowerThirdName = source.SourceName;
-            LowerThirdTitle = source.Title;
-            LowerThirdOrg = source.Org;
-            if (!await SyncLowerThirdPhaseAsync(cancellationToken).ConfigureAwait(true))
-            {
-                return;
-            }
-            await WaitForLowerThirdPhaseAsync(
-                () => NormalizeLowerThirdTimingMs(LowerThirdBuildInMs),
-                cancellationToken).ConfigureAwait(true);
-            ProgramLowerThirdKey = BuildLowerThirdKey(source, "on-air");
-            _ = TrySyncMediaCoreAsync();
-        }
-        catch (OperationCanceledException)
-        {
-        }
-    }
-
-    private async Task RunLowerThirdKeyOutAsync(CancellationToken cancellationToken)
-    {
-        try
-        {
-            ProgramLowerThirdKey = ProgramLowerThirdKey with
-            {
-                Phase = "building-out",
-                BuildOutMs = NormalizeLowerThirdTimingMs(LowerThirdBuildOutMs)
-            };
-            if (!await SyncLowerThirdPhaseAsync(cancellationToken).ConfigureAwait(true))
-            {
-                return;
-            }
-            await WaitForLowerThirdPhaseAsync(
-                () => NormalizeLowerThirdTimingMs(LowerThirdBuildOutMs),
-                cancellationToken).ConfigureAwait(true);
-            ProgramLowerThirdKey = LowerThirdKeyState.Hidden(Overlays.LowerThirdPosition);
-            _ = TrySyncMediaCoreAsync();
-        }
-        catch (OperationCanceledException)
-        {
-        }
-    }
-
-    private async Task<bool> SyncLowerThirdPhaseAsync(CancellationToken cancellationToken)
-    {
-        try
-        {
-            while (_applyingProductionPatch)
-            {
-                await Task.Delay(25, cancellationToken).ConfigureAwait(true);
-            }
-
-            await RetryLowerThirdPhaseSyncAsync(
-                async () =>
-                {
-                    await EnsureMediaCoreRunningAsync("Starting media core...").ConfigureAwait(false);
-                    await SyncActiveSceneAsync().ConfigureAwait(false);
-                },
-                cancellationToken).ConfigureAwait(true);
-            return true;
-        }
-        catch (OperationCanceledException)
-        {
-            throw;
-        }
-        catch (Exception ex)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            RecoverLowerThirdPhaseSyncFailure(ex);
-            return false;
-        }
+        _lowerThirdTargetSourceId = string.Empty;
+        if (!ProgramLowerThirdKey.IsVisible && !ProgramLowerThirdKey.Enabled) return;
+        ProgramLowerThirdKey = LowerThirdKeyState.Hidden(Overlays.LowerThirdPosition);
+        _ = TrySyncMediaCoreAsync();
     }
 
     public static async Task RetryLowerThirdPhaseSyncAsync(
@@ -13864,36 +13667,6 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
             }
         }
     }
-
-    private static async Task WaitForLowerThirdPhaseAsync(Func<int> currentDurationMs, CancellationToken cancellationToken)
-    {
-        var stopwatch = Stopwatch.StartNew();
-        while (true)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            var remainingMs = RemainingLowerThirdPhaseDelayMs(stopwatch.ElapsedMilliseconds, currentDurationMs());
-            if (remainingMs <= 0)
-            {
-                return;
-            }
-
-            await Task.Delay(Math.Min(remainingMs, 50), cancellationToken).ConfigureAwait(true);
-        }
-    }
-
-    private LowerThirdKeyState BuildLowerThirdKey(LowerThirdSource source, string phase) =>
-        new()
-        {
-            SourceId = source.SourceId,
-            SourceName = source.SourceName,
-            Title = source.Title,
-            Org = source.Org,
-            Position = Overlays.LowerThirdPosition,
-            Phase = phase,
-            BuildInMs = NormalizeLowerThirdTimingMs(LowerThirdBuildInMs),
-            BuildOutMs = NormalizeLowerThirdTimingMs(LowerThirdBuildOutMs),
-            Enabled = true
-        };
 
     public static int NormalizeLowerThirdTimingMs(double value) =>
         (int)Math.Round(
@@ -13998,7 +13771,8 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
             RoomVideoParticipants);
 
         PreviewRouteWarnings = SceneRoutingService
-            .GetRouteWarnings(scene, workingRoutes, RoomVideoParticipants)
+            .GetRouteWarnings(scene, workingRoutes, RoomVideoParticipants, HoldingProgramShare(scene.Id),
+                RoomParticipantsForInputs.Any(p => p.IsScreenSharing))
             .Take(3)
             .ToList();
 
@@ -14130,6 +13904,14 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
         // holds the production role. No holder (or holder left) -> ParticipantId
         // stays null and the layer renders the placeholder slate, exactly like
         // a fixed route to an absent participant.
+        if (route.Mode is SourceRouteMode.ActiveSpeaker or SourceRouteMode.ScreenShare)
+        {
+            // Older show files can retain a slot or person when a layer is switched to automatic.
+            resolved.ShowInputSlotNumber = null;
+            resolved.ParticipantId = null;
+            resolved.CaptureDeviceId = null;
+            resolved.ProductionRoleId = null;
+        }
         if (!string.IsNullOrWhiteSpace(resolved.ProductionRoleId))
         {
             resolved.ParticipantId = _participantProductionRoles
@@ -14143,16 +13925,14 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
         // default Speaker + Slides scene immediately testable by resolving its transient
         // role routes to assigned local camera/screen inputs. The stored scene remains
         // role-based and takes over normally once Zoom video participants are present.
-        if (ShowInputRosterService.TryApplyStandaloneRoleFallback(
-                resolved,
-                ShowInputs,
-                RoomVideoParticipants))
+        if (!Settings.IsInMeeting && _bridge.LastSnapshot?.MeetingState != "in_meeting" &&
+            ShowInputRosterService.TryApplyStandaloneRoleFallback(resolved, ShowInputs, RoomParticipantsForInputs))
         {
             ApplyKnownColorGradeToRoute(resolved);
             return resolved;
         }
 
-        if (route.ShowInputSlotNumber is not { } slotNumber ||
+        if (resolved.ShowInputSlotNumber is not { } slotNumber ||
             ShowInputs.FirstOrDefault(slot => slot.SlotNumber == slotNumber) is not { } slot ||
             !slot.IsAssigned)
         {
@@ -14350,6 +14130,9 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
         AddOverlayLayer($"full-canvas|capture:{browserId}");
     }
 
+    /// <summary>DSK in / out. P1 Task 11: the toggle goes through the browser source's Web page row (created on first use), so
+    /// the rail, the F-key, the control API and this button share one path and one applied state
+    /// (<see cref="ApplyBrowserOverlayOnAir"/>, via <see cref="IBrowserOverlayAir"/>).</summary>
     [RelayCommand]
     private void ToggleBrowserOverlayOnAir(string? browserId)
     {
@@ -14361,12 +14144,54 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
             return;
         }
 
+        _ = ToggleBrowserOverlayRowAsync(browser);
+    }
+
+    private async Task ToggleBrowserOverlayRowAsync(CaptureDevice browser)
+    {
+        try
+        {
+            var playout = GraphicsPlayout;
+            if (await playout.EnsureWebRowAsync(browser.Id, browser.Name).ConfigureAwait(true) is not { } row)
+            {
+                CommandStatus = $"{browser.Name} could not be added to the Graphics playlist: {GraphicsLibrary.Status}";
+                return;
+            }
+            var result = playout.NonInstanceOnAir(row)
+                ? await playout.PlayOutAsync(GraphicsPlayoutService.InstanceIdFor(row.Id, "")).ConfigureAwait(true)
+                : await playout.PlayInAsync(GraphicsPlayoutService.EntryFor(row)).ConfigureAwait(true);
+            if (!result.Accepted)
+            {
+                CommandStatus = result.Reason;
+            }
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            CommandStatus = $"Browser overlay failed: {ex.Message}";
+            LaunchLog.Write($"overlay: browser key toggle failed: {ex.Message}");
+        }
+    }
+
+    /// <summary>The one place the DSK key goes on or off Program (the Web page row's <see cref="IBrowserOverlayAir"/>).
+    /// <c>_onAirBrowserOverlayIds</c> is what <c>BuildProductionSyncContext</c> sends to the core. One key at a time:
+    /// putting a page on air takes the previous one off. Throws when the browser source is gone.</summary>
+    internal void ApplyBrowserOverlayOnAir(string browserId, bool showing)
+    {
+        if (BrowserCaptureDevices.FirstOrDefault(device =>
+                string.Equals(device.Id, browserId, StringComparison.Ordinal)) is not { } browser)
+        {
+            throw new InvalidOperationException("Browser overlay is no longer available");
+        }
+
         _primaryBrowserOverlayId = browser.Id;
-        var showing = !_onAirBrowserOverlayIds.Contains(browser.Id);
-        _onAirBrowserOverlayIds.Clear();
         if (showing)
         {
+            _onAirBrowserOverlayIds.Clear();
             _onAirBrowserOverlayIds.Add(browser.Id);
+        }
+        else
+        {
+            _onAirBrowserOverlayIds.Remove(browser.Id);
         }
 
         foreach (var device in BrowserCaptureDevices)
@@ -14380,6 +14205,10 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
         SyncBrowserOverlayKeyChange("browser-overlay-program-key");
     }
 
+    internal bool IsBrowserOverlayOnAir(string browserId) => _onAirBrowserOverlayIds.Contains(browserId);
+
+    /// <summary>DSK Preview stage. P1 Task 11: reachable only through the browser source's Web page row (the row's Cue and
+    /// Remove cue), so the stage always has a visible control. Creates the row on first use.</summary>
     [RelayCommand]
     private void ToggleBrowserOverlayPreview(string? browserId)
     {
@@ -14391,12 +14220,53 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
             return;
         }
 
+        _ = ToggleBrowserOverlayPreviewRowAsync(browser);
+    }
+
+    private async Task ToggleBrowserOverlayPreviewRowAsync(CaptureDevice browser)
+    {
+        try
+        {
+            var playout = GraphicsPlayout;
+            if (await playout.EnsureWebRowAsync(browser.Id, browser.Name).ConfigureAwait(true) is not { } row)
+            {
+                CommandStatus = $"{browser.Name} could not be added to the Graphics playlist: {GraphicsLibrary.Status}";
+                return;
+            }
+            var result = playout.NonInstanceInPreview(row)
+                ? await playout.RemoveFromPreviewAsync(GraphicsPlayoutService.InstanceIdFor(row.Id, "")).ConfigureAwait(true)
+                : await playout.ToPreviewAsync(GraphicsPlayoutService.EntryFor(row)).ConfigureAwait(true);
+            if (!result.Accepted)
+            {
+                CommandStatus = result.Reason;
+            }
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            CommandStatus = $"Browser overlay failed: {ex.Message}";
+            LaunchLog.Write($"overlay: browser DSK preview toggle failed: {ex.Message}");
+        }
+    }
+
+    /// <summary>The one place the DSK stage goes on or off Preview (the Web page row's <see cref="IBrowserOverlayAir"/>).
+    /// One page staged at a time. Throws when the browser source is gone.</summary>
+    internal void ApplyBrowserOverlayPreview(string browserId, bool staging)
+    {
+        if (BrowserCaptureDevices.FirstOrDefault(device =>
+                string.Equals(device.Id, browserId, StringComparison.Ordinal)) is not { } browser)
+        {
+            throw new InvalidOperationException("Browser overlay is no longer available");
+        }
+
         _primaryBrowserOverlayId = browser.Id;
-        var staging = !_previewBrowserOverlayIds.Contains(browser.Id);
-        _previewBrowserOverlayIds.Clear();
         if (staging)
         {
+            _previewBrowserOverlayIds.Clear();
             _previewBrowserOverlayIds.Add(browser.Id);
+        }
+        else
+        {
+            _previewBrowserOverlayIds.Remove(browser.Id);
         }
 
         foreach (var device in BrowserCaptureDevices)
@@ -14409,6 +14279,8 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
 
         SyncBrowserOverlayKeyChange("browser-overlay-preview-key");
     }
+
+    internal bool IsBrowserOverlayInPreview(string browserId) => _previewBrowserOverlayIds.Contains(browserId);
 
     private void SyncBrowserOverlayKeyChange(string reason)
     {
@@ -14455,6 +14327,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
         OnPropertyChanged(nameof(StudioBrowserOverlayPreviewStatus));
         OnPropertyChanged(nameof(StudioBrowserOverlayStatus));
         OnPropertyChanged(nameof(StudioBrowserOverlayToolTip));
+        _graphicsPlayout?.RefreshNonInstance(); // the Web page row's strip chip reads the same applied state
     }
 
     [RelayCommand]
@@ -14500,22 +14373,18 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
             if (!CommandStatus.Contains("FAILED", StringComparison.OrdinalIgnoreCase) &&
                 !CommandStatus.StartsWith("Enter a URL", StringComparison.OrdinalIgnoreCase))
             {
-                CommandStatus = "Browser source started, but CoreVideo could not attach its Preview layer.";
+                CommandStatus = "Browser source started, but CoreVideo could not add it to the Graphics playlist.";
             }
-            LaunchLog.Write("overlay: browser source catalog timeout; Preview layer not attached");
+            LaunchLog.Write("overlay: browser source catalog timeout; Web page row not added");
             return;
         }
 
+        // P1 Task 11: the page becomes a Web page row and is NOT staged anywhere. Cue or Show are the row's buttons.
         _primaryBrowserOverlayId = added.Id;
-        _previewBrowserOverlayIds.Clear();
-        _previewBrowserOverlayIds.Add(added.Id);
-        foreach (var device in BrowserCaptureDevices)
-        {
-            device.IsBrowserOverlayInPreview = _previewBrowserOverlayIds.Contains(device.Id);
-        }
-        NotifyBrowserOverlayControlStateChanged();
-        SyncBrowserOverlayKeyChange("browser-overlay-added-to-preview");
-        CommandStatus = $"{added.Name} staged on DSK Preview - use DSK in when ready";
+        var addedRow = await GraphicsPlayout.EnsureWebRowAsync(added.Id, added.Name).ConfigureAwait(true);
+        CommandStatus = addedRow is null
+            ? $"{added.Name} was added as a browser source, but not to the Graphics playlist: {GraphicsLibrary.Status}"
+            : $"{added.Name} added as a Web page row. Show it from the rail, or Cue it first.";
     }
 
     public static string NormalizeBrowserOverlayUrl(string? value)

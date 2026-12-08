@@ -1,4 +1,6 @@
 #include "core/BoundedAsyncLog.h"
+#include "core/BuildPolicy.h"
+#include "modules/SharedGpuVideoEncoder.h"
 #include "modules/RecordingQueuePolicy.h"
 #include "core/MediaCore.h"
 #include "core/AudioObservationFootprint.h"
@@ -60,6 +62,29 @@
 #include "core/CoreStateCapture.h"
 namespace corevideo::core {
 namespace {
+
+rpc::Json monitorDeliveryEvidenceJson(const modules::MonitorDeliveryEvidence& value) {
+  const auto now = modules::monitorEvidenceNow100ns();
+  return rpc::Json::Object{
+      {"classificationSupported", value.supported}, {"coherent", value.coherent},
+      {"epochScope", "native-process"},
+      {"backendEpoch", static_cast<double>(value.backendEpoch)},
+      {"lifecycleEpoch", static_cast<double>(value.lifecycleEpoch)},
+      {"endpointId", value.endpointId}, {"suppressionApplied", value.suppressionApplied},
+      {"phase", modules::monitorDeliveryPhaseName(value.phase)},
+      {"rawEvents", static_cast<double>(value.rawEvents)},
+      {"rawMissingFrames", static_cast<double>(value.rawMissingFrames)},
+      {"suppressedEvents", static_cast<double>(value.suppressedEvents)},
+      {"unexpectedEvents", static_cast<double>(value.unexpectedEvents)},
+      {"primingSilenceFrames", static_cast<double>(value.primingSilenceFrames)},
+      {"suppressedSilenceFrames", static_cast<double>(value.suppressedSilenceFrames)},
+      {"observedAt100ns", static_cast<double>(value.observedAt100ns)},
+      {"observationAgeMs", value.observedAt100ns > 0 && now >= value.observedAt100ns
+          ? static_cast<double>(now - value.observedAt100ns) / 10000.0 : -1.0},
+      {"lastEventAt100ns", static_cast<double>(value.lastEventAt100ns)},
+      {"lastEventLifecycleEpoch", static_cast<double>(value.lastEventLifecycleEpoch)},
+      {"lastEvent", modules::monitorDeliveryPhaseName(value.lastEvent)}};
+}
 
 rpc::Json recordingWriteQueueJson(const modules::RecordingWriteQueueEvidence& q) {
   if (!q.observed) return nullptr;
@@ -242,9 +267,23 @@ CapabilityReport capabilityReport(const modules::ModuleSet& modules, bool zoomCo
   add("zoom-raw-audio", {zoomState, zoomDetail, ""});
   intrinsic("program-recording", encoderSession.hardwareAccelerated);
   intrinsic("iso-recording", encoderSession.hardwareAccelerated);
-  for (const char* name : {"rtmp-output", "ndi-output", "ndi-ingest", "srt-output", "hls-output",
+  // Phase 4 O4e: GPU-direct streaming needs BOTH a platform GPU encoder in this
+  // build and a compositor that exports the encoder texture. The shell's 60 fps
+  // and H.265 stream pickers read this (Task 7).
+  {
+    const std::string encoderName = modules::platformGpuVideoEncoderName();
+    const bool exports = modules.compositor && modules.compositor->supportsEncoderTextureExport();
+    add("gpu-direct-stream-encode", !encoderName.empty() && exports
+        ? modules::ModuleSet::CapabilityConstruction{"available", encoderName, ""}
+        : modules::ModuleSet::CapabilityConstruction{"omitted",
+              encoderName.empty() ? "no-platform-gpu-encoder" : "compositor-exports-no-encoder-texture", ""});
+  }
+  // Every name ModuleComposition records must be listed here (and in Protocol.h kNativeMediaCoreCapabilities); a name
+  // left off is never reported and the shell reads it as missing. ContractParity.EveryRecordedCapabilityIsReported
+  // guards it (Task 6.6: ndi-graphics-output was recorded but dropped here from v1.0 to v1.2).
+  for (const char* name : {"rtmp-output", "ndi-output", "ndi-graphics-output", "ndi-ingest", "srt-output", "hls-output",
                            "srt-ingest", "rtmp-ingest",
-                           "decklink-capture", "aja-capture", "uvc-capture"}) factory(name);
+                           "decklink-capture", "aja-capture", "uvc-capture", "media-clip-playback"}) factory(name);
   return report;
 }
 
@@ -482,6 +521,7 @@ CoreStateCapture::CoreStateCapture(const MediaCore& core)
   audioMonitorQueueDroppedFrames_ = core.audioMonitorQueueDroppedFrames_;
   audioMonitorStatus_ = core.audioMonitorStatus_;
   audioMonitorUnderruns_ = core.audioMonitorUnderruns_;
+  audioMonitorDeliveryEvidence_ = core.audioMonitorDeliveryEvidence_;
   audioMonitorVolume_ = core.audioMonitorVolume_;
   audioMonitorWarning_ = core.audioMonitorWarning_;
   audioRouteControl_ = core.audioRouteControl_;
@@ -560,12 +600,17 @@ CoreStateCapture::CoreStateCapture(const MediaCore& core)
   recordingWriteQueueDepth_ = core.recordingWriteQueueDepth_;
   recordingWriterStatus_ = core.recordingWriterStatus_;
   renderedProgramSources_ = core.renderedProgramSources_;
+  renderedPreviewSources_ = core.renderedPreviewSources_;
+  sourceSheet_ = core.sourceSheet_;
+  graphicsKeyPreviewState_ = core.graphicsKeyPreviewStateName();
   renderedSceneAttributionState_ = core.renderedSceneAttributionState_;
   renderedSceneAttributionTicks_ = core.renderedSceneAttributionTicks_;
   routeCount_ = core.routeCount_;
   sceneId_ = core.sceneId_;
+  programBlackout_ = core.programBlackout_;
   shellActiveSpeakerId_ = core.shellActiveSpeakerId_;
   shellScreenShareParticipantId_ = core.shellScreenShareParticipantId_;
+  screenShareHold_ = core.screenShareHold_;
   shellZoomRoster_ = core.shellZoomRoster_;
   sourcePolicies_ = core.sourcePolicies_;
   speakerFloor_ = core.speakerFloor_;
@@ -608,6 +653,7 @@ CoreStateCapture::CoreStateCapture(const MediaCore& core)
   renderWorkerSkippedSlots_.value = core.renderWorkerSkippedSlots_.load(std::memory_order_relaxed);
   renderWorkerWorkMaximumNs_.value = core.renderWorkerWorkMaximumNs_.load(std::memory_order_relaxed);
   renderWorkerWorkTotalNs_.value = core.renderWorkerWorkTotalNs_.load(std::memory_order_relaxed);
+  videoOutputCoalescedFrames_.value = core.videoOutputCoalescedFrames_.load(std::memory_order_relaxed);
   videoOutputWorkerCompletedTicks_.value = core.videoOutputWorkerCompletedTicks_.load(std::memory_order_relaxed);
   videoOutputWorkerGeneration_.value = core.videoOutputWorkerGeneration_.load(std::memory_order_relaxed);
   videoOutputWorkerLastProgressNs_.value = core.videoOutputWorkerLastProgressNs_.load(std::memory_order_relaxed);
@@ -617,6 +663,9 @@ CoreStateCapture::CoreStateCapture(const MediaCore& core)
   lastProgramFrame_.height = core.lastProgramFrame_.height;
   lastProgramFrame_.layerCount = core.lastProgramFrame_.layerCount;
   lastProgramFrame_.frameNumber = core.lastProgramFrame_.frameNumber;
+  lastProgramFrame_.programTick = core.lastProgramFrame_.programTick;
+  compositedProgramTick_ = core.compositedProgramTick_;
+  compositorProvidesProgramTick_ = core.compositorProvidesProgramTick_;
   lastProgramFrame_.renderPlanId = core.lastProgramFrame_.renderPlanId;
   lastProgramFrame_.renderer = core.lastProgramFrame_.renderer;
   lastProgramFrame_.gpuComposed = core.lastProgramFrame_.gpuComposed;
@@ -643,6 +692,7 @@ CoreStateCapture::CoreStateCapture(const MediaCore& core)
   if (core.audioWorkerActive_) {
     std::lock_guard lock(core.encodedPreviewMutex_); encodedPreview_ = core.encodedPreview_;
   } else encodedPreview_ = modules::programFramePreviewJson(core.lastProgramFrame_);
+  colourSample_ = core.colourSample_.snapshot();
   if (view_.payload) for (const auto& tap : view_.payload->value.busTaps) routedBusPcm_.emplace(tap.busId, tap);
   const auto nowNs = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
   sourceStatuses_ = core.sourceBus_ ? core.sourceBus_->snapshot(nowNs) : std::vector<SourceBus::SourceStatus>{};
@@ -650,6 +700,9 @@ CoreStateCapture::CoreStateCapture(const MediaCore& core)
   gradeEditorCount_ = core.gradePreviews_.size();
   gradeEventBytes_ = core.gradePreviews_.pendingEventBytes();
   gradeEventsRefused_ = core.gradePreviews_.eventsRefused();
+  gradeStats_ = core.gradePreviews_.stats();
+  gradeCompileMs_ = core.graphicsInstances_.authoringCompileMs();
+  sourceGradeStatuses_ = core.sourceGrades_.statuses();
   previewComposite_ = core.hasPreviewScene();
   previewPlanLayerCount_ = core.audioWorkerActive_ ? core.lastPreviewPlanLayerCount_ :
       previewComposite_ ? static_cast<int>(core.buildPreviewCompositorRenderPlan({}).layers.size()) : 0;
@@ -698,30 +751,7 @@ rpc::Json CoreStateCapture::sessionState(const rpc::Json& engineCapture) const {
     zoomGuestAvSync.emplace_back(rpc::Json::Object{
         {"participantId", participantId}, {"offsetMs", offsetMs}});
   }
-  rpc::Json::Object state{
-      {"sceneId", sceneId_},
-      {"commandProtocolFailures", stringArray(commandProtocolFailures_)},
-      {"routeCount", routeCount_},
-      {"transformCount", transformCount_},
-      {"overlayCount", overlayCount_},
-      {"outputs", stringArray(session.destinations)},
-      {"isoParticipantIds", stringArray(session.isoParticipantIds)},
-      // ISO-3 parity: the canonical scheme-qualified selection (`zoom:<pid>` /
-      // `capture:<id>`) alongside the legacy bare list, so the shell reads back
-      // exactly the ids it can pass to isoSourceIds.
-      {"isoSourceIds", stringArray(canonicalIsoSourceIds())},
-      {"zoomGuestAvSync", std::move(zoomGuestAvSync)},
-      {"zoomGuestAvSyncRevision", static_cast<double>(zoomGuestAvRevision_)},
-      {"outputProfile", outputProfileJson(outputProfileId_, outputResolution_, outputWidth_, outputHeight_, outputFps_, outputTargetBitrateMbps_)},
-      {"encoder", session.encoderName},
-      {"codec", session.codec},
-      {"hardwareEncoder", session.hardwareAccelerated},
-      {"active", session.active},
-      {"programFrameCount", static_cast<double>(lastProgramFrame_.frameNumber)},
-      {"renderPlanId", lastProgramFrame_.renderPlanId},
-      {"compositorRenderer", lastProgramFrame_.renderer},
-      {"programFrame",
-       rpc::Json::Object{
+  rpc::Json::Object programFrameNode{
            {"sceneId", renderedProgramSources_.sceneId()},
            // Always present, whatever the attribution is doing. "live" = this
            // scene id is attributed to a program frame delivered this tick;
@@ -745,7 +775,52 @@ rpc::Json CoreStateCapture::sessionState(const rpc::Json& engineCapture) const {
            {"programPixelSignature", static_cast<double>(lastProgramFrame_.programPixelSignature)},
            {"renderPlanSignature", static_cast<double>(lastProgramFrame_.renderPlanSignature)},
            {"warnings", stringArray(lastProgramFrame_.warnings)},
+  };
+  // The Program tick (the render loop's slot) of the frame this node describes: with the
+  // buffer on, the DELIVERED frame (from the buffer's peek, so it can stand still while
+  // Program composites); with it off, the frame just composited. Published only when the
+  // value is non-zero (Metal stamps it; D3D11 never does). For a window bound use the
+  // top-level `compositedProgramTick`, which is an observation of compositing.
+  if (lastProgramFrame_.programTick > 0)
+    programFrameNode.emplace("programTick", static_cast<double>(lastProgramFrame_.programTick));
+  rpc::Json::Object state{
+      {"sceneId", sceneId_},
+      {"programBlackout", programBlackout_.enabled()},
+      {"programBlackoutOpacity", programBlackout_.opacity()},
+      {"commandProtocolFailures", stringArray(commandProtocolFailures_)},
+      {"routeCount", routeCount_},
+      {"transformCount", transformCount_},
+      {"overlayCount", overlayCount_},
+      {"outputs", stringArray(session.destinations)},
+      {"isoParticipantIds", stringArray(session.isoParticipantIds)},
+      // ISO-3 parity: the canonical scheme-qualified selection (`zoom:<pid>` /
+      // `capture:<id>`) alongside the legacy bare list, so the shell reads back
+      // exactly the ids it can pass to isoSourceIds.
+      {"isoSourceIds", stringArray(canonicalIsoSourceIds())},
+      {"zoomGuestAvSync", std::move(zoomGuestAvSync)},
+      {"zoomGuestAvSyncRevision", static_cast<double>(zoomGuestAvRevision_)},
+      {"outputProfile", outputProfileJson(outputProfileId_, outputResolution_, outputWidth_, outputHeight_, outputFps_, outputTargetBitrateMbps_)},
+      {"encoder", session.encoderName},
+      {"codec", session.codec},
+      {"hardwareEncoder", session.hardwareAccelerated},
+      {"active", session.active},
+      {"programFrameCount", static_cast<double>(lastProgramFrame_.frameNumber)},
+      {"renderPlanId", lastProgramFrame_.renderPlanId},
+      {"compositorRenderer", lastProgramFrame_.renderer},
+      {"sourceSheet", sourceSheetJson()},
+      // Studio key preview (graphics 1.3.0). Always present; the picture itself
+      // arrives as the graphics-key-preview-shared-texture fact.
+      {"graphicsKeyPreview", rpc::Json::Object{{"state", std::string(graphicsKeyPreviewState_)},
+                                               {"width", modules::kGraphicsKeyPreviewWidth},
+                                               {"height", modules::kGraphicsKeyPreviewHeight}}},
+      // Always present (the multiviewer-node rule): what the core put on the Preview plan
+      // it last built for a render, empty when no Preview scene is up.
+      {"previewFrame",
+       rpc::Json::Object{
+           {"sceneId", renderedPreviewSources_.sceneId()},
+           {"videoSources", renderedPreviewSources_.videoSources()},
        }},
+      {"programFrame", std::move(programFrameNode)},
       {"compositor",
        rpc::Json::Object{
            {"status", lastProgramFrame_.frameNumber > 0 ? "live" : "idle"},
@@ -760,6 +835,15 @@ rpc::Json CoreStateCapture::sessionState(const rpc::Json& engineCapture) const {
       // subscription node that appears only once churn happens, is absent in
       // exactly the case worth detecting (the multiviewer-node lesson).
       {"takeRecords", takeRecordsState()},
+      // C03: unconditional, like takeRecords — a held share picture on Program
+      // must be observable, and its absence is evidence too.
+      {"screenShare", rpc::Json::Object{
+          {"liveFrameKey", screenShareHold_.liveKey()},
+          {"heldFrameKey", screenShareHold_.heldKey()},
+          {"heldSceneId", screenShareHold_.heldSceneId()},
+          {"holding", screenShareHold_.holding()},
+          {"heldFrameAvailable", screenShareHold_.heldFrameAvailable()},
+      }},
       {"zoomSubscriptionChurn", zoomSubscriptionChurnState()},
       {"encoderSession", encoderSessionState(session)},
       {"outputSenderSession", outputSenderSessionState(observation)},
@@ -796,7 +880,7 @@ rpc::Json CoreStateCapture::sessionState(const rpc::Json& engineCapture) const {
   };
   state.emplace("audioObservation", audioObservationMetadata(view, audioMonitorControlEpoch_));
   state.emplace("appliedControlRevision", static_cast<double>(appliedControlRevision_));
-  state.emplace("programBuffer", rpc::Json::Object{
+  rpc::Json::Object programBuffer{
       {"requestedFrames", buffer.requestedFrames}, {"activeFrames", buffer.activeFrames},
       {"generation", static_cast<double>(buffer.generation)},
       {"status", buffer.status}, {"capacity", buffer.capacity}, {"occupancy", buffer.occupancy},
@@ -814,7 +898,63 @@ rpc::Json CoreStateCapture::sessionState(const rpc::Json& engineCapture) const {
       {"displayUnconsumed", static_cast<double>(buffer.displayUnconsumed)},
       {"displayBusy", static_cast<double>(buffer.displayBusy)},
       {"outputSequenceGaps", static_cast<double>(bufferedOutputSequenceGaps_.load())},
-      {"displayPresentationVerified", false}, {"destinationCompletionVerified", false}});
+      {"displayPresentationVerified", false}, {"destinationCompletionVerified", false}};
+  if (buffer.initializationFailure != modules::ProgramBufferInitializationFailure::None) {
+    programBuffer.emplace("initializationFailure",
+        buffer.initializationFailure == modules::ProgramBufferInitializationFailure::OutOfMemory
+            ? "out-of-memory" : "initialize-failed");
+  }
+  // Task 7, additive: only a producer that measures miss attribution (the
+  // Metal Program buffer) publishes it. D3D11 and gated-off Metal keep the node
+  // exactly as before, so an unmeasured count never reads as a healthy zero.
+  if (buffer.telemetryMeasured) {
+    const auto missRecord = [](int64_t slot, const std::string& reason) -> rpc::Json {
+      if (reason.empty()) return nullptr;  // no miss yet
+      return rpc::Json::Object{{"slot", static_cast<double>(slot)}, {"reason", reason}};
+    };
+    programBuffer.emplace("misses", rpc::Json::Object{
+        {"neverProduced", static_cast<double>(buffer.missNeverProduced)},
+        {"gpuLate", static_cast<double>(buffer.missGpuLate)},
+        {"completionPending", static_cast<double>(buffer.missCompletionPending)},
+        {"preparationLate", static_cast<double>(buffer.missPreparationLate)},
+        {"publicationLate", static_cast<double>(buffer.missPublicationLate)},
+        {"noCapacity", static_cast<double>(buffer.missNoCapacity)},
+        {"generationChange", static_cast<double>(buffer.missGenerationChange)},
+        {"hostSleep", static_cast<double>(buffer.missHostSleep)},
+        {"failed", static_cast<double>(buffer.missFailed)}});
+    programBuffer.emplace("firstMiss", missRecord(buffer.firstMissSlot, buffer.firstMissReason));
+    programBuffer.emplace("latestMiss", missRecord(buffer.latestMissSlot, buffer.latestMissReason));
+    programBuffer.emplace("realtimePolicyApplied", buffer.realtimePolicyApplied);
+    programBuffer.emplace("slotBytes", static_cast<double>(buffer.slotBytes));
+    // Null until measured (Task 5 owns the measurement).
+    programBuffer.emplace("wakeLateness", rpc::Json::Object{
+        {"p99Ms", buffer.wakeLatenessMeasured ? rpc::Json(buffer.wakeLatenessP99Ms) : rpc::Json(nullptr)},
+        {"maxMs", buffer.wakeLatenessMeasured ? rpc::Json(buffer.wakeLatenessMaxMs) : rpc::Json(nullptr)}});
+    // macOS Stage 2 review round 1 (R-B5): monitor and render-thread evidence,
+    // cumulative across generations. pgmCellAgeMs is null until a pass drew a
+    // PGM cell picture.
+    programBuffer.emplace("monitorPassesSkipped", rpc::Json::Object{
+        {"multiview", static_cast<double>(buffer.monitorPassesSkippedMultiview)},
+        {"preview", static_cast<double>(buffer.monitorPassesSkippedPreview)},
+        {"sheet", static_cast<double>(buffer.monitorPassesSkippedSheet)}});
+    programBuffer.emplace("renderThreadGpuWaits", static_cast<double>(buffer.renderThreadGpuWaits));
+    programBuffer.emplace("renderPassesSkippedNoInflight", rpc::Json::Object{
+        {"untimed", static_cast<double>(buffer.renderPassesSkippedNoInflightUntimed)},
+        {"refused", static_cast<double>(buffer.renderPassesSkippedNoInflightRefused)},
+        {"generationChange", static_cast<double>(buffer.renderPassesSkippedNoInflightGenerationChange)}});
+    programBuffer.emplace("scratchUploads", static_cast<double>(buffer.scratchUploads));
+    programBuffer.emplace("pgmCellAgeMs", buffer.pgmCellAgeMeasured ? rpc::Json(buffer.pgmCellAgeMs) : rpc::Json(nullptr));
+    programBuffer.emplace("displayExportBusy", static_cast<double>(buffer.displayExportBusy));
+    programBuffer.emplace("monitorReadBusy", static_cast<double>(buffer.monitorReadBusy));
+    programBuffer.emplace("displayExportTimeouts", static_cast<double>(buffer.displayExportTimeouts));
+    programBuffer.emplace("leaseOverReleases", static_cast<double>(buffer.leaseOverReleases));
+  }
+  state.emplace("programBuffer", std::move(programBuffer));
+  // The compositor's own Program tick as of its last composite (strictly increasing per
+  // composite on Metal; written on every render, never from the delivered-frame peek).
+  // Present only when the compositor declares one, so the D3D11 snapshot keeps its key set.
+  if (compositorProvidesProgramTick_)
+    state.emplace("compositedProgramTick", static_cast<double>(compositedProgramTick_));
   const auto logStats = nativeLogStats();
   state.emplace("nativeDiagnostics", rpc::Json::Object{
       {"logDropped", static_cast<double>(logStats.dropped)},
@@ -911,7 +1051,18 @@ rpc::Json CoreStateCapture::sessionState(const rpc::Json& engineCapture) const {
       {"sampledAtNs", static_cast<double>(observation.memorySampledAtNs)}});
   const auto capturePreparation = modules_.captureDevice->shmCapturePreparationDiagnostics();
   const auto monitorWorker = modules_.compositor->monitorDiagnostics();
-  state.emplace("gradePreview", GradePreviewController::diagnosticsFor(*modules_.compositor, gradeEditorCount_, gradeEventBytes_, gradeEventsRefused_));
+  state.emplace("gradePreview", GradePreviewController::diagnosticsFor(*modules_.compositor, gradeEditorCount_, gradeEventBytes_, gradeEventsRefused_, gradeStats_, gradeCompileMs_));
+  {
+    // G0: one row per accepted per-source grade, published unconditionally (an empty
+    // array when none). Captured under coreMutex above; at most 256 small rows.
+    rpc::Json::Array rows;
+    rows.reserve(sourceGradeStatuses_.size());
+    for (const auto& status : sourceGradeStatuses_)
+      rows.push_back(rpc::Json::Object{{"sourceId", status.sourceId}, {"revision", double(status.revision)},
+          {"appliedEpoch", double(status.appliedEpoch)}, {"liveEpoch", double(status.liveEpoch)},
+          {"livePresent", status.livePresent}, {"active", status.active}});
+    state.emplace("sourceGrades", std::move(rows));
+  }
   state.emplace("deliveryEvidence", core::deliveryEvidenceSnapshot());
   state.emplace("realtimeEvidence", rpc::Json::Object{
       {"zoomEngineForbiddenAcquisitions", static_cast<double>(
@@ -1031,7 +1182,11 @@ rpc::Json CoreStateCapture::sessionState(const rpc::Json& engineCapture) const {
           {"progressAgeMs", progressAgeMs(videoOutputLastProgressNs)},
           {"completedTicks", static_cast<double>(videoOutputWorkerCompletedTicks_.load(std::memory_order_relaxed))},
           {"workTotalNs", static_cast<double>(videoOutputWorkerWorkTotalNs_.load(std::memory_order_relaxed))},
-          {"workMaximumNs", static_cast<double>(videoOutputWorkerWorkMaximumNs_.load(std::memory_order_relaxed))}}}});
+          {"workMaximumNs", static_cast<double>(videoOutputWorkerWorkMaximumNs_.load(std::memory_order_relaxed))},
+          // Program frames replaced before the unbuffered video-out tick took
+          // them, counted only while an output was wanted. completedTicks also
+          // counts idle timeouts, so it cannot stand in for this.
+          {"coalescedFrames", static_cast<double>(videoOutputCoalescedFrames_.load(std::memory_order_relaxed))}}}});
   const auto stubCapture = engineCapture.isNull() ? stubZoomSnapshot() : rpc::Json(nullptr);
   const auto& zoomCapture = engineCapture.isNull() ? stubCapture : engineCapture;
   if (zoomCapture.get("participants")) {
@@ -1040,6 +1195,7 @@ rpc::Json CoreStateCapture::sessionState(const rpc::Json& engineCapture) const {
   if (zoomCapture.get("rosterEpoch")) {
     state.emplace("rosterEpoch", *zoomCapture.get("rosterEpoch"));
   }
+  if (const auto* speaker = zoomCapture.get("speakerControl")) state.emplace("speakerControl", *speaker);
   if (zoomCapture.get("rosterRevision")) {
     state.emplace("rosterRevision", *zoomCapture.get("rosterRevision"));
   }
@@ -1051,6 +1207,7 @@ rpc::Json CoreStateCapture::sessionState(const rpc::Json& engineCapture) const {
   if (!preview.isNull()) {
     state.emplace("programFramePreview", preview);
   }
+  state.emplace("colourSample", colourSample_);
   const auto sharedTexture = modules::programSharedTextureJson(lastProgramFrame_);
   if (!sharedTexture.isNull()) {
     state.emplace("programSharedTexture", sharedTexture);
@@ -1143,6 +1300,10 @@ rpc::Json CoreStateCapture::sessionState(const rpc::Json& engineCapture) const {
   // wall and degraded it to a bare source grid, and the shell could not detect it
   // because the applied mode was reported NOWHERE. Reporting it is what lets the
   // shell reconcile a core generation it did not configure (2026-08-08).
+  // What this core was built as (core/BuildPolicy.h), the same answer as --corevideo-print-policy.
+  state.emplace("buildPolicy", rpc::Json::Object{{"policy", std::string(buildPolicyName())},
+                                                 {"minos", buildMinimumOs()},
+                                                 {"version", std::string(COREVIDEO_PRODUCT_VERSION)}});
   state.emplace("multiviewer", rpc::Json::Object{
                                    {"layoutMode", multiviewLayoutMode_},
                                    {"tileCount", multiviewTileCount_},
@@ -1313,6 +1474,7 @@ rpc::Json CoreStateCapture::audioMixSessionState(const AudioOutputObservation& o
           {"monitorControl", audioMonitorControlState()},
           {"monitorFramesPlayed", static_cast<double>(audioMonitorFramesPlayed_)},
           {"monitorUnderruns", static_cast<double>(audioMonitorUnderruns_)},
+      {"monitorDeliveryEvidence", monitorDeliveryEvidenceJson(audioMonitorDeliveryEvidence_)},
           {"monitorQueueDroppedFrames", static_cast<double>(audioMonitorQueueDroppedFrames_)},
           {"monitorIntentRevision", static_cast<double>(audioMonitorIntentRevision_)},
           {"monitorFeedbackRisk", audioMonitorFeedbackRisk_},
@@ -1348,6 +1510,7 @@ rpc::Json CoreStateCapture::audioMixSessionState(const AudioOutputObservation& o
         {"monitorControl", audioMonitorControlState()},
         {"monitorFramesPlayed", static_cast<double>(audioMonitorFramesPlayed_)},
         {"monitorUnderruns", static_cast<double>(audioMonitorUnderruns_)},
+      {"monitorDeliveryEvidence", monitorDeliveryEvidenceJson(audioMonitorDeliveryEvidence_)},
           {"monitorQueueDroppedFrames", static_cast<double>(audioMonitorQueueDroppedFrames_)},
           {"monitorIntentRevision", static_cast<double>(audioMonitorIntentRevision_)},
         {"monitorFeedbackRisk", audioMonitorFeedbackRisk_},
@@ -1551,6 +1714,7 @@ rpc::Json CoreStateCapture::audioMixSessionState(const AudioOutputObservation& o
       {"monitorControl", audioMonitorControlState()},
       {"monitorFramesPlayed", static_cast<double>(audioMonitorFramesPlayed_)},
       {"monitorUnderruns", static_cast<double>(audioMonitorUnderruns_)},
+      {"monitorDeliveryEvidence", monitorDeliveryEvidenceJson(audioMonitorDeliveryEvidence_)},
           {"monitorQueueDroppedFrames", static_cast<double>(audioMonitorQueueDroppedFrames_)},
           {"monitorIntentRevision", static_cast<double>(audioMonitorIntentRevision_)},
       {"monitorFeedbackRisk", audioMonitorFeedbackRisk_},
@@ -1817,6 +1981,7 @@ rpc::Json CoreStateCapture::captureAudioSourcesState(const AudioOutputObservatio
       {"fallbackMonitorFrames", fallbackMonitorFrames},
       {"monitorFramesPlayed", static_cast<double>(audioMonitorFramesPlayed_)},
       {"monitorUnderruns", static_cast<double>(audioMonitorUnderruns_)},
+      {"monitorDeliveryEvidence", monitorDeliveryEvidenceJson(audioMonitorDeliveryEvidence_)},
           {"monitorQueueDroppedFrames", static_cast<double>(audioMonitorQueueDroppedFrames_)},
           {"monitorIntentRevision", static_cast<double>(audioMonitorIntentRevision_)},
       {"monitorFeedbackRisk", audioMonitorFeedbackRisk_},
@@ -2416,6 +2581,32 @@ rpc::Json CoreStateCapture::takeRecordsState() const {
   };
 }
 
+// Sources Phase 2 (S6). Published unconditionally (active:false when the Sources tab holds
+// no demand): a node that appears only when active is absent in exactly the case worth seeing.
+// `active` also requires an EXPORTED surface: a compositor without the pass (D3D11 or the
+// stub, ICompositor's default) runs the plan but has no sheet, and must not claim one.
+rpc::Json CoreStateCapture::sourceSheetJson() const {
+  const bool exported = sourceSheet_.texture.iosurfaceId != 0 || !sourceSheet_.texture.sharedHandleHex.empty();
+  rpc::Json::Array cells;
+  for (const auto& cell : sourceSheet_.cells) {
+    cells.emplace_back(rpc::Json::Object{{"slot", cell.slot}, {"sourceId", cell.sourceId}, {"state", cell.state}});
+  }
+  return rpc::Json::Object{
+      {"active", sourceSheet_.active && exported},
+      {"texture", rpc::Json::Object{{"iosurfaceId", static_cast<double>(sourceSheet_.texture.iosurfaceId)},
+                                    {"sharedHandleHex", sourceSheet_.texture.sharedHandleHex},
+                                    {"width", sourceSheet_.texture.width},
+                                    {"height", sourceSheet_.texture.height},
+                                    {"format", sourceSheet_.texture.format},
+                                    {"frameNumber", static_cast<double>(sourceSheet_.texture.frameNumber)}}},
+      {"columns", kSourceSheetColumns},
+      {"rows", kSourceSheetRows},
+      {"cellWidth", kSourceSheetCellWidth},
+      {"cellHeight", kSourceSheetCellHeight},
+      {"cells", std::move(cells)},
+  };
+}
+
 rpc::Json CoreStateCapture::zoomSubscriptionChurnState() const {
   if (zoomEngineRuntime_ && zoomEngineRuntime_->configured()) {
     return zoomEngineRuntime_->subscriptionChurnState();
@@ -2555,8 +2746,63 @@ rpc::Json CoreStateCapture::captureDevicesState() const {
 }
 
 rpc::Json CoreStateCapture::virtualCameraState() const {
+#if defined(__APPLE__) && COREVIDEO_WITH_MAC_VIRTUALCAM
+  // Task 7 carried fix: a GPU tap that failed to prepare can never feed the
+  // camera, so while the camera is on it overrides the publisher's own state
+  // (the sink can be connected and "live" with nothing to send). The shell
+  // label shows a failed warning whole. Every other build: untouched.
+  auto status = virtualCamera_->status();
+  if (status.state != "off" && modules_.compositor) {
+    auto tapWarning = modules_.compositor->vcamTapWarning();
+    if (!tapWarning.empty()) {
+      status.state = "failed";
+      status.warning = std::move(tapWarning);
+    }
+  }
+#else
   const auto status = virtualCamera_->status();
+#endif
+#if defined(__APPLE__) && COREVIDEO_WITH_MAC_VIRTUALCAM
+  // The sink runs in a helper process (modules/HelperVirtualCameraPublisher.h).
+  // Published unconditionally on this build; null means "not observed", never
+  // false. deviceVisibleToSystem is what the newest helper, a newborn process,
+  // saw; deviceVisibleInProcess is this process's own CoreMediaIO view at the
+  // same moment. true/false names the 2026-11-16 provider-arrival blind spot.
+  const auto observed = [](int value) { return value < 0 ? rpc::Json(nullptr) : rpc::Json(value != 0); };
+  const auto milliseconds = [](double value) { return value < 0 ? rpc::Json(nullptr) : rpc::Json(value); };
+  rpc::Json::Object sink{
+      {"deviceVisibleToSystem", observed(status.deviceVisibleToSystem)},
+      {"deviceVisibleInProcess", observed(status.deviceVisibleInProcess)},
+      {"sinkAttempts", static_cast<double>(status.sinkAttempts)},
+      {"lastConnectedAt", status.lastConnectedAtUnixMs > 0
+                              ? rpc::Json(static_cast<double>(status.lastConnectedAtUnixMs)) : rpc::Json(nullptr)},
+      {"helperPid", status.sinkHelperPid > 0 ? rpc::Json(static_cast<double>(status.sinkHelperPid)) : rpc::Json(nullptr)},
+      {"helperGeneration", static_cast<double>(status.sinkHelperGeneration)},
+      {"helperGaveUp", status.sinkHelperGaveUp},
+      {"nextAttemptInMs", static_cast<double>(status.sinkNextAttemptInMs)},
+      {"helperLastExit", status.sinkHelperLastExit},
+      // A camera that connects and is lost each time (it accepts the stream,
+      // then stops taking it): consecutiveShortRuns counts the connected runs
+      // in a row that ended before 30 s, and consecutiveUnreachable is the
+      // position on the retry backoff that nextAttemptInMs follows.
+      {"consecutiveUnreachable", static_cast<double>(status.sinkConsecutiveUnreachable)},
+      {"consecutiveShortRuns", static_cast<double>(status.sinkConsecutiveShortRuns)},
+      {"lastRunMs", status.sinkLastRunMs < 0 ? rpc::Json(nullptr) : rpc::Json(static_cast<double>(status.sinkLastRunMs))},
+      {"transportDrops", static_cast<double>(status.transportDrops)},
+      {"queueFullDrops", static_cast<double>(status.sinkQueueFullDrops)},
+      {"sequenceGaps", static_cast<double>(status.sinkSequenceGaps)},
+      {"transportMs", rpc::Json::Object{{"last", milliseconds(status.transportLastMs)},
+                                        {"mean", milliseconds(status.transportMeanMs)},
+                                        {"max", milliseconds(status.transportMaxMs)}}},
+      {"helperPublishMs", rpc::Json::Object{{"last", milliseconds(status.sinkPublishLastMs)},
+                                            {"mean", milliseconds(status.sinkPublishMeanMs)},
+                                            {"max", milliseconds(status.sinkPublishMaxMs)}}},
+  };
+#endif
   return rpc::Json::Object{
+#if defined(__APPLE__) && COREVIDEO_WITH_MAC_VIRTUALCAM
+      {"sink", std::move(sink)},
+#endif
       {"enabled", status.enabled},
       {"status", status.state},
       {"deviceName", status.deviceName},
@@ -2799,6 +3045,7 @@ rpc::Json CoreStateCapture::outputSenderSessionState(const AudioOutputObservatio
         {"destination", sender.destination},
         {"status", core::publishedSenderStatus(sender.status, lifecycleState, sender.supervisor)},
         {"framesSent", static_cast<double>(sender.framesSent)},
+        {"framesPacerRejected", static_cast<double>(sender.framesPacerRejected)},
         {"retryCount", sender.retryCount},
         {"bitrateMbps", sender.bitrateMbps},
         {"destinationHealth", core::publishedSenderDestinationHealth(sender.destinationHealth, lifecycleState, sender.supervisor)},
@@ -2834,6 +3081,18 @@ rpc::Json CoreStateCapture::outputSenderSessionState(const AudioOutputObservatio
           {"boundary", "compressed video written to local FFmpeg input; remote delivery unverified"},
       });
     }
+    if (sender.encodePath) {
+      senderJson.emplace("encodePath", rpc::Json::Object{
+          {"path", sender.encodePath->path},
+          {"reason", sender.encodePath->reason},
+          {"codec", sender.encodePath->codec},
+      });
+    } else {
+      senderJson.emplace("encodePath", rpc::Json(nullptr));
+    }
+    if (!sender.tlsVerification.empty()) {
+      senderJson.emplace("tlsVerification", sender.tlsVerification);
+    }
     if (sender.streamClock) {
       const auto& clock = *sender.streamClock;
       senderJson.emplace("streamClock", rpc::Json::Object{
@@ -2859,6 +3118,9 @@ rpc::Json CoreStateCapture::outputSenderSessionState(const AudioOutputObservatio
     }
     if (!sender.runtimeDetail.empty()) {
       senderJson.emplace("runtimeDetail", sender.runtimeDetail);
+    }
+    if (sender.childGuarded.has_value()) {
+      senderJson.emplace("childGuard", *sender.childGuarded);
     }
     // PR19: the output supervisor's per-destination state, verbatim. /snapshot
     // serves sessionState as-is, so this is the whole path from "a destination

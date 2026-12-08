@@ -1,0 +1,1433 @@
+{
+ "schemaVersion": 1,
+ "comment": "Graphics raster parity INPUTS only (G4 Task 6). Expected values come from real output: Mac goldens (native/tests/golden/metal-graphics) and the Windows reference (contracts/graphics-raster-reference.json).",
+ "fixtures": [
+  {
+   "name": "lower-third-corporate",
+   "source": "curated:corporate-lower-third",
+   "fields": {
+    "name": "Ada Otieno",
+    "title": "Head of Engineering"
+   },
+   "brand": {},
+   "textTolerance": 2
+  },
+  {
+   "name": "text-wrap-ellipsis-3-lines",
+   "source": "manifest:text-wrap-ellipsis-3-lines.json",
+   "fields": {},
+   "brand": {}
+  },
+  {
+   "name": "text-fit-min-size",
+   "source": "manifest:text-fit-min-size.json",
+   "fields": {},
+   "brand": {}
+  },
+  {
+   "name": "text-align-center-right",
+   "source": "manifest:text-align-center-right.json",
+   "fields": {},
+   "brand": {}
+  },
+  {
+   "name": "text-outline-shadow-blur",
+   "source": "manifest:text-outline-shadow-blur.json",
+   "fields": {},
+   "brand": {}
+  },
+  {
+   "name": "shapes-inset-strokes",
+   "source": "manifest:shapes-inset-strokes.json",
+   "fields": {},
+   "brand": {}
+  },
+  {
+   "name": "gradient-alpha",
+   "source": "manifest:gradient-alpha.json",
+   "fields": {},
+   "brand": {}
+  },
+  {
+   "name": "image-contain-cover-align",
+   "source": "manifest:image-contain-cover-align.json",
+   "fields": {},
+   "brand": {}
+  },
+  {
+   "name": "image-scale",
+   "source": "manifest:image-scale.json",
+   "fields": {},
+   "brand": {}
+  },
+  {
+   "name": "table-12x8",
+   "source": "manifest:table-12x8.json",
+   "fields": {},
+   "brand": {}
+  },
+  {
+   "name": "crawl-atlas-two-items",
+   "source": "manifest:crawl-atlas-two-items.json",
+   "fields": {},
+   "brand": {},
+   "atlas": true
+  },
+  {
+   "name": "text-advance-crawl",
+   "source": "manifest:text-advance-crawl.json",
+   "fields": {},
+   "brand": {},
+   "atlas": true
+  },
+  {
+   "name": "layered-motion-mid-entrance",
+   "source": "manifest:../graphics-motion/bar-first.json",
+   "fields": {},
+   "brand": "motion",
+   "atlas": true
+  },
+  {
+   "name": "stagger-lines-atlas",
+   "source": "manifest:stagger-lines-atlas.json",
+   "fields": {},
+   "brand": {},
+   "atlas": true
+  },
+  {
+   "name": "segoe-substitution",
+   "source": "manifest:segoe-substitution.json",
+   "fields": {},
+   "brand": {},
+   "textTolerance": 2,
+   "recordedDifference": "Selawik in place of Segoe UI on the Mac (owner decision 5, open: judged from the parity sheet)"
+  },
+  {
+   "name": "text-small-14px",
+   "source": "manifest:text-small-14px.json",
+   "fields": {},
+   "brand": {}
+  },
+  {
+   "name": "text-emoji",
+   "source": "manifest:text-emoji.json",
+   "fields": {},
+   "brand": {},
+   "recordedDifference": "Colour emoji glyphs differ between Apple Color Emoji and Segoe UI Emoji (plan default D6)"
+  },
+  {
+   "name": "curated-logo-accent",
+   "source": "curated:logo-accent",
+   "fields": {},
+   "brand": {},
+   "textTolerance": 2
+  },
+  {
+   "name": "curated-transparent-name",
+   "source": "curated:transparent-name",
+   "fields": {},
+   "brand": {},
+   "textTolerance": 2
+  },
+  {
+   "name": "curated-centered-title",
+   "source": "curated:centered-title",
+   "fields": {},
+   "brand": {},
+   "textTolerance": 2
+  },
+  {
+   "name": "curated-corner-logo",
+   "source": "curated:corner-logo",
+   "fields": {},
+   "brand": {},
+   "textTolerance": 2
+  },
+  {
+   "name": "curated-clock-panel",
+   "source": "curated:clock-panel",
+   "fields": {},
+   "brand": {},
+   "textTolerance": 2
+  },
+  {
+   "name": "legacy-lower-third-appearance",
+   "source": "legacy:lower-third",
+   "fields": {
+    "name": "Ada Otieno",
+    "title": "Head of Engineering"
+   },
+   "brand": {},
+   "width": 1152,
+   "height": 162,
+   "textTolerance": 2
+  },
+  {
+   "name": "legacy-caption",
+   "source": "legacy:caption",
+   "fields": {
+    "text": "Captions wrap across the band as people speak.",
+    "speaker": "Ada"
+   },
+   "brand": {},
+   "width": 1600,
+   "height": 180,
+   "textTolerance": 2
+  },
+  {
+   "name": "text-style-tracking-italic-caps",
+   "source": "manifest:text-style-tracking-italic-caps.json",
+   "fields": {},
+   "brand": {}
+  },
+  {
+   "name": "gradient-angle-stops-radial",
+   "source": "manifest:gradient-angle-stops-radial.json",
+   "fields": {},
+   "brand": {}
+  },
+  {
+   "name": "shapes-polygon-skew-shadow",
+   "source": "manifest:shapes-polygon-skew-shadow.json",
+   "fields": {},
+   "brand": {}
+  },
+  {
+   "name": "pack-news-signal-anchor",
+   "source": "manifest:../../../resources/graphics-packs/news-signal/templates/anchor.json",
+   "fields": {
+    "name": "Jordan Ellis",
+    "title": "Senior Correspondent"
+   },
+   "brand": {
+    "brand.primary": "#0B1F3A",
+    "brand.secondary": "#13315C",
+    "brand.accent": "#E63946",
+    "brand.onPrimary": "#FFFFFF",
+    "brand.onSecondary": "#D8E2F0"
+   }
+  },
+  {
+   "name": "pack-news-signal-lower-third",
+   "source": "manifest:../../../resources/graphics-packs/news-signal/templates/lower-third.json",
+   "fields": {},
+   "brand": {
+    "brand.primary": "#0B1F3AFF",
+    "brand.accent": "#E63946FF",
+    "brand.surface": "#0A0F18B3",
+    "brand.onPrimary": "#FFFFFFFF"
+   },
+   "atlas": true
+  },
+  {
+   "name": "pack-news-signal-lower-third-2-line",
+   "source": "manifest:../../../resources/graphics-packs/news-signal/templates/lower-third-2-line.json",
+   "fields": {},
+   "brand": {
+    "brand.primary": "#0B1F3AFF",
+    "brand.secondary": "#13315CFF",
+    "brand.accent": "#E63946FF",
+    "brand.surface": "#0A0F18B3",
+    "brand.onPrimary": "#FFFFFFFF",
+    "brand.onSecondary": "#D8E2F0FF"
+   },
+   "atlas": true
+  },
+  {
+   "name": "pack-news-signal-name-tag",
+   "source": "manifest:../../../resources/graphics-packs/news-signal/templates/name-tag.json",
+   "fields": {},
+   "brand": {
+    "brand.primary": "#0B1F3AFF",
+    "brand.secondary": "#13315CFF",
+    "brand.accent": "#E63946FF",
+    "brand.surface": "#0A0F18B3",
+    "brand.onPrimary": "#FFFFFFFF",
+    "brand.onSecondary": "#D8E2F0FF",
+    "brand.onAccent": "#FFFFFFFF"
+   },
+   "atlas": true
+  },
+  {
+   "name": "pack-news-signal-title",
+   "source": "manifest:../../../resources/graphics-packs/news-signal/templates/title.json",
+   "fields": {},
+   "brand": {
+    "brand.primary": "#0B1F3AFF",
+    "brand.secondary": "#13315CFF",
+    "brand.accent": "#E63946FF",
+    "brand.surface": "#0A0F18B3",
+    "brand.onPrimary": "#FFFFFFFF",
+    "brand.onSecondary": "#D8E2F0FF"
+   },
+   "atlas": true
+  },
+  {
+   "name": "pack-news-signal-bug",
+   "source": "manifest:../../../resources/graphics-packs/news-signal/templates/bug.json",
+   "fields": {},
+   "brand": {
+    "brand.primary": "#0B1F3AFF",
+    "brand.accent": "#E63946FF",
+    "brand.onPrimary": "#FFFFFFFF",
+    "brand.onAccent": "#FFFFFFFF"
+   }
+  },
+  {
+   "name": "pack-news-signal-clock-bug",
+   "source": "manifest:../../../resources/graphics-packs/news-signal/templates/clock-bug.json",
+   "fields": {},
+   "brand": {
+    "brand.primary": "#0B1F3AFF",
+    "brand.accent": "#E63946FF",
+    "brand.onPrimary": "#FFFFFFFF",
+    "brand.onPrimaryMuted": "#C9D3E2FF"
+   }
+  },
+  {
+   "name": "pack-news-signal-ticker",
+   "source": "manifest:../../../resources/graphics-packs/news-signal/templates/ticker.json",
+   "fields": {},
+   "brand": {
+    "brand.accent": "#E63946FF",
+    "brand.surface": "#0A0F18B3",
+    "brand.onPrimary": "#FFFFFFFF",
+    "brand.onAccent": "#FFFFFFFF"
+   },
+   "atlas": true
+  },
+  {
+   "name": "pack-sports-kinetic-lower-third",
+   "source": "manifest:../../../resources/graphics-packs/sports-kinetic/templates/lower-third.json",
+   "fields": {},
+   "brand": {
+    "brand.surface": "#101216F2",
+    "brand.onPrimary": "#FFFFFFFF",
+    "brand.teamA": "#C8102EFF"
+   },
+   "atlas": true
+  },
+  {
+   "name": "pack-sports-kinetic-lower-third-2-line",
+   "source": "manifest:../../../resources/graphics-packs/sports-kinetic/templates/lower-third-2-line.json",
+   "fields": {},
+   "brand": {
+    "brand.surface": "#101216F2",
+    "brand.onPrimary": "#FFFFFFFF",
+    "brand.onSecondary": "#FFFFFFFF",
+    "brand.teamA": "#C8102EFF"
+   },
+   "atlas": true
+  },
+  {
+   "name": "pack-sports-kinetic-name-tag",
+   "source": "manifest:../../../resources/graphics-packs/sports-kinetic/templates/name-tag.json",
+   "fields": {},
+   "brand": {
+    "brand.secondary": "#2A2F38FF",
+    "brand.surface": "#101216F2",
+    "brand.onPrimary": "#FFFFFFFF",
+    "brand.onSecondary": "#FFFFFFFF",
+    "brand.teamA": "#C8102EFF"
+   },
+   "atlas": true
+  },
+  {
+   "name": "pack-sports-kinetic-title",
+   "source": "manifest:../../../resources/graphics-packs/sports-kinetic/templates/title.json",
+   "fields": {},
+   "brand": {
+    "brand.surface": "#101216F2",
+    "brand.onPrimary": "#FFFFFFFF",
+    "brand.onSecondary": "#FFFFFFFF",
+    "brand.teamA": "#C8102EFF"
+   },
+   "atlas": true
+  },
+  {
+   "name": "pack-sports-kinetic-bug",
+   "source": "manifest:../../../resources/graphics-packs/sports-kinetic/templates/bug.json",
+   "fields": {},
+   "brand": {
+    "brand.onPrimary": "#FFFFFFFF",
+    "brand.teamA": "#C8102EFF"
+   }
+  },
+  {
+   "name": "pack-sports-kinetic-score-bug",
+   "source": "manifest:../../../resources/graphics-packs/sports-kinetic/templates/score-bug.json",
+   "fields": {},
+   "brand": {
+    "brand.primary": "#14171CFF",
+    "brand.surface": "#101216F2",
+    "brand.onPrimary": "#FFFFFFFF",
+    "brand.onPrimaryMuted": "#D8DCE3FF",
+    "brand.onSecondary": "#FFFFFFFF",
+    "brand.teamA": "#C8102EFF",
+    "brand.teamB": "#1D428AFF"
+   }
+  },
+  {
+   "name": "pack-sports-kinetic-stat-lower-third",
+   "source": "manifest:../../../resources/graphics-packs/sports-kinetic/templates/stat-lower-third.json",
+   "fields": {},
+   "brand": {
+    "brand.accent": "#FFC72CFF",
+    "brand.surface": "#101216F2",
+    "brand.onPrimary": "#FFFFFFFF",
+    "brand.onSecondary": "#FFFFFFFF",
+    "brand.teamA": "#C8102EFF"
+   },
+   "atlas": true
+  },
+  {
+   "name": "pack-worship-grace-lower-third",
+   "source": "manifest:../../../resources/graphics-packs/worship-grace/templates/lower-third.json",
+   "fields": {},
+   "brand": {
+    "brand.primary": "#2B1A12E6",
+    "brand.accent": "#D9A94EFF",
+    "brand.surface": "#2B1A1200",
+    "brand.onPrimary": "#FFF8EEFF"
+   },
+   "atlas": true
+  },
+  {
+   "name": "pack-worship-grace-lower-third-2-line",
+   "source": "manifest:../../../resources/graphics-packs/worship-grace/templates/lower-third-2-line.json",
+   "fields": {},
+   "brand": {
+    "brand.primary": "#2B1A12E6",
+    "brand.accent": "#D9A94EFF",
+    "brand.surface": "#2B1A1200",
+    "brand.onPrimary": "#FFF8EEFF",
+    "brand.onPrimaryMuted": "#E8D9C3FF"
+   },
+   "atlas": true
+  },
+  {
+   "name": "pack-worship-grace-name-tag",
+   "source": "manifest:../../../resources/graphics-packs/worship-grace/templates/name-tag.json",
+   "fields": {},
+   "brand": {
+    "brand.primary": "#2B1A12E6",
+    "brand.accent": "#D9A94EFF",
+    "brand.surface": "#2B1A1200",
+    "brand.onPrimary": "#FFF8EEFF",
+    "brand.onPrimaryMuted": "#E8D9C3FF"
+   },
+   "atlas": true
+  },
+  {
+   "name": "pack-worship-grace-title",
+   "source": "manifest:../../../resources/graphics-packs/worship-grace/templates/title.json",
+   "fields": {},
+   "brand": {
+    "brand.primary": "#2B1A12E6",
+    "brand.accent": "#D9A94EFF",
+    "brand.surface": "#2B1A1200",
+    "brand.onPrimary": "#FFF8EEFF",
+    "brand.onPrimaryMuted": "#E8D9C3FF"
+   },
+   "atlas": true
+  },
+  {
+   "name": "pack-worship-grace-bug",
+   "source": "manifest:../../../resources/graphics-packs/worship-grace/templates/bug.json",
+   "fields": {},
+   "brand": {
+    "brand.primary": "#2B1A12E6",
+    "brand.accent": "#D9A94EFF",
+    "brand.onPrimary": "#FFF8EEFF"
+   }
+  },
+  {
+   "name": "pack-worship-grace-scripture",
+   "source": "manifest:../../../resources/graphics-packs/worship-grace/templates/scripture.json",
+   "fields": {},
+   "brand": {
+    "brand.primary": "#2B1A12E6",
+    "brand.accent": "#D9A94EFF",
+    "brand.surface": "#2B1A1200",
+    "brand.onPrimary": "#FFF8EEFF"
+   },
+   "atlas": true
+  },
+  {
+   "name": "pack-worship-grace-lyrics",
+   "source": "manifest:../../../resources/graphics-packs/worship-grace/templates/lyrics.json",
+   "fields": {},
+   "brand": {
+    "brand.primary": "#2B1A12E6",
+    "brand.onPrimary": "#FFF8EEFF"
+   },
+   "atlas": true
+  },
+  {
+   "name": "pack-corporate-clarity-lower-third",
+   "source": "manifest:../../../resources/graphics-packs/corporate-clarity/templates/lower-third.json",
+   "fields": {},
+   "brand": {
+    "brand.primary": "#FFFFFFFF",
+    "brand.accent": "#1F6FEBFF",
+    "brand.surface": "#0B1F3A40",
+    "brand.onPrimary": "#14213DFF"
+   },
+   "atlas": true
+  },
+  {
+   "name": "pack-corporate-clarity-lower-third-2-line",
+   "source": "manifest:../../../resources/graphics-packs/corporate-clarity/templates/lower-third-2-line.json",
+   "fields": {},
+   "brand": {
+    "brand.primary": "#FFFFFFFF",
+    "brand.accent": "#1F6FEBFF",
+    "brand.surface": "#0B1F3A40",
+    "brand.onPrimary": "#14213DFF",
+    "brand.onPrimaryMuted": "#5A6578FF"
+   },
+   "atlas": true
+  },
+  {
+   "name": "pack-corporate-clarity-name-tag",
+   "source": "manifest:../../../resources/graphics-packs/corporate-clarity/templates/name-tag.json",
+   "fields": {},
+   "brand": {
+    "brand.primary": "#FFFFFFFF",
+    "brand.accent": "#1F6FEBFF",
+    "brand.surface": "#0B1F3A40",
+    "brand.onPrimary": "#14213DFF",
+    "brand.onPrimaryMuted": "#5A6578FF",
+    "brand.onAccent": "#FFFFFFFF"
+   },
+   "atlas": true
+  },
+  {
+   "name": "pack-corporate-clarity-title",
+   "source": "manifest:../../../resources/graphics-packs/corporate-clarity/templates/title.json",
+   "fields": {},
+   "brand": {
+    "brand.primary": "#FFFFFFFF",
+    "brand.accent": "#1F6FEBFF",
+    "brand.surface": "#0B1F3A40",
+    "brand.onPrimary": "#14213DFF",
+    "brand.onPrimaryMuted": "#5A6578FF"
+   },
+   "atlas": true
+  },
+  {
+   "name": "pack-corporate-clarity-bug",
+   "source": "manifest:../../../resources/graphics-packs/corporate-clarity/templates/bug.json",
+   "fields": {},
+   "brand": {
+    "brand.primary": "#FFFFFFFF",
+    "brand.accent": "#1F6FEBFF",
+    "brand.surface": "#0B1F3A40",
+    "brand.onPrimary": "#14213DFF"
+   }
+  },
+  {
+   "name": "pack-corporate-clarity-webinar-title",
+   "source": "manifest:../../../resources/graphics-packs/corporate-clarity/templates/webinar-title.json",
+   "fields": {},
+   "brand": {
+    "brand.primary": "#FFFFFFFF",
+    "brand.accent": "#1F6FEBFF",
+    "brand.surface": "#0B1F3A40",
+    "brand.onPrimary": "#14213DFF",
+    "brand.onPrimaryMuted": "#5A6578FF",
+    "brand.onAccent": "#FFFFFFFF"
+   },
+   "atlas": true
+  },
+  {
+   "name": "pack-corporate-clarity-speaker-company",
+   "source": "manifest:../../../resources/graphics-packs/corporate-clarity/templates/speaker-company.json",
+   "fields": {},
+   "brand": {
+    "brand.primary": "#FFFFFFFF",
+    "brand.secondary": "#1F4E8CFF",
+    "brand.accent": "#1F6FEBFF",
+    "brand.surface": "#0B1F3A40",
+    "brand.onPrimary": "#14213DFF",
+    "brand.onPrimaryMuted": "#5A6578FF",
+    "brand.onSecondary": "#FFFFFFFF"
+   },
+   "atlas": true
+  },
+  {
+   "name": "pack-esports-neon-lower-third",
+   "source": "manifest:../../../resources/graphics-packs/esports-neon/templates/lower-third.json",
+   "fields": {},
+   "brand": {
+    "brand.primary": "#0A0D14F2",
+    "brand.accent": "#22E5FFFF",
+    "brand.onPrimary": "#F2F7FFFF"
+   },
+   "atlas": true
+  },
+  {
+   "name": "pack-esports-neon-lower-third-2-line",
+   "source": "manifest:../../../resources/graphics-packs/esports-neon/templates/lower-third-2-line.json",
+   "fields": {},
+   "brand": {
+    "brand.primary": "#0A0D14F2",
+    "brand.accent": "#22E5FFFF",
+    "brand.onPrimary": "#F2F7FFFF"
+   },
+   "atlas": true
+  },
+  {
+   "name": "pack-esports-neon-name-tag",
+   "source": "manifest:../../../resources/graphics-packs/esports-neon/templates/name-tag.json",
+   "fields": {},
+   "brand": {
+    "brand.primary": "#0A0D14F2",
+    "brand.accent": "#22E5FFFF",
+    "brand.onPrimary": "#F2F7FFFF",
+    "brand.onAccent": "#05070BFF"
+   },
+   "atlas": true
+  },
+  {
+   "name": "pack-esports-neon-title",
+   "source": "manifest:../../../resources/graphics-packs/esports-neon/templates/title.json",
+   "fields": {},
+   "brand": {
+    "brand.primary": "#0A0D14F2",
+    "brand.accent": "#22E5FFFF",
+    "brand.onPrimary": "#F2F7FFFF"
+   },
+   "atlas": true
+  },
+  {
+   "name": "pack-esports-neon-bug",
+   "source": "manifest:../../../resources/graphics-packs/esports-neon/templates/bug.json",
+   "fields": {},
+   "brand": {
+    "brand.primary": "#0A0D14F2",
+    "brand.accent": "#22E5FFFF",
+    "brand.onPrimary": "#F2F7FFFF"
+   },
+   "atlas": true
+  },
+  {
+   "name": "pack-esports-neon-player-card",
+   "source": "manifest:../../../resources/graphics-packs/esports-neon/templates/player-card.json",
+   "fields": {},
+   "brand": {
+    "brand.primary": "#0A0D14F2",
+    "brand.accent": "#22E5FFFF",
+    "brand.onPrimary": "#F2F7FFFF",
+    "brand.onPrimaryMuted": "#9AA7BDFF"
+   },
+   "atlas": true
+  },
+  {
+   "name": "pack-esports-neon-caster-duo",
+   "source": "manifest:../../../resources/graphics-packs/esports-neon/templates/caster-duo.json",
+   "fields": {},
+   "brand": {
+    "brand.primary": "#0A0D14F2",
+    "brand.accent": "#22E5FFFF",
+    "brand.onPrimary": "#F2F7FFFF"
+   },
+   "atlas": true
+  },
+  {
+   "name": "pack-talk-studio-lower-third",
+   "source": "manifest:../../../resources/graphics-packs/talk-studio/templates/lower-third.json",
+   "fields": {},
+   "brand": {
+    "brand.primary": "#1E1B2EFF",
+    "brand.onPrimary": "#FFFFFFFF"
+   },
+   "atlas": true
+  },
+  {
+   "name": "pack-talk-studio-lower-third-2-line",
+   "source": "manifest:../../../resources/graphics-packs/talk-studio/templates/lower-third-2-line.json",
+   "fields": {},
+   "brand": {
+    "brand.primary": "#1E1B2EFF",
+    "brand.secondary": "#FF6F59FF",
+    "brand.onPrimary": "#FFFFFFFF",
+    "brand.onSecondary": "#FFFFFFFF"
+   },
+   "atlas": true
+  },
+  {
+   "name": "pack-talk-studio-name-handle",
+   "source": "manifest:../../../resources/graphics-packs/talk-studio/templates/name-handle.json",
+   "fields": {},
+   "brand": {
+    "brand.primary": "#1E1B2EFF",
+    "brand.secondary": "#FF6F59FF",
+    "brand.accent": "#FFD166FF",
+    "brand.onPrimary": "#FFFFFFFF",
+    "brand.onSecondary": "#FFFFFFFF",
+    "brand.onAccent": "#1E1B2EFF"
+   },
+   "atlas": true
+  },
+  {
+   "name": "pack-talk-studio-title",
+   "source": "manifest:../../../resources/graphics-packs/talk-studio/templates/title.json",
+   "fields": {},
+   "brand": {
+    "brand.primary": "#1E1B2EFF",
+    "brand.secondary": "#FF6F59FF",
+    "brand.onPrimary": "#FFFFFFFF",
+    "brand.onSecondary": "#FFFFFFFF"
+   },
+   "atlas": true
+  },
+  {
+   "name": "pack-talk-studio-bug",
+   "source": "manifest:../../../resources/graphics-packs/talk-studio/templates/bug.json",
+   "fields": {},
+   "brand": {
+    "brand.primary": "#1E1B2EFF",
+    "brand.accent": "#FFD166FF",
+    "brand.onPrimary": "#FFFFFFFF"
+   }
+  },
+  {
+   "name": "pack-talk-studio-up-next",
+   "source": "manifest:../../../resources/graphics-packs/talk-studio/templates/up-next.json",
+   "fields": {},
+   "brand": {
+    "brand.primary": "#1E1B2EFF",
+    "brand.accent": "#FFD166FF",
+    "brand.onPrimary": "#FFFFFFFF",
+    "brand.onPrimaryMuted": "#C9C5DAFF",
+    "brand.onAccent": "#1E1B2EFF"
+   },
+   "atlas": true
+  },
+  {
+   "name": "pack-minimal-line-lower-third",
+   "source": "manifest:../../../resources/graphics-packs/minimal-line/templates/lower-third.json",
+   "fields": {},
+   "brand": {
+    "brand.accent": "#FFFFFFFF",
+    "brand.surface": "#00000099",
+    "brand.onPrimary": "#FFFFFFFF"
+   },
+   "atlas": true
+  },
+  {
+   "name": "pack-minimal-line-lower-third-2-line",
+   "source": "manifest:../../../resources/graphics-packs/minimal-line/templates/lower-third-2-line.json",
+   "fields": {},
+   "brand": {
+    "brand.accent": "#FFFFFFFF",
+    "brand.surface": "#00000099",
+    "brand.onPrimary": "#FFFFFFFF",
+    "brand.onPrimaryMuted": "#D9D9D9FF"
+   },
+   "atlas": true
+  },
+  {
+   "name": "pack-minimal-line-name-tag",
+   "source": "manifest:../../../resources/graphics-packs/minimal-line/templates/name-tag.json",
+   "fields": {},
+   "brand": {
+    "brand.accent": "#FFFFFFFF",
+    "brand.surface": "#00000099",
+    "brand.onPrimary": "#FFFFFFFF",
+    "brand.onPrimaryMuted": "#D9D9D9FF"
+   },
+   "atlas": true
+  },
+  {
+   "name": "pack-minimal-line-title",
+   "source": "manifest:../../../resources/graphics-packs/minimal-line/templates/title.json",
+   "fields": {},
+   "brand": {
+    "brand.accent": "#FFFFFFFF",
+    "brand.surface": "#00000099",
+    "brand.onPrimary": "#FFFFFFFF",
+    "brand.onPrimaryMuted": "#D9D9D9FF"
+   },
+   "atlas": true
+  },
+  {
+   "name": "pack-minimal-line-bug",
+   "source": "manifest:../../../resources/graphics-packs/minimal-line/templates/bug.json",
+   "fields": {},
+   "brand": {
+    "brand.accent": "#FFFFFFFF",
+    "brand.surface": "#00000099",
+    "brand.onPrimary": "#FFFFFFFF"
+   }
+  },
+  {
+   "name": "pack-minimal-line-quote",
+   "source": "manifest:../../../resources/graphics-packs/minimal-line/templates/quote.json",
+   "fields": {},
+   "brand": {
+    "brand.accent": "#FFFFFFFF",
+    "brand.surface": "#00000099",
+    "brand.onPrimary": "#FFFFFFFF",
+    "brand.onPrimaryMuted": "#D9D9D9FF"
+   },
+   "atlas": true
+  },
+  {
+   "name": "pack-worship-grace-glass-lower-third",
+   "source": "manifest:../../../resources/graphics-packs/worship-grace/templates/glass-lower-third.json",
+   "fields": {},
+   "brand": {
+    "brand.primary": "#2B1A12E6",
+    "brand.accent": "#D9A94EFF",
+    "brand.surface": "#2B1A1200",
+    "brand.onPrimary": "#FFF8EEFF",
+    "brand.onPrimaryMuted": "#E8D9C3FF"
+   },
+   "atlas": true
+  },
+  {
+   "name": "pack-corporate-clarity-glass-lower-third",
+   "source": "manifest:../../../resources/graphics-packs/corporate-clarity/templates/glass-lower-third.json",
+   "fields": {},
+   "brand": {
+    "brand.primary": "#FFFFFFFF",
+    "brand.accent": "#1F6FEBFF",
+    "brand.surface": "#0B1F3A40",
+    "brand.onPrimary": "#14213DFF",
+    "brand.onPrimaryMuted": "#5A6578FF"
+   },
+   "atlas": true
+  },
+  {
+   "name": "pack-news-signal-tile-name",
+   "source": "manifest:../../../resources/graphics-packs/news-signal/templates/tile-name.json",
+   "fields": {},
+   "brand": {
+    "brand.accent": "#E63946FF",
+    "brand.onPrimary": "#FFFFFFFF",
+    "brand.onPrimaryMuted": "#C9D3E2FF",
+    "brand.primary": "#0B1F3AFF",
+    "brand.surface": "#0A0F18B3"
+   },
+   "atlas": true
+  },
+  {
+   "name": "pack-news-signal-tile-name-compact",
+   "source": "manifest:../../../resources/graphics-packs/news-signal/templates/tile-name-compact.json",
+   "fields": {},
+   "brand": {
+    "brand.accent": "#E63946FF",
+    "brand.onPrimary": "#FFFFFFFF",
+    "brand.primary": "#0B1F3AFF",
+    "brand.surface": "#0A0F18B3"
+   },
+   "atlas": true
+  },
+  {
+   "name": "pack-sports-kinetic-tile-name",
+   "source": "manifest:../../../resources/graphics-packs/sports-kinetic/templates/tile-name.json",
+   "fields": {},
+   "brand": {
+    "brand.onPrimary": "#FFFFFFFF",
+    "brand.teamA": "#C8102EFF"
+   },
+   "atlas": true
+  },
+  {
+   "name": "pack-sports-kinetic-tile-name-compact",
+   "source": "manifest:../../../resources/graphics-packs/sports-kinetic/templates/tile-name-compact.json",
+   "fields": {},
+   "brand": {
+    "brand.onPrimary": "#FFFFFFFF",
+    "brand.teamA": "#C8102EFF"
+   },
+   "atlas": true
+  },
+  {
+   "name": "pack-worship-grace-tile-name",
+   "source": "manifest:../../../resources/graphics-packs/worship-grace/templates/tile-name.json",
+   "fields": {},
+   "brand": {
+    "brand.accent": "#D9A94EFF",
+    "brand.onPrimary": "#FFF8EEFF",
+    "brand.onPrimaryMuted": "#E8D9C3FF",
+    "brand.primary": "#2B1A12E6",
+    "brand.surface": "#2B1A1200"
+   },
+   "atlas": true
+  },
+  {
+   "name": "pack-worship-grace-tile-name-compact",
+   "source": "manifest:../../../resources/graphics-packs/worship-grace/templates/tile-name-compact.json",
+   "fields": {},
+   "brand": {
+    "brand.accent": "#D9A94EFF",
+    "brand.onPrimary": "#FFF8EEFF",
+    "brand.primary": "#2B1A12E6",
+    "brand.surface": "#2B1A1200"
+   },
+   "atlas": true
+  },
+  {
+   "name": "pack-corporate-clarity-tile-name",
+   "source": "manifest:../../../resources/graphics-packs/corporate-clarity/templates/tile-name.json",
+   "fields": {},
+   "brand": {
+    "brand.accent": "#1F6FEBFF",
+    "brand.onPrimary": "#14213DFF",
+    "brand.onPrimaryMuted": "#5A6578FF",
+    "brand.primary": "#FFFFFFFF"
+   },
+   "atlas": true
+  },
+  {
+   "name": "pack-corporate-clarity-tile-name-compact",
+   "source": "manifest:../../../resources/graphics-packs/corporate-clarity/templates/tile-name-compact.json",
+   "fields": {},
+   "brand": {
+    "brand.accent": "#1F6FEBFF",
+    "brand.onPrimary": "#14213DFF",
+    "brand.primary": "#FFFFFFFF"
+   },
+   "atlas": true
+  },
+  {
+   "name": "pack-esports-neon-tile-name",
+   "source": "manifest:../../../resources/graphics-packs/esports-neon/templates/tile-name.json",
+   "fields": {},
+   "brand": {
+    "brand.accent": "#22E5FFFF",
+    "brand.onPrimary": "#F2F7FFFF",
+    "brand.primary": "#0A0D14F2"
+   },
+   "atlas": true
+  },
+  {
+   "name": "pack-esports-neon-tile-name-compact",
+   "source": "manifest:../../../resources/graphics-packs/esports-neon/templates/tile-name-compact.json",
+   "fields": {},
+   "brand": {
+    "brand.accent": "#22E5FFFF",
+    "brand.onPrimary": "#F2F7FFFF",
+    "brand.primary": "#0A0D14F2"
+   },
+   "atlas": true
+  },
+  {
+   "name": "pack-talk-studio-tile-name",
+   "source": "manifest:../../../resources/graphics-packs/talk-studio/templates/tile-name.json",
+   "fields": {},
+   "brand": {
+    "brand.onPrimary": "#FFFFFFFF",
+    "brand.onPrimaryMuted": "#C9C5DAFF",
+    "brand.primary": "#1E1B2EFF"
+   },
+   "atlas": true
+  },
+  {
+   "name": "pack-talk-studio-tile-name-compact",
+   "source": "manifest:../../../resources/graphics-packs/talk-studio/templates/tile-name-compact.json",
+   "fields": {},
+   "brand": {
+    "brand.onPrimary": "#FFFFFFFF",
+    "brand.primary": "#1E1B2EFF"
+   },
+   "atlas": true
+  },
+  {
+   "name": "pack-minimal-line-tile-name",
+   "source": "manifest:../../../resources/graphics-packs/minimal-line/templates/tile-name.json",
+   "fields": {},
+   "brand": {
+    "brand.accent": "#FFFFFFFF",
+    "brand.onPrimary": "#FFFFFFFF",
+    "brand.onPrimaryMuted": "#D9D9D9FF",
+    "brand.surface": "#00000099"
+   },
+   "atlas": true
+  },
+  {
+   "name": "pack-minimal-line-tile-name-compact",
+   "source": "manifest:../../../resources/graphics-packs/minimal-line/templates/tile-name-compact.json",
+   "fields": {},
+   "brand": {
+    "brand.accent": "#FFFFFFFF",
+    "brand.onPrimary": "#FFFFFFFF",
+    "brand.surface": "#00000099"
+   },
+   "atlas": true
+  },
+  {
+   "name": "pack-studio-hour-lower-third",
+   "source": "manifest:../../../resources/graphics-packs/studio-hour/templates/lower-third.json",
+   "fields": {},
+   "brand": {
+    "brand.accent": "#2F8CFFFF",
+    "brand.onSecondary": "#0C1626FF",
+    "brand.secondary": "#F5F7FAFF"
+   },
+   "atlas": true
+  },
+  {
+   "name": "pack-studio-hour-lower-third-2-line",
+   "source": "manifest:../../../resources/graphics-packs/studio-hour/templates/lower-third-2-line.json",
+   "fields": {},
+   "brand": {
+    "brand.accent": "#2F8CFFFF",
+    "brand.onPrimaryMuted": "#BFD9FFFF",
+    "brand.onSecondary": "#0C1626FF",
+    "brand.primary": "#0C1626FF",
+    "brand.secondary": "#F5F7FAFF"
+   },
+   "atlas": true
+  },
+  {
+   "name": "pack-studio-hour-name-tag",
+   "source": "manifest:../../../resources/graphics-packs/studio-hour/templates/name-tag.json",
+   "fields": {},
+   "brand": {
+    "brand.accent": "#2F8CFFFF",
+    "brand.onAccent": "#FFFFFFFF",
+    "brand.onPrimaryMuted": "#BFD9FFFF",
+    "brand.onSecondary": "#0C1626FF",
+    "brand.primary": "#0C1626FF",
+    "brand.secondary": "#F5F7FAFF"
+   },
+   "atlas": true
+  },
+  {
+   "name": "pack-studio-hour-headline",
+   "source": "manifest:../../../resources/graphics-packs/studio-hour/templates/headline.json",
+   "fields": {},
+   "brand": {
+    "brand.accent": "#2F8CFFFF",
+    "brand.onAccent": "#FFFFFFFF",
+    "brand.onPrimary": "#FFFFFFFF",
+    "brand.primary": "#0C1626FF",
+    "brand.surface": "#0C1626E0"
+   },
+   "atlas": true
+  },
+  {
+   "name": "pack-studio-hour-title",
+   "source": "manifest:../../../resources/graphics-packs/studio-hour/templates/title.json",
+   "fields": {},
+   "brand": {
+    "brand.accent": "#2F8CFFFF",
+    "brand.onPrimary": "#FFFFFFFF",
+    "brand.onPrimaryMuted": "#BFD9FFFF"
+   },
+   "atlas": true
+  },
+  {
+   "name": "pack-studio-hour-bug",
+   "textBackdrop": true,
+   "source": "manifest:../../../resources/graphics-packs/studio-hour/templates/bug.json",
+   "fields": {},
+   "brand": {
+    "brand.accent": "#2F8CFFFF",
+    "brand.onAccent": "#FFFFFFFF",
+    "brand.onPrimary": "#FFFFFFFF",
+    "brand.onPrimaryMuted": "#BFD9FFFF"
+   }
+  },
+  {
+   "name": "pack-studio-hour-live-bug",
+   "source": "manifest:../../../resources/graphics-packs/studio-hour/templates/live-bug.json",
+   "fields": {},
+   "brand": {
+    "brand.onSecondary": "#0C1626FF",
+    "brand.secondary": "#F5F7FAFF"
+   }
+  },
+  {
+   "name": "pack-studio-hour-sponsor",
+   "source": "manifest:../../../resources/graphics-packs/studio-hour/templates/sponsor.json",
+   "fields": {},
+   "brand": {
+    "brand.accent": "#2F8CFFFF",
+    "brand.onSecondary": "#0C1626FF",
+    "brand.primary": "#0C1626FF",
+    "brand.secondary": "#F5F7FAFF"
+   }
+  },
+  {
+   "name": "pack-studio-hour-countdown",
+   "source": "manifest:../../../resources/graphics-packs/studio-hour/templates/countdown.json",
+   "fields": {},
+   "brand": {
+    "brand.accent": "#2F8CFFFF",
+    "brand.onPrimary": "#FFFFFFFF",
+    "brand.onPrimaryMuted": "#BFD9FFFF",
+    "brand.primary": "#0C1626FF"
+   }
+  },
+  {
+   "name": "pack-studio-hour-qa-question",
+   "source": "manifest:../../../resources/graphics-packs/studio-hour/templates/qa-question.json",
+   "fields": {},
+   "brand": {
+    "brand.onPrimaryMuted": "#BFD9FFFF",
+    "brand.onSecondary": "#0C1626FF",
+    "brand.primary": "#0C1626FF",
+    "brand.secondary": "#F5F7FAFF"
+   },
+   "atlas": true
+  },
+  {
+   "name": "pack-studio-hour-crawl",
+   "source": "manifest:../../../resources/graphics-packs/studio-hour/templates/crawl.json",
+   "fields": {},
+   "brand": {
+    "brand.accent": "#2F8CFFFF",
+    "brand.onPrimary": "#FFFFFFFF",
+    "brand.primary": "#0C1626FF"
+   },
+   "atlas": true
+  },
+  {
+   "name": "pack-studio-hour-tile-name",
+   "source": "manifest:../../../resources/graphics-packs/studio-hour/templates/tile-name.json",
+   "fields": {},
+   "brand": {
+    "brand.accent": "#2F8CFFFF",
+    "brand.onPrimary": "#FFFFFFFF",
+    "brand.onPrimaryMuted": "#BFD9FFFF",
+    "brand.surface": "#0C1626E0"
+   },
+   "atlas": true
+  },
+  {
+   "name": "pack-studio-hour-tile-name-compact",
+   "source": "manifest:../../../resources/graphics-packs/studio-hour/templates/tile-name-compact.json",
+   "fields": {},
+   "brand": {
+    "brand.accent": "#2F8CFFFF",
+    "brand.onPrimary": "#FFFFFFFF",
+    "brand.surface": "#0C1626E0"
+   },
+   "atlas": true
+  },
+  {
+   "name": "pack-corporate-clarity-segment-opener",
+   "source": "manifest:../../../resources/graphics-packs/corporate-clarity/templates/segment-opener.json",
+   "fields": {},
+   "brand": {
+    "brand.accent": "#1F6FEBFF",
+    "brand.onPrimary": "#14213DFF",
+    "brand.primary": "#FFFFFFFF"
+   }
+  },
+  {
+   "name": "pack-corporate-clarity-question-sidebar",
+   "source": "manifest:../../../resources/graphics-packs/corporate-clarity/templates/question-sidebar.json",
+   "fields": {},
+   "brand": {
+    "brand.accent": "#1F6FEBFF",
+    "brand.onPrimary": "#14213DFF",
+    "brand.primary": "#FFFFFFFF"
+   }
+  },
+  {
+   "name": "pack-corporate-clarity-bulletin-sidebar",
+   "source": "manifest:../../../resources/graphics-packs/corporate-clarity/templates/bulletin-sidebar.json",
+   "fields": {},
+   "brand": {
+    "brand.accent": "#1F6FEBFF",
+    "brand.onPrimary": "#14213DFF",
+    "brand.primary": "#FFFFFFFF"
+   },
+   "atlas": true
+  },
+  {
+   "name": "pack-corporate-clarity-qa-question",
+   "source": "manifest:../../../resources/graphics-packs/corporate-clarity/templates/qa-question.json",
+   "fields": {},
+   "brand": {
+    "brand.accent": "#1F6FEBFF",
+    "brand.onPrimary": "#14213DFF",
+    "brand.primary": "#FFFFFFFF"
+   }
+  },
+  {
+   "name": "pack-esports-neon-segment-opener",
+   "source": "manifest:../../../resources/graphics-packs/esports-neon/templates/segment-opener.json",
+   "fields": {},
+   "brand": {
+    "brand.accent": "#22E5FFFF",
+    "brand.onPrimary": "#F2F7FFFF",
+    "brand.primary": "#0A0D14F2"
+   }
+  },
+  {
+   "name": "pack-esports-neon-question-sidebar",
+   "source": "manifest:../../../resources/graphics-packs/esports-neon/templates/question-sidebar.json",
+   "fields": {},
+   "brand": {
+    "brand.accent": "#22E5FFFF",
+    "brand.onPrimary": "#F2F7FFFF",
+    "brand.primary": "#0A0D14F2"
+   }
+  },
+  {
+   "name": "pack-esports-neon-bulletin-sidebar",
+   "source": "manifest:../../../resources/graphics-packs/esports-neon/templates/bulletin-sidebar.json",
+   "fields": {},
+   "brand": {
+    "brand.accent": "#22E5FFFF",
+    "brand.onPrimary": "#F2F7FFFF",
+    "brand.primary": "#0A0D14F2"
+   },
+   "atlas": true
+  },
+  {
+   "name": "pack-esports-neon-qa-question",
+   "source": "manifest:../../../resources/graphics-packs/esports-neon/templates/qa-question.json",
+   "fields": {},
+   "brand": {
+    "brand.accent": "#22E5FFFF",
+    "brand.onPrimary": "#F2F7FFFF",
+    "brand.primary": "#0A0D14F2"
+   }
+  },
+  {
+   "name": "pack-minimal-line-segment-opener",
+   "source": "manifest:../../../resources/graphics-packs/minimal-line/templates/segment-opener.json",
+   "fields": {},
+   "brand": {
+    "brand.onSecondary": "#111111FF",
+    "brand.secondary": "#FFFFFFFF"
+   }
+  },
+  {
+   "name": "pack-minimal-line-question-sidebar",
+   "source": "manifest:../../../resources/graphics-packs/minimal-line/templates/question-sidebar.json",
+   "fields": {},
+   "brand": {
+    "brand.onSecondary": "#111111FF",
+    "brand.secondary": "#FFFFFFFF"
+   }
+  },
+  {
+   "name": "pack-minimal-line-bulletin-sidebar",
+   "source": "manifest:../../../resources/graphics-packs/minimal-line/templates/bulletin-sidebar.json",
+   "fields": {},
+   "brand": {
+    "brand.onSecondary": "#111111FF",
+    "brand.secondary": "#FFFFFFFF"
+   },
+   "atlas": true
+  },
+  {
+   "name": "pack-minimal-line-qa-question",
+   "source": "manifest:../../../resources/graphics-packs/minimal-line/templates/qa-question.json",
+   "fields": {},
+   "brand": {
+    "brand.onSecondary": "#111111FF",
+    "brand.secondary": "#FFFFFFFF"
+   }
+  },
+  {
+   "name": "pack-news-signal-segment-opener",
+   "source": "manifest:../../../resources/graphics-packs/news-signal/templates/segment-opener.json",
+   "fields": {},
+   "brand": {
+    "brand.accent": "#E63946FF",
+    "brand.onPrimary": "#FFFFFFFF",
+    "brand.onSecondary": "#D8E2F0FF",
+    "brand.primary": "#0B1F3AFF",
+    "brand.secondary": "#13315CFF"
+   }
+  },
+  {
+   "name": "pack-news-signal-question-sidebar",
+   "source": "manifest:../../../resources/graphics-packs/news-signal/templates/question-sidebar.json",
+   "fields": {},
+   "brand": {
+    "brand.accent": "#E63946FF",
+    "brand.onAccent": "#FFFFFFFF",
+    "brand.onPrimary": "#FFFFFFFF",
+    "brand.primary": "#0B1F3AFF"
+   }
+  },
+  {
+   "name": "pack-news-signal-bulletin-sidebar",
+   "source": "manifest:../../../resources/graphics-packs/news-signal/templates/bulletin-sidebar.json",
+   "fields": {},
+   "brand": {
+    "brand.accent": "#E63946FF",
+    "brand.onAccent": "#FFFFFFFF",
+    "brand.onPrimary": "#FFFFFFFF",
+    "brand.primary": "#0B1F3AFF"
+   },
+   "atlas": true
+  },
+  {
+   "name": "pack-news-signal-qa-question",
+   "source": "manifest:../../../resources/graphics-packs/news-signal/templates/qa-question.json",
+   "fields": {},
+   "brand": {
+    "brand.accent": "#E63946FF",
+    "brand.onAccent": "#FFFFFFFF",
+    "brand.onPrimary": "#FFFFFFFF",
+    "brand.primary": "#0B1F3AFF"
+   }
+  },
+  {
+   "name": "pack-sports-kinetic-segment-opener",
+   "source": "manifest:../../../resources/graphics-packs/sports-kinetic/templates/segment-opener.json",
+   "fields": {},
+   "brand": {
+    "brand.accent": "#FFC72CFF",
+    "brand.onPrimary": "#FFFFFFFF",
+    "brand.primary": "#14171CFF"
+   }
+  },
+  {
+   "name": "pack-sports-kinetic-question-sidebar",
+   "source": "manifest:../../../resources/graphics-packs/sports-kinetic/templates/question-sidebar.json",
+   "fields": {},
+   "brand": {
+    "brand.accent": "#FFC72CFF",
+    "brand.onPrimary": "#FFFFFFFF",
+    "brand.primary": "#14171CFF"
+   }
+  },
+  {
+   "name": "pack-sports-kinetic-bulletin-sidebar",
+   "source": "manifest:../../../resources/graphics-packs/sports-kinetic/templates/bulletin-sidebar.json",
+   "fields": {},
+   "brand": {
+    "brand.accent": "#FFC72CFF",
+    "brand.onPrimary": "#FFFFFFFF",
+    "brand.primary": "#14171CFF"
+   },
+   "atlas": true
+  },
+  {
+   "name": "pack-sports-kinetic-qa-question",
+   "source": "manifest:../../../resources/graphics-packs/sports-kinetic/templates/qa-question.json",
+   "fields": {},
+   "brand": {
+    "brand.accent": "#FFC72CFF",
+    "brand.onPrimary": "#FFFFFFFF",
+    "brand.primary": "#14171CFF"
+   }
+  },
+  {
+   "name": "pack-studio-hour-segment-opener",
+   "source": "manifest:../../../resources/graphics-packs/studio-hour/templates/segment-opener.json",
+   "fields": {},
+   "brand": {
+    "brand.accent": "#2F8CFFFF",
+    "brand.onSecondary": "#0C1626FF",
+    "brand.primary": "#0C1626FF",
+    "brand.secondary": "#F5F7FAFF"
+   }
+  },
+  {
+   "name": "pack-studio-hour-question-sidebar",
+   "source": "manifest:../../../resources/graphics-packs/studio-hour/templates/question-sidebar.json",
+   "fields": {},
+   "brand": {
+    "brand.onPrimary": "#FFFFFFFF",
+    "brand.onSecondary": "#0C1626FF",
+    "brand.primary": "#0C1626FF",
+    "brand.secondary": "#F5F7FAFF"
+   }
+  },
+  {
+   "name": "pack-studio-hour-bulletin-sidebar",
+   "source": "manifest:../../../resources/graphics-packs/studio-hour/templates/bulletin-sidebar.json",
+   "fields": {},
+   "brand": {
+    "brand.onPrimary": "#FFFFFFFF",
+    "brand.onSecondary": "#0C1626FF",
+    "brand.primary": "#0C1626FF",
+    "brand.secondary": "#F5F7FAFF"
+   },
+   "atlas": true
+  },
+  {
+   "name": "pack-talk-studio-segment-opener",
+   "source": "manifest:../../../resources/graphics-packs/talk-studio/templates/segment-opener.json",
+   "fields": {},
+   "brand": {
+    "brand.accent": "#FFD166FF",
+    "brand.onPrimary": "#FFFFFFFF",
+    "brand.primary": "#1E1B2EFF",
+    "brand.secondary": "#FF6F59FF"
+   }
+  },
+  {
+   "name": "pack-talk-studio-question-sidebar",
+   "source": "manifest:../../../resources/graphics-packs/talk-studio/templates/question-sidebar.json",
+   "fields": {},
+   "brand": {
+    "brand.accent": "#FFD166FF",
+    "brand.onPrimary": "#FFFFFFFF",
+    "brand.primary": "#1E1B2EFF"
+   }
+  },
+  {
+   "name": "pack-talk-studio-bulletin-sidebar",
+   "source": "manifest:../../../resources/graphics-packs/talk-studio/templates/bulletin-sidebar.json",
+   "fields": {},
+   "brand": {
+    "brand.accent": "#FFD166FF",
+    "brand.onPrimary": "#FFFFFFFF",
+    "brand.primary": "#1E1B2EFF"
+   },
+   "atlas": true
+  },
+  {
+   "name": "pack-talk-studio-qa-question",
+   "source": "manifest:../../../resources/graphics-packs/talk-studio/templates/qa-question.json",
+   "fields": {},
+   "brand": {
+    "brand.accent": "#FFD166FF",
+    "brand.onPrimary": "#FFFFFFFF",
+    "brand.primary": "#1E1B2EFF"
+   }
+  },
+  {
+   "name": "pack-worship-grace-segment-opener",
+   "source": "manifest:../../../resources/graphics-packs/worship-grace/templates/segment-opener.json",
+   "fields": {},
+   "brand": {
+    "brand.onSecondary": "#2B1A12FF",
+    "brand.secondary": "#F3E6D3FF"
+   }
+  },
+  {
+   "name": "pack-worship-grace-question-sidebar",
+   "source": "manifest:../../../resources/graphics-packs/worship-grace/templates/question-sidebar.json",
+   "fields": {},
+   "brand": {
+    "brand.onSecondary": "#2B1A12FF",
+    "brand.secondary": "#F3E6D3FF"
+   }
+  },
+  {
+   "name": "pack-worship-grace-bulletin-sidebar",
+   "source": "manifest:../../../resources/graphics-packs/worship-grace/templates/bulletin-sidebar.json",
+   "fields": {},
+   "brand": {
+    "brand.onSecondary": "#2B1A12FF",
+    "brand.secondary": "#F3E6D3FF"
+   },
+   "atlas": true
+  },
+  {
+   "name": "pack-worship-grace-qa-question",
+   "source": "manifest:../../../resources/graphics-packs/worship-grace/templates/qa-question.json",
+   "fields": {},
+   "brand": {
+    "brand.onSecondary": "#2B1A12FF",
+    "brand.secondary": "#F3E6D3FF"
+   }
+  }
+ ]
+}

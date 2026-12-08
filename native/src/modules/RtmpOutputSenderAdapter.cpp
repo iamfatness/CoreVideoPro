@@ -40,12 +40,21 @@
 #include <utility>
 #include <vector>
 
+#include "modules/HlsTlsPolicy.h"
+
+#if !defined(_WIN32)
+#include "modules/PosixExecutableLocator.h"
+#include "modules/PosixChildProcess.h"
+#include "modules/PosixFfmpegEncoderProbe.h"
+#endif
+
 #if !COREVIDEO_STUB && COREVIDEO_ENABLE_DEV_ADAPTERS && COREVIDEO_WITH_RTMP_OUTPUT
 #if defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #else
 #include <fcntl.h>
+#include <poll.h>
 #include <signal.h>
 #include <spawn.h>
 #include <sys/wait.h>
@@ -265,6 +274,22 @@ bool hasRtmpHostAndPath(const std::string& url) {
   return true;
 }
 
+#if !defined(_WIN32)
+// macOS's system root certificates as PEM (Linux distributions differ; a
+// missing file leaves rtmps on ffmpeg's default and is visible in the args log).
+constexpr const char* kSystemTlsCaBundle = "/etc/ssl/cert.pem";
+#endif
+
+// The CA bundle an rtmps:// or https HLS upload verifies against: macOS's roots
+// when present. Windows: none, so nothing here changes a Windows argument
+// string, and an https HLS sender there reports "unverified".
+std::string systemTlsCaBundle() {
+#if !defined(_WIN32)
+  if (std::filesystem::exists(kSystemTlsCaBundle)) return kSystemTlsCaBundle;
+#endif
+  return {};
+}
+
 std::string validateRtmpSettings(const OutputDestinationSettings& settings) {
   const std::string protocol = lowercaseAscii(settings.protocol);
   if (protocol != "rtmp" && protocol != "rtmps") {
@@ -403,16 +428,19 @@ std::filesystem::path currentExecutableDirectory() {
     buffer.resize(buffer.size() * 2);
   }
 #else
-  return {};
+  return posix_exec::currentExecutableDirectory();
 #endif
 }
 
 std::string resolveFfmpegExecutable(const std::string& configuredBinDirectory) {
-#if defined(_WIN32)
-  constexpr const char* executableName = "ffmpeg.exe";
+#if !defined(_WIN32)
+  // One POSIX order for the sender and ingest; the bundled copy beside the
+  // core beats PATH and Homebrew (PosixExecutableLocator.h, resolveFfmpeg).
+  posix_exec::FfmpegSearch search;
+  search.configuredDirectory = configuredBinDirectory;
+  return posix_exec::resolveFfmpeg(search);
 #else
-  constexpr const char* executableName = "ffmpeg";
-#endif
+  constexpr const char* executableName = "ffmpeg.exe";
   std::vector<std::filesystem::path> candidates;
   if (!configuredBinDirectory.empty()) {
     candidates.emplace_back(std::filesystem::path(configuredBinDirectory) / executableName);
@@ -434,24 +462,12 @@ std::string resolveFfmpegExecutable(const std::string& configuredBinDirectory) {
       return candidate.string();
     }
   }
-#if defined(_WIN32)
   char resolved[MAX_PATH] = {};
   if (SearchPathA(nullptr, executableName, nullptr, MAX_PATH, resolved, nullptr) > 0) {
     return resolved;
   }
-#else
-  if (const char* pathEnv = std::getenv("PATH"); pathEnv && *pathEnv) {
-    std::stringstream pathStream(pathEnv);
-    std::string entry;
-    while (std::getline(pathStream, entry, ':')) {
-      const auto candidate = std::filesystem::path(entry) / executableName;
-      if (fileExists(candidate)) {
-        return candidate.string();
-      }
-    }
-  }
-#endif
   return {};
+#endif
 }
 
 RuntimeProbe probeFfmpegRuntime(const std::string& configuredBinDirectory) {
@@ -601,10 +617,9 @@ bool ffmpegEncoderIsAvailable(const std::string& executable, const std::string& 
   CloseHandle(processInfo.hProcess);
   return waitResult == WAIT_OBJECT_0 && exitCode == 0;
 #else
-  // Release packaging on non-Windows supplies the documented software encoders.
-  (void)executable;
-  (void)encoderName;
-  return true;
+  // Same trial encode as Windows, through the child guard with the same 5 s
+  // budget (PosixFfmpegEncoderProbe.h). It used to answer true for everything.
+  return posixFfmpegEncoderIsAvailable(executable, encoderName);
 #endif
 }
 
@@ -614,13 +629,11 @@ std::string selectFfmpegVideoEncoder(
     const std::string& encoderMode) {
   const auto normalizedCodec = normalizeVideoCodec(codec);
   const auto normalizedMode = normalizeEncoderMode(encoderMode);
-  const auto candidates = encoderCandidatesFor(normalizedCodec, normalizedMode);
-  for (const auto& candidate : candidates) {
-    if (ffmpegEncoderIsAvailable(executable, candidate)) {
-      return candidate;
-    }
-  }
-  return candidates.empty() ? preferredEncoderFor(normalizedCodec, normalizedMode) : candidates.front();
+  return chooseEncoderCandidate(encoderCandidatesFor(normalizedCodec, normalizedMode),
+                                preferredEncoderFor(normalizedCodec, normalizedMode),
+                                [&](const std::string& candidate) {
+                                  return ffmpegEncoderIsAvailable(executable, candidate);
+                                });
 }
 
 class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestAccess {
@@ -639,14 +652,12 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
 
   void submitEncodedAudio(const ProgramAacPacket& packet) override {
     if (!useSharedAac_ || !useGpuDirect_ || packet.adts.empty()) return;
-#if defined(_WIN32)
     if (unifiedTsInput_) {
       enqueueTransportAudio(packet);
       sender_.audioFramesSent = audioFramesWritten_.load();
       sender_.audioBytesSent = audioBytesWritten_.load();
       return;
     }
-#endif
     if (!firstBitstreamToFfmpeg_.load(std::memory_order_acquire)) return;
     // The independent audio worker reaches the stream mux about three 1024-
     // sample AAC units behind the first exported Program video frame. Trim
@@ -736,6 +747,7 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
     if (!wantsRtmp) {
       stopFfmpegProcess();
       videoFramePacer_.reset();
+      programCadence_.reset();
       // THE ONE UNFLOORED ROUTE, AND THE INVARIANT IT RESTS ON (round 2, item 4).
       // Stream off drops the streak AND the floor, which is right: switching a
       // destination off and on again is the operator re-arming it. It is safe
@@ -814,7 +826,8 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
     const bool ffmpegBinDirectoryChanged = configuredFfmpegBinDirectory_ != settings->ffmpegBinDirectory;
     const std::string requestedEndpoint = protocol_.isSrt
                                               ? buildSrtUrl(srtEndpointConfigFrom(*settings)).url
-                                              : protocol_.isHls ? settings->url : buildRtmpEndpoint(*settings);
+                                              : protocol_.isHls ? normalizeHlsPlaylistUrl(settings->url)
+                                                                : buildRtmpEndpoint(*settings);
     // THE ONE RE-EVALUATION TRIGGER for a latched configuration refusal. This
     // block re-applies desired state on EVERY tick (the repeating sync channel),
     // so the latch is cleared only when an input the verdict actually depends on
@@ -926,13 +939,9 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
     // construction - see that header - so only the streak lengths are rate
     // dependent, not the thresholds.
     //
-    // observeStreamBackpressure() (and discardBacklogToNextKeyframe() beneath
-    // it) live inside the #if defined(_WIN32) bitstream-queue block, because
-    // the queue itself is Windows-only - guard the call here too, or a POSIX
-    // build with COREVIDEO_WITH_RTMP_OUTPUT=ON fails to compile.
-#if defined(_WIN32)
+    // Phase 4 O4c: the bitstream queue, its writer and this observation run on
+    // every platform (they used to be Windows-only).
     observeStreamBackpressure(elapsedMs);
-#endif
 
     // Skip BEFORE ensureFfmpegProcess: that call pins FFmpeg's -s geometry from
     // this frame, so letting a preview-sized frame through here is what
@@ -970,7 +979,24 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
     // 4K input pipe (the 2026-07-14 live freeze reproduced at 42 frames/0.84 s).
     activeStage_.store("audio-enqueue", std::memory_order_relaxed);
     writeAudioToFfmpeg();
-    if (!videoFramePacer_.shouldWrite(elapsedMs, configuredFps_)) {
+    // When the encoder stamps the Program tick (GPU-direct on the Program
+    // clock), the tick grid picks the pictures - below the Program rate one per
+    // destination period, at it every new tick. Otherwise (the raw path, a
+    // frame with no Program tick, an encoder timed by the destination fps) the
+    // wall pacer. See chooseStreamVideoPacing.
+    const int tickRate = streamTickRate();
+    const bool useTickGrid =
+        chooseStreamVideoPacing(useGpuDirect_, tickRate, configuredFps_, frame->programTick > 0) ==
+        StreamVideoPacing::ProgramTicks;
+    const bool due = useTickGrid
+        ? programCadence_.shouldEncode(programClockTick(*frame), tickRate, configuredFps_)
+        : videoFramePacer_.shouldWrite(elapsedMs, configuredFps_);
+    if (!due) {
+      // Count wall-pacer refusals only: a new picture the wall pacer turned
+      // away. The tick grid's refusals are a repeated tick (no new picture) or
+      // the intended one-per-period decimation below the Program rate, so they
+      // are not lost pictures.
+      if (!useTickGrid) ++sender_.framesPacerRejected;
       sender_.status = hasWrittenVideo_ ? "live" : "starting";
       sender_.warning.clear();
       sender_.runtimeDetail = runtimeDetail_;
@@ -987,7 +1013,7 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
     // Buffered frames carry their exact delivery deadline; record where the
     // delivery grid sits relative to frame numbers (#538 slot clock).
     if (frame->deliverySequence > 0)
-      slotClock_.observe(frame->frameNumber, frame->timelineTimestamp100ns, (std::max)(1, configuredFps_));
+      slotClock_.observe(frame->frameNumber, frame->timelineTimestamp100ns, streamTickRate());
     const bool videoWriteOk =
         useGpuDirect_ ? submitFrameToGpuEncoder(*frame) : writeFrameToFfmpeg(*frame);
     if (!videoWriteOk) {
@@ -995,10 +1021,8 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
       ++sender_.retryCount;
       bool queueOverflow = false;
       bool invalidTiming = false;
-#if defined(_WIN32)
       queueOverflow = useGpuDirect_ && bitstreamFailure_.reason() == BitstreamFailure::QueueOverflow;
       invalidTiming = useGpuDirect_ && bitstreamFailure_.reason() == BitstreamFailure::InvalidTiming;
-#endif
       const auto genericFailure = invalidTiming
           ? std::string("Hardware encoder returned missing or non-monotonic packet timestamps.")
           : queueOverflow
@@ -1015,7 +1039,6 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
       } else if (sender_.lastResultCode != "ffmpeg-exited") {
         sender_.lastResultCode = "ffmpeg-write-failed";
       }
-      const auto proofStatus = sender_.lastResultCode;
       // #597: climb the ladder. This is the site the incident hammered — a
       // queue overflow, a 1 s wait, a rebuild, one accepted frame, and round
       // again at 2.5–3.5 s. The streak now survives that one frame.
@@ -1031,10 +1054,22 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
       stopFfmpegProcess();
       // Carry FFmpeg's own reason. Without it this sentence is undiagnosable and
       // reads to an operator as a credential problem (2026-09-12).
-      const auto detailedFailure = describeFfmpegSenderFailure(genericFailure, ffmpegStderrTail());
+      const auto stderrTail = ffmpegStderrTail();
+      const auto detailedFailure = describeFfmpegSenderFailure(genericFailure, stderrTail);
       sender_.warning = detailedFailure;
+      // A refused https certificate (security review item 1): its own code and
+      // a plain sentence; ffmpeg's raw (redacted) words go to the log only. The
+      // code is NOT terminal, so this rides the same retry ladder as above.
+      if (protocol_.isHls && hlsTlsVerification_ != HlsTlsVerification::NotApplicable) {
+        const auto tlsFailure = classifyHlsTlsFailure(stderrTail);
+        if (tlsFailure != HlsTlsFailure::None) {
+          ::corevideo::core::nativeLogf("[hls] certificate refused: %s\n", detailedFailure.c_str());
+          sender_.lastResultCode = kHlsTlsVerificationFailedCode;
+          sender_.warning = hlsTlsFailureSentence(tlsFailure);
+        }
+      }
       sender_.lastError = sender_.warning;
-      appendSendProof(frame, proofStatus);
+      appendSendProof(frame, sender_.lastResultCode);
       return snapshot();
     }
 
@@ -1113,6 +1148,7 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
     sender_.lastResultCode = "recovered";
     sender_.lastError.clear();
     sender_.framesSent = sender_.audioFramesSent = 0;
+    sender_.framesPacerRejected = 0;
     sender_.bytesSent = sender_.audioBytesSent = 0;
     stdinBytesWritten_.store(0, std::memory_order_relaxed);
     return snapshot();
@@ -1139,8 +1175,11 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
   // TEST-ONLY (see IBitstreamQueueTestAccess for the structural guard).
   // #597 Lever B seam: pushes straight onto bitstreamQueue_ so discard
   // correctness can be exercised with no hardware encoder.
+  void setGpuVideoEncoderFactoryForTest(std::function<std::unique_ptr<GpuVideoEncoder>()> factory) override {
+    gpuEncoderFactory_ = std::move(factory);
+  }
+
   void enqueueBitstreamChunkForTest(std::size_t bytes, bool keyframe) override {
-#if defined(_WIN32)
     GpuEncodedChunk metadata;
     metadata.keyframe = keyframe;
     std::lock_guard<std::mutex> lock(bitstreamQueueMutex_);
@@ -1148,10 +1187,6 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
         QueuedBitstream{std::vector<uint8_t>(bytes, 0), metadata, std::chrono::steady_clock::now()});
     bitstreamQueuedBytes_ += bytes;
     republishQueueTelemetryLocked();
-#else
-    (void)bytes;
-    (void)keyframe;
-#endif
   }
 
   // TEST-ONLY (see IBitstreamQueueTestAccess for the structural guard).
@@ -1163,7 +1198,6 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
   // for exactly the duration of the call and puts it back - it must never
   // leave a stopped sender looking started.
   void offerBitstreamChunkForTest(std::size_t bytes, bool keyframe) override {
-#if defined(_WIN32)
     std::vector<uint8_t> payload(bytes, 0);
     GpuEncodedChunk chunk;
     chunk.data = payload.data();
@@ -1172,10 +1206,6 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
     const bool previousStop = bitstreamWriterStop_.exchange(false);
     enqueueBitstream(chunk);
     bitstreamWriterStop_.store(previousStop);
-#else
-    (void)bytes;
-    (void)keyframe;
-#endif
   }
 
   // TEST-ONLY (see IBitstreamQueueTestAccess for the structural guard).
@@ -1184,15 +1214,11 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
   // of three, and none of them go through the setBackpressureObservationForTest
   // override.
   BitstreamQueueSnapshotForTest bitstreamQueueSnapshotForTest() const override {
-#if defined(_WIN32)
     return BitstreamQueueSnapshotForTest{
         static_cast<std::size_t>(bitstreamQueuedChunks_.load(std::memory_order_relaxed)),
         bitstreamQueueHasKeyframe_.load(std::memory_order_relaxed), bitstreamBufferedMs(),
         bitstreamFailure_.failed() &&
             bitstreamFailure_.reason() == BitstreamFailure::QueueOverflow};
-#else
-    return BitstreamQueueSnapshotForTest{};
-#endif
   }
 
   void interrupt(const std::string& destination) override {
@@ -1208,9 +1234,10 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
       }
     }
 #else
-    if (ffmpegPid_ > 0) {
-      ::kill(ffmpegPid_, SIGTERM);
-    }
+    // The whole group: the guard forwards too, but a group signal reaches the
+    // ffmpeg directly even if the guard is wedged.
+    std::lock_guard<std::mutex> lock(ffmpegPidMutex_);
+    posix_child::signalGroup(ffmpegPid_, SIGTERM);
 #endif
   }
 
@@ -1576,6 +1603,11 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
     config.h264Profile = compatibility.videoCodec == "h264" ? configuredH264Profile_ : "auto";
     config.bFrames = configuredBFrames_;
     config.endpoint = configuredEndpoint_;
+    // The bundled ffmpeg's static OpenSSL has no default trust store, so an
+    // rtmps:// stream would accept any certificate. macOS ships its roots here.
+    config.tlsCaFile = systemTlsCaBundle();
+    // https HLS: decided once per start in resolveHlsTlsVerification().
+    config.hlsTlsVerify = hlsTlsVerification_ == HlsTlsVerification::Verified;
     if (protocol_.container == "flv") {
       if (const char* tap = std::getenv("COREVIDEO_QA_RTMP_TAP_PATH")) {
         const std::string path(tap);
@@ -1592,9 +1624,10 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
     config.audioSampleRate = activeAudioPresent_ ? activeAudioSampleRate_ : 48000;
     config.audioBitrateKbps = configuredAudioBitrateKbps_;
     config.audioBitstreamInput = useGpuDirect_ && useSharedAac_ && config.hasAudio;
-#if defined(_WIN32)
+    // Every platform (Phase 4 O5): with the unified TS the AAC rides pipe:0 and
+    // FFmpeg must get NO second input. (Left Windows-only, POSIX declared
+    // `-f aac -i pipe:0` beside the TS and FFmpeg split stdin between the two.)
     config.audioInTransportStream = unifiedTsInput_;
-#endif
     config.audioSampleFormat = "f32le";
     config.audioInput = audioInput;
     config.container = protocol_.container;
@@ -1664,7 +1697,54 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
     return false;
   }
 
+  // C15 Task 8: does this start verify an https HLS origin's certificate?
+  // Verified only when the launched ffmpeg's hls muxer lists tls_verify and
+  // ca_file (the pinned macOS patch) and there is a bundle to verify against;
+  // otherwise the stream starts exactly as before and says "unverified". Runs on
+  // the sender's writer thread at start, never per frame. The muxer help is read
+  // ONCE per ffmpeg executable (path + size + mtime), only for an https HLS
+  // sender, and only where a bundle exists (never on Windows).
+  void resolveHlsTlsVerification() {
+    hlsTlsVerification_ = HlsTlsVerification::NotApplicable;
+    sender_.tlsVerification.clear();
+    if (!protocol_.isHls) return;
+    const auto bundle = systemTlsCaBundle();
+    bool muxerForwards = false;
+#if !defined(_WIN32)
+    if (!bundle.empty() && configuredEndpoint_.rfind("https://", 0) == 0 && !ffmpegExecutable_.empty()) {
+      std::string identity = ffmpegExecutable_;
+      std::error_code error;
+      const auto size = std::filesystem::file_size(ffmpegExecutable_, error);
+      const auto mtime = std::filesystem::last_write_time(ffmpegExecutable_, error);
+      identity += "|" + std::to_string(error ? 0ULL : static_cast<unsigned long long>(size)) + "|" +
+                  std::to_string(error ? 0LL : static_cast<long long>(mtime.time_since_epoch().count()));
+      if (identity != hlsMuxerProbedIdentity_) {
+        const auto help = posixFfmpegMuxerHelp(ffmpegExecutable_, "hls");
+        hlsMuxerForwardsTls_ = help && hlsMuxerForwardsTlsOptions(*help);
+        // A failed read is not remembered: the next start asks again.
+        hlsMuxerProbedIdentity_ = help ? identity : std::string();
+        ::corevideo::core::nativeLogf("[hls] muxer tls options %s in %s\n",
+                                     help ? (hlsMuxerForwardsTls_ ? "present" : "absent") : "unreadable",
+                                     ffmpegExecutable_.c_str());
+      }
+      muxerForwards = hlsMuxerForwardsTls_;
+    }
+#endif
+    hlsTlsVerification_ = hlsTlsVerification(configuredEndpoint_, bundle, muxerForwards);
+    // Published only once ffmpeg launched with these arguments (both launch
+    // sites call publishHlsTlsVerification), never for a refused start.
+  }
+
+  void publishHlsTlsVerification() {
+    sender_.tlsVerification = publishedHlsTlsVerification(hlsTlsVerification_, ffmpegRunning_);
+  }
+
   bool startFfmpegProcess(int width, int height, const std::string& videoInputPixelFormat) {
+    // Phase 4 O4e: this start has not decided a path yet. A start refused
+    // before the decision below (FFmpeg missing, a stop still pending, a codec
+    // admission refusal) must not keep showing the PREVIOUS start's path.
+    sender_.encodePath.reset();
+    resolveHlsTlsVerification();
     startRefusedInadmissible_ = false;
     firstBitstreamToFfmpeg_.store(false, std::memory_order_release);
     muxVideoPayloadBytes_.store(0, std::memory_order_relaxed);
@@ -1741,6 +1821,12 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
       ::corevideo::core::nativeLogf("[gpu-encode] path=cpu-fallback reason=%s\n",
                                    gpuEncodePathReason_.c_str());
     }
+    // Phase 4 O4e: publish the path this start TOOK, before admission can
+    // refuse it (a refused start still decided its path, and its reason is the
+    // operator's best clue). A GPU encoder that failed to start has already
+    // cleared useGpuDirect_ and named "encoder-start-failed".
+    sender_.encodePath = OutputSender::EncodePath{
+        useGpuDirect_ ? "gpu-direct" : "cpu-fallback", gpuEncodePathReason_, gpuEncodeSentCodec_};
     {
       StreamStartAdmissionInputs admission;
       admission.requestedCodec = compatibility.requestedVideoCodec;
@@ -1765,9 +1851,9 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
     }
     audioStartupSamplesToSkip_ = corevideo::core::gpuStreamAudioStartupSkipSamples(
         useGpuDirect_, configuredProgramBufferFrames_, activeAudioSampleRate_, activeAudioChannels_);
-#if defined(_WIN32)
     // #538 Slice 8: shared H.264/HEVC + shared AAC travel as one core-stamped
     // TS on stdin. No second pipe, so FFmpeg has exactly one input clock.
+    // Phase 4 O5: every platform (POSIX used to keep a second PCM pipe).
     unifiedTsInput_ = useGpuDirect_ && useSharedAac_ && realAudioEnabledForProcess() &&
                       (gpuEncodeSentCodec_ == "h264" || gpuEncodeSentCodec_ == "hevc");
     muxInputMode_ = unifiedTsInput_ ? "unified-ts"
@@ -1784,6 +1870,7 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
     slotShiftCount_.store(0, std::memory_order_relaxed);
     ::corevideo::core::nativeLogf("[stream-clock] destination=%s mux-input=%s\n", protocol_.destination.c_str(),
                                  muxInputMode_.c_str());
+#if defined(_WIN32)
     SECURITY_ATTRIBUTES securityAttributes{};
     securityAttributes.nLength = sizeof(securityAttributes);
     securityAttributes.bInheritHandle = TRUE;
@@ -1924,6 +2011,7 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
     }
     CloseHandle(processInfo.hThread);
     ffmpegRunning_ = true;
+    publishHlsTlsVerification();
     if (useGpuDirect_) activateGpuVideoMuxInput();
     sender_.runtimeDetail = "ffmpeg:" + ffmpegExecutable_;
     writeLine("{\"type\":\"ffmpeg-process-start\",\"destination\":" + jsonString(protocol_.destination) + ",\"width\":" + std::to_string(width) +
@@ -1954,7 +2042,9 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
     }
 
     int audioPipe[2] = {-1, -1};
-    if (activeAudioPresent_) {
+    // With the unified TS mux the shared AAC rides stdin: no second pipe.
+    const bool audioPipeNeeded = activeAudioPresent_ && !unifiedTsInput_;
+    if (audioPipeNeeded) {
       if (::pipe(audioPipe) != 0) {
         ::close(videoPipe[0]);
         ::close(videoPipe[1]);
@@ -1967,13 +2057,15 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
       }
     }
 
-    posix_spawn_file_actions_t actions;
-    posix_spawn_file_actions_init(&actions);
-    // Video read end -> child stdin (fd 0); /dev/null -> stdout. stderr goes
-    // to a temp log (published in the start event, Windows parity) — without
-    // it an ingest rejection and a blocked pipe are indistinguishable.
-    posix_spawn_file_actions_adddup2(&actions, videoPipe[0], 0);
-    posix_spawn_file_actions_addopen(&actions, 1, "/dev/null", O_WRONLY, 0);
+    // P1 (mac streaming Phase 2): every descriptor here is close-on-exec, so no
+    // other child the core starts (Zoom engine, plugin host, a sibling sender)
+    // inherits this child's pipe ends; posix_child::spawn hands the child
+    // exactly the descriptors named below.
+    for (int fd : {videoPipe[0], videoPipe[1], audioPipe[0], audioPipe[1]}) {
+      if (fd >= 0) ::fcntl(fd, F_SETFD, FD_CLOEXEC);
+    }
+    // stderr goes to a temp log (published in the start event, Windows parity) -
+    // without it an ingest rejection and a blocked pipe are indistinguishable.
     ffmpegStderrPath_.clear();
     {
       const char* tempDir = ::getenv("TMPDIR");
@@ -1986,18 +2078,14 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
                  ".log";
       ffmpegStderrPath_ = logPath;
     }
-    posix_spawn_file_actions_addopen(&actions, 2, ffmpegStderrPath_.c_str(),
-                                     O_WRONLY | O_CREAT | O_TRUNC, 0644);
     std::string audioInputArg = "pipe:0";
-    if (activeAudioPresent_) {
-      // Audio read end -> child fd 3 (referenced as pipe:3).
-      posix_spawn_file_actions_adddup2(&actions, audioPipe[0], 3);
+    posix_child::SpawnRequest request;
+    request.executable = ffmpegExecutable_;
+    request.stderrPath = ffmpegStderrPath_.string();
+    request.fds.push_back({videoPipe[0], 0});  // video read end -> child stdin
+    if (audioPipeNeeded) {
+      request.fds.push_back({audioPipe[0], 3});  // audio read end -> child fd 3 (pipe:3)
       audioInputArg = "pipe:3";
-    }
-    // Close our write ends in the child.
-    posix_spawn_file_actions_addclose(&actions, videoPipe[1]);
-    if (activeAudioPresent_) {
-      posix_spawn_file_actions_addclose(&actions, audioPipe[1]);
     }
 
     const std::string argString = buildFfmpegArguments(width, height, audioInputArg, videoInputPixelFormat);
@@ -2007,44 +2095,56 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
       static bool s_loggedArgs = false;
       if (!s_loggedArgs) {
         s_loggedArgs = true;
-        ::corevideo::core::nativeLogf("[rtmp] ffmpeg %s\n", argString.c_str());
+        // Never the raw URL: it carries the stream key / SRT passphrase.
+        const std::string logged = redactFfmpegInvocation(argString, configuredEndpoint_, redactedSenderEndpoint(),
+                                                          configuredStreamKey_, configuredPassphrase_,
+                                                          configuredStreamId_);
+        ::corevideo::core::nativeLogf("[rtmp] ffmpeg %s\n", logged.c_str());
       }
     }
-    std::vector<std::string> tokens = tokenizeArguments(argString);
-    std::vector<char*> argv;
-    argv.reserve(tokens.size() + 2);
-    argv.push_back(const_cast<char*>(ffmpegExecutable_.c_str()));
-    for (auto& token : tokens) {
-      argv.push_back(const_cast<char*>(token.c_str()));
-    }
-    argv.push_back(nullptr);
+    request.arguments = tokenizeArguments(argString);
 
-    pid_t pid = 0;
-    const int spawnResult = posix_spawn(&pid, ffmpegExecutable_.c_str(), &actions, nullptr, argv.data(), environ);
-    posix_spawn_file_actions_destroy(&actions);
+    // Through corevideo-child-guard: ffmpeg dies with the core even on SIGKILL,
+    // and leads its own process group so interrupt/stop reach guard and child.
+    const auto spawned = posix_child::spawn(request);
     ::close(videoPipe[0]);
-    if (activeAudioPresent_) {
+    if (audioPipeNeeded) {
       ::close(audioPipe[0]);
     }
-    if (spawnResult != 0) {
+    if (spawned.pid <= 0) {
       ::close(videoPipe[1]);
-      if (activeAudioPresent_) {
+      if (audioPipeNeeded) {
         ::close(audioPipe[1]);
       }
       sender_.status = "failed";
-      sender_.warning = std::string("Failed to start FFmpeg process: ") + std::strerror(spawnResult);
+      sender_.warning = std::string("Failed to start FFmpeg process: ") + std::strerror(spawned.error);
       sender_.destinationHealth = "failed";
       sender_.lastResultCode = "ffmpeg-start-failed";
       sender_.lastError = sender_.warning;
       return false;
     }
+    if (!spawned.guarded) {
+      static bool s_loggedUnguarded = false;
+      if (!s_loggedUnguarded) {
+        s_loggedUnguarded = true;
+        ::corevideo::core::nativeLogf(
+            "[rtmp] corevideo-child-guard not found beside the core: ffmpeg runs unguarded and can outlive a killed core\n");
+      }
+    }
+    const pid_t pid = spawned.pid;
+    ffmpegGuarded_ = spawned.guarded;
+    sender_.childGuarded = spawned.guarded;
 
     // Avoid SIGPIPE killing us when FFmpeg exits; writes return EPIPE instead.
     ::signal(SIGPIPE, SIG_IGN);
     ffmpegStdinFd_ = videoPipe[1];
-    ffmpegAudioFd_ = activeAudioPresent_ ? audioPipe[1] : -1;
-    ffmpegPid_ = pid;
+    ffmpegAudioFd_ = audioPipeNeeded ? audioPipe[1] : -1;
+    {
+      std::lock_guard<std::mutex> lock(ffmpegPidMutex_);
+      ffmpegPid_ = pid;
+    }
     ffmpegRunning_ = true;
+    publishHlsTlsVerification();
     if (useGpuDirect_) activateGpuVideoMuxInput();
     sender_.runtimeDetail = "ffmpeg:" + ffmpegExecutable_;
     writeLine("{\"type\":\"ffmpeg-process-start\",\"destination\":" + jsonString(protocol_.destination) + ",\"width\":" + std::to_string(width) +
@@ -2058,6 +2158,7 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
               ",\"audioSampleRate\":" + std::to_string(activeAudioPresent_ ? activeAudioSampleRate_ : 0) +
               ",\"videoInputPixelFormat\":" + jsonString(videoInputPixelFormat) +
               ",\"ffmpegVideoEncoder\":" + jsonString(selectedFfmpegVideoEncoder_) +
+              ",\"childGuard\":" + std::string(ffmpegGuarded_ ? "true" : "false") +
               ",\"ffmpegStderrPath\":" + jsonString(ffmpegStderrPath_.string()) + "}");
     return true;
 #endif
@@ -2092,7 +2193,9 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
     in.sessionAvailable = probeAllows;
     const bool codecHasGpuEncoder =
         codecHasSupportedHardwareEncoder(normalizeVideoCodec(compatibility.videoCodec)) && probeAllows;
-    const bool frameHasEncoderTexture = !frame.encoderSharedTexture.sharedHandleHex.empty();
+    // Windows: a keyed-mutex handle; macOS: an IOSurface from the Metal ring.
+    const bool frameHasEncoderTexture =
+        !frame.encoderSharedTexture.sharedHandleHex.empty() || frame.encoderSharedTexture.iosurfaceId != 0;
     const char* reason = "cpu-fallback";
     const auto path = chooseStreamEncodePath(in, sentCodec, codecHasGpuEncoder, frameHasEncoderTexture, &reason);
     gpuEncodePathReason_ = reason;
@@ -2124,21 +2227,16 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
     cfg.rateControl = configuredRateControl_;
     cfg.h264Profile = configuredH264Profile_.empty() ? "high" : configuredH264Profile_;
     cfg.codec = gpuEncodeSentCodec_;
-#if defined(_WIN32)
     bitstreamFailure_.reset();
     bitstreamWriterStop_.store(false);
-#endif
+    // Set before start(): the sink may run before it returns.
+    streamTickRate_.store((std::max)(1, cfg.fps), std::memory_order_release);
+    // Every platform (Phase 4 O4c): the encoder callback only ENQUEUES; one
+    // writer thread per FFmpeg run drains the queue through the TS envelope.
+    // POSIX used to write the pipe from the encoder callback itself, so a
+    // wedged FFmpeg blocked the shared encoder for every destination.
     const bool ok = gpuEncoder_->start(cfg, [this](const GpuEncodedChunk& chunk) {
-#if defined(_WIN32)
       enqueueBitstream(chunk);
-#else
-      if (!posixMuxVideoReady_.load(std::memory_order_acquire)) return;
-      if (posixAwaitingFreshKeyframe_.load(std::memory_order_relaxed)) {
-        if (!chunk.keyframe) return;
-        posixAwaitingFreshKeyframe_.store(false, std::memory_order_relaxed);
-      }
-      writeBitstreamToFfmpeg(chunk.data, chunk.size, &chunk);
-#endif
     });
     if (!ok) {
       gpuEncoderFailureDetail_ = gpuEncoder_->lastFailure();
@@ -2148,13 +2246,16 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
       gpuEncoderStartFailed_ = true;
       return false;  // startFfmpegProcess refuses, or logs the cpu-fallback line
     }
+    // One rate for the pictures' PTS, the audio PTS and the frame selection.
+    streamTickRate_.store((std::max)(1, gpuEncoder_->programTickRate(cfg)), std::memory_order_release);
+    programCadence_.reset();
     ::corevideo::core::nativeLogf("[gpu-encode] path=gpu-direct codec=%s %dx%d@%d bitrate=%.1fMbps\n",
                                  cfg.codec.c_str(), width, height, cfg.fps, sender_.bitrateMbps);
     return true;
   }
 
   void activateGpuVideoMuxInput() {
-#if defined(_WIN32)
+    {
     // Discard anything the shared encoder emitted while FFmpeg was opening.
     // The new process must see an IDR with parameter sets as its FIRST video
     // access unit, not a P-frame from another destination's live GOP.
@@ -2166,39 +2267,46 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
       awaitingFreshKeyframe_ = true;
       republishQueueTelemetryLocked();
     }
-#else
-    posixAwaitingFreshKeyframe_.store(true, std::memory_order_relaxed);
-#endif
+    }
     const bool requested = gpuEncoder_ && gpuEncoder_->requestKeyframe();
-#if defined(_WIN32)
+#if !defined(_WIN32)
+    // POSIX: the writer never blocks in write(2). stdin becomes non-blocking and
+    // the writer poll()s it together with a stop pipe, which Stop writes one
+    // byte to (the CancelSynchronousIo contract on Windows).
+    openPosixWriterStopPipe();
+    if (ffmpegStdinFd_ >= 0) {
+      const int flags = ::fcntl(ffmpegStdinFd_, F_GETFL);
+      if (flags >= 0) ::fcntl(ffmpegStdinFd_, F_SETFL, flags | O_NONBLOCK);
+    }
+#endif
     bitstreamWriterExited_.store(false);
     bitstreamWriterThread_ = std::thread([this] { bitstreamWriterLoop(); });
-#else
-    posixMuxVideoReady_.store(true, std::memory_order_release);
-#endif
     ::corevideo::core::nativeLogf("[stream-join] destination=%s fresh-idr requested=%d\n",
                                  protocol_.destination.c_str(), requested ? 1 : 0);
   }
 
   void stopGpuEncoder() {
-#if !defined(_WIN32)
-    posixMuxVideoReady_.store(false, std::memory_order_release);
-#endif
     if (gpuEncoder_) {
       gpuEncoder_->stop();  // joins the encoder thread before we close FFmpeg's stdin
       gpuEncoder_.reset();
     }
-#if defined(_WIN32)
     bitstreamWriterStop_.store(true);
     bitstreamQueueCv_.notify_all();
     if (bitstreamWriterThread_.joinable()) {
+#if defined(_WIN32)
       // Repeat cancellation to cover a write entering after the first cancel.
       while (!bitstreamWriterExited_.load()) {
         CancelSynchronousIo(static_cast<HANDLE>(bitstreamWriterThread_.native_handle()));
         Sleep(1);
       }
+#else
+      wakePosixWriter();  // a writer parked in poll() on a full pipe returns now
+#endif
       bitstreamWriterThread_.join();
     }
+#if !defined(_WIN32)
+    closePosixWriterStopPipe();
+#endif
     std::lock_guard<std::mutex> lock(bitstreamQueueMutex_);
     bitstreamQueue_.clear();
     bitstreamQueuedBytes_ = 0;
@@ -2207,10 +2315,8 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
     republishQueueTelemetryLocked();
     writeTraceNext_ = 0;
     lastWriteTraceLog_ = {};
-#endif
   }
 
-#if defined(_WIN32)
   // Caller must hold bitstreamQueueMutex_.
   void republishQueueTelemetryLocked() {
     bitstreamQueuedChunks_.store(static_cast<std::int64_t>(bitstreamQueue_.size()),
@@ -2298,11 +2404,9 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
     backpressure_ = corevideo::core::StreamBackpressurePolicy{};
     backpressureDiscardedChunks_ = 0;
     overflowDiscardedChunks_.store(0, std::memory_order_relaxed);
-#if defined(_WIN32)
     pipeWriteStartedSteadyMs_.store(0, std::memory_order_relaxed);
     pipeWriteMaxMs_.store(0, std::memory_order_relaxed);
     pipeSlowWriteCount_.store(0, std::memory_order_relaxed);
-#endif
     ++backpressureRunId_;
     sender_.backpressure.reset();
   }
@@ -2375,7 +2479,6 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
     state.bufferedMs = publishedBufferedMs;
     state.queuedChunks = static_cast<std::int64_t>(
         bitstreamQueuedChunks_.load(std::memory_order_relaxed));
-#if defined(_WIN32)
     const auto writeStartedMs = pipeWriteStartedSteadyMs_.load(std::memory_order_relaxed);
     if (writeStartedMs > 0) {
       const auto nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -2384,7 +2487,6 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
     }
     state.maxWriteMs = pipeWriteMaxMs_.load(std::memory_order_relaxed);
     state.slowWriteCount = pipeSlowWriteCount_.load(std::memory_order_relaxed);
-#endif
     state.enteredCount = backpressure_.enteredCount();
     // Per-stream-run, reset alongside backpressure_ on the !wantsRtmp stop
     // path above (see backpressureDiscardedChunks_).
@@ -2573,7 +2675,7 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
   // shift never decreases, so a stall becomes a video PTS gap. Called on the
   // encoder sink thread with bitstreamQueueMutex_ held.
   void applySlotCorrection(GpuEncodedChunk& chunk) {
-    const int fps = (std::max)(1, configuredFps_);
+    const int fps = streamTickRate();
     const int64_t anchorK = anchorK100ns_.load(std::memory_order_acquire);
     const auto k = slotClock_.kFor(chunk.frameNumber);
     if (anchorK == kNoAnchorK || !k || !chunk.timingValid) return;
@@ -2598,10 +2700,10 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
   }
 
   void enqueueTransportAudio(const ProgramAacPacket& packet) {
-    if (const auto k = anchorK100ns(packet, (std::max)(1, configuredFps_)))
+    if (const auto k = anchorK100ns(packet, streamTickRate()))
       anchorK100ns_.store(*k, std::memory_order_release);
     int64_t pts100ns = 0;
-    if (!programAudioPts100ns(packet, (std::max)(1, configuredFps_), pts100ns)) {
+    if (!programAudioPts100ns(packet, streamTickRate(), pts100ns)) {
       transportAudioUnanchored_.fetch_add(1, std::memory_order_relaxed);
       return;
     }
@@ -2617,20 +2719,21 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
   // Write TS bytes carrying `adtsBytes` of AAC payload (0 for tables only).
   // Audio shares the video pipe, so it is excluded from mux video telemetry.
   void writeTransportAudioToFfmpeg(const uint8_t* data, size_t size, size_t adtsBytes) {
-    while (size > 0 && ffmpegRunning_ && ffmpegStdin_) {
+    while (size > 0 && ffmpegRunning_ && ffmpegStdinOpen()) {
       if (bitstreamWriterStop_.load()) return;
-      DWORD written = 0;
-      const DWORD chunk = static_cast<DWORD>((std::min)(size, static_cast<size_t>(1) << 20));
-      if (!WriteFile(ffmpegStdin_, data, chunk, &written, nullptr) || written == 0) {
+      const size_t chunk = (std::min)(size, static_cast<size_t>(1) << 20);
+      const PipeWriteOutcome outcome = writeSomeToFfmpeg(data, chunk);
+      if (outcome.stopped) return;
+      if (outcome.broken || outcome.written == 0) {
         if (bitstreamWriterStop_.load()) return;
         bitstreamFailure_.record(BitstreamFailure::PipeWrite);
-        ::corevideo::core::nativeLogf("[gpu-encode] transport audio WriteFile failed err=%lu\n",
-                                     static_cast<unsigned long>(GetLastError()));
+        ::corevideo::core::nativeLogf("[gpu-encode] transport audio write failed err=%lu\n",
+                                     static_cast<unsigned long>(outcome.error));
         return;
       }
-      data += written;
-      size -= written;
-      stdinBytesWritten_.fetch_add(written, std::memory_order_relaxed);
+      data += outcome.written;
+      size -= outcome.written;
+      stdinBytesWritten_.fetch_add(static_cast<std::int64_t>(outcome.written), std::memory_order_relaxed);
     }
     if (adtsBytes) {
       audioBytesWritten_.fetch_add(static_cast<std::int64_t>(adtsBytes));
@@ -2742,6 +2845,101 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
     }
     bitstreamWriterExited_.store(true);
   }
+
+  // ── Phase 4 O4c: the one platform-specific piece of the bitstream writer ──
+  struct PipeWriteOutcome {
+    size_t written = 0;
+    bool stopped = false;   // Stop was requested; not a failure
+    bool broken = false;    // the pipe is gone (FFmpeg exited / closed stdin)
+    unsigned long error = 0;
+  };
+
+  bool ffmpegStdinOpen() const {
+#if defined(_WIN32)
+    return ffmpegStdin_ != nullptr;
+#else
+    return ffmpegStdinFd_ >= 0;
+#endif
+  }
+
+  // Writes at most `size` bytes (one attempt that may be partial). Windows:
+  // a blocking WriteFile that Stop cancels with CancelSynchronousIo. POSIX:
+  // stdin is non-blocking; poll() it together with the stop pipe, so a wedged
+  // FFmpeg (pipe full, never read) can never hold the writer past Stop.
+  PipeWriteOutcome writeSomeToFfmpeg(const uint8_t* data, size_t size) {
+    PipeWriteOutcome outcome;
+#if defined(_WIN32)
+    DWORD written = 0;
+    const BOOL ok = WriteFile(ffmpegStdin_, data, static_cast<DWORD>(size), &written, nullptr);
+    outcome.written = written;
+    if (!ok) {
+      outcome.error = GetLastError();
+      if (bitstreamWriterStop_.load()) outcome.stopped = true; else outcome.broken = true;
+    }
+    return outcome;
+#else
+    for (;;) {
+      if (bitstreamWriterStop_.load()) {
+        outcome.stopped = true;
+        return outcome;
+      }
+      const ssize_t n = ::write(ffmpegStdinFd_, data, size);
+      if (n > 0) {
+        outcome.written = static_cast<size_t>(n);
+        return outcome;
+      }
+      if (n < 0 && errno == EINTR) continue;
+      if (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK) {
+        outcome.error = static_cast<unsigned long>(errno);
+        outcome.broken = true;   // EPIPE: SIGPIPE is ignored process-wide at spawn
+        return outcome;
+      }
+      // Pipe full: wait for room or for Stop, never in write(2). The stop pipe
+      // wakes a parked writer at once; the 100 ms timeout is the safety net
+      // that re-checks the stop flag, so Stop is bounded even if a wake is
+      // lost (which is why removing only the wake does not fail a test).
+      pollfd fds[2] = {{ffmpegStdinFd_, POLLOUT, 0}, {bitstreamStopPipe_[0], POLLIN, 0}};
+      const int ready = ::poll(fds, bitstreamStopPipe_[0] >= 0 ? 2 : 1, 100);
+      if (ready < 0 && errno != EINTR) {
+        outcome.error = static_cast<unsigned long>(errno);
+        outcome.broken = true;
+        return outcome;
+      }
+      if (ready > 0 && (fds[1].revents & POLLIN)) {
+        outcome.stopped = true;
+        return outcome;
+      }
+      if (ready > 0 && (fds[0].revents & (POLLERR | POLLHUP | POLLNVAL)) && !(fds[0].revents & POLLOUT)) {
+        outcome.error = EPIPE;
+        outcome.broken = true;
+        return outcome;
+      }
+    }
+#endif
+  }
+
+#if !defined(_WIN32)
+  void openPosixWriterStopPipe() {
+    closePosixWriterStopPipe();
+    if (::pipe(bitstreamStopPipe_) == 0) {
+      for (int fd : bitstreamStopPipe_) ::fcntl(fd, F_SETFD, FD_CLOEXEC);
+      ::fcntl(bitstreamStopPipe_[1], F_SETFL, ::fcntl(bitstreamStopPipe_[1], F_GETFL) | O_NONBLOCK);
+    } else {
+      bitstreamStopPipe_[0] = bitstreamStopPipe_[1] = -1;  // the 100 ms poll still sees the stop flag
+    }
+  }
+  void wakePosixWriter() {
+    if (bitstreamStopPipe_[1] >= 0) {
+      const char byte = 1;
+      (void)!::write(bitstreamStopPipe_[1], &byte, 1);
+    }
+  }
+  void closePosixWriterStopPipe() {
+    for (int& fd : bitstreamStopPipe_) {
+      if (fd >= 0) ::close(fd);
+      fd = -1;
+    }
+  }
 #endif
 
   // Write one encoded chunk to FFmpeg's stdin. Windows runs this on its
@@ -2750,12 +2948,11 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
                              const GpuEncodedChunk* metadata = nullptr,
                              std::chrono::steady_clock::time_point enqueuedAt = {}) {
     if (!data || size == 0) return;
-#if defined(_WIN32)
-    if (!ffmpegRunning_ || !ffmpegStdin_) {
+    if (!ffmpegRunning_ || !ffmpegStdinOpen()) {
       if (!firstBitstreamLogged_) {
         firstBitstreamLogged_ = true;
-        ::corevideo::core::nativeLogf("[gpu-encode] bitstream dropped: ffmpegRunning=%d stdin=%p size=%zu\n",
-                                     ffmpegRunning_ ? 1 : 0, (void*)ffmpegStdin_, size);
+        ::corevideo::core::nativeLogf("[gpu-encode] bitstream dropped: ffmpegRunning=%d stdinOpen=%d size=%zu\n",
+                                     ffmpegRunning_ ? 1 : 0, ffmpegStdinOpen() ? 1 : 0, size);
       }
       return;
     }
@@ -2777,14 +2974,12 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
     size_t remaining = size;
     while (remaining > 0) {
       if (bitstreamWriterStop_.load()) return;
-      DWORD written = 0;
-      const DWORD chunk = static_cast<DWORD>((std::min)(remaining, static_cast<size_t>(1) << 20));
+      const size_t chunk = (std::min)(remaining, static_cast<size_t>(1) << 20);
       const auto writeStarted = std::chrono::steady_clock::now();
       pipeWriteStartedSteadyMs_.store(
           std::chrono::duration_cast<std::chrono::milliseconds>(writeStarted.time_since_epoch()).count(),
           std::memory_order_relaxed);
-      const BOOL writeSucceeded = WriteFile(ffmpegStdin_, data, chunk, &written, nullptr);
-      const DWORD writeError = writeSucceeded ? ERROR_SUCCESS : GetLastError();
+      const PipeWriteOutcome outcome = writeSomeToFfmpeg(data, chunk);
       pipeWriteStartedSteadyMs_.store(0, std::memory_order_relaxed);
       const auto writeMs = std::chrono::duration_cast<std::chrono::milliseconds>(
           std::chrono::steady_clock::now() - writeStarted).count();
@@ -2796,7 +2991,7 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
         ::corevideo::core::nativeLogf(
             "[ffmpeg-pipe] video slow-write elapsedMs=%lld requested=%lu written=%lu error=%lu stopping=%d\n",
             static_cast<long long>(writeMs), static_cast<unsigned long>(chunk),
-            static_cast<unsigned long>(written), static_cast<unsigned long>(writeError),
+            static_cast<unsigned long>(outcome.written), static_cast<unsigned long>(outcome.error),
             bitstreamWriterStop_.load() ? 1 : 0);
         const auto now = std::chrono::steady_clock::now();
         if (lastWriteTraceLog_ == std::chrono::steady_clock::time_point{} ||
@@ -2814,16 +3009,17 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
           }
         }
       }
-      if (!writeSucceeded || written == 0) {
+      if (outcome.stopped) return;
+      if (outcome.broken || outcome.written == 0) {
         if (bitstreamWriterStop_.load()) return;
         bitstreamFailure_.record(BitstreamFailure::PipeWrite);
-        ::corevideo::core::nativeLogf("[gpu-encode] bitstream WriteFile failed err=%lu (encoder->ffmpeg pipe broke)\n",
-                                     static_cast<unsigned long>(writeError));
+        ::corevideo::core::nativeLogf("[gpu-encode] bitstream write failed err=%lu (encoder->ffmpeg pipe broke)\n",
+                                     static_cast<unsigned long>(outcome.error));
         return;
       }
-      data += written;
-      remaining -= written;
-      stdinBytesWritten_.fetch_add(written, std::memory_order_relaxed);
+      data += outcome.written;
+      remaining -= outcome.written;
+      stdinBytesWritten_.fetch_add(static_cast<std::int64_t>(outcome.written), std::memory_order_relaxed);
     }
     trace.writeMs = std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::steady_clock::now() - packetWriteStarted).count();
@@ -2832,21 +3028,6 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
       ::corevideo::core::nativeLogf("[gpu-encode] first bitstream write to ffmpeg size=%zu\n", size);
     }
     firstBitstreamToFfmpeg_.store(true, std::memory_order_release);
-#else
-    if (!ffmpegRunning_ || ffmpegStdinFd_ < 0) return;
-    size_t remaining = size;
-    while (remaining > 0) {
-      const ssize_t written = ::write(ffmpegStdinFd_, data, remaining);
-      if (written <= 0) {
-        if (written < 0 && errno == EINTR) continue;
-        return;
-      }
-      data += static_cast<size_t>(written);
-      remaining -= static_cast<size_t>(written);
-      stdinBytesWritten_.fetch_add(written, std::memory_order_relaxed);
-    }
-    firstBitstreamToFfmpeg_.store(true, std::memory_order_release);
-#endif
     // Count only a complete compressed access unit accepted by this muxer's
     // input pipe. The TS wrapper is excluded from video bitrate; network
     // delivery is a separate receiver-side measurement.
@@ -2866,18 +3047,20 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
   // the hardware encoder. A missing texture this tick is not a failure (hold);
   // an unhealthy encoder returns false so the failure path restarts the sender.
   bool submitFrameToGpuEncoder(const ProgramFrame& frame) {
-#if defined(_WIN32)
     if (bitstreamFailure_.failed()) return false;
-#endif
     if (!gpuEncoder_) return false;
     if (!gpuEncoder_->healthy()) return false;
-    if (frame.encoderSharedTexture.sharedHandleHex.empty()) return true;
+    if (frame.encoderSharedTexture.sharedHandleHex.empty() && frame.encoderSharedTexture.iosurfaceId == 0) {
+      return true;
+    }
     GpuVideoEncoderFrame f;
     f.publishedFrameNumber = frame.encoderSharedTexture.publishedFrameNumber;
     f.sharedHandleHex = frame.encoderSharedTexture.sharedHandleHex;
+    f.iosurfaceId = frame.encoderSharedTexture.iosurfaceId;
     f.width = frame.encoderSharedTexture.width;
     f.height = frame.encoderSharedTexture.height;
     f.frameNumber = frame.frameNumber;
+    f.programTick = frame.programTick;
     return gpuEncoder_->submit(f);
   }
 
@@ -2919,21 +3102,25 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
     if (!ffmpegRunning_ || ffmpegStdinFd_ < 0) {
       return false;
     }
-    if (ffmpegPid_ > 0) {
-      int status = 0;
-      const pid_t result = ::waitpid(ffmpegPid_, &status, WNOHANG);
-      if (result == ffmpegPid_) {
-        ffmpegPid_ = 0;
-        sender_.lastResultCode = "ffmpeg-exited";
-        std::string exitDetail = "FFmpeg process exited before accepting program frames.";
-        if (WIFEXITED(status)) {
-          exitDetail = "FFmpeg process exited before accepting program frames. Exit code " + std::to_string(WEXITSTATUS(status)) + ".";
-        } else if (WIFSIGNALED(status)) {
-          exitDetail = "FFmpeg process exited before accepting program frames. Signal " + std::to_string(WTERMSIG(status)) + ".";
-        }
-        sender_.lastError = describeFfmpegSenderFailure(exitDetail, ffmpegStderrTail());
-        return false;  // FFmpeg exited
+    int status = 0;
+    bool exited = false;
+    {
+      std::lock_guard<std::mutex> lock(ffmpegPidMutex_);
+      if (ffmpegPid_ > 0 && ::waitpid(ffmpegPid_, &status, WNOHANG) == ffmpegPid_) {
+        ffmpegPid_ = 0;   // reaped: nothing may signal this pid again
+        exited = true;
       }
+    }
+    if (exited) {
+      sender_.lastResultCode = "ffmpeg-exited";
+      std::string exitDetail = "FFmpeg process exited before accepting program frames.";
+      if (WIFEXITED(status)) {
+        exitDetail = "FFmpeg process exited before accepting program frames. Exit code " + std::to_string(WEXITSTATUS(status)) + ".";
+      } else if (WIFSIGNALED(status)) {
+        exitDetail = "FFmpeg process exited before accepting program frames. Signal " + std::to_string(WTERMSIG(status)) + ".";
+      }
+      sender_.lastError = describeFfmpegSenderFailure(exitDetail, ffmpegStderrTail());
+      return false;  // FFmpeg exited
     }
     const auto& videoBytes = videoFrameBytes(frame);
     // BOUNDARY EVIDENCE (one-shot): ffmpeg is told `-s WxH -pix_fmt <fmt>` and
@@ -3172,9 +3359,11 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
 
   void stopFfmpegProcess() {
     audioStartupPacketsToDrop_ = 3;
+    const auto stopStarted = std::chrono::steady_clock::now();
     // Stop the GPU encoder FIRST: its sink writes FFmpeg's stdin on the encoder
     // thread, so joining it here guarantees no write-after-close on the pipe.
     stopGpuEncoder();
+    const auto encoderStopped = std::chrono::steady_clock::now();
     activeUseGpuDirect_ = false;
     hasWrittenVideo_ = false;
 #if defined(_WIN32)
@@ -3211,35 +3400,51 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
       ::close(ffmpegAudioFd_);
       ffmpegAudioFd_ = -1;
     }
-    if (ffmpegPid_ > 0) {
+    pid_t stopping = 0;
+    {
+      // Detach first: from here interrupt() sees no child, so it can never
+      // signal this pid after the reap below lets the kernel recycle it.
+      std::lock_guard<std::mutex> lock(ffmpegPidMutex_);
+      stopping = ffmpegPid_;
+      ffmpegPid_ = 0;
+    }
+    if (stopping > 0) {
       // Closing the pipes signals EOF; give FFmpeg a brief chance to flush, then
       // terminate and reap. A second child cannot start while the old one lives.
       int status = 0;
       bool reaped = false;
-      for (int attempt = 0; attempt < 50; ++attempt) {
-        const pid_t result = ::waitpid(ffmpegPid_, &status, WNOHANG);
-        if (result == ffmpegPid_ || result < 0) {
+      // A WALL-CLOCK 500 ms, not 50 x usleep(10 ms): on a loaded machine each
+      // sleep overshoots, and the count-based loop stretched this grace to 1.5-2 s
+      // on CI runners (Stop measured 2.7 and 3.3 s against its 2 s contract).
+      const auto eofDeadline = encoderStopped + std::chrono::milliseconds(500);
+      for (;;) {
+        const pid_t result = ::waitpid(stopping, &status, WNOHANG);
+        if (result == stopping || result < 0) {
           reaped = true;
           break;
         }
+        if (std::chrono::steady_clock::now() >= eofDeadline) break;
         ::usleep(10000);
       }
+      const auto eofWaited = std::chrono::steady_clock::now();
       if (!reaped) {
-        ::kill(ffmpegPid_, SIGTERM);
-        for (int attempt = 0; attempt < 50; ++attempt) {
-          const pid_t result = ::waitpid(ffmpegPid_, &status, WNOHANG);
-          if (result == ffmpegPid_ || result < 0) {
-            reaped = true;
-            break;
-          }
-          ::usleep(10000);
-        }
-        if (!reaped) {
-          ::kill(ffmpegPid_, SIGKILL);
-          while (::waitpid(ffmpegPid_, &status, 0) < 0 && errno == EINTR) {}
-        }
+        // SIGTERM then SIGKILL to the PROCESS GROUP (guard + ffmpeg): killing
+        // only the guard would orphan an ffmpeg that ignores SIGTERM.
+        posix_child::stopGroup(stopping, std::chrono::milliseconds(500), &status);
       }
-      ffmpegPid_ = 0;
+      // The Stop contract is 2 s even with a wedged pipe; name where a slow one
+      // went (the by-design floor for a child that ignores EOF and SIGTERM is
+      // ~1.0 s: 0.5 s EOF grace + 0.5 s SIGTERM grace).
+      const auto ms = [](auto a, auto b) {
+        return static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(b - a).count());
+      };
+      const auto done = std::chrono::steady_clock::now();
+      if (ms(stopStarted, done) > 1200) {
+        ::corevideo::core::nativeLogf("[ffmpeg-stop] slow stop %lldms: encoder+writer=%lldms eof-wait=%lldms "
+                                     "group-stop=%lldms reaped-on-eof=%d\n", ms(stopStarted, done),
+                                     ms(stopStarted, encoderStopped), ms(encoderStopped, eofWaited),
+                                     ms(eofWaited, done), reaped ? 1 : 0);
+      }
     }
 #endif
     ffmpegRunning_ = false;
@@ -3322,7 +3527,6 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
             currentMuxInputRate(muxVideoMbps_.load(std::memory_order_relaxed), nowMs, lastWriteMs),
             currentMuxInputRate(muxVideoFps_.load(std::memory_order_relaxed), nowMs, lastWriteMs),
             lastWriteMs > 0 ? (std::max)(int64_t{0}, nowMs - lastWriteMs) : -1};
-#if defined(_WIN32)
         sender.streamClock = OutputSender::StreamClock{
             muxInputMode_,
             streamClockFirstVideoPts_.load(std::memory_order_relaxed),
@@ -3332,7 +3536,6 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
             transportAudioUnanchored_.load(std::memory_order_relaxed),
             appliedSlotsPublished_.load(std::memory_order_relaxed),
             slotShiftCount_.load(std::memory_order_relaxed)};
-#endif
       }
       session.senders.push_back(std::move(sender));
       if (sender_.status == "live" || sender_.status == "warning" || sender_.status == "starting") {
@@ -3347,6 +3550,9 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
   }
 
   FfmpegSenderProtocol protocol_;
+  HlsTlsVerification hlsTlsVerification_ = HlsTlsVerification::NotApplicable;
+  std::string hlsMuxerProbedIdentity_;  // ffmpeg path|size|mtime the help was read from
+  bool hlsMuxerForwardsTls_ = false;
   // Set when the requested codec has no supported hardware encoder here, so the
   // operator is told rather than silently receiving a different codec.
   RuntimeProbe runtimeProbe_;
@@ -3414,11 +3620,11 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
   int activeAudioChannels_ = 0;
   int activeAudioSampleRate_ = 0;
   std::atomic<bool> firstBitstreamToFfmpeg_{false};
-#if !defined(_WIN32)
-  std::atomic<bool> posixMuxVideoReady_{false};
-  std::atomic<bool> posixAwaitingFreshKeyframe_{true};
-#endif
   size_t audioStartupSamplesToSkip_ = 0;
+  // Audio accepted by FFmpeg: the Windows audio pipe writer, and on every
+  // platform the transport-stream AAC the bitstream writer interleaves.
+  std::atomic<int64_t> audioBytesWritten_{0};
+  std::atomic<int64_t> audioFramesWritten_{0};
 #if defined(_WIN32)
   mutable std::mutex ffmpegProcessMutex_;
   HANDLE ffmpegProcess_ = nullptr;
@@ -3432,12 +3638,16 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
   size_t audioQueuedBytes_ = 0;
   std::thread audioWriterThread_;
   bool audioWriterStop_ = true;
-  std::atomic<int64_t> audioBytesWritten_{0};
-  std::atomic<int64_t> audioFramesWritten_{0};
 #else
   int ffmpegStdinFd_ = -1;
   int ffmpegAudioFd_ = -1;
-  pid_t ffmpegPid_ = 0;
+  // Review finding 7: interrupt() runs on another thread. A pid may be
+  // signalled ONLY while it is known unreaped, so every read for kill() and
+  // every successful reap + clear happen under this lock. It is never held
+  // across a sleep: the stop path detaches the pid under it, then reaps.
+  mutable std::mutex ffmpegPidMutex_;
+  pid_t ffmpegPid_ = 0;          // the child guard's pid (= process group) when guarded
+  bool ffmpegGuarded_ = false;
 #endif
   // GPU-direct encode (#521 slice 1). When chosen at process start, the compositor's
   // dedicated keyed-mutex encoder texture is fed to the MF hardware MFT for the sent
@@ -3485,7 +3695,11 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
   bool startRefusedInadmissible_ = false;
   std::string gpuEncoderFailureDetail_;
   bool firstBitstreamLogged_ = false;
-#if defined(_WIN32)
+#if !defined(_WIN32)
+  // Phase 4 O4c: the writer's stop pipe (read end polled with stdin; Stop
+  // writes one byte). Both -1 outside a GPU-direct run.
+  int bitstreamStopPipe_[2] = {-1, -1};
+#endif
   struct PipeWriteTrace {
     int64_t frameNumber = -1;
     int64_t pts100ns = 0;
@@ -3557,7 +3771,6 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
   static constexpr std::size_t kMaxQueuedBytes = 2u << 20;
   // Guarded by bitstreamQueueMutex_ (written only inside enqueueBitstream).
   std::chrono::steady_clock::time_point lastOverflowDiscardLog_{};
-#endif
 
   OutputSender sender_;
   // Written by the destination's bitstream writer; sampled by its async sender
@@ -3573,6 +3786,11 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
   std::atomic<double> muxVideoFps_{0};
   std::atomic<std::int64_t> muxVideoLastWriteMs_{0};
   RtmpVideoFramePacer videoFramePacer_;
+  ProgramCadenceDecimator programCadence_;  // sync() thread
+  // GpuVideoEncoder::programTickRate of the running encoder: read by sync(), the
+  // encoder sink thread and the audio worker.
+  std::atomic<int> streamTickRate_{60};
+  [[nodiscard]] int streamTickRate() const { return streamTickRate_.load(std::memory_order_acquire); }
   std::atomic<bool> hasWrittenVideo_{false};
   std::ofstream sendProof_;
   mutable std::atomic<const char*> activeStage_{"idle"};

@@ -1,0 +1,40 @@
+// Shared by the script tests' stand-in shells: what COREVIDEO_SHELL_PRINT_HELPERS=1 + --corevideo-print-helpers
+// prints in a shipped build (ShippedHelpers.report). Modes: "obeys" runs the planted plug-in host first;
+// "leaks" reports the inherited engine path; "extra" forwards a variable outside the allow-list.
+import Foundation
+func printHelpersStandIn(_ mode: String) {
+    let env = ProcessInfo.processInfo.environment
+    guard env["COREVIDEO_SHELL_PRINT_HELPERS"] != nil, CommandLine.arguments.contains("--corevideo-print-helpers") else { return }
+    let res = Bundle.main.resourcePath ?? "none"
+    if mode == "obeys", let host = env["COREVIDEO_PLUGIN_HOST_PATH"] {
+        let p = Process(); p.executableURL = URL(fileURLWithPath: host); try? p.run(); p.waitUntilExit()
+    }
+    let home = String(cString: getpwuid(getuid())!.pointee.pw_dir)
+    var buffer = [CChar](repeating: 0, count: 1024)
+    _ = confstr(_CS_DARWIN_USER_TEMP_DIR, &buffer, buffer.count)
+    var core: [String: String] = [
+        "PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "HOME": home, "TMPDIR": String(cString: buffer),
+        "USER": env["USER"] ?? "", "LANG": env["LANG"] ?? "",
+        "COREVIDEO_ZOOM_ENGINE_PATH": res + "/corevideo-zoom-engine.app/Contents/MacOS/corevideo-zoom-engine",
+        "COREVIDEO_PLUGIN_HOST_PATH": res + "/corevideo-plugin-host", "COREVIDEO_CHILD_GUARD_PATH": res + "/corevideo-child-guard",
+        "COREVIDEO_FFMPEG_BIN_DIR": res, "COREVIDEO_VST3_SCAN_PATH": "/Library/Audio/Plug-Ins/VST3", "COREVIDEO_ZOOM_JOIN_WAIT_MS": "45000",
+    ]
+    if mode == "leaks" { core["COREVIDEO_ZOOM_ENGINE_PATH"] = env["COREVIDEO_ZOOM_ENGINE_PATH"] ?? "" }
+    if mode == "extra" { core["NDI_RUNTIME_DIR"] = res }
+    print("bundle resources: \(res)")
+    for name in ["core", "zoom-engine", "child-guard", "ffmpeg"] { print("helper \(name): missing: none.") }
+    let host = res + "/corevideo-plugin-host"
+    print(FileManager.default.isExecutableFile(atPath: host) ? "helper plugin-host: \(host)" : "helper plugin-host: missing: none.")
+    for key in core.keys.sorted() { print("core-env \(key)=\(core[key]!)") }
+    print("core-cwd /")
+    print("signature: This copy of CoreVideo Pro is not signed by its developer and will not start its helpers; reinstall CoreVideo Pro. (code H-self--67050)")
+    print("print-helpers: shipped build")
+    exit(0)
+}
+
+// The answer to --corevideo-print-policy (argument only), like ShellBuildPolicy in the real shell.
+func answerPolicyStandIn(_ policy: String) {
+    guard CommandLine.arguments.count == 2, CommandLine.arguments[1] == "--corevideo-print-policy" else { return }
+    print("CoreVideoProShell policy=\(policy) version=9.9.9")
+    exit(0)
+}

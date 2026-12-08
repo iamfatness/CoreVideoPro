@@ -36,6 +36,39 @@ class ZoomActiveSpeakerDirector {
     setExcluded(std::move(excludedParticipantIds));
   }
 
+  void setTiming(std::uint32_t sensitivityMs, std::uint32_t holdMs) {
+    sensitivityMs_ = sensitivityMs;
+    holdMs_ = holdMs;
+  }
+
+  bool holdGuest(std::uint32_t id, std::uint64_t nowMs) {
+    if (!participantAllowed(id) || !participantFrameFresh(id)) return false;
+    heldGuest_ = id;
+    candidateSpeakerId_ = 0;
+    candidateSinceMs_ = 0;
+    promote(id, nowMs);
+    return true;
+  }
+
+  void resumeFollowing() {
+    heldGuest_ = 0;
+    candidateSpeakerId_ = 0;
+    candidateSinceMs_ = 0;
+  }
+
+  void releaseHold(std::uint64_t nowMs) {
+    resumeFollowing();
+    candidateSpeakerId_ = chooseCandidate(rawSpeakerId_);
+    candidateSinceMs_ = nowMs;
+    tick(nowMs);
+  }
+
+  std::uint32_t heldGuest() const { return heldGuest_; }
+  std::uint32_t sensitivityMs() const { return sensitivityMs_; }
+  std::uint32_t holdMs() const { return holdMs_; }
+  std::uint32_t lastSpeakerId() const { return lastSpeakerId_; }
+  std::uint32_t rawSpeakerId() const { return rawSpeakerId_; }
+
   void setExcluded(std::vector<std::uint32_t> excludedParticipantIds) {
     excludedParticipantIds.erase(
         std::remove(excludedParticipantIds.begin(), excludedParticipantIds.end(), 0),
@@ -62,6 +95,7 @@ class ZoomActiveSpeakerDirector {
     roster_ = roster;
     rawSpeakerId_ = rawSpeakerId;
     enforceIncumbent(nowMs);
+    if (heldGuest_) return false;
 
     const auto candidate = chooseCandidate(rawSpeakerId);
     if (directedSpeakerId_ == 0) {
@@ -81,6 +115,7 @@ class ZoomActiveSpeakerDirector {
 
   bool tick(std::uint64_t nowMs) {
     enforceIncumbent(nowMs);
+    if (heldGuest_) return false;
     if (directedSpeakerId_ == 0) {
       return fillVacancy(chooseCandidate(rawSpeakerId_), nowMs);
     }
@@ -97,6 +132,8 @@ class ZoomActiveSpeakerDirector {
   }
 
   void reset() {
+    heldGuest_ = 0;
+    lastSpeakerId_ = 0;
     roster_.clear();
     freshFrameParticipantIds_.clear();
     rawSpeakerId_ = 0;
@@ -190,6 +227,7 @@ class ZoomActiveSpeakerDirector {
   }
 
   void enforceIncumbent(std::uint64_t nowMs) {
+    if (heldGuest_ && !participantAllowed(heldGuest_)) resumeFollowing();
     if (directedSpeakerId_ == 0) {
       directedMissingSinceMs_ = 0;
       return;
@@ -216,6 +254,7 @@ class ZoomActiveSpeakerDirector {
     if (id == 0 || id == directedSpeakerId_) {
       return false;
     }
+    if (directedSpeakerId_) lastSpeakerId_ = directedSpeakerId_;
     directedSpeakerId_ = id;
     directedMissingSinceMs_ = 0;
     candidateSpeakerId_ = 0;
@@ -238,6 +277,8 @@ class ZoomActiveSpeakerDirector {
   std::vector<std::uint32_t> freshFrameParticipantIds_;
   std::vector<std::uint32_t> sourceParticipantIds_;
   bool sourceFilterActive_ = false;
+  std::uint32_t heldGuest_ = 0;
+  std::uint32_t lastSpeakerId_ = 0;
   std::uint32_t rawSpeakerId_ = 0;
   std::uint32_t directedSpeakerId_ = 0;
   std::uint32_t candidateSpeakerId_ = 0;

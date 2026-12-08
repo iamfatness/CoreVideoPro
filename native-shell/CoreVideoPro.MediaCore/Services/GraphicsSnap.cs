@@ -58,6 +58,25 @@ public static class GraphicsSnap
         return Land(placementX + dx + sx, placementY + dy + sy, -3840, 3840, -2160, 2160, 1, guides);
     }
 
+    // Placement stays fixed. A far-edge anchor exposes the near grip, while a centred frame
+    // extends equally to both sides, giving its grip half the movement of the full dimension.
+    public static (double Length, GraphicsGuide? Guide) ResizeFrameEdge(char axis, double length, double anchor,
+        double scale, double gripAtStart, double delta, bool snap)
+    {
+        var near = anchor == 1;
+        var movement = scale * (near ? -1 : 1 - anchor);
+        var guides = new List<GraphicsGuide>(1);
+        var grip = gripAtStart + delta;
+        if (snap) {
+            var safe = axis == 'x' ? (near ? SafeLeft : SafeRight) : (near ? SafeTop : SafeBottom);
+            var centre = axis == 'x' ? CentreX : CentreY;
+            delta += Best(axis, Threshold, guides, (grip, safe, "safe"), (grip, centre, "centre"));
+        }
+        var desired = length + delta / movement;
+        var result = Math.Clamp(Math.Round(desired), 1, 8192);
+        return (result, Math.Abs((result - desired) * movement) <= 0.5 ? guides.FirstOrDefault() : null);
+    }
+
     private static GraphicsSnapResult Land(double x, double y, double minX, double maxX, double minY, double maxY, double scale, IReadOnlyList<GraphicsGuide> guides)
     {
         var cx = Math.Clamp(x, minX, maxX); var cy = Math.Clamp(y, minY, maxY);

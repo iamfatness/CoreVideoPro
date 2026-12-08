@@ -84,4 +84,81 @@ inline void setMonitorRenderStallForTest(MonitorRenderStallFn fn) noexcept {
   monitorRenderStallSlot().store(nullptr, std::memory_order_release);
 }
 
+// ── macOS virtual camera: forced GPU tap preparation failure (Task 7) ──────────
+// Same guarding as above: only an in-process call from native/tests/ arms it.
+// Read ONCE per tap preparation (the first tick after the camera is enabled),
+// never per frame.
+inline std::atomic<bool>& vcamTapPrepFailureFlag() noexcept {
+  static std::atomic<bool> armed{false};
+  return armed;
+}
+[[nodiscard]] inline bool vcamTapPrepFailureArmed() noexcept {
+  return vcamTapPrepFailureFlag().load(std::memory_order_acquire);
+}
+inline void setVcamTapPrepFailureForTest(bool fail) noexcept {
+  vcamTapPrepFailureFlag().store(fail, std::memory_order_release);
+}
+
+// ── macOS virtual camera: GPU tap preparation hook ────────────────────────────
+// Same guarding as above: a plain function pointer, null when disarmed, armed only
+// by an in-process call from native/tests/. Invoked ONCE at the start of each tap
+// preparation (the kernel compile + NV12 buffer allocation), on whichever thread
+// runs that preparation, never per frame. Tests use it to hold the preparation and
+// to record the thread it ran on, which is how
+// `MetalCompositor.VcamTapPreparationRunsOffTheRenderThread` proves the render tick
+// never compiles, allocates or waits for the tap without timing anything. A
+// blocking hook must carry its own hard timeout (see the overlay hook below).
+using VcamTapPrepareHookFn = void (*)();
+
+inline std::atomic<VcamTapPrepareHookFn>& vcamTapPrepareHookSlot() noexcept {
+  static std::atomic<VcamTapPrepareHookFn> slot{nullptr};
+  return slot;
+}
+
+inline void invokeVcamTapPrepareHook() noexcept {
+  if (auto* fn = vcamTapPrepareHookSlot().load(std::memory_order_acquire)) {
+    fn();
+  }
+}
+
+inline void setVcamTapPrepareHookForTest(VcamTapPrepareHookFn fn) noexcept {
+  vcamTapPrepareHookSlot().store(fn, std::memory_order_release);
+}
+
+// ── Overlay raster preparation hook (Metal graphics backend G1) ────────────────
+// Same guarding as above: a plain function pointer, null when disarmed, armed only
+// by an in-process call from native/tests/. Invoked ONCE at the start of every
+// overlay raster preparation (on the preparation worker, never per frame). Tests
+// use it to count preparations and to block the worker, which is how
+// `MetalCompositor.ABlockedOverlayPreparationNeverStallsTheRenderTick` proves the
+// render tick never waits for a raster. A blocking hook must carry its own hard
+// timeout: a seam that can wedge the process it diagnoses is not a diagnostic.
+using OverlayRasterPrepareHookFn = void (*)();
+
+inline std::atomic<OverlayRasterPrepareHookFn>& overlayRasterPrepareHookSlot() noexcept {
+  static std::atomic<OverlayRasterPrepareHookFn> slot{nullptr};
+  return slot;
+}
+
+inline void invokeOverlayRasterPrepareHook() noexcept {
+  if (auto* fn = overlayRasterPrepareHookSlot().load(std::memory_order_acquire)) {
+    fn();
+  }
+}
+
+inline void setOverlayRasterPrepareHookForTest(OverlayRasterPrepareHookFn fn) noexcept {
+  overlayRasterPrepareHookSlot().store(fn, std::memory_order_release);
+}
+
+// Windows Program buffer startup: in-process tests may fail a producer
+// texture allocation by slot. No commands or environment variables arm this.
+using ProgramBufferTextureFaultFn = long (*)(int slot);
+inline std::atomic<ProgramBufferTextureFaultFn>& programBufferTextureFaultSlot() noexcept {
+  static std::atomic<ProgramBufferTextureFaultFn> slot{nullptr};
+  return slot;
+}
+inline void setProgramBufferTextureFaultForTest(ProgramBufferTextureFaultFn fault) noexcept {
+  programBufferTextureFaultSlot().store(fault, std::memory_order_release);
+}
+
 }  // namespace corevideo::compositor

@@ -1,6 +1,6 @@
 // CoreVideo Pro — macOS shell. Composition mirrors the Windows product
 // (ground truth: artifacts/alpha-evidence/soak-*.png + StudioWorkspace.xaml):
-// header with pill tabs under Produce/Setup group labels + Capture/Zoom Live
+// header with pill tabs under the Produce group label + Capture/Zoom Live
 // pills, readiness strip, and the Studio workspace — scene rail (numbered
 // rows, PGM amber / PVW green), PROGRAM + PREVIEW monitors (preview LEFT),
 // show-inputs strip, "Video in room" participant rail — over the transport
@@ -8,8 +8,10 @@
 // status row with the MASTER meter. Palette from App.xaml.
 
 import AppKit
+import Combine
 import IOSurface
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct StudioPanel: ViewModifier {
     func body(content: Content) -> some View {
@@ -20,28 +22,80 @@ struct StudioPanel: ViewModifier {
     }
 }
 
+// Routes Cmd-Q / Dock Quit through the quit guard (QuitGuard.swift). The model
+// registers itself on start(); until then (and in the test/selfcheck harnesses)
+// a quit is immediate.
+final class ShellAppDelegate: NSObject, NSApplicationDelegate {
+    @MainActor static weak var quitHost: AppModel?
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        MainActor.assumeIsolated {
+            guard let host = Self.quitHost else { return .terminateNow }
+            return host.handleQuitRequest()
+        }
+    }
+
+    // Dock click / `reopen` AppleEvent. The main window is single-instance: bring
+    // the existing one forward; only when it has been CLOSED does one get made,
+    // and that one shares the same AppModel (start() is once-per-process).
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        MainActor.assumeIsolated {
+            switch MainWindowTracker.reopenAction(otherWindowsVisible: flag) {
+            case .broughtForward: return false
+            case .openedMain: return false
+            case .letSwiftUIOpenMain: return true
+            }
+        }
+    }
+}
+
 @main
 struct ShellApp: App {
+    @NSApplicationDelegateAdaptor(ShellAppDelegate.self) private var appDelegate
     @StateObject private var model = AppModel()
 
     init() {
         setvbuf(stdout, nil, _IOLBF, 0)
+        // `--corevideo-print-policy`: what this shell was built as, then exit (ShellBuildPolicy.swift).
+        ShellBuildPolicy.answerAndExitIfAsked()
+        // A shipped build refuses every harness that needs the source checkout, before it reads or
+        // writes anything (RepositoryHarness.swift). Developer and CI builds: a no-op.
+        RepositoryHarness.refuseInReleaseBuild()
+        // Isolated processes: in-memory Keychain/defaults, no window restoration (StateRoot.swift).
+        IsolatedServices.applyAtLaunch()
+        // The team the signature checks need, computed off the main thread (HelperSignature.swift).
+        HelperSignature.warmTeamInBackground()
+        // A shipped build that ignored a mode variable or a LAN variable says so once.
+        for line in ShellEnvironment.currentIgnoredLines { ShellLog.write(line) }
+        if let notice = ShellEnvironment.currentLanNotice { ShellLog.write("control: " + notice) }
+        // Headless: print where every helper resolves and the core's environment, then exit
+        // (COREVIDEO_SHELL_PRINT_HELPERS; the release verify runs it with hostile values).
+        ShippedHelpers.printAndExit()
         // Redaction self-check harness (there is no XCTest target in this SPM
         // package): seeds every secret shape the product handles, exports a REAL
         // support bundle to a temp dir and greps it. Runs before any UI.
         //   COREVIDEO_SHELL_SELFCHECK=1 .build/release/CoreVideoProShell
-        if ProcessInfo.processInfo.environment["COREVIDEO_SHELL_TESTS"] != nil {
+        if ShellEnvironment.current["COREVIDEO_SHELL_TESTS"] != nil {
             ShellTests.runAndExit()
         }
-        if ProcessInfo.processInfo.environment["COREVIDEO_SHELL_SELFCHECK"] != nil {
+        if ShellEnvironment.current["COREVIDEO_SHELL_SELFCHECK"] != nil {
             DiagnosticsSelfCheck.runAndExit()
         }
         // Headless bundle export for the case the UI is what's broken.
         if let destination =
-            ProcessInfo.processInfo.environment["COREVIDEO_SHELL_EXPORT_BUNDLE"] {
+            ShellEnvironment.current["COREVIDEO_SHELL_EXPORT_BUNDLE"] {
             DiagnosticsSelfCheck.exportHeadlessAndExit(destination: destination)
         }
         DesignFonts.register()
+        if let dir = ShellEnvironment.current["COREVIDEO_SHELL_FOOTER_SNAPSHOT"] {
+            MainActor.assumeIsolated { FooterSnapshotHarness.runAndExit(dir: dir) }
+        }
+        if let dir = ShellEnvironment.current["COREVIDEO_SHELL_GRAPHICS_SNAPSHOT"] {
+            MainActor.assumeIsolated { GraphicsLayoutSnapshot.runAndExit(dir: dir) }
+        }
+        if let dir = ShellEnvironment.current["COREVIDEO_SHELL_TAB_SNAPSHOT"] {
+            MainActor.assumeIsolated { TabSnapshotHarness.runAndExit(dir: dir) }
+        }
         // A bare (non-bundled) executable defaults to an activation policy
         // whose windows cannot become KEY — text fields silently refuse
         // input (the engine-bundle lesson). Force Regular + activate.
@@ -52,14 +106,30 @@ struct ShellApp: App {
     }
 
     var body: some Scene {
-        WindowGroup("CoreVideo Pro") {
+        // The console is SINGLE-INSTANCE. A WindowGroup (kept so closing the
+        // console does not quit a recording app, and the quit prompt can fall back
+        // to its panel) would otherwise mint a second console on File > New Window
+        // or on an external URL; New Window is removed below, external events are
+        // routed to the existing window, and Dock reopen is handled in the delegate.
+        WindowGroup("CoreVideo Pro", id: MainWindowTracker.sceneId) {
             RootView()
                 .environmentObject(model)
-                .onAppear { model.start() }
+                .handlesExternalEvents(preferring: ["*"], allowing: ["*"])
+                .modifier(MainWindowOpenerRegistration())
+                .modifier(MenuWindowOpenerRegistration(model: model))
+                .onAppear {
+                    ShellAppDelegate.quitHost = model
+                    model.start()
+                }
                 .modifier(PopoutAutoOpen())
                 .onOpenURL { url in model.handleOAuthCallback(url) }
                 .frame(minWidth: 1360, minHeight: 860)
                 .studioChrome()
+        }
+        .commands {
+            // No File > New Window (⌘N): there is exactly one console.
+            CommandGroup(replacing: .newItem) {}
+            ConsoleCommands(model: model)
         }
 
         // POP-OUTS — `Window`, not `WindowGroup`. WindowGroup mints a NEW window
@@ -78,6 +148,7 @@ struct ShellApp: App {
         Window("Multiviewer", id: PopoutWindow.multiview) {
             MultiviewerCanvas(isPopout: true)
                 .environmentObject(model)
+                .modifier(MainWindowOpenerRegistration())
                 .padding(8)
                 .frame(minWidth: 640, minHeight: 400)
                 .studioChrome()
@@ -86,25 +157,44 @@ struct ShellApp: App {
         Window("Program / Preview", id: PopoutWindow.busMonitor) {
             BusMonitorPopout()
                 .environmentObject(model)
+                .modifier(MainWindowOpenerRegistration())
                 .frame(minWidth: 720, minHeight: 260)
                 .studioChrome()
         }
 
-        // Picture control, the macOS twin of ColorGradeEditorWindow. A window
-        // (not a tab) because grading is done while WATCHING program.
-        Window("Color Grade", id: PopoutWindow.colorGrade) {
+        // The Program Look (grading plan D1): the programme-wide picture control
+        // for sources without their own grade. A window (not a tab) because
+        // grading is done while WATCHING program.
+        Window("Program Look", id: PopoutWindow.colorGrade) {
             ColorGradePane()
                 .environmentObject(model)
+                .modifier(MainWindowOpenerRegistration())
                 .frame(minWidth: 420, minHeight: 320)
                 .studioChrome()
         }
 
+        // Per-source grade editors (grading plan Task 6), one value window per
+        // source; opened from the Sources inspector's Picture tab.
+        WindowGroup("Color grade", id: PopoutWindow.sourceGrade, for: String.self) { $sourceId in
+            SourceGradeEditorWindow(sourceId: sourceId ?? "")
+                .environmentObject(model)
+                .modifier(MainWindowOpenerRegistration())
+                // Room for the 360 pt controls column plus a usable picture over the 300 pt scopes.
+                .frame(minWidth: SourceGradeEditorPane.minimumSize.width,
+                       minHeight: SourceGradeEditorPane.minimumSize.height)
+                .studioChrome()
+        }
+        .defaultSize(width: SourceGradeEditorPane.defaultSize.width, height: SourceGradeEditorPane.defaultSize.height)
+
         Window("Audio Mixer", id: PopoutWindow.audioMixer) {
             AudioPane(isPopout: true)
                 .environmentObject(model)
-                .frame(minWidth: 900, minHeight: 520)
+                .modifier(MainWindowOpenerRegistration())
+                .frame(minWidth: AudioLayout.popoutMin.width, minHeight: AudioLayout.popoutMin.height)
                 .studioChrome()
         }
+        // W/Views/AudioMixerWindow.xaml.cs:17-18, :68: Windows opens the mixer at 1080 x 700.
+        .defaultSize(width: AudioLayout.popoutDefault.width, height: AudioLayout.popoutDefault.height)
     }
 }
 
@@ -118,7 +208,7 @@ struct PopoutAutoOpen: ViewModifier {
 
     func body(content: Content) -> some View {
         content.onAppear {
-            guard let raw = ProcessInfo.processInfo.environment["COREVIDEO_OPEN_POPOUTS"],
+            guard let raw = ShellEnvironment.current["COREVIDEO_OPEN_POPOUTS"],
                   !raw.isEmpty else { return }
             let wanted = raw.split(separator: ",").map {
                 $0.trimmingCharacters(in: .whitespaces).lowercased()
@@ -169,13 +259,13 @@ struct BusMonitorPopout: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            busPane("PREVIEW", surfaceId: model.previewSurfaceId, tally: Studio.accent)
-            busPane("PROGRAM", surfaceId: model.programSurfaceId, tally: Studio.red)
+            busPane("PREVIEW", surfaceId: model.previewSurfaceId, tally: Studio.accent, isProgram: false)
+            busPane("PROGRAM", surfaceId: model.programSurfaceId, tally: Studio.red, isProgram: true)
         }
         .padding(8)
     }
 
-    func busPane(_ label: String, surfaceId: UInt32, tally: Color) -> some View {
+    func busPane(_ label: String, surfaceId: UInt32, tally: Color, isProgram: Bool) -> some View {
         VStack(spacing: 4) {
             HStack(spacing: 6) {
                 Text(label).font(.grotesk(11, .semibold)).foregroundStyle(tally)
@@ -195,8 +285,27 @@ struct BusMonitorPopout: View {
                 }
             }
             .aspectRatio(16.0 / 9.0, contentMode: .fit)
+            // The Program / Preview menu, at the pointer (C18a Lane 5); this window has no confirm host.
+            .overlay(MonitorPointerMenu(model: model, isProgram: isProgram, window: PopoutWindow.busMonitor))
             .overlay(Rectangle().stroke(tally, lineWidth: 2))
         }
+    }
+}
+
+/// The pointer menu over a Program or Preview picture: items from the pure builder, built when the menu opens,
+/// every choice through `performMenu` with the window it was opened in.
+struct MonitorPointerMenu: View {
+    let model: AppModel
+    let isProgram: Bool
+    let window: String
+
+    var body: some View {
+        PointerMenuHost(accessibilityName: isProgram ? "Program monitor" : "Preview monitor",
+                        items: { point, aspect in
+                            MonitorMenu.items(MonitorMenu.context(model, isProgram: isProgram, point: point,
+                                                                  viewAspect: aspect, window: window))
+                        },
+                        perform: { model.performMenu($0, window: window) })
     }
 }
 
@@ -206,6 +315,7 @@ struct RootView: View {
     var body: some View {
         VStack(spacing: 0) {
             HeaderBar()
+            StartupFileNoticeBar()
             ReadinessStrip()
             Group {
                 if model.selectedTab == .studio {
@@ -215,10 +325,181 @@ struct RootView: View {
                 }
             }
             .frame(maxHeight: .infinity)
-            TransportBar()
-            OutputsStatusRow()
+            StudioFooter()
         }
         .background(Studio.background)
+        .overlay { QuitConfirmation() }
+        .confirmHost(window: "main", model: model)
+        .sourceRenameHost(model: model)
+        // Identifies THE main window for the quit prompt (not windows.first,
+        // which can be a pop-out).
+        .background(MainWindowReader())
+        .onAppear { model.syncTransportHotkeys(); model.syncCommsKeys(); model.syncMediaKeys(); model.refreshAudition() }
+        .onChange(of: model.selectedTab) { _ in model.syncTransportHotkeys(); model.syncCommsKeys(); model.syncMediaKeys() }
+    }
+}
+
+// ── Quit prompt placement (final review IMPORTANT 7) ─────────────────────────
+// The confirmation is mounted in RootView, so it can only be answered while the
+// main window is on screen. The WindowGroup app keeps running with that window
+// closed; then the same design-system view is hosted in its own panel.
+
+@MainActor
+enum MainWindowTracker {
+    private static weak var window: NSWindow?
+
+    static func track(_ candidate: NSWindow?) {
+        if let candidate { window = candidate }
+    }
+
+    static func isMain(_ candidate: NSWindow?) -> Bool {
+        guard let candidate, let window else { return false }
+        return candidate === window
+    }
+
+    static var isAvailable: Bool {
+        guard let window else { return false }
+        return window.isVisible || window.isMiniaturized
+    }
+
+    static func bringForward() {
+        guard let window else { return }
+        if window.isMiniaturized { window.deminiaturize(nil) }
+        window.makeKeyAndOrderFront(nil)
+    }
+
+    /// Scene id of the single console window.
+    static let sceneId = "main"
+    /// Opens the console scene; registered by every window's view so the Dock
+    /// handler can reach SwiftUI's openWindow while only a pop-out is on screen.
+    static var openMain: (() -> Void)?
+
+    enum ReopenAction: Equatable { case broughtForward, openedMain, letSwiftUIOpenMain }
+
+    /// The console exists (visible or minimized) -> bring it forward, never a new
+    /// one. It was closed while a pop-out is still up -> open the ONE console
+    /// (SwiftUI does nothing when any window is visible). Nothing on screen ->
+    /// SwiftUI's default reopen makes the one console.
+    static func reopenAction(otherWindowsVisible: Bool) -> ReopenAction {
+        if isAvailable { bringForward(); return .broughtForward }
+        if otherWindowsVisible, let openMain { openMain(); return .openedMain }
+        return .letSwiftUIOpenMain
+    }
+}
+
+struct MainWindowOpenerRegistration: ViewModifier {
+    @Environment(\.openWindow) private var openWindow
+
+    func body(content: Content) -> some View {
+        content.onAppear {
+            let open = openWindow
+            MainWindowTracker.openMain = { open(id: MainWindowTracker.sceneId) }
+        }
+    }
+}
+
+struct MainWindowReader: NSViewRepresentable {
+    final class Probe: NSView {
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            MainWindowTracker.track(window)
+        }
+    }
+
+    func makeNSView(context: Context) -> NSView { Probe() }
+    func updateNSView(_ nsView: NSView, context: Context) {}
+}
+
+@MainActor
+enum QuitPromptPanel {
+    private static var panel: NSPanel?
+    private static var watch: AnyCancellable?
+    /// Proof-shot only (COREVIDEO_SHELL_QUITPANEL): the panel's content view.
+    static var proofView: NSView? { panel?.contentView }
+
+    static func show(model: AppModel) {
+        if let panel {
+            panel.makeKeyAndOrderFront(nil)
+            return
+        }
+        let host = NSHostingController(
+            rootView: QuitConfirmation(standalone: true).environmentObject(model))
+        let created = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 460, height: 200),
+                              styleMask: [.titled, .fullSizeContentView],
+                              backing: .buffered, defer: false)
+        created.titleVisibility = .hidden
+        created.titlebarAppearsTransparent = true
+        created.isReleasedWhenClosed = false
+        created.level = .modalPanel
+        created.contentViewController = host
+        created.center()
+        created.makeKeyAndOrderFront(nil)
+        panel = created
+        // Close once nothing is pending (Keep running). Checked on the next
+        // turn: confirm flips the prompt off and the finishing notice on.
+        watch = model.$quitPromptVisible.combineLatest(model.$quitFinishing)
+            .sink { [weak model] _, _ in
+                DispatchQueue.main.async {
+                    guard let model, !model.quitPromptVisible, !model.quitFinishing else { return }
+                    close()
+                }
+            }
+    }
+
+    static func close() {
+        panel?.orderOut(nil)
+        panel = nil
+        watch = nil
+    }
+}
+
+// In-app "Stop outputs and quit?" confirmation (design-system styled — no stock
+// alert). Keep running is the default action (Return / Esc).
+struct QuitConfirmation: View {
+    @EnvironmentObject var model: AppModel
+    /// Hosted in its own panel (main window closed): no dimming scrim.
+    var standalone = false
+
+    var body: some View {
+        if model.quitPromptVisible || model.quitFinishing {
+            ZStack {
+                if standalone {
+                    Studio.background.ignoresSafeArea()
+                } else {
+                    Color.black.opacity(0.55).ignoresSafeArea()
+                }
+                VStack(alignment: .leading, spacing: 14) {
+                    Text(model.quitFinishing ? "Finishing your files" : "Stop outputs and quit?")
+                        .font(.grotesk(16, .semibold))
+                        .foregroundStyle(Studio.textPrimary)
+                    Text(model.quitFinishing
+                         ? "Waiting for the recording to close so it stays playable. CoreVideo Pro quits when it is done."
+                         : "A recording or stream is live. Quitting stops it and finishes the files first, so the recording stays playable.")
+                        .font(.grotesk(13))
+                        .foregroundStyle(Studio.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if !model.quitFinishing {
+                        HStack(spacing: 10) {
+                            Spacer()
+                            Button("Stop and quit") { model.confirmQuit() }
+                                .buttonStyle(GhostButtonStyle(tint: Studio.red))
+                            Button("Keep running") { model.cancelQuit() }
+                                .buttonStyle(AccentButtonStyle())
+                                .keyboardShortcut(.defaultAction)
+                        }
+                    }
+                }
+                .padding(20)
+                .frame(width: 420)
+                .background(RoundedRectangle(cornerRadius: 10).fill(Studio.panel))
+                .overlay(RoundedRectangle(cornerRadius: 10).stroke(Studio.border, lineWidth: 1))
+                .onExitCommand { if !model.quitFinishing { model.cancelQuit() } }
+            }
+            // The standalone panel sizes to its content, so give the 420pt card real
+            // margins (it was flush to the panel edge, its border clipped).
+            .frame(minWidth: standalone ? 470 : nil, minHeight: standalone ? 240 : nil)
+            .transition(.opacity)
+        }
     }
 }
 
@@ -229,21 +510,15 @@ struct HeaderBar: View {
 
     var body: some View {
         HStack(spacing: 10) {
+            BackButton()
             BrandBadge()
             VStack(alignment: .leading, spacing: 0) {
                 Text("CoreVideo Pro").font(.grotesk(14, .semibold))
                 Text("Live production").font(.grotesk(11))
                     .foregroundStyle(Studio.secondary)
             }
-            GroupLabel("Produce")
-            TabPill(tab: .studio)
-            GroupLabel("Setup")
-            ForEach([StudioTab.zoom, .sources, .scenes, .routing], id: \.self) { TabPill(tab: $0) }
-            ForEach([StudioTab.overlays, .audio, .media, .automation], id: \.self) {
-                TabPill(tab: $0)
-            }
-            GroupLabel("Diagnose")
-            ForEach([StudioTab.diagnose, .settings], id: \.self) { TabPill(tab: $0) }
+            GroupLabel(StudioTab.navGroups[0])
+            ForEach(StudioTab.navigation, id: \.self) { TabPill(tab: $0) }
             Spacer()
             CapturePill()
             if model.meetingState == "in_meeting" {
@@ -279,7 +554,7 @@ struct TabPill: View {
 
     var body: some View {
         // Nav button spec: ghost, 12px SemiBold, padding 12x8, 10px radius.
-        Button(tab.rawValue) { model.selectedTab = tab }
+        Button(tab.navLabel) { model.selectedTab = tab }
             .buttonStyle(.plain)
             .font(.grotesk(12, .semibold))
             .foregroundStyle(active ? Studio.accent : Studio.textPrimary)
@@ -477,6 +752,9 @@ struct ConnectionDot: View {
 
 struct ReadinessStrip: View {
     @EnvironmentObject var model: AppModel
+    /// The strip's one row height: fixed, so the share prompt appearing (a small bordered button) or its reason
+    /// changing never changes the strip's height and never moves the multiview's 16:9 picture below it.
+    static let rowHeight: CGFloat = 22
 
     var ready: Bool {
         if case .connected = model.status { return true }
@@ -499,14 +777,43 @@ struct ReadinessStrip: View {
                 .foregroundStyle(ready ? Studio.accent : .yellow)
             Text("Show readiness").font(.grotesk(11, .semibold))
                 .foregroundStyle(ready ? Studio.accent : Studio.secondary)
+                .lineLimit(1)
+            // Every Text here is one line in a fixed-height row; a truncated one keeps its full sentence as the
+            // tooltip and the VoiceOver label.
             Text(message).font(.grotesk(11)).foregroundStyle(Studio.textPrimary)
+                .lineLimit(1).truncationMode(.tail)
+                .help(message).accessibilityLabel(message)
+            // C03: someone is sharing. The button cues the share scene to PREVIEW, never a Take (owner rule). It is
+            // the one item value (MenuBarModel.shareStripItem) clicked through performMenu: the same classification,
+            // click re-check and refusal routing as Scene > Cue screen share scene.
+            if let prompt = model.sharePrompt, let item = MenuBarModel.shareStripItem(model) {
+                Image(systemName: "arrow.up.square")
+                    .font(.system(size: 11))  // design-lint: allow
+                    .foregroundStyle(Studio.accent)
+                    .accessibilityHidden(true)
+                Text(prompt.text).font(.grotesk(11, .semibold)).foregroundStyle(Studio.textPrimary)
+                    .lineLimit(1).truncationMode(.tail)
+                    .help(prompt.text).accessibilityLabel(prompt.text)
+                Button(item.title) { model.performMenu(item) }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(!item.enabled)
+                    .accessibilityLabel(prompt.buttonTitle)
+                    .accessibilityHint(item.reason ?? "")
+                if let reason = prompt.reason {
+                    Text(reason).font(.grotesk(11)).foregroundStyle(Studio.secondary).lineLimit(1)
+                        .accessibilityHidden(true)   // read as the button's hint
+                }
+            }
             Spacer()
             Text("\(model.liveInputCount) assigned · "
                  + "\(model.roster.filter(\.hasVideo).count) Zoom feeds · "
                  + "\(model.captureDevices.filter { $0.connectionState == "connected" }.count)"
                  + " capture")
                 .font(.grotesk(11)).foregroundStyle(Studio.secondary)
+                .lineLimit(1)
         }
+        .frame(height: ReadinessStrip.rowHeight)
         .padding(.horizontal, 12)
         .padding(.vertical, 5)
         .background(Studio.line2)
@@ -534,6 +841,18 @@ struct StudioWorkspaceView: View {
 // composites PREVIEW + PROGRAM + live input tiles into the multiview texture
 // in the pgmPvw layout modes — the shell just presents it.
 struct MultiviewerCanvas: View {
+    /// The header clock: main view only, and only with the Clock overlay on (Windows
+    /// host ShowClock="False" by default; StudioWorkspace.xaml:429-433).
+    static func showsHeaderClock(isPopout: Bool, overlays: MultiviewOverlays) -> Bool {
+        !isPopout && overlays.showClock
+    }
+
+    /// The pop-out's on-canvas clock badge (MultiviewPopoutWindow.xaml:39-48 hosts
+    /// ShowMultiviewHost with the Clock toggle).
+    static func showsCanvasClock(isPopout: Bool, overlays: MultiviewOverlays) -> Bool {
+        isPopout && overlays.showClock
+    }
+
     @EnvironmentObject var model: AppModel
     @Environment(\.openWindow) private var openWindow
     // The pop-out hosts this same view; it just hides the pop-out affordances.
@@ -543,26 +862,26 @@ struct MultiviewerCanvas: View {
         VStack(spacing: 6) {
             HStack(spacing: 8) {
                 Text("MULTIVIEWER").font(.grotesk(12, .semibold))
-                MonoChip("1080p60")
+                MonoChip(model.coreCanvasLabel)
                 Text("\(model.liveInputCount) live inputs")
                     .font(.grotesk(11)).foregroundStyle(Studio.secondary)
                 Spacer()
-                Text(model.clockText)
-                    .font(.plexMono(12, .medium)).foregroundStyle(Studio.textPrimary)
-                Menu {
-                    Button("P/P top") { model.configureMultiviewer(mode: "pgmPvwTop") }
-                    Button("P/P large") { model.configureMultiviewer(mode: "pgmPvwLarge") }
-                    Button("P/P side") { model.configureMultiviewer(mode: "pgmPvwSide") }
-                    Button("Grid") { model.configureMultiviewer(mode: "grid") }
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "rectangle.split.2x2").font(.system(size: 9))  // design-lint: allow
-                        Text("Edit layout").font(.grotesk(11, .semibold))
-                    }
+                // Windows StudioWorkspace.xaml:429-433: the main view's clock follows the
+                // Clock overlay (default off); the pop-out draws it on the PGM cell.
+                if Self.showsHeaderClock(isPopout: isPopout, overlays: model.multiviewOverlays) {
+                    Text(model.clockText)
+                        .font(.plexMono(12, .medium)).foregroundStyle(Studio.textPrimary)
                 }
-                .menuStyle(.borderlessButton)
-                .fixedSize()
-                .foregroundStyle(Studio.textPrimary)
+                // Windows POS-1/POS-2 (Tier 0.14): edit the PREVIEW scene in
+                // place, and add an overlay layer to it. The multiview layout
+                // mode lives in Settings > Multiview, as on Windows.
+                if !isPopout {
+                    ActionChip("Edit layout", accent: model.studioLayoutEditing) {
+                        model.toggleStudioLayoutEditing()
+                    }
+                    .help("Move and resize the preview scene's sources. Changes ride the preview until you Take.")
+                    AddOverlayMenu()
+                }
                 ActionChip("Scene builder", accent: true) { model.selectedTab = .scenes }
                 HStack(spacing: 4) {
                     Text("LT \(model.lowerThirdPhase == "hidden" ? "out" : "in")")
@@ -583,34 +902,93 @@ struct MultiviewerCanvas: View {
                     ActionChip("P/P") { openWindow(id: PopoutWindow.busMonitor) }
                 }
             }
+            if !isPopout, !model.studioCommandStatus.isEmpty {
+                Text(model.studioCommandStatus)
+                    .font(.grotesk(11)).foregroundStyle(Studio.secondary)
+                    .lineLimit(2)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
             ZStack {
                 Rectangle().fill(Color.black)
-                if model.multiviewSurfaceId != 0 {
-                    SurfaceView(surfaceId: model.multiviewSurfaceId)
-                }
                 // Tile chrome is the SHELL's job (the WinUI multiview-host
                 // pattern): the core composites pixels, we draw the labels and
                 // tally borders from tiles[]. Without this a PGM/PVW cell with
                 // no source is an invisible black rectangle — which is exactly
                 // how "program and preview are missing" presented.
-                GeometryReader { geometry in
-                    ForEach(model.multiviewTiles) { tile in
-                        MultiviewTileChrome(tile: tile)
-                            .frame(width: max(1, tile.w * geometry.size.width),
-                                   height: max(1, tile.h * geometry.size.height))
-                            .offset(x: tile.x * geometry.size.width,
-                                    y: tile.y * geometry.size.height)
-                            // Source tiles are the bus: click cues that source
-                            // solo to PREVIEW (StudioViewModel.PreviewMultiviewTile).
-                            .onTapGesture {
-                                guard tile.role == "source" else { return }
-                                if let slot = model.slotForSourceId(tile.id) {
-                                    model.previewMultiviewSlot(slot)
+                // ONE 16:9 picture container (C18a Lane 5 review): the surface is aspect-fit in the area, and the
+                // chrome, tally borders and monitor menus are laid out on that same rect, so they sit on the
+                // picture rather than over the bars.
+                GeometryReader { area in
+                    let picture = MultiviewGeometry.pictureRect(container: area.size)
+                    ZStack(alignment: .topLeading) {
+                        if model.multiviewSurfaceId != 0 {
+                            SurfaceView(surfaceId: model.multiviewSurfaceId)
+                        }
+                        ForEach(model.multiviewTiles) { tile in
+                            let cell = MultiviewGeometry.tileFrame(tile, in: CGRect(origin: .zero, size: picture.size))
+                            MultiviewTileChrome(tile: tile, overlays: model.multiviewOverlays,
+                                                masterLeft: Double(model.masterLevelLeft) / 100,
+                                                masterRight: Double(model.masterLevelRight) / 100)
+                                // The PGM / PVW cells: the Program / Preview menu, at the pointer (C18a Lane 5). Only
+                                // right / Control clicks land on the host; the cells take no other input.
+                                .overlay {
+                                    if tile.role == "pgm" || tile.role == "pvw" {
+                                        MonitorPointerMenu(model: model, isProgram: tile.role == "pgm",
+                                                           window: isPopout ? PopoutWindow.multiview : "main")
+                                    }
                                 }
-                            }
+                                .frame(width: max(1, cell.width), height: max(1, cell.height))
+                                .offset(x: cell.minX, y: cell.minY)
+                                // Source tiles are the bus: click cues that source
+                                // solo to PREVIEW (StudioViewModel.PreviewMultiviewTile).
+                                .onTapGesture {
+                                    guard tile.role == "source" else { return }
+                                    if let slot = model.slotForSourceId(tile.id) {
+                                        model.previewMultiviewSlot(slot)
+                                    }
+                                }
+                                // Drag one source tile onto another: swap the two
+                                // input slots (Windows TileSwapCommand). A short
+                                // press-release stays a click (cue).
+                                .gesture(DragGesture(minimumDistance: 8, coordinateSpace: .named("multiview"))
+                                    .onEnded { value in
+                                        guard tile.role == "source",
+                                              picture.size.width > 0, picture.size.height > 0 else { return }
+                                        let point = CGPoint(x: value.location.x / picture.size.width,
+                                                            y: value.location.y / picture.size.height)
+                                        guard let target = MultiviewDragPolicy.dropTarget(
+                                                  tiles: model.multiviewTiles, from: tile, at: point),
+                                              let fromSlot = model.slotForSourceId(tile.id),
+                                              let toSlot = model.slotForSourceId(target.id) else { return }
+                                        model.swapMultiviewSlots(fromSlot, toSlot)
+                                    })
+                                // Windows tile menu (source tiles only; the PGM / PVW cells carry MonitorPointerMenu above).
+                                .contextMenu {
+                                    if tile.role == "source" {
+                                        MenuItemsView(items: SourceMenu.tileItems(SourceMenu.context(model, tile: tile, window: isPopout ? PopoutWindow.multiview : "main"))) {
+                                            model.performMenu($0, window: isPopout ? PopoutWindow.multiview : "main")
+                                        }
+                                    }
+                                }
+                        }
+                        // Windows ShowMultiviewHost ClockChrome: ONE clock, top-right of the multiview
+                        // picture, whatever the layout (so Grid has one too). Pop-out only; the main
+                        // view's clock is in the header. On the picture, never in a bar.
+                        if Self.showsCanvasClock(isPopout: isPopout, overlays: model.multiviewOverlays) {
+                            MultiviewClockBadge(text: model.clockText)
+                                .padding(10)
+                                .frame(width: picture.width, height: picture.height, alignment: .topTrailing)
+                                .allowsHitTesting(false)
+                        }
                     }
+                    .frame(width: picture.width, height: picture.height, alignment: .topLeading)
+                    .coordinateSpace(name: "multiview")
+                    .offset(x: picture.minX, y: picture.minY)
                 }
-                if model.multiviewTiles.isEmpty {
+                .onAppear { model.openSourceGradeWindow = { openWindow(id: PopoutWindow.sourceGrade, value: $0) } }
+                if MultiviewEmptyStatePolicy.showAssignmentGuidance(
+                    tileCount: model.multiviewTiles.count,
+                    multiviewSurfaceId: model.multiviewSurfaceId) {
                     VStack(spacing: 6) {
                         Text("Multiviewer")
                             .font(.grotesk(14, .semibold))
@@ -619,6 +997,9 @@ struct MultiviewerCanvas: View {
                              + "pick a scene — preview and program composite here.")
                             .font(.grotesk(12)).foregroundStyle(Studio.textDim)
                     }
+                }
+                if model.studioLayoutEditing && !isPopout {
+                    StudioLayoutEditorOverlay()
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -632,22 +1013,34 @@ struct MultiviewerCanvas: View {
 // lights green). Label bar sits at the bottom of the cell like the reference.
 struct MultiviewTileChrome: View {
     let tile: MultiviewTile
+    var overlays = MultiviewOverlays()
+    var masterLeft = 0.0
+    var masterRight = 0.0
+
+    var meter: (Double, Double)? {
+        MultiviewOverlayFormatting.programMeter(
+            left: masterLeft, right: masterRight, showMeters: overlays.showMeters,
+            isProgramTile: MultiviewOverlayFormatting.isProgramTile(role: tile.role, tally: tile.tally))
+    }
 
     var accent: Color {
         switch tile.role {
         case "pgm": return Studio.red
         case "pvw": return Studio.accent
         default:
-            if tile.tally == "program" { return Studio.red }
-            if tile.tally == "preview" { return Studio.accent }
-            return tile.activeSpeaker ? Studio.accent : Studio.border
+            // The core's tally words are "pgm" / "pvw" (Windows ResolveTally).
+            switch MultiviewOverlayFormatting.normalizeTally(tile.tally) {
+            case "pgm": return Studio.red
+            case "pvw": return Studio.accent
+            default: return tile.activeSpeaker ? Studio.accent : Studio.border
+            }
         }
     }
 
     var title: String {
         switch tile.role {
-        case "pgm": return "PROGRAM"
-        case "pvw": return "PREVIEW"
+        // The core appends a bus's subscription-limit notice to the cell label.
+        case "pgm", "pvw": return AppModel.busCaption(role: tile.role, label: tile.label)
         default: return tile.label.isEmpty ? "Source" : tile.label
         }
     }
@@ -657,6 +1050,15 @@ struct MultiviewTileChrome: View {
     var body: some View {
         ZStack(alignment: .bottomLeading) {
             Rectangle().fill(Color.clear)
+            if let meter {
+                HStack(alignment: .bottom, spacing: 2) {
+                    SegmentedMeter(level: Int((meter.0 * 100).rounded())).frame(width: 6)
+                    SegmentedMeter(level: Int((meter.1 * 100).rounded())).frame(width: 6)
+                }
+                .padding(.vertical, 22).padding(.trailing, 6)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
+            }
+            if overlays.showLabels {
             HStack(spacing: 4) {
                 Text(title)
                     .font(.grotesk(11, isBus ? .semibold : .regular))
@@ -672,10 +1074,22 @@ struct MultiviewTileChrome: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(Rectangle().fill(
                 isBus ? accent : Color.black.opacity(0.55)))
+            }
         }
-        .overlay(Rectangle().stroke(accent, lineWidth: isBus ? 3 : 2))
+        .overlay(Rectangle().stroke(overlays.showTally ? accent : Color.clear, lineWidth: isBus ? 3 : 2))
         .contentShape(Rectangle())
         .allowsHitTesting(!isBus)
+    }
+}
+
+/// Windows ClockChrome: HH:MM:SS on a dark rounded badge.
+struct MultiviewClockBadge: View {
+    let text: String
+    var body: some View {
+        Text(text)
+            .font(.plexMono(14, .semibold)).foregroundStyle(Studio.textPrimary)
+            .padding(.horizontal, 8).padding(.vertical, 3)
+            .background(RoundedRectangle(cornerRadius: 4).fill(Color.black.opacity(0.69)))
     }
 }
 
@@ -720,36 +1134,40 @@ struct ActionChip: View {
 
 struct SceneRail: View {
     @EnvironmentObject var model: AppModel
+    // A solo cue shows the SOURCE, not a scene name — the rail has no row for
+    // the reserved solo scenes (on either bus, now that one can be Taken).
+    var programName: String { model.busLabel(for: model.programSceneId) }
 
-    var programName: String {
-        model.scenes.first { $0.id == model.programSceneId }?.name ?? "—"
-    }
-
-    var previewName: String {
-        // A solo cue shows the SOURCE, not a scene name — the rail has no row
-        // for the reserved solo scenes.
-        if model.previewSceneId == AppModel.soloSceneA
-            || model.previewSceneId == AppModel.soloSceneB {
-            if let slotId = model.soloSlotId,
-               let slot = model.slots.first(where: { $0.id == slotId }) {
-                return slot.name.isEmpty ? "Input \(slotId)" : slot.name
-            }
-            return "Solo"
-        }
-        return model.scenes.first { $0.id == model.previewSceneId }?.name ?? "—"
-    }
+    var previewName: String { model.busLabel(for: model.previewSceneId) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Scenes").font(.grotesk(13, .semibold))
-            Text("\(model.scenes.count) scenes · 1920x1080 · 60 fps")
+            Text("\(model.railScenes.count) scenes · 1920x1080 · 60 fps")
                 .font(.grotesk(10)).foregroundStyle(Studio.secondary)
             HStack(spacing: 6) {
                 SceneChip(label: "PGM \(programName)", color: Studio.amber)
                 SceneChip(label: "PVW \(previewName)", color: Studio.accent)
             }
+            // C03 review round 2: an all-blank scene on a bus says why (the plan carries one blank route). The
+            // reasons are computed by the model once per change (busBlankReasons), never per view body.
+            let reasons = model.busBlankReasons
+            if let reason = reasons.program {
+                Text("PGM: \(reason)").font(.grotesk(10)).foregroundStyle(Studio.amber)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityLabel("Program: \(reason)")
+            }
+            if let reason = reasons.preview {
+                Text("PVW: \(reason)").font(.grotesk(10)).foregroundStyle(Studio.amber)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityLabel("Preview: \(reason)")
+            }
             ForEach(Array(model.railScenes.enumerated()), id: \.element.id) { index, scene in
                 SceneRow(index: index + 1, scene: scene)
+            }
+            if !model.sceneEditMessage.isEmpty {
+                Text(model.sceneEditMessage).font(.grotesk(10)).foregroundStyle(Studio.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             Text("Tap a scene to queue on preview · Take swaps PVW and PGM")
                 .font(.grotesk(9)).foregroundStyle(Studio.secondary.opacity(0.8))
@@ -773,6 +1191,12 @@ struct SceneRail: View {
             Spacer()
         }
         .modifier(StudioPanel())
+        .sheet(isPresented: Binding(get: { model.sceneRenameRequest != nil },
+                                    set: { if !$0 { model.sceneRenameRequest = nil } })) {
+            if let id = model.sceneRenameRequest {
+                SceneRenameSheet(sceneId: id, presented: $model.sceneRenameRequest).environmentObject(model)
+            }
+        }
     }
 }
 
@@ -784,20 +1208,29 @@ struct SceneRail: View {
 struct SuperSourceBackgroundPicker: View {
     @EnvironmentObject var model: AppModel
 
+    /// The scene editor's target (#1335): the PREVIEW scene only, never a fallback to Program, never a solo cue.
+    /// A picker labelled Preview must never reach air.
     var scene: SceneDef? {
-        model.scenes.first(where: { $0.id == model.previewSceneId })
-            ?? model.scenes.first(where: { $0.id == model.programSceneId })
+        model.previewBackgroundSceneId.flatMap { id in model.railScenes.first(where: { $0.id == id }) }
     }
+
+    /// Why the picker is dimmed (Program in Preview, no Preview scene, a Take busy), or nil.
+    /// The SHOWN refusal: a busy Take dims the picker only once the lock has lasted (no flash on a cut); the
+    /// click re-checks the real thing (`setPreviewBackground`).
+    var refusal: String? { model.previewBackgroundShownRefusal }
 
     var selected: MediaAsset? {
         guard let id = scene?.backgroundAssetId, !id.isEmpty else { return nil }
         return model.mediaAssets.first(where: { $0.id == id })
     }
 
-    // Stills only: a background is composited behind every route for the whole
-    // scene, and the core enables it only with a real asset PATH.
+    // Stills and AVFoundation-playable video: a background is composited behind
+    // every route for the whole scene (a video one loops), and the core enables
+    // it only with a real asset PATH. The old filter asked for kinds "image" /
+    // "background", which the bin classifier never produces, so this menu was
+    // always empty.
     var options: [MediaAsset] {
-        model.mediaAssets.filter { $0.kind == "image" || $0.kind == "background" }
+        MediaBin.backgroundOptions(model.mediaAssets)
     }
 
     var body: some View {
@@ -805,16 +1238,11 @@ struct SuperSourceBackgroundPicker: View {
             Text("SuperSource background")
                 .font(.grotesk(11, .semibold)).foregroundStyle(Studio.secondary)
             Menu {
-                Button("No background") {
-                    if let scene { model.setSceneBackground(sceneId: scene.id, assetId: "") }
-                }
+                // Re-checked at the click (setPreviewBackground): a Take or a bus change since the menu opened.
+                Button("No background") { model.setPreviewBackground(assetId: "") }
                 if !options.isEmpty { Divider() }
                 ForEach(options) { asset in
-                    Button(asset.name) {
-                        if let scene {
-                            model.setSceneBackground(sceneId: scene.id, assetId: asset.id)
-                        }
-                    }
+                    Button(asset.name) { model.setPreviewBackground(assetId: asset.id) }
                 }
             } label: {
                 Text(selected?.name ?? "No background")
@@ -823,7 +1251,8 @@ struct SuperSourceBackgroundPicker: View {
                     .lineLimit(1)
             }
             .menuStyle(.borderlessButton)
-            .disabled(scene == nil)
+            .disabled(refusal != nil)
+            .help(refusal ?? "The background behind every source in the Preview scene")
             .frame(maxWidth: .infinity)
             .padding(.horizontal, 8).padding(.vertical, 5)
             .background(RoundedRectangle(cornerRadius: 6).fill(Studio.field))
@@ -842,9 +1271,10 @@ struct SuperSourceBackgroundPicker: View {
     }
 
     var summary: String {
+        if let refusal { return refusal }
         guard let scene else { return "No scene selected." }
         if options.isEmpty {
-            return "No still images in the media bin — import one to use as a "
+            return "No stills or videos in the media bin — import one to use as a "
                 + "background for \(scene.name)."
         }
         if let selected {
@@ -863,6 +1293,53 @@ struct SceneRow: View {
     var onPreview: Bool { scene.id == model.previewSceneId }
 
     var body: some View {
+        HStack(alignment: .top, spacing: 4) {
+            VStack(spacing: 0) {
+                rowButton
+                // Windows StudioWorkspace.xaml: "Edit Tiles" inside a Tiles scene's
+                // row card. Cues the wall on Preview and opens its inspector;
+                // Program never changes.
+                if scene.tiles != nil {
+                    Button { model.editTiles(scene.id) } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "square.grid.3x3").font(.system(size: 11))  // design-lint: allow
+                            Text("Edit Tiles").font(.grotesk(12, .semibold))
+                        }
+                        .foregroundStyle(Studio.accent)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 5)
+                        .background(RoundedRectangle(cornerRadius: 6).fill(Studio.accent.opacity(0.12)))
+                        .overlay(RoundedRectangle(cornerRadius: 6).stroke(Studio.accent, lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                    .padding([.horizontal, .bottom], 10)
+                    .help("Cue this wall on Preview and open its inspector")
+                }
+            }
+            .confirmAnchor("scene:\(scene.id)")
+            .background(RoundedRectangle(cornerRadius: 8)
+                .fill(onProgram ? Studio.amber.opacity(0.12)
+                      : onPreview ? Studio.accent.opacity(0.08) : Studio.card))
+            .overlay(RoundedRectangle(cornerRadius: 8)
+                .stroke(onProgram ? Studio.amber.opacity(0.7)
+                        : onPreview ? Studio.accent.opacity(0.6) : Studio.stroke,
+                        lineWidth: 1))
+            // Windows: a Duplicate button beside every row (the copy is cued
+            // on Preview).
+            Button {
+                model.duplicateScene(scene.id)
+            } label: {
+                Image(systemName: "plus.square.on.square").font(.system(size: 10))  // design-lint: allow
+                    .frame(width: 22, height: 22)
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(Studio.secondary)
+            .help("Duplicate scene")
+            .padding(.top, 8)
+        }
+    }
+
+    var rowButton: some View {
         Button {
             model.selectPreviewScene(scene.id)
         } label: {
@@ -876,7 +1353,8 @@ struct SceneRow: View {
                 VStack(alignment: .leading, spacing: 1) {
                     Text(scene.name).font(.grotesk(12, .medium))
                         .foregroundStyle(Studio.textPrimary)
-                    Text(scene.layout).font(.grotesk(9))
+                    // Windows LayoutLabel (SceneDisplayItem.cs): "dynamic gallery".
+                    Text(scene.layout.replacingOccurrences(of: "-", with: " ")).font(.grotesk(9))
                         .foregroundStyle(Studio.secondary)
                 }
                 Spacer()
@@ -890,15 +1368,16 @@ struct SceneRow: View {
                 }
             }
             .padding(8)
-            .background(RoundedRectangle(cornerRadius: 8)
-                .fill(onProgram ? Studio.amber.opacity(0.12)
-                      : onPreview ? Studio.accent.opacity(0.08) : Studio.card))
-            .overlay(RoundedRectangle(cornerRadius: 8)
-                .stroke(onProgram ? Studio.amber.opacity(0.7)
-                        : onPreview ? Studio.accent.opacity(0.6) : Studio.stroke,
-                        lineWidth: 1))
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        // Windows rail context menu: by this row's stable id, without cueing it. The items come from
+        // the pure builder; Remove… asks in-window (confirmAnchor) before anything is removed.
+        .contextMenu {
+            MenuItemsView(items: SceneMenu.items(SceneMenu.context(model, sceneId: scene.id))) {
+                model.performMenu($0, window: "main", anchor: "scene:\(scene.id)")
+            }
+        }
     }
 }
 
@@ -1007,30 +1486,25 @@ struct ParticipantCard: View {
 struct TabPage: View {
     @EnvironmentObject var model: AppModel
 
+    // Width per tab comes from TabPageLayout (a flat 720 pt cap clipped the
+    // Sources rows and the Routing grid).
     var body: some View {
-        ScrollView {
-            HStack {
-                Spacer(minLength: 0)
-                Group {
-                    switch model.selectedTab {
-                    case .studio: EmptyView()
-                    case .zoom: ZoomPane()
-                    case .sources: SourcesPane()
-                    case .scenes: ScenesPane()
-                    case .routing: RoutingPane()
-                    case .overlays: OverlaysPane()
-                    case .audio: AudioPane()
-                    case .media: MediaPane()
-                    case .automation: AutomationPane()
-                    case .settings: SettingsPane()
-                    case .diagnose: DiagnosePane()
-                    }
-                }
-                .frame(maxWidth: 720)
-                Spacer(minLength: 0)
+        if !Self.wrapsInScrollView(model.selectedTab, tilesEditing: model.tilesEditTargetId != nil) {
+            TabPageContent(tab: model.selectedTab).frame(maxHeight: .infinity, alignment: .top)
+        } else {
+            ScrollView {
+                TabPageContent(tab: model.selectedTab)
             }
-            .padding(12)
         }
+    }
+
+    /// OD-3 (Windows AudioPage.xaml:31-36): the Audio tab's SHOW surface is a
+    /// fixed viewport that fills the window and never scrolls, so the Audio tab
+    /// is not wrapped in the page ScrollView; its other surfaces scroll inside
+    /// AudioPane. The Tiles workspace (Scenes while a wall is edited) does not
+    /// scroll either; every other tab keeps the page scroll.
+    static func wrapsInScrollView(_ tab: StudioTab, tilesEditing: Bool = false) -> Bool {
+        TabPageLayout.scrolls(tab, tilesEditing: tilesEditing)
     }
 }
 
@@ -1058,7 +1532,7 @@ final class SurfaceNSView: NSView {
         layer?.contentsGravity = .resizeAspect
         // The surface is the compositor's LIVE render target; re-marking the
         // layer contents at display cadence picks up new frames zero-copy.
-        refreshTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 60.0, repeats: true) {
+        refreshTimer = Timer.scheduledForOperatorUpdates(withTimeInterval: 1.0 / 60.0) {
             [weak self] _ in
             guard let self, let layer = self.layer, let surface = self.surface else { return }
             // Re-assigning the SAME contents object is a Core Animation no-op
@@ -1092,354 +1566,7 @@ final class SurfaceNSView: NSView {
     }
 }
 
-// ── Transport bar ────────────────────────────────────────────────────────────
-
-struct TransportBar: View {
-    @EnvironmentObject var model: AppModel
-
-    var recording: Bool {
-        model.recordingStatus == "recording" || model.recordingStatus == "warning"
-    }
-
-    var outputsLabel: String {
-        var live: [String] = []
-        if recording { live.append("recording") }
-        if model.streamingDesired { live.append("streaming") }
-        return live.isEmpty ? "Outputs idle" : "Outputs live: " + live.joined(separator: " + ")
-    }
-
-    var body: some View {
-        HStack(spacing: 10) {
-            // Magic Scene = auto-direct with auto-take, the one-tap AI pill.
-            Button {
-                model.autoTakeEnabled = true
-                model.setAutoDirect(enabled: !model.autoDirectEnabled)
-            } label: {
-                HStack(spacing: 5) {
-                    Image(systemName: "sparkles").font(.system(size: 10))  // design-lint: allow
-                    VStack(alignment: .leading, spacing: 0) {
-                        Text("Magic Scene").font(.grotesk(11, .semibold))
-                        Text("AI auto-direct").font(.grotesk(8))
-                    }
-                }
-                .foregroundStyle(model.autoDirectEnabled ? .black : Studio.accent)
-                .padding(.horizontal, 10).padding(.vertical, 5)
-                .background(RoundedRectangle(cornerRadius: 8)
-                    .fill(model.autoDirectEnabled ? Studio.accent
-                          : Studio.accent.opacity(0.12)))
-                .overlay(RoundedRectangle(cornerRadius: 8)
-                    .stroke(Studio.accent.opacity(0.7), lineWidth: 1))
-            }
-            .buttonStyle(.plain)
-            HStack(spacing: 6) {
-                VStack(alignment: .leading, spacing: 0) {
-                    Text("Set & Forget").font(.grotesk(10, .medium))
-                    Text("Automation \(model.autoDirectEnabled ? "On" : "Off")")
-                        .font(.grotesk(8)).foregroundStyle(Studio.secondary)
-                }
-                Toggle("", isOn: Binding(
-                    get: { model.autoDirectEnabled },
-                    set: { model.setAutoDirect(enabled: $0) }))
-                    .toggleStyle(.switch)
-                    .controlSize(.mini)
-                    .labelsHidden()
-            }
-            .padding(.horizontal, 8).padding(.vertical, 4)
-            .background(RoundedRectangle(cornerRadius: 8).fill(Studio.card))
-            HStack(spacing: 4) {
-                Text("LT")
-                    .font(.grotesk(10, .bold))
-                Text(model.lowerThirdPhase == "hidden" ? "Ready" : model.lowerThirdPhase)
-                    .font(.grotesk(9))
-                    .foregroundStyle(model.lowerThirdPhase == "hidden"
-                                     ? Studio.secondary : Studio.accent)
-            }
-            .padding(.horizontal, 8).padding(.vertical, 6)
-            .background(RoundedRectangle(cornerRadius: 8).fill(Studio.card))
-            // Preview / DSK chips (the reference transport). Preview mirrors
-            // whether a scene is armed; DSK reflects the lower-third key.
-            TransportChip(title: "Preview",
-                          detail: model.previewSceneId.isEmpty ? "Off" : "Armed",
-                          lit: !model.previewSceneId.isEmpty)
-            TransportChip(title: "DSK",
-                          detail: model.lowerThirdPhase == "hidden" ? "Off" : "In",
-                          lit: model.lowerThirdPhase != "hidden")
-            Spacer()
-            Text(outputsLabel).font(.grotesk(10)).foregroundStyle(Studio.secondary)
-            // Take — amber, the director's commit button.
-            Button {
-                model.take()
-            } label: {
-                HStack(spacing: 4) {
-                    Text("Take").font(.grotesk(12, .bold))
-                    Text("Cut").font(.grotesk(9))
-                        .foregroundStyle(Studio.onAccent.opacity(0.7))
-                }
-                .foregroundStyle(Studio.onAccent)
-                .padding(.horizontal, 14).padding(.vertical, 7)
-                .background(RoundedRectangle(cornerRadius: 8).fill(
-                    model.previewSceneId.isEmpty
-                        || model.previewSceneId == model.programSceneId
-                        ? Studio.amber.opacity(0.35) : Studio.amber))
-            }
-            .buttonStyle(.plain)
-            .disabled(model.previewSceneId.isEmpty
-                      || model.previewSceneId == model.programSceneId)
-            // Record — red outline with format subtitle.
-            Button {
-                model.toggleRecording()
-            } label: {
-                HStack(spacing: 5) {
-                    Image(systemName: recording ? "stop.fill" : "record.circle")
-                        .font(.system(size: 10))  // design-lint: allow
-                    VStack(alignment: .leading, spacing: 0) {
-                        Text(recording ? "Stop Rec" : "Record")
-                            .font(.grotesk(11, .semibold))
-                        Text(model.isoRecordingEnabled
-                             ? "MP4 + \(model.resolvedIsoSourceIds().count) ISOs" : "MP4")
-                            .font(.grotesk(8)).foregroundStyle(Studio.secondary)
-                    }
-                }
-                .foregroundStyle(recording ? .white : Studio.red)
-                .padding(.horizontal, 10).padding(.vertical, 5)
-                .background(RoundedRectangle(cornerRadius: 8)
-                    .fill(recording ? Studio.red : Studio.red.opacity(0.10)))
-                .overlay(RoundedRectangle(cornerRadius: 8)
-                    .stroke(Studio.red.opacity(0.8), lineWidth: 1))
-            }
-            .buttonStyle(.plain)
-            Toggle("ISOs", isOn: $model.isoRecordingEnabled)
-                .toggleStyle(.checkbox)
-                .font(.grotesk(10))
-                .disabled(recording)
-            StreamControl()
-            VirtualCamChip()
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 7)
-        .background(Studio.panel)
-        .overlay(Rectangle().frame(height: 1).foregroundStyle(Studio.stroke),
-                 alignment: .top)
-    }
-}
-
-// ── Stream control (blue, transport) ─────────────────────────────────────────
-
-struct TransportChip: View {
-    let title: String
-    let detail: String
-    let lit: Bool
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Text(title).font(.grotesk(11, .semibold))
-            Text(detail).font(.grotesk(9))
-                .foregroundStyle(lit ? Studio.accent : Studio.secondary)
-        }
-        .padding(.horizontal, 8).padding(.vertical, 5)
-        .background(RoundedRectangle(cornerRadius: 8).fill(Studio.card))
-        .overlay(RoundedRectangle(cornerRadius: 8)
-            .stroke(lit ? Studio.accent.opacity(0.5) : Studio.border, lineWidth: 1))
-    }
-}
-
-// Virtual camera: the CoreMediaIO system extension needs a Developer ID
-// (an owner-blocked item), so the control states that plainly instead of
-// pretending to be available.
-struct VirtualCamChip: View {
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Text("Virtual Cam").font(.grotesk(11, .semibold))
-            Text("Needs Developer ID").font(.grotesk(9))
-                .foregroundStyle(Studio.textDim)
-        }
-        .padding(.horizontal, 8).padding(.vertical, 5)
-        .background(RoundedRectangle(cornerRadius: 8).fill(Studio.card))
-        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Studio.border, lineWidth: 1))
-        .opacity(0.6)
-        .help("The CoreMediaIO camera extension requires a signed, notarized "
-              + "build — blocked on the Apple Developer ID.")
-    }
-}
-
-struct StreamControl: View {
-    @EnvironmentObject var model: AppModel
-    @State private var showSettings = false
-
-    var live: Bool { model.streamingDesired }
-
-    var body: some View {
-        HStack(spacing: 4) {
-            Button {
-                if live {
-                    model.toggleStreaming()
-                } else if model.streamKey.isEmpty {
-                    showSettings = true
-                } else {
-                    model.toggleStreaming()
-                }
-            } label: {
-                HStack(spacing: 5) {
-                    Image(systemName: "dot.radiowaves.left.and.right")
-                        .font(.system(size: 10))  // design-lint: allow
-                    VStack(alignment: .leading, spacing: 0) {
-                        Text(live ? "Stop Stream" : "Stream")
-                            .font(.grotesk(11, .semibold))
-                        Text(live ? (model.streamDetail.isEmpty ? "starting…"
-                                     : model.streamDetail)
-                             : "RTMP 6 Mbps")
-                            .font(.grotesk(8)).foregroundStyle(
-                                live ? Studio.blue : Studio.secondary)
-                            .lineLimit(1)
-                    }
-                }
-                .foregroundStyle(live ? .white : Studio.blue)
-                .padding(.horizontal, 10).padding(.vertical, 5)
-                .background(RoundedRectangle(cornerRadius: 8)
-                    .fill(live ? Studio.blue : Studio.blue.opacity(0.10)))
-                .overlay(RoundedRectangle(cornerRadius: 8)
-                    .stroke(Studio.blue.opacity(0.8), lineWidth: 1))
-            }
-            .buttonStyle(.plain)
-            Button {
-                showSettings = true
-            } label: {
-                Image(systemName: "gearshape").font(.system(size: 10))  // design-lint: allow
-            }
-            .buttonStyle(.plain)
-            .foregroundStyle(Studio.secondary)
-        }
-        .popover(isPresented: $showSettings) {
-            VStack(alignment: .leading, spacing: 8) {
-                Text("Stream settings").font(.grotesk(14, .semibold))
-                TextField("RTMP URL", text: $model.streamUrl)
-                    .textFieldStyle(StudioFieldStyle())
-                SecureField("Stream key (stored in Keychain)", text: $model.streamKey)
-                    .textFieldStyle(StudioFieldStyle())
-                HStack {
-                    Spacer()
-                    Button(live ? "Stop streaming" : "Start streaming") {
-                        model.toggleStreaming()
-                        showSettings = false
-                    }
-                    .disabled(!live && (model.streamKey.isEmpty || model.streamUrl.isEmpty))
-                }
-                Text("1080p30 H.264 (VideoToolbox via ffmpeg) · 6 Mbps CBR · AAC 160 kbps")
-                    .font(.grotesk(10)).foregroundStyle(Studio.secondary)
-            }
-            .padding(14)
-            .frame(width: 380)
-        }
-    }
-}
-
-// ── OUTPUTS status row ───────────────────────────────────────────────────────
-
-struct OutputsStatusRow: View {
-    @EnvironmentObject var model: AppModel
-
-    var recording: Bool {
-        model.recordingStatus == "recording" || model.recordingStatus == "warning"
-    }
-
-    var lufsLabel: String {
-        model.shortTermLufs <= -119 ? "—" : String(format: "%.1f LUFS", model.shortTermLufs)
-    }
-
-    var peakLabel: String {
-        model.truePeakDbfs <= -119 ? "" : String(format: "Peak %.1f dBFS", model.truePeakDbfs)
-    }
-
-    var body: some View {
-        HStack(spacing: 14) {
-            HStack(spacing: 4) {
-                Circle().fill(Studio.accent).frame(width: 6, height: 6)
-                Text("OUTPUTS").font(.plexMono(9, .bold))
-                    .foregroundStyle(Studio.accent)
-            }
-            OutputColumn(title: "PROGRAM", value: "1080p60",
-                         detail: model.programSceneId.isEmpty ? "idle" : "live")
-            OutputColumn(title: "STREAM",
-                         value: model.streamingDesired ? "6 Mbps" : "—",
-                         detail: model.streamingDesired
-                             ? (model.streamStatus.isEmpty ? "starting" : model.streamStatus)
-                             : "Idle")
-            OutputColumn(title: "RECORD",
-                         value: recording ? "MP4" : "—",
-                         detail: recording ? "recording" : "Idle")
-            // Dropped frames sit next to RECORD because that is what they
-            // compromise. Amber the moment ANY frame is lost — a silent "0" is
-            // the only acceptable healthy state, so a non-zero count must draw
-            // the eye rather than blend in.
-            if recording || model.recordingDroppedFrames > 0 {
-                VStack(alignment: .leading, spacing: 0) {
-                    Text("FRAME DROPS").font(.plexMono(8, .bold))
-                        .foregroundStyle(Studio.secondary)
-                    Text(model.droppedFramesLabel)
-                        .font(.grotesk(10, .semibold))
-                        .foregroundStyle(model.recordingDroppedFrames > 0
-                                         ? Studio.amber : Studio.textPrimary)
-                }
-            }
-            if recording, let started = model.recordingStartedAt {
-                TimelineView(.periodic(from: started, by: 1)) { context in
-                    OutputColumn(
-                        title: "LIVE",
-                        value: elapsedString(from: started, to: context.date),
-                        detail: "")
-                }
-            }
-            Spacer()
-            Toggle(isOn: Binding(
-                get: { model.monitorEnabled },
-                set: { model.setMonitor(enabled: $0, volume: model.monitorVolume) })) {
-                Text("Monitor").font(.grotesk(11, .medium))
-            }
-            .toggleStyle(.button)
-            .tint(Studio.blue)
-            VStack(alignment: .leading, spacing: 1) {
-                HStack(spacing: 6) {
-                    Text("MASTER")
-                        .font(.plexMono(9, .bold))
-                        .foregroundStyle(Studio.secondary)
-                    Text(lufsLabel).font(.plexMono(11, .semibold))
-                }
-                MeterBar(level: model.masterLevel).frame(width: 170)
-            }
-            if !peakLabel.isEmpty {
-                Text(peakLabel).font(.plexMono(9))
-                    .foregroundStyle(Studio.secondary)
-            }
-            Text(model.clockText).font(.plexMono(10))
-                .foregroundStyle(Studio.secondary)
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 6)
-        .background(Studio.background)
-    }
-
-    private func elapsedString(from start: Date, to now: Date) -> String {
-        let seconds = max(0, Int(now.timeIntervalSince(start)))
-        return String(format: "%02d:%02d", seconds / 60, seconds % 60)
-    }
-}
-
-struct OutputColumn: View {
-    let title: String
-    let value: String
-    let detail: String
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Text(title).font(.plexMono(8, .bold))
-                .foregroundStyle(Studio.secondary)
-            Text(value).font(.grotesk(10, .semibold))
-            if !detail.isEmpty {
-                Text(detail).font(.grotesk(8)).foregroundStyle(Studio.secondary)
-            }
-        }
-    }
-}
+// ── Studio footer: StudioFooter.swift (Windows RC footer port) ─────────────
 
 // ── Panes (tab pages) ────────────────────────────────────────────────────────
 
@@ -1468,7 +1595,8 @@ struct ZoomPane: View {
                 ? "Connected — raw media live"
                 : "Connected — capture is off"
         }
-        return model.meetingState == "error" ? "See Diagnose for the engine warning"
+        if !model.zoomJoinStatus.isEmpty { return model.zoomJoinStatus }
+        return model.meetingState == "error" ? "See Health for the engine warning"
                                              : "Not connected"
     }
 
@@ -1535,6 +1663,7 @@ struct ZoomPane: View {
                             .foregroundStyle(Studio.secondary)
                     }
                 }
+                ZoomCameraQualityControls()
                 HStack(spacing: 8) {
                     if inMeeting {
                         Button("Leave meeting") { model.leaveZoom() }
@@ -1543,6 +1672,17 @@ struct ZoomPane: View {
                         Button("Join Zoom") { model.joinZoom() }
                             .buttonStyle(AccentButtonStyle())
                             .disabled(model.joinMeetingId.isEmpty)
+                        // #475: shown ONLY after a join failed because this
+                        // account is already in the meeting. It ends the
+                        // operator's own Zoom session, so it is a separate,
+                        // explicit gesture and never the default Join.
+                        if model.canEndOtherZoomSession {
+                            Button("Join and end my other Zoom session") {
+                                model.joinZoom(endOtherMeeting: true)
+                            }
+                            .buttonStyle(GhostButtonStyle())
+                            .help("Ends this Zoom account's other session, including your own Zoom app, and joins here.")
+                        }
                     }
                     Button("Open in Zoom app") { model.openInZoomApp() }
                         .buttonStyle(GhostButtonStyle())
@@ -1559,25 +1699,32 @@ struct ZoomPane: View {
             .overlay(RoundedRectangle(cornerRadius: 10).stroke(Studio.border, lineWidth: 1))
 
             VStack(alignment: .leading, spacing: 8) {
+                // From the core's zoom.readiness, like the Windows SDK chip
+                // (SettingsPage.xaml:148-167) — not a fixed "Ready".
+                let readiness = ZoomOperatorStatus.readiness(snapshot: model.lastSnapshot)
+                let blocked = ZoomOperatorStatus.isBlocked(readiness, inMeeting: inMeeting)
                 Text("Zoom status").font(.grotesk(14, .semibold))
-                Text(inMeeting ? "In the meeting — \(model.roster.count) in room"
-                               : "Ready to join Zoom")
+                Text(ZoomOperatorStatus.chipLabel(readiness, inMeeting: inMeeting))
                     .font(.grotesk(12, .medium))
-                    .foregroundStyle(inMeeting ? Studio.accent : Studio.textPrimary)
+                    .foregroundStyle(blocked ? Studio.red : (inMeeting ? Studio.accent : Studio.textPrimary))
                     .padding(.horizontal, 12).padding(.vertical, 8)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(RoundedRectangle(cornerRadius: 8).fill(Studio.field))
                     .overlay(RoundedRectangle(cornerRadius: 8)
-                        .stroke(Studio.accent.opacity(0.6), lineWidth: 1))
-                Text(inMeeting
-                     ? "Assign participants from the Studio room rail; "
-                     + "press Capture to start raw media."
-                     : "Enter a meeting link or ID above when you are ready to connect.")
+                        .stroke((blocked ? Studio.red : Studio.accent).opacity(0.6), lineWidth: 1))
+                Text(ZoomOperatorStatus.guidance(readiness, inMeeting: inMeeting))
                     .font(.grotesk(12)).foregroundStyle(Studio.secondary)
+                if blocked, let reason = ZoomOperatorStatus.blockingReason(snapshot: model.lastSnapshot) {
+                    Text(reason).font(.plexMono(10)).foregroundStyle(Studio.amber)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
             .padding(14)
             .background(RoundedRectangle(cornerRadius: 10).fill(Studio.panel))
             .overlay(RoundedRectangle(cornerRadius: 10).stroke(Studio.border, lineWidth: 1))
+
+            // D-T3: after "Zoom status" (Windows hosts it on its Zoom-tab settings page).
+            TelemetryCard()
         }
         .frame(maxWidth: 520, alignment: .leading)
     }
@@ -1587,371 +1734,19 @@ struct ZoomPane: View {
 // tab 1): "Show inputs (multiview)" slot table with in-show checkbox, source
 // menu, editable name, ISO checkbox and Unassign, over the Zoom-feed-health
 // and capture-devices reference cards.
-struct SourcesPane: View {
-    @EnvironmentObject var model: AppModel
-
-    var inShowCount: Int { model.slots.filter(\.inShow).count }
-    var assignedCount: Int { model.slots.filter { $0.kind != "unassigned" }.count }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            VStack(alignment: .leading, spacing: 8) {
-                Text("Show inputs (multiview)").font(.grotesk(15, .semibold))
-                Text("Assign up to 10 sources below. Toggle In show to put them "
-                     + "on the Studio multiview strip.")
-                    .font(.grotesk(12)).foregroundStyle(Studio.secondary)
-                Text("\(inShowCount) in show · \(assignedCount) assigned")
-                    .font(.grotesk(12, .medium)).foregroundStyle(Studio.accent)
-                if !model.rosterRecoveryNotice.isEmpty {
-                    Text(model.rosterRecoveryNotice)
-                        .font(.plexMono(10)).foregroundStyle(Studio.amber)
-                }
-                HStack(spacing: 8) {
-                    StepCard(number: "1", title: "Assign inputs",
-                             detail: "Bind Zoom guests, media, or cameras to stable slots.",
-                             active: true)
-                    StepCard(number: "2", title: "Route outputs",
-                             detail: "Use Routing for ISO video and program audio.",
-                             active: false)
-                    StepCard(number: "3", title: "Compose scenes",
-                             detail: "Add Inputs to the 16:9 canvas and Take to Program.",
-                             active: false)
-                }
-                ForEach(model.slots) { slot in
-                    SlotRow(slot: slot)
-                }
-            }
-            .padding(14)
-            .background(RoundedRectangle(cornerRadius: 10).fill(Studio.panel))
-            .overlay(RoundedRectangle(cornerRadius: 10).stroke(Studio.border, lineWidth: 1))
-
-            HStack(alignment: .top, spacing: 12) {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("Zoom feed health").font(.grotesk(14, .semibold))
-                    if model.roster.isEmpty {
-                        Text("No Zoom feeds — join a meeting")
-                            .font(.grotesk(12)).foregroundStyle(Studio.secondary)
-                    }
-                    ForEach(model.roster) { participant in
-                        HStack(spacing: 6) {
-                            Circle()
-                                .fill(participant.hasVideo ? Studio.accent
-                                                           : Studio.secondary.opacity(0.4))
-                                .frame(width: 7, height: 7)
-                            Text(participant.name).font(.grotesk(12)).lineLimit(1)
-                            Text(participant.hasVideo ? "video" : "no video")
-                                .font(.plexMono(10))
-                                .foregroundStyle(Studio.secondary)
-                        }
-                    }
-                }
-                .padding(14)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(RoundedRectangle(cornerRadius: 10).fill(Studio.panel))
-                .overlay(RoundedRectangle(cornerRadius: 10)
-                    .stroke(Studio.border, lineWidth: 1))
-
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("Capture devices").font(.grotesk(14, .semibold))
-                    Text("\(model.captureDevices.filter { $0.connectionState == "connected" }.count)"
-                         + " connected · \(model.captureDevices.count) detected")
-                        .font(.grotesk(12)).foregroundStyle(Studio.secondary)
-                    ForEach(model.captureDevices.prefix(8)) { device in
-                        HStack(spacing: 6) {
-                            Circle()
-                                .fill(device.signalPresent ? Studio.accent
-                                      : device.connectionState == "error"
-                                          ? Studio.red : Studio.secondary.opacity(0.4))
-                                .frame(width: 7, height: 7)
-                            Text(device.name).font(.grotesk(12)).lineLimit(1)
-                            Spacer()
-                            Button(device.connectionState == "connected"
-                                   ? "Disconnect" : "Connect") {
-                                model.connectCaptureDevice(device)
-                            }
-                            .buttonStyle(.plain)
-                            .font(.grotesk(11, .semibold))
-                            .foregroundStyle(Studio.accent)
-                        }
-                        // A device that connects but never delivers a frame
-                        // (idle virtual camera, camera held by another app,
-                        // permission not granted) says so here — silence was
-                        // indistinguishable from a working source.
-                        if !device.warning.isEmpty {
-                            Text(device.warning)
-                                .font(.grotesk(10))
-                                .foregroundStyle(device.connectionState == "error"
-                                                 ? Studio.red : Studio.amber)
-                                .fixedSize(horizontal: false, vertical: true)
-                        } else if device.connectionState == "connected",
-                                  !device.signalPresent {
-                            Text("Connected — waiting for the first frame")
-                                .font(.grotesk(10)).foregroundStyle(Studio.amber)
-                        }
-                    }
-                    if model.captureDevices.count > 8 {
-                        Text("+ \(model.captureDevices.count - 8) more")
-                            .font(.grotesk(11)).foregroundStyle(Studio.textDim)
-                    }
-                }
-                .padding(14)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(RoundedRectangle(cornerRadius: 10).fill(Studio.panel))
-                .overlay(RoundedRectangle(cornerRadius: 10)
-                    .stroke(Studio.border, lineWidth: 1))
-            }
-        }
-        .frame(maxWidth: 900)
-    }
-}
-
-struct StepCard: View {
-    let number: String
-    let title: String
-    let detail: String
-    let active: Bool
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            HStack(spacing: 5) {
-                Text(number).font(.grotesk(12, .semibold))
-                Text(title).font(.grotesk(12, .semibold))
-            }
-            Text(detail).font(.grotesk(10)).foregroundStyle(Studio.secondary)
-        }
-        .padding(10)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 8)
-            .fill(active ? Studio.accent.opacity(0.08) : Studio.surface))
-        .overlay(RoundedRectangle(cornerRadius: 8)
-            .stroke(active ? Studio.accent.opacity(0.6) : Studio.border, lineWidth: 1))
-    }
-}
-
-/// Green/blue screen keying for one source. The core keys per ROUTE, but an
-/// operator reasons per SOURCE — "that camera is on a green screen" — so the
-/// setting lives on the slot and the shell attaches it to every route bound to
-/// it when the scene graph is built.
-struct ChromaKeyControl: View {
-    @EnvironmentObject var model: AppModel
-    let slot: ShowInputSlot
-
-    var index: Int? { model.slots.firstIndex(where: { $0.id == slot.id }) }
-
-    var body: some View {
-        Menu {
-            Toggle("Key this source", isOn: Binding(
-                get: { slot.keyEnabled },
-                set: { value in
-                    guard let index else { return }
-                    model.slots[index].keyEnabled = value
-                    model.syncScenes()
-                }))
-            if slot.keyEnabled {
-                Divider()
-                // Presets first: the overwhelming majority of shoots are one of
-                // these two, and typing a hex code mid-show is not a workflow.
-                Button("Green screen") { setColor("#00ff00") }
-                Button("Blue screen") { setColor("#0000ff") }
-                Divider()
-                slider("Similarity", \.keySimilarity)
-                slider("Smoothness", \.keySmoothness)
-                slider("Spill", \.keySpill)
-            }
-        } label: {
-            HStack(spacing: 3) {
-                Circle()
-                    .fill(Color(brandHex: slot.keyColorHex) ?? Studio.accent)
-                    .frame(width: 7, height: 7)
-                    .opacity(slot.keyEnabled ? 1 : 0.25)
-                Text("Key").font(.grotesk(11))
-                    .foregroundStyle(slot.keyEnabled ? Studio.textPrimary : Studio.secondary)
-            }
-        }
-        .menuStyle(.borderlessButton)
-        .fixedSize()
-        .help(slot.keyEnabled ? "Chroma key on" : "Chroma key off")
-    }
-
-    func setColor(_ hex: String) {
-        guard let index else { return }
-        model.slots[index].keyColorHex = hex
-        model.syncScenes()
-    }
-
-    /// syncScenes is already coalesced, so dragging a key parameter cannot
-    /// flood the command queue.
-    func slider(_ label: String, _ path: WritableKeyPath<ShowInputSlot, Double>) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Text("\(label) \(String(format: "%.2f", slot[keyPath: path]))")
-                .font(.plexMono(10))
-            Slider(value: Binding(
-                get: { slot[keyPath: path] },
-                set: { value in
-                    guard let index else { return }
-                    model.slots[index][keyPath: path] = value
-                    model.syncScenes()
-                }), in: 0...1)
-        }
-    }
-}
-
-struct SlotRow: View {
-    @EnvironmentObject var model: AppModel
-    let slot: ShowInputSlot
-
-    var assigned: Bool { slot.kind != "unassigned" }
-
-    var sourceLabel: String {
-        guard assigned else { return "Select a source" }
-        if slot.offline { return "Source offline — choose or reconnect" }
-        return (slot.kind == "zoom" ? "Zoom · " : "Camera · ") + slot.name
-    }
-
-    var body: some View {
-        HStack(spacing: 8) {
-            Text("\(slot.id)")
-                .font(.plexMono(11, .medium))
-                .foregroundStyle(Studio.secondary)
-                .frame(width: 22, alignment: .trailing)
-            Toggle("", isOn: Binding(
-                get: { slot.inShow },
-                set: { _ in model.toggleSlotInShow(slot.id) }))
-                .toggleStyle(.checkbox)
-                .labelsHidden()
-                .disabled(!assigned)
-            Menu {
-                Section("Zoom participants") {
-                    ForEach(model.roster) { participant in
-                        Button(participant.name) {
-                            model.assignSlot(slot.id, kind: "zoom",
-                                             sourceId: participant.id,
-                                             name: participant.name)
-                        }
-                    }
-                }
-                Section("Capture devices") {
-                    ForEach(model.captureDevices) { device in
-                        Button(device.name) {
-                            model.assignSlot(slot.id, kind: "capture",
-                                             sourceId: device.id, name: device.name)
-                            if device.connectionState != "connected" {
-                                model.connectCaptureDevice(device)
-                            }
-                        }
-                    }
-                }
-            } label: {
-                HStack {
-                    Text(sourceLabel)
-                        .font(.grotesk(12))
-                        .foregroundStyle(assigned ? Studio.textPrimary : Studio.secondary)
-                        .lineLimit(1)
-                    if slot.offline {
-                        Text("OFFLINE")
-                            .font(.plexMono(9, .semibold))
-                            .foregroundStyle(Studio.amber)
-                    }
-                    Spacer()
-                }
-            }
-            .menuStyle(.borderlessButton)
-            .frame(width: 300)
-            .padding(.horizontal, 10).padding(.vertical, 6)
-            .background(RoundedRectangle(cornerRadius: 8).fill(Studio.field))
-            .overlay(RoundedRectangle(cornerRadius: 8)
-                .stroke(slot.offline ? Studio.amber.opacity(0.6) : Studio.border,
-                        lineWidth: 1))
-            if assigned, slot.kind == "capture",
-               let device = model.captureDevices.first(where: { $0.id == slot.sourceId }),
-               device.connectionState == "connected", !device.signalPresent {
-                Text("no signal").font(.plexMono(9, .semibold))
-                    .foregroundStyle(Studio.amber)
-            }
-            if assigned {
-                TextField("Name", text: Binding(
-                    get: { slot.name },
-                    set: { value in
-                        if let index = model.slots.firstIndex(where: { $0.id == slot.id }) {
-                            model.slots[index].name = value
-                        }
-                    }))
-                    .textFieldStyle(StudioFieldStyle())
-                    .frame(width: 150)
-                // Pair a microphone (capture only). A card's video and audio are
-                // separate devices; without this a capture source is silent and
-                // its ISO is video-only, because MediaCore::isoSourceHasAudio
-                // looks for exactly this pairing.
-                if slot.kind == "capture" {
-                    Menu {
-                        Button("No audio") { model.pairAudio(slotId: slot.id, device: nil) }
-                        Divider()
-                        ForEach(model.audioInputs) { device in
-                            Button(device.name) {
-                                model.pairAudio(slotId: slot.id, device: device)
-                            }
-                        }
-                    } label: {
-                        Text(slot.audioDeviceName.isEmpty
-                             ? "Pair a microphone" : slot.audioDeviceName)
-                            .font(.grotesk(11))
-                            .foregroundStyle(slot.audioDeviceName.isEmpty
-                                             ? Studio.secondary : Studio.textPrimary)
-                            .lineLimit(1)
-                    }
-                    .menuStyle(.borderlessButton)
-                    .frame(width: 160)
-                    .padding(.horizontal, 8).padding(.vertical, 5)
-                    .background(RoundedRectangle(cornerRadius: 8).fill(Studio.field))
-                    .overlay(RoundedRectangle(cornerRadius: 8)
-                        .stroke(Studio.border, lineWidth: 1))
-                }
-                ChromaKeyControl(slot: slot)
-                // Dropout policy (core contract #535 slice 4a, set-source-policy):
-                // zoom-assigned slots only — a non-zoom id pushes a sticky scene
-                // warning every sync, so this control must never reach a capture row.
-                if slot.kind == "zoom" {
-                    Menu {
-                        Button("Hold last frame") {
-                            model.setDropoutPolicy(slotId: slot.id, policy: "hold")
-                        }
-                        Button("Black") {
-                            model.setDropoutPolicy(slotId: slot.id, policy: "black")
-                        }
-                    } label: {
-                        Text(slot.dropoutPolicy == "black" ? "Black" : "Hold last frame")
-                            .font(.grotesk(11))
-                            .foregroundStyle(Studio.textPrimary)
-                            .lineLimit(1)
-                    }
-                    .menuStyle(.borderlessButton)
-                    .frame(width: 130)
-                    .padding(.horizontal, 8).padding(.vertical, 5)
-                    .background(RoundedRectangle(cornerRadius: 8).fill(Studio.field))
-                    .overlay(RoundedRectangle(cornerRadius: 8)
-                        .stroke(Studio.border, lineWidth: 1))
-                }
-                Toggle("ISO", isOn: Binding(
-                    get: { slot.iso },
-                    set: { _ in model.toggleSlotIso(slot.id) }))
-                    .toggleStyle(.checkbox)
-                    .font(.grotesk(11))
-                Button("Unassign") { model.unassignSlot(slot.id) }
-                    .buttonStyle(GhostButtonStyle())
-            }
-            Spacer()
-        }
-    }
-}
-
-// OverlaysPane now lives in Overlays.swift (Live keyer + Brand kit +
-// Captions). The old stub here was lower-third fields and a hint line.
-
 struct MediaPane: View {
     @EnvironmentObject var model: AppModel
 
+    var selected: MediaAsset? {
+        model.mediaAssets.first { $0.id == model.selectedAssetId }
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        // Built ONCE per redraw for the whole bin, not per row: each row only
+        // looks its asset up in these (review minor: buildRoutes ran twice per row).
+        let programRoutes = model.buildRoutes(for: model.programSceneId, isProgram: true)
+        let previewRoutes = model.buildRoutes(for: model.previewSceneId)
+        VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Text("Media").font(.grotesk(14, .semibold))
                 Spacer()
@@ -1959,43 +1754,205 @@ struct MediaPane: View {
                     let panel = NSOpenPanel()
                     panel.allowsMultipleSelection = true
                     panel.canChooseDirectories = false
-                    if panel.runModal() == .OK {
-                        model.importMedia(urls: panel.urls)
-                    }
+                    // The Windows picker filter: only what the bin accepts.
+                    panel.allowedContentTypes = MediaBin.supportedExtensions
+                        .compactMap { UTType(filenameExtension: $0) }
+                    // A cancelled panel is an import of nothing ("Media import canceled").
+                    model.importMedia(urls: panel.runModal() == .OK ? panel.urls : [])
                 }
+                .accessibilityLabel("Import media files")
                 Button("Refresh") { model.refreshMediaBin() }
+                    .accessibilityLabel("Refresh the media bin")
             }
-            Text(MediaBin.root)
-                .font(.plexMono(8))
-                .foregroundStyle(Studio.secondary.opacity(0.6))
-                .lineLimit(1).truncationMode(.head)
-            if model.mediaAssets.isEmpty {
-                Text("Bin is empty — import stills, stingers or audio beds.")
-                    .font(.grotesk(11)).foregroundStyle(Studio.secondary)
-            }
-            ForEach(model.mediaAssets) { asset in
-                HStack {
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(asset.name).font(.grotesk(12)).lineLimit(1)
-                        Text("\(asset.kind)"
-                             + (asset.naturalWidth > 0
-                                ? " · \(asset.naturalWidth)×\(asset.naturalHeight)"
-                                : ""))
-                            .font(.plexMono(9))
-                            .foregroundStyle(Studio.secondary)
+            MediaSelectedCard(asset: selected, audition: model.audition)
+            HStack(spacing: 8) {
+                Text(model.selectedMediaSummary)
+                    .font(.grotesk(12, .semibold)).foregroundStyle(Studio.textPrimary)
+                    .accessibilityLabel("Selected media: \(model.selectedMediaSummary)")
+                Spacer()
+                if let selected, selected.supportsPlayback {
+                    Button(model.mediaPlaybackButtonLabel) { model.toggleSelectedMediaPlayback() }
+                        .buttonStyle(GhostButtonStyle())
+                        .disabled(!model.mediaClipPlaybackAvailable)
+                        .help(model.mediaClipPlaybackAvailable
+                              ? AuditionCopy.help
+                              : "Clip playback is unavailable in this build")
+                        .accessibilityLabel("\(model.mediaPlaybackButtonLabel): \(selected.name)")
+                    Button { model.setAuditionSound(!model.auditionSoundOn) } label: {
+                        Image(systemName: model.auditionSoundOn ? "speaker.wave.2.fill" : "speaker.slash.fill")
                     }
-                    Spacer()
-                    if asset.isStillImage {
-                        Button(model.logoBug?.id == asset.id ? "Unbug" : "Bug") {
-                            model.toggleLogoBug(asset)
-                        }
-                        .font(.grotesk(11))
+                    .buttonStyle(GhostButtonStyle())
+                    .help(AuditionCopy.soundToggleLabel(on: model.auditionSoundOn))
+                    .accessibilityLabel(AuditionCopy.soundToggleLabel(on: model.auditionSoundOn))
+                    Text(model.auditionAudibility.routeLabel)
+                        .font(.grotesk(11)).foregroundStyle(Studio.secondary)
+                        .lineLimit(1)
+                }
+                Button("Cue in Preview") { model.cueSelectedInPreview() }
+                    .buttonStyle(GhostButtonStyle())
+                    .disabled(model.cueShownRefusal != nil)   // the click re-checks; a cut never flashes it dimmed
+                    .help(model.cueShownRefusal ?? "Add the selected asset to the Preview scene as a full-canvas layer")
+                    .accessibilityLabel("Cue the selected asset in Preview")
+            }
+            if selected?.supportsPlayback == true, let reason = model.auditionAudibility.reason {
+                Text(reason)
+                    .font(.grotesk(11)).foregroundStyle(Studio.amber)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityLabel("Audition: \(reason)")
+            }
+            // Plan D9: never the same sentence twice (the summary line above already says it).
+            if let status = MediaRoutePlayback.statusLine(status: model.mediaStatus,
+                                                          summary: model.selectedMediaSummary) {
+                Text(status)
+                    .font(.grotesk(11)).foregroundStyle(Studio.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityLabel("Media status: \(status)")
+            }
+            if let warning = model.mediaPlayback?.warnings.first {
+                Text(warning)
+                    .font(.grotesk(11)).foregroundStyle(Studio.amber)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityLabel("Media warning: \(warning)")
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(MediaBin.summary(model.mediaAssets))
+                    .font(.grotesk(11)).foregroundStyle(Studio.secondary)
+                Text(MediaBin.root)
+                    .font(.plexMono(8))
+                    .foregroundStyle(Studio.secondary.opacity(0.6))
+                    .lineLimit(1).truncationMode(.head)
+            }
+            ForEach(MediaBin.groups(model.mediaAssets), id: \.kind) { group in
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(group.label.uppercased())
+                        .font(.plexMono(9, .semibold)).foregroundStyle(Studio.textDim)
+                        .padding(.top, 4)
+                    ForEach(group.assets) { asset in
+                        MediaBinRow(asset: asset, busBadge: MediaBusBadge.badge(
+                            assetId: asset.id, programRoutes: programRoutes, previewRoutes: previewRoutes))
                     }
                 }
-                .padding(.vertical, 2)
             }
         }
         .modifier(StudioPanel())
+    }
+}
+
+/// "<Kind> · <duration> · <W>x<H>", omitting what is unknown.
+func mediaAssetDetail(_ asset: MediaAsset) -> String {
+    var parts = [MediaBin.kindLabel(asset.kind)]
+    if !asset.durationLabel.isEmpty { parts.append(asset.durationLabel) }
+    if asset.naturalWidth > 0 { parts.append("\(asset.naturalWidth)×\(asset.naturalHeight)") }
+    return parts.joined(separator: " · ")
+}
+
+/// The selected asset: what it is, and a local look at it. A clip sits paused
+/// on its first frame; a still is drawn; audio has no picture.
+struct MediaSelectedCard: View {
+    let asset: MediaAsset?
+    @ObservedObject var audition: MediaAuditionEngine
+
+    private var isAudio: Bool {
+        guard let asset else { return false }
+        return MediaBin.audioExtensions.contains((asset.filePath as NSString).pathExtension.lowercased())
+    }
+
+    private var playsLocally: Bool {
+        guard let asset else { return false }
+        return MediaBin.avFoundationVideoExtensions.contains((asset.filePath as NSString).pathExtension.lowercased())
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if let asset {
+                Text(asset.name).font(.grotesk(13, .semibold)).foregroundStyle(Studio.textPrimary).lineLimit(1)
+                Text(mediaAssetDetail(asset)).font(.plexMono(9)).foregroundStyle(Studio.secondary)
+                if asset.isStillImage {
+                    if let image = NSImage(contentsOfFile: asset.filePath) {
+                        Image(nsImage: image).resizable().scaledToFit()
+                            .frame(maxWidth: 320, maxHeight: 180, alignment: .leading)
+                            .accessibilityLabel("Preview of \(asset.name)")
+                    }
+                } else if playsLocally {
+                    MediaPreviewPlayer(player: audition.avPlayer)
+                        .frame(width: 320, height: 180)
+                        .background(Studio.field)
+                        .clipShape(RoundedRectangle(cornerRadius: 6))
+                } else if isAudio {
+                    HStack(spacing: 8) {
+                        Image(systemName: "speaker.wave.2.fill").foregroundStyle(Studio.secondary)
+                        Text(asset.name).font(.grotesk(12)).foregroundStyle(Studio.textPrimary).lineLimit(1)
+                        Spacer()
+                        Text(AuditionCopy.position(audition.positionSeconds, duration: audition.durationSeconds))
+                            .font(.plexMono(10)).foregroundStyle(Studio.secondary)
+                    }
+                    .accessibilityElement(children: .combine)
+                    .accessibilityLabel("Audio player: \(asset.name), \(AuditionCopy.position(audition.positionSeconds, duration: audition.durationSeconds))")
+                } else {
+                    Text("No local preview: this build cannot play \((asset.filePath as NSString).pathExtension) files.")
+                        .font(.grotesk(11)).foregroundStyle(Studio.textDim)
+                }
+            } else {
+                Text("No media asset selected").font(.grotesk(12)).foregroundStyle(Studio.secondary)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(8)
+        .background(RoundedRectangle(cornerRadius: 6).fill(Studio.field))
+        .overlay(RoundedRectangle(cornerRadius: 6).stroke(Studio.border, lineWidth: 1))
+    }
+}
+
+struct MediaBinRow: View {
+    @EnvironmentObject var model: AppModel
+    let asset: MediaAsset
+    /// "PGM" / "PVW" / nil, decided by MediaPane from routes it built once per redraw.
+    let busBadge: String?
+
+    var body: some View {
+        let isSelected = model.selectedAssetId == asset.id
+        HStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(asset.name).font(.grotesk(12)).lineLimit(1)
+                Text(mediaAssetDetail(asset))
+                    .font(.plexMono(9))
+                    .foregroundStyle(Studio.secondary)
+            }
+            Spacer()
+            if asset.isStillImage {
+                Button(model.logoBug?.id == asset.id ? "Unbug" : "Bug") {
+                    model.toggleLogoBug(asset)
+                }
+                .font(.grotesk(11))
+                .accessibilityLabel(model.logoBug?.id == asset.id
+                                    ? "Remove \(asset.name) as the logo bug" : "Use \(asset.name) as the logo bug")
+            }
+            if let badge = busBadge {
+                Text(badge).font(.plexMono(9, .semibold)).foregroundStyle(Studio.secondary)
+                    .accessibilityLabel(badge == "PGM" ? "\(asset.name) is on Program" : "\(asset.name) is cued in Preview")
+            }
+            // Windows PlaybackLabel: Play / Pause for anything that plays, "Still" otherwise.
+            let rowPlaying = MediaBinPlaybackProjection.binRowIsPlaying(
+                asset.id, supportsPlayback: asset.supportsPlayback, rows: model.mediaSources,
+                selectedId: model.selectedAssetId, selectedPlaying: model.selectedMediaPlaying)
+            if asset.supportsPlayback {
+                Button(rowPlaying ? "Pause" : "Play") { model.playMediaAsset(asset.id) }
+                    .font(.grotesk(11))
+                    .disabled(!model.mediaClipPlaybackAvailable)
+                    .help(model.mediaClipPlaybackAvailable ? "" : "Clip playback is unavailable in this build")
+                    .accessibilityLabel(rowPlaying ? "Pause \(asset.name)" : "Play \(asset.name)")
+            } else {
+                Text("Still").font(.plexMono(9)).foregroundStyle(Studio.textDim)
+            }
+            Button(isSelected ? "Selected" : "Select") { model.selectMediaAsset(asset.id) }
+                .font(.grotesk(11))
+                .disabled(isSelected)
+                .accessibilityLabel(isSelected ? "\(asset.name) is selected" : "Select \(asset.name)")
+            Button("Remove") { model.removeMediaAsset(asset.id) }
+                .font(.grotesk(11))
+                .accessibilityLabel("Remove \(asset.name) from the media bin")
+        }
+        .padding(.vertical, 2)
     }
 }
 
@@ -2004,57 +1961,17 @@ struct AutomationPane: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Automation").font(.grotesk(14, .semibold))
-            Toggle("Set & Forget (auto-direct)", isOn: Binding(
-                get: { model.autoDirectEnabled },
-                set: { model.setAutoDirect(enabled: $0) }))
-            Toggle("Auto-take (off = queue on preview)", isOn: $model.autoTakeEnabled)
-                .disabled(!model.autoDirectEnabled)
-            HStack {
-                Text("Confidence ≥ \(Int(model.autoConfidenceThreshold))")
-                    .font(.grotesk(11))
-                Slider(value: $model.autoConfidenceThreshold, in: 0...100, step: 5)
-            }
-            HStack {
-                Text(String(format: "Hold %.0fs", model.autoHoldSeconds)).font(.grotesk(11))
-                Slider(value: $model.autoHoldSeconds, in: 0...30, step: 1)
-            }
-            Text(model.autoStatus)
-                .font(.plexMono(11))
-                .foregroundStyle(model.autoDirectEnabled ? Studio.accent : Studio.secondary)
+            Text("Manual production").font(.grotesk(14, .semibold))
+            Text("Scene automation is unavailable in this release. Compose your show and use manual Take.").font(.grotesk(12))
+            // Not scene automation: the slot law's newcomer fill, live in this release.
             Divider()
-            Text("SCENE INTELLIGENCE")
-                .font(.plexMono(10, .bold))
-                .foregroundStyle(Studio.secondary)
-            if model.autoSceneId.isEmpty {
-                Text("Director idle — recommendations appear once the meeting has participants.")
-                    .font(.grotesk(11)).foregroundStyle(Studio.secondary)
-            } else {
-                HStack {
-                    Text(model.autoSceneId)
-                        .font(.grotesk(13, .semibold))
-                    Text("\(model.autoConfidence)%")
-                        .font(.plexMono(11))
-                        .foregroundStyle(model.autoConfidence >= Int(model.autoConfidenceThreshold)
-                                         ? Studio.accent : Studio.secondary)
-                    Spacer()
-                    Text(model.autoRuleId)
-                        .font(.plexMono(9))
-                        .foregroundStyle(Studio.secondary)
-                }
-                Text(model.autoRationale)
-                    .font(.grotesk(11)).foregroundStyle(Studio.secondary)
-            }
-            // AutomationPage.xaml parity: Magic Scene, dynamic lower thirds,
-            // reset defaults, the scene-intelligence readouts, and the honest
-            // disabled block. Lives in AutomationExtras.swift.
-            AutomationExtrasSection()
+            AutoAssignInputsToggle()
         }
         .modifier(StudioPanel())
     }
 }
 
-// DiagnosePane now lives in Diagnostics.swift (the full DIAGNOSE surface plus
+// DiagnosePane now lives in Diagnostics.swift (the full Health (DIAGNOSE) surface plus
 // the redacted support-bundle export).
 
 // ── Meters ───────────────────────────────────────────────────────────────────

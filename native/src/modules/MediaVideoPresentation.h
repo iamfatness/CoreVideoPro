@@ -38,12 +38,35 @@ class IMediaVideoPrefetch {
   // the owner's much longer backstop instead. NEVER true for a loop — a loop
   // reopens at EOS and has no end.
   virtual bool mediaEnded() const { return false; }
+  // False ONLY once the decoder KNOWS the asset has no picture (an audio bed:
+  // the file opened and has no video track). Such an asset presents one fixed
+  // picture for its whole life, so the owner's "no new frame" backstop must
+  // measure its audio instead. Default true: every decoder that cannot say is
+  // judged exactly as before.
+  virtual bool mediaHasVideo() const { return true; }
+  // False while the decoder KNOWS its audio has not ended: its audio reader has
+  // not yet reported the end of the track. An empty audio poll is then a
+  // reader that is behind (an asynchronous reader says Pending while it
+  // decodes), NOT the end of the clip's audio, and the owner must not end the
+  // clip on it. Default true: a decoder that cannot say is judged by the empty
+  // poll exactly as before.
+  virtual bool mediaAudioEnded() const { return true; }
+  // #1322. Called by the owner on every worker pass while a clip is CUED (not
+  // playing, never yet rolled). A decoder that can opens its audio reader at
+  // the clip's start and buffers its first windows, emitting NOTHING, so the
+  // Take is heard from the first sample instead of losing the reader's open
+  // time. Bounded by the decoder. Default: nothing (the reader opens on the
+  // first playing poll, as before).
+  virtual void primeMediaAudio(const MediaDecodeRequest&) {}
 };
+// Every gate below is hasContent(), not hasPixels() (N4): a media frame may be
+// a native GPU image with no CPU payload (the Mac zero-copy decoder). Frames
+// with CPU pixels - every Windows media frame - take the same branch as before.
 class MediaVideoPresentation {
  public:
   bool hasRoom() const { return queued_.size() < 3; }
   void push(ScheduledMediaVideo sample) {
-    if (!hasRoom() || !sample.frame.hasPixels()) return;
+    if (!hasRoom() || !sample.frame.hasContent()) return;
     if (hasIdentity_ && sample.frame.frameId == lastFrameId_) return;
     hasIdentity_ = true; lastFrameId_ = sample.frame.frameId;
     queued_.push_back(std::move(sample));
@@ -58,7 +81,7 @@ class MediaVideoPresentation {
   // whatever the queued due times say. With nothing on air yet (a cue poster),
   // the first prepared frame is shown and then held.
   const VideoFrame& hold() {
-    if (!current_.hasPixels() && !queued_.empty()) { current_ = std::move(queued_.front().frame); queued_.pop_front(); }
+    if (!current_.hasContent() && !queued_.empty()) { current_ = std::move(queued_.front().frame); queued_.pop_front(); }
     return current_;
   }
   // Resume: frames prepared before the pause were scheduled against the old
@@ -77,12 +100,12 @@ class MediaVideoPresentation {
   void dropQueued() { queued_.clear(); hasIdentity_ = false; }
   void shift(int64_t delta100ns) { for (auto& sample : queued_) sample.due100ns += delta100ns; }
   const VideoFrame& current() const { return current_; }
-  bool hasFrame() const { return current_.hasPixels() || !queued_.empty(); }
+  bool hasFrame() const { return current_.hasContent() || !queued_.empty(); }
   size_t queued() const { return queued_.size(); }
   // Decoder-owner metadata maintenance only. Does not change playout times,
   // queue membership or frame order; the render selector never calls this.
   void refreshPrepared(const std::function<void(VideoFrame&)>& refresh) {
-    if (current_.hasPixels()) refresh(current_);
+    if (current_.hasContent()) refresh(current_);
     for (auto& sample : queued_) refresh(sample.frame);
   }
  private:

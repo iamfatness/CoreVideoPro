@@ -31,20 +31,30 @@ public sealed partial class OverlaysPage : UserControl
             typeof(OverlaysPage),
             new PropertyMetadata(null, (d, e) => { var page = (OverlaysPage)d; if (page.IsLoaded) { page.Bind((StudioViewModel?)e.NewValue); page.ApplyGraphicsMode(); } }));
 
-    // ---- #1076 Playout | Design -------------------------------------------------------------
+    // ---- #1076 Design | Manage -------------------------------------------------------------
     private void Bind(StudioViewModel? next)
     {
         if (ReferenceEquals(_boundViewModel, next)) return;
         if (_boundViewModel is not null) _boundViewModel.PropertyChanged -= OnViewModelPropertyChanged;
         _boundViewModel = next;
-        if (_boundViewModel is not null) _boundViewModel.PropertyChanged += OnViewModelPropertyChanged;
+        if (_boundViewModel is not null) {
+            _boundViewModel.PropertyChanged += OnViewModelPropertyChanged;
+            // Every colour field's palette swatches show this show's resolved palette (graphics styles slice 2).
+            var studio = _boundViewModel;
+            Controls.CvColorField.PaletteProvider = () => studio.GraphicsLibrary.EffectivePalette.Resolve();
+            Controls.CvColorField.Sampler = studio.ColourSampler;
+        }
     }
     private void OnViewModelPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
         if (e.PropertyName is nameof(StudioViewModel.GraphicsMode) or nameof(StudioViewModel.GraphicsDesignAdvanced) or nameof(StudioViewModel.GraphicsDesignerOpen)) ApplyGraphicsMode();
     }
-    private void OnPlayoutModeClick(object sender, RoutedEventArgs e) { if (ViewModel is { } vm) vm.GraphicsMode = StudioViewModel.GraphicsModePlayout; }
-    private void OnDesignModeClick(object sender, RoutedEventArgs e) { if (ViewModel is { } vm) vm.GraphicsMode = StudioViewModel.GraphicsModeDesign; }
+    private void OnManageModeClick(object sender, RoutedEventArgs e) { if (ViewModel is { } vm) vm.GraphicsMode = StudioViewModel.GraphicsModeManage; }
+    private async void OnDesignModeClick(object sender, RoutedEventArgs e)
+    {
+        if (ViewModel is not { } vm || vm.IsGraphicsDesignMode) return;
+        if (!await GraphicsPlayout.OpenSelectedRowInDesignAsync()) vm.GraphicsMode = StudioViewModel.GraphicsModeDesign;
+    }
 
     /// <summary>Segmented-toggle chrome plus the workspace preview lease: the Design canvas only
     /// holds its private preview while it is the visible mode.</summary>
@@ -55,8 +65,9 @@ public sealed partial class OverlaysPage : UserControl
         var text = (Brush)Application.Current.Resources["StudioTextBrush"];
         var onAccent = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 0x06, 0x17, 0x0D));
         var clear = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
-        PlayoutModeButton.Background = design ? clear : accent; PlayoutModeButton.Foreground = design ? text : onAccent;
+        ManageModeButton.Background = design ? clear : accent; ManageModeButton.Foreground = design ? text : onAccent;
         DesignModeButton.Background = design ? accent : clear; DesignModeButton.Foreground = design ? onAccent : text;
+        PaletteButton.Visibility = design ? Visibility.Visible : Visibility.Collapsed;
         if (design) ResumeWorkspacePreviewIfDesign(); else SuspendDesignPreviews();
     }
     private void SuspendDesignPreviews() { GraphicsWorkspace.SuspendPreview(); GraphicsBuilder.SuspendPreview(); GraphicsDesigner.SuspendPreview(); }
@@ -65,7 +76,6 @@ public sealed partial class OverlaysPage : UserControl
     private void ResumeWorkspacePreviewIfDesign()
     {
         if (ViewModel?.IsGraphicsDesignMode != true) return;
-        if (LegacyDesignerExpander.IsExpanded && ExistingOverlayDrawer.IsPaneOpen) return;
         var surface = ViewModel.GraphicsDesignSurface;
         // Release before acquiring: the losing surfaces drop their lease first.
         foreach (var other in GraphicsDesignSurfaces.SuspendFor(surface))
@@ -81,50 +91,5 @@ public sealed partial class OverlaysPage : UserControl
         }
     }
 
-    private void OnExistingControlsRequested(object? sender, EventArgs e) {
-        ExistingOverlayDrawer.IsPaneOpen = true;
-        if (LegacyDesignerExpander.IsExpanded) { SuspendDesignPreviews(); LowerThirdDesigner.ActivatePreview(); }
-    }
-    private void OnCloseExistingControls(object sender, RoutedEventArgs e) {
-        ExistingOverlayDrawer.IsPaneOpen = false;
-        LowerThirdDesigner.DeactivatePreview(); ResumeWorkspacePreviewIfDesign();
-    }
-    private void OnExistingPaneClosed(SplitView sender, object args) {
-        LowerThirdDesigner.DeactivatePreview(); ResumeWorkspacePreviewIfDesign();
-    }
-
-    private void OnDesignerExpanding(Expander sender,ExpanderExpandingEventArgs args) { SuspendDesignPreviews(); LowerThirdDesigner.ActivatePreview(); }
-    private void OnDesignerCollapsed(Expander sender,ExpanderCollapsedEventArgs args) { LowerThirdDesigner.DeactivatePreview(); ResumeWorkspacePreviewIfDesign(); }
-
-    private void OnAddBrowserOverlayClick(object sender, RoutedEventArgs e)
-    {
-        if (sender is Button { Tag: string browserId })
-        {
-            ViewModel?.AddBrowserOverlayCommand.Execute(browserId);
-        }
-    }
-
-    private void OnReloadBrowserOverlayClick(object sender, RoutedEventArgs e)
-    {
-        if (sender is Button { Tag: string browserId })
-        {
-            ViewModel?.ReloadBrowserOverlayCommand.Execute(browserId);
-        }
-    }
-
-    private void OnToggleBrowserOverlayOnAirClick(object sender, RoutedEventArgs e)
-    {
-        if (sender is Button { Tag: string browserId })
-        {
-            ViewModel?.ToggleBrowserOverlayOnAirCommand.Execute(browserId);
-        }
-    }
-
-    private void OnToggleBrowserOverlayPreviewClick(object sender, RoutedEventArgs e)
-    {
-        if (sender is Button { Tag: string browserId })
-        {
-            ViewModel?.ToggleBrowserOverlayPreviewCommand.Execute(browserId);
-        }
-    }
+    // P1 Task 11: Browser overlays (DSK) and Captions are Web page and Caption rows in Graphics, Manage (GraphicsPlayoutControl).
 }

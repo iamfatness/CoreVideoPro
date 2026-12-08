@@ -1,0 +1,114 @@
+{
+ "schemaVersion": 1,
+ "templateId": "studio-hour-tile-name-compact",
+ "templateVersion": 1,
+ "name": "Studio Hour tile name (compact)",
+ "family": "lower-third",
+ "canvas": {
+  "width": 1920,
+  "height": 1080
+ },
+ "bounds": {
+  "width": 240,
+  "height": 50
+ },
+ "brandTokens": [
+  "brand.accent",
+  "brand.onPrimary",
+  "brand.surface"
+ ],
+ "fields": [
+  {
+   "id": "name",
+   "type": "string",
+   "default": "Ada Otieno",
+   "bindable": true,
+   "maxLength": 128,
+   "required": true
+  }
+ ],
+ "layers": [
+  {
+   "id": "edge",
+   "type": "rect",
+   "x": 0,
+   "y": 0,
+   "width": 7,
+   "height": 50,
+   "fill": {
+    "token": "brand.accent"
+   },
+   "animations": {
+    "in": {
+     "type": "wipe",
+     "startMs": 0,
+     "durationMs": 200,
+     "easing": "expo-out",
+     "direction": "down"
+    },
+    "out": {
+     "type": "wipe",
+     "startMs": 0,
+     "durationMs": 140,
+     "easing": "ease-in",
+     "direction": "down"
+    }
+   }
+  },
+  {
+   "id": "band",
+   "type": "rect",
+   "x": 7,
+   "y": 0,
+   "width": 233,
+   "height": 50,
+   "fill": {
+    "token": "brand.surface"
+   }
+  },
+  {
+   "id": "name-text",
+   "type": "text",
+   "x": 19,
+   "y": 7,
+   "width": 213,
+   "height": 41,
+   "text": {
+    "field": "name"
+   },
+   "font": "Barlow Condensed",
+   "fontSize": 34,
+   "fontWeight": 600,
+   "lineHeight": 1.2,
+   "color": {
+    "token": "brand.onPrimary"
+   },
+   "align": "left",
+   "maxLines": 1,
+   "overflow": "ellipsis"
+  }
+ ],
+ "animations": {
+  "in": {
+   "type": "fade",
+   "durationMs": 200,
+   "easing": "ease-out"
+  },
+  "out": {
+   "type": "fade",
+   "durationMs": 200,
+   "easing": "ease-in"
+  }
+ },
+ "defaultPlacement": {
+  "anchor": "lower-left",
+  "x": 16,
+  "y": -16,
+  "scale": 1
+ },
+ "metadata": {
+  "pack": "studio-hour",
+  "generator": "scripts/graphics/generate-style-packs.py",
+  "tileName": "compact"
+ }
+}

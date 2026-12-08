@@ -77,6 +77,11 @@ public sealed partial class MediaCoreSupervisor : IAsyncDisposable
     // has not started yet. Cleared by a deliberate Stop. See OnChildExited.
     private bool _crashRecoveryOwed;
 
+    private readonly CoreGenerationCounter _coreGeneration = new();
+
+    /// <summary>The generation of the current core (see <see cref="CoreGenerationCounter"/>); a hosted core is seen through its pid.</summary>
+    public int CoreGeneration => _hostClient is { } host ? _coreGeneration.ObservePid(host.CorePid) : _coreGeneration.Current;
+
     public MediaCoreSupervisor(MediaCoreSupervisorOptions? options = null)
     {
         _options = options ?? new MediaCoreSupervisorOptions();
@@ -97,12 +102,15 @@ public sealed partial class MediaCoreSupervisor : IAsyncDisposable
     public event Action<RawCaptureSnapshot>? ZoomRosterFactReceived;
     public event Action<ZoomVideoFrame>? ZoomVideoFrameReceived;
     public event Action<ZoomSourceFormatFact>? ZoomSourceFormatReceived;
+    /// <summary>Comms (Zoom talkback): the core's latest-wins comms report (State null = dropped).</summary>
+    public event Action<ZoomCommsUpdate>? ZoomCommsStateReceived;
     public event Action<ProgramFramePreview>? ProgramFramePreviewReceived;
     public event Action<ProgramSharedTexture>? ProgramSharedTextureReceived;
     public event Action<ProgramSharedTexture>? PreviewSharedTextureReceived;
     public event Action<ParticipantSharedTexture>? ParticipantSharedTextureReceived;
     public event Action<GradePreviewObservation>? GradePreviewReceived;
     public event Action<MultiviewSharedTexture>? MultiviewSharedTextureReceived;
+    public event Action<GraphicsKeyPreviewSharedTexture>? GraphicsKeyPreviewSharedTextureReceived;
 
     public MediaCoreHealth Health
     {
@@ -473,6 +481,14 @@ public sealed partial class MediaCoreSupervisor : IAsyncDisposable
         ThrowIfRejected(response, "set-source-preview-demand");
     }
 
+    public async Task SetGraphicsKeyPreviewDemandAsync(int leaseMs, CancellationToken cancellationToken = default)
+    {
+        using var response = await SendAsync(new Dictionary<string, object?> {
+            ["id"] = NextId(), ["type"] = "set-graphics-key-preview-demand", ["leaseMs"] = leaseMs
+        }, cancellationToken).ConfigureAwait(false);
+        ThrowIfRejected(response, "set-graphics-key-preview-demand");
+    }
+
     public async Task RenewGradePreviewAsync(string instanceId, string sourceId, long revision, CancellationToken cancellationToken = default)
     {
         using var response = await SendAsync(new Dictionary<string, object?> {
@@ -513,7 +529,11 @@ public sealed partial class MediaCoreSupervisor : IAsyncDisposable
             new Dictionary<string, object?>
             {
                 ["id"] = NextId(),
-                ["type"] = "handshake"
+                ["type"] = "handshake",
+                // Finish task F.0: this shell fetches the graphics template catalog by revision
+                // (GraphicsTemplateCatalogCache), so the core leaves the full catalog out of every snapshot.
+                ["graphicsCatalog"] = "fetch",
+                ["graphicsCatalogDefaultVersion"] = 1
             },
             cancellationToken,
             _options.HandshakeRequestTimeoutMs,
@@ -663,6 +683,27 @@ public sealed partial class MediaCoreSupervisor : IAsyncDisposable
     /// meeting. The returned snapshot carries the engine-reported
     /// <see cref="RawCaptureSnapshot.RawMediaActive"/>.
     /// </summary>
+    /// <summary>
+    /// Comms (Zoom talkback): one comms-* request. The core answers it without
+    /// coreMutex (the engine runtime validates and queues the engine line), so a
+    /// talk key never waits on a production sync. A refusal carries operator text.
+    /// </summary>
+    public async Task<ZoomCommsCommandResult> SendCommsAsync(string verb, IReadOnlyDictionary<string, object?> payload,
+        CancellationToken cancellationToken = default)
+    {
+        if (!ZoomCommsProtocol.Verbs.Contains(verb))
+            throw new ArgumentException($"Not a Comms verb: {verb}", nameof(verb));
+        var response = await SendAsync(
+            new Dictionary<string, object?>
+            {
+                ["id"] = NextId(),
+                ["type"] = verb,
+                ["payload"] = new Dictionary<string, object?>(payload)
+            },
+            cancellationToken, timeoutMs: 5000).ConfigureAwait(false);
+        using (response) return ZoomCommsProtocol.ParseReply(response);
+    }
+
     public async Task<RawCaptureSnapshot> StopZoomCaptureAsync(CancellationToken cancellationToken = default)
     {
         var response = await SendAsync(
@@ -847,6 +888,37 @@ public sealed partial class MediaCoreSupervisor : IAsyncDisposable
             throw new InvalidOperationException(
                 $"capture audio sync failed: {CoreProtocolParser.TryParseErrorMessage(response)}");
         }
+    }
+
+    /// <summary>Graphics operate P2 Task 12: the PNGs of ready row-thumbnail keys. The core answers from its thumbnail cache without
+    /// coreMutex or a response-assembly slot; the snapshot carries only thumbnail metadata.</summary>
+    public async Task<NativeGraphicsThumbnailFetchResult> FetchGraphicsThumbnailsAsync(IReadOnlyList<string> keys,
+        CancellationToken cancellationToken = default)
+    {
+        var response = await SendAsync(
+            new Dictionary<string, object?>
+            {
+                ["id"] = NextId(),
+                ["type"] = "graphics-template-thumbnail-fetch",
+                ["keys"] = keys.ToArray()
+            }, cancellationToken, timeoutMs: 5000).ConfigureAwait(false);
+        using (response) return NativeGraphicsThumbnailFetchResult.Parse(response.RootElement);
+    }
+
+    /// <summary>Finish task F.0: up to 8 full graphics template catalog rows by key. The core answers from the template registry's
+    /// published catalog without coreMutex or a response-assembly slot; the snapshot carries only a summary row and the revision.</summary>
+    public async Task<NativeGraphicsTemplateCatalogFetchResult> FetchGraphicsTemplateCatalogAsync(IReadOnlyList<NativeGraphicsTemplateKey> keys,
+        CancellationToken cancellationToken = default)
+    {
+        var response = await SendAsync(
+            new Dictionary<string, object?>
+            {
+                ["id"] = NextId(),
+                ["type"] = "graphics-template-catalog-fetch",
+                ["templates"] = keys.Select(key => new Dictionary<string, object?>
+                    { ["templateId"] = key.TemplateId, ["templateVersion"] = key.TemplateVersion }).ToArray()
+            }, cancellationToken, timeoutMs: 5000).ConfigureAwait(false);
+        using (response) return NativeGraphicsTemplateCatalogFetchResult.Parse(response.RootElement, MediaCoreJson.Options);
     }
 
     public async Task<NativeZoomGuestAvSyncAck> SetZoomGuestAvSyncOffsetAsync(
@@ -1176,6 +1248,7 @@ public sealed partial class MediaCoreSupervisor : IAsyncDisposable
         _lastExitCode = null;
 
         var process = _process;
+        var generation = _coreGeneration.Next();
         _stdin = process.StandardInput;
 
         // Bounded, drop-oldest queue so a slow/busy UI handler never throttles the
@@ -1195,7 +1268,7 @@ public sealed partial class MediaCoreSupervisor : IAsyncDisposable
             }
         });
 
-        _ = Task.Run(() => ReadStdoutLoopAsync(process));
+        _ = Task.Run(() => ReadStdoutLoopAsync(process, generation));
         _process.ErrorDataReceived += (_, e) =>
         {
             if (!string.IsNullOrWhiteSpace(e.Data))
@@ -1232,7 +1305,7 @@ public sealed partial class MediaCoreSupervisor : IAsyncDisposable
         catch (InvalidOperationException) { return true; }
     }
 
-    private async Task ReadStdoutLoopAsync(Process process)
+    private async Task ReadStdoutLoopAsync(Process process, int generation)
     {
         while (!HasExitedOrDisposed(process))
         {
@@ -1282,6 +1355,12 @@ public sealed partial class MediaCoreSupervisor : IAsyncDisposable
             if (rosterFact is not null)
             {
                 try { ZoomRosterFactReceived?.Invoke(rosterFact); } catch { }
+                continue;
+            }
+
+            if (ZoomCommsProtocol.TryParseStateLine(line, out var commsUpdate))
+            {
+                try { ZoomCommsStateReceived?.Invoke(commsUpdate); } catch { }
                 continue;
             }
 
@@ -1381,6 +1460,21 @@ public sealed partial class MediaCoreSupervisor : IAsyncDisposable
                 // low-rate, light handler as the program texture; invoke directly.
                 var participantTexture = participantTextureEvent.Texture;
                 try { ParticipantSharedTextureReceived?.Invoke(participantTexture); } catch { }
+                continue;
+            }
+
+            var keyPreviewEvent = CoreProtocolParser.TryParseGraphicsKeyPreviewSharedTextureEvent(line);
+            if (keyPreviewEvent is not null)
+            {
+                // The leased key preview texture: low-rate (structural change only) and the handler is light, so invoke directly. Stamped
+                // with this reader's core generation and dropped if this core was replaced while the line was parsed: a late fact from a
+                // dead core must never overwrite the new core's picture.
+                lock (_gate) { if (!ReferenceEquals(_process, process)) continue; }
+                var keyPreview = new GraphicsKeyPreviewSharedTexture
+                {
+                    Texture = keyPreviewEvent.KeyPreview.Texture, Epoch = keyPreviewEvent.KeyPreview.Epoch, CoreGeneration = generation
+                };
+                try { GraphicsKeyPreviewSharedTextureReceived?.Invoke(keyPreview); } catch { }
                 continue;
             }
 

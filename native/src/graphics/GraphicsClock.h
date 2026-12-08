@@ -13,6 +13,7 @@ struct GraphicsClockConfig {
   std::string mode="wall", zone="local", format="hms", finish="hold-zero";
   int offsetMinutes=0, durationSeconds=300;
   std::optional<double> restoreRemainingSeconds;
+  bool restoreRunning = false;
   static bool read(const rpc::Json&,GraphicsClockConfig&);
   rpc::Json json() const;
 };

@@ -1,0 +1,129 @@
+{
+ "schemaVersion": 1,
+ "templateId": "talk-studio-tile-name",
+ "templateVersion": 1,
+ "name": "Talk Studio tile name",
+ "family": "lower-third",
+ "canvas": {
+  "width": 1920,
+  "height": 1080
+ },
+ "bounds": {
+  "width": 560,
+  "height": 84
+ },
+ "brandTokens": [
+  "brand.onPrimary",
+  "brand.onPrimaryMuted",
+  "brand.primary"
+ ],
+ "fields": [
+  {
+   "id": "name",
+   "type": "string",
+   "default": "Ada Otieno",
+   "bindable": true,
+   "maxLength": 128,
+   "required": true
+  },
+  {
+   "id": "title",
+   "type": "string",
+   "default": "Head of Engineering",
+   "bindable": true,
+   "maxLength": 128
+  }
+ ],
+ "layers": [
+  {
+   "id": "name-pill",
+   "type": "rect",
+   "x": 0,
+   "y": 0,
+   "width": 560,
+   "height": 84,
+   "fill": {
+    "token": "brand.primary"
+   },
+   "cornerRadius": 30,
+   "animations": {
+    "in": {
+     "type": "pop",
+     "startMs": 0,
+     "durationMs": 400,
+     "easing": "ease-out"
+    },
+    "out": {
+     "type": "fade",
+     "startMs": 0,
+     "durationMs": 200,
+     "easing": "ease-in"
+    }
+   }
+  },
+  {
+   "id": "name-text",
+   "type": "text",
+   "x": 30,
+   "y": 6,
+   "width": 500,
+   "height": 48,
+   "text": {
+    "field": "name"
+   },
+   "font": "Poppins",
+   "fontSize": 32,
+   "fontWeight": 600,
+   "lineHeight": 1.2,
+   "color": {
+    "token": "brand.onPrimary"
+   },
+   "align": "left",
+   "maxLines": 1,
+   "overflow": "ellipsis"
+  },
+  {
+   "id": "title-text",
+   "type": "text",
+   "x": 30,
+   "y": 52,
+   "width": 500,
+   "height": 26,
+   "text": {
+    "field": "title"
+   },
+   "font": "Poppins",
+   "fontSize": 19,
+   "fontWeight": 500,
+   "lineHeight": 1.2,
+   "color": {
+    "token": "brand.onPrimaryMuted"
+   },
+   "align": "left",
+   "maxLines": 1,
+   "overflow": "ellipsis",
+   "collapseWhenEmpty": true
+  }
+ ],
+ "animations": {
+  "in": {
+   "type": "none"
+  },
+  "out": {
+   "type": "fade",
+   "durationMs": 200,
+   "easing": "ease-in"
+  }
+ },
+ "defaultPlacement": {
+  "anchor": "lower-left",
+  "x": 16,
+  "y": -16,
+  "scale": 1
+ },
+ "metadata": {
+  "pack": "talk-studio",
+  "generator": "scripts/graphics/generate-style-packs.py",
+  "tileName": "full"
+ }
+}

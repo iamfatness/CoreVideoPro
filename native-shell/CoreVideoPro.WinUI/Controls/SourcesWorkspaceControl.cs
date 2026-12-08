@@ -1,5 +1,6 @@
 using System.Collections.Specialized;
 using System.ComponentModel;
+using CoreVideoPro.Control;
 using CoreVideoPro.WinUI.Services;
 using CoreVideoPro.WinUI.ViewModels;
 using Microsoft.UI.Xaml;
@@ -12,7 +13,7 @@ using static CoreVideoPro.WinUI.Controls.SourcesTableRowControl;
 namespace CoreVideoPro.WinUI.Controls;
 
 /// <summary>Table-first operator workspace over the existing stable input models.</summary>
-public sealed partial class SourcesWorkspaceControl : UserControl
+public sealed partial class SourcesWorkspaceControl : UserControl, IEditRevealSurface
 {
     internal SourcesWorkspaceState State { get; } = new();
     private readonly ISourcesWorkspacePreferenceStore _preferences;
@@ -111,9 +112,38 @@ public sealed partial class SourcesWorkspaceControl : UserControl
         _graphicsColumnsLibrary.Changed += GraphicsColumnsChanged;
         _ = LoadGraphicsColumnsAsync(_graphicsColumnsLibrary);
         ReconcileRows();
+        _editNavigation = _owner.EditNavigation; _editNavigation.Register(this);
     }
+
+    private EditNavigationService? _editNavigation;
+    public EditTargetKind Kind => EditTargetKind.Source;
+
+    /// <summary>P6: select the row for <paramref name="id"/> (a source id, or <c>input-N</c> for slot N), clear a
+    /// filter that hides it, open the inspector and bring the row into view after layout.</summary>
+    public async Task<string?> RevealAsync(string id)
+    {
+        string Refusal() => $"No Show Input holds '{id}'.";
+        var input = _rows.Values.Select(row => row.Input).FirstOrDefault(i => i.SourceId == id);
+        if (input is null && id.StartsWith("input-", StringComparison.Ordinal) && int.TryParse(id.AsSpan(6), out var n))
+            input = _rows.TryGetValue(n, out var byslot) ? byslot.Input : null;
+        if (input is null) return Refusal();
+        if (!State.Matches(input)) { State.Category = "All sources"; State.Query = ""; }
+        State.Inspect(input);
+        // Task.Yield does not guarantee layout: wait one low-priority dispatcher tick, then force layout.
+        var tick = new TaskCompletionSource();
+        if (!DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () => tick.TrySetResult())) return Refusal();
+        await tick.Task;
+        UpdateLayout();
+        if (!_rows.TryGetValue(input.SlotNumber, out var row)) return Refusal();
+        row.StartBringIntoView();
+        // The row is a StackPanel (not focusable): focus its first focusable control.
+        if (Microsoft.UI.Xaml.Input.FocusManager.FindFirstFocusableElement(row) is Microsoft.UI.Xaml.Controls.Control first) first.Focus(FocusState.Programmatic);
+        return null;
+    }
+
     private void Detach()
     {
+        _editNavigation?.Unregister(this); _editNavigation = null;
         if (_owner is not null) _owner.ShowInputEditors.CollectionChanged -= OnEditorsChanged;
         if (_graphicsColumnsLibrary is not null) _graphicsColumnsLibrary.Changed -= GraphicsColumnsChanged;
         _graphicsColumnsLibrary = null;
@@ -134,7 +164,7 @@ public sealed partial class SourcesWorkspaceControl : UserControl
         foreach (var input in inputs)
             if (!_rows.ContainsKey(input.SlotNumber))
             {
-                var row = new SourcesTableRowControl(input, State.Inspect, Grade, ApplyState);
+                var row = new SourcesTableRowControl(input, State.Inspect, Grade, ApplyState, () => Studio);
                 _rows[input.SlotNumber] = row;
                 _rowsPanel.Children.Insert(inputs.TakeWhile(item => item != input).Count(item => _rows.ContainsKey(item.SlotNumber)), row);
             }
@@ -153,6 +183,8 @@ public sealed partial class SourcesWorkspaceControl : UserControl
         _inspector.Visibility = State.InspectorOpen ? Visibility.Visible : Visibility.Collapsed;
         _picker.Tag = State.SelectedInput; ApplyColumns(); RefreshGraphicsColumns();
     }
+    /// <summary>Probe: the inspector is open, visible and measured, whichever layout (side column or stacked) the width chose.</summary>
+    internal bool InspectorVisibleForProbe => State.InspectorOpen && _inspector.Visibility == Visibility.Visible && _inspector.ActualHeight > 0 && _inspector.ActualWidth > 0;
     private void LayoutWorkspace()
     {
         var side = State.InspectorOpen && ActualWidth >= 1500;
@@ -169,8 +201,8 @@ public sealed partial class SourcesWorkspaceControl : UserControl
     }
     internal void Grade(ShowInputSlotViewModel? input)
     {
-        if (input?.SourceColorGradeId is not { Length: > 0 } id || Studio is null) return;
-        Studio.OpenColorGradeEditorCommand.Execute(id);
+        if (input is null || Studio is null) return;
+        SourceGradeLauncher.Open(Studio, input);
     }
     private StackPanel BuildQuality()
     {

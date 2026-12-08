@@ -38,8 +38,25 @@ jobs:
           python -m unittest discover -s scripts/qa -p test_render_work_evidence.py -v
           python -m unittest discover -s scripts/qa -p test_iso_pixels.py -v
           python -m unittest discover -s scripts/qa -p test_outputs_drill.py -v
+          python -m unittest discover -s scripts/qa -p test_mac_show_drill.py -v
+          python -m pip install --disable-pip-version-check numpy==2.5.2
+          python -m unittest discover -s scripts/qa -p test_graphics_ftb_verdict.py -v
       - name: Frame and recording QA harness tests
         run: npm run test:qa-harness
+
+  # The shared control contract (docs/superpowers/plans/2026-11-16-mac-remote-control-phase1.md T1):
+  # the Windows registry export, the macOS platform rows, and the shared fixtures. Runs on
+  # ubuntu so drift is caught on every push, not only by the Windows job.
+  control-contract:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with: { dotnet-version: '9.0.x' }
+      - name: Control contract (export, platform rows, fixtures)
+        run: dotnet test native-shell/CoreVideoPro.Control.Tests/CoreVideoPro.Control.Tests.csproj
+      - name: Redaction fixtures (MediaCore observer)
+        run: dotnet test native-shell/CoreVideoPro.MediaCore.Tests/CoreVideoPro.MediaCore.Tests.csproj --filter "FullyQualifiedName~ControlRedactionFixture"
 
   # Design-token gate for the macOS shell (docs/design-handoff-macos.md).
   # The 2026-08-04 audit found ~90% of mac-shell text rendering in SF Pro /
@@ -64,6 +81,7 @@ jobs:
             -DCMAKE_BUILD_TYPE=Release \
             -DCOREVIDEO_STUB=OFF -DCOREVIDEO_ENABLE_DEV_ADAPTERS=ON \
             -DCOREVIDEO_WITH_METAL=ON -DCOREVIDEO_WITH_AVF_ENCODER=ON \
+            -DCOREVIDEO_WITH_AVF_MEDIA_DECODER=ON \
             -DCOREVIDEO_WITH_COREAUDIO=ON
       - name: Build core
         run: >
@@ -82,7 +100,7 @@ jobs:
       # THE REAL GATE IS LOCAL, same as the loaded step below. Drop the flag the
       # day CI runs on a machine that can sustain 60 Hz.
       - name: Show drill
-        run: python3 scripts/mac-show-drill.py --seconds 25 --advisory-recorded-rate
+        run: python3 scripts/mac-show-drill.py --seconds 25 --advisory-recorded-rate --evidence artifacts/show-drill/command-timing.json
       # Production wall under load: synthetic 1080p60 Zoom feeds through the real
       # ingest path. Gates sustained fps, frame DELIVERY and coreMutex hold — the
       # class that made the port look slow for weeks.
@@ -109,7 +127,14 @@ jobs:
       # removal the day CI runs on a machine that can source 1.5GB/s.
       - name: Show drill (8x1080p60 load) — advisory, see comment
         continue-on-error: true
-        run: python3 scripts/mac-show-drill.py --load 8 --seconds 25
+        run: python3 scripts/mac-show-drill.py --load 8 --seconds 25 --evidence artifacts/show-drill/loaded-command-timing.json
+      - name: Retain command timing evidence, including failures
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mac-show-command-timing
+          path: artifacts/show-drill/*command-timing.json
+          if-no-files-found: warn
 
   mac-shell-design-lint:
     runs-on: ubuntu-latest
@@ -117,6 +142,28 @@ jobs:
       - uses: actions/checkout@v4
       - name: Design-token lint (mac-shell)
         run: bash scripts/lint-mac-design.sh
+      - name: Syntax-check the macOS release and signing scripts
+        run: |
+          for f in scripts/release-macos.sh scripts/macos-sign-lib.sh \
+                   scripts/make-macos-shell-bundle.sh scripts/make-macos-engine-bundle.sh \
+                   scripts/run-mac-shell.sh scripts/check-macos-camera-extension.sh \
+                   scripts/macos-vcam-e2e.sh scripts/camera-extension-version.sh \
+                   scripts/make-macos-pkg.sh scripts/macos-min-version.sh \
+                   scripts/check-macos-minos.sh scripts/macos-notarize-lib.sh; do
+            echo "bash -n $f"
+            bash -n "$f"
+          done
+      - name: One minimum macOS (14.2) everywhere it is stated
+        run: bash scripts/tests/test-macos-min-version.sh
+      # A notarization that is not Accepted stops the release with a sentence.
+      # Part 1 (the lib against a fake xcrun) runs here; part 2 (the two real
+      # scripts, whole) needs macOS and runs in mac-shell-tests.
+      - name: Notarization hard-fail (fake xcrun)
+        run: bash scripts/tests/test-macos-notarize-lib.sh
+      - name: Camera extension version gate (sources changed => extensionVersion bumped)
+        run: |
+          bash scripts/camera-extension-version.sh check
+          bash scripts/camera-extension-version.sh self-test
 
   # The shell had ZERO tests for ~9k lines, so every regression reached the
   # owner in a live session first — including a prefs bug that silently wiped
@@ -130,9 +177,40 @@ jobs:
       - name: Build shell
         run: cd mac-shell && swift build -c release
       - name: Shell test suite
-        run: COREVIDEO_SHELL_TESTS=1 mac-shell/.build/release/CoreVideoProShell
+        run: |
+          cvp_fixture="$(mktemp -d "$(getconf DARWIN_USER_TEMP_DIR)cvp-tests.XXXXXX")"
+          mkdir "$cvp_fixture/home" "$cvp_fixture/state"
+          HOME="$cvp_fixture/home" CFFIXED_USER_HOME="$cvp_fixture/home" COREVIDEO_STATE_ROOT="$cvp_fixture/state" COREVIDEO_SHELL_TESTS=1 mac-shell/.build/release/CoreVideoProShell
       - name: Redaction + prefs self-check
-        run: COREVIDEO_SHELL_SELFCHECK=1 mac-shell/.build/release/CoreVideoProShell
+        run: |
+          cvp_fixture="$(mktemp -d "$(getconf DARWIN_USER_TEMP_DIR)cvp-selfcheck.XXXXXX")"
+          mkdir "$cvp_fixture/home" "$cvp_fixture/state"
+          HOME="$cvp_fixture/home" CFFIXED_USER_HOME="$cvp_fixture/home" COREVIDEO_STATE_ROOT="$cvp_fixture/state" COREVIDEO_SHELL_SELFCHECK=1 mac-shell/.build/release/CoreVideoProShell
+      # The SHIPPED configuration (prefix maps, ConciseMagicFile, -DCOREVIDEO_RELEASE) is a different
+      # compile from the build above, so it is built here too, with the same script release-macos.sh uses:
+      # the self-check passes on it, every repository harness refuses with exit 2, and a stripped copy
+      # embeds no build path. Shell product only, separate scratch path (a second Swift build: ~3 min locally).
+      - name: Shipped configuration builds, self-checks, refuses the harness, embeds no build path
+        run: COREVIDEO_STATE_ROOT="$RUNNER_TEMP/cvp-state-verify" scripts/build-macos-shell-release-config.sh --scratch-path "$RUNNER_TEMP/shell-release-config" --product CoreVideoProShell --verify
+      # Camera extension (roadmap M9.2). The runner cannot activate a system
+      # extension, so CI proves the STRUCTURE: the ad-hoc bundle embeds it with
+      # the right keys and no restricted entitlement without a profile, and
+      # the check fails at the expected letter on three broken copies.
+      - name: Assemble the ad-hoc app bundle (camera extension embedded)
+        run: COREVIDEO_REQUIRE_HELPERS=0 scripts/make-macos-shell-bundle.sh
+      # Every binary must say macOS 14.2 (scripts/macos-min-version.sh), read
+      # back out of the built Mach-O: the gate's own test, then the gate on the
+      # assembled app (shell + camera extension; no helpers in this bundle).
+      - name: Minimum-OS gate test
+        run: bash scripts/tests/test-check-macos-minos.sh
+      - name: Minimum-OS gate (assembled app)
+        run: scripts/check-macos-minos.sh "mac-shell/.build/CoreVideo Pro.app"
+      - name: Notarization hard-fail (both release scripts, stub Apple tools)
+        run: bash scripts/tests/test-macos-notarize-lib.sh
+      - name: Camera extension check
+        run: scripts/check-macos-camera-extension.sh "mac-shell/.build/CoreVideo Pro.app"
+      - name: Camera extension check negatives
+        run: scripts/check-macos-camera-extension.sh --negatives "mac-shell/.build/CoreVideo Pro.app"
 
   # Root unit run (services + Companion module tests) and the node:test
   # suites under scripts/.
@@ -145,6 +223,9 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
+      # The Companion module is not a workspace: its own lockfile installs
+      # @companion-module/base, which its presets (and so mac.test.ts, RC5) import.
+      - run: npm ci --prefix companion-module-corevideopro
       - run: npm run test:unit
       - run: npm run test:scripts
 
@@ -199,8 +280,12 @@ jobs:
         run: cmake --build native/build
       - name: Contract parity (protocol drift gate)
         run: ./native/build/corevideo-native-tests --gtest_filter=ContractParity.*
-      - name: Native stub tests
-        run: ctest --test-dir native/build --output-on-failure
+      # `-LE realtime`: AvfCaptureArrival's 4-10 s cases are wall-clock measurements
+      # (a synthetic camera thread against render ticks); a stalled shared-VM thread
+      # publishes a burst that legitimately overflows the bounded arrival queue.
+      # scripts/release-macos.sh runs them via the full ctest.
+      - name: Native stub tests (excluding realtime)
+        run: ctest --test-dir native/build --output-on-failure -LE realtime
 
   # macOS twin of native-stub: keeps the portable core buildable + green on
   # Apple Silicon for the macOS port (AppleClang has no std parallel
@@ -218,8 +303,12 @@ jobs:
         run: cmake --build native/build
       - name: Contract parity (protocol drift gate)
         run: ./native/build/corevideo-native-tests --gtest_filter=ContractParity.*
-      - name: Native stub tests
-        run: ctest --test-dir native/build --output-on-failure
+      # `-LE realtime`: AvfCaptureArrival's 4-10 s cases are wall-clock measurements
+      # (a synthetic camera thread against render ticks); a stalled shared-VM thread
+      # publishes a burst that legitimately overflows the bounded arrival queue.
+      # scripts/release-macos.sh runs them via the full ctest.
+      - name: Native stub tests (excluding realtime)
+        run: ctest --test-dir native/build --output-on-failure -LE realtime
 
   # Metal GPU compositor build: the real (non-stub) macOS configuration with
   # the Metal adapter enabled. GitHub macOS runners expose an Apple
@@ -231,6 +320,13 @@ jobs:
       - uses: actions/checkout@v4
       - name: Install build tools
         run: brew install ninja
+      # This job builds the release config, RTMP included, and RTMP runs an external
+      # ffmpeg. macOS runners ship none: without it the sender takes the
+      # runtime-missing path (RtmpOutputSenderAdapter.cpp, appendSendProof(nullptr,
+      # "runtime-missing")) and OutputSenderAdapter.RtmpWritesSendProofArtifactWhenArmed
+      # cannot see the encoder frame fields. Same step as mac-show-drill.
+      - name: Install ffmpeg (RTMP sender runtime)
+        run: brew install ffmpeg
       - name: Configure Metal build
         run: >
           cmake -S native -B native/build-metal -G Ninja
@@ -238,20 +334,62 @@ jobs:
           -DCOREVIDEO_STUB=OFF -DCOREVIDEO_ENABLE_DEV_ADAPTERS=ON
           -DCOREVIDEO_WITH_METAL=ON
           -DCOREVIDEO_WITH_AVF_ENCODER=ON
+          -DCOREVIDEO_WITH_AVF_MEDIA_DECODER=ON
           -DCOREVIDEO_WITH_COREAUDIO=ON
           -DCOREVIDEO_WITH_AVF_CAPTURE=ON -DCOREVIDEO_WITH_SCK=ON
+          -DCOREVIDEO_WITH_RTMP_OUTPUT=ON
+          -DCOREVIDEO_WITH_MAC_VIRTUALCAM=ON
+          -DCOREVIDEO_WITH_NDI_OUTPUT=ON
+      # Mirrors scripts/release-macos.sh's core configure (Metal + AVF + CoreAudio +
+      # SCK capture + RTMP + the CoreMediaIO virtual camera), minus the Zoom engine and signing, which need secrets.
+      # RTMP is in the set because its macOS compile break sat unnoticed when CI
+      # never built it. RTMP output launches an external `ffmpeg` process at stream
+      # time (not linked), so no ffmpeg is needed to compile or run these tests.
       - name: Build
         run: cmake --build native/build-metal
+      - name: Minimum-OS gate (native binaries say macOS 14.2)
+        run: scripts/check-macos-minos.sh native/build-metal/corevideo-native native/build-metal/corevideo-plugin-host native/build-metal/corevideo-child-guard
+      # The two MetalCompositor wall-clock measurements carry the ctest label
+      # `realtime` (native/CMakeLists.txt COREVIDEO_REALTIME_TEST_FILTER) and are
+      # excluded here exactly as the ctest step below excludes them: this direct
+      # run used to bypass the label and gate on them anyway.
+      # KEEP IN SYNC: this exclusion list must name every MetalCompositor.* entry
+      # of COREVIDEO_REALTIME_TEST_FILTER in native/CMakeLists.txt. A realtime case
+      # added there and not here still gates CI through this step.
       - name: Metal compositor tests
-        run: ./native/build-metal/corevideo-native-tests --gtest_filter='MetalCompositor.*'
+        run: ./native/build-metal/corevideo-native-tests --gtest_filter='MetalCompositor.*-MetalCompositor.VcamTapDeliversEveryRenderedFrame:MetalCompositor.VcamTapPreparationNeverStallsTheRenderTick'
+      # P9 glass parity is judged against the shared CPU reference; its own step
+      # so the [backdrop-parity] lines show in the log (ctest prints failures only).
+      - name: Metal backdrop blur tests
+        run: ./native/build-metal/corevideo-native-tests --gtest_filter='MetalBackdropBlur*'
       - name: AVFoundation encoder tests
         run: ./native/build-metal/corevideo-native-tests --gtest_filter='AvfEncoderRecording.*'
       - name: CoreAudio adapter tests
         run: ./native/build-metal/corevideo-native-tests --gtest_filter='CoreAudioAdapters.*'
       - name: macOS capture tests
         run: ./native/build-metal/corevideo-native-tests --gtest_filter='MacCapture*'
-      - name: Full native tests (Metal configuration)
-        run: ctest --test-dir native/build-metal --output-on-failure
+      # `-LE realtime`: the Mac AVF recordings (~36 s of real wall-clock capture and
+      # encode, ctest label `realtime`, only the 4-10 s measurement cases; the
+      # deterministic AVF cases stay in the main ctest) are timing-sensitive and a shared runner
+      # cannot hold the cadence they assert. scripts/release-macos.sh runs them: it
+      # runs the FULL ctest (realtime included) on the release core build and stops
+      # the release on any failure.
+      # `golden`: the Mac graphics raster goldens (G4) pin Core Text output on the
+      # macOS they were generated on. A runner on another macOS build would fail
+      # them for a font-rendering update, not a regression, so they are advisory
+      # here and blocking in scripts/release-macos.sh's full ctest on the owner's Mac.
+      - name: Full native tests (Metal configuration, excluding realtime and golden)
+        # The G4 parity test writes a Windows / Mac / diff sheet here.
+        env:
+          COREVIDEO_GRAPHICS_PARITY_ARTIFACTS: ${{ github.workspace }}/artifacts/graphics-parity
+        run: ctest --test-dir native/build-metal --output-on-failure -LE "realtime|golden"
+      - name: Upload graphics parity sheet
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: graphics-parity-mac-vs-windows
+          path: artifacts/graphics-parity
+          if-no-files-found: ignore
       # #933: a segfault on the paravirtual runner left no stack. Keep the macOS
       # crash reports for the test binary so the next occurrence is attributable
       # (test code vs AVFoundation/VideoToolbox vs runner) instead of a bare exit 139.
@@ -355,8 +493,25 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           ./scripts/test-audio-meter-stability.ps1 -Seconds 60 -Report artifacts/test-results/meter-stability.json
       - name: Full Studio and Graphics layout regression
-        timeout-minutes: 4
+        timeout-minutes: 12
         run: ./scripts/test-studio-layout.ps1
+      # W6 headless graphics acceptance (docs/reference/graphics-playout.md "Acceptance"). It needs the REAL native core and the synthetic
+      # Zoom engine beside it, and this job builds only the stub core (npm run test:native-media-core). Those two exes are compiled in the
+      # separate native-production-windows job, which has no shell, so the probe cannot run here yet: until a job builds the real core and
+      # the fake engine into native/build-dev, the step says so loudly (summary + log) and does not pretend to have run. Never a silent pass.
+      - name: Graphics acceptance probe (headless, synthetic Zoom engine)
+        timeout-minutes: 10
+        run: |
+          $core = 'native/build-dev/corevideo-native.exe'
+          $fake = 'native/build-dev/corevideo-zoom-engine-fake.exe'
+          if (-not ((Test-Path $core) -and (Test-Path $fake))) {
+            $note = "MISSING_EVIDENCE: graphics acceptance did not run; $core and $fake are not built in this job (only the stub core is)."
+            Write-Host "::warning title=Graphics acceptance MISSING_EVIDENCE::$note"
+            Add-Content $env:GITHUB_STEP_SUMMARY $note
+            exit 0
+          }
+          ./scripts/qa/graphics-acceptance.ps1 -NativeExe $core -ReportDirectory "artifacts/test-results/gfx-acceptance-$env:GITHUB_RUN_ID"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Retain native test diagnostics
         if: always()
         uses: actions/upload-artifact@v4

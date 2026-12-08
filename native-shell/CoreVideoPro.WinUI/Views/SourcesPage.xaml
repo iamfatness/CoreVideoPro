@@ -67,16 +67,22 @@
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*"/>
                         <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="Auto"/>
                     </Grid.ColumnDefinitions>
                     <TextBlock Text="Scenes" FontWeight="SemiBold"/>
-                    <Button Grid.Column="1" Content="＋" AutomationProperties.Name="New scene" ToolTipService.ToolTip="Choose a starter layout">
+                    <Button x:Name="RenameSceneButton" Grid.Column="1" Content="Rename" Click="OnRenameScene" Margin="0,0,4,0" AutomationProperties.Name="Rename scene" ToolTipService.ToolTip="Rename the selected scene"/>
+                    <Button x:Name="NewSceneButton" Grid.Column="2" Content="＋" AutomationProperties.Name="New scene" ToolTipService.ToolTip="Choose a starter layout and name">
                         <Button.Flyout>
                             <MenuFlyout>
-                                <MenuFlyoutItem Text="Solo · Input 1" Command="{x:Bind ViewModel.NewSceneCommand}" CommandParameter="solo"/>
-                                <MenuFlyoutItem Text="Two people · Inputs 1 and 2" Command="{x:Bind ViewModel.NewSceneCommand}" CommandParameter="two-person"/>
-                                <MenuFlyoutItem Text="Screen + presenter · Share and Input 1" Command="{x:Bind ViewModel.NewSceneCommand}" CommandParameter="screen-presenter"/>
-                                <MenuFlyoutItem Text="Panel grid · Inputs 1 to 6" Command="{x:Bind ViewModel.NewSceneCommand}" CommandParameter="panel-grid"/>
-                                <MenuFlyoutItem Text="Closing · Input 1" Command="{x:Bind ViewModel.NewSceneCommand}" CommandParameter="closing"/>
+                                <MenuFlyoutItem Text="Solo · Input 1" Click="OnCreateNamedScene" Tag="solo"/>
+                                <MenuFlyoutItem Text="Active speaker · Follow show guests" Click="OnCreateNamedScene" Tag="follow-speaker"/>
+                                <MenuFlyoutItem Text="Host + active speaker · Input 1 and guest" Click="OnCreateNamedScene" Tag="host-speaker"/>
+                                <MenuFlyoutItem Text="Zoom share + active speaker" Click="OnCreateNamedScene" Tag="share-speaker"/>
+                                <MenuFlyoutItem Text="Two people · Inputs 1 and 2" Click="OnCreateNamedScene" Tag="two-person"/>
+                                <MenuFlyoutItem Text="Screen + presenter · Share and Input 1" Click="OnCreateNamedScene" Tag="screen-presenter"/>
+                                <MenuFlyoutItem Text="CoreVideo Tiles · Auto-reflow wall" Click="OnCreateNamedScene" Tag="tiles"/>
+                                <MenuFlyoutItem Text="Panel grid · Inputs 1 to 6" Click="OnCreateNamedScene" Tag="panel-grid"/>
+                                <MenuFlyoutItem Text="Closing · Input 1" Click="OnCreateNamedScene" Tag="closing"/>
                                 <MenuFlyoutSeparator/>
                                 <!-- #1070: catalog scenes are deletable; this brings any removed one back. -->
                                 <MenuFlyoutItem Text="Restore starter scenes" Command="{x:Bind ViewModel.RestoreStarterScenesCommand}" ToolTipService.ToolTip="Re-add any removed Intro, Interview, Speaker + Slides, Panel or Closing scene"/>
@@ -89,6 +95,7 @@
                     <ListView.ItemTemplate>
                         <DataTemplate>
                             <Grid ColumnSpacing="8" Padding="0,6">
+                                <Grid.ContextFlyout><MenuFlyout Opening="OnSceneMenuOpening"/></Grid.ContextFlyout>
                                 <Grid.ColumnDefinitions><ColumnDefinition Width="35"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                                 <cvcontrols:SceneLayoutThumbnailControl Item="{Binding}"/>
                                 <TextBlock Grid.Column="1" Text="{Binding Name}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" FontSize="12" ToolTipService.ToolTip="{Binding Name}"/>
@@ -320,8 +327,8 @@
    </StackPanel></ContentControl>
    <Border Style="{StaticResource WorkspaceDivider}"/>
    <TextBlock Text="NAMES" Style="{StaticResource WorkspaceSectionTitle}"/>
-   <ToggleSwitch Header="Name each tile" IsOn="{x:Bind ViewModel.GalleryNameEachTile, Mode=TwoWay}" GotFocus="OnDiscreteEditStarted" AutomationProperties.Name="Name each tile"/>
-   <TextBlock Text="One line per tile in the scene’s lower-third style: the source’s name from Sources, top line only. Zoom participants and capture devices are named; media and browser members are not yet. Names scale with their tiles; tiles too small for a readable line stay unlabelled." Style="{StaticResource WorkspaceHelp}"/>
+   <ToggleSwitch Header="Participant names" IsOn="{x:Bind ViewModel.GalleryNameEachTile, Mode=TwoWay}" GotFocus="OnDiscreteEditStarted" AutomationProperties.Name="Participant names" AutomationProperties.AutomationId="NameEachTileSwitch"/>
+   <TextBlock Text="A cut into this scene puts the show’s Tile names plate on each person in it: the name from Sources, else from Zoom. Small tiles get the compact plate; tiles too small for it stay unlabelled. The same switch is on every scene’s menu, so a solo shot can name its person too." Style="{StaticResource WorkspaceHelp}"/>
    <Expander Header="Advanced membership" HorizontalAlignment="Stretch">
     <StackPanel Spacing="10">
      <cvcontrols:SliderValueControl Compact="True" Header="Manual slot" Value="{x:Bind ViewModel.GalleryManualSlot, Mode=TwoWay}" Minimum="1" Maximum="64" Unit="slot" StepFrequency="1"/>

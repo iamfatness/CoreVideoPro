@@ -4,6 +4,15 @@
 
 namespace corevideo::core {
 
+void MediaCore::tickGradeMonitors(const std::vector<modules::VideoFrame>& frames) {
+  gradePreviews_.tick(frames, *modules_.compositor, lastProducedFrameNumber_, GradePreviewController::Clock::now(), [&] {
+    auto plan = buildPreviewCompositorRenderPlan(frames, true);
+    if (const auto* wall = tilesWallSources_.find(previewTilesLayer_.layerId))
+      wall->applyLatest(plan, previewTilesLayer_.layerId);
+    return plan;
+  });
+}
+
 // Assemble only refs, plans and bounded export demand. Pixels remain on the
 // independent monitor owner; Program rendering never gates this dispatch.
 void MediaCore::submitIsolatedMonitorTick(const modules::CompositorRenderPlan& renderPlan,
@@ -24,11 +33,13 @@ void MediaCore::submitIsolatedMonitorTick(const modules::CompositorRenderPlan& r
           modules::SourceMonitorConsumer::PreviewFallback, "preview-fallback"});
   }
   // Sources inspectors need identity-safe full-source exports even while
-  // composite Preview is active. Bound demand to ten assigned input rows;
-  // never export every participant. programPlan carries off-air source grades.
+  // composite Preview is active. Bound demand to the 16 assigned input rows
+  // (Show Input capacity, owner ruling 2026-11-13); never export every
+  // participant. programPlan carries off-air source grades.
+  constexpr int kMaxInspectorRows = 16;
   int inspectorRows = 0;
   for (const auto& source : multiviewSources_) {
-    if (!sourcePreviewDemand_.active() || inspectorRows++ >= 10) break;
+    if (!sourcePreviewDemand_.active() || inspectorRows++ >= kMaxInspectorRows) break;
     const auto feed = resolveMultiviewFeed(source.kind, source.sourceId, source.participantId,
         source.captureDeviceId, source.mediaAssetId);
     const auto nativeId = feed.participantId.empty() ? feed.sourceId : feed.participantId;
@@ -49,6 +60,9 @@ void MediaCore::submitIsolatedMonitorTick(const modules::CompositorRenderPlan& r
       wall->applyLatest(request.previewPlan, previewTilesLayer_.layerId);
     request.previewPlan.skipCpuReadback = true;
     lastPreviewPlanLayerCount_ = static_cast<int>(request.previewPlan.layers.size());
+    renderedPreviewSources_.publish(request.previewPlan);
+  } else {
+    renderedPreviewSources_.invalidate();
   }
   modules_.compositor->submitMonitors(std::move(request));
 }

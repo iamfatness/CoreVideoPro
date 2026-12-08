@@ -1,5 +1,15 @@
 # ISO recording
 
+## Edit the live cut in post
+
+When a Windows ISO take finishes, its recording folder contains `Program cuts.fcpxml`. In DaVinci Resolve, use **File → Import → Timeline** and select the XML. Keep the MP4s together if you move the folder. If Resolve asks for media, point it to the new location.
+
+The timeline uses the recorded camera ISO for an unmodified full-screen shot when that ISO covers the edit. Composites, graphics, transforms, and unavailable cameras use the Program recording to preserve the on-air picture. The Program mix runs continuously beneath the edit. Preview changes do not create edits.
+
+For switchable angles, import **Program multicam.fcpxml** from the same folder. Each live cut is a segment of the same synchronized multicam clip. Right-click a video segment on the Edit page and choose **Switch Multicam Clip Angle** to replace just that shot. Program is available as an angle for graphics and composites. The stereo mix stays on a separate track. An ISO can supply picture only during the time it actually recorded.
+
+For an earlier 1.3.4 take, run `scripts/convert-iso-multicam.ps1 -Timeline "C:\path\to\Program cuts.fcpxml"` from the source checkout to create the sibling file. The converter preserves the original edit and media. A take needs at least one recorded ISO for a multicam export.
+
 ## Operator readouts (#987)
 
 Explicit ISO re-arm refreshes eligibility-based readouts even when the saved
@@ -313,10 +323,12 @@ ISO-4). What landed:
   sink) copies refs, never pixels. Any I420→NV12 interleave happens on the
   **AsyncEncoderSink writer thread** (`i420ToNv12` in `MediaFoundationEncoderAdapter.cpp`),
   never under a lock or the audio worker. The convert law holds.
-- **NV12 input path on `Mp4Writer`** (`VideoInput::Nv12`): Zoom I420 needs no CPU
-  color-convert — the writer opens LAZILY at the source's FIRST frame, sized to
-  that frame's native dims (no scaling), and picks NV12 input for `zoom:` sources
-  / RGB32(BGRA) for capture (ISO-3). Program keeps its BGRA path untouched.
+- **Windows Zoom camera ISOs** (#1203) open once real pixels arrive. The MP4
+  size comes from the camera setting applied at meeting join (1080p by default,
+  or the selected 720p or 360p). Delivered frames that differ in size are fit
+  to the recording canvas with their aspect ratio preserved on the ISO writer
+  thread. Matching frames only need I420-to-NV12 interleave. BGRA capture ISOs
+  still open at their source size.
 - **Per-`(sourceId,frameId)` PTS dedup** on the SAME epoch (`RecordingPtsClock::videoPtsForSource`):
   the audio worker re-submits every selected source's latest frame each tick, and
   each source advances on its own Zoom frameId, so a per-source last-frameId map

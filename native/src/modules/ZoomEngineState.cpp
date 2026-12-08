@@ -55,6 +55,7 @@ void ZoomEngineRuntimeState::apply(const ZoomEngineEvent& event, std::uint64_t n
       // identity so an older in-meeting snapshot cannot revive it in the shell.
       meetingGeneration_ = meetingGeneration;
       rosterRevision_ = rosterRevision > 0 ? rosterRevision + 1 : 0;
+      authoritativeRoster_ = true;
       events_.emplace_back("Zoom meeting left.");
       break;
     }
@@ -71,11 +72,13 @@ void ZoomEngineRuntimeState::apply(const ZoomEngineEvent& event, std::uint64_t n
       // shell read "not in a meeting" while live. Only pre-join errors are
       // join failures. A lost helper/IPC connection is fatal even mid-meeting.
       if (event.stage == "engine_disconnected") {
+        authoritativeRoster_ = false;
         meetingState_ = "error";
         sdkAuthenticated_ = false;
         rawMediaActive_ = false;
         activeSpeakerId_ = 0;
         screenShareParticipantId_ = 0;
+        shareGeneration_ = 0;
       } else if (meetingState_ != "in-meeting") {
         meetingState_ = "error";
       }
@@ -95,6 +98,8 @@ void ZoomEngineRuntimeState::apply(const ZoomEngineEvent& event, std::uint64_t n
           if (meetingGeneration_ != 0) sdkEvidence_.reset();
           subscriptionStats_.clear();
           speakerDirector_.reset();
+          policySpeakerExclusions_.clear();
+          operatorSpeakerExclusions_.clear();
           participants_.clear();
         }
         meetingGeneration_ = event.meetingGeneration;
@@ -104,9 +109,11 @@ void ZoomEngineRuntimeState::apply(const ZoomEngineEvent& event, std::uint64_t n
         // cannot replace its state. Legacy engines remain accepted initially.
         break;
       }
+      authoritativeRoster_ = true;
       auto previous = std::move(participants_);
       participants_.clear();
       screenShareParticipantId_ = 0;
+      shareGeneration_ = event.shareGeneration;
       auto names = std::make_shared<ZoomParticipantDisplayNames>();
       for (auto participant : event.participants) {
         const auto prior = previous.find(participant.id);
@@ -125,6 +132,10 @@ void ZoomEngineRuntimeState::apply(const ZoomEngineEvent& event, std::uint64_t n
           screenShareParticipantId_ = participant.id;
         }
       }
+      std::erase_if(operatorSpeakerExclusions_, [this](const auto& item) {
+        return sourceGenerationForParticipant(item.first) != item.second;
+      });
+      refreshSpeakerExclusions();
       auto rawSpeakerId = event.activeSpeakerId;
       if (rawSpeakerId == 0) {
         const auto talking = std::find_if(event.participants.begin(), event.participants.end(), [](const auto& participant) {
@@ -134,6 +145,9 @@ void ZoomEngineRuntimeState::apply(const ZoomEngineEvent& event, std::uint64_t n
           rawSpeakerId = talking->id;
         }
       }
+      if (speakerDirector_.heldGuest() &&
+          sourceGenerationForParticipant(speakerDirector_.heldGuest()) != heldSourceGeneration_)
+        speakerDirector_.resumeFollowing();
       speakerDirector_.updateRoster(event.participants, rawSpeakerId, nowMs);
       activeSpeakerId_ = speakerDirector_.directedSpeakerId();
       std::atomic_store_explicit(&participantDisplayNames_,
@@ -194,9 +208,65 @@ void ZoomEngineRuntimeState::setSpeakerSources(bool active,
 
 void ZoomEngineRuntimeState::setSpeakerExclusions(
     std::vector<std::uint32_t> excludedParticipantIds, std::uint64_t nowMs) {
-  speakerDirector_.setExcluded(std::move(excludedParticipantIds));
+  policySpeakerExclusions_ = std::move(excludedParticipantIds);
+  refreshSpeakerExclusions();
   speakerDirector_.tick(nowMs);
   activeSpeakerId_ = speakerDirector_.directedSpeakerId();
+}
+
+void ZoomEngineRuntimeState::refreshSpeakerExclusions() {
+  auto excluded = policySpeakerExclusions_;
+  for (const auto& [id, generation] : operatorSpeakerExclusions_) excluded.push_back(id);
+  speakerDirector_.setExcluded(std::move(excluded));
+}
+
+// Caller validates the meeting epoch. A repeated spine sync must never re-pin
+// a guest who left the source set after the operator's request was accepted.
+void ZoomEngineRuntimeState::applySpeakerControl(const rpc::Json& request, std::uint64_t nowMs) {
+  const auto serial = request.getNumber("serial", 0);
+  if (!(serial > static_cast<double>(speakerRequest_) && serial <= 9007199254740991.0)) return;
+  speakerRequest_ = static_cast<std::uint64_t>(serial);
+  speakerControlError_.clear();
+  const auto action = request.getString("action");
+  if (action == "timing") {
+    const auto sensitivity = request.getNumber("sensitivityMs", -1);
+    const auto hold = request.getNumber("holdMs", -1);
+    if (sensitivity >= 0 && sensitivity <= 10000 && hold >= 0 && hold <= 30000)
+      speakerDirector_.setTiming(static_cast<uint32_t>(sensitivity), static_cast<uint32_t>(hold));
+    else speakerControlError_ = "Speaker timing is outside the supported range.";
+  } else if (action == "follow") {
+    speakerDirector_.releaseHold(nowMs);
+  } else if (action == "hold" || action == "exclude" || action == "include") {
+    const auto id = request.getNumber("participant", 0);
+    const auto generation = request.getNumber("sourceGeneration", 0);
+    if (!(id > 0 && id <= UINT32_MAX && generation > 0) ||
+        sourceGenerationForParticipant(static_cast<uint32_t>(id)) != generation) {
+      speakerControlError_ = "This guest changed or left the meeting.";
+    } else if (action == "hold") {
+      if (speakerDirector_.holdGuest(static_cast<uint32_t>(id), nowMs))
+        heldSourceGeneration_ = static_cast<std::uint64_t>(generation);
+      else speakerControlError_ = "Choose an eligible show guest with a current camera frame.";
+    } else {
+      const auto guest = static_cast<uint32_t>(id);
+      if (action == "exclude") operatorSpeakerExclusions_[guest] = static_cast<uint64_t>(generation);
+      else operatorSpeakerExclusions_.erase(guest);
+      refreshSpeakerExclusions();
+    }
+  } else {
+    speakerControlError_ = "Unknown speaker action.";
+  }
+  advanceActiveSpeaker(nowMs);
+}
+
+rpc::Json ZoomEngineRuntimeState::speakerControlStatus() const {
+  auto id = [](uint32_t value) { return value ? std::to_string(value) : std::string{}; };
+  return rpc::Json::Object{
+      {"serial", static_cast<double>(speakerRequest_)}, {"error", speakerControlError_},
+      {"heldGuest", id(speakerDirector_.heldGuest())}, {"rawSpeaker", id(speakerDirector_.rawSpeakerId())},
+      {"directedSpeaker", id(speakerDirector_.directedSpeakerId())},
+      {"candidate", id(speakerDirector_.candidateSpeakerId())}, {"lastSpeaker", id(speakerDirector_.lastSpeakerId())},
+      {"sensitivityMs", static_cast<double>(speakerDirector_.sensitivityMs())},
+      {"holdMs", static_cast<double>(speakerDirector_.holdMs())}};
 }
 
 void ZoomEngineRuntimeState::advanceActiveSpeaker(std::uint64_t nowMs) {
@@ -291,14 +361,37 @@ void ZoomEngineRuntimeState::addWarning(const std::string& warning) {
   }
 }
 
+bool ZoomEngineRuntimeState::isJoinTimeoutWarning(const std::string& warning) {
+  return warning.rfind("Timed out waiting for Zoom ", 0) == 0;
+}
+
+bool ZoomEngineRuntimeState::applyLateJoinFailure(const ZoomEngineEvent& event) {
+  const bool joinFailure =
+      event.kind == ZoomEngineEventKind::Error &&
+      (event.message.rfind("meeting_failed", 0) == 0 || event.message.rfind("join_failed", 0) == 0);
+  if (!joinFailure && event.kind != ZoomEngineEventKind::AuthFail) {
+    return false;
+  }
+  warnings_.erase(std::remove_if(warnings_.begin(), warnings_.end(), isJoinTimeoutWarning),
+                  warnings_.end());
+  // The normal paths phrase it (zoomJoinFailureMessage for Error, the auth
+  // text for AuthFail); state is already "error" from the timeout.
+  apply(event);
+  return true;
+}
+
 void ZoomEngineRuntimeState::reset() {
+  authoritativeRoster_ = false;
   sdkEvidence_.reset();
   meetingState_ = "idle";
   sdkAuthenticated_ = false;
   rawMediaActive_ = false;
   activeSpeakerId_ = 0;
   speakerDirector_.reset();
+  policySpeakerExclusions_.clear();
+  operatorSpeakerExclusions_.clear();
   screenShareParticipantId_ = 0;
+  shareGeneration_ = 0;
   participants_.clear();
   std::atomic_store_explicit(&participantDisplayNames_, {}, std::memory_order_release);
   meetingGeneration_ = 0;

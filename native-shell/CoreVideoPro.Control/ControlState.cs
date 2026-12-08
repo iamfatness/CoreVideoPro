@@ -35,8 +35,11 @@ public sealed record ControlGraphicsStrip
 
 /// <summary>One graphics playlist row, enough for a surface to render a button: id (the
 /// graphics.playIn/toPreview/playOut rowId), kind (guest|title|logo|liveBug|sponsor), name,
-/// hotkey ("" or F1..F12) and the auto Play Out delay (0 = stays on).</summary>
-public sealed record ControlGraphicsPlaylistRow(string Id, string Kind, string Name, string Hotkey, int PlayOutAfterMs);
+/// hotkey ("" or F1..F12), the auto Play Out delay (0 = stays on), whether an instance of the row is on
+/// Program or Preview, whether Update on air has edits to carry (UpdatePending), and the slot its next Show claims
+/// (graphics operate P2: the row's choice or family default; "free" for Stack instead or no slot), and whether an instance of the row is
+/// held off air (suspended under a Full screen, or waiting for a slot: never OnProgram).</summary>
+public sealed record ControlGraphicsPlaylistRow(string Id, string Kind, string Name, string Hotkey, int PlayOutAfterMs, bool OnProgram = false, bool OnPreview = false, bool UpdatePending = false, string Slot = "free", bool Held = false, string TieMode = "", IReadOnlyList<string>? TieSceneIds = null, bool Armed = false);
 
 /// <summary>One shot layout (#1076 slice 2), enough for a surface to render a button: id (the
 /// graphics.layout.cue/take layoutId), name, the scene it cues ("" = no scene change) and its
@@ -53,6 +56,7 @@ public sealed record ControlState
     public bool Streaming { get; init; }
     public bool EngineOn { get; init; }
     public bool CanTake { get; init; }
+    public bool ProgramBlackout { get; init; }
     public bool LowerThirdOnAir { get; init; }
 
     public string ZoomStatus { get; init; } = string.Empty;
@@ -61,8 +65,8 @@ public sealed record ControlState
 
     public string ActiveSceneId { get; init; } = string.Empty;
     public string PreviewSceneId { get; init; } = string.Empty;
-    /// <summary>#1073: the Preview Tiles scene's "name each tile" option (<c>scene.tiles.names.set</c>).
-    /// False when Preview is not a Tiles scene.</summary>
+    /// <summary>#1073, P4 ruling 10 and solo names (2026-11-30): "Name people on screen" for the Preview scene (<c>scene.tiles.names.set</c>):
+    /// the Tile names row's "Only in" ties list it. Any scene, Tiles or solo.</summary>
     public bool PreviewTilesNamesOn { get; init; }
     // Native observations are nullable when no running core snapshot is available.
     // The original fields above remain operator/local state for compatibility.

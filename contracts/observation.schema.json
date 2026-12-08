@@ -36,6 +36,16 @@
       "qualification": "include",
       "control": "include"
     },
+    "programBlackout": {
+      "typed": "include",
+      "qualification": "include",
+      "control": "include"
+    },
+    "programBlackoutOpacity": {
+      "typed": "include",
+      "qualification": "include",
+      "control": "include"
+    },
     "brandKit": {
       "typed": "include",
       "qualification": "include",
@@ -146,6 +156,11 @@
       "qualification": "include",
       "control": "include"
     },
+    "buildPolicy": {
+      "typed": "omit",
+      "qualification": "include",
+      "control": "include"
+    },
     "multiviewer": {
       "typed": "omit",
       "qualification": "include",
@@ -211,6 +226,11 @@
       "qualification": "include",
       "control": "include"
     },
+    "compositedProgramTick": {
+      "typed": "omit",
+      "qualification": "include",
+      "control": "include"
+    },
     "programFrameCount": {
       "typed": "include",
       "qualification": "include",
@@ -227,6 +247,11 @@
       "control": "include"
     },
     "gradePreview": {
+      "typed": "omit",
+      "qualification": "include",
+      "control": "include"
+    },
+    "sourceGrades": {
       "typed": "omit",
       "qualification": "include",
       "control": "include"
@@ -273,6 +298,16 @@
     },
     "takeRecords": {
       "typed": "omit",
+      "qualification": "include",
+      "control": "include"
+    },
+    "screenShare": {
+      "typed": "include",
+      "qualification": "include",
+      "control": "include"
+    },
+    "speakerControl": {
+      "typed": "include",
       "qualification": "include",
       "control": "include"
     },
@@ -335,6 +370,26 @@
       "typed": "include",
       "qualification": "include",
       "control": "include"
+    },
+    "graphicsKeyPreview": {
+      "typed": "include",
+      "qualification": "include",
+      "control": "include"
+    },
+    "sourceSheet": {
+      "typed": "omit",
+      "qualification": "include",
+      "control": "include"
+    },
+    "previewFrame": {
+      "typed": "omit",
+      "qualification": "include",
+      "control": "include"
+    },
+    "colourSample": {
+      "typed": "include",
+      "qualification": "omit",
+      "control": "omit"
     }
   }
 }

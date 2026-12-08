@@ -1,5 +1,11 @@
 # CoreVideo Pro Product Spec and MVP Plan
 
+> **First-release scope, November 9, 2026:** CoreVideo Tiles replaces legacy Magic
+> Scene composition. Set & Forget and legacy Magic Scene are excluded and cannot
+> be enabled. Scene selection and Take remain manual. Older automation promises
+> below are deferred vision, not release acceptance. See
+> [first-release scene control](docs/reference/first-release-scene-control.md).
+
 > **Implementation status (2026-06-21).** This document is the product vision and MVP
 > plan. The shipping architecture is a **WinUI 3 (.NET 9) shell embedding a React/TypeScript
 > operator UI over a C++20 media core**, **Windows-first** (macOS is a roadmap target, not
@@ -250,6 +256,7 @@ Each template is a one-click apply: selecting it maps current participants into 
 ### P0-8: Recording + Streaming (YouTube, RTMP)
 
 - Local MP4 recording, 1080p, 30/60fps where hardware permits.
+- Mac release qualification target is eight 1080p60 sources with Program, Preview, multiview, and one local 1080p60 H.264 MP4 recording. The supported hardware floor depends on qualification on the lowest Mac we intend to support.
 - RTMP streaming with a YouTube preset (pre-filled ingest URL, stream key field) and a generic custom RTMP preset.
 - Hardware H.264 encoding: Windows (NVENC, Quick Sync, AMF), macOS (VideoToolbox).
 - Output health: bitrate, dropped frames, encoder load, network warning, disk-space warning.

@@ -37,6 +37,9 @@
 #include <signal.h>
 #include <sys/wait.h>
 #include <unistd.h>
+
+#include "modules/HelperSignature.h"
+#include "modules/PosixExecutableLocator.h"
 #endif
 
 namespace corevideo::modules {
@@ -94,14 +97,18 @@ HANDLE ingestJobObject() {
 #endif
 
 std::string resolveFfmpegExecutable() {
-#ifdef _WIN32
-  constexpr const char* kExeName = "ffmpeg.exe";
+#if !defined(_WIN32)
+  // The SAME order as the senders (PosixExecutableLocator.h, resolveFfmpeg):
+  // COREVIDEO_FFMPEG_BIN_DIR, this adapter's old COREVIDEO_FFMPEG_DIR as an
+  // alias, then the bundled copy beside the core, then PATH and Homebrew.
+  auto found = posix_exec::resolveFfmpeg(posix_exec::FfmpegSearch{});
+  // Not found: a developer build relies on PATH, as before; a shipped core runs nothing
+  // (ShippedBuildPolicy.h) and the reader reports ffmpeg-missing.
+  if (found.empty() && !shipped::kShippedBuild) return std::string("ffmpeg");
+  return found;
 #else
-  constexpr const char* kExeName = "ffmpeg";
-#endif
-  // Explicit override first, then the location the app stages beside itself, then
-  // PATH. Kept deliberately small: this is the same binary the RTMP/SRT senders
-  // already depend on.
+  constexpr const char* kExeName = "ffmpeg.exe";
+  // Explicit override first, then the location the app stages beside itself.
   if (const char* dir = std::getenv("COREVIDEO_FFMPEG_DIR"); dir && dir[0] != '\0') {
     std::filesystem::path candidate = std::filesystem::path(dir) / kExeName;
     std::error_code ec;
@@ -109,7 +116,6 @@ std::string resolveFfmpegExecutable() {
       return candidate.string();
     }
   }
-#ifdef _WIN32
   for (const char* root : {"C:\\ffmpeg\\bin"}) {
     std::filesystem::path candidate = std::filesystem::path(root) / kExeName;
     std::error_code ec;
@@ -117,8 +123,8 @@ std::string resolveFfmpegExecutable() {
       return candidate.string();
     }
   }
-#endif
   return kExeName;  // rely on PATH
+#endif
 }
 
 struct NetworkIngestSourceConfig {
@@ -808,6 +814,18 @@ class NetworkIngestCaptureDevice final : public ICaptureDevice {
     const std::string executable = resolveFfmpegExecutable();
     int backoffMs = 500;
     while (channel->running.load()) {
+#if !defined(_WIN32)
+      if (const auto refusal = helper_signature::refusalFor(executable, "ffmpeg"); !executable.empty() && !refusal.empty()) {
+        channel->setStatus("failed", refusal);
+        sleepUnlessStopped(*channel, 2000);
+        continue;
+      }
+#endif
+      if (executable.empty()) {  // a shipped core with no bundled ffmpeg: never a bare execvp
+        channel->setStatus("failed", "ffmpeg-missing: CoreVideo Pro cannot find its own ffmpeg; reinstall CoreVideo Pro.");
+        sleepUnlessStopped(*channel, 2000);
+        continue;
+      }
       if (channel->rtmpListen) {
         const auto error = validateRtmpIngestUrl(channel->config.url);
         if (!error.empty()) {

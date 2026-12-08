@@ -1,3 +1,4 @@
+using System.Text.Json;
 using CoreVideoPro.MediaCore.Contracts;
 using CoreVideoPro.MediaCore.Models;
 
@@ -6,16 +7,38 @@ namespace CoreVideoPro.MediaCore.Services;
 /// <summary>Compact observed output state; configuration and button intent are not delivery evidence.</summary>
 public static class StudioOutputTelemetry
 {
-    public sealed record Readout(string Progress, string State, string Health);
-
-    public static Readout Program(NativeMediaCoreStateSnapshot snapshot) => snapshot.Compositor.Status switch
+    public sealed record Readout(string Progress, string State, string Health)
     {
-        "live" when Math.Max(snapshot.ProgramFrameCount, snapshot.Compositor.ProgramFrameCount) > 0 => new(Frames(Math.Max(snapshot.ProgramFrameCount, snapshot.Compositor.ProgramFrameCount)), "Rendering", "live"),
-        "live" or "starting" or "preparing" => new("—", "Starting", "idle"),
-        "warning" or "degraded" => new("—", "Degraded", "warning"),
-        "failed" or "error" => new("—", "Failed", "warning"),
-        _ => new("—", "Idle", "idle")
-    };
+        public string? Detail { get; init; }
+    }
+
+    public static Readout Program(NativeMediaCoreStateSnapshot snapshot)
+    {
+        if (snapshot.ProgramBuffer is { ValueKind: JsonValueKind.Object } buffer &&
+            buffer.TryGetProperty("initializationFailure", out var failure) &&
+            failure.ValueKind == JsonValueKind.String)
+        {
+            if (failure.GetString() == "out-of-memory")
+                return new("—", "Low memory", "warning")
+                {
+                    Detail = "Program can’t allocate its frame buffer. System memory is low. Retrying automatically."
+                };
+            if (failure.GetString() == "initialize-failed")
+                return new("—", "Buffer failed", "warning")
+                {
+                    Detail = "Program can’t initialize its frame buffer. Retrying automatically."
+                };
+        }
+
+        return snapshot.Compositor.Status switch
+        {
+            "live" when Math.Max(snapshot.ProgramFrameCount, snapshot.Compositor.ProgramFrameCount) > 0 => new(Frames(Math.Max(snapshot.ProgramFrameCount, snapshot.Compositor.ProgramFrameCount)), "Rendering", "live"),
+            "live" or "starting" or "preparing" => new("—", "Starting", "idle"),
+            "warning" or "degraded" => new("—", "Degraded", "warning"),
+            "failed" or "error" => new("—", "Failed", "warning"),
+            _ => new("—", "Idle", "idle")
+        };
+    }
 
     public static Readout Recording(NativeMediaCoreRecordingSession? recording) =>
         Map(recording?.Lifecycle, recording is null ? null : Math.Max(0, recording.TotalFramesWritten),

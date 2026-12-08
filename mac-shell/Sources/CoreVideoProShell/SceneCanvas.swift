@@ -13,10 +13,11 @@ import SwiftUI
 struct ScenesPane: View {
     @EnvironmentObject var model: AppModel
     @State private var selectedLayerId: String?
+    @State private var nameDraft = ""
 
-    var sceneId: String {
-        model.previewSceneId.isEmpty ? model.programSceneId : model.previewSceneId
-    }
+    // The PREVIEW scene only. With Preview empty there is no edit target —
+    // never the live Program scene (#1196).
+    var sceneId: String { model.sceneEditTargetId ?? "" }
 
     var scene: SceneDef? { model.scenes.first { $0.id == sceneId } }
 
@@ -27,46 +28,69 @@ struct ScenesPane: View {
                 Text(scene?.name ?? "No scene")
                     .font(.grotesk(12)).foregroundStyle(Studio.secondary)
                 MonoChip("1920×1080")
+                // #1341 I4: the lock reason, shown in place once a Take has been busy for longer than a cut takes.
+                // Always in the tree (no structural change per Take); empty when nothing is locked.
+                Text(model.sceneEditLockShown ?? "")
+                    .font(.plexMono(10)).foregroundStyle(Studio.amber).lineLimit(1)
+                    .accessibilityHidden(model.sceneEditLockShown == nil)
                 Spacer()
+                // A Tiles wall has no layers on Mac yet (D5): the canvas actions are off.
                 Button("Add layer") { model.addLayer(to: sceneId) }
                     .buttonStyle(GhostButtonStyle())
-                    .disabled(sceneId.isEmpty)
+                    .disabled(sceneId.isEmpty || model.tilesEditTargetId != nil || model.sceneEditLockShown != nil)
                 Button("Reset to preset") { model.resetLayers(for: sceneId) }
                     .buttonStyle(GhostButtonStyle())
-                    .disabled(scene?.layers.isEmpty ?? true)
+                    .disabled((scene?.layers.isEmpty ?? true) || model.tilesEditTargetId != nil || model.sceneEditLockShown != nil)
                 Button("Save") { model.saveScenes() }
                     .buttonStyle(GhostButtonStyle(tint: Studio.accent))
                 Menu("Scene") {
                     Button("New — fullscreen") { model.newScene(layout: "single") }
                     Button("New — side by side") { model.newScene(layout: "two-up") }
                     Button("New — picture in picture") { model.newScene(layout: "pip") }
+                    Button("New — CoreVideo Tiles · Auto-reflow wall") { model.newTilesScene() }
+                    Divider()
+                    Button("Restore starter scenes") { model.restoreStarterScenes() }
+                        .help("Re-add any removed Fullscreen, Side by side or Picture in picture scene")
                     Divider()
                     Button("Duplicate") { model.duplicateScene(sceneId) }
                         .disabled(sceneId.isEmpty)
-                    Button("Delete") { model.deleteScene(sceneId) }
-                        .disabled(model.scenes.count <= 1)
+                    Button("Delete") { model.requestSceneRemove(sceneId) }
+                    .disabled(sceneId.isEmpty)
                 }
                 .menuStyle(.borderlessButton)
                 .fixedSize()
-                Button("Take") { model.take() }
+                Button(model.takeButtonTitle) { Task { await model.take() } }
                     .buttonStyle(AccentButtonStyle())
-                    .disabled(model.previewSceneId.isEmpty
-                              || model.previewSceneId == model.programSceneId)
+                    .disabled(!model.canTake)
             }
             HStack(spacing: 8) {
                 Text("Name").font(.grotesk(12)).foregroundStyle(Studio.secondary)
-                TextField("Scene name", text: Binding(
-                    get: { scene?.name ?? "" },
-                    set: { model.renameScene(sceneId, to: $0) }))
+                TextField("Scene name", text: $nameDraft)
+                    .onSubmit { model.renameScene(sceneId, to: nameDraft)
+                        nameDraft = scene?.name ?? "" }
+                    .disabled(sceneId.isEmpty)
                     .textFieldStyle(StudioFieldStyle())
                     .frame(width: 220)
+                if !model.sceneEditMessage.isEmpty {
+                    Text(model.sceneEditMessage).font(.plexMono(10))
+                        .foregroundStyle(Studio.red)
+                }
                 if !model.sceneSaveStatus.isEmpty {
                     Text(model.sceneSaveStatus).font(.plexMono(10))
                         .foregroundStyle(Studio.accent)
                 }
                 Spacer()
             }
-            Text("Editing the PREVIEW scene — program is untouched until Take. "
+            if model.tilesEditTargetId != nil {
+                // A CoreVideo Tiles wall on Preview: the two-column Tiles workspace
+                // (Windows Scene Builder centre + 292 pt inspector), not the canvas.
+                // Its identity does not depend on a Take: it stays mounted and dims in place while locked.
+                TilesWorkspace()
+                    .disabled(model.sceneEditLockShown != nil)
+            } else {
+            Text(sceneId.isEmpty
+                 ? AppModel.noPreviewSceneMessage
+                 : "Editing the PREVIEW scene — program is untouched until Take. "
                  + "Drag to move, drag the corner to resize. Scenes persist across "
                  + "relaunches.")
                 .font(.grotesk(12)).foregroundStyle(Studio.secondary)
@@ -75,12 +99,20 @@ struct ScenesPane: View {
                 LayerDock(sceneId: sceneId, selectedLayerId: $selectedLayerId)
                     .frame(width: 280)
             }
+            .disabled(model.sceneEditLockShown != nil)   // in place: nothing is rebuilt, the write is refused anyway
+            }
         }
         .padding(14)
         .background(RoundedRectangle(cornerRadius: 10).fill(Studio.panel))
         .overlay(RoundedRectangle(cornerRadius: 10).stroke(Studio.border, lineWidth: 1))
-        .frame(maxWidth: 1000)
-        .onAppear { model.ensureLayers(for: sceneId) }
+        .frame(maxWidth: model.tilesEditTargetId != nil ? .infinity : 1000,
+               maxHeight: model.tilesEditTargetId != nil ? .infinity : nil, alignment: .top)
+        .onAppear { model.ensureLayers(for: sceneId); nameDraft = scene?.name ?? "" }
+        .onChange(of: sceneId) { _ in
+            model.ensureLayers(for: sceneId)
+            nameDraft = scene?.name ?? ""
+            model.sceneEditMessage = ""
+        }
     }
 }
 
@@ -95,12 +127,8 @@ struct CanvasEditor: View {
         model.scenes.first { $0.id == sceneId }?.layers ?? []
     }
 
-    func label(for layer: SceneLayer) -> String {
-        guard let slotId = layer.slotId,
-              let slot = model.slots.first(where: { $0.id == slotId }),
-              slot.kind != "unassigned" else { return "Active speaker" }
-        return slot.name.isEmpty ? "Input \(slotId)" : slot.name
-    }
+    /// The one layer label: the same function the right-click menu's sentences use.
+    func label(for layer: SceneLayer) -> String { model.layerSourceName(layer) }
 
     var body: some View {
         GeometryReader { geometry in
@@ -111,7 +139,7 @@ struct CanvasEditor: View {
                 Rectangle()
                     .stroke(Studio.line2, style: StrokeStyle(lineWidth: 1, dash: [4, 4]))
                     .padding(size.width * 0.05)
-                ForEach(layers) { layer in
+                ForEach(layers.filter { SceneLayerPresentation.drawsCanvasBox(SceneLayerPresentation.kind($0, assets: model.mediaAssets)) }) { layer in
                     let selected = selectedLayerId == layer.id
                     ZStack(alignment: .bottomTrailing) {
                         Rectangle()
@@ -234,35 +262,79 @@ struct LayerCard: View {
     let selected: Bool
     let select: () -> Void
 
-    var slotLabel: String {
-        guard let slotId = layer.slotId,
-              let slot = model.slots.first(where: { $0.id == slotId }),
-              slot.kind != "unassigned" else { return "Active speaker" }
-        return "Input \(slotId) · \(slot.name)"
-    }
+    /// The target's resolution plus the duplicate-person sentence when the core blanks it.
+    var resolution: LayerResolution { model.layerResolution(sceneId: sceneId, index: index) }
 
     var body: some View {
+        let kind = SceneLayerPresentation.kind(layer, assets: model.mediaAssets)
+        if !SceneLayerPresentation.drawsCanvasBox(kind) {
+            bedCard(kind)
+        } else {
+            fullCard
+        }
+    }
+
+    /// An audio bed or a layer whose asset left the bin: no source menu, no geometry, no fit/opacity.
+    func bedCard(_ kind: SceneLayerKind) -> some View {
+        HStack(spacing: 6) {
+            Text("\(index + 1)").font(.plexMono(10, .semibold)).foregroundStyle(Studio.secondary)
+            switch kind {
+            case .audioBed(let name):
+                Image(systemName: SceneLayerPresentation.bedGlyph)  // design-lint: allow
+                    .foregroundStyle(Studio.accent)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(name).font(.grotesk(11)).lineLimit(1)
+                    Text(SceneLayerPresentation.bedDetail).font(.plexMono(9)).foregroundStyle(Studio.secondary)
+                }
+            default:
+                Text("Missing media").font(.grotesk(11, .medium)).foregroundStyle(Studio.amber)
+            }
+            Spacer()
+            Button {
+                model.removeLayer(sceneId: sceneId, layerId: layer.id)
+            } label: {
+                Image(systemName: "trash").font(.system(size: 9))  // design-lint: allow
+            }
+            .buttonStyle(.plain).foregroundStyle(Studio.red)
+            .accessibilityLabel("Remove layer")
+        }
+        .padding(8)
+        .background(RoundedRectangle(cornerRadius: 8)
+            .fill(selected ? Studio.surfaceRaised : Studio.surface))
+        .overlay(RoundedRectangle(cornerRadius: 8)
+            .stroke(selected ? Studio.accent.opacity(0.6) : Studio.border, lineWidth: 1))
+        .onTapGesture(perform: select)
+    }
+
+    var fullCard: some View {
         VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 4) {
                 Text("\(index + 1)").font(.plexMono(10, .semibold))
                     .foregroundStyle(Studio.secondary)
                 Menu {
-                    Button("Active speaker") {
-                        model.updateLayer(sceneId: sceneId, layerId: layer.id) {
-                            $0.slotId = nil
-                        }
-                    }
-                    ForEach(model.slots.filter { $0.kind != "unassigned" }) { slot in
-                        Button("Input \(slot.id) · \(slot.name)") {
-                            model.updateLayer(sceneId: sceneId, layerId: layer.id) {
-                                $0.slotId = slot.id
+                    ForEach(LayerSourceMenu.sections(
+                        slots: model.slots, roster: model.roster,
+                        roles: model.productionRoles.byParticipant,
+                        includeScreenShare: true), id: \.title) { section in
+                        Section(section.title) {
+                            ForEach(section.items, id: \.title) { item in
+                                Button(item.title) {
+                                    model.chooseLayerTarget(sceneId: sceneId, layerId: layer.id, item.target)
+                                }
                             }
                         }
                     }
                 } label: {
-                    Text(slotLabel).font(.grotesk(11)).lineLimit(1)
+                    Text(model.layerSourceName(layer)).font(.grotesk(11)).lineLimit(1)
                 }
                 .menuStyle(.borderlessButton)
+                if let warning = resolution.warning {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 10))  // design-lint: allow
+                        .foregroundStyle(Studio.amber)
+                        .help(warning)
+                        .accessibilityLabel(warning)
+                }
                 Spacer()
                 Button {
                     model.moveLayer(sceneId: sceneId, layerId: layer.id, forward: false)

@@ -20,16 +20,18 @@ public partial class App : Application
     private readonly SourceGradeWorkspaceProbe? _gradeProbe;
     private readonly SourceInspectVideoProbe? _inspectProbe;
     private readonly string? _engineHostStudioConfig;
+    private readonly (string Native, string Report)? _graphicsAcceptance;
 
     public App() : this(null) { }
 
-    internal App(AudioMeterStressProbe? meterProbe, OperatorSettingsProbe? settingsProbe = null, SourceGradeWorkspaceProbe? gradeProbe = null, SourceInspectVideoProbe? inspectProbe = null, string? engineHostStudioConfig = null)
+    internal App(AudioMeterStressProbe? meterProbe, OperatorSettingsProbe? settingsProbe = null, SourceGradeWorkspaceProbe? gradeProbe = null, SourceInspectVideoProbe? inspectProbe = null, string? engineHostStudioConfig = null,
+        (string Native, string Report)? graphicsAcceptance = null)
     {
-        _engineHostStudioConfig = engineHostStudioConfig;
+        _engineHostStudioConfig = engineHostStudioConfig; _graphicsAcceptance = graphicsAcceptance;
         _meterProbe = meterProbe; _settingsProbe = settingsProbe; _gradeProbe = gradeProbe; _inspectProbe = inspectProbe;
         InitializeComponent();
         // Isolated probes use real resources without registering app activation.
-        if (_engineHostStudioConfig is not null || _meterProbe is not null || _settingsProbe is not null || _gradeProbe is not null || _inspectProbe is not null) return;
+        if (_graphicsAcceptance is not null || _engineHostStudioConfig is not null || _meterProbe is not null || _settingsProbe is not null || _gradeProbe is not null || _inspectProbe is not null) return;
         ApplicationLifecycle.BindActivation(Activation);
         // DIAGNOSTIC (limited to 5 writes so it can't destabilize): the recurring
         // CoreMessagingXP 0xc000027b crash is a cross-thread UI access surfacing as
@@ -80,6 +82,14 @@ public partial class App : Application
         {
             try { await EngineHostCrashProbe.RunAsync(_engineHostStudioConfig, fullStudio: true); }
             catch (Exception ex) { LaunchLog.Write($"Studio crash probe failed: {ex}"); Environment.ExitCode = 1; }
+            Exit(); return;
+        }
+        if (_graphicsAcceptance is { } acceptance)
+        {
+            try { await GraphicsAcceptanceProbe.RunAsync(acceptance.Native, acceptance.Report); }
+            catch (Exception ex) { LaunchLog.Write($"Graphics acceptance probe failed: {ex}"); Environment.ExitCode = 1; }
+            // The report is written and the probe's core is stopped: end the process with the probe's exit code (no WinUI drain).
+            ShutdownCompletion.TerminateCurrentProcess((uint)Environment.ExitCode);
             Exit(); return;
         }
         if (_inspectProbe is not null) { await _inspectProbe.RunAsync(); Exit(); return; }
@@ -172,6 +182,12 @@ public partial class App : Application
         {
             WindowChromeService.Apply(window, appWindow);
         }
+    }
+
+    /// <summary>Brings the main window forward (an Edit… jump from the multiview pop-out lands there). No-op when it is closed.</summary>
+    internal static void BringMainWindowToForeground()
+    {
+        if (_window is { } window) BringMainWindowToForeground(window);
     }
 
     private static void BringMainWindowToForeground(Window window)

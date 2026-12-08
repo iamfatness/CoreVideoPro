@@ -1,6 +1,9 @@
 #pragma once
 
+#include "rpc/Json.h"
+
 #include <cstddef>
+#include <memory>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -74,6 +77,9 @@ enum class ZoomEngineEventKind {
   Audio,
   RawMediaStatus,
   Error,
+  // Comms (Zoom talkback): the engine's comms_state line, kept whole in
+  // `commsState` (snake_case, as sent) for the runtime to re-key.
+  CommsState,
 };
 
 struct ZoomEngineEvent {
@@ -86,6 +92,12 @@ struct ZoomEngineEvent {
   std::uint32_t activeSpeakerId = 0;
   std::uint64_t meetingGeneration = 0;
   std::uint64_t rosterRevision = 0;
+  // C03 share generation (wire "share_generation"): the engine's count of
+  // changes of its one active sharer (start, stop, switch, restart), carried on
+  // every share Frame event (the generation the frame was written under) and
+  // on every Participants event (the generation is_sharing_screen describes).
+  // 0 = the producer sends none. See ZoomEngineRuntime::applyEvent.
+  std::uint64_t shareGeneration = 0;
   std::uint32_t width = 0;
   std::uint32_t height = 0;
   std::uint32_t byteLength = 0;
@@ -97,6 +109,8 @@ struct ZoomEngineEvent {
   // unsubscribe_all) completes on the engine's command loop.
   bool rawMediaActive = false;
   std::vector<ZoomEngineParticipant> participants;
+  // CommsState only: the parsed engine line.
+  std::shared_ptr<const rpc::Json> commsState;
   // Optional SDK subscription evidence. Missing/malformed is not success (zero).
   std::optional<int> sdkCode;
   std::optional<int> resolution;
@@ -134,6 +148,9 @@ std::string buildZoomEngineSubscribeAudioCommand(const ZoomEngineSubscribeComman
 std::string buildZoomEngineUnsubscribeCommand(const std::string& sourceUuid);
 
 std::optional<ZoomEngineEvent> parseZoomEngineEvent(const std::string& line);
+// True for the helper's debug stages that are written to the production log
+// (picture-quality evidence such as HD-video enablement and range excursions).
+bool zoomEngineDebugLineIsProductionLogged(const std::string& line);
 
 // SHM region names for a source. instanceToken must match the token the engine
 // was launched with (ZoomEngineProcessClient::instanceToken); empty reproduces

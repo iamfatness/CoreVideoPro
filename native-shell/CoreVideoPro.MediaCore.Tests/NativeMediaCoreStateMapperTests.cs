@@ -7,6 +7,69 @@ namespace CoreVideoPro.MediaCore.Tests;
 
 public sealed class NativeMediaCoreStateMapperTests
 {
+    [Fact]
+    public void InstalledCoreWirePublishesDirectorAndShareThroughRosterRefreshes()
+    {
+        var snapshot = MapJson("""
+            { "health": {}, "profile": { "name": "studio", "renderer": "d3d11", "maxProgramResolution": "1080p" },
+              "meetingState": "in_meeting", "rosterEpoch": "1:2:engine", "rosterRevision": 8,
+              "participants": [{ "userId": "42", "displayName": "Guest", "sourceGeneration": 3, "role": "Guest",
+                                 "directorExcluded": true, "videoOn": true, "muted": false, "sharingScreen": true }],
+              "speakerControl": { "serial": 1730000000000, "error": "", "heldGuest": "", "rawSpeaker": "42",
+                                  "directedSpeaker": "73", "lastSpeaker": "", "candidate": "", "sensitivityMs": 500, "holdMs": 2000 },
+              "screenShare": { "liveFrameKey": "share:42", "heldSceneId": "", "holding": false } }
+            """);
+        Assert.Equal("1:2:engine", snapshot.RosterEpoch);
+        Assert.Equal(1730000000000L, snapshot.SpeakerControl!.Serial);
+        Assert.Equal("42", snapshot.SpeakerControl.RawSpeaker);
+        Assert.Equal("73", snapshot.SpeakerControl.DirectedSpeaker);
+        Assert.Equal("share:42", snapshot.ScreenShare!.LiveFrameKey);
+        Assert.Equal(3, Assert.Single(snapshot.Participants).SourceGeneration);
+        Assert.True(snapshot.Participants[0].DirectorExcluded);
+
+        using var reply = JsonDocument.Parse("""
+            { "ok": true, "type": "zoom-media-spine-sync", "spineSnapshot": {
+                "meetingState": "in-meeting", "rosterEpoch": "1:2:engine", "rosterRevision": 9,
+                "participants": [{ "sdkUserId": "42", "displayName": "Guest", "sourceGeneration": 3, "role": "guest",
+                                   "directorExcluded": true, "videoOn": true, "muted": false, "sharingScreen": true }] } }
+            """);
+        var refreshed = ZoomMediaSpineSnapshotMerger.Merge(snapshot, CoreProtocolParser.TryParseZoomMediaSpineSnapshot(reply)!);
+        Assert.Same(snapshot.SpeakerControl, refreshed.SpeakerControl);
+        Assert.Same(snapshot.ScreenShare, refreshed.ScreenShare);
+        Assert.True(Assert.Single(refreshed.Participants).DirectorExcluded);
+        Assert.True(refreshed.Participants[0].SharingScreen);
+
+        var rejoined = ZoomCaptureSnapshotMerger.Merge(refreshed, new RawCaptureSnapshot
+        {
+            MeetingState = "in_meeting", RosterEpoch = "1:3:engine", RosterRevision = 1
+        });
+        Assert.Null(rejoined.SpeakerControl);
+        Assert.Null(ZoomMediaSpineSnapshotMerger.CarrySubscriptions(rejoined, snapshot).SpeakerControl);
+    }
+
+    [Fact]
+    public void OlderCorePublishesNoDirectorOrShareObservation()
+    {
+        var snapshot = MapJson("""{ "health": {}, "profile": null }""");
+        Assert.Null(snapshot.SpeakerControl);
+        Assert.Null(snapshot.ScreenShare);
+    }
+
+    [Theory]
+    [InlineData(true, 0.5)]
+    [InlineData(false, 0.25)]
+    public void ProgramBlackoutRoundTripsNativeObservation(bool enabled, double opacity)
+    {
+        using var response = JsonDocument.Parse(JsonSerializer.Serialize(new { ok = true,
+            snapshot = new { health = (object?)null, profile = (object?)null, programBlackout = enabled, programBlackoutOpacity = opacity } }));
+        var wire = CoreProtocolParser.TryParseWireState(response);
+        Assert.NotNull(wire);
+        var snapshot = NativeMediaCoreStateMapper.MapNativeWireStateToSnapshot(0, 0, wire);
+        Assert.Equal(enabled, snapshot.ProgramBlackout);
+        Assert.Equal(opacity, snapshot.ProgramBlackoutOpacity);
+        Assert.Null(new NativeMediaCoreStateSnapshot().ProgramBlackout);
+    }
+
     [Theory]
     [InlineData("snapshot")]
     [InlineData("state")]

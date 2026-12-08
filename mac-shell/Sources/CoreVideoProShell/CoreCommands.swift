@@ -30,6 +30,18 @@ enum CoreCommands {
         ["type": "disconnect-capture-device", "payload": ["deviceId": deviceId]]
     }
 
+    /// Z2: payload-wrapped (JsonRpcServer.cpp:255-261); the core clamps to +/-500.
+    static func setCaptureAudioSyncOffset(deviceId: String, offsetMs: Int) -> JSONObject {
+        ["type": "set-capture-audio-sync-offset", "payload": ["deviceId": deviceId, "offsetMs": offsetMs]]
+    }
+
+    /// AUD-22. The core's guard text is "requires a bare Zoom participantId", so this
+    /// type is deliberately NOT in `payloadWrappedTypes` (the contract test matches
+    /// "requires a payload."). Positive delays the guest's audio, negative its video.
+    static func setZoomGuestAvSyncOffset(participantId: String, offsetMs: Int) -> JSONObject {
+        ["type": "set-zoom-guest-av-sync-offset", "payload": ["participantId": participantId, "offsetMs": offsetMs]]
+    }
+
     /// zoom-join is payload-wrapped. The duplicated keys are deliberate and
     /// match what the shell has always sent: the core and the engine have read
     /// different spellings over time, so both are supplied. `userZak` is added
@@ -62,9 +74,15 @@ enum CoreCommands {
          "saturation": saturation, "temperature": temperature]
     }
 
-    static func configureMultiviewer(layoutMode: String, tileCount: Int) -> JSONObject {
+    /// Windows MediaCoreCommandBuilder.BuildConfigureMultiviewerCommand: the layout and
+    /// the four overlay flags. The core only stores and echoes the flags; the shell
+    /// draws the overlays (MediaCore.cpp configure-multiviewer).
+    static func configureMultiviewer(layoutMode: String, tileCount: Int,
+                                     overlays: MultiviewOverlays) -> JSONObject {
         ["type": "configure-multiviewer",
-         "layoutMode": layoutMode, "tileCount": tileCount]
+         "layoutMode": layoutMode, "tileCount": tileCount,
+         "showLabels": overlays.showLabels, "showTally": overlays.showTally,
+         "showMeters": overlays.showMeters, "showClock": overlays.showClock]
     }
 
     /// The envelope every batched command travels in.

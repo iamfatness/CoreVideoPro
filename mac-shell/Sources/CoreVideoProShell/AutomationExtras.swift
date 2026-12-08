@@ -72,7 +72,7 @@ extension AppModel {
     /// director's own ids); the mac catalog is fullscreen/two-up/pip, so it goes
     /// through the existing directorSceneMap.
     private var recommendedScene: SceneDef? {
-        guard let mapped = Self.directorSceneMap[autoSceneId] else { return nil }
+        guard let mapped = Self.resolveDirectorScene(autoSceneId, sceneIds: Set(scenes.map(\.id))).target else { return nil }
         return scenes.first { $0.id == mapped }
     }
 
@@ -124,12 +124,16 @@ extension AppModel {
 
     // ── Magic Scene (MagicSceneCoordinator.RunMagicScene, :112) ───────────────
 
-    var canRunMagicScene: Bool { !autoSceneId.isEmpty && recommendedScene != nil }
+    var canRunMagicScene: Bool { AppModel.sceneAutomationAvailable && !autoSceneId.isEmpty && recommendedScene != nil }
 
     /// Queues the director's recommendation onto PREVIEW — never program (the
     /// Windows command sets PreviewSceneId + SchedulePreviewRoutingRefresh; the
     /// mac equivalent of that refresh is the coalesced syncScenes()).
     func runMagicScene() {
+        guard Self.sceneAutomationAvailable else {
+            autoStatus = "Scene automation is unavailable in this release"
+            return
+        }
         guard meetingState == "in_meeting" || !roster.isEmpty else {
             autoStatus = "Magic Scene requires an active Zoom meeting"
             return
@@ -138,8 +142,7 @@ extension AppModel {
             autoStatus = "Director idle — no recommendation to apply"
             return
         }
-        previewSceneId = scene.id
-        syncScenes()
+        guard selectPreviewScene(scene.id, automation: true) else { return }   // held silently while a Take awaits confirmation
         evaluateAutomationLowerThird()
         autoStatus = "Magic Scene applied: \(scene.name) queued on preview"
     }
@@ -149,10 +152,11 @@ extension AppModel {
     /// The Windows defaults, verbatim: auto-take on, prefer screen share on,
     /// lower thirds on, confidence 70, hold 4s, panel at 4.
     func resetAutomationDefaults() {
-        autoTakeEnabled = true
+        autoTakeEnabled = Self.sceneAutomationAvailable
         autoConfidenceThreshold = 70
         autoHoldSeconds = 4
         autoExtras = AutomationExtrasState()
+        setAutoAssignInputs(true)   // Windows reset (MagicSceneCoordinator.cs:458)
         evaluateAutomationLowerThird()
         autoStatus = "Automation defaults restored"
     }
@@ -181,16 +185,15 @@ extension AppModel {
         var candidates: [(id: String, name: String)] = []
 
         func label(_ slot: ShowInputSlot) -> (id: String, name: String) {
-            let wireId = (slot.kind == "zoom" ? "zoom:" : "capture:") + slot.sourceId
+            let wireId = slot.sourceKey ?? slot.sourceId
             let name = slot.name.isEmpty
                 ? (roster.first { $0.id == slot.sourceId }?.name ?? slot.sourceId)
                 : slot.name
             return (wireId, name)
         }
 
-        if programSceneId == Self.soloSceneA || programSceneId == Self.soloSceneB {
-            if let slotId = soloSlotId,
-               let slot = slots.first(where: { $0.id == slotId }), slot.kind != "unassigned" {
+        if Self.isSoloScene(programSceneId) {
+            if let slot = soloCueByScene[programSceneId], slot.kind != "unassigned" {
                 candidates.append(label(slot))
             }
         } else if let scene = scenes.first(where: { $0.id == programSceneId }) {
@@ -201,11 +204,27 @@ extension AppModel {
                 }
             } else {
                 // Edited canvas: the layers' slot bindings ARE the program sources.
-                for layer in scene.layers {
-                    guard let slotId = layer.slotId,
-                          let slot = slots.first(where: { $0.id == slotId }),
-                          slot.kind != "unassigned" else { continue }
-                    candidates.append(label(slot))
+                for (index, layer) in scene.layers.enumerated() {
+                    switch layer.target {
+                    case .slot(let slotId):
+                        guard let slot = slots.first(where: { $0.id == slotId }),
+                              slot.kind != "unassigned" else { continue }
+                        candidates.append(label(slot))
+                    case .role:
+                        // The role's present holder is on Program: name them, keyed like their
+                        // Zoom slot would be.
+                        guard let pid = LayerTarget.resolve(layer.target, slotNumber: index + 1, slots: slots,
+                                                            roster: roster, roles: productionRoles.byParticipant)
+                            .participantId else { continue }
+                        if let slot = slots.first(where: { $0.kind == "zoom" && $0.sourceId == pid }) {
+                            candidates.append(label(slot))
+                        } else {
+                            let name = roster.first { $0.id == pid }?.name ?? ""
+                            candidates.append(("zoom:" + pid, name.isEmpty ? pid : name))
+                        }
+                    case .activeSpeaker, .screenShare, .unsupported:
+                        continue   // not a named program source
+                    }
                 }
             }
         }
@@ -237,6 +256,7 @@ extension AppModel {
         guard autoLowerThirdSourceId != source.id else { return }  // un-forced refresh
 
         autoLowerThirdSourceId = source.id
+        cancelPendingLowerThirdRetire()
         sendOverlay([
             "type": "set-overlay-asset", "overlayId": "key:lower-third",
             "text": source.name, "position": "lower-third", "enabled": true,
@@ -380,5 +400,30 @@ private struct AutomationReadoutTile: View {
         .padding(.vertical, 6)
         .background(RoundedRectangle(cornerRadius: 8).fill(Studio.surface))
         .overlay(RoundedRectangle(cornerRadius: 8).stroke(Studio.border, lineWidth: 1))
+    }
+}
+
+/// "Fill free inputs with camera-on guests" (Windows Views/AutomationPage.xaml:9).
+/// Drawn on Automation and in the Sources header; both bind the same model flag.
+struct AutoAssignInputsToggle: View {
+    @EnvironmentObject var model: AppModel
+
+    var body: some View {
+        Toggle("Fill free inputs with camera-on guests", isOn: Binding(
+            get: { model.autoAssignInputsEnabled },
+            set: { model.setAutoAssignInputs($0) }))
+            .font(.grotesk(12))
+            .accessibilityLabel("Fill free inputs with camera-on guests")
+    }
+}
+
+extension AutomationExtrasState {
+    /// Field by field: a missing or unreadable key keeps its default (review round 2, I-1).
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = AutomationExtrasState()
+        lowerThirdsEnabled = c.lenient(.lowerThirdsEnabled, d.lowerThirdsEnabled)
+        preferScreenShare = c.lenient(.preferScreenShare, d.preferScreenShare)
+        panelParticipantThreshold = c.lenient(.panelParticipantThreshold, d.panelParticipantThreshold)
     }
 }

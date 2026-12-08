@@ -1,0 +1,133 @@
+{
+  "schemaVersion": 1,
+  "templateId": "seed-countdown",
+  "templateVersion": 1,
+  "name": "Countdown",
+  "family": "clock",
+  "canvas": {
+    "width": 1920,
+    "height": 1080
+  },
+  "bounds": {
+    "width": 398,
+    "height": 136
+  },
+  "brandTokens": [
+    "brand.primary",
+    "brand.onPrimary",
+    "brand.accent",
+    "brand.fontBody"
+  ],
+  "fields": [
+    {
+      "id": "label",
+      "type": "string",
+      "default": "STARTING IN",
+      "bindable": true,
+      "maxLength": 36,
+      "metadata": {
+        "label": "Caption",
+        "operatorVisible": true
+      }
+    },
+    {
+      "id": "time",
+      "type": "string",
+      "default": "05:00",
+      "bindable": true,
+      "maxLength": 32,
+      "metadata": {
+        "label": "Clock",
+        "operatorVisible": false
+      }
+    }
+  ],
+  "layers": [
+    {
+      "id": "panel",
+      "type": "rect",
+      "x": 0,
+      "y": 0,
+      "width": 398,
+      "height": 136,
+      "fill": {
+        "token": "brand.primary"
+      }
+    },
+    {
+      "id": "rule",
+      "type": "rect",
+      "x": 22,
+      "y": 20,
+      "width": 32,
+      "height": 4,
+      "fill": {
+        "token": "brand.accent"
+      }
+    },
+    {
+      "id": "caption",
+      "type": "text",
+      "x": 22,
+      "y": 32,
+      "width": 356,
+      "height": 30,
+      "text": {
+        "field": "label"
+      },
+      "font": {
+        "token": "brand.fontBody"
+      },
+      "fontSize": 24,
+      "fontWeight": 700,
+      "lineHeight": 1,
+      "color": {
+        "token": "brand.onPrimary"
+      },
+      "align": "left",
+      "maxLines": 1,
+      "overflow": "ellipsis"
+    },
+    {
+      "id": "digits",
+      "type": "text",
+      "x": 20,
+      "y": 62,
+      "width": 358,
+      "height": 68,
+      "text": {
+        "field": "time"
+      },
+      "font": {
+        "token": "brand.fontBody"
+      },
+      "fontSize": 64,
+      "fontWeight": 700,
+      "lineHeight": 1,
+      "color": {
+        "token": "brand.onPrimary"
+      },
+      "align": "left",
+      "maxLines": 1,
+      "overflow": "ellipsis"
+    }
+  ],
+  "animations": {
+    "in": {
+      "type": "fade",
+      "durationMs": 160,
+      "easing": "ease-out"
+    },
+    "out": {
+      "type": "fade",
+      "durationMs": 140,
+      "easing": "ease-in"
+    }
+  },
+  "defaultPlacement": {
+    "anchor": "upper-left",
+    "x": 96,
+    "y": 54,
+    "scale": 1
+  }
+}

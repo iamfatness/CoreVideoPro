@@ -6,6 +6,38 @@ namespace CoreVideoPro.MediaCore.Tests;
 
 public sealed class ZoomMediaSpinePayloadBuilderTests
 {
+    [Theory]
+    [InlineData(false, false, true, null)]
+    [InlineData(true, true, false, null)]
+    [InlineData(false, true, true, "preview")]
+    [InlineData(true, true, true, "program")]
+    public void ShareFollowsTheRoutedBusIndependentlyOfCameras(bool program, bool preview, bool sharing, string? purpose)
+    {
+        var cameras = Enumerable.Range(1, 8).Select(i => Guest(i.ToString(), $"Guest {i}")).ToList();
+        var slides = Route(null, "screen-share");
+        var input = new ZoomMediaSpinePayloadBuilder.BuildInput
+        {
+            Participants = [.. cameras, Guest("9", "Presenter", videoOn: false) with { IsScreenSharing = sharing }],
+            ProgramSceneRoutes = program ? [slides] : [],
+            PreviewSceneRoutes = preview ? [slides] : [],
+            Multiview = Wall(cameras.Select((guest, slot) => (slot, guest.Id)).ToArray())
+        };
+        var payload = ZoomMediaSpinePayloadBuilder.Build(input);
+        var subscriptions = Assert.IsAssignableFrom<IReadOnlyList<Dictionary<string, object?>>>(payload["subscriptions"]);
+        var shares = subscriptions.Where(s => Equals(s["kind"], "screen-share"));
+        if (purpose is null) Assert.Empty(shares);
+        else
+        {
+            var share = Assert.Single(shares);
+            Assert.Equal("9", share["participantId"]);
+            Assert.Equal(purpose, share["purpose"]);
+            Assert.Same(share, subscriptions[1]);
+        }
+        Assert.Equal(8, Video(payload).Count);
+        Assert.DoesNotContain("9", Audio(payload));
+        Assert.Empty(Shortfall(payload));
+    }
+
     [Fact]
     public void NativeRosterProjectionUsesCurrentSpeakerAndCameraState()
     {
@@ -22,11 +54,14 @@ public sealed class ZoomMediaSpinePayloadBuilderTests
         var projected = ZoomMediaSpinePayloadBuilder.ProjectNativeRoster(snapshot, "main", "Main");
         Assert.Equal(new MediaCoreParticipantWire("1", "Ada", "guest", "main", "Main", false, false, false, "video-off"), projected[0]);
         Assert.Equal("2", Assert.Single(projected, participant => participant.IsActiveSpeaker).Id);
+        Assert.Equal("video-off", projected[1].Health); // The SDK has not confirmed a camera yet.
         Assert.Empty(ZoomMediaSpinePayloadBuilder.ProjectNativeRoster(null, "main", "Main"));
     }
 
     [Fact]
-    public void DefaultCapacityRequestsAllTenShowVideoSources()
+    // Owner ruling 2026-11-13: Pro itself pulls at most 8 Zoom video feeds (all inside the 1080P
+    // grant). The wall holds 16; the other sources come from CoreVideo Edge or local inputs.
+    public void DefaultCapacityRequestsEightZoomVideoFeedsAndNamesTheRest()
     {
         var guests = Enumerable.Range(1, 10).Select(index => Guest(index.ToString(), $"Guest {index}")).ToList();
         var payload = ZoomMediaSpinePayloadBuilder.Build(new ZoomMediaSpinePayloadBuilder.BuildInput
@@ -36,7 +71,10 @@ public sealed class ZoomMediaSpinePayloadBuilderTests
             Multiview = Wall(guests.Select((guest, slot) => (slot, guest.Id)).ToArray())
         });
 
-        Assert.Equal(10, Video(payload).Count);
+        Assert.Equal(8, ZoomMediaSpinePayloadBuilder.DefaultMaxVideoSubscriptions);
+        Assert.Equal(8, Video(payload).Count);
+        var warnings = Assert.IsAssignableFrom<IReadOnlyList<string>>(payload["warnings"]);
+        Assert.Contains(warnings, warning => warning.Contains("subscription limit (8)", StringComparison.Ordinal));
     }
 
     [Fact]

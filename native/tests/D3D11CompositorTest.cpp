@@ -1,3 +1,4 @@
+#include "core/ProgramBlackout.h"
 #include "graphics/GraphicsResourceBudget.h"
 #include "compositor/CompositorLayout.h"
 #include "compositor/ColorGradeParams.h"
@@ -711,6 +712,32 @@ TEST(StubCompositor, TransparentChromaKeyLayerRevealsLowerLayer) {
 #endif
 
 #if COREVIDEO_WITH_D3D11
+TEST(D3D11Compositor, FadeToBlackProducesBlackPixelsAndRestoresHeldVideo) {
+  auto compositor = corevideo::modules::createD3D11Compositor();
+  ASSERT_TRUE(compositor);
+  corevideo::modules::CompositorRenderPlan plan;
+  plan.width = 640; plan.height = 360;
+  plan.layers.push_back({"camera", "participant-video", "zoom:camera", "camera", 0, {0,0,1,1}, 1});
+  auto source = makeLeftRightBandFrame("camera",64,36,64,36,0xffeeeeee,0xffeeeeee);
+  source.frameId = 7;
+  const auto baseline = compositor->render(plan,{source});
+  ASSERT_FALSE(baseline.preview.bgra.empty());
+  corevideo::core::ProgramBlackout fade;
+  fade.set(true); fade.advance(150);
+  auto half = plan; fade.append(half);
+  auto middle = compositor->render(half,{source});
+  auto pixel = previewPixelRgba(middle.preview,100,80);
+  EXPECT_GT(pixel & 255, 30u); EXPECT_LT(pixel & 255, 200u);
+  fade.advance(150);
+  auto black = plan; fade.append(black);
+  auto frame = compositor->render(black,{source});
+  ASSERT_FALSE(frame.preview.bgra.empty());
+  EXPECT_EQ(previewPixelRgba(frame.preview,100,80),0xff000000u);
+  fade.set(false); fade.advance(300);
+  auto restored = plan; fade.append(restored);
+  EXPECT_EQ(compositor->render(restored,{source}).preview.bgra, baseline.preview.bgra);
+}
+
 TEST(D3D11Compositor, FramingChangesHeldSourcePixelsWithoutReplacingTheSource) {
   auto compositor = corevideo::modules::createD3D11Compositor();
   ASSERT_TRUE(compositor);
@@ -1576,6 +1603,122 @@ TEST(D3D11Compositor, GraphicsKeyMidAnimationAndCrossFadeCarryPartialStraightAlp
     std::printf("[graphics-key-test] %s partial=%zu maxAlpha=%zu mismatches=%zu\n", name, stats.partial, stats.maxAlpha,
         stats.compositingMismatches);
   }
+}
+
+// Owner bug (1.3.0): "the fade to black needs to be over everything, the
+// graphics are over it". A real native graphics instance on air over Program
+// video, then Fade to black exactly as MediaCore builds Program (graphics
+// appended, then ProgramBlackout::append). Fully black: every Program pixel is
+// black, graphic included. Mid-fade: every pixel, graphic included, is the
+// unfaded picture dimmed by the same black (nothing punches through). The NDI
+// graphics key is Program-derived too: it goes transparent under full black
+// and carries at most half its alpha at half black. Fading back up restores
+// the graphic, which kept running underneath.
+TEST(D3D11Compositor, FadeToBlackCoversOnAirGraphicsAtEveryOpacity) {
+  KeyRig rig;
+  ASSERT_NE(rig.compositor, nullptr);
+  ASSERT_TRUE(rig.showInstance());
+  ASSERT_TRUE(rig.waitUntilOnAir());
+  const auto unfaded = rig.render(rig.plan(false));
+  const uint32_t background = previewPixelRgba(unfaded.preview, 4, 4);
+  size_t graphicPixels = 0;
+  for (int y = 0; y < unfaded.preview.height; ++y)
+    for (int x = 0; x < unfaded.preview.width; ++x)
+      if (previewPixelRgba(unfaded.preview, x, y) != background) ++graphicPixels;
+  ASSERT_GT(graphicPixels, 1000u);  // the graphic is really on Program
+
+  corevideo::core::ProgramBlackout fade;
+  const auto faded = [&](bool key) { auto plan = rig.plan(key); fade.append(plan); return plan; };
+
+  fade.set(true); fade.advance(150);  // half way
+  EXPECT_NEAR(fade.opacity(), 0.5f, 0.001f);
+  corevideo::modules::ProgramFrame half;
+  corevideo::modules::GraphicsKeySelection halfKey;
+  ASSERT_TRUE(rig.keyed(faded(true), half, halfKey));
+  size_t punchedThrough = 0;
+  for (int y = 0; y < half.preview.height; ++y) {
+    for (int x = 0; x < half.preview.width; ++x) {
+      const uint32_t before = previewPixelRgba(unfaded.preview, x, y), now = previewPixelRgba(half.preview, x, y);
+      for (const int shift : {0, 8, 16}) {
+        const int expected = static_cast<int>(std::lround(((before >> shift) & 0xff) * 0.5));
+        if (std::abs(static_cast<int>((now >> shift) & 0xff) - expected) > 3) { ++punchedThrough; break; }
+      }
+    }
+  }
+  EXPECT_EQ(0u, punchedThrough) << "pixels not dimmed by the half-way black";
+  size_t halfMaxAlpha = 0;
+  for (size_t i = 3; i < halfKey.frame.bgra->size(); i += 4) halfMaxAlpha = (std::max)(halfMaxAlpha, size_t{(*halfKey.frame.bgra)[i]});
+  EXPECT_GT(halfMaxAlpha, 60u);
+  EXPECT_LE(halfMaxAlpha, 140u);  // the on-air graphic alone peaks ~253
+
+  fade.advance(150);  // fully black
+  corevideo::modules::ProgramFrame black;
+  corevideo::modules::GraphicsKeySelection blackKey;
+  ASSERT_TRUE(rig.keyed(faded(true), black, blackKey));
+  size_t notBlack = 0;
+  for (int y = 0; y < black.preview.height; ++y)
+    for (int x = 0; x < black.preview.width; ++x)
+      if (previewPixelRgba(black.preview, x, y) != 0xff000000u) ++notBlack;
+  EXPECT_EQ(0u, notBlack) << "pixels not covered by full black";
+  for (const auto byte : *blackKey.frame.bgra) ASSERT_EQ(0, byte);
+
+  fade.set(false); fade.advance(300);  // back up: the graphic is still there
+  EXPECT_EQ(rig.render(faded(false)).preview.bgra, unfaded.preview.bgra);
+}
+
+// Review (FTB over graphics): the key is faded as ONE finished composite, not
+// graphic by graphic. Two overlapping graphics at half black: every key pixel
+// carries half the unfaded key's alpha (fading each graphic separately made
+// the overlap ~0.75 instead of 0.5), and the straight colour is unchanged.
+TEST(D3D11Compositor, FadeToBlackFadesTheFinishedGraphicsKeyOnce) {
+  KeyRig rig;
+  ASSERT_NE(rig.compositor, nullptr);
+  ASSERT_TRUE(rig.showInstance());
+  ASSERT_TRUE(rig.waitUntilOnAir());
+  corevideo::core::ProgramBlackout fade;
+  const auto overlapping = [&] {
+    auto plan = rig.plan(true);
+    for (size_t i = 0, n = plan.layers.size(); i < n; ++i) {
+      if (plan.layers[i].graphicsInstanceId.empty()) continue;
+      auto second = plan.layers[i];
+      second.layerId += ":second";
+      second.order += 1;
+      second.rect.x += second.rect.width * 0.25f;  // overlaps the first by 75%
+      plan.layers.push_back(second);
+      break;
+    }
+    fade.append(plan);
+    return plan;
+  };
+  const auto keyedReady = [&](corevideo::modules::GraphicsKeySelection& key) {
+    corevideo::modules::ProgramFrame program;
+    const auto limit = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    do {
+      if (!rig.keyed(overlapping(), program, key)) return false;
+      if (std::find(program.warnings.begin(), program.warnings.end(), "graphics-preparing") == program.warnings.end()) return true;
+    } while (std::chrono::steady_clock::now() < limit);
+    return false;
+  };
+  corevideo::modules::GraphicsKeySelection unfaded, half;
+  ASSERT_TRUE(keyedReady(unfaded));
+  fade.set(true); fade.advance(150);
+  ASSERT_TRUE(keyedReady(half));
+  const auto& a = *unfaded.frame.bgra;
+  const auto& b = *half.frame.bgra;
+  ASSERT_EQ(a.size(), b.size());
+  size_t alphaWrong = 0, colourWrong = 0, overlapPixels = 0;
+  for (size_t i = 0; i < a.size(); i += 4) {
+    const int expected = static_cast<int>(std::lround(a[i + 3] * 0.5));
+    if (std::abs(static_cast<int>(b[i + 3]) - expected) > 2) ++alphaWrong;
+    if (a[i + 3] >= 250) ++overlapPixels;  // only overlapping graphics reach ~255 (one peaks ~253)
+    if (b[i + 3] >= 64)
+      for (const size_t c : {size_t{0}, size_t{1}, size_t{2}})
+        if (std::abs(static_cast<int>(a[i + c]) - static_cast<int>(b[i + c])) > 4) { ++colourWrong; break; }
+  }
+  std::printf("[ftb-key-test] overlap=%zu alphaWrong=%zu colourWrong=%zu\n", overlapPixels, alphaWrong, colourWrong);
+  EXPECT_GT(overlapPixels, 100u);
+  EXPECT_EQ(0u, alphaWrong);
+  EXPECT_EQ(0u, colourWrong);
 }
 
 // Review item 2: a rig that cannot be built is retried for the same size only

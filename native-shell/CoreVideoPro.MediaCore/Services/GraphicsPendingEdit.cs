@@ -11,6 +11,8 @@ public sealed class GraphicsPendingEdit
 
     public void Track(string ownerId, Func<bool> commit) { Owner = ownerId ?? ""; _commit = commit; }
     public void Clear() { Owner = ""; _commit = null; }
+    /// <summary>True while <paramref name="commit"/> is the edit waiting to be flushed.</summary>
+    public bool IsTracking(Func<bool> commit) => _commit is not null && ReferenceEquals(_commit, commit);
 
     /// <summary>Runs and forgets the pending commit; false when there was none (or it applied nothing).</summary>
     public bool Flush()

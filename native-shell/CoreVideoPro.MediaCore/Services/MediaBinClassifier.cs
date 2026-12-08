@@ -20,7 +20,8 @@ public sealed record MediaBinGroupDescriptor(
 
 public static class MediaBinClassifier
 {
-    public static readonly string[] MediaAssetKinds = ["stinger", "lower-third", "audio-bed", "slate"];
+    public const string VoltRundownFolder = "Volt Rundown";
+    public static readonly string[] MediaAssetKinds = ["stinger", "lower-third", "audio-bed", "slate", "volt-rundown"];
 
     private static readonly HashSet<string> VideoExtensions = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -37,11 +38,18 @@ public static class MediaBinClassifier
         ".wav", ".mp3", ".aac", ".m4a"
     };
 
+    /// <summary>Points the media bin at another folder (final review I6: the outputs drill stages its clip in its own evidence
+    /// folder and launches the app with this set, so the owner's media bin is never written).</summary>
+    public const string MediaRootVariable = "COREVIDEO_MEDIA_BIN_DIR";
+
     public static string DefaultMediaRoot =>
-        Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "CoreVideoPro",
-            "media");
+        ResolveDefaultMediaRoot(Environment.GetEnvironmentVariable(MediaRootVariable),
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), CoreVideoAppData.ValidatedOverride());
+
+    /// <param name="appDataOverride">The app-folder override (<see cref="CoreVideoAppData.RootVariable"/>), passed in so the result depends
+    /// only on the arguments.</param>
+    public static string ResolveDefaultMediaRoot(string? overrideFolder, string localAppData, string? appDataOverride = null) =>
+        string.IsNullOrWhiteSpace(overrideFolder) ? Path.Combine(CoreVideoAppData.ResolveRoot(appDataOverride, localAppData), "media") : overrideFolder;
 
     public static string? ResolvePackagedMediaRoot()
     {
@@ -75,6 +83,12 @@ public static class MediaBinClassifier
 
     public static string? ClassifyFile(string relativePath, string fileName)
     {
+        if (relativePath.Replace('\\', '/').StartsWith(VoltRundownFolder + "/", StringComparison.OrdinalIgnoreCase) &&
+            Path.GetExtension(fileName).Equals(".mp4", StringComparison.OrdinalIgnoreCase))
+        {
+            return "volt-rundown";
+        }
+
         if (IsSlateAsset(relativePath, fileName))
         {
             return "slate";
@@ -157,6 +171,7 @@ public static class MediaBinClassifier
         "lower-third" => "Lower-third",
         "audio-bed" => "Audio bed",
         "slate" => "Slate",
+        "volt-rundown" => VoltRundownFolder,
         _ => kind
     };
 

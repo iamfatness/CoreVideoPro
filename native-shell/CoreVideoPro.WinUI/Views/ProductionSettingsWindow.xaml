@@ -965,12 +965,12 @@
                                           AutomationProperties.Name="OHG settings question feed"
                                           IsOn="{x:Bind OhgSettings.QuestionFeedEnabled, Mode=OneWay}"
                                           Toggled="OnOhgQuestionFeedToggled" />
-                            <TextBox Header="Mukana base URL"
-                                     PlaceholderText="https://mukana.example.com"
+                            <TextBox Header="Mukana event link or feed URL"
+                                     PlaceholderText="Paste your Mukana event link"
                                      AutomationProperties.Name="OHG settings Mukana base URL"
                                      Text="{x:Bind OhgSettings.MukanaBaseUrl, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
                             <TextBox Header="Mukana event"
-                                     PlaceholderText="event slug"
+                                     PlaceholderText="Filled from the event link on save"
                                      AutomationProperties.Name="OHG settings Mukana event"
                                      Text="{x:Bind OhgSettings.MukanaEvent, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
                             <Grid ColumnSpacing="10" RowSpacing="10">

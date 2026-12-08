@@ -1,6 +1,7 @@
 #include "core/MediaCore.h"
 #include "core/Protocol.h"
 #include "contracts/Lifecycle.h"
+#include "graphics/GraphicsMotion.h"
 #include "modules/Interfaces.h"
 #include "rpc/BoundedResponseLane.h"
 
@@ -54,8 +55,19 @@ std::set<std::string> matches(const std::string& source, const std::string& patt
 
 // Concatenates every file with the given extension under a repo directory,
 // skipping build output and, optionally, one file name.
+// The Swift shell's in-binary test harness lives beside the product code:
+// ShellTests.swift plus per-feature ShellTests<Feature>.swift and *Tests.swift
+// files. Their fake core replies ("type": "capture-devices", ...) are not
+// requests the shell sends, so the parity scan must skip every one of them,
+// not just ShellTests.swift.
+bool isSwiftShellTestFile(const std::string& name) {
+  const std::string suffix = "Tests.swift";
+  return name.rfind("ShellTests", 0) == 0 ||
+         (name.size() >= suffix.size() && name.compare(name.size() - suffix.size(), suffix.size(), suffix) == 0);
+}
+
 std::string readRepoTree(const std::string& relativeDirectory, const std::string& extension,
-                         const std::string& skipFileName = {}) {
+                         bool skipSwiftShellTests = false) {
   const std::filesystem::path root = std::filesystem::path(COREVIDEO_REPO_ROOT) / relativeDirectory;
   std::string result;
   std::error_code error;
@@ -66,7 +78,8 @@ std::string readRepoTree(const std::string& relativeDirectory, const std::string
       it.disable_recursion_pending();
       continue;
     }
-    if (!it->is_regular_file() || it->path().extension() != extension || name == skipFileName) {
+    if (!it->is_regular_file() || it->path().extension() != extension ||
+        (skipSwiftShellTests && isSwiftShellTestFile(name))) {
       continue;
     }
     std::ifstream input(it->path());
@@ -246,6 +259,48 @@ TEST(ContractParity, CapabilityManifestIsExactlyWhatTheCoreReports) {
   EXPECT_EQ(reported, manifest);
 }
 
+// Task 6.6: every capability module composition records must reach profile() with the state it recorded. The profile
+// serializer works from an explicit list, and ndi-graphics-output was recorded but never reported from v1.0 to v1.2,
+// so the shell refused the NDI graphics key as "missing". This guards the whole class, for the stub and the real
+// default composition alike.
+static void expectEveryRecordedCapabilityReported(corevideo::modules::ModuleSet modules, const char* label) {
+  const auto recorded = modules.capabilityConstruction;
+  corevideo::core::MediaCore core(std::move(modules));
+  const auto profile = core.profile();
+  const auto* states = profile.get("capabilityStates");
+  ASSERT_NE(states, nullptr) << label;
+  const auto manifest = toSet(corevideo::core::kNativeMediaCoreCapabilities);
+  for (const auto& [name, construction] : recorded) {
+    const auto* state = states->get(name);
+    ASSERT_NE(state, nullptr) << label << ": composition recorded " << name << " (" << construction.state
+                              << ") but profile() does not report it";
+    EXPECT_EQ(state->getString("state"), construction.state) << label << ": " << name;
+    EXPECT_EQ(state->getString("detail"), construction.detail) << label << ": " << name;
+    EXPECT_TRUE(manifest.count(name)) << label << ": " << name << " is missing from kNativeMediaCoreCapabilities";
+  }
+}
+
+TEST(ContractParity, EveryRecordedCapabilityIsReportedByTheStubCore) {
+  expectEveryRecordedCapabilityReported(corevideo::modules::createStubModules(), "stub");
+}
+
+TEST(ContractParity, EveryRecordedCapabilityIsReportedByTheDefaultCore) {
+  expectEveryRecordedCapabilityReported(corevideo::modules::createDefaultModules(), "default");
+}
+
+TEST(ContractParity, NdiGraphicsKeyCapabilityIsAlwaysReported) {
+  corevideo::core::MediaCore core(corevideo::modules::createDefaultModules());
+  const auto profile = core.profile();
+  const auto* state = profile.get("capabilityStates")->get("ndi-graphics-output");
+  ASSERT_NE(state, nullptr) << "ndi-graphics-output must be reported, never missing";
+#if COREVIDEO_WITH_D3D11 && COREVIDEO_WITH_NDI_OUTPUT && !COREVIDEO_STUB
+  // A D3D11 core with NDI output builds the key sender: available, or omitted only when the NDI runtime is missing.
+  const auto value = state->getString("state");
+  EXPECT_TRUE(value == "available" || (value == "omitted" && state->getString("detail") == "ndi-runtime-missing"))
+      << value << " / " << state->getString("detail");
+#endif
+}
+
 TEST(ContractParity, RequiredCapabilitiesMatchTheShellValidator) {
   const std::string source = readRepoFile("native-shell/CoreVideoPro.MediaCore/Models/NativeMediaCoreProtocol.cs");
   ASSERT_FALSE(source.empty());
@@ -274,6 +329,16 @@ TEST(ContractParity, RequestManifestMatchesTheRpcDispatcher) {
   EXPECT_EQ(handled, manifest);
 }
 
+TEST(ContractParity, TheSwiftScanSkipsEveryShellTestFileAndNoProductFile) {
+  for (const char* name : {"ShellTests.swift", "ShellTestsSources.swift", "ShellTestsMedia.swift",
+                           "ControlApiTests.swift", "ZoomSignInTests.swift"}) {
+    EXPECT_TRUE(isSwiftShellTestFile(name)) << name;
+  }
+  for (const char* name : {"AppModel.swift", "SourceRowFacts.swift", "ShellTestHarness.swift", "Tests.swift.bak"}) {
+    EXPECT_FALSE(isSwiftShellTestFile(name)) << name;
+  }
+}
+
 TEST(ContractParity, EveryRequestTheShellsSendIsHandledByTheCore) {
   const auto requests = toSet(corevideo::core::kCoreRequestTypes);
   const auto commands = toSet(corevideo::core::kNativeMediaCoreCommandTypes);
@@ -291,13 +356,22 @@ TEST(ContractParity, EveryRequestTheShellsSendIsHandledByTheCore) {
   }
 
   // Swift: "type": "<name>" appears on requests and on the commands inside a
-  // media-core-sync batch, so either manifest satisfies it.
+  // media-core-sync batch, so either manifest satisfies it. It also appears on
+  // core EVENTS the shell builds to simulate the core (the tab-snapshot seed
+  // feeds a "zoom-source-format" through handleEventForTesting), so a core event
+  // type is accepted too. Events have their own parity test below; the cost is
+  // that a request mistakenly named after one of the few event types would not
+  // be caught here. A graphics motion spec ({"type": "fade", ...} in a lower
+  // third's in/out) uses the same key, so the core's own motion types are
+  // accepted the same way (graphics/GraphicsMotion.h kGraphicsMotionTypes).
+  const auto events = toSet(corevideo::core::kCoreEventTypes);
   const auto swiftTypes = matches(
-      readRepoTree("mac-shell/Sources/CoreVideoProShell", ".swift", "ShellTests.swift"),
+      readRepoTree("mac-shell/Sources/CoreVideoProShell", ".swift", /*skipSwiftShellTests=*/true),
       "\"type\":\\s*\"([a-z0-9-]+)\"");
   ASSERT_FALSE(swiftTypes.empty());
   for (const auto& name : swiftTypes) {
-    EXPECT_TRUE(requests.contains(name) || commands.contains(name))
+    EXPECT_TRUE(requests.contains(name) || commands.contains(name) || events.contains(name) ||
+                corevideo::graphics::isGraphicsMotionType(name))
         << "Swift shell sends a type the core does not handle: " << name;
   }
 }

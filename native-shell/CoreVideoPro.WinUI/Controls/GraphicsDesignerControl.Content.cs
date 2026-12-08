@@ -11,7 +11,7 @@ public sealed partial class GraphicsDesignerControl
 {
     private static string ContentSignature(JsonElement node)
     {
-        var properties = new[] { "stroke", "strokeWidth", "diagonal", "outline", "shadow", "minFontSize", "minWidth", "maxWidth", "speed", "gap", "direction", "mode" };
+        var properties = new[] { "stroke", "strokeWidth", "diagonal", "outline", "shadow", "minFontSize", "minWidth", "maxWidth", "speed", "gap", "direction", "mode", "backdrop" };
         return string.Join('|', properties.Select(name => ReadProperty(node, name).ToString())) + IsAutoWidth(node);
     }
 
@@ -29,6 +29,7 @@ public sealed partial class GraphicsDesignerControl
     private void AddContentControls(GraphicsLayerInspection layer, JsonElement node)
     {
         if (layer.Kind is "Shape" or "Ellipse" or "Line") BuildStrokeControls(layer, node);
+        if (layer.Kind == "Shape") BuildGlassControls(layer, node);
         if (layer.Kind is "Shape" or "Group") BuildSizingControls(layer, node);
         if (layer.Kind is "Text" or "Clock") BuildTextEffects(layer, node);
     }
@@ -38,6 +39,8 @@ public sealed partial class GraphicsDesignerControl
         var stroke = ContentText("Stroke colour", ReadString(node, "stroke", "#FFFFFF"));
         var width = ContentNumber("Stroke width", layer.Kind == "Line" ? 1 : 0, 4096,
             ReadNumber(node, "strokeWidth", layer.Kind == "Line" ? 4 : 0));
+        stroke.CheckContext = new GraphicsColorCheckContext { LineWidthPx = width.Value };
+        width.ValueChanged += (_, e) => { if (!double.IsNaN(e.NewValue)) stroke.CheckContext = new GraphicsColorCheckContext { LineWidthPx = e.NewValue }; };
         var panel = ContentOptions(stroke, width);
         ComboBox? direction = null;
         if (layer.Kind == "Line")
@@ -48,8 +51,25 @@ public sealed partial class GraphicsDesignerControl
             panel.Children.Add(direction);
         }
         AddContentApply(panel, "Apply stroke", () => Apply(s => GraphicsTemplateEditor.SetStroke(s, layer.Id,
-            stroke.Text, width.Value, direction?.SelectedIndex == 1 ? "up" : "down")));
+            stroke.Literal, width.Value, direction?.SelectedIndex == 1 ? "up" : "down")));
         _layerBody.Children.Add(new Expander { Header = "Shape stroke", Content = panel, HorizontalAlignment = HorizontalAlignment.Stretch });
+    }
+
+    /// <summary>P9 glass: the compositor blurs and tints the picture behind this plate (true backdrop
+    /// blur, no frosted stand-in). Sits with the plate's other fill controls.</summary>
+    private void BuildGlassControls(GraphicsLayerInspection layer, JsonElement node)
+    {
+        var backdrop = ReadProperty(node, "backdrop");
+        var enabled = new CheckBox { Content = "Glass (blur what is behind)", IsChecked = backdrop.ValueKind == JsonValueKind.Object };
+        AutomationProperties.SetName(enabled, "Glass (blur what is behind)");
+        _inspectorInputs.Add(enabled);
+        var blur = ContentNumber("Glass blur (px at 1080p)", GraphicsTemplateEditor.BackdropBlurMinimum,
+            GraphicsTemplateEditor.BackdropBlurMaximum, ReadNumber(backdrop, "blur", 32));
+        var tint = ContentText("Glass tint", ReadString(backdrop, "tint", "#0A0F1866"));
+        var panel = ContentOptions(enabled, blur, tint, Note("Blur costs GPU time on every output. Up to four glass plates per graphic."));
+        AddContentApply(panel, "Apply glass", () => Apply(s => GraphicsTemplateEditor.SetBackdrop(s, layer.Id,
+            enabled.IsChecked == true, blur.Value, tint.Literal)));
+        _layerBody.Children.Add(new Expander { Header = "Glass", Content = panel, HorizontalAlignment = HorizontalAlignment.Stretch });
     }
 
     private void BuildSizingControls(GraphicsLayerInspection layer, JsonElement node)
@@ -83,7 +103,7 @@ public sealed partial class GraphicsDesignerControl
         var blur = ContentNumber("Shadow blur", 0, 16, ReadNumber(shadow, "blur", 4));
         var panel = ContentOptions(minimum, outlineColour, outlineWidth, shadowEnabled, shadowColour, shadowX, shadowY, blur);
         AddContentApply(panel, "Apply text effects", () => Apply(s => GraphicsTemplateEditor.SetTextEffects(s, layer.Id,
-            minimum.Value, outlineColour.Text, outlineWidth.Value, shadowEnabled.IsChecked == true ? shadowColour.Text : null,
+            minimum.Value, outlineColour.Literal, outlineWidth.Value, shadowEnabled.IsChecked == true ? shadowColour.Literal : null,
             shadowX.Value, shadowY.Value, blur.Value)));
         _layerBody.Children.Add(new Expander { Header = "Text effects", Content = panel, HorizontalAlignment = HorizontalAlignment.Stretch });
     }
@@ -95,9 +115,11 @@ public sealed partial class GraphicsDesignerControl
         return panel;
     }
 
-    private TextBox ContentText(string label, string value)
+    /// <summary>A literal colour (stroke, outline, shadow) in the shared colour field (graphics styles slice 2).</summary>
+    private CvColorField ContentText(string label, string value)
     {
-        var field = new TextBox { Header = label, Text = value, MaxLength = 9 };
+        var field = new CvColorField { Header = label, AllowAlpha = true };
+        field.SetValue(value);
         AutomationProperties.SetName(field, label);
         _inspectorInputs.Add(field);
         return field;

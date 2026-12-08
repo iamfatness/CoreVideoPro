@@ -64,3 +64,63 @@ TEST(AdvancedGrade, NonCurveOperationsHaveNeutralCurveResources) {
   EXPECT_EQ(points[0],0.f);EXPECT_EQ(points[1],0.f);
   EXPECT_EQ(points[2],1.f);EXPECT_EQ(points[3],1.f);
 }
+
+// Grading plan 2026-11-16, Task 8: the shared fixtures (contracts/grade.fixtures.json) that the
+// core, C# (GradeFixtureTests) and the Mac shell (ShellTestsGrade) all read. readRepoFile is
+// duplicated from ContractParityTest.cpp (a five-line helper; no shared test header exists).
+#include <filesystem>
+#include <fstream>
+#include <sstream>
+namespace {
+std::string readGradeRepoFile(const std::string& relativePath) {
+  const std::filesystem::path root = COREVIDEO_REPO_ROOT;
+  std::ifstream input(root / relativePath);
+  if (!input) return {};
+  std::ostringstream buffer; buffer << input.rdbuf(); return buffer.str();
+}
+}  // namespace
+
+TEST(AdvancedGrade, SharedFixturesHaveTheDeclaredVerdictInTheCore) {
+  const auto fixtures = rpc::Json::parse(readGradeRepoFile("contracts/grade.fixtures.json"));
+  ASSERT_TRUE(fixtures && fixtures->isObject());
+  int checked = 0;
+  for (const auto& entry : fixtures->get("documents")->asArray()) {
+    const auto name = entry.getString("name");
+    const auto* expect = entry.get("coreRaw") ? entry.get("coreRaw") : entry.get("portable");
+    std::shared_ptr<const modules::AdvancedGradeDocument> doc;
+    const bool valid = modules::readAdvancedGrade(*entry.get("json"), doc) && doc;
+    EXPECT_EQ(valid, expect->asString() == "valid") << name;
+    ++checked;
+  }
+  EXPECT_EQ(checked, 25) << "fixture count: update this when adding fixtures";
+  for (const auto& entry : fixtures->get("macEncoded")->asArray()) {
+    const auto node = rpc::Json::parse(entry.getString("text"));
+    ASSERT_TRUE(node) << entry.getString("name");
+    std::shared_ptr<const modules::AdvancedGradeDocument> doc;
+    EXPECT_TRUE(modules::readAdvancedGrade(*node, doc) && doc)
+        << "the core must accept what the Mac shell writes: " << entry.getString("name");
+  }
+}
+
+// Grading Phase 2, Task 1 (G3): the shared `.cube` verdicts. The core parser must agree with the
+// C# CubeLutParser (GradeFixtureTests) and the Mac shell's CubeLutParser on every row; the hash is
+// computed here so only the parsing rules are under test.
+#include "compositor/CubeLut.h"
+#include <iomanip>
+TEST(AdvancedGrade, CubeFixturesHaveTheSharedVerdictInTheCore) {
+  const auto fixtures = rpc::Json::parse(readGradeRepoFile("contracts/grade.fixtures.json"));
+  ASSERT_TRUE(fixtures && fixtures->isObject() && fixtures->get("cubes"));
+  int checked = 0, valid = 0;
+  for (const auto& entry : fixtures->get("cubes")->asArray()) {
+    const auto text = entry.getString("text");
+    const auto digest = modules::hashing::sha256(reinterpret_cast<const uint8_t*>(text.data()), text.size());
+    std::ostringstream hex; hex << std::hex << std::setfill('0');
+    for (auto byte : digest) hex << std::setw(2) << int(byte);
+    const bool parsed = modules::parseGradeCube(text, hex.str()) != nullptr;
+    EXPECT_EQ(parsed, entry.get("valid")->asBool()) << entry.getString("name");
+    ++checked; valid += parsed;
+  }
+  // Fixture invariant (rule 1): 26 rows, 7 of them valid. Update with the fixture file.
+  EXPECT_EQ(checked, 26);
+  EXPECT_EQ(valid, 7);
+}

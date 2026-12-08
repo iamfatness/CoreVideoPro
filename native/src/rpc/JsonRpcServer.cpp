@@ -12,11 +12,13 @@
 #include "core/ScopedVideoScheduling.h"
 #include "core/AnchoredFrameDeadlineTracker.h"
 #include "rpc/CommandMailbox.h"
+#include "modules/ZoomCommsRelay.h"
 #include "contracts/Lifecycle.h"
 #include "compositor/AdvancedGrade.h"
 #include <random>
 
 #include <algorithm>
+#include <cctype>
 #include <atomic>
 #include <cmath>
 #include <chrono>
@@ -109,6 +111,19 @@ Json JsonRpcServer::finishDeferredEngineSpine(const DeferredEngineSpine& deferre
   return spineSyncResponse(deferred.id, snapshot ? *snapshot : Json(nullptr));
 }
 
+std::optional<Json> JsonRpcServer::handleCommsWithoutCore(const Json& request) {
+  const std::string type = request.getString("type");
+  if (!modules::isCommsVerb(type)) return std::nullopt;  // the locked path answers unknown types
+  if (const auto* version = request.get("protocolVersion"); version && !contracts::validateProtocolVersion(*version))
+    return std::nullopt;
+  const Json* payload = request.get("payload");
+  const Json empty = Json::Object{};
+  const auto result = mediaCore_.zoomCommsCommandUnlocked(type, payload && payload->isObject() ? *payload : empty);
+  const auto* ok = result.get("ok");
+  if (!ok || !ok->asBool()) return failure(requestId(request), "comms-refused", result.getString("error"));
+  return success(requestId(request), Json::Object{{"type", type}});
+}
+
 std::optional<Json> JsonRpcServer::handleWithoutCore(const Json& request) {
   if (!hasType(request, "zoom-snapshot")) return std::nullopt;
   if (const auto* version = request.get("protocolVersion"); version && !contracts::validateProtocolVersion(*version))
@@ -119,6 +134,81 @@ std::optional<Json> JsonRpcServer::handleWithoutCore(const Json& request) {
                                          {"type", "zoom-snapshot"},
                                          {"snapshot", std::move(*snapshot)},
                                      });
+}
+
+std::optional<Json> JsonRpcServer::handleThumbnailFetchWithoutCore(const Json& request) {
+  if (!hasType(request, "graphics-template-thumbnail-fetch")) return std::nullopt;
+  if (const auto* version = request.get("protocolVersion"); version && !contracts::validateProtocolVersion(*version))
+    return std::nullopt;  // the locked path answers incompatible-protocol
+  const Json id = requestId(request);
+  // 1..16 keys, each a short content-hash token. The fetch bound stays 16 keys
+  // while pictures grew to 32 KiB (W5): 16 x base64(32 KiB) = 699,072 bytes of
+  // pixels, so the whole reply (keys of at most 128 characters, revision, size,
+  // backend) stays under 768 KiB (native FetchReplyOfSixteenMaxSizePicturesStaysUnder768KiB).
+  static_assert(graphics::GraphicsInstanceThumbnails::kMaxFetchKeys *
+          graphics::GraphicsInstanceThumbnails::base64Size(graphics::GraphicsInstanceThumbnails::kMaxPngBytes) == 699072,
+      "thumbnail fetch pixels: 16 x base64(32 KiB)");
+  static_assert(graphics::GraphicsInstanceThumbnails::kMaxFetchKeys *
+          (graphics::GraphicsInstanceThumbnails::base64Size(graphics::GraphicsInstanceThumbnails::kMaxPngBytes) + 512) < 768 * 1024,
+      "a thumbnail fetch reply (pixels plus up to 512 bytes of fields per key) must stay under 768 KiB");
+  const Json* keys = request.get("keys");
+  if (!keys || !keys->isArray() || keys->asArray().empty() ||
+      keys->asArray().size() > graphics::GraphicsInstanceThumbnails::kMaxFetchKeys)
+    return failure(id, "invalid-thumbnail-fetch", "keys must list 1 to 16 thumbnail keys.");
+  std::vector<std::string> wanted;
+  for (const auto& key : keys->asArray()) {
+    const bool token = key.isString() && !key.asString().empty() && key.asString().size() <= 128 &&
+        std::all_of(key.asString().begin(), key.asString().end(),
+            [](char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '-' || c == '_'; });
+    if (!token) return failure(id, "invalid-thumbnail-fetch", "Each thumbnail key must be a short token.");
+    wanted.push_back(key.asString());
+  }
+  // Shared leases copied under the cache's own lock; the reply is serialized
+  // by the caller with no lock held.
+  const auto fetched = mediaCore_.graphicsThumbnailsUnlocked(wanted);
+  Json::Array thumbnails, missing;
+  for (const auto& entry : fetched)
+    thumbnails.emplace_back(Json::Object{{"key", entry.key}, {"revision", double(entry.revision)}, {"width", entry.width},
+        {"height", entry.height}, {"backend", entry.backend}, {"pngBase64", entry.pngBase64}});
+  for (const auto& key : wanted)
+    if (std::none_of(fetched.begin(), fetched.end(), [&](const auto& entry) { return entry.key == key; }) &&
+        std::none_of(missing.begin(), missing.end(), [&](const Json& seen) { return seen.asString() == key; }))
+      missing.emplace_back(key);
+  return success(id, Json::Object{{"type", "graphics-template-thumbnail-fetch"}, {"thumbnails", std::move(thumbnails)},
+      {"missing", std::move(missing)}});
+}
+
+std::optional<Json> JsonRpcServer::handleTemplateCatalogFetchWithoutCore(const Json& request) {
+  if (!hasType(request, "graphics-template-catalog-fetch")) return std::nullopt;
+  if (const auto* version = request.get("protocolVersion"); version && !contracts::validateProtocolVersion(*version))
+    return std::nullopt;  // the locked path answers incompatible-protocol
+  const Json id = requestId(request);
+  // 1..8 {templateId, templateVersion} keys, the rows the summary says moved.
+  const Json* templates = request.get("templates");
+  if (!templates || !templates->isArray() || templates->asArray().empty() ||
+      templates->asArray().size() > graphics::GraphicsTemplateRegistry::kMaxCatalogFetch)
+    return failure(id, "invalid-template-catalog-fetch", "templates must list 1 to 8 {templateId, templateVersion} keys.");
+  std::vector<std::pair<std::string, int>> wanted;
+  for (const auto& key : templates->asArray()) {
+    const Json* templateId = key.isObject() ? key.get("templateId") : nullptr;
+    const Json* templateVersion = key.isObject() ? key.get("templateVersion") : nullptr;
+    const bool valid = templateId && templateId->isString() && !templateId->asString().empty() && templateId->asString().size() <= 128 &&
+        templateVersion && templateVersion->isNumber() && templateVersion->asNumber() >= 1 && templateVersion->asNumber() <= 1'000'000 &&
+        templateVersion->asNumber() == static_cast<double>(static_cast<int>(templateVersion->asNumber()));
+    if (!valid) return failure(id, "invalid-template-catalog-fetch", "Each key needs a short templateId and a whole templateVersion of 1 or more.");
+    wanted.emplace_back(templateId->asString(), static_cast<int>(templateVersion->asNumber()));
+  }
+  // Shared leases from the published catalog; the caller serializes the reply
+  // with no lock held.
+  const auto fetched = mediaCore_.graphicsTemplateCatalogUnlocked(wanted);
+  Json::Array rows, missing;
+  for (const auto& entry : fetched.rows)
+    rows.emplace_back(Json::Object{{"templateId", entry.templateId}, {"templateVersion", entry.templateVersion},
+        {"revision", double(entry.revision)}, {"row", entry.row}});
+  for (const auto& key : fetched.missing)
+    missing.emplace_back(Json::Object{{"templateId", key.first}, {"templateVersion", key.second}});
+  return success(id, Json::Object{{"type", "graphics-template-catalog-fetch"}, {"templatesRevision", double(fetched.revision)},
+      {"templates", std::move(rows)}, {"missing", std::move(missing)}});
 }
 
 Json JsonRpcServer::handle(const Json& request) {
@@ -132,13 +222,28 @@ Json JsonRpcServer::handle(const Json& request) {
   }
 
   if (hasType(request, "handshake")) {
-    return success(id, Json::Object{{"type", "handshake"}, {"profile", mediaCore_.profile()},
-        {"protocolVersion", contracts::toJson(contracts::ProtocolVersion{1, 0})}, {"processEpoch", processEpoch_}});
+    Json::Object reply{{"type", "handshake"}, {"profile", mediaCore_.profile()},
+        {"protocolVersion", contracts::toJson(contracts::ProtocolVersion{1, 0})}, {"processEpoch", processEpoch_}};
+    // F.0: a shell that fetches the template catalog by revision opts in here
+    // (the WinUI shell); its snapshots then carry only the catalog summary. A
+    // shell that does not (the Mac shell) keeps the full catalog. Sticky.
+    if (request.getString("graphicsCatalog") == "fetch") {
+      const bool defaultVersionOne = request.getNumber("graphicsCatalogDefaultVersion") == 1;
+      mediaCore_.setGraphicsTemplateCatalogByFetch(true, defaultVersionOne);
+      if (defaultVersionOne) reply["graphicsCatalogDefaultVersion"] = 1;
+      reply["graphicsCatalog"] = "fetch";
+    }
+    return success(id, std::move(reply));
   }
 
   if (hasType(request, "ping")) {
     return success(id, Json::Object{{"type", "ping"}});
   }
+
+  // The live loop answers these before taking coreMutex; direct callers too.
+  if (auto comms = handleCommsWithoutCore(request)) return std::move(*comms);
+  if (auto thumbnails = handleThumbnailFetchWithoutCore(request)) return std::move(*thumbnails);
+  if (auto catalog = handleTemplateCatalogFetchWithoutCore(request)) return std::move(*catalog);
 
   if (hasType(request, "zoom-media-spine-sync")) {
     const Json* payload = request.get("spinePayload");
@@ -271,6 +376,13 @@ Json JsonRpcServer::handle(const Json& request) {
     if(hash.str()!=ref || !node || !modules::readAdvancedGrade(*node,doc) || !doc) return failure(id,"protocol-error","Invalid grade document content.");
     modules::GradeDocuments::remember(ref,std::move(doc)); return success(id,Json::Object{{"present",true}});
   }
+  if (hasType(request, "query-source-grade")) {
+    // Root-level (like set-source-grade). Renderer-independent: the stub answers too.
+    const auto* sourceId = request.get("sourceId");
+    if (!sourceId || !sourceId->isString() || sourceId->asString().empty() || sourceId->asString().size() > 256)
+      return failure(id, "protocol-error", "query-source-grade requires a sourceId of 1-256 bytes.");
+    return success(id, mediaCore_.querySourceGrade(sourceId->asString()).asObject());
+  }
   if (hasType(request, "set-source-grade")) {
     return success(id, mediaCore_.applySourceGrade(request).asObject());
   }
@@ -278,6 +390,14 @@ Json JsonRpcServer::handle(const Json& request) {
     if (!mediaCore_.configureSourcePreviewDemand(request))
       return failure(id, "protocol-error", "Source preview demand requires enabled=true/false.");
     return success(id, Json::Object{{"type", "source-preview-control"}, {"accepted", true}});
+  }
+  if (hasType(request, "set-graphics-key-preview-demand")) {
+    int64_t granted = 0;
+    if (!mediaCore_.configureGraphicsKeyPreviewDemand(request, &granted))
+      return failure(id, "protocol-error", "Graphics key preview demand requires leaseMs >= 0 (capped at 3000).");
+    return success(id, Json::Object{{"type", "graphics-key-preview-demand-leased"},
+                                    {"leaseMs", static_cast<double>(granted)},
+                                    {"state", std::string(mediaCore_.graphicsKeyPreviewStateName())}});
   }
   if (hasType(request, "set-grade-preview")) {
     bool overloaded = false;
@@ -407,7 +527,9 @@ Json JsonRpcServer::handle(const Json& request) {
       hasType(request, "graphics-instance-cue") || hasType(request, "graphics-instance-trigger") ||
       hasType(request, "graphics-automation-configure") || hasType(request, "graphics-automation-control") || hasType(request, "graphics-authority-set") || hasType(request, "graphics-instance-remove") || hasType(request, "graphics-program-clear") ||
       hasType(request, "graphics-clock-control") || hasType(request, "graphics-template-install") || hasType(request, "graphics-template-list") ||
-      hasType(request, "graphics-template-remove")) {
+      hasType(request, "graphics-template-remove") || hasType(request, "graphics-slots-configure") ||
+      hasType(request, "graphics-cut-ties") || hasType(request, "graphics-group-trigger") ||
+      hasType(request, "graphics-template-thumbnail")) {
     return success(id, Json::Object{{"snapshot", mediaCore_.applyCommands(commandBatch(request))}});
   }
 
@@ -562,8 +684,9 @@ void JsonRpcServer::run(std::istream& input, std::ostream& output) {
             std::chrono::duration_cast<std::chrono::milliseconds>(wStart - enqueuedAt).count();
         output << message << '\n';
         output.flush();
+        const auto flushedAt = std::chrono::steady_clock::now();
         const auto flushMs = std::chrono::duration_cast<std::chrono::milliseconds>(
-                                 std::chrono::steady_clock::now() - wStart)
+                                 flushedAt - wStart)
                                  .count();
         // A response that sat >500ms before it could be written, or any single
         // write that blocked >200ms in flush(), means the stdout pipe is the
@@ -572,6 +695,12 @@ void JsonRpcServer::run(std::istream& input, std::ostream& output) {
           ::corevideo::core::nativeLogf("[writer] %s sojourn=%lldms flush=%lldms bytes=%zu hiDepth=%zu loDepth=%zu\n",
                        isResponse ? "RESPONSE" : "frame", static_cast<long long>(sojournMs),
                        static_cast<long long>(flushMs), message.size(), hiDepth, loDepth);
+        }
+        if (isResponse) {
+          ::corevideo::core::nativeVerboseLogf("[writer-timing] sojourn_us=%lld flush_us=%lld bytes=%zu\n",
+              static_cast<long long>(std::chrono::duration_cast<std::chrono::microseconds>(wStart - enqueuedAt).count()),
+              static_cast<long long>(std::chrono::duration_cast<std::chrono::microseconds>(flushedAt - wStart).count()),
+              message.size());
         }
         lock.lock();
       }
@@ -676,6 +805,14 @@ void JsonRpcServer::run(std::istream& input, std::ostream& output) {
   std::thread renderThread([&] {
     core::ScopedVideoScheduling scheduling("program-render");
     mediaCore_.reportRenderWorkerStarted();
+    // Cold start, BEFORE the clock and OUTSIDE coreMutex: the compositor's
+    // pipeline build (Metal: a runtime shader compile) used to run inside the
+    // first display tick, i.e. under coreMutex. With a cold shader cache that
+    // hold measured 1.6-4.2 s on the macOS CI runner (`[render] STALL ...
+    // slot=0 program=1822035us`) and every command sent meanwhile waited for
+    // it. Commands are served normally while this runs; the first tick simply
+    // starts after it. No frame is produced here.
+    mediaCore_.warmUpRenderUnlocked();
     long long frames = 0;
     long long lockWaitUs = 0;
     long long renderUs = 0;
@@ -911,6 +1048,10 @@ void JsonRpcServer::run(std::istream& input, std::ostream& output) {
         std::unique_lock<std::mutex> lock(coreMutex, std::try_to_lock);
         if (lock.owns_lock()) {
           core::ScopedLockHoldTimer timer("rpc.resource-drain", core::LockHoldGuardrail::kDefaultBudgetUs);
+          // A waiting Designer draft is admitted here, never on the render
+          // thread: its preparation is the same bounded work a set-grade-preview
+          // command does under this lock (measured ~0.1 ms).
+          mediaCore_.promoteGradePreviews();
           resources = mediaCore_.drainResourceEvents();
           grades = mediaCore_.captureGradePreviewEvents();
         }
@@ -1231,10 +1372,35 @@ void JsonRpcServer::run(std::istream& input, std::ostream& output) {
         std::optional<Json> lockFreeResponse;
         std::optional<DeferredEngineSpine> deferredSpine;
         bool handledWithoutCore = false;
+        long long capacityWaitUs = 0, coreWaitUs = 0;
         if ((reqType == "zoom-leave" || reqType == "zoom-cancel") &&
             (!request->get("protocolVersion") || contracts::validateProtocolVersion(*request->get("protocolVersion")))) {
           std::lock_guard<std::mutex> lock(joinMx);
           ++joinGeneration; // invalidate auth/spawn waits before applying Leave
+        }
+        if (reqType.rfind("comms-", 0) == 0) {
+          // Comms (Zoom talkback): a talk key must not wait on coreMutex. The
+          // engine runtime validates and queues the line under its own mutex;
+          // no CoreStateCapture, so no response-assembly slot either.
+          h0 = std::chrono::steady_clock::now();
+          lockFreeResponse = handleCommsWithoutCore(*request);
+          h1 = std::chrono::steady_clock::now();
+        }
+        if (reqType == "graphics-template-thumbnail-fetch") {
+          // Graphics operate P2 Task 12: row thumbnail pixels are cosmetic.
+          // The thumbnail cache answers under its own lock: no coreMutex, no
+          // response-assembly slot, so an operator command never waits on one.
+          h0 = std::chrono::steady_clock::now();
+          lockFreeResponse = handleThumbnailFetchWithoutCore(*request);
+          h1 = std::chrono::steady_clock::now();
+        }
+        if (reqType == "graphics-template-catalog-fetch") {
+          // Finish task F.0: full template rows by revision. Read from the
+          // registry's published lease: no coreMutex, no response-assembly
+          // slot, so an operator command never waits on a catalog fetch.
+          h0 = std::chrono::steady_clock::now();
+          lockFreeResponse = handleTemplateCatalogFetchWithoutCore(*request);
+          h1 = std::chrono::steady_clock::now();
         }
         if (reqType == "zoom-snapshot") {
           // #1048 C2: with an engine configured, zoom-snapshot is a pure engine
@@ -1273,8 +1439,13 @@ void JsonRpcServer::run(std::istream& input, std::ostream& output) {
           response = std::move(*lockFreeResponse);
         } else {
           // Backpressure is admitted before acquiring the render lock.
+          const auto capacityStarted = std::chrono::steady_clock::now();
           assembly.waitForCapacity();
+          const auto capacityFinished = std::chrono::steady_clock::now();
           auto lock = lockCommandCore();
+          const auto coreAcquired = std::chrono::steady_clock::now();
+          capacityWaitUs = std::chrono::duration_cast<std::chrono::microseconds>(capacityFinished - capacityStarted).count();
+          coreWaitUs = std::chrono::duration_cast<std::chrono::microseconds>(coreAcquired - capacityFinished).count();
           // #1048: an over-budget command hold names its command type in the
           // [lock-hold-attribution] line (production; [command-lock] is verbose only).
           const CommandHoldDetail commandDetail(reqType);
@@ -1318,6 +1489,9 @@ void JsonRpcServer::run(std::istream& input, std::ostream& output) {
         const auto engineHalfMs = engineHalfUs / 1000;
         const auto heldMs = std::chrono::duration_cast<std::chrono::milliseconds>(h1 - h0).count();
         const auto heldUs = std::chrono::duration_cast<std::chrono::microseconds>(h1 - h0).count();
+        ::corevideo::core::nativeVerboseLogf("[request-timing] type=%.80s queue_us=%lld capacity_us=%lld core_wait_us=%lld handle_us=%lld engine_us=%lld deferred=%u\n",
+            reqType.c_str(), static_cast<long long>(std::chrono::duration_cast<std::chrono::microseconds>(dequeuedAt - enqueuedAt).count()),
+            capacityWaitUs, coreWaitUs, static_cast<long long>(heldUs), engineHalfUs, capture ? 1u : 0u);
         if (heldUs > core::LockHoldGuardrail::kCommandHandleBudgetUs) {
           ::corevideo::core::nativeVerboseLogf("[command-lock] type=%.80s held_us=%lld engine_half_us=%lld capture_deferred=%u\n",
               reqType.c_str(), static_cast<long long>(heldUs), engineHalfUs, capture ? 1u : 0u);
@@ -1389,6 +1563,9 @@ void JsonRpcServer::run(std::istream& input, std::ostream& output) {
   if (renderThread.joinable()) {
     renderThread.join();
   }
+  // The render producer is gone. Stop its scheduled consumer now, before
+  // unrelated resource/output retirement can leave empty slots ticking.
+  mediaCore_.stopProgramDelivery();
   if (resourcePumpThread.joinable()) resourcePumpThread.join();
   if (programPreviewPumpThread.joinable()) programPreviewPumpThread.join();
   mediaCore_.setProgramPreviewPumpActive(false);

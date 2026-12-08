@@ -249,6 +249,14 @@ bool isStillImageMediaAsset(const std::string& mediaAssetKind, const std::string
   return isStillImagePath(normalizeMediaAssetPath(mediaAssetPath));
 }
 
+bool isAudioOnlyMediaAsset(const std::string& mediaAssetKind, const std::string& mediaAssetPath) {
+  if (lowercaseAscii(mediaAssetKind) == "audio-bed") {
+    return true;
+  }
+  const auto lower = lowercaseAscii(normalizeMediaAssetPath(mediaAssetPath));
+  return lower.ends_with(".wav") || lower.ends_with(".mp3") || lower.ends_with(".aac") || lower.ends_with(".m4a");
+}
+
 StillMediaFrameCache::StillMediaFrameCache(std::unique_ptr<IStillImageDecoder> decoder,
                                            size_t cacheBudgetBytes, std::shared_ptr<CpuSourcePreparation> preparation)
     : decoder_(std::move(decoder)), cacheBudgetBytes_(cacheBudgetBytes), preparation_(std::move(preparation)) {}

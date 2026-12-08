@@ -1,4 +1,5 @@
-﻿#include "core/BoundedAsyncLog.h"
+﻿#include "modules/RecordingCutTimeline.h"
+#include "core/BoundedAsyncLog.h"
 #include <deque>
 #include <limits>
 #include "modules/IsoFrameConform.h"
@@ -22,6 +23,7 @@
 #define NOMINMAX
 #endif
 #include "modules/D3DIsoFrameConformer.h"
+#include "RecordingMulticamTimeline.h"
 #include <mfapi.h>
 #include <mferror.h>
 #include <mfidl.h>
@@ -80,6 +82,23 @@ std::string canonicalVideoCodecName(const std::string& codec) {
     return "hevc";
   }
   return "h264";
+}
+
+EncoderProbeKey recordingProbeKey(const RecordingSessionRequest& request) {
+  EncoderProbeKey key{
+      canonicalVideoCodecName(request.videoCodec.empty() ? "h264" : request.videoCodec),
+      request.width > 0 ? request.width : kDefaultWidth,
+      request.height > 0 ? request.height : kDefaultHeight,
+      request.fps > 0 ? request.fps : kDefaultFps};
+  // Use the largest known canvas for the shared Program and ISO encoder budget.
+  for (const auto& source : request.isoSources) {
+    if (source.targetWidth > 0 && source.targetHeight > 0 &&
+        int64_t{source.targetWidth} * source.targetHeight > int64_t{key.width} * key.height) {
+      key.width = source.targetWidth;
+      key.height = source.targetHeight;
+    }
+  }
+  return key;
 }
 
 // The input pixel format a writer accepts. Program keeps BGRA (RGB32); ISO Zoom
@@ -782,7 +801,7 @@ class Mp4Writer {
   // reconcile, valid live takes ended with 0.4-1.7s A/V duration deltas.
   // Preserve content: pad a short audio tail with silence, or hold the last
   // real video buffer to the audio endpoint. No speech or real frame is cut.
-  bool reconcileTail(std::string& errorOut) {
+  bool reconcileTail(std::string& errorOut, bool extendPendingProgramPicture = false) {
     if (!writing_ || !audioConfigured_ || videoFrameCount_ <= 0 || audioPacketCount_ <= 0 ||
         !lastVideoBuffer_) {
       return true;
@@ -807,6 +826,21 @@ class Mp4Writer {
     }
 
     if (lastVideoEnd100ns_ < targetEnd100ns) {
+      if (extendPendingProgramPicture) {
+        // Program already retains its final real sample for variable durations.
+        // Extend that sample through the accepted audio tail instead of encoding
+        // a second copy of its picture. ISO source-hold semantics stay unchanged.
+        LONGLONG pts = 0;
+        HRESULT result = pendingVideoSample_ ? pendingVideoSample_->GetSampleTime(&pts) : E_UNEXPECTED;
+        if (SUCCEEDED(result) && targetEnd100ns <= pts) result = E_INVALIDARG;
+        if (SUCCEEDED(result)) result = pendingVideoSample_->SetSampleDuration(targetEnd100ns - pts);
+        if (FAILED(result)) {
+          errorOut = "extend pending Program picture through audio tail: " + hresultString(result);
+          return false;
+        }
+        lastVideoEnd100ns_ = targetEnd100ns;
+        return true;
+      }
       // One held sample is sufficient for VFR MP4: its PTS makes the previous
       // real frame persist through the delivery gap, and its nominal duration
       // lands the video endpoint on the shared audio endpoint.
@@ -928,6 +962,8 @@ class Mp4Writer {
   int height() const { return height_; }
   int fps() const { return fps_; }
   const std::string& videoCodec() const { return videoCodec_; }
+  int64_t videoPts() const { return lastVideoPts100ns_; }
+  int64_t videoEnd() const { return lastVideoEnd100ns_; }
   int64_t videoFrameCount() const { return videoFrameCount_; }
   int64_t videoPrerollFrameCount() const { return videoPrerollFrameCount_; }
   int64_t videoTailFrameCount() const { return videoTailFrameCount_; }
@@ -1266,6 +1302,8 @@ struct IsoWriterEntry {
   bool comInitialized = false;
   bool finalized = false;
   bool opened = false;
+  int targetWidth = 0;
+  int targetHeight = 0;
   // #482: the size this writer opened at. An MP4 video track has one size for
   // its lifetime, so later frames are conformed to this, never written at
   // whatever size they happen to arrive as.
@@ -1277,6 +1315,7 @@ struct IsoWriterEntry {
   std::string encoderReason = "hardware-unavailable";
   bool hasAudio = true;  // ISO-3: false → VIDEO-ONLY (no AAC stream added at open)
   int isoIndex = 0;      // #935: 1-based, the NN in ISO-NN-<name>.mp4
+  int64_t firstPicturePts = 0;
   int64_t videoFrameCount = 0;
   std::string warning;
   std::vector<uint8_t> nv12Scratch;   // reused I420->NV12 buffer (writer thread)
@@ -1315,7 +1354,19 @@ void publishIsoTrack(IsoWriterEntry& entry) {
   entry.snapshot = std::move(status);
 }
 
-// Prepare a real source's native geometry without retaining its pixel payload.
+std::pair<int, int> isoWriterDimensions(const IsoWriterEntry& entry, const VideoFrame& frame) {
+  if (frame.hasI420()) {
+    // Zoom camera frames arrive as I420. Changes in delivered size do not
+    // invalidate a writer already prepared at the selected camera size.
+    if (entry.targetWidth > 0 && entry.targetHeight > 0) {
+      return {entry.targetWidth, entry.targetHeight};
+    }
+    return {frame.i420Width, frame.i420Height};
+  }
+  return {frame.pixelWidth, frame.pixelHeight};
+}
+
+// Prepare a real source's recording geometry without retaining its pixel payload.
 // Opening happens only on that file's worker, before the shared take begins.
 bool prepareIsoWriter(IsoWriterEntry& entry, int w, int h, VideoInput input,
                       const RecordingSessionRequest& request, bool resetPreparationFormat = false) {
@@ -1326,7 +1377,7 @@ bool prepareIsoWriter(IsoWriterEntry& entry, int w, int h, VideoInput input,
   std::string error;
   if (entry.opened && resetPreparationFormat) {
     // Still Preparing: no take samples have entered this file. Refresh a source
-    // whose native geometry changed while another selected source was unready.
+    // whose writer format changed while another selected source was unready.
     if (!entry.writer.finalize(&error, true)) {
       entry.failed = true;
       entry.warning = "ISO preparation reset failed for " + entry.displayName + ": " + error;
@@ -1335,8 +1386,8 @@ bool prepareIsoWriter(IsoWriterEntry& entry, int w, int h, VideoInput input,
     entry.opened = false;
   }
   if (!entry.opened) {
-    // Lazy open sized to this source's native frame (no scaling). Zoom I420
-    // → NV12 input; BGRA (capture, ISO-3) → RGB32 input.
+    // Open at the recording canvas. Zoom I420 uses NV12 input and is
+    // conformed as needed. BGRA capture uses RGB32 at its native size.
     // #286: the AAC audio stream MUST be added UP FRONT — before
     // BeginWriting — or AddStream fails 0xC00D36B2 and the ISO silently
     // becomes a track-less/audio-less file. ISO stems are uniformly 48kHz
@@ -1394,9 +1445,8 @@ void writeIsoVideo(IsoWriterEntry& entry, const IsoSourceVideoFrame& src,
     return;
   }
   std::string error;
-  if (!prepareIsoWriter(entry, haveI420 ? frame.i420Width : frame.pixelWidth,
-                        haveI420 ? frame.i420Height : frame.pixelHeight,
-                        haveI420 ? VideoInput::Nv12 : VideoInput::Bgra, request)) return;
+  const auto [width, height] = isoWriterDimensions(entry, frame);
+  if (!prepareIsoWriter(entry, width, height, haveI420 ? VideoInput::Nv12 : VideoInput::Bgra, request)) return;
   bool ok = false;
   entry.writeStallQa.beforeWrite(entry.sourceId, entry.videoFrameCount);
   if (haveI420) {
@@ -1457,6 +1507,7 @@ void writeIsoVideo(IsoWriterEntry& entry, const IsoSourceVideoFrame& src,
                                  frame.pixelStride, *pts, error);
   }
   if (ok) {
+    if (!entry.videoFrameCount) entry.firstPicturePts = entry.writer.videoPts();
     ++entry.videoFrameCount;
     // ISO muxing holds one frame to learn its duration. The second accepted
     // picture proves that the first real picture reached Media Foundation.
@@ -1588,11 +1639,7 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
     // sessions may take none at 4K60 — so the cache is keyed by the whole tuple
     // and the probe is refreshed (rate-limited, and skipped outright while a
     // recording is live) whenever the tuple changes.
-    EncoderCapacityCache::instance().prewarm(EncoderProbeKey{
-        canonicalVideoCodecName(request.videoCodec.empty() ? "h264" : request.videoCodec),
-        request.width > 0 ? request.width : kDefaultWidth,
-        request.height > 0 ? request.height : kDefaultHeight,
-        request.fps > 0 ? request.fps : kDefaultFps});
+    EncoderCapacityCache::instance().prewarm(recordingProbeKey(request));
   }
 
   OutputSession start(const std::vector<std::string>& destinations, const std::vector<std::string>& isoParticipantIds) override {
@@ -1614,6 +1661,7 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
           programSnapshot_.recordingStatus = "stopped";
       }
       session_ = session();
+      writeEditTimeline_ = false; // This abandoned take has already been reported.
       session_.recordingStatus = "stopped";
       programWorker_.reset();
       programAbandoned_ = false;
@@ -1687,11 +1735,7 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
       isoArmWait_ = {};
       if (!request_.isoSources.empty() || !request_.isoParticipantIds.empty() ||
           !session_.isoParticipantIds.empty()) {
-        isoArmWait_ = EncoderCapacityCache::instance().awaitProbe(EncoderProbeKey{
-            canonicalVideoCodecName(request_.videoCodec.empty() ? "h264" : request_.videoCodec),
-            request_.width > 0 ? request_.width : kDefaultWidth,
-            request_.height > 0 ? request_.height : kDefaultHeight,
-            request_.fps > 0 ? request_.fps : kDefaultFps});
+        isoArmWait_ = EncoderCapacityCache::instance().awaitProbe(recordingProbeKey(request_));
       }
       // A capacity probe transiently occupies hardware encoder sessions; it must
       // never compete with a live show for them.
@@ -1747,6 +1791,22 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
     } else writeProgram(frame);
   }
 
+  void observeProgramEdit(const ProgramFrame& frame) {
+    if (!writeEditTimeline_) return;
+    const auto& scene = frame.renderPlanEvidence ? frame.renderPlanEvidence->sceneId : frame.renderPlanId;
+    // A speaker change inside a two-box or keyed scene is an edit even when
+    // both sides must use Program. Graphics animation alone is not a new cut.
+    compositionSources_.clear();
+    if (frame.recordingIsoSourceId.empty() && frame.renderPlanEvidence) {
+      for (const auto& layer : frame.renderPlanEvidence->layers) {
+        if (layer.opacity <= 0.f || (layer.participantId.empty() && layer.mediaAssetId.empty())) continue;
+        compositionSources_.append(layer.sourceId);
+        compositionSources_.push_back('\0');
+      }
+    }
+    editTimeline_.observe(program_.videoPts(), scene, frame.recordingIsoSourceId, compositionSources_);
+  }
+
   void writeProgram(const ProgramFrame& frame) {
     if (!session_.active) {
       return;
@@ -1795,6 +1855,7 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
         setRecordingFailure("Media Foundation could not write program video", nv12Error);
         return;
       }
+      observeProgramEdit(frame);
       programContinuity_.observe(frame.productionAnchorNs, frame.productionSlot);
       ++session_.recordingVideoFrameCount;
       session_.recordingStatus = "recording";
@@ -1859,6 +1920,7 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
     // sourceId → per-source writer), not the composed program frame. Program is
     // priority-1 and never regressed by ISO — the two paths are independent.
 
+    observeProgramEdit(frame);
     programContinuity_.observe(frame.productionAnchorNs, frame.productionSlot);
     ++session_.recordingVideoFrameCount;
     session_.recordingStatus = "recording";
@@ -2005,12 +2067,11 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
       if (entry.worker && !muxEpoch_.load(std::memory_order_acquire)) {
         std::lock_guard<std::mutex> preparationLock(epochMutex_);
         // Formats become fixed together when the last selected writer is ready.
-        // Until then, a changed source geometry invalidates its preparation.
+        // Until then, a changed writer format invalidates its preparation.
         if (preparedIsoTracks_.load(std::memory_order_acquire) != requiredIsoTracks_) {
           if (source.frame.hasI420() || source.frame.hasPixels()) {
             const bool i420 = source.frame.hasI420();
-            const int width = i420 ? source.frame.i420Width : source.frame.pixelWidth;
-            const int height = i420 ? source.frame.i420Height : source.frame.pixelHeight;
+            const auto [width, height] = isoWriterDimensions(entry, source.frame);
             const auto input = i420 ? VideoInput::Nv12 : VideoInput::Bgra;
             if (entry.prepared.load(std::memory_order_acquire) &&
                 (width != entry.preparationWidth || height != entry.preparationHeight || input != entry.preparationInput)) {
@@ -2231,12 +2292,17 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
     std::filesystem::path programPath;
     {
       std::error_code ec;
-      const auto candidate = baseDir / (request_.filenamePrefix + "-" + sessionTimestampFolder());
-      std::filesystem::create_directories(candidate, ec);
-      if (!ec && std::filesystem::is_directory(candidate)) {
+      const auto baseName = request_.filenamePrefix + "-" + sessionTimestampFolder();
+      for (int take = 1; ; ++take) {
+        const auto candidate = baseDir / (take == 1 ? baseName : baseName + "-" + std::to_string(take));
+        if (!std::filesystem::create_directory(candidate, ec)) {
+          if (!ec || ec == std::errc::file_exists) continue;
+          break;
+        }
         sessionDir_ = candidate;
         sessionDirActive_ = true;
         programPath = candidate / "Program.mp4";
+        break;
       }
     }
     if (!sessionDirActive_) {
@@ -2282,7 +2348,7 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
     // telling anybody. `lookup()` is non-blocking by contract — this call site
     // runs on the command path — so a cold cache reports "pending" and we fall
     // back to exactly the old assumed numbers, loudly.
-    const EncoderProbeKey probeKey{canonicalVideoCodecName(codec), width, height, fps};
+    const auto probeKey = recordingProbeKey(request_);
     const auto probe = EncoderCapacityCache::instance().lookup(probeKey);
     const auto capacity = toIsoEncoderCapacity(probe, /*reservedForProgram=*/1);
     isoCapacitySummary_ = probe.describe();
@@ -2382,9 +2448,9 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
       return;
     }
 
-    // ISO writers: pre-assign ISO-NN-<SafeName>.mp4 in selection order (the writer
-    // itself opens LAZILY at the source's first frame — no 0-byte tails, native
-    // size, NV12 for Zoom I420). #286 per-writer reset lives in Mp4Writer::open().
+    // Assign ISO-NN-<SafeName>.mp4 in selection order. Each writer opens after
+    // real pixels arrive, at the selected canvas for Zoom cameras or native size
+    // for other inputs.
     isoRequest_ = std::make_shared<const RecordingSessionRequest>(request_);
     isoWriters_.reserve(isoSel.size());
     std::map<std::string, int> nameCollisions;
@@ -2395,6 +2461,8 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
       entry.sourceId = isoSel[i].sourceId;
       entry.displayName = isoSel[i].displayName.empty() ? isoSel[i].sourceId : isoSel[i].displayName;
       entry.hasAudio = isoSel[i].hasAudio;  // ISO-3: video-only for an unpaired capture source
+      entry.targetWidth = isoSel[i].targetWidth;
+      entry.targetHeight = isoSel[i].targetHeight;
       entry.encoderPath = isoPlacement[i].path;
       entry.encoderReason = isoPlacement[i].reason;
       std::string safe = sanitizeForFilename(entry.displayName, entry.sourceId);
@@ -2447,6 +2515,8 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
     startupAudio_.clear();
     session_.recordingStatus = "starting";
 
+    editTimeline_ = {};
+    writeEditTimeline_ = sessionDirActive_ && !isoSel.empty();
     writeManifest(programPath);
     refreshIsoStreams(session_);
 
@@ -2641,7 +2711,7 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
   void finalizeProgram() {
     startupAudio_.clear();
     std::string programReconcileError;
-    if (!program_.reconcileTail(programReconcileError) && session_.recordingWarning.empty()) {
+    if (!program_.reconcileTail(programReconcileError, true) && session_.recordingWarning.empty()) {
       session_.recordingWarning =
           "Program recording could not align its A/V tail: " + programReconcileError + ".";
       session_.recordingStatus = "warning";
@@ -2654,6 +2724,7 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
     session_.recordingAudioPrerollSampleCount = program_.audioPrerollSampleCount();
     session_.recordingAudioTailSampleCount = program_.audioTailSampleCount();
     if (!programFinalized) {
+      writeEditTimeline_ = false;
       session_.recordingError = "Program recording did not finalize: " + programFinalizeError + ".";
       if (session_.recordingWarning.empty()) session_.recordingWarning = session_.recordingError;
       session_.recordingStatus = "warning";
@@ -2798,6 +2869,29 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
       } else finalizeIsoTrack(*iso);
       if (iso->failed && report.recordingError.empty()) report.recordingError = iso->warning;
     }
+    if (!programAbandoned_ && writeEditTimeline_) {
+      writeEditTimeline_ = false;
+      const char* editFile = "Program cuts.fcpxml";
+      try {
+        std::map<std::string, RecordingEditAsset> assets;
+        for (const auto& iso : isoWriters_) {
+          if (iso->abandoned.load() || iso->failed || !iso->videoFrameCount) continue;
+          assets.emplace(iso->sourceId, RecordingEditAsset{iso->path, iso->displayName,
+              iso->openedWidth, iso->openedHeight, iso->hasAudio ? iso->writer.audioChannels() : 0,
+              iso->firstPicturePts, iso->writer.videoEnd()});
+        }
+        const bool saved = editTimeline_.write({program_.path(), "Program", program_.width(), program_.height(),
+            program_.audioSampleCount() ? program_.audioChannels() : 0, 0, program_.videoEnd()}, assets, program_.fps());
+        if (saved && !assets.empty()) {
+          editFile = "Program multicam.fcpxml";
+          writeRecordingMulticam(program_.path().parent_path());
+        }
+      } catch (const std::exception& e) {
+        if (!report.recordingWarning.empty()) report.recordingWarning += " ";
+        report.recordingWarning += std::string("Could not save ") + editFile + ": " + e.what();
+        ::corevideo::core::nativeLogf("[recording] %s\n", report.recordingWarning.c_str());
+      }
+    }
     // Refresh the on-disk sizes into the ISO status before clearing.
     refreshIsoStreams(report);
     if (programAbandoned_) {
@@ -2864,6 +2958,9 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
 
   // session_, writer and mux clock belong to Program's worker while active.
   // Dispatcher reads only the immutable snapshot, never the MF writer state.
+  std::string compositionSources_;
+  RecordingCutTimeline editTimeline_;
+  bool writeEditTimeline_ = false;
   OutputSession session_;
   mutable std::mutex programSnapshotMutex_;
   OutputSession programSnapshot_;

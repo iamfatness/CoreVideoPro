@@ -159,4 +159,35 @@ public sealed class MediaCoreSyncSchedulerTests
         Assert.Equal("stop", order[^1]);
         Assert.Equal(0, scheduler.WaitingCommands);
     }
+
+    // Task 6.6 P2: Fade to black rides the stop lane. While a sync holds the slot a poll is refused, but the stop-lane
+    // command waits its turn and is sent after the release; it is never refused for backpressure.
+    [Fact]
+    public async Task StopLaneCommandWaitsForAHeldSlotWherePollIsRefused()
+    {
+        var scheduler = new MediaCoreSyncScheduler();
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var inFlight = scheduler.RunCommandAsync(async () =>
+        {
+            entered.SetResult();
+            await release.Task;
+            return 0;
+        }, CancellationToken.None);
+        await entered.Task;
+        await Assert.ThrowsAsync<MediaCoreSyncInFlightException>(() =>
+            scheduler.TryPollAsync(() => Task.FromResult(-1), CancellationToken.None));
+
+        var sent = false;
+        var ftb = scheduler.RunCommandAsync(() => { sent = true; return Task.FromResult(1); },
+            CancellationToken.None, stopCommand: true);
+        await Task.Delay(50);
+        Assert.False(ftb.IsCompleted);
+        Assert.False(sent);
+
+        release.SetResult();
+        Assert.Equal(0, await inFlight);
+        Assert.Equal(1, await ftb.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.True(sent);
+    }
 }

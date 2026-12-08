@@ -1,6 +1,7 @@
 using System.Text.Json;
 using CoreVideoPro.MediaCore.Models;
 using CoreVideoPro.MediaCore.Services;
+using CoreVideoPro.WinUI.ViewModels;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
@@ -25,20 +26,21 @@ public sealed partial class GraphicsDesignerControl
     private Border BuildInspector()
     {
         var grid = new Grid { RowSpacing = 5 };
-        foreach (var height in new[] { GridLength.Auto, GridLength.Auto, new GridLength(1, GridUnitType.Star) }) grid.RowDefinitions.Add(new() { Height = height });
-        grid.Children.Add(_inspectorTitle);
+        foreach (var height in new[] { GridLength.Auto, GridLength.Auto, GridLength.Auto, new GridLength(1, GridUnitType.Star) }) grid.RowDefinitions.Add(new() { Height = height });
+        grid.Children.Add(BuildGraphicSize());
+        Grid.SetRow(_inspectorTitle, 1); grid.Children.Add(_inspectorTitle);
         var tabs = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 3 };
         foreach (var tab in new[] { _layerTab, _variablesTab, _motionTab }) { CompactButton(tab); tabs.Children.Add(tab); }
         AutomationProperties.SetName(_layerTab, "Layer tab"); AutomationProperties.SetName(_variablesTab, "Variables tab");
         AutomationProperties.SetName(_motionTab, "Motion tab");
         _motionTab.Click += (_, _) => { CommitPendingText(); SelectTab(layerTab: false, motionTab: true); };
         _layerTab.Click += (_, _) => SelectTab(layerTab: true); _variablesTab.Click += (_, _) => SelectTab(layerTab: false);
-        Grid.SetRow(tabs, 1); grid.Children.Add(tabs);
+        Grid.SetRow(tabs, 2); grid.Children.Add(tabs);
         _layerScroll.Content = _layerBody; AutomationProperties.SetName(_layerScroll, "Layer properties");
         _variablesScroll.Content = _variables; AutomationProperties.SetName(_variablesScroll, "Design variables");
         _motionScroll.Content = _motionPanel; AutomationProperties.SetName(_motionScroll, "Layer motion");
         var bodies = new Grid(); bodies.Children.Add(_layerScroll); bodies.Children.Add(_variablesScroll); bodies.Children.Add(_motionScroll);
-        Grid.SetRow(bodies, 2); grid.Children.Add(bodies);
+        Grid.SetRow(bodies, 3); grid.Children.Add(bodies);
         SelectTab(layerTab: true);
         return Panel(grid);
     }
@@ -58,10 +60,28 @@ public sealed partial class GraphicsDesignerControl
         RefreshAll();
     }
 
-    private void CommitPendingText() => _pending.Flush();
+    private void CommitPendingText()
+    {
+        // Ctrl+S can run while the NumberBox still owns an uncommitted keyboard edit.
+        var focused = XamlRoot is null ? null : Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(XamlRoot) as DependencyObject;
+        TextBox? entry = null;
+        while (focused is not null) {
+            entry ??= focused as TextBox;
+            if (focused is NumberBox box && (box == _graphicWidth || box == _graphicHeight)) {
+                if (entry is not null && box.NumberFormatter is Windows.Globalization.NumberFormatting.INumberParser parser &&
+                    parser.ParseDouble(entry.Text) is double value && double.IsFinite(value))
+                    box.Value = Math.Clamp(value, box.Minimum, box.Maximum);
+                _canvas.Focus(FocusState.Programmatic);
+                break;
+            }
+            focused = Microsoft.UI.Xaml.Media.VisualTreeHelper.GetParent(focused);
+        }
+        _pending.Flush();
+    }
 
     private void RefreshInspector(IReadOnlyList<GraphicsDesignerRow> rows)
     {
+        RefreshGraphicSize();
         if (_session is not { } session || _motionScroll.Visibility == Visibility.Visible) return;
         var document = session.Draft is { Declarative: true } ? session.TemplateDocument : null;
         var row = rows.FirstOrDefault(r => r.Id == session.SelectedLayerId);
@@ -146,7 +166,9 @@ public sealed partial class GraphicsDesignerControl
         _layerBody.Children.Add(font);
         _layerBody.Children.Add(Number("Font size", 1, Math.Clamp(layer.Height, 1, 512), layer.FontSize,
             value => SetNumbers(layer.Id, new Dictionary<string, double> { ["fontSize"] = value })));
-        _layerBody.Children.Add(ColourChoice("Colour", "color", layer.ColourChoice, layer.Id));
+        var textColour = ColourChoice("Colour", "color", layer.ColourChoice, layer.Id);
+        textColour.CheckContext = new GraphicsColorCheckContext { TextSizePx = layer.FontSize };
+        _layerBody.Children.Add(textColour);
     }
 
     private void BuildText(GraphicsLayerInspection layer, IReadOnlyList<NativeGraphicsTemplateField> fields)
@@ -173,11 +195,27 @@ public sealed partial class GraphicsDesignerControl
             var text = fixedText.Text;
             return own is { ShowsVariable: null, Locked: false } && text != own.FixedText && Apply(s => GraphicsDesignerModel.SetShows(s, id, null, text));
         }
-        fixedText.TextChanged += (_, _) => { if (!_loading && fixedText.FocusState != FocusState.Unfocused) _pending.Track(id, CommitFixed); };
-        _inspectorRefresh.Add(l => { if (fixedText.FocusState == FocusState.Unfocused && fixedText.Text != l.FixedText) fixedText.Text = l.FixedText; });
+        // One delegate, so the typing pause can tell this box's pending commit from another's (GraphicsPendingEdit.IsTracking).
+        Func<bool> commitFixed = CommitFixed;
+        var lastText = fixedText.Text;
+        fixedText.TextChanged += (_, _) => {
+            var before = lastText; lastText = fixedText.Text;
+            if (!_loading && fixedText.FocusState != FocusState.Unfocused) Typed(id, before, fixedText.Text, commitFixed);
+        };
+        _inspectorRefresh.Add(l => { if (fixedText.FocusState == FocusState.Unfocused && fixedText.Text != l.FixedText) { fixedText.Text = l.FixedText; lastText = l.FixedText; } });
         fixedText.KeyDown += (_, e) => { if (e.Key == Windows.System.VirtualKey.Enter) { e.Handled = true; _pending.Clear(); CommitFixed(); } };
         fixedText.LostFocus += (_, _) => { if (_pending.Owner == id) _pending.Flush(); else CommitFixed(); };
         _layerBody.Children.Add(shows); _layerBody.Children.Add(fixedText);
+        if (layer.ShowsVariable is { } variableId) {
+            var editSample = SmallButton("Edit sample text");
+            ToolTipService.SetToolTip(editSample, $"Edit the sample for {variableId} wherever this design uses it.");
+            editSample.Click += (_, _) => {
+                SelectTab(layerTab: false);
+                _variables.EditTextSample(variableId);
+            };
+            _inspectorInputs.Add(editSample);
+            _layerBody.Children.Add(editSample);
+        }
 
         var typeface = Choice("Typeface", GraphicsDesignerModel.FontChoices(layer.FontChoice), layer.FontChoice);
         typeface.SelectionChanged += (_, _) => { if (!_loading && typeface.SelectedValue is string font && font != CurrentInspection()?.FontChoice) AfterSelectionChanged(() => Apply(s => GraphicsDesignerModel.SetTypeface(s, id, font))); };
@@ -189,6 +227,7 @@ public sealed partial class GraphicsDesignerControl
         weight.SelectionChanged += (_, _) => { if (!_loading && weight.SelectedValue is string w && int.TryParse(w, out var value) && value != CurrentInspection()?.FontWeight) SetNumbers(id, new Dictionary<string, double> { ["fontWeight"] = value }); };
         _inspectorRefresh.Add(l => Select(weight, l.FontWeight.ToString(System.Globalization.CultureInfo.InvariantCulture)));
         var colour = ColourChoice("Colour", "color", layer.ColourChoice, id);
+        colour.CheckContext = new GraphicsColorCheckContext { TextSizePx = layer.FontSize };
         var lines = Choice("Lines", GraphicsDesignerChoices.Lines.Select(n => (n.ToString(System.Globalization.CultureInfo.InvariantCulture), n.ToString(System.Globalization.CultureInfo.InvariantCulture))).ToList(), layer.MaxLines.ToString(System.Globalization.CultureInfo.InvariantCulture));
         lines.SelectionChanged += (_, _) => { if (!_loading && lines.SelectedValue is string n && int.TryParse(n, out var value) && value != CurrentInspection()?.MaxLines) SetNumbers(id, new Dictionary<string, double> { ["maxLines"] = value }); };
         _inspectorRefresh.Add(l => Select(lines, l.MaxLines.ToString(System.Globalization.CultureInfo.InvariantCulture)));
@@ -269,27 +308,29 @@ public sealed partial class GraphicsDesignerControl
         return box;
     }
 
-    /// <summary>Brand colours plus the layer's own #hex (appended); type a #RRGGBB to use another colour.</summary>
-    private ComboBox ColourChoice(string header, string property, string current, string id)
+    /// <summary>The shared colour field (graphics styles slice 2): link a brand token, or detach to a literal
+    /// #RRGGBB / #RRGGBBAA. Changing a linked show-palette colour can change it for the whole show.</summary>
+    private CvColorField ColourChoice(string header, string property, string current, string id)
     {
-        IReadOnlyList<(string Id, string Label)> choices = current.Length > 0 && GraphicsDesignerChoices.Colours.All(c => c.Id != current)
-            ? [.. GraphicsDesignerChoices.Colours, (current, current)] : GraphicsDesignerChoices.Colours;
-        var box = Choice(header, choices, current);
-        box.IsEditable = true; box.PlaceholderText = current.Length == 0 ? "Follows a variable" : "#RRGGBB";
-        ToolTipService.SetToolTip(box, "Choose a brand colour or type a colour like #FF8800.");
-        void Reset() { var label = choices.FirstOrDefault(c => c.Id == current).Label; box.Text = label ?? ""; }
-        box.SelectionChanged += (_, _) => {
-            if (_loading || box.SelectedValue is not string value || value == current) return;
-            AfterSelectionChanged(() => { if (!Apply(s => GraphicsDesignerModel.SetColour(s, id, property, value))) Reset(); });
-        };
-        box.TextSubmitted += (_, e) => {
-            var typed = e.Text.Trim(); var match = choices.FirstOrDefault(c => c.Label == typed || c.Id == typed);
-            e.Handled = true;
-            if (match.Id is { } known) { if (known != current) AfterSelectionChanged(() => { if (!Apply(s => GraphicsDesignerModel.SetColour(s, id, property, known))) Reset(); }); return; }
-            // A refusal ("orange") leaves the layer's colour; show that colour again rather than the rejected text.
-            AfterSelectionChanged(() => { if (!Apply(s => GraphicsDesignerModel.SetColour(s, id, property, typed))) Reset(); });
-        };
-        return box;
+        var field = new CvColorField { Header = current.Length == 0 ? header + " (follows a variable)" : header, Tokens = GraphicsDesignerChoices.Colours,
+            AllowWholeShowChange = GraphicsPalette.Tokens.Contains(current, StringComparer.Ordinal), HorizontalAlignment = HorizontalAlignment.Stretch };
+        if (current.Length > 0) field.SetValue(current);
+        field.CheckContext = property == "fill" ? new GraphicsColorCheckContext { LargeArea = true } : GraphicsColorCheckContext.None;
+        AutomationProperties.SetName(field, header); _inspectorInputs.Add(field);
+        field.Committed += (_, commit) => AfterSelectionChanged(() => {
+            if (commit.WholeShow && commit.Token is { } token && _attached is { } studio) { _ = ChangeShowColourAsync(studio, token, commit.Value); return; }
+            var choice = commit.Token ?? commit.Value;
+            if (choice != current && !Apply(s => GraphicsDesignerModel.SetColour(s, id, property, choice)) && current.Length > 0) field.SetValue(current);
+        });
+        return field;
+    }
+    /// <summary>"Change for the whole show": saves the show palette, then recolours Cue and Preview (Program waits for Update on air).</summary>
+    private static async Task ChangeShowColourAsync(StudioViewModel studio, string token, string value)
+    {
+        try {
+            if (await studio.GraphicsLibrary.SavePaletteAsync(studio.GraphicsLibrary.EffectivePalette.With(token, value)))
+                await studio.GraphicsPlayout.RefreshPaletteAsync();
+        } catch (Exception ex) when (ex is InvalidOperationException or IOException) { /* The library and playout report their own status. */ }
     }
 
     private NumberBox Number(string header, double min, double max, double value, Action<double> commit)

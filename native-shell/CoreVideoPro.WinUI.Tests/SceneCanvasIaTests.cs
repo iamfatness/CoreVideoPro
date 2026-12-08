@@ -256,7 +256,6 @@ public sealed class SceneCanvasIaTests
     [Theory]
     [InlineData("input-01")]
     [InlineData("active-speaker")]
-    [InlineData("screen-share")]
     [InlineData("media")]
     public void BuildAddedSourceRoute_DefaultsVideoFramingToCenteredSuperSourceLayer(string optionValue)
     {
@@ -267,6 +266,17 @@ public sealed class SceneCanvasIaTests
         Assert.Equal(0, route.SourceOffsetX);
         Assert.Equal(0, route.SourceOffsetY);
         Assert.False(route.SourceFramingModified);
+    }
+
+    [Fact]
+    public void NewZoomShareFitsTheEntireSlideAndPreservesAnOperatorCrop()
+    {
+        var route = SceneRoutingService.BuildAddedSourceRoute("slides", 0, "screen-share");
+        Assert.Equal("fit", SceneRoutingService.NormalizeRouteUpdate(route, []).FitMode);
+        route.FitMode = "fill";
+        route.SourceScale = 1.25;
+        Assert.Equal("fill", SceneRoutingService.NormalizeRouteUpdate(route, []).FitMode);
+        Assert.Equal(1.25, SceneRoutingService.NormalizeRouteUpdate(route, []).SourceScale);
     }
 
     [Fact]

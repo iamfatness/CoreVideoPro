@@ -111,6 +111,84 @@ TEST(JsonRpcServer, StalledResponseAssemblyDoesNotHoldRenderLockAndCapturesRemai
   EXPECT_EQ(assemblies.load(), 4);
 }
 
+// mac-show-drill CI failures (cb1989fd, 1e1f0f4b, #1289/#1293/#1298): the Metal
+// compositor built its pipeline (a runtime shader compile) inside the FIRST
+// display tick, under coreMutex. On a cold shader cache that one hold was
+// 1.6-4.2 s on the CI runner, and the drill's first command waited behind it.
+// The warm-up now runs on the render thread before its clock starts, outside
+// coreMutex. Held here indefinitely, it must neither delay a command nor let a
+// render tick run ahead of it. No timing: a command that needed the lock the
+// warm-up held would never be answered while the warm-up is held.
+TEST(JsonRpcServer, CompositorWarmUpRunsBeforeTheRenderClockWithoutHoldingTheCoreLock) {
+  class WarmUpGatedCompositor final : public corevideo::modules::ICompositor {
+   public:
+    explicit WarmUpGatedCompositor(std::unique_ptr<ICompositor> inner) : inner_(std::move(inner)) {}
+    std::string rendererName() const override { return inner_->rendererName(); }
+    void warmUp() override {
+      ++warmUps;
+      entered.count_down();
+      release.wait();
+      inner_->warmUp();
+      warmed.store(true);
+    }
+    corevideo::modules::ProgramFrame render(const corevideo::modules::CompositorRenderPlan& plan,
+        const std::vector<corevideo::modules::VideoFrame>& frames) override {
+      if (!warmed.load()) ++rendersBeforeWarmUp;
+      return inner_->render(plan, frames);
+    }
+    std::latch entered{1}, release{1};
+    std::atomic<int> warmUps{0};
+    std::atomic<int> rendersBeforeWarmUp{0};
+    std::atomic<bool> warmed{false};
+
+   private:
+    std::unique_ptr<ICompositor> inner_;
+  };
+  struct ResponseObserver : std::stringbuf {
+    std::mutex mutex;
+    std::condition_variable changed;
+    std::string text;
+    std::streamsize xsputn(const char* data, std::streamsize count) override {
+      {
+        std::lock_guard lock(mutex);
+        text.append(data, static_cast<size_t>(count));
+      }
+      changed.notify_all();
+      return std::stringbuf::xsputn(data, count);
+    }
+    bool waitForResponse(int id) {
+      const std::string key = "\"id\":" + std::to_string(id);
+      std::unique_lock lock(mutex);
+      // A deadlock backstop, never a latency budget.
+      return changed.wait_for(lock, std::chrono::seconds(30), [&] {
+        return text.find(key + ",") != std::string::npos || text.find(key + "}") != std::string::npos;
+      });
+    }
+  } observer;
+  auto modules = corevideo::modules::createStubModules();
+  auto gated = std::make_unique<WarmUpGatedCompositor>(std::move(modules.compositor));
+  auto* compositor = gated.get();
+  modules.compositor = std::move(gated);
+  corevideo::core::MediaCore core(std::move(modules));
+  corevideo::rpc::JsonRpcServer server(core);
+  std::istringstream input("{\"id\":1,\"type\":\"media-core-sync\",\"elapsedMs\":0,\"commands\":[]}\n");
+  std::ostream output(&observer);
+  auto run = std::async(std::launch::async, [&] { server.run(input, output); });
+  if (!waitForLatch(compositor->entered)) {
+    compositor->release.count_down();
+    run.get();
+    ASSERT_TRUE(false) << "the render thread never warmed the compositor up";
+  }
+  const bool answeredDuringWarmUp = observer.waitForResponse(1);
+  const int rendersDuringWarmUp = compositor->rendersBeforeWarmUp.load();
+  compositor->release.count_down();
+  run.get();
+  EXPECT_TRUE(answeredDuringWarmUp) << "a command waited for the compositor warm-up: it ran under coreMutex";
+  EXPECT_EQ(rendersDuringWarmUp, 0) << "a render tick ran before the compositor was warm";
+  EXPECT_EQ(compositor->rendersBeforeWarmUp.load(), 0);
+  EXPECT_EQ(compositor->warmUps.load(), 1) << "the warm-up runs once per render thread";
+}
+
 TEST(JsonRpcServer, SlowWriterPreservesAcceptedResponsesWithoutHoldingRenderLock) {
   struct GatedBuffer : std::stringbuf {
     std::latch entered{1}, release{1};
@@ -358,7 +436,27 @@ TEST(JsonRpcServer, PreservesIdAndAcksStartProgramOutput) {
   const auto* health = response.get("snapshot")->get("health");
   ASSERT_NE(health, nullptr);
   EXPECT_EQ(health->getString("status"), "live");
-  EXPECT_GE(health->get("encodedFrameCount")->asNumber(), 1);
+  // A frame reaches the encoder. On the Metal core the full-resolution Program
+  // tap is published one frame late by its own thread, and the AVF recorder
+  // skips a tick without it rather than recording the 320x180 preview (2026-11-22
+  // settings quick wins, review #6) — so drive display ticks until a REAL frame
+  // has been encoded instead of counting whatever the arming tick carried.
+  // The display tick renders (and kicks the tap); the output tick submits to
+  // the encoder (renderAudioOutputTick, no dedicated video tick in a test).
+  std::mutex coreMutex;
+  double encoded = health->get("encodedFrameCount")->asNumber();
+  for (int tick = 0; tick < 60 && encoded < 1; ++tick) {
+    mediaCore.renderDisplayTick();
+    mediaCore.renderAudioOutputTick(coreMutex);
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    const auto polled = server.handle(corevideo::rpc::Json::Object{{"id", "poll"}, {"type", "snapshot"}});
+    const auto* snapshot = polled.get("snapshot");
+    const auto* polledHealth = snapshot ? snapshot->get("health") : nullptr;
+    if (polledHealth && polledHealth->get("encodedFrameCount")) {
+      encoded = polledHealth->get("encodedFrameCount")->asNumber();
+    }
+  }
+  EXPECT_GE(encoded, 1);
 }
 
 TEST(JsonRpcServer, ParsesLineDelimitedJsonRequests) {
@@ -1149,4 +1247,277 @@ TEST(JsonRpcServer, SpineSyncAndZoomSnapshotRunTheirEngineWorkWithoutCoreMutex) 
     (void)direct.handle(Json::Object{{"id", "z2"}, {"type", "zoom-snapshot"}});
   }
   EXPECT_GT(corevideo::modules::EngineMutexGuardrail::forbiddenAcquisitions().load(), guardBefore);
+}
+
+TEST(JsonRpcServer, TerminalShutdownStopsProgramDeliveryBeforeWriterRetirement) {
+  class ShutdownCompositor final : public corevideo::modules::ICompositor {
+   public:
+    std::atomic<bool> stopped{false}, renderedAfterStop{false}, rendering{false};
+    bool stoppedDuringRender = false;
+    std::string rendererName() const override { return "shutdown-observer"; }
+    corevideo::modules::ProgramFrame render(const corevideo::modules::CompositorRenderPlan&,
+        const std::vector<corevideo::modules::VideoFrame>&) override {
+      rendering = true;
+      if (stopped) renderedAfterStop = true;
+      rendering = false;
+      return {};
+    }
+    void stopProgramDelivery() override {
+      stoppedDuringRender = rendering.load();
+      stopped = true;
+    }
+  };
+  auto modules = corevideo::modules::createStubModules();
+  auto compositor = std::make_unique<ShutdownCompositor>();
+  auto* observer = compositor.get();
+  modules.compositor = std::move(compositor);
+  corevideo::core::MediaCore core(std::move(modules));
+  bool writerStopped = false, deliveryStoppedBeforeWriter = false;
+  corevideo::rpc::JsonRpcServer::WriterWaitTestHooks hooks;
+  hooks.stop = [&](bool published) {
+    if (!published) { writerStopped = true; deliveryStoppedBeforeWriter = observer->stopped; }
+  };
+  corevideo::rpc::JsonRpcServer server(core, {}, {}, {}, hooks);
+  std::istringstream input("{\"id\":\"shutdown\",\"type\":\"get-output-health\"}\n");
+  std::ostringstream output;
+  server.run(input, output);
+  EXPECT_TRUE(writerStopped);
+  EXPECT_TRUE(deliveryStoppedBeforeWriter);
+  EXPECT_TRUE(observer->stopped.load());
+  EXPECT_FALSE(observer->stoppedDuringRender);
+  EXPECT_FALSE(observer->renderedAfterStop.load());
+}
+
+// Graphics operate P2 Task 12: row thumbnail pixels ride their own request,
+// answered without coreMutex and without a response-assembly slot, so a
+// thumbnail fetch never queues behind (or ahead of) an operator's command
+// for the core lock. The snapshot carries only thumbnail metadata.
+TEST(JsonRpcServer, ThumbnailFetchIsAnsweredWithoutCoreMutexOrAResponseAssemblySlot) {
+  struct Recorder : std::stringbuf {
+    std::mutex mutex; std::condition_variable changed; std::string text;
+    std::streamsize xsputn(const char* data, std::streamsize count) override {
+      { std::lock_guard lock(mutex); text.append(data, static_cast<size_t>(count)); }
+      changed.notify_all();
+      return count;
+    }
+    int overflow(int ch) override {
+      if (ch != EOF) { const char c = static_cast<char>(ch); xsputn(&c, 1); }
+      return ch;
+    }
+    bool waitFor(const std::string& needle) {
+      std::unique_lock lock(mutex);
+      return changed.wait_for(lock, std::chrono::seconds(30), [&] { return text.find(needle) != std::string::npos; });
+    }
+    std::string all() { std::lock_guard lock(mutex); return text; }
+  } buffer;
+  corevideo::core::MediaCore core(corevideo::modules::createStubModules());
+  std::latch entered{1}, release{1};
+  std::atomic<int> assemblies{0};
+  corevideo::rpc::JsonRpcServer server(core, {}, [&](const corevideo::core::CoreStateCapture& capture,
+      corevideo::core::SnapshotProjection kind) {
+    if (++assemblies == 1) { entered.count_down(); release.wait(); }
+    return capture.assemble(kind);
+  });
+  std::istringstream input(
+      "{\"id\":1,\"type\":\"snapshot\"}\n"
+      "{\"id\":2,\"type\":\"snapshot\"}\n"
+      "{\"id\":3,\"type\":\"graphics-template-thumbnail-fetch\",\"keys\":[\"abc123\"]}\n"
+      "{\"id\":4,\"type\":\"graphics-template-thumbnail-fetch\",\"keys\":[]}\n"
+      "{\"id\":5,\"type\":\"snapshot\"}\n");
+  std::ostream output(&buffer);
+  auto run = std::async(std::launch::async, [&] { server.run(input, output); });
+  if (!waitForLatch(entered)) { release.count_down(); run.get(); ASSERT_TRUE(false) << "response assembly was never reached"; }
+  // Snapshot 1 is stalled in assembly and snapshot 2 holds the pending slot:
+  // a command that needed a slot (or coreMutex after one) would wait here.
+  const bool answered = buffer.waitFor("\"id\":4");
+  const auto beforeRelease = buffer.all();
+  release.count_down();
+  run.get();
+  ASSERT_TRUE(answered) << "a thumbnail fetch waited behind response assembly";
+  EXPECT_EQ(std::string::npos, beforeRelease.find("\"id\":1,")) << beforeRelease;
+  std::map<int, corevideo::rpc::Json> responses;
+  std::istringstream lines(buffer.all()); std::string line;
+  while (std::getline(lines, line)) {
+    auto parsed = corevideo::rpc::Json::parse(line);
+    if (parsed && parsed->get("id") && parsed->get("id")->isNumber())
+      responses.emplace(static_cast<int>(parsed->getNumber("id")), *parsed);
+  }
+  ASSERT_EQ(5u, responses.size());
+  const auto& fetched = responses[3];
+  EXPECT_TRUE(fetched.get("ok")->asBool());
+  EXPECT_EQ("graphics-template-thumbnail-fetch", fetched.getString("type"));
+  ASSERT_NE(nullptr, fetched.get("thumbnails"));
+  EXPECT_TRUE(fetched.get("thumbnails")->asArray().empty());
+  ASSERT_NE(nullptr, fetched.get("missing"));
+  ASSERT_EQ(1u, fetched.get("missing")->asArray().size());
+  EXPECT_EQ("abc123", fetched.get("missing")->asArray().front().asString());
+  EXPECT_EQ(nullptr, fetched.get("snapshot")) << "a fetch reply carries no snapshot";
+  const auto& refused = responses[4];
+  EXPECT_FALSE(refused.get("ok")->asBool());
+  EXPECT_EQ("invalid-thumbnail-fetch", refused.get("error")->getString("code"));
+}
+
+TEST(JsonRpcServer, ThumbnailFetchRefusesMalformedOrTooManyKeys) {
+  corevideo::core::MediaCore core(corevideo::modules::createStubModules());
+  corevideo::rpc::JsonRpcServer server(core);
+  const auto code = [&](const std::string& request) {
+    const auto reply = server.handle(*corevideo::rpc::Json::parse(request));
+    return reply.get("ok")->asBool() ? std::string("ok") : reply.get("error")->getString("code");
+  };
+  std::string sixteen = "[", seventeen;
+  for (int i = 0; i < 16; ++i) sixteen += (i ? ",\"k" : "\"k") + std::to_string(i) + "\"";
+  seventeen = sixteen + ",\"k16\"]"; sixteen += "]";
+  EXPECT_EQ("ok", code("{\"id\":1,\"type\":\"graphics-template-thumbnail-fetch\",\"keys\":" + sixteen + "}"));
+  EXPECT_EQ("invalid-thumbnail-fetch", code("{\"id\":2,\"type\":\"graphics-template-thumbnail-fetch\",\"keys\":" + seventeen + "}"));
+  EXPECT_EQ("invalid-thumbnail-fetch", code("{\"id\":3,\"type\":\"graphics-template-thumbnail-fetch\"}"));
+  EXPECT_EQ("invalid-thumbnail-fetch", code("{\"id\":4,\"type\":\"graphics-template-thumbnail-fetch\",\"keys\":[1]}"));
+  EXPECT_EQ("invalid-thumbnail-fetch", code("{\"id\":5,\"type\":\"graphics-template-thumbnail-fetch\",\"keys\":[\"\"]}"));
+  EXPECT_EQ("invalid-thumbnail-fetch", code("{\"id\":6,\"type\":\"graphics-template-thumbnail-fetch\",\"keys\":[\"" + std::string(129, 'a') + "\"]}"));
+  EXPECT_EQ("invalid-thumbnail-fetch", code("{\"id\":7,\"type\":\"graphics-template-thumbnail-fetch\",\"keys\":[\"a b\"]}"));
+}
+
+// Finish task F.0: the template catalog leaves every reply. A shell opts in at
+// the handshake ("graphicsCatalog":"fetch"); from then on every snapshot names
+// templatesRevision and a summary per row, and the full rows come from
+// graphics-template-catalog-fetch, answered without coreMutex and without a
+// response-assembly slot, like the thumbnail fetch. A shell that does not opt in
+// (the Mac shell) keeps the full catalog in every snapshot.
+TEST(JsonRpcServer, HandshakeOptInSwapsTheSnapshotCatalogForASummary) {
+  corevideo::core::MediaCore core(corevideo::modules::createStubModules());
+  corevideo::rpc::JsonRpcServer server(core);
+  const auto graphics = [&] {
+    const auto reply = server.handle(corevideo::rpc::Json::Object{{"id", "sync"}, {"type", "media-core-sync"}, {"commands", corevideo::rpc::Json::Array{}}});
+    EXPECT_TRUE(reply.get("ok")->asBool());
+    return *reply.get("snapshot")->get("graphics");
+  };
+  const auto before = graphics();
+  ASSERT_FALSE(before.get("templates")->asArray().empty());
+  EXPECT_EQ(nullptr, before.get("templatesByFetch"));
+  ASSERT_NE(nullptr, before.get("templatesRevision"));
+  bool sawFullRow = false;
+  for (const auto& row : before.get("templates")->asArray()) sawFullRow |= row.get("layers") != nullptr;
+  EXPECT_TRUE(sawFullRow) << "a shell that never opted in keeps the full catalog";
+
+  const auto plain = server.handle(corevideo::rpc::Json::Object{{"id", "handshake"}, {"type", "handshake"}});
+  EXPECT_EQ(nullptr, plain.get("graphicsCatalog"));
+  EXPECT_EQ(nullptr, graphics().get("templatesByFetch")) << "a plain handshake does not opt in";
+
+  const auto optIn = server.handle(corevideo::rpc::Json::Object{{"id", "handshake"}, {"type", "handshake"}, {"graphicsCatalog", "fetch"}});
+  ASSERT_TRUE(optIn.get("ok")->asBool());
+  EXPECT_EQ("fetch", optIn.getString("graphicsCatalog"));
+  const auto after = graphics();
+  ASSERT_NE(nullptr, after.get("templatesByFetch"));
+  EXPECT_TRUE(after.get("templatesByFetch")->asBool());
+  EXPECT_EQ(before.get("templates")->asArray().size(), after.get("templates")->asArray().size());
+  for (const auto& row : after.get("templates")->asArray()) {
+    EXPECT_EQ(nullptr, row.get("layers")) << row.getString("templateId");
+    EXPECT_GT(row.getNumber("revision"), 0) << row.getString("templateId");
+  }
+}
+
+TEST(JsonRpcServer, CompactCatalogOmitsVersionOneOnlyForClientsThatReadTheDefault) {
+  using corevideo::rpc::Json;
+  corevideo::core::MediaCore core(corevideo::modules::createStubModules());
+  corevideo::rpc::JsonRpcServer server(core);
+  for (bool compact : {false, true, false}) {
+    auto hello = Json::Object{{"id","hello"},{"type","handshake"},{"graphicsCatalog","fetch"}};
+    if (compact) hello["graphicsCatalogDefaultVersion"] = 1;
+    server.handle(hello);
+    auto response = server.handle(Json::Object{{"id","sync"},{"type","media-core-sync"},{"commands",Json::Array{}}});
+    const auto& rows = response.get("snapshot")->get("graphics")->get("templates")->asArray();
+    ASSERT_FALSE(rows.empty());
+    for (const auto& row : rows)
+      if (row.getNumber("templateVersion", 1) == 1) EXPECT_EQ(row.get("templateVersion") == nullptr, compact);
+  }
+}
+TEST(JsonRpcServer, TemplateCatalogFetchIsAnsweredWithoutCoreMutexOrAResponseAssemblySlot) {
+  struct Recorder : std::stringbuf {
+    std::mutex mutex; std::condition_variable changed; std::string text;
+    std::streamsize xsputn(const char* data, std::streamsize count) override {
+      { std::lock_guard lock(mutex); text.append(data, static_cast<size_t>(count)); }
+      changed.notify_all();
+      return count;
+    }
+    int overflow(int ch) override {
+      if (ch != EOF) { const char c = static_cast<char>(ch); xsputn(&c, 1); }
+      return ch;
+    }
+    bool waitFor(const std::string& needle) {
+      std::unique_lock lock(mutex);
+      return changed.wait_for(lock, std::chrono::seconds(30), [&] { return text.find(needle) != std::string::npos; });
+    }
+    std::string all() { std::lock_guard lock(mutex); return text; }
+  } buffer;
+  corevideo::core::MediaCore core(corevideo::modules::createStubModules());
+  std::latch entered{1}, release{1};
+  std::atomic<int> assemblies{0};
+  corevideo::rpc::JsonRpcServer server(core, {}, [&](const corevideo::core::CoreStateCapture& capture,
+      corevideo::core::SnapshotProjection kind) {
+    if (++assemblies == 1) { entered.count_down(); release.wait(); }
+    return capture.assemble(kind);
+  });
+  std::istringstream input(
+      "{\"id\":1,\"type\":\"snapshot\"}\n"
+      "{\"id\":2,\"type\":\"snapshot\"}\n"
+      "{\"id\":3,\"type\":\"graphics-template-catalog-fetch\",\"templates\":[{\"templateId\":\"broadcast\",\"templateVersion\":1},{\"templateId\":\"nope\",\"templateVersion\":2}]}\n"
+      "{\"id\":4,\"type\":\"graphics-template-catalog-fetch\",\"templates\":[]}\n"
+      "{\"id\":5,\"type\":\"snapshot\"}\n");
+  std::ostream output(&buffer);
+  auto run = std::async(std::launch::async, [&] { server.run(input, output); });
+  if (!waitForLatch(entered)) { release.count_down(); run.get(); ASSERT_TRUE(false) << "response assembly was never reached"; }
+  const bool answered = buffer.waitFor("\"id\":4");
+  const auto beforeRelease = buffer.all();
+  release.count_down();
+  run.get();
+  ASSERT_TRUE(answered) << "a catalog fetch waited behind response assembly";
+  EXPECT_EQ(std::string::npos, beforeRelease.find("\"id\":1,")) << beforeRelease;
+  std::map<int, corevideo::rpc::Json> responses;
+  std::istringstream lines(buffer.all()); std::string line;
+  while (std::getline(lines, line)) {
+    auto parsed = corevideo::rpc::Json::parse(line);
+    if (parsed && parsed->get("id") && parsed->get("id")->isNumber())
+      responses.emplace(static_cast<int>(parsed->getNumber("id")), *parsed);
+  }
+  ASSERT_EQ(5u, responses.size());
+  const auto& fetched = responses[3];
+  ASSERT_TRUE(fetched.get("ok")->asBool()) << fetched.stringify();
+  EXPECT_EQ("graphics-template-catalog-fetch", fetched.getString("type"));
+  EXPECT_GT(fetched.getNumber("templatesRevision"), 0);
+  ASSERT_NE(nullptr, fetched.get("templates"));
+  ASSERT_EQ(1u, fetched.get("templates")->asArray().size());
+  const auto& entry = fetched.get("templates")->asArray().front();
+  EXPECT_EQ("broadcast", entry.getString("templateId"));
+  EXPECT_EQ(1, entry.getNumber("templateVersion"));
+  EXPECT_GT(entry.getNumber("revision"), 0);
+  EXPECT_EQ("compatibility", entry.get("row")->getString("runtime"));
+  ASSERT_EQ(1u, fetched.get("missing")->asArray().size());
+  EXPECT_EQ("nope", fetched.get("missing")->asArray().front().getString("templateId"));
+  EXPECT_EQ(2, fetched.get("missing")->asArray().front().getNumber("templateVersion"));
+  EXPECT_EQ(nullptr, fetched.get("snapshot")) << "a fetch reply carries no snapshot";
+  const auto& refused = responses[4];
+  EXPECT_FALSE(refused.get("ok")->asBool());
+  EXPECT_EQ("invalid-template-catalog-fetch", refused.get("error")->getString("code"));
+}
+
+TEST(JsonRpcServer, TemplateCatalogFetchRefusesMalformedOrTooManyKeys) {
+  corevideo::core::MediaCore core(corevideo::modules::createStubModules());
+  corevideo::rpc::JsonRpcServer server(core);
+  const auto code = [&](const std::string& request) {
+    const auto reply = server.handle(*corevideo::rpc::Json::parse(request));
+    return reply.get("ok")->asBool() ? std::string("ok") : reply.get("error")->getString("code");
+  };
+  const auto key = [](int i) { return "{\"templateId\":\"t" + std::to_string(i) + "\",\"templateVersion\":1}"; };
+  std::string sixteen = "[", seventeen;
+  for (int i = 0; i < 8; ++i) sixteen += (i ? "," : "") + key(i);
+  seventeen = sixteen + "," + key(8) + "]"; sixteen += "]";  // the page is 8 keys
+  const std::string type = "{\"id\":1,\"type\":\"graphics-template-catalog-fetch\"";
+  EXPECT_EQ("ok", code(type + ",\"templates\":" + sixteen + "}"));
+  EXPECT_EQ("invalid-template-catalog-fetch", code(type + ",\"templates\":" + seventeen + "}"));
+  EXPECT_EQ("invalid-template-catalog-fetch", code(type + "}"));
+  EXPECT_EQ("invalid-template-catalog-fetch", code(type + ",\"templates\":[\"broadcast\"]}"));
+  EXPECT_EQ("invalid-template-catalog-fetch", code(type + ",\"templates\":[{\"templateId\":\"\",\"templateVersion\":1}]}"));
+  EXPECT_EQ("invalid-template-catalog-fetch", code(type + ",\"templates\":[{\"templateId\":\"" + std::string(129, 'a') + "\",\"templateVersion\":1}]}"));
+  EXPECT_EQ("invalid-template-catalog-fetch", code(type + ",\"templates\":[{\"templateId\":\"broadcast\"}]}"));
+  EXPECT_EQ("invalid-template-catalog-fetch", code(type + ",\"templates\":[{\"templateId\":\"broadcast\",\"templateVersion\":0}]}"));
+  EXPECT_EQ("invalid-template-catalog-fetch", code(type + ",\"templates\":[{\"templateId\":\"broadcast\",\"templateVersion\":1.5}]}"));
 }

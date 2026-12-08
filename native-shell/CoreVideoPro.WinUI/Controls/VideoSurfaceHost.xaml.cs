@@ -117,6 +117,9 @@ public sealed partial class VideoSurfaceHost : UserControl, IVideoSurfacePresent
         set => SetValue(SourceCropRectProperty, value);
     }
 
+    /// <summary>A surface that carries alpha (the rail's key preview) lets what sits behind it show through the picture's clear parts.</summary>
+    internal void UseTransparentBackdrop() => Backdrop.Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
+
     internal long PresentedFramesForProbe => _renderPresenter?.PresentedFrames ?? 0;
     internal void BeginPresentationProbeInterval() => _renderPresenter?.BeginProbeInterval();
     internal double MaximumPresentationProbeGapMs => _renderPresenter?.MaximumGapMs ?? 0;

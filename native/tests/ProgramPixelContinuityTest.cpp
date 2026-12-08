@@ -414,3 +414,167 @@ TEST(ProgramPixelContinuity, SecondTakeDuringWarmupStartsFromTheSceneStillOnAir)
   ASSERT_FALSE(records->asArray().empty());
   EXPECT_EQ(records->asArray().back().getString("fromSceneId"), "outgoing");
 }
+
+// ---------------------------------------------------------------------------
+// C03: pixel proof that a share layer draws the SHARE, not the sharer's camera,
+// and that Program keeps the share's pixels after the share ends.
+//
+// These run on the platform's REAL GPU compositor (D3D11 on Windows, Metal on
+// macOS), not the stub CpuNoopCompositor the tests above use: the CPU preview
+// path does not blit I420, and every Zoom frame is I420, so a stub-compositor
+// version of these tests could not see a share at all. A build with neither
+// GPU compositor (the stub configuration) logs a skip and returns.
+// ---------------------------------------------------------------------------
+#include "modules/ZoomEngineRuntime.h"
+#include "modules/ZoomEngineClient.h"
+
+#include <algorithm>
+#include <cstdlib>
+#include <cstdio>
+
+namespace {
+std::unique_ptr<corevideo::modules::ICompositor> createSharePixelCompositor() {
+#if COREVIDEO_WITH_D3D11
+  return corevideo::modules::createD3D11Compositor();
+#elif COREVIDEO_WITH_METAL
+  return corevideo::modules::createMetalCompositor();
+#else
+  return nullptr;
+#endif
+}
+
+void setSharePixelEnginePath(const char* value) {
+#if defined(_WIN32)
+  _putenv_s("COREVIDEO_ZOOM_ENGINE_PATH", value ? value : "");
+#else
+  if (value) setenv("COREVIDEO_ZOOM_ENGINE_PATH", value, 1); else unsetenv("COREVIDEO_ZOOM_ENGINE_PATH");
+#endif
+}
+
+double lumaAt(const corevideo::modules::ProgramFrame& frame, double fx, double fy) {
+  const auto& preview = frame.preview;
+  if (preview.bgra.empty() || preview.width <= 0 || preview.height <= 0) return -1.0;
+  const int x = std::min(preview.width - 1, std::max(0, static_cast<int>(fx * preview.width)));
+  const int y = std::min(preview.height - 1, std::max(0, static_cast<int>(fy * preview.height)));
+  const std::size_t offset = (static_cast<std::size_t>(y) * preview.width + x) * 4u;
+  return 0.114 * preview.bgra[offset] + 0.587 * preview.bgra[offset + 1] + 0.299 * preview.bgra[offset + 2];
+}
+
+// Camera 42 is solid Y 0x30 and share 42 solid Y 0xD0 (neutral chroma, full
+// range, so luma == Y). Both sit outside the bus-health slate band (luma
+// ~28-31: 0x30 = 48 is 17 above it, beyond the 6 tolerance) and far apart, so
+// a camera drawn in the share layer, a slate, or a blank layer all fail.
+struct SharePixelHarness {
+  std::unique_ptr<MediaCore> core;
+  corevideo::modules::ZoomEngineRuntime* runtime = nullptr;
+  bool available = false;
+  bool sharerReported = false;
+  SharePixelHarness() {
+    auto compositor = createSharePixelCompositor();
+    if (!compositor) {
+      std::fprintf(stderr, "[share-pixel-test] no GPU compositor in this build; skipped\n");
+      return;
+    }
+    setSharePixelEnginePath("C:/fake/corevideo-zoom-engine.exe");
+    auto modules = corevideo::modules::createStubModules();
+    modules.compositor = std::move(compositor);
+    modules.captureDevice = std::make_unique<NoCaptureDevice>();
+    core = std::make_unique<MediaCore>(std::move(modules));
+    setSharePixelEnginePath(nullptr);
+    runtime = core->zoomEngineRuntimeForTest();
+    available = runtime && runtime->configured();
+  }
+  void publish(const char* uuid, std::int64_t frameId, std::uint8_t y) {
+    if (std::string(uuid).rfind("screen-share-", 0) == 0 && !sharerReported) {
+      // The engine's share state (roster is_sharing_screen) says 42 is sharing.
+      const auto event = corevideo::modules::parseZoomEngineEvent(
+          R"({"cmd":"participants","meeting_generation":1,"roster_revision":1,"participants":[)"
+          R"({"id":42,"name":"Jordan","has_video":true,"is_sharing_screen":true}]})");
+      ASSERT_TRUE(event.has_value());
+      runtime->applyEngineEventForTest(*event);
+      sharerReported = true;
+    }
+    constexpr int kW = 64, kH = 36;
+    auto planes = std::make_shared<std::vector<std::uint8_t>>(kW * kH * 3 / 2, 128);
+    std::fill(planes->begin(), planes->begin() + kW * kH, y);
+    runtime->publishDecodedVideoFrameForTest(uuid, "42", frameId, std::move(planes), kW, kH,
+        std::chrono::steady_clock::now() - std::chrono::milliseconds(200));
+  }
+  void loadScene() {
+    const auto command = corevideo::rpc::Json::parse(
+        R"({"type":"load-scene-graph","sceneId":"pgm","routes":[)"
+        R"({"routeId":"cam","mode":"fixed","participantId":"42","fitMode":"fill","rect":{"x":0,"y":0,"width":0.5,"height":1}},)"
+        R"({"routeId":"slides","mode":"screen-share","fitMode":"fill","rect":{"x":0.5,"y":0,"width":0.5,"height":1}}]})");
+    ASSERT_TRUE(command.has_value());
+    (void)core->applyCommands(corevideo::rpc::Json::Array{*command});
+  }
+  const corevideo::modules::ProgramFrame& tick(int count) {
+    for (int i = 0; i < count; ++i) {
+      core->renderDisplayTick();
+      std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    // The GPU compositors read the program back (the 320x180 preview) only on
+    // a FULL tick; a display tick never waits on the GPU. One full tick here.
+    (void)core->applyCommands(corevideo::rpc::Json::Array{});
+    return core->lastProgramFrameForTest();
+  }
+};
+}  // namespace
+
+TEST(ProgramPixelContinuity, AShareLayerShowsTheSharesPixelsNotTheSharersCamera) {
+  SharePixelHarness h;
+  if (!h.core) return;
+  ASSERT_TRUE(h.available);
+  h.loadScene();
+  h.publish("participant-video-42-camera", 1, 0x30);
+  h.publish("screen-share-42-share", 1, 0xD0);
+  const auto& program = h.tick(20);
+  ASSERT_GE(lumaAt(program, 0.25, 0.5), 0.0) << "the compositor filled no preview readback";
+  EXPECT_NEAR(lumaAt(program, 0.25, 0.5), 0x30, 6);
+  EXPECT_NEAR(lumaAt(program, 0.75, 0.5), 0xD0, 6);
+}
+
+TEST(ProgramPixelContinuity, AHeldShareKeepsItsPixelsAfterTheShareEnds) {
+  SharePixelHarness h;
+  if (!h.core) return;
+  ASSERT_TRUE(h.available);
+  h.loadScene();
+  h.publish("participant-video-42-camera", 1, 0x30);
+  h.publish("screen-share-42-share", 1, 0xD0);
+  const double before = lumaAt(h.tick(20), 0.75, 0.5);
+  ASSERT_TRUE(std::fabs(before - 0xD0) <= 6) << "the live share was not drawn: luma " << before;
+  h.runtime->retireDecodedVideoFrameForTest("share:42");
+  const auto& program = h.tick(120);
+  EXPECT_NEAR(lumaAt(program, 0.75, 0.5), 0xD0, 6);
+  EXPECT_NEAR(lumaAt(program, 0.25, 0.5), 0x30, 6) << "the camera must be untouched by the hold";
+}
+
+// C03 review item 3: a FADE Take away from a held share must not blank the
+// outgoing share layer mid-fade; the hold is kept for the outgoing scene until
+// the transition completes, then released (the incoming scene has no share).
+TEST(ProgramPixelContinuity, AFadeAwayFromAHeldShareFadesThePictureNotABlank) {
+  SharePixelHarness h;
+  if (!h.core) return;
+  ASSERT_TRUE(h.available);
+  h.loadScene();
+  h.publish("participant-video-42-camera", 1, 0x30);
+  h.publish("screen-share-42-share", 1, 0xD0);
+  (void)h.tick(10);
+  h.runtime->retireDecodedVideoFrameForTest("share:42");
+  const double held = lumaAt(h.tick(10), 0.75, 0.5);
+  ASSERT_TRUE(std::fabs(held - 0xD0) <= 6) << "precondition: the share is held, luma " << held;
+  const auto take = corevideo::rpc::Json::parse(
+      R"({"type":"begin-take-transition","operationId":"fade-1","revision":1,"mode":"fade","durationMs":2000,"direction":"auto","dipColor":"#000000"})");
+  const auto next = corevideo::rpc::Json::parse(
+      R"({"type":"load-scene-graph","sceneId":"next","routes":[)"
+      R"({"routeId":"cam","mode":"fixed","participantId":"42","fitMode":"fill","rect":{"x":0,"y":0,"width":0.5,"height":1}}]})");
+  ASSERT_TRUE(take.has_value() && next.has_value());
+  (void)h.core->applyCommands(corevideo::rpc::Json::Array{*take, *next});
+  // ~11 ticks of 16.7 ms into a 2 s fade: the outgoing share is still ~90% opaque.
+  const double midFade = lumaAt(h.tick(10), 0.75, 0.5);
+  EXPECT_GT(midFade, 0xD0 * 0.75) << "the outgoing share layer went blank mid-fade";
+  // After the fade completes the hold is released: nothing on the right half.
+  const double after = lumaAt(h.tick(130), 0.75, 0.5);
+  EXPECT_LT(after, 0x20) << "the hold outlived the transition";
+  EXPECT_FALSE(h.core->sessionState().get("screenShare")->get("holding")->asBool(true));
+}

@@ -90,12 +90,13 @@ public sealed class OhgAdapterSlotTests
         public int ShowInputCount => 10;
         public bool AssignZoomParticipant(int slot, string? participantId) => true;
         public bool SetInputDisplayName(int slot, string name) => true;
+        public bool SetInputTitle(int slot, string title) => true;
         public bool SceneExists(string sceneId) => true;
         public IReadOnlyList<string> CueSceneWithRoutes(string sceneId, IReadOnlyDictionary<string, int?> routeSlots) => Array.Empty<string>();
         public bool CanTake => true;
         public Task<bool> TakeAsync(string transition) => Task.FromResult(true);
         public bool IsKnownTransition(string transition) => true;
-        public void SetCaption(string text) { }
+        public void OfferFeedData(string feed, IReadOnlyDictionary<string, string> fields) { }
         public void ReportStatus(string line) { }
     }
 

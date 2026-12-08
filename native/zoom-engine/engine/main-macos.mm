@@ -70,7 +70,21 @@
 #import <Cocoa/Cocoa.h>
 
 #include "engine-ipc.h"
+#include "engine-comms-macos.h"
+#include "engine-line-route.h"
+#include "engine-command.h"
+#include "SubscriptionEvidenceLines.h"
+#include "end-other-meeting.h"
+#include "engine-quit-plan.h"
+#include <set>
+#include <fcntl.h>
+#include <signal.h>
+#include <sys/stat.h>
 #include "engine-writer.h"
+#include "i420-content-range-tracker.h"
+#include "i420-even-frame.h"
+#include "i420-range-expand.h"
+#include "zoom-range-excursion-probe.h"
 
 #include <sys/socket.h>
 #include <sys/un.h>
@@ -78,6 +92,7 @@
 #include <unistd.h>
 #include <algorithm>
 #include <atomic>
+#include <cassert>
 #include <chrono>
 #include <cstdint>
 #include <cstdlib>
@@ -120,6 +135,11 @@ static std::atomic<bool> g_running{true};
 // pings directly (same blind spot the pre-main-queue heartbeat always had);
 // afterwards pings go via the main queue so a hung main thread is detected.
 static std::atomic<bool> g_heartbeat_via_main_queue{false};
+
+// Quit path (engine-quit-plan.h). Main queue only. Declared here because the
+// meeting delegate resumes the quit when the SDK reports the meeting ended.
+static bool g_quit_awaiting_end = false;
+static void finish_quit(const char *why);
 
 // ── JSON helpers ─────────────────────────────────────────────────────────────
 // Deliberately identical to the ones in main.cpp so both engines parse the
@@ -230,6 +250,22 @@ static std::string g_current_auth_mode = "jwt";
 - (void)onZoomSDKAuthReturn:(ZoomSDKAuthError)returnValue
 {
     if (returnValue == ZoomSDKAuthError_Success) {
+        // Opt into HD video so the meeting negotiates Group HD / 1080p streams
+        // when the account is entitled, exactly as the Windows engine does in
+        // onAuthenticationReturn (main.cpp, EnableHDVideo(true)). Without it the
+        // macOS SDK accepted every 1080p raw-data subscription (sdkCode 0) yet
+        // delivered 320x180 to every guest camera (installer 12, 2026-11-22).
+        ZoomSDKSettingService *settings = [[ZoomSDK sharedSDK] getSettingService];
+        ZoomSDKVideoSetting *video = settings ? [settings getVideoSetting] : nil;
+        if (video) {
+            const ZoomSDKError h_err = [video enableCatchHDVideo:YES];
+            EngineIpc::write(std::string(R"({"cmd":"debug","stage":"enable_hd_video","code":)") +
+                             std::to_string(static_cast<int>(h_err)) +
+                             R"(,"enabled":)" + ([video isCatchHDVideoOn] ? "true" : "false") + "}");
+        } else {
+            EngineIpc::write(std::string(R"({"cmd":"debug","stage":"create_setting_service_failed","code":)") +
+                             (settings ? "-2" : "-1") + "}");
+        }
         EngineIpc::write(R"({"cmd":"auth_ok"})");
         return;
     }
@@ -323,6 +359,9 @@ static void handle_init(const std::string &line)
     // SDK init is done — from here on, heartbeat pings must prove the main
     // thread is alive (see the heartbeat thread in main()).
     g_heartbeat_via_main_queue.store(true, std::memory_order_release);
+    // Comms may touch SDK objects only from here on (its tick runs from
+    // main() onward, long before init).
+    if (err == ZoomSDKError_Success) EngineCommsMac::instance().set_sdk_ready(true);
     if (err != ZoomSDKError_Success) {
         EngineIpc::write(R"({"cmd":"auth_fail","stage":"init","code":)" +
                          std::to_string(static_cast<int>(err)) +
@@ -467,6 +506,17 @@ static uint64_t g_roster_revision = 0;
 // queue) and read by user_to_info, which also runs there; atomic because the
 // share renderer's frame callback reads it from an SDK thread.
 static std::atomic<uint32_t> g_active_share_user{0};
+// C03 share generation: counts every change of g_active_share_user (start,
+// stop, switch, restart) for the life of the process. Written under
+// g_share_mtx together with the user. It rides on every share frame event (the
+// generation the frame was written under) and on every roster (the generation
+// is_sharing_screen describes), so the core can tell a frame of the current
+// share from a leftover of an earlier one whichever of the two arrives first.
+static std::atomic<uint64_t> g_share_generation{0};
+// The generation g_roster's is_sharing_screen flags were built under. Captured
+// by rebuild_roster with the flags (main queue, where the sharer also changes)
+// so a roster never pairs one generation's flags with another's number.
+static uint64_t g_roster_share_generation = 0;
 
 static ZoomSDKMeetingService *meeting_service()
 {
@@ -530,6 +580,7 @@ static void rebuild_roster()
         next.push_back(user_to_info(user));
     }
     g_roster = std::move(next);
+    g_roster_share_generation = g_share_generation.load(std::memory_order_acquire);
 
     g_active_speaker = 0;
     for (const auto &p : g_roster) {
@@ -545,7 +596,8 @@ static void send_roster()
     ++g_roster_revision;
     std::string msg = R"({"cmd":"participants","meeting_generation":)" +
         std::to_string(g_meeting_generation) + R"(,"roster_revision":)" +
-        std::to_string(g_roster_revision) + R"(,"active_speaker_id":)" +
+        std::to_string(g_roster_revision) + R"(,"share_generation":)" +
+        std::to_string(g_roster_share_generation) + R"(,"active_speaker_id":)" +
         std::to_string(g_active_speaker) + R"(,"participants":[)";
     for (size_t i = 0; i < g_roster.size(); ++i) {
         const auto &p = g_roster[i];
@@ -572,6 +624,12 @@ static void send_roster()
 // use are stubbed rather than omitted — same shape as the Windows engine's block
 // of empty overrides. An omitted @required method is an unrecognized-selector
 // crash the moment the SDK calls it.
+// #475 / Tier 0.13: the operator's takeover choice for the join in flight.
+// Set from EVERY join line (never sticky — it ends their own Zoom client's
+// session), read by -onEndOtherMeetingToJoinMeetingNotification:. Main queue
+// only (handle_join and the delegate both run there).
+static bool g_end_other_meeting = false;
+
 @interface CVMeetingDelegate : NSObject <ZoomSDKMeetingServiceDelegate,
                                          ZoomSDKMeetingActionControllerDelegate>
 @end
@@ -582,6 +640,10 @@ static void send_roster()
                  meetingError:(ZoomSDKMeetingError)error
                     EndReason:(EndMeetingReason)reason
 {
+    // First, on EVERY status, before the engine reacts (Windows
+    // EngineComms::on_meeting_status): mic ownership drops synchronously and
+    // the bank is released away from InMeeting.
+    EngineCommsMac::instance().on_meeting_status(static_cast<int>(state));
     EngineIpc::write(R"({"cmd":"debug","stage":"meeting_status","status":)" +
                      std::to_string(static_cast<int>(state)) +
                      R"(,"result":)" + std::to_string(static_cast<int>(error)) + "}");
@@ -631,6 +693,35 @@ static void send_roster()
     default:
         break;
     }
+
+    // A quit is waiting on this leave: resume it, but from a fresh main-queue
+    // turn so unInitSDK never runs inside the SDK's own callback stack.
+    if (g_quit_awaiting_end && engine_quit::meetingEnded(static_cast<int>(state)))
+        dispatch_async(dispatch_get_main_queue(), ^{ finish_quit("meeting_ended"); });
+}
+
+// ── Join-time prompt: this account is already in the meeting (#475) ─────────
+// The Windows engine's EngineConfigurationEvent answer, ported. Unanswered, the
+// join hangs until the core's timeout. Answer NOW: the SDK owns both blocks and
+// the choice was made before the join was sent. Never end the operator's other
+// session unless this join asked to; otherwise Cancel and fail the join with
+// "account-busy-elsewhere", which the core turns into the sentence offering
+// "Join and end my other Zoom session".
+- (void)onEndOtherMeetingToJoinMeetingNotification:(ZoomSDKError (^)(void))actionEndOtherMeeting
+                                       actionCancel:(void (^)(void))actionCancel
+{
+    if (!actionEndOtherMeeting || !actionCancel) {
+        EngineIpc::write(engine_join::endOtherMeetingUnanswerableLine());
+        return;
+    }
+    const auto answer = engine_join::answerEndOtherMeeting(g_end_other_meeting);
+    if (answer == engine_join::EndOtherMeetingAnswer::EndOther) {
+        EngineIpc::write(engine_join::endOtherMeetingEventLine(answer));
+        actionEndOtherMeeting();
+        return;
+    }
+    actionCancel();
+    EngineIpc::write(engine_join::endOtherMeetingEventLine(answer));
 }
 
 // ── Roster-affecting callbacks (the ones main.cpp acts on) ───────────────────
@@ -752,6 +843,13 @@ static void handle_join(const std::string &line)
     const std::string user_zak            = json_str(line, "user_zak");
     const std::string app_privilege_token = json_str(line, "app_privilege_token");
     if (display_name.empty()) display_name = "CoreVideo Pro";
+    // #475: an EXPLICIT per-join choice, re-read on every join so a takeover
+    // can never leak into the next one and silently evict the operator's own
+    // Zoom client.
+    g_end_other_meeting = engine_join::joinRequestsEndOtherMeeting(line);
+    // Windows main.cpp:1536. Pro never sends the flag (Private comms governs).
+    EngineCommsMac::instance().set_capture_only(
+        line.find("\"capture_only\":true") != std::string::npos);
 
     EngineIpc::write(R"({"cmd":"debug","stage":"join_received","meeting_id":")" +
         json_escape(meeting_id) + R"(","has_on_behalf_token":)" +
@@ -772,6 +870,14 @@ static void handle_join(const std::string &line)
 
     if (!g_meeting_delegate) g_meeting_delegate = [[CVMeetingDelegate alloc] init];
     svc.delegate = g_meeting_delegate;
+    // The SDK's default UI would put its own "end other meeting?" alert in
+    // front of the delegate, from a headless engine nobody is looking at.
+    // Hide it so the prompt reaches -onEndOtherMeetingToJoinMeetingNotification:,
+    // and never let the SDK end the operator's other session on its own.
+    if (ZoomSDKMeetingConfiguration *config = [svc getMeetingConfiguration]) {
+        config.hideEndOtherMeetingAlert = YES;
+        config.enableAutoEndOtherMeeting = NO;
+    }
 
     long long meeting_number = 0;
     try {
@@ -897,7 +1003,39 @@ struct VideoSubscription {
     ZoomSDKRenderer *renderer = nil;
     id delegate = nil;              // CVRenderer, retained for the renderer's life
     std::unordered_map<std::string, VideoTarget> targets;
+    // Per-frame limited-range normalization, the Windows engine's
+    // ParticipantSubscription state (engine-video.cpp:228-250). One tracker per
+    // subscription, like Windows: every fan-out target carries the same frame.
+    // Guarded by g_video_mtx (held in video_on_frame).
+    I420ContentRangeTracker range_tracker;
+    ZoomRangeExcursionProbe range_probe;
+    uint64_t limited_frames = 0;
 };
+
+// COREVIDEO_ZOOM_RANGE_CORRECTION=0 is the same env rollback as Windows
+// (engine-video.cpp:56-58): back to the SDK's isLimitedI420 flag alone.
+static bool zoom_range_correction_enabled()
+{
+    static const bool enabled = [] {
+        const char *v = std::getenv("COREVIDEO_ZOOM_RANGE_CORRECTION");
+        return !v || v[0] != '0' || v[1] != '\0';
+    }();
+    return enabled;
+}
+
+static bool zoom_range_diagnostics_enabled()
+{
+    static const bool enabled = [] {
+        const char *v = std::getenv("COREVIDEO_ZOOM_RANGE_DIAGNOSTICS");
+        return v && v[0] == '1' && v[1] == '\0';
+    }();
+    return enabled;
+}
+
+// valid_i420_frame's 8192x8192 ceiling: the largest frame either path accepts
+// (the SHM is sized per frame by *_ensure_shm, so this is a sanity bound, not
+// the SHM capacity). The per-thread scratch keeps its high-water size.
+static constexpr size_t kMaxPreparedYLen = static_cast<size_t>(8192) * 8192;
 
 static std::mutex g_video_mtx;
 static std::unordered_map<uint32_t, VideoSubscription> g_video;      // by participant
@@ -1001,35 +1139,10 @@ static bool valid_i420_frame(ZoomSDKYUVRawDataI420 *data, uint32_t &w, uint32_t 
 static void copy_i420_even(char *dst, ZoomSDKYUVRawDataI420 *data,
                            uint32_t w, uint32_t h, uint32_t src_w)
 {
-    const char *sy = [data getYBuffer];
-    const char *su = [data getUBuffer];
-    const char *sv = [data getVBuffer];
-    const size_t y_len = static_cast<size_t>(w) * static_cast<size_t>(h);
-
-    if (w == src_w) {
-        std::memcpy(dst, sy, y_len);
-    } else {
-        for (uint32_t r = 0; r < h; ++r)
-            std::memcpy(dst + static_cast<size_t>(r) * w,
-                        sy + static_cast<size_t>(r) * src_w, w);
-    }
-
-    const uint32_t src_cstride = (src_w + 1) / 2;
-    const uint32_t cw = w / 2;
-    const uint32_t ch = h / 2;
-    char *du = dst + y_len;
-    char *dv = du + static_cast<size_t>(cw) * ch;
-    if (cw == src_cstride) {
-        std::memcpy(du, su, static_cast<size_t>(cw) * ch);
-        std::memcpy(dv, sv, static_cast<size_t>(cw) * ch);
-    } else {
-        for (uint32_t r = 0; r < ch; ++r) {
-            std::memcpy(du + static_cast<size_t>(r) * cw,
-                        su + static_cast<size_t>(r) * src_cstride, cw);
-            std::memcpy(dv + static_cast<size_t>(r) * cw,
-                        sv + static_cast<size_t>(r) * src_cstride, cw);
-        }
-    }
+    i420_pack_even(reinterpret_cast<uint8_t *>(dst),
+                   reinterpret_cast<const uint8_t *>([data getYBuffer]),
+                   reinterpret_cast<const uint8_t *>([data getUBuffer]),
+                   reinterpret_cast<const uint8_t *>([data getVBuffer]), w, h, src_w);
 }
 
 static bool video_ensure_shm(VideoTarget &target, const std::string &source_uuid,
@@ -1068,7 +1181,77 @@ static void video_on_frame(uint32_t participant_id, ZoomSDKYUVRawDataI420 *data)
     auto sub = g_video.find(participant_id);
     if (sub == g_video.end()) return;
 
-    for (auto &entry : sub->second.targets) {
+    // Limited-range normalization (owner decision D1, mac Tiles Task 5): the
+    // SDK flag can stay limited while raw content alternates between full and
+    // studio swing, which pulsed the Windows Tiles soak's brightness
+    // (docs/archive/qa/tiles-live-soak-2026-09-07.md). Classify from content
+    // evidence exactly like engine-video.cpp:228-250 — on the SDK's raw Y plane,
+    // once per frame (cheap: every 64th sample), under g_video_mtx because the
+    // tracker is per-subscription state.
+    VideoSubscription &vsub = sub->second;
+    const bool sdkLimited = [data isLimitedI420];
+    const auto *rawY = reinterpret_cast<const uint8_t *>([data getYBuffer]);
+    bool limited = sdkLimited;
+    if (zoom_range_correction_enabled()) {
+        const auto decision = vsub.range_tracker.classify(rawY, y_len, sdkLimited);
+        limited = decision.limited;
+        if (decision.transition) {
+            EngineIpc::write(R"({"cmd":"debug","stage":"video_range_classified","participant_id":)" +
+                             std::to_string(participant_id) + ",\"sdkLimited\":" +
+                             (sdkLimited ? "true" : "false") + ",\"contentLimited\":" +
+                             (limited ? "true" : "false") + ",\"matchedCompression\":" +
+                             (decision.matchedCompression ? "true" : "false") +
+                             ",\"outside\":" + std::to_string(decision.outside) +
+                             ",\"sampled\":" + std::to_string(decision.sampled) + '}');
+        }
+    }
+    if (limited && (++vsub.limited_frames == 1 || vsub.limited_frames % 100 == 0))
+        EngineIpc::write(R"({"cmd":"debug","stage":"video_limited_range_expanded","count":)" +
+                         std::to_string(vsub.limited_frames) + "}");
+
+    // A limited frame is packed and expanded ONCE into a per-thread scratch
+    // frame (the Windows I420RangeNormalizer shape), with g_video_mtx RELEASED
+    // so the other feeds' try_lock does not fail across the expansion, and
+    // before any target's sequence goes odd so the seqlock window holds only a
+    // memcpy. The lock is then re-taken (still try_lock: same deadlock rule as
+    // above) and the subscription re-found, since it may have gone meanwhile.
+    const uint8_t *prepared = nullptr;
+    if (limited) {
+        thread_local I420EvenFrame scratch;
+        prepared = i420_prepare_with_lock_released(lock, [&] {
+            return scratch.prepare(rawY, reinterpret_cast<const uint8_t *>([data getUBuffer]),
+                                   reinterpret_cast<const uint8_t *>([data getVBuffer]),
+                                   w, h, src_w, /*limited=*/true, kMaxPreparedYLen);
+        });
+        if (!prepared) return;
+        sub = g_video.find(participant_id);
+        if (sub == g_video.end()) return;
+    }
+    VideoSubscription &live = sub->second;
+    const size_t frame_bytes = y_len + 2 * (y_len / 4);
+
+    if (zoom_range_diagnostics_enabled()) {
+        // Raw SDK luma vs what is published (the prepared frame when expanded,
+        // else the raw plane itself), once per frame.
+        if (auto excursion = live.range_probe.observe(
+                rawY, prepared ? prepared : rawY, y_len, sdkLimited, limited)) {
+            const auto sample = [](const ZoomRangeExcursionProbe::Sample &s) {
+                return "{\"rawMean\":" + std::to_string(s.rawMean) +
+                       ",\"publishedMean\":" + std::to_string(s.publishedMean) +
+                       ",\"rawBelow16\":" + std::to_string(s.rawBelow16) +
+                       ",\"rawAbove235\":" + std::to_string(s.rawAbove235) +
+                       ",\"sampled\":" + std::to_string(s.sampled) +
+                       ",\"sdkLimited\":" + (s.sdkLimited ? "true" : "false") +
+                       ",\"effectiveLimited\":" + (s.effectiveLimited ? "true" : "false") + '}';
+            };
+            EngineIpc::write(R"({"cmd":"debug","stage":"video_range_excursion","participant_id":)" +
+                             std::to_string(participant_id) + ",\"before\":" + sample(excursion->before) +
+                             ",\"flash\":" + sample(excursion->flash) +
+                             ",\"after\":" + sample(excursion->after) + '}');
+        }
+    }
+
+    for (auto &entry : live.targets) {
         const std::string &source_uuid = entry.first;
         VideoTarget &target = entry.second;
 
@@ -1106,7 +1289,8 @@ static void video_on_frame(uint32_t participant_id, ZoomSDKYUVRawDataI420 *data)
         hdr->height = h;
         hdr->y_len  = static_cast<uint32_t>(y_len);
 
-        copy_i420_even(pixels, data, w, h, src_w);
+        if (prepared) std::memcpy(pixels, prepared, frame_bytes);
+        else copy_i420_even(pixels, data, w, h, src_w);
         std::atomic_thread_fence(std::memory_order_release);
         hdr->sequence = seq + 1;
 
@@ -1246,12 +1430,8 @@ static void video_subscribe(uint32_t participant_id, const std::string &source_u
         ZoomSDKRenderer *renderer = nil;
         const ZoomSDKError create_err = [rdc createRender:&renderer];
         if (create_err != ZoomSDKError_Success || !renderer) {
-            EngineIpc::write(
-                R"({"cmd":"debug","stage":"create_renderer_failed","source_uuid":")" +
-                source_uuid + R"(","participant_id":)" +
-                std::to_string(participant_id) + R"(,"code":)" +
-                std::to_string(static_cast<int>(create_err)) + R"(,"resolution":)" +
-                std::to_string(candidate) + "}");
+            EngineIpc::write(corevideo::engine::evidence::createRendererFailed(
+                source_uuid, participant_id, static_cast<int>(create_err), candidate));
             continue;
         }
 
@@ -1260,21 +1440,13 @@ static void video_subscribe(uint32_t participant_id, const std::string &source_u
 
         const ZoomSDKError res_err =
             [renderer setResolution:sdk_resolution(static_cast<uint32_t>(candidate))];
-        EngineIpc::write(
-            R"({"cmd":"debug","stage":"set_resolution","source_uuid":")" +
-            source_uuid + R"(","participant_id":)" +
-            std::to_string(participant_id) + R"(,"code":)" +
-            std::to_string(static_cast<int>(res_err)) + R"(,"resolution":)" +
-            std::to_string(candidate) + "}");
+        EngineIpc::write(corevideo::engine::evidence::setResolution(
+            source_uuid, participant_id, static_cast<int>(res_err), candidate));
 
         const ZoomSDKError sub_err =
             [renderer subscribe:participant_id rawDataType:ZoomSDKRawDataType_Video];
-        EngineIpc::write(
-            R"({"cmd":"debug","stage":"video_subscribe","source_uuid":")" +
-            source_uuid + R"(","participant_id":)" +
-            std::to_string(participant_id) + R"(,"code":)" +
-            std::to_string(static_cast<int>(sub_err)) + R"(,"resolution":)" +
-            std::to_string(candidate) + "}");
+        EngineIpc::write(corevideo::engine::evidence::videoSubscribe(
+            source_uuid, participant_id, static_cast<int>(sub_err), candidate));
 
         if (sub_err == ZoomSDKError_Success) {
             VideoSubscription sub;
@@ -1285,12 +1457,8 @@ static void video_subscribe(uint32_t participant_id, const std::string &source_u
             sub.targets.emplace(source_uuid, VideoTarget{});
             g_video.emplace(participant_id, std::move(sub));
             if (static_cast<uint32_t>(candidate) != resolution) {
-                EngineIpc::write(
-                    R"({"cmd":"debug","stage":"video_resolution_downgraded","source_uuid":")" +
-                    source_uuid + R"(","participant_id":)" +
-                    std::to_string(participant_id) + R"(,"requested":)" +
-                    std::to_string(resolution) + R"(,"actual":)" +
-                    std::to_string(candidate) + "}");
+                EngineIpc::write(corevideo::engine::evidence::resolutionDowngraded(
+                    source_uuid, participant_id, static_cast<int>(resolution), candidate));
             }
             return;
         }
@@ -1300,10 +1468,8 @@ static void video_subscribe(uint32_t participant_id, const std::string &source_u
         [rdc destroyRender:renderer];
     }
 
-    EngineIpc::write(
-        R"({"cmd":"debug","stage":"video_subscribe_failed_all","source_uuid":")" +
-        source_uuid + R"(","participant_id":)" + std::to_string(participant_id) +
-        R"(,"requested":)" + std::to_string(resolution) + "}");
+    EngineIpc::write(corevideo::engine::evidence::subscribeFailedAll(
+        source_uuid, participant_id, static_cast<int>(resolution)));
     EngineIpc::write(
         R"({"cmd":"error","msg":"video_subscribe_failed","source_uuid":")" +
         source_uuid + R"(","participant_id":)" + std::to_string(participant_id) + "}");
@@ -1341,10 +1507,67 @@ struct ShareTarget {
 };
 
 static std::mutex g_share_mtx;
+// True on a thread that holds g_share_mtx through ShareLockGuard. The SDK can
+// deliver a renderer callback SYNCHRONOUSLY from inside a call we make under
+// the lock (subscribe, unSubscribe, destroyRender): try_lock on a std::mutex
+// the calling thread already owns is undefined behaviour, so those callbacks
+// test this flag first and never touch the mutex.
+static thread_local bool t_share_lock_held = false;
+struct ShareLockGuard {
+    ShareLockGuard()
+    {
+        // Not recursive: a second guard on the owning thread would deadlock.
+        assert(!t_share_lock_held);
+        g_share_mtx.lock();
+        t_share_lock_held = true;
+    }
+    ~ShareLockGuard() { t_share_lock_held = false; g_share_mtx.unlock(); }
+    ShareLockGuard(const ShareLockGuard &) = delete;
+    ShareLockGuard &operator=(const ShareLockGuard &) = delete;
+};
+// C03 review round 5: every share renderer gets an epoch that is never reused,
+// captured by its delegate at creation. g_share_renderer_epoch is the epoch of
+// the renderer currently subscribed (0 = none), guarded by g_share_mtx. A
+// frame callback is accepted only when its delegate's epoch is the current
+// one. (Comparing delegate ADDRESSES is not enough: the old delegate is
+// released and the next one is usually allocated at the same address.)
+static uint64_t g_share_renderer_epoch = 0;
+static uint64_t g_share_renderer_epoch_counter = 0;
 static std::unordered_map<std::string, ShareTarget> g_share_targets;
 static ZoomSDKRenderer *g_share_renderer = nil;
 static id g_share_renderer_delegate = nil;
 static uint32_t g_share_source_id = 0;
+
+// C03 review: the roster's is_sharing_screen IS the core's share state (the core
+// makes "share:<sharer>" live from it). Every change of the active sharer goes
+// through share_set_active_user_locked, which marks the roster dirty; the
+// caller publishes it with share_publish_roster_if_dirty() AFTER releasing
+// g_share_mtx (rebuild_roster calls the SDK, which must not run under it).
+// Without this a sharer switch (onShareContentChanged) stamped frames with the
+// new sharer while the roster still named the old one.
+static bool g_share_roster_dirty = false;  // guarded by g_share_mtx
+
+static void share_set_active_user_locked(uint32_t user_id)
+{
+    if (g_active_share_user.exchange(user_id, std::memory_order_acq_rel) != user_id) {
+        g_share_generation.fetch_add(1, std::memory_order_acq_rel);
+        g_share_roster_dirty = true;
+    }
+}
+
+// Main queue, g_share_mtx NOT held.
+static void share_publish_roster_if_dirty()
+{
+    bool dirty = false;
+    {
+        ShareLockGuard lock;
+        dirty = g_share_roster_dirty;
+        g_share_roster_dirty = false;
+    }
+    if (!dirty) return;
+    rebuild_roster();
+    send_roster();
+}
 
 static ZoomSDKASController *as_controller()
 {
@@ -1352,14 +1575,17 @@ static ZoomSDKASController *as_controller()
     return svc ? [svc getASController] : nil;
 }
 
-static void share_on_frame(ZoomSDKYUVRawDataI420 *data);
+static void share_on_frame(ZoomSDKYUVRawDataI420 *data, uint64_t renderer_epoch);
 
-@interface CVShareRenderer : NSObject <ZoomSDKRendererDelegate>
+@interface CVShareRenderer : NSObject <ZoomSDKRendererDelegate> {
+@public
+    uint64_t rendererEpoch;  // set once before the delegate is attached
+}
 @end
 
 @implementation CVShareRenderer
 
-- (void)onRawDataReceived:(ZoomSDKYUVRawDataI420 *)data { share_on_frame(data); }
+- (void)onRawDataReceived:(ZoomSDKYUVRawDataI420 *)data { share_on_frame(data, rendererEpoch); }
 
 - (void)onSubscribedUserDataOn
 {
@@ -1375,9 +1601,14 @@ static void share_on_frame(ZoomSDKYUVRawDataI420 *data);
 
 - (void)onRendererBeDestroyed
 {
-    std::lock_guard<std::mutex> lock(g_share_mtx);
+    // Synchronous from our own destroyRender under the lock: the caller has
+    // already cleared this state.
+    if (t_share_lock_held) return;
+    ShareLockGuard lock;
+    if (rendererEpoch != g_share_renderer_epoch) return;  // a replaced renderer
     g_share_renderer = nil;
     g_share_source_id = 0;
+    g_share_renderer_epoch = 0;
 }
 
 @end
@@ -1393,9 +1624,21 @@ static bool share_ensure_shm(ShareTarget &target, const std::string &source_uuid
     return shm_region_create(target.shm, region_name, total);
 }
 
-static void share_on_frame(ZoomSDKYUVRawDataI420 *data)
+static void share_on_frame(ZoomSDKYUVRawDataI420 *data, uint64_t renderer_epoch)
 {
     if (!data) return;
+    // Delivered synchronously inside an SDK call this thread made while holding
+    // g_share_mtx (see t_share_lock_held): the mutex must not be touched, and
+    // the share state is mid-change, so the frame is dropped ON PURPOSE and
+    // said so. On a static slide this can be the only frame (open defect,
+    // lane report round 5).
+    if (t_share_lock_held) {
+        static uint64_t dropped = 0;  // only ever touched under g_share_mtx (this thread holds it)
+        if (++dropped == 1 || dropped % 100 == 0)
+            EngineIpc::write(R"({"cmd":"debug","stage":"share_frame_dropped_synchronous","count":)" +
+                             std::to_string(dropped) + "}");
+        return;
+    }
     const uint32_t src_w = [data getStreamWidth];
     const uint32_t src_h = [data getStreamHeight];
     uint32_t w = src_w, h = src_h;
@@ -1407,15 +1650,64 @@ static void share_on_frame(ZoomSDKYUVRawDataI420 *data)
         return;
     }
 
+    // Never block an SDK callback thread on a mutex the main thread holds
+    // across SDK teardown calls (the reason video_on_frame uses try_lock). But
+    // unlike a camera, a share frame is NOT always repainted by a next one: a
+    // static slide delivers one frame and then nothing for minutes, so a
+    // frame lost to a microsecond-long collision with the main queue (a
+    // subscribe command, a roster publish) would leave that share with no
+    // picture at all. Retry for a bounded ~5 ms, then give up as before: a
+    // teardown that waits on this callback is delayed by at most that.
+    std::unique_lock<std::mutex> lock(g_share_mtx, std::try_to_lock);
+    for (int attempt = 0; !lock.owns_lock() && attempt < 50; ++attempt) {
+        std::this_thread::sleep_for(std::chrono::microseconds(100));
+        (void)lock.try_lock();
+    }
+    if (!lock.owns_lock()) return;
+    // Nothing subscribed: drop before any pack or expand (a limited 4K share
+    // frame is ~12 MB of work for no reader; N1 review round 2).
+    if (g_share_targets.empty()) return;
+
     // The plugin keys share frames by the SHARING participant, matching the
     // Windows engine, so an operator sees the share attributed to a person.
+    // C03 review round 4: the sharer and its generation are read UNDER
+    // g_share_mtx, the lock every sharer change holds, and only for a frame
+    // from the CURRENT renderer (by its never-reused epoch). A callback already
+    // in flight from a renderer that a stop or switch has since replaced must
+    // not write the old share's picture stamped as the new share (or after the
+    // roster said it stopped).
+    if (renderer_epoch == 0 || renderer_epoch != g_share_renderer_epoch) return;
     const uint32_t share_user_id = g_active_share_user.load(std::memory_order_acquire);
+    const uint64_t share_generation = g_share_generation.load(std::memory_order_acquire);
+    if (share_user_id == 0) return;
 
-    // try_lock for the same reason as video_on_frame: never block an SDK
-    // callback thread on a mutex the main thread holds across SDK teardown
-    // calls. A dropped share frame at 1-30 fps is repainted by the next one.
-    std::unique_lock<std::mutex> lock(g_share_mtx, std::try_to_lock);
-    if (!lock.owns_lock()) return;
+    // Share limited-range expansion, the Windows twin (engine-share.cpp:326):
+    // the SDK flag alone, no content tracker (Windows has none for share).
+    // Expanded once into a per-thread scratch frame with g_share_mtx RELEASED
+    // (the same seam as video_on_frame), before any sequence goes odd; each
+    // target then only memcpys it. Targets are re-read after the re-take.
+    const bool shareLimited = [data isLimitedI420];
+    const uint8_t *sharePrepared = nullptr;
+    if (shareLimited) {
+        thread_local I420EvenFrame shareScratch;
+        sharePrepared = i420_prepare_with_lock_released(lock, [&] {
+            return shareScratch.prepare(
+                reinterpret_cast<const uint8_t *>([data getYBuffer]),
+                reinterpret_cast<const uint8_t *>([data getUBuffer]),
+                reinterpret_cast<const uint8_t *>([data getVBuffer]), w, h, src_w,
+                /*limited=*/true, kMaxPreparedYLen);
+        });
+        if (!sharePrepared) return;
+        // The lock was released for the expand: the share may have changed.
+        if (renderer_epoch != g_share_renderer_epoch ||
+            share_generation != g_share_generation.load(std::memory_order_acquire))
+            return;
+    }
+    const size_t share_frame_bytes = y_len + 2 * (y_len / 4);
+    static uint64_t share_limited_frames = 0;  // guarded by g_share_mtx
+    if (shareLimited && (++share_limited_frames == 1 || share_limited_frames % 100 == 0))
+        EngineIpc::write(R"({"cmd":"debug","stage":"share_limited_range_expanded","count":)" +
+                         std::to_string(share_limited_frames) + "}");
     for (auto &entry : g_share_targets) {
         const std::string &source_uuid = entry.first;
         ShareTarget &target = entry.second;
@@ -1450,7 +1742,8 @@ static void share_on_frame(ZoomSDKYUVRawDataI420 *data)
         hdr->height = h;
         hdr->y_len  = static_cast<uint32_t>(y_len);
 
-        copy_i420_even(pixels, data, w, h, src_w);
+        if (sharePrepared) std::memcpy(pixels, sharePrepared, share_frame_bytes);
+        else copy_i420_even(pixels, data, w, h, src_w);
         std::atomic_thread_fence(std::memory_order_release);
         hdr->sequence = seq + 1;
 
@@ -1474,6 +1767,7 @@ static void share_on_frame(ZoomSDKYUVRawDataI420 *data)
         EngineIpc::write(
             R"({"cmd":"frame","source_uuid":")" + source_uuid +
             R"(","participant_id":)" + std::to_string(share_user_id) +
+            R"(,"share_generation":)" + std::to_string(share_generation) +
             R"(,"w":)" + std::to_string(w) + R"(,"h":)" + std::to_string(h) + "}");
     }
 }
@@ -1484,6 +1778,7 @@ static void share_unsubscribe_renderer_locked()
     ZoomSDKRenderer *renderer = g_share_renderer;
     g_share_renderer = nil;
     g_share_source_id = 0;
+    g_share_renderer_epoch = 0;  // no frame of the outgoing renderer is accepted from here
     if (!renderer) return;
     // Same synchronous-callback deadlock as video_teardown_locked: detach the
     // delegate before destroyRender or onRendererBeDestroyed relocks
@@ -1517,6 +1812,7 @@ static bool share_subscribe_to_locked(uint32_t share_source_id, const char *reas
     }
 
     CVShareRenderer *delegate = [[CVShareRenderer alloc] init];
+    delegate->rendererEpoch = ++g_share_renderer_epoch_counter;
     renderer.delegate = delegate;
 
     const ZoomSDKError res_err = [renderer setResolution:ZoomSDKResolution_1080P];
@@ -1539,6 +1835,7 @@ static bool share_subscribe_to_locked(uint32_t share_source_id, const char *reas
 
     g_share_renderer = renderer;
     g_share_renderer_delegate = delegate;
+    g_share_renderer_epoch = delegate->rendererEpoch;
     g_share_source_id = share_source_id;
     return true;
 }
@@ -1559,7 +1856,7 @@ static void share_subscribe_active_locked(const char *reason)
             [as getSharingSourceInfoList:user_id];
         for (ZoomSDKSharingSourceInfo *info in sources) {
             if (info.shareSourceID == 0) continue;
-            g_active_share_user.store(user_id, std::memory_order_release);
+            share_set_active_user_locked(user_id);
             share_subscribe_to_locked(info.shareSourceID, reason);
             return;
         }
@@ -1568,15 +1865,24 @@ static void share_subscribe_active_locked(const char *reason)
     // engine's share_unavailable branch) — a subscription to a share that no
     // longer exists is exactly the state that crashed the SDK in live testing.
     share_unsubscribe_renderer_locked();
-    g_active_share_user.store(0, std::memory_order_release);
+    share_set_active_user_locked(0);
     EngineIpc::write(R"({"cmd":"debug","stage":"share_none_active","reason":")" +
                      std::string(reason ? reason : "unknown") + R"(","sharers":)" +
                      std::to_string(sharers.count) + "}");
 }
 
+static void share_subscribe_locked(const std::string &source_uuid);
 static void share_subscribe(const std::string &source_uuid)
 {
-    std::lock_guard<std::mutex> lock(g_share_mtx);
+    {
+        ShareLockGuard lock;
+        share_subscribe_locked(source_uuid);
+    }
+    share_publish_roster_if_dirty();
+}
+
+static void share_subscribe_locked(const std::string &source_uuid)
+{
     // Bound distinct SHM-backed share targets (engine-local hardening; Pro's
     // shared header carries no cap helper). Re-registering never counts.
     constexpr size_t kMaxShareSources = 32;
@@ -1602,7 +1908,7 @@ static void share_subscribe(const std::string &source_uuid)
 
 static void share_unsubscribe(const std::string &source_uuid)
 {
-    std::lock_guard<std::mutex> lock(g_share_mtx);
+    ShareLockGuard lock;
     auto it = g_share_targets.find(source_uuid);
     if (it == g_share_targets.end()) return;
     shm_region_destroy(it->second.shm);
@@ -1614,11 +1920,15 @@ static void share_unsubscribe(const std::string &source_uuid)
 
 static void share_teardown()
 {
-    std::lock_guard<std::mutex> lock(g_share_mtx);
+    ShareLockGuard lock;
     share_unsubscribe_renderer_locked();
     for (auto &entry : g_share_targets) shm_region_destroy(entry.second.shm);
     g_share_targets.clear();
-    g_active_share_user.store(0, std::memory_order_release);
+    // Leave/teardown: the meeting's roster is going away with it; the core
+    // resets its roster on `left`, so nothing is re-sent from here.
+    if (g_active_share_user.exchange(0, std::memory_order_acq_rel) != 0)
+        g_share_generation.fetch_add(1, std::memory_order_acq_rel);
+    g_share_roster_dirty = false;
 }
 
 @interface CVShareDelegate : NSObject <ZoomSDKASControllerDelegate>
@@ -1655,14 +1965,14 @@ static bool share_is_self(unsigned int user_id)
     // SDK calls must not run under g_share_mtx — the SDK's own callbacks take
     // that mutex from its threads.
     {
-    std::lock_guard<std::mutex> lock(g_share_mtx);
+    ShareLockGuard lock;
     switch (shareInfo.status) {
     case ZoomSDKShareStatus_OtherBegin:
     case ZoomSDKShareStatus_ViewOther:
     case ZoomSDKShareStatus_Resume:
         if (self_share) break;
         if (shareInfo.userID != 0)
-            g_active_share_user.store(shareInfo.userID, std::memory_order_release);
+            share_set_active_user_locked(shareInfo.userID);
         if (shareInfo.shareSourceID != 0)
             share_subscribe_to_locked(shareInfo.shareSourceID, "share_status");
         else
@@ -1681,7 +1991,7 @@ static bool share_is_self(unsigned int user_id)
         if (shareInfo.shareSourceID == 0 ||
             shareInfo.shareSourceID == g_share_source_id) {
             share_unsubscribe_renderer_locked();
-            g_active_share_user.store(0, std::memory_order_release);
+            share_set_active_user_locked(0);
             // Someone else may still be sharing — re-evaluate rather than
             // assuming the meeting has no share left.
             share_subscribe_active_locked("share_end");
@@ -1690,6 +2000,7 @@ static bool share_is_self(unsigned int user_id)
     default:
         break;
     }
+    g_share_roster_dirty = false;  // published unconditionally just below
     } // release g_share_mtx before touching the SDK again
     rebuild_roster();
     send_roster();
@@ -1705,11 +2016,16 @@ static bool share_is_self(unsigned int user_id)
         std::to_string(shareInfo.shareSourceID) +
         R"(,"self":)" + (self_share ? "true" : "false") + "}");
     if (self_share) return; // see share_is_self
-    std::lock_guard<std::mutex> lock(g_share_mtx);
-    if (shareInfo.userID != 0)
-        g_active_share_user.store(shareInfo.userID, std::memory_order_release);
-    if (shareInfo.shareSourceID != 0)
-        share_subscribe_to_locked(shareInfo.shareSourceID, "share_content_changed");
+    {
+        ShareLockGuard lock;
+        if (shareInfo.userID != 0)
+            share_set_active_user_locked(shareInfo.userID);
+        if (shareInfo.shareSourceID != 0)
+            share_subscribe_to_locked(shareInfo.shareSourceID, "share_content_changed");
+    }
+    // A sharer switch with no stop in between: the roster must name the new
+    // sharer now, as Windows does via set_active_share_user (C03 review).
+    share_publish_roster_if_dirty();
 }
 
 - (void)onFailedToStartShare
@@ -1730,8 +2046,11 @@ static void share_attach()
     }
     if (!g_share_delegate) g_share_delegate = [[CVShareDelegate alloc] init];
     as.delegate = g_share_delegate;
-    std::lock_guard<std::mutex> lock(g_share_mtx);
-    if (g_raw_media_active) share_subscribe_active_locked("meeting_joined");
+    {
+        ShareLockGuard lock;
+        if (g_raw_media_active) share_subscribe_active_locked("meeting_joined");
+    }
+    share_publish_roster_if_dirty();
 }
 
 // ── Raw audio ────────────────────────────────────────────────────────────────
@@ -1981,10 +2300,11 @@ static void resubscribe_raw_media(const char *reason)
     // Share targets bound before raw media started are deferred the same way
     // video subscriptions are; pick up whatever is being shared now.
     {
-        std::lock_guard<std::mutex> lock(g_share_mtx);
+        ShareLockGuard lock;
         if (!g_share_targets.empty())
             share_subscribe_active_locked(reason);
     }
+    share_publish_roster_if_dirty();
 }
 
 // Guards the privilege-request retry loop: without it, a host who denies the
@@ -2231,6 +2551,144 @@ static void ipc_teardown(IpcFd p2e, IpcFd e2p, const std::string &token)
     unlink(ipc_sock_e2p(token).c_str());
 }
 
+// ── Quit ─────────────────────────────────────────────────────────────────────
+// The order lives in engine-quit-plan.h (tested without the SDK); this runs it.
+// Before this, every quit went straight to unInitSDK + exit(0) and never left
+// the meeting, leaving a ghost participant until Zoom's server timed it out.
+//
+// The wait for the ended state is NOT a blocking loop on the main thread: the
+// SDK's status callback is delivered on this run loop, so blocking it would
+// guarantee the wait always times out. Instead the sequence stops at
+// AwaitMeetingEnded and resumes from either the delegate (-onMeetingStatusChange:
+// with Ended/Failed/Idle) or a dispatch_after deadline, whichever comes first.
+// finish_quit is idempotent. Main queue only.
+static IpcFd g_quit_p2e = kIpcInvalidFd;
+static IpcFd g_quit_e2p = kIpcInvalidFd;
+static std::string g_quit_token;
+static std::vector<engine_quit::QuitStep> g_quit_steps;
+static size_t g_quit_next = 0;
+static bool g_quit_started = false;
+
+static const char *quit_trigger_name(engine_quit::QuitTrigger trigger)
+{
+    switch (trigger) {
+    case engine_quit::QuitTrigger::QuitCommand: return "quit";
+    case engine_quit::QuitTrigger::PeerClosed:  return "peer_closed";
+    case engine_quit::QuitTrigger::Signal:      return "signal";
+    }
+    return "unknown";
+}
+
+static void arm_quit_deadline(int wait_ms)
+{
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+                                 static_cast<int64_t>(wait_ms) * NSEC_PER_MSEC),
+                   dispatch_get_main_queue(), ^{ finish_quit("leave_wait_deadline"); });
+}
+
+// Runs steps from g_quit_next until the sequence ends (exit) or reaches the
+// asynchronous wait.
+static void run_quit_steps()
+{
+    using engine_quit::QuitStep;
+    while (g_quit_next < g_quit_steps.size()) {
+        const QuitStep step = g_quit_steps[g_quit_next++];
+        switch (step) {
+        case QuitStep::StopComms:
+            // Comms first, while IPC is still open (it writes debug lines):
+            // stops the timer, releases the bank, joins the audio worker
+            // (Windows main.cpp runs EngineComms::shutdown before Leave).
+            EngineCommsMac::instance().shutdown();
+            break;
+        case QuitStep::StopRawMedia:
+            // ZoomISO teardown rule, as Windows: renderers go before the SDK.
+            handle_stop_media("shutdown");
+            break;
+        case QuitStep::LeaveMeeting: {
+            ZoomSDKMeetingService *svc = meeting_service();
+            if (svc) [svc leaveMeetingWithCmd:LeaveMeetingCmd_Leave];
+            EngineIpc::write(R"({"cmd":"debug","stage":"quit_leave_sent"})");
+            break;
+        }
+        case QuitStep::AwaitMeetingEnded: {
+            // The leave may already have completed synchronously.
+            ZoomSDKMeetingService *svc = meeting_service();
+            if (!svc || engine_quit::meetingEnded(static_cast<int>([svc getMeetingStatus])))
+                break;
+            g_quit_awaiting_end = true;
+            return; // resumed by finish_quit
+        }
+        case QuitStep::StopHeartbeat:
+            // Before the sockets close, or the heartbeat can write into a
+            // descriptor teardown already closed (and the process reused).
+            g_running.store(false, std::memory_order_release);
+            break;
+        case QuitStep::CloseIpc:
+            ipc_teardown(g_quit_p2e, g_quit_e2p, g_quit_token);
+            g_quit_p2e = g_quit_e2p = kIpcInvalidFd;
+            break;
+        case QuitStep::UnInitSdk:
+            [[ZoomSDK sharedSDK] unInitSDK];
+            break;
+        case QuitStep::Exit:
+            exit(0);
+        }
+    }
+}
+
+static void finish_quit(const char *why)
+{
+    if (!g_quit_awaiting_end) return; // not waiting, or already resumed
+    g_quit_awaiting_end = false;
+    EngineIpc::write(std::string(R"({"cmd":"debug","stage":"quit_leave_done","why":")") +
+                     why + "\"}");
+    run_quit_steps();
+}
+
+// The engine inherits the core's stdout/stderr (fork+exec, no redirect). If
+// they are pipes or sockets whose reader is going away with the core, a write
+// from us or the SDK during the leave wait would SIGPIPE-kill the engine.
+// Point those two at /dev/null for the rest of the process. A regular file or a
+// tty is left alone (no SIGPIPE risk, and a log file keeps teardown lines).
+// F_SETNOSIGPIPE is not used: it would change the open file description the
+// core shares with us.
+static void silence_stdio_pipes()
+{
+    const int devnull = open("/dev/null", O_WRONLY);
+    if (devnull < 0) return;
+    for (int fd : {STDOUT_FILENO, STDERR_FILENO}) {
+        struct stat st {};
+        if (fstat(fd, &st) == 0 && (S_ISFIFO(st.st_mode) || S_ISSOCK(st.st_mode)))
+            dup2(devnull, fd);
+    }
+    close(devnull);
+}
+
+static void begin_quit(engine_quit::QuitTrigger trigger)
+{
+    const int wait_ms = engine_quit::leaveWaitMs(trigger);
+    if (g_quit_started) {
+        // A second trigger (typically the core's SIGTERM right behind its IPC
+        // close) may only SHORTEN the wait: whichever deadline fires first
+        // resumes.
+        if (g_quit_awaiting_end) arm_quit_deadline(wait_ms);
+        return;
+    }
+    g_quit_started = true;
+    silence_stdio_pipes();
+    ZoomSDKMeetingService *svc = meeting_service();
+    const int status = svc ? static_cast<int>([svc getMeetingStatus]) : 0;
+    const bool leave = engine_quit::needsLeave(svc != nil, status);
+    EngineIpc::write(std::string(R"({"cmd":"debug","stage":"quit_begin","trigger":")") +
+                     quit_trigger_name(trigger) + R"(","meeting_status":)" +
+                     std::to_string(status) + R"(,"leave":)" +
+                     (leave ? "true" : "false") + "}");
+    g_quit_steps = engine_quit::quitSequence(leave);
+    g_quit_next = 0;
+    run_quit_steps();
+    if (g_quit_awaiting_end) arm_quit_deadline(wait_ms);
+}
+
 int main(int argc, char **argv)
 {
     // Per-instance IPC token from the parent (ZoomEngineProcessClient). Isolates
@@ -2246,7 +2704,50 @@ int main(int argc, char **argv)
     if (!ipc_setup(p2e, e2p, ipc_token))
         return 1;
     EngineIpc::init(e2p); // must be called before any writes
+    g_quit_p2e = p2e;
+    g_quit_e2p = e2p;
+    g_quit_token = ipc_token;
     trace_engine_stage("main:ipc_ready");
+
+    // At shutdown the core closes both sockets FIRST and sends no quit at all
+    // (ZoomEngineRuntime::stopReader -> ZoomEngineProcessClient::terminate ->
+    // closeIpc, then stop()), so every line written during the leave wait goes
+    // to a dead socket. A SIGPIPE there would kill the engine before the leave
+    // completes. SO_NOSIGPIPE makes those writes return EPIPE instead
+    // (EngineIpc::write reports false). Deliberately NOT signal(SIGPIPE,
+    // SIG_IGN): an ignored disposition survives exec, so the SDK's helper
+    // processes (aomhost, CptHost, airhost, capHost) would inherit it.
+    // stdout/stderr are covered in begin_quit (silence_stdio_pipes).
+    for (int fd : {p2e, e2p}) {
+        const int on = 1;
+        setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof(on));
+    }
+
+    // SIGTERM/SIGINT run the same quit (leave first) instead of dying on the
+    // spot. The core's POSIX stop() sends SIGTERM right after closing IPC and
+    // SIGKILLs ~1 s later, so a signal shortens the leave wait to fit
+    // (engine_quit::kSignalLeaveWaitMs). Handled on the main queue via a
+    // dispatch source, never in an async-signal context. The disposition is an
+    // EMPTY HANDLER, not SIG_IGN: a caught signal resets to SIG_DFL on exec, so
+    // SDK helpers keep the default and the SIGTERM-based cleanup of them still
+    // works; the dispatch source fires either way.
+    for (int sig : {SIGTERM, SIGINT}) {
+        struct sigaction sa {};
+        sa.sa_handler = [](int) {};
+        sigemptyset(&sa.sa_mask);
+        sa.sa_flags = SA_RESTART;
+        sigaction(sig, &sa, nullptr);
+        dispatch_source_t src = dispatch_source_create(
+            DISPATCH_SOURCE_TYPE_SIGNAL, static_cast<uintptr_t>(sig), 0,
+            dispatch_get_main_queue());
+        dispatch_source_set_event_handler(src, ^{
+            begin_quit(engine_quit::QuitTrigger::Signal);
+        });
+        dispatch_resume(src);
+        // Intentionally never released: lives for the process.
+        static std::vector<dispatch_source_t> keep;
+        keep.push_back(src);
+    }
 
     EngineIpc::write(R"({"cmd":"ready"})");
 
@@ -2283,33 +2784,47 @@ int main(int argc, char **argv)
     // stay in the Cocoa run loop so the SDK's delegate callbacks can be
     // delivered. Reading here and dispatching SDK work to the main queue is what
     // makes asynchronous auth possible at all.
-    std::thread reader([p2e, e2p, ipc_token]() {
+    std::thread reader([]() {
+        const IpcFd p2e = g_quit_p2e;
+        bool quit_command = false;
         std::string line;
+        std::set<std::string> unknown_cmds_logged;
         while (ipc_read_line(p2e, line)) {
             if (line.empty())
                 continue;
 
-            if (line.find(IPC_CMD_QUIT) != std::string::npos)
+            // Comms lines first, as the Windows engine routes them (see
+            // engine-line-route.h).
+            if (routeEngineLine(line) == EngineLineRoute::Comms) {
+                const std::string comms_line = line;
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    EngineCommsMac::instance().handle_line(comms_line);
+                });
+                continue;
+            }
+
+            const EngineCommand command = engine_parse_command(line);
+            if (command == EngineCommand::Quit) {
+                quit_command = true;
                 break;
+            }
 
             // Copy for the block: `line` is reused by the next read.
             const std::string msg = line;
-            // Ordered like main.cpp's command loop. These are substring matches
-            // on the whole line, so the order is the disambiguation: check the
-            // longer/more specific commands before their prefixes.
-            if (msg.find(IPC_CMD_INIT) != std::string::npos) {
+            // Dispatch is by the parsed "cmd" value, never by substring.
+            if (command == EngineCommand::Init) {
                 dispatch_async(dispatch_get_main_queue(), ^{ handle_init(msg); });
-            } else if (msg.find(IPC_CMD_JOIN) != std::string::npos) {
+            } else if (command == EngineCommand::Join) {
                 dispatch_async(dispatch_get_main_queue(), ^{ handle_join(msg); });
-            } else if (msg.find(IPC_CMD_LEAVE) != std::string::npos) {
+            } else if (command == EngineCommand::Leave) {
                 dispatch_async(dispatch_get_main_queue(), ^{ handle_leave(); });
-            } else if (msg.find(IPC_CMD_START_MEDIA) != std::string::npos) {
+            } else if (command == EngineCommand::StartMedia) {
                 dispatch_async(dispatch_get_main_queue(),
                                ^{ handle_start_media("manual_start"); });
-            } else if (msg.find(IPC_CMD_STOP_MEDIA) != std::string::npos) {
+            } else if (command == EngineCommand::StopMedia) {
                 dispatch_async(dispatch_get_main_queue(),
                                ^{ handle_stop_media("manual_stop"); });
-            } else if (ipc_command_is(msg, IPC_CMD_SUBSCRIBE_AUDIO)) {
+            } else if (command == EngineCommand::SubscribeAudio) {
                 dispatch_async(dispatch_get_main_queue(), ^{
                     const std::string uuid = json_str(msg, "source_uuid");
                     if (!is_valid_source_uuid(uuid)) return;
@@ -2322,7 +2837,7 @@ int main(int argc, char **argv)
             // Windows engine has that ordering and gets away with it only because
             // participant_id parses as 0 there, which its subscribe path treats as
             // an unsubscribe — but it never drops the audio target.)
-            } else if (ipc_command_is(msg, IPC_CMD_UNSUBSCRIBE)) {
+            } else if (command == EngineCommand::Unsubscribe) {
                 dispatch_async(dispatch_get_main_queue(), ^{
                     const std::string uuid = json_str(msg, "source_uuid");
                     if (!is_valid_source_uuid(uuid)) return;
@@ -2333,7 +2848,7 @@ int main(int argc, char **argv)
                     share_unsubscribe(uuid);
                     audio_remove(uuid);
                 });
-            } else if (ipc_command_is(msg, IPC_CMD_SUBSCRIBE)) {
+            } else if (command == EngineCommand::Subscribe) {
                 dispatch_async(dispatch_get_main_queue(), ^{
                     const std::string uuid = json_str(msg, "source_uuid");
                     if (!is_valid_source_uuid(uuid)) return;
@@ -2346,20 +2861,23 @@ int main(int argc, char **argv)
                     const uint32_t pid = json_uint(msg, "participant_id");
                     video_subscribe(pid, uuid, res);
                 });
+            } else {
+                // Unknown or missing cmd: log each distinct name once (bounded)
+                // so an unhandled command is visible instead of vanishing.
+                const std::string name = engine_command_name(line);
+                if (unknown_cmds_logged.size() < 16 &&
+                    unknown_cmds_logged.insert(name).second) {
+                    fprintf(stderr, "[zoom-engine] ignoring unknown command '%s'\n",
+                            name.empty() ? "<no cmd>" : name.c_str());
+                }
             }
         }
 
         // Peer closed the socket or sent quit: unwind from the main thread,
-        // which owns the run loop.
-        dispatch_async(dispatch_get_main_queue(), ^{
-            // Stop the heartbeat before closing the sockets, or it can write
-            // into a descriptor that teardown has already closed (and that the
-            // process may have handed to something else).
-            g_running.store(false, std::memory_order_release);
-            ipc_teardown(p2e, e2p, ipc_token);
-            [[ZoomSDK sharedSDK] unInitSDK];
-            exit(0);
-        });
+        // which owns the run loop. begin_quit leaves a joined meeting first.
+        const auto trigger = quit_command ? engine_quit::QuitTrigger::QuitCommand
+                                          : engine_quit::QuitTrigger::PeerClosed;
+        dispatch_async(dispatch_get_main_queue(), ^{ begin_quit(trigger); });
     });
     reader.detach();
 
@@ -2376,6 +2894,9 @@ int main(int argc, char **argv)
     // badly. The cost is a Dock icon for the engine while it runs.
     [NSApplication sharedApplication];
     [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
+    // Comms' 100 ms tick on the main queue; it touches no SDK object until
+    // handle_init reports the SDK initialised.
+    dispatch_async(dispatch_get_main_queue(), ^{ EngineCommsMac::instance().start(); });
     [NSApp run];
     return 0;
 }

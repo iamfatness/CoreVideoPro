@@ -36,7 +36,12 @@ class RenderTickPhases final : public LockHoldDetail {
     Gather,        // gatherSourceVideo + guest A/V trim
     StillsFloor,   // still media, cold media, floor observation
     R5CpuArrival,  // appendCpuVideoFrames (engine mutex, frame group)
-    IsoIngress,    // capture CPU take + ISO video ingress
+    IsoTransfer,   // move the prefetched CPU arrival batch into this tick
+    IsoSelection,  // selected/live source lookup preparation
+    IsoLockWait,   // wait for the ISO ingress leaf mutex
+    IsoLatest,     // replace/release retained CPU views, including last-owner retirement
+    IsoQueue,      // pending-arrival bounded eviction and enqueue
+    IsoIngress,    // ISO admission/retirement after the leaf mutex is acquired
     Plan,          // overlay, wall ages, plans, continuity, monitor submit
     Program,       // compositor render + delivery attribution
     Monitors,      // multiview + preview passes (or isolated monitor results)
@@ -45,10 +50,47 @@ class RenderTickPhases final : public LockHoldDetail {
   };
   static constexpr std::size_t kPhaseCount = static_cast<std::size_t>(Phase::kCount);
 
+  // Task 9 (mac monitor-lock study, 2026-12-02): a SEPARATE detail set that
+  // splits the `monitors` phase without touching it (a new Phase would split
+  // `monitors` itself). The first six are MediaCore's own timers; the rest are
+  // compositor costs, each tagged with the pass that paid them. All values are
+  // nanoseconds except UploadCount (a count). Only the macOS inline monitor
+  // path records any, so a Windows line carries no `monitor_detail_us` at all.
+  enum class MonitorDetail : std::uint8_t {
+    MvPlan,        // buildMultiviewRenderPlan
+    MvRender,      // compositor->renderMultiview
+    MvTiles,       // tallySpeakerId + buildMultiviewTiles
+    PvPlan,        // buildPreviewCompositorRenderPlan + publish + wall applyLatest
+    PvRender,      // compositor->renderPreview
+    Sheet,         // the source-sheet plan + render + cells
+    Upload,        // CPU texture uploads (replaceRegion)
+    UploadCount,   // number of source uploads (count, not ns)
+    InflightWait,  // dispatch_semaphore_wait on the in-flight slots
+    GpuWait,       // waitUntilCompleted
+    Encode,        // the rest of the compositor pass body
+    kCount
+  };
+  static constexpr std::size_t kMonitorDetailCount = static_cast<std::size_t>(MonitorDetail::kCount);
+  // The pass a compositor detail was paid in (None for MediaCore's own timers).
+  enum class MonitorPass : std::uint8_t { None, Program, Multiview, Preview, Sheet, kCount };
+  static constexpr std::size_t kMonitorPassCount = static_cast<std::size_t>(MonitorPass::kCount);
+
+  static const char* name(MonitorDetail detail) {
+    static constexpr std::array<const char*, kMonitorDetailCount> kNames{
+        "mv-plan", "mv-render", "mv-tiles", "pv-plan", "pv-render", "sheet",
+        "upload", "upload-count", "inflight-wait", "gpu-wait", "encode"};
+    return kNames[static_cast<std::size_t>(detail)];
+  }
+  static const char* prefix(MonitorPass pass) {
+    static constexpr std::array<const char*, kMonitorPassCount> kPrefixes{"", "program.", "mv.", "pv.", "sheet."};
+    return kPrefixes[static_cast<std::size_t>(pass)];
+  }
+
   static const char* name(Phase phase) {
     static constexpr std::array<const char*, kPhaseCount> kNames{
         "setup", "r1-poll", "r2-decoded", "bus-tap", "capture-poll", "gather", "stills-floor",
-        "r5-cpu-arrival", "iso-ingress", "plan", "program", "monitors", "emit"};
+        "r5-cpu-arrival", "iso-transfer", "iso-selection", "iso-lock-wait", "iso-latest", "iso-queue", "iso-ingress",
+        "plan", "program", "monitors", "emit"};
     return kNames[static_cast<std::size_t>(phase)];
   }
 
@@ -56,6 +98,7 @@ class RenderTickPhases final : public LockHoldDetail {
   void begin(std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now()) {
     phaseNs_.fill(0);
     engineWaitNs_.fill(0);
+    for (auto& pass : monitorDetail_) pass.fill(0);
     visited_ = 0;
     last_ = now;
     started_ = true;
@@ -83,6 +126,13 @@ class RenderTickPhases final : public LockHoldDetail {
     lockWaitNs_ = lockWaitNs;
   }
   void setSlot(std::int64_t slot) { slot_ = slot; }
+  // Adds to one monitor detail (ns, or a count for UploadCount). No allocation.
+  void addMonitorDetail(MonitorDetail detail, std::int64_t value, MonitorPass pass = MonitorPass::None) {
+    if (value > 0) monitorDetail_[static_cast<std::size_t>(pass)][static_cast<std::size_t>(detail)] += value;
+  }
+  [[nodiscard]] std::int64_t monitorDetail(MonitorDetail detail, MonitorPass pass = MonitorPass::None) const {
+    return monitorDetail_[static_cast<std::size_t>(pass)][static_cast<std::size_t>(detail)];
+  }
 
   [[nodiscard]] std::int64_t phaseNs(Phase phase) const { return phaseNs_[static_cast<std::size_t>(phase)]; }
   [[nodiscard]] std::int64_t engineWaitNs(Phase phase) const {
@@ -126,6 +176,24 @@ class RenderTickPhases final : public LockHoldDetail {
             " outside_hold_us=[pre-read=" + std::to_string(preReadNs_ / 1000) +
             " pre-read-engine-wait=" + std::to_string(preReadEngineWaitNs_ / 1000) +
             " lock-wait=" + std::to_string(lockWaitNs_ / 1000) + "]";
+    // " monitor_detail_us=[mv-plan=N ... mv.upload=N mv.upload-count=N ...]",
+    // only when some detail is nonzero (times under 1 us are omitted, like
+    // the phases), so a tick that recorded none formats exactly as before.
+    std::string detail;
+    for (std::size_t p = 0; p < kMonitorPassCount; ++p) {
+      for (std::size_t d = 0; d < kMonitorDetailCount; ++d) {
+        const auto kind = static_cast<MonitorDetail>(d);
+        const auto raw = monitorDetail_[p][d];
+        const auto shown = kind == MonitorDetail::UploadCount ? raw : raw / 1000;
+        if (shown <= 0) continue;
+        detail += detail.empty() ? "" : " ";
+        detail += prefix(static_cast<MonitorPass>(p));
+        detail += name(kind);
+        detail += '=';
+        detail += std::to_string(shown);
+      }
+    }
+    if (!detail.empty()) text += " monitor_detail_us=[" + detail + "]";
     return text;
   }
 
@@ -149,6 +217,13 @@ class RenderTickPhases final : public LockHoldDetail {
   static void markCurrent(Phase phase) {
     if (auto* phases = current()) phases->mark(phase);
   }
+  static void addMonitorDetailCurrent(MonitorDetail detail, std::int64_t value,
+                                      MonitorPass pass = MonitorPass::None) {
+    if (auto* phases = current()) phases->addMonitorDetail(detail, value, pass);
+  }
+  // True on a thread with an installed tick, so a caller can skip its clock
+  // reads entirely everywhere else (command lane, tests, other threads).
+  [[nodiscard]] static bool recordingMonitorDetail() { return current() != nullptr; }
 
   class Scope {
    public:
@@ -164,6 +239,7 @@ class RenderTickPhases final : public LockHoldDetail {
  private:
   std::array<std::int64_t, kPhaseCount> phaseNs_{};
   std::array<std::int64_t, kPhaseCount> engineWaitNs_{};
+  std::array<std::array<std::int64_t, kMonitorDetailCount>, kMonitorPassCount> monitorDetail_{};
   std::chrono::steady_clock::time_point last_{};
   std::int64_t preReadNs_ = 0;
   std::int64_t preReadEngineWaitNs_ = 0;

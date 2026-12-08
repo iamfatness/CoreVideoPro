@@ -27,17 +27,30 @@
  * FAILS unless the recording's decoded audio is non-silent AND dominated by
  * 440 Hz. It never joins Zoom (no zoom-join, no engine is spawned).
  *
+ * --media-bed (implies --media): an audio-only 440 Hz .wav routed as the Mac shell routes a cued
+ * bed (kind "audio-bed") over a flat green background; prints programYavg=. Run it TWICE:
+ *   1. --media-bed --no-bed: the same scene without the route. FAILS unless an audio track was
+ *      decoded and at least 1 s of it measured silent (no track, undecodable, or < 1 s FAILS).
+ *      Prints the programYavg= the second run needs.
+ *   2. --media-bed --no-bed-yavg <that value>: FAILS unless the recording carries the 440 Hz
+ *      tone AND |programYavg - no-bed| <= 0.5 (scripts/qa/record-audio-bed-rules.mjs). Without
+ *      --no-bed-yavg the picture check fails rather than being skipped.
+ *
  * Usage: node ./scripts/validate-record-audio.mjs [--seconds 30] [--keep-artifact] [--media]
+ *        [--media-bed [--no-bed | --no-bed-yavg <n>]]
  */
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, statSync, rmSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { bedYavgFailure, noBedSilenceFailure } from "./qa/record-audio-bed-rules.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, "..");
-const buildDir = join(repoRoot, "native", "build-dev");
+// macOS builds into native/build-metal; Windows into native/build-dev.
+const buildDir = process.env.COREVIDEO_BUILD_DIR
+  ?? join(repoRoot, "native", process.platform === "darwin" ? "build-metal" : "build-dev");
 const exeSuffix = process.platform === "win32" ? ".exe" : "";
 const nativeCore = join(buildDir, `corevideo-native${exeSuffix}`);
 const fakeEngine = join(buildDir, `corevideo-zoom-engine-fake${exeSuffix}`);
@@ -47,7 +60,18 @@ const argValue = (name, fallback) => {
   const index = args.indexOf(`--${name}`);
   return index >= 0 && args[index + 1] ? args[index + 1] : fallback;
 };
-const mediaLeg = args.includes("--media");
+const bedLeg = args.includes("--media-bed");   // implies the --media leg
+const noBed = args.includes("--no-bed");       // with --media-bed: same scene, no bed route (must be silent)
+const mediaLeg = args.includes("--media") || bedLeg;
+if (noBed && !bedLeg) {
+  console.error("--no-bed only applies with --media-bed.");
+  process.exit(1);
+}
+const noBedYavg = argValue("no-bed-yavg", undefined);  // the --no-bed run's programYavg
+if (noBedYavg !== undefined && (!bedLeg || noBed)) {
+  console.error("--no-bed-yavg only applies to the --media-bed leg without --no-bed.");
+  process.exit(1);
+}
 const recordSeconds = Number(argValue("seconds", mediaLeg ? 10 : 30));
 const keepArtifact = args.includes("--keep-artifact");
 
@@ -56,7 +80,9 @@ if (!existsSync(nativeCore) || (!mediaLeg && !existsSync(fakeEngine))) {
   process.exit(1);
 }
 
-const findTool = (name) => [name, `C:\\ffmpeg\\bin\\${name}.exe`].find((bin) => {
+// PATH first, then Homebrew's Apple Silicon prefix, then the Windows convention.
+const toolCandidates = (name) => [name, `/opt/homebrew/bin/${name}`, `C:\\ffmpeg\\bin\\${name}.exe`];
+const findTool = (name) => toolCandidates(name).find((bin) => {
   const probe = spawnSync(bin, ["-version"], { encoding: "utf8", timeout: 10000 });
   return !probe.error && probe.status === 0;
 });
@@ -67,16 +93,22 @@ const MEDIA_TONE_HZ = 440;
 const MEDIA_ASSET_ID = "validate-media-tone";
 let mediaTempDir = null;
 let mediaClipPath = null;
+let mediaBackgroundPath = null;
 if (mediaLeg) {
   const ffmpegForClip = findTool("ffmpeg");
   if (!ffmpegForClip) {
-    console.error("--media needs ffmpeg (PATH or C:\\ffmpeg\\bin\\ffmpeg.exe) to generate the test clip.");
+    console.error("--media needs ffmpeg (PATH, /opt/homebrew/bin or C:\\ffmpeg\\bin\\ffmpeg.exe) to generate the test clip.");
     process.exit(1);
   }
   mediaTempDir = mkdtempSync(join(tmpdir(), "corevideo-validate-media-"));
-  mediaClipPath = join(mediaTempDir, "tone-clip.mp4");
+  mediaClipPath = join(mediaTempDir, bedLeg ? "tone-bed.wav" : "tone-clip.mp4");
   const clipSeconds = recordSeconds + 15;
-  const gen = spawnSync(ffmpegForClip, [
+  const gen = spawnSync(ffmpegForClip, bedLeg ? [
+    // An audio-only bed: 16-bit LPCM wav, no picture.
+    "-v", "error", "-y",
+    "-f", "lavfi", "-i", `sine=frequency=${MEDIA_TONE_HZ}:sample_rate=48000`,
+    "-t", String(clipSeconds), "-ac", "2", "-c:a", "pcm_s16le", mediaClipPath,
+  ] : [
     "-v", "error", "-y",
     "-f", "lavfi", "-i", "testsrc=size=640x360:rate=30",
     "-f", "lavfi", "-i", `sine=frequency=${MEDIA_TONE_HZ}:sample_rate=48000`,
@@ -85,6 +117,19 @@ if (mediaLeg) {
     "-c:a", "aac", "-b:a", "128k", "-ac", "2",
     "-shortest", mediaClipPath,
   ], { encoding: "utf8", timeout: 120000 });
+  if (bedLeg && gen.status === 0) {
+    // A flat green still as the scene background, so program luma is meaningful.
+    mediaBackgroundPath = join(mediaTempDir, "flat-green.png");
+    const still = spawnSync(ffmpegForClip, [
+      "-v", "error", "-y", "-f", "lavfi", "-i", "color=c=0x00a000:s=1920x1080:d=1",
+      "-frames:v", "1", mediaBackgroundPath,
+    ], { encoding: "utf8", timeout: 60000 });
+    if (still.status !== 0 || !existsSync(mediaBackgroundPath)) {
+      console.error(`ffmpeg could not generate the background still: ${still.stderr || still.error}`);
+      rmSync(mediaTempDir, { recursive: true, force: true });
+      process.exit(1);
+    }
+  }
   if (gen.status !== 0 || !existsSync(mediaClipPath)) {
     console.error(`ffmpeg could not generate the media clip: ${gen.stderr || gen.error}`);
     rmSync(mediaTempDir, { recursive: true, force: true });
@@ -169,7 +214,7 @@ function buildSpinePayload(participants) {
     })),
   ];
   return {
-    readiness: { status: "ready", platform: "windows", sdkVersion: "fake-engine", checks: [], blockers: [], warnings: [], summary: "record-audio validation" },
+    readiness: { status: "ready", platform: process.platform === "darwin" ? "macos" : "windows", sdkVersion: "fake-engine", checks: [], blockers: [], warnings: [], summary: "record-audio validation" },
     participants: participants.map((p) => ({ sdkUserId: p.id, displayName: p.name, role: "guest", videoOn: true, muted: false, talking: true, audioLevel: 60, networkQuality: "good" })),
     subscriptions,
     startCapture: true,
@@ -311,8 +356,19 @@ function mediaAudioVerdict(artifactPath, ffmpegBin, toneHz) {
   };
 }
 
+// Mean of ffmpeg signalstats YAVG over every recorded frame (the --media-bed picture check:
+// a bed with no picture must leave Program's luma where the no-bed recording has it).
+function programYavg(artifactPath, ffmpegBin) {
+  const out = spawnSync(ffmpegBin,
+    ["-v", "error", "-i", artifactPath, "-vf", "signalstats,metadata=print:key=lavfi.signalstats.YAVG:file=-", "-an", "-f", "null", "-"],
+    { encoding: "utf8", maxBuffer: 1 << 28, timeout: 120000 });
+  const values = [...(out.stdout ?? "").matchAll(/lavfi\.signalstats\.YAVG=([0-9.]+)/g)].map((m) => Number(m[1]));
+  if (!values.length) return null;
+  return values.reduce((a, b) => a + b, 0) / values.length;
+}
+
 function ffprobeVerdict(artifactPath) {
-  const candidates = ["ffprobe", "C:\\ffmpeg\\bin\\ffprobe.exe"];
+  const candidates = toolCandidates("ffprobe");
   for (const bin of candidates) {
     const probe = spawnSync(bin, ["-v", "error", "-print_format", "json", "-show_format", "-show_streams", artifactPath], {
       encoding: "utf8",
@@ -349,7 +405,7 @@ try {
   let sceneAndAudioCommands;
   if (mediaLeg) {
     // No Zoom at all: the media clip is the only audio source.
-    console.log(`Media clip    : ${mediaClipPath} (H.264 + AAC ${MEDIA_TONE_HZ} Hz)`);
+    console.log(`Media clip    : ${mediaClipPath} (${bedLeg ? `audio-only wav bed${noBed ? ", NOT routed (--no-bed)" : ""}` : "H.264 + AAC"} ${MEDIA_TONE_HZ} Hz)`);
     // Shell-shaped channel strip (MediaCoreCommandBuilder.BuildAudioMixCommand).
     const strip = (participantId) => ({
       participantId, inputLevel: 0, muted: false, noiseSuppression: false, manualGainDb: 0,
@@ -359,17 +415,23 @@ try {
       {
         type: "load-scene-graph",
         sceneId: "record-audio-media-validation",
-        routes: [{
-          routeId: "media-main",
+        // --media-bed: the exact wire route the Mac shell sends for a cued audio bed
+        // (audioRole "mix", kind "audio-bed"); --no-bed leaves the scene without it.
+        routes: noBed ? [] : [{
+          routeId: bedLeg ? "s1-layer-1" : "media-main",
           mode: "fixed",
+          ...(bedLeg ? { audioRole: "mix", fitMode: "fill", opacity: 1, zIndex: 1 } : {}),
           mediaAssetId: MEDIA_ASSET_ID,
           mediaAssetName: "Validation tone",
-          mediaAssetKind: "video",
+          mediaAssetKind: bedLeg ? "audio-bed" : "video",
           mediaAssetPath: mediaClipPath,
-          mediaPlaybackKey: `media:${MEDIA_ASSET_ID}:live:1`,
-          mediaAssetPlaying: true,
+          mediaAssetLoop: false,
           rect: { x: 0, y: 0, width: 1, height: 1 },
         }],
+        ...(bedLeg ? { background: {
+          mediaAssetId: "validate-bed-background", mediaAssetName: "Flat green",
+          mediaAssetKind: "background", mediaAssetPath: mediaBackgroundPath,
+        } } : {}),
       },
       // The shell ALWAYS syncs a console, so the FADER LAW is live: a media
       // source with no governing strip is dropped. This is the shape that
@@ -502,12 +564,26 @@ try {
       } else {
         const sound = mediaAudioVerdict(artifactAbsolute, ffmpegBin, MEDIA_TONE_HZ);
         console.log(`media audio   : ${JSON.stringify(sound)}`);
-        if (!sound.pass) {
+        if (noBed) {
+          // The control: an audio track was decoded and measured silent, or FAIL.
+          const silence = noBedSilenceFailure(sound);
+          if (silence) failures.push(silence);
+        } else if (!sound.pass) {
           failures.push(
             `recorded audio does not carry the media clip ` +
             `(peak ${sound.peak ?? "n/a"}, rms ${sound.rms ?? "n/a"}, ${MEDIA_TONE_HZ} Hz share ${sound.toneShare ?? "n/a"}` +
             `${sound.reason ? `, ${sound.reason}` : ""}) — media PCM is not reaching the master bus`);
         }
+      }
+    }
+    if (bedLeg) {
+      const yavg = ffmpegBin ? programYavg(artifactAbsolute, ffmpegBin) : null;
+      console.log(`programYavg=${yavg === null ? "n/a" : yavg.toFixed(3)}`);
+      if (noBed) {
+        if (yavg === null) failures.push("programYavg could not be measured on the --no-bed recording");
+      } else {
+        const picture = bedYavgFailure(yavg, noBedYavg);
+        if (picture) failures.push(picture);
       }
     }
     if (ffmpegBin) {

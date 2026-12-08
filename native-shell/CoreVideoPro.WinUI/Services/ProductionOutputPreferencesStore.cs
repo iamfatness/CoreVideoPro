@@ -65,7 +65,13 @@ public sealed class ProductionOutputPreferences
     // id and applied after the custom scenes are restored. Absent = nothing
     // removed (byte-identical behavior for older files). Downgrade is safe: an
     // older build drops the field and the catalog scenes simply reappear.
-    public const int CurrentVersion = 16;
+    // v17 (#1196): scene names are metadata, including renamed catalog scenes.
+    // v18 (owner ruling 2026-11-13): Show Inputs and the multiviewer hold 16. A saved
+    // tile count of 10 was the old product maximum ("every input on the wall"), so it
+    // moves once to the new maximum; any other saved count is kept.
+    // v19 (graphics operate P1): the Studio graphics rail is expanded by default and
+    // remembers its open/closed state and width. Absent = expanded at 380 (older files).
+    public const int CurrentVersion = 19;
 
     private int _programBufferFrames = ProgramBufferPreference.DefaultFrames;
     public int ProgramBufferFrames
@@ -155,13 +161,24 @@ public sealed class ProductionOutputPreferences
     public bool VirtualCameraFramerEnabled { get; set; }
     public string? VirtualCameraName { get; set; }
     public string? MultiviewLayoutMode { get; set; }
-    public int MultiviewTileCount { get; set; } = 10;
+    public int MultiviewTileCount { get; set; } = ShowInputRosterService.MaxMultiviewBoxes;
     public bool MultiviewShowLabels { get; set; } = true;
     public bool MultiviewShowTally { get; set; } = true;
     public bool MultiviewShowMeters { get; set; } = true;
     public bool MultiviewShowClock { get; set; }
-    // #1076: Graphics tab mode, "playout" (default) or "design". UI preference only.
+    // #1076: Graphics tab mode, "manage" (default) or "design"; a saved "playout" restores as manage. UI preference only.
     public string? GraphicsMode { get; set; }
+    // Studio graphics rail (v19): null = expanded (true). Width null = 380, clamped to 300..560.
+    public bool? ShowGraphicsRail { get; set; }
+    public double? GraphicsRailWidth { get; set; }
+    // W4 step key: Ctrl+Space steps through the rail's SHOW tiles (graphics.show.next). Additive, no version bump; absent = off.
+    public bool GraphicsRailStepKeyEnabled { get; set; }
+    // P1 Task 10 (#1166): the one-time conversion of enabled legacy overlay graphics into playlist rows ran.
+    // Additive, no version bump (like StreamNdiGraphicsKeyEnabled): absent = false = run it once on next launch.
+    public bool LegacyOverlaysMigrated { get; set; }
+    // Comms "Private comms": the meeting mic is the silent virtual mic and the
+    // operator speaks only through talkback. OFF by default (existing shows).
+    public bool CommsPrivate { get; set; }
     public Dictionary<string, string> SceneBackgroundAssetIds { get; set; } = new(StringComparer.Ordinal);
 
     // Operator-overridden display names, keyed by canonical source id
@@ -214,6 +231,7 @@ public sealed class ProductionOutputPreferences
     public List<PersistedScene> CustomScenes { get; set; } = [];
     // #1070 (v15): catalog scene ids the operator removed; see SceneCatalogPolicy.
     public List<string> RemovedCatalogSceneIds { get; set; } = [];
+    public Dictionary<string, string> SceneNames { get; set; } = new(StringComparer.Ordinal);
     public Dictionary<string, ColorGrade> SourceGrades { get; set; } = new(StringComparer.Ordinal);
     public Dictionary<string, GradeScopeRoi> ScopeRegions { get; set; } = new(StringComparer.Ordinal);
 
@@ -445,6 +463,19 @@ public static class ProductionOutputPreferencesSerializer
                 preferences.NdiOutputEnabled = false;
             }
 
+            if (preferences.Version < 18 && preferences.MultiviewTileCount == 10)
+            {
+                preferences.MultiviewTileCount = ShowInputRosterService.MaxMultiviewBoxes;
+            }
+
+            if (preferences.Version < 19)
+            {
+                // v19: the graphics rail is expanded by default. Older files carry no rail
+                // fields, so they resolve to expanded at the default width.
+                preferences.ShowGraphicsRail ??= true;
+                preferences.GraphicsRailWidth = GraphicsRailLayout.ClampWidth(preferences.GraphicsRailWidth);
+            }
+
             if (preferences.Version < ProductionOutputPreferences.CurrentVersion)
             {
                 preferences.Version = ProductionOutputPreferences.CurrentVersion;
@@ -497,6 +528,9 @@ public sealed class FileProductionOutputPreferencesStore : IProductionOutputPref
         _protectSecret = protectSecret;
         _unprotectSecret = unprotectSecret;
     }
+
+    /// <summary>The preferences file (the pre-1.3.0 upgrade backup copies it, programme final review I2).</summary>
+    public string FilePath => _file.Path;
 
     public void Save(ProductionOutputPreferences preferences) => _file.Locked(() =>
     {
@@ -612,6 +646,21 @@ public sealed class FileProductionOutputPreferencesStore : IProductionOutputPref
             return null;
         }
     }
+}
+
+/// <summary>Studio graphics rail width rules (graphics operate P1).</summary>
+public static class GraphicsRailLayout
+{
+    public const double DefaultWidth = 380, MinWidth = 300, MaxWidth = 560;
+
+    /// <summary>Null or non-finite means the default; otherwise clamped to 300..560.</summary>
+    public static double ClampWidth(double? width) =>
+        width is { } value && double.IsFinite(value)
+            ? Math.Clamp(value, MinWidth, MaxWidth)
+            : DefaultWidth;
+
+    /// <summary>Picture-tile columns for a rail content width: two at 300 px, three from about 560 px (168 px per tile slot incl. the 8 px gap).</summary>
+    public static int TileColumns(double contentWidth) => Math.Clamp((int)((contentWidth + 8) / 168), 2, 3);
 }
 
 public sealed class InMemoryProductionOutputPreferencesStore : IProductionOutputPreferencesStore

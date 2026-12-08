@@ -28,6 +28,8 @@ public sealed class GraphicsSocialPlayout
     private readonly Func<TimeSpan, CancellationToken, Task> _delay;
     private readonly TimeProvider _clock;
     private Card? _card;
+    /// <summary>P2: send the card template's family slot on create (production). Off for vector hosts.</summary>
+    public bool SlotsEnabled { get; init; }
     private sealed record Card(GraphicsSocialItemKey Key, string Epoch, string Id, long Revision = 1);
 
     internal GraphicsSocialPlayout(Func<string, string, CancellationToken, Task<NativeGraphicsOperationResult>> invoke,
@@ -104,9 +106,11 @@ public sealed class GraphicsSocialPlayout
                 cancellation.ThrowIfCancellationRequested();
                 if (_review.Approved(key) is null) return Refuse("The message changed before Show.");
                 _card = attempted = new(key, epoch, InstancePrefix + Guid.NewGuid().ToString("N"));
-                create = Send("graphics.instance.create", epoch, new() {
+                var body = new Dictionary<string, object?> {
                     ["instanceId"] = attempted.Id, ["scope"] = "global", ["templateId"] = templateId,
-                    ["templateVersion"] = 1, ["fields"] = new { item.Author, item.Message } }, CancellationToken.None);
+                    ["templateVersion"] = 1, ["fields"] = new { item.Author, item.Message } };
+                if (SlotsEnabled) body["slot"] = GraphicsSlotDefaults.ForTemplate(template);
+                create = Send("graphics.instance.create", epoch, body, CancellationToken.None);
             }
             var created = await create;
             if (!created.Accepted) return created;

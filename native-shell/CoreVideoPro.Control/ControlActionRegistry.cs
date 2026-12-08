@@ -49,9 +49,23 @@ public static class ControlActionRegistry
                     new ControlParam("displayName", s, false, "Optional participant display name"),
                     new ControlParam("webinar", b, false, "Join as a webinar attendee")
                 }),
+            new("zoom.speaker.status", "Speaker director status", "Read the directed shot, candidate, previous speaker, manual hold and timing."),
+            new("zoom.speaker.hold", "Hold a guest", "Hold a show guest on all active-speaker layers, including Program.",
+                new[] { new ControlParam("participantId", s, true, "Current Zoom guest ID") }),
+            new("zoom.speaker.exclude", "Exclude guest from active speaker", "Exclude this meeting guest from all active-speaker layers.",
+                new[] { new ControlParam("participantId", s, true, "Current Zoom guest ID") }),
+            new("zoom.speaker.include", "Allow guest in active speaker", "Remove an individual meeting exclusion.",
+                new[] { new ControlParam("participantId", s, true, "Current Zoom guest ID") }),
+            new("zoom.speaker.follow", "Resume speaker follow", "Release the manual hold on active-speaker layers."),
+            new("zoom.speaker.timing", "Set speaker timing", "Set speech stability and minimum shot duration for active-speaker layers.",
+                new[] { new ControlParam("sensitivityMs", i, true, "0–10000 ms"), new ControlParam("holdMs", i, true, "0–30000 ms") }),
+            new("zoom.share.cue", "Cue Zoom share", "Cue the first scene with a visible Zoom share to Preview."),
             new("zoom.leave", "Leave Zoom", "Leave the current embedded Zoom meeting."),
 
             // ---- Transport --------------------------------------------------------------
+            new("transport.ftb.toggle", "Fade to Black", "Fade Program video to black or back in over 300 ms. Audio and output sessions continue."),
+            new("transport.ftb.set", "Set Fade to Black", "Set Program blackout; repeated identical requests do not reverse the fade.",
+                new[] { new ControlParam("enabled", b, true) }),
             new("transport.take", "Take", "Cut/transition Preview to Program."),
             new("transport.transition.set", "Set transition", "Set the Take transition (cut/fade/dip/wipe).",
                 new[] { new ControlParam("mode", s, true, "cut | fade | dip | wipe") }),
@@ -98,7 +112,7 @@ public static class ControlActionRegistry
                 {
                     new ControlParam("sceneId", s, true),
                     new ControlParam("routeId", s, true, "Route id on that scene (for example ohg-host)"),
-                    new ControlParam("slot", i, true, "Show Input slot 1-10")
+                    new ControlParam("slot", i, true, "Show Input slot 1-16")
                 }),
             new("scene.list", "List scenes",
                 "Read the scene rail (id, name, layout; hidden multiview-solo scenes excluded) with previewSceneId and activeSceneId. Changes nothing; reply carries data. Catalog scenes can be removed (#1070), so check here before cueing one by id."),
@@ -120,16 +134,25 @@ public static class ControlActionRegistry
                     new ControlParam("cropRight", d, true), new ControlParam("order", d, true) }),
             new("scene.tiles.override.clear", "Clear tile override", "Return a Preview tile to automatic grid positioning and crop.",
                 new[] { new ControlParam("sourceId", s, true) }),
-            new("scene.tiles.names.set", "Tiles name each tile", "Show one name line (the source's lower-third name, top line only) inside each Preview Tiles member tile, in the scene's lower-third style. Tiles too small for a readable line stay unlabelled.",
+            new("scene.tiles.names.set", "Participant names", "Enable or disable participant names for the Preview scene. Applies immediately if the scene is also on Program, otherwise on the next cut.",
                 new[] { new ControlParam("enabled", b, true) }),
             new("view.setMode", "Set view mode", "Set the operator view (program/preview/program-preview/multiview); programPreview is accepted as a legacy alias.",
                 new[] { new ControlParam("mode", s, true, ViewModeContract.SupportedModes) }),
 
+            new("media.rundown.load", "Load Volt clip", "Refresh the local media bin and return the staged clip's source id.",
+                [new ControlParam("clip", s, true, "Staged clip key")]),
+            new("media.rundown.preview", "Preview Volt clip", "Cue a staged clip to a named scene route on Preview.",
+                [new ControlParam("clip", s, true, "Staged clip key"), new ControlParam("scene", s, true, "Scene id"),
+                 new ControlParam("route", s, false, "Route id; optional in a scene with one eligible route")]),
+            new("media.rundown.take", "Take Volt clip", "Take the specified staged clip when it is still on Preview.",
+                [new ControlParam("clip", s, true, "Staged clip key"), new ControlParam("scene", s, true, "Scene id"),
+                 new ControlParam("route", s, false, "Route id; optional in a scene with one eligible route")]),
+
             // ---- Show Inputs ------------------------------------------------------------
-            new("input.assign", "Assign input", "Assign a source to a Show Input slot (1-10).",
+            new("input.assign", "Assign input", "Assign a source to a Show Input slot (1-16).",
                 new[]
                 {
-                    new ControlParam("slot", i, true, "1-10"),
+                    new ControlParam("slot", i, true, "1-16"),
                     new ControlParam("sourceId", s, true, "zoom:<pid> | capture:<id> | media:<id>")
                 }),
             new("source.capture.online.set", "Connect or take capture offline", "Use the existing capture device controls. Taking a device offline unassigns its inputs; native video readiness remains separately observed.",
@@ -139,7 +162,7 @@ public static class ControlActionRegistry
             new("input.name", "Name input source", "Set the display name override for a Show Input's source (blank resets).",
                 new[]
                 {
-                    new ControlParam("slot", i, true, "1-10"),
+                    new ControlParam("slot", i, true, "1-16"),
                     new ControlParam("name", s, false)
                 }),
             new("source.dropout.set", "Source on dropout", "Set what a source shows when it stops delivering (hold last frame or black). Zoom-only this slice.",
@@ -151,13 +174,13 @@ public static class ControlActionRegistry
             new("input.inShow.set", "Input in-show", "Add/remove a Show Input slot from the show.",
                 new[]
                 {
-                    new ControlParam("slot", i, true, "1-10"),
+                    new ControlParam("slot", i, true, "1-16"),
                     new ControlParam("on", b, true)
                 }),
 
             // ---- Graphics / overlays ----------------------------------------------------
-            new("graphics.lowerThird.toggle", "Lower-third toggle", "Toggle the program lower-third."),
-            new("graphics.lowerThird.set", "Lower-third set", "Show or hide the program lower-third explicitly.",
+            new("graphics.lowerThird.toggle", "Lower-third toggle", "Show or hide the Graphics playlist's Guest row for the Program subject."),
+            new("graphics.lowerThird.set", "Lower-third set", "Show or hide the Graphics playlist's Guest row for the Program subject explicitly.",
                 new[] { new ControlParam("on", b, true) }),
             new("graphics.caption.set", "Set caption", "Set the caption text (and optional speaker).",
                 new[]
@@ -165,12 +188,18 @@ public static class ControlActionRegistry
                     new ControlParam("text", s, true),
                     new ControlParam("speaker", s, false)
                 }),
-            new("graphics.graphic.toggle", "Toggle graphic", "Toggle a graphic/overlay by id.",
+            new("graphics.graphic.toggle", "Toggle graphic", "Same as graphics.row.toggle: graphicId is a Graphics playlist row id. Hide the row when it is on Program, else Show it. An unknown id is refused.",
                 new[] { new ControlParam("graphicId", s, true) }),
             new("graphics.automation.configure", "Configure graphics rules", "Save scoped native graphics rules without arming them.",new[] {new ControlParam("request",s,true,"Versioned JSON graphics request")}),
             new("graphics.automation.control", "Control graphics automation", "Select mode, arm/disarm, hold, resume or hide automatic graphics.",new[] {new ControlParam("request",s,true,"Versioned JSON graphics request")}),
-            new("graphics.authority.set", "Select graphics authority", "Explicitly select the legacy or instance authority for a migrated family.",
+            new("graphics.authority.set", "Select graphics authority", "Select the instance authority for a migrated family. \"legacy\" is refused: the legacy lower third was retired in 1.3.",
                 new[] {new ControlParam("request", s, true, "Versioned JSON graphics request")}),
+            new("graphics.slots.configure", "Configure graphics slots", "Set the show's slot replace timing and whether a Lower third and Tile names hide each other.",
+                new[] {new ControlParam("request", s, true, "Versioned JSON graphics request with replaceTiming and lowerThirdSuspendsTileNames")}),
+            new("graphics.cut.ties", "Set scene tie entries for the next cut", "Arm (or clear) the suppression of scene-tied graphics for the next cut into a scene; a layout that plays out others uses it.",
+                new[] {new ControlParam("request", s, true, "Versioned JSON graphics request with sceneId and suppressEntries")}),
+            new("graphics.group.trigger", "Show or hide a graphics slot group", "Show or hide every graphic in a slot group (the Tile names plates) in one atomic command.",
+                new[] {new ControlParam("request", s, true, "Versioned JSON graphics request with slotGroup and action (show, hide, hold or follow: hold re-asserts the group hold an operator Hide set, as the console does after a media core restart, refused outside the scenes of the group; follow applies the group's scene ties to the scene on Program now, as the console does after a Participant names change for that scene)")}),
             new("graphics.instance.create", "Create graphic instance", "Create a hidden native graphic; admission is separate from preparation.",
                 new[] { new ControlParam("request", s, true, "Versioned JSON graphics request") }),
             new("graphics.instance.update", "Update graphic instance", "Prepare a cue or explicitly update Program without replaying the reveal.",
@@ -196,7 +225,7 @@ public static class ControlActionRegistry
                 new[] { new ControlParam("templateId", s, true), new ControlParam("version", i, true) }),
             new("graphics.cue.create", "Create hidden graphics cue", "Create and select a hidden cue from an installed template and its current private draft. Does not Show.",
                 new[] { new ControlParam("templateId", s, true), new ControlParam("version", i, true), new ControlParam("scope", s, true, "global | scene"), new ControlParam("sceneId", s, false) }),
-            new("graphics.studio.assign", "Assign lower third to Studio", "Pin the current private lower-third draft for the next Studio Show.",
+            new("graphics.studio.assign", "Assign lower third to Studio", "Retired in 1.3: always refused (\"Studio look assignment was retired in 1.3. Add the design to Show graphics instead.\"). Lower thirds play from the Graphics playlist's Guest row.",
                 new[] { new ControlParam("followProgramSource", b, true) }),
             new("graphics.image.import", "Import local graphics image", "Verify a PNG/JPEG and browse it privately as a full-canvas graphic. Does not create a cue or show it.",
                 new[] { new ControlParam("path", s, true) }),
@@ -219,12 +248,37 @@ public static class ControlActionRegistry
             new("graphics.playlist.list", "List graphics playlist", "Read the playlist rows and the guest entries bound to Show Inputs. Changes nothing; reply carries data."),
             new("graphics.playlist.row.set", "Save graphics playlist row", "Add or replace one playlist row from its JSON (id, kind, name, hotkey, playOutAfterMs, templateId, templateVersion, fields, style, followSources, showClock). Program and Preview are unchanged.",
                 new[] { new ControlParam("rowJson", s, true, "JSON object of one playlist row") }),
-            new("graphics.playlist.clock", "Playlist clock transport", "Start, pause, resume or reset the countdown of a clock playlist row's instance without showing or hiding it. Refused until the row is cued or shown.",
+            new("graphics.playlist.clock", "Playlist clock transport", "Start, pause, resume or reset a countdown. A saved countdown can run before its graphic is shown.",
                 new[] { new ControlParam("rowId", s, true), new ControlParam("action", s, true, "start | pause | resume | reset") }),
+            new("graphics.playlist.clock.sync", "Sync game clock", "Set remaining milliseconds and running state from one game-clock sample. Keeps the graphic on its current bus.",
+                new[] { new ControlParam("rowId", s, true), new ControlParam("remainingMilliseconds", i, true), new ControlParam("running", b, true) }),
+            new("graphics.scoreboard.set", "Set scoreboard", "Set absolute home score, away score and period on a scoreboard row. Updates its current airing or cue.",
+                new[] { new ControlParam("rowId", s, true), new ControlParam("home", i, true), new ControlParam("away", i, true), new ControlParam("period", s, true) }),
             new("graphics.playlist.row.remove", "Remove graphics playlist row", "Remove one playlist row by id. An instance it already put on air stays until Play Out.",
                 new[] { new ControlParam("rowId", s, true) }),
             new("graphics.playlist.hotkey.set", "Set graphics hotkey", "Assign F1..F12 to a playlist row (blank clears). A key already on another row moves to this one.",
                 new[] { new ControlParam("rowId", s, true), new ControlParam("key", s, false, "F1..F12 or blank") }),
+            // Graphics operate P2: slots. Saving never changes Program; an on-air graphic uses its new slot from its next Show.
+            new("graphics.playlist.slot.set", "Set graphics row slot", "Choose the slot a playlist row claims on Show (blank = automatic, the family default) and whether it stacks instead. Program and Preview are unchanged.",
+                new[] { new ControlParam("rowId", s, true), new ControlParam("slot", s, false, "blank = automatic, or lower-third | corner-tl | corner-tr | corner-bl | corner-br | scoreboard | ticker | clock | full-screen | free"),
+                    new ControlParam("stack", b, false, "Stack instead: neither replaces nor is replaced") }),
+            // Graphics operate P3: scene ties. Saving never changes Program; the ties apply from the next cut.
+            new("graphics.playlist.ties.set", "Set graphics row scene ties", "Tie a playlist row to scenes: only = it Shows when Program cuts into one of them and Hides when Program cuts away, except = a global row that is held down in them. A blank mode unties the row (All scenes). Program is unchanged; the ties apply from the next cut.",
+                new[] { new ControlParam("rowId", s, true), new ControlParam("mode", s, false, "blank = untie, or only | except"),
+                    new ControlParam("sceneIds", s, false, "Comma-separated scene ids (1 to 16); required for only and except") }),
+            new("graphics.slots.settings.set", "Set graphics slot settings", "Save the show's slot replace timing and whether a Lower third and Tile names hide each other, and send them to the core. Program is unchanged.",
+                new[] { new ControlParam("replaceTiming", s, true, "overlap | wait"), new ControlParam("lowerThirdSuspendsTileNames", b, true) }),
+            // Graphics operate P5: show graphics file. Neither action changes Program.
+            new("graphics.show.export", "Export show graphics", "Write the show's graphics to a .cvpgraphics file in the graphics folder's exports and return its path. Fonts and sign-ins are never included. Program is unchanged.",
+                new[] { new ControlParam("fileName", s, false, "A plain file name (.cvpgraphics is added); the file is always written into the graphics folder's exports and never overwrites; blank = a generated name"),
+                    new ControlParam("showName", s, false, "1 to 80 characters; default Show graphics"),
+                    new ControlParam("rowIds", s, false, "Comma-separated playlist row ids; blank = the whole show"),
+                    new ControlParam("withoutFonts", b, false, "Export without the fonts the file cannot carry") }),
+            new("graphics.show.import", "Import show graphics", "Preview a .cvpgraphics file from the exports folder (default) or apply it with per-item choices. Apply needs the packageSha256 from the preview, backs up the current show graphics first, and never changes Program.",
+                new[] { new ControlParam("path", s, true, "A file name in the graphics folder's exports, or a path inside it; files elsewhere are refused"),
+                    new ControlParam("apply", b, false, "true = apply; default is a dry-run preview"),
+                    new ControlParam("packageSha256", s, false, "Required when apply: the packageSha256 the preview returned"),
+                    new ControlParam("choicesJson", s, false, "{\"items\":{key:add|replace|skip},\"palette\":replace|keep,\"slotSettings\":replace|keep,\"scenes\":{packageSceneId:targetSceneId|drop}}") }),
             new("graphics.playlist.default", "Install default graphics playlist", "Install the five starter rows (guest, title, logo, LIVE bug, sponsor) when no playlist exists. Refused when one exists.",
                 new[] { new ControlParam("starterId", s, false, "Show starter id; default is the first starter") }),
             new("graphics.playIn", "Play In graphic", "Take a playlist row to Program: create or refresh its native instance, cue it, show from the cue. Guest rows take sourceId (zoom:/capture:/media:) or default to the current Program subject.",
@@ -248,6 +302,20 @@ public static class ControlActionRegistry
                 new[] { new ControlParam("layoutId", s, true) }),
             new("graphics.layout.take", "Cue and Take shot layout", "graphics.layout.cue followed by the ordinary Take. A layout with no scene and no rows (Clean) only plays out.",
                 new[] { new ControlParam("layoutId", s, true) }),
+            // Studio graphics rail (P1): the per-row toggle, Update on air and the rail's other controls. Never confirm: confirmation is UI-only.
+            new("graphics.row.toggle", "Toggle graphic", "Hide the row when any instance of it is on Program, else Show it (Play In). Guest rows take sourceId like graphics.playIn. A names list hides the visible name; the next toggle shows the next name.",
+                new[] { new ControlParam("rowId", s, true), new ControlParam("sourceId", s, false, "Guest rows: bound source id; blank = current Program subject") }),
+            new("graphics.row.update", "Update graphic on air", "Put a row's edited text on Program without replaying its entrance. A row that is already up to date succeeds and changes nothing. Refused when the row is not on Program or its design changed (Show it again).",
+                new[] { new ControlParam("rowId", s, true) }),
+            new("graphics.show.next", "Show next graphic", "Step through the Studio rail's Show list in playlist order: hide the graphic the last step showed if it is still on Program, then show the next one. After the last graphic it hides that one and says \"End of the Show list.\"; the next step starts at the first again. A refusal stops the step at that graphic. Refused while the media core reconnects."),
+            new("graphics.tileNames.fixName", "Fix tile name", "Set the Sources name of a person on this show so their tile name plate reads it. Name is 1-128 characters. An unknown source is refused. Changes nothing on Program: a plate on air takes it with Update.",
+                new[] { new ControlParam("sourceId", s, true), new ControlParam("name", s, true) }),
+            new("graphics.tileNames.person.set", "Show or hide a tile name", "Show (true) or hide (false) one person's plate on a Tile names row. A hidden person keeps no plate until shown again. A row that is not a Tile names row is refused.",
+                new[] { new ControlParam("rowId", s, true), new ControlParam("sourceId", s, true), new ControlParam("shown", b, true) }),
+            new("graphics.palette.updateOnAir", "Update palette on air", "Carry the show palette to every graphic on Program without replaying entrances."),
+            new("graphics.layout.cancel", "Cancel shot layout", "Cancel the shot layout that is cueing or preparing. Program is unchanged."),
+            new("graphics.data.publish", "Publish graphics data", "Publish the row's staged local data revision to the graphics that bind it.",
+                new[] { new ControlParam("rowId", s, true) }),
 
             // ---- Audio ------------------------------------------------------------------
             new("audio.zoomMode.set", "Zoom audio mode", "Choose independently routed ISO stems or Zoom's combined fallback mix.",
@@ -284,7 +352,7 @@ public static class ControlActionRegistry
             new("multiview.layout.set", "Multiview layout", "Set the multiview layout mode.",
                 new[] { new ControlParam("mode", s, true, "grid | pgmPvwTop | pgmPvwLarge | pgmPvwSide") }),
             new("multiview.tileCount.set", "Multiview tiles", "Set the multiview source tile count.",
-                new[] { new ControlParam("count", i, true, "1-10") }),
+                new[] { new ControlParam("count", i, true, "1-16") }),
             new("multiview.showLabels.set", "Multiview labels", "Toggle multiview labels.",
                 new[] { new ControlParam("on", b, true) }),
             new("multiview.showTally.set", "Multiview tally", "Toggle multiview tally borders.",
@@ -294,11 +362,14 @@ public static class ControlActionRegistry
             new("multiview.showClock.set", "Multiview clock", "Toggle the multiview clock.",
                 new[] { new ControlParam("on", b, true) }),
 
+            // ---- Operator UI ------------------------------------------------------------
+            new("ui.edit.open", "Open editor", "Jump the operator UI to the editor for one object: edit://source/<id> | scene/<id> | graphic-row/<id> | design/<id> | audio/<channel>. Selects and reveals it; never changes Program. Unknown ids are refused.",
+                new[] { new ControlParam("target", s, true, "edit://<kind>/<id>") }),
+            new("ui.edit.back", "Back from editor", "Return the operator UI to where the last Edit jump started. Refused when there is nothing to go back to."),
+            new("ui.graphics.tileNames.design", "Design tile names", "Open the Tile names row's name plate in the Designer: the full plate (default) or the compact plate for small tiles. The linked pair is created from the row's current look the first time. UI only: the row and Program are unchanged until Save to Tile names. Opens first and moves to the Graphics tab only when the plates opened; a refusal (no Tile names row, an install refused) moves nothing and is reported on the graphics status line.",
+                new[] { new ControlParam("variant", s, false, "full | compact") }),
+
             // ---- Automation -------------------------------------------------------------
-            new("automation.magic", "Magic Scene", "Run the one-shot Magic Scene command using the current source roster."),
-            new("automation.toggle", "Automation toggle", "Toggle production automation on/off."),
-            new("automation.autoTake.set", "Auto-take", "Toggle automation auto-take.",
-                new[] { new ControlParam("on", b, true) }),
             new("automation.autoAssignInputs.set", "Auto-assign inputs", "Toggle auto-assigning roster participants to Show Inputs.",
                 new[] { new ControlParam("on", b, true) }),
             new("automation.lowerThirds.set", "Auto lower-thirds", "Toggle automation lower-thirds.",

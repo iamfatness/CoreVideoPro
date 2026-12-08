@@ -27,6 +27,7 @@ public interface IMediaCoreBridge : IAsyncDisposable
     event Action<ProgramSharedTexture>? PreviewSharedTextureReceived;
     event Action<ParticipantSharedTexture>? ParticipantSharedTextureReceived;
     event Action<MultiviewSharedTexture>? MultiviewSharedTextureReceived;
+    event Action<GraphicsKeyPreviewSharedTexture>? GraphicsKeyPreviewSharedTextureReceived;
 
     // --- state ---
     NativeMediaCoreProfile? Profile { get; }
@@ -99,4 +100,11 @@ public interface IMediaCoreBridge : IAsyncDisposable
     Task RemoveBrowserSourceAsync(string browserId, CancellationToken cancellationToken = default);
 
     Task ReloadBrowserSourceAsync(string browserId, CancellationToken cancellationToken = default);
+
+    // --- graphics row thumbnails (P2 Task 12) ---
+    /// <summary>The PNGs of up to 16 ready row-thumbnail keys (<c>graphics-template-thumbnail-fetch</c>). The core answers it without
+    /// coreMutex; a bridge with no core transport says so instead of throwing.</summary>
+    Task<NativeGraphicsThumbnailFetchResult> FetchGraphicsThumbnailsAsync(IReadOnlyList<string> keys,
+        CancellationToken cancellationToken = default) =>
+        Task.FromResult(NativeGraphicsThumbnailFetchResult.Refuse("thumbnail-fetch-unavailable"));
 }

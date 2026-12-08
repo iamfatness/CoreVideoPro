@@ -14,27 +14,9 @@ import { getConfigFields, type CvpConfig } from './config.js'
 import { buildFeedbacks, FEEDBACK_FLAGS } from './feedbacks.js'
 import { buildVariables, VARIABLE_FIELDS } from './variables.js'
 import { buildPresets } from './presets.js'
+import { buildGraphicsFeedbacks, buildGraphicsPresets, graphicsFeedbackIds, graphicsSignature } from './graphicsPresets.js'
+import { fetchManifest, invokeAction, type Manifest, type ManifestParam } from './manifest.js'
 import { expandFeedbackFields, isTallyField, variableIdFor, withoutShellScalarFields } from './ohgFields.js'
-
-interface ManifestParam {
-	name: string
-	type: 'string' | 'int' | 'double' | 'bool'
-	required: boolean
-	description?: string
-}
-interface ManifestAction {
-	id: string
-	title: string
-	description: string
-	oscAddress: string
-	params: ManifestParam[]
-}
-interface Manifest {
-	version: number
-	root: string
-	actions: ManifestAction[]
-	feedbackFields: string[]
-}
 
 /** Reuse the same red used for "recording"/"streaming" in feedbacks.ts — the tally lamp color. */
 const OHG_TALLY_COLOR = combineRgb(200, 40, 40)
@@ -48,6 +30,8 @@ class CvpInstance extends InstanceBase<CvpConfig> {
 	// `manifest.feedbackFields`, expanded (`{slot}` -> 1..10) and filtered to `ohg/` fields only.
 	// Empty until the first successful loadManifest(); onStateMessage/checkFeedbacks read it live.
 	private ohgFields: string[] = []
+	// Signature of graphics row/layout ids, names and hotkeys the presets + feedbacks were built from.
+	private graphicsSig = graphicsSignature({})
 
 	async init(config: CvpConfig): Promise<void> {
 		this.config = config
@@ -56,7 +40,7 @@ class CvpInstance extends InstanceBase<CvpConfig> {
 
 		// Static feedbacks/variables are stable (ControlState shape); actions come from the manifest.
 		this.applyDefinitions()
-		this.setPresetDefinitions(buildPresets())
+		this.setPresetDefinitions({ ...buildPresets(), ...buildGraphicsPresets(this.state) })
 
 		await this.loadManifest()
 		this.connectWebSocket()
@@ -94,6 +78,7 @@ class CvpInstance extends InstanceBase<CvpConfig> {
 				callback: () => this.ohgFlag(field),
 			}
 		}
+		Object.assign(feedbacks, buildGraphicsFeedbacks(this.state, () => this.state))
 		this.setFeedbackDefinitions(feedbacks)
 	}
 
@@ -127,11 +112,9 @@ class CvpInstance extends InstanceBase<CvpConfig> {
 
 	private async loadManifest(): Promise<void> {
 		try {
-			const res = await fetch(`${this.baseUrl()}/manifest`, { headers: this.headers() })
-			if (!res.ok) throw new Error(`HTTP ${res.status}`)
-			const manifest = (await res.json()) as Manifest
+			const manifest = await fetchManifest(this.baseUrl(), this.headers())
 			this.setActionDefinitions(this.buildActions(manifest))
-			this.ohgFields = withoutShellScalarFields(expandFeedbackFields(manifest.feedbackFields ?? []))
+			this.ohgFields = withoutShellScalarFields(expandFeedbackFields(manifest.feedbackFields))
 			this.applyDefinitions()
 		} catch (err) {
 			this.log('warn', `Could not load manifest: ${String(err)}`)
@@ -186,11 +169,7 @@ class CvpInstance extends InstanceBase<CvpConfig> {
 
 	private async invoke(action: string, args: unknown[]): Promise<void> {
 		try {
-			const res = await fetch(`${this.baseUrl()}/invoke`, {
-				method: 'POST',
-				headers: this.headers(),
-				body: JSON.stringify({ action, args }),
-			})
+			const res = await invokeAction(this.baseUrl(), this.headers(), action, args)
 			if (!res.ok) {
 				const body = await res.text().catch(() => '')
 				this.log('warn', `Action ${action} failed: HTTP ${res.status} ${body}`)
@@ -248,6 +227,14 @@ class CvpInstance extends InstanceBase<CvpConfig> {
 		}
 		this.state = next
 
+		// Rebuild per-row graphics presets and feedbacks only when ids, names or hotkeys change.
+		const sig = graphicsSignature(next)
+		if (sig !== this.graphicsSig) {
+			this.graphicsSig = sig
+			this.applyDefinitions()
+			this.setPresetDefinitions({ ...buildPresets(), ...buildGraphicsPresets(next) })
+		}
+
 		// Publish string/number state as Companion variables.
 		const values: Record<string, string | number | boolean> = {}
 		for (const field of VARIABLE_FIELDS) {
@@ -275,7 +262,7 @@ class CvpInstance extends InstanceBase<CvpConfig> {
 
 		// Re-evaluate the boolean feedbacks that light buttons.
 		const ohgTallyIds = this.ohgFields.filter(isTallyField).map(variableIdFor)
-		this.checkFeedbacks(...FEEDBACK_FLAGS.map((f) => f.id), ...ohgTallyIds)
+		this.checkFeedbacks(...FEEDBACK_FLAGS.map((f) => f.id), ...ohgTallyIds, ...graphicsFeedbackIds(next))
 	}
 
 	/** Read a boolean state field for a feedback (used by feedbacks.ts). */

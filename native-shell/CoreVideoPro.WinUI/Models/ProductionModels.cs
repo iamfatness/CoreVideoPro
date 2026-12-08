@@ -50,6 +50,8 @@ public sealed class Participant
     public bool IsActiveSpeaker { get; init; }
     public bool IsMuted { get; init; }
     public bool IsScreenSharing { get; init; }
+    /// <summary>The CoreVideo user's own Zoom video (the SDK's <c>is_me</c>): its self-view never gets a tile name.</summary>
+    public bool IsMe { get; init; }
     public FeedHealth Health { get; init; }
 
     public string RoleBadge => Role switch
@@ -198,7 +200,8 @@ public enum StudioTab
     Audio,
     Media,
     Automation,
-    OhgShow
+    OhgShow,
+    Comms
 }
 
 // C5a: one slot in the selected channel's visible insert rack. Built-ins run

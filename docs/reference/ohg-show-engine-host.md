@@ -121,6 +121,16 @@ WinUI.Tests, not ShowEngine.Tests, because ShowEngine cannot reference WinUI.) O
 `node scripts/validate-show-engine.mjs --base http://127.0.0.1:8011` against a running app;
 its judgement logic is unit-tested offline by `npm run test:show-engine-drill-judge`.
 
+**Q&A question and Headline are rail rows (P1 Task 12).** `setQuestion(question|null, visible)` and `setHeadline({text, visible})`
+carry DATA plus the operator's explicit request. `overlays.question` stays as data while hidden; `overlays.questionVisible` /
+`headlineVisible` are set ONLY by `ohg.gfx.*.in/out` and are never derived from whether data exists (fix round 1: deriving it made a
+Mukana gap read as hide-then-show and air an unapproved question). **At the host both commands are data only**: `OhgHostAdapter`
+forwards changed text (`IOhgHostFacade.OfferFeedData`) and has no show/hide path and no visibility state. The four `ohg.gfx.*.in/out`
+ids are intercepted by `StudioControlSurface` and run against the rows' real state (`GraphicsPlayoutService.FeedActionAsync`), then
+forwarded to the engine so its flag tracks. Any future engine automation that should change visibility must arrive as such an action,
+never as a level flag. Nothing on the host path writes `CaptionText` any more. Row behaviour (approval queue, Update rule):
+[graphics-playout.md](graphics-playout.md).
+
 **Three gotchas learned the hard way:**
 
 - **Every supervisor event is guarded by generation, and a dead child is drained to EOF.** A
@@ -140,3 +150,12 @@ its judgement logic is unit-tested offline by `npm run test:show-engine-drill-ju
   may only change a scene layer's source on an operator gesture — a ComboBox list
   refresh that lands on the blank placeholder is ignored (`LayerSourceSelectionPolicy`,
   log `by=operator` / `by=refresh-ignored`).
+
+## `setNameplates` writes the name and the title (P4 Task 10, ruling 11)
+
+`setNameplates` writes each plate's `name` to the Show Input's Sources name (as before) **and** its `location` to the
+Sources secondary line (the title) through `IOhgHostFacade.SetInputTitle` (blank clears it). The Tile names row then draws
+both: name, and the location as the title. There is no special path: a plate already on air takes the new text only
+through Update, like every other Sources edit, and an undrawn plate takes it at once (`whileUndrawn`). The old "location
+line not applied" status (`NameplateLocationNote`, #767) is gone. The engine side is unchanged; the conformance goldens
+(`OhgConformanceGoldens`) now record `SetInputTitle` after each `SetInputDisplayName`.

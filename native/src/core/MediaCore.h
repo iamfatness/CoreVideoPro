@@ -1,8 +1,12 @@
 #pragma once
+#include "core/ProgramBlackout.h"
+#include "core/ColourSample.h"
 #include "core/ResourceEventStaging.h"
 #include "graphics/GraphicsInstances.h"
 
 #include "core/SourcePreviewDemand.h"
+#include "modules/GraphicsKeyPreview.h"
+#include "core/SourceSheetPlan.h"
 #include "compositor/TilesMembership.h"
 #include "compositor/TilesHoldEpisodeLog.h"
 #include "compositor/TilesPlanAnimation.h"
@@ -15,6 +19,7 @@
 #include "core/RenderWorkDistribution.h"
 #include "core/OutputLifecyclePolicy.h"
 #include "core/FollowSpeakerHold.h"
+#include "core/ScreenShareHold.h"
 #include "core/SpeakerFloor.h"
 #include "core/RouteSourcePolicy.h"
 #include "core/RenderedProgramSources.h"
@@ -112,6 +117,28 @@ class MediaCore {
  public:
   using SnapshotDeferrer = std::function<rpc::Json(std::unique_ptr<CoreStateCapture>, SnapshotProjection)>;
   void setSnapshotDeferrer(SnapshotDeferrer deferrer) { snapshotDeferrer_ = std::move(deferrer); }
+  // Production startup only (main.cpp): the built-in style packs under
+  // graphicsPacksDirectory() join the graphics catalog (slice 11).
+  bool loadBuiltInGraphicsPacks(const std::string& dir) { return graphicsInstances_.loadBuiltInPacks(dir); }
+  // Row thumbnail pixels for graphics-template-thumbnail-fetch (P2 Task 12).
+  // Called WITHOUT coreMutex by the RPC loop: it reads only the thumbnail
+  // cache under that cache's own lock (graphicsInstances_ lives as long as
+  // the core), so a cosmetic fetch never queues for the core lock.
+  std::vector<graphics::GraphicsInstanceThumbnails::Fetched> graphicsThumbnailsUnlocked(const std::vector<std::string>& keys) const {
+    return graphicsInstances_.fetchThumbnails(keys);
+  }
+  // Finish task F.0: full template catalog rows for graphics-template-catalog-fetch.
+  // Called WITHOUT coreMutex by the RPC loop: it reads only the registry's
+  // published lease (an atomic load), so the fetch never queues for the core lock.
+  graphics::GraphicsTemplateRegistry::CatalogFetch graphicsTemplateCatalogUnlocked(
+      const std::vector<std::pair<std::string, int>>& keys) const {
+    return graphicsInstances_.fetchTemplateCatalog(keys);
+  }
+  // The handshake opt-in ("graphicsCatalog":"fetch"): snapshots carry the
+  // catalog summary and templatesRevision instead of the full rows. Under coreMutex.
+  void setGraphicsTemplateCatalogByFetch(bool byFetch, bool defaultVersionOne = false) {
+    graphicsInstances_.setTemplateCatalogByFetch(byFetch, defaultVersionOne);
+  }
   explicit MediaCore(modules::ModuleSet modules = modules::createDefaultModules());
   // Clears the compositor's vcam sink before members are destroyed (see the
   // definition — the publisher outlives nothing without it).
@@ -175,6 +202,9 @@ class MediaCore {
   // engine read made without coreMutex. nullopt = no engine (stub snapshot
   // reads coreMutex state: use zoomSnapshot()).
   [[nodiscard]] std::optional<rpc::Json> zoomEngineSnapshotUnlocked() const;
+  // Comms (Zoom talkback): one comms-* request, answered without coreMutex
+  // (the engine runtime takes only its own mutex). {"ok":bool,"error"?}.
+  [[nodiscard]] rpc::Json zoomCommsCommandUnlocked(const std::string& type, const rpc::Json& payload);
   // The stub (no engine) spine half; coreMutex state.
   [[nodiscard]] rpc::Json syncStubZoomSpine(const rpc::Json& payload, double elapsedMs);
   [[nodiscard]] std::vector<rpc::Json> drainZoomVideoFrameEvents();
@@ -190,8 +220,22 @@ class MediaCore {
   [[nodiscard]] std::vector<rpc::Json> drainGradePreviewEvents() { return captureGradePreviewEvents().assemble(); }
   [[nodiscard]] std::vector<rpc::Json> drainResourceEvents() { return pendingResourceEvents_.drain(); }
   [[nodiscard]] rpc::Json applySourceGrade(const rpc::Json& command);
+  // G0: {present, sourceEpoch, revision} from the last render tick (SourceGradeState::query).
+  [[nodiscard]] rpc::Json querySourceGrade(const std::string& sourceId) const;
   bool configureSourcePreviewDemand(const rpc::Json& command);
+  // Studio key preview lease (set-graphics-key-preview-demand {leaseMs}).
+  // False for a missing, non-numeric, negative or non-finite leaseMs;
+  // otherwise renews (capped at 3000 ms) or, for 0, releases at once and
+  // reports the lease actually granted in `grantedMs`.
+  bool configureGraphicsKeyPreviewDemand(const rpc::Json& command, int64_t* grantedMs = nullptr);
+  // "off" | "starting" | "live" | "unsupported" (snapshot graphicsKeyPreview.state).
+  [[nodiscard]] const char* graphicsKeyPreviewStateName() const;
   bool configureGradePreview(const rpc::Json& command, bool* overloaded = nullptr);
+  // Publishes an in-flight Designer revision that settled on the worker
+  // (GradePreviewController::observe), then admits the waiting draft
+  // (promote). Called under coreMutex off the render thread by the RPC
+  // resource pump; returns how many drafts were admitted.
+  size_t promoteGradePreviews();
   [[nodiscard]] std::vector<rpc::Json> drainMultiviewSharedTextureEvents();
   [[nodiscard]] std::vector<rpc::Json> drainPreviewSharedTextureEvents();
   [[nodiscard]] rpc::Json applyCommand(const rpc::Json& command);
@@ -332,6 +376,11 @@ class MediaCore {
   // after a worker completes an iteration, so a blocking GPU/DSP/output call
   // leaves an increasing progress age instead of a stale "live" boolean.
   void reportRenderWorkerStarted();
+  // Render thread, ONCE, before its clock starts and WITHOUT coreMutex: builds
+  // the compositor's GPU pipeline (ICompositor::warmUp) so its cold-start shader
+  // compile is never a coreMutex hold. Touches only the compositor, whose
+  // pipeline build is internally synchronized, and nothing else in MediaCore.
+  void warmUpRenderUnlocked();
   void reportRenderWorkerProgress(int64_t completedSlots, int64_t skippedSlots,
                                   int64_t deadlineMisses, int64_t maximumLatenessNs,
                                   int64_t lockWaitNs, int64_t workNs, int64_t drainNs);
@@ -343,6 +392,9 @@ class MediaCore {
   // carries no scheduling lateness, so the stream clock anchors on it (#538 S8).
   void setAudioTickScheduled100ns(int64_t scheduled100ns) {
     audioTickScheduled100ns_.store(scheduled100ns, std::memory_order_relaxed);
+  }
+  void stopProgramDelivery() {
+    if (modules_.compositor) modules_.compositor->stopProgramDelivery();
   }
   void reportVideoOutputWorkerStarted();
   void reportVideoOutputWorkerProgress(int64_t workNs);
@@ -377,6 +429,12 @@ class MediaCore {
   void setStillImageDecoderForTest(std::unique_ptr<modules::IStillImageDecoder> decoder,
                                    size_t cacheBudgetBytes = modules::StillMediaFrameCache::kDefaultCacheBudgetBytes);
   [[nodiscard]] modules::StillMediaFrameCache* stillMediaCacheForTest() { return stillMediaCache_.get(); }
+  // Test seam: replace the OS virtual-camera publisher (the Windows MF camera +
+  // SHM slot, or the macOS CMIO sink) with a test double, so a unit test that
+  // enables the camera never opens the real device a live CoreVideo serves.
+  // Call before sync-virtual-camera. Same rules as setStillImageDecoderForTest:
+  // no env var, command or wire field reaches it; only native/tests/ call it.
+  void setVirtualCameraPublisherForTest(std::unique_ptr<modules::IVirtualCameraPublisher> publisher);
   [[nodiscard]] modules::ZoomEngineRuntime* zoomEngineRuntimeForTest() { return zoomEngineRuntime_.get(); }
 
   // Test seam (#535 slice 0): register an ISource with the core's SourceBus.
@@ -484,6 +542,11 @@ class MediaCore {
   // discarding a full session snapshot per command repeatedly takes module locks.
   void applyCommandMutation(const rpc::Json& command);
   void loadSceneGraph(const rpc::Json& command);
+  // Scene ties (P3): reports the on-air Program scene to the graphics funnel.
+  // During a cold-media hold the outgoing scene is still on air (unsettled).
+  // Called at the end of loadSceneGraph and on the render tick after the
+  // cold-media release, both under the core lock; a repeated id is a no-op.
+  void syncGraphicsProgramScene();
   void setParticipantTransform(const rpc::Json& command);
   void setOverlayAsset(const rpc::Json& command);
   void setColorGrade(const rpc::Json& command);
@@ -529,6 +592,7 @@ class MediaCore {
   // `capture:<id>`), for the snapshot `isoSourceIds` mirror.
   void syncParticipantAudioMix(const rpc::Json& command);
   void syncVirtualCamera(const rpc::Json& command);
+  void installCompositorVcamSink();
   void syncAudioMonitor(const rpc::Json& command);
   void setAudioMonitorControl(const rpc::Json& command);
   // VST host P1 (docs/vst-host-spec.md): operator-initiated plugin discovery.
@@ -601,6 +665,11 @@ class MediaCore {
   // #1037: the multiview/monitor tally speaker. Engine: the tick's pre-read
   // (never a full snapshot under coreMutex). Stub: unchanged.
   [[nodiscard]] std::string tallySpeakerId() const;
+  // C03: any Program route with mode "screen-share" (ScreenShareHold rule 2).
+  [[nodiscard]] bool programHasShareRoute() const;
+  // C03: the scene a Take transition is still showing as OUTGOING (a fade, dip
+  // or wipe in progress, or a cut waiting on cold media), "" when none.
+  [[nodiscard]] std::string transitionOutgoingSceneId() const;
   void enqueueProgramFramePreviewEvent();
   void enqueueProgramSharedTextureEvent();
   void enqueueParticipantSharedTextureEvents();
@@ -614,6 +683,7 @@ class MediaCore {
   // present. The handle is tiny (like the program one) so it is emitted every
   // render to drive the preview GPU present at the full render rate.
   void enqueuePreviewSharedTextureEvent();
+  void enqueueGraphicsKeyPreviewSharedTextureEvent();
   void updateProgramLoudnessMeter(const std::vector<float>& interleaved, int channels, int sampleRate);
   [[nodiscard]] rpc::Json captureDevicesState() const;
   [[nodiscard]] rpc::Json zoomReadinessState() const;
@@ -679,6 +749,9 @@ class MediaCore {
   // current activeSpeakerId. Reuses the same source-id conventions as the
   // program plan so resolveLayers/frameForParticipant match the same frames.
   [[nodiscard]] modules::CompositorRenderPlan buildMultiviewRenderPlan(const std::vector<modules::VideoFrame>& videoFrames) const;
+  // Sources Phase 2 (S6): the source sheet plan for this tick's frames (cell N = slot N+1),
+  // annotated with bus health, dropout held (a monitoring surface), per-source grades on.
+  [[nodiscard]] modules::CompositorRenderPlan buildSourceSheetPlan(const std::vector<modules::VideoFrame>& videoFrames) const;
   void submitIsolatedMonitorTick(const modules::CompositorRenderPlan& renderPlan,
       const std::vector<modules::VideoFrame>& videoFrames, int64_t sequence);
   // Builds the per-tile rect list (geometry + role + tally + label) for the
@@ -899,7 +972,9 @@ class MediaCore {
       const TilesLayerState& wall) const;
   // Builds the render plan for the PREVIEW scene from the preview-scene members,
   // mirroring buildCompositorRenderPlan for the program scene.
-  [[nodiscard]] modules::CompositorRenderPlan buildPreviewCompositorRenderPlan(const std::vector<modules::VideoFrame>& videoFrames) const;
+  [[nodiscard]] modules::CompositorRenderPlan buildPreviewCompositorRenderPlan(const std::vector<modules::VideoFrame>& videoFrames,
+      bool rehearsal = false) const;
+  void tickGradeMonitors(const std::vector<modules::VideoFrame>& frames);
   // True when a preview scene with at least one route/overlay/background is set, so
   // the render tick knows to run the (opt-in) third preview composite.
   [[nodiscard]] bool hasPreviewScene() const;
@@ -908,6 +983,7 @@ class MediaCore {
   graphics::GraphicsInstances graphicsInstances_;
   double overlayAnimationClockMs_ = 0.0;
   TakeTransitionState takeTransition_;
+  ProgramBlackout programBlackout_;
   std::string outputProfileId_ = "canvas-1080p60";
   std::string outputResolution_ = "1920x1080";
   int outputWidth_ = 1920;
@@ -972,6 +1048,12 @@ class MediaCore {
   int previewOverlayCount_ = 0;
   modules::CompositorColorGrade previewColorGrade_;
   SourcePreviewDemand sourcePreviewDemand_;
+  // Studio key preview (graphics 1.3.0): the shell's lease, the texture the
+  // compositor last published for it, and the identity of the last fact sent.
+  modules::GraphicsKeyPreviewLease graphicsKeyPreviewLease_;
+  modules::ProgramFrameSharedTexture graphicsKeyPreviewTexture_;
+  uint64_t graphicsKeyPreviewEpoch_ = 0;
+  std::string graphicsKeyPreviewEmittedIdentity_;
   GradePreviewController gradePreviews_;
   SourceGradeState sourceGrades_;
   std::map<std::string, OverlayAssetState> previewOverlayAssets_;
@@ -999,8 +1081,19 @@ class MediaCore {
   std::chrono::steady_clock::time_point lastLoudnessCompute_{};
   modules::ProgramFrame lastProgramFrame_;
   int64_t lastProducedFrameNumber_ = 0;
+  // The compositor's own Program tick as of the last COMPOSITED Program frame (written on
+  // every render(), buffered or not), published as `compositedProgramTick` when the
+  // compositor declares it (ICompositor::providesProgramTick). Unlike lastProgramFrame_
+  // (with the buffer on: the delivered frame, refreshed only when the buffer's peek
+  // succeeds) it is an observation of Program compositing, so a QA judge can bound a
+  // recording by it. Not a delivered-frame identity; distinct from deliverySequence.
+  int64_t compositedProgramTick_ = 0;
+  bool compositorProvidesProgramTick_ = false;
   std::string lastProgramTextureIdentity_;
   RenderedProgramSources renderedProgramSources_;
+  // The same attribution for the Preview plan the core last BUILT for a render (Sources
+  // Phase 2, Task 6): the shell's PVW tally reads it instead of its own Preview routes.
+  RenderedProgramSources renderedPreviewSources_;
   // Whether `programFrame.sceneId` is currently attributed to a delivery, and how
   // long it has been since one advanced. See RenderedSceneAttributionPolicy — the
   // buffered path used to keep asserting the last attribution forever.
@@ -1072,6 +1165,7 @@ class MediaCore {
   // `zoom:<pid>`/`capture:<id>`, back-compat `isoParticipantIds` bare ids). The
   // canonical id + roster display name are resolved at request-build time.
   std::vector<std::string> recordingIsoParticipantIds_;
+  core::IsoDepartureTracker isoDepartureTracker_;
   double recordingStartedAtMs_ = 0;
   int recordingFailureCount_ = 0;
   int recordingRecoveryCount_ = 0;
@@ -1175,6 +1269,13 @@ class MediaCore {
   std::condition_variable videoOutCv_;
   std::mutex videoOutWaitMutex_;
   uint64_t lastVideoOutPublishSeq_ = 0;
+  // Unbuffered video-out only: the publish sequence of the Program frame the
+  // tick last COPIED (read under coreMutex, where the render thread bumps it),
+  // and how many publishes were replaced before the tick took them while an
+  // output was wanted (core::coalescedProgramFrames). Video-out thread writes
+  // the sequence; the counter is read by the snapshot.
+  uint64_t lastVideoOutCopiedPublishSeq_ = 0;
+  std::atomic<uint64_t> videoOutputCoalescedFrames_{0};
   std::shared_ptr<const std::vector<std::uint8_t>> latestProgramNv12_;
   // NDI graphics key: a reusable all-zero key the output worker sends when no
   // fresh graphics readback exists (stale, GraphicsKeyRing). Output worker
@@ -1187,6 +1288,10 @@ class MediaCore {
   // Recently directed speakers for follow-speaker routes, scoped to one meeting
   // (#478 N2). Written only from plan builds, which run under coreMutex.
   mutable FollowSpeakerHold followSpeakerHold_;
+  // C03: the screen-share route binding and the owner's hold-last-picture rule.
+  // Observed once per render tick (bus tap, before any plan); read by every plan
+  // build through bind(sceneId). Under coreMutex. See core/ScreenShareHold.h.
+  ScreenShareHold screenShareHold_;
   // #1037: the last render tick's engine pre-read (coreMutex state). Every
   // roster/speaker consumer on the render tick and the command lane reads it.
   RenderEngineInputs renderEngineInputs_;
@@ -1218,6 +1323,7 @@ class MediaCore {
   void observeZoomGuestAvEpoch();
   // Moves on every stub join/leave, standing in for the engine's speaker epoch.
   std::uint64_t zoomStubEpoch_ = 0;
+  std::uint64_t zoomStubJoinEpoch_ = 0;  // C03: moves on a stub JOIN only
   std::string zoomDisplayName_ = "Guest Producer";
   std::string breakoutRoomId_ = "main";
   std::string breakoutRoomName_ = "Main room";
@@ -1254,6 +1360,7 @@ class MediaCore {
   int64_t audioMonitorQueueDroppedFrames_ = 0;
   std::uint64_t audioMonitorIntentRevision_ = 0;
   int64_t audioMonitorUnderruns_ = 0;  // cumulative device-dry gaps (spec R5)
+  modules::MonitorDeliveryEvidence audioMonitorDeliveryEvidence_;
   bool audioMonitorFeedbackRisk_ = false;  // monitor endpoint == loopback endpoint (spec R6)
   // C7b: latest per-source compressor GR (published from the worker; read by
   // the audioMixSession export under audioOutputMutex_).
@@ -1431,6 +1538,7 @@ class MediaCore {
     int64_t monitorQueueDroppedFrames = 0;
     std::uint64_t monitorIntentRevision = 0;
     int64_t monitorUnderruns = 0;  // cumulative device-dry gaps (spec R5)
+    modules::MonitorDeliveryEvidence monitorDeliveryEvidence;
     bool monitorFeedbackRisk = false;
     // C7b: per-source compressor gain reduction this tick (dB, >0 only).
     std::map<std::string, double> compGainReductionDbBySource;
@@ -1468,6 +1576,9 @@ class MediaCore {
   SnapshotDeferrer snapshotDeferrer_;
   rpc::Json encodedPreview_;
   mutable std::mutex encodedPreviewMutex_;
+  // Eyedropper (graphics styles slice 3): a frozen copy of the Program thumbnail and the last pick.
+  ColourSample colourSample_;
+  void applyColourSample(const rpc::Json& command);
   std::unique_ptr<modules::ProgramFrame> pendingProgramPreviewJob_;
   bool programPreviewPumpActive_ = false;
   mutable AudioObservationStore audioObservations_;
@@ -1526,6 +1637,10 @@ class MediaCore {
     std::string participantId;
     std::string captureDeviceId;
     std::string mediaAssetId;
+    // Additive (Sources Phase 2, Task 5): a media slot's file, so a still that only the
+    // wall shows is decoded. Windows sends neither; empty keeps the route-only behaviour.
+    std::string mediaAssetPath;
+    std::string mediaAssetKind;
     int slot = 0;
     std::string label;
   };
@@ -1535,7 +1650,7 @@ class MediaCore {
   // User-selectable multiviewer configuration (configure-multiviewer command).
   // layoutMode: "grid" | "pgmPvwTop" | "pgmPvwLarge" | "pgmPvwSide".
   std::string multiviewLayoutMode_ = "grid";
-  int multiviewTileCount_ = 10;
+  int multiviewTileCount_ = 16;  // Show Input capacity (owner ruling 2026-11-13)
   bool multiviewShowLabels_ = true;
   bool multiviewShowTally_ = true;
   bool multiviewShowMeters_ = true;
@@ -1568,6 +1683,14 @@ class MediaCore {
   // configured). Their sum is the policy's monitorCycleCostNs.
   int64_t lastMultiviewPassNs_ = 0;
   int64_t lastPreviewPassNs_ = 0;
+  // S6 source sheet (non-isolated compositors, i.e. Metal): published as `sourceSheet`.
+  struct SourceSheetState {
+    bool active = false;
+    modules::ProgramFrameSharedTexture texture;
+    std::vector<SourceSheetCell> cells;
+  };
+  SourceSheetState sourceSheet_;
+  int64_t lastSourceSheetPassNs_ = 0;
   // Published preview identity, held across shed ticks — the same reason as
   // lastMultiviewTexture_ above: the program frame is rebuilt every tick, and a
   // skipped composite must never publish an EMPTY preview handle.

@@ -53,7 +53,9 @@ struct BridgeGenerationPolicy {
 
 final class MediaCoreBridge {
     private let corePath: String
-    private let environmentExtras: [String: String]
+    /// The core's WHOLE environment, built by CoreLaunchEnvironment.coreEnvironment: the bridge
+    /// never adds the shell's inherited environment (a shipped build hands the core an allow-list).
+    private let environment: [String: String]
     // Process identity, framing, pending requests and recovery scheduling all
     // belong to one serial executor. Blocking pipe writes never run on it.
     private let stateQueue = DispatchQueue(label: "us.iamfatness.corevideopro.bridge-state")
@@ -71,9 +73,9 @@ final class MediaCoreBridge {
     var onEvent: ((JSONObject) -> Void)?
     var onStderrLine: ((String) -> Void)?
 
-    init(corePath: String, environmentExtras: [String: String]) {
+    init(corePath: String, environment: [String: String]) {
         self.corePath = corePath
-        self.environmentExtras = environmentExtras
+        self.environment = environment
     }
 
     func start() {
@@ -96,6 +98,40 @@ final class MediaCoreBridge {
         callbackQueue.async {
             for waiter in detached.2 { waiter.finish(with: .failure(BridgeError.processExited)) }
         }
+    }
+
+    /// App-exit stop (T1.8 parity, Windows `StopForAppExit`): close the core's
+    /// stdin so it finalizes and exits on EOF, keep draining its stdout, give it
+    /// `grace` seconds to leave on its own, and only then terminate. A plain
+    /// `stop()` SIGTERMs at once, which truncates any writer still open (the
+    /// MP4 has no moov atom). Returns true when the core exited by itself.
+    @discardableResult
+    func stopForAppExit(grace: TimeInterval) async -> Bool {
+        let detached = stateQueue.sync { () -> (Process?, FileHandle?, [CompletionBox]) in
+            _ = policy.invalidate(stopped: true)
+            let retired = detachChild()
+            let waiters = Array(pending.values)
+            pending.removeAll()
+            return (retired.0, retired.1, waiters)
+        }
+        callbackQueue.async {
+            for waiter in detached.2 { waiter.finish(with: .failure(BridgeError.processExited)) }
+        }
+        guard let proc = detached.0 else { try? detached.1?.close(); return true }
+        proc.terminationHandler = nil
+        // The stdout/stderr handlers stay installed on purpose: they keep the
+        // pipes drained (the stale-token guard drops the data) so the core can
+        // never block on a full pipe while it finalizes.
+        try? detached.1?.close()
+        let deadline = Date().addingTimeInterval(grace)
+        while proc.isRunning, Date() < deadline {
+            try? await Task.sleep(nanoseconds: 20_000_000)
+        }
+        let exitedOnItsOwn = !proc.isRunning
+        (proc.standardOutput as? Pipe)?.fileHandleForReading.readabilityHandler = nil
+        (proc.standardError as? Pipe)?.fileHandleForReading.readabilityHandler = nil
+        if proc.isRunning { proc.terminate() }
+        return exitedOnItsOwn
     }
 
     // stateQueue only.
@@ -131,11 +167,25 @@ final class MediaCoreBridge {
         let token = policy.begin()
         lineBuffer.removeAll(keepingCapacity: true)
         deliver(token) { [weak self] in self?.onStatus?(.launching) }
+        // A shipped shell launches only a core signed by its own team (HelperSignature.swift), by the
+        // resolved path that was verified, holding that file open until the launch. This runs on the
+        // bridge's state queue, never the main thread.
+        var launchPath = corePath
+        var verifiedCore: HelperSignature.Verified?
+        switch HelperSignature.acquire(path: corePath, helperName: "its media core (corevideo-native)") {
+        case .success(let verified):
+            launchPath = verified.resolvedPath
+            verifiedCore = verified
+        case .failure(let refusal):
+            let failureToken = policy.invalidate(stopped: true)
+            deliver(failureToken) { [weak self] in self?.onStatus?(.failed(refusal.sentence)) }
+            return
+        }
+        defer { verifiedCore?.close() }
         let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: corePath)
-        var env = ProcessInfo.processInfo.environment
-        for (key, value) in environmentExtras { env[key] = value }
-        proc.environment = env
+        proc.executableURL = URL(fileURLWithPath: launchPath)
+        proc.environment = environment
+        proc.currentDirectoryURL = URL(fileURLWithPath: CoreLaunchEnvironment.helperWorkingDirectory)
         let stdinPipe = Pipe(), stdoutPipe = Pipe(), stderrPipe = Pipe()
         proc.standardInput = stdinPipe
         proc.standardOutput = stdoutPipe

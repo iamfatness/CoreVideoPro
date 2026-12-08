@@ -940,8 +940,17 @@ public sealed record NativeZoomGuestAvSyncAck
     public long Revision { get; init; }
 }
 
+public sealed record NativeGraphicsKeyPreview
+{
+    public string State { get; init; } = "";
+    public int Width { get; init; }
+    public int Height { get; init; }
+}
+
 public sealed record NativeMediaCoreStateSnapshot
 {
+    public bool? ProgramBlackout { get; init; }
+    public double ProgramBlackoutOpacity { get; init; }
     /// <summary>Latest admitted engine capture observation; absent peers remain unknown.</summary>
     public bool? RawMediaActive { get; init; }
     public AudioOwnerObservation? AudioObservation { get; init; }
@@ -1027,6 +1036,10 @@ public sealed record NativeMediaCoreStateSnapshot
     public IReadOnlyList<string> Warnings { get; init; } = [];
     /// <summary>Deterministic on-device AI director scene recommendation from the native core.</summary>
     public NativeGraphicsState? Graphics { get; init; }
+    /// <summary>The leased Studio key preview's state: unsupported, off, starting or live (W4 Task 4.4).</summary>
+    public NativeGraphicsKeyPreview? GraphicsKeyPreview { get; init; }
+    /// <summary>The eyedropper node (graphics styles slice 3); null from an older core.</summary>
+    public NativeColourSampleState? ColourSample { get; init; }
     public NativeMediaCoreAutoProduction? AutoProduction { get; init; }
     /// <summary>Optional wire field: Zoom meeting state (e.g. in_meeting, idle). Stub until native core publishes it.</summary>
     public string? MeetingState { get; init; }
@@ -1036,6 +1049,8 @@ public sealed record NativeMediaCoreStateSnapshot
     public string? BreakoutRoomId { get; init; }
     /// <summary>Optional wire field: active breakout room label.</summary>
     public string? BreakoutRoomName { get; init; }
+    public NativeScreenShareState? ScreenShare { get; init; }
+    public NativeSpeakerControlState? SpeakerControl { get; init; }
     /// <summary>Live Zoom roster from media-core sync when the engine is connected.</summary>
     public string? ActiveSpeakerId { get; init; }
     public IReadOnlyList<RawParticipantEvent> Participants { get; init; } = [];
@@ -1138,3 +1153,8 @@ public static class NativeMediaCoreProfileValidator
         };
     }
 }
+
+public sealed record NativeScreenShareState(string? LiveFrameKey, string? HeldSceneId, bool Holding);
+
+public sealed record NativeSpeakerControlState(long Serial, string Error, string HeldGuest, string RawSpeaker,
+    string DirectedSpeaker, string Candidate, string LastSpeaker, int SensitivityMs, int HoldMs);

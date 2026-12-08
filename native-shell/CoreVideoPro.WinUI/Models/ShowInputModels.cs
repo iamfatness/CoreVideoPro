@@ -95,6 +95,9 @@ public sealed partial class ShowInputSlot : CommunityToolkit.Mvvm.ComponentModel
     [CommunityToolkit.Mvvm.ComponentModel.ObservableProperty]
     private bool _inShow;
 
+    // This operator rule belongs to the numbered input, even when its source is reassigned.
+    public bool ExcludeFromSpeakerDirector { get; set; }
+
     public string SlotLabel => $"Input {SlotNumber:00}";
 
     public string KindLabel => Kind switch

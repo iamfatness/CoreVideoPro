@@ -9,6 +9,13 @@ reading the frame region and the 128-slot audio ring directly (FNV-1a hashed
 
 Usage:
   python3 scripts/macos-engine-live-test.py <engine-binary> <meeting-id> [passcode]
+  python3 scripts/macos-engine-live-test.py --quit-smoke <engine-binary>
+
+--quit-smoke joins NOTHING and never inits the SDK: it starts the engine,
+waits for "ready", sends quit, and asserts exit code 0 within 5 s. Then it does
+the same with the socket closed instead of quit (the core-died case), with
+SIGTERM alone, and with the socket closed then SIGTERM at once — the core's
+real shutdown sequence (terminate() closes IPC and sends no quit).
 
 The Zoom SDK meeting UI will appear (the engine is a Regular-activation app).
 If raw recording permission is prompted in the host's Zoom client, click Allow.
@@ -22,6 +29,99 @@ import subprocess
 import sys
 import time
 from multiprocessing import shared_memory
+
+
+def quit_smoke(engine: str) -> int:
+    """No-meeting quit: every way the engine is told to stop exits 0 in 5 s."""
+
+    def one(label: str, how: str, closed_stdio: bool = False) -> bool:
+        token = f"quitsmoke{how}{int(time.time() * 1000) % 100000}"
+        p2e_path = f"/tmp/ZoomObsPlugin_{token}_P2E.sock"
+        e2p_path = f"/tmp/ZoomObsPlugin_{token}_E2P.sock"
+        # closed_stdio: stdout/stderr are pipes whose reader is gone by the
+        # time the engine quits, as when the core dies (the engine inherits
+        # the core's stdio). A write to them must not SIGPIPE the engine.
+        stdio = subprocess.PIPE if closed_stdio else subprocess.DEVNULL
+        eng = subprocess.Popen([engine, "--ipc-token", token],
+                               stdout=stdio, stderr=stdio)
+        socks = []
+        try:
+            for path in (p2e_path, e2p_path):
+                for _ in range(100):
+                    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                    try:
+                        s.connect(path)
+                        socks.append(s)
+                        break
+                    except OSError:
+                        s.close()
+                        time.sleep(0.05)
+                else:
+                    print(f"FAIL [{label}]: could not connect {path}")
+                    return False
+            to_engine, from_engine = socks
+            from_engine.settimeout(5.0)
+            got = b""
+            deadline = time.time() + 5.0
+            while b'"ready"' not in got and time.time() < deadline:
+                try:
+                    chunk = from_engine.recv(4096)
+                except socket.timeout:
+                    break
+                if not chunk:
+                    break
+                got += chunk
+            if b'"ready"' not in got:
+                print(f"FAIL [{label}]: no ready line")
+                return False
+            if closed_stdio:
+                eng.stdout.close()
+                eng.stderr.close()
+            t0 = time.time()
+            if how == "quit":
+                to_engine.sendall(b'{"cmd":"quit"}\n')
+            elif how == "eof":
+                to_engine.close()
+                from_engine.close()
+            elif how == "sigterm":
+                eng.send_signal(signal.SIGTERM)
+            elif how == "eof+sigterm":
+                # The core's real shutdown: terminate() closes IPC (no quit is
+                # sent), then stop() SIGTERMs immediately.
+                to_engine.close()
+                from_engine.close()
+                eng.send_signal(signal.SIGTERM)
+            try:
+                rc = eng.wait(timeout=5.0)
+            except subprocess.TimeoutExpired:
+                print(f"FAIL [{label}]: still running 5 s after {how}")
+                return False
+            dt = time.time() - t0
+            ok = rc == 0
+            print(f"{'PASS' if ok else 'FAIL'} [{label}]: rc={rc} in {dt:.2f}s")
+            return ok
+        finally:
+            for s in socks:
+                try:
+                    s.close()
+                except OSError:
+                    pass
+            if eng.poll() is None:
+                eng.kill()
+                eng.wait()
+
+    results = [one("quit, no meeting", "quit"),
+               one("socket EOF, no meeting", "eof"),
+               one("SIGTERM, no meeting", "sigterm"),
+               one("EOF then immediate SIGTERM (core shutdown), no meeting",
+                   "eof+sigterm"),
+               one("EOF then SIGTERM, stdout/stderr pipes already closed",
+                   "eof+sigterm", closed_stdio=True)]
+    return 0 if all(results) else 1
+
+
+if len(sys.argv) >= 3 and sys.argv[1] == "--quit-smoke":
+    sys.exit(quit_smoke(sys.argv[2]))
 
 if len(sys.argv) < 3:
     print(__doc__)

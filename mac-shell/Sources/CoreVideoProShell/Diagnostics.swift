@@ -17,8 +17,8 @@
 //     every byte it produced and re-checks it. File PATHS are not secrets and
 //     are emitted verbatim — they carry most of the diagnostic value.
 //
-// Local export only. There is deliberately no uploader and no telemetry here:
-// nothing in this file sends a byte off the machine.
+// Local export only: nothing in this file sends a byte off the machine. Uploads live in
+// Telemetry*.swift and CrashReport*.swift and need consent (and a configured key).
 
 import AppKit
 import Foundation
@@ -86,13 +86,19 @@ enum Redactor {
         Rule("\"([A-Za-z0-9_-]*(?:key|token|passphrase|password|passcode|secret|pwd|zak|jwt))\"\\s*:\\s*\"[^\"]*\"",
              "\"$1\":\"" + placeholder + "\""),
         // someKey=value / someKey: value in log lines.
-        Rule("([A-Za-z0-9_-]*(?:key|token|passphrase|password|passcode|secret|pwd|zak|jwt)\\s*[:=]\\s*)[^&\\s\"',;}\\]]+",
+        // The lookbehind starts a match only at the start of a run: without it
+        // every position rescans the rest, and one long line hangs the export.
+        Rule("(?<![A-Za-z0-9_-])([A-Za-z0-9_-]*(?:key|token|passphrase|password|passcode|secret|pwd|zak|jwt)\\s*[:=]\\s*)[^&\\s\"',;}\\]]+",
              "$1" + placeholder),
         // Authorization headers.
         Rule("\\bBearer\\s+[A-Za-z0-9\\-_.=+/]+", "Bearer " + placeholder, []),
         // JWT-shaped blobs (Zoom ZAKs and sdkJwts arrive in this shape).
-        Rule("\\beyJ[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}(?:\\.[A-Za-z0-9_-]*)?",
-             placeholder, []),
+        // Linear form of \beyJ…: from the start of a run, commit (atomically)
+        // to its first "eyJ". Later ones end at the same place, so if the first
+        // fails they all would; trying each was quadratic ("eyJ-eyJ-…").
+        Rule("(?<![A-Za-z0-9_-])((?>[A-Za-z0-9_-]*?\\b(?=eyJ[A-Za-z0-9_-]{8})))"
+             + "eyJ[A-Za-z0-9_-]{8,}+\\.[A-Za-z0-9_-]{8,}+(?:\\.[A-Za-z0-9_-]*+)?",
+             "$1" + placeholder, []),
         // Catch-all for opaque high-entropy tokens: a >=28 char run of
         // [A-Za-z0-9_-] carrying lower AND upper AND digits. The lookbehind
         // excludes runs preceded by / or . so FILE PATHS are never touched, and
@@ -102,57 +108,244 @@ enum Redactor {
              placeholder, []),
     ]
 
-    /// Scrubs one string: known literals first (layer 3), then value patterns.
-    static func scrub(_ text: String, literals: [String] = []) -> String {
-        var result = text
-        // Layer 3 — KNOWN LITERALS. The shell holds the operator's live stream
-        // key and meeting passcode in memory; an identity match cannot be fooled
-        // by a shape the pattern rules did not anticipate.
-        for literal in literals where literal.count >= 4 {
-            result = result.replacingOccurrences(of: literal, with: placeholder)
+    /// Scrubs one string by known literals (layer 3) and value patterns.
+    /// `floor` (default: `literals`) is replayed on its own; see below.
+    static func scrub(_ text: String, literals: [String] = [], floor: [String]? = nil) -> String {
+        scrub(text, known: LiteralScrubber(literals, floor: floor))
+    }
+
+    /// `alsoRemove`: UTF-16 ranges of `text` already known to hold a secret.
+    private static func scrub(_ text: String, known: LiteralScrubber,
+                              alsoRemove: [Range<Int>] = []) -> String {
+        // Layer 3 — KNOWN LITERALS (SupportBundleSecrets): an identity match,
+        // raw or escaped, cannot be fooled by a shape the pattern rules did not
+        // anticipate.
+        let spans = known.spans(text)
+        if spans.isEmpty && alsoRemove.isEmpty { return applyRules(text) }
+        // NO LAYER FEEDS ANOTHER'S BLIND SPOT. A literal replaced first can
+        // remove the "://" or "key=" a rule needs (leaving an unheld secret),
+        // and a rule run first can cut a literal in half. So the characters
+        // removed are the UNION of what is removed from three versions of the
+        // original, each then run through the rules (the third also removes
+        // every literal occurrence itself):
+        //   - FLOOR: the floor list replaced in order. This is exactly what the
+        //     bundle did before this layer grew, so whatever it removed stays
+        //     removed, whatever the other views do. Do not "simplify" it away.
+        //   - UNTOUCHED: a longer literal list cannot take a rule's anchor.
+        //   - EVERY SPELLING REMOVED: a rule that an escaped secret's "/",
+        //     space or quote had stopped can now reach its neighbour.
+        let original = Array(text.utf16)
+        var dead = [Bool](repeating: false, count: original.count)
+        var floor = Tracked(original)
+        for value in known.floor { floor.replace(value) }
+        // Marked here only, not taken out of the text a view's rules read.
+        for range in alsoRemove { for index in range { dead[index] = true } }
+        let untouched = Tracked(original)
+        var unspelled = Tracked(original)
+        unspelled.remove(spans)
+        for var view in [floor, untouched, unspelled] {
+            guard applyRules(&view) else { return placeholder }
+            let survivors = view.survivors(of: original.count)
+            for index in dead.indices where !survivors[index] { dead[index] = true }
         }
-        guard !result.isEmpty else { return result }
+        var removed: [Range<Int>] = []
+        for index in dead.indices where dead[index] {
+            if let last = removed.last, last.upperBound == index {
+                removed[removed.count - 1] = last.lowerBound..<(index + 1)
+            } else {
+                removed.append(index..<(index + 1))
+            }
+        }
+        return LiteralScrubber.replacing(removed, in: text)
+    }
+
+    /// Every match of `rule`, or nil when the matcher GAVE UP. ICU does that on
+    /// some very long runs and `stringByReplacingMatches` then returns quietly
+    /// with the rest unfiltered; the caller drops the whole string instead.
+    private static func matches(_ rule: Rule, in text: NSString) -> [NSTextCheckingResult]? {
+        var found: [NSTextCheckingResult] = []
+        var gaveUp = false
+        rule.regex.enumerateMatches(in: text as String, options: [.reportCompletion],
+                                    range: NSRange(location: 0, length: text.length)) { match, flags, _ in
+            if flags.contains(.internalError) { gaveUp = true }
+            if let match { found.append(match) }
+        }
+        return gaveUp ? nil : found
+    }
+
+    private static func applyRules(_ text: String) -> String {
+        var result = text
         for rule in rules {
-            let range = NSRange(result.startIndex..., in: result)
-            result = rule.regex.stringByReplacingMatches(
-                in: result, options: [], range: range, withTemplate: rule.template)
+            let source = result as NSString
+            guard let found = matches(rule, in: source) else { return placeholder }
+            if found.isEmpty { continue }
+            var out = ""
+            var copied = 0
+            for match in found {
+                out += source.substring(with: NSRange(location: copied, length: match.range.location - copied))
+                out += rule.regex.replacementString(for: match, in: result, offset: 0, template: rule.template)
+                copied = NSMaxRange(match.range)
+            }
+            result = out + source.substring(from: copied)
         }
         return result
     }
 
+    /// Text being redacted that remembers which characters of the original are
+    /// still in it (UTF-16 units; `origin` is -1 for inserted text).
+    private struct Tracked {
+        var units: [UInt16]
+        var origin: [Int]
+
+        init(_ original: [UInt16]) {
+            units = original
+            origin = Array(original.indices)
+        }
+
+        var string: String { String(decoding: units, as: UTF16.self) }
+
+        func survivors(of count: Int) -> [Bool] {
+            var alive = [Bool](repeating: false, count: count)
+            for index in origin where index >= 0 { alive[index] = true }
+            return alive
+        }
+
+        /// Replaces each (range, new units, their origins), in ascending order.
+        mutating func splice(_ edits: [(NSRange, [UInt16], [Int])]) {
+            if edits.isEmpty { return }
+            var newUnits: [UInt16] = []
+            var newOrigin: [Int] = []
+            var copied = 0
+            for (range, with, from) in edits {
+                newUnits += units[copied..<range.location]
+                newOrigin += origin[copied..<range.location]
+                newUnits += with
+                newOrigin += from
+                copied = NSMaxRange(range)
+            }
+            newUnits += units[copied...]
+            newOrigin += origin[copied...]
+            units = newUnits
+            origin = newOrigin
+        }
+
+        /// `replacingOccurrences(of:with: placeholder)`, tracked.
+        mutating func replace(_ value: String) {
+            remove(LiteralScrubber.occurrences(of: value, in: string as NSString)
+                .map { $0.location..<NSMaxRange($0) })
+        }
+
+        mutating func remove(_ spans: [Range<Int>]) {
+            let inserted = Array(Redactor.placeholder.utf16)
+            let none = [Int](repeating: -1, count: inserted.count)
+            splice(spans.map { (NSRange(location: $0.lowerBound, length: $0.count), inserted, none) })
+        }
+    }
+
+    /// The rules, tracked. False when the matcher gave up.
+    private static func applyRules(_ text: inout Tracked) -> Bool {
+        // A noncharacter standing for the placeholder, so the common prefix and
+        // suffix of a match and its replacement can never reach into a secret.
+        let mark: UInt16 = 0xFFFF
+        let inserted = Array(placeholder.utf16)
+        for rule in rules {
+            let current = text.string
+            guard let found = matches(rule, in: current as NSString) else { return false }
+            let template = rule.template.replacingOccurrences(of: placeholder, with: "\u{FFFF}")
+            var edits: [(NSRange, [UInt16], [Int])] = []
+            for match in found {
+                let new = Array(rule.regex.replacementString(for: match, in: current, offset: 0,
+                                                             template: template).utf16)
+                let low = match.range.location
+                let length = match.range.length
+                var prefix = 0
+                while prefix < min(length, new.count), text.units[low + prefix] == new[prefix] { prefix += 1 }
+                var suffix = 0
+                while suffix < min(length, new.count) - prefix,
+                      text.units[low + length - 1 - suffix] == new[new.count - 1 - suffix] { suffix += 1 }
+                var units: [UInt16] = []
+                var origin: [Int] = []
+                for unit in new[prefix..<(new.count - suffix)] {
+                    let add = unit == mark ? inserted : [unit]
+                    units += add
+                    origin += [Int](repeating: -1, count: add.count)
+                }
+                edits.append((NSRange(location: low + prefix, length: length - prefix - suffix), units, origin))
+            }
+            text.splice(edits)
+        }
+        return true
+    }
+
     /// Walks a decoded JSON tree, blanking secret-named keys and scrubbing every
-    /// surviving string. The KEY is kept (so a reader can see the field existed)
-    /// — only the value is replaced.
-    static func redact(_ value: Any, literals: [String] = []) -> Any {
+    /// surviving string, keys included. A secret-NAMED key keeps its name (so a
+    /// reader can see the field existed) — only the value is replaced.
+    static func redact(_ value: Any, literals: [String] = [], floor: [String]? = nil) -> Any {
+        redact(value, known: LiteralScrubber(literals, floor: floor))
+    }
+
+    private static func redact(_ value: Any, known: LiteralScrubber) -> Any {
         if let object = value as? [String: Any] {
             var result: [String: Any] = [:]
-            for (key, child) in object {
+            // Sorted, so two keys that scrub to the same text are numbered the
+            // same way every time instead of one overwriting the other.
+            for (key, child) in object.sorted(by: { $0.key < $1.key }) {
+                // A key is filtered exactly as a value is: an id used as a key
+                // can quote a secret nobody told the shell about.
+                let cleanKey = scrub(key, known: known)
+                var name = cleanKey
+                var copy = 2
+                while result[name] != nil {
+                    name = "\(cleanKey) (\(copy))"
+                    copy += 1
+                }
                 if isSecretKey(key) {
                     // Preserve presence/absence: "was a key configured at all"
                     // is the question the operator actually needs answered.
                     if let text = child as? String {
-                        result[key] = text.isEmpty ? "absent" : "present-" + placeholder
+                        result[name] = text.isEmpty ? "absent" : "present-" + placeholder
                     } else {
-                        result[key] = placeholder
+                        result[name] = placeholder
                     }
                     continue
                 }
-                result[key] = redact(child, literals: literals)
+                result[name] = redact(child, known: known)
             }
             return result
         }
         if let array = value as? [Any] {
-            return array.map { redact($0, literals: literals) }
+            return array.map { redact($0, known: known) }
         }
         if let text = value as? String {
-            return scrub(text, literals: literals)
+            return scrub(text, known: known)
         }
         return value
     }
 
-    static func redactLines(_ text: String, literals: [String] = []) -> String {
-        text.split(separator: "\n", omittingEmptySubsequences: false)
-            .map { scrub(String($0), literals: literals) }
+    static func redactLines(_ text: String, literals: [String] = [], floor: [String]? = nil) -> String {
+        let known = LiteralScrubber(literals, floor: floor)
+        // A multi-line value is intact only BEFORE the split: once one of its
+        // lines is replaced nothing can find it again, and a line under the
+        // length floor would stay. So find it in the whole text, and hand each
+        // line its share.
+        let across = known.spansLines ? known.spans(text) : []
+        var next = 0      // first span of `across` not wholly behind us
+        var start = 0     // this line's UTF-16 offset in `text`
+        return text.split(separator: "\n", omittingEmptySubsequences: false)
+            .map { line -> String in
+                let end = start + line.utf16.count
+                while next < across.count, across[next].upperBound <= start { next += 1 }
+                var share: [Range<Int>] = []
+                var index = next
+                while index < across.count, across[index].lowerBound < end {
+                    let low = max(across[index].lowerBound, start)
+                    let high = min(across[index].upperBound, end)
+                    if low < high { share.append((low - start)..<(high - start)) }
+                    index += 1
+                }
+                start = end + 1   // the "\n"
+                return scrub(String(line), known: known, alsoRemove: share)
+            }
             .joined(separator: "\n")
     }
 }
@@ -215,6 +408,9 @@ struct Snap {
     }
 
     var isEmpty: Bool { root.isEmpty }
+
+    /// True when the key is present and not null (an empty array still counts).
+    func has(_ path: String) -> Bool { value(path) != nil }
 
     func object(_ path: String) -> JSONObject? { value(path) as? JSONObject }
 
@@ -311,9 +507,13 @@ struct SupportBundleInput {
     /// Live secret VALUES held by the shell. These are never written; they are
     /// used to scrub by identity and then to VERIFY no copy survived.
     var knownSecretLiterals: [String] = []
-    var shellLogPath = ShellLog.path
-    var coreLogPath = CoreLog.path
-    var crashReportDirectory = NSHomeDirectory() + "/Library/Logs/DiagnosticReports"
+    /// The part of them the bundle has always replaced (AppModel sets it); nil
+    /// means all. See Redactor.scrub.
+    var floorSecretLiterals: [String]?
+    var logSources: [LogSource] = LogSources.all()
+    /// The triage summary (TriageSummary.lines); redacted here before it is written.
+    var triageLines: [String] = []
+    var crashReportDirectory = StateRoot.crashReportDirectory
     var destinationRoot = SupportBundle.defaultRoot
     var tailByteLimit = 2 * 1024 * 1024
 }
@@ -343,15 +543,16 @@ enum SupportBundleError: LocalizedError {
 }
 
 enum SupportBundle {
-    static let defaultRoot = URL(fileURLWithPath: NSHomeDirectory())
-        .appendingPathComponent("Library/Application Support/CoreVideoPro/support-bundles",
-                                isDirectory: true)
+    static let defaultRoot = URL(fileURLWithPath: StateRoot.current.applicationSupport)
+        .appendingPathComponent("support-bundles", isDirectory: true)
 
     /// Writes a redacted bundle folder (and, when `ditto` succeeds, a zip beside
     /// it). A missing log is never fatal — it becomes a manifest skip note,
     /// exactly like the Windows builder.
     static func write(_ input: SupportBundleInput) throws -> SupportBundleResult {
-        let literals = input.knownSecretLiterals.filter { $0.count >= 4 }
+        let literals = input.knownSecretLiterals.filter { $0.count >= LiteralScrubber.minimumLength }
+        let floor = input.floorSecretLiterals
+        let known = LiteralScrubber(literals, floor: floor)
         let name = "corevideo-support-" + DiagFormat.stamp.string(from: input.createdAt)
         let folder = input.destinationRoot.appendingPathComponent(name, isDirectory: true)
         do {
@@ -372,13 +573,16 @@ enum SupportBundle {
             }
         }
 
-        func writeRedactedJson(_ data: Data, to file: String, label: String) {
+        // `extra` is RAW: it is redacted here, once, so a caller cannot add unredacted text
+        // (and cannot redact it twice: the value patterns are not idempotent).
+        func writeRedactedJson(_ data: Data, to file: String, label: String, extra: JSONObject = [:]) {
             guard !data.isEmpty,
                   let decoded = try? JSONSerialization.jsonObject(with: data) else {
                 notes.append("[skipped] \(file): no \(label) captured this session")
                 return
             }
-            let redacted = Redactor.redact(decoded, literals: literals)
+            var redacted = Redactor.redact(decoded, literals: literals, floor: floor)
+            if !extra.isEmpty, var object = redacted as? JSONObject { object.merge(Redactor.redact(extra, literals: literals, floor: floor) as? JSONObject ?? [:]) { _, new in new }; redacted = object }
             guard let encoded = try? JSONSerialization.data(
                 withJSONObject: redacted,
                 options: [.prettyPrinted, .sortedKeys, .fragmentsAllowed]) else {
@@ -395,29 +599,33 @@ enum SupportBundle {
 
         writeRedactedJson(input.coreSnapshotJson, to: "core-snapshot.json", label: "core snapshot")
         writeRedactedJson(input.zoomSnapshotJson, to: "zoom-snapshot.json", label: "zoom snapshot")
-        writeRedactedJson(input.shellStateJson, to: "shell-state.json", label: "shell state")
+        let triage = Redactor.redactLines(input.triageLines.joined(separator: "\n"), literals: literals, floor: floor)
+            .components(separatedBy: "\n")
+        writeRedactedJson(input.shellStateJson, to: "shell-state.json", label: "shell state",
+                          extra: input.triageLines.isEmpty ? [:] : ["triageLines": input.triageLines])
+        if !input.triageLines.isEmpty { writeText(triage.joined(separator: "\n"), to: "summary.txt") }
 
         if input.warnings.isEmpty {
             writeText("No warnings recorded this session.\n", to: "warnings.txt")
         } else {
             writeText(Redactor.redactLines(input.warnings.joined(separator: "\n"),
-                                           literals: literals) + "\n",
+                                           literals: literals, floor: floor) + "\n",
                       to: "warnings.txt")
         }
 
-        func writeLogTail(path: String, to file: String) {
-            guard let tail = LogTail.read(path: path, maxBytes: input.tailByteLimit) else {
+        func writeLogTail(_ source: LogSource) {
+            let path = source.path, file = source.bundleEntry
+            guard let tail = LogExport.tail(source, maxBytes: input.tailByteLimit) else {
                 notes.append("[skipped] \(file): not found at \(path)")
                 return
             }
             let header = "# \(path)\n# \(tail.totalBytes) bytes on disk"
                 + (tail.truncated ? " (tail of the last \(input.tailByteLimit) bytes)" : "")
                 + "\n\n"
-            writeText(header + Redactor.redactLines(tail.text, literals: literals), to: file)
+            writeText(header + Redactor.redactLines(tail.text, literals: literals, floor: floor), to: file)
         }
 
-        writeLogTail(path: input.shellLogPath, to: "shell-log-tail.txt")
-        writeLogTail(path: input.coreLogPath, to: "core-log-tail.txt")
+        for source in input.logSources { writeLogTail(source) }
 
         // Crash-report LISTING only (the Windows dumps.txt shape): names, sizes
         // and dates are triage; the reports themselves are never copied.
@@ -431,13 +639,9 @@ enum SupportBundle {
         var verifiedCount = 0
         for file in result.includedFiles {
             let url = folder.appendingPathComponent(file)
-            guard var text = try? String(contentsOf: url, encoding: .utf8) else { continue }
+            guard let original = try? String(contentsOf: url, encoding: .utf8) else { continue }
             verifiedCount += 1
-            var hits = 0
-            for literal in literals where text.contains(literal) {
-                hits += text.components(separatedBy: literal).count - 1
-                text = text.replacingOccurrences(of: literal, with: Redactor.placeholder)
-            }
+            let (text, hits) = known.scrub(original)
             if hits > 0 {
                 result.literalHits += hits
                 try? Data(text.utf8).write(to: url)
@@ -447,8 +651,9 @@ enum SupportBundle {
         }
         result.notes = notes
 
-        // Manifest LAST so it can report the verification outcome.
-        writeText(manifest(input: input, result: result, verified: verifiedCount),
+        // Manifest LAST so it can report the verification outcome. It is written
+        // after that pass and quotes paths and errors, so it is scrubbed here.
+        writeText(known.scrub(manifest(input: input, result: result, verified: verifiedCount)).text,
                   to: "manifest.txt")
 
         result.archive = makeArchive(folder: folder)
@@ -501,6 +706,7 @@ enum SupportBundle {
                         fromByteCount: Int64(ProcessInfo.processInfo.physicalMemory),
                         countStyle: .memory))
         lines.append("core binary: \(paths.corePath ?? "not found")")
+        lines.append("core feeds virtual camera: \(paths.coreCameraEligible ? "yes (installed copy)" : "no (not the pkg-installed copy)")")
         lines.append("engine binary: \(paths.engineBinaryPath ?? "not found")")
         lines.append("log tail limit: \(input.tailByteLimit) bytes per log")
         lines.append("")
@@ -512,9 +718,17 @@ enum SupportBundle {
         lines.append("  its VALUE replaced. (2) VALUE PATTERN: URL userinfo, rtmp+srt URL")
         lines.append("  paths, secret query parameters, Bearer headers, JWT-shaped blobs and")
         lines.append("  opaque >=28 character mixed-case tokens are replaced everywhere,")
-        lines.append("  including raw log lines. (3) KNOWN LITERAL: the shell's live stream")
-        lines.append("  key and meeting passcode are matched by identity. Every written file")
-        lines.append("  is then RE-READ and re-checked against layer 3.")
+        lines.append("  including raw log lines. (3) KNOWN LITERAL: the secrets the shell")
+        lines.append("  holds (stream key, SRT passphrase and Stream ID, meeting passcodes,")
+        lines.append("  Zoom, YouTube and Twitch sign-ins, control API token) are matched by")
+        lines.append("  identity, also when JSON-escaped or URL-encoded. Only values held at")
+        lines.append("  export time, and destinations streamed this session, are known: any")
+        lines.append("  other secret changed, cleared or signed out earlier is left to layers")
+        lines.append("  1 and 2. Values under 4")
+        lines.append("  characters, and Stream IDs under 6 or a common word, are not matched.")
+        lines.append("  Every file listed under")
+        lines.append("  CONTENTS is then RE-READ and re-checked against layer 3, and this")
+        lines.append("  manifest is filtered by it too.")
         lines.append("  Verification: \(verified) file(s) re-read, "
                      + "\(result.literalHits) known-secret occurrence(s) found.")
         lines.append("  FILE PATHS ARE NOT SECRETS and are included verbatim — they carry")
@@ -615,8 +829,9 @@ enum DiagnosticsSelfCheck {
         let temp = URL(fileURLWithPath: NSTemporaryDirectory())
             .appendingPathComponent("corevideo-selfcheck-\(UUID().uuidString)", isDirectory: true)
         try? FileManager.default.createDirectory(at: temp, withIntermediateDirectories: true)
-        let shellLog = temp.appendingPathComponent("seed-shell.log")
-        let coreLog = temp.appendingPathComponent("seed-core.log")
+        let seedSources = LogSources.all(directory: temp.path)
+        let shellLog = URL(fileURLWithPath: seedSources[0].path)
+        let coreLog = URL(fileURLWithPath: seedSources[1].path)
         let seededShellLog = """
             2026-08-06 joining meeting 88812345678 passcode=\(passcode)
             2026-08-06 stream target rtmp://a.rtmp.youtube.com/live2/\(streamKey)
@@ -636,10 +851,10 @@ enum DiagnosticsSelfCheck {
         var input = SupportBundleInput()
         input.coreSnapshotJson = (try? JSONSerialization.data(withJSONObject: snapshot)) ?? Data()
         input.shellStateJson = (try? JSONSerialization.data(withJSONObject: shellState)) ?? Data()
-        input.warnings = ["stream: failed with key \(streamKey)"]
-        input.knownSecretLiterals = [streamKey, passcode]
-        input.shellLogPath = shellLog.path
-        input.coreLogPath = coreLog.path
+        input.warnings = ["stream: failed with key \(streamKey)",
+                          "srt: handshake refused \(passphrase)"]
+        input.knownSecretLiterals = [streamKey, passphrase, passcode]
+        input.logSources = seedSources
         input.crashReportDirectory = temp.path
         input.destinationRoot = temp
 
@@ -702,16 +917,13 @@ enum DiagnosticsSelfCheck {
 
     /// Headless export of the CURRENT on-disk logs, for the case the UI itself
     /// is the thing that is broken (a Finder launch has no console, so an
-    /// operator who cannot reach the Diagnose tab has no other way to produce a
+    /// operator who cannot reach the Health tab has no other way to produce a
     /// bundle). There is no live core here, so the snapshot files are skip
     /// notes — the log tails are the payload.
     ///     COREVIDEO_SHELL_EXPORT_BUNDLE=1 .build/release/CoreVideoProShell
     ///     COREVIDEO_SHELL_EXPORT_BUNDLE=/some/dir  (destination override)
     static func exportHeadlessAndExit(destination: String) -> Never {
-        var input = SupportBundleInput()
-        if destination != "1", !destination.isEmpty {
-            input.destinationRoot = URL(fileURLWithPath: destination, isDirectory: true)
-        }
+        let input = headlessInput(destination: destination)
         do {
             let bundle = try SupportBundle.write(input)
             print("support bundle: \(bundle.revealTarget.path)")
@@ -724,8 +936,23 @@ enum DiagnosticsSelfCheck {
         }
     }
 
+    static func headlessInput(destination: String) -> SupportBundleInput {
+        var input = SupportBundleInput()
+        if destination != "1", !destination.isEmpty {
+            input.destinationRoot = URL(fileURLWithPath: destination, isDirectory: true)
+        }
+        // No model here, but the log tails can still quote a stored secret.
+        // (This export scrubbed no literal before, so its floor is empty.)
+        input.floorSecretLiterals = []
+        input.knownSecretLiterals = SupportBundleSecrets.literals(
+            SupportBundleSecrets.storedHeld(prefs: ShellPrefs.load()))
+        return input
+    }
+
     /// Entry point for the env-var harness run.
     static func runAndExit() -> Never {
+        // Before anything can load or save prefs: refuse a non-isolated run.
+        ShellHarness.requireIsolatedPrefsOrExit()
         var failures = run()
         // Prefs round-trip rides the same harness: a field that encodes but
         // never decodes silently drops an operator's setting, which is the same
@@ -733,6 +960,9 @@ enum DiagnosticsSelfCheck {
         if let prefsFailure = ShellPrefs.roundTripSelfCheck() {
             failures.append("prefs round-trip: \(prefsFailure)")
         }
+        // An isolated run reaches no SecItem call (IsolatedServices): stated, and a failure otherwise.
+        print("self-check: system keychain calls \(SystemKeychain.callCount)")
+        if SystemKeychain.callCount != 0 { failures.append("the self-check reached the system Keychain") }
         if failures.isEmpty {
             print("self-check: PASS — no seeded secret survived export; prefs round-trip intact")
             exit(0)
@@ -775,6 +1005,62 @@ enum DiagTone {
         default:
             return .neutral
         }
+    }
+}
+
+/// The per-sender Streaming rows, as a pure function over the sender row so they
+/// can be tested without a view.
+enum StreamingDiagnostics {
+    static let pacerSentence = "Frames the wall-clock pacer chose not to send, including frames skipped on "
+        + "purpose when the stream rate is below the Program rate; it is not network loss."
+
+    static func senderItems(_ sender: JSONObject, hlsPlaylistUrl: String? = nil) -> [DiagItem] {
+        let entry = Snap(sender)
+        var items: [DiagItem] = []
+        items.append(DiagItem(label: entry.string("destination") ?? "sender",
+                              value: entry.string("status"),
+                              tone: DiagTone.forStatus(entry.string("status")), wrap: true))
+        items.append(DiagItem(
+            label: "  frames / retries",
+            value: (DiagFormat.count(entry.number("framesSent")) ?? "—") + " / "
+                + (DiagFormat.count(entry.int("retryCount")) ?? "—"),
+            tone: (entry.int("retryCount") ?? 0) > 0 ? .warn : .neutral))
+        items.append(DiagItem(
+            label: "  latency / target bitrate",
+            value: (DiagFormat.decimal(entry.number("latencyMs"), 0, suffix: " ms") ?? "—")
+                + " / "
+                + (DiagFormat.decimal(entry.number("bitrateMbps"), 2, suffix: " Mbps") ?? "—")))
+        items.append(DiagItem(label: "  bytes sent", value: DiagFormat.bytes(entry.number("bytesSent"))))
+        items.append(DiagItem(label: "  audio frames", value: DiagFormat.count(entry.number("audioFramesSent"))))
+        items.append(DiagItem(label: "  destination health", value: entry.string("destinationHealth"),
+                              tone: DiagTone.forStatus(entry.string("destinationHealth"))))
+        let encodePath = entry.object("encodePath")
+        items.append(DiagItem(
+            label: "  encode path",
+            value: encodePath.map { ($0["path"] as? String ?? "unknown") + " / " + ($0["reason"] as? String ?? "unknown") },
+            tone: encodePath?["path"] as? String == "cpu-fallback" ? .warn : .neutral))
+        // Only the HLS sender has a certificate to report; absent means not reported, never verified.
+        if let tls = HlsTlsNotice.diagnostics(destination: entry.string("destination") ?? "",
+                                              playlistUrl: hlsPlaylistUrl, sender: sender) {
+            items.append(DiagItem(label: "  certificate check", value: tls.text,
+                                  tone: tls.warn ? .warn : .neutral, wrap: true))
+        }
+        // Neutral on purpose: below the Program rate this counts intended decimation.
+        items.append(DiagItem(
+            label: "  pacer refused",
+            value: (DiagFormat.count(entry.number("framesPacerRejected")) ?? "not reported") + ". " + pacerSentence,
+            wrap: true))
+        items.append(DiagItem(label: "  last result", value: entry.string("lastResultCode")))
+        items.append(DiagItem(label: "  warning", value: entry.string("warning"), tone: .warn, wrap: true))
+        items.append(DiagItem(label: "  last error", value: entry.string("lastError"), tone: .bad, wrap: true))
+        return items
+    }
+
+    /// Program frames replaced before the unbuffered video-out tick took them
+    /// (CoreStateCapture.cpp, realtimeEvidence.videoOutput.coalescedFrames).
+    static func coalescedItem(_ snap: Snap) -> DiagItem {
+        DiagItem(label: "video-out coalesced",
+                 value: DiagFormat.count(snap.number("realtimeEvidence.videoOutput.coalescedFrames")))
     }
 }
 
@@ -885,11 +1171,12 @@ struct DiagnosePane: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Diagnose").font(.grotesk(14, .semibold))
+            Text("Health").font(.grotesk(14, .semibold))
             if snap.isEmpty {
                 DiagNote(text: "No core snapshot received yet — every reading below stays "
                          + "blank until the media core answers a sync.")
             }
+            summarySection
             DiagSection(title: "Core") { DiagRows(items: coreItems) }
             DiagSection(title: "Program frame") { DiagRows(items: programItems) }
             DiagSection(title: "Encoder") { DiagRows(items: encoderItems) }
@@ -897,12 +1184,31 @@ struct DiagnosePane: View {
             DiagSection(title: "Streaming") { DiagRows(items: streamingItems) }
             DiagSection(title: "Zoom / engine") { DiagRows(items: zoomItems) }
             DiagSection(title: "Capture devices") { DiagRows(items: captureItems) }
+            DiagSection(title: "Virtual camera") { DiagRows(items: virtualCameraItems) }
+                .onAppear { model.refreshCameraExtensionDiagnostics() }
             DiagSection(title: "Audio") { DiagRows(items: audioItems) }
+            DiagSection(title: "System") { DiagRows(items: SystemReadout.diagnoseItems(model.systemSample)) }
             perfSection
             logsSection
             warningsSection
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    // ── virtual camera (no-support-ticket updates, 2026-11-15) ───────────────
+
+    private var virtualCameraItems: [DiagItem] {
+        let diag = model.virtualCameraDiagnostics()
+        return diag.rows.map { row in
+            let tone: DiagTone
+            switch (row.label, diag.state) {
+            case ("status", .needsReboot), ("update", .updateReady): tone = .warn
+            case ("status", .failed), ("status", .unavailable): tone = .bad
+            case ("device registered", _): tone = diag.device?.registered == true ? .good : .neutral
+            default: tone = .neutral
+            }
+            return DiagItem(label: row.label, value: row.value, tone: tone, wrap: true)
+        }
     }
 
     // ── core ─────────────────────────────────────────────────────────────────
@@ -942,6 +1248,10 @@ struct DiagnosePane: View {
                         .map { $0 + " advertised" }),
             DiagItem(label: "core binary", value: paths.corePath ?? "NOT FOUND",
                      tone: paths.corePath == nil ? .bad : .neutral, wrap: true),
+            DiagItem(label: "virtual camera producer",
+                     value: paths.coreCameraEligible ? "installed copy (camera can verify it)"
+                        : "app copy: camera refuses it, reinstall from the .pkg",
+                     tone: paths.coreCameraEligible ? .neutral : .bad, wrap: true),
             DiagItem(label: "engine binary", value: paths.engineBinaryPath ?? "NOT FOUND",
                      tone: paths.engineBinaryPath == nil ? .bad : .neutral, wrap: true),
         ]
@@ -1132,38 +1442,21 @@ struct DiagnosePane: View {
                         ? "not configured"
                         : "configured (Keychain — never exported)",
                      tone: model.streamKey.isEmpty ? .warn : .good),
+            // mac streaming Phase 2: an unguarded ffmpeg can outlive a crashed core.
+            DiagItem(label: "ffmpeg child guard",
+                     value: StreamHealthLine.childGuard(model.streamChildGuard),
+                     tone: model.streamChildGuard == false ? .warn
+                         : model.streamChildGuard == true ? .good : .neutral),
+            DiagItem(label: "ffmpeg", value: model.streamRuntimeDetail.isEmpty ? nil : model.streamRuntimeDetail,
+                     wrap: true),
         ]
         for sender in snap.objects("outputSenderSession.senders") {
-            let entry = Snap(sender)
-            items.append(DiagItem(label: entry.string("destination") ?? "sender",
-                                  value: entry.string("status"),
-                                  tone: DiagTone.forStatus(entry.string("status")), wrap: true))
-            items.append(DiagItem(
-                label: "  frames / retries",
-                value: (DiagFormat.count(entry.number("framesSent")) ?? "—") + " / "
-                    + (DiagFormat.count(entry.int("retryCount")) ?? "—"),
-                tone: (entry.int("retryCount") ?? 0) > 0 ? .warn : .neutral))
-            items.append(DiagItem(
-                label: "  latency / bitrate",
-                value: (DiagFormat.decimal(entry.number("latencyMs"), 0, suffix: " ms") ?? "—")
-                    + " / "
-                    + (DiagFormat.decimal(entry.number("bitrateMbps"), 2, suffix: " Mbps") ?? "—")))
-            items.append(DiagItem(label: "  bytes sent",
-                                  value: DiagFormat.bytes(entry.number("bytesSent"))))
-            items.append(DiagItem(label: "  audio frames",
-                                  value: DiagFormat.count(entry.number("audioFramesSent"))))
-            items.append(DiagItem(label: "  destination health",
-                                  value: entry.string("destinationHealth"),
-                                  tone: DiagTone.forStatus(entry.string("destinationHealth"))))
-            items.append(DiagItem(label: "  last result", value: entry.string("lastResultCode")))
-            items.append(DiagItem(label: "  warning", value: entry.string("warning"),
-                                  tone: .warn, wrap: true))
-            items.append(DiagItem(label: "  last error", value: entry.string("lastError"),
-                                  tone: .bad, wrap: true))
+            items.append(contentsOf: StreamingDiagnostics.senderItems(sender, hlsPlaylistUrl: model.liveStreamDestinations?.config.hlsPlaylistUrl ?? model.streamConfig.hlsPlaylistUrl))
         }
         for warning in snap.strings("outputSenderSession.warnings") {
             items.append(DiagItem(label: "warning", value: warning, tone: .warn, wrap: true))
         }
+        items.append(StreamingDiagnostics.coalescedItem(snap))
         return items
     }
 
@@ -1202,6 +1495,7 @@ struct DiagnosePane: View {
             DiagItem(label: "zoom last error", value: zoom.string("lastError"),
                      tone: .bad, wrap: true),
         ]
+        items += SubscriptionEvidenceReadout.rows(model.lastSnapshot)   // R3
         for check in snap.objects("zoom.readiness.checks") {
             let entry = Snap(check)
             items.append(DiagItem(
@@ -1309,7 +1603,7 @@ struct DiagnosePane: View {
 
     private func loadPerfLines() {
         perfScanned = true
-        guard let tail = LogTail.read(path: CoreLog.path, maxBytes: 512 * 1024) else {
+        guard let tail = LogExport.tail(LogSources.source("core"), maxBytes: 512 * 1024) else {
             perfLines = []
             return
         }
@@ -1328,17 +1622,34 @@ struct DiagnosePane: View {
 
     // ── logs + export ────────────────────────────────────────────────────────
 
+    /// OPS-46: the triage summary, the same lines the support bundle opens with.
+    private var summarySection: some View {
+        let lines = model.triageLines()
+        return DiagSection(title: "Summary") {
+            DiagRows(items: lines.map { DiagItem(label: "", value: $0, wrap: true) })
+            Button("Copy") {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(lines.joined(separator: "\n"), forType: .string)
+            }
+            .buttonStyle(GhostButtonStyle())
+        }
+    }
+
     private var logItems: [DiagItem] {
         [
+            DiagItem(label: "shell build", value: ShellBuildPolicy.label(ShellBuildPolicy.policy)),
+            DiagItem(label: "core build", value: ShellBuildPolicy.label(ShellBuildPolicy.corePolicy(snapshot: model.lastSnapshot))),
+            DiagItem(label: "control", value: ShellEnvironment.controlTokenNotice(ShellEnvironment.current)
+                     ?? ShellEnvironment.currentLanNotice ?? "this Mac only (127.0.0.1)", wrap: true),
             DiagItem(label: "shell log",
-                     value: ShellLog.path + "  (" + DiagFormat.fileSize(ShellLog.path) + ")",
+                     value: LogSources.source("shell").path + "  (" + DiagFormat.fileSize(LogSources.source("shell").path) + ")",
                      wrap: true),
             DiagItem(label: "core log",
-                     value: CoreLog.path + "  (" + DiagFormat.fileSize(CoreLog.path) + ")",
+                     value: LogSources.source("core").path + "  (" + DiagFormat.fileSize(LogSources.source("core").path) + ")",
                      wrap: true),
             DiagItem(label: "media bin", value: MediaBin.root, wrap: true),
             DiagItem(label: "crash reports",
-                     value: NSHomeDirectory() + "/Library/Logs/DiagnosticReports", wrap: true),
+                     value: StateRoot.crashReportDirectory, wrap: true),
             DiagItem(label: "bundle folder", value: SupportBundle.defaultRoot.path, wrap: true),
         ]
     }
@@ -1347,9 +1658,9 @@ struct DiagnosePane: View {
         DiagSection(title: "Logs and support bundle") {
             DiagRows(items: logItems)
             HStack(spacing: 8) {
-                Button("Reveal shell log") { reveal(path: ShellLog.path) }
+                Button("Reveal shell log") { reveal(path: LogSources.source("shell").path) }
                     .buttonStyle(GhostButtonStyle())
-                Button("Reveal core log") { reveal(path: CoreLog.path) }
+                Button("Reveal core log") { reveal(path: LogSources.source("core").path) }
                     .buttonStyle(GhostButtonStyle())
             }
             HStack(spacing: 8) {

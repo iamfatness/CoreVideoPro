@@ -1,0 +1,10 @@
+# Written by scripts/camera-extension-version.sh update. Do not edit by hand.
+# The camera extension's version, a sha256 of everything it is built from
+# (see the script header) and the UUID of its provisioning profile.
+# extensionVersion started at 3000 (2026-11-15), above every app build number
+# earlier builds used as the extension's CFBundleVersion (the owner's Mac had
+# 2881 and 2883), so the move to an independent version is an upgrade, never a
+# downgrade. Only ever increase it. Renewing the camera profile needs a bump.
+extensionVersion=3004
+sourceHash=a6abba8ded5551d38b385e3eeaeed1e2979f7bff27046a584c920aa0c244d6a1
+cameraProfileUUID=91026fd2-5024-4cbe-affb-0fb475641f6b

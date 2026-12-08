@@ -2,6 +2,100 @@
 
 _Moved verbatim from `CLAUDE.md` (#737). Paths are relative to the repo root._
 
+- **An invalid Windows Program buffer must expire.** Startup prewarms before the
+  render worker starts. The render owner retries a failed allocation after two
+  seconds and releases its partial resources before waiting. Keep the retry and
+  Program health fact together. See `frame-alloc-failure.md`.
+
+- **Cache one D2D draw call, never a group (perf/designer-layer-cache, 2026-11-28).** On the D2D
+  software target, a single draw call rasterised alone and composited back as a 1:1
+  nearest-neighbour bitmap at an integer offset is byte-identical to the draw itself; two
+  overlapping draws merged into one bitmap first differ by up to 1 LSB (measured on a rect plus
+  text). `PrimitiveRasterCache` keys on the exact absolute inputs for the same reason: a raster
+  reused at another sub-pixel phase is not guaranteed identical. See `graphics-playout.md`.
+
+- **A new `NativeGraphicsState` / `NativeGraphicsTemplate` property is a cross-shell vector change
+  unless it is omitted when empty (styles slice 11, 2026-11-28).** `GraphicsShellVectorTests`
+  serializes observed state into `contracts/graphics-shell/*-transcripts.vectors.json`, which the Mac
+  shell replays. A plain `= []` list or a nullable without `JsonIgnore` adds `"x": []` / `"x": null`
+  to every transcript and fails Data/Clock/LayoutTranscripts. Declare additive core fields as nullable
+  with `[JsonIgnore(Condition = WhenWritingNull)]` (or `WhenWritingDefault` for a bool), read them
+  with `?.`/`?? []`, and regenerate vectors only for a real rule change.
+
+- **Atlas run geometry has one implementation: `graphics::placeRun` (styles slice 8, 2026-11-28).**
+  The D3D11 and Metal overlay loops used to duplicate motion, crawl and mask math. Both now call
+  `placeRun` and `revealEdgeConstants` and only map the result to API state. Put new per-run motion
+  there, never in one compositor. The reveal feather lives in `LayerShaderConstants::revealEdge`
+  (the struct is 208 bytes); `kCompositorOverlayPixelShader` and MSL `compositorOverlay` must keep the
+  same coverage expression. A staggered text layer is several primitives with the same text and
+  different clips, each its own unit: count derived units with `GraphicsMotionSummary::staggerUnits`,
+  never by `drawing.units.size()` (the 16-layer limit counts authored layers only).
+- **Graphics text weight is pinned on both rasters; change it on both or neither (G4, 2026-11-27).**
+  With no rendering params set, D2D took gamma and grayscale contrast from the PC's ClearType
+  tuning (`HKCU/Software/Microsoft/Avalon.Graphics/DISPLAYn`), so on-air text weight varied by
+  customer PC. `CompositorOverlayRaster.cpp` now pins grayscale params (gamma 2.2, enhanced contrast 0.5,
+  grayscale enhanced contrast 1.0). The Metal compositor applies the corresponding encoded-target
+  model to an unsmoothed Core Text mask. If the pinned Windows settings change, regenerate the
+  Windows reference and Mac goldens, then rerun `GraphicsRasterParity.MacMatchesWindowsReference`.
+  Baselines are snapped too: D2D's `DrawTextLayout` (no `D2D1_DRAW_TEXT_OPTIONS_NO_SNAP`) rounds each
+  line's baseline to the nearest device pixel, so the Mac rounds the fill's baseline the same way. Outlines
+  and shadows go through a custom text renderer with `IsPixelSnappingDisabled = TRUE` and stay unsnapped
+  on both. Without the snap, a 28 px label at box y 82 (baseline 104.4) sat 2 px low on the Mac.
+  Curves too: D2D flattens ellipses and rounded corners to chords (0.25 device px, WPF's hybrid
+  forward-differencing flattener), and chords sit inside the true curve, so Core Graphics curves read
+  heavier on every curved edge. `CoreTextOverlayRaster.mm` draws them from `D2DCurveFlattening.h`, which
+  `D2DCurveFlatteningTest` proves point for point against `ID2D1Geometry::Simplify`. The legacy band is
+  a rounded layer mask AND a rounded fill on Windows (corner coverage squared); the Mac clips and fills
+  the same polygon to match.
+  Text style (graphics styles P1, 2026-11-27): `textTransform` is applied by the shared layout
+  (`transformGraphicsText`, simple one-to-one case mapping) before anything is measured, never by a
+  platform API: Core Text's full mapping turns U+00DF into "SS" and DirectWrite's does not, which
+  would move line breaks. `letterSpacing` is em in the document and px on the primitive (em x the
+  fitted font size); Windows sets it as trailing spacing with `IDWriteTextLayout1::SetCharacterSpacing`
+  on the layout (measurement and raster both), the Mac as `kCTKernAttributeName` on the same runs.
+  Neither spaces the ellipsis. Italic is `DWRITE_FONT_STYLE_ITALIC` and
+  `CTFontCreateCopyWithSymbolicTraits(kCTFontItalicTrait)`; a family with no italic face is
+  synthesized oblique on Windows and stays upright on the Mac, so packs ship their italic faces.
+  Gradients (P2): both rasters take the line from `graphics::linearGradientLine` (CSS angle; 90 and
+  180 return the V1 top-left points verbatim, so V1 horizontal/vertical output is byte-identical) and
+  N stops with D2D's defaults (gamma 2.2, clamp), which `CGGradient` with both extend options matches.
+  Radial is an ellipse of half the box: `CreateRadialGradientBrush(centre, 0 offset, w/2, h/2)` on
+  Windows, a circle of radius w/2 under a `(1, h/w)` CTM scale on the Mac.
+  Polygon and skew plates (P3) reach both rasters as `GraphicsPrimitive::polygon` (skewX is
+  turned into its parallelogram by the shared layout). The D2D path geometry is set to
+  `D2D1_FILL_MODE_WINDING` because `CGContextFillPath` fills non-zero; D2D's default is alternate.
+  Shape shadows and glow (P4) are never drawn by either platform's effects: the WIC target has no
+  Shadow effect and `CGContextSetShadowWithColor` is a true Gaussian. `ShapeShadowRaster.h` computes
+  the finished premultiplied pixels in plain C++ (exact-area polygon coverage of D2D's flattened
+  outline, three integer box-blur passes per axis, k from `w = sqrt(b^2 + 1)`), and each raster only
+  composites them 1:1 in device pixels inside `shadowClip`. The shadow paints outside the box, so
+  `planRuns` adds `shadowClip` to the run's source or an atlas slice would cut it off, and the parity
+  layout judges `shadowClip` as its own tier 1 region (`<id>.shadow`).
+  Template text on Metal uses Core Text for glyph coverage, then applies the DirectWrite
+  grayscale contrast and gamma model for an encoded BGRA target. With the Windows settings
+  pinned to gamma 2.2 and grayscale contrast 1.0, the previous luminance-only curve rendered
+  some broadcast-pack text too light. Apply the paint alpha after correcting coverage to
+  preserve translucent text. Pack fonts on Windows are added to the private collection
+  under their pack.json family, weight and style (`AddFontFaceReference` with properties), never the
+  file's own names: Barlow Semi Condensed Regular/Bold say typographic family "Barlow" and only its
+  SemiBold says "Barlow Semi Condensed", so every Barlow weight drew SemiBold until slice 10's
+  fixtures caught it. A text region is judged with its box grown by 0.35 x the size; keep that grown
+  box on the plate behind small text (a pill, a tag), or the background the judge picks is ambiguous.
+  Pack fonts (graphics styles P8, 2026-11-28): graphics text resolves a family through ONE function
+  per platform (`resolveDirectWriteGraphicsFont` / `resolveGraphicsFontFamily`), used by measurement
+  AND the raster. Never call `CreateTextFormat(family, nullptr, ...)` for graphics text again: a pack
+  font is only in the private collection, so a null (system) collection measures a fallback face
+  while the raster draws the pack face and every line break moves. System families still resolve
+  from the system collection first, so existing graphics are unchanged. See `graphics-packs.md`.
+- **WIC never reports a corrupt PNG pixel stream (2026-11-27).** For a bad zlib header,
+  a malformed deflate block, a truncated IDAT or a wrong Adler-32, the PNG decoder's
+  `CopyPixels`, and therefore `CreateBitmapFromWicBitmap`, return `S_OK` with zeroed pixels.
+  A short stream returns a partial picture. This was measured on Windows build 26300.
+  So no HRESULT check can catch it, and the D3D11 graphics raster used to prepare such an
+  asset as `ready` and air a blank. `CompositorOverlayRaster.cpp` `pngPixelStreamDecodes` now inflates
+  the IDAT data on the preparation worker before decoding, and fails the asset with
+  `Graphics image could not be decoded: <id>`, the Mac wording. JPEG and file-URI
+  images are still trusted to WIC.
 - **Never join a recording writer without a bound, and never let MF throttle (#1030, 2026-10-23).**
   One ISO whose participant left blocked inside `CMFSinkWriter::ThrottleStream`;
   an unconditional `RecordingTrackWorker::join()` then froze every later
@@ -99,9 +193,11 @@ _Moved verbatim from `CLAUDE.md` (#737). Paths are relative to the repo root._
   audible drift, not latent. (Dedupe matters: `applyPreviewScene` rides the
   REPEATING spine sync and does NOT clear that vector, so an unconditional push
   there grows without bound on a scene-flip loop.)
-  And **Metal has no `hasFillColor` branch** — the wall background renders as a
-  dark-grey slab on macOS; named in a comment at the site, owned by
-  `docs/corevideo-tiles-iso-scaling-plan.md` implementation slice 3 (Metal parity).
+  Metal's missing `hasFillColor` branch (wall background a dark-grey slab, FTB
+  fading to 0x44 grey) is FIXED: `MetalCompositorAdapter.mm` `resolveLayers` now
+  paints the parsed `fillColor`; pixel-proven by
+  `MetalCompositor.FadeToBlackProducesBlackPixelsAndRestoresHeldVideo` and
+  `MetalCompositor.SourcelessFillColorLayerPaintsItsParsedColour`.
 
 - **A TILES WALL TAKEN FROM PREVIEW IS CUT TO, NEVER REDRAWN (owner report,
   live show 2026-09-09).** "I am ok if panelists leave and join the video but
@@ -301,10 +397,11 @@ _Moved verbatim from `CLAUDE.md` (#737). Paths are relative to the repo root._
   return. Pinned by `ZoomEngineRuntime.AResolutionReSubscribeKeepsTheSourcesLastFrameForTheCompositor`.
   **(4) LOUD, BUT MULTIVIEW-ONLY.** A camera-on source the cap leaves out goes in the
   payload's `videoSubscriptionShortfall` + `warnings`, and its multiview tile label
-  reads "<name> · no video: subscription limit (10)". A BUS source with no wall tile
+  reads "<name> · no video: subscription limit (8)" (the cap is 8 since the 2026-11-13
+  16-source ruling, `show-input-capacity.md`; it was 10). A BUS source with no wall tile
   (a cued Preview guest) is named on the PGM / PVW cell instead: the multiview layout
   carries `programNotice` / `previewNotice`, the core appends it to the cell label and
-  the overlay draws "PREVIEW · no video: <names> (subscription limit 10)" (the tile LABEL
+  the overlay draws "PREVIEW · no video: <names> (subscription limit 8)" (the tile LABEL
   is part of `VideoSurfaceCoordinator.MultiviewLayoutSignature`, so a label-only change
   reaches the overlay; the production sync's plain layout still blinks it for up to one
   spine tick after a user action). The
@@ -524,3 +621,25 @@ _Moved verbatim from `CLAUDE.md` (#737). Paths are relative to the repo root._
   `coreMutex` → `audioOutputMutex_`, and `coreMutex` → `ZoomEngineRuntime::mutex_` →
   `::sendMutex_` (never reversed). `coreMutex` holds are budgeted sub-ms outside
   sanctioned sites — `core/LockHoldGuardrail` warns (rate-capped) on violations.
+- **A WinUI `TextBox` hands line breaks back as a lone `\r`** (edit round trip, 2026-11-30). Text set
+  with `\r\n` or `\n` (or typed with Enter, `AcceptsReturn`) reads back with `\r` only. Every parser of a
+  multi-line box splits through `GraphicsTextLines.Split`: the builder's and Manage's names lists
+  (`GraphicsBuilder.ParseNamesList`) and the Custom API column mappings (`GraphicsFeedMapping.Parse`, which
+  also refuses a control character in a line). Both used to split on `\n` only: Save collapsed a names list
+  to its first name and a feed's mappings to one broken mapping.
+- **A playlist instance id belongs to a row only by an EXACT match** (`GraphicsPlayoutService.RowOf`):
+  `playlist-<row>` or `playlist-<row>-<12 hex>`. Duplicate names its copy `<id>-copy`, so a prefix match gave
+  `playlist-title-copy` to `title`, and a removed copy's leftover graphic lit the original. A leftover now has no
+  row (its own chip, still hideable). Any new code mapping an instance id back to a row must use `RowOf`; test
+  fixtures must build ids with `InstanceIdFor`.
+- **Edits of a row must keep what the form does not show.** The builder rebuilds a row from its form
+  (`GraphicsBuilder.RowFrom`); the feed, data binding, slot, ties, hidden people and per-row colours
+  are put back from the saved row (`KeepBindings`, `GraphicsTileNamesEdits.Keep`,
+  `GraphicsDesignWorkflow.PlaylistRow`). `GraphicsEditRoundTripTests` drives every row kind through
+  every operator edit path; add a kind or a path there when you add one.
+- **Shell media previews are picture-only.** The engine owns every clip's sound through its strip
+  (fader law). `MediaAssetPreviewHost` (Media page, tiles, scene canvas, scene preview, video surface)
+  plays files through a WinRT `MediaPlayer`; unmuted, it sent the clip straight to the Windows default
+  device, unsynced and outside any fader (owner heard a Media-page clip on PC sound, 2026-12-06). It
+  sets `IsMuted = true`; `ShellMediaPlayersAreMutedTests` fails any shell file that creates a
+  `MediaPlayer` without muting it.

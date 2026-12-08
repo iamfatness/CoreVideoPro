@@ -63,9 +63,7 @@ public sealed partial class StudioViewModel
     /// added since launch shows up in the pickers without an app restart.</summary>
     public OhgSettingsViewModel CreateOhgSettingsViewModel()
     {
-        var folder = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "CoreVideoPro");
+        var folder = CoreVideoAppData.Root;
 
         return new OhgSettingsViewModel(
             new ShowConfigStore(folder),

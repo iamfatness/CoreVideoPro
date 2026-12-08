@@ -36,14 +36,27 @@ enum AudioInputs {
     /// CAPTURING does. The core requests that when it actually opens the device;
     /// this list is deliberately free of side effects so opening the Sources tab
     /// never triggers a TCC prompt.
+    /// The macOS 14 names (the deployment target is 14.2). A pure rename: the
+    /// deprecated `.builtInMicrophone` / `.externalUnknown` carry exactly these
+    /// raw values in the macOS SDK, so the device list is unchanged
+    /// (`quickwins/audio-input-device-types-are-the-renamed-ones`).
+    static let deviceTypes: [AVCaptureDevice.DeviceType] = [.microphone, .external]
+
     static func available() -> [AudioInputDevice] {
-        // `.microphone`/`.external` are macOS 14+ spellings; the deployment
-        // target is 13, so use the names that exist there. DiscoverySession
-        // rather than the deprecated devices(for:).
+        // DiscoverySession rather than the deprecated devices(for:).
         let session = AVCaptureDevice.DiscoverySession(
-            deviceTypes: [.builtInMicrophone, .externalUnknown],
-            mediaType: .audio, position: .unspecified)
+            deviceTypes: deviceTypes, mediaType: .audio, position: .unspecified)
         return session.devices.map { AudioInputDevice(id: $0.uniqueID, name: $0.localizedName) }
+    }
+
+    /// Calls `changed` on the main queue whenever an AVCaptureDevice is connected
+    /// or disconnected (the same notifications for audio and video devices).
+    static func watch(_ changed: @escaping @MainActor () -> Void) {
+        for name in [AVCaptureDevice.wasConnectedNotification, AVCaptureDevice.wasDisconnectedNotification] {
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { _ in
+                MainActor.assumeIsolated { changed() }
+            }
+        }
     }
 }
 
@@ -65,6 +78,16 @@ extension AppModel {
     @MainActor
     func pushCaptureAudio() async {
         guard let bridge else { return }
+        _ = try? await bridge.request([
+            "type": "media-core-sync", "elapsedMs": elapsedMs(),
+            "commands": [captureAudioSourcesCommand()],
+        ])
+    }
+
+    /// The full-state sync-capture-audio-sources command. Internal: the core
+    /// restart path sends it in the SAME request as, and after, the console mix.
+    @MainActor
+    func captureAudioSourcesCommand() -> JSONObject {
         // FULL STATE, including capture slots with NO microphone: the core
         // clears its map from this command, so omitting an unpaired source is
         // the same as sending it — but sending it explicitly keeps the audio
@@ -72,7 +95,10 @@ extension AppModel {
         let sources: [JSONObject] = slots
             .filter { $0.kind == "capture" && !$0.sourceId.isEmpty }
             .map { slot in
-                var entry: JSONObject = ["captureDeviceId": slot.sourceId]
+                // Z2: the paired microphone's copy of the sync offset (always
+                // sent, as Windows does, so a reset to 0 reaches the core).
+                var entry: JSONObject = ["captureDeviceId": slot.sourceId,
+                                         "audioSyncOffsetMs": captureAudioSyncOffset(slot.sourceId)]
                 if !slot.audioDeviceId.isEmpty {
                     entry["audioDeviceId"] = slot.audioDeviceId
                     entry["audioDeviceName"] = slot.audioDeviceName
@@ -85,10 +111,9 @@ extension AppModel {
                 }
                 return entry
             }
-        _ = try? await bridge.request([
-            "type": "media-core-sync", "elapsedMs": elapsedMs(),
-            "commands": [["type": "sync-capture-audio-sources", "sources": sources]],
-        ])
+            // A5: the local audio source rides the same full-state list.
+            + [LocalAudioPolicy.entry(localAudio, devices: audioInputs)].compactMap { $0 }
+        return ["type": "sync-capture-audio-sources", "sources": sources]
     }
 
     func pairAudio(slotId: Int, device: AudioInputDevice?) {
@@ -96,14 +121,20 @@ extension AppModel {
         slots[index].audioDeviceId = device?.id ?? ""
         slots[index].audioDeviceName = device?.name ?? ""
         syncCaptureAudio()
+        refreshStrips()  // a paired mic is a source: it needs its strip (FADER LAW)
+        pushRoutingBase()  // ...and its default sends
     }
 
-    /// Re-assert pairings after a reconnect: the core rebuilds its map from
-    /// scratch each launch, so a persisted pairing that is never pushed does
-    /// nothing — the same trap the colour grade had.
-    func reassertCaptureAudio() {
-        if slots.contains(where: { $0.kind == "capture" && !$0.audioDeviceId.isEmpty }) {
-            syncCaptureAudio()
-        }
+    /// Re-lists the audio inputs. `push`: a device arrived or left while the
+    /// core runs — if that changes whether the local audio source can be sent,
+    /// re-send the capture sources, the strip set and the routing base (a mic
+    /// plugged in after launch used to stay "not connected" forever).
+    func refreshAudioInputs(push: Bool) {
+        let wasConfigured = LocalAudioPolicy.isConfigured(localAudio, devices: audioInputs)
+        audioInputs = audioInputsProvider()
+        guard push, LocalAudioPolicy.isConfigured(localAudio, devices: audioInputs) != wasConfigured else { return }
+        syncCaptureAudio()
+        refreshStrips()
+        pushRoutingBase()
     }
 }

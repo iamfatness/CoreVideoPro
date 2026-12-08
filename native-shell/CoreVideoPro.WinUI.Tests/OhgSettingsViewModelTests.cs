@@ -115,17 +115,23 @@ public sealed class OhgSettingsViewModelTests : IDisposable
     }
 
     [Fact]
-    public void Default_ValidatesOnlyWhenPresetsAreSetAndDriveHostFalse()
+    public async Task OfficeHoursLink_SavesQuestionOnlyShadowConfigWithoutAssigningScenes()
     {
-        var vm = MakeViewModel(out _);
-
-        // Fresh Default(): every look scenePreset is empty -> the engine-level look check fails.
-        Assert.NotNull(vm.Validate());
-
-        AssignAllPresetsAndLookScenes(vm);
-        Assert.False(vm.Model.DriveHost);
-
+        var store = new ShowConfigStore(_dir);
+        var vm = MakeViewModel(out var applied, store: store);
+        vm.QuestionFeedEnabled = true;
+        vm.MukanaBaseUrl = "https://mukana.pxclabs.com/?event=officehours#officehours";
+        await vm.SaveCommand.ExecuteAsync(null);
+        var saved = Assert.Single(applied);
+        Assert.False(saved.Shell.DriveHost);
         Assert.Null(vm.Validate());
+        Assert.Equal("officehours", vm.MukanaEvent);
+        Assert.Equal("https://hoka.pxclabs.com/phpsdk/php-panel-rest.php", vm.MukanaBaseUrl);
+        Assert.Equal(4, saved.Engine.GetProperty("looks").GetArrayLength());
+        using var effective = System.Text.Json.JsonDocument.Parse(store.MaterializeEngineConfig(saved));
+        var engine = effective.RootElement.GetProperty("engine");
+        Assert.True(engine.GetProperty("integrations").GetProperty("questionFeed").GetBoolean());
+        Assert.Equal(0, engine.GetProperty("looks").GetArrayLength());
     }
 
     [Fact]
@@ -318,7 +324,7 @@ public sealed class OhgSettingsViewModelTests : IDisposable
     public async Task SaveAsync_DoesNotCallApplyOnAValidationError()
     {
         var vm = MakeViewModel(out var applied);
-        // Fresh Default() is invalid (empty look scene presets).
+        vm.Model.DriveHost = true; // Driving requires assigned scene presets.
 
         await vm.SaveCommand.ExecuteAsync(null);
 

@@ -16,6 +16,10 @@ struct RouteSourcePolicyInput {
   // The core's DIRECTED speaker (ZoomActiveSpeakerDirector: chosen among the
   // shell's sources, #478 R1), or the last one it directed when there is none now.
   std::string_view directedSpeakerParticipantId = {};
+  // C03: the share frame key a screen-share route in THIS scene binds
+  // ("share:<pid>", from core/ScreenShareHold.h), or empty when nobody's share
+  // is live or held for this scene.
+  std::string_view screenShareFrameKey = {};
 };
 
 struct RouteSourceBinding {
@@ -29,6 +33,14 @@ inline RouteSourceBinding resolveRouteSource(const RouteSourcePolicyInput& input
   if (!input.mediaAssetId.empty() && !input.mediaAssetPath.empty()) {
     binding.kind = "media-video";
     binding.sourceId = "media:" + std::string(input.mediaAssetId);
+  } else if (input.mode == "screen-share") {
+    // C03: a share route binds the SHARE frame, never the sharer's camera. A
+    // participantId riding a screen-share route is ignored; an empty key binds
+    // nothing and the layer takes the #480 blank branch.
+    if (!input.screenShareFrameKey.empty()) {
+      binding.participantId = std::string(input.screenShareFrameKey);
+      binding.sourceId = binding.participantId;
+    }
   } else if (input.mode == "capture-input" && !input.captureDeviceId.empty()) {
     binding.participantId = "capture:" + std::string(input.captureDeviceId);
     binding.sourceId = binding.participantId;
