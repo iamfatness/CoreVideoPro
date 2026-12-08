@@ -1205,16 +1205,24 @@ def studio():
 def oh2():
     B = 'Barlow'
     p = 'oh2'
+    # Every layer has its own out motion, so this whole-graphic fade drives nothing in the layered raster (a layer with
+    # its own motion never follows the graphic); it is only the fallback for a raster without layer motion.
     out = {'type': 'fade', 'durationMs': 250, 'easing': 'ease-in'}
 
+    # OH2 animates with an 800 ms ease-in-out cubic: the engine's ease-in-out. The out reverses the in (spec 6.2): the
+    # texts fade first (0-250 ms), then the panel closes downward and the bar rides back down with it (150-850 ms).
+    # An out motion runs its in curve backwards (GraphicsMotion sampleUnit: q = 1 - eased), so the same type and
+    # direction close what they opened.
     def reveal_up(n):
         # #thick: clip-path inset(100% 0 0 0) opened over 800 ms, from the bottom up. A reveal's direction names the side
         # it enters from (GraphicsMotion), so bottom-up is 'down'; its top edge then tracks the bar's 248 px rise exactly.
-        return animate(n, motion('reveal', 0, 800, 'quint-out', direction='down', feather=0))
+        return animate(n, motion('reveal', 0, 800, 'ease-in-out', direction='down', feather=0),
+                       motion('reveal', 150, 700, 'ease-in-out', direction='down', feather=0))
 
     def ride(n):
-        # #slim: from bottom 0 to the top of the panel as #thick grows to 23 vh (248 px), 800 ms.
-        return animate(n, motion('rise', 0, 800, 'quint-out', distance=248))
+        # #slim: from bottom 0 to the top of the panel as #thick grows to 23 vh (248 px), 800 ms; back down on the way out.
+        return animate(n, motion('rise', 0, 800, 'ease-in-out', distance=248),
+                       motion('rise', 150, 700, 'ease-in-out', distance=248))
 
     # question.html / question.css. #slim (rgba(0,0,0,.9)) is the topic bar riding on #thick (rgba(0,0,0,.6), 23 vh,
     # inset teal top shadow rgba(6,114,133,.3)); .accent / .accentShaded are --accentColor edges font/3 wide (13 px).
@@ -1234,14 +1242,17 @@ def oh2():
         ride(rect('bar', 0, 0, 1872, 58, tok('primary'))),
         ride(rect('bar-edge', 0, 0, 13, 58, tok('accent'))),
         ride(text('label-text', 34, 10, 1300, 40, fld('label'), B, 34, 700, tok('onPrimary'), textTransform='uppercase')),
-        animate(text('asker-text', 24, 82, 560, 44, fld('title'), B, 34, 700, tok('onPrimary'), align='right', maxLines=2,
-                     textTransform='uppercase', collapseWhenEmpty=True),
-                motion('fade', 800, 500, 'ease-out')),
-        # #divider2 has no motion of its own in OH2: it opens with #thick.
-        reveal_up(rect('divider', 1832, 82, 8, 200, tok('accent'), cornerRadius=4)),
+        # #personZone wraps the asker onto a second line before it ellipsizes.
+        animate(text('asker-text', 24, 82, 560, 84, fld('title'), B, 34, 700, tok('onPrimary'), align='right', maxLines=2,
+                     overflow='wrap-then-ellipsis', textTransform='uppercase', collapseWhenEmpty=True),
+                motion('fade', 800, 500, 'ease-out'), motion('fade', 0, 250, 'ease-in')),
+        # #divider2 has no motion of its own in OH2: it opens with #thick. Its reveal runs on a group with the panel's
+        # geometry, so its clip is the panel's own and the pill never shows above the panel's top edge (over the bar).
+        reveal_up(node('group', 'divider-mask', 0, 58, 1872, 248,
+                       children=[rect('divider', 1832, 24, 8, 200, tok('accent'), cornerRadius=4)])),
         animate(text('question-text', 610, 78, 1200, 212, fld('name'), B, 38, 400, tok('onPrimary'), maxLines=3,
                      lineHeight=1.12, minFontSize=24, overflow='wrap-then-ellipsis'),
-                motion('rise', 200, 600, 'quint-out', distance=40))],
+                motion('rise', 200, 600, 'quint-out', distance=40), motion('fade', 0, 250, 'ease-in'))],
         {'anchor': 'lower-center', 'x': 0, 'y': -24, 'scale': 1}, {'type': 'none'}, out)
     # SS_names.html / spx_ssNames.css. .backBar: rgba(0,0,0,.5) with a 0.6 em --accentColor left border; .text1 (BOLD caps),
     # .dottie (a 6 x 16 accent pill) and .text2 (REGU caps) on one line. A horizontal-flow group cannot draw that line: a
