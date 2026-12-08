@@ -90,7 +90,7 @@ been qualified again.
   - A raised-hands Tiles view is available.
   - A full Mukana link is accepted.
   - Disconnect retries when the settings file is briefly locked.
-- **Studio.** Mismatched clips can fit with a blurred fill. Media previews start muted.
+- **Studio.** Media previews start muted, so a clip previewed on the Media page no longer plays on the PC's speakers.
 - **Fixes.** Windows media audio is fixed, along with crash hardening in the monitor presenter and the shell's core output reader.
 - **Mac.** These changes reach Windows builds only.
 
