@@ -86,6 +86,13 @@ public class TilesMembershipPolicyTests
             TilesMembershipPolicy.Resolve(settings, ["zoom:a", "zoom:x"], handMembers: ["zoom:x", "zoom:a"]));
     }
     [Fact]
+    public void MukanaHandsModeIgnoresOmittedSourceIds()
+    {
+        var settings = new DynamicGallerySettings { MembershipMode = "mukana-hands", OmittedSourceIds = ["zoom:a"] };
+        Assert.Equal(new[] { "zoom:a", "zoom:b" },
+            TilesMembershipPolicy.Resolve(settings, ["zoom:a", "zoom:b"], handMembers: ["zoom:a", "zoom:b"]));
+    }
+    [Fact]
     public void OtherModesIgnoreHandMembers()
     {
         var settings = new DynamicGallerySettings { MembershipMode = "eligible" };

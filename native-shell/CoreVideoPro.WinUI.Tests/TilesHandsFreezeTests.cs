@@ -32,6 +32,14 @@ public class TilesHandsFreezeTests
         Assert.Equal(new[] { "c" }, f.Members("s", true, ["d"], ["c", "d"]));
     }
     [Fact]
+    public void FreezeReturnsAMemberWhoComesBackWhileStillOnProgram()
+    {
+        var f = new TilesHandsFreeze();
+        f.Members("s", true, AB, AB);
+        Assert.Equal(new[] { "a" }, f.Members("s", true, ["c"], ["a"]));
+        Assert.Equal(AB, f.Members("s", true, ["c"], ["a", "b"]));
+    }
+    [Fact]
     public void FreezeIsPerScene()
     {
         var f = new TilesHandsFreeze();
