@@ -1256,7 +1256,8 @@ def oh2():
             animate(text('asker-text', 24, 51, 526, 92, fld('title'), B, 38, 700, tok('onPrimary'), align='right', maxLines=2,
                          overflow='wrap-then-ellipsis', textTransform='uppercase', collapseWhenEmpty=True),
                     motion('fade', 800, 500, 'ease-out'), motion('fade', 0, 250, 'ease-in')),
-            # #divider2 has no motion of its own in OH2: it opens with #thick.
+            # #divider2 moves in from Y -400 over 800 ms in OH2 (question.html:205). Here it is not moved: it rides the panel's
+            # reveal, which clips it as the panel opens (a deliberate simplification, see docs/reference/graphics-packs.md).
             rect('divider', 1846, 33, 11, 185, tok('accent'), cornerRadius=5.5),
             animate(text('question-text', 586, 46, 1240, 140, fld('name'), B, 38, 400, tok('onPrimary'), maxLines=3,
                          lineHeight=1.2, minFontSize=24, overflow='wrap-then-ellipsis'),

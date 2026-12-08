@@ -199,7 +199,19 @@ ease-in-out) while the bar slides up on its top edge, opaque (a `slide`, not a `
 (200-800 ms, quint-out), the asker fades in at 800 ms; the out reverses the in (texts fade 0-250 ms, then the panel closes downward
 and the bar rides back down, 150-850 ms). The asker, question and pill sit in one group with the panel's geometry that carries the
 panel's reveal, so their own fade and rise are clipped by the opening and closing panel: no text ever draws over the bar or outside
-the panel (`GraphicsStylePacks.Oh2QuestionTextNeverShowsOutsideTheOpeningPanel` samples the motion every 5 ms). Deliberate differences from OH2:
+the panel (`GraphicsStylePacks.Oh2QuestionTextNeverShowsOutsideTheOpeningPanel` samples the motion every 5 ms).
+**To get OH2's colours, set the show palette (Graphics → Design → Palette) to OH2 Teal**, the values in
+`oh2/palettes/oh2-teal.json`: the resolution is row override → show palette → pack default, so a show palette (every show has one,
+seeded from the app default) otherwise wins over the pack's default and the cards draw in the show's colours.
+A Q&A row on `oh2-qa-question` is a lower third, so it counts toward the show's pack for Tile names (`GraphicsTileNames.ShowPack`: the
+pack most guest and lower-third rows use; ties go to the ordinally smaller pack id, so `oh2` wins a tie with `studio-hour` but loses
+one with `news-signal`). Deliberate differences from OH2 (and from design §5):
+- **The full tile plate is two lines without the `.dottie` pill** (name over title); design §5 said one line with the pill, as OH2
+  draws it. See "Office Hours' plates" below for why.
+- **The asker fades in at 800-1300 ms**, after the panel has opened; in OH2 the asker opens with the panel's crop.
+- **The question rises 40 px at 200-800 ms** (quint-out); OH2 fades it in linearly over 0-800 ms while moving it 400 px.
+- **The divider pill does not move**: OH2 moves `#divider2` in from Y -400 over 800 ms (`question.html`); here it is revealed by the
+  opening panel only.
 - The question wraps to at most **3 lines** (the engine's `maxLines` limit) and shrinks to a **24 px floor** (`minFontSize`), where OH2
   flows freely at 38 px; a real 300-character question fits above the floor, and 300 wide capitals end the third line in an ellipsis
   (`GraphicsStylePacks.Oh2QuestionFitsTheLongestMukanaQuestion`).
@@ -214,7 +226,7 @@ the panel (`GraphicsStylePacks.Oh2QuestionTextNeverShowsOutsideTheOpeningPanel` 
 - The panel's shadow is a 20 px linear gradient, not a blurred inset shadow.
 - The 800 ms moves use the engine's `ease-in-out` (smoothstep), the nearest curve to OH2's cubic ease-in-out.
 - Colours follow the CSS (90 % / 60 % black, `#AAAAAA` text); the GIF capture reads darker and brighter than those values.
-- Tile names: see below (two-line full plate without the `.dottie` pill; a 60 % band where `.backBar` is 50 %; text sizes are
+- Tile names: see below (a 60 % band where `.backBar` is 50 %; text sizes are
   34 / 22 px on the full plate and 30 px on the compact one, not 38 px, so a name fits the 64 px and 50 px plates).
 
 Motion uses slice 8: News plates reveal with a feathered edge (expo-out) and the name bar carries

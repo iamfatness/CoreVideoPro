@@ -166,8 +166,15 @@ TEST(GraphicsStylePacks, Oh2QuestionFitsTheLongestMukanaQuestion) {
       "would you recommend for a guest who joins from home today?";
   ASSERT_EQ(300u, real.size());
   const auto realText = question(real).second;
+  EXPECT_EQ(real, realText.text);
+  EXPECT_GE(realText.fontSize, minimum);
+  // Only a native measurer (the same condition measureText in GraphicsTemplate.cpp uses) knows real glyph widths. The stub
+  // builds' fallback estimate (chars x size x 0.55) puts any 300-character question at the floor, so there the valid
+  // resolve and the floor are all that can be judged.
+#if !COREVIDEO_STUB && COREVIDEO_ENABLE_DEV_ADAPTERS && (COREVIDEO_WITH_D3D11 || COREVIDEO_WITH_METAL)
   EXPECT_GT(realText.fontSize, minimum) << "a real 300-character question no longer fits; it would end in an ellipsis";
   EXPECT_LT(realText.fontSize, 38.) << "a 300-character question fit at the full size: the box is larger than the look";
+#endif
 }
 
 TEST(GraphicsStylePacks, Oh2QuestionTextNeverShowsOutsideTheOpeningPanel) {
