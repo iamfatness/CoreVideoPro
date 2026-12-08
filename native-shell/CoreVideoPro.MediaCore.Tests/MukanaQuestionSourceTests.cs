@@ -77,4 +77,43 @@ public class MukanaQuestionSourceTests
         }
         finally { folder.Delete(true); }
     }
+    [Fact]
+    public void DisconnectRetriesWhileThePrefsFileIsBrieflyLocked()
+    {
+        var folder = Directory.CreateTempSubdirectory();
+        try
+        {
+            using var source = new MukanaQuestionSource(_ => { }, () => { });
+            source.Load(folder.FullName);
+            var prefs = Path.Combine(folder.FullName, "mukana-question-source.json");
+            File.WriteAllText(prefs, "\"https://example.invalid/?event=qa\"");
+            var held = new FileStream(prefs, FileMode.Open, FileAccess.Read, FileShare.None);
+            var release = Task.Run(async () => { await Task.Delay(150); held.Dispose(); });
+            source.Disconnect();
+            release.Wait();
+            Assert.Equal("null", File.ReadAllText(prefs));
+        }
+        finally { folder.Delete(true); }
+    }
+
+    [Fact]
+    public void DisconnectReportsALockThatOutlastsTheRetries()
+    {
+        var folder = Directory.CreateTempSubdirectory();
+        try
+        {
+            using var source = new MukanaQuestionSource(_ => { }, () => { });
+            source.Load(folder.FullName);
+            var prefs = Path.Combine(folder.FullName, "mukana-question-source.json");
+            File.WriteAllText(prefs, "\"https://example.invalid/?event=qa\"");
+            Exception? error;
+            using (new FileStream(prefs, FileMode.Open, FileAccess.Read, FileShare.None))
+                error = Record.Exception(source.Disconnect);
+            // Windows reports a locked destination as access denied; the dialog shows either as a message.
+            Assert.True(error is IOException or UnauthorizedAccessException, error?.GetType().Name ?? "no exception");
+            Assert.Equal("\"https://example.invalid/?event=qa\"", File.ReadAllText(prefs));
+            Assert.Empty(Directory.GetFiles(folder.FullName, "*.tmp"));
+        }
+        finally { folder.Delete(true); }
+    }
 }

@@ -156,9 +156,23 @@ public sealed class MukanaQuestionSource : IDisposable
         if (_preferences is null) throw new InvalidOperationException("Question source preferences have not been opened.");
         Directory.CreateDirectory(Path.GetDirectoryName(_preferences)!);
         var temp = _preferences + "." + Guid.NewGuid().ToString("N") + ".tmp";
-        try { File.WriteAllText(temp, JsonSerializer.Serialize(link)); File.Move(temp, _preferences, true); }
+        try
+        {
+            File.WriteAllText(temp, JsonSerializer.Serialize(link));
+            // An antivirus scan or the search indexer can hold the prefs file for a moment; a failed save keeps
+            // Connect/Disconnect from taking effect, so retry briefly (3 x 100 ms) before reporting it.
+            for (var attempt = 0; ; attempt++)
+            {
+                try { File.Move(temp, _preferences, true); break; }
+                catch (IOException) when (attempt < SaveRetries) { Thread.Sleep(SaveRetryDelay); }
+                catch (UnauthorizedAccessException) when (attempt < SaveRetries) { Thread.Sleep(SaveRetryDelay); }
+            }
+        }
         finally { if (File.Exists(temp)) File.Delete(temp); }
     }
+
+    private const int SaveRetries = 3;
+    private static readonly TimeSpan SaveRetryDelay = TimeSpan.FromMilliseconds(100);
 
     public void Refresh() { if (Endpoint is { } endpoint) Start(endpoint, force: true); }
 
