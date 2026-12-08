@@ -1,0 +1,115 @@
+{
+ "schemaVersion": 1,
+ "templateId": "oh2-tile-name-compact",
+ "templateVersion": 1,
+ "name": "OH2 tile name (compact)",
+ "family": "lower-third",
+ "canvas": {
+  "width": 1920,
+  "height": 1080
+ },
+ "bounds": {
+  "width": 240,
+  "height": 50
+ },
+ "brandTokens": [
+  "brand.accent",
+  "brand.onPrimary",
+  "brand.surface"
+ ],
+ "fields": [
+  {
+   "id": "name",
+   "type": "string",
+   "default": "Ada Otieno",
+   "bindable": true,
+   "maxLength": 128,
+   "required": true
+  }
+ ],
+ "layers": [
+  {
+   "id": "edge",
+   "type": "rect",
+   "x": 0,
+   "y": 0,
+   "width": 18,
+   "height": 50,
+   "fill": {
+    "token": "brand.accent"
+   },
+   "animations": {
+    "in": {
+     "type": "wipe",
+     "startMs": 0,
+     "durationMs": 200,
+     "easing": "expo-out",
+     "direction": "down"
+    },
+    "out": {
+     "type": "wipe",
+     "startMs": 0,
+     "durationMs": 140,
+     "easing": "ease-in",
+     "direction": "down"
+    }
+   }
+  },
+  {
+   "id": "band",
+   "type": "rect",
+   "x": 18,
+   "y": 0,
+   "width": 222,
+   "height": 50,
+   "fill": {
+    "token": "brand.surface"
+   }
+  },
+  {
+   "id": "name-text",
+   "type": "text",
+   "x": 24,
+   "y": 7,
+   "width": 210,
+   "height": 40,
+   "text": {
+    "field": "name"
+   },
+   "font": "Barlow",
+   "fontSize": 30,
+   "fontWeight": 700,
+   "lineHeight": 1.2,
+   "color": {
+    "token": "brand.onPrimary"
+   },
+   "align": "left",
+   "maxLines": 1,
+   "overflow": "ellipsis",
+   "textTransform": "uppercase"
+  }
+ ],
+ "animations": {
+  "in": {
+   "type": "fade",
+   "durationMs": 200,
+   "easing": "ease-out"
+  },
+  "out": {
+   "type": "fade",
+   "durationMs": 200,
+   "easing": "ease-in"
+  }
+ },
+ "defaultPlacement": {
+  "anchor": "lower-left",
+  "x": 16,
+  "y": -16,
+  "scale": 1
+ },
+ "metadata": {
+  "pack": "oh2",
+  "generator": "scripts/graphics/generate-style-packs.py",
+  "tileName": "compact"
+ }
+}

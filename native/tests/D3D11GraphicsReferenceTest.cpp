@@ -827,6 +827,9 @@ TEST(PrimitiveRasterCache, EveryParityFixtureIsByteIdenticalColdAndWarm) {
   for (const auto& fixture : fixtures) {
     ParityInput input;
     if (!parityInput(fixture, fixturesDir, input, error) || !input.templated) continue;
+    // parityInput keys the revision on the template alone; two fixtures of one template with different fields (the oh2
+    // question with and without an asker) would otherwise share the warm raster's prepared resource.
+    input.overlay.graphicsContentHash = revisionHash(fixture.name);
     corevideo::modules::CompositorOverlayRaster direct;
     direct.setPrimitiveCacheEnabled(false);
     const auto expected = renderExact(direct, input.overlay, input.width, input.height);

@@ -1,0 +1,372 @@
+{
+ "schemaVersion": 1,
+ "templateId": "oh2-qa-question",
+ "templateVersion": 1,
+ "name": "OH2 Q&A question",
+ "family": "lower-third",
+ "canvas": {
+  "width": 1920,
+  "height": 1080
+ },
+ "bounds": {
+  "width": 1872,
+  "height": 292
+ },
+ "brandTokens": [
+  "brand.accent",
+  "brand.onPrimary",
+  "brand.primary",
+  "brand.surface"
+ ],
+ "fields": [
+  {
+   "id": "label",
+   "type": "string",
+   "default": "Office Hours",
+   "bindable": true,
+   "maxLength": 48
+  },
+  {
+   "id": "name",
+   "type": "string",
+   "default": "What would you tell someone starting their first live show?",
+   "bindable": true,
+   "maxLength": 512,
+   "required": true
+  },
+  {
+   "id": "title",
+   "type": "string",
+   "default": "from Maya, Lagos",
+   "bindable": true,
+   "maxLength": 128
+  }
+ ],
+ "layers": [
+  {
+   "id": "panel",
+   "type": "rect",
+   "x": 0,
+   "y": 44,
+   "width": 1872,
+   "height": 248,
+   "fill": {
+    "token": "brand.surface"
+   },
+   "animations": {
+    "in": {
+     "type": "reveal",
+     "startMs": 0,
+     "durationMs": 800,
+     "easing": "ease-in-out",
+     "direction": "down",
+     "feather": 0
+    },
+    "out": {
+     "type": "reveal",
+     "startMs": 150,
+     "durationMs": 700,
+     "easing": "ease-in-out",
+     "direction": "down",
+     "feather": 0
+    }
+   }
+  },
+  {
+   "id": "panel-glow",
+   "type": "rect",
+   "x": 0,
+   "y": 44,
+   "width": 1872,
+   "height": 20,
+   "fill": {
+    "type": "linear",
+    "angle": 180,
+    "stops": [
+     "#0672854D",
+     "#06728500"
+    ]
+   },
+   "fixed": true,
+   "animations": {
+    "in": {
+     "type": "reveal",
+     "startMs": 0,
+     "durationMs": 800,
+     "easing": "ease-in-out",
+     "direction": "down",
+     "feather": 0
+    },
+    "out": {
+     "type": "reveal",
+     "startMs": 150,
+     "durationMs": 700,
+     "easing": "ease-in-out",
+     "direction": "down",
+     "feather": 0
+    }
+   }
+  },
+  {
+   "id": "panel-edge",
+   "type": "rect",
+   "x": 0,
+   "y": 44,
+   "width": 13,
+   "height": 248,
+   "fill": {
+    "token": "brand.accent"
+   },
+   "animations": {
+    "in": {
+     "type": "reveal",
+     "startMs": 0,
+     "durationMs": 800,
+     "easing": "ease-in-out",
+     "direction": "down",
+     "feather": 0
+    },
+    "out": {
+     "type": "reveal",
+     "startMs": 150,
+     "durationMs": 700,
+     "easing": "ease-in-out",
+     "direction": "down",
+     "feather": 0
+    }
+   }
+  },
+  {
+   "id": "bar",
+   "type": "rect",
+   "x": 0,
+   "y": 0,
+   "width": 1872,
+   "height": 44,
+   "fill": {
+    "token": "brand.primary"
+   },
+   "animations": {
+    "in": {
+     "type": "slide",
+     "startMs": 0,
+     "durationMs": 800,
+     "easing": "ease-in-out",
+     "direction": "down",
+     "distance": 248
+    },
+    "out": {
+     "type": "slide",
+     "startMs": 150,
+     "durationMs": 700,
+     "easing": "ease-in-out",
+     "direction": "down",
+     "distance": 248
+    }
+   }
+  },
+  {
+   "id": "bar-edge",
+   "type": "rect",
+   "x": 0,
+   "y": 0,
+   "width": 13,
+   "height": 44,
+   "fill": {
+    "token": "brand.accent"
+   },
+   "animations": {
+    "in": {
+     "type": "slide",
+     "startMs": 0,
+     "durationMs": 800,
+     "easing": "ease-in-out",
+     "direction": "down",
+     "distance": 248
+    },
+    "out": {
+     "type": "slide",
+     "startMs": 150,
+     "durationMs": 700,
+     "easing": "ease-in-out",
+     "direction": "down",
+     "distance": 248
+    }
+   }
+  },
+  {
+   "id": "label-text",
+   "type": "text",
+   "x": 30,
+   "y": 8,
+   "width": 1300,
+   "height": 36,
+   "text": {
+    "field": "label"
+   },
+   "font": "Barlow",
+   "fontSize": 38,
+   "fontWeight": 700,
+   "lineHeight": 1.2,
+   "color": {
+    "token": "brand.onPrimary"
+   },
+   "align": "left",
+   "maxLines": 1,
+   "overflow": "ellipsis",
+   "textTransform": "uppercase",
+   "animations": {
+    "in": {
+     "type": "slide",
+     "startMs": 0,
+     "durationMs": 800,
+     "easing": "ease-in-out",
+     "direction": "down",
+     "distance": 248
+    },
+    "out": {
+     "type": "slide",
+     "startMs": 150,
+     "durationMs": 700,
+     "easing": "ease-in-out",
+     "direction": "down",
+     "distance": 248
+    }
+   }
+  },
+  {
+   "id": "panel-content",
+   "type": "group",
+   "x": 0,
+   "y": 44,
+   "width": 1872,
+   "height": 248,
+   "children": [
+    {
+     "id": "asker-text",
+     "type": "text",
+     "x": 24,
+     "y": 51,
+     "width": 526,
+     "height": 92,
+     "text": {
+      "field": "title"
+     },
+     "font": "Barlow",
+     "fontSize": 38,
+     "fontWeight": 700,
+     "lineHeight": 1.2,
+     "color": {
+      "token": "brand.onPrimary"
+     },
+     "align": "right",
+     "maxLines": 2,
+     "overflow": "wrap-then-ellipsis",
+     "textTransform": "uppercase",
+     "collapseWhenEmpty": true,
+     "animations": {
+      "in": {
+       "type": "fade",
+       "startMs": 800,
+       "durationMs": 500,
+       "easing": "ease-out"
+      },
+      "out": {
+       "type": "fade",
+       "startMs": 0,
+       "durationMs": 250,
+       "easing": "ease-in"
+      }
+     }
+    },
+    {
+     "id": "divider",
+     "type": "rect",
+     "x": 1846,
+     "y": 33,
+     "width": 11,
+     "height": 185,
+     "fill": {
+      "token": "brand.accent"
+     },
+     "cornerRadius": 5.5
+    },
+    {
+     "id": "question-text",
+     "type": "text",
+     "x": 586,
+     "y": 46,
+     "width": 1240,
+     "height": 140,
+     "text": {
+      "field": "name"
+     },
+     "font": "Barlow",
+     "fontSize": 38,
+     "fontWeight": 400,
+     "lineHeight": 1.2,
+     "color": {
+      "token": "brand.onPrimary"
+     },
+     "align": "left",
+     "maxLines": 3,
+     "overflow": "wrap-then-ellipsis",
+     "minFontSize": 24,
+     "animations": {
+      "in": {
+       "type": "rise",
+       "startMs": 200,
+       "durationMs": 600,
+       "easing": "quint-out",
+       "distance": 40
+      },
+      "out": {
+       "type": "fade",
+       "startMs": 0,
+       "durationMs": 250,
+       "easing": "ease-in"
+      }
+     }
+    }
+   ],
+   "animations": {
+    "in": {
+     "type": "reveal",
+     "startMs": 0,
+     "durationMs": 800,
+     "easing": "ease-in-out",
+     "direction": "down",
+     "feather": 0
+    },
+    "out": {
+     "type": "reveal",
+     "startMs": 150,
+     "durationMs": 700,
+     "easing": "ease-in-out",
+     "direction": "down",
+     "feather": 0
+    }
+   }
+  }
+ ],
+ "animations": {
+  "in": {
+   "type": "none"
+  },
+  "out": {
+   "type": "fade",
+   "durationMs": 250,
+   "easing": "ease-in"
+  }
+ },
+ "defaultPlacement": {
+  "anchor": "lower-center",
+  "x": 0,
+  "y": -24,
+  "scale": 1
+ },
+ "metadata": {
+  "pack": "oh2",
+  "generator": "scripts/graphics/generate-style-packs.py"
+ }
+}

@@ -1985,6 +1985,7 @@ TEST(GraphicsCompositionPixel, EveryPacksTileNameDrawsABandBehindTheNameOnTheOwn
     if (!designed) EXPECT_EQ(400.0, pack.compactWidth) << pack.id << ": a shrunk plate here is the 400 px shipped shape";
     // Task 8.2: Studio Hour's compact plate is designed for this wall, so it is never shrunk here.
     if (pack.id == "studio-hour") EXPECT_TRUE(designed) << "studio-hour's " << pack.compactWidth << " px compact plate no longer fits the owner's tile";
+    if (pack.id == "oh2") EXPECT_TRUE(designed) << "oh2's " << pack.compactWidth << " px compact plate no longer fits the owner's tile";
     const auto id = "plate-" + pack.id;
     // The pack's real pair: its full plate (560 px, never fits this tile) with its compact plate.
     ASSERT_TRUE(command("graphics-instance-create", id, {{"templateId", pack.id + "-tile-name"}, {"templateVersion", pack.compactVersion}, {"scope", "global"},
