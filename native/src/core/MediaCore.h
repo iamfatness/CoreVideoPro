@@ -184,9 +184,12 @@ class MediaCore {
   // the engine command rides ZoomEngineRuntime's sender thread.
   [[nodiscard]] rpc::Json stopZoomCapture();
   [[nodiscard]] rpc::Json zoomSnapshot() const;
-  // #478 R2/N2: who a follow-speaker (`active-speaker`) route shows this tick —
-  // frame-validated, "" for nobody. See the .cpp and core/FollowSpeakerHold.h.
-  [[nodiscard]] std::string followSpeakerForRoutes(const std::vector<modules::VideoFrame>& videoFrames) const;
+  // #478 R2/N2, #1387: who a follow-speaker (`active-speaker`) route shows this
+  // tick — frame-validated, "" for nobody. `boxedGuests`: participant ids that
+  // already have their own box in this scene (one person per plan), never shown
+  // twice. See the .cpp and core/FollowSpeakerHold.h.
+  [[nodiscard]] std::string followSpeakerForRoutes(const std::vector<modules::VideoFrame>& videoFrames,
+      const std::unordered_set<std::string>& boxedGuests = {}) const;
   [[nodiscard]] rpc::Json syncZoomMediaSpine(const rpc::Json& payload, double elapsedMs);
   // #1048 C1: the two halves of syncZoomMediaSpine, for the live command lane.
   // The core half (multiview layout + preview scene) runs under coreMutex; the

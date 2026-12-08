@@ -328,6 +328,39 @@ _Moved verbatim from `CLAUDE.md` (#737). Paths are relative to the repo root._
   speaker scene showed the lowest-pid source. #480 removed that fallback for every
   mode: a route with no source id renders BLANK (transparent fill), including an
   emptied OHG box.
+  **#1387 (2026-12-07) — HOLD THE LAST NON-HOST SPEAKER (owner rule: "Hold the last
+  active speaker who isn't the host in the active-speaker spot and don't drop them
+  from the view").** The owner saw the spot go empty/black/slate. Code findings:
+  (a) the bus already kept a Zoom guest's last picture across an unsubscribe in the
+  common case, but only by accident — `subscriptionStats_` is never pruned inside a
+  meeting, so `pollCompositorVideoFrames` keeps listing everyone who ever streamed and
+  `syncZoomParticipantSources` never drops them; nothing named the follow spot's guest
+  as something to keep; (b) the director handed the spot to a DIFFERENT, silent guest
+  whenever the host talked while the incumbent was muted or camera-off (the host-beat
+  branch required the incumbent unmuted, on camera and fresh); (c) the director
+  released the incumbent the instant they stopped being a source, and the shell gave
+  a follow route no tier, so an off-air edit (wall slot, Preview re-cue) dropped the
+  held guest and unsubscribed them; (d) a guest with their own fixed box in the same
+  scene was refused the follow route's person slot, so the spot went EMPTY whenever
+  they talked; (e) a previously directed guest who LEFT stayed bindable forever (their
+  frame persists per (a)). Now: `FollowSpeakerHold::keepAlive` names this meeting's
+  remembered guests to `syncZoomParticipantSources` and `gatherSourceVideo`, which keep
+  their last picture past the engine roster, so the Program pass applies that
+  source's own dropout policy (hold, default, or black after `kOnAirStallNs`; Preview
+  and multiview hold); the binding stays frame-validated (a guest who never showed a
+  picture is never bound: no slate), skips host/me/excluded/boxed ids, and holds a
+  previously directed guest only while they are in the meeting (the directed one
+  rides the director's 60 s grace); the director keeps the incumbent through a host
+  beat; `ZoomSourceSetPolicy` adds the core's directed id (`DirectedSpeakerId`, from
+  the snapshot's `activeSpeakerId`, never the raw talker) LAST while a follow route is
+  on either bus (purpose `follow-speaker`), so the held guest stays subscribed and a
+  speaker change still moves nobody's position or purpose. Tests:
+  `FollowSpeakerSpot.*` (TilesRenderPlanTest), `FollowSpeakerHold.*`,
+  `ZoomBusRoster.AKeptGuestKeepsTheLastPictureAfterLeavingTheTickAndTheRoster`,
+  `SourceVideoIngress.AKeptZoomGuestSurvivesTheRosterMergeAndOthersDoNot`,
+  `ZoomEngineRuntimeState.HostTalkingNeverHandsTheSpotToAGuestWhoDidNotSpeak`, shell
+  `TheDirectedGuestStaysASourceWhileAFollowRouteIsOnABus` and
+  `RefreshKeepsTheCurrentlyDirectedGuestAsASource`. Not live-verified yet.
   **(3) RESOLUTION IS A STABLE TIER, CAPPED, NO RATCHET.**
   **AMENDED 2026-09-20 — EVERY IN-SHOW CAMERA IS 1080P, NO PURPOSE IS 720P (owner
   ruling: "All sources should be pulling at the highest available for zoom. We

@@ -213,11 +213,16 @@ class ZoomActiveSpeakerDirector {
     });
     if (talking != roster_.end()) return talking->id;
     // A host-only talk beat must not leave a vacancy while a guest already has
-    // a content frame. Keep the last guest if present; otherwise cue a fresh
-    // guest source rather than directing the host.
+    // a content frame. Keep the last guest; otherwise cue a fresh guest source
+    // rather than directing the host.
+    // #1387 (owner rule 2026-12-07: "Hold the last active speaker who isn't the
+    // host"): the incumbent is kept whatever their mute/camera/frame state. It
+    // used to require them unmuted, on camera and fresh, so a guest who muted
+    // or turned their camera off lost the spot to a DIFFERENT guest who never
+    // spoke the moment the host talked. enforceIncumbent() already released an
+    // excluded, host/me, non-source or long-absent incumbent before this runs.
     if (rawSpeakerId != 0 && (excluded(rawSpeakerId) || hostOrMe(rawSpeakerId))) {
-      if (participantAllowed(directedSpeakerId_) && participantFrameFresh(directedSpeakerId_))
-        return directedSpeakerId_;
+      if (directedSpeakerId_ != 0) return directedSpeakerId_;
       const auto guest = std::find_if(roster_.begin(), roster_.end(), [this](const auto& participant) {
         return participantAllowed(participant.id) && participantFrameFresh(participant.id);
       });

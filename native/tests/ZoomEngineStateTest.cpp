@@ -188,6 +188,34 @@ TEST(ZoomEngineRuntimeState, HostTalkingKeepsGuestWithFreshFrame) {
   EXPECT_EQ(state.snapshot().activeSpeakerId, "");
 }
 
+// #1387 (owner rule 2026-12-07): hold the last guest who spoke. The host talking
+// over a guest who has since muted or turned their camera off must not hand the
+// spot to a different guest who never took the floor; only another GUEST taking
+// the floor (past sensitivity and hold) moves it.
+TEST(ZoomEngineRuntimeState, HostTalkingNeverHandsTheSpotToAGuestWhoDidNotSpeak) {
+  corevideo::modules::ZoomEngineRuntimeState state;
+  state.apply(eventFrom(
+      R"({"cmd":"participants","meeting_generation":1,"roster_revision":1,"participants":[{"id":42,"name":"Host","has_video":true,"is_host":true},{"id":77,"name":"Ana","has_video":true},{"id":88,"name":"Ben","has_video":true}]})"), 1'000);
+  state.recordFrameIngestSuccess("participant-video-77-camera", 77, 1280, 720, 1, 1'001.0);
+  state.recordFrameIngestSuccess("participant-video-88-camera", 88, 1280, 720, 1, 1'001.0);
+  state.apply(eventFrom(R"({"cmd":"active_speaker","participant_id":77})"), 1'010);
+  ASSERT_EQ(state.snapshot().activeSpeakerId, "77");
+
+  // Ana mutes and turns her camera off; the host talks for a long time.
+  state.apply(eventFrom(
+      R"({"cmd":"participants","meeting_generation":1,"roster_revision":2,"active_speaker_id":42,"participants":[{"id":42,"name":"Host","has_video":true,"is_talking":true,"is_host":true},{"id":77,"name":"Ana","has_video":false,"is_muted":true},{"id":88,"name":"Ben","has_video":true}]})"), 5'000);
+  state.apply(eventFrom(R"({"cmd":"active_speaker","participant_id":42})"), 5'100);
+  state.advanceActiveSpeaker(20'000);
+  EXPECT_EQ(state.snapshot().activeSpeakerId, "77") << "the host talking handed the spot to a silent guest";
+
+  // Ben actually takes the floor: he gets the spot once sensitivity and hold pass.
+  state.apply(eventFrom(R"({"cmd":"active_speaker","participant_id":88})"), 20'100);
+  state.advanceActiveSpeaker(20'200);
+  EXPECT_EQ(state.snapshot().activeSpeakerId, "77");
+  state.advanceActiveSpeaker(23'000);
+  EXPECT_EQ(state.snapshot().activeSpeakerId, "88");
+}
+
 TEST(ZoomEngineRuntimeState, OperatorHoldAndResumeRespectSourceGenerationAndShotTiming) {
   corevideo::modules::ZoomEngineRuntimeState state;
   state.apply(eventFrom(R"({"cmd":"participants","meeting_generation":1,"roster_revision":1,"active_speaker_id":42,"participants":[{"id":42,"has_video":true,"is_talking":true},{"id":77,"has_video":true}]})"), 1000);

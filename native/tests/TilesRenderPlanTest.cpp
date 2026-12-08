@@ -2889,3 +2889,164 @@ TEST(ScreenShareRoute, AFirstSharesFrameThatBeatsTheRosterGoesLive) {
   EXPECT_EQ(h.core->sessionState().get("screenShare")->getString("liveFrameKey"), "share:42");
   EXPECT_TRUE(h.programDrew("share:42"));
 }
+
+// ---------------------------------------------------------------------------
+// #1387 (owner rule 2026-12-07): "Hold the last active speaker who isn't the
+// host in the active-speaker spot and don't drop them from the view." A real
+// (configured, never launched) engine runtime, so the director, the roster,
+// the bus tap and the roster merge all run the production path.
+// ---------------------------------------------------------------------------
+namespace {
+struct FollowSpeakerHarness {
+  std::unique_ptr<MediaCore> core;
+  RecordingCompositor* compositor = nullptr;
+  corevideo::modules::ZoomEngineRuntime* runtime = nullptr;
+  int rosterRevision = 0;
+  FollowSpeakerHarness() {
+    setShareTestEnv("C:/fake/corevideo-zoom-engine.exe");
+    auto modules = corevideo::modules::createStubModules();
+    auto owned = std::make_unique<RecordingCompositor>();
+    compositor = owned.get();
+    modules.compositor = std::move(owned);
+    core = std::make_unique<MediaCore>(std::move(modules));
+    setShareTestEnv(nullptr);
+    runtime = core->zoomEngineRuntimeForTest();
+  }
+  void engine(const std::string& json) {
+    const auto event = corevideo::modules::parseZoomEngineEvent(json);
+    ASSERT_TRUE(event.has_value()) << json;
+    runtime->applyEngineEventForTest(*event);
+  }
+  // `guests`: the rest of the participants array; host 1 is always present and on camera.
+  void roster(int activeSpeaker, const std::string& guests) {
+    engine(R"({"cmd":"participants","meeting_generation":1,"roster_revision":)" + std::to_string(++rosterRevision) +
+           R"(,"active_speaker_id":)" + std::to_string(activeSpeaker) +
+           R"(,"participants":[{"id":1,"name":"Host","has_video":true,"is_host":true,"is_talking":)" +
+           (activeSpeaker == 1 ? "true" : "false") + "}" + (guests.empty() ? "" : "," + guests) + "]}");
+  }
+  // A guest's camera as the engines deliver it: the Frame event that registers the
+  // stream (the engine's participant-video roster), then the decoded picture.
+  void camera(const std::string& id, std::int64_t frameId) {
+    const auto uuid = "participant-video-" + id + "-camera";
+    engine(R"({"cmd":"frame","source_uuid":")" + uuid + R"(","participant_id":)" + id + R"(,"w":16,"h":16})");
+    runtime->publishDecodedVideoFrameForTest(uuid, id, frameId,
+        std::make_shared<const std::vector<std::uint8_t>>(16 * 16 * 3 / 2, 0x60), 16, 16,
+        std::chrono::steady_clock::now() - std::chrono::milliseconds(200));
+  }
+  void apply(const std::string& json) {
+    const auto command = corevideo::rpc::Json::parse(json);
+    ASSERT_TRUE(command.has_value()) << json;
+    (void)core->applyCommands(corevideo::rpc::Json::Array{*command});
+  }
+  void sources(const std::string& idsJson) {
+    const auto payload = corevideo::rpc::Json::parse(R"({"sourceParticipantIds":)" + idsJson + "}");
+    ASSERT_TRUE(payload.has_value());
+    (void)core->syncZoomMediaSpine(*payload, 0);
+  }
+  void tick(int count = 1) { for (int i = 0; i < count; ++i) core->renderDisplayTick(); }
+  const corevideo::modules::CompositorRenderPlanLayer& follow() const {
+    const auto* layer = findLayer(compositor->lastPlan, "route:follow");
+    EXPECT_NE(layer, nullptr);
+    static const corevideo::modules::CompositorRenderPlanLayer none{};
+    return layer ? *layer : none;
+  }
+  bool programDrew(const std::string& id) const {
+    return std::find(compositor->lastFrameIds.begin(), compositor->lastFrameIds.end(), id) !=
+           compositor->lastFrameIds.end();
+  }
+};
+
+constexpr const char* kFollowOnlyScene =
+    R"({"type":"load-scene-graph","sceneId":"pgm","routes":[{"routeId":"follow","mode":"active-speaker"}]})";
+constexpr const char* kGuestBoxAndFollowScene =
+    R"({"type":"load-scene-graph","sceneId":"pgm","routes":[)"
+    R"({"routeId":"box","mode":"fixed","participantId":"2","rect":{"x":0,"y":0,"width":0.5,"height":1}},)"
+    R"({"routeId":"follow","mode":"active-speaker","rect":{"x":0.5,"y":0,"width":0.5,"height":1}}]})";
+constexpr const char* kAnaTalking = R"({"id":2,"name":"Ana","has_video":true,"is_talking":true})";
+constexpr const char* kBen = R"({"id":3,"name":"Ben","has_video":true})";
+}  // namespace
+
+// The held guest's camera goes off and the shell retires her subscription: the spot
+// keeps her (her last picture, through the Program dropout policy), the host talking
+// does not move it, and after 1.5 s the layer reads stalled with HER policy.
+TEST(FollowSpeakerSpot, AHeldGuestWhoseVideoStopsStaysInTheSpotWithHerDropoutPolicy) {
+  FollowSpeakerHarness h;
+  h.apply(kFollowOnlyScene);
+  h.roster(2, std::string(kAnaTalking) + "," + kBen);
+  h.camera("2", 1);
+  h.camera("3", 1);
+  h.tick(2);
+  ASSERT_EQ(h.follow().participantId, "2");
+  ASSERT_TRUE(h.programDrew("2"));
+
+  h.apply(R"({"type":"set-source-policy","sourceId":"zoom:2","dropoutPolicy":"black"})");
+  // Camera off, then the shell drops her video subscription (camera-off sources spend no budget).
+  h.roster(1, R"({"id":2,"name":"Ana","has_video":false,"is_muted":true},)" + std::string(kBen));
+  h.runtime->retireDecodedVideoFrameForTest("2");
+  h.tick(3);
+  EXPECT_EQ(h.follow().participantId, "2") << "the spot dropped the held guest";
+  EXPECT_EQ(h.follow().sourceId, "zoom:2");
+  EXPECT_TRUE(h.programDrew("2")) << "the compositor lost the held guest's last picture";
+
+  std::this_thread::sleep_for(std::chrono::milliseconds(1600));  // past kOnAirStallNs
+  h.tick();
+  EXPECT_EQ(h.follow().participantId, "2");
+  EXPECT_EQ(h.follow().sourceHealth, "stalled");
+  EXPECT_EQ(h.follow().dropoutPolicy, "black") << "the Program pass must apply this source's own dropout policy";
+  EXPECT_TRUE(h.programDrew("2"));
+}
+
+// A guest who already has their own box in this scene cannot also take the
+// follow spot (one person per plan). The spot used to go EMPTY then (the person
+// slot was refused); it now keeps the last OTHER guest who spoke.
+TEST(FollowSpeakerSpot, AGuestWithTheirOwnBoxNeverEmptiesTheSpotItHoldsTheLastOtherSpeaker) {
+  FollowSpeakerHarness h;
+  h.apply(kGuestBoxAndFollowScene);
+  h.roster(3, R"({"id":2,"name":"Ana","has_video":true},{"id":3,"name":"Ben","has_video":true,"is_talking":true})");
+  h.camera("2", 1);
+  h.camera("3", 1);
+  h.tick(2);
+  ASSERT_EQ(h.follow().participantId, "3");
+
+  // Ana (who has the left box) takes the floor. The director releases Ben (he is
+  // no longer a source) and fills the vacancy with Ana.
+  h.sources(R"(["2"])");
+  h.roster(2, std::string(kAnaTalking) + "," + kBen);
+  ASSERT_EQ(h.core->zoomSnapshot().getString("activeSpeakerId"), "2");
+  h.tick(2);
+  const auto* box = findLayer(h.compositor->lastPlan, "route:box");
+  ASSERT_NE(box, nullptr);
+  EXPECT_EQ(box->participantId, "2");
+  EXPECT_EQ(h.follow().participantId, "3") << "the follow spot went empty instead of holding Ben";
+  EXPECT_TRUE(h.programDrew("3"));
+}
+
+// A directed guest who has never shown a picture is never bound (no slate on
+// Program); the held guest stays instead.
+TEST(FollowSpeakerSpot, AGuestWhoNeverShowedAPictureNeverTakesTheSpotFromTheHeldGuest) {
+  FollowSpeakerHarness h;
+  h.apply(kFollowOnlyScene);
+  h.roster(2, std::string(kAnaTalking) + "," + R"({"id":4,"name":"Cy","has_video":true})");
+  h.camera("2", 1);
+  h.tick(2);
+  ASSERT_EQ(h.follow().participantId, "2");
+  h.sources(R"(["4"])");  // Ana is released; Cy (no frames yet) fills the vacancy
+  h.roster(4, R"({"id":2,"name":"Ana","has_video":true},{"id":4,"name":"Cy","has_video":true,"is_talking":true})");
+  ASSERT_EQ(h.core->zoomSnapshot().getString("activeSpeakerId"), "4");
+  h.tick(2);
+  EXPECT_EQ(h.follow().participantId, "2");
+  EXPECT_FALSE(h.programDrew("4"));
+}
+
+// A new meeting never binds the last meeting's guest, whatever the bus still holds.
+TEST(FollowSpeakerSpot, LeavingTheMeetingNeverBindsTheOldGuestAgain) {
+  FollowSpeakerHarness h;
+  h.apply(kFollowOnlyScene);
+  h.roster(2, kAnaTalking);
+  h.camera("2", 1);
+  h.tick(2);
+  ASSERT_EQ(h.follow().participantId, "2");
+  (void)h.core->leaveZoom();
+  h.tick(2);
+  EXPECT_TRUE(h.follow().participantId.empty()) << "bound '" << h.follow().participantId << "' after leaving";
+}

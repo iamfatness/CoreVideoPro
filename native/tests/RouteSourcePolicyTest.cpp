@@ -4,6 +4,7 @@
 
 #include <set>
 #include <string>
+#include <vector>
 
 using corevideo::core::resolveRouteSource;
 
@@ -116,7 +117,7 @@ TEST(FollowSpeakerHold, ASpeakerWhoLeavesIsNeverBoundWhileTheDirectorStillHoldsT
   corevideo::core::FollowSpeakerHold hold;
   hold.observe(1, "alice");
   hold.observe(1, "bob");
-  // bob leaves: the director keeps him for its 60 s grace, but his frames are gone.
+x
   hold.observe(1, "bob");
   EXPECT_EQ(hold.pick(Frames{{"alice"}}), "alice");
 }
@@ -132,4 +133,67 @@ TEST(FollowSpeakerHold, TheNextMeetingForgetsEveryoneEvenAReusedIdWithAFrame) {
   EXPECT_TRUE(hold.remembered().empty());
   hold.observe(2, "16778240");
   EXPECT_EQ(hold.pick(Frames{{"16778240"}}), "16778240");
+}
+
+// #1387 (owner rule 2026-12-07): "Hold the last active speaker who isn't the host in
+// the active-speaker spot and don't drop them from the view." The binding stays
+// frame-validated (no picture, no binding: never a slate on Program), but it now
+// knows who is still eligible and who is still in the meeting.
+namespace {
+struct Ids {
+  std::set<std::string> ids;
+  bool operator()(const std::string& id) const { return ids.count(id) > 0; }
+};
+struct Not {
+  std::set<std::string> ids;
+  bool operator()(const std::string& id) const { return ids.count(id) == 0; }
+};
+}  // namespace
+
+TEST(FollowSpeakerHold, TheDirectedGuestIsHeldThroughTheDirectorsAbsenceGrace) {
+  corevideo::core::FollowSpeakerHold hold;
+  hold.observe(1, "alice");
+  // alice dropped off the roster; the director keeps her for its 60 s grace and the
+  // source bus keeps her last picture, so the spot keeps her.
+  EXPECT_EQ(hold.pick(Ids{{"alice"}}, Not{}, Ids{}), "alice");
+}
+
+TEST(FollowSpeakerHold, APreviousGuestWhoLeftTheMeetingIsNeverHeld) {
+  corevideo::core::FollowSpeakerHold hold;
+  hold.observe(1, "alice");
+  hold.observe(1, "bob");
+  // The director let bob go (his grace ran out) and nobody is directed. His last
+  // picture may still be retained, but he is no longer in the meeting.
+  hold.observe(1, "");
+  EXPECT_EQ(hold.pick(Ids{{"alice", "bob"}}, Not{}, Ids{{"alice"}}), "alice");
+  EXPECT_EQ(hold.pick(Ids{{"alice", "bob"}}, Not{}, Ids{}), "");
+}
+
+TEST(FollowSpeakerHold, AnIneligibleGuestIsSkippedForTheLastEligibleOne) {
+  corevideo::core::FollowSpeakerHold hold;
+  hold.observe(1, "alice");
+  hold.observe(1, "bob");
+  // bob became the host / was excluded / already has his own box in this scene.
+  EXPECT_EQ(hold.pick(Ids{{"alice", "bob"}}, Not{{"bob"}}, Ids{{"alice", "bob"}}), "alice");
+  EXPECT_EQ(hold.pick(Ids{{"alice", "bob"}}, Not{{"alice", "bob"}}, Ids{{"alice", "bob"}}), "");
+}
+
+TEST(FollowSpeakerHold, ANewGuestWithoutAPictureNeverDisplacesTheHeldOne) {
+  corevideo::core::FollowSpeakerHold hold;
+  hold.observe(1, "alice");
+  hold.observe(1, "carol");  // directed, but no picture yet: no slate on Program
+  EXPECT_EQ(hold.pick(Ids{{"alice"}}, Not{}, Ids{{"alice", "carol"}}), "alice");
+  EXPECT_EQ(hold.pick(Ids{{"alice", "carol"}}, Not{}, Ids{{"alice", "carol"}}), "carol");
+}
+
+TEST(FollowSpeakerHold, TheBusKeepsOnlyThisMeetingsRememberedGuests) {
+  corevideo::core::FollowSpeakerHold hold;
+  EXPECT_TRUE(hold.keepAlive(0).empty());
+  hold.observe(1, "alice");
+  hold.observe(1, "bob");
+  EXPECT_EQ(hold.keepAlive(1), (std::vector<std::string>{"bob", "alice"}));
+  // A different epoch than the one remembered: keep nobody (never a reused id).
+  EXPECT_TRUE(hold.keepAlive(2).empty());
+  hold.observe(2, "");
+  EXPECT_TRUE(hold.keepAlive(2).empty());
 }

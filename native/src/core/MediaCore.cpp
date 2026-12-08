@@ -700,13 +700,17 @@ rpc::Json MediaCore::stopZoomCapture() {
   return zoomSnapshot();
 }
 
-std::string MediaCore::followSpeakerForRoutes(const std::vector<modules::VideoFrame>& videoFrames) const {
-  // #478 R2 + N2: a follow-speaker route shows the DIRECTED speaker (the
-  // director's choice among the shell's sources) ONLY if they have a content
-  // frame this tick; otherwise the most recent previously directed speaker who
-  // does; otherwise nobody (the caller renders the layer empty). The history is
-  // forgotten when the engine's speaker epoch moves (join, leave, Engine off, a
-  // new engine process). See core/FollowSpeakerHold.h.
+std::string MediaCore::followSpeakerForRoutes(const std::vector<modules::VideoFrame>& videoFrames,
+                                              const std::unordered_set<std::string>& boxedGuests) const {
+  // #478 R2 + N2, #1387: a follow-speaker route shows the DIRECTED speaker (the
+  // director's choice among the shell's sources) while they have a content frame
+  // in this tick's gather; otherwise the most recent previously directed guest
+  // who is still eligible, still in the meeting and has one; otherwise nobody
+  // (the caller renders the layer empty, never a slate). The bus keeps the last
+  // picture of every remembered guest (keepAlive, in the render gather), so a
+  // held guest whose video stops keeps the spot through their dropout policy.
+  // The history is forgotten when the engine's speaker epoch moves (join, leave,
+  // Engine off, a new engine process). See core/FollowSpeakerHold.h.
   std::string current;
   std::uint64_t epoch = 0;
   if (zoomEngineRuntime_ && zoomEngineRuntime_->configured()) {
@@ -721,17 +725,31 @@ std::string MediaCore::followSpeakerForRoutes(const std::vector<modules::VideoFr
     epoch = zoomStubEpoch_;
   }
   followSpeakerHold_.observe(epoch, current);
-  return followSpeakerHold_.pick([this, &videoFrames](const std::string& id) {
-    // A fixed host camera can stay warm after the operator excludes it. That frame
-    // must never bring the host back through the director's previous-shot fallback.
-    if (std::any_of(renderEngineInputs_.floorRoster.begin(), renderEngineInputs_.floorRoster.end(),
-                    [&id](const auto& p) {
-                      return (p.isHost || p.isMe || p.directorExcluded) && std::to_string(p.id) == id;
-                    })) return false;
+  const bool engineLive = zoomEngineRuntime_ && zoomEngineRuntime_->configured();
+  const auto& roster = renderEngineInputs_.floorRoster;
+  const auto hasFrame = [&videoFrames](const std::string& id) {
     return std::any_of(videoFrames.begin(), videoFrames.end(), [&id](const modules::VideoFrame& frame) {
       return frame.participantId == id && frame.hasContent();
     });
-  });
+  };
+  const auto eligible = [&roster, &boxedGuests](const std::string& id) {
+    // A guest with their own box in this scene: the follow spot holds the last
+    // OTHER speaker (#1387) instead of being refused the person slot (empty).
+    if (boxedGuests.count(id) != 0) return false;
+    // A fixed host camera can stay warm after the operator excludes it. That frame
+    // must never bring the host back through the director's previous-shot fallback.
+    return !std::any_of(roster.begin(), roster.end(), [&id](const auto& p) {
+      return (p.isHost || p.isMe || p.directorExcluded) && std::to_string(p.id) == id;
+    });
+  };
+  // A previously directed guest is held only while still in the meeting. An empty
+  // pre-read roster is unknown, not "everyone left" (a leave moves the epoch).
+  const auto present = [engineLive, &roster](const std::string& id) {
+    if (!engineLive || roster.empty()) return true;
+    return std::any_of(roster.begin(), roster.end(),
+                       [&id](const auto& p) { return std::to_string(p.id) == id; });
+  };
+  return followSpeakerHold_.pick(hasFrame, eligible, present);
 }
 
 std::string MediaCore::transitionOutgoingSceneId() const {
@@ -4895,8 +4913,28 @@ modules::CompositorRenderPlan MediaCore::buildRenderPlanForScene(
     // `sessionState`, `armTakeRecord` — skips the lookup and never takes
     // ZoomEngineRuntime::mutex_ under coreMutex for nothing (the audio gather was
     // cleaned of exactly that pattern). With no frames the layer renders empty anyway.
+    // #1387: one person per plan. A guest with their own fixed box in this scene
+    // would be refused the follow route's person slot (an EMPTY spot), or would
+    // take it first and empty their own box. The follow spot skips them and holds
+    // the last other speaker. Workspace-authored routes may deliberately reuse a
+    // feed, so only boxes the refusal below would apply to count.
+    std::unordered_set<std::string> boxedGuests;
+    if (hasFollowSpeakerRoute && !videoFrames.empty()) {
+      const bool legacyFollowRoute = std::any_of(sceneRoutes.begin(), sceneRoutes.end(), [](const auto& route) {
+        return route.mode == "active-speaker" && route.participantId.empty() &&
+               route.captureDeviceId.empty() && route.mediaAssetId.empty() && !route.workspaceAuthored;
+      });
+      for (const auto& route : sceneRoutes) {
+        if (route.mode == "active-speaker" && route.participantId.empty()) continue;
+        if (!legacyFollowRoute && route.workspaceAuthored) continue;
+        const auto fixed = resolveRouteSource({route.mode, route.mediaAssetId, route.mediaAssetPath,
+            route.captureDeviceId, route.participantId, {}, {}});
+        if (fixed.kind == "participant-video" && !fixed.participantId.empty())
+          boxedGuests.insert(fixed.participantId);
+      }
+    }
     const std::string directedSpeaker = hasFollowSpeakerRoute && !videoFrames.empty()
-                                            ? followSpeakerForRoutes(videoFrames)
+                                            ? followSpeakerForRoutes(videoFrames, boxedGuests)
                                             : std::string{};
     // C03: needs no frames, so the frameless builds (armTakeRecord, sessionState,
     // the audio worker) name the share too.
@@ -5658,6 +5696,16 @@ void MediaCore::renderSyntheticTick(bool videoOnly, int64_t mediaPresentationTim
   // frame across a subscription gap, see ZoomBusRoster.h) and is the same
   // roster the merge below starts from.
   std::vector<modules::VideoFrame> engineFrames;
+  // #1387: the guests a follow-speaker spot may still hold (this meeting only; at
+  // most FollowSpeakerHold::kMaxRemembered). The bus keeps their last picture and
+  // the gather keeps it past the engine roster, so the spot holds them through
+  // their dropout policy instead of going empty. Pure state, no engine call.
+  std::unordered_set<std::string> followSpeakerKeep;
+  {
+    const auto keepEpoch = zoomEngineRuntime_ && zoomEngineRuntime_->configured()
+        ? renderEngineInputs_.speakerEpoch : zoomStubEpoch_;
+    for (auto& id : followSpeakerHold_.keepAlive(keepEpoch)) followSpeakerKeep.insert(std::move(id));
+  }
   // #1049: frames fetched by the pre-read (before coreMutex) are used only
   // while the engine session they came from is still current.
   const bool framesPrefetched = renderEngineInputs_.framesPrefetched && zoomEngineRuntime_ &&
@@ -5725,7 +5773,7 @@ void MediaCore::renderSyntheticTick(bool videoOnly, int64_t mediaPresentationTim
       std::unordered_set<std::string> engineRoster;
       engineRoster.reserve(engineFrames.size());
       for (const auto& f : engineFrames) engineRoster.insert(f.participantId);
-      core::syncZoomParticipantSources(*sourceBus_, zoomFrames, engineRoster);
+      core::syncZoomParticipantSources(*sourceBus_, zoomFrames, engineRoster, followSpeakerKeep);
     }
     // C03: the live share is the ENGINE-REPORTED sharer's share (roster
     // is_sharing_screen, from the tick's pre-read) when its frame is retained in
@@ -5802,7 +5850,7 @@ void MediaCore::renderSyntheticTick(bool videoOnly, int64_t mediaPresentationTim
   const int64_t nowNs = std::chrono::duration_cast<std::chrono::nanoseconds>(
       std::chrono::steady_clock::now().time_since_epoch()).count();
   auto videoFrames = core::gatherSourceVideo(*sourceBus_, mediaTransports_.get(),
-      engineFrames, browserFrames, engineLive, mediaPresentationTime100ns, nowNs);
+      engineFrames, browserFrames, engineLive, mediaPresentationTime100ns, nowNs, followSpeakerKeep);
   if (!engineLive) {
     // C03, no engine: the shell's set-screen-share-source names the sharer; a
     // content frame under "share:<pid>" in this gather makes that share live.
