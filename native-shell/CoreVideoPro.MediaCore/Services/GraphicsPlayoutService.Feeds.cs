@@ -37,6 +37,9 @@ public sealed partial class GraphicsPlayoutService
 
     /// <summary>The engine's question waiting for approval, or null.</summary>
     public GraphicsFeedQuestion? NextQuestion { get; private set; }
+    /// <summary>Every field the waiting question was offered with (asker, location, flag, topic beside name and title), written to the
+    /// row as a whole on approval so a question with no location clears the previous one's.</summary>
+    private IReadOnlyDictionary<string, string>? _nextQuestionFields;
     /// <summary>Questions approved onto the Q&amp;A row this session (shell-counted, not reported by Mukana).</summary>
     public int ApprovedQuestions { get; private set; }
     public GraphicsPlaylistRow? FeedRow(string feed) => Playlist.FirstOrDefault(r => r.Feed == feed);
@@ -44,9 +47,30 @@ public sealed partial class GraphicsPlayoutService
     /// <summary>True while this row instance is on Program because the show engine asked for it.</summary>
     public bool IsAutoShown(string instanceId) { lock (_autoShown) return _autoShown.ContainsKey(instanceId); }
 
-    /// <summary>The engine's question as row fields: name = the question, title = "from {asker}".</summary>
-    public static IReadOnlyDictionary<string, string> QuestionFields(string text, string asker) =>
-        FeedFields(text, asker.Trim().Length == 0 ? "" : "from " + asker.Trim());
+    /// <summary>Question field ids beside name and title (OH2 pack, Plan 2): the asker's name, their free-text location and the topic.
+    /// The flag asset id is <see cref="GraphicsQuestionFlags.FlagField"/>.</summary>
+    public const string AskerField = "asker", LocationField = "location", TopicField = "topic";
+
+    /// <summary>The engine's question as row fields: name = the question, title = "from {asker}", plus asker and empty location, flag
+    /// and topic (every key, always: see the four-argument form).</summary>
+    public static IReadOnlyDictionary<string, string> QuestionFields(string text, string asker) => QuestionFields(text, asker, "", "");
+
+    /// <summary>A question as row fields, always the same six keys: name = the question, title = "from {asker}", asker, location, flag
+    /// (<see cref="GraphicsQuestionFlags.AssetId"/> of the location) and topic, each clipped like the feed text; absent values are "".
+    /// Every key is written every time because the Q&amp;A row merges keys, so a key left out would keep the previous question's
+    /// location or flag on screen. Templates drop the keys they do not declare.</summary>
+    public static IReadOnlyDictionary<string, string> QuestionFields(string text, string asker, string location, string topic)
+    {
+        asker ??= ""; location ??= ""; topic ??= "";
+        var fields = new Dictionary<string, string>(StringComparer.Ordinal) {
+            [GraphicsPlaylistEntry.NameVariable] = Clip(text),
+            [GraphicsPlaylistEntry.TitleVariable] = Clip(asker.Trim().Length == 0 ? "" : "from " + asker.Trim()),
+            [AskerField] = Clip(asker),
+            [LocationField] = Clip(location),
+            [GraphicsQuestionFlags.FlagField] = GraphicsQuestionFlags.AssetId(location),
+            [TopicField] = Clip(topic) };
+        return fields;
+    }
 
     /// <summary>The headline as row fields: name = the headline line, title empty.</summary>
     public static IReadOnlyDictionary<string, string> HeadlineFields(string text) => FeedFields(text, "");
@@ -100,8 +124,9 @@ public sealed partial class GraphicsPlayoutService
         var name = fields.GetValueOrDefault(GraphicsPlaylistEntry.NameVariable, "");
         var offered = name.Length == 0 ? null : new GraphicsFeedQuestion(name, fields.GetValueOrDefault(GraphicsPlaylistEntry.TitleVariable, ""));
         if (offered is not null && (_skippedQuestions.Contains(Signature(offered)) || FeedRow(GraphicsPlaylistRow.QuestionFeed) is { } row && FieldsMatch(row, fields))) offered = null;
-        if (NextQuestion == offered) return;
+        if (NextQuestion == offered) { if (offered is not null) _nextQuestionFields = fields; return; }
         NextQuestion = offered;
+        _nextQuestionFields = offered is null ? null : fields;
         Changed?.Invoke(this, EventArgs.Empty);
     }
 
@@ -110,9 +135,12 @@ public sealed partial class GraphicsPlayoutService
     {
         if (NextQuestion is not { } next) return Refuse("No question is waiting for approval.");
         if (FeedRow(GraphicsPlaylistRow.QuestionFeed) is not { } row) return Refuse("There is no Q&A question row. Add it in Graphics, Manage.");
-        var fields = new Dictionary<string, string>(StringComparer.Ordinal) { [GraphicsPlaylistEntry.NameVariable] = next.Text, [GraphicsPlaylistEntry.TitleVariable] = next.Title };
+        // Every question key, "" unless offered: a question offered with name and title only (FeedFields) still clears the last one's location.
+        var fields = QuestionFields("", "").ToDictionary(p => p.Key, p => p.Value, StringComparer.Ordinal);
+        if (_nextQuestionFields is { } offered) foreach (var (key, value) in offered) fields[key] = value;
+        fields[GraphicsPlaylistEntry.NameVariable] = next.Text; fields[GraphicsPlaylistEntry.TitleVariable] = next.Title;
         if (!await WriteFeedFieldsAsync(GraphicsPlaylistRow.QuestionFeed, fields, cancellation)) return Refuse(_library.Status);
-        if (NextQuestion == next) NextQuestion = null;
+        if (NextQuestion == next) { NextQuestion = null; _nextQuestionFields = null; }
         ApprovedQuestions++;
         Changed?.Invoke(this, EventArgs.Empty);
         return new() { Accepted = true, InstanceId = InstanceIdFor(row.Id, ""), Reason = $"{row.Name} has the approved question. Show it when ready." };
@@ -124,7 +152,7 @@ public sealed partial class GraphicsPlayoutService
         if (NextQuestion is not { } next) return;
         _skippedQuestions.Remove(Signature(next)); _skippedQuestions.Add(Signature(next));
         if (_skippedQuestions.Count > SkippedMemory) _skippedQuestions.RemoveAt(0);
-        NextQuestion = null;
+        NextQuestion = null; _nextQuestionFields = null;
         Changed?.Invoke(this, EventArgs.Empty);
     }
 

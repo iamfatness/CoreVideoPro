@@ -249,9 +249,15 @@ public sealed partial class GraphicsPlayoutService
 
     // ---- resolution (the same fields Ensure sends) ------------------------------------------
     /// <summary>The fields <see cref="Ensure"/> sends for a row entry on this installed template:
-    /// row values, Guest / names-list bindings and Sources-column mappings, filtered to the template.</summary>
-    private Dictionary<string, JsonElement> RowFields(GraphicsPlaylistRow row, GraphicsPlaylistEntry entry, NativeGraphicsTemplate installed) =>
-        GraphicsLayoutResolver.CueFields(IsTileNamesRow(row) ? row with { FollowSources = true } : row, entry, installed.Runtime == "declarative", installed.Fields, _library.Document.SourceColumns);
+    /// row values, Guest / names-list bindings and Sources-column mappings, filtered to the template. A <c>flag</c> asset id the
+    /// template does not declare is sent as "" (<see cref="GraphicsQuestionFlags.BlankUndeclaredFlag"/>), here so Show, Cue, Update and
+    /// the dirty comparison all see the same value.</summary>
+    private Dictionary<string, JsonElement> RowFields(GraphicsPlaylistRow row, GraphicsPlaylistEntry entry, NativeGraphicsTemplate installed)
+    {
+        var fields = GraphicsLayoutResolver.CueFields(IsTileNamesRow(row) ? row with { FollowSources = true } : row, entry, installed.Runtime == "declarative", installed.Fields, _library.Document.SourceColumns);
+        GraphicsQuestionFlags.BlankUndeclaredFlag(fields, installed);
+        return fields;
+    }
 
     /// <summary>The playable entry behind one of a row's instances: a names-list line, a Guest entry
     /// from <see cref="AirEntries"/>, or the row itself; null when it cannot be resolved now.</summary>

@@ -1,0 +1,57 @@
+using CoreVideoPro.MediaCore.Services;
+using Xunit;
+
+namespace CoreVideoPro.MediaCore.Tests;
+
+/// <summary>OH2 Plan 2 Task 1: a question's location picks a shipped flag asset, or none. A trailing US state code after a comma is the
+/// US flag (the OH2 US-state bug), and an unshipped country gives no flag so the layer collapses.</summary>
+public sealed class GraphicsQuestionFlagsTests
+{
+    [Theory]
+    // US and Canada.
+    [InlineData("Santa Venetia, CA", "flag-us")]
+    [InlineData("Henderson, TX", "flag-us")]
+    [InlineData("Washington, D.C. USA", "flag-us")]
+    [InlineData("San Juan, PR", "flag-us")]
+    [InlineData("Wilmington, DE", "flag-us")]
+    [InlineData("Toronto, ON", "flag-ca")]
+    // Codes and names.
+    [InlineData("Helsinki FI", "flag-fi")]
+    [InlineData("Helsinki, Finland", "flag-fi")]
+    [InlineData("London, UK", "flag-gb")]
+    [InlineData("Manchester, England", "flag-gb")]
+    [InlineData("Berlin, Germany", "flag-de")]
+    [InlineData("Bern, CH", "flag-ch")]
+    [InlineData("Lagos NG", "flag-ng")]
+    [InlineData("tokyo jp", "flag-jp")]
+    [InlineData("Paris, France.", "flag-fr")]
+    [InlineData("São Paulo, Brasil", "flag-br")]
+    [InlineData("Oslo, NOR", "flag-no")]
+    [InlineData("Reykjavik IS", "flag-is")]
+    // No flag.
+    [InlineData("Nuuk GL", "")]
+    [InlineData("Mars", "")]
+    [InlineData("", "")]
+    [InlineData(null, "")]
+    [InlineData("Earth 123", "")]
+    public void LocationPicksTheFlag(string? location, string expected) =>
+        Assert.Equal(expected, GraphicsQuestionFlags.AssetId(location));
+
+    [Fact]
+    public void ShippedCodesAreThe125()
+    {
+        var codes = GraphicsQuestionFlags.ShippedCodes;
+        Assert.Equal(125, codes.Count);
+        Assert.Equal(codes.Count, codes.Distinct(StringComparer.Ordinal).Count());
+        Assert.All(codes, code => Assert.Matches("^[a-z]{2}$", code));
+        Assert.Equal("flag-us", GraphicsQuestionFlags.AssetIdFor("us"));
+    }
+
+    [Fact]
+    public void EveryShippedCodeHasANameEntry() =>
+        Assert.All(GraphicsQuestionFlags.ShippedCodes, code => {
+            var name = GraphicsQuestionFlags.EnglishName(code);
+            Assert.False(string.IsNullOrWhiteSpace(name), code);
+            Assert.Equal(GraphicsQuestionFlags.AssetIdFor(code), GraphicsQuestionFlags.AssetId("Somewhere, " + name));
+        });
+}

@@ -242,4 +242,67 @@ public sealed partial class GraphicsPlayoutServiceTests
         await service.OfferFeedAsync(GraphicsPlaylistRow.QuestionFeed, GraphicsPlayoutService.QuestionFields("Skip me?", "A"));
         Assert.Null(service.NextQuestion);
     }
+    // ---- OH2 Plan 2 Task 1: asker, location, flag and topic ---------------------------------------
+
+    private static readonly string[] QuestionKeys = ["asker", "flag", "location", "name", "title", "topic"];
+
+    [Fact]
+    public void QuestionFieldsAlwaysWritesEveryKey()
+    {
+        var two = GraphicsPlayoutService.QuestionFields("Why now?", "Ada");
+        var four = GraphicsPlayoutService.QuestionFields("Q", "Jeff Veley", "Henderson, TX", "General Questions");
+        Assert.Equal(QuestionKeys, two.Keys.Order(StringComparer.Ordinal));
+        Assert.Equal(QuestionKeys, four.Keys.Order(StringComparer.Ordinal));
+        Assert.Equal(("Why now?", "from Ada", "Ada", "", "", ""), (two["name"], two["title"], two["asker"], two["location"], two["flag"], two["topic"]));
+        Assert.Equal(("Henderson, TX", "flag-us", "General Questions"), (four["location"], four["flag"], four["topic"]));
+        Assert.Equal("asker", GraphicsPlayoutService.AskerField);
+        Assert.Equal("location", GraphicsPlayoutService.LocationField);
+        Assert.Equal("topic", GraphicsPlayoutService.TopicField);
+        Assert.Equal("flag", GraphicsQuestionFlags.FlagField);
+    }
+
+    [Fact]
+    public async Task LocalQuestionClearsThePreviousLocation()
+    {
+        var service = await BuildWithFeedRows();
+        await service.OfferFeedAsync(GraphicsPlaylistRow.QuestionFeed, GraphicsPlayoutService.QuestionFields("Where?", "Ola", "Oslo, Norway", "Travel"));
+        Assert.True((await service.ApproveQuestionAsync()).Accepted);
+        var row = service.FeedRow(GraphicsPlaylistRow.QuestionFeed)!;
+        Assert.Equal(("Oslo, Norway", "flag-no", "Travel"), (Field(row, "location"), Field(row, "flag"), Field(row, "topic")));
+        await service.OfferFeedAsync(GraphicsPlaylistRow.QuestionFeed, GraphicsPlayoutService.QuestionFields("Next?", "Bo"));
+        Assert.Equal("Next?", service.NextQuestion?.Text);
+        Assert.True((await service.ApproveQuestionAsync()).Accepted);
+        row = service.FeedRow(GraphicsPlaylistRow.QuestionFeed)!;
+        Assert.Equal(("Next?", "from Bo", "Bo"), (Field(row, "name"), Field(row, "title"), Field(row, "asker")));
+        Assert.Equal(("", "", ""), (Field(row, "location"), Field(row, "flag"), Field(row, "topic")));
+    }
+
+    [Fact]
+    public async Task UndeclaredFlagAssetIsSentEmpty()
+    {
+        const string design = "design-question-flag";
+        // Declares a flag image field (string id) drawn by an image layer, but ships no assets: flag-us is not declared.
+        var definition = JsonSerializer.SerializeToElement(new {
+            templateId = design, templateVersion = 1,
+            fields = new object[] {
+                new { id = "name", type = "string", @default = "" }, new { id = "title", type = "string", @default = "" },
+                new { id = "flag", type = "string", @default = "" } },
+            layers = new object[] {
+                new { id = "flag-image", type = "image", asset = new { field = "flag" }, collapseWhenEmpty = true } } });
+        _state = _state with { Templates = [.. _state.Templates, Template(design, "lower-third", "declarative", "name", "title", "flag") with { Definition = definition }] };
+        var (library, service) = Build();
+        var playlist = GraphicsWorkspaceLibrary.DefaultPlaylistFor(GraphicsShowStarters.All[0], _state, ohgEnabled: true)
+            .Select(r => r.Feed == GraphicsPlaylistRow.QuestionFeed ? r with { TemplateId = design, TemplateVersion = 1 } : r).ToList();
+        Assert.True(await library.SavePlaylistAsync(playlist), library.Status);
+        Assert.Equal(design, service.FeedRow(GraphicsPlaylistRow.QuestionFeed)!.TemplateId);
+        await service.OfferFeedAsync(GraphicsPlaylistRow.QuestionFeed, GraphicsPlayoutService.QuestionFields("Q", "Jeff Veley", "Henderson, TX", "General Questions"));
+        Assert.True((await service.ApproveQuestionAsync()).Accepted);
+        Assert.Equal("flag-us", Field(service.FeedRow(GraphicsPlaylistRow.QuestionFeed)!, "flag"));
+        ClearCommands();
+        var shown = await service.ShowFeedAsync(GraphicsPlaylistRow.QuestionFeed, auto: false);
+        Assert.True(shown.Accepted, shown.Reason);
+        var fields = Bodies("graphics.instance.create").Single().GetProperty("fields");
+        Assert.Equal("Q", fields.GetProperty("name").GetString());
+        Assert.Equal("", fields.GetProperty("flag").GetString());
+    }
 }
