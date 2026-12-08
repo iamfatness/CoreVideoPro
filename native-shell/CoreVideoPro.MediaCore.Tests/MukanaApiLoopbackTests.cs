@@ -150,6 +150,39 @@ public sealed class MukanaApiLoopbackTests
         Assert.Equal(9, source.Hands!.Panelists[0].Pin);
     }
 
+    [Fact]
+    public async Task RefreshKeepsKnownHandsAndPanelists()
+    {
+        using var server = new Fixture(acceptSockets: true);
+        using var source = new MukanaQuestionSource(_ => { }, () => { }, Fast);
+        source.Open(server.Root.AbsoluteUri);
+        var socket = await server.Socket.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        await Send(socket, """{"type":"response","endpoint":"panelist","data":{"panelists":[{"displayName":"Ann","pin":7,"loc":"Leeds","online":true}]}}""");
+        await Send(socket, """{"type":"broadcast","event":"hands-state-all","data":{"questionId":"q1","panelists":[{"PanelName":"Bob","PanelPIN":5,"PanelLoc":"","Status":"q"}]}}""");
+        await Until(() => source.Hands?.Panelists.Count == 1 && source.Panelists.Count == 1 && source.HandsLive);
+
+        source.Refresh();
+
+        Assert.Single(source.Hands!.Panelists);
+        Assert.Single(source.Panelists);
+        Assert.False(source.HandsLive);
+        Assert.False(source.HandsIncludeRaised);
+    }
+
+    [Fact]
+    public async Task ChangingTheEndpointClearsHandsAndPanelists()
+    {
+        using var server = new Fixture(acceptSockets: true);
+        using var source = new MukanaQuestionSource(_ => { }, () => { }, Fast);
+        source.Open(server.Root.AbsoluteUri);
+        var socket = await server.Socket.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        await Send(socket, """{"type":"response","endpoint":"panelist","data":{"panelists":[{"displayName":"Ann","pin":7,"loc":"","online":true}]}}""");
+        await Until(() => source.Panelists.Count == 1);
+        source.Open($"http://127.0.0.1:{FreePort()}");
+        Assert.Null(source.Hands);
+        Assert.Empty(source.Panelists);
+    }
+
     private static async Task Send(WebSocket socket, string json) =>
         await socket.SendAsync(Encoding.UTF8.GetBytes(json), WebSocketMessageType.Text, true, CancellationToken.None);
 

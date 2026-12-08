@@ -166,12 +166,13 @@ public sealed class MukanaQuestionSource : IDisposable
     {
         if (!force && Endpoint == endpoint) return;
         _session?.Cancel();
-        if (Endpoint != endpoint) _offer(null);
+        var newEndpoint = Endpoint != endpoint;
+        if (newEndpoint) _offer(null);
         Endpoint = endpoint;
-        Hands = null;
+        // A refresh of the same server keeps what is known (flagged not live until new data); only a new endpoint forgets it.
+        if (newEndpoint) { Hands = null; Panelists = []; }
         HandsLive = false;
         HandsIncludeRaised = false;
-        Panelists = [];
         var api = endpoint is not null && MukanaApi.IsApiServer(endpoint);
         SetStatus(endpoint is null ? "" : api ? MukanaApi.ConnectingStatus : "Connecting to Mukana…");
         _changed();
