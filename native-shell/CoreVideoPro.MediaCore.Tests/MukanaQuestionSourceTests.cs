@@ -14,6 +14,20 @@ public class MukanaQuestionSourceTests
         Assert.Throws<ArgumentException>(() => MukanaQuestionSource.QuestionEndpoint("https://mukana.pxclabs.com/"));
     }
 
+    // Owner's link 2026-12-07: Mukana's attendee/operator pages live under page paths (full.html), not only "/".
+    // Polling the page itself returns HTML, so every Mukana page must map to the question feed.
+    [Theory]
+    [InlineData("https://mukana.pxclabs.com/full.html?event=officehours#officehours")]
+    [InlineData("https://mukana.pxclabs.com/full.html?event=officehours")]
+    [InlineData("https://MUKANA.pxclabs.com/index.html?event=officehours")]
+    [InlineData("https://mukana.pxclabs.com/some/page.html?event=officehours&theme=dark#x")]
+    public void AnyMukanaPageLinkResolvesToTheQuestionFeed(string link)
+    {
+        Assert.Equal(
+            "https://hoka.pxclabs.com/phpsdk/php-panel-rest.php?event=officehours&req=question",
+            MukanaQuestionSource.QuestionEndpoint(link).AbsoluteUri);
+    }
+
     [Theory]
     [InlineData("""{"q":"Who is next?","n":"Alex"}""")]
     [InlineData("""{"q":{"q":"Who is next?","n":"Alex"}}""")]

@@ -22,7 +22,8 @@ public sealed class MukanaQuestionSource(Action<GraphicsFeedQuestion?> offer, Ac
         var eventName = (query["event"] ?? fallbackEvent)?.Trim();
         if (string.IsNullOrEmpty(eventName)) throw new ArgumentException("The Mukana link needs an event, for example ?event=officehours.");
         var builder = new UriBuilder(uri);
-        if (uri.IdnHost == "mukana.pxclabs.com" && uri.AbsolutePath == "/")
+        // Every Mukana page (the root, full.html, ...) is a browser page, never the feed: map them all.
+        if (uri.IdnHost == "mukana.pxclabs.com")
         {
             builder = new UriBuilder("https://hoka.pxclabs.com/phpsdk/php-panel-rest.php");
             query.Clear();
