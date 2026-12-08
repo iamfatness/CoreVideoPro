@@ -9101,7 +9101,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
             var commands = MediaCoreCommandBuilder.BuildSyncCommands(context);
             if (!string.IsNullOrWhiteSpace(reason))
                 LaunchLog.WriteVerbose($"media-core sync batch reason={reason} request={version} recording={context.Recording} streaming={context.Streaming} commands={string.Join(",", commands.Select(command => command.Type))}");
-            return (Version: version, SceneId: scene.Id, SceneName: scene.Name, LowerThirdRevision: _lowerThirdFreshness.Revision, Response: _bridge.SyncWithStopIntentAsync(commands, reason is "record-stop" or "stream-stop"));
+            return (Version: version, SceneId: scene.Id, SceneName: scene.Name, LowerThirdRevision: _lowerThirdFreshness.Revision, Response: TrackMukanaHandsSend(context, _bridge.SyncWithStopIntentAsync(commands, reason is "record-stop" or "stream-stop")));
         }).ConfigureAwait(false);
 
         var snapshot = await pending.Response.ConfigureAwait(false);
@@ -9282,7 +9282,6 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
 
         var tilesLayer = BuildTilesLayerWire(ProgramScene);
         var previewTilesLayer = BuildTilesLayerWire(PreviewScene);
-        RecordSentMukanaHands(PreviewScene);
         var inMeeting = _bridge.LastSnapshot?.MeetingState is { Length: > 0 } meetingState
             ? meetingState.Equals("in_meeting", StringComparison.Ordinal)
             : (bool?)null;

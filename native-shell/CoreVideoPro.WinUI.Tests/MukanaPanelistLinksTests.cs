@@ -7,7 +7,13 @@ public sealed class MukanaPanelistLinksTests : IDisposable
 {
     private readonly DirectoryInfo _dir = Directory.CreateTempSubdirectory("mukana-links-");
 
-    public void Dispose() => _dir.Delete(true);
+    private bool _blocked;
+
+    public void Dispose()
+    {
+        if (_blocked) { File.Delete(_dir.FullName); return; }
+        _dir.Delete(true);
+    }
 
     private static TilesIdentityPolicy.Person Guest(string id, string name, string? pid) => new($"zoom:{id}", name, pid);
 
@@ -67,6 +73,54 @@ public sealed class MukanaPanelistLinksTests : IDisposable
         Assert.Equal(2, changes);
         Assert.Empty(links.Resolve([], "111"));
         Assert.Empty(reloaded.Resolve([], "111"));
+    }
+
+    [Fact]
+    public void ALinkWhoseSaveFailsDoesNotTakeEffect()
+    {
+        var links = new MukanaPanelistLinks();   // never loaded: Save throws
+        var changes = 0;
+        links.Changed += () => changes++;
+
+        Assert.Throws<InvalidOperationException>(() => links.Link(1180, "zoom:5", [Guest("5", "Ann", "P")], "111"));
+
+        Assert.Empty(links.Resolve([Guest("5", "Ann", "P")], "111"));
+        Assert.Equal(0, changes);
+    }
+
+    [Fact]
+    public void ALinkInANewMeetingWhoseSaveFailsKeepsTheOldMeetingsLinks()
+    {
+        var links = new MukanaPanelistLinks();
+        links.Load(_dir.FullName);
+        links.Link(7, "capture:cam", [], "111");
+        BlockFolder();
+
+        Assert.Throws<IOException>(() => links.Link(8, "capture:other", [], "222"));
+
+        Assert.Equal("capture:cam", links.Resolve([], "111")[7]);
+        Assert.Empty(links.Resolve([], "222"));
+    }
+
+    [Fact]
+    public void AnUnlinkWhoseSaveFailsKeepsTheLink()
+    {
+        var links = new MukanaPanelistLinks();
+        links.Load(_dir.FullName);
+        links.Link(7, "capture:cam", [], "111");
+        BlockFolder();
+
+        Assert.Throws<IOException>(() => links.Unlink(7));
+
+        Assert.Equal("capture:cam", links.Resolve([], "111")[7]);
+    }
+
+    /// <summary>Replaces the links folder with a file of the same name, so the next save cannot create it.</summary>
+    private void BlockFolder()
+    {
+        _dir.Delete(true);
+        File.WriteAllText(_dir.FullName, "blocked");
+        _blocked = true;
     }
 
     [Fact]

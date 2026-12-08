@@ -84,6 +84,38 @@ public sealed class MukanaHandsHeaderTests
     public void CountsWhenHealthy() =>
         Assert.Equal("4 hands · 3 on the wall", MukanaHandsHeader.Text(false, true, "ok", true, true, 4, 3));
 
+    [Fact]
+    public void ALegacyQuestionFeedAsksToConnectMukanaApi()
+    {
+        var dir = Directory.CreateTempSubdirectory("mukana-header-");
+        try
+        {
+            using var source = new MukanaQuestionSource(_ => { }, () => { });
+            source.Load(dir.FullName);
+            // A legacy (hoka PHP) question feed has an endpoint but can never carry hands. Nothing listens on port 9.
+            source.Connect("http://127.0.0.1:9/phpsdk/php-panel-rest.php?event=officehours&req=question");
+            Assert.NotNull(source.Endpoint);
+            Assert.False(source.IsApi);
+            Assert.Equal("Connect Mukana (MukanaAPI) to use raised hands.", MukanaHandsHeaderText.Compose(false, source, 0, 0));
+        }
+        finally { dir.Delete(true); }
+    }
+
+    [Fact]
+    public void AMukanaApiServerThatIsNotLiveReadsPaused()
+    {
+        var dir = Directory.CreateTempSubdirectory("mukana-header-");
+        try
+        {
+            using var source = new MukanaQuestionSource(_ => { }, () => { });
+            source.Load(dir.FullName);
+            source.Connect("http://127.0.0.1:9/");
+            Assert.True(source.IsApi);
+            Assert.StartsWith("Mukana hands paused: ", MukanaHandsHeaderText.Compose(false, source, 0, 0));
+        }
+        finally { dir.Delete(true); }
+    }
+
     private static IReadOnlyList<MukanaHandMatch> Matches(int count) =>
         Enumerable.Range(1, count).Select(i => new MukanaHandMatch(new MukanaHand("P" + i, i, "", MukanaHandStatus.Raised), MukanaMatchKind.Linked, "zoom:" + i)).ToList();
 

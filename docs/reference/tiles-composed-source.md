@@ -439,12 +439,22 @@ not observed.
 
 A Tiles scene's **Members** tab, Membership mode, offers **Mukana raised hands**. The wall then seats the people whose hands are
 queued or raised on the connected MukanaAPI server, in the host's order, instead of routed or eligible members. The mode needs the
-Mukana connection from the graphics rail (Connect Mukana…); `StudioViewModel.MukanaHands.cs` resolves hands to wall members and
-`MukanaHandsMatcher` / `MukanaHandsMembership` are the pure rules.
+Mukana connection from the graphics rail (Connect Mukana…); `StudioViewModel.MukanaHands.cs` resolves hands to wall members,
+`MukanaHandsWall` owns the state across builds (last list, Program hold, what Preview was sent) and `MukanaHandsMatcher` /
+`MukanaHandsMembership` are the pure rules. The resolved list is post-policy: scene exclusions (through the roster), dedupe and
+the `MaxTiles` cap are applied before it is compared, sent or frozen.
 
-- **Freeze on Program.** The scene on Program never changes membership: `TilesHandsFreeze` holds the members it went to air with
-  (a member stays unless their video leaves the roster). Preview follows the hands live and resyncs when they change; the panel
-  header reads "Frozen while on Program" for the Program scene.
+- **Freeze on Program.** The scene on Program never gains a member: `TilesHandsFreeze` holds the capped, excluded list taken at
+  Take, seeded from what Preview last received for that scene (else the post-policy live list), so a hand raised in the last
+  moment before Take never reaches Program unseen. On Program the held list is only filtered by roster presence (video on): a
+  leaver drops and the wall re-flows with no backfill, and an exclusion added on air may remove someone but never adds anyone.
+  Cutting away releases the hold. The panel header reads "Frozen while on Program" for the Program scene.
+- **Preview resync.** Preview follows the hands live. `MukanaHandsSendTracker` records what Preview was SENT only in
+  `SyncActiveSceneAsync` (after `BuildSyncCommands`, from the Preview tiles layer wire; `TrackMukanaHandsSend`); the 500 ms
+  spine and the probe build the same context but record nothing, so a spine build cannot hide a hands change. A failed send
+  forgets its record so the next change or retry resends.
+- **The hands panel follows the Preview scene**: it shows when the Preview scene uses this mode, and a link change refreshes it
+  on a low-priority dispatcher turn, never inside the Link/Unlink click (0xc000027b, #889).
 - **Matching, in order.** A saved link (pin to live source), then a number in the input's name matching the hand's pin
   (`# Number`), then a normalised-name guess (`≈ Guess`, amber). Otherwise `Unmatched`; a match whose input has no video is
   `No video`; the host, the operator and reserved speakers are excluded. The Hands panel (under the Membership mode list, shown
@@ -457,8 +467,13 @@ Mukana connection from the graphics rail (Connect Mukana…); `StudioViewModel.M
   "Could not save the link." (logged, never thrown into XAML). The picker is a `MenuFlyout` built on click from
   `TilesMemberChoicePolicy.Build(RoomParticipantsForInputs, TilesLocalVideoSources())`; there is no bound Selector. Rows are
   rebuilt wholesale when hands, links, Preview/Program scene or the mode change (`RefreshMukanaHandsPanel`).
-- **No data versus empty.** `Hands == null` or not live means no trustworthy data: the wall keeps its last members (minus anyone
-  excluded now) and the header says "Mukana hands paused: <status>". An empty list from a live connection means nobody has a
-  hand up, and the wall empties. The two are never the same state.
+- **No data versus empty.** Connected but `Hands == null` or not live means no trustworthy data: the wall keeps its last members
+  (minus anyone excluded now) and the header says "Mukana hands paused: <status>". An empty list from a live connection means
+  nobody has a hand up, and the wall empties. The two are never the same state.
+- **No source, or a new one.** No Mukana source connected gives an empty wall (Preview; a wall already on Program keeps its
+  hold until cut away). Connecting a different server (or the legacy feed) forgets every remembered list, so the old server's
+  wall never lingers. A legacy question feed carries no hands: the header says "Connect Mukana (MukanaAPI) to use raised hands."
+- **A failed link save takes no effect**: `MukanaPanelistLinks.Link`/`Unlink` roll the in-memory change back when the save
+  throws, matching the "Could not save the link." message.
 
 **Not verified live.** The panel XAML compiles and the pure logic is unit-tested; it has not been looked at in the running app.

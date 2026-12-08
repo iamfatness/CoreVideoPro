@@ -58,14 +58,19 @@ public sealed class MukanaPanelistLinks
     {
         lock (_gate)
         {
+            var (links, meeting) = (_links, _meetingId);
             if (!string.Equals(_meetingId, meetingId, StringComparison.Ordinal))
             {
                 _links = [];
                 _meetingId = meetingId;
             }
+            else
+            {
+                _links = new Dictionary<int, string>(_links);
+            }
 
             _links[pin] = TilesIdentityPolicy.Persist(liveSourceId, roster);
-            Save();
+            SaveOrRollBack(links, meeting);
         }
 
         Changed?.Invoke();
@@ -75,8 +80,11 @@ public sealed class MukanaPanelistLinks
     {
         lock (_gate)
         {
-            if (!_links.Remove(pin)) return;
-            Save();
+            if (!_links.ContainsKey(pin)) return;
+            var links = _links;
+            _links = new Dictionary<int, string>(_links);
+            _links.Remove(pin);
+            SaveOrRollBack(links, _meetingId);
         }
 
         Changed?.Invoke();
@@ -95,6 +103,18 @@ public sealed class MukanaPanelistLinks
             }
 
             return result;
+        }
+    }
+
+    /// <summary>Saves; on failure restores the previous in-memory state, so a reported failure never took effect.</summary>
+    private void SaveOrRollBack(Dictionary<int, string> links, string? meetingId)
+    {
+        try { Save(); }
+        catch
+        {
+            _links = links;
+            _meetingId = meetingId;
+            throw;
         }
     }
 

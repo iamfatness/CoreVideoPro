@@ -106,5 +106,6 @@ public sealed partial class StudioViewModel
 internal static class MukanaHandsHeaderText
 {
     public static string Compose(bool frozen, MukanaQuestionSource source, int handCount, int wallCount) =>
-        MukanaHandsHeader.Text(frozen, source.Endpoint is not null, source.Status, source.HandsLive, source.HandsIncludeRaised, handCount, wallCount);
+        // Only a MukanaAPI server carries hands: a legacy question feed reads as "Connect Mukana (MukanaAPI)", never "paused".
+        MukanaHandsHeader.Text(frozen, source.IsApi, source.Status, source.HandsLive, source.HandsIncludeRaised, handCount, wallCount);
 }

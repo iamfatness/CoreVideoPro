@@ -47,4 +47,11 @@ public class TilesHandsFreezeTests
         Assert.Equal(new[] { "c" }, f.Members("y", true, ["c"], ["a", "b", "c"]));
         Assert.Equal(AB, f.Members("x", true, ["c"], ["a", "b", "c"]));
     }
+    [Fact]
+    public void FreezeSeedsFromWhatPreviewWasSentAndNeverAdds()
+    {
+        var f = new TilesHandsFreeze();
+        Assert.Equal(AB, f.Members("s", true, ["a", "b", "c"], ["a", "b", "c"], seed: AB));
+        Assert.Equal(new[] { "a" }, f.Members("s", true, ["a", "c"], ["a", "c"], seed: AB));
+    }
 }
