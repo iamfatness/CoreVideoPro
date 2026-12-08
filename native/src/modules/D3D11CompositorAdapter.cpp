@@ -37,6 +37,7 @@
 #include "compositor/CompositorShaders.h"  // extracted HLSL shader sources + pure shader/format helpers
 #include "compositor/D3DGradeScopes.h"
 #include "compositor/D3D11BackdropBlur.h"  // P9 true backdrop blur ("glass")
+#include "compositor/FitBlur.h"            // #1383 Fit + blur (the same blur, confined to a layer box)
 #include "modules/OverlayTileRaster.h"
 #include "modules/ProgramFramePreview.h"
 #include "modules/VirtualCameraFrame.h"  // nv12FrameSize (vcam tap NV12 buffer layout)
@@ -536,6 +537,7 @@ class D3D11Compositor final : public ICompositor {
 
     overlayRaster_.beginFrame();
     backdropFailedThisFrame_ = false;
+    fitBlurFailedThisFrame_ = false;
     const float background[4] = {0.047f, 0.067f, 0.094f, 1.f};
     ID3D11RenderTargetView* renderTargets[] = {renderTargetView_.get()};
     context_->OMSetRenderTargets(1, renderTargets, nullptr);
@@ -560,6 +562,10 @@ class D3D11Compositor final : public ICompositor {
     frame.gpuComposed = true;
     if (backdropFailedThisFrame_) frame.warnings.push_back("graphics-backdrop-unavailable");
     backdropFailedThisFrame_ = false;
+    // #1383: a Fit + blur layer whose blur could not run drew plain fit bars
+    // instead (never a sharp or fake fill), and says so.
+    if (fitBlurFailedThisFrame_) frame.warnings.push_back("source-fit-blur-unavailable");
+    fitBlurFailedThisFrame_ = false;
     if (overlayRaster_.pendingThisFrame()) frame.warnings.push_back("graphics-preparing");
     if (overlayRaster_.failedThisFrame()) frame.warnings.push_back("graphics-preparation-failed");
     if (!frame.warnings.empty()) frame.health = "degraded";
@@ -1985,30 +1991,17 @@ class D3D11Compositor final : public ICompositor {
         layer.plan.sourceOffsetX,
         layer.plan.sourceOffsetY, layer.plan.sourceCropLeftPercent, layer.plan.sourceCropRightPercent);
 
-    // Letterbox bars: paint the full layer rect dark first when the content is
-    // inset, so fit/contain shows bars (matching the CPU preview).
-    if (framing.hasLetterbox) {
-      drawSolidQuad(layer, renderPlan, rect, 0xff05080cu, layerAlpha);
-    }
-
-    const float imageFracX = aspectRect.width > 0.f ? framing.imageX / aspectRect.width : 0.f;
-    const float imageFracY = aspectRect.height > 0.f ? framing.imageY / aspectRect.height : 0.f;
-    const float imageFracW = aspectRect.width > 0.f ? framing.imageW / aspectRect.width : 1.f;
-    const float imageFracH = aspectRect.height > 0.f ? framing.imageH / aspectRect.height : 1.f;
-    const compositor::LayerRect imageRect{
-        rect.x + imageFracX * rect.width,
-        rect.y + imageFracY * rect.height,
-        imageFracW * rect.width,
-        imageFracH * rect.height};
-
+    // The on-screen rectangle of a framing's full rendered source layer.
+    const auto imageRectOf = [&](const compositor::SourceFraming& f) {
+      const float fracX = aspectRect.width > 0.f ? f.imageX / aspectRect.width : 0.f;
+      const float fracY = aspectRect.height > 0.f ? f.imageY / aspectRect.height : 0.f;
+      const float fracW = aspectRect.width > 0.f ? f.imageW / aspectRect.width : 1.f;
+      const float fracH = aspectRect.height > 0.f ? f.imageH / aspectRect.height : 1.f;
+      return compositor::LayerRect{rect.x + fracX * rect.width, rect.y + fracY * rect.height, fracW * rect.width,
+                                   fracH * rect.height};
+    };
+    const compositor::LayerRect imageRect = imageRectOf(framing);
     const auto crop = compositor::sourceCropInterval(layer.plan.sourceCropLeftPercent, layer.plan.sourceCropRightPercent);
-    // Main content pass: viewport = full rendered source layer; scissor = slot.
-    // This keeps source X/Y relative to the original layer, then clips the
-    // result to the source box, matching a layer-based SuperSource model.
-    setViewportFromRect(imageRect);
-    if (!writeLayerConstants(layer, renderPlan, layer.color, layerAlpha, crop.width, 1.f, crop.left, 0.f)) {
-      return;
-    }
 
     // Prefer the GPU I420->RGB path for Zoom participants; fall back to the
     // BGRA textured path for capture/media frames, and to the solid-color shader
@@ -2028,24 +2021,78 @@ class D3D11Compositor final : public ICompositor {
       *uploadUs += std::chrono::duration_cast<std::chrono::microseconds>(
           std::chrono::steady_clock::now() - uploadStart).count();
     }
-    if (textured) {
-      ID3D11SamplerState* samplers[] = {samplerState_.get()};
-      context_->PSSetSamplers(0, 1, samplers);
-      if (isI420) {
-        context_->PSSetShader(yuvPixelShader_.get(), nullptr, 0);
-        ID3D11ShaderResourceView* views[] = {
-            sourceTex ? sourceTex->ySrv.get() : yTextureView_.get(),
-            sourceTex ? sourceTex->uSrv.get() : uTextureView_.get(),
-            sourceTex ? sourceTex->vSrv.get() : vTextureView_.get()};
-        context_->PSSetShaderResources(0, 3, views);
+    const auto bindSource = [&] {
+      if (textured) {
+        ID3D11SamplerState* samplers[] = {samplerState_.get()};
+        context_->PSSetSamplers(0, 1, samplers);
+        if (isI420) {
+          context_->PSSetShader(yuvPixelShader_.get(), nullptr, 0);
+          ID3D11ShaderResourceView* views[] = {
+              sourceTex ? sourceTex->ySrv.get() : yTextureView_.get(),
+              sourceTex ? sourceTex->uSrv.get() : uTextureView_.get(),
+              sourceTex ? sourceTex->vSrv.get() : vTextureView_.get()};
+          context_->PSSetShaderResources(0, 3, views);
+        } else {
+          context_->PSSetShader(texturedPixelShader_.get(), nullptr, 0);
+          ID3D11ShaderResourceView* views[] = {layer.retainedProgram ? layer.retainedProgram : sourceTex ? sourceTex->bgraSrv.get() : layerTextureView_.get()};
+          context_->PSSetShaderResources(0, 1, views);
+        }
       } else {
-        context_->PSSetShader(texturedPixelShader_.get(), nullptr, 0);
-        ID3D11ShaderResourceView* views[] = {layer.retainedProgram ? layer.retainedProgram : sourceTex ? sourceTex->bgraSrv.get() : layerTextureView_.get()};
-        context_->PSSetShaderResources(0, 1, views);
+        context_->PSSetShader(pixelShader_.get(), nullptr, 0);
       }
-    } else {
-      context_->PSSetShader(pixelShader_.get(), nullptr, 0);
+    };
+
+    // #1383 Fit + blur (compositor/FitBlur.h): (a) the source "fill"-framed
+    // into the box, (b) the box blurred in place by the glass pass with its
+    // loads confined to the box, (c) the sharp "fit" pass below. Without
+    // pixels there is nothing to blur and the layer frames like "fit". If the
+    // pass cannot run, the bars are fit's plain bars and the frame is
+    // degraded with a named warning: never a sharp or fake fill.
+    compositor::BackdropDraw fitBlurDraw;
+    ComPtrLite<ID3D11RenderTargetView> fitBlurView;
+    ComPtrLite<ID3D11Texture2D> fitBlurTexture;
+    bool fitBlur = false;
+    if (compositor::isFitBlurMode(layer.plan.fitMode) && framing.hasLetterbox && textured && layerAlpha > 0.f) {
+      fitBlur = compositor::resolveFitBlurDraw(rect, layerAlpha, targetWidth_, targetHeight_, fitBlurDraw) &&
+          boundTarget(fitBlurView, fitBlurTexture) && backdropBlur_.ready() &&
+          backdropBlur_.reserve(device_.get(), targetWidth_, targetHeight_);
+      if (!fitBlur) fitBlurFailedThisFrame_ = true;
     }
+    // Letterbox bars: paint the full layer rect dark first when the content is
+    // inset, so fit/contain shows bars (matching the CPU preview).
+    if (framing.hasLetterbox && !fitBlur) {
+      drawSolidQuad(layer, renderPlan, rect, 0xff05080cu, layerAlpha);
+    }
+    if (fitBlur) {
+      const auto fill = compositor::computeSourceFraming(
+          sourceWidth, sourceHeight, aspectRect, "fill", layer.plan.sourceScale, layer.plan.sourceOffsetX,
+          layer.plan.sourceOffsetY, layer.plan.sourceCropLeftPercent, layer.plan.sourceCropRightPercent);
+      setViewportFromRect(imageRectOf(fill));
+      if (writeLayerConstants(layer, renderPlan, layer.color, layerAlpha, crop.width, 1.f, crop.left, 0.f)) {
+        bindSource();
+        context_->RSSetState(scissorRasterizerState_.get());
+        setScissorFromRect(rect);
+        context_->Draw(3, 0);
+      }
+      ID3D11ShaderResourceView* unbound[] = {nullptr, nullptr, nullptr};
+      context_->PSSetShaderResources(0, isI420 ? 3 : 1, unbound);
+      const bool blurred = backdropBlur_.apply(context_.get(), fitBlurTexture.get(), fitBlurView.get(), targetWidth_,
+                                               targetHeight_, fitBlurDraw);
+      restoreAfterBackdropPass(fitBlurView.get());
+      if (!blurred) {
+        fitBlurFailedThisFrame_ = true;
+        drawSolidQuad(layer, renderPlan, rect, 0xff05080cu, layerAlpha);
+      }
+    }
+
+    // Main content pass: viewport = full rendered source layer; scissor = slot.
+    // This keeps source X/Y relative to the original layer, then clips the
+    // result to the source box, matching a layer-based SuperSource model.
+    setViewportFromRect(imageRect);
+    if (!writeLayerConstants(layer, renderPlan, layer.color, layerAlpha, crop.width, 1.f, crop.left, 0.f)) {
+      return;
+    }
+    bindSource();
     context_->RSSetState(scissorRasterizerState_.get());
     setScissorFromRect(rect);
     context_->Draw(3, 0);
@@ -2365,11 +2412,8 @@ class D3D11Compositor final : public ICompositor {
                      const compositor::LayerRect& animated, const compositor::LayerRect& clip, float alpha) {
     if (!backdropsEnabled_ || backdrops.plates.empty()) return;
     ComPtrLite<ID3D11RenderTargetView> view;
-    context_->OMGetRenderTargets(1, view.put(), nullptr);  // adds the reference ComPtrLite releases
-    ComPtrLite<ID3D11Resource> resource;
     ComPtrLite<ID3D11Texture2D> texture;
-    if (view) view->GetResource(resource.put());
-    if (resource) resource->QueryInterface(__uuidof(ID3D11Texture2D), reinterpret_cast<void**>(texture.put()));
+    boundTarget(view, texture);
     const auto state = overlay.graphicsMotion.value_or(graphics::GraphicsMotionState{});
     bool drew = false;
     for (const auto& plate : backdrops.plates) {
@@ -2384,9 +2428,25 @@ class D3D11Compositor final : public ICompositor {
       drew = true;
     }
     if (!drew) return;
-    // Restore the compositor's pipeline state for the draws that follow.
+    restoreAfterBackdropPass(view.get());
+  }
+
+  // The render target this pass has bound (Program, Preview, multiview) and
+  // its texture, for the backdrop pass to copy from. False when either is
+  // missing (the pass then refuses and the caller degrades the frame).
+  bool boundTarget(ComPtrLite<ID3D11RenderTargetView>& view, ComPtrLite<ID3D11Texture2D>& texture) {
+    context_->OMGetRenderTargets(1, view.put(), nullptr);  // adds the reference ComPtrLite releases
+    ComPtrLite<ID3D11Resource> resource;
+    if (view) view->GetResource(resource.put());
+    if (resource) resource->QueryInterface(__uuidof(ID3D11Texture2D), reinterpret_cast<void**>(texture.put()));
+    return view && texture;
+  }
+
+  // Restores the compositor's pipeline state after D3D11BackdropBlur::apply
+  // (which binds its own shaders, states, viewport and constant buffer).
+  void restoreAfterBackdropPass(ID3D11RenderTargetView* view) {
     if (view) {
-      ID3D11RenderTargetView* targets[] = {view.get()};
+      ID3D11RenderTargetView* targets[] = {view};
       context_->OMSetRenderTargets(1, targets, nullptr);
     }
     ID3D11Buffer* buffers[] = {constantBuffer_.get()};
@@ -4286,6 +4346,7 @@ class D3D11Compositor final : public ICompositor {
   CompositorOverlayRaster overlayRaster_;
   D3D11BackdropBlur backdropBlur_;
   bool backdropFailedThisFrame_ = false;
+  bool fitBlurFailedThisFrame_ = false;  // #1383, reported like backdropFailedThisFrame_
   bool backdropsEnabled_ = true;  // false only inside renderGraphicsKeyPass
   // #1073: per-layer last ready raster for overlays flagged holdLastRaster
   // (Tiles name lines), keyed by the resolved layer id so the program,
