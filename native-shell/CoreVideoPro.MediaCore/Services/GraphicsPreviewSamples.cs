@@ -22,11 +22,15 @@ public static class GraphicsPreviewSamples
     public static JsonElement ApplyQuestion(NativeGraphicsDraft draft, string sample, GraphicsFeedQuestion? waiting)
     {
         var fields = draft.Fields.EnumerateObject().ToDictionary(p => p.Name, p => p.Value.Clone());
+        // Name and title always; asker, location, flag and topic only where the draft has them, so an oh2 preview matches what would air.
+        static bool Always(string id) => id is GraphicsPlaylistEntry.NameVariable or GraphicsPlaylistEntry.TitleVariable;
         if (sample == WaitingQuestion && waiting is not null) {
-            foreach (var (id, value) in GraphicsPlayoutService.FeedFields(waiting.Text, waiting.Title))
-                fields[id] = JsonSerializer.SerializeToElement(value);
+            foreach (var (id, value) in waiting.Fields())
+                if (Always(id) || fields.ContainsKey(id)) fields[id] = JsonSerializer.SerializeToElement(value);
         } else if (sample == NoAttribution) {
-            fields[GraphicsPlaylistEntry.TitleVariable] = JsonSerializer.SerializeToElement("");
+            foreach (var id in GraphicsQuestionFlags.QuestionKeys)
+                if (id == GraphicsPlaylistEntry.TitleVariable || (id != GraphicsPlaylistEntry.NameVariable && fields.ContainsKey(id)))
+                    fields[id] = JsonSerializer.SerializeToElement("");
         }
         return JsonSerializer.SerializeToElement(fields);
     }

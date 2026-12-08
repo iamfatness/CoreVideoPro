@@ -1366,7 +1366,27 @@
    "name": "pack-oh2-qa-question-no-asker",
    "source": "manifest:../../../resources/graphics-packs/oh2/templates/qa-question.json",
    "fields": {
-    "title": ""
+    "title": "",
+    "asker": "",
+    "location": "",
+    "flag": ""
+   },
+   "brand": {
+    "brand.accent": "#05A5AFFF",
+    "brand.onPrimary": "#AAAAAAFF",
+    "brand.primary": "#000000E6",
+    "brand.surface": "#00000099"
+   },
+   "atlas": true
+  },
+  {
+   "name": "pack-oh2-qa-question-location",
+   "source": "manifest:../../../resources/graphics-packs/oh2/templates/qa-question.json",
+   "fields": {
+    "asker": "Jeff Veley",
+    "location": "Henderson, TX",
+    "flag": "flag-us",
+    "topic": "General Questions"
    },
    "brand": {
     "brand.accent": "#05A5AFFF",

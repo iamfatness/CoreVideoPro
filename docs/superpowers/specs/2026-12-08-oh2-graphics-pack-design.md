@@ -171,6 +171,7 @@ Each step is its own PR, proven with a live run and screenshots against the OH2 
 - Smaller OH shows replace SPX with CVP; behaviour matters, not only the look.
 - On air: question lower third, name plates on tiles, poll results (all three).
 - Poll data: Mukana/Firebase polls. **Open: the Firebase path of polls** (blocks only the MukanaAPI endpoint).
+- **Polls parked (owner, 2026-12-08):** OH shows do not use polls right now. Step 3 (6.4) moves to the backlog as [#1392](https://github.com/iamfatness/CoreVideoPro/issues/1392).
 - Asker location: in Mukana's record, unparsed (6.3).
 - Tile plates: name only (6.5).
 - Headline: not used; no headline template or handover.

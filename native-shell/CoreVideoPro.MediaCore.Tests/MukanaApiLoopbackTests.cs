@@ -32,7 +32,7 @@ public sealed class MukanaApiLoopbackTests
         await Until(() => source.Status == "Connected to MukanaAPI (live)");
 
         await Send(socket, """{"type":"response","id":"cvp-active-question","endpoint":"active-question","data":{"active":{"id":"q1","name":"Ann","question":"First?"}}}""");
-        await Until(() => offers.LastOrDefault() == new GraphicsFeedQuestion("First?", "from Ann"));
+        await Until(() => offers.LastOrDefault() == new GraphicsFeedQuestion("First?", "from Ann") { Asker = "Ann" });
 
         await Send(socket, """{"type":"broadcast","event":"hands-state-all","data":{"questionId":"q1","timestamp":"t","panelists":[{"PanelName":"Bob","PanelPIN":5678,"PanelLoc":"Leeds","Status":"r"}]}}""");
         await Until(() => source.Hands?.Panelists.Count == 1);
@@ -56,7 +56,7 @@ public sealed class MukanaApiLoopbackTests
         using var source = new MukanaQuestionSource(offers.Enqueue, () => { }, Fast);
         source.Open("ws://127.0.0.1:" + server.Root.Port);
 
-        await Until(() => offers.Contains(new GraphicsFeedQuestion("Polled?", "from Cy")));
+        await Until(() => offers.Contains(new GraphicsFeedQuestion("Polled?", "from Cy") { Asker = "Cy" }));
         await Until(() => offers.Last() is null);
         await Until(() => source.Status == "Connected to MukanaAPI (polling)");
         Assert.True(server.SocketAttempts >= 3);

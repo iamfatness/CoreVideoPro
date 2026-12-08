@@ -91,7 +91,7 @@ public class MukanaApiProtocolTests
             {"type":"broadcast","event":"question-changed","data":{"id":"-Nq1","name":"John Doe","question":"What is\nthe future of AI?","location":"Helsinki","tag":"technology","timestamp":1702468800000}}
             """);
         Assert.Equal(MukanaApiMessageKind.Question, message.Kind);
-        Assert.Equal(new GraphicsFeedQuestion("What is the future of AI?", "from John Doe"), message.Question);
+        Assert.Equal(new GraphicsFeedQuestion("What is the future of AI?", "from John Doe") { Asker = "John Doe", Location = "Helsinki", Topic = "technology" }, message.Question);
     }
 
     [Theory]
@@ -175,7 +175,7 @@ public class MukanaApiProtocolTests
         var reply = MukanaApi.ParsePoll("""{"status":"success","changed":true,"data":{"id":"-Nq3","name":"Ann","question":"Why?","location":"","tag":"","timestamp":2}}""");
         Assert.True(reply.HasData);
         Assert.Equal("-Nq3", reply.QuestionId);
-        Assert.Equal(new GraphicsFeedQuestion("Why?", "from Ann"), reply.Question);
+        Assert.Equal(new GraphicsFeedQuestion("Why?", "from Ann") { Asker = "Ann" }, reply.Question);
     }
 
     // Known server quirk: a waiter is not woken when the question clears, so the clear arrives in the timeout reply (sendUnchanged=true).
@@ -255,5 +255,33 @@ public class MukanaApiProtocolTests
         var message = MukanaApi.ParseMessage("""{"type":"response","endpoint":"panelist","data":{"status":"success","data":{"panelists":[{"displayName":"Ann","pin":7,"online":true}]}}}""");
         Assert.Equal(MukanaApiMessageKind.Panelists, message.Kind);
         Assert.Single(message.Panelists!);
+    }
+
+    // Plan 2 Task 5: MukanaAPI normalises qs_liveQ to {id,name,question,location,tag,timestamp}; live sample from the hosted server.
+    [Fact]
+    public void QuestionCarriesLocationTopicAndFlag()
+    {
+        var reply = MukanaApi.ParsePoll("""{"status":"success","changed":true,"data":{"id":"-Nq9","name":"Jeff Veley","question":"Why?","location":"Henderson, TX","tag":"General Questions","timestamp":3}}""");
+        var question = reply.Question!;
+        Assert.Equal(("Why?", "from Jeff Veley"), (question.Text, question.Title));
+        Assert.Equal(("Jeff Veley", "Henderson, TX", "General Questions"), (question.Asker, question.Location, question.Topic));
+        var fields = question.Fields();
+        Assert.Equal(["asker", "flag", "location", "name", "title", "topic"], fields.Keys.Order(StringComparer.Ordinal));
+        Assert.Equal(("Why?", "from Jeff Veley", "Jeff Veley", "Henderson, TX", "flag-us", "General Questions"),
+            (fields["name"], fields["title"], fields["asker"], fields["location"], fields["flag"], fields["topic"]));
+    }
+
+    [Theory]
+    [InlineData("""{"id":"-Nq9","name":"Jeff Veley","question":"Why?","timestamp":3}""")]
+    [InlineData("""{"id":"-Nq9","name":"Jeff Veley","question":"Why?","location":5,"tag":null,"timestamp":3}""")]
+    [InlineData("""{"id":"-Nq9","name":"Jeff Veley","question":"Why?","location":{"city":"Henderson"},"tag":["x"],"timestamp":3}""")]
+    public void QuestionWithoutStringLocationOrTopicGivesEmpty(string data)
+    {
+        using var doc = JsonDocument.Parse(data);
+        var question = MukanaApi.Question(doc.RootElement)!;
+        Assert.Equal(("Why?", "from Jeff Veley"), (question.Text, question.Title));
+        Assert.Equal(("", ""), (question.Location, question.Topic));
+        var fields = question.Fields();
+        Assert.Equal(("", "", ""), (fields["location"], fields["flag"], fields["topic"]));
     }
 }

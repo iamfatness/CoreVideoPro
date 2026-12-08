@@ -1232,13 +1232,20 @@ def oh2():
     # (0.3 font wide, centred). Every font is 2 vw (38 px at 1920). Positions are measured from the settled frames of
     # screenshots/question.gif scaled to 1920 px: bar 44 px, label cap top 11, asker and question first line 49 px into
     # the panel, question left edge 588, divider 1846-1857 x 33-218 in the panel.
-    # The Q&A feed writes the question as name and the asker line as title (as studio-hour does).
+    # The Q&A feed writes the question as name and every question field the shell sends (GraphicsPlayoutService.QuestionFields,
+    # Plan 2): asker, location, flag (a flag-xx asset id from GraphicsQuestionFlags, "" for none) and topic. title ("from <asker>")
+    # stays declared so older rows validate, but is no longer drawn: #personZone shows the asker and, under it, the location
+    # and its flag (OH2 #questionName, #questionLocation, #flag).
     # maxLines is 3, the engine's limit (GraphicsTemplate maxLines 1..3), where OH2 flows freely; a real 300-character
     # question fits three 1240 px lines above the 24 px floor (Oh2QuestionFitsTheLongestMukanaQuestion).
     qa = template(p, 'qa-question', 'OH2 Q&A question', 'lower-third', 1872, 292,
                   [field('label', 'Office Hours', max_length=48),
                    field('name', 'What would you tell someone starting their first live show?', True, 512),
-                   field('title', 'from Maya, Lagos', max_length=128)], [
+                   field('title', 'from Maya, Lagos', max_length=128),
+                   field('asker', 'Maya Okafor', max_length=128),
+                   field('location', 'Lagos NG', max_length=128),
+                   field('flag', 'flag-ng', max_length=16, kind='image'),
+                   field('topic', '', max_length=64)], [
         reveal_up(rect('panel', 0, 44, 1872, 248, tok('surface'))),
         reveal_up(fixed(rect('panel-glow', 0, 44, 1872, 20,
                              {'type': 'linear', 'angle': 180, 'stops': ['#0672854D', '#06728500']}))),
@@ -1246,16 +1253,41 @@ def oh2():
         ride(rect('bar', 0, 0, 1872, 44, tok('primary'))),
         ride(rect('bar-edge', 0, 0, 13, 44, tok('accent'))),
         # The box ends at the bar's bottom edge (8 + 36 = 44); the caps (no descenders) sit on a baseline about 38 px down.
-        ride(text('label-text', 30, 8, 1300, 36, fld('label'), B, 38, 700, tok('onPrimary'), textTransform='uppercase')),
+        # The topic follows the label as "·  TOPIC" (OH2's topic bar). A horizontal flow advances by each child's declared
+        # width, so the label and the topic each sit in a width "auto" group, which measures its text (GraphicsTemplate
+        # contentWidth): the topic starts where the label's ink ends. The dot is an auto-width rect, sized from the topic group's
+        # content like a plate: with no topic the group shrinks to its 1 px minimum and clips the dot (at x 12) away, so an empty
+        # topic leaves no stray dot. The template has no fallback or switch from feed strings, so the topic is appended to the
+        # label, not swapped in for it.
+        ride(node('group', 'bar-content', 30, 8, 1830, 36, flow='horizontal', children=[
+            node('group', 'label-group', 0, 0, 'auto', 36, minWidth=1, maxWidth=1300, children=[
+                text('label-text', 0, 0, 1300, 36, fld('label'), B, 38, 700, tok('onPrimary'), textTransform='uppercase')]),
+            node('group', 'topic-group', 0, 0, 'auto', 36, minWidth=1, maxWidth=500, children=[
+                rect('topic-dot', 12, 15, 'auto', 7, tok('onPrimary'), minWidth=1, maxWidth=7, cornerRadius=3.5),
+                text('topic-text', 32, 0, 466, 36, fld('topic'), B, 38, 400, tok('onPrimary'), textTransform='uppercase',
+                     collapseWhenEmpty=True)])])),
         # Everything inside #thick sits in a group with the panel's geometry that carries the panel's reveal: a child's
         # own motion composes under its parent's (GraphicsMotion sampleRun walks the unit chain; the parent's clip is taken
         # before the child's transform), so the texts and the pill are clipped by the opening and closing panel and never
         # draw over the bar or outside the panel, whatever their own fade or rise does. Children are panel-relative.
         reveal_up(node('group', 'panel-content', 0, 44, 1872, 248, children=[
-            # #personZone wraps the asker onto a second line before it ellipsizes.
-            animate(text('asker-text', 24, 51, 526, 92, fld('title'), B, 38, 700, tok('onPrimary'), align='right', maxLines=2,
-                         overflow='wrap-then-ellipsis', textTransform='uppercase', collapseWhenEmpty=True),
+            # #personZone: the asker (BOLD caps, the question's first line) over the location (REGU caps, 0.8 em, 70 % of the
+            # text colour) and its flag (0.7 em tall, right of the location). The asker is one line now that it is a name, not
+            # "from <name>, <place>": a long name shrinks to 24 px before it ellipsizes, so the location always has its line.
+            # The location box ends 8 px before the flag box; the flag hugs the location's end (align left) and collapses when
+            # the shell sends "" (no location or an unshipped country). The flag declarations are optional and the layer hides
+            # a missing PNG, so one lost file costs one flag, never the whole pack (a pack with any problem installs nothing).
+            animate(text('asker-text', 24, 51, 526, 46, fld('asker'), B, 38, 700, tok('onPrimary'), align='right',
+                         minFontSize=24, textTransform='uppercase', collapseWhenEmpty=True),
                     motion('fade', 800, 500, 'ease-out'), motion('fade', 0, 250, 'ease-in')),
+            animate(text('location-text', 24, 97, 464, 36, fld('location'), B, 30, 400, tok('onPrimary'), align='right',
+                         opacity=0.7, textTransform='uppercase', collapseWhenEmpty=True),
+                    motion('fade', 800, 500, 'ease-out'), motion('fade', 0, 250, 'ease-in')),
+            # OH2 changeFlag fades the flag over 400 ms. It starts at 800 ms with the asker and location, so the flag never shows
+            # before the location it belongs to.
+            animate(node('image', 'flag-image', 496, 97, 54, 27, asset=fld('flag'), fit='contain', align='left',
+                         verticalAlign='center', collapseWhenEmpty=True, missing='hide'),
+                    motion('fade', 800, 400, 'ease-out'), motion('fade', 0, 250, 'ease-in')),
             # #divider2 moves in from Y -400 over 800 ms in OH2 (question.html:205). Here it is not moved: it rides the panel's
             # reveal, which clips it as the panel opens (a deliberate simplification, see docs/reference/graphics-packs.md).
             rect('divider', 1846, 33, 11, 185, tok('accent'), cornerRadius=5.5),
@@ -1263,6 +1295,12 @@ def oh2():
                          lineHeight=1.2, minFontSize=24, overflow='wrap-then-ellipsis'),
                     motion('rise', 200, 600, 'quint-out', distance=40), motion('fade', 0, 250, 'ease-in'))]))],
         {'anchor': 'lower-center', 'x': 0, 'y': -24, 'scale': 1}, {'type': 'none'}, out)
+    # One optional PNG per shipped country, in GraphicsQuestionFlags.ShippedCodes order (scripts/graphics/fetch-oh2-flags.py wrote
+    # assets/<sha256>.png and oh2-flags.json; 125 of the engine's 127 declarations per template).
+    with open(os.path.join(ROOT, 'scripts', 'graphics', 'oh2-flags.json'), encoding='utf-8') as f:
+        flags = json.load(f)
+    qa[1]['assets'] = [{'id': 'flag-' + code, 'sha256': digest, 'file': 'assets/' + digest + '.png', 'optional': True}
+                       for code, digest in flags.items()]
     # SS_names.html / spx_ssNames.css. .backBar: rgba(0,0,0,.5) with a 0.6 em --accentColor left border; .text1 (BOLD caps),
     # .dottie (a 6 x 16 accent pill) and .text2 (REGU caps) on one line. A horizontal-flow group cannot draw that line: a
     # text child advances the flow by its declared box width, not its measured width (GraphicsTemplate visit / nodeWidth;
@@ -1284,11 +1322,12 @@ def oh2():
         text('title-text', 28, 40, 520, 24, fld('title'), B, 22, 400, tok('onPrimary'), textTransform='uppercase',
              collapseWhenEmpty=True)],
         TILE_LEFT, tn_in, tn_out, tile_name='full')
-    # The compact plate: the same edge and band, 240 px wide so it fits the owner's 273.8 px wall tiles (16 px insets).
+    # The compact plate: the same edge and band, 240 px wide so it fits the owner's 273.8 px wall tiles (16 px insets). A long
+    # name (name-only Zoom names, Plan 2) shrinks to 20 px before it ellipsizes.
     tnc = template(p, 'tile-name-compact', 'OH2 tile name (compact)', 'lower-third', 240, 50, tn_compact, [
         edge_wipe(rect('edge', 0, 0, 18, 50, tok('accent'))),
         rect('band', 18, 0, 222, 50, tok('surface')),
-        text('name-text', 24, 7, 210, 40, fld('name'), B, 30, 700, tok('onPrimary'), textTransform='uppercase')],
+        text('name-text', 24, 7, 210, 40, fld('name'), B, 30, 700, tok('onPrimary'), textTransform='uppercase', minFontSize=20)],
         TILE_LEFT, tn_in, tn_out, tile_name='compact')
     # variables.css: --accentColor rgb(5,165,175), --leaderColor rgb(167,249,255), --white rgb(170,170,170) (a light grey, kept).
     teal = dict(primary='#000000E6', secondary='#05A5AFFF', accent='#05A5AFFF', surface='#00000099',

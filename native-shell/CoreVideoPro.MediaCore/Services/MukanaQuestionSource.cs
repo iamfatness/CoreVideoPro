@@ -109,9 +109,9 @@ public sealed class MukanaQuestionSource : IDisposable
         if (q.ValueKind != JsonValueKind.String) return null;
         var text = string.Join(" ", (q.GetString() ?? "").Split(['\n', '\r'], StringSplitOptions.RemoveEmptyEntries)).Trim();
         if (text.Length == 0) return null;
-        var asker = record.TryGetProperty("n", out var name) && name.ValueKind == JsonValueKind.String ? name.GetString() : "";
-        var fields = GraphicsPlayoutService.QuestionFields(text, asker ?? "");
-        return new(fields["name"], fields["title"]);
+        string Text(string key) => record.TryGetProperty(key, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() ?? "" : "";
+        // qs_liveQ keys (ohglobal/MukanaAPI src/server.ts:176-177): n = name, l = location, tag = topic.
+        return GraphicsFeedQuestion.From(text, Text("n"), Text("l"), Text("tag"));
     }
 
     public void Load(string folder)
