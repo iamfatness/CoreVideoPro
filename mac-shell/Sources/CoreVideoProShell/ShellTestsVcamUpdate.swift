@@ -108,7 +108,7 @@ extension ShellTests {
         model.cameraExtension = fake
         model.cameraExtensionOptedIn = true
         model.startCameraExtensionAtLaunch()
-        RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+        settleCamera(model)
         expectEqual(fake.calls, ["installs"], "our version enabled: nothing is submitted")
         expectEqual(model.cameraExtensionState, .active, "and the state is active")
         model.stopTimersForTesting()
@@ -118,7 +118,7 @@ extension ShellTests {
         uninstalling.cameraExtension = fake2
         uninstalling.cameraExtensionOptedIn = true
         uninstalling.startCameraExtensionAtLaunch()
-        RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+        settleCamera(uninstalling)
         expectEqual(fake2.calls, ["installs", "activate"], "our version on its way out does not count")
         uninstalling.stopTimersForTesting()
     }
@@ -132,6 +132,22 @@ extension ShellTests {
     final class WireLog {
         var sent: [(on: Bool, state: CameraExtensionState)] = []
         var ons: [Bool] { sent.map(\.on) }
+    }
+
+    /// Runs the main loop until `model` has no camera check out (CI runners
+    /// stall, so a fixed sleep flakes), then `extra` more seconds so a wrong
+    /// extra action still has room to show.
+    @MainActor
+    static func settleCamera(_ model: AppModel, limit: TimeInterval = 5, extra: TimeInterval = 0.05) {
+        spin(until: { model.cameraExtensionState != .unknown && !model.cameraExtensionCheckPending }, limit: limit)
+        RunLoop.current.run(until: Date().addingTimeInterval(extra))
+    }
+
+    /// Runs the main loop until `condition` holds, then `extra` more seconds.
+    @MainActor
+    static func settle(until condition: () -> Bool, limit: TimeInterval = 5, extra: TimeInterval = 0.05) {
+        spin(until: condition, limit: limit)
+        RunLoop.current.run(until: Date().addingTimeInterval(extra))
     }
 
     /// Wires the model the way production runs: every core command goes to the
@@ -163,7 +179,7 @@ extension ShellTests {
         model.startCameraExtensionAtLaunch()
         // The core connecting re-sends the intent (onConnected's resend).
         model.handleBridgeStatus(.connected(renderer: "test"))
-        RunLoop.current.run(until: Date().addingTimeInterval(settle))
+        settleCamera(model, extra: settle)
         return (model, fake, probe, log)
     }
 
@@ -205,7 +221,7 @@ extension ShellTests {
         RunLoop.current.run(until: Date().addingTimeInterval(0.25))
         expectEqual(fake.calls, ["installs"], "still in use: the retry submits nothing")
         probe.status.runningSomewhere = false
-        RunLoop.current.run(until: Date().addingTimeInterval(0.3))
+        settle(until: { model.cameraExtensionState == .active && !model.cameraExtensionCheckPending }, extra: 0.15)
         expectEqual(fake.calls, ["installs", "activate"], "the other app quit: the retry installs the update once")
         expectEqual(model.cameraExtensionState, .active, "and the update completes")
         model.stopTimersForTesting()
@@ -227,7 +243,7 @@ extension ShellTests {
         expect(probe.ownStreaming, "precondition: our output is streaming")
         log.sent.removeAll()
         model.updateCameraExtension()
-        RunLoop.current.run(until: Date().addingTimeInterval(0.3))
+        settle(until: { !model.cameraExtensionCheckPending && log.ons.last == true })
         expectEqual(fake.calls, ["installs", "activate"], "Update camera replaces once our stream has stopped")
         expectEqual(log.ons, [false, true], "our output is paused for the swap, then resumed")
         expect(probe.reads >= 3, "the release was polled, not assumed")
@@ -244,7 +260,7 @@ extension ShellTests {
         busy.cameraUpdateRetryInterval = 60
         busyLog.sent.removeAll()
         busy.updateCameraExtension()
-        RunLoop.current.run(until: Date().addingTimeInterval(0.45))
+        settle(until: { !busy.cameraExtensionCheckPending && busyLog.ons.last == true })
         expectEqual(busyFake.calls, ["installs"], "another app holds the camera: nothing is submitted")
         expectEqual(busy.cameraExtensionState, .updateReady, "the update stays ready")
         expectEqual(busyLog.ons, [false, true], "and our output is resumed")
@@ -271,7 +287,8 @@ extension ShellTests {
                "and the button goes away while it runs")
         RunLoop.current.run(until: Date().addingTimeInterval(0.04))
         model.updateCameraExtension()            // the double click
-        RunLoop.current.run(until: Date().addingTimeInterval(0.7))
+        // The retry (0.05 s) keeps firing: 0.15 s more gives a wrong second swap room to show.
+        settle(until: { !model.cameraExtensionCheckPending && log.ons.last == true }, extra: 0.15)
         expectEqual(fake.calls, ["installs", "activate"], "exactly one replacement")
         expectEqual(log.ons, [false, true], "paused once, resumed once")
         expect(log.sent.last.map { $0.state != .activating } ?? false,
@@ -335,8 +352,9 @@ extension ShellTests {
         on.cameraUpdateRetryInterval = 60
         expectEqual(on.cameraExtensionState, .updateReady, "precondition: deferred by Zoom")
         onProbe.status.runningSomewhere = false   // Zoom quits
-        on.checkCameraInUse { _ in }              // a later re-check (the 5 s retry)
-        RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+        var onAnswered = false
+        on.checkCameraInUse { _ in onAnswered = true }   // a later re-check (the 5 s retry)
+        settle(until: { onAnswered })
         expect(on.virtualCameraUpdateNotice?.contains("Quit apps") == false,
                "our output on: the notice no longer says quit apps")
         expect(on.virtualCameraUpdateNotice?.contains("Close any other apps") == true, "it is the neutral copy")
@@ -348,8 +366,9 @@ extension ShellTests {
         expect(off.virtualCameraUpdateNotice?.contains("Quit apps") == true,
                "precondition: our output off, Zoom on the camera: quit apps")
         offProbe.status.runningSomewhere = false   // Zoom quits
-        off.readCameraDevice { _ in }
-        RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+        var offAnswered = false
+        off.readCameraDevice { _ in offAnswered = true }
+        settle(until: { offAnswered })
         expect(!off.cameraUpdateOthersHolding, "a free read clears 'another app holds it'")
         expect(off.virtualCameraUpdateNotice?.contains("Quit apps") == false, "and the quit-apps copy goes")
         off.stopTimersForTesting()
@@ -359,7 +378,7 @@ extension ShellTests {
         let (left, _, _, _) = launchedModel(installed: [olderInstall], device: ourDevice(running: true))
         expect(left.cameraUpdateOthersHolding, "precondition: Zoom seen")
         left.removeVirtualCamera()
-        RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+        settle(until: { left.cameraExtensionState == .notInstalled && !left.cameraExtensionCheckPending })
         expectEqual(left.cameraExtensionState, .notInstalled, "precondition: left .updateReady")
         expect(!left.cameraUpdateOthersHolding, "and the flag is gone with .updateReady")
         left.stopTimersForTesting()
@@ -409,7 +428,7 @@ extension ShellTests {
         model.cameraLostRecheckAfter = 0.1
         model.virtualCamera = PersistedVirtualCamera(enabled: true)
         model.startCameraExtensionAtLaunch()
-        RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+        settleCamera(model)
         expectEqual(model.cameraExtensionState, .active, "precondition: active with our device")
         // The extension dies; macOS still lists OUR version enabled next to an
         // older copy uninstalling. Not a restart.
@@ -420,7 +439,7 @@ extension ShellTests {
         model.virtualCameraCore = lost
         RunLoop.current.run(until: Date().addingTimeInterval(0.15))
         model.virtualCameraCore = lost   // the next snapshot, still lost
-        RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+        settle(until: { fake.calls.filter { $0 == "installs" }.count >= 2 && !model.cameraExtensionCheckPending })
         expect(fake.calls.filter { $0 == "installs" }.count >= 2, "the loss re-asks what is installed")
         expectEqual(model.cameraExtensionState, .active, "ours enabled: a lost camera is not a restart")
         // macOS reports OUR version itself as not enabled: that is a restart.
@@ -429,7 +448,7 @@ extension ShellTests {
         model.virtualCameraCore = lost    // ...and starts again
         RunLoop.current.run(until: Date().addingTimeInterval(0.15))
         model.virtualCameraCore = lost
-        RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+        settle(until: { model.cameraExtensionState == .needsReboot && !model.cameraExtensionCheckPending })
         expectEqual(model.cameraExtensionState, .needsReboot, "a lost camera with OUR version not enabled says restart")
         model.stopTimersForTesting()
     }
@@ -480,7 +499,9 @@ extension ShellTests {
         model.cameraRegistrationTimeout = 0.2
         model.cameraRegistrationPollInterval = 0.05
         model.setVirtualCamera(enabled: true)  // first enable: activates
-        RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+        // The activation lands, then the registration check (0.2 s) has its verdict.
+        settle(until: { ![.unknown, .notInstalled, .activating].contains(model.cameraExtensionState)
+                        && !model.cameraExtensionCheckPending })
         return (model, fake)
     }
 
@@ -529,7 +550,7 @@ extension ShellTests {
         model.cameraExtensionOptedIn = true
         model.virtualCamera = PersistedVirtualCamera(enabled: true)
         model.startCameraExtensionAtLaunch()
-        RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+        settleCamera(model, extra: 0.25)        // longer than the 0.2 s registration timeout
         expectEqual(fake.calls, ["installs"], "nothing is submitted")
         expectEqual(model.cameraExtensionState, .needsReboot, "the stuck swap is reported as needing a restart")
         model.stopTimersForTesting()
@@ -644,7 +665,7 @@ extension ShellTests {
         var unreadableInUse: Bool?
         model.checkCameraInUse { unreadableInUse = $0 }
         expect(unreadableInUse == nil, "the read is not made in place: no answer before the caller returns")
-        RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+        settle(until: { unreadableInUse != nil }, extra: 0)
         expectEqual(unreadableInUse, true, "unreadable counts as in use: nothing is replaced on a guess")
         expect(model.cameraInUseNow(), "and the in-place check at a replacement offer says the same")
         let diag = model.virtualCameraDiagnostics()
@@ -689,7 +710,7 @@ extension ShellTests {
         model.cameraExtensionOptedIn = true
         model.virtualCamera = PersistedVirtualCamera(enabled: true)
         model.startCameraExtensionAtLaunch()
-        RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+        settleCamera(model)
         expectEqual(model.cameraExtensionState, .notInApplications, "Move to Applications, not Update camera")
         expectEqual(fake.calls, ["installs"], "and nothing is submitted")
         model.stopTimersForTesting()
@@ -702,7 +723,7 @@ extension ShellTests {
         fine.coreCommandCaptureForTesting = { _ in }
         fine.cameraExtensionOptedIn = true
         fine.startCameraExtensionAtLaunch()
-        RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+        settleCamera(fine)
         expectEqual(fine.cameraExtensionState, .active, "our version already working stays active from the DMG")
         fine.stopTimersForTesting()
     }
@@ -792,14 +813,16 @@ extension ShellTests {
 
         func read() -> CameraDeviceStatus {
             let main = Thread.isMainThread
-            locked {
+            // What the probe saw when it looked; the answer arrives `delay` later.
+            // Counted in the same lock, so a test that sees `reads == n` knows
+            // probe n has already looked.
+            let seen: CameraDeviceStatus = locked {
                 _reads += 1
                 if main { _mainThreadReads += 1 }
                 _active += 1
                 _maxActive = max(_maxActive, _active)
+                return _status
             }
-            // What the probe saw when it looked; the answer arrives `delay` later.
-            let seen = locked { _status }
             Thread.sleep(forTimeInterval: delay)
             locked { _active -= 1 }
             return seen
@@ -834,7 +857,8 @@ extension ShellTests {
         defer { heartbeat.invalidate() }
 
         model.startCameraExtensionAtLaunch()
-        RunLoop.current.run(until: Date().addingTimeInterval(0.6))
+        // Launch, then at least two retries (0.05 s) read the device.
+        settle(until: { model.cameraExtensionState == .updateReady && probe.reads >= 3 }, extra: 0.1)
         expectEqual(model.cameraExtensionState, .updateReady, "precondition: another app holds the camera")
         expectEqual(fake.calls, ["installs"], "and nothing was submitted")
         let afterRetries = probe.reads
@@ -843,13 +867,13 @@ extension ShellTests {
         model.refreshCameraExtensionDiagnostics()   // the Health tab appearing
         _ = model.supportBundleInput()              // Export support bundle
         model.updateCameraExtension()               // the Update camera button
-        RunLoop.current.run(until: Date().addingTimeInterval(0.7))
+        settle(until: { !model.cameraUpdateInProgress }, extra: 0.1)   // the 0.3 s release wait ends
         expectEqual(model.cameraExtensionState, .updateReady, "still held: the update stays ready")
         expect(!model.cameraUpdateInProgress, "and the click's wait ended")
 
         fake.installed = [ours()]                   // what macOS lists once the swap ran
         probe.status = ourDevice()                  // the other app quit; the swap can run
-        RunLoop.current.run(until: Date().addingTimeInterval(0.8))
+        settle(until: { model.cameraExtensionState == .active && !model.cameraExtensionCheckPending }, extra: 0.15)
         expectEqual(fake.calls.filter { $0 == "activate" }.count, 1, "the retry installs the update once")
         expectEqual(model.cameraExtensionState, .active, "and the swap completes")
         model.stopTimersForTesting()
@@ -867,16 +891,20 @@ extension ShellTests {
     /// question).
     @MainActor
     static func testDeviceReadsNeverOverlap() {
-        let probe = SlowSpyCameraDeviceProbe(ourDevice(running: true), delay: 0.1)
+        // Waits on the real conditions, not fixed sleeps: on a loaded CI runner
+        // a fixed 0.02 s wait overran a 0.1 s probe, the four reads then found
+        // it finished and cost a third probe.
+        let probe = SlowSpyCameraDeviceProbe(ourDevice(running: true), delay: 0.5)
         let reader = CameraDeviceReader(probe: probe)
         var first: CameraDeviceStatus?
         var later: [CameraDeviceStatus] = []
         reader.read { first = $0 }
         expect(first == nil && reader.isReading, "read returns at once with the probe still out")
-        RunLoop.current.run(until: Date().addingTimeInterval(0.02))
+        spin(until: { probe.reads >= 1 }, limit: 2)             // the first probe has looked
+        expect(first == nil && reader.isReading, "precondition: the first probe is still out")
         probe.status = ourDevice(running: false)   // the world changes while the first probe is out
         for _ in 0..<4 { reader.read { later.append($0) } }
-        RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+        spin(until: { later.count == 4 && !reader.isReading }, limit: 5)
         expectEqual(first, ourDevice(running: true), "the first caller gets the first reading")
         expectEqual(later, Array(repeating: ourDevice(running: false), count: 4),
                     "everyone who asked meanwhile gets a reading that started after they asked")
@@ -894,29 +922,30 @@ extension ShellTests {
     /// "free", nor the reverse.
     @MainActor
     static func testASupersededDeviceReadDoesNotOverwriteANewerOne() {
-        let probe = SlowSpyCameraDeviceProbe(ourDevice(running: false), delay: 0.15)
+        let probe = SlowSpyCameraDeviceProbe(ourDevice(running: false), delay: 0.5)
         let reader = CameraDeviceReader(probe: probe)
         var asynchronous: CameraDeviceStatus?
         reader.read { asynchronous = $0 }           // looks now: free
-        RunLoop.current.run(until: Date().addingTimeInterval(0.03))
+        spin(until: { probe.reads >= 1 }, limit: 2) // it has looked (not a fixed sleep that can overrun it)
         probe.status = ourDevice(running: true)     // Zoom opens the camera
         let inPlace = reader.readNow()              // the newer reading: in use
         expectEqual(inPlace, ourDevice(running: true), "the in-place read sees the camera in use")
         expect(asynchronous == nil, "precondition: the earlier probe has not been delivered yet")
-        RunLoop.current.run(until: Date().addingTimeInterval(0.4))
+        spin(until: { asynchronous != nil && !reader.isReading }, limit: 5)
         expectEqual(reader.latest, ourDevice(running: true), "the earlier probe's 'free' did not overwrite 'in use'")
         expectEqual(asynchronous, ourDevice(running: true), "and its caller got the newer reading, not the stale one")
 
         // The same through the model: the published reading and the in-use answer.
         let model = AppModel()
-        let slow = SlowSpyCameraDeviceProbe(ourDevice(running: false), delay: 0.15)
+        let slow = SlowSpyCameraDeviceProbe(ourDevice(running: false), delay: 0.5)
         model.cameraDeviceProbe = slow
         var staleAnswer: Bool?
         model.checkCameraInUse { staleAnswer = $0 }
-        RunLoop.current.run(until: Date().addingTimeInterval(0.03))
+        spin(until: { slow.reads >= 1 }, limit: 2)
+        expect(staleAnswer == nil, "precondition: the earlier question is still out")
         slow.status = ourDevice(running: true)
         expect(model.cameraInUseNow(), "in use at the moment macOS offers the replacement")
-        RunLoop.current.run(until: Date().addingTimeInterval(0.4))
+        spin(until: { staleAnswer != nil && !model.cameraDeviceReader.isReading }, limit: 5)
         expectEqual(model.cameraDeviceStatus, ourDevice(running: true), "the model keeps the newer reading")
         expectEqual(staleAnswer, true, "and the earlier question is answered from it")
         model.stopTimersForTesting()
@@ -929,18 +958,22 @@ extension ShellTests {
     static func testADeviceReadThatArrivesLateDecidesNothing() {
         let model = AppModel()
         let fake = FakeCameraExtensionActivator(script: [.activating, .active], installed: [ours(enabled: false)])
-        let probe = SlowSpyCameraDeviceProbe(CameraDeviceStatus(), delay: 0.15)   // no device, slowly
+        // The probe is slow (1 s) against a 0.05 s deadline, so its reading always
+        // lands after the deadline: the verdict path. The test waits for the
+        // probe to be out instead of sleeping a fixed 0.05 s, which on a loaded
+        // CI runner could overrun the probe and let the verdict land first.
+        let probe = SlowSpyCameraDeviceProbe(CameraDeviceStatus(), delay: 1.0)   // no device, slowly
         model.cameraExtension = fake
         model.cameraDeviceProbe = probe
         model.coreCommandCaptureForTesting = { _ in }
         model.cameraRegistrationTimeout = 0.05
         model.cameraRegistrationPollInterval = 0.02
         model.setVirtualCamera(enabled: true)       // activates; .active starts the registration check
-        RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+        spin(until: { model.cameraExtensionState == .active && model.cameraDeviceReader.isReading }, limit: 0.8)
         expectEqual(model.cameraExtensionState, .active, "precondition: activation completed")
         expect(model.cameraDeviceReader.isReading, "precondition: the registration check's probe is out")
         model.removeVirtualCamera()                 // the operator removes the camera meanwhile
-        RunLoop.current.run(until: Date().addingTimeInterval(0.6))
+        RunLoop.current.run(until: Date().addingTimeInterval(1.5))
         expectEqual(model.cameraExtensionState, .notInstalled,
                     "the late 'no device' reading does not turn a removed camera into Restart your Mac")
         expectEqual(fake.calls.filter { $0 == "installs" }.count, 0,

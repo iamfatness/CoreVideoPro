@@ -29,9 +29,13 @@ double-click one-up; they never appear on the rail (`VisibleScenes`).
 
 The Sources tab's **+** starter chooser asks for a name before creating a scene.
 **Rename** above the Scene Builder list renames the selected Preview scene; a
-**Rename scene** context menu on either the Builder row or Studio scene button
-targets that row's stable ID without cueing it. Blank and case-insensitive duplicate
+**Scene menu** (P6: Cue to Preview, Take, Edit scene…, Rename, Duplicate, Remove… disabled with the policy reason; `SceneMenuBuilder`) on either the Builder row or Studio scene button
+targets that row's stable ID without cueing it.
+Edit scene… cues the scene to Preview like a rail click, which pauses Magic Scene Set & Forget. The pause is shown on
+the status line, and Back resumes it when it re-cues ([context-menus-and-edit-links.md](context-menus-and-edit-links.md#navigation-and-back), rule 6). Blank and case-insensitive duplicate
 names are rejected; surrounding whitespace is trimmed. Cancel changes nothing.
+
+**Program / Preview monitor menu** (P6: Take, Fade to black, Edit current scene…, Graphics on Program ▸ with one submenu per on-air graphic, its chip items relabelled (Hide becomes "Hide <name> from Program"), the source under the pointer, Sources in this scene ▸; `MonitorMenuBuilder`, `MonitorMenuActions`, wired in `StudioMenus.OnMultiviewTileMenu` for `pgm` / `pvw` tiles). Take, Fade to black and on-air Hide / Update are the labelled Program changes; Edit current scene… cues the scene to Preview for the Scene Builder. The pointer is hit-tested through the aspect-fit content rect (letterbox bars and ambiguous points yield no source items) against the monitor scene's layout (`SceneHitTest.RouteAt`); Tiles wall members have no shell geometry and are not individually hit. Snapshot is omitted: no still-capture path exists (backlog: Program snapshot). Shared model, navigation and safety rules: [context-menus-and-edit-links.md](context-menus-and-edit-links.md).
 
 `SceneNamingDialog` uses `StudioViewModel.SceneNaming` and `SceneNamingPolicy`.
 Rename updates metadata only, including the saved draft and current Preview draft
@@ -108,6 +112,10 @@ set that would empty the rail is applied only as far as one visible scene remain
   (`docs/qa/outputs-drill.md` step 6). The restore does not outlive the run: the drill puts the
   preferences file back byte-for-byte after the app exits. An installed app that predates
   `scene.list` (HTTP 400) skips the check with a note.
+- **Graphics scene ties** (`graphics.playlist.ties.set`, `GraphicsSceneTies`). Ties persist by scene id plus name. Every rename path
+  refreshes the stored names; a removed scene leaves its ties marked "(scene removed)" (removal itself is refused while a row is
+  tied, with the rows named, unless the scene is gone). A multiview double-click solo is a cut like any other and obeys the same
+  rules.
 - `DirectorBindingHoldPolicy` compares ids only; a missing id simply never matches.
 
 ## Control API
@@ -118,6 +126,36 @@ set that would empty the rail is applied only as far as one visible scene remain
 | `scene.restoreStarters` | re-add any removed catalog scene; no-op when all are present |
 | `scene.select` | now refuse-closed like the two below: an unknown scene id is a `422` that changes nothing, and the reply carries `previewSceneId` when applied (it used to answer `ok` and only write a status line) |
 | `scene.cueWithRoutes`, `scene.route.set` | unchanged; an unknown scene id is a `422` that changes nothing |
+
+### macOS: cues and a Take in progress (#1335, #1341)
+
+The macOS shell has no live-scene draft, so a cue that would write the scene on Program is refused instead of
+drafted. These answers are macOS-only; `contracts/control.manifest.json` is the Windows registry export and does
+not carry them.
+
+| Action | While | macOS answer |
+|---|---|---|
+| `scene.cueWithRoutes`, `scene.route.set` | the named scene is on Program | `422` `Scene '<id>' is on Program; a cue never changes Program.` Nothing changes. |
+| `media.rundown.preview` | the named scene is on Program | `422` `The clip scene must be off Program before cueing another clip.` (Windows' sentence) |
+| `scene.select`, `scene.cueWithRoutes`, `scene.route.set`, `media.rundown.preview` | an ordinary Take is in flight | The call waits for the Take to end (at most 6.5 s, the Take's own request timeout plus a margin), then runs against the buses the Take left. Calls that wait run in the order they arrived, and a `transport.take` or `media.rundown.take` that arrives while one waits runs after it. A "Take, cue next, Take" macro works. |
+| the same four | the Take is still running after that wait | `422` `A Take is still running. Send this action again when it has finished.` Nothing changes. |
+| the same four, and `media.rundown.take` | a Shot Layout Take is awaiting confirmation | `422` `A Shot Layout Take is awaiting confirmation from the media core, so Preview and scene edits are held. Send transport.take to check that Take, then send this action again.` Nothing changes. |
+| the same five | an ordinary Take is unconfirmed (its request timed out and the core has not said which scene is on Program) | `422` `A Take is unconfirmed: the media core has not answered, so Preview and scene edits are held. Send transport.take to check that Take, then send this action again.` Nothing changes. |
+| `media.rundown.take` | an ordinary Take is in flight | `422` `A Take is still running. Send this action again when it has finished.` (it used to answer that the clip must be cued on Preview) |
+| `transport.take` | the previous Take is unconfirmed or a Shot Layout Take is pending | checks that Take: `ok` when the core took it, else the reason |
+
+A Take the core refused always puts the previous Program back; a cue made while it was in flight is kept on
+Preview. A Take whose request timed out is not guessed: the core is asked which scene is on Program. If it took
+the scene the Take stands ("Take confirmed late."); if it did not, the previous Program comes back; if it does not
+answer, the Take stays unconfirmed and holds Preview and scene edits until it is checked or abandoned.
+A source slot can still be assigned during an unconfirmed Take. Sources reports that scene changes are held
+until the Take settles.
+
+If the media core restarts while a Take is awaiting an outcome, the shell restores the previous Program and sends
+the replacement core the full scene state before it sends another Take. A late reply from the former core cannot
+resolve the Take.
+Abandon Take asks for confirmation. If the core is silent, the shell restores the previous Program locally.
+Program may cut back when the core returns and receives that scene state.
 
 ## Tests
 

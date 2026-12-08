@@ -17,10 +17,12 @@ Usage:  python3 scripts/mac-show-drill.py [--seconds 40] [--core PATH]
 Exit 0 = the rehearsal passed.
 """
 import argparse
+import atexit
 import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import threading
@@ -41,6 +43,9 @@ FAKE_ENGINE = os.environ.get("COREVIDEO_FAKE_ENGINE_PATH") or os.path.join(
 # The core's own budget for a render tick (LockHoldGuardrail::kRenderTickBudgetUs
 # is half a frame). A show that exceeds it on most ticks starves the RPC queue.
 MAX_OVER_BUDGET_RATIO = 0.35
+# Fewest holds a site must log before its over-budget RATIO is gated (see the
+# per-site verdict): one long startup hold is an event, not a rate.
+MIN_GUARDRAIL_SAMPLES = 50
 
 # Average ms the per-tick Zoom engine tap may cost under --load. It is a
 # shared_ptr handoff by design, so this is generous; it exists to catch a
@@ -130,6 +135,8 @@ class Core:
             env={**os.environ, **(env or {})})
         self.responses = {}
         self.response_times = {}
+        self.response_lock = threading.Lock()
+        self.pending_reply_id = None
         self.evidence_path = evidence_path
         self.started_at = time.monotonic()
         self.request_evidence = []
@@ -152,9 +159,12 @@ class Core:
                 obj = json.loads(line)
             except json.JSONDecodeError:
                 continue
-            if obj.get("id"):
-                self.response_times[obj["id"]] = (received_at, time.monotonic())
-                self.responses[obj["id"]] = obj
+            reply_id = obj.get("id")
+            if reply_id:
+                with self.response_lock:
+                    if reply_id == self.pending_reply_id and reply_id not in self.responses:
+                        self.response_times[reply_id] = (received_at, time.monotonic())
+                        self.responses[reply_id] = obj
             elif obj.get("type"):
                 self.events.append(obj)
 
@@ -174,18 +184,29 @@ class Core:
         body = dict(body, id=rid)
         started = time.monotonic()
         diagnostic_start = len(self.stderr)
-        self.proc.stdin.write(json.dumps(body, separators=(",", ":")) + "\n")
-        self.proc.stdin.flush()
-        deadline = started + timeout
-        # 1ms poll: this now measures OPERATOR RESPONSIVENESS (the round trip a
-        # Take rides), so a 10ms poll would be most of the number being measured.
-        while time.monotonic() < deadline:
-            if rid in self.responses:
-                finished = time.monotonic()
-                self.round_trips.append((body.get("type", "?"), finished - started))
-                self._observe_request(rid, body, step, started, finished, diagnostic_start, False)
-                return self.responses[rid]
-            time.sleep(0.001)
+        with self.response_lock:
+            self.pending_reply_id = rid
+        try:
+            self.proc.stdin.write(json.dumps(body, separators=(",", ":")) + "\n")
+            self.proc.stdin.flush()
+            deadline = started + timeout
+            # Poll at 1 ms to measure the round trip a Take rides.
+            while time.monotonic() < deadline:
+                with self.response_lock:
+                    response = self.responses.get(rid)
+                if response is not None:
+                    finished = time.monotonic()
+                    self.round_trips.append((body.get("type", "?"), finished - started))
+                    self._observe_request(rid, body, step, started, finished, diagnostic_start, False)
+                    return response
+                time.sleep(0.001)
+        finally:
+            # The evidence keeps phase timings and counters. Once the caller
+            # has the reply, retaining its entire snapshot only adds GC work.
+            with self.response_lock:
+                self.pending_reply_id = None
+                self.responses.pop(rid, None)
+                self.response_times.pop(rid, None)
         self._observe_request(rid, body, step, started, time.monotonic(), diagnostic_start, True)
         return None
 
@@ -193,10 +214,11 @@ class Core:
         if len(self.request_evidence) >= 4096:
             self.evidence_truncated += 1
             return
-        reader = self.response_times.get(rid)
+        with self.response_lock:
+            reader = self.response_times.get(rid)
+            snapshot = self.responses.get(rid, {}).get("snapshot", {})
         diagnostics = [line for line in self.stderr[diagnostic_start:]
                        if line.startswith(("[render]", "[lock-guardrail]", "[video-out]") + NATIVE_TIMING_PREFIXES)]
-        snapshot = self.responses.get(rid, {}).get("snapshot", {})
         native_log = snapshot.get("nativeDiagnostics") if isinstance(snapshot, dict) else None
         log_keys = ("logDropped", "logTruncated", "logSinkFailures", "logQueued")
         native_log = {key: native_log.get(key) for key in log_keys} if isinstance(native_log, dict) else None
@@ -330,6 +352,156 @@ MEDIA_CLIP_FPS, MEDIA_BG_FPS = 60.0, 30.0
 MIN_MEDIA_RATE_RATIO = 0.95
 
 
+class SrtStreamReceiver:
+    """--stream-srt (Phase 4 O4e): an ffmpeg SRT listener that RECEIVES the
+    core's Program stream (test tooling; any srt-capable ffmpeg will do), and
+    the core destination row that sends to it (the bundled LGPL ffmpeg)."""
+
+    MIN_FPS = 58.0
+
+    def __init__(self, port, receiver, sender_bin_dir, folder):
+        self.port = port
+        self.receiver = receiver
+        self.sender_bin_dir = sender_bin_dir
+        self.stem = os.path.join(folder, f"drill-stream-{int(time.time())}")
+        self.paths = []
+        self.proc = None
+        self.started_at = None
+        self.stopping = False
+        self.lock = threading.Lock()  # guards proc/stopping between serve() and stop()
+        self.last_error = ""
+        self.watcher = None
+
+    @staticmethod
+    def has_srt(ffmpeg):
+        try:
+            out = subprocess.run([ffmpeg, "-hide_banner", "-protocols"], capture_output=True,
+                                 text=True, timeout=10).stdout
+        except (OSError, subprocess.TimeoutExpired):
+            return False
+        return any(line.strip() == "srt" for line in out.splitlines())
+
+    @classmethod
+    def prepare(cls, args):
+        """A ready receiver, or the sentence saying why there is none."""
+        sender_dir = args.stream_ffmpeg_bin_dir or os.environ.get("COREVIDEO_FFMPEG_BIN_DIR")
+        if not sender_dir or not os.path.isfile(os.path.join(sender_dir, "ffmpeg" + _EXE)):
+            return ("--stream-srt needs the bundled LGPL ffmpeg for the sender "
+                    "(--stream-ffmpeg-bin-dir or COREVIDEO_FFMPEG_BIN_DIR)")
+        candidates = [find_ffmpeg(args.ffmpeg), "/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg",
+                      os.path.join(sender_dir, "ffmpeg" + _EXE)]
+        receiver = next((c for c in candidates if c and os.path.isfile(c) and cls.has_srt(c)), None)
+        if not receiver:
+            return "--stream-srt found no ffmpeg built with the srt protocol to receive with"
+        folder = os.path.join(REPO, "artifacts", "show-drill")
+        os.makedirs(folder, exist_ok=True)
+        stream = cls(args.stream_srt, receiver, sender_dir, folder)
+        stream.listen(args.seconds)
+        # Every early `return 1` in main() must not leave a listener running.
+        atexit.register(stream.stop)
+        return stream
+
+    def listen(self, seconds):
+        """An ffmpeg SRT listener serves ONE connection and exits when it ends,
+        so a sender that reconnects (a supervised restart, or a handshake lost
+        under load) would find nobody listening. Re-arm the listener after
+        every exit, one capture file per connection; the verdict reports how
+        many connections there were and judges the longest."""
+        url = (f"srt://0.0.0.0:{self.port}?mode=listener&transtype=live"
+               f"&listen_timeout={int((seconds + 60) * 1_000_000)}")
+
+        def serve():
+            while True:
+                with self.lock:
+                    # Checked under the lock stop() takes, so a listener is never
+                    # armed after stop() looked: nothing is left listening.
+                    if self.stopping:
+                        return
+                    path = f"{self.stem}-{len(self.paths)}.ts"
+                    self.paths.append(path)
+                    proc = self.proc = subprocess.Popen(
+                        [self.receiver, "-hide_banner", "-loglevel", "error", "-y", "-i", url,
+                         "-c", "copy", "-f", "mpegts", path],
+                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+                err = proc.stderr.read()  # -loglevel error: a few lines at most
+                proc.wait()
+                self.last_error = (err or "").strip()[-160:]
+
+        self.watcher = threading.Thread(target=serve, daemon=True)
+        self.watcher.start()
+        print(f"STREAM SRT listener on :{self.port} ({self.receiver}) -> {self.stem}-N.ts")
+
+    def start_command(self, destinations):
+        self.started_at = self.started_at or time.time()
+        return {"type": "start-program-output", "destinations": destinations,
+                "isoSourceIds": [], "isoParticipantIds": [],
+                "destinationSettings": [{
+                    "id": "srt", "label": "show-drill", "protocol": "srt",
+                    "host": "127.0.0.1", "port": self.port, "mode": "caller", "latencyMs": 120,
+                    "fps": 60, "targetBitrateMbps": 6, "encoderMode": "auto", "videoCodec": "h264",
+                    "ffmpegBinDirectory": self.sender_bin_dir}]}
+
+    def stop(self):
+        """Ends the listener for good. SIGINT asks ffmpeg to finish its file
+        cleanly; a kill would truncate it. Safe to call more than once."""
+        with self.lock:
+            self.stopping = True
+            proc = self.proc
+        if proc and proc.poll() is None:
+            proc.send_signal(signal.SIGINT)
+            try:
+                proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+        if self.watcher:
+            self.watcher.join(timeout=15)
+
+    def verdict(self, snapshot, core_stderr):
+        """Failures for the received stream; prints the evidence either way."""
+        failures = []
+        starts = sum(1 for line in core_stderr if "destination=srt mux-input=" in line)
+        print(f"STREAM sender starts (core log): {starts}")
+        senders = ((snapshot.get("outputSenderSession") or {}).get("senders")) or []
+        row = next((r for r in senders if "srt" in (r.get("destination") or r.get("senderId") or "")), None)
+        path = (row or {}).get("encodePath") or {}
+        print(f"STREAM sender status={(row or {}).get('status')} encodePath={path or None} "
+              f"backpressure={(row or {}).get('backpressure')}")
+        if path.get("path") != "gpu-direct":
+            failures.append(f"--stream-srt: the sender did not take the GPU-direct path ({path or 'no row'})")
+        self.stop()
+        captured = [p for p in self.paths if os.path.exists(p) and os.path.getsize(p) > 0]
+        print(f"STREAM connections captured: {len(captured)} of {len(self.paths)} listener runs")
+        if not captured:
+            failures.append(f"--stream-srt: the receiver got nothing (last listener error: {self.last_error})")
+            return failures
+        self.path = max(captured, key=os.path.getsize)
+        ffprobe = shutil.which("ffprobe") or os.path.join(os.path.dirname(self.receiver), "ffprobe" + _EXE)
+        try:
+            probe = subprocess.run(
+                [ffprobe, "-v", "error", "-select_streams", "v:0", "-count_packets",
+                 "-show_entries", "stream=codec_name,width,height,nb_read_packets:format=duration",
+                 "-of", "json", self.path], capture_output=True, text=True, timeout=60)
+        except (OSError, subprocess.TimeoutExpired) as error:
+            failures.append(f"--stream-srt: could not run ffprobe ({ffprobe}): {error}")
+            return failures
+        try:
+            info = json.loads(probe.stdout or "{}")
+            video = (info.get("streams") or [{}])[0]
+            packets = int(video.get("nb_read_packets") or 0)
+            duration = float((info.get("format") or {}).get("duration") or 0)
+        except (ValueError, IndexError):
+            failures.append(f"--stream-srt: ffprobe could not read {self.path}: {probe.stderr.strip()[:160]}")
+            return failures
+        fps = packets / duration if duration > 0 else 0.0
+        print(f"STREAM received {video.get('codec_name')} {video.get('width')}x{video.get('height')} "
+              f"{packets} frames / {duration:.2f}s = {fps:.1f} fps ({os.path.getsize(self.path)} bytes)")
+        if (video.get("width"), video.get("height")) != (1920, 1080):
+            failures.append(f"--stream-srt: received {video.get('width')}x{video.get('height')}, not 1920x1080")
+        if fps < self.MIN_FPS:
+            failures.append(f"--stream-srt: received {fps:.1f} fps, below {self.MIN_FPS:.0f}")
+        return failures
+
+
 def find_ffmpeg(explicit):
     """--ffmpeg <dir-or-exe>, else COREVIDEO_FFMPEG_BIN_DIR, else PATH (the
     scripts/qa/media-take-ab.py order). None when there is no ffmpeg."""
@@ -426,10 +598,266 @@ def media_report(first, last, seconds):
     return lines, failures
 
 
+def tiles_wall(scene_id, members, style_name=None):
+    """The `tiles` node the Mac/Windows shell sends for a CoreVideo Tiles scene
+    (MediaCoreCommandBuilder.SerializeTilesLayer keys and defaults verbatim)."""
+    style = {"tileAspect": "16:9", "customAspectRatio": 1.7777777777777777,
+             "gutterPercent": 0.741, "marginPercent": 0.741, "backgroundColor": "#000000",
+             "backgroundSourceId": "", "borderShape": "square", "borderColor": "#000000",
+             "borderThickness": 0, "cornerRadius": 16, "glowColor": "#FFFFFF", "glowSize": 0,
+             "glowIntensity": 100, "glowSoftness": 0, "animateLayout": False,
+             "animationDurationMs": 350, "fillMode": "auto", "nameEachTile": False}
+    if style_name == "rounded-glow":
+        style.update({"borderShape": "rounded", "cornerRadius": 24, "borderThickness": 2,
+                      "borderColor": "#657D87", "glowSize": 12, "glowColor": "#8AE0CA"})
+    return {"layerId": f"tiles:{scene_id}", "order": 0,
+            "rect": {"x": 0, "y": 0, "w": 1, "h": 1}, "opacity": 1,
+            "transparentBackground": False, "members": list(members), "overrides": {},
+            "style": style}
+
+
+def tiles_verdict(snapshot, load):
+    """FAIL unless the run actually drew a full wall: a drill that drew no wall
+    can never pass (plan Task 4 step 3)."""
+    node = (snapshot or {}).get("tiles")
+    if not isinstance(node, dict):
+        return "tiles: the snapshot has no tiles node (no wall was drawn)"
+    members = node.get("members") or []
+    held = node.get("heldCount")
+    if len(members) != load or held != 0:
+        return f"tiles: {len(members)} members drawn (want {load}), heldCount={held} (want 0)"
+    return None
+
+
 def wall_sources(sources):
     return [{"sourceId": f"zoom:{101 + i}", "kind": "zoom",
              "participantId": str(101 + i), "slot": i,
              "label": f"CAM {i + 1}"} for i in range(sources)]
+
+
+CRAWL_MANIFEST = {
+    "schemaVersion": 1, "templateId": "drill-crawl", "templateVersion": 1, "name": "Drill crawl", "family": "title",
+    "canvas": {"width": 1920, "height": 1080}, "bounds": {"width": 1920, "height": 96}, "brandTokens": [],
+    "fields": [{"id": "crawl-items", "type": "string", "maxLength": 4096,
+                "default": json.dumps(["CoreVideo show drill", "Graphics on air under load", "Crawl boundary adoption"])}],
+    "animations": {"in": {"type": "none"}, "out": {"type": "none"}},
+    "layers": [{"id": "crawl", "type": "crawl", "x": 0, "y": 0, "width": 1920, "height": 96, "speed": 240,
+                "mode": "loop", "font": "Arial", "fontSize": 48, "color": "#FFFFFF",
+                "items": {"field": "crawl-items"}}]}
+
+
+def clock_configuration():
+    """The clock row's configuration from the Windows names/clock vectors (real Windows output)."""
+    with open(os.path.join(REPO, "contracts", "graphics-shell", "names-clock.vectors.json"), encoding="utf-8") as f:
+        rows = json.load(f)["rows"]
+    row = next(r for r in rows if r.get("operation") == "clockConfiguration")
+    return row["expected"]["configuration"]
+
+
+class GraphicsDrill:
+    """The graphics-* wire GraphicsGateway.swift sends:
+    {"type": "graphics-...", "graphics": {schemaVersion, requestId, clientId, coreEpoch, ...}}."""
+
+    INSTANCES = ("drill-lt", "drill-clock", "drill-crawl")
+
+    def __init__(self, core, epoch):
+        self.core = core
+        self.epoch = epoch
+        self.sequence = 0
+        self.failures = []
+        self.drawn = set()
+        self.sent = {}          # instanceId -> (revision, sent_at) of the last Program update
+        self.ready_ms = []      # command-to-ready per lower-third update, at poll granularity
+        self.samples = 0
+        self.high_water = 0
+        self.limit = None
+        self.crawl_cold_ms = None
+        self.crawl_created_at = None
+        self.last = {}
+
+    def request(self, kind, instance=None, retry_on=False, **payload):
+        self.sequence += 1
+        payload.update({"schemaVersion": 1, "requestId": f"drill-{self.sequence}", "clientId": "show-drill",
+                        "coreEpoch": self.epoch})
+        if instance:
+            payload["instanceId"] = instance
+        reply = self.core.request({"type": kind, "graphics": payload}, step=kind) or {}
+        snapshot = reply.get("snapshot", {})
+        result = (snapshot.get("graphics") or {}).get("lastResult") or {}
+        if snapshot:
+            self.observe(snapshot, poll=False)
+        if not reply:
+            self.fail(f"{kind} {instance or ''}: request timed out")
+            return {}
+        if result.get("requestId") != payload["requestId"]:
+            # lastResult belongs to an earlier request: this one never reached apply().
+            self.fail(f"{kind} {instance or ''}: no result for {payload['requestId']} (last was {result.get('requestId')})")
+            return {}
+        if not result.get("accepted") and not retry_on:
+            self.fail(f"{kind} {instance or ''}: refused ({result.get('reason')})")
+        return result
+
+    def fail(self, message):
+        if message not in self.failures:
+            self.failures.append(message)
+
+    def request_until(self, kind, instance=None, retry=("clock-controller-busy", "required-field-empty"),
+                      payload=None, seconds=5.0):
+        """For setup steps the core admits asynchronously: retry the named refusals, bounded."""
+        deadline = time.time() + seconds
+        while True:
+            body = dict(payload() if callable(payload) else (payload or {}))
+            result = self.request(kind, instance, retry_on=True, **body)
+            if result.get("accepted") or result.get("reason") not in retry or time.time() >= deadline:
+                if result and not result.get("accepted"):
+                    self.fail(f"{kind} {instance or ''}: refused ({result.get('reason')})")
+                return result
+            self.poll()
+            time.sleep(0.05)
+
+    def poll(self):
+        reply = self.core.sync([], 0, step="graphics-poll") or {}
+        self.observe(reply.get("snapshot", {}), poll=False)
+
+    def row(self, instance):
+        for row in (self.last.get("graphics") or {}).get("instances", []):
+            if row.get("instanceId") == instance:
+                return row
+        return {}
+
+    def revision(self, instance):
+        return int(self.row(instance).get("revision", 0))
+
+    def setup(self):
+        self.request("graphics-template-install", manifest=json.dumps(CRAWL_MANIFEST))
+        # Install only queues: wait (bounded) until drill-crawl is in the catalog.
+        deadline = time.time() + 5
+        while time.time() < deadline and not any(
+                r.get("templateId") == "drill-crawl" for r in (self.last.get("graphics") or {}).get("templates", [])):
+            self.poll()
+            time.sleep(0.05)
+        for instance, template, fields in (
+                ("drill-lt", "transparent-name", {"name": "DRILL GUEST", "title": "CoreVideo show drill"}),
+                ("drill-clock", "clock-panel", None),
+                ("drill-crawl", "drill-crawl", None)):
+            body = {"scope": "global", "templateId": template, "templateVersion": 1}
+            if fields:
+                body["fields"] = fields
+            if instance == "drill-crawl":
+                self.crawl_created_at = time.time()
+            self.request("graphics-instance-create", instance, **body)
+            if instance == "drill-clock":
+                self.request_until("graphics-clock-control", instance, payload=lambda: {
+                    "action": "configure", "configuration": clock_configuration(),
+                    "expectedClockRevision": int(self.row("drill-clock").get("clockConfigurationRevision", 0)),
+                    "expectedRevision": self.revision("drill-clock")})
+                self.request_until("graphics-clock-control", instance, payload=lambda: {
+                    "action": "start", "expectedRevision": self.revision("drill-clock")})
+            # A clock's fields are ready only after its first worker sample.
+            self.request_until("graphics-instance-cue", instance,
+                               payload=lambda i=instance: {"expectedRevision": self.revision(i) or 1})
+            self.request_until("graphics-instance-trigger", instance,
+                               payload=lambda i=instance: {"expectedRevision": self.revision(i) or 1, "action": "show"})
+
+    def traffic(self, second, first_tick_of_second):
+        """Called on each non-recue poll tick; acts once per second."""
+        if not first_tick_of_second:
+            return
+        revision = self.revision("drill-lt")
+        if revision:
+            result = self.request("graphics-instance-update", "drill-lt", expectedRevision=revision, target="program",
+                                  fields={"name": f"DRILL GUEST {second}", "title": "CoreVideo show drill"})
+            if result.get("accepted"):
+                self.sent["drill-lt"] = (int(result.get("currentRevision", revision + 1)), time.time())
+        if second % 5 == 4:
+            self.request("graphics-instance-trigger", "drill-lt", expectedRevision=self.revision("drill-lt"),
+                         action="hide")
+        elif second % 5 == 0 and second:
+            self.request("graphics-instance-trigger", "drill-lt", expectedRevision=self.revision("drill-lt"),
+                         action="show")
+        if second % 10 == 0 and second and self.revision("drill-crawl"):
+            items = json.dumps([f"Crawl update {second}", "Boundary adoption under load"])
+            self.request("graphics-instance-update", "drill-crawl", expectedRevision=self.revision("drill-crawl"),
+                         target="program", fields={"crawl-items": items})
+
+    def observe(self, snapshot, poll=True):
+        """Every snapshot the drill sees (2 Hz polls plus command replies): snapshots, not frames."""
+        if not snapshot.get("graphics"):
+            return
+        self.last = snapshot
+        if poll:
+            self.samples += 1
+        graphics = snapshot["graphics"]
+        for row in graphics.get("instances", []):
+            instance = row.get("instanceId")
+            if (row.get("firstDrawSubmittedFrame") or 0) > 0:
+                self.drawn.add(instance)
+            for field in ("preparation", "cuePreparation"):
+                if row.get(field) == "failed":
+                    self.fail(f"{instance}: {field} failed ({row.get('warning') or row.get('cueWarning')})")
+            if instance == "drill-crawl" and self.crawl_cold_ms is None and row.get("cuePreparation") == "ready":
+                self.crawl_cold_ms = (time.time() - self.crawl_created_at) * 1000
+            sent = self.sent.get(instance)
+            if sent and row.get("preparation") == "ready" and int(row.get("revision", 0)) >= sent[0]:
+                if instance == "drill-lt":
+                    self.ready_ms.append((time.time() - sent[1]) * 1000)
+                self.sent.pop(instance, None)
+        warnings = (snapshot.get("programFrame") or {}).get("warnings") or []
+        if "graphics-preparation-failed" in warnings:
+            self.fail("programFrame.warnings carried graphics-preparation-failed")
+        budget = graphics.get("resourceBudgetAtStatePublication") or {}
+        if budget:
+            self.high_water = max(self.high_water, int(budget.get("residentHighWater") or 0))
+            self.limit = int(budget.get("residentLimit") or 0)
+            if (budget.get("residentHighWater") or 0) > (budget.get("residentLimit") or 0):
+                self.fail(f"resident high water {budget.get('residentHighWater')} > limit {budget.get('residentLimit')}")
+
+    def finish(self):
+        """Remove every instance, then prove a new graphic still reaches Program (the limit is not wedged)."""
+        # A visible instance cannot be removed: clear Program, wait (bounded) until
+        # every instance is hidden, then remove them.
+        self.request("graphics-program-clear", channel="all")
+        deadline = time.time() + 5
+        while time.time() < deadline and any(self.row(i).get("visibility") not in (None, "hidden") for i in self.INSTANCES):
+            reply = self.core.sync([], 0, step="graphics-clear") or {}
+            self.observe(reply.get("snapshot", {}))
+            time.sleep(0.1)
+        for instance in self.INSTANCES:
+            if self.row(instance):
+                self.request("graphics-instance-remove", instance, expectedRevision=self.revision(instance))
+        self.request("graphics-instance-create", "drill-after", scope="global", templateId="transparent-name",
+                     templateVersion=1, fields={"name": "AFTER THE DRILL", "title": ""})
+        self.request("graphics-instance-cue", "drill-after", expectedRevision=self.revision("drill-after") or 1)
+        self.request("graphics-instance-trigger", "drill-after", expectedRevision=self.revision("drill-after") or 1,
+                     action="show")
+        deadline = time.time() + 5
+        while time.time() < deadline and "drill-after" not in self.drawn:
+            reply = self.core.sync([], 0, step="graphics-after") or {}
+            self.observe(reply.get("snapshot", {}))
+            time.sleep(0.1)
+
+    def report(self):
+        print(f"GRAPHICS sampled {self.samples} snapshots at 2 Hz (snapshots, not every frame)")
+        missing = [i for i in self.INSTANCES if i not in self.drawn]
+        if missing:
+            self.failures.append(f"never reached firstDrawSubmittedFrame > 0: {', '.join(missing)}")
+        if "drill-after" not in self.drawn:
+            self.failures.append("a new graphic after removing every instance never drew: the resident limit is wedged")
+        if self.ready_ms:
+            ordered = sorted(self.ready_ms)
+            print(f"GRAPHICS lower-third command-to-ready (poll granularity, ~500 ms): n={len(ordered)} "
+                  f"p50={ordered[len(ordered) // 2]:.0f}ms max={ordered[-1]:.0f}ms")
+        if self.crawl_cold_ms is not None:
+            print(f"GRAPHICS crawl first cold preparation: {self.crawl_cold_ms:.0f}ms (poll granularity)")
+        budget = (self.last.get("graphics") or {}).get("resourceBudgetAtStatePublication") or {}
+        if not self.limit:
+            self.fail("no resourceBudgetAtStatePublication was ever observed: the resident-limit gate saw nothing")
+        elif self.high_water < 1:
+            self.fail("resident high water stayed 0: no graphic was ever resident")
+        print(f"GRAPHICS resident high water {self.high_water} of {self.limit}; final budget "
+              f"{json.dumps({k: budget.get(k) for k in ('residentResources', 'residentHighWater', 'residentLimit', 'refused')})}"
+              " (removed revisions stay resident until cache pressure: plan correction 5)")
+        return self.failures
 
 
 def main():
@@ -454,6 +882,12 @@ def main():
                              "(for shared CI runners that cannot source 60 Hz)")
     parser.add_argument("--load", type=int, default=0,
                         help="synthesize N 1080p Zoom feeds (the production wall)")
+    parser.add_argument("--tiles", action="store_true",
+                        help="with --load N: put a CoreVideo Tiles wall of all N feeds on Program and "
+                             "Preview (routes []), re-cue the Preview wall, and FAIL unless the "
+                             "snapshot's tiles node has N members and heldCount 0")
+    parser.add_argument("--tiles-style", choices=["plain", "rounded-glow"], default="plain",
+                        help="with --tiles: rounded-glow = radius 24, border 2, glow 12")
     parser.add_argument("--media", action="store_true",
                         help="put a 1080p60 clip and a looping 1080p30 video background on Program "
                              "and gate their decode/presentation rates")
@@ -469,6 +903,11 @@ def main():
                              "second (a fresh overlay raster preparation each time) and a hide/re-show "
                              "every five seconds, so the render tick is measured with the overlay "
                              "raster cycling (Metal graphics backend G1, spec 7.4)")
+    parser.add_argument("--graphics-cue", action="store_true",
+                        help="put three template graphics instances on Program for the whole run (a "
+                             "transparent-name lower third updated every second, a clock-panel clock and a "
+                             "drill crawl) over the graphics-* wire the Mac shell sends, and gate that no "
+                             "preparation fails and the 16-revision resident limit is never wedged (G4)")
     parser.add_argument("--source-preview-demand", action="store_true",
                         help="hold the Sources tab's preview-demand lease (renewed every poll, as the "
                              "shell renews it every second) so the core renders the source sheet "
@@ -476,6 +915,13 @@ def main():
     parser.add_argument("--ffmpeg", default=None,
                         help="ffmpeg bin dir or exe for --media fixtures "
                              "(default: COREVIDEO_FFMPEG_BIN_DIR, then PATH)")
+    parser.add_argument("--stream-srt", type=int, default=0, metavar="PORT",
+                        help="also stream Program to an SRT listener on this port at 1080p60 for the "
+                             "whole drill (Phase 4 O4e), then gate the received stream: it decodes, "
+                             "runs at >= 58 fps, and the sender took the GPU-direct path")
+    parser.add_argument("--stream-ffmpeg-bin-dir", default=None,
+                        help="the bundled LGPL ffmpeg bin dir the core's SENDER runs for --stream-srt "
+                             "(default: COREVIDEO_FFMPEG_BIN_DIR). Never Homebrew's GPL build.")
     args = parser.parse_args()
 
     media_clip = media_background = None
@@ -497,6 +943,13 @@ def main():
     if args.load and not os.path.exists(FAKE_ENGINE):
         print(f"FAIL fake engine not built: {FAKE_ENGINE}")
         return 1
+
+    stream = None
+    if args.stream_srt:
+        stream = SrtStreamReceiver.prepare(args)
+        if isinstance(stream, str):
+            print(f"FAIL harness: {stream}")
+            return 1
 
     failures = []
     core = Core(args.core, env=load_env(args.load) if args.load else None, evidence_path=args.evidence)
@@ -553,6 +1006,25 @@ def main():
                           "routes": [route("pgm-0")]})
         configure.append({"type": "set-preview-scene", "sceneId": "pvw",
                           "routes": [route("pvw-0")]})
+    if args.tiles:
+        if not args.load:
+            print("FAIL  --tiles needs --load N (the wall's members are the N synthetic feeds)")
+            core.kill()
+            return 1
+        if args.media:
+            # A Tiles scene carries routes [] (the media clip route would ride a
+            # wall scene, which the core warns about and interleaves).
+            print("FAIL  --tiles and --media cannot be combined: a Tiles scene sends no routes")
+            core.kill()
+            return 1
+        tiles_members = [f"zoom:{101 + i}" for i in range(args.load)]
+        tiles_style = args.tiles_style if args.tiles_style != "plain" else None
+        for command in configure:
+            if command["type"] in ("load-scene-graph", "set-preview-scene"):
+                command["sceneId"] = "tiles-a"
+                command["routes"] = []
+                command["tiles"] = tiles_wall("tiles-a", tiles_members, tiles_style)
+        print(f"TILES {args.load}-member wall on Program and Preview (style {args.tiles_style})")
     if args.media:
         # The same Program scene plus a clip in the top-right quarter and a
         # looping video background behind everything.
@@ -565,6 +1037,26 @@ def main():
         program["background"] = {"mediaAssetId": MEDIA_BG_ID, "mediaAssetName": MEDIA_BG_ID,
                                  "mediaAssetKind": "stinger", "mediaAssetPath": media_background}
     step("configure", configure, 500)
+    if stream:
+        # Streaming runs through the whole drill, so every poll, take and the
+        # recording below are measured WITH the encoder blit and the VT session.
+        step("stream-start", [stream.start_command(["srt"])], 600)
+
+    graphics = None
+    if args.graphics_cue:
+        handshake = core.request({"type": "handshake"}, step="handshake") or {}
+        if "graphics-instances" not in ((handshake.get("profile") or {}).get("capabilities") or []):
+            print("FAIL core does not advertise graphics-instances")
+            core.kill()
+            return 1
+        epoch = (((core.sync([], 600, step="graphics-epoch") or {}).get("snapshot") or {}).get("graphics") or {}).get("coreEpoch")
+        if not epoch:
+            print("FAIL the snapshot carries no graphics.coreEpoch")
+            core.kill()
+            return 1
+        graphics = GraphicsDrill(core, os.environ.get("COREVIDEO_DRILL_STALE_EPOCH") or epoch)
+        graphics.setup()
+        print(f"GRAPHICS three instances cued and shown (coreEpoch {graphics.epoch})")
 
     if args.source_grades:
         # Per-source grading (grading plan 2026-11-16, Task 7): the same requests the Mac
@@ -615,16 +1107,28 @@ def main():
     #    2Hz snapshot syncs plus scene re-cues, while the render loop is live.
     start = time.time()
     tick = 0
+    graphics_second = -1
     media_first = media_last = None
     media_first_at = media_last_at = 0.0
     while time.time() - start < args.seconds:
         tick += 1
         elapsed = int((time.time() - start) * 1000) + 1000
+        if graphics:
+            second = int(time.time() - start)
+            graphics.traffic(second, second != graphics_second)
+            graphics_second = second
         if tick % 5 == 0:
             # Re-cue preview (the solo-scene path) — the traffic that flooded.
             solo = "mv-solo-a" if tick % 10 == 0 else "mv-solo-b"
-            response = step("recue", [{"type": "set-preview-scene", "sceneId": solo,
-                                       "routes": [route("solo-0")]}], elapsed)
+            if args.tiles:
+                # Under --tiles the re-cue re-sends the same Preview wall.
+                response = step("recue", [{"type": "set-preview-scene", "sceneId": "tiles-a",
+                                           "routes": [],
+                                           "tiles": tiles_wall("tiles-a", tiles_members, tiles_style)}],
+                                elapsed)
+            else:
+                response = step("recue", [{"type": "set-preview-scene", "sceneId": solo,
+                                           "routes": [route("solo-0")]}], elapsed)
         elif args.lower_third:
             # Every poll tick (2 Hz) carries the overlay; the text changes once a
             # second and every fifth second the lower third is taken out, so the
@@ -639,6 +1143,8 @@ def main():
         else:
             response = step("poll", [{"type": "set-source-preview-demand", "enabled": True}]
                             if args.source_preview_demand else [], elapsed)
+            if graphics and response is not None:
+                graphics.observe(response.get("snapshot", {}))
         for editor in preview_editors:
             core.request(dict(editor, type="set-grade-preview", renewOnly=True), step="grade-preview-renew")
         # Both ends of the operator-traffic window, for the --media block. The
@@ -654,7 +1160,10 @@ def main():
     folder = os.path.join(REPO, "artifacts", "show-drill")
     os.makedirs(folder, exist_ok=True)
     record_started_at = time.time()
+    # start-program-output REPLACES the destination set, so a streaming drill
+    # names the SRT destination again (same settings: the sender is kept).
     record_start = step("record-start", [
+        stream.start_command(["recording", "srt"]) if stream else
         {"type": "start-program-output", "destinations": ["recording"],
          "isoSourceIds": [], "isoParticipantIds": []},
         {"type": "set-recording-targets", "targetFolder": folder,
@@ -662,7 +1171,18 @@ def main():
          "isoSourceIds": [], "isoParticipantIds": []},
         {"type": "start-recording-session", "sessionId": "drill"},
     ], 60000)
-    time.sleep(6)
+    if graphics:
+        # Graphics stay on air with traffic through the recorded window, so the
+        # recorded-rate and render-window gates measure Program WITH graphics.
+        recording_until = time.time() + 6
+        while time.time() < recording_until:
+            second = int(time.time() - start)
+            graphics.traffic(second, second != graphics_second)
+            graphics_second = second
+            graphics.poll()
+            time.sleep(0.5)
+    else:
+        time.sleep(6)
     # Stop the SESSION first so the writer flushes its moov box, then let the
     # file settle before probing. Killing the core (below) is a hard kill: an
     # unfinalised mp4 has no moov atom and is unplayable, no matter how many
@@ -673,9 +1193,29 @@ def main():
     step("encoder-stop", [{"type": "stop-encoder-session",
                            "reason": "drill complete"}], 67000)
     time.sleep(2.5)
+    # The last [render] window the gates read below was rendered with the
+    # graphics still on air; only now clear Program and prove the limit is not wedged.
+    last_render_with_graphics = next(
+        (l for l in reversed(core.stderr) if l.startswith("[render] ") and "dropped=" in l), "")
+    if graphics:
+        graphics.finish()
+        failures.extend(f"--graphics-cue: {f}" for f in graphics.report())
+        print(f"GRAPHICS last render window with graphics on air: {last_render_with_graphics or '(none)'}")
 
     # ── assertions ───────────────────────────────────────────────────────────
     snapshot = (stop or {}).get("snapshot", {})
+    if args.tiles:
+        verdict = tiles_verdict(snapshot, args.load)
+        if verdict:
+            failures.append(verdict)
+        else:
+            node = snapshot.get("tiles") or {}
+            black = node.get("blackCount") or 0
+            print(f"TILES {len(node.get('members') or [])} members drawn, heldCount 0, "
+                  f"blackCount {black}")
+            if black:
+                failures.append(f"tiles: blackCount={black} (a member is drawn black: stalled "
+                                f"under the black dropout policy)")
     if preview_editors:
         ready = [e for e in core.events if e.get("type") == "grade-preview" and e.get("status") == "ready"
                  and (e.get("texture") or {}).get("iosurfaceId")]
@@ -896,11 +1436,22 @@ def main():
             per_site[site] = (int(parts[0]), int(parts[1].split(" ")[0]))
         except (IndexError, ValueError):
             continue
+    # A RATIO needs a sample. A site that logged one hold all run (a startup
+    # command: cmd.handle, rpc.metadata-capture) reads 1/1 = 100% when that one
+    # hold ran long on a shared runner, and used to outrank render.display-tick's
+    # 12% of 1,560 and fail main twice (cdf3a83d, 0b5f04d6) on a single event.
+    # Only sites with MIN_GUARDRAIL_SAMPLES holds are gated on their ratio; the
+    # rest are printed so a rare long hold is still visible.
     worst_site = ""
     over = 0
     total = 0
     for site, (site_over, site_total) in per_site.items():
-        if site_total and site_over / site_total >= (over / total if total else 0):
+        if site_total < MIN_GUARDRAIL_SAMPLES:
+            if site_over:
+                print(f"NOTE  coreMutex site '{site}' over budget {site_over}/{site_total} "
+                      f"(under {MIN_GUARDRAIL_SAMPLES} holds: reported, not gated on its ratio)")
+            continue
+        if site_over / site_total >= (over / total if total else 0):
             worst_site, over, total = site, site_over, site_total
     if total:
         ratio = over / total
@@ -952,7 +1503,9 @@ def main():
     if args.load:
         windows = [l for l in rate_lines if "lockWait=" in l]
         if windows:
-            last = windows[-1]
+            # With --graphics-cue, judge the window rendered while the graphics
+            # were on air, not the one after finish() cleared Program.
+            last = last_render_with_graphics if (graphics and last_render_with_graphics) else windows[-1]
             fps = float(last.split("] ")[1].split("fps")[0])
             render_ms = float(last.split("render=")[1].split("ms")[0])
             dropped = int(last.split("dropped=")[1].split(" ")[0]) if "dropped=" in last else -1
@@ -1097,6 +1650,8 @@ def main():
             print(f"  {line}")
 
     core.kill()
+    if stream:
+        failures.extend(stream.verdict(snapshot, core.stderr))
 
     if failures:
         print("\nNative pipeline diagnostics:")

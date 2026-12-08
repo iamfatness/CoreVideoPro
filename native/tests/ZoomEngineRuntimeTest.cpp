@@ -20,6 +20,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <future>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -1106,6 +1107,62 @@ struct ZoomEngineRuntimeTestAccess {
     std::lock_guard<EngineMutex> lock(runtime.mutex_);
     return runtime.videoIngestThread_.joinable();
   }
+  // C03 fixtures.
+  static void disableFrameSync(ZoomEngineRuntime& runtime) {
+    std::lock_guard<EngineMutex> lock(runtime.mutex_);
+    runtime.frameSyncEnabled_ = false;
+  }
+  // A frame beacon through the production event path, with a no-op ingest
+  // thread so nothing tries to map a named region.
+  static void frameBeacon(ZoomEngineRuntime& runtime, const std::string& uuid, std::uint32_t participantId,
+                          std::uint32_t width = 4, std::uint32_t height = 4) {
+    std::lock_guard lock(runtime.mutex_);
+    if (!runtime.videoIngestThread_.joinable()) runtime.videoIngestThread_ = std::thread([] {});
+    ZoomEngineEvent event; event.kind = ZoomEngineEventKind::Frame;
+    event.sourceUuid = uuid; event.participantId = participantId; event.width = width; event.height = height;
+    runtime.enqueueFrameEventLocked(event);
+  }
+  static void installVideoRegionFor(ZoomEngineRuntime& runtime, const std::string& uuid,
+                                    std::uint32_t participantId, std::shared_ptr<void> region,
+                                    std::uint32_t width, std::uint32_t height) {
+    std::lock_guard<EngineMutex> lock(runtime.mutex_);
+    auto& stream = runtime.videoStreams_[uuid];
+    stream = {};
+    stream.regionOpaque = std::move(region);
+    stream.participantId = participantId;
+    stream.width = width;
+    stream.height = height;
+    stream.sourceEpoch = 5;
+    stream.preparationLifetime = 5;
+    stream.sourceGeneration = 3;
+    stream.lumaRangeProbed = true;
+    stream.lastFormatEmitMs = -1;
+    runtime.frameSyncEnabled_ = false;
+  }
+  static void forceFormatFactDue(ZoomEngineRuntime& runtime, const std::string& uuid) {
+    std::lock_guard<EngineMutex> lock(runtime.mutex_);
+    runtime.videoStreams_.at(uuid).lastFormatEmitMs = -1;
+  }
+  // C03 round 4 fixtures: Frame events go through the production event path
+  // (applyEngineEventForTest) with a no-op ingest thread, and the test drains
+  // shared memory itself so every interleaving is deterministic.
+  static void noBackgroundIngest(ZoomEngineRuntime& runtime) {
+    std::lock_guard lock(runtime.mutex_);
+    if (!runtime.videoIngestThread_.joinable()) runtime.videoIngestThread_ = std::thread([] {});
+  }
+  // A Frame event that changes the sharer drops the stream's mapping (the real
+  // one is re-opened by name); hand the in-memory region back.
+  static void attachVideoRegion(ZoomEngineRuntime& runtime, const std::string& uuid, std::shared_ptr<void> region) {
+    std::lock_guard<EngineMutex> lock(runtime.mutex_);
+    const auto stream = runtime.videoStreams_.find(uuid);
+    if (stream == runtime.videoStreams_.end()) return;
+    stream->second.regionOpaque = std::move(region);
+    stream->second.lumaRangeProbed = true;
+  }
+  static void enableFrameSync(ZoomEngineRuntime& runtime) {
+    std::lock_guard<EngineMutex> lock(runtime.mutex_);
+    runtime.frameSyncEnabled_ = true;
+  }
 };
 }  // namespace corevideo::modules
 
@@ -1116,6 +1173,10 @@ struct InMemoryVideoRegion {
   std::vector<std::uint8_t> bytes = std::vector<std::uint8_t>(sizeof(ShmFrameHeader) + 4 * 4 * 3 / 2, 128);
   ShmRegion region{};
   InMemoryVideoRegion() { region.ptr = bytes.data(); region.size = bytes.size(); setHeader(2, 4, 4); }
+  InMemoryVideoRegion(std::uint32_t width, std::uint32_t height)
+      : bytes(sizeof(ShmFrameHeader) + static_cast<std::size_t>(width) * height * 3 / 2, 128) {
+    region.ptr = bytes.data(); region.size = bytes.size(); setHeader(2, width, height);
+  }
   void setHeader(std::uint32_t sequence, std::uint32_t width, std::uint32_t height) {
     const ShmFrameHeader header{sequence, width, height, width * height};
     std::memcpy(bytes.data(), &header, sizeof(header));
@@ -1521,6 +1582,190 @@ TEST(ZoomEngineRuntime, ActualDecodedArrivalPreparesExactGpuViewWithoutRestampin
   EXPECT_EQ(compositor->sourceTexStats().scratchUploads, 0u);
 }
 #endif
+
+TEST(ZoomEngineRuntime, WaitingRoomAnswersJoinAndAdmitsAfterTheJoinDeadline) {
+  using namespace corevideo::modules;
+  using namespace std::chrono_literals;
+  setEnv("COREVIDEO_ZOOM_ENGINE_PATH", "C:/fake/corevideo-zoom-engine.exe");
+  setEnv("COREVIDEO_ZOOM_JOIN_WAIT_MS", "500");
+  ZoomEngineRuntime runtime;
+  auto fake = std::make_shared<FakeZoomEngineProcessClient>();
+  runtime.installEngineProcessForTest(fake);
+  const auto generation = ZoomEngineRuntimeTestAccess::generation(runtime);
+  auto joining = std::async(std::launch::async, [&] {
+    return runtime.join(corevideo::rpc::Json::Object{{"meetingNumber", "123456789"}});
+  });
+  ASSERT_TRUE(fake->waitForSentLines(1, 2s));
+  const auto afterDeadline = std::chrono::steady_clock::now() + 550ms;
+  const auto waiting = parseZoomEngineEvent(R"({"cmd":"waiting_room"})").value();
+  ZoomEngineRuntimeTestAccess::applyFromGeneration(runtime, waiting, generation);
+  EXPECT_TRUE(joining.wait_for(300ms) == std::future_status::ready);
+  EXPECT_EQ(joining.get().getString("meetingState"), "waiting_room");
+  std::this_thread::sleep_until(afterDeadline);
+  EXPECT_EQ(runtime.snapshot().getString("meetingState"), "waiting_room");
+  EXPECT_EQ(ZoomEngineRuntimeTestAccess::generation(runtime), generation);
+  ZoomEngineRuntimeTestAccess::applyFromGeneration(runtime, {ZoomEngineEventKind::Joined}, generation);
+  EXPECT_EQ(runtime.snapshot().getString("meetingState"), "in_meeting");
+  unsetEnv("COREVIDEO_ZOOM_ENGINE_PATH");
+  unsetEnv("COREVIDEO_ZOOM_JOIN_WAIT_MS");
+}
+
+TEST(ZoomEngineRuntime, WaitingRoomMediaWarningKeepsStaleRosterAndFramesOutsideUntilAdmission) {
+  using namespace corevideo::modules;
+  setEnv("COREVIDEO_ZOOM_ENGINE_PATH", "C:/fake/corevideo-zoom-engine.exe");
+  ZoomEngineRuntime runtime;
+  unsetEnv("COREVIDEO_ZOOM_ENGINE_PATH");
+  runtime.installEngineProcessForTest(std::make_shared<FakeZoomEngineProcessClient>());
+  const auto emit = [&](const char* line) { runtime.applyEngineEventForTest(parseZoomEngineEvent(line).value()); };
+  emit(R"({"cmd":"waiting_room"})");
+  emit(R"({"cmd":"error","msg":"raw_media_start_failed","reason":"not_in_meeting"})");
+  emit(R"({"cmd":"participants","meeting_generation":1,"roster_revision":4,"participants":[{"id":42}]})");
+  emit(R"({"cmd":"frame","participant_id":42,"source_uuid":"participant-video-42-camera","w":4,"h":4,"byte_len":24})");
+  const auto waiting = runtime.snapshot();
+  EXPECT_EQ(waiting.getString("meetingState"), "waiting_room");
+  ASSERT_TRUE(waiting.get("warnings") != nullptr);
+  EXPECT_EQ(waiting.get("warnings")->asArray().back().asString(), "raw_media_start_failed");
+  EXPECT_TRUE(waiting.get("participants")->asArray().empty());
+  EXPECT_FALSE(ZoomEngineRuntimeTestAccess::hasVideoCaches(runtime, "participant-video-42-camera", 42));
+  emit(R"({"cmd":"joined"})");
+  emit(R"({"cmd":"participants","meeting_generation":1,"roster_revision":1,"participants":[{"id":43}]})");
+  const auto admitted = runtime.snapshot();
+  EXPECT_EQ(admitted.getString("meetingState"), "in_meeting");
+  ASSERT_EQ(admitted.get("participants")->asArray().size(), 1u);
+  EXPECT_EQ(admitted.get("participants")->asArray().front().getString("userId"), "43");
+}
+
+TEST(ZoomEngineRuntime, WaitingRoomRejectionAuthenticationFailureAndHelperLossAreTerminal) {
+  using namespace corevideo::modules;
+  for (const auto* verdict : {R"({"cmd":"error","msg":"meeting_failed","reason":"MEETING_FAIL_PASSWORD_ERR"})",
+                              R"({"cmd":"auth_fail","stage":"sdk_auth"})",
+                              R"({"cmd":"error","msg":"identity_expired"})", ""}) {
+    setEnv("COREVIDEO_ZOOM_ENGINE_PATH", "C:/fake/corevideo-zoom-engine.exe");
+    ZoomEngineRuntime runtime;
+    unsetEnv("COREVIDEO_ZOOM_ENGINE_PATH");
+    auto fake = std::make_shared<FakeZoomEngineProcessClient>();
+    runtime.installEngineProcessForTest(fake);
+    runtime.applyEngineEventForTest({ZoomEngineEventKind::WaitingRoom});
+    if (*verdict) {
+      runtime.applyEngineEventForTest(parseZoomEngineEvent(verdict).value());
+    } else {
+      fake->setRunning(false);
+      ZoomEngineRuntimeTestAccess::runReader(runtime);
+    }
+    runtime.applyEngineEventForTest({ZoomEngineEventKind::Joined});
+    EXPECT_EQ(runtime.snapshot().getString("meetingState"), "error");
+  }
+}
+
+TEST(ZoomEngineRuntime, HostEndingTheWaitingSessionFencesLateAdmission) {
+  using namespace corevideo::modules;
+  setEnv("COREVIDEO_ZOOM_ENGINE_PATH", "C:/fake/corevideo-zoom-engine.exe");
+  ZoomEngineRuntime runtime;
+  unsetEnv("COREVIDEO_ZOOM_ENGINE_PATH");
+  runtime.applyEngineEventForTest({ZoomEngineEventKind::WaitingRoom});
+  runtime.applyEngineEventForTest({ZoomEngineEventKind::Left});
+  runtime.applyEngineEventForTest({ZoomEngineEventKind::Joined});
+  EXPECT_EQ(runtime.snapshot().getString("meetingState"), "idle");
+}
+
+TEST(ZoomEngineRuntime, LegacyUnversionedRosterStillWorksAfterReadmission) {
+  using namespace corevideo::modules;
+  setEnv("COREVIDEO_ZOOM_ENGINE_PATH", "C:/fake/corevideo-zoom-engine.exe");
+  ZoomEngineRuntime runtime;
+  unsetEnv("COREVIDEO_ZOOM_ENGINE_PATH");
+  const auto emit = [&](const char* line) { runtime.applyEngineEventForTest(parseZoomEngineEvent(line).value()); };
+  emit(R"({"cmd":"joined"})");
+  emit(R"({"cmd":"participants","participants":[{"id":42}]})");
+  emit(R"({"cmd":"waiting_room"})");
+  emit(R"({"cmd":"joined"})");
+  emit(R"({"cmd":"participants","participants":[{"id":43}]})");
+  const auto admitted = runtime.snapshot();
+  ASSERT_EQ(admitted.get("participants")->asArray().size(), 1u);
+  EXPECT_EQ(admitted.get("participants")->asArray().front().getString("userId"), "43");
+}
+
+TEST(ZoomEngineRuntime, ReadmissionRequiresANewerVersionedRosterGeneration) {
+  using namespace corevideo::modules;
+  setEnv("COREVIDEO_ZOOM_ENGINE_PATH", "C:/fake/corevideo-zoom-engine.exe");
+  ZoomEngineRuntime runtime;
+  unsetEnv("COREVIDEO_ZOOM_ENGINE_PATH");
+  const auto emit = [&](const char* line) { runtime.applyEngineEventForTest(parseZoomEngineEvent(line).value()); };
+  emit(R"({"cmd":"joined"})");
+  emit(R"({"cmd":"participants","meeting_generation":1,"roster_revision":4,"participants":[{"id":42}]})");
+  emit(R"({"cmd":"waiting_room"})");
+  emit(R"({"cmd":"joined"})");
+  emit(R"({"cmd":"participants","meeting_generation":1,"roster_revision":9,"participants":[{"id":42}]})");
+  EXPECT_TRUE(runtime.snapshot().get("participants")->asArray().empty());
+  emit(R"({"cmd":"participants","meeting_generation":2,"roster_revision":1,"participants":[{"id":43}]})");
+  const auto admitted = runtime.snapshot();
+  ASSERT_EQ(admitted.get("participants")->asArray().size(), 1u);
+  EXPECT_EQ(admitted.get("participants")->asArray().front().getString("userId"), "43");
+}
+
+TEST(ZoomEngineRuntime, CancellingOrReplacingWaitingJoinFencesStaleAdmission) {
+  using namespace corevideo::modules;
+  setEnv("COREVIDEO_ZOOM_ENGINE_PATH", "C:/missing/corevideo-zoom-engine.exe");
+  for (bool cancel : {false, true}) {
+    ZoomEngineRuntime runtime;
+    auto fake = std::make_shared<FakeZoomEngineProcessClient>();
+    runtime.installEngineProcessForTest(fake);
+    const auto generation = ZoomEngineRuntimeTestAccess::generation(runtime);
+    const auto waiting = parseZoomEngineEvent(R"({"cmd":"waiting_room"})").value();
+    ZoomEngineRuntimeTestAccess::applyFromGeneration(runtime, waiting, generation);
+    ASSERT_EQ(runtime.snapshot().getString("meetingState"), "waiting_room");
+    if (cancel) {
+      const auto left = runtime.leave();
+      EXPECT_EQ(left.getString("meetingState"), "idle");
+      ZoomEngineRuntimeTestAccess::applyFromGeneration(runtime, {ZoomEngineEventKind::Joined}, generation);
+      ZoomEngineRuntimeTestAccess::applyFromGeneration(runtime, waiting, generation);
+      EXPECT_EQ(runtime.snapshot().getString("meetingState"), "idle");
+    }
+    const auto retry = runtime.join(corevideo::rpc::Json::Object{{"meetingNumber", "987654321"}});
+    EXPECT_FALSE(fake->running());
+    EXPECT_EQ(retry.getString("meetingState"), "error");  // new executable deliberately missing
+    ZoomEngineRuntimeTestAccess::applyFromGeneration(runtime, {ZoomEngineEventKind::Joined}, generation);
+    EXPECT_EQ(runtime.snapshot().getString("meetingState"), "error");
+  }
+  unsetEnv("COREVIDEO_ZOOM_ENGINE_PATH");
+}
+
+TEST(ZoomEngineRuntime, RejectedJoinSurvivesSdkLeftButNotOperatorLeaveOrRetry) {
+  using namespace corevideo::modules;
+  setEnv("COREVIDEO_ZOOM_ENGINE_PATH", "C:/missing/corevideo-zoom-engine.exe");
+  setEnv("COREVIDEO_ZOOM_JOIN_WAIT_MS", "300");
+  ZoomEngineRuntime runtime;
+  auto fake = std::make_shared<FakeZoomEngineProcessClient>();
+  runtime.installEngineProcessForTest(fake);
+  const auto generation = ZoomEngineRuntimeTestAccess::generation(runtime);
+  auto joining = std::async(std::launch::async, [&] {
+    return runtime.join(corevideo::rpc::Json::Object{{"meetingNumber", "123456789"}});
+  });
+  ASSERT_TRUE(fake->waitForSentLines(1, std::chrono::seconds(2)));
+  const auto emit = [&](const char* line) {
+    ZoomEngineRuntimeTestAccess::applyFromGeneration(runtime, parseZoomEngineEvent(line).value(), generation);
+  };
+  emit(R"({"cmd":"participants","meeting_generation":1,"roster_revision":4,"participants":[{"id":42}]})");
+  emit(R"({"cmd":"error","msg":"meeting_failed","code":504,"reason":"MEETING_FAIL_APP_CAN_NOT_ANONYMOUS_JOIN_MEETING"})");
+  emit(R"({"cmd":"left"})");
+  emit(R"({"cmd":"left"})");  // Disconnecting, then Ended.
+  for (const auto& snapshot : {joining.get(), runtime.snapshot()}) {
+    EXPECT_EQ(snapshot.getString("meetingState"), "error");
+    EXPECT_TRUE(snapshot.get("participants")->asArray().empty());
+    EXPECT_GT(snapshot.getNumber("rosterRevision"), 4);
+    ASSERT_TRUE(snapshot.get("warnings") != nullptr);
+    EXPECT_EQ(snapshot.get("warnings")->asArray().back().asString(),
+              "Zoom requires you to sign in to join this meeting. Use Sign in with Zoom, then join again.");
+  }
+  EXPECT_EQ(runtime.leave().getString("meetingState"), "idle");
+  emit(R"({"cmd":"joined"})");
+  EXPECT_EQ(runtime.snapshot().getString("meetingState"), "idle");
+  EXPECT_TRUE(runtime.snapshot().get("warnings") == nullptr);
+  const auto retry = runtime.join(corevideo::rpc::Json::Object{{"meetingNumber", "987654321"}});
+  EXPECT_FALSE(fake->running());
+  EXPECT_EQ(retry.stringify().find("requires you to sign in"), std::string::npos);
+  unsetEnv("COREVIDEO_ZOOM_ENGINE_PATH");
+  unsetEnv("COREVIDEO_ZOOM_JOIN_WAIT_MS");
+}
 
 TEST(ZoomEngineRuntime, AuthAndJoinTimeoutsRetireHelperAndRejectLateEvents) {
   using namespace corevideo::modules;
@@ -2361,6 +2606,40 @@ TEST(ZoomFramePlayout, MaintainsTimeReserveAcrossCameraRateAndFrameIdChanges) {
   EXPECT_GE(fresh, 75);
 }
 
+TEST(ZoomFramePlayout, ClusteredNear60HzPublicationsSurviveRenderPhase) {
+  std::deque<PlayoutTestFrame> queue;
+  PlayoutTestFrame current;
+  corevideo::modules::ZoomMacCameraPlayout camera;
+  const auto tick = std::chrono::microseconds(16667);
+  const auto jitter = std::chrono::milliseconds(9);
+  const auto start = playoutTime(1);
+  int published = 0;
+  std::size_t lost = 0;
+  int fresh = 0;
+  for (int render = 0; render < 125; ++render) {
+    const auto now = start + render * tick;
+    while (published < 120) {
+      const auto observedAt = start + published * tick +
+          (published % 2 == 0 ? jitter : std::chrono::milliseconds(0));
+      if (observedAt > now) break;
+      camera.observe(observedAt);
+      lost += corevideo::modules::pushZoomVideo(queue, PlayoutTestFrame{published + 1, observedAt});
+      ++published;
+    }
+    const auto prior = current.frameId;
+    lost += corevideo::modules::takeDueZoomVideo(queue, now, current, &camera);
+    if (prior != current.frameId) {
+      ++fresh;
+      EXPECT_EQ(current.frameId, fresh);
+      EXPECT_GE(now - current.observedAt, corevideo::modules::kZoomVideoReserve);
+      EXPECT_LE(now - current.observedAt, std::chrono::milliseconds(85));
+    }
+  }
+  EXPECT_EQ(lost, 0u);
+  EXPECT_EQ(fresh, 120);
+  EXPECT_EQ(static_cast<std::size_t>(published), fresh + lost + queue.size());
+}
+
 TEST(ZoomFramePlayout, RendererStallSkipsExpiredFramesWithoutAccumulatingLatency) {
   std::deque<PlayoutTestFrame> queue;
   for (int id = 0; id < 8; ++id) queue.push_back({id, playoutTime(id * 10)});
@@ -2375,9 +2654,31 @@ TEST(ZoomFramePlayout, RendererStallSkipsExpiredFramesWithoutAccumulatingLatency
   EXPECT_EQ(current.frameId, 7);
 }
 
+TEST(ZoomFramePlayout, MacCameraRenderGapCoalescesEvenWithinPhaseAllowance) {
+  using corevideo::modules::pushZoomVideo;
+  using corevideo::modules::takeDueZoomVideo;
+  corevideo::modules::ZoomMacCameraPlayout camera;
+  std::deque<PlayoutTestFrame> queue;
+  PlayoutTestFrame current;
+  const int observedAtMs[] = {19, 26, 52, 59, 85};
+  for (int index = 0; index < 5; ++index) {
+    camera.observe(playoutTime(observedAtMs[index]));
+    pushZoomVideo(queue, PlayoutTestFrame{index, playoutTime(observedAtMs[index])});
+    if (index == 2) takeDueZoomVideo(queue, playoutTime(58), current, &camera);
+  }
+  EXPECT_EQ(takeDueZoomVideo(queue, playoutTime(90), current, &camera), 1u);
+  EXPECT_EQ(current.frameId, 1);
+  EXPECT_EQ(queue.size(), 3u);
+  EXPECT_EQ(takeDueZoomVideo(queue, playoutTime(107), current, &camera), 0u);
+  EXPECT_EQ(current.frameId, 1);
+  EXPECT_EQ(takeDueZoomVideo(queue, playoutTime(124), current, &camera), 0u);
+  EXPECT_EQ(current.frameId, 2);
+}
+
 TEST(ZoomFramePlayout, HighRateProducerCannotEvictEveryFrameBeforeItBecomesDue) {
   std::deque<PlayoutTestFrame> queue;
   PlayoutTestFrame current;
+  corevideo::modules::ZoomMacCameraPlayout camera;
   int shown = 0;
   int lastId = -1;
   size_t lost = 0;
@@ -2386,10 +2687,11 @@ TEST(ZoomFramePlayout, HighRateProducerCannotEvictEveryFrameBeforeItBecomesDue) 
   for (int tick = 0; tick < 240; ++tick) {
     const auto now = std::chrono::steady_clock::time_point{} +
         std::chrono::microseconds(static_cast<long long>(tick) * 1000000 / 120);
+    camera.observe(now);
     lost += corevideo::modules::pushZoomVideo(queue, PlayoutTestFrame{tick, now});
     EXPECT_LE(queue.size(), corevideo::modules::kZoomVideoQueueCapacity);
     if (tick % 2 != 0) continue;
-    lost += corevideo::modules::takeDueZoomVideo(queue, now, current);
+    lost += corevideo::modules::takeDueZoomVideo(queue, now, current, &camera);
     if (current.frameId >= 0 && current.frameId != lastId) {
       ++shown;
       lastId = current.frameId;
@@ -2400,6 +2702,37 @@ TEST(ZoomFramePlayout, HighRateProducerCannotEvictEveryFrameBeforeItBecomesDue) 
   }
   EXPECT_GE(shown, 115);
   EXPECT_EQ(static_cast<size_t>(shown) + lost + queue.size(), 240u);
+}
+
+TEST(ZoomFramePlayout, MacCameraModerateOverspeedCoalescesToNewest) {
+  using corevideo::modules::pushZoomVideo;
+  using corevideo::modules::takeDueZoomVideo;
+  corevideo::modules::ZoomMacCameraPlayout camera;
+  std::deque<PlayoutTestFrame> queue;
+  PlayoutTestFrame current;
+  const auto sourcePeriod = std::chrono::microseconds(14286); // about 70 Hz
+  const auto renderPeriod = std::chrono::microseconds(16667);
+  auto observedAt = playoutTime(1);
+  int published = 0;
+  int shown = 0;
+  std::size_t skipped = 0;
+  for (int render = 0; render < 120; ++render) {
+    const auto now = playoutTime(1) + render * renderPeriod;
+    while (observedAt <= now) {
+      camera.observe(observedAt);
+      skipped += pushZoomVideo(queue, PlayoutTestFrame{published++, observedAt});
+      observedAt += sourcePeriod;
+    }
+    const auto prior = current.frameId;
+    skipped += takeDueZoomVideo(queue, now, current, &camera);
+    if (prior != current.frameId) {
+      ++shown;
+      EXPECT_GE(now - current.observedAt, corevideo::modules::kZoomVideoReserve);
+      EXPECT_LT(now - current.observedAt, corevideo::modules::kZoomVideoReserve + sourcePeriod);
+    }
+  }
+  EXPECT_GT(skipped, 0u);
+  EXPECT_EQ(static_cast<std::size_t>(published), shown + skipped + queue.size());
 }
 
 TEST(ZoomEngineRuntime, DeadHelperReportsLossInsteadOfReturningSilently) {
@@ -2520,4 +2853,575 @@ TEST(ZoomEngineRuntime, CommsVerbsAreGatedThenQueuedAsEngineLines) {
     EXPECT_FALSE(runtime.commsState().has_value());
   }
   unsetEnv("COREVIDEO_ZOOM_ENGINE_PATH");
+}
+
+// ---------------------------------------------------------------------------
+// C03: a Zoom screen share has its own decoded slot ("share:<pid>"), apart from
+// the sharer's camera. Both engines stamp share frames with the SHARER's id.
+// ---------------------------------------------------------------------------
+#include "modules/ZoomPlayoutTiming.h"
+#include "modules/ZoomShareFrameKey.h"
+
+namespace {
+std::shared_ptr<const std::vector<std::uint8_t>> shareTestFill(std::uint8_t value) {
+  return std::make_shared<const std::vector<std::uint8_t>>(4 * 4 * 3 / 2, value);
+}
+const corevideo::modules::VideoFrame* shareTestFrameFor(const std::vector<corevideo::modules::VideoFrame>& frames,
+                                                        const std::string& key) {
+  for (const auto& frame : frames) {
+    if (frame.participantId == key) return &frame;
+  }
+  return nullptr;
+}
+bool shareTestNoFrameFor(const std::vector<corevideo::modules::VideoFrame>& frames, const std::string& key) {
+  return shareTestFrameFor(frames, key) == nullptr;
+}
+// The last zoom-source-format fact queued for `participantId` (null object when none).
+corevideo::rpc::Json shareTestLastSourceFormatFor(corevideo::modules::ZoomEngineRuntime& runtime,
+                                                  const std::string& participantId) {
+  corevideo::rpc::Json found = corevideo::rpc::Json::Object{};
+  for (const auto& event : runtime.drainFrameEvents()) {
+    if (event.getString("type") != "zoom-source-format") continue;
+    const auto* format = event.get("format");
+    if (format && format->getString("participantId") == participantId) found = *format;
+  }
+  return found;
+}
+}  // namespace
+
+TEST(ZoomShareFrameKey, AShareStreamIsKeyedApartFromTheCamera) {
+  using namespace corevideo::modules;
+  EXPECT_EQ(zoomDecodedFrameKey("participant-video-42-camera", "42"), "42");
+  EXPECT_EQ(zoomDecodedFrameKey("screen-share-42-share", "42"), "share:42");
+  EXPECT_FALSE(isZoomShareStream("participant-video-42-camera"));
+  EXPECT_TRUE(isZoomShareStream("screen-share-42-share"));
+  EXPECT_TRUE(isZoomShareFrameKey("share:42"));
+  EXPECT_FALSE(isZoomShareFrameKey("42"));
+  EXPECT_FALSE(isZoomShareFrameKey("share:"));
+}
+
+TEST(ZoomEngineRuntime, AShareAndACameraFromOneParticipantStayInSeparateSlots) {
+  using namespace corevideo::modules;
+  ZoomEngineRuntime runtime;
+  runtime.installEngineProcessForTest(std::make_shared<FakeZoomEngineProcessClient>());
+  ZoomEngineRuntimeTestAccess::disableFrameSync(runtime);
+  const auto now = std::chrono::steady_clock::now();
+  runtime.publishDecodedVideoFrameForTest("participant-video-42-camera", "42", 1, shareTestFill(0x40), 4, 4, now);
+  runtime.publishDecodedVideoFrameForTest("screen-share-42-share", "42", 1, shareTestFill(0xC0), 4, 4, now);
+  const auto frames = runtime.latestDecodedVideoFrames(0);
+  ASSERT_EQ(frames.size(), 2u);
+  ASSERT_NE(shareTestFrameFor(frames, "42"), nullptr);
+  ASSERT_NE(shareTestFrameFor(frames, "share:42"), nullptr);
+  EXPECT_EQ(shareTestFrameFor(frames, "42")->i420->front(), 0x40);
+  EXPECT_EQ(shareTestFrameFor(frames, "share:42")->i420->front(), 0xC0);
+}
+
+namespace {
+// Subscribes camera 42 and share 42, registers both streams with a beacon and
+// publishes one frame each, then syncs with only `kept` still requested.
+std::vector<corevideo::modules::VideoFrame> shareTestRetireAllBut(const char* keptKind) {
+  using namespace corevideo::modules;
+  std::vector<VideoFrame> frames;
+  setEnv("COREVIDEO_ZOOM_ENGINE_PATH", "C:/fake/corevideo-zoom-engine.exe");
+  {
+    ZoomEngineRuntime runtime;
+    runtime.installEngineProcessForTest(std::make_shared<FakeZoomEngineProcessClient>());
+    ZoomEngineRuntimeTestAccess::disableFrameSync(runtime);
+    (void)runtime.syncSpine(spinePayload({subscriptionRequest("42", "participant-video", "program"),
+                                          subscriptionRequest("42", "screen-share", "program")}), 10.0);
+    ZoomEngineRuntimeTestAccess::frameBeacon(runtime, "participant-video-42-camera", 42);
+    ZoomEngineRuntimeTestAccess::frameBeacon(runtime, "screen-share-42-share", 42);
+    const auto now = std::chrono::steady_clock::now();
+    runtime.publishDecodedVideoFrameForTest("participant-video-42-camera", "42", 1, shareTestFill(0x40), 4, 4, now);
+    runtime.publishDecodedVideoFrameForTest("screen-share-42-share", "42", 1, shareTestFill(0xC0), 4, 4, now);
+    EXPECT_EQ(runtime.latestDecodedVideoFrames(0).size(), 2u);
+    (void)runtime.syncSpine(spinePayload({subscriptionRequest("42", keptKind, "program")}), 20.0);
+    frames = runtime.latestDecodedVideoFrames(0);
+  }
+  unsetEnv("COREVIDEO_ZOOM_ENGINE_PATH");
+  return frames;
+}
+}  // namespace
+
+TEST(ZoomEngineRuntime, RetiringAShareKeepsTheCameraSlot) {
+  const auto frames = shareTestRetireAllBut("participant-video");
+  ASSERT_EQ(frames.size(), 1u);
+  EXPECT_EQ(frames.front().participantId, "42");
+  EXPECT_EQ(frames.front().i420->front(), 0x40);
+}
+
+TEST(ZoomEngineRuntime, RetiringACameraKeepsTheShareSlot) {
+  const auto frames = shareTestRetireAllBut("screen-share");
+  ASSERT_EQ(frames.size(), 1u);
+  EXPECT_EQ(frames.front().participantId, "share:42");
+  EXPECT_EQ(frames.front().i420->front(), 0xC0);
+}
+
+TEST(ZoomEngineRuntime, ASharerChangeMovesTheShareSlotAndLeavesNoStaleOne) {
+  using namespace corevideo::modules;
+  ZoomEngineRuntime runtime;
+  runtime.installEngineProcessForTest(std::make_shared<FakeZoomEngineProcessClient>());
+  ZoomEngineRuntimeTestAccess::disableFrameSync(runtime);
+  const auto now = std::chrono::steady_clock::now();
+  ZoomEngineRuntimeTestAccess::frameBeacon(runtime, "participant-video-42-camera", 42);
+  runtime.publishDecodedVideoFrameForTest("participant-video-42-camera", "42", 1, shareTestFill(0x40), 4, 4, now);
+  ZoomEngineRuntimeTestAccess::frameBeacon(runtime, "screen-share-42-share", 42);
+  runtime.publishDecodedVideoFrameForTest("screen-share-42-share", "42", 1, shareTestFill(0xC0), 4, 4, now);
+  ASSERT_NE(shareTestFrameFor(runtime.latestDecodedVideoFrames(0), "share:42"), nullptr);
+  // Zoom hands the share to participant 43 under the same subscription uuid.
+  ZoomEngineRuntimeTestAccess::frameBeacon(runtime, "screen-share-42-share", 43);
+  runtime.publishDecodedVideoFrameForTest("screen-share-42-share", "43", 2, shareTestFill(0xC1), 4, 4, now);
+  const auto frames = runtime.latestDecodedVideoFrames(0);
+  EXPECT_TRUE(shareTestNoFrameFor(frames, "share:42"));
+  ASSERT_NE(shareTestFrameFor(frames, "share:43"), nullptr);
+  EXPECT_EQ(shareTestFrameFor(frames, "share:43")->i420->front(), 0xC1);
+  // The old sharer's camera is untouched.
+  ASSERT_NE(shareTestFrameFor(frames, "42"), nullptr);
+  EXPECT_EQ(shareTestFrameFor(frames, "42")->i420->front(), 0x40);
+}
+
+TEST(ZoomEngineRuntime, AShareNeverOverwritesTheCamerasFormatFact) {
+  using namespace corevideo::modules;
+  ZoomEngineRuntime runtime;
+  auto camera = std::make_shared<InMemoryVideoRegion>(1280, 720);
+  auto share = std::make_shared<InMemoryVideoRegion>(1728, 1116);
+  ZoomEngineRuntimeTestAccess::installVideoRegionFor(runtime, "participant-video-42-camera", 42,
+                                                     InMemoryVideoRegion::holder(camera), 1280, 720);
+  ZoomEngineRuntimeTestAccess::drainVideo(runtime);
+  std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  camera->setHeader(4, 1280, 720);
+  ZoomEngineRuntimeTestAccess::forceFormatFactDue(runtime, "participant-video-42-camera");
+  ZoomEngineRuntimeTestAccess::drainVideo(runtime);
+
+  ZoomEngineRuntimeTestAccess::installVideoRegionFor(runtime, "screen-share-42-share", 42,
+                                                     InMemoryVideoRegion::holder(share), 1728, 1116);
+  ZoomEngineRuntimeTestAccess::drainVideo(runtime);
+  std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  share->setHeader(4, 1728, 1116);
+  ZoomEngineRuntimeTestAccess::forceFormatFactDue(runtime, "screen-share-42-share");
+  ZoomEngineRuntimeTestAccess::drainVideo(runtime);
+
+  // Both pictures reached their own slots through the SHM path...
+  const auto frames = runtime.latestDecodedVideoFrames(0);
+  ASSERT_NE(shareTestFrameFor(frames, "42"), nullptr);
+  ASSERT_NE(shareTestFrameFor(frames, "share:42"), nullptr);
+  EXPECT_EQ(shareTestFrameFor(frames, "42")->width, 1280);
+  EXPECT_EQ(shareTestFrameFor(frames, "share:42")->width, 1728);
+  // ...and the camera's format fact still describes the camera.
+  const auto format = shareTestLastSourceFormatFor(runtime, "42");
+  EXPECT_EQ(format.getNumber("width"), 1280);
+  EXPECT_EQ(format.getNumber("height"), 720);
+}
+
+// ── C03 review round 4: share frames and the roster arrive in ANY order ──────
+// The engine counts every change of its one active sharer (share generation)
+// and puts the count on each share Frame event and each roster. These tests
+// drive the PRODUCTION paths: real event JSON through applyEvent, real shared-
+// memory bytes through the three-phase ingest. "Live" is the consumer's rule
+// (liveShareKeyFor): the roster's sharer's retained share frame.
+namespace {
+struct ShareOrderRig {
+  static constexpr const char* kUuid = "screen-share-42-share";
+  corevideo::modules::ZoomEngineRuntime runtime;
+  std::shared_ptr<InMemoryVideoRegion> region =
+      std::make_shared<InMemoryVideoRegion>();
+  std::uint32_t sequence = 0;
+  int rosterRevision = 0;
+  std::uint32_t rosterSharer = 0;  // what the last roster the CORE saw says
+
+  explicit ShareOrderRig(bool frameSync = false) {
+    using namespace corevideo::modules;
+    runtime.installEngineProcessForTest(std::make_shared<FakeZoomEngineProcessClient>());
+    ZoomEngineRuntimeTestAccess::noBackgroundIngest(runtime);
+    if (frameSync) ZoomEngineRuntimeTestAccess::enableFrameSync(runtime);
+    else ZoomEngineRuntimeTestAccess::disableFrameSync(runtime);
+    region->setHeader(0, 4, 4);  // nothing written yet
+    roster(0, 0);                // 42 and 43 are in the meeting, nobody shares
+  }
+  void apply(const std::string& json) {
+    const auto event = corevideo::modules::parseZoomEngineEvent(json);
+    ASSERT_TRUE(event.has_value()) << json;
+    runtime.applyEngineEventForTest(*event);
+  }
+  // The roster event: `sharer` (0 = nobody) at the engine's share generation.
+  void roster(std::uint32_t sharer, std::uint64_t generation) {
+    apply(R"({"cmd":"participants","meeting_generation":1,"roster_revision":)" + std::to_string(++rosterRevision) +
+          R"(,"share_generation":)" + std::to_string(generation) + R"(,"participants":[)" +
+          R"({"id":42,"name":"Jordan","has_video":true,"is_sharing_screen":)" + (sharer == 42 ? "true" : "false") + "}," +
+          R"({"id":43,"name":"Dana","has_video":true,"is_sharing_screen":)" + (sharer == 43 ? "true" : "false") + "}]}");
+    rosterSharer = sharer;
+  }
+  // The engine writes a share picture into shared memory (no event yet).
+  void write(std::uint8_t fill) {
+    std::fill(region->bytes.begin() + sizeof(ShmFrameHeader), region->bytes.end(), fill);
+    sequence += 2;
+    region->setHeader(sequence, 4, 4);
+  }
+  // The Frame event the engine sends AFTER that write.
+  void frameEvent(std::uint32_t sharer, std::uint64_t generation) {
+    apply(std::string(R"({"cmd":"frame","source_uuid":")") + kUuid + R"(","participant_id":)" + std::to_string(sharer) +
+          R"(,"share_generation":)" + std::to_string(generation) + R"(,"w":4,"h":4})");
+    corevideo::modules::ZoomEngineRuntimeTestAccess::attachVideoRegion(
+        runtime, kUuid, InMemoryVideoRegion::holder(region));
+  }
+  // The core's ingest thread reads shared memory (whenever it happens to run).
+  void ingest(const std::function<void()>& beforePublish = {}) {
+    corevideo::modules::ZoomEngineRuntimeTestAccess::drainVideo(runtime, {}, beforePublish);
+  }
+  // A whole engine frame with the read landing after the event.
+  void frame(std::uint32_t sharer, std::uint64_t generation, std::uint8_t fill) {
+    write(fill);
+    frameEvent(sharer, generation);
+    ingest();
+  }
+  // The first luma byte of share:<pid>'s retained frame, -1 when none.
+  int retained(std::uint32_t pid) {
+    const auto frames = runtime.latestDecodedVideoFrames(0);
+    const auto* found = shareTestFrameFor(frames, "share:" + std::to_string(pid));
+    return found && found->i420 && !found->i420->empty() ? found->i420->front() : -1;
+  }
+  // What a screen-share layer would show as LIVE: the roster's sharer's frame.
+  int live() { return rosterSharer == 0 ? -1 : retained(rosterSharer); }
+};
+}  // namespace
+
+// Interleaving F1: first share, frame before roster (Mac order), static slide.
+TEST(ZoomShareOrdering, AFirstSharesFrameThatBeatsTheRosterIsLive) {
+  ShareOrderRig rig;
+  rig.frame(42, 1, 0xC1);  // the single frame of a static slide
+  EXPECT_EQ(rig.live(), -1) << "nobody is reported sharing yet";
+  rig.roster(42, 1);
+  EXPECT_EQ(rig.live(), 0xC1) << "the roster naming the sharer erased the frame that arrived first";
+  rig.roster(42, 1);  // unrelated roster traffic, minutes of a still slide
+  rig.ingest();
+  EXPECT_EQ(rig.live(), 0xC1);
+}
+
+// Interleaving F2: first share, roster before frame (Windows order).
+TEST(ZoomShareOrdering, AFirstShareIsLiveWhenTheRosterComesFirst) {
+  ShareOrderRig rig;
+  rig.roster(42, 1);
+  EXPECT_EQ(rig.live(), -1);
+  rig.frame(42, 1, 0xC1);
+  EXPECT_EQ(rig.live(), 0xC1);
+}
+
+// Interleaving S1: switch A->B with no stop, B's ONE frame before the roster.
+TEST(ZoomShareOrdering, ASwitchedSharersSingleFrameThatBeatsTheRosterIsLive) {
+  ShareOrderRig rig;
+  rig.roster(42, 1);
+  rig.frame(42, 1, 0xA0);
+  ASSERT_EQ(rig.live(), 0xA0);
+  rig.frame(43, 2, 0xB0);  // B's static slide: this is the only frame there will be
+  EXPECT_EQ(rig.live(), -1) << "the roster still names A and A's share is gone: nothing is live (Program holds)";
+  EXPECT_EQ(rig.retained(42), -1) << "the old sharer's slot was left behind";
+  rig.roster(43, 2);
+  EXPECT_EQ(rig.live(), 0xB0) << "the roster naming B erased B's only frame";
+  rig.roster(43, 2);
+  rig.ingest();
+  EXPECT_EQ(rig.live(), 0xB0);
+}
+
+// Interleaving S2: switch A->B, roster before B's frame.
+TEST(ZoomShareOrdering, ASwitchIsLiveWhenTheRosterComesFirst) {
+  ShareOrderRig rig;
+  rig.roster(42, 1);
+  rig.frame(42, 1, 0xA0);
+  rig.roster(43, 2);
+  EXPECT_EQ(rig.live(), -1) << "B has no frame yet; A's is not B's";
+  rig.frame(43, 2, 0xB0);
+  EXPECT_EQ(rig.live(), 0xB0);
+  EXPECT_EQ(rig.retained(42), -1);
+}
+
+// Interleaving S3: B shared before (an old share:43 frame is retained because
+// the stream moved to A by roster only), then A->B again: B's OLD frame is
+// never live, B's new one is, in both orders.
+TEST(ZoomShareOrdering, ASwitchBackNeverShowsTheNewSharersOlderShare) {
+  for (const bool frameFirst : {false, true}) {
+    ShareOrderRig rig;
+    rig.roster(43, 1);
+    rig.frame(43, 1, 0xB0);   // B's first share
+    rig.roster(42, 2);        // A takes over; A is a static slide whose frame is late
+    ASSERT_EQ(rig.retained(43), 0xB0) << "precondition: B's old frame is still retained";
+    if (frameFirst) {
+      rig.frame(43, 3, 0xB1);
+      rig.roster(43, 3);
+    } else {
+      rig.roster(43, 3);
+      EXPECT_EQ(rig.live(), -1) << "B's previous share showed as B's new share (frameFirst=" << frameFirst << ")";
+      rig.frame(43, 3, 0xB1);
+    }
+    EXPECT_EQ(rig.live(), 0xB1) << "frameFirst=" << frameFirst;
+  }
+}
+
+// Interleavings R1-R3: the same sharer stops and shares again. Engine order is
+// frames(g1) .. stop(g2) .. {frame(g3), roster(g3)}; the stop ROSTER may reach
+// the core before or after the new frame. For each order, and for the shared-
+// memory read landing before or after the new frame's event: the old picture
+// is never live once the core has seen the stop, and the new one ends live.
+TEST(ZoomShareOrdering, ARestartNeverShowsTheOldFrameAndTheNewFrameIsLiveInEveryOrder) {
+  enum Step { StopRoster, NewFrame, StartRoster };
+  const std::vector<std::vector<Step>> orders = {
+      {StopRoster, NewFrame, StartRoster},   // R1: frame before the start roster (Mac)
+      {StopRoster, StartRoster, NewFrame},   // R2: roster first (Windows)
+      {NewFrame, StopRoster, StartRoster},   // R3: both rosters lag the new frame
+  };
+  for (std::size_t order = 0; order < orders.size(); ++order) {
+    for (const bool earlyRead : {false, true}) {
+      const std::string where = " [order R" + std::to_string(order + 1) + (earlyRead ? ", early read]" : "]");
+      ShareOrderRig rig;
+      rig.roster(42, 1);
+      rig.frame(42, 1, 0xC0);  // the first share's picture
+      ASSERT_EQ(rig.live(), 0xC0);
+      bool stopSeen = false;
+      for (const Step step : orders[order]) {
+        if (step == StopRoster) { rig.roster(0, 2); stopSeen = true; }
+        if (step == StartRoster) rig.roster(42, 3);
+        if (step == NewFrame) {
+          rig.write(0xC1);
+          if (earlyRead) rig.ingest();  // read before the core knows it is a new share
+          rig.frameEvent(42, 3);
+          rig.ingest();
+        }
+        const int live = rig.live();
+        if (stopSeen) EXPECT_NE(live, 0xC0) << "the previous share's frame is live after the stop" << where;
+        EXPECT_TRUE(live == -1 || live == 0xC0 || live == 0xC1) << where;
+      }
+      EXPECT_EQ(rig.live(), 0xC1) << "the restarted share never went live" << where;
+      rig.roster(42, 3);  // a static slide: nothing but roster traffic from here
+      rig.ingest();
+      EXPECT_EQ(rig.live(), 0xC1) << where;
+    }
+  }
+}
+
+// Interleaving L1: the share's last frame races the stop. Its event is ahead of
+// the stop roster on the pipe, but the shared-memory read lands after it. The
+// frame is retained (not live), and a restart never shows it.
+TEST(ZoomShareOrdering, ALastFrameReadAfterTheStopIsRetainedButNeverLiveInTheNextShare) {
+  ShareOrderRig rig;
+  rig.roster(42, 1);
+  rig.frame(42, 1, 0xC0);
+  rig.write(0xCF);          // the last picture before the stop
+  rig.frameEvent(42, 1);
+  rig.roster(0, 2);         // the stop reaches the core first
+  rig.ingest();             // ...then the read
+  EXPECT_EQ(rig.live(), -1);
+  EXPECT_EQ(rig.retained(42), 0xCF) << "the share's true last picture was dropped";
+  rig.roster(42, 3);        // the same person shares again
+  EXPECT_EQ(rig.live(), -1) << "the previous share's last frame showed as the new share";
+  rig.frame(42, 3, 0xC1);
+  EXPECT_EQ(rig.live(), 0xC1);
+}
+
+// Interleaving L2: the old share's last picture is read only after the restart
+// roster (no new frame event yet): it is not published into the new share.
+TEST(ZoomShareOrdering, AnOldPictureReadAfterTheRestartRosterIsNotPublished) {
+  ShareOrderRig rig;
+  rig.roster(42, 1);
+  rig.frame(42, 1, 0xC0);
+  rig.write(0xCF);
+  rig.frameEvent(42, 1);
+  rig.roster(0, 2);
+  rig.roster(42, 3);
+  rig.ingest();             // the late read of the old share's last picture
+  EXPECT_EQ(rig.live(), -1) << "a picture of the previous share was published as the new share";
+  rig.frame(42, 3, 0xC1);
+  EXPECT_EQ(rig.live(), 0xC1);
+}
+
+// Interleaving L3: a copy of the old picture is IN FLIGHT (already read, not
+// yet published) while the stop, the restart roster and the new frame's event
+// all arrive. The in-flight copy is rejected; the new picture is re-read.
+TEST(ZoomShareOrdering, AnInFlightCopyOfTheOldShareIsRejectedAcrossARestart) {
+  ShareOrderRig rig;
+  rig.roster(42, 1);
+  rig.frame(42, 1, 0xC0);
+  rig.write(0xCF);          // old share, last picture: the ingest is copying it...
+  rig.frameEvent(42, 1);
+  rig.ingest([&] {
+    rig.roster(0, 2);
+    rig.write(0xC1);        // ...while the same person restarts with a new picture
+    rig.frameEvent(42, 3);
+    rig.roster(42, 3);
+  });
+  EXPECT_EQ(rig.live(), -1) << "the in-flight copy of the previous share went live";
+  rig.ingest();
+  EXPECT_EQ(rig.live(), 0xC1);
+}
+
+// The frame-sync queue (the product default): a first frame that beat the
+// roster is still waiting in the queue when the roster arrives.
+TEST(ZoomShareOrdering, AQueuedFrameThatBeatTheRosterSurvivesItAndAnOlderQueuedShareDoesNot) {
+  ShareOrderRig rig(/*frameSync=*/true);
+  rig.frame(42, 1, 0xC0);
+  rig.roster(42, 1);
+  std::this_thread::sleep_for(corevideo::modules::kZoomVideoReserve + std::chrono::milliseconds(15));
+  EXPECT_EQ(rig.live(), 0xC0) << "the roster erased the queued frame that arrived first";
+  // Restart, roster first: the served frame and anything queued from the old
+  // share go; the new share's queued frame comes due.
+  rig.roster(0, 2);
+  rig.roster(42, 3);
+  EXPECT_EQ(rig.live(), -1);
+  rig.frame(42, 3, 0xC1);
+  std::this_thread::sleep_for(corevideo::modules::kZoomVideoReserve + std::chrono::milliseconds(15));
+  EXPECT_EQ(rig.live(), 0xC1);
+}
+
+// A roster that repeats the same share (speaker changes, joins) drops nothing,
+// and the sharer's camera is never touched by share bookkeeping.
+TEST(ZoomShareOrdering, RosterTrafficDuringOneShareDropsNothingAndTheCameraIsUntouched) {
+  ShareOrderRig rig;
+  const auto now = std::chrono::steady_clock::now();
+  rig.runtime.publishDecodedVideoFrameForTest("participant-video-42-camera", "42", 1, shareTestFill(0x40), 4, 4, now);
+  rig.roster(42, 1);
+  rig.frame(42, 1, 0xC0);
+  for (int i = 0; i < 5; ++i) rig.roster(42, 1);
+  EXPECT_EQ(rig.live(), 0xC0);
+  rig.roster(0, 2);
+  EXPECT_EQ(rig.retained(42), 0xC0) << "a stop keeps the slot (the shell has not unsubscribed)";
+  rig.roster(42, 3);
+  EXPECT_EQ(rig.live(), -1);
+  const auto frames = rig.runtime.latestDecodedVideoFrames(0);
+  ASSERT_NE(shareTestFrameFor(frames, "42"), nullptr) << "the camera slot was dropped";
+  EXPECT_EQ(shareTestFrameFor(frames, "42")->i420->front(), 0x40);
+}
+
+// Leaving the meeting clears every share slot and stream: a rejoin (engine
+// generations restart or continue) starts from nothing.
+TEST(ZoomShareOrdering, LeavingClearsTheShareSoARejoinStartsEmpty) {
+  setEnv("COREVIDEO_ZOOM_ENGINE_PATH", "C:/fake/corevideo-zoom-engine.exe");
+  {
+    ShareOrderRig rig;
+    rig.roster(42, 5);
+    rig.frame(42, 5, 0xC0);
+    ASSERT_EQ(rig.live(), 0xC0);
+    (void)rig.runtime.leave();
+    EXPECT_EQ(rig.retained(42), -1);
+    rig.ingest();  // nothing is registered any more
+    EXPECT_EQ(rig.retained(42), -1) << "a share frame outlived the meeting";
+    // A late event from the meeting just left is ignored until the next join.
+    rig.write(0xC1);
+    rig.frameEvent(42, 5);
+    rig.ingest();
+    EXPECT_EQ(rig.retained(42), -1) << "a frame event after Leave revived the share";
+  }
+  unsetEnv("COREVIDEO_ZOOM_ENGINE_PATH");
+}
+
+// Audit (round 4): a meeting the ENGINE ended (not the operator's Leave) only
+// resets the roster. The next meeting must not find the last meeting's slide
+// in "share:<id>": Zoom reuses user ids and a fresh engine restarts its share
+// generations, so nothing else would tell that picture from the new share.
+TEST(ZoomShareOrdering, ANewMeetingNeverInheritsAShareLeftByAnEngineEndedMeeting) {
+  using namespace corevideo::modules;
+  setEnv("COREVIDEO_ZOOM_ENGINE_PATH", "C:/missing/corevideo-zoom-engine.exe");
+  setEnv("COREVIDEO_ZOOM_JOIN_WAIT_MS", "0");
+  {
+    ShareOrderRig rig;
+    rig.roster(42, 7);
+    rig.frame(42, 7, 0xC0);
+    ASSERT_EQ(rig.live(), 0xC0);
+    rig.runtime.applyEngineEventForTest({ZoomEngineEventKind::Left});  // the host ended the meeting
+    EXPECT_EQ(rig.retained(42), 0xC0) << "the slot is kept while the meeting is merely over (Program holds)";
+    (void)rig.runtime.join(corevideo::rpc::Json::Object{{"meetingNumber", "987654321"}});
+    EXPECT_EQ(rig.retained(42), -1) << "the next meeting inherited the last meeting's share picture";
+    rig.ingest();
+    EXPECT_EQ(rig.retained(42), -1) << "the last meeting's share stream was still registered";
+  }
+  unsetEnv("COREVIDEO_ZOOM_ENGINE_PATH");
+  unsetEnv("COREVIDEO_ZOOM_JOIN_WAIT_MS");
+}
+
+// Review round 5: on the Mac a stop and a restart can be handled in ONE turn
+// (the stop handler finds the sharer's next share already viewable), so the
+// generation moves twice and a single roster goes out at G+2 with no stop
+// roster before it. The old picture is not live from that roster on, and the
+// new one is live in either order.
+TEST(ZoomShareOrdering, ARestartWithNoStopRosterNeverShowsTheOldFrame) {
+  for (const bool frameFirst : {false, true}) {
+    for (const bool earlyRead : {false, true}) {
+      const std::string where = std::string(frameFirst ? " [frame first" : " [roster first") +
+                                (earlyRead ? ", early read]" : "]");
+      ShareOrderRig rig;
+      rig.roster(42, 1);
+      rig.frame(42, 1, 0xC0);
+      const auto newFrame = [&] {
+        rig.write(0xC1);
+        if (earlyRead) rig.ingest();
+        rig.frameEvent(42, 3);
+        rig.ingest();
+      };
+      if (frameFirst) {
+        newFrame();
+        EXPECT_EQ(rig.live(), 0xC1) << "the roster still names 42 (older generation): the newer picture shows" << where;
+        rig.roster(42, 3);
+      } else {
+        rig.roster(42, 3);
+        if (!earlyRead) EXPECT_EQ(rig.live(), -1) << "the previous share's frame is live at the restart roster" << where;
+        newFrame();
+      }
+      EXPECT_EQ(rig.live(), 0xC1) << where;
+      rig.roster(42, 3);
+      rig.ingest();
+      EXPECT_EQ(rig.live(), 0xC1) << where;
+    }
+  }
+}
+
+// Review round 5: an out-of-order OLDER Frame event never moves a stream's
+// generation backwards (which would make the current share's next picture
+// look stale and refuse it).
+TEST(ZoomShareOrdering, AnOlderFrameEventNeverMovesTheGenerationBackwards) {
+  ShareOrderRig rig;
+  rig.roster(42, 3);
+  rig.frame(42, 3, 0xC1);
+  ASSERT_EQ(rig.live(), 0xC1);
+  rig.frameEvent(42, 1);    // a straggler from an earlier share
+  rig.write(0xC2);          // the current share's next picture
+  rig.ingest();
+  EXPECT_EQ(rig.live(), 0xC2) << "a late older event made the current share's picture look stale";
+}
+
+// Review round 5, listed item: on a switch A->B, B's first picture can be read
+// before B's Frame event and is then attributed to A. This pins what happens
+// to it in the engine's slots.
+TEST(ZoomShareOrdering, ASwitchedPictureReadBeforeItsEventDoesNotStayUnderTheOldSharer) {
+  ShareOrderRig rig;
+  rig.roster(42, 1);
+  rig.frame(42, 1, 0xA0);
+  rig.write(0xB0);          // B's picture is in shared memory...
+  rig.ingest();             // ...and is read while the stream still says A
+  EXPECT_EQ(rig.retained(42), 0xB0) << "the early read is attributed to the previous sharer";
+  rig.frameEvent(43, 2);    // B's event
+  EXPECT_EQ(rig.retained(42), -1) << "B's picture stayed in A's slot after B's event";
+  rig.ingest();
+  rig.roster(43, 2);
+  EXPECT_EQ(rig.live(), 0xB0);
+}
+
+// Review round 5: a NEW core with an OLD engine (no share_generation on the
+// wire). The round-3 protection stays: when the roster reports a (re)start the
+// person's retained share frame is dropped, so a same-sharer restart never
+// shows the old slide. (A first frame that beats its roster is still lost
+// with such an engine; only the generation fixes that.)
+TEST(ZoomShareOrdering, AnEngineWithoutGenerationsStillNeverShowsTheOldFrameOnARestart) {
+  ShareOrderRig rig;
+  rig.roster(42, 0);
+  rig.frame(42, 0, 0xC0);
+  ASSERT_EQ(rig.live(), 0xC0);
+  rig.roster(42, 0);        // roster traffic: no change, nothing dropped
+  EXPECT_EQ(rig.live(), 0xC0);
+  rig.roster(0, 0);         // stop: the slot stays until the shell unsubscribes
+  EXPECT_EQ(rig.retained(42), 0xC0);
+  rig.roster(42, 0);        // the same person shares again
+  EXPECT_EQ(rig.live(), -1) << "an old engine's restart showed the previous share's slide";
+  rig.frame(42, 0, 0xC1);
+  EXPECT_EQ(rig.live(), 0xC1);
+  // A switch with an old engine: the new sharer's older retained share goes too.
+  rig.roster(43, 0);
+  rig.frame(43, 0, 0xB0);
+  EXPECT_EQ(rig.live(), 0xB0);
 }

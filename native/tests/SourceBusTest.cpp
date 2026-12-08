@@ -9,6 +9,7 @@
 #include "core/TestPatternSource.h"
 #include "core/ZoomBusRoster.h"
 #include "core/ZoomParticipantSource.h"
+#include "core/ZoomShareBus.h"
 #include "compositor/CompositorLayout.h"
 #include "modules/Interfaces.h"
 #include "modules/ProgramFramePreview.h"
@@ -769,4 +770,81 @@ TEST(SourceVideoIngress, SourceHealthIsAlwaysPublishedWithPolicyAndRealCounters)
   EXPECT_EQ(source.getNumber("framesIngested"), 1);
   EXPECT_EQ(source.getString("dropoutPolicy"), "cut");
   EXPECT_EQ(source.getString("displayName"), "Guest");
+}
+
+// --- C03 Task 5: a zoom-share source survives the Zoom roster rebuild ---
+namespace {
+corevideo::modules::VideoFrame shareFrame(const std::string& key, int64_t frameId) {
+  corevideo::modules::VideoFrame f;
+  f.participantId = key;
+  f.i420 = std::make_shared<const std::vector<uint8_t>>(1728 * 1116 * 3 / 2, 0xD0);
+  f.i420Width = 1728; f.i420Height = 1116; f.frameId = frameId;
+  return f;
+}
+corevideo::modules::VideoFrame rosterFrame(const std::string& id) {
+  corevideo::modules::VideoFrame f;  // metadata-only roster entry, no pixels
+  f.participantId = id;
+  return f;
+}
+corevideo::modules::VideoFrame cameraFrame(const std::string& id, int64_t frameId) { return zoomFrame(id, frameId); }
+const corevideo::modules::VideoFrame* findFrame(const std::vector<corevideo::modules::VideoFrame>& frames,
+                                                const std::string& id) {
+  for (const auto& f : frames) if (f.participantId == id) return &f;
+  return nullptr;
+}
+bool hasContentFrame(const std::vector<corevideo::modules::VideoFrame>& frames, const std::string& id) {
+  const auto* f = findFrame(frames, id);
+  return f && f->hasContent();
+}
+const corevideo::modules::VideoFrame& frameFor(const std::vector<corevideo::modules::VideoFrame>& frames,
+                                               const std::string& id) {
+  return *findFrame(frames, id);
+}
+}  // namespace
+
+TEST(ZoomShareBus, AShareFrameSurvivesTheZoomRosterRebuild) {
+  corevideo::core::SourceBus bus;
+  corevideo::core::syncZoomShareSources(bus, {shareFrame("share:42", 7)}, "");
+  const auto frames = corevideo::core::gatherSourceVideo(bus, nullptr,
+      {rosterFrame("42"), rosterFrame("43")}, {}, /*engineLive=*/true, 0, 100);
+  EXPECT_TRUE(hasContentFrame(frames, "share:42"));
+  EXPECT_EQ(frames.size(), 3u);  // two roster entries + the share
+}
+TEST(ZoomShareBus, AShareFrameIsAlsoGatheredWithNoEngineRoster) {
+  corevideo::core::SourceBus bus;
+  corevideo::core::syncZoomShareSources(bus, {shareFrame("share:42", 7)}, "");
+  const auto frames = corevideo::core::gatherSourceVideo(bus, nullptr, {}, {}, /*engineLive=*/false, 0, 100);
+  ASSERT_EQ(frames.size(), 1u);
+  EXPECT_TRUE(hasContentFrame(frames, "share:42"));
+}
+TEST(ZoomShareBus, AnAbsentShareIsRemovedUnlessItIsTheKeptKey) {
+  corevideo::core::SourceBus bus;
+  corevideo::core::syncZoomShareSources(bus, {shareFrame("share:42", 7)}, "");
+  corevideo::core::syncZoomShareSources(bus, {}, "share:42");
+  EXPECT_TRUE(bus.contains("share:42"));
+  corevideo::core::syncZoomShareSources(bus, {}, "");
+  EXPECT_FALSE(bus.contains("share:42"));
+}
+TEST(ZoomShareBus, AKeptShareReEmitsTheSameFrameId) {
+  corevideo::core::SourceBus bus;
+  corevideo::core::syncZoomShareSources(bus, {shareFrame("share:42", 7)}, "");
+  corevideo::core::syncZoomShareSources(bus, {}, "share:42");
+  const auto frames = corevideo::core::gatherSourceVideo(bus, nullptr, {}, {}, true, 0, 200);
+  ASSERT_TRUE(hasContentFrame(frames, "share:42"));
+  EXPECT_EQ(frameFor(frames, "share:42").frameId, 7);
+}
+TEST(ZoomShareBus, SyncNeverTouchesAZoomCameraSource) {
+  corevideo::core::SourceBus bus;
+  corevideo::core::syncZoomParticipantSources(bus, {cameraFrame("42", 1)}, {"42"});
+  corevideo::core::syncZoomShareSources(bus, {}, "");
+  EXPECT_TRUE(bus.contains("42"));
+}
+TEST(ZoomShareBus, TheSnapshotRowIsKindZoomShareAtTheSharesSize) {
+  corevideo::core::SourceBus bus;
+  corevideo::core::syncZoomShareSources(bus, {shareFrame("share:42", 7)}, "");
+  const auto status = bus.snapshot(0);
+  ASSERT_EQ(status.size(), 1u);
+  EXPECT_EQ(status[0].descriptor.kind, "zoom-share");
+  EXPECT_EQ(status[0].descriptor.width, 1728);
+  EXPECT_EQ(status[0].descriptor.height, 1116);
 }

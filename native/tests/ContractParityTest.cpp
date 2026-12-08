@@ -259,6 +259,48 @@ TEST(ContractParity, CapabilityManifestIsExactlyWhatTheCoreReports) {
   EXPECT_EQ(reported, manifest);
 }
 
+// Task 6.6: every capability module composition records must reach profile() with the state it recorded. The profile
+// serializer works from an explicit list, and ndi-graphics-output was recorded but never reported from v1.0 to v1.2,
+// so the shell refused the NDI graphics key as "missing". This guards the whole class, for the stub and the real
+// default composition alike.
+static void expectEveryRecordedCapabilityReported(corevideo::modules::ModuleSet modules, const char* label) {
+  const auto recorded = modules.capabilityConstruction;
+  corevideo::core::MediaCore core(std::move(modules));
+  const auto profile = core.profile();
+  const auto* states = profile.get("capabilityStates");
+  ASSERT_NE(states, nullptr) << label;
+  const auto manifest = toSet(corevideo::core::kNativeMediaCoreCapabilities);
+  for (const auto& [name, construction] : recorded) {
+    const auto* state = states->get(name);
+    ASSERT_NE(state, nullptr) << label << ": composition recorded " << name << " (" << construction.state
+                              << ") but profile() does not report it";
+    EXPECT_EQ(state->getString("state"), construction.state) << label << ": " << name;
+    EXPECT_EQ(state->getString("detail"), construction.detail) << label << ": " << name;
+    EXPECT_TRUE(manifest.count(name)) << label << ": " << name << " is missing from kNativeMediaCoreCapabilities";
+  }
+}
+
+TEST(ContractParity, EveryRecordedCapabilityIsReportedByTheStubCore) {
+  expectEveryRecordedCapabilityReported(corevideo::modules::createStubModules(), "stub");
+}
+
+TEST(ContractParity, EveryRecordedCapabilityIsReportedByTheDefaultCore) {
+  expectEveryRecordedCapabilityReported(corevideo::modules::createDefaultModules(), "default");
+}
+
+TEST(ContractParity, NdiGraphicsKeyCapabilityIsAlwaysReported) {
+  corevideo::core::MediaCore core(corevideo::modules::createDefaultModules());
+  const auto profile = core.profile();
+  const auto* state = profile.get("capabilityStates")->get("ndi-graphics-output");
+  ASSERT_NE(state, nullptr) << "ndi-graphics-output must be reported, never missing";
+#if COREVIDEO_WITH_D3D11 && COREVIDEO_WITH_NDI_OUTPUT && !COREVIDEO_STUB
+  // A D3D11 core with NDI output builds the key sender: available, or omitted only when the NDI runtime is missing.
+  const auto value = state->getString("state");
+  EXPECT_TRUE(value == "available" || (value == "omitted" && state->getString("detail") == "ndi-runtime-missing"))
+      << value << " / " << state->getString("detail");
+#endif
+}
+
 TEST(ContractParity, RequiredCapabilitiesMatchTheShellValidator) {
   const std::string source = readRepoFile("native-shell/CoreVideoPro.MediaCore/Models/NativeMediaCoreProtocol.cs");
   ASSERT_FALSE(source.empty());

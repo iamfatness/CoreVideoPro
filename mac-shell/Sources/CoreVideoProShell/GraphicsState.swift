@@ -47,6 +47,8 @@ struct GraphicsTemplateField: Equatable {
     var minimum: Double?
     var maximum: Double?
     var choices: [Any] = []
+    /// metadata.label when it is a string (the editor's friendly name; GraphicsRowFields.LabelOf).
+    var label: String?
     static func == (a: GraphicsTemplateField, b: GraphicsTemplateField) -> Bool { a.id == b.id && a.type == b.type }
 }
 
@@ -80,6 +82,14 @@ struct GraphicsSource: Equatable {
     var videoOn = false
 }
 
+/// NativeGraphicsClock: what the core says a clock instance shows right now.
+struct GraphicsInstanceClock: Equatable {
+    var text = ""
+    var state = ""
+    var finishAction = ""
+    var remainingSeconds = 0.0
+}
+
 struct GraphicsInstance {
     var instanceId = ""
     var label = ""
@@ -110,7 +120,20 @@ struct GraphicsInstance {
     var fieldName: String { GraphicsJSON.string(fields["name"]) }
     var animations: JSONObject?
     var clockConfigurationRevision: Int64 = 0
+    /// The template versions the cue and Program copies use (eviction keeps them), and the images.
+    var cueTemplateVersion = 0
+    var programTemplateVersion = 0
+    var image: GraphicsTemplateReference?
+    var cueImage: GraphicsTemplateReference?
+    var programImage: GraphicsTemplateReference?
+    var programFields: JSONObject?
+    /// The instance's live clock (NativeGraphicsClock), nil when its template has none.
+    var clock: GraphicsInstanceClock?
     var clockRequestedConfiguration: JSONObject?
+    /// Resolved show palettes of the draft, cue and Program revisions (graphics styles slice 1).
+    var palette: [String: String]?
+    var cuePalette: [String: String]?
+    var programPalette: [String: String]?
 
     /// On Program: an accepted Program revision that is not hidden or building
     /// out (GraphicsPlayoutService.IsOnProgram, :96).
@@ -179,6 +202,9 @@ struct GraphicsState {
         i.revision = GraphicsJSON.int(json["revision"])
         i.programRevision = GraphicsJSON.int(json["programRevision"])
         i.cueRevision = GraphicsJSON.int(json["cueRevision"])
+        i.palette = GraphicsPalette.fromWire(json["palette"])
+        i.cuePalette = GraphicsPalette.fromWire(json["cuePalette"])
+        i.programPalette = GraphicsPalette.fromWire(json["programPalette"])
         i.cueOwner = GraphicsJSON.string(json["cueOwner"])
         i.cuePending = GraphicsJSON.bool(json["cuePending"])
         i.cuePreparation = GraphicsJSON.string(json["cuePreparation"], default: "unprepared")
@@ -196,7 +222,41 @@ struct GraphicsState {
         i.animations = json["animations"] as? JSONObject
         i.clockConfigurationRevision = GraphicsJSON.int(json["clockConfigurationRevision"])
         i.clockRequestedConfiguration = json["clockRequestedConfiguration"] as? JSONObject
+        i.cueTemplateVersion = Int(GraphicsJSON.int(json["cueTemplateVersion"]))
+        i.programTemplateVersion = Int(GraphicsJSON.int(json["programTemplateVersion"]))
+        func reference(_ key: String) -> GraphicsTemplateReference? {
+            guard let o = json[key] as? JSONObject, let id = o["templateId"] as? String else { return nil }
+            return GraphicsTemplateReference(templateId: id, templateVersion: Int(GraphicsJSON.int(o["templateVersion"])))
+        }
+        i.image = reference("image"); i.cueImage = reference("cueImage"); i.programImage = reference("programImage")
+        i.programFields = json["programFields"] as? JSONObject
+        i.clock = (json["clock"] as? JSONObject).map {
+            GraphicsInstanceClock(text: GraphicsJSON.string($0["text"]), state: GraphicsJSON.string($0["state"]),
+                                  finishAction: GraphicsJSON.string($0["finishAction"]),
+                                  remainingSeconds: ($0["remainingSeconds"] as? NSNumber)?.doubleValue ?? 0)
+        }
         return i
+    }
+
+    /// A manifest's `fields` array (the core's template list and a saved pin's definition alike).
+    static func fields(_ json: Any?) -> [GraphicsTemplateField] {
+        (json as? [JSONObject] ?? []).map {
+            GraphicsTemplateField(id: GraphicsJSON.string($0["id"]), type: GraphicsJSON.string($0["type"]), defaultValue: $0["default"],
+                                  required: GraphicsJSON.bool($0["required"]), maxLength: ($0["maxLength"] as? NSNumber)?.intValue,
+                                  minimum: ($0["minimum"] as? NSNumber)?.doubleValue, maximum: ($0["maximum"] as? NSNumber)?.doubleValue,
+                                  choices: $0["choices"] as? [Any] ?? [], label: ($0["metadata"] as? JSONObject)?["label"] as? String)
+        }
+    }
+
+    /// The keys the core adds to a template document in a catalog row (GraphicsTemplateRegistry::publishLocked). A document may not
+    /// carry any of them (the core refuses unknown top-level keys), so dropping them gives the exact document back.
+    static let coreCatalogKeys: Set<String> = ["runtime", "thumbnail", "packageRoot", "pack", "builtIn", "tileName", "plateAdmissionBytes", "manifestHash"]
+
+    /// P4 final review I3: the core sends each template document once, as the catalog row itself (no duplicate `definition`). The exact
+    /// package document is the row without the core's keys; nil for a compatibility preset.
+    static func documentOf(row json: JSONObject) -> JSONObject? {
+        guard GraphicsJSON.string(json["runtime"]) == "declarative" else { return nil }
+        return json.filter { !coreCatalogKeys.contains($0.key) }
     }
 
     private static func template(_ json: JSONObject) -> GraphicsTemplate {
@@ -208,13 +268,8 @@ struct GraphicsState {
         t.runtime = GraphicsJSON.string(json["runtime"])
         t.manifestHash = GraphicsJSON.string(json["manifestHash"])
         t.packageRoot = GraphicsJSON.string(json["packageRoot"])
-        t.definition = json["definition"] as? JSONObject
-        t.fields = (json["fields"] as? [JSONObject] ?? []).map {
-            GraphicsTemplateField(id: GraphicsJSON.string($0["id"]), type: GraphicsJSON.string($0["type"]), defaultValue: $0["default"],
-                                  required: GraphicsJSON.bool($0["required"]), maxLength: ($0["maxLength"] as? NSNumber)?.intValue,
-                                  minimum: ($0["minimum"] as? NSNumber)?.doubleValue, maximum: ($0["maximum"] as? NSNumber)?.doubleValue,
-                                  choices: $0["choices"] as? [Any] ?? [])
-        }
+        t.definition = json["definition"] as? JSONObject ?? documentOf(row: json)
+        t.fields = fields(json["fields"])
         t.defaultPlacement = json["defaultPlacement"] as? JSONObject
         t.animations = json["animations"] as? JSONObject
         return t
@@ -253,6 +308,10 @@ struct GraphicsStrip: Equatable {
     static let playlistPrefix = "playlist-"
     static let socialPrefix = "social-review-"
     static let socialTemplateId = "youtube-chat-card"
+    // Both provider cards are social: the cued list filters them by the
+    // social-review- prefix (Windows filters only the YouTube template, owner
+    // decision N4; the Mac filters both).
+    static let twitchSocialTemplateId = "twitch-chat-card"
 
     /// The row that created an instance id (GraphicsPlayoutService.RowOf, :74-75).
     static func row(of instanceId: String, in rows: [GraphicsStripRow]) -> GraphicsStripRow? {
@@ -271,6 +330,7 @@ struct GraphicsStrip: Equatable {
             }
             let label: String
             if i.templateId == socialTemplateId { label = "YouTube chat" }
+            else if i.templateId == twitchSocialTemplateId { label = "Twitch chat" }
             else if let row {
                 label = (row.kind == "guest" || row.hasVariants) && !i.fieldName.isEmpty ? row.name + " · " + i.fieldName : row.name
             } else {

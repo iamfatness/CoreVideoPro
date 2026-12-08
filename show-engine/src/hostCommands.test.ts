@@ -52,6 +52,7 @@ const gallery: GalleryCell[] = [
 const overlays: OverlayState = {
   nameplates: [],
   question: null,
+  questionVisible: false,
   headline: null,
   headlineVisible: false
 };
@@ -249,5 +250,43 @@ describe("HostCommandEmitter.emitOverlays", () => {
     const emitter = new HostCommandEmitter(host);
     emitter.emitOverlays(overlays, false);
     expect(host.calls()).toEqual([]);
+  });
+
+  // P1 Task 12: the headline is a rail row in the shell. The engine supplies its text and a
+  // visibility REQUEST; the host decides. The text rides even while the request is "hidden",
+  // so the operator can show the row from the rail without the engine.
+  it("emitOverlaysSendsSetHeadline", () => {
+    const host = new MockHost();
+    const emitter = new HostCommandEmitter(host);
+    const headline = { name: "Ann Lee", location: "Santa Venetia, CA" };
+    emitter.emitOverlays({ ...overlays, headline, headlineVisible: false }, true);
+    emitter.emitOverlays({ ...overlays, headline, headlineVisible: true }, true);
+    emitter.emitOverlays({ ...overlays, headline: { name: "Bo", location: "" }, headlineVisible: true }, true);
+    emitter.emitOverlays(overlays, true);
+    expect(host.callsOfKind("setHeadline")).toEqual([
+      { kind: "setHeadline", headline: { text: "Ann Lee · Santa Venetia, CA", visible: false } },
+      { kind: "setHeadline", headline: { text: "Ann Lee · Santa Venetia, CA", visible: true } },
+      { kind: "setHeadline", headline: { text: "Bo", visible: true } },
+      { kind: "setHeadline", headline: { text: "", visible: false } }
+    ]);
+    host.clear();
+    // A standing request with no headline typed is still sent verbatim; the host reads its row.
+    emitter.emitOverlays({ ...overlays, headlineVisible: true }, true);
+    expect(host.callsOfKind("setHeadline")).toEqual([{ kind: "setHeadline", headline: { text: "", visible: true } }]);
+  });
+
+  it("sends the question's data with a separate visibility request", () => {
+    const host = new MockHost();
+    const emitter = new HostCommandEmitter(host);
+    const question = { askerName: "Kim", text: "Why?", tag: "", votes: 0 };
+    emitter.emitOverlays({ ...overlays, question, questionVisible: false }, true);
+    emitter.emitOverlays({ ...overlays, question, questionVisible: true }, true);
+    emitter.emitOverlays({ ...overlays, question: null, questionVisible: true }, true);
+    expect(host.callsOfKind("setQuestion")).toEqual([
+      { kind: "setQuestion", question, visible: false },
+      { kind: "setQuestion", question, visible: true },
+      // The request is the operator's, verbatim: a question clearing never lowers it.
+      { kind: "setQuestion", question: null, visible: true }
+    ]);
   });
 });

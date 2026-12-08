@@ -147,6 +147,50 @@
       }
     },
     {
+      "name": "ui-edit-open-binds-target",
+      "hosts": [
+        "windows"
+      ],
+      "request": {
+        "method": "POST",
+        "path": "/invoke",
+        "body": "{\"action\":\"ui.edit.open\",\"args\":[\"edit://scene/intro\"]}"
+      },
+      "expect": {
+        "status": 200,
+        "body": {
+          "ok": true
+        },
+        "invocations": [
+          {
+            "action": "ui.edit.open",
+            "args": [
+              "edit://scene/intro"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "ui-edit-open-missing-target",
+      "hosts": [
+        "windows"
+      ],
+      "request": {
+        "method": "POST",
+        "path": "/invoke",
+        "body": "{\"action\":\"ui.edit.open\"}"
+      },
+      "expect": {
+        "status": 400,
+        "body": {
+          "ok": false,
+          "error": "Action 'ui.edit.open' requires parameter 'target' at position 0."
+        },
+        "invocations": []
+      }
+    },
+    {
       "name": "args-not-array",
       "request": {
         "method": "POST",
@@ -644,6 +688,371 @@
       },
       "expect": {
         "status": 200
+      }
+    },
+    {
+      "name": "graphics-row-toggle-passes-args",
+      "hosts": [
+        "windows"
+      ],
+      "request": {
+        "method": "POST",
+        "path": "/invoke",
+        "body": "{\"action\": \"graphics.row.toggle\", \"args\": [\"guest\", \"zoom:7\"]}"
+      },
+      "expect": {
+        "status": 200,
+        "body": {
+          "ok": true
+        },
+        "invocations": [
+          {
+            "action": "graphics.row.toggle",
+            "args": [
+              "guest",
+              "zoom:7"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "graphics-row-toggle-needs-row",
+      "hosts": [
+        "windows"
+      ],
+      "request": {
+        "method": "POST",
+        "path": "/invoke",
+        "body": "{\"action\": \"graphics.row.toggle\"}"
+      },
+      "expect": {
+        "status": 400,
+        "body": {
+          "ok": false,
+          "error": "Action 'graphics.row.toggle' requires parameter 'rowId' at position 0."
+        },
+        "invocations": []
+      }
+    },
+    {
+      "name": "graphics-row-toggle-unknown-row-refused",
+      "hosts": [
+        "windows"
+      ],
+      "request": {
+        "method": "POST",
+        "path": "/invoke",
+        "body": "{\"action\": \"graphics.row.toggle\", \"args\": [\"nope\"]}"
+      },
+      "surfaceReply": {
+        "ok": false,
+        "error": "Playlist row 'nope' does not exist."
+      },
+      "expect": {
+        "status": 422,
+        "body": {
+          "ok": false,
+          "error": "Playlist row 'nope' does not exist."
+        },
+        "invocations": [
+          {
+            "action": "graphics.row.toggle",
+            "args": [
+            "nope",
+            null
+          ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "graphics-row-update-clean-row-succeeds",
+      "hosts": [
+        "windows"
+      ],
+      "request": {
+        "method": "POST",
+        "path": "/invoke",
+        "body": "{\"action\": \"graphics.row.update\", \"args\": [\"title\"]}"
+      },
+      "expect": {
+        "status": 200,
+        "body": {
+          "ok": true
+        },
+        "invocations": [
+          {
+            "action": "graphics.row.update",
+            "args": [
+              "title"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "graphics-data-publish-passes-row",
+      "hosts": [
+        "windows"
+      ],
+      "request": {
+        "method": "POST",
+        "path": "/invoke",
+        "body": "{\"action\": \"graphics.data.publish\", \"args\": [\"standings\"]}"
+      },
+      "expect": {
+        "status": 200,
+        "body": {
+          "ok": true
+        },
+        "invocations": [
+          {
+            "action": "graphics.data.publish",
+            "args": [
+              "standings"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "graphics-layout-cancel-takes-no-args",
+      "hosts": [
+        "windows"
+      ],
+      "request": {
+        "method": "POST",
+        "path": "/invoke",
+        "body": "{\"action\": \"graphics.layout.cancel\"}"
+      },
+      "expect": {
+        "status": 200,
+        "body": {
+          "ok": true
+        },
+        "invocations": [
+          {
+            "action": "graphics.layout.cancel",
+            "args": []
+          }
+        ]
+      }
+    },
+    {
+      "name": "graphics-playlist-slot-set-unknown-slot-refused",
+      "hosts": [
+        "windows"
+      ],
+      "request": {
+        "method": "POST",
+        "path": "/invoke",
+        "body": "{\"action\": \"graphics.playlist.slot.set\", \"args\": [\"guest\", \"middle\"]}"
+      },
+      "surfaceReply": {
+        "ok": false,
+        "error": "slot must be blank or one of: lower-third, corner-tl, corner-tr, corner-bl, corner-br, scoreboard, ticker, clock, full-screen, free."
+      },
+      "expect": {
+        "status": 422,
+        "body": {
+          "ok": false,
+          "error": "slot must be blank or one of: lower-third, corner-tl, corner-tr, corner-bl, corner-br, scoreboard, ticker, clock, full-screen, free."
+        },
+        "invocations": [
+          {
+            "action": "graphics.playlist.slot.set",
+            "args": [
+              "guest",
+              "middle",
+              null
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "graphics-playlist-slot-set-valid-slot-succeeds",
+      "hosts": [
+        "windows"
+      ],
+      "request": {
+        "method": "POST",
+        "path": "/invoke",
+        "body": "{\"action\": \"graphics.playlist.slot.set\", \"args\": [\"title\", \"lower-third\", true]}"
+      },
+      "expect": {
+        "status": 200,
+        "body": {
+          "ok": true
+        },
+        "invocations": [
+          {
+            "action": "graphics.playlist.slot.set",
+            "args": [
+              "title",
+              "lower-third",
+              true
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "graphics-playlist-ties-set-unknown-scene-refused",
+      "hosts": [
+        "windows"
+      ],
+      "request": {
+        "method": "POST",
+        "path": "/invoke",
+        "body": "{\"action\": \"graphics.playlist.ties.set\", \"args\": [\"title\", \"only\", \"nowhere\"]}"
+      },
+      "surfaceReply": {
+        "ok": false,
+        "error": "scene 'nowhere' is not in this show."
+      },
+      "expect": {
+        "status": 422,
+        "body": {
+          "ok": false,
+          "error": "scene 'nowhere' is not in this show."
+        },
+        "invocations": [
+          {
+            "action": "graphics.playlist.ties.set",
+            "args": [
+              "title",
+              "only",
+              "nowhere"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "graphics-playlist-ties-set-only-on-guest-row-refused",
+      "hosts": [
+        "windows"
+      ],
+      "request": {
+        "method": "POST",
+        "path": "/invoke",
+        "body": "{\"action\": \"graphics.playlist.ties.set\", \"args\": [\"guest\", \"only\", \"interview\"]}"
+      },
+      "surfaceReply": {
+        "ok": false,
+        "error": "Guest name shows more than one graphic; use All except."
+      },
+      "expect": {
+        "status": 422,
+        "body": {
+          "ok": false,
+          "error": "Guest name shows more than one graphic; use All except."
+        },
+        "invocations": [
+          {
+            "action": "graphics.playlist.ties.set",
+            "args": [
+              "guest",
+              "only",
+              "interview"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "graphics-playlist-ties-set-valid-set-succeeds",
+      "hosts": [
+        "windows"
+      ],
+      "request": {
+        "method": "POST",
+        "path": "/invoke",
+        "body": "{\"action\": \"graphics.playlist.ties.set\", \"args\": [\"title\", \"only\", \"interview,panel\"]}"
+      },
+      "expect": {
+        "status": 200,
+        "body": {
+          "ok": true
+        },
+        "invocations": [
+          {
+            "action": "graphics.playlist.ties.set",
+            "args": [
+              "title",
+              "only",
+              "interview,panel"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "graphics-show-export-relative-path-refused",
+      "hosts": [
+        "windows"
+      ],
+      "request": {
+        "method": "POST",
+        "path": "/invoke",
+        "body": "{\"action\": \"graphics.show.export\", \"args\": [\"..\\\\x.cvpgraphics\"]}"
+      },
+      "surfaceReply": {
+        "ok": false,
+        "error": "fileName must be a plain file name (no folders, no ..) of at most 100 characters."
+      },
+      "expect": {
+        "status": 422,
+        "body": {
+          "ok": false,
+          "error": "fileName must be a plain file name (no folders, no ..) of at most 100 characters."
+        },
+        "invocations": [
+          {
+            "action": "graphics.show.export",
+            "args": [
+              "..\\x.cvpgraphics",
+              null,
+              null,
+              null
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "graphics-show-import-missing-file-refused",
+      "hosts": [
+        "windows"
+      ],
+      "request": {
+        "method": "POST",
+        "path": "/invoke",
+        "body": "{\"action\": \"graphics.show.import\", \"args\": [\"missing.cvpgraphics\"]}"
+      },
+      "surfaceReply": {
+        "ok": false,
+        "error": "That file does not exist."
+      },
+      "expect": {
+        "status": 422,
+        "body": {
+          "ok": false,
+          "error": "That file does not exist."
+        },
+        "invocations": [
+          {
+            "action": "graphics.show.import",
+            "args": [
+              "missing.cvpgraphics",
+              null,
+              null,
+              null
+            ]
+          }
+        ]
       }
     }
   ],

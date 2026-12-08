@@ -42,9 +42,20 @@ BGRA frame, about 8.3 MB) -> `std::bad_alloc` -> no handler on that thread -> `t
   under 1 GB, with a 512 MB margin to leave a level. Snapshot node `systemMemory {measured,
   level, commitAvailableMb, commitLimitMb}` (published unconditionally) and one
   `[system-memory] low|critical|ok: N MB of M MB ...` line per transition.
-  **Not wired to any operator surface yet**, and a job-object cap is NOT reflected in the
-  sample, so the capped runs above could not exercise it; it read `ok` at 103 GB available on
-  the live app.
+  A job-object cap is not reflected in this sample, so the capped runs above read `ok`
+  at 103 GB available on the live app.
+- **Windows Program buffer startup recovers.** If D3D11 cannot initialize the buffer,
+  the compositor releases the partial resources and retries after two seconds. A failed
+  attempt logs `[program-buffer-failure] stage=initialize` with the step, generation, slot
+  (when applicable) and HRESULT. Each scheduled attempt logs `[program-buffer-retry]`.
+  While the fault is active, `programBuffer.initializationFailure` is `out-of-memory`
+  or `initialize-failed`. The former uses the allocation result, device-removal
+  reason or a fresh low-commit sample on failure. Studio's Program health shows
+  the warning, and Diagnostics gives the reason. A successful allocation removes
+  the fault and logs `[program-buffer-recovered]`. Program and pending graphics
+  preparation then resume. On a resize or retry, readers can finish existing
+  leases while the render owner rebuilds the buffer. Stop clears the startup fault.
+  The system-memory snapshot on its own remains diagnostic.
 - **The FFmpeg clip reader recycles its frame buffers** (`MediaFrameRecycler`): a retired
   frame is reused only when the reader is its sole owner, so a frame the compositor still
   holds is never overwritten. It used to allocate 8.3 MB per frame.

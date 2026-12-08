@@ -43,4 +43,15 @@ public sealed class ShowEngineLogTests : IDisposable
     {
         try { Directory.Delete(_dir, recursive: true); } catch { /* best effort */ }
     }
+
+    // Fix round 3: COREVIDEO_APP_DATA_DIR follows the CoreVideoAppData rule here too: absolute, else refused; blank is not "unset".
+    [Fact]
+    public void TheAppFolderOverrideMustBeAbsolute()
+    {
+        var absolute = Path.Combine(Path.GetTempPath(), "drill-app");
+        Assert.Equal(absolute, ShowEngineLog.AppFolder(absolute));
+        Assert.EndsWith("CoreVideoPro", ShowEngineLog.AppFolder(null));
+        Assert.Throws<InvalidOperationException>(() => ShowEngineLog.AppFolder("   "));
+        Assert.Throws<InvalidOperationException>(() => ShowEngineLog.AppFolder("relative-folder"));
+    }
 }

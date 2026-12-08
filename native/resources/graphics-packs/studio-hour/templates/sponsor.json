@@ -1,0 +1,227 @@
+{
+ "schemaVersion": 1,
+ "templateId": "studio-hour-sponsor",
+ "templateVersion": 1,
+ "name": "Studio Hour sponsor card",
+ "family": "lower-third",
+ "canvas": {
+  "width": 1920,
+  "height": 1080
+ },
+ "bounds": {
+  "width": 612,
+  "height": 191
+ },
+ "brandTokens": [
+  "brand.accent",
+  "brand.onSecondary",
+  "brand.primary",
+  "brand.secondary"
+ ],
+ "fields": [
+  {
+   "id": "label",
+   "type": "string",
+   "default": "Brought to you by",
+   "bindable": true,
+   "maxLength": 64
+  },
+  {
+   "id": "sponsor",
+   "type": "string",
+   "default": "Northwind Audio",
+   "bindable": true,
+   "maxLength": 64,
+   "required": true
+  }
+ ],
+ "layers": [
+  {
+   "id": "card",
+   "type": "rect",
+   "x": 36,
+   "y": 36,
+   "width": 540,
+   "height": 119,
+   "fill": {
+    "token": "brand.secondary"
+   },
+   "cornerRadius": 15,
+   "opacity": 0.96,
+   "shadow": {
+    "color": "#00000059",
+    "dx": 0,
+    "dy": 8,
+    "blur": 15
+   },
+   "fixed": true
+  },
+  {
+   "id": "mark",
+   "type": "rect",
+   "x": 70,
+   "y": 57,
+   "width": 77,
+   "height": 77,
+   "fill": {
+    "token": "brand.primary"
+   },
+   "cornerRadius": 17
+  },
+  {
+   "id": "wave-0",
+   "type": "rect",
+   "x": 83,
+   "y": 93,
+   "width": 6,
+   "height": 5,
+   "fill": {
+    "token": "brand.accent"
+   }
+  },
+  {
+   "id": "wave-1",
+   "type": "line",
+   "x": 89.2,
+   "y": 80.03999999999999,
+   "width": 5.76,
+   "height": 15.36,
+   "diagonal": "up",
+   "stroke": {
+    "token": "brand.accent"
+   },
+   "strokeWidth": 5
+  },
+  {
+   "id": "wave-2",
+   "type": "line",
+   "x": 94.96000000000001,
+   "y": 80.03999999999999,
+   "width": 7.68,
+   "height": 30.72,
+   "diagonal": "down",
+   "stroke": {
+    "token": "brand.accent"
+   },
+   "strokeWidth": 5
+  },
+  {
+   "id": "wave-3",
+   "type": "line",
+   "x": 102.64,
+   "y": 87.72,
+   "width": 7.68,
+   "height": 23.04,
+   "diagonal": "up",
+   "stroke": {
+    "token": "brand.accent"
+   },
+   "strokeWidth": 5
+  },
+  {
+   "id": "wave-4",
+   "type": "line",
+   "x": 110.32,
+   "y": 87.72,
+   "width": 5.76,
+   "height": 15.36,
+   "diagonal": "down",
+   "stroke": {
+    "token": "brand.accent"
+   },
+   "strokeWidth": 5
+  },
+  {
+   "id": "wave-5",
+   "type": "line",
+   "x": 116.08,
+   "y": 95.4,
+   "width": 5.76,
+   "height": 7.68,
+   "diagonal": "up",
+   "stroke": {
+    "token": "brand.accent"
+   },
+   "strokeWidth": 5
+  },
+  {
+   "id": "wave-6",
+   "type": "rect",
+   "x": 122,
+   "y": 93,
+   "width": 11,
+   "height": 5,
+   "fill": {
+    "token": "brand.accent"
+   }
+  },
+  {
+   "id": "label-text",
+   "type": "text",
+   "x": 172,
+   "y": 53,
+   "width": 370,
+   "height": 32,
+   "text": {
+    "field": "label"
+   },
+   "font": "Barlow Condensed",
+   "fontSize": 32,
+   "fontWeight": 700,
+   "lineHeight": 1.2,
+   "color": {
+    "token": "brand.onSecondary"
+   },
+   "align": "left",
+   "maxLines": 1,
+   "overflow": "ellipsis",
+   "opacity": 0.68,
+   "textTransform": "uppercase",
+   "letterSpacing": 0.1
+  },
+  {
+   "id": "sponsor-text",
+   "type": "text",
+   "x": 172,
+   "y": 84,
+   "width": 370,
+   "height": 54,
+   "text": {
+    "field": "sponsor"
+   },
+   "font": "Barlow Condensed",
+   "fontSize": 52,
+   "fontWeight": 700,
+   "lineHeight": 1.0,
+   "color": {
+    "token": "brand.onSecondary"
+   },
+   "align": "left",
+   "maxLines": 1,
+   "overflow": "ellipsis"
+  }
+ ],
+ "animations": {
+  "in": {
+   "type": "slide",
+   "direction": "right",
+   "durationMs": 400,
+   "easing": "ease-out"
+  },
+  "out": {
+   "type": "fade",
+   "durationMs": 200,
+   "easing": "ease-in"
+  }
+ },
+ "defaultPlacement": {
+  "anchor": "lower-right",
+  "x": -33,
+  "y": -146,
+  "scale": 1
+ },
+ "metadata": {
+  "pack": "studio-hour",
+  "generator": "scripts/graphics/generate-style-packs.py"
+ }
+}

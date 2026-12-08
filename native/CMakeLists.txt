@@ -1,6 +1,28 @@
 ﻿cmake_minimum_required(VERSION 3.20)
 
+# The minimum macOS of every binary this project builds (media core, plugin
+# host, child guard, Zoom engine, tests): the one number in
+# scripts/macos-min-version.sh, which scripts/tests/test-macos-min-version.sh
+# pins this line to and scripts/check-macos-minos.sh reads back out of each
+# built Mach-O. Without it the target defaults to the SDK (26.5 measured on the
+# installed 1.0.0), so every native binary refused to load below the newest
+# macOS while the app claimed an older one. It must be set before project().
+# CMAKE_HOST_APPLE, not APPLE: CMake documents APPLE as set by project() (4.4
+# happens to define it earlier; nothing here relies on that). A CACHE
+# value, so a -DCMAKE_OSX_DEPLOYMENT_TARGET on the command line still wins.
+# Windows and Linux hosts never enter this block.
+if(CMAKE_HOST_APPLE)
+  set(CMAKE_OSX_DEPLOYMENT_TARGET "14.2" CACHE STRING "Minimum macOS (scripts/macos-min-version.sh)")
+endif()
+
 project(CoreVideoNativeMediaCore LANGUAGES CXX)
+
+if(WIN32)
+  set(multicam_xsl "${CMAKE_CURRENT_SOURCE_DIR}/resources/iso-multicam.xsl")
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${multicam_xsl}")
+  file(READ "${multicam_xsl}" CVP_MULTICAM_XSL)
+  configure_file(src/modules/RecordingMulticamTimeline.h.in generated/RecordingMulticamTimeline.h @ONLY)
+endif()
 
 # Keep the owner-supplied RGBA PNG byte-for-byte and embed it in the core.
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/assets/OH_New_Framer.png")
@@ -70,6 +92,19 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
 endif()
 
 option(COREVIDEO_STUB "Build portable stub media-core modules" ON)
+# The shipped (signed, released) macOS core. Set ONLY by scripts/release-macos.sh. Under it a core runs
+# helpers only from its own bundle and loads libndi only from a root-locked install
+# (src/modules/ShippedBuildPolicy.h). OFF: developer, CI and Windows builds are unchanged.
+option(COREVIDEO_SHIPPED_BUILD "Shipped macOS core: trust only bundle helpers and root-locked libraries" OFF)
+if(COREVIDEO_SHIPPED_BUILD)
+  add_compile_definitions(COREVIDEO_SHIPPED_BUILD=1)
+endif()
+# The product version the core reports (core/BuildPolicy.h): package.json unless the release passes its own.
+if(NOT COREVIDEO_PRODUCT_VERSION)
+  file(READ "${CMAKE_CURRENT_SOURCE_DIR}/../package.json" COREVIDEO_PACKAGE_JSON)
+  string(JSON COREVIDEO_PRODUCT_VERSION GET "${COREVIDEO_PACKAGE_JSON}" version)
+endif()
+add_compile_definitions(COREVIDEO_PRODUCT_VERSION="${COREVIDEO_PRODUCT_VERSION}")
 option(COREVIDEO_ENABLE_DEV_ADAPTERS "Build SDK/GPU/hardware adapters that require a dev machine" OFF)
 option(COREVIDEO_WITH_ZOOM "Build the Zoom Meeting SDK capture adapter. Requires COREVIDEO_ENABLE_DEV_ADAPTERS and a local Windows SDK root." OFF)
 option(COREVIDEO_WITH_D3D11 "Build the Windows D3D11 GPU compositor adapter. Requires COREVIDEO_ENABLE_DEV_ADAPTERS." OFF)
@@ -123,10 +158,16 @@ endif()
 add_library(corevideo_native
   src/core/BoundedAsyncLog.cpp
   src/core/DeliveryTrace.cpp
+  src/core/ProgramBufferSchedule.cpp
   src/core/LockHoldGuardrail.cpp
   src/graphics/GraphicsInstances.cpp
+  src/graphics/GraphicsInstancesSceneTies.cpp
+  src/graphics/GraphicsInstancesTileNames.cpp
+  src/graphics/GraphicsInstanceThumbnails.cpp
   src/graphics/GraphicsTemplate.cpp
   src/graphics/GraphicsTemplateRegistry.cpp
+  src/graphics/GraphicsPack.cpp
+  src/graphics/GraphicsFontsDirectWrite.cpp
   src/graphics/GraphicsAssets.cpp
   src/graphics/GraphicsCuratedTemplates.cpp
   src/graphics/GraphicsTemplateDraft.cpp
@@ -148,6 +189,7 @@ add_library(corevideo_native
   src/modules/OutputDestinationSupervisor.cpp
   src/modules/BrowserSourceHostAdapter.cpp
   src/compositor/CompositorOverlayRaster.cpp
+  src/compositor/D3D11BackdropBlur.cpp
   src/modules/D3D11CompositorAdapter.cpp
   src/modules/EncoderCapacityProbe.cpp
   src/modules/MediaFoundationGpuVideoEncoder.cpp
@@ -187,6 +229,7 @@ add_library(corevideo_native
   src/modules/ZoomEngineClient.cpp
   src/modules/ZoomCommsRelay.cpp
   src/modules/ZoomEngineProcess.cpp
+  src/modules/HelperSignature.cpp
   src/modules/ZoomEngineRuntime.cpp
   src/modules/ZoomEngineState.cpp
   src/modules/ZoomMeetingSdkAdapter.cpp
@@ -203,18 +246,22 @@ add_library(corevideo_native
 if(APPLE)
   target_sources(corevideo_native PRIVATE
     src/compositor/MetalCompositorAdapter.mm
+    src/compositor/MetalBackdropBlur.mm
     src/compositor/CoreTextOverlayRaster.mm
     src/compositor/MetalPixelBufferTextures.mm
     src/compositor/MetalGradePreview.mm
+    src/compositor/MetalProgramBuffer.mm
     src/modules/AVFoundationEncoderAdapter.mm
     src/modules/AVFoundationMediaDecoderAdapter.mm
     src/modules/AvfCaptureDeviceAdapter.mm
     src/modules/SckScreenCaptureAdapter.mm)
   set_source_files_properties(
     src/compositor/MetalCompositorAdapter.mm
+    src/compositor/MetalBackdropBlur.mm
     src/compositor/CoreTextOverlayRaster.mm
     src/compositor/MetalPixelBufferTextures.mm
     src/compositor/MetalGradePreview.mm
+    src/compositor/MetalProgramBuffer.mm
     src/modules/AVFoundationEncoderAdapter.mm
     src/modules/AVFoundationMediaDecoderAdapter.mm
     src/modules/AvfCaptureDeviceAdapter.mm
@@ -222,6 +269,8 @@ if(APPLE)
     PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
   # Core Text font resolution + measurement for native graphics (plain C++).
   target_sources(corevideo_native PRIVATE src/graphics/GraphicsTextCoreText.cpp)
+  # Program-buffer delivery waiter: time-constraint policy + mach_wait_until (plain C++).
+  target_sources(corevideo_native PRIVATE src/core/MachDeliveryWaiter.cpp)
   # Bundled graphics fonts (Selawik for Segoe UI; native/resources/graphics-fonts/
   # SOURCE.md) ride beside every macOS build's executables in GraphicsFonts/,
   # exactly where the .app keeps them beside the core
@@ -238,6 +287,24 @@ if(APPLE)
 endif()
 
 target_include_directories(corevideo_native PUBLIC src)
+
+# Built-in graphics style packs (graphics styles 6.2, docs/reference/graphics-packs.md)
+# ride beside every build's executables in packs/, where the core looks for them
+# (GraphicsPack.cpp graphicsPacksDirectory) and where the Windows install and the
+# .app keep them. Copied at configure; CONFIGURE_DEPENDS re-runs it on a change.
+file(GLOB_RECURSE COREVIDEO_GRAPHICS_PACK_FILES CONFIGURE_DEPENDS
+  "${CMAKE_CURRENT_SOURCE_DIR}/resources/graphics-packs/*")
+if(COREVIDEO_GRAPHICS_PACK_FILES)
+  file(REMOVE_RECURSE "${CMAKE_BINARY_DIR}/packs")
+  file(COPY "${CMAKE_CURRENT_SOURCE_DIR}/resources/graphics-packs/" DESTINATION "${CMAKE_BINARY_DIR}/packs")
+endif()
+# Phase 4 O5: ProgramAacEncoder.cpp (built in every configuration) uses
+# AudioToolbox on Apple for the shared stream AAC.
+if(APPLE)
+  target_link_libraries(corevideo_native PUBLIC "-framework AudioToolbox" "-framework CoreFoundation")
+  # HelperSignature.cpp: a shipped core verifies each helper's code signature (Security.framework).
+  target_link_libraries(corevideo_native PUBLIC "-framework Security")
+endif()
 target_include_directories(corevideo_native PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_include_directories(corevideo_native PRIVATE zoom-engine/shared)
 target_include_directories(corevideo_native PUBLIC plugin-host)
@@ -407,7 +474,7 @@ if(COREVIDEO_WITH_MF_ENCODER)
   endif()
 
   # ISO conformance uses a D3D11 compute filter even without the compositor.
-  target_link_libraries(corevideo_native PUBLIC mfplat mf mfreadwrite mfuuid wmcodecdspuuid ole32 windowscodecs dxgi d3d11 d3dcompiler)
+  target_link_libraries(corevideo_native PUBLIC mfplat mf mfreadwrite mfuuid wmcodecdspuuid ole32 windowsapp windowscodecs dxgi d3d11 d3dcompiler)
 endif()
 
 if(COREVIDEO_WITH_UVC)
@@ -599,6 +666,16 @@ if(COREVIDEO_WITH_RTMP_OUTPUT)
   if(UNIX AND NOT APPLE)
     target_link_libraries(corevideo_native PUBLIC dl)
   endif()
+  # Phase 4 O4a: the VideoToolbox GPU-direct encoder behind GpuVideoEncoder
+  # (the macOS twin of MediaFoundationGpuVideoEncoder).
+  if(APPLE AND NOT COREVIDEO_STUB)
+    target_sources(corevideo_native PRIVATE src/modules/VideoToolboxGpuVideoEncoder.mm)
+    set_source_files_properties(src/modules/VideoToolboxGpuVideoEncoder.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+    target_compile_definitions(corevideo_native PUBLIC COREVIDEO_HAS_VT_GPU_ENCODER=1)
+    target_link_libraries(corevideo_native PUBLIC
+      "-framework VideoToolbox" "-framework CoreMedia" "-framework CoreVideo" "-framework IOSurface"
+      "-framework Foundation")
+  endif()
 endif()
 
 if(COREVIDEO_WITH_NDI_OUTPUT)
@@ -706,7 +783,12 @@ target_link_libraries(corevideo-native PRIVATE corevideo_native)
 # on SIGKILL of the core (modules/PosixChildProcess.h). Ships beside the core;
 # building the core always builds it.
 if(NOT WIN32)
-  add_executable(corevideo-child-guard child-guard/main.cpp)
+  # HelperSignature.cpp: PosixChildProcess.h verifies a shipped core's helpers before spawning them.
+  add_executable(corevideo-child-guard child-guard/main.cpp src/modules/HelperSignature.cpp)
+  if(APPLE)
+    target_link_libraries(corevideo-child-guard PRIVATE "-framework Security" "-framework CoreFoundation")
+  endif()
+  target_include_directories(corevideo-child-guard PRIVATE src)
   add_dependencies(corevideo-native corevideo-child-guard)
 endif()
 
@@ -817,12 +899,45 @@ if(COREVIDEO_BUILD_ZOOM_ENGINE)
     message(FATAL_ERROR "COREVIDEO_BUILD_ZOOM_ENGINE expected include/ or h/ under ZOOM_SDK_DIR=${ZOOM_SDK_DIR}")
   endif()
 
+  # The Comms mic chain (miniaudio: WASAPI capture + sidetone on Windows,
+  # the CoreAudio backend on macOS). Real engine only. The MA_NO_* macros
+  # change miniaudio's struct layouts, so they are PUBLIC: every translation
+  # unit that sees miniaudio.h must see the same.
+  add_library(corevideo_comms_audio STATIC
+    ${COREVIDEO_COMMS_DIR}/devices.cpp
+    ${COREVIDEO_COMMS_DIR}/engine.cpp
+    ${COREVIDEO_COMMS_DIR}/miniaudio_impl.cpp
+  )
+  target_include_directories(corevideo_comms_audio PUBLIC ${COREVIDEO_COMMS_DIR} zoom-engine/third_party/miniaudio)
+  target_compile_definitions(corevideo_comms_audio PUBLIC MA_NO_DECODING MA_NO_ENCODING MA_NO_GENERATION MA_NO_ENGINE MA_NO_NODE_GRAPH)
+  target_link_libraries(corevideo_comms_audio PUBLIC corevideo_comms_core)
+  if(APPLE)
+    # miniaudio's CoreAudio backend, as ZComms CMakeLists.txt links it for its
+    # macOS CI. Without these the link fails on AudioUnit /
+    # AudioObjectGetPropertyData symbols rather than at compile time.
+    target_link_libraries(corevideo_comms_audio PUBLIC
+      "-framework CoreAudio"
+      "-framework AudioToolbox"
+      "-framework CoreFoundation")
+  endif()
+
   if(APPLE)
     # The macOS Meeting SDK is a pure Objective-C framework (no C++ surface),
     # so the engine is the self-contained ObjC++ rewrite in main-macos.mm â€”
     # the Windows sources cannot compile against it. Re-forked from the
     # CoreVideo OBS plugin's mac port; see the header of main-macos.mm.
-    add_executable(corevideo-zoom-engine zoom-engine/engine/main-macos.mm)
+    add_executable(corevideo-zoom-engine
+      zoom-engine/engine/main-macos.mm
+      zoom-engine/engine/engine-comms-macos.mm
+      ${COREVIDEO_COMMS_DIR}/talkback_sdk_mac.mm
+    )
+    # The ported adapter and the comms glue refuse to compile without ARC
+    # (each has its own #error); main-macos.mm is MRC-era ObjC++ and keeps its
+    # flags.
+    set_source_files_properties(${COREVIDEO_COMMS_DIR}/talkback_sdk_mac.mm
+      zoom-engine/engine/engine-comms-macos.mm
+      PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+    target_link_libraries(corevideo-zoom-engine PRIVATE corevideo_comms_audio)
     target_include_directories(corevideo-zoom-engine PRIVATE
       zoom-engine/engine
       zoom-engine/shared
@@ -837,6 +952,9 @@ if(COREVIDEO_BUILD_ZOOM_ENGINE)
       # The engine hosts an NSApplication: the Zoom macOS SDK is an AppKit
       # client, so a bare NSRunLoop cannot service its delegate callbacks.
       "-framework AppKit"
+      # Comms: the microphone permission check before the mic chain opens
+      # (a denied grant is digital silence on macOS, not an error).
+      "-framework AVFoundation"
     )
     # BUILD_RPATH is required, not optional: the framework is linked through
     # raw -F/-framework flags, so CMake infers no build-tree rpath â€” without
@@ -859,17 +977,6 @@ if(COREVIDEO_BUILD_ZOOM_ENGINE)
       zoom-engine/engine/engine-comms.cpp
       ${COREVIDEO_COMMS_DIR}/talkback_sdk_win.cpp
     )
-    # The Comms mic chain (miniaudio: WASAPI capture + sidetone). Real engine
-    # only. The MA_NO_* macros change miniaudio's struct layouts, so they are
-    # PUBLIC: every translation unit that sees miniaudio.h must see the same.
-    add_library(corevideo_comms_audio STATIC
-      ${COREVIDEO_COMMS_DIR}/devices.cpp
-      ${COREVIDEO_COMMS_DIR}/engine.cpp
-      ${COREVIDEO_COMMS_DIR}/miniaudio_impl.cpp
-    )
-    target_include_directories(corevideo_comms_audio PUBLIC ${COREVIDEO_COMMS_DIR} zoom-engine/third_party/miniaudio)
-    target_compile_definitions(corevideo_comms_audio PUBLIC MA_NO_DECODING MA_NO_ENCODING MA_NO_GENERATION MA_NO_ENGINE MA_NO_NODE_GRAPH)
-    target_link_libraries(corevideo_comms_audio PUBLIC corevideo_comms_core)
     target_link_libraries(corevideo-zoom-engine PRIVATE corevideo_comms_audio)
     # The ported comms headers call std::min/std::max after <windows.h>; Edge
     # builds with NOMINMAX globally. Scoped to the comms translation units so
@@ -924,8 +1031,14 @@ if(BUILD_TESTING)
   add_executable(corevideo-native-tests
     tests/TestMain.cpp
     tests/GraphicsPreparationCacheTest.cpp
-    tests/GraphicsInstancesTest.cpp tests/GraphicsAutomationTest.cpp
+    tests/ColourSampleTest.cpp
+    tests/GraphicsInstancesTest.cpp tests/GraphicsSlotsTest.cpp tests/GraphicsSceneTiesTest.cpp tests/GraphicsTileNamesTest.cpp tests/GraphicsAutomationTest.cpp tests/GraphicsInstanceThumbnailsTest.cpp
     tests/GraphicsTemplateTest.cpp
+    tests/GraphicsStylePrimitivesTest.cpp
+    tests/GraphicsPackTest.cpp tests/GraphicsPackFontsD3D11Test.cpp tests/GraphicsBuiltInPacksTest.cpp
+    tests/GraphicsStylePacksTest.cpp
+    tests/GraphicsRasterParity.cpp tests/GraphicsRasterParityTest.cpp
+    tests/OverlayRasterFrontHalfTest.cpp
     tests/GraphicsMotionTest.cpp
     tests/GraphicsDesignSeedsTest.cpp
     tests/GraphicsEditorShapesTest.cpp
@@ -990,16 +1103,20 @@ if(BUILD_TESTING)
     tests/SourceAudioIngressTest.cpp
     tests/ZoomRangeExcursionProbeTest.cpp
     tests/I420ContentRangeTrackerTest.cpp
+    tests/I420EvenFrameTest.cpp
     tests/MediaTransportPolicyTest.cpp
     tests/CompositorFramingTest.cpp
     tests/ContractParityTest.cpp
     tests/RouteSourcePolicyTest.cpp
+    tests/ScreenShareHoldTest.cpp
     tests/SpeakerFloorTest.cpp
     tests/SourceRegistryTest.cpp
     tests/SourceRegistryComposedTest.cpp
     tests/EmptyRouteBlankTest.cpp
+    tests/AudioBedDrawsNothingTest.cpp
     tests/OutputLifecyclePolicyTest.cpp
     tests/MonitorShedPolicyTest.cpp
+    tests/ProgramPublishCoalescingTest.cpp
     tests/AvSyncClapProbeTest.cpp
     tests/MonitorLatencyPolicyTest.cpp
     tests/BitstreamQueueOverflowTest.cpp
@@ -1016,10 +1133,16 @@ if(BUILD_TESTING)
     tests/SourceGradeIdentityTest.cpp
     tests/IsolatedMonitorPixelTest.cpp
     tests/D3D11CompositorTest.cpp
+    tests/D3D11BackdropBlurTest.cpp
+    tests/GraphicsBackdropTest.cpp
+    tests/D3D11GraphicsReferenceTest.cpp
+    tests/D2DCurveFlatteningTest.cpp
     tests/DirectorTest.cpp
     tests/EngineIpcShmNameTest.cpp
     tests/EngineCommandTest.cpp
     tests/MetalCompositorTest.cpp
+    tests/MetalGraphicsBoundsTest.cpp
+    tests/MetalTilesPixelTest.cpp
     tests/GraphicsFontResolverTest.cpp
     tests/GraphicsTextMeasureTest.cpp
     tests/MetalSourceGradePixelTest.cpp
@@ -1033,6 +1156,7 @@ if(BUILD_TESTING)
     tests/SubscriptionEvidenceLinesTest.cpp
     tests/RenderedPreviewSourcesTest.cpp
     tests/SourceSheetPlanTest.cpp
+    tests/GraphicsKeyPreviewTest.cpp
     tests/AvfProgramTailTest.cpp
     tests/EncoderRecordingSessionTest.cpp
     tests/JsonRpcServerTest.cpp
@@ -1048,6 +1172,8 @@ if(BUILD_TESTING)
     tests/ProgramAudioDelayTest.cpp
     tests/GuestAvSyncTest.cpp
     tests/ProgramPlayoutTimelineTest.cpp
+    tests/ProgramBufferScheduleTest.cpp
+    tests/ProgramDeliveryClockTest.cpp
     tests/TilesDecorationTest.cpp
     tests/D3DProgramBufferTest.cpp
     tests/D3DDecoupledExportTest.cpp
@@ -1065,11 +1191,13 @@ if(BUILD_TESTING)
     tests/NdiReceiveFramePolicyTest.cpp
     tests/NdiReceiveCaptureIntegrationTest.cpp
     tests/NdiSourceNameTest.cpp
+    tests/NdiRuntimeCandidatesTest.cpp
     tests/RtmpCompatibilityTest.cpp
     tests/EncoderPolicyTest.cpp
     tests/IsoEncoderPlacementTest.cpp
     tests/IsoEncoderAdmissionTest.cpp
     tests/RtmpFfmpegArgsTest.cpp
+    tests/HlsTlsPolicyTest.cpp
     tests/ProgramAacEncoderTest.cpp
     tests/ProgramStreamClockTest.cpp
     tests/StreamAudioAlignmentPolicyTest.cpp
@@ -1101,10 +1229,16 @@ if(BUILD_TESTING)
     tests/ZoomEngineStateTest.cpp
   )
   target_link_libraries(corevideo-native-tests PRIVATE corevideo_native corevideo_comms_core)
+  if(APPLE AND COREVIDEO_WITH_RTMP_OUTPUT AND NOT COREVIDEO_STUB)
+    # Phase 4 O4a: VideoToolbox encoder round trips (encode, then decode with VTDecompressionSession).
+    target_sources(corevideo-native-tests PRIVATE tests/VideoToolboxGpuVideoEncoderTest.mm)
+    set_source_files_properties(tests/VideoToolboxGpuVideoEncoderTest.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+  endif()
   if(COREVIDEO_WITH_AVF_ENCODER AND NOT COREVIDEO_STUB)  # frameworks are only linked in the non-stub config
     # AVAssetReader decode helper for the Mac ISO recording pixel tests.
-    target_sources(corevideo-native-tests PRIVATE tests/AvfMp4Decode.mm)
-    set_source_files_properties(tests/AvfMp4Decode.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+    target_sources(corevideo-native-tests PRIVATE tests/AvfMp4Decode.mm tests/AvfRecorderSessionReleaseTest.mm)
+    set_source_files_properties(tests/AvfMp4Decode.mm tests/AvfRecorderSessionReleaseTest.mm
+      PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
   endif()
   if(COREVIDEO_WITH_METAL AND NOT COREVIDEO_STUB)
     # CoreTextOverlayRaster full-resolution pixel tests (ObjC++: they read the
@@ -1112,9 +1246,33 @@ if(BUILD_TESTING)
     # with a malloc pass-through that counts only on a thread that arms it.
     target_sources(corevideo-native-tests PRIVATE tests/MetalOverlayRasterTest.mm)
     set_source_files_properties(tests/MetalOverlayRasterTest.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+    # MetalProgramBuffer (macOS Program buffer S3): real-device slots, GPU-completion
+    # readiness and scheduled delivery (ObjC++: the API takes id<MTLDevice>).
+    target_sources(corevideo-native-tests PRIVATE tests/MetalProgramBufferTest.mm)
+    set_source_files_properties(tests/MetalProgramBufferTest.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+    # The Metal compositor wired to it behind COREVIDEO_MAC_PROGRAM_BUFFER=1 (S3, part 2).
+    target_sources(corevideo-native-tests PRIVATE tests/MetalProgramBufferAdapterTest.mm)
+    set_source_files_properties(tests/MetalProgramBufferAdapterTest.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+    # Stage 2 adapter tests (QA Program counter, then the per-output work).
+    target_sources(corevideo-native-tests PRIVATE tests/MetalProgramBufferOutputsTest.mm)
+    set_source_files_properties(tests/MetalProgramBufferOutputsTest.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+    # Overlay raster contract (spec 7.1): the shared OverlayRasterContractCases.h on Metal.
+    target_sources(corevideo-native-tests PRIVATE tests/MetalOverlayRasterContractTest.mm)
+    set_source_files_properties(tests/MetalOverlayRasterContractTest.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+    # Graphics raster parity (spec 7.3, G4): the verbatim-sample PNG container,
+    # Mac goldens and the judgement against the Windows reference.
+    target_sources(corevideo-native-tests PRIVATE tests/GraphicsParityImageApple.mm tests/MetalGraphicsParityTest.mm)
+    set_source_files_properties(tests/GraphicsParityImageApple.mm tests/MetalGraphicsParityTest.mm
+      PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+    # P9 true backdrop blur: the Metal pass against the shared CPU reference.
+    target_sources(corevideo-native-tests PRIVATE tests/MetalBackdropBlurTest.mm)
+    set_source_files_properties(tests/MetalBackdropBlurTest.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
     # Zero-copy IOSurface media frames into the Metal compositor (N4).
-    target_sources(corevideo-native-tests PRIVATE tests/MetalZeroCopyTest.mm)
-    set_source_files_properties(tests/MetalZeroCopyTest.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+    # Task 9b source upload ring: the ownership rule (pure) and the Metal ring.
+    target_sources(corevideo-native-tests PRIVATE tests/SourceUploadRingTest.cpp tests/MetalSourceRingTest.cpp)
+    target_sources(corevideo-native-tests PRIVATE tests/MetalZeroCopyTest.mm tests/MetalEncoderExportTest.mm)
+    set_source_files_properties(tests/MetalZeroCopyTest.mm tests/MetalEncoderExportTest.mm
+      PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
   endif()
   if(COREVIDEO_WITH_AVF_MEDIA_DECODER AND NOT COREVIDEO_STUB)
     # Real AVFoundation decode against fixtures written at test time.
@@ -1127,6 +1285,8 @@ if(BUILD_TESTING)
   # the ported pieces (tests/comms/test_util.h maps ZC_CHECK onto the shim).
   target_sources(corevideo-native-tests PRIVATE
     tests/CommsRelayTest.cpp tests/CommsCoreTest.cpp tests/CommsProtocolTest.cpp tests/MicGuardTest.cpp
+    tests/EngineCommsPolicyTest.cpp tests/MainQueueTalkbackSdkTest.cpp tests/EngineLineRouteTest.cpp
+    tests/EngineQuitPlanTest.cpp
     tests/comms/ZCommsPortedTest.cpp tests/comms/test_talkback_channels.cpp tests/comms/test_talkback_eligibility.cpp
     tests/comms/test_room_plan.cpp tests/comms/test_reach.cpp tests/comms/test_duck_plan.cpp
     tests/comms/test_envelope.cpp tests/comms/test_limiter.cpp tests/comms/test_frame_accumulator.cpp
@@ -1174,15 +1334,32 @@ if(BUILD_TESTING)
   # POSIX-only ffmpeg discovery (modules/PosixExecutableLocator.h); Windows
   # resolves ffmpeg on its own unchanged path, so the test is not built there.
   if(NOT WIN32)
-    target_sources(corevideo-native-tests PRIVATE tests/PosixExecutableLocatorTest.cpp)
+    target_sources(corevideo-native-tests PRIVATE tests/PosixExecutableLocatorTest.cpp tests/ShippedBuildPolicyTest.cpp tests/ChildDescriptorTest.cpp tests/BuildPolicyTest.cpp)
     # P1: the real guard plus a probe child / stand-in core (never shipped).
-    add_executable(corevideo-posix-child-probe tests/PosixChildProbe.cpp)
+    if(APPLE)
+      target_sources(corevideo-native-tests PRIVATE tests/HelperSignatureTest.cpp)
+      # The explicit signature requirement is available only in this test guard.
+      add_executable(corevideo-child-guard-test child-guard/main.cpp src/modules/HelperSignature.cpp)
+      target_include_directories(corevideo-child-guard-test PRIVATE src)
+      target_compile_definitions(corevideo-child-guard-test PRIVATE COREVIDEO_GUARD_TEST_REQUIREMENT=1)
+      target_link_libraries(corevideo-child-guard-test PRIVATE "-framework Security" "-framework CoreFoundation")
+      target_compile_definitions(corevideo-native-tests PRIVATE
+        COREVIDEO_CHILD_GUARD_TEST_PATH="$<TARGET_FILE:corevideo-child-guard-test>")
+      add_dependencies(corevideo-native-tests corevideo-child-guard-test)
+    endif()
+    add_executable(corevideo-posix-child-probe tests/PosixChildProbe.cpp src/modules/HelperSignature.cpp)
+    if(APPLE)
+      target_link_libraries(corevideo-posix-child-probe PRIVATE "-framework Security" "-framework CoreFoundation")
+    endif()
     target_include_directories(corevideo-posix-child-probe PRIVATE src)
-    target_sources(corevideo-native-tests PRIVATE tests/PosixChildProcessTest.cpp)
+    target_sources(corevideo-native-tests PRIVATE tests/PosixChildProcessTest.cpp tests/PosixEncoderProbeTest.cpp
+      tests/BitstreamQueuePosixTest.cpp)
     target_compile_definitions(corevideo-native-tests PRIVATE
       COREVIDEO_CHILD_GUARD_PATH="$<TARGET_FILE:corevideo-child-guard>"
-      COREVIDEO_POSIX_CHILD_PROBE_PATH="$<TARGET_FILE:corevideo-posix-child-probe>")
-    add_dependencies(corevideo-native-tests corevideo-child-guard corevideo-posix-child-probe)
+      COREVIDEO_POSIX_CHILD_PROBE_PATH="$<TARGET_FILE:corevideo-posix-child-probe>"
+      COREVIDEO_NATIVE_CORE_PATH="$<TARGET_FILE:corevideo-native>"
+      COREVIDEO_EXPECTED_MINOS="${CMAKE_OSX_DEPLOYMENT_TARGET}")
+    add_dependencies(corevideo-native-tests corevideo-child-guard corevideo-posix-child-probe corevideo-native)
   endif()
   # The sink helper's process half exists only in the macOS virtual-camera build.
   if(APPLE AND COREVIDEO_WITH_MAC_VIRTUALCAM)
@@ -1202,8 +1379,11 @@ if(BUILD_TESTING)
   # target remains the CI gate; share its exact compile contract and fixtures.
   add_executable(corevideo-graphics-tests EXCLUDE_FROM_ALL
     tests/TestMain.cpp tests/GraphicsPreparationCacheTest.cpp
-    tests/GraphicsInstancesTest.cpp tests/GraphicsAutomationTest.cpp tests/GraphicsRpcPixelTest.cpp
+    tests/GraphicsInstancesTest.cpp tests/GraphicsSlotsTest.cpp tests/GraphicsSceneTiesTest.cpp tests/GraphicsTileNamesTest.cpp tests/GraphicsAutomationTest.cpp tests/GraphicsRpcPixelTest.cpp tests/GraphicsInstanceThumbnailsTest.cpp
     tests/GraphicsTemplateTest.cpp
+    tests/GraphicsStylePrimitivesTest.cpp
+    tests/GraphicsPackTest.cpp tests/GraphicsBuiltInPacksTest.cpp
+    tests/GraphicsStylePacksTest.cpp
     tests/GraphicsMotionTest.cpp
     tests/GraphicsDesignSeedsTest.cpp
     tests/GraphicsEditorShapesTest.cpp
@@ -1241,20 +1421,60 @@ if(BUILD_TESTING)
     # and the macOS CI runner's paravirtual GPU has render ticks to 123.7 ms (see
     # the mac-show-drill note in ci.yml); it failed there on #1220. The drop
     # accounting itself stays in the main ctest (VcamTapCountsASkipWhenEveryBufferIsBusy).
+    # VcamTapPreparationNeverStallsTheRenderTick compares the max wall-clock cost of
+    # the 2-4 ticks between camera enable and first delivery with the max of 30 idle
+    # ticks plus 4 ms: a cost claim, not logic, that one VM scheduling hiccup fails
+    # (7.3 ms on #1291; main 1aded61a). Its property (preparation runs once, off the
+    # render thread, and no tick waits for it) stays in the main ctest, proven with
+    # the preparation held by a hook (VcamTapPreparationRunsOffTheRenderThread).
+    # StopLatencyStaysWithinOneWaiterCap measures real stop latency (<50 ms with a
+    # 20 ms waiter cap) and failed on that runner; the stop LOGIC is proven
+    # deterministically in the main ctest (StopIsBoundedByOneWaiterReturn).
+    # AClipWhoseAudioOutlastsItsVideoPlaysToItsLastWindowWithoutAGapOnTheRealClock plays a
+    # real AVFoundation clip on the real clock: a stalled VM can underrun a
+    # window anywhere. The tail rule itself is proven deterministically in the
+    # main ctest (MediaTransports.AClipWhoseAudioDecodeFallsBehindAtItsTail...).
+    # The two RealClockDelivers... cases are the Program buffer's only end-to-end
+    # runs on the production steady waiter, real clock and real GPU timing (buffer,
+    # and adapter through makeProgramDeliveryWaiter()); the main ctest proves the
+    # rules on a manual clock. A paravirtual GPU misses real 60 Hz deadlines.
+    # The two ProgramDeliveryClock.MachWaiter... cases run the production Mach
+    # waiter on the real clock (never early across 60 periods, the time-constraint
+    # policy accepted; a latched wake cutting a 19 ms wait short); the
+    # arithmetic, the cap and the buffer's use of the waiter are main-ctest cases.
     set(COREVIDEO_REALTIME_TEST_FILTER
       "AvfCaptureArrival.EveryCameraDeliveryReachesTheIsoRecorderOver10Seconds"
       ":AvfCaptureArrival.FastCameraIsNotDecimatedToTheTickRate"
       ":AvfCaptureArrival.IsoMp4HoldsOneFramePerCameraDeliveryOver10Seconds"
+      ":AvfMediaDecoder.AClipWhoseAudioOutlastsItsVideoPlaysToItsLastWindowWithoutAGapOnTheRealClock"
       ":AvfProgramTail.SteadyStopKeepsEveryPictureAndAlignedEnds"
       ":AvfProgramTail.VideoStalledBeforeStopHoldsTheFinalPictureToTheAudioEnd"
       ":AvfProgramTail.SubThresholdVideoSkewIsStillReconciled"
       ":AvfProgramTail.SubThresholdAudioSkewIsStillPadded"
       ":AvfProgramTail.AudioStalledBeforeStopIsPaddedWithSilenceNotCut"
       ":AvfProgramTail.IsoVideoStalledBeforeStopIsHeldToItsAudioEnd"
-      ":MetalCompositor.VcamTapDeliversEveryRenderedFrame")
+      ":MetalCompositor.VcamTapDeliversEveryRenderedFrame"
+      ":MetalCompositor.VcamTapPreparationNeverStallsTheRenderTick"
+      ":MetalProgramBuffer.StopLatencyStaysWithinOneWaiterCap"
+      ":MetalProgramBuffer.RealClockDeliversOnSchedule"
+      ":MetalProgramBufferAdapter.RealClockDeliversRenderedSlotsOnSchedule"
+      ":ProgramDeliveryClock.MachWaiterNeverWakesEarlyAndReportsItsPolicy"
+      ":ProgramDeliveryClock.MachWaiterLatchedWakeCutsTheNextWaitShort")
     string(CONCAT COREVIDEO_REALTIME_TEST_FILTER ${COREVIDEO_REALTIME_TEST_FILTER})
+    # Mac raster goldens (G4) are their own ctest, LABELS golden: they pin
+    # Core Text output on the macOS they were generated on, so CI runners on
+    # another macOS build run them advisory (`-LE "realtime|golden"`), while
+    # the release ctest on the owner's Mac (plain `ctest`) blocks on them.
+    # Registered only where the goldens are compiled: TestMain fails a filter
+    # that matches nothing, so a stub Mac build must not list this entry.
+    set(COREVIDEO_GOLDEN_TEST_FILTER "GraphicsRasterGolden.*")
     add_test(NAME corevideo-native-tests COMMAND "${CMAKE_BINARY_DIR}/corevideo-native-tests"
-      "--gtest_filter=-${COREVIDEO_REALTIME_TEST_FILTER}")
+      "--gtest_filter=-${COREVIDEO_REALTIME_TEST_FILTER}:${COREVIDEO_GOLDEN_TEST_FILTER}")
+    if(COREVIDEO_WITH_METAL AND NOT COREVIDEO_STUB AND COREVIDEO_ENABLE_DEV_ADAPTERS)
+      add_test(NAME corevideo-native-tests-golden
+        COMMAND "${CMAKE_BINARY_DIR}/corevideo-native-tests" "--gtest_filter=${COREVIDEO_GOLDEN_TEST_FILTER}")
+      set_tests_properties(corevideo-native-tests-golden PROPERTIES LABELS golden TIMEOUT 600)
+    endif()
     add_test(NAME corevideo-native-tests-realtime
       COMMAND "${CMAKE_BINARY_DIR}/corevideo-native-tests"
         "--gtest_filter=${COREVIDEO_REALTIME_TEST_FILTER}")

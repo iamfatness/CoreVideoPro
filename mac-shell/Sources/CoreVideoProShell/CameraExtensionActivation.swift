@@ -294,7 +294,14 @@ final class FreshProcessCameraDeviceProbe: CameraDeviceProbing {
     private func read(within limit: TimeInterval) -> CameraDeviceStatus {
         let result: Result<String, ProbeError>
         if let path = executable() {
-            result = Self.run(path, arguments, timeout: limit)
+            switch Self.verifiedCore(path) {
+            case .failure(let refusal):
+                result = .failure(refusal)
+            case .success(let verified):
+                // The resolved, verified path, with the verified file held open across the spawn.
+                result = Self.run(verified.resolvedPath, arguments, timeout: limit)
+                verified.close()
+            }
         } else {
             result = .failure(ProbeError("no core executable to ask"))
         }
@@ -324,6 +331,26 @@ final class FreshProcessCameraDeviceProbe: CameraDeviceProbing {
         return .unreadable(why)
     }
 
+    /// The core's signature (HelperSignature.swift). Off the main thread it verifies; on it (quickRead) it
+    /// uses only a cached verdict and, on a miss, verifies in the background and reports "not checked yet".
+    static func verifiedCore(_ path: String) -> Result<HelperSignature.Verified, ProbeError> {
+        let name = "its media core (corevideo-native)"
+        let acquisition: Result<HelperSignature.Verified, HelperSignature.RefusalError>
+        if Thread.isMainThread {
+            guard let cached = HelperSignature.acquireCached(path: path, helperName: name) else {
+                DispatchQueue.global(qos: .utility).async { _ = HelperSignature.refusal(path: path, helperName: name) }
+                return .failure(ProbeError("the core's signature is still being checked"))
+            }
+            acquisition = cached
+        } else {
+            acquisition = HelperSignature.acquire(path: path, helperName: name)
+        }
+        switch acquisition {
+        case .success(let verified): return .success(verified)
+        case .failure(let error): return .failure(ProbeError(error.sentence))
+        }
+    }
+
     struct ProbeError: Error {
         let message: String
         init(_ message: String) { self.message = message }
@@ -342,6 +369,8 @@ final class FreshProcessCameraDeviceProbe: CameraDeviceProbing {
         posix_spawn_file_actions_addopen(&actions, 0, "/dev/null", O_RDONLY, 0)
         posix_spawn_file_actions_adddup2(&actions, fds[1], 1)
         posix_spawn_file_actions_addopen(&actions, 2, "/dev/null", O_WRONLY, 0)
+        // The core's working directory is "/", never the folder the app was started in.
+        posix_spawn_file_actions_addchdir_np(&actions, CoreLaunchEnvironment.helperWorkingDirectory)
         var attributes: posix_spawnattr_t?
         posix_spawnattr_init(&attributes)
         defer { posix_spawnattr_destroy(&attributes) }
@@ -350,8 +379,13 @@ final class FreshProcessCameraDeviceProbe: CameraDeviceProbing {
         var argv: [UnsafeMutablePointer<CChar>?] = ([path] + arguments).map { strdup($0) }
         argv.append(nil)
         defer { for pointer in argv { free(pointer) } }
+        // The probe runs the core, so it gets the core's environment (an allow-list in a shipped
+        // build), never this process's inherited `environ` (ShippedHelpers.swift).
+        let envp = CoreLaunchEnvironment.envp(CoreLaunchEnvironment.coreEnvironment(
+            inherited: ShellEnvironment.current, helpers: ShellPaths.resolve(), zoomPublicAppKey: nil))
+        defer { CoreLaunchEnvironment.freeEnvp(envp) }
         var pid: pid_t = 0
-        let spawned = posix_spawn(&pid, path, &actions, &attributes, argv, environ)
+        let spawned = posix_spawn(&pid, path, &actions, &attributes, argv, envp)
         close(fds[1])
         guard spawned == 0 else {
             close(fds[0])

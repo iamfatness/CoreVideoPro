@@ -60,10 +60,24 @@ final class GraphicsPlayout {
     /// The playlist rows and template pins of the loaded show document.
     var rows: () -> [GraphicsRow] = { [] }
     var pins: () -> [GraphicsTemplatePin] = { [] }
+    /// The show document, and its write (GraphicsModel.applyAndSave; returns the failure message or nil).
+    var document: () -> GraphicsDocument = { GraphicsDocument() }
+    var saveDocument: (GraphicsDocument) async -> String? = { _ in "The graphics show is unavailable." }
+    /// Every template version the show document references (eviction keeps them; GraphicsModel supplies it).
+    var references: () -> [GraphicsTemplateReference] = { [] }
     /// Clock for the cue and install budgets (tests advance it from `sleep`).
     var now: () -> Date = { Date() }
     /// Auto-out timers by instance id; the token makes a late fire a no-op.
     private(set) var autoOut: [String: (token: UUID, task: Task<Void, Never>)] = [:]
+
+    /// Shot Layouts (GraphicsPlayoutService.Layouts.cs): the prepared guarded layout, its progress, and
+    /// the running preparation.
+    var preparedLayout: GraphicsPreparedLayout?
+    var layoutProgress: GraphicsLayoutProgress?
+    var layoutPreparing = false
+    /// CancelLayoutAsync's token: the running preparation stops at its next check.
+    var layoutCancelRequested = false
+    var newAttemptId: () -> String = { "layout-" + UUID().uuidString.lowercased().replacingOccurrences(of: "-", with: "") }
 
     private(set) var pending = 0
     var busy: Bool { pending > 0 }
@@ -163,7 +177,14 @@ final class GraphicsPlayout {
 
     /// A new core epoch: drop every local timer (:126). In-flight sequences
     /// refuse on their own at the next `current(epoch)` check.
-    func epochChanged() { cancelAllAutoOut() }
+    /// A new core: auto-outs and any Shot Layout preparation or prepared layout belong to the old one.
+    func epochChanged() {
+        cancelAllAutoOut()
+        if layoutPreparing { layoutCancelRequested = true }
+        preparedLayout = nil
+        layoutProgress = nil
+        onChange()
+    }
 
     // ── playlist operations (G2) ────────────────────────────────────────────
 
@@ -218,9 +239,9 @@ final class GraphicsPlayout {
         }
     }
 
-    func ensureCore(_ entry: GraphicsPlaylistEntry) async throws -> GraphicsOperationResult {
-        guard let row = row(entry.rowId) else { return refuse("That playlist row no longer exists.") }
-        if row.needsDataPlayback { return refuse(Self.unsupportedDataText(row.name)) }
+    func ensureCore(_ entry: GraphicsPlaylistEntry, resolved: GraphicsResolvedRow? = nil) async throws -> GraphicsOperationResult {
+        guard let row = resolved?.row ?? row(entry.rowId) else { return refuse("That playlist row no longer exists.") }
+        if row.needsFeedPlayback { return refuse(Self.unsupportedDataText(row.name)) }
         var state = try available()
         let epoch = state.coreEpoch
         self.epoch = epoch
@@ -243,20 +264,24 @@ final class GraphicsPlayout {
         }
         state = try current(epoch)
         let declarative = installed.runtime == "declarative"
-        let values = Self.cueFields(row, entry, declarative: declarative, descriptors: installed.fields)
+        let values = resolved?.row.fields ?? Self.cueFields(row, entry, declarative: declarative, descriptors: installed.fields)
         let identity = entry.sourceId.isEmpty ? nil
             : state.sources.first { $0.videoOn && $0.identity?.sourceId == entry.sourceId }?.identity
+        if let resolved, resolved.identity != identity { return refuse("\(row.name): the selected source changed during preparation.") }
         let id = entry.instanceId
         let motion: JSONObject
         if var rowMotion = row.motion { rowMotion["layers"] = "whole"; motion = Self.normalizedMotion(rowMotion) }
         else if Self.isDesignTemplateId(templateId), var own = installed.animations { own["layers"] = "own"; motion = Self.normalizedMotion(own) }
         else { motion = Self.defaultMotion }
         let placement: Any = (row.placement ?? installed.defaultPlacement).map { $0 as Any } ?? NSNull()
+        // Row override -> show palette (graphics styles slice 1); compatibility looks keep their appearance.
+        let palette = declarative && GraphicsPaletteMigration.declarative(templateId) ? document().resolvedPalette(for: row) : nil
         guard let existing = state.instance(id) else {
             var body: JSONObject = ["instanceId": id, "templateId": templateId, "templateVersion": version, "scope": "global", "sceneId": "",
                                     "fields": values, "style": GraphicsStyleWire.wire(row.style, declarative: !Self.curated(templateId)),
                                     "animations": motion, "placement": placement, "image": image ?? NSNull()]
             if let identity { body["binding"] = identity.json }
+            if let palette { body["palette"] = palette }
             var created = try await send("graphics.instance.create", body)
             guard created.accepted else { return created }
             guard created.currentRevision >= 1, created.instanceId == id else { return refuse("The native create result has no matching revision identity.") }
@@ -269,11 +294,13 @@ final class GraphicsPlayout {
         try await configureClock(row, existing)
         // Only the cue copy is refreshed; a Program copy changes on the next Show, never here.
         let designChanged = existing.templateVersion != version || !Self.sameMotion(existing.animations, motion)
-        if !designChanged && Self.sameFields(existing.fields, values) && (identity == nil || existing.binding == identity) {
+        let paletteChanged = declarative && !GraphicsPalette.sameResolved(existing.palette, palette)
+        if !designChanged && !paletteChanged && Self.sameFields(existing.fields, values) && (identity == nil || existing.binding == identity) {
             return GraphicsOperationResult(instanceId: id, currentRevision: existing.revision, accepted: true, reason: "Ready.")
         }
         var update: JSONObject = ["instanceId": id, "expectedRevision": existing.revision, "target": "cue", "fields": values]
         if designChanged { update["templateVersion"] = version; update["animations"] = motion }
+        if paletteChanged { update["palette"] = palette.map { $0 as Any } ?? NSNull() }
         if let identity { update["binding"] = identity.json }
         var updated = try await send("graphics.instance.update", update)
         guard updated.accepted else { return updated }
@@ -285,17 +312,28 @@ final class GraphicsPlayout {
 
     /// Cue with rideTake, then wait for the cue revision to land (:280-307): 5 s
     /// budget polled every 50 ms on the injected sleep.
-    func cueCore(_ entry: GraphicsPlaylistEntry) async throws -> GraphicsOperationResult {
-        let ensured = try await ensureCore(entry)
+    /// With an `owner` (a guarded Shot Layout attempt) the cue does not ride an ordinary Take, carries the
+    /// owner, is recorded through `attempted` before it is sent, and shares the layout's `deadline`.
+    func cueCore(_ entry: GraphicsPlaylistEntry, resolved: GraphicsResolvedRow? = nil, owner: String? = nil, deadline: Date? = nil,
+                 attempted: (GraphicsLayoutCue) -> Void = { _ in }) async throws -> GraphicsOperationResult {
+        let ensured = try await ensureCore(entry, resolved: resolved)
         guard ensured.accepted else { return ensured }
         let id = ensured.instanceId, revision = ensured.currentRevision, epoch = self.epoch
-        let cued = try await send("graphics.instance.cue", ["instanceId": id, "expectedRevision": revision, "rideTake": true])
+        var body: JSONObject = ["instanceId": id, "expectedRevision": revision, "rideTake": owner == nil]
+        if let owner {
+            body["cueOwner"] = owner
+            attempted(GraphicsLayoutCue(instanceId: id, cueRevision: revision))
+        }
+        let cued = try await send("graphics.instance.cue", body)
         guard cued.accepted else { return cued }
-        let until = now().addingTimeInterval(5)
+        let until = deadline ?? now().addingTimeInterval(5)
         while true {
-            guard let current = try current(epoch).instance(id), current.revision == revision else {
+            guard let current = try current(epoch).instance(id),
+                  owner == nil ? current.revision == revision : current.cueOwner == owner else {
                 return refuse("The graphic changed while cueing. Retry explicitly.")
             }
+            if owner != nil && current.cuePreparation == "failed" { return refuse("Graphic preparation failed.") }
+            if owner != nil && layoutCancelRequested { throw CancellationError() }
             if current.cueRevision == revision && !current.cuePending { break }
             if now() >= until { return refuse("The graphic is still preparing. Retry when ready.") }
             await sleep(50_000_000)
@@ -306,9 +344,58 @@ final class GraphicsPlayout {
     }
 
     /// Install a pinned template, then list until it appears, its install fails,
-    /// or 5 s pass (GraphicsTemplateInstall, :393-427). No eviction on the Mac
-    /// until designs exist (G8).
+    /// or 5 s pass (GraphicsTemplateInstall.AttemptAsync).
+    static let libraryFull = "The graphics library is full. Delete designs you no longer use, or remove graphics from the playlist."
+
+    /// GraphicsTemplateInstall.RunAsync: one attempt; when the library is full and an eviction of unused
+    /// design versions removed at least one, one more attempt (plan D6; data designs and pin reinstalls alike).
     func install(_ pin: GraphicsTemplatePin, epoch: String) async throws -> (GraphicsTemplate?, GraphicsOperationResult?) {
+        let attempt = try await installAttempt(pin, epoch: epoch)
+        if attempt.1?.reason == Self.libraryFull, try await evictUnusedDesigns(epoch: epoch) > 0 {
+            return try await installAttempt(pin, epoch: epoch)
+        }
+        return attempt
+    }
+
+    /// GraphicsDesignEviction.InUse: document references plus every live instance's draft, cue and
+    /// program versions and images (no editor draft or unsaved edits on the Mac until G8).
+    nonisolated static func inUse(references: [GraphicsTemplateReference], state: GraphicsState) -> Set<String> {
+        var keep = Set(references.map { "\($0.templateId)|\($0.templateVersion)" })
+        for instance in state.instances {
+            for version in [instance.templateVersion, instance.cueTemplateVersion, instance.programTemplateVersion] where version > 0 {
+                keep.insert("\(instance.templateId)|\(version)")
+            }
+            for image in [instance.image, instance.cueImage, instance.programImage].compactMap({ $0 }) {
+                keep.insert("\(image.templateId)|\(image.templateVersion)")
+            }
+        }
+        return keep
+    }
+
+    /// GraphicsDesignEviction.EvictUnusedAsync: removes every installed DESIGN version nothing needs.
+    func evictUnusedDesigns(epoch: String) async throws -> Int {
+        let state = try current(epoch)
+        let keep = Self.inUse(references: references(), state: state)
+        var removed = 0
+        for template in state.templates where Self.isDesignTemplateId(template.templateId)
+            && !keep.contains("\(template.templateId)|\(template.templateVersion)") {
+            if try await removeTemplate(template.templateId, template.templateVersion).accepted { removed += 1 }
+        }
+        return removed
+    }
+
+    /// Native remove; template-library-busy never blocks, so retry it briefly (3 x 100 ms, RemoveAsync).
+    func removeTemplate(_ templateId: String, _ version: Int) async throws -> GraphicsOperationResult {
+        var attempt = 0
+        while true {
+            let result = try await send("graphics.template.remove", ["templateId": templateId, "templateVersion": version])
+            if result.accepted || result.reason != "template-library-busy" || attempt == 3 { return result }
+            attempt += 1
+            await sleep(100_000_000)
+        }
+    }
+
+    func installAttempt(_ pin: GraphicsTemplatePin, epoch: String) async throws -> (GraphicsTemplate?, GraphicsOperationResult?) {
         guard let manifestData = try? JSONSerialization.data(withJSONObject: pin.definition, options: [.sortedKeys]),
               let manifest = String(data: manifestData, encoding: .utf8) else { return (nil, refuse("The saved template pin is unreadable.")) }
         let requestId = "install-" + UUID().uuidString.lowercased().replacingOccurrences(of: "-", with: "")
@@ -323,7 +410,7 @@ final class GraphicsPlayout {
             if let template = state.template(pin.templateId, pin.templateVersion) { return (template, nil) }
             if let failed = state.templateInstalls.first(where: { $0.requestId == requestId && $0.state == "failed" }) {
                 let reason = failed.reason == "template-library-capacity"
-                    ? "The graphics library is full. Delete designs you no longer use, or remove graphics from the playlist."
+                    ? Self.libraryFull
                     : "The template could not be installed (\(failed.reason))."
                 return (nil, GraphicsOperationResult(requestId: requestId, accepted: false, reason: reason))
             }
@@ -337,7 +424,7 @@ final class GraphicsPlayout {
     /// restart, install the DESIGN template versions the show references that this core lacks,
     /// from the pin, else the show's design entry. Non-design pins stay lazy (ensureCore), as on
     /// Windows. Not an operator action: no busy flag, no status (the model reports a failure).
-    /// No eviction when the library is full: the Mac has no designs to evict until G8.
+    /// A full library evicts unused design versions and retries once (install, plan D6).
     ///
     /// The gate is held for ONE design at a time (review round 1). Windows runs this under the
     /// design service's own lock, but both platforms share one single-slot gateway, so a separate
@@ -386,6 +473,23 @@ final class GraphicsPlayout {
         await acquire()
         defer { release() }
         return await body()
+    }
+
+    /// Countdown transport (ClockAsync, GraphicsPlayoutService.cs:420-427): start | pause | resume | reset
+    /// on the row's instance. Never shows or hides the graphic; refused when the row has no instance yet.
+    func clock(_ entry: GraphicsPlaylistEntry, action: String) async -> GraphicsOperationResult {
+        await run {
+            guard ["start", "pause", "resume", "reset"].contains(action) else {
+                return self.refuse("Clock action must be start, pause, resume or reset.")
+            }
+            let id = entry.instanceId
+            guard let instance = self.observe()?.instance(id) else {
+                return self.refuse("That row is not on Preview or Program yet. Cue or Show it first.")
+            }
+            var result = try await self.send("graphics.clock.control", ["instanceId": id, "expectedRevision": max(1, instance.revision), "action": action])
+            if result.accepted { result.instanceId = id; result.reason = "Clock " + action + "." }
+            return result
+        }
     }
 
     /// ConfigureClock (:256-266): apply the row's clock when it differs from what the

@@ -5,6 +5,6 @@
 # earlier builds used as the extension's CFBundleVersion (the owner's Mac had
 # 2881 and 2883), so the move to an independent version is an upgrade, never a
 # downgrade. Only ever increase it. Renewing the camera profile needs a bump.
-extensionVersion=3003
-sourceHash=7cfee2c2cda3a688cd777cb79d0cbdc157c53902d123687b706afc2b640b9e27
+extensionVersion=3004
+sourceHash=a6abba8ded5551d38b385e3eeaeed1e2979f7bff27046a584c920aa0c244d6a1
 cameraProfileUUID=91026fd2-5024-4cbe-affb-0fb475641f6b

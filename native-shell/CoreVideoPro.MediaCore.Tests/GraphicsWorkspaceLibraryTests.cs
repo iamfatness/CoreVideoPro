@@ -13,6 +13,28 @@ public sealed class GraphicsWorkspaceLibraryTests : IDisposable
         Instances = [new() { InstanceId = "featured", TemplateId = "compact-solid", TemplateVersion = 1, Revision = 1, Scope = "global",
             Fields = new() { Name = "Ada", Title = "" }, Style = new() { NameSize = 64 } }] };
     [Fact]
+    public async Task RenamingASceneRewritesOnlyItsStoredNameAndNeverTouchesNative()
+    {
+        var session = new GraphicsWorkspaceSession((_, _, _) => throw new InvalidOperationException("A rename cannot touch native output"), () => State);
+        session.Observe(State);
+        var library = new GraphicsWorkspaceLibrary(new(DocumentPath), session); await library.LoadAsync();
+        var rows = new[]
+        {
+            new GraphicsPlaylistRow { Id = "a", Kind = GraphicsPlaylistRow.Title, Name = "A", SceneTies = new GraphicsSceneTies { Mode = GraphicsSceneTies.Only, Scenes = [new("s1", "Old"), new("s2", "Other")] } },
+            new GraphicsPlaylistRow { Id = "b", Kind = GraphicsPlaylistRow.Title, Name = "B" },
+        };
+        Assert.True(await library.SavePlaylistAsync(rows));
+        Assert.True(await library.RefreshSceneTieNamesAsync("s1", "New"));
+        var saved = (await new GraphicsDocumentStore(DocumentPath).LoadAsync()).Document.Playlist;
+        Assert.Equal(["New", "Other"], saved[0].SceneTies!.Scenes.Select(x => x.SceneName));
+        Assert.Null(saved[1].SceneTies);
+        var stamp = File.GetLastWriteTimeUtc(DocumentPath);
+        await Task.Delay(30);
+        Assert.True(await library.RefreshSceneTieNamesAsync("s1", "New")); // nothing differs: no write
+        Assert.Equal(stamp, File.GetLastWriteTimeUtc(DocumentPath));
+    }
+
+    [Fact]
     public async Task LegacyMigrationCopiesExactBlanksStylesAndUnknownBrandWithoutNativeActions()
     {
         var session=new GraphicsWorkspaceSession((_,_,_)=>throw new InvalidOperationException("Migration cannot touch native output"),()=>State);
@@ -99,7 +121,7 @@ public sealed class GraphicsWorkspaceLibraryTests : IDisposable
         Assert.False(await library.RestoreAutomationRulesAsync(rules=>new() {Rules=rules}));Assert.Single(commands);
     }
     [Fact]
-    public async Task StarterWorkflowDoesNotReplaceTheStudioLookWhenSavingTheSetFails()
+    public async Task StarterWorkflowLeavesProgramAloneWhenSavingTheSetFails()
     {
         // Deliberately omit the declarative definitions: adoption succeeds but
         // persistence must refuse the missing pin before assigning anything.
@@ -119,13 +141,42 @@ public sealed class GraphicsWorkspaceLibraryTests : IDisposable
         },()=>state);
         session.Observe(state);session.Select("featured");
         var library=new GraphicsWorkspaceLibrary(new GraphicsDocumentStore(DocumentPath),session);
-        Assert.True(await library.AssignStudioLowerThirdAsync(true));
-        var previous=library.Document.StudioLowerThird;
-        var result=await GraphicsStarterWorkflow.AddAsync(session,library,GraphicsShowStarters.Prepare(GraphicsShowStarters.All[2],state),true,true);
-        Assert.True(result.Added);Assert.False(result.Saved);Assert.False(result.StudioAssigned);
-        Assert.Equal(previous,library.Document.StudioLowerThird);
+        var result=await GraphicsStarterWorkflow.AddAsync(session,library,GraphicsShowStarters.Prepare(GraphicsShowStarters.All[2],state));
+        Assert.True(result.Added);Assert.False(result.Saved);
+        Assert.DoesNotContain("Studio look", result.Message, StringComparison.Ordinal);
+        Assert.Null(library.Document.StudioLowerThird); // the retired Studio-look assignment is never written
         Assert.Equal(7,state.Instances.Single(i=>i.InstanceId=="featured").ProgramRevision);
         Assert.All(commands,c=>Assert.Contains(c,new[] {"graphics.instance.create","graphics.instance.update"}));
+    }
+    // P1 Task 10 fix round 2: Studio look assignment was retired; a successful Save graphics says where graphics go next.
+    [Fact]
+    public async Task StarterSaveSuccessPointsToTheRailNotUseInStudio()
+    {
+        var state=State with {Templates=new[] {"compact-solid","centered-title","corner-logo","clock-panel"}.Select(id=>new NativeGraphicsTemplate {
+            TemplateId=id,TemplateVersion=1,Runtime=id=="compact-solid"?"compatibility":"declarative",ManifestHash=new('c',64),
+            Definition=id=="compact-solid"?null:JsonSerializer.SerializeToElement(new {schemaVersion=1,templateId=id,templateVersion=1}),
+            Family=id=="compact-solid"?"lower-third":id=="centered-title"?"title":id=="corner-logo"?"bug":"clock"
+        }).ToArray()};
+        var session=new GraphicsWorkspaceSession((action,json,_)=>{
+            var body=JsonDocument.Parse(json).RootElement;var id=body.GetProperty("instanceId").GetString()!;
+            if(action=="graphics.instance.create")state=state with {Instances=[..state.Instances,new() {
+                InstanceId=id,Revision=1,TemplateId=body.GetProperty("templateId").GetString()!,TemplateVersion=1,
+                Fields=JsonSerializer.Deserialize<NativeGraphicsFields>(body.GetProperty("fields"),new JsonSerializerOptions(JsonSerializerDefaults.Web))!,
+                Animations=JsonSerializer.Deserialize<NativeGraphicsAnimations>(body.GetProperty("animations"),new JsonSerializerOptions(JsonSerializerDefaults.Web))!,
+                Style=new(),Scope="global"
+            }]};
+            else if(body.TryGetProperty("label",out var label)) state=state with {Instances=state.Instances.Select(i=>i.InstanceId==id?i with {Label=label.GetString()!}:i).ToArray()};
+            return Task.FromResult(new NativeGraphicsOperationResult {Accepted=true,InstanceId=id,CurrentRevision=1});
+        },()=>state);
+        session.Observe(state);
+        var library=new GraphicsWorkspaceLibrary(new GraphicsDocumentStore(DocumentPath),session);
+        var result=await GraphicsStarterWorkflow.AddAsync(session,library,GraphicsShowStarters.Prepare(GraphicsShowStarters.All[2],state));
+        Assert.True(result.Saved,result.Message);
+        Assert.Equal(GraphicsStarterWorkflow.SavedMessage,result.Message);
+        Assert.DoesNotContain("Use in Studio",result.Message,StringComparison.Ordinal);
+        Assert.DoesNotContain("Studio look",result.Message,StringComparison.Ordinal);
+        Assert.Contains("rail in Studio",result.Message,StringComparison.Ordinal);
+        Assert.Null(library.Document.StudioLowerThird);
     }
     public void Dispose() { if (Directory.Exists(_directory)) Directory.Delete(_directory, true); }
 }

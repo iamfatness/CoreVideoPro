@@ -1,0 +1,167 @@
+{
+ "schemaVersion": 1,
+ "templateId": "esports-neon-tile-name-compact",
+ "templateVersion": 1,
+ "name": "Esports Neon tile name (compact)",
+ "family": "lower-third",
+ "canvas": {
+  "width": 1920,
+  "height": 1080
+ },
+ "bounds": {
+  "width": 400,
+  "height": 52
+ },
+ "brandTokens": [
+  "brand.accent",
+  "brand.onPrimary",
+  "brand.primary"
+ ],
+ "fields": [
+  {
+   "id": "name",
+   "type": "string",
+   "default": "Ada Otieno",
+   "bindable": true,
+   "maxLength": 128,
+   "required": true
+  }
+ ],
+ "layers": [
+  {
+   "id": "frame",
+   "type": "rect",
+   "x": 0,
+   "y": 0,
+   "width": 400,
+   "height": 52,
+   "fill": {
+    "token": "brand.primary"
+   },
+   "shape": "polygon",
+   "points": [
+    [
+     0.0312,
+     0
+    ],
+    [
+     1,
+     0
+    ],
+    [
+     1,
+     0.76
+    ],
+    [
+     0.9688,
+     1
+    ],
+    [
+     0,
+     1
+    ],
+    [
+     0,
+     0.24
+    ]
+   ],
+   "animations": {
+    "in": {
+     "type": "cut",
+     "startMs": 0,
+     "durationMs": 0,
+     "easing": "ease-out"
+    },
+    "out": {
+     "type": "cut",
+     "startMs": 0,
+     "durationMs": 0,
+     "easing": "ease-out"
+    }
+   }
+  },
+  {
+   "id": "accent-bar",
+   "type": "rect",
+   "x": 18,
+   "y": 10,
+   "width": 5,
+   "height": 32,
+   "fill": {
+    "token": "brand.accent"
+   },
+   "animations": {
+    "in": {
+     "type": "cut",
+     "startMs": 80,
+     "durationMs": 0,
+     "easing": "ease-out"
+    },
+    "out": {
+     "type": "cut",
+     "startMs": 0,
+     "durationMs": 0,
+     "easing": "ease-out"
+    }
+   }
+  },
+  {
+   "id": "name-text",
+   "type": "text",
+   "x": 38,
+   "y": 4,
+   "width": 350,
+   "height": 44,
+   "text": {
+    "field": "name"
+   },
+   "font": "Chakra Petch",
+   "fontSize": 30,
+   "fontWeight": 700,
+   "lineHeight": 1.2,
+   "color": {
+    "token": "brand.onPrimary"
+   },
+   "align": "left",
+   "maxLines": 1,
+   "overflow": "ellipsis",
+   "textTransform": "uppercase",
+   "letterSpacing": 0.08,
+   "animations": {
+    "in": {
+     "type": "cut",
+     "startMs": 160,
+     "durationMs": 0,
+     "easing": "ease-out"
+    },
+    "out": {
+     "type": "cut",
+     "startMs": 0,
+     "durationMs": 0,
+     "easing": "ease-out"
+    }
+   }
+  }
+ ],
+ "animations": {
+  "in": {
+   "type": "none"
+  },
+  "out": {
+   "type": "fade",
+   "durationMs": 180,
+   "easing": "ease-in"
+  }
+ },
+ "defaultPlacement": {
+  "anchor": "lower-left",
+  "x": 16,
+  "y": -16,
+  "scale": 1
+ },
+ "metadata": {
+  "pack": "esports-neon",
+  "generator": "scripts/graphics/generate-style-packs.py",
+  "tileName": "compact"
+ }
+}

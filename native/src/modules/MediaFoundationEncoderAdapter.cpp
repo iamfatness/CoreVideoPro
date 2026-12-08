@@ -1,4 +1,5 @@
-﻿#include "core/BoundedAsyncLog.h"
+﻿#include "modules/RecordingCutTimeline.h"
+#include "core/BoundedAsyncLog.h"
 #include <deque>
 #include <limits>
 #include "modules/IsoFrameConform.h"
@@ -22,6 +23,7 @@
 #define NOMINMAX
 #endif
 #include "modules/D3DIsoFrameConformer.h"
+#include "RecordingMulticamTimeline.h"
 #include <mfapi.h>
 #include <mferror.h>
 #include <mfidl.h>
@@ -960,6 +962,8 @@ class Mp4Writer {
   int height() const { return height_; }
   int fps() const { return fps_; }
   const std::string& videoCodec() const { return videoCodec_; }
+  int64_t videoPts() const { return lastVideoPts100ns_; }
+  int64_t videoEnd() const { return lastVideoEnd100ns_; }
   int64_t videoFrameCount() const { return videoFrameCount_; }
   int64_t videoPrerollFrameCount() const { return videoPrerollFrameCount_; }
   int64_t videoTailFrameCount() const { return videoTailFrameCount_; }
@@ -1311,6 +1315,7 @@ struct IsoWriterEntry {
   std::string encoderReason = "hardware-unavailable";
   bool hasAudio = true;  // ISO-3: false → VIDEO-ONLY (no AAC stream added at open)
   int isoIndex = 0;      // #935: 1-based, the NN in ISO-NN-<name>.mp4
+  int64_t firstPicturePts = 0;
   int64_t videoFrameCount = 0;
   std::string warning;
   std::vector<uint8_t> nv12Scratch;   // reused I420->NV12 buffer (writer thread)
@@ -1502,6 +1507,7 @@ void writeIsoVideo(IsoWriterEntry& entry, const IsoSourceVideoFrame& src,
                                  frame.pixelStride, *pts, error);
   }
   if (ok) {
+    if (!entry.videoFrameCount) entry.firstPicturePts = entry.writer.videoPts();
     ++entry.videoFrameCount;
     // ISO muxing holds one frame to learn its duration. The second accepted
     // picture proves that the first real picture reached Media Foundation.
@@ -1655,6 +1661,7 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
           programSnapshot_.recordingStatus = "stopped";
       }
       session_ = session();
+      writeEditTimeline_ = false; // This abandoned take has already been reported.
       session_.recordingStatus = "stopped";
       programWorker_.reset();
       programAbandoned_ = false;
@@ -1784,6 +1791,22 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
     } else writeProgram(frame);
   }
 
+  void observeProgramEdit(const ProgramFrame& frame) {
+    if (!writeEditTimeline_) return;
+    const auto& scene = frame.renderPlanEvidence ? frame.renderPlanEvidence->sceneId : frame.renderPlanId;
+    // A speaker change inside a two-box or keyed scene is an edit even when
+    // both sides must use Program. Graphics animation alone is not a new cut.
+    compositionSources_.clear();
+    if (frame.recordingIsoSourceId.empty() && frame.renderPlanEvidence) {
+      for (const auto& layer : frame.renderPlanEvidence->layers) {
+        if (layer.opacity <= 0.f || (layer.participantId.empty() && layer.mediaAssetId.empty())) continue;
+        compositionSources_.append(layer.sourceId);
+        compositionSources_.push_back('\0');
+      }
+    }
+    editTimeline_.observe(program_.videoPts(), scene, frame.recordingIsoSourceId, compositionSources_);
+  }
+
   void writeProgram(const ProgramFrame& frame) {
     if (!session_.active) {
       return;
@@ -1832,6 +1855,7 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
         setRecordingFailure("Media Foundation could not write program video", nv12Error);
         return;
       }
+      observeProgramEdit(frame);
       programContinuity_.observe(frame.productionAnchorNs, frame.productionSlot);
       ++session_.recordingVideoFrameCount;
       session_.recordingStatus = "recording";
@@ -1896,6 +1920,7 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
     // sourceId → per-source writer), not the composed program frame. Program is
     // priority-1 and never regressed by ISO — the two paths are independent.
 
+    observeProgramEdit(frame);
     programContinuity_.observe(frame.productionAnchorNs, frame.productionSlot);
     ++session_.recordingVideoFrameCount;
     session_.recordingStatus = "recording";
@@ -2267,12 +2292,17 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
     std::filesystem::path programPath;
     {
       std::error_code ec;
-      const auto candidate = baseDir / (request_.filenamePrefix + "-" + sessionTimestampFolder());
-      std::filesystem::create_directories(candidate, ec);
-      if (!ec && std::filesystem::is_directory(candidate)) {
+      const auto baseName = request_.filenamePrefix + "-" + sessionTimestampFolder();
+      for (int take = 1; ; ++take) {
+        const auto candidate = baseDir / (take == 1 ? baseName : baseName + "-" + std::to_string(take));
+        if (!std::filesystem::create_directory(candidate, ec)) {
+          if (!ec || ec == std::errc::file_exists) continue;
+          break;
+        }
         sessionDir_ = candidate;
         sessionDirActive_ = true;
         programPath = candidate / "Program.mp4";
+        break;
       }
     }
     if (!sessionDirActive_) {
@@ -2485,6 +2515,8 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
     startupAudio_.clear();
     session_.recordingStatus = "starting";
 
+    editTimeline_ = {};
+    writeEditTimeline_ = sessionDirActive_ && !isoSel.empty();
     writeManifest(programPath);
     refreshIsoStreams(session_);
 
@@ -2692,6 +2724,7 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
     session_.recordingAudioPrerollSampleCount = program_.audioPrerollSampleCount();
     session_.recordingAudioTailSampleCount = program_.audioTailSampleCount();
     if (!programFinalized) {
+      writeEditTimeline_ = false;
       session_.recordingError = "Program recording did not finalize: " + programFinalizeError + ".";
       if (session_.recordingWarning.empty()) session_.recordingWarning = session_.recordingError;
       session_.recordingStatus = "warning";
@@ -2836,6 +2869,29 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
       } else finalizeIsoTrack(*iso);
       if (iso->failed && report.recordingError.empty()) report.recordingError = iso->warning;
     }
+    if (!programAbandoned_ && writeEditTimeline_) {
+      writeEditTimeline_ = false;
+      const char* editFile = "Program cuts.fcpxml";
+      try {
+        std::map<std::string, RecordingEditAsset> assets;
+        for (const auto& iso : isoWriters_) {
+          if (iso->abandoned.load() || iso->failed || !iso->videoFrameCount) continue;
+          assets.emplace(iso->sourceId, RecordingEditAsset{iso->path, iso->displayName,
+              iso->openedWidth, iso->openedHeight, iso->hasAudio ? iso->writer.audioChannels() : 0,
+              iso->firstPicturePts, iso->writer.videoEnd()});
+        }
+        const bool saved = editTimeline_.write({program_.path(), "Program", program_.width(), program_.height(),
+            program_.audioSampleCount() ? program_.audioChannels() : 0, 0, program_.videoEnd()}, assets, program_.fps());
+        if (saved && !assets.empty()) {
+          editFile = "Program multicam.fcpxml";
+          writeRecordingMulticam(program_.path().parent_path());
+        }
+      } catch (const std::exception& e) {
+        if (!report.recordingWarning.empty()) report.recordingWarning += " ";
+        report.recordingWarning += std::string("Could not save ") + editFile + ": " + e.what();
+        ::corevideo::core::nativeLogf("[recording] %s\n", report.recordingWarning.c_str());
+      }
+    }
     // Refresh the on-disk sizes into the ISO status before clearing.
     refreshIsoStreams(report);
     if (programAbandoned_) {
@@ -2902,6 +2958,9 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
 
   // session_, writer and mux clock belong to Program's worker while active.
   // Dispatcher reads only the immutable snapshot, never the MF writer state.
+  std::string compositionSources_;
+  RecordingCutTimeline editTimeline_;
+  bool writeEditTimeline_ = false;
   OutputSession session_;
   mutable std::mutex programSnapshotMutex_;
   OutputSession programSnapshot_;

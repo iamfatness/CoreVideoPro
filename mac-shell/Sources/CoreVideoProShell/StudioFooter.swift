@@ -89,12 +89,6 @@ enum StudioFooterReadout {
         return (l, right.map(meterLevel(dbfs:)) ?? l)
     }
 
-    // Outputs the Mac does not have yet. Verified 2026-11-15:
-    //  - NDI output: the macOS release core is configured without
-    //    COREVIDEO_WITH_NDI_OUTPUT (scripts/release-macos.sh) and the shell has
-    //    no NDI destination — the NDI sender path is Windows-only.
-    static let ndiUnavailable =
-        "NDI output isn't available on Mac yet \u{2014} it's coming in a later update."
 }
 
 // ── shapes + small pieces ────────────────────────────────────────────────────
@@ -452,19 +446,21 @@ struct FooterOutputsGroup: View {
                         .foregroundStyle(model.virtualCamera.enabled ? Studio.onAccent : Studio.textPrimary)
                 } flyout: { VirtualCameraFlyout() }
 
+                // N1b: NDI is its own output (NdiOutput.swift). Since Phase 4 Task 8
+                // the release core builds the NDI sender and finds the operator's
+                // NDI runtime at run time (never bundled).
                 SplitOutputButton(
-                    name: "NDI output, not available on Mac yet",
+                    name: "NDI output",
                     optionsName: "NDI options",
-                    help: StudioFooterReadout.ndiUnavailable,
-                    available: false,
+                    help: model.ndiOutputStatus,
+                    active: model.ndiOutput.enabled,
                     flyoutShown: $ndiShown,
-                    action: nil
+                    action: { model.setNdiOutput(!model.ndiOutput.enabled) }
                 ) {
-                    Text("NDI").font(.grotesk(14, .semibold)).foregroundStyle(Studio.textPrimary)
+                    Text("NDI").font(.grotesk(14, .semibold))
+                        .foregroundStyle(model.ndiOutput.enabled ? Studio.onAccent : Studio.textPrimary)
                 } flyout: {
-                    FooterFlyout(title: "NDI output", width: 280) {
-                        FooterMutedText(StudioFooterReadout.ndiUnavailable)
-                    }
+                    FooterFlyout(title: "NDI output", width: 320) { NdiOutputEditor() }
                 }
             }
         }
@@ -474,7 +470,7 @@ struct FooterOutputsGroup: View {
         FooterFlyout(title: "Recording output") {
             FooterMutedText("\(model.recordFormat.uppercased()) \u{00B7} "
                             + "\(model.canvasWidth)\u{00D7}\(model.canvasHeight) "
-                            + "\u{00B7} \(model.canvasFps) fps \u{00B7} H.264 (VideoToolbox) "
+                            + "\u{00B7} \(model.canvasFps) fps \u{00B7} \(StreamOptionsPolicy.codecLabel(model.recordingProfile.codec)) (VideoToolbox) "
                             + "\u{00B7} filename \u{201C}\(model.recordPrefix.isEmpty ? "show" : model.recordPrefix)\u{201D}")
             VStack(alignment: .leading, spacing: 6) {
                 HStack(alignment: .center) {
@@ -546,9 +542,10 @@ struct FooterOutputsGroup: View {
             }
             HStack {
                 Text(ProductionSettingsPolicy.streamRecipeLabel(
-                    bitrateMbps: model.streamBitrateMbps,
+                    bitrateMbps: model.activeStreamValues.bitrateMbps,
                     height: model.coreOutputProfile?.height ?? model.canvasHeight,
-                    encoder: model.streamEncoder))
+                    encoder: model.activeStreamValues.encoder, fps: model.activeStreamValues.options.fps,
+                    codec: model.activeStreamValues.options.codec))
                     .font(.grotesk(11)).foregroundStyle(Studio.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer()
@@ -665,16 +662,31 @@ struct FooterTransportGroup: View {
         HStack(spacing: 12) {
             // Last take / transition feedback, in a FIXED slot: text replaces text,
             // the transport never shifts.
-            Text(model.takeStatus)
-                .font(.grotesk(10)).foregroundStyle(Studio.secondary)
-                .lineLimit(2).truncationMode(.tail)
-                .multilineTextAlignment(.trailing)
-                .frame(width: 150, height: 48, alignment: .trailing)
-                .help(model.takeStatus)
+            VStack(alignment: .trailing, spacing: 2) {
+                Text(model.takeStatus)
+                    .font(.grotesk(10)).foregroundStyle(Studio.secondary)
+                    .lineLimit(2).truncationMode(.tail)
+                    .multilineTextAlignment(.trailing)
+                    .help(model.takeStatus)
+                // #1341 I3: the way out of a Shot Layout Take the core never confirms. Offered only after Check
+                // Take has timed out once; inside the fixed slot, so the transport does not shift.
+                // Always in the tree (never a structural change in the transport): invisible and inert until then.
+                Button("Abandon Take…") { model.requestAbandonTake() }   // asks first, in this window
+                    .buttonStyle(.plain)
+                    .font(.grotesk(10, .semibold)).foregroundStyle(Studio.amber)
+                    .help("Stop waiting for the core. You are asked to confirm; then the core is asked which scene is on Program.")
+                    .accessibilityLabel("Abandon the waiting Take")
+                    .confirmAnchor(MenuConfirmCopy.abandonTakeAnchor)
+                    .opacity(model.canAbandonTake ? 1 : 0)
+                    .disabled(!model.canAbandonTake)
+                    .allowsHitTesting(model.canAbandonTake)
+                    .accessibilityHidden(!model.canAbandonTake)
+            }
+            .frame(width: 150, height: 48, alignment: .trailing)
             Button {
                 Task { await model.take() }
             } label: {
-                Text("Take").font(.grotesk(13, .bold))
+                Text(model.takeButtonTitle).font(.grotesk(13, .bold))
                     .foregroundStyle(model.canTake ? Studio.textPrimary : Studio.textDim)
                     .frame(width: 84, height: 48)
                     .background(RoundedRectangle(cornerRadius: 8)
@@ -685,7 +697,7 @@ struct FooterTransportGroup: View {
             }
             .buttonStyle(.plain)
             .disabled(!model.canTake)
-            .accessibilityLabel("Take")
+            .accessibilityLabel(model.takeButtonTitle)
             .help(takeHelp)
 
             Button { transitionsShown.toggle() } label: {
@@ -783,6 +795,32 @@ struct FooterStat: View {
     }
 }
 
+/// OPS-49: CPU / memory pressure / recording-disk space / thermal state. Display only;
+/// amber when memory pressure or thermal state is not normal, or the recording disk is nearly full.
+struct FooterSystemStat: View {
+    @EnvironmentObject var model: AppModel
+
+    private var recording: Bool {
+        model.recordingStatus == "recording" || model.recordingStatus == "warning"
+    }
+
+    var body: some View {
+        let sample = model.systemSample
+        let amber = sample.map {
+            SystemReadout.isAmber($0, recording: recording,
+                                  megabitsPerSecond: model.recordingProfile.targetBitrateMbps
+                                      + Double(model.recordingProfile.audioBitrateKbps) / 1000)
+        } ?? false
+        FooterStat(title: "System",
+                   value: sample.map(SystemReadout.line1) ?? "\u{2014}",
+                   valueColor: amber ? Studio.amber : Studio.textPrimary,
+                   health: sample.map(SystemReadout.line2) ?? "",
+                   healthColor: amber ? Studio.amber : Studio.secondary,
+                   width: 150)
+            .help(sample.map(SystemReadout.hover) ?? "System readings are not available yet.")
+    }
+}
+
 struct FooterTelemetry: View {
     @EnvironmentObject var model: AppModel
 
@@ -821,6 +859,7 @@ struct FooterTelemetry: View {
                     .accessibilityLabel(model.stalledFeedsLine.map { "Stream health: \($0)" } ?? "")
             }
             .frame(width: 130, alignment: .leading)
+            FooterSystemStat()
             if recording, let started = model.recordingStartedAt {
                 TimelineView(.periodic(from: started, by: 1)) { context in
                     FooterStat(title: "Record",

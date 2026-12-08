@@ -16,7 +16,7 @@ namespace CoreVideoPro.MediaCore.Tests;
 /// without the vectors changing in the same commit. The Mac shell replays every row
 /// (COREVIDEO_SHELL_TESTS, ShellTestsGraphics.swift). Regenerate with
 /// COREVIDEO_WRITE_GRAPHICS_SHELL_VECTORS=1.</summary>
-public sealed class GraphicsShellVectorTests
+public sealed partial class GraphicsShellVectorTests
 {
     private static readonly JsonSerializerOptions Web = new(JsonSerializerDefaults.Web);
     private static readonly JsonSerializerOptions Pretty = new()
@@ -120,6 +120,8 @@ public sealed class GraphicsShellVectorTests
             ("first-fault-wins-bad-type-then-unknown", "graphics.instance.trigger", Request("\"action\":5,\"bogus\":true")),
             ("rideTake-on-trigger", "graphics.instance.trigger", Request("\"action\":\"hide\",\"rideTake\":true")),
             ("string-with-nul", "graphics.instance.update", Request("\"target\":\"cue\",\"label\":\"a\\u0000b\"")),
+            // P3 carry-over (3): the one cross-shell check of graphics.cut.ties until Mac CI runs (GraphicsGateway.swift replays it).
+            ("cut-ties-suppress", "graphics.cut.ties", Request("\"sceneId\":\"interview\",\"suppressEntries\":true", instance: false, revision: false)),
         };
         var rows = new JsonArray();
         foreach (var (id, action, request) in cases)

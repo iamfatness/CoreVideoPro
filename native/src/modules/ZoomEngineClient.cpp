@@ -138,6 +138,7 @@ ZoomEngineEventKind kindForCommand(const std::string& command) {
   if (command == IPC_EVT_READY) return ZoomEngineEventKind::Ready;
   if (command == IPC_EVT_AUTH_OK) return ZoomEngineEventKind::AuthOk;
   if (command == IPC_EVT_AUTH_FAIL) return ZoomEngineEventKind::AuthFail;
+  if (command == IPC_EVT_WAITING_ROOM) return ZoomEngineEventKind::WaitingRoom;
   if (command == IPC_EVT_JOINED) return ZoomEngineEventKind::Joined;
   if (command == IPC_EVT_LEFT) return ZoomEngineEventKind::Left;
   if (command == "participants") return ZoomEngineEventKind::Participants;
@@ -225,6 +226,23 @@ std::string buildZoomEngineUnsubscribeCommand(const std::string& sourceUuid) {
   return commandLine({{"cmd", IPC_CMD_UNSUBSCRIBE}, {"source_uuid", sourceUuid}});
 }
 
+bool zoomEngineDebugLineIsProductionLogged(const std::string& line) {
+  // Low-rate, one-shot debug stages that explain picture quality belong in the
+  // production log; the rest of the helper's debug telemetry stays verbose-only.
+  static constexpr const char* kStages[] = {
+      R"("stage":"video_range_excursion")",
+      R"("stage":"video_range_classified")",
+      R"("stage":"enable_hd_video")",
+      R"("stage":"create_setting_service_failed")",
+      // C03: a share frame the Mac engine dropped on purpose (delivered inside
+      // its own SDK call). On a static slide that can be the only frame.
+      R"("stage":"share_frame_dropped_synchronous")",
+  };
+  for (const char* stage : kStages)
+    if (line.find(stage) != std::string::npos) return true;
+  return false;
+}
+
 std::optional<ZoomEngineEvent> parseZoomEngineEvent(const std::string& line) {
   std::string error;
   auto parsed = Json::parse(line, &error);
@@ -271,6 +289,7 @@ std::optional<ZoomEngineEvent> parseZoomEngineEvent(const std::string& line) {
   event.activeSpeakerId = uintField(*parsed, "active_speaker_id");
   event.meetingGeneration = revisionField(*parsed, "meeting_generation");
   event.rosterRevision = revisionField(*parsed, "roster_revision");
+  event.shareGeneration = revisionField(*parsed, "share_generation");
   if (event.activeSpeakerId == 0) {
     event.activeSpeakerId = uintField(*parsed, "active");
   }
@@ -309,9 +328,7 @@ std::optional<ZoomEngineEvent> parseZoomEngineEvent(const std::string& line) {
   // Preserve lifecycle and error events in the production log. The helper's
   // debug telemetry and heartbeat are high-rate evidence for a diagnostic
   // session and must not compete with show work by default.
-  if (event.kind == ZoomEngineEventKind::Debug &&
-      (line.find(R"("stage":"video_range_excursion")") != std::string::npos ||
-       line.find(R"("stage":"video_range_classified")") != std::string::npos)) {
+  if (event.kind == ZoomEngineEventKind::Debug && zoomEngineDebugLineIsProductionLogged(line)) {
     ::corevideo::core::nativeLogf("[zoom-engine] %s\n", line.c_str());
   } else if (event.kind == ZoomEngineEventKind::Debug || event.kind == ZoomEngineEventKind::Ping ||
       event.kind == ZoomEngineEventKind::Participants || event.kind == ZoomEngineEventKind::ActiveSpeaker) {

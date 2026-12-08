@@ -11,12 +11,72 @@ tolerance and are **not** part of this command.
 
 ```powershell
 # 30-minute local-sources drill (webcam + screen capture), all outputs:
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts\qa\outputs-drill.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\qa\outputs-drill.ps1 -WebcamSourceId capture:<16 hex>
 
 # Full workload with real remote feeds in the test meeting:
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\qa\outputs-drill.ps1 `
-  -RemoteIds 16778240,16783360 -MeetingUrl '<full test-meeting link with pwd>'
+  -RemoteIds 16778240,16783360 -MeetingUrl '<full test-meeting link with pwd>' -WebcamSourceId capture:<16 hex>
 ```
+
+**Owner data (final review I6, fix rounds 2 and 3, owner rule "probes and tests never touch real settings").** Neither
+the drill nor the app it launches reads or writes the owner's settings, logs, meetings or Zoom sign-in in
+`%LOCALAPPDATA%\CoreVideoPro`: not `production-output-preferences.json`, not `show-input-roster.json`, not the media
+bin, not the logs, not `recent-meetings.json`, not `zoom-oauth.json`. It launches the installed app on a fresh profile in
+`<Out>\profile`, seeded from `scripts\qa\outputs-drill-profile\production-output-preferences.json` (a 1080p60 template
+with RTMP off, the OH Framer off and no SRT passphrase; `New-DrillIsolatedProfile`):
+- `LOCALAPPDATA`, `APPDATA` and `WEBVIEW2_USER_DATA_FOLDER` point into `<Out>\profile` for the core and its children
+  (the browser host reads `LOCALAPPDATA`; the core resolves no folder of its own);
+- the .NET shell resolves its folders with the Known Folder API, which ignores those variables, so the shell's app
+  folder is moved by `COREVIDEO_APP_DATA_DIR` (`CoreVideoAppData`): `launch.log`, `media-core.log`, `perf.log`,
+  `show-engine.log`, `recent-meetings.json` (written on `zoom.join`), the crash watermark, telemetry consent, update
+  dismissal, the OAuth callback relay, support bundles, the OHG show config, RTMP ingest sources, feed and social
+  credentials and the Zoom token all follow it. The stores with their own override keep it: `COREVIDEO_OUTPUT_PREFS_DIR`,
+  `COREVIDEO_SHOW_INPUT_ROSTER_DIR`, `COREVIDEO_MEDIA_BIN_DIR`, `COREVIDEO_SOURCES_WORKSPACE_PREFS_PATH`,
+  `COREVIDEO_STUDIO_LAYOUT_PREFS_PATH`, `COREVIDEO_GRAPHICS_DOCUMENT_PATH` and `COREVIDEO_GRAPHICS_ASSET_ROOT`
+  (`VerificationIsolation.Apply` sets the same set for the `--verify-*` probes). Every override must be an absolute
+  path: a blank or relative `COREVIDEO_APP_DATA_DIR` or `COREVIDEO_ZOOM_TOKEN_PATH` makes the app refuse to start (exit 2,
+  the reason on stderr and in `%TEMP%\CoreVideoPro-startup-refusal.txt`), so it can never write beside the install or
+  fall back to the owner's folder;
+- **Zoom (fix round 3)**: the drill never reads or uses the owner's Zoom sign-in. Zoom refresh tokens are single-use: a
+  drill that refreshed the owner's token would spend it, and the owner's next join would get `invalid_grant` and lose
+  the sign-in. A meeting run (`-RemoteIds`) uses the drill's own sign-in file, `D:\CoreVideo-QA\drill-credentials\zoom-oauth.json`
+  by default (`-ZoomCredentialFolder`), named in `COREVIDEO_ZOOM_TOKEN_PATH`. It persists across runs, lives outside any
+  evidence folder (evidence is shared; the token is DPAPI-protected but still a credential) and outside the owner's
+  folder, and the app writes rotated tokens back to it normally. **One-time step, run by the owner:**
+  `scripts\qa\outputs-drill.ps1 -SignInZoom` opens the isolated app in a normal window (profile under
+  `<credential folder>\signin-<time>`); sign in with Zoom on the Zoom page, finish in the browser, close the app. The
+  browser's callback reaches the isolated instance by redirected activation; while an isolated primary is up the
+  browser-launched secondary skips its pending-callback file (it would land in the owner's folder; the kernel object
+  `Local\CoreVideoPro.IsolatedPrimary` tells it). Fix round 4: the protocol is registered by hand as `"exe" "%1"`, so
+  that hand-over arrives as a Launch activation; the running app reads the callback from the activation's own arguments
+  (after the pending file, so a normal user's path is unchanged) and handles each callback once. Only the drill's app
+  raises the marker (`COREVIDEO_OUTPUTS_DRILL=1`, set by this script alone, never by `--verify-*` probes), and while it is
+  up the browser-launched copy writes its log to `%TEMP%\CoreVideoPro-drill-signin-callback`, not the owner's
+  `launch.log`. `-SignInZoom` succeeds only if this run changed the drill's token file (last-write time and SHA-256
+  compared before and after) and it now holds a refresh token; an unchanged file fails with the step to retry. A meeting run without a usable drill sign-in (missing, or the `{}`
+  the app leaves after Zoom refuses a refresh) refuses before launch with one sentence naming `-SignInZoom`; a join the
+  app refuses fails the run with the same step. A local run names no token and needs none;
+- before anything starts, the drill refuses when the installed shell does not contain every override name it relies on
+  (`Test-DrillIsolationSupport`, including `COREVIDEO_APP_DATA_DIR`, and `COREVIDEO_ZOOM_TOKEN_PATH` for `-RemoteIds`;
+  an older build would fall back to the owner's folder), and when any path in the launch environment is not absolute,
+  lands outside the evidence folder or overlaps the owner's folder; the drill's token may sit outside the evidence
+  folder but never in the owner's `CoreVideoPro` or roaming folder (`Test-DrillOwnerDataIsolation`, the same rule as the
+  acceptance probe's `OwnerDataGuard`).
+
+**The one thing the drill cannot redirect: Windows crash dumps.** The installer's WER LocalDumps key names
+`%LOCALAPPDATA%\CoreVideoPro\crashes` (REG_EXPAND_SZ), which WerFault very likely expands in the user's own
+environment rather than the drill's (unverified). So if the shell, core or engine crashes during a run, Windows likely
+writes the dump into the owner's `crashes` folder. The drill lists that folder (metadata only: name, size, time) before
+the launch and again after the app exits, or after the 10-minute wait if it did not; `drill.json` `ownerCrashCheck`
+records `unchanged` or the added/changed entries with "OWNER FOLDER CHANGED", plus `appExited` (false means the second
+listing was taken with the app still running, so a later crash is not covered), and the log and console say so in red.
+`-SignInZoom` takes the same before/after listing and writes it to `<credential folder>\signin-<time>\signin.json`. Nothing is ever deleted; the owner decides. The drill-run app's own crash scan looks
+only at its profile's `crashes` folder, so it does not offer the owner's dumps either.
+
+Outside `%LOCALAPPDATA%\CoreVideoPro`: the drill reads the registered camera's serve log in `C:\ProgramData\CoreVideoPro`
+(as before). Zoom, the registered virtual camera and NDI use their real paths, which need no owner file. An output that
+cannot run isolated is reported NOT JUDGED with the reason rather than touching owner files; today every output runs
+isolated. The cost of the rule: the drill exercises a fresh-profile app, not the owner's exact settings.
 
 | Parameter | Default | Notes |
 |---|---|---|
@@ -24,17 +84,20 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\qa\outputs-drill.ps1
 | `-Seconds` | 1800 | measured interval, 60 to 7200 |
 | `-Out` | `D:\CoreVideo-QA\drills\<timestamp>` | must be on D: and empty |
 | `-RemoteIds` | none | Zoom participant ids (up to 8, slots 1-5,7-9), recorded as ISOs; needs `-MeetingUrl` |
-| `-WebcamSourceId` | the one `capture:<id>` in the profile | refuses if the profile names zero or several |
+| `-WebcamSourceId` | none; required unless `-NoWebcam` | the drill runs on a fresh profile, so it no longer reads the owner's preferences to find the webcam |
 | `-NoWebcam` | off | run without the webcam (camera rig off the bench): Program is the single-route `intro` scene with the staged motion clip (`-MediaClip`), no screen is captured, a local-only run has no ISO, and the summary carries `Webcam source  NOT EXERCISED`; excludes `-WebcamSourceId` |
-| `-MediaClip` | none (required with `-NoWebcam`) | a 1920x1080 H.264 clip at exactly 60 fps that outlasts `45 + Seconds + 55 + 360` s; `scripts\qa\outputs-drill-clip.ps1` makes one. Staged as `%LOCALAPPDATA%\CoreVideoPro\media\qa\outputs-drill-motion.mp4` before launch and removed after |
+| `-MediaClip` | none (required with `-NoWebcam`) | a 1920x1080 H.264 clip at exactly 60 fps that outlasts `45 + Seconds + 55 + 360` s; `scripts\qa\outputs-drill-clip.ps1` makes one. Staged as `<Out>\profile\LocalAppData\CoreVideoPro\media\qa\outputs-drill-motion.mp4` (the isolated media bin, `COREVIDEO_MEDIA_BIN_DIR`) before launch and removed after |
 | `-CameraReceiver` | `native\build-dev\corevideo-shared-camera-receiver.exe` | build target `corevideo-shared-camera-receiver`; it is not in the installer |
 | `-SkipStream`, `-SkipVirtualCamera` | off | see below: skipping the camera means the run cannot PASS |
 | `-ProbeMaxSessions` | unset | 1..16; sets `COREVIDEO_ENCODER_PROBE_MAX_SESSIONS` for the launch (discovery depth only) to force a software-ISO spill; recorded in `drill.json` and the workload line |
+| `-GraphicsFtb` | off | graphics 1.3.0: a title on air and Fade to black, judged per frame on every output, plus NDI Program as an output; needs `-Seconds 120` or more, numpy and the NDI runtime. See the `-GraphicsFtb` section below |
+| `-SignInZoom` | off | one-time: opens the isolated app so the owner signs the drill in to Zoom by hand, saves it to the drill's credential file, starts no output and exits; required once before any `-RemoteIds` run (see Owner data) |
+| `-ZoomCredentialFolder` | `D:\CoreVideo-QA\drill-credentials` | where the drill keeps its own Zoom sign-in (`zoom-oauth.json`); never the owner's folder |
 
 Local-only runs never call `transport.engine.set`: the capture engine is the
 Zoom media engine and the control is refused (HTTP 422) outside a meeting, while
 webcam and screen capture route to Program without it. The drill also refuses,
-before any output starts, when the profile's webcam id is not in the app's
+before any output starts, when the `-WebcamSourceId` is not in the app's
 capture-device list (unplugged or renamed), naming the UVC devices it did see.
 A refused `/invoke` is reported with the action, its arguments and the router's
 reason text.
@@ -57,7 +120,7 @@ frame, Program carried that held black frame for 32 minutes (the three output
 rows still passed, 108034/108034 each, as counted holds), and the drill's
 progress rule failed from the first sample. Earlier runs had captured the live
 desktop into the evidence. The media bin (`MediaBinClassifier.cs`) is a folder
-scan of `%LOCALAPPDATA%\CoreVideoPro\media` at app start, its asset id is
+scan of the media root at app start (the drill's isolated one, `COREVIDEO_MEDIA_BIN_DIR`), its asset id is
 `media-` + the first 12 hex of SHA-256 over the forward-slash relative path, and
 there is no control-API import; so the drill copies the clip to
 `media\qa\outputs-drill-motion.mp4` before launch (asset `media-63a585ec7312`),
@@ -67,8 +130,8 @@ exits. A bin clip plays once from Take and then holds its last frame as
 drill refuses a short, non-1080p60 or non-H.264 clip with ffprobe before it
 touches anything, readiness requires the clip's `mediaSources[]` transport to
 be `live` on Program, and an `ended` transport aborts the collection. The
-show-input roster (`show-input-roster.json`) is backed up and restored with the
-preferences, since `input.assign` persists into it. Cueing `speaker-slides` with its webcam route null is
+drill's `input.assign` calls persist into the isolated profile's roster
+(`COREVIDEO_SHOW_INPUT_ROSTER_DIR`), never the owner's. Cueing `speaker-slides` with its webcam route null is
 accepted, but the shell sends that route with mode `none`, the core logs
 "unsupported mode none" and marks Program health degraded, and readiness
 ("Program source admissions not ready") never passes; the 2026-10-28 live run
@@ -96,27 +159,30 @@ With a webcam, media sources are not part of the workload.
 ## What it does
 
 1. Refuses if `CoreVideoPro.WinUI`, `corevideo-native` or `corevideo-zoom-engine`
-   is running, or anything answers on port 8011. Refuses to stream when the
-   stored SRT passphrase is DPAPI-protected (`dpapi:`), since the sink cannot use it.
-2. Copies `%LOCALAPPDATA%\CoreVideoPro\production-output-preferences.json` **and
-   its `.bak` sidecar** (the app's `AtomicJsonFile` keeps the previous primary
-   there) to `%LOCALAPPDATA%\CoreVideoPro\outputs-drill-backups\...`, outside
-   the evidence folder because the files carry the DPAPI-protected RTMP key.
-3. Patches the primary: `RecordingTargetFolder` = `<Out>\recordings`, the ISO
-   selection, RTMP **off**, SRT caller to `127.0.0.1:<free UDP port>`. Every
+   is running, or anything answers on port 8011. Refuses when the installed
+   shell cannot be isolated, or when no `-WebcamSourceId` is given without
+   `-NoWebcam` (see "Owner data" above).
+2. Creates `<Out>\profile` from the template and checks that every path in the
+   launch environment stays inside the evidence folder.
+3. Patches the isolated preferences: `RecordingTargetFolder` = `<Out>\recordings`, the ISO
+   selection, RTMP **off**, the OH Framer **off** (`VirtualCameraFramerEnabled`:
+   its frame graphic covers the edge identity pattern, so a framer-on profile
+   makes every camera frame undecodable; 2026-11-12), SRT caller to
+   `127.0.0.1:<free UDP port>`. Every
    value is written with the app model's JSON type (`StreamSrtPort` is a
    *string*). A patch that changes the JSON kind of any existing value is
    refused, because the app would reject the whole file and silently fall back
-   to its `.bak`. The stored RTMP key and URL are never changed.
+   to its `.bak`.
 4. Starts the loopback SRT listener (ffmpeg, `stream-received.ts`) right after
    choosing the port. Then it launches `StartCoreVideo.cmd`. The drill runs at
    Normal priority for the whole live phase, so the app, the sink and the
    camera receiver all start at Normal; each one's priority is checked and
-   recorded. The launch sets `COREVIDEO_QA_ISO_COUNTER=1`,
+   recorded. The launch sets the isolated profile's variables,
+   `COREVIDEO_QA_ISO_COUNTER=1`,
    `COREVIDEO_QA_PROGRAM_COUNTER=1` and a delivery trace (`all` stages) at
    `<Out>\arrival-trace.bin`. The trace path is fixed at launch. These
    counters change output pixels: use them for QA runs only, never a show.
-5. Once the control API answers, re-reads the preferences file and **refuses to
+5. Once the control API answers, re-reads the isolated preferences and **refuses to
    start any output** unless the patch is still there with the same types
    (`preferences-applied.json`). Readiness also fails hard if the recording
    writes outside `<Out>\recordings` or any RTMP sender appears.
@@ -131,9 +197,8 @@ With a webcam, media sources are not part of the workload.
    catalog position with starter routes, so the `<scene>-1` / `-2` route ids
    the plan names exist again), re-reads the rail, and refuses to start any
    output if the scene is still absent. A restore is logged and recorded in the
-   `notes` of `drill.json`; it does not outlive the run, because step 10
-   restores the preferences file byte-for-byte once the app has exited, so the
-   operator's deletion is back afterwards. An installed app that predates
+   `notes` of `drill.json`; it never reaches the owner's profile, because the
+   app runs on the isolated one. An installed app that predates
    `scene.list` (HTTP 400 "Unknown action") skips the check with a logged note
    and relies on `scene.cueWithRoutes` refusing an unknown scene. It then waits
    until every check has held for 30 s (300 s cap).
@@ -179,10 +244,9 @@ With a webcam, media sources are not part of the workload.
    - Only then it sends WM_CLOSE. If outputs are still live it does **not**
      send WM_CLOSE, because that would raise the "Stop outputs and close?"
      prompt and activate the window.
-   - Preferences are restored only after the app has exited, waiting up to
-     10 min. Otherwise it writes `preferences-restore-pending.json` (backup
-     paths and instructions), prints a red warning and exits 3. The app
-     re-saves preferences while it runs, so an earlier restore would be lost.
+   - It waits up to 10 min for the app to exit. Nothing of the owner's is
+     restored, because nothing was touched: the backup, the
+     `preferences-restore-pending.json` file and exit code 3 are gone.
 9. Judges offline with `scripts/qa/outputs-drill-judge.py`.
 
 ## Verdict
@@ -226,6 +290,292 @@ printed as supplementary evidence only, outside the overall verdict.
 summary (#443), and #1030 extended its pass rule as follows.
 **Held frames (#1030):** a repeat is excused only when it repeats the immediately preceding picture at least 1 s (minus one frame period, the median packet interval clamped to 1/frameRate) after it AND the excused count equals that ISO's `heldFrames` in the finalized recording snapshot; the close-time tail hold is excused only as the file's last frame repeating the one before it when that ISO's `tailFrames` is 1 (a stall that runs through Stop); any other repeat fails, and an excused stall is reported on the row as `held=N, source stalled` with the longest arrival gap. The summary's `repeated=` column excludes excused repeats by design. Accepted narrow hole: a stale-stamped duplicate from upstream that lands in a hold's slot is pixel-identical to the hold, so it passes as that hold. A source stall by itself never counted as missing: the ISO judge expects only arrivals the trace OFFERED, so a stall (no arrivals) passed before held frames existed and still does (pinned by `test_iso_pixels.test_a_source_stall_without_holds_loses_no_arrival`); the stall shows in `coverage.maximumSourceArrivalGapMs`.
 
+## `-GraphicsFtb`: a graphic on air and Fade to black
+
+Graphics 1.3.0 Task 6.5. The owner ruled on 2026-11-30 that "the fade to black needs to be over everything".
+`-GraphicsFtb` adds a graphic and Fade to black (FTB) to the normal drill and judges them per frame on every output.
+The judges are `scripts/qa/ndi-receive.py` and `scripts/qa/graphics-ftb-verdict.py` from Task 6.4, and the
+intervals format is defined in the verdict script's header.
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\qa\outputs-drill.ps1 -Seconds 300 -GraphicsFtb
+```
+
+**Before launch.** The drill refuses to start without three things:
+- the installed `packs\news-signal\templates\lower-third.json`;
+- the NDI runtime (`NDI_RUNTIME_DIR_V6` or `_V5`);
+- numpy for the receiver.
+
+It also needs `-Seconds 120` or more.
+
+It then writes `<Out>\graphics\drill-show.json` (schema 3) with two rows:
+- `drill-title`: a Title row on `news-signal-lower-third`, pinned to the installed template version, with the text
+  "Outputs drill";
+- `drill-tile-names`: a Tile names row with no scene tie.
+
+`COREVIDEO_GRAPHICS_DOCUMENT_PATH` and `COREVIDEO_GRAPHICS_ASSET_ROOT` point at `<Out>\graphics` for the launch only
+(without `-GraphicsFtb` they point into the isolated profile).
+`Get-DrillLaunchEnvironment` builds the launch variables. `Invoke-DrillWithEnvironment` clears them, sets them,
+starts the app and puts every one back as soon as the app is found, also when the launch throws. So the owner's
+graphics document is never read or written.
+
+The timeline toggles only the title. The Tile names row stays hidden. While the lower third is on air it would be
+suspended ("Lower third hides tile names"), and a toggle on a suspended group shows it instead of hiding it. Every
+drill instance (`playlist-drill-*`) still counts for the Hide check, so a plate that appeared by itself would show on
+the key and fail it.
+
+The usual safety rules are unchanged:
+- the drill refuses to start while the app runs;
+- it launches detached through `StartCoreVideo.cmd`;
+- it runs on the isolated profile, so `transport.ndi.set` persists into the drill's preferences, never the owner's;
+- it never passes a `Get-Content` line to `ConvertTo-Json`. The JSON files are written from values the drill built
+  (`Write-DrillJsonFile`, UTF-8 without a BOM).
+
+**Outputs.** After the Take and before Record, the drill turns on `transport.ndi.set true` and
+`transport.ndi.graphicsKey.set true`. The NDI senders then share `outputSenderSession` with the stream:
+- the stream checks run on the other senders (`Get-DrillStreamProblems -ExcludeDestinations ndi,ndi-graphics`), and
+  exactly one of them must be `live` (never looser than the session's `activeSenderCount`). Without `-GraphicsFtb`
+  the check is unchanged.
+- readiness and the gating `ndiHealthyThroughout` flag require both NDI senders `live` with frames sent;
+- the Program sender's `runtimeDetail` must carry `video=program-` (never the preview thumbnail);
+- the key sender's `runtimeDetail` must carry `video=graphics-key-bgra`.
+
+At shutdown the drill sends FTB off, then the key off, then NDI off, before the close-guard wait.
+
+**Captures.** After "Outputs ready", and **before** the OS camera receiver starts, the drill finds the two NDI sources
+and starts one capture for each. That way a slow NDI setup cannot eat into the camera receiver's fixed duration
+(review I1).
+- **Names.** The program names come from each sender's `runtimeDetail program="..."`. `ndi-find.py` then finds
+  `<COMPUTERNAME> (<name>)`, or the one source whose machine part starts with this host's name.
+- **Captures.** Each `ndi-receive.py` runs for `Get-DrillNdiCaptureSeconds` = 45 + `Seconds` + 20 + 125 s: the settle,
+  the whole measured interval (which holds the timeline, since `Seconds` >= 120), a 20 s tail and the setup allowance.
+  That is 310 s at the minimum and scales with `-Seconds`, so NDI Program is judged over the same run as the other
+  outputs. The captures write per-frame summaries, never raw frames. The 125 s allowance covers the setup that follows
+  the captures:
+  - their own first-frame waits (2 x 20 s);
+  - the camera's device discovery (20 s);
+  - the camera's first frame and serving proof (35 s);
+  - 30 s for each receiver's own start.
+
+  Each capture must deliver a first frame within 20 s, or the run stops before any graphic goes on air.
+- **Coverage check.** Just before the collection loop, and so before any graphics action on Program, the drill checks
+  every receiver (`Get-DrillReceiverCoverageProblems`, written to `receiver-coverage.json`):
+  - each NDI capture and the camera receiver must end at least 10 s after the latest possible end of the graphics
+    timeline: settle + Hide + its 0.5 s transition + the 5 s step poll;
+  - the camera must also end at least 10 s after the measured interval;
+  - the planned end is the receiver's start (taken before `Start-Process`) plus its duration, which is a lower bound.
+
+  If any receiver falls short, the run aborts with each receiver's shortfall named. The collection loop waits for
+  every receiver and gives up only 60 s after the latest planned end of any of them (`Get-DrillCollectionDeadlineUtc`),
+  never earlier than the original 45 + `Seconds` + 55 + 60 s. So a run that finished cleanly is never thrown away while
+  its last NDI capture is still running.
+- **The title's box.** The key receiver gets `--bounds <Out>\graphics\key-bounds.json`. `intervals.json` is written
+  after the timeline, so the receiver cannot read it.
+- **Where the box comes from.** It is the installed template's `bounds` and `defaultPlacement`, placed by the core's
+  own rule (`GraphicsInstances::revisionRect`) at the Program size read from `programFrame.width/height`. That gives
+  `{x 96, y 920, width 1080, height 96}` at 1920x1080.
+- **Evidence.** The paths and pids go to `graphics\captures.json`, and the exit codes to
+  `graphics\ndi-receivers.json`.
+- **NDI Program identities.** The NDI Program capture now records `qaIdentity` per frame. That is the Program QA
+  counter read at rows 16 and height-16, by the same rule as `recording-pixel-verdict.py`.
+
+**Timeline.** It is counted from the start of the measured interval, after the 45 s settle:
+- +10 s: `graphics.row.toggle [drill-title]`;
+- +40 s: `transport.ftb.set true`, which the shell always sends with `durationMs` 300;
+- +70 s: `transport.ftb.set false`;
+- +100 s: the title is hidden with the same toggle, refused if the title is not on Program.
+
+For each action the drill reads `programFrame.frameNumber` just before sending it. It then polls the snapshot every
+20 ms, for 5 s at most, for:
+- Show: the title's `firstDrawSubmittedFrame`;
+- FTB on: the first snapshot with the fade under way, and the first reading `programBlackoutOpacity` 1;
+- FTB off: the first snapshot with the fade back under way;
+- Hide: the first snapshot with no `playlist-drill-*` instance on Program. `exiting` counts as on Program, so this
+  is the end of the exit.
+
+Each step blocks the 1 Hz collection loop for up to 5 s, so `samples.ndjson` thins at those four moments. Progress ages
+use elapsed time, so this never causes a false failure.
+
+Each action's wall time and frame numbers go to `graphics\intervals.json` under `actions`.
+
+**intervals.json** (`New-DrillFtbIntervals`). Times are on the compositor's frame clock: second = frame number / fps,
+the clock of `programFrame.timestampMs`. Window edges sit on half frames. A snapshot frame can trail the rendered frame
+by up to the Program buffer plus one tick, so every bound read from a snapshot is widened by 4 frames on the unsafe side.
+- `edges`: one each for Show, FTB on, FTB off and Hide.
+- `transitions`: one 0.5 s transition starting at each edge (the verdict's cap), 2 s in all over a judged span of about
+  90 s.
+- `graphicOn`: [Show, FTB on) and [FTB off, Hide), each with the title's box. The Show edge is the title's first composed
+  frame.
+- `ftbSteady`: from 300 ms after the frame where the opacity read 1 (plus the margin) to the last frame rendered before
+  FTB off was sent.
+- `outputs[].fps`: `<programFrame.fps>/1`. The core's output rate is an integer, and the NDI senders declare `fps*1000/1000`.
+- `offsets`: left empty here. The judge fills them in from each output's own pixels (below).
+- `planProblems`: filled when a fade or exit cannot be proven to fit its 0.5 s transition, or an observation is missing.
+  The judge then holds the key NOT JUDGED, unless the key failed inside an FTB-steady window, which no transition
+  touches. A window that cannot be built leaves the verdict nothing to judge, which is NOT JUDGED too.
+
+**Judging** (`outputs-drill-judge.py`, offline).
+- **NDI Program** is an output row judged by its QA counter with zero tolerance, like the stream. Any invalid, repeated,
+  missing or reordered identity FAILs. It is NOT JUDGED when:
+  - the capture dropped a frame or did not complete;
+  - the capture does not span the whole graphics timeline.
+
+  This row reads only the counters (`qaIdentity`) of the full-run capture. It never uses a clock fit, so a sender stall
+  or clock drift cannot touch it. The judge loads every capture row into memory: about 120 k rows per capture for a
+  30-minute run.
+- **Placing each output on the frame clock.** The offset comes from the output's own counter:
+  - NDI Program: the median of identity / fps - NDI timestamp, **over the graphics timeline span only** (`fit_span`,
+    fix round 3): from the first edge minus 5 s to the last window end plus 5 s. The core sends NDI video with
+    timestamp 0, so the NDI SDK stamps each frame from the system clock when it is sent
+    (`NdiOutputSenderAdapter.cpp`). A fit over the whole run would also carry every unrelated sender stall and the
+    system clock's rate drift against the frame clock, so it is never used;
+  - the key: the same offset, since it comes from the same sender clock and is frame-matched to Program;
+  - the Program recording and the stream: the first 120 frames' identity / fps - presentation time.
+
+  If any fitted frame deviates by more than half a frame (8.33 ms at 60 fps; never widened), that output is NOT JUDGED,
+  and the reason names the frame. For NDI that means the FTB NDI Program and FTB NDI key rows. A stall inside the span
+  therefore holds both rows; a stall outside it does not matter.
+- **The verdict.** `graphics-ftb-verdict.py` then judges, from `judges\ftb-intervals.json`, the recording, the stream,
+  NDI Program and the key. Each gets an `FTB <output>` row.
+- **The virtual camera: SAMPLED, not full-frame** (coordinator ruling, fix round 0). No full-frame capture of the
+  virtual camera exists. Instead the drill starts `corevideo-shared-camera-receiver` with its existing
+  `--picture-points <Out>\os-camera\picture-points.txt` option, which records the delivered NV12 luma at those points
+  of every frame. The receiver takes at most 256 points.
+  - **The points** (`New-DrillVcamSamplePoints`): a 24 x 4 grid (96 points) inside the title's box at the vcam's
+    1920x1080, the same box the key is judged in. Then a 16 x 10 grid across the frame outside the 32 px counter rows,
+    256 in all. `graphics\vcam-sampling.json` keeps the box and the points.
+  - **Placement.** Each frame is placed on the frame clock by its own QA counter (identity / fps), so no offset is
+    needed.
+  - **Rules** (`vcam_sampled_verdict`):
+    - every sampled point in every FTB-steady frame must be Y <= 18, or the row FAILs;
+    - the same coverage rules as the other outputs apply (the expected rate, no gap), or the row is NOT JUDGED;
+    - in every graphic-on frame outside FTB-steady and the transitions, at least one in-box sample must be brighter
+      than black, so a sampler that cannot see the graphic is NOT JUDGED, never PASS;
+    - fewer than 64 samples in the box, or points other than the declared ones, are NOT JUDGED.
+  - **The limit.** A leak that falls between the sampled points is not seen. That is why the row and the summary read
+    `vcam: SAMPLED (N points, M in graphic box), not full-frame`.
+  - **It counts.** A SAMPLED PASS counts toward the overall PASS.
+- **Overall.** The overall PASS needs every FTB row and NDI Program to PASS.
+- **Summary.** `summary.txt` prints each capture's `maxStepMs` and `minStepMs`. It also prints each output's frame
+  clock: the span or frames it was fitted over, the frame count, the worst residual (`maxDeviationMs`) and, for NDI, the
+  frame where that residual occurs. Read them on the first real capture for timestamp jitter.
+
+**Not yet proven.** Task 7.2 runs `-GraphicsFtb` live, on the owner's go; it has not run. In particular these are
+unverified:
+- the NDI source names on the owner's network;
+- the snapshot cadence, which decides whether the fades and the exit can be proven inside their 0.5 s transitions
+  (`planProblems`);
+- the sender timestamp jitter;
+- the 125 s setup allowance (the coverage check refuses a run that exceeds it before any graphics action).
+
+## `-TileNamesOwnerCopy`: the owner's Tile names steps on a copy of the owner's show
+
+Owner requirement 2026-12-03. The 1.3.0 beta passed every headless case on fake shows and failed the owner's first
+try: cut to the Tiles scene "CoreVideo Tiles 2", press Tile names, nothing appeared. Before any installer, this mode
+runs a separate copy of the new build on a copy of the owner's show in a real meeting, with screenshots.
+
+```powershell
+# Setup only: copy, patch, hashes, isolation guard. No launch, no meeting.
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\qa\outputs-drill.ps1 -TileNamesOwnerCopy -DryRun
+# Live: a worktree build's staged app folder (scripts\package-alpha.ps1), never the installed app.
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\qa\outputs-drill.ps1 -TileNamesOwnerCopy -InstallRoot <worktree>\artifacts\releases\<id>\CoreVideoPro-Beta
+```
+
+`outputs-drill-tilenames.ps1` runs the mode; its helpers are in `outputs-drill-tilenames-lib.ps1`.
+
+**The copy.** Every source is read, never written:
+- the pre-upgrade graphics document `graphics\default.json.pre-solo-names-20261202210308.bak`, copied as the profile's
+  `default.json` so that the upgrade runs live;
+- `palette-default.json` and `graphics\assets\*`;
+- the production preferences, which hold the scenes (`CustomScenes`, `SceneNames`, `SceneBackgroundAssetIds`) and the
+  Sources names;
+- `show-input-roster.json`, `sources-workspace.json` and `studio-layout.json`;
+- the Tiles scene's background from the media bin. It is found by its asset id and keeps its relative path, so the id
+  still resolves.
+
+Each source is hashed before and after the run, together with sentinels: the live `graphics\default.json`,
+`zoom-oauth.json`, `recent-meetings.json` and `launch.log`. Any difference fails the run.
+
+The preferences are patched in memory and written into the profile:
+- RTMP, SRT and HLS off; the stream key and the SRT passphrase are blanked, so no stream credential reaches the
+  evidence;
+- virtual camera off (its registered DLL belongs to the installed app);
+- NDI off, named `CoreVideo Tile names drill`; the run turns it on;
+- ISO off.
+
+The app's own serializer loads the patched copy.
+
+**The launch.** The drill's isolated profile and owner-data guard apply, the drill's own Zoom sign-in is used, and the
+mode refuses to start while CoreVideo Pro is running. The QA counter and delivery trace are off, so the screenshots
+show what the owner sees. The graphics asset root is the profile's graphics folder, the shell's own layout. The mode
+refuses an `-InstallRoot` inside `%LOCALAPPDATA%\Programs\CoreVideoPro` or the owner's data folder. It also refuses a
+staged folder without FFmpeg: the launcher would run `Install-MediaRuntime.ps1` and pause, hidden.
+
+**The steps.** The run goes through these in order:
+1. Upgrade decision: the upgrade's `launch.log` lines, and the upgraded document must tie Tile names to the scene.
+2. Join the meeting and turn the engine on.
+3. Wait up to `-ParticipantWaitSeconds` (180) for camera-on participants.
+4. Cut: `scene.select`, then `transport.take`. Names must be drawn: they follow the cut.
+5. Press Tile names (`graphics.row.toggle`, the rail button's own action): names must be gone. Press again: names
+   must be drawn again. Tile names is a toggle (coordinator ruling 2026-12-03). The plates' state before each press
+   is written into that step's detail.
+6. Names off, then on: `scene.tiles.names.set false` / `true`.
+7. FTB on, then FTB off.
+
+Each step saves `screenshots\NN-step.png` (NDI Program, `ndi-snapshot.py`), a `tile-plates.ndjson` line (each plate's
+`state`, `variant`, `scale` and `drawn`, plus the people) and `steps\NN-step.graphics.json`. The run writes
+`summary.md` and `tilenames-result.json`.
+
+A shown step passes only when plates are drawn and no plate on Program is `too-small` or shown but not drawn. A
+hidden step passes only when no plate is drawn. FTB passes only when
+the blackout is at full opacity, the screenshot's maximum luma is 18 or less, and plates were drawn just before.
+
+**Who can be named.** The Tiles wall fills from people with video on who are in an in-show Show Input slot (routed
+mode). In a meeting, auto-assign fills those slots. The drill's own participant never gets a plate (`is_me`). With
+nobody else on camera, a step that expects names is NOT JUDGED, never PASS. Someone must join the test meeting with a
+camera on: three or more people for narrow tiles.
+
+Media clips cannot fill the wall. `TilesLocalSourcePolicy.LocalVideoSources` skips `Media` slots: the core opens a
+clip only for a scene route, so a clip tile would never get a frame. Media is also not a person kind for Tile names
+(`StudioViewModel.GraphicsPlayout.cs`: Zoom, UVC, Blackmagic, AJA, NDI, SRT, RTMP). NDI, SRT and RTMP inputs are both
+wall members and named people.
+
+**`-FillWallWithTestPatterns N`** (coordinator ruling 2026-12-03; default 0, at most 8) fills the wall from those
+inputs, so the wall reaches its 8 tiles at the owner's real 9:16 geometry with only one or two people in the meeting.
+It adds "Tile Test 1".."N" to the copied profile only:
+- in-show RTMP ingest slots in the copied roster's free slots;
+- their Sources names in the copied preferences;
+- `rtmp-ingest-sources.json` in the isolated app folder, with `rtmp://127.0.0.1:19351/drill/tile1` and so on.
+
+Each pattern listens on loopback with no passphrase: the core's listener is `ffmpeg -listen 1 -i <url>`, which binds
+the URL's host. The run starts one ffmpeg per pattern (moving `testsrc2`, H.264 in FLV) and restarts a publisher that
+found no listener yet. It waits up to 90 s for each pattern's `signalPresent`; that is the "test patterns online" step.
+It stops exactly the PIDs it started, in `finally`, before the app closes.
+
+The transport is RTMP, not SRT. SRT ingest sources are not persisted: the shell starts with one, `srt-source-01` on
+`0.0.0.0:10000`, and the control API cannot add or configure them. So N loopback SRT inputs would need input
+injection.
+
+Zoom and local slots are never taken. The owner's roster has 7 free slots (9-15), so `-FillWallWithTestPatterns 8`
+plans 7 and says so; one camera-on person then makes 8 tiles. The wall seats Zoom people before local inputs.
+
+Every plate is marked `[Zoom person]` or `[test pattern]`, and `summary.md` lists the test-pattern tiles as not
+people. A names step is judged on every drawn tile; its detail counts the Zoom-person tiles separately.
+
+With test patterns, Zoom people on camera are optional (ruling 2026-12-03: only bots may join the test meeting). The
+people wait is 60 s instead of 180 s. A camera-on participant who is already there, such as a bot, still takes a slot
+first and is labelled a Zoom participant. With none, there is no participants step: the names steps are judged on the
+test-pattern tiles, PASS or FAIL as before, and `summary.md` says "no Zoom participant was on camera; the Zoom-person
+naming path was not exercised live".
+
+The snapshot's `participants[]` carry `userId` (or `sdkUserId`), `displayName`, `videoOn` and `isMe`. The core reads
+`isMe` from the engine's `is_me`.
+
+**Not yet proven.** The mode has not run live. Phase 1 (2026-12-03) ran the tests and dry runs on the owner's real
+show, with and without `-FillWallWithTestPatterns 8`. In both, 12 files were copied, the owner's files were unchanged,
+and the app's serializer loaded the patched preferences. The test patterns' listener bind, the publishers and their
+signal are unverified until the live run.
+
 ## Tests
 
 ```powershell
@@ -233,20 +583,39 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\qa\outputs-drill.tes
 python scripts\qa\test_outputs_drill.py
 ```
 
+The tile names tests are in `outputs-drill-tilenames.test.ps1`. `outputs-drill.test.ps1` dot-sources them; they also
+run standalone. They use fake owner trees with fake secrets and end with a real dry run of the script, with
+`LOCALAPPDATA` pointed at a fake owner. `test_ndi_snapshot.py` covers the PNG writer and the luma measure.
+
 The PowerShell test covers:
 - Parameters and the workload plan.
 - The preferences patch on a v14-shaped profile. The raw JSON must contain
   `"StreamSrtPort": "50999"`, every value must keep its JSON kind, and the
   original numeric-port bug must be caught.
 - The applied-check, including the `.bak` recovery case.
-- Backup and byte-exact restore of the primary and the `.bak` sidecar,
-  including removing a sidecar the drill created.
+- The isolated profile: seeded from the template inside the evidence folder, the template patches cleanly with every
+  JSON kind kept, every launch path is inside the evidence folder, the owner-data guard catches a leaked or missing
+  variable and an evidence folder inside the owner's folder, an install whose shell lacks an override is refused, and
+  neither drill script names a file in the owner's `CoreVideoPro` folder or backs anything up. Fix round 2:
+  `COREVIDEO_APP_DATA_DIR` is set into the profile and a leaked, missing, blank or relative one is refused; fix round 3:
+  a meeting run names only the drill's own token file, and the owner's `zoom-oauth.json` (or any token in the owner's
+  folder, or a relative path) is refused; the drill's sign-in is judged from its file (missing, `{}` or damaged means
+  "run -SignInZoom"); the owner's crashes listing is compared by metadata and a change is reported, never deleted; a
+  shell without the app-folder override (or, for a meeting run, the token override) is refused. .NET:
+  `CoreVideoAppDataTests` (every app-folder store follows the override; the crash scan lists only the run's folder; the
+  token store writes a rotated token to its own file; a blank or relative override refuses startup and is never used),
+  `ShowEngineLogTests`, and the activation rule that an isolated primary gets no pending-callback file.
 - Readiness, invariants and throughout flags on sample snapshots: a frozen
   webcam, a 720p remote, a software Program encoder and a slow stream each fail;
   a software ISO is recorded as a fact and in `encoderPlacement` without failing
   any gating flag; an encoder-path change is reported; `Get-DrillEncoderCost`
   and the cost record give null, not 0, for anything unmeasured.
 - The close-guard predicate.
+- `-GraphicsFtb`: the graphics variables are set for the launch only and restored (also after a failed launch); the
+  show document; the title's box from the template; `intervals.json` from sample observations, parsed by
+  `graphics-ftb-verdict.py` itself; the plan problems for a slow fade or exit or a missing observation; the NDI
+  source-name choice; readiness with the NDI senders, including that a plain run's stream check is unchanged; the vcam
+  sample points (a 96-point grid in the box, 256 in all, outside the counter rows, an ASCII points file).
 - When dotnet and an installed app are present, the installed app's own
   `ProductionOutputPreferencesSerializer`, loaded by reflection through
   `scripts/qa/outputs-drill-prefs-probe`. It must load the patched profile and
@@ -254,14 +623,23 @@ The PowerShell test covers:
 
 It then runs the Python tests: verdict aggregation, plus the offline
 orchestration on synthetic 1080p60 videos, a synthetic trace, synthetic OS
-camera NDJSON and admission samples, decoded by the real judges.
+camera NDJSON and admission samples, decoded by the real judges. For
+`-GraphicsFtb` they cover the NDI Program identity row, the frame-clock offsets,
+the FTB rows (an FTB FAIL fails the drill), the SAMPLED vcam row (a leak in the
+box FAILs, a blind sampler or a gap is NOT JUDGED, a SAMPLED PASS gives an overall
+PASS end to end), and an
+end-to-end run with lossless synthetic recordings and NDI captures through the
+real `graphics-ftb-verdict.py`. `scripts/qa/test_graphics_ftb_verdict.py` covers
+the receiver's `qaIdentity`.
 
 ## Not yet proven
 
 The live part has not been run end to end from this script. That covers the
 launch, the API driving, the preferences applied-check against the running
-app, the sink, the receiver, the stop and close sequence, and the restore
-against the real files. It is a transcription of the 2026-10-22 harness
+app, the sink, the receiver and the stop and close sequence. The isolated
+profile (final review I6) has not been run live either: that an installed
+1.3.0 shell loads `<Out>\profile` and that every output starts on a fresh
+profile is still to be shown by the owner-gated run. It is a transcription of the 2026-10-22 harness
 (`D:\CoreVideo-QA\beta-20261021-build\artifacts\qualification-1008-25`),
 which passed a 30-minute soak. Tested on Windows PowerShell 5.1 only.
 

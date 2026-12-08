@@ -185,8 +185,13 @@ describe("parseMukanaQuestion", () => {
     expect(outcome).toEqual({ kind: "data", question: null });
   });
 
-  it("returns a null question when q is not an object", () => {
-    expect(parseMukanaQuestion(JSON.stringify({ q: "nope" }))).toEqual({
+  it("reads the flat panel REST record used by Office Hours", () => {
+    const flat = { key: "sample", n: "Lee", q: "What is next?", tag: "", v: 1, ts: 10 };
+    expect(parseMukanaQuestion(JSON.stringify(flat))).toEqual(parseMukanaQuestion(JSON.stringify({ q: flat })));
+  });
+
+  it("returns a null question for a malformed node", () => {
+    expect(parseMukanaQuestion(JSON.stringify({ q: 42 }))).toEqual({
       kind: "data",
       question: null
     });

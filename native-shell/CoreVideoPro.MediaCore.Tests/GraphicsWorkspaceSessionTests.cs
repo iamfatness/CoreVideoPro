@@ -6,6 +6,29 @@ using Xunit;
 namespace CoreVideoPro.MediaCore.Tests;
 public sealed class GraphicsWorkspaceSessionTests
 {
+    [Theory]
+    [InlineData("{}", "Your questions", true)]
+    [InlineData("{\"label\":\"\"}", "", true)]
+    [InlineData("{\"label\":12}", null, false)]
+    public void RowPreviewUsesDeclaredDefaultsOnlyForOmittedFields(string values, string? expected, bool valid)
+    {
+        var template = new NativeGraphicsTemplate {
+            TemplateId = "test-question", TemplateVersion = 1, Family = "lower-third", Runtime = "declarative",
+            Fields = [new() { Id = "label", Type = "string", Default = JsonSerializer.SerializeToElement("Your questions") }]
+        };
+        var state = Initial with { Templates = [template] };
+        var session = new GraphicsWorkspaceSession((_, _, _) => throw new InvalidOperationException(), () => state);
+        session.Observe(state);
+        var row = new GraphicsPlaylistRow { Id = "question", Fields = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(values)! };
+        session.BrowseRow(template, row);
+        session.SetCompare(true);
+        Assert.Equal(valid, session.PreviewValidation.Length == 0);
+        var actual = session.Preview!.Fields.GetProperty("label");
+        if (valid) Assert.Equal(expected, actual.GetString());
+        else Assert.Equal(12, actual.GetInt32());
+        Assert.Equal(values, JsonSerializer.Serialize(row.Fields));
+    }
+
     private static NativeGraphicsState Initial => new() {
         SchemaVersion = 1, CoreEpoch = "core-one", Instances = [new() { InstanceId = "featured", TemplateId = "compact-solid", TemplateVersion = 1,
             Revision = 3, ProgramRevision = 1, CueRevision = 2, Preparation = "ready", Fields = new() { Name = "Private", Title = "" },
@@ -190,7 +213,21 @@ public sealed class GraphicsWorkspaceSessionTests
         state = state with { Instances = [state.Instances[0] with { Revision = 9 }] }; workspace.Observe(state);
         Assert.False(await workspace.CueAsync()); Assert.Equal(2,sent.Count);
         Assert.Equal("My edit",workspace.Draft!.Fields.GetProperty("name").GetString());
-        Assert.Equal("revision-conflict",workspace.Status);
+        // Final review M2: the status line says the refusal in words, never the raw core code.
+        Assert.Equal(GraphicsCoreReasons.Describe("revision-conflict"),workspace.Status);
+        Assert.DoesNotContain("revision-conflict",workspace.Status);
+    }
+
+    [Theory]
+    [InlineData("template-library-busy")]
+    [InlineData("template-manifest-size")]
+    public async Task AWorkspaceInstallRefusalIsSaidInWordsNotTheCoreCode(string code)
+    {
+        var workspace = new GraphicsWorkspaceSession((_,_,_) => Task.FromResult(new NativeGraphicsOperationResult { Accepted = false, Reason = code }), () => Initial);
+        workspace.Observe(Initial);
+        Assert.False(await workspace.ImportAsync("{}"));
+        Assert.Equal(GraphicsInstallReasons.Describe(code), workspace.Status);
+        Assert.DoesNotContain(code, workspace.Status);
     }
 
     [Fact]

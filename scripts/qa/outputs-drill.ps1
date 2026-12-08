@@ -15,16 +15,41 @@
   modules, unchanged; see outputs-drill-judge.py and docs/qa/outputs-drill.md.
 
   Safety: refuses if the app or its core is already running; drives the app only
-  through the control API on 127.0.0.1:8011; forces RTMP off and never changes
-  the stored RTMP key or URL (the key is read only to prove the rewrite leaves it
-  unchanged); refuses to start any output unless the app is running on the
-  patched preferences; streams only to a loopback SRT sink it starts itself; no
-  SendKeys, no elevation, no PresentMon. Outputs are stopped and finalized
-  before WM_CLOSE (the shell's close guard would otherwise prompt and activate
-  its window). The preferences file and its .bak sidecar are restored from
-  byte-exact backups kept OUTSIDE the evidence folder, and only once the app has
-  exited; otherwise preferences-restore-pending.json is written and the script
-  exits 3.
+  through the control API on 127.0.0.1:8011; streams only to a loopback SRT sink
+  it starts itself; no SendKeys, no elevation, no PresentMon. Outputs are stopped
+  and finalized before WM_CLOSE (the shell's close guard would otherwise prompt
+  and activate its window).
+
+  Owner data (final review I6, fix rounds 2 and 3, owner rule "probes and
+  tests never touch real settings"): neither the drill nor the app it launches
+  reads or writes the owner's settings, logs, meetings or Zoom sign-in in
+  %LOCALAPPDATA%\CoreVideoPro. A meeting run (-RemoteIds) uses the drill's own
+  Zoom sign-in (D:\CoreVideo-QA\drill-credentials\zoom-oauth.json by default,
+  -ZoomCredentialFolder), created once with -SignInZoom and refreshed in place;
+  without it a meeting run refuses before launch. The one exception the drill
+  cannot redirect: a crash dump Windows writes during the run lands in the
+  owner's crashes folder (the installer's WER LocalDumps), so the drill compares
+  that folder's listing (metadata only) before and after and reports any change
+  loudly in drill.json; it never deletes. It launches the app on a fresh profile
+  in <Out>\profile, seeded from scripts\qa\outputs-drill-profile
+  (New-DrillIsolatedProfile): LOCALAPPDATA, APPDATA and WEBVIEW2_USER_DATA_FOLDER
+  point there for the core and its children, and the shell's own stores
+  (COREVIDEO_APP_DATA_DIR: logs, recent meetings, crash watermark and folder,
+  telemetry consent, update dismissal, OAuth relay, OHG config, RTMP ingest,
+  credentials; plus output preferences, Input roster, media bin, Sources
+  workspace, Studio layout, graphics document and assets) are redirected by
+  their overrides, because the
+  .NET shell resolves its folders through the Known Folder API, which ignores
+  LOCALAPPDATA. The launch is refused, before anything starts, when the
+  installed shell lacks any of those overrides (an older build would fall back
+  to the owner's profile) or a path would land outside the evidence folder.
+  The patch (recording into the evidence folder, RTMP off, SRT to the loopback
+  sink, ISO list, OH Framer off) is written into the isolated preferences, and
+  no output starts unless the app is running on them. Zoom, the registered
+  virtual camera and NDI use their real paths, which need no owner file. An
+  output that cannot run isolated is NOT JUDGED with the reason; today every
+  output runs isolated. With no webcam in a fresh profile, -WebcamSourceId (or
+  -NoWebcam) is required.
 
   #935 (owner ruling D8): an ISO on the software encoder is a NOTE and its row
   passes on frame identity alone; Program on the software encoder stays a FAIL.
@@ -33,6 +58,29 @@
   software-ISO spill is forced on a GPU with spare sessions. Each second the
   collector also measures the core process CPU % and every software ISO's
   encode work per frame (measurement.json `encoderCost`, supplementary).
+
+  -GraphicsFtb (graphics 1.3.0 Task 6.5; owner ruling 2026-11-30 "the fade to
+  black needs to be over everything"): before launch it writes
+  <Out>\graphics\drill-show.json (a Title row on news-signal-lower-third reading
+  "Outputs drill", plus a Tile names row) and points COREVIDEO_GRAPHICS_DOCUMENT_PATH
+  and COREVIDEO_GRAPHICS_ASSET_ROOT at <Out>\graphics for the launch only, so the
+  owner's graphics document is never read or written. It turns NDI output and
+  the NDI graphics key on, captures both with ndi-receive.py (per-frame
+  summaries, the key measured in the title's box), and after the settle runs:
+  +10 s Show the title, +40 s FTB on, +70 s FTB off, +100 s Hide. Each action's
+  wall time and frame numbers go to <Out>\graphics\intervals.json. NDI Program
+  joins the per-frame identity judgment, and every output is judged under
+  Fade to black by graphics-ftb-verdict.py (outputs-drill-judge.py).
+
+  -TileNamesOwnerCopy (owner requirement 2026-12-03) is a separate mode, run by
+  outputs-drill-tilenames.ps1: a worktree build's staged app folder (-InstallRoot,
+  never the installed app) on a read-only COPY of the owner's show (the
+  pre-upgrade graphics document, scenes, Show Inputs, names, the Tiles scene's
+  background), hashed before and after, joins the CVP Soak test meeting with the
+  drill's own Zoom sign-in and goes through the owner's Tile names steps with an
+  NDI Program screenshot and a PASS / FAIL / NOT JUDGED per step (summary.md).
+  -DryRun stops after the copy, hashes and isolation guard. No output is
+  recorded or streamed and nothing is judged per frame in that mode.
 
 .EXAMPLE
   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\qa\outputs-drill.ps1 -Seconds 1800
@@ -49,10 +97,30 @@ param(
   [string]$CameraReceiver,
   [switch]$SkipStream,
   [switch]$SkipVirtualCamera,
-  [int]$ProbeMaxSessions = 0
+  [int]$ProbeMaxSessions = 0,
+  [switch]$GraphicsFtb,
+  # Fix round 3: the drill's own Zoom sign-in (never the owner's). -SignInZoom opens the isolated app once so the
+  # owner can sign the drill in to Zoom by hand; no output starts and nothing is judged.
+  [switch]$SignInZoom,
+  [string]$ZoomCredentialFolder = 'D:\CoreVideo-QA\drill-credentials',
+  # The owner's Tile names steps on a copy of the owner's show (outputs-drill-tilenames.ps1); -DryRun only with it.
+  [switch]$TileNamesOwnerCopy,
+  [switch]$DryRun,
+  [int]$FillWallWithTestPatterns = 0
 )
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'outputs-drill-lib.ps1')
+if ($DryRun -and -not $TileNamesOwnerCopy) { throw '-DryRun is only used with -TileNamesOwnerCopy.' }
+if ($FillWallWithTestPatterns -and -not $TileNamesOwnerCopy) { throw '-FillWallWithTestPatterns is only used with -TileNamesOwnerCopy.' }
+if ($TileNamesOwnerCopy) {
+  # Its own flow end to end: none of the outputs drill's recording, ISO, stream or camera steps run.
+  $tileNamesArgs = @{ ZoomCredentialFolder = $ZoomCredentialFolder; DryRun = $DryRun; FillWallWithTestPatterns = $FillWallWithTestPatterns }
+  if ($PSBoundParameters.ContainsKey('Out')) { $tileNamesArgs.Out = $Out }
+  if ($InstallRoot) { $tileNamesArgs.InstallRoot = $InstallRoot }
+  if ($MeetingUrl) { $tileNamesArgs.MeetingUrl = $MeetingUrl }
+  & (Join-Path $PSScriptRoot 'outputs-drill-tilenames.ps1') @tileNamesArgs
+  exit $LASTEXITCODE
+}
 $repoRoot = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 $api = 'http://127.0.0.1:8011'
 
@@ -99,10 +167,58 @@ function Wait-DrillUntil([int]$Seconds, [scriptblock]$Condition) {
   $deadline = [DateTime]::UtcNow.AddSeconds($Seconds)
   do { try { if (& $Condition) { return $true } } catch { }; if ([DateTime]::UtcNow -gt $deadline) { return $false }; Start-Sleep -Milliseconds 500 } while ($true)
 }
+# -GraphicsFtb: one timeline action. Reads the frame number just before sending
+# it, then polls the snapshot every 20 ms (5 s at most) for what
+# New-DrillFtbIntervals needs; anything not seen stays absent, and the planner
+# turns that into a plan problem (NOT JUDGED), never a guess.
+function Invoke-DrillFtbStep([string]$Kind) {
+  $before = (Get-DrillEnvelope).snapshot
+  $obs = @{ utc = [DateTime]::UtcNow.ToString('o'); frameBefore = [long]$before.programFrame.frameNumber }
+  switch ($Kind) {
+    'show' { Invoke-DrillAction 'graphics.row.toggle' @($script:DrillFtbTitleRowId) }
+    'ftbOn' { Invoke-DrillAction 'transport.ftb.set' @($true) }
+    'ftbOff' { Invoke-DrillAction 'transport.ftb.set' @($false) }
+    'hide' {
+      # A toggle on a row that is not on Program would SHOW it; refuse instead.
+      if (-not (Test-DrillFtbInstanceOnProgram (Get-DrillFtbInstance $before $script:DrillFtbTitleRowId))) { throw 'The drill title is not on Program at Hide time.' }
+      Invoke-DrillAction 'graphics.row.toggle' @($script:DrillFtbTitleRowId)
+    }
+  }
+  $deadline = [DateTime]::UtcNow.AddSeconds(5)
+  do {
+    $s = (Get-DrillEnvelope).snapshot
+    $frame = [long]$s.programFrame.frameNumber
+    $opacity = [double]$s.programBlackoutOpacity
+    $done = $false
+    switch ($Kind) {
+      'show' {
+        $title = Get-DrillFtbInstance $s $script:DrillFtbTitleRowId
+        if ($title -and [long]$title.firstDrawSubmittedFrame -gt 0) { $obs.firstDrawFrame = [long]$title.firstDrawSubmittedFrame; $done = $true }
+      }
+      'ftbOn' {
+        if ($s.programBlackout -eq $true) {
+          if (-not $obs.ContainsKey('seenFrame') -and $opacity -gt 0) { $obs.seenFrame = $frame; $obs.seenOpacity = $opacity }
+          if ($opacity -ge 1) { $obs.oneFrame = $frame; $done = $true }
+        }
+      }
+      'ftbOff' {
+        if ($s.programBlackout -eq $false -and $opacity -lt 1) { $obs.seenFrame = $frame; $obs.seenOpacity = $opacity; $done = $true }
+      }
+      'hide' {
+        # Every drill graphic, by instance id prefix, so a Tile names plate is counted too.
+        $left = @($s.graphics.instances | Where-Object { ([string]$_.instanceId).StartsWith('playlist-drill-') -and (Test-DrillFtbInstanceOnProgram $_) })
+        if (-not $left.Count) { $obs.goneFrame = $frame; $done = $true }
+      }
+    }
+    if ($done) { break }
+    Start-Sleep -Milliseconds 20
+  } while ([DateTime]::UtcNow -lt $deadline)
+  return $obs
+}
 
 # ---------------------------------------------------------------- preflight
 $RemoteIds = ConvertTo-DrillIdList $RemoteIds   # -File passes '1,2,3' as one string
-$problems = Test-DrillParameters -Seconds $Seconds -Out $Out -RemoteIds $RemoteIds -MeetingUrl $MeetingUrl -WebcamSourceId $WebcamSourceId -ProbeMaxSessions $ProbeMaxSessions -NoWebcam ([bool]$NoWebcam) -MediaClip $MediaClip
+$problems = Test-DrillParameters -Seconds $Seconds -Out $Out -RemoteIds $RemoteIds -MeetingUrl $MeetingUrl -WebcamSourceId $WebcamSourceId -ProbeMaxSessions $ProbeMaxSessions -NoWebcam ([bool]$NoWebcam) -MediaClip $MediaClip -GraphicsFtb ([bool]$GraphicsFtb)
 if ($problems.Count) { throw ('Invalid parameters: ' + ($problems -join ' ')) }
 $running = @(Get-Process CoreVideoPro.WinUI, corevideo-native, corevideo-zoom-engine -ErrorAction SilentlyContinue)
 if ($running.Count) { throw ('CoreVideo Pro is already running (' + (($running | ForEach-Object { "$($_.ProcessName) $($_.Id)" }) -join ', ') + '); close it first (the drill must own the launch).') }
@@ -113,17 +229,63 @@ $InstallRoot = (Resolve-Path -LiteralPath $InstallRoot).Path
 $launcher = Join-Path $InstallRoot 'StartCoreVideo.cmd'
 $shellExe = Join-Path $InstallRoot 'CoreVideoPro.WinUI.exe'
 foreach ($required in $launcher, $shellExe) { if (-not (Test-Path -LiteralPath $required)) { throw "Not an installed app folder (missing $required)" } }
+$zoomTokenPath = Get-DrillZoomTokenPath -CredentialFolder $ZoomCredentialFolder
+if ($SignInZoom) {
+  # One-time sign-in (fix round 3): the isolated app opens in a normal window with the drill's token file; the owner signs in
+  # with Zoom by hand and closes the app. The browser's callback reaches this isolated instance by redirected activation.
+  $signInMissing = @(Test-DrillIsolationSupport -ShellDll (Join-Path $InstallRoot 'CoreVideoPro.WinUI.dll') -ZoomToken)
+  if ($signInMissing.Count) { throw ('This install cannot sign the drill in on an isolated profile (it does not honour: ' + ($signInMissing -join ', ') + ').') }
+  $null = New-Item -ItemType Directory -Path $ZoomCredentialFolder -Force
+  $signInOut = Join-Path $ZoomCredentialFolder ('signin-' + (Get-Date -Format 'yyyyMMdd-HHmmss'))
+  $signInProfile = New-DrillIsolatedProfile -Out $signInOut
+  $signInEnvironment = Get-DrillLaunchEnvironment -Out $signInOut -IsolatedProfile $signInProfile -ZoomTokenPath $zoomTokenPath
+  $signInProblems = @(Test-DrillOwnerDataIsolation -Environment $signInEnvironment -Out $signInOut -OwnerLocalAppData $env:LOCALAPPDATA -OwnerAppData $env:APPDATA)
+  if ($signInProblems.Count) { throw ('Owner-data guard: the sign-in launch would not be isolated; nothing was started: ' + ($signInProblems -join '; ')) }
+  # Fix round 4: prove THIS run saved the sign-in (stamp before), and watch the owner's crashes folder (metadata only) here too.
+  $signInBefore = Get-DrillFileStamp -Path $zoomTokenPath
+  $signInCrashFolder = Get-DrillOwnerCrashFolder -OwnerLocalAppData $env:LOCALAPPDATA
+  $signInCrashBefore = @(Get-DrillFolderListing -Path $signInCrashFolder)
+  $signInApp = Invoke-DrillWithEnvironment -Names $script:DrillLaunchEnvironmentNames -Values $signInEnvironment -Action {
+    $null = Start-Process -FilePath $launcher -WorkingDirectory $InstallRoot -PassThru
+    $deadline = [DateTime]::UtcNow.AddSeconds(90)
+    do {
+      $found = @(Get-Process CoreVideoPro.WinUI -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $shellExe })
+      if ($found.Count -eq 1) { return $found[0] }
+      if ([DateTime]::UtcNow -gt $deadline) { throw 'StartCoreVideo.cmd did not start the installed app' }
+      Start-Sleep -Milliseconds 300
+    } while ($true)
+  }
+  Write-Host "Sign the drill in to Zoom: in the CoreVideo Pro window that opened, open Zoom and press Sign in with Zoom, finish in the browser, then close the app. The sign-in is saved to $zoomTokenPath (never your own sign-in)."
+  $null = $signInApp.WaitForExit(1800000)
+  $signInExited = $signInApp.HasExited
+  $signInCrashChanges = @(Compare-DrillFolderListing -Before $signInCrashBefore -After @(Get-DrillFolderListing -Path $signInCrashFolder))
+  $signInRecord = [ordered]@{ utc = [DateTime]::UtcNow.ToString('o'); tokenPath = $zoomTokenPath; appExited = $signInExited
+    ownerCrashCheck = [ordered]@{ folder = $signInCrashFolder; unchanged = ($signInCrashChanges.Count -eq 0); changes = $signInCrashChanges; appExited = $signInExited } }
+  try { $signInRecord | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $signInOut 'signin.json') -Encoding UTF8 } catch { }
+  if ($signInCrashChanges.Count) { Write-Host "!!! The owner's crashes folder changed during the sign-in (nothing deleted): $($signInCrashChanges -join '; ')" -ForegroundColor Red }
+  if (-not $signInExited) { throw 'The sign-in app is still open after 30 minutes; close it and run -SignInZoom again.' }
+  if (-not (Test-DrillZoomSignInSaved -Path $zoomTokenPath -Before $signInBefore)) {
+    throw ("This run did not save a Zoom sign-in to $zoomTokenPath (the file is " + $(if ((Get-DrillFileStamp -Path $zoomTokenPath) -eq $signInBefore) { 'unchanged' } else { 'not signed in' }) + "). Run -SignInZoom again and finish Sign in with Zoom in the browser before closing the app; the app's log is in $signInOut\profile\LocalAppData\CoreVideoPro\launch.log and the browser-launched copy's log is in $(Join-Path ([IO.Path]::GetTempPath()) 'CoreVideoPro-drill-signin-callback')\launch.log.")
+  }
+  Write-Host "The drill is signed in to Zoom ($zoomTokenPath). Meeting runs (-RemoteIds) will use it."
+  exit 0
+}
+if ($RemoteIds.Count -and ($needed = Get-DrillZoomSignInNeeded -Path $zoomTokenPath)) { throw $needed }
 $python = (Get-Command python -ErrorAction Stop).Source
 $node = (Get-Command node -ErrorAction Stop).Source
 $ffprobe = (Get-Command ffprobe -ErrorAction Stop).Source
 $decodeFfmpeg = if (Test-Path (Join-Path $InstallRoot 'ffmpeg.exe')) { Join-Path $InstallRoot 'ffmpeg.exe' } else { (Get-Command ffmpeg -ErrorAction Stop).Source }
-$prefsPath = Join-Path $env:LOCALAPPDATA 'CoreVideoPro\production-output-preferences.json'
-$originalPrefs = Get-Content -LiteralPath $prefsPath -Raw -Encoding UTF8 | ConvertFrom-Json
+# The drill never reads the owner's profile: an installed shell that cannot be
+# pointed at the isolated one is refused before anything starts.
+$isolationMissing = @(Test-DrillIsolationSupport -ShellDll (Join-Path $InstallRoot 'CoreVideoPro.WinUI.dll') -MediaBin:$NoWebcam -ZoomToken:([bool]$RemoteIds.Count))
+if ($isolationMissing.Count) {
+  throw ('This install cannot run the drill on an isolated profile (it does not honour: ' + ($isolationMissing -join ', ') + '). The drill never runs against the owner''s settings; install a build with drill isolation (graphics 1.3.0 or later).')
+}
+if (-not $NoWebcam -and -not $WebcamSourceId) {
+  throw 'Pass -WebcamSourceId capture:<id> (or -NoWebcam -MediaClip <clip>): the drill runs on a fresh profile and no longer reads the owner''s preferences to find the webcam.'
+}
 $sinkFfmpeg = $null
 if (-not $SkipStream) {
-  if (([string]$originalPrefs.StreamSrtPassphrase).StartsWith('dpapi:')) {
-    throw 'The stored SRT passphrase is DPAPI-protected; the loopback sink cannot use it. Clear the SRT passphrase in Settings or pass -SkipStream.'
-  }
   foreach ($candidate in @((Get-Command ffmpeg -ErrorAction SilentlyContinue).Source, (Join-Path $InstallRoot 'ffmpeg.exe'))) {
     if ($candidate -and (Test-Path -LiteralPath $candidate) -and ((& $candidate -hide_banner -protocols 2>$null) -match '^\s*srt$')) { $sinkFfmpeg = $candidate; break }
   }
@@ -136,9 +298,34 @@ if (-not $SkipVirtualCamera) {
   }
   $CameraReceiver = (Resolve-Path -LiteralPath $CameraReceiver).Path
 }
+$titleTemplate = $null; $ndiRuntime = $null
+if ($GraphicsFtb) {
+  # The title's template comes from the INSTALLED pack: its version pins the row
+  # and its bounds + default placement give the box the key is judged in.
+  $titleTemplate = Read-DrillTitleTemplate (Join-Path $InstallRoot 'packs\news-signal\templates\lower-third.json')
+  foreach ($variable in 'NDI_RUNTIME_DIR_V6', 'NDI_RUNTIME_DIR_V5') {
+    $folder = [Environment]::GetEnvironmentVariable($variable)
+    if ($folder -and (Test-Path -LiteralPath (Join-Path $folder 'Processing.NDI.Lib.x64.dll'))) { $ndiRuntime = Join-Path $folder 'Processing.NDI.Lib.x64.dll'; break }
+  }
+  if (-not $ndiRuntime) { throw '-GraphicsFtb needs the NDI runtime (NDI_RUNTIME_DIR_V6 or _V5 with Processing.NDI.Lib.x64.dll); install NDI Tools.' }
+  $ErrorActionPreference = 'Continue'; $null = & $python -c 'import numpy' 2>$null; $numpyExit = $LASTEXITCODE; $ErrorActionPreference = 'Stop'
+  if ($numpyExit -ne 0) { throw '-GraphicsFtb needs numpy for ndi-receive.py: python -m pip install numpy' }
+}
 if ((Test-Path -LiteralPath $Out) -and @(Get-ChildItem -LiteralPath $Out -Force).Count) { throw "Evidence folder is not empty: $Out" }
 $null = New-Item -ItemType Directory -Path $Out -Force
 $Out = (Resolve-Path -LiteralPath $Out).Path
+# The app's whole profile for this run, seeded from the drill template (final review I6).
+$isolatedProfile = New-DrillIsolatedProfile -Out $Out
+# A meeting join uses the drill's own Zoom sign-in (fix round 3); a local run names no token.
+$drillZoomToken = if ($RemoteIds.Count) { $zoomTokenPath } else { $null }
+$isolationProblems = @(Test-DrillOwnerDataIsolation -Environment (Get-DrillLaunchEnvironment -Out $Out -IsolatedProfile $isolatedProfile -ProbeMaxSessions $ProbeMaxSessions -GraphicsFtb:$GraphicsFtb -ZoomTokenPath $drillZoomToken) -Out $Out -OwnerLocalAppData $env:LOCALAPPDATA -OwnerAppData $env:APPDATA)
+if ($isolationProblems.Count) { throw ('Owner-data guard: the launch would not be isolated; nothing was started: ' + ($isolationProblems -join '; ')) }
+if ($GraphicsFtb) {
+  # The drill's own graphics document and asset cache; the launch points the app here (Get-DrillLaunchEnvironment).
+  $launchGraphics = Get-DrillLaunchEnvironment -Out $Out -IsolatedProfile $isolatedProfile -GraphicsFtb
+  Write-DrillJsonFile -Path $launchGraphics.COREVIDEO_GRAPHICS_DOCUMENT_PATH -Value (New-DrillGraphicsShow -TitleTemplateVersion $titleTemplate.TemplateVersion)
+  $null = New-Item -ItemType Directory -Path $launchGraphics.COREVIDEO_GRAPHICS_ASSET_ROOT -Force
+}
 $mediaSourceId = $null
 if ($NoWebcam) {
   $WebcamSourceId = ''
@@ -149,12 +336,7 @@ if ($NoWebcam) {
   if ($clipProblems.Count) { throw ("MediaClip $MediaClip is not usable: " + ($clipProblems -join '; ') + '. Make one with scripts\qa\outputs-drill-clip.ps1.') }
   $mediaSourceId = 'media:' + (Get-DrillMediaAssetId $script:DrillMediaRelativePath)
 }
-elseif (-not $WebcamSourceId) {
-  $known = @(Get-DrillWebcamFromPreferences $originalPrefs)
-  if ($known.Count -ne 1) { throw ("Cannot pick the webcam from the profile (found: " + ($known -join ', ') + '). Pass -WebcamSourceId capture:<id>.') }
-  $WebcamSourceId = $known[0]
-}
-$plan = Get-DrillWorkloadPlan -RemoteIds $RemoteIds -WebcamSourceId $WebcamSourceId -MediaSourceId $mediaSourceId -Stream (-not $SkipStream) -Camera (-not $SkipVirtualCamera) -RecordingFolder (Join-Path $Out 'recordings')
+$plan = Get-DrillWorkloadPlan -RemoteIds $RemoteIds -WebcamSourceId $WebcamSourceId -MediaSourceId $mediaSourceId -Stream (-not $SkipStream) -Camera (-not $SkipVirtualCamera) -RecordingFolder (Join-Path $Out 'recordings') -GraphicsFtb ([bool]$GraphicsFtb)
 $notes = @()
 if ($plan.LocalOnly) { $notes += 'Local sources only: no remote Zoom feeds were requested (-RemoteIds), so no Zoom ISO was judged.' }
 if (-not $plan.WebcamExercised) { $notes += "Webcam NOT EXERCISED (-NoWebcam): Program is the single-route scene '$($plan.Scene)' with the synthetic motion clip alone and no webcam ISO was recorded; this run proves nothing about UVC capture." }
@@ -166,16 +348,35 @@ if ($ProbeMaxSessions -gt 0) {
   $workload += "; encoder probe limited to $ProbeMaxSessions sessions (COREVIDEO_ENCODER_PROBE_MAX_SESSIONS)"
   $notes += "Encoder capacity discovery was limited to $ProbeMaxSessions sessions for this run (COREVIDEO_ENCODER_PROBE_MAX_SESSIONS); ISO placement follows from that."
 }
-$backupDir = Join-Path $env:LOCALAPPDATA ('CoreVideoPro\outputs-drill-backups\' + (Split-Path -Leaf $Out) + '-' + [Guid]::NewGuid().ToString('N').Substring(0, 8))
+$ndiSeconds = 0
+if ($GraphicsFtb) {
+  $workload += '; graphics on air and Fade to black (-GraphicsFtb), NDI Program and NDI graphics key captured'
+  # Started before the camera receiver; they run the whole measured interval
+  # plus the worst-case setup after them and the tail (Get-DrillNdiCaptureSeconds),
+  # so they cover the timeline at any -Seconds.
+  $ndiSeconds = Get-DrillNdiCaptureSeconds -Seconds $Seconds
+  if ($plan.Camera) { $notes += 'Fade to black on the OS virtual camera is judged SAMPLED, not full-frame: the receiver records the luma at 256 fixed points per frame (at least 96 in the title''s box), so a leak between the points is not seen.' }
+}
 $drill = [ordered]@{
   schema = 'outputs-drill-v2'; seconds = $Seconds; installRoot = $InstallRoot; workload = $workload
   probeMaxSessions = $(if ($ProbeMaxSessions -gt 0) { $ProbeMaxSessions } else { $null })
   remoteIds = $plan.RemoteIds; webcamSourceId = $(if ($plan.WebcamExercised) { $WebcamSourceId } else { $null }); webcamExercised = $plan.WebcamExercised
   programSourceIds = $plan.ProgramSourceIds
   mediaClip = $(if ($plan.MediaSourceId) { $MediaClip } else { $null }); mediaSourceId = $plan.MediaSourceId
-  outputs = [ordered]@{ program = $true; iso = @($plan.IsoSourceIds); stream = $plan.Stream; camera = $plan.Camera }
+  outputs = [ordered]@{ program = $true; iso = @($plan.IsoSourceIds); stream = $plan.Stream; camera = $plan.Camera; ndi = [bool]$plan.Ndi }
+  graphicsFtb = $(if ($GraphicsFtb) { [ordered]@{ enabled = $true; document = $launchGraphics.COREVIDEO_GRAPHICS_DOCUMENT_PATH
+      assetRoot = $launchGraphics.COREVIDEO_GRAPHICS_ASSET_ROOT; titleRowId = $script:DrillFtbTitleRowId; tileNamesRowId = $script:DrillFtbTileNamesRowId
+      titleTemplate = [ordered]@{ path = $titleTemplate.Path; templateId = $titleTemplate.TemplateId; templateVersion = $titleTemplate.TemplateVersion }
+      timelineSeconds = $script:DrillFtbTimeline; ndiCaptureSeconds = $ndiSeconds; setupAllowanceSeconds = $script:DrillFtbSetupAllowanceSeconds; ndiRuntime = $ndiRuntime
+      boundsSource = 'installed template bounds and defaultPlacement, placed by the GraphicsInstances::revisionRect rule at the Program size read from the snapshot' } } else { $null })
   tools = [ordered]@{ python = $python; node = $node; ffmpeg = $decodeFfmpeg; ffprobe = $ffprobe; sinkFfmpeg = $sinkFfmpeg; cameraReceiver = $CameraReceiver }
-  preferencesBackupFolder = $backupDir   # path only; the copies stay outside the evidence folder
+  isolation = [ordered]@{ profile = $isolatedProfile.Root; template = $isolatedProfile.Template; localAppData = $isolatedProfile.LocalAppData
+    appData = $isolatedProfile.AppData; preferences = $isolatedProfile.PreferencesPath; mediaBin = $isolatedProfile.MediaBinRoot
+    appDataRoot = $isolatedProfile.AppDataRoot; drillZoomToken = $drillZoomToken
+    ownerCrashFolder = (Get-DrillOwnerCrashFolder -OwnerLocalAppData $env:LOCALAPPDATA)
+    rule = 'The app runs on a fresh profile in the evidence folder (COREVIDEO_APP_DATA_DIR and the per-store overrides): neither the drill nor the app reads or writes the owner''s settings, logs, meetings or Zoom sign-in in %LOCALAPPDATA%\CoreVideoPro.' +
+      $(if ($drillZoomToken) { ' The meeting join uses the drill''s own Zoom sign-in (drillZoomToken), never the owner''s.' } else { ' No Zoom sign-in is used.' }) +
+      ' Exception: a crash dump Windows writes during the run lands in the owner''s crashes folder (installer WER LocalDumps); its listing (metadata only) is compared before and after, see ownerCrashCheck.' }
   notes = $notes; startedUtc = [DateTime]::UtcNow.ToString('o')
   operator = [Security.Principal.WindowsIdentity]::GetCurrent().Name
 }
@@ -183,20 +384,17 @@ Write-DrillJson $drill 'drill.json'
 Write-DrillLog "Outputs drill: $Seconds s, $workload; evidence $Out"
 
 # ---------------------------------------------------------------- live run
-# The show-input roster persists the drill's input.assign calls (2026-10-30: a
-# drill's screen slot was left in the owner's roster), so it is restored too.
-$rosterPath = Join-Path $env:LOCALAPPDATA 'CoreVideoPro\show-input-roster.json'
-$manifest = Backup-DrillPreferenceFiles -Path $prefsPath -AlsoPaths @($rosterPath) -BackupDirectory $backupDir
-Write-DrillLog "Preferences, .bak sidecar and show-input roster backed up to $backupDir"
+# The drill's input.assign calls persist into the isolated profile's roster
+# (COREVIDEO_SHOW_INPUT_ROSTER_DIR), never the owner's (2026-10-30: a drill's
+# screen slot was left in the owner's roster).
+Write-DrillLog "App profile: $($isolatedProfile.Root) (seeded from $($isolatedProfile.Template))"
 $savedEnv = @{}
-$envNames = 'COREVIDEO_QA_ISO_COUNTER', 'COREVIDEO_QA_PROGRAM_COUNTER', 'COREVIDEO_DELIVERY_TRACE', 'COREVIDEO_DELIVERY_TRACE_STAGES',
-  'COREVIDEO_DELIVERY_TRACE_PATH', 'COREVIDEO_GPU_CAPTURE', 'COREVIDEO_PREPARE_PROGRAM_WITHIN_BUDGET', 'COREVIDEO_NATIVE_MONITOR_DLL_PATH',
-  'COREVIDEO_ZOOM_ENGINE_PATH', 'COREVIDEO_FFMPEG_BIN_DIR', 'COREVIDEO_MONITOR_DIAGNOSTICS', 'COREVIDEO_ENCODER_PROBE_MAX_SESSIONS'
+$envNames = $script:DrillLaunchEnvironmentNames
 foreach ($name in $envNames) { $savedEnv[$name] = [Environment]::GetEnvironmentVariable($name, 'Process') }
 $self = [Diagnostics.Process]::GetCurrentProcess()
 $savedPriority = $self.PriorityClass
-$app = $null; $sink = $null; $receiver = $null; $stagedClip = $null
-$measured = $false; $failure = $null; $restorePending = $false; $safe = $false
+$app = $null; $sink = $null; $receiver = $null; $stagedClip = $null; $ndiReceivers = @()
+$measured = $false; $failure = $null; $safe = $false; $ownerCrashListed = $false; $ownerCrashBefore = @()
 Add-Type 'using System;using System.Runtime.InteropServices; public static class DrillPowerRequest { [DllImport("kernel32.dll")] public static extern uint SetThreadExecutionState(uint flags); }'
 try {
   # Children inherit IDLE/BELOW_NORMAL from their parent, so the drill runs at
@@ -206,11 +404,11 @@ try {
 
   $srtPort = 0
   if ($plan.Stream) { $srtPort = Get-DrillFreeUdpPort }
-  $patch = Set-DrillPreferences -Path $prefsPath -RecordingFolder $plan.RecordingFolder -IsoSourceIds $plan.IsoSourceIds -SrtPort $srtPort -Stream:$plan.Stream
-  Write-DrillLog "Preferences patched (recording -> evidence folder, RTMP off$(if ($plan.Stream) { ", SRT caller -> 127.0.0.1:$srtPort" }))"
+  $patch = Set-DrillPreferences -Path $isolatedProfile.PreferencesPath -RecordingFolder $plan.RecordingFolder -IsoSourceIds $plan.IsoSourceIds -SrtPort $srtPort -Stream:$plan.Stream
+  Write-DrillLog "Isolated preferences patched (recording -> evidence folder, RTMP off$(if ($plan.Stream) { ", SRT caller -> 127.0.0.1:$srtPort" }))"
   if ($plan.MediaSourceId) {
-    $stagedClip = Install-DrillMediaClip -ClipPath $MediaClip -Root (Get-DrillMediaBinRoot)
-    Write-DrillLog "Motion clip staged into the media bin as $($plan.MediaSourceId) ($stagedClip); the app scans the bin at startup"
+    $stagedClip = Install-DrillMediaClip -ClipPath $MediaClip -Root (Get-DrillMediaBinRoot -IsolatedProfile $isolatedProfile)
+    Write-DrillLog "Motion clip staged into the isolated media bin as $($plan.MediaSourceId) ($stagedClip); the app scans the bin at startup"
   }
 
   # Local SRT sink (Start-LocalSrtSink.ps1), bound right after the port is chosen.
@@ -232,26 +430,31 @@ try {
     Write-DrillJson ([ordered]@{ pid = $sink.Id; port = $srtPort; latencyMs = $latency; encrypted = [bool]$passphrase; priorityClass = $sink.PriorityClass.ToString(); received = $received; startedUtc = [DateTime]::UtcNow.ToString('o') }) 'srt-sink.json'
   }
 
-  # Launch through StartCoreVideo.cmd with the QA counters and the trace path (fixed at launch).
-  foreach ($name in $envNames) { [Environment]::SetEnvironmentVariable($name, $null, 'Process') }
-  $env:COREVIDEO_QA_ISO_COUNTER = '1'; $env:COREVIDEO_QA_PROGRAM_COUNTER = '1'
-  $env:COREVIDEO_DELIVERY_TRACE = '1'; $env:COREVIDEO_DELIVERY_TRACE_STAGES = 'all'
-  $env:COREVIDEO_DELIVERY_TRACE_PATH = Join-Path $Out 'arrival-trace.bin'
-  if ($ProbeMaxSessions -gt 0) { $env:COREVIDEO_ENCODER_PROBE_MAX_SESSIONS = [string]$ProbeMaxSessions }
-  $null = Start-Process -FilePath $launcher -WorkingDirectory $InstallRoot -WindowStyle Hidden -PassThru
-  $deadline = [DateTime]::UtcNow.AddSeconds(90)
-  do {
-    $found = @(Get-Process CoreVideoPro.WinUI -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $shellExe })
-    if ($found.Count -eq 1) { $app = $found[0]; break }
-    if ([DateTime]::UtcNow -gt $deadline) { throw 'StartCoreVideo.cmd did not start the installed app' }
-    Start-Sleep -Milliseconds 300
-  } while ($true)
+  # Launch through StartCoreVideo.cmd with the QA counters, the trace path and
+  # the isolated profile, plus the drill's graphics document with -GraphicsFtb
+  # (all fixed at launch, and put back as soon as the app is found).
+  # The owner's crashes folder, metadata only, before the launch (a crash dump Windows writes there is the one thing the drill
+  # cannot redirect; it is reported after the app exits, never deleted).
+  $ownerCrashBefore = @(Get-DrillFolderListing -Path (Get-DrillOwnerCrashFolder -OwnerLocalAppData $env:LOCALAPPDATA))
+  $ownerCrashListed = $true
+  $launchEnvironment = Get-DrillLaunchEnvironment -Out $Out -IsolatedProfile $isolatedProfile -ProbeMaxSessions $ProbeMaxSessions -GraphicsFtb:$GraphicsFtb -ZoomTokenPath $drillZoomToken
+  $app = Invoke-DrillWithEnvironment -Names $envNames -Values $launchEnvironment -Action {
+    $null = Start-Process -FilePath $launcher -WorkingDirectory $InstallRoot -WindowStyle Hidden -PassThru
+    $deadline = [DateTime]::UtcNow.AddSeconds(90)
+    do {
+      $found = @(Get-Process CoreVideoPro.WinUI -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $shellExe })
+      if ($found.Count -eq 1) { return $found[0] }
+      if ([DateTime]::UtcNow -gt $deadline) { throw 'StartCoreVideo.cmd did not start the installed app' }
+      Start-Sleep -Milliseconds 300
+    } while ($true)
+  }
   $null = $app.Handle
-  foreach ($name in $envNames) { [Environment]::SetEnvironmentVariable($name, $savedEnv[$name], 'Process') }
   if ($app.PriorityClass -ne 'Normal') { throw "Installed app is not at Normal priority ($($app.PriorityClass))" }
   $principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
   Write-DrillJson ([ordered]@{ appPid = $app.Id; shellPath = $app.Path; launcher = $launcher; priorityClass = $app.PriorityClass.ToString()
       elevated = $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator); qaCounters = $true; traceSelection = 'all'
+      profile = $isolatedProfile.Root
+      graphicsDocument = $(if ($launchEnvironment.Contains('COREVIDEO_GRAPHICS_DOCUMENT_PATH')) { $launchEnvironment.COREVIDEO_GRAPHICS_DOCUMENT_PATH } else { $null })
       nativeSha256 = (Get-FileHash (Join-Path $InstallRoot 'corevideo-native.exe')).Hash
       cameraSha256 = $(if (Test-Path (Join-Path $InstallRoot 'corevideo-virtualcam.dll')) { (Get-FileHash (Join-Path $InstallRoot 'corevideo-virtualcam.dll')).Hash } else { $null })
       startedUtc = [DateTime]::UtcNow.ToString('o') }) 'launch.json'
@@ -259,11 +462,11 @@ try {
 
   $e = $null
   if (-not (Wait-DrillUntil 90 { $script:e = Get-DrillEnvelope; $script:e.available -and $script:e.ageMs -lt 1000 })) { throw 'Control API did not become ready' }
-  # The app has loaded its profile by now. A rejected patch would have been
-  # replaced by the .bak recovery; refuse to start any output in that case.
-  $notApplied = @(Test-DrillPreferencesApplied -Path $prefsPath -Expected $patch.Expected)
+  # The app has loaded the isolated profile by now. A rejected patch would have
+  # been replaced by the .bak recovery; refuse to start any output in that case.
+  $notApplied = @(Test-DrillPreferencesApplied -Path $isolatedProfile.PreferencesPath -Expected $patch.Expected)
   Write-DrillJson ([ordered]@{ utc = [DateTime]::UtcNow.ToString('o'); applied = ($notApplied.Count -eq 0); problems = $notApplied }) 'preferences-applied.json'
-  if ($notApplied.Count) { throw ('The app is not running on the patched preferences; no output started: ' + ($notApplied -join '; ')) }
+  if ($notApplied.Count) { throw ('The app is not running on the patched isolated preferences; no output started: ' + ($notApplied -join '; ')) }
   # UVC discovery can return nothing at startup until the adapter's 2 s refresh,
   # so settle for up to 10 s before refusing (a false refusal of a gate run).
   $webcamMissing = @()
@@ -272,7 +475,12 @@ try {
   if ($webcamMissing.Count) { throw ($webcamMissing -join '; ') }
 
   # Workload (Prepare-LiveWorkload.ps1).
-  if ($plan.RemoteIds.Count -and $e.snapshot.meetingState -ne 'in_meeting') { Invoke-DrillAction 'zoom.join' @($MeetingUrl); Write-DrillLog 'Joining the meeting' }
+  if ($plan.RemoteIds.Count -and $e.snapshot.meetingState -ne 'in_meeting') {
+    # A refused join is most often an expired or revoked drill sign-in (the app clears it after invalid_grant): say the one step.
+    try { Invoke-DrillAction 'zoom.join' @($MeetingUrl) }
+    catch { throw ("The meeting join was refused ($($_.Exception.Message)). " + $(if ($needed = Get-DrillZoomSignInNeeded -Path $zoomTokenPath) { $needed } else { "If the drill's Zoom sign-in has expired, run scripts\qa\outputs-drill.ps1 -SignInZoom once." })) }
+    Write-DrillLog 'Joining the meeting'
+  }
   # Scene auto-take is disabled by the first-release policy; no legacy command is advertised.
   Invoke-DrillAction 'automation.autoAssignInputs.set' @($false)
   if ($plan.EngineRequired) { Invoke-DrillAction 'transport.engine.set' @($true) }
@@ -332,6 +540,15 @@ try {
     } finally { $sourceWarm.Dispose() }
     Write-DrillLog 'All requested remotes ready before Record (30 s stable)'
   }
+  if ($GraphicsFtb) {
+    # NDI Program and the graphics key are outputs of this run: on before the
+    # readiness wait, so both senders are part of every readiness sample.
+    $titleState = Get-DrillFtbInstance (Get-DrillEnvelope).snapshot $script:DrillFtbTitleRowId
+    if (Test-DrillFtbInstanceOnProgram $titleState) { throw 'The drill title is already on Program before the timeline; graphics.row.toggle would hide it.' }
+    Invoke-DrillAction 'transport.ndi.set' @($true)
+    Invoke-DrillAction 'transport.ndi.graphicsKey.set' @($true)
+    Write-DrillLog 'NDI output and the NDI graphics key turned on'
+  }
   Write-DrillLog 'Program routed; starting outputs'
   Invoke-DrillAction 'transport.record.set' @($true)
   if ($plan.Stream) { Invoke-DrillAction 'transport.stream.set' @($true) }
@@ -358,6 +575,59 @@ try {
   # Collection (Collect-Identity.ps1).
   $null = [DrillPowerRequest]::SetThreadExecutionState(2147483651)
   $expectedEpoch = $e.snapshot.graphics.coreEpoch
+  $ftbSteps = @('show', 'ftbOn', 'ftbOff', 'hide'); $ftbNext = 0; $ftbActions = @{}; $ftbFps = 0; $ftbBox = $null; $ndiEarlyExit = $false
+  if ($GraphicsFtb) {
+    # The key receiver measures alpha in the title's box. intervals.json is
+    # written after the timeline, so the box is passed directly: the installed
+    # template's bounds and default placement at the Program size (snapshot).
+    $e = Get-DrillEnvelope
+    $ftbFps = [int]$e.snapshot.programFrame.fps
+    if ($ftbFps -le 0) { throw 'Program frame rate unavailable in the snapshot (programFrame.fps)' }
+    $ftbBox = Get-DrillGraphicBox -Template $titleTemplate -Width ([int]$e.snapshot.programFrame.width) -Height ([int]$e.snapshot.programFrame.height)
+    $graphicsDir = Join-Path $Out 'graphics'
+    $boundsFile = Join-Path $graphicsDir 'key-bounds.json'
+    Write-DrillJsonFile -Path $boundsFile -Value @(, $ftbBox)
+    # NDI names: "<MACHINE> (<program name>)"; the program names come from the senders' runtimeDetail.
+    $programName = Get-DrillNdiProgramName $e.snapshot 'ndi'
+    $keyName = Get-DrillNdiProgramName $e.snapshot 'ndi-graphics'
+    if (-not $programName -or -not $keyName) { throw 'NDI Program or key sender has no program name in the snapshot (runtimeDetail program="...")' }
+    $found = @(); $sources = @{}
+    for ($attempt = 0; $attempt -lt 5 -and $sources.Count -lt 2; $attempt++) {
+      $ErrorActionPreference = 'Continue'
+      $listing = & $python (Join-Path $PSScriptRoot 'ndi-find.py') --runtime $ndiRuntime --seconds 5 2>$null | Out-String
+      $ErrorActionPreference = 'Stop'
+      try { $found = @(($listing | ConvertFrom-Json).PSObject.Properties | ForEach-Object { [string]$_.Name }) } catch { $found = @() }
+      $sources = @{}
+      try { $sources.program = Select-DrillNdiSourceName -Found $found -ProgramName $programName -Machine $env:COMPUTERNAME; $sources.key = Select-DrillNdiSourceName -Found $found -ProgramName $keyName -Machine $env:COMPUTERNAME } catch { $sources = @{} }
+    }
+    if ($sources.Count -lt 2) {
+      throw ("NDI sources '$programName' and '$keyName' of $env:COMPUTERNAME not both found after 5 searches (found: " + $(if ($found.Count) { $found -join ', ' } else { 'none' }) + ')')
+    }
+    $ndiDir = Join-Path $Out 'ndi'
+    $null = New-Item -ItemType Directory -Path $ndiDir -Force
+    foreach ($role in 'program', 'key') {
+      $arguments = @(('"' + (Join-Path $PSScriptRoot 'ndi-receive.py') + '"'), '--source', ('"' + $sources[$role] + '"'), '--seconds', [string]$ndiSeconds,
+        '--out', ('"' + $ndiDir + '"'), '--runtime', ('"' + $ndiRuntime + '"'))
+      if ($role -eq 'key') { $arguments += @('--bounds', ('"' + $boundsFile + '"')) }
+      $receiverStartUtc = [DateTime]::UtcNow   # before Start-Process: a lower bound of the receiver's own start
+      $process = Start-Process -FilePath $python -ArgumentList $arguments -WindowStyle Hidden -PassThru `
+        -RedirectStandardOutput (Join-Path $ndiDir "$role.stdout.json") -RedirectStandardError (Join-Path $ndiDir "$role.stderr.log")
+      $null = $process.Handle
+      if ($process.PriorityClass -ne 'Normal') { throw "NDI $role receiver is not at Normal priority ($($process.PriorityClass))" }
+      $ndiReceivers += [pscustomobject]@{ Role = $role; Source = $sources[$role]; Process = $process; StartedUtc = $receiverStartUtc }
+    }
+    Write-DrillJsonFile -Path (Join-Path $graphicsDir 'captures.json') -Value ([ordered]@{ folder = $ndiDir; program = $sources.program; key = $sources.key
+        programName = $programName; keyName = $keyName; seconds = $ndiSeconds; bounds = $ftbBox; fps = $ftbFps; startedUtc = [DateTime]::UtcNow.ToString('o')
+        pids = [ordered]@{ program = $ndiReceivers[0].Process.Id; key = $ndiReceivers[1].Process.Id } })
+    # First frame from each, so a capture that never connected stops the run before any graphic goes on air.
+    foreach ($r in $ndiReceivers) {
+      $index = Join-Path $ndiDir ((Get-DrillNdiFileStem $r.Source) + '.ndjson')
+      if (-not (Wait-DrillUntil 20 { (Test-Path -LiteralPath $index) -and (Get-Item -LiteralPath $index).Length -gt 0 })) {
+        throw "NDI $($r.Role) receiver got no frame from '$($r.Source)' within 20 s (see ndi\$($r.Role).stderr.log)"
+      }
+    }
+    Write-DrillLog "NDI captures running: '$($sources.program)' and '$($sources.key)' (key box $($ftbBox.x),$($ftbBox.y) $($ftbBox.width)x$($ftbBox.height)), $ndiSeconds s"
+  }
   $receiverDir = Join-Path $Out 'os-camera'
   $receiverSeconds = 45 + $Seconds + 55
   if ($plan.Camera) {
@@ -372,7 +642,21 @@ try {
       Start-Sleep -Milliseconds 300
     } while ($true)
     $device = $cameras[0].nativeDeviceId
-    $receiver = Start-Process -FilePath $CameraReceiver -ArgumentList @(('"' + $device + '"'), [string]$receiverSeconds) -WindowStyle Hidden -PassThru `
+    $cameraArguments = @(('"' + $device + '"'), [string]$receiverSeconds)
+    if ($GraphicsFtb) {
+      # vcam SAMPLED (no full-frame capture exists): the receiver also records the
+      # luma at fixed points of every frame, at least 96 inside the title's box at
+      # the vcam's 1920x1080. The judge reads graphics\vcam-sampling.json.
+      $vcamBox = Get-DrillGraphicBox -Template $titleTemplate -Width 1920 -Height 1080
+      $vcamPoints = New-DrillVcamSamplePoints -Box $vcamBox
+      $pointsFile = Join-Path $receiverDir 'picture-points.txt'
+      Write-DrillVcamSamplePoints -Path $pointsFile -Points $vcamPoints.Points
+      Write-DrillJsonFile -Path (Join-Path $Out 'graphics\vcam-sampling.json') -Value ([ordered]@{ box = $vcamBox; inBox = $vcamPoints.InBox
+          points = $vcamPoints.Points; pointsFile = $pointsFile; note = 'SAMPLED, not full-frame: a leak between the points is not seen' })
+      $cameraArguments += @('--picture-points', ('"' + $pointsFile + '"'))
+    }
+    $cameraStartedUtc = [DateTime]::UtcNow   # before Start-Process: a lower bound of the receiver's own start
+    $receiver = Start-Process -FilePath $CameraReceiver -ArgumentList $cameraArguments -WindowStyle Hidden -PassThru `
       -RedirectStandardOutput (Join-Path $receiverDir 'receiver.ndjson') -RedirectStandardError (Join-Path $receiverDir 'receiver.stderr.log')
     $null = $receiver.Handle
     if ($receiver.PriorityClass -ne 'Normal') { throw "OS camera receiver is not at Normal priority ($($receiver.PriorityClass))" }
@@ -407,6 +691,21 @@ try {
     Write-DrillLog 'OS camera receiver capturing'
   }
 
+  # Every capture must outlast what it is judged over by 10 s, checked before
+  # any graphics action on Program: the NDI captures and the camera past the
+  # graphics timeline's end, the camera also past the measured interval's end.
+  $collectionStartUtc = [DateTime]::UtcNow
+  $planned = @()
+  if ($plan.Camera) { $planned += [pscustomobject]@{ Name = 'OS camera receiver'; StartedUtc = $cameraStartedUtc; Seconds = $receiverSeconds } }
+  foreach ($r in $ndiReceivers) { $planned += [pscustomobject]@{ Name = "NDI $($r.Role) receiver"; StartedUtc = $r.StartedUtc; Seconds = $ndiSeconds } }
+  $coverageProblems = @()
+  if ($GraphicsFtb) { $coverageProblems += @(Get-DrillReceiverCoverageProblems -Receivers $planned -RequiredEndUtc (Get-DrillFtbTimelineEndUtc -CollectionStartUtc $collectionStartUtc) -Covering 'the graphics timeline') }
+  if ($plan.Camera) { $coverageProblems += @(Get-DrillReceiverCoverageProblems -Receivers @($planned[0]) -RequiredEndUtc $collectionStartUtc.AddSeconds(45 + $Seconds) -Covering 'the measured interval') }
+  Write-DrillJsonFile -Path (Join-Path $Out 'receiver-coverage.json') -Value ([ordered]@{ collectionStartUtc = $collectionStartUtc.ToString('o')
+      receivers = @($planned | ForEach-Object { [ordered]@{ name = $_.Name; startedUtc = $_.StartedUtc.ToString('o'); seconds = $_.Seconds } }); problems = $coverageProblems })
+  if ($coverageProblems.Count) { throw ('Receiver coverage too short; no graphics action was sent: ' + ($coverageProblems -join '; ')) }
+  # The loop waits for every receiver, so it gives up only 60 s after the latest planned end of any of them.
+  $collectionDeadlineUtc = Get-DrillCollectionDeadlineUtc -Receivers $planned -CollectionStartUtc $collectionStartUtc -Seconds $Seconds
   $samples = [IO.StreamWriter]::new((Join-Path $Out 'samples.ndjson'), $false, [Text.UTF8Encoding]::new($false))
   $throughout = New-DrillThroughout -Plan $plan
   $progress = @{}
@@ -440,6 +739,26 @@ try {
       $row = Get-DrillSampleRow -Envelope $e -ElapsedMs $elapsedMs -Checks $sample.Checks -Sources $sample.Sources
       $samples.WriteLine(($row | ConvertTo-Json -Depth 12 -Compress)); $samples.Flush()
       if ($null -eq $start -and $clock.Elapsed.TotalSeconds -ge 45) { $start = @{ utc = $row.utc; qpc = $row.qpc }; $startElapsed = $clock.Elapsed.TotalSeconds; Write-DrillLog 'Measured interval started' }
+      if ($GraphicsFtb -and $null -ne $startElapsed -and $ftbNext -lt $ftbSteps.Count -and
+          $clock.Elapsed.TotalSeconds -ge $startElapsed + $script:DrillFtbTimeline[$ftbSteps[$ftbNext]]) {
+        $step = $ftbSteps[$ftbNext]
+        $ftbActions[$step] = Invoke-DrillFtbStep $step
+        Write-DrillLog ("Graphics timeline: $step sent after frame $($ftbActions[$step].frameBefore); observed " +
+          (($ftbActions[$step].Keys | Where-Object { $_ -notin @('utc', 'frameBefore') } | Sort-Object | ForEach-Object { "$_=$($ftbActions[$step][$_])" }) -join ' '))
+        $ftbNext++
+        if ($ftbNext -eq $ftbSteps.Count) {
+          [string[]]$ftbOutputs = @('Program recording')
+          if ($plan.Stream) { $ftbOutputs += 'Stream' }
+          $ftbOutputs += @('NDI Program', 'NDI key')
+          $intervals = New-DrillFtbIntervals -Actions $ftbActions -Fps $ftbFps -Bounds $ftbBox -Outputs $ftbOutputs
+          Write-DrillJsonFile -Path (Join-Path $Out 'graphics\intervals.json') -Value $intervals
+          Write-DrillLog ('Graphics timeline complete; intervals.json written' + $(if (@($intervals.planProblems).Count) { ' with plan problems: ' + (@($intervals.planProblems) -join '; ') } else { '' }))
+        }
+      }
+      if ($GraphicsFtb -and -not $ndiEarlyExit -and $ftbNext -lt $ftbSteps.Count -and @($ndiReceivers | Where-Object { $_.Process.HasExited }).Count) {
+        $ndiEarlyExit = $true
+        Write-DrillLog 'WARNING: an NDI receiver exited before the graphics timeline finished; its FTB rows will be NOT JUDGED'
+      }
       if ($null -eq $end -and $null -ne $startElapsed -and $clock.Elapsed.TotalSeconds -ge $startElapsed + $Seconds) {
         $end = @{ utc = $row.utc; qpc = $row.qpc }
         $m = [ordered]@{ start = $start; end = $end; qpcFrequency = [Diagnostics.Stopwatch]::Frequency; minimumSeconds = $Seconds
@@ -449,8 +768,9 @@ try {
         Write-DrillJson $m 'measurement.json'
         Write-DrillLog 'Measured interval complete'
       }
-      if ($end -and (-not $plan.Camera -or $receiver.HasExited)) { break }
-      if ($clock.Elapsed.TotalSeconds -gt $receiverSeconds + 60) { throw 'OS camera receiver did not complete normally' }
+      $ndiDone = -not $GraphicsFtb -or ($ftbNext -eq $ftbSteps.Count -and -not @($ndiReceivers | Where-Object { -not $_.Process.HasExited }).Count)
+      if ($end -and (-not $plan.Camera -or $receiver.HasExited) -and $ndiDone) { break }
+      if ([DateTime]::UtcNow -gt $collectionDeadlineUtc) { throw "Receivers did not complete normally by $($collectionDeadlineUtc.ToString('o')) (OS camera and NDI captures)" }
       Start-Sleep -Seconds 1
     } while ($true)
   } finally { $samples.Dispose() }
@@ -458,6 +778,11 @@ try {
     $receiver.WaitForExit(); $receiver.Refresh()
     Write-DrillJson ([ordered]@{ pid = $receiver.Id; exitCode = $receiver.ExitCode; completedUtc = [DateTime]::UtcNow.ToString('o') }) 'os-camera\result.json'
     $receiver = $null
+  }
+  if ($ndiReceivers.Count) {
+    foreach ($r in $ndiReceivers) { $r.Process.WaitForExit(); $r.Process.Refresh() }
+    Write-DrillJsonFile -Path (Join-Path $Out 'graphics\ndi-receivers.json') -Value @($ndiReceivers | ForEach-Object { [ordered]@{ role = $_.Role; source = $_.Source; pid = $_.Process.Id; exitCode = $_.Process.ExitCode } })
+    $ndiReceivers = @()
   }
   $e.snapshot | ConvertTo-Json -Depth 64 -Compress | Set-Content -LiteralPath (Join-Path $Out 'pre-stop.json') -Encoding UTF8
   $measured = $true
@@ -468,12 +793,18 @@ try {
 } finally {
   # Runs on success, on failure and on Ctrl-C. Order: stop outputs and wait for
   # them to finalize, stop the sink, close the app only once the close guard has
-  # nothing to ask, and restore preferences only after the app has exited.
+  # nothing to ask. Nothing of the owner's is restored: nothing was touched.
   $null = [DrillPowerRequest]::SetThreadExecutionState(2147483648)
   foreach ($name in $envNames) { [Environment]::SetEnvironmentVariable($name, $savedEnv[$name], 'Process') }
   if ($receiver -and -not $receiver.HasExited) {
     Write-DrillJson @{ utc = [DateTime]::UtcNow.ToString('o'); receiverPid = $receiver.Id; reason = 'Drill stopped early; receiver cancelled, not a completed capture' } 'os-camera\cancelled.json'
     Stop-Process -Id $receiver.Id -ErrorAction SilentlyContinue
+  }
+  $running = @($ndiReceivers | Where-Object { -not $_.Process.HasExited })
+  if ($running.Count) {
+    try { Write-DrillJsonFile -Path (Join-Path $Out 'graphics\ndi-cancelled.json') -Value ([ordered]@{ utc = [DateTime]::UtcNow.ToString('o'); pids = @($running | ForEach-Object { $_.Process.Id })
+          reason = 'Drill stopped early; NDI receivers cancelled, not completed captures' }) } catch { }
+    foreach ($r in $running) { Stop-Process -Id $r.Process.Id -ErrorAction SilentlyContinue }
   }
   $stopProblems = @()
   if ($app -and -not $app.HasExited) {
@@ -492,6 +823,12 @@ try {
     } catch { $stopProblems += "trace stop failed: $($_.Exception.Message)" }
     # transport.engine.set false on an engine that is already off answers ok (RunTransportSet short-circuits on current == target).
     foreach ($action in 'transport.virtualcam.set', 'transport.engine.set') { try { Invoke-DrillAction $action @($false) } catch { $stopProblems += "$action failed: $($_.Exception.Message)" } }
+    if ($GraphicsFtb) {
+      # Fade to black off (a run stopped mid-timeline), then the key before NDI
+      # itself (the key refuses a change while NDI is off): the close guard
+      # counts the NDI senders as live outputs.
+      foreach ($action in 'transport.ftb.set', 'transport.ndi.graphicsKey.set', 'transport.ndi.set') { try { Invoke-DrillAction $action @($false) } catch { $stopProblems += "$action failed: $($_.Exception.Message)" } }
+    }
     if (-not (Wait-DrillUntil 30 { $d = (Get-DrillEnvelope).snapshot.deliveryEvidence; -not $d.enabled -or $d.captureComplete })) { $stopProblems += 'trace did not finalize within 30 s' }
     try { if ((Get-DrillEnvelope).snapshot.meetingState -eq 'in_meeting') { Invoke-DrillAction 'zoom.leave' @() } } catch { }
     $script:closeReasons = @('not evaluated')
@@ -518,32 +855,27 @@ try {
     }
   }
   if ($app -and -not $app.HasExited) {
-    Write-DrillLog 'Waiting up to 10 min for the app to exit before restoring preferences (close it yourself if it asked a question)'
+    Write-DrillLog 'Waiting up to 10 min for the app to exit (close it yourself if it asked a question)'
     $null = $app.WaitForExit(600000)
   }
+  if ($ownerCrashListed) {
+    # Metadata only; nothing is deleted. A change means Windows wrote a crash dump of this run into the owner's folder.
+    $ownerCrashChanges = @(Compare-DrillFolderListing -Before $ownerCrashBefore -After @(Get-DrillFolderListing -Path (Get-DrillOwnerCrashFolder -OwnerLocalAppData $env:LOCALAPPDATA)))
+    # appExited false: the listing was taken with the app still running after the 10-minute wait, so a later crash is not covered.
+    $appExited = -not $app -or $app.HasExited
+    $drill.ownerCrashCheck = [ordered]@{ folder = (Get-DrillOwnerCrashFolder -OwnerLocalAppData $env:LOCALAPPDATA); unchanged = ($ownerCrashChanges.Count -eq 0)
+      changes = $ownerCrashChanges; checkedUtc = [DateTime]::UtcNow.ToString('o'); appExited = $appExited
+      when = $(if ($appExited) { 'after the app exited' } else { 'with the app still running (it did not exit within 10 minutes): a later crash is not covered' })
+      note = $(if ($ownerCrashChanges.Count) { 'OWNER FOLDER CHANGED: a crash dump from this run is in the owner''s crashes folder. Nothing was deleted; the owner decides.' } else { 'unchanged' }) }
+    try { Write-DrillJson $drill 'drill.json' } catch { }
+    if ($ownerCrashChanges.Count) {
+      Write-DrillLog ('!!! OWNER CRASHES FOLDER CHANGED during the run (nothing deleted): ' + ($ownerCrashChanges -join '; '))
+      Write-Host "!!! The owner's crashes folder changed during the drill: $($ownerCrashChanges -join '; ')" -ForegroundColor Red
+    } else { Write-DrillLog "Owner crashes folder unchanged (metadata only)" }
+  }
   if ($stagedClip) {
-    try { Remove-DrillMediaClip -Path $stagedClip; Write-DrillLog 'Motion clip removed from the media bin' }
-    catch { Write-DrillLog "WARNING: staged clip NOT removed from the media bin ($stagedClip): $($_.Exception.Message)" }
-  }
-  if (-not $app -or $app.HasExited) {
-    try {
-      Restore-DrillPreferenceFiles -Manifest $manifest
-      Write-DrillLog 'Preferences, .bak sidecar and show-input roster restored byte for byte'
-      Remove-Item -LiteralPath $backupDir -Recurse -Force -ErrorAction SilentlyContinue
-    } catch {
-      $restorePending = $true
-      Write-DrillLog "ERROR: preferences NOT restored: $($_.Exception.Message)"
-    }
-  } else {
-    $restorePending = $true
-  }
-  if ($restorePending) {
-    Write-DrillJson ([ordered]@{ utc = [DateTime]::UtcNow.ToString('o'); appStillRunning = [bool]($app -and -not $app.HasExited)
-        backupFolder = $backupDir; files = @($manifest | ForEach-Object { [ordered]@{ path = $_.path; existed = $_.existed; backup = $_.backup; sha256 = $_.sha256 } })
-        instruction = 'Close CoreVideo Pro, then copy each backup over its path (delete a path whose existed=false). The app re-saves preferences while running, so do not restore before it exits.' }) 'preferences-restore-pending.json'
-    Write-Host ''
-    Write-Host '!!! PREFERENCES NOT RESTORED: the app is running on drill preferences (recording into the evidence folder, RTMP off).' -ForegroundColor Red
-    Write-Host "!!! See $(Join-Path $Out 'preferences-restore-pending.json'). Backups: $backupDir" -ForegroundColor Red
+    try { Remove-DrillMediaClip -Path $stagedClip; Write-DrillLog 'Motion clip removed from the isolated media bin' }
+    catch { Write-DrillLog "WARNING: staged clip NOT removed from the isolated media bin ($stagedClip): $($_.Exception.Message)" }
   }
   try { $self.PriorityClass = $savedPriority } catch { }
 }
@@ -554,5 +886,4 @@ Write-DrillLog 'Judging outputs offline'
 $judgeExit = $LASTEXITCODE
 if (-not (Test-Path (Join-Path $Out 'verdict.json'))) { throw 'Judge did not write verdict.json' }
 Write-DrillLog "Verdict: $((Get-Content (Join-Path $Out 'verdict.json') -Raw | ConvertFrom-Json).overall) (see summary.txt)"
-if ($restorePending) { exit 3 }
 exit $judgeExit

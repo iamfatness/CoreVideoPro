@@ -12,7 +12,7 @@ namespace corevideo::core {
 // so final JSON/container retirement belongs to the optional consumer.
 class ResourceEventStaging {
  public:
-  enum class Kind { Program, Participant, Multiview, Preview };
+  enum class Kind { Program, Participant, Multiview, Preview, GraphicsKeyPreview };
   static constexpr std::size_t Capacity = 64, ByteBudget = 2 * 1024 * 1024;
   struct Facts { std::size_t items = 0, bytes = 0; std::uint64_t admitted = 0, refused = 0; };
   static bool valid(const modules::ProgramFrameSharedTexture& texture) {

@@ -15,8 +15,10 @@ namespace CoreVideoPro.MediaCore.Tests;
 /// </summary>
 public sealed class CoreRecoveryRejoinTests
 {
-    [Fact]
-    public async Task AStartDuringCrashRecoveryStillRejoinsZoom()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AStartDuringCrashRecoveryStillRejoinsZoom(bool waitingRoom)
     {
         var directory = Path.Combine(Path.GetTempPath(), "corevideo-recovery-rejoin-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(directory);
@@ -25,11 +27,14 @@ public sealed class CoreRecoveryRejoinTests
             var script = Path.Combine(directory, "core.cjs");
             // Every process appends one line per zoom-join it receives, so the test can count
             // joins across process generations.
+            if (waitingRoom) await File.WriteAllTextAsync(Path.Combine(directory, "use-lobby"), "");
             await File.WriteAllTextAsync(script, """
                 const readline = require('node:readline');
                 const fs = require('node:fs');
                 const path = require('node:path');
                 const joins = path.join(__dirname, 'joins.log');
+                const useLobby = fs.existsSync(path.join(__dirname, 'use-lobby'));
+                const lobby = {meetingState:'waiting_room', rosterEpoch:'1:0:' + process.pid, rosterRevision:1, participants:[]};
                 const profile = {name:'recovery-rejoin-fake',renderer:'software',maxProgramResolution:'1920x1080'};
                 const roster = {meetingState:'in_meeting', rosterEpoch:'1:1:' + process.pid, rosterRevision:1,
                   participants:[{userId:'1',displayName:'Guest',sourceGeneration:1,muted:false,videoOn:true}]};
@@ -43,7 +48,7 @@ public sealed class CoreRecoveryRejoinTests
                     if (m.commands?.some(c => c.type === 'test-die')) process.exit(9);
                     response.state = {health:{frameCount:1},profile,meetingState:'in_meeting',programFrameCount:1};
                   }
-                  if (m.type === 'zoom-join') { fs.appendFileSync(joins, process.pid + '\n'); response.snapshot = roster; }
+                  if (m.type === 'zoom-join') { fs.appendFileSync(joins, process.pid + '\n'); response.snapshot = useLobby ? lobby : roster; }
                   if (m.type === 'zoom-snapshot') response.snapshot = roster;
                   console.log(JSON.stringify(response));
                 });
@@ -80,7 +85,12 @@ public sealed class CoreRecoveryRejoinTests
                 OutcomeDiagnostics = outcomeDiagnostics.ToArray()
             });
             Assert.NotNull(await bridge.StartAsync());
-            await bridge.JoinZoomAsync("https://example.zoom.us/j/123456789", "Producer", webinar: false);
+            var joined = await bridge.JoinZoomAsync("https://example.zoom.us/j/123456789", "Producer", webinar: false);
+            if (waitingRoom)
+            {
+                Assert.Equal("waiting_room", joined.MeetingState);
+                Assert.Equal("in_meeting", (await bridge.GetZoomSnapshotAsync()).MeetingState);
+            }
             Assert.Single(JoinLines(directory));
             var epochBeforeTheCrash = bridge.LastSnapshot!.RosterEpoch;
 

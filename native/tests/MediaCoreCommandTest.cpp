@@ -1101,6 +1101,7 @@ class FullBackpressureFieldsSender : public corevideo::modules::IOutputSender {
     bp.runId = 4;
     bp.observedAtMs = 12345.0;
     sender.backpressure = bp;
+    sender.encodePath = corevideo::modules::OutputSender::EncodePath{"gpu-direct", "gpu-direct", "hevc"};
     out.senders.push_back(sender);
 
     // A healthy sibling must see actual compositor cadence even when another
@@ -1172,6 +1173,29 @@ TEST(MediaCoreCommand, OutputSenderSessionPublishesEveryBackpressureField) {
       << "a pressured sibling must not reduce the healthy destination's input rate";
   ASSERT_NE(bp->get("appliedDivisor"), nullptr);
   EXPECT_EQ(bp->getNumber("appliedDivisor"), 1);
+}
+
+// Phase 4 O4e: every sender row carries encodePath - the object once a start
+// decided it, JSON null before (never absent, so a reader can tell "not yet
+// decided" from "an old core that does not publish it").
+TEST(MediaCoreCommand, OutputSenderRowsPublishTheEncodePath) {
+  auto modules = corevideo::modules::createStubModules();
+  modules.outputSender = std::make_unique<FullBackpressureFieldsSender>();
+  corevideo::core::MediaCore mediaCore(std::move(modules));
+  const auto state = mediaCore.applyCommands(corevideo::rpc::Json::Array{corevideo::rpc::Json::Object{
+      {"type", "start-program-output"}, {"destinations", corevideo::rpc::Json::Array{"rtmp"}}}});
+  const auto* senders = state.get("outputSenderSession")->get("senders");
+  ASSERT_NE(senders, nullptr);
+  ASSERT_EQ(senders->asArray().size(), 2u);
+  const auto* decided = senders->asArray()[0].get("encodePath");
+  ASSERT_NE(decided, nullptr) << "senders[].encodePath must exist";
+  ASSERT_TRUE(decided->isObject());
+  EXPECT_EQ(decided->getString("path"), "gpu-direct");
+  EXPECT_EQ(decided->getString("reason"), "gpu-direct");
+  EXPECT_EQ(decided->getString("codec"), "hevc");
+  const auto* undecided = senders->asArray()[1].get("encodePath");
+  ASSERT_NE(undecided, nullptr) << "an undecided row still carries the key";
+  EXPECT_TRUE(undecided->isNull());
 }
 
 TEST(MediaCoreCommand, AudioMonitorRendersRoutedMonBusWhenPresent) {
@@ -1622,6 +1646,31 @@ TEST(MediaCoreCommand, CaptionTrackCarriesNoInventedLatencyOrConfidence) {
   EXPECT_EQ(cue->getString("text"), "Measured only");
   EXPECT_EQ(cue->get("atMs")->asNumber(), 1200);
   EXPECT_EQ(cue->get("confidence"), nullptr);
+}
+
+TEST(MediaCoreCommand, CaptionCueClearTakesCaptionOffProgram) {
+  // P1 final review C1: a Caption row's Hide must remove overlay:caption. Empty text alone stays
+  // a refused no-op; only an explicit clear blanks the track.
+  corevideo::core::MediaCore mediaCore(corevideo::modules::createStubModules());
+  auto state = mediaCore.applyCommands(corevideo::rpc::Json::Array{
+      corevideo::rpc::Json::Object{{"type", "push-caption-cue"}, {"text", "Q3 results"}, {"speaker", "ADA"}},
+  });
+  ASSERT_NE(state.get("captionTrack")->get("currentCue"), nullptr);
+
+  state = mediaCore.applyCommands(corevideo::rpc::Json::Array{
+      corevideo::rpc::Json::Object{{"type", "push-caption-cue"}, {"text", ""}},
+  });
+  ASSERT_NE(state.get("captionTrack")->get("currentCue"), nullptr);
+  EXPECT_EQ(state.get("captionTrack")->get("currentCue")->getString("text"), "Q3 results");
+
+  state = mediaCore.applyCommands(corevideo::rpc::Json::Array{
+      corevideo::rpc::Json::Object{{"type", "push-caption-cue"}, {"clear", true}},
+  });
+  const auto* captions = state.get("captionTrack");
+  ASSERT_NE(captions, nullptr);
+  EXPECT_EQ(captions->get("currentCue"), nullptr);
+  EXPECT_EQ(captions->getString("status"), "idle");
+  EXPECT_TRUE(captions->get("enabled")->asBool());
 }
 
 TEST(MediaCoreCommand, CaptionCueRastersStyledLowerBand) {
@@ -3415,6 +3464,34 @@ TEST(OutputSenderAdapter, DefaultSenderWarnsWhenRequestedDestinationHasNoModule)
 #endif
 }
 
+// The same missing-module branch, independent of the NDI build flag. The case
+// above runs only in an RTMP-on/NDI-off build, and since Phase 4 Task 8 turned
+// NDI output on in the macOS CI job no CI configuration is that shape any more.
+// No build has a WebRTC sender, so "webrtc" reaches the branch everywhere the
+// default module set uses the composite sender (RTMP on).
+TEST(OutputSenderAdapter, DefaultSenderWarnsForANetworkDestinationNoBuildHas) {
+#if COREVIDEO_WITH_RTMP_OUTPUT
+  auto modules = corevideo::modules::createDefaultModules();
+  corevideo::modules::ProgramFrame frame;
+  frame.width = 1920;
+  frame.height = 1080;
+  frame.frameNumber = 9;
+  frame.renderPlanId = "missing-webrtc-output-plan";
+
+  const auto session = modules.outputSender->sync({"webrtc"}, &frame, 123);
+
+  ASSERT_FALSE(session.senders.empty());
+  EXPECT_EQ(session.status, "warning");
+  EXPECT_EQ(session.senders[0].destination, "webrtc");
+  EXPECT_EQ(session.senders[0].status, "warning");
+  EXPECT_EQ(session.senders[0].lastResultCode, "webrtc-output-unavailable");
+  EXPECT_EQ(session.senders[0].warning,
+            "WEBRTC output is selected, but no WEBRTC sender module is available in this build.");
+#else
+  EXPECT_TRUE(true);
+#endif
+}
+
 TEST(OutputSenderAdapter, SyncAcceptsRealProgramAudioWithoutChangingDiagnostics) {
   // The IOutputSender::sync boundary now carries the real program-audio mix. The
   // synthetic stub sender must accept the extra audio params and keep identical
@@ -3782,19 +3859,26 @@ corevideo::rpc::Json playingMediaRoute(const std::string& routeId, const std::st
 }
 
 // A channel strip exactly as MediaCoreCommandBuilder.BuildAudioMixCommand
-// serializes one.
-corevideo::rpc::Json shellAudioStrip(const std::string& participantId, bool muted = false) {
+// serializes one, with a manual fader gain (the shell clamps the fader to
+// +/-24 dB). The unity overload below delegates here, so this one is used in
+// every build configuration (no unused-function warning outside the AVF block).
+corevideo::rpc::Json shellAudioStrip(const std::string& participantId, bool muted, double manualGainDb) {
   return corevideo::rpc::Json::Object{
       {"participantId", participantId},
       {"inputLevel", 0},
       {"muted", muted},
       {"noiseSuppression", false},
-      {"manualGainDb", 0},
+      {"manualGainDb", manualGainDb},
       {"pan", 0},
       {"solo", false},
       {"pluginInserts", corevideo::rpc::Json::Array{}},
       {"insertSettings", corevideo::rpc::Json::Object{}},
   };
+}
+
+// The same strip at unity gain.
+corevideo::rpc::Json shellAudioStrip(const std::string& participantId, bool muted = false) {
+  return shellAudioStrip(participantId, muted, 0.0);
 }
 
 corevideo::rpc::Json shellAudioMix(corevideo::rpc::Json::Array channels) {
@@ -3992,6 +4076,96 @@ TEST(MediaCoreCommand, ARealClipsToneReachesMasterThroughTheMediaStripAndMuteSil
   ASSERT_NE(mutedStrip, nullptr);
   EXPECT_EQ(mutedStrip->get("outputLevel")->asNumber(), 0);
 }
+
+// An audio-only bed cued by the Mac shell (the exact wire route it sends) reaches master and the
+// stream bus through the "media" strip. The fader is clamped to +/-24 dB, so it attenuates but cannot
+// silence; Mute does. Program pixels under a bed are proven elsewhere (AvfMediaPixelTest).
+TEST(MediaCoreCommand, AnAudioBedCuedByTheMacShellReachesMasterAndTheMediaStripGovernsIt) {
+  constexpr double kToneHz = 440.0;
+  const auto bedPath = std::filesystem::temp_directory_path() /
+      ("corevideo-bed-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".wav");
+  struct Cleanup { std::filesystem::path path; ~Cleanup() { std::error_code ignored; std::filesystem::remove(path, ignored); } } cleanup{bedPath};
+  const auto written = corevideo::testing::writeToneOnlyAudio(bedPath.string(), 5000, kToneHz);
+  ASSERT_EQ(written, "") << written;
+
+  auto modules = corevideo::modules::createStubModules();
+  modules.mediaDecoderFactory = corevideo::modules::createAvFoundationMediaDecoderFactory();
+  ASSERT_TRUE(static_cast<bool>(modules.mediaDecoderFactory));
+  corevideo::core::MediaCore mediaCore(std::move(modules));
+
+  (void)mediaCore.applyCommands(corevideo::rpc::Json::Array{
+      corevideo::rpc::Json::Object{
+          {"type", "load-scene-graph"},
+          {"sceneId", "s1"},
+          {"routes", corevideo::rpc::Json::Array{corevideo::rpc::Json::Object{
+              {"routeId", "s1-layer-1"}, {"mode", "fixed"}, {"audioRole", "mix"}, {"fitMode", "fill"},
+              {"opacity", 1}, {"zIndex", 1}, {"mediaAssetId", "bed"}, {"mediaAssetName", "Bed"},
+              {"mediaAssetKind", "audio-bed"}, {"mediaAssetPath", bedPath.string()}, {"mediaAssetLoop", false},
+              {"rect", corevideo::rpc::Json::Object{{"x", 0}, {"y", 0}, {"width", 1}, {"height", 1}}}}}},
+      },
+      shellAudioMix(corevideo::rpc::Json::Array{shellAudioStrip("media"), shellAudioStrip("zoom-mix")}),
+      shellMediaRouting(),
+  });
+
+  corevideo::rpc::Json state;
+  std::vector<float> master;
+  float unityPeak = 0.f;
+  ASSERT_TRUE(corevideo::testing::applyUntil(mediaCore, [&](corevideo::core::MediaCore& core) {
+    if (peakOfSamples(core.programAudioTapPcm()) > 0.3f && peakOfSamples(core.audioBusTapPcm("stream")) > 0.05f) {
+      master = core.programAudioTapPcm();
+      unityPeak = peakOfSamples(master);
+      return true;
+    }
+    return false;
+  }, 4000, &state)) << "the bed's PCM never reached the master and stream buses";
+  ASSERT_GE(master.size(), 1920u);
+  EXPECT_NEAR(leftChannelToneHz(master), 440.0, 15.0) << "master does not carry the bed's 440 Hz tone";
+  const auto* mediaStrip = audioMixParticipant(state, "media");
+  ASSERT_NE(mediaStrip, nullptr);
+  EXPECT_TRUE(mediaStrip->get("outputLevel")->asNumber() > 0);
+
+  // Fader at -24 dB attenuates (x0.063) but does not silence.
+  (void)mediaCore.applyCommands(corevideo::rpc::Json::Array{
+      shellAudioMix(corevideo::rpc::Json::Array{shellAudioStrip("media", false, -24.0), shellAudioStrip("zoom-mix")}),
+  });
+  float fadedPeak = 0.f;
+  EXPECT_TRUE(corevideo::testing::applyUntil(mediaCore, [&](corevideo::core::MediaCore& core) {
+    fadedPeak = peakOfSamples(core.programAudioTapPcm());
+    return fadedPeak >= unityPeak * 0.040f && fadedPeak <= unityPeak * 0.090f;
+  }, 2000)) << "unityPeak=" << unityPeak << " fadedPeak=" << fadedPeak;
+
+  // Mute silences master and stream on every tick of a window in which the bed
+  // is demonstrably still feeding the strip: its PRE-MUTE input meter (#481,
+  // measured before mute/fader) reads the tone. That meter is the positive
+  // control: a bed that had ended or stalled would make this silence vacuous.
+  (void)mediaCore.applyCommands(corevideo::rpc::Json::Array{
+      shellAudioMix(corevideo::rpc::Json::Array{shellAudioStrip("media", true), shellAudioStrip("zoom-mix")}),
+  });
+  (void)mediaCore.applyCommands(corevideo::rpc::Json::Array{});  // the mute's own tick
+  double mutedInputPeakDbfs = -200.0;
+  float mutedMasterPeak = 0.f, mutedStreamPeak = 0.f;
+  for (int i = 0; i < 25; ++i) {
+    const auto mutedState = mediaCore.applyCommands(corevideo::rpc::Json::Array{});
+    mutedMasterPeak = std::max(mutedMasterPeak, peakOfSamples(mediaCore.programAudioTapPcm()));
+    mutedStreamPeak = std::max(mutedStreamPeak, peakOfSamples(mediaCore.audioBusTapPcm("stream")));
+    if (const auto* strip = audioMixParticipant(mutedState, "media"); strip && strip->get("inputPeakDbfs")) {
+      mutedInputPeakDbfs = std::max(mutedInputPeakDbfs, strip->get("inputPeakDbfs")->asNumber());
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  }
+  EXPECT_GT(mutedInputPeakDbfs, -20.0) << "the bed was not feeding the strip while muted: the silence proves nothing";
+  EXPECT_TRUE(mutedMasterPeak < 0.001f) << "master while muted: " << mutedMasterPeak;
+  EXPECT_TRUE(mutedStreamPeak < 0.001f) << "stream while muted: " << mutedStreamPeak;
+
+  // And the end-to-end control: unmuting brings the tone straight back to both
+  // buses (the 5 s bed is still playing).
+  (void)mediaCore.applyCommands(corevideo::rpc::Json::Array{
+      shellAudioMix(corevideo::rpc::Json::Array{shellAudioStrip("media"), shellAudioStrip("zoom-mix")}),
+  });
+  EXPECT_TRUE(corevideo::testing::applyUntil(mediaCore, [&](corevideo::core::MediaCore& core) {
+    return peakOfSamples(core.programAudioTapPcm()) > 0.3f && peakOfSamples(core.audioBusTapPcm("stream")) > 0.05f;
+  }, 2000)) << "unmuting did not bring the bed back: the muted silence proves nothing";
+}
 #endif  // !COREVIDEO_STUB && COREVIDEO_WITH_AVF_MEDIA_DECODER
 
 // Two clips on Program under the ONE "media" strip + send: both sum into master
@@ -4021,6 +4195,69 @@ TEST(MediaCoreCommand, TwoMediaClipsBothSumThroughTheOneMediaStrip) {
     return strongestCombinedPeak > 0.3f;
   }, 10000)) << "strongest combined peak=" << strongestCombinedPeak
              << " media audio polls=" << SolidMediaFrameSource::audioPollCount.load();
+}
+
+// C16a IO-7 (audible audition): the shell auditions a bin asset locally on the monitor
+// device and its ONLY core traffic is the selection (`set-media-playback`). Selecting
+// an asset that no scene routes must start no transport, poll no media audio, and put
+// nothing on master or the stream bus. The control leg proves the fixture can make
+// sound, so the silence above it means something.
+// WHAT THIS PROVES: the core never plays, polls or mixes an asset that is only selected.
+// WHAT IT DOES NOT PROVE: that the shell's local player cannot reach Program through a
+// DEVICE (a loopback monitor device, or a device captured as a source). The core cannot see
+// that path; the shell's AuditionPolicy (loopback / captured-device rules) owns it.
+TEST(MediaCoreCommand, SelectingAMediaAssetAloneStartsNoTransportAndPutsNothingOnMaster) {
+  auto modules = corevideo::modules::createStubModules();
+  SolidMediaFrameSource::reset();
+  modules.mediaDecoderFactory = corevideo::testing::mediaFactoryOf<SolidMediaFrameSource>();
+  corevideo::core::MediaCore mediaCore(std::move(modules));
+
+  (void)mediaCore.applyCommands(corevideo::rpc::Json::Array{
+      corevideo::rpc::Json::Object{{"type", "load-scene-graph"},
+                                   {"sceneId", "no-media"},
+                                   {"routes", corevideo::rpc::Json::Array{}}},
+      shellAudioMix(corevideo::rpc::Json::Array{shellAudioStrip("media")}),
+      shellMediaRouting(),
+  });
+  (void)mediaCore.applyCommands(corevideo::rpc::Json::Array{corevideo::rpc::Json::Object{
+      {"type", "set-media-playback"},
+      {"mediaAssetId", "aud"},
+      {"mediaAssetName", "Aud"},
+      {"mediaAssetKind", "audio-bed"},
+      {"mediaAssetPath", "/tmp/aud.wav"},
+  }});
+
+  float masterPeak = 0.f;
+  float streamPeak = 0.f;
+  // Three seconds of full audio ticks: longer than the decoder open + first window the control
+  // leg below needs, so silence here is not just "too early to hear anything".
+  const auto silenceDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+  while (std::chrono::steady_clock::now() < silenceDeadline) {
+    (void)mediaCore.applyCommands(corevideo::rpc::Json::Array{});
+    masterPeak = std::max(masterPeak, peakOfSamples(mediaCore.programAudioTapPcm()));
+    streamPeak = std::max(streamPeak, peakOfSamples(mediaCore.audioBusTapPcm("stream")));
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  }
+  EXPECT_EQ(SolidMediaFrameSource::audioPollCount.load(), 0);
+  EXPECT_LT(masterPeak, 0.001f);
+  EXPECT_LT(streamPeak, 0.001f);
+  const auto state = mediaCore.sessionState();
+  ASSERT_NE(state.get("mediaSources"), nullptr);
+  for (const auto& row : state.get("mediaSources")->asArray()) {
+    EXPECT_NE(row.getString("mediaAssetId"), "aud") << "a selection alone created a transport";
+  }
+
+  // Control: the same asset as a Program route is heard on master.
+  (void)mediaCore.applyCommands(corevideo::rpc::Json::Array{corevideo::rpc::Json::Object{
+      {"type", "load-scene-graph"},
+      {"sceneId", "with-media"},
+      {"routes", corevideo::rpc::Json::Array{playingMediaRoute("aud-route", "aud")}},
+  }});
+  float controlPeak = 0.f;
+  EXPECT_TRUE(corevideo::testing::applyUntil(mediaCore, [&](corevideo::core::MediaCore& core) {
+    controlPeak = std::max(controlPeak, peakOfSamples(core.programAudioTapPcm()));
+    return controlPeak > 0.1f;
+  }, 10000)) << "control peak=" << controlPeak;
 }
 
 // An explicit per-clip strip or send (exact `media:<assetId>`) wins over the alias.
@@ -5565,6 +5802,112 @@ TEST(OutputSenderAdapter, SrtNeverRefusesH265ForTheEnhancedRtmpCheckbox) {
 #endif
 }
 
+// Phase 4 O3, CONFIRMATORY (plan-authoring rule 8): Apple's encoder policy
+// now says H.265 has hardware (VideoToolbox), but admission keeps HEVC
+// GPU-direct-only (D1). Before the policy flip this was refused for a
+// different reason (no hardware at all), so it pins D1 AFTER the flip rather
+// than proving the flip. The fake ffmpeg exits 0 so encoder selection and the
+// resolver have something real to find; admission refuses before any spawn of
+// the transport child.
+#if COREVIDEO_WITH_RTMP_OUTPUT && defined(__APPLE__)
+#include <unistd.h>
+TEST(OutputSenderAdapter, AppleRefusesHevcOffTheGpuPath) {
+  namespace fs = std::filesystem;
+  const fs::path dir = fs::temp_directory_path() / ("cvp-hevc-admission-" + std::to_string(::getpid()));
+  fs::create_directories(dir);
+  std::error_code error;
+  fs::copy_file(COREVIDEO_POSIX_CHILD_PROBE_PATH, dir / "ffmpeg", fs::copy_options::overwrite_existing, error);
+  // RAII: an early ASSERT return must not leave the mode set for later tests.
+  struct Cleanup {
+    fs::path dir;
+    Cleanup(fs::path d) : dir(std::move(d)) { ::setenv("COREVIDEO_TEST_PROBE_MODE", "exit 0", 1); }
+    ~Cleanup() {
+      ::unsetenv("COREVIDEO_TEST_PROBE_MODE");
+      std::error_code ignored;
+      fs::remove_all(dir, ignored);
+    }
+  } cleanup(dir);
+  ASSERT_FALSE(error) << error.message();
+
+  auto sender = corevideo::modules::createFfmpegSrtOutputSender();
+  ASSERT_NE(sender, nullptr);
+  auto settings = srtAdmissionSettings("h265");
+  settings.ffmpegBinDirectory = dir.string();
+  auto frame = startableProgramFrame("srt-h265-apple-admission");  // full BGRA, no encoder texture
+  const auto session = sender->sync({"srt"}, &frame, 33, {settings});
+
+  ASSERT_FALSE(session.senders.empty());
+  EXPECT_EQ(session.senders[0].lastResultCode, "no-hardware-encoder");
+}
+#endif
+
+// Phase 4 O4b: the sender treats a macOS IOSurface encoder texture like the
+// Windows keyed-mutex handle: GPU-direct is chosen and the encoder is handed
+// the surface id. A fake encoder records what it was given.
+#if COREVIDEO_WITH_RTMP_OUTPUT && defined(__APPLE__)
+TEST(OutputSenderAdapter, IosurfaceEncoderTextureChoosesGpuDirect) {
+  namespace fs = std::filesystem;
+  struct Seen {
+    std::mutex mutex;
+    std::vector<uint32_t> ids;
+    int starts = 0;
+  };
+  auto seen = std::make_shared<Seen>();
+  class FakeGpuEncoder final : public corevideo::modules::GpuVideoEncoder {
+   public:
+    explicit FakeGpuEncoder(std::shared_ptr<Seen> seen) : seen_(std::move(seen)) {}
+    bool start(const corevideo::modules::GpuVideoEncoderConfig&, corevideo::modules::GpuEncodedChunkSink) override {
+      std::lock_guard<std::mutex> lock(seen_->mutex);
+      ++seen_->starts;
+      return true;
+    }
+    bool submit(const corevideo::modules::GpuVideoEncoderFrame& frame) override {
+      std::lock_guard<std::mutex> lock(seen_->mutex);
+      seen_->ids.push_back(frame.iosurfaceId);
+      return true;
+    }
+    void stop() override {}
+    bool healthy() const override { return true; }
+   private:
+    std::shared_ptr<Seen> seen_;
+  };
+  const fs::path dir = fs::temp_directory_path() / ("cvp-iosurface-gpu-direct-" + std::to_string(::getpid()));
+  fs::create_directories(dir);
+  std::error_code error;
+  fs::copy_file(COREVIDEO_POSIX_CHILD_PROBE_PATH, dir / "ffmpeg", fs::copy_options::overwrite_existing, error);
+  struct Cleanup {
+    fs::path dir;
+    explicit Cleanup(fs::path d) : dir(std::move(d)) { ::setenv("COREVIDEO_TEST_PROBE_MODE", "eof-exit", 1); }
+    ~Cleanup() {
+      ::unsetenv("COREVIDEO_TEST_PROBE_MODE");
+      std::error_code ignored;
+      fs::remove_all(dir, ignored);
+    }
+  } cleanup(dir);
+  ASSERT_FALSE(error) << error.message();
+
+  auto rig = corevideo::modules::createRtmpOutputSenderForTest();
+  ASSERT_NE(rig.sender, nullptr);
+  rig.queue->setGpuVideoEncoderFactoryForTest(
+      [seen] { return std::make_unique<FakeGpuEncoder>(seen); });
+  auto settings = rtmpAdmissionSettings("h264", false);
+  settings.ffmpegBinDirectory = dir.string();
+  for (int i = 0; i < 4; ++i) {
+    auto frame = startableProgramFrame("iosurface-gpu-direct");
+    frame.frameNumber = 10 + i;
+    frame.encoderSharedTexture.iosurfaceId = 77;   // a Metal ring slot
+    frame.encoderSharedTexture.width = 320;
+    frame.encoderSharedTexture.height = 180;
+    frame.encoderSharedTexture.frameNumber = frame.frameNumber;
+    (void)rig.sender->sync({"rtmp"}, &frame, 34.0 * i, {settings});
+  }
+  std::lock_guard<std::mutex> lock(seen->mutex);
+  EXPECT_EQ(seen->starts, 1) << "the GPU-direct path started the encoder once";
+  ASSERT_FALSE(seen->ids.empty()) << "no frame reached the GPU encoder: the IOSurface was not taken as a texture";
+  for (uint32_t id : seen->ids) EXPECT_EQ(id, 77u);
+}
+#endif
+
 TEST(OutputSenderAdapter, RtmpStillRefusesH265WithoutEnhancedRtmp) {
 #if COREVIDEO_WITH_RTMP_OUTPUT
   if (!senderAdmissionFfmpegPresent("RtmpStillRefusesH265WithoutEnhancedRtmp")) return;
@@ -6264,7 +6607,7 @@ TEST(RtmpOutputSenderBackpressure, DiscardBacklogReachesTheQueueThroughSyncAndOb
 // direct-push seam next to it deliberately bypasses the bound, so it cannot
 // see this at all.
 TEST(RtmpOutputSenderBackpressure, AFullQueueHoldingAKeyframeDiscardsItsGopTailInsteadOfFailingTheSender) {
-#if COREVIDEO_WITH_RTMP_OUTPUT && defined(_WIN32)
+#if COREVIDEO_WITH_RTMP_OUTPUT  // Phase 4 O4c: the bitstream queue runs on every platform
   auto rig = corevideo::modules::createRtmpOutputSenderForTest();
   auto& sender = rig.sender;
   auto* const queue = rig.queue;
@@ -6298,7 +6641,7 @@ TEST(RtmpOutputSenderBackpressure, AFullQueueHoldingAKeyframeDiscardsItsGopTailI
 #else
   // The local gtest shim has no GTEST_SKIP; say so loudly rather than pass silently.
   std::fprintf(stderr, "[  SKIPPED ] RtmpOutputSenderBackpressure.AFullQueueHoldingAKeyframeDiscardsItsGopTailInsteadOfFailingTheSender"
-                       " (Needs the Windows RTMP sender's bitstream queue) - this test did NOT run\n");
+                       " (Needs the RTMP sender, COREVIDEO_WITH_RTMP_OUTPUT) - this test did NOT run\n");
   return;
 #endif
 }
@@ -6312,7 +6655,7 @@ TEST(RtmpOutputSenderBackpressure, AFullQueueHoldingAKeyframeDiscardsItsGopTailI
 // safety argument (every keyframe here is a self-contained IDR), strictly more
 // room freed, and nothing about which preceding chunks are headers.
 TEST(RtmpOutputSenderBackpressure, AFullQueueWhoseKeyframeIsAtTheHeadStillFreesRoomInsteadOfFailing) {
-#if COREVIDEO_WITH_RTMP_OUTPUT && defined(_WIN32)
+#if COREVIDEO_WITH_RTMP_OUTPUT  // Phase 4 O4c: the bitstream queue runs on every platform
   auto rig = corevideo::modules::createRtmpOutputSenderForTest();
   auto& sender = rig.sender;
   auto* const queue = rig.queue;
@@ -6342,7 +6685,7 @@ TEST(RtmpOutputSenderBackpressure, AFullQueueWhoseKeyframeIsAtTheHeadStillFreesR
 #else
   // The local gtest shim has no GTEST_SKIP; say so loudly rather than pass silently.
   std::fprintf(stderr, "[  SKIPPED ] RtmpOutputSenderBackpressure.AFullQueueWhoseKeyframeIsAtTheHeadStillFreesRoomInsteadOfFailing"
-                       " (Needs the Windows RTMP sender's bitstream queue) - this test did NOT run\n");
+                       " (Needs the RTMP sender, COREVIDEO_WITH_RTMP_OUTPUT) - this test did NOT run\n");
   return;
 #endif
 }
@@ -6354,7 +6697,7 @@ TEST(RtmpOutputSenderBackpressure, AFullQueueWhoseKeyframeIsAtTheHeadStillFreesR
 // a keyframe. Cutting to a QUEUED keyframe frees nothing here and the sender
 // fails; the decoder can resume at the ARRIVING IDR, so the whole backlog goes.
 TEST(RtmpOutputSenderBackpressure, AKeyframeArrivingAtAFullAllReferenceQueueReplacesTheWholeBacklog) {
-#if COREVIDEO_WITH_RTMP_OUTPUT && defined(_WIN32)
+#if COREVIDEO_WITH_RTMP_OUTPUT  // Phase 4 O4c: the bitstream queue runs on every platform
   auto rig = corevideo::modules::createRtmpOutputSenderForTest();
   auto& sender = rig.sender;
   auto* const queue = rig.queue;
@@ -6379,7 +6722,7 @@ TEST(RtmpOutputSenderBackpressure, AKeyframeArrivingAtAFullAllReferenceQueueRepl
 #else
   // The local gtest shim has no GTEST_SKIP; say so loudly rather than pass silently.
   std::fprintf(stderr, "[  SKIPPED ] RtmpOutputSenderBackpressure.AKeyframeArrivingAtAFullAllReferenceQueueReplacesTheWholeBacklog"
-                       " (Needs the Windows RTMP sender's bitstream queue) - this test did NOT run\n");
+                       " (Needs the RTMP sender, COREVIDEO_WITH_RTMP_OUTPUT) - this test did NOT run\n");
   return;
 #endif
 }
@@ -6388,7 +6731,7 @@ TEST(RtmpOutputSenderBackpressure, AKeyframeArrivingAtAFullAllReferenceQueueRepl
 // backlog and await a fresh keyframe; the encoder must not be rebuilt to
 // recover from one blocked network socket.
 TEST(RtmpOutputSenderBackpressure, AFullQueueWithoutKeyframeWaitsForFreshIdr) {
-#if COREVIDEO_WITH_RTMP_OUTPUT && defined(_WIN32)
+#if COREVIDEO_WITH_RTMP_OUTPUT  // Phase 4 O4c: the bitstream queue runs on every platform
   auto rig = corevideo::modules::createRtmpOutputSenderForTest();
   auto& sender = rig.sender;
   auto* const queue = rig.queue;
@@ -6418,7 +6761,7 @@ TEST(RtmpOutputSenderBackpressure, AFullQueueWithoutKeyframeWaitsForFreshIdr) {
 #else
   // The local gtest shim has no GTEST_SKIP; say so loudly rather than pass silently.
   std::fprintf(stderr, "[  SKIPPED ] RtmpOutputSenderBackpressure.AFullQueueWithoutKeyframeWaitsForFreshIdr"
-                       " (Needs the Windows RTMP sender's bitstream queue) - this test did NOT run\n");
+                       " (Needs the RTMP sender, COREVIDEO_WITH_RTMP_OUTPUT) - this test did NOT run\n");
   return;
 #endif
 }
@@ -10627,4 +10970,546 @@ TEST(MediaCoreRenderGather, IsoDisplayNamesFollowRosterChangesBeforeTheNextTick)
   EXPECT_EQ(corevideo::modules::EngineMutexGuardrail::forbiddenAcquisitions().load(), guardBefore)
       << "ISO display name resolution took the Zoom engine mutex";
   core.reset();
+}
+
+// Phase 4 O4b: the encoder texture is exported only while a stream destination
+// (rtmp/srt/hls) is in the output set: a recording alone never pays for it.
+TEST(MediaCore, EncoderTextureExportFollowsStreamDestinations) {
+  class PlanCapture final : public corevideo::modules::ICompositor {
+   public:
+    explicit PlanCapture(std::unique_ptr<corevideo::modules::ICompositor> inner) : inner_(std::move(inner)) {}
+    std::string rendererName() const override { return inner_->rendererName(); }
+    corevideo::modules::ProgramFrame render(const corevideo::modules::CompositorRenderPlan& plan,
+        const std::vector<corevideo::modules::VideoFrame>& frames) override {
+      lastExport = plan.encoderTextureExport;
+      ++renders;
+      return inner_->render(plan, frames);
+    }
+    bool lastExport = false;
+    int renders = 0;
+   private:
+    std::unique_ptr<corevideo::modules::ICompositor> inner_;
+  };
+  auto modules = corevideo::modules::createStubModules();
+  auto owned = std::make_unique<PlanCapture>(std::move(modules.compositor));
+  auto* compositor = owned.get();
+  modules.compositor = std::move(owned);
+  corevideo::core::MediaCore core(std::move(modules));
+  auto startWith = [&](corevideo::rpc::Json::Array destinations) {
+    (void)core.applyCommands(corevideo::rpc::Json::Array{corevideo::rpc::Json::Object{
+        {"type", "start-program-output"}, {"destinations", std::move(destinations)}}});
+    const int before = compositor->renders;
+    core.renderDisplayTick();
+    return compositor->renders > before;
+  };
+  ASSERT_TRUE(startWith(corevideo::rpc::Json::Array{"recording"}));
+  EXPECT_FALSE(compositor->lastExport) << "recording alone: no encoder texture";
+  ASSERT_TRUE(startWith(corevideo::rpc::Json::Array{"recording", "srt"}));
+  EXPECT_TRUE(compositor->lastExport) << "an srt destination exports the encoder texture";
+  ASSERT_TRUE(startWith(corevideo::rpc::Json::Array{"ndi"}));
+  EXPECT_FALSE(compositor->lastExport) << "NDI is not a stream encoder destination";
+  ASSERT_TRUE(startWith(corevideo::rpc::Json::Array{"hls"}));
+  EXPECT_TRUE(compositor->lastExport) << "hls exports";
+}
+
+// Phase 4 O4e: the shell's 60 fps / H.265 stream pickers read this capability.
+// Available only with a platform GPU encoder AND a compositor that exports the
+// encoder texture; a stub core reports omitted with the reason.
+TEST(MediaCore, AdvertisesGpuDirectStreamEncode) {
+  {
+    corevideo::core::MediaCore stub(corevideo::modules::createStubModules());
+    const auto stubProfile = stub.profile();
+    const auto* state = stubProfile.get("capabilityStates")->get("gpu-direct-stream-encode");
+    ASSERT_NE(state, nullptr) << "the capability is always reported";
+    EXPECT_EQ(state->getString("state"), "omitted") << state->getString("detail");
+  }
+#if defined(__APPLE__) && COREVIDEO_WITH_METAL && COREVIDEO_HAS_VT_GPU_ENCODER && !COREVIDEO_STUB
+  {
+    corevideo::core::MediaCore metal(corevideo::modules::createDefaultModules());
+    const auto profile = metal.profile();
+    const auto* states = profile.get("capabilityStates");
+    ASSERT_NE(states, nullptr) << "no capabilityStates in the default core's profile";
+    const auto* state = states->get("gpu-direct-stream-encode");
+    ASSERT_NE(state, nullptr) << states->stringify();
+    EXPECT_EQ(state->getString("state"), "available") << state->getString("detail");
+    EXPECT_EQ(state->getString("detail"), "videotoolbox");
+  }
+#endif
+}
+
+TEST(MediaCoreCommand, GuardedShotLayoutWithTwoLowerThirdsIsRefusedWholeAsASlotConflict) {
+  using Json = corevideo::rpc::Json;
+  using namespace corevideo::modules;
+  class PreparingCompositor final : public ICompositor {
+   public:
+    std::string rendererName() const override { return "layout-slot-test"; }
+    bool supportsGraphicsInstances() const override { return true; }
+    ProgramFrame render(const CompositorRenderPlan& plan, const std::vector<VideoFrame>&) override {
+      ProgramFrame frame;
+      frame.width = plan.width; frame.height = plan.height; frame.renderPlanId = plan.renderPlanId;
+      for (const auto& layer : plan.graphicsPreparations) {
+        auto resource = std::make_shared<corevideo::graphics::GraphicsPreparedResource>();
+        resource->native = std::make_shared<int>(1);
+        frame.graphicsFacts.push_back({layer.graphicsInstanceId, layer.graphicsRevision, "ready", "", resource});
+      }
+      visible.clear();
+      for (const auto& layer : plan.layers)
+        if (!layer.graphicsInstanceId.empty()) visible.insert(layer.graphicsInstanceId);
+      return frame;
+    }
+    std::set<std::string> visible;
+  };
+  auto modules = createStubModules();
+  auto compositor = std::make_unique<PreparingCompositor>();
+  auto* observed = compositor.get();
+  modules.compositor = std::move(compositor);
+  corevideo::core::MediaCore core(std::move(modules));
+  const auto initial = core.applyCommands(Json::Array{
+      Json::Object{{"type", "load-scene-graph"}, {"sceneId", "outgoing"}, {"routes", Json::Array{}}},
+      Json::Object{{"type", "set-preview-scene"}, {"sceneId", "incoming"}, {"routes", Json::Array{}}}});
+  const auto epoch = initial.get("graphics")->getString("coreEpoch");
+  const auto preview = initial.get("previewScene")->getNumber("revision");
+  int sequence = 0;
+  const auto send = [&](const std::string& type, const std::string& id, Json::Object body) {
+    body["instanceId"] = id; body["coreEpoch"] = epoch; body["schemaVersion"] = 1;
+    body["clientId"] = "layout-slot-test"; body["requestId"] = "request-" + std::to_string(++sequence);
+    return core.applyCommand(Json::Object{{"type", type}, {"graphics", std::move(body)}});
+  };
+  Json::Array cues;
+  for (const auto* id : {"first", "second"}) {
+    const auto created = send("graphics-instance-create", id, {{"scope", "global"}, {"templateId", "compact-solid"},
+        {"templateVersion", 1}, {"fields", Json::Object{{"name", id}}}, {"slot", "lower-third"},
+        {"animations", Json::Object{{"in", Json::Object{{"type", "none"}}}, {"out", Json::Object{{"type", "none"}}}}}});
+    const auto revision = created.get("graphics")->get("lastResult")->getNumber("currentRevision");
+    ASSERT_GT(revision, 0.0);
+    const auto queued = send("graphics-instance-cue", id, {{"expectedRevision", revision}, {"cueOwner", "layout-slots"}});
+    ASSERT_TRUE(queued.get("graphics")->get("lastResult")->get("accepted")->asBool());
+    cues.push_back(Json::Object{{"instanceId", id}, {"cueRevision", revision}});
+  }
+  for (int tick = 0; tick < 4; ++tick) core.renderDisplayTick();
+  const auto taken = core.applyCommands(Json::Array{
+      Json::Object{{"type", "begin-take-transition"}, {"operationId", "layout-slots"}, {"mode", "cut"},
+          {"graphicsLayout", Json::Object{{"coreEpoch", epoch}, {"sceneId", "incoming"}, {"previewRevision", preview},
+              {"playOutOthers", false}, {"cues", cues}}}},
+      Json::Object{{"type", "load-scene-graph"}, {"sceneId", "incoming"}, {"routes", Json::Array{}}},
+      Json::Object{{"type", "set-preview-scene"}, {"sceneId", "outgoing"}, {"routes", Json::Array{}}}});
+  EXPECT_EQ("outgoing", taken.getString("sceneId"));
+  const auto* receipts = taken.get("graphics")->get("layoutTakeReceipts");
+  ASSERT_NE(receipts, nullptr);
+  EXPECT_EQ("refused", receipts->asArray().back().getString("disposition"));
+  EXPECT_EQ("layout-slot-conflict:second", receipts->asArray().back().getString("reason"));
+  core.renderDisplayTick();
+  EXPECT_TRUE(observed->visible.empty());
+}
+
+// Scene ties (P3 Task 2): every load-scene-graph with a new scene id is a cut,
+// with or without begin-take-transition. The core enters and exits tied rows.
+namespace {
+class SceneTieCompositor final : public corevideo::modules::ICompositor {
+ public:
+  std::string rendererName() const override { return "scene-tie-test"; }
+  bool supportsGraphicsInstances() const override { return true; }
+  corevideo::modules::ProgramFrame render(const corevideo::modules::CompositorRenderPlan& plan,
+                                          const std::vector<corevideo::modules::VideoFrame>&) override {
+    corevideo::modules::ProgramFrame frame;
+    frame.width = plan.width; frame.height = plan.height; frame.renderPlanId = plan.renderPlanId;
+    for (const auto& layer : plan.graphicsPreparations) {
+      auto resource = std::make_shared<corevideo::graphics::GraphicsPreparedResource>();
+      resource->native = std::make_shared<int>(1);
+      frame.graphicsFacts.push_back({layer.graphicsInstanceId, layer.graphicsRevision, "ready", "", resource});
+    }
+    visible.clear();
+    for (const auto& layer : plan.layers)
+      if (!layer.graphicsInstanceId.empty()) visible.insert(layer.graphicsInstanceId);
+    return frame;
+  }
+  std::set<std::string> visible;
+};
+std::vector<std::string> sceneTieIds(const corevideo::rpc::Json* array) {
+  std::vector<std::string> out;
+  if (array && array->isArray()) for (const auto& item : array->asArray()) out.push_back(item.asString());
+  return out;
+}
+}  // namespace
+
+TEST(MediaCoreCommand, SceneLoadWithANewSceneIdIsACutForSceneTies) {
+  using Json = corevideo::rpc::Json;
+  auto modules = corevideo::modules::createStubModules();
+  auto compositor = std::make_unique<SceneTieCompositor>();
+  auto* observed = compositor.get();
+  modules.compositor = std::move(compositor);
+  corevideo::core::MediaCore core(std::move(modules));
+  const auto initial = core.applyCommands(Json::Array{
+      Json::Object{{"type", "load-scene-graph"}, {"sceneId", "intro"}, {"routes", Json::Array{}}}});
+  const auto epoch = initial.get("graphics")->getString("coreEpoch");
+  const auto created = core.applyCommand(Json::Object{{"type", "graphics-instance-create"}, {"graphics", Json::Object{
+      {"instanceId", "t"}, {"coreEpoch", epoch}, {"schemaVersion", 1}, {"clientId", "scene-tie-test"}, {"requestId", "create-t"},
+      {"scope", "scene"}, {"sceneIds", Json::Array{"interview"}}, {"followScene", true},
+      {"templateId", "compact-solid"}, {"templateVersion", 1}, {"fields", Json::Object{{"name", "Tied"}}},
+      {"slot", "corner-tr"},
+      {"animations", Json::Object{{"in", Json::Object{{"type", "none"}}}, {"out", Json::Object{{"type", "none"}}}}}}}});
+  ASSERT_TRUE(created.get("graphics")->get("lastResult")->get("accepted")->asBool());
+  core.renderDisplayTick();  // a hidden follow-scene row is prepared ahead of its entry
+  EXPECT_TRUE(observed->visible.empty());
+  const auto cut = core.applyCommands(Json::Array{
+      Json::Object{{"type", "load-scene-graph"}, {"sceneId", "interview"}, {"routes", Json::Array{}}}});
+  const auto* ties = cut.get("graphics")->get("sceneTies");
+  ASSERT_NE(nullptr, ties);
+  EXPECT_EQ("interview", ties->getString("programSceneId"));
+  ASSERT_TRUE(ties->get("lastCut") && ties->get("lastCut")->isObject());
+  EXPECT_EQ(std::vector<std::string>{"t"}, sceneTieIds(ties->get("lastCut")->get("entered")));
+  EXPECT_EQ("intro", ties->get("lastCut")->getString("fromSceneId"));
+  core.renderDisplayTick();
+  EXPECT_EQ(1u, observed->visible.count("t"));
+  // Cutting away exits it (an instant exit retires it on the next tick).
+  core.applyCommands(Json::Array{
+      Json::Object{{"type", "load-scene-graph"}, {"sceneId", "intro"}, {"routes", Json::Array{}}}});
+  core.renderDisplayTick();
+  core.renderDisplayTick();
+  EXPECT_EQ(0u, observed->visible.count("t"));
+}
+
+TEST(MediaCoreCommand, RepeatedSceneSyncIsNotACut) {
+  using Json = corevideo::rpc::Json;
+  auto modules = corevideo::modules::createStubModules();
+  modules.compositor = std::make_unique<SceneTieCompositor>();
+  corevideo::core::MediaCore core(std::move(modules));
+  core.applyCommands(Json::Array{
+      Json::Object{{"type", "load-scene-graph"}, {"sceneId", "intro"}, {"routes", Json::Array{}}}});
+  const auto first = core.applyCommands(Json::Array{
+      Json::Object{{"type", "load-scene-graph"}, {"sceneId", "interview"}, {"routes", Json::Array{}}}});
+  const auto* firstTies = first.get("graphics")->get("sceneTies");
+  ASSERT_NE(nullptr, firstTies);
+  const auto* firstCut = firstTies->get("lastCut");
+  ASSERT_TRUE(firstCut && firstCut->isObject());
+  const auto sequence = firstCut->getNumber("sequence");
+  const auto again = core.applyCommands(Json::Array{
+      Json::Object{{"type", "load-scene-graph"}, {"sceneId", "interview"}, {"routes", Json::Array{}}}});
+  core.renderDisplayTick();
+  EXPECT_EQ(sequence, again.get("graphics")->get("sceneTies")->get("lastCut")->getNumber("sequence"));
+}
+
+// Scene ties (P3 Task 3): the Take's cued graphics ride the cut and beat
+// entering tied rows in interacting slots, on the ordinary and cold paths.
+namespace {
+struct SceneTieRig {
+  explicit SceneTieRig(const corevideo::rpc::Json::Array& previewRoutes = {}) {
+    using Json = corevideo::rpc::Json;
+    auto modules = corevideo::modules::createStubModules();
+    auto compositor = std::make_unique<SceneTieCompositor>();
+    observed = compositor.get();
+    modules.compositor = std::move(compositor);
+    core = std::make_unique<corevideo::core::MediaCore>(std::move(modules));
+    const auto initial = core->applyCommands(Json::Array{
+        Json::Object{{"type", "load-scene-graph"}, {"sceneId", "intro"}, {"routes", Json::Array{}}},
+        Json::Object{{"type", "set-preview-scene"}, {"sceneId", "interview"}, {"routes", previewRoutes}}});
+    epoch = initial.get("graphics")->getString("coreEpoch");
+  }
+  corevideo::rpc::Json send(const std::string& type, const std::string& id, corevideo::rpc::Json::Object body) {
+    body["instanceId"] = id; body["coreEpoch"] = epoch; body["schemaVersion"] = 1;
+    body["clientId"] = "scene-tie-test"; body["requestId"] = "take-request-" + std::to_string(++sequence);
+    return core->applyCommand(corevideo::rpc::Json::Object{{"type", type}, {"graphics", std::move(body)}});
+  }
+  double create(const std::string& id, corevideo::rpc::Json::Object body) {
+    using Json = corevideo::rpc::Json;
+    body["templateId"] = "compact-solid"; body["templateVersion"] = 1;
+    body["fields"] = Json::Object{{"name", id}};
+    body["animations"] = Json::Object{{"in", Json::Object{{"type", "none"}}}, {"out", Json::Object{{"type", "none"}}}};
+    const auto created = send("graphics-instance-create", id, std::move(body));
+    return created.get("graphics")->get("lastResult")->getNumber("currentRevision");
+  }
+  // t: a Lower third tied to "interview"; c: a global Lower third cued for the Take.
+  void tiedAndCued() {
+    using Json = corevideo::rpc::Json;
+    ASSERT_GT(create("t", {{"scope", "scene"}, {"sceneIds", Json::Array{"interview"}}, {"followScene", true}, {"slot", "lower-third"}}), 0.0);
+    const auto cueRevision = create("c", {{"scope", "global"}, {"slot", "lower-third"}});
+    ASSERT_GT(cueRevision, 0.0);
+    for (int tick = 0; tick < 4; ++tick) core->renderDisplayTick();
+    const auto queued = send("graphics-instance-cue", "c", {{"expectedRevision", cueRevision}});
+    ASSERT_TRUE(queued.get("graphics")->get("lastResult")->get("accepted")->asBool());
+    for (int tick = 0; tick < 4; ++tick) core->renderDisplayTick();
+    for (const auto& instance : core->sessionState().get("graphics")->get("instances")->asArray())
+      if (instance.getString("instanceId") == "c") ASSERT_EQ("ready", instance.getString("cuePreparation")) << instance.stringify();
+  }
+  SceneTieCompositor* observed = nullptr;
+  std::unique_ptr<corevideo::core::MediaCore> core;
+  std::string epoch;
+  int sequence = 0;
+};
+}  // namespace
+
+TEST(MediaCoreCommand, TakeBatchShowsTheCuedLowerThirdNotTheTiedOne) {
+  using Json = corevideo::rpc::Json;
+  SceneTieRig rig;
+  rig.tiedAndCued();
+  const auto taken = rig.core->applyCommands(Json::Array{
+      Json::Object{{"type", "begin-take-transition"}, {"operationId", "take-ties"}, {"mode", "cut"}},
+      Json::Object{{"type", "load-scene-graph"}, {"sceneId", "interview"}, {"routes", Json::Array{}}},
+      Json::Object{{"type", "set-preview-scene"}, {"sceneId", "intro"}, {"routes", Json::Array{}}}});
+  const auto* lastCut = taken.get("graphics")->get("sceneTies")->get("lastCut");
+  ASSERT_TRUE(lastCut && lastCut->isObject());
+  EXPECT_EQ(std::vector<std::string>{}, sceneTieIds(lastCut->get("entered")));
+  EXPECT_EQ(std::vector<std::string>{"t"}, sceneTieIds(lastCut->get("yielded")));
+  rig.core->renderDisplayTick();
+  EXPECT_EQ(1u, rig.observed->visible.count("c"));
+  EXPECT_EQ(0u, rig.observed->visible.count("t"));
+}
+
+TEST(MediaCoreCommand, ColdMediaTakeAppliesSceneTiesWhenTheHoldEnds) {
+  using Json = corevideo::rpc::Json;
+  const Json::Array incomingRoutes{Json::Object{{"routeId", "clip"}, {"mode", "fixed"},
+      {"mediaAssetId", "cold"}, {"mediaAssetKind", "video"}, {"mediaAssetPath", "test-missing.mp4"}}};
+  SceneTieRig rig(incomingRoutes);
+  rig.tiedAndCued();
+  const auto warming = rig.core->applyCommands(Json::Array{
+      Json::Object{{"type", "begin-take-transition"}, {"operationId", "take-cold"}, {"mode", "cut"}},
+      Json::Object{{"type", "load-scene-graph"}, {"sceneId", "interview"}, {"routes", incomingRoutes}},
+      Json::Object{{"type", "set-preview-scene"}, {"sceneId", "intro"}, {"routes", Json::Array{}}}});
+  const auto* held = warming.get("graphics")->get("sceneTies");
+  ASSERT_NE(nullptr, held);
+  EXPECT_EQ("intro", held->getString("programSceneId"));
+  ASSERT_NE(nullptr, held->get("lastCut"));
+  EXPECT_TRUE(held->get("lastCut")->isNull());
+  // The never-cued clip never decodes, so the bounded hold (750 ms) ends it.
+  std::this_thread::sleep_for(std::chrono::milliseconds(800));
+  rig.core->renderDisplayTick();
+  rig.core->renderDisplayTick();
+  const auto after = rig.core->sessionState();
+  const auto* lastCut = after.get("graphics")->get("sceneTies")->get("lastCut");
+  ASSERT_TRUE(lastCut && lastCut->isObject());
+  EXPECT_EQ("interview", lastCut->getString("toSceneId"));
+  EXPECT_EQ(std::vector<std::string>{"t"}, sceneTieIds(lastCut->get("yielded")));
+  EXPECT_EQ(1u, rig.observed->visible.count("c"));
+  EXPECT_EQ(0u, rig.observed->visible.count("t"));
+}
+
+TEST(MediaCoreCommand, LayoutTakeThatKeepsTheSceneDoesNotLeakItsRidersIntoTheNextCut) {
+  using Json = corevideo::rpc::Json;
+  SceneTieRig rig;
+  ASSERT_GT(rig.create("t", {{"scope", "scene"}, {"sceneIds", Json::Array{"interview"}}, {"followScene", true}, {"slot", "corner-tr"}}), 0.0);
+  const auto cueRevision = rig.create("c", {{"scope", "global"}, {"slot", "lower-third"}});
+  for (int tick = 0; tick < 4; ++tick) rig.core->renderDisplayTick();
+  const auto queued = rig.send("graphics-instance-cue", "c", {{"expectedRevision", cueRevision}, {"cueOwner", "layout-keep"}});
+  ASSERT_TRUE(queued.get("graphics")->get("lastResult")->get("accepted")->asBool());
+  for (int tick = 0; tick < 4; ++tick) rig.core->renderDisplayTick();
+  // PlayOutOthers on a layout that keeps Program's scene: no cut, so its
+  // suppression and riders must not reach a later cut.
+  const auto previewRevision = rig.core->sessionState().get("previewScene")->getNumber("revision");
+  const auto kept = rig.core->applyCommands(Json::Array{
+      Json::Object{{"type", "begin-take-transition"}, {"operationId", "layout-keep"}, {"mode", "cut"},
+          {"graphicsLayout", Json::Object{{"coreEpoch", rig.epoch}, {"sceneId", "intro"}, {"previewRevision", previewRevision},
+              {"keepProgramScene", true}, {"playOutOthers", true},
+              {"cues", Json::Array{Json::Object{{"instanceId", "c"}, {"cueRevision", cueRevision}}}}}}},
+      Json::Object{{"type", "load-scene-graph"}, {"sceneId", "intro"}, {"routes", Json::Array{}}}});
+  ASSERT_EQ("committed", kept.get("graphics")->get("layoutTakeReceipts")->asArray().back().getString("disposition"))
+      << kept.get("graphics")->get("layoutTakeReceipts")->stringify();
+  const auto later = rig.core->applyCommands(Json::Array{
+      Json::Object{{"type", "load-scene-graph"}, {"sceneId", "interview"}, {"routes", Json::Array{}}}});
+  const auto* lastCut = later.get("graphics")->get("sceneTies")->get("lastCut");
+  ASSERT_TRUE(lastCut && lastCut->isObject());
+  EXPECT_EQ(std::vector<std::string>{"t"}, sceneTieIds(lastCut->get("entered")));
+}
+
+// Scene ties (P3 Task 4): set-preview-scene drives the Preview projection.
+TEST(MediaCoreCommand, PreviewSceneDrivesTheTiePreview) {
+  using Json = corevideo::rpc::Json;
+  SceneTieRig rig;
+  ASSERT_GT(rig.create("t", {{"scope", "scene"}, {"sceneIds", Json::Array{"interview"}}, {"followScene", true}, {"slot", "corner-tr"}}), 0.0);
+  const auto tiePreview = [](const Json& state) {
+    for (const auto& instance : state.get("graphics")->get("instances")->asArray())
+      if (instance.getString("instanceId") == "t") {
+        const auto* value = instance.get("tiePreview");
+        return value && value->isBool() && value->asBool();
+      }
+    return false;
+  };
+  const auto moved = rig.core->applyCommands(Json::Array{
+      Json::Object{{"type", "set-preview-scene"}, {"sceneId", "panel"}, {"routes", Json::Array{}}}});
+  EXPECT_FALSE(tiePreview(moved));
+  const auto back = rig.core->applyCommands(Json::Array{
+      Json::Object{{"type", "set-preview-scene"}, {"sceneId", "interview"}, {"routes", Json::Array{}}}});
+  EXPECT_TRUE(tiePreview(back));
+  EXPECT_EQ("interview", back.get("graphics")->get("sceneTies")->getString("previewSceneId"));
+  rig.core->renderDisplayTick();
+  EXPECT_EQ(0u, rig.observed->visible.count("t"));  // Program never shows it
+}
+
+// Tile plates (P4 Task 4): a real render tick prepares two plates, observes
+// their tiles in the Program plan after the Tiles advance, and draws both.
+namespace {
+class TilePlateCompositor final : public corevideo::modules::ICompositor {
+ public:
+  std::string rendererName() const override { return "tile-plate-test"; }
+  bool supportsGraphicsInstances() const override { return true; }
+  corevideo::modules::ProgramFrame render(const corevideo::modules::CompositorRenderPlan& plan,
+                                          const std::vector<corevideo::modules::VideoFrame>&) override {
+    corevideo::modules::ProgramFrame frame;
+    frame.width = plan.width; frame.height = plan.height; frame.renderPlanId = plan.renderPlanId;
+    for (const auto& layer : plan.graphicsPreparations) {
+      auto resource = std::make_shared<corevideo::graphics::GraphicsPreparedResource>();
+      resource->native = std::make_shared<int>(1);
+      // The content hash tells a plate's compact copy from its full plate.
+      frame.graphicsFacts.push_back({layer.graphicsInstanceId, layer.graphicsRevision, "ready", "", resource,
+          layer.overlay.graphicsContentHash, layer.overlay.hasGraphicsContentHash});
+    }
+    visible.clear();
+    for (const auto& layer : plan.layers)
+      if (!layer.graphicsInstanceId.empty()) visible.insert(layer.graphicsInstanceId);
+    return frame;
+  }
+  std::set<std::string> visible;
+};
+const char* kTilePlateCompactManifest = R"({"schemaVersion":1,"templateId":"test-tile-compact","templateVersion":1,"name":"Test tile compact",
+  "family":"lower-third","canvas":{"width":1920,"height":1080},"bounds":{"width":400,"height":56},
+  "metadata":{"tileName":"compact"},"brandTokens":["brand.primary","brand.onPrimary","brand.fontBody"],
+  "fields":[{"id":"name","type":"string","default":"Guest","required":true,"bindable":true,"maxLength":128}],
+  "layers":[{"id":"plate","type":"rect","x":0,"y":0,"width":400,"height":56,"fill":{"token":"brand.primary"}},
+    {"id":"name-label","type":"text","text":{"field":"name"},"x":12,"y":8,"width":376,"height":40,"font":{"token":"brand.fontBody"},
+     "fontWeight":600,"fontSize":28,"lineHeight":1.2,"color":{"token":"brand.onPrimary"},"align":"left","maxLines":1,"overflow":"ellipsis"}],
+  "animations":{"in":{"type":"none"},"out":{"type":"none"}},
+  "defaultPlacement":{"anchor":"lower-left","x":16,"y":-16,"scale":1}})";
+}  // namespace
+
+TEST(MediaCoreCommand, TilePlatesFollowProgramThroughARealRenderTick) {
+  using Json = corevideo::rpc::Json;
+  auto modules = corevideo::modules::createStubModules();
+  auto compositor = std::make_unique<TilePlateCompositor>();
+  auto* observed = compositor.get();
+  modules.compositor = std::move(compositor);
+  corevideo::core::MediaCore core(std::move(modules));
+  (void)core.connectCaptureDevice("aja-io-1");  // the stub's second camera
+  const auto route = [](const std::string& id, const std::string& device, double x) {
+    return Json::Object{{"routeId", id}, {"mode", "capture-input"}, {"captureDeviceId", device},
+        {"rect", Json::Object{{"x", x}, {"y", 0}, {"width", 0.5}, {"height", 0.5}}}};
+  };
+  const auto initial = core.applyCommands(Json::Array{
+      Json::Object{{"type", "load-scene-graph"}, {"sceneId", "two-up"},
+          {"routes", Json::Array{route("left", "decklink-1", 0), route("right", "aja-io-1", 0.5)}}}});
+  const auto epoch = initial.get("graphics")->getString("coreEpoch");
+  int sequence = 0;
+  const auto send = [&](const std::string& type, Json::Object body) {
+    body["coreEpoch"] = epoch; body["schemaVersion"] = 1;
+    body["clientId"] = "tile-plate-test"; body["requestId"] = "tile-plate-" + std::to_string(++sequence);
+    return core.applyCommand(Json::Object{{"type", type}, {"graphics", std::move(body)}});
+  };
+  const auto identityOf = [&](const Json& state, const std::string& sourceId) -> Json {
+    for (const auto& source : state.get("graphics")->get("sources")->asArray())
+      if (source.get("identity")->getString("sourceId") == sourceId) return *source.get("identity");
+    return Json{};
+  };
+  Json state;
+  for (int tick = 0; tick < 200; ++tick) {
+    core.renderDisplayTick();
+    state = core.sessionState();
+    if (!identityOf(state, "capture:decklink-1").isNull() && !identityOf(state, "capture:aja-io-1").isNull()) break;
+  }
+  ASSERT_FALSE(identityOf(state, "capture:decklink-1").isNull()) << state.get("graphics")->get("sources")->stringify();
+  ASSERT_FALSE(identityOf(state, "capture:aja-io-1").isNull());
+  ASSERT_TRUE(send("graphics-template-install", {{"manifest", std::string(kTilePlateCompactManifest)}})
+      .get("graphics")->get("lastResult")->get("accepted")->asBool());
+  bool installed = false;
+  // The core also loads the built-in packs on the template worker at startup.
+  const auto installDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+  while (!installed && std::chrono::steady_clock::now() < installDeadline) {
+    core.renderDisplayTick();
+    for (const auto& row : core.sessionState().get("graphics")->get("templates")->asArray())
+      installed = installed || row.getString("templateId") == "test-tile-compact";
+    if (!installed) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  ASSERT_TRUE(installed) << core.sessionState().get("graphics")->get("templateInstalls")->stringify();
+  for (const auto& [id, source] : {std::pair<std::string, std::string>{"plate-left", "capture:decklink-1"},
+                                   std::pair<std::string, std::string>{"plate-right", "capture:aja-io-1"}}) {
+    const auto created = send("graphics-instance-create", {{"instanceId", id}, {"templateId", "transparent-name"},
+        {"templateVersion", 1}, {"scope", "global"}, {"slot", "tile-names"}, {"slotGroup", "tile-row"},
+        {"binding", identityOf(state, source)}, {"fields", Json::Object{{"name", id}}},
+        {"tile", Json::Object{{"compactTemplateId", "test-tile-compact"}, {"compactTemplateVersion", 1}}},
+        {"animations", Json::Object{{"in", Json::Object{{"type", "none"}}}, {"out", Json::Object{{"type", "none"}}}}}});
+    ASSERT_TRUE(created.get("graphics")->get("lastResult")->get("accepted")->asBool())
+        << created.get("graphics")->get("lastResult")->stringify();
+  }
+  const auto shown = send("graphics-group-trigger", {{"slotGroup", "tile-row"}, {"action", "show"}});
+  const auto* result = shown.get("graphics")->get("lastResult");
+  ASSERT_TRUE(result->get("accepted")->asBool()) << result->stringify();
+  EXPECT_EQ(2u, result->get("shown")->asArray().size());
+  core.renderDisplayTick();
+  core.renderDisplayTick();
+  EXPECT_EQ((std::set<std::string>{"plate-left", "plate-right"}), observed->visible);
+  for (const auto& row : core.sessionState().get("graphics")->get("instances")->asArray()) {
+    EXPECT_EQ("shown", row.get("tile")->getString("state")) << row.getString("instanceId");
+    EXPECT_TRUE(row.get("tile")->get("drawn")->asBool()) << row.getString("instanceId");
+  }
+}
+
+TEST(MediaCoreCommand, GuardedShotLayoutTakesUpToThirtyTwoCuesAndRefusesMoreBeforeAnyEffect) {
+  using Json = corevideo::rpc::Json;
+  using namespace corevideo::modules;
+  class PreparingCompositor final : public ICompositor {
+   public:
+    std::string rendererName() const override { return "layout-test"; }
+    bool supportsGraphicsInstances() const override { return true; }
+    ProgramFrame render(const CompositorRenderPlan& plan, const std::vector<VideoFrame>&) override {
+      ProgramFrame frame;
+      frame.width = plan.width; frame.height = plan.height; frame.renderPlanId = plan.renderPlanId;
+      for (const auto& layer : plan.graphicsPreparations) {
+        auto resource = std::make_shared<corevideo::graphics::GraphicsPreparedResource>();
+        resource->native = std::make_shared<int>(1);
+        frame.graphicsFacts.push_back({layer.graphicsInstanceId, layer.graphicsRevision, "ready", "", resource});
+      }
+      visible.clear();
+      for (const auto& layer : plan.layers)
+        if (!layer.graphicsInstanceId.empty()) visible.insert(layer.graphicsInstanceId);
+      return frame;
+    }
+    std::set<std::string> visible;
+  };
+  auto modules = createStubModules();
+  auto compositor = std::make_unique<PreparingCompositor>();
+  auto* observed = compositor.get();
+  modules.compositor = std::move(compositor);
+  corevideo::core::MediaCore core(std::move(modules));
+  const auto initial = core.applyCommands(Json::Array{
+      Json::Object{{"type", "load-scene-graph"}, {"sceneId", "outgoing"}, {"routes", Json::Array{}}},
+      Json::Object{{"type", "set-preview-scene"}, {"sceneId", "incoming"}, {"routes", Json::Array{}}}});
+  const auto epoch = initial.get("graphics")->getString("coreEpoch");
+  const auto preview = initial.get("previewScene")->getNumber("revision");
+  int sequence = 0;
+  const auto send = [&](const std::string& type, const std::string& id, Json::Object body) {
+    body["instanceId"] = id; body["coreEpoch"] = epoch; body["schemaVersion"] = 1;
+    body["clientId"] = "layout-test"; body["requestId"] = "request-" + std::to_string(++sequence);
+    return core.applyCommand(Json::Object{{"type", type}, {"graphics", std::move(body)}});
+  };
+  // 8 rows and 16 plates worth of cues: a multi-up layout with Tile names.
+  Json::Array cues;
+  for (int i = 0; i < 24; ++i) {
+    const auto id = "cue" + std::to_string(i);
+    const auto created = send("graphics-instance-create", id, {{"scope", "global"}, {"templateId", "compact-solid"},
+        {"templateVersion", 1}, {"fields", Json::Object{{"name", id}}},
+        {"animations", Json::Object{{"in", Json::Object{{"type", "none"}}}, {"out", Json::Object{{"type", "none"}}}}}});
+    const auto revision = created.get("graphics")->get("lastResult")->getNumber("currentRevision");
+    ASSERT_GT(revision, 0.0) << id;
+    ASSERT_TRUE(send("graphics-instance-cue", id, {{"expectedRevision", revision}, {"cueOwner", "layout-many"}}).get("graphics")->get("lastResult")->get("accepted")->asBool());
+    cues.push_back(Json::Object{{"instanceId", id}, {"cueRevision", revision}});
+  }
+  for (int tick = 0; tick < 12; ++tick) core.renderDisplayTick();
+  const auto guard = [&](const std::string& operation, const Json::Array& list) {
+    return Json::Array{
+        Json::Object{{"type", "begin-take-transition"}, {"operationId", operation}, {"mode", "cut"},
+            {"graphicsLayout", Json::Object{{"coreEpoch", epoch}, {"sceneId", "incoming"}, {"previewRevision", preview},
+                {"playOutOthers", false}, {"cues", list}}}},
+        Json::Object{{"type", "load-scene-graph"}, {"sceneId", "incoming"}, {"routes", Json::Array{}}},
+        Json::Object{{"type", "set-preview-scene"}, {"sceneId", "outgoing"}, {"routes", Json::Array{}}}};
+  };
+  // 33 cues: refused up front with the guard reason, nothing applied.
+  Json::Array tooMany = cues;
+  for (int i = 24; i < 33; ++i) tooMany.push_back(Json::Object{{"instanceId", "cue" + std::to_string(i)}, {"cueRevision", 1}});
+  const auto refused = core.applyCommands(guard("layout-33", tooMany));
+  EXPECT_EQ("outgoing", refused.getString("sceneId"));
+  EXPECT_EQ("refused", refused.get("graphics")->get("layoutTakeReceipts")->asArray().back().getString("disposition"));
+  EXPECT_EQ("invalid-layout-guard", refused.get("graphics")->get("layoutTakeReceipts")->asArray().back().getString("reason"));
+  EXPECT_TRUE(observed->visible.empty());
+  // 24 cues: committed in one Take.
+  const auto taken = core.applyCommands(guard("layout-many", cues));
+  EXPECT_EQ("incoming", taken.getString("sceneId"));
+  EXPECT_EQ("committed", taken.get("graphics")->get("layoutTakeReceipts")->asArray().back().getString("disposition"));
+  EXPECT_EQ(24u, observed->visible.size());
 }

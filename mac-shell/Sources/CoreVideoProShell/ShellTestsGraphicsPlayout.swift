@@ -10,6 +10,32 @@ extension ScriptedGraphicsCore {
     /// copies the fields, cue sets cueRevision (cuePending while `pendingPolls` > 0),
     /// trigger show-from-cue puts the cue copy on Program, hide takes it off,
     /// install adds the manifest to the catalog.
+    /// instancesReaction plus owned cues: a cue records its cueOwner (and is prepared), an owned uncue
+    /// clears only the cue that owner holds (rule 9: the double honours cueOwner).
+    static func ownedCueReaction() -> (JSONObject, inout JSONObject) -> (accepted: Bool, reason: String) {
+        let base = instancesReaction()
+        return { command, node in
+            let g = command["graphics"] as? JSONObject ?? [:]
+            let id = g["instanceId"] as? String ?? ""
+            var instances = node["instances"] as? [JSONObject] ?? []
+            let index = instances.firstIndex { $0["instanceId"] as? String == id }
+            if command["type"] as? String == "graphics-instance-trigger", g["action"] as? String == "uncue", let owner = g["cueOwner"] as? String, let index {
+                if instances[index]["cueOwner"] as? String == owner { instances[index]["cueRevision"] = 0; instances[index]["cued"] = false; instances[index]["cueOwner"] = "" }
+                node["instances"] = instances
+                return (true, "")
+            }
+            let outcome = base(command, &node)
+            if command["type"] as? String == "graphics-instance-cue" {
+                var after = node["instances"] as? [JSONObject] ?? []
+                if let i = after.firstIndex(where: { $0["instanceId"] as? String == id }) {
+                    after[i]["cueOwner"] = g["cueOwner"] ?? ""; after[i]["cued"] = true; after[i]["cuePreparation"] = "ready"
+                }
+                node["instances"] = after
+            }
+            return outcome
+        }
+    }
+
     static func instancesReaction(pendingPolls: Int = 0) -> (JSONObject, inout JSONObject) -> (accepted: Bool, reason: String) {
         { command, node in
             let g = command["graphics"] as? JSONObject ?? [:]
@@ -88,6 +114,7 @@ extension ShellTests {
     static var graphicsPlayoutCases: [(String, () -> Void)] {
         [
             ("graphics-playout/vectors", testGraphicsPlayoutVectors),
+            ("graphics-playout/catalog-row-is-the-document", testGraphicsCatalogRowIsTheDocument),
             ("graphics-playout/show-new-row", testGraphicsShowNewRowTranscript),
             ("graphics-playout/show-existing-unchanged", testGraphicsShowExistingUnchanged),
             ("graphics-playout/show-existing-changed-updates-cue-copy", testGraphicsShowExistingChanged),
@@ -127,6 +154,24 @@ extension ShellTests {
     }
 
     // ── vectors ────────────────────────────────────────────────────────────
+
+    /// P4 final review I3: the core sends each template document once (the row itself, no duplicate `definition`); the exact document is
+    /// the row without the core's keys, an explicit `definition` still wins, and a compatibility preset has none.
+    static func testGraphicsCatalogRowIsTheDocument() {
+        let document: JSONObject = ["schemaVersion": 1, "templateId": "t", "templateVersion": 2, "name": "T", "family": "lower-third",
+                                    "metadata": ["tileName": "full"], "fields": [["id": "name", "type": "string"]], "layers": [] as [Any]]
+        var row = document
+        for (key, value) in ["runtime": "declarative", "thumbnail": ["state": "pending"], "packageRoot": "/p", "pack": ["id": "p"],
+                             "builtIn": true, "tileName": "full", "manifestHash": "ab"] as JSONObject { row[key] = value }
+        var explicit = row; explicit["definition"] = ["templateId": "exact"]
+        let preset: JSONObject = ["templateId": "broadcast", "templateVersion": 1, "runtime": "compatibility"]
+        let state = GraphicsState(node: ["schemaVersion": 1, "coreEpoch": "e", "templates": [row, explicit, preset]])
+        expectEqual(state.templates.count, 3, "three catalog rows")
+        expectEqual((state.templates[0].definition as NSDictionary?)?.isEqual(to: document), true, "the row without the core's keys is the document")
+        expectEqual(state.templates[0].fields.map(\.id), ["name"], "fields still read from the row")
+        expectEqual(state.templates[1].definition?["templateId"] as? String, "exact", "an explicit definition wins")
+        expectEqual(state.templates[2].definition == nil, true, "a compatibility preset has no definition")
+    }
 
     static func testGraphicsPlayoutVectors() {
         var checked = 0

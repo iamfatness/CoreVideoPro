@@ -285,7 +285,7 @@ public sealed class OhgConfigEditModel
     }
 
     /// <summary>The spec's four fixed looks, empty <c>scenePreset</c> (the operator must assign
-    /// each to a scene before the config validates).</summary>
+    /// each to a scene before enabling Drive Host).</summary>
     public static OhgConfigEditModel Default()
     {
         return new OhgConfigEditModel

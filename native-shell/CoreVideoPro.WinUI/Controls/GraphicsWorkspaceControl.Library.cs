@@ -21,10 +21,9 @@ public sealed partial class GraphicsWorkspaceControl
         _libraryPanel.Children.Add(Action("Delete saved copy", async () => { if (_savedLibrary is not null && _savedCues.SelectedIndex >= 0) await _savedLibrary.RemoveSavedAsync(_savedLibrary.Document.Cues[_savedCues.SelectedIndex].Id); }));
         _libraryPanel.Children.Add(_saveStatus);
         var migration=new StackPanel {Spacing=8};
-        migration.Children.Add(Copy("Showing a Volt lower third selects its instance authority and suppresses the legacy family. Hide/Clear does not reveal the old key. Existing lower-third API and key controls address the managed cues."));
+        migration.Children.Add(Copy("Lower thirds always play as Graphics instances; the legacy keyer was retired in 1.3. Copy an older show's look and name overrides into the library here."));
         migration.Children.Add(Action("Copy existing look and overrides",async()=>{if(Studio is not null) await Studio.CopyLegacyGraphicsToLibraryAsync();}));
-        migration.Children.Add(Action("Use legacy lower-thirds",async()=>{if(_session is not null && _savedLibrary is not null && await _savedLibrary.ClearStudioLowerThirdAsync()) await _session.SetAuthorityAsync("lower-third","legacy");}));
-        migration.Children.Add(Copy("Returning to legacy explicitly clears managed lower thirds. Captions and unrelated overlays keep their owners. Saved source-bound cues require choosing their current subject in the inspector before Restore."));
+        migration.Children.Add(Copy("Saved source-bound cues require choosing their current subject in the inspector before Restore."));
         _libraryPanel.Children.Add(new Expander {Header="Existing show compatibility",Content=migration,HorizontalAlignment=HorizontalAlignment.Stretch});
         var import = new TextBox { Header = "Import declarative template", PlaceholderText = "Paste template.json", AcceptsReturn = true, Height = 110, MaxLength = 262144 };
         var importPanel = new StackPanel { Spacing = 8 }; importPanel.Children.Add(import);

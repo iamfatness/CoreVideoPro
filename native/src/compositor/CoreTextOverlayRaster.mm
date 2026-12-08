@@ -15,6 +15,10 @@
 #include <string_view>
 
 #include "compositor/CompositorFaultInjection.h"
+#include "compositor/D2DCurveFlattening.h"
+#include "compositor/CoreTextThumbnail.h"
+#include "compositor/OverlayRasterFrontHalf.h"
+#include "compositor/ShapeShadowRaster.h"
 #include "graphics/GraphicsTextCoreText.h"
 #include "graphics/GraphicsTemplate.h"
 #include "modules/OverlayTileRaster.h"
@@ -156,6 +160,31 @@ ImageInput openPackagedImage(const graphics::GraphicsAsset& asset) {
   return {std::move(source), uint64_t(width) * height * 12};
 }
 
+// Decodes the image NOW and returns it backed by its decoded bytes, or null
+// when the pixels do not decode. ImageIO defers the decode: for a corrupt
+// stream (a bad zlib/IDAT payload) CGImageSourceCreateImageAtIndex still
+// returns an image, which then draws nothing, so a broken asset would prepare
+// "ready" and air a blank. Copying the provider's bytes forces the decode and
+// surfaces the failure on the worker. (WIC does not report it at all: Windows
+// verifies the PNG pixel stream itself, CompositorOverlayRaster.cpp
+// pngPixelStreamDecodes.) The copy is the decoded allowance the budget already
+// charges.
+CfRef<CGImageRef> decodeImageNow(CGImageSourceRef source) {
+  if (!source) return {};
+  CfRef<CGImageRef> lazy(CGImageSourceCreateImageAtIndex(source, 0, nullptr));
+  if (!lazy) return {};
+  CGDataProviderRef provider = CGImageGetDataProvider(lazy.get());
+  CfRef<CFDataRef> pixels(provider ? CGDataProviderCopyData(provider) : nullptr);
+  const size_t rowBytes = CGImageGetBytesPerRow(lazy.get()), height = CGImageGetHeight(lazy.get());
+  if (!pixels || rowBytes == 0 || size_t(CFDataGetLength(pixels.get())) < rowBytes * height) return {};
+  CfRef<CGDataProviderRef> decoded(CGDataProviderCreateWithCFData(pixels.get()));
+  if (!decoded) return {};
+  return CfRef<CGImageRef>(CGImageCreate(CGImageGetWidth(lazy.get()), height, CGImageGetBitsPerComponent(lazy.get()),
+      CGImageGetBitsPerPixel(lazy.get()), rowBytes, CGImageGetColorSpace(lazy.get()), CGImageGetBitmapInfo(lazy.get()),
+      decoded.get(), CGImageGetDecode(lazy.get()), CGImageGetShouldInterpolate(lazy.get()),
+      CGImageGetRenderingIntent(lazy.get())));
+}
+
 
 // ── Template raster (G2): the Core Graphics port of CompositorOverlayRaster's
 // drawTemplate / drawTextEffects. Coordinates are template units in a TOP-DOWN
@@ -175,11 +204,140 @@ void setStrokeArgb(CGContextRef cg, CGColorSpaceRef space, uint32_t argb) {
   CGContextSetStrokeColorWithColor(cg, color.get());
 }
 
-CGPathRef createRoundedPath(CGRect rect, CGFloat radius) {
+// Curves are drawn as D2D draws them: as the chords it flattens them to
+// (D2DCurveFlattening.h, proven point for point against D2D on Windows). True
+// Core Graphics curves sit outside D2D's chords and read heavier on every
+// curved antialiased edge (G4 parity: ellipse edges up to 71/255, rounded
+// corners up to 96/255). D2D flattens at 0.25 device px; geometry is built in
+// user space, so the tolerance is divided by the CTM's largest scale
+// (D2D1ComputeMaximumScaleFactor).
+namespace d2dcurves = corevideo::compositor::d2dcurves;
+
+double flatteningTolerance(CGContextRef cg) {
+  const CGAffineTransform m = CGContextGetCTM(cg);
+  // Largest singular value of [a b; c d].
+  const double p = (m.a * m.a + m.b * m.b + m.c * m.c + m.d * m.d) / 2;
+  const double q = std::fabs(m.a * m.d - m.b * m.c);
+  const double scale = std::sqrt(p + std::sqrt(std::max(0.0, p * p - q * q)));
+  return scale > 0 ? d2dcurves::kDefaultTolerance / scale : d2dcurves::kDefaultTolerance;
+}
+
+// A closed path through D2D-space points; `flipHeight` > 0 maps D2D's y-down
+// space into a bottom-up context (y' = flipHeight - y) without reordering, so
+// the chords stay the ones D2D draws.
+CGPathRef createPolygonPath(const std::vector<d2dcurves::Point>& points, double flipHeight = 0) {
+  if (points.size() < 3) return nullptr;
+  CGMutablePathRef path = CGPathCreateMutable();
+  const auto y = [&](double v) { return CGFloat(flipHeight > 0 ? flipHeight - v : v); };
+  CGPathMoveToPoint(path, nullptr, CGFloat(points[0].x), y(points[0].y));
+  for (size_t i = 1; i < points.size(); ++i) CGPathAddLineToPoint(path, nullptr, CGFloat(points[i].x), y(points[i].y));
+  CGPathCloseSubpath(path);
+  return path;
+}
+
+CGPathRef createRoundedPath(CGRect rect, CGFloat radius, double tolerance) {
   if (rect.size.width <= 0 || rect.size.height <= 0) return nullptr;
   // Core Graphics asserts on radii over half a side; D2D clamps (spec 5.7).
   radius = std::clamp<CGFloat>(radius, 0, std::min(rect.size.width, rect.size.height) * 0.5);
-  return radius > 0 ? CGPathCreateWithRoundedRect(rect, radius, radius, nullptr) : CGPathCreateWithRect(rect, nullptr);
+  if (radius <= 0) return CGPathCreateWithRect(rect, nullptr);
+  return createPolygonPath(d2dcurves::roundedRect(rect.origin.x, rect.origin.y, rect.size.width, rect.size.height,
+                                                  radius, tolerance));
+}
+
+// Draws `image` into user-space `dest` as D2D's DrawBitmap with
+// D2D1_BITMAP_INTERPOLATION_MODE_LINEAR does: bilinear on premultiplied
+// pixels, sample positions at device pixel centres mapped into the source
+// (centre-aligned, edges clamped), and a fractional destination edge
+// antialiased by the pixel's area inside the rect. Probed on Windows
+// 2026-11-27: one white pixel upscaled 8x reads 16, 48, ... 239 per column,
+// exactly this kernel. Core Graphics' interpolation qualities are
+// unspecified (Medium read sharper than bilinear, edges up to 66/255 off),
+// so the resample is done here and composited 1:1 in device pixels. The
+// caller's alpha (opacity) and clip apply to the composite.
+bool drawImageBilinear(CGContextRef cg, CGColorSpaceRef space, CGImageRef image, CGRect dest) {
+  const size_t srcW = CGImageGetWidth(image), srcH = CGImageGetHeight(image);
+  if (srcW == 0 || srcH == 0 || dest.size.width <= 0 || dest.size.height <= 0) return true;
+  const CGAffineTransform ctm = CGContextGetCTM(cg);
+  if (ctm.b != 0 || ctm.c != 0) {  // not axis-aligned: no D2D-matching path; draw as before
+    CGContextSetInterpolationQuality(cg, kCGInterpolationMedium);
+    CGContextTranslateCTM(cg, dest.origin.x, dest.origin.y + dest.size.height);
+    CGContextScaleCTM(cg, 1, -1);
+    CGContextDrawImage(cg, CGRectMake(0, 0, dest.size.width, dest.size.height), image);
+    return true;
+  }
+  // Source pixels, premultiplied B G R A; memory row 0 is the image's top row.
+  CfRef<CGContextRef> source(CGBitmapContextCreate(nullptr, srcW, srcH, 8, srcW * 4, space,
+                                                   CGBitmapInfo(kCGImageAlphaPremultipliedFirst) |
+                                                       kCGBitmapByteOrder32Little));
+  if (!source) return false;
+  CGContextSetBlendMode(source.get(), kCGBlendModeCopy);
+  CGContextSetInterpolationQuality(source.get(), kCGInterpolationNone);
+  CGContextDrawImage(source.get(), CGRectMake(0, 0, CGFloat(srcW), CGFloat(srcH)), image);
+  CGContextFlush(source.get());
+  const auto* src = static_cast<const uint8_t*>(CGBitmapContextGetData(source.get()));
+  const size_t srcStride = CGBitmapContextGetBytesPerRow(source.get());
+  // Device positions of the image's top-left and bottom-right corners.
+  const CGPoint p0 = CGPointApplyAffineTransform(dest.origin, ctm);
+  const CGPoint p1 = CGPointApplyAffineTransform(
+      CGPointMake(dest.origin.x + dest.size.width, dest.origin.y + dest.size.height), ctm);
+  const double dx0 = std::min(p0.x, p1.x), dx1 = std::max(p0.x, p1.x);
+  const double dy0 = std::min(p0.y, p1.y), dy1 = std::max(p0.y, p1.y);
+  const double targetW = double(CGBitmapContextGetWidth(cg)), targetH = double(CGBitmapContextGetHeight(cg));
+  const double ix0 = std::max(0.0, std::floor(dx0)), ix1 = std::min(targetW, std::ceil(dx1));
+  const double iy0 = std::max(0.0, std::floor(dy0)), iy1 = std::min(targetH, std::ceil(dy1));
+  if (ix1 <= ix0 || iy1 <= iy0) return true;  // off the bitmap
+  const size_t width = size_t(ix1 - ix0), height = size_t(iy1 - iy0);
+  CfRef<CGContextRef> layer(CGBitmapContextCreate(nullptr, width, height, 8, width * 4, space,
+                                                  CGBitmapInfo(kCGImageAlphaPremultipliedFirst) |
+                                                      kCGBitmapByteOrder32Little));
+  if (!layer) return false;
+  auto* out = static_cast<uint8_t*>(CGBitmapContextGetData(layer.get()));
+  const size_t outStride = CGBitmapContextGetBytesPerRow(layer.get());
+  const auto overlap = [](double a0, double a1, double b0, double b1) {
+    return std::max(0.0, std::min(a1, b1) - std::max(a0, b0));
+  };
+  const auto at = [&](long sx, long sy) {
+    sx = std::clamp<long>(sx, 0, long(srcW) - 1);
+    sy = std::clamp<long>(sy, 0, long(srcH) - 1);
+    return src + size_t(sy) * srcStride + size_t(sx) * 4;
+  };
+  for (size_t row = 0; row < height; ++row) {
+    // Memory row 0 is the layer's top: the highest device y.
+    const double deviceY = iy1 - 1 - double(row);
+    const double coverY = overlap(deviceY, deviceY + 1, dy0, dy1);
+    // Source row coordinate of this pixel's centre (p0 is the image's top edge).
+    const double v = (deviceY + 0.5 - p0.y) / (p1.y - p0.y) * double(srcH) - 0.5;
+    const long v0 = long(std::floor(v));
+    const double fv = v - double(v0);
+    for (size_t col = 0; col < width; ++col) {
+      const double deviceX = ix0 + double(col);
+      const double cover = coverY * overlap(deviceX, deviceX + 1, dx0, dx1);
+      uint8_t* px = out + row * outStride + col * 4;
+      if (cover <= 0) continue;
+      const double u = (deviceX + 0.5 - p0.x) / (p1.x - p0.x) * double(srcW) - 0.5;
+      const long u0 = long(std::floor(u));
+      const double fu = u - double(u0);
+      const uint8_t *a = at(u0, v0), *b = at(u0 + 1, v0), *c = at(u0, v0 + 1), *d = at(u0 + 1, v0 + 1);
+      for (int k = 0; k < 4; ++k) {
+        const double top = a[k] + (b[k] - a[k]) * fu, bottom = c[k] + (d[k] - c[k]) * fu;
+        px[k] = uint8_t(std::clamp((top + (bottom - top) * fv) * cover + 0.5, 0.0, 255.0));
+      }
+    }
+  }
+  CfRef<CGImageRef> resampled(CGBitmapContextCreateImage(layer.get()));
+  if (!resampled) return false;
+  CGContextSaveGState(cg);
+  CGContextConcatCTM(cg, CGAffineTransformInvert(ctm));  // device pixels; clip and alpha stay
+  CGContextSetInterpolationQuality(cg, kCGInterpolationNone);
+  CGContextDrawImage(cg, CGRectMake(CGFloat(ix0), CGFloat(iy0), CGFloat(width), CGFloat(height)), resampled.get());
+  CGContextRestoreGState(cg);
+  return true;
+}
+
+CGPathRef createEllipsePath(CGRect rect, double tolerance) {
+  if (rect.size.width <= 0 || rect.size.height <= 0) return nullptr;
+  return createPolygonPath(d2dcurves::ellipse(CGRectGetMidX(rect), CGRectGetMidY(rect), rect.size.width / 2,
+                                              rect.size.height / 2, tolerance));
 }
 
 // The positioned outlines of every glyph in `lines`, for outline and shadow
@@ -205,17 +363,52 @@ void appendGlyphOutlines(CGMutablePathRef path, CTLineRef line, CGFloat x, CGFlo
   }
 }
 
+// Match D2D's grayscale contrast and gamma correction on the encoded BGRA
+// target. Keep gamma (2.2) and grayscale contrast (1.0) in sync with
+// CompositorOverlayRaster.cpp. The polynomials use the encoded-target
+// coefficients from Microsoft Terminal's DirectWrite blend model:
+// https://github.com/microsoft/terminal/blob/1283c0f5b99a2961673249fa77c6b986efb5086c/src/renderer/atlas/dwrite.cpp
+std::array<uint8_t, 256> windowsTextCoverageCurve(uint32_t argb) {
+  const double red = ((argb >> 16) & 0xff) / 255.0;
+  const double green = ((argb >> 8) & 0xff) / 255.0;
+  const double blue = (argb & 0xff) / 255.0;
+  const double lightness = 0.30 * red + 0.59 * green + 0.11 * blue;
+  const double contrast = std::clamp(3.0 - 4.0 * lightness, 0.0, 1.0);
+  const double intensity = (red + 2 * green + blue) / 4;
+  constexpr double kSquaredByteNormalization = 65536.0 / (255 * 255);
+  constexpr double kByteNormalization = 256.0 / 255;
+  const double slope = 0.2031 * kSquaredByteNormalization * intensity - 1.3864 * kByteNormalization;
+  const double intercept = 1.9851 * kSquaredByteNormalization * intensity - 0.3501 * kByteNormalization;
+  const int brushAlpha = argb >> 24;
+
+  std::array<uint8_t, 256> out{};
+  for (int i = 0; i < int(out.size()); ++i) {
+    // Core Text already multiplied coverage by the brush alpha. Correct the
+    // coverage and reapply the brush alpha. Preserve full coverage and any
+    // intrinsic color-glyph alpha above the brush alpha.
+    if (i >= brushAlpha) {
+      out[size_t(i)] = uint8_t(i);
+      continue;
+    }
+    const double coverage = double(i) / brushAlpha;
+    const double contrasted = coverage * (1 + contrast) / (1 + coverage * contrast);
+    const double corrected = contrasted + contrasted * (1 - contrasted) * (slope * contrasted + intercept);
+    out[size_t(i)] = uint8_t(std::clamp(std::lround(corrected * brushAlpha), 0L, long(brushAlpha)));
+  }
+  return out;
+}
+
 bool drawTemplateText(CGContextRef cg, CGColorSpaceRef space, const graphics::GraphicsPrimitive& p,
                       std::string& warning) {
   const auto resolved = graphics::resolveGraphicsFontFamily(p.font);
   if (!resolved.available) {
-    warning = "Requested graphics font is unavailable: " + p.font;
+    warning = graphics::graphicsFontUnavailableMessage(p.font);
     return false;
   }
   if (resolved.substituted && warning.empty())
     warning = graphics::graphicsFontSubstitutionWarning(p.font, resolved.family);
   CfRef<CTFontRef> font(graphics::createGraphicsFont(resolved.family, resolved.weight ? resolved.weight : p.fontWeight,
-                                                     p.fontSize));
+                                                     p.fontSize, p.italic));
   if (!font) return false;
   const auto& b = p.box;
   const double lineHeight = p.fontSize * p.lineHeight;
@@ -223,7 +416,7 @@ bool drawTemplateText(CGContextRef cg, CGColorSpaceRef space, const graphics::Gr
   const bool wrap = p.overflow == "wrap-then-ellipsis";
   const int visible = wrap ? std::max(1, int(std::floor(layoutHeight / lineHeight + 1e-9))) : 1;
   const auto color = colorFromArgb(p.color, space);
-  graphics::GraphicsTextLayout text(p.text, font.get(), color.get(), b.width, wrap, visible, b.width);
+  graphics::GraphicsTextLayout text(p.text, font.get(), color.get(), b.width, wrap, visible, b.width, p.letterSpacing);
   const double flush = p.align == "center" ? 0.5 : p.align == "right" ? 1.0 : 0.0;
   auto lineX = [&](const graphics::GraphicsTextLine& line) {
     return b.x + flush * (b.width - (line.width - line.trailingWhitespace));
@@ -264,25 +457,132 @@ bool drawTemplateText(CGContextRef cg, CGColorSpaceRef space, const graphics::Gr
       CGContextStrokePath(cg);
     }
   }
-  CGContextSaveGState(cg);
-  CGContextSetAlpha(cg, CGFloat(p.opacity));
-  CGContextClipToRect(cg, CGRectMake(b.x, b.y, b.width, layoutHeight));  // D2D1_DRAW_TEXT_OPTIONS_CLIP
-  CGContextSetTextMatrix(cg, CGAffineTransformMakeScale(1, -1));
-  // Small text: DirectWrite hints and contrast-enhances grayscale glyphs, so a
-  // 4 px social-card line still reads; unhinted Core Text coverage is much
-  // lighter there. Core Graphics font smoothing (stem dilation, which works on
-  // a grayscale alpha target) is the closest native analogue. Applied only
-  // under 16 device pixels per em, where hinting dominates, so larger text
-  // keeps its true weight for the G4 parity measurement (plan default D9).
+  // Text coverage matches the Windows raster (owner ruling 2026-11-27). D2D
+  // draws grayscale glyphs with pinned parameters. Draw Core Text's coverage
+  // without font smoothing into the clipped bitmap, apply the corresponding
+  // contrast and gamma curve, and composite at the primitive's opacity.
+  const CGRect textClip = CGRectMake(b.x, b.y, b.width, layoutHeight);  // D2D1_DRAW_TEXT_OPTIONS_CLIP
+  // D2D's DrawTextLayout (no D2D1_DRAW_TEXT_OPTIONS_NO_SNAP) rounds each
+  // line's baseline to the nearest whole device pixel; the outline and shadow
+  // above come from a custom renderer with snapping disabled, so they stay
+  // unsnapped on both rasters. Snap in device space (the CTM carries
+  // placement and scale) and only when the CTM is axis-aligned, as D2D does.
+  const CGAffineTransform userToDevice = CGContextGetCTM(cg);
+  const double deviceHeight = double(CGBitmapContextGetHeight(cg));
+  auto snappedBaseline = [&](double x, double y) {
+    if (userToDevice.b != 0 || userToDevice.c != 0 || userToDevice.d == 0) return y;
+    CGPoint device = CGPointApplyAffineTransform(CGPointMake(CGFloat(x), CGFloat(y)), userToDevice);
+    // Round in top-down rows, as D2D does, whichever way the CTM flips y.
+    device.y = userToDevice.d < 0 ? CGFloat(deviceHeight - std::floor(deviceHeight - device.y + 0.5))
+                                  : CGFloat(std::floor(device.y + 0.5));
+    return double(CGPointApplyAffineTransform(device, CGAffineTransformInvert(userToDevice)).y);
+  };
+  auto drawLines = [&](CGContextRef target) {
+    CGContextSetTextMatrix(target, CGAffineTransformMakeScale(1, -1));
+    CGContextSetAllowsAntialiasing(target, true);
+    CGContextSetShouldAntialias(target, true);
+    CGContextSetAllowsFontSmoothing(target, false);
+    CGContextSetShouldSmoothFonts(target, false);
+    CGContextSetAllowsFontSubpixelPositioning(target, true);
+    CGContextSetShouldSubpixelPositionFonts(target, true);
+    for (size_t n = 0; n < text.lines().size(); ++n) {
+      const double x = lineX(text.lines()[n]);
+      CGContextSetTextPosition(target, CGFloat(x), CGFloat(snappedBaseline(x, baseline(n))));
+      CTLineDraw(text.lines()[n].line, target);
+    }
+  };
+  const size_t targetWidth = CGBitmapContextGetWidth(cg), targetHeight = CGBitmapContextGetHeight(cg);
+  // The layer, the composite and this rect must all use the CTM. Do not use
+  // CGContextConvertRectToDeviceSpace: on a CI run it returned the text clip
+  // flipped vertically against the CTM, which cut text off at the clip edge.
   const CGAffineTransform ctm = CGContextGetCTM(cg);
-  const double devicePixelsPerEm = p.fontSize * std::sqrt(std::fabs(ctm.a * ctm.d - ctm.b * ctm.c));
-  const bool smallText = devicePixelsPerEm < 16;
-  CGContextSetAllowsFontSmoothing(cg, smallText);
-  CGContextSetShouldSmoothFonts(cg, smallText);
-  for (size_t n = 0; n < text.lines().size(); ++n) {
-    CGContextSetTextPosition(cg, CGFloat(lineX(text.lines()[n])), CGFloat(baseline(n)));
-    CTLineDraw(text.lines()[n].line, cg);
+  const CGRect device = CGRectIntersection(CGRectIntegral(CGRectApplyAffineTransform(textClip, ctm)),
+                                           CGRectMake(0, 0, CGFloat(targetWidth), CGFloat(targetHeight)));
+  if (CGRectIsNull(device) || CGRectIsEmpty(device)) return true;  // the text clip is off the bitmap
+  const size_t width = size_t(device.size.width), height = size_t(device.size.height);
+  CfRef<CGContextRef> layer(CGBitmapContextCreate(nullptr, width, height, 8, width * 4, space,
+                                                  CGBitmapInfo(kCGImageAlphaPremultipliedFirst) |
+                                                      kCGBitmapByteOrder32Little));
+  if (!layer) {
+    warning = "Graphics text layer allocation failed.";
+    return false;
   }
+  // Same user space as `cg`, shifted so the layer's origin is the device rect.
+  CGContextTranslateCTM(layer.get(), -device.origin.x, -device.origin.y);
+  CGContextConcatCTM(layer.get(), ctm);
+  CGContextClipToRect(layer.get(), textClip);
+  drawLines(layer.get());
+  CGContextFlush(layer.get());
+  auto* pixels = static_cast<uint8_t*>(CGBitmapContextGetData(layer.get()));
+  const size_t stride = CGBitmapContextGetBytesPerRow(layer.get());
+  const auto curve = windowsTextCoverageCurve(p.color);
+  for (size_t y = 0; y < height; ++y) {
+    uint8_t* row = pixels + y * stride;
+    for (size_t x = 0; x < width; ++x) {
+      uint8_t* px = row + x * 4;  // B G R A, premultiplied
+      const uint8_t a = px[3];
+      if (a == 0 || a == 255) continue;
+      const uint8_t lifted = curve[a];
+      for (int c = 0; c < 3; ++c) px[c] = uint8_t(std::min<unsigned>(lifted, (unsigned(px[c]) * lifted + a / 2) / a));
+      px[3] = lifted;
+    }
+  }
+  CfRef<CGImageRef> image(CGBitmapContextCreateImage(layer.get()));
+  if (!image) {
+    warning = "Graphics text layer allocation failed.";
+    return false;
+  }
+  CGContextSaveGState(cg);
+  CGContextConcatCTM(cg, CGAffineTransformInvert(ctm));  // device pixels; the primitive clip stays
+  CGContextSetInterpolationQuality(cg, kCGInterpolationNone);
+  CGContextSetAlpha(cg, CGFloat(p.opacity));
+  CGContextDrawImage(cg, device, image.get());
+  CGContextRestoreGState(cg);
+  return true;
+}
+
+// Composites a shape's shadow (styles P4) under the shape: the same finished
+// premultiplied pixels the Windows raster draws (ShapeShadowRaster.h, never
+// CGContextSetShadowWithColor's Gaussian), placed 1:1 in device pixels inside
+// the shadow clip. (x, y) are D2D's top-down device pixels; the CTM maps them
+// to this context's device space.
+bool drawShapeShadow(CGContextRef cg, CGColorSpaceRef space, const graphics::GraphicsPrimitive& p, double scale,
+                     double offsetX, double offsetY) {
+  namespace shadows = compositor::shapeshadow;
+  shadows::Outline outline;
+  outline.x = p.box.x; outline.y = p.box.y; outline.width = p.box.width; outline.height = p.box.height;
+  outline.cornerRadius = p.cornerRadius;
+  if (p.type == "ellipse") outline.kind = shadows::Outline::Kind::Ellipse;
+  else if (!p.polygon.empty()) {
+    outline.kind = shadows::Outline::Kind::Polygon;
+    for (const auto& point : p.polygon) outline.points.push_back({point.x, point.y});
+  }
+  const auto& s = *p.shapeShadow;
+  const auto& c = p.shadowClip;
+  const auto shadow = shadows::rasterize(outline, s.color, s.dx, s.dy, s.blur, s.spread, p.opacity, c.x, c.y,
+      c.width, c.height, scale, offsetX, offsetY, int(CGBitmapContextGetWidth(cg)), int(CGBitmapContextGetHeight(cg)));
+  if (shadow.refused) return false;
+  if (shadow.width <= 0 || shadow.height <= 0) return true;
+  CfRef<CGContextRef> pixels(CGBitmapContextCreate(const_cast<uint8_t*>(shadow.bgra.data()), size_t(shadow.width),
+      size_t(shadow.height), 8, size_t(shadow.width) * 4, space,
+      CGBitmapInfo(kCGImageAlphaPremultipliedFirst) | kCGBitmapByteOrder32Little));
+  if (!pixels) return false;
+  CfRef<CGImageRef> image(CGBitmapContextCreateImage(pixels.get()));
+  if (!image) return false;
+  // The template-space rect of those device pixels, then through the CTM.
+  const CGAffineTransform ctm = CGContextGetCTM(cg);
+  const CGRect user = CGRectMake(CGFloat((shadow.x - offsetX) / scale), CGFloat((shadow.y - offsetY) / scale),
+                                 CGFloat(shadow.width / scale), CGFloat(shadow.height / scale));
+  const CGRect mapped = CGRectApplyAffineTransform(user, ctm);
+  const CGRect device = CGRectMake(std::round(mapped.origin.x), std::round(mapped.origin.y), CGFloat(shadow.width),
+                                   CGFloat(shadow.height));
+  CGContextSaveGState(cg);
+  CGContextSetShouldAntialias(cg, false);
+  CGContextClipToRect(cg, cgRect(c));  // aliased, as every primitive clip
+  CGContextSetShouldAntialias(cg, true);
+  CGContextConcatCTM(cg, CGAffineTransformInvert(ctm));  // device pixels; the clip stays
+  CGContextSetInterpolationQuality(cg, kCGInterpolationNone);
+  CGContextDrawImage(cg, device, image.get());
   CGContextRestoreGState(cg);
   return true;
 }
@@ -300,6 +600,10 @@ bool drawTemplate(CGContextRef cg, CGColorSpaceRef space, const graphics::Graphi
   for (size_t i = first; i < first + count && i < drawing.primitives.size(); ++i) {
     const auto& p = drawing.primitives[i];
     const auto& b = p.box;
+    if (p.shapeShadow && !drawShapeShadow(cg, space, p, scale, offsetX, offsetY)) {
+      complete = false;
+      warning = "Graphics shadow is too large to prepare.";
+    }
     CGContextSaveGState(cg);
     // Axis-aligned, aliased clip (D2D PushAxisAlignedClip ALIASED).
     CGContextSetShouldAntialias(cg, false);
@@ -313,7 +617,7 @@ bool drawTemplate(CGContextRef cg, CGColorSpaceRef space, const graphics::Graphi
         if (bitmap == bitmaps.end()) {
           const auto source = images.find(p.image->id);
           if (source != images.end() && source->second.source) {
-            CfRef<CGImageRef> decoded(CGImageSourceCreateImageAtIndex(source->second.source.get(), 0, nullptr));
+            CfRef<CGImageRef> decoded(decodeImageNow(source->second.source.get()));
             if (decoded) {
               CfRef<CGImageRef> retagged(
                   CGColorSpaceGetModel(CGImageGetColorSpace(decoded.get())) == kCGColorSpaceModelRGB
@@ -333,11 +637,10 @@ bool drawTemplate(CGContextRef cg, CGColorSpaceRef space, const graphics::Graphi
           const double y = b.y + (p.imageVerticalAlign == "bottom" ? b.height - h
                                   : p.imageVerticalAlign == "center" ? (b.height - h) / 2 : 0);
           CGContextSetAlpha(cg, CGFloat(p.opacity));
-          CGContextSetInterpolationQuality(cg, kCGInterpolationMedium);
-          // Images are bottom-up in Core Graphics; flip locally in the top-down CTM.
-          CGContextTranslateCTM(cg, CGFloat(x), CGFloat(y + h));
-          CGContextScaleCTM(cg, 1, -1);
-          CGContextDrawImage(cg, CGRectMake(0, 0, w, h), bitmap->second.get());
+          if (!drawImageBilinear(cg, space, bitmap->second.get(), CGRectMake(x, y, w, h))) {
+            complete = false;
+            warning = "Graphics image layer allocation failed.";
+          }
         }
       }
       CGContextRestoreGState(cg);
@@ -359,24 +662,40 @@ bool drawTemplate(CGContextRef cg, CGColorSpaceRef space, const graphics::Graphi
       CGContextRestoreGState(cg);
       continue;
     }
-    // Fill: solid colour, or a two-stop linear gradient across the box.
+    // Fill: solid colour, or a gradient (graphics styles P2): N stops, linear
+    // along graphics::linearGradientLine or radial (an ellipse half the box,
+    // drawn as a circle under a y scale), clamped past both ends as D2D's
+    // default extend mode is.
     auto fillShape = [&](CGPathRef shape) {
       if (!shape) return;
       if (p.gradient) {
         CGContextSaveGState(cg);
         CGContextAddPath(cg, shape);
         CGContextClip(cg);
-        const CGFloat components[8] = {
-            CGFloat((p.color >> 16) & 0xff) / 255, CGFloat((p.color >> 8) & 0xff) / 255, CGFloat(p.color & 0xff) / 255,
-            CGFloat((p.color >> 24) & 0xff) / 255, CGFloat((p.endColor >> 16) & 0xff) / 255,
-            CGFloat((p.endColor >> 8) & 0xff) / 255, CGFloat(p.endColor & 0xff) / 255,
-            CGFloat((p.endColor >> 24) & 0xff) / 255};
-        const CGFloat locations[2] = {0, 1};
-        CfRef<CGGradientRef> gradient(CGGradientCreateWithColorComponents(space, components, locations, 2));
-        const CGPoint start = CGPointMake(b.x, b.y);
-        const CGPoint end = CGPointMake(b.x + (p.verticalGradient ? 0 : b.width), b.y + (p.verticalGradient ? b.height : 0));
-        CGContextDrawLinearGradient(cg, gradient.get(), start, end,
-                                    kCGGradientDrawsBeforeStartLocation | kCGGradientDrawsAfterEndLocation);
+        const auto& stops = p.gradient->stops;
+        const size_t count = std::min<size_t>(stops.size(), 8);
+        CGFloat components[32], locations[8];
+        for (size_t s = 0; s < count; ++s) {
+          const uint32_t c = stops[s].color;
+          components[s * 4 + 0] = CGFloat((c >> 16) & 0xff) / 255;
+          components[s * 4 + 1] = CGFloat((c >> 8) & 0xff) / 255;
+          components[s * 4 + 2] = CGFloat(c & 0xff) / 255;
+          components[s * 4 + 3] = CGFloat((c >> 24) & 0xff) / 255;
+          locations[s] = CGFloat(stops[s].offset);
+        }
+        CfRef<CGGradientRef> gradient(CGGradientCreateWithColorComponents(space, components, locations, count));
+        const auto extend = kCGGradientDrawsBeforeStartLocation | kCGGradientDrawsAfterEndLocation;
+        if (p.gradient->radial) {
+          const double rx = b.width / 2, ry = b.height / 2;
+          if (rx > 0 && ry > 0) {
+            CGContextTranslateCTM(cg, CGFloat(b.x + b.width * p.gradient->centerX), CGFloat(b.y + b.height * p.gradient->centerY));
+            CGContextScaleCTM(cg, 1, CGFloat(ry / rx));
+            CGContextDrawRadialGradient(cg, gradient.get(), CGPointZero, 0, CGPointZero, CGFloat(rx), extend);
+          }
+        } else {
+          const auto line = graphics::linearGradientLine(*p.gradient, b);
+          CGContextDrawLinearGradient(cg, gradient.get(), CGPointMake(line[0], line[1]), CGPointMake(line[2], line[3]), extend);
+        }
         CGContextRestoreGState(cg);
       } else {
         setFillArgb(cg, space, p.color);
@@ -384,21 +703,33 @@ bool drawTemplate(CGContextRef cg, CGColorSpaceRef space, const graphics::Graphi
         CGContextFillPath(cg);
       }
     };
-    if (p.type == "rect") {
-      CfRef<CGPathRef> shape(createRoundedPath(cgRect(b), p.cornerRadius));
+    // Strokes widen the same flattened polygon D2D widens; Core Graphics'
+    // default miter join (limit 10) is D2D's default stroke style.
+    const double tolerance = flatteningTolerance(cg);
+    if (p.type == "rect" && !p.polygon.empty()) {
+      // Polygon / skewed plate (styles P3): straight edges, no radius or stroke;
+      // non-zero fill, as the D2D path geometry is set to winding.
+      std::vector<d2dcurves::Point> points;
+      for (const auto& point : p.polygon) points.push_back({point.x, point.y});
+      CfRef<CGPathRef> shape(createPolygonPath(points));
+      fillShape(shape.get());
+    } else if (p.type == "rect") {
+      CfRef<CGPathRef> shape(createRoundedPath(cgRect(b), p.cornerRadius, tolerance));
       fillShape(shape.get());
       if (stroke) {
         CfRef<CGPathRef> edge(createRoundedPath(
             CGRectMake(b.x + inset, b.y + inset, b.width - 2 * inset, b.height - 2 * inset),
-            std::max(0.0, p.cornerRadius - inset)));
+            std::max(0.0, p.cornerRadius - inset), tolerance));
         if (edge) { CGContextAddPath(cg, edge.get()); CGContextStrokePath(cg); }
       }
     } else if (p.type == "ellipse") {
       if (b.width > 0 && b.height > 0) {
-        CfRef<CGPathRef> shape(CGPathCreateWithEllipseInRect(cgRect(b), nullptr));
+        CfRef<CGPathRef> shape(createEllipsePath(cgRect(b), tolerance));
         fillShape(shape.get());
         if (stroke && b.width > 2 * inset && b.height > 2 * inset) {
-          CGContextStrokeEllipseInRect(cg, CGRectMake(b.x + inset, b.y + inset, b.width - 2 * inset, b.height - 2 * inset));
+          CfRef<CGPathRef> edge(createEllipsePath(
+              CGRectMake(b.x + inset, b.y + inset, b.width - 2 * inset, b.height - 2 * inset), tolerance));
+          if (edge) { CGContextAddPath(cg, edge.get()); CGContextStrokePath(cg); }
         }
       }
     } else if (p.type == "text" && !p.text.empty()) {
@@ -414,18 +745,13 @@ bool drawTemplate(CGContextRef cg, CGColorSpaceRef space, const graphics::Graphi
 
 CoreTextOverlayRaster::CoreTextOverlayRaster()
     : cache_([this](const Request& request) { return prepareRaster(request); },
-             256ull * 1024 * 1024, 32, {}, 64) {}
+             256ull * 1024 * 1024, 32, {}, 128) {}  // 128 live/retiring entries, as D3D11 (P4)
 
 CoreTextOverlayRaster::~CoreTextOverlayRaster() = default;
 
 // Fixed operator wording, allocated once per process and shared by every fact.
 std::shared_ptr<const std::string> CoreTextOverlayRaster::internedWarning(const char* text) {
-  static std::mutex mutex;
-  static std::map<std::string_view, std::shared_ptr<const std::string>> interned;
-  std::lock_guard lock(mutex);
-  auto& slot = interned[text];
-  if (!slot) slot = std::make_shared<const std::string>(text);
-  return slot;
+  return compositor::overlayRasterFront::internedWarning(text);
 }
 
 void CoreTextOverlayRaster::setWarning(std::shared_ptr<const std::string> warning) {
@@ -446,39 +772,28 @@ id<MTLTexture> CoreTextOverlayRaster::rasterOverlayTexture(
     id<MTLDevice> device, const CompositorOverlayContent& overlay, const compositor::LayerRect& rect,
     int targetWidth, int targetHeight, const std::string& preparationSlot, bool strictResources,
     std::shared_ptr<const graphics::GraphicsPreparedResource> prepared) {
+  // Rules 1-4 and 7-8 are the shared front half (OverlayRasterFrontHalf.h,
+  // spec 5.1); CompositorOverlayRaster::rasterOverlayTexture calls the same.
+  namespace front = compositor::overlayRasterFront;
   // Rule 1: bound metadata before hashing or copying it into the queue.
-  size_t metadataBytes = 0;
-  const auto& a = overlay.appearance;
-  for (const auto* value : {&overlay.title, &overlay.org, &overlay.text, &overlay.speaker,
-      &overlay.imageUri, &overlay.fontFamily, &overlay.keyPosition, &overlay.keyPhase, &overlay.keyer,
-      &overlay.brandColor, &overlay.brandAccentColor, &overlay.brandBackgroundColor,
-      &a.preset, &a.anchor, &a.fontFamily, &a.nameColor, &a.titleColor, &a.backgroundColor, &a.accentColor}) {
-    if (value->size() > 65536 - metadataBytes) {
-      activeLease_.reset(); lastState_ = "failed"; failedThisFrame_ = true;
-      setWarning(internedWarning("Graphics content exceeds preparation metadata budget."));
-      return nil;
-    }
-    metadataBytes += value->size();
-  }
-  // Rule 2: dimensions.
-  const double widthPixels = double(rect.width) * targetWidth;
-  const double heightPixels = double(rect.height) * targetHeight;
-  if (!device || !std::isfinite(widthPixels) || !std::isfinite(heightPixels) ||
-      widthPixels < 1 || heightPixels < 1 || widthPixels > 4096 || heightPixels > 4096) {
+  if (!front::metadataWithinBound(overlay)) {
     activeLease_.reset(); lastState_ = "failed"; failedThisFrame_ = true;
-    setWarning(internedWarning("Invalid graphics raster dimensions."));
+    setWarning(internedWarning(front::kMetadataBudgetWarning));
     return nil;
   }
-  const int width = int(std::lround(widthPixels)), height = int(std::lround(heightPixels));
+  // Rule 2: dimensions.
+  int width = 0, height = 0;
+  if (!device || !front::rasterPixelSize(rect, targetWidth, targetHeight, width, height)) {
+    activeLease_.reset(); lastState_ = "failed"; failedThisFrame_ = true;
+    setWarning(internedWarning(front::kInvalidDimensionsWarning));
+    return nil;
+  }
   // Rule 3: key. registryID is stable for the process and distinguishes GPUs.
-  const Key key{uintptr_t(device.registryID), overlayContentSignature(overlay, width, height) ^
-      (strictResources ? 0xd9e94a8e64b5fc21ULL : 0ULL), overlay.graphicsContentHash, overlay.hasGraphicsContentHash};
+  const Key key{uintptr_t(device.registryID), front::rasterSignature(overlay, width, height, strictResources),
+      overlay.graphicsContentHash, overlay.hasGraphicsContentHash};
   // Rule 4: prepared-resource compatibility.
-  const bool compatible = prepared && prepared->native && prepared->backend == graphics::GraphicsPreparedResource::Backend::Metal &&
-      prepared->deviceIdentity == key.device && prepared->width > 0 && prepared->height > 0 &&
-      prepared->hasContentHash == overlay.hasGraphicsContentHash && prepared->contentHash == overlay.graphicsContentHash &&
-      prepared->width <= 4096 && prepared->height <= 4096 && prepared->signature ==
-          (overlayContentSignature(overlay, prepared->width, prepared->height) ^ (strictResources ? 0xd9e94a8e64b5fc21ULL : 0ULL));
+  const bool compatible = front::preparedIsCompatible(prepared.get(), graphics::GraphicsPreparedResource::Backend::Metal,
+                                                      key.device, overlay, strictResources);
   activeResource_.reset();
   activeLease_.reset();
   // Rule 5: same size and compatible adopts directly.
@@ -490,17 +805,8 @@ id<MTLTexture> CoreTextOverlayRaster::rasterOverlayTexture(
   // cache hit allocates nothing.
   if (!activeLease_) {
     Request request{device, overlay, width, height, strictResources};
-    uint64_t admissionBytes = uint64_t(width) * height * 8;
-    if (overlay.graphicsTemplate && overlay.graphicsTemplate->definition) {
-      const auto& definition = *overlay.graphicsTemplate->definition;
-      const auto& motion = definition.motionSummary();
-      if (motion.layered && !overlay.graphicsTemplate->wholeGraphicMotion) {
-        const auto maxRuns = 2 * motion.units + 1;
-        const auto maxHeight = std::min<uint64_t>(16384, maxRuns * (height + 3) - 2);
-        const auto maxWidth = uint64_t(std::min(16384., 1 + std::ceil(height * definition.width() / definition.height())));
-        admissionBytes = std::min<uint64_t>(256ull * 1024 * 1024, maxWidth * maxHeight * 4);
-      }
-    }
+    // Bounds the atlas for layered motion AND crawls (shared with D3D11).
+    const uint64_t admissionBytes = graphics::overlayAdmissionBytes(overlay.graphicsTemplate.get(), width, height);
     activeLease_ = cache_.findOrRequest(key, std::move(request),
         admissionBytes + (overlay.imageUri.empty() ? 0 : 128ull * 1024 * 1024), preparationSlot);
   }
@@ -515,21 +821,18 @@ id<MTLTexture> CoreTextOverlayRaster::rasterOverlayTexture(
   activeDevice_ = key.device; activeSignature_ = key.signature;
   activeContentHash_ = overlay.graphicsContentHash; activeHasContentHash_ = overlay.hasGraphicsContentHash;
   activeWidth_ = width; activeHeight_ = height;
-  lastState_ = failedScale ? "failed" : retainingScale ? "preparing" : !activeLease_ ? "preparing" : activeLease_->asset ? "ready" : "failed";
+  lastState_ = front::preparationState(failedScale, retainingScale, bool(activeLease_), activeLease_ && activeLease_->asset);
   // Warnings travel to per-frame facts BY REFERENCE (sharedWarning()): the
   // prepared result's own string through an aliasing pointer (no allocation),
   // fixed wording interned once. Only the rare failed-scale message is built.
-  if (failedScale) setWarning(std::make_shared<const std::string>(scaleWarning + " Retaining the accepted raster."));
-  else if (retainingScale) setWarning(internedWarning("Graphics scale preparation pending; retaining the accepted raster."));
+  if (failedScale) setWarning(std::make_shared<const std::string>(scaleWarning + front::kRetainingSuffix));
+  else if (retainingScale) setWarning(internedWarning(front::kScalePendingWarning));
   else if (activeLease_) setWarning(activeLease_->warning.empty() ? nullptr
                                         : std::shared_ptr<const std::string>(activeLease_, &activeLease_->warning));
-  else setWarning(internedWarning("Graphics preparation pending."));
+  else setWarning(internedWarning(front::kPendingWarning));
   // Rule 8: capacity wording.
-  if (!activeLease_ && overlay.hasGraphicsContentHash) {
-    const auto capacity = graphics::GraphicsResourceBudget::process().counters();
-    if (capacity.residentResources >= capacity.residentLimit)
-      setWarning(internedWarning("Graphics preparation pending at the shared 16-revision capacity limit."));
-  }
+  if (front::pendingAtResidentLimit(bool(activeLease_), overlay.hasGraphicsContentHash))
+    setWarning(internedWarning(front::kCapacityWarning));
   pendingThisFrame_ = pendingThisFrame_ || (retainingScale && !failedScale) || !activeLease_;
   failedThisFrame_ = failedThisFrame_ || failedScale || (activeLease_ && !activeLease_->asset);
   return activeLease_ && activeLease_->asset ? activeLease_->asset->texture : nil;
@@ -539,14 +842,18 @@ std::shared_ptr<const graphics::GraphicsRunLayout> CoreTextOverlayRaster::active
   return activeLease_ && activeLease_->asset ? activeLease_->asset->runs : nullptr;
 }
 
+std::shared_ptr<const graphics::GraphicsBackdropSet> CoreTextOverlayRaster::activeBackdrops() const {
+  return activeLease_ && activeLease_->asset ? activeLease_->asset->backdrops : nullptr;
+}
+
 std::shared_ptr<const graphics::GraphicsPreparedResource> CoreTextOverlayRaster::preparedResource() {
   if (!activeLease_ || !activeLease_->asset || std::string_view(lastState_) != "ready") return {};
   if (activeResource_) return activeResource_;
   // Same prepared texture -> same resource object, with no allocation, while
   // anyone (an instance that adopted it) still holds it. Keyed by the cache
   // result's address: a live weak entry proves that result is still alive, so
-  // the address cannot have been reused. Mac-side only (plan G2 D7); the
-  // Windows raster still allocates per call.
+  // the address cannot have been reused. Plan G2 D7; the D3D11 twin is
+  // CompositorOverlayRaster::preparedResource.
   const void* source = activeLease_.get();
   for (const auto& entry : resourceCache_) {
     if (entry.source != source) continue;
@@ -576,7 +883,7 @@ CoreTextOverlayRaster::Cache::Result CoreTextOverlayRaster::prepareRaster(const 
     compositor::invokeOverlayRasterPrepareHook();
     const auto& overlay = request.overlay;
     const int widthPx = request.width, heightPx = request.height;
-    if (!request.device) return {{}, 0, "Native graphics preparation unavailable."};
+    if (!request.device && !request.thumbnail) return {{}, 0, "Native graphics preparation unavailable."};
     std::string warning;
     // Template content resolves HERE, on the worker (fields, brand, layout with
     // Core Text measurement). A resolve error is a failed preparation.
@@ -623,7 +930,16 @@ CoreTextOverlayRaster::Cache::Result CoreTextOverlayRaster::prepareRaster(const 
     int textureWidth = widthPx, textureHeight = heightPx;
     const double scale = drawing.height > 0 ? double(heightPx) / drawing.height : 1.0;
     std::shared_ptr<graphics::GraphicsRunLayout> runs;
-    if (templated && (drawing.crawl || (overlay.graphicsTemplate->definition->motionSummary().layered &&
+    // A thumbnail draws a crawl in one raster: each item at its start, clipped
+    // to the crawl window (CompositorOverlayRaster.cpp thumbnail parity).
+    if (drawing.crawl && request.thumbnail) {
+      for (auto& primitive : drawing.primitives) {
+        if (!primitive.crawlStart) continue;
+        primitive.box.x += *primitive.crawlStart;
+        primitive.clip = graphics::intersect(primitive.box, drawing.crawl->clip);
+      }
+    }
+    if (templated && !request.thumbnail && (drawing.crawl || (overlay.graphicsTemplate->definition->motionSummary().layered &&
                                         !overlay.graphicsTemplate->wholeGraphicMotion))) {
       runs = std::make_shared<graphics::GraphicsRunLayout>();
       runs->width = drawing.width;
@@ -695,15 +1011,22 @@ CoreTextOverlayRaster::Cache::Result CoreTextOverlayRaster::prepareRaster(const 
     if (overlay.appearance.enabled && !overlay.isCaption) {
       const CGRect band = CGRectMake(0, 0, widthPx, heightPx);
       const CGFloat radius = std::clamp<CGFloat>(layout.cornerRadius, 0, std::min(widthPx, heightPx) * 0.5);
-      CfRef<CGPathRef> path(radius > 0 ? CGPathCreateWithRoundedRect(band, radius, radius, nullptr)
-                                       : CGPathCreateWithRect(band, nullptr));
+      // Windows pushes the rounded band as a layer mask AND fills the rounded
+      // band inside it (CompositorOverlayRaster.cpp PushLayer +
+      // FillRoundedRectangle), so a corner pixel's coverage is applied twice.
+      // Clip to the same D2D polygon and fill it, not the rectangle, so the
+      // Mac corner is squared the same way. This context is bottom-up.
+      CfRef<CGPathRef> path(radius > 0
+          ? createPolygonPath(d2dcurves::roundedRect(0, 0, widthPx, heightPx, radius, flatteningTolerance(cg)), heightPx)
+          : CGPathCreateWithRect(band, nullptr));
       if (!path) complete = false;
       else {
         CGContextAddPath(cg, path.get());
         CGContextClip(cg);
         const auto bg = colorFromArgb(layout.backgroundArgb, space.get());
         CGContextSetFillColorWithColor(cg, bg.get());
-        CGContextFillRect(cg, band);
+        CGContextAddPath(cg, path.get());
+        CGContextFillPath(cg);
       }
     }
     if (layout.accentBar.width > 0 && layout.accentBar.height > 0) {
@@ -712,7 +1035,7 @@ CoreTextOverlayRaster::Cache::Result CoreTextOverlayRaster::prepareRaster(const 
       CGContextFillRect(cg, bottomUp(layout.accentBar, heightPx));
     }
     if (layout.hasImage) {
-      CfRef<CGImageRef> decoded(image.source ? CGImageSourceCreateImageAtIndex(image.source.get(), 0, nullptr) : nullptr);
+      CfRef<CGImageRef> decoded(decodeImageNow(image.source.get()));
       if (!decoded) {
         warning += " Logo unavailable; image omitted.";
         complete = false;
@@ -746,10 +1069,38 @@ CoreTextOverlayRaster::Cache::Result CoreTextOverlayRaster::prepareRaster(const 
     context = CfRef<CGContextRef>();
     image = ImageInput{};
     images.clear();
+    // P9: glass plates travel with the prepared raster (BackdropBlur.h); a
+    // layered-motion atlas keeps the drawing they sample their motion from.
+    std::shared_ptr<graphics::GraphicsBackdropSet> backdrops =
+        templated && !request.thumbnail ? graphics::collectBackdrops(drawing) : nullptr;
     if (runs) runs->drawing = std::make_shared<const graphics::GraphicsDrawing>(std::move(drawing));
+    if (backdrops && runs) backdrops->motion = runs->drawing;
 
     if (request.strictResources && !complete)
       return {{}, 0, warning.empty() ? "Graphics resources could not be prepared completely." : warning};
+
+    if (request.thumbnail) {
+      // PNG stores straight alpha: ImageIO un-premultiplies the premultiplied
+      // BGRA bitmap on encode (WIC's format converter does the same on Windows).
+      CfRef<CFDataRef> bytes(CFDataCreate(kCFAllocatorDefault, pixels.data(), CFIndex(pixels.size())));
+      CfRef<CGDataProviderRef> provider(bytes ? CGDataProviderCreateWithCFData(bytes.get()) : nullptr);
+      CfRef<CGImageRef> bitmap(provider ? CGImageCreate(size_t(textureWidth), size_t(textureHeight), 8, 32, stride,
+          space.get(), CGBitmapInfo(kCGImageAlphaPremultipliedFirst) | kCGBitmapByteOrder32Little, provider.get(),
+          nullptr, false, kCGRenderingIntentDefault) : nullptr);
+      CfRef<CFMutableDataRef> encoded(CFDataCreateMutable(kCFAllocatorDefault, 0));
+      CfRef<CGImageDestinationRef> destination(bitmap && encoded
+          ? CGImageDestinationCreateWithData(encoded.get(), CFSTR("public.png"), 1, nullptr) : nullptr);
+      if (!destination) return {{}, 0, "Native thumbnail PNG encoding failed."};
+      CGImageDestinationAddImage(destination.get(), bitmap.get(), nullptr);
+      if (!CGImageDestinationFinalize(destination.get())) return {{}, 0, "Native thumbnail PNG encoding failed."};
+      const auto length = CFDataGetLength(encoded.get());
+      if (length <= 0 || length > 256 * 1024) return {{}, 0, "Native thumbnail exceeds its encoded limit."};
+      auto entry = std::make_shared<MetalRasterTex>();
+      entry->thumbnail.assign(CFDataGetBytePtr(encoded.get()), CFDataGetBytePtr(encoded.get()) + length);
+      std::vector<uint8_t>().swap(pixels);
+      budget->finishPreparation();
+      return {std::move(entry), 0, warning};
+    }
 
     MTLTextureDescriptor* descriptor =
         [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
@@ -768,11 +1119,30 @@ CoreTextOverlayRaster::Cache::Result CoreTextOverlayRaster::prepareRaster(const 
     entry->budget = budget;
     entry->texture = texture;
     entry->runs = std::move(runs);
+    entry->backdrops = std::move(backdrops);
     // Drop the CPU copy before returning its admission charge.
     std::vector<uint8_t>().swap(pixels);
     budget->finishPreparation();
     return {std::move(entry), textureBytes, warning};
   }
+}
+
+std::vector<uint8_t> coreTextThumbnailPng(const CompositorOverlayContent& overlay, int width, int height,
+                                          std::string& warning) {
+  if (width < 1 || height < 1 || width > 320 || height > 180) {
+    warning = "Invalid thumbnail dimensions.";
+    return {};
+  }
+  CoreTextOverlayRaster::Request request;
+  request.overlay = overlay;
+  request.width = width;
+  request.height = height;
+  request.strictResources = true;
+  request.thumbnail = true;
+  const auto result = CoreTextOverlayRaster::prepareRaster(request);
+  warning = result.warning;
+  // The entry (and its budget lease) is released when `result` goes out of scope.
+  return result.asset ? result.asset->thumbnail : std::vector<uint8_t>{};
 }
 
 }  // namespace corevideo::modules

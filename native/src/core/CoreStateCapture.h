@@ -69,13 +69,18 @@ class CoreStateCapture {
   std::size_t gradeEditorCount_ = 0;
   std::size_t gradeEventBytes_ = 0;
   std::uint64_t gradeEventsRefused_ = 0;
+  GradePreviewController::Stats gradeStats_;
+  double gradeCompileMs_ = 0;
   std::vector<SourceGradeState::Status> sourceGradeStatuses_;
   int previewPlanLayerCount_ = 0;
   bool previewComposite_ = false;
   rpc::Json encodedPreview_;
+  rpc::Json colourSample_;
   rpc::Json graphicsState_;
   uint64_t previewSceneRevision_ = 0;
   modules::ProgramFrame lastProgramFrame_;
+  int64_t compositedProgramTick_ = 0;
+  bool compositorProvidesProgramTick_ = false;
   modules::CompositorRenderPlan lastRenderPlan_;
   std::map<std::string, AudioOutputObservation::BusTap> routedBusPcm_;
   decltype(MediaCore::appliedControlRevision_) appliedControlRevision_;
@@ -178,6 +183,7 @@ class CoreStateCapture {
   decltype(MediaCore::renderedProgramSources_) renderedProgramSources_;
   decltype(MediaCore::renderedPreviewSources_) renderedPreviewSources_;
   decltype(MediaCore::sourceSheet_) sourceSheet_;
+  const char* graphicsKeyPreviewState_ = "unsupported";
   decltype(MediaCore::renderedSceneAttributionState_) renderedSceneAttributionState_;
   decltype(MediaCore::renderedSceneAttributionTicks_) renderedSceneAttributionTicks_;
   decltype(MediaCore::routeCount_) routeCount_;
@@ -185,6 +191,7 @@ class CoreStateCapture {
   ProgramBlackout programBlackout_;
   decltype(MediaCore::shellActiveSpeakerId_) shellActiveSpeakerId_;
   decltype(MediaCore::shellScreenShareParticipantId_) shellScreenShareParticipantId_;
+  ScreenShareHold screenShareHold_;
   decltype(MediaCore::shellZoomRoster_) shellZoomRoster_;
   decltype(MediaCore::sourcePolicies_) sourcePolicies_;
   decltype(MediaCore::speakerFloor_) speakerFloor_;
@@ -220,6 +227,7 @@ class CoreStateCapture {
   SnapshotCounter<typename decltype(MediaCore::renderWorkerSkippedSlots_)::value_type> renderWorkerSkippedSlots_;
   SnapshotCounter<typename decltype(MediaCore::renderWorkerWorkMaximumNs_)::value_type> renderWorkerWorkMaximumNs_;
   SnapshotCounter<typename decltype(MediaCore::renderWorkerWorkTotalNs_)::value_type> renderWorkerWorkTotalNs_;
+  SnapshotCounter<typename decltype(MediaCore::videoOutputCoalescedFrames_)::value_type> videoOutputCoalescedFrames_;
   SnapshotCounter<typename decltype(MediaCore::videoOutputWorkerCompletedTicks_)::value_type> videoOutputWorkerCompletedTicks_;
   SnapshotCounter<typename decltype(MediaCore::videoOutputWorkerGeneration_)::value_type> videoOutputWorkerGeneration_;
   SnapshotCounter<typename decltype(MediaCore::videoOutputWorkerLastProgressNs_)::value_type> videoOutputWorkerLastProgressNs_;

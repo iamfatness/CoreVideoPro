@@ -1,0 +1,221 @@
+{
+ "schemaVersion": 1,
+ "templateId": "talk-studio-segment-opener",
+ "templateVersion": 1,
+ "name": "Talk: Studio segment opener",
+ "family": "title",
+ "canvas": {
+  "width": 1920,
+  "height": 1080
+ },
+ "bounds": {
+  "width": 1200,
+  "height": 280
+ },
+ "brandTokens": [
+  "brand.accent",
+  "brand.onPrimary",
+  "brand.primary",
+  "brand.secondary"
+ ],
+ "fields": [
+  {
+   "id": "label",
+   "type": "string",
+   "default": "Talk: Studio",
+   "bindable": true,
+   "maxLength": 64
+  },
+  {
+   "id": "name",
+   "type": "string",
+   "default": "The opening shot",
+   "bindable": true,
+   "maxLength": 128,
+   "required": true
+  },
+  {
+   "id": "title",
+   "type": "string",
+   "default": "With Avery Morgan",
+   "bindable": true,
+   "maxLength": 128
+  }
+ ],
+ "layers": [
+  {
+   "id": "plate",
+   "type": "rect",
+   "x": 0,
+   "y": 0,
+   "width": 1200,
+   "height": 280,
+   "fill": {
+    "token": "brand.primary"
+   }
+  },
+  {
+   "id": "voice-0",
+   "type": "rect",
+   "x": 935,
+   "y": 115,
+   "width": 22,
+   "height": 50,
+   "fill": {
+    "token": "brand.accent"
+   },
+   "cornerRadius": 11
+  },
+  {
+   "id": "voice-1",
+   "type": "rect",
+   "x": 973,
+   "y": 87,
+   "width": 22,
+   "height": 106,
+   "fill": {
+    "token": "brand.secondary"
+   },
+   "cornerRadius": 11
+  },
+  {
+   "id": "voice-2",
+   "type": "rect",
+   "x": 1011,
+   "y": 54,
+   "width": 22,
+   "height": 172,
+   "fill": {
+    "token": "brand.accent"
+   },
+   "cornerRadius": 11
+  },
+  {
+   "id": "voice-3",
+   "type": "rect",
+   "x": 1049,
+   "y": 77,
+   "width": 22,
+   "height": 126,
+   "fill": {
+    "token": "brand.secondary"
+   },
+   "cornerRadius": 11
+  },
+  {
+   "id": "voice-4",
+   "type": "rect",
+   "x": 1087,
+   "y": 102,
+   "width": 22,
+   "height": 76,
+   "fill": {
+    "token": "brand.accent"
+   },
+   "cornerRadius": 11
+  },
+  {
+   "id": "voice-5",
+   "type": "rect",
+   "x": 1125,
+   "y": 119,
+   "width": 22,
+   "height": 42,
+   "fill": {
+    "token": "brand.secondary"
+   },
+   "cornerRadius": 11
+  },
+  {
+   "id": "show",
+   "type": "text",
+   "x": 44,
+   "y": 34,
+   "width": 824,
+   "height": 36,
+   "text": {
+    "field": "label"
+   },
+   "font": "Poppins",
+   "fontSize": 24,
+   "fontWeight": 600,
+   "lineHeight": 1.2,
+   "color": {
+    "token": "brand.onPrimary"
+   },
+   "align": "left",
+   "maxLines": 1,
+   "overflow": "ellipsis",
+   "textTransform": "uppercase",
+   "letterSpacing": 0.1,
+   "collapseWhenEmpty": true
+  },
+  {
+   "id": "segment",
+   "type": "text",
+   "x": 42,
+   "y": 84,
+   "width": 834,
+   "height": 108,
+   "text": {
+    "field": "name"
+   },
+   "font": "Poppins",
+   "fontSize": 78,
+   "fontWeight": 600,
+   "lineHeight": 1.1,
+   "color": {
+    "token": "brand.onPrimary"
+   },
+   "align": "left",
+   "maxLines": 1,
+   "overflow": "ellipsis",
+   "minFontSize": 40
+  },
+  {
+   "id": "credit",
+   "type": "text",
+   "x": 46,
+   "y": 208,
+   "width": 822,
+   "height": 40,
+   "text": {
+    "field": "title"
+   },
+   "font": "Poppins",
+   "fontSize": 28,
+   "fontWeight": 600,
+   "lineHeight": 1.2,
+   "color": {
+    "token": "brand.onPrimary"
+   },
+   "align": "left",
+   "maxLines": 1,
+   "overflow": "ellipsis",
+   "minFontSize": 20,
+   "collapseWhenEmpty": true
+  }
+ ],
+ "animations": {
+  "in": {
+   "type": "fade",
+   "durationMs": 240,
+   "easing": "ease-out"
+  },
+  "out": {
+   "type": "fade",
+   "durationMs": 200,
+   "easing": "ease-in"
+  }
+ },
+ "defaultPlacement": {
+  "anchor": "center",
+  "x": 0,
+  "y": 0,
+  "scale": 1
+ },
+ "metadata": {
+  "pack": "talk-studio",
+  "generator": "scripts/graphics/generate-style-packs.py"
+ }
+}

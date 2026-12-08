@@ -127,6 +127,15 @@ public sealed class ShowConfigStore
     {
         var engineNode = JsonNode.Parse(config.Engine.GetRawText()) as JsonObject ?? new JsonObject();
 
+        // Keep unassigned draft looks in the editor. The running engine can poll a feed
+        // without any scene assignments, and requires every active look to name a scene.
+        if (!config.Shell.DriveHost && engineNode["looks"] is JsonArray looks)
+        {
+            foreach (var look in looks.OfType<JsonObject>().Where(look =>
+                look["scenePreset"] is JsonValue v && v.TryGetValue<string>(out var preset) && preset == "").ToArray())
+                looks.Remove(look);
+        }
+
         if (!HasNonEmptyStatePath(engineNode))
         {
             var folder = Path.GetDirectoryName(FilePath);

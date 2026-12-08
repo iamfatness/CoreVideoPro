@@ -2,10 +2,11 @@ using CoreVideoPro.MediaCore.Models;
 
 namespace CoreVideoPro.MediaCore.Services;
 
-public sealed class MediaCoreBridgeService : IMediaCoreBridge, IGradePreviewTransport, ISourcePreviewTransport, IZoomCommsTransport
+public sealed class MediaCoreBridgeService : IMediaCoreBridge, IGradePreviewTransport, ISourcePreviewTransport, IGraphicsKeyPreviewTransport, IZoomCommsTransport
 {
     private readonly MediaCoreSupervisor _supervisor;
     private readonly MediaCoreSyncScheduler _syncScheduler = new();
+    private readonly GraphicsTemplateCatalogCache _templateCatalog;
     private readonly AudioMonitorControlCoordinator _audioMonitorControl;
     private readonly AudioRouteControlCoordinator _audioRouteControl;
     private readonly ControlSnapshotRecoveryTracker _controlRecovery = new();
@@ -36,6 +37,9 @@ public sealed class MediaCoreBridgeService : IMediaCoreBridge, IGradePreviewTran
         _time = timeProvider ?? TimeProvider.System;
         _supervisor = supervisor ?? new MediaCoreSupervisor();
         _rosterFacts = new LatestRosterFactMailbox(PublishRosterFact);
+        _templateCatalog = new GraphicsTemplateCatalogCache((keys, cancellation) => _supervisor.FetchGraphicsTemplateCatalogAsync(keys, cancellation),
+            () => _syncScheduler.CommandActive, log: message => DiagnosticLog.Write("media-core.log", message));
+        _templateCatalog.CatalogArrived += () => _ = RefreshAfterTemplateCatalogAsync();
         _audioMonitorControl = new AudioMonitorControlCoordinator(
             commands => SyncAsync(commands), () => PollSnapshotAsync());
         _audioRouteControl = new AudioRouteControlCoordinator(
@@ -71,6 +75,7 @@ public sealed class MediaCoreBridgeService : IMediaCoreBridge, IGradePreviewTran
         _supervisor.ParticipantSharedTextureReceived += texture => ParticipantSharedTextureReceived?.Invoke(texture);
         _supervisor.GradePreviewReceived += observation => GradePreviewReceived?.Invoke(observation);
         _supervisor.MultiviewSharedTextureReceived += texture => MultiviewSharedTextureReceived?.Invoke(texture);
+        _supervisor.GraphicsKeyPreviewSharedTextureReceived += texture => GraphicsKeyPreviewSharedTextureReceived?.Invoke(texture);
     }
 
     public event Action<MediaCoreHealth>? HealthChanged;
@@ -93,6 +98,9 @@ public sealed class MediaCoreBridgeService : IMediaCoreBridge, IGradePreviewTran
     public event Action<GradePreviewObservation>? GradePreviewReceived;
     public Task SetSourcePreviewActiveAsync(bool enabled, CancellationToken cancellationToken = default) =>
         _supervisor.SetSourcePreviewActiveAsync(enabled, cancellationToken);
+    public int CoreGeneration => _supervisor.CoreGeneration;
+    public Task SetGraphicsKeyPreviewDemandAsync(int leaseMs, CancellationToken cancellationToken = default) =>
+        _supervisor.SetGraphicsKeyPreviewDemandAsync(leaseMs, cancellationToken);
     public Task SetGradePreviewAsync(string instanceId, string sourceId, long revision, bool enabled,
         MediaCoreColorGradeWire grade, CancellationToken cancellationToken = default) =>
         _supervisor.SetGradePreviewAsync(instanceId, sourceId, revision, enabled, grade, cancellationToken);
@@ -101,6 +109,7 @@ public sealed class MediaCoreBridgeService : IMediaCoreBridge, IGradePreviewTran
     public Task<SourceGradeApplyOutcome> ApplySourceGradeAsync(string sourceId,ulong sourceEpoch,long expectedRevision,MediaCoreColorGradeWire grade,
         CancellationToken cancellationToken = default) => _supervisor.ApplySourceGradeAsync(sourceId,sourceEpoch,expectedRevision,grade,cancellationToken);
     public event Action<MultiviewSharedTexture>? MultiviewSharedTextureReceived;
+    public event Action<GraphicsKeyPreviewSharedTexture>? GraphicsKeyPreviewSharedTextureReceived;
 
     public MediaCoreHealth Health => _supervisor.Health;
 
@@ -169,6 +178,7 @@ public sealed class MediaCoreBridgeService : IMediaCoreBridge, IGradePreviewTran
             _rosterRecoveryInFlight = false;
             _rosterFacts.Reset();
             _sessionStartedAt = null;
+            _templateCatalog.Reset();
             _spinePayloadFactory = null;
             _spineFactoryVersion++;
         }
@@ -194,7 +204,7 @@ public sealed class MediaCoreBridgeService : IMediaCoreBridge, IGradePreviewTran
             if (restarts == _rosterBarrierRestartCount) return;
             _rosterBarrierRestartCount = restarts;
             if (_lastSnapshot is not null)
-                _lastSnapshot = _lastSnapshot with { RosterEpoch = null, RosterRevision = 0, RawMediaActive = null };
+                _lastSnapshot = _lastSnapshot with { RosterEpoch = null, RosterRevision = 0, RawMediaActive = null, SpeakerControl = null };
             _controlRecovery.ResetProcess();
             _rosterRecoveryGeneration++;
             _rosterRecoveryInFlight = false;
@@ -234,6 +244,9 @@ public sealed class MediaCoreBridgeService : IMediaCoreBridge, IGradePreviewTran
         int offsetMs,
         CancellationToken cancellationToken = default) =>
         _supervisor.SetCaptureAudioSyncOffsetAsync(deviceId, offsetMs, cancellationToken);
+
+    public Task<NativeGraphicsThumbnailFetchResult> FetchGraphicsThumbnailsAsync(IReadOnlyList<string> keys,
+        CancellationToken cancellationToken = default) => _supervisor.FetchGraphicsThumbnailsAsync(keys, cancellationToken);
 
     public Task<NativeZoomGuestAvSyncAck> SetZoomGuestAvSyncOffsetAsync(
         string participantId, int offsetMs, CancellationToken cancellationToken = default) =>
@@ -399,8 +412,19 @@ public sealed class MediaCoreBridgeService : IMediaCoreBridge, IGradePreviewTran
             commands,
             elapsedMs ?? GetElapsedMs(),
             cancellationToken).ConfigureAwait(false);
+        // F.0: the core sends a catalog summary; every consumer (and this caller) sees the full rows from the cache.
+        if (snapshot.Graphics is { TemplatesByFetch: true } graphics)
+            snapshot = snapshot with { Graphics = _templateCatalog.Apply(graphics) };
         PublishSnapshot(snapshot);
         return snapshot;
+    }
+
+    // Fetched catalog rows arrived: publish them now rather than at the next timer poll. A busy sync slot is fine: the next
+    // poll or command applies them anyway.
+    private async Task RefreshAfterTemplateCatalogAsync()
+    {
+        try { if (Running) await PollSnapshotAsync().ConfigureAwait(false); }
+        catch (Exception) { }
     }
 
     public async Task<NativeMediaCoreStateSnapshot> PollSnapshotAsync(
@@ -804,6 +828,7 @@ public sealed class MediaCoreBridgeService : IMediaCoreBridge, IGradePreviewTran
                     RosterRevision = priorRoster.RosterRevision,
                     RawMediaActive = priorRoster.RawMediaActive,
                     ActiveSpeakerId = priorRoster.ActiveSpeakerId,
+                    SpeakerControl = priorRoster.SpeakerControl,
                     Participants = priorRoster.Participants,
                     ZoomSubscriptions = priorRoster.ZoomSubscriptions
                 };

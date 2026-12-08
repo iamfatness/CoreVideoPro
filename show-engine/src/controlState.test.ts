@@ -66,6 +66,7 @@ function fixture(): ShowSnapshot {
     overlays: {
       nameplates: [],
       question: null,
+      questionVisible: false,
       headline: null,
       headlineVisible: false
     },

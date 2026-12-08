@@ -44,6 +44,7 @@
 #include "graphics/GraphicsMotion.h"
 #include "graphics/GraphicsPreparedResource.h"
 #include "graphics/GraphicsResourceBudget.h"
+#include "graphics/GraphicsTemplate.h"
 #include "graphics/PreparationCache.h"
 #include "modules/Interfaces.h"
 
@@ -52,15 +53,20 @@ namespace corevideo::modules {
 class CoreTextOverlayRaster {
   struct MetalRasterTex {
     std::shared_ptr<const graphics::GraphicsRunLayout> runs;
+    std::shared_ptr<const graphics::GraphicsBackdropSet> backdrops;  // P9 glass plates
     // Declared first so the texture releases before its budget charge.
     std::shared_ptr<graphics::GraphicsResourceBudget::Lease> budget;
     id<MTLTexture> texture = nil;
+    std::vector<uint8_t> thumbnail;  // a thumbnail request's PNG; no texture
   };
   struct Request {
     id<MTLDevice> device = nil;
     CompositorOverlayContent overlay;
     int width = 0, height = 0;
     bool strictResources = false;
+    // Library thumbnail (coreTextThumbnailPng): no device, no cache, no atlas;
+    // the result carries a straight-alpha PNG instead of a texture.
+    bool thumbnail = false;
   };
   struct Key {
     uintptr_t device = 0;
@@ -96,6 +102,8 @@ class CoreTextOverlayRaster {
   // Atlas runs (crawls, layered motion) for the last call's prepared raster;
   // null for a single-image raster.
   std::shared_ptr<const graphics::GraphicsRunLayout> activeRuns() const;
+  // P9 glass plates of the last call's prepared raster; null when it has none.
+  std::shared_ptr<const graphics::GraphicsBackdropSet> activeBackdrops() const;
   std::shared_ptr<const graphics::GraphicsPreparedResource> preparedResource();
   // Surface parity with the D3D raster. A Metal command buffer retains the
   // textures bound to it, so there is no GPU read fence to refuse; never called.
@@ -122,7 +130,9 @@ class CoreTextOverlayRaster {
   Cache::Counters cacheCounters() const { return cache_.counters(); }
 
  private:
-  Cache::Result prepareRaster(const Request& request);
+  // Member-free, so the library thumbnail path can run it without a raster.
+  static Cache::Result prepareRaster(const Request& request);
+  friend std::vector<uint8_t> coreTextThumbnailPng(const CompositorOverlayContent&, int, int, std::string&);
   static std::shared_ptr<const std::string> internedWarning(const char* text);
   void setWarning(std::shared_ptr<const std::string> warning);
 

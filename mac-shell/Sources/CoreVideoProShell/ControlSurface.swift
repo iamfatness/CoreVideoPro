@@ -84,17 +84,23 @@ final class AppModelControlSurface: ControlSurface, @unchecked Sendable {
         case "transport.ftb.set":
             return blackout(await model.setProgramBlackout(bool(0)))
         case "transport.take":
-            return await runTake(model)
+            // Behind any cue that is waiting for a Take to end (arrival order), never ahead of it.
+            return await model.remoteOrdered(waitsForTake: false) { await runTake(model) }
         // ── Volt rundown (RC6, VoltRundown.swift; Windows StudioControlSurface.cs:361-369) ──
         case "media.rundown.load":
             return model.loadVoltRundownClip(string(0))
         case "media.rundown.preview":
-            return model.previewVoltRundownClip(string(0), scene: string(1), route: optionalString(2) ?? "")
-        case "media.rundown.take":
-            if let refusal = model.checkVoltRundownPreview(string(0), scene: string(1), route: optionalString(2) ?? "") {
-                return .fail(refusal)
+            // #1341 I5: "Take, then cue the next clip" lands behind the Take, in arrival order.
+            return await model.remoteOrdered(waitsForTake: true) {
+                model.previewVoltRundownClip(string(0), scene: string(1), route: optionalString(2) ?? "")
             }
-            return await runTake(model)
+        case "media.rundown.take":
+            return await model.remoteOrdered(waitsForTake: false) {
+                if let refusal = model.checkVoltRundownPreview(string(0), scene: string(1), route: optionalString(2) ?? "") {
+                    return .fail(refusal)
+                }
+                return await runTake(model)
+            }
         case "transport.record.toggle":
             return toggle(model, what: "recording", desired: { $0.recordingDesired }, model.toggleRecording)
         case "transport.record.set":
@@ -113,6 +119,12 @@ final class AppModelControlSurface: ControlSurface, @unchecked Sendable {
                              // toggleStreaming flips intent only: with intent off it would START.
                              canInvert: { target in target || !model.streamingObservedLive || model.streamingDesired },
                              model.toggleStreaming)
+        // RC7 Task 6 (NdiOutput.swift; Windows StudioControlSurface.cs:274-277): both are
+        // NdiSetResult(SetNdiOutput(...)). Only turning ON is validated; the refusal is the reply.
+        case "transport.ndi.set":
+            return ndiSetResult(model.setNdiOutput(bool(0)))
+        case "transport.ndi.toggle":
+            return ndiSetResult(model.setNdiOutput(!model.ndiOutput.enabled))
         case "transport.virtualcam.toggle":
             // Windows: always Success. The model setters persist and send the one sync.
             model.setVirtualCamera(enabled: !model.virtualCamera.enabled)
@@ -135,11 +147,29 @@ final class AppModelControlSurface: ControlSurface, @unchecked Sendable {
                   model.scenes.contains(where: { $0.id == sceneId }) else {
                 return .fail("Unknown scene '\(sceneId)'.")
             }
-            model.selectPreviewScene(sceneId)
-            return model.previewSceneId == sceneId
-                ? .appliedPreview(sceneId) : .fail("Scene '\(sceneId)' was not queued on Preview.")
+            // #1341 I5, the same rule as scene.cueWithRoutes: an ordinary Take is waited out (bounded); a guarded
+            // layout Take still pending holds Preview and answers what to do.
+            return await model.remoteOrdered(waitsForTake: true) {
+                if let busy = remoteTakeBusyRefusal(model) { return .fail(busy) }
+                guard model.scenes.contains(where: { $0.id == sceneId }) else { return .fail("Unknown scene '\(sceneId)'.") }
+                model.selectPreviewScene(sceneId)
+                return model.previewSceneId == sceneId
+                    ? .appliedPreview(sceneId) : .fail("Scene '\(sceneId)' was not queued on Preview.")
+            }
         case "scene.list":
             return .withData(sceneListJSON(model))
+        // RC7 (ControlSurface+Scenes.swift; Windows StudioControlSurface.cs:316-324).
+        case "scene.cueWithRoutes":
+            switch SceneRoutesArgs.parse(string(1)) {
+            case .refused(let error): return .fail(error)
+            case .routes(let routes): return await cueWithRoutes(model, sceneId: string(0), routes: routes)
+            }
+        case "scene.restoreStarters":
+            // Windows StudioControlSurface.cs: always Success; the sentence is CommandStatus.
+            model.restoreStarterScenes()
+            return .success
+        case "scene.route.set":
+            return await cueWithRoutes(model, sceneId: string(0), routes: SceneRouteMap([(string(1), int(2))]))
         // ── Session (ControlSurface+Session.swift) ──
         case "zoom.join":
             return await model.joinZoomForControl(target: string(0), displayName: optionalString(1), webinar: bool(2))
@@ -149,6 +179,8 @@ final class AppModelControlSurface: ControlSurface, @unchecked Sendable {
             return await setCaptureOnline(model, sourceId: string(0), online: bool(1))
         case "transport.stream.rtmp.configure":
             return model.configureRtmpForControl(args.map(\.value))
+        case "transport.stream.srt.configure":
+            return model.configureSrtForControl(args.map(\.value))
         case "transport.transition.set":
             return setTransition(model, mode: string(0))
         case "transport.engine.toggle":
@@ -166,6 +198,15 @@ final class AppModelControlSurface: ControlSurface, @unchecked Sendable {
             return setMultiviewLayout(model, mode: string(0))
         case "multiview.tileCount.set":
             return setMultiviewTileCount(model, count: int(0))
+        // RC7: Windows StudioControlSurface.cs:679-690, always Success.
+        case "multiview.showLabels.set":
+            model.setMultiviewOverlay(\.showLabels, bool(0)); return .success
+        case "multiview.showTally.set":
+            model.setMultiviewOverlay(\.showTally, bool(0)); return .success
+        case "multiview.showMeters.set":
+            model.setMultiviewOverlay(\.showMeters, bool(0)); return .success
+        case "multiview.showClock.set":
+            model.setMultiviewOverlay(\.showClock, bool(0)); return .success
         case "audio.mastering.set":
             return setMastering(model, on: bool(0))
         case "audio.masterLimiter.set":
@@ -240,7 +281,17 @@ final class AppModelControlSurface: ControlSurface, @unchecked Sendable {
         "audio.zoomMode.set", "automation.autoAssignInputs.set",
         // Phase 2 (RC6)
         "media.rundown.load", "media.rundown.preview", "media.rundown.take",
+        // Phase 4 (RC7)
+        "transport.stream.srt.configure",
+        "multiview.showLabels.set", "multiview.showTally.set", "multiview.showMeters.set", "multiview.showClock.set",
+        "scene.cueWithRoutes", "scene.route.set", "scene.restoreStarters",
+        "transport.ndi.set", "transport.ndi.toggle",
     ]
+
+    /// Windows `NdiSetResult`: the refusal reason (NDI left as it was) or success.
+    static func ndiSetResult(_ refusal: String?) -> ControlInvokeResult {
+        refusal.map { .fail($0) } ?? .success
+    }
 
     /// Windows RunTake: refuse when CanTake is false, else the one Take path.
     @MainActor
@@ -346,6 +397,10 @@ final class AppModelControlSurface: ControlSurface, @unchecked Sendable {
             "inputs": ControlStateProjection.inputs(model.slots, devices: model.captureDevices),
             "zoomParticipantIds": model.roster.map(\.id),
             "virtualCameraOn": model.virtualCamera.enabled,
+            // RC7 Task 6: Windows NdiOutputOn = NdiOutputEnabled (the selection; OSC `ndi`
+            // reads it) and NdiOutputStatus = NdiOutputStatusLabel (the observed truth).
+            "ndiOutputOn": model.ndiOutput.enabled,
+            "ndiOutputStatus": model.ndiOutputStatus,
             // RC3
             "lowerThirdOnAir": model.lowerThirdVisible,   // the core's observed `visible`
             "multiviewTileCount": model.multiviewTileCount,
@@ -433,7 +488,7 @@ final class ControlApiHost {
     private var terminate: NSObjectProtocol?
     private var lastPushKey = ""
 
-    func start(model: AppModel, environment: [String: String] = ProcessInfo.processInfo.environment) {
+    func start(model: AppModel, environment: [String: String] = ShellEnvironment.current) {
         guard server == nil, Self.shouldAutoStart(environment: environment) else { return }
         let osc = ControlOscOptions.fromEnvironment(environment)
         if let notice = osc.notice { ShellLog.write(notice) }

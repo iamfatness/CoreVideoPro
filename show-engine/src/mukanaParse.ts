@@ -130,7 +130,8 @@ export function parseMukanaQuestion(body: string): QuestionOutcome {
   const dormant = dormantGate(root);
   if (dormant) return dormant;
 
-  const qValue = root.q;
+  // Live panel REST responses are flat. Older relays wrap the same record in q.
+  const qValue = typeof root.q === "string" ? root : root.q;
   if (typeof qValue !== "object" || qValue === null || Array.isArray(qValue)) {
     return { kind: "data", question: null };
   }

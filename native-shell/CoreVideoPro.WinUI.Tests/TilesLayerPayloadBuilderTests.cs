@@ -177,6 +177,27 @@ public class TilesLayerPayloadBuilderTests
     }
 
     [Fact]
+    public void Build_MukanaHandsModePassesHandMembersThrough()
+    {
+        var payload = TilesLayerPayloadBuilder.Build(
+            GalleryScene(new DynamicGallerySettings { MembershipMode = "mukana-hands" }),
+            [Guest("1"), Guest("2")], mukanaHandMembers: ["zoom:2"]);
+
+        Assert.Equal(["zoom:2"], payload!.Members);
+        Assert.Equal("mukana-hands", payload.Style.FillMode);
+    }
+
+    [Fact]
+    public void MukanaHandMemberWithoutShowInputIsAWireMember()
+    {
+        var payload = TilesLayerPayloadBuilder.Build(
+            GalleryScene(new DynamicGallerySettings { MembershipMode = "mukana-hands" }),
+            [Guest("1"), Guest("2")], routedSourceIds: new HashSet<string>(), mukanaHandMembers: ["zoom:1"]);
+
+        Assert.Contains("zoom:1", payload!.Members);
+    }
+
+    [Fact]
     public void Build_RoutedModeFiltersLocalMembersLikeZoomOnes()
     {
         var payload = TilesLayerPayloadBuilder.Build(

@@ -8,7 +8,7 @@ namespace corevideo::core {
 // Exactly the capability names MediaCore::profile() reports in capabilityStates.
 // ContractParity compares this with a constructed core in both directions, so a
 // name the core never reports cannot sit here looking supported.
-inline constexpr std::array<std::string_view, 25> kNativeMediaCoreCapabilities = {
+inline constexpr std::array<std::string_view, 27> kNativeMediaCoreCapabilities = {
     "zoom-raw-video",
     "zoom-raw-audio",
     "gpu-compositor",
@@ -25,6 +25,7 @@ inline constexpr std::array<std::string_view, 25> kNativeMediaCoreCapabilities =
     "iso-recording",
     "rtmp-output",
     "ndi-output",
+    "ndi-graphics-output",
     "srt-output",
     "hls-output",
     "srt-ingest",
@@ -34,6 +35,7 @@ inline constexpr std::array<std::string_view, 25> kNativeMediaCoreCapabilities =
     "aja-capture",
     "uvc-capture",
     "media-clip-playback",
+    "gpu-direct-stream-encode",
 };
 
 inline constexpr std::array<std::string_view, 13> kRequiredMvpCapabilities = {
@@ -55,7 +57,7 @@ inline constexpr std::array<std::string_view, 13> kRequiredMvpCapabilities = {
 // Contract view of the live MediaCore::applyCommandMutation branches. The
 // dispatcher itself decides admission; ContractParity checks this view and the
 // production builder against every branch in both directions.
-inline constexpr std::array<std::string_view, 66> kNativeMediaCoreCommandTypes = {
+inline constexpr std::array<std::string_view, 72> kNativeMediaCoreCommandTypes = {
     "graphics-automation-configure",
     "graphics-automation-control",
     "graphics-authority-set",
@@ -69,6 +71,10 @@ inline constexpr std::array<std::string_view, 66> kNativeMediaCoreCommandTypes =
     "graphics-instance-trigger",
     "graphics-instance-remove",
     "graphics-program-clear",
+    "graphics-slots-configure",
+    "graphics-cut-ties",
+    "graphics-group-trigger",
+    "graphics-template-thumbnail",
     "program-blackout",
     "begin-take-transition",
     "load-scene-graph",
@@ -76,8 +82,10 @@ inline constexpr std::array<std::string_view, 66> kNativeMediaCoreCommandTypes =
     "set-participant-transform",
     "set-overlay-asset",
     "set-color-grade",
+    "colour-sample",
     "set-grade-preview",
     "set-source-preview-demand",
+    "set-graphics-key-preview-demand",
     "set-zoom-thumbnail-demand",
     "set-source-policy",
     "set-output-profile",
@@ -127,7 +135,7 @@ inline constexpr std::array<std::string_view, 66> kNativeMediaCoreCommandTypes =
 // Every request type JsonRpcServer dispatches on. ContractParity compares this
 // with the dispatcher in both directions and checks that each request the C#
 // and Swift shells send is in it.
-inline constexpr std::array<std::string_view, 51> kCoreRequestTypes = {
+inline constexpr std::array<std::string_view, 58> kCoreRequestTypes = {
     "graphics-automation-configure",
     "graphics-automation-control",
     "graphics-authority-set",
@@ -141,6 +149,12 @@ inline constexpr std::array<std::string_view, 51> kCoreRequestTypes = {
     "graphics-instance-trigger",
     "graphics-instance-remove",
     "graphics-program-clear",
+    "graphics-slots-configure",
+    "graphics-cut-ties",
+    "graphics-group-trigger",
+    "graphics-template-thumbnail",
+    "graphics-template-thumbnail-fetch",
+    "graphics-template-catalog-fetch",
     "handshake",
     "register-grade-document",
     "set-source-grade",
@@ -162,6 +176,7 @@ inline constexpr std::array<std::string_view, 51> kCoreRequestTypes = {
     "set-zoom-guest-av-sync-offset",
     "set-grade-preview",
     "set-source-preview-demand",
+    "set-graphics-key-preview-demand",
     "get-output-health",
     "get-output-session",
     "list-capture-devices",
@@ -181,14 +196,23 @@ inline constexpr std::array<std::string_view, 51> kCoreRequestTypes = {
     "set-vst-state",
 };
 
+// Studio key preview fact (graphics 1.3.0, W4 Task 4.4): {sharedHandleHex,
+// width, height, format, frameNumber, epoch}, published on the same resource
+// event path as the source preview shared textures while the
+// set-graphics-key-preview-demand lease is live. It is in kCoreEventTypes
+// below because the C# shell parses it (CoreProtocolParser, Task 4.5):
+// ContractParity requires a parser for every listed event.
+inline constexpr std::string_view kGraphicsKeyPreviewSharedTextureFact = "graphics-key-preview-shared-texture";
+
 // Unsolicited events the core writes to the shell; each must have a parser in
 // the C# shell (ContractParity).
-inline constexpr std::array<std::string_view, 5> kCoreEventTypes = {
+inline constexpr std::array<std::string_view, 6> kCoreEventTypes = {
     "zoom-video-frame",
     "zoom-source-format",
     "program-frame-preview",
     "program-shared-texture",
     "grade-preview",
+    "graphics-key-preview-shared-texture",
 };
 
 }  // namespace corevideo::core

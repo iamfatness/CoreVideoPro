@@ -200,7 +200,7 @@ std::string writeQuadrantClip(const std::string& path, int width, int height, in
   }, transform, options.ptsMs);
 }
 
-std::string writeToneClip(const std::string& path, int seconds, double toneHz) {
+std::string writeToneClip(const std::string& path, int seconds, double toneHz, int audioMillis) {
   @autoreleasepool {
     constexpr int kSize = 64, kFps = 30, kRate = 48000;
     if (seconds <= 0) return "invalid fixture duration";
@@ -252,7 +252,8 @@ std::string writeToneClip(const std::string& path, int seconds, double toneHz) {
     // accepting one while the other is behind, so a fixed "video then audio" order can wait forever.
     constexpr int kAudioChunk = 1024;
     const int videoFrames = seconds * kFps;
-    const int64_t audioFrames = static_cast<int64_t>(seconds) * kRate;
+    const int64_t audioFrames = audioMillis > 0 ? static_cast<int64_t>(audioMillis) * kRate / 1000
+                                                : static_cast<int64_t>(seconds) * kRate;
     int videoIndex = 0;
     int64_t audioIndex = 0;
     const auto giveUpAt = [NSDate dateWithTimeIntervalSinceNow:30.0];
@@ -316,7 +317,7 @@ std::string writeToneClip(const std::string& path, int seconds, double toneHz) {
       [writer cancelWriting];
       return failure + (writer.error ? std::string(": ") + (writer.error.localizedDescription.UTF8String ?: "") : "");
     }
-    [writer endSessionAtSourceTime:CMTimeMake(seconds, 1)];
+    [writer endSessionAtSourceTime:CMTimeMake((std::max)(int64_t{seconds} * kRate, audioFrames), kRate)];
     dispatch_semaphore_t done = dispatch_semaphore_create(0);
     [writer finishWritingWithCompletionHandler:^{ dispatch_semaphore_signal(done); }];
     dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 30 * NSEC_PER_SEC));

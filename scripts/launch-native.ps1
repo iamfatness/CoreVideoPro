@@ -61,6 +61,19 @@ function Sync-NativeCoreArtifacts {
                     }
                 }
             }
+        # Built-in graphics packs ride beside the core, which loads their fonts from
+        # packs/ next to corevideo-native.exe (docs/reference/graphics-packs.md). Without
+        # them every pack-font graphic (Talk Studio's Poppins, ...) fails with
+        # graphics-preparation-failed in a dev launch. Same mirror as build-native-dev.ps1.
+        $packs = Join-Path $candidate "packs"
+        $packsDestination = Join-Path $TargetDir "packs"
+        if (Test-Path (Join-Path $packs "*")) {
+            if (Test-Path $packsDestination) { Remove-Item -LiteralPath $packsDestination -Recurse -Force }
+            Copy-Item -LiteralPath $packs -Destination $packsDestination -Recurse -Force
+            Write-Host "[launch:native] staged graphics packs from $packs" -ForegroundColor DarkGray
+        } else {
+            Write-Warning "[launch:native] no graphics packs at $packs; pack-font graphics will fail with graphics-preparation-failed"
+        }
         return
     }
     Write-Host "[launch:native] native build not found; publish may run stub-only media core" -ForegroundColor Yellow

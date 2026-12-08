@@ -29,6 +29,7 @@
 
 #if !defined(_WIN32)
 
+#include "modules/HelperSignature.h"
 #include "modules/PosixExecutableLocator.h"
 
 #include <cerrno>
@@ -37,6 +38,8 @@
 #include <cstdlib>
 #include <mutex>
 #include <spawn.h>
+#include <cstdio>
+#include <filesystem>
 #include <string>
 #include <thread>
 #include <vector>
@@ -63,17 +66,25 @@ struct SpawnRequest {
   std::string executable;              // absolute path of the target
   std::vector<std::string> arguments;  // argv[1..]
   std::vector<FdMapping> fds;          // every descriptor besides 1/2; fd 0 is /dev/null unless mapped
+  // "" = descriptor 1 / 2 comes from `fds` when mapped there, else is inherited from this process.
   std::string stdoutPath = "/dev/null";
   std::string stderrPath = "/dev/null";
   // "" = resolveChildGuard(); still "" = run unguarded (reported). An explicit
   // path that is not executable is an error, never a silent unguarded child.
   std::string guardExecutable;
+  // false: never wrap in the child guard (the Zoom engine, the plug-in scan: they did not have one).
+  bool guard = true;
+  // false: the child stays in this process's group (the engine and the scan always did).
+  bool newProcessGroup = true;
+  // "" = inherit this process's working directory.
+  std::string workingDirectory;
 };
 
 struct SpawnResult {
   pid_t pid = 0;         // the guard's pid when guarded (also the process group id)
   bool guarded = false;
   int error = 0;         // errno-style, when pid == 0
+  std::string refusal;   // the operator sentence when a helper's signature was refused (error EPERM)
 };
 
 inline constexpr const char* kChildGuardName = "corevideo-child-guard";
@@ -81,9 +92,12 @@ inline constexpr const char* kChildGuardName = "corevideo-child-guard";
 // $COREVIDEO_CHILD_GUARD_PATH when set (an unusable value resolves to ""),
 // else corevideo-child-guard beside this executable (the app bundle's
 // Contents/Resources, or the build directory).
-inline std::string resolveChildGuard() {
+// `shippedBuild` defaults to the build flag; a shipped core spawns the guard's REAL path (checked inside
+// its own bundle, ShippedBuildPolicy.h), else "" (unguarded, reported).
+inline std::string resolveChildGuard(bool shippedBuild = shipped::kShippedBuild) {
   if (const char* env = std::getenv("COREVIDEO_CHILD_GUARD_PATH"); env && *env) {
-    return posix_exec::isExecutableFile(env) ? std::string(env) : std::string();
+    const auto accepted = posix_exec::acceptHelperEnvironmentPath(env, shippedBuild);
+    return !accepted.empty() && posix_exec::isExecutableFile(accepted) ? accepted : std::string();
   }
   const auto directory = posix_exec::currentExecutableDirectory();
   if (directory.empty()) return {};
@@ -107,8 +121,10 @@ inline int lifelineReadFd() {
 
 inline SpawnResult spawn(const SpawnRequest& request) {
   SpawnResult result;
-  std::string guard = request.guardExecutable;
-  if (!guard.empty()) {
+  std::string guard = request.guard ? request.guardExecutable : std::string();
+  if (!request.guard) {
+    // unguarded by request
+  } else if (!guard.empty()) {
     if (!posix_exec::isExecutableFile(guard)) {
       result.error = ENOENT;
       return result;
@@ -117,13 +133,30 @@ inline SpawnResult spawn(const SpawnRequest& request) {
     guard = resolveChildGuard();
   }
   const bool guarded = !guard.empty();
+  // A shipped core runs only helpers signed like itself (HelperSignature.h); refused = not started. The
+  // verified files stay open (close-on-exec) until posix_spawn returns, and their resolved paths are spawned.
+  std::vector<helper_signature::Acquired> verified;
+  for (const auto& helper : guarded ? std::vector<std::string>{guard, request.executable}
+                                    : std::vector<std::string>{request.executable}) {
+    const auto name = std::filesystem::path(helper).filename().string();
+    auto acquired = helper_signature::acquire(helper, name);
+    if (!acquired.refusal.empty()) {  // its one structured line was logged by the check itself
+      result.error = EPERM;
+      result.refusal = acquired.refusal;
+      return result;
+    }
+    verified.push_back(std::move(acquired));
+  }
+  if (guarded) guard = verified[0].resolvedPath;
+  const std::string target = verified.back().resolvedPath;
   const int lifeline = guarded ? lifelineReadFd() : -1;
   if (guarded && lifeline < 0) {
     result.error = EMFILE;
     return result;
   }
   for (const auto& mapping : request.fds) {
-    if (mapping.childFd == 1 || mapping.childFd == 2 || (guarded && mapping.childFd == kLifelineChildFd)) {
+    if ((mapping.childFd == 1 && !request.stdoutPath.empty()) || (mapping.childFd == 2 && !request.stderrPath.empty())
+        || (guarded && mapping.childFd == kLifelineChildFd)) {
       result.error = EINVAL;
       return result;
     }
@@ -133,9 +166,16 @@ inline SpawnResult spawn(const SpawnRequest& request) {
   posix_spawn_file_actions_init(&actions);
   posix_spawnattr_t attributes;
   posix_spawnattr_init(&attributes);
-  short flags = POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF;
+  short flags = (request.newProcessGroup ? POSIX_SPAWN_SETPGROUP : 0) | POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF;
 #if defined(__APPLE__)
   flags |= POSIX_SPAWN_CLOEXEC_DEFAULT;
+#endif
+  // A shipped core starts the helper SUSPENDED and verifies the running process by pid before it runs
+  // (HelperSignature.h); a guarded child is verified the same way by the guard (--require-team).
+  const bool verifyRunning = helper_signature::verifiesRunningChildren();
+  const std::string guardTeam = guarded && verifyRunning ? helper_signature::teamForGuard() : std::string();
+#if defined(__APPLE__)
+  if (verifyRunning) flags |= POSIX_SPAWN_START_SUSPENDED;
 #endif
   posix_spawnattr_setflags(&attributes, flags);
   posix_spawnattr_setpgroup(&attributes, 0);
@@ -150,8 +190,12 @@ inline SpawnResult spawn(const SpawnRequest& request) {
 
   std::vector<FdMapping> mappings = request.fds;
   if (guarded) mappings.push_back({lifeline, kLifelineChildFd});
-  bool stdinMapped = false;
-  for (const auto& mapping : mappings) stdinMapped = stdinMapped || mapping.childFd == 0;
+  bool stdinMapped = false, stdoutMapped = false, stderrMapped = false;
+  for (const auto& mapping : mappings) {
+    stdinMapped = stdinMapped || mapping.childFd == 0;
+    stdoutMapped = stdoutMapped || mapping.childFd == 1;
+    stderrMapped = stderrMapped || mapping.childFd == 2;
+  }
 
 #if defined(__GLIBC__) && (__GLIBC__ > 2 || (__GLIBC__ == 2 && __GLIBC_MINOR__ >= 34))
 #define COREVIDEO_SPAWN_CLOSEFROM 1
@@ -187,8 +231,25 @@ inline SpawnResult spawn(const SpawnRequest& request) {
     posix_spawn_file_actions_adddup2(&actions, mapping.parentFd, mapping.childFd);
   }
   if (!stdinMapped) posix_spawn_file_actions_addopen(&actions, 0, "/dev/null", O_RDONLY, 0);
-  posix_spawn_file_actions_addopen(&actions, 1, request.stdoutPath.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
-  posix_spawn_file_actions_addopen(&actions, 2, request.stderrPath.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+  if (!request.stdoutPath.empty()) {
+    posix_spawn_file_actions_addopen(&actions, 1, request.stdoutPath.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+  } else if (!stdoutMapped) {
+#if defined(__APPLE__)
+    posix_spawn_file_actions_addinherit_np(&actions, 1);  // CLOEXEC_DEFAULT closes it otherwise
+#endif
+  }
+  if (!request.stderrPath.empty()) {
+    posix_spawn_file_actions_addopen(&actions, 2, request.stderrPath.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+  } else if (!stderrMapped) {
+#if defined(__APPLE__)
+    posix_spawn_file_actions_addinherit_np(&actions, 2);
+#endif
+  }
+  if (!request.workingDirectory.empty()) {
+#if defined(__APPLE__) || (defined(__GLIBC__) && (__GLIBC__ > 2 || (__GLIBC__ == 2 && __GLIBC_MINOR__ >= 29)))
+    posix_spawn_file_actions_addchdir_np(&actions, request.workingDirectory.c_str());
+#endif
+  }
 #if defined(COREVIDEO_SPAWN_CLOSEFROM)
   // glibc ignores a close action on an in-range descriptor that is not open.
   for (int fd = 3; fd <= highestTarget; ++fd) {
@@ -206,14 +267,18 @@ inline SpawnResult spawn(const SpawnRequest& request) {
     argv.push_back(const_cast<char*>(guard.c_str()));
     argv.push_back(const_cast<char*>("--lifeline-fd"));
     argv.push_back(const_cast<char*>(lifelineArg.c_str()));
+    if (!guardTeam.empty()) {
+      argv.push_back(const_cast<char*>("--require-team"));
+      argv.push_back(const_cast<char*>(guardTeam.c_str()));
+    }
     argv.push_back(const_cast<char*>("--"));
   }
-  argv.push_back(const_cast<char*>(request.executable.c_str()));
+  argv.push_back(const_cast<char*>(target.c_str()));
   for (const auto& argument : request.arguments) argv.push_back(const_cast<char*>(argument.c_str()));
   argv.push_back(nullptr);
 
   pid_t pid = 0;
-  const char* path = guarded ? guard.c_str() : request.executable.c_str();
+  const char* path = guarded ? guard.c_str() : target.c_str();
   const int rc = ::posix_spawn(&pid, path, &actions, &attributes, argv.data(), environ);
   posix_spawn_file_actions_destroy(&actions);
   posix_spawnattr_destroy(&attributes);
@@ -224,6 +289,19 @@ inline SpawnResult spawn(const SpawnRequest& request) {
   if (rc != 0) {
     result.error = rc;
     return result;
+  }
+  if (verifyRunning) {
+    const auto name = std::filesystem::path(path).filename().string();
+    auto refusal = helper_signature::runningRefusalFor(pid, path, name);
+    if (!refusal.empty()) {  // logged by the check itself
+      ::kill(pid, SIGKILL);
+      int status = 0;
+      while (::waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+      result.error = EPERM;
+      result.refusal = std::move(refusal);
+      return result;
+    }
+    ::kill(pid, SIGCONT);
   }
   result.pid = pid;
   result.guarded = guarded;

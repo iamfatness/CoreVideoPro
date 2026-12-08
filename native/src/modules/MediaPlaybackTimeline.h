@@ -8,6 +8,14 @@
 #include <optional>
 
 namespace corevideo::modules {
+// One media audio window: the 20 ms the audio pacer asks for per tick (960
+// frames at 48 kHz).
+inline constexpr int64_t kMediaAudioWindowMs = 20;
+// How far behind its cursor MediaAudioWindows keeps decoded audio for a
+// backward seek (a resume) to replay. MediaTransports sizes its prepared-ahead
+// audio queue against this (static_assert there).
+inline constexpr int64_t kMediaAudioHistoryMs = 200;
+
 // A playback generation has one clock shared by its audio and video readers.
 // Callers supply a monotonic clock; decoder packet counts never advance time.
 //
@@ -110,7 +118,7 @@ class MediaAudioWindows {
  private:
   int64_t chunkEnd(const Chunk& chunk) const { return chunk.firstSample + static_cast<int64_t>(chunk.pcm.size() / channels_); }
   void trimHistory() {
-    const int64_t keepFrom = cursor_ - static_cast<int64_t>(rate_) / 5; // 200 ms behind the cursor.
+    const int64_t keepFrom = cursor_ - static_cast<int64_t>(rate_) * kMediaAudioHistoryMs / 1000;
     while (!chunks_.empty() && chunkEnd(chunks_.front()) <= keepFrom) chunks_.pop_front();
   }
   int rate_, channels_;

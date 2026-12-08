@@ -48,7 +48,8 @@ extension ShellTests {
             ("media-take/rollback-operator-pick-left-program", testTakeRollbackGivesAnOperatorPickThatLeftProgramOffProgramWording),
             ("media-take/success-promotes-clip-never-still", testASuccessfulTakePromotesTheClipThatWentLiveButNeverAStill),
             ("media-take/rollback-reads-on-air-row-not-saved-flag", testTakeRollbackReadsTheOnAirRowNotTheSavedFlag),
-            ("media-review/cue-refuses-audio-only", testCueRefusesAnAudioOnlyAsset),
+            ("c16a-bed/cue-adds-layer-and-wire", testCueAddsAnAudioBedLayerAndItsRoute),
+            ("c16a-bed/take-rolls-and-promotes", testTakingACuedBedPromotesItAsPlaying),
             ("media-review/refused-gesture-status-shown-once", testARefusedGestureIsShownOnceNotPinned),
         ]
     }
@@ -116,15 +117,15 @@ extension ShellTests {
 
     @MainActor
     private static func testMediaRootIsIsolatedUnderTheHarness() {
-        expect(MediaBin.root != MediaBin.realRoot, "the harness never touches the operator's bin")
-        expect(MediaBin.root.hasPrefix(NSTemporaryDirectory()), "harness bin is under the temp dir")
+        expect(isHarnessTemporaryPath(MediaBin.root, distinctFrom: MediaBin.realRoot),
+               "the harness bin is inside the isolated temporary state root")
     }
 
     @MainActor
     private static func testMediaRemoveIsRefusedWhileInUseAndTrashesOtherwise() {
         // SAFETY (added to the plan's body): this test creates files in the bin and deletes the bin
         // root when it is done. If isolation ever regressed, that would be the operator's real bin.
-        guard MediaBin.root != MediaBin.realRoot, MediaBin.root.hasPrefix(NSTemporaryDirectory()) else {
+        guard isHarnessTemporaryPath(MediaBin.root, distinctFrom: MediaBin.realRoot) else {
             expect(false, "REFUSED to run: the media bin is not isolated under the harness")
             return
         }
@@ -162,7 +163,7 @@ extension ShellTests {
     private static func testMediaImportStatusIsWindowsWording() {
         // SAFETY (added to the plan's body): this test creates files in the bin and deletes the bin
         // root when it is done. If isolation ever regressed, that would be the operator's real bin.
-        guard MediaBin.root != MediaBin.realRoot, MediaBin.root.hasPrefix(NSTemporaryDirectory()) else {
+        guard isHarnessTemporaryPath(MediaBin.root, distinctFrom: MediaBin.realRoot) else {
             expect(false, "REFUSED to run: the media bin is not isolated under the harness")
             return
         }
@@ -252,7 +253,7 @@ extension ShellTests {
 
     @MainActor
     private static func testMediaDurationsProbeRealFiles() {
-        guard MediaBin.root != MediaBin.realRoot, MediaBin.root.hasPrefix(NSTemporaryDirectory()) else {
+        guard isHarnessTemporaryPath(MediaBin.root, distinctFrom: MediaBin.realRoot) else {
             expect(false, "REFUSED to run: the media bin is not isolated under the harness")
             return
         }
@@ -791,7 +792,10 @@ extension ShellTests {
         model.previewSceneId = "outro"
         core.hold = false
         spin(until: { box.result != nil }, limit: 3)
-        expectEqual(model.selectedAssetId, "y", "Take_RefusedRollbackLeavesTheSelectionAlone")
+        // #1341: there is no refused rollback any more. A newer Preview choice is kept, Program always goes back,
+        // and the selection the Take moved goes back with it (the operator did not move it meanwhile).
+        expectEqual(model.selectedAssetId, "bed", "a newer Preview choice no longer leaves the Take's selection standing")
+        expectEqual(model.previewSceneId, "outro", "the newer Preview choice is kept")
     }
 
     @MainActor
@@ -887,20 +891,40 @@ extension ShellTests {
 
     // ── Final-review fixes ──────────────────────────────────────────────────
 
-    /// An audio bed "supports playback", so Cue used to add it as a full-canvas layer. The Mac
-    /// decoder has no picture for it (audio-only assets on air are slice N3): the layer would sit
-    /// on Program with no frame and a warning on every poll.
-    @MainActor
-    private static func testCueRefusesAnAudioOnlyAsset() {
-        let model = cueModel()
-        model.mediaAssets.append(MediaAsset(id: "bed", name: "Bed", kind: "audio-bed", relativePath: "audio-bed/bed.wav",
-                                            filePath: "/b/audio-bed/bed.wav", naturalWidth: 0, naturalHeight: 0))
+    static func bedAsset() -> MediaAsset {
+        MediaAsset(id: "bed", name: "Bed", kind: "audio-bed", relativePath: "audio-bed/bed.wav",
+                   filePath: "/b/audio-bed/bed.wav", naturalWidth: 0, naturalHeight: 0)
+    }
+
+    @MainActor private static func testCueAddsAnAudioBedLayerAndItsRoute() {
+        let model = cueModel()                                  // Preview s1 (1 slot layer), Program s2
+        model.mediaAssets.append(bedAsset()); model.selectedAssetId = "bed"
+        expectEqual(model.cueSelectedInPreview(), "Clip playback is unavailable in this build", "no capability: refused")
         model.applySnapshotForTesting(["profile": ["capabilityStates": ["media-clip-playback": ["state": "available"]]]])
-        model.selectedAssetId = "bed"
-        expectEqual(model.cueSelectedInPreview(),
-                    "Bed is audio only; audio-only assets cannot be cued on Mac yet.", "refused, in words")
-        expectEqual(model.scenes[0].layers.count, 1, "nothing added to Preview")
-        expect(!model.canCueSelectedMedia, "the Cue button is disabled")
+        expect(model.canCueSelectedMedia, "Cue is enabled for an audio-only asset")
+        expectEqual(model.cueSelectedInPreview(), "Bed cued in Preview; Take to start playback on Program", "status")
+        expectEqual(model.scenes[0].layers.count, 2, "one layer added")
+        let route = model.buildRoutes(for: "s1").first { $0["mediaAssetId"] as? String == "bed" } ?? [:]
+        expectEqual(route["mode"] as? String, "fixed", "fixed route")
+        expectEqual(route["audioRole"] as? String, "mix", "audio role")
+        expectEqual(route["mediaAssetKind"] as? String, "audio-bed", "kind")
+        expectEqual(route["mediaAssetPath"] as? String, "/b/audio-bed/bed.wav", "path")
+        expectEqual(route["mediaAssetLoop"] as? Bool, false, "plays once")
+        expectEqual(model.cueSelectedInPreview(), "Bed is already cued in Preview", "Windows duplicate refusal")
+        expectEqual(model.scenes[0].layers.count, 2, "no second layer")
+        expect(bedAsset().isAudioOnly && !model.mediaAssets[0].isAudioOnly, "isAudioOnly: wav yes, mp4 no")
+    }
+
+    @MainActor private static func testTakingACuedBedPromotesItAsPlaying() {
+        let core = FakeTakeCore(); let model = takeModel(core)  // Program s2, Preview s1
+        model.mediaAssets = [bedAsset()]
+        model.scenes[0].layers.append(SceneLayer(id: "s1-layer-1", slotId: nil, mediaAssetId: "bed"))
+        _ = mediaRunTake(model)
+        let load = (core.bodies.first?["commands"] as? [JSONObject] ?? []).first { $0["type"] as? String == "load-scene-graph" } ?? [:]
+        expect((load["routes"] as? [JSONObject] ?? []).contains { $0["mediaAssetId"] as? String == "bed" }, "the bed is on the Program wire")
+        expectEqual(model.selectedAssetId, "bed", "the bed that went live is the selection")
+        expectEqual(model.mediaStatus, "Playing Bed on Program", "status")
+        expectEqual(model.mediaPlaybackButtonLabel, "Pause Program", "the toggle governs the on-air bed")
     }
 
     /// The core keeps a refused gesture's reason in programFrame.warnings until the next scene load,

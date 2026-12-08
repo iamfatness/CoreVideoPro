@@ -308,6 +308,44 @@ struct MediaClipDecoder::Impl {
   // this. Chunks are appended by media PTS, so a window is exact whatever the
   // reader's chunk size, and the 200 ms history lets a resume replay samples
   // decoded ahead before the pause (MediaPlaybackTimeline.h).
+  // #1322. A cued clip opens its audio reader at 0 and buffers up to
+  // kPrimeFrames, emitting nothing; the first playing poll then finds its first
+  // windows ready. The cursor stays at 0 (the clock is paused at 0 while cued).
+  // Failures are recorded in the same sticky flags and warned by the playing
+  // poll, never here.
+  void primeAudio(const MediaDecodeRequest& request) {
+    constexpr int64_t kPrimeFrames = 8 * 960;
+    if (request.playing || request.kind != "media-video" || request.assetId.empty() || request.assetPath.empty()) return;
+    const auto path = normalizeMediaAssetPath(request.assetPath);
+    if (isStillImagePath(path) || state.identity != path + (request.loop ? "|loop" : "|once")) return;
+    if (state.wasPlaying || state.audioAbsent || state.audioOpenFailed || state.audioEnded) return;
+    if (state.audioEndPts != 0 && !state.audioReader) return;
+    if (!state.audioReader && !openAudioReader(0, /*firstOpen=*/true)) return;
+    for (int chunks = 0; chunks < 8 && state.audioReader && !state.audioEnded &&
+         state.audioWindows.bufferedThrough() < kPrimeFrames; ++chunks) {
+      ClipAudioSample sample;
+      std::string error;
+      const auto status = state.audioReader->take(sample, error);
+      if (state.audioOnly && state.duration100ns <= 0) state.duration100ns = state.audioReader->duration100ns();
+      if (status == ClipReadStatus::Pending) break;
+      if (status == ClipReadStatus::Failed) {
+        if (state.audioSamplesFromReader == 0) { state.audioReader.reset(); state.audioOpenFailed = true; }
+        break;
+      }
+      if (status == ClipReadStatus::EndOfStream) {
+        if (state.audioSamplesFromReader == 0) { state.audioReader.reset(); state.audioAbsent = true; }
+        else if (!request.loop) state.audioEnded = true;
+        break;  // a loop's seam is crossed by the playing poll
+      }
+      const auto frames = static_cast<int64_t>(sample.pcm.size() / 2);
+      if (frames <= 0) continue;
+      const auto duration = frames * 10'000'000 / 48000;
+      state.audioWindows.append(sample.pts100ns, std::move(sample.pcm));
+      state.audioEndPts = sample.pts100ns + duration;
+      state.audioSamplesFromReader += 1;
+    }
+  }
+
   bool decodeAudio(const MediaDecodeRequest& request, int64_t timestampMs, AudioFrame& out) {
     constexpr int kWindowFrames = 960;
     constexpr int64_t kRate = 48000;
@@ -566,6 +604,16 @@ bool MediaClipDecoder::mediaEnded() const {
 }
 
 bool MediaClipDecoder::mediaHasVideo() const { return !impl_->state.audioOnly; }
+
+void MediaClipDecoder::primeMediaAudio(const MediaDecodeRequest& request) { impl_->primeAudio(request); }
+
+// The audio reader reported its end (or there is no audio to wait for: no
+// track, or an open that failed). A reader that said Pending has not ended,
+// however long its last poll came back empty.
+bool MediaClipDecoder::mediaAudioEnded() const {
+  const auto& state = impl_->state;
+  return state.audioEnded || state.audioAbsent || state.audioOpenFailed;
+}
 
 int MediaClipDecoder::videoReadersOpenedForTest() const { return impl_->readersOpened; }
 

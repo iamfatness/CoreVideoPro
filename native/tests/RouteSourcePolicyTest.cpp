@@ -32,15 +32,28 @@ TEST(RouteSourcePolicy, IncompleteMediaKeepsExistingParticipantBinding) {
   EXPECT_EQ(binding.sourceId, "zoom:guest-7");
 }
 
-TEST(RouteSourcePolicy, ScreenShareRetainsFrameKind) {
-  const auto binding = resolveRouteSource({"screen-share", {}, {}, {}, "guest-7", {}});
-  EXPECT_EQ(binding.kind, "screen-share");
-  EXPECT_EQ(binding.sourceId, "zoom:guest-7");
+// C03: a screen-share route binds the SHARE frame ("share:<pid>"), never the
+// sharer's camera, even if a participant id rides the route.
+TEST(RouteSourcePolicy, AScreenShareRouteBindsTheShareFrameNeverTheSharersCamera) {
+  const auto bound = resolveRouteSource({"screen-share", {}, {}, {}, "guest-7", {}, "share:42"});
+  EXPECT_EQ(bound.kind, "screen-share");
+  EXPECT_EQ(bound.participantId, "share:42");
+  EXPECT_EQ(bound.sourceId, "share:42");
+  const auto nobody = resolveRouteSource({"screen-share", {}, {}, {}, "guest-7", {}, {}});
+  EXPECT_EQ(nobody.kind, "screen-share");
+  EXPECT_TRUE(nobody.participantId.empty());
+  EXPECT_TRUE(nobody.sourceId.empty());
+}
+TEST(RouteSourcePolicy, AShareKeyNeverLeaksIntoAnotherMode) {
+  for (const auto* mode : {"fixed", "active-speaker", "capture-input"}) {
+    const auto binding = resolveRouteSource({mode, {}, {}, {}, {}, {}, "share:42"});
+    EXPECT_TRUE(binding.sourceId.empty()) << mode;
+  }
 }
 
 TEST(RouteSourcePolicy, AnUnassignedRouteBindsNothingNeverAPositionalGuest) {
   for (const auto* mode : {"fixed", "none", "capture-input", "screen-share"}) {
-    const auto binding = resolveRouteSource({mode, {}, {}, {}, {}});
+    const auto binding = resolveRouteSource({mode, {}, {}, {}, {}, {}, {}});
     EXPECT_TRUE(binding.sourceId.empty()) << mode;
     EXPECT_TRUE(binding.participantId.empty()) << mode;
   }

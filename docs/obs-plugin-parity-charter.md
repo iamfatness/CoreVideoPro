@@ -37,7 +37,37 @@ source rather than documentation on the Pro side. Every "gap" below carries the
 evidence that established it. Where a claim rests on absence, the search that found
 nothing is named, so it can be re-run.
 
-> Current verification: [September 7 Tiles stability and parity priorities](qa/tiles-parity-priorities-2026-09-07.md). The inventory below is the August baseline; use the dated re-audit for current implementation gaps and acceptance boundaries.
+> Current verification: [September 7 Tiles stability and parity priorities](archive/qa/tiles-parity-priorities-2026-09-07.md). The inventory below is the August baseline; use the dated re-audit for current implementation gaps and acceptance boundaries.
+
+## Windows scene routing, December 4, 2026
+
+In Scene Builder, **New scene → Active speaker** creates a full-frame follow shot. **Zoom share + active speaker** creates separate layers for the speaking guest and the meeting share. **Screen + presenter** pairs the share with a fixed presenter on Input 1. In an existing scene, **Add source** offers Active speaker, Zoom screen share, and Local screen or window. Use the layer’s **Feed** picker to change between a fixed guest and either automatic feed while keeping its position and size.
+
+| Operator workflow from the free plugin | Windows Pro behavior |
+|---|---|
+| Follow the current speaker | Assign eligible Zoom guests to show sources. The active-speaker layer follows the native director and waits for fresh camera video before switching. Other scenes keep their own routes. |
+| Inspect and override speaker selection | Open **Studio → Speaker director** to see the directed, raw, candidate and previous speakers. **Hold guest** affects every active-speaker layer, including Program. **Resume follow** releases it. **Apply timing** changes speech stability and minimum shot duration on the running director. |
+| Keep the host on screen while guests change | **New scene → Host + active speaker** fixes Input 1 in the first box. The director always skips the Zoom meeting host and this Zoom station. For a presenter who joined as a guest, open **Studio → Speaker director → Exclude from active speaker**, select the presenter and click **Exclude guest**. Repeat for additional people. Exclusions affect all follow layers. Fixed cameras, audio and recording remain available. For a recurring host, enable **Always exclude the guest on Input 1 (host)**. This rule is saved with the input roster and applies when Input 1 is reassigned. Individual meeting exclusions expire when the guest leaves. **Allow guest** restores eligibility. |
+| Receive a participant’s slides | A visible share scene can be cued from the Studio scene rail. Preview and Program request one Zoom share between them. An audio-only or camera-off presenter can share, and a guest’s camera and slides are independent. Newly authored share layers fit the entire picture. |
+| Keep the shot when sharing stops | Program holds the last slide until the operator changes the scene or a new share arrives. Studio reports the held picture. The share prompt only cues Preview. |
+| Remote operation | The Windows control API and its OSC address mapping expose `zoom.speaker.status`, `zoom.speaker.hold`, `zoom.speaker.follow`, `zoom.speaker.timing`, `zoom.speaker.exclude`, `zoom.speaker.include` and `zoom.share.cue`. The hold action takes a current guest ID. |
+| Zoom Spotlight and shared computer sound | Actual Zoom Spotlight slots and share-specific computer audio remain separate parity items. The approved C03 scope records the owner’s decisions on both. |
+
+The comparison used the free plugin’s [current operator guide](https://github.com/iamfatness/CoreVideo/blob/main/docs/CORE_PLUGIN_FUNCTIONALITY.md) (guide blob `01a8a71d`). Pro preserves the last slide on Program under the December C03 ruling. The plugin instead shows a placeholder once sharing stops. The new Windows actions use Pro’s action names. Compatibility with existing plugin Companion buttons and subscription events requires its own test.
+
+Offline Windows acceptance exercises the compiled scene chooser and Preview isolation, then records the two-layer scene through the production core with simulated Zoom media. Run `scripts/qa/fake-speaker-control-smoke.py` with `--core`, `--fake` and a new `--program-folder` to verify camera frame admission on hold and release while the static slide stays present. The complementary `fake-share-smoke.py --static --switch --frame-first --restart` tests single-frame delivery and presenter handoffs. The dedicated Zoom meeting requires its own sign-in and a bot that publishes slides for live acceptance.
+
+The other basic workflows in the free guide have separate acceptance evidence. A passing scene test covers none of the following end-to-end checks.
+
+| Free workflow | Windows Pro entry point | Remaining comparison |
+|---|---|---|
+| Join and assign a guest | Zoom join and the Studio input roster | Reconnect and reassign a guest against the live QA meeting. |
+| Build and rearrange a Tiles wall | Scene Builder’s Tiles layer, manual slots, exclusions and rectangle overrides | Check the operator’s saved overlap and resizing on a copy of the eight-camera show. |
+| Route individual guest audio and talk to talent | Audio mixer and the [Comms station](reference/comms-talkback.md) | Listen at a remote endpoint and verify talkback isolation. |
+| Record guest ISOs and Program | [ISO recording](reference/iso-recording.md) and the Studio Record control | The offline scene test records Program. Guest loss, rejoin and ISO continuity need their own run. |
+| Operate with Companion and recover outputs | Pro control actions, OSC and output health | Check existing button mappings, event feedback and recovery commands against the free plugin. |
+
+The inventory below is the historical baseline.
 
 ## Inventory
 

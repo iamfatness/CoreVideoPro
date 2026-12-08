@@ -42,11 +42,7 @@ public sealed class TelemetryConsentStore
 
     public string FilePath => _filePath;
 
-    public static string DefaultPath() =>
-        Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "CoreVideoPro",
-            "telemetry-consent.json");
+    public static string DefaultPath() => CoreVideoAppData.PathOf("telemetry-consent.json");
 
     // NOTE: Load/SetEnabled/MarkSent can block up to IoAttempts x IoBackoff (~0.5 s each
     // for read and write) while another holder has the file; a crash between the temp

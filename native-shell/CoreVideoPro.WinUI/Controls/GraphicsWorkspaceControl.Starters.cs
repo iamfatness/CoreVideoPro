@@ -16,7 +16,8 @@ public sealed partial class GraphicsWorkspaceControl
     private readonly TextBlock _starterNotice = Copy("");
     private readonly TextBlock _starterFeedback = Copy("");
     private readonly StackPanel _starterBrandTools = new() { Orientation=Orientation.Horizontal, Spacing=8, Visibility=Visibility.Collapsed };
-    private readonly TextBox _starterBrandAccent = new() { Header="Brand color", Width=100, MaxLength=7 };
+    // The shared colour field (graphics styles slice 2); the starter accent is an opaque #RRGGBB.
+    private readonly CvColorField _starterBrandAccent = new() { Header="Brand color", AllowAlpha=false, MinWidth=180 };
     private readonly TextBlock _starterHeading = new() { FontSize = 16, VerticalAlignment = VerticalAlignment.Center };
     private readonly TextBlock _assignmentHelp = Copy("");
     private readonly List<Button> _starterChoices = [];
@@ -35,7 +36,7 @@ public sealed partial class GraphicsWorkspaceControl
         _starterHome.RowDefinitions.Add(new() { Height = GridLength.Auto });
         var welcome = new StackPanel { Spacing = 6 };
         welcome.Children.Add(new TextBlock { Text = "1. Choose a show look", FontSize = 26 });
-        welcome.Children.Add(Copy("Choose a look → personalize its colors and logo → Use this look in Studio. Nothing goes on air while you experiment."));
+        welcome.Children.Add(Copy("Choose a look → personalize its colors and logo → Save graphics, then Show them from the rail in Studio. Nothing goes on air while you experiment."));
         _starterHome.Children.Add(welcome);
         for (var i = 0; i < 2; i++) { _starterCards.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) }); _starterCards.RowDefinitions.Add(new() { Height = new GridLength(1, GridUnitType.Star) }); }
         Grid.SetRow(_starterCards, 1); _starterHome.Children.Add(_starterCards);
@@ -50,16 +51,11 @@ public sealed partial class GraphicsWorkspaceControl
 
         var back = ChromeButton("← Show templates"); back.Click += (_, _) => OpenShowTemplates(); _starterBanner.Children.Add(back);
         _starterBanner.Children.Add(_starterHeading);
-        _addStarter = ChromeButton("Save graphics only");
+        _addStarter = ChromeButton("Save graphics");
         _addStarter.Click += async (_, _) => await AddStarterToShowAsync(); _starterBanner.Children.Add(_addStarter);
         _starterBrandTools.Children.Add(_starterBrandAccent);
-        _starterBrandAccent.TextChanged += (_,_) => ApplyValidStarterBranding();
-        var color = ChromeButton("Pick color…"); color.VerticalAlignment=VerticalAlignment.Bottom;
-        var picker = new ColorPicker { IsAlphaEnabled=false, Color=Windows.UI.Color.FromArgb(255,68,193,161), MaxWidth=300 };
-        picker.ColorChanged += (_, e) => { if (!_starterAdding) _starterBrandAccent.Text=$"#{e.NewColor.R:X2}{e.NewColor.G:X2}{e.NewColor.B:X2}"; };
-        color.Flyout=new Flyout {Content=picker};
-        color.Flyout.Opening+=(_,_)=>{var hex=_starterBrandAccent.Text.Trim();if(hex.Length==7 && hex[0]=='#' && hex.Skip(1).All(Uri.IsHexDigit))picker.Color=Windows.UI.Color.FromArgb(255,Convert.ToByte(hex.Substring(1,2),16),Convert.ToByte(hex.Substring(3,2),16),Convert.ToByte(hex.Substring(5,2),16));};
-        _starterBrandTools.Children.Add(color);
+        _starterBrandAccent.SetValue("#44C1A1");
+        _starterBrandAccent.Committed += (_,_) => { if (!_starterAdding) ApplyValidStarterBranding(); };
         var logo = ChromeButton("Use my logo…"); logo.VerticalAlignment=VerticalAlignment.Bottom; logo.Click+=async(_,_)=>await PickStarterLogoAsync(); _starterBrandTools.Children.Add(logo);
         Grid.SetRow(_starterBanner, 0); // Inserted by the workspace's preview header, below its title.
         _starterGraphics.SelectionChanged += (_, _) => {
@@ -112,7 +108,7 @@ public sealed partial class GraphicsWorkspaceControl
             _starterFeedback.Text = "";
             var loading = _loading; _loading = true;
             try {
-                _starterBrandAccent.Text=starter.Accent;
+                _starterBrandAccent.SetValue(starter.Accent);
                 _starterGraphics.Items.Clear();
                 foreach(var graphic in _starterDrafts) {
                     var row=new StackPanel {Spacing=3}; row.Children.Add(new TextBlock {Text=graphic.Name,TextWrapping=TextWrapping.Wrap});
@@ -126,18 +122,18 @@ public sealed partial class GraphicsWorkspaceControl
         } catch (InvalidOperationException ex) { _starterNotice.Text = ex.Message; }
     }
 
-    private async Task AddStarterToShowAsync(bool useInStudio = false)
+    private async Task AddStarterToShowAsync()
     {
         if (_session is null || _activeStarter is null || _starterAdding || _starterLogoImporting) return;
         // Retain edits to the currently previewed sample when adopting the set.
         RememberStarterEdits();
         if (_savedLibrary is { ReadOnly: true }) { _status.Text = "Your Graphics document is read-only. Use a supported document before adding a show template."; return; }
         var session=_session;var library=_savedLibrary;
-        _starterFeedback.Text=useInStudio?"Saving your look and assigning it to Studio…":"Saving graphics…";
+        _starterFeedback.Text="Saving graphics…";
         _starterAdding = true; RefreshStarterChrome();
         try {
             if(library is null){_starterFeedback.Text="The Graphics document is unavailable. Your private edits were kept.";return;}
-            var result=await GraphicsStarterWorkflow.AddAsync(session,library,_starterDrafts,useInStudio,_studioFollowSource.IsChecked==true);
+            var result=await GraphicsStarterWorkflow.AddAsync(session,library,_starterDrafts);
             _starterNotice.Text=_starterFeedback.Text=result.Message;
             if(result.Added)_activeStarter=null;
         } catch(Exception ex) when(ex is not OutOfMemoryException) {
@@ -169,7 +165,7 @@ public sealed partial class GraphicsWorkspaceControl
         _continueShow.IsEnabled = !_starterAdding && (_session?.State?.Instances.Count > 0 || _savedLibrary?.Document.Cues.Count > 0);
         _addStarter.IsEnabled = !_starterAdding && !_starterLogoImporting && _session is { Busy: false };
         foreach (var choice in _starterChoices) choice.IsEnabled = !_starterAdding && _session is { Busy: false };
-        _assignmentHelp.Text = trying ? "3. Use this look in Studio saves the set and assigns its guest-introduction look. Then Go to Studio and use LT in. Names come from the Program source when enabled." : _session?.Template?.Family != "lower-third" ? "Studio's lower thirds toggle uses a guest introduction. Select that graphic to assign its look." : _session?.Selected is null ? "Add this graphic to your show before assigning its look to Studio." : "Use in Studio assigns the look. Go to Studio, then use LT in when you want names on air.";
+        _assignmentHelp.Text = trying ? "3. Save graphics adds the set to your show. Add it to Show graphics, then Show it from the rail in Studio." : "Add it to Show graphics, then Show it from the rail in Studio.";
         _starterFeedback.Visibility = _starterFeedback.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
         RefreshWorkspaceChrome();
     }
@@ -212,14 +208,14 @@ public sealed partial class GraphicsWorkspaceControl
     {
         if (_session is null || _activeStarter is null || _starterAdding || _starterLogoImporting) return;
         RememberStarterEdits();
-        try {_starterDrafts=GraphicsShowStarters.WithAccentColor(_starterDrafts,_starterBrandAccent.Text.Trim());}
+        try {_starterDrafts=GraphicsShowStarters.WithAccentColor(_starterDrafts,_starterBrandAccent.Literal);}
         catch(InvalidOperationException ex) {_starterFeedback.Text=ex.Message;RefreshStarterChrome();return;}
         _session.PreviewStarter(_starterDrafts[_starterPreviewIndex]); _starterFeedback.Text="Private preview updated."; RefreshStarterChrome();
     }
 
     private void ApplyValidStarterBranding()
     {
-        var color=_starterBrandAccent.Text.Trim();
+        var color=_starterBrandAccent.Literal;
         if(!_loading && color.Length==7 && color[0]=='#' && color.Skip(1).All(Uri.IsHexDigit)) ApplyStarterBranding();
     }
 

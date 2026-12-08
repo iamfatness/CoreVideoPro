@@ -25,6 +25,14 @@ media decoder, and the rule this file already states twice for this very sender:
   testable without a process). `RtmpOutputSenderAdapter::ffmpegStderrTail()` reads
   it on FAILURE paths only — never per frame — and every `ffmpeg-exited` /
   `ffmpeg-write-failed` message now carries `ffmpeg: <reason>`.
+  **One exception (C15 Lane D, 2026-12-03): a refused https HLS certificate.**
+  When the tail carries OpenSSL's verify failure (`certificate verify failed`,
+  hostname/IP mismatch, expired, untrusted issuer), an https HLS sender reports
+  `hls-tls-verification-failed` with a plain sentence from
+  `HlsTlsPolicy.h` (`hlsTlsFailureSentence`) instead of raw OpenSSL text; the raw
+  tail goes to the process log (`[hls] certificate refused: …`). The code is
+  RETRYABLE (not in `isTerminalResultCode`): a renewal or a captive portal can be
+  transient, and nothing is uploaded on any attempt.
 - **THE SECRET IS STRIPPED AT THE SOURCE, not by the snapshot redactor.**
   FFmpeg echoes the FULL output URL, stream key included, and `lastError` reaches
   `/snapshot`, the support bundle and the log. `redactFfmpegDiagnostics` replaces

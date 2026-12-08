@@ -1,4 +1,6 @@
 #include "graphics/GraphicsTextCoreText.h"
+#include "core/BoundedAsyncLog.h"
+#include "graphics/GraphicsPack.h"
 
 #if defined(__APPLE__)
 
@@ -12,6 +14,7 @@
 #include <cstdlib>
 #include <map>
 #include <mutex>
+#include <set>
 #include <string_view>
 
 namespace corevideo::graphics {
@@ -50,9 +53,20 @@ CFStringRef createCfString(const std::string& text) {
 
 std::once_flag gRegisterOnce;
 size_t gRegisteredFaces = 0;
+std::string gRegisteredDirectory;
+
+std::string summaryLine() {
+  return gRegisteredFaces
+      ? "graphics fonts: registered " + std::to_string(gRegisteredFaces) + " faces from " + gRegisteredDirectory
+      : "graphics fonts: none found at " + gRegisteredDirectory + "; Windows families in the substitution table will fail";
+}
 
 void registerBundledFonts() {
   const auto directory = graphicsFontsDirectory();
+  gRegisteredDirectory = directory;
+  struct LogOnExit {
+    ~LogOnExit() { core::nativeLogf("%s\n", summaryLine().c_str()); }
+  } log;
   DIR* dir = opendir(directory.c_str());
   if (!dir) return;
   while (const dirent* entry = readdir(dir)) {
@@ -80,6 +94,38 @@ void registerBundledFonts() {
 
 void ensureRegistered() { std::call_once(gRegisterOnce, registerBundledFonts); }
 
+// Pack fonts (graphics styles P8): every present font file a pack under
+// graphicsPacksDirectory() declares, registered with process scope exactly as
+// the bundled faces are. Keyed on the pack registry's generation; a file is
+// registered once per process. Returns the generation registered.
+std::mutex gPackMutex;
+uint64_t gPackGeneration = 0;
+std::set<std::string> gPackPaths;
+uint64_t ensurePackFontsRegistered() {
+  const auto generation = graphicsPackFontsGeneration();
+  std::lock_guard lock(gPackMutex);
+  if (gPackGeneration == generation) return generation;
+  gPackGeneration = generation;
+  size_t faces = 0;
+  for (const auto& font : graphicsPackFonts()) {
+    if (!font.present) continue;
+    if (!gPackPaths.insert(font.path).second) { ++faces; continue; }
+    CFURLRef url = CFURLCreateFromFileSystemRepresentation(
+        kCFAllocatorDefault, reinterpret_cast<const UInt8*>(font.path.c_str()), CFIndex(font.path.size()), false);
+    if (!url) continue;
+    CFErrorRef error = nullptr;
+    if (CTFontManagerRegisterFontsForURL(url, kCTFontManagerScopeProcess, &error)) ++faces;
+    else if (error) {
+      if (CFErrorGetCode(error) == kCTFontManagerErrorAlreadyRegistered) ++faces;
+      else core::nativeLogf("graphics pack fonts: could not register %s (pack %s)\n", font.path.c_str(), font.packId.c_str());
+      CFRelease(error);
+    }
+    CFRelease(url);
+  }
+  if (faces) core::nativeLogf("graphics pack fonts: registered %zu faces from %s\n", faces, graphicsPacksDirectory().c_str());
+  return generation;
+}
+
 bool familyInstalledUncached(const std::string& family) {
   CFStringRef name = createCfString(family);
   if (!name) return false;
@@ -105,10 +151,13 @@ bool familyInstalledUncached(const std::string& family) {
 bool familyInstalled(const std::string& family) {
   if (family.empty() || family.size() > 256) return false;
   ensureRegistered();
+  const auto generation = ensurePackFontsRegistered();
   static std::mutex mutex;
   static std::map<std::string, bool> known;
+  static uint64_t knownGeneration = 0;
   {
     std::lock_guard lock(mutex);
+    if (knownGeneration != generation) { known.clear(); knownGeneration = generation; }
     if (const auto found = known.find(family); found != known.end()) return found->second;
   }
   const bool installed = familyInstalledUncached(family);
@@ -132,7 +181,7 @@ CGFloat weightTrait(int weight) {
   return CGFloat(table.back().second);
 }
 
-CFAttributedStringRef createAttributed(const std::string& text, CTFontRef font, CGColorRef color) {
+CFAttributedStringRef createAttributed(const std::string& text, CTFontRef font, CGColorRef color, double kern = 0) {
   CFStringRef string = createCfString(text);
   if (!string) {  // invalid UTF-8: lossy ASCII copy rather than nothing
     std::string ascii = text;
@@ -140,12 +189,16 @@ CFAttributedStringRef createAttributed(const std::string& text, CTFontRef font, 
     string = createCfString(ascii);
   }
   if (!string) return nullptr;
-  const void* keys[2] = {kCTFontAttributeName, color ? kCTForegroundColorAttributeName : kCTForegroundColorFromContextAttributeName};
-  const void* values[2] = {font, color ? static_cast<const void*>(color) : static_cast<const void*>(kCFBooleanTrue)};
-  CFDictionaryRef attributes = CFDictionaryCreate(kCFAllocatorDefault, keys, values, 2,
+  const CGFloat kernValue = CGFloat(kern);
+  CFNumberRef kernNumber = kern != 0 ? CFNumberCreate(kCFAllocatorDefault, kCFNumberCGFloatType, &kernValue) : nullptr;
+  const void* keys[3] = {kCTFontAttributeName, color ? kCTForegroundColorAttributeName : kCTForegroundColorFromContextAttributeName,
+                         kCTKernAttributeName};
+  const void* values[3] = {font, color ? static_cast<const void*>(color) : static_cast<const void*>(kCFBooleanTrue), kernNumber};
+  CFDictionaryRef attributes = CFDictionaryCreate(kCFAllocatorDefault, keys, values, kernNumber ? 3 : 2,
                                                   &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
   CFAttributedStringRef attributed = CFAttributedStringCreate(kCFAllocatorDefault, string, attributes);
   CFRelease(attributes);
+  if (kernNumber) CFRelease(kernNumber);
   CFRelease(string);
   return attributed;
 }
@@ -185,20 +238,43 @@ size_t registeredBundledGraphicsFonts() {
   return gRegisteredFaces;
 }
 
+std::string bundledGraphicsFontsSummary() {
+  ensureRegistered();
+  return summaryLine();
+}
+
 ResolvedFontFamily resolveGraphicsFontFamily(const std::string& requested) {
   if (familyInstalled(requested)) return {requested, true, false, 0};
   for (const auto& row : kFontSubstitutions) {
     if (equalsIgnoringCase(row.requested, requested) && familyInstalled(std::string(row.macFamily)))
       return {std::string(row.macFamily), true, true, row.weight};
   }
+  // A pack font whose file is missing or did not register: the font's declared
+  // fallback (through the table above) with a warning, never a failure on air.
+  // Strict pack-font mode leaves it unavailable (tests).
+  if (const auto declared = graphicsPackFontDeclaration(requested)) {
+    const auto fallback = graphicsPackFontFallback(*declared);
+    if (!graphicsPackFontsStrict() && !equalsIgnoringCase(fallback, requested) && !graphicsPackFontDeclaration(fallback)) {
+      const auto substitute = resolveGraphicsFontFamily(fallback);
+      if (substitute.available) return {substitute.family, true, true, substitute.weight};
+    }
+  }
   return {kFallbackFontFamily, false, false, 0};
 }
 
 std::string graphicsFontSubstitutionWarning(const std::string& requested, const std::string& resolved) {
+  if (const auto declared = graphicsPackFontDeclaration(requested); declared && !familyInstalled(requested))
+    return graphicsPackFontSubstitutionWarning(requested, declared->packId, resolved);
   return "Font " + requested + " is not installed on this Mac; using " + resolved + ".";
 }
 
-CTFontRef createGraphicsFont(const std::string& family, int weight, double size) {
+std::string graphicsFontUnavailableMessage(const std::string& requested) {
+  if (const auto declared = graphicsPackFontDeclaration(requested); declared && graphicsPackFontsStrict())
+    return graphicsPackFontMissingError(requested, declared->packId);
+  return "Requested graphics font is unavailable: " + requested;
+}
+
+CTFontRef createGraphicsFont(const std::string& family, int weight, double size, bool italic) {
   ensureRegistered();
   CFStringRef name = createCfString(family.empty() ? std::string(kFallbackFontFamily) : family);
   if (!name) name = createCfString(kFallbackFontFamily);
@@ -224,13 +300,20 @@ CTFontRef createGraphicsFont(const std::string& family, int weight, double size)
   CFRelease(traits);
   CFRelease(weightNumber);
   CFRelease(name);
+  if (italic && font) {
+    CTFontRef slanted = CTFontCreateCopyWithSymbolicTraits(font, 0, nullptr, kCTFontItalicTrait, kCTFontItalicTrait);
+    if (slanted) {
+      CFRelease(font);
+      font = slanted;
+    }
+  }
   return font;
 }
 
 GraphicsTextLayout::GraphicsTextLayout(const std::string& text, CTFontRef font, CGColorRef color, double wrapWidth,
-                                       bool wrap, int maxLines, double truncateWidth) {
+                                       bool wrap, int maxLines, double truncateWidth, double kern) {
   if (text.empty() || !font) return;
-  CFAttributedStringRef attributed = createAttributed(text, font, color);
+  CFAttributedStringRef attributed = createAttributed(text, font, color, kern);
   if (!attributed) return;
   if (!wrap) {
     CTLineRef line = CTLineCreateWithAttributedString(attributed);
@@ -288,12 +371,12 @@ double GraphicsTextLayout::widestLine() const {
 }
 
 GraphicsTextSize measureGraphicsText(const std::string& text, const std::string& family, double size, int weight,
-                                     double wrapWidth, bool wrap) {
+                                     double wrapWidth, bool wrap, double kern, bool italic) {
   if (text.empty()) return {0, 1};
   const auto resolved = resolveGraphicsFontFamily(family);
-  CTFontRef font = createGraphicsFont(resolved.family, resolved.weight ? resolved.weight : weight, size);
+  CTFontRef font = createGraphicsFont(resolved.family, resolved.weight ? resolved.weight : weight, size, italic);
   if (!font) return {0, 1};
-  GraphicsTextLayout layout(text, font, nullptr, wrapWidth, wrap, 0, 0);
+  GraphicsTextLayout layout(text, font, nullptr, wrapWidth, wrap, 0, 0, kern);
   CFRelease(font);
   return {layout.widestLine(), std::max(1u, layout.totalLines())};
 }

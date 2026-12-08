@@ -29,22 +29,22 @@ namespace CoreVideoPro.WinUI.Services;
 /// array — which is why <c>applyLook</c>'s <c>boxes</c> and <c>setGallery</c>'s cells arrive as
 /// arrays of two-element arrays). Field names are read from the engine's own types:
 /// <c>LookPlacement</c> (<c>hostAdapter.ts</c>), <c>ProgramSource</c> (<c>contracts.ts</c>),
-/// <c>Nameplate</c> (<c>lookDirector.ts</c>) and <c>QuestionOverlay</c>
-/// (<c>overlayDirector.ts</c>).
+/// <c>Nameplate</c> (<c>lookDirector.ts</c>), <c>QuestionOverlay</c>
+/// (<c>overlayDirector.ts</c>) and <c>HeadlinePayload</c> (<c>hostAdapter.ts</c>).
+///
+/// **Q&amp;A question and Headline (P1 Task 12, fix round 1).** <c>setQuestion</c>/<c>setHeadline</c> are DATA ONLY here:
+/// the adapter forwards the text when it changed and NEVER shows or hides a row, and it keeps no visibility state. The
+/// engine's <c>visible</c> flag is the operator's standing request, re-sent with every overlay change; acting on it
+/// would either re-show a row the operator hid (level) or drift from the row's real state (edge). Show / Hide happen
+/// only on an explicit action, which the shell routes straight to the rows against their real state:
+/// <c>ohg.gfx.question.in/out</c> and <c>ohg.gfx.headline.in/out</c> (<c>StudioControlSurface</c> ->
+/// <c>GraphicsPlayoutService.FeedActionAsync</c>), the rail row, and the OHG tab. Nothing here touches captions.
 /// </summary>
 public sealed class OhgHostAdapter
 {
     private const int ShadowLogCapacity = 50;
 
     internal const string GalleryNote = "gallery: cell order not applied (Tiles has no explicit order API)";
-
-    /// <summary>#767: the shell has no per-input lower-third title line, so a nameplate's
-    /// `location` is not applied. The facade used to answer that call with a silent SUCCESS;
-    /// now the gap is operator-visible, once per adapter lifetime (same shape as
-    /// <see cref="GalleryNote"/>), and the name line is still applied. Refusing instead would
-    /// make every setNameplates a refusal and drown the real "slot unassigned" ones.</summary>
-    internal const string NameplateLocationNote =
-        "nameplates: location line not applied (the shell has no per-input lower-third title)";
 
     private readonly IOhgHostFacade _facade;
     private readonly ShowShellConfig _shell;
@@ -68,8 +68,13 @@ public sealed class OhgHostAdapter
     /// a route would otherwise repeat its warning on every look change.</summary>
     private readonly HashSet<string> _reportedMissingRoutes = new(StringComparer.Ordinal);
 
+    /// <summary>The last feed DATA forwarded, per feed (so vote-count churn does not re-offer). Starts empty, so a show's
+    /// first all-empty overlay tick forwards nothing. No visibility is tracked (see the class summary).</summary>
+    private readonly Dictionary<string, (string Name, string Title)> _feedData = new(StringComparer.Ordinal);
+
+    internal const string QuestionFeed = "ohg.question", HeadlineFeed = "ohg.headline";
+
     private bool _reportedGalleryNote;
-    private bool _reportedNameplateLocationNote;
 
     /// <param name="lookPresets">lookId → scenePreset, from <c>config.engine.looks[]</c> via
     /// <see cref="ShowConfigLooks.PresetsByLookId"/>. Null or empty is legal (an unconfigured look
@@ -144,6 +149,7 @@ public sealed class OhgHostAdapter
                 "auto" => await ApplyAutoAsync(command.Args).ConfigureAwait(true),
                 "setNameplates" => ApplySetNameplates(command.Args),
                 "setQuestion" => ApplySetQuestion(command.Args),
+                "setHeadline" => ApplySetHeadline(command.Args),
                 _ => Refuse($"unknown host command '{command.Name}'")
             };
         }
@@ -157,7 +163,7 @@ public sealed class OhgHostAdapter
     private static bool IsKnownCommand(string name) => name switch
     {
         "assignSlot" or "applyLook" or "setPreview" or "cut" or "auto" or "setGallery"
-            or "setNameplates" or "setQuestion" => true,
+            or "setNameplates" or "setQuestion" or "setHeadline" => true,
         _ => false
     };
 
@@ -299,25 +305,19 @@ public sealed class OhgHostAdapter
     {
         var plates = RequiredArray(args, 0, "plates");
         var unassigned = new List<int>();
-        var anyLocation = false;
 
         foreach (var plate in plates.EnumerateArray())
         {
             var slot = RequiredInt(plate, "slot");
             var name = RequiredString(plate, "name");
             var location = RequiredString(plate, "location");
-            anyLocation |= !string.IsNullOrWhiteSpace(location);
 
-            if (!_facade.SetInputDisplayName(slot, name))
+            // P4 ruling 11: the name and the location (as the title) go to Sources, so Tile names draws both. They obey the
+            // same Update rule as every other Sources edit: nothing special reaches a plate already on air.
+            if (!_facade.SetInputDisplayName(slot, name) | !_facade.SetInputTitle(slot, location))
             {
                 unassigned.Add(slot);
             }
-        }
-
-        if (anyLocation && !_reportedNameplateLocationNote)
-        {
-            _reportedNameplateLocationNote = true;
-            Status(NameplateLocationNote);
         }
 
         if (unassigned.Count == 0)
@@ -331,15 +331,50 @@ public sealed class OhgHostAdapter
             : $"setNameplates: slots {ids} are not assigned");
     }
 
+    /// <summary><c>setQuestion(question|null, visible)</c>: the question as data for the Q&amp;A row. The visibility flag is
+    /// validated when present and otherwise ignored (an engine built before Task 12 sends one argument).</summary>
     private string? ApplySetQuestion(JsonElement args)
     {
         var question = Arg(args, 0);
-        var text = question.ValueKind == JsonValueKind.Null || question.ValueKind == JsonValueKind.Undefined
-            ? string.Empty
-            : RequiredString(question, "text");
+        var hasQuestion = question.ValueKind is not (JsonValueKind.Null or JsonValueKind.Undefined);
+        var text = hasQuestion ? RequiredString(question, "text") : string.Empty;
+        var asker = hasQuestion ? RequiredString(question, "askerName") : string.Empty;
+        var flag = Arg(args, 1);
+        if (flag.ValueKind != JsonValueKind.Undefined)
+        {
+            _ = ReadBool(flag, "visible");
+        }
 
-        _facade.SetCaption(text);
+        var blank = text.Trim().Length == 0;
+        OfferIfChanged(QuestionFeed, blank ? "" : text, blank || asker.Trim().Length == 0 ? "" : "from " + asker.Trim());
         return null;
+    }
+
+    /// <summary><c>setHeadline({text, visible})</c>: the headline line as data for the Headline row's name.</summary>
+    private string? ApplySetHeadline(JsonElement args)
+    {
+        var headline = RequiredObject(args, 0, "headline");
+        var text = RequiredString(headline, "text");
+        if (!headline.TryGetProperty("visible", out var flag))
+        {
+            throw new FormatException("missing 'visible'");
+        }
+
+        _ = ReadBool(flag, "visible");
+        OfferIfChanged(HeadlineFeed, text, "");
+        return null;
+    }
+
+    private void OfferIfChanged(string feed, string name, string title)
+    {
+        var last = _feedData.TryGetValue(feed, out var data) ? data : (Name: "", Title: "");
+        if (name == last.Name && title == last.Title)
+        {
+            return;
+        }
+
+        _feedData[feed] = (name, title);
+        _facade.OfferFeedData(feed, new Dictionary<string, string>(StringComparer.Ordinal) { ["name"] = name, ["title"] = title });
     }
 
     // ---- route naming (spec D11) ----------------------------------------------------
@@ -524,6 +559,13 @@ public sealed class OhgHostAdapter
         JsonValueKind.String => value.GetString(),
         JsonValueKind.Null or JsonValueKind.Undefined => null,
         _ => throw new FormatException($"'{name}' must be a string or null, got {value.ValueKind}")
+    };
+
+    private static bool ReadBool(JsonElement value, string name) => value.ValueKind switch
+    {
+        JsonValueKind.True => true,
+        JsonValueKind.False => false,
+        _ => throw new FormatException($"'{name}' must be a boolean, got {value.ValueKind}")
     };
 
     private static int ReadInt(JsonElement value, string name)

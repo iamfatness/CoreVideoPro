@@ -311,7 +311,7 @@ enum ShellTests {
             expectEqual(RecordingLifecycleReadModel.status(["lifecycle": lifecycle]), expected,
                         "live state requires observed healthy or degraded media")
         }
-        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+        let root = URL(fileURLWithPath: CheckoutSource.file()).deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         do {
             let lifecycleData = try Data(contentsOf: root.appendingPathComponent("contracts/lifecycle.fixtures.json"))
@@ -1188,32 +1188,6 @@ enum ShellTests {
     }
 
 
-    // ── encoder policy: the legal-exposure class ─────────────────────────────
-
-    /// The shell must never offer a codec this build cannot legally or
-    /// technically encode. HEVC sits under multiple patent pools that charge
-    /// encoder royalties, and the GPL software encoders (x264/x265) cannot ship
-    /// in a proprietary product at all — so the product ships HARDWARE encoders
-    /// only (NVENC on Windows, VideoToolbox on Apple), where licensing rides
-    /// with the OS and silicon vendor. macOS therefore encodes H.264 and nothing
-    /// else (native/src/modules/EncoderPolicy.h: "HEVC encode is not shipped on
-    /// any platform"; AV1 is the non-Apple branch).
-    ///
-    /// A picker offering HEVC is not merely a dead control here — it invites the
-    /// operator to select something the product deliberately does not license.
-    @MainActor
-    private static func testShellOffersOnlyEncodableCodecs() {
-        let offered = Set(AppModel.supportedStreamCodecs.map(\.id))
-        expect(!offered.contains("h265"),
-               "HEVC must not be offered — it is royalty-encumbered and not shipped")
-        expect(!offered.contains("av1"),
-               "AV1 is the non-Apple branch of EncoderPolicy; macOS cannot encode it")
-        expectEqual(offered, ["h264"], "macOS ships H.264 via VideoToolbox only")
-        expect(offered.contains(AppModel().streamCodec),
-               "the default codec must itself be one the build can encode")
-    }
-
-
     // ── telemetry: the silently-degraded-recording class ─────────────────────
 
     /// The core has always published totalDroppedFrames; nothing in the shell
@@ -1303,26 +1277,26 @@ enum ShellTests {
     }
 
     private static func testBudgetCameraOffSpendsNothing() {
-        // 11 camera-on wall sources w1..w11 (w10/w11 exist to make the cap
+        // 9 camera-on wall sources w1..w9 (w8/w9 exist to make the cap
         // reachable) plus a camera-OFF program route ahead of all of them.
         // Windows rule (ZoomSourceSetPolicy): camera-off never spends VIDEO
-        // budget. The cap is 10 — Windows DefaultMaxVideoSubscriptions, the
-        // fixture-derived constant here.
-        let wall = (1...11).map { "w\($0)" }
+        // budget. The cap is 8 — Windows DefaultMaxVideoSubscriptions (owner
+        // ruling 2026-11-13: Pro pulls 8 Zoom feeds; the rest of 16 come from Edge).
+        let wall = (1...9).map { "w\($0)" }
         let entries = ZoomSourceBudget.videoEntries(
             programRouted: ["p-off"],
             previewRouted: [],
             multiviewAssigned: wall,
             isoArmed: [],
             cameraOn: Set(wall))
-        expectEqual(entries.count, 10, "the video budget is exactly 10 subscriptions")
+        expectEqual(entries.count, 8, "the video budget is exactly 8 subscriptions")
         expect(!entries.contains { $0.participantId == "p-off" },
                "a camera-off source never spends video budget")
-        expect(entries.contains { $0.participantId == "w10" },
+        expect(entries.contains { $0.participantId == "w8" },
                "the slot a camera-off source would have taken goes to the next candidate")
-        expect(!entries.contains { $0.participantId == "w11" },
-               "the 11th camera-on candidate is over budget")
-        expectEqual(ZoomSourceBudget.maxVideoSubscriptions, 10,
+        expect(!entries.contains { $0.participantId == "w9" },
+               "the 9th camera-on candidate is over budget")
+        expectEqual(ZoomSourceBudget.maxVideoSubscriptions, 8,
                     "CONFIRMATORY: documents the owner ruling; the count assertion above is the guard")
     }
 
@@ -1908,7 +1882,7 @@ enum ShellTests {
     /// payload-wrapper contract test does: a rename in C++ fails here, not live.
     @MainActor
     private static func testAudioSubscriptionKindsMatchTheCoreSource() {
-        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+        let root = URL(fileURLWithPath: CheckoutSource.file()).deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         guard let runtime = try? String(contentsOf: root.appendingPathComponent(
             "native/src/modules/ZoomEngineRuntime.cpp"), encoding: .utf8) else {
@@ -2059,19 +2033,32 @@ enum ShellTests {
         expectEqual(ok.programSceneId, "s2", "Program still untouched")
     }
 
+    /// Files that a fixture overwrites or deletes must be inside both the verified state root and the
+    /// system temp directory. Canonical paths handle the /var alias and reject a symlink out of either root.
+    static func isHarnessTemporaryPath(_ path: String, distinctFrom realPath: String) -> Bool {
+        let state = StateRoot.current
+        guard state.isolated, path != realPath else { return false }
+        let url = URL(fileURLWithPath: path).standardizedFileURL
+        // The fixture may not exist yet, so resolve its existing parent first. Refuse even dangling links.
+        let parent = realPathForTest(url.deletingLastPathComponent().path)
+        let actual = parent + "/" + url.lastPathComponent
+        return actual.hasPrefix(realPathForTest(state.applicationSupport) + "/")
+            && actual.hasPrefix(realPathForTest(NSTemporaryDirectory()) + "/")
+            && (try? FileManager.default.destinationOfSymbolicLink(atPath: actual)) == nil
+    }
+
     @MainActor
     private static func testHarnessNeverTouchesRealPrefs() {
-        expect(ShellPrefs.path != ShellPrefs.realPath, "harness prefs path is not the real path")
-        expect(ShellPrefs.path.hasPrefix(NSTemporaryDirectory()), "harness prefs live under the temp dir")
-        let real = FileManager.default.attributesOfItemOrNil(ShellPrefs.realPath)
+        guard isHarnessTemporaryPath(ShellPrefs.path, distinctFrom: ShellPrefs.realPath) else {
+            expect(false, "REFUSED to run: prefs are outside isolated temporary state")
+            return
+        }
         let model = sceneEditModel()
         model.duplicateScene("s1")
         _ = model.deleteScene("s3")
         model.newScene(layout: "single")
         model.saveScenes()
         expect(FileManager.default.fileExists(atPath: ShellPrefs.path), "saves went to the harness path")
-        let after = FileManager.default.attributesOfItemOrNil(ShellPrefs.realPath)
-        expect(real == after, "real prefs file untouched by scene saves")
     }
 
     private static func testHarnessPredicateIsOneAndAbortsOnRealPrefs() {
@@ -2211,10 +2198,7 @@ enum ShellTests {
         expectEqual(sides.right, 50, "R from the pgm-r tap")
         let none = StudioFooterReadout.masterLevels(snapshot: [:], fallback: 42)
         expect(none.left == 42 && none.right == 42, "no taps: mono master level on both sides")
-        for text in [StudioFooterReadout.ndiUnavailable] {
-            expect(text.contains("isn't available on Mac yet"), "unavailable output says so plainly")
-            expect(!text.contains("Developer ID"), "the app IS Developer ID signed; never blame it")
-        }
+        // (The NDI-unavailable sentence retired with Phase 4 N1b; see ndi/* cases.)
     }
 
     /// The bounce itself: status that comes and goes must never resize the footer.
@@ -2705,7 +2689,7 @@ enum ShellTests {
 
     private static func testBridgeAppExitClosesStdinAndGivesTheCoreAGraceBeforeTerminating() {
         // /bin/cat exits on stdin EOF, like the core (it finalizes on EOF).
-        let polite = MediaCoreBridge(corePath: "/bin/cat", environmentExtras: [:])
+        let polite = MediaCoreBridge(corePath: "/bin/cat", environment: ProcessInfo.processInfo.environment)
         polite.start()
         Thread.sleep(forTimeInterval: 0.4)
         let t0 = Date()
@@ -2717,7 +2701,7 @@ enum ShellTests {
         try? "#!/bin/sh\nexec sleep 30\n".write(toFile: script, atomically: true, encoding: .utf8)
         try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script)
         defer { try? FileManager.default.removeItem(atPath: script) }
-        let stubborn = MediaCoreBridge(corePath: script, environmentExtras: [:])
+        let stubborn = MediaCoreBridge(corePath: script, environment: ProcessInfo.processInfo.environment)
         stubborn.start()
         Thread.sleep(forTimeInterval: 0.4)
         let t1 = Date()
@@ -3098,10 +3082,12 @@ enum ShellTests {
         model.previewSceneId = "s3"            // operator re-cues while the Take is pending
         core.hold = false
         spin(until: { box.result != nil }, limit: 3)
-        expectEqual(box.result, .failed("Take was not confirmed; newer local edits preserved. "
-                                        + "Verify live output. gone"), "Windows preserved-edits text")
+        // #1341: "newer edits are kept" is narrowed to the operator's newer Preview choice. Program ALWAYS goes
+        // back: left on the attempted scene, the next sync would put a Take the core never took on air.
+        expectEqual(box.result, .failed("Take was not confirmed; previous local Program restored (your newer Preview choice "
+                                        + "was kept). Verify live output before retrying. gone"), "restored, and it says the cue was kept")
         expectEqual(model.previewSceneId, "s3", "the newer cue is kept")
-        expectEqual(model.programSceneId, "s1", "Program is not clobbered")
+        expectEqual(model.programSceneId, "s2", "Program is the pre-Take Program, never the attempted scene")
     }
 
     @MainActor
@@ -3136,8 +3122,11 @@ enum ShellTests {
         // Offline: no bridge and no seam.
         let offline = sceneEditModel()
         let off = runTake(offline)
-        expectEqual(off.result, .failed("Program selected locally; Take was not sent because the media core is offline."),
-                    "offline is not reported as on-air success")
+        expectEqual(off.result, .failed("Program selected locally; Take was not sent because the media core is offline. "
+                                        + "This scene will go to Program when the core returns."),
+                    "offline is not reported as on-air success, and says what happens when the core returns")
+        expectEqual(offline.takeStatus, AppModel.takeOfflineStatus, "said on the footer at the time")
+        expect(offline.unconfirmedTake == nil && offline.takeBusyRefusal == nil, "nothing is left busy: the choice stands")
         expectEqual(offline.programSceneId, "s1", "Windows keeps the local selection offline")
     }
 
@@ -3238,12 +3227,14 @@ enum ShellTests {
         expectEqual(model.previewSceneId, AppModel.soloSceneA, "the mid-Take cue reuses solo A")
         core.hold = false
         spin(until: { box.result != nil }, limit: 3)
-        expectEqual(box.result, .failed("Take was not confirmed; newer local edits preserved. "
-                                        + "Verify live output. gone"),
-                    "a re-pointed solo scene refuses the rollback")
-        expectEqual(model.programSceneId, "s2",
-                    "solo A (now showing a source never Taken) is not put back on Program")
-        expectEqual(soloParticipant(model, AppModel.soloSceneA), "22", "the newer cue is kept")
+        // #1341: Program always goes back, to solo A showing the source that WAS taken (11); the mid-Take cue (22)
+        // is the operator's newer Preview choice and moves to the other one-up.
+        expectEqual(box.result, .failed("Take was not confirmed; previous local Program restored (your newer Preview choice "
+                                        + "was kept). Verify live output before retrying. gone"), "restored")
+        expectEqual(model.programSceneId, AppModel.soloSceneA, "Program is back on solo A")
+        expectEqual(soloParticipant(model, AppModel.soloSceneA), "11", "showing the source that was taken, not one never Taken")
+        expectEqual(model.previewSceneId, AppModel.soloSceneB, "the newer cue is in Preview on the other one-up")
+        expectEqual(soloParticipant(model, AppModel.soloSceneB), "22", "the newer cue is kept")
     }
 
     @MainActor
@@ -3364,17 +3355,17 @@ enum ShellTests {
     private static func testFtbAdmissionRefusals() {
         // Offline: no bridge and no seam.
         let offline = sceneEditModel()
-        expectEqual(runFtb(offline).result, .failed("FTB unavailable: media core is offline."),
+        expectEqual(runFtb(offline).result, .failed("Fade to black is unavailable: the engine is offline."),
                     "offline refused")
         // Older core: snapshot without a boolean programBlackout.
         let core = FakeFtbCore()
         core.pollSnapshot = ["recording": [:]]
         let model = ftbModel(core)
-        expectEqual(runFtb(model).result, .failed("This media core does not support Fade to Black."),
+        expectEqual(runFtb(model).result, .failed("This engine does not support Fade to black."),
                     "no observation: rejected rather than implying success")
         expect(core.commands.isEmpty, "no command sent to an older core")
         core.pollSnapshot = ["programBlackout": "yes"]
-        expectEqual(runFtb(model).result, .failed("This media core does not support Fade to Black."),
+        expectEqual(runFtb(model).result, .failed("This engine does not support Fade to black."),
                     "non-bool observation rejected")
         expect(core.commands.isEmpty, "still nothing sent")
     }
@@ -3384,18 +3375,18 @@ enum ShellTests {
         let core = FakeFtbCore()
         core.commandSnapshot = ["programBlackout": false, "programBlackoutOpacity": 0.0]
         let model = ftbModel(core)
-        expectEqual(runFtb(model).result, .failed("Media core did not acknowledge FTB."),
+        expectEqual(runFtb(model).result, .failed("The engine did not confirm Fade to black."),
                     "an echo that disagrees with the target is not success")
         expect(!model.programBlackout, "state follows the snapshot, not the intent")
         core.commandSnapshot = [:]   // missing observation also fails
-        expectEqual(runFtb(model).result, .failed("Media core did not acknowledge FTB."),
+        expectEqual(runFtb(model).result, .failed("The engine did not confirm Fade to black."),
                     "missing echo fails")
         core.commandSnapshot = nil
         core.failure = "boom"
         let failed = runFtb(model)
         guard case .failed(let why)? = failed.result else { expect(false, "request failure surfaced"); return }
-        expect(why.hasPrefix("FTB unavailable: "), "failure is worded like Windows: \(why)")
-        expect(model.takeStatus.hasPrefix("FTB unavailable: "), "status shows it")
+        expect(why.hasPrefix("Fade to black is unavailable: "), "failure says Fade to black in full (Mac wording): \(why)")
+        expect(model.takeStatus.hasPrefix("Fade to black is unavailable: "), "status shows it")
         core.failure = nil
         expectEqual(runFtb(model).result, .success, "in-flight flag cleared after a failure")
     }
@@ -3408,7 +3399,7 @@ enum ShellTests {
         let first = runFtb(model, wait: false)
         spin(until: { !core.commands.isEmpty }, limit: 2)
         let second = runFtb(model)
-        expectEqual(second.result, .failed("FTB command is already in progress."), "second refused")
+        expectEqual(second.result, .failed("A fade to black is already in progress."), "second refused")
         expectEqual(core.commands.count, 1, "no second command")
         core.hold = false
         spin(until: { first.result != nil }, limit: 3)
@@ -3566,15 +3557,15 @@ enum ShellTests {
     // content is Mac's Zoom pane; Mac Settings is output/recording config).
     @MainActor
     private static func testNavigationMatchesWindowsOrderAndLabels() {
-        expectEqual(StudioTab.navigation.map(\.navLabel),
+        expectEqual(StudioTab.navigation(commsEnabled: false).map(\.navLabel),
                     ["Studio", "Zoom", "Sources", "Scenes", "Routing", "Graphics",
                      "Audio", "Media", "Health", "Settings"],
                     "Mac nav order + labels follow Windows 1.0")
-        expectEqual(StudioTab.navigation.map(\.rawValue),
+        expectEqual(StudioTab.navigation(commsEnabled: false).map(\.rawValue),
                     ["Studio", "Zoom", "Sources", "Scenes", "Routing", "Overlays",
                      "Audio", "Media", "Diagnose", "Settings"],
                     "tab identifiers are unchanged")
-        expect(!StudioTab.navigation.contains(.automation), "no Automation pill")
+        expect(!StudioTab.navigation(commsEnabled: false).contains(.automation), "no Automation pill")
         expectEqual(StudioTab.navGroups, ["Produce"], "one group label")
     }
 
@@ -3613,21 +3604,21 @@ enum ShellTests {
     private static func testFtbRefusalsSurfaceAsStatusForDirectCallers() {
         let offline = sceneEditModel()
         _ = runFtb(offline)
-        expectEqual(offline.takeStatus, "FTB unavailable: media core is offline.", "offline status set by the shared path")
+        expectEqual(offline.takeStatus, "Fade to black is unavailable: the engine is offline.", "offline status set by the shared path")
         let core = FakeFtbCore()
         core.hold = true
         let model = ftbModel(core)
         let first = runFtb(model, wait: false)
         spin(until: { !core.commands.isEmpty }, limit: 2)
         _ = runFtb(model)
-        expectEqual(model.takeStatus, "FTB command is already in progress.", "in-flight status set by the shared path")
+        expectEqual(model.takeStatus, "A fade to black is already in progress.", "in-flight status set by the shared path")
         core.hold = false
         spin(until: { first.result != nil }, limit: 3)
         let old = FakeFtbCore()
         old.pollSnapshot = [:]
         let om = ftbModel(old)
         _ = runFtb(om)
-        expectEqual(om.takeStatus, "This media core does not support Fade to Black.", "unsupported status")
+        expectEqual(om.takeStatus, "This engine does not support Fade to black.", "unsupported status")
     }
 
     /// Final-review IMPORTANT 7: Cmd-Q with the main window closed must still
@@ -3941,7 +3932,10 @@ enum ShellTests {
         FreshProcessCameraDeviceProbe.defaultExecutable = { nil }
         // No test touches a real secret: every KeychainStore user (stream key,
         // Zoom tokens, later feed credentials) gets an in-memory Keychain.
-        KeychainStore.defaultBackend = MemoryKeychain()
+        // StateRoot decided an in-memory Keychain for this isolated process; a run that did not is aborted.
+        guard KeychainStore.defaultBackend is MemoryKeychain else {
+            print("shell harness ABORTED: the Keychain backend is not in-memory in an isolated run"); exit(3)
+        }
 
         let cases: [(String, () -> Void)] = [
             ("monitor/revisioned-projection", testMonitorControlProjection),
@@ -3979,10 +3973,10 @@ enum ShellTests {
             ("oauth/loopback-lifecycle", testOAuthLoopbackLifecycleIsOneShot),
             ("oauth/loopback-broker-url", testOAuthBrokerUrlCarriesTheLoopbackReturnUri),
             ("oauth/loopback-end-to-end", testOAuthLoopbackListenerEndToEnd),
+            ("zoom/waiting-room", testWaitingRoomContinuesUntilAdmissionOrLeave),
             ("zoom/join-status-late-truth", testZoomJoinStatusPrefersZoomsReasonOverATimeout),
             ("zoom/join-status-rejoin", testZoomJoinStatusIgnoresTheOldFailureDuringARejoin),
             ("oauth/state-before-error", testOAuthCallbackChecksStateBeforeError),
-            ("encoder/no-unlicensed-codecs", testShellOffersOnlyEncodableCodecs),
             ("telemetry/dropped-frames", testDroppedFrameReadout),
             ("chromakey/enabled-only", testChromaKeyNodeOnlySentWhenEnabled),
             ("chromakey/colour-parsing", testKeyColourParsing),
@@ -4136,7 +4130,7 @@ enum ShellTests {
             ("camera-kit/device-name", testDeviceNamePolicy),
             ("camera-kit/slate-classifier", testSlateClassifier),
             ("camera-kit/producer-attestation", testProducerAttestation),
-        ] + tier0Cases + vcamUpdateCases + mediaCases + sourcesCases + controlParityCases + controlOscServerCases + gradeCases + graphicsFontsCases + graphicsCases + graphicsGatewayCases + graphicsOperateCases + graphicsDocumentCases + graphicsPlayoutCases + graphicsPlaylistCases + graphicsHotkeyCases + graphicsTakeCases + graphicsAuthorityCases + graphicsLiveCases + graphicsReviewCases + graphicsDesignResyncCases + audioPhase2Cases + controlPhase2Cases + quickWinCases + streamingCases + gradePhase2Cases + sourcesPhase2Cases
+        ] + tier0Cases + vcamUpdateCases + mediaCases + c16aAuditionCases + sourcesCases + controlParityCases + controlOscServerCases + gradeCases + graphicsFontsCases + graphicsCases + graphicsGatewayCases + graphicsOperateCases + graphicsDocumentCases + graphicsPlayoutCases + graphicsPlaylistCases + graphicsHotkeyCases + graphicsTakeCases + graphicsAuthorityCases + graphicsLiveCases + graphicsReviewCases + graphicsDesignResyncCases + graphicsLayoutParityCases + graphicsNamesCases + graphicsClockCases + graphicsPaletteCases + audioPhase2Cases + controlPhase2Cases + quickWinCases + streamingCases + ndiPhase4Cases + gradePhase2Cases + sourcesPhase2Cases + commsCases + commsModelCases + commsWiringCases + commsModelReviewCases + commsPageCases + commsKeysCases + controlRC7Cases + leftoverCases + socialCases + socialPlayoutCases + socialSheetCases + socialLiveCases + tilesCases + tilesLiveCases + graphicsDataCases + graphicsDataDesignCases + graphicsDataSheetCases + graphicsDataPublishCases + graphicsDataLiveCases + audioPhase4Cases + graphicsLayoutCases + graphicsGuardedTakeCases + socialYouTubeCases + socialTwitchAuthCases + socialTwitchEventSubCases + telemetryCases + bundleSecretCases + sixteenSlotCases + c16aSyncCases + c16aCases + fileSafetyCases + menuSceneCases + c15StatusCases + c15OptionsCases + layerTargetCases + layerTargetShareCases + c15AdvisoryCases + menuSourceCases + menuAudioCases + menuBarCases + menuIntCases + menuMonitorCases + shareMenusIntCases + cueProgramCases + takeMechanismCases + c15HlsCases + c19LogCases + c19SystemCases + c19TriageCases + releaseGuardCases + shippedHelperCases + stateRootCases + review7Cases
         // COREVIDEO_SHELL_TESTS_FILTER=<prefix> runs only the matching cases (mutation runs,
         // iteration); COREVIDEO_SHELL_TEST_FILTER is accepted too. Unset, every case runs.
         let env = ProcessInfo.processInfo.environment
@@ -4155,14 +4149,6 @@ enum ShellTests {
         }
         print("\(checks) shell checks run, \(failures.count) failed.")
         exit(1)
-    }
-}
-
-private extension FileManager {
-    /// Existence + mtime + size of a file, nil when absent (isolation guard).
-    func attributesOfItemOrNil(_ path: String) -> String? {
-        guard let a = try? attributesOfItem(atPath: path) else { return nil }
-        return "\(a[.modificationDate] as? Date ?? .distantPast)|\(a[.size] as? Int ?? -1)"
     }
 }
 

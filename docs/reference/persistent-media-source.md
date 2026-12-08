@@ -265,6 +265,39 @@ decoder" reasoning is unchanged and still true.**
   and its rate-limited `[media-decoder]` refusal moved into `MediaTransports`; the
   two-identities warning is gone because the collision is impossible by
   construction — one source id is one entry with one identity.
+- **A clip ends when its decoder says its audio ended, not on an empty poll
+  (#1321, #1323, 2026-12-05).** `MediaTransports` ends a non-looping clip once the
+  video reader is at EOS, every prepared frame is on air, and the audio tail is
+  delivered. `IMediaVideoPrefetch::mediaAudioEnded()` says whether the decoder's
+  audio reader has reported its end. `MediaClipDecoder` (Mac) and the Windows Media
+  Foundation adapter both report it; a reader that is open and has not reported end
+  of stream is behind (asynchronous, Pending), not finished. With no reader (not
+  opened, failed open, no audio track) it is true and the old rule applies. Audio
+  that outlasts the picture (a music tail, a VO over a held end card) keeps the clip
+  Live while windows keep arriving: `kEndedAudioDrainCapMs` (500 ms) then measures
+  from the last window delivered, and that audio also counts as progress for the
+  6 s no-new-frame backstop. A reader that stops producing without reporting its end
+  is still ended 500 ms after its last window. A decoder that cannot say keeps the
+  cap from the video's EOS. Tests: `MediaTransports.AClipWhoseAudioOutlastsItsVideo*`,
+  `AnAudioReaderThatStallsForeverAfterTheVideoEndsStillEndsTheClip`,
+  `MediaFrameSourceCompatibility.MediaFoundationReportsTheRealEndOfClipAudio`
+  (Windows production build only: the hosted Windows job compiles but does not run
+  it).
+- **A cued clip is heard from its first audio sample on the Take (#1322,
+  2026-12-05).** While a clip is cued (not playing, never rolled) the transport
+  worker calls `IMediaVideoPrefetch::primeMediaAudio()` every pass: `MediaClipDecoder`
+  and the Windows Media Foundation adapter open the audio reader at 0 and buffer up
+  to eight 20 ms windows, emitting nothing (failures stay silent there; the playing
+  poll warns as before). At the first roll the clip clock starts on the next audio
+  grid slot not yet taken (`entry->audioNextTime`, within 20 ms of now), so that
+  slot is media sample 0; the picture moves by the same at most 20 ms. Before: a
+  Take lost the reader's open time plus 0-20 ms of grid phase (lockstep: 74 ms with
+  a 60 ms open). A **cold cut** (never cued) can only open its reader at go-live and
+  still loses that open time, stated by `AColdCutLosesOnlyTheAudioReadersOpenTime`
+  (60 ms with a 60 ms open; was 80). Tests:
+  `MediaTransports.AClipCuedInPreviewIsHeardFromItsFirstAudioSampleOnTheTake`,
+  `MediaFrameSourceCompatibility.MediaFoundationPrimedWhileCuedIsHeardFromItsFirstSample`
+  (real MF decoder; fails with priming disabled).
 
 Tests: `native/tests/MediaCoreCommandTest.cpp` (media identity across buses),
 `native/tests/MediaPlaybackTimelineTest.cpp` (the `OwnedMediaFrameSource.*` cases

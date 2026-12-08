@@ -23,11 +23,18 @@ public static partial class GraphicsBuilder
         new(SponsorKindId, "Sponsor card", "", "A full-frame image you already have (PNG or JPG).", GraphicsPlaylistRow.Sponsor),
     ];
 
-    public static GraphicsBuilderKind? Kind(string id) => Kinds.FirstOrDefault(k => k.Id == id);
+    /// <summary>The Tile names editor (owner requirement 2026-11-30): only the Tile names row opens it, and it is never offered for a
+    /// new graphic (a show has one Tile names row). Its looks are the catalog's full tile name templates, one per pack
+    /// (<see cref="GraphicsTileNamesLook"/>).</summary>
+    public static GraphicsBuilderKind TileNamesKind { get; } = new("tile-names", "Tile names", "lower-third",
+        "One name plate per person on Program, solo or multi-up: on each person's tile, or the full plate in a solo shot. Pick its look, colours, place in the tile, size and motion.", GraphicsPlaylistRow.TileNames);
 
-    /// <summary>The kind a saved row belongs to, so editing it reopens the right shelf.</summary>
+    public static GraphicsBuilderKind? Kind(string id) => id == TileNamesKind.Id ? TileNamesKind : Kinds.FirstOrDefault(k => k.Id == id);
+
+    /// <summary>The kind a saved row belongs to, so editing it reopens the right shelf. The Tile names row opens the Tile names editor.</summary>
     public static GraphicsBuilderKind KindOf(GraphicsPlaylistRow row, NativeGraphicsState? state)
     {
+        if (row.Kind == GraphicsPlaylistRow.TileNames) return TileNamesKind;
         if (row.Image is not null || (row.Kind == GraphicsPlaylistRow.Sponsor && row.TemplateId.Length == 0)) return Kinds[4];
         var family = state?.Templates.FirstOrDefault(t => t.TemplateId == row.TemplateId && t.TemplateVersion == row.TemplateVersion)?.Family
             ?? (row.TemplateId is "compact-solid" or "minimal-accent" or "broadcast" ? "lower-third" : "");
@@ -37,11 +44,14 @@ public static partial class GraphicsBuilder
 
     /// <summary>Installed templates for a kind, newest version of each id, name order. Sponsor
     /// cards are images, never templates. Designs are left out: they are listed once, under Your
-    /// designs (#1087 N3).</summary>
+    /// designs (#1087 N3). Tile name plates are the Tile names editor's only looks and are offered
+    /// nowhere else (a full plate for Tile names; the compact one is never chosen, it follows the pack).</summary>
     public static IReadOnlyList<NativeGraphicsTemplate> TemplatesFor(GraphicsBuilderKind kind, NativeGraphicsState? state)
     {
         if (state is null || kind.Family.Length == 0) return [];
-        return state.Templates.Where(t => t.Family == kind.Family && !GraphicsDesignIds.IsDesignTemplateId(t.TemplateId))
+        var tileNames = kind.Id == TileNamesKind.Id;
+        return state.Templates.Where(t => t.Family == kind.Family && !GraphicsDesignIds.IsDesignTemplateId(t.TemplateId) &&
+                (tileNames ? GraphicsTileNamesEdits.IsFullTileNameTemplate(t) : !GraphicsTileNamesEdits.IsTileNameTemplate(t.TemplateId, [t])))
             .GroupBy(t => t.TemplateId, StringComparer.Ordinal).Select(g => g.OrderByDescending(t => t.TemplateVersion).First())
             .OrderBy(t => t.Name, StringComparer.CurrentCultureIgnoreCase).ToArray();
     }
@@ -67,32 +77,73 @@ public static partial class GraphicsBuilder
         for (var n = 2; ; n++) { var candidate = $"{slug}-{n}"; if (!used.Contains(candidate)) return candidate; }
     }
 
+    public static NativeGraphicsClockConfiguration? DefaultClock(NativeGraphicsTemplate template)
+    {
+        if (template.TemplateId == "studio-hour-countdown") return new() { Mode = "countdown", DurationSeconds = 300 };
+        if (template.Definition is { ValueKind: JsonValueKind.Object } definition &&
+            definition.TryGetProperty("metadata", out var metadata) && metadata.ValueKind == JsonValueKind.Object &&
+            metadata.TryGetProperty("countdownSeconds", out var duration) && duration.ValueKind == JsonValueKind.Number &&
+            duration.TryGetInt32(out var seconds) && seconds is >= 1 and <= 86400)
+            return new() { Mode = "countdown", Format = "ms", DurationSeconds = seconds };
+        return null;
+    }
+
     /// <summary>The row a finished draft saves as. <paramref name="existing"/> keeps its id (so
-    /// shot layouts that name it survive) and its chosen image path.</summary>
+    /// shot layouts that name it survive), its chosen image path, its slot settings (P2) and its
+    /// scene ties (P3): the Builder and a design re-pin edit the graphic, never where it plays
+    /// (final review I3). Ties a changed row can no longer keep (an "Only in" row that gained a
+    /// names list or became a Guest row) are kept as they are, so the playlist save refuses with
+    /// <see cref="GraphicsSceneTieRules.SaveRefusal"/> instead of silently dropping them.</summary>
     public static GraphicsPlaylistRow RowFrom(GraphicsBuilderKind kind, NativeGraphicsTemplate template, NativeGraphicsDraft draft,
         string name, string hotkey, int playOutAfterMs, bool followSources, IReadOnlyList<GraphicsPlaylistRow> rows, GraphicsPlaylistRow? existing = null,
-        NativeGraphicsAnimations? motion = null, IReadOnlyList<GraphicsPlaylistVariant>? variants = null, NativeGraphicsClockConfiguration? clock = null)
+        NativeGraphicsAnimations? motion = null, IReadOnlyList<GraphicsPlaylistVariant>? variants = null, NativeGraphicsClockConfiguration? clock = null,
+        double? motionSpeed = null)
     {
         var list = variants ?? [];
+        // A Tile names row stays one (owner bug 2026-11-30): no names list, no Sources following; its kind, hidden people, slot and
+        // ties are put back by GraphicsTileNamesEdits.Keep below. Callers refuse a look that is not a tile name style first.
+        var tileNames = existing?.Kind == GraphicsPlaylistRow.TileNames || kind.RowKind == GraphicsPlaylistRow.TileNames;
+        if (tileNames) { list = []; followSources = false; playOutAfterMs = 0; } // plates never auto-hide
         if (list.Count > 0) followSources = false; // a names list is the binding
+        if (existing?.Feed is not null) { list = []; followSources = false; } // a feed row's text is the show engine's (KeepBindings)
         var fields = draft.Fields.ValueKind == JsonValueKind.Object
             ? draft.Fields.EnumerateObject().ToDictionary(p => p.Name, p => p.Value.Clone(), StringComparer.Ordinal)
             : new Dictionary<string, JsonElement>(StringComparer.Ordinal);
         var trimmed = name.Trim(); if (trimmed.Length == 0) trimmed = template.Name; if (trimmed.Length > 128) trimmed = trimmed[..128];
-        var rowKind = kind.Family == "lower-third" ? (followSources ? GraphicsPlaylistRow.Guest : GraphicsPlaylistRow.Title) : kind.RowKind;
+        // A feed row (Q&A question, Headline) stays a Title on any look: a feed is valid on a Title only, and dropping it silently would
+        // cut the show engine off the row (review round 2).
+        var rowKind = tileNames ? GraphicsPlaylistRow.TileNames
+            : existing?.Feed is not null ? GraphicsPlaylistRow.Title
+            : kind.Family == "lower-third" ? (followSources ? GraphicsPlaylistRow.Guest : GraphicsPlaylistRow.Title) : kind.RowKind;
         var hasClock = template.Family == "clock" || template.Fields.Any(f => f.Id == "time");
-        return new GraphicsPlaylistRow {
+        if (hasClock) clock ??= existing?.Clock ?? DefaultClock(template);
+        return KeepBindings(existing, template, GraphicsTileNamesEdits.Keep(existing, new GraphicsPlaylistRow {
             Id = existing?.Id ?? NewRowId(trimmed, rows),
             Kind = rowKind, Name = trimmed,
             Hotkey = GraphicsPlaylistRow.ValidHotkey(hotkey) ? hotkey : "",
             PlayOutAfterMs = GraphicsPlaylistRow.PlayOutAfterChoices.Contains(playOutAfterMs) ? playOutAfterMs : 0,
             TemplateId = template.TemplateId, TemplateVersion = template.TemplateVersion,
-            Fields = fields, Style = draft.Style, Image = draft.Image, ImagePath = existing?.ImagePath,
+            Fields = fields, Style = draft.Style, BrandOverrides = draft.Declarative ? draft.BrandOverrides : null, Image = draft.Image, ImagePath = existing?.ImagePath,
             SourceMappings = existing?.SourceMappings.Where(mapping => template.Fields.Any(field => field.Id == mapping.Key && GraphicsMappedValues.Eligible(field))).ToDictionary(StringComparer.Ordinal) ?? new(StringComparer.Ordinal),
             FollowSources = rowKind == GraphicsPlaylistRow.Guest, ShowClock = hasClock, Motion = motion, Variants = list,
-            Placement = draft.Placement is { IsValid: true } p && !PlacementEquals(p, template.DefaultPlacement) ? p : null,
+            MotionSpeed = motionSpeed is { } speed && speed != 1 && GraphicsPlaylistRow.ValidSpeed(speed) ? speed : null,
+            // A plate placement is an anchor inside the tile, the minimum inset and S / M / L: a frame position from a drag or the
+            // safe-area snap is never saved for Tile names (the core would read x / y as insets inside a small tile).
+            Placement = tileNames ? PlateOverride(draft.Placement, template)
+                : draft.Placement is { IsValid: true } p && !PlacementEquals(p, template.DefaultPlacement) ? p : null,
             Clock = hasClock && clock is { IsValid: true } ? clock : null,
-        };
+            // A Tile names slot belongs to Tile names rows only; any other kept slot stays.
+            Slot = existing?.Slot is { } slot && (slot != GraphicsSlots.TileNames || rowKind == GraphicsPlaylistRow.TileNames) ? slot : existing is null && fields.ContainsKey("score-a") && fields.ContainsKey("score-b") ? GraphicsSlots.Scoreboard : null,
+            Stack = existing?.Stack ?? false,
+            SceneTies = existing?.SceneTies,
+        }));
+    }
+
+    private static NativeGraphicsPlacement? PlateOverride(NativeGraphicsPlacement? placement, NativeGraphicsTemplate template)
+    {
+        var plate = GraphicsTileNamesLook.Normalize(placement is { IsValid: true } ? placement : template.DefaultPlacement);
+        var standard = GraphicsTileNamesLook.Normalize(template.DefaultPlacement);
+        return PlacementEquals(plate, standard) ? null : plate;
     }
 
     /// <summary>Rows with <paramref name="row"/> inserted or replaced by id; a new row goes before
@@ -166,7 +217,8 @@ public static partial class GraphicsBuilder
     public static IReadOnlyList<GraphicsPlaylistVariant> ParseNamesList(string text, IReadOnlyList<GraphicsPlaylistVariant>? existing = null, IReadOnlyCollection<string>? variableIds = null)
     {
         var result = new List<GraphicsPlaylistVariant>(); var used = new HashSet<string>(StringComparer.Ordinal);
-        var lines = (text ?? "").Replace("\r\n", "\n").Split('\n');
+        // A WinUI TextBox hands each line break back as a lone '\r' (edit round trip, 2026-11-30): every break style splits a line.
+        var lines = GraphicsTextLines.Split(text);
         var columns = NameListColumns(lines, variableIds);
         var first = true;
         foreach (var raw in lines) {

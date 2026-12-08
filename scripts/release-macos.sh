@@ -11,7 +11,13 @@
 #                                            notarized, stapled
 #   CoreVideoPro-<version>-arm64.pkg.sha256
 #   manifest.json                            version, build, git sha, identity,
-#                                            notarization ids, helper inventory
+#                                            notarization ids, helper inventory,
+#                                            dSYM archive + per-binary UUIDs
+#   ../private-symbols/<version>/CoreVideoPro-<version>-arm64-dSYMs.zip
+#                                            dSYMs of the four binaries we build, for
+#                                            symbolicating crash reports. A sibling of this
+#                                            folder, NOT in it: symbols are not for public
+#                                            release. Never inside the .pkg, never uploaded here.
 #
 # Steps: clean Release build of the media core (CI's mac Metal config plus the
 # adapters the shipped app uses: AVF capture, ScreenCaptureKit, RTMP output),
@@ -42,6 +48,8 @@
 #                             --team-id 42394L3353; "CoreVideo Plugin" is the OBS plugin's)
 #   ZOOM_SDK_DIR              Zoom macOS SDK dir holding ZoomSDK.framework
 #                             (default ~/Downloads/zoom-sdk-macos-7.1.5.84750/ZoomSDK)
+#   COREVIDEO_RELEASE_VERSION X.Y.Z of this Mac release (default: package.json
+#                             "version", which follows the Windows line)
 #   COREVIDEO_BUILD_NUMBER    CFBundleVersion (default: git commit count)
 #   COREVIDEO_ALLOW_DIRTY=1   build from a dirty tree (recorded in the manifest)
 #
@@ -74,7 +82,7 @@ while [ $# -gt 0 ]; do
         --skip-notarize) NOTARIZE=0; shift ;;
         # --skip-dmg: accepted and ignored; there is no DMG any more.
         --skip-dmg) shift ;;
-        -h|--help) sed -n '2,50p' "$0"; exit 0 ;;
+        -h|--help) sed -n '2,52p' "$0"; exit 0 ;;
         *) echo "error: unknown argument '$1'" >&2; exit 2 ;;
     esac
 done
@@ -90,22 +98,74 @@ export PATH="$HOME/Library/Python/3.9/bin:$PATH"   # pip-installed cmake/ninja
 log() { printf '\n==> %s\n' "$*"; }
 die() { echo "error: $*" >&2; exit 1; }
 
+# ── Apple tools, by absolute path: the one table ────────────────────────────
+# Every signing, packaging and verification tool this release runs, its own
+# checks included (spctl's "is it really notarized" above all), comes from
+# here, never from whatever is first on PATH. The same paths are put first on
+# PATH (a private directory of links) so the scripts this one drives use them
+# too. Name|absolute path; XCRUN is how notarytool and stapler are reached.
+TOOL_TABLE="codesign|/usr/bin/codesign
+spctl|/usr/sbin/spctl
+pkgutil|/usr/sbin/pkgutil
+pkgbuild|/usr/bin/pkgbuild
+productbuild|/usr/bin/productbuild
+security|/usr/bin/security
+ditto|/usr/bin/ditto
+lipo|/usr/bin/lipo
+lsbom|/usr/bin/lsbom
+vtool|/usr/bin/vtool
+hdiutil|/usr/bin/hdiutil
+stapler|/usr/bin/stapler
+xcrun|/usr/bin/xcrun"
+# The release script's own test (scripts/tests/test-macos-notarize-lib.sh)
+# may swap in fake tools, and only together with a test output directory: a
+# test run writes there and NEVER to dist/, and its manifest says testRun.
+TEST_TOOLS="${COREVIDEO_RELEASE_TEST_TOOLS_DIR:-}"
+TEST_OUTPUT="${COREVIDEO_RELEASE_TEST_OUTPUT_DIR:-}"
+TEST_RUN=0
+if [ -n "$TEST_TOOLS" ] || [ -n "$TEST_OUTPUT" ]; then
+    [ -n "$TEST_TOOLS" ] && [ -n "$TEST_OUTPUT" ] \
+        || die "COREVIDEO_RELEASE_TEST_TOOLS_DIR and COREVIDEO_RELEASE_TEST_OUTPUT_DIR are only for scripts/tests/test-macos-notarize-lib.sh, and only together; unset them for a real release"
+    case "$TEST_OUTPUT" in /*) ;; *) die "COREVIDEO_RELEASE_TEST_OUTPUT_DIR must be an absolute path" ;; esac
+    case "$TEST_OUTPUT/" in "$ROOT/dist/"*) die "COREVIDEO_RELEASE_TEST_OUTPUT_DIR must not be inside dist/" ;; esac
+    TEST_RUN=1
+fi
+TOOL_SHIM="$(mktemp -d "${TMPDIR:-/tmp}/cvp-release-tools.XXXXXX")"
+trap 'rm -rf "$TOOL_SHIM"' EXIT
+while IFS='|' read -r tname tpath; do
+    [ -n "$tname" ] || continue
+    if [ "$TEST_RUN" = 1 ] && [ -e "$TEST_TOOLS/$tname" ]; then tpath="$TEST_TOOLS/$tname"; fi
+    [ -x "$tpath" ] || die "missing tool: $tname (expected at $tpath)"
+    ln -s "$tpath" "$TOOL_SHIM/$tname"
+    case "$tname" in
+        codesign) CODESIGN="$tpath" ;;   spctl) SPCTL="$tpath" ;;
+        pkgutil) PKGUTIL="$tpath" ;;     security) SECURITY="$tpath" ;;
+        ditto) DITTO="$tpath" ;;         lipo) LIPO="$tpath" ;;
+        hdiutil) HDIUTIL="$tpath" ;;     xcrun) XCRUN="$tpath" ;;
+    esac
+done <<<"$TOOL_TABLE"
+export PATH="$TOOL_SHIM:$PATH"
+if [ "$TEST_RUN" = 1 ]; then
+    echo "==== TEST RUN: fake Apple tools from $TEST_TOOLS; output goes to $TEST_OUTPUT, never dist/; nothing this run makes is signed or notarized ====" >&2
+fi
+
 # ── Preflight: everything knowable before a 20-minute build ─────────────────
 [ "$(uname -m)" = "arm64" ] || die "Apple Silicon only (policy); this host is $(uname -m)"
-for tool in cmake ninja swift node xcrun hdiutil codesign ditto shasum perl curl make; do
+for tool in cmake ninja swift node shasum perl curl make; do
     command -v "$tool" >/dev/null || die "missing tool: $tool"
 done
 # Never `cmd | grep -q` under pipefail: grep -q exits on the first match and
 # the producer's SIGPIPE turns a hit into a failure. Capture, then match.
-IDENTITIES="$(security find-identity -v -p codesigning)"
+IDENTITIES="$("$SECURITY" find-identity -v -p codesigning)"
 grep -qF "\"$SIGN_ID\"" <<<"$IDENTITIES" || die "signing identity not in keychain: $SIGN_ID"
 case "$PKG_SIGN_ID" in *"Developer ID Installer"*) ;; *) die "COREVIDEO_PKG_SIGN_IDENTITY must be a \"Developer ID Installer\" identity, got: $PKG_SIGN_ID" ;; esac
 # -p basic: installer certs are not code-signing identities, so the
 # `-p codesigning` list above never shows them.
-PKG_IDENTITIES="$(security find-identity -v)"
+PKG_IDENTITIES="$("$SECURITY" find-identity -v)"
 grep -qF "\"$PKG_SIGN_ID\"" <<<"$PKG_IDENTITIES" \
     || die "installer signing identity not in keychain: $PKG_SIGN_ID (the .pkg needs the Developer ID Installer certificate, not the Application one)"
-for tool in pkgbuild productbuild pkgutil spctl; do
+# The Apple tools are pinned in TOOL_TABLE above; the dSYM tools come from the toolchain.
+for tool in dsymutil dwarfdump; do
     command -v "$tool" >/dev/null || die "missing tool: $tool"
 done
 # Provisioning profiles + certificate lifetime, before a 20-minute build (a
@@ -113,6 +173,12 @@ done
 # verify_profile checks the profile's app id, team, expiry, the signing
 # certificate's expiry and that certificate's membership in the profile.
 . scripts/macos-sign-lib.sh
+. scripts/macos-dsym-lib.sh
+# The release build embeds no absolute build path: -ffile-prefix-map for C/C++/ObjC here; the shell's
+# Swift flags live in ONE place, scripts/build-macos-shell-release-config.sh, which builds it below.
+case "$ROOT$HOME" in *" "*) die "a space in the repository or home path breaks the prefix-map flags" ;; esac
+CC_REMAP=""
+while IFS= read -r pair; do CC_REMAP="$CC_REMAP -ffile-prefix-map=$pair"; done < <(path_remap_pairs "$ROOT" "$HOME")
 APP_PROFILE="${COREVIDEO_APP_PROFILE:-$HOME/Library/Developer/CoreVideoPro/profiles/CoreVideo_Pro_macOS_Developer_ID.provisionprofile}"
 CAMERA_PROFILE="${COREVIDEO_CAMERA_PROFILE:-$HOME/Library/Developer/CoreVideoPro/profiles/CoreVideo_Pro_Camera_Extension_Developer_ID.provisionprofile}"
 for pair in "COREVIDEO_APP_PROFILE|$APP_PROFILE|42394L3353.us.iamfatness.corevideopro.shell" \
@@ -125,10 +191,18 @@ for pair in "COREVIDEO_APP_PROFILE|$APP_PROFILE|42394L3353.us.iamfatness.corevid
         || echo "WARNING: $pvar: profile or signing certificate expires within 60 days; renew before the next release" >&2
 done
 [ -d "$ZOOM_SDK/ZoomSDK.framework" ] || die "no ZoomSDK.framework under ZOOM_SDK_DIR=$ZOOM_SDK"
+# Notarization: a submission counts only when the notary's answer is exactly
+# Accepted with a submission id; everything else stops the release with a
+# sentence saying what to do (scripts/macos-notarize-lib.sh, tested by
+# scripts/tests/test-macos-notarize-lib.sh with a fake xcrun).
+# XCRUN (notarytool, stapler) comes from the tool table above, never from the
+# environment: a fake could otherwise answer "Accepted" for anything.
+. scripts/macos-notarize-lib.sh
 if [ "$NOTARIZE" = "1" ]; then
-    # Cheap auth probe: fails fast on a missing profile or bad credentials.
-    xcrun notarytool history --keychain-profile "$PROFILE" >/dev/null 2>&1 \
-        || die "notarytool profile '$PROFILE' missing or auth failed (xcrun notarytool history); create it once with: xcrun notarytool store-credentials \"$PROFILE\" --team-id 42394L3353"
+    # Cheap auth probe before a 20-minute build: a missing profile, a locked
+    # keychain, an unaccepted Apple agreement or no network all stop here.
+    notary_preflight \
+        || die "the notary check failed (see above); nothing was built. The keychain profile is created once with: xcrun notarytool store-credentials \"$PROFILE\" --team-id 42394L3353"
 fi
 # The camera extension's own version must move with its sources: an
 # unbumped change would ship a different extension under the installed
@@ -143,7 +217,7 @@ if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
     [ "${COREVIDEO_ALLOW_DIRTY:-0}" = "1" ] \
         || die "working tree has uncommitted changes (COREVIDEO_ALLOW_DIRTY=1 to override)"
 fi
-VERSION="$(node -p "require('./package.json').version")"
+VERSION="$(scripts/macos-version.sh)"
 BUILD_NUMBER="${COREVIDEO_BUILD_NUMBER:-$(git rev-list --count HEAD)}"
 GIT_SHA="$(git rev-parse HEAD)"
 export COREVIDEO_BUILD_NUMBER="$BUILD_NUMBER"
@@ -152,11 +226,14 @@ echo "CoreVideo Pro $VERSION (build $BUILD_NUMBER, $GIT_SHA, dirty=$DIRTY)"
 CORE_BUILD="native/build-release-core"
 ENGINE_BUILD="native/build-release-engine"
 SHELL_SCRATCH="mac-shell/.build-release"
+# A test run never writes to dist/: everything goes under its own directory.
+DIST="dist"
+[ "$TEST_RUN" = 0 ] || DIST="$TEST_OUTPUT"
 if [ "$NOTARIZE" = "1" ]; then
-    OUT="dist/macos/$VERSION"
+    OUT="$DIST/macos/$VERSION"
     PKG_NAME="CoreVideoPro-$VERSION-arm64.pkg"
 else
-    OUT="dist/macos/$VERSION-UNNOTARIZED"
+    OUT="$DIST/macos/$VERSION-UNNOTARIZED"
     PKG_NAME="CoreVideoPro-$VERSION-arm64-UNNOTARIZED.pkg"
 fi
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/cvp-release.XXXXXX")"
@@ -165,8 +242,8 @@ WORK="$(mktemp -d "${TMPDIR:-/tmp}/cvp-release.XXXXXX")"
 APP="$WORK/app/CoreVideo Pro.app"
 MOUNT=""
 cleanup() {
-    [ -z "$MOUNT" ] || hdiutil detach "$MOUNT" -quiet -force 2>/dev/null || true
-    rm -rf "$WORK"
+    [ -z "$MOUNT" ] || "$HDIUTIL" detach "$MOUNT" -quiet -force 2>/dev/null || true
+    rm -rf "$WORK" "$TOOL_SHIM"
     # A leftover moved-aside previous release is removed only once the new one is
     # in place; if the publish failed and the restore did too, it is the only copy.
     [ -z "${OUT:-}" ] || [ ! -e "$OUT" ] || rm -rf "$OUT.previous.$$"
@@ -174,7 +251,9 @@ cleanup() {
 trap cleanup EXIT
 
 # ── Clean builds ────────────────────────────────────────────────────────────
-log "core (clean Release: Metal + AVF encoder/capture + SCK + CoreAudio + RTMP)"
+# COREVIDEO_SHIPPED_BUILD: the core runs helpers only from its own bundle and loads libndi only from a
+# root-locked install (native/src/modules/ShippedBuildPolicy.h). Set here and nowhere else.
+log "core (clean Release, shipped: Metal + AVF encoder/capture + SCK + CoreAudio + RTMP + NDI output)"
 rm -rf "$CORE_BUILD"
 cmake -S native -B "$CORE_BUILD" -G Ninja \
     -DCMAKE_BUILD_TYPE=Release \
@@ -185,7 +264,10 @@ cmake -S native -B "$CORE_BUILD" -G Ninja \
     -DCOREVIDEO_WITH_COREAUDIO=ON \
     -DCOREVIDEO_WITH_AVF_CAPTURE=ON -DCOREVIDEO_WITH_SCK=ON \
     -DCOREVIDEO_WITH_RTMP_OUTPUT=ON \
-    -DCOREVIDEO_WITH_MAC_VIRTUALCAM=ON
+    -DCOREVIDEO_WITH_MAC_VIRTUALCAM=ON \
+    -DCOREVIDEO_WITH_NDI_OUTPUT=ON \
+    -DCOREVIDEO_SHIPPED_BUILD=ON -DCOREVIDEO_PRODUCT_VERSION="$VERSION" \
+    "-DCMAKE_C_FLAGS=-g$CC_REMAP" "-DCMAKE_CXX_FLAGS=-g$CC_REMAP" "-DCMAKE_OBJC_FLAGS=-g$CC_REMAP" "-DCMAKE_OBJCXX_FLAGS=-g$CC_REMAP"
 cmake --build "$CORE_BUILD" --target corevideo-native corevideo-plugin-host corevideo-child-guard
 
 # The LGPL ffmpeg the app ships (cached by SHA-256 of the lock + build script).
@@ -219,7 +301,8 @@ rm -rf "$ENGINE_BUILD"
 cmake -S native -B "$ENGINE_BUILD" -G Ninja \
     -DCMAKE_BUILD_TYPE=Release \
     -DCOREVIDEO_ENABLE_DEV_ADAPTERS=ON -DCOREVIDEO_STUB=OFF \
-    -DCOREVIDEO_BUILD_ZOOM_ENGINE=ON -DZOOM_SDK_DIR="$ZOOM_SDK"
+    -DCOREVIDEO_BUILD_ZOOM_ENGINE=ON -DZOOM_SDK_DIR="$ZOOM_SDK" \
+    "-DCMAKE_C_FLAGS=-g$CC_REMAP" "-DCMAKE_CXX_FLAGS=-g$CC_REMAP" "-DCMAKE_OBJC_FLAGS=-g$CC_REMAP" "-DCMAKE_OBJCXX_FLAGS=-g$CC_REMAP"
 cmake --build "$ENGINE_BUILD" --target corevideo-zoom-engine
 # Ad-hoc here on purpose: make-macos-shell-bundle.sh re-signs the whole engine
 # (SDK deepest-first) with the Developer ID once it sits inside the app, so a
@@ -227,10 +310,43 @@ cmake --build "$ENGINE_BUILD" --target corevideo-zoom-engine
 scripts/make-macos-engine-bundle.sh --build-dir "$ENGINE_BUILD" \
     --zoom-sdk "$ZOOM_SDK" --sign -
 
-log "shell (clean swift build -c release)"
+log "shell (clean swift build -c release, shipped flags)"
 rm -rf "$SHELL_SCRATCH"
-swift build -c release --package-path mac-shell --scratch-path "$SHELL_SCRATCH"
+scripts/build-macos-shell-release-config.sh --scratch-path "$SHELL_SCRATCH" || die "shell build failed"
 SHELL_BIN="$SHELL_SCRATCH/release/CoreVideoProShell"
+# The shipped shell, BEFORE anything is stripped, bundled or signed: the repository-free self-check
+# passes, every repository harness refuses with exit 2, and a stripped copy embeds no build path.
+log "self-check the shell this release built"
+scripts/build-macos-shell-release-config.sh --verify-only "$SHELL_BIN" --extra-root "$SHELL_SCRATCH" \
+    --core "$CORE_BUILD/corevideo-native" --guard "$CORE_BUILD/corevideo-child-guard" \
+    || die "the release shell failed its self-check or harness refusal (see above); release stopped"
+
+# dSYMs come from the unstripped build products, before anything is bundled or signed.
+# Copies are staged so the build outputs the bundle script reads are never touched.
+log "dSYMs (dsymutil on the four binaries we build)"
+DSYM_IN="$WORK/dsym-in"
+mkdir -p "$DSYM_IN"
+cp "$SHELL_BIN" "$DSYM_IN/CoreVideoProShell"
+cp "$CORE_BUILD/corevideo-native" "$DSYM_IN/corevideo-native"
+cp "$ENGINE_BUILD/corevideo-zoom-engine" "$DSYM_IN/corevideo-zoom-engine"
+cp "$SHELL_SCRATCH/release/CoreVideoProCamera" "$DSYM_IN/CoreVideoProCamera"
+# Stripped helpers need dSYMs too, or their crashes cannot be symbolicated.
+cp "$CORE_BUILD/corevideo-plugin-host" "$DSYM_IN/corevideo-plugin-host"
+cp "$CORE_BUILD/corevideo-child-guard" "$DSYM_IN/corevideo-child-guard"
+make_dsyms "$DSYM_IN" || die "dsymutil failed (see above); release stopped"
+
+# Debug symbols and the debug map carry absolute build paths (the build machine's user name), so
+# they must not ship. The dSYMs above came from the copies; now strip -S what goes into the bundle,
+# BEFORE signing (no signing step changes). Skipped on purpose: the Zoom SDK (vendor binaries, already
+# signed, not ours) and the bundled ffmpeg (a pinned-source build with its own audit and recorded
+# sha256; the bundle audit re-checks it).
+log "strip debug symbols from the binaries we build (before signing)"
+strip_debug "$SHELL_BIN" CoreVideoProShell || die "strip failed: CoreVideoProShell"
+strip_debug "$SHELL_SCRATCH/release/CoreVideoProCamera" CoreVideoProCamera || die "strip failed: CoreVideoProCamera"
+strip_debug "$CORE_BUILD/corevideo-native" corevideo-native || die "strip failed: corevideo-native"
+strip_debug "$CORE_BUILD/corevideo-plugin-host" corevideo-plugin-host || die "strip failed: corevideo-plugin-host"
+strip_debug "$CORE_BUILD/corevideo-child-guard" corevideo-child-guard || die "strip failed: corevideo-child-guard"
+strip_debug "$ENGINE_BUILD/corevideo-zoom-engine.app/Contents/MacOS/corevideo-zoom-engine" corevideo-zoom-engine || die "strip failed: corevideo-zoom-engine"
 
 # ── Bundle + sign ───────────────────────────────────────────────────────────
 log "assemble + sign $APP"
@@ -254,7 +370,7 @@ while IFS= read -r f; do
     magic="$(head -c 4 "$f" | od -An -tx1 | tr -d ' \n')"
     case "$magic" in feedfacf|cffaedfe|cafebabe|bebafeca|feedface|cefaedfe) ;; *) continue ;; esac
     MACHO_COUNT=$((MACHO_COUNT + 1))
-    archs="$(lipo -archs "$f" 2>/dev/null || true)"
+    archs="$("$LIPO" -archs "$f" 2>/dev/null || true)"
     if ! grep -qw arm64 <<<"$archs"; then
         # Zoom ships a few Intel-only libraries (e.g. libmkldnn, MKL-DNN) that
         # it loads only on x86_64. Vendor SDK files are not ours to strip;
@@ -266,7 +382,7 @@ while IFS= read -r f; do
             *) die "not arm64: $f" ;;
         esac
     fi
-    info="$(codesign -dvv "$f" 2>&1)" || die "unsigned: $f"
+    info="$("$CODESIGN" -dvv "$f" 2>&1)" || die "unsigned: $f"
     grep -qF "Authority=$SIGN_ID" <<<"$info" || die "not signed by $SIGN_ID: $f"
     grep -q "flags=.*runtime" <<<"$info" || die "no hardened runtime: $f"
     grep -q "^Timestamp=" <<<"$info" || die "no secure timestamp: $f"
@@ -276,19 +392,26 @@ done < <(find "$APP" -type f)
 [ "$MACHO_COUNT" -gt 0 ] || die "audited 0 Mach-O files under $APP; nothing was checked"
 echo "audited $MACHO_COUNT Mach-O files: Developer ID + runtime + timestamp; arm64 except $X86_VENDOR Intel-only vendor SDK file(s)"
 
+# Every Mach-O we build says it runs on exactly the minimum macOS we promise
+# (scripts/macos-min-version.sh), read back out of the binary: a newer minos
+# crashes on a supported Mac, an older one means the stated number is wrong.
+# Zoom's SDK files are listed but not gated (they are not ours to rebuild).
+log "minimum-OS gate (every Mach-O in the app)"
+scripts/check-macos-minos.sh "$APP" || die "minimum-OS gate failed"
+
 # The ffmpeg the app actually ships: the SIGNED copy, re-audited (signing must
 # not have swapped or broken it), with its own identifiers and no entitlements.
 log "audit the bundled ffmpeg + child guard"
 scripts/build-macos-ffmpeg.sh --audit "$APP/Contents/Resources/ffmpeg" || die "bundled ffmpeg failed the LGPL/capability audit"
 for pair in "ffmpeg|us.iamfatness.corevideopro.ffmpeg" "corevideo-child-guard|us.iamfatness.corevideopro.child-guard"; do
     IFS='|' read -r helper ident <<<"$pair"
-    info="$(codesign -dvv "$APP/Contents/Resources/$helper" 2>&1)" || die "unsigned: $helper"
+    info="$("$CODESIGN" -dvv "$APP/Contents/Resources/$helper" 2>&1)" || die "unsigned: $helper"
     grep -qF "Identifier=$ident" <<<"$info" || die "$helper is not signed as $ident"
-    ents="$(codesign -d --entitlements - --xml "$APP/Contents/Resources/$helper" 2>/dev/null || true)"
+    ents="$("$CODESIGN" -d --entitlements - --xml "$APP/Contents/Resources/$helper" 2>/dev/null || true)"
     if grep -q "<key>" <<<"$ents"; then die "$helper carries entitlements; it must carry none"; fi
 done
 [ -s "$APP/Contents/Resources/notices/ffmpeg/PROVENANCE.txt" ] || die "ffmpeg notices missing from the app"
-for notice in SOURCE.txt FFMPEG-COPYING.LGPLv3 FFMPEG-COPYING.GPLv3; do
+for notice in SOURCE.txt FFMPEG-COPYING.LGPLv3 FFMPEG-COPYING.GPLv3 "$(sed -n "s|^FFMPEG_PATCH=.*/||p" scripts/macos-ffmpeg.lock)"; do
     [ -s "$APP/Contents/Resources/notices/ffmpeg/$notice" ] || die "ffmpeg notice $notice missing from the app"
 done
 FFMPEG_SHIPPED_SHA256="$(shasum -a 256 "$APP/Contents/Resources/ffmpeg" | cut -d' ' -f1)"
@@ -309,9 +432,9 @@ scripts/camera-extension-version.sh check --profile "$EXT_DIR/Contents/embedded.
 EXT_SOURCE_HASH="$(sed -n 's/^sourceHash=//p' scripts/camera-extension-version.record)"
 EXT_PROFILE_UUID="$(sed -n 's/^cameraProfileUUID=//p' scripts/camera-extension-version.record)"
 CAM_PROFILE_PLIST="$WORK/camera-profile.plist"
-security cms -D -i "$CAMERA_PROFILE" >"$CAM_PROFILE_PLIST" 2>/dev/null || die "cannot decode $CAMERA_PROFILE"
+"$SECURITY" cms -D -i "$CAMERA_PROFILE" >"$CAM_PROFILE_PLIST" 2>/dev/null || die "cannot decode $CAMERA_PROFILE"
 CAM_PROFILE_EXPIRES="$(plutil -extract ExpirationDate raw -o - "$CAM_PROFILE_PLIST")"
-( cd "$WORK" && codesign -d --extract-certificates=leaf "$EXT_DIR" >/dev/null 2>&1 ) \
+( cd "$WORK" && "$CODESIGN" -d --extract-certificates=leaf "$EXT_DIR" >/dev/null 2>&1 ) \
     && openssl x509 -inform DER -in "$WORK/leaf0" -noout -enddate >"$WORK/cert-end.txt" 2>/dev/null \
     || die "cannot read the camera extension's signing certificate"
 CERT_END="$(sed 's/^notAfter=//' "$WORK/cert-end.txt")"
@@ -319,39 +442,45 @@ CERT_EXPIRES="$(date -j -u -f '%b %e %T %Y %Z' "$CERT_END" '+%Y-%m-%dT%H:%M:%SZ'
     || die "cannot parse the signing certificate expiry '$CERT_END'"
 echo "camera extension: version $EXT_BUNDLE_VERSION, profile expires $CAM_PROFILE_EXPIRES, certificate expires $CERT_EXPIRES"
 
-# notarytool submit --wait, JSON out; echoes the submission id. Rejected or
-# invalid → fetch the log into $WORK (copied to dist/ on success) and fail.
+# Apple's per-submission logs land here and are copied to dist/ on success.
+# $WORK is deleted on exit, so a refused submission's log (that one file, no
+# credentials in it) is kept in dist/macos/notary-logs/<version>/ instead.
 NOTARY_LOG_DIR="$WORK"
-notarize() {  # notarize <file> <label>
-    local file="$1" label="$2" json id status
-    echo "submitting $label to Apple notary ($(du -h "$file" | cut -f1))..." >&2
-    json="$(xcrun notarytool submit "$file" --keychain-profile "$PROFILE" \
-            --wait --timeout 2h --output-format json)" || {
-        echo "$json" >&2; die "notarytool submit failed for $label"; }
-    id="$(python3 -I -c 'import json,sys; print(json.load(sys.stdin)["id"])' <<<"$json")"
-    status="$(python3 -I -c 'import json,sys; print(json.load(sys.stdin)["status"])' <<<"$json")"
-    echo "$label: submission $id -> $status" >&2
-    xcrun notarytool log "$id" --keychain-profile "$PROFILE" \
-        "$NOTARY_LOG_DIR/notary-$label.json" >/dev/null 2>&1 || true
-    [ "$status" = "Accepted" ] || {
-        cat "$NOTARY_LOG_DIR/notary-$label.json" >&2 2>/dev/null || true
-        die "$label notarization $status (id $id)"; }
-    echo "$id"
-}
+NOTARY_KEEP_DIR="$DIST/macos/notary-logs/$VERSION"
+case "$NOTARY_KEEP_DIR" in /*) ;; *) NOTARY_KEEP_DIR="$ROOT/$NOTARY_KEEP_DIR" ;; esac
 
 APP_SUBMISSION="skipped"
 if [ "$NOTARIZE" = "1" ]; then
     log "notarize app"
     # ditto --keepParent, never plain zip: keeps framework symlinks intact.
-    ditto -c -k --keepParent "$APP" "$WORK/CoreVideoPro.zip"
-    APP_SUBMISSION="$(notarize "$WORK/CoreVideoPro.zip" app)"
-    xcrun stapler staple "$APP"
-    xcrun stapler validate "$APP"
+    "$DITTO" -c -k --keepParent "$APP" "$WORK/CoreVideoPro.zip"
+    APP_SUBMISSION="$(notarize_submit "$WORK/CoreVideoPro.zip" app)" \
+        || die "app notarization failed; no package was written to dist/"
+    notarize_staple "$APP" || die "stapling the app failed; no package was written to dist/"
 fi
 
 # Assembled in $WORK; published to $OUT only after verification.
 PUB="$WORK/out"
 mkdir -p "$PUB"
+# dSYM archive: beside the pkg, never inside it. Fails the release on a missing dSYM or a UUID gap.
+DSYM_NAME="${PKG_NAME%.pkg}-dSYMs.zip"
+# Private: a sibling of the folder of files to publish, never inside it.
+PRIVATE_SYMBOLS="$(dirname "$OUT")/private-symbols/$(basename "$OUT")"
+DSYM_ZIP="$WORK/private-symbols/$DSYM_NAME"
+mkdir -p "$WORK/private-symbols"
+DSYM_MAP_FILE="$WORK/dsym-uuids.txt"
+archive_dsyms "$DSYM_IN" "$DSYM_ZIP" CoreVideoProShell corevideo-native corevideo-zoom-engine CoreVideoProCamera corevideo-plugin-host corevideo-child-guard \
+    >"$DSYM_MAP_FILE" || die "dSYM archive failed (see above); release stopped"
+EXT_BIN_DIR="$APP/Contents/Library/SystemExtensions/us.iamfatness.corevideopro.shell.camera.systemextension/Contents/MacOS"
+dsym_expect_uuid "$APP/Contents/MacOS/CoreVideoProShell" CoreVideoProShell "$DSYM_MAP_FILE" || die "dSYM does not match the shipped shell"
+dsym_expect_uuid "$APP/Contents/Resources/corevideo-native" corevideo-native "$DSYM_MAP_FILE" || die "dSYM does not match the shipped core"
+dsym_expect_uuid "$APP/Contents/Resources/corevideo-zoom-engine.app/Contents/MacOS/corevideo-zoom-engine" corevideo-zoom-engine "$DSYM_MAP_FILE" || die "dSYM does not match the shipped engine"
+dsym_expect_uuid "$APP/Contents/Resources/corevideo-plugin-host" corevideo-plugin-host "$DSYM_MAP_FILE" || die "dSYM does not match the shipped plugin host"
+dsym_expect_uuid "$APP/Contents/Resources/corevideo-child-guard" corevideo-child-guard "$DSYM_MAP_FILE" || die "dSYM does not match the shipped child guard"
+dsym_expect_uuid "$EXT_BIN_DIR/CoreVideoProCamera" CoreVideoProCamera "$DSYM_MAP_FILE" || die "dSYM does not match the shipped camera extension"
+DSYM_SHA256="$(shasum -a 256 "$DSYM_ZIP" | cut -d' ' -f1)"
+DSYM_UUIDS_JSON="$(awk '$1=="uuid" {printf "%s\"%s\": \"%s\"", (n++ ? ", " : ""), $2, $3}' "$DSYM_MAP_FILE")"
+echo "dSYMs: $DSYM_NAME ($(cat "$DSYM_MAP_FILE" | wc -l | tr -d ' ') binaries, UUIDs verified against the shipped app)"
 # The corresponding source the ffmpeg notice (SOURCE.txt) promises, published
 # with the pkg (owner decision 2026-11-21: assets on every Mac GitHub release).
 log "stage the ffmpeg corresponding source (release assets)"
@@ -364,38 +493,53 @@ scripts/make-macos-pkg.sh --app "$APP" --version "$VERSION" --out "$PKG" --sign 
 PKG_SUBMISSION="skipped"
 if [ "$NOTARIZE" = "1" ]; then
     log "notarize .pkg"
-    PKG_SUBMISSION="$(notarize "$PKG" pkg)"
-    xcrun stapler staple "$PKG"
-    xcrun stapler validate "$PKG"
-    cp "$WORK"/notary-*.json "$PUB/" 2>/dev/null || true
+    PKG_SUBMISSION="$(notarize_submit "$PKG" pkg)" \
+        || die "pkg notarization failed; no package was written to dist/"
+    notarize_staple "$PKG" || die "stapling the pkg failed; no package was written to dist/"
+    # Apple's two logs by exact name (not the raw submit answers beside them).
+    for f in notary-app.json notary-pkg.json; do
+        [ ! -f "$WORK/$f" ] || cp "$WORK/$f" "$PUB/$f"
+    done
 fi
 
 # ── Verify (the questions a user's Mac asks) ────────────────────────────────
 log "verify"
-codesign --verify --deep --strict --verbose=2 "$APP"
+"$CODESIGN" --verify --deep --strict --verbose=2 "$APP"
 if [ "$NOTARIZE" = "1" ]; then
-    assess="$(spctl --assess --type execute -vv "$APP" 2>&1 || true)"
+    assess="$("$SPCTL" --assess --type execute -vv "$APP" 2>&1 || true)"
     echo "$assess"
     grep -q "source=Notarized Developer ID" <<<"$assess" \
         || die "app is not assessed as Notarized Developer ID"
 fi
 
 # Capture first: `cmd | grep -q` under pipefail can fail on SIGPIPE.
-pkgsig="$(pkgutil --check-signature "$PKG" 2>&1 || true)"
+pkgsig="$("$PKGUTIL" --check-signature "$PKG" 2>&1 || true)"
 grep -q "Developer ID Installer" <<<"$pkgsig" \
     || die "pkg is not signed by a Developer ID Installer identity"
 if [ "$NOTARIZE" = "1" ]; then
-    assess="$(spctl -a -vv -t install "$PKG" 2>&1 || true)"
+    assess="$("$SPCTL" -a -vv -t install "$PKG" 2>&1 || true)"
     echo "$assess"
     grep -q "source=Notarized Developer ID" <<<"$assess" \
         || die "pkg is not assessed as Notarized Developer ID"
 fi
+
+# A notarized release with a submission that was never made is a bug in this
+# script, not a release: stop before anything reaches dist/.
+[ "$NOTARIZE" != 1 ] || { [ "$APP_SUBMISSION" != skipped ] && [ -n "$APP_SUBMISSION" ] \
+    && [ "$PKG_SUBMISSION" != skipped ] && [ -n "$PKG_SUBMISSION" ]; } \
+    || die "internal: a notarized release has a skipped submission (app '$APP_SUBMISSION', pkg '$PKG_SUBMISSION'); no package was written to dist/"
 
 # ── Artifacts ───────────────────────────────────────────────────────────────
 log "write $OUT"
 ( cd "$PUB" && shasum -a 256 "$PKG_NAME" > "$PKG_NAME.sha256" )
 PKG_SHA256="$(cut -d' ' -f1 "$PUB/$PKG_NAME.sha256")"
 HELPERS="$(cd "$APP/Contents/Resources" && ls -d corevideo-* ffmpeg | paste -sd, -)"
+# The minimum macOS the shipped app states (make-macos-pkg.sh already refused
+# one that differs from scripts/macos-min-version.sh).
+MIN_OS="$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$APP/Contents/Info.plist")" \
+    || die "the app has no LSMinimumSystemVersion"
+[ "$MIN_OS" = "$(scripts/macos-min-version.sh)" ] \
+    || die "the app's LSMinimumSystemVersion $MIN_OS is not scripts/macos-min-version.sh"
 python3 -I - "$PUB/manifest.json" <<PY
 import json, sys
 manifest = {
@@ -408,19 +552,22 @@ manifest = {
     "gitSha": "$GIT_SHA",
     "gitDirty": $( [ "$DIRTY" = true ] && echo True || echo False ),
     "signingIdentity": "$SIGN_ID",
-    "notarized": $( [ "$NOTARIZE" = 1 ] && echo True || echo False ),
+    "testRun": $( [ "$TEST_RUN" = 1 ] && echo True || echo False ),
+    "notarized": $( [ "$NOTARIZE" = 1 ] && [ "$TEST_RUN" = 0 ] && echo True || echo False ),
     "notarization": {
         "keychainProfile": "$PROFILE",
         "appSubmissionId": "$APP_SUBMISSION",
         "pkgSubmissionId": "$PKG_SUBMISSION",
-        "stapled": $( [ "$NOTARIZE" = 1 ] && echo True || echo False ),
+        "stapled": $( [ "$NOTARIZE" = 1 ] && [ "$TEST_RUN" = 0 ] && echo True || echo False ),
     },
     "pkg": {"file": "$PKG_NAME", "sha256": "$PKG_SHA256",
             "identifier": "us.iamfatness.corevideopro.pkg",
             "signingIdentity": "$PKG_SIGN_ID",
             "submissionId": "$PKG_SUBMISSION",
-            "notarized": $( [ "$NOTARIZE" = 1 ] && echo True || echo False ),
-            "stapled": $( [ "$NOTARIZE" = 1 ] && echo True || echo False )},
+            "notarized": $( [ "$NOTARIZE" = 1 ] && [ "$TEST_RUN" = 0 ] && echo True || echo False ),
+            "stapled": $( [ "$NOTARIZE" = 1 ] && [ "$TEST_RUN" = 0 ] && echo True || echo False )},
+    "dsyms": {"file": "../private-symbols/$(basename "$OUT")/$DSYM_NAME", "fileIsRelativeToThisManifest": True, "sha256": "$DSYM_SHA256",
+              "uuids": {$DSYM_UUIDS_JSON}},
     "cameraExtension": {"bundleVersion": "$EXT_BUNDLE_VERSION",
                         "sourceHash": "$EXT_SOURCE_HASH",
                         "profileUUID": "$EXT_PROFILE_UUID",
@@ -429,8 +576,9 @@ manifest = {
     "bundledHelpers": "$HELPERS".split(","),
     "zoomSdk": "$(basename "$(dirname "$ZOOM_SDK")")",
     "runtimeRequirements": [
-        "macOS 13+ on Apple Silicon",
+        "macOS $MIN_OS or later on Apple Silicon",
     ],
+    "minimumMacOS": "$MIN_OS",
     "ffmpeg": {"bundled": True, "path": "Contents/Resources/ffmpeg",
                "version": "$FFMPEG_VERSION_LINE", "licence": "$FFMPEG_LICENCE_LINE",
                "sha256": "$FFMPEG_SHIPPED_SHA256",
@@ -455,7 +603,12 @@ if ! mv "$PUB" "$OUT"; then
     exit 1
 fi
 rm -rf "$OLD"
+# The private symbols go beside, not inside, the folder of files to publish.
+mkdir -p "$PRIVATE_SYMBOLS"
+mv -f "$DSYM_ZIP" "$PRIVATE_SYMBOLS/$DSYM_NAME" || die "could not store the dSYM archive in $PRIVATE_SYMBOLS"
 cat "$OUT/manifest.json"
 [ "$NOTARIZE" = "1" ] || echo "NOTE: --skip-notarize build; NOT distributable"
+[ "$TEST_RUN" = 0 ] || echo "==== TEST RUN: fake Apple tools; written to $OUT (not dist/); NOT signed, NOT notarized, NOT a release ===="
 echo "release: $OUT/$PKG_NAME"
+echo "dSYMs stored in $PRIVATE_SYMBOLS/$DSYM_NAME: symbols are NOT for public release; do not upload them with the release assets"
 echo "ffmpeg source assets (upload every file to the same GitHub release): $OUT/ffmpeg-source/"

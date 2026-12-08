@@ -25,7 +25,7 @@ keeping your settings, recordings and downloaded media.
 
 1. Download `CoreVideoPro-<version>-arm64.pkg` and its `.sha256` checksum from
    the releases page. The Mac build runs on Apple Silicon (M-series) Macs with
-   macOS 13 or later; there is no Intel build.
+   macOS 14.2 or later; there is no Intel build.
 2. Double-click the .pkg and follow the installer (it asks for an admin
    password). It places the app in `/Applications` and a copy of the media core
    in `/Library/Application Support/CoreVideo Pro/`, which the virtual camera

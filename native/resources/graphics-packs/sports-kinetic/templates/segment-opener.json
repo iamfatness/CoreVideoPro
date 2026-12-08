@@ -1,0 +1,213 @@
+{
+ "schemaVersion": 1,
+ "templateId": "sports-kinetic-segment-opener",
+ "templateVersion": 1,
+ "name": "Sports: Kinetic segment opener",
+ "family": "title",
+ "canvas": {
+  "width": 1920,
+  "height": 1080
+ },
+ "bounds": {
+  "width": 1200,
+  "height": 280
+ },
+ "brandTokens": [
+  "brand.accent",
+  "brand.onPrimary",
+  "brand.primary"
+ ],
+ "fields": [
+  {
+   "id": "label",
+   "type": "string",
+   "default": "Sports: Kinetic",
+   "bindable": true,
+   "maxLength": 64
+  },
+  {
+   "id": "name",
+   "type": "string",
+   "default": "The opening shot",
+   "bindable": true,
+   "maxLength": 128,
+   "required": true
+  },
+  {
+   "id": "title",
+   "type": "string",
+   "default": "With Avery Morgan",
+   "bindable": true,
+   "maxLength": 128
+  }
+ ],
+ "layers": [
+  {
+   "id": "plate",
+   "type": "rect",
+   "x": 0,
+   "y": 0,
+   "width": 1200,
+   "height": 280,
+   "fill": {
+    "token": "brand.primary"
+   }
+  },
+  {
+   "id": "lane-0",
+   "type": "line",
+   "x": 910,
+   "y": 28,
+   "width": 96,
+   "height": 224,
+   "diagonal": "up",
+   "stroke": {
+    "token": "brand.accent"
+   },
+   "strokeWidth": 4
+  },
+  {
+   "id": "lane-1",
+   "type": "line",
+   "x": 944,
+   "y": 28,
+   "width": 96,
+   "height": 224,
+   "diagonal": "up",
+   "stroke": {
+    "token": "brand.accent"
+   },
+   "strokeWidth": 4
+  },
+  {
+   "id": "lane-2",
+   "type": "line",
+   "x": 978,
+   "y": 28,
+   "width": 96,
+   "height": 224,
+   "diagonal": "up",
+   "stroke": {
+    "token": "brand.accent"
+   },
+   "strokeWidth": 14
+  },
+  {
+   "id": "lane-3",
+   "type": "line",
+   "x": 1012,
+   "y": 28,
+   "width": 96,
+   "height": 224,
+   "diagonal": "up",
+   "stroke": {
+    "token": "brand.accent"
+   },
+   "strokeWidth": 4
+  },
+  {
+   "id": "lane-4",
+   "type": "line",
+   "x": 1046,
+   "y": 28,
+   "width": 96,
+   "height": 224,
+   "diagonal": "up",
+   "stroke": {
+    "token": "brand.accent"
+   },
+   "strokeWidth": 4
+  },
+  {
+   "id": "show",
+   "type": "text",
+   "x": 44,
+   "y": 34,
+   "width": 824,
+   "height": 36,
+   "text": {
+    "field": "label"
+   },
+   "font": "Barlow Condensed",
+   "fontSize": 24,
+   "fontWeight": 700,
+   "lineHeight": 1.2,
+   "color": {
+    "token": "brand.onPrimary"
+   },
+   "align": "left",
+   "maxLines": 1,
+   "overflow": "ellipsis",
+   "textTransform": "uppercase",
+   "letterSpacing": 0.1,
+   "collapseWhenEmpty": true
+  },
+  {
+   "id": "segment",
+   "type": "text",
+   "x": 42,
+   "y": 84,
+   "width": 834,
+   "height": 108,
+   "text": {
+    "field": "name"
+   },
+   "font": "Barlow Condensed",
+   "fontSize": 78,
+   "fontWeight": 700,
+   "lineHeight": 1.1,
+   "color": {
+    "token": "brand.onPrimary"
+   },
+   "align": "left",
+   "maxLines": 1,
+   "overflow": "ellipsis",
+   "minFontSize": 40
+  },
+  {
+   "id": "credit",
+   "type": "text",
+   "x": 46,
+   "y": 208,
+   "width": 822,
+   "height": 40,
+   "text": {
+    "field": "title"
+   },
+   "font": "Barlow Condensed",
+   "fontSize": 28,
+   "fontWeight": 700,
+   "lineHeight": 1.2,
+   "color": {
+    "token": "brand.onPrimary"
+   },
+   "align": "left",
+   "maxLines": 1,
+   "overflow": "ellipsis",
+   "minFontSize": 20,
+   "collapseWhenEmpty": true
+  }
+ ],
+ "animations": {
+  "in": {
+   "type": "fade",
+   "durationMs": 240,
+   "easing": "ease-out"
+  },
+  "out": {
+   "type": "fade",
+   "durationMs": 200,
+   "easing": "ease-in"
+  }
+ },
+ "defaultPlacement": {
+  "anchor": "center",
+  "x": 0,
+  "y": 0,
+  "scale": 1
+ },
+ "metadata": {
+  "pack": "sports-kinetic",
+  "generator": "scripts/graphics/generate-style-packs.py"
+ }
+}

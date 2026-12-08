@@ -98,7 +98,8 @@
                     <Border Grid.Row="0" Grid.Column="1" Style="{StaticResource DiagnosticTile}">
                         <StackPanel Spacing="5">
                             <TextBlock Text="Program" Style="{StaticResource OperatorSectionTitle}" />
-                            <TextBlock Text="{x:Bind ViewModel.Transport.ProgramStatHealthLabel, Mode=OneWay}"
+                            <TextBlock Text="{x:Bind ViewModel.Transport.ProgramStatHealthDetail, Mode=OneWay}"
+                                       TextWrapping="Wrap"
                                        Foreground="{x:Bind ViewModel.Transport.ProgramStatHealthBrush, Mode=OneWay}"
                                        FontWeight="SemiBold" />
                             <TextBlock Text="{x:Bind ViewModel.OutputSessionStatus, Mode=OneWay}"

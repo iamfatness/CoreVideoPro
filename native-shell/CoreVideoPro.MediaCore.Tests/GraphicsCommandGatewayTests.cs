@@ -7,6 +7,20 @@ namespace CoreVideoPro.MediaCore.Tests;
 
 public sealed class GraphicsCommandGatewayTests
 {
+    /// <summary>P3 final review M1: a raw NUL byte in a source file (written for '\0') makes grep and diff tools treat the file as binary
+    /// and hides the line in reviews. No graphics source in the shells or the core carries one.</summary>
+    [Fact]
+    public void GraphicsSourcesCarryNoRawNulByte()
+    {
+        var roots = new[] { "native-shell", "native/src/graphics", "native/tests", "mac-shell/Sources" }.Select(r => Path.Combine(ControlRepoPaths.Root, r)).Where(Directory.Exists);
+        var offenders = roots.SelectMany(root => Directory.EnumerateFiles(root, "*.*", SearchOption.AllDirectories))
+            .Where(path => Path.GetExtension(path) is ".cs" or ".cpp" or ".h" or ".swift" && !path.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}") &&
+                !path.Contains($"{Path.DirectorySeparatorChar}bin{Path.DirectorySeparatorChar}"))
+            .Where(path => Array.IndexOf(File.ReadAllBytes(path), (byte)0) >= 0)
+            .Select(path => Path.GetRelativePath(ControlRepoPaths.Root, path)).ToArray();
+        Assert.True(offenders.Length == 0, "Raw NUL byte in: " + string.Join(", ", offenders));
+    }
+
     [Fact]
     public async Task PublicGraphicsCommandCannotClaimTheSocialReviewClient()
     {
@@ -18,6 +32,43 @@ public sealed class GraphicsCommandGatewayTests
         var refused = await gateway.InvokeAsync("graphics.instance.trigger", forged);
         Assert.False(refused.Accepted);
         Assert.Equal("social-graphics-require-operator-review", refused.Reason);
+    }
+
+    // P1 Task 10 (#1166): graphics.authority.set keeps its id but only selects instances. "legacy" is refused with
+    // the retired reason before anything reaches the core, whether or not a core is running.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AuthoritySetLegacyIsRefusedWithTheRetiredReason(bool running)
+    {
+        var sent = new List<NativeMediaCoreCommand>();
+        var gateway = new GraphicsCommandGateway(() => running, () => new() { Graphics = Observed }, (commands, _) => {
+            sent.Add(commands[0]); return Task.FromResult(Ack(commands[0]));
+        });
+        foreach (var family in new[] { "lower-third", "bug" }) {
+            var refused = await gateway.InvokeAsync("graphics.authority.set", Request($"\"family\":\"{family}\",\"authority\":\"legacy\"", "retire-" + family));
+            Assert.False(refused.Accepted);
+            Assert.Equal(GraphicsCommandGateway.LegacyAuthorityRetired, refused.Reason);
+            Assert.Equal("The legacy lower third was retired in 1.3.", refused.Reason);
+        }
+        Assert.Empty(sent);
+        Assert.False(GraphicsCommandRequest.TryBuild("graphics.authority.set", Request("\"family\":\"lower-third\",\"authority\":\"legacy\""), Observed, out _, out _, out var error));
+        Assert.Equal(GraphicsCommandGateway.LegacyAuthorityRetired, error);
+        if (!running) return;
+        Assert.True((await gateway.InvokeAsync("graphics.authority.set", Request("\"family\":\"lower-third\",\"authority\":\"instances\"", "adopt"))).Accepted);
+        Assert.Equal("graphics-authority-set", Assert.Single(sent).Type);
+    }
+
+    /// <summary>Programme final review I3: the core's capacity code never reaches a reply (UI, Companion, the control API): it is the
+    /// operator words with what to do.</summary>
+    [Fact]
+    public async Task TheCoresCapacityRefusalIsReturnedInOperatorWords()
+    {
+        var gateway = new GraphicsCommandGateway(() => true, () => new() { Graphics = Observed },
+            (commands, _) => Task.FromResult(Ack(commands[0], accepted: false, reason: "instance-capacity")));
+        var refused = await gateway.InvokeAsync("graphics.program.clear", Request("\"channel\":\"all\"", "full"));
+        Assert.False(refused.Accepted);
+        Assert.Equal(GraphicsOperateWords.CapacityFull, refused.Reason);
     }
 
     private sealed class HeldPackageReader : IGraphicsPackageReader
@@ -43,6 +94,20 @@ public sealed class GraphicsCommandGatewayTests
         Assert.Equal("C:/verified-cache", input.GetProperty("packageRoot").GetString());
         Assert.Equal("{\"schemaVersion\":1}", input.GetProperty("manifest").GetString());
     }
+    /// <summary>F.0 fix I1: a template the core lists (summary) whose full row is still being fetched is installed: create is accepted and
+    /// its fields go to the core, which validates them.</summary>
+    [Fact]
+    public void CreateForAnInstalledTemplateWhoseRowIsStillBeingFetchedIsAccepted()
+    {
+        var request = Request("\"templateId\":\"corporate-lower-third\",\"templateVersion\":1,\"scope\":\"global\",\"fields\":{\"name\":\"Guest\",\"role\":\"Host\"}");
+        var filling = Observed with { Templates = [], TemplatesComplete = false,
+            TemplateSummary = [new() { TemplateId = "corporate-lower-third", TemplateVersion = 1, Runtime = "declarative", BuiltIn = true, SummaryOnly = true }] };
+        Assert.True(GraphicsCommandRequest.TryBuild("graphics.instance.create", request, filling, out var command, out _, out var error), error);
+        Assert.Equal("Host", command!.ExtensionData!["graphics"].GetProperty("fields").GetProperty("role").GetString());
+        var gone = filling with { TemplateSummary = [] };
+        Assert.False(GraphicsCommandRequest.TryBuild("graphics.instance.create", request, gone, out _, out _, out _));
+    }
+
     [Fact]
     public void DeclarativeTemplateMustBeAdvertisedAndCannotAcceptIgnoredCompatibilitySliders()
     {
@@ -55,6 +120,107 @@ public sealed class GraphicsCommandGatewayTests
         var patch = advertised with { Instances = [new() { InstanceId = "featured", TemplateId = "corporate-lower-third", Revision = 1 }] };
         Assert.False(GraphicsCommandRequest.TryBuild("graphics.instance.update", Request("\"target\":\"cue\",\"style\":{\"width\":0.7}"), patch, out _, out _, out _));
         Assert.True(GraphicsCommandRequest.TryBuild("graphics.instance.update", Request("\"target\":\"cue\",\"style\":{\"fontFamily\":\"Segoe UI\",\"safeOffsetX\":0.1}"), patch, out _, out _, out _));
+    }
+
+    // P2 Task 10: a row thumbnail has no instance. Its fields are judged against the template the request names, exactly as
+    // graphics.instance.create judges them, and the request needs no instanceId or revision.
+    [Fact]
+    public void TemplateThumbnailValidatesDeclarativeFieldsWithoutAnInstance()
+    {
+        string Thumbnail(string extra) => "{\"schemaVersion\":1,\"requestId\":\"thumb-one\",\"clientId\":\"operator\",\"coreEpoch\":\"test-core\"," +
+            "\"subjectId\":\"row-title\",\"templateId\":\"corporate-lower-third\",\"templateVersion\":1," + extra + "}";
+        var advertised = Observed with { Templates = [new() { TemplateId = "corporate-lower-third", TemplateVersion = 1, Runtime = "declarative",
+            Fields = [new() { Id = "name", Type = "string", MaxLength = 8 }] }] };
+        Assert.True(GraphicsCommandRequest.TryBuild("graphics.template.thumbnail", Thumbnail("\"fields\":{\"name\":\"Guest\"},\"palette\":{\"brand.primary\":\"#112233FF\"}"),
+            advertised, out var command, out _, out _));
+        Assert.Equal("graphics-template-thumbnail", command!.Type);
+        Assert.Equal("row-title", command.ExtensionData!["graphics"].GetProperty("subjectId").GetString());
+        // A field the template does not declare, or a value past its bound, is refused before the core sees it.
+        Assert.False(GraphicsCommandRequest.TryBuild("graphics.template.thumbnail", Thumbnail("\"fields\":{\"ghost\":\"x\"}"), advertised, out _, out _, out _));
+        Assert.False(GraphicsCommandRequest.TryBuild("graphics.template.thumbnail", Thumbnail("\"fields\":{\"name\":\"far too long\"}"), advertised, out _, out _, out _));
+        // Declarative styles carry only the consumed keys, the same rule a create has.
+        Assert.False(GraphicsCommandRequest.TryBuild("graphics.template.thumbnail", Thumbnail("\"style\":{\"width\":0.7}"), advertised, out _, out _, out _));
+        Assert.True(GraphicsCommandRequest.TryBuild("graphics.template.thumbnail", Thumbnail("\"style\":{\"fontFamily\":\"Segoe UI\"}"), advertised, out _, out _, out _));
+    }
+
+    // W5 Task 5.3 (5.2 review): the retain list is bounded at the gateway to the core's 32 subjects.
+    [Fact]
+    public void ThumbnailRetainAcceptsThirtyTwoSubjectsAndRefusesThirtyThree()
+    {
+        string Retain(int count) => "{\"schemaVersion\":1,\"requestId\":\"thumb-retain\",\"clientId\":\"operator\",\"coreEpoch\":\"test-core\",\"retainSubjects\":[" +
+            string.Join(",", Enumerable.Range(0, count).Select(i => "\"row-" + i + "\"")) + "]}";
+        Assert.True(GraphicsCommandRequest.TryBuild("graphics.template.thumbnail", Retain(32), Observed, out _, out _, out _));
+        Assert.False(GraphicsCommandRequest.TryBuild("graphics.template.thumbnail", Retain(33), Observed, out _, out _, out var error));
+        Assert.Equal("invalid-thumbnail-retain", error);
+    }
+
+    // Row thumbnails are cosmetic: an operator command is never refused or delayed by one, and a thumbnail yields to an operator.
+    [Fact]
+    public async Task OperatorCommandIsNotRefusedWhileAThumbnailIsInFlightAndThumbnailsYield()
+    {
+        var advertised = Observed with { Templates = [new() { TemplateId = "corporate-lower-third", TemplateVersion = 1, Runtime = "declarative", Fields = [new() { Id = "name", Type = "string" }] }] };
+        var thumbnailHeld = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously); var operatorHeld = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var thumbnailStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously); var operatorStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var gateway = new GraphicsCommandGateway(() => true, () => new() { Graphics = advertised }, async (commands, _) => {
+            if (commands[0].Type == "graphics-template-thumbnail") { thumbnailStarted.TrySetResult(); await thumbnailHeld.Task; }
+            else { operatorStarted.TrySetResult(); await operatorHeld.Task; }
+            return Ack(commands[0], reason: "ok") with { Graphics = advertised with { LastResult = new() { RequestId = commands[0].ExtensionData!["graphics"].GetProperty("requestId").GetString()!, Accepted = true, Reason = "ok" } } };
+        });
+        string Thumb(string id) => "{\"schemaVersion\":1,\"requestId\":\"" + id + "\",\"clientId\":\"graphics-thumbnails\",\"coreEpoch\":\"test-core\",\"subjectId\":\"row-a\",\"templateId\":\"corporate-lower-third\",\"templateVersion\":1}";
+        var thumbnail = gateway.InvokeAsync("graphics.template.thumbnail", Thumb("thumb-one"));
+        await thumbnailStarted.Task;
+        // A second thumbnail while one is in flight yields (transient), it never queues behind it.
+        Assert.Equal(GraphicsCommandGateway.ThumbnailYielded, (await gateway.InvokeAsync("graphics.template.thumbnail", Thumb("thumb-two"))).Reason);
+        // The operator's Show is admitted at once, not "overloaded".
+        var operatorShow = gateway.InvokeAsync("graphics.instance.trigger", Request("\"action\":\"show\"", "operator-show"));
+        await operatorStarted.Task;
+        Assert.False(operatorShow.IsCompleted);
+        // And while the operator command is in flight a thumbnail is not sent at all.
+        Assert.Equal(GraphicsCommandGateway.ThumbnailYielded, (await gateway.InvokeAsync("graphics.template.thumbnail", Thumb("thumb-three"))).Reason);
+        thumbnailHeld.SetResult(); operatorHeld.SetResult();
+        Assert.True((await operatorShow).Accepted);
+        Assert.True((await thumbnail).Accepted);
+    }
+
+    // Task 12: row thumbnail pixels are fetched on the same cosmetic lane. A fetch yields to an operator command (and to another
+    // thumbnail send), and an operator command is never refused or delayed because a fetch is in flight.
+    [Fact]
+    public async Task ThumbnailFetchSharesTheThumbnailLaneAndYieldsToOperators()
+    {
+        var fetchHeld = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously); var operatorHeld = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var fetchStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously); var operatorStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var fetched = new List<string[]>();
+        var gateway = new GraphicsCommandGateway(() => true, () => new() { Graphics = Observed }, async (commands, _) => {
+            operatorStarted.TrySetResult(); await operatorHeld.Task;
+            return Ack(commands[0], reason: "ok") with { Graphics = Observed with { LastResult = new() { RequestId = commands[0].ExtensionData!["graphics"].GetProperty("requestId").GetString()!, Accepted = true, Reason = "ok" } } };
+        }, fetch: async (keys, _) => {
+            lock (fetched) fetched.Add([.. keys]);
+            fetchStarted.TrySetResult(); await fetchHeld.Task;
+            return new NativeGraphicsThumbnailFetchResult { Accepted = true, Thumbnails = [new() { Key = keys[0], Revision = 3, Width = 160, Height = 90, PngBase64 = "AA==" }] };
+        });
+        var fetch = gateway.FetchThumbnailsAsync(["abc"]);
+        await fetchStarted.Task;
+        // A second fetch while one is in flight yields (transient); it never queues behind it.
+        Assert.Equal(GraphicsCommandGateway.ThumbnailYielded, (await gateway.FetchThumbnailsAsync(["def"])).Reason);
+        // The operator's Show is admitted at once, not "overloaded".
+        var operatorShow = gateway.InvokeAsync("graphics.instance.trigger", Request("\"action\":\"show\"", "operator-show"));
+        await operatorStarted.Task;
+        fetchHeld.SetResult();
+        var first = await fetch;
+        Assert.True(first.Accepted);
+        Assert.Equal(("abc", 3L), (first.Thumbnails[0].Key, first.Thumbnails[0].Revision));
+        // While the operator command is in flight a fetch is not sent at all.
+        Assert.Equal(GraphicsCommandGateway.ThumbnailYielded, (await gateway.FetchThumbnailsAsync(["abc"])).Reason);
+        operatorHeld.SetResult();
+        Assert.True((await operatorShow).Accepted);
+        Assert.Single(fetched);
+        // Bounded before the transport: 1..16 keys.
+        Assert.Equal("invalid-thumbnail-fetch", (await gateway.FetchThumbnailsAsync([])).Reason);
+        Assert.Equal("invalid-thumbnail-fetch", (await gateway.FetchThumbnailsAsync(Enumerable.Range(0, 17).Select(i => "k" + i).ToArray())).Reason);
+        Assert.Single(fetched);
+        // A gateway with no fetch transport says so (the row keeps its placeholder), it never throws.
+        var bare = new GraphicsCommandGateway(() => true, () => new() { Graphics = Observed }, (commands, _) => throw new InvalidOperationException());
+        Assert.Equal("thumbnail-fetch-unavailable", (await bare.FetchThumbnailsAsync(["abc"])).Reason);
     }
 
     [Fact]
@@ -105,11 +271,137 @@ public sealed class GraphicsCommandGatewayTests
         Assert.True(GraphicsCommandRequest.TryBuild("graphics.automation.control",Request(intent+",\"expectedActivationRevision\":5"),Observed,out _,out _,out _));
         Assert.False(GraphicsCommandRequest.TryBuild("graphics.automation.control",Request(intent.Replace("\"mode\":\"automatic\"", "\"mode\":\"rehearsal\"")+",\"expectedActivationRevision\":5"),Observed,out _,out _,out _));
     }
+    [Fact]
+    public void SlotFieldsAreAcceptedOnCreateAndUpdateAndUnknownSlotIsRefused()
+    {
+        var advertised = Observed with { Templates = [new() { TemplateId = "corporate-lower-third", TemplateVersion = 1, Runtime = "declarative",
+            Fields = [new() { Id = "name", Type = "string", MaxLength = 256 }] }] };
+        var create = "\"templateId\":\"corporate-lower-third\",\"templateVersion\":1,\"scope\":\"global\",\"fields\":{\"name\":\"G\"}";
+        Assert.True(GraphicsCommandRequest.TryBuild("graphics.instance.create", Request(create + ",\"slot\":\"lower-third\",\"stack\":false,\"slotGroup\":\"g1\""), advertised, out var command, out _, out _));
+        Assert.Equal("lower-third", command!.ExtensionData!["graphics"].GetProperty("slot").GetString());
+        Assert.True(GraphicsCommandRequest.TryBuild("graphics.instance.update", Request("\"target\":\"cue\",\"slot\":\"full-screen\",\"stack\":true"), advertised, out _, out _, out _));
+        foreach (var action in new[] { "graphics.instance.update", "graphics.instance.create" })
+        {
+            var body = action.EndsWith("create", StringComparison.Ordinal) ? create + "," : "\"target\":\"cue\",";
+            Assert.False(GraphicsCommandRequest.TryBuild(action, Request(body + "\"slot\":\"nowhere\""), advertised, out _, out _, out var error));
+            Assert.Equal("invalid-slot", error);
+            Assert.False(GraphicsCommandRequest.TryBuild(action, Request(body + "\"slot\":7"), advertised, out _, out _, out error));
+            Assert.Equal("invalid-slot", error);
+            Assert.False(GraphicsCommandRequest.TryBuild(action, Request(body + "\"stack\":\"yes\""), advertised, out _, out _, out _));
+        }
+    }
+
+    [Fact]
+    public async Task SlotsConfigureNeedsNoInstanceAndValidatesBothKeys()
+    {
+        var sent = new List<NativeMediaCoreCommand>();
+        var gateway = new GraphicsCommandGateway(() => true, () => new() { Graphics = Observed }, (commands, _) => { sent.Add(commands[0]); return Task.FromResult(Ack(commands[0], reason: "graphics-slots-configured")); });
+        string Bare(string extra, string id) => "{\"schemaVersion\":1,\"requestId\":\"" + id + "\",\"clientId\":\"operator\",\"coreEpoch\":\"test-core\"," + extra + "}";
+        var ok = await gateway.InvokeAsync("graphics.slots.configure", Bare("\"replaceTiming\":\"wait\",\"lowerThirdSuspendsTileNames\":false", "slots-ok"));
+        Assert.True(ok.Accepted); Assert.Equal("graphics-slots-configure", Assert.Single(sent).Type);
+        Assert.False(GraphicsCommandRequest.TryBuild("graphics.slots.configure", Bare("\"replaceTiming\":\"later\",\"lowerThirdSuspendsTileNames\":true", "a"), Observed, out _, out _, out var error));
+        Assert.Equal("invalid-slot-settings", error);
+        Assert.False(GraphicsCommandRequest.TryBuild("graphics.slots.configure", Bare("\"replaceTiming\":\"wait\",\"lowerThirdSuspendsTileNames\":\"no\"", "b"), Observed, out _, out _, out error));
+        Assert.Equal("invalid-slot-settings", error);
+        Assert.False(GraphicsCommandRequest.TryBuild("graphics.slots.configure", Bare("\"replaceTiming\":\"wait\"", "c"), Observed, out _, out _, out _));
+        Assert.False(GraphicsCommandRequest.TryBuild("graphics.slots.configure", Bare("\"lowerThirdSuspendsTileNames\":true", "d"), Observed, out _, out _, out _));
+        Assert.Single(sent);
+    }
+
+    [Fact]
+    public async Task TieFieldsAreAcceptedAndArraysValidated()
+    {
+        var sent = new List<NativeMediaCoreCommand>();
+        var gateway = new GraphicsCommandGateway(() => true, () => new() { Graphics = Observed }, (commands, _) => { sent.Add(commands[0]); return Task.FromResult(Ack(commands[0])); });
+        const string create = "\"templateId\":\"compact-solid\",\"templateVersion\":1,\"fields\":{\"name\":\"A\",\"title\":\"\"},";
+        Assert.True((await gateway.InvokeAsync("graphics.instance.create", Request(create + "\"scope\":\"scene\",\"sceneIds\":[\"a\",\"b\"],\"followScene\":true", "ties-ok"))).Accepted);
+        Assert.True((await gateway.InvokeAsync("graphics.instance.create", Request(create + "\"scope\":\"global\",\"exceptSceneIds\":[\"a\"]", "except-ok"))).Accepted);
+        Assert.True((await gateway.InvokeAsync("graphics.instance.update", Request("\"target\":\"cue\",\"scope\":\"scene\",\"sceneIds\":[\"a\"],\"exceptSceneIds\":[],\"followScene\":true", "upd-ok"))).Accepted);
+        Assert.Equal(3, sent.Count);
+        var seventeen = string.Join(",", Enumerable.Range(0, 17).Select(n => $"\"s{n}\""));
+        foreach (var bad in new[] { $"\"scope\":\"scene\",\"sceneIds\":[{seventeen}]", "\"scope\":\"scene\",\"sceneIds\":[\"a\",\"a\"]", "\"scope\":\"scene\",\"sceneIds\":[\"\"]",
+            "\"scope\":\"scene\",\"sceneIds\":[1]", "\"scope\":\"scene\",\"sceneIds\":\"a\"", "\"scope\":\"global\",\"exceptSceneIds\":[\"a\\u0000\"]",
+            $"\"scope\":\"global\",\"exceptSceneIds\":[\"{new string('x', 257)}\"]", "\"scope\":\"scene\",\"sceneIds\":[\"a\"],\"followScene\":\"yes\"" })
+        {
+            Assert.False(GraphicsCommandRequest.TryBuild("graphics.instance.create", Request(create + bad), Observed, out _, out _, out var error), bad);
+            Assert.Equal("invalid-scope", error);
+        }
+        // The core's scope rules, mirrored: both id forms, none, and global with scenes are refused. A global row may follow scenes
+        // (solo names S12: Tile names follows every scene but its excepted ones).
+        foreach (var bad in new[] { "\"scope\":\"scene\",\"sceneId\":\"a\",\"sceneIds\":[\"b\"]", "\"scope\":\"scene\"", "\"scope\":\"global\",\"sceneIds\":[\"a\"]",
+            "\"scope\":\"global\",\"sceneId\":\"a\"" })
+            Assert.False(GraphicsCommandRequest.TryBuild("graphics.instance.create", Request(create + bad), Observed, out _, out _, out _), bad);
+        Assert.True(GraphicsCommandRequest.TryBuild("graphics.instance.create", Request(create + "\"scope\":\"global\",\"exceptSceneIds\":[\"s\"],\"followScene\":true"), Observed, out _, out _, out var followError), followError);
+        Assert.False(GraphicsCommandRequest.TryBuild("graphics.instance.update", Request("\"target\":\"cue\",\"scope\":\"scene\",\"sceneIds\":[" + seventeen + "]"), Observed, out _, out _, out _));
+        Assert.Equal(3, sent.Count);
+    }
+
+    [Fact]
+    public async Task CutTiesNeedsNoInstance()
+    {
+        var sent = new List<NativeMediaCoreCommand>();
+        var gateway = new GraphicsCommandGateway(() => true, () => new() { Graphics = Observed }, (commands, _) => { sent.Add(commands[0]); return Task.FromResult(Ack(commands[0], reason: "graphics-cut-ties-set")); });
+        string Bare(string extra, string id) => "{\"schemaVersion\":1,\"requestId\":\"" + id + "\",\"clientId\":\"operator\",\"coreEpoch\":\"test-core\"," + extra + "}";
+        var ok = await gateway.InvokeAsync("graphics.cut.ties", Bare("\"sceneId\":\"interview\",\"suppressEntries\":true", "cut-ok"));
+        Assert.True(ok.Accepted); Assert.Equal("graphics-cut-ties", Assert.Single(sent).Type);
+        Assert.True((await gateway.InvokeAsync("graphics.cut.ties", Bare("\"sceneId\":\"\",\"suppressEntries\":false", "cut-clear"))).Accepted);
+        Assert.Contains("graphics.cut.ties", GraphicsCommandRequest.Actions);
+        foreach (var bad in new[] { "\"sceneId\":\"a\"", "\"suppressEntries\":true", "\"sceneId\":\"\",\"suppressEntries\":true", "\"sceneId\":\"a\",\"suppressEntries\":\"yes\"", "\"sceneId\":7,\"suppressEntries\":true" })
+            Assert.False(GraphicsCommandRequest.TryBuild("graphics.cut.ties", Bare(bad, "cut-bad"), Observed, out _, out _, out _), bad);
+        Assert.Equal(2, sent.Count);
+    }
+
+    [Fact]
+    public async Task GroupTriggerNeedsNoInstanceAndValidatesAction()
+    {
+        var sent = new List<NativeMediaCoreCommand>();
+        var gateway = new GraphicsCommandGateway(() => true, () => new() { Graphics = Observed }, (commands, _) => { sent.Add(commands[0]); return Task.FromResult(Ack(commands[0], reason: "graphics-group-triggered")); });
+        string Bare(string extra, string id) => "{\"schemaVersion\":1,\"requestId\":\"" + id + "\",\"clientId\":\"operator\",\"coreEpoch\":\"test-core\"," + extra + "}";
+        foreach (var action in new[] { "show", "hide" })
+            Assert.True((await gateway.InvokeAsync("graphics.group.trigger", Bare("\"slotGroup\":\"tile-names\",\"action\":\"" + action + "\"", "grp-" + action))).Accepted);
+        Assert.All(sent, c => Assert.Equal("graphics-group-trigger", c.Type));
+        Assert.Contains("graphics.group.trigger", GraphicsCommandRequest.Actions);
+        foreach (var bad in new[] { "\"slotGroup\":\"g\"", "\"action\":\"show\"", "\"slotGroup\":\"g\",\"action\":\"clear\"", "\"slotGroup\":\"\",\"action\":\"show\"", "\"slotGroup\":7,\"action\":\"show\"",
+            "\"slotGroup\":\"g\",\"action\":\"show\",\"instanceId\":\"x\"", "\"slotGroup\":\"g\",\"action\":\"show\",\"expectedRevision\":1" })
+            Assert.False(GraphicsCommandRequest.TryBuild("graphics.group.trigger", Bare(bad, "grp-bad"), Observed, out _, out _, out _), bad);
+        Assert.Equal(2, sent.Count);
+        // excludeIds (P4 N3): up to 32 distinct valid instance ids, group trigger only.
+        Assert.True(GraphicsCommandRequest.TryBuild("graphics.group.trigger", Bare("\"slotGroup\":\"g\",\"action\":\"show\",\"excludeIds\":[\"plate-a\",\"plate-b\"]", "grp-ex"), Observed, out _, out _, out _));
+        var thirtyThree = string.Join(",", Enumerable.Range(0, 33).Select(i => "\"p" + i + "\""));
+        foreach (var bad in new[] { "\"excludeIds\":\"plate-a\"", "\"excludeIds\":[\"a\",\"a\"]", "\"excludeIds\":[\"Bad Id\"]", "\"excludeIds\":[1]", "\"excludeIds\":[" + thirtyThree + "]" })
+            Assert.False(GraphicsCommandRequest.TryBuild("graphics.group.trigger", Bare("\"slotGroup\":\"g\",\"action\":\"show\"," + bad, "grp-bad"), Observed, out _, out _, out _), bad);
+        Assert.False(GraphicsCommandRequest.TryBuild("graphics.instance.update", Bare("\"excludeIds\":[\"a\"],\"instanceId\":\"a\",\"expectedRevision\":1,\"target\":\"cue\"", "grp-bad2"), Observed, out _, out _, out _));
+    }
+
+    [Fact]
+    public void TileAndWhileUndrawnTravelOnCreateAndUpdate()
+    {
+        var observed = Observed with { Templates = [new() { TemplateId = "tn", TemplateVersion = 1, Runtime = "declarative", Fields = [new() { Id = "name", Type = "string" }] }] };
+        string Body(string extra) => "{\"schemaVersion\":1,\"requestId\"" + ":\"t1\",\"clientId\":\"operator\",\"coreEpoch\":\"test-core\"," + extra + "}";
+        var tile = "\"tile\":{\"compactTemplateId\":\"tn-c\",\"compactTemplateVersion\":1}";
+        Assert.True(GraphicsCommandRequest.TryBuild("graphics.instance.create", Body("\"instanceId\":\"p1\",\"templateId\":\"tn\",\"templateVersion\":1,\"scope\":\"global\",\"slotGroup\":\"g\"," + tile), observed, out _, out _, out var e1), e1);
+        Assert.True(GraphicsCommandRequest.TryBuild("graphics.instance.update", Body("\"instanceId\":\"featured\",\"expectedRevision\":1,\"target\":\"program\",\"whileUndrawn\":true,\"fields\":{}"), observed, out _, out _, out var e2), e2);
+        Assert.True(GraphicsCommandRequest.TryBuild("graphics.instance.update", Body("\"instanceId\":\"featured\",\"expectedRevision\":1,\"target\":\"cue\"," + tile), observed, out _, out _, out var e3), e3);
+        Assert.False(GraphicsCommandRequest.TryBuild("graphics.instance.update", Body("\"instanceId\":\"featured\",\"expectedRevision\":1,\"target\":\"program\",\"whileUndrawn\":\"yes\""), observed, out _, out _, out _));
+    }
+
     private static NativeGraphicsState Observed => new()
     {
         SchemaVersion = 1, CoreEpoch = "test-core",
         Instances = [new() { InstanceId = "featured", Revision = 1, Fields = new() { Name = "Guest" } }]
     };
+
+    [Fact]
+    public void GroupTriggerAcceptsHoldWithoutExcludeIds()
+    {
+        static string Group(string action, string extra = "") =>
+            "{\"schemaVersion\":1,\"requestId\":\"group-1\",\"clientId\":\"graphics-playout\",\"coreEpoch\":\"test-core\",\"slotGroup\":\"tile-names\",\"action\":\"" + action + "\"" + extra + "}";
+        Assert.True(GraphicsCommandRequest.TryBuild("graphics.group.trigger", Group("hold"), Observed, out _, out _, out var error), error);
+        Assert.False(GraphicsCommandRequest.TryBuild("graphics.group.trigger", Group("hold", ",\"excludeIds\":[\"a\"]"), Observed, out _, out _, out error));
+        Assert.Equal("invalid-group-trigger", error);
+        Assert.False(GraphicsCommandRequest.TryBuild("graphics.group.trigger", Group("toggle"), Observed, out _, out _, out error));
+        Assert.Equal("invalid-group-trigger", error);
+    }
 
     private static string Request(string extra = "", string id = "request-one") =>
         "{\"schemaVersion\":1,\"requestId\":\"" + id + "\",\"clientId\":\"operator\",\"coreEpoch\":\"test-core\"," +

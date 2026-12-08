@@ -294,7 +294,15 @@ struct MultiviewTileRect {
 
 struct CompositorRenderPlan;
 
+// gpuNotReady keeps one name on both platforms (owner Q4) but counts different
+// events. D3D11: a slot whose GPU work or keyed-mutex copy was not ready when
+// delivery or preparation needed it. Metal: a GPU completion that arrived after
+// its slot had already been decided without delivery (the schedule's
+// lateGpuCompletions), whatever that slot's miss reason was.
+enum class ProgramBufferInitializationFailure { None, OutOfMemory, Failed };
+
 struct ProgramBufferDiagnostics {
+  ProgramBufferInitializationFailure initializationFailure = ProgramBufferInitializationFailure::None;
   int requestedFrames = 3;
   int activeFrames = 0;
   int capacity = 0;
@@ -307,6 +315,56 @@ struct ProgramBufferDiagnostics {
   double lastPreparationMs = 0, maxPreparationMs = 0;
   uint64_t generation = 0;
   std::string status = "unsupported";
+  // --- Task 7 (additive; D3D11 leaves every field below at its default) ---
+  // True only when the producer measures the fields below (the Metal Program
+  // buffer). False (D3D11, gated-off Metal) means none of them is published:
+  // absent evidence is never reported as a healthy zero.
+  bool telemetryMeasured = false;
+  // Each missed slot counted once, under one reason (core::ProgramMissReason).
+  uint64_t missNeverProduced = 0, missGpuLate = 0, missCompletionPending = 0, missPreparationLate = 0,
+           missPublicationLate = 0, missNoCapacity = 0, missGenerationChange = 0, missHostSleep = 0,
+           missFailed = 0;
+  // The first / most recent miss: slot and camelCase reason ("gpuLate", ...).
+  // An empty reason means no miss yet. A host-sleep miss may carry slot -1.
+  int64_t firstMissSlot = -1, latestMissSlot = -1;
+  std::string firstMissReason, latestMissReason;
+  // True only when a real-time scheduling policy was applied to the delivery thread.
+  bool realtimePolicyApplied = false;
+  uint64_t slotBytes = 0;  // width x height x 4 x slot count of the current generation
+  // Delivery-thread wake lateness. Published only when wakeLatenessMeasured.
+  bool wakeLatenessMeasured = false;
+  double wakeLatenessP99Ms = 0, wakeLatenessMaxMs = 0;
+  // --- macOS Stage 2 Task 3 (additive; D3D11 leaves both at 0 and nothing
+  // publishes them yet: Task 7 does, only when telemetryMeasured) ---
+  // Display exports (delivered slot -> the shell's Program monitor surface)
+  // that completed, and that failed or timed out.
+  uint64_t displayExported = 0, displayExportFailures = 0;
+  // --- macOS Stage 2 review round 1 (R-B5; additive; D3D11 leaves every field
+  // below at its default and nothing publishes them unless telemetryMeasured) ---
+  // displayBusy split: a Deliver that found the export busy, and one that found
+  // a monitor read still in flight on the PGM cell's slot (the lease moved anyway).
+  uint64_t displayExportBusy = 0, monitorReadBusy = 0;
+  // Display copies still running when the export's 2 s wait ran out (the lease
+  // stays held until the copy completes).
+  uint64_t displayExportTimeouts = 0;
+  // Lease releases of a lease that was not held (must stay 0).
+  uint64_t leaseOverReleases = 0;
+  // Monitor passes skipped because that kind's in-flight slot was busy.
+  uint64_t monitorPassesSkippedMultiview = 0, monitorPassesSkippedPreview = 0, monitorPassesSkippedSheet = 0;
+  // Blocking GPU waits on the render thread (waitUntilCompleted and blocking
+  // in-flight waits). Must stay 0 while buffered.
+  uint64_t renderThreadGpuWaits = 0;
+  // Fallback (program_) passes skipped because no in-flight slot was free, by
+  // why the render was not buffered: untimed, refused by the schedule, or a
+  // resize in progress. The slot they would have produced is a miss with its own reason.
+  uint64_t renderPassesSkippedNoInflightUntimed = 0, renderPassesSkippedNoInflightRefused = 0,
+           renderPassesSkippedNoInflightGenerationChange = 0;
+  // Source uploads that took the transient scratch-texture fallback.
+  uint64_t scratchUploads = 0;
+  // Age of the multiview PGM cell's picture when it was last drawn (buffer
+  // clock). Published only when pgmCellAgeMeasured (a pass drew a picture).
+  bool pgmCellAgeMeasured = false;
+  double pgmCellAgeMs = 0;
 };
 
 struct ProgramSourceAdmission {
@@ -406,6 +464,10 @@ struct ProgramFrame {
   // Dedicated GPU keyed-mutex DXGI shared texture for hardware H.264 encode.
   // Separate from sharedTexture so sender encode does not contend with WinUI frame
   // consumption while the sender runs at encoder cadence.
+  // macOS (Phase 4 O4b): instead an in-process IOSurface from the Metal
+  // compositor's three-slot encoder ring (iosurfaceId set, sharedHandleHex
+  // empty); publishedFrameNumber is stored when the blit into that slot
+  // COMPLETES on the GPU, so the encoder never reads a half-written slot.
   ProgramFrameSharedTexture encoderSharedTexture;
   std::vector<ParticipantSharedTexture> participantSharedTextures;
   // Core-composited multiview grid: one keyed-mutex DXGI shared texture holding
@@ -433,12 +495,25 @@ struct ProgramFrame {
   int64_t deliveredAt100ns = 0;
   int64_t productionSlot = -1;
   int64_t productionAnchorNs = 0;
+  // The Program clock SLOT this frame was composed for, 1-based on the render
+  // loop's fixed 60 Hz grid. Unlike frameNumber (which counts renders) it keeps
+  // the slots a late render loop skipped, so a stream timestamp made from it
+  // stays on the audio clock. Set by the Metal compositor; 0 = not provided
+  // (D3D11, whose Program buffer accounts skipped slots with ProgramSlotClock).
+  int64_t programTick = 0;
   // Retain GPU resources and attribution for this exact buffered frame.
   std::shared_ptr<const void> gpuOwner;
   std::shared_ptr<const CompositorRenderPlan> renderPlanEvidence;
   bool cpuSourceReadyOnly = false;
   std::vector<ProgramSourceAdmission> sourceAdmissions;
+  // Empty for compositions that must use the recorded Program picture in an edit.
+  std::string recordingIsoSourceId;
 };
+
+// The tick a stream timestamps this frame with (see ProgramFrame::programTick).
+[[nodiscard]] inline int64_t programClockTick(const ProgramFrame& frame) {
+  return frame.programTick > 0 ? frame.programTick : frame.frameNumber;
+}
 
 struct CompositorLayerRect {
   float x = 0.f;
@@ -556,6 +631,8 @@ struct TilesDecoration {
   std::string glowColor = "#FFFFFF";
 };
 
+enum class RehearsalNameRole : uint8_t { None, TileName, SoloName, LowerThird };
+
 struct CompositorRenderPlanLayer {
   std::string layerId;
   std::string kind;
@@ -608,6 +685,11 @@ struct CompositorRenderPlanLayer {
   // deliberately sourceless.
   bool hasFillColor = false;
   std::string fillColor = "#808080";
+  // Program's Fade to black (core::ProgramBlackout::append). It is drawn over
+  // EVERY other layer, graphics and captions included, at any opacity:
+  // sortCompositorRenderPlan ranks it above every semantic depth. Recognised
+  // by this flag, never by its layer id, which the multiview PGM cell remaps.
+  bool programBlackout = false;
   // bus health on air (#535 slice 4a): filled by MediaCore at plan build;
   // compositors resolve slate/black/frame from these, never from the id.
   std::string sourceHealth;
@@ -620,9 +702,11 @@ struct CompositorRenderPlanLayer {
   std::string graphicsInstanceId;
   uint64_t graphicsRevision = 0;
   bool graphicsAwaitingEntrance = false;
+  RehearsalNameRole rehearsalNameRole = RehearsalNameRole::None;
   std::shared_ptr<const graphics::GraphicsPreparedResource> graphicsPreparedResource;
   std::string graphicsBoundParticipantId;
   uint64_t graphicsBoundSourceGeneration = 0;
+  std::string graphicsTileLayerId; // P4: the tile layer a plate rides
 };
 
 struct CompositorRenderPlan {
@@ -656,6 +740,11 @@ struct CompositorRenderPlan {
   // __APPLE__ + COREVIDEO_WITH_MAC_VIRTUALCAM; every other compositor ignores it,
   // so it is inert on Windows.
   bool vcamNv12Tap = false;
+  // Phase 4 O4b: export the dedicated encoder texture (Metal: an IOSurface
+  // ring blitted after every Program pass) for the GPU-direct stream encoder.
+  // MediaCore sets it only while an rtmp/srt/hls destination is in the output
+  // set. The D3D11 compositor ignores it (it exports on fullProgramReadback).
+  bool encoderTextureExport = false;
   // When true, the GPU compositor ALSO composites the native graphics
   // instances on this plan (layers with a graphicsInstanceId) into their own
   // transparent BGRA target and publishes it, straight-alpha, through
@@ -663,6 +752,13 @@ struct CompositorRenderPlan {
   // Set by MediaCore only while the "ndi-graphics" destination is active; the
   // Program target is untouched either way.
   bool graphicsKeyReadback = false;
+  // Studio key preview (graphics 1.3.0): while the shell holds the lease
+  // (set-graphics-key-preview-demand, at most 3 s past its last renewal), the
+  // GPU compositor also publishes a 480x270 picture of what the key carries
+  // through ICompositor::graphicsKeyPreviewTexture, at most every second
+  // Program frame. With it off, the preview target and exporter are retired
+  // on the next tick. Program's target and pass are untouched either way.
+  bool graphicsKeyPreview = false;
 };
 
 // Per-ISO-writer health (ISO-1). One node per selected ISO source, surfaced in
@@ -1001,6 +1097,14 @@ struct OutputSender {
   double stoppedAtMs = 0;
   int64_t lastFrameNumber = 0;
   int64_t framesSent = 0;
+  // Program frames the wall-clock video pacer (RtmpVideoFramePacer) refused in
+  // this run. Counted only while the wall pacer paces (chooseStreamVideoPacing
+  // == WallClock); on the Program tick grid it stays 0, since that grid's
+  // refusals are repeated ticks or intended decimation, not lost pictures.
+  // Diagnostic only: below the Program rate it includes intended decimation;
+  // at the Program rate every count is a frame that never reached the
+  // encoder. Reset wherever framesSent is.
+  int64_t framesPacerRejected = 0;
   int retryCount = 0;
   // Set ONLY by an adapter that measured it (#519). The RTMP/SRT FFmpeg path
   // and NDI measure no transport latency, so they leave it unset and the
@@ -1040,6 +1144,19 @@ struct OutputSender {
     int64_t videoSlotShifts = 0;       // times the grid moved (render stalls) this process
   };
   std::optional<StreamClock> streamClock;
+  // Phase 4 O4e: the encode path the LAST start actually took (not the one it
+  // wanted: an encoder that failed to start reads cpu-fallback with its reason).
+  // Null until a start decided it. Additive on every platform.
+  struct EncodePath {
+    std::string path;    // gpu-direct | cpu-fallback
+    std::string reason;  // GpuEncodePathPolicy / chooseStreamEncodePath reason
+    std::string codec;   // the codec sent: h264 | hevc | av1
+  };
+  std::optional<EncodePath> encodePath;
+  // C15 Task 8 (IO-24): an https HLS sender's last start, "verified" when the
+  // origin's certificate is checked (HlsTlsPolicy.h), else "unverified". Empty
+  // for every other sender: the snapshot then omits the field.
+  std::string tlsVerification;
   int64_t audioFramesSent = 0;
   int64_t audioBytesSent = 0;
   uint64_t droppedAudioPackets = 0;  // destination-local AAC queue shed
@@ -1254,6 +1371,14 @@ struct CompositorSourceTexStats {
   uint64_t textureCreates = 0;  // per-source GPU texture set (re)creations
   uint64_t scratchUploads = 0;  // legacy shared-scratch uploads (frames with no stable source id)
   uint64_t zeroCopyBinds = 0;   // native GPU images wrapped as a texture with NO upload (Metal IOSurface, N4)
+  // Task 9 instrumentation (Metal only). D3D11 leaves passTimingsReported false
+  // and the `[render] stages` line prints none of these, so it is unchanged.
+  bool passTimingsReported = false;
+  std::array<uint64_t, 4> uploadsByPass{};  // cachedUploads split: program, multiview, preview, source sheet
+  uint64_t gpuProgramNs = 0;          // sum of GPUEndTime - GPUStartTime, Program command buffers
+  uint64_t gpuProgramBuffers = 0;     // Program command buffers measured
+  uint64_t gpuMultiviewNs = 0;        // the same for multiview command buffers
+  uint64_t gpuMultiviewBuffers = 0;
 };
 
 // One immutable monitor job. Geometry/tally and pixels travel together; a late
@@ -1274,7 +1399,12 @@ struct GradePreviewDemand {
   std::optional<CompositorOverlayContent> lowerThirdPreview;
   std::string lowerThirdPreviewSignature;
   std::string playMode;
+  // Template-time elapsed: wall time since Play times playSpeed (animations.speed).
   double playElapsedMs = 0;
+  double playSpeed = 1;
+  // Present only on the private graphics monitor. The row's exact live instance IDs
+  // are replaced by the draft in the monitor copy of the Preview scene.
+  std::optional<std::vector<std::string>> rehearsalReplace;
 };
 struct GradePreviewSurface {
   GradePreviewDemand demand;
@@ -1282,6 +1412,9 @@ struct GradePreviewSurface {
   int64_t sourceFrameId = 0, captureTimestamp100ns = 0;
   ParticipantSharedTexture texture;
   std::string status = "unavailable", reason;
+  // Authored canvas diagnostics: the private compile and the overlay raster
+  // preparation (layout + raster + upload) behind this revision's texture.
+  double compileMs = 0, rasterMs = 0;
   struct Scopes {
     ParticipantSharedTexture texture;
     uint64_t sourceEpoch = 0;
@@ -1383,7 +1516,14 @@ struct MonitorRenderResult {
   std::vector<MultiviewTileRect> tiles;
   std::vector<ParticipantSharedTexture> sources;
   std::vector<GradePreviewSurface> gradePreviews;
+  // Cumulative private grade/rehearsal worker source texture allocations and uploads.
+  uint64_t sourceTextureCreates = 0, sourceTextureUploads = 0;
   double workMs = 0;
+  // An authored preview in this result is still preparing on an asynchronous
+  // owner (private template compile, overlay raster, decoupled export). The
+  // worker re-runs the same request shortly instead of waiting for the next
+  // submission (perf/designer-live-preview). Bounded by the worker.
+  bool retrySoon = false;
   uint64_t readyInputs = 0, heldInputs = 0, unavailableInputs = 0;
   uint64_t retainedInputs = 0, retainedInputBytes = 0, retentionRefusals = 0;
   std::vector<MonitorInputObservation> inputs;
@@ -1435,9 +1575,21 @@ class ICompositor {
   // Allocate startup resources before the render clock starts. No frames or
   // delivery timestamps may be produced by this call. Resize stays on render.
   virtual void prepareProgramBuffer(int /*width*/, int /*height*/) {}
+  // Build the GPU pipeline (device, shader compile, pipeline states) ahead of
+  // the first render. Called ONCE by the render thread before its clock starts
+  // and OUTSIDE coreMutex, so a cold shader compile never becomes a lock hold
+  // every command waits behind. Produces no frame. render() must still work
+  // (building lazily) when this was never called. Default: nothing to warm.
+  virtual void warmUp() {}
   virtual void setProgramProductionTiming(int64_t /*slot*/, int64_t /*anchorNs*/) {}
   virtual void beginMonitorTick(bool /*multiviewActive*/) {}
+  // An isolated Preview can fence queued work even when the next pass is shed or absent.
+  virtual void beginPreviewTick(bool /*active*/, uint64_t /*sceneRevision*/) {}
   [[nodiscard]] virtual int programBufferFrames() const { return 0; }
+  // True when render() stamps ProgramFrame::programTick (strictly increasing per composite):
+  // the core then publishes it as `compositedProgramTick`. Metal only; D3D11 accounts skipped
+  // slots with ProgramSlotClock instead and keeps its snapshot shape.
+  [[nodiscard]] virtual bool providesProgramTick() const { return false; }
   virtual bool latestDeliveredProgramFrame(ProgramFrame& /*out*/) const { return false; }
   virtual bool takeDeliveredProgramFrame(ProgramFrame& /*out*/, int /*timeoutMs*/) { return false; }
   [[nodiscard]] virtual ProgramBufferDiagnostics programBufferDiagnostics() const { return {}; }
@@ -1481,6 +1633,28 @@ class ICompositor {
   // Is the key's GPU target / reader rig currently alive? Test and diagnostics
   // seam: it must read false once a plan stops asking for the key.
   [[nodiscard]] virtual bool graphicsKeyActive() const { return false; }
+  // Studio key preview (plan flag graphicsKeyPreview). Only the D3D11 adapter
+  // produces it; MediaCore reports state "unsupported" everywhere else.
+  [[nodiscard]] virtual bool supportsGraphicsKeyPreview() const { return false; }
+  // The preview's shell-facing shared texture once its deferred exporter is
+  // ready and has published a frame; empty otherwise. `epoch` names the
+  // exporter generation (a new exporter is a new handle). Render thread only.
+  [[nodiscard]] virtual ProgramFrameSharedTexture graphicsKeyPreviewTexture(uint64_t& epoch) const {
+    epoch = 0;
+    return {};
+  }
+  // Test and diagnostics seam: what the preview currently holds and has done.
+  struct GraphicsKeyPreviewObservation {
+    bool targetAllocated = false;     // the 480x270 preview target
+    bool exporterAllocated = false;   // its D3DDecoupledExport
+    bool exporterReady = false;
+    bool exporterCreatedOffCallerThread = false;  // Creation::Deferred, measured
+    uint64_t draws = 0;               // passes that drew graphics
+    uint64_t clears = 0;              // passes that cleared to transparent
+    uint64_t exports = 0;             // frames handed to the exporter
+    uint64_t allocations = 0;         // preview targets created
+  };
+  [[nodiscard]] virtual GraphicsKeyPreviewObservation graphicsKeyPreviewObservation() const { return {}; }
   // Composites the multiview grid into a second keyed-mutex DXGI shared texture
   // (the whole grid in one texture, the OBS/broadcast-multiviewer model) and
   // returns its handle/dimensions. Defaulted to an empty texture so the
@@ -1494,7 +1668,7 @@ class ICompositor {
   // (its own render target, mirroring renderMultiview) and returns its handle/
   // dimensions. Defaulted to an empty texture so the software/stub compositor
   // stays valid; only the GPU adapter implements it.
-  // Sources Phase 2 (S6): the source sheet, a fixed 5x2 grid where cell N is Show Input
+  // Sources Phase 2 (S6): the source sheet, a fixed 4x4 grid where cell N is Show Input
   // slot N+1, rendered only while the Sources tab holds the demand lease. Default: no
   // texture (a compositor without it leaves the rows on their placeholder).
   virtual ProgramFrameSharedTexture renderSourceSheet(const CompositorRenderPlan& /*renderPlan*/,
@@ -1626,6 +1800,10 @@ class ICompositor {
   // destination queue pressure. Defaulted false so Metal/stub read as not
   // exporting, which is the honest answer for a compositor that never does.
   [[nodiscard]] virtual bool encoderExporting() const { return false; }
+  // Phase 4 O4e: does this compositor produce ProgramFrame::encoderSharedTexture
+  // at all (D3D11: a keyed-mutex texture; Metal: the IOSurface ring)? Feeds the
+  // gpu-direct-stream-encode capability. Stub/software compositors: false.
+  [[nodiscard]] virtual bool supportsEncoderTextureExport() const { return false; }
 };
 
 // One clip, for the one decoder MediaTransports owns per source. Play, pause,
@@ -2137,6 +2315,10 @@ std::unique_ptr<IOutputSender> createSrtOutputSender();
 std::unique_ptr<IOutputSender> createFfmpegSrtOutputSender();
 std::unique_ptr<IOutputSender> createHlsOutputSender();
 std::unique_ptr<IOutputSender> createNdiOutputSender();
+// Test seam: the Program NDI sender probing exactly `candidates` instead of the
+// platform search list, so a test can model a machine with no NDI install.
+// nullptr when NDI output is not built. Nothing outside native/tests calls it.
+std::unique_ptr<IOutputSender> createNdiOutputSenderWithCandidatesForTest(std::vector<std::string> candidates);
 // The NDI graphics-key sender: destination "ndi-graphics", a second libNDI
 // source carrying ProgramFrame::graphicsKeyBgraShared as BGRA with straight
 // alpha (fill+key in one stream) and no audio. Same runtime probe and build

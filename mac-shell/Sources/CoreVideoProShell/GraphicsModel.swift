@@ -25,10 +25,19 @@ final class GraphicsModel: ObservableObject {
     /// True while a core process is up (set by AppModel from BridgeStatus).
     var coreRunning: () -> Bool
     /// The show document (playlist rows, template pins; everything else verbatim).
-    @Published var document = GraphicsDocument()
+    @Published var document = GraphicsDocument() {
+        // A different show stops social review (Windows OnLibraryChanged).
+        didSet { if document.showId != oldValue.showId, let review = socialReviewIfCreated {
+            let next = document.showId
+            Task { @MainActor in await review.showChanged(to: next) }
+        } }
+    }
     @Published var documentReadOnly = false
     @Published var documentStatus = ""
     @Published var documentLoaded = false
+    /// Operate's selection, as Windows `_selectedKey`: "", a row id, or "rowId|sourceId" for a
+    /// Guest or names-list line (GraphicsPlayoutControl.Select).
+    @Published var selectedKey = ""
     /// Set by every accepted lower-third Hide, cleared by every accepted Show
     /// (spec 5.5). Nothing reads it while Auto is retired on Mac.
     @Published var lowerThirdAutomationSuppressed = false
@@ -37,11 +46,53 @@ final class GraphicsModel: ObservableObject {
     let documentStore: GraphicsDocumentStore
     let documentQueue = DispatchQueue(label: "us.iamfatness.corevideopro.graphics-document")
     var saveTask: Task<Void, Never>?
+    /// True while the document in memory may differ from the file (an edit not yet written,
+    /// or a write that failed).
+    var documentDirty = false
+    var documentEdits = 0
+    /// The show's scene ids (AppModel supplies them; a layout must name one of them or none).
+    var sceneIds: () -> [String] = { [] }
+    /// Shot Layouts (Task 14), wired by AppModel: select a scene to Preview (false = not in this show),
+    /// the core's Preview scene id from the latest snapshot, the Program subject's canonical source id,
+    /// the Windows CaptureLayoutPreviewStamp, and the canonical source ids a scene routes, in order.
+    var selectPreviewScene: (String) -> Bool = { _ in false }
+    var corePreviewSceneId: () -> String? = { nil }
+    var programSubjectSourceId: () -> String? = { nil }
+    var layoutPreviewStamp: () -> String = { "" }
+    var sceneSourceIds: (String) -> [String] = { _ in [] }
+    /// Task 16: the Mac scene list (id, name), whether a guarded Take awaits its receipt, and the
+    /// ordinary Take for "Cue and Take" (nil = taken, else the refusal).
+    var sceneNames: () -> [(id: String, name: String)] = { [] }
+    var guardedTakePending: () -> Bool = { false }
+    var previewSceneIdProvider: () -> String = { "" }
+    var takeGeneration: () -> UInt64 = { 0 }
+    var takeForLayout: () async -> String? = { "Take is unavailable." }
+    /// The layout the band shows as selected (Windows _selectedLayoutId).
+    @Published var selectedLayoutId = ""
+    @Published private(set) var layoutProgress: GraphicsLayoutProgress?
+    @Published private(set) var layoutPreparing = false
+    @Published private(set) var preparedLayout: GraphicsPreparedLayout?
+    /// Six hex digits for a new design template id (tests inject a fixed value).
+    var designHex6: () -> String = GraphicsDesignIds.randomHex6
+    /// The document write (tests replace it to make a save fail on demand).
+    var writeDocument: @Sendable (GraphicsDocumentStore, GraphicsDocument) throws -> Void = { try $0.save($1) }
     /// Debounce for playlist saves (tests set 0).
     var saveDelayNs: UInt64 = 300_000_000
 
     private(set) var gateway: GraphicsGateway!
     private(set) var playout: GraphicsPlayout!
+    /// The private social review queue and its sole path to air (gateway.invokeSocial).
+    private(set) var social: SocialPlayout!
+    private var socialReviewIfCreated: SocialReviewModel?
+    /// The Social review sheet's model (created on first use).
+    var socialReview: SocialReviewModel {
+        if let existing = socialReviewIfCreated { return existing }
+        let made = SocialReviewModel(playout: social, showId: document.showId)
+        socialReviewIfCreated = made
+        return made
+    }
+    /// Created only if the operator ever opened social review.
+    var socialReviewIfStarted: SocialReviewModel? { socialReviewIfCreated }
     private var lastNode: NSDictionary?
 
     init(coreRunning: @escaping () -> Bool, send: @escaping (JSONObject) async throws -> JSONObject,
@@ -54,11 +105,18 @@ final class GraphicsModel: ObservableObject {
             guard let self else { return .refused(GraphicsCommandRequest.unavailable) }
             return await self.gateway.invoke(action, body)
         }, observe: { [weak self] in self?.state })
+        social = SocialPlayout(gateway: gateway)
         playout.onChange = { [weak self] in self?.playoutChanged() }
         // A command's own reply carries the freshest snapshot: observe it at once.
         gateway.onSnapshot = { [weak self] in self?.observe(snapshot: $0) }
         playout.rows = { [weak self] in self?.document.playlist ?? [] }
         playout.pins = { [weak self] in self?.document.templates ?? [] }
+        playout.references = { [weak self] in self?.document.referencedTemplates ?? [] }
+        playout.document = { [weak self] in self?.document ?? GraphicsDocument() }
+        playout.saveDocument = { [weak self] next in
+            guard let self else { return "The graphics show is unavailable." }
+            return await self.applyAndSave(next)   // nil = saved (not "?? fallback": nil is success here)
+        }
     }
 
     var available: Bool { gateway.available }
@@ -170,5 +228,8 @@ final class GraphicsModel: ObservableObject {
 
     private func playoutChanged() {
         if busy != playout.busy { busy = playout.busy }
+        if layoutProgress != playout.layoutProgress { layoutProgress = playout.layoutProgress }
+        if layoutPreparing != playout.layoutPreparing { layoutPreparing = playout.layoutPreparing }
+        if preparedLayout != playout.preparedLayout { preparedLayout = playout.preparedLayout }
     }
 }

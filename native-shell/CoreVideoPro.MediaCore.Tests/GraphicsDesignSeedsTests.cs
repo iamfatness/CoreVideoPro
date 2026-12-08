@@ -36,6 +36,18 @@ public sealed class GraphicsDesignSeedsTests
     }
 
     [Fact]
+    public void OneThirdFrameReshapesWithoutScalingText()
+    {
+        var seed = GraphicsDesignSeeds.Manifest("title", "design-frame-a1b2c3", 1, "Frame");
+        var scratch = new CoreVideoPro.MediaCore.Models.NativeGraphicsScratch(seed.ToJsonString(), "seed");
+        var resized = GraphicsTemplateEditor.ResizeToCanvas(scratch, .8, 1d / 3);
+        Assert.Equal((1536d, 360d), GraphicsTemplateEditor.GraphicSize(resized)!.Value);
+        var before = seed["layers"]!.AsArray().Where(l => (string?)l!["type"] == "text").Select(l => (double)l!["fontSize"]!);
+        var after = JsonNode.Parse(resized.Manifest)!["layers"]!.AsArray().Where(l => (string?)l!["type"] == "text").Select(l => (double)l!["fontSize"]!);
+        Assert.Equal(before.ToArray(), after.ToArray());
+    }
+
+    [Fact]
     public void UnknownKindThrows() =>
         Assert.Throws<ArgumentException>(() => GraphicsDesignSeeds.Manifest("poster", "design-x-000000", 1, "X"));
 }

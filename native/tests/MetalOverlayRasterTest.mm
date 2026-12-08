@@ -331,20 +331,14 @@ TEST(MetalOverlayRaster, ATileIsPreparedPerPixelSize) {
   EXPECT_EQ(raster.cacheCounters().completed, 2u);
 }
 
+// The metadata-bound and dimension cases moved to OverlayRasterContractCases.h
+// (OverlayRasterContract.MetadataBound / .Dimensions), shared with Windows.
 TEST(MetalOverlayRaster, AdmissionRulesMatchWindowsWording) {
   DEVICE_OR_SKIP(device);
   CoreTextOverlayRaster raster;
-  auto huge = lowerThird(std::string(70000, 'x'), "");
-  raster.beginFrame();
-  EXPECT_EQ(raster.rasterOverlayTexture(device, huge, {0, 0, 1, 1}, 100, 100), nil);
-  EXPECT_STREQ(raster.preparationState(), "failed");
-  EXPECT_EQ(raster.lastWarning(), "Graphics content exceeds preparation metadata budget.");
-  EXPECT_TRUE(raster.failedThisFrame());
-
   raster.beginFrame();
   EXPECT_EQ(raster.rasterOverlayTexture(device, lowerThird("A", ""), {0, 0, 1, 1}, 5000, 100), nil);
-  EXPECT_STREQ(raster.preparationState(), "failed");
-  EXPECT_EQ(raster.lastWarning(), "Invalid graphics raster dimensions.");
+  EXPECT_TRUE(raster.failedThisFrame());
 
   raster.beginFrame();
   EXPECT_FALSE(raster.failedThisFrame()) << "beginFrame clears the sticky per-frame flags";
@@ -441,6 +435,22 @@ CompositorOverlayContent templated(const std::string& layers, std::string* loadE
     content.hasGraphicsContentHash = true;
   }
   return content;
+}
+
+TEST(MetalOverlayRaster, TemplateTextPreservesBrushAlpha) {
+  DEVICE_OR_SKIP(device);
+  CoreTextOverlayRaster raster;
+  const auto content = templated(R"([{"id":"t","type":"text","x":10,"y":10,"width":300,"height":60,
+      "text":"Alpha","font":"Arial","fontSize":40,"fontWeight":700,"color":"#FFFFFF80"}])");
+  ASSERT_TRUE(content.graphicsTemplate->definition);
+  const auto prepared = waitPrepared(raster, device, content, 320, 180, true);
+  ASSERT_EQ(prepared.state, "ready") << prepared.warning;
+  const auto pixels = readBack(prepared.texture);
+  int maxAlpha = 0;
+  for (int y = 0; y < 180; ++y)
+    for (int x = 0; x < 320; ++x)
+      maxAlpha = std::max(maxAlpha, pixels.alpha(x, y));
+  EXPECT_EQ(maxAlpha, 128) << "a fully covered glyph pixel keeps the brush's declared alpha";
 }
 
 TEST(MetalOverlayRaster, TemplateShapesDrawCoverageAndInsetStrokes) {

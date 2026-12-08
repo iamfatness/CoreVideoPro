@@ -15,10 +15,11 @@ struct Harness {
     bool failSubscribe=false, workerCallbacks=false, startupCallbacks=true;
     std::function<void()> duringUnsubscribe;
 } h;
-void notify(ZOOMSDK::IZoomSDKRendererDelegate *delegate) {
-    auto callback=[delegate] {
+void notify(ZOOMSDK::IZoomSDKRendererDelegate *delegate, char luma = 0) {
+    auto callback=[delegate, luma] {
         delegate->onRawDataStatusChanged(ZOOMSDK::IZoomSDKRendererDelegate::RawData_Off);
         YUVRawDataI420 frame;
+        frame.pixels[0] = luma;
         delegate->onRawDataFrameReceived(&frame);
         ++h.callbacks;
     };
@@ -32,7 +33,7 @@ public:
         if(h.startupCallbacks)notify(delegate); return ZOOMSDK::SDKERR_SUCCESS;
     }
     ZOOMSDK::SDKError subscribe(unsigned,ZOOMSDK::ZoomSDKRawDataType) override {
-        ++h.subscribed; if(h.startupCallbacks)notify(delegate);
+        ++h.subscribed; if(h.startupCallbacks)notify(delegate, 93);
         return h.failSubscribe ? ZOOMSDK::SDKERR_FAILED : ZOOMSDK::SDKERR_SUCCESS;
     }
     ZOOMSDK::SDKError unSubscribe() override {
@@ -171,6 +172,28 @@ TEST(RendererCallbackGate, SdkExceptionRestoresStateLockAndCallbackAdmission) {
     EXPECT_TRUE(lock.owns_lock());EXPECT_FALSE(gate.suspended());
 }
 
+TEST(EngineShareLifecycle, OnlyFrameDeliveredInsideSubscribeSurvivesOnEitherCallbackThread) {
+    for (bool worker : {false, true}) {
+        h = {};
+        h.startupCallbacks = true;
+        h.workerCallbacks = worker;
+        Controller controller;
+        EngineShare share;
+        start(share, controller);
+        ShmRegion reader;
+        const bool opened = shm_region_open_read(reader, EngineIpc::shm_prefix() + "share-lifecycle-regression",
+                                                 sizeof(ShmFrameHeader) + 6);
+        EXPECT_TRUE(opened);
+        if (opened) {
+            const auto* header = static_cast<const ShmFrameHeader*>(reader.ptr);
+            EXPECT_TRUE(header->sequence > 0 && (header->sequence & 1u) == 0);
+            EXPECT_EQ(*(static_cast<const uint8_t*>(reader.ptr) + sizeof(ShmFrameHeader)), 93u);
+            EXPECT_EQ(header->width, 2u);
+            shm_region_destroy(reader);
+        }
+    }
+}
+
 TEST(EngineShareLifecycle, FramesResumeWithTargetsIntactAfterRendererRestart) {
     h={};Controller controller;EngineShare share;start(share,controller);
     share.set_raw_media_active(false);share.set_raw_media_active(true);
@@ -194,4 +217,38 @@ TEST(EngineShareLifecycle, SdkCanWaitForShareControllerEventDuringTeardown) {
     };
     share.onSharingStatus({1,10,ZOOMSDK::Sharing_Other_Share_End});
     EXPECT_EQ(h.destroyed,1);EXPECT_EQ(h.created,1);h.duringUnsubscribe={};
+}
+// C03 review round 4: the share generation the core orders frames and rosters
+// by. It moves on EVERY change of the active sharer (start, stop, restart,
+// switch), never on a repeat of the same state, and each change reaches the
+// roster sink with its new number.
+namespace {
+struct RecordingSink : EngineShareRosterSink {
+    std::vector<std::pair<uint32_t,uint64_t>> calls;
+    void set_active_share_user(uint32_t user,uint64_t generation) override {calls.push_back({user,generation});}
+};
+}
+TEST(EngineShareLifecycle, EveryActiveSharerChangeMovesTheShareGeneration) {
+    h={};h.startupCallbacks=false;Controller controller;RecordingSink sink;EngineShare share(&sink);
+    start(share,controller);                                   // user 1 starts
+    ASSERT_EQ(sink.calls.size(),1u);
+    EXPECT_EQ(sink.calls[0].first,1u);EXPECT_EQ(sink.calls[0].second,1u);
+    share.onSharingStatus({1,10,ZOOMSDK::Sharing_View_Other_Sharing});  // same share again: no change
+    share.resubscribe_all();
+    EXPECT_EQ(sink.calls.size(),1u);
+    controller.sources.items.clear();controller.users.items.clear();
+    share.onSharingStatus({1,10,ZOOMSDK::Sharing_Other_Share_End});     // stop
+    ASSERT_EQ(sink.calls.size(),2u);
+    EXPECT_EQ(sink.calls[1].first,0u);EXPECT_EQ(sink.calls[1].second,2u);
+    controller.users.items={1};controller.sources.items={{1,11,ZOOMSDK::Sharing_Other_Share_Begin}};
+    share.onSharingStatus(controller.sources.items.front());            // the same user restarts
+    ASSERT_EQ(sink.calls.size(),3u);
+    EXPECT_EQ(sink.calls[2].first,1u);EXPECT_EQ(sink.calls[2].second,3u);
+    controller.users.items={2};controller.sources.items={{2,20,ZOOMSDK::Sharing_Other_Share_Begin}};
+    share.onShareContentNotification(controller.sources.items.front()); // switch with no stop
+    ASSERT_EQ(sink.calls.size(),4u);
+    EXPECT_EQ(sink.calls[3].first,2u);EXPECT_EQ(sink.calls[3].second,4u);
+    share.detach();                                                     // leave
+    ASSERT_EQ(sink.calls.size(),5u);
+    EXPECT_EQ(sink.calls[4].first,0u);EXPECT_EQ(sink.calls[4].second,5u);
 }

@@ -26,6 +26,11 @@ struct MediaAsset: Identifiable, Equatable {
         return ["png", "jpg", "jpeg", "bmp", "gif", "tif", "tiff"].contains(ext)
     }
 
+    /// The file extension is one of `MediaBin.audioExtensions` (an audio bed: sound, no picture).
+    var isAudioOnly: Bool {
+        MediaBin.audioExtensions.contains((filePath as NSString).pathExtension.lowercased())
+    }
+
     /// Windows MediaAsset.SupportsPlayback (ProductionModels.cs): anything that is not a still.
     var supportsPlayback: Bool { !isStillImage }
 
@@ -54,15 +59,12 @@ enum MediaBin {
                                       "wav", "mp3", "aac", "m4a"]
 
     /// The operator's real bin. Never touched by a harness run.
-    static let realRoot = NSHomeDirectory() + "/Library/Application Support/CoreVideoPro/media"
+    static let realRoot = StateRoot.realApplicationSupport + "/media"
 
     /// Harness-isolated, the ShellPrefs rule: under COREVIDEO_SHELL_TESTS /
     /// COREVIDEO_SHELL_SELFCHECK the bin is a per-process temp directory, so no
     /// test can list, import into, or move files out of the operator's bin.
-    static let root: String = {
-        guard ShellHarness.isActive else { return realRoot }
-        return NSTemporaryDirectory() + "corevideo-shell-harness-\(getpid())/media"
-    }()
+    static let root: String = StateRoot.current.applicationSupport + "/media"
 
     /// Windows MediaBinClassifier.ClassifyFile: slate (folder or name prefix)
     /// first, then by extension; nil for an extension the bin does not accept.

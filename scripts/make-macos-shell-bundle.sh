@@ -43,8 +43,9 @@
 # embedded, the extension on macos-camera-extension.entitlements and the shell
 # on macos-shell-sysext.entitlements.
 #
-# Versioning: CFBundleShortVersionString = package.json "version" (the one
-# product version); CFBundleVersion = monotonically increasing build number.
+# Versioning: CFBundleShortVersionString = scripts/macos-version.sh
+# (COREVIDEO_RELEASE_VERSION, else package.json "version"); CFBundleVersion =
+# monotonically increasing build number.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 NOTARIZE_PROFILE=""
@@ -61,6 +62,18 @@ if [ -n "$NOTARIZE_PROFILE" ] && [ "$SIGN_ID" = "-" ]; then
     exit 2
 fi
 . scripts/macos-sign-lib.sh
+# notarytool and stapler: pinned, never taken from the environment (see the
+# tool table in release-macos.sh). Only the release scripts' own test may
+# swap in a fake, with the same pair of variables release-macos.sh accepts.
+XCRUN=/usr/bin/xcrun
+if [ -n "${COREVIDEO_RELEASE_TEST_TOOLS_DIR:-}" ] || [ -n "${COREVIDEO_RELEASE_TEST_OUTPUT_DIR:-}" ]; then
+    [ -n "${COREVIDEO_RELEASE_TEST_TOOLS_DIR:-}" ] && [ -n "${COREVIDEO_RELEASE_TEST_OUTPUT_DIR:-}" ] || {
+        echo "error: COREVIDEO_RELEASE_TEST_TOOLS_DIR and COREVIDEO_RELEASE_TEST_OUTPUT_DIR are only for scripts/tests/test-macos-notarize-lib.sh, and only together; unset them" >&2
+        exit 2; }
+    [ ! -e "$COREVIDEO_RELEASE_TEST_TOOLS_DIR/xcrun" ] || XCRUN="$COREVIDEO_RELEASE_TEST_TOOLS_DIR/xcrun"
+    echo "==== TEST RUN: notarytool and stapler are the fake at $XCRUN; nothing this run makes is notarized ====" >&2
+fi
+. scripts/macos-notarize-lib.sh
 APP="${COREVIDEO_APP_OUT:-mac-shell/.build/CoreVideo Pro.app}"
 mkdir -p "$(dirname "$APP")"
 BIN="${COREVIDEO_SHELL_BIN:-mac-shell/.build/release/CoreVideoProShell}"
@@ -72,6 +85,55 @@ CAMERA_PROFILE="${COREVIDEO_CAMERA_PROFILE:-$HOME/Library/Developer/CoreVideoPro
 EXT_ID="us.iamfatness.corevideopro.shell.camera"
 [ -x "$BIN" ] || { echo "build the shell first (swift build -c release)"; exit 2; }
 [ -x "$CAMERA_BIN" ] || { echo "error: no camera extension at $CAMERA_BIN (swift build -c release builds it)" >&2; exit 2; }
+# Release-grade signing (a real identity, or notarization) signs ONLY a shell built in the shipped
+# configuration: one code path, scripts/build-macos-shell-release-config.sh (release-macos.sh builds with
+# it). A developer build has the repository harness live and build paths embedded, so it is refused here,
+# before any profile check or signature. Its assembled bundle then always goes through the build-path
+# gate before signing. Ad-hoc bundles stay a developer convenience and say so.
+# The gate is FIXED (scripts/check-macos-no-build-paths.sh): no environment variable can replace it or turn
+# it off. COREVIDEO_PRE_SIGN_GATE used to, so it is refused outright rather than silently ignored. Tests
+# only: for ad-hoc builds without notarization, COREVIDEO_TEST_PRE_SIGN_GATE names a stand-in gate.
+# COREVIDEO_SCRIPT_TEST_MARKER
+# names a file whose whole content is "corevideo-script-test"; set without that marker it is refused.
+if [ -n "${COREVIDEO_PRE_SIGN_GATE:-}" ]; then
+    echo "error: COREVIDEO_PRE_SIGN_GATE is no longer read: the pre-sign gate is always scripts/check-macos-no-build-paths.sh; unset it" >&2
+    exit 2
+fi
+TEST_GATE=""
+if [ -n "${COREVIDEO_TEST_PRE_SIGN_GATE:-}" ]; then
+    if [ "$SIGN_ID" != "-" ] || [ -n "$NOTARIZE_PROFILE" ]; then
+        echo "error: the pre-sign test-only override is only available for ad-hoc builds without notarization" >&2
+        exit 2
+    fi
+    marker="${COREVIDEO_SCRIPT_TEST_MARKER:-}"
+    if [ -z "$marker" ] || [ ! -f "$marker" ] || [ "$(cat "$marker")" != "corevideo-script-test" ]; then
+        echo "error: COREVIDEO_TEST_PRE_SIGN_GATE is a test-only override and its test marker is not set; refusing" >&2
+        exit 2
+    fi
+    TEST_GATE="$COREVIDEO_TEST_PRE_SIGN_GATE"
+fi
+PRE_SIGN_GATE="$TEST_GATE"
+if [ "$SIGN_ID" != "-" ] || [ -n "$NOTARIZE_PROFILE" ]; then
+    # The shell AND the media core must be shipped builds: a shipped shell around a developer core is
+    # refused here, before any profile check, network call or signature.
+    GUARD_ARG=()
+    [ -f "$CORE_DIR/corevideo-child-guard" ] && GUARD_ARG=(--guard "$CORE_DIR/corevideo-child-guard")
+    scripts/build-macos-shell-release-config.sh --verify-only "$BIN" --core "$CORE_DIR/corevideo-native" ${GUARD_ARG[@]+"${GUARD_ARG[@]}"} || {
+        echo "error: refusing to sign: the shell ($BIN) and the media core ($CORE_DIR/corevideo-native) must both be shipped builds (see above)." >&2
+        echo "       Build the shell with scripts/build-macos-shell-release-config.sh and the core in the shipped configuration (scripts/release-macos.sh sets COREVIDEO_SHIPPED_BUILD), or use scripts/release-macos.sh" >&2
+        exit 2
+    }
+    PRE_SIGN_GATE="scripts/check-macos-no-build-paths.sh"
+else
+    echo "note: ad-hoc developer bundle of $BIN; not a release build (scripts/release-macos.sh makes releases)"
+fi
+# After the shipped-configuration guard (a developer build is refused before any network call):
+if [ -n "$NOTARIZE_PROFILE" ]; then
+    # Before anything is assembled or signed: a missing profile, a locked
+    # keychain, an unaccepted Apple agreement or no network stop here.
+    PROFILE="$NOTARIZE_PROFILE"
+    notary_preflight || { echo "error: the notary check failed (see above); nothing was built" >&2; exit 1; }
+fi
 if [ "$SIGN_ID" != "-" ]; then
     # A Developer ID build without its profiles would sign restricted
     # entitlements nothing authorizes: AMFI kills the app at launch.
@@ -84,9 +146,11 @@ if [ "$SIGN_ID" != "-" ]; then
     verify_profile "$APP_PROFILE" "42394L3353.us.iamfatness.corevideopro.shell" 0 || exit 2
     verify_profile "$CAMERA_PROFILE" "42394L3353.$EXT_ID" 0 || exit 2
 fi
-VERSION="$(node -p "require('./package.json').version" 2>/dev/null || true)"
-[ -n "$VERSION" ] || VERSION="$(sed -n 's/^  "version": "\([^"]*\)".*/\1/p' package.json | head -1)"
-[ -n "$VERSION" ] || { echo "error: no version in package.json" >&2; exit 2; }
+VERSION="$(scripts/macos-version.sh)"
+# The app's minimum macOS: the one source (the camera extension's hashed block
+# below keeps its own literal on purpose; scripts/tests/test-macos-min-version.sh
+# pins the two equal).
+MIN_OS="$(scripts/macos-min-version.sh)"
 BUILD_NUMBER="${COREVIDEO_BUILD_NUMBER:-$(git rev-list --count HEAD 2>/dev/null || echo 0)}"
 case "$BUILD_NUMBER" in ''|*[!0-9]*) echo "error: build number '$BUILD_NUMBER' is not an integer" >&2; exit 2 ;; esac
 EXT_VERSION="$(scripts/camera-extension-version.sh version)" \
@@ -127,7 +191,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
       <key>CFBundleURLName</key><string>us.iamfatness.corevideopro.oauth</string>
       <key>CFBundleURLSchemes</key><array><string>corevideo</string><string>corevideopro</string></array>
     </dict></array>
-    <key>LSMinimumSystemVersion</key><string>13.0</string>
+    <key>LSMinimumSystemVersion</key><string>$MIN_OS</string>
     <key>NSHighResolutionCapable</key><true/>
     <key>NSCameraUsageDescription</key><string>CoreVideo Pro captures cameras as production sources.</string>
     <key>NSMicrophoneUsageDescription</key><string>CoreVideo Pro captures audio inputs for the production mix.</string>
@@ -150,6 +214,11 @@ cp mac-shell/Resources/Fonts/*.ttf "$APP/Contents/Resources/Fonts/"
 mkdir -p "$APP/Contents/Resources/GraphicsFonts"
 cp native/resources/graphics-fonts/*.ttf native/resources/graphics-fonts/OFL.txt \
    "$APP/Contents/Resources/GraphicsFonts/"
+# Built-in graphics style packs (packs/<id>/: templates, palettes, OFL fonts with
+# OFL.txt, PNG assets). Data only, sealed by the app signature. The shell names
+# this folder in COREVIDEO_GRAPHICS_PACKS_DIR for the pkg-installed core.
+rm -rf "$APP/Contents/Resources/packs"
+cp -R native/resources/graphics-packs "$APP/Contents/Resources/packs"
 # App icon (regenerate with scripts/make-app-icon.swift + iconutil)
 cp mac-shell/Resources/AppIcon.icns "$APP/Contents/Resources/" 2>/dev/null || true
 if need_helper "$CORE_DIR/corevideo-native" "media core"; then
@@ -165,6 +234,8 @@ fi
 # the guard a killed core leaves ffmpeg running; without ffmpeg nothing streams
 # on a Mac that has no Homebrew.
 if need_helper "$CORE_DIR/corevideo-child-guard" "ffmpeg child guard"; then
+  # Never the TEST guard (its --require-requirement seam), ad-hoc or not.
+  scripts/build-macos-shell-release-config.sh --check-guard "$CORE_DIR/corevideo-child-guard" || exit 2
   cp "$CORE_DIR/corevideo-child-guard" "$APP/Contents/Resources/"
 fi
 FFMPEG_BUILT="${COREVIDEO_FFMPEG_BUILT_DIR:-}"
@@ -199,7 +270,7 @@ cat > "$EXT/Contents/Info.plist" <<PLIST
     <key>CFBundlePackageType</key><string>SYSX</string>
     <key>CFBundleShortVersionString</key><string>$EXT_VERSION</string>
     <key>CFBundleVersion</key><string>$EXT_VERSION</string>
-    <key>LSMinimumSystemVersion</key><string>13.0</string>
+    <key>LSMinimumSystemVersion</key><string>14.2</string>
     <key>CMIOExtension</key>
     <dict>
         <key>CMIOExtensionMachServiceName</key><string>42394L3353.$EXT_ID</string>
@@ -209,6 +280,11 @@ cat > "$EXT/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 # <<< camera-extension-hashed
+# Release gate (always for a real identity or notarization; fixed, see PRE_SIGN_GATE above): the
+# assembled bundle, BEFORE any signature, must embed no build-machine path. A failure stops here.
+if [ -n "$PRE_SIGN_GATE" ]; then
+    "$PRE_SIGN_GATE" "$APP" || { echo "error: pre-sign gate failed: $PRE_SIGN_GATE" >&2; exit 1; }
+fi
 if [ "$SIGN_ID" = "-" ]; then
     # Extension first: signing the app seals it, and a nested signature made
     # afterwards would break that seal.
@@ -263,11 +339,23 @@ else
 fi
 
 if [ -n "$NOTARIZE_PROFILE" ]; then
-    SUBMIT_ZIP="$(mktemp -d)/CoreVideoPro.zip"
+    # Counted as notarized only when the notary's answer is exactly Accepted
+    # (scripts/macos-notarize-lib.sh). It used to run `notarytool submit
+    # --wait` and never read the status, so an Invalid answer went on to
+    # staple and exit 0 whenever stapler did.
+    NOTARY_WORK="$(mktemp -d "${TMPDIR:-/tmp}/cvp-notarize.XXXXXX")"
+    NOTARY_LOG_DIR="$NOTARY_WORK/logs"
+    SUBMIT_ZIP="$NOTARY_WORK/CoreVideoPro.zip"
     ditto -c -k --keepParent "$APP" "$SUBMIT_ZIP"
-    xcrun notarytool submit "$SUBMIT_ZIP" --keychain-profile "$NOTARIZE_PROFILE" --wait
-    xcrun stapler staple "$APP"
-    xcrun stapler validate "$APP"
-    rm -rf "$(dirname "$SUBMIT_ZIP")"
+    if ! SUBMISSION="$(notarize_submit "$SUBMIT_ZIP" app)"; then
+        echo "error: notarization failed; $APP is signed but NOT notarized. Do not distribute it. Notary output: $NOTARY_LOG_DIR" >&2
+        exit 1
+    fi
+    if ! notarize_staple "$APP"; then
+        echo "error: stapling failed; $APP is signed but NOT notarized on disk (submission $SUBMISSION). Do not distribute it." >&2
+        exit 1
+    fi
+    echo "notarized: submission $SUBMISSION, stapled and validated" >&2
+    rm -f "$SUBMIT_ZIP"
 fi
 echo "$APP"

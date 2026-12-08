@@ -22,8 +22,12 @@
 #include "core/CaptureBusRoster.h"
 #include "core/AvSyncClapProbe.h"
 #include "core/ZoomBusRoster.h"
+#include "core/ZoomShareBus.h"
+#include "modules/ZoomShareFrameKey.h"
 #include "core/LockHoldGuardrail.h"
+#include "core/CompositorPassStatsFormat.h"
 #include "core/RenderTickPhases.h"
+#include "core/ProgramPublishCoalescing.h"
 #include "core/Protocol.h"
 #include "core/RouteSourcePolicy.h"
 #include "core/SpeakerFloor.h"
@@ -34,6 +38,9 @@
 #include "modules/AsyncAudioMonitorOutput.h"
 #include "core/SyntheticZoomSlateSource.h"
 #include "modules/ProgramFramePreview.h"
+#if !defined(_WIN32)
+#include "modules/PosixExecutableLocator.h"
+#endif
 
 
 #include <algorithm>
@@ -71,6 +78,40 @@ namespace {
 // this thread, so command-lane and test ticks record nothing.
 using TickPhase = ::corevideo::core::RenderTickPhases::Phase;
 inline void markTickPhase(TickPhase phase) { ::corevideo::core::RenderTickPhases::markCurrent(phase); }
+// Task 9 (mac monitor-lock study §3): splits the inline `monitors` phase into
+// MonitorDetail timers. macOS only: Metal runs monitors inline under coreMutex,
+// D3D11 normally runs them on MonitorRenderWorker, and its rare inline fallback
+// must not change a Windows attribution line, so the timers compile out there.
+// Off the production render thread (no recorder installed) no clock is read.
+#if defined(__APPLE__)
+constexpr bool kRecordMonitorDetail = true;
+#else
+constexpr bool kRecordMonitorDetail = false;
+#endif
+using MonitorDetail = ::corevideo::core::RenderTickPhases::MonitorDetail;
+class MonitorDetailTimer {
+ public:
+  MonitorDetailTimer()
+      : active_(kRecordMonitorDetail && ::corevideo::core::RenderTickPhases::recordingMonitorDetail()) {
+    if (active_) last_ = std::chrono::steady_clock::now();
+  }
+  // Charges the time since the previous lap (or construction) to `detail`.
+  void lap(MonitorDetail detail) {
+    if (!active_) return;
+    const auto now = std::chrono::steady_clock::now();
+    ::corevideo::core::RenderTickPhases::addMonitorDetailCurrent(
+        detail, std::chrono::duration_cast<std::chrono::nanoseconds>(now - last_).count());
+    last_ = now;
+  }
+  // Restarts the lap without charging anything (skips untimed work).
+  void restart() {
+    if (active_) last_ = std::chrono::steady_clock::now();
+  }
+
+ private:
+  bool active_;
+  std::chrono::steady_clock::time_point last_{};
+};
 // One frame-group engine call: on exit, charges the time since the previous
 // mark to `phase` and records how much of it was spent waiting for the
 // engine mutex on this thread.
@@ -231,53 +272,6 @@ std::vector<modules::OutputDestinationSettings> readOutputDestinationSettings(co
     result.push_back(std::move(destination));
   }
   return result;
-}
-
-struct CapabilityReport {
-  rpc::Json::Array available;
-  rpc::Json::Object states;
-};
-
-CapabilityReport capabilityReport(const modules::ModuleSet& modules, bool zoomConfigured,
-                                  const modules::OutputSession& encoderSession) {
-  CapabilityReport report;
-  const auto add = [&](const std::string& name, modules::ModuleSet::CapabilityConstruction status) {
-    rpc::Json::Object value{{"state", status.state}, {"detail", status.detail}};
-    if (!status.failureScope.empty()) value.emplace("failureScope", status.failureScope);
-    report.states.emplace(name, std::move(value));
-    if (status.state == "available") report.available.emplace_back(name);
-  };
-  const auto intrinsic = [&](const char* name, bool constructed) {
-    add(name, {constructed ? "available" : "omitted", "", ""});
-  };
-  const auto factory = [&](const char* name) {
-    const auto found = modules.capabilityConstruction.find(name);
-    add(name, found == modules.capabilityConstruction.end()
-        ? modules::ModuleSet::CapabilityConstruction{"omitted", "not-reported-by-factory", ""}
-        : found->second);
-  };
-
-  intrinsic("audio-mixer", modules.mixer != nullptr);
-  intrinsic("scene-graph-rendering", modules.compositor != nullptr);
-  intrinsic("dynamic-overlays", modules.compositor != nullptr);
-  factory("gpu-compositor");
-  const bool gpu = modules.compositor && modules.compositor->rendererName() != "software";
-  intrinsic("chroma-key", gpu);
-  intrinsic("smart-framing", gpu);
-  intrinsic("source-grade-preview", modules.compositor && modules.compositor->supportsGradePreview());
-  factory("local-audio-capture");
-  factory("audio-monitor-output");
-  const char* zoomState = COREVIDEO_WITH_ZOOM && zoomConfigured ? "available" : "omitted";
-  const char* zoomDetail = COREVIDEO_STUB ? "stub-build" : !COREVIDEO_WITH_ZOOM
-      ? "zoom-sdk-not-built" : !zoomConfigured ? "engine-path-not-configured" : "";
-  add("zoom-raw-video", {zoomState, zoomDetail, ""});
-  add("zoom-raw-audio", {zoomState, zoomDetail, ""});
-  intrinsic("program-recording", encoderSession.hardwareAccelerated);
-  intrinsic("iso-recording", encoderSession.hardwareAccelerated);
-  for (const char* name : {"rtmp-output", "ndi-output", "ndi-ingest", "srt-output", "hls-output",
-                           "srt-ingest", "rtmp-ingest",
-                           "decklink-capture", "aja-capture", "uvc-capture"}) factory(name);
-  return report;
 }
 
 rpc::Json captureDeviceJson(const modules::CaptureDeviceInfo& device) {
@@ -676,6 +670,7 @@ rpc::Json MediaCore::joinZoom(const rpc::Json& payload, const std::function<bool
 
   zoomJoined_ = true;
   ++zoomStubEpoch_;
+  ++zoomStubJoinEpoch_;
   const std::string displayName = payload.getString("displayName", zoomDisplayName_);
   if (!displayName.empty()) {
     zoomDisplayName_ = displayName;
@@ -726,11 +721,27 @@ std::string MediaCore::followSpeakerForRoutes(const std::vector<modules::VideoFr
     epoch = zoomStubEpoch_;
   }
   followSpeakerHold_.observe(epoch, current);
-  return followSpeakerHold_.pick([&videoFrames](const std::string& id) {
+  return followSpeakerHold_.pick([this, &videoFrames](const std::string& id) {
+    // A fixed host camera can stay warm after the operator excludes it. That frame
+    // must never bring the host back through the director's previous-shot fallback.
+    if (std::any_of(renderEngineInputs_.floorRoster.begin(), renderEngineInputs_.floorRoster.end(),
+                    [&id](const auto& p) {
+                      return (p.isHost || p.isMe || p.directorExcluded) && std::to_string(p.id) == id;
+                    })) return false;
     return std::any_of(videoFrames.begin(), videoFrames.end(), [&id](const modules::VideoFrame& frame) {
       return frame.participantId == id && frame.hasContent();
     });
   });
+}
+
+std::string MediaCore::transitionOutgoingSceneId() const {
+  const bool fading = takeTransition_.active && takeTransition_.mode != "cut";
+  return fading || takeTransition_.waitingForColdMedia ? takeTransition_.outgoingSceneId : std::string{};
+}
+
+bool MediaCore::programHasShareRoute() const {
+  return std::any_of(sceneRoutes_.begin(), sceneRoutes_.end(),
+                     [](const SceneRouteState& route) { return route.mode == "screen-share"; });
 }
 
 std::string MediaCore::tallySpeakerId() const {
@@ -1051,6 +1062,48 @@ void MediaCore::publishEncodedProgramPreview(rpc::Json preview) {
   // Old encoded bytes retire outside the cache publication mutex.
 }
 
+// colour-sample {action: freeze|pick|release, source: "program", x, y, frameNumber, requestId}
+// (graphics styles slice 3). Freeze copies the newest Program thumbnail the core
+// already reads back (the encoded preview while the preview pump runs, else the
+// last frame's preview); pick reads that frozen copy. Outcomes are reported in
+// the colourSample node's lastError.
+void MediaCore::applyColourSample(const rpc::Json& command) {
+  const auto action = command.getString("action");
+  std::string error;
+  if (action == "freeze") {
+    if (command.getString("source", "program") != "program") error = "colour-sample-source-unsupported";
+    else {
+      int width = 0, height = 0; uint64_t frameNumber = 0; std::vector<uint8_t> bgra;
+      {
+        std::lock_guard lock(encodedPreviewMutex_);
+        if (encodedPreview_.isObject()) {
+          width = int(encodedPreview_.getNumber("width", 0)); height = int(encodedPreview_.getNumber("height", 0));
+          frameNumber = uint64_t(encodedPreview_.getNumber("frameNumber", 0));
+          bgra = modules::base64Decode(encodedPreview_.getString("bgraBase64"));
+        }
+      }
+      if (bgra.empty() && !lastProgramFrame_.preview.bgra.empty()) {
+        width = lastProgramFrame_.preview.width; height = lastProgramFrame_.preview.height;
+        frameNumber = lastProgramFrame_.frameNumber; bgra = lastProgramFrame_.preview.bgra;
+      }
+      colourSample_.freeze("program", frameNumber, width, height, std::move(bgra),
+          [](const uint8_t* data, size_t size) { return modules::base64Encode(data, size); }, error);
+    }
+  } else if (action == "pick") {
+    const auto requestId = command.getString("requestId");
+    if (requestId.empty() || requestId.size() > 64) error = "colour-sample-request-id";
+    else colourSample_.pick(command.getNumber("x", -1), command.getNumber("y", -1),
+        uint64_t(command.getNumber("frameNumber", -1)), requestId, error);
+  } else if (action == "release") {
+    colourSample_.release();
+  } else error = "colour-sample-action";
+  if (!error.empty() && (error == "colour-sample-source-unsupported" || error == "colour-sample-action" || error == "colour-sample-request-id"))
+    colourSample_.refuse(error);
+  // Only a malformed command is a protocol failure; an empty Program or a changed frame is an
+  // ordinary outcome the shell reads from colourSample.lastError.
+  if (error == "colour-sample-action" || error == "colour-sample-request-id") commandProtocolFailures_.push_back(error);
+}
+
 void MediaCore::enqueueProgramSharedTextureEvent() {
   // Stable texture pixels update on the delivery thread. Emit only structural
   // changes, not a JSON message for every frame.
@@ -1129,7 +1182,8 @@ void MediaCore::enqueueMultiviewSharedTextureEvent() {
 }
 
 void MediaCore::enqueuePreviewSharedTextureEvent() {
-  if (!ResourceEventStaging::valid(lastProgramFrame_.previewSharedTexture)) return;
+  const auto& texture = lastProgramFrame_.previewSharedTexture;
+  if (!ResourceEventStaging::valid(texture)) return;
   // Emit only on structural change (handle/dims) or cold start â€” the live pixels
   // flow through the stable keyed-mutex texture, presented continuously by the
   // host, so a per-frame event would only flood the pipe (see the program event).
@@ -1142,15 +1196,16 @@ void MediaCore::enqueuePreviewSharedTextureEvent() {
     signature ^= 0xffu;
     signature *= 16777619u;
   };
-  auto mixInt = [&signature](int value) {
+  auto mixInt = [&signature](uint32_t value) {
     for (int shift = 0; shift < 32; shift += 8) {
-      signature ^= static_cast<uint8_t>((static_cast<uint32_t>(value) >> shift) & 0xffu);
+      signature ^= static_cast<uint8_t>((value >> shift) & 0xffu);
       signature *= 16777619u;
     }
   };
-  mix(lastProgramFrame_.previewSharedTexture.sharedHandleHex);
-  mixInt(lastProgramFrame_.previewWidth);
-  mixInt(lastProgramFrame_.previewHeight);
+  mix(texture.sharedHandleHex);
+  mixInt(texture.iosurfaceId);
+  mixInt(texture.width);
+  mixInt(texture.height);
   if (signature == 0u) {
     signature = 1u;
   }
@@ -1225,6 +1280,57 @@ bool MediaCore::configureSourcePreviewDemand(const rpc::Json& command) {
   return true;
 }
 
+bool MediaCore::configureGraphicsKeyPreviewDemand(const rpc::Json& command, int64_t* grantedMs) {
+  const auto* lease = command.get("leaseMs");
+  if (!lease || !lease->isNumber()) return false;
+  const double requested = lease->asNumber();
+  if (!std::isfinite(requested) || requested < 0) return false;
+  const auto ms = requested >= static_cast<double>(modules::GraphicsKeyPreviewLease::kMaxLeaseMs)
+      ? modules::GraphicsKeyPreviewLease::kMaxLeaseMs : static_cast<int64_t>(requested);
+  graphicsKeyPreviewLease_.renew(ms);
+  if (grantedMs) *grantedMs = ms;
+  return true;
+}
+
+const char* MediaCore::graphicsKeyPreviewStateName() const {
+  if (!modules_.compositor || !modules_.compositor->supportsGraphicsKeyPreview()) return "unsupported";
+  if (!graphicsKeyPreviewLease_.active()) return "off";
+  return ResourceEventStaging::valid(graphicsKeyPreviewTexture_) ? "live" : "starting";
+}
+
+// Same path as the source preview shared textures (ResourceEventStaging), and
+// like the Preview event only on structural change: the pixels flow through
+// the stable keyed-mutex texture. A new exporter is a new epoch.
+void MediaCore::enqueueGraphicsKeyPreviewSharedTextureEvent() {
+  const auto& texture = graphicsKeyPreviewTexture_;
+  if (!ResourceEventStaging::valid(texture)) return;
+  const auto identity = texture.sharedHandleHex + ":" + std::to_string(texture.width) + ":" +
+      std::to_string(texture.height) + ":" + std::to_string(graphicsKeyPreviewEpoch_);
+  if (identity == graphicsKeyPreviewEmittedIdentity_) return;
+  if (pendingResourceEvents_.admit(ResourceEventStaging::Kind::GraphicsKeyPreview, ResourceEventStaging::bound(texture), [&] {
+        return rpc::Json(rpc::Json::Object{
+            {"type", "graphics-key-preview-shared-texture"},  // == kGraphicsKeyPreviewSharedTextureFact
+            {"sharedHandleHex", texture.sharedHandleHex},
+            {"width", texture.width},
+            {"height", texture.height},
+            {"format", texture.format.empty() ? "B8G8R8A8_UNORM" : texture.format},
+            {"frameNumber", static_cast<double>(texture.frameNumber)},
+            {"epoch", static_cast<double>(graphicsKeyPreviewEpoch_)},
+        });
+      }))
+    graphicsKeyPreviewEmittedIdentity_ = identity;
+}
+
+size_t MediaCore::promoteGradePreviews() {
+  const auto now = GradePreviewController::Clock::now();
+  gradePreviews_.observe(*modules_.compositor, now);
+  if (!gradePreviews_.waiting()) return 0;
+  const auto admitted = gradePreviews_.promote(now,
+      [this](const rpc::Json& draft, bool& busy) { return graphicsInstances_.authoringPreview(draft, &busy); });
+  if (admitted) gradePreviews_.submitAuthored(*modules_.compositor, now);
+  return admitted;
+}
+
 bool MediaCore::configureGradePreview(const rpc::Json& command, bool* overloaded) {
   if (overloaded) *overloaded = false;
   if (command.get("renewOnly") && command.get("renewOnly")->asBool()) return gradePreviews_.renew(command);
@@ -1234,11 +1340,15 @@ bool MediaCore::configureGradePreview(const rpc::Json& command, bool* overloaded
     if (!modules::readAdvancedGrade(*advanced, validated)) return false;
   }
   const auto refusedBefore = gradePreviews_.eventsRefused();
+  const auto admittedBefore = gradePreviews_.admittedCount();
   bool draftBusy = false;
   const bool accepted = gradePreviews_.configure(command, grade ? readColorGrade(*grade) : modules::CompositorColorGrade{},
       modules_.compositor->supportsGradePreview(), GradePreviewController::Clock::now(),
       [this, &draftBusy](const rpc::Json& draft) { return graphicsInstances_.authoringPreview(draft, &draftBusy); });
   if (overloaded) *overloaded = !accepted && (draftBusy || gradePreviews_.eventsRefused() != refusedBefore);
+  // A newly admitted authored revision goes to the worker now, not at the next tick.
+  if (accepted && gradePreviews_.admittedCount() != admittedBefore)
+    gradePreviews_.submitAuthored(*modules_.compositor, GradePreviewController::Clock::now());
   return accepted;
 }
 rpc::Json MediaCore::applySourceGrade(const rpc::Json& command) {
@@ -1292,8 +1402,12 @@ void MediaCore::applyCommandMutation(const rpc::Json& command) {
     setOverlayAsset(command);
   } else if (type == "set-color-grade") {
     setColorGrade(command);
+  } else if (type == "colour-sample") {
+    applyColourSample(command);
   } else if (type == "set-source-preview-demand") {
     if (!configureSourcePreviewDemand(command)) commandProtocolFailures_.push_back("invalid-source-preview-demand");
+  } else if (type == "set-graphics-key-preview-demand") {
+    if (!configureGraphicsKeyPreviewDemand(command)) commandProtocolFailures_.push_back("invalid-graphics-key-preview-demand");
   } else if (type == "set-zoom-thumbnail-demand") {
     const auto* enabled = command.get("enabled");
     if (enabled && enabled->isBool()) zoomEngineRuntime_->setThumbnailDemand(enabled->asBool());
@@ -1433,6 +1547,10 @@ void updateAtomicMaximum(std::atomic<int64_t>& destination, int64_t value) {
          !destination.compare_exchange_weak(current, value, std::memory_order_relaxed)) {}
 }
 }  // namespace
+
+void MediaCore::warmUpRenderUnlocked() {
+  if (modules_.compositor) modules_.compositor->warmUp();
+}
 
 void MediaCore::reportRenderWorkerStarted() {
   renderWorkerGeneration_.fetch_add(1, std::memory_order_relaxed);
@@ -1953,9 +2071,19 @@ void MediaCore::annotateLayerSource(modules::CompositorRenderPlanLayer& layer,
   if (busStatus && busStatus->capture) {
     layer.sourceHealth = core::sourceHealthName(busStatus->capture->decision.health);
   } else if (busStatus) {
-    const bool zoomStalled = busStatus->kind == "zoom" && busStatus->sinceLastNewFrameNs >= core::kOnAirStallNs;
-    layer.sourceHealth = zoomStalled ? core::sourceHealthName(core::SourceHealth::Stalled)
-                                      : core::sourceHealthName(core::SourceHealth::Producing);
+    if (busStatus->kind == "zoom-share") {
+      // C03: a share's health follows the engine's share STATE, not picture
+      // motion (a live static slide sends no new frames for minutes): the live
+      // share is producing, so no dropout policy ever fires on it; anything
+      // else bound to a share key is the held picture: stalled-and-held.
+      layer.sourceHealth = core::sourceHealthName(key == screenShareHold_.liveKey()
+                                                      ? core::SourceHealth::Producing
+                                                      : core::SourceHealth::Stalled);
+    } else {
+      const bool zoomStalled = busStatus->kind == "zoom" && busStatus->sinceLastNewFrameNs >= core::kOnAirStallNs;
+      layer.sourceHealth = zoomStalled ? core::sourceHealthName(core::SourceHealth::Stalled)
+                                        : core::sourceHealthName(core::SourceHealth::Producing);
+    }
   } else if (!videoFrames.empty()) {
     const bool subscribed = std::any_of(videoFrames.begin(), videoFrames.end(),
         [&](const modules::VideoFrame& frame) { return frame.participantId == key; });
@@ -2294,8 +2422,12 @@ void MediaCore::loadSceneGraph(const rpc::Json& command) {
   if (!committingLayoutTake_ && isTakeSceneLoad && takeTransition_.mode == "cut" && takeTransition_.outgoingSceneId != "unloaded" &&
       takeTransition_.outgoingSceneId != sceneId_) {
     for (const auto& route : sceneRoutes_) {
+      // An audio bed draws nothing (see buildRenderPlanForScene), so there is
+      // no first picture to wait for: holding the outgoing scene for one would
+      // only delay the cut (by the full 750 ms when its file is missing).
       if (!route.mediaAssetId.empty() && !route.mediaAssetPath.empty() &&
-          !modules::isStillImageMediaAsset(route.mediaAssetKind, route.mediaAssetPath)) {
+          !modules::isStillImageMediaAsset(route.mediaAssetKind, route.mediaAssetPath) &&
+          !modules::isAudioOnlyMediaAsset(route.mediaAssetKind, route.mediaAssetPath)) {
         takeTransition_.coldMediaSourceIds.push_back("media:" + route.mediaAssetId);
       }
     }
@@ -2308,6 +2440,13 @@ void MediaCore::loadSceneGraph(const rpc::Json& command) {
   takeTransition_.coldMediaStartedNs = takeTransition_.waitingForColdMedia ? steadyNowNs() : 0;
   syncStillMediaDesired();
   syncMediaTransportsDesired();
+  syncGraphicsProgramScene();
+}
+
+void MediaCore::syncGraphicsProgramScene() {
+  graphicsInstances_.observeProgramScene(
+      takeTransition_.waitingForColdMedia ? takeTransition_.outgoingSceneId : sceneId_,
+      !takeTransition_.waitingForColdMedia);
 }
 
 void MediaCore::syncStillMediaDesired() {
@@ -3491,6 +3630,14 @@ void MediaCore::syncCaptureAudioSources(const rpc::Json& command) {
 
 void MediaCore::pushCaptionCue(const rpc::Json& command) {
   captionWarnings_.clear();
+  // P1 (Caption row Hide): an explicit clear takes the caption off Program. Empty text without
+  // clear stays a refused no-op, so a malformed push can never blank a caption by accident.
+  if (const auto* clear = command.get("clear"); clear && clear->asBool()) {
+    captionText_.clear();
+    captionSpeaker_.clear();
+    captionAtMs_ = 0;
+    return;
+  }
   const std::string text = command.getString("text");
   if (text.empty()) {
     captionWarnings_.push_back("Caption cue ignored because text was empty.");
@@ -3883,6 +4030,8 @@ bool MediaCore::applyPreviewScene(const rpc::Json& previewScene) {
   // own field; buildRenderPlanForScene is handed the right one per bus.
   previewTilesLayer_ = std::move(tiles);
   previewSceneActive_ = true;
+  // Scene ties (P3 Task 4): Preview shows the tied graphics the Take will bring.
+  graphicsInstances_.observePreviewScene(previewSceneId_);
   // A preview-scene change is structural; force the next render's event re-emit.
   previewStructureEmitted_ = false;
   syncStillMediaDesired();
@@ -3904,6 +4053,50 @@ namespace {
 void holdDropoutForMonitoring(modules::CompositorRenderPlan& plan) {
   for (auto& layer : plan.layers) {
     layer.dropoutPolicy = "hold";
+  }
+}
+
+void appendMultiviewScene(modules::CompositorRenderPlan& multiview,
+                          modules::CompositorRenderPlan& scene,
+                          const compositor::LayerRect& cell, const char* prefix, int& order) {
+  const auto placeInCell = [&](const modules::CompositorLayerRect& rect) -> modules::CompositorLayerRect {
+    return {cell.x + rect.x * cell.width, cell.y + rect.y * cell.height,
+            rect.width * cell.width, rect.height * cell.height};
+  };
+  const float decorationScale = std::min(cell.width * multiview.width / std::max(1, scene.width),
+                                         cell.height * multiview.height / std::max(1, scene.height));
+  std::stable_sort(scene.layers.begin(), scene.layers.end(),
+      [](const auto& a, const auto& b) { return a.order < b.order; });
+  for (auto& layer : scene.layers) {
+    const modules::CompositorLayerRect canvas;
+    const auto& clip = layer.hasClipRect ? layer.clipRect : canvas;
+    // Fill framing can extend video beyond its slot. Glows and animated
+    // overlays deliberately extend past their authored rects.
+    const bool extendsRect = layer.tilesDecoration.glowPass ||
+        (layer.hasOverlayContent && modules::compositorLayerIsOverlay(layer));
+    const auto& bounds = extendsRect ? canvas : layer.rect;
+    const float left = std::max({0.f, bounds.x, clip.x});
+    const float top = std::max({0.f, bounds.y, clip.y});
+    const float right = std::min({1.f, bounds.x + bounds.width, clip.x + clip.width});
+    const float bottom = std::min({1.f, bounds.y + bounds.height, clip.y + clip.height});
+    layer.rect = placeInCell(layer.rect);
+    layer.hasClipRect = true;
+    layer.clipRect = placeInCell({left, top, std::max(0.f, right - left), std::max(0.f, bottom - top)});
+    // A zero-area normalized clip at a fractional pixel can round out to a
+    // one-pixel scissor. Keep the layer present without drawing that pixel.
+    if (right <= left || bottom <= top) layer.opacity = 0.f;
+    if (!layer.hasColorGrade) {
+      layer.colorGrade = scene.colorGrade;
+      layer.hasColorGrade = true;
+    }
+    layer.layerId = prefix + layer.layerId;
+    layer.tilesDecoration.borderWidth *= decorationScale;
+    layer.tilesDecoration.radius *= decorationScale;
+    layer.tilesDecoration.glowSize *= decorationScale;
+    layer.order = order++;
+    layer.borderStyle = "none";
+    layer.borderThickness = 0.f;
+    multiview.layers.push_back(std::move(layer));
   }
 }
 
@@ -3957,13 +4150,12 @@ modules::CompositorRenderPlan MediaCore::buildMultiviewRenderPlan(const std::vec
     const auto pgmRect = compositor::centeredAspectRect(layout.programCell, mvCanvasW, mvCanvasH);
     const auto pvwRect = compositor::centeredAspectRect(layout.previewCell, mvCanvasW, mvCanvasH);
 
-    // PROGRAM cell: composite the FULL current program scene by remapping every
-    // program-plan layer's rect into the PGM sub-rect. This reuses the exact
-    // program layer set (routes + overlays + captions) so the PGM cell matches
-    // what the operator sees on PROGRAM.
+    // Buffered Program samples the delivered frame. The fallback remaps the
+    // current scene, as Preview still does. Sharing both completed bus frames
+    // would also preserve frame timing and decoration sampling.
     if (modules_.compositor->programBufferFrames() > 0) {
       // Always retain the cell geometry, even when the current scene is empty.
-      // D3D samples the delivered Program texture instead of recomposing intent.
+      // The compositor samples the delivered Program texture from this marker.
       modules::CompositorRenderPlanLayer marker;
       marker.layerId = "multiview-pgm:buffer-cell";
       marker.rect = {pgmRect.x, pgmRect.y, pgmRect.width, pgmRect.height};
@@ -3973,90 +4165,24 @@ modules::CompositorRenderPlan MediaCore::buildMultiviewRenderPlan(const std::vec
       marker.borderStyle = "none";
       renderPlan.layers.push_back(std::move(marker));
     } else {
-    auto programPlan = buildCompositorRenderPlan(videoFrames);
-    // This is a read-only path (buildMultiviewRenderPlan is const): use find(),
-    // never forWall(), which would insert a wall on a mere read. A wall with no
-    // TilesWallSource yet has never animated, so there is nothing to apply.
-    // SHARED-WALL COUPLING, deliberate and scoped (plan 2, the wall-texture
-    // slice, is where it goes away). One wall id now has ONE animator shared by
-    // both buses, so when the same gallery is cued in Preview and live on
-    // Program these two cells read the SAME animation state — the PVW cell shows
-    // Program's geometry for that wall, not an independent Preview animation.
-    // That is the correct trade today and the whole point of #448: the operator's
-    // complaint was the wall REBUILDING across the cut, and one shared animator
-    // is what makes the cut continuous. It is only visible at all while a wall
-    // is mid-flight on both buses at once, and in that window Program is the
-    // authority on what the wall looks like (see `enabled = programEnabled`).
-    // applyLatest is a pure read of the settled state and cannot itself advance
-    // or reset anything, so neither cell can corrupt the other's wall.
-    if (const auto* wall = tilesWallSources_.find(tilesLayer_.layerId)) {
-      wall->applyLatest(programPlan, tilesLayer_.layerId);
-    }
-    renderPlan.layers.reserve(programPlan.layers.size() + static_cast<size_t>(sourceCount) + 1);
-    std::stable_sort(programPlan.layers.begin(), programPlan.layers.end(),
-        [](const auto& a, const auto& b) { return a.order < b.order; });
-    for (const auto& src : programPlan.layers) {
-      modules::CompositorRenderPlanLayer layer = src;
-      layer.layerId = "multiview-pgm:" + src.layerId;
-      layer.rect = {
-          pgmRect.x + src.rect.x * pgmRect.width,
-          pgmRect.y + src.rect.y * pgmRect.height,
-          src.rect.width * pgmRect.width,
-          src.rect.height * pgmRect.height};
-      layer.hasClipRect = true;
-      layer.clipRect = {pgmRect.x, pgmRect.y, pgmRect.width, pgmRect.height};
-      const float decorationScale = std::min(pgmRect.width * mvCanvasW / std::max(1, outputWidth_),
-                                              pgmRect.height * mvCanvasH / std::max(1, outputHeight_));
-      layer.tilesDecoration.borderWidth *= decorationScale;
-      layer.tilesDecoration.radius *= decorationScale;
-      layer.tilesDecoration.glowSize *= decorationScale;
-      layer.order = order++;
-      layer.borderStyle = "none";
-      layer.borderThickness = 0.f;
-      renderPlan.layers.push_back(std::move(layer));
-    }
+      auto programPlan = buildCompositorRenderPlan(videoFrames);
+      // Read the animator already advanced for this wall. Program remains the
+      // animation authority for a wall shared across buses (#448).
+      if (const auto* wall = tilesWallSources_.find(tilesLayer_.layerId)) {
+        wall->applyLatest(programPlan, tilesLayer_.layerId);
+      }
+      renderPlan.layers.reserve(programPlan.layers.size() + static_cast<size_t>(sourceCount) + 1);
+      appendMultiviewScene(renderPlan, programPlan, pgmRect, "multiview-pgm:", order);
     }
 
-    // PREVIEW cell: composite the FULL previewed scene by remapping every
-    // preview-plan layer's rect into the PVW sub-rect â€” mirroring the PGM cell
-    // above â€” so the PVW cell always matches the dedicated PREVIEW monitor and
-    // follows a Take (Previewâ†’Program swaps previewSceneRoutes_). When nothing is
-    // cued in preview (no preview layers) the cell stays empty â€” an ATEM PVW bus
-    // shows what is cued or black, never an arbitrary roster source. (The old
-    // fallback drew multiviewSources_.front(), a fixed first-source feed that
-    // never reflected the preview and never swapped on Take.)
+    // The Preview cell stays empty until a scene is cued. When both buses
+    // carry the same Tiles wall, they read the same animator.
     if (hasPreviewScene()) {
       auto previewPlan = buildPreviewCompositorRenderPlan(videoFrames);
-      // Same shared-wall coupling as the PGM cell above: when Preview and
-      // Program carry the SAME wall id this reads the one shared animator, so
-      // the PVW cell mirrors Program's wall geometry rather than animating on
-      // its own. Pure read; it cannot advance or reset the wall. Owned by plan 2
-      // (the wall-texture slice), where the PVW cell gets the wall's own texture.
       if (const auto* wall = tilesWallSources_.find(previewTilesLayer_.layerId)) {
         wall->applyLatest(previewPlan, previewTilesLayer_.layerId);
       }
-      std::stable_sort(previewPlan.layers.begin(), previewPlan.layers.end(),
-          [](const auto& a, const auto& b) { return a.order < b.order; });
-      for (const auto& src : previewPlan.layers) {
-        modules::CompositorRenderPlanLayer layer = src;
-        layer.layerId = "multiview-pvw:" + src.layerId;
-        layer.rect = {
-            pvwRect.x + src.rect.x * pvwRect.width,
-            pvwRect.y + src.rect.y * pvwRect.height,
-            src.rect.width * pvwRect.width,
-            src.rect.height * pvwRect.height};
-        layer.hasClipRect = true;
-        layer.clipRect = {pvwRect.x, pvwRect.y, pvwRect.width, pvwRect.height};
-        const float decorationScale = std::min(pvwRect.width * mvCanvasW / std::max(1, outputWidth_),
-                                                pvwRect.height * mvCanvasH / std::max(1, outputHeight_));
-        layer.tilesDecoration.borderWidth *= decorationScale;
-        layer.tilesDecoration.radius *= decorationScale;
-        layer.tilesDecoration.glowSize *= decorationScale;
-        layer.order = order++;
-        layer.borderStyle = "none";
-        layer.borderThickness = 0.f;
-        renderPlan.layers.push_back(std::move(layer));
-      }
+      appendMultiviewScene(renderPlan, previewPlan, pvwRect, "multiview-pvw:", order);
     }
   }
 
@@ -4588,7 +4714,7 @@ void MediaCore::advanceTakeTransition(double frameIntervalMs) {
   takeTransition_.outgoingTiles = {};
 }
 
-modules::CompositorRenderPlan MediaCore::buildPreviewCompositorRenderPlan(const std::vector<modules::VideoFrame>& videoFrames) const {
+modules::CompositorRenderPlan MediaCore::buildPreviewCompositorRenderPlan(const std::vector<modules::VideoFrame>& videoFrames, bool rehearsal) const {
   // The preview scene composites its own routes/background/overlays/grade. Captions
   // are a program broadcast element, so the preview bus renders no caption band.
   auto plan = previewSceneActive_ ? buildRenderPlanForScene(previewSceneId_, previewRouteCount_, previewOverlayCount_,
@@ -4611,7 +4737,7 @@ modules::CompositorRenderPlan MediaCore::buildPreviewCompositorRenderPlan(const 
   // the very source the slice exists to keep whole.
   // R3: preview keeps the held frame — never a black cut — regardless of the
   // stored per-source policy; only the real Program pass reads it.
-  graphicsInstances_.append(plan, true, videoFrames);
+  graphicsInstances_.append(plan, true, videoFrames, rehearsal ? graphics::GraphicsInstances::ScopePass::Rehearsal : graphics::GraphicsInstances::ScopePass::All);
   holdDropoutForMonitoring(plan);
   return plan;
 }
@@ -4749,11 +4875,14 @@ modules::CompositorRenderPlan MediaCore::buildRenderPlanForScene(
     const std::string directedSpeaker = hasFollowSpeakerRoute && !videoFrames.empty()
                                             ? followSpeakerForRoutes(videoFrames)
                                             : std::string{};
+    // C03: needs no frames, so the frameless builds (armTakeRecord, sessionState,
+    // the audio worker) name the share too.
+    const std::string screenShareFrameKey = screenShareHold_.bind(sceneId);
     for (const auto& route : sceneRoutes) {
       modules::CompositorRenderPlanLayer layer;
       layer.layerId = "route:" + route.routeId;
       auto binding = resolveRouteSource({route.mode, route.mediaAssetId, route.mediaAssetPath,
-          route.captureDeviceId, route.participantId, directedSpeaker});
+          route.captureDeviceId, route.participantId, directedSpeaker, screenShareFrameKey});
       bool duplicatePerson = false;
       if (binding.kind == "participant-video" && !binding.sourceId.empty()) {
         speakerFloor.observeSource(binding.sourceId, route.personId);
@@ -4799,7 +4928,29 @@ modules::CompositorRenderPlan MediaCore::buildRenderPlanForScene(
       layer.colorGrade = route.colorGrade;
       layer.hasChromaKey = route.hasChromaKey;
       layer.chromaKey = route.chromaKey;
-      if (binding.sourceId.empty() && binding.participantId.empty() &&
+      const bool audioOnly = !route.mediaAssetId.empty() && !route.mediaAssetPath.empty() &&
+                             modules::isAudioOnlyMediaAsset(route.mediaAssetKind, route.mediaAssetPath);
+      if (audioOnly) {
+        // An AUDIO BED has no picture, so its layer must never draw anything on
+        // Program, in ANY state: not the warming slate before its reader opens,
+        // not the failed slate when its file is missing or unreadable (lane-beds
+        // review). Decided HERE, once, so D3D11, Metal and the CPU preview all
+        // agree: the layer stays in the plan (an empty plan is not "draw
+        // nothing", CLAUDE.md) as a transparent sourceless fill, which every
+        // compositor resolves through its hasFillColor branch. The asset id and
+        // path are cleared on the LAYER only: those are what send a compositor
+        // looking for a frame and a health slate. The bed's transport, its audio
+        // and its warnings come from sceneRoutes_ (syncMediaTransportsDesired),
+        // not from this plan, so it still plays and a failure still reaches
+        // renderPlan.warnings. sourceId stays so the layer still names its source.
+        layer.mediaAssetId.clear();
+        layer.mediaAssetPath.clear();
+        layer.participantId.clear();
+        layer.hasFillColor = true;
+        layer.fillColor = "#00000000";
+        layer.opacity = 0.f;
+        layer.sourceHealth.clear();
+      } else if (binding.sourceId.empty() && binding.participantId.empty() &&
           (route.mediaAssetId.empty() || duplicatePerson)) {
         // #480: a route with no source renders BLANK — a fully transparent fill.
         // An unbound layer would paint the default grey, a bound-but-frameless
@@ -4810,6 +4961,13 @@ modules::CompositorRenderPlan MediaCore::buildRenderPlanForScene(
         layer.opacity = 0.f;
       } else {
         annotateLayerSource(layer, videoFrames, nowNs);
+        // C03: the owner's rule — a HELD share keeps its last picture on Program
+        // whatever per-source dropout policy is set; its health stays truthful
+        // (stalled once its frames stopped, see annotateLayerSource).
+        if (binding.kind == "screen-share" && screenShareHold_.holding() &&
+            binding.participantId == screenShareHold_.heldKey()) {
+          layer.dropoutPolicy = "hold";
+        }
       }
       renderPlan.layers.push_back(std::move(layer));
       ++videoLayerIndex;
@@ -5353,6 +5511,13 @@ MediaCore::RenderEngineInputs MediaCore::prepareRenderEngineInputsUnlocked() {
     inputs.floorRoster = std::move(view->floorParticipants);
     inputs.directedSpeakerId = std::move(view->directedSpeakerId);
   }
+  // C03: the roster above and the frame group below are two separate engine-
+  // mutex holds. ROSTER FIRST, FRAMES LAST is load-bearing for the screen
+  // share: the engine keeps "the reported sharer's slot holds no frame of an
+  // earlier share" at every instant (ZoomEngineRuntime::applyEvent), and a
+  // slot only ever moves to a newer share, so frames read AFTER a roster are
+  // never older than it. Frames read before the roster could pair a restarted
+  // sharer with their previous share's picture for a tick.
   if (renderFrameFetchBeforeLock()) {
     // #1049: the frame group, LAST, so the frames are as young as a pre-read
     // allows. Timestamps are restamped inside the tick (frameTimestampMs is
@@ -5501,8 +5666,15 @@ void MediaCore::renderSyntheticTick(bool videoOnly, int64_t mediaPresentationTim
     observeZoomFrameAgeAtConsume(decoded);
     markStage(s_subFetchUs, 0);
     std::vector<modules::VideoFrame> zoomFrames;
+    std::vector<modules::VideoFrame> shareFrames;
     zoomFrames.reserve(decoded.size());
     for (const auto& frame : decoded) {
+      // C03: a share frame ("share:<pid>") is its own bus kind (zoom-share),
+      // never a Zoom camera source.
+      if (modules::isZoomShareFrameKey(frame.participantId)) {
+        if (frame.hasI420() || frame.hasPixels()) shareFrames.push_back(frame);
+        continue;
+      }
       // Only frames carrying real content are fed to the bus — a metadata-only
       // entry (neither representation set) is never produced by
       // latestDecodedVideoFrames today, but the check mirrors the exact
@@ -5531,6 +5703,31 @@ void MediaCore::renderSyntheticTick(bool videoOnly, int64_t mediaPresentationTim
       engineRoster.reserve(engineFrames.size());
       for (const auto& f : engineFrames) engineRoster.insert(f.participantId);
       core::syncZoomParticipantSources(*sourceBus_, zoomFrames, engineRoster);
+    }
+    // C03: the live share is the ENGINE-REPORTED sharer's share (roster
+    // is_sharing_screen, from the tick's pre-read) when its frame is retained in
+    // THIS tick's decoded group, however old: a static slide sends no new
+    // frames and is still an active share. See liveShareKeyFor. No
+    // ZoomEngineRuntime::mutex_ under coreMutex: the roster and the group were
+    // pre-read and joinEpoch() is an atomic. The hold decides what screen-share
+    // routes bind and which share the bus must keep.
+    std::string reportedSharer;
+    for (const auto& participant : renderEngineInputs_.floorRoster) {
+      if (participant.isSharingScreen) {
+        reportedSharer = std::to_string(participant.id);
+        break;
+      }
+    }
+    const auto liveShareKey = liveShareKeyFor(reportedSharer, [&shareFrames](const std::string& key) {
+      return std::any_of(shareFrames.begin(), shareFrames.end(),
+                         [&key](const modules::VideoFrame& frame) { return frame.participantId == key; });
+    });
+    screenShareHold_.observe(sceneId_, programHasShareRoute(), liveShareKey,
+                             transitionOutgoingSceneId(), zoomEngineRuntime_->joinEpoch());
+    if (sourceBus_) {
+      core::syncZoomShareSources(*sourceBus_, shareFrames, screenShareHold_.heldKey());
+      screenShareHold_.setHeldFrameAvailable(!screenShareHold_.heldKey().empty() &&
+                                             sourceBus_->contains(screenShareHold_.heldKey()));
     }
   }
   markTickPhase(TickPhase::BusTap);
@@ -5583,6 +5780,26 @@ void MediaCore::renderSyntheticTick(bool videoOnly, int64_t mediaPresentationTim
       std::chrono::steady_clock::now().time_since_epoch()).count();
   auto videoFrames = core::gatherSourceVideo(*sourceBus_, mediaTransports_.get(),
       engineFrames, browserFrames, engineLive, mediaPresentationTime100ns, nowNs);
+  if (!engineLive) {
+    // C03, no engine: the shell's set-screen-share-source names the sharer; a
+    // content frame under "share:<pid>" in this gather makes that share live.
+    // The shell's sharer is the state signal here (it mirrors the roster's
+    // sharingScreen); the share's last frame counts however old (static slide).
+    const auto liveShareKey = liveShareKeyFor(shellScreenShareParticipantId_, [&videoFrames](const std::string& key) {
+      return std::any_of(videoFrames.begin(), videoFrames.end(), [&key](const modules::VideoFrame& frame) {
+        return frame.participantId == key && frame.hasContent();
+      });
+    });
+    screenShareHold_.observe(sceneId_, programHasShareRoute(), liveShareKey,
+                             transitionOutgoingSceneId(), zoomStubJoinEpoch_);
+    // Nothing keeps a no-engine share on the bus: a hold whose picture left the
+    // gather binds nothing, so its layer renders blank, never a slate.
+    const auto& heldKey = screenShareHold_.heldKey();
+    screenShareHold_.setHeldFrameAvailable(!heldKey.empty() &&
+        std::any_of(videoFrames.begin(), videoFrames.end(), [&heldKey](const modules::VideoFrame& frame) {
+          return frame.participantId == heldKey && frame.hasContent();
+        }));
+  }
   // Manual Zoom guest video trim runs once on the source collection before
   // Preview, Program, multiview and ISO branch. No pixels cross into the shell.
   observeZoomGuestAvEpoch();
@@ -5620,6 +5837,8 @@ void MediaCore::renderSyntheticTick(bool videoOnly, int64_t mediaPresentationTim
       takeTransition_.coldMediaSourceIds.clear();
       syncStillMediaDesired();
       syncMediaTransportsDesired();
+      // The hold is over: the incoming scene is now on air (a scene-tie cut).
+      syncGraphicsProgramScene();
     }
   }
   // Observe the floor on the render tick, after source-bus ingest has proved
@@ -6113,11 +6332,20 @@ void MediaCore::renderSyntheticTick(bool videoOnly, int64_t mediaPresentationTim
       ((recordingStatus_ == "recording" || recordingStatus_ == "warning") &&
        modules_.compositor->wantsFullProgramReadbackForRecording());
 #endif
+  // Phase 4 O4b: the GPU-direct stream encoder's texture, only while a
+  // stream destination (rtmp/srt/hls) is in the output set.
+  renderPlan.encoderTextureExport = std::any_of(outputDestinations_.begin(), outputDestinations_.end(),
+      [](const std::string& d) { return d == "rtmp" || d == "srt" || d == "hls"; });
   // NDI graphics key: only while the operator's destination list carries it.
   // The compositor frees the key target and its reader thread the first tick
   // this reads false again, so an idle destination costs nothing.
   renderPlan.graphicsKeyReadback = std::find(outputDestinations_.begin(), outputDestinations_.end(),
       std::string(modules::kNdiGraphicsKeyDestination)) != outputDestinations_.end();
+  // Studio key preview: only while the shell's lease is live (3 s past its last
+  // renewal at most). The first tick it reads false the compositor retires the
+  // preview target and exporter. Never a Program-targeted change.
+  renderPlan.graphicsKeyPreview = modules_.compositor->supportsGraphicsKeyPreview() &&
+      graphicsKeyPreviewLease_.active();
 
   // #535 slice 3b: media frames already arrived with the EARLY bus ingest above
   // (their transport entries are fed from the command-time desired set, not
@@ -6170,6 +6398,22 @@ void MediaCore::renderSyntheticTick(bool videoOnly, int64_t mediaPresentationTim
   markStage(s_stagePlanUs, 1);
   markTickPhase(TickPhase::Plan);
   auto producedFrame = modules_.compositor->render(renderPlan, videoFrames);
+  compositorProvidesProgramTick_ = modules_.compositor->providesProgramTick();
+  if (compositorProvidesProgramTick_) compositedProgramTick_ = producedFrame.programTick;
+  if (renderPlan.graphicsKeyPreview) {
+    uint64_t epoch = 0;
+    auto texture = modules_.compositor->graphicsKeyPreviewTexture(epoch);
+    if (ResourceEventStaging::valid(texture)) {
+      graphicsKeyPreviewTexture_ = std::move(texture);
+      graphicsKeyPreviewEpoch_ = epoch;
+    }
+  } else if (!graphicsKeyPreviewTexture_.sharedHandleHex.empty()) {
+    graphicsKeyPreviewTexture_ = {};  // retired with the lease; a new lease re-announces
+    graphicsKeyPreviewEmittedIdentity_.clear();
+  }
+  // Tile plates (P4): presence from the Program plan as rendered, after the
+  // Tiles wall advance; the next tick's plates fade from it.
+  graphicsInstances_.observeTiles(renderPlan, &videoFrames);
   graphicsInstances_.observe(producedFrame);
   producedFrame.releaseGraphicsPreparationLeases();
   if (avSyncTraceEnabled() && hasWhiteClapSource(videoFrames, "101")) {
@@ -6249,7 +6493,7 @@ void MediaCore::renderSyntheticTick(bool videoOnly, int64_t mediaPresentationTim
   // number to stamp audio with, but must not take coreMutex to read one.
   lastProgramFrameNumberAtomic_.store(lastProducedFrameNumber_,
                                       std::memory_order_relaxed);
-  gradePreviews_.tick(videoFrames, *modules_.compositor, lastProducedFrameNumber_);
+  tickGradeMonitors(videoFrames);
   // Mark a new program frame for the video-out tick. Only the COUNTER moves here
   // (atomic, free); the wakeup itself is deliberately NOT sent under coreMutex —
   // the caller sends it via notifyProgramFramePublished() after releasing the
@@ -6319,9 +6563,12 @@ void MediaCore::renderSyntheticTick(bool videoOnly, int64_t mediaPresentationTim
   const bool multiviewDue = !multiviewStructureEmitted_ ||
                             (multiviewTickCounter_ % monitorDivisor) == 0;
   if (multiviewActive && multiviewDue) {
+    MonitorDetailTimer multiviewTimer;
     auto multiviewPlan = buildMultiviewRenderPlan(videoFrames);
     multiviewPlan.skipCpuReadback = true;
+    multiviewTimer.lap(MonitorDetail::MvPlan);
     lastProgramFrame_.multiviewSharedTexture = modules_.compositor->renderMultiview(multiviewPlan, videoFrames);
+    multiviewTimer.lap(MonitorDetail::MvRender);
     lastProgramFrame_.multiviewWidth = multiviewPlan.width;
     lastProgramFrame_.multiviewHeight = multiviewPlan.height;
     static bool loggedMultiview = false;
@@ -6335,8 +6582,10 @@ void MediaCore::renderSyntheticTick(bool videoOnly, int64_t mediaPresentationTim
     // Per-tile rects (geometry + role + tally + label) for the active layout mode.
     // buildMultiviewTiles derives the same cell geometry buildMultiviewRenderPlan
     // placed its layers into, plus the PGM/PVW cells for the pgmPvw modes.
+    multiviewTimer.restart();
     const std::string activeSpeakerId = tallySpeakerId();
     lastProgramFrame_.multiviewTiles = buildMultiviewTiles(activeSpeakerId);
+    multiviewTimer.lap(MonitorDetail::MvTiles);
     // Cache for the throttled ticks below.
     lastMultiviewTexture_ = lastProgramFrame_.multiviewSharedTexture;
     lastMultiviewTiles_ = lastProgramFrame_.multiviewTiles;
@@ -6375,6 +6624,7 @@ void MediaCore::renderSyntheticTick(bool videoOnly, int64_t mediaPresentationTim
   // path). Reuses the same videoFrames, stays on the light videoOnly tick (no CPU
   // readback), and never touches the audio/output lock.
   const bool previewActive = hasPreviewScene();
+  modules_.compositor->beginPreviewTick(previewActive, previewSceneRevision_);
   const bool previewCached = lastPreviewTexture_.iosurfaceId != 0 ||
                              !lastPreviewTexture_.sharedHandleHex.empty();
   // Phase 1 of the shed cycle (see the multiview block). At divisor 1 this is
@@ -6385,6 +6635,7 @@ void MediaCore::renderSyntheticTick(bool videoOnly, int64_t mediaPresentationTim
                           (multiviewTickCounter_ % monitorDivisor) == (1u % monitorDivisor);
   if (previewActive && previewDue) {
     const auto previewStartTp = std::chrono::steady_clock::now();
+    MonitorDetailTimer previewTimer;
     auto previewPlan = buildPreviewCompositorRenderPlan(videoFrames);
     lastPreviewPlanLayerCount_ = static_cast<int>(previewPlan.layers.size());
     renderedPreviewSources_.publish(previewPlan);
@@ -6395,7 +6646,9 @@ void MediaCore::renderSyntheticTick(bool videoOnly, int64_t mediaPresentationTim
       wall->applyLatest(previewPlan, previewTilesLayer_.layerId);
     }
     previewPlan.skipCpuReadback = true;
+    previewTimer.lap(MonitorDetail::PvPlan);
     lastProgramFrame_.previewSharedTexture = modules_.compositor->renderPreview(previewPlan, videoFrames);
+    previewTimer.lap(MonitorDetail::PvRender);
     lastProgramFrame_.previewWidth = previewPlan.width;
     lastProgramFrame_.previewHeight = previewPlan.height;
     static bool loggedPreview = false;
@@ -6453,11 +6706,13 @@ void MediaCore::renderSyntheticTick(bool videoOnly, int64_t mediaPresentationTim
     const bool sheetDue = !sourceSheet_.active || (multiviewTickCounter_ % sheetDivisor) == (2u % sheetDivisor);
     if (sheetDue) {
       const auto sheetStartTp = std::chrono::steady_clock::now();
+      MonitorDetailTimer sheetTimer;
       auto sheetPlan = buildSourceSheetPlan(videoFrames);
       const auto texture = modules_.compositor->renderSourceSheet(sheetPlan, videoFrames);
       sourceSheet_.active = true;
       sourceSheet_.texture = texture;
       sourceSheet_.cells = sourceSheetCells(sheetPlan, videoFrames);
+      sheetTimer.lap(MonitorDetail::Sheet);
       const bool exported = texture.iosurfaceId != 0 || !texture.sharedHandleHex.empty();
       lastSourceSheetPassNs_ = exported
           ? std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -6487,6 +6742,9 @@ void MediaCore::renderSyntheticTick(bool videoOnly, int64_t mediaPresentationTim
     // "uploads in the last ~2s window".
     static modules::CompositorSourceTexStats s_lastTexStats;
     const auto texStats = modules_.compositor->sourceTexStats();
+    // Task 9: GPU time + per-pass uploads, "" unless the compositor reports them (Metal).
+    char passStatsSuffix[160];
+    formatCompositorPassStatsSuffix(passStatsSuffix, sizeof(passStatsSuffix), texStats, s_lastTexStats);
     // s_stageIngestUs now holds only the ingest TAIL (still-media + ISO snapshot);
     // the tap/poll/merge sub-marks consumed the rest, so report their sum as the
     // stage total and break it out beside it.
@@ -6494,7 +6752,7 @@ void MediaCore::renderSyntheticTick(bool videoOnly, int64_t mediaPresentationTim
         s_stageIngestUs + s_subFetchUs + s_subStoreUs + s_subTapUs + s_subPollUs + s_subMergeUs;
     ::corevideo::core::nativeVerboseLogf("[render] stages avg-ms ingest=%.2f (fetch=%.2f store=%.2f rel=%.2f poll=%.2f merge=%.2f) "
                  "plan=%.2f program=%.2f multiview=%.2f preview=%.2f emit=%.2f"
-                 "  source-tex uploads=%lld hits=%lld creates=%lld scratch=%lld zerocopy=%lld\n",
+                 "  source-tex uploads=%lld hits=%lld creates=%lld scratch=%lld zerocopy=%lld%s\n",
                  ingestTotalUs / (s_stageTicks * 1000.0),
                  s_subFetchUs / (s_stageTicks * 1000.0), s_subStoreUs / (s_stageTicks * 1000.0),
                  s_subTapUs / (s_stageTicks * 1000.0), s_subPollUs / (s_stageTicks * 1000.0),
@@ -6506,7 +6764,8 @@ void MediaCore::renderSyntheticTick(bool videoOnly, int64_t mediaPresentationTim
                  static_cast<long long>(texStats.cacheHits - s_lastTexStats.cacheHits),
                  static_cast<long long>(texStats.textureCreates - s_lastTexStats.textureCreates),
                  static_cast<long long>(texStats.scratchUploads - s_lastTexStats.scratchUploads),
-                 static_cast<long long>(texStats.zeroCopyBinds - s_lastTexStats.zeroCopyBinds));
+                 static_cast<long long>(texStats.zeroCopyBinds - s_lastTexStats.zeroCopyBinds),
+                 passStatsSuffix);
     s_lastTexStats = texStats;
     s_stageIngestUs = s_stagePlanUs = s_stageProgramUs = s_stageMultiviewUs = s_stagePreviewUs = 0;
     s_stageEmitUs = 0;
@@ -6530,6 +6789,8 @@ void MediaCore::renderSyntheticTick(bool videoOnly, int64_t mediaPresentationTim
     // The preview shared-texture event is likewise emitted only on structural
     // change (handle/dims) â€” the live pixels flow through the keyed-mutex texture.
     enqueuePreviewSharedTextureEvent();
+    // Studio key preview: announced once per exporter, only while leased.
+    enqueueGraphicsKeyPreviewSharedTextureEvent();
     // Queue only an already-produced small preview. Software compositors also
     // produce it on display ticks; GPU display ticks need no new readback.
     if (!lastProgramFrame_.preview.bgra.empty() &&
@@ -7774,6 +8035,20 @@ void MediaCore::renderVideoOutputTick(std::mutex& coreMutex) {
     ScopedLockHoldTimer holdTimer("video.gather", LockHoldGuardrail::kDefaultBudgetUs);
     const bool wanted = !outputDestinations_.empty() || virtualCameraEnabled_ ||
                         recordingStatus_ == "recording" || recordingStatus_ == "warning";
+    // Count Program frames replaced before this tick copied the latest one.
+    // programPublishSeq_ is bumped under coreMutex together with
+    // lastProgramFrame_, so the value read here belongs to the frame copied
+    // below. Counted only while an output is wanted; the sequence is tracked
+    // regardless so an idle stretch is never counted when outputs return.
+    {
+      const uint64_t publishSeq = programPublishSeq_.load(std::memory_order_acquire);
+      if (wanted) {
+        videoOutputCoalescedFrames_.fetch_add(
+            coalescedProgramFrames(lastVideoOutCopiedPublishSeq_, publishSeq),
+            std::memory_order_relaxed);
+      }
+      lastVideoOutCopiedPublishSeq_ = publishSeq;
+    }
     // Keep ticking one more time after the last destination goes away: the
     // senders are STOPPED by a sync() carrying no destinations, so returning
     // early the instant outputs clear would strand a live stream running.
@@ -7969,7 +8244,12 @@ void MediaCore::renderAudioOutputTick(std::mutex& coreMutex) {
 namespace {
 std::string resolvePluginHostExecutablePath() {
   if (const char* fromEnv = std::getenv("COREVIDEO_PLUGIN_HOST_PATH"); fromEnv != nullptr && fromEnv[0] != '\0') {
+#if !defined(_WIN32)
+    // A shipped core: only a host inside its own bundle (ShippedBuildPolicy.h).
+    return modules::posix_exec::acceptHelperEnvironmentPath(fromEnv);
+#else
     return fromEnv;
+#endif
   }
 #ifdef _WIN32
   char modulePath[MAX_PATH] = {};

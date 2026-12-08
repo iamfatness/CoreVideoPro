@@ -78,6 +78,8 @@ public sealed partial class MainWindow : Window
         _appWindow.Closing += OnAppWindowClosing;
         Closed += OnWindowClosed;
 
+        ViewModel.MukanaQuestions.Load(CoreVideoAppData.Root);
+        ViewModel.LoadMukanaPanelistLinks(CoreVideoAppData.Root);
         StartResourceMonitoring();
         StartControlServer();
         StartUpdateCheck();
@@ -169,7 +171,8 @@ public sealed partial class MainWindow : Window
             _controlServer = new OscControlServer(_controlSurface, new OscControlServerOptions
             {
                 ListenPort = port,
-                BindAddress = oscLan ? IPAddress.Any : IPAddress.Loopback
+                BindAddress = oscLan ? IPAddress.Any : IPAddress.Loopback,
+                RefusalLog = line => LaunchLog.Write("control: " + line)
             }, catalog);
             _controlServer.Start();
             LaunchLog.Write($"control: OSC server listening on {(oscLan ? "0.0.0.0" : "127.0.0.1")}:{_controlServer.BoundPort}");
@@ -215,14 +218,24 @@ public sealed partial class MainWindow : Window
     //
     // EVERY failure is a LaunchLog line and a fall back to ControlCatalog.StaticOnly. The app
     // runs without OHG; it never fails to launch because of it.
+    private bool ApplyStandaloneQuestionConfig(ShowConfig config)
+    {
+        var settings = OhgConfigEditModel.FromConfig(config, out _);
+        var standalone = !settings.DriveHost && !settings.RegistryEnabled && !settings.HandsQueueEnabled &&
+            settings.Looks.All(look => string.IsNullOrWhiteSpace(look.ScenePreset)) &&
+            new[] { settings.PresetSolo, settings.PresetActiveSpeaker, settings.PresetBlack, settings.PresetGallery }.All(string.IsNullOrWhiteSpace);
+        if (standalone && settings.QuestionFeedEnabled && settings.MukanaBaseUrl is { } url)
+            ViewModel.MukanaQuestions.ApplyLegacy(MukanaQuestionSource.QuestionEndpoint(url, settings.MukanaEvent));
+        else ViewModel.MukanaQuestions.ApplyLegacy(null);
+        return standalone;
+    }
+
     private ControlCatalog StartShowEngine(out OhgHostAdapter? adapter)
     {
         adapter = null;
         try
         {
-            var folder = Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "CoreVideoPro");
+            var folder = CoreVideoPro.MediaCore.Services.CoreVideoAppData.Root;
             var store = new ShowConfigStore(folder);
             _ohgConfigFolder = folder;
             _ohgEffectiveConfigPath = Path.Combine(folder, EffectiveConfigFileName);
@@ -240,6 +253,7 @@ public sealed partial class MainWindow : Window
                 return ControlCatalog.StaticOnly;
             }
 
+            if (ApplyStandaloneQuestionConfig(config)) return ControlCatalog.StaticOnly;
             var sceneIds = new HashSet<string>(ViewModel.Scenes.Select(scene => scene.Id), StringComparer.Ordinal);
             var validationError = ShowConfigValidator.Validate(config, sceneIds);
             if (validationError is not null)
@@ -418,15 +432,48 @@ public sealed partial class MainWindow : Window
     {
         DetachOhgShowViewModel();
 
-        var show = new OhgShowViewModel(
-            new BridgeOhgActionInvoker(bridge),
-            action => UiDispatch.Run(_dispatcher, action, "ohg-show"),
-            () => bridge.Latest,
-            () => bridge.Health,
-            OhgSnapshotProjection.LookOptionsFromEngine(config.Engine),
-            config.Shell.DriveHost);
-        show.Attach(bridge);
-        ViewModel.OhgShow = show;
+        StudioOhgFeedRows.Attach(ViewModel, bridge, config, action => UiDispatch.Run(_dispatcher, action, "ohg-show"));
+        ViewModel.PropertyChanged += OnStudioPropertyForOhgFeedRows;
+        _ = EnsureOhgFeedRowsAsync();
+    }
+
+    private bool _ensuringOhgFeedRows;
+
+    /// <summary>P1 Task 12 fix round 1: on every strip change while OHG is on, re-read the rows' real on-air state for the
+    /// OHG tab, and add the Q&amp;A / Headline rows as soon as the core has reported templates (if they are still missing),
+    /// so the rows exist before the first in/out press rather than being created by it.</summary>
+    private void OnStudioPropertyForOhgFeedRows(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName != nameof(StudioViewModel.GraphicsStrip) || ViewModel.OhgShow is not { } show) return;
+        show.NotifyFeedRowsChanged();
+        var playout = ViewModel.GraphicsPlayout;
+        if (_ensuringOhgFeedRows || (playout.FeedRow(CoreVideoPro.MediaCore.Models.GraphicsPlaylistRow.QuestionFeed) is not null
+                && playout.FeedRow(CoreVideoPro.MediaCore.Models.GraphicsPlaylistRow.HeadlineFeed) is not null)) return;
+        _ = EnsureOhgFeedRowsOnceAsync();
+    }
+
+    private async Task EnsureOhgFeedRowsOnceAsync()
+    {
+        _ensuringOhgFeedRows = true;
+        try { await EnsureOhgFeedRowsAsync().ConfigureAwait(true); }
+        finally { _ensuringOhgFeedRows = false; }
+    }
+
+    /// <summary>Adds the Q&amp;A question and Headline rows when OHG is on. Before the core has reported its templates this
+    /// is refused and logged; the first feed data from the engine adds them then (StudioViewModelOhgFacade).</summary>
+    private async Task EnsureOhgFeedRowsAsync()
+    {
+        try
+        {
+            if (await ViewModel.GraphicsPlayout.EnsureFeedRowsAsync().ConfigureAwait(true) is { } refusal)
+            {
+                LaunchLog.Write($"ohg: feed rows not added yet — {refusal}");
+            }
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            LaunchLog.Write($"ohg: feed rows not added — {ex.Message}");
+        }
     }
 
     /// <summary>Drops the workspace VM and its bridge subscriptions. Null-safe and idempotent —
@@ -441,6 +488,7 @@ public sealed partial class MainWindow : Window
 
         // Cleared FIRST so the page cannot re-render against a view model that is being disposed
         // (Dispose unhooks the bridge events; a snapshot in flight would otherwise land on it).
+        ViewModel.PropertyChanged -= OnStudioPropertyForOhgFeedRows;
         ViewModel.OhgShow = null;
         show.Dispose();
     }
@@ -477,6 +525,10 @@ public sealed partial class MainWindow : Window
 
         try
         {
+            if (ApplyStandaloneQuestionConfig(config) && bridge is null)
+                return config.Engine.TryGetProperty("integrations", out var integrations) &&
+                    integrations.TryGetProperty("questionFeed", out var enabled) && enabled.ValueKind == System.Text.Json.JsonValueKind.True
+                    ? "Saved. Mukana questions are available in Graphics." : "Saved.";
             foreach (var step in OhgConfigApplySteps.Order(bridge is not null))
             {
                 switch (step)
@@ -495,9 +547,7 @@ public sealed partial class MainWindow : Window
 
                     case OhgConfigApplySteps.Materialize:
                     {
-                        var folder = _ohgConfigFolder ?? Path.Combine(
-                            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                            "CoreVideoPro");
+                        var folder = _ohgConfigFolder ?? CoreVideoPro.MediaCore.Services.CoreVideoAppData.Root;
                         _ohgConfigFolder = folder;
                         _ohgEffectiveConfigPath ??= Path.Combine(folder, EffectiveConfigFileName);
                         Directory.CreateDirectory(folder);
@@ -866,6 +916,7 @@ public sealed partial class MainWindow : Window
         TryShutdownStep("activation", ApplicationLifecycle.PrepareShutdown);
         TryShutdownStep("resource monitor", StopResourceMonitoring);
         TryShutdownStep("window chrome", () => WindowChromeService.ClearScheduledReapply(this));
+        TryShutdownStep("Mukana questions", ViewModel.MukanaQuestions.Dispose);
         TryShutdownStep("workspace detach", () => RootContent.PrepareForShutdown());
         TryShutdownStep("UI preparation", () => ViewModel.PrepareForShutdown());
 
