@@ -1,4 +1,6 @@
 using CoreVideoPro.MediaCore.Models;
+using CoreVideoPro.MediaCore.Services;
+using CoreVideoPro.WinUI.Models;
 using CoreVideoPro.WinUI.Services;
 using Xunit;
 
@@ -49,6 +51,83 @@ public sealed class ZoomJoinReconciliationTests
         var result = await ZoomJoinReconciliation.ObserveLateJoinAsync(initial,
             _ => Task.FromResult(new RawCaptureSnapshot { MeetingState = "joining" }), graceMs: 30, pollIntervalMs: 1);
         Assert.Same(initial, result);
+    }
+
+    [Theory]
+    [InlineData(2, "Disconnected from Zoom.")]
+    [InlineData(3, "Joining meeting…")]
+    public void CancelledJoinFailureCannotOverwriteLeaveOrANewJoin(int nextGeneration, string nextStatus)
+    {
+        long generation = 1;
+        var status = ZoomMeetingAdmission.WaitingForAdmission;
+        Action? posted = null;
+        ZoomJoinReconciliation.PostForAttempt(action => posted = action, () => generation == 1,
+            () => status = "Could not join Zoom.");
+        generation = nextGeneration;
+        status = nextStatus;
+        Assert.NotNull(posted);
+        posted();
+        Assert.Equal(nextStatus, status);
+        ZoomJoinReconciliation.PostForAttempt(action => action(), () => generation == nextGeneration,
+            () => status = "Current answer");
+        Assert.Equal("Current answer", status);
+    }
+
+    [Fact]
+    public async Task WaitingRoomPersistsUntilSdkAdmission()
+    {
+        var waiting = new RawCaptureSnapshot { MeetingState = "waiting_room" };
+        var joined = new RawCaptureSnapshot { MeetingState = "in_meeting" };
+        Assert.Equal(ZoomMeetingState.WaitingRoom, ZoomJoinReconciliation.ParseMeetingState(waiting.MeetingState));
+        var observations = new Queue<RawCaptureSnapshot>(new[] { waiting, waiting, joined });
+        var result = await ZoomMeetingAdmission.ObserveAsync(waiting,
+            _ => Task.FromResult(observations.Dequeue()), CancellationToken.None, pollIntervalMs: 0);
+        Assert.NotNull(result);
+        Assert.Same(joined, result);
+        Assert.Equal(ZoomMeetingState.InMeeting, ZoomJoinReconciliation.ParseMeetingState(result.MeetingState));
+        Assert.Empty(observations);
+    }
+
+    [Fact]
+    public async Task AdmissionSurvivesTimedOutObservations()
+    {
+        var calls = 0;
+        var waiting = new RawCaptureSnapshot { MeetingState = ZoomMeetingAdmission.WaitingRoom };
+        var joined = new RawCaptureSnapshot { MeetingState = "in_meeting" };
+        var result = await ZoomMeetingAdmission.ObserveAsync(waiting, _ => ++calls switch
+        {
+            1 => Task.FromException<RawCaptureSnapshot>(new TimeoutException()),
+            2 => Task.FromException<RawCaptureSnapshot>(new OperationCanceledException()),
+            _ => Task.FromResult(joined)
+        }, CancellationToken.None, pollIntervalMs: 0);
+        Assert.Same(joined, result);
+        Assert.Equal(3, calls);
+    }
+
+    [Fact]
+    public async Task LeaveDiscardsAdmissionFromAnOutstandingPoll()
+    {
+        using var leave = new CancellationTokenSource();
+        var result = ZoomMeetingAdmission.ObserveAsync(
+            new RawCaptureSnapshot { MeetingState = "waiting_room" }, _ =>
+            {
+                leave.Cancel();
+                return Task.FromResult(new RawCaptureSnapshot { MeetingState = "in_meeting" });
+            }, leave.Token, pollIntervalMs: 0);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => result);
+    }
+
+    [Fact]
+    public async Task WaitingRoomRejectionShowsTheCoreSignInInstruction()
+    {
+        const string signIn = "Zoom requires you to sign in to join this meeting. Use Sign in with Zoom, then join again.";
+        var rejected = new RawCaptureSnapshot { MeetingState = "error", Warnings = [signIn] };
+        var result = await ZoomMeetingAdmission.ObserveAsync(
+            new RawCaptureSnapshot { MeetingState = "waiting_room" }, _ => Task.FromResult(rejected),
+            CancellationToken.None, pollIntervalMs: 0);
+        Assert.NotNull(result);
+        Assert.Equal(signIn, ZoomJoinReconciliation.FailureMessage(result));
+        Assert.False(ZoomJoinReconciliation.CanEndOtherSessionAndRetry(result));
     }
 
     // #475. The takeover retry may only be offered for the ONE failure it

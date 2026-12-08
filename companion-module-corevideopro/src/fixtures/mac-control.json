@@ -202,6 +202,28 @@
         "Title" : "Configure SRT destination"
       },
       {
+        "Description" : "Toggle NDI output. Independent of streaming; refused (and left off) when the NDI settings are invalid.",
+        "Id" : "transport.ndi.toggle",
+        "OscAddress" : "\/cvp\/transport\/ndi\/toggle",
+        "Params" : [
+
+        ],
+        "Title" : "NDI toggle"
+      },
+      {
+        "Description" : "Turn NDI output on or off explicitly. Independent of streaming; turning on is refused (and NDI left off) when the NDI settings are invalid.",
+        "Id" : "transport.ndi.set",
+        "OscAddress" : "\/cvp\/transport\/ndi\/set",
+        "Params" : [
+          {
+            "Name" : "on",
+            "Required" : true,
+            "Type" : "bool"
+          }
+        ],
+        "Title" : "NDI set"
+      },
+      {
         "Description" : "Toggle the capture engine on\/off.",
         "Id" : "transport.engine.toggle",
         "OscAddress" : "\/cvp\/transport\/engine\/toggle",
@@ -320,7 +342,7 @@
             "Type" : "string"
           },
           {
-            "Description" : "Show Input slot 1-10",
+            "Description" : "Show Input slot 1-16",
             "Name" : "slot",
             "Required" : true,
             "Type" : "int"
@@ -413,12 +435,12 @@
         "Title" : "Take Volt clip"
       },
       {
-        "Description" : "Assign a source to a Show Input slot (1-10).",
+        "Description" : "Assign a source to a Show Input slot (1-16).",
         "Id" : "input.assign",
         "OscAddress" : "\/cvp\/input\/assign",
         "Params" : [
           {
-            "Description" : "1-10",
+            "Description" : "1-16",
             "Name" : "slot",
             "Required" : true,
             "Type" : "int"
@@ -470,7 +492,7 @@
         "OscAddress" : "\/cvp\/input\/name",
         "Params" : [
           {
-            "Description" : "1-10",
+            "Description" : "1-16",
             "Name" : "slot",
             "Required" : true,
             "Type" : "int"
@@ -509,7 +531,7 @@
         "OscAddress" : "\/cvp\/input\/inShow\/set",
         "Params" : [
           {
-            "Description" : "1-10",
+            "Description" : "1-16",
             "Name" : "slot",
             "Required" : true,
             "Type" : "int"
@@ -523,7 +545,7 @@
         "Title" : "Input in-show"
       },
       {
-        "Description" : "Toggle the program lower-third.",
+        "Description" : "Show or hide the Graphics playlist's Guest row for the Program subject.",
         "Id" : "graphics.lowerThird.toggle",
         "OscAddress" : "\/cvp\/graphics\/lowerThird\/toggle",
         "Params" : [
@@ -532,7 +554,7 @@
         "Title" : "Lower-third toggle"
       },
       {
-        "Description" : "Show or hide the program lower-third explicitly.",
+        "Description" : "Show or hide the Graphics playlist's Guest row for the Program subject explicitly.",
         "Id" : "graphics.lowerThird.set",
         "OscAddress" : "\/cvp\/graphics\/lowerThird\/set",
         "Params" : [
@@ -728,7 +750,7 @@
         "OscAddress" : "\/cvp\/multiview\/tileCount\/set",
         "Params" : [
           {
-            "Description" : "1-10",
+            "Description" : "1-16",
             "Name" : "count",
             "Required" : true,
             "Type" : "int"
@@ -818,6 +840,7 @@
     "FeedbackFields" : [
       "recording",
       "streaming",
+      "ndi",
       "engineOn",
       "canTake",
       "lowerThirdOnAir",
@@ -872,6 +895,8 @@
     "masteringTarget",
     "multiviewLayoutMode",
     "multiviewTileCount",
+    "ndiOutputOn",
+    "ndiOutputStatus",
     "previewSceneId",
     "programBlackout",
     "recording",

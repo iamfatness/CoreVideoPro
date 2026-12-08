@@ -115,6 +115,8 @@ struct GraphicsRow: Equatable, Identifiable {
                   let a = V.string(image, "assetId", ""), (1...64).contains(a.utf16.count) else { return false }
         }
         // dataBinding: only a title row without variants may carry one (contents: the data slice).
+        // brandOverrides (graphics styles slice 1): known tokens to #RRGGBBAA.
+        guard GraphicsPalette.validOverrides(r["brandOverrides"]) else { return false }
         if let binding = r["dataBinding"], !(binding is NSNull) {
             guard let object = binding as? JSONObject, GraphicsDataBinding(json: object)?.isValid == true,
                   kind == title, variants.isEmpty else { return false }
@@ -368,7 +370,8 @@ struct GraphicsDocument: @unchecked Sendable {
               Set(ids(playlist, "id")).count == playlist.count
         else { throw fail("Invalid saved graphics playlist.") }
         let layouts = try list("shotLayouts")
-        guard layouts.count <= 32, layouts.allSatisfy({ $0 is JSONObject }), Set(ids(layouts, "id")).count == layouts.count
+        guard layouts.count <= 32, layouts.allSatisfy({ ($0 as? JSONObject).map { GraphicsShotLayout(json: $0).isValid } == true }),
+              Set(ids(layouts, "id")).count == layouts.count
         else { throw fail("Invalid saved shot layouts.") }
         let rules = try list("automationRules")
         guard rules.count <= 8, rules.allSatisfy({ $0 is JSONObject }), Set(ids(rules, "id")).count == rules.count,
@@ -389,6 +392,10 @@ struct GraphicsDocument: @unchecked Sendable {
               }),
               Set(ids(sources, "id")).count == sources.count
         else { throw fail("Invalid graphics datasets.") }
+        // The show palette (graphics styles slice 1), checked where GraphicsDocumentStore.Validate checks it.
+        if let palette = d["palette"], !(palette is NSNull) {
+            guard let object = palette as? JSONObject, GraphicsPalette(json: object).isValid else { throw fail("Invalid graphics palette.") }
+        }
         let columns = try list("sourceColumns")
         guard columns.count <= 30, columns.allSatisfy({ $0 is JSONObject }), Set(ids(columns, "id")).count == columns.count
         else { throw fail("Invalid graphics Sources columns.") }
@@ -427,6 +434,7 @@ struct GraphicsDocumentLoad {
 final class GraphicsDocumentStore: @unchecked Sendable {
     static let byteLimit = 2 * 1024 * 1024
     static let maxDepth = 32
+    static let savingPaused = "Saving is paused. Quit and reopen CoreVideo Pro."
 
     let path: String
     private(set) var loaded = false
@@ -438,9 +446,12 @@ final class GraphicsDocumentStore: @unchecked Sendable {
     init(path: String) { self.path = (path as NSString).standardizingPath }
 
     static var defaultPath: String {
-        if let override = ProcessInfo.processInfo.environment["COREVIDEO_GRAPHICS_DOCUMENT_PATH"], !override.isEmpty { return override }
-        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
-        return support.appendingPathComponent("CoreVideoPro/graphics/default.json").path
+        // StateRoot: an override never points a non-interactive run back into the real Library.
+        if let override = ShellEnvironment.current["COREVIDEO_GRAPHICS_DOCUMENT_PATH"], !override.isEmpty,
+           !(StateRoot.current.isolated && (override as NSString).standardizingPath.hasPrefix(NSHomeDirectory() + "/Library")) {
+            return override
+        }
+        return StateRoot.current.applicationSupport + "/graphics/default.json"
     }
 
     func load() -> GraphicsDocumentLoad {
@@ -498,6 +509,9 @@ final class GraphicsDocumentStore: @unchecked Sendable {
     func save(_ document: GraphicsDocument) throws {
         if !loaded { _ = load() }
         if readOnly { throw GraphicsDocumentError(message: "Graphics document is read-only; original retained.") }
+        // The graphics document is a show file too: while a restore holds saving, it must not
+        // be written over the restored (or half-restored) files either.
+        if SafeJSONFile.writesSuspended { throw GraphicsDocumentError(message: Self.savingPaused) }
         try GraphicsDocument.validate(document.json)
         guard JSONSerialization.isValidJSONObject(document.json),
               let bytes = try? JSONSerialization.data(withJSONObject: document.json, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])

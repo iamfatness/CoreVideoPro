@@ -55,6 +55,7 @@ public sealed partial class GraphicsWorkspaceControl : UserControl
     private string _thumbnailEpoch="";
     public GraphicsWorkspaceControl()
     {
+        _hiddenRefresh = new(this, () => _previewSuspended, () => { if (_session is null) return; Refresh(); UpdatePreview(); _automation?.Refresh(); });
         BuildWorkspace();
         _libraryView.SelectionChanged+=(_,_)=>RefreshLibrary();
         _search.TextChanged += (_, _) => RefreshLibrary(); _family.SelectionChanged += (_, _) => RefreshLibrary();
@@ -96,7 +97,10 @@ public sealed partial class GraphicsWorkspaceControl : UserControl
             _canvas.SurfaceState = _editor.NativeSurface; _native.Text = _editor.NativeSurface.StatusLine;
         }
     }
-    private void OnChanged(object? sender, EventArgs e) {Refresh();RequestThumbnails();_automation?.Refresh();}
+    private void OnChanged(object? sender, EventArgs e) {if(_hiddenRefresh.Defer()) {RequestThumbnails();return;} Refresh();RequestThumbnails();_automation?.Refresh();}
+    // Collapsed and suspended (the builder or the Designer is the visible Design surface): session edits only mark this
+    // stale; shown again it refreshes once (GraphicsHiddenRefresh). A Designer drag edits the session per pointer move.
+    private readonly GraphicsHiddenRefresh _hiddenRefresh;
     private void RequestThumbnails() {
         if(_session is not {Busy:false,State:{CoreEpoch:{Length:>0} epoch}} || _thumbnailEpoch==epoch) return;
         _thumbnailEpoch=epoch;_ = _session.RefreshCatalogAsync();
@@ -104,7 +108,7 @@ public sealed partial class GraphicsWorkspaceControl : UserControl
     private void OnStudioProperty(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
     {
         if (e.PropertyName == nameof(StudioViewModel.IsOverlaysTab)) UpdatePreviewLease();
-        if (e.PropertyName is nameof(StudioViewModel.ActiveSceneId) or nameof(StudioViewModel.StudioAssignedLowerThirdLabel) or nameof(StudioViewModel.StudioLowerThirdBusy)) Refresh();
+        if (e.PropertyName is nameof(StudioViewModel.ActiveSceneId)) Refresh();
     }
     public void SuspendPreview() { _previewSuspended = true; UpdatePreviewLease(); }
     public void ResumePreview() { _previewSuspended = false; UpdatePreviewLease(); }
@@ -127,7 +131,7 @@ public sealed partial class GraphicsWorkspaceControl : UserControl
         _savedCues.SelectedIndex = _savedLibrary.Document.Cues.ToList().FindIndex(c => c.Id == selected);
         _styles.ItemsSource = _savedLibrary.Document.StylePresets.Keys.Concat(_savedLibrary.Document.TemplateStyles.Keys).Distinct(StringComparer.Ordinal).ToArray();
     }
-    private void OnPreviewChanged(object? sender, EventArgs e) { Refresh(); UpdatePreview(); }
+    private void OnPreviewChanged(object? sender, EventArgs e) { if (_hiddenRefresh.Defer()) return; Refresh(); UpdatePreview(); }
     private void UpdatePreview()
     {
         if (_editor is null) return;
@@ -137,7 +141,7 @@ public sealed partial class GraphicsWorkspaceControl : UserControl
         if (_session.PreviewValidation is { Length: > 0 } invalid) {
             _previewOwner?.Dispose(); _previewOwner = null; _editor.SetNativeUnavailable(invalid); return;
         }
-        _editor.SetLowerThirdPreview(new(null, Graphics: draft.ForPreview()), continuous: _canvas.IsDragging);
+        _editor.SetLowerThirdPreview(new(null, Graphics: draft.ForPreview(null, _session.Palette)), continuous: _canvas.InGesture);
         UpdatePreviewLease();
     }
     private void Refresh()
@@ -168,7 +172,7 @@ public sealed partial class GraphicsWorkspaceControl : UserControl
             }
             RefreshLibrary();
             var cueRows = (_session.State?.Instances ?? []).Where(i =>
-                (_cueScopeFilter.SelectedIndex != 1 || i.Scope == "global" || i.SceneId == Studio?.ActiveSceneId) &&
+                (_cueScopeFilter.SelectedIndex != 1 || i.Scope == "global" || i.TiedSceneIds.Contains(Studio?.ActiveSceneId ?? "")) &&
                 (_cueSearch.Text.Length == 0 || (i.Label + " " + i.Fields.Name + " " + i.TemplateId).Contains(_cueSearch.Text, StringComparison.OrdinalIgnoreCase))).ToArray();
             var key = string.Join('|', cueRows.Select(i => $"{i.InstanceId}:{i.Label}:{i.Fields.Name}:{i.Revision}:{i.RackOrder}:{i.TemplateId}:{i.Visibility}:{i.ProgramRevision}:{i.CueRevision}"));
             if (key != _cueKey) {
@@ -213,8 +217,6 @@ public sealed partial class GraphicsWorkspaceControl : UserControl
     {
         RetireTextFields();
         foreach(var button in _inspectorActions) _actions.Remove(button); _inspectorActions.Clear();
-        if (_studioFollowSource.Parent is Panel followParent) followParent.Children.Remove(_studioFollowSource);
-        if (_studioTextHelp.Parent is Panel helpParent) helpParent.Children.Remove(_studioTextHelp);
         if (_editGuestText.Parent is Panel guestParent) guestParent.Children.Remove(_editGuestText);
         foreach (var panel in new[] { _contentControls, _styleControls, _layoutControls, _motionControls }) panel.Children.Clear();
         _inspectorTarget = _contentControls;
@@ -257,10 +259,12 @@ public sealed partial class GraphicsWorkspaceControl : UserControl
                 image.SelectionChanged += (_,_) => { if (!_loading && image.SelectedIndex >= 0) _session?.SetField(field.Id,JsonSerializer.SerializeToElement(ids[image.SelectedIndex])); }; _inspector.Children.Add(image);
                 _refreshFields.Add(() => { if (_session?.Draft?.Fields.TryGetProperty(field.Id,out var current) == true && current.ValueKind == JsonValueKind.String) image.SelectedIndex = ids.IndexOf(current.GetString() ?? ""); });
             } else if (field.Type == "color") {
-                var picker = new ColorPicker { IsAlphaEnabled = field.MaxLength != 7, Color = FieldColor(value) };
-                picker.ColorChanged += (_,e) => { if (!_loading) _session?.SetField(field.Id,JsonSerializer.SerializeToElement(HexColor.ToHex(e.NewColor) + (picker.IsAlphaEnabled ? e.NewColor.A.ToString("X2") : ""))); };
-                _inspector.Children.Add(new Expander { Header = FieldLabel(field), Content = picker, HorizontalAlignment = HorizontalAlignment.Stretch });
-                _refreshFields.Add(() => { if (_session?.Draft?.Fields.TryGetProperty(field.Id,out var current) == true) picker.Color = FieldColor(current); });
+                // The shared colour field (graphics styles slice 2); a 7-character field stores opaque #RRGGBB.
+                var picker = new CvColorField { Header = FieldLabel(field), AllowAlpha = field.MaxLength != 7, HorizontalAlignment = HorizontalAlignment.Stretch };
+                if (value.ValueKind == JsonValueKind.String) picker.SetValue(value.GetString() ?? "");
+                picker.Committed += (_, c) => { if (!_loading) _session?.SetField(field.Id, JsonSerializer.SerializeToElement(c.Value)); };
+                _inspector.Children.Add(picker);
+                _refreshFields.Add(() => { if (_session?.Draft?.Fields.TryGetProperty(field.Id,out var current) == true && current.ValueKind == JsonValueKind.String) picker.SetValue(current.GetString() ?? ""); });
             } else if (field.Type == "boolean") {
                 var check = new CheckBox { Content = FieldLabel(field), IsChecked = value.ValueKind == JsonValueKind.True };
                 check.Click += (_, _) => _session?.SetField(field.Id, JsonSerializer.SerializeToElement(check.IsChecked == true)); _inspector.Children.Add(check);
@@ -297,8 +301,6 @@ public sealed partial class GraphicsWorkspaceControl : UserControl
             var logo = new GraphicsImageControl(_session); _inspector.Children.Add(logo); _refreshFields.Add(logo.Refresh);
         }
         BuildClockControls();
-        _inspector.Children.Add(_studioFollowSource);
-        _inspector.Children.Add(_studioTextHelp);
         _inspector.Children.Add(_editGuestText);
         if (Compatibility || UsesToken("brand.fontBody") || UsesToken("brand.fontHeading")) {
         _inspectorTarget = _styleControls;
@@ -346,13 +348,13 @@ public sealed partial class GraphicsWorkspaceControl : UserControl
         var panel=new StackPanel { Spacing=8 };
         var mode=ClockChoice("Clock mode",current.Mode,("wall","Wall clock"),("countdown","Countdown"));
         var zone=ClockChoice("Wall-clock timezone",current.Zone,("local","Computer local time"),("utc","UTC"),("fixed","UTC with fixed offset"));
-        var format=ClockChoice("Wall-clock display",current.Format,("hms","Hours : minutes : seconds"),("hm","Hours : minutes"));
+        var format=ClockChoice("Time display",current.Format,("hms","Hours : minutes : seconds"),("hm","Hours : minutes"),("ms","Countdown minutes : seconds"));
         var offset=new SliderValueControl { Header="UTC offset",Minimum=-840,Maximum=840,StepFrequency=15,Unit="min",Value=current.OffsetMinutes };
         var duration=new SliderValueControl { Header="Countdown duration",Minimum=1,Maximum=86400,StepFrequency=1,Unit="s",Value=current.DurationSeconds };
         var finish=ClockChoice("At zero",current.Finish,("hold-zero","Hold at zero"),("hide","Hide graphic"),("suggest-next","Suggest next cue"));
         foreach(var control in new UIElement[] { mode,zone,format,offset,duration,finish }) panel.Children.Add(control);
         panel.Children.Add(Copy("Applying configuration pauses and resets the countdown. Start never shows the graphic. Suggest next is a status, never an automatic Take."));
-        panel.Children.Add(InspectorAction("Apply clock settings",async()=>{ if(_session is not null) await _session.ClockAsync("configure",new() { Mode=mode.SelectedValue as string ?? "wall",Zone=zone.SelectedValue as string ?? "local",Format=format.SelectedValue as string ?? "hms",Finish=finish.SelectedValue as string ?? "hold-zero",OffsetMinutes=(int)offset.Value,DurationSeconds=(int)duration.Value },expectedClockRevision:item.ClockConfigurationRevision); }));
+        panel.Children.Add(InspectorAction("Apply clock settings",async()=>{ if(_session is not null) await _session.ClockAsync("configure",new() { Mode=mode.SelectedValue as string ?? "wall",Zone=zone.SelectedValue as string ?? "local",Format=mode.SelectedValue as string == "wall" && format.SelectedValue as string == "ms" ? "hms" : format.SelectedValue as string ?? "hms",Finish=finish.SelectedValue as string ?? "hold-zero",OffsetMinutes=(int)offset.Value,DurationSeconds=(int)duration.Value },expectedClockRevision:item.ClockConfigurationRevision); }));
         var transport=new StackPanel { Orientation=Orientation.Horizontal,Spacing=6 };
         foreach(var command in new[] { "start","pause","resume","reset" }) transport.Children.Add(InspectorAction(char.ToUpperInvariant(command[0])+command[1..],async()=>{if(_session is not null) await _session.ClockAsync(command);}));
         panel.Children.Add(transport); _inspector.Children.Add(new Expander { Header="Clock and countdown",Content=panel,HorizontalAlignment=HorizontalAlignment.Stretch });
@@ -388,11 +390,6 @@ public sealed partial class GraphicsWorkspaceControl : UserControl
     {
         if (node.ValueKind == JsonValueKind.Object) return (node.TryGetProperty(key,out var field) && field.ValueKind == JsonValueKind.String && field.GetString() == value) || node.EnumerateObject().Any(p => p.Name != "metadata" && HasReference(p.Value,key,value));
         return node.ValueKind == JsonValueKind.Array && node.EnumerateArray().Any(child => HasReference(child,key,value));
-    }
-    private static Windows.UI.Color FieldColor(JsonElement value)
-    {
-        var text = value.ValueKind == JsonValueKind.String ? value.GetString() ?? "" : "";
-        return GraphicsColor.Parse(text,Windows.UI.Color.FromArgb(255,255,255,255));
     }
     private static string FieldLabel(NativeGraphicsTemplateField field)
     {

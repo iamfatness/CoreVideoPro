@@ -36,7 +36,11 @@ class D3DProgramDisplaySnapshots {
     std::map<ID3D11Device*, ComPtrLite<ID3D11Texture2D>> monitorImports;
     mutable std::atomic<bool> quarantined{false};
   };
-  bool initialize(ID3D11Device* device, int width, int height, uint64_t generation) {
+  bool initialize(ID3D11Device* device, int width, int height, uint64_t generation, HRESULT* failure = nullptr) {
+    const auto failed = [failure](HRESULT hr) {
+      if (FAILED(hr) && failure) *failure = hr;
+      return FAILED(hr);
+    };
     D3D11_TEXTURE2D_DESC desc{};
     desc.Width = width; desc.Height = height; desc.MipLevels = desc.ArraySize = 1;
     desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM; desc.SampleDesc.Count = 1;
@@ -46,9 +50,9 @@ class D3DProgramDisplaySnapshots {
       auto value = std::make_shared<Snapshot>();
       value->generation = generation; value->slot = i;
       ComPtrLite<IDXGIResource> resource; HANDLE handle = nullptr;
-      if (FAILED(device->CreateTexture2D(&desc, nullptr, value->texture.put())) ||
-          FAILED(value->texture->QueryInterface(__uuidof(IDXGIResource), reinterpret_cast<void**>(resource.put()))) ||
-          FAILED(resource->GetSharedHandle(&handle)) || !handle) return false;
+      if (failed(device->CreateTexture2D(&desc, nullptr, value->texture.put())) ||
+          failed(value->texture->QueryInterface(__uuidof(IDXGIResource), reinterpret_cast<void**>(resource.put()))) ||
+          failed(resource->GetSharedHandle(&handle)) || failed(handle ? S_OK : E_HANDLE)) return false;
       char encoded[32]; std::snprintf(encoded, sizeof(encoded), "0x%llX",
           static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(handle)));
       value->frame.sharedTexture = {encoded, 0, width, height, "B8G8R8A8_UNORM", 0};

@@ -304,6 +304,46 @@ public static class CoreProtocolParser
         }
     }
 
+    /// <summary>The key preview fact is flat ({sharedHandleHex, width, height, format, frameNumber, epoch}), not a nested texture.</summary>
+    public static CoreGraphicsKeyPreviewSharedTextureEvent? TryParseGraphicsKeyPreviewSharedTextureEvent(string line)
+    {
+        var trimmed = line.Trim();
+        if (trimmed.Length == 0 || !trimmed.Contains("graphics-key-preview-shared-texture", StringComparison.Ordinal))
+        {
+            return null;
+        }
+
+        try
+        {
+            using var document = JsonDocument.Parse(trimmed);
+            var root = document.RootElement;
+            if (root.ValueKind != JsonValueKind.Object || root.TryGetProperty("id", out _) ||
+                !root.TryGetProperty("type", out var typeElement) ||
+                typeElement.GetString() != "graphics-key-preview-shared-texture")
+            {
+                return null;
+            }
+
+            var texture = TryParseProgramSharedTexture(root);
+            if (texture is null)
+            {
+                return null;
+            }
+
+            var epoch = root.TryGetProperty("epoch", out var epochElement) && epochElement.ValueKind == JsonValueKind.Number
+                ? (long)epochElement.GetDouble()
+                : 0;
+            return new CoreGraphicsKeyPreviewSharedTextureEvent
+            {
+                KeyPreview = new GraphicsKeyPreviewSharedTexture { Texture = texture, Epoch = epoch }
+            };
+        }
+        catch (Exception error) when (error is JsonException or InvalidOperationException or OverflowException)
+        {
+            return null;
+        }
+    }
+
     public static CoreMultiviewSharedTextureEvent? TryParseMultiviewSharedTextureEvent(string line)
     {
         var trimmed = line.Trim();

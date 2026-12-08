@@ -44,11 +44,19 @@ public sealed partial class StudioViewModel
         if (error is not null) return false;
         var trimmed = name!.Trim();
         if (scene!.Name == trimmed) return true;
-        RenameScene(sceneId, trimmed);
+        RenameSceneAndRefreshTies(sceneId, trimmed);
         RefreshSceneItems();
         SaveProductionOutputPreferences();
         CommandStatus = $"Scene renamed to {trimmed}";
         return true;
+    }
+
+    /// <summary>Every user-driven scene rename goes through here (the Scene menu / dialog and the Scene Builder's Update): rows tied to the
+    /// scene keep its new name (P3 ruling 11). A save only; Program is never touched.</summary>
+    private void RenameSceneAndRefreshTies(string sceneId, string name)
+    {
+        RenameScene(sceneId, name);
+        _ = GraphicsLibrary.RefreshSceneTieNamesAsync(sceneId, name);
     }
 
     private void RenameScene(string sceneId, string name)

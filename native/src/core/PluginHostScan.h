@@ -21,8 +21,11 @@
 #endif
 #include <windows.h>
 #else
+#include <fcntl.h>
 #include <sys/wait.h>
 #include <unistd.h>
+
+#include "modules/PosixChildProcess.h"
 #endif
 
 #include "rpc/Json.h"
@@ -330,26 +333,27 @@ inline std::string runPluginHostProcess(const std::string& exePath, const std::v
   if (::pipe(fds) != 0) {
     return {};
   }
-  const pid_t child = ::fork();
-  if (child < 0) {
+  ::fcntl(fds[0], F_SETFD, FD_CLOEXEC);
+  ::fcntl(fds[1], F_SETFD, FD_CLOEXEC);
+  // posix_spawn with close-on-exec by default (PosixChildProcess.h): the host gets the pipe as
+  // stdout+stderr, /dev/null stdin, cwd "/", and no other core descriptor (a bare fork/exec gave it
+  // every one). No guard and no new process group, as before; no shell fallback.
+  modules::posix_child::SpawnRequest request;
+  request.executable = exePath;
+  request.arguments = args;
+  request.fds = {{fds[1], 1}, {fds[1], 2}};
+  request.stdoutPath.clear();
+  request.stderrPath.clear();
+  request.guard = false;
+  request.newProcessGroup = false;
+  request.workingDirectory = "/";
+  const auto spawned = modules::posix_child::spawn(request);
+  if (spawned.pid <= 0) {
     ::close(fds[0]);
     ::close(fds[1]);
     return {};
   }
-  if (child == 0) {
-    ::dup2(fds[1], STDOUT_FILENO);
-    ::dup2(fds[1], STDERR_FILENO);
-    ::close(fds[0]);
-    ::close(fds[1]);
-    std::vector<char*> argv;
-    argv.push_back(const_cast<char*>("corevideo-plugin-host"));
-    for (const auto& arg : args) {
-      argv.push_back(const_cast<char*>(arg.c_str()));
-    }
-    argv.push_back(nullptr);
-    ::execv(exePath.c_str(), argv.data());
-    _exit(127);  // exec failed — no shell fallback, by design
-  }
+  const pid_t child = spawned.pid;
 
   ::close(fds[1]);
   std::string output;

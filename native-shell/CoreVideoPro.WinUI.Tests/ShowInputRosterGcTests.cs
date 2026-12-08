@@ -8,6 +8,21 @@ namespace CoreVideoPro.WinUI.Tests;
 // duplicate ghosts so they can never survive two sessions.
 public sealed class ShowInputRosterGcTests
 {
+    [Fact]
+    public void ReservedHostInputSurvivesReloadAndReassignment()
+    {
+        var host = new ShowInputSlot { SlotNumber = 1, Kind = ShowInputKind.ZoomParticipant,
+            ParticipantId = "101", ExcludeFromSpeakerDirector = true };
+        var other = new ShowInputSlot { SlotNumber = 2, Kind = ShowInputKind.ZoomParticipant, ParticipantId = "102" };
+        var saved = ShowInputRosterSerializer.Serialize(ShowInputRosterSerializer.CaptureFrom([host, other]));
+        var restored = new[] { new ShowInputSlot { SlotNumber = 1 }, new ShowInputSlot { SlotNumber = 2 } };
+        ShowInputRosterSerializer.ApplyTo(restored, ShowInputRosterSerializer.Deserialize(saved));
+        ShowInputRosterService.SwapSlotAssignments(restored[0], restored[1]);
+        Assert.Equal("102", restored[0].ParticipantId);
+        Assert.True(restored[0].ExcludeFromSpeakerDirector);
+        Assert.False(restored[1].ExcludeFromSpeakerDirector);
+    }
+
     private static ShowInputSlotRecord Cap(int slot, string capId, bool inShow) => new()
     {
         SlotNumber = slot,

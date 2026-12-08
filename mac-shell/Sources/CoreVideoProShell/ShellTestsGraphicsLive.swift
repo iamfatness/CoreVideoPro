@@ -57,7 +57,7 @@ extension ShellTests {
         let paths = ShellPaths.Paths(corePath: corePath, engineBinaryPath: nil, pluginHostPath: nil, graphicsFontsDirectory: fonts)
         let extras = CoreLaunchEnvironment.extras(paths: paths, processEnvironment: [:], zoomPublicAppKey: nil)
         expectEqual(extras["COREVIDEO_GRAPHICS_FONTS_DIR"], fonts, "the launch names the fonts folder (installed-layout rule)")
-        let bridge = MediaCoreBridge(corePath: corePath, environmentExtras: extras)
+        let bridge = MediaCoreBridge(corePath: corePath, environment: ProcessInfo.processInfo.environment.merging(extras) { $1 })
         let flag = LiveFlag()
         bridge.onStatus = { status in if case .connected = status { flag.connected = true } }
         bridge.start()

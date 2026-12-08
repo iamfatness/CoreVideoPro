@@ -440,7 +440,7 @@ under Camera name). It needs a Developer ID build installed in `/Applications`.
 1. Install from the notarized `.pkg` (the only Mac installer; it also installs the core copy the camera verifies, in `/Library/Application Support/CoreVideo Pro/`).
 2. Turn on **Virtual camera** in the footer flyout. macOS shows an approval prompt.
 3. Approve under System Settings: macOS 15+ General, Login Items & Extensions, Camera
-   Extensions; macOS 13/14 Privacy & Security, then Allow next to the CoreVideo Pro message.
+   Extensions; macOS 14 Privacy & Security, then Allow next to the CoreVideo Pro message.
    The flyout moves to live on its own; no relaunch.
 4. The first enable records the opt-in. Every later launch first asks macOS what is
    installed: our exact extension version already enabled submits nothing at all; an older

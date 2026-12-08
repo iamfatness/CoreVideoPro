@@ -51,6 +51,9 @@ namespace corevideo::graphics::parity {
 struct ParityImage {
   int width = 0, height = 0;
   std::vector<uint8_t> bgraPremultiplied;
+  // For text over patterned plates, measure the rendered text against the
+  // identical scene rendered with text removed, pixel by pixel.
+  std::vector<uint8_t> textBackdropBgra;
 };
 
 struct ParityRegion {
@@ -61,10 +64,18 @@ struct ParityRegion {
   int maxLines = 1;
   uint32_t colorArgb = 0xffffffffu;            // text colour (straight ARGB)
   double grow = 0;                             // px the measured area extends past the box
+  // Text: the primitive's clip, raster px. Both rasters clip each primitive to
+  // it (aliased), so no ink can fall outside it, and a text region's measured
+  // area stops there. Grown past it, a table cell counted the next row's text
+  // and took the neighbouring row's fill as its background.
+  bool clipped = false;
+  double clipX = 0, clipY = 0, clipWidth = 0, clipHeight = 0;
 };
 
 // {width, height, scale, primitives:[{id,type,box:[x,y,w,h],clip:[...],fontSize,lineHeight,maxLines,
-//  color,crawlStart?}], crawl?:{passWidth}, slices?:[{x,y,width,height,first,count,source:[...]}]}.
+//  color,crawlStart?,shadow?:[x,y,w,h]}], crawl?:{passWidth}, slices?:[{x,y,width,height,first,count,source:[...]}]}.
+// `shadow` is a shape shadow's clip (styles P4); regionsFromLayout judges it
+// as a geometry region "<id>.shadow" with no grow.
 // Boxes are in RASTER px. With `atlas`, primitives are placed in their atlas
 // slice (planRuns + packAtlas, the code both rasters use), as the atlas
 // texture holds them.
@@ -108,7 +119,13 @@ struct ParityFixture {
   rpc::Json fields, brand;
   int width = 0, height = 0;  // 0: the template's bounds
   bool atlas = false;
+  bool textBackdrop = false;
   double textTolerance = 1;
+  // An owner-recorded Windows/Mac difference (index "recordedDifference": its
+  // reason). The fixture is still rendered, judged and printed on the sheet,
+  // but its failures do not fail MacMatchesWindowsReference. Tolerances are
+  // unchanged; every other fixture still blocks. Owner ruling 2026-11-27.
+  std::string recordedDifference;
 };
 std::vector<ParityFixture> loadParityIndex(const std::string& indexPath, std::string& error);
 
@@ -121,7 +138,8 @@ struct ParityInput {
   GraphicsDrawing drawing;
   double scale = 1;
 };
-bool parityInput(const ParityFixture& fixture, const std::string& fixturesDir, ParityInput& out, std::string& error);
+bool parityInput(const ParityFixture& fixture, const std::string& fixturesDir, ParityInput& out, std::string& error,
+                 bool backdropOnly = false);
 
 // The summary for a fixture: template layout, or the legacy tile layout.
 rpc::Json fixtureLayout(const ParityFixture& fixture, const ParityInput& input);

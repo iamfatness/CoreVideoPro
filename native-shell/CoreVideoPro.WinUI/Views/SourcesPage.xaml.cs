@@ -8,7 +8,7 @@ using Microsoft.UI.Xaml.Controls;
 
 namespace CoreVideoPro.WinUI.Views;
 
-public sealed partial class SourcesPage : UserControl, INotifyPropertyChanged
+public sealed partial class SourcesPage : UserControl, INotifyPropertyChanged, IEditRevealSurface
 {
     public event PropertyChangedEventHandler? PropertyChanged;
     private readonly LoadedViewModelSubscription<StudioViewModel> _subscriptions;
@@ -56,10 +56,35 @@ public sealed partial class SourcesPage : UserControl, INotifyPropertyChanged
         if(Workspace is null)SetWorkspace(ViewModel);
         _subscriptions.Load(ViewModel);
         RefreshSceneCanvasEditor();
+        _editNavigation = ViewModel?.EditNavigation; _editNavigation?.Register(this);
+    }
+
+    private EditNavigationService? _editNavigation;
+    public CoreVideoPro.Control.EditTargetKind Kind => CoreVideoPro.Control.EditTargetKind.Scene;
+
+    /// <summary>P6: the host already cued the scene; wait for the picker to show it, then scroll and focus it.</summary>
+    public async Task<string?> RevealAsync(string sceneId)
+    {
+        string Refusal() => $"Scene '{sceneId}' did not reach the Scenes list.";
+        var clock = System.Diagnostics.Stopwatch.StartNew(); // bounded by elapsed time: low-priority ticks can be starved
+        while (clock.ElapsedMilliseconds < 500 && !Equals(ScenePicker.SelectedValue, sceneId))
+        {
+            var tick = new TaskCompletionSource();
+            if (!DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () => tick.TrySetResult())) break;
+            await tick.Task;
+        }
+        if (!Equals(ScenePicker.SelectedValue, sceneId) || ScenePicker.SelectedItem is null) return Refusal();
+        UpdateLayout();
+        ScenePicker.ScrollIntoView(ScenePicker.SelectedItem);
+        UpdateLayout();
+        (ScenePicker.ContainerFromItem(ScenePicker.SelectedItem) as ListViewItem)?.Focus(FocusState.Programmatic);
+        return null;
     }
 
     private void OnUnloaded(object sender, RoutedEventArgs e)
     {
+        _editNavigation?.Unregister(this); _editNavigation = null;
+        if(ViewModel is {} owner&&ReferenceEquals(owner.SceneWorkspace,Workspace))owner.SceneWorkspace=null;
         Workspace?.Dispose();Workspace=null;
         _subscriptions.Unload();
         SceneCanvasEditor.SetCompositeSurface(null);
@@ -75,6 +100,30 @@ public sealed partial class SourcesPage : UserControl, INotifyPropertyChanged
     {
         viewModel.PropertyChanged -= OnViewModelPropertyChanged;
         viewModel.PreviewCanvasLayers.CollectionChanged -= OnPreviewCanvasLayersChanged;
+    }
+
+    /// <summary>Link to… opens a flyout built here (no bound Selector); Unlink acts at once. Any failure stays inline in the panel.</summary>
+    private void OnMukanaHandLinkClicked(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            if (sender is not FrameworkElement { DataContext: ViewModels.MukanaHandRowViewModel row } button || ViewModel is not { } viewModel || row.Pin is not { } pin) return;
+            if (row.CanUnlink) { viewModel.UnlinkMukanaPanelist(pin); return; }
+            var flyout = new MenuFlyout();
+            string? group = null;
+            foreach (var choice in viewModel.MukanaLinkChoices())
+            {
+                if (group is not null && group != choice.Group) flyout.Items.Add(new MenuFlyoutSeparator());
+                group = choice.Group;
+                var id = choice.Id;
+                var item = new MenuFlyoutItem { Text = choice.Label };
+                item.Click += (_, _) => { try { viewModel.LinkMukanaPanelist(pin, id); } catch (Exception ex) { LaunchLog.WriteException("mukana-hands: link click failed", ex); } };
+                flyout.Items.Add(item);
+            }
+            if (flyout.Items.Count == 0) flyout.Items.Add(new MenuFlyoutItem { Text = "No sources to link", IsEnabled = false });
+            flyout.ShowAt(button);
+        }
+        catch (Exception ex) { LaunchLog.WriteException("mukana-hands: link picker failed", ex); }
     }
 
     private void OnViewModelPropertyChanged(object? sender, PropertyChangedEventArgs e)

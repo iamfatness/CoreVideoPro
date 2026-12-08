@@ -742,7 +742,7 @@ extension ShellTests {
     // ── Task 9 ───────────────────────────────────────────────────────────────
 
     static func loadGradeFixtures() -> [String: Any]? {
-        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+        let root = URL(fileURLWithPath: CheckoutSource.file()).deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         guard let data = try? Data(contentsOf: root.appendingPathComponent("contracts/grade.fixtures.json")) else { return nil }
         return try? JSONSerialization.jsonObject(with: data) as? [String: Any]

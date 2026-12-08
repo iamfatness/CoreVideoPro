@@ -161,13 +161,14 @@ enum IpsSanitizer {
     static func carriesLiteral(_ value: Any, _ literals: [String]) -> Bool {
         let wanted = literals.filter { $0.count >= 4 }
         guard !wanted.isEmpty else { return false }
+        let scrubber = LiteralScrubber(wanted)
         func walk(_ value: Any) -> Bool {
             switch value {
-            case let text as String: return wanted.contains { literal in Redactor.literalForms(literal).contains { text.contains($0) } }
+            case let text as String: return scrubber.carries(text)
             case let array as [Any]: return array.contains(where: walk)
             case let object as [String: Any]:
                 return object.contains { key, element in
-                    wanted.contains { literal in Redactor.literalForms(literal).contains { key.contains($0) } } || walk(element)
+                    scrubber.carries(key) || walk(element)
                 }
             default: return false
             }
@@ -251,4 +252,9 @@ enum CrashReportOffer {
         }
         return found
     }
+}
+
+extension LiteralScrubber {
+    /// True when `text` still holds any spelling of a literal (the crash report's final check).
+    func carries(_ text: String) -> Bool { !spans(text).isEmpty }
 }

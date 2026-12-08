@@ -75,6 +75,9 @@
                         <Button.Flyout>
                             <MenuFlyout>
                                 <MenuFlyoutItem Text="Solo · Input 1" Click="OnCreateNamedScene" Tag="solo"/>
+                                <MenuFlyoutItem Text="Active speaker · Follow show guests" Click="OnCreateNamedScene" Tag="follow-speaker"/>
+                                <MenuFlyoutItem Text="Host + active speaker · Input 1 and guest" Click="OnCreateNamedScene" Tag="host-speaker"/>
+                                <MenuFlyoutItem Text="Zoom share + active speaker" Click="OnCreateNamedScene" Tag="share-speaker"/>
                                 <MenuFlyoutItem Text="Two people · Inputs 1 and 2" Click="OnCreateNamedScene" Tag="two-person"/>
                                 <MenuFlyoutItem Text="Screen + presenter · Share and Input 1" Click="OnCreateNamedScene" Tag="screen-presenter"/>
                                 <MenuFlyoutItem Text="CoreVideo Tiles · Auto-reflow wall" Click="OnCreateNamedScene" Tag="tiles"/>
@@ -92,7 +95,7 @@
                     <ListView.ItemTemplate>
                         <DataTemplate>
                             <Grid ColumnSpacing="8" Padding="0,6">
-                                <Grid.ContextFlyout><MenuFlyout><MenuFlyoutItem Text="Rename scene" Tag="{Binding Id}" Click="OnRenameScene"/></MenuFlyout></Grid.ContextFlyout>
+                                <Grid.ContextFlyout><MenuFlyout Opening="OnSceneMenuOpening"/></Grid.ContextFlyout>
                                 <Grid.ColumnDefinitions><ColumnDefinition Width="35"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                                 <cvcontrols:SceneLayoutThumbnailControl Item="{Binding}"/>
                                 <TextBlock Grid.Column="1" Text="{Binding Name}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" FontSize="12" ToolTipService.ToolTip="{Binding Name}"/>
@@ -293,6 +296,34 @@
    <TextBlock Text="WHO APPEARS" Style="{StaticResource WorkspaceSectionTitle}"/>
    <ComboBox Header="Membership mode" ItemsSource="{x:Bind ViewModel.GalleryMembershipModeOptions, Mode=OneWay}" SelectedValue="{x:Bind ViewModel.GalleryMembershipMode, Mode=TwoWay}" SelectedValuePath="Value" DisplayMemberPath="Label" HorizontalAlignment="Stretch" GotFocus="OnDiscreteEditStarted"/>
    <TextBlock Text="Routed follows show assignments. All eligible follows the meeting. Manual lets you choose individual feeds. Never show excludes a member from every mode." Style="{StaticResource WorkspaceHelp}"/>
+   <StackPanel Spacing="8" Visibility="{x:Bind ViewModel.ShowMukanaHandsPanel, Mode=OneWay, Converter={StaticResource BoolToVis}}" AutomationProperties.AutomationId="MukanaHandsPanel">
+    <TextBlock Text="HANDS" Style="{StaticResource WorkspaceSectionTitle}"/>
+    <TextBlock Text="{x:Bind ViewModel.MukanaHandsHeader, Mode=OneWay}" Style="{StaticResource WorkspaceHelp}" TextWrapping="Wrap" AutomationProperties.AutomationId="MukanaHandsHeader"/>
+    <TextBlock Text="{x:Bind ViewModel.MukanaHandsMessage, Mode=OneWay}" Foreground="#F2B84B" TextWrapping="Wrap" Visibility="{x:Bind ViewModel.HasMukanaHandsMessage, Mode=OneWay, Converter={StaticResource BoolToVis}}" AutomationProperties.AutomationId="MukanaHandsMessage"/>
+    <ScrollViewer MaxHeight="260" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+     <ItemsRepeater ItemsSource="{x:Bind ViewModel.MukanaHandRowItems, Mode=OneWay}">
+      <ItemsRepeater.Layout><StackLayout Spacing="6"/></ItemsRepeater.Layout>
+      <ItemsRepeater.ItemTemplate><DataTemplate x:DataType="vm:MukanaHandRowViewModel">
+       <Grid ColumnSpacing="8" AutomationProperties.Name="{x:Bind AutomationName}"><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+        <StackPanel Spacing="2">
+         <StackPanel Orientation="Horizontal" Spacing="6">
+          <TextBlock Text="{x:Bind Name}" TextTrimming="CharacterEllipsis" MaxWidth="170"/>
+          <TextBlock Text="{x:Bind NumberText}" Style="{StaticResource WorkspaceHelp}" VerticalAlignment="Center"/>
+          <TextBlock Text="{x:Bind StatusText}" Style="{StaticResource WorkspaceHelp}" VerticalAlignment="Center"/>
+         </StackPanel>
+         <StackPanel Orientation="Horizontal" Spacing="6">
+          <Border CornerRadius="4" Padding="6,1" Background="#2A3441" Visibility="{x:Bind IsNotGuess, Converter={StaticResource BoolToVis}}"><TextBlock Text="{x:Bind BadgeText}" FontSize="11" Foreground="#B7C1CE"/></Border>
+          <Border CornerRadius="4" Padding="6,1" Background="#4A3508" Visibility="{x:Bind IsGuess, Converter={StaticResource BoolToVis}}"><TextBlock Text="{x:Bind BadgeText}" FontSize="11" Foreground="#F2B84B"/></Border>
+          <TextBlock Text="{x:Bind MatchedName}" Style="{StaticResource WorkspaceHelp}" TextTrimming="CharacterEllipsis" MaxWidth="150" VerticalAlignment="Center" Visibility="{x:Bind HasMatchedName, Converter={StaticResource BoolToVis}}"/>
+          <TextBlock Text="{x:Bind Location}" Style="{StaticResource WorkspaceHelp}" TextTrimming="CharacterEllipsis" MaxWidth="120" VerticalAlignment="Center"/>
+         </StackPanel>
+        </StackPanel>
+        <Button Grid.Column="1" Content="{x:Bind LinkButtonText}" IsEnabled="{x:Bind CanLink}" Click="OnMukanaHandLinkClicked" VerticalAlignment="Center"/>
+       </Grid>
+      </DataTemplate></ItemsRepeater.ItemTemplate>
+     </ItemsRepeater>
+    </ScrollViewer>
+   </StackPanel>
    <ListView ItemsSource="{x:Bind Workspace.Members, Mode=OneWay}" SelectedItem="{x:Bind Workspace.SelectedMember, Mode=TwoWay}" MaxHeight="220" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
     <ListView.ItemContainerStyle><Style TargetType="ListViewItem"><Setter Property="Padding" Value="4"/><Setter Property="HorizontalContentAlignment" Value="Stretch"/></Style></ListView.ItemContainerStyle>
     <ListView.ItemTemplate><DataTemplate x:DataType="vm:TilesMemberViewModel">
@@ -324,8 +355,8 @@
    </StackPanel></ContentControl>
    <Border Style="{StaticResource WorkspaceDivider}"/>
    <TextBlock Text="NAMES" Style="{StaticResource WorkspaceSectionTitle}"/>
-   <ToggleSwitch Header="Name each tile" IsOn="{x:Bind ViewModel.GalleryNameEachTile, Mode=TwoWay}" GotFocus="OnDiscreteEditStarted" AutomationProperties.Name="Name each tile"/>
-   <TextBlock Text="One line per tile in the scene’s lower-third style: the source’s name from Sources, top line only. Zoom participants and capture devices are named; media and browser members are not yet. Names scale with their tiles; tiles too small for a readable line stay unlabelled." Style="{StaticResource WorkspaceHelp}"/>
+   <ToggleSwitch Header="Participant names" IsOn="{x:Bind ViewModel.GalleryNameEachTile, Mode=TwoWay}" GotFocus="OnDiscreteEditStarted" AutomationProperties.Name="Participant names" AutomationProperties.AutomationId="NameEachTileSwitch"/>
+   <TextBlock Text="A cut into this scene puts the show’s Tile names plate on each person in it: the name from Sources, else from Zoom. Small tiles get the compact plate; tiles too small for it stay unlabelled. The same switch is on every scene’s menu, so a solo shot can name its person too." Style="{StaticResource WorkspaceHelp}"/>
    <Expander Header="Advanced membership" HorizontalAlignment="Stretch">
     <StackPanel Spacing="10">
      <cvcontrols:SliderValueControl Compact="True" Header="Manual slot" Value="{x:Bind ViewModel.GalleryManualSlot, Mode=TwoWay}" Minimum="1" Maximum="64" Unit="slot" StepFrequency="1"/>

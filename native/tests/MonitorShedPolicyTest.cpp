@@ -287,7 +287,8 @@ class SlowPreviewCompositor final : public corevideo::modules::ICompositor {
     std::this_thread::sleep_for(std::chrono::milliseconds(previewSleepMs));
     corevideo::modules::ProgramFrameSharedTexture texture;
     if (!exportHandle) return {};  // a compositor with no shareable preview texture
-    texture.sharedHandleHex = "0x5EED";
+    texture.iosurfaceId = previewSurfaceId;
+    if (previewSurfaceId == 0) texture.sharedHandleHex = "0x5EED";
     texture.width = 1280;
     texture.height = 720;
     return texture;
@@ -300,6 +301,7 @@ class SlowPreviewCompositor final : public corevideo::modules::ICompositor {
   int previewRenders = 0;
   int previewSleepMs = 30;
   bool exportHandle = true;
+  uint32_t previewSurfaceId = 0;
 };
 
 corevideo::rpc::Json previewSceneCommand(const std::string& sceneId) {
@@ -350,6 +352,25 @@ TEST(MonitorShedIntegration, TheSnapshotPublishesTheHealthyStateUnconditionally)
   EXPECT_EQ(shed->getNumber("enteredCount"), 0);
   EXPECT_EQ(shed->getNumber("shedTicks"), 0);
   EXPECT_EQ(shed->getString("lastReason"), "none");
+}
+
+TEST(MonitorShedIntegration, PreviewEventsAnnounceSameSizeSurfaceReplacementOnce) {
+  auto rig = makeSlowPreviewRig(/*liveWorkers=*/true);
+  auto& core = *rig.core;
+  rig.compositor->previewSleepMs = 0;
+  for (const uint32_t surface : {101u, 102u}) {
+    rig.compositor->previewSurfaceId = surface;
+    core.renderDisplayTick();
+    const auto events = core.drainPreviewSharedTextureEvents();
+    ASSERT_EQ(events.size(), 1u) << "the completed Preview surface changed";
+    EXPECT_EQ(events[0].getString("type"), "preview-shared-texture");
+    const auto* texture = events[0].get("texture");
+    ASSERT_NE(texture, nullptr);
+    EXPECT_EQ(texture->getNumber("iosurfaceId"), surface);
+    core.renderDisplayTick();
+    EXPECT_TRUE(core.drainPreviewSharedTextureEvents().empty())
+        << "reusing the same Preview surface needs no new event";
+  }
 }
 
 TEST(MonitorShedIntegration, ASlowPreviewPassIsShedAndItsIdentityNeverReadsEmpty) {

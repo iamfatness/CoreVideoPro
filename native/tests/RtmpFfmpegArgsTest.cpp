@@ -3,7 +3,10 @@
 
 #include <gtest/gtest.h>
 
+#include <cmath>
+#include <cstdint>
 #include <utility>
+#include <vector>
 
 namespace {
 using namespace corevideo::modules;
@@ -180,6 +183,140 @@ TEST(RtmpVideoFramePacer, MillisecondClockDoesNotDiscardSixtyHertzFrames) {
     accepted += pacer.shouldWrite(elapsedMs, 60) ? 1 : 0;
   }
   EXPECT_EQ(accepted, 600);
+}
+
+// A realistic 60 Hz Program tick as the sender sees it. The video output tick
+// wakes when the compositor publishes, which is the render slot PLUS that
+// tick's render cost, wake-up latency and the work done before the sender
+// samples the clock - a few milliseconds that vary tick to tick and are never
+// negative. MediaCore then truncates steady_clock to whole milliseconds.
+// Deterministic (a fixed LCG, not <random>'s implementation-defined
+// distributions) so a failure reproduces on every platform.
+class JitteredTickClock {
+ public:
+  JitteredTickClock(double periodMs, double maxLatencyMs, std::uint32_t seed)
+      : periodMs_(periodMs), maxLatencyMs_(maxLatencyMs), state_(seed * 2654435761u ^ 0x9E3779B9u) {
+    // An LCG's first outputs for small seeds are nearly equal (~0.24 of the
+    // range for every seed below ~100), and the first frame's latency is the
+    // one that sets the pacer's grid. Discard a few so the seeds differ.
+    for (int i = 0; i < 4; ++i) (void)latency();
+  }
+  double latency() {
+    state_ = state_ * 1664525u + 1013904223u;
+    return maxLatencyMs_ * static_cast<double>(state_ >> 8) / static_cast<double>(1u << 24);
+  }
+  // Whole-millisecond elapsedMs for slot `n`, delivered `latencyMs` late.
+  double elapsedFor(std::int64_t n, double latencyMs) const {
+    return std::floor(1000.0 + static_cast<double>(n) * periodMs_ + latencyMs);
+  }
+  double next(std::int64_t n) { return elapsedFor(n, latency()); }
+
+ private:
+  double periodMs_;
+  double maxLatencyMs_;
+  std::uint32_t state_;
+};
+
+// The measured defect (mac 1.0.0 measurement A): a 60 fps destination on the
+// 60 Hz Program refused 2-152 frames per 30 s, every one a lost picture. The
+// pacer's grid is anchored on the FIRST frame's arrival, so the producer's
+// phase starts exactly on a deadline; with a 1 ms early tolerance, a frame
+// landing on or after its deadline leaves no slack, and the next frame that
+// happens to be more than 1 ms earlier relative to the grid is refused.
+TEST(RtmpVideoFramePacer, JitteredSixtyHertzProducerLosesNoFrameAtSixtyFps) {
+  for (const double maxLatencyMs : {1.0, 2.0, 3.0, 5.0}) {
+    for (const std::uint32_t seed : {1u, 7u, 42u, 2026u}) {
+      RtmpVideoFramePacer pacer;
+      JitteredTickClock clock(1000.0 / 60.0, maxLatencyMs, seed);
+      int accepted = 0;
+      for (int n = 0; n < 1800; ++n) accepted += pacer.shouldWrite(clock.next(n), 60) ? 1 : 0;
+      EXPECT_EQ(accepted, 1800) << "30 s of 60 Hz ticks, latency up to " << maxLatencyMs
+                                << " ms, seed " << seed;
+    }
+  }
+}
+
+// The first frame decides the grid. If it was the late one, every later frame
+// reads as early against the grid it set.
+TEST(RtmpVideoFramePacer, ALateFirstFrameDoesNotMakeLaterFramesEarly) {
+  RtmpVideoFramePacer pacer;
+  JitteredTickClock clock(1000.0 / 60.0, 3.0, 99u);
+  int accepted = pacer.shouldWrite(clock.elapsedFor(0, 6.0), 60) ? 1 : 0;
+  for (int n = 1; n < 1800; ++n) accepted += pacer.shouldWrite(clock.next(n), 60) ? 1 : 0;
+  EXPECT_EQ(accepted, 1800);
+}
+
+// One tick delivered a whole period late (a render or scheduler hiccup) with
+// the next one right behind it: both are real Program pictures.
+TEST(RtmpVideoFramePacer, ADelayedTickAndTheOneBehindItAreBothWrittenAtSixtyFps) {
+  RtmpVideoFramePacer pacer;
+  JitteredTickClock clock(1000.0 / 60.0, 2.0, 5u);
+  int accepted = 0;
+  for (int n = 0; n < 600; ++n) {
+    const double latency = n == 300 ? 21.0 : n == 301 ? 5.0 : clock.latency();
+    accepted += pacer.shouldWrite(clock.elapsedFor(n, latency), 60) ? 1 : 0;
+  }
+  EXPECT_EQ(accepted, 600);
+}
+
+// 30 fps on the jittered 60 Hz tick: exactly every other Program frame, never
+// the 1-then-3 picks a deadline sitting on top of the arrivals produces.
+TEST(RtmpVideoFramePacer, ThirtyFpsOnAJitteredSixtyHertzTickTakesEveryOtherFrame) {
+  for (const std::uint32_t seed : {1u, 7u, 42u}) {
+    RtmpVideoFramePacer pacer;
+    JitteredTickClock clock(1000.0 / 60.0, 3.0, seed);
+    std::vector<int> picked;
+    for (int n = 0; n < 600; ++n) {
+      if (pacer.shouldWrite(clock.next(n), 30)) picked.push_back(n);
+    }
+    EXPECT_EQ(picked.size(), 300u) << "seed " << seed;
+    for (std::size_t i = 1; i < picked.size(); ++i) {
+      ASSERT_EQ(picked[i] - picked[i - 1], 2) << "seed " << seed << " at pick " << i;
+    }
+  }
+}
+
+// The long-run output rate never exceeds the configured fps, for any producer
+// at or above it. The raw path's FFmpeg stamps frames N/fps, so one extra
+// frame per second walks video ahead of audio by a frame every second.
+TEST(RtmpVideoFramePacer, NoProducerPushesTheOutputAboveTheConfiguredRate) {
+  for (const double producerHz : {50.0, 60.0, 120.0}) {
+    for (const int fps : {24, 25, 30, 50, 60}) {
+      if (fps > producerHz) continue;
+      RtmpVideoFramePacer pacer;
+      JitteredTickClock clock(1000.0 / producerHz, 4.0, 11u);
+      int accepted = 0;
+      const int ticks = static_cast<int>(producerHz * 20.0);
+      for (int n = 0; n < ticks; ++n) {
+        const double elapsed = clock.next(n);
+        accepted += pacer.shouldWrite(elapsed, fps) ? 1 : 0;
+        // Every prefix: at most one frame ahead of the ideal count.
+        ASSERT_LE(accepted, static_cast<int>((elapsed - 1000.0) * fps / 1000.0) + 2)
+            << fps << " fps from " << producerHz << " Hz at tick " << n;
+      }
+      EXPECT_NEAR(accepted, fps * 20, 1) << fps << " fps from " << producerHz << " Hz over 20 s";
+    }
+  }
+}
+
+// A stalled producer that resumes (and delivers a backlogged frame at once)
+// must not be answered with a burst that "catches up" the stalled seconds.
+TEST(RtmpVideoFramePacer, NoBurstAfterAStall) {
+  for (const int fps : {30, 60}) {
+    RtmpVideoFramePacer pacer;
+    JitteredTickClock clock(1000.0 / 60.0, 2.0, 3u);
+    for (int n = 0; n < 120; ++n) (void)pacer.shouldWrite(clock.next(n), fps);
+    // 500 ms with no ticks, then a backlog of three ticks in the same
+    // millisecond, then the regular grid again.
+    const double resume = clock.elapsedFor(150, 0.0);
+    int burst = 0;
+    for (int i = 0; i < 3; ++i) burst += pacer.shouldWrite(resume, fps) ? 1 : 0;
+    EXPECT_LE(burst, 2) << fps << " fps: one frame of slack, never the stalled seconds";
+    int window = burst;
+    for (int n = 151; n < 157; ++n) window += pacer.shouldWrite(clock.next(n), fps) ? 1 : 0;
+    // 7 ticks span 100 ms: at most fps * 0.1 + 2 frames.
+    EXPECT_LE(window, fps / 10 + 2) << fps << " fps in the 100 ms after the stall";
+  }
 }
 
 TEST(RtmpVideoFramePacer, ResetMakesNextFrameImmediatelyEligible) {

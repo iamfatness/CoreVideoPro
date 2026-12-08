@@ -223,11 +223,23 @@ use native shaping for Unicode/bidi; no ASCII-only production fallback. Default
 lower thirds use one line for each field, ellipsis at the right output boundary,
 and `collapseWhenEmpty` in a flow group. Font substitution produces a visible
 warning and prevents automatic airing until the operator accepts the fallback.
+Text style (graphics styles P1): `letterSpacing` in em, -0.25 to 1 (extra advance
+after every character, scaled with a `minFontSize` fit); `fontStyle` `normal` or
+`italic`; `textTransform` `none`, `uppercase` or `lowercase` (simple one-to-one
+case mapping, applied before measurement). A crawl takes `fontWeight` (400/500/600/700, default 400) too.
 Images use contain/cover plus alignment; transparent logos default to contain.
 Invalid/missing required assets block readiness. Optional assets may be omitted
 only with an explicit warning and the template's defined fallback.
 
-V1 rectangles allow a solid color/brand token or a two-stop linear gradient;
+V1 rectangles allow a solid color/brand token or a two-stop linear gradient
+(graphics styles P2 extends rect and ellipse fills to `{"type":"linear"|"radial",
+"angle":deg (CSS, linear only, default 180), "center":[x,y] (box units, radial only),
+"stops":[...]}` with 2-8 stops, each a colour or `{"color", "offset"}`; the V1
+`{"stops","direction"}` form still parses, as 90 or 180 degrees; P3 adds
+`"shape":"polygon"` with 3-16 `points` in box units, or `skewX` in degrees
+(-60 to 60), on rects without a corner radius or stroke; P4 adds
+`"shadow":{"color","dx","dy","blur","spread"}` on rects and ellipses, with dx and
+dy -256 to 256, blur and spread 0 to 64, and glow as a shadow at 0,0);
 opacity is 0–1 and corner radius is clamped to half the resolved smaller edge.
 Colors use `#RRGGBB` or `#RRGGBBAA`, resolved as SDR sRGB before the backend's
 documented blend conversion. Images use a package-local asset ID or a declared

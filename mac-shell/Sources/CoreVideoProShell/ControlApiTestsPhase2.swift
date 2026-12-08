@@ -205,7 +205,7 @@ extension ShellTests {
         expect(manifestResponse.hasPrefix("HTTP/1.1 200"), "GET /manifest with the module's headers is 200")
         let manifest = body(manifestResponse)
         let ids = Set((manifest["Actions"] as? [[String: Any]] ?? []).compactMap { $0["Id"] as? String })
-        expectEqual(ids.count, 50, "the Mac manifest lists its 50 supported actions (PascalCase; quick wins +audio.zoomMode.set, +autoassign; RC7 +srt.configure, +4 multiview.show*, +2 scene routes, +restoreStarters)")
+        expectEqual(ids.count, 52, "the Mac manifest lists its 52 supported actions (PascalCase; quick wins +audio.zoomMode.set, +autoassign; RC7 +srt.configure, +4 multiview.show*, +2 scene routes, +restoreStarters, +2 transport.ndi.*)")
         for action in companionPresetActions {
             expect(ids.contains(action), "preset action \(action) is in the Mac manifest (all seven, since the quick wins)")
         }
@@ -260,7 +260,7 @@ extension ShellTests {
         let encoded = (try? JSONSerialization.data(withJSONObject: fixture, options: [.prettyPrinted, .sortedKeys])) ?? Data()
         let relative = "companion-module-corevideopro/src/fixtures/mac-control.json"
         if ProcessInfo.processInfo.environment["COREVIDEO_WRITE_COMPANION_FIXTURE"] == "1" {
-            let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            let root = URL(fileURLWithPath: CheckoutSource.file()).deletingLastPathComponent().deletingLastPathComponent()
                 .deletingLastPathComponent().deletingLastPathComponent()
             let url = root.appendingPathComponent(relative)
             try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)

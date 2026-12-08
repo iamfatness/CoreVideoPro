@@ -14,7 +14,7 @@
     </UserControl.Resources>
 
     <Grid>
-        <Border Background="#0C1118" CornerRadius="6">
+        <Border x:Name="Backdrop" Background="#0C1118" CornerRadius="6">
             <Grid x:Name="SurfaceViewport">
                 <Canvas x:Name="SourceLayerCanvas"
                         IsHitTestVisible="False">

@@ -437,6 +437,22 @@ CompositorOverlayContent templated(const std::string& layers, std::string* loadE
   return content;
 }
 
+TEST(MetalOverlayRaster, TemplateTextPreservesBrushAlpha) {
+  DEVICE_OR_SKIP(device);
+  CoreTextOverlayRaster raster;
+  const auto content = templated(R"([{"id":"t","type":"text","x":10,"y":10,"width":300,"height":60,
+      "text":"Alpha","font":"Arial","fontSize":40,"fontWeight":700,"color":"#FFFFFF80"}])");
+  ASSERT_TRUE(content.graphicsTemplate->definition);
+  const auto prepared = waitPrepared(raster, device, content, 320, 180, true);
+  ASSERT_EQ(prepared.state, "ready") << prepared.warning;
+  const auto pixels = readBack(prepared.texture);
+  int maxAlpha = 0;
+  for (int y = 0; y < 180; ++y)
+    for (int x = 0; x < 320; ++x)
+      maxAlpha = std::max(maxAlpha, pixels.alpha(x, y));
+  EXPECT_EQ(maxAlpha, 128) << "a fully covered glyph pixel keeps the brush's declared alpha";
+}
+
 TEST(MetalOverlayRaster, TemplateShapesDrawCoverageAndInsetStrokes) {
   DEVICE_OR_SKIP(device);
   CoreTextOverlayRaster raster;

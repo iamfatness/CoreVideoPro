@@ -1,5 +1,15 @@
 # ISO recording
 
+## Edit the live cut in post
+
+When a Windows ISO take finishes, its recording folder contains `Program cuts.fcpxml`. In DaVinci Resolve, use **File → Import → Timeline** and select the XML. Keep the MP4s together if you move the folder. If Resolve asks for media, point it to the new location.
+
+The timeline uses the recorded camera ISO for an unmodified full-screen shot when that ISO covers the edit. Composites, graphics, transforms, and unavailable cameras use the Program recording to preserve the on-air picture. The Program mix runs continuously beneath the edit. Preview changes do not create edits.
+
+For switchable angles, import **Program multicam.fcpxml** from the same folder. Each live cut is a segment of the same synchronized multicam clip. Right-click a video segment on the Edit page and choose **Switch Multicam Clip Angle** to replace just that shot. Program is available as an angle for graphics and composites. The stereo mix stays on a separate track. An ISO can supply picture only during the time it actually recorded.
+
+For an earlier 1.3.4 take, run `scripts/convert-iso-multicam.ps1 -Timeline "C:\path\to\Program cuts.fcpxml"` from the source checkout to create the sibling file. The converter preserves the original edit and media. A take needs at least one recorded ISO for a multicam export.
+
 ## Operator readouts (#987)
 
 Explicit ISO re-arm refreshes eligibility-based readouts even when the saved

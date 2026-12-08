@@ -141,6 +141,8 @@ class D3DDecoupledExport {
   HANDLE handle() const { return ready() ? publishedHandle_.load(std::memory_order_acquire) : nullptr; }
   int width() const { return width_; }
   int height() const { return height_; }
+  // The thread that created the export device; meaningful only once ready().
+  std::thread::id creationThread() const { return ready() ? creationThread_ : std::thread::id{}; }
   std::shared_ptr<std::atomic<int64_t>> publishedFrameNumber() const { return publishedFrameNumber_; }
   struct HandoffDiagnostics {
     uint64_t submitted = 0, published = 0, unreadReplaced = 0, preparedReplaced = 0;

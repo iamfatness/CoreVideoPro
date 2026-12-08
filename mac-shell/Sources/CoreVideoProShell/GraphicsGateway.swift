@@ -123,9 +123,11 @@ enum GraphicsCommandRequest {
         "graphics.automation.configure": ["configuration", "expectedAutomationRevision"],
         "graphics.automation.control": ["action", "mode", "expectedAutomationRevision", "expectedActivationRevision"],
         "graphics.authority.set": ["family", "authority"],
-        "graphics.instance.create": ["templateId", "templateVersion", "scope", "sceneId", "sourceId", "fields", "style",
+        // P3: arm (or clear) "no tie entries" for the next cut into a scene (GraphicsCommandGateway.cs). Library action: no instance.
+        "graphics.cut.ties": ["sceneId", "suppressEntries"],
+        "graphics.instance.create": ["templateId", "templateVersion", "scope", "sceneId", "sourceId", "fields", "style", "palette",
                                      "animations", "binding", "placement", "image"],
-        "graphics.instance.update": ["label", "rackOrder", "templateVersion", "target", "sourceId", "fields", "style",
+        "graphics.instance.update": ["label", "rackOrder", "templateVersion", "target", "sourceId", "fields", "style", "palette",
                                      "animations", "binding", "placement", "image"],
         "graphics.instance.cue": ["rideTake", "cueOwner"],
         "graphics.instance.trigger": ["action", "target", "cueOwner"],
@@ -139,7 +141,7 @@ enum GraphicsCommandRequest {
     static let common: Set<String> = ["schemaVersion", "requestId", "clientId", "coreEpoch", "instanceId", "expectedRevision"]
     private static let integerFields: Set<String> = ["rackOrder", "schemaVersion", "expectedRevision", "expectedClockRevision",
                                                      "expectedAutomationRevision", "expectedActivationRevision", "templateVersion"]
-    private static let objectFields: Set<String> = ["fields", "style", "animations", "binding", "placement", "configuration", "image"]
+    private static let objectFields: Set<String> = ["fields", "style", "palette", "animations", "binding", "placement", "configuration", "image"]
 
     struct Built { var wire: JSONObject; var requestId: String; var clientId: String }
     struct Refusal: Error, Equatable { var error: String; var requestId: String }
@@ -181,6 +183,10 @@ enum GraphicsCommandRequest {
         for name in keys {
             guard seen.insert(name).inserted, common.contains(name) || specific.contains(name), let value = body[name]
             else { return refuse("unsupported-or-duplicate-request-field") }
+            if name == "suppressEntries" {
+                guard GraphicsJSON.isBool(value) else { return refuse("invalid-cut-ties") }
+                continue
+            }
             if name == "includeThumbnails" || name == "rideTake" {
                 guard GraphicsJSON.isBool(value) else { return refuse() }
                 continue
@@ -197,11 +203,21 @@ enum GraphicsCommandRequest {
                 guard let string = value as? String, string.utf8.count <= cap, !string.contains("\u{0}") else { return refuse() }
             }
         }
+        // The resolved show palette (graphics styles slice 1, GraphicsCommandRequest.ValidPalette).
+        if let palette = body["palette"], !(palette is NSNull) {
+            guard let map = palette as? JSONObject,
+                  map.allSatisfy({ GraphicsPalette.tokens.contains($0.key) && GraphicsPalette.isColor($0.value as? String) })
+            else { return refuse("invalid-graphics-palette") }
+        }
         if let owner = body["cueOwner"] {
             guard let owner = owner as? String, validId(owner),
                   action != "graphics.instance.trigger" || text(body, "action") == "uncue" else { return refuse() }
         }
-        let library = action.hasPrefix("graphics.automation.") || action == "graphics.authority.set" || action.hasPrefix("graphics.template.")
+        let library = action.hasPrefix("graphics.automation.") || action == "graphics.authority.set" || action == "graphics.cut.ties" || action.hasPrefix("graphics.template.")
+        if action == "graphics.cut.ties" {
+            guard let scene = body["sceneId"] as? String, GraphicsJSON.isBool(body["suppressEntries"]),
+                  !(scene.isEmpty && (body["suppressEntries"] as? NSNumber)?.boolValue == true) else { return refuse("invalid-cut-ties") }
+        }
         if action == "graphics.authority.set" {
             guard ["lower-third", "bug"].contains(text(body, "family")), ["legacy", "instances"].contains(text(body, "authority"))
             else { return refuse() }

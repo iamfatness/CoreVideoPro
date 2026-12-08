@@ -257,22 +257,58 @@ indirect enum JSONValue {
 }
 
 extension AppModelControlSurface {
+    /// #1341 I5: what a remote caller is told while a guarded Shot Layout Take is still pending (the state, and
+    /// what to send). Never the operator's "Press Check Take first."
+    static let remoteGuardedTakePending = "A Shot Layout Take is awaiting confirmation from the media core, so Preview "
+        + "and scene edits are held. Send transport.take to check that Take, then send this action again."
+    /// An ordinary Take that outlasted the bounded wait (its own request timeout).
+    static let remoteTakeStillRunning = "A Take is still running. Send this action again when it has finished."
+    /// An ordinary Take the core never answered: nobody knows which scene is on Program.
+    static let remoteTakeUnconfirmed = "A Take is unconfirmed: the media core has not answered, so Preview and scene edits "
+        + "are held. Send transport.take to check that Take, then send this action again."
+
+    /// The busy answer for an API caller, or nil when no Take is busy.
+    @MainActor
+    static func remoteTakeBusyRefusal(_ model: AppModel) -> String? {
+        if model.pendingGuardedTake != nil { return remoteGuardedTakePending }
+        if model.unconfirmedTake != nil { return remoteTakeUnconfirmed }
+        return model.takeInFlight ? remoteTakeStillRunning : nil
+    }
+
+    /// #1335 (Mac): the refusal when the named scene is on Program. A cue never changes Program.
+    static func cueOnProgramRefusal(_ sceneId: String) -> String {
+        "Scene '\(sceneId)' is on Program; a cue never changes Program."
+    }
+
     /// Windows CuePreviewWithRoutes, all-or-nothing: every route and slot is checked
     /// with nothing changed; only then is the scene put on Preview and each layer's
     /// slot written (nil = follow the active speaker, the Mac's empty-route value), in
     /// ONE scene sync.
     @MainActor
-    static func cueWithRoutes(_ model: AppModel, sceneId: String, routes: SceneRouteMap) -> ControlInvokeResult {
-        guard let layers = model.sceneLayerCandidates(sceneId) else { return .fail("Unknown scene '\(sceneId)'.") }
-        if let refusal = SceneRoutesArgs.refuse(sceneId: sceneId, knownScenes: model.scenes.map(\.id),
-                                                knownRouteIds: layers.map { $0.id }, knownSlots: model.slots.map(\.id),
-                                                routes: routes) {
-            return .fail(refusal)
+    static func cueWithRoutes(_ model: AppModel, sceneId: String, routes: SceneRouteMap) async -> ControlInvokeResult {
+        func invalid() -> ControlInvokeResult? {
+            guard let layers = model.sceneLayerCandidates(sceneId) else { return .fail("Unknown scene '\(sceneId)'.") }
+            return SceneRoutesArgs.refuse(sceneId: sceneId, knownScenes: model.scenes.map(\.id),
+                                          knownRouteIds: layers.map { $0.id }, knownSlots: model.slots.map(\.id),
+                                          routes: routes).map { .fail($0) }
+        }
+        if let refusal = invalid() { return refusal }
+        // #1341 I5: a "Take, then cue next" macro lands its cue behind an ORDINARY Take: it waits its turn (bounded,
+        // in arrival order), then everything is checked again against the buses the Take left.
+        return await model.remoteOrdered(waitsForTake: true) {
+        if let refusal = invalid() { return refusal }
+        // #1335 (Mac): after validation (a malformed request keeps its own answer), before anything moves.
+        if let busy = remoteTakeBusyRefusal(model) { return .fail(busy) }
+        switch model.cueProgramRefusal(editing: sceneId) {
+        case .takeBusy(let sentence): return .fail(sentence)
+        case .onProgram: return .fail(cueOnProgramRefusal(sceneId))
+        case nil: break
         }
         guard model.applyPreviewRoutes(sceneId: sceneId, routes: routes) else {
             return .fail("Scene '\(sceneId)' was not queued on Preview.")
         }
         return .appliedPreview(sceneId)
+        }
     }
 }
 
@@ -280,19 +316,24 @@ extension AppModel {
     /// scene.cueWithRoutes' apply half, run only after every route and slot was
     /// checked: Preview moves to the scene and each named layer's slot is written
     /// (nil = follow the active speaker; a slot route is no longer a media route),
-    /// in ONE scene sync. False when Preview did not land on the scene.
+    /// in ONE scene sync. False when Preview did not land on the scene, and false with NOTHING changed (no
+    /// Preview move, no seed, no sync) when the scene is on Program or a Take is in flight (#1335).
     func applyPreviewRoutes(sceneId: String, routes: SceneRouteMap) -> Bool {
+        if let refusal = cueProgramRefusal(editing: sceneId) {
+            ShellLog.write("scene: refused cue-with-routes scene=\(sceneId) reason=\(refusal == .onProgram ? "on-program" : "take-busy")")
+            return false
+        }
         previewSceneId = sceneId
         ensureLayers(for: sceneId)
-        guard previewSceneId == sceneId,
-              let sceneIndex = scenes.firstIndex(where: { $0.id == sceneId }) else { syncScenes(); return false }
-        for entry in routes.entries {
-            guard let layerIndex = scenes[sceneIndex].layers.firstIndex(where: { $0.id == entry.route }) else { continue }
-            scenes[sceneIndex].layers[layerIndex].slotId = entry.slot
-            scenes[sceneIndex].layers[layerIndex].mediaAssetId = nil
+        let wrote = editScene(sceneId) { scene in
+            for entry in routes.entries {
+                guard let layerIndex = scene.layers.firstIndex(where: { $0.id == entry.route }) else { continue }
+                scene.layers[layerIndex].slotId = entry.slot
+                scene.layers[layerIndex].mediaAssetId = nil
+            }
         }
         syncScenes()
-        return true
+        return wrote && previewSceneId == sceneId
     }
 }
 

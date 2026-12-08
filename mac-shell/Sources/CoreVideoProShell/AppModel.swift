@@ -76,6 +76,10 @@ struct SceneRoute {
     var chromaKey: JSONObject?
     // A media slot's identity (mediaAssetId/Name/Kind/Path/Loop), merged as-is.
     var media: JSONObject?
+    // Windows SourceRoute.WorkspaceAuthored (MediaCoreCommandBuilder.cs:282): an operator-
+    // authored canvas route. The core then lets one person fill two layers instead of
+    // refusing the second ("Duplicate person slot refused", MediaCore.cpp:4890).
+    var workspaceAuthored = false
 
     var json: JSONObject {
         var object: JSONObject = [
@@ -86,6 +90,7 @@ struct SceneRoute {
         if let participantId { object["participantId"] = participantId }
         if let captureDeviceId { object["captureDeviceId"] = captureDeviceId }
         if let media { object.merge(media) { _, new in new } }
+        if workspaceAuthored { object["workspaceAuthored"] = true }
         if let rect {
             object["rect"] = ["x": rect.x, "y": rect.y, "width": rect.w, "height": rect.h]
         }
@@ -116,7 +121,9 @@ struct SceneDef: Identifiable {
 // the SceneCanvasLayerViewModel fields the core actually parses.
 struct SceneLayer: Identifiable, Equatable {
     let id: String
-    var slotId: Int?          // nil = follow the active speaker
+    /// What this layer follows; `.activeSpeaker` is the old "nil slot". Setting it is an
+    /// operator choice, so it drops `preservedTarget`.
+    var target: LayerTarget = .activeSpeaker { didSet { preservedTarget = nil } }
     var x = 0.0
     var y = 0.0
     var width = 1.0
@@ -125,6 +132,66 @@ struct SceneLayer: Identifiable, Equatable {
     var opacity = 1.0         // [0, 1]
     // Add overlay (Tier 0.14): a still from the media bin instead of a slot.
     var mediaAssetId: String? = nil
+    /// The target keys exactly as the file carried them, kept only when `target` cannot
+    /// represent them (an unknown follow or role beside a slotId, a non-canonical role
+    /// spelling): a downgrade or an older build then re-saves what a newer one wrote.
+    /// Dropped the moment the operator picks a target (`target`'s didSet).
+    var preservedTarget: LayerTargetTriple? = nil
+    /// Windows SourceRoute.WorkspaceAuthored: the operator placed this layer or edited its
+    /// target or rect (never true for a layer the editor merely materialized from the layout
+    /// preset). Persisted; an older file reads false, so a saved show does not change.
+    var workspaceAuthored = false
+    /// What a save writes for the target.
+    var persistedTarget: LayerTargetTriple {
+        if let preservedTarget { return preservedTarget }
+        let p = target.persisted
+        return LayerTargetTriple(slotId: p.slotId, follow: p.follow, roleId: p.roleId)
+    }
+
+    /// The same layer under a new id: every field, the target and the preserved keys included.
+    func copy(id newId: String) -> SceneLayer {
+        var l = SceneLayer(id: newId, target: target, x: x, y: y, width: width, height: height,
+                           fitMode: fitMode, opacity: opacity, mediaAssetId: mediaAssetId)
+        l.preservedTarget = preservedTarget
+        l.workspaceAuthored = workspaceAuthored
+        return l
+    }
+
+    /// A restored layer: the target the keys resolve to, plus the keys themselves when the
+    /// target alone would not write them back.
+    static func restoring(id: String, triple: LayerTargetTriple, x: Double, y: Double, width: Double,
+                          height: Double, fitMode: String, opacity: Double, mediaAssetId: String?,
+                          workspaceAuthored: Bool = false) -> SceneLayer {
+        let target = LayerTarget(slotId: triple.slotId, follow: triple.follow, roleId: triple.roleId)
+        var l = SceneLayer(id: id, target: target, x: x, y: y, width: width, height: height,
+                           fitMode: fitMode, opacity: opacity, mediaAssetId: mediaAssetId)
+        if l.persistedTarget != triple { l.preservedTarget = triple }
+        l.workspaceAuthored = workspaceAuthored
+        return l
+    }
+
+    /// The ONE target mutator the source menu uses (via chooseLayerTarget): a screen share
+    /// defaults to fit (share content is rarely 16:9); leaving it keeps the fit the operator has.
+    mutating func applyTarget(_ newTarget: LayerTarget) {
+        target = newTarget
+        if newTarget == .screenShare { fitMode = "fit" }
+    }
+
+    /// The slot this layer binds, or nil (setting nil means follow the active speaker).
+    var slotId: Int? {
+        get { if case .slot(let n) = target { return n } else { return nil } }
+        set { target = newValue.map { .slot($0) } ?? .activeSpeaker }
+    }
+
+    init(id: String, slotId: Int? = nil, target: LayerTarget? = nil,
+         x: Double = 0, y: Double = 0, width: Double = 1, height: Double = 1,
+         fitMode: String = "fill", opacity: Double = 1, mediaAssetId: String? = nil) {
+        self.id = id
+        self.target = target ?? slotId.map { .slot($0) } ?? .activeSpeaker
+        self.x = x; self.y = y; self.width = width; self.height = height
+        self.fitMode = fitMode; self.opacity = opacity
+        self.mediaAssetId = mediaAssetId
+    }
 }
 
 struct CaptureDeviceRow: Identifiable, Equatable {
@@ -154,12 +221,12 @@ struct AudioStrip: Identifiable, Equatable {
     var gainReductionDb = 0.0
 }
 
-// Show-input slot (inputs 1–10): the operator's stable mapping from "what's
+// Show-input slot (inputs 1–16): the operator's stable mapping from "what's
 // plugged in" to production slots — the ShowInputSlot model from the Windows
 // shell (docs/routing-ux-spec.md tab 1). Slots are the AUTHORITY for show
 // membership; assignedIds/multiview/scenes derive from them.
 struct ShowInputSlot: Identifiable, Equatable {
-    var id: Int                 // 1...10 (var only so a drag-swap can renumber)
+    var id: Int                 // 1...16 (var only so a drag-swap can renumber)
     var kind = "unassigned"     // unassigned | zoom | capture | media (sourceId = bin asset id)
     var sourceId = ""           // participant id or capture device id
     var name = ""               // editable display name
@@ -193,20 +260,28 @@ struct ShowInputSlot: Identifiable, Equatable {
     var dropoutPolicy = ""
 }
 
-// Per-channel built-in inserts. Names and keys are the CORE's contract
-// (AudioDsp.h applyChannelInserts): inserts match by lowercase SUBSTRING —
-// "gate"/"noise", "eq"/"voice", "compressor", "limiter" — and each reads its
-// own keys, clamped core-side to the ranges mirrored below. An unknown key is
-// silently ignored, so these names/keys must stay exact.
+// Per-channel insert chain. Names and keys are the CORE's contract
+// (AudioDsp.h applyChannelInsertChain): the chain runs IN LIST ORDER, each name
+// matches by lowercase SUBSTRING ("gate"/"noise", "high-pass", "eq"/"voice",
+// "compressor", "limiter") and reads its own keys from insertSettings[<exact
+// chain name>], clamped core-side to the ranges mirrored below. An unknown key
+// is silently ignored, so these names/keys must stay exact.
+//
+// A7 (Task 2): `chain` is the Windows `PluginInserts` list, in the order the
+// operator built it (SVM:5493-5517 ToggleSelectedRackInsert, SVM:5520-5542
+// AddSelectedAudioInsert).
+// The three enable flags are now views of it. A VST name ("vst:<plugin>")
+// lives in the chain too; AppModel.pluginInsertNames drops it while the host
+// is not live.
 struct ChannelInserts: Equatable {
-    var gateEnabled = false
+    var chain: [String] = []
+
     var gateThresholdDb = -48.0   // [-80, -12]
     var gateRangeDb = -60.0       // [-80, -6]
     var gateAttackMs = 5.0        // [0.5, 50]
     var gateHoldMs = 50.0         // [0, 500]
     var gateReleaseMs = 120.0     // [20, 500]
 
-    var compEnabled = false
     var compThresholdDb = -18.0   // [-40, -6]
     var compRatio = 4.0           // [1, 20]
     var compAttackMs = 10.0       // [0.1, 100]
@@ -214,46 +289,95 @@ struct ChannelInserts: Equatable {
     var compKneeDb = 6.0          // [0, 24]
     var compMakeupDb = 0.0        // [0, 24]
 
-    var eqEnabled = false
     var eqHighpassHz = 90.0       // [20, 400]
     var eqBandsDb = [Double](repeating: 0, count: 8)  // band1Db…band8Db, [-12, 12]
 
-    // The Windows shell's built-in insert names (StudioViewModel
-    // BuiltInInsertNames) — they satisfy the core's substring matcher.
+    var limiterCeilingDb = -1.0   // [-12, -0.1], clamped on the wire (AudioDsp.h limiter branch)
+
+    // The Windows shell's built-in insert names (SVM:2250 BuiltInInsertNames:
+    // ["Noise Gate", "Built-in EQ", "Compressor", "Limiter"]). They satisfy the
+    // core's substring matcher.
     static let gateName = "Noise Gate"
     static let eqName = "Built-in EQ"
     static let compName = "Compressor"
+    static let limiterName = "Limiter"
+    static let builtInNames = [gateName, eqName, compName, limiterName]
 
-    var activeNames: [String] {
-        var names: [String] = []
-        if gateEnabled { names.append(Self.gateName) }
-        if eqEnabled { names.append(Self.eqName) }
-        if compEnabled { names.append(Self.compName) }
-        return names
+    func contains(_ name: String) -> Bool {
+        chain.contains { InsertChainPolicy.sameName($0, name) }
     }
 
+    var gateEnabled: Bool { contains(Self.gateName) }
+    var eqEnabled: Bool { contains(Self.eqName) }
+    var compEnabled: Bool { contains(Self.compName) }
+    var limiterEnabled: Bool { contains(Self.limiterName) }
+
+    /// SVM:5493-5517 (ToggleSelectedRackInsert): remove it if present (case-insensitive),
+    /// else append it at the END of the chain.
+    mutating func toggle(_ name: String) {
+        guard !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        if let index = chain.firstIndex(where: { InsertChainPolicy.sameName($0, name) }) {
+            chain.remove(at: index)
+        } else {
+            chain.append(name)
+        }
+    }
+
+    /// SVM:5520-5542 (AddSelectedAudioInsert): a blank name is a silent no-op
+    /// (SVM:5522), else normalise, refuse a case-insensitive duplicate, else
+    /// append.
+    @discardableResult
+    mutating func add(_ raw: String) -> InsertChainPolicy.AddOutcome {
+        let normalized = InsertChainPolicy.normalize(raw)
+        guard !normalized.isEmpty else { return .rejectedBlank }
+        if contains(normalized) { return .duplicate(normalized) }
+        chain.append(normalized)
+        return .added(normalized)
+    }
+
+    /// Removes every case-insensitive match (SVM:2622, RemoveAudioProcessingInsert's
+    /// RemoveAll). False when nothing matched.
+    @discardableResult
+    mutating func remove(_ name: String) -> Bool {
+        let before = chain.count
+        chain.removeAll { InsertChainPolicy.sameName($0, name) }
+        return chain.count != before
+    }
+
+    /// SVM:5544-5558 (ClearSelectedAudioInserts).
+    mutating func clear() { chain.removeAll() }
+
+    /// Settings for EVERY built-in on the chain, keyed by its exact chain name
+    /// (the core looks them up by that name). Kind follows the core matcher.
     var settingsJson: JSONObject {
         var settings: JSONObject = [:]
-        if gateEnabled {
-            settings[Self.gateName] = [
-                "thresholdDb": gateThresholdDb, "rangeDb": gateRangeDb,
-                "attackMs": gateAttackMs, "holdMs": gateHoldMs,
-                "releaseMs": gateReleaseMs,
-            ]
-        }
-        if eqEnabled {
-            var eq: JSONObject = ["highpassHz": eqHighpassHz]
-            for (index, gain) in eqBandsDb.enumerated() {
-                eq["band\(index + 1)Db"] = gain
+        for name in chain {
+            switch InsertChainPolicy.coreKind(name) {
+            case .gate:
+                settings[name] = [
+                    "thresholdDb": gateThresholdDb, "rangeDb": gateRangeDb,
+                    "attackMs": gateAttackMs, "holdMs": gateHoldMs,
+                    "releaseMs": gateReleaseMs,
+                ]
+            case .highpass:
+                settings[name] = ["highpassHz": eqHighpassHz]
+            case .eq:
+                var eq: JSONObject = ["highpassHz": eqHighpassHz]
+                for (index, gain) in eqBandsDb.enumerated() {
+                    eq["band\(index + 1)Db"] = gain
+                }
+                settings[name] = eq
+            case .compressor:
+                settings[name] = [
+                    "thresholdDb": compThresholdDb, "ratio": compRatio,
+                    "attackMs": compAttackMs, "releaseMs": compReleaseMs,
+                    "kneeDb": compKneeDb, "makeupDb": compMakeupDb,
+                ]
+            case .limiter:
+                settings[name] = ["ceilingDb": max(-12.0, min(-0.1, limiterCeilingDb))]
+            case nil:
+                break
             }
-            settings[Self.eqName] = eq
-        }
-        if compEnabled {
-            settings[Self.compName] = [
-                "thresholdDb": compThresholdDb, "ratio": compRatio,
-                "attackMs": compAttackMs, "releaseMs": compReleaseMs,
-                "kneeDb": compKneeDb, "makeupDb": compMakeupDb,
-            ]
         }
         return settings
     }
@@ -299,21 +423,21 @@ struct MasteringParams: Equatable, Codable {
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        func v<T: Decodable>(_ key: CodingKeys, _ fallback: T) -> T {
-            ((try? c.decodeIfPresent(T.self, forKey: key)) ?? nil) ?? fallback
-        }
+        // Missing = the default; present with the wrong type throws (what the show sounds
+        // like is never guessed; ShellPrefs.isUsable reports the file as damaged).
+        func v<T: Decodable>(_ key: CodingKeys, _ fallback: T) throws -> T { try c.strict(key, fallback) }
         let d = MasteringParams()
-        enabled = v(.enabled, d.enabled); targetLufs = v(.targetLufs, d.targetLufs)
-        ceilingDbfs = v(.ceilingDbfs, d.ceilingDbfs); glueAmount = v(.glueAmount, d.glueAmount)
-        maxRideDb = v(.maxRideDb, d.maxRideDb); inputGainDb = v(.inputGainDb, d.inputGainDb)
-        highPassHz = v(.highPassHz, d.highPassHz); lowShelfDb = v(.lowShelfDb, d.lowShelfDb)
-        presenceDb = v(.presenceDb, d.presenceDb); highShelfDb = v(.highShelfDb, d.highShelfDb)
-        stereoWidth = v(.stereoWidth, d.stereoWidth); lowPassHz = v(.lowPassHz, d.lowPassHz)
-        limiterEnabled = v(.limiterEnabled, d.limiterEnabled); glueRatio = v(.glueRatio, d.glueRatio)
-        glueAttackMs = v(.glueAttackMs, d.glueAttackMs); glueReleaseMs = v(.glueReleaseMs, d.glueReleaseMs)
-        glueMakeupDb = v(.glueMakeupDb, d.glueMakeupDb); glueMultiband = v(.glueMultiband, d.glueMultiband)
-        glueBandLowDb = v(.glueBandLowDb, d.glueBandLowDb); glueBandMidDb = v(.glueBandMidDb, d.glueBandMidDb)
-        glueBandHighDb = v(.glueBandHighDb, d.glueBandHighDb)
+        enabled = try v(.enabled, d.enabled); targetLufs = try v(.targetLufs, d.targetLufs)
+        ceilingDbfs = try v(.ceilingDbfs, d.ceilingDbfs); glueAmount = try v(.glueAmount, d.glueAmount)
+        maxRideDb = try v(.maxRideDb, d.maxRideDb); inputGainDb = try v(.inputGainDb, d.inputGainDb)
+        highPassHz = try v(.highPassHz, d.highPassHz); lowShelfDb = try v(.lowShelfDb, d.lowShelfDb)
+        presenceDb = try v(.presenceDb, d.presenceDb); highShelfDb = try v(.highShelfDb, d.highShelfDb)
+        stereoWidth = try v(.stereoWidth, d.stereoWidth); lowPassHz = try v(.lowPassHz, d.lowPassHz)
+        limiterEnabled = try v(.limiterEnabled, d.limiterEnabled); glueRatio = try v(.glueRatio, d.glueRatio)
+        glueAttackMs = try v(.glueAttackMs, d.glueAttackMs); glueReleaseMs = try v(.glueReleaseMs, d.glueReleaseMs)
+        glueMakeupDb = try v(.glueMakeupDb, d.glueMakeupDb); glueMultiband = try v(.glueMultiband, d.glueMultiband)
+        glueBandLowDb = try v(.glueBandLowDb, d.glueBandLowDb); glueBandMidDb = try v(.glueBandMidDb, d.glueBandMidDb)
+        glueBandHighDb = try v(.glueBandHighDb, d.glueBandHighDb)
     }
 
     /// The `mastering` object, the 20 keys Windows sends (MediaCoreCommandBuilder.cs:519-545).
@@ -346,6 +470,9 @@ struct MultiviewTile: Identifiable, Equatable {
     var y: Double
     var w: Double
     var h: Double
+    /// The tile's Zoom participant (published beside sourceId); with `activeSpeaker`, this is
+    /// the core's directed speaker (MediaCore::tallySpeakerId).
+    var participantId: String = ""
 }
 
 struct RosterParticipant: Identifiable, Equatable {
@@ -420,6 +547,7 @@ final class AppModel: ObservableObject {
         didSet {
             latchZoomCameraCeilingIfJoined()   // Z1: a join reached the meeting
             feedCommsMeeting()
+            guestAvSync.refresh()   // AUD-22: eligibility depends on the meeting state
         }
     }
     /// Z1 (ZoomCameraQuality.swift): the operator's ceilings, what the in-flight
@@ -429,12 +557,21 @@ final class AppModel: ObservableObject {
     @Published var zoomCameraApplied = ZoomCameraCeiling()
     var zoomCameraJoinSent: ZoomCameraCeiling?
     @Published var rawMediaActive = false
-    @Published var roster: [RosterParticipant] = []
+    @Published var roster: [RosterParticipant] = [] {
+        didSet {
+            // C03: the share ended (or the sharer left): the core is owed one "" hint.
+            if oldValue.contains(where: \.sharingScreen), !roster.contains(where: \.sharingScreen) {
+                shareHintClearOwed = true
+            }
+        }
+    }
     /// The Zoom audio source set last placed on the spine (participant-audio ids,
     /// in budget order) and whether meeting-audio was subscribed with it. The audio
     /// console builds its strips from these — the FADER LAW needs a strip for
     /// every source the core is sent, not only for the ones it has echoed.
-    @Published var zoomAudioSourceIds: [String] = []
+    @Published var zoomAudioSourceIds: [String] = [] {
+        didSet { if zoomAudioSourceIds != oldValue { guestAvSync.refresh() } }   // AUD-22 eligibility
+    }
     /// A1: the Zoom -> program topology (Windows StudioViewModel._zoomAudioMode,
     /// default perGuestIso). Changed only through setZoomAudioMode.
     @Published private(set) var zoomAudioMode: ZoomAudioMode = .perGuestIso
@@ -467,13 +604,20 @@ final class AppModel: ObservableObject {
         let percent = Double(recordingDroppedFrames) / Double(attempted) * 100
         return String(format: "%d (%.1f%%)", recordingDroppedFrames, percent)
     }
-    @Published var strips: [AudioStrip] = []
+    @Published var strips: [AudioStrip] = [] {
+        didSet { reconcileAudioSelection(); guestAvSync.refresh() }   // AUD-22: the selected strip may be gone
+    }
     @Published var channelInserts: [String: ChannelInserts] = [:]
     // VST3 plug-in inserts — all logic lives in VstInserts.swift (stored
     // properties cannot be declared in an extension, so only the state is here).
     @Published var vstHost = VstHostState()
     @Published var vstPlugins: [VstPlugin] = []
-    @Published var vstChannelSelection: [String: String] = [:]  // stripId -> "vst:<name>"
+    /// The shell's scan-vst-plugins request came back (VstAddMenuPolicy.scanCompleted).
+    @Published var vstScanRequestReturned = false
+    /// The shell's last scan-vst-plugins request failed (no reply); cleared on the next request.
+    @Published var vstScanRequestFailed = false
+    /// Test seam for the scan-vst-plugins request (production: nil = bridge).
+    var vstScanRequestForTesting: ((JSONObject, TimeInterval) async throws -> JSONObject)?
     @Published var vstParamLocal: [UInt32: Double] = [:]        // held during a drag only
     let vstScratch = VstScratch()  // debounce task + quiet-window bookkeeping
     // #870: the core's audioObservation envelope + when the shell received it.
@@ -508,6 +652,8 @@ final class AppModel: ObservableObject {
     @Published var rosterRecoveryNotice = ""
     private var rosterProjection = ZoomRosterProjection()
     @Published var warnings: [String] = []
+    /// Startup file-safety sentences (recovered/damaged settings or grades, blocked pre-upgrade copy).
+    @Published var startupFileNotices: [String] = []
     @Published var programSurfaceId: UInt32 = 0
     @Published var programFrameNumber: Int64 = 0
     @Published var previewSurfaceId: UInt32 = 0
@@ -518,7 +664,8 @@ final class AppModel: ObservableObject {
     @Published var selectedTab: StudioTab = .studio {
         // S6: the core renders the source sheet only while the Sources tab holds the lease.
         didSet {
-            if selectedTab != oldValue { updateSourcePreviewDemand() }
+            if selectedTab != oldValue { updateSourcePreviewDemand(); cancelConfirm(); editNavigator.tabChanged(to: selectedTab); clearMenuRefusal() }
+            if selectedTab != oldValue, selectedTab != .media { stopAuditionWhenLeavingMedia() }
             // Navigating away from Comms: every held key goes up (panel-scoped
             // keys; Windows StudioViewModel.Comms.cs:57-60).
             if oldValue == .comms, selectedTab != .comms { releaseCommsKeys() }
@@ -533,9 +680,20 @@ final class AppModel: ObservableObject {
         SceneDef(id: "fullscreen", name: "Fullscreen", layout: "single"),
         SceneDef(id: "two-up", name: "Side by side", layout: "two-up"),
         SceneDef(id: "pip", name: "Picture in picture", layout: "pip"),
+        // C03: a real two-layer scene: the screen share full-frame (fit), the active speaker
+        // inset. Not operator-authored. An existing install gains it only via Restore starters.
+        // Layout "pip" (identical rects), never a new layout string: an older build keeps an unknown
+        // layout verbatim and sent NO routes for it, and an empty plan makes the core improvise a
+        // grid of decoded sources on Program (review round 1).
+        SceneDef(id: "speaker-slides", name: "Speaker + Slides", layout: "pip", layers: [
+            SceneLayer(id: "speaker-slides-layer-0", target: .screenShare, x: 0, y: 0, width: 1, height: 1,
+                       fitMode: "fit"),
+            SceneLayer(id: "speaker-slides-layer-1", target: .activeSpeaker, x: 0.68, y: 0.68,
+                       width: 0.28, height: 0.28, fitMode: "fill"),
+        ]),
     ]
     static var starterSceneIds: [String] { starterScenes.map(\.id) }
-    @Published var scenes: [SceneDef] = AppModel.starterScenes
+    @Published var scenes: [SceneDef] = AppModel.starterScenes { didSet { scenesChanged(from: oldValue) } }
     /// Starter ids the operator deleted (Windows RemovedCatalogSceneIds), persisted and
     /// cleared by restoreStarterScenes(). BOOKKEEPING ONLY on the Mac: Windows re-seeds its
     /// catalog every launch and needs the set to drop removed scenes again
@@ -543,9 +701,9 @@ final class AppModel: ObservableObject {
     /// starter stays deleted without it, and Restore keys on presence, as Windows does.
     // Nothing on the Mac reads this set yet (owner decision 2026-11-23: keep it Windows-shaped).
     @Published var removedStarterSceneIds: [String] = []
-    @Published var programSceneId = "" { didSet { mediaAudioSceneChanged(oldValue != programSceneId) } }
+    @Published var programSceneId = "" { didSet { mediaAudioSceneChanged(oldValue != programSceneId); dropStaleConfirm() } }
     @Published var previewSceneId = "" { didSet { mediaAudioSceneChanged(oldValue != previewSceneId) } }
-    @Published var mediaAssets: [MediaAsset] = []
+    @Published var mediaAssets: [MediaAsset] = [] { didSet { dropStaleConfirm() } }
     @Published var selectedAssetId = ""
     /// The Media tab's one status line (Windows CommandStatus for media).
     @Published var mediaStatus = ""
@@ -558,6 +716,33 @@ final class AppModel: ObservableObject {
     /// The selection's play flag: the core's row when the clip is on Program, the
     /// local audition otherwise.
     @Published private(set) var selectedMediaPlaying = false
+    /// Audition sound (C16a IO-7): on by default, session state, never persisted.
+    @Published var auditionSoundOn = true
+    /// The one local player. Under the harness it is a silent stand-in: a test must
+    /// never play sound on the operator's speakers.
+    let audition = MediaAuditionEngine(makeOutput: ShellHarness.isActive
+        ? { _ in NullAuditionOutput() } : MediaAuditionEngine.avPlayerOutput)
+    /// Test seams for what Core Audio would say.
+    var defaultOutputUIDForTesting: (() -> String?)? { didSet { invalidateAuditionDeviceCache() } }
+    var deviceKindForTesting: ((String) -> AuditionDeviceKind)? { didSet { invalidateAuditionDeviceCache() } }
+    /// What Core Audio said, until a device change invalidates it (the HAL is not read per snapshot).
+    private var auditionDefaultUIDCache: String??
+    private var auditionKindCache: [String: AuditionDeviceKind] = [:]
+    /// Computed by refreshAudition only; views read this, never the HAL.
+    @Published private(set) var auditionAudibility = AuditionAudibility(
+        audible: false, deviceUID: nil, volume: 0, reason: nil, routeLabel: "")
+    /// Space on the Media tab (installed only while that tab is selected).
+    let mediaKeys = TransportHotkeyMonitor()
+
+    init() {
+        audition.onEnded = { [weak self] in self?.auditionEnded() }
+        // The player is pinned to a resolved UID, so the system default moving must re-run the policy NOW.
+        if !ShellHarness.isActive {
+            MonitorOutputDevices.watchDefaultOutput { [weak self] in
+                MainActor.assumeIsolated { self?.defaultOutputDeviceChanged() }
+            }
+        }
+    }
     /// The live set, the only bin-wide play-state scalar (rows read it).
     @Published private(set) var mediaLiveSignature = ""
     private var lastSelectedTransportState: String?
@@ -634,13 +819,32 @@ final class AppModel: ObservableObject {
             // silently restarted the destination with half-typed settings.
             if streamingDesired {
                 liveStreamDestinations = (streamConfig, streamSecrets)
+                liveStreamValues = currentStreamValues
+                if !streamedDestinations.contains(where: { $0.config == streamConfig && $0.secrets == streamSecrets }) {
+                    streamedDestinations.append((streamConfig, streamSecrets))
+                }
             } else {
                 liveStreamDestinations = nil
+                liveStreamValues = nil
             }
         }
     }
     /// The config + secrets captured when streaming started (nil when off).
     private(set) var liveStreamDestinations: (config: StreamDestinationsConfig, secrets: StreamDestinationSecrets)?
+    /// C15: the stream's codec, rate, bitrate and encoder settings as the operator has them now.
+    var currentStreamValues: StreamValues {
+        StreamValues(options: streamOptions, encoder: streamEncoder, bitrateMbps: streamBitrateMbps)
+    }
+    /// The values frozen at stream start (nil when off), set and cleared with
+    /// `liveStreamDestinations`. A Record toggle mid-stream re-sends the full state; it must carry
+    /// THESE, or a changed bitrate or rate would restart the stream encoder on air.
+    private(set) var liveStreamValues: StreamValues?
+    var activeStreamValues: StreamValues { liveStreamValues ?? currentStreamValues }
+    /// Streaming, and the operator has changed a stream value since Start.
+    var streamChangesPending: Bool { liveStreamValues != nil && liveStreamValues != currentStreamValues }
+    /// Every distinct copy frozen this session, in memory only: the logs still
+    /// quote them after Stop, so the support bundle scrubs them (SupportBundleSecrets).
+    private var streamedDestinations: [(config: StreamDestinationsConfig, secrets: StreamDestinationSecrets)] = []
     /// True while destination settings must not change (the editor is locked).
     var streamDestinationsLocked: Bool { streamingDesired || streamingObservedLive }
     @Published var streamStatus = ""       // sender status from outputSenderSession
@@ -684,6 +888,14 @@ final class AppModel: ObservableObject {
     // arrived AFTER the stop landed (a stale pre-stop `completed` never counts).
     private var quitGate = QuitGate()
     private(set) var snapshotSequence = 0
+    /// Snapshot requests stamped so far, in SEND order (`issueSnapshotRequest`).
+    /// Unlike `snapshotSequence` (arrival order) it tells whether a snapshot's
+    /// request left before or after some event, e.g. the VST scan reply.
+    private(set) var snapshotRequestsIssued = 0
+    func issueSnapshotRequest() -> Int {
+        snapshotRequestsIssued += 1
+        return snapshotRequestsIssued
+    }
     @Published var quitPromptVisible = false
     @Published var quitFinishing = false
     /// Test seam: replaces the real stop/finish/shutdown so the flow can be driven
@@ -727,8 +939,7 @@ final class AppModel: ObservableObject {
     /// replace it so the harness never writes the operator's Keychain.
     var srtDestinationSaver: (ShellPrefs?, String) -> Bool = { prefs, passphrase in
         StreamKeychain.save(passphrase, account: StreamKeychain.srtPassphraseAccount)
-        prefs?.save()
-        return true
+        return prefs?.save() ?? true
     }
     /// Per-source grades (grading plan Task 5): the only sender of set-source-grade.
     /// Harness-only: the saved-grade file the NEXT AppModel() uses (nil → SourceGradeFile.path),
@@ -743,7 +954,10 @@ final class AppModel: ObservableObject {
     private let gradeFilePath = AppModel.gradeFilePathForTesting ?? SourceGradeFile.path
     /// The ONE graphics sub-model (graphics G1, spec 5.1): decode, gateway,
     /// playout and the On Air strip. No graphics behaviour lives on AppModel.
+    /// True once `graphics` exists (reading the lazy property would create it).
+    private(set) var graphicsCreated = false
     private(set) lazy var graphics: GraphicsModel = {
+        graphicsCreated = true
         let model = GraphicsModel(coreRunning: { [weak self] in
             if case .connected = self?.status { return true }
             return false
@@ -753,6 +967,29 @@ final class AppModel: ObservableObject {
         })
         model.gateway.elapsedMs = { [weak self] in self?.elapsedMs() ?? 0 }
         // Guest rows expand over the Show Input slots, as Windows' ShowInputEditors.
+        model.sceneIds = { [weak self] in self?.scenes.map(\.id) ?? [] }
+        // Shot Layouts (G4-G7 Task 14): StudioViewModel.SelectSceneForLayoutAsync, the core's Preview
+        // scene, the Program subject, CaptureLayoutPreviewStamp and GuestEntriesRoutedIn's routes.
+        model.selectPreviewScene = { [weak self] sceneId in
+            guard let self else { return false }
+            return self.selectPreviewScene(sceneId)
+        }
+        model.corePreviewSceneId = { [weak self] in (self?.lastSnapshot["previewScene"] as? JSONObject)?["sceneId"] as? String }
+        model.programSubjectSourceId = { [weak self] in self?.programLowerThirdSubject()?.source.sourceId }
+        model.layoutPreviewStamp = { [weak self] in self?.layoutPreviewStamp() ?? "" }
+        model.sceneSourceIds = { [weak self] sceneId in self?.routedSourceIds(sceneId) ?? [] }
+        model.sceneNames = { [weak self] in self?.scenes.map { (id: $0.id, name: $0.name) } ?? [] }
+        model.guardedTakePending = { [weak self] in self?.pendingGuardedTake != nil }
+        model.previewSceneIdProvider = { [weak self] in self?.previewSceneId ?? "" }
+        model.takeGeneration = { [weak self] in self?.takeCoreGeneration ?? 0 }
+        model.takeForLayout = { [weak self] in
+            guard let self else { return "Take is unavailable." }
+            if !self.canTake { return AppModelControlSurface.takeUnavailable }
+            switch await self.take() {
+            case .success: return nil
+            case .failed(let why): return why.isEmpty ? "Take was not confirmed by the media core." : why
+            }
+        }
         model.rosterSlots = { [weak self] in
             (self?.slots ?? []).map {
                 GraphicsRosterSlot(slotNumber: $0.id, sourceId: ControlSourceId.canonical(kind: $0.kind, sourceId: $0.sourceId),
@@ -768,6 +1005,9 @@ final class AppModel: ObservableObject {
             return try await self.gradeRequest(body)
         }, filePath: gradeFilePath)
         store.identityProvider = { [weak self] in self?.gradeIdentity(for: $0) }
+        store.onSaveResult = { [weak self] ok in
+            self?.noteSaveResult(ok, notice: AppModel.gradesSaveFailedNotice, file: "source-grades.json")
+        }
         return store
     }()
     /// Test seams for where the quit prompt is presented (production: nil).
@@ -783,6 +1023,13 @@ final class AppModel: ObservableObject {
     private var joinInFlight = false
 
     private(set) var lastSavedPrefs = ShellPrefs()
+    /// Where prefs are written (tests replace it to simulate a full disk). False = not saved.
+    var prefsSaver: (ShellPrefs) -> Bool = { $0.save() }
+    /// Test seam for the "quit with unsaved changes?" question (production: an alert).
+    var quitUnsavedConfirmForTesting: (() -> Bool)?
+    static let prefsSaveFailedNotice = "CoreVideo Pro could not save the scenes and output settings. It keeps trying. Free some disk space or check file access."
+    static let gradesSaveFailedNotice = "CoreVideo Pro could not save the source grades. It keeps trying. Free some disk space or check file access."
+    static let sceneSaveFailed = "Not saved. Free some disk space or check file access, then save again."
     /// True once restorePrefs() ran; persistPrefsNow() refuses before that.
     private var prefsRestored = false
 
@@ -920,6 +1167,7 @@ final class AppModel: ObservableObject {
             PersistedSlot(slotId: $0.id, kind: $0.kind, sourceId: $0.sourceId,
                           name: SlotNamePolicy.persisted($0), inShow: $0.inShow)
         }
+        // A7: the last VST name in each chain (Windows persists no built-in chain).
         prefs.vstChannelSelections = vstChannelSelection.isEmpty ? nil : vstChannelSelection
         prefs.autoAssignInputs = autoAssignInputsEnabled
         prefs.zoomAudioMode = zoomAudioMode.persisted
@@ -939,12 +1187,15 @@ final class AppModel: ObservableObject {
             PersistedScene(id: scene.id, name: scene.name, layout: scene.layout,
                            backgroundAssetId: scene.backgroundAssetId,
                            layers: scene.layers.map { layer in
-                               PersistedLayer(id: layer.id, slotId: layer.slotId,
+                               PersistedLayer(id: layer.id, slotId: layer.persistedTarget.slotId,
+                                              follow: layer.persistedTarget.follow,
+                                              roleId: layer.persistedTarget.roleId,
                                               x: layer.x, y: layer.y,
                                               width: layer.width, height: layer.height,
                                               fitMode: layer.fitMode,
                                               opacity: layer.opacity,
-                                              mediaAssetId: layer.mediaAssetId)
+                                              mediaAssetId: layer.mediaAssetId,
+                                              workspaceAuthored: layer.workspaceAuthored ? true : nil)
                            },
                            tiles: scene.tiles?.persisted)
         }
@@ -959,10 +1210,107 @@ final class AppModel: ObservableObject {
         return saved.layout == "dynamic-gallery" ? TilesSettings() : nil
     }
 
+    /// Launch: remove the temp files a crash left beside the show files.
+    func cleanShowFileLeftoversAtLaunch() {
+        // Another running copy in the middle of a restore owns its `.restore.tmp` files.
+        guard !BackupSets.restoreRunningElsewhere() else {
+            ShellLog.write("prefs: another running copy is restoring show files; leftovers left alone")
+            return
+        }
+        BackupSets.cleanLeftovers(tracked: ShowFilePaths.tracked)
+    }
+
     private func restorePrefs() {
-        applyRestoredPrefs(ShellPrefs.load())
+        cleanShowFileLeftoversAtLaunch()
+        BackupSets.sweepStagingFolders()
+        preUpgradeOutcome = PreUpgradeBackup.run(
+            runningVersion: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String,
+            files: ShowFilePaths.tracked, statePath: ShowFilePaths.statePath)
+        if case .copied = preUpgradeOutcome { BackupSets.pruneAutomatically(tracked: ShowFilePaths.tracked) }
+        let load = ShellPrefs.loadWithResult()
+        applyRestoredPrefs(load.prefs)
+        noteStartupFileLoad(settings: load, grades: sourceGrades.loadStatus)
+        noteHalfDoneRestoreAtStartup()
+        if case .blocked(let notice) = preUpgradeOutcome {
+            startupFileNotices.append(notice)
+            ShellLog.write("prefs: pre-upgrade copy blocked")
+        }
         streamKey = StreamKeychain.load()
         srtPassphrase = StreamKeychain.load(account: StreamKeychain.srtPassphraseAccount)
+    }
+
+    private(set) var preUpgradeOutcome: PreUpgradeOutcome = .notNeeded
+    /// False only when the pre-upgrade copy failed: a migration must wait (none exists yet;
+    /// the first reader is C8's legacy-keyer migration).
+    var migrationsAllowed: Bool {
+        if case .blocked = preUpgradeOutcome { return false }
+        return true
+    }
+
+    /// Fills `startupFileNotices` for the one or two files that did not load cleanly
+    /// and writes the launch-log lines the support bundle carries.
+    func noteStartupFileLoad(settings: ShellPrefsLoad, grades: SafeFileLoadStatus) {
+        var notices: [String] = []
+        let settingsSentence = ShowFileNotice.settings(settings.status)
+        if !settingsSentence.isEmpty { notices.append(settingsSentence) }
+        let gradesSentence = ShowFileNotice.grades(grades)
+        if !gradesSentence.isEmpty { notices.append(gradesSentence) }
+        if settings.status != .loaded && settings.status != .missing {
+            ShellLog.write(ShowFileNotice.logLine(file: "shell-preferences.json", status: settings.status,
+                                                  primaryFailure: settings.primaryFailure))
+        }
+        if grades != .loaded && grades != .missing {
+            ShellLog.write(ShowFileNotice.logLine(file: "source-grades.json", status: grades, primaryFailure: nil))
+        }
+        startupFileNotices = notices
+    }
+
+    /// Dismiss on the bar. The half-done-restore notice is not cleared this way: it stays
+    /// until the operator restores a set or chooses to keep the current files.
+    func dismissStartupFileNotices() {
+        startupFileNotices = startupFileNotices.filter { sentence in
+            halfDoneRestore.map { Self.restoreHalfDoneAtStartup($0) } == sentence
+        }
+    }
+
+    /// The last restore stopped part way and the app has been reopened since: the "Before
+    /// restore" set that holds the files from before it. Nil once the operator restores a
+    /// set or keeps the current files.
+    @Published private(set) var halfDoneRestore: HalfDoneRestore?
+
+    /// Launch: a restore record still on disk means the last restore never finished (its
+    /// rollback failed, or the app died mid-swap) and the files loaded may be a mix. Say so
+    /// on every launch until the operator restores or keeps the files knowingly. The named
+    /// set is never pruned while the record stands.
+    func noteHalfDoneRestoreAtStartup() {
+        guard let entry = RestoreJournal.read() else { return }
+        guard RestoreJournal.stillMixed(entry, tracked: ShowFilePaths.tracked) else {
+            // Nothing has changed YET if another running copy is about to swap: its record stays.
+            if BackupSets.liveInstanceProbe(entry.ownerPid) { return }
+            RestoreJournal.clear()
+            ShellLog.write("prefs: a restore record was found but no file had changed; cleared")
+            return
+        }
+        BackupSets.madeThisSession.insert(entry.setId)
+        halfDoneRestore = entry
+        let sentence = Self.restoreHalfDoneAtStartup(entry)
+        if !startupFileNotices.contains(sentence) { startupFileNotices.append(sentence) }
+        ShellLog.write("prefs: the last restore did not finish; before-restore set \(entry.setId)")
+    }
+
+    /// "Keep Current Files": the operator has read that the files are a mix and keeps them.
+    func keepFilesAfterHalfDoneRestore() {
+        guard let entry = halfDoneRestore else { return }
+        RestoreJournal.clear()
+        halfDoneRestore = nil
+        startupFileNotices.removeAll { $0 == Self.restoreHalfDoneAtStartup(entry) }
+        ShellLog.write("prefs: operator kept the files left by an unfinished restore")
+    }
+
+    /// Selects the Settings tab, where the Show files card lives.
+    func showFilesCard() {
+        selectedTab = .settings
+        settingsScrollTarget = "show-files"
     }
 
     /// Everything a relaunch restores from the prefs file, minus the file read
@@ -1017,7 +1365,17 @@ final class AppModel: ObservableObject {
             gradeSaturation = prefs.colorGrade[2]
             gradeTemperature = prefs.colorGrade[3]
         }
-        vstChannelSelection = prefs.vstChannelSelections ?? [:]
+        // A7: the saved VST selections REPLACE the current ones, as the
+        // pre-A7 `vstChannelSelection = prefs.vstChannelSelections ?? [:]` did:
+        // a strip with no saved selection (or empty prefs) loses its VST, and a
+        // saved selection is appended to that strip's chain after the built-ins.
+        let savedVst = (prefs.vstChannelSelections ?? [:]).filter { !$0.value.isEmpty }
+        for stripId in Set(channelInserts.keys).union(savedVst.keys) {
+            var inserts = channelInserts[stripId] ?? ChannelInserts()
+            inserts.chain.removeAll(where: InsertChainPolicy.isVst)
+            if let selection = savedVst[stripId] { inserts.chain.append(selection) }
+            channelInserts[stripId] = inserts
+        }
         restoreMastering(from: prefs)
         joinMeetingId = prefs.joinMeetingId
         displayName = prefs.displayName
@@ -1050,11 +1408,14 @@ final class AppModel: ObservableObject {
             scenes = prefs.scenes.filter { !Self.isSoloScene($0.id) }.map { saved in
                 SceneDef(id: saved.id, name: saved.name, layout: saved.layout,
                          layers: saved.layers.map { layer in
-                             SceneLayer(id: layer.id, slotId: layer.slotId,
+                             SceneLayer.restoring(id: layer.id,
+                                        triple: LayerTargetTriple(slotId: layer.slotId, follow: layer.follow,
+                                                                  roleId: layer.roleId),
                                         x: layer.x, y: layer.y,
                                         width: layer.width, height: layer.height,
                                         fitMode: layer.fitMode, opacity: layer.opacity,
-                                        mediaAssetId: layer.mediaAssetId)
+                                        mediaAssetId: layer.mediaAssetId,
+                                        workspaceAuthored: layer.workspaceAuthored ?? false)
                          },
                          backgroundAssetId: saved.backgroundAssetId,
                          tiles: Self.restoredTiles(saved))
@@ -1092,22 +1453,23 @@ final class AppModel: ObservableObject {
         refreshMediaBin()
         restorePrefs()
         startTelemetry()
+        startSystemSampler()
         // Local control API (Companion / Stream Deck): 127.0.0.1:8011 by default.
         // Never in the TESTS/SELFCHECK harness; a bind failure is a warning.
         controlApi.start(model: self)
         // Camera extension (roadmap M9.2): activate after an earlier opt-in,
         // else only query. Proof shots stage their own state instead.
-        if !Self.vcamProofRequested(ProcessInfo.processInfo.environment) {
+        if !Self.vcamProofRequested(ShellEnvironment.current) {
             startCameraExtensionAtLaunch()
         }
         // Self-snapshot harness: render our own window to PNG (no TCC, no
         // focus games — AX/screen-recording automation proved unreliable) and
         // exit. Pairs with COREVIDEO_SHELL_TAB for per-tab proof shots.
         if let snapshotPath =
-            ProcessInfo.processInfo.environment["COREVIDEO_SHELL_SNAPSHOT"] {
+            ShellEnvironment.current["COREVIDEO_SHELL_SNAPSHOT"] {
             // Proof-shot only: COREVIDEO_SHELL_FTB=black shows the transport in its
             // settled-black state.
-            if ProcessInfo.processInfo.environment["COREVIDEO_SHELL_FTB"] == "black" {
+            if ShellEnvironment.current["COREVIDEO_SHELL_FTB"] == "black" {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 6) { [weak self] in
                     self?.applyProgramBlackout(["programBlackout": true, "programBlackoutOpacity": 1.0])
                     self?.blackoutProofHold = true
@@ -1115,7 +1477,7 @@ final class AppModel: ObservableObject {
             }
             // Proof-shot only: COREVIDEO_SHELL_WINDOW=WxH sizes the window for the
             // narrow/wide footer comparison.
-            if let size = ProcessInfo.processInfo.environment["COREVIDEO_SHELL_WINDOW"] {
+            if let size = ShellEnvironment.current["COREVIDEO_SHELL_WINDOW"] {
                 let parts = size.split(separator: "x").compactMap { Double($0) }
                 if parts.count == 2 {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 5) {
@@ -1126,7 +1488,7 @@ final class AppModel: ObservableObject {
             }
             // Proof-shot only: COREVIDEO_SHELL_QUITPANEL=1 raises the main-window-closed
             // quit panel and snapshots THAT panel at its real size (clipping check).
-            let quitPanelProof = ProcessInfo.processInfo.environment["COREVIDEO_SHELL_QUITPANEL"] == "1"
+            let quitPanelProof = ShellEnvironment.current["COREVIDEO_SHELL_QUITPANEL"] == "1"
             if quitPanelProof {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak self] in
                     guard let self else { return }
@@ -1138,8 +1500,8 @@ final class AppModel: ObservableObject {
             // the virtual camera flyout in that state. It is staged on a SEPARATE,
             // never-started model, so nothing is sent, persisted or activated.
             var vcamProofView: NSView?
-            if Self.vcamProofRequested(ProcessInfo.processInfo.environment),
-               let vcamProof = ProcessInfo.processInfo.environment["COREVIDEO_SHELL_VCAM"] {
+            if Self.vcamProofRequested(ShellEnvironment.current),
+               let vcamProof = ShellEnvironment.current["COREVIDEO_SHELL_VCAM"] {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 4) {
                     let proofModel = AppModel()
                     proofModel.stageVirtualCameraProof(vcamProof)
@@ -1170,7 +1532,7 @@ final class AppModel: ObservableObject {
         // Screenshot/verification harness: open on a named tab. Harness runs
         // skip the Keychain read — every ad-hoc rebuild is a new signing
         // identity and the access prompt would nag the operator.
-        if let tabName = ProcessInfo.processInfo.environment["COREVIDEO_SHELL_TAB"],
+        if let tabName = ShellEnvironment.current["COREVIDEO_SHELL_TAB"],
            let tab = StudioTab(name: tabName) {
             selectedTab = tab
         } else {
@@ -1182,23 +1544,24 @@ final class AppModel: ObservableObject {
         // code" (an error under strict concurrency). The guard makes it a `let`.
         Timer.scheduledTimer(withTimeInterval: 5.0, repeats: true) { [weak self] _ in
             guard let self else { return }
-            Task { @MainActor in
-                let prefs = self.currentPrefs()
-                if prefs != self.lastSavedPrefs {
-                    prefs.save()
-                    self.lastSavedPrefs = prefs
-                }
-            }
+            Task { @MainActor in self.autosaveTick() }
         }
         let paths = ShellPaths.resolveForLaunch()
+        // A shipped build resolves helpers only inside its own bundle and says
+        // which are missing; it never looks anywhere else (ShippedHelpers.swift).
+        for helper in ShellPaths.missingHelpers(paths) where RepositoryHarness.isReleaseBuild {
+            ShellLog.write("helpers: " + ShellPaths.missingSentence(helper))
+        }
         guard let corePath = paths.corePath else {
-            status = .failed("corevideo-native not found — run scripts/run-mac-shell.sh")
+            status = .failed(ShellPaths.coreMissingStatus())
             return
         }
-        let env = CoreLaunchEnvironment.extras(
-            paths: paths, processEnvironment: ProcessInfo.processInfo.environment,
-            zoomPublicAppKey: UserDefaults.standard.string(forKey: "zoomPublicAppKey"))
-        let bridge = MediaCoreBridge(corePath: corePath, environmentExtras: env)
+        // The core's whole environment: an allow-list in a shipped build, never the
+        // shell's inherited environment (CoreLaunchEnvironment.coreEnvironment).
+        let coreEnvironment = CoreLaunchEnvironment.coreEnvironment(
+            inherited: ShellEnvironment.current, helpers: paths,
+            zoomPublicAppKey: ShellDefaults.string(forKey: "zoomPublicAppKey"))
+        let bridge = MediaCoreBridge(corePath: corePath, environment: coreEnvironment)
         self.bridge = bridge
         bridge.onStatus = { [weak self] status in
             Task { @MainActor in self?.handleBridgeStatus(status) }
@@ -1214,6 +1577,8 @@ final class AppModel: ObservableObject {
             FileHandle.standardError.write(Data((line + "\n").utf8))
             CoreLog.write(line)
         }
+        // One rotation per process, before the new core writes its first line.
+        CoreLog.startSession()
         bridge.start()
     }
 
@@ -1221,11 +1586,17 @@ final class AppModel: ObservableObject {
     /// (`.connected` after a launch or a respawn).
     func handleBridgeStatus(_ status: BridgeStatus) {
         self.status = status
+        if case .exited(let code) = status {
+            coreExitCount += 1
+            lastCoreExit = (Int(code), ISO8601DateFormatter().string(from: Date()))
+        }
         if case .connected(let renderer) = status {
             ShellLog.write("core connected renderer=\(renderer)")
             self.onConnected()
         }
+        if case .failed = status { self.screenShareHold = nil }   // no core: the share hold is unknown
         if case .exited(let code) = status {
+            self.screenShareHold = nil                            // no core: the share hold is unknown
             self.monitorControl.resetForProcess()
             self.monitorControlNotice = "Monitor edit reconciling with restarted core"
             self.audioRouteControl.resetForProcess()
@@ -1413,14 +1784,205 @@ final class AppModel: ObservableObject {
         }
     }
 
+    // ── show files: restore ──────────────────────────────────────────────────
+
+    static let restoreRefusal = "Stop recording, streaming, NDI output and the virtual camera, and leave the meeting, before restoring show files."
+    static let restoreNeedsReopen = "Show files restored. Quit and reopen CoreVideo Pro to load them."
+    static let restoreNotReopened = "Show files were restored, but CoreVideo Pro did not quit. Changes made now are not saved. Quit CoreVideo Pro to open the restored files."
+    @Published var showFilesStatus = ""
+    /// The Settings pane scrolls to this id when set ("show-files").
+    @Published var settingsScrollTarget: String?
+
+    /// Non-nil when a restore must not run: recording, streaming, NDI output, the virtual
+    /// camera, or in a meeting (the restore quits and reopens the app).
+    func showFileRestoreRefusal() -> String? {
+        if QuitGuardPolicy.shouldAsk(quitOutputs) { return Self.restoreRefusal }
+        if ndiOutput.enabled || virtualCamera.enabled { return Self.restoreRefusal }
+        if meetingState != "idle" && !Self.meetingHasEnded(meetingState) { return Self.restoreRefusal }
+        return nil
+    }
+
+    /// Called the moment the operator picks a set (before the confirm dialog): its bytes are
+    /// copied aside so nothing that runs while the dialog is open can change what comes back.
+    func prepareShowFileRestore(_ set: BackupSet) -> StagedRestore? {
+        do {
+            return try BackupSets.stage(set)
+        } catch {
+            showFilesStatus = Self.restoreUnusable
+            return nil
+        }
+    }
+
+    /// The operator cancelled the confirm dialog.
+    func cancelShowFileRestore(_ staged: StagedRestore) { BackupSets.discard(staged) }
+
+    /// How long after asking to quit a restore waits before saying the quit did not happen.
+    var restoreQuitWatchdog: TimeInterval = 10
+
+    /// The quit after a restore did not happen (cancelled or stalled), or there is no app to
+    /// reopen (swift run). Saves stay held (the restored files must not be overwritten by
+    /// this session's state); the bar says so until the operator quits.
+    func restoreRelaunchWatchdogFired() {
+        guard SafeJSONFile.writesSuspended else { return }
+        showFilesStatus = Self.restoreNotReopened
+        if !startupFileNotices.contains(Self.restoreNotReopened) { startupFileNotices.append(Self.restoreNotReopened) }
+        ShellLog.write("prefs: restore done but the app did not quit; saves held")
+    }
+
+    /// Names the set by its date: after a second attempt there are two "Before restore" rows,
+    /// and only this one holds the files from before anything went wrong.
+    static func restoreHalfDone(_ entry: HalfDoneRestore) -> String {
+        "The restore did not finish and could not be undone. Saving is paused so nothing more is overwritten. Restore \"Before restore\" (\(BackupSets.displayDate(entry.date))), or quit and reopen CoreVideo Pro."
+    }
+    static func restoreHalfDoneAtStartup(_ entry: HalfDoneRestore) -> String {
+        "The last restore of show files did not finish. CoreVideo Pro opened with a mix of restored and earlier files. To go back, open Show Files and restore \"Before restore\" (\(BackupSets.displayDate(entry.date)))."
+    }
+    static let restoreHalfDonePrefix = "The restore did not finish and could not be undone."
+    static func keepFilesMessage(_ entry: HalfDoneRestore?) -> String {
+        let when = entry.map { " (\(BackupSets.displayDate($0.date)))" } ?? ""
+        return "The last restore did not finish, so these files are a mix of restored and earlier files. \"Before restore\"\(when) stays in Show Files."
+    }
+    static let restoreStillPaused = "Saving is still paused."
+    /// The graphics flush before a restore (tests replace it).
+    var restoreGraphicsFlushForTesting: (() -> Bool)?
+    /// The file swap of a restore (tests make it fail part way).
+    var restorePlaceForTesting: ((String, String) throws -> Void)?
+    static let restoreFlushFailed = "The current show files could not be saved, so nothing was restored. Free some disk space or check file access, then try again."
+    static let restoreUnusable = "This backup is damaged or missing and cannot be restored. Nothing was changed."
+
+    /// Picks and restores in one step (control/test path).
+    func restoreShowFiles(_ set: BackupSet, relaunch: (() -> Void)? = nil) -> Bool {
+        if let refusal = showFileRestoreRefusal() {
+            showFilesStatus = refusal
+            return false
+        }
+        guard let staged = prepareShowFileRestore(set) else { return false }
+        return restoreShowFiles(staged, relaunch: relaunch)
+    }
+
+    /// Refuses while live; otherwise flushes the pending saves (they land in "Before restore"),
+    /// swaps in the bytes staged when the set was picked (writes stay suspended so nothing
+    /// overwrites them) and relaunches. `relaunch` nil = the default.
+    func restoreShowFiles(_ staged: StagedRestore, relaunch: (() -> Void)? = nil) -> Bool {
+        if let refusal = showFileRestoreRefusal() {
+            showFilesStatus = refusal
+            BackupSets.discard(staged)
+            return false
+        }
+        defer { BackupSets.discard(staged) }
+        // Saving is paused when an earlier restore finished without the app reopening, or
+        // stopped half way. What is in memory then belongs to neither the files on disk nor
+        // the set being restored and must not be written: there is nothing to flush, and a
+        // flush would only be refused. (Requiring it made the recovery the operator is told
+        // to use, restoring "Before restore", impossible.)
+        let alreadyPaused = SafeJSONFile.writesSuspended
+        if !alreadyPaused {
+            // The unsaved work must reach disk first, so it lands in "Before restore". If it
+            // cannot be saved, refuse: restoring now would lose it.
+            let gradesSaved = sourceGrades.flush()
+            persistPrefsNow()
+            let prefsUnsaved = prefsRestored && currentPrefs() != lastSavedPrefs
+            // The graphics document too: an edit not yet written (or whose write failed)
+            // must be on disk before the files are copied. Never creates the graphics model.
+            let graphicsSaved = restoreGraphicsFlushForTesting?() ?? (graphicsCreated ? graphics.flushDocumentForRestore() : true)
+            if prefsUnsaved || !gradesSaved || !graphicsSaved {
+                showFilesStatus = Self.restoreFlushFailed
+                return false
+            }
+        }
+        do {
+            _ = try BackupSets.restore(staged.staged, journalPath: RestoreJournal.path,
+                                       place: restorePlaceForTesting ?? BackupSets.place)
+        } catch RestoreError.halfRestored(let undo) {
+            // The record on disk names the set to go back to (an earlier half-done restore's
+            // set if there was one; otherwise the one this attempt made).
+            let entry = RestoreJournal.read() ?? HalfDoneRestore(setId: undo.id, date: undo.date)
+            let sentence = Self.restoreHalfDone(entry)
+            showFilesStatus = sentence
+            startupFileNotices.removeAll { $0.hasPrefix(Self.restoreHalfDonePrefix) }
+            startupFileNotices.append(sentence)
+            ShellLog.write("prefs: restore half done; saving paused; before-restore set \(entry.setId)")
+            return false
+        } catch {
+            var sentence = "The restore did not finish: \(error.localizedDescription). Nothing was changed."
+            if SafeJSONFile.writesSuspended { sentence += " " + Self.restoreStillPaused }
+            showFilesStatus = sentence
+            return false
+        }
+        // Every file is now the restored one: an earlier half-done restore is over.
+        startupFileNotices.removeAll { sentence in
+            sentence.hasPrefix(Self.restoreHalfDonePrefix) || halfDoneRestore.map { Self.restoreHalfDoneAtStartup($0) } == sentence
+        }
+        halfDoneRestore = nil
+        BackupSets.pruneAutomatically(tracked: ShowFilePaths.tracked)
+        if let relaunch {
+            relaunch()
+        } else if Bundle.main.bundlePath.hasSuffix(".app") {
+            let task = Process()
+            task.executableURL = URL(fileURLWithPath: "/bin/sh")
+            task.arguments = RestoreRelaunch.arguments(bundlePath: Bundle.main.bundlePath,
+                                                       pid: ProcessInfo.processInfo.processIdentifier)
+            // A clean environment and "/" (never the shell's inherited ones), like every helper.
+            task.environment = CoreLaunchEnvironment.minimalSystemEnvironment(
+                inherited: ShellEnvironment.current, system: .current)
+            task.currentDirectoryURL = URL(fileURLWithPath: CoreLaunchEnvironment.helperWorkingDirectory)
+            try? task.run()
+            NSApp.terminate(nil)
+            DispatchQueue.main.asyncAfter(deadline: .now() + restoreQuitWatchdog) { [weak self] in
+                self?.restoreRelaunchWatchdogFired()
+            }
+        } else {
+            showFilesStatus = Self.restoreNeedsReopen
+            if !startupFileNotices.contains(Self.restoreNeedsReopen) { startupFileNotices.append(Self.restoreNeedsReopen) }
+        }
+        return true
+    }
+
     /// Saves now instead of waiting for the 5 s autosave, but never before the
     /// operator's file has been restored (that would write defaults over it).
     func persistPrefsNow() {
         guard prefsRestored else { return }
         let prefs = currentPrefs()
         guard prefs != lastSavedPrefs else { return }
-        prefs.save()
-        lastSavedPrefs = prefs
+        savePrefs(prefs)
+    }
+
+    /// The 5 s autosave. A failed save is not recorded as saved, so the next tick retries.
+    func autosaveTick() {
+        let prefs = currentPrefs()
+        if prefs != lastSavedPrefs { savePrefs(prefs) }
+    }
+
+    /// The one place prefs are written. Only a save that succeeded becomes `lastSavedPrefs`;
+    /// a failure (disk full, no access) is told to the operator on the notice bar and retried
+    /// by the autosave. A refusal while a restore holds writes is by design and not reported.
+    @discardableResult
+    func savePrefs(_ prefs: ShellPrefs) -> Bool {
+        let ok = prefsSaver(prefs)
+        if ok { lastSavedPrefs = prefs }
+        noteSaveResult(ok, notice: Self.prefsSaveFailedNotice, file: "shell-preferences.json")
+        return ok
+    }
+
+    func noteSaveResult(_ ok: Bool, notice: String, file: String) {
+        if ok {
+            startupFileNotices.removeAll { $0 == notice }
+        } else if !SafeJSONFile.writesSuspended, !startupFileNotices.contains(notice) {
+            startupFileNotices.append(notice)
+            ShellLog.write("prefs: \(file) save FAILED; retrying")
+        }
+    }
+
+    /// Unsaved work at quit: true = quit anyway. Production asks with an alert.
+    private func confirmQuitWithUnsavedChanges() -> Bool {
+        if let seam = quitUnsavedConfirmForTesting { return seam() }
+        if ShellHarness.isActive { return true }
+        let alert = NSAlert()
+        alert.messageText = "Settings were not saved"
+        alert.informativeText = "Recent changes to scenes, output settings or source grades could not be written to disk. If you quit now, they are lost. Free some disk space or check file access, then quit again."
+        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: "Quit Anyway")
+        return alert.runModal() == .alertSecondButtonReturn
     }
 
     /// Launch: after an opt-in, ask macOS what is installed first. Our exact
@@ -1875,6 +2437,8 @@ final class AppModel: ObservableObject {
     /// Every core generation (initial handshake AND respawn). Internal: the
     /// harness drives it to prove the console is re-asserted.
     func onConnected() {
+        guestSyncSeqFloor = snapshotRequestsIssued
+        guestAvSync.coreGenerationChanged()   // AUD-22: a new core has no trims; never re-sent
         tilesMeetingStateObserved = false   // a new core generation: the meeting state is unknown again
         // Comms: a new core generation has no held keys and no report yet
         // (every-core-generation rule). Private is re-sent only when the new
@@ -1901,6 +2465,9 @@ final class AppModel: ObservableObject {
         // FIRST, before anything that can make a source audible (monitor, capture
         // mics, scenes with media): see reassertAudioConsole.
         reassertAudioConsole()
+        // The VST scan belongs to the old core: back to "not scanned" (and
+        // rescan if a VST surface is on screen) — VstInserts.swift.
+        resetVstScanForNewCore()
         // A fresh core opens the system default output until told otherwise:
         // re-list the devices and re-send the operator's monitor device on
         // EVERY core generation (gotchas: one-shot commands are lost on respawn).
@@ -1922,6 +2489,9 @@ final class AppModel: ObservableObject {
         sourceGrades.coreGenerationChanged()
         // Graphics: a new core has none of the old one's instances (spec 5.3).
         graphics.coreGenerationChanged()
+        // An unfinished Take belongs to the old core. Resolve it here before seeding the replacement
+        // core’s Program, including when the old outcome question is still suspended.
+        let needsRestoredTakeSync = resolveTakeAfterCoreRestart()
         // One-shot: the brand kit is lost on respawn (L18a, gotchas). Sent at
         // launch and on every generation, not only when the operator edits it.
         pushBrandKitNow()
@@ -1947,8 +2517,9 @@ final class AppModel: ObservableObject {
         if previewSceneId.isEmpty {
             previewSceneId = scenes.first { $0.id != programSceneId }?.id ?? programSceneId
         }
-        syncScenes()
-        if let auto = ProcessInfo.processInfo.environment["COREVIDEO_SHELL_AUTOJOIN"],
+        if needsRestoredTakeSync { syncRestoredTakeAfterRestart() }
+        else { syncScenes() }
+        if let auto = ShellEnvironment.current["COREVIDEO_SHELL_AUTOJOIN"],
            !auto.isEmpty, joinMeetingId.isEmpty {
             joinMeetingId = auto
             DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
@@ -1964,8 +2535,8 @@ final class AppModel: ObservableObject {
         // an unbounded sync backlog). Status/meters are fine at 2Hz; the
         // program surface rides push events.
         // The meter-age policy allows exactly this period (AudioObservationPolicy).
-        syncTimer = Timer.scheduledTimer(
-            withTimeInterval: AudioObservationPolicy.snapshotPollInterval, repeats: true
+        syncTimer = Timer.scheduledForOperatorUpdates(
+            withTimeInterval: AudioObservationPolicy.snapshotPollInterval
         ) { [weak self] _ in
             guard let self else { return }
             Task { @MainActor in await self.syncTick() }
@@ -1984,15 +2555,18 @@ final class AppModel: ObservableObject {
     // ── ticks ────────────────────────────────────────────────────────────────
 
     private func syncTick() async {
-        guard let bridge else { return }
+        guard let bridge, !quitFinishing else { return }
         let commands: [JSONObject] = []
+        let requestSeq = issueSnapshotRequest()
         do {
             let response = try await bridge.request([
                 "type": "media-core-sync", "elapsedMs": elapsedMs(), "commands": commands,
             ])
-            applySnapshot(response["snapshot"] as? JSONObject ?? [:])
+            guard !quitFinishing else { return }
+            applySnapshot(response["snapshot"] as? JSONObject ?? [:], requestSeq: requestSeq)
             statusDetail = ""  // a recovered core clears the transient error
         } catch {
+            guard !quitFinishing else { return }
             statusDetail = error.localizedDescription
         }
     }
@@ -2035,7 +2609,9 @@ final class AppModel: ObservableObject {
         AudioObservationPolicy.warning(audioObservation, receivedAt: audioObservationReceivedAt, now: now)
     }
 
-    private func applySnapshot(_ snapshot: JSONObject) {
+    /// `requestSeq` is the `issueSnapshotRequest()` stamp of the request this
+    /// snapshot answers (the poll stamps it; one-shot command replies pass nil).
+    private func applySnapshot(_ snapshot: JSONObject, requestSeq: Int? = nil) {
         snapshotSequence &+= 1
         if !snapshot.isEmpty {
             let live = Self.tilesLiveMembers(from: snapshot)
@@ -2052,6 +2628,16 @@ final class AppModel: ObservableObject {
             observeAudioObservation(snapshot)
         }
         if !snapshot.isEmpty { applyProgramBlackout(snapshot) }
+        if let hold = ScreenShareHoldObservation.parse(snapshot), hold != screenShareHold { screenShareHold = hold }
+        if let revision = (snapshot["zoomGuestAvSyncRevision"] as? NSNumber)?.int64Value,
+           requestSeq.map({ $0 > guestSyncSeqFloor }) ?? true {
+            let rows = (snapshot["zoomGuestAvSync"] as? [JSONObject]) ?? []
+            guestAvSync.applySnapshot(revision: revision, settings: rows.compactMap { row in
+                guard let id = row["participantId"] as? String,
+                      let ms = (row["offsetMs"] as? NSNumber)?.intValue else { return nil }
+                return (id, ms)
+            })
+        }
         if !snapshot.isEmpty { applyMediaReadModels(snapshot) }
         if !snapshot.isEmpty { graphics.observe(snapshot: snapshot) }
         if !snapshot.isEmpty {
@@ -2125,12 +2711,13 @@ final class AppModel: ObservableObject {
             }
             masteringRideDb = (mix["masteringRideDb"] as? NSNumber)?.doubleValue ?? 0
         }
+        refreshAudition()   // after the media read model and the monitorFeedbackRisk read
         if let matrix = snapshot["audioRoutingMatrix"] as? JSONObject {
             applyRoutingSnapshot(matrix)
         }
-        if let pluginHost = snapshot["pluginHost"] as? JSONObject {
-            applyPluginHostSnapshot(pluginHost)
-        }
+        // The core nests pluginHost under audioMixSession; one reader for the
+        // poll and the scan reply (VstInserts.swift pluginHostNode).
+        applyPluginHostFromSnapshot(snapshot, requestSeq: requestSeq)
         if let preview = snapshot["programFramePreview"] as? JSONObject,
            let texture = preview["sharedTexture"] as? JSONObject {
             applySharedTexture(texture)
@@ -2198,6 +2785,7 @@ final class AppModel: ObservableObject {
         }
         if acceptRoster, Self.meetingHasEnded(snapshot["meetingState"] as? String ?? "") {
             endMeetingAudioSession()
+            guestAvSync.clearSession()
             sourceGrades.meetingEnded()
         }
         if acceptRoster, let participants = snapshot["participants"] as? [JSONObject] {
@@ -2205,6 +2793,9 @@ final class AppModel: ObservableObject {
             // the WinUI shell consumes): userId/displayName/videoOn/muted/talking.
             let cameraOnBefore = Set(roster.filter(\.hasVideo).map(\.id))
             let presentBefore = Set(roster.map(\.id))
+            let rolesBefore = productionRoles.byParticipant
+            let bindingsBefore = roleBusBindings(roster: roster, roles: productionRoles)
+            let sharerBefore = currentSharer?.id
             roster = RosterParticipant.parse(participants, assignedIds: assignedIds)
             // THE LAW (ShowInputAssignmentLaw): free departed guests, fill only
             // newcomers. Gated like Windows (StudioViewModel.cs:11128): an
@@ -2214,7 +2805,10 @@ final class AppModel: ObservableObject {
             if !participants.isEmpty || revision > 0 {
                 let state = snapshot["meetingState"] as? String ?? meetingState
                 let lawRoster = Self.isInMeeting(state) ? roster : []
-                if lawRoster.isEmpty { productionRoles.clear() }
+                if lawRoster.isEmpty, !productionRoles.byParticipant.isEmpty {
+                    ShellLog.write("role: all roles cleared (\(productionRoles.byParticipant.count)) by=roster-empty")
+                    productionRoles.clear()
+                }
                 lawChanged = ShowInputWriteScope.run("roster-sync") {
                     runAssignmentLaw { law, slots in law.syncFromMeeting(&slots, roster: lawRoster) }
                 }
@@ -2237,6 +2831,30 @@ final class AppModel: ObservableObject {
             // exists only while the meeting has participants. A camera-off guest
             // returning to their slot must get their audio back.
             let presentAfter = Set(roster.map(\.id))
+            // A role layer resolves its holder from the roster at sync time, so a holder who
+            // leaves (or roles cleared with the roster) must reach the core now, or the
+            // departed id stays on the Program route. Either bus; debounced like every sync.
+            let bindingsAfter = roleBusBindings(roster: roster, roles: productionRoles)
+            for role in Set(bindingsBefore.keys).union(bindingsAfter.keys).sorted() {
+                let was = bindingsBefore[role] ?? nil, now = bindingsAfter[role] ?? nil
+                guard was != now else { continue }
+                let reason = now != nil ? "holder-returned"
+                    : (productionRoles.holder(of: role) != nil ? "holder-left" : "roles-cleared")
+                ShellLog.write("role: \(ProductionRoles.label(role)) layers now show \(now.map(roleLogName) ?? "nobody") by=\(reason)")
+            }
+            if (presentAfter != presentBefore || productionRoles.byParticipant != rolesBefore),
+               roleLayerOnABus() {
+                syncScenes()
+            }
+            // C03: a share starting, ending or changing hands sends a scene sync (it carries the
+            // set-screen-share-source hint) and, after it, the spine (the share subscription).
+            // Ids only in the log: it goes into support bundles.
+            let sharerAfter = currentSharer?.id
+            if sharerAfter != sharerBefore {
+                ShellLog.write("share: sharer \(sharerBefore ?? "none") -> \(sharerAfter ?? "none")")
+                if Self.sharerChangeNeedsSceneSync(sharerBefore ?? "", sharerAfter ?? "", scenes,
+                                                   programSceneId, previewSceneId) { syncScenes() }
+            }
             if (cameraOnAfter != cameraOnBefore || presentAfter != presentBefore) && !lawChanged {
                 syncSpine()
                 // A wall's members ARE the camera-on roster: re-send the scene
@@ -2251,7 +2869,7 @@ final class AppModel: ObservableObject {
     /// THE LAW's memory: who was seen this meeting and which slots the operator
     /// emptied. The only writer of auto-assignment.
     private(set) var assignmentLaw = ShowInputAssignmentLaw()
-    /// The auto-assign toggle ("Fill free inputs when participants join"), mirrored
+    /// The auto-assign toggle ("Fill free inputs with camera-on guests"), mirrored
     /// from `assignmentLaw.autoAssignEnabled` for the views.
     @Published private(set) var autoAssignInputsEnabled = true
     /// The Sources status line (a guest left, a stale picker choice, a device offline).
@@ -2259,16 +2877,188 @@ final class AppModel: ObservableObject {
     /// The Sources table's UI state (selection, filter, columns). Never writes slots;
     /// the column choices are saved under ShellPrefs.sourcesWorkspace.
     @Published var sourcesWorkspace = SourcesWorkspaceState()
-    /// D4: the Role control is built and stored but hidden until role-targeted routes exist.
-    static let roleControlAvailable = false
+    /// D4: the Role control was hidden until role-targeted routes existed; they do now (C03 PR A).
+    static let roleControlAvailable = true
     /// Meeting-scoped production roles (one holder per role); cleared on an empty roster.
     private(set) var productionRoles = ProductionRoles()
 
+    /// True when the Program or Preview scene has a role-targeted layer.
+    func roleLayerOnABus() -> Bool {
+        [programSceneId, previewSceneId].contains { id in
+            scenes.first { $0.id == id }?.layers.contains {
+                if case .role = $0.target { return true } else { return false }
+            } ?? false
+        }
+    }
+
+    /// Names of the rail scenes with a layer that targets `roleId`, in rail order.
+    func scenesUsingRole(_ roleId: String) -> [String] {
+        railScenes.filter { scene in
+            scene.layers.contains {
+                if case .role(let id) = $0.target { return id.caseInsensitiveCompare(roleId) == .orderedSame }
+                return false
+            }
+        }.map(\.name)
+    }
+
+    /// One held role for the Sources "Production roles" list: who holds it, present or not.
+    /// The core's directed speaker as the shell already has it: the multiview tile the core
+    /// marks activeSpeaker (MediaCore::tallySpeakerId). nil when none is published.
+    var publishedDirectedSpeaker: String? {
+        multiviewTiles.first { $0.activeSpeaker && !$0.participantId.isEmpty }?.participantId
+    }
+
+    /// The core's duplicate-person rule (MediaCore.cpp:4886-4895), pure, over the routes in the
+    /// order the core evaluates them (wire order): an UNFLAGGED route binding a person already
+    /// claimed by an earlier unflagged route is refused (blank); a workspaceAuthored route never
+    /// claims and is never refused. Binding follows RouteSourcePolicy: a participantId binds
+    /// zoom:<id>, a capture-input route capture:<id>, a follow-speaker route the directed
+    /// speaker (none published = binds nothing). Returns refused layer -> claiming layer.
+    nonisolated static func duplicatePersonRefusals(_ routes: [(Int, JSONObject)], _ speaker: String?) -> [Int: Int] {
+        var claimed: [String: Int] = [:]
+        var refused: [Int: Int] = [:]
+        for (layer, route) in routes {
+            if route["mediaAssetId"] != nil { continue }   // media binds media:<id>, not a person
+            let mode = route["mode"] as? String ?? ""
+            let person: String?
+            if mode == "screen-share" { person = nil }
+            else if mode == "capture-input", let cam = route["captureDeviceId"] as? String, !cam.isEmpty { person = "capture:" + cam }
+            else if let pid = route["participantId"] as? String, !pid.isEmpty { person = "zoom:" + pid }
+            else if mode == "active-speaker", let speaker, !speaker.isEmpty { person = "zoom:" + speaker }
+            else { person = nil }
+            guard let person, route["workspaceAuthored"] as? Bool != true else { continue }
+            if let first = claimed[person] { refused[layer] = first } else { claimed[person] = layer }
+        }
+        return refused
+    }
+
+    /// A layer's card resolution, plus the duplicate-person sentence when the core will blank it.
+    func layerResolution(sceneId: String, index: Int) -> LayerResolution {
+        guard let layers = scenes.first(where: { $0.id == sceneId })?.layers, layers.indices.contains(index) else {
+            return LayerResolution(label: "Active speaker", warning: nil, participantId: nil)
+        }
+        var resolution = LayerTarget.resolve(layers[index].target, slotNumber: index + 1, slots: slots,
+                                             roster: roster, roles: productionRoles.byParticipant,
+                                             holding: screenShareHoldsScene(sceneId))
+        if let asset = layers[index].mediaAssetId, !mediaAssets.contains(where: { $0.id == asset }) {
+            // A still that left the bin sends nothing (buildRoutes): say so on the card (C03 review round 2).
+            return LayerResolution(label: asset, warning: "Layer \(index + 1): its media is no longer in the media bin, "
+                                   + "so this layer is blank.", participantId: nil)
+        }
+        let prefix = "\(sceneId)-layer-"
+        let routes = buildRoutes(for: sceneId).compactMap { route -> (Int, JSONObject)? in
+            guard let id = route["routeId"] as? String, id.hasPrefix(prefix),
+                  let n = Int(id.dropFirst(prefix.count)) else { return nil }
+            return (n, route)
+        }
+        if let first = Self.duplicatePersonRefusals(routes, publishedDirectedSpeaker)[index],
+           let route = routes.first(where: { $0.0 == first })?.1 {
+            resolution.blankedByLayer = first + 1
+            resolution.warning = "Layer \(index + 1): \(duplicateName(route)) is already shown in Layer \(first + 1), "
+                + "so this layer is blank. Choose this layer's source again to show them in both."
+        }
+        return resolution
+    }
+
+    /// Who a claiming route shows, for the duplicate sentence (never a raw id).
+    private func duplicateName(_ route: JSONObject) -> String {
+        if let cam = route["captureDeviceId"] as? String, !cam.isEmpty {
+            let name = slots.first { $0.kind == "capture" && $0.sourceId == cam }?.name
+                ?? captureDevices.first { $0.id == cam }?.name ?? ""
+            return name.isEmpty ? "this source" : name
+        }
+        let pid = (route["participantId"] as? String) ?? publishedDirectedSpeaker ?? ""
+        let slotName = slots.first { $0.kind == "zoom" && $0.sourceId == pid }?.name ?? ""
+        let rosterName = roster.first { $0.id == pid }?.name ?? ""
+        return !slotName.isEmpty ? slotName : (!rosterName.isEmpty ? rosterName : "this guest")
+    }
+
+    /// The operator chose this layer's source (the card's menu), even the one it already had:
+    /// an explicit choice authors the layer, which is what the duplicate sentence asks for.
+    func chooseLayerTarget(sceneId: String, layerId: String, _ target: LayerTarget) {
+        updateLayer(sceneId: sceneId, layerId: layerId) {
+            $0.applyTarget(target)
+            $0.workspaceAuthored = true
+        }
+    }
+
+    struct RoleHolderRow: Equatable { let roleId: String; let text: String }
+
+    /// Every held role, known roles in their fixed order then any other id: who holds it
+    /// ("Host · Dana"), or that the holder left. Pure over productionRoles + roster.
+    func roleHolderRows() -> [RoleHolderRow] {
+        let held = productionRoles.byParticipant
+        let known = ProductionRoles.roles.map(\.value).filter { productionRoles.holder(of: $0) != nil }
+        let others = Set(held.values.filter { !ProductionRoles.isKnown($0) }).sorted()
+        return (known + others).compactMap { roleId in
+            guard let holder = productionRoles.holder(of: roleId) else { return nil }
+            let label = ProductionRoles.label(roleId)
+            guard let person = roster.first(where: { $0.id == holder }) else {
+                return RoleHolderRow(roleId: roleId, text: "\(label) · held by a guest who left")
+            }
+            return RoleHolderRow(roleId: roleId, text: "\(label) · \(person.name.isEmpty ? "unnamed guest" : person.name)")
+        }
+    }
+
+    /// The role log names participants by id only: the log goes into support bundles and
+    /// guest display names are personal data.
+    private func roleLogName(_ id: String) -> String { id }
+
+    /// One ShellLog line per role whose holder changed (like slot-write).
+    private func logRoleChanges(from before: [String: String], reason: String) {
+        func holders(_ map: [String: String]) -> [String: String] {
+            Dictionary(map.map { ($0.value.lowercased(), $0.key) }, uniquingKeysWith: { a, _ in a })
+        }
+        let old = holders(before), new = holders(productionRoles.byParticipant)
+        for role in Set(old.keys).union(new.keys).sorted() where old[role] != new[role] {
+            let from = old[role].map { " " + roleLogName($0) } ?? ""
+            ShellLog.write("role: \(ProductionRoles.label(role))\(from) -> \(new[role].map(roleLogName) ?? "none") by=\(reason)")
+        }
+    }
+
+    /// Clears a role whoever holds it, even a guest who left or is in no slot (Sources).
+    func clearRole(_ roleId: String) {
+        let before = productionRoles.byParticipant
+        guard productionRoles.clearRole(roleId) != nil else { return }
+        sourcesStatus = "\(ProductionRoles.label(roleId)) role cleared"
+        logRoleChanges(from: before, reason: "operator-clear")
+        syncSpine()
+        syncScenes()
+    }
+
     func setParticipantRole(_ participantId: String, role: String?) {
+        let before = productionRoles.byParticipant
         if let line = productionRoles.set(participantId, role: role, present: roster) {
             sourcesStatus = line
+            logRoleChanges(from: before, reason: "operator")
             syncSpine()
+            syncScenes()   // role-targeted layers resolve their holder at sync time
         }
+    }
+
+    /// Which participant each role used by a Program or Preview layer resolves to right now
+    /// (nil = nobody: no holder, or the holder is not in the meeting). Keyed lowercased.
+    func roleBusBindings(roster people: [RosterParticipant], roles: ProductionRoles) -> [String: String?] {
+        var out: [String: String?] = [:]
+        for id in [programSceneId, previewSceneId] {
+            for layer in scenes.first(where: { $0.id == id })?.layers ?? [] {
+                guard case .role(let roleId) = layer.target else { continue }
+                let holder = roles.holder(of: roleId)
+                out[roleId.lowercased()] = holder.flatMap { h in people.contains { $0.id == h } ? h : nil }
+            }
+        }
+        return out
+    }
+
+    /// The sentence for taking a role holder off a slot: they stay on air through the role.
+    func roleHolderStaysOnAirNotice(_ slot: ShowInputSlot) -> String? {
+        guard slot.kind == "zoom", let role = productionRoles.byParticipant[slot.sourceId],
+              !scenesUsingRole(role).isEmpty else { return nil }   // nothing keeps them on air
+        let rosterName = roster.first { $0.id == slot.sourceId }?.name ?? ""
+        let name = !slot.name.isEmpty ? slot.name : (!rosterName.isEmpty ? rosterName : "This guest")
+        let label = ProductionRoles.label(role)
+        return "\(name) still holds the \(label) role, so layers that target \(label) keep showing them. "
+            + "Clear the role under Zoom feed health to take them off."
     }
 
     static func isInMeeting(_ state: String) -> Bool {
@@ -2299,6 +3089,7 @@ final class AppModel: ObservableObject {
     func setZoomAudioMode(_ mode: ZoomAudioMode) {
         guard mode != zoomAudioMode else { return }
         zoomAudioMode = mode
+        guestAvSync.refresh()
         takeStatus = mode.statusSentence
         persistPrefsNow()
         pushRoutingBase()
@@ -2322,9 +3113,9 @@ final class AppModel: ObservableObject {
     /// and still need a connect once the core lists them.
     var captureReconnectPending: Set<String> = []
 
-    // ── show-input slots (inputs 1–10, the Sources patch bay) ────────────────
+    // ── show-input slots (inputs 1–16, the Sources patch bay) ────────────────
 
-    @Published var slots: [ShowInputSlot] = (1...10).map { ShowInputSlot(id: $0) } {
+    @Published var slots: [ShowInputSlot] = (1...ShowInputAssignmentLaw.slotCount).map { ShowInputSlot(id: $0) } {
         didSet { slotsDidChange(from: oldValue) }
     }
     /// TEST-ONLY: receives every slot-write line. Set only by ShellTests.
@@ -2486,6 +3277,7 @@ final class AppModel: ObservableObject {
             slotWriteObserverForTesting?(line)
         }
         persistPrefsNow()
+        dropStaleConfirm()   // a renamed or reassigned slot changes a pending Remove sentence
     }
 
     // assignedIds stays the wire-facing derivation (spine/scenes/multiview all
@@ -2531,8 +3323,13 @@ final class AppModel: ObservableObject {
         slot.sourceName = named.sourceName
         slot.inShow = true
         slot.offline = false
+        if kind == "zoom" { assignmentLaw.operatorAssignedZoom(sourceId) }
         ShowInputWriteScope.run("operator-assign") { slots[index] = slot }
         recomputeFromSlots()
+        if unconfirmedTake != nil {
+            sourcesStatus = Self.sourceAssignmentHeldForTake
+            noteSceneLockSentence(Self.sourceAssignmentHeldForTake)
+        }
     }
 
     func unassignSlot(_ slotId: Int) {
@@ -2540,8 +3337,12 @@ final class AppModel: ObservableObject {
         // Reserved against auto-assign until the roster empties, whatever its kind
         // (ShowInputsCoordinator.cs:517).
         assignmentLaw.operatorUnassigned(slotId: slotId)
+        let former = slots[index]
         ShowInputWriteScope.run("operator-unassign") { slots[index] = ShowInputSlot(id: slotId) }
         recomputeFromSlots()
+        // Windows keeps a role on unassign (roles change only by SetParticipantProductionRole,
+        // StudioViewModel.cs:5020): say so, never leave the guest on air silently.
+        if let notice = roleHolderStaysOnAirNotice(former) { sourcesStatus = notice }
     }
 
     func toggleSlotInShow(_ slotId: Int) {
@@ -2551,6 +3352,14 @@ final class AppModel: ObservableObject {
         // reservation, nothing freed.
         ShowInputWriteScope.run("operator-in-show") { slots[index].inShow.toggle() }
         recomputeFromSlots()
+        if !slots[index].inShow, let notice = roleHolderStaysOnAirNotice(slots[index]) { sourcesStatus = notice }
+    }
+
+    /// Sets (never toggles) a slot's ISO arming, for a menu item that promised a state. Same bookkeeping as the toggle.
+    func setSlotIso(_ slotId: Int, on: Bool) {
+        guard let slot = slots.first(where: { $0.id == slotId }), let key = slot.sourceKey,
+              isoSelectedSourceIds.contains(key) != on else { return }
+        toggleSlotIso(slotId)
     }
 
     func toggleSlotIso(_ slotId: Int) {
@@ -2638,7 +3447,8 @@ final class AppModel: ObservableObject {
             }
             applyMultiviewTiles(event["tiles"] as? [JSONObject])
         case "preview-shared-texture":
-            if let id = event["iosurfaceId"] as? NSNumber {
+            let texture = event["texture"] as? JSONObject
+            if let id = (texture?["iosurfaceId"] as? NSNumber) ?? (event["iosurfaceId"] as? NSNumber) {
                 previewSurfaceId = id.uint32Value
             }
         case "grade-preview":
@@ -2673,7 +3483,8 @@ final class AppModel: ObservableObject {
                 x: (entry["x"] as? NSNumber)?.doubleValue ?? 0,
                 y: (entry["y"] as? NSNumber)?.doubleValue ?? 0,
                 w: (entry["w"] as? NSNumber)?.doubleValue ?? 0,
-                h: (entry["h"] as? NSNumber)?.doubleValue ?? 0)
+                h: (entry["h"] as? NSNumber)?.doubleValue ?? 0,
+                participantId: entry["participantId"] as? String ?? "")
         }
     }
 
@@ -2709,7 +3520,28 @@ final class AppModel: ObservableObject {
         lowerThirdVisible && (lowerThirdPhase == "on-air" || lowerThirdPhase == "building-in") ? 1 : 0
     }
 
-    @Published var streamCodec = "h264"
+    /// C15: the operator's codec, frame rate, Enhanced RTMP and preset.
+    @Published var streamOptions = StreamOptions()
+    var streamCodec: String { streamOptions.codec }
+    /// Sentences about what a preset or a canvas change lowered ("Applies when..." is separate).
+    @Published var streamPresetNotes: [String] = []
+    /// C15 Task 17: the machine the advisory is judged against; probed once and cached. A test
+    /// replaces the provider (which drops the cache).
+    var machineForAdvisoryProvider: () -> MachineForAdvisory = { .probe() } {
+        didSet { cachedMachineForAdvisory = nil }
+    }
+    private var cachedMachineForAdvisory: MachineForAdvisory?
+    /// Display only: a sentence when the settings are heavy for this Mac, else nil. It disables
+    /// nothing and changes no setting.
+    var streamAdvisory: String? {
+        let machine = cachedMachineForAdvisory ?? machineForAdvisoryProvider()
+        cachedMachineForAdvisory = machine
+        return StreamAdvisoryPolicy.advisory(machine, StreamWorkload(
+            canvasHeight: canvasHeight, streamFps: streamOptions.fps, streaming: streamingDesired,
+            recordingIsos: recordingDesired && isoRecordingEnabled))
+    }
+    /// profile.capabilityStates["gpu-direct-stream-encode"] == available; nil before a core answered.
+    @Published private(set) var coreHasGpuDirectStreamEncode: Bool?
     /// O1 (OutputProfiles.swift): the recording render profile and the stream
     /// encoder settings, persisted and sent on every start.
     @Published var recordingProfile = RecordingProfile()
@@ -2723,21 +3555,47 @@ final class AppModel: ObservableObject {
     /// profile.capabilityStates["ndi-output"] == available; nil before a core answered.
     @Published var coreHasNdiOutput: Bool?
 
-    /// Codecs this build can actually ENCODE, per the core's EncoderPolicy:
-    /// HEVC encode is not shipped on any platform, and AV1 is non-Apple only, so
-    /// macOS is H.264 via VideoToolbox and nothing else. Offering an unsupported
-    /// codec is a control that silently does nothing — the operator picks it,
-    /// the core refuses it, and the stream is not what the UI claims.
-    static let supportedStreamCodecs: [(id: String, label: String)] = [
-        ("h264", "H.264 (VideoToolbox)"),
-    ]
+    /// C19 OPS-49: CPU, memory pressure, recording-disk space, thermal state. Display only.
+    @Published var systemSample: SystemSample?
+    /// Core process exits this session (the "Media core restarts" triage line).
+    private(set) var coreExitCount = 0
+    private(set) var lastCoreExit: (code: Int, at: String)?
+    private var systemSampler: SystemResourceSampler?
+    private let systemSamplerFolder = SystemSamplerFolderBox()
+    nonisolated static func shouldStartSystemSampler(harness: Bool) -> Bool { !harness }
+
+    nonisolated static func shouldPublishSystemSample(previous: SystemSample?, new: SystemSample) -> Bool { previous != new }
+
+    private func systemSamplerInputs() -> SystemSamplerFolderBox.Inputs {
+        .init(recording: recordingStatus == "recording" || recordingStatus == "warning",
+              coreTargetFolder: (lastSnapshot["recording"] as? JSONObject)?["targetFolder"] as? String,
+              chosen: recordingFolderChoice, defaultFolder: RecordingFolderPolicy.defaultFolder())
+    }
+
+    private func startSystemSampler() {
+        guard systemSampler == nil, Self.shouldStartSystemSampler(harness: ShellHarness.isActive) else { return }
+        systemSamplerFolder.set(systemSamplerInputs())
+        let folder = systemSamplerFolder
+        let sampler = SystemResourceSampler(recordingFolder: { folder.resolve() }, publish: { [weak self] sample in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                // An unchanged sample must not invalidate every view that observes the model.
+                if Self.shouldPublishSystemSample(previous: self.systemSample, new: sample) { self.systemSample = sample }
+                self.systemSamplerFolder.set(self.systemSamplerInputs())
+            }
+        })
+        systemSampler = sampler
+        sampler.start()
+    }
+
     @Published var recordFormat = "mp4"
     /// The operator's recording folder ("" = default). See RecordingFolder.swift.
     @Published var recordingFolderChoice = ""
     /// Why the chosen folder was refused or not used ("" = fine).
     @Published var recordingFolderWarning = ""
     @Published var recordPrefix = "show"
-    @Published var multiviewTileCount = 10  // ATEM-style 10-way wall
+    // Every input on the wall (Windows default MaxMultiviewBoxes = 16, owner ruling 2026-11-13).
+    @Published var multiviewTileCount = ShowInputAssignmentLaw.slotCount
 
     // PROGRAM COLOR GRADE. The core has always accepted `set-color-grade`
     // (exposure/contrast/saturation/temperature, each clamped) and the Metal
@@ -2795,10 +3653,10 @@ final class AppModel: ObservableObject {
     }
 
     func applyOutputProfile() {
-        guard let bridge else { return }
         let command = outputProfileCommand()
         Task {
-            _ = try? await bridge.request([
+            // outputRequest = the bridge, or the test seam; with neither it throws and nothing is sent.
+            _ = try? await outputRequest([
                 "type": "media-core-sync", "elapsedMs": elapsedMs(),
                 "commands": [command],
             ])
@@ -2811,7 +3669,7 @@ final class AppModel: ObservableObject {
         let visible = selectedTab == .sources
         sourcePreviewDemand.tabVisible(visible)
         if visible, sourcePreviewDemandTimer == nil {
-            sourcePreviewDemandTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+            sourcePreviewDemandTimer = Timer.scheduledForOperatorUpdates(withTimeInterval: 1) { [weak self] _ in
                 MainActor.assumeIsolated { self?.sourcePreviewDemand.tick() }
             }
         } else if !visible {
@@ -2934,7 +3792,7 @@ final class AppModel: ObservableObject {
         // A timeout is not the operator coming back from the browser: don't
         // steal focus five minutes later for it.
         if error != ZoomOAuth.signInTimedOut,
-           !ShellHarness.detect(in: ProcessInfo.processInfo.environment) {
+           !ShellHarness.detect(in: ShellEnvironment.current) {
             NSApp.activate(ignoringOtherApps: true)
         }
     }
@@ -3025,8 +3883,13 @@ final class AppModel: ObservableObject {
             let response = try await quitRequest(
                 ["type": "zoom-join", "payload": payload],
                 timeout: ZoomJoinStatus.joinRequestTimeout(
-                    environment: ProcessInfo.processInfo.environment))
+                    environment: ShellEnvironment.current))
             let snapshot = response["snapshot"] as? JSONObject
+            // Leave or admission may have overtaken this reply in the roster stream.
+            if let snapshot, rosterProjection.isRetiredOrOlder(snapshot) {
+                zoomJoin.joinAnswered(lastZoomSnapshot)
+                return
+            }
             zoomJoin.joinAnswered(snapshot)
             if let snapshot {
                 applyZoom(snapshot)
@@ -3041,9 +3904,13 @@ final class AppModel: ObservableObject {
     }
 
     func leaveZoom() {
-        guard let bridge else { return }
+        guard bridge != nil || quitRequestForTesting != nil else { return }
         assignedIds.removeAll()
-        Task { _ = try? await bridge.request(["type": "zoom-leave"], timeout: 15) }
+        Task {
+            if let snapshot = (try? await quitRequest(["type": "zoom-leave"], timeout: 15))?["snapshot"] as? JSONObject {
+                applyZoom(snapshot)
+            }
+        }
     }
 
     /// transport.stream.rtmp.configure (Windows StreamDestinationControl.Configure):
@@ -3109,6 +3976,7 @@ final class AppModel: ObservableObject {
               !Self.parseZoomTarget(target, fallbackPasscode: joinPasscode).meetingId.isEmpty,
               !joinInFlight else { return unavailable }
         guard await performJoin() else { return unavailable }
+        if meetingState == "waiting_room" { return .withData(#"{"meetingState":"waiting_room"}"#) }
         _ = await settle { meetingState == "in_meeting" || Self.meetingHasEnded(meetingState) }
         if meetingState == "in_meeting" { return .success }
         if Self.meetingHasEnded(meetingState) {
@@ -3247,7 +4115,7 @@ final class AppModel: ObservableObject {
         // offline slot (participant left, device unplugged) kept its tile and
         // rendered as an unlabeled gray placeholder — a dead box on the wall.
         // The budget's labels ride the sources ("<name> · no video: subscription
-        // limit (10)"); the bus notices name a cued guest it left out.
+        // limit (8)"); the bus notices name a cued guest it left out.
         let multiviewSources = parts.multiviewSources
         let payload: JSONObject = [
             // startCapture is what arms raw media (engine start_media →
@@ -3326,6 +4194,7 @@ final class AppModel: ObservableObject {
         }
         input.multiview = Self.multiviewSourcePayloads(slots, mediaAssets: mediaAssets)
         input.iso = isoRecordingEnabled ? slots.filter { $0.kind == "zoom" && $0.iso }.map(\.sourceId) : []
+        input.sharerId = currentSharer?.id
         return input
     }
 
@@ -3379,7 +4248,7 @@ final class AppModel: ObservableObject {
     // to monitor.
     nonisolated static func spineSubscriptionPayloads(
         _ entries: [ZoomSourceBudget.Entry], audioParticipantIds: [String],
-        meetingHasParticipants: Bool
+        meetingHasParticipants: Bool, share: ZoomSourceBudget.ShareSubscription? = nil
     ) -> [JSONObject] {
         var payloads: [JSONObject] = []
         if meetingHasParticipants {
@@ -3388,6 +4257,19 @@ final class AppModel: ObservableObject {
                 "kind": "meeting-audio",
                 "purpose": "program",
                 "priority": 0,
+            ])
+        }
+        // C03: at most ONE `screen-share`, after meeting-audio and before the cameras, only
+        // while a bus shows a share and someone shares (ZoomSourceBudget.shareSubscription).
+        // The engine identity is "screen-share-<pid>-share" (ZoomEngineRuntime.cpp, purpose-free),
+        // so a Preview -> Program move does not rebuild it; the core requests it at 1080P outside
+        // the 8-camera counter, so it never takes a camera's slot or tier.
+        if let share {
+            payloads.append([
+                "participantId": share.participantId,
+                "kind": "screen-share",
+                "purpose": share.purpose,
+                "priority": 5,
             ])
         }
         for (index, entry) in entries.enumerated() {
@@ -3531,7 +4413,101 @@ final class AppModel: ObservableObject {
          "mediaAssetPath": asset.filePath, "mediaAssetLoop": MediaRoutePlayback.isLoopingKind(asset.kind)]
     }
 
+    /// The route list a scene sends the core. Never EMPTY for a non-Tiles scene (nonEmptyRoutes): an empty
+    /// plan is not "draw nothing", the core improvises a grid of whatever it decodes on Program (CLAUDE.md).
     func buildRoutes(for sceneId: String, isProgram: Bool = false) -> [JSONObject] {
+        nonEmptyRoutes(routesBeforeFallback(for: sceneId, isProgram: isProgram), for: sceneId)
+    }
+
+    /// The ONE final step of route building (C03 review round 2). A Tiles scene's empty list is kept (the wall
+    /// owns the scene; a route beside it composites between tiles). Otherwise, when nothing resolved (a solo cue
+    /// with no source, every layer a media still that left the bin, a layout this build does not know), exactly
+    /// ONE blank fixed route with no ids (the `.unsupported` wire form) plus what the scene carries anyway: the
+    /// logo bug on top (never on a solo cue, which never carries it). Nobody is invented.
+    func nonEmptyRoutes(_ routes: [JSONObject], for sceneId: String) -> [JSONObject] {
+        guard routes.isEmpty, !isTilesScene(sceneId) else { return routes }
+        var fallback = [SceneRoute(routeId: "\(sceneId)-0", mode: "fixed", participantId: nil, captureDeviceId: nil,
+                                   rect: (0, 0, 1, 1), zIndex: 0).json]
+        if !Self.isSoloScene(sceneId), let bug = logoBugRoute(sceneId: sceneId, zIndex: 1) { fallback.append(bug) }
+        return fallback
+    }
+
+    /// The logo bug's route (top-right, fit), or nil without a bug.
+    func logoBugRoute(sceneId: String, zIndex: Int) -> JSONObject? {
+        guard let bug = logoBug else { return nil }
+        let rect = MediaBin.bugRect(naturalWidth: bug.naturalWidth, naturalHeight: bug.naturalHeight)
+        return [
+            "routeId": "\(sceneId)-bug", "mode": "fixed", "audioRole": "mix",
+            "fitMode": "fit", "opacity": 1.0, "zIndex": zIndex,
+            "mediaAssetId": bug.id, "mediaAssetName": bug.name,
+            "mediaAssetKind": bug.kind, "mediaAssetPath": bug.filePath,
+            "mediaAssetLoop": MediaRoutePlayback.isLoopingKind(bug.kind),
+            "rect": ["x": rect.x, "y": rect.y, "width": rect.w, "height": rect.h],
+        ]
+    }
+
+    /// Why a non-Tiles scene shows nothing, when its routes fell back to the blank route; nil otherwise. The
+    /// scene rail shows it for Program and Preview (an all-blank scene must say why somewhere).
+    func blankSceneReason(_ sceneId: String) -> String? {
+        guard !sceneId.isEmpty, !isTilesScene(sceneId) else { return nil }
+        guard routesBeforeFallback(for: sceneId).isEmpty else {
+            // Routes go out, but a screen-share layer with nobody sharing (and no held picture) is blank on air; the
+            // layer card says so, and so does the rail (review round 1: e.g. after a core respawn drops the hold).
+            guard let scene = scenes.first(where: { $0.id == sceneId }), currentSharer == nil,
+                  !screenShareHoldsScene(sceneId),
+                  scene.layers.contains(where: { $0.target == .screenShare && $0.mediaAssetId == nil }) else { return nil }
+            return "\(scene.name): nobody is sharing a screen, so its screen share layer is blank."
+        }
+        if Self.isSoloScene(sceneId) { return "The one-up cue shows nothing: it has no source." }
+        guard let scene = scenes.first(where: { $0.id == sceneId }) else { return nil }
+        if !scene.layers.isEmpty, scene.layers.allSatisfy({ $0.mediaAssetId != nil }) {
+            return "\(scene.name) shows nothing: its media is no longer in the media bin."
+        }
+        if Self.layoutRects[scene.layout] == nil {
+            return "\(scene.name) shows nothing: its layout is not supported by this version."
+        }
+        return "\(scene.name) shows nothing."
+    }
+
+    /// The rail's PGM / PVW reasons, computed ONCE per change of what they depend on (never per view body, which
+    /// SwiftUI re-evaluates on every published change, meters included). The key holds every input route building
+    /// reads for the two bus scenes; a talking flag or a meter is not one of them.
+    struct BusBlankReasons: Equatable { var program: String?; var preview: String? }
+    private struct BusBlankReasonKey: Equatable {
+        struct Scene: Equatable {
+            let id: String, name: String, layout: String, layers: [SceneLayer], background: String, tiles: Bool
+        }
+        let program: String, preview: String
+        let scenes: [Scene]
+        let slots: [ShowInputSlot]
+        let solo: [String: ShowInputSlot]
+        let roster: [String]
+        let roles: [String: String]
+        let media: [String]
+        let bug: String?
+        let hold: ScreenShareHoldObservation?
+    }
+    var busBlankReasons: BusBlankReasons {
+        let buses = [programSceneId, previewSceneId]
+        let key = BusBlankReasonKey(
+            program: programSceneId, preview: previewSceneId,
+            scenes: scenes.filter { buses.contains($0.id) }.map {
+                .init(id: $0.id, name: $0.name, layout: $0.layout, layers: $0.layers, background: $0.backgroundAssetId,
+                      tiles: $0.tiles != nil)
+            },
+            slots: slots, solo: soloCueByScene.filter { buses.contains($0.key) },
+            roster: roster.map { "\($0.id)|\($0.sharingScreen)" }, roles: productionRoles.byParticipant,
+            media: mediaAssets.map(\.id), bug: logoBug?.id, hold: screenShareHold)
+        if let memo = busBlankReasonMemo, memo.key == key { return memo.value }
+        busBlankReasonComputationsForTesting += 1
+        let value = BusBlankReasons(program: blankSceneReason(programSceneId), preview: blankSceneReason(previewSceneId))
+        busBlankReasonMemo = (key, value)
+        return value
+    }
+    private var busBlankReasonMemo: (key: BusBlankReasonKey, value: BusBlankReasons)?
+    private(set) var busBlankReasonComputationsForTesting = 0
+
+    private func routesBeforeFallback(for sceneId: String, isProgram: Bool = false) -> [JSONObject] {
         if Self.isSoloScene(sceneId) {
             // Each solo scene owns its source: re-cueing one never touches the
             // other, so the one on Program never changes without a Take.
@@ -3550,17 +4526,18 @@ final class AppModel: ObservableObject {
         // wall owns the scene, and a route beside it (the logo bug included)
         // shares its order namespace and composites between tiles.
         if isTilesScene(sceneId) { return [] }
-        guard let scene = scenes.first(where: { $0.id == sceneId }),
-              let rects = Self.layoutRects[scene.layout] else { return [] }
+        guard let scene = scenes.first(where: { $0.id == sceneId }) else { return [] }
         let inShow = slots.filter { $0.kind != "unassigned" && $0.inShow && !$0.offline }
         // An edited canvas OWNS its scene: layers carry their own rects, fit
         // and opacity, and bind to a slot (nil = active speaker).
         if !scene.layers.isEmpty {
             var edited: [JSONObject] = scene.layers.enumerated().compactMap { index, layer -> JSONObject? in
-                var route = SceneRoute(
-                    routeId: "\(sceneId)-layer-\(index)", mode: "active-speaker",
-                    participantId: nil, captureDeviceId: nil,
-                    rect: (layer.x, layer.y, layer.width, layer.height), zIndex: index)
+                func blankRoute() -> SceneRoute {
+                    // A fixed route with no source id: the core draws it blank. Nobody is substituted.
+                    SceneRoute(routeId: "\(sceneId)-layer-\(index)", mode: "fixed",
+                               participantId: nil, captureDeviceId: nil,
+                               rect: (layer.x, layer.y, layer.width, layer.height), zIndex: index)
+                }
                 // An overlay layer bound to a media-bin still (Add overlay):
                 // the mediaAsset* fields are the media identity on the wire,
                 // exactly like the logo bug below.
@@ -3568,7 +4545,7 @@ final class AppModel: ObservableObject {
                     // A still that left the bin sends nothing: the core warns
                     // on every sync about an id that arrives without a path.
                     guard let asset = mediaAssets.first(where: { $0.id == assetId }) else { return nil }
-                    return [
+                    var media: JSONObject = [
                         "routeId": "\(sceneId)-layer-\(index)", "mode": "fixed", "audioRole": "mix",
                         "fitMode": layer.fitMode, "opacity": max(0, min(1, layer.opacity)),
                         "zIndex": index,
@@ -3577,11 +4554,62 @@ final class AppModel: ObservableObject {
                         "mediaAssetLoop": MediaRoutePlayback.isLoopingKind(asset.kind),
                         "rect": ["x": layer.x, "y": layer.y, "width": layer.width, "height": layer.height],
                     ]
+                    if layer.workspaceAuthored { media["workspaceAuthored"] = true }   // an operator-placed media layer
+                    return media
                 }
-                if let slotId = layer.slotId,
-                   let slot = slots.first(where: { $0.id == slotId }),
-                   slot.kind != "unassigned" {
-                    bindSlot(slot, to: &route)
+                // Exhaustive, no default and no pre-seeded mode: a new LayerTarget case fails to
+                // compile here instead of falling through to the active speaker.
+                var route: SceneRoute
+                switch layer.target {
+                case .activeSpeaker:
+                    route = blankRoute()
+                    route.mode = "active-speaker"
+                case .slot(let slotId):
+                    route = blankRoute()
+                    if let slot = slots.first(where: { $0.id == slotId }), slot.kind != "unassigned" {
+                        bindSlot(slot, to: &route)
+                    }
+                    // else: a slot that was since unassigned stays blank. Never the active speaker.
+                case .role:
+                    // A role resolves to its holder at sync time (never bindSlot). No holder,
+                    // or a holder who left: blank. Nobody is substituted.
+                    route = blankRoute()
+                    route.participantId = LayerTarget.resolve(
+                        layer.target, slotNumber: index + 1, slots: slots, roster: roster,
+                        roles: productionRoles.byParticipant).participantId
+                    // The holder's key rides the route exactly as a slot-bound route's would.
+                    // Per-source grades are sent by the grade store against the source, not the
+                    // route, so the same participant id carries the same grade.
+                    if let pid = route.participantId,
+                       let slot = slots.first(where: { $0.kind == "zoom" && $0.sourceId == pid }) {
+                        route.chromaKey = chromaKeyNode(for: slot)
+                    }
+                case .screenShare:
+                    // C03, the Windows wire: mode screen-share, audience audio, NO participant or
+                    // capture id. The core binds the live share ("share:<pid>"), or on Program the
+                    // held last picture, or nothing (blank). Sent whether or not anyone shares, so
+                    // the core can hold; never the sharer's camera, the speaker or a slot.
+                    route = blankRoute()
+                    route.mode = "screen-share"
+                    route.audioRole = "audience"
+                case .unsupported:
+                    // A target kind a newer version wrote: blank, the card's warning names it.
+                    route = blankRoute()
+                }
+                // Windows marks the routes the operator placed or edited WorkspaceAuthored
+                // (SceneRoutingService.cs:109, SceneCanvasLayerViewModel.cs:97/377) and sends it
+                // (StudioViewModel.cs:9457); a role route keeps its route's flag
+                // (StudioViewModel.cs:14044-14057). The core then lets one person fill two
+                // layers (a role layer and the holder's own slot layer) instead of blanking one.
+                // Any mode the operator placed or edited, follow-speaker included (Windows sends
+                // the flag for every mode). A layer the app made by itself (the editor
+                // materializing the preset, starters) is not authored, so an untouched preset
+                // follow-speaker cell still blanks when the speaker is already in a fixed box.
+                // A screen-share route binds no person (the duplicate rule skips it) and an
+                // unsupported route is blank: the flag is irrelevant to both.
+                switch layer.target {
+                case .activeSpeaker, .slot, .role: route.workspaceAuthored = layer.workspaceAuthored
+                case .screenShare, .unsupported: route.workspaceAuthored = false
                 }
                 var json = route.json
                 json["fitMode"] = layer.fitMode
@@ -3606,6 +4634,10 @@ final class AppModel: ObservableObject {
         // Otherwise slots fill the layout preset in slot order (zoom AND
         // capture); empty cells follow the active speaker so a scene is never
         // a black hole.
+        // A layout this build does not know (a newer file) resolves nothing here; nonEmptyRoutes then sends
+        // ONE blank fixed route plus the logo bug, never zero. (Builds before this one sent [] here, so the
+        // core improvised a grid on Program; that cannot be fixed retroactively.)
+        guard let rects = Self.layoutRects[scene.layout] else { return [] }
         var routes: [JSONObject] = rects.enumerated().map { index, rect in
             var route = SceneRoute(
                 routeId: "\(sceneId)-\(index)", mode: "active-speaker",
@@ -3642,52 +4674,63 @@ final class AppModel: ObservableObject {
         // A Tiles scene never gets layers (the wall owns it). Silent here: the
         // scene editor calls this on appear; the explicit layer actions say why.
         if isTilesScene(sceneId) { return }
-        guard let index = scenes.firstIndex(where: { $0.id == sceneId }),
-              scenes[index].layers.isEmpty,
-              let rects = Self.layoutRects[scenes[index].layout] else { return }
-        let inShow = slots.filter { $0.kind != "unassigned" && $0.inShow && !$0.offline }
-        scenes[index].layers = rects.enumerated().map { slot, rect in
-            SceneLayer(id: "\(sceneId)-layer-\(slot)",
-                       slotId: slot < inShow.count ? inShow[slot].id : nil,
-                       x: rect.0, y: rect.1, width: rect.2, height: rect.3)
-        }
+        guard let scene = scenes.first(where: { $0.id == sceneId }), scene.layers.isEmpty,
+              Self.layoutRects[scene.layout] != nil else { return }
+        // Seeding an on-air scene changes its route ids on Program (#1335/#1340); silent for the same reason.
+        let seeded = Self.seedLayers(sceneId: sceneId, layout: scene.layout, inShow: inShowSlots)
+        editScene(sceneId, announce: false) { $0.layers = seeded }
     }
 
     // `sync: false` for live drag deltas — the gesture's onEnded syncs once.
     func updateLayer(sceneId: String, layerId: String, sync: Bool = true,
                      _ apply: (inout SceneLayer) -> Void) {
-        guard let sceneIndex = scenes.firstIndex(where: { $0.id == sceneId }),
-              let layerIndex = scenes[sceneIndex].layers
-                  .firstIndex(where: { $0.id == layerId }) else { return }
-        apply(&scenes[sceneIndex].layers[layerIndex])
-        if sync { syncScenes() }
+        // A drag begun before a Take started lands nowhere (editScene refuses at the write).
+        var found = false
+        let ran = editScene(sceneId) { scene in
+            guard let layerIndex = scene.layers.firstIndex(where: { $0.id == layerId }) else { return }
+            found = true
+            let before = scene.layers[layerIndex]
+            apply(&scene.layers[layerIndex])
+            let after = scene.layers[layerIndex]
+            // Windows marks a route WorkspaceAuthored when the operator edits its rect
+            // (SceneCanvasLayerViewModel.cs:97/377); the Mac also counts a target pick.
+            if before.target != after.target || before.x != after.x || before.y != after.y
+                || before.width != after.width || before.height != after.height {
+                scene.layers[layerIndex].workspaceAuthored = true
+            }
+        }
+        if ran, found, sync { syncScenes() }
     }
 
     func addLayer(to sceneId: String) {
+        if refuseSceneMutation(sceneId) { return }
         if refuseLayerEditOnTiles(sceneId) { return }
-        guard let index = scenes.firstIndex(where: { $0.id == sceneId }) else { return }
+        guard sceneExists(sceneId) else { return }
         ensureLayers(for: sceneId)
-        let count = scenes[index].layers.count
-        scenes[index].layers.append(SceneLayer(
-            id: "\(sceneId)-layer-\(count)-\(Int(Date().timeIntervalSince1970))",
-            slotId: nil, x: 0.55, y: 0.55, width: 0.4, height: 0.4))
-        syncScenes()
+        let ran = editScene(sceneId) { scene in
+            var added = SceneLayer(
+                id: "\(sceneId)-layer-\(scene.layers.count)-\(UUID().uuidString.lowercased())",
+                slotId: nil, x: 0.55, y: 0.55, width: 0.4, height: 0.4)
+            added.workspaceAuthored = true   // Windows BuildAddedSourceRoute (SceneRoutingService.cs:109)
+            scene.layers.append(added)
+        }
+        if ran { syncScenes() }
     }
 
     func removeLayer(sceneId: String, layerId: String) {
-        guard let index = scenes.firstIndex(where: { $0.id == sceneId }) else { return }
-        scenes[index].layers.removeAll { $0.id == layerId }
-        syncScenes()
+        if editScene(sceneId, { $0.layers.removeAll { $0.id == layerId } }) { syncScenes() }
     }
 
     func moveLayer(sceneId: String, layerId: String, forward: Bool) {
-        guard let sceneIndex = scenes.firstIndex(where: { $0.id == sceneId }),
-              let from = scenes[sceneIndex].layers
-                  .firstIndex(where: { $0.id == layerId }) else { return }
-        let to = forward ? from + 1 : from - 1
-        guard scenes[sceneIndex].layers.indices.contains(to) else { return }
-        scenes[sceneIndex].layers.swapAt(from, to)
-        syncScenes()
+        var moved = false
+        editScene(sceneId) { scene in
+            guard let from = scene.layers.firstIndex(where: { $0.id == layerId }) else { return }
+            let to = forward ? from + 1 : from - 1
+            guard scene.layers.indices.contains(to) else { return }
+            scene.layers.swapAt(from, to)
+            moved = true
+        }
+        if moved { syncScenes() }
     }
 
     // Explicit save (prefs also autosave on the 5s change tick — this is the
@@ -3695,9 +4738,10 @@ final class AppModel: ObservableObject {
     @Published var sceneSaveStatus = ""
 
     func saveScenes() {
-        let prefs = currentPrefs()
-        prefs.save()
-        lastSavedPrefs = prefs
+        guard savePrefs(currentPrefs()) else {
+            sceneSaveStatus = Self.sceneSaveFailed
+            return
+        }
         let formatter = DateFormatter()
         formatter.dateFormat = "HH:mm:ss"
         sceneSaveStatus = "Saved \(formatter.string(from: Date()))"
@@ -3719,6 +4763,99 @@ final class AppModel: ObservableObject {
     /// Windows CommandStatus for the Studio scene gestures (overlay, swap, duplicate).
     @Published var studioCommandStatus = ""
 
+    /// C18a: the one pending Remove confirm (MenuConfirm.swift draws it inside the window it was
+    /// asked in). Shell-only state: nothing is sent to the core until it is confirmed, so a core
+    /// respawn needs no re-arm.
+    @Published private(set) var pendingConfirm: PendingConfirm? { didSet { syncConfirmKeys() } }
+    private let confirmHotkeys = TransportHotkeyMonitor()
+    private var confirmEditToken: NSObjectProtocol?
+    /// C18a Edit… and Back: the one return point lives in the navigator; the audio surface pills are
+    /// model state so a jump can set them (the console window and the mixer pop-out each keep one).
+    lazy var editNavigator = EditNavigator(host: self)
+    @Published var audioSurface = AudioPane.initialSurface.surface
+    @Published var audioPopoutSurface = AudioPane.initialSurface.surface
+    /// True while the Audio Mixer pop-out is on screen (set by its root's appear and disappear).
+    @Published var mixerPopoutVisible = false
+    var mixerPopoutOpenForTesting: (() -> Bool)?
+    var bringMixerForwardForTesting: (() -> Void)?
+    /// Test seam: when set, a confirmed action goes here instead of the dispatcher.
+    var menuDispatchForTesting: ((MenuAction) -> Void)?
+    /// C18a menu bar: seams and the opener the Window menu uses (set by the console window's root).
+    var takeForTesting: (() -> Void)?
+    var openWindowById: ((String) -> Void)?
+    var menuKeyStateForTesting: MenuKeyState?
+    /// The refusal sentence this model last put on the status line for a menu choice, so it can be cleared (never left stale).
+    var menuRefusalText: String?
+    /// Seam for the event a menu item fired from; nil means the live `NSApp.currentEvent`.
+    var currentMenuEventForTesting: (() -> MenuEventInfo?)?
+    /// Set by the Rename menu item; the rail opens its rename sheet from it and clears it.
+    @Published var sceneRenameRequest: String?
+    /// Set by the source Rename item (slot id); the in-window rename bubble opens from it and clears it.
+    @Published var sourceRenameRequest: Int?
+    /// Opens the grade editor window for a frame key; registered by a view that has `openWindow`.
+    var openSourceGradeWindow: ((String) -> Void)?
+    /// A confirm and the rename bubble can draw at the same spot (an anchorless confirm sits where the bubble does):
+    /// asking for one dismisses the other.
+    func requestConfirm(_ pending: PendingConfirm) { sourceRenameRequest = nil; pendingConfirm = pending }
+
+    /// Return and Esc for a confirm in the console window, decided by `ConfirmKeys` (never while typing, never under
+    /// the quit prompt). A text field taking focus cancels the confirm outright.
+    private func syncConfirmKeys() {
+        let active = ConfirmKeys.monitorShouldBeActive(pendingConfirm)
+        confirmHotkeys.setActive(active) { [weak self] nsEvent in
+            guard let self else { return false }
+            switch ConfirmKeys.decide(ConfirmKeys.event(from: nsEvent), hasPending: self.pendingConfirm != nil,
+                                      quitPromptShowing: self.quitPromptVisible || self.quitFinishing) {
+            case .confirm: self.confirmPending(); return true
+            case .cancel: self.cancelConfirm(); return true
+            case .ignore: return false
+            }
+        }
+        if active, confirmEditToken == nil {
+            confirmEditToken = NotificationCenter.default.addObserver(
+                forName: NSControl.textDidBeginEditingNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.cancelConfirm() }
+            }
+        } else if !active, let token = confirmEditToken {
+            NotificationCenter.default.removeObserver(token)
+            confirmEditToken = nil
+        }
+    }
+
+    /// A confirm whose scene was removed, renamed or put on air must not keep its sentence up.
+    func dropStaleConfirm() {
+        guard let pending = pendingConfirm else { return }
+        if case .abandonTake(let id) = pending.action {
+            if waitingTakeId != id { pendingConfirm = nil }     // that Take is over (or another one waits)
+            return
+        }
+        if MenuConfirmCopy.isStale(pending, scenes: scenes.map { (id: $0.id, name: $0.name) }, programSceneId: programSceneId) {
+            pendingConfirm = nil
+        } else if case .sourceRemoveFromScene(let sceneId, _, _) = pending.action {
+            // Followed by the layer's id, never its position: gone (or its scene on air) drops the confirm; a
+            // moved or renamed layer keeps it, with the position and the sentence brought up to date.
+            guard sceneId != programSceneId, let layerId = pending.target,
+                  let now = layerRemoval(sceneId: sceneId, layerId: layerId) else { pendingConfirm = nil; return }
+            let action = MenuAction.sourceRemoveFromScene(sceneId: sceneId, layerIndex: now.index, layerId: layerId)
+            let refreshed = PendingConfirm(anchor: MenuConfirmCopy.anchor(for: action), window: pending.window,
+                                           sentence: now.sentence, action: action, target: layerId, origin: pending.origin)
+            if refreshed != pending { pendingConfirm = refreshed }
+        }
+    }
+    func cancelConfirm() { if pendingConfirm != nil { pendingConfirm = nil } }
+    /// Clears the pending value first, then dispatches it once.
+    func confirmPending() {
+        guard let pending = pendingConfirm else { return }
+        pendingConfirm = nil
+        // A layer removal goes by the id the confirm was asked for, at the position it holds now.
+        var action = pending.action
+        if case .sourceRemoveFromScene(let sceneId, _, _) = action {
+            guard let layerId = pending.target, let now = layerRemoval(sceneId: sceneId, layerId: layerId) else { return }
+            action = .sourceRemoveFromScene(sceneId: sceneId, layerIndex: now.index, layerId: layerId)
+        }
+        if let seam = menuDispatchForTesting { seam(action) } else { dispatchMenu(action, window: pending.window, origin: pending.origin) }
+    }
+
     /// How many scene-graph syncs have been requested. Test seam: a refused
     /// edit must leave this unchanged (nothing reached the wire).
     private(set) var sceneSyncRequestCount = 0
@@ -3728,12 +4865,122 @@ final class AppModel: ObservableObject {
     /// is live (#1196: editing must not change what is on air). Preview ==
     /// Program (the on-air rail row clicked, or the one-scene launch fallback)
     /// is the on-air scene too, so it is no target either.
+    ///
+    /// This is the DISPLAY target: which scene the editors show. A busy Take never changes it (#1341 I4: a nil
+    /// target on every Take tore the editors down and rebuilt them). What a busy Take closes is the WRITE, at the
+    /// write itself (`sceneMutationRefusal`, asked by `editScene`), and the editors dim in place on
+    /// `sceneEditLockShown`.
     var sceneEditTargetId: String? {
         if previewSceneId.isEmpty || previewSceneId == programSceneId { return nil }
         // A multiview solo cue is not an operator scene: its route is the cued
         // source, and canvas layers on it would never render.
         if Self.isSoloScene(previewSceneId) { return nil }
         return previewSceneId
+    }
+
+    /// Why an edit through the target is refused right now: a busy Take (its sentence), else no off-air operator
+    /// scene in Preview. For the WRITE paths and their status lines; a view shows `sceneEditLockShown` instead.
+    var sceneEditTargetRefusal: String? {
+        if let busy = takeBusyRefusal { return busy }
+        return sceneEditTargetId == nil ? Self.noPreviewSceneMessage : nil
+    }
+
+    /// The scene-edit lock (#1341 I4): the sentence while a Take is busy, nil otherwise. Decided at once; every
+    /// scene write asks it through `sceneMutationRefusal`. Views never read this (it flips on every cut): they read
+    /// `sceneEditLockShown`.
+    var sceneEditLock: String? { takeBusyRefusal }
+
+    /// The Take-busy state changed (`takeInFlight` / `pendingGuardedTake` didSet). Publishes the lock to the views
+    /// only when it has lasted `sceneEditLockShowDelayNs`, so an ordinary cut dims nothing; on release it clears the
+    /// shown lock and the lock sentences it left on the status lines (never a failure message: only the exact
+    /// sentences this lock wrote).
+    private func takeBusyChanged() {
+        let lock = sceneEditLock
+        if let lock {
+            if sceneEditLockShown != nil, sceneEditLockShown != lock { sceneEditLockShown = lock }
+            guard sceneEditLockShown == nil, sceneEditLockShowTask == nil else { return }
+            if sceneEditLockShowDelayNs == 0 { sceneEditLockShown = lock; return }
+            sceneEditLockShowTask = Task { [weak self] in
+                try? await Task.sleep(nanoseconds: self?.sceneEditLockShowDelayNs ?? 0)
+                guard let self, !Task.isCancelled else { return }
+                self.sceneEditLockShowTask = nil
+                if let still = self.sceneEditLock, self.sceneEditLockShown != still { self.sceneEditLockShown = still }
+            }
+            return
+        }
+        sceneEditLockShowTask?.cancel()
+        sceneEditLockShowTask = nil
+        if sceneEditLockShown != nil { sceneEditLockShown = nil }
+        for sentence in sceneLockSentencesSaid {
+            if studioCommandStatus == sentence { studioCommandStatus = "" }
+            if sceneEditMessage == sentence { sceneEditMessage = "" }
+            if mediaStatus == sentence { mediaStatus = "" }
+            if sourcesStatus == sentence { sourcesStatus = "" }
+        }
+        sceneLockSentencesSaid = []
+    }
+
+    /// A lock sentence was put on a status line; it is cleared when the lock releases (`takeBusyChanged`).
+    func noteSceneLockSentence(_ sentence: String) {
+        if sceneEditLock != nil, !sceneLockSentencesSaid.contains(sentence) { sceneLockSentencesSaid.append(sentence) }
+    }
+
+    /// #1340/#1335: THE decision every mutation of a scene's layers or background asks, whatever path names the
+    /// scene (the edit target, a menu's scene id, a drag captured before a Take started): the Program scene is on
+    /// air, and while a Take is busy the Preview scene is too. nil = the edit may run.
+    func sceneMutationRefusal(_ sceneId: String) -> String? {
+        if sceneId == programSceneId { return SourceMenu.sceneOnProgramReason }
+        return takeBusyRefusal
+    }
+
+    /// A refused scene edit, said where the operator is (the Studio line and the Scenes tab line), written only
+    /// when it changes so a refused drag does not republish at frame rate. True when refused.
+    func refuseSceneMutation(_ sceneId: String) -> Bool {
+        guard let refusal = sceneMutationRefusal(sceneId) else { return false }
+        if studioCommandStatus != refusal { studioCommandStatus = refusal }
+        if sceneEditMessage != refusal { sceneEditMessage = refusal }
+        if refusal == sceneEditLock { noteSceneLockSentence(refusal) }   // cleared when the Take ends
+        return true
+    }
+
+    /// THE one entry every write to a scene's CONTENT goes through (layers, background, Tiles settings): it asks
+    /// `sceneMutationRefusal` at the write itself, so no writer can skip the guard (#1341 I4). `announce: false`
+    /// is for the silent seeders (ensureLayers); everything else says the refusal on the status lines. Returns true
+    /// when `body` ran. Scene-LIST changes (append / remove / restore) and the rename (metadata, never synced) are
+    /// not content writes; `scenesChanged` backstops all of them while a Take is busy.
+    @discardableResult
+    func editScene(_ sceneId: String, announce: Bool = true, _ body: (inout SceneDef) -> Void) -> Bool {
+        if announce ? refuseSceneMutation(sceneId) : sceneMutationRefusal(sceneId) != nil { return false }
+        guard let index = scenes.firstIndex(where: { $0.id == sceneId }) else { return false }
+        body(&scenes[index])
+        return true
+    }
+
+    /// The backstop behind `editScene` (structural: it runs on EVERY assignment to `scenes`, whoever made it).
+    /// While a Take is busy, the scene that was on Program before it is still on air in the core, so its content
+    /// may not change and it may not leave the list: a write that got past the guards is put back and logged by id.
+    private func scenesChanged(from old: [SceneDef]) {
+        dropStaleConfirm()
+        guard let take = activeTake, !restoringTakeScene else { return }
+        let held = take.programScene
+        let now = scenes.first { $0.id == held.id }
+        if let now, TakeAttempt.sameContent(now, held) { return }
+        ShellLog.write("scene: put back scene=\(held.id), changed under a busy Take")
+        restoringTakeScene = true
+        defer { restoringTakeScene = false }
+        if let index = scenes.firstIndex(where: { $0.id == held.id }) {
+            var restored = held
+            restored.name = scenes[index].name            // a rename is metadata and is kept
+            scenes[index] = restored
+        } else {
+            scenes.insert(held, at: min(old.firstIndex { $0.id == held.id } ?? scenes.count, scenes.count))
+        }
+    }
+
+    /// Remove from scene: the scene-mutation decision, with the removal's own in-flight sentence.
+    func removeSourceRefusal(_ sceneId: String) -> String? {
+        guard let refusal = sceneMutationRefusal(sceneId) else { return nil }
+        return refusal == Self.takeRunning ? Self.takeRunningRemoveRefusal : refusal
     }
 
     /// SceneNamingPolicy.Validate: blank, or another scene's name
@@ -3748,8 +4995,13 @@ final class AppModel: ObservableObject {
 
     /// Why a scene cannot be removed right now (SceneCatalogPolicy.RemovalRefusal):
     /// the on-air scene, or the last visible one. Nil when it can go.
+    static let takeRunningRemoveRefusal = "A Take is running. Remove it after the Take finishes."
+
     func sceneRemovalRefusal(_ sceneId: String) -> String? {
         if sceneId == programSceneId { return Self.sceneOnAirRefusal }
+        // A removal during a busy Take would change the scenes under that Take's rollback, and while a layout Take
+        // awaits confirmation it would delete the scene that is on air in the core (#1335).
+        if let busy = takeBusyRefusal { return takeInFlight ? Self.takeRunningRemoveRefusal : busy }
         let reserved = Self.isSoloScene(sceneId)
         if !reserved && railScenes.count <= 1 { return Self.sceneLastRefusal }
         return nil
@@ -3775,25 +5027,20 @@ final class AppModel: ObservableObject {
 
     func duplicateScene(_ sceneId: String) {
         guard let source = scenes.first(where: { $0.id == sceneId }) else { return }
+        if previewMoveHeld(sceneId) { return }   // the copy is cued to Preview (#1335)
         var name = source.name + " copy"
         var suffix = 2
         while scenes.contains(where: { $0.name == name }) {
             name = source.name + " copy \(suffix)"
             suffix += 1
         }
-        let newId = source.id + "-copy-\(Int(Date().timeIntervalSince1970))"
+        let newId = source.id + "-copy-\(UUID().uuidString.lowercased())"
         // Every field is carried (background included); only identity and
         // the per-layer ids change.
         let copy = SceneDef(id: newId, name: name, layout: source.layout,
-                            layers: source.layers.map { layer in
-                                var l = layer
-                                l = SceneLayer(id: newId + "-" + layer.id,
-                                               slotId: l.slotId, x: l.x, y: l.y,
-                                               width: l.width, height: l.height,
-                                               fitMode: l.fitMode, opacity: l.opacity,
-                                               mediaAssetId: l.mediaAssetId)
-                                return l
-                            },
+                            // The target is copied exactly (role, share, unsupported and the
+                            // preserved file keys too), never rebuilt from slotId.
+                            layers: source.layers.map { $0.copy(id: newId + "-" + $0.id) },
                             backgroundAssetId: source.backgroundAssetId,
                             tiles: source.tiles)
         scenes.append(copy)
@@ -3804,6 +5051,7 @@ final class AppModel: ObservableObject {
     }
 
     func newScene(layout: String) {
+        if previewMoveHeld("new") { return }   // the new scene is cued to Preview (#1335)
         var newId = "scene-\(Int(Date().timeIntervalSince1970))"
         while scenes.contains(where: { $0.id == newId }) { newId += "-n" }   // two new scenes in one second
         var suffix = railScenes.count + 1
@@ -3846,9 +5094,7 @@ final class AppModel: ObservableObject {
 
     // Back to the layout preset (drops the edited canvas).
     func resetLayers(for sceneId: String) {
-        guard let index = scenes.firstIndex(where: { $0.id == sceneId }) else { return }
-        scenes[index].layers = []
-        syncScenes()
+        if editScene(sceneId, { $0.layers = [] }) { syncScenes() }
     }
 
     // ── multiview source bus (StudioViewModel.PreviewMultiviewTile) ──────────
@@ -3909,26 +5155,171 @@ final class AppModel: ObservableObject {
         guard let slot = slots.first(where: { $0.id == slotId }),
               slot.kind != "unassigned" else { return }
         let sceneId = programSceneId == Self.soloSceneA ? Self.soloSceneB : Self.soloSceneA
+        if previewMoveHeld(sceneId) { return }   // #1335: nothing re-pointed, nothing cued
         ensureSoloScene(sceneId)
         soloCueByScene[sceneId] = slot
         previewSceneId = sceneId
         // Always sync, even when the id did not change (a re-cue into the same
         // solo scene changes only its route — Windows SyncPreviewSceneChangeAsync).
-        ShellLog.write("multiview cue → input \(slotId) (\(slot.name))")
+        ShellLog.write("multiview cue → input \(slotId)")
         syncScenes()
     }
 
-    func selectPreviewScene(_ sceneId: String) {
-        // Mirrors StudioViewModel.SelectScene: selection ONLY arms preview —
-        // program changes exclusively on Take.
+    /// CaptureLayoutPreviewStamp (StudioViewModel.GraphicsPlayout.cs:88): Program and Preview scene
+    /// ids, the local Preview scene model (Windows serialises its PreviewScene object: here the scene's
+    /// layout, edited layers, background asset and background payload) and the Preview routes. The Mac
+    /// adds the core's Preview scene id, so a cue made before the core showed the scene is not current.
+    func layoutPreviewStamp() -> String {
+        let scene = scenes.first { $0.id == previewSceneId }
+        var sceneModel: JSONObject = [:]
+        if let scene {
+            sceneModel = ["id": scene.id, "name": scene.name, "layout": scene.layout, "backgroundAssetId": scene.backgroundAssetId,
+                          "layers": scene.layers.map { ["id": $0.id, "slotId": $0.persistedTarget.slotId as Any? ?? NSNull(),
+                                                        "follow": $0.persistedTarget.follow as Any? ?? NSNull(),
+                                                        "roleId": $0.persistedTarget.roleId as Any? ?? NSNull(), "x": $0.x, "y": $0.y,
+                                                        "width": $0.width, "height": $0.height, "fitMode": $0.fitMode,
+                                                        "opacity": $0.opacity, "mediaAssetId": $0.mediaAssetId as Any? ?? NSNull()] as JSONObject }]
+            if let background = backgroundPayload(for: scene.id) { sceneModel["background"] = background }
+        }
+        let stamp: JSONObject = [
+            "activeSceneId": programSceneId, "previewSceneId": previewSceneId, "previewScene": sceneModel,
+            "corePreviewSceneId": (lastSnapshot["previewScene"] as? JSONObject)?["sceneId"] as? String ?? "",
+            "routes": buildRoutes(for: previewSceneId),
+        ]
+        guard let data = try? JSONSerialization.data(withJSONObject: stamp, options: [.sortedKeys]) else { return "" }
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    /// The canonical source ids a scene routes, in route order (GuestEntriesRoutedIn over the Mac's routes).
+    func routedSourceIds(_ sceneId: String) -> [String] {
+        buildRoutes(for: sceneId).compactMap { route -> String? in
+            guard let id = route["participantId"] as? String ?? route["captureDeviceId"] as? String,
+                  let slot = slots.first(where: { $0.kind != "unassigned" && $0.kind != "media" && $0.sourceId == id }) else { return nil }
+            return ControlSourceId.canonical(kind: slot.kind, sourceId: slot.sourceId)
+        }
+    }
+
+    /// Mirrors StudioViewModel.SelectScene: selection ONLY arms preview; program changes exclusively on Take.
+    /// An id that is not in `scenes` is refused (and logged by id): a Preview naming a missing scene sends a blank
+    /// route and a Take would put it on air, so nothing may set one (whole-feature review round 1).
+    /// #1335: refused while a guarded layout Take awaits confirmation (`previewMoveHeld`). `automation` = Magic
+    /// Scene / auto-direct: held silently (logged once), never a status line.
+    @discardableResult
+    func selectPreviewScene(_ sceneId: String, automation: Bool = false) -> Bool {
+        guard sceneExists(sceneId) else {
+            ShellLog.write("scene: refused to cue unknown scene=\(sceneId)")
+            return false
+        }
+        if previewMoveHeld(sceneId, automation: automation) { return false }
         previewSceneId = sceneId
         syncScenes()
+        return true
+    }
+
+    /// #1335/#1341: why Preview may not move right now: for the WHOLE of a guarded Shot Layout Take, while it is
+    /// being resolved and while it awaits confirmation (the core validates the Take against the Preview it was cued
+    /// on). An ordinary Take does not hold Preview: its rollback keeps the operator's newer Preview choice and
+    /// always restores Program (`rollBackTake`).
+    var previewMoveRefusal: String? {
+        if pendingGuardedTake != nil { return Self.takeAwaitingConfirmation }
+        return unconfirmedTake != nil ? Self.takeUnconfirmedBusy : nil   // an unconfirmed Take holds the same things
+    }
+
+    /// What automation (auto-direct, Magic Scene) says while its Preview move is held: never a stale status.
+    static let automationHeldStatus = "Held — a Shot Layout Take is awaiting confirmation"
+
+    /// The one Preview-move gate (#1335): every path that moves the Preview pointer asks it (selectPreviewScene,
+    /// the multiview tile cue, new / duplicate scene). True = held: an operator sees the sentence on the Studio
+    /// line; automation is held silently and logged once per pending Take (ids only).
+    func previewMoveHeld(_ sceneId: String, automation: Bool = false) -> Bool {
+        guard let refusal = previewMoveRefusal else { return false }
+        let operation = pendingGuardedTake?.request.operationId ?? ""
+        if previewMoveHeldLoggedFor != operation {
+            previewMoveHeldLoggedFor = operation
+            ShellLog.write("scene: held a Preview move to scene=\(sceneId) while layout Take op=\(operation) awaits confirmation")
+        }
+        if automation {
+            if autoStatus != Self.automationHeldStatus { autoStatus = Self.automationHeldStatus }
+        } else if studioCommandStatus != refusal {
+            studioCommandStatus = refusal
+            noteSceneLockSentence(refusal)
+        }
+        return true
+    }
+
+    /// The readiness strip's sharing prompt (C03): who shares and the first rail scene that
+    /// shows a share. nil while nobody shares.
+    var sharePrompt: SharePrompt? {
+        SharePrompt.decide(sharerName: currentSharer.map { $0.name.isEmpty ? "Unnamed guest" : $0.name },
+                           scenes: railScenes, programSceneId: programSceneId, previewSceneId: previewSceneId)
+    }
+
+    /// The strip button AND the Scene menu item: cue the scene the prompt promised to PREVIEW.
+    /// Owner rule: never a Take. Re-checked at the click (SharePrompt.refusal): someone still
+    /// shares, the scene still exists and still shows a share, and it is not already on a bus.
+    /// A refusal cues nothing and is shown where the operator is (showMenuRefusal).
+    @discardableResult
+    func cueScreenShareScene(promisedSceneId: String?, origin: MenuOrigin = .contextMenu, window: String = "main") -> String? {
+        // A cue during a Take in flight would move Preview under that Take's rollback (the rollback then refuses).
+        // Share paths only; the general tile click keeps today's behaviour (noted for a follow-up).
+        // #1335: the one busy predicate, so a Shot Layout Take awaiting confirmation refuses too.
+        if let busy = takeBusyRefusal {
+            showMenuRefusal(busy, for: .shareCue(sceneId: promisedSceneId ?? ""), origin: origin, window: window)
+            return busy
+        }
+        if let refusal = SharePrompt.refusal(promisedSceneId: promisedSceneId, sharing: currentSharer != nil,
+                                             scenes: railScenes, programSceneId: programSceneId,
+                                             previewSceneId: previewSceneId) {
+            showMenuRefusal(refusal, for: .shareCue(sceneId: promisedSceneId ?? ""), origin: origin, window: window)
+            return refusal
+        }
+        let sceneId = promisedSceneId ?? ""
+        guard selectPreviewScene(sceneId) else { return SharePrompt.sceneNoLongerShares }
+        ShellLog.write("share: cued scene=\(sceneId) to Preview by=share-prompt")
+        return nil
+    }
+
+    /// Scene > Cue screen share scene: the menu bar's ONE key gate (performMenuBar), then the one dispatcher,
+    /// whose `.shareCue` arm is the same re-check as the strip button (cueScreenShareScene).
+    func performScreenShareCue(_ item: MenuItemModel, invocation: MenuInvocation? = nil) {
+        performMenuBar(item, invocation: invocation)
+    }
+
+    /// Pure: a sharer change needs a scene sync (the hint, and after it the spine's share
+    /// subscription) only when a scene on Program or Preview shows a share (review round 1).
+    nonisolated static func sharerChangeNeedsSceneSync(_ before: String, _ after: String, _ scenes: [SceneDef],
+                                                       _ programSceneId: String, _ previewSceneId: String) -> Bool {
+        guard before != after else { return false }
+        return scenes.contains { ($0.id == programSceneId || $0.id == previewSceneId) && SharePrompt.showsShare($0) }
     }
 
     /// Session-only like Windows (`_takeTransitionMode`, not persisted).
     @Published var takeTransitionMode = "fade"
     @Published var takeStatus = ""
-    @Published private(set) var takeInFlight = false
+    @Published private(set) var takeInFlight = false { didSet { if takeInFlight != oldValue { takeBusyChanged() } } }
+    /// A guarded Shot Layout Take awaiting its receipt (TransportCoordinator._guardedTake).
+    @Published var pendingGuardedTake: PendingGuardedTake? {
+        didSet {
+            if pendingGuardedTake == nil, guardedTakeTimedOut { guardedTakeTimedOut = false }
+            if (pendingGuardedTake == nil) != (oldValue == nil) { takeBusyChanged() }
+        }
+    }
+    var owedSceneSync = false
+    /// The Take in progress, from its local bus swap to its end (confirmed, rolled back or abandoned). While it is
+    /// set, the scene that was on Program before it is still on air in the core.
+    private(set) var activeTake: TakeAttempt?
+    private var restoringTakeScene = false
+    /// The scene-edit lock as the VIEWS see it: the busy sentence once the lock has lasted
+    /// `sceneEditLockShowDelayNs`, nil before that and after release. An ordinary cut never publishes it.
+    @Published private(set) var sceneEditLockShown: String?
+    /// How long a Take must be busy before the editors dim (0 = at once; tests).
+    var sceneEditLockShowDelayNs: UInt64 = 250_000_000
+    private var sceneEditLockShowTask: Task<Void, Never>?
+    private var sceneLockSentencesSaid: [String] = []
+    /// A guarded Take's first resolution ran out of rounds without a terminal receipt: Abandon Take is offered.
+    @Published var guardedTakeTimedOut = false
+    /// The pending layout Take a held Preview move was last logged for (`previewMoveHeld`: once per Take).
+    var previewMoveHeldLoggedFor = ""
     private var takeRevision = 0
 
     enum TakeResult: Equatable {
@@ -3949,7 +5340,7 @@ final class AppModel: ObservableObject {
     /// Windows `SetTakeTransition`: normalize, then announce.
     func setTakeTransition(_ mode: String?) {
         takeTransitionMode = Self.normalizeTakeTransitionMode(mode)
-        takeStatus = "Take transition set to \(takeTransitionLabel)"
+        takeStatus = TakeStatusText.transitionPrefix + takeTransitionLabel
     }
 
     var takeTransitionLabel: String {
@@ -3961,105 +5352,396 @@ final class AppModel: ObservableObject {
         }
     }
 
-    /// Windows `CanTake` (StudioViewModel.cs:4275) minus the Shot Layout and
-    /// draft terms Mac has no equivalent of, plus the coordinator's in-flight
-    /// guard. Deliberately NOT gated on `quitFinishing`: Windows CanTake has no
-    /// quit term (only Record/Stream do).
+    /// Windows `CanTake` (StudioViewModel.cs:4275) minus the draft term Mac has
+    /// no equivalent of, plus the coordinator's in-flight guard. A pending guarded
+    /// Take can always be checked; a prepared Shot Layout may Take with Preview
+    /// equal to Program. Deliberately NOT gated on `quitFinishing`: Windows
+    /// CanTake has no quit term (only Record/Stream do).
     var canTake: Bool {
-        !takeInFlight
+        guard !takeInFlight else { return false }
+        if takeAwaitsOutcome { return true }
+        return !graphics.playout.layoutPreparing
             && scenes.contains { $0.id == previewSceneId }
             && scenes.contains { $0.id == programSceneId }
-            && previewSceneId != programSceneId
+            && (graphics.playout.preparedLayout != nil || previewSceneId != programSceneId)
     }
+
+    /// "Check Take" while a guarded Shot Layout Take awaits its receipt.
+    var takeButtonTitle: String { takeAwaitsOutcome ? "Check Take" : "Take" }
 
     /// The one Take entry (button, and later keyboard / Companion): a port of
     /// `TransportCoordinator.TakeAsync`. Swaps Program/Preview, sends
     /// `begin-take-transition` first in the SAME media-core-sync batch as the
-    /// scene graphs (no 120 ms debounce), and rolls both ids back when the core
-    /// rejects or the request fails, unless the operator has edited them since
-    /// (the #286 rule: newer edits are preserved, never clobbered).
+    /// scene graphs (no 120 ms debounce). A prepared Shot Layout makes it a
+    /// guarded Take (GuardedLayoutTake.swift): the transition carries the
+    /// layout's cues under its attempt id and the core's receipt decides it.
+    ///
+    /// #1341, the mechanism: a Take the core refused or that failed ALWAYS puts
+    /// the Program pointer, and the scene it points at, back to what they were
+    /// before the Take (`rollBackTake`). Only the operator's newer Preview
+    /// choice and newer media selection survive it. Every scene sync is held
+    /// while the Take is busy (`pushScenes`) and the one owed sync runs when it
+    /// ends (`takeEnded`), so no sync can carry the attempted scene as Program.
     @discardableResult
     func take() async -> TakeResult {
         if takeInFlight { return .failed("A Take is already in progress.") }
-        takeInFlight = true
-        defer { takeInFlight = false }
+        let generation = takeCoreGeneration
+        beginTakeOperation()
+        defer { endTakeOperation(generation: generation) }
+        if let takeRestartSceneSync {
+            await takeRestartSceneSync.value
+            guard generation == takeCoreGeneration else { return .failed(Self.ordinaryTakeRestarted) }
+        }
+        if pendingGuardedTake != nil { return await resolveGuardedTake(generation: generation) }
+        if let attempt = unconfirmedTake { return await settleUnknownTake(attempt, cause: nil, generation: generation) }
+        return await beginTake(generation: generation)
+    }
+
+    // ── an ordinary Take whose outcome is UNKNOWN ────────────────────────────
+
+    /// An ordinary Take whose request ended without the core's answer (timeout, lost reply, core exit) and the core
+    /// could not be asked either. Nobody knows which scene is on Program, so nothing is guessed: it holds exactly
+    /// what a pending layout Take holds (edits, Preview moves, every scene sync) and offers Check Take and Abandon
+    /// Take. A new core generation resolves it as the layout path does (`resolveTakeAfterCoreRestart`).
+    @Published var unconfirmedTake: TakeAttempt? {
+        didSet { if (unconfirmedTake == nil) != (oldValue == nil) { takeBusyChanged() } }
+    }
+
+    /// A Take is waiting for an outcome only the core can give (a layout Take's receipt, or an unconfirmed Take).
+    var takeAwaitsOutcome: Bool { pendingGuardedTake != nil || unconfirmedTake != nil }
+    /// The waiting Take's identity, held by a confirm so it can never act on a later Take.
+    var waitingTakeId: String? { pendingGuardedTake?.request.operationId ?? unconfirmedTake?.id }
+
+    static let sourceAssignmentHeldForTake = "Input assigned. Scene changes are held until the Take is resolved."
+    static let ordinaryTakeRestarted = "Core restarted. The Take was not confirmed; previous Program restored."
+    static let guardedTakeRestarted = "Core restarted. Cue the Shot Layout again."
+    private(set) var takeCoreGeneration: UInt64 = 0
+    private var takeRestartSceneSync: Task<Void, Never>?
+
+    static let takeUnconfirmedBusy = "A Take is unconfirmed. Press Check Take first."
+    static let takeConfirmedLate = "Take confirmed late. Program is updated."
+    static let takeUnconfirmedStatus =
+        "Take unconfirmed. The core has not answered, so it is not known which scene is on Program. Press Check Take, or Abandon Take."
+
+    /// Is this failure of the Take's request a definite "the core did not take it"? Only an answer from the core
+    /// (its error result) or a request that was never written. A timeout, a lost reply and a core exit are unknown.
+    static func takeFailureIsDefinite(_ error: Error) -> Bool {
+        guard let bridge = error as? BridgeError else { return false }
+        switch bridge {
+        case .remote, .notRunning: return true
+        default: return false
+        }
+    }
+
+    /// The empty sync answers after the attempted Take batch and includes Program and any layout receipt.
+    func askCoreTakeOutcome() async -> JSONObject? {
+        try? await outputRequest(["type": "media-core-sync", "elapsedMs": elapsedMs(), "commands": []])["snapshot"] as? JSONObject
+    }
+
+    /// A single terminal settlement for ordinary and guarded Takes. The caller classifies the core’s
+    /// evidence. When the operation releases the busy flag, takeEnded sends any owed scene sync.
+    @discardableResult
+    func settleTake(_ attempt: TakeAttempt, restoreProgram: Bool) -> Bool {
+        let keptPreview = restoreProgram && rollBackTake(attempt)
+        pendingGuardedTake = nil
+        unconfirmedTake = nil
+        activeTake = nil
+        return keptPreview
+    }
+
+    private func reportOrdinaryTakeFailure(_ attempt: TakeAttempt, cause: Error?) -> TakeResult {
+        let keptPreview = settleTake(attempt, restoreProgram: true)
+        let failure = "Take was not confirmed; previous local Program restored"
+            + (keptPreview ? " (your newer Preview choice was kept). " : ". ")
+            + "Verify live output before retrying." + (cause.map { " \($0.localizedDescription)" } ?? "")
+        takeStatus = failure
+        pushWarning(failure)
+        return .failed(failure)
+    }
+
+    /// A missing reply leaves the Take unconfirmed unless it belongs to a core that has already restarted.
+    private func settleUnknownTake(_ attempt: TakeAttempt, cause: Error?, generation: UInt64) async -> TakeResult {
+        let snapshot = await askCoreTakeOutcome()
+        guard generation == takeCoreGeneration else { return .failed(Self.ordinaryTakeRestarted) }
+        if let snapshot, Self.coreTookScene(snapshot, attempt) {
+            settleTake(attempt, restoreProgram: false)
+            takeStatus = Self.takeConfirmedLate
+            ShellLog.write("take: confirmed late program=\(attempt.taken)")
+            syncSpine()
+            return .success
+        }
+        if snapshot?["sceneId"] is String { return reportOrdinaryTakeFailure(attempt, cause: cause) }
+        if unconfirmedTake == nil {
+            unconfirmedTake = attempt
+            ShellLog.write("take: unconfirmed attempted=\(attempt.taken) previous=\(attempt.previousProgram)")
+            pushWarning(Self.takeUnconfirmedStatus)
+        }
+        takeStatus = Self.takeUnconfirmedStatus
+        return .failed(Self.takeUnconfirmedStatus)
+    }
+
+    /// Invalidate the old operation before rolling it back. The handshake sends the full restored
+    /// scenes to the new core even when the previous core’s request is still suspended.
+    @discardableResult
+    func resolveTakeAfterCoreRestart() -> Bool {
+        takeCoreGeneration &+= 1
+        let attempt = activeTake ?? pendingGuardedTake?.attempt ?? unconfirmedTake
+        let needsRestoredSync = attempt != nil || takeRestartSceneSync != nil
+        takeRestartSceneSync?.cancel()
+        takeRestartSceneSync = nil
+        if let attempt {
+            settleTake(attempt, restoreProgram: true)
+            takeStatus = attempt.guarded ? Self.guardedTakeRestarted : Self.ordinaryTakeRestarted
+        }
+        if takeInFlight { takeInFlight = false }
+        takeEnded()
+        return needsRestoredSync
+    }
+
+    /// The reconnect batch owns its own task. A new Take can reserve the busy flag while it waits,
+    /// but cannot cancel the restored sync or send its transition ahead of it.
+    private func syncRestoredTakeAfterRestart() {
+        sceneSyncRequestCount += 1
+        sceneSyncTask?.cancel()
+        let generation = takeCoreGeneration
+        let batch = sceneSyncBatch()
+        takeRestartSceneSync = Task { [weak self] in
+            guard let self, generation == self.takeCoreGeneration else { return }
+            await self.sendSceneBatch(batch, generation: generation)
+            guard generation == self.takeCoreGeneration else { return }
+            self.takeRestartSceneSync = nil
+            self.takeEnded()
+        }
+    }
+
+    // ── remote calls keep their order around a Take ──────────────────────────
+
+    private struct RemoteWaiter { let id: Int; let waitsForTake: Bool; let resume: CheckedContinuation<Bool, Never> }
+    private var remoteWaiters: [RemoteWaiter] = []
+    private var remoteTurnHeld = false
+    private var remoteWaiterSeq = 0
+    private var ordinaryTakeRunning: Bool { takeInFlight && !takeAwaitsOutcome }
+
+    /// Runs `body` in ARRIVAL order with the other ordered remote calls (#1341): a cue that arrives during an
+    /// ordinary Take waits for it to end; two cues behind one Take apply in the order they arrived; a remote Take
+    /// that arrives while cues wait goes behind them. The wait is bounded (`ordinaryTakeWaitLimitNs`): past it the
+    /// call runs anyway and answers the busy reason. A layout Take or an unconfirmed Take is never waited for.
+    func remoteOrdered<T>(waitsForTake: Bool, _ body: () async -> T) async -> T {
+        var holdsTurn = true
+        if remoteTurnHeld || !remoteWaiters.isEmpty || (waitsForTake && ordinaryTakeRunning) {
+            remoteWaiterSeq += 1
+            let id = remoteWaiterSeq, limit = ordinaryTakeWaitLimitNs
+            holdsTurn = await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+                remoteWaiters.append(RemoteWaiter(id: id, waitsForTake: waitsForTake, resume: continuation))
+                Task { @MainActor [weak self] in
+                    try? await Task.sleep(nanoseconds: limit)
+                    guard let self, let index = self.remoteWaiters.firstIndex(where: { $0.id == id }) else { return }
+                    self.remoteWaiters.remove(at: index).resume.resume(returning: false)   // bounded: out of the queue
+                }
+            }
+        } else {
+            remoteTurnHeld = true
+        }
+        let result = await body()
+        if holdsTurn { remoteTurnHeld = false; resumeRemoteWaiters() }
+        return result
+    }
+
+    /// Hands the turn to the first waiter, when nothing holds it and (for a cue) no ordinary Take is running.
+    private func resumeRemoteWaiters() {
+        guard !remoteTurnHeld, let first = remoteWaiters.first else { return }
+        if first.waitsForTake && ordinaryTakeRunning { return }
+        remoteWaiters.removeFirst()
+        remoteTurnHeld = true
+        first.resume.resume(returning: true)
+    }
+
+    /// The end of a Take, on every path: nothing busy any more, so the attempt is closed, the one scene sync owed
+    /// while it was busy is sent, and remote calls that waited it out go on. A no-op while still busy.
+    func takeEnded() {
+        if !takeInFlight { resumeRemoteWaiters() }      // also when a Take stays pending: a waiting cue gets its answer
+        guard !takeInFlight, !takeAwaitsOutcome else { return }
+        activeTake = nil
+        dropStaleConfirm()                              // a confirm asked for a Take that is over
+        runOwedSceneSync()
+    }
+
+    /// A Take-level operation outside this file (Abandon Take) holds the same flag the Take does.
+    func beginTakeOperation() { takeInFlight = true }
+    func endTakeOperation(generation: UInt64) {
+        guard generation == takeCoreGeneration else { return }
+        takeInFlight = false
+        takeEnded()
+    }
+
+    /// The bound of a remote call's wait behind an ordinary Take (`remoteOrdered`): the Take's own request timeout
+    /// (6 s, MediaCoreBridge.request) plus a margin. An instance value so a test can shorten it.
+    var ordinaryTakeWaitLimitNs: UInt64 = 6_500_000_000
+
+    /// Windows' sentence (TransportCoordinator.cs:229), which keeps the operator's choice with the core offline,
+    /// plus what that means when the core returns: its first scene sync loads this shell's Program.
+    static let takeOfflineStatus = "Program selected locally; Take was not sent because the media core is offline. "
+        + "This scene will go to Program when the core returns."
+
+    private func beginTake(generation: UInt64) async -> TakeResult {
+        guard generation == takeCoreGeneration else { return .failed(Self.ordinaryTakeRestarted) }
+        func refuse(_ text: String) -> TakeResult { takeStatus = text; return .failed(text) }
+        // These three refusals are returned without a status line, as Windows TakeAsync does.
+        if graphics.playout.layoutPreparing { return .failed("Wait for all Shot Layout graphics to prepare.") }
+        let prepared = graphics.playout.preparedLayout
+        let guarded = prepared == nil ? nil : graphics.createGuardedTake(snapshot: lastSnapshot, activeSceneId: programSceneId)
+        if prepared != nil && guarded == nil { return .failed("The Shot Layout cue changed. Cancel and cue it again.") }
+        if guarded != nil && bridge == nil && quitRequestForTesting == nil {
+            return .failed("The core is offline. Cue the Shot Layout again after it reconnects.")
+        }
+        let keepProgram = guarded?.keepProgramScene == true
         let previousProgram = programSceneId
-        let taken = previewSceneId
+        let previousPreview = previewSceneId
+        let taken = keepProgram ? previousProgram : previewSceneId
         guard scenes.contains(where: { $0.id == taken }),
-              scenes.contains(where: { $0.id == previousProgram }) else {
-            let unavailable = "Take unavailable - select an available Preview scene."
-            takeStatus = unavailable
-            return .failed(unavailable)
+              let programScene = scenes.first(where: { $0.id == previousProgram }) else {
+            return refuse("Take unavailable - select an available Preview scene.")
         }
-        guard taken != previousProgram else {
-            let same = "Take unavailable - Preview is already on Program."
-            takeStatus = same
-            return .failed(same)
+        guard taken != previousProgram || guarded != nil else {
+            return refuse("Take unavailable - Preview is already on Program.")
         }
-        // Windows snapshots BOTH scenes' routes and refuses the rollback if either
-        // changed while the Take was pending. Only solo scenes can be re-pointed
-        // without an id change (a mid-Take multiview cue reuses the id not on the
-        // new Program), so their captured cues are the routes to compare.
-        let cuesAtTake = (soloCueByScene[taken], soloCueByScene[previousProgram])
+        guard bridge != nil || quitRequestForTesting != nil else {
+            // Nothing is on air with the core down, and the next core generation starts on whatever this shell
+            // holds: the operator's Program choice stands (Windows: "Program selected locally").
+            if !keepProgram {
+                let previousProgramRoutes = buildRoutes(for: previousProgram, isProgram: true)
+                previewSceneId = previousProgram
+                programSceneId = taken
+                promoteMediaSelectionAfterLocalTake(previous: previousProgramRoutes,
+                                                    current: buildRoutes(for: taken, isProgram: true))
+                refreshAudition()
+            }
+            sceneSyncTask?.cancel()
+            sceneSyncRequestCount += 1
+            let offline = Self.takeOfflineStatus
+            takeStatus = offline
+            return .failed(offline)
+        }
         // The media selection follows the LOCAL swap, before the sync, and is put
         // back if the Take is rolled back (Windows TransportCoordinator, T1.3).
         let mediaBeforeTake = captureMediaSelection()
         let previousProgramRoutes = buildRoutes(for: previousProgram, isProgram: true)
-        previewSceneId = previousProgram
-        programSceneId = taken
-        let attemptedProgramRoutes = buildRoutes(for: taken, isProgram: true)
-        promoteMediaSelectionAfterLocalTake(previous: previousProgramRoutes, current: attemptedProgramRoutes)
-        let mediaAfterTake = captureMediaSelection()
+        var attempt = TakeAttempt(guarded: guarded != nil, keepProgram: keepProgram, previousProgram: previousProgram,
+                                  previousPreview: previousPreview, taken: taken,
+                                  expectedPreview: keepProgram ? previousPreview : previousProgram,
+                                  programScene: programScene, programSoloCue: soloCueByScene[previousProgram],
+                                  mediaBeforeTake: mediaBeforeTake, mediaAfterTake: mediaBeforeTake,
+                                  attemptedProgramRoutes: [])
+        activeTake = attempt                // from here the pre-Take Program scene is frozen (`scenesChanged`)
+        if !keepProgram {
+            previewSceneId = previousProgram
+            programSceneId = taken
+        }
+        attempt.attemptedProgramRoutes = buildRoutes(for: taken, isProgram: true)
+        if !keepProgram {
+            promoteMediaSelectionAfterLocalTake(previous: previousProgramRoutes, current: attempt.attemptedProgramRoutes)
+            refreshAudition()   // a clip that just entered Program is muted before the sync is sent
+        }
+        attempt.mediaAfterTake = captureMediaSelection()
+        activeTake = attempt
         sceneSyncTask?.cancel()           // the Take batch carries the full current state
         sceneSyncRequestCount += 1
-        guard bridge != nil || quitRequestForTesting != nil else {
-            let offline = "Program selected locally; Take was not sent because the media core is offline."
-            takeStatus = offline
-            return .failed(offline)
-        }
         takeRevision += 1
-        let transition: JSONObject = [
+        var transition: JSONObject = [
             "type": "begin-take-transition",
-            "operationId": UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased(),
+            "operationId": guarded?.operationId ?? UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased(),
             "revision": takeRevision,
             "mode": Self.normalizeTakeTransitionMode(takeTransitionMode),
             "durationMs": 300,
             "direction": "left-to-right",
             "dipColor": "#000000",
         ]
+        if let guarded {
+            transition["graphicsLayout"] = guarded.wire
+            pendingGuardedTake = PendingGuardedTake(request: guarded, transition: transition, attempt: attempt)
+            return await resolveGuardedTake(generation: generation)
+        }
         let batch = sceneSyncBatch(transition: transition)
         do {
             _ = try await outputRequest([
                 "type": "media-core-sync", "elapsedMs": elapsedMs(), "commands": batch,
             ])
-            takeStatus = "Program updated"
-            syncSpine()   // the buses swapped: the source set follows
+            guard generation == takeCoreGeneration else { return .failed(Self.ordinaryTakeRestarted) }
+            settleTake(attempt, restoreProgram: false)
+            takeStatus = TakeStatusText.programUpdated
+            syncSpine()
             return .success
         } catch {
-            let untouched = programSceneId == taken && previewSceneId == previousProgram
-                && soloCueByScene[taken] == cuesAtTake.0
-                && soloCueByScene[previousProgram] == cuesAtTake.1
-            let failure: String
-            if untouched {
-                programSceneId = previousProgram
-                previewSceneId = taken
-                syncScenes()              // reconcile the core with the restored scenes
-                // Only on a real scene rollback; a refused one leaves the selection alone.
-                restoreMediaSelection(TakeMediaSelectionRollback.resolve(
-                    beforeTake: mediaBeforeTake, afterTake: mediaAfterTake, current: captureMediaSelection(),
-                    attemptedProgramRoutes: attemptedProgramRoutes,
-                    restoredProgramRoutes: buildRoutes(for: previousProgram, isProgram: true),
-                    rows: mediaSources))
-                failure = "Take was not confirmed; previous local Program restored. "
-                    + "Verify live output before retrying. \(error.localizedDescription)"
-            } else {
-                failure = "Take was not confirmed; newer local edits preserved. "
-                    + "Verify live output. \(error.localizedDescription)"
+            guard generation == takeCoreGeneration else { return .failed(Self.ordinaryTakeRestarted) }
+            // A timeout or disconnect leaves the outcome unknown. Ask the same core before restoring Program.
+            if !Self.takeFailureIsDefinite(error) {
+                return await settleUnknownTake(attempt, cause: error, generation: generation)
             }
-            takeStatus = failure
-            pushWarning(failure)
-            return .failed(failure)
+            return reportOrdinaryTakeFailure(attempt, cause: error)
         }
+    }
+
+    /// THE rollback of a failed, refused or abandoned Take (#1341). Unconditional for Program: the Program pointer,
+    /// the pre-Take Program scene's content (layers, background, Tiles) and its one-up cue go back exactly, whatever
+    /// happened while the Take was busy. "Newer local edits are kept" is narrowed to what it is for: the operator's
+    /// newer PREVIEW choice and newer media selection survive, and nothing else. The restored state reaches the core
+    /// in the one owed sync when the Take ends. Returns true when a newer Preview choice was kept.
+    @discardableResult
+    func rollBackTake(_ take: TakeAttempt) -> Bool {
+        // 1. The scene that was on Program, exactly as it was (a rename is metadata and stays).
+        restoringTakeScene = true
+        if let index = scenes.firstIndex(where: { $0.id == take.programScene.id }) {
+            if !TakeAttempt.sameContent(scenes[index], take.programScene) {
+                var restored = take.programScene
+                restored.name = scenes[index].name
+                scenes[index] = restored
+            }
+        } else {
+            scenes.append(take.programScene)
+        }
+        restoringTakeScene = false
+        // 2. Its one-up cue. A tile cued during the Take re-pointed the solo scene that was on Program (the cue
+        // lands on the solo id that is not the ATTEMPTED Program): that newer cue moves to the other solo scene.
+        var newerSoloCue: ShowInputSlot?
+        if Self.isSoloScene(take.previousProgram), soloCueByScene[take.previousProgram] != take.programSoloCue {
+            newerSoloCue = soloCueByScene[take.previousProgram]
+            soloCueByScene[take.previousProgram] = take.programSoloCue
+        }
+        // 3. The buses. Program: always. Preview: the operator's newer choice if they made one, else the pre-Take one.
+        var keptPreview = false
+        var preview = take.previousPreview
+        if let newerSoloCue {
+            let other = take.previousProgram == Self.soloSceneA ? Self.soloSceneB : Self.soloSceneA
+            ensureSoloScene(other)
+            soloCueByScene[other] = newerSoloCue
+            preview = other
+            keptPreview = true
+        } else if previewSceneId != take.expectedPreview, sceneExists(previewSceneId) {
+            preview = previewSceneId
+            keptPreview = preview != take.previousPreview
+        }
+        if programSceneId != take.previousProgram { programSceneId = take.previousProgram }
+        if previewSceneId != preview { previewSceneId = preview }
+        ShellLog.write("take: rolled back program=\(take.previousProgram) preview=\(preview) attempted=\(take.taken) keptNewerPreview=\(keptPreview)")
+        // 4. The media selection the Take moved (T1.3): a newer operator selection is kept by the resolver.
+        restoreMediaSelection(TakeMediaSelectionRollback.resolve(
+            beforeTake: take.mediaBeforeTake, afterTake: take.mediaAfterTake, current: captureMediaSelection(),
+            attemptedProgramRoutes: take.attemptedProgramRoutes,
+            restoredProgramRoutes: buildRoutes(for: take.previousProgram, isProgram: true),
+            rows: mediaSources))
+        // 5. Reconcile the core with the restored scenes: the one owed sync, sent when the Take ends.
+        owedSceneSync = true
+        return keptPreview
+    }
+
+    /// The guarded Take's batch: the ordinary scene batch led by its transition.
+    func guardedSceneSyncBatch(transition: JSONObject) -> [JSONObject] { sceneSyncBatch(transition: transition) }
+
+    /// D10: the one scene sync held while a guarded Take was pending.
+    func runOwedSceneSync() {
+        guard owedSceneSync else { return }
+        owedSceneSync = false
+        syncScenes()
     }
 
     // ── Fade to Black (audit §2; Windows StudioViewModel.ProgramBlackout.cs) ──
@@ -4067,7 +5749,7 @@ final class AppModel: ObservableObject {
     /// `programBlackoutOpacity`). No preference engages it; a new session starts clear.
     @Published private(set) var programBlackout = false
     @Published private(set) var programBlackoutLabel = "Fade to Black"
-    private var blackoutInFlight = false
+    private(set) var blackoutInFlight = false
 
     enum BlackoutResult: Equatable {
         case success
@@ -4113,9 +5795,9 @@ final class AppModel: ObservableObject {
     }
 
     private func performProgramBlackout(_ enabled: Bool?) async -> BlackoutResult {
-        if blackoutInFlight { return .failed("FTB command is already in progress.") }
+        if blackoutInFlight { return .failed(Self.ftbInFlight) }
         guard bridge != nil || quitRequestForTesting != nil else {
-            return .failed("FTB unavailable: media core is offline.")
+            return .failed(Self.ftbOffline)
         }
         blackoutInFlight = true
         defer { blackoutInFlight = false }
@@ -4125,7 +5807,7 @@ final class AppModel: ObservableObject {
                 "type": "media-core-sync", "elapsedMs": elapsedMs(), "commands": [JSONObject](),
             ])
             guard let current = Self.strictBool((polled["snapshot"] as? JSONObject)?["programBlackout"]) else {
-                return .failed("This media core does not support Fade to Black.")
+                return .failed(Self.ftbUnsupported)
             }
             let target = enabled ?? !current
             let response = try await outputRequest([
@@ -4135,12 +5817,12 @@ final class AppModel: ObservableObject {
             let snapshot = response["snapshot"] as? JSONObject ?? [:]
             applySnapshot(snapshot)
             guard Self.strictBool(snapshot["programBlackout"]) == target else {
-                return .failed("Media core did not acknowledge FTB.")
+                return .failed(Self.ftbNotConfirmed)
             }
-            takeStatus = target ? "Fading Program to black — audio continues" : "Restoring Program picture"
+            takeStatus = target ? TakeStatusText.ftbFading : TakeStatusText.ftbRestoring
             return .success
         } catch {
-            return .failed("FTB unavailable: \(error.localizedDescription)")
+            return .failed(Self.ftbFailedPrefix + error.localizedDescription)
         }
     }
 
@@ -4171,7 +5853,8 @@ final class AppModel: ObservableObject {
         guard selectedTab == .studio || selectedTab == .overlays, !quitPromptVisible, !quitFinishing,
               case .function(let number) = event.kind,
               let route = GraphicsHotkeys.route(function: number, modifiers: event.modifiers,
-                                                textFocus: event.isTextEntryFocus, rows: graphics.rows)
+                                                textFocus: event.isTextEntryFocus, rows: graphics.rows,
+                                                layoutHotkeys: graphics.layoutHotkeys)
         else { return false }
         if event.isRepeat { return true }
         return graphics.perform(route, subjectSourceId: programLowerThirdSubject()?.source.sourceId)
@@ -4241,9 +5924,7 @@ final class AppModel: ObservableObject {
     }
 
     func setSceneBackground(sceneId: String, assetId: String) {
-        guard let index = scenes.firstIndex(where: { $0.id == sceneId }) else { return }
-        scenes[index].backgroundAssetId = assetId
-        syncScenes()
+        if editScene(sceneId, { $0.backgroundAssetId = assetId }) { syncScenes() }
     }
 
     /// The scene-graph half of a sync. A Take prepends `begin-take-transition`
@@ -4282,19 +5963,61 @@ final class AppModel: ObservableObject {
                 "mediaAssetKind": selected.kind, "mediaAssetPath": selected.filePath,
             ])
         }
+        // C03: while someone shares, who shares rides EVERY scene sync, never a one-shot
+        // (CLAUDE.md one-shot rule): every core generation gets a scene sync (onConnected), and a
+        // sharer change sends one (applyZoom). When the share ends, "" rides the syncs until one
+        // is delivered (shareHintClearOwed); after that nothing is sent, because "" is also what
+        // a fresh core starts with (MediaCore.h shellScreenShareParticipantId_), so a respawn
+        // cannot lose it. The core reads the hint only with no live engine
+        // (MediaCore::setScreenShareSource); with an engine it follows the engine roster.
+        if let sharer = currentSharer {
+            commands.append(["type": "set-screen-share-source", "participantId": sharer.id])
+        } else if shareHintClearOwed {
+            commands.append(["type": "set-screen-share-source", "participantId": ""])
+        }
         return Self.appendSourcePolicies(to: commands, slots: slots)
     }
 
+    /// A share ended and the core has not yet been told "" (see sceneSyncBatch). Set by the
+    /// roster's didSet, cleared when a scene sync carrying the clear is delivered.
+    var shareHintClearOwed = false
+
+    /// The first roster member sharing a screen: the same rule the core applies to the engine
+    /// roster (MediaCore.cpp, the reportedSharer loop), so the shell and the core name one sharer.
+    var currentSharer: RosterParticipant? { roster.first(where: \.sharingScreen) }
+
+    /// The core's share hold, from every non-empty snapshot (sessionState.screenShare).
+    /// nil = UNKNOWN: before the first node, and while the core is down (exited / failed) — the shell never claims a
+    /// hold it cannot see. A respawned core's unconditional node restores it.
+    @Published private(set) var screenShareHold: ScreenShareHoldObservation?
+    /// Whether the core is holding the last share picture for `sceneId` (Program only, by the core's rule).
+    func screenShareHoldsScene(_ sceneId: String) -> Bool { screenShareHold?.holds(sceneId) ?? false }
+
     private func pushScenes() async {
         guard bridge != nil || quitRequestForTesting != nil else { return }
-        let batch = sceneSyncBatch()
-        guard !batch.isEmpty else { return }
+        // D10 (GuardedLayoutTake.swift): the core swallows any scene load while a guarded Take
+        // warms, so the sync is held and sent once the receipt resolves.
+        // #1341: ANY busy Take holds it. During a Take the local Program is the ATTEMPTED scene; a plain scene
+        // sync sent now would put it on air as a cut whether or not the Take then fails. The one owed sync runs
+        // when the Take ends (`takeEnded`), carrying the confirmed or the rolled-back state.
+        if takeInFlight || takeAwaitsOutcome || takeRestartSceneSync != nil { owedSceneSync = true; return }
+        await sendSceneBatch(sceneSyncBatch(), generation: takeCoreGeneration)
+    }
+
+    private func sendSceneBatch(_ batch: [JSONObject], generation: UInt64) async {
+        guard !batch.isEmpty, generation == takeCoreGeneration else { return }
         do {
             _ = try await outputRequest([
                 "type": "media-core-sync", "elapsedMs": elapsedMs(),
                 "commands": batch,
             ])
+            guard generation == takeCoreGeneration else { return }
+            // The share-ended clear reached the core (and no share started meanwhile).
+            if currentSharer == nil, batch.contains(where: {
+                $0["type"] as? String == "set-screen-share-source" && $0["participantId"] as? String == ""
+            }) { shareHintClearOwed = false }
         } catch {
+            guard generation == takeCoreGeneration else { return }
             pushWarning("scene sync failed: \(error.localizedDescription)")
         }
         // A scene or bus change changes the source set (a wall's members, a
@@ -4310,8 +6033,26 @@ final class AppModel: ObservableObject {
     // scene's name/layout through the same map.
     static let directorSceneMap = [
         "intro": "fullscreen", "interview": "two-up",
-        "speaker-slides": "pip", "panel": "two-up",
+        "speaker-slides": "speaker-slides", "panel": "two-up",
     ]
+    /// Where a recommendation goes when its mapped scene is not in this show: Speaker + Slides exists only after
+    /// Restore starters (or was deleted), so it falls back to its previous mapping, pip.
+    static let directorFallbackMap = ["speaker-slides": "pip"]
+
+    /// The director's recommendation resolved against the scenes that EXIST: the mapped scene, else its fallback,
+    /// else nothing with the reason (`hold`). Never an id that is not in `sceneIds` (review round 1).
+    static func resolveDirectorScene(_ autoSceneId: String, sceneIds: Set<String>) -> (target: String?, hold: String?) {
+        guard let mapped = directorSceneMap[autoSceneId], !mapped.isEmpty else { return (nil, nil) }
+        if sceneIds.contains(mapped) { return (mapped, nil) }
+        if let fallback = directorFallbackMap[autoSceneId], sceneIds.contains(fallback) { return (fallback, nil) }
+        return (nil, "Holding — no scene for \(autoSceneId) in this show")
+    }
+
+    /// The recommendation resolved against this model's scenes.
+    func resolvedDirectorTarget(for autoSceneId: String) -> String? {
+        Self.resolveDirectorScene(autoSceneId, sceneIds: Set(scenes.map(\.id))).target
+    }
+    private var lastDirectorHoldLogged = ""
 
     private var autoTimer: Timer?
     private var pendingAutoSceneId = ""
@@ -4348,7 +6089,18 @@ final class AppModel: ObservableObject {
             autoStatus = "Holding — confidence \(autoConfidence) below threshold"
             return
         }
-        guard let target = Self.directorSceneMap[autoSceneId], !target.isEmpty else {
+        let resolved = Self.resolveDirectorScene(autoSceneId, sceneIds: Set(scenes.map(\.id)))
+        if let hold = resolved.hold {
+            autoStatus = hold
+            pendingAutoSceneId = ""
+            if lastDirectorHoldLogged != autoSceneId {          // said once, not every 0.5 s tick
+                lastDirectorHoldLogged = autoSceneId
+                ShellLog.write("auto-direct: holding, no scene for recommendation=\(autoSceneId)")
+            }
+            return
+        }
+        lastDirectorHoldLogged = ""
+        guard let target = resolved.target else {
             autoStatus = "Director idle"
             return
         }
@@ -4367,12 +6119,21 @@ final class AppModel: ObservableObject {
                                 autoHoldSeconds - held)
             return
         }
-        previewSceneId = target
-        syncScenes()
+        // #1335: a guarded layout Take holds Preview; automation waits (logged once) and its status says "held".
+        if previewMoveHeld(target, automation: true) { return }
+        guard selectPreviewScene(target, automation: true) else {
+            autoStatus = "Holding — no scene for \(autoSceneId) in this show"
+            pendingAutoSceneId = ""
+            return
+        }
         if autoTakeEnabled {
             autoStatus = "Taking \(target) (\(autoRuleId))…"
+            let generation = takeCoreGeneration
             Task { @MainActor in
-                switch await self.take() {
+                guard generation == self.takeCoreGeneration else { return }
+                let result = await self.take()
+                guard generation == self.takeCoreGeneration else { return }
+                switch result {
                 case .success: self.autoStatus = "Took \(target) (\(self.autoRuleId))"
                 case .failed(let why): self.autoStatus = "Take of \(target) failed — \(why)"
                 }
@@ -4575,7 +6336,10 @@ final class AppModel: ObservableObject {
     }
 
     /// Why Start streaming cannot start (Windows ValidateSelectedDestinations), or nil.
-    var streamStartRefusal: String? { StreamDestinationPolicy.validateSelected(streamConfig, streamSecrets) }
+    var streamStartRefusal: String? {
+        StreamDestinationPolicy.validateSelected(streamConfig, streamSecrets)
+            ?? StreamDestinationPolicy.optionsRefusal(streamOptions, gpuDirect: coreHasGpuDirectStreamEncode)
+    }
 
     /// One row per destination from the core's sender records. The labels are
     /// decided from lifecycle + supervisor (never `status`). `streamStatus` /
@@ -4654,15 +6418,18 @@ final class AppModel: ObservableObject {
                 .map { String($0.dropFirst(5)) },
         ]
         if streaming {
-            command["streamOutputProfile"] = streamOutputProfile()
+            let values = activeStreamValues
+            var profile = streamOutputProfile()          // width, height, fps stay the canvas
+            profile["targetBitrateMbps"] = ProductionSettingsPolicy.normalizedStreamBitrate(values.bitrateMbps)
+            profile["codec"] = values.options.codec
+            command["streamOutputProfile"] = profile
             // An explicit destination bitrate WINS over streamOutputProfile in the
             // core (#606), so every row carries the operator's value.
             // O1 (plan D6): the operator's advanced encoder settings overwrite the
             // RTMP and HLS rows' fields; Windows sends none of them on the SRT row
             // (StudioViewModel.StreamDestinations.cs), so neither does the Mac.
             command["destinationSettings"] = StreamDestinationPolicy.destinationSettings(
-                activeStreamConfig, activeStreamSecrets, bitrateMbps: streamBitrateMbps)
-                .map { ($0["id"] as? String) == "srt" ? $0 : streamEncoder.apply(to: $0) }
+                activeStreamConfig, activeStreamSecrets, values: values)
         }
         if !ndiRows.isEmpty {
             command["destinationSettings"] = ((command["destinationSettings"] as? [JSONObject]) ?? []) + ndiRows
@@ -4747,6 +6514,10 @@ final class AppModel: ObservableObject {
     @discardableResult
     func removeBus(_ id: String) -> Bool {
         guard let next = AudioBusPolicy.remove(id, from: buses) else { return false }
+        // A7 (review focus 4): the bus's processing chain goes with it, and a
+        // selected bus target falls back to bus:master, so no stale
+        // busPluginInserts can ride a later matrix.
+        busInserts[id] = nil
         for (source, sendsByBus) in audioSends where sendsByBus[id] != nil {
             audioSends[source]?[id] = nil
             editRoute(source: source, bus: id, enabled: false, gainDb: 0)
@@ -4755,6 +6526,7 @@ final class AppModel: ObservableObject {
         if selectedSend?.bus == id { selectedSend = nil }
         buses = next
         if listenBusId == id { listenBusId = nil }
+        reconcileAudioSelection()
         pushRoutingBase()
         return true
     }
@@ -4795,6 +6567,202 @@ final class AppModel: ObservableObject {
 
     /// Routed sources per bus (Windows RefreshBusRoutedCounts).
     func routedCount(bus: String) -> Int { audioSends.values.filter { $0[bus] != nil }.count }
+
+    // ── A7 Task 3: selection and processing targets ─────────────────────────
+
+    /// The console's selected strip. Model state (it was AudioPane @State) so
+    /// the main window and the pop-out share one selection, as one Windows view
+    /// model backs both. nil = the view shows the first strip.
+    @Published var selectedAudioStripId: String?
+    /// The SETUP processing target (SVM:508, default "bus:master").
+    @Published var selectedProcessingTargetId = AudioProcessingTargetPolicy.defaultTargetId
+    /// Each bus's insert chain, by bus id. SESSION state, never persisted
+    /// (Windows `_audioProcessingInserts`, SVM:59, is not saved). It reaches a
+    /// respawned core on every send of its bus in the base matrix, which
+    /// reassertAudioConsole() re-sends.
+    @Published var busInserts: [String: [String]] = [:]
+
+    /// The strip SHOW (chips, workspace, strip highlight) and SETUP (readouts,
+    /// Mute) both show as selected: the explicit selection while that strip
+    /// still exists, else the first strip, else nil. Windows auto-selects the
+    /// first channel when the selection is empty (SVM:8856-8859); the Mac
+    /// resolves it here instead of writing it, so the fallback never moves
+    /// selectedProcessingTargetId off its bus:master default.
+    var effectiveAudioStrip: AudioStrip? {
+        if let id = selectedAudioStripId, let strip = strips.first(where: { $0.id == id }) { return strip }
+        return strips.first
+    }
+
+    /// SVM:4688-4693 (SelectParticipant): selecting a strip also selects
+    /// its channel processing target.
+    func selectAudioStrip(_ id: String) {
+        selectedAudioStripId = id
+        guestAvSync.refresh()
+        selectProcessingTarget(AudioProcessingTargetPolicy.channelId(id))
+    }
+
+    /// SVM:4695-4713 (SelectAudioProcessingTarget): only a target that
+    /// exists is selected.
+    func selectProcessingTarget(_ id: String) {
+        guard !id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              processingTargets.contains(where: { $0.id == id }) else { return }
+        selectedProcessingTargetId = id
+    }
+
+    var processingTargets: [AudioProcessingTarget] {
+        AudioProcessingTargetPolicy.targets(
+            strips: strips.map { (id: $0.id, label: audioSourceLabel($0.id), primaryBus: primaryBusLabel($0.id)) },
+            buses: buses, channelChains: channelInserts.mapValues(\.chain), busChains: busInserts)
+    }
+
+    /// SVM:11651-11661 (ResolvePrimaryAudioBusLabel): the first routed bus
+    /// in header order, else "MASTER".
+    func primaryBusLabel(_ stripId: String) -> String {
+        buses.first { audioSends[stripId]?[$0.id] != nil }?.label ?? "MASTER"
+    }
+
+    /// The core's echoed bus chains (CoreStateCapture audioRoutingMatrix
+    /// .busProcessing[] {busId, pluginInserts}), empty chains dropped. For the
+    /// drill and diagnostics only: the shell never adopts it as intent.
+    static func busChainFromSnapshot(_ matrix: JSONObject) -> [String: [String]] {
+        var chains: [String: [String]] = [:]
+        for entry in matrix["busProcessing"] as? [JSONObject] ?? [] {
+            guard let bus = entry["busId"] as? String, !bus.isEmpty,
+                  let inserts = entry["pluginInserts"] as? [String], !inserts.isEmpty else { continue }
+            chains[bus] = inserts
+        }
+        return chains
+    }
+
+    /// A strip or bus that left while selected falls back to bus:master.
+    /// Windows (SVM:11592-11597) falls back to the FIRST target; the Mac uses
+    /// bus:master, the documented default, because the first target is a
+    /// channel and moves with roster churn.
+    // KNOWN DIVERGENCE (recorded, not changed): Windows HOLDS a selection that
+    // is momentarily missing from the channel map and auto-selects only when the
+    // selection is empty (SVM:8846-8858, the 0xc000027b selection ping-pong
+    // lesson). The Mac clears a vanished selection here, so SHOW and SETUP fall
+    // back to the first strip (effectiveAudioStrip) until it is chosen again.
+    private func reconcileAudioSelection() {
+        let stripIds = Set(strips.map(\.id))
+        if let selected = selectedAudioStripId, !stripIds.contains(selected) { selectedAudioStripId = nil }
+        let target = AudioProcessingTargetPolicy.parse(selectedProcessingTargetId)
+        let vanished: Bool
+        if let channel = target.channel {
+            vanished = !stripIds.contains(channel)
+        } else if let bus = target.bus {
+            vanished = !buses.contains { $0.id == bus }
+        } else {
+            vanished = true
+        }
+        if vanished, selectedProcessingTargetId != AudioProcessingTargetPolicy.defaultTargetId {
+            selectedProcessingTargetId = AudioProcessingTargetPolicy.defaultTargetId
+        }
+    }
+
+    /// SVM:5653-5665 (ResolveAudioProcessingTargetName): a channel's
+    /// display name, else the bus header label, else the raw id.
+    private func processingTargetName(_ targetId: String) -> String {
+        let target = AudioProcessingTargetPolicy.parse(targetId)
+        if let channel = target.channel { return audioSourceLabel(channel) }
+        if let bus = target.bus, let header = buses.first(where: { $0.id == bus }) { return header.label }
+        return targetId
+    }
+
+    /// SVM:5570-5599 (AddAudioProcessingInsert), statuses verbatim. On a
+    /// bus target, an insert the bus chain cannot process is refused (OD-1).
+    func addProcessingInsert(_ raw: String) {
+        guard !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        let targetId = selectedProcessingTargetId
+        let target = AudioProcessingTargetPolicy.parse(targetId)
+        let name = processingTargetName(targetId)
+        if let channel = target.channel, strips.contains(where: { $0.id == channel }) {
+            addChannelInsert(raw, stripId: channel)
+            return
+        }
+        guard let bus = target.bus, buses.contains(where: { $0.id == bus }) else {
+            takeStatus = "Choose an audio processing target first"   // SVM:5580
+            return
+        }
+        let normalized = InsertChainPolicy.normalize(raw)
+        var chain = busInserts[bus] ?? []
+        if chain.contains(where: { InsertChainPolicy.sameName($0, normalized) }) {
+            takeStatus = "\(normalized) is already on \(name)"
+            return
+        }
+        if let refusal = AudioProcessingTargetPolicy.busRefusal(normalized) {
+            takeStatus = refusal
+            return
+        }
+        chain.append(normalized)
+        busInserts[bus] = chain
+        takeStatus = "\(normalized) added to \(name)"
+        pushRoutingBase()
+    }
+
+    /// The channel branch of addProcessingInsert, aimed at a strip directly:
+    /// SHOW's rack adds to the channel it shows and never moves SETUP's
+    /// processing target (Windows' rack acts on the selected channel; only a
+    /// strip click selects its target, SVM:4688-4693). Statuses as above.
+    func addChannelInsert(_ raw: String, stripId channel: String) {
+        guard !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              strips.contains(where: { $0.id == channel }) else { return }
+        let name = processingTargetName(AudioProcessingTargetPolicy.channelId(channel))
+        var inserts = channelInserts[channel] ?? ChannelInserts()
+        switch inserts.add(raw) {
+        case .duplicate(let normalized):
+            takeStatus = "\(normalized) is already on \(name)"
+        case .added(let normalized):
+            editInserts(channel) { $0 = inserts }   // schedules the mix sync
+            takeStatus = "\(normalized) added to \(name)"
+        case .rejectedBlank:
+            return   // unreachable behind the guard above; silent, as on Windows
+        }
+    }
+
+    /// The channel branch of removeProcessingInsert, aimed at a strip directly
+    /// (the rack; see addChannelInsert). Nothing removed, nothing said.
+    func removeChannelInsert(_ insertName: String, stripId channel: String) {
+        guard var inserts = channelInserts[channel], inserts.remove(insertName) else { return }
+        editInserts(channel) { $0 = inserts }
+        takeStatus = "Removed \(insertName) from \(processingTargetName(AudioProcessingTargetPolicy.channelId(channel)))"
+    }
+
+    /// SVM:2618-2632 (RemoveAudioProcessingInsert): case-insensitive, the
+    /// status names the insert as given; nothing removed, nothing said.
+    func removeProcessingInsert(_ insertName: String) {
+        let targetId = selectedProcessingTargetId
+        let target = AudioProcessingTargetPolicy.parse(targetId)
+        if let channel = target.channel {
+            removeChannelInsert(insertName, stripId: channel)
+            return
+        } else if let bus = target.bus {
+            guard var chain = busInserts[bus] else { return }
+            let before = chain.count
+            chain.removeAll { InsertChainPolicy.sameName($0, insertName) }
+            guard chain.count != before else { return }
+            busInserts[bus] = chain.isEmpty ? nil : chain
+            pushRoutingBase()
+        } else {
+            return
+        }
+        takeStatus = "Removed \(insertName) from \(processingTargetName(targetId))"
+    }
+
+    /// SVM:5615-5631 (ClearAudioProcessingInserts).
+    func clearProcessingInserts() {
+        let targetId = selectedProcessingTargetId
+        let target = AudioProcessingTargetPolicy.parse(targetId)
+        if let channel = target.channel {
+            editInserts(channel) { $0.clear() }
+        } else if let bus = target.bus {
+            busInserts[bus] = nil
+            pushRoutingBase()
+        } else {
+            return
+        }
+        takeStatus = "Insert chain cleared for \(processingTargetName(targetId))"
+    }
 
     /// The base-matrix memo: the sends AND the bus state. Comparing only `sends`
     /// would swallow a bus-send or LISTEN change (nothing else moved).
@@ -4873,7 +6841,8 @@ final class AppModel: ObservableObject {
             captureAudioIds: consoleCaptureAudioIds,
             mediaRouted: sceneHasMediaRoute(programSceneId, isProgram: true),
             operatorEdits: operatorRouteEdits,
-            zoomAudioMode: zoomAudioMode, meetingAudio: meetingAudioSubscribed)
+            zoomAudioMode: zoomAudioMode, meetingAudio: meetingAudioSubscribed,
+            busInserts: wireBusInserts)
         let busSends = AudioBusPolicy.busSends(buses)
         let monitorBusId = listenBusId ?? ""
         // Never an EMPTY matrix (the core holds-last on a blank). A matrix whose
@@ -4952,10 +6921,20 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// Harness seam for the legacy routing path (pushAudioRouting); production
+    /// leaves it nil and uses the bridge.
+    var audioRoutingRequestForTesting: ((JSONObject) async throws -> JSONObject)?
+
+    private func audioRoutingRequest(_ body: JSONObject) async throws -> JSONObject {
+        if let seam = audioRoutingRequestForTesting { return try await seam(body) }
+        guard let bridge else { throw BridgeError.notRunning }
+        return try await bridge.request(body)
+    }
+
     private func pushAudioRouting() async {
-        guard let bridge else { return }
+        guard bridge != nil || audioRoutingRequestForTesting != nil else { return }
         if audioRouteControl.authorityEpoch.isEmpty {
-            if let response = try? await bridge.request([
+            if let response = try? await audioRoutingRequest([
                 "type": "media-core-sync", "elapsedMs": elapsedMs(), "commands": [],
             ]), let snapshot = response["snapshot"] as? JSONObject {
                 applySnapshot(snapshot)
@@ -4964,12 +6943,12 @@ final class AppModel: ObservableObject {
         if !audioRouteControl.authorityEpoch.isEmpty {
             while let command = audioRouteControl.nextCommand() {
                 do {
-                    let response = try await bridge.request([
+                    let response = try await audioRoutingRequest([
                         "type": "media-core-sync", "elapsedMs": elapsedMs(), "commands": [command],
                     ])
                     if let snapshot = response["snapshot"] as? JSONObject { applySnapshot(snapshot) }
                 } catch {
-                    if let response = try? await bridge.request([
+                    if let response = try? await audioRoutingRequest([
                         "type": "media-core-sync", "elapsedMs": elapsedMs(), "commands": [],
                     ]), let snapshot = response["snapshot"] as? JSONObject {
                         applySnapshot(snapshot)
@@ -4985,12 +6964,15 @@ final class AppModel: ObservableObject {
             return
         }
         var sends: [JSONObject] = []
+        let wireBusChains = wireBusInserts
         for (source, buses) in audioSends {
             for (bus, gainDb) in buses {
                 sends.append([
                     "sourceId": source, "busId": bus,
                     "gainDb": max(-60, min(10, gainDb)),
-                    "busPluginInserts": [] as [String],
+                    // A7: the bus chain rides this path too (SVM:9222-9230),
+                    // plug-in names gated on the host like the base matrix.
+                    "busPluginInserts": wireBusChains[bus] ?? [],
                 ])
             }
         }
@@ -4998,7 +6980,7 @@ final class AppModel: ObservableObject {
         // empty matrix during a UI rebuild would read as "unroute everything".
         guard !sends.isEmpty else { return }
         do {
-            _ = try await bridge.request([
+            _ = try await audioRoutingRequest([
                 "type": "media-core-sync", "elapsedMs": elapsedMs(),
                 "commands": [[
                     "type": "sync-audio-routing-matrix", "sends": sends,
@@ -5244,6 +7226,7 @@ final class AppModel: ObservableObject {
         let mediaSlotsBefore = slots.filter { $0.kind == "media" }
         refreshSlotHealth()
         if slots.filter({ $0.kind == "media" }) != mediaSlotsBefore { recomputeFromSlots() }
+        refreshAudition()
         mediaDurationProbeGeneration += 1
         let generation = mediaDurationProbeGeneration
         let unprobed = mediaAssets.filter { $0.supportsPlayback && $0.durationMs == nil }
@@ -5283,6 +7266,7 @@ final class AppModel: ObservableObject {
         mediaStatus = result.imported.count == 1
             ? "\(first.name) imported and selected"
             : "\(result.imported.count) media assets imported"
+        refreshAudition()
     }
 
     /// Windows SelectMediaAsset: a selection only. It never pauses or plays anything.
@@ -5294,6 +7278,7 @@ final class AppModel: ObservableObject {
         selectedMediaPlaying = asset.supportsPlayback && MediaRoutePlayback.isPlayingOnAir(asset.id, rows: mediaSources)
         mediaStatus = "\(asset.name) ready to cue or audition"
         syncScenes()   // the selection rides the batch as set-media-playback
+        refreshAudition()
     }
 
     // ── the media selection across a Take ────────────────────────────────────
@@ -5331,6 +7316,7 @@ final class AppModel: ObservableObject {
         selectedAssetId = state.assetId ?? ""
         selectedMediaPlaying = state.playing
         mediaStatus = state.status
+        refreshAudition()
     }
 
     // ── Play / Pause (Windows PlayMediaAsset / ToggleSelectedMediaPlayback) ──
@@ -5341,6 +7327,133 @@ final class AppModel: ObservableObject {
 
     var mediaPlaybackButtonLabel: String {
         MediaRoutePlayback.actionLabel(isOnProgram: mediaAssetIsOnProgram(selectedAssetId), playing: selectedMediaPlaying)
+    }
+
+    // ── audible audition (C16a IO-7) ─────────────────────────────────────────
+
+    /// On Program for audition purposes: a routed layer, or the Program scene's background.
+    private func auditionAssetIsOnProgram(_ id: String) -> Bool {
+        guard !id.isEmpty else { return false }
+        if mediaAssetIsOnProgram(id) { return true }
+        return scenes.first { $0.id == programSceneId }?.backgroundAssetId == id
+    }
+
+    func invalidateAuditionDeviceCache() {
+        auditionDefaultUIDCache = nil
+        auditionKindCache = [:]
+    }
+
+    private func cachedDefaultOutputUID() -> String? {
+        if let cached = auditionDefaultUIDCache { return cached }
+        let uid = (defaultOutputUIDForTesting ?? MonitorOutputDevices.defaultOutputUID)()
+        auditionDefaultUIDCache = .some(uid)
+        return uid
+    }
+
+    private func cachedDeviceKind(_ uid: String) -> AuditionDeviceKind {
+        if let cached = auditionKindCache[uid] { return cached }
+        let kind = (deviceKindForTesting ?? MonitorOutputDevices.auditionDeviceKind(uid:))(uid)
+        auditionKindCache[uid] = kind
+        return kind
+    }
+
+    /// Devices the app captures as Program inputs: the local audio source and any
+    /// capture source's paired audio device.
+    private var auditionProgramInputUIDs: Set<String> {
+        var uids = Set<String>()
+        if localAudio.enabled, !localAudio.deviceId.isEmpty { uids.insert(localAudio.deviceId) }
+        for row in LocalAudioPolicy.captureAudioRows(lastSnapshot) {
+            if let id = row["audioDeviceId"] as? String, !id.isEmpty { uids.insert(id) }
+        }
+        return uids
+    }
+
+    private func computeAuditionAudibility() -> AuditionAudibility {
+        let monitor = monitorDeviceTarget()
+        let defaultUID = cachedDefaultOutputUID()
+        let effective = monitor.deviceId.isEmpty ? defaultUID : monitor.deviceId
+        let kind = effective.map(cachedDeviceKind) ?? .unknown
+        return AuditionPolicy.resolve(
+            soundOn: auditionSoundOn, assetName: selectedMediaAsset?.name ?? "",
+            assetOnProgram: auditionAssetIsOnProgram(selectedAssetId),
+            monitor: monitor, defaultOutputUID: defaultUID, monitorDeviceKind: kind,
+            monitorVolume: monitorVolume, monitorFeedbackRisk: monitorFeedbackRisk,
+            programInputDeviceUIDs: auditionProgramInputUIDs)
+    }
+
+    private var auditionURL: URL? {
+        guard let asset = selectedMediaAsset, asset.supportsPlayback else { return nil }
+        let ext = (asset.filePath as NSString).pathExtension.lowercased()
+        guard MediaBin.audioExtensions.contains(ext) || MediaBin.avFoundationVideoExtensions.contains(ext)
+        else { return nil }
+        return URL(fileURLWithPath: asset.filePath)
+    }
+
+    /// Drives the local player from the model. Sends NOTHING to the core.
+    func refreshAudition() {
+        let audibility = computeAuditionAudibility()
+        if audibility != auditionAudibility { auditionAudibility = audibility }
+        guard let url = auditionURL else {
+            audition.update(url: nil, playing: false, audibility: audibility)
+            return
+        }
+        audition.update(url: url, playing: selectedMediaPlaying, audibility: audibility)
+    }
+
+    func setAuditionSound(_ on: Bool) {
+        auditionSoundOn = on
+        refreshAudition()
+    }
+
+    /// Leaving the Media tab ends an off-Program audition (an on-air clip keeps rolling).
+    private func stopAuditionWhenLeavingMedia() {
+        guard selectedMediaPlaying, let asset = selectedMediaAsset, !auditionAssetIsOnProgram(asset.id) else { return }
+        selectedMediaPlaying = false
+        mediaStatus = "\(asset.name) audition paused"
+        refreshAudition()
+    }
+
+    /// The end of the file: off Program only (a Program clip's end is the core's business).
+    private func auditionEnded() {
+        guard selectedMediaPlaying, let asset = selectedMediaAsset, !auditionAssetIsOnProgram(asset.id) else { return }
+        selectedMediaPlaying = false
+        audition.output?.seekToStart()
+        mediaStatus = "\(asset.name) audition ended"
+        refreshAudition()
+    }
+
+    /// Space on the Media tab toggles the selection's playback / audition.
+    func syncMediaKeys() {
+        mediaKeys.setActive(selectedTab == .media) { [weak self] nsEvent in
+            guard let self else { return false }
+            let key = TransportKeys.event(from: nsEvent, isStudioTab: false,
+                                          firstResponder: nsEvent.window?.firstResponder)
+            return self.handleMediaKey(key)
+        }
+    }
+
+    /// Returns whether the key was consumed.
+    func handleMediaKey(_ key: TransportKeyEvent) -> Bool {
+        guard !quitPromptVisible, !quitFinishing else { return false }
+        switch MediaKeys.decide(key, isMediaTab: selectedTab == .media,
+                                hasSelection: selectedMediaAsset?.supportsPlayback == true) {
+        case .ignore: return false
+        case .swallow: return true
+        case .toggleAudition:
+            // AUDITION NEVER TOUCHES THE ON-AIR TRANSPORT (controller ruling): with the selection on
+            // Program, Space is swallowed and sends nothing; pause/resume Program is the Play button's job.
+            // The Play button is disabled without clip playback; Space matches it.
+            if mediaClipPlaybackAvailable, !auditionAssetIsOnProgram(selectedAssetId) {
+                toggleSelectedMediaPlayback()
+            }
+            return true
+        }
+    }
+
+    /// The system default output changed (Core Audio listener).
+    func defaultOutputDeviceChanged() {
+        invalidateAuditionDeviceCache()
+        refreshAudition()
     }
 
     func toggleSelectedMediaPlayback() {
@@ -5375,6 +7488,7 @@ final class AppModel: ObservableObject {
             ? (selectedMediaPlaying ? "Playing \(asset.name) on Program" : "\(asset.name) paused on Program")
             : (selectedMediaPlaying ? "Auditioning \(asset.name)" : "\(asset.name) audition paused")
         syncScenes()   // the selection rides the batch; the gesture never does
+        refreshAudition()
     }
 
     private func mediaAssetLabel(_ id: String) -> String {
@@ -5430,6 +7544,85 @@ final class AppModel: ObservableObject {
         selectedAssetId.isEmpty ? nil : mediaAssets.first { $0.id == selectedAssetId }
     }
 
+    /// #1335 (Mac): the refusal when the scene a Preview edit would write is the Program scene (media cue,
+    /// SuperSource background picker).
+    static let cueOnProgramRefusal =
+        "The scene in Preview is on Program. Duplicate this scene or cue another to Preview first."
+
+    /// #1335 (Mac): a Shot Layout Take sent but not yet confirmed by the core.
+    static let takeAwaitingConfirmation = "A Shot Layout Take is awaiting confirmation. Press Check Take first."
+
+    /// THE one "a Take is busy" predicate every cue guard asks (#1335): a Take is in flight, or a guarded Shot
+    /// Layout Take awaits its receipt (`pendingGuardedTake`, Windows VoltClipTakeBusy's GuardedTakePending).
+    /// Either way the local buses have already swapped, so the Preview scene is the scene still on air, and a
+    /// refusal or a core restart rolls it back onto Program and sends the held sync (GuardedLayoutTake.swift).
+    /// Returns the sentence, or nil when no Take is busy.
+    var takeBusyRefusal: String? {
+        if takeInFlight { return Self.takeRunning }
+        if pendingGuardedTake != nil { return Self.takeAwaitingConfirmation }
+        if unconfirmedTake != nil { return Self.takeUnconfirmedBusy }
+        return nil
+    }
+
+    /// Why a cue that writes a scene's layers must refuse (#1335): a cue never changes Program; only a Take does.
+    enum CueProgramRefusal: Equatable { case takeBusy(String), onProgram }
+
+    /// The one guard every layer-writing cue asks before it touches `sceneId` (media cue, scene.cueWithRoutes /
+    /// scene.route.set, media.rundown.preview, the background picker). A busy Take refuses any target: its local
+    /// swap already moved the buses, and its rollback would put the edited scene back on air without comparing
+    /// layers.
+    func cueProgramRefusal(editing sceneId: String) -> CueProgramRefusal? {
+        if let busy = takeBusyRefusal { return .takeBusy(busy) }
+        if sceneId == programSceneId { return .onProgram }
+        return nil
+    }
+
+    /// The scene the SuperSource background picker edits (#1335): the PREVIEW scene the scene editor edits
+    /// (`sceneEditTargetId`: never a fallback to Program, never a solo cue), or nil when there is none.
+    var previewBackgroundSceneId: String? { sceneEditTargetId }
+
+    /// Why the picker refuses: a Take is busy, or there is no off-air Preview scene to write. nil = allowed.
+    var previewBackgroundRefusal: String? {
+        if let busy = takeBusyRefusal { return busy }
+        guard let target = sceneEditTargetId else {
+            return !previewSceneId.isEmpty && previewSceneId == programSceneId
+                ? Self.cueOnProgramRefusal : Self.noPreviewSceneMessage
+        }
+        if case .onProgram? = cueProgramRefusal(editing: target) { return Self.cueOnProgramRefusal }
+        return nil
+    }
+
+    /// What the picker SHOWS (#1341 I4): the same decision with the busy term replaced by the shown lock, so an
+    /// ordinary cut never flashes it dimmed.
+    var previewBackgroundShownRefusal: String? {
+        if let shown = sceneEditLockShown { return shown }
+        guard sceneEditTargetId != nil else {
+            return !previewSceneId.isEmpty && previewSceneId == programSceneId
+                ? Self.cueOnProgramRefusal : Self.noPreviewSceneMessage
+        }
+        return nil
+    }
+
+    /// What the Cue in Preview button SHOWS: `cueRefusalReason` with the busy term replaced by the shown lock.
+    var cueShownRefusal: String? {
+        guard let reason = cueRefusalReason else { return nil }
+        return reason == takeBusyRefusal ? sceneEditLockShown : reason
+    }
+
+    /// The picker's click: re-checked here, never trusted from when the menu was drawn. A refusal changes nothing
+    /// and is said on the Studio status line. Returns the refusal, nil when the background was set.
+    @discardableResult
+    func setPreviewBackground(assetId: String) -> String? {
+        if let refusal = previewBackgroundRefusal {
+            studioCommandStatus = refusal
+            if refusal == sceneEditLock { noteSceneLockSentence(refusal) }
+            return refusal
+        }
+        guard let target = previewBackgroundSceneId else { return nil }
+        setSceneBackground(sceneId: target, assetId: assetId)
+        return nil
+    }
+
     /// Why Cue would refuse right now, or nil when it would add the layer.
     /// Status strings are Windows' unless marked Mac.
     var cueRefusalReason: String? {
@@ -5438,11 +7631,13 @@ final class AppModel: ObservableObject {
         guard !Self.isSoloScene(previewSceneId), scenes.contains(where: { $0.id == previewSceneId }) else {
             return "Cue in Preview needs an operator scene in Preview."            // Mac
         }
-        let fileExtension = (asset.filePath as NSString).pathExtension.lowercased()
-        if MediaBin.audioExtensions.contains(fileExtension) {
-            // Mac: the decoder has no picture for an audio-only file, so the layer
-            // would sit on Program with no frame (audio-only assets on air are N3).
-            return "\(asset.name) is audio only; audio-only assets cannot be cued on Mac yet."
+        // #1335 (Mac): the cue would seed and append to the on-air scene (Preview == Program, e.g. after a scene
+        // removal) or edit a scene under a running Take. Windows edits a draft of the live scene instead; the Mac
+        // has no draft, so it refuses.
+        switch cueProgramRefusal(editing: previewSceneId) {
+        case .takeBusy(let sentence): return sentence
+        case .onProgram: return Self.cueOnProgramRefusal
+        case nil: break
         }
         if asset.supportsPlayback {
             guard mediaClipPlaybackAvailable else { return "Clip playback is unavailable in this build" }   // Mac
@@ -5463,21 +7658,26 @@ final class AppModel: ObservableObject {
     func cueSelectedInPreview() -> String {
         if let refusal = cueRefusalReason {
             mediaStatus = refusal
+            if refusal == sceneEditLock { noteSceneLockSentence(refusal) }
             return refusal
         }
-        guard let asset = selectedMediaAsset,
-              let index = scenes.firstIndex(where: { $0.id == previewSceneId }) else { return mediaStatus }
+        guard let asset = selectedMediaAsset, sceneExists(previewSceneId) else { return mediaStatus }
         let sceneId = previewSceneId
         if isTilesScene(sceneId) {   // the wall owns the scene (D5): no layer is added
             mediaStatus = Self.tilesLayersRefusal
             return mediaStatus
         }
         ensureLayers(for: sceneId)
-        var free = 0
-        while scenes[index].layers.contains(where: { $0.id == "\(sceneId)-layer-\(free)" }) { free += 1 }
-        scenes[index].layers.append(SceneLayer(
-            id: "\(sceneId)-layer-\(free)", slotId: nil, x: 0, y: 0, width: 1, height: 1,
-            fitMode: "fill", opacity: 1, mediaAssetId: asset.id))
+        let ran = editScene(sceneId) { scene in
+            var free = 0
+            while scene.layers.contains(where: { $0.id == "\(sceneId)-layer-\(free)" }) { free += 1 }
+            var cued = SceneLayer(
+                id: "\(sceneId)-layer-\(free)", slotId: nil, x: 0, y: 0, width: 1, height: 1,
+                fitMode: "fill", opacity: 1, mediaAssetId: asset.id)
+            cued.workspaceAuthored = true   // an operator-placed media layer
+            scene.layers.append(cued)
+        }
+        guard ran else { return mediaStatus }
         syncScenes()
         mediaStatus = asset.isStillImage
             ? "\(asset.name) cued in Preview; Take to show it on Program"
@@ -5506,6 +7706,8 @@ final class AppModel: ObservableObject {
         if let states = (snapshot["profile"] as? JSONObject)?["capabilityStates"] as? JSONObject {
             let available = (states["media-clip-playback"] as? JSONObject)?["state"] as? String == "available"
             if available != mediaClipPlaybackAvailable { mediaClipPlaybackAvailable = available }
+            let gpuDirect = (states["gpu-direct-stream-encode"] as? JSONObject)?["state"] as? String == "available"
+            if coreHasGpuDirectStreamEncode != gpuDirect { coreHasGpuDirectStreamEncode = gpuDirect }
         }
         if let playback = MediaPlaybackReadModel.parse(snapshot), playback != mediaPlayback { mediaPlayback = playback }
         // The core's rows own the selected flag while the clip is on Program.
@@ -5951,12 +8153,21 @@ final class AppModel: ObservableObject {
     /// NSApplicationDelegate.applicationShouldTerminate. Idle quits at once;
     /// live outputs defer the quit behind the in-app confirmation.
     func handleQuitRequest() -> NSApplication.TerminateReply {
-        sourceGrades.flush()
+        let gradesSaved = sourceGrades.flush()
         // The 5 s autosave would lose anything changed just before quit (a
         // mastering slider, an A/B pick): write the operator's prefs now.
         persistPrefsNow()
         switch quitGate.request(quitOutputs) {
         case .quitNow:
+            // A save that failed (disk full) is lost on quit: ask, but only here, where the
+            // app would really quit now — after the quit gate (live outputs are protected by
+            // their own prompt first) and never while a quit is finishing (that path answers
+            // .ignore above). A restore's suspended writes are deliberate and never asked about.
+            let prefsUnsaved = prefsRestored && currentPrefs() != lastSavedPrefs
+            if (prefsUnsaved || !gradesSaved) && !SafeJSONFile.writesSuspended && !quitFinishing
+                && !confirmQuitWithUnsavedChanges() {
+                return .terminateCancel
+            }
             // Two things may hold an idle quit, and they run side by side; the reply comes once,
             // when both are done:
             // - in a meeting (or with a connected social review), the Comms release-all
@@ -6040,8 +8251,8 @@ final class AppModel: ObservableObject {
                     // A missing or exited core can write nothing more: terminal
                     // (Windows treats core exit as the end of the wait).
                     if self.quitCoreGone { return true }
-                    // Poll a snapshot directly. The 0.5 s syncTimer is default-mode
-                    // only and does not fire while AppKit holds a .terminateLater.
+                    // Quit owns its snapshot polls so each one uses the remaining
+                    // stop budget and measures progress after the Stop acknowledgment.
                     do {
                         let response = try await self.quitRequest(
                             ["type": "media-core-sync", "elapsedMs": self.elapsedMs(),
@@ -6113,10 +8324,14 @@ final class AppModel: ObservableObject {
     }
 
     /// Test seam: feed a snapshot through the real read path.
-    func applySnapshotForTesting(_ snapshot: JSONObject) { applySnapshot(snapshot) }
+    func applySnapshotForTesting(_ snapshot: JSONObject, requestSeq: Int? = nil) {
+        applySnapshot(snapshot, requestSeq: requestSeq)
+    }
     func handleEventForTesting(_ event: JSONObject) { handleEvent(event) }
     /// Test seam: feed a zoom-snapshot through the real read path.
     func applyZoomForTesting(_ snapshot: JSONObject) { applyZoom(snapshot) }
+    /// Test seam: the command batch a scene sync sends (no transition).
+    func sceneSyncCommandsForTests() -> [JSONObject] { sceneSyncBatch() }
 
     /// Replies to a deferred idle quit exactly once, when the Comms release-all (if any) has
     /// finished AND session-end (if any) has finished or hit its 2 s cap.
@@ -6192,14 +8407,6 @@ final class AppModel: ObservableObject {
             version: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "dev",
             machineClass: machineClass, transport: transport, now: now,
             secretLiterals: { [weak self] in self?.liveSecretLiterals() ?? [] })
-    }
-
-    /// The ONE list of live secret values the shell holds, scrubbed by identity from every export
-    /// that leaves the machine (support bundle, crash report), so the two can never drift: the
-    /// stream key, SRT passphrase and meeting passcode, plus the stored social credentials
-    /// (YouTube API key, Twitch access and refresh tokens).
-    func liveSecretLiterals() -> [String] {
-        ([streamKey, srtPassphrase, joinPasscode] + SocialRedaction.secretLiterals()).filter { !$0.isEmpty }
     }
 
     private func replyToQuit(_ shouldTerminate: Bool) {
@@ -6316,6 +8523,7 @@ final class AppModel: ObservableObject {
 
     func setMonitor(enabled: Bool, volume: Double) {
         guard bridge != nil || quitRequestForTesting != nil else { return }
+        defer { refreshAudition() }
         monitorEnabled = enabled
         monitorVolume = volume
         let device = monitorDeviceTarget()
@@ -6489,6 +8697,45 @@ final class AppModel: ObservableObject {
         sourcesStatus = "\(name) is offline."
     }
 
+    /// AUD-22 lip sync. The seam replaces the wire in the harness.
+    /// Set by the strip's "Lip Sync…" menu item (C18) and by the rack button.
+    @Published var guestLipSyncPopoverOpen = false
+    var guestAvSyncSendForTesting: ((String, Int) async throws -> GuestAvSyncAck)?
+
+    /// Snapshot polls issued up to the last core generation; a snapshot whose
+    /// request left before it came from the OLD core and must not set the new
+    /// core's revision baseline.
+    private var guestSyncSeqFloor = 0
+
+    lazy var guestAvSync: GuestAvSyncController = makeGuestAvSync()
+
+    private func makeGuestAvSync() -> GuestAvSyncController {
+        let controller = GuestAvSyncController(
+        send: { [unowned self] id, ms in try await self.sendGuestAvSync(id, ms) },
+        selectedId: { [unowned self] in self.effectiveAudioStrip?.id },
+        perGuestIso: { [unowned self] in self.zoomAudioMode == .perGuestIso },
+        zoomLive: { [unowned self] in Self.isInMeeting(self.meetingState) },
+        isZoomGuest: { [unowned self] in
+            AudioConsolePolicy.isZoomParticipantChannel($0) && self.zoomAudioSourceIds.contains($0)
+        })
+        // An ineligible guest closes the popover so it cannot reopen by itself.
+        controller.onRefresh = { [unowned self, unowned controller] in
+            if !controller.canAdjust, self.guestLipSyncPopoverOpen { self.guestLipSyncPopoverOpen = false }
+        }
+        return controller
+    }
+
+    private func sendGuestAvSync(_ id: String, _ ms: Int) async throws -> GuestAvSyncAck {
+        if let seam = guestAvSyncSendForTesting { return try await seam(id, ms) }
+        let response = try await captureRequest(
+            CoreCommands.setZoomGuestAvSyncOffset(participantId: id, offsetMs: ms))
+        guard let ack = GuestAvSyncAck.decode(response) else {
+            throw NSError(domain: "GuestAvSync", code: 1,
+                          userInfo: [NSLocalizedDescriptionKey: "the core's reply had no setting"])
+        }
+        return ack
+    }
+
     /// The capture connect/disconnect path through its harness seam.
     /// Z2's door to the same capture request path (CaptureAudioSync.swift).
     func captureRequestForSync(_ body: JSONObject) async throws -> JSONObject { try await captureRequest(body) }
@@ -6526,17 +8773,42 @@ final class AppModel: ObservableObject {
 
     // ── support bundle input (Diagnostics.swift owns the writing) ────────────
 
+    func liveSecretLiterals() -> [String] {
+        let destinations = [(config: streamDestinations, secrets: streamSecrets)] + streamedDestinations
+        return SupportBundleSecrets.literals(SupportBundleSecrets.Held(
+            destinations: destinations, joinPasscode: joinPasscode,
+            meetingTargets: [joinMeetingId] + recentMeetings))
+    }
+
     // Gathers the shell side of a support bundle ON THE MAIN ACTOR and hands it
     // over as plain Data + value types, so the export can run off-main without
     // dragging live model state across the hop.
     //
     // SECRETS: the stream key and the meeting passcode are DELIBERATELY not put
-    // in the payload — only their presence is. They are still passed as
-    // `knownSecretLiterals` so the writer can scrub them out of the LOG TAILS
+    // in the payload — only their presence is. Every held secret
+    // (SupportBundleSecrets) is still passed as `knownSecretLiterals` so the writer can scrub them out of the LOG TAILS
     // by identity and then verify no copy survived anywhere in the bundle.
+    /// OPS-46: the summary lines. Counts and ids only (TriageSummary.swift).
+    func triageLines() -> [String] {
+        let runtimeStatus: String
+        switch status {
+        case .connected: runtimeStatus = "running"
+        case .launching, .exited: runtimeStatus = "recovering"
+        case .failed: runtimeStatus = "stopped"
+        }
+        let facts = TriageShellFacts(runtimeLabel: "Native media core", runtimeStatus: runtimeStatus,
+                                     coreRestarts: coreExitCount,
+                                     pendingCrashReports: 0,   // the crash-offer lane supplies this
+                                     system: systemSample,
+                                     latestCrashExit: lastCoreExit?.code, latestCrashAt: lastCoreExit?.at)
+        return TriageSummary.lines(snapshot: Snap(lastSnapshot), shell: facts)
+    }
+
     func supportBundleInput() -> SupportBundleInput {
         let paths = ShellPaths.resolve()
         let shellState: JSONObject = [
+            "shellBuild": ShellBuildPolicy.label(ShellBuildPolicy.policy),
+            "coreBuild": ShellBuildPolicy.label(ShellBuildPolicy.corePolicy(snapshot: lastSnapshot)),
             "bridgeStatus": {
                 switch status {
                 case .connected(let renderer): return "connected:\(renderer)"
@@ -6628,7 +8900,10 @@ final class AppModel: ObservableObject {
             (try? JSONSerialization.data(withJSONObject: lastZoomSnapshot)) ?? Data()
         input.shellStateJson = (try? JSONSerialization.data(withJSONObject: shellState)) ?? Data()
         input.warnings = warnings
+        input.triageLines = triageLines()
         input.knownSecretLiterals = liveSecretLiterals()
+        // The floor: do not add to it, reorder it or trim it (Redactor.scrub).
+        input.floorSecretLiterals = ([streamKey, joinPasscode] + SocialRedaction.secretLiterals()).filter { !$0.isEmpty }
         return input
     }
 }
@@ -6639,17 +8914,30 @@ final class AppModel: ObservableObject {
 /// The Comms tab is hidden until the live co-host acceptance passes (owner
 /// decision 2; plan Task 11). Until then COREVIDEO_SHELL_COMMS=1 shows it.
 enum CommsGate {
-    static var enabled: Bool { ProcessInfo.processInfo.environment["COREVIDEO_SHELL_COMMS"] == "1" }
+    static var enabled: Bool { ShellEnvironment.current["COREVIDEO_SHELL_COMMS"] == "1" }
 }
 
 enum CoreLaunchEnvironment {
+    /// The variables the shell itself sets for the core (helper locations and launch settings). In a
+    /// shipped build each comes from the bundle or the shell, never from an inherited value
+    /// (ShippedHelpers.swift); in a developer build an inherited value still wins where it always did.
+    static let shellSetVariables: Set<String> = [
+        "COREVIDEO_ZOOM_ENGINE_PATH", "COREVIDEO_PLUGIN_HOST_PATH", "COREVIDEO_CHILD_GUARD_PATH",
+        "COREVIDEO_FFMPEG_BIN_DIR", "COREVIDEO_VST3_SCAN_PATH", "COREVIDEO_GRAPHICS_FONTS_DIR",
+        "COREVIDEO_GRAPHICS_PACKS_DIR", "COREVIDEO_ZOOM_PUBLIC_APP_KEY", "COREVIDEO_ZOOM_JOIN_WAIT_MS",
+    ]
+
     static func extras(paths: ShellPaths.Paths, processEnvironment: [String: String],
-                       zoomPublicAppKey: String?) -> [String: String] {
+                       zoomPublicAppKey: String?, home: String = NSHomeDirectory(),
+                       isRelease: Bool = RepositoryHarness.isReleaseBuild) -> [String: String] {
         var env: [String: String] = [:]
-        // A pre-set engine path wins (Windows run-studio.ps1 rule): it is how a
-        // developer points the shell at the fake engine on a machine that also
-        // has a real engine build.
-        if let preset = processEnvironment["COREVIDEO_ZOOM_ENGINE_PATH"], !preset.isEmpty {
+        // Developer builds: a pre-set engine path wins (Windows run-studio.ps1 rule): it is how a
+        // developer points the shell at the fake engine on a machine that also has a real engine
+        // build. A shipped build names ONLY its own engine, and names it even when it is missing,
+        // so the core fails to start a missing engine instead of searching for one.
+        if isRelease {
+            if let resources = paths.bundleResources { env["COREVIDEO_ZOOM_ENGINE_PATH"] = ShellPaths.Helper.zoomEngine.path(in: resources) }
+        } else if let preset = processEnvironment["COREVIDEO_ZOOM_ENGINE_PATH"], !preset.isEmpty {
             env["COREVIDEO_ZOOM_ENGINE_PATH"] = preset
         } else if let enginePath = paths.engineBinaryPath {
             env["COREVIDEO_ZOOM_ENGINE_PATH"] = enginePath
@@ -6670,34 +8958,47 @@ enum CoreLaunchEnvironment {
         // permanently "absent". Likewise `scanRoots` (plugin-host.cpp) reads the
         // Windows COMMONPROGRAMFILES vars plus this single override, so a macOS
         // scan walks nothing unless we name a root. See VstInserts.swift.
-        if let hostPath = paths.pluginHostPath {
-            env["COREVIDEO_PLUGIN_HOST_PATH"] = hostPath
-        }
-        if processEnvironment["COREVIDEO_VST3_SCAN_PATH"] == nil {
-            env["COREVIDEO_VST3_SCAN_PATH"] = VstScanRoots.effectiveRoot
+        if isRelease {
+            if let resources = paths.bundleResources { env["COREVIDEO_PLUGIN_HOST_PATH"] = ShellPaths.Helper.pluginHost.path(in: resources) }
+            env["COREVIDEO_VST3_SCAN_PATH"] = VstScanRoots.effectiveRoot(environment: processEnvironment, home: home, isRelease: true)
+        } else {
+            if let hostPath = paths.pluginHostPath {
+                env["COREVIDEO_PLUGIN_HOST_PATH"] = hostPath
+            }
+            if processEnvironment["COREVIDEO_VST3_SCAN_PATH"] == nil {
+                env["COREVIDEO_VST3_SCAN_PATH"] = VstScanRoots.effectiveRoot(environment: processEnvironment, home: home, isRelease: false)
+            }
         }
         // Graphics fonts (Metal graphics backend G2). On a pkg install the core
         // runs from /Library/Application Support/CoreVideo Pro/ (CoreLocation),
         // where make-macos-pkg.sh stages ONLY the binary, so the core's own
         // lookup (GraphicsFonts/ beside the executable) finds nothing and Segoe
         // UI graphics would fail strict. Name the app's folder explicitly.
-        if let override = processEnvironment["COREVIDEO_GRAPHICS_FONTS_DIR"], !override.isEmpty {
+        // A shipped build ignores the inherited overrides (the bundle's folders only).
+        if !isRelease, let override = processEnvironment["COREVIDEO_GRAPHICS_FONTS_DIR"], !override.isEmpty {
             env["COREVIDEO_GRAPHICS_FONTS_DIR"] = override
         } else if let fonts = paths.graphicsFontsDirectory {
             env["COREVIDEO_GRAPHICS_FONTS_DIR"] = fonts
         }
+        // Graphics style packs (pack fonts, templates): same installed-layout rule.
+        if !isRelease, let override = processEnvironment["COREVIDEO_GRAPHICS_PACKS_DIR"], !override.isEmpty {
+            env["COREVIDEO_GRAPHICS_PACKS_DIR"] = override
+        } else if let packs = paths.graphicsPacksDirectory {
+            env["COREVIDEO_GRAPHICS_PACKS_DIR"] = packs
+        }
         // Streaming helpers (mac streaming Phase 2): the same pkg layout means
         // nothing sits beside the core, so name the bundle's corevideo-child-guard
-        // and the directory of its LGPL ffmpeg (an operator's own
-        // COREVIDEO_FFMPEG_BIN_DIR wins). Without these the core ran Homebrew's
-        // GPL ffmpeg, or none, and ran it unguarded.
-        env.merge(ShellPaths.streamingEnvironment(paths, inherited: processEnvironment)) { $1 }
+        // and the directory of its LGPL ffmpeg (in a developer build an
+        // operator's own COREVIDEO_FFMPEG_BIN_DIR wins). Without these the core ran
+        // Homebrew's GPL ffmpeg, or none, and ran it unguarded.
+        env.merge(ShellPaths.streamingEnvironment(paths, inherited: processEnvironment, isRelease: isRelease)) { $1 }
         return env
     }
 }
 
-// Locates the core + engine relative to the app bundle (Resources) or the
-// repo build tree (dev runs from run-mac-shell.sh).
+// Locates the core + engine relative to the app bundle (Resources) or, in a
+// developer build only, the repo build tree (dev runs from run-mac-shell.sh).
+// The pure decision is ShellPaths.helperLocations (ShippedHelpers.swift).
 enum ShellPaths {
     struct Paths {
         var corePath: String?
@@ -6707,6 +9008,9 @@ enum ShellPaths {
         /// looks beside its own executable, which the pkg-installed copy in
         /// /Library has not got, so the launch names this folder explicitly.
         var graphicsFontsDirectory: String?
+        /// The app's built-in graphics style packs (packs/<id>/, graphics styles
+        /// 6.2): the same pkg layout rule as the fonts, so the launch names it.
+        var graphicsPacksDirectory: String?
         /// corevideo-child-guard and the directory holding the bundled ffmpeg,
         /// in the app's Resources (mac streaming Phase 2). The pkg runs the core
         /// from /Library/Application Support, where neither sits beside it.
@@ -6715,6 +9019,9 @@ enum ShellPaths {
         /// True when corePath is the pkg-installed copy the camera extension can
         /// verify (CoreLocation); false means the camera refuses this core's frames.
         var coreCameraEligible = false
+        /// The app's Contents/Resources the helpers were resolved in. A shipped
+        /// build pins every helper variable inside it, present or not.
+        var bundleResources: String?
     }
 
     private static let launchLock = NSLock()
@@ -6723,13 +9030,7 @@ enum ShellPaths {
     /// For the core LAUNCH only: decides which core copy runs (reads both
     /// binaries once, CoreLocation) and remembers the decision.
     static func resolveForLaunch() -> Paths {
-        let bundleResources = Bundle.main.resourcePath ?? ""
-        let candidates = [
-            bundleResources + "/corevideo-native",
-            repoRoot() + "/native/build-metal/corevideo-native",
-        ]
-        let core = CoreLocation.resolve(
-            bundledCore: candidates.first { FileManager.default.isExecutableFile(atPath: $0) })
+        let core = CoreLocation.resolve(bundledCore: helperLocations().corePath)
         launchLock.lock(); launchedCore = core; launchLock.unlock()
         return resolve()
     }
@@ -6738,47 +9039,27 @@ enum ShellPaths {
     /// the last launch chose, so it names the binary actually running and never
     /// re-reads it. Before any launch it decides fresh without remembering.
     static func resolve() -> Paths {
-        var paths = Paths()
-        let bundleResources = Bundle.main.resourcePath ?? ""
+        var paths = helperLocations()
         launchLock.lock(); let remembered = launchedCore; launchLock.unlock()
-        let core = remembered ?? CoreLocation.resolve(bundledCore: [
-            bundleResources + "/corevideo-native",
-            repoRoot() + "/native/build-metal/corevideo-native",
-        ].first { FileManager.default.isExecutableFile(atPath: $0) })
+        // CoreLocation runs the pkg-installed copy only while it is byte-identical
+        // to the bundled core (the camera can verify only that copy), else the bundle's.
+        let core = remembered ?? CoreLocation.resolve(bundledCore: paths.corePath)
         paths.corePath = core.path
         paths.coreCameraEligible = core.cameraEligible
-        let engineCandidates = [
-            bundleResources + "/corevideo-zoom-engine.app/Contents/MacOS/corevideo-zoom-engine",
-            repoRoot()
-                + "/native/build-engine/corevideo-zoom-engine.app/Contents/MacOS/corevideo-zoom-engine",
-        ]
-        paths.engineBinaryPath = engineCandidates.first {
-            FileManager.default.isExecutableFile(atPath: $0)
-        }
-        let pluginHostCandidates = [
-            bundleResources + "/corevideo-plugin-host",
-            repoRoot() + "/native/build-metal/corevideo-plugin-host",
-        ]
-        paths.pluginHostPath = pluginHostCandidates.first {
-            FileManager.default.isExecutableFile(atPath: $0)
-        }
-        paths.graphicsFontsDirectory = graphicsFontsDirectory(bundleResources: bundleResources, repoRoot: repoRoot())
-        var helpers = streamingHelpers(resources: bundleResources) {
-            FileManager.default.isExecutableFile(atPath: $0)
-        }
-        if helpers.childGuardPath == nil {
-            // Dev runs: the guard is built beside the dev core.
-            let dev = repoRoot() + "/native/build-metal/corevideo-child-guard"
-            if FileManager.default.isExecutableFile(atPath: dev) { helpers.childGuardPath = dev }
-        }
-        paths.childGuardPath = helpers.childGuardPath
-        paths.bundledFfmpegDirectory = helpers.bundledFfmpegDirectory
         return paths
     }
 
     /// The app's GraphicsFonts folder, else a dev build's (run-mac-shell.sh).
     static func graphicsFontsDirectory(bundleResources: String, repoRoot: String) -> String? {
         [bundleResources + "/GraphicsFonts", repoRoot + "/native/build-metal/GraphicsFonts"].first {
+            var isDirectory: ObjCBool = false
+            return FileManager.default.fileExists(atPath: $0, isDirectory: &isDirectory) && isDirectory.boolValue
+        }
+    }
+
+    /// The app's packs folder, else a dev build's (CMake copies packs/ there).
+    static func graphicsPacksDirectory(bundleResources: String, repoRoot: String) -> String? {
+        [bundleResources + "/packs", repoRoot + "/native/build-metal/packs"].first {
             var isDirectory: ObjCBool = false
             return FileManager.default.fileExists(atPath: $0, isDirectory: &isDirectory) && isDirectory.boolValue
         }
@@ -6795,9 +9076,19 @@ enum ShellPaths {
     }
 
     /// Environment the core needs to use the bundle's guard and ffmpeg wherever
-    /// the core itself runs from. An operator's own COREVIDEO_FFMPEG_BIN_DIR wins.
-    static func streamingEnvironment(_ paths: Paths, inherited: [String: String]) -> [String: String] {
+    /// the core itself runs from. Developer builds: an operator's own
+    /// COREVIDEO_FFMPEG_BIN_DIR wins. A shipped build names the bundle's guard and
+    /// ffmpeg directory even when they are missing, so the core never takes an
+    /// inherited value or looks beside itself for a guard.
+    static func streamingEnvironment(_ paths: Paths, inherited: [String: String],
+                                     isRelease: Bool = RepositoryHarness.isReleaseBuild) -> [String: String] {
         var env: [String: String] = [:]
+        if isRelease {
+            guard let resources = paths.bundleResources else { return env }
+            env["COREVIDEO_CHILD_GUARD_PATH"] = Helper.childGuard.path(in: resources)
+            env["COREVIDEO_FFMPEG_BIN_DIR"] = resources
+            return env
+        }
         if let guardPath = paths.childGuardPath { env["COREVIDEO_CHILD_GUARD_PATH"] = guardPath }
         if let directory = paths.bundledFfmpegDirectory, inherited["COREVIDEO_FFMPEG_BIN_DIR"] == nil {
             env["COREVIDEO_FFMPEG_BIN_DIR"] = directory
@@ -6805,49 +9096,11 @@ enum ShellPaths {
         return env
     }
 
+    /// Developer builds only: a shipped build never calls this (helperLocations).
     static func repoRoot() -> String {
-        if let override = ProcessInfo.processInfo.environment["COREVIDEO_REPO_ROOT"] {
+        if let override = ShellEnvironment.current["COREVIDEO_REPO_ROOT"] {
             return override
         }
         return NSHomeDirectory() + "/Developer/CoreVideoPro"
-    }
-}
-
-
-// Core stderr mirror (~/Library/Logs/CoreVideoPro-core.log), size-capped by
-// truncation on launch. Serial queue keeps line writes ordered off-main.
-enum CoreLog {
-    static let path = NSHomeDirectory() + "/Library/Logs/CoreVideoPro-core.log"
-    private static let queue = DispatchQueue(label: "us.iamfatness.corevideopro.corelog")
-    private static let handle: FileHandle? = {
-        FileManager.default.createFile(atPath: path, contents: nil)
-        return FileHandle(forWritingAtPath: path)
-    }()
-
-    static func write(_ line: String) {
-        queue.async {
-            handle?.write(Data((line + "\n").utf8))
-        }
-    }
-}
-
-// Always-on file log (~/Library/Logs/CoreVideoPro-shell.log): LaunchServices
-// launches have no attached stdout, which made GUI sessions undiagnosable.
-enum ShellLog {
-    static let path = NSHomeDirectory() + "/Library/Logs/CoreVideoPro-shell.log"
-
-    static func write(_ message: String) {
-        let line = "\(Date()) \(message)\n"
-        print("shell: \(message)")
-        // The in-binary harness must never touch the operator's real log.
-        // Cached harness predicate (tests AND selfcheck), not an env read per line.
-        if ShellHarness.isActive { return }
-        if let handle = FileHandle(forWritingAtPath: path) {
-            handle.seekToEndOfFile()
-            handle.write(Data(line.utf8))
-            try? handle.close()
-        } else {
-            try? line.write(toFile: path, atomically: true, encoding: .utf8)
-        }
     }
 }

@@ -210,13 +210,25 @@ class D3DVideoFramePool {
 };
 
 // Lease lifetime includes every submitted GPU read, not merely the CPU draw
-// call. Exhaustion refuses GPU images for this pass; existing CPU data remains
-// the explicit fallback. Queries are preallocated before production starts.
+// call. Exhaustion (no free completion query) refuses GPU images for this pass;
+// existing CPU data remains the explicit fallback. Queries are preallocated
+// before production starts.
+//
+// A pass holds every image it reads: each video source and each graphics or
+// name-line raster. The list is lease bookkeeping, not a shader binding table
+// (every draw binds its own view), so it has NO count limit: a count limit
+// silently dropped the top graphics from Program once video + graphics in a
+// pass passed it (P4 review: 16 GPU tiles + 17 graphics = 33 > the old 32).
+// The plan's own bounds (Show Inputs, Tiles members, kMaxGraphicsInstances
+// instances, name lines) bound the count; kReadLeasesReserved covers that worst
+// pass without a render-thread allocation, and a larger pass grows once.
 class D3DVideoReadLeases {
  public:
+  // 16 Show Inputs + 64 Tiles members + 64 name lines + 32 graphics + headroom.
+  static constexpr size_t kReadLeasesReserved = 256;
   explicit D3DVideoReadLeases(ID3D11Device* device, ID3D11DeviceContext* context) : context_(context) {
     D3D11_QUERY_DESC desc{D3D11_QUERY_EVENT, 0};
-    for (auto& slot : slots_) { device->CreateQuery(&desc, &slot.query); slot.images.reserve(32); }
+    for (auto& slot : slots_) { device->CreateQuery(&desc, &slot.query); slot.images.reserve(kReadLeasesReserved); }
   }
   ~D3DVideoReadLeases() {
     finish(); context_->Flush();
@@ -241,7 +253,6 @@ class D3DVideoReadLeases {
     if (active_ < 0) return false;
     auto& images = slots_[active_].images;
     for (const auto& held : images) if (held == image) return true;
-    if (images.size() == 32) return false;
     images.push_back(std::move(image));
     return true;
   }

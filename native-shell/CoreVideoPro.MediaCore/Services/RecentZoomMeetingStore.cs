@@ -39,13 +39,7 @@ public sealed class FileRecentZoomMeetingStore : IRecentZoomMeetingStore
         _filePath = filePath;
     }
 
-    public static string DefaultStorePath()
-    {
-        var root = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "CoreVideoPro");
-        return Path.Combine(root, "recent-meetings.json");
-    }
+    public static string DefaultStorePath() => CoreVideoAppData.PathOf("recent-meetings.json");
 
     public async Task<IReadOnlyList<RecentZoomMeeting>> LoadAsync(CancellationToken cancellationToken = default)
     {

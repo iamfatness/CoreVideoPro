@@ -40,6 +40,8 @@
 #include <utility>
 #include <vector>
 
+#include "modules/HlsTlsPolicy.h"
+
 #if !defined(_WIN32)
 #include "modules/PosixExecutableLocator.h"
 #include "modules/PosixChildProcess.h"
@@ -277,6 +279,16 @@ bool hasRtmpHostAndPath(const std::string& url) {
 // missing file leaves rtmps on ffmpeg's default and is visible in the args log).
 constexpr const char* kSystemTlsCaBundle = "/etc/ssl/cert.pem";
 #endif
+
+// The CA bundle an rtmps:// or https HLS upload verifies against: macOS's roots
+// when present. Windows: none, so nothing here changes a Windows argument
+// string, and an https HLS sender there reports "unverified".
+std::string systemTlsCaBundle() {
+#if !defined(_WIN32)
+  if (std::filesystem::exists(kSystemTlsCaBundle)) return kSystemTlsCaBundle;
+#endif
+  return {};
+}
 
 std::string validateRtmpSettings(const OutputDestinationSettings& settings) {
   const std::string protocol = lowercaseAscii(settings.protocol);
@@ -735,6 +747,7 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
     if (!wantsRtmp) {
       stopFfmpegProcess();
       videoFramePacer_.reset();
+      programCadence_.reset();
       // THE ONE UNFLOORED ROUTE, AND THE INVARIANT IT RESTS ON (round 2, item 4).
       // Stream off drops the streak AND the floor, which is right: switching a
       // destination off and on again is the operator re-arming it. It is safe
@@ -813,7 +826,8 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
     const bool ffmpegBinDirectoryChanged = configuredFfmpegBinDirectory_ != settings->ffmpegBinDirectory;
     const std::string requestedEndpoint = protocol_.isSrt
                                               ? buildSrtUrl(srtEndpointConfigFrom(*settings)).url
-                                              : protocol_.isHls ? settings->url : buildRtmpEndpoint(*settings);
+                                              : protocol_.isHls ? normalizeHlsPlaylistUrl(settings->url)
+                                                                : buildRtmpEndpoint(*settings);
     // THE ONE RE-EVALUATION TRIGGER for a latched configuration refusal. This
     // block re-applies desired state on EVERY tick (the repeating sync channel),
     // so the latch is cleared only when an input the verdict actually depends on
@@ -965,7 +979,24 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
     // 4K input pipe (the 2026-07-14 live freeze reproduced at 42 frames/0.84 s).
     activeStage_.store("audio-enqueue", std::memory_order_relaxed);
     writeAudioToFfmpeg();
-    if (!videoFramePacer_.shouldWrite(elapsedMs, configuredFps_)) {
+    // When the encoder stamps the Program tick (GPU-direct on the Program
+    // clock), the tick grid picks the pictures - below the Program rate one per
+    // destination period, at it every new tick. Otherwise (the raw path, a
+    // frame with no Program tick, an encoder timed by the destination fps) the
+    // wall pacer. See chooseStreamVideoPacing.
+    const int tickRate = streamTickRate();
+    const bool useTickGrid =
+        chooseStreamVideoPacing(useGpuDirect_, tickRate, configuredFps_, frame->programTick > 0) ==
+        StreamVideoPacing::ProgramTicks;
+    const bool due = useTickGrid
+        ? programCadence_.shouldEncode(programClockTick(*frame), tickRate, configuredFps_)
+        : videoFramePacer_.shouldWrite(elapsedMs, configuredFps_);
+    if (!due) {
+      // Count wall-pacer refusals only: a new picture the wall pacer turned
+      // away. The tick grid's refusals are a repeated tick (no new picture) or
+      // the intended one-per-period decimation below the Program rate, so they
+      // are not lost pictures.
+      if (!useTickGrid) ++sender_.framesPacerRejected;
       sender_.status = hasWrittenVideo_ ? "live" : "starting";
       sender_.warning.clear();
       sender_.runtimeDetail = runtimeDetail_;
@@ -982,7 +1013,7 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
     // Buffered frames carry their exact delivery deadline; record where the
     // delivery grid sits relative to frame numbers (#538 slot clock).
     if (frame->deliverySequence > 0)
-      slotClock_.observe(frame->frameNumber, frame->timelineTimestamp100ns, (std::max)(1, configuredFps_));
+      slotClock_.observe(frame->frameNumber, frame->timelineTimestamp100ns, streamTickRate());
     const bool videoWriteOk =
         useGpuDirect_ ? submitFrameToGpuEncoder(*frame) : writeFrameToFfmpeg(*frame);
     if (!videoWriteOk) {
@@ -1008,7 +1039,6 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
       } else if (sender_.lastResultCode != "ffmpeg-exited") {
         sender_.lastResultCode = "ffmpeg-write-failed";
       }
-      const auto proofStatus = sender_.lastResultCode;
       // #597: climb the ladder. This is the site the incident hammered — a
       // queue overflow, a 1 s wait, a rebuild, one accepted frame, and round
       // again at 2.5–3.5 s. The streak now survives that one frame.
@@ -1024,10 +1054,22 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
       stopFfmpegProcess();
       // Carry FFmpeg's own reason. Without it this sentence is undiagnosable and
       // reads to an operator as a credential problem (2026-09-12).
-      const auto detailedFailure = describeFfmpegSenderFailure(genericFailure, ffmpegStderrTail());
+      const auto stderrTail = ffmpegStderrTail();
+      const auto detailedFailure = describeFfmpegSenderFailure(genericFailure, stderrTail);
       sender_.warning = detailedFailure;
+      // A refused https certificate (security review item 1): its own code and
+      // a plain sentence; ffmpeg's raw (redacted) words go to the log only. The
+      // code is NOT terminal, so this rides the same retry ladder as above.
+      if (protocol_.isHls && hlsTlsVerification_ != HlsTlsVerification::NotApplicable) {
+        const auto tlsFailure = classifyHlsTlsFailure(stderrTail);
+        if (tlsFailure != HlsTlsFailure::None) {
+          ::corevideo::core::nativeLogf("[hls] certificate refused: %s\n", detailedFailure.c_str());
+          sender_.lastResultCode = kHlsTlsVerificationFailedCode;
+          sender_.warning = hlsTlsFailureSentence(tlsFailure);
+        }
+      }
       sender_.lastError = sender_.warning;
-      appendSendProof(frame, proofStatus);
+      appendSendProof(frame, sender_.lastResultCode);
       return snapshot();
     }
 
@@ -1106,6 +1148,7 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
     sender_.lastResultCode = "recovered";
     sender_.lastError.clear();
     sender_.framesSent = sender_.audioFramesSent = 0;
+    sender_.framesPacerRejected = 0;
     sender_.bytesSent = sender_.audioBytesSent = 0;
     stdinBytesWritten_.store(0, std::memory_order_relaxed);
     return snapshot();
@@ -1560,11 +1603,11 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
     config.h264Profile = compatibility.videoCodec == "h264" ? configuredH264Profile_ : "auto";
     config.bFrames = configuredBFrames_;
     config.endpoint = configuredEndpoint_;
-#if !defined(_WIN32)
     // The bundled ffmpeg's static OpenSSL has no default trust store, so an
     // rtmps:// stream would accept any certificate. macOS ships its roots here.
-    if (std::filesystem::exists(kSystemTlsCaBundle)) config.tlsCaFile = kSystemTlsCaBundle;
-#endif
+    config.tlsCaFile = systemTlsCaBundle();
+    // https HLS: decided once per start in resolveHlsTlsVerification().
+    config.hlsTlsVerify = hlsTlsVerification_ == HlsTlsVerification::Verified;
     if (protocol_.container == "flv") {
       if (const char* tap = std::getenv("COREVIDEO_QA_RTMP_TAP_PATH")) {
         const std::string path(tap);
@@ -1654,7 +1697,54 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
     return false;
   }
 
+  // C15 Task 8: does this start verify an https HLS origin's certificate?
+  // Verified only when the launched ffmpeg's hls muxer lists tls_verify and
+  // ca_file (the pinned macOS patch) and there is a bundle to verify against;
+  // otherwise the stream starts exactly as before and says "unverified". Runs on
+  // the sender's writer thread at start, never per frame. The muxer help is read
+  // ONCE per ffmpeg executable (path + size + mtime), only for an https HLS
+  // sender, and only where a bundle exists (never on Windows).
+  void resolveHlsTlsVerification() {
+    hlsTlsVerification_ = HlsTlsVerification::NotApplicable;
+    sender_.tlsVerification.clear();
+    if (!protocol_.isHls) return;
+    const auto bundle = systemTlsCaBundle();
+    bool muxerForwards = false;
+#if !defined(_WIN32)
+    if (!bundle.empty() && configuredEndpoint_.rfind("https://", 0) == 0 && !ffmpegExecutable_.empty()) {
+      std::string identity = ffmpegExecutable_;
+      std::error_code error;
+      const auto size = std::filesystem::file_size(ffmpegExecutable_, error);
+      const auto mtime = std::filesystem::last_write_time(ffmpegExecutable_, error);
+      identity += "|" + std::to_string(error ? 0ULL : static_cast<unsigned long long>(size)) + "|" +
+                  std::to_string(error ? 0LL : static_cast<long long>(mtime.time_since_epoch().count()));
+      if (identity != hlsMuxerProbedIdentity_) {
+        const auto help = posixFfmpegMuxerHelp(ffmpegExecutable_, "hls");
+        hlsMuxerForwardsTls_ = help && hlsMuxerForwardsTlsOptions(*help);
+        // A failed read is not remembered: the next start asks again.
+        hlsMuxerProbedIdentity_ = help ? identity : std::string();
+        ::corevideo::core::nativeLogf("[hls] muxer tls options %s in %s\n",
+                                     help ? (hlsMuxerForwardsTls_ ? "present" : "absent") : "unreadable",
+                                     ffmpegExecutable_.c_str());
+      }
+      muxerForwards = hlsMuxerForwardsTls_;
+    }
+#endif
+    hlsTlsVerification_ = hlsTlsVerification(configuredEndpoint_, bundle, muxerForwards);
+    // Published only once ffmpeg launched with these arguments (both launch
+    // sites call publishHlsTlsVerification), never for a refused start.
+  }
+
+  void publishHlsTlsVerification() {
+    sender_.tlsVerification = publishedHlsTlsVerification(hlsTlsVerification_, ffmpegRunning_);
+  }
+
   bool startFfmpegProcess(int width, int height, const std::string& videoInputPixelFormat) {
+    // Phase 4 O4e: this start has not decided a path yet. A start refused
+    // before the decision below (FFmpeg missing, a stop still pending, a codec
+    // admission refusal) must not keep showing the PREVIOUS start's path.
+    sender_.encodePath.reset();
+    resolveHlsTlsVerification();
     startRefusedInadmissible_ = false;
     firstBitstreamToFfmpeg_.store(false, std::memory_order_release);
     muxVideoPayloadBytes_.store(0, std::memory_order_relaxed);
@@ -1731,6 +1821,12 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
       ::corevideo::core::nativeLogf("[gpu-encode] path=cpu-fallback reason=%s\n",
                                    gpuEncodePathReason_.c_str());
     }
+    // Phase 4 O4e: publish the path this start TOOK, before admission can
+    // refuse it (a refused start still decided its path, and its reason is the
+    // operator's best clue). A GPU encoder that failed to start has already
+    // cleared useGpuDirect_ and named "encoder-start-failed".
+    sender_.encodePath = OutputSender::EncodePath{
+        useGpuDirect_ ? "gpu-direct" : "cpu-fallback", gpuEncodePathReason_, gpuEncodeSentCodec_};
     {
       StreamStartAdmissionInputs admission;
       admission.requestedCodec = compatibility.requestedVideoCodec;
@@ -1915,6 +2011,7 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
     }
     CloseHandle(processInfo.hThread);
     ffmpegRunning_ = true;
+    publishHlsTlsVerification();
     if (useGpuDirect_) activateGpuVideoMuxInput();
     sender_.runtimeDetail = "ffmpeg:" + ffmpegExecutable_;
     writeLine("{\"type\":\"ffmpeg-process-start\",\"destination\":" + jsonString(protocol_.destination) + ",\"width\":" + std::to_string(width) +
@@ -2047,6 +2144,7 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
       ffmpegPid_ = pid;
     }
     ffmpegRunning_ = true;
+    publishHlsTlsVerification();
     if (useGpuDirect_) activateGpuVideoMuxInput();
     sender_.runtimeDetail = "ffmpeg:" + ffmpegExecutable_;
     writeLine("{\"type\":\"ffmpeg-process-start\",\"destination\":" + jsonString(protocol_.destination) + ",\"width\":" + std::to_string(width) +
@@ -2131,6 +2229,8 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
     cfg.codec = gpuEncodeSentCodec_;
     bitstreamFailure_.reset();
     bitstreamWriterStop_.store(false);
+    // Set before start(): the sink may run before it returns.
+    streamTickRate_.store((std::max)(1, cfg.fps), std::memory_order_release);
     // Every platform (Phase 4 O4c): the encoder callback only ENQUEUES; one
     // writer thread per FFmpeg run drains the queue through the TS envelope.
     // POSIX used to write the pipe from the encoder callback itself, so a
@@ -2146,6 +2246,9 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
       gpuEncoderStartFailed_ = true;
       return false;  // startFfmpegProcess refuses, or logs the cpu-fallback line
     }
+    // One rate for the pictures' PTS, the audio PTS and the frame selection.
+    streamTickRate_.store((std::max)(1, gpuEncoder_->programTickRate(cfg)), std::memory_order_release);
+    programCadence_.reset();
     ::corevideo::core::nativeLogf("[gpu-encode] path=gpu-direct codec=%s %dx%d@%d bitrate=%.1fMbps\n",
                                  cfg.codec.c_str(), width, height, cfg.fps, sender_.bitrateMbps);
     return true;
@@ -2572,7 +2675,7 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
   // shift never decreases, so a stall becomes a video PTS gap. Called on the
   // encoder sink thread with bitstreamQueueMutex_ held.
   void applySlotCorrection(GpuEncodedChunk& chunk) {
-    const int fps = (std::max)(1, configuredFps_);
+    const int fps = streamTickRate();
     const int64_t anchorK = anchorK100ns_.load(std::memory_order_acquire);
     const auto k = slotClock_.kFor(chunk.frameNumber);
     if (anchorK == kNoAnchorK || !k || !chunk.timingValid) return;
@@ -2597,10 +2700,10 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
   }
 
   void enqueueTransportAudio(const ProgramAacPacket& packet) {
-    if (const auto k = anchorK100ns(packet, (std::max)(1, configuredFps_)))
+    if (const auto k = anchorK100ns(packet, streamTickRate()))
       anchorK100ns_.store(*k, std::memory_order_release);
     int64_t pts100ns = 0;
-    if (!programAudioPts100ns(packet, (std::max)(1, configuredFps_), pts100ns)) {
+    if (!programAudioPts100ns(packet, streamTickRate(), pts100ns)) {
       transportAudioUnanchored_.fetch_add(1, std::memory_order_relaxed);
       return;
     }
@@ -2957,6 +3060,7 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
     f.width = frame.encoderSharedTexture.width;
     f.height = frame.encoderSharedTexture.height;
     f.frameNumber = frame.frameNumber;
+    f.programTick = frame.programTick;
     return gpuEncoder_->submit(f);
   }
 
@@ -3446,6 +3550,9 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
   }
 
   FfmpegSenderProtocol protocol_;
+  HlsTlsVerification hlsTlsVerification_ = HlsTlsVerification::NotApplicable;
+  std::string hlsMuxerProbedIdentity_;  // ffmpeg path|size|mtime the help was read from
+  bool hlsMuxerForwardsTls_ = false;
   // Set when the requested codec has no supported hardware encoder here, so the
   // operator is told rather than silently receiving a different codec.
   RuntimeProbe runtimeProbe_;
@@ -3679,6 +3786,11 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
   std::atomic<double> muxVideoFps_{0};
   std::atomic<std::int64_t> muxVideoLastWriteMs_{0};
   RtmpVideoFramePacer videoFramePacer_;
+  ProgramCadenceDecimator programCadence_;  // sync() thread
+  // GpuVideoEncoder::programTickRate of the running encoder: read by sync(), the
+  // encoder sink thread and the audio worker.
+  std::atomic<int> streamTickRate_{60};
+  [[nodiscard]] int streamTickRate() const { return streamTickRate_.load(std::memory_order_acquire); }
   std::atomic<bool> hasWrittenVideo_{false};
   std::ofstream sendProof_;
   mutable std::atomic<const char*> activeStage_{"idle"};

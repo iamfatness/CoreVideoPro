@@ -24,6 +24,8 @@ protocol KeychainBackend: AnyObject {
 /// The login Keychain (generic-password items).
 final class SystemKeychain: KeychainBackend {
     static let shared = SystemKeychain()
+    /// Every SecItem call this process made (an isolated process must make none; the tests read it).
+    nonisolated(unsafe) static var callCount = 0
 
     private func base(_ service: String, _ account: String) -> [String: Any] {
         [kSecClass as String: kSecClassGenericPassword,
@@ -36,12 +38,14 @@ final class SystemKeychain: KeychainBackend {
         query[kSecReturnData as String] = true
         query[kSecMatchLimit as String] = kSecMatchLimitOne
         var result: AnyObject?
+        SystemKeychain.callCount += 1
         guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess else { return nil }
         return result as? Data
     }
 
     func write(_ data: Data, service: String, account: String) -> Bool {
         let query = base(service, account)
+        SystemKeychain.callCount += 1
         let status = SecItemUpdate(query as CFDictionary, [kSecValueData as String: data] as CFDictionary)
         if status == errSecSuccess { return true }
         guard status == errSecItemNotFound else { return false }
@@ -51,6 +55,7 @@ final class SystemKeychain: KeychainBackend {
     }
 
     func delete(service: String, account: String) -> Bool {
+        SystemKeychain.callCount += 1
         let status = SecItemDelete(base(service, account) as CFDictionary)
         return status == errSecSuccess || status == errSecItemNotFound
     }
@@ -87,9 +92,9 @@ final class MemoryKeychain: KeychainBackend {
 }
 
 struct KeychainStore {
-    /// The backend new stores use. Production: the login Keychain. The test
-    /// harness replaces it before any case runs.
-    static var defaultBackend: KeychainBackend = SystemKeychain.shared
+    /// The backend new stores use: the login Keychain for an interactive launch, an in-memory one in
+    /// every isolated (non-interactive) process (IsolatedServices, StateRoot.swift).
+    static var defaultBackend: KeychainBackend = IsolatedServices.keychainBackend(isolated: StateRoot.current.isolated)
 
     let service: String
     let account: String

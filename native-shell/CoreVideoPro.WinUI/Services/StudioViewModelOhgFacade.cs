@@ -1,3 +1,5 @@
+using CoreVideoPro.MediaCore.Models;
+using CoreVideoPro.MediaCore.Services;
 using CoreVideoPro.WinUI.Models;
 using CoreVideoPro.WinUI.ViewModels;
 
@@ -20,7 +22,9 @@ namespace CoreVideoPro.WinUI.Services;
 /// <item><c>Scenes</c> + <c>SelectSceneCommand</c> for cueing preview;</item>
 /// <item><c>SetPreviewRouteSlots</c> (the one method Task 11 added) for the named look routes;</item>
 /// <item><c>TakeCommand.CanExecute</c> + <c>SetTakeTransitionCommand</c> + <c>TakeForControlAsync</c>;</item>
-/// <item><c>CaptionText</c> and <c>CommandStatus</c>.</item>
+/// <item><c>GraphicsPlayout</c>'s feed-row members for the Q&amp;A question and Headline rows (P1 Task 12; the OHG question
+/// no longer writes the caption track);</item>
+/// <item><c>CommandStatus</c>.</item>
 /// </list>
 /// </summary>
 public sealed class StudioViewModelOhgFacade : IOhgHostFacade
@@ -75,6 +79,18 @@ public sealed class StudioViewModelOhgFacade : IOhgHostFacade
         return true;
     }
 
+    public bool SetInputTitle(int slot, string title)
+    {
+        if (!TryGetEditor(slot, out var editor) || !editor.IsAssigned || editor.SourceId is not { Length: > 0 } sourceId)
+        {
+            return false;
+        }
+
+        using var scope = ShowInputWriteScope.Enter("ohg.setNameplates");
+        _vm.SetSourceSecondaryLine(sourceId, title);  // blank clears it (back to the source's default line)
+        return true;
+    }
+
     public bool SceneExists(string sceneId)
         => !string.IsNullOrEmpty(sceneId) &&
            _vm.Scenes.Any(scene => string.Equals(scene.Id, sceneId, StringComparison.Ordinal));
@@ -109,7 +125,30 @@ public sealed class StudioViewModelOhgFacade : IOhgHostFacade
     public bool IsKnownTransition(string transition)
         => !string.IsNullOrWhiteSpace(transition) && KnownTransitions.Contains(transition.Trim());
 
-    public void SetCaption(string text) => _vm.CaptionText = text ?? string.Empty;
+    /// <summary>Feed data lands on the row (headline) or waits for approval (question); a missing row is added first.
+    /// Fire-and-forget on the UI thread: the playlist save is async and the adapter never blocks on it.</summary>
+    public void OfferFeedData(string feed, IReadOnlyDictionary<string, string> fields)
+    {
+        _ = OfferAsync(feed, GraphicsPlayoutService.FeedFields(fields.GetValueOrDefault("name", ""), fields.GetValueOrDefault("title", "")));
+    }
+
+    private async Task OfferAsync(string feed, IReadOnlyDictionary<string, string> values)
+    {
+        try
+        {
+            if (await _vm.GraphicsPlayout.EnsureFeedRowsAsync().ConfigureAwait(true) is { } refusal)
+            {
+                _log($"ohg: {refusal}");
+            }
+
+            if (feed == GraphicsPlaylistRow.QuestionFeed && _vm.MukanaQuestions.Endpoint is not null) return;
+            await _vm.GraphicsPlayout.OfferFeedAsync(feed, values).ConfigureAwait(true);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            _log($"ohg: feed {feed} data not applied — {ex.Message}");
+        }
+    }
 
     public void ReportStatus(string line) => _vm.CommandStatus = line;
 

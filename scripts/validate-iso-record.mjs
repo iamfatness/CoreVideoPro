@@ -34,17 +34,18 @@ import { classifyRecordingWarning, isoPlacementNotes, isoLossRegressions, isoDro
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, "..");
-const buildDir = join(repoRoot, "native", "build-dev");
-const exeSuffix = process.platform === "win32" ? ".exe" : "";
-const nativeCore = join(buildDir, `corevideo-native${exeSuffix}`);
-const fakeEngine = join(buildDir, `corevideo-zoom-engine-fake${exeSuffix}`);
-
 const args = process.argv.slice(2);
 const argValue = (name, fallback) => {
   const index = args.indexOf(`--${name}`);
   return index >= 0 && args[index + 1] ? args[index + 1] : fallback;
 };
+const buildDir = resolve(argValue("build-dir", join(repoRoot, "native", "build-dev")));
+const exeSuffix = process.platform === "win32" ? ".exe" : "";
+const nativeCore = join(buildDir, `corevideo-native${exeSuffix}`);
+const fakeEngine = join(buildDir, `corevideo-zoom-engine-fake${exeSuffix}`);
+
 const recordSeconds = Number(argValue("seconds", 20));
+const checkTimeline = args.includes("--cut-timeline");
 const keepArtifacts = args.includes("--keep-artifacts");
 const sourceCount = Number(argValue("sources", 2));
 const stallSource = argValue("stall-source", "");
@@ -66,7 +67,7 @@ let lossBaseline = null;
 // qa/collect-runtime-snapshots.mjs both set it explicitly; so does this now.
 // Zoom delivers up to 1080p60 and the product targets it, so drive 60.
 const sourceFps = String(argValue("source-fps", process.env.COREVIDEO_FAKE_ENGINE_FPS ?? "60"));
-const targetFolder = "Recordings/CoreVideoPro/validate-iso-record";
+const targetFolder = argValue("target-folder", "Recordings/CoreVideoPro/validate-iso-record");
 
 if (!existsSync(nativeCore) || !existsSync(fakeEngine)) {
   console.error(`Missing ${nativeCore} or ${fakeEngine}. Run scripts/build-native-dev.ps1 first.`);
@@ -81,6 +82,7 @@ const child = spawn(nativeCore, [], {
     ...trialEnv,
     COREVIDEO_ZOOM_ENGINE_PATH: fakeEngine,
     COREVIDEO_FAKE_NO_CHURN: "1",
+    ...(checkTimeline ? {COREVIDEO_FAKE_PRIMARY_COLORS: "1"} : {}),
     COREVIDEO_FAKE_ENGINE_FPS: sourceFps,
     COREVIDEO_FAKE_ENGINE_PARTICIPANTS: String(sourceCount),
     COREVIDEO_FAKE_ENGINE_AUTOSUBSCRIBE: "0",
@@ -236,7 +238,7 @@ try {
     commands: [
       { type: "set-verbose-diagnostics", enabled: false },
       { type: "set-output-profile", width:1920, height:1080, fps:60 },
-      { type: "load-scene-graph", sceneId: "iso-record", routes: [{ routeId: "program", mode: "fixed", audioRole: "mix", participantId: selected[0].id }] },
+      { type: "load-scene-graph", sceneId: "iso-record", routes: [{ routeId: "program", mode: "fixed", audioRole: "mix", participantId: selected[0].id, ...(checkTimeline ? { rect: {x:0, y:0, width:1, height:1} } : {}) }] },
       { type: "sync-audio-routing-matrix", sends: [{ sourceId: "zoom-mix", busId: "master", gainDb: 0 }, { sourceId: "zoom-mix", busId: "stream", gainDb: 0 }] },
       { type: "prepare-encoder-session", preparedAtMs: Date.now() - startedAt, reason: "iso-record warmup" },
       { type: "start-program-output", destinations: ["recording"], isoSourceIds },
@@ -254,7 +256,27 @@ try {
   let lastStreams = [];
   let lastWarning = null;
   const deadline = Date.now() + recordSeconds * 1000;
+  if (checkTimeline) {
+    await send("media-core-sync", { elapsedMs: Date.now() - startedAt, commands: [
+      { type: "set-preview-scene", sceneId: "preview-only", routes: [
+        { routeId: "preview-camera", mode: "fixed", participantId: selected[1].id },
+      ] },
+    ] });
+  }
+  let nextCut = 0;
+  const cutScenes = [[1], [0, 1], [0]];
   while (Date.now() < deadline) {
+    if (checkTimeline && nextCut < cutScenes.length &&
+        Date.now() >= deadline - recordSeconds * 1000 + (nextCut + 1) * recordSeconds * 250) {
+      const routes = cutScenes[nextCut].map((index) => ({
+        ...(cutScenes[nextCut].length === 1 ? {rect:{x:0, y:0, width:1, height:1}} : {}),
+        routeId: `camera-${index}`, mode: "fixed", participantId: selected[index].id, audioRole: "mix",
+      }));
+      await send("media-core-sync", { elapsedMs: Date.now() - startedAt, commands: [
+        { type: "load-scene-graph", sceneId: ["iso-record", "two-up", "host"][nextCut], routes },
+      ] });
+      ++nextCut;
+    }
     await sleep(Math.min(100, Math.max(1, deadline - Date.now())));
     const snap = (await send("media-core-sync", { elapsedMs: Date.now() - startedAt, commands: [] })).snapshot;
     snapshots.push(snap);
@@ -343,7 +365,13 @@ try {
   let programAudioStartSec = null;
   if (programPath) {
     const programAbs = isAbsolute(programPath) ? programPath : resolve(buildDir, programPath);
-    artifacts.push(programAbs);
+    const takeFolder = dirname(programAbs);
+    artifacts.push(programAbs, join(takeFolder, "Program cuts.fcpxml"), join(takeFolder, "Program multicam.fcpxml"));
+    if (checkTimeline) {
+      const check = spawnSync("python", [join(here, "qa", "verify-iso-cut-timeline.py"), dirname(programAbs)], {encoding: "utf8"});
+      console.log(check.stdout);
+      if (check.status !== 0) failures.push("Decoded Program cut verification failed: " + (check.stderr || check.error));
+    }
     if (await settle(programAbs)) {
       const pp = ffprobeStreams(programAbs);
       probes.push({path:programAbs,kind:"program",...pp});

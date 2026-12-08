@@ -53,11 +53,7 @@ public sealed class CrashReportWatermarkStore
 
     public string FilePath => _filePath;
 
-    public static string DefaultPath() =>
-        Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "CoreVideoPro",
-            "crash-watermark.json");
+    public static string DefaultPath() => CoreVideoAppData.PathOf("crash-watermark.json");
 
     public CrashReportWatermark Load() => Load(DateTimeOffset.UtcNow);
 

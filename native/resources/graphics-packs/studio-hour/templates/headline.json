@@ -1,0 +1,203 @@
+{
+ "schemaVersion": 1,
+ "templateId": "studio-hour-headline",
+ "templateVersion": 1,
+ "name": "Studio Hour headline",
+ "family": "lower-third",
+ "canvas": {
+  "width": 1920,
+  "height": 1080
+ },
+ "bounds": {
+  "width": 1920,
+  "height": 108
+ },
+ "brandTokens": [
+  "brand.accent",
+  "brand.onAccent",
+  "brand.onPrimary",
+  "brand.primary",
+  "brand.surface"
+ ],
+ "fields": [
+  {
+   "id": "label",
+   "type": "string",
+   "default": "Now",
+   "bindable": true,
+   "maxLength": 32
+  },
+  {
+   "id": "name",
+   "type": "string",
+   "default": "Why every show needs a second camera",
+   "bindable": true,
+   "maxLength": 512,
+   "required": true
+  }
+ ],
+ "layers": [
+  {
+   "id": "tag-plate",
+   "type": "rect",
+   "x": 0,
+   "y": 0,
+   "width": 320,
+   "height": 108,
+   "fill": {
+    "token": "brand.accent"
+   },
+   "animations": {
+    "in": {
+     "type": "reveal",
+     "startMs": 0,
+     "durationMs": 400,
+     "easing": "expo-out",
+     "direction": "left",
+     "feather": 24
+    },
+    "out": {
+     "type": "reveal",
+     "startMs": 0,
+     "durationMs": 260,
+     "easing": "ease-in",
+     "direction": "left",
+     "feather": 24
+    }
+   }
+  },
+  {
+   "id": "text-bar",
+   "type": "rect",
+   "x": 320,
+   "y": 0,
+   "width": 1600,
+   "height": 108,
+   "fill": {
+    "type": "linear",
+    "angle": 90,
+    "stops": [
+     {
+      "token": "brand.primary"
+     },
+     {
+      "token": "brand.surface"
+     }
+    ]
+   },
+   "opacity": 0.96,
+   "animations": {
+    "in": {
+     "type": "reveal",
+     "startMs": 100,
+     "durationMs": 400,
+     "easing": "expo-out",
+     "direction": "left",
+     "feather": 24
+    },
+    "out": {
+     "type": "reveal",
+     "startMs": 0,
+     "durationMs": 260,
+     "easing": "ease-in",
+     "direction": "left",
+     "feather": 24
+    }
+   }
+  },
+  {
+   "id": "label-text",
+   "type": "text",
+   "x": 106,
+   "y": 36,
+   "width": 200,
+   "height": 58,
+   "text": {
+    "field": "label"
+   },
+   "font": "Barlow Condensed",
+   "fontSize": 48,
+   "fontWeight": 700,
+   "lineHeight": 1.2,
+   "color": {
+    "token": "brand.onAccent"
+   },
+   "align": "left",
+   "maxLines": 1,
+   "overflow": "ellipsis",
+   "textTransform": "uppercase",
+   "letterSpacing": 0.06,
+   "animations": {
+    "in": {
+     "type": "rise",
+     "startMs": 200,
+     "durationMs": 300,
+     "easing": "quint-out",
+     "distance": 10
+    },
+    "out": {
+     "type": "fade",
+     "startMs": 0,
+     "durationMs": 140,
+     "easing": "ease-in"
+    }
+   }
+  },
+  {
+   "id": "name-text",
+   "type": "text",
+   "x": 358,
+   "y": 31,
+   "width": 1520,
+   "height": 72,
+   "text": {
+    "field": "name"
+   },
+   "font": "Barlow Condensed",
+   "fontSize": 60,
+   "fontWeight": 600,
+   "lineHeight": 1.2,
+   "color": {
+    "token": "brand.onPrimary"
+   },
+   "align": "left",
+   "maxLines": 1,
+   "overflow": "ellipsis",
+   "animations": {
+    "in": {
+     "type": "rise",
+     "startMs": 280,
+     "durationMs": 300,
+     "easing": "quint-out",
+     "distance": 10
+    },
+    "out": {
+     "type": "fade",
+     "startMs": 0,
+     "durationMs": 140,
+     "easing": "ease-in"
+    }
+   }
+  }
+ ],
+ "animations": {
+  "in": {
+   "type": "none"
+  },
+  "out": {
+   "type": "fade",
+   "durationMs": 200,
+   "easing": "ease-in"
+  }
+ },
+ "defaultPlacement": {
+  "anchor": "lower-center",
+  "x": 0,
+  "y": -86,
+  "scale": 1
+ },
+ "metadata": {
+  "pack": "studio-hour",
+  "generator": "scripts/graphics/generate-style-packs.py"
+ }
+}

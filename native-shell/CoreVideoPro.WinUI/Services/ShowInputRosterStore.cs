@@ -5,7 +5,7 @@ using CoreVideoPro.WinUI.Models;
 namespace CoreVideoPro.WinUI.Services;
 
 /// <summary>
-/// Serializable snapshot of a single Input 1-10 slot assignment. Captures operator intent
+/// Serializable snapshot of a single Input 1-16 slot assignment. Captures operator intent
 /// (kind + chosen source ids) so a pre-built show survives an app restart even if the
 /// referenced participant/device is not currently present.
 /// </summary>
@@ -17,6 +17,8 @@ public sealed class ShowInputSlotRecord
     public string? CaptureDeviceId { get; set; }
     public string? AudioDeviceId { get; set; }
     public bool InShow { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool ExcludeFromSpeakerDirector { get; set; }
 }
 
 public sealed class ShowInputRosterSnapshot
@@ -26,7 +28,7 @@ public sealed class ShowInputRosterSnapshot
 }
 
 /// <summary>
-/// Persists Input 1-10 slot assignments. Abstracted behind an interface so the persistence
+/// Persists Input 1-16 slot assignments. Abstracted behind an interface so the persistence
 /// logic is unit-testable without a running WinUI/ApplicationData host (tests use an
 /// in-memory or temp-file implementation).
 /// </summary>
@@ -80,6 +82,7 @@ public static class ShowInputRosterSerializer
                     ParticipantId = slot.ParticipantId,
                     CaptureDeviceId = slot.CaptureDeviceId,
                     AudioDeviceId = slot.AudioDeviceId,
+                    ExcludeFromSpeakerDirector = slot.ExcludeFromSpeakerDirector,
                     InShow = slot.InShow
                 })
                 .ToList()
@@ -167,6 +170,7 @@ public static class ShowInputRosterSerializer
             slot.CaptureDeviceId = record.CaptureDeviceId;
             slot.AudioDeviceId = record.AudioDeviceId;
             slot.InShow = record.InShow;
+            slot.ExcludeFromSpeakerDirector = record.ExcludeFromSpeakerDirector;
         }
     }
 }

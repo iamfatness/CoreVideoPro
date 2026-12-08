@@ -201,6 +201,25 @@ staying live across many ticks keeps the SAME registry identity — pinned by
 guard works" from "every tick refuses `Conflict` while quietly taking the
 registry mutex 60x/s").
 
+> **Retired by P4 (2026-11, ruling 10).** The per-tile name line below is no longer reachable from the shell. "Name each tile" is
+> now the Tile names row (graphics rail). `scene.tiles.names.set` keeps its id; the switch means exactly "a cut into this scene enters
+> the Tile names row", which only an "Only in" row that lists the scene does (an untied row, which is manual Show only, and an
+> "All except" row read off in every scene). On adds the scene to the row's Only ties (creating the row when absent; an untied or
+> All except row becomes Only this scene, nothing wider); off removes it (the last one leaves the row untied). The operator's action
+> also turns the scene's old `NameEachTile` off. `previewTilesNamesOn` reads the same state.
+> Solo names (2026-11-30): the switch is now titled "Name people on screen", is also a check item on every scene's menu, and
+> `scene.tiles.names.set` acts on any Preview scene (a solo shot's person gets the full plate in the frame's lower third); see
+> "Solo shots" in `graphics-playout.md`.
+> A one-time, flag-guarded migration (`NameEachTileMigrated`, `TileNamesSceneMigrationRunner`, backup tag `pre-name-each-tile`, one
+> document write, logged in `launch.log`, not run on a read-only EngineHost console) turns each scene that had the option on into a
+> tie. An untied ("All scenes") Tile names row enters on no cut, so it becomes "Only in" the migrated scenes, and the Manage notice
+> and launch.log say so; an "All except" row is skipped with a note. The old line is turned off after that, on every launch, only
+> where a cut would enter the row and it cannot change Program by itself: the scene on Program keeps it until Program leaves the
+> scene or Tile names plates are on Program, and the operator's Tile names Show (Program scene) or Cue (Preview scene) turns it off
+> and sends the scene to the core BEFORE the plates are triggered (no frame has both; if that update fails the Show is refused).
+> A scene under an "All except" row keeps it until the operator uses the switch. The core's `tile-name:` emission and `style.nameEachTile`
+> stay in code, unreachable by new shows; deleting them is a cleanup. The rest of this section is history.
+
 # Per-tile name line, "Name each tile" (#1073, 2026-10-31)
 
 Owner request (live show, 2026-10-31): "a lower third for each person in a
@@ -272,10 +291,20 @@ the tiles themselves. A shown/suppressed flip (a tile crossing the threshold
 during a reflow) still appears or disappears with the reflow rather than
 animating; that is a known, accepted pop.
 
+**Smart tile plates (graphics operate P4) ride the wall the same way, minus
+the scale.** A graphics layer whose `graphicsTileLayerId` starts `tile:` is a
+plate placed by `GraphicsInstances::append` against the member's SETTLED
+rect. `applyLatest` moves it with `followTilePlate` (offset from the anchored
+corner, or centre on a centred axis, kept) and multiplies its opacity by the
+tile's alpha, but never resizes it: its raster is prepared at one size and
+the compositors (D3D11 and Metal) gain no new field (P4 ruling 3). For one
+wall animation a plate can overhang a tile that is growing in; it is faded by
+that tile's alpha meanwhile. See `docs/reference/graphics-playout.md`.
+
 **While a raster is preparing, the previous one is drawn, never a bare bar.**
 The overlay raster cache keys on band PIXEL SIZE, so one reflow resizes every
 band and sends every name back to "preparing" at once, and the raster queue
-is bounded (one serial worker, 32 queued, 64 resident). `holdLastRaster` on
+is bounded (one serial worker, 32 queued, 128 resident). `holdLastRaster` on
 `CompositorOverlayContent` (set only for name lines) makes
 `D3D11CompositorAdapter::drawOverlayLayer` keep the last ready raster per
 resolved layer id (`compositor/OverlayRasterRetention.h`, pruned after 120
@@ -405,3 +434,46 @@ wording).
 has not been seen rendered, and whether Zoom video-off removes the frame from the gather at
 once (drop now) or re-serves a frozen frame (drop at 4 s) was reasoned from `ZoomEngineRuntime`,
 not observed.
+
+## Mukana raised hands (membership mode `mukana-hands`)
+
+A Tiles scene's **Members** tab, Membership mode, offers **Mukana raised hands**. The wall then seats the people whose hands are
+queued or raised on the connected MukanaAPI server, in the host's order, instead of routed or eligible members. The mode needs the
+Mukana connection from the graphics rail (Connect Mukana…); `StudioViewModel.MukanaHands.cs` resolves hands to wall members,
+`MukanaHandsWall` owns the state across builds (last list, Program hold, what Preview was sent) and `MukanaHandsMatcher` /
+`MukanaHandsMembership` are the pure rules. The resolved list is post-policy: scene exclusions (through the roster), dedupe and
+the `MaxTiles` cap are applied before it is compared, sent or frozen.
+
+- **Freeze on Program.** The scene on Program never gains a member: `TilesHandsFreeze` holds the capped, excluded list taken at
+  Take, seeded from what Preview last received for that scene (else the post-policy live list), so a hand raised in the last
+  moment before Take never reaches Program unseen. On Program the held list is only filtered by roster presence (video on): a
+  leaver drops and the wall re-flows with no backfill, and an exclusion added on air may remove someone but never adds anyone.
+  Cutting away releases the hold. The panel header reads "Frozen while on Program" for the Program scene.
+- **Preview resync.** Preview follows the hands live. `MukanaHandsSendTracker` records what Preview was SENT only in
+  `SyncActiveSceneAsync` (after `BuildSyncCommands`, from the Preview tiles layer wire; `TrackMukanaHandsSend`); the 500 ms
+  spine and the probe build the same context but record nothing, so a spine build cannot hide a hands change. A failed send
+  forgets its record so the next change or retry resends.
+- **The hands panel follows the Preview scene**: it shows when the Preview scene uses this mode, and a link change refreshes it
+  on a low-priority dispatcher turn, never inside the Link/Unlink click (0xc000027b, #889).
+- **Matching, in order.** A saved link (pin to live source), then a number in the input's name matching the hand's pin
+  (`# Number`), then a normalised-name guess (`≈ Guess`, amber). Otherwise `Unmatched`; a match whose input has no video is
+  `No video`; the host, the operator and reserved speakers are excluded. The Hands panel (under the Membership mode list, shown
+  only for this mode) lists one row per hand with name, number, location, Queued/Raised, the badge, the matched input's name and
+  a **Link to…** / **Unlink** button. Hands from the polling fallback are queued-only, so the header says "Raised hands need the
+  live connection".
+- **Links are per meeting.** `MukanaPanelistLinks` (`mukana-panelist-links.json` next to the Mukana source) stores pin to live
+  input id for one Zoom meeting id; a different meeting id drops the saved links on the next link. **Link to…** is refused with
+  "Join the Zoom meeting to link panelists." when there is no meeting id (it would wipe the saved links), and a failed save reads
+  "Could not save the link." (logged, never thrown into XAML). The picker is a `MenuFlyout` built on click from
+  `TilesMemberChoicePolicy.Build(RoomParticipantsForInputs, TilesLocalVideoSources())`; there is no bound Selector. Rows are
+  rebuilt wholesale when hands, links, Preview/Program scene or the mode change (`RefreshMukanaHandsPanel`).
+- **No data versus empty.** Connected but `Hands == null` or not live means no trustworthy data: the wall keeps its last members
+  (minus anyone excluded now) and the header says "Mukana hands paused: <status>". An empty list from a live connection means
+  nobody has a hand up, and the wall empties. The two are never the same state.
+- **No source, or a new one.** No Mukana source connected gives an empty wall (Preview; a wall already on Program keeps its
+  hold until cut away). Connecting a different server (or the legacy feed) forgets every remembered list, so the old server's
+  wall never lingers. A legacy question feed carries no hands: the header says "Connect Mukana (MukanaAPI) to use raised hands."
+- **A failed link save takes no effect**: `MukanaPanelistLinks.Link`/`Unlink` roll the in-memory change back when the save
+  throws, matching the "Could not save the link." message.
+
+**Not verified live.** The panel XAML compiles and the pure logic is unit-tested; it has not been looked at in the running app.

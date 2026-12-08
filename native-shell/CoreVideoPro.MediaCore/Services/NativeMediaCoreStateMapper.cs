@@ -205,6 +205,7 @@ public static class NativeMediaCoreStateMapper
             BrandKit = brandKit,
             OverlayState = overlayState,
             Graphics = wire.Graphics,
+            ColourSample = wire.ColourSample,
             // #761: the director recommendation is a core node, never a shell guess; absent
             // stays null so the automation path falls back to its explicit count-only heuristic.
             AutoProduction = wire.AutoProduction,
@@ -216,6 +217,8 @@ public static class NativeMediaCoreStateMapper
             BreakoutRoomId = wire.BreakoutRoomId ?? baseSnapshot.BreakoutRoomId,
             BreakoutRoomName = wire.BreakoutRoomName ?? baseSnapshot.BreakoutRoomName,
             ActiveSpeakerId = wire.ActiveSpeakerId ?? baseSnapshot.ActiveSpeakerId,
+            SpeakerControl = wire.SpeakerControl,
+            ScreenShare = wire.ScreenShare,
             // #766: the roster fact travels with the participants it versions. A snapshot with
             // no epoch or revision 0 carries no roster fact and is neither a barrier nor stale.
             RosterEpoch = wire.RosterEpoch,

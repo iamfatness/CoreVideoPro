@@ -13,10 +13,16 @@
 import Foundation
 
 struct ShowInputAssignmentLaw: Equatable {
-    static let slotCount = 10
+    /// Show Inputs hold 16 sources (owner ruling 2026-11-13, #1041; Windows
+    /// `ShowInputRosterService.MaxShowInputs`, docs/reference/show-input-capacity.md).
+    static let slotCount = 16
+    /// Roster AUTO-assign fills at most this many slots with Zoom guests, so a big meeting never
+    /// fills all 16 with guests Pro will not pull video for (Windows `MaxAutoAssignedZoomSlots`).
+    /// A slot the operator filled with a Zoom guest by hand counts; the operator may still place
+    /// a Zoom guest in any slot.
+    static let maxAutoAssignedZoomSlots = ZoomSourceBudget.maxVideoSubscriptions
 
-    /// Roster ids seen this meeting; REPLACED by every accepted roster (a leaver is forgotten,
-    /// so a real rejoin is a newcomer again). Windows `_autoAssignSeenParticipantIds`.
+    /// Guests offered a slot with their camera on, or explicitly assigned by the operator.
     private(set) var seenThisMeeting: Set<String> = []
     /// Slot NUMBERS the operator emptied. Windows `_operatorClearedSlotNumbers`.
     /// Reservations bind auto-assign only: the operator may still place anything there.
@@ -33,9 +39,8 @@ struct ShowInputAssignmentLaw: Equatable {
     mutating func syncFromMeeting(_ slots: inout [ShowInputSlot],
                                   roster: [RosterParticipant]) -> [Freed] {
         let present = Set(roster.map(\.id))
-        // "Auto-assign only places ids it has NEVER seen" (ShowInputsCoordinator.cs:366-372).
-        let newcomers = roster.filter { !seenThisMeeting.contains($0.id) }
-        seenThisMeeting = present
+        seenThisMeeting.formIntersection(present)
+        let newcomers = roster.filter { $0.hasVideo && seenThisMeeting.insert($0.id).inserted }
         // "Sticky until the MEETING ROSTER EMPTIES" (owner ruling 2026-09-12, :384-385).
         if roster.isEmpty { operatorClearedSlots.removeAll() }
         let freed = Self.freeDeparted(&slots, present: present)
@@ -49,19 +54,16 @@ struct ShowInputAssignmentLaw: Equatable {
         operatorClearedSlots.insert(slotId)
     }
 
-    /// The toggle flipped (either direction, D7): forget both memories, then free departed
-    /// slots and, when enabled, fill from the WHOLE roster ("an explicit 'assign everyone
-    /// now'", :425-438). Unlike Windows, `seenThisMeeting` is set to the roster afterwards,
-    /// so an operator unassign between this reapply and the next roster tick cannot make
-    /// the removed guest look like a newcomer on that tick.
+    mutating func operatorAssignedZoom(_ id: String) {
+        seenThisMeeting.insert(id)
+    }
+
+    /// Reconsider every current camera-on guest when the operator flips the toggle.
     @discardableResult
     mutating func reapply(_ slots: inout [ShowInputSlot], roster: [RosterParticipant]) -> [Freed] {
-        seenThisMeeting = []
+        seenThisMeeting = Set(slots.filter { $0.kind == "zoom" }.map(\.sourceId))
         operatorClearedSlots = []
-        let freed = Self.freeDeparted(&slots, present: Set(roster.map(\.id)))
-        if autoAssignEnabled { fill(&slots, from: roster) }
-        seenThisMeeting = Set(roster.map(\.id))
-        return freed
+        return syncFromMeeting(&slots, roster: roster)
     }
 
     /// "Free slots whose Zoom participant is no longer in the meeting."
@@ -79,10 +81,12 @@ struct ShowInputAssignmentLaw: Equatable {
 
     /// Candidates in roster order take the lowest-numbered unassigned slot that the
     /// operator has not reserved (ShowInputRosterService.cs:389-405). Skips the
-    /// CoreVideo participant itself (D6) and anyone already in a Zoom slot.
+    /// CoreVideo participant itself (D6) and anyone already in a Zoom slot, and stops once
+    /// `maxAutoAssignedZoomSlots` slots hold Zoom guests (hand-placed ones included).
     private func fill(_ slots: inout [ShowInputSlot], from candidates: [RosterParticipant]) {
         var slotted = Set(slots.filter { $0.kind == "zoom" }.map(\.sourceId))
         for participant in candidates where !participant.isMe && !slotted.contains(participant.id) {
+            guard slotted.count < Self.maxAutoAssignedZoomSlots else { break }
             let free = slots.indices
                 .filter { slots[$0].kind == "unassigned" && !operatorClearedSlots.contains(slots[$0].id) }
                 .min { slots[$0].id < slots[$1].id }

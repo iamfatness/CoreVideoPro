@@ -99,7 +99,7 @@ extension ShellTests {
         expectEqual(guarded.recordFormat, "mp4", "an unknown format is refused")
         expectEqual(guarded.multiviewLayoutMode, "pgmPvwTop", "an unknown layout is refused")
         expectEqual(guarded.multiviewTileCount, 16, "tile count clamps to the stepper range")
-        expectEqual(guarded.streamBitrateMbps, 20, "bitrate clamps to the slider range")
+        expectEqual(guarded.streamBitrateMbps, 80, "bitrate clamps to the 0.5-80 Mbps range (C15)")
     }
 
     /// A respawned core starts at 1920x1080@60 / grid. The canvas and the
@@ -184,7 +184,7 @@ extension ShellTests {
         expectEqual(profile?["fps"] as? Int, 60, "and the canvas fps, not 30")
         expectEqual(profile?["codec"] as? String, "h264", "under the key the core reads (codec)")
         let rtmp = (start["destinationSettings"] as? [JSONObject])?.first
-        expectEqual(rtmp?["fps"] as? Int, 30, "the stream itself stays at the destination's 30 fps")
+        expectEqual(rtmp?["fps"] as? Int, 30, "the default stream rate is 30")
 
         // Labels show what the core renders, never the shell's setting.
         expectEqual(model.coreCanvasLabel, "\u{2014}", "no core yet: no claim")
@@ -629,7 +629,7 @@ extension ShellTests {
     /// rendered Program" gate, read from MediaCore.cpp (like the payload
     /// contract test reads JsonRpcServer.cpp).
     static func lowerThirdGateFromCoreSource() -> (kinds: Set<String>, comparesIds: Bool)? {
-        var dir = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+        var dir = URL(fileURLWithPath: CheckoutSource.file()).deletingLastPathComponent()
         var source: String?
         for _ in 0..<8 {
             let candidate = dir.appendingPathComponent("native/src/core/MediaCore.cpp")
@@ -1064,10 +1064,20 @@ extension ShellTests {
         guard let row = functionBody(named: "struct SceneRow: View {", in: "ShellApp.swift") else {
             expect(false, "SceneRow"); return
         }
-        expect(row.contains("Button(\"Rename scene\", action: rename)"), "the row's context menu renames it")
-        expect(row.contains("if model.railCanRemoveScene(scene.id) {")
-               && row.contains("Button(\"Remove scene\") { model.deleteScene(scene.id) }"),
-               "and removes it where the rules allow")
+        // C18a: the row's context menu is the pure scene menu, by this row's id (Rename, Remove…
+        // dimmed with the model's refusal where the #1070 rules forbid it).
+        expect(row.contains("MenuItemsView(items: SceneMenu.items(SceneMenu.context(model, sceneId: scene.id)))")
+               && row.contains(".confirmAnchor(\"scene:\\(scene.id)\")"),
+               "the row's context menu is the scene menu, with its confirm anchored on the row")
+        expect(row.contains("model.performMenu(") && !row.contains("dispatchMenu"),
+               "every row item goes through the confirming path, never straight to the dispatcher")
+        let railPreview = model.previewSceneId
+        model.performMenu(SceneMenu.items(SceneMenu.context(model, sceneId: "s3")).first { $0.title == "Rename" }!)
+        model.performMenu(SceneMenu.items(SceneMenu.context(model, sceneId: "s3")).first { $0.title == "Remove…" }!)
+        expectEqual(model.previewSceneId, railPreview, "a row's Rename and Remove… never cue")
+        expectEqual(model.programSceneId, "s2", "and never Take")
+        expectEqual(SceneMenu.items(SceneMenu.context(model, sceneId: "s2")).last?.shownTitle,
+                    "Remove… — The on-air scene cannot be removed", "the on-air row's Remove is dimmed with the reason (#1070)")
         expect(row.contains("model.duplicateScene(scene.id)") && row.contains(".help(\"Duplicate scene\")"),
                "a Duplicate button sits beside every row")
     }
@@ -1081,7 +1091,7 @@ extension ShellTests {
         model.slots[1].audioDeviceId = "mic-1"
         model.slots[1].keyEnabled = true
         model.swapMultiviewSlots(1, 2)
-        expectEqual(model.slots.map(\.id), Array(1...10), "slot numbers stay in place")
+        expectEqual(model.slots.map(\.id), Array(1...16), "slot numbers stay in place")
         expectEqual(model.slots[0].sourceId, "cam1", "input 1 now carries the camera")
         expectEqual(model.slots[1].sourceId, "42", "input 2 now carries the guest")
         expectEqual(model.slots[0].audioDeviceId, "mic-1", "the camera keeps its microphone")
@@ -1170,7 +1180,7 @@ extension ShellTests {
     // ── source-reading helpers ───────────────────────────────────────────────
 
     static func sourceFile(_ name: String) -> String? {
-        let dir = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+        let dir = URL(fileURLWithPath: CheckoutSource.file()).deletingLastPathComponent()
         return try? String(contentsOf: dir.appendingPathComponent(name), encoding: .utf8)
     }
 

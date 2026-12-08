@@ -130,6 +130,10 @@ struct GraphicsInstance {
     /// The instance's live clock (NativeGraphicsClock), nil when its template has none.
     var clock: GraphicsInstanceClock?
     var clockRequestedConfiguration: JSONObject?
+    /// Resolved show palettes of the draft, cue and Program revisions (graphics styles slice 1).
+    var palette: [String: String]?
+    var cuePalette: [String: String]?
+    var programPalette: [String: String]?
 
     /// On Program: an accepted Program revision that is not hidden or building
     /// out (GraphicsPlayoutService.IsOnProgram, :96).
@@ -198,6 +202,9 @@ struct GraphicsState {
         i.revision = GraphicsJSON.int(json["revision"])
         i.programRevision = GraphicsJSON.int(json["programRevision"])
         i.cueRevision = GraphicsJSON.int(json["cueRevision"])
+        i.palette = GraphicsPalette.fromWire(json["palette"])
+        i.cuePalette = GraphicsPalette.fromWire(json["cuePalette"])
+        i.programPalette = GraphicsPalette.fromWire(json["programPalette"])
         i.cueOwner = GraphicsJSON.string(json["cueOwner"])
         i.cuePending = GraphicsJSON.bool(json["cuePending"])
         i.cuePreparation = GraphicsJSON.string(json["cuePreparation"], default: "unprepared")
@@ -241,6 +248,17 @@ struct GraphicsState {
         }
     }
 
+    /// The keys the core adds to a template document in a catalog row (GraphicsTemplateRegistry::publishLocked). A document may not
+    /// carry any of them (the core refuses unknown top-level keys), so dropping them gives the exact document back.
+    static let coreCatalogKeys: Set<String> = ["runtime", "thumbnail", "packageRoot", "pack", "builtIn", "tileName", "plateAdmissionBytes", "manifestHash"]
+
+    /// P4 final review I3: the core sends each template document once, as the catalog row itself (no duplicate `definition`). The exact
+    /// package document is the row without the core's keys; nil for a compatibility preset.
+    static func documentOf(row json: JSONObject) -> JSONObject? {
+        guard GraphicsJSON.string(json["runtime"]) == "declarative" else { return nil }
+        return json.filter { !coreCatalogKeys.contains($0.key) }
+    }
+
     private static func template(_ json: JSONObject) -> GraphicsTemplate {
         var t = GraphicsTemplate()
         t.templateId = GraphicsJSON.string(json["templateId"])
@@ -250,7 +268,7 @@ struct GraphicsState {
         t.runtime = GraphicsJSON.string(json["runtime"])
         t.manifestHash = GraphicsJSON.string(json["manifestHash"])
         t.packageRoot = GraphicsJSON.string(json["packageRoot"])
-        t.definition = json["definition"] as? JSONObject
+        t.definition = json["definition"] as? JSONObject ?? documentOf(row: json)
         t.fields = fields(json["fields"])
         t.defaultPlacement = json["defaultPlacement"] as? JSONObject
         t.animations = json["animations"] as? JSONObject

@@ -49,11 +49,15 @@ public sealed partial class GraphicsDesignerControl
             AutomationProperties.SetName(button, name); ToolTipService.SetToolTip(button, tip);
             Grid.SetRow(button, i / 2); Grid.SetColumn(button, i % 2); toolbar.Children.Add(button);
         }
+        _duplicate.KeyboardAccelerators.Add(new Microsoft.UI.Xaml.Input.KeyboardAccelerator {
+            Key = Windows.System.VirtualKey.D, Modifiers = Windows.System.VirtualKeyModifiers.Control, ScopeOwner = _canvas });
+        _delete.KeyboardAccelerators.Add(new Microsoft.UI.Xaml.Input.KeyboardAccelerator {
+            Key = Windows.System.VirtualKey.Delete, ScopeOwner = _canvas });
         _duplicate.Click += (_, _) => { if (Selected() is { } row) { Apply(s => { var copy = GraphicsTemplateEditor.Duplicate(s, row.Id, out var id); _pendingSelect = id; return copy; }); SelectPending(); } };
         _delete.Click += (_, _) => { if (Selected() is { } row) Apply(s => GraphicsTemplateEditor.Remove(s, row.Id), done: $"Deleted {row.Label}. Undo brings it back."); };
         _group.Click += (_, _) => { if (Selected() is { } row) { Apply(s => { var (grouped, id) = GraphicsTemplateEditor.Group(s, row.Id); _pendingSelect = id; return grouped; }); SelectPending(); } };
         _ungroup.Click += (_, _) => { if (Selected() is { Kind: "Group" } row) Apply(s => GraphicsTemplateEditor.Ungroup(s, row.Id)); };
-        Grid.SetRow(toolbar, 1); grid.Children.Add(toolbar);
+        Grid.SetRow(toolbar, 4); grid.Children.Add(toolbar);
 
         var list = new StackPanel(); list.Children.Add(_rowsPanel); list.Children.Add(_endDrop);
         AutomationProperties.SetName(_rowsPanel, "Layers");
@@ -81,7 +85,7 @@ public sealed partial class GraphicsDesignerControl
         _clockHost.Child = _addClock;
         add.Children.Add(_addText); Grid.SetColumn(_addShape, 1); add.Children.Add(_addShape);
         Grid.SetRow(_addImage, 1); add.Children.Add(_addImage); Grid.SetRow(_clockHost, 1); Grid.SetColumn(_clockHost, 1); add.Children.Add(_clockHost);
-        Grid.SetRow(add, 4); grid.Children.Add(add);
+        Grid.SetRow(add, 1); grid.Children.Add(add);
         return Panel(grid);
     }
 
@@ -140,7 +144,7 @@ public sealed partial class GraphicsDesignerControl
             _rowsSignature = signature;
             _rowsPanel.Children.Clear(); _rowParts.Clear();
             for (var i = 0; i < rows.Count; i++) _rowsPanel.Children.Add(Row(rows[i], i));
-            if (rows.Count == 0) _rowsPanel.Children.Add(new TextBlock { Text = "Open a design to see its layers.", FontSize = 12, Foreground = StudioBrushes.Muted, TextWrapping = TextWrapping.Wrap });
+            if (rows.Count == 0) _rowsPanel.Children.Add(new TextBlock { Text = editable ? "Add a layer to start this design." : "Open a design to see its layers.", FontSize = 12, Foreground = StudioBrushes.Muted, TextWrapping = TextWrapping.Wrap });
         }
         foreach (var (id, parts) in _rowParts) StyleRow(parts, id == selected);
     }

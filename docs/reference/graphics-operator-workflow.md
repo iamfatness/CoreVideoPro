@@ -1,5 +1,11 @@
 # Graphics operator workflow
 
+> **Retired (graphics operate P1 Task 10, 2026-11-29):** the Studio-look assignment UI (**Use in Studio**, the "Studio look"
+> caption, the follow-source checkbox and **Remove Studio assignment**) was removed. The Studio Lower third button plays the
+> Graphics playlist's Guest row, so an assigned look had no effect on air. A stored `StudioLowerThird` assignment is loaded and
+> ignored. To air a graphic from Studio, add it to Show graphics and Show it from the Studio rail. The text below is history.
+
+
 This is the October 20 #978 source audit and interaction contract, based on main
 `3a974344`. It complements the [show starters](graphics-show-starters.md) and
 [Studio assignment](graphics-workspace-studio-look.md) references. Backlog order

@@ -29,13 +29,35 @@ public sealed partial class StudioViewModel
         return new() {Rules=rules,SourceTexts=texts};
     }
     public GraphicsWorkspaceSession GraphicsWorkspace => _graphicsWorkspace ??= CreateGraphicsWorkspace();
-    public GraphicsWorkspaceLibrary GraphicsLibrary => _graphicsLibrary ??= new(new GraphicsDocumentStore(
-        Environment.GetEnvironmentVariable("COREVIDEO_GRAPHICS_DOCUMENT_PATH") ?? Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "CoreVideoPro", "graphics", "default.json")), GraphicsWorkspace);
+    public GraphicsWorkspaceLibrary GraphicsLibrary => _graphicsLibrary ??= CreateGraphicsLibrary();
+    private GraphicsColourSampler? _colourSampler;
+    /// <summary>The colour fields' eyedropper over the core's colour-sample command (graphics styles slice 3).</summary>
+    public IColourSampler ColourSampler => _colourSampler ??= new GraphicsColourSampler(() => _bridge.Running,
+        (commands, cancellation) => _bridge.SyncAsync(commands, cancellationToken: cancellation));
+
+    /// <summary>The show's graphics document: <c>%LOCALAPPDATA%\CoreVideoPro\graphics\default.json</c> (or COREVIDEO_GRAPHICS_DOCUMENT_PATH).</summary>
+    private static string GraphicsDocumentPath => Environment.GetEnvironmentVariable("COREVIDEO_GRAPHICS_DOCUMENT_PATH") ?? CoreVideoAppData.PathOf("graphics", "default.json");
+
+    private GraphicsWorkspaceLibrary CreateGraphicsLibrary()
+    {
+        var documentPath = GraphicsDocumentPath;
+        // Every playlist removal, kind change and dangling shot layout reference is written to launch.log (owner bug 2026-11-30: a row vanished silently).
+        var library = new GraphicsWorkspaceLibrary(new GraphicsDocumentStore(documentPath), GraphicsWorkspace) { Log = LaunchLog.Write };
+        // Graphics styles slice 1: the app default palette lives beside the show document and is
+        // seeded once from the legacy brand kit (a never-edited kit seeds the stock look).
+        library.UsePaletteDefaults(new GraphicsPaletteDefaultsStore(Path.Combine(Path.GetDirectoryName(Path.GetFullPath(documentPath))!, "palette-default.json")), () => {
+            var kit = BrandKit; var stock = CoreVideoPro.WinUI.Models.ProductionCatalog.BrandKit;
+            var unedited = string.Equals(kit.BrandColor, stock.BrandColor, StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(kit.AccentColor, stock.AccentColor, StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(kit.BackgroundColor, stock.BackgroundColor, StringComparison.OrdinalIgnoreCase);
+            return GraphicsPaletteMigration.FromBrandKit(kit.BrandColor, kit.AccentColor, kit.BackgroundColor, unedited);
+        });
+        return library;
+    }
 
     private GraphicsWorkspaceSession CreateGraphicsWorkspace()
     {
-        var workspace = new GraphicsWorkspaceSession(InvokeGraphicsActionAsync, () => _bridge.LastSnapshot?.Graphics);
+        var workspace = new GraphicsWorkspaceSession(InvokeGraphicsActionAsync, () => _bridge.LastSnapshot?.Graphics) { SlotsEnabled = true };
         // Seed the session from the latest snapshot: ObserveGraphicsState only feeds a
         // workspace that already exists, so a first access from Playout (no Design tab
         // opened yet) otherwise reads State == null for up to one snapshot tick and the
@@ -44,7 +66,18 @@ public sealed partial class StudioViewModel
         return workspace;
     }
 
+    /// <summary>Layout probes only: sees every graphics action id sent to the core (so a probe can prove a tie edit sent no trigger).</summary>
+    internal Action<string>? GraphicsActionObserverForProbe { get; set; }
+
     public Task<NativeGraphicsOperationResult> InvokeGraphicsActionAsync(string action, string request,
+        CancellationToken cancellationToken = default)
+    {
+        GraphicsActionObserverForProbe?.Invoke(action);
+        return (_graphicsCommands ??= new GraphicsCommandGateway(_bridge)).InvokeAsync(action, request, cancellationToken);
+    }
+
+    /// <summary>Row thumbnail pixels (P2 Task 12) on the same gateway, so they share its cosmetic lane and yield to operator commands.</summary>
+    public Task<NativeGraphicsThumbnailFetchResult> FetchGraphicsThumbnailsAsync(IReadOnlyList<string> keys,
         CancellationToken cancellationToken = default) =>
-        (_graphicsCommands ??= new GraphicsCommandGateway(_bridge)).InvokeAsync(action, request, cancellationToken);
+        (_graphicsCommands ??= new GraphicsCommandGateway(_bridge)).FetchThumbnailsAsync(keys, cancellationToken);
 }

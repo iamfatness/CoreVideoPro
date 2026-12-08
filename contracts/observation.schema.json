@@ -156,6 +156,11 @@
       "qualification": "include",
       "control": "include"
     },
+    "buildPolicy": {
+      "typed": "omit",
+      "qualification": "include",
+      "control": "include"
+    },
     "multiviewer": {
       "typed": "omit",
       "qualification": "include",
@@ -218,6 +223,11 @@
     },
     "programFrame": {
       "typed": "include",
+      "qualification": "include",
+      "control": "include"
+    },
+    "compositedProgramTick": {
+      "typed": "omit",
       "qualification": "include",
       "control": "include"
     },
@@ -291,6 +301,16 @@
       "qualification": "include",
       "control": "include"
     },
+    "screenShare": {
+      "typed": "include",
+      "qualification": "include",
+      "control": "include"
+    },
+    "speakerControl": {
+      "typed": "include",
+      "qualification": "include",
+      "control": "include"
+    },
     "takeTransition": {
       "typed": "omit",
       "qualification": "include",
@@ -351,6 +371,11 @@
       "qualification": "include",
       "control": "include"
     },
+    "graphicsKeyPreview": {
+      "typed": "include",
+      "qualification": "include",
+      "control": "include"
+    },
     "sourceSheet": {
       "typed": "omit",
       "qualification": "include",
@@ -360,6 +385,11 @@
       "typed": "omit",
       "qualification": "include",
       "control": "include"
+    },
+    "colourSample": {
+      "typed": "include",
+      "qualification": "omit",
+      "control": "omit"
     }
   }
 }

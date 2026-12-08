@@ -49,12 +49,13 @@ public sealed class GraphicsDesignService
     public string Status { get; private set; } = "";
     public IReadOnlyList<GraphicsDesign> Designs => _library.Document.Designs;
 
-    public Task<GraphicsDesignResult> CreateBlankAsync(string kind, string name, CancellationToken ct = default) => Run(async () => {
-        if (!GraphicsDesignSeeds.Kinds.Contains(kind)) return Fail("Choose a lower third, title, bug or full screen to start from.");
+    public Task<GraphicsDesignResult> CreateBlankAsync(string kind, string name, CancellationToken ct = default, int? durationSeconds = null) => Run(async () => {
+        if (durationSeconds is < 1 or > 86400) return Fail("Choose a duration from one second to 24 hours.");
+        if (!GraphicsDesignSeeds.Supports(kind)) return Fail("Choose a graphic type to start from.");
         if (CleanName(name) is not { } clean) return Fail(NameRule);
         if (Full()) return Fail(TooMany);
         var templateId = NewTemplateId(clean);
-        return await Create(GraphicsDesignSeeds.Manifest(kind, templateId, 1, clean), "", clean, ct);
+        return await Create(GraphicsOperatorFields.PrepareNewDesign(GraphicsDesignSeeds.Manifest(kind, templateId, 1, clean, durationSeconds)), "", clean, ct);
     });
 
     public Task<GraphicsDesignResult> CreateDataTableAsync(string name, GraphicsDataSource source, GraphicsDataBinding binding, CancellationToken ct = default) => Run(async () =>
@@ -80,20 +81,39 @@ public sealed class GraphicsDesignService
     });
 
     /// <summary>Start from a look: a design or any installed declarative template. Always a copy under
-    /// a new design id; the source (built-ins above all) is never edited in place.</summary>
-    public Task<GraphicsDesignResult> CreateFromAsync(string templateId, int templateVersion, string name, CancellationToken ct = default) => Run(async () => {
+    /// a new design id; the source (built-ins above all) is never edited in place. <paramref name="tileName"/> (W3) links the new
+    /// design as a Tile names plate: its manifest is stamped with the variant (<see cref="GraphicsTileNamesDesign.Stamp"/>) and the
+    /// design carries the link.</summary>
+    public Task<GraphicsDesignResult> CreateFromAsync(string templateId, int templateVersion, string name, CancellationToken ct = default, GraphicsDesignTileName? tileName = null) => Run(async () => {
         if (CleanName(name) is not { } clean) return Fail(NameRule);
         if (Full()) return Fail(TooMany);
-        JsonElement definition; var packageRoot = "";
-        if (_library.Document.Designs.FirstOrDefault(d => d.TemplateId == templateId && d.TemplateVersion == templateVersion) is { } design) (definition, packageRoot) = (design.Definition, design.PackageRoot ?? "");
-        else if (Available().Templates.FirstOrDefault(t => t.TemplateId == templateId && t.TemplateVersion == templateVersion) is { Definition: { } installed } look) {
-            if (look.Runtime != "declarative") return Fail("This look cannot be copied into a design.");
-            (definition, packageRoot) = (installed, look.PackageRoot);
+        var (definition, packageRoot, refusal) = Look(templateId, templateVersion);
+        if (refusal is not null) return Fail(refusal);
+        var copy = Stamp(definition, NewTemplateId(clean), 1, clean, tileName?.Variant);
+        return await Create(copy, packageRoot, clean, ct, tileName: tileName);
+    });
+
+    /// <summary>W3: the linked Tile names pair, copied from the looks <paramref name="full"/> and <paramref name="compact"/>, each stamped with
+    /// its variant and linked to the other. Both are installed, then stored in ONE document write; a failed install or write removes what
+    /// was installed. The result's design and template are the full plate's.</summary>
+    public Task<GraphicsDesignResult> CreateTileNamesPairAsync((string Id, int Version) full, (string Id, int Version) compact, string fullName, string compactName, CancellationToken ct = default) => Run(async () => {
+        if (CleanName(fullName) is not { } cleanFull || CleanName(compactName) is not { } cleanCompact) return Fail(NameRule);
+        if (_library.Document.Designs.Count + 2 > GraphicsDesignIds.MaxDesigns) return Fail(TooMany);
+        var (fullDefinition, fullRoot, fullRefusal) = Look(full.Id, full.Version);
+        if (fullRefusal is not null) return Fail(fullRefusal);
+        var (compactDefinition, compactRoot, compactRefusal) = Look(compact.Id, compact.Version);
+        if (compactRefusal is not null) return Fail(compactRefusal);
+        var (fullDesign, fullTemplate, refusal) = await InstallNew(Stamp(fullDefinition, NewTemplateId(cleanFull), 1, cleanFull, "full"), fullRoot, cleanFull, ct);
+        if (fullDesign is null) return Fail(refusal);
+        var (compactDesign, _, compactInstall) = await InstallNew(Stamp(compactDefinition, NewTemplateId(cleanCompact), 1, cleanCompact, "compact"), compactRoot, cleanCompact, ct);
+        if (compactDesign is null) { await Remove(fullDesign.TemplateId, 1, ct); return Fail(compactInstall); }
+        fullDesign = fullDesign with { TileName = new("full", compactDesign.DesignId) };
+        compactDesign = compactDesign with { TileName = new("compact", fullDesign.DesignId) };
+        if (!await Store([.. _library.Document.Designs, fullDesign, compactDesign], $"Created {cleanFull} and {cleanCompact}.")) {
+            await Remove(fullDesign.TemplateId, 1, ct); await Remove(compactDesign.TemplateId, 1, ct);
+            return Fail(_library.Status);
         }
-        else if (_library.Document.Templates.FirstOrDefault(t => t.TemplateId == templateId && t.TemplateVersion == templateVersion) is { } pin) (definition, packageRoot) = (pin.Definition, pin.PackageRoot);
-        else return Fail("That look is not available. Open it once in Design, then try again.");
-        var copy = Stamp(definition, NewTemplateId(clean), 1, clean);
-        return await Create(copy, packageRoot, clean, ct);
+        return new(true, Status = _library.Status, fullDesign, fullTemplate);
     });
 
     /// <summary>Install the design's current version when the core does not have it.</summary>
@@ -105,8 +125,10 @@ public sealed class GraphicsDesignService
     });
 
     /// <summary>Install the edited manifest as the next version of the design's own template id,
-    /// store it as the design's definition, then remove superseded versions nothing references.</summary>
-    public Task<GraphicsDesignResult> SaveAsync(string designId, NativeGraphicsScratch scratch, CancellationToken ct = default) => Run(async () => {
+    /// store it as the design's definition, then remove superseded versions nothing references. A non-null result of
+    /// <paramref name="accept"/>(installed template) refuses the save after the install (W3: the Tile names contract and budget need
+    /// the core's measured plate bytes): that installed version is removed, the document is unchanged, and the result fails with it.</summary>
+    public Task<GraphicsDesignResult> SaveAsync(string designId, NativeGraphicsScratch scratch, CancellationToken ct = default, Func<NativeGraphicsTemplate, string?>? accept = null) => Run(async () => {
         if (Find(designId) is not { } design) return Fail(Missing);
         if (ParseManifest(scratch) is not { } manifest) return Fail("The design is not a valid template.");
         var state = Available();
@@ -117,6 +139,10 @@ public sealed class GraphicsDesignService
         var packageRoot = scratch.PackageRoot ?? design.PackageRoot ?? state.Templates.FirstOrDefault(t => t.TemplateId == design.TemplateId && t.TemplateVersion == design.TemplateVersion)?.PackageRoot ?? "";
         var (template, refusal) = await Install(JsonSerializer.SerializeToElement(manifest), packageRoot, design.TemplateId, version, ct);
         if (template is null) return Fail(refusal);
+        if (accept?.Invoke(template) is { } refused) {
+            await Remove(design.TemplateId, version, ct);
+            return Fail(refused);
+        }
         var saved = design with { TemplateVersion = version, Definition = (template.Definition ?? JsonSerializer.SerializeToElement(manifest)).Clone(),
             Family = template.Family.Length > 0 ? template.Family : design.Family, UpdatedAt = _utcNow(),
             PackageRoot = packageRoot.Length == 0 ? null : packageRoot,
@@ -138,20 +164,26 @@ public sealed class GraphicsDesignService
         if (CleanName(name) is not { } clean) return Fail(NameRule);
         if (Full()) return Fail(TooMany);
         var templateId = NewTemplateId(clean);
-        var copy = design with { DesignId = templateId, Name = clean, TemplateId = templateId, TemplateVersion = 1,
-            Definition = JsonSerializer.SerializeToElement(Stamp(design.Definition, templateId, 1, clean)), UpdatedAt = _utcNow() };
+        // A duplicate is a free design (W3): no tile-name link and no tile-name stamp, so nothing takes it for a Tile names plate.
+        var manifest = Stamp(design.Definition, templateId, 1, clean);
+        if (manifest["metadata"] is JsonObject metadata && metadata.Remove("tileName") && metadata.Count == 0) manifest.Remove("metadata");
+        var copy = design with { DesignId = templateId, Name = clean, TemplateId = templateId, TemplateVersion = 1, TileName = null,
+            Definition = JsonSerializer.SerializeToElement(manifest), UpdatedAt = _utcNow() };
         return await Store([.. _library.Document.Designs, copy], $"Duplicated {design.Name} as {clean}.") ? new(true, Status = _library.Status, copy, null) : Fail(_library.Status);
     }, needsCore: false);
 
-    /// <summary>Refused while a playlist row pins the design (the message names the rows); otherwise
-    /// removes the design and every installed version no saved cue or live instance still uses. Works
+    /// <summary>Refused while a playlist row pins the design (the message names the rows; a Tile names row's compact pin counts); otherwise
+    /// removes the design and every installed version no saved cue or live instance still uses. A linked Tile names design's partner
+    /// loses its link in the same write and becomes a free design. Works
     /// while the core is down (the native tidy is skipped: a restarted core starts without the design,
     /// and a full library evicts unreferenced design versions). The caller refuses the open draft's design.</summary>
     public Task<GraphicsDesignResult> DeleteAsync(string designId, CancellationToken ct = default) => Run(async () => {
         if (Find(designId) is not { } design) return Fail(Missing);
-        var rows = _library.Document.Playlist.Where(r => r.TemplateId == design.TemplateId || r.Image?.TemplateId == design.TemplateId).Select(r => r.Name).Distinct().ToArray();
+        var rows = _library.Document.Playlist.Where(r => r.TemplateRefs().Any(p => p.TemplateId == design.TemplateId)).Select(r => r.Name).Distinct().ToArray();
         if (rows.Length > 0) return Fail($"This design is in the playlist. Used by: {string.Join(", ", rows)}.");
-        if (!await Store(_library.Document.Designs.Where(d => d.DesignId != design.DesignId).ToArray(), $"Deleted {design.Name}.")) return Fail(_library.Status);
+        var left = _library.Document.Designs.Where(d => d.DesignId != design.DesignId)
+            .Select(d => d.TileName?.PartnerDesignId == design.DesignId ? d with { TileName = null } : d).ToArray();
+        if (!await Store(left, $"Deleted {design.Name}.")) return Fail(_library.Status);
         var note = await Tidy(design.TemplateId, keep: null, ct);
         return new(true, Status = _library.Status + note, design, null);
     }, needsCore: false);
@@ -174,14 +206,15 @@ public sealed class GraphicsDesignService
         finally { _gate.Release(); }
     }
 
-    /// <summary>After a core restart: install the design versions playlist rows and saved cues pin.
-    /// Designs nothing pins stay uninstalled until opened. Failures land in <see cref="Status"/>.</summary>
+    /// <summary>After a core restart: install the design versions playlist rows (the Tile names compact pin included) and saved cues pin.
+    /// Designs nothing pins stay uninstalled until opened. Failures land in <see cref="Status"/>. A design installs with its own package root
+    /// (an imported design's images live in the graphics image folder), so a core whose asset pool lacks the images still finds them.</summary>
     public Task<GraphicsDesignResult> EnsureInstalledForPlaylistAsync(CancellationToken ct = default) => Run(async () => {
         var document = _library.Document; var problems = new List<string>();
         foreach (var (id, version) in Pins(document, rowsAndCuesOnly: true).Where(p => GraphicsDesignIds.IsDesignTemplateId(p.Id))) {
             JsonElement definition; var packageRoot = "";
             if (document.Templates.FirstOrDefault(t => t.TemplateId == id && t.TemplateVersion == version) is { } pin) (definition, packageRoot) = (pin.Definition, pin.PackageRoot);
-            else if (document.Designs.FirstOrDefault(d => d.TemplateId == id && d.TemplateVersion == version) is { } design) definition = design.Definition;
+            else if (document.Designs.FirstOrDefault(d => d.TemplateId == id && d.TemplateVersion == version) is { } design) (definition, packageRoot) = (design.Definition, design.PackageRoot ?? "");
             else continue;
             var (template, refusal) = await Install(definition, packageRoot, id, version, ct);
             if (template is null) problems.Add(refusal);
@@ -203,25 +236,46 @@ public sealed class GraphicsDesignService
         try { return JsonNode.Parse(scratch.Manifest) as JsonObject; }
         catch (JsonException) { return null; }
     }
-    private static JsonObject Stamp(JsonElement definition, string templateId, int version, string name)
+    private static JsonObject Stamp(JsonElement definition, string templateId, int version, string name, string? tileNameVariant = null)
     {
-        var manifest = JsonNode.Parse(definition.GetRawText())!.AsObject();
+        JsonNode parsed = JsonNode.Parse(definition.GetRawText())!.AsObject();
+        var manifest = (tileNameVariant is null ? parsed : GraphicsTileNamesDesign.Stamp(parsed, tileNameVariant)).AsObject();
+        GraphicsOperatorFields.PrepareNewDesign(manifest, GraphicsOperatorFields.IsQuestionLook(manifest["templateId"]?.ToString() ?? ""));
         manifest["templateId"] = templateId; manifest["templateVersion"] = version; manifest["name"] = name;
         return manifest;
     }
 
-    private async Task<GraphicsDesignResult> Create(JsonObject manifest, string packageRoot, string name, CancellationToken ct, GraphicsDataSource? source = null)
+    /// <summary>The definition and package root of a look to copy: a design version, an installed declarative template or a document pin.</summary>
+    private (JsonElement Definition, string PackageRoot, string? Refusal) Look(string templateId, int templateVersion)
     {
-        var templateId = manifest["templateId"]!.GetValue<string>();
-        var (template, refusal) = await Install(JsonSerializer.SerializeToElement(manifest), packageRoot, templateId, 1, ct);
-        if (template is null) return Fail(refusal);
-        var family = template.Family.Length > 0 ? template.Family : manifest["family"]?.GetValue<string>() ?? "";
-        var design = new GraphicsDesign(templateId, name, family, templateId, 1, (template.Definition ?? JsonSerializer.SerializeToElement(manifest)).Clone(), [], _utcNow()) { PackageRoot = packageRoot.Length == 0 ? null : packageRoot };
+        if (_library.Document.Designs.FirstOrDefault(d => d.TemplateId == templateId && d.TemplateVersion == templateVersion) is { } design) return (design.Definition, design.PackageRoot ?? "", null);
+        if (Available().Templates.FirstOrDefault(t => t.TemplateId == templateId && t.TemplateVersion == templateVersion) is { Definition: { } installed } look)
+            return look.Runtime != "declarative" ? (default, "", "This look cannot be copied into a design.") : (installed, look.PackageRoot, null);
+        if (_library.Document.Templates.FirstOrDefault(t => t.TemplateId == templateId && t.TemplateVersion == templateVersion) is { } pin) return (pin.Definition, pin.PackageRoot, null);
+        return (default, "", "That look is not available. Open it once in Design, then try again.");
+    }
+
+    private async Task<GraphicsDesignResult> Create(JsonObject manifest, string packageRoot, string name, CancellationToken ct, GraphicsDataSource? source = null, GraphicsDesignTileName? tileName = null)
+    {
+        var (design, template, refusal) = await InstallNew(manifest, packageRoot, name, ct);
+        if (design is null) return Fail(refusal);
+        design = design with { TileName = tileName };
         if (!await _library.SaveDesignsAsync([.. _library.Document.Designs, design], $"Created {name}.", source)) {
-            await Remove(templateId, 1, ct);
+            await Remove(design.TemplateId, 1, ct);
             return Fail(_library.Status);
         }
         return new(true, Status = _library.Status, design, template);
+    }
+
+    /// <summary>Install version 1 of a new design's manifest; the design comes back unstored.</summary>
+    private async Task<(GraphicsDesign? Design, NativeGraphicsTemplate? Template, string Refusal)> InstallNew(JsonObject manifest, string packageRoot, string name, CancellationToken ct)
+    {
+        var templateId = manifest["templateId"]!.GetValue<string>();
+        var (template, refusal) = await Install(JsonSerializer.SerializeToElement(manifest), packageRoot, templateId, 1, ct);
+        if (template is null) return (null, null, refusal);
+        var family = template.Family.Length > 0 ? template.Family : manifest["family"]?.GetValue<string>() ?? "";
+        var design = new GraphicsDesign(templateId, name, family, templateId, 1, (template.Definition ?? JsonSerializer.SerializeToElement(manifest)).Clone(), [], _utcNow()) { PackageRoot = packageRoot.Length == 0 ? null : packageRoot };
+        return (design, template, "");
     }
 
     private Task<bool> Store(IReadOnlyList<GraphicsDesign> designs, string success) => _library.SaveDesignsAsync(designs, success);

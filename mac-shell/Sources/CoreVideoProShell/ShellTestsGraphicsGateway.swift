@@ -22,7 +22,7 @@ extension ShellTests {
     // ── harness ────────────────────────────────────────────────────────────
 
     static var repoRoot: URL {
-        URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+        URL(fileURLWithPath: CheckoutSource.file()).deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
     }
 

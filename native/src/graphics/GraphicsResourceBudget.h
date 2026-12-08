@@ -55,8 +55,28 @@ class GraphicsResourceBudget {
     uint64_t cpu_, gpu_;std::string key_;
     bool preparing_ = true;
   };
+  // CPU memory a cache keeps between preparations (the primitive raster cache,
+  // PrimitiveRasterCache.h). It counts against the CPU limit for as long as the
+  // lease lives, needs no preparation slot and is no resident resource. A
+  // refusal means "do not keep it", never a failed preparation.
+  class RetainedLease {
+   public:
+    RetainedLease(std::shared_ptr<State> state, uint64_t cpu) : state_(std::move(state)), cpu_(cpu) {}
+    ~RetainedLease() { state_->cpu.fetch_sub(cpu_, std::memory_order_relaxed); }
+    RetainedLease(const RetainedLease&) = delete;
+    RetainedLease& operator=(const RetainedLease&) = delete;
+    uint64_t bytes() const { return cpu_; }
+   private:
+    std::shared_ptr<State> state_;
+    uint64_t cpu_;
+  };
+  std::shared_ptr<RetainedLease> tryRetain(uint64_t cpuBytes) {
+    if (!cpuBytes || !take(state_->cpu, cpuBytes, state_->cpuLimit, state_->cpuHigh)) { ++state_->refused; return {}; }
+    try { return std::make_shared<RetainedLease>(state_, cpuBytes); }
+    catch (...) { state_->cpu.fetch_sub(cpuBytes); throw; }
+  }
   explicit GraphicsResourceBudget(uint64_t cpuBytes = 128ull * 1024 * 1024,
-      uint64_t gpuBytes = 256ull * 1024 * 1024, uint64_t producers = 2,uint64_t residentCount=16)
+      uint64_t gpuBytes = 256ull * 1024 * 1024, uint64_t producers = 2,uint64_t residentCount=96)
       : state_(std::make_shared<State>(cpuBytes, gpuBytes, producers,residentCount)) {}
 
   std::shared_ptr<Lease> tryReserve(uint64_t cpuBytes, uint64_t gpuBytes,std::string resourceKey={},bool countResident=true) {

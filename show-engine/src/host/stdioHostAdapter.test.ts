@@ -13,12 +13,14 @@ describe("StdioHostAdapter", () => {
     host.assignSlot(2, "p-9");
     host.cut();
     host.auto();
-    host.setQuestion(null);
+    host.setQuestion(null, false);
+    host.setHeadline({ text: "Ann Lee · Santa Venetia", visible: true });
     expect(parsed()).toEqual([
       { event: "hostCommand", generation: 3, seq: 1, name: "assignSlot", args: [2, "p-9"] },
       { event: "hostCommand", generation: 3, seq: 2, name: "cut", args: [] },
       { event: "hostCommand", generation: 3, seq: 3, name: "auto", args: [null] },
-      { event: "hostCommand", generation: 3, seq: 4, name: "setQuestion", args: [null] }
+      { event: "hostCommand", generation: 3, seq: 4, name: "setQuestion", args: [null, false] },
+      { event: "hostCommand", generation: 3, seq: 5, name: "setHeadline", args: [{ text: "Ann Lee · Santa Venetia", visible: true }] }
     ]);
   });
 

@@ -56,29 +56,44 @@ struct ShellApp: App {
 
     init() {
         setvbuf(stdout, nil, _IOLBF, 0)
+        // `--corevideo-print-policy`: what this shell was built as, then exit (ShellBuildPolicy.swift).
+        ShellBuildPolicy.answerAndExitIfAsked()
+        // A shipped build refuses every harness that needs the source checkout, before it reads or
+        // writes anything (RepositoryHarness.swift). Developer and CI builds: a no-op.
+        RepositoryHarness.refuseInReleaseBuild()
+        // Isolated processes: in-memory Keychain/defaults, no window restoration (StateRoot.swift).
+        IsolatedServices.applyAtLaunch()
+        // The team the signature checks need, computed off the main thread (HelperSignature.swift).
+        HelperSignature.warmTeamInBackground()
+        // A shipped build that ignored a mode variable or a LAN variable says so once.
+        for line in ShellEnvironment.currentIgnoredLines { ShellLog.write(line) }
+        if let notice = ShellEnvironment.currentLanNotice { ShellLog.write("control: " + notice) }
+        // Headless: print where every helper resolves and the core's environment, then exit
+        // (COREVIDEO_SHELL_PRINT_HELPERS; the release verify runs it with hostile values).
+        ShippedHelpers.printAndExit()
         // Redaction self-check harness (there is no XCTest target in this SPM
         // package): seeds every secret shape the product handles, exports a REAL
         // support bundle to a temp dir and greps it. Runs before any UI.
         //   COREVIDEO_SHELL_SELFCHECK=1 .build/release/CoreVideoProShell
-        if ProcessInfo.processInfo.environment["COREVIDEO_SHELL_TESTS"] != nil {
+        if ShellEnvironment.current["COREVIDEO_SHELL_TESTS"] != nil {
             ShellTests.runAndExit()
         }
-        if ProcessInfo.processInfo.environment["COREVIDEO_SHELL_SELFCHECK"] != nil {
+        if ShellEnvironment.current["COREVIDEO_SHELL_SELFCHECK"] != nil {
             DiagnosticsSelfCheck.runAndExit()
         }
         // Headless bundle export for the case the UI is what's broken.
         if let destination =
-            ProcessInfo.processInfo.environment["COREVIDEO_SHELL_EXPORT_BUNDLE"] {
+            ShellEnvironment.current["COREVIDEO_SHELL_EXPORT_BUNDLE"] {
             DiagnosticsSelfCheck.exportHeadlessAndExit(destination: destination)
         }
         DesignFonts.register()
-        if let dir = ProcessInfo.processInfo.environment["COREVIDEO_SHELL_FOOTER_SNAPSHOT"] {
+        if let dir = ShellEnvironment.current["COREVIDEO_SHELL_FOOTER_SNAPSHOT"] {
             MainActor.assumeIsolated { FooterSnapshotHarness.runAndExit(dir: dir) }
         }
-        if let dir = ProcessInfo.processInfo.environment["COREVIDEO_SHELL_GRAPHICS_SNAPSHOT"] {
+        if let dir = ShellEnvironment.current["COREVIDEO_SHELL_GRAPHICS_SNAPSHOT"] {
             MainActor.assumeIsolated { GraphicsLayoutSnapshot.runAndExit(dir: dir) }
         }
-        if let dir = ProcessInfo.processInfo.environment["COREVIDEO_SHELL_TAB_SNAPSHOT"] {
+        if let dir = ShellEnvironment.current["COREVIDEO_SHELL_TAB_SNAPSHOT"] {
             MainActor.assumeIsolated { TabSnapshotHarness.runAndExit(dir: dir) }
         }
         // A bare (non-bundled) executable defaults to an activation policy
@@ -101,6 +116,7 @@ struct ShellApp: App {
                 .environmentObject(model)
                 .handlesExternalEvents(preferring: ["*"], allowing: ["*"])
                 .modifier(MainWindowOpenerRegistration())
+                .modifier(MenuWindowOpenerRegistration(model: model))
                 .onAppear {
                     ShellAppDelegate.quitHost = model
                     model.start()
@@ -113,6 +129,7 @@ struct ShellApp: App {
         .commands {
             // No File > New Window (⌘N): there is exactly one console.
             CommandGroup(replacing: .newItem) {}
+            ConsoleCommands(model: model)
         }
 
         // POP-OUTS — `Window`, not `WindowGroup`. WindowGroup mints a NEW window
@@ -173,9 +190,11 @@ struct ShellApp: App {
             AudioPane(isPopout: true)
                 .environmentObject(model)
                 .modifier(MainWindowOpenerRegistration())
-                .frame(minWidth: 900, minHeight: 520)
+                .frame(minWidth: AudioLayout.popoutMin.width, minHeight: AudioLayout.popoutMin.height)
                 .studioChrome()
         }
+        // W/Views/AudioMixerWindow.xaml.cs:17-18, :68: Windows opens the mixer at 1080 x 700.
+        .defaultSize(width: AudioLayout.popoutDefault.width, height: AudioLayout.popoutDefault.height)
     }
 }
 
@@ -189,7 +208,7 @@ struct PopoutAutoOpen: ViewModifier {
 
     func body(content: Content) -> some View {
         content.onAppear {
-            guard let raw = ProcessInfo.processInfo.environment["COREVIDEO_OPEN_POPOUTS"],
+            guard let raw = ShellEnvironment.current["COREVIDEO_OPEN_POPOUTS"],
                   !raw.isEmpty else { return }
             let wanted = raw.split(separator: ",").map {
                 $0.trimmingCharacters(in: .whitespaces).lowercased()
@@ -240,13 +259,13 @@ struct BusMonitorPopout: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            busPane("PREVIEW", surfaceId: model.previewSurfaceId, tally: Studio.accent)
-            busPane("PROGRAM", surfaceId: model.programSurfaceId, tally: Studio.red)
+            busPane("PREVIEW", surfaceId: model.previewSurfaceId, tally: Studio.accent, isProgram: false)
+            busPane("PROGRAM", surfaceId: model.programSurfaceId, tally: Studio.red, isProgram: true)
         }
         .padding(8)
     }
 
-    func busPane(_ label: String, surfaceId: UInt32, tally: Color) -> some View {
+    func busPane(_ label: String, surfaceId: UInt32, tally: Color, isProgram: Bool) -> some View {
         VStack(spacing: 4) {
             HStack(spacing: 6) {
                 Text(label).font(.grotesk(11, .semibold)).foregroundStyle(tally)
@@ -266,8 +285,27 @@ struct BusMonitorPopout: View {
                 }
             }
             .aspectRatio(16.0 / 9.0, contentMode: .fit)
+            // The Program / Preview menu, at the pointer (C18a Lane 5); this window has no confirm host.
+            .overlay(MonitorPointerMenu(model: model, isProgram: isProgram, window: PopoutWindow.busMonitor))
             .overlay(Rectangle().stroke(tally, lineWidth: 2))
         }
+    }
+}
+
+/// The pointer menu over a Program or Preview picture: items from the pure builder, built when the menu opens,
+/// every choice through `performMenu` with the window it was opened in.
+struct MonitorPointerMenu: View {
+    let model: AppModel
+    let isProgram: Bool
+    let window: String
+
+    var body: some View {
+        PointerMenuHost(accessibilityName: isProgram ? "Program monitor" : "Preview monitor",
+                        items: { point, aspect in
+                            MonitorMenu.items(MonitorMenu.context(model, isProgram: isProgram, point: point,
+                                                                  viewAspect: aspect, window: window))
+                        },
+                        perform: { model.performMenu($0, window: window) })
     }
 }
 
@@ -277,6 +315,7 @@ struct RootView: View {
     var body: some View {
         VStack(spacing: 0) {
             HeaderBar()
+            StartupFileNoticeBar()
             ReadinessStrip()
             Group {
                 if model.selectedTab == .studio {
@@ -297,11 +336,13 @@ struct RootView: View {
         }
         .background(Studio.background)
         .overlay { QuitConfirmation() }
+        .confirmHost(window: "main", model: model)
+        .sourceRenameHost(model: model)
         // Identifies THE main window for the quit prompt (not windows.first,
         // which can be a pop-out).
         .background(MainWindowReader())
-        .onAppear { model.syncTransportHotkeys(); model.syncCommsKeys() }
-        .onChange(of: model.selectedTab) { _ in model.syncTransportHotkeys(); model.syncCommsKeys() }
+        .onAppear { model.syncTransportHotkeys(); model.syncCommsKeys(); model.syncMediaKeys(); model.refreshAudition() }
+        .onChange(of: model.selectedTab) { _ in model.syncTransportHotkeys(); model.syncCommsKeys(); model.syncMediaKeys() }
     }
 }
 
@@ -476,6 +517,7 @@ struct HeaderBar: View {
 
     var body: some View {
         HStack(spacing: 10) {
+            BackButton()
             BrandBadge()
             VStack(alignment: .leading, spacing: 0) {
                 Text("CoreVideo Pro").font(.grotesk(14, .semibold))
@@ -717,6 +759,9 @@ struct ConnectionDot: View {
 
 struct ReadinessStrip: View {
     @EnvironmentObject var model: AppModel
+    /// The strip's one row height: fixed, so the share prompt appearing (a small bordered button) or its reason
+    /// changing never changes the strip's height and never moves the multiview's 16:9 picture below it.
+    static let rowHeight: CGFloat = 22
 
     var ready: Bool {
         if case .connected = model.status { return true }
@@ -739,14 +784,43 @@ struct ReadinessStrip: View {
                 .foregroundStyle(ready ? Studio.accent : .yellow)
             Text("Show readiness").font(.grotesk(11, .semibold))
                 .foregroundStyle(ready ? Studio.accent : Studio.secondary)
+                .lineLimit(1)
+            // Every Text here is one line in a fixed-height row; a truncated one keeps its full sentence as the
+            // tooltip and the VoiceOver label.
             Text(message).font(.grotesk(11)).foregroundStyle(Studio.textPrimary)
+                .lineLimit(1).truncationMode(.tail)
+                .help(message).accessibilityLabel(message)
+            // C03: someone is sharing. The button cues the share scene to PREVIEW, never a Take (owner rule). It is
+            // the one item value (MenuBarModel.shareStripItem) clicked through performMenu: the same classification,
+            // click re-check and refusal routing as Scene > Cue screen share scene.
+            if let prompt = model.sharePrompt, let item = MenuBarModel.shareStripItem(model) {
+                Image(systemName: "arrow.up.square")
+                    .font(.system(size: 11))  // design-lint: allow
+                    .foregroundStyle(Studio.accent)
+                    .accessibilityHidden(true)
+                Text(prompt.text).font(.grotesk(11, .semibold)).foregroundStyle(Studio.textPrimary)
+                    .lineLimit(1).truncationMode(.tail)
+                    .help(prompt.text).accessibilityLabel(prompt.text)
+                Button(item.title) { model.performMenu(item) }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(!item.enabled)
+                    .accessibilityLabel(prompt.buttonTitle)
+                    .accessibilityHint(item.reason ?? "")
+                if let reason = prompt.reason {
+                    Text(reason).font(.grotesk(11)).foregroundStyle(Studio.secondary).lineLimit(1)
+                        .accessibilityHidden(true)   // read as the button's hint
+                }
+            }
             Spacer()
             Text("\(model.liveInputCount) assigned · "
                  + "\(model.roster.filter(\.hasVideo).count) Zoom feeds · "
                  + "\(model.captureDevices.filter { $0.connectionState == "connected" }.count)"
                  + " capture")
                 .font(.grotesk(11)).foregroundStyle(Studio.secondary)
+                .lineLimit(1)
         }
+        .frame(height: ReadinessStrip.rowHeight)
         .padding(.horizontal, 12)
         .padding(.vertical, 5)
         .background(Studio.line2)
@@ -843,58 +917,82 @@ struct MultiviewerCanvas: View {
             }
             ZStack {
                 Rectangle().fill(Color.black)
-                if model.multiviewSurfaceId != 0 {
-                    SurfaceView(surfaceId: model.multiviewSurfaceId)
-                }
                 // Tile chrome is the SHELL's job (the WinUI multiview-host
                 // pattern): the core composites pixels, we draw the labels and
                 // tally borders from tiles[]. Without this a PGM/PVW cell with
                 // no source is an invisible black rectangle — which is exactly
                 // how "program and preview are missing" presented.
-                GeometryReader { geometry in
-                    ForEach(model.multiviewTiles) { tile in
-                        MultiviewTileChrome(tile: tile, overlays: model.multiviewOverlays,
-                                            masterLeft: Double(model.masterLevelLeft) / 100,
-                                            masterRight: Double(model.masterLevelRight) / 100)
-                            .frame(width: max(1, tile.w * geometry.size.width),
-                                   height: max(1, tile.h * geometry.size.height))
-                            .offset(x: tile.x * geometry.size.width,
-                                    y: tile.y * geometry.size.height)
-                            // Source tiles are the bus: click cues that source
-                            // solo to PREVIEW (StudioViewModel.PreviewMultiviewTile).
-                            .onTapGesture {
-                                guard tile.role == "source" else { return }
-                                if let slot = model.slotForSourceId(tile.id) {
-                                    model.previewMultiviewSlot(slot)
+                // ONE 16:9 picture container (C18a Lane 5 review): the surface is aspect-fit in the area, and the
+                // chrome, tally borders and monitor menus are laid out on that same rect, so they sit on the
+                // picture rather than over the bars.
+                GeometryReader { area in
+                    let picture = MultiviewGeometry.pictureRect(container: area.size)
+                    ZStack(alignment: .topLeading) {
+                        if model.multiviewSurfaceId != 0 {
+                            SurfaceView(surfaceId: model.multiviewSurfaceId)
+                        }
+                        ForEach(model.multiviewTiles) { tile in
+                            let cell = MultiviewGeometry.tileFrame(tile, in: CGRect(origin: .zero, size: picture.size))
+                            MultiviewTileChrome(tile: tile, overlays: model.multiviewOverlays,
+                                                masterLeft: Double(model.masterLevelLeft) / 100,
+                                                masterRight: Double(model.masterLevelRight) / 100)
+                                // The PGM / PVW cells: the Program / Preview menu, at the pointer (C18a Lane 5). Only
+                                // right / Control clicks land on the host; the cells take no other input.
+                                .overlay {
+                                    if tile.role == "pgm" || tile.role == "pvw" {
+                                        MonitorPointerMenu(model: model, isProgram: tile.role == "pgm",
+                                                           window: isPopout ? PopoutWindow.multiview : "main")
+                                    }
                                 }
-                            }
-                            // Drag one source tile onto another: swap the two
-                            // input slots (Windows TileSwapCommand). A short
-                            // press-release stays a click (cue).
-                            .gesture(DragGesture(minimumDistance: 8, coordinateSpace: .named("multiview"))
-                                .onEnded { value in
-                                    guard tile.role == "source",
-                                          geometry.size.width > 0, geometry.size.height > 0 else { return }
-                                    let point = CGPoint(x: value.location.x / geometry.size.width,
-                                                        y: value.location.y / geometry.size.height)
-                                    guard let target = MultiviewDragPolicy.dropTarget(
-                                              tiles: model.multiviewTiles, from: tile, at: point),
-                                          let fromSlot = model.slotForSourceId(tile.id),
-                                          let toSlot = model.slotForSourceId(target.id) else { return }
-                                    model.swapMultiviewSlots(fromSlot, toSlot)
-                                })
+                                .frame(width: max(1, cell.width), height: max(1, cell.height))
+                                .offset(x: cell.minX, y: cell.minY)
+                                // Source tiles are the bus: click cues that source
+                                // solo to PREVIEW (StudioViewModel.PreviewMultiviewTile).
+                                .onTapGesture {
+                                    guard tile.role == "source" else { return }
+                                    if let slot = model.slotForSourceId(tile.id) {
+                                        model.previewMultiviewSlot(slot)
+                                    }
+                                }
+                                // Drag one source tile onto another: swap the two
+                                // input slots (Windows TileSwapCommand). A short
+                                // press-release stays a click (cue).
+                                .gesture(DragGesture(minimumDistance: 8, coordinateSpace: .named("multiview"))
+                                    .onEnded { value in
+                                        guard tile.role == "source",
+                                              picture.size.width > 0, picture.size.height > 0 else { return }
+                                        let point = CGPoint(x: value.location.x / picture.size.width,
+                                                            y: value.location.y / picture.size.height)
+                                        guard let target = MultiviewDragPolicy.dropTarget(
+                                                  tiles: model.multiviewTiles, from: tile, at: point),
+                                              let fromSlot = model.slotForSourceId(tile.id),
+                                              let toSlot = model.slotForSourceId(target.id) else { return }
+                                        model.swapMultiviewSlots(fromSlot, toSlot)
+                                    })
+                                // Windows tile menu (source tiles only; the PGM / PVW cells carry MonitorPointerMenu above).
+                                .contextMenu {
+                                    if tile.role == "source" {
+                                        MenuItemsView(items: SourceMenu.tileItems(SourceMenu.context(model, tile: tile, window: isPopout ? PopoutWindow.multiview : "main"))) {
+                                            model.performMenu($0, window: isPopout ? PopoutWindow.multiview : "main")
+                                        }
+                                    }
+                                }
+                        }
+                        // Windows ShowMultiviewHost ClockChrome: ONE clock, top-right of the multiview
+                        // picture, whatever the layout (so Grid has one too). Pop-out only; the main
+                        // view's clock is in the header. On the picture, never in a bar.
+                        if Self.showsCanvasClock(isPopout: isPopout, overlays: model.multiviewOverlays) {
+                            MultiviewClockBadge(text: model.clockText)
+                                .padding(10)
+                                .frame(width: picture.width, height: picture.height, alignment: .topTrailing)
+                                .allowsHitTesting(false)
+                        }
                     }
+                    .frame(width: picture.width, height: picture.height, alignment: .topLeading)
+                    .coordinateSpace(name: "multiview")
+                    .offset(x: picture.minX, y: picture.minY)
                 }
-                .coordinateSpace(name: "multiview")
-                // Windows ShowMultiviewHost ClockChrome: ONE clock, top-right of the whole
-                // multiview, whatever the layout (so Grid has one too). Pop-out only; the
-                // main view's clock is in the header.
-                if Self.showsCanvasClock(isPopout: isPopout, overlays: model.multiviewOverlays) {
-                    MultiviewClockBadge(text: model.clockText)
-                        .padding(10)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
-                        .allowsHitTesting(false)
-                }
+                .onAppear { model.openSourceGradeWindow = { openWindow(id: PopoutWindow.sourceGrade, value: $0) } }
                 if MultiviewEmptyStatePolicy.showAssignmentGuidance(
                     tileCount: model.multiviewTiles.count,
                     multiviewSurfaceId: model.multiviewSurfaceId) {
@@ -1043,8 +1141,6 @@ struct ActionChip: View {
 
 struct SceneRail: View {
     @EnvironmentObject var model: AppModel
-    @State private var renaming: String?
-
     // A solo cue shows the SOURCE, not a scene name — the rail has no row for
     // the reserved solo scenes (on either bus, now that one can be Taken).
     var programName: String { model.busLabel(for: model.programSceneId) }
@@ -1060,8 +1156,21 @@ struct SceneRail: View {
                 SceneChip(label: "PGM \(programName)", color: Studio.amber)
                 SceneChip(label: "PVW \(previewName)", color: Studio.accent)
             }
+            // C03 review round 2: an all-blank scene on a bus says why (the plan carries one blank route). The
+            // reasons are computed by the model once per change (busBlankReasons), never per view body.
+            let reasons = model.busBlankReasons
+            if let reason = reasons.program {
+                Text("PGM: \(reason)").font(.grotesk(10)).foregroundStyle(Studio.amber)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityLabel("Program: \(reason)")
+            }
+            if let reason = reasons.preview {
+                Text("PVW: \(reason)").font(.grotesk(10)).foregroundStyle(Studio.amber)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityLabel("Preview: \(reason)")
+            }
             ForEach(Array(model.railScenes.enumerated()), id: \.element.id) { index, scene in
-                SceneRow(index: index + 1, scene: scene, rename: { renaming = scene.id })
+                SceneRow(index: index + 1, scene: scene)
             }
             if !model.sceneEditMessage.isEmpty {
                 Text(model.sceneEditMessage).font(.grotesk(10)).foregroundStyle(Studio.secondary)
@@ -1089,9 +1198,10 @@ struct SceneRail: View {
             Spacer()
         }
         .modifier(StudioPanel())
-        .sheet(isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
-            if let id = renaming {
-                SceneRenameSheet(sceneId: id, presented: $renaming).environmentObject(model)
+        .sheet(isPresented: Binding(get: { model.sceneRenameRequest != nil },
+                                    set: { if !$0 { model.sceneRenameRequest = nil } })) {
+            if let id = model.sceneRenameRequest {
+                SceneRenameSheet(sceneId: id, presented: $model.sceneRenameRequest).environmentObject(model)
             }
         }
     }
@@ -1105,11 +1215,16 @@ struct SceneRail: View {
 struct SuperSourceBackgroundPicker: View {
     @EnvironmentObject var model: AppModel
 
+    /// The scene editor's target (#1335): the PREVIEW scene only, never a fallback to Program, never a solo cue.
+    /// A picker labelled Preview must never reach air.
     var scene: SceneDef? {
-        // Solo scenes have no background to pick (they are not operator scenes).
-        model.railScenes.first(where: { $0.id == model.previewSceneId })
-            ?? model.railScenes.first(where: { $0.id == model.programSceneId })
+        model.previewBackgroundSceneId.flatMap { id in model.railScenes.first(where: { $0.id == id }) }
     }
+
+    /// Why the picker is dimmed (Program in Preview, no Preview scene, a Take busy), or nil.
+    /// The SHOWN refusal: a busy Take dims the picker only once the lock has lasted (no flash on a cut); the
+    /// click re-checks the real thing (`setPreviewBackground`).
+    var refusal: String? { model.previewBackgroundShownRefusal }
 
     var selected: MediaAsset? {
         guard let id = scene?.backgroundAssetId, !id.isEmpty else { return nil }
@@ -1130,16 +1245,11 @@ struct SuperSourceBackgroundPicker: View {
             Text("SuperSource background")
                 .font(.grotesk(11, .semibold)).foregroundStyle(Studio.secondary)
             Menu {
-                Button("No background") {
-                    if let scene { model.setSceneBackground(sceneId: scene.id, assetId: "") }
-                }
+                // Re-checked at the click (setPreviewBackground): a Take or a bus change since the menu opened.
+                Button("No background") { model.setPreviewBackground(assetId: "") }
                 if !options.isEmpty { Divider() }
                 ForEach(options) { asset in
-                    Button(asset.name) {
-                        if let scene {
-                            model.setSceneBackground(sceneId: scene.id, assetId: asset.id)
-                        }
-                    }
+                    Button(asset.name) { model.setPreviewBackground(assetId: asset.id) }
                 }
             } label: {
                 Text(selected?.name ?? "No background")
@@ -1148,7 +1258,8 @@ struct SuperSourceBackgroundPicker: View {
                     .lineLimit(1)
             }
             .menuStyle(.borderlessButton)
-            .disabled(scene == nil)
+            .disabled(refusal != nil)
+            .help(refusal ?? "The background behind every source in the Preview scene")
             .frame(maxWidth: .infinity)
             .padding(.horizontal, 8).padding(.vertical, 5)
             .background(RoundedRectangle(cornerRadius: 6).fill(Studio.field))
@@ -1167,6 +1278,7 @@ struct SuperSourceBackgroundPicker: View {
     }
 
     var summary: String {
+        if let refusal { return refusal }
         guard let scene else { return "No scene selected." }
         if options.isEmpty {
             return "No stills or videos in the media bin — import one to use as a "
@@ -1183,7 +1295,6 @@ struct SceneRow: View {
     @EnvironmentObject var model: AppModel
     let index: Int
     let scene: SceneDef
-    var rename: () -> Void = {}
 
     var onProgram: Bool { scene.id == model.programSceneId }
     var onPreview: Bool { scene.id == model.previewSceneId }
@@ -1212,6 +1323,7 @@ struct SceneRow: View {
                     .help("Cue this wall on Preview and open its inspector")
                 }
             }
+            .confirmAnchor("scene:\(scene.id)")
             .background(RoundedRectangle(cornerRadius: 8)
                 .fill(onProgram ? Studio.amber.opacity(0.12)
                       : onPreview ? Studio.accent.opacity(0.08) : Studio.card))
@@ -1266,11 +1378,11 @@ struct SceneRow: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        // Windows rail context menu: by this row's stable id, without cueing it.
+        // Windows rail context menu: by this row's stable id, without cueing it. The items come from
+        // the pure builder; Remove… asks in-window (confirmAnchor) before anything is removed.
         .contextMenu {
-            Button("Rename scene", action: rename)
-            if model.railCanRemoveScene(scene.id) {
-                Button("Remove scene") { model.deleteScene(scene.id) }
+            MenuItemsView(items: SceneMenu.items(SceneMenu.context(model, sceneId: scene.id))) {
+                model.performMenu($0, window: "main", anchor: "scene:\(scene.id)")
             }
         }
     }
@@ -1384,13 +1496,22 @@ struct TabPage: View {
     // Width per tab comes from TabPageLayout (a flat 720 pt cap clipped the
     // Sources rows and the Routing grid).
     var body: some View {
-        if !TabPageLayout.scrolls(model.selectedTab, tilesEditing: model.tilesEditTargetId != nil) {
+        if !Self.wrapsInScrollView(model.selectedTab, tilesEditing: model.tilesEditTargetId != nil) {
             TabPageContent(tab: model.selectedTab).frame(maxHeight: .infinity, alignment: .top)
         } else {
             ScrollView {
                 TabPageContent(tab: model.selectedTab)
             }
         }
+    }
+
+    /// OD-3 (Windows AudioPage.xaml:31-36): the Audio tab's SHOW surface is a
+    /// fixed viewport that fills the window and never scrolls, so the Audio tab
+    /// is not wrapped in the page ScrollView; its other surfaces scroll inside
+    /// AudioPane. The Tiles workspace (Scenes while a wall is edited) does not
+    /// scroll either; every other tab keeps the page scroll.
+    static func wrapsInScrollView(_ tab: StudioTab, tilesEditing: Bool = false) -> Bool {
+        TabPageLayout.scrolls(tab, tilesEditing: tilesEditing)
     }
 }
 
@@ -1418,7 +1539,7 @@ final class SurfaceNSView: NSView {
         layer?.contentsGravity = .resizeAspect
         // The surface is the compositor's LIVE render target; re-marking the
         // layer contents at display cadence picks up new frames zero-copy.
-        refreshTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 60.0, repeats: true) {
+        refreshTimer = Timer.scheduledForOperatorUpdates(withTimeInterval: 1.0 / 60.0) {
             [weak self] _ in
             guard let self, let layer = self.layer, let surface = self.surface else { return }
             // Re-assigning the SAME contents object is a Core Animation no-op
@@ -1470,6 +1591,7 @@ struct ZoomPane: View {
         switch model.meetingState {
         case "in_meeting": return "In meeting"
         case "joining": return "Joining…"
+        case "waiting_room": return "In waiting room"
         case "error": return "Join failed"
         default: return "Ready"
         }
@@ -1551,8 +1673,8 @@ struct ZoomPane: View {
                 }
                 ZoomCameraQualityControls()
                 HStack(spacing: 8) {
-                    if inMeeting {
-                        Button("Leave meeting") { model.leaveZoom() }
+                    if inMeeting || model.meetingState == "waiting_room" {
+                        Button(inMeeting ? "Leave meeting" : "Cancel join") { model.leaveZoom() }
                             .buttonStyle(GhostButtonStyle(tint: Studio.red))
                     } else {
                         Button("Join Zoom") { model.joinZoom() }
@@ -1628,6 +1750,10 @@ struct MediaPane: View {
     }
 
     var body: some View {
+        // Built ONCE per redraw for the whole bin, not per row: each row only
+        // looks its asset up in these (review minor: buildRoutes ran twice per row).
+        let programRoutes = model.buildRoutes(for: model.programSceneId, isProgram: true)
+        let previewRoutes = model.buildRoutes(for: model.previewSceneId)
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Text("Media").font(.grotesk(14, .semibold))
@@ -1646,7 +1772,7 @@ struct MediaPane: View {
                 Button("Refresh") { model.refreshMediaBin() }
                     .accessibilityLabel("Refresh the media bin")
             }
-            MediaSelectedCard(asset: selected, playing: model.selectedMediaPlaying)
+            MediaSelectedCard(asset: selected, audition: model.audition)
             HStack(spacing: 8) {
                 Text(model.selectedMediaSummary)
                     .font(.grotesk(12, .semibold)).foregroundStyle(Studio.textPrimary)
@@ -1657,15 +1783,30 @@ struct MediaPane: View {
                         .buttonStyle(GhostButtonStyle())
                         .disabled(!model.mediaClipPlaybackAvailable)
                         .help(model.mediaClipPlaybackAvailable
-                              ? "Pause or resume the clip on Program; off Program, audition it here (muted)"
+                              ? AuditionCopy.help
                               : "Clip playback is unavailable in this build")
                         .accessibilityLabel("\(model.mediaPlaybackButtonLabel): \(selected.name)")
+                    Button { model.setAuditionSound(!model.auditionSoundOn) } label: {
+                        Image(systemName: model.auditionSoundOn ? "speaker.wave.2.fill" : "speaker.slash.fill")
+                    }
+                    .buttonStyle(GhostButtonStyle())
+                    .help(AuditionCopy.soundToggleLabel(on: model.auditionSoundOn))
+                    .accessibilityLabel(AuditionCopy.soundToggleLabel(on: model.auditionSoundOn))
+                    Text(model.auditionAudibility.routeLabel)
+                        .font(.grotesk(11)).foregroundStyle(Studio.secondary)
+                        .lineLimit(1)
                 }
                 Button("Cue in Preview") { model.cueSelectedInPreview() }
                     .buttonStyle(GhostButtonStyle())
-                    .disabled(!model.canCueSelectedMedia)
-                    .help(model.cueRefusalReason ?? "Add the selected asset to the Preview scene as a full-canvas layer")
+                    .disabled(model.cueShownRefusal != nil)   // the click re-checks; a cut never flashes it dimmed
+                    .help(model.cueShownRefusal ?? "Add the selected asset to the Preview scene as a full-canvas layer")
                     .accessibilityLabel("Cue the selected asset in Preview")
+            }
+            if selected?.supportsPlayback == true, let reason = model.auditionAudibility.reason {
+                Text(reason)
+                    .font(.grotesk(11)).foregroundStyle(Studio.amber)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityLabel("Audition: \(reason)")
             }
             // Plan D9: never the same sentence twice (the summary line above already says it).
             if let status = MediaRoutePlayback.statusLine(status: model.mediaStatus,
@@ -1695,7 +1836,8 @@ struct MediaPane: View {
                         .font(.plexMono(9, .semibold)).foregroundStyle(Studio.textDim)
                         .padding(.top, 4)
                     ForEach(group.assets) { asset in
-                        MediaBinRow(asset: asset)
+                        MediaBinRow(asset: asset, busBadge: MediaBusBadge.badge(
+                            assetId: asset.id, programRoutes: programRoutes, previewRoutes: previewRoutes))
                     }
                 }
             }
@@ -1716,7 +1858,7 @@ func mediaAssetDetail(_ asset: MediaAsset) -> String {
 /// on its first frame; a still is drawn; audio has no picture.
 struct MediaSelectedCard: View {
     let asset: MediaAsset?
-    var playing = false
+    @ObservedObject var audition: MediaAuditionEngine
 
     private var isAudio: Bool {
         guard let asset else { return false }
@@ -1740,11 +1882,21 @@ struct MediaSelectedCard: View {
                             .accessibilityLabel("Preview of \(asset.name)")
                     }
                 } else if playsLocally {
-                    MediaPreviewPlayer(url: URL(fileURLWithPath: asset.filePath), playing: playing)
+                    MediaPreviewPlayer(player: audition.avPlayer)
                         .frame(width: 320, height: 180)
                         .background(Studio.field)
                         .clipShape(RoundedRectangle(cornerRadius: 6))
-                } else if !isAudio {
+                } else if isAudio {
+                    HStack(spacing: 8) {
+                        Image(systemName: "speaker.wave.2.fill").foregroundStyle(Studio.secondary)
+                        Text(asset.name).font(.grotesk(12)).foregroundStyle(Studio.textPrimary).lineLimit(1)
+                        Spacer()
+                        Text(AuditionCopy.position(audition.positionSeconds, duration: audition.durationSeconds))
+                            .font(.plexMono(10)).foregroundStyle(Studio.secondary)
+                    }
+                    .accessibilityElement(children: .combine)
+                    .accessibilityLabel("Audio player: \(asset.name), \(AuditionCopy.position(audition.positionSeconds, duration: audition.durationSeconds))")
+                } else {
                     Text("No local preview: this build cannot play \((asset.filePath as NSString).pathExtension) files.")
                         .font(.grotesk(11)).foregroundStyle(Studio.textDim)
                 }
@@ -1762,6 +1914,8 @@ struct MediaSelectedCard: View {
 struct MediaBinRow: View {
     @EnvironmentObject var model: AppModel
     let asset: MediaAsset
+    /// "PGM" / "PVW" / nil, decided by MediaPane from routes it built once per redraw.
+    let busBadge: String?
 
     var body: some View {
         let isSelected = model.selectedAssetId == asset.id
@@ -1780,6 +1934,10 @@ struct MediaBinRow: View {
                 .font(.grotesk(11))
                 .accessibilityLabel(model.logoBug?.id == asset.id
                                     ? "Remove \(asset.name) as the logo bug" : "Use \(asset.name) as the logo bug")
+            }
+            if let badge = busBadge {
+                Text(badge).font(.plexMono(9, .semibold)).foregroundStyle(Studio.secondary)
+                    .accessibilityLabel(badge == "PGM" ? "\(asset.name) is on Program" : "\(asset.name) is cued in Preview")
             }
             // Windows PlaybackLabel: Play / Pause for anything that plays, "Still" otherwise.
             let rowPlaying = MediaBinPlaybackProjection.binRowIsPlaying(

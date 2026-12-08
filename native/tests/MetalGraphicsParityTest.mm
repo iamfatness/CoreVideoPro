@@ -48,12 +48,12 @@ struct Rendered {
   double textTolerance = 1;
 };
 
-Rendered renderFixture(id<MTLDevice> device, const ParityFixture& fixture) {
+Rendered renderFixture(id<MTLDevice> device, const ParityFixture& fixture, bool backdropOnly = false) {
   Rendered out;
   out.textTolerance = fixture.textTolerance;
   ParityInput input;
   std::string error;
-  if (!parityInput(fixture, kFixtures, input, error)) {
+  if (!parityInput(fixture, kFixtures, input, error, backdropOnly)) {
     out.state = "input-failed";
     out.warning = error;
     return out;
@@ -78,6 +78,19 @@ Rendered renderFixture(id<MTLDevice> device, const ParityFixture& fixture) {
         bytesPerRow:texture.width * 4
          fromRegion:MTLRegionMake2D(0, 0, texture.width, texture.height)
         mipmapLevel:0];
+  if (fixture.textBackdrop && !backdropOnly && out.state == "ready") {
+    auto backdrop = renderFixture(device, fixture, true);
+    if (backdrop.state != "ready" || backdrop.image.width != out.image.width ||
+        backdrop.image.height != out.image.height ||
+        backdrop.image.bgraPremultiplied.size() != out.image.bgraPremultiplied.size()) {
+      out.warning = "text backdrop " + backdrop.state + " (" +
+          std::to_string(backdrop.image.width) + "x" + std::to_string(backdrop.image.height) + ", expected " +
+          std::to_string(out.image.width) + "x" + std::to_string(out.image.height) + "): " + backdrop.warning;
+      out.state = "text-backdrop-failed";
+    } else {
+      out.image.textBackdropBgra = std::move(backdrop.image.bgraPremultiplied);
+    }
+  }
   return out;
 }
 
@@ -220,7 +233,8 @@ TEST(GraphicsRasterParity, MacMatchesWindowsReference) {
                      "<tr><th>fixture</th><th>Windows</th><th>Mac</th><th>diff</th><th>result</th></tr>";
   std::map<std::string, Json> rows;
   for (const auto& row : reference->get("fixtures")->asArray()) rows[row.getString("name")] = row;
-  int failed = 0;
+  int failed = 0, recordedFailed = 0;
+  std::string allFailures;
   for (const auto& fixture : fixtures) {
     const auto found = rows.find(fixture.name);
     EXPECT_TRUE(found != rows.end()) << fixture.name << ": not in the Windows reference";
@@ -238,12 +252,39 @@ TEST(GraphicsRasterParity, MacMatchesWindowsReference) {
                     int(windows.bgraPremultiplied[(size_t(y) * windows.width + x) * 4 + c]))
               << fixture.name << " sample " << x << "," << y << " channel " << c << ": the PNG was not read verbatim";
       }
+    if (fixture.textBackdrop) {
+      ParityImage backdrop;
+      const auto path = found->second.getString("textBackdropPng");
+      ASSERT_TRUE(!path.empty() && readParityPng(kRepo + "/" + path, backdrop, error)) << error;
+      ASSERT_EQ(windows.width, backdrop.width);
+      ASSERT_EQ(windows.height, backdrop.height);
+      windows.textBackdropBgra = std::move(backdrop.bgraPremultiplied);
+    }
     const auto mac = renderFixture(device, fixture);
+    if (fixture.textBackdrop) ASSERT_EQ("ready", mac.state) << mac.warning;
     const auto failures = judge(fixture.name, windows, *found->second.get("layout"), mac.image, mac.layout,
                                 mac.textTolerance);
-    failed += failures.empty() ? 0 : 1;
+    // A recorded difference is judged and printed like any fixture but does
+    // not fail the test (GraphicsRasterParity.h, ParityFixture).
+    const bool recorded = !fixture.recordedDifference.empty();
+    if (!failures.empty() && !recorded) ++failed;
+    if (!failures.empty() && recorded) ++recordedFailed;
+    // The vendored EXPECT_* throws on the first failure, so collect every
+    // fixture's failures and fail once after the loop: one run lists them all.
     std::string cell;
-    for (const auto& f : failures) { EXPECT_TRUE(false) << f; cell += f + "<br>"; }
+    if (recorded && !failures.empty()) {
+      std::fprintf(stderr, "[parity] RECORDED %s: %s\n", fixture.name.c_str(), fixture.recordedDifference.c_str());
+      cell += "recorded difference: " + fixture.recordedDifference + "<br>";
+    }
+    for (const auto& f : failures) {
+      std::fprintf(stderr, "[parity] %s %s\n", recorded ? "differs" : "FAIL", f.c_str());
+      if (!recorded) allFailures += f + "; ";
+      cell += f + "<br>";
+    }
+    if (failures.empty() && recorded)
+      std::fprintf(stderr, "[parity] pass %s (recorded difference no longer differs: remove the record)\n",
+                   fixture.name.c_str());
+    else if (failures.empty()) std::fprintf(stderr, "[parity] pass %s\n", fixture.name.c_str());
     if (artifacts && !mac.image.bgraPremultiplied.empty()) {
       const std::string base = std::string(artifacts) + "/" + fixture.name;
       writeParityPng(base + "-windows.png", windows, error);
@@ -266,7 +307,9 @@ TEST(GraphicsRasterParity, MacMatchesWindowsReference) {
     }
   }
   if (artifacts) std::ofstream(std::string(artifacts) + "/index.html") << html << "</table>";
-  std::fprintf(stderr, "[parity] %d of %zu fixtures outside tolerance\n", failed, fixtures.size());
+  std::fprintf(stderr, "[parity] %d of %zu fixtures outside tolerance (%d more recorded differences)\n", failed,
+               fixtures.size(), recordedFailed);
+  EXPECT_EQ(0, failed) << allFailures;
 }
 
 #endif  // COREVIDEO_WITH_METAL && !COREVIDEO_STUB && COREVIDEO_ENABLE_DEV_ADAPTERS

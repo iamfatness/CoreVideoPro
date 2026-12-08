@@ -2,7 +2,7 @@
 #include "MonitorPresenter.h"
 #define NOMINMAX
 #include <Windows.h>
-#include <d3d11.h>
+#include <d3d11_4.h>
 #include <dxgi1_3.h>
 #include <wrl/client.h>
 #include <thread>
@@ -10,6 +10,7 @@
 #include <chrono>
 #include <memory>
 #include <stdexcept>
+#include <vector>
 
 namespace {
 using Microsoft::WRL::ComPtr;
@@ -151,6 +152,67 @@ TEST(NativeMonitorPresenter, CrossDeviceResourceMixIsRefused) {
   MonitorRig rig;
   EXPECT_TRUE(cv_monitor_create(rig.producer.Get(), rig.consumerContext.Get(), rig.chain.Get(),
       rig.backBuffer.Get(), rig.handle, nullptr, 0) == nullptr);
+}
+namespace {
+ULONG references(IUnknown* object) { object->AddRef(); return object->Release(); }
+// Holds the consumer immediate context's ID3D11Multithread lock, which the
+// presenter enables on its context. The worker then blocks inside its next
+// D3D call: the "worker stuck in a GPU call" case, with no timing assumption.
+struct HeldGpuWorker {
+  ComPtr<ID3D11Multithread> lock;
+  explicit HeldGpuWorker(ID3D11DeviceContext* context) {
+    require(context->QueryInterface(IID_PPV_ARGS(&lock)));
+    lock->Enter();
+  }
+  ~HeldGpuWorker() { release(); }
+  void release() { if (lock) { lock->Leave(); lock.Reset(); } }
+};
+}
+
+// Hardening related to #1381: every lease released while the worker cannot
+// drain is deleted exactly once after it resumes, and the group stays usable.
+// The admission cap (64 surfaces, retired-but-undrained included) bounds how
+// many releases one group can queue through the public ABI; this exercises the
+// whole cap. The queue itself must not depend on that cap for memory safety.
+TEST(NativeMonitorPresenter, ReleasesQueuedWhileTheWorkerIsHeldAreEachDeletedOnce) {
+  MonitorRig rig;
+  rig.beginBlue();
+  ASSERT_TRUE(rig.pixel(0xff0000ff));
+  const auto baseline = references(rig.chain.Get()); // rig + owner lease
+  std::vector<void*> leases{rig.owner};
+  rig.owner = nullptr;
+  {
+    HeldGpuWorker held(rig.consumerContext.Get());
+    // Prove the worker is held: a 60 Hz worker with a live producer stops
+    // publishing observations only when it cannot complete a pump.
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    const auto before = rig.stats(leases.front()).attempts;
+    std::this_thread::sleep_for(std::chrono::milliseconds(150));
+    ASSERT_EQ(rig.stats(leases.front()).attempts, before) << "worker was not held by the context lock";
+    while (leases.size() < 64) {
+      auto* lease = rig.create();
+      ASSERT_NE(lease, nullptr) << "admission refused lease " << leases.size();
+      leases.push_back(lease);
+    }
+    EXPECT_EQ(rig.create(), nullptr) << "a 65th surface must be refused while 64 are undrained";
+    EXPECT_EQ(references(rig.chain.Get()), baseline + 63);
+    for (auto* lease : leases) cv_monitor_release(lease);
+    // Nothing may be deleted while the worker is inside GPU work.
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    EXPECT_EQ(references(rig.chain.Get()), baseline + 63);
+    held.release();
+  }
+  // Resumed: every surface's chain reference returns exactly once.
+  ULONG observed = 0;
+  for (int i = 0; i < 400 && (observed = references(rig.chain.Get())) != baseline - 1; ++i)
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  EXPECT_EQ(observed, baseline - 1);
+  std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  EXPECT_EQ(references(rig.chain.Get()), baseline - 1); // never over-released
+  // The group still admits and presents after the drain.
+  rig.owner = rig.create();
+  ASSERT_NE(rig.owner, nullptr);
+  EXPECT_TRUE(rig.pixel(0xff0000ff));
 }
 TEST(NativeMonitorPresenter, DisplayCreditReleasesOneActualPictureAndRetainsNoCreditForItsSuccessor) {
   MonitorRig rig;

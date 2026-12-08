@@ -628,6 +628,43 @@ class MediaFoundationMediaFrameSource final : public IMediaDecoder, public IMedi
     const auto& state = states_.begin()->second;
     return state.ended && !state.loop;
   }
+  // #1321. The audio reader is asynchronous: a poll with no sample ready
+  // returns empty while the reader is still decoding, which is NOT the end of
+  // the clip's audio. False while a reader is open and has not reported end
+  // of stream. No reader (not opened yet, a failed open, or no audio track,
+  // which sets audioEnded) has nothing to wait for: true, the old rule.
+  bool mediaAudioEnded() const override {
+    if (states_.size() != 1) return true;
+    const auto& state = states_.begin()->second;
+    return state.audioEnded || !state.audioReader;
+  }
+  // #1322. While cued, open the audio reader at the clip's start (the clock is
+  // paused at 0, so openAudioReader does not seek) and buffer up to eight
+  // windows, emitting nothing. A Media Foundation open is 95-250 ms; done
+  // here, the Take is heard from its first sample. Failures stay silent here:
+  // the playing poll retries the open and warns as before.
+  void primeMediaAudio(const MediaDecodeRequest& request) override {
+    constexpr int64_t kPrimeFrames = 8 * 960;
+    if (request.playing || request.kind != "media-video" || request.assetId.empty() || request.assetPath.empty()) return;
+    const auto path = normalizeMediaPath(request.assetPath);
+    if (isStillImagePath(path)) return;
+    const auto found = states_.find(mediaFrameSourceId(request));
+    if (found == states_.end()) return;
+    auto& state = found->second;
+    if (state.generationIdentity != path + (request.loop ? "|loop" : "|once")) return;
+    if (state.wasPlaying || state.audioWasPlaying || state.audioEnded) return;
+    if (!state.audioReader) {
+      if (!openAudioReader(path, state) || !state.audioReader) { warnings_.clear(); return; }
+      state.audioPrimed = true;
+    }
+    for (int chunks = 0; chunks < 8 && !state.audioEnded &&
+         state.audioWindows.bufferedThrough() < kPrimeFrames; ++chunks) {
+      AudioFrame decoded;
+      if (!readNextAudioFrame(request.assetId, state, 0, decoded)) break;
+      state.audioWindows.append(state.decodedAudioPts, std::move(decoded.pcm));
+    }
+    warnings_.clear();
+  }
 
   void syncMediaClock(const MediaDecodeRequest& request, int64_t nowMs) override {
     if (request.assetId.empty() || request.assetPath.empty()) return;
@@ -712,6 +749,7 @@ class MediaFoundationMediaFrameSource final : public IMediaDecoder, public IMedi
     ComPtrLite<MediaReadCallback> audioCallback;
     ComPtrLite<IMFSourceReader> audioReader;
     bool audioEnded = false;
+    bool audioPrimed = false;  // opened while cued (#1322): kept by the first playing poll
     MediaPlaybackTimeline clock;
     MediaAudioWindows audioWindows;
     std::string generationIdentity;
@@ -951,7 +989,7 @@ class MediaFoundationMediaFrameSource final : public IMediaDecoder, public IMedi
       state = {};
       state.path = path;
     }
-    if (!state.audioWasPlaying) {
+    if (!state.audioWasPlaying && !state.audioPrimed) {
       state.audioReader = {};
       state.audioEnded = false;
     }

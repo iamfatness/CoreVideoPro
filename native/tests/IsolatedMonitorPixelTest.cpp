@@ -403,6 +403,88 @@ TEST(GradePreviewPixels, DeclarativeDraftAndCompareProduceIndependentNativePixel
   compositor->submitGradePreviews({});
 }
 
+TEST(GradePreviewPixels, SceneRehearsalShowsRoutedVideoItsGraphicsAndThePrivateDraftOnce) {
+  using J = corevideo::rpc::Json;
+  corevideo::graphics::GraphicsInstances graphics{"rehearsal"};
+  const auto untouched = graphics.snapshot().stringify();
+  auto compositor = isolatedCompositor();
+  ASSERT_TRUE(compositor);
+  auto request = requestAtSize(64);
+  request.programPlan.skipCpuReadback = false;
+  const auto program = previewCenter(compositor->render(request.programPlan, request.frames));
+  request.previewPlan.width = 1280; request.previewPlan.height = 720;
+  request.previewPlan.sceneId = "panel";
+  CompositorRenderPlanLayer plate;
+  plate.kind = "background"; plate.hasFillColor = true;
+  plate.graphicsInstanceId = "playlist-question"; plate.layerId = "old-card";
+  plate.rect = {.05f, .1f, .3f, .3f}; plate.fillColor = "#FF00FF"; plate.order = 5;
+  request.previewPlan.layers.push_back(plate);
+  plate.graphicsInstanceId = "playlist-question-copy"; plate.layerId = "other-graphic";
+  plate.rect = {.65f, .1f, .3f, .3f}; plate.fillColor = "#00FF00"; plate.order = 6;
+  request.previewPlan.layers.push_back(plate);
+  auto overlay = graphics.authoringPreview(J::Object{{"templateId", "corporate-lower-third"}, {"templateVersion", 1},
+      {"fields", J::Object{{"name", "Private rehearsal"}, {"title", ""}}},
+      {"style", J::Object{{"backgroundColor", "#FF0000"}, {"backgroundOpacity", 1}}}});
+  ASSERT_TRUE(overlay.has_value());
+  GradePreviewDemand demand{"rehearsal-test", "preview:lower-third", 1, {}};
+  demand.lowerThirdPreview = *overlay; demand.rehearsalReplace = {"playlist-question"};
+  request.gradePreviews = {demand};
+  const auto result = awaitGrade(*compositor, request, demand.instanceId, 1);
+  ASSERT_FALSE(result.texture.sharedHandleHex.empty());
+  const auto pixels = consumeSamples(result.texture, {{.15f,.2f}, {.75f,.2f}, {.5f,.90f}});
+  ASSERT_EQ(3u, pixels.size());
+  EXPECT_EQ(program, pixels[0]); // actual camera where the superseded card used to be
+  EXPECT_GT((pixels[1] >> 8) & 255, 230u); EXPECT_LT((pixels[1] >> 16) & 255, 25u);
+  EXPECT_GT((pixels[2] >> 16) & 255, 220u); EXPECT_LT((pixels[2] >> 8) & 255, 30u);
+  EXPECT_EQ(program, previewCenter(compositor->render(request.programPlan, request.frames)));
+  EXPECT_EQ(untouched, graphics.snapshot().stringify());
+  compositor->submitGradePreviews({});
+}
+
+TEST(GradePreviewPixels, SceneRehearsalReusesCameraTexturesAndReleasesDepartedSources) {
+  auto compositor = isolatedCompositor();
+  ASSERT_TRUE(compositor);
+  auto request = requestAtSize(64);
+  request.multiviewActive = false;
+  auto secondCamera = request.frames.front();
+  secondCamera.participantId = "panelist";
+  secondCamera.pixels.reset();
+  secondCamera.i420Width = secondCamera.i420Height = 64;
+  secondCamera.i420 = std::make_shared<std::vector<uint8_t>>(64 * 64 * 3 / 2, 110);
+  request.frames.push_back(secondCamera);
+  auto secondTile = request.previewPlan.layers.front();
+  secondTile.participantId = secondTile.sourceId = "panelist";
+  secondTile.layerId = "panelist-tile";
+  secondTile.rect = {.5f, 0, .5f, 1};
+  request.previewPlan.layers.front().rect.width = .5f;
+  request.previewPlan.layers.push_back(secondTile);
+  GradePreviewDemand demand{"rehearsal-textures", "preview:lower-third", 0, {}};
+  demand.lowerThirdPreview.emplace();
+  demand.lowerThirdPreview->text = "Private editor";
+  demand.rehearsalReplace.emplace();
+  request.gradePreviews = {demand};
+
+  const auto check = [&](uint64_t creates, uint64_t uploads) {
+    const auto revision = ++request.gradePreviews.front().revision;
+    ASSERT_FALSE(awaitGrade(*compositor, request, demand.instanceId, revision).texture.sharedHandleHex.empty());
+    const auto result = compositor->latestGradePreviews();
+    ASSERT_TRUE(result);
+    EXPECT_EQ(creates, result->sourceTextureCreates);
+    EXPECT_EQ(uploads, result->sourceTextureUploads);
+  };
+  check(2, 2);
+  check(2, 2); // A held BGRA and I420 camera both reuse their uploaded frames.
+  ++request.frames.back().frameId;
+  check(2, 3);
+  ++request.frames.back().sourceEpoch; // A restarted source may reuse frame IDs and buffer addresses.
+  check(2, 4);
+  request.previewPlan.layers.pop_back();
+  check(2, 4); // The source is still available but no longer routed in the scene.
+  request.previewPlan.layers.push_back(secondTile);
+  check(3, 5);
+  compositor->submitGradePreviews({});
+}
+
 TEST(GradePreviewPixels, ScratchLayerEditsProducePrivateNativePixelsWithoutInstallingOrChangingProgram) {
   using J=corevideo::rpc::Json; corevideo::graphics::GraphicsInstances graphics{"scratch-core"};const auto unchanged=graphics.snapshot().stringify();
   auto compositor=isolatedCompositor();ASSERT_TRUE(compositor);auto request=requestAtSize(64);request.programPlan.skipCpuReadback=false;
@@ -458,6 +540,63 @@ TEST(GradePreviewPixels, PrivatePreviewPlaysLayerMotionWithoutTouchingProgram) {
   EXPECT_EQ(early, sample("out", 700, 3));
   EXPECT_EQ(before, previewCenter(compositor->render(request.programPlan, request.frames)));
   EXPECT_EQ(unchanged, instances.snapshot().stringify());
+  compositor->submitGradePreviews({});
+}
+
+// P5: a reveal's leading edge is a feather ramp drawn by the overlay shader,
+// not a hard scissor. Fixture invariant (reveal-plate.json): a 1060x168 red
+// plate at x 96 / 1920 reveals from the left over 1000 ms, linear, feather 200.
+// At 500 ms its lead is at plate x 630 (normalized 0.378) and the ramp starts
+// at plate x 430 (0.274), so 0.15 is fully covered, 0.326 is mid-ramp and
+// 0.45 is not yet revealed.
+TEST(GradePreviewPixels, RevealFeatherRampsCoverageAcrossItsLeadingEdge) {
+  using namespace corevideo;
+  auto compositor = isolatedCompositor();
+  ASSERT_TRUE(compositor);
+  auto request = requestAtSize(64);
+  request.programPlan.skipCpuReadback = false;
+  auto input = std::make_shared<graphics::GraphicsTemplateInput>();
+  std::string error;
+  input->definition = graphics::GraphicsTemplate::load(graphics::test::motionFixture("reveal-plate.json"), error);
+  ASSERT_TRUE(input->definition) << error;
+  if (!input->definition) return;
+  input->fields = input->definition->defaultFields();
+  input->brand = graphics::test::motionBrand();
+  input->placement = input->definition->defaultPlacement();
+  CompositorOverlayContent overlay;
+  overlay.appearance.enabled = true;
+  overlay.graphicsTemplate = std::move(input);
+  overlay.graphicsMotion = graphics::GraphicsMotionState{graphics::GraphicsMotionPhase::Settled, 0,
+      {"fade","left","ease-out",250},{"fade","left","ease-in",200}};
+  // Samples {0.15, 0.326, 0.45} at y 0.9 with the move at `elapsed` ms.
+  const auto sample = [&](double elapsed, int revision) {
+    GradePreviewDemand demand{"private-reveal", "preview:lower-third", revision, {}};
+    demand.lowerThirdPreview = overlay;
+    demand.playMode = "in";
+    demand.playElapsedMs = elapsed;
+    request.gradePreviews = {demand};
+    const auto surface = awaitGrade(*compositor, request, demand.instanceId, revision);
+    EXPECT_FALSE(surface.texture.sharedHandleHex.empty());
+    if (surface.texture.sharedHandleHex.empty()) return std::vector<uint32_t>{};
+    return consumeSamples(surface.texture, {{.15f, .9f}, {.326f, .9f}, {.45f, .9f}});
+  };
+  const auto red = [](uint32_t argb) { return int((argb >> 16) & 255); };
+  const auto blank = sample(0, 1);      // nothing revealed yet: the bare background
+  const auto half = sample(500, 2);
+  const auto whole = sample(1000, 3);   // settled: the whole plate
+  ASSERT_EQ(3u, blank.size());
+  ASSERT_EQ(3u, half.size());
+  ASSERT_EQ(3u, whole.size());
+  if (blank.size() != 3 || half.size() != 3 || whole.size() != 3) return;
+  EXPECT_GT(red(whole[1]), 220) << std::hex << whole[1];
+  EXPECT_GT(red(whole[1]) - red(blank[1]), 100) << "plate and background must differ for the ramp to be measurable";
+  EXPECT_EQ(whole[0], half[0]) << "behind the ramp the plate is fully covered: " << std::hex << half[0];
+  EXPECT_EQ(blank[2], half[2]) << "past the lead nothing is drawn: " << std::hex << half[2];
+  // Mid-ramp coverage is near half: well inside (25%, 75%) of the way from blank to whole.
+  // A hard edge (no feather) would draw the whole plate colour here.
+  const int none = red(blank[1]), full = red(whole[1]), mid = red(half[1]);
+  EXPECT_GT(mid, none + (full - none) / 4) << std::hex << half[1];
+  EXPECT_LT(mid, none + 3 * (full - none) / 4) << std::hex << half[1];
   compositor->submitGradePreviews({});
 }
 

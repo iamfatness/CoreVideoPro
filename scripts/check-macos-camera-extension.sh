@@ -139,7 +139,7 @@ want CFBundleIdentifier "$EXT_ID"
 want CFBundleName "CoreVideo Pro Camera"
 want CFBundlePackageType SYSX
 want CFBundleShortVersionString "$EXT_VERSION"
-want LSMinimumSystemVersion 13.0
+want LSMinimumSystemVersion 14.2
 want CMIOExtension:CMIOExtensionMachServiceName "$MACH_SERVICE"
 want NSSystemExtensionUsageDescription "$USAGE"
 [ -x "$EXT/Contents/MacOS/CoreVideoProCamera" ] || fail b "no executable Contents/MacOS/CoreVideoProCamera"

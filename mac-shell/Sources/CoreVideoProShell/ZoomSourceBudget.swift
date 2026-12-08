@@ -7,9 +7,10 @@
 // (native/src/modules/ZoomEngineRuntime.cpp:435-470, `Budget::resolve` at line 469,
 // called for every non-audio subscription) applies NO videoOn check (E5) — that
 // filter is this policy's job, mirroring Windows' ZoomSourceSetPolicy. The cap is
-// DefaultMaxVideoSubscriptions = 10 (E1,
-// native-shell/CoreVideoPro.MediaCore/Services/ZoomMediaSpinePayloadBuilder.cs:19),
-// the number that ended the 2026-08-09 Susan Cho frozen-tile incident.
+// DefaultMaxVideoSubscriptions = 8 (E1,
+// native-shell/CoreVideoPro.MediaCore/Services/ZoomMediaSpinePayloadBuilder.cs),
+// owner ruling 2026-11-13: Pro pulls at most 8 Zoom feeds, all inside the 1080P grant;
+// the other sources (up to 16) come from CoreVideo Edge or local inputs.
 //
 // CURRENT WIRE (since commit deb2689e, the 1080P kind flip — SHIPPED, not pending):
 // AppModel.spineSubscriptionPayloads emits kind "participant-video" plus each
@@ -29,7 +30,7 @@ struct ZoomSourceBudget {
         let purpose: String
     }
 
-    static let maxVideoSubscriptions = 10
+    static let maxVideoSubscriptions = 8
 
     /// Thin wrapper over `resolve` for callers without Tiles: fixed Program
     /// routes -> fixed Preview routes -> multiview (slot order) -> ISO, camera-on
@@ -134,6 +135,30 @@ extension ZoomSourceBudget {
         var multiview: [JSONObject] = []
         /// Bare Zoom ids armed for ISO.
         var iso: [String] = []
+        /// The roster member sharing a screen (AppModel.currentSharer), nil when nobody shares.
+        var sharerId: String?
+    }
+
+    /// The one share subscription a spine requests (C03 Task 9).
+    struct ShareSubscription: Equatable {
+        let participantId: String
+        let purpose: String
+    }
+
+    /// Pure. The share is subscribed ONLY while a Program or Preview route shows a screen share
+    /// AND someone is sharing (CLAUDE.md "ONLY SOURCES ARE SUBSCRIBED": no warm-up, no fill).
+    /// Program first: purpose `program` when a Program route has it, else `preview`. The
+    /// routes are the same lists the camera budget reads, so a share layer on neither bus
+    /// subscribes nothing. It spends no camera budget: the core grants a share 1080P outside
+    /// the 8-camera counter (native/src/modules/ZoomSubscriptionResolutionPolicy.h, Budget::resolve).
+    /// A speaker change cannot move it: it depends on the sharer and the buses only.
+    static func shareSubscription(sharerId: String?, programRoutes: [JSONObject],
+                                  previewRoutes: [JSONObject]) -> ShareSubscription? {
+        guard let sharerId, !sharerId.trimmingCharacters(in: .whitespaces).isEmpty else { return nil }
+        func showsShare(_ routes: [JSONObject]) -> Bool { routes.contains { $0["mode"] as? String == "screen-share" } }
+        if showsShare(programRoutes) { return ShareSubscription(participantId: sharerId, purpose: programPurpose) }
+        if showsShare(previewRoutes) { return ShareSubscription(participantId: sharerId, purpose: previewPurpose) }
+        return nil
     }
 
     static func resolve(_ input: Input) -> [Source] {
@@ -257,7 +282,9 @@ extension ZoomSourceBudget {
         return SpineParts(
             subscriptions: AppModel.spineSubscriptionPayloads(
                 video.subscribed.map { Entry(participantId: $0.participantId, purpose: $0.purpose) },
-                audioParticipantIds: audioIds(sources), meetingHasParticipants: !input.participants.isEmpty),
+                audioParticipantIds: audioIds(sources), meetingHasParticipants: !input.participants.isEmpty,
+                share: shareSubscription(sharerId: input.sharerId, programRoutes: input.programRoutes,
+                                         previewRoutes: input.previewRoutes)),
             sourceParticipantIds: speakerCandidateIds(sources),
             shortfall: video.overBudget.map { ["participantId": $0.participantId, "purpose": $0.purpose, "reason": "subscription-limit"] },
             warnings: warnings,

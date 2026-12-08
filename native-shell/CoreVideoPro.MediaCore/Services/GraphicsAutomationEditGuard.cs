@@ -29,6 +29,16 @@ public sealed class GraphicsAutomationEditGuard
         return changed;
     }
 
+    /// <summary>Why an automation rule cannot be applied to this target, or null. The core's rule scope is one scene, so a graphic tied to
+    /// more than one scene is refused here and no request is sent (P3).</summary>
+    public static string? ApplyRefusal(NativeGraphicsInstance? target) =>
+        target is { Scope: "scene" } && target.TiedSceneIds.Count > 1
+            ? "Automation isn't available for a graphic tied to more than one scene yet. Tie it to one scene, or to All scenes." : null;
+
+    /// <summary>The scene id a rule for this target carries: the single tied scene, else empty (global).</summary>
+    public static string RuleSceneId(NativeGraphicsInstance target) =>
+        target.Scope == "scene" && target.TiedSceneIds.Count == 1 ? target.TiedSceneIds[0] : "";
+
     public void Reload() { Dirty = Conflict = false; _loaded = false; }
 
     public static string ModeHelp(string mode) => mode switch

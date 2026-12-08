@@ -1,0 +1,226 @@
+{
+ "schemaVersion": 1,
+ "templateId": "esports-neon-segment-opener",
+ "templateVersion": 1,
+ "name": "Esports: Neon segment opener",
+ "family": "title",
+ "canvas": {
+  "width": 1920,
+  "height": 1080
+ },
+ "bounds": {
+  "width": 1200,
+  "height": 280
+ },
+ "brandTokens": [
+  "brand.accent",
+  "brand.onPrimary",
+  "brand.primary"
+ ],
+ "fields": [
+  {
+   "id": "label",
+   "type": "string",
+   "default": "Esports: Neon",
+   "bindable": true,
+   "maxLength": 64
+  },
+  {
+   "id": "name",
+   "type": "string",
+   "default": "The opening shot",
+   "bindable": true,
+   "maxLength": 128,
+   "required": true
+  },
+  {
+   "id": "title",
+   "type": "string",
+   "default": "With Avery Morgan",
+   "bindable": true,
+   "maxLength": 128
+  }
+ ],
+ "layers": [
+  {
+   "id": "plate",
+   "type": "rect",
+   "x": 0,
+   "y": 0,
+   "width": 1200,
+   "height": 280,
+   "fill": {
+    "token": "brand.primary"
+   }
+  },
+  {
+   "id": "up-0",
+   "type": "line",
+   "x": 906,
+   "y": 62,
+   "width": 64,
+   "height": 78,
+   "diagonal": "down",
+   "stroke": {
+    "token": "brand.accent"
+   },
+   "strokeWidth": 8
+  },
+  {
+   "id": "down-0",
+   "type": "line",
+   "x": 906,
+   "y": 140,
+   "width": 64,
+   "height": 78,
+   "diagonal": "up",
+   "stroke": {
+    "token": "brand.accent"
+   },
+   "strokeWidth": 8
+  },
+  {
+   "id": "up-1",
+   "type": "line",
+   "x": 986,
+   "y": 62,
+   "width": 64,
+   "height": 78,
+   "diagonal": "down",
+   "stroke": {
+    "token": "brand.accent"
+   },
+   "strokeWidth": 8
+  },
+  {
+   "id": "down-1",
+   "type": "line",
+   "x": 986,
+   "y": 140,
+   "width": 64,
+   "height": 78,
+   "diagonal": "up",
+   "stroke": {
+    "token": "brand.accent"
+   },
+   "strokeWidth": 8
+  },
+  {
+   "id": "up-2",
+   "type": "line",
+   "x": 1066,
+   "y": 62,
+   "width": 64,
+   "height": 78,
+   "diagonal": "down",
+   "stroke": {
+    "token": "brand.accent"
+   },
+   "strokeWidth": 8
+  },
+  {
+   "id": "down-2",
+   "type": "line",
+   "x": 1066,
+   "y": 140,
+   "width": 64,
+   "height": 78,
+   "diagonal": "up",
+   "stroke": {
+    "token": "brand.accent"
+   },
+   "strokeWidth": 8
+  },
+  {
+   "id": "show",
+   "type": "text",
+   "x": 44,
+   "y": 34,
+   "width": 824,
+   "height": 36,
+   "text": {
+    "field": "label"
+   },
+   "font": "Chakra Petch",
+   "fontSize": 24,
+   "fontWeight": 600,
+   "lineHeight": 1.2,
+   "color": {
+    "token": "brand.onPrimary"
+   },
+   "align": "left",
+   "maxLines": 1,
+   "overflow": "ellipsis",
+   "textTransform": "uppercase",
+   "letterSpacing": 0.1,
+   "collapseWhenEmpty": true
+  },
+  {
+   "id": "segment",
+   "type": "text",
+   "x": 42,
+   "y": 84,
+   "width": 834,
+   "height": 108,
+   "text": {
+    "field": "name"
+   },
+   "font": "Chakra Petch",
+   "fontSize": 78,
+   "fontWeight": 700,
+   "lineHeight": 1.1,
+   "color": {
+    "token": "brand.onPrimary"
+   },
+   "align": "left",
+   "maxLines": 1,
+   "overflow": "ellipsis",
+   "minFontSize": 40
+  },
+  {
+   "id": "credit",
+   "type": "text",
+   "x": 46,
+   "y": 208,
+   "width": 822,
+   "height": 40,
+   "text": {
+    "field": "title"
+   },
+   "font": "Chakra Petch",
+   "fontSize": 28,
+   "fontWeight": 600,
+   "lineHeight": 1.2,
+   "color": {
+    "token": "brand.onPrimary"
+   },
+   "align": "left",
+   "maxLines": 1,
+   "overflow": "ellipsis",
+   "minFontSize": 20,
+   "collapseWhenEmpty": true
+  }
+ ],
+ "animations": {
+  "in": {
+   "type": "fade",
+   "durationMs": 240,
+   "easing": "ease-out"
+  },
+  "out": {
+   "type": "fade",
+   "durationMs": 200,
+   "easing": "ease-in"
+  }
+ },
+ "defaultPlacement": {
+  "anchor": "center",
+  "x": 0,
+  "y": 0,
+  "scale": 1
+ },
+ "metadata": {
+  "pack": "esports-neon",
+  "generator": "scripts/graphics/generate-style-packs.py"
+ }
+}

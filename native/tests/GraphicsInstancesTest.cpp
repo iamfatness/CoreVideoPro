@@ -1,4 +1,5 @@
 #include "GraphicsMotionFixture.h"
+#include "GraphicsRegistryBusyRetry.h"
 #include "graphics/GraphicsInstances.h"
 #include "graphics/GraphicsTemplate.h"
 #include "core/CaptureDeviceSource.h"
@@ -42,6 +43,36 @@ TEST(GraphicsInstances, AuthoringPreviewUsesInstalledDefinitionWithoutCreatingOr
   EXPECT_FALSE(state.hasCue());
   auto invalid = draft; invalid["templateVersion"] = 2; EXPECT_FALSE(state.authoringPreview(invalid));
   invalid = draft; invalid["style"] = Json::Object{{"width", .8}}; EXPECT_FALSE(state.authoringPreview(invalid));
+}
+
+TEST(GraphicsInstances, PrivateQueueFitReturnsMatchingResultsAndLeavesPlayoutUntouched) {
+  GraphicsInstances state{"fit-test"};
+  const std::string token(32, 'b');
+  const auto items = Json::Array{Json::Object{{"text","Ada"},{"title","Host"}},
+      Json::Object{{"text",std::string(120,'W')},{"title","Host"}}};
+  auto draft = Json::Object{{"templateId","corporate-lower-third"},{"templateVersion",1},
+    {"fields",Json::Object{{"name","Current"},{"title",""}}},{"fitCheck",Json::Object{{"token",token},{"items",items}}}};
+  ASSERT_TRUE(state.authoringPreview(draft));
+  Json layout;
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  while (std::chrono::steady_clock::now() < deadline) {
+    state.observe(ProgramFrame{});
+    const auto* authoring = state.snapshot().get("authoring");
+    if (authoring && authoring->get("layout")) { layout = *authoring->get("layout"); break; }
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  const auto* result = layout.get("fitCheck");
+  ASSERT_TRUE(result);
+  EXPECT_EQ(token,result->getString("token"));
+  ASSERT_EQ(2u,result->get("items")->asArray().size());
+#if !COREVIDEO_STUB && COREVIDEO_ENABLE_DEV_ADAPTERS && COREVIDEO_WITH_D3D11
+  EXPECT_EQ("fits", result->get("items")->asArray()[0].getString("text"));
+  EXPECT_EQ("clips",result->get("items")->asArray()[1].getString("text"));
+#endif
+  EXPECT_TRUE(state.snapshot().get("instances")->asArray().empty());
+  EXPECT_FALSE(state.hasCue());
+  draft["fitCheck"] = Json::Object{{"token",token},{"items",Json::Array(202,items[0])}};
+  EXPECT_FALSE(state.authoringPreview(draft));
 }
 
 TEST(GraphicsInstances, TypedExactEntryScientificNumbersReachTheNativeCommandWithoutWireLoss) {
@@ -229,6 +260,27 @@ TEST(GraphicsInstances, CueDoesNotAffectProgramAndShowWaitsForCompletePreparatio
   EXPECT_EQ("Engineer", plan.layers[0].overlay.org);
 }
 
+TEST(GraphicsInstances, RehearsalCarriesLiveRowOntoPreviewShotWithoutCueingIt) {
+  double now = 100;
+  GraphicsInstances state{"test-core", [&] { return now; }};
+  ASSERT_TRUE(create(state));
+  ready(state, 1);
+  ASSERT_TRUE(state.apply(request("graphics-instance-trigger", {{"action","show"}})));
+  ProgramFrame drawn; drawn.frameNumber = 10;
+  drawn.graphicsFacts.push_back({"featured",1,"draw-submitted",""});
+  state.observe(drawn);
+  now += 1000;
+  auto saved = state.snapshot().stringify();
+  CompositorRenderPlan rehearsal; rehearsal.sceneId = "panel";
+  state.append(rehearsal, true, {}, GraphicsInstances::ScopePass::Rehearsal);
+  ASSERT_EQ(1u, rehearsal.layers.size());
+  EXPECT_EQ(std::string("featured"), rehearsal.layers.front().graphicsInstanceId);
+  CompositorRenderPlan ordinary; ordinary.sceneId = "panel";
+  state.append(ordinary, true);
+  EXPECT_TRUE(ordinary.layers.empty());
+  EXPECT_EQ(saved, state.snapshot().stringify());
+}
+
 TEST(GraphicsInstances, DraftAndAtomicProgramUpdateKeepIndependentRevisions) {
   GraphicsInstances state{"test-core"};
   ASSERT_TRUE(create(state));
@@ -287,13 +339,15 @@ TEST(GraphicsInstances, SameFieldsAreNoOpAndInvalidPatchIsAtomic) {
 }
 
 TEST(GraphicsInstances, SceneAndSourceScopesPreventPreviousGuestLabelOnNewScene) {
-  GraphicsInstances state{"test-core"};
+  double now = 0;
+  GraphicsInstances state{"test-core", [&] { return now; }};
   const auto frames = sourceFrames();
   state.observeSources({guest()}, 7, frames);
   ASSERT_TRUE(state.apply(request("graphics-instance-create", {
       {"templateId", "broadcast"}, {"templateVersion", 1}, {"scope", "scene"}, {"sceneId", "interview"},
       {"binding", binding(state)}, {"fields", Json::Object{{"name", "A"}}}})));
   ready(state, 1);
+  state.observeProgramScene("interview", true);
   ASSERT_TRUE(state.apply(request("graphics-instance-trigger", {{"action", "show"}})));
   CompositorRenderPlan plan;
   plan.sceneId = "interview";
@@ -304,9 +358,13 @@ TEST(GraphicsInstances, SceneAndSourceScopesPreventPreviousGuestLabelOnNewScene)
   plan.layers.push_back(source);
   state.append(plan, false, frames);
   ASSERT_EQ(2u, plan.layers.size());
-  plan.sceneId = "elsewhere"; plan.layers.resize(1);
+  // Program presence is decided by cuts (P3): a cut away holds the scene cue.
+  state.observeProgramScene("elsewhere", true);
+  now += 1000; state.observe({});
+  plan.layers.resize(1);
   state.append(plan, false, frames);
   EXPECT_EQ(1u, plan.layers.size());
+  EXPECT_EQ("suspended", row(state).getString("visibility"));
 }
 
 TEST(GraphicsInstances, PreparationFailureKeepsPreviousValidProgramRevision) {
@@ -808,8 +866,7 @@ TEST(GraphicsInstances, EntranceWaitsForEligibleCompositionAndReportsLatestDrawS
   ASSERT_TRUE(state.apply(request("graphics-instance-create",{{"templateId","centered-title"},{"templateVersion",1},{"scope","scene"},{"sceneId","interview"}})));
   ready(state,1); ASSERT_TRUE(state.apply(request("graphics-instance-trigger",{{"action","show"}})));
   now=60000; state.observe({}); EXPECT_EQ("awaiting-composition",row(state).getString("visibility"));
-  CompositorRenderPlan plan; plan.sceneId="other"; state.append(plan,false); EXPECT_TRUE(plan.layers.empty());
-  plan.sceneId="interview"; state.append(plan,false); ASSERT_EQ(1u,plan.layers.size());
+  CompositorRenderPlan plan; plan.sceneId="interview"; state.append(plan,false); ASSERT_EQ(1u,plan.layers.size());
   EXPECT_TRUE(plan.layers[0].graphicsAwaitingEntrance);
   EXPECT_NEAR(.125,plan.layers[0].rect.x,.00001); EXPECT_NEAR(396./1080,plan.layers[0].rect.y,.00001);
   ProgramFrame eligible; eligible.frameNumber=10; eligible.graphicsFacts.push_back({"featured",1,"composition-eligible",""}); state.observe(eligible);
@@ -820,6 +877,31 @@ TEST(GraphicsInstances, EntranceWaitsForEligibleCompositionAndReportsLatestDrawS
   EXPECT_TRUE(row(state).get("currentlyComposed")->asBool()); EXPECT_EQ(11,row(state).getNumber("firstDrawSubmittedFrame"));
   drawn.frameNumber=12; drawn.graphicsFacts.clear(); state.observe(drawn); EXPECT_FALSE(row(state).get("currentlyComposed")->asBool());
   EXPECT_EQ(11,row(state).getNumber("firstDrawSubmittedFrame"));
+}
+// W6 fix round 2: "entrances" counts every entrance that starts on Program and nothing else, so the acceptance probe can prove an
+// Update replays no entrance from any later snapshot: a Show counts one, a Program Update counts none, Hide then Show counts one more.
+TEST(GraphicsInstances, EntranceCounterCountsEntrancesNotProgramUpdates) {
+  double now=0; GraphicsInstances state{"test-core",[&]{return now;}};
+  ASSERT_TRUE(state.apply(request("graphics-instance-create",{{"templateId","centered-title"},{"templateVersion",1},{"scope","global"}})));
+  ready(state,1); EXPECT_EQ(0,row(state).getNumber("entrances"));
+  ASSERT_TRUE(state.apply(request("graphics-instance-trigger",{{"action","show"}})));
+  EXPECT_EQ(0,row(state).getNumber("entrances"));  // waiting for composition: nothing has entered yet
+  ProgramFrame frame; frame.frameNumber=10; frame.graphicsFacts.push_back({"featured",1,"composition-eligible",""});
+  frame.graphicsFacts.push_back({"featured",1,"draw-submitted",""}); state.observe(frame);
+  EXPECT_EQ(1,row(state).getNumber("entrances"));
+  now+=1000; state.observe({}); EXPECT_EQ("on-air",row(state).getString("visibility"));
+  ASSERT_TRUE(state.apply(request("graphics-instance-update",{{"expectedRevision",1},{"target","program"},{"fields",Json::Object{{"heading","Typo fixed"}}}})));
+  ready(state,2);
+  ProgramFrame drawn; drawn.frameNumber=11; drawn.graphicsFacts.push_back({"featured",2,"draw-submitted",""}); state.observe(drawn);
+  now+=1000; state.observe({});
+  EXPECT_EQ(2,row(state).getNumber("programRevision"));
+  EXPECT_EQ(1,row(state).getNumber("entrances")) << "a Program Update must not start an entrance";
+  ASSERT_TRUE(state.apply(request("graphics-instance-trigger",{{"action","hide"},{"expectedRevision",2}})));
+  now+=2000; state.observe({});
+  ASSERT_TRUE(state.apply(request("graphics-instance-trigger",{{"action","show"},{"expectedRevision",2}})));
+  ProgramFrame again; again.frameNumber=20; again.graphicsFacts.push_back({"featured",2,"composition-eligible",""});
+  again.graphicsFacts.push_back({"featured",2,"draw-submitted",""}); state.observe(again);
+  EXPECT_EQ(2,row(state).getNumber("entrances")) << "Hide then Show replays the entrance once";
 }
 TEST(GraphicsInstances, PlacementIsAnExplicitAtomicTransformWithBoundsAndLegacyReset) {
   GraphicsInstances state{"test-core"}; ASSERT_TRUE(create(state)); ready(state,1);
@@ -945,7 +1027,7 @@ TEST(GraphicsInstances, NewTemplateVersionAdoptsOnlyOnExplicitPreparedUpdateAndR
   auto publication=std::find_if(corevideo::graphics::GraphicsTemplate::curated().begin(),corevideo::graphics::GraphicsTemplate::curated().end(),[](const auto& d){return d->id()=="logo-accent";});
   ASSERT_NE(corevideo::graphics::GraphicsTemplate::curated().end(),publication);
   auto document=(*publication)->document().asObject();document["templateVersion"]=2;
-  ASSERT_TRUE(state.apply(request("graphics-template-install",{{"manifest",Json(document).stringify()}})));
+  ASSERT_TRUE(graphicsTest::applyRetryingBusy(state,[&]{return request("graphics-template-install",{{"manifest",Json(document).stringify()}});}));
   const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(3);bool installed=false;
   do {state.observe({});for(const auto& item:state.snapshot().get("templates")->asArray()) if(item.getString("templateId")=="logo-accent" && item.getNumber("templateVersion")==2) installed=true;
     if(!installed) std::this_thread::sleep_for(std::chrono::milliseconds(1));
@@ -1339,7 +1421,8 @@ bool catalogLists(const GraphicsInstances& state, const std::string& id, int ver
 }
 bool installAndWait(GraphicsInstances& state, Json::Object document) {
   const auto id=document["templateId"].asString();const int version=int(document["templateVersion"].asNumber());
-  if(!state.apply(request("graphics-template-install",{{"manifest",Json(std::move(document)).stringify()}}))) return false;
+  const auto manifest=Json(std::move(document)).stringify();
+  if(!graphicsTest::applyRetryingBusy(state,[&]{return request("graphics-template-install",{{"manifest",manifest}});})) return false;
   const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(3);
   while(!catalogLists(state,id,version) && std::chrono::steady_clock::now()<until) {state.observe({});std::this_thread::sleep_for(std::chrono::milliseconds(1));}
   return catalogLists(state,id,version);
@@ -1365,10 +1448,10 @@ TEST(GraphicsInstances, RemoveRefusesAVersionAnInstanceUses) {
   EXPECT_EQ("template-built-in",lastReason(state));
   EXPECT_FALSE(state.apply(request("graphics-template-remove",{{"templateId","broadcast"},{"templateVersion",1}})));
   EXPECT_EQ("template-built-in",lastReason(state));
-  EXPECT_FALSE(state.apply(request("graphics-template-remove",{{"templateId","centered-title"},{"templateVersion",9}})));
+  EXPECT_FALSE(graphicsTest::applyRetryingBusy(state,[]{return request("graphics-template-remove",{{"templateId","centered-title"},{"templateVersion",9}});}));
   EXPECT_EQ("template-not-found",lastReason(state));
   ASSERT_TRUE(state.apply(request("graphics-instance-remove")));
-  EXPECT_TRUE(state.apply(request("graphics-template-remove",{{"templateId","centered-title"},{"templateVersion",2}})));
+  EXPECT_TRUE(graphicsTest::applyRetryingBusy(state,[]{return request("graphics-template-remove",{{"templateId","centered-title"},{"templateVersion",2}});}));
   EXPECT_EQ("template-removed",lastReason(state));
   EXPECT_FALSE(catalogLists(state,"centered-title",2));
   EXPECT_TRUE(catalogLists(state,"centered-title",1));
@@ -1627,4 +1710,68 @@ TEST(GraphicsInstances, SinglePassKeepsItsRevisionThroughRestart) {
   EXPECT_EQ(1., row(state).getNumber("programRevision"));
   ASSERT_TRUE(state.apply(request("graphics-instance-trigger",{{"action","show"},{"expectedRevision",2}})));
   EXPECT_EQ(2., row(state).getNumber("programRevision"));
+}
+
+// Graphics styles slice 1: the resolved show palette rides a revision, replaces the
+// appearance-derived brand values, and reaches Program only on an explicit update.
+TEST(GraphicsInstances, ShowPaletteResolvesBrandTokensAndReachesProgramOnlyOnExplicitUpdate) {
+  GraphicsInstances state{"test-core"};
+  const auto navy = Json::Object{{"brand.primary", "#0B1F3AE6"}, {"brand.accent", "#E63946FF"}, {"brand.onPrimary", "#FFFFFFFF"}};
+  ASSERT_TRUE(state.apply(request("graphics-instance-create", {{"templateId", "corporate-lower-third"}, {"templateVersion", 1},
+      {"scope", "global"}, {"fields", Json::Object{{"name", "Guest"}, {"title", "Engineer"}}}, {"palette", navy}})));
+  EXPECT_EQ("#0B1F3AE6", row(state).get("palette")->getString("brand.primary"));
+  ready(state, 1); ASSERT_TRUE(state.apply(request("graphics-instance-trigger", {{"action", "show"}})));
+  CompositorRenderPlan plan; state.append(plan, false); ASSERT_EQ(1u, plan.layers.size());
+  ASSERT_TRUE(plan.layers[0].overlay.graphicsTemplate);
+  const auto brand = plan.layers[0].overlay.graphicsTemplate->brand;
+  EXPECT_EQ("#0B1F3AE6", brand.getString("brand.primary"));
+  EXPECT_EQ("#E63946FF", brand.getString("brand.accent"));
+  // Tokens the palette does not set keep the appearance derivation (the pack default).
+  EXPECT_EQ(row(state).get("style")->getString("nameColor"), brand.getString("brand.onSecondary"));
+  EXPECT_EQ(row(state).get("style")->getString("fontFamily"), brand.getString("brand.fontBody"));
+  // The legacy aliases follow the palette's primary plate and its text.
+  EXPECT_EQ("#0B1F3A", brand.getString("brand.background"));
+  EXPECT_EQ("#FFFFFFFF", brand.getString("brand.foreground"));
+  EXPECT_EQ("#E63946FF", row(state).get("programPalette")->getString("brand.accent"));
+
+  // A palette edit on the cue copy leaves Program on the palette it showed with.
+  auto gold = navy; gold["brand.accent"] = "#D4A017FF";
+  ASSERT_TRUE(state.apply(request("graphics-instance-update", {{"target", "cue"}, {"palette", gold}})));
+  ready(state, 2);
+  plan = {}; state.append(plan, false); ASSERT_EQ(1u, plan.layers.size());
+  EXPECT_EQ("#E63946FF", plan.layers[0].overlay.graphicsTemplate->brand.getString("brand.accent"));
+  EXPECT_EQ("#E63946FF", row(state).get("programPalette")->getString("brand.accent"));
+  EXPECT_EQ("#D4A017FF", row(state).get("palette")->getString("brand.accent"));
+  // The same palette again is a no-op, not a new revision.
+  ASSERT_TRUE(state.apply(request("graphics-instance-update", {{"expectedRevision", 2}, {"target", "cue"}, {"palette", gold}})));
+  EXPECT_EQ(2., row(state).getNumber("revision"));
+  // Update on air: the explicit Program update adopts the prepared revision.
+  ASSERT_TRUE(state.apply(request("graphics-instance-update", {{"expectedRevision", 2}, {"target", "program"}, {"palette", gold}})));
+  ready(state, 2);
+  plan = {}; state.append(plan, false); ASSERT_EQ(1u, plan.layers.size());
+  EXPECT_EQ("#D4A017FF", plan.layers[0].overlay.graphicsTemplate->brand.getString("brand.accent"));
+  EXPECT_EQ("#D4A017FF", row(state).get("programPalette")->getString("brand.accent"));
+
+  // Unknown tokens, opaque 6-digit values and non-strings are refused atomically.
+  for (const auto& bad : {Json(Json::Object{{"brand.logo", "#FFFFFFFF"}}), Json(Json::Object{{"brand.accent", "#FFFFFF"}}),
+           Json(Json::Object{{"brand.accent", 1}}), Json(std::string("navy"))}) {
+    EXPECT_FALSE(state.apply(request("graphics-instance-update", {{"expectedRevision", 2}, {"target", "cue"}, {"palette", bad}})));
+    EXPECT_EQ("invalid-graphics-palette", state.snapshot().get("lastResult")->getString("reason"));
+  }
+  // Null clears the palette back to the appearance derivation.
+  ASSERT_TRUE(state.apply(request("graphics-instance-update", {{"expectedRevision", 2}, {"target", "cue"}, {"palette", Json{}}})));
+  EXPECT_TRUE(row(state).get("palette")->isNull());
+}
+
+TEST(GraphicsInstances, CompatibilityLooksKeepTheirAppearanceAndPreviewHonoursThePalette) {
+  GraphicsInstances state{"test-core"};
+  ASSERT_TRUE(state.apply(request("graphics-instance-create", {{"templateId", "compact-solid"}, {"templateVersion", 1},
+      {"scope", "global"}, {"fields", Json::Object{{"name", "Guest"}}}, {"palette", Json::Object{{"brand.accent", "#E63946FF"}}}})));
+  EXPECT_TRUE(row(state).get("palette")->isNull());
+  const auto preview = state.authoringPreview(Json::Object{{"templateId", "corporate-lower-third"}, {"templateVersion", 1},
+      {"fields", Json::Object{{"name", "Guest"}}}, {"palette", Json::Object{{"brand.primary", "#13315CFF"}}}});
+  ASSERT_TRUE(preview); ASSERT_TRUE(preview->graphicsTemplate);
+  EXPECT_EQ("#13315CFF", preview->graphicsTemplate->brand.getString("brand.primary"));
+  EXPECT_FALSE(state.authoringPreview(Json::Object{{"templateId", "corporate-lower-third"}, {"templateVersion", 1},
+      {"palette", Json::Object{{"brand.primary", "navy"}}}}));
 }

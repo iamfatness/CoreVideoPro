@@ -9,6 +9,10 @@ is judged by the existing modules in scripts/qa/:
   Program recording, stream  -> recording-pixel-verdict.py  (Program QA counter)
   each ISO                   -> iso-pixel-verdict.py        (trace stage 11 arrivals)
   registered OS camera       -> camera-pixel-receiver.mjs   (independent receiver)
+  NDI Program (-GraphicsFtb) -> the QA counter in each frame of the ndi-receive.py capture
+  Fade to black (-GraphicsFtb) -> graphics-ftb-verdict.py on every output it can place on
+                                the frame clock; the vcam from the OS receiver's sampled
+                                points (SAMPLED, not full-frame; vcam_sampled_verdict)
   Program source admissions  -> program-source-admission-capture.mjs (gates Program)
   Program GPU deadlines      -> delivery-trace.py           (supplementary only)
 
@@ -33,10 +37,13 @@ UNBOUNDED, never PASS.
 import argparse
 import importlib.util
 import json
+import math
 import pathlib
+import statistics
 import subprocess
 import sys
 import traceback
+from fractions import Fraction
 
 HERE = pathlib.Path(__file__).resolve().parent
 PASS, FAIL, NOT_JUDGED = 'PASS', 'FAIL', 'NOT JUDGED'
@@ -46,13 +53,25 @@ PASS, FAIL, NOT_JUDGED = 'PASS', 'FAIL', 'NOT JUDGED'
 UNBOUNDED = 'UNBOUNDED'
 # Any of these false fails the run. hardwareEncodersThroughout is NOT here (#935, D8).
 GATING_FLAGS = ('programEncoderHardwareThroughout', 'remotes1080Throughout', 'sourceProgressThroughout',
-                'programSourcesAdmittedThroughout', 'streamHealthyThroughout')
+                'programSourcesAdmittedThroughout', 'streamHealthyThroughout', 'ndiHealthyThroughout')
 # Absent from measurement.json = not recorded = FAIL. Named explicitly so that
 # adding or removing a gating flag can never shift this list. The stream flag is
-# only written when a stream was enabled.
+# only written when a stream was enabled; the NDI flag only with -GraphicsFtb,
+# where it is required (GRAPHICS_FTB_REQUIRED_FLAGS).
 REQUIRED_FLAGS = ('programEncoderHardwareThroughout', 'remotes1080Throughout', 'sourceProgressThroughout',
                   'programSourcesAdmittedThroughout')
+GRAPHICS_FTB_REQUIRED_FLAGS = ('ndiHealthyThroughout',)
 SCHEMA = 'outputs-drill-verdict-v3'
+NDI_TICKS_PER_SECOND = 10_000_000
+# The vcam has no full-frame capture. Coordinator ruling (Task 6.5 fix round 0):
+# its FTB row is judged from the receiver's --picture-points luma samples,
+# labelled SAMPLED, and a SAMPLED PASS counts toward the overall PASS.
+VCAM_FTB_REASON = ('no full-frame capture of the virtual camera exists: corevideo-shared-camera-receiver keeps only the '
+                   'QA counter and its --picture-points samples, and this run has no sample set (graphics/vcam-sampling.json)')
+VCAM_MIN_IN_BOX = 64
+# Frames read to place a video file on the frame timeline from its QA counter.
+OFFSET_PROBE_FRAMES = 120
+OFFSET_MINIMUM_FRAMES = 30
 
 
 def load_module(name, file):
@@ -253,7 +272,9 @@ def aggregate(rows, context):
                     'an ISO\'s writer-reported held frames (and its one close-time tail hold) are excused repeats that '
                     'pass and are reported as held=N, and the repeated column excludes them by design; '
                     'NOT JUDGED and UNBOUNDED never count as PASS. ISO encoder placement is reported, never gated; '
-                    'Program on the software encoder fails (programEncoderHardwareThroughout).',
+                    'Program on the software encoder fails (programEncoderHardwareThroughout). '
+                    'With -GraphicsFtb, NDI Program\'s per-frame identity and every output\'s Fade-to-black row '
+                    '(graphics-ftb-verdict.py) are outputs too and must PASS.',
             'throughoutFailures': broken,
             'seconds': context.get('seconds'), 'workload': context.get('workload'),
             'outputs': rows, 'skipped': context.get('skipped', []), 'notExercised': context.get('notExercised', []),
@@ -281,6 +302,22 @@ def summary_text(verdict):
     deadlines = verdict.get('supplementary', {}).get('programGpuDeadlines')
     if deadlines:
         lines.append(f"{'Program GPU deadlines':<{width}}  {deadlines}  (supplementary; not part of the overall verdict)")
+    graphics = verdict.get('supplementary', {}).get('graphicsFtb') or {}
+    for name, facts in (graphics.get('captures') or {}).items():
+        label = f'{name} capture'
+        if facts.get('error'):
+            lines.append(f"{label:<{width}}  {facts['error']}")
+        else:
+            lines.append(f"{label:<{width}}  frames={number(facts.get('frames'))} dropped={number(facts.get('droppedVideoFrames'))} "
+                         f"maxStepMs={number(facts.get('maxStepMs'))} minStepMs={number(facts.get('minStepMs'))}  "
+                         f"(timestamp jitter: read it on the first real capture)")
+    for name, offset in (graphics.get('clockOffsets') or {}).items():
+        label = f'{name} frame clock'
+        span = offset.get('span')
+        fitted = (f"fitted over {span[0]:.3f}..{span[1]:.3f} s" if span else offset.get('fitted') or 'fitted over the whole capture')
+        worst = f" worst at frame {offset['worstFrame']}" if offset.get('worstFrame') is not None else ''
+        lines.append(f"{label:<{width}}  {fitted} ({number(offset.get('frames'))} frames) "
+                     f"maxDeviationMs={number(offset.get('maxDeviationMs'))}{worst}")
     if verdict.get('notes'):
         lines.append('')
         lines.extend('Note: ' + note for note in verdict['notes'])
@@ -293,10 +330,440 @@ def bounded_camera_identities(rows, start_us, end_us):
     return (bounded[0]['identity'], bounded[-1]['identity'], len(bounded)) if bounded else None
 
 
+# ---------------------------------------------------------------- -GraphicsFtb (graphics 1.3.0 Task 6.5)
+# The drill writes graphics/intervals.json on the compositor's frame clock
+# (timeline second = frame number / fps, the clock of programFrame.timestampMs).
+# Every Program output carries the frame number in its QA counter bands, so each
+# output is placed on that clock from its own pixels: offset = identity / fps -
+# native time (NDI timestamp / 1e7, or a video frame's presentation time).
+
+def ndi_capture_rows(ndjson):
+    """(summary, rows) of an ndi-receive.py capture, or raise ValueError with the reason."""
+    ndjson = pathlib.Path(ndjson)
+    summary_path = ndjson.with_name(ndjson.name[:-len('.ndjson')] + '.receive.json')
+    if not ndjson.is_file() or not summary_path.is_file():
+        raise ValueError(f'NDI capture missing: {ndjson.name} or its .receive.json')
+    summary = json.loads(summary_path.read_text(encoding='utf-8'))
+    rows = [json.loads(line) for line in ndjson.read_text(encoding='utf-8').splitlines() if line.strip()]
+    return summary, rows
+
+
+def capture_facts(summary, rows):
+    """Per-capture facts for the summary: the first real capture must be read for timestamp jitter."""
+    stamps = [row.get('timestamp') for row in rows if isinstance(row.get('timestamp'), int)]
+    steps = [(b - a) / NDI_TICKS_PER_SECOND * 1000 for a, b in zip(stamps, stamps[1:])]
+    return {'frames': len(rows), 'droppedVideoFrames': summary.get('droppedVideoFrames'), 'complete': summary.get('complete'),
+            'maxStepMs': round(max(steps), 3) if steps else None, 'minStepMs': round(min(steps), 3) if steps else None}
+
+
+FIT_MARGIN_SECONDS = 5   # the NDI clock fit spans the graphics timeline plus this either side
+
+
+def fit_span(intervals):
+    """(start, end) frame-clock seconds the NDI clock offset is fitted over: the first
+    edge minus 5 s to the last window end plus 5 s (Task 6.5 fix round 3). The core's
+    NDI frames are stamped from the system clock when sent (timestamp 0 in
+    NdiOutputSenderAdapter.cpp), so a fit over a whole run would also carry
+    unrelated stalls and system-clock rate drift; only the span the windows sit in
+    places the FTB rows."""
+    starts = [edge['at'] for edge in intervals.get('edges', [])] or \
+        [w['start'] for key in ('ftbSteady', 'graphicOn', 'transitions') for w in intervals.get(key, [])]
+    ends = [w['end'] for key in ('ftbSteady', 'graphicOn', 'transitions') for w in intervals.get(key, [])]
+    if not starts or not ends:
+        return None
+    return min(starts) - FIT_MARGIN_SECONDS, max(ends) + FIT_MARGIN_SECONDS
+
+
+def ndi_clock_offset(rows, fps, span=None):
+    """Place an NDI Program capture on the frame clock, or raise ValueError.
+
+    Returns {offsetSeconds, maxDeviationMs, worstFrame, frames, span}. The offset is the
+    median of identity / fps - timestamp / 1e7 over the decoded frames whose frame-clock
+    time lies in `span` (fit_span; every frame when None). A frame deviating by more than
+    half a frame period means the sender timestamps do not follow the frames there, and
+    nothing is placed: the error names that frame. The identity row never uses this."""
+    pairs = [(row['qaIdentity'], row['qaIdentity'] / fps - row['timestamp'] / NDI_TICKS_PER_SECOND) for row in rows
+             if isinstance(row.get('qaIdentity'), int) and isinstance(row.get('timestamp'), int)
+             and (span is None or span[0] <= row['qaIdentity'] / fps <= span[1])]
+    where = '' if span is None else f' in the fitted span {span[0]:.3f}..{span[1]:.3f} s'
+    if len(pairs) < 2:
+        raise ValueError(f'the NDI Program capture has no decoded QA counter{where}, so its frames cannot be placed on the frame clock')
+    middle = statistics.median(value for _, value in pairs)
+    worst_frame, worst = max(((identity, abs(value - middle)) for identity, value in pairs), key=lambda item: item[1])
+    deviation = round(worst * 1000, 3)
+    if deviation > 500 / fps:
+        raise ValueError(f'NDI Program timestamps deviate from the frame clock by {deviation:.1f} ms at frame {worst_frame}'
+                         f'{where} (more than half a frame at {fps} fps)')
+    return {'offsetSeconds': middle, 'maxDeviationMs': deviation, 'worstFrame': worst_frame, 'frames': len(pairs),
+            'span': None if span is None else [round(span[0], 6), round(span[1], 6)]}
+
+
+def video_counter_offset(path, fps, ffmpeg, ffprobe, decode_rows, frames=OFFSET_PROBE_FRAMES):
+    """(offset seconds, largest deviation in ms) placing a 1920x1080 video file on the
+    frame clock from the QA counter of its first frames, or raise ValueError."""
+    probe = subprocess.run([ffprobe, '-v', 'error', '-select_streams', 'v:0', '-read_intervals', f'%+#{frames * 2}',
+                            '-show_entries', 'frame=best_effort_timestamp_time', '-of', 'csv=p=0', str(path)],
+                           capture_output=True, text=True)
+    if probe.returncode:
+        raise ValueError(f'frame times unreadable: {probe.stderr.strip()[:200]}')
+    times = [float(line.strip().rstrip(',')) for line in probe.stdout.splitlines() if line.strip()]
+    filters = ('format=gray,split[t][b];[t]crop=1920:1:0:16[top];'
+               '[b]crop=1920:1:0:1064[bottom];[top][bottom]vstack')
+    decoded = subprocess.run([ffmpeg, '-nostdin', '-v', 'error', '-i', str(path), '-filter_complex', filters, '-an',
+                              '-fps_mode', 'passthrough', '-frames:v', str(frames), '-pix_fmt', 'gray', '-f', 'rawvideo',
+                              'pipe:1'], capture_output=True)
+    if decoded.returncode:
+        raise ValueError(f'counter rows undecodable: {decoded.stderr.decode("utf-8", "replace").strip()[:200]}')
+    bands = [decoded.stdout[i:i + 3840] for i in range(0, len(decoded.stdout), 3840)]
+    identities = [decode_rows(band) for band in bands]
+    pairs = [identity / fps - seconds for identity, seconds in zip(identities, times) if identity is not None]
+    if len(pairs) < OFFSET_MINIMUM_FRAMES:
+        raise ValueError(f'only {len(pairs)} of its first {len(bands)} frames carry a QA counter')
+    middle = statistics.median(pairs)
+    deviation = max(abs(value - middle) for value in pairs) * 1000
+    if deviation > 500 / fps:
+        raise ValueError(f'frame times deviate from the frame clock by up to {deviation:.1f} ms')
+    return middle, round(deviation, 3)
+
+
+def timeline_frames(intervals):
+    """(first, last) compositor frame the graphics timeline spans, edges and transitions included."""
+    fps = float(intervals['fps'])
+    starts = [w['start'] for key in ('ftbSteady', 'graphicOn', 'transitions') for w in intervals.get(key, [])]
+    starts += [edge['at'] for edge in intervals.get('edges', [])]
+    ends = [w['end'] for key in ('ftbSteady', 'graphicOn', 'transitions') for w in intervals.get(key, [])]
+    if not starts or not ends:
+        return None
+    return math.floor(min(starts) * fps), math.ceil(max(ends) * fps)
+
+
+def ndi_identity_verdict(summary, rows, span):
+    """Per-frame identity of the NDI Program capture from its QA counter, zero tolerance
+    (the recording-pixel-verdict.py counts). `span` is the (first, last) frame the
+    capture must cover: the graphics timeline."""
+    if summary.get('complete') is not True:
+        return {'error': f"receiver did not complete: {summary.get('error')}"}
+    if summary.get('droppedVideoFrames') != 0:
+        return {'error': f"receiver dropped {summary.get('droppedVideoFrames')} video frames; those were never judged"}
+    if summary.get('frames') != len(rows) or not rows:
+        return {'error': f"receive summary says {summary.get('frames')} frames, the index has {len(rows)}"}
+    if any('qaIdentity' not in row for row in rows):
+        return {'error': 'capture rows carry no qaIdentity (ndi-receive.py too old)'}
+    invalid = repeated = missing = reordered = 0
+    first = last = previous = None
+    for row in rows:
+        identity = row['qaIdentity']
+        if not isinstance(identity, int):
+            invalid += 1
+            continue
+        if previous is not None:
+            delta = identity - previous
+            repeated += delta == 0
+            reordered += delta < 0
+            missing += max(0, delta - 1)
+        first = identity if first is None else first
+        last = previous = identity
+    covers = span is not None and first is not None and first <= span[0] and last >= span[1]
+    return {'samples': len(rows), 'firstIdentity': first, 'lastIdentity': last, 'invalid': invalid, 'repeated': repeated,
+            'missing': missing, 'reordered': reordered, 'span': list(span) if span else None, 'covers': covers}
+
+
+def ndi_program_row(verdict, proof):
+    """NDI Program joins the per-frame identity judgment like the stream: PASS only with zero
+    invalid, repeated, missing or reordered identities over a capture spanning the graphics timeline."""
+    output = 'NDI Program'
+    if verdict is None:
+        return not_judged(output, 'ndi-program', 'no judge output')
+    if _judge_error(verdict):
+        return not_judged(output, 'ndi-program', 'judge could not run: ' + str(verdict['error']))
+    first, last = verdict.get('firstIdentity'), verdict.get('lastIdentity')
+    expected = (last - first + 1) if isinstance(first, int) and isinstance(last, int) else None
+    problems = [f'{key}={verdict[key]}' for key in ('invalid', 'repeated', 'missing', 'reordered') if verdict.get(key)]
+    if problems:
+        status, reason = FAIL, '; '.join(problems)
+    elif not verdict.get('covers'):
+        status = NOT_JUDGED
+        reason = (f"capture spans frames {first}..{last}, the graphics timeline needs {verdict.get('span')}"
+                  if verdict.get('span') else 'no graphics timeline to bound the capture (graphics/intervals.json missing)')
+    else:
+        status, reason = PASS, None
+    return {'output': output, 'kind': 'ndi-program', 'sourceId': None, 'status': status, 'expected': expected,
+            'decoded': verdict.get('samples'), 'missing': verdict.get('missing'), 'repeated': verdict.get('repeated'),
+            'reordered': verdict.get('reordered'), 'invalid': verdict.get('invalid'), 'reason': reason, 'proof': proof}
+
+
+def ftb_row(row, proof, plan_problems=()):
+    """One graphics-ftb-verdict.py output as a drill row. Plan problems (a key
+    transition the drill could not prove fits its 0.5 s cap) make the key NOT
+    JUDGED, unless it already failed inside an FTB-steady window, which no
+    transition touches."""
+    status, reason = row.get('status'), row.get('reason')
+    if plan_problems and row.get('kind') == 'ndi-key':
+        steady_fail = status == FAIL and (row.get('firstFailure') or {}).get('window') == 'ftbSteady'
+        if not steady_fail:
+            said = f' (the verdict said {status}' + (f': {reason})' if reason else ')')
+            status, reason = NOT_JUDGED, 'key windows not proven: ' + '; '.join(plan_problems) + said
+    if status not in (PASS, FAIL, NOT_JUDGED):
+        status, reason = NOT_JUDGED, f'unknown verdict status {status!r}'
+    return {'output': 'FTB ' + str(row.get('output')), 'kind': 'graphics-ftb', 'sourceId': None, 'status': status,
+            'expected': None, 'decoded': row.get('framesInFtb'), 'missing': None, 'repeated': None, 'reordered': None,
+            'invalid': None, 'reason': reason, 'proof': proof,
+            'coverage': row.get('coverage') or [], 'failedFrames': row.get('failedFrames')}
+
+
+def ftb_rows_from_verdict(verdict, proof, plan_problems=()):
+    """Every output of ftb-verdict.json as drill rows; an unreadable verdict proves nothing."""
+    outputs = (verdict or {}).get('outputs') if isinstance(verdict, dict) else None
+    if not outputs:
+        return [not_judged('FTB outputs', 'graphics-ftb', 'graphics-ftb-verdict.py wrote no output rows')]
+    return [ftb_row(row, proof, plan_problems) for row in outputs]
+
+
 # ---------------------------------------------------------------- live judging
 
 def read_json(path):
     return json.loads(path.read_text(encoding='utf-8-sig'))
+
+
+KEY_OUTPUT = 'NDI key'  # graphics-ftb-verdict.py names the key row this
+
+
+def ftb_output_names(enabled):
+    """The outputs a -GraphicsFtb run judges under Fade to black, in summary order."""
+    names = ['Program recording'] + (['Stream'] if enabled.get('stream') else []) + ['NDI Program']
+    names += (['OS virtual camera'] if enabled.get('camera') else []) + [KEY_OUTPUT]
+    return names
+
+
+def judge_graphics_ftb(evidence, enabled, final, tools, record_module, finalized_ok, attempt, save):
+    """(rows, supplementary, notes) for a -GraphicsFtb run: the NDI Program identity
+    row, then one FTB row per output from graphics-ftb-verdict.py. An output that
+    cannot be placed on the frame clock is NOT JUDGED with the reason, never PASS."""
+    graphics, judges = evidence / 'graphics', evidence / 'judges'
+    names = ftb_output_names(enabled)
+    supplementary = {'captures': {}, 'clockOffsets': {}}
+    notes = []
+    ndi_module = load_module('ndi_receive_for_drill', 'ndi-receive.py')
+    captures, loaded = {}, {}
+    if (graphics / 'captures.json').exists():
+        info = read_json(graphics / 'captures.json')
+        for role in ('program', 'key'):
+            if info.get(role):
+                captures[role] = pathlib.Path(info['folder']) / f"{ndi_module.file_stem(info[role])}.ndjson"
+    for role, label in (('program', 'NDI Program'), ('key', KEY_OUTPUT)):
+        if role in captures:
+            try:
+                loaded[role] = ndi_capture_rows(captures[role])
+                supplementary['captures'][label] = capture_facts(*loaded[role])
+            except (OSError, ValueError) as error:
+                supplementary['captures'][label] = {'error': str(error)}
+    intervals = None
+    if (graphics / 'intervals.json').exists():
+        try:
+            intervals = read_json(graphics / 'intervals.json')
+        except ValueError as error:
+            notes.append(f'graphics/intervals.json unreadable: {error}')
+    span = timeline_frames(intervals) if intervals else None
+
+    if 'program' in loaded:
+        identity, proof = attempt('ndi-program.json', lambda: ndi_identity_verdict(*loaded['program'], span))
+        ndi_row = ndi_program_row(identity, proof)
+    else:
+        reason = (supplementary['captures'].get('NDI Program') or {}).get('error') or 'no NDI Program capture (graphics/captures.json)'
+        ndi_row = not_judged('NDI Program', 'ndi-program', reason)
+    if intervals is None:
+        reason = 'the graphics timeline did not complete (graphics/intervals.json missing or unreadable)'
+        return [ndi_row] + [not_judged('FTB ' + name, 'graphics-ftb', reason) for name in names], supplementary, notes
+
+    fps = int(intervals['fps'])
+    plan_problems = list(intervals.get('planProblems') or [])
+    if plan_problems:
+        notes.append('Graphics timeline: ' + '; '.join(plan_problems))
+    offsets, excluded, programs = {}, {}, []
+    if 'program' in loaded:
+        try:
+            # Fitted over the graphics timeline span only; the identity row (above) needs no clock fit.
+            fit = ndi_clock_offset(loaded['program'][1], fps, fit_span(intervals))
+            # Same sender clock, frame-matched key sent on the same Program tick.
+            offsets['NDI Program'] = offsets[KEY_OUTPUT] = fit['offsetSeconds']
+            supplementary['clockOffsets']['NDI Program'] = fit
+            programs.append(('NDI Program', str(captures['program'])))
+        except ValueError as error:
+            excluded['NDI Program'] = str(error)
+            excluded[KEY_OUTPUT] = 'cannot place the key on the frame clock: ' + str(error)
+    else:
+        excluded['NDI Program'] = ndi_row['reason']
+        excluded[KEY_OUTPUT] = 'no NDI Program capture to place the key on the frame clock'
+    if 'key' not in captures and KEY_OUTPUT not in excluded:
+        excluded[KEY_OUTPUT] = 'no NDI key capture (graphics/captures.json)'
+    videos = [('Program recording', final.get('recording', {}).get('artifactPath') if finalized_ok else None,
+               'recording did not finalize or has no artifact path')]
+    if enabled.get('stream'):
+        received = evidence / 'stream-received.ts'
+        videos.append(('Stream', str(received) if received.exists() and received.stat().st_size else None,
+                       'local SRT sink wrote no transport stream'))
+    for name, path, missing in videos:
+        if not path:
+            excluded[name] = missing
+            continue
+        try:
+            offset, deviation = video_counter_offset(path, fps, tools['ffmpeg'], tools['ffprobe'], record_module.decode_rows)
+            offsets[name] = offset
+            supplementary['clockOffsets'][name] = {'offsetSeconds': offset, 'maxDeviationMs': deviation,
+                                                   'frames': OFFSET_PROBE_FRAMES, 'fitted': f'its first {OFFSET_PROBE_FRAMES} frames'}
+            programs.append((name, path))
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            excluded[name] = 'cannot place it on the frame clock: ' + str(error)
+    vcam_row = None
+    if enabled.get('camera'):
+        vcam_row = judge_vcam_sampled(evidence, intervals, fps, attempt)
+
+    judged = [name for name, _ in programs] + ([KEY_OUTPUT] if KEY_OUTPUT not in excluded else [])
+    save('ftb-intervals.json', dict(intervals, offsets=offsets, outputs=[{'name': n, 'fps': f'{fps}/1'} for n in judged]))
+    by_name = {}
+    if judged:
+        argv = ['--intervals', str(judges / 'ftb-intervals.json'), '--out', str(judges / 'ftb')]
+        for name, path in programs:
+            argv += ['--program', f'{name}={path}']
+        if KEY_OUTPUT not in excluded:
+            argv += ['--ndi-key', str(captures['key'])]
+        ftb_module = load_module('graphics_ftb_verdict', 'graphics-ftb-verdict.py')
+
+        def run_verdict():
+            try:
+                return {'exitCode': ftb_module.main(argv)}
+            except SystemExit as stop:  # argparse refusing the arguments proved nothing
+                return {'error': f'graphics-ftb-verdict.py exited {stop.code}'}
+        attempt('ftb-run.json', run_verdict)
+        verdict_file = judges / 'ftb' / 'ftb-verdict.json'
+        verdict = read_json(verdict_file) if verdict_file.exists() else None
+        for row in ftb_rows_from_verdict(verdict, 'judges/ftb/ftb-verdict.json', plan_problems):
+            by_name[row['output'][len('FTB '):]] = row
+    for name, reason in excluded.items():
+        by_name[name] = not_judged('FTB ' + name, 'graphics-ftb', reason)
+    if vcam_row is not None:
+        by_name['OS virtual camera'] = vcam_row
+    rows = [ndi_row] + [by_name.get(name) or not_judged('FTB ' + name, 'graphics-ftb', 'graphics-ftb-verdict.py did not judge it')
+                        for name in names]
+    return rows, supplementary, notes
+
+
+def judge_vcam_sampled(evidence, intervals, fps, attempt):
+    """The vcam's FTB row from the OS camera receiver's sampled points (SAMPLED)."""
+    receiver = evidence / 'os-camera' / 'receiver.ndjson'
+    sampling_file = evidence / 'graphics' / 'vcam-sampling.json'
+    if not sampling_file.exists():
+        return not_judged('FTB OS virtual camera', 'graphics-ftb', VCAM_FTB_REASON)
+    if not receiver.exists():
+        return not_judged('FTB OS virtual camera', 'graphics-ftb', 'vcam: SAMPLED, but os-camera/receiver.ndjson is missing')
+    sampling = read_json(sampling_file)
+    rows = [json.loads(line) for line in receiver.read_text(encoding='utf-8').splitlines() if line.strip()]
+    ftb_module = load_module('graphics_ftb_verdict_vcam', 'graphics-ftb-verdict.py')
+    verdict, proof = attempt('ftb-vcam-sampled.json', lambda: vcam_sampled_verdict(rows, sampling, intervals, fps, ftb_module))
+    return vcam_sampled_row(verdict, proof)
+
+
+def _in_box(point, box):
+    return box['x'] <= point[0] < box['x'] + box['width'] and box['y'] <= point[1] < box['y'] + box['height']
+
+
+def vcam_sampled_verdict(rows, sampling, intervals, fps, ftb):
+    """Fade to black on the virtual camera from sampled points (coordinator ruling, Task 6.5 fix round 0).
+
+    The OS camera receiver (corevideo-shared-camera-receiver --picture-points) records the delivered
+    NV12 luma at fixed points of every frame, plus the frame's QA counter, so a frame's timeline second
+    is identity / fps with no offset. The same coverage rules as every other output apply
+    (graphics-ftb-verdict.py: the expected rate, no gap). Rules:
+      - every sampled point in every FTB-steady frame is Y <= 18, else FAIL;
+      - in every graphic-on frame outside FTB-steady and the transitions, at least one in-box sample is
+        brighter than black, so a sampler blind to the graphic is NOT JUDGED, never PASS;
+      - at least 64 samples lie in the graphic's box.
+    Not full-frame: a leak between the sampled points is not seen."""
+    header = next((row for row in rows if row.get('schema')), None)
+    completion = next((row for row in rows if 'complete' in row and 'sample' not in row), None)
+    points = [tuple(p) for p in (header or {}).get('picturePoints') or []]
+    box = sampling.get('box') or {}
+    in_box = [i for i, p in enumerate(points) if box and _in_box(p, box)]
+    facts = {'points': len(points), 'inBox': len(in_box), 'framesJudged': 0, 'framesInFtb': 0, 'framesGraphicOn': 0,
+             'failedFrames': 0, 'firstFailure': None, 'blindFrame': None, 'coverage': []}
+
+    def not_judged_because(reason):
+        return dict(facts, status=NOT_JUDGED, problem=reason)
+
+    if header is None or header.get('receiverMode') != 'os-camera':
+        return not_judged_because('no OS camera receiver header')
+    if points != [tuple(p) for p in sampling.get('points') or []]:
+        return not_judged_because('the receiver sampled other points than graphics/vcam-sampling.json declares')
+    if completion is None or completion.get('complete') is not True or completion.get('frameFailures'):
+        return not_judged_because(f'receiver did not complete cleanly: {completion}')
+    if len(in_box) < VCAM_MIN_IN_BOX:
+        return not_judged_because(f'only {len(in_box)} samples in the graphic box; {VCAM_MIN_IN_BOX} needed')
+    try:
+        parsed = ftb.parse_intervals(dict(intervals, offsets={}, outputs=[{'name': 'OS virtual camera', 'fps': f'{fps}/1'}]))
+    except ValueError as error:
+        return not_judged_because(f'intervals invalid: {error}')
+    if not parsed['ftbSteady'] or not parsed['graphicOn']:
+        return not_judged_because('the vcam needs at least one FTB-steady and one graphic-on window')
+    times, failures = [], []
+    for row in (r for r in rows if 'sample' in r):
+        identity, luma = row.get('identity'), row.get('pictureLuma')
+        if not isinstance(identity, int):
+            continue  # cannot be placed on the timeline: the coverage rules see the hole
+        if not isinstance(luma, str) or len(luma) != 2 * len(points):
+            return not_judged_because(f"sample {row.get('sample')} carries no luma for every point")
+        values = bytes.fromhex(luma)
+        t = identity / fps
+        times.append(t)
+        facts['framesJudged'] += 1
+        if ftb._inside(parsed['ftbSteady'], t) is not None:
+            facts['framesInFtb'] += 1
+            worst = max(range(len(values)), key=values.__getitem__)
+            if values[worst] > ftb.MAX_FTB_Y:
+                failures.append(identity)
+                if facts['firstFailure'] is None:
+                    facts['firstFailure'] = {'identity': identity, 'seconds': round(t, 6), 'x': points[worst][0],
+                                             'y': points[worst][1], 'luma': values[worst], 'inBox': worst in in_box}
+            continue
+        if ftb._inside(parsed['transitions'], t) is not None:
+            continue
+        if ftb._inside(parsed['graphicOn'], t) is not None:
+            facts['framesGraphicOn'] += 1
+            if facts['blindFrame'] is None and all(values[i] <= ftb.MAX_FTB_Y for i in in_box):
+                facts['blindFrame'] = identity
+    facts['failedFrames'] = len(failures)
+    if failures:
+        first = facts['firstFailure']
+        where = ' in the graphic box' if first['inBox'] else ''
+        return dict(facts, status=FAIL, problem=(
+            f"{len(failures)} FTB-steady frame(s) show picture over black at a sampled point; first at frame "
+            f"{first['identity']} ({first['seconds']:g} s), point ({first['x']}, {first['y']}){where} "
+            f"Y={first['luma']} > {ftb.MAX_FTB_Y}"))
+    try:
+        declared = Fraction(header['fpsNumerator'], header['fpsDenominator']) if header.get('fpsNumerator') else None
+        period = ftb.check_rate(Fraction(fps), declared, 'the receiver header (fpsNumerator/fpsDenominator)', times)
+        facts['coverage'] = [ftb.window_coverage(times, period, window, name) for name, windows in
+                             (('FTB-steady', parsed['ftbSteady']), ('graphic-on', parsed['graphicOn'])) for window in windows]
+    except (ftb.NotJudged, ZeroDivisionError, TypeError) as reason:
+        return not_judged_because(str(reason))
+    if facts['framesGraphicOn'] == 0:
+        return not_judged_because('no graphic-on frame outside the transitions, so the samples never had to see the graphic')
+    if facts['blindFrame'] is not None:
+        return not_judged_because(f"the samples did not see the graphic at frame {facts['blindFrame']} (every in-box "
+                                  'sample black); a sampler blind to the graphic cannot pass')
+    return dict(facts, status=PASS, problem=None)
+
+
+def vcam_sampled_row(verdict, proof):
+    """The vcam FTB row. Its reason always says it is SAMPLED, not full-frame."""
+    if verdict is None or _judge_error(verdict):
+        return not_judged('FTB OS virtual camera', 'graphics-ftb',
+                          'vcam: SAMPLED judge could not run: ' + str((verdict or {}).get('error')))
+    label = f"vcam: SAMPLED ({verdict['points']} points, {verdict['inBox']} in graphic box), not full-frame"
+    return {'output': 'FTB OS virtual camera', 'kind': 'graphics-ftb', 'sourceId': None, 'status': verdict['status'],
+            'expected': None, 'decoded': verdict.get('framesInFtb'), 'missing': None, 'repeated': None, 'reordered': None,
+            'invalid': None, 'reason': label + (f"; {verdict['problem']}" if verdict.get('problem') else ''), 'proof': proof,
+            'coverage': verdict.get('coverage') or [], 'failedFrames': verdict.get('failedFrames'),
+            'sampled': {'points': verdict['points'], 'inBox': verdict['inBox']}}
 
 
 def run(evidence):
@@ -334,6 +801,10 @@ def run(evidence):
         planned.append(('OS virtual camera', 'os-camera'))
     if enabled.get('stream'):
         planned.append(('Stream', 'stream'))
+    graphics_ftb = bool((drill.get('graphicsFtb') or {}).get('enabled'))
+    if graphics_ftb:
+        planned.append(('NDI Program', 'ndi-program'))
+        planned += [('FTB ' + name, 'graphics-ftb') for name in ftb_output_names(enabled)]
 
     failure_file = evidence / 'collection-failure.json'
     if failure_file.exists():
@@ -350,7 +821,8 @@ def run(evidence):
     start, end = int(measurement['start']['qpc']), int(measurement['end']['qpc'])
     frequency = int(measurement['qpcFrequency'])
     context['throughoutFailures'] = throughout_failures(measurement)
-    missing_flags = [flag for flag in REQUIRED_FLAGS if flag not in measurement]
+    missing_flags = [flag for flag in REQUIRED_FLAGS + (GRAPHICS_FTB_REQUIRED_FLAGS if graphics_ftb else ())
+                     if flag not in measurement]
     if missing_flags:
         context['throughoutFailures'] += [flag + ' (not recorded)' for flag in missing_flags]
     software_isos = set(software_iso_sources(measurement))
@@ -435,6 +907,12 @@ def run(evidence):
         else:
             verdict, proof = attempt('stream.json', lambda: record_module.judge(str(received), ffmpeg, ffprobe, seconds, first, last))
             rows.append(recording_row('Stream', 'stream', verdict, proof, bounds is not None))
+
+    if graphics_ftb:
+        ftb_rows, facts, ftb_notes = judge_graphics_ftb(evidence, enabled, final, tools, record_module, finalized_ok, attempt, save)
+        rows.extend(ftb_rows)
+        notes.extend(ftb_notes)
+        context['supplementary']['graphicsFtb'] = facts
 
     # Supplementary, never part of the overall verdict.
     if trace_ok and drill.get('programSourceIds'):

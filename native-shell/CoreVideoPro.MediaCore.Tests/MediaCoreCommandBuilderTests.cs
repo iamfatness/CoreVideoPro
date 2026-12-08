@@ -702,6 +702,28 @@ public sealed class MediaCoreCommandBuilderTests
         Assert.DoesNotContain("set-caption-enabled", commandTypes);
     }
 
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("   ")]
+    public void NoCaptionTextSendsAnExplicitCaptionClear(string? text)
+    {
+        // P1 final review C1: a Caption row Hide sets CaptionText to "". The core ignores an empty push, so the sync must
+        // send clear=true or the band stays on Program.
+        var caption = Assert.Single(MediaCoreCommandBuilder.BuildCaptionCommands(text, "Ada"));
+        Assert.Equal("push-caption-cue", caption.Type);
+        Assert.True(caption.ExtensionData!["clear"].GetBoolean());
+        Assert.False(caption.ExtensionData.ContainsKey("text"));
+    }
+
+    [Fact]
+    public void CaptionTextIsPushedTrimmedWithoutAClear()
+    {
+        var caption = Assert.Single(MediaCoreCommandBuilder.BuildCaptionCommands("  Q3 results ", "Ada"));
+        Assert.Equal("Q3 results", GetString(caption, "text"));
+        Assert.False(caption.ExtensionData!.ContainsKey("clear"));
+    }
+
     [Fact]
     public void ArmsRecordingOnlyWithoutStreamingDestinations()
     {
