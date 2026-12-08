@@ -30,6 +30,7 @@ public sealed class GraphicsTileNamesTests
     [InlineData("Ana / Interpreter", "Ana / Interpreter")]
     [InlineData("| 1234 | Oslo", "| 1234 | Oslo")]
     [InlineData("Plain Name", "Plain Name")]
+    [InlineData("Ana / ١٢٣٤", "Ana / ١٢٣٤")] // final fix wave M6: a PIN is four ASCII digits, not any Unicode digits
     public void NameOnlyKeepsOnlyTheName(string zoom, string expected) => Assert.Equal(expected, GraphicsTileNames.NameOnly(zoom));
 
     [Fact]
@@ -39,6 +40,18 @@ public sealed class GraphicsTileNamesTests
         Assert.Equal(("J.J. Mc Kenna", "zoom"), (plate.Name, plate.Origin));
         var person = Assert.Single(GraphicsTileNames.People([Person("z", 1, null, "J.J. Mc Kenna | 1383 | Santa Venetia, CA")], None, new Dictionary<string, string>(), _ => ""));
         Assert.Equal("J.J. Mc Kenna", person.Name);
+    }
+
+    /// <summary>Final fix wave M7: the junk flags judge the stripped name, so a long place or an email after the PIN raises nothing.</summary>
+    [Fact]
+    public void JunkFlagsJudgeTheNameOnlyNotThePlaceOrEmail()
+    {
+        const string zoom = "Ana Lee | 1383 | ana.lee@example.com, Llanfairpwllgwyngyllgogerychwyrndrobwllllantysiliogogogoch, Wales";
+        var plate = Assert.Single(GraphicsTileNames.Resolve([Person("z", 1, null, zoom)], None).Plates);
+        Assert.Equal("Ana Lee", plate.Name);
+        Assert.Empty(plate.Flags);
+        var person = Assert.Single(GraphicsTileNames.People([Person("z", 1, null, zoom)], None, new Dictionary<string, string>(), _ => ""));
+        Assert.Empty(person.Flags);
     }
 
     [Fact]

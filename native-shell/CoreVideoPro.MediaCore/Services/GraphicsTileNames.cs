@@ -103,7 +103,7 @@ public static class GraphicsTileNames
         return clean.ToString().Trim();
     }
 
-    private static readonly Regex Pin = new(@"^\d{4}$", RegexOptions.CultureInvariant);
+    private static readonly Regex Pin = new(@"^[0-9]{4}$", RegexOptions.CultureInvariant); // ASCII digits only (\d matches any Unicode digit)
 
     /// <summary>OH guests join Zoom as "Name | PIN | Place"; a plate shows only the name. Splits on '|'; splits on '/' only when a later
     /// segment is exactly a standalone 4-digit PIN (so "AC/DC Fan" and "Ana / Interpreter" stay whole). The first trimmed segment is the

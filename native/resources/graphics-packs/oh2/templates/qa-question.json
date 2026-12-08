@@ -436,7 +436,7 @@
      "animations": {
       "in": {
        "type": "fade",
-       "startMs": 400,
+       "startMs": 800,
        "durationMs": 400,
        "easing": "ease-out"
       },

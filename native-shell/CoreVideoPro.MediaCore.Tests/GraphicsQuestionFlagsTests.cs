@@ -28,6 +28,18 @@ public sealed class GraphicsQuestionFlagsTests
     [InlineData("Austin TX", "flag-us")]
     [InlineData("Austin CA", "flag-ca")]
     [InlineData("Indianapolis IN", "flag-in")]
+    // Final fix wave M1: "D.C." after a comma is the US. M2: with no comma, a state or province name as the last one or two words
+    // is checked before country names.
+    [InlineData("Washington, D.C.", "flag-us")]
+    [InlineData("Washington D.C.", "flag-us")]
+    [InlineData("Atlanta Georgia", "flag-us")]
+    [InlineData("Portland Oregon", "flag-us")]
+    [InlineData("Brooklyn New York", "flag-us")]
+    [InlineData("Santa Fe New Mexico", "flag-us")]
+    [InlineData("Halifax Nova Scotia", "flag-ca")]
+    [InlineData("London Ontario", "flag-ca")]
+    [InlineData("Mexico City Mexico", "flag-mx")]
+    [InlineData("Cape Town South Africa", "")]
     // Codes and names.
     [InlineData("Helsinki FI", "flag-fi")]
     [InlineData("Helsinki, Finland", "flag-fi")]
@@ -89,6 +101,28 @@ public sealed class GraphicsQuestionFlagsTests
         Assert.Equal(flags.Count, flags.Distinct(StringComparer.Ordinal).Count());
         Assert.Equal(GraphicsQuestionFlags.ShippedCodes.Select(GraphicsQuestionFlags.AssetIdFor).OrderBy(id => id, StringComparer.Ordinal),
             flags.OrderBy(id => id, StringComparer.Ordinal));
+    }
+
+    /// <summary>Final fix wave M3: the oh2 flag fades in with the asker and location (from 800 ms), over 400 ms, so it never shows before
+    /// the location it belongs to.</summary>
+    [Fact]
+    public void PackFlagFadesInWithTheLocation()
+    {
+        using var document = JsonDocument.Parse(File.ReadAllText(FindRepoFile(Path.Combine(
+            "native", "resources", "graphics-packs", "oh2", "templates", "qa-question.json"))));
+        JsonElement? Layer(JsonElement layers, string id)
+        {
+            foreach (var layer in layers.EnumerateArray()) {
+                if (layer.GetProperty("id").GetString() == id) return layer;
+                if (layer.TryGetProperty("children", out var children) && Layer(children, id) is { } found) return found;
+            }
+            return null;
+        }
+        var layers = document.RootElement.GetProperty("layers");
+        var flag = Layer(layers, "flag-image")!.Value.GetProperty("animations").GetProperty("in");
+        var location = Layer(layers, "location-text")!.Value.GetProperty("animations").GetProperty("in");
+        Assert.Equal(location.GetProperty("startMs").GetInt32(), flag.GetProperty("startMs").GetInt32());
+        Assert.Equal((800, 400), (flag.GetProperty("startMs").GetInt32(), flag.GetProperty("durationMs").GetInt32()));
     }
 
     private static string FindRepoFile(string relativePath)

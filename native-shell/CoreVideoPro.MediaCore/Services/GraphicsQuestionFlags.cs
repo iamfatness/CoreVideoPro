@@ -13,6 +13,7 @@ namespace CoreVideoPro.MediaCore.Services;
 /// <item>the text after the last comma (the whole location when it has no comma), as a whole, is a US state / DC / Puerto Rico or Canadian
 /// province / territory full name (checked first), else a country name, alpha-3 code or alias;</item>
 /// <item>the last space-separated token of the whole location is a shipped alpha-2 code, else a US state or territory code (<c>Austin TX</c>),
+/// else a US state or Canadian province name as the last two words or the last word (<c>Atlanta Georgia</c>, <c>Halifax Nova Scotia</c>),
 /// else an alpha-3 code or a one-word name or alias (OH2's own rule, e.g. <c>Washington, D.C. USA</c>);</item>
 /// <item>otherwise no flag (<c>""</c>): the template's flag layer collapses.</item>
 /// </list>
@@ -69,6 +70,7 @@ public static class GraphicsQuestionFlags
         ("españa", "es"), ("espana", "es"),
         ("türkiye", "tr"), ("turkiye", "tr"),
         ("viet nam", "vn"),
+        ("d.c.", "us"), // final fix wave M1: "Washington, D.C."
     ];
 
     private static readonly HashSet<string> UsCodes = new([
@@ -148,18 +150,52 @@ public static class GraphicsQuestionFlags
         if (token.Length == 2 && ShippedSet.Contains(token)) return token.ToLowerInvariant();
         // A US state or territory code that is not also a shipped ISO code is the US (ruling 2026-12-08: "Austin TX"); "Austin CA" stays Canada.
         if (token.Length == 2 && UsCodes.Contains(token)) return "us";
+        // A state or province name as the last two words, then the last word, before country names (final fix wave M2: "Atlanta Georgia",
+        // "Halifax Nova Scotia"); longer names (District of Columbia, Prince Edward Island) need the comma form.
+        var words = text.Split([' ', '\t', ','], StringSplitOptions.RemoveEmptyEntries).Select(Trim).Where(w => w.Length > 0).ToArray();
+        if (words.Length >= 3 && RegionByName.TryGetValue(words[^2] + " " + words[^1], out var twoWords)) return twoWords;
+        if (words.Length >= 2 && RegionByName.TryGetValue(token, out var oneWord)) return oneWord;
         return token.Length > 0 && CodeByName.TryGetValue(token, out var tokenCode) ? tokenCode : "";
     }
 
     private static string Trim(string token) => token.Trim().TrimEnd('.').Trim();
 
+    /// <summary>Every key <see cref="GraphicsPlayoutService.QuestionFields(string, string, string, string)"/> writes.</summary>
+    internal static readonly IReadOnlyList<string> QuestionKeys = [.. GraphicsPlayoutService.QuestionFields("", "").Keys];
+
+    /// <summary>The last step for the fields sent for a row on an installed template (Show, Cue, Update, Shot Layouts, thumbnails), after
+    /// they were filtered to the template:
+    /// <list type="number">
+    /// <item>a Q&amp;A question row sends "" for every question key the template declares and the row lacks, so a row saved before the
+    /// upgrade (or a look changed to oh2 over an older question) never airs the template's sample asker, location or flag (final fix wave C1);</item>
+    /// <item>when the template declares a <c>location</c> field and an image field <see cref="FlagField"/>, the flag is recomputed from the
+    /// location actually sent (an EDIT box or a Shot Layout override may have changed it; controller ruling, I3);</item>
+    /// <item><see cref="BlankUndeclaredFlag"/>.</item>
+    /// </list></summary>
+    internal static void FinishSentFields(GraphicsPlaylistRow row, Dictionary<string, JsonElement> fields, NativeGraphicsTemplate installed)
+    {
+        if (installed.Runtime != "declarative") return;
+        var declared = installed.Fields;
+        if (row.Feed == GraphicsPlaylistRow.QuestionFeed)
+            foreach (var key in QuestionKeys)
+                if (!fields.ContainsKey(key) && declared.Any(f => f.Id == key)) fields[key] = JsonSerializer.SerializeToElement("");
+        if (declared.Any(f => f.Id == FlagField && f.Type == "image") && declared.FirstOrDefault(f => f.Id == GraphicsPlayoutService.LocationField) is { } location)
+        {
+            var sent = fields.TryGetValue(location.Id, out var value) ? value : location.Default ?? default;
+            fields[FlagField] = JsonSerializer.SerializeToElement(AssetId(sent.ValueKind == JsonValueKind.String ? sent.GetString() : ""));
+        }
+        BlankUndeclaredFlag(fields, installed);
+    }
+
     /// <summary>The undeclared-flag guard (Review Focus 2): when the outgoing fields for an installed template carry a non-empty
     /// <see cref="FlagField"/> that is not an <c>id</c> in the template definition's <c>assets</c> array, the value is replaced with
-    /// <c>""</c> so the template collapses the layer instead of failing to draw. Only the field id <c>flag</c> is touched; the fields were
-    /// already filtered to the template's declared ones, so a template without a <c>flag</c> field never reaches the definition lookup.</summary>
+    /// <c>""</c> so the template collapses the layer instead of failing to draw. Only an image field with the id <c>flag</c> is touched
+    /// (a Designer string field that happens to be called <c>flag</c> is left alone, M5); the fields were already filtered to the
+    /// template's declared ones, so a template without a <c>flag</c> field never reaches the definition lookup.</summary>
     internal static void BlankUndeclaredFlag(Dictionary<string, JsonElement> fields, NativeGraphicsTemplate installed)
     {
         if (!fields.TryGetValue(FlagField, out var value) || value.ValueKind != JsonValueKind.String || value.GetString() is not { Length: > 0 } id) return;
+        if (!installed.Fields.Any(f => f.Id == FlagField && f.Type == "image")) return;
         if (installed.Definition is { ValueKind: JsonValueKind.Object } definition &&
             definition.TryGetProperty("assets", out var assets) && assets.ValueKind == JsonValueKind.Array &&
             assets.EnumerateArray().Any(asset => asset.ValueKind == JsonValueKind.Object && asset.TryGetProperty("id", out var assetId) &&

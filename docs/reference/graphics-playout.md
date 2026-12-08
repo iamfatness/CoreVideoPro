@@ -2404,8 +2404,14 @@ With the OHG show engine on, the playlist carries two Title rows marked by `Grap
 `"ohg.headline"`; additive, omitted from the document on every other row; one row per feed). `DefaultPlaylistFor(starter, state,
 ohgEnabled)` adds them on the starter's lower third, and `GraphicsPlayoutService.EnsureFeedRowsAsync` adds missing ones (newest
 `compact-solid`, else any lower third) when the OHG view model attaches or the engine first sends data. Question: `name` = the
-question, `title` = "from {asker}"; Headline: `name` = "name · location". Text is clipped to 256 UTF-8 bytes with an ellipsis (the
-compatibility lower third's field limit; Mukana questions run to 279 characters).
+question, `title` = "from {asker}", plus `asker`, `location`, `flag` (a `flag-xx` asset id from `GraphicsQuestionFlags`, `""` for none)
+and `topic`, all six written on every question (OH2 pack Plan 2; absent values `""`); Headline: `name` = "name · location". Text is
+clipped to 256 UTF-8 bytes with an ellipsis (the compatibility lower third's field limit; Mukana questions run to 279 characters).
+A new Q&A row starts with every question key `""`. When fields are sent for a row (Show, Cue, Update, Shot Layouts, row thumbnails;
+`GraphicsQuestionFlags.FinishSentFields`): a Q&A row sends `""` for any question key the template declares and the row lacks, so a
+template's sample asker, location or flag never airs; the flag is recomputed from the location actually sent when the template
+declares `location` and an image `flag` (an EDIT box or a layout override of the location); and a non-empty image `flag` the template
+does not declare as an asset is sent as `""`. A Designer save to a Q&A row keeps the row's current question in all six keys.
 
 To receive Mukana questions, open Studio graphics, add a **Q&A question** row if needed, then select **Connect Mukana…** on its DATA card. Paste the event link and select **Connect**. The connection starts immediately and is remembered on this computer. In **Question approval**, select **Approve**, then **Show**. For a question already on Program, approve the next one and select **Update**. **Disconnect** returns a standalone row to its saved local queue. The OHG show engine is optional. Any page link on `mukana.pxclabs.com` (the root or `full.html`) maps to the REST question feed `hoka.pxclabs.com/phpsdk/php-panel-rest.php?event=<event>&req=question`. That server answers only inside its own UTC window (12:00–19:00 UTC as of 2026-12-07; owner ruling: widen it on the server for nightly shows, the app keeps the sign-in-free feed); outside it the row reads "Mukana feed closed: <Mukana's reason>", never a bare idle.
 
@@ -2491,7 +2497,8 @@ question queue saved on the row in the show file** and the operator types or pas
   - or Program showing its text, seen in a snapshot (`ObserveQuestionAir`), which covers a Take of its cue and a tie entry.
   `currentId` is the pointer ("loaded"). An answered question leaves the waiting list and stays in the show file, so a reload never brings
   it back; a loaded, unaired one is still there after a reload. There is no answered-history UI.
-- **Text on the row** is written as the OHG path writes it (`QuestionFields`: `name` = the question, `title` = "from {asker}"); the
+- **Text on the row** is written as the OHG path writes it (`QuestionFields`: `name` = the question, `title` = "from {asker}", `asker`,
+  and `""` for `location`, `flag` and `topic`, so a local question clears a Mukana question's location); the
   queue's limits keep both under that clip, so it never cuts a local question. The OHG path and its clip are unchanged.
 - **The DATA card** (`GraphicsRailData.Questions.cs`, words and rules in `GraphicsRailQuestions`): the line for the row ("On the row: …"),
   **Next**, and an expander headed "Questions · N waiting" with the waiting list (↑ / ↓ / ✕, automation names "Move up: …",

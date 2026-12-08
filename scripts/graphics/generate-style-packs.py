@@ -1283,10 +1283,11 @@ def oh2():
             animate(text('location-text', 24, 97, 464, 36, fld('location'), B, 30, 400, tok('onPrimary'), align='right',
                          opacity=0.7, textTransform='uppercase', collapseWhenEmpty=True),
                     motion('fade', 800, 500, 'ease-out'), motion('fade', 0, 250, 'ease-in')),
-            # OH2 changeFlag: the flag fades in over 400 ms after a 400 ms delay.
+            # OH2 changeFlag fades the flag over 400 ms. It starts at 800 ms with the asker and location, so the flag never shows
+            # before the location it belongs to.
             animate(node('image', 'flag-image', 496, 97, 54, 27, asset=fld('flag'), fit='contain', align='left',
                          verticalAlign='center', collapseWhenEmpty=True, missing='hide'),
-                    motion('fade', 400, 400, 'ease-out'), motion('fade', 0, 250, 'ease-in')),
+                    motion('fade', 800, 400, 'ease-out'), motion('fade', 0, 250, 'ease-in')),
             # #divider2 moves in from Y -400 over 800 ms in OH2 (question.html:205). Here it is not moved: it rides the panel's
             # reveal, which clips it as the panel opens (a deliberate simplification, see docs/reference/graphics-packs.md).
             rect('divider', 1846, 33, 11, 185, tok('accent'), cornerRadius=5.5),

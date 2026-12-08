@@ -209,9 +209,13 @@ a horizontal flow advances by declared, not measured, widths. **Flags:** `oh2` i
 (`graphics-assets-limit`). The declarations are `optional` and the flag layer is `missing: "hide"`, so a lost file hides one flag
 instead of failing the pack (a pack with any problem installs nothing); `GraphicsStylePacks.Oh2QuestionDeclaresEveryShippedFlag`
 fails if any declared PNG does not load, and the shell test `GraphicsQuestionFlagsTests.PackFlagsMatchTheShellTable` keeps the
-declared ids equal to the shell's table. `scripts/graphics/fetch-oh2-flags.py` refetches them; `oh2-flags.json` maps code to hash. The panel opens from the bottom up (a `reveal`, direction `down`, 800 ms
+declared ids equal to the shell's table. `scripts/graphics/fetch-oh2-flags.py` refetches them; `oh2-flags.json` maps code to hash.
+A Designer copy of the oh2 look carries the flag declarations but not the PNGs, so its flags hide (the layer is `missing: "hide"`);
+the shell sends `""` for a flag id a template does not declare at all.
+
+**Motion:** the panel opens from the bottom up (a `reveal`, direction `down`, 800 ms
 ease-in-out) while the bar slides up on its top edge, opaque (a `slide`, not a `rise`, which would fade it); the question rises 40 px
-(200-800 ms, quint-out), the asker fades in at 800 ms; the out reverses the in (texts fade 0-250 ms, then the panel closes downward
+(200-800 ms, quint-out), the asker and location fade in at 800 ms and the flag with them (800 ms, over 400 ms); the out reverses the in (texts fade 0-250 ms, then the panel closes downward
 and the bar rides back down, 150-850 ms). The asker, question and pill sit in one group with the panel's geometry that carries the
 panel's reveal, so their own fade and rise are clipped by the opening and closing panel: no text ever draws over the bar or outside
 the panel (`GraphicsStylePacks.Oh2QuestionTextNeverShowsOutsideTheOpeningPanel` samples the motion every 5 ms).

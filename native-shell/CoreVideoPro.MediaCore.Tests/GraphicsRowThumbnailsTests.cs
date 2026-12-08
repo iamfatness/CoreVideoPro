@@ -804,7 +804,9 @@ public sealed class GraphicsRowThumbnailsTests : IDisposable
         var definition = JsonSerializer.SerializeToElement(new {
             templateId = "design-flag", templateVersion = 1,
             assets = new object[] { new { id = "flag-no", sha256 = new string('0', 64), file = "flags/no.png" } } });
-        _state = _state with { Templates = [.. _state.Templates, Template("design-flag", "declarative", "name", "flag", "logo") with { Definition = definition }] };
+        var template = Template("design-flag", "declarative", "name", "flag", "logo");
+        _state = _state with { Templates = [.. _state.Templates, template with { Definition = definition,
+            Fields = template.Fields.Select(f => f.Id is "flag" or "logo" ? f with { Type = "image" } : f).ToArray() }] };
         GraphicsPlaylistRow Row(string flag) => new() { Id = "qa", Kind = GraphicsPlaylistRow.Title, Name = "Q&A", TemplateId = "design-flag", TemplateVersion = 1,
             Fields = new Dictionary<string, JsonElement> { ["name"] = JsonSerializer.SerializeToElement("Q"), ["flag"] = JsonSerializer.SerializeToElement(flag),
                 ["logo"] = JsonSerializer.SerializeToElement("logo-undeclared") } };

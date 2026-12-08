@@ -154,7 +154,7 @@ public sealed class GraphicsRowThumbnails : IDisposable
         if (state.Templates.FirstOrDefault(t => t.TemplateId == templateId && t.TemplateVersion == version) is not { } installed) return null;
         var declarative = installed.Runtime == "declarative";
         var values = GraphicsLayoutResolver.CueFields(row, representative, declarative, declarative ? installed.Fields : [], document.SourceColumns);
-        GraphicsQuestionFlags.BlankUndeclaredFlag(values, installed); // the same flag value Show sends (an undeclared flag-xx id is "")
+        GraphicsQuestionFlags.FinishSentFields(row, values, installed); // the same question keys and flag Show sends
         var body = new Dictionary<string, object?> {
             ["subjectId"] = person is null ? SubjectFor(row.Id) : SubjectForPerson(row.Id, person.SourceId), ["templateId"] = templateId, ["templateVersion"] = version,
             // Sorted, so the same values always make the same body and an unchanged row is never re-asked.
