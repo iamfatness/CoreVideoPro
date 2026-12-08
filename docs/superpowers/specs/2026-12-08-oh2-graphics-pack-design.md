@@ -21,10 +21,8 @@ poll results from Mukana), and a viewer who knows the SPX version recognises the
 ## 2. Goals, non-goals, anti-goals
 
 **Goals**
-- A built-in pack `oh2` ("Office Hours") whose templates reproduce the OH2 look: headline bar, Q&A question lower
-  third, tile name plates (full + compact), and a poll-results graphic in the same style.
-- The headline-to-question behaviour: the slim bar is on air; approving a question grows it into the question lower
-  third; taking the question out returns to the headline.
+- A built-in pack `oh2` ("Office Hours") whose templates reproduce the OH2 look: Q&A question lower third (with its
+  slim topic bar on top), tile name plates (full + compact), and a poll-results graphic in the same style.
 - Asker location with a country flag on the question, flags bundled in the pack (no network at air time).
 - Poll results fed from Mukana, approved by the operator like questions.
 
@@ -32,6 +30,7 @@ poll results from Mukana), and a viewer who knows the SPX version recognises the
 - SPX API compatibility (`invokeTemplateFunction`), running the SPX HTML files, CasparCG output.
 - Pixel-identical rendering. "Recognisably the same show" is the bar; the CSS is redrawn as pack templates.
 - The A1-D2 presets as a new layout system. CVP's Tiles wall + Tile names already place plates per tile.
+- The standalone headline bar and the headline-to-question handover (owner, 2026-12-08: not used on these shows).
 - Mac goldens in this branch (they are generated on the owner's Mac after merge, as for every pack).
 
 **Anti-goals** (fails even if it technically works)
@@ -97,19 +96,15 @@ poll results from Mukana), and a viewer who knows the SPX version recognises the
 
 ### 6.1 Pack `oh2` (data only; no owner of conflict)
 `native/resources/graphics-packs/oh2/`, genre `studio`, name "Office Hours". Templates:
-`oh2-headline` (topic, or name + location), `oh2-qa-question`, `oh2-tile-name`, `oh2-tile-name-compact`,
-`oh2-lower-third` (the slim bar as a name + location lower third), `oh2-poll-results`; plus any templates the other
+`oh2-qa-question`, `oh2-tile-name`, `oh2-tile-name-compact`, `oh2-poll-results`; plus any templates the other
 packs' shared set requires to keep catalog / Builder tests uniform (builder checks; see 8). Fonts Barlow 400/700 and
 Barlow Condensed as needed, reusing the already-pinned files. Parity fixtures + Windows reference rows per template.
 Flags as PNG assets (see 6.3).
 
-### 6.2 Headline to question
-Because templates have no states, the behaviour is two templates that share geometry: `oh2-qa-question` contains a
-slim bar drawn at exactly the `oh2-headline` bar's position and size, and its in-motion animates only the panel and
-the bar's upward move. Taking the question to the slot the headline occupies replaces it without a visible jump; taking
-it out (back to headline) plays the reverse. The builder confirms how the Q&A row and a headline row hand over on one
-Program slot today (`GraphicsSlots`, Operate question flow) and makes the replace seamless with the least shell change.
-The question **must not auto-air** (unchanged approval flow).
+### 6.2 Question in and out
+No standalone headline (owner, 2026-12-08). `oh2-qa-question` airs whole: in-motion is OH2's question entrance (the
+panel crop-reveals from the bottom with the slim topic bar riding on top, question text rises in, age/votes fade in
+after 800 ms); out reverses it. Operator approval is unchanged; the question **must not auto-air**.
 
 ### 6.3 Question fields: location, flag, votes, age (needs `walla-9d` ping first)
 Extend the question path with optional fields beyond name/title: `topic` (Mukana `tag`; the slim bar shows it while a
@@ -155,15 +150,9 @@ check the full plate still appears where SS_names would show a name; if it does 
 right with the name alone. Coordinate with `walla-9d` before editing shell code. The OH show engine's `identity.ts`
 already splits these names; reuse its rule.
 
-### 6.6 Headline returns after a question (builder's call, owner did not answer; correct me)
-Today Headline and Q&A rows share the `lower-third` slot and replacing never restores what it pushed out. To match
-OH2, hiding a question that replaced a headline restores that headline (a small core slot change: remember the
-replaced occupant and restore it on Hide, like suspension does). If the owner prefers no core change, drop this and the
-operator presses the headline's Show again.
-
 ## 7. Order
-1. Pack `oh2` with headline, lower third, tile name pair, question (name/title only), palettes, fonts, fixtures. Ships alone.
-2. Headline-to-question handover (6.2, 6.6), the extra question fields + flags (6.3) and name-only tile plates (6.5),
+1. Pack `oh2` with the tile name pair and the question (name/title/topic only, 6.2), palettes, fonts, fixtures. Ships alone.
+2. The extra question fields + flags (6.3) and name-only tile plates (6.5),
    after the `walla-9d` ping.
 3. Poll: CVP poll source + `oh2-poll-results` against `sample.json`; then the MukanaAPI endpoint once the Firebase
    path is known.
@@ -176,7 +165,6 @@ Each step is its own PR, proven with a live run and screenshots against the OH2 
 - Whether `oh2` must also ship the shared set (segment-opener, question-sidebar, bulletin-sidebar) for catalog/test
   uniformity; if so, style them OH2.
 - Flag source and size, as long as it is licence-clean, offline and within the asset cap.
-- The mechanism for the seamless handover in 6.2, with the least shell change.
 - Field names in 6.3, coordinated with `walla-9d`.
 
 ## 9. Owner answers and open items (2026-12-08)
@@ -185,4 +173,4 @@ Each step is its own PR, proven with a live run and screenshots against the OH2 
 - Poll data: Mukana/Firebase polls. **Open: the Firebase path of polls** (blocks only the MukanaAPI endpoint).
 - Asker location: in Mukana's record, unparsed (6.3).
 - Tile plates: name only (6.5).
-- Headline return: unanswered; builder's call in 6.6.
+- Headline: not used; no headline template or handover.
