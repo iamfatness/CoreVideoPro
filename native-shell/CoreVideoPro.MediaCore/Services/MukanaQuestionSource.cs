@@ -41,9 +41,17 @@ public sealed class MukanaQuestionSource : IDisposable
     public string EventName => Endpoint is { } endpoint && !IsApi ? HttpUtility.ParseQueryString(endpoint.Query)["event"] ?? "" : "";
     /// <summary>What the rail button names: the event for the legacy feed, "MukanaAPI host:port" for a server.</summary>
     public string Label => Endpoint is not { } endpoint ? "" : IsApi ? "MukanaAPI " + endpoint.Authority : EventName;
-    /// <summary>The hands on the active question while a MukanaAPI WebSocket is live; null when unknown (legacy feed, polling,
-    /// reconnecting or disconnected). No hands graphic consumes it yet.</summary>
+    /// <summary>The last hands seen on the active question (live socket or REST read). Kept after a socket ends (see
+    /// <see cref="HandsLive"/>); null for the legacy feed and until the first read, and cleared by a new endpoint or stop.</summary>
     public MukanaHands? Hands { get; private set; }
+    /// <summary>True while <see cref="Hands"/> came from a live socket or the latest successful REST read; false after a socket
+    /// ends or a REST read fails, until new data arrives.</summary>
+    public bool HandsLive { get; private set; }
+    /// <summary>True when <see cref="Hands"/> includes raised-only hands (live socket); false for the REST read in polling mode.</summary>
+    public bool HandsIncludeRaised { get; private set; }
+    /// <summary>The logged-in panelists from the server; empty until known.</summary>
+    public IReadOnlyList<MukanaPanelist> Panelists { get; private set; } = [];
+    private static readonly TimeSpan PanelistRefresh = TimeSpan.FromSeconds(30);
 
     /// <summary>Classifies a pasted link: a Mukana page or PHP feed link becomes the legacy feed URL, anything else on
     /// http/https/ws/wss becomes a MukanaAPI server address.</summary>
@@ -161,6 +169,9 @@ public sealed class MukanaQuestionSource : IDisposable
         if (Endpoint != endpoint) _offer(null);
         Endpoint = endpoint;
         Hands = null;
+        HandsLive = false;
+        HandsIncludeRaised = false;
+        Panelists = [];
         var api = endpoint is not null && MukanaApi.IsApiServer(endpoint);
         SetStatus(endpoint is null ? "" : api ? MukanaApi.ConnectingStatus : "Connecting to Mukana…");
         _changed();
@@ -205,6 +216,7 @@ public sealed class MukanaQuestionSource : IDisposable
         var token = session.Token;
         var plan = new MukanaApiFallback(_timings);
         string? lastId = null;
+        var panelistsDue = DateTimeOffset.MinValue;
         try
         {
             while (!token.IsCancellationRequested)
@@ -214,7 +226,7 @@ public sealed class MukanaQuestionSource : IDisposable
                     var probing = plan.Mode == MukanaApiMode.Polling;
                     var (opened, uptime) = await RunSocketAsync(server, token);
                     token.ThrowIfCancellationRequested();
-                    if (Hands is not null) { Hands = null; _changed(); }
+                    if (HandsLive) { HandsLive = false; _changed(); }
                     if (probing && !opened) { plan.ProbeFailed(DateTimeOffset.UtcNow); continue; }
                     var wait = plan.SocketEnded(opened, uptime, DateTimeOffset.UtcNow);
                     if (plan.Mode == MukanaApiMode.Live)
@@ -234,6 +246,9 @@ public sealed class MukanaQuestionSource : IDisposable
                     if (reply.HasData) { lastId = reply.QuestionId; _offer(reply.Question); }
                     plan.PollSucceeded();
                     SetStatus(MukanaApi.PollingStatus);
+                    var refreshPanelists = panelistsDue <= DateTimeOffset.UtcNow;
+                    if (refreshPanelists) panelistsDue = DateTimeOffset.UtcNow + PanelistRefresh;
+                    await ReadRestAsync(server, refreshPanelists, token);
                 }
                 catch (Exception ex) when (!token.IsCancellationRequested && ex is HttpRequestException or JsonException or OperationCanceledException)
                 {
@@ -246,6 +261,45 @@ public sealed class MukanaQuestionSource : IDisposable
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         finally { End(session); }
     }
+
+    /// <summary>Polling mode: read the queued hands (and, when due, the panelist list) over REST. A failed read marks the hands
+    /// not live and keeps the last data; it never fails the poll loop.</summary>
+    private async Task ReadRestAsync(Uri server, bool panelists, CancellationToken token)
+    {
+        try
+        {
+            var hands = MukanaApi.ParseRestHands(await Client.GetStringAsync(new Uri(server, "api/active-hands"), token));
+            if (hands is null) SetHands(Hands, live: false, includeRaised: false);
+            else SetHands(hands, live: true, includeRaised: false);
+        }
+        catch (Exception ex) when (!token.IsCancellationRequested && ex is HttpRequestException or OperationCanceledException)
+        { SetHands(Hands, live: false, includeRaised: false); }
+        if (!panelists) return;
+        try
+        {
+            if (MukanaApi.ParsePanelists(await Client.GetStringAsync(new Uri(server, "api/panelist"), token)) is { } list) SetPanelists(list);
+        }
+        catch (Exception ex) when (!token.IsCancellationRequested && ex is HttpRequestException or OperationCanceledException) { }
+    }
+
+    private void SetHands(MukanaHands? hands, bool live, bool includeRaised)
+    {
+        var same = SameHands(Hands, hands) && HandsLive == live && HandsIncludeRaised == includeRaised;
+        Hands = hands;
+        HandsLive = live;
+        HandsIncludeRaised = includeRaised;
+        if (!same) _changed();
+    }
+
+    private void SetPanelists(IReadOnlyList<MukanaPanelist> list)
+    {
+        if (Panelists.SequenceEqual(list)) return;
+        Panelists = list;
+        _changed();
+    }
+
+    private static bool SameHands(MukanaHands? a, MukanaHands? b) =>
+        a is null || b is null ? a is null && b is null : a.QuestionId == b.QuestionId && a.Panelists.SequenceEqual(b.Panelists);
 
     /// <summary>One WebSocket session: connect, opt in, then apply messages until it closes. Returns whether it opened and for how long.</summary>
     private async Task<(bool Opened, TimeSpan Uptime)> RunSocketAsync(Uri server, CancellationToken token)
@@ -262,11 +316,14 @@ public sealed class MukanaQuestionSource : IDisposable
             { return (false, TimeSpan.Zero); }
         }
         var opened = Stopwatch.StartNew();
+        using var refreshStop = CancellationTokenSource.CreateLinkedTokenSource(token);
         try
         {
             foreach (var message in MukanaApi.OpeningMessages)
                 await socket.SendAsync(Encoding.UTF8.GetBytes(message), WebSocketMessageType.Text, true, token);
             SetStatus(MukanaApi.LiveStatus);
+            // The panelist list changes without a broadcast: ask again every 30 s for as long as the socket lives.
+            _ = RefreshPanelistsAsync(socket, refreshStop.Token);
             var buffer = new byte[16 * 1024];
             using var assembled = new MemoryStream();
             while (true)
@@ -283,7 +340,19 @@ public sealed class MukanaQuestionSource : IDisposable
             }
         }
         catch (Exception ex) when (!token.IsCancellationRequested && ex is WebSocketException or InvalidDataException or IOException or OperationCanceledException) { }
+        finally { refreshStop.Cancel(); }
         return (true, opened.Elapsed);
+    }
+
+    private static async Task RefreshPanelistsAsync(ClientWebSocket socket, CancellationToken stop)
+    {
+        try
+        {
+            using var timer = new PeriodicTimer(PanelistRefresh);
+            while (await timer.WaitForNextTickAsync(stop))
+                await socket.SendAsync(Encoding.UTF8.GetBytes(MukanaApi.PanelistRequest), WebSocketMessageType.Text, true, stop);
+        }
+        catch (Exception ex) when (ex is OperationCanceledException or WebSocketException or ObjectDisposedException or InvalidOperationException) { }
     }
 
     private void Apply(MukanaApiMessage message)
@@ -295,9 +364,11 @@ public sealed class MukanaQuestionSource : IDisposable
                 SetStatus(MukanaApi.LiveStatus);
                 break;
             case MukanaApiMessageKind.Hands:
-                Hands = message.Hands;
                 SetStatus(MukanaApi.LiveStatus);
-                _changed();
+                SetHands(message.Hands, live: true, includeRaised: true);
+                break;
+            case MukanaApiMessageKind.Panelists:
+                SetPanelists(message.Panelists ?? []);
                 break;
             case MukanaApiMessageKind.Error:
                 var error = message.Error ?? "";

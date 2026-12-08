@@ -105,6 +105,51 @@ public sealed class MukanaApiLoopbackTests
         finally { folder.Delete(true); }
     }
 
+    [Fact]
+    public async Task LiveSocketRequestsPanelistsOnConnect()
+    {
+        using var server = new Fixture(acceptSockets: true);
+        using var source = new MukanaQuestionSource(_ => { }, () => { }, Fast);
+        source.Open(server.Root.AbsoluteUri);
+        var socket = await server.Socket.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        await Until(() => server.Received.Any(m => m.Contains("\"endpoint\":\"panelist\"")));
+        await Send(socket, """{"type":"response","endpoint":"panelist","data":{"panelists":[{"displayName":"Ann","pin":7,"loc":"Leeds","online":true}]}}""");
+        await Until(() => source.Panelists.Count == 1);
+        Assert.Equal(new MukanaPanelist(7, "Ann", "Leeds", true), source.Panelists[0]);
+    }
+
+    [Fact]
+    public async Task SocketEndKeepsTheLastHands()
+    {
+        using var server = new Fixture(acceptSockets: true);
+        using var source = new MukanaQuestionSource(_ => { }, () => { }, Fast);
+        source.Open(server.Root.AbsoluteUri);
+        var socket = await server.Socket.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        await Send(socket, """{"type":"broadcast","event":"hands-state-all","data":{"questionId":"q1","panelists":[{"PanelName":"Bob","PanelPIN":5,"PanelLoc":"","Status":"q"}]}}""");
+        await Until(() => source.Hands?.Panelists.Count == 1);
+        Assert.True(source.HandsLive);
+        Assert.True(source.HandsIncludeRaised);
+
+        await socket.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, "bye", CancellationToken.None);
+        await Until(() => !source.HandsLive);
+        Assert.Single(source.Hands!.Panelists);
+        Assert.Equal("Bob", source.Hands.Panelists[0].Name);
+    }
+
+    [Fact]
+    public async Task PollingReadsQueuedHandsFromRest()
+    {
+        using var server = new Fixture(acceptSockets: false);
+        server.ActiveHands = """{"status":"success","data":{"questionId":"q1","timestamp":"t","panelists":[{"PanelName":"Cy","PanelPIN":9,"PanelLoc":"","Status":"q"}]}}""";
+        server.PanelistBody = """{"status":"success","data":{"panelists":[{"displayName":"Cy","pin":9,"loc":"Hull","online":true}]}}""";
+        using var source = new MukanaQuestionSource(_ => { }, () => { }, Fast);
+        source.Open("ws://127.0.0.1:" + server.Root.Port);
+        await Until(() => source.Hands?.Panelists.Count == 1 && source.Panelists.Count == 1);
+        Assert.True(source.HandsLive);
+        Assert.False(source.HandsIncludeRaised);
+        Assert.Equal(9, source.Hands!.Panelists[0].Pin);
+    }
+
     private static async Task Send(WebSocket socket, string json) =>
         await socket.SendAsync(Encoding.UTF8.GetBytes(json), WebSocketMessageType.Text, true, CancellationToken.None);
 
@@ -137,6 +182,8 @@ public sealed class MukanaApiLoopbackTests
         public ConcurrentQueue<string> Received { get; } = new();
         public List<string> PollQueries { get; } = [];
         public int SocketAttempts;
+        public string ActiveHands { get; set; } = """{"status":"success","data":{"panelists":[]}}""";
+        public string PanelistBody { get; set; } = """{"status":"success","data":{"panelists":[]}}""";
         public Func<HttpListenerRequest, string> Poll { get; set; } = _ => """{"status":"success","changed":false}""";
 
         public Fixture(bool acceptSockets)
@@ -185,6 +232,14 @@ public sealed class MukanaApiLoopbackTests
                     lock (PollQueries) PollQueries.Add(context.Request.Url.Query);
                     var body = Encoding.UTF8.GetBytes(Poll(context.Request));
                     await Task.Delay(50);
+                    context.Response.ContentType = "application/json";
+                    await context.Response.OutputStream.WriteAsync(body);
+                    context.Response.Close();
+                    return;
+                }
+                if (context.Request.Url.AbsolutePath is "/api/active-hands" or "/api/panelist")
+                {
+                    var body = Encoding.UTF8.GetBytes(context.Request.Url.AbsolutePath == "/api/panelist" ? PanelistBody : ActiveHands);
                     context.Response.ContentType = "application/json";
                     await context.Response.OutputStream.WriteAsync(body);
                     context.Response.Close();

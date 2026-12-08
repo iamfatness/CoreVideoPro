@@ -203,4 +203,57 @@ public class MukanaApiProtocolTests
     {
         Assert.ThrowsAny<JsonException>(() => MukanaApi.ParsePoll(body));
     }
+
+    [Fact]
+    public void ParsePanelistsReadsPinNameLocationOnline()
+    {
+        var list = MukanaApi.ParsePanelists("""{"status":"success","data":{"panelists":[{"id":"x","displayName":"Adrian Watkins","host":true,"loc":"Wellington, NZ","online":true,"pin":1237,"ts_off":1}]}}""");
+        Assert.Equal([new MukanaPanelist(1237, "Adrian Watkins", "Wellington, NZ", true)], list);
+    }
+
+    [Fact]
+    public void ParsePanelistsSkipsRowsWithoutPin()
+    {
+        var list = MukanaApi.ParsePanelists("""{"status":"success","data":{"panelists":[{"id":"x","displayName":"No Pin","online":true},{"id":"y","displayName":"Has Pin","pin":"42","loc":"Leeds","online":false}]}}""");
+        Assert.Equal([new MukanaPanelist(42, "Has Pin", "Leeds", false)], list);
+    }
+
+    [Theory]
+    [InlineData("not json")]
+    [InlineData("""{"status":"error","error":"x"}""")]
+    [InlineData("""{"status":"success","data":{}}""")]
+    public void ParsePanelistsGarbageIsNull(string body) => Assert.Null(MukanaApi.ParsePanelists(body));
+
+    [Fact]
+    public void ParseRestHandsReadsActiveHandsBody()
+    {
+        var hands = MukanaApi.ParseRestHands("""{"status":"success","data":{"questionId":"q1","timestamp":"t","panelists":[{"PanelName":"Ann","PanelPIN":11,"PanelLoc":"","Status":"a"},{"PanelName":"Bob","PanelPIN":22,"PanelLoc":"","Status":"q"}]}}""");
+        Assert.NotNull(hands);
+        Assert.Equal("q1", hands!.QuestionId);
+        Assert.Equal([MukanaHandStatus.Active, MukanaHandStatus.Queued], hands.Panelists.Select(h => h.Status));
+        Assert.Equal([11, 22], hands.Panelists.Select(h => h.Pin!.Value));
+    }
+
+    [Fact]
+    public void ParseRestHandsGarbageIsNull()
+    {
+        Assert.Null(MukanaApi.ParseRestHands("nope"));
+        Assert.Null(MukanaApi.ParseRestHands("""{"status":"error"}"""));
+    }
+
+    [Fact]
+    public void WsPanelistResponseIsPanelistsMessage()
+    {
+        var message = MukanaApi.ParseMessage("""{"type":"response","endpoint":"panelist","data":{"panelists":[{"displayName":"Ann","pin":7,"loc":"X","online":true}]}}""");
+        Assert.Equal(MukanaApiMessageKind.Panelists, message.Kind);
+        Assert.Equal([new MukanaPanelist(7, "Ann", "X", true)], message.Panelists);
+    }
+
+    [Fact]
+    public void WsPanelistResponseAcceptsTheServersNestedEnvelope()
+    {
+        var message = MukanaApi.ParseMessage("""{"type":"response","endpoint":"panelist","data":{"status":"success","data":{"panelists":[{"displayName":"Ann","pin":7,"online":true}]}}}""");
+        Assert.Equal(MukanaApiMessageKind.Panelists, message.Kind);
+        Assert.Single(message.Panelists!);
+    }
 }
