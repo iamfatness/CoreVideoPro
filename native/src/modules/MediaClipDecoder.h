@@ -95,6 +95,7 @@ class MediaClipDecoder final : public IMediaDecoder, public IMediaVideoPrefetch 
   [[nodiscard]] bool mediaEnded() const override;
   [[nodiscard]] bool mediaHasVideo() const override;
   [[nodiscard]] bool mediaAudioEnded() const override;
+  void primeMediaAudio(const MediaDecodeRequest& request) override;
   // Test-only observation, never read by production code.
   [[nodiscard]] int videoReadersOpenedForTest() const;
 
