@@ -3971,7 +3971,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
         LaunchLog.WriteVerbose($"scene-selection phase=begin scene={value} gallery={PreviewScene.DynamicGallery is not null} participants={RoomVideoParticipants.Count}");
         _workspacePreviewScene = null;
         _lastValidPreviewSceneId = value;
-        RefreshMukanaHandsPanel();
+        RefreshMukanaHandsPanel(clearMessage: true);
         MagicScene.NotifyPreviewSceneChanged();
         // S2b: cueing a different scene abandons any uncommitted edits to the
         // live scene (the draft belongs to the previously cued scene).
@@ -13602,7 +13602,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
             OnPropertyChanged(nameof(GalleryGlowPickerColor));
             OnPropertyChanged(nameof(GalleryGlowSwatch));
             OnPropertyChanged(nameof(GalleryMembershipMode));
-            RefreshMukanaHandsPanel();
+            RefreshMukanaHandsPanel(clearMessage: true);
             OnPropertyChanged(nameof(GalleryMembershipSummary));
             OnPropertyChanged(nameof(GalleryMemberChoices));
             OnPropertyChanged(nameof(GalleryMaxTiles));

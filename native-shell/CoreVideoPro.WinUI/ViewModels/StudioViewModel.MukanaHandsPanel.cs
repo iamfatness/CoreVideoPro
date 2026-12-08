@@ -39,8 +39,9 @@ public sealed partial class StudioViewModel
         TilesMemberChoicePolicy.Build(RoomParticipantsForInputs, TilesLocalVideoSources());
 
     /// <summary>Rebuilds the rows and header. Safe to call from any hook; rows are replaced, never mutated in place.</summary>
-    internal void RefreshMukanaHandsPanel()
+    internal void RefreshMukanaHandsPanel(bool clearMessage = false)
     {
+        if (clearMessage) MukanaHandsMessage = "";
         RunOnUiThread(() =>
         {
             try
@@ -50,7 +51,8 @@ public sealed partial class StudioViewModel
                 {
                     var choices = MukanaLinkChoices();
                     var matches = MukanaHandRows;
-                    _mukanaWallCount = MukanaHandsMatcher.Members(matches).Count;
+                    _mukanaWallCount = PreviewScene.DynamicGallery is { } wall
+                        ? ViewModels.MukanaHandsHeader.WallCount(wall, matches, TilesIdentityRoster(), CurrentTilesMeetingId()) : 0;
                     foreach (var match in matches)
                     {
                         var name = match.SourceId is null ? null : choices.FirstOrDefault(c => c.Id == match.SourceId)?.Name;

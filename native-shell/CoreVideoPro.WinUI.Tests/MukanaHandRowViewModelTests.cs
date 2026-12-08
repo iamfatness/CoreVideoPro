@@ -83,4 +83,24 @@ public sealed class MukanaHandsHeaderTests
     [Fact]
     public void CountsWhenHealthy() =>
         Assert.Equal("4 hands · 3 on the wall", MukanaHandsHeader.Text(false, true, "ok", true, true, 4, 3));
+
+    private static IReadOnlyList<MukanaHandMatch> Matches(int count) =>
+        Enumerable.Range(1, count).Select(i => new MukanaHandMatch(new MukanaHand("P" + i, i, "", MukanaHandStatus.Raised), MukanaMatchKind.Linked, "zoom:" + i)).ToList();
+
+    [Fact]
+    public void WallCountAppliesMaxTilesCap()
+    {
+        var settings = new CoreVideoPro.WinUI.Models.DynamicGallerySettings { MembershipMode = "mukana-hands", MaxTiles = 9 };
+        var matches = Matches(12);
+        var wall = MukanaHandsHeader.WallCount(settings, matches, [], null);
+        Assert.Equal("12 hands · 9 on the wall", MukanaHandsHeader.Text(false, true, "ok", true, true, matches.Count, wall));
+    }
+
+    [Fact]
+    public void WallCountAppliesExcludedSources()
+    {
+        var settings = new CoreVideoPro.WinUI.Models.DynamicGallerySettings { MembershipMode = "mukana-hands", MaxTiles = 9, ExcludedSourceIds = ["capture:1", "capture:2"] };
+        var matches = Enumerable.Range(1, 5).Select(i => new MukanaHandMatch(new MukanaHand("P" + i, i, "", MukanaHandStatus.Raised), MukanaMatchKind.Linked, "capture:" + i)).ToList();
+        Assert.Equal(3, MukanaHandsHeader.WallCount(settings, matches, [], null));
+    }
 }

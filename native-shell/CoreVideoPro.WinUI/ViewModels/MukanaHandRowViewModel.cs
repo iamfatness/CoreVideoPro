@@ -46,6 +46,12 @@ public sealed class MukanaHandRowViewModel
 /// <summary>The Hands panel header, by precedence. Pure so the order is testable.</summary>
 public static class MukanaHandsHeader
 {
+    /// <summary>How many hands the wall really seats: the same resolve the wall uses (exclusions through the roster, MaxTiles cap),
+    /// without touching freeze or any other state.</summary>
+    public static int WallCount(Models.DynamicGallerySettings settings, IReadOnlyList<MukanaHandMatch> matches,
+        IReadOnlyList<TilesIdentityPolicy.Person> roster, string? meetingId) =>
+        TilesMembershipPolicy.Resolve(settings, [], null, roster, meetingId, MukanaHandsMatcher.Members(matches)).Count;
+
     public static string Text(bool frozenOnProgram, bool hasEndpoint, string status, bool handsLive, bool includeRaised, int handCount, int wallCount)
     {
         if (frozenOnProgram) return "Frozen while on Program";
