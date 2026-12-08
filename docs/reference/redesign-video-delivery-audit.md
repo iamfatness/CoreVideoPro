@@ -359,6 +359,16 @@ shared handle, and a private latest GPU texture shared by aliases. The worker
 releases the producer key before presentation. UI and managed workers configure
 leases and read bounded observations; neither drives steady-state GPU delivery.
 Retirement queues resource release to the native owner without a UI join.
+The retirement queue is an intrusive list through the leases themselves
+(hardening related to #1381). `cv_monitor_release` is a C ABI call from C#, so
+queuing must never allocate, throw or overflow. The former fixed 64-entry array
+relied on the 64-surface admission cap, which counts retired-but-undrained
+surfaces, to stay in bounds. The worker detaches the whole list under the gate
+and deletes it outside the lock, before any GPU work. The native test
+`ReleasesQueuedWhileTheWorkerIsHeldAreEachDeletedOnce` holds the worker inside a
+D3D call through the context's `ID3D11Multithread` lock. It fills the whole cap,
+releases everything and asserts that each surface's swap-chain reference comes
+back exactly once.
 Suspension, handle replacement, chain revision and device failure retain their
 existing managed lifecycle boundaries. No managed callback crosses the ABI.
 
