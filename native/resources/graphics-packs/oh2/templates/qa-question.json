@@ -10,7 +10,7 @@
  },
  "bounds": {
   "width": 1872,
-  "height": 306
+  "height": 292
  },
  "brandTokens": [
   "brand.accent",
@@ -47,7 +47,7 @@
    "id": "panel",
    "type": "rect",
    "x": 0,
-   "y": 58,
+   "y": 44,
    "width": 1872,
    "height": 248,
    "fill": {
@@ -76,9 +76,9 @@
    "id": "panel-glow",
    "type": "rect",
    "x": 0,
-   "y": 58,
+   "y": 44,
    "width": 1872,
-   "height": 40,
+   "height": 20,
    "fill": {
     "type": "linear",
     "angle": 180,
@@ -111,7 +111,7 @@
    "id": "panel-edge",
    "type": "rect",
    "x": 0,
-   "y": 58,
+   "y": 44,
    "width": 13,
    "height": 248,
    "fill": {
@@ -142,23 +142,25 @@
    "x": 0,
    "y": 0,
    "width": 1872,
-   "height": 58,
+   "height": 44,
    "fill": {
     "token": "brand.primary"
    },
    "animations": {
     "in": {
-     "type": "rise",
+     "type": "slide",
      "startMs": 0,
      "durationMs": 800,
      "easing": "ease-in-out",
+     "direction": "down",
      "distance": 248
     },
     "out": {
-     "type": "rise",
+     "type": "slide",
      "startMs": 150,
      "durationMs": 700,
      "easing": "ease-in-out",
+     "direction": "down",
      "distance": 248
     }
    }
@@ -169,23 +171,25 @@
    "x": 0,
    "y": 0,
    "width": 13,
-   "height": 58,
+   "height": 44,
    "fill": {
     "token": "brand.accent"
    },
    "animations": {
     "in": {
-     "type": "rise",
+     "type": "slide",
      "startMs": 0,
      "durationMs": 800,
      "easing": "ease-in-out",
+     "direction": "down",
      "distance": 248
     },
     "out": {
-     "type": "rise",
+     "type": "slide",
      "startMs": 150,
      "durationMs": 700,
      "easing": "ease-in-out",
+     "direction": "down",
      "distance": 248
     }
    }
@@ -193,15 +197,15 @@
   {
    "id": "label-text",
    "type": "text",
-   "x": 34,
-   "y": 10,
+   "x": 30,
+   "y": 8,
    "width": 1300,
-   "height": 40,
+   "height": 44,
    "text": {
     "field": "label"
    },
    "font": "Barlow",
-   "fontSize": 34,
+   "fontSize": 38,
    "fontWeight": 700,
    "lineHeight": 1.2,
    "color": {
@@ -213,17 +217,19 @@
    "textTransform": "uppercase",
    "animations": {
     "in": {
-     "type": "rise",
+     "type": "slide",
      "startMs": 0,
      "durationMs": 800,
      "easing": "ease-in-out",
+     "direction": "down",
      "distance": 248
     },
     "out": {
-     "type": "rise",
+     "type": "slide",
      "startMs": 150,
      "durationMs": 700,
      "easing": "ease-in-out",
+     "direction": "down",
      "distance": 248
     }
    }
@@ -232,14 +238,14 @@
    "id": "asker-text",
    "type": "text",
    "x": 24,
-   "y": 82,
-   "width": 560,
-   "height": 84,
+   "y": 95,
+   "width": 526,
+   "height": 92,
    "text": {
     "field": "title"
    },
    "font": "Barlow",
-   "fontSize": 34,
+   "fontSize": 38,
    "fontWeight": 700,
    "lineHeight": 1.2,
    "color": {
@@ -269,21 +275,21 @@
    "id": "divider-mask",
    "type": "group",
    "x": 0,
-   "y": 58,
+   "y": 44,
    "width": 1872,
    "height": 248,
    "children": [
     {
      "id": "divider",
      "type": "rect",
-     "x": 1832,
-     "y": 24,
-     "width": 8,
-     "height": 200,
+     "x": 1846,
+     "y": 33,
+     "width": 11,
+     "height": 185,
      "fill": {
       "token": "brand.accent"
      },
-     "cornerRadius": 4
+     "cornerRadius": 5.5
     }
    ],
    "animations": {
@@ -308,17 +314,17 @@
   {
    "id": "question-text",
    "type": "text",
-   "x": 610,
-   "y": 78,
-   "width": 1200,
-   "height": 212,
+   "x": 586,
+   "y": 90,
+   "width": 1240,
+   "height": 140,
    "text": {
     "field": "name"
    },
    "font": "Barlow",
    "fontSize": 38,
    "fontWeight": 400,
-   "lineHeight": 1.12,
+   "lineHeight": 1.2,
    "color": {
     "token": "brand.onPrimary"
    },

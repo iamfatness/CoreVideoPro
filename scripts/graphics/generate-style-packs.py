@@ -1221,37 +1221,41 @@ def oh2():
 
     def ride(n):
         # #slim: from bottom 0 to the top of the panel as #thick grows to 23 vh (248 px), 800 ms; back down on the way out.
-        return animate(n, motion('rise', 0, 800, 'ease-in-out', distance=248),
-                       motion('rise', 150, 700, 'ease-in-out', distance=248))
+        # A slide entering from below (direction 'down'), not a rise: #slim stays opaque while it moves, and a rise fades.
+        return animate(n, motion('slide', 0, 800, 'ease-in-out', direction='down', distance=248),
+                       motion('slide', 150, 700, 'ease-in-out', direction='down', distance=248))
 
     # question.html / question.css. #slim (rgba(0,0,0,.9)) is the topic bar riding on #thick (rgba(0,0,0,.6), 23 vh,
-    # inset teal top shadow rgba(6,114,133,.3)); .accent / .accentShaded are --accentColor edges font/3 wide (13 px).
-    # #personZone (31.5 %, right-aligned): #questionName in BOLD caps. #questionZone: the question in REGU at
-    # --contentFontSize (not uppercase in OH2). #divider2: the accent pill right of the question (0.3 font wide, 80 % tall).
+    # inset teal top shadow rgba(6,114,133,.3), about 20 px deep); .accent / .accentShaded are --accentColor edges font/3
+    # wide (13 px). #personZone (31.5 %, right-aligned): #questionName in BOLD caps. #questionZone: the question in REGU at
+    # --contentFontSize, normal line height (not uppercase in OH2). #divider2: the accent pill right of the question
+    # (0.3 font wide, centred). Every font is 2 vw (38 px at 1920). Positions are measured from the settled frames of
+    # screenshots/question.gif scaled to 1920 px: bar 44 px, label cap top 11, asker and question first line 49 px into
+    # the panel, question left edge 588, divider 1846-1857 x 33-218 in the panel.
     # The Q&A feed writes the question as name and the asker line as title (as studio-hour does).
     # maxLines is 3, the engine's limit (GraphicsTemplate maxLines 1..3), where OH2 flows freely; a real 300-character
-    # question fits three 1200 px lines above the 24 px floor (Oh2QuestionFitsTheLongestMukanaQuestion).
-    qa = template(p, 'qa-question', 'OH2 Q&A question', 'lower-third', 1872, 306,
+    # question fits three 1240 px lines above the 24 px floor (Oh2QuestionFitsTheLongestMukanaQuestion).
+    qa = template(p, 'qa-question', 'OH2 Q&A question', 'lower-third', 1872, 292,
                   [field('label', 'Office Hours', max_length=48),
                    field('name', 'What would you tell someone starting their first live show?', True, 512),
                    field('title', 'from Maya, Lagos', max_length=128)], [
-        reveal_up(rect('panel', 0, 58, 1872, 248, tok('surface'))),
-        reveal_up(fixed(rect('panel-glow', 0, 58, 1872, 40,
+        reveal_up(rect('panel', 0, 44, 1872, 248, tok('surface'))),
+        reveal_up(fixed(rect('panel-glow', 0, 44, 1872, 20,
                              {'type': 'linear', 'angle': 180, 'stops': ['#0672854D', '#06728500']}))),
-        reveal_up(rect('panel-edge', 0, 58, 13, 248, tok('accent'))),
-        ride(rect('bar', 0, 0, 1872, 58, tok('primary'))),
-        ride(rect('bar-edge', 0, 0, 13, 58, tok('accent'))),
-        ride(text('label-text', 34, 10, 1300, 40, fld('label'), B, 34, 700, tok('onPrimary'), textTransform='uppercase')),
+        reveal_up(rect('panel-edge', 0, 44, 13, 248, tok('accent'))),
+        ride(rect('bar', 0, 0, 1872, 44, tok('primary'))),
+        ride(rect('bar-edge', 0, 0, 13, 44, tok('accent'))),
+        ride(text('label-text', 30, 8, 1300, 44, fld('label'), B, 38, 700, tok('onPrimary'), textTransform='uppercase')),
         # #personZone wraps the asker onto a second line before it ellipsizes.
-        animate(text('asker-text', 24, 82, 560, 84, fld('title'), B, 34, 700, tok('onPrimary'), align='right', maxLines=2,
+        animate(text('asker-text', 24, 95, 526, 92, fld('title'), B, 38, 700, tok('onPrimary'), align='right', maxLines=2,
                      overflow='wrap-then-ellipsis', textTransform='uppercase', collapseWhenEmpty=True),
                 motion('fade', 800, 500, 'ease-out'), motion('fade', 0, 250, 'ease-in')),
         # #divider2 has no motion of its own in OH2: it opens with #thick. Its reveal runs on a group with the panel's
         # geometry, so its clip is the panel's own and the pill never shows above the panel's top edge (over the bar).
-        reveal_up(node('group', 'divider-mask', 0, 58, 1872, 248,
-                       children=[rect('divider', 1832, 24, 8, 200, tok('accent'), cornerRadius=4)])),
-        animate(text('question-text', 610, 78, 1200, 212, fld('name'), B, 38, 400, tok('onPrimary'), maxLines=3,
-                     lineHeight=1.12, minFontSize=24, overflow='wrap-then-ellipsis'),
+        reveal_up(node('group', 'divider-mask', 0, 44, 1872, 248,
+                       children=[rect('divider', 1846, 33, 11, 185, tok('accent'), cornerRadius=5.5)])),
+        animate(text('question-text', 586, 90, 1240, 140, fld('name'), B, 38, 400, tok('onPrimary'), maxLines=3,
+                     lineHeight=1.2, minFontSize=24, overflow='wrap-then-ellipsis'),
                 motion('rise', 200, 600, 'quint-out', distance=40), motion('fade', 0, 250, 'ease-in'))],
         {'anchor': 'lower-center', 'x': 0, 'y': -24, 'scale': 1}, {'type': 'none'}, out)
     # SS_names.html / spx_ssNames.css. .backBar: rgba(0,0,0,.5) with a 0.6 em --accentColor left border; .text1 (BOLD caps),
@@ -1259,7 +1263,8 @@ def oh2():
     # text child advances the flow by its declared box width, not its measured width (GraphicsTemplate visit / nodeWidth;
     # only a rect or group may be width "auto"), so the pill and title would sit past a name box wide enough for a long
     # name and be clipped away. The design's fallback instead: the title on a second line under the name inside the same
-    # 64 px (name 34 px at y 2, title 22 px at y 40), without the pill.
+    # 64 px (name 34 px at y 2, title 22 px at y 40), without the pill. The edge keeps .backBar's proportion: the border is
+    # 0.6 of the name's font size (20 px beside a 34 px name, 18 px beside the compact's 30 px), the name 0.2 em past it.
     tn_full, tn_compact = tile_name_fields()
 
     def edge_wipe(n):
@@ -1269,16 +1274,16 @@ def oh2():
     tn_out = {'type': 'fade', 'durationMs': 200, 'easing': 'ease-in'}
     tn = template(p, 'tile-name', 'OH2 tile name', 'lower-third', 560, 64, tn_full, [
         rect('band', 0, 0, 560, 64, tok('surface')),
-        edge_wipe(rect('edge', 0, 0, 12, 64, tok('accent'))),
-        text('name-text', 26, 2, 520, 40, fld('name'), B, 34, 700, tok('onPrimary'), textTransform='uppercase'),
-        text('title-text', 26, 40, 520, 24, fld('title'), B, 22, 400, tok('onPrimary'), textTransform='uppercase',
+        edge_wipe(rect('edge', 0, 0, 20, 64, tok('accent'))),
+        text('name-text', 28, 2, 520, 40, fld('name'), B, 34, 700, tok('onPrimary'), textTransform='uppercase'),
+        text('title-text', 28, 40, 520, 24, fld('title'), B, 22, 400, tok('onPrimary'), textTransform='uppercase',
              collapseWhenEmpty=True)],
         TILE_LEFT, tn_in, tn_out, tile_name='full')
     # The compact plate: the same edge and band, 240 px wide so it fits the owner's 273.8 px wall tiles (16 px insets).
     tnc = template(p, 'tile-name-compact', 'OH2 tile name (compact)', 'lower-third', 240, 50, tn_compact, [
-        edge_wipe(rect('edge', 0, 0, 10, 50, tok('accent'))),
-        rect('band', 10, 0, 230, 50, tok('surface')),
-        text('name-text', 20, 7, 212, 40, fld('name'), B, 30, 700, tok('onPrimary'), textTransform='uppercase')],
+        edge_wipe(rect('edge', 0, 0, 18, 50, tok('accent'))),
+        rect('band', 18, 0, 222, 50, tok('surface')),
+        text('name-text', 24, 7, 210, 40, fld('name'), B, 30, 700, tok('onPrimary'), textTransform='uppercase')],
         TILE_LEFT, tn_in, tn_out, tile_name='compact')
     # variables.css: --accentColor rgb(5,165,175), --leaderColor rgb(167,249,255), --white rgb(170,170,170) (a light grey, kept).
     teal = dict(primary='#000000E6', secondary='#05A5AFFF', accent='#05A5AFFF', surface='#00000099',

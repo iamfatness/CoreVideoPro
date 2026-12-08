@@ -51,7 +51,7 @@
    "type": "rect",
    "x": 0,
    "y": 0,
-   "width": 12,
+   "width": 20,
    "height": 64,
    "fill": {
     "token": "brand.accent"
@@ -76,7 +76,7 @@
   {
    "id": "name-text",
    "type": "text",
-   "x": 26,
+   "x": 28,
    "y": 2,
    "width": 520,
    "height": 40,
@@ -98,7 +98,7 @@
   {
    "id": "title-text",
    "type": "text",
-   "x": 26,
+   "x": 28,
    "y": 40,
    "width": 520,
    "height": 24,
