@@ -21,6 +21,33 @@ public sealed class GraphicsTileNamesTests
         Assert.Equal(("c", "no-name"), (r.Skipped[0].SourceId, r.Skipped[0].Reason));
     }
 
+    [Theory]
+    [InlineData("J.J. Mc Kenna | 1383 | Santa Venetia, CA", "J.J. Mc Kenna")]
+    [InlineData("Ana|1234", "Ana")]
+    [InlineData("Ana | Oslo", "Ana")]
+    [InlineData("Ana / 1234 / Oslo", "Ana")]
+    [InlineData("AC/DC Fan", "AC/DC Fan")]
+    [InlineData("Ana / Interpreter", "Ana / Interpreter")]
+    [InlineData("| 1234 | Oslo", "| 1234 | Oslo")]
+    [InlineData("Plain Name", "Plain Name")]
+    public void NameOnlyKeepsOnlyTheName(string zoom, string expected) => Assert.Equal(expected, GraphicsTileNames.NameOnly(zoom));
+
+    [Fact]
+    public void ResolveShowsTheZoomNameOnly()
+    {
+        var plate = Assert.Single(GraphicsTileNames.Resolve([Person("z", 1, null, "J.J. Mc Kenna | 1383 | Santa Venetia, CA")], None).Plates);
+        Assert.Equal(("J.J. Mc Kenna", "zoom"), (plate.Name, plate.Origin));
+        var person = Assert.Single(GraphicsTileNames.People([Person("z", 1, null, "J.J. Mc Kenna | 1383 | Santa Venetia, CA")], None, new Dictionary<string, string>(), _ => ""));
+        Assert.Equal("J.J. Mc Kenna", person.Name);
+    }
+
+    [Fact]
+    public void SourcesNameIsNeverStripped()
+    {
+        var plate = Assert.Single(GraphicsTileNames.Resolve([Person("a", 1, "Ana | Producer", "Zed")], None).Plates);
+        Assert.Equal(("Ana | Producer", "sources"), (plate.Name, plate.Origin));
+    }
+
     [Fact]
     public void CameraWithoutSourcesNameGetsNoPlate()
     {
