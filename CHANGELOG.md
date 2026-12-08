@@ -79,6 +79,21 @@ been qualified again.
 
 ## [Unreleased]
 
+## [1.3.6] - 2026-12-08
+
+- **Office Hours graphics.** There is a new Office Hours look with the OH2 question lower third and OH2 name plates on Tiles walls.
+  - The question card shows the asker, their location, a country flag and the Mukana topic.
+  - Tile name plates show only the name from "Name | PIN | Place" Zoom names.
+  - Set the show palette to OH2 Teal for the OH2 colours.
+- **Mukana.** CoreVideo connects to MukanaAPI.
+  - Questions carry their location and topic through to the Q&A card.
+  - A raised-hands Tiles view is available.
+  - A full Mukana link is accepted.
+  - Disconnect retries when the settings file is briefly locked.
+- **Studio.** Mismatched clips can fit with a blurred fill. Media previews start muted.
+- **Fixes.** Windows media audio is fixed, along with crash hardening in the monitor presenter and the shell's core output reader.
+- **Mac.** These changes reach Windows builds only.
+
 ## [1.3.5] - 2026-12-05
 
 - Windows ISO recordings now save `Program multicam.fcpxml` on Stop. Import it into DaVinci Resolve to switch any recorded camera angle on an existing live cut. The as-aired Program is also available as an angle, and the continuous Program mix stays on its own track.
