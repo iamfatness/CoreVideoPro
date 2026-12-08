@@ -255,7 +255,7 @@ public sealed partial class MediaCoreSupervisor : IAsyncDisposable
             _handshakeFailure = null;
             if (exitGrace > TimeSpan.Zero)
             {
-                // Set in the same critical section that retires the child, so the stdout loop can
+                // Set in the same critical section that retires the child, so the stdout handler can
                 // never see "not the current process" without also seeing "keep draining it".
                 _drainOnlyProcess = process;
             }
@@ -1299,7 +1299,10 @@ public sealed partial class MediaCoreSupervisor : IAsyncDisposable
             }
         });
 
-        _ = Task.Run(() => ReadStdoutLoopAsync(process, generation));
+        // #1381: event-based stdout. StandardOutput's StreamReader is not
+        // thread-safe; ReadLineAsync AVs in coreclr when the process is torn down.
+        process.OutputDataReceived += (sender, e) => OnStdoutLineReceived(process, generation, e.Data);
+        process.BeginOutputReadLine();
         _process.ErrorDataReceived += (_, e) =>
         {
             if (!string.IsNullOrWhiteSpace(e.Data))
@@ -1328,258 +1331,233 @@ public sealed partial class MediaCoreSupervisor : IAsyncDisposable
 
     private static void WriteCoreLog(string line) => DiagnosticLog.Write("media-core.log", line);
 
-    // A retired child's Process object may be disposed under this loop (app-exit drain, T1.8);
-    // HasExited then throws instead of answering, which means the same thing here: stop reading.
-    private static bool HasExitedOrDisposed(Process process)
+    // Synchronous OutputDataReceived handler. A null line is EOF.
+    // Generation and the T1.8 drain-only check stay under _gate; a replaced
+    // core's lines are dropped here instead of on the async stream reader.
+    private void OnStdoutLineReceived(Process process, int generation, string? line)
     {
-        try { return process.HasExited; }
-        catch (InvalidOperationException) { return true; }
-    }
-
-    private async Task ReadStdoutLoopAsync(Process process, int generation)
-    {
-        while (!HasExitedOrDisposed(process))
+        if (line is null)
         {
-            string? line;
-            try
-            {
-                line = await process.StandardOutput.ReadLineAsync().ConfigureAwait(false);
-            }
-            catch (ObjectDisposedException)
-            {
-                return;
-            }
-            catch (InvalidOperationException ex)
-            {
-                RejectAllForProcess(
-                    process,
-                    new InvalidOperationException("Media core stream reader was already active for this process.", ex));
-                return;
-            }
-
-            if (line is null)
-            {
-                break;
-            }
-
-            var receivedWallMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-            var receivedStamp = Stopwatch.GetTimestamp();
-            lock (_gate)
-            {
-                if (!ReferenceEquals(_process, process))
-                {
-                    // T1.8: an app-exit stop keeps reading a retiring core's stdout (and drops
-                    // the lines) so the core's writer can flush and the process exit cleanly.
-                    if (ReferenceEquals(_drainOnlyProcess, process)) continue;
-                    return;
-                }
-            }
-
-            if (line.Trim().Length == 0)
-            {
-                continue;
-            }
-
-            if (_options.PublishHostResources) CacheHostedResource(line);
-
-            var rosterFact = CoreProtocolParser.TryParseZoomRosterFact(line);
-            if (rosterFact is not null)
-            {
-                try { ZoomRosterFactReceived?.Invoke(rosterFact); } catch { }
-                continue;
-            }
-
-            if (ZoomCommsProtocol.TryParseStateLine(line, out var commsUpdate))
-            {
-                try { ZoomCommsStateReceived?.Invoke(commsUpdate); } catch { }
-                continue;
-            }
-
-            var sourceFormat = CoreProtocolParser.TryParseZoomSourceFormatFact(line);
-            if (sourceFormat is not null)
-            {
-                try { ZoomSourceFormatReceived?.Invoke(sourceFormat); } catch { }
-                continue;
-            }
-
-            var frameEvent = CoreProtocolParser.TryParseEvent(line);
-            if (frameEvent is not null)
-            {
-                var frame = frameEvent.Frame;
-                // Sample thumbnail transport separately from parsing and the
-                // supervisor's background dispatch queue. This handler is not the
-                // XAML dispatcher, and these timings do not measure GPU presentation
-                // or end-to-end Zoom latency. Local durations use a monotonic clock.
-                if ((++_zoomFrameCounter % 30) == 0)
-                {
-                    try
-                    {
-                        using var doc = System.Text.Json.JsonDocument.Parse(line);
-                        if (doc.RootElement.TryGetProperty("frame", out var fe) &&
-                            fe.TryGetProperty("emitWallMs", out var ew))
-                        {
-                            var emit = ew.GetDouble();
-                            var recvAge = receivedWallMs - emit;
-                            var parseMs = Stopwatch.GetElapsedTime(receivedStamp).TotalMilliseconds;
-                            // Retain receive evidence even if drop-oldest dispatch
-                            // discards this sample or a subscriber later throws.
-                            var sample = _zoomFrameCounter;
-                            PerfLog($"zoom transport sample={sample} corePid={process.Id} emit->recv={recvAge:F0}ms parse={parseMs:F1}ms chars={line.Length}");
-                            var queuedStamp = Stopwatch.GetTimestamp();
-                            DispatchFrame(process, () =>
-                            {
-                                var queueMs = Stopwatch.GetElapsedTime(queuedStamp).TotalMilliseconds;
-                                var handlerStamp = Stopwatch.GetTimestamp();
-                                try { ZoomVideoFrameReceived?.Invoke(frame); }
-                                finally
-                                {
-                                    var handlerMs = Stopwatch.GetElapsedTime(handlerStamp).TotalMilliseconds;
-                                    PerfLog($"zoom transport sample={sample} corePid={process.Id} dispatchQueue={queueMs:F1}ms subscriber={handlerMs:F1}ms");
-                                }
-                            });
-                            continue;
-                        }
-                    }
-                    catch { }
-                }
-                DispatchFrame(process, () => ZoomVideoFrameReceived?.Invoke(frame));
-                continue;
-            }
-
-            var previewEvent = CoreProtocolParser.TryParseProgramFramePreviewEvent(line);
-            if (previewEvent is not null)
-            {
-                var preview = previewEvent.Preview;
-                DispatchFrame(process, () => ProgramFramePreviewReceived?.Invoke(preview));
-                continue;
-            }
-
-            var sharedTextureEvent = CoreProtocolParser.TryParseProgramSharedTextureEvent(line);
-            if (sharedTextureEvent is not null)
-            {
-                // The shared-texture handle drives the GPU program display. It is
-                // low-rate and the handler is light (update handle + notify), so
-                // invoke it directly rather than through the bounded drop-oldest
-                // frame queue, where it could be discarded behind high-rate frames
-                // and the program would never present the GPU surface.
-                var texture = sharedTextureEvent.Texture;
-                try { ProgramSharedTextureReceived?.Invoke(texture); } catch { }
-                continue;
-            }
-
-            var previewTextureEvent = CoreProtocolParser.TryParsePreviewSharedTextureEvent(line);
-            if (previewTextureEvent is not null)
-            {
-                // The core-composited PREVIEW shared-texture handle — low-rate (emitted
-                // on structural change only) and the handler is light (update handle +
-                // notify), so invoke directly like the program texture.
-                var previewTexture = previewTextureEvent.Texture;
-                try { PreviewSharedTextureReceived?.Invoke(previewTexture); } catch { }
-                continue;
-            }
-
-            var gradePreview = GradePreviewProtocol.Parse(line);
-            if (gradePreview is not null)
-            {
-                try { GradePreviewReceived?.Invoke(gradePreview); } catch { }
-                continue;
-            }
-            var participantTextureEvent = CoreProtocolParser.TryParseParticipantSharedTextureEvent(line);
-            if (participantTextureEvent is not null)
-            {
-                // Per-participant GPU texture handle for the multiview tiles — same
-                // low-rate, light handler as the program texture; invoke directly.
-                var participantTexture = participantTextureEvent.Texture;
-                try { ParticipantSharedTextureReceived?.Invoke(participantTexture); } catch { }
-                continue;
-            }
-
-            var keyPreviewEvent = CoreProtocolParser.TryParseGraphicsKeyPreviewSharedTextureEvent(line);
-            if (keyPreviewEvent is not null)
-            {
-                // The leased key preview texture: low-rate (structural change only) and the handler is light, so invoke directly. Stamped
-                // with this reader's core generation and dropped if this core was replaced while the line was parsed: a late fact from a
-                // dead core must never overwrite the new core's picture.
-                lock (_gate) { if (!ReferenceEquals(_process, process)) continue; }
-                var keyPreview = new GraphicsKeyPreviewSharedTexture
-                {
-                    Texture = keyPreviewEvent.KeyPreview.Texture, Epoch = keyPreviewEvent.KeyPreview.Epoch, CoreGeneration = generation
-                };
-                try { GraphicsKeyPreviewSharedTextureReceived?.Invoke(keyPreview); } catch { }
-                continue;
-            }
-
-            var multiviewTextureEvent = CoreProtocolParser.TryParseMultiviewSharedTextureEvent(line);
-            if (multiviewTextureEvent is not null)
-            {
-                // The single core-composited multiview shared-texture handle — low-rate
-                // (emitted on structural change only) and the handler is light (update
-                // handle + tile rects + notify), so invoke directly like the program texture.
-                var multiviewTexture = multiviewTextureEvent.Multiview;
-                try { MultiviewSharedTextureReceived?.Invoke(multiviewTexture); } catch { }
-                continue;
-            }
-
-            JsonDocument? document = null;
-            try
-            {
-                document = JsonDocument.Parse(line);
-            }
-            catch (JsonException)
-            {
-                continue;
-            }
-
-            if (!document.RootElement.TryGetProperty("id", out var idElement))
-            {
-                document.Dispose();
-                continue;
-            }
-
-            var id = idElement.ValueKind switch
-            {
-                JsonValueKind.String => idElement.GetString(),
-                JsonValueKind.Number => idElement.GetRawText(),
-                _ => null
-            };
-            if (id is null)
-            {
-                document.Dispose();
-                continue;
-            }
-
-            TaskCompletionSource<JsonDocument>? waiter = null;
-            lock (_gate)
-            {
-                if (!ReferenceEquals(_process, process))
-                {
-                    document.Dispose();
-                    continue;
-                }
-
-                if (_pending.Remove(id, out waiter))
-                {
-                    waiter.TrySetResult(document);
-                    continue;
-                }
-            }
-
-            bool accepted;
-            try { accepted = TryAcceptBootstrapHandshake(document, process); }
-            catch (InvalidOperationException ex)
-            {
-                RejectHandshake(process, ex);
-                document.Dispose();
-                return;
-            }
-            if (accepted)
-            {
-                document.Dispose();
-                continue;
-            }
-
-            document.Dispose();
+            return;
         }
+
+        var receivedWallMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        var receivedStamp = Stopwatch.GetTimestamp();
+        lock (_gate)
+        {
+            if (!ReferenceEquals(_process, process))
+            {
+                // T1.8: an app-exit stop keeps reading a retiring core's stdout (and drops
+                // the lines) so the core's writer can flush and the process exit cleanly.
+                if (ReferenceEquals(_drainOnlyProcess, process)) return;
+                return;
+            }
+        }
+
+        if (line.Trim().Length == 0)
+        {
+            return;
+        }
+
+        if (_options.PublishHostResources) CacheHostedResource(line);
+
+        var rosterFact = CoreProtocolParser.TryParseZoomRosterFact(line);
+        if (rosterFact is not null)
+        {
+            try { ZoomRosterFactReceived?.Invoke(rosterFact); } catch { }
+            return;
+        }
+
+        if (ZoomCommsProtocol.TryParseStateLine(line, out var commsUpdate))
+        {
+            try { ZoomCommsStateReceived?.Invoke(commsUpdate); } catch { }
+            return;
+        }
+
+        var sourceFormat = CoreProtocolParser.TryParseZoomSourceFormatFact(line);
+        if (sourceFormat is not null)
+        {
+            try { ZoomSourceFormatReceived?.Invoke(sourceFormat); } catch { }
+            return;
+        }
+
+        var frameEvent = CoreProtocolParser.TryParseEvent(line);
+        if (frameEvent is not null)
+        {
+            var frame = frameEvent.Frame;
+            // Sample thumbnail transport separately from parsing and the
+            // supervisor's background dispatch queue. This handler is not the
+            // XAML dispatcher, and these timings do not measure GPU presentation
+            // or end-to-end Zoom latency. Local durations use a monotonic clock.
+            if ((++_zoomFrameCounter % 30) == 0)
+            {
+                try
+                {
+                    using var doc = System.Text.Json.JsonDocument.Parse(line);
+                    if (doc.RootElement.TryGetProperty("frame", out var fe) &&
+                        fe.TryGetProperty("emitWallMs", out var ew))
+                    {
+                        var emit = ew.GetDouble();
+                        var recvAge = receivedWallMs - emit;
+                        var parseMs = Stopwatch.GetElapsedTime(receivedStamp).TotalMilliseconds;
+                        // Retain receive evidence even if drop-oldest dispatch
+                        // discards this sample or a subscriber later throws.
+                        var sample = _zoomFrameCounter;
+                        PerfLog($"zoom transport sample={sample} corePid={process.Id} emit->recv={recvAge:F0}ms parse={parseMs:F1}ms chars={line.Length}");
+                        var queuedStamp = Stopwatch.GetTimestamp();
+                        DispatchFrame(process, () =>
+                        {
+                            var queueMs = Stopwatch.GetElapsedTime(queuedStamp).TotalMilliseconds;
+                            var handlerStamp = Stopwatch.GetTimestamp();
+                            try { ZoomVideoFrameReceived?.Invoke(frame); }
+                            finally
+                            {
+                                var handlerMs = Stopwatch.GetElapsedTime(handlerStamp).TotalMilliseconds;
+                                PerfLog($"zoom transport sample={sample} corePid={process.Id} dispatchQueue={queueMs:F1}ms subscriber={handlerMs:F1}ms");
+                            }
+                        });
+                        return;
+                    }
+                }
+                catch { }
+            }
+            DispatchFrame(process, () => ZoomVideoFrameReceived?.Invoke(frame));
+            return;
+        }
+
+        var previewEvent = CoreProtocolParser.TryParseProgramFramePreviewEvent(line);
+        if (previewEvent is not null)
+        {
+            var preview = previewEvent.Preview;
+            DispatchFrame(process, () => ProgramFramePreviewReceived?.Invoke(preview));
+            return;
+        }
+
+        var sharedTextureEvent = CoreProtocolParser.TryParseProgramSharedTextureEvent(line);
+        if (sharedTextureEvent is not null)
+        {
+            // The shared-texture handle drives the GPU program display. It is
+            // low-rate and the handler is light (update handle + notify), so
+            // invoke it directly rather than through the bounded drop-oldest
+            // frame queue, where it could be discarded behind high-rate frames
+            // and the program would never present the GPU surface.
+            var texture = sharedTextureEvent.Texture;
+            try { ProgramSharedTextureReceived?.Invoke(texture); } catch { }
+            return;
+        }
+
+        var previewTextureEvent = CoreProtocolParser.TryParsePreviewSharedTextureEvent(line);
+        if (previewTextureEvent is not null)
+        {
+            // The core-composited PREVIEW shared-texture handle — low-rate (emitted
+            // on structural change only) and the handler is light (update handle +
+            // notify), so invoke directly like the program texture.
+            var previewTexture = previewTextureEvent.Texture;
+            try { PreviewSharedTextureReceived?.Invoke(previewTexture); } catch { }
+            return;
+        }
+
+        var gradePreview = GradePreviewProtocol.Parse(line);
+        if (gradePreview is not null)
+        {
+            try { GradePreviewReceived?.Invoke(gradePreview); } catch { }
+            return;
+        }
+        var participantTextureEvent = CoreProtocolParser.TryParseParticipantSharedTextureEvent(line);
+        if (participantTextureEvent is not null)
+        {
+            // Per-participant GPU texture handle for the multiview tiles — same
+            // low-rate, light handler as the program texture; invoke directly.
+            var participantTexture = participantTextureEvent.Texture;
+            try { ParticipantSharedTextureReceived?.Invoke(participantTexture); } catch { }
+            return;
+        }
+
+        var keyPreviewEvent = CoreProtocolParser.TryParseGraphicsKeyPreviewSharedTextureEvent(line);
+        if (keyPreviewEvent is not null)
+        {
+            // The leased key preview texture: low-rate (structural change only) and the handler is light, so invoke directly. Stamped
+            // with this reader's core generation and dropped if this core was replaced while the line was parsed: a late fact from a
+            // dead core must never overwrite the new core's picture.
+            lock (_gate) { if (!ReferenceEquals(_process, process)) return; }
+            var keyPreview = new GraphicsKeyPreviewSharedTexture
+            {
+                Texture = keyPreviewEvent.KeyPreview.Texture, Epoch = keyPreviewEvent.KeyPreview.Epoch, CoreGeneration = generation
+            };
+            try { GraphicsKeyPreviewSharedTextureReceived?.Invoke(keyPreview); } catch { }
+            return;
+        }
+
+        var multiviewTextureEvent = CoreProtocolParser.TryParseMultiviewSharedTextureEvent(line);
+        if (multiviewTextureEvent is not null)
+        {
+            // The single core-composited multiview shared-texture handle — low-rate
+            // (emitted on structural change only) and the handler is light (update
+            // handle + tile rects + notify), so invoke directly like the program texture.
+            var multiviewTexture = multiviewTextureEvent.Multiview;
+            try { MultiviewSharedTextureReceived?.Invoke(multiviewTexture); } catch { }
+            return;
+        }
+
+        JsonDocument? document = null;
+        try
+        {
+            document = JsonDocument.Parse(line);
+        }
+        catch (JsonException)
+        {
+            return;
+        }
+
+        if (!document.RootElement.TryGetProperty("id", out var idElement))
+        {
+            document.Dispose();
+            return;
+        }
+
+        var id = idElement.ValueKind switch
+        {
+            JsonValueKind.String => idElement.GetString(),
+            JsonValueKind.Number => idElement.GetRawText(),
+            _ => null
+        };
+        if (id is null)
+        {
+            document.Dispose();
+            return;
+        }
+
+        TaskCompletionSource<JsonDocument>? waiter = null;
+        lock (_gate)
+        {
+            if (!ReferenceEquals(_process, process))
+            {
+                document.Dispose();
+                return;
+            }
+
+            if (_pending.Remove(id, out waiter))
+            {
+                waiter.TrySetResult(document);
+                return;
+            }
+        }
+
+        bool accepted;
+        try { accepted = TryAcceptBootstrapHandshake(document, process); }
+        catch (InvalidOperationException ex)
+        {
+            RejectHandshake(process, ex);
+            document.Dispose();
+            return;
+        }
+        if (accepted)
+        {
+            document.Dispose();
+            return;
+        }
+
+        document.Dispose();
     }
 
     private void RejectHandshake(Process process, InvalidOperationException error)
@@ -2104,17 +2082,6 @@ public sealed partial class MediaCoreSupervisor : IAsyncDisposable
         }
 
         _pending.Clear();
-    }
-
-    private void RejectAllForProcess(Process process, Exception error)
-    {
-        lock (_gate)
-        {
-            if (ReferenceEquals(_process, process))
-            {
-                RejectAll(error);
-            }
-        }
     }
 
     private string NextId() => $"core-{Interlocked.Increment(ref _nextId)}";

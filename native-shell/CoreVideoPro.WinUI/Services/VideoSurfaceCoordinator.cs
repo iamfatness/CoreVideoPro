@@ -32,7 +32,8 @@ public sealed class VideoSurfaceCoordinator : IDisposable
     private readonly Dictionary<string, ZoomVideoFrame> _pendingFrames = new(StringComparer.Ordinal);
     private readonly Dictionary<string, long> _lastUiUpdateMs = new(StringComparer.Ordinal);
     private readonly Dictionary<string, int> _lastAppliedFrameId = new(StringComparer.Ordinal);
-    private readonly Timer _uiFlushTimer;
+    private readonly Timer? _uiFlushTimer;
+    private readonly Action<string, Exception>? _reportCallbackFailure;
     private VideoSurfaceState _programSurface = VideoSurfaceState.Slate(VideoSurfaceKind.Program, "program", "Program");
     private string _lastProgramSharedSignature = "";
     private VideoSurfaceState _previewSurface = VideoSurfaceState.Slate(VideoSurfaceKind.Preview, "preview", "Preview");
@@ -55,9 +56,17 @@ public sealed class VideoSurfaceCoordinator : IDisposable
 
     public event Action? SurfacesChanged;
 
-    public VideoSurfaceCoordinator()
+    public VideoSurfaceCoordinator() : this(startUiFlushTimer: true) { }
+
+    /// <param name="startUiFlushTimer">Tests drive <see cref="OnUiFlushTimer"/> directly instead of the thread-pool timer.</param>
+    /// <param name="reportCallbackFailure">Where a failed timer flush is reported; null = launch.log.</param>
+    internal VideoSurfaceCoordinator(bool startUiFlushTimer, Action<string, Exception>? reportCallbackFailure = null)
     {
-        _uiFlushTimer = new Timer(_ => FlushPendingUiUpdates(), null, UiUpdateIntervalMs, UiUpdateIntervalMs);
+        _reportCallbackFailure = reportCallbackFailure;
+        if (startUiFlushTimer)
+        {
+            _uiFlushTimer = new Timer(_ => OnUiFlushTimer(), null, UiUpdateIntervalMs, UiUpdateIntervalMs);
+        }
     }
 
     public VideoSurfaceState ProgramSurface
@@ -578,8 +587,13 @@ public sealed class VideoSurfaceCoordinator : IDisposable
 
     public void Dispose()
     {
-        _uiFlushTimer.Dispose();
+        _uiFlushTimer?.Dispose();
     }
+
+    internal void OnUiFlushTimer() =>
+        CallbackFaultBarrier.Run(UiFlushFailureContext, FlushPendingUiUpdates, _reportCallbackFailure);
+
+    private const string UiFlushFailureContext = "video-surfaces: UI flush timer callback threw (crash averted; later flushes continue)";
 
     private void FlushPendingUiUpdates()
     {

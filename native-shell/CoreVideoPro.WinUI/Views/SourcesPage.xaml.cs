@@ -102,6 +102,30 @@ public sealed partial class SourcesPage : UserControl, INotifyPropertyChanged, I
         viewModel.PreviewCanvasLayers.CollectionChanged -= OnPreviewCanvasLayersChanged;
     }
 
+    /// <summary>Link to… opens a flyout built here (no bound Selector); Unlink acts at once. Any failure stays inline in the panel.</summary>
+    private void OnMukanaHandLinkClicked(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            if (sender is not FrameworkElement { DataContext: ViewModels.MukanaHandRowViewModel row } button || ViewModel is not { } viewModel || row.Pin is not { } pin) return;
+            if (row.CanUnlink) { viewModel.UnlinkMukanaPanelist(pin); return; }
+            var flyout = new MenuFlyout();
+            string? group = null;
+            foreach (var choice in viewModel.MukanaLinkChoices())
+            {
+                if (group is not null && group != choice.Group) flyout.Items.Add(new MenuFlyoutSeparator());
+                group = choice.Group;
+                var id = choice.Id;
+                var item = new MenuFlyoutItem { Text = choice.Label };
+                item.Click += (_, _) => { try { viewModel.LinkMukanaPanelist(pin, id); } catch (Exception ex) { LaunchLog.WriteException("mukana-hands: link click failed", ex); } };
+                flyout.Items.Add(item);
+            }
+            if (flyout.Items.Count == 0) flyout.Items.Add(new MenuFlyoutItem { Text = "No sources to link", IsEnabled = false });
+            flyout.ShowAt(button);
+        }
+        catch (Exception ex) { LaunchLog.WriteException("mukana-hands: link picker failed", ex); }
+    }
+
     private void OnViewModelPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
         if(e.PropertyName==nameof(StudioViewModel.CanTake))PropertyChanged?.Invoke(this,new(nameof(CanTakeWorkspace)));

@@ -1532,7 +1532,7 @@ final class SurfaceNSView: NSView {
         layer?.contentsGravity = .resizeAspect
         // The surface is the compositor's LIVE render target; re-marking the
         // layer contents at display cadence picks up new frames zero-copy.
-        refreshTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 60.0, repeats: true) {
+        refreshTimer = Timer.scheduledForOperatorUpdates(withTimeInterval: 1.0 / 60.0) {
             [weak self] _ in
             guard let self, let layer = self.layer, let surface = self.surface else { return }
             // Re-assigning the SAME contents object is a Core Animation no-op

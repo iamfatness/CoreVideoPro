@@ -51,6 +51,13 @@ class IMediaVideoPrefetch {
   // clip on it. Default true: a decoder that cannot say is judged by the empty
   // poll exactly as before.
   virtual bool mediaAudioEnded() const { return true; }
+  // #1322. Called by the owner on every worker pass while a clip is CUED (not
+  // playing, never yet rolled). A decoder that can opens its audio reader at
+  // the clip's start and buffers its first windows, emitting NOTHING, so the
+  // Take is heard from the first sample instead of losing the reader's open
+  // time. Bounded by the decoder. Default: nothing (the reader opens on the
+  // first playing poll, as before).
+  virtual void primeMediaAudio(const MediaDecodeRequest&) {}
 };
 // Every gate below is hasContent(), not hasPixels() (N4): a media frame may be
 // a native GPU image with no CPU payload (the Mac zero-copy decoder). Frames
