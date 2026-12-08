@@ -95,7 +95,7 @@ poll results from Mukana), and a viewer who knows the SPX version recognises the
 ## 6. Parts
 
 ### 6.1 Pack `oh2` (data only; no owner of conflict)
-`native/resources/graphics-packs/oh2/`, genre `studio`, name "Office Hours". Templates:
+`native/resources/graphics-packs/oh2/`, genre `office-hours` (sorts after every existing genre in the Builder without a shell change; a second `studio` pack would reorder Studio Hour), name "Office Hours". Templates:
 `oh2-qa-question`, `oh2-tile-name`, `oh2-tile-name-compact`, `oh2-poll-results`; plus any templates the other
 packs' shared set requires to keep catalog / Builder tests uniform (builder checks; see 8). Fonts Barlow 400/700 and
 Barlow Condensed as needed, reusing the already-pinned files. Parity fixtures + Windows reference rows per template.
