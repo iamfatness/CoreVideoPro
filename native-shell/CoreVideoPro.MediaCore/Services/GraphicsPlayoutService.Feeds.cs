@@ -5,8 +5,36 @@ using CoreVideoPro.MediaCore.Models;
 namespace CoreVideoPro.MediaCore.Services;
 
 /// <summary>The OHG question the show engine has up that the operator has not approved onto the Q&amp;A row yet.
-/// <see cref="Title"/> is the row's second line, "from {asker}" (empty when the feed names nobody).</summary>
-public sealed record GraphicsFeedQuestion(string Text, string Title);
+/// <see cref="Title"/> is the row's second line, "from {asker}" (empty when the feed names nobody).
+/// <para>Plan 2 Task 5: a Mukana question also carries the asker, their free-text location and the topic (clipped like the
+/// feed text; "" when absent). <see cref="Fields"/> is what Studio offers, so they reach the Q&amp;A row on approval. A question
+/// built from text and title only behaves exactly as before.</para></summary>
+public sealed record GraphicsFeedQuestion(string Text, string Title)
+{
+    public string Asker { get; init; } = "";
+    public string Location { get; init; } = "";
+    public string Topic { get; init; } = "";
+
+    /// <summary>A feed question from its raw parts: every value built by
+    /// <see cref="GraphicsPlayoutService.QuestionFields(string, string, string, string)"/>.</summary>
+    public static GraphicsFeedQuestion From(string text, string asker, string location, string topic)
+    {
+        var fields = GraphicsPlayoutService.QuestionFields(text, asker, location, topic);
+        return new(fields[GraphicsPlaylistEntry.NameVariable], fields[GraphicsPlaylistEntry.TitleVariable]) {
+            Asker = fields[GraphicsPlayoutService.AskerField], Location = fields[GraphicsPlayoutService.LocationField],
+            Topic = fields[GraphicsPlayoutService.TopicField] };
+    }
+
+    /// <summary>The six question keys to offer (name, title, asker, location, flag, topic); name and title are <see cref="Text"/>
+    /// and <see cref="Title"/> as they stand.</summary>
+    public IReadOnlyDictionary<string, string> Fields()
+    {
+        var fields = GraphicsPlayoutService.QuestionFields(Text, Asker, Location, Topic).ToDictionary(p => p.Key, p => p.Value, StringComparer.Ordinal);
+        fields[GraphicsPlaylistEntry.NameVariable] = Text;
+        fields[GraphicsPlaylistEntry.TitleVariable] = Title;
+        return fields;
+    }
+}
 
 /// <summary>Q&amp;A question and Headline rows (P1 Task 12): Title rows the OHG show engine FEEDS. The engine supplies text only;
 /// the row owns what is on air.

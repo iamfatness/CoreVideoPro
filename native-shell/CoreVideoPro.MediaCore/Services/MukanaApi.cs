@@ -102,16 +102,16 @@ public static class MukanaApi
     public static string UnreachableStatus(TimeSpan delay) =>
         $"MukanaAPI unreachable, retrying in {Math.Max(1, (int)Math.Ceiling(delay.TotalSeconds - 0.001))}s";
 
-    /// <summary>A question record (<c>{id,name,question,...}</c>) as the Q&amp;A row's fields; null when absent or blank.</summary>
+    /// <summary>A question record (<c>{id,name,question,location,tag,timestamp}</c>) as the Q&amp;A row's fields, location and
+    /// topic included; null when absent or blank.</summary>
     public static GraphicsFeedQuestion? Question(JsonElement data)
     {
         if (data.ValueKind != JsonValueKind.Object) return null;
         if (!data.TryGetProperty("question", out var q) || q.ValueKind != JsonValueKind.String) return null;
         var text = string.Join(" ", (q.GetString() ?? "").Split(['\n', '\r'], StringSplitOptions.RemoveEmptyEntries)).Trim();
         if (text.Length == 0) return null;
-        var asker = data.TryGetProperty("name", out var name) && name.ValueKind == JsonValueKind.String ? name.GetString() ?? "" : "";
-        var fields = GraphicsPlayoutService.QuestionFields(text, asker);
-        return new(fields["name"], fields["title"]);
+        string Text(string key) => data.TryGetProperty(key, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() ?? "" : "";
+        return GraphicsFeedQuestion.From(text, Text("name"), Text("location"), Text("tag"));
     }
 
     private static bool IsMalformedQuestion(JsonElement data) =>

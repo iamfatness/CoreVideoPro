@@ -277,6 +277,38 @@ public sealed partial class GraphicsPlayoutServiceTests
         Assert.Equal(("", "", ""), (Field(row, "location"), Field(row, "flag"), Field(row, "topic")));
     }
 
+    /// <summary>Plan 2 Task 5, end to end: a Mukana record parsed by the source, offered the way Studio offers it
+    /// (<see cref="GraphicsFeedQuestion.Fields"/>) and approved, writes asker, location, flag and topic to the Q&amp;A row; the next
+    /// Mukana question without a location clears them.</summary>
+    [Fact]
+    public async Task AnApprovedMukanaQuestionWritesLocationAndFlagToTheRow()
+    {
+        var service = await BuildWithFeedRows();
+        var question = MukanaQuestionSource.Parse("""{"q":"Why?","n":"Jeff Veley","l":"Henderson, TX","tag":"General Questions"}""", out _)!;
+        service.OfferQuestion(question.Fields());
+        Assert.Equal(("Why?", "from Jeff Veley"), (service.NextQuestion?.Text, service.NextQuestion?.Title));
+        Assert.True((await service.ApproveQuestionAsync()).Accepted);
+        var row = service.FeedRow(GraphicsPlaylistRow.QuestionFeed)!;
+        Assert.Equal(("Why?", "from Jeff Veley", "Jeff Veley"), (Field(row, "name"), Field(row, "title"), Field(row, "asker")));
+        Assert.Equal(("Henderson, TX", "flag-us", "General Questions"), (Field(row, "location"), Field(row, "flag"), Field(row, "topic")));
+
+        using var doc = JsonDocument.Parse("""{"id":"-Nq2","name":"Ann","question":"Next?","timestamp":2}""");
+        service.OfferQuestion(MukanaApi.Question(doc.RootElement)!.Fields());
+        Assert.True((await service.ApproveQuestionAsync()).Accepted);
+        row = service.FeedRow(GraphicsPlaylistRow.QuestionFeed)!;
+        Assert.Equal(("Next?", "from Ann", "Ann"), (Field(row, "name"), Field(row, "title"), Field(row, "asker")));
+        Assert.Equal(("", "", ""), (Field(row, "location"), Field(row, "flag"), Field(row, "topic")));
+    }
+
+    /// <summary>A question built from text and title only keeps them as its fields (every key present, the rest empty).</summary>
+    [Fact]
+    public void ATwoPartQuestionsFieldsKeepItsTitle()
+    {
+        var fields = new GraphicsFeedQuestion("Why?", "Ada").Fields();
+        Assert.Equal(QuestionKeys, fields.Keys.Order(StringComparer.Ordinal));
+        Assert.Equal(("Why?", "Ada", "", "", "", ""), (fields["name"], fields["title"], fields["asker"], fields["location"], fields["flag"], fields["topic"]));
+    }
+
     private const string FlagDesign = "design-question-flag";
 
     /// <summary>A Q&amp;A row on a declarative design that declares a string field <c>flag</c> drawn by an image layer

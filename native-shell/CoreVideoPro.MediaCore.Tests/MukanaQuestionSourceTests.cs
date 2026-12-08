@@ -47,7 +47,7 @@ public class MukanaQuestionSourceTests
     [InlineData("""{"q":{"q":"Who is next?","n":"Alex"}}""")]
     public void LiveAndRelayPayloadsProduceTheSameRowFields(string body)
     {
-        Assert.Equal(new GraphicsFeedQuestion("Who is next?", "from Alex"), MukanaQuestionSource.Parse(body, out var dormant));
+        Assert.Equal(new GraphicsFeedQuestion("Who is next?", "from Alex") { Asker = "Alex" }, MukanaQuestionSource.Parse(body, out var dormant));
         Assert.False(dormant);
     }
 
@@ -115,5 +115,33 @@ public class MukanaQuestionSourceTests
             Assert.Empty(Directory.GetFiles(folder.FullName, "*.tmp"));
         }
         finally { folder.Delete(true); }
+    }
+
+    // Plan 2 Task 5: the qs_liveQ record's l (location) and tag (topic), keys from ohglobal/MukanaAPI src/server.ts:176-177.
+    [Theory]
+    [InlineData("""{"q":"Why?","n":"Jeff Veley","l":"Henderson, TX","tag":"General Questions"}""")]
+    [InlineData("""{"q":{"q":"Why?","n":"Jeff Veley","l":"Henderson, TX","tag":"General Questions","v":3,"ts":1}}""")]
+    public void ParseCarriesLocationTopicAndFlag(string body)
+    {
+        var question = MukanaQuestionSource.Parse(body, out _)!;
+        Assert.Equal(("Why?", "from Jeff Veley"), (question.Text, question.Title));
+        Assert.Equal(("Jeff Veley", "Henderson, TX", "General Questions"), (question.Asker, question.Location, question.Topic));
+        var fields = question.Fields();
+        Assert.Equal(["asker", "flag", "location", "name", "title", "topic"], fields.Keys.Order(StringComparer.Ordinal));
+        Assert.Equal(("Why?", "from Jeff Veley", "Jeff Veley", "Henderson, TX", "flag-us", "General Questions"),
+            (fields["name"], fields["title"], fields["asker"], fields["location"], fields["flag"], fields["topic"]));
+    }
+
+    [Theory]
+    [InlineData("""{"q":"Why?","n":"Jeff Veley"}""")]
+    [InlineData("""{"q":"Why?","n":"Jeff Veley","l":5,"tag":null}""")]
+    [InlineData("""{"q":"Why?","n":"Jeff Veley","l":{"city":"Henderson"},"tag":["General Questions"]}""")]
+    public void ParseWithoutStringLocationOrTopicGivesEmpty(string body)
+    {
+        var question = MukanaQuestionSource.Parse(body, out _)!;
+        Assert.Equal(("Why?", "from Jeff Veley"), (question.Text, question.Title));
+        Assert.Equal(("", ""), (question.Location, question.Topic));
+        var fields = question.Fields();
+        Assert.Equal(("", "", ""), (fields["location"], fields["flag"], fields["topic"]));
     }
 }
