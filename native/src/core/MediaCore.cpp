@@ -2355,10 +2355,8 @@ void MediaCore::loadSceneGraph(const rpc::Json& command) {
         state.rectHeight = static_cast<float>(rect->getNumber("height", 1.0));
         state.hasRect = state.rectWidth > 0.f && state.rectHeight > 0.f;
       }
-      state.fitMode = route.getString("fitMode", "fill");
-      if (state.fitMode != "fit" && state.fitMode != "fill" && state.fitMode != "stretch") {
-        state.fitMode = "fill";
-      }
+      // fit / fill / stretch / fit-blur (#1383); anything else is the "fill" default.
+      state.fitMode = compositor::normalizeRouteFitMode(route.getString("fitMode", "fill"));
       // Default "none": PROGRAM (and everything downstream of it — virtual
       // camera, recordings, streams) must composite clean unless the operator
       // explicitly opts a route into a border.
@@ -3901,10 +3899,8 @@ bool MediaCore::applyPreviewScene(const rpc::Json& previewScene) {
         state.rectHeight = static_cast<float>(rect->getNumber("height", 1.0));
         state.hasRect = state.rectWidth > 0.f && state.rectHeight > 0.f;
       }
-      state.fitMode = route.getString("fitMode", "fill");
-      if (state.fitMode != "fit" && state.fitMode != "fill" && state.fitMode != "stretch") {
-        state.fitMode = "fill";
-      }
+      // fit / fill / stretch / fit-blur (#1383); anything else is the "fill" default.
+      state.fitMode = compositor::normalizeRouteFitMode(route.getString("fitMode", "fill"));
       state.borderStyle = route.getString("borderStyle", "none");
       state.borderColor = route.getString("borderColor", "#44C1A1");
       state.borderThickness = static_cast<float>((std::max)(0.0, (std::min)(12.0, route.getNumber("borderThickness", 2.0))));

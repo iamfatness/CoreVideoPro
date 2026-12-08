@@ -7922,6 +7922,12 @@ TEST(MediaCoreCommand, PreviewSameSourceFramingEditsReachTheCompositor) {
   EXPECT_EQ(observed->plan.layers.front().sourceScale, 1.f);
   route["fitMode"] = "fit"; sync();
   EXPECT_EQ(observed->plan.layers.front().fitMode, "fit");
+  // #1383: "Fit + blur" is a route mode of its own, never coerced to "fill".
+  route["fitMode"] = "fit-blur"; sync();
+  EXPECT_EQ(observed->plan.layers.front().fitMode, "fit-blur");
+  route["fitMode"] = "not-a-mode"; sync();
+  EXPECT_EQ(observed->plan.layers.front().fitMode, "fill");
+  route["fitMode"] = "fit"; sync();
   route["opacity"] = .5; sync();
   EXPECT_EQ(observed->plan.layers.front().opacity, .5f);
   route["rect"] = corevideo::rpc::Json::Object{{"x", .125}, {"y", .25}, {"width", .5}, {"height", .25}};
@@ -7940,6 +7946,44 @@ TEST(MediaCoreCommand, PreviewSameSourceFramingEditsReachTheCompositor) {
   EXPECT_EQ(observed->plan.layers.front().opacity, 0.f);
   route["opacity"] = 1.0; sync();
   EXPECT_EQ(observed->plan.layers.front().opacity, 1.f);
+}
+
+// #1383: the PROGRAM scene-graph parse keeps "fit-blur" too (the preview
+// parse is pinned in PreviewSameSourceFramingEditsReachTheCompositor).
+TEST(MediaCoreCommand, ProgramRouteParseKeepsFitBlur) {
+  class RecordingCompositor final : public corevideo::modules::ICompositor {
+   public:
+    explicit RecordingCompositor(std::unique_ptr<corevideo::modules::ICompositor> inner) : inner_(std::move(inner)) {}
+    std::string rendererName() const override { return inner_->rendererName(); }
+    corevideo::modules::ProgramFrame render(const corevideo::modules::CompositorRenderPlan& plan,
+        const std::vector<corevideo::modules::VideoFrame>& frames) override {
+      lastPlan = plan;
+      return inner_->render(plan, frames);
+    }
+    corevideo::modules::CompositorRenderPlan lastPlan;
+   private:
+    std::unique_ptr<corevideo::modules::ICompositor> inner_;
+  };
+  auto modules = corevideo::modules::createStubModules();
+  auto owned = std::make_unique<RecordingCompositor>(std::move(modules.compositor));
+  auto* compositor = owned.get();
+  modules.compositor = std::move(owned);
+  corevideo::core::MediaCore mediaCore(std::move(modules));
+  for (const auto& [sent, expected] : {std::pair<std::string, std::string>{"fit-blur", "fit-blur"},
+                                       {"stretch", "stretch"}, {"bogus", "fill"}}) {
+    (void)mediaCore.applyCommands(corevideo::rpc::Json::Array{
+        corevideo::rpc::Json::Object{{"type", "load-scene-graph"}, {"sceneId", "clip-" + sent},
+            {"routes", corevideo::rpc::Json::Array{corevideo::rpc::Json::Object{
+                {"routeId", "cam-0"}, {"mode", "capture-input"}, {"captureDeviceId", "decklink-1"},
+                {"fitMode", sent},
+                {"rect", corevideo::rpc::Json::Object{{"x", 0}, {"y", 0}, {"width", 1}, {"height", 1}}}}}}}});
+    mediaCore.renderDisplayTick();
+    const auto& plan = compositor->lastPlan;
+    const auto layer = std::find_if(plan.layers.begin(), plan.layers.end(),
+        [](const auto& l) { return l.participantId == "capture:decklink-1"; });
+    ASSERT_NE(layer, plan.layers.end()) << sent;
+    EXPECT_EQ(layer->fitMode, expected) << sent;
+  }
 }
 
 TEST(MediaCoreCommand, PreviewSameWallOpacityEditsAreApplied) {

@@ -1135,6 +1135,7 @@ if(BUILD_TESTING)
     tests/D3D11CompositorTest.cpp
     tests/D3D11BackdropBlurTest.cpp
     tests/GraphicsBackdropTest.cpp
+    tests/FitBlurTest.cpp
     tests/D3D11GraphicsReferenceTest.cpp
     tests/D2DCurveFlatteningTest.cpp
     tests/DirectorTest.cpp

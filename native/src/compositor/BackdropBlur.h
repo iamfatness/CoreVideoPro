@@ -24,7 +24,8 @@
 //
 // The pass (identical stages on both GPUs):
 //   1. downsample: average each d x d block of the region into a half-float
-//      texture (exact box filter, integer loads clamped to the frame);
+//      texture (exact box filter, integer loads clamped to the frame, or to
+//      the layer box for a Fit + blur layer, FitBlur.h);
 //   2. horizontal Gaussian, 3. vertical Gaussian (2r+1 discrete taps, loads
 //      clamped to the low-resolution region);
 //   4. composite: bilinear upsample (manual, clamped), tint, rounded-rect
@@ -101,6 +102,10 @@ struct BackdropRegion {
   int x0 = 0, y0 = 0;        // target px, multiples of d
   int lowWidth = 0, lowHeight = 0;
   int copyWidth = 0, copyHeight = 0;  // region clamped to the target (for a copy)
+  // Exclusive limit of every full-resolution load, in target px. 0 = the
+  // target edge (glass plates). A layer-confined blur (FitBlur.h, #1383) sets
+  // the box's right/bottom edge so it never samples a neighbouring layer.
+  int clampX1 = 0, clampY1 = 0;
 };
 
 inline int backdropFloorDiv(int a, int b) { return a >= 0 ? a / b : -((-a + b - 1) / b); }
@@ -249,12 +254,14 @@ inline void backdropReference(std::vector<uint8_t>& bgra, int width, int height,
   if (lw <= 0 || lh <= 0 || draw.bounds.empty()) return;
   std::vector<float> a(size_t(lw) * lh * 3), b(a.size());
   const auto at = [&](int x, int y) { return (size_t(y) * width + x) * 4; };
+  const int maxX = (r.clampX1 > 0 ? std::min(r.clampX1, width) : width) - 1;
+  const int maxY = (r.clampY1 > 0 ? std::min(r.clampY1, height) : height) - 1;
   for (int j = 0; j < lh; ++j) {
     for (int i = 0; i < lw; ++i) {
       float sum[3]{};
       for (int v = 0; v < d; ++v) {
         for (int u = 0; u < d; ++u) {
-          const int x = std::min(r.x0 + i * d + u, width - 1), y = std::min(r.y0 + j * d + v, height - 1);
+          const int x = std::min(r.x0 + i * d + u, maxX), y = std::min(r.y0 + j * d + v, maxY);
           const auto o = at(x, y);
           sum[0] += bgra[o + 2] / 255.f; sum[1] += bgra[o + 1] / 255.f; sum[2] += bgra[o] / 255.f;
         }

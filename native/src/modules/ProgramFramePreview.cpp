@@ -1,6 +1,7 @@
 #include "modules/ProgramFramePreview.h"
 
 #include "compositor/CompositorLayout.h"
+#include "compositor/FitBlur.h"
 #include "modules/OverlayTileRaster.h"
 
 #include <algorithm>
@@ -521,9 +522,31 @@ void fillSyntheticProgramFramePreview(
       const float imageW = imageFracW * rect.width;
       const float imageH = imageFracH * rect.height;
 
-      // Letterbox bars: when the content is smaller than the dest rect, paint
-      // the full rect with a dark bar color first, then the content on top.
-      if (framing.hasLetterbox) {
+      // #1383 Fit + blur (compositor/FitBlur.h): with real pixels and bars to
+      // fill, the bars are the source itself, "fill"-framed, blurred inside
+      // this box only and darkened, under the sharp "fit" pass below. The
+      // same three stages as the D3D11 and Metal compositors, judged against
+      // the same CPU reference (backdropReference).
+      const bool fitBlur = compositor::isFitBlurMode(layer.fitMode) && framing.hasLetterbox &&
+          frameForLayer && frameForLayer->hasPixels() && layerOpacity > 0.f;
+      compositor::BackdropDraw fitBlurDraw;
+      if (fitBlur &&
+          compositor::resolveFitBlurDraw({rect.x, rect.y, rect.width, rect.height}, layerOpacity, previewWidth, previewHeight, fitBlurDraw)) {
+        const auto fill = compositor::computeSourceFraming(
+            sourceWidth, sourceHeight, aspectRect, "fill", layer.sourceScale, layer.sourceOffsetX, layer.sourceOffsetY,
+            layer.sourceCropLeftPercent, layer.sourceCropRightPercent);
+        const CompositorLayerRect fillRect{
+            rect.x + (aspectRect.width > 0.f ? fill.imageX / aspectRect.width : 0.f) * rect.width,
+            rect.y + (aspectRect.height > 0.f ? fill.imageY / aspectRect.height : 0.f) * rect.height,
+            (aspectRect.width > 0.f ? fill.imageW / aspectRect.width : 1.f) * rect.width,
+            (aspectRect.height > 0.f ? fill.imageH / aspectRect.height : 1.f) * rect.height};
+        const auto crop = compositor::sourceCropInterval(layer.sourceCropLeftPercent, layer.sourceCropRightPercent);
+        blitVideoFrameLayerClipped(preview, *frameForLayer, fillRect, {rect.x, rect.y, rect.width, rect.height}, layerOpacity,
+                                   crop.left, crop.width);
+        compositor::backdropReference(preview.bgra, previewWidth, previewHeight, fitBlurDraw);
+      } else if (framing.hasLetterbox) {
+        // Letterbox bars: when the content is smaller than the dest rect, paint
+        // the full rect with a dark bar color first, then the content on top.
         const uint32_t barColor = 0xff05080c;
         fillRectBgra(preview.bgra, previewWidth, previewHeight, rect.x, rect.y, rect.width, rect.height, barColor, layerOpacity);
       }
