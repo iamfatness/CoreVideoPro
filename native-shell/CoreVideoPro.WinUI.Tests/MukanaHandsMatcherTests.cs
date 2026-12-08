@@ -131,4 +131,40 @@ public sealed class MukanaHandsMatcherTests
         Assert.Equal(MukanaMatchKind.NameGuess, r.Kind);
         Assert.Equal("zoom:1", r.SourceId);
     }
+
+    [Fact]
+    public void NameGuessRefusedWhenTheInputCarriesADifferentNumber()
+    {
+        var r = Assert.Single(MukanaHandsMatcher.Match(new[] { H("Ann Lee", 1062) }, NoLinks, new[] { C("zoom:1", "Ann Lee #999") }, NoExcluded));
+        Assert.Equal(MukanaMatchKind.Unmatched, r.Kind);
+        Assert.Null(r.SourceId);
+        // No pin, or no number on the candidate: unchanged.
+        Assert.Equal(MukanaMatchKind.NameGuess, Assert.Single(MukanaHandsMatcher.Match(new[] { H("Ann Lee", null) }, NoLinks, new[] { C("zoom:1", "Ann Lee #999") }, NoExcluded)).Kind);
+        Assert.Equal(MukanaMatchKind.NameGuess, Assert.Single(MukanaHandsMatcher.Match(new[] { H("Ann Lee", 1062) }, NoLinks, new[] { C("zoom:1", "Ann Lee") }, NoExcluded)).Kind);
+    }
+
+    [Fact]
+    public void DuplicateAfterAnExcludedFirstRowIsDropped()
+    {
+        var hands = new[] { H("Ann Lee", 1), H("Ann Lee", 2) };
+        var rows = MukanaHandsMatcher.Match(hands, NoLinks, new[] { C("zoom:1", "Ann Lee") }, new HashSet<string> { "zoom:1" });
+        Assert.Equal(MukanaMatchKind.Excluded, Assert.Single(rows).Kind);
+    }
+
+    [Fact]
+    public void NumberMatchBeatsAConflictingNameMatch()
+    {
+        var cands = new[] { C("zoom:1", "Guy 1062"), C("zoom:2", "Ann Lee") };
+        var r = Assert.Single(MukanaHandsMatcher.Match(new[] { H("Ann Lee", 1062) }, NoLinks, cands, NoExcluded));
+        Assert.Equal(MukanaMatchKind.NumberInName, r.Kind);
+        Assert.Equal("zoom:1", r.SourceId);
+    }
+
+    [Fact]
+    public void NullCandidateNameIsTolerated()
+    {
+        var cands = new[] { new MukanaHandCandidate("zoom:1", null!, true), C("zoom:2", "Ann Lee") };
+        var r = Assert.Single(MukanaHandsMatcher.Match(new[] { H("Ann Lee", 5) }, NoLinks, cands, NoExcluded));
+        Assert.Equal("zoom:2", r.SourceId);
+    }
 }

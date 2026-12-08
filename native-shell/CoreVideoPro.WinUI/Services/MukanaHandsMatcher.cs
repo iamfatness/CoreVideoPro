@@ -23,7 +23,7 @@ public static class MukanaHandsMatcher
         IReadOnlyList<MukanaHandCandidate> candidates,
         IReadOnlySet<string> excluded)
     {
-        var normalized = candidates.Select(c => NormalizeName(c.Name)).ToArray();
+        var normalized = candidates.Select(c => NormalizeName(c.Name ?? "")).ToArray();
         var seen = new HashSet<string>(StringComparer.Ordinal);
         var rows = new List<MukanaHandMatch>();
         foreach (var hand in hands)
@@ -42,8 +42,8 @@ public static class MukanaHandsMatcher
                 }
                 if (hit == null)
                 {
-                    var rx = new Regex($@"(?<!\d){pin}(?!\d)", RegexOptions.CultureInvariant);
-                    var byNumber = candidates.Where(c => rx.IsMatch(c.Name)).Take(2).ToList();
+                    var digits = pin.ToString(CultureInfo.InvariantCulture);
+                    var byNumber = candidates.Where(c => ContainsWholeNumber(c.Name ?? "", digits)).Take(2).ToList();
                     if (byNumber.Count == 1) { hit = byNumber[0]; kind = MukanaMatchKind.NumberInName; }
                 }
             }
@@ -54,7 +54,8 @@ public static class MukanaHandsMatcher
                 {
                     var byName = new List<MukanaHandCandidate>(2);
                     for (var i = 0; i < candidates.Count && byName.Count < 2; i++)
-                        if (normalized[i] == n) byName.Add(candidates[i]);
+                        if (normalized[i] == n && !CarriesDifferentNumber(candidates[i].Name ?? "", hand.Pin))
+                            byName.Add(candidates[i]);
                     if (byName.Count == 1) { hit = byName[0]; kind = MukanaMatchKind.NameGuess; }
                 }
             }
@@ -66,6 +67,28 @@ public static class MukanaHandsMatcher
             rows.Add(new MukanaHandMatch(hand, kind, hit.SourceId));
         }
         return rows;
+    }
+
+    private static bool ContainsWholeNumber(string text, string digits)
+    {
+        for (var at = text.IndexOf(digits, StringComparison.Ordinal); at >= 0;
+             at = text.IndexOf(digits, at + 1, StringComparison.Ordinal))
+        {
+            var end = at + digits.Length;
+            if ((at == 0 || !char.IsAsciiDigit(text[at - 1])) && (end >= text.Length || !char.IsAsciiDigit(text[end])))
+                return true;
+        }
+        return false;
+    }
+
+    // A name guess is refused when the input's own trailing panelist number is not this hand's pin.
+    private static bool CarriesDifferentNumber(string candidateName, int? pin)
+    {
+        if (pin is not int p) return false;
+        var m = TrailingNumber.Match(candidateName.TrimEnd());
+        if (!m.Success) return false;
+        var digits = m.Value.TrimStart('#').Trim().TrimStart('0');
+        return digits != p.ToString(CultureInfo.InvariantCulture);
     }
 
     public static IReadOnlyList<string> Members(IReadOnlyList<MukanaHandMatch> matches)
