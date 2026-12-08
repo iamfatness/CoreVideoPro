@@ -9280,6 +9280,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
 
         var tilesLayer = BuildTilesLayerWire(ProgramScene);
         var previewTilesLayer = BuildTilesLayerWire(PreviewScene);
+        RecordSentMukanaHands(PreviewScene);
         var inMeeting = _bridge.LastSnapshot?.MeetingState is { Length: > 0 } meetingState
             ? meetingState.Equals("in_meeting", StringComparison.Ordinal)
             : (bool?)null;

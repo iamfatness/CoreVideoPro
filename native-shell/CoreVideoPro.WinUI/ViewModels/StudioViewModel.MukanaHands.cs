@@ -10,6 +10,7 @@ public sealed partial class StudioViewModel
 {
     private readonly TilesHandsFreeze _handsFreeze = new();
     private readonly Dictionary<string, IReadOnlyList<string>> _handsLastLive = new(StringComparer.Ordinal);
+    private readonly MukanaHandsSendTracker _handsSent = new();
     private MukanaPanelistLinks? _panelistLinks;
 
     /// <summary>Per-meeting panelist links (pin to live input), loaded from the same folder as the Mukana source.</summary>
@@ -58,7 +59,14 @@ public sealed partial class StudioViewModel
     /// <summary>The wall members for a hands-mode scene (frozen on Program); null for any other scene.</summary>
     private IReadOnlyList<string>? MukanaHandMembersFor(Scene scene)
     {
-        if (!UsesMukanaHands(scene)) return null;
+        if (!UsesMukanaHands(scene))
+        {
+            // Left (or never in) hands mode: drop the hold and remembered lists so a stale hold cannot return later.
+            _handsFreeze.Members(scene.Id, false, [], []);
+            _handsLastLive.Remove(scene.Id);
+            _handsSent.Forget(scene.Id);
+            return null;
+        }
         var (candidates, excluded) = MukanaHandCandidates();
         var source = MukanaQuestions;
         var last = _handsLastLive.GetValueOrDefault(scene.Id) ?? [];
@@ -83,14 +91,22 @@ public sealed partial class StudioViewModel
     /// <summary>Workspace member state input: the Preview wall's resolved members, or null outside hands mode.</summary>
     private IReadOnlyCollection<string>? MukanaHandResolvedForWorkspace() => MukanaHandMembersFor(PreviewScene);
 
+    /// <summary>Called where a sync builds its wire: records the Preview hands members as sent.</summary>
+    private void RecordSentMukanaHands(Scene preview)
+    {
+        if (MukanaHandMembersFor(preview) is { } members) _handsSent.MarkSent(preview.Id, members);
+    }
+
     private void OnMukanaHandsChanged()
     {
         OnPropertyChanged(nameof(MukanaHandRows));
         var preview = PreviewScene;
         if (!UsesMukanaHands(preview) || preview.Id == ActiveSceneId) return;
-        var before = _handsLastLive.GetValueOrDefault(preview.Id) ?? [];
-        var after = MukanaHandMembersFor(preview) ?? [];
-        if (before.SequenceEqual(after)) return;
-        _ = SyncActiveSceneAsync("mukana-hands");
+        var current = MukanaHandMembersFor(preview) ?? [];
+        // Compared with what was last SENT, so a skipped sync (another in flight) is retried, never lost.
+        _ = _handsSent.ResyncIfNeededAsync(preview.Id, current,
+            () => SyncActiveSceneAsync("mukana-hands"),
+            onSkipped: () => QueueProductionSyncRetry("mukana-hands"),
+            onFailed: ex => LaunchLog.WriteException("mukana-hands sync failed", ex));
     }
 }

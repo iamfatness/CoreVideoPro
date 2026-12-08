@@ -13,7 +13,8 @@ public static class MukanaHandsMembership
         IReadOnlyList<MukanaHandCandidate> candidates,
         IReadOnlySet<string> excluded)
     {
-        if (hands is null || !handsKnown) return lastMembers;
+        // Unknown data reuses the last list, but never seats someone who is excluded now (host, self, reserved).
+        if (hands is null || !handsKnown) return lastMembers.Where(id => !excluded.Contains(id)).ToList();
         return MukanaHandsMatcher.Members(MukanaHandsMatcher.Match(hands.Panelists, links, candidates, excluded));
     }
 }
