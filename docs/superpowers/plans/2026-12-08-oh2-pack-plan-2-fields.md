@@ -271,3 +271,25 @@ Expected: PASS. If an existing test asserted the old two-key dictionary, update 
   - that Mac goldens are pending;
   - "do not merge without the owner".
   The controller pushes and opens the PR.
+
+---
+
+### Task 5: Pass Mukana's location and topic to the question (added 2026-12-08 after #1386/#1388 merged; `walla-9d` cleared these files)
+
+The branch is rebased on `main` 08686648. Mukana's Firebase `qs_liveQ` record uses the keys `n` (name), `q` (question), `l` (location), `tag` (topic), `v` (votes) and `ts`. This comes from `ohglobal/MukanaAPI` `src/server.ts:176-177`, `location: questionData.l, tag: questionData.tag`, not from a guess. MukanaAPI normalises the record to `{id, name, question, location, tag, timestamp}`. A live sample from the hosted server: `location: "Henderson, TX"`, `tag: "General Questions"`.
+
+**Files:**
+- Modify: `native-shell/CoreVideoPro.MediaCore/Services/MukanaQuestionSource.cs` (`Parse` reads `l` and `tag`)
+- Modify: `native-shell/CoreVideoPro.MediaCore/Services/MukanaApi.cs` (the question record reads `location` and `tag`)
+- Modify: `GraphicsFeedQuestion`, an additive change only. Add optional members so the question's full field set, built by `QuestionFields(text, asker, location, topic)`, reaches `OfferFeedAsync`/approval. Every existing `new GraphicsFeedQuestion(text, title)` call still compiles and behaves the same.
+- Test: `MukanaQuestionSourceTests.cs`, `MukanaApiProtocolTests.cs` (or whichever file tests MukanaApi's question parsing)
+
+- [ ] **Step 1: Write the failing tests**
+  - `Parse` of a PHP-feed record `{"q":"Why?","n":"Jeff Veley","l":"Henderson, TX","tag":"General Questions"}` gives fields location `Henderson, TX`, topic `General Questions` and flag `flag-us`, while name and title stay as today.
+  - A record without `l`/`tag`, or with non-string values, gives `""` for them.
+  - The same two cases for MukanaApi's `{id,name,question,location,tag,timestamp}`.
+  - End to end in a playout test: a Mukana question offered and approved writes location and flag to the Q&A row.
+- [ ] **Step 2: Run them to verify they fail.**
+- [ ] **Step 3: Implement.** Clip and trim as the existing fields do. Do not change the dedupe signature (`Text + Title`) or the reconnect, poll or hands behaviour.
+- [ ] **Step 4: Run the whole MediaCore test project.** Expected: PASS.
+- [ ] **Step 5: Commit** `feat(gfx): Mukana questions carry location and topic to the Q&A row`
