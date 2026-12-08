@@ -277,32 +277,66 @@ public sealed partial class GraphicsPlayoutServiceTests
         Assert.Equal(("", "", ""), (Field(row, "location"), Field(row, "flag"), Field(row, "topic")));
     }
 
-    [Fact]
-    public async Task UndeclaredFlagAssetIsSentEmpty()
+    private const string FlagDesign = "design-question-flag";
+
+    /// <summary>A Q&amp;A row on a declarative design that declares a string field <c>flag</c> drawn by an image layer
+    /// (<c>asset: {field: flag}</c>, collapsing when empty) and ships NO assets, so <c>flag-us</c> is undeclared. The question
+    /// "Q" from Henderson, TX is approved onto the row (the row itself stores <c>flag-us</c>).</summary>
+    private async Task<(GraphicsWorkspaceLibrary Library, GraphicsPlayoutService Service)> BuildWithUndeclaredFlagQuestion()
     {
-        const string design = "design-question-flag";
-        // Declares a flag image field (string id) drawn by an image layer, but ships no assets: flag-us is not declared.
         var definition = JsonSerializer.SerializeToElement(new {
-            templateId = design, templateVersion = 1,
+            templateId = FlagDesign, templateVersion = 1,
             fields = new object[] {
                 new { id = "name", type = "string", @default = "" }, new { id = "title", type = "string", @default = "" },
                 new { id = "flag", type = "string", @default = "" } },
             layers = new object[] {
                 new { id = "flag-image", type = "image", asset = new { field = "flag" }, collapseWhenEmpty = true } } });
-        _state = _state with { Templates = [.. _state.Templates, Template(design, "lower-third", "declarative", "name", "title", "flag") with { Definition = definition }] };
+        _state = _state with { Templates = [.. _state.Templates, Template(FlagDesign, "lower-third", "declarative", "name", "title", "flag") with { Definition = definition }] };
         var (library, service) = Build();
         var playlist = GraphicsWorkspaceLibrary.DefaultPlaylistFor(GraphicsShowStarters.All[0], _state, ohgEnabled: true)
-            .Select(r => r.Feed == GraphicsPlaylistRow.QuestionFeed ? r with { TemplateId = design, TemplateVersion = 1 } : r).ToList();
+            .Select(r => r.Feed == GraphicsPlaylistRow.QuestionFeed ? r with { TemplateId = FlagDesign, TemplateVersion = 1 } : r).ToList();
         Assert.True(await library.SavePlaylistAsync(playlist), library.Status);
-        Assert.Equal(design, service.FeedRow(GraphicsPlaylistRow.QuestionFeed)!.TemplateId);
+        Assert.Equal(FlagDesign, service.FeedRow(GraphicsPlaylistRow.QuestionFeed)!.TemplateId);
         await service.OfferFeedAsync(GraphicsPlaylistRow.QuestionFeed, GraphicsPlayoutService.QuestionFields("Q", "Jeff Veley", "Henderson, TX", "General Questions"));
         Assert.True((await service.ApproveQuestionAsync()).Accepted);
         Assert.Equal("flag-us", Field(service.FeedRow(GraphicsPlaylistRow.QuestionFeed)!, "flag"));
+        return (library, service);
+    }
+
+    [Fact]
+    public async Task UndeclaredFlagAssetIsSentEmpty()
+    {
+        var (_, service) = await BuildWithUndeclaredFlagQuestion();
         ClearCommands();
         var shown = await service.ShowFeedAsync(GraphicsPlaylistRow.QuestionFeed, auto: false);
         Assert.True(shown.Accepted, shown.Reason);
         var fields = Bodies("graphics.instance.create").Single().GetProperty("fields");
         Assert.Equal("Q", fields.GetProperty("name").GetString());
         Assert.Equal("", fields.GetProperty("flag").GetString());
+        // The row keeps flag-us but what was sent is the baseline: an undeclared flag never turns the row amber.
+        service.Observe(_state);
+        Assert.DoesNotContain("flag", service.DirtyFieldsOnAir(service.FeedRow(GraphicsPlaylistRow.QuestionFeed)!.Id));
+    }
+
+    /// <summary>A Shot Layout with row settings sends the resolver's fields (row values plus its overrides), which never pass RowFields:
+    /// the guard is applied there too.</summary>
+    [Fact]
+    public async Task UndeclaredFlagAssetIsSentEmptyByAShotLayout()
+    {
+        var (library, service) = await BuildWithUndeclaredFlagQuestion();
+        var row = service.FeedRow(GraphicsPlaylistRow.QuestionFeed)!;
+        var layout = new ShotLayout { Id = "qa-layout", Name = "Questions", RowIds = [row.Id],
+            // The layout's own override names the undeclared flag too: the resolver copies it straight into what is sent.
+            RowSettings = new Dictionary<string, ShotLayoutRowSettings>(StringComparer.Ordinal) {
+                [row.Id] = new() { Overrides = new Dictionary<string, JsonElement>(StringComparer.Ordinal) { ["flag"] = JsonSerializer.SerializeToElement("flag-us") } } } };
+        Assert.True(await library.SavePlaylistAsync(service.Playlist, [layout]), library.Status);
+        ClearCommands();
+        var cued = await service.CueLayoutAsync(layout.Id, SelectScene, null);
+        Assert.True(cued.Accepted, cued.Reason);
+        var sent = Commands.Where(c => c.Body.TryGetProperty("fields", out var f) && f.ValueKind == JsonValueKind.Object && f.TryGetProperty("flag", out _))
+            .Select(c => c.Body.GetProperty("fields")).ToArray();
+        Assert.NotEmpty(sent);
+        Assert.All(sent, fields => Assert.Equal("", fields.GetProperty("flag").GetString()));
+        Assert.Contains(sent, fields => fields.GetProperty("name").GetString() == "Q");
     }
 }

@@ -10,12 +10,13 @@ namespace CoreVideoPro.MediaCore.Services;
 /// <list type="number">
 /// <item>the text after the last comma is a 2-letter code: a US state, DC or territory gives <c>us</c>, else a Canadian province or territory
 /// gives <c>ca</c>, else a shipped alpha-2 code gives that code;</item>
-/// <item>the text after the last comma (the whole location when it has no comma), as a whole, is a country name, alpha-3 code or alias;</item>
-/// <item>the last space-separated token of the whole location is a shipped alpha-2 code, an alpha-3 code or a one-word name or alias
-/// (OH2's own rule, e.g. <c>Washington, D.C. USA</c>);</item>
+/// <item>the text after the last comma (the whole location when it has no comma), as a whole, is a US state / DC / Puerto Rico or Canadian
+/// province / territory full name (checked first), else a country name, alpha-3 code or alias;</item>
+/// <item>the last space-separated token of the whole location is a shipped alpha-2 code, else a US state or territory code (<c>Austin TX</c>),
+/// else an alpha-3 code or a one-word name or alias (OH2's own rule, e.g. <c>Washington, D.C. USA</c>);</item>
 /// <item>otherwise no flag (<c>""</c>): the template's flag layer collapses.</item>
 /// </list>
-/// Known and accepted: <c>Berlin, DE</c> is the US flag (DE is Delaware).</summary>
+/// Known and accepted: <c>Berlin, DE</c> is the US flag (DE is Delaware); <c>Tbilisi, Georgia</c> and <c>San Juan, Puerto Rico</c> are the US flag.</summary>
 public static class GraphicsQuestionFlags
 {
     /// <summary>The question field that carries the flag asset id.</summary>
@@ -76,6 +77,28 @@ public static class GraphicsQuestionFlags
         "WI", "WY", "DC", "PR", "GU", "VI", "AS", "MP"], StringComparer.OrdinalIgnoreCase);
     private static readonly HashSet<string> CanadaCodes = new(["AB", "BC", "MB", "NB", "NL", "NS", "NT", "NU", "ON", "PE", "QC", "SK", "YT"], StringComparer.OrdinalIgnoreCase);
 
+    /// <summary>US state, DC and Puerto Rico full names, and Canadian province and territory full names (controller ruling 2026-12-08):
+    /// rule 2 checks these before country names, so <c>Atlanta, Georgia</c> is the US flag (the OH audience is mostly American) and
+    /// <c>Halifax, Nova Scotia</c> is Canada's.</summary>
+    private static readonly Dictionary<string, string> RegionByName = BuildRegions();
+
+    private static Dictionary<string, string> BuildRegions()
+    {
+        string[] us = [
+            "Alabama", "Alaska", "Arizona", "Arkansas", "California", "Colorado", "Connecticut", "Delaware", "Florida", "Georgia", "Hawaii", "Idaho",
+            "Illinois", "Indiana", "Iowa", "Kansas", "Kentucky", "Louisiana", "Maine", "Maryland", "Massachusetts", "Michigan", "Minnesota",
+            "Mississippi", "Missouri", "Montana", "Nebraska", "Nevada", "New Hampshire", "New Jersey", "New Mexico", "New York", "North Carolina",
+            "North Dakota", "Ohio", "Oklahoma", "Oregon", "Pennsylvania", "Rhode Island", "South Carolina", "South Dakota", "Tennessee", "Texas",
+            "Utah", "Vermont", "Virginia", "Washington", "West Virginia", "Wisconsin", "Wyoming", "District of Columbia", "Puerto Rico"];
+        string[] canada = [
+            "Alberta", "British Columbia", "Manitoba", "New Brunswick", "Newfoundland and Labrador", "Nova Scotia", "Northwest Territories",
+            "Nunavut", "Ontario", "Prince Edward Island", "Quebec", "Québec", "Saskatchewan", "Yukon"];
+        var regions = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var name in us) regions[name] = "us";
+        foreach (var name in canada) regions[name] = "ca";
+        return regions;
+    }
+
     private static readonly string[] Codes = Shipped.Select(s => s.Code).ToArray();
     private static readonly HashSet<string> ShippedSet = new(Codes, StringComparer.OrdinalIgnoreCase);
     private static readonly Dictionary<string, string> NamesByCode = Shipped.ToDictionary(s => s.Code, s => s.Name, StringComparer.OrdinalIgnoreCase);
@@ -115,12 +138,16 @@ public static class GraphicsQuestionFlags
             if (CanadaCodes.Contains(tail)) return "ca";
             if (ShippedSet.Contains(tail)) return tail.ToLowerInvariant();
         }
-        // 2. the text after the last comma, as a whole, is a name, alpha-3 code or alias.
+        // 2. the text after the last comma, as a whole, is a US state or Canadian province name (before countries), else a country name,
+        // alpha-3 code or alias.
+        if (tail.Length > 0 && RegionByName.TryGetValue(tail, out var region)) return region;
         if (tail.Length > 0 && CodeByName.TryGetValue(tail, out var named)) return named;
         // 3. the last space-separated token of the whole location (OH2's rule).
         var space = text.LastIndexOfAny([' ', '\t', ',']);
         var token = Trim(space < 0 ? text : text[(space + 1)..]);
         if (token.Length == 2 && ShippedSet.Contains(token)) return token.ToLowerInvariant();
+        // A US state or territory code that is not also a shipped ISO code is the US (ruling 2026-12-08: "Austin TX"); "Austin CA" stays Canada.
+        if (token.Length == 2 && UsCodes.Contains(token)) return "us";
         return token.Length > 0 && CodeByName.TryGetValue(token, out var tokenCode) ? tokenCode : "";
     }
 

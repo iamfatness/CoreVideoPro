@@ -795,4 +795,22 @@ public sealed class GraphicsRowThumbnailsTests : IDisposable
         Assert.NotNull(thumbnails.Bytes("t0"));
         Assert.NotNull(thumbnails.PersonBytes("guest", "zoom:15"));
     }
+
+    /// <summary>OH2 Plan 2 Task 1 (ruling 2026-12-08): a row thumbnail sends the same flag value Show does. An undeclared <c>flag-xx</c> id
+    /// is "", a declared one is kept, and another image field is never touched.</summary>
+    [Fact]
+    public void ThumbnailSendsAnUndeclaredFlagEmptyAndKeepsADeclaredOne()
+    {
+        var definition = JsonSerializer.SerializeToElement(new {
+            templateId = "design-flag", templateVersion = 1,
+            assets = new object[] { new { id = "flag-no", sha256 = new string('0', 64), file = "flags/no.png" } } });
+        _state = _state with { Templates = [.. _state.Templates, Template("design-flag", "declarative", "name", "flag", "logo") with { Definition = definition }] };
+        GraphicsPlaylistRow Row(string flag) => new() { Id = "qa", Kind = GraphicsPlaylistRow.Title, Name = "Q&A", TemplateId = "design-flag", TemplateVersion = 1,
+            Fields = new Dictionary<string, JsonElement> { ["name"] = JsonSerializer.SerializeToElement("Q"), ["flag"] = JsonSerializer.SerializeToElement(flag),
+                ["logo"] = JsonSerializer.SerializeToElement("logo-undeclared") } };
+        JsonElement FieldsOf(string flag) => (JsonElement)GraphicsRowThumbnails.RequestFor(Row(flag), _state, new GraphicsShowDocument(), null)!["fields"]!;
+        Assert.Equal("", FieldsOf("flag-us").GetProperty("flag").GetString());
+        Assert.Equal("flag-no", FieldsOf("flag-no").GetProperty("flag").GetString());
+        Assert.Equal("logo-undeclared", FieldsOf("flag-us").GetProperty("logo").GetString());
+    }
 }

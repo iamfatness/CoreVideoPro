@@ -15,6 +15,18 @@ public sealed class GraphicsQuestionFlagsTests
     [InlineData("San Juan, PR", "flag-us")]
     [InlineData("Wilmington, DE", "flag-us")]
     [InlineData("Toronto, ON", "flag-ca")]
+    // Ruling 2026-12-08: state and province full names come before country names; a US state code with no comma is the US.
+    [InlineData("Atlanta, Georgia", "flag-us")]
+    [InlineData("Tbilisi, Georgia", "flag-us")]
+    [InlineData("San Juan, Puerto Rico", "flag-us")]
+    [InlineData("Seattle, Washington", "flag-us")]
+    [InlineData("Washington, District of Columbia", "flag-us")]
+    [InlineData("Santa Fe, New Mexico", "flag-us")]
+    [InlineData("Halifax, Nova Scotia", "flag-ca")]
+    [InlineData("Montreal, Québec", "flag-ca")]
+    [InlineData("Austin TX", "flag-us")]
+    [InlineData("Austin CA", "flag-ca")]
+    [InlineData("Indianapolis IN", "flag-in")]
     // Codes and names.
     [InlineData("Helsinki FI", "flag-fi")]
     [InlineData("Helsinki, Finland", "flag-fi")]
@@ -47,11 +59,19 @@ public sealed class GraphicsQuestionFlagsTests
         Assert.Equal("flag-us", GraphicsQuestionFlags.AssetIdFor("us"));
     }
 
+    /// <summary>Country names that are also US state / territory names: after a comma the state wins (ruling 2026-12-08), so these two
+    /// map back through their alpha-3 code instead.</summary>
+    private static readonly Dictionary<string, string> ShadowedByAState = new() { ["ge"] = "GEO", ["pr"] = "PRI" };
+
     [Fact]
     public void EveryShippedCodeHasANameEntry() =>
         Assert.All(GraphicsQuestionFlags.ShippedCodes, code => {
             var name = GraphicsQuestionFlags.EnglishName(code);
             Assert.False(string.IsNullOrWhiteSpace(name), code);
-            Assert.Equal(GraphicsQuestionFlags.AssetIdFor(code), GraphicsQuestionFlags.AssetId("Somewhere, " + name));
+            if (ShadowedByAState.TryGetValue(code, out var alpha3)) {
+                Assert.Equal("flag-us", GraphicsQuestionFlags.AssetId("Somewhere, " + name));
+                Assert.Equal(GraphicsQuestionFlags.AssetIdFor(code), GraphicsQuestionFlags.AssetId("Somewhere, " + alpha3));
+            }
+            else Assert.Equal(GraphicsQuestionFlags.AssetIdFor(code), GraphicsQuestionFlags.AssetId("Somewhere, " + name));
         });
 }
