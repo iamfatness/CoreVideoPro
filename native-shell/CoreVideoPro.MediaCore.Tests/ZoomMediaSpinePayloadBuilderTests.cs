@@ -527,6 +527,59 @@ public sealed class ZoomMediaSpinePayloadBuilderTests
     }
 
     [Fact]
+    public void TheDirectedGuestStaysASourceWhileAFollowRouteIsOnABus()
+    {
+        // #1387 (owner rule 2026-12-07: hold the last active speaker who isn't the host and
+        // never drop them from the view). The director only ever directs a source, so the guest
+        // in the follow spot WAS a source. If an off-air edit then takes away the tier that made
+        // them one (a wall slot, a cued Preview box), the director used to release them on the
+        // spot and their video was unsubscribed: the spot changed or went to a frozen picture.
+        // While a follow route is on a bus, the directed guest stays a source, LAST in the
+        // budget, so nobody else's position or purpose moves.
+        static ZoomMediaSpinePayloadBuilder.BuildInput Input(
+            string? directed, (int, string)[] wall, bool programFollow = true, bool previewFollow = false) => new()
+        {
+            EngineRunning = true,
+            Participants = [Guest("a", "A"), Guest("b", "B"), Guest("c", "C", videoOn: false), Guest("h", "Host")],
+            ProgramSceneRoutes = programFollow ? [Route(null, mode: "active-speaker")] : [],
+            PreviewSceneRoutes = previewFollow ? [Route(null, mode: "active-speaker")] : [],
+            Multiview = Wall(wall),
+            DirectedSpeakerId = directed
+        };
+        static IReadOnlyList<string> Sources(Dictionary<string, object?> payload) =>
+            Assert.IsAssignableFrom<IReadOnlyList<string>>(payload["sourceParticipantIds"]);
+
+        // b was directed from the wall; the operator then took b off the wall.
+        var held = ZoomMediaSpinePayloadBuilder.Build(Input("b", [(0, "a")]));
+        Assert.Equal(["a", "b"], Sources(held).ToArray());
+        Assert.Equal(["a:multiview", "b:follow-speaker"],
+            Video(held).Select(entry => $"{Pid(entry)}:{Purpose(entry)}").ToArray());
+        Assert.Contains("b", Audio(held));
+
+        // The same holds for a follow route that is only cued on Preview.
+        Assert.Equal(["a", "b"], Sources(ZoomMediaSpinePayloadBuilder.Build(
+            Input("b", [(0, "a")], programFollow: false, previewFollow: true))).ToArray());
+
+        // A camera-off directed guest stays a source (audio, and a director candidate) with no video.
+        var cameraOff = ZoomMediaSpinePayloadBuilder.Build(Input("c", [(0, "a")]));
+        Assert.Equal(["a", "c"], Sources(cameraOff).ToArray());
+        Assert.DoesNotContain("c", Video(cameraOff).Select(Pid));
+        Assert.Contains("c", Audio(cameraOff));
+
+        // Already a source: nothing moves (the order and the purposes are exactly the wall's).
+        var onWall = ZoomMediaSpinePayloadBuilder.Build(Input("b", [(0, "a"), (1, "b")]));
+        Assert.Equal(["a:multiview", "b:multiview"],
+            Video(onWall).Select(entry => $"{Pid(entry)}:{Purpose(entry)}").ToArray());
+
+        // No follow route on either bus, a directed id not in this meeting, or nobody directed:
+        // the source set is exactly today's.
+        Assert.Equal(["a"], Sources(ZoomMediaSpinePayloadBuilder.Build(
+            Input("b", [(0, "a")], programFollow: false))).ToArray());
+        Assert.Equal(["a"], Sources(ZoomMediaSpinePayloadBuilder.Build(Input("gone", [(0, "a")]))).ToArray());
+        Assert.Equal(["a"], Sources(ZoomMediaSpinePayloadBuilder.Build(Input(null, [(0, "a")]))).ToArray());
+    }
+
+    [Fact]
     public void ThePayloadNamesTheSourcesTheCoreMayFollowAndNobodyElse()
     {
         var payload = ZoomMediaSpinePayloadBuilder.Build(LiveInput(speaker: Host));

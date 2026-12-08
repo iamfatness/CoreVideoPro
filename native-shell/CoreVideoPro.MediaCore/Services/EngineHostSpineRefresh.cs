@@ -61,6 +61,8 @@ public sealed class EngineHostSpineRefresh
         var payload = ZoomMediaSpinePayloadBuilder.Build(input with
         {
             Participants = participants,
+            // #1387: the guest directed NOW, read with this roster (the intent's is stale).
+            DirectedSpeakerId = current.ActiveSpeakerId,
             DirectorExcludedParticipantIds = input.DirectorExcludedParticipantIds.Where(sourceIds.Contains).ToArray(),
             StickyAudioParticipantIds = input.StickyAudioParticipantIds.Where(sourceIds.Contains).ToArray()
         });

@@ -29,6 +29,11 @@ public static class ZoomMediaSpinePayloadBuilder
     {
         public IReadOnlyList<MediaCoreParticipantWire> Participants { get; init; } = [];
         public IReadOnlyList<string> DirectorExcludedParticipantIds { get; init; } = [];
+        /// <summary>
+        /// The core speaker director's current choice (the snapshot's <c>activeSpeakerId</c>).
+        /// Kept a source while a follow-speaker route is on a bus (#1387, ZoomSourceSetPolicy).
+        /// </summary>
+        public string? DirectedSpeakerId { get; init; }
         public bool Recording { get; init; }
         public string SelectedBreakoutRoomId { get; init; } = "main";
         public int MaxVideoSubscriptions { get; init; } = DefaultMaxVideoSubscriptions;
@@ -114,7 +119,8 @@ public static class ZoomMediaSpinePayloadBuilder
             PreviewTiles = input.PreviewTilesLayer,
             StickyAudioParticipantIds = input.StickyAudioParticipantIds,
             WallSources = input.Multiview?.Sources ?? [],
-            IsoParticipantIds = input.IsoParticipantIds
+            IsoParticipantIds = input.IsoParticipantIds,
+            DirectedSpeakerId = input.DirectedSpeakerId
         });
         var videoDecision = ZoomSourceSetPolicy.DecideVideo(sources, input.MaxVideoSubscriptions);
         var subscriptions = BuildSubscriptions(

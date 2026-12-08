@@ -20,6 +20,8 @@ namespace CoreVideoPro.MediaCore.Services;
 /// <item>Preview Tiles wall members (+ background)</item>
 /// <item>The multiview wall: in-show Show Input slots, in slot order</item>
 /// <item>Participants armed for ISO recording (only while "Program + ISOs" is on)</item>
+/// <item>The guest the core's speaker director currently directs, while a follow-speaker route
+/// is on Program or Preview (#1387, see below)</item>
 /// <item>Sticky Tiles audio members (see below): audio only, and only when no tier above
 /// already lists them</item>
 /// </list>
@@ -53,6 +55,17 @@ namespace CoreVideoPro.MediaCore.Services;
 /// every camera purpose is the top tier in the core, so the speaker is 1080P like everyone
 /// else and the old "follow-speaker shot is 720P" limitation is gone.</para>
 ///
+/// <para><b>The directed guest stays a source while held (#1387, owner rule 2026-12-07: "Hold
+/// the last active speaker who isn't the host in the active-speaker spot and don't drop them from
+/// the view").</b> The director only ever directs a source, so the guest in the follow spot WAS
+/// one. An off-air edit (a wall slot reassigned, a Preview box re-cued) used to take that tier
+/// away mid-hold: the director released them at once (a non-source is never followed) and their
+/// video was unsubscribed. So while a follow-speaker route is on either bus, the DIRECTED id the
+/// core reports (<see cref="Input.DirectedSpeakerId"/>, never the raw talker) is added after every
+/// real tier. For a guest who already is a source that is a no-op, so a change of speaker still
+/// moves nobody's position or purpose (N1); it only keeps the held guest from being dropped. The
+/// purpose is <c>follow-speaker</c> (every camera purpose is 1080P, so no renderer rebuild).</para>
+///
 /// <para><b>Purpose is a STABLE tier, not a position — and since 2026-09-20 it no longer moves
 /// resolution at all.</b> A participant holding a FIXED Program route gets <c>program</c>, else a
 /// fixed Preview route <c>preview</c>; anything else takes the purpose of the first tier that
@@ -72,6 +85,7 @@ public static class ZoomSourceSetPolicy
     public const string TilesAudioPurpose = "tiles-audio";
     public const string MultiviewPurpose = "multiview";
     public const string IsoPurpose = "iso";
+    public const string FollowSpeakerPurpose = "follow-speaker";
 
     private const string ZoomSourcePrefix = "zoom:";
     private const string FollowSpeakerRouteMode = "active-speaker";
@@ -92,6 +106,11 @@ public static class ZoomSourceSetPolicy
         public IReadOnlyList<MediaCoreMultiviewSourceWire> WallSources { get; init; } = [];
         /// <summary>Bare Zoom participant ids armed for ISO recording.</summary>
         public IReadOnlyList<string> IsoParticipantIds { get; init; } = [];
+        /// <summary>
+        /// The guest the core's speaker director directs now (its <c>activeSpeakerId</c>), or
+        /// null. Kept a source while a follow-speaker route is on a bus (#1387).
+        /// </summary>
+        public string? DirectedSpeakerId { get; init; }
     }
 
     /// <param name="VideoOn">False for a camera-off source AND for a sticky audio-only one.</param>
@@ -187,6 +206,12 @@ public static class ZoomSourceSetPolicy
         foreach (var participantId in input.IsoParticipantIds)
         {
             Add(BareZoomId(participantId), IsoPurpose);
+        }
+
+        // #1387: after every real tier, so it can only ever ADD the held guest, never move anyone.
+        if (input.ProgramRoutes.Any(IsFollowSpeakerRoute) || input.PreviewRoutes.Any(IsFollowSpeakerRoute))
+        {
+            Add(BareZoomId(input.DirectedSpeakerId), FollowSpeakerPurpose);
         }
 
         // LAST, so every real tier above wins: a sticky id that is also on the wall or ISO
