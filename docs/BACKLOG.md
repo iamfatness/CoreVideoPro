@@ -674,6 +674,8 @@ Owner rulings outstanding: [#743](https://github.com/iamfatness/CoreVideoPro/iss
 
 ## Unranked — show survival and operator findings
 
+- [#1370](https://github.com/iamfatness/CoreVideoPro/issues/1370) Preserve Zoom's sign-in requirement after SDK rejection and disconnect cleanup.
+- [#1371](https://github.com/iamfatness/CoreVideoPro/issues/1371) Keep the Zoom join active while the host decides admission, with waiting-room status and cancellation on macOS and Windows.
 - [#1368](https://github.com/iamfatness/CoreVideoPro/issues/1368) Mac Studio Tiles parity. Preserve tile bounds, wipe clipping, and Preview grading when composing Studio's monitor cells. Visual acceptance remains open pending a comparison of Scene Builder, the dedicated bus monitors, and Studio at matching scene revisions and display scales.
 
 - [#1088](https://github.com/iamfatness/CoreVideoPro/issues/1088): WinUI adapter conformance has a stale nameplate golden and Windows CI skips the test without a built show engine.

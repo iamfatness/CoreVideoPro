@@ -1106,6 +1106,69 @@ void setServerTestEnv(const char* name, const char* value) {
 }
 }  // namespace
 
+TEST(JsonRpcServer, WaitingRoomJoinReturnsRunningOrCompletesAsyncOnAdmission) {
+  using namespace corevideo::rpc;
+  using namespace corevideo::modules;
+  // Keep stdin open until the reply is written. EOF cancels an active join.
+  struct Input : std::stringbuf {
+    Input(std::string line, std::latch& reply) : std::stringbuf(std::move(line)), reply(reply) {}
+    std::latch& reply;
+    int_type underflow() override {
+      (void)waitForLatch(reply, std::chrono::seconds(5));
+      return traits_type::eof();
+    }
+  };
+  struct Output : std::stringbuf {
+    std::string terminal;
+    std::latch reply{1};
+    std::streamsize xsputn(const char* data, std::streamsize n) override {
+      auto written = std::stringbuf::xsputn(data, n);
+      if (!reply.try_wait() && std::string_view(data, n).find(terminal) != std::string_view::npos)
+        reply.count_down();
+      return written;
+    }
+  };
+  for (bool async : {false, true}) {
+    setServerTestEnv("COREVIDEO_ZOOM_ENGINE_PATH", "C:/fake/corevideo-zoom-engine.exe");
+    corevideo::core::MediaCore core(corevideo::modules::createStubModules());
+    setServerTestEnv("COREVIDEO_ZOOM_ENGINE_PATH", nullptr);
+    auto* runtime = core.zoomEngineRuntimeForTest();
+    JsonRpcServer server(core, [&](const Json&, const std::function<bool()>&) -> Json {
+      runtime->applyEngineEventForTest({ZoomEngineEventKind::WaitingRoom});
+      auto waiting = runtime->snapshot();
+      if (async) runtime->applyEngineEventForTest({ZoomEngineEventKind::Joined});
+      return waiting;
+    });
+    Output buffer;
+    buffer.terminal = async ? "\"type\":\"operation-completed\"" : "\"id\":\"join\"";
+    Input command(Json(Json::Object{{"id", "join"}, {"type", "zoom-join"},
+        {"payload", Json::Object{}}, {"asyncOperation", async}}).stringify() + "\n", buffer.reply);
+    std::istream input(&command);
+    std::ostream output(&buffer);
+    server.run(input, output);
+    std::istringstream lines(buffer.str());
+    std::string line, operationId;
+    int replies = 0, completions = 0;
+    while (std::getline(lines, line)) {
+      auto message = Json::parse(line).value();
+      if (message.getString("id") == "join") {
+        ++replies;
+        operationId = message.get("operation")->getString("operationId");
+        EXPECT_EQ(message.get("operation")->getString("state"), async ? "accepted" : "running");
+        if (!async) EXPECT_EQ(message.get("snapshot")->getString("meetingState"), "waiting_room");
+      }
+      if (message.getString("type") == "operation-completed") {
+        ++completions;
+        EXPECT_EQ(message.get("operation")->getString("operationId"), operationId);
+        EXPECT_EQ(message.get("operation")->getString("state"), "completed");
+        EXPECT_EQ(message.get("result")->get("snapshot")->getString("meetingState"), "in_meeting");
+      }
+    }
+    EXPECT_EQ(replies, 1);
+    EXPECT_EQ(completions, async ? 1 : 0);
+  }
+}
+
 TEST(JsonRpcServer, SessionAndHealthUseOneZoomRosterPerResponse) {
   using corevideo::core::SnapshotProjection;
   using corevideo::modules::EngineMutexGuardrail;

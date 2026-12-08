@@ -1263,12 +1263,21 @@ void JsonRpcServer::run(std::istream& input, std::ostream& output) {
       const bool async = request.get("asyncOperation") && request.get("asyncOperation")->asBool();
       Json response;
       try {
-        const auto snapshot = joinHandler_ ? joinHandler_(*request.get("payload"), cancelled) :
+        auto snapshot = joinHandler_ ? joinHandler_(*request.get("payload"), cancelled) :
             mediaCore_.joinZoom(*request.get("payload"), cancelled);
+        // Async clients already received their acknowledgement and expect one
+        // terminal completion. A synchronous caller gets the waiting snapshot now.
+        while (async && snapshot.getString("meetingState") == "waiting_room" && !cancelled()) {
+          std::unique_lock lock(joinMx);
+          joinCv.wait_for(lock, std::chrono::milliseconds(250), cancelled);
+          lock.unlock();
+          if (!cancelled()) snapshot = mediaCore_.zoomEngineSnapshotUnlocked().value_or(Json{});
+        }
         if (cancelled()) {
           response = failure(requestId(request), "operation-cancelled", "Zoom join was cancelled.");
         } else {
           auto operation = contracts::OperationStatus{processEpoch_, operationId,
+              snapshot.getString("meetingState") == "waiting_room" ? "running" :
               snapshot.getString("meetingState") == "in_meeting" ? "completed" : "failed", {}};
           response = success(requestId(request), Json::Object{{"type", "zoom-join"},
               {"snapshot", snapshot}, {"operation", contracts::toJson(operation)}});
@@ -1376,7 +1385,8 @@ void JsonRpcServer::run(std::istream& input, std::ostream& output) {
         if ((reqType == "zoom-leave" || reqType == "zoom-cancel") &&
             (!request->get("protocolVersion") || contracts::validateProtocolVersion(*request->get("protocolVersion")))) {
           std::lock_guard<std::mutex> lock(joinMx);
-          ++joinGeneration; // invalidate auth/spawn waits before applying Leave
+          ++joinGeneration; // invalidate auth/spawn/admission waits before applying Leave
+          joinCv.notify_all();
         }
         if (reqType.rfind("comms-", 0) == 0) {
           // Comms (Zoom talkback): a talk key must not wait on coreMutex. The

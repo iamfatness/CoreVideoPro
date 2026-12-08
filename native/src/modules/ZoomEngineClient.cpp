@@ -138,6 +138,7 @@ ZoomEngineEventKind kindForCommand(const std::string& command) {
   if (command == IPC_EVT_READY) return ZoomEngineEventKind::Ready;
   if (command == IPC_EVT_AUTH_OK) return ZoomEngineEventKind::AuthOk;
   if (command == IPC_EVT_AUTH_FAIL) return ZoomEngineEventKind::AuthFail;
+  if (command == IPC_EVT_WAITING_ROOM) return ZoomEngineEventKind::WaitingRoom;
   if (command == IPC_EVT_JOINED) return ZoomEngineEventKind::Joined;
   if (command == IPC_EVT_LEFT) return ZoomEngineEventKind::Left;
   if (command == "participants") return ZoomEngineEventKind::Participants;

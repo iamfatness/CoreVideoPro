@@ -11165,9 +11165,9 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
             return;
         }
 
-        if (meetingState is "idle" or "leaving")
+        if (meetingState is "idle" or "leaving" or ZoomMeetingAdmission.WaitingRoom)
         {
-            ZoomStatus = "Zoom Offline";
+            ZoomStatus = meetingState == ZoomMeetingAdmission.WaitingRoom ? "Zoom waiting room" : "Zoom Offline";
             Settings.ApplyMeetingStateLabel(meetingState, 0);
             ClearLiveProductionParticipants();
         }
