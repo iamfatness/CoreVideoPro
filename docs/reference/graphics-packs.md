@@ -187,7 +187,8 @@ the 8 KiB ceiling of `GraphicsTemplateCatalogFetch.SummarySnapshotBench`, becaus
 **Office Hours** (`oh2`, genre `office-hours`, name "Office Hours"; not in `GraphicsBuilder.PackGenreOrder`, so it sorts after every
 launch pack and Studio Hour). Design: `docs/superpowers/specs/2026-12-08-oh2-graphics-pack-design.md`. Source: the OH2 SPX templates'
 `question.html` / `question.css` / `variables.css` and `SS_names.html` / `spx_ssNames.css`, with every position measured from the
-settled frames of `screenshots/question.gif` scaled to a 1920 frame (all OH2 fonts are 2 vw, 38 px). Tokens: `--accentColor` `#05A5AF`
+settled frames of `screenshots/question.gif` scaled to a 1920 frame (the question card's fonts are OH2's 2 vw, 38 px; the tile
+plates' sizes differ, see below). Tokens: `--accentColor` `#05A5AF`
 (`brand.accent`, `brand.secondary`), `#slim` black 90 % (`brand.primary`), `#thick` black 60 % (`brand.surface`, also the tile plates'
 band), `--white` light grey `#AAAAAA` (`brand.onPrimary`, kept; `oh2-white-text` makes it white), `--leaderColor` `#A7F9FF`
 (`brand.onPrimaryMuted`); the panel's inset teal shadow `rgba(6,114,133,.3)` is a `fixed` 20 px gradient. `oh2-blue` swaps the accent
@@ -196,7 +197,9 @@ accent edge; the asker (`title`, Barlow 700 caps, right-aligned in 526 px) left 
 height 1.2, 1240 px wide); an 11 x 185 accent pill at the right. The panel opens from the bottom up (a `reveal`, direction `down`, 800 ms
 ease-in-out) while the bar slides up on its top edge, opaque (a `slide`, not a `rise`, which would fade it); the question rises 40 px
 (200-800 ms, quint-out), the asker fades in at 800 ms; the out reverses the in (texts fade 0-250 ms, then the panel closes downward
-and the bar rides back down, 150-850 ms). Deliberate differences from OH2:
+and the bar rides back down, 150-850 ms). The asker, question and pill sit in one group with the panel's geometry that carries the
+panel's reveal, so their own fade and rise are clipped by the opening and closing panel: no text ever draws over the bar or outside
+the panel (`GraphicsStylePacks.Oh2QuestionTextNeverShowsOutsideTheOpeningPanel` samples the motion every 5 ms). Deliberate differences from OH2:
 - The question wraps to at most **3 lines** (the engine's `maxLines` limit) and shrinks to a **24 px floor** (`minFontSize`), where OH2
   flows freely at 38 px; a real 300-character question fits above the floor, and 300 wide capitals end the third line in an ellipsis
   (`GraphicsStylePacks.Oh2QuestionFitsTheLongestMukanaQuestion`).
@@ -204,11 +207,15 @@ and the bar rides back down, 150-850 ms). Deliberate differences from OH2:
 - The asker is one field in Barlow 700 caps, wrapping to 2 lines then ellipsizing. OH2's `#personZone` has a bold name, a regular
   location line at 70 % opacity, a flag image and age / up-vote bubbles; none are drawn.
 - The bar is a fixed 1872 px (the label ellipsizes at 1300 px); there is no `#leader` flash, no URL block and no headline-only bar.
-- The divider pill is clipped by the panel's own reveal (a group with the panel's geometry), so it never shows over the bar.
+- The divider pill and both texts are clipped by the panel's own reveal (a group with the panel's geometry), so they never show over
+  the bar.
+- The accent edge is continuous from the bar down the panel (13 px, one colour). OH2's `.accent` (bar) and `.accentShaded` (panel)
+  are separate elements with a small gap between them, and the panel's edge carries the inset shadow; neither is drawn.
 - The panel's shadow is a 20 px linear gradient, not a blurred inset shadow.
 - The 800 ms moves use the engine's `ease-in-out` (smoothstep), the nearest curve to OH2's cubic ease-in-out.
 - Colours follow the CSS (90 % / 60 % black, `#AAAAAA` text); the GIF capture reads darker and brighter than those values.
-- Tile names: see below (two-line full plate without the `.dottie` pill; a 60 % band where `.backBar` is 50 %).
+- Tile names: see below (two-line full plate without the `.dottie` pill; a 60 % band where `.backBar` is 50 %; text sizes are
+  34 / 22 px on the full plate and 30 px on the compact one, not 38 px, so a name fits the 64 px and 50 px plates).
 
 Motion uses slice 8: News plates reveal with a feathered edge (expo-out) and the name bar carries
 the 8 s shine sweep; Corporate text builds word by word (80 ms, quint-out); Worship scripture builds
@@ -265,9 +272,9 @@ stores only the full template; the compact one is the same pack's pair).
   uses no staggered text and no soft shadow; Esports drops the glow; Worship, Corporate and Sports
   animate the whole graphic only. Measured with the shipped set: 16 full + 16 compact (the heaviest of
   each kind) admit 30.2 MiB.
-- **Parity:** sixteen fixtures `pack-<pack>-tile-name` and `pack-<pack>-tile-name-compact` (atlas,
+- **Parity:** eighteen fixtures `pack-<pack>-tile-name` and `pack-<pack>-tile-name-compact` (atlas,
   default palette), Windows reference rows in `contracts/graphics-raster-reference.json`. **Mac goldens
-  are pending:** regenerate `native/tests/golden/metal-graphics` for these 16 fixtures, Studio Hour's other 11 (`pack-studio-hour-*`)
-  and Office Hours' four (`pack-oh2-qa-question`, `pack-oh2-qa-question-no-asker` with an empty `title`, `pack-oh2-tile-name`,
-  `pack-oh2-tile-name-compact`) on the owner's Mac after merge (`COREVIDEO_WRITE_MAC_GOLDENS=1`); until then Mac parity for them is
+  are pending:** regenerate `native/tests/golden/metal-graphics` for these 18 fixtures (Office Hours' `pack-oh2-tile-name` and
+  `pack-oh2-tile-name-compact` among them), Studio Hour's other 11 (`pack-studio-hour-*`) and Office Hours' two question fixtures
+  (`pack-oh2-qa-question`, `pack-oh2-qa-question-no-asker` with an empty `title`) on the owner's Mac after merge (`COREVIDEO_WRITE_MAC_GOLDENS=1`); until then Mac parity for them is
   unverified.

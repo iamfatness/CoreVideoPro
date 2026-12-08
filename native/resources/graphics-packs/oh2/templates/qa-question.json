@@ -200,7 +200,7 @@
    "x": 30,
    "y": 8,
    "width": 1300,
-   "height": 44,
+   "height": 36,
    "text": {
     "field": "label"
    },
@@ -235,50 +235,50 @@
    }
   },
   {
-   "id": "asker-text",
-   "type": "text",
-   "x": 24,
-   "y": 95,
-   "width": 526,
-   "height": 92,
-   "text": {
-    "field": "title"
-   },
-   "font": "Barlow",
-   "fontSize": 38,
-   "fontWeight": 700,
-   "lineHeight": 1.2,
-   "color": {
-    "token": "brand.onPrimary"
-   },
-   "align": "right",
-   "maxLines": 2,
-   "overflow": "wrap-then-ellipsis",
-   "textTransform": "uppercase",
-   "collapseWhenEmpty": true,
-   "animations": {
-    "in": {
-     "type": "fade",
-     "startMs": 800,
-     "durationMs": 500,
-     "easing": "ease-out"
-    },
-    "out": {
-     "type": "fade",
-     "startMs": 0,
-     "durationMs": 250,
-     "easing": "ease-in"
-    }
-   }
-  },
-  {
-   "id": "divider-mask",
+   "id": "panel-content",
    "type": "group",
    "x": 0,
    "y": 44,
    "width": 1872,
    "height": 248,
    "children": [
+    {
+     "id": "asker-text",
+     "type": "text",
+     "x": 24,
+     "y": 51,
+     "width": 526,
+     "height": 92,
+     "text": {
+      "field": "title"
+     },
+     "font": "Barlow",
+     "fontSize": 38,
+     "fontWeight": 700,
+     "lineHeight": 1.2,
+     "color": {
+      "token": "brand.onPrimary"
+     },
+     "align": "right",
+     "maxLines": 2,
+     "overflow": "wrap-then-ellipsis",
+     "textTransform": "uppercase",
+     "collapseWhenEmpty": true,
+     "animations": {
+      "in": {
+       "type": "fade",
+       "startMs": 800,
+       "durationMs": 500,
+       "easing": "ease-out"
+      },
+      "out": {
+       "type": "fade",
+       "startMs": 0,
+       "durationMs": 250,
+       "easing": "ease-in"
+      }
+     }
+    },
     {
      "id": "divider",
      "type": "rect",
@@ -290,6 +290,43 @@
       "token": "brand.accent"
      },
      "cornerRadius": 5.5
+    },
+    {
+     "id": "question-text",
+     "type": "text",
+     "x": 586,
+     "y": 46,
+     "width": 1240,
+     "height": 140,
+     "text": {
+      "field": "name"
+     },
+     "font": "Barlow",
+     "fontSize": 38,
+     "fontWeight": 400,
+     "lineHeight": 1.2,
+     "color": {
+      "token": "brand.onPrimary"
+     },
+     "align": "left",
+     "maxLines": 3,
+     "overflow": "wrap-then-ellipsis",
+     "minFontSize": 24,
+     "animations": {
+      "in": {
+       "type": "rise",
+       "startMs": 200,
+       "durationMs": 600,
+       "easing": "quint-out",
+       "distance": 40
+      },
+      "out": {
+       "type": "fade",
+       "startMs": 0,
+       "durationMs": 250,
+       "easing": "ease-in"
+      }
+     }
     }
    ],
    "animations": {
@@ -308,43 +345,6 @@
      "easing": "ease-in-out",
      "direction": "down",
      "feather": 0
-    }
-   }
-  },
-  {
-   "id": "question-text",
-   "type": "text",
-   "x": 586,
-   "y": 90,
-   "width": 1240,
-   "height": 140,
-   "text": {
-    "field": "name"
-   },
-   "font": "Barlow",
-   "fontSize": 38,
-   "fontWeight": 400,
-   "lineHeight": 1.2,
-   "color": {
-    "token": "brand.onPrimary"
-   },
-   "align": "left",
-   "maxLines": 3,
-   "overflow": "wrap-then-ellipsis",
-   "minFontSize": 24,
-   "animations": {
-    "in": {
-     "type": "rise",
-     "startMs": 200,
-     "durationMs": 600,
-     "easing": "quint-out",
-     "distance": 40
-    },
-    "out": {
-     "type": "fade",
-     "startMs": 0,
-     "durationMs": 250,
-     "easing": "ease-in"
     }
    }
   }

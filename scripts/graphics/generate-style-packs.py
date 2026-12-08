@@ -1245,18 +1245,22 @@ def oh2():
         reveal_up(rect('panel-edge', 0, 44, 13, 248, tok('accent'))),
         ride(rect('bar', 0, 0, 1872, 44, tok('primary'))),
         ride(rect('bar-edge', 0, 0, 13, 44, tok('accent'))),
-        ride(text('label-text', 30, 8, 1300, 44, fld('label'), B, 38, 700, tok('onPrimary'), textTransform='uppercase')),
-        # #personZone wraps the asker onto a second line before it ellipsizes.
-        animate(text('asker-text', 24, 95, 526, 92, fld('title'), B, 38, 700, tok('onPrimary'), align='right', maxLines=2,
-                     overflow='wrap-then-ellipsis', textTransform='uppercase', collapseWhenEmpty=True),
-                motion('fade', 800, 500, 'ease-out'), motion('fade', 0, 250, 'ease-in')),
-        # #divider2 has no motion of its own in OH2: it opens with #thick. Its reveal runs on a group with the panel's
-        # geometry, so its clip is the panel's own and the pill never shows above the panel's top edge (over the bar).
-        reveal_up(node('group', 'divider-mask', 0, 44, 1872, 248,
-                       children=[rect('divider', 1846, 33, 11, 185, tok('accent'), cornerRadius=5.5)])),
-        animate(text('question-text', 586, 90, 1240, 140, fld('name'), B, 38, 400, tok('onPrimary'), maxLines=3,
-                     lineHeight=1.2, minFontSize=24, overflow='wrap-then-ellipsis'),
-                motion('rise', 200, 600, 'quint-out', distance=40), motion('fade', 0, 250, 'ease-in'))],
+        # The box ends at the bar's bottom edge (8 + 36 = 44); the caps (no descenders) sit on a baseline about 38 px down.
+        ride(text('label-text', 30, 8, 1300, 36, fld('label'), B, 38, 700, tok('onPrimary'), textTransform='uppercase')),
+        # Everything inside #thick sits in a group with the panel's geometry that carries the panel's reveal: a child's
+        # own motion composes under its parent's (GraphicsMotion sampleRun walks the unit chain; the parent's clip is taken
+        # before the child's transform), so the texts and the pill are clipped by the opening and closing panel and never
+        # draw over the bar or outside the panel, whatever their own fade or rise does. Children are panel-relative.
+        reveal_up(node('group', 'panel-content', 0, 44, 1872, 248, children=[
+            # #personZone wraps the asker onto a second line before it ellipsizes.
+            animate(text('asker-text', 24, 51, 526, 92, fld('title'), B, 38, 700, tok('onPrimary'), align='right', maxLines=2,
+                         overflow='wrap-then-ellipsis', textTransform='uppercase', collapseWhenEmpty=True),
+                    motion('fade', 800, 500, 'ease-out'), motion('fade', 0, 250, 'ease-in')),
+            # #divider2 has no motion of its own in OH2: it opens with #thick.
+            rect('divider', 1846, 33, 11, 185, tok('accent'), cornerRadius=5.5),
+            animate(text('question-text', 586, 46, 1240, 140, fld('name'), B, 38, 400, tok('onPrimary'), maxLines=3,
+                         lineHeight=1.2, minFontSize=24, overflow='wrap-then-ellipsis'),
+                    motion('rise', 200, 600, 'quint-out', distance=40), motion('fade', 0, 250, 'ease-in'))]))],
         {'anchor': 'lower-center', 'x': 0, 'y': -24, 'scale': 1}, {'type': 'none'}, out)
     # SS_names.html / spx_ssNames.css. .backBar: rgba(0,0,0,.5) with a 0.6 em --accentColor left border; .text1 (BOLD caps),
     # .dottie (a 6 x 16 accent pill) and .text2 (REGU caps) on one line. A horizontal-flow group cannot draw that line: a

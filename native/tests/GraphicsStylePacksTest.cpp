@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iterator>
 #include <map>
 #include <set>
@@ -16,6 +17,7 @@
 #include <vector>
 
 #include "graphics/GraphicsCompatibility.h"
+#include "graphics/GraphicsMotion.h"
 #include "graphics/GraphicsTemplate.h"
 #include "gtest/gtest.h"
 
@@ -123,11 +125,16 @@ TEST(GraphicsStylePacks, Oh2QuestionFitsTheLongestMukanaQuestion) {
   ASSERT_TRUE(colors && colors->isObject());
   const auto brand = corevideo::graphics::graphicsBrand(corevideo::graphics::defaultAppearance("compact-solid"),
                                                         colors->getString("brand.primary"), false, *colors);
-  const double minimum = [&] {
-    for (const auto& layer : definition->document().get("layers")->asArray())
+  // The question sits inside the panel's revealed group, so look through children too.
+  const std::function<double(const Json&)> minFontSize = [&](const Json& layers) {
+    for (const auto& layer : layers.asArray()) {
       if (layer.getString("id") == "question-text") return layer.getNumber("minFontSize");
+      if (const auto* children = layer.get("children"))
+        if (const double found = minFontSize(*children); found > 0) return found;
+    }
     return 0.;
-  }();
+  };
+  const double minimum = minFontSize(*definition->document().get("layers"));
   ASSERT_GT(minimum, 0.) << "question-text declares no minFontSize";
   const auto question = [&](const std::string& name) {
     auto fields = definition->defaultFields().asObject();
@@ -161,6 +168,64 @@ TEST(GraphicsStylePacks, Oh2QuestionFitsTheLongestMukanaQuestion) {
   const auto realText = question(real).second;
   EXPECT_GT(realText.fontSize, minimum) << "a real 300-character question no longer fits; it would end in an ellipsis";
   EXPECT_LT(realText.fontSize, 38.) << "a 300-character question fit at the full size: the box is larger than the look";
+}
+
+TEST(GraphicsStylePacks, Oh2QuestionTextNeverShowsOutsideTheOpeningPanel) {
+  // Live run 2026-12-08: the question appeared at its place while the panel was still opening, over the bar and over
+  // nothing. Sample every 5 ms of the in and out motion: wherever the question or asker is visible at all, it lies inside the
+  // panel's revealed area at that instant.
+  using corevideo::graphics::GraphicsBox;
+  using corevideo::graphics::GraphicsMotionPhase;
+  using corevideo::graphics::GraphicsMotionState;
+  std::string error;
+  const auto definition = GraphicsTemplate::load(readText(kPacks / kOh2 / "templates" / "qa-question.json"), error);
+  ASSERT_TRUE(definition) << error;
+  const auto colors = Json::parse(readText(kPacks / kOh2 / "palettes" / "oh2-teal.json"));
+  ASSERT_TRUE(colors && colors->isObject());
+  const auto brand = corevideo::graphics::graphicsBrand(corevideo::graphics::defaultAppearance("compact-solid"),
+                                                        colors->getString("brand.primary"), false, *colors);
+  GraphicsDrawing drawing;
+  ASSERT_TRUE(definition->resolve(definition->defaultFields(), brand, drawing, error)) << error;
+  const auto primitive = [&](const char* id) -> const corevideo::graphics::GraphicsPrimitive* {
+    for (const auto& p : drawing.primitives) if (p.id == id) return &p;
+    return nullptr;
+  };
+  const auto* panel = primitive("panel");
+  ASSERT_TRUE(panel && panel->unit >= 0);
+  const auto document = definition->document();
+  GraphicsMotionState state;
+  ASSERT_TRUE(corevideo::graphics::GraphicsTransition::read(*document.get("animations")->get("in"), state.graphicIn));
+  ASSERT_TRUE(corevideo::graphics::GraphicsTransition::read(*document.get("animations")->get("out"), state.graphicOut));
+  size_t visibleSamples = 0;
+  for (const char* id : {"question-text", "asker-text"}) {
+    const auto* text = primitive(id);
+    ASSERT_TRUE(text && text->unit >= 0) << id;
+    for (const auto phase : {GraphicsMotionPhase::In, GraphicsMotionPhase::Out}) {
+      for (double ms = 0; ms <= 1500; ms += 5) {
+        state.phase = phase;
+        state.elapsedMs = ms;
+        const auto open = corevideo::graphics::sampleRun(drawing, panel->unit, state);
+        const auto sample = corevideo::graphics::sampleRun(drawing, text->unit, state);
+        if (sample.opacity <= 0) continue;
+        GraphicsBox shown = sample.transform.apply(text->box);
+        if (sample.clip) {
+          const double left = std::max(shown.x, sample.clip->x), top = std::max(shown.y, sample.clip->y);
+          const double right = std::min(shown.x + shown.width, sample.clip->x + sample.clip->width);
+          const double bottom = std::min(shown.y + shown.height, sample.clip->y + sample.clip->height);
+          shown = {left, top, std::max(0., right - left), std::max(0., bottom - top)};
+        }
+        if (shown.width <= 0 || shown.height <= 0) continue;
+        ++visibleSamples;
+        const GraphicsBox area = open.clip ? *open.clip : panel->box;
+        const auto where = std::string(id) + (phase == GraphicsMotionPhase::In ? " in " : " out ") + std::to_string(ms) + " ms";
+        EXPECT_GE(shown.y, area.y - 1e-6) << where << ": drawn above the panel's open edge";
+        EXPECT_LE(shown.y + shown.height, area.y + area.height + 1e-6) << where;
+        EXPECT_GE(shown.x, area.x - 1e-6) << where;
+        EXPECT_LE(shown.x + shown.width, area.x + area.width + 1e-6) << where;
+      }
+    }
+  }
+  EXPECT_GT(visibleSamples, 100u) << "the texts were never visible: the sampling proves nothing";
 }
 
 // P4 smart tile names: every pack ships a full plate and a compact plate, found by metadata.tileName.
