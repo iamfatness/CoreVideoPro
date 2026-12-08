@@ -31,11 +31,11 @@ namespace corevideo::core {
 //
 // WHO IS STILL SHOWABLE. An id is skipped when the caller says it is not
 // eligible (the Zoom host, the CoreVideo account, an operator-excluded person,
-// or a guest who already has their own box in this scene: one person per
-// plan). The DIRECTED id is trusted for presence: the director already holds an
-// absent incumbent for its 60 s grace and lets them go after it. A PREVIOUSLY
-// directed id is held only while they are still in the meeting, so a guest who
-// left is never brought back after the director let them go.
+// a guest no longer a source of the show, or a guest who already has their own
+// box in this scene: one person per plan) or no longer in the meeting. Owner
+// rulings 2026-12-08: a guest who LEAVES or is REMOVED from the show is replaced
+// at once (never their frozen frame), so presence applies to the directed id
+// too; the caller treats an empty roster as unknown (an SDK gap), not a leave.
 //
 // THE MEETING. Zoom reuses per-meeting user ids, so the history is scoped to
 // one meeting: the caller passes the engine's speaker epoch, which moves on
@@ -53,7 +53,6 @@ class FollowSpeakerHold {
       epoch_ = epoch;
       recent_.clear();
     }
-    directed_ = directedSpeakerId;
     if (directedSpeakerId.empty()) {
       return;
     }
@@ -65,13 +64,12 @@ class FollowSpeakerHold {
   }
 
   // The most recent remembered guest the route may show: eligible, still in the
-  // meeting unless directed now, and with a content frame in this tick's gather.
+  // meeting, and with a content frame in this tick's gather.
   // "" for nobody (the caller renders the layer empty, never a slate).
   template <typename HasFrame, typename Eligible, typename Present>
   [[nodiscard]] std::string pick(HasFrame&& hasFrame, Eligible&& eligible, Present&& present) const {
     for (const auto& id : recent_) {
-      if (!eligible(id)) continue;
-      if (id != directed_ && !present(id)) continue;
+      if (!eligible(id) || !present(id)) continue;
       if (hasFrame(id)) return id;
     }
     return {};
@@ -89,16 +87,12 @@ class FollowSpeakerHold {
     return epoch == epoch_ ? recent_ : std::vector<std::string>{};
   }
 
-  void clear() {
-    recent_.clear();
-    directed_.clear();
-  }
+  void clear() { recent_.clear(); }
 
   [[nodiscard]] const std::vector<std::string>& remembered() const { return recent_; }
 
  private:
   std::uint64_t epoch_ = 0;
-  std::string directed_;
   std::vector<std::string> recent_;
 };
 

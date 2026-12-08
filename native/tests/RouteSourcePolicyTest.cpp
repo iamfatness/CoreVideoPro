@@ -117,7 +117,9 @@ TEST(FollowSpeakerHold, ASpeakerWhoLeavesIsNeverBoundWhileTheDirectorStillHoldsT
   corevideo::core::FollowSpeakerHold hold;
   hold.observe(1, "alice");
   hold.observe(1, "bob");
-x
+  // bob leaves: the director may still name him, but with no picture to show he is
+  // never bound (no slate); and since #1387 a guest missing from the roster is never
+  // held at all (ADirectedGuestWhoLeftTheMeetingIsNotHeld).
   hold.observe(1, "bob");
   EXPECT_EQ(hold.pick(Frames{{"alice"}}), "alice");
 }
@@ -150,12 +152,14 @@ struct Not {
 };
 }  // namespace
 
-TEST(FollowSpeakerHold, TheDirectedGuestIsHeldThroughTheDirectorsAbsenceGrace) {
+// Owner ruling 2026-12-08 (2): a guest who LEFT the meeting is replaced at once,
+// even while the director still names them; the bus may still hold their picture.
+TEST(FollowSpeakerHold, ADirectedGuestWhoLeftTheMeetingIsNotHeld) {
   corevideo::core::FollowSpeakerHold hold;
   hold.observe(1, "alice");
-  // alice dropped off the roster; the director keeps her for its 60 s grace and the
-  // source bus keeps her last picture, so the spot keeps her.
-  EXPECT_EQ(hold.pick(Ids{{"alice"}}, Not{}, Ids{}), "alice");
+  hold.observe(1, "bob");
+  EXPECT_EQ(hold.pick(Ids{{"alice", "bob"}}, Not{}, Ids{{"alice"}}), "alice");
+  EXPECT_EQ(hold.pick(Ids{{"alice", "bob"}}, Not{}, Ids{}), "");
 }
 
 TEST(FollowSpeakerHold, APreviousGuestWhoLeftTheMeetingIsNeverHeld) {

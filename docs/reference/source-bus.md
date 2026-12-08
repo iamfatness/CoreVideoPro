@@ -359,7 +359,10 @@ the bus; retiring them is **slice 4b**
     are absent from both the decoded tick and the engine roster, and
     `gatherSourceVideo` keeps that frame past the roster merge. The layer stays
     bound to them, so `annotateLayerSource` turns them `stalled` after
-    `kOnAirStallNs` and Program shows the held frame or black per THEIR policy.
+    `kOnAirStallNs` and Program shows the held frame or black per THEIR policy
+    (owner ruling 2026-12-08: a camera turned off on purpose freezes, by default).
+    A kept picture is never a reason to bind: a guest who left the meeting or was
+    removed from the show is replaced at once even though the bus still holds them.
     What the compositor has when a Zoom source's frames stop: the bus entry's
     `latest_` (a shared_ptr I420 copy, re-served every tick with the same frameId,
     so the GPU upload is the last one); the engine's own decoded slot is erased on

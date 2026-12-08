@@ -53,6 +53,9 @@ struct ZoomEngineParticipant {
   bool isHost = false;
   bool isMe = false;
   bool directorExcluded = false;
+  // #1387: a source of the show the speaker director may follow (true when the
+  // shell sends no source filter). Set on floorParticipants() only.
+  bool directorSource = true;
   // Core-owned incarnation. Changes when this SDK id leaves and reappears,
   // including a same-meeting id reuse. Zero is reserved for legacy producers.
   std::uint64_t sourceGeneration = 0;

@@ -338,29 +338,38 @@ _Moved verbatim from `CLAUDE.md` (#737). Paths are relative to the repo root._
   as something to keep; (b) the director handed the spot to a DIFFERENT, silent guest
   whenever the host talked while the incumbent was muted or camera-off (the host-beat
   branch required the incumbent unmuted, on camera and fresh); (c) the director
-  released the incumbent the instant they stopped being a source, and the shell gave
-  a follow route no tier, so an off-air edit (wall slot, Preview re-cue) dropped the
-  held guest and unsubscribed them; (d) a guest with their own fixed box in the same
+  released the incumbent the instant they stopped being a source (kept: owner ruling
+  (3) below says a removed guest leaves now) but the binding then still showed them
+  from history with their retained picture; (d) a guest with their own fixed box in the same
   scene was refused the follow route's person slot, so the spot went EMPTY whenever
-  they talked; (e) a previously directed guest who LEFT stayed bindable forever (their
-  frame persists per (a)). Now: `FollowSpeakerHold::keepAlive` names this meeting's
+  they talked; (e) a guest who LEFT stayed bindable (their frame persists per (a)):
+  for 60 s while directed, forever afterwards from history. Now: `FollowSpeakerHold::keepAlive` names this meeting's
   remembered guests to `syncZoomParticipantSources` and `gatherSourceVideo`, which keep
   their last picture past the engine roster, so the Program pass applies that
   source's own dropout policy (hold, default, or black after `kOnAirStallNs`; Preview
   and multiview hold); the binding stays frame-validated (a guest who never showed a
-  picture is never bound: no slate), skips host/me/excluded/boxed ids, and holds a
-  previously directed guest only while they are in the meeting (the directed one
-  rides the director's 60 s grace); the director keeps the incumbent through a host
-  beat; `ZoomSourceSetPolicy` adds the core's directed id (`DirectedSpeakerId`, from
-  the snapshot's `activeSpeakerId`, never the raw talker) LAST while a follow route is
-  on either bus (purpose `follow-speaker`), so the held guest stays subscribed and a
-  speaker change still moves nobody's position or purpose. Tests:
-  `FollowSpeakerSpot.*` (TilesRenderPlanTest), `FollowSpeakerHold.*`,
+  picture is never bound: no slate) and skips host/me/excluded/boxed ids; the
+  director keeps the incumbent through a host beat. **Owner rulings 2026-12-08 on the
+  four follow-ups:** (1) camera off on purpose FREEZES the last frame (the per-source
+  hold/black setting still applies); (2) a held guest who LEAVES is replaced AT ONCE —
+  "left" means missing from a DELIVERED roster (`ZoomActiveSpeakerDirector::departed`);
+  an EMPTY roster is an SDK gap and keeps the 60 s grace, and mute/camera-off/frame
+  blips never count; the binding requires presence for the directed id too;
+  (3) a guest REMOVED from Show Inputs (no longer a source) leaves the spot NOW — the
+  binding skips `!directorSource` (`ZoomEngineParticipant::directorSource`, set by
+  `floorParticipants()`), and a brief shell keep of the directed guest as a source was
+  reverted; after (2) or (3) the director refills the spot with the previous speaker,
+  else the first source guest on camera with a fresh picture (`refillCandidate`),
+  else nobody (the binding then falls back to the last remembered showable guest, or
+  empty); (4) the operator's pin ("hold guest") survives mute and camera-off
+  (`pinHoldable`) and ends only on release, exclusion, host/me, removal or departure.
+  Tests: `FollowSpeakerSpot.*` (TilesRenderPlanTest), `FollowSpeakerHold.*`,
   `ZoomBusRoster.AKeptGuestKeepsTheLastPictureAfterLeavingTheTickAndTheRoster`,
   `SourceVideoIngress.AKeptZoomGuestSurvivesTheRosterMergeAndOthersDoNot`,
-  `ZoomEngineRuntimeState.HostTalkingNeverHandsTheSpotToAGuestWhoDidNotSpeak`, shell
-  `TheDirectedGuestStaysASourceWhileAFollowRouteIsOnABus` and
-  `RefreshKeepsTheCurrentlyDirectedGuestAsASource`. Not live-verified yet.
+  `ZoomEngineRuntimeState.HostTalkingNeverHandsTheSpotToAGuestWhoDidNotSpeak`,
+  `...AGuestWhoLeavesTheRosterIsReleasedAtOnceButARosterGapIsNot`,
+  `...AGuestRemovedFromTheSourcesLeavesTheSpotForTheNextGuest`,
+  `...TheOperatorPinSurvivesMuteAndCameraOffUntilReleased`. Not live-verified yet.
   **(3) RESOLUTION IS A STABLE TIER, CAPPED, NO RATCHET.**
   **AMENDED 2026-09-20 — EVERY IN-SHOW CAMERA IS 1080P, NO PURPOSE IS 720P (owner
   ruling: "All sources should be pulling at the highest available for zoom. We

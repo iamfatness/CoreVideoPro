@@ -432,6 +432,7 @@ std::vector<ZoomEngineParticipant> ZoomEngineRuntimeState::floorParticipants() c
   for (const auto& [id, participant] : participants_) {
     auto copy = participant;
     copy.directorExcluded = speakerDirector_.isExcluded(id);
+    copy.directorSource = speakerDirector_.isSourceParticipant(id);
     result.push_back(std::move(copy));
   }
   return result;

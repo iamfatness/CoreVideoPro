@@ -2943,6 +2943,27 @@ struct FollowSpeakerHarness {
     ASSERT_TRUE(payload.has_value());
     (void)core->syncZoomMediaSpine(*payload, 0);
   }
+  // The operator's director exclusions (the Speaker director dialog / Show Input flag).
+  void exclude(const std::string& idsJson) {
+    const auto payload = corevideo::rpc::Json::parse(R"({"directorExcludedParticipantIds":)" + idsJson + "}");
+    ASSERT_TRUE(payload.has_value());
+    (void)core->syncZoomMediaSpine(*payload, 0);
+  }
+  // Ben (3) is directed first, then Ana (2), so the spot remembers both. The harness
+  // has no fresh-frame evidence, so the switch goes through an exclusion and back.
+  void directBenThenAna(const std::string& extraGuests = "") {
+    const std::string more = extraGuests.empty() ? "" : "," + extraGuests;
+    roster(3, R"({"id":2,"name":"Ana","has_video":true},{"id":3,"name":"Ben","has_video":true,"is_talking":true})" + more);
+    camera("2", 1);
+    camera("3", 1);
+    tick(2);
+    ASSERT_EQ(follow().participantId, "3");
+    exclude(R"(["3"])");
+    roster(2, R"({"id":2,"name":"Ana","has_video":true,"is_talking":true},{"id":3,"name":"Ben","has_video":true})" + more);
+    exclude("[]");
+    ASSERT_EQ(core->zoomSnapshot().getString("activeSpeakerId"), "2");
+    tick(2);
+  }
   void tick(int count = 1) { for (int i = 0; i < count; ++i) core->renderDisplayTick(); }
   const corevideo::modules::CompositorRenderPlanLayer& follow() const {
     const auto* layer = findLayer(compositor->lastPlan, "route:follow");
@@ -2978,7 +2999,10 @@ TEST(FollowSpeakerSpot, AHeldGuestWhoseVideoStopsStaysInTheSpotWithHerDropoutPol
   h.tick(2);
   ASSERT_EQ(h.follow().participantId, "2");
   ASSERT_TRUE(h.programDrew("2"));
+  EXPECT_EQ(h.follow().dropoutPolicy, "hold") << "the default dropout policy freezes the last frame";
 
+  // Owner ruling 2026-12-08 (1): camera off on purpose freezes the last frame by
+  // default; the per-source setting can choose black instead.
   h.apply(R"({"type":"set-source-policy","sourceId":"zoom:2","dropoutPolicy":"black"})");
   // Camera off, then the shell drops her video subscription (camera-off sources spend no budget).
   h.roster(1, R"({"id":2,"name":"Ana","has_video":false,"is_muted":true},)" + std::string(kBen));
@@ -3002,18 +3026,8 @@ TEST(FollowSpeakerSpot, AHeldGuestWhoseVideoStopsStaysInTheSpotWithHerDropoutPol
 TEST(FollowSpeakerSpot, AGuestWithTheirOwnBoxNeverEmptiesTheSpotItHoldsTheLastOtherSpeaker) {
   FollowSpeakerHarness h;
   h.apply(kGuestBoxAndFollowScene);
-  h.roster(3, R"({"id":2,"name":"Ana","has_video":true},{"id":3,"name":"Ben","has_video":true,"is_talking":true})");
-  h.camera("2", 1);
-  h.camera("3", 1);
-  h.tick(2);
-  ASSERT_EQ(h.follow().participantId, "3");
-
-  // Ana (who has the left box) takes the floor. The director releases Ben (he is
-  // no longer a source) and fills the vacancy with Ana.
-  h.sources(R"(["2"])");
-  h.roster(2, std::string(kAnaTalking) + "," + kBen);
-  ASSERT_EQ(h.core->zoomSnapshot().getString("activeSpeakerId"), "2");
-  h.tick(2);
+  // Ana (who has the left box) takes the floor after Ben.
+  h.directBenThenAna();
   const auto* box = findLayer(h.compositor->lastPlan, "route:box");
   ASSERT_NE(box, nullptr);
   EXPECT_EQ(box->participantId, "2");
@@ -3030,8 +3044,9 @@ TEST(FollowSpeakerSpot, AGuestWhoNeverShowedAPictureNeverTakesTheSpotFromTheHeld
   h.camera("2", 1);
   h.tick(2);
   ASSERT_EQ(h.follow().participantId, "2");
-  h.sources(R"(["4"])");  // Ana is released; Cy (no frames yet) fills the vacancy
+  h.exclude(R"(["2"])");  // Ana is released; Cy (no frames yet) fills the vacancy
   h.roster(4, R"({"id":2,"name":"Ana","has_video":true},{"id":4,"name":"Cy","has_video":true,"is_talking":true})");
+  h.exclude("[]");
   ASSERT_EQ(h.core->zoomSnapshot().getString("activeSpeakerId"), "4");
   h.tick(2);
   EXPECT_EQ(h.follow().participantId, "2");
@@ -3049,4 +3064,34 @@ TEST(FollowSpeakerSpot, LeavingTheMeetingNeverBindsTheOldGuestAgain) {
   (void)h.core->leaveZoom();
   h.tick(2);
   EXPECT_TRUE(h.follow().participantId.empty()) << "bound '" << h.follow().participantId << "' after leaving";
+}
+
+// Owner ruling 2026-12-08 (2): the held guest LEAVES the meeting -> the spot moves
+// at once to the last other guest with a picture, never her frozen frame for the
+// director's 60 s grace.
+TEST(FollowSpeakerSpot, AHeldGuestWhoLeavesIsReplacedAtOnce) {
+  FollowSpeakerHarness h;
+  h.apply(kFollowOnlyScene);
+  h.directBenThenAna();
+  ASSERT_EQ(h.follow().participantId, "2");
+  h.roster(0, kBen);  // Ana is missing from a delivered roster: she left
+  h.tick(2);
+  EXPECT_EQ(h.follow().participantId, "3") << "the spot held a departed guest";
+  EXPECT_TRUE(h.programDrew("3"));
+}
+
+// Owner ruling 2026-12-08 (3): the held guest is REMOVED from the show (no longer a
+// source) -> she leaves the spot now; it moves to the last other source guest.
+TEST(FollowSpeakerSpot, AHeldGuestRemovedFromTheShowLeavesTheSpotNow) {
+  FollowSpeakerHarness h;
+  h.apply(kFollowOnlyScene);
+  h.directBenThenAna();
+  ASSERT_EQ(h.follow().participantId, "2");
+  h.sources(R"(["3"])");
+  h.tick(2);
+  EXPECT_EQ(h.follow().participantId, "3") << "a guest removed from the show stayed on air";
+  // Nobody showable left: the spot is empty, never the removed guest.
+  h.sources("[]");
+  h.tick(2);
+  EXPECT_TRUE(h.follow().participantId.empty()) << "bound '" << h.follow().participantId << "'";
 }

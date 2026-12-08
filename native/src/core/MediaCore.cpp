@@ -738,12 +738,15 @@ std::string MediaCore::followSpeakerForRoutes(const std::vector<modules::VideoFr
     if (boxedGuests.count(id) != 0) return false;
     // A fixed host camera can stay warm after the operator excludes it. That frame
     // must never bring the host back through the director's previous-shot fallback.
+    // Owner ruling 2026-12-08 (3): a guest removed from the show (no longer a source)
+    // leaves the spot now, even though the bus may still hold their picture.
     return !std::any_of(roster.begin(), roster.end(), [&id](const auto& p) {
-      return (p.isHost || p.isMe || p.directorExcluded) && std::to_string(p.id) == id;
+      return (p.isHost || p.isMe || p.directorExcluded || !p.directorSource) && std::to_string(p.id) == id;
     });
   };
-  // A previously directed guest is held only while still in the meeting. An empty
-  // pre-read roster is unknown, not "everyone left" (a leave moves the epoch).
+  // A guest is held only while still in the meeting (owner ruling 2026-12-08 (2):
+  // a guest who left is replaced at once). An empty pre-read roster is unknown, an
+  // SDK gap, not "everyone left" (a real leave of the meeting moves the epoch).
   const auto present = [engineLive, &roster](const std::string& id) {
     if (!engineLive || roster.empty()) return true;
     return std::any_of(roster.begin(), roster.end(),
