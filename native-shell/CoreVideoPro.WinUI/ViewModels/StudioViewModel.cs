@@ -9002,8 +9002,6 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
             new ZoomMediaSpinePayloadBuilder.BuildInput
             {
                 Participants = participants,
-                // #1387: the follow spot's guest stays a source while held (ZoomSourceSetPolicy).
-                DirectedSpeakerId = nativeSnapshot?.ActiveSpeakerId,
                 DirectorExcludedParticipantIds = ReservedSpeakerParticipants(),
                 Recording = RecordingRequested,
                 SelectedBreakoutRoomId = _currentRoomId,
