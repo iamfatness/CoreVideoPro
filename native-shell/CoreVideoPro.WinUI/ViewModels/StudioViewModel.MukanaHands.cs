@@ -100,6 +100,7 @@ public sealed partial class StudioViewModel
     private void OnMukanaHandsChanged()
     {
         OnPropertyChanged(nameof(MukanaHandRows));
+        RefreshMukanaHandsPanel();
         var preview = PreviewScene;
         if (!UsesMukanaHands(preview) || preview.Id == ActiveSceneId) return;
         var current = MukanaHandMembersFor(preview) ?? [];

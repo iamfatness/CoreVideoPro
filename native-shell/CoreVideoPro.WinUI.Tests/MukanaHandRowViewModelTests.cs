@@ -1,0 +1,86 @@
+using CoreVideoPro.MediaCore.Services;
+using CoreVideoPro.WinUI.Services;
+using CoreVideoPro.WinUI.ViewModels;
+using Xunit;
+
+namespace CoreVideoPro.WinUI.Tests;
+
+public sealed class MukanaHandRowViewModelTests
+{
+    private static MukanaHandRowViewModel Row(MukanaMatchKind kind, MukanaHandStatus status = MukanaHandStatus.Raised, int? pin = 1180, string? sourceName = null) =>
+        new(new MukanaHandMatch(new MukanaHand("Ada Lovelace", pin, "Lagos", status), kind, sourceName is null ? null : "zoom:7"), sourceName);
+
+    [Theory]
+    [InlineData(MukanaMatchKind.Linked, "✓ Linked")]
+    [InlineData(MukanaMatchKind.NumberInName, "# Number")]
+    [InlineData(MukanaMatchKind.NameGuess, "≈ Guess")]
+    [InlineData(MukanaMatchKind.Unmatched, "Unmatched")]
+    [InlineData(MukanaMatchKind.NoVideo, "No video")]
+    public void BadgeTextPerKind(MukanaMatchKind kind, string badge) => Assert.Equal(badge, Row(kind).BadgeText);
+
+    [Fact]
+    public void ExcludedHasABadge() => Assert.False(string.IsNullOrWhiteSpace(Row(MukanaMatchKind.Excluded).BadgeText));
+
+    [Fact]
+    public void NumberAndText()
+    {
+        var row = Row(MukanaMatchKind.Linked);
+        Assert.Equal("#1180", row.NumberText);
+        Assert.Equal("Ada Lovelace", row.Name);
+        Assert.Equal("Lagos", row.Location);
+    }
+
+    [Fact]
+    public void NoPinGivesEmptyNumberAndCannotLink() 
+    {
+        var row = Row(MukanaMatchKind.Unmatched, pin: null);
+        Assert.Equal("", row.NumberText);
+        Assert.False(row.CanLink);
+    }
+
+    [Theory]
+    [InlineData(MukanaHandStatus.Queued, "Queued")]
+    [InlineData(MukanaHandStatus.Raised, "Raised")]
+    public void StatusText(MukanaHandStatus status, string text) => Assert.Equal(text, Row(MukanaMatchKind.Unmatched, status).StatusText);
+
+    [Fact]
+    public void OnlyNameGuessIsGuess()
+    {
+        foreach (var kind in Enum.GetValues<MukanaMatchKind>())
+            Assert.Equal(kind == MukanaMatchKind.NameGuess, Row(kind).IsGuess);
+    }
+
+    [Fact]
+    public void OnlyLinkedCanUnlink()
+    {
+        foreach (var kind in Enum.GetValues<MukanaMatchKind>())
+            Assert.Equal(kind == MukanaMatchKind.Linked, Row(kind).CanUnlink);
+    }
+
+    [Fact]
+    public void MatchedNameCarriesThrough() =>
+        Assert.Equal("Ada on cam", Row(MukanaMatchKind.NameGuess, sourceName: "Ada on cam").MatchedName);
+}
+
+public sealed class MukanaHandsHeaderTests
+{
+    [Fact]
+    public void FrozenWinsOverEverything() =>
+        Assert.Equal("Frozen while on Program", MukanaHandsHeader.Text(true, true, "Live", false, false, 3, 2));
+
+    [Fact]
+    public void PausedShowsStatus() =>
+        Assert.Equal("Mukana hands paused: Reconnecting", MukanaHandsHeader.Text(false, true, "Reconnecting", false, false, 0, 0));
+
+    [Fact]
+    public void PollingNeedsLiveConnection() =>
+        Assert.Equal("Raised hands need the live connection", MukanaHandsHeader.Text(false, true, "ok", true, false, 1, 1));
+
+    [Fact]
+    public void NoEndpointAsksToConnect() =>
+        Assert.Equal("Connect Mukana (MukanaAPI) to use raised hands.", MukanaHandsHeader.Text(false, false, "", false, false, 0, 0));
+
+    [Fact]
+    public void CountsWhenHealthy() =>
+        Assert.Equal("4 hands · 3 on the wall", MukanaHandsHeader.Text(false, true, "ok", true, true, 4, 3));
+}

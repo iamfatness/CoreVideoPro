@@ -434,3 +434,31 @@ wording).
 has not been seen rendered, and whether Zoom video-off removes the frame from the gather at
 once (drop now) or re-serves a frozen frame (drop at 4 s) was reasoned from `ZoomEngineRuntime`,
 not observed.
+
+## Mukana raised hands (membership mode `mukana-hands`)
+
+A Tiles scene's **Members** tab, Membership mode, offers **Mukana raised hands**. The wall then seats the people whose hands are
+queued or raised on the connected MukanaAPI server, in the host's order, instead of routed or eligible members. The mode needs the
+Mukana connection from the graphics rail (Connect Mukana…); `StudioViewModel.MukanaHands.cs` resolves hands to wall members and
+`MukanaHandsMatcher` / `MukanaHandsMembership` are the pure rules.
+
+- **Freeze on Program.** The scene on Program never changes membership: `TilesHandsFreeze` holds the members it went to air with
+  (a member stays unless their video leaves the roster). Preview follows the hands live and resyncs when they change; the panel
+  header reads "Frozen while on Program" for the Program scene.
+- **Matching, in order.** A saved link (pin to live source), then a number in the input's name matching the hand's pin
+  (`# Number`), then a normalised-name guess (`≈ Guess`, amber). Otherwise `Unmatched`; a match whose input has no video is
+  `No video`; the host, the operator and reserved speakers are excluded. The Hands panel (under the Membership mode list, shown
+  only for this mode) lists one row per hand with name, number, location, Queued/Raised, the badge, the matched input's name and
+  a **Link to…** / **Unlink** button. Hands from the polling fallback are queued-only, so the header says "Raised hands need the
+  live connection".
+- **Links are per meeting.** `MukanaPanelistLinks` (`mukana-panelist-links.json` next to the Mukana source) stores pin to live
+  input id for one Zoom meeting id; a different meeting id drops the saved links on the next link. **Link to…** is refused with
+  "Join the Zoom meeting to link panelists." when there is no meeting id (it would wipe the saved links), and a failed save reads
+  "Could not save the link." (logged, never thrown into XAML). The picker is a `MenuFlyout` built on click from
+  `TilesMemberChoicePolicy.Build(RoomParticipantsForInputs, TilesLocalVideoSources())`; there is no bound Selector. Rows are
+  rebuilt wholesale when hands, links, Preview/Program scene or the mode change (`RefreshMukanaHandsPanel`).
+- **No data versus empty.** `Hands == null` or not live means no trustworthy data: the wall keeps its last members (minus anyone
+  excluded now) and the header says "Mukana hands paused: <status>". An empty list from a live connection means nobody has a
+  hand up, and the wall empties. The two are never the same state.
+
+**Not verified live.** The panel XAML compiles and the pure logic is unit-tested; it has not been looked at in the running app.
