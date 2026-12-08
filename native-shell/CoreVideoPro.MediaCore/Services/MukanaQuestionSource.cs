@@ -1,18 +1,58 @@
+using System.Diagnostics;
 using System.Net.Http;
+using System.Net.WebSockets;
+using System.Text;
 using System.Text.Json;
 using System.Web;
 
 namespace CoreVideoPro.MediaCore.Services;
 
-/// <summary>A read-only Mukana subscription owned by Studio. Start, refresh and stop on the UI thread.</summary>
-public sealed class MukanaQuestionSource(Action<GraphicsFeedQuestion?> offer, Action changed) : IDisposable
+/// <summary>A read-only Mukana subscription owned by Studio. Start, refresh and stop on the UI thread; the session's awaits
+/// resume there, so <c>offer</c> and <c>changed</c> run on it too.
+/// <para>Two kinds of source (owner ruling 2026-12-08): a Mukana page link polls the legacy hoka PHP feed every 2 s; any other
+/// http/https/ws/wss address is the owner's MukanaAPI server, read over its WebSocket with a long-poll fallback
+/// (<see cref="MukanaApi"/>, <see cref="MukanaApiFallback"/>).</para></summary>
+public sealed class MukanaQuestionSource : IDisposable
 {
     private static readonly HttpClient Client = new() { Timeout = TimeSpan.FromSeconds(8), MaxResponseContentBufferSize = 256 * 1024 };
+    // Long-poll requests are held by the server for up to PollWait (25 s): their own client, with headroom over that.
+    private static readonly HttpClient PollClient = new() { Timeout = TimeSpan.FromSeconds(45), MaxResponseContentBufferSize = 256 * 1024 };
+    private const int MaxSocketMessageBytes = 256 * 1024;
+
+    private readonly Action<GraphicsFeedQuestion?> _offer;
+    private readonly Action _changed;
+    private readonly MukanaApiTimings _timings;
     private CancellationTokenSource? _session;
     private string? _preferences;
+
+    public MukanaQuestionSource(Action<GraphicsFeedQuestion?> offer, Action changed) : this(offer, changed, MukanaApiTimings.Default) { }
+
+    internal MukanaQuestionSource(Action<GraphicsFeedQuestion?> offer, Action changed, MukanaApiTimings timings)
+    {
+        _offer = offer;
+        _changed = changed;
+        _timings = timings;
+    }
+
+    /// <summary>The legacy question feed URL, or the MukanaAPI server's canonical http(s) address.</summary>
     public Uri? Endpoint { get; private set; }
+    public bool IsApi => Endpoint is { } endpoint && MukanaApi.IsApiServer(endpoint);
     public string Status { get; private set; } = "";
-    public string EventName => Endpoint is { } endpoint ? HttpUtility.ParseQueryString(endpoint.Query)["event"] ?? "" : "";
+    public string EventName => Endpoint is { } endpoint && !IsApi ? HttpUtility.ParseQueryString(endpoint.Query)["event"] ?? "" : "";
+    /// <summary>What the rail button names: the event for the legacy feed, "MukanaAPI host:port" for a server.</summary>
+    public string Label => Endpoint is not { } endpoint ? "" : IsApi ? "MukanaAPI " + endpoint.Authority : EventName;
+    /// <summary>The hands on the active question while a MukanaAPI WebSocket is live; null when unknown (legacy feed, polling,
+    /// reconnecting or disconnected). No hands graphic consumes it yet.</summary>
+    public MukanaHands? Hands { get; private set; }
+
+    /// <summary>Classifies a pasted link: a Mukana page or PHP feed link becomes the legacy feed URL, anything else on
+    /// http/https/ws/wss becomes a MukanaAPI server address.</summary>
+    public static Uri Resolve(string link)
+    {
+        if (!Uri.TryCreate((link ?? "").Trim(), UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https" or "ws" or "wss") || uri.UserInfo.Length != 0)
+            throw new ArgumentException("Paste the Mukana event link or your MukanaAPI server address (for example http://192.168.1.20:3001).");
+        return MukanaApi.IsApiServer(uri) ? MukanaApi.ServerAddress(uri) : QuestionEndpoint(uri.AbsoluteUri);
+    }
 
     public static Uri QuestionEndpoint(string link, string? fallbackEvent = null)
     {
@@ -73,7 +113,7 @@ public sealed class MukanaQuestionSource(Action<GraphicsFeedQuestion?> offer, Ac
         try
         {
             var saved = JsonSerializer.Deserialize<string?>(File.ReadAllText(_preferences));
-            if (saved is not null) Start(QuestionEndpoint(saved));
+            if (saved is not null) Start(Resolve(saved));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or ArgumentException)
         { SetStatus("Could not load the saved Mukana source."); }
@@ -86,7 +126,7 @@ public sealed class MukanaQuestionSource(Action<GraphicsFeedQuestion?> offer, Ac
 
     public void Connect(string link)
     {
-        var endpoint = QuestionEndpoint(link);
+        var endpoint = Resolve(link);
         Save(endpoint.AbsoluteUri);
         Start(endpoint);
     }
@@ -96,6 +136,12 @@ public sealed class MukanaQuestionSource(Action<GraphicsFeedQuestion?> offer, Ac
         Save(null);
         Start(null);
     }
+
+    /// <summary>Start a source without saving it (tests and probes).</summary>
+    internal void Open(string link) => Start(Resolve(link));
+
+    /// <summary>Stop without saving (tests and probes).</summary>
+    internal void Close() => Start(null);
 
     private void Save(string? link)
     {
@@ -112,14 +158,16 @@ public sealed class MukanaQuestionSource(Action<GraphicsFeedQuestion?> offer, Ac
     {
         if (!force && Endpoint == endpoint) return;
         _session?.Cancel();
-        if (Endpoint != endpoint) offer(null);
+        if (Endpoint != endpoint) _offer(null);
         Endpoint = endpoint;
-        SetStatus(endpoint is null ? "" : "Connecting to Mukana…");
-        changed();
+        Hands = null;
+        var api = endpoint is not null && MukanaApi.IsApiServer(endpoint);
+        SetStatus(endpoint is null ? "" : api ? MukanaApi.ConnectingStatus : "Connecting to Mukana…");
+        _changed();
         if (endpoint is null) return;
         var session = new CancellationTokenSource();
         _session = session;
-        _ = PollAsync(endpoint, session);
+        _ = api ? RunApiAsync(endpoint, session) : PollAsync(endpoint, session);
     }
 
     private async Task PollAsync(Uri endpoint, CancellationTokenSource session)
@@ -135,7 +183,7 @@ public sealed class MukanaQuestionSource(Action<GraphicsFeedQuestion?> offer, Ac
                     var body = await Client.GetStringAsync(endpoint, token);
                     token.ThrowIfCancellationRequested();
                     var question = Parse(body, out var dormant);
-                    offer(question);
+                    _offer(question);
                     SetStatus(dormant ? DormantStatus(body) : $"Connected to {EventName}");
                     delay = dormant ? 15 : 2;
                 }
@@ -148,14 +196,127 @@ public sealed class MukanaQuestionSource(Action<GraphicsFeedQuestion?> offer, Ac
             }
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
-        finally { if (ReferenceEquals(_session, session)) _session = null; session.Dispose(); }
+        finally { End(session); }
+    }
+
+    /// <summary>MukanaAPI: WebSocket first, long-poll after repeated socket failures, socket retried periodically while polling.</summary>
+    private async Task RunApiAsync(Uri server, CancellationTokenSource session)
+    {
+        var token = session.Token;
+        var plan = new MukanaApiFallback(_timings);
+        string? lastId = null;
+        try
+        {
+            while (!token.IsCancellationRequested)
+            {
+                if (plan.Mode == MukanaApiMode.Live || plan.ProbeDue(DateTimeOffset.UtcNow))
+                {
+                    var probing = plan.Mode == MukanaApiMode.Polling;
+                    var (opened, uptime) = await RunSocketAsync(server, token);
+                    token.ThrowIfCancellationRequested();
+                    if (Hands is not null) { Hands = null; _changed(); }
+                    if (probing && !opened) { plan.ProbeFailed(DateTimeOffset.UtcNow); continue; }
+                    var wait = plan.SocketEnded(opened, uptime, DateTimeOffset.UtcNow);
+                    if (plan.Mode == MukanaApiMode.Live)
+                    {
+                        SetStatus(MukanaApi.UnreachableStatus(wait));
+                        await Task.Delay(wait, token);
+                    }
+                    // The socket's question id is unknown to the poller: start the poll from scratch (it answers at once on a change).
+                    lastId = null;
+                    continue;
+                }
+                try
+                {
+                    var body = await PollClient.GetStringAsync(MukanaApi.PollAddress(server, lastId, _timings.PollWait), token);
+                    token.ThrowIfCancellationRequested();
+                    var reply = MukanaApi.ParsePoll(body);
+                    if (reply.HasData) { lastId = reply.QuestionId; _offer(reply.Question); }
+                    plan.PollSucceeded();
+                    SetStatus(MukanaApi.PollingStatus);
+                }
+                catch (Exception ex) when (!token.IsCancellationRequested && ex is HttpRequestException or JsonException or OperationCanceledException)
+                {
+                    var wait = plan.PollFailed();
+                    SetStatus(MukanaApi.UnreachableStatus(wait));
+                    await Task.Delay(wait, token);
+                }
+            }
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        finally { End(session); }
+    }
+
+    /// <summary>One WebSocket session: connect, opt in, then apply messages until it closes. Returns whether it opened and for how long.</summary>
+    private async Task<(bool Opened, TimeSpan Uptime)> RunSocketAsync(Uri server, CancellationToken token)
+    {
+        using var socket = new ClientWebSocket();
+        // The server pings every 30 s (ws lib) and ClientWebSocket answers automatically; our own keep-alive detects a dead link.
+        socket.Options.KeepAliveInterval = TimeSpan.FromSeconds(15);
+        socket.Options.KeepAliveTimeout = TimeSpan.FromSeconds(10);
+        using (var connect = CancellationTokenSource.CreateLinkedTokenSource(token))
+        {
+            connect.CancelAfter(_timings.Connect);
+            try { await socket.ConnectAsync(MukanaApi.SocketAddress(server), connect.Token); }
+            catch (Exception ex) when (!token.IsCancellationRequested && ex is WebSocketException or HttpRequestException or OperationCanceledException or IOException)
+            { return (false, TimeSpan.Zero); }
+        }
+        var opened = Stopwatch.StartNew();
+        try
+        {
+            foreach (var message in MukanaApi.OpeningMessages)
+                await socket.SendAsync(Encoding.UTF8.GetBytes(message), WebSocketMessageType.Text, true, token);
+            SetStatus(MukanaApi.LiveStatus);
+            var buffer = new byte[16 * 1024];
+            using var assembled = new MemoryStream();
+            while (true)
+            {
+                var result = await socket.ReceiveAsync(buffer, token);
+                if (result.MessageType == WebSocketMessageType.Close) break;
+                assembled.Write(buffer, 0, result.Count);
+                if (assembled.Length > MaxSocketMessageBytes) throw new InvalidDataException("MukanaAPI message too large.");
+                if (!result.EndOfMessage) continue;
+                var text = result.MessageType == WebSocketMessageType.Text ? Encoding.UTF8.GetString(assembled.GetBuffer(), 0, (int)assembled.Length) : "";
+                assembled.SetLength(0);
+                token.ThrowIfCancellationRequested();
+                Apply(MukanaApi.ParseMessage(text));
+            }
+        }
+        catch (Exception ex) when (!token.IsCancellationRequested && ex is WebSocketException or InvalidDataException or IOException or OperationCanceledException) { }
+        return (true, opened.Elapsed);
+    }
+
+    private void Apply(MukanaApiMessage message)
+    {
+        switch (message.Kind)
+        {
+            case MukanaApiMessageKind.Question:
+                _offer(message.Question);
+                SetStatus(MukanaApi.LiveStatus);
+                break;
+            case MukanaApiMessageKind.Hands:
+                Hands = message.Hands;
+                SetStatus(MukanaApi.LiveStatus);
+                _changed();
+                break;
+            case MukanaApiMessageKind.Error:
+                var error = message.Error ?? "";
+                SetStatus("MukanaAPI server error: " + (error.Length > 200 ? error[..200] + "…" : error));
+                break;
+        }
+    }
+
+    private void End(CancellationTokenSource session)
+    {
+        if (ReferenceEquals(_session, session)) _session = null;
+        session.Dispose();
     }
 
     private void SetStatus(string status)
     {
         if (Status == status) return;
         Status = status;
-        changed();
+        _changed();
     }
 
     public void Dispose() => _session?.Cancel();
