@@ -87,6 +87,7 @@ The prior window is complete: beta `beta-2026-11-06-74495ad` is public; #867 and
 |---|---|
 | [#1197](https://github.com/iamfatness/CoreVideoPro/issues/1197) | A new Solo scene becomes unsaved during queued editor initialization before any rename. Reproduced separately; does not displace #1199. |
 | [#1201](https://github.com/iamfatness/CoreVideoPro/issues/1201) | Stage Volt rundown clips in the Windows media bin, cue them on Preview, and take the confirmed clip to Program. |
+| [#1227](https://github.com/iamfatness/CoreVideoPro/issues/1227) | Show Edge NDI nodes, guests and feed health in Pro Sources. [Spec](superpowers/specs/2026-11-22-edge-operator-view-design.md) and [implementation plan](superpowers/plans/2026-11-22-edge-operator-view.md). |
 | [#1310](https://github.com/iamfatness/CoreVideoPro/issues/1310) | Windows 50 fps canvas/stream is 60 fps with one picture in six dropped (fixed 60 Hz render loop). Mac leaves 50 fps off by owner decision, December 3. |
 | [#1311](https://github.com/iamfatness/CoreVideoPro/issues/1311) | Either Zoom engine can drop a static slide's only screen-share frame while subscribing. Not reproduced live. |
 | [#1312](https://github.com/iamfatness/CoreVideoPro/issues/1312) | Nothing prevents two copies of the Mac app running against the same settings files. |
