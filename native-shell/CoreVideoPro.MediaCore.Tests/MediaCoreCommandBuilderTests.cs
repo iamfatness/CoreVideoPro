@@ -222,6 +222,21 @@ public sealed class MediaCoreCommandBuilderTests
     }
 
     [Fact]
+    public void FitBlurReachesTheCoreUnchanged()
+    {
+        // #1383: "fit-blur" is a route mode of its own; the builder forwards it, the core parses it.
+        var commands = MediaCoreCommandBuilder.BuildSyncCommands(new MediaCoreProductionSyncContext
+        {
+            ActiveSceneId = "custom-canvas",
+            SceneRoutes = [new("clip-1", "fixed", "mix", "media:clip", 0, 0, 1, 1, 0, FitMode: "fit-blur")],
+            Participants = Participants
+        });
+        var route = commands.Single(command => command.Type == "load-scene-graph")
+            .ExtensionData!["routes"].EnumerateArray().Single();
+        Assert.Equal("fit-blur", route.GetProperty("fitMode").GetString());
+    }
+
+    [Fact]
     public void SerializesMediaAssetPayloadForSceneGraphRoutes()
     {
         var commands = MediaCoreCommandBuilder.BuildSyncCommands(new MediaCoreProductionSyncContext

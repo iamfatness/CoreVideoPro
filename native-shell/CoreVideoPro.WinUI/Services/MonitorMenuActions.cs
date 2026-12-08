@@ -39,12 +39,12 @@ internal static class MonitorMenuActions
     {
         ShowInputSlotViewModel? Input(int n) => studio.ShowInputEditors.FirstOrDefault(i => i.SlotNumber == n);
         var input = route.ShowInputSlotNumber is { } slot ? Input(slot) : null;
-        if (input is not null) return SourceMenuActions.ContextFor(studio, input, sceneId, route.Id);
+        if (input is not null) return SourceMenuActions.ContextFor(studio, input, sceneId, route.Id) with { FitMode = route.FitMode };
         var id = CanonicalSourceId(route, n => Input(n)?.SourceId);
         var name = route.DisplayName.Length > 0 ? route.DisplayName : id ?? FallbackName(route);
         var reason = id is null && FollowsRule(route) ? SourceMenuBuilder.FollowsRuleReason : null;
         return SourceMenuActions.WithTileNames(studio, new SourceMenuContext(id, name, route.ShowInputSlotNumber, false, false, false, false, null, sceneId, route.Id,
-            string.Equals(sceneId, studio.ActiveSceneId, StringComparison.Ordinal), reason));
+            string.Equals(sceneId, studio.ActiveSceneId, StringComparison.Ordinal), reason) with { FitMode = route.FitMode });
     }
 
     /// <summary>The canonical source id of a scene layer (<see cref="EditTargetResolver.SourceIdForRoute"/>), or null when no real
@@ -74,6 +74,13 @@ internal static class MonitorMenuActions
         var table = new Dictionary<string, Func<IReadOnlyList<object?>, Task>>(StringComparer.Ordinal);
         foreach (var pair in SourceMenuActions.Handlers(studio, root, n => studio.ShowInputEditors.FirstOrDefault(i => i.SlotNumber == n))) table[pair.Key] = pair.Value;
         table[GraphicsRowMenuBuilder.EditDesign] = args => { if (args is [string rowId, ..]) studio.OpenGraphicInDesign(rowId); return Task.CompletedTask; };
+        // #1383: Preview-only fit edit (the menu offers it on the Preview monitor only; the Take carries it to Program).
+        table[MonitorMenuBuilder.LayerFitAction] = args =>
+        {
+            if (args is [string sceneId, string routeId, string mode] && studio.SetPreviewLayerFitMode(sceneId, routeId, mode) is { } refusal)
+                studio.CommandStatus = refusal;
+            return Task.CompletedTask;
+        };
         table[GraphicsRowMenuBuilder.StopAutoHide] = args => { if (args is [string instanceId, ..]) studio.GraphicsPlayout.StopAutoHide(instanceId); return Task.CompletedTask; };
         return table;
     }

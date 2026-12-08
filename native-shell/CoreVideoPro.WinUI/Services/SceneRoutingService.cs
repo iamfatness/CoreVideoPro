@@ -460,6 +460,7 @@ public static class SceneRoutingService
             normalized.SourceFramingModified = false;
         }
 
+        normalized.FitModeExplicit = route.FitModeExplicit;
         normalized.BorderStyle = NormalizeBorderStyle(route.BorderStyle);
         normalized.BorderColor = NormalizeBorderColor(route.BorderColor);
         normalized.BorderThickness = Math.Clamp(route.BorderThickness, 0, 12);
@@ -489,6 +490,7 @@ public static class SceneRoutingService
         route.SourceOffsetX = normalized.SourceOffsetX;
         route.SourceOffsetY = normalized.SourceOffsetY;
         route.SourceFramingModified = normalized.SourceFramingModified;
+        route.FitModeExplicit = normalized.FitModeExplicit;
         route.ColorGrade = normalized.ColorGrade;
         route.ZIndex = normalized.ZIndex;
     }
@@ -523,6 +525,7 @@ public static class SceneRoutingService
             target.SourceFramingModified = false;
         }
 
+        target.FitModeExplicit = source.FitModeExplicit;
         target.BorderStyle = NormalizeBorderStyle(source.BorderStyle);
         target.BorderColor = NormalizeBorderColor(source.BorderColor);
         target.BorderThickness = Math.Clamp(source.BorderThickness, 0, 12);
@@ -536,7 +539,7 @@ public static class SceneRoutingService
     public static string NormalizeFitMode(string? value) =>
         value switch
         {
-            "fit" or "fill" or "stretch" => value,
+            "fit" or "fill" or "stretch" or SourceRouteVisualDefaults.FitBlurMode => value,
             _ => SourceRouteVisualDefaults.FitMode
         };
 

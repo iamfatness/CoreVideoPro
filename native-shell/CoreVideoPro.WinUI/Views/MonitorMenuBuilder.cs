@@ -20,6 +20,12 @@ internal static class MonitorMenuBuilder
     public const string GraphicsOnProgramText = "Graphics on Program ▸";
     public const string TakeUnavailableReason = "Take unavailable", NothingOnAirReason = "Nothing on air", NoSourcesReason = "No sources";
 
+    /// <summary>#1383: the layer's content fitting, Preview monitor only. A Preview edit; the Take carries it to Program (the draft
+    /// path, like every Preview canvas edit), so the Program monitor never offers it. Args are [sceneId, routeId, mode].</summary>
+    public const string FitMenuText = "Fit ▸", LayerFitAction = "local.layer.fit";
+    public static readonly IReadOnlyList<(string Label, string Mode)> FitModes =
+        [("Fill", "fill"), ("Fit", "fit"), ("Fit + blur", "fit-blur"), ("Stretch", "stretch")];
+
     public static IReadOnlyList<GraphicsMenuItem> BuildItems(MonitorMenuContext c)
     {
         var items = new List<GraphicsMenuItem>
@@ -31,16 +37,29 @@ internal static class MonitorMenuBuilder
             Submenu(GraphicsOnProgramText, [.. c.OnAir.Select(a => new GraphicsMenuItem($"{a.Label} ▸", null, true, null, false) { Children = [.. a.ChipItems.Select(i => LabelHide(i, a.Label))] })], NothingOnAirReason),
             new("", null, true, null, true),
         };
-        if (c.HitSource is { } hit) items.Add(SourceSubmenu(hit));
-        items.Add(Submenu("Sources in this scene ▸", [.. c.SceneSources.Select(SourceSubmenu)], NoSourcesReason));
+        if (c.HitSource is { } hit) items.Add(SourceSubmenu(hit, c.IsProgram));
+        items.Add(Submenu("Sources in this scene ▸", [.. c.SceneSources.Select(s => SourceSubmenu(s, c.IsProgram))], NoSourcesReason));
         return items;
     }
 
     private static GraphicsMenuItem LabelHide(GraphicsMenuItem item, string label) =>
         item.ActionId == "graphics.playOut" ? item with { Text = $"Hide {label} from Program" } : item;
 
-    private static GraphicsMenuItem SourceSubmenu(SourceMenuContext source) =>
-        new($"{source.Name} ▸", null, true, null, false) { Children = SourceMenuBuilder.BuildItems(source) };
+    private static GraphicsMenuItem SourceSubmenu(SourceMenuContext source, bool isProgram)
+    {
+        var children = SourceMenuBuilder.BuildItems(source);
+        if (!isProgram && source is { SceneId: { Length: > 0 } sceneId, RouteId: { Length: > 0 } routeId })
+        {
+            var current = source.FitMode is { Length: > 0 } mode ? mode : "fill";
+            children = [.. children, new GraphicsMenuItem("", null, true, null, true),
+                new(FitMenuText, null, true, null, false)
+                {
+                    Children = [.. FitModes.Select(f => new GraphicsMenuItem(f.Label, LayerFitAction, true, null, false)
+                        { Args = [sceneId, routeId, f.Mode], IsChecked = string.Equals(current, f.Mode, StringComparison.Ordinal) })]
+                }];
+        }
+        return new($"{source.Name} ▸", null, true, null, false) { Children = children };
+    }
 
     private static GraphicsMenuItem Submenu(string text, IReadOnlyList<GraphicsMenuItem> children, string emptyReason) =>
         children.Count == 0 ? new(text, null, false, emptyReason, false) { Children = [] } : new(text, null, true, null, false) { Children = children };

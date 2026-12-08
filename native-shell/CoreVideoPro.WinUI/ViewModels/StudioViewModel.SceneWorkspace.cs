@@ -32,6 +32,47 @@ public sealed partial class StudioViewModel
         finally { if (temporary) workspace.Dispose(); }
     }
 
+    /// <summary>#1383: the Studio layer menu's Fill / Fit / Fit + blur / Stretch. A Preview edit through the same layer model as the
+    /// Sources inspector (<see cref="SceneCanvasLayerViewModel.FitMode"/>), so it marks the choice explicit and, for a scene that is on
+    /// Program, lands in the S2b draft: Program changes only when the Take carries it. Returns a refusal, or null.</summary>
+    public string? SetPreviewLayerFitMode(string sceneId, string routeId, string mode)
+    {
+        if (!string.Equals(sceneId, PreviewSceneId, StringComparison.Ordinal)) return "Cue the scene to Preview first";
+        var layer = PreviewCanvasLayers.FirstOrDefault(l => string.Equals(l.ItemId, routeId, StringComparison.Ordinal));
+        if (layer is null) return "That layer is not in the scene any more";
+        if (layer.EditorLocked) return "That layer is locked";
+        var fit = SceneRoutingService.NormalizeFitMode(mode);
+        layer.FitMode = fit;
+        LaunchLog.Write($"layer-fit: scene={sceneId} route={routeId} mode={fit} (Preview; Take carries it)");
+        return null;
+    }
+
+    /// <summary>#1383: runs the media fit default (<see cref="SourceFitDefaults"/>) over the Preview-editable routes and refreshes
+    /// Preview when it changed anything. Never touches Program's routes: a live scene's change waits in the draft for the Take.</summary>
+    private bool ApplyMediaFitDefaultsToPreview()
+    {
+        var routes = GetPreviewEditableRoutes();
+        var changed = SourceFitDefaults.ApplyAll(routes, MediaNaturalSize);
+        if (changed == 0) return false;
+        LaunchLog.Write($"layer-fit: default fit-blur applied to {changed} media layer(s) in {PreviewSceneId} (Preview)");
+        SyncPreviewCanvasLayers(routes);
+        PublishPreviewCompositionState(PreviewScene, routes.Select(ResolveRouteFromShowInput).ToList());
+        OnPropertyChanged(nameof(CanTake));
+        TakeCommand.NotifyCanExecuteChanged();
+        SchedulePreviewRoutingRefresh();
+        SyncLiveSceneEditIfNeeded(PreviewSceneId);
+        return true;
+    }
+
+    /// <summary>The natural size of the media a layer shows directly (<c>media:&lt;asset&gt;</c>), or null when the layer is not a
+    /// media layer. A Show Input slot layer is not: its slot can be re-assigned to a camera later, which must not inherit a fit
+    /// chosen for a clip. A media layer whose size is not known yet answers (null, null), so the rule waits.</summary>
+    private (int? Width, int? Height)? MediaNaturalSize(SourceRoute route)
+    {
+        if (!SourceFitDefaults.IsMediaRoute(route) || route.ShowInputSlotNumber is not null) return null;
+        return TryResolveRouteMediaAsset(route) is { } asset ? (asset.NaturalWidth, asset.NaturalHeight) : (null, null);
+    }
+
     public event EventHandler? WorkspaceContentChanged;
     private void NotifyWorkspaceContentChanged()=>WorkspaceContentChanged?.Invoke(this,EventArgs.Empty);
     private Scene? _workspacePreviewScene;

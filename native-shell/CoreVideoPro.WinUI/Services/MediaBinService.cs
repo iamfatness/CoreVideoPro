@@ -148,14 +148,23 @@ public sealed class MediaBinService
             {
                 return ProbeGifDimensions(filePath);
             }
+
+            // #1383: MP4 / MOV track header (display size, rotation applied) so a
+            // portrait clip gets the Fit + blur default when it is added to a scene.
+            if (extension is ".mp4" or ".mov" or ".m4v")
+            {
+                using var stream = File.OpenRead(filePath);
+                return IsoBmffDimensions.TryRead(stream) is { } size ? (size.Width, size.Height) : (null, null);
+            }
         }
         catch
         {
             // Dimension probing is best-effort; media remains usable without metadata.
         }
 
-        // Do not invent 1080p metadata for videos whose container has not been
-        // probed. The local player and native decoder still use their real size.
+        // Do not invent 1080p metadata for videos whose container was not read
+        // (WebM, or an MP4 / MOV without a readable track header). The local
+        // player and native decoder still use their real size.
         return (null, null);
     }
 

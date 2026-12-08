@@ -347,6 +347,8 @@ public sealed class PersistedSceneRoute
     public double? RectWidth { get; set; }
     public double? RectHeight { get; set; }
     public string FitMode { get; set; } = "fill";
+    // #1383: absent in older files (false): their fit was chosen before the rule existed.
+    public bool FitModeExplicit { get; set; }
     public string BorderStyle { get; set; } = "accent";
     public string BorderColor { get; set; } = "#44C1A1";
     public double BorderThickness { get; set; } = 2;
