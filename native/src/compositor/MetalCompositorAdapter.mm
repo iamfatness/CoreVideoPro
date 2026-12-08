@@ -66,6 +66,7 @@
 #include "compositor/MetalPixelBufferTextures.h"
 #include "compositor/MetalCompositorLibrary.h"
 #include "compositor/MetalBackdropBlur.h"  // P9 true backdrop blur ("glass")
+#include "compositor/FitBlur.h"            // #1383 Fit + blur (the same blur, confined to a layer box)
 #include "compositor/MetalCompositorTestHooks.h"
 #include "compositor/SourceUploadRing.h"
 #include "compositor/MetalProgramBuffer.h"
@@ -452,6 +453,7 @@ class MetalCompositor final : public ICompositor {
     if (monitorsUnwaited_ && monitorBackdropBlur_.ready())
       monitorBackdropBlur_.reserve(device_, targetWidth_, targetHeight_);
     backdropFailedThisFrame_ = false;
+    fitBlurFailedThisFrame_ = false;
     // The LIGHT display tick (skipCpuReadback) does NO readbacks and NO GPU
     // wait — an 8MB full-res readback under coreMutex at 60fps held the lock
     // at ~86%+ duty and starved every RPC request (sampled root cause of the
@@ -481,7 +483,10 @@ class MetalCompositor final : public ICompositor {
     // Same frame warnings as D3D11CompositorAdapter::render: an overlay still
     // preparing (or failed) is named on the Program frame and degrades health.
     if (backdropFailedThisFrame_) frame.warnings.push_back("graphics-backdrop-unavailable");
+    // #1383: a Fit + blur layer whose blur could not run drew plain fit bars.
+    if (fitBlurFailedThisFrame_) frame.warnings.push_back("source-fit-blur-unavailable");
     backdropFailedThisFrame_ = false;
+    fitBlurFailedThisFrame_ = false;
     if (programBufferDown) frame.warnings.push_back("program-buffer-failed");
     if (overlayRaster_.pendingThisFrame()) frame.warnings.push_back("graphics-preparing");
     if (overlayRaster_.failedThisFrame()) frame.warnings.push_back("graphics-preparation-failed");
@@ -3098,23 +3103,16 @@ class MetalCompositor final : public ICompositor {
                                                           layer.plan.sourceOffsetX,
                                                           layer.plan.sourceOffsetY, layer.plan.sourceCropLeftPercent, layer.plan.sourceCropRightPercent);
 
-    if (framing.hasLetterbox) {
-      drawSolidQuad(encoder, layer, renderPlan, rect, 0xff05080cu, layerAlpha);
-    }
-
-    const float imageFracX = aspectRect.width > 0.f ? framing.imageX / aspectRect.width : 0.f;
-    const float imageFracY = aspectRect.height > 0.f ? framing.imageY / aspectRect.height : 0.f;
-    const float imageFracW = aspectRect.width > 0.f ? framing.imageW / aspectRect.width : 1.f;
-    const float imageFracH = aspectRect.height > 0.f ? framing.imageH / aspectRect.height : 1.f;
-    const compositor::LayerRect imageRect{rect.x + imageFracX * rect.width,
-                                          rect.y + imageFracY * rect.height, imageFracW * rect.width,
-                                          imageFracH * rect.height};
-
+    const auto imageRectOf = [&](const compositor::SourceFraming& f) {
+      const float fracX = aspectRect.width > 0.f ? f.imageX / aspectRect.width : 0.f;
+      const float fracY = aspectRect.height > 0.f ? f.imageY / aspectRect.height : 0.f;
+      const float fracW = aspectRect.width > 0.f ? f.imageW / aspectRect.width : 1.f;
+      const float fracH = aspectRect.height > 0.f ? f.imageH / aspectRect.height : 1.f;
+      return compositor::LayerRect{rect.x + fracX * rect.width, rect.y + fracY * rect.height, fracW * rect.width,
+                                   fracH * rect.height};
+    };
+    const compositor::LayerRect imageRect = imageRectOf(framing);
     const auto crop = compositor::sourceCropInterval(layer.plan.sourceCropLeftPercent, layer.plan.sourceCropRightPercent);
-    // Main content pass: viewport = full rendered source layer; scissor = slot
-    // (or the explicit clipRect for remapped composites).
-    setViewportFromRect(encoder, imageRect);
-    setLayerConstants(encoder, layer, renderPlan, layer.color, layerAlpha, crop.width, 1.f, crop.left, 0.f);
 
     const bool isI420 = layer.frame != nullptr && layer.frame->hasI420();
     SourceTex* sourceTex = layer.frame != nullptr ? acquireSourceTex(*layer.frame) : nullptr;
@@ -3128,24 +3126,74 @@ class MetalCompositor final : public ICompositor {
       ++stats_.scratchUploads;
       scratchUploadsTotal_.fetch_add(1, std::memory_order_relaxed);  // published (R-B5)
     }
-    if (sourceTex != nullptr) {
-      [encoder setFragmentSamplerState:sampler_ atIndex:0];
-      if (isI420) {
-        [encoder setRenderPipelineState:i420Pipeline_];
-        [encoder setFragmentTexture:sourceTex->y atIndex:0];
-        [encoder setFragmentTexture:sourceTex->u atIndex:1];
-        [encoder setFragmentTexture:sourceTex->v atIndex:2];
+    const auto bindSource = [&](id<MTLRenderCommandEncoder> target) {
+      if (sourceTex != nullptr) {
+        [target setFragmentSamplerState:sampler_ atIndex:0];
+        if (isI420) {
+          [target setRenderPipelineState:i420Pipeline_];
+          [target setFragmentTexture:sourceTex->y atIndex:0];
+          [target setFragmentTexture:sourceTex->u atIndex:1];
+          [target setFragmentTexture:sourceTex->v atIndex:2];
+        } else {
+          [target setRenderPipelineState:texturedPipeline_];
+          [target setFragmentTexture:sourceTex->bgra atIndex:0];
+        }
       } else {
-        [encoder setRenderPipelineState:texturedPipeline_];
-        [encoder setFragmentTexture:sourceTex->bgra atIndex:0];
+        [target setRenderPipelineState:solidPipeline_];
       }
-    } else {
-      [encoder setRenderPipelineState:solidPipeline_];
-    }
+    };
     const compositor::LayerRect clip = layer.plan.hasClipRect
         ? compositor::LayerRect{layer.plan.clipRect.x, layer.plan.clipRect.y,
                                 layer.plan.clipRect.width, layer.plan.clipRect.height}
         : rect;
+
+    // #1383 Fit + blur (compositor/FitBlur.h), the D3D11 drawLayer's three
+    // stages: (a) "fill"-framed source scissored to the box, (b) the glass
+    // pass with its loads confined to the box (it ends this encoder and the
+    // pass continues in a fresh one, as drawBackdrops does), (c) the sharp
+    // "fit" pass below. If the pass cannot run: fit's plain bars plus the
+    // named warning, never a sharp or fake fill.
+    compositor::BackdropDraw fitBlurDraw;
+    MetalBackdropBlur& fitBlurPass = encodingOnMonitorQueue_ ? monitorBackdropBlur_ : backdropBlur_;
+    bool fitBlur = false;
+    if (compositor::isFitBlurMode(layer.plan.fitMode) && framing.hasLetterbox && sourceTex != nullptr && layerAlpha > 0.f) {
+      fitBlur = compositor::resolveFitBlurDraw(clip, layerAlpha, targetWidth_, targetHeight_, fitBlurDraw) &&
+          passCommandBuffer_ && passTarget_ && fitBlurPass.ready() &&
+          fitBlurPass.reserve(device_, targetWidth_, targetHeight_);
+      if (!fitBlur) fitBlurFailedThisFrame_ = true;
+    }
+    if (framing.hasLetterbox && !fitBlur) {
+      drawSolidQuad(encoder, layer, renderPlan, rect, 0xff05080cu, layerAlpha);
+    }
+    if (fitBlur) {
+      const auto fill = compositor::computeSourceFraming(
+          sourceWidth, sourceHeight, aspectRect, "fill", layer.plan.sourceScale, layer.plan.sourceOffsetX,
+          layer.plan.sourceOffsetY, layer.plan.sourceCropLeftPercent, layer.plan.sourceCropRightPercent);
+      setViewportFromRect(encoder, imageRectOf(fill));
+      setLayerConstants(encoder, layer, renderPlan, layer.color, layerAlpha, crop.width, 1.f, crop.left, 0.f);
+      bindSource(encoder);
+      setScissorFromRect(encoder, clip);
+      [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+      [encoder endEncoding];
+      encoder = nil;
+      const bool blurred = fitBlurPass.apply(passCommandBuffer_, passTarget_, fitBlurDraw);
+      MTLRenderPassDescriptor* pass = [MTLRenderPassDescriptor renderPassDescriptor];
+      pass.colorAttachments[0].texture = passTarget_;
+      pass.colorAttachments[0].loadAction = MTLLoadActionLoad;
+      pass.colorAttachments[0].storeAction = MTLStoreActionStore;
+      encoder = [passCommandBuffer_ renderCommandEncoderWithDescriptor:pass];
+      resetScissor(encoder);
+      if (!blurred) {
+        fitBlurFailedThisFrame_ = true;
+        drawSolidQuad(encoder, layer, renderPlan, rect, 0xff05080cu, layerAlpha);
+      }
+    }
+
+    // Main content pass: viewport = full rendered source layer; scissor = slot
+    // (or the explicit clipRect for remapped composites).
+    setViewportFromRect(encoder, imageRect);
+    setLayerConstants(encoder, layer, renderPlan, layer.color, layerAlpha, crop.width, 1.f, crop.left, 0.f);
+    bindSource(encoder);
     setScissorFromRect(encoder, clip);
     [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
     resetScissor(encoder);
@@ -3733,6 +3781,7 @@ class MetalCompositor final : public ICompositor {
   std::atomic<bool> pgmCellAgeMeasured_{false};       // the last multiview pass drew a picture
   bool pgmCellDrawnThisPass_ = false;                 // render thread
   bool backdropFailedThisFrame_ = false;
+  bool fitBlurFailedThisFrame_ = false;  // #1383, reported like backdropFailedThisFrame_
   id<MTLCommandBuffer> passCommandBuffer_ = nil;  // set only inside renderPassInto
   id<MTLTexture> passTarget_ = nil;
 };
