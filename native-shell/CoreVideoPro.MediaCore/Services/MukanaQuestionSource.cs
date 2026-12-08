@@ -22,7 +22,8 @@ public sealed class MukanaQuestionSource(Action<GraphicsFeedQuestion?> offer, Ac
         var eventName = (query["event"] ?? fallbackEvent)?.Trim();
         if (string.IsNullOrEmpty(eventName)) throw new ArgumentException("The Mukana link needs an event, for example ?event=officehours.");
         var builder = new UriBuilder(uri);
-        if (uri.IdnHost == "mukana.pxclabs.com" && uri.AbsolutePath == "/")
+        // Every Mukana page (the root, full.html, ...) is a browser page, never the feed: map them all.
+        if (uri.IdnHost == "mukana.pxclabs.com")
         {
             builder = new UriBuilder("https://hoka.pxclabs.com/phpsdk/php-panel-rest.php");
             query.Clear();
@@ -32,6 +33,21 @@ public sealed class MukanaQuestionSource(Action<GraphicsFeedQuestion?> offer, Ac
         builder.Query = query.ToString();
         builder.Fragment = "";
         return builder.Uri;
+    }
+
+    /// <summary>The operator status for a dormant reply: Mukana's own reason (e.g. its UTC time window) when it gives one.</summary>
+    public static string DormantStatus(string body)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(body);
+            if (doc.RootElement.ValueKind == JsonValueKind.Object &&
+                doc.RootElement.TryGetProperty("detail", out var detail) && detail.ValueKind == JsonValueKind.String &&
+                detail.GetString()?.Trim() is { Length: > 0 } reason)
+                return "Mukana feed closed: " + (reason.Length > 200 ? reason[..200] + "…" : reason);
+        }
+        catch (JsonException) { }
+        return "Mukana event is idle.";
     }
 
     public static GraphicsFeedQuestion? Parse(string body, out bool dormant)
@@ -120,7 +136,7 @@ public sealed class MukanaQuestionSource(Action<GraphicsFeedQuestion?> offer, Ac
                     token.ThrowIfCancellationRequested();
                     var question = Parse(body, out var dormant);
                     offer(question);
-                    SetStatus(dormant ? "Mukana event is idle." : $"Connected to {EventName}");
+                    SetStatus(dormant ? DormantStatus(body) : $"Connected to {EventName}");
                     delay = dormant ? 15 : 2;
                 }
                 catch (Exception ex) when (!token.IsCancellationRequested && ex is HttpRequestException or JsonException or OperationCanceledException)

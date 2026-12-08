@@ -14,6 +14,34 @@ public class MukanaQuestionSourceTests
         Assert.Throws<ArgumentException>(() => MukanaQuestionSource.QuestionEndpoint("https://mukana.pxclabs.com/"));
     }
 
+    // Owner's link 2026-12-07: Mukana's attendee/operator pages live under page paths (full.html), not only "/".
+    // Polling the page itself returns HTML, so every Mukana page must map to the question feed.
+    [Theory]
+    [InlineData("https://mukana.pxclabs.com/full.html?event=officehours#officehours")]
+    [InlineData("https://mukana.pxclabs.com/full.html?event=officehours")]
+    [InlineData("https://MUKANA.pxclabs.com/index.html?event=officehours")]
+    [InlineData("https://mukana.pxclabs.com/some/page.html?event=officehours&theme=dark#x")]
+    public void AnyMukanaPageLinkResolvesToTheQuestionFeed(string link)
+    {
+        Assert.Equal(
+            "https://hoka.pxclabs.com/phpsdk/php-panel-rest.php?event=officehours&req=question",
+            MukanaQuestionSource.QuestionEndpoint(link).AbsoluteUri);
+    }
+
+    // Owner 2026-12-07: nightly shows met the server's time window, shown only as "idle".
+    // The operator must see Mukana's own reason, never a bare idle.
+    [Theory]
+    [InlineData("""{"status":200,"detail":"This page is only available between 1200 and 1900 UTC. It is currently 0138"}""",
+        "Mukana feed closed: This page is only available between 1200 and 1900 UTC. It is currently 0138")]
+    [InlineData("""{"status":"off_hours"}""", "Mukana event is idle.")]
+    [InlineData("""{"status":200,"detail":"   "}""", "Mukana event is idle.")]
+    public void DormantStatusCarriesMukanasReason(string body, string expected)
+    {
+        Assert.Null(MukanaQuestionSource.Parse(body, out var dormant));
+        Assert.True(dormant);
+        Assert.Equal(expected, MukanaQuestionSource.DormantStatus(body));
+    }
+
     [Theory]
     [InlineData("""{"q":"Who is next?","n":"Alex"}""")]
     [InlineData("""{"q":{"q":"Who is next?","n":"Alex"}}""")]
