@@ -306,12 +306,14 @@ def broadcast_panels(p, name, heading, body, weight, body_weight):
     return [segment_opener(p, name, heading, body, weight, body_weight), question_card(True), bulletin] + ([] if p == 'studio-hour' else [question_card(False)])
 
 
-def pack(ident, name, genre, fonts, palettes, templates):
+def pack(ident, name, genre, fonts, palettes, templates, panels=True):
+    # panels=False: the pack ships only its own templates, without the shared broadcast panels (oh2).
     heading = fonts[0]['family']
     body = fonts[-1]['family']
     heading_weight = 600 if ident in ('corporate-clarity', 'worship-grace', 'talk-studio') else 700
     body_weight = {'minimal-line': 700, 'worship-grace': 500, 'sports-kinetic': 700}.get(ident, 600)
-    templates = [*templates, *broadcast_panels(ident, name, heading, body, heading_weight, body_weight)]
+    if panels:
+        templates = [*templates, *broadcast_panels(ident, name, heading, body, heading_weight, body_weight)]
     PACKS[ident] = {'name': name, 'genre': genre, 'fonts': fonts, 'palettes': palettes, 'templates': templates}
 
 
@@ -1194,6 +1196,91 @@ def studio():
     STATUS[p] = 'Task 8.2 (owner ruling 2026-12-03): the approved graphics rail mockup look.'
 
 
+# ── Office Hours (OH2) ──────────────────────────────────────────────────────
+# The Office Hours OH2 SPX graphics (oh2-templates-src: css/variables.css, css/question.css,
+# css/spx_ssNames.css, question.html, SS_names.html), so small OH shows run without SPX. Design:
+# docs/superpowers/specs/2026-12-08-oh2-graphics-pack-design.md, sections 5 and 6. 1920 x 1080: 1 vw = 19.2 px,
+# 1 vh = 10.8 px; OH2's font size (--nameFontSize / --contentFontSize) is 2 vw = 38 px. Barlow 400 (REGU) and 700 (BOLD).
+# No title, bug or shared broadcast panels (pack(panels=False)): the catalog summary has a byte budget.
+def oh2():
+    B = 'Barlow'
+    p = 'oh2'
+    out = {'type': 'fade', 'durationMs': 250, 'easing': 'ease-in'}
+
+    def reveal_up(n):
+        # #thick: clip-path inset(100% 0 0 0) opened over 800 ms, from the bottom up. A reveal's direction names the side
+        # it enters from (GraphicsMotion), so bottom-up is 'down'; its top edge then tracks the bar's 248 px rise exactly.
+        return animate(n, motion('reveal', 0, 800, 'quint-out', direction='down', feather=0))
+
+    def ride(n):
+        # #slim: from bottom 0 to the top of the panel as #thick grows to 23 vh (248 px), 800 ms.
+        return animate(n, motion('rise', 0, 800, 'quint-out', distance=248))
+
+    # question.html / question.css. #slim (rgba(0,0,0,.9)) is the topic bar riding on #thick (rgba(0,0,0,.6), 23 vh,
+    # inset teal top shadow rgba(6,114,133,.3)); .accent / .accentShaded are --accentColor edges font/3 wide (13 px).
+    # #personZone (31.5 %, right-aligned): #questionName in BOLD caps. #questionZone: the question in REGU at
+    # --contentFontSize (not uppercase in OH2). #divider2: the accent pill right of the question (0.3 font wide, 80 % tall).
+    # The Q&A feed writes the question as name and the asker line as title (as studio-hour does).
+    # maxLines is 3, the engine's limit (GraphicsTemplate maxLines 1..3), where OH2 flows freely; a real 300-character
+    # question fits three 1200 px lines above the 24 px floor (Oh2QuestionFitsTheLongestMukanaQuestion).
+    qa = template(p, 'qa-question', 'OH2 Q&A question', 'lower-third', 1872, 306,
+                  [field('label', 'Office Hours', max_length=48),
+                   field('name', 'What would you tell someone starting their first live show?', True, 512),
+                   field('title', 'from Maya, Lagos', max_length=128)], [
+        reveal_up(rect('panel', 0, 58, 1872, 248, tok('surface'))),
+        reveal_up(fixed(rect('panel-glow', 0, 58, 1872, 40,
+                             {'type': 'linear', 'angle': 180, 'stops': ['#0672854D', '#06728500']}))),
+        reveal_up(rect('panel-edge', 0, 58, 13, 248, tok('accent'))),
+        ride(rect('bar', 0, 0, 1872, 58, tok('primary'))),
+        ride(rect('bar-edge', 0, 0, 13, 58, tok('accent'))),
+        ride(text('label-text', 34, 10, 1300, 40, fld('label'), B, 34, 700, tok('onPrimary'), textTransform='uppercase')),
+        animate(text('asker-text', 24, 82, 560, 44, fld('title'), B, 34, 700, tok('onPrimary'), align='right', maxLines=2,
+                     textTransform='uppercase', collapseWhenEmpty=True),
+                motion('fade', 800, 500, 'ease-out')),
+        # #divider2 has no motion of its own in OH2: it opens with #thick.
+        reveal_up(rect('divider', 1832, 82, 8, 200, tok('accent'), cornerRadius=4)),
+        animate(text('question-text', 610, 78, 1200, 212, fld('name'), B, 38, 400, tok('onPrimary'), maxLines=3,
+                     lineHeight=1.12, minFontSize=24, overflow='wrap-then-ellipsis'),
+                motion('rise', 200, 600, 'quint-out', distance=40))],
+        {'anchor': 'lower-center', 'x': 0, 'y': -24, 'scale': 1}, {'type': 'none'}, out)
+    # SS_names.html / spx_ssNames.css. .backBar: rgba(0,0,0,.5) with a 0.6 em --accentColor left border; .text1 (BOLD caps),
+    # .dottie (a 6 x 16 accent pill) and .text2 (REGU caps) on one line. A horizontal-flow group cannot draw that line: a
+    # text child advances the flow by its declared box width, not its measured width (GraphicsTemplate visit / nodeWidth;
+    # only a rect or group may be width "auto"), so the pill and title would sit past a name box wide enough for a long
+    # name and be clipped away. The design's fallback instead: the title on a second line under the name inside the same
+    # 64 px (name 34 px at y 2, title 22 px at y 40), without the pill.
+    tn_full, tn_compact = tile_name_fields()
+
+    def edge_wipe(n):
+        return animate(n, motion('wipe', 0, 200, 'expo-out', direction='down'), motion('wipe', 0, 140, 'ease-in', direction='down'))
+
+    tn_in = {'type': 'fade', 'durationMs': 200, 'easing': 'ease-out'}
+    tn_out = {'type': 'fade', 'durationMs': 200, 'easing': 'ease-in'}
+    tn = template(p, 'tile-name', 'OH2 tile name', 'lower-third', 560, 64, tn_full, [
+        rect('band', 0, 0, 560, 64, tok('surface')),
+        edge_wipe(rect('edge', 0, 0, 12, 64, tok('accent'))),
+        text('name-text', 26, 2, 520, 40, fld('name'), B, 34, 700, tok('onPrimary'), textTransform='uppercase'),
+        text('title-text', 26, 40, 520, 24, fld('title'), B, 22, 400, tok('onPrimary'), textTransform='uppercase',
+             collapseWhenEmpty=True)],
+        TILE_LEFT, tn_in, tn_out, tile_name='full')
+    # The compact plate: the same edge and band, 240 px wide so it fits the owner's 273.8 px wall tiles (16 px insets).
+    tnc = template(p, 'tile-name-compact', 'OH2 tile name (compact)', 'lower-third', 240, 50, tn_compact, [
+        edge_wipe(rect('edge', 0, 0, 10, 50, tok('accent'))),
+        rect('band', 10, 0, 230, 50, tok('surface')),
+        text('name-text', 20, 7, 212, 40, fld('name'), B, 30, 700, tok('onPrimary'), textTransform='uppercase')],
+        TILE_LEFT, tn_in, tn_out, tile_name='compact')
+    # variables.css: --accentColor rgb(5,165,175), --leaderColor rgb(167,249,255), --white rgb(170,170,170) (a light grey, kept).
+    teal = dict(primary='#000000E6', secondary='#05A5AFFF', accent='#05A5AFFF', surface='#00000099',
+                on_primary_muted='#A7F9FFFF', on_secondary='#000000FF', on_accent='#000000FF')
+    pack(p, 'Office Hours', 'office-hours', [{'family': B, 'files': ['Barlow-Regular.ttf', 'Barlow-Bold.ttf']}],
+         {'oh2-teal': palette('OH2 Teal', on_primary='#AAAAAAFF', **teal),
+          'oh2-blue': palette('OH2 Blue', primary='#000000E6', secondary='#2F6BFFFF', accent='#2F6BFFFF', surface='#00000099',
+                              on_primary='#AAAAAAFF', on_primary_muted='#BFD3FFFF', on_secondary='#FFFFFFFF', on_accent='#FFFFFFFF'),
+          'oh2-white-text': palette('OH2 White Text', on_primary='#FFFFFFFF', **teal)},
+         [qa, tn, tnc], panels=False)
+    STATUS[p] = 'OH2 SPX look (design 2026-12-08-oh2-graphics-pack-design.md): question lower third and SS_names plates.'
+
+
 FACES = {'Regular': (400, 'normal'), 'Italic': (400, 'italic'), 'Medium': (500, 'normal'), 'SemiBold': (600, 'normal'),
          'SemiBoldItalic': (600, 'italic'), 'Bold': (700, 'normal'), 'BoldItalic': (700, 'italic')}
 
@@ -1220,7 +1307,7 @@ def write(path, value):
 
 
 def main():
-    for build in (news, sports, worship, corporate, esports, talk, minimal, studio):
+    for build in (news, sports, worship, corporate, esports, talk, minimal, studio, oh2):
         build()
     for ident, p in PACKS.items():
         base = os.path.join(OUT, ident)

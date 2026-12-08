@@ -5,12 +5,15 @@
 // deliverables, 2-3 palettes each, and every template resolving under every
 // one of its palettes. Pixels are judged by the parity fixtures.
 
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <map>
 #include <set>
 #include <string>
+#include <utility>
+#include <vector>
 
 #include "graphics/GraphicsCompatibility.h"
 #include "graphics/GraphicsTemplate.h"
@@ -31,6 +34,9 @@ std::string readText(const fs::path& path) {
 
 const char* const kWaveOne[] = {"news-signal", "sports-kinetic", "worship-grace", "corporate-clarity",
                                 "esports-neon", "talk-studio", "minimal-line", "studio-hour"};
+// Office Hours (OH2 SPX look, design 2026-12-08-oh2-graphics-pack-design.md): a question lower third and the tile
+// name pair only, deliberately no title, bug or shared broadcast panels, so it is not part of the wave 1 deliverables.
+const char* const kOh2 = "oh2";
 
 TEST(GraphicsStylePacks, AllEightPacksShipTheSpecDeliverables) {
   for (const char* id : kWaveOne) {
@@ -55,7 +61,9 @@ TEST(GraphicsStylePacks, AllEightPacksShipTheSpecDeliverables) {
 }
 
 TEST(GraphicsStylePacks, EveryTemplateResolvesUnderEveryPaletteOfItsPack) {
-  for (const char* id : kWaveOne) {
+  std::vector<const char*> ids(std::begin(kWaveOne), std::end(kWaveOne));
+  ids.push_back(kOh2);
+  for (const char* id : ids) {
     const auto manifest = Json::parse(readText(kPacks / id / "pack.json"));
     ASSERT_TRUE(manifest) << id;
     std::vector<Json> brands;
@@ -85,6 +93,82 @@ TEST(GraphicsStylePacks, EveryTemplateResolvesUnderEveryPaletteOfItsPack) {
       }
     }
   }
+}
+
+TEST(GraphicsStylePacks, Oh2ShipsTheOfficeHoursLooks) {
+  const auto manifest = Json::parse(readText(kPacks / kOh2 / "pack.json"));
+  ASSERT_TRUE(manifest && manifest->isObject());
+  EXPECT_EQ("Office Hours", manifest->getString("name"));
+  EXPECT_EQ("office-hours", manifest->getString("genre"));
+  std::set<std::string> ids;
+  for (const auto& file : manifest->get("templates")->asArray())
+    ids.insert(Json::parse(readText(kPacks / kOh2 / file.asString()))->getString("templateId"));
+  EXPECT_EQ((std::set<std::string>{"oh2-qa-question", "oh2-tile-name", "oh2-tile-name-compact"}), ids);
+  const auto teal = Json::parse(readText(kPacks / kOh2 / "palettes" / "oh2-teal.json"));
+  ASSERT_TRUE(teal && teal->isObject());
+  EXPECT_EQ("#05A5AFFF", teal->getString("brand.accent"));
+  EXPECT_EQ("#AAAAAAFF", teal->getString("brand.onPrimary"));
+  EXPECT_EQ("palettes/oh2-teal.json", manifest->get("metadata")->getString("defaultPalette"));
+  const auto compact = Json::parse(readText(kPacks / kOh2 / "templates" / "tile-name-compact.json"));
+  ASSERT_TRUE(compact && compact->isObject());
+  EXPECT_EQ(240, compact->get("bounds")->getNumber("width"));
+}
+
+TEST(GraphicsStylePacks, Oh2QuestionFitsTheLongestMukanaQuestion) {
+  // 300 chars (owner ruling 2026-11-14): the panel must wrap, not clip at the bounds.
+  std::string error;
+  const auto definition = GraphicsTemplate::load(readText(kPacks / kOh2 / "templates" / "qa-question.json"), error);
+  ASSERT_TRUE(definition) << error;
+  const auto colors = Json::parse(readText(kPacks / kOh2 / "palettes" / "oh2-teal.json"));
+  ASSERT_TRUE(colors && colors->isObject());
+  const auto brand = corevideo::graphics::graphicsBrand(corevideo::graphics::defaultAppearance("compact-solid"),
+                                                        colors->getString("brand.primary"), false, *colors);
+  const double minimum = [&] {
+    for (const auto& layer : definition->document().get("layers")->asArray())
+      if (layer.getString("id") == "question-text") return layer.getNumber("minFontSize");
+    return 0.;
+  }();
+  ASSERT_GT(minimum, 0.) << "question-text declares no minFontSize";
+  const auto question = [&](const std::string& name) {
+    auto fields = definition->defaultFields().asObject();
+    fields["name"] = name;
+    GraphicsDrawing drawing;
+    EXPECT_TRUE(definition->resolve(Json(fields), brand, drawing, error)) << error;
+    EXPECT_FALSE(drawing.primitives.empty());
+    const auto found = std::find_if(drawing.primitives.begin(), drawing.primitives.end(),
+                                    [](const auto& p) { return p.id == "question-text"; });
+    EXPECT_NE(found, drawing.primitives.end()) << "no question-text primitive";
+    return std::make_pair(drawing, found == drawing.primitives.end() ? corevideo::graphics::GraphicsPrimitive() : *found);
+  };
+  // The worst case: 300 wide capitals in 7-letter words.
+  std::string wide(300, 'W');
+  for (size_t i = 7; i < wide.size(); i += 8) wide[i] = ' ';
+  ASSERT_EQ(300u, wide.size());
+  const auto [drawing, text] = question(wide);
+  EXPECT_EQ(wide, text.text) << "the question is case-transformed or truncated before layout";
+  // Its box lies inside the template bounds, so the raster's clip never cuts the question off at the plate edge.
+  EXPECT_GE(text.box.x, 0.);
+  EXPECT_GE(text.box.y, 0.);
+  EXPECT_LE(text.box.x + text.box.width, drawing.width);
+  EXPECT_LE(text.box.y + text.box.height, drawing.height);
+  // It wraps: 263 capital Ws are at least 0.5 em each in any face, far wider than one line of the box at any size the layer
+  // may shrink to, so the layer must break lines, and its box holds at least two lines at the size it resolved.
+  EXPECT_EQ("wrap-then-ellipsis", text.overflow);
+  EXPECT_GE(text.maxLines, 2);
+  EXPECT_GE(text.fontSize, minimum);
+  EXPECT_GT(263 * 0.5 * text.fontSize, text.box.width);
+  EXPECT_GE(text.box.height, 2 * text.fontSize * text.lineHeight);
+  // A real 300-character question fits in the box's lines above the minimum size: the minFontSize search only rises above
+  // its floor when a size fits (lines and height), so no ellipsis. Below its declared size, so it did not fit on fewer lines.
+  const std::string real =
+      "Thank you so much for this session. I run a small studio in Lagos and we stream twice a week. How do you decide when to "
+      "cut away from the speaker to the audience, and what would you change first if the show feels slow? Also, which microphone "
+      "would you recommend for a guest who joins from home today?";
+  ASSERT_EQ(300u, real.size());
+  const auto [realDrawing, realText] = question(real);
+  EXPECT_GT(realText.fontSize, minimum) << "a real 300-character question no longer fits; it would end in an ellipsis";
+  EXPECT_LT(realText.fontSize, 38.) << "a 300-character question fit at the full size: the box is larger than the look";
+  EXPECT_LE(realText.box.y + realText.box.height, realDrawing.height);
 }
 
 // P4 smart tile names: every pack ships a full plate and a compact plate, found by metadata.tileName.
