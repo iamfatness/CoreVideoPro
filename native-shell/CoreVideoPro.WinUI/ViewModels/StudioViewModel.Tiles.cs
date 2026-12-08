@@ -112,7 +112,8 @@ public sealed partial class StudioViewModel
     [
         new() { Value = "routed", Label = "Routed show sources only" },
         new() { Value = "eligible", Label = "All eligible: meeting participants + in-show local sources" },
-        new() { Value = "manual", Label = "Manual slots only" }
+        new() { Value = "manual", Label = "Manual slots only" },
+        new() { Value = "mukana-hands", Label = "Mukana raised hands" }
     ];
     public string GalleryMembershipMode
     {

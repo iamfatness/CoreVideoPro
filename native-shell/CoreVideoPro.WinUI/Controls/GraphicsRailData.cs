@@ -350,13 +350,16 @@ internal sealed partial class GraphicsRailData : UserControl
     private Button MukanaConnection(StudioViewModel studio)
     {
         var source = studio.MukanaQuestions;
-        var button = GraphicsRailLook.Button(source.Endpoint is null ? "Connect Mukana…" : $"Mukana · {source.EventName}…");
+        var button = GraphicsRailLook.Button(source.Endpoint is null ? "Connect Mukana…" : $"Mukana · {source.Label}…");
         button.HorizontalAlignment = HorizontalAlignment.Left;
         button.Click += async (_, _) =>
         {
-            var input = new TextBox { Header = "Mukana event link", PlaceholderText = "Paste your event link", Text = source.Endpoint?.AbsoluteUri ?? "" };
+            // Owner ruling 2026-12-08: a Mukana page link (legacy feed, daytime UTC window) or a MukanaAPI server address.
+            var input = new TextBox { Header = "Mukana event link or MukanaAPI server", PlaceholderText = "https://mukana.pxclabs.com/full.html?event=… or http://192.168.1.20:3001", Text = source.Endpoint?.AbsoluteUri ?? "" };
+            var hint = new TextBlock { TextWrapping = TextWrapping.Wrap, FontSize = 12, Foreground = StudioBrushes.Muted,
+                Text = "Paste your Mukana event link, or the address of your MukanaAPI server (http, https, ws or wss). MukanaAPI has no sign-in: use it only on a trusted network." };
             var feedback = new TextBlock { TextWrapping = TextWrapping.Wrap };
-            var panel = new StackPanel { Spacing = 8 }; panel.Children.Add(input); panel.Children.Add(feedback);
+            var panel = new StackPanel { Spacing = 8 }; panel.Children.Add(input); panel.Children.Add(hint); panel.Children.Add(feedback);
             var dialog = new ContentDialog { XamlRoot = XamlRoot, Title = "Mukana questions", Content = panel,
                 PrimaryButtonText = "Connect", CloseButtonText = "Cancel", SecondaryButtonText = source.Endpoint is null ? "" : "Disconnect" };
             dialog.PrimaryButtonClick += (_, args) => {

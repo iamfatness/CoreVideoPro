@@ -3948,6 +3948,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
             return;
         }
         RefreshSceneItems();
+        RefreshMukanaHandsPanel();
         OnPropertyChanged(nameof(ProgramScene));
         OnPropertyChanged(nameof(ProgramSceneSummary));
         OnPropertyChanged(nameof(SceneRailDisplaySummary));
@@ -3970,6 +3971,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
         LaunchLog.WriteVerbose($"scene-selection phase=begin scene={value} gallery={PreviewScene.DynamicGallery is not null} participants={RoomVideoParticipants.Count}");
         _workspacePreviewScene = null;
         _lastValidPreviewSceneId = value;
+        RefreshMukanaHandsPanel(clearMessage: true);
         MagicScene.NotifyPreviewSceneChanged();
         // S2b: cueing a different scene abandons any uncommitted edits to the
         // live scene (the draft belongs to the previously cued scene).
@@ -9099,7 +9101,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
             var commands = MediaCoreCommandBuilder.BuildSyncCommands(context);
             if (!string.IsNullOrWhiteSpace(reason))
                 LaunchLog.WriteVerbose($"media-core sync batch reason={reason} request={version} recording={context.Recording} streaming={context.Streaming} commands={string.Join(",", commands.Select(command => command.Type))}");
-            return (Version: version, SceneId: scene.Id, SceneName: scene.Name, LowerThirdRevision: _lowerThirdFreshness.Revision, Response: _bridge.SyncWithStopIntentAsync(commands, reason is "record-stop" or "stream-stop"));
+            return (Version: version, SceneId: scene.Id, SceneName: scene.Name, LowerThirdRevision: _lowerThirdFreshness.Revision, Response: TrackMukanaHandsSend(context, _bridge.SyncWithStopIntentAsync(commands, reason is "record-stop" or "stream-stop")));
         }).ConfigureAwait(false);
 
         var snapshot = await pending.Response.ConfigureAwait(false);
@@ -13532,7 +13534,8 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
         var payload = TilesLayerPayloadBuilder.Build(
             scene, RoomVideoParticipants, routedSourceIds, RoomParticipantsForInputs, CurrentTilesMeetingId(),
             // #1071: in-show slots bound to a local source with video are eligible too.
-            localVideoSourceIds: TilesLocalVideoSources().Select(source => source.Id).ToList());
+            localVideoSourceIds: TilesLocalVideoSources().Select(source => source.Id).ToList(),
+            mukanaHandMembers: MukanaHandMembersFor(scene));
         return TilesLayerWire.From(payload);
     }
 
@@ -13598,6 +13601,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
             OnPropertyChanged(nameof(GalleryGlowPickerColor));
             OnPropertyChanged(nameof(GalleryGlowSwatch));
             OnPropertyChanged(nameof(GalleryMembershipMode));
+            RefreshMukanaHandsPanel(clearMessage: true);
             OnPropertyChanged(nameof(GalleryMembershipSummary));
             OnPropertyChanged(nameof(GalleryMemberChoices));
             OnPropertyChanged(nameof(GalleryMaxTiles));
