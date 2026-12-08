@@ -28,6 +28,20 @@ public class MukanaQuestionSourceTests
             MukanaQuestionSource.QuestionEndpoint(link).AbsoluteUri);
     }
 
+    // Owner 2026-12-07: nightly shows met the server's time window, shown only as "idle".
+    // The operator must see Mukana's own reason, never a bare idle.
+    [Theory]
+    [InlineData("""{"status":200,"detail":"This page is only available between 1200 and 1900 UTC. It is currently 0138"}""",
+        "Mukana feed closed: This page is only available between 1200 and 1900 UTC. It is currently 0138")]
+    [InlineData("""{"status":"off_hours"}""", "Mukana event is idle.")]
+    [InlineData("""{"status":200,"detail":"   "}""", "Mukana event is idle.")]
+    public void DormantStatusCarriesMukanasReason(string body, string expected)
+    {
+        Assert.Null(MukanaQuestionSource.Parse(body, out var dormant));
+        Assert.True(dormant);
+        Assert.Equal(expected, MukanaQuestionSource.DormantStatus(body));
+    }
+
     [Theory]
     [InlineData("""{"q":"Who is next?","n":"Alex"}""")]
     [InlineData("""{"q":{"q":"Who is next?","n":"Alex"}}""")]

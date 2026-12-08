@@ -35,6 +35,21 @@ public sealed class MukanaQuestionSource(Action<GraphicsFeedQuestion?> offer, Ac
         return builder.Uri;
     }
 
+    /// <summary>The operator status for a dormant reply: Mukana's own reason (e.g. its UTC time window) when it gives one.</summary>
+    public static string DormantStatus(string body)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(body);
+            if (doc.RootElement.ValueKind == JsonValueKind.Object &&
+                doc.RootElement.TryGetProperty("detail", out var detail) && detail.ValueKind == JsonValueKind.String &&
+                detail.GetString()?.Trim() is { Length: > 0 } reason)
+                return "Mukana feed closed: " + (reason.Length > 200 ? reason[..200] + "…" : reason);
+        }
+        catch (JsonException) { }
+        return "Mukana event is idle.";
+    }
+
     public static GraphicsFeedQuestion? Parse(string body, out bool dormant)
     {
         using var doc = JsonDocument.Parse(body);
@@ -121,7 +136,7 @@ public sealed class MukanaQuestionSource(Action<GraphicsFeedQuestion?> offer, Ac
                     token.ThrowIfCancellationRequested();
                     var question = Parse(body, out var dormant);
                     offer(question);
-                    SetStatus(dormant ? "Mukana event is idle." : $"Connected to {EventName}");
+                    SetStatus(dormant ? DormantStatus(body) : $"Connected to {EventName}");
                     delay = dormant ? 15 : 2;
                 }
                 catch (Exception ex) when (!token.IsCancellationRequested && ex is HttpRequestException or JsonException or OperationCanceledException)
