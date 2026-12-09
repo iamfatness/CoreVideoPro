@@ -686,7 +686,8 @@ extension ShellTests {
         expect(zipText.contains("last"), "the crash zip carries the tail")
         for value in planted { expect(!zipText.contains(value), "crash zip: \(value) never leaves the machine") }
         var input = model.supportBundleInput()
-        input.shellLogPath = log; input.coreLogPath = log
+        input.logSources = [LogSource(id: "shell", path: log, bundleEntry: "shell-log-tail.txt"),
+                            LogSource(id: "core", path: log, bundleEntry: "core-log-tail.txt")]
         input.crashReportDirectory = dir; input.destinationRoot = URL(fileURLWithPath: dir + "/sb")
         guard let bundle = try? SupportBundle.write(input) else { expect(false, "the support bundle writes"); return }
         var bundleText = ""
