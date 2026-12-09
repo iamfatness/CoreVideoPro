@@ -23,9 +23,12 @@ public static class GraphicsRowFields
                 !edited.Fields.TryGetValue(field.Id, out var value) || !JsonElement.DeepEquals(value, sample)) continue;
             overrides.Remove(field.Id);
         }
-        // The feed can advance while the Designer holds the previous question or headline.
+        // The feed can advance while the Designer holds the previous question or headline. A question row protects every question key
+        // (asker, location, flag and topic too, final fix wave I2).
         if (existing.Feed is not null) {
-            foreach (var id in new[] { GraphicsPlaylistEntry.NameVariable, GraphicsPlaylistEntry.TitleVariable }) {
+            IEnumerable<string> fed = existing.Feed == GraphicsPlaylistRow.QuestionFeed ? GraphicsQuestionFlags.QuestionKeys
+                : [GraphicsPlaylistEntry.NameVariable, GraphicsPlaylistEntry.TitleVariable];
+            foreach (var id in fed) {
                 if (existing.Fields.TryGetValue(id, out var value)) overrides[id] = value;
                 else overrides.Remove(id);
             }

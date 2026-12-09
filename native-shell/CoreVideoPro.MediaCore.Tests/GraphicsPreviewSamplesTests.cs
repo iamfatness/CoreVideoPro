@@ -74,4 +74,23 @@ public sealed class GraphicsPreviewSamplesTests
         Assert.Equal(GraphicsPreviewSamples.Buttons, GraphicsPreviewSamples.All.Take(3));
         Assert.Equal(GraphicsPreviewSamples.All.Count, GraphicsPreviewSamples.All.Select(s => s.Id).Distinct().Count());
     }
+
+    /// <summary>Final fix wave M8: the question samples drive every question key the draft has, so an oh2 preview matches what would air.
+    /// "Longest waiting" carries the waiting question's asker, location, flag and topic; "No attribution" blanks them with the title. A key
+    /// the draft does not have is never added.</summary>
+    [Fact]
+    public void QuestionSamplesCarryOrBlankTheAskerLocationFlagAndTopic()
+    {
+        var draft = DraftOf(Seed, new { name = "Old?", title = "from Old", asker = "Old", location = "Lagos NG", flag = "flag-ng", topic = "Old topic" });
+        var waiting = GraphicsFeedQuestion.From("Why now?", "Jeff Veley", "Henderson, TX", "General Questions");
+        var v = GraphicsPreviewSamples.ApplyQuestion(draft, GraphicsPreviewSamples.WaitingQuestion, waiting);
+        Assert.Equal(("Why now?", "from Jeff Veley", "Jeff Veley"), (v.GetProperty("name").GetString(), v.GetProperty("title").GetString(), v.GetProperty("asker").GetString()));
+        Assert.Equal(("Henderson, TX", "flag-us", "General Questions"), (v.GetProperty("location").GetString(), v.GetProperty("flag").GetString(), v.GetProperty("topic").GetString()));
+        var blank = GraphicsPreviewSamples.ApplyQuestion(draft, GraphicsPreviewSamples.NoAttribution, null);
+        Assert.Equal("Old?", blank.GetProperty("name").GetString());
+        foreach (var key in new[] { "title", "asker", "location", "flag", "topic" }) Assert.Equal("", blank.GetProperty(key).GetString());
+        var plain = GraphicsPreviewSamples.ApplyQuestion(DraftOf(Seed, new { name = "Old?", title = "from Old" }), GraphicsPreviewSamples.WaitingQuestion, waiting);
+        Assert.False(plain.TryGetProperty("asker", out _));
+        Assert.False(plain.TryGetProperty("flag", out _));
+    }
 }

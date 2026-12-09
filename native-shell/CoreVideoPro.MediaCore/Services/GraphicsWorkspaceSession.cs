@@ -200,8 +200,7 @@ public sealed partial class GraphicsWorkspaceSession
         if (PreviewSample == QueueItemSample) { PreviewSample = "current"; _selectedQueueCopy = null; }
         _longestWaiting = offered;
         if (queue?.Waiting.MaxBy(q => new System.Globalization.StringInfo(q.Text).LengthInTextElements) is { } longest) {
-            var fields = GraphicsPlayoutService.QuestionFields(longest.Text, longest.Asker ?? "");
-            _longestWaiting = new(fields[GraphicsPlaylistEntry.NameVariable], fields[GraphicsPlaylistEntry.TitleVariable]);
+            _longestWaiting = GraphicsFeedQuestion.From(longest.Text, longest.Asker ?? "", "", ""); // carries the asker (M8)
         }
         if ((PreviewSample == GraphicsPreviewSamples.WaitingQuestion && !HasWaitingSample) ||
             (PreviewSample == GraphicsPreviewSamples.NoAttribution && !HasQuestionSamples)) PreviewSample = "current";

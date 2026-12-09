@@ -26,6 +26,29 @@ public sealed class GraphicsRowFieldsTests
         Assert.Equal("New text", saved["typed"].GetString());
     }
 
+    /// <summary>Final fix wave I2: the Designer still holds the previous question when a new one is approved onto the Q&amp;A row. Saving
+    /// the design keeps the row's new question in every question key (name, title, asker, location, flag, topic), and a key the row
+    /// never had is dropped rather than written back from the Designer.</summary>
+    [Fact]
+    public void ADesignerSaveKeepsTheQuestionRowsCurrentQuestionInEveryKey()
+    {
+        static Dictionary<string, JsonElement> Values(IReadOnlyDictionary<string, string> fields) =>
+            fields.ToDictionary(p => p.Key, p => JsonSerializer.SerializeToElement(p.Value), StringComparer.Ordinal);
+        var template = new NativeGraphicsTemplate { Fields = new[] { "name", "title", "asker", "location", "flag", "topic", "label" }
+            .Select(id => new NativeGraphicsTemplateField { Id = id, Type = id == "flag" ? "image" : "string", Default = JsonSerializer.SerializeToElement("") }).ToArray() };
+        var approved = Values(GraphicsPlayoutService.QuestionFields("Next?", "Bo"));
+        var existing = new GraphicsPlaylistRow { Id = "qa-question", Kind = GraphicsPlaylistRow.Title, Name = "Q&A question", Feed = GraphicsPlaylistRow.QuestionFeed, Fields = approved };
+        var held = Values(GraphicsPlayoutService.QuestionFields("Where?", "Ola", "Oslo, Norway", "Travel"));
+        held["label"] = JsonSerializer.SerializeToElement("Ask us");
+        var saved = GraphicsRowFields.RowOverrides(existing, existing with { Fields = held }, template);
+        foreach (var (key, value) in GraphicsPlayoutService.QuestionFields("Next?", "Bo")) Assert.Equal(value, saved[key].GetString());
+        Assert.Equal("Ask us", saved["label"].GetString()); // the design's own edits still land
+        var sparse = existing with { Fields = Values(GraphicsPlayoutService.FeedFields("Next?", "from Bo")) };
+        var fromSparse = GraphicsRowFields.RowOverrides(sparse, sparse with { Fields = held }, template);
+        Assert.False(fromSparse.ContainsKey("location"));
+        Assert.False(fromSparse.ContainsKey("flag"));
+    }
+
     private const string DesignId = "design-lower-third-a1b2c3";
     private static NativeGraphicsTemplateField Text(string id, int? max = null) => new() { Id = id, Type = "string", Default = JsonSerializer.SerializeToElement(""), MaxLength = max };
     private static NativeGraphicsState Installed(params NativeGraphicsTemplateField[] fields) => new() {

@@ -1,0 +1,10 @@
+{
+ "brand.primary": "#000000E6",
+ "brand.secondary": "#05A5AFFF",
+ "brand.accent": "#05A5AFFF",
+ "brand.surface": "#00000099",
+ "brand.onPrimary": "#FFFFFFFF",
+ "brand.onPrimaryMuted": "#A7F9FFFF",
+ "brand.onSecondary": "#000000FF",
+ "brand.onAccent": "#000000FF"
+}

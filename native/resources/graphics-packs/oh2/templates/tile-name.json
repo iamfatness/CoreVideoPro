@@ -1,0 +1,145 @@
+{
+ "schemaVersion": 1,
+ "templateId": "oh2-tile-name",
+ "templateVersion": 1,
+ "name": "OH2 tile name",
+ "family": "lower-third",
+ "canvas": {
+  "width": 1920,
+  "height": 1080
+ },
+ "bounds": {
+  "width": 560,
+  "height": 64
+ },
+ "brandTokens": [
+  "brand.accent",
+  "brand.onPrimary",
+  "brand.surface"
+ ],
+ "fields": [
+  {
+   "id": "name",
+   "type": "string",
+   "default": "Ada Otieno",
+   "bindable": true,
+   "maxLength": 128,
+   "required": true
+  },
+  {
+   "id": "title",
+   "type": "string",
+   "default": "Head of Engineering",
+   "bindable": true,
+   "maxLength": 128
+  }
+ ],
+ "layers": [
+  {
+   "id": "band",
+   "type": "rect",
+   "x": 0,
+   "y": 0,
+   "width": 560,
+   "height": 64,
+   "fill": {
+    "token": "brand.surface"
+   }
+  },
+  {
+   "id": "edge",
+   "type": "rect",
+   "x": 0,
+   "y": 0,
+   "width": 20,
+   "height": 64,
+   "fill": {
+    "token": "brand.accent"
+   },
+   "animations": {
+    "in": {
+     "type": "wipe",
+     "startMs": 0,
+     "durationMs": 200,
+     "easing": "expo-out",
+     "direction": "down"
+    },
+    "out": {
+     "type": "wipe",
+     "startMs": 0,
+     "durationMs": 140,
+     "easing": "ease-in",
+     "direction": "down"
+    }
+   }
+  },
+  {
+   "id": "name-text",
+   "type": "text",
+   "x": 28,
+   "y": 2,
+   "width": 520,
+   "height": 40,
+   "text": {
+    "field": "name"
+   },
+   "font": "Barlow",
+   "fontSize": 34,
+   "fontWeight": 700,
+   "lineHeight": 1.2,
+   "color": {
+    "token": "brand.onPrimary"
+   },
+   "align": "left",
+   "maxLines": 1,
+   "overflow": "ellipsis",
+   "textTransform": "uppercase"
+  },
+  {
+   "id": "title-text",
+   "type": "text",
+   "x": 28,
+   "y": 40,
+   "width": 520,
+   "height": 24,
+   "text": {
+    "field": "title"
+   },
+   "font": "Barlow",
+   "fontSize": 22,
+   "fontWeight": 400,
+   "lineHeight": 1.2,
+   "color": {
+    "token": "brand.onPrimary"
+   },
+   "align": "left",
+   "maxLines": 1,
+   "overflow": "ellipsis",
+   "textTransform": "uppercase",
+   "collapseWhenEmpty": true
+  }
+ ],
+ "animations": {
+  "in": {
+   "type": "fade",
+   "durationMs": 200,
+   "easing": "ease-out"
+  },
+  "out": {
+   "type": "fade",
+   "durationMs": 200,
+   "easing": "ease-in"
+  }
+ },
+ "defaultPlacement": {
+  "anchor": "lower-left",
+  "x": 16,
+  "y": -16,
+  "scale": 1
+ },
+ "metadata": {
+  "pack": "oh2",
+  "generator": "scripts/graphics/generate-style-packs.py",
+  "tileName": "full"
+ }
+}
