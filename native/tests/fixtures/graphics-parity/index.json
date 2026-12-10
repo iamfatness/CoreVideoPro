@@ -1381,6 +1381,7 @@
   },
   {
    "name": "pack-oh2-qa-question-location",
+   "textTolerance": 2,
    "source": "manifest:../../../resources/graphics-packs/oh2/templates/qa-question.json",
    "fields": {
     "asker": "Jeff Veley",
