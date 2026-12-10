@@ -113,6 +113,8 @@ The prior window is complete: beta `beta-2026-11-06-74495ad` is public; #867 and
 | [#1367](https://github.com/iamfatness/CoreVideoPro/issues/1367) | Mac source context menus pause picture and meter refresh until dismissal. Keep observations advancing during AppKit menu tracking. |
 | [#1369](https://github.com/iamfatness/CoreVideoPro/issues/1369) | Keep Metal monitor waits off the Program worker and deliver meters from measured audio on their own feed. Qualify meter response, command latency, and Program delivery on a populated Mac show. |
 | [#1378](https://github.com/iamfatness/CoreVideoPro/issues/1378) | Mac Preview and Multiview re-upload inputs already uploaded by Program. Measure the shared GPU cost and reuse completed source textures without blocking Program. |
+| [#1395](https://github.com/iamfatness/CoreVideoPro/issues/1395) | A live Zoom screen share reports a pending spine subscription. Give camera and share rows their own delivery status and frame counters. |
+| [#1396](https://github.com/iamfatness/CoreVideoPro/issues/1396) | Capture off/on can retain retired Zoom shared-memory readers on Mac. Verify new camera and share pixels reach Program after restart without rejoining. |
 
 ## Active replenishing eight-hour window — November 6, 07:36–15:36 Eastern
 

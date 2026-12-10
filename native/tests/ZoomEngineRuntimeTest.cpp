@@ -2900,6 +2900,63 @@ TEST(ZoomShareFrameKey, AShareStreamIsKeyedApartFromTheCamera) {
   EXPECT_FALSE(isZoomShareFrameKey("share:"));
 }
 
+#if defined(__APPLE__)
+TEST(ZoomEngineRuntime, ManualCaptureRestartReadsRecreatedCameraAndShareRegions) {
+  using namespace corevideo::modules;
+  ZoomEngineRuntime runtime;
+  runtime.installEngineProcessForTest(std::make_shared<FakeZoomEngineProcessClient>());
+  ZoomEngineRuntimeTestAccess::noBackgroundIngest(runtime);
+  ZoomEngineRuntimeTestAccess::disableFrameSync(runtime);
+  runtime.applyEngineEventForTest({ZoomEngineEventKind::Joined});
+
+  struct WriterRegion {
+    ShmRegion region{};
+    ~WriterRegion() { shm_region_destroy(region); }
+  } camera, share;
+  const auto suffix = std::to_string(::getpid());
+  const std::string cameraUuid = "participant-video-42-capture-restart-" + suffix;
+  const std::string shareUuid = "screen-share-42-capture-restart-" + suffix;
+  const auto writeFrame = [&](ShmRegion& region, const std::string& uuid, std::uint8_t fill) {
+    ASSERT_TRUE(shm_region_create(region, zoomEngineVideoSharedMemoryName(uuid), zoomEngineI420FrameByteSize(4, 4)));
+    const ShmFrameHeader header{2, 4, 4, 16};
+    std::memcpy(region.ptr, &header, sizeof(header));
+    std::memset(static_cast<char*>(region.ptr) + sizeof(header), fill, 24);
+    const auto beacon = parseZoomEngineEvent(
+        R"({"cmd":"frame","source_uuid":")" + uuid + R"(","participant_id":42,"w":4,"h":4})");
+    ASSERT_TRUE(beacon.has_value());
+    runtime.applyEngineEventForTest(*beacon);
+  };
+
+  writeFrame(camera.region, cameraUuid, 0x40);
+  writeFrame(share.region, shareUuid, 0xD0);
+  ZoomEngineRuntimeTestAccess::drainVideo(runtime);
+  const auto before = runtime.latestDecodedVideoFrames(0);
+  ASSERT_NE(shareTestFrameFor(before, "42"), nullptr);
+  ASSERT_NE(shareTestFrameFor(before, "share:42"), nullptr);
+  EXPECT_EQ(shareTestFrameFor(before, "42")->i420->front(), 0x40);
+  EXPECT_EQ(shareTestFrameFor(before, "share:42")->i420->front(), 0xD0);
+
+  (void)runtime.stopCapture();
+  shm_region_destroy(camera.region);
+  shm_region_destroy(share.region);
+  const auto stopped = parseZoomEngineEvent(R"({"cmd":"raw_media_status","active":false,"reason":"manual_stop"})");
+  ASSERT_TRUE(stopped.has_value());
+  runtime.applyEngineEventForTest(*stopped);
+  const auto held = runtime.latestDecodedVideoFrames(0);
+  ASSERT_NE(shareTestFrameFor(held, "share:42"), nullptr);
+  EXPECT_EQ(shareTestFrameFor(held, "share:42")->i420->front(), 0xD0);
+
+  writeFrame(camera.region, cameraUuid, 0x90);
+  writeFrame(share.region, shareUuid, 0x50);
+  ZoomEngineRuntimeTestAccess::drainVideo(runtime);
+  const auto after = runtime.latestDecodedVideoFrames(0);
+  ASSERT_NE(shareTestFrameFor(after, "42"), nullptr);
+  ASSERT_NE(shareTestFrameFor(after, "share:42"), nullptr);
+  EXPECT_EQ(shareTestFrameFor(after, "42")->i420->front(), 0x90);
+  EXPECT_EQ(shareTestFrameFor(after, "share:42")->i420->front(), 0x50);
+}
+#endif
+
 TEST(ZoomEngineRuntime, AShareAndACameraFromOneParticipantStayInSeparateSlots) {
   using namespace corevideo::modules;
   ZoomEngineRuntime runtime;
