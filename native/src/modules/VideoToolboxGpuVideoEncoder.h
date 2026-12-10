@@ -14,9 +14,9 @@
 //     E-2: accepted for hardware H.264 and HEVC at 1080p60 on Apple Silicon).
 //   - submit never blocks: the frame is handed to a serial queue that waits up
 //     to 34 ms for the compositor's publishedFrameNumber (the Windows keyed-mutex
-//     consumer timeout), looks the IOSurface up, and encodes. At most two
-//     frames are in flight; a third, a missing surface or a wait timeout is a
-//     counted SKIP, never a failure.
+//     consumer timeout), looks the IOSurface up, and encodes. Up to three frames
+//     may be in flight before the first output and two afterward. A full queue,
+//     missing surface or wait timeout counts as a skipped frame.
 //   - PTS = frameNumber * 10'000'000 / fps (100 ns), the same absolute epoch as
 //     MediaFoundationGpuVideoEncoder.cpp:685.
 //   - Output is Annex B; a keyframe carries its parameter sets first.
