@@ -28,6 +28,9 @@ public sealed class MukanaHandsWallTests
         public List<string> Raised = [];
         public HashSet<string> Present = new(StringComparer.Ordinal);
         public IReadOnlyList<string> PreviewReceived = [];
+        // The show's session, fed the way the view model feeds it (Observe on every hands update, reset on a new endpoint).
+        public readonly MukanaHandsSession Session = new();
+        private Uri? _sessionEndpoint = Api;
         public IReadOnlyList<string> ProgramReceived = [];
 
         public Rig(params string[] people)
@@ -45,7 +48,10 @@ public sealed class MukanaHandsWallTests
             var candidates = all.Where(Present.Contains).Select(p => new MukanaHandCandidate("zoom:" + p, "Guest " + p, true)).ToList();
             var hands = new MukanaHands("q1", Raised.Select(p => new MukanaHand("Guest " + p, Pin(p), "", MukanaHandStatus.Raised)).ToList());
             var roster = all.Where(Present.Contains).Select(p => new TilesIdentityPolicy.Person("zoom:" + p, "Guest " + p)).ToList();
-            return new MukanaHandsWallInput(Endpoint, hands, HandsLive, links, candidates, new HashSet<string>(), roster, "111");
+            if (!Equals(_sessionEndpoint, Endpoint)) { Session.Reset(); _sessionEndpoint = Endpoint; }
+            Session.Observe(hands, HandsLive);
+            return new MukanaHandsWallInput(Endpoint, hands, HandsLive, links, candidates, new HashSet<string>(), roster, "111",
+                [], Session, new HashSet<string>());
         }
 
         public IReadOnlyList<string> Members(string scene) => Wall.Members(scene, Settings, scene == Active, Input());
@@ -215,5 +221,239 @@ public sealed class MukanaHandsWallTests
         rig.HandsLive = false;
         rig.Raised = [];
         Assert.Equal(["a", "b"], rig.Wire(rig.Preview));
+    }
+
+    // ---- Pinned, added and seen people (2026-12-10 design) ----
+
+    private sealed class Board
+    {
+        public readonly MukanaHandsWall Wall = new();
+        public readonly DynamicGallerySettings Settings = new() { MembershipMode = "mukana-hands", MaxTiles = 16 };
+        public readonly MukanaHandsSession Session = new();
+        public readonly List<MukanaHandCandidate> Cands = [];
+        public readonly Dictionary<int, string> Links = new();
+        public readonly HashSet<string> Excluded = new(StringComparer.Ordinal);
+        public readonly HashSet<string> Hosts = new(StringComparer.Ordinal);
+        public readonly HashSet<string> Reserved = new(StringComparer.Ordinal);
+        public readonly List<PinnedPerson> Pinned = [];
+        public MukanaHands? Hands = new("q1", []);
+        public bool Live = true;
+        public Uri? Endpoint = Api;
+
+        public Board Cand(string id, string name, bool video = true) { Cands.Add(new MukanaHandCandidate(id, name, video)); return this; }
+        public Board Pin(string label, string name) { Pinned.Add(new PinnedPerson { Label = label, DisplayName = name }); return this; }
+
+        /// <summary>A hands update for the question: the view model observes it into the session.</summary>
+        public void Raise(string question, params (string Name, int? Pin, MukanaHandStatus Status)[] hands)
+        {
+            Hands = new MukanaHands(question, hands.Select(h => new MukanaHand(h.Name, h.Pin, "", h.Status)).ToList());
+            Session.Observe(Hands, Live);
+        }
+
+        public MukanaHandsWallInput Input() => new(Endpoint, Hands, Live, Links, Cands, Excluded,
+            Cands.Select(c => new TilesIdentityPolicy.Person(c.SourceId, c.Name)).ToList(), "111",
+            Pinned, Session, Hosts, Reserved);
+
+        public IReadOnlyList<string> Build(string scene = "s", bool onProgram = false) => Wall.Members(scene, Settings, onProgram, Input());
+
+        public MukanaWallPerson Person(string key, string scene = "s") => Wall.People(scene).Single(p => p.Key == key);
+    }
+
+    private const MukanaHandStatus Q = MukanaHandStatus.Queued;
+    private const MukanaHandStatus A = MukanaHandStatus.Active;
+    private const MukanaHandStatus C = MukanaHandStatus.Called;
+    private const MukanaHandStatus R = MukanaHandStatus.Raised;
+
+    [Fact]
+    public void OrderPinnedThenAddedThenSeen()
+    {
+        var b = new Board().Cand("zoom:h", "Hana Host").Cand("zoom:r", "Rita Reader").Cand("zoom:a", "Al Added")
+            .Cand("zoom:g", "Gus One").Cand("zoom:z", "Zed Two").Cand("zoom:n", "New Guy")
+            .Pin("Reader", "Rita Reader").Pin("Host", "Hana Host");
+        b.Session.Add("Al Added");
+        b.Raise("q1", ("Zed Two", 8, Q), ("Gus One", 7, R));
+        Assert.Equal(["zoom:r", "zoom:h", "zoom:a", "zoom:z", "zoom:g"], b.Build());
+
+        // A new hand appends; nobody already seated moves, even when Mukana reorders its own list.
+        b.Raise("q1", ("New Guy", 9, Q), ("Gus One", 7, A), ("Zed Two", 8, C));
+        Assert.Equal(["zoom:r", "zoom:h", "zoom:a", "zoom:z", "zoom:g", "zoom:n"], b.Build());
+
+        Assert.Equal(MukanaWallReason.Pinned, b.Person("name:ritareader").Reason);
+        Assert.Equal("Reader", b.Person("name:ritareader").Label);
+        Assert.Equal(MukanaWallReason.Added, b.Person("name:aladded").Reason);
+        Assert.Equal(MukanaWallReason.HandActive, b.Person("pin:7").Reason);
+        Assert.Equal(["name:ritareader", "name:hanahost", "name:aladded", "pin:8", "pin:7", "pin:9"],
+            b.Wall.People("s").Select(p => p.Key));
+    }
+
+    [Fact]
+    public void PinnedHostIsSeated_UnpinnedHostExcluded()
+    {
+        var b = new Board().Cand("zoom:h", "Hana Host").Cand("zoom:h2", "Hal Cohost").Pin("Host", "Hana Host");
+        b.Hosts.UnionWith(["zoom:h", "zoom:h2"]);
+        b.Raise("q1", ("Hal Cohost", 3, Q));
+        Assert.Equal(["zoom:h"], b.Build());
+        Assert.True(b.Person("name:hanahost").Seated);
+        var cohost = b.Person("pin:3");
+        Assert.Equal(MukanaWallReason.Excluded, cohost.Reason);
+        Assert.False(cohost.Seated);
+
+        // Adding bypasses the host exclusion too; the same tile is listed once.
+        b.Session.Add("Hal Cohost");
+        Assert.Equal(["zoom:h", "zoom:h2"], b.Build());
+        Assert.Equal(MukanaWallReason.Added, b.Person("name:halcohost").Reason);
+        Assert.DoesNotContain(b.Wall.People("s"), p => p.Key == "pin:3");
+    }
+
+    [Fact]
+    public void PinnedSelfOrSpeakerSpotStaysExcluded()
+    {
+        var b = new Board().Cand("zoom:me", "CVP Booth").Cand("zoom:spk", "Speaker Sue").Cand("zoom:g", "Gus One")
+            .Pin("Host", "CVP Booth").Pin("Reader", "Speaker Sue").Pin("", "Gus One");
+        b.Excluded.UnionWith(["zoom:me", "zoom:spk"]);
+        b.Reserved.Add("zoom:spk");
+        b.Settings.ExcludedSourceIds = ["zoom-name:Gus One"];
+        b.Session.Add("Speaker Sue");
+        Assert.Empty(b.Build());
+        Assert.Equal(MukanaWallReason.Excluded, b.Person("name:cvpbooth").Reason);
+        Assert.Equal(MukanaWallReason.OnSpeakerSpot, b.Person("name:speakersue").Reason);
+        var gus = b.Person("name:gusone");
+        Assert.Equal(MukanaWallReason.Excluded, gus.Reason);   // the scene's own exclusion
+        Assert.Null(gus.Label);                               // an empty label shows no label
+        Assert.All(b.Wall.People("s"), p => Assert.False(p.Seated));
+    }
+
+    [Fact]
+    public void PinnedNotInMeetingSkipped()
+    {
+        var b = new Board().Cand("zoom:r", "Rita Reader").Cand("zoom:g", "Gus One")
+            .Pin("Host", "Nobody Here").Pin("Reader", "Rita Reader");
+        b.Raise("q1", ("Gus One", 7, Q), ("Gone Guest", 11, Q));
+        Assert.Equal(["zoom:r", "zoom:g"], b.Build());
+        var host = b.Person("name:nobodyhere");
+        Assert.Equal(MukanaWallReason.NotInMeeting, host.Reason);
+        Assert.Null(host.SourceId);
+        Assert.Equal("Host", host.Label);
+        Assert.Equal("Nobody Here", host.Name);
+        Assert.Equal(MukanaWallReason.NotInMeeting, b.Person("pin:11").Reason);
+    }
+
+    [Fact]
+    public void AmbiguousPinnedNameSeatsNeither()
+    {
+        var b = new Board().Cand("zoom:p1", "Pat Lee").Cand("zoom:p2", "pat  lee.").Cand("zoom:k", "Kim Wu").Cand("zoom:k2", "Kim Wu")
+            .Pin("Host", "Pat Lee");
+        b.Session.Add("Kim Wu");
+        Assert.Empty(b.Build());
+        Assert.Equal(MukanaWallReason.Ambiguous, b.Person("name:patlee").Reason);
+        Assert.Null(b.Person("name:patlee").SourceId);
+        Assert.Equal(MukanaWallReason.Ambiguous, b.Person("name:kimwu").Reason);
+    }
+
+    [Fact]
+    public void RejoinWithNewSourceIdKeepsSeat()
+    {
+        var b = new Board().Cand("zoom:r1", "Rita Reader").Cand("zoom:g1", "Gus One").Pin("Reader", "Rita Reader");
+        b.Links[7] = "zoom:g1";
+        b.Raise("q1", ("Gus One", 7, Q));
+        Assert.Equal(["zoom:r1", "zoom:g1"], b.Build());
+
+        // Both drop out of Zoom and rejoin with new session ids; Mukana has deleted the hand meanwhile.
+        b.Cands.Clear();
+        b.Cand("zoom:g2", "Gus One").Cand("zoom:r2", "Rita Reader");
+        b.Raise("q1");
+        Assert.Equal(["zoom:r2", "zoom:g2"], b.Build());
+        Assert.Equal("zoom:g2", b.Person("pin:7").SourceId);
+        Assert.Equal(MukanaWallReason.AnsweredEarlier, b.Person("pin:7").Reason);
+    }
+
+    [Fact]
+    public void NoVideoNotSeatedThenReturns()
+    {
+        var b = new Board().Cand("zoom:r", "Rita Reader", video: false).Cand("zoom:g", "Gus One", video: false).Pin("Reader", "Rita Reader");
+        b.Raise("q1", ("Gus One", 7, Q));
+        Assert.Empty(b.Build());
+        Assert.Equal(MukanaWallReason.NoVideo, b.Person("name:ritareader").Reason);
+        Assert.Equal(MukanaWallReason.NoVideo, b.Person("pin:7").Reason);
+        Assert.Equal("zoom:g", b.Person("pin:7").SourceId);
+
+        b.Cands.Clear();
+        b.Cand("zoom:r", "Rita Reader").Cand("zoom:g", "Gus One");
+        Assert.Equal(["zoom:r", "zoom:g"], b.Build());
+        Assert.Equal(MukanaWallReason.HandQueued, b.Person("pin:7").Reason);
+    }
+
+    [Fact]
+    public void SeenPersonAfterHandDeletedReasonAnsweredEarlier()
+    {
+        var b = new Board().Cand("zoom:g", "Gus One").Cand("zoom:z", "Zed Two");
+        b.Raise("q1", ("Gus One", 7, Q), ("Zed Two", 8, R));
+        Assert.Equal(["zoom:g", "zoom:z"], b.Build());
+        Assert.Equal(MukanaWallReason.HandQueued, b.Person("pin:7").Reason);
+        Assert.Equal(MukanaWallReason.HandRaised, b.Person("pin:8").Reason);
+        b.Raise("q1", ("Gus One", 7, A), ("Zed Two", 8, R));
+        Assert.Equal(["zoom:g", "zoom:z"], b.Build());
+        Assert.Equal(MukanaWallReason.HandActive, b.Person("pin:7").Reason);
+        b.Raise("q1", ("Gus One", 7, C), ("Zed Two", 8, R));
+        Assert.Equal(["zoom:g", "zoom:z"], b.Build());
+        Assert.Equal(MukanaWallReason.HandCalled, b.Person("pin:7").Reason);
+        b.Raise("q1", ("Zed Two", 8, R));
+        Assert.Equal(["zoom:g", "zoom:z"], b.Build());
+        Assert.Equal(MukanaWallReason.AnsweredEarlier, b.Person("pin:7").Reason);
+        Assert.True(b.Person("pin:7").Seated);
+
+        // The operator removes Gus for this question: off the wall, still listed with the reason.
+        b.Session.Remove("pin:7");
+        Assert.Equal(["zoom:z"], b.Build());
+        Assert.Equal(MukanaWallReason.RemovedThisQuestion, b.Person("pin:7").Reason);
+        Assert.False(b.Person("pin:7").Seated);
+
+        // A new question clears the seen people.
+        b.Raise("q2");
+        Assert.Empty(b.Build());
+    }
+
+    [Fact]
+    public void OverMaxTilesReasonOverTileLimit()
+    {
+        var b = new Board().Cand("zoom:r", "Rita Reader").Cand("zoom:g", "Gus One").Cand("zoom:z", "Zed Two").Pin("Reader", "Rita Reader");
+        b.Settings.MaxTiles = 2;
+        b.Raise("q1", ("Gus One", 7, Q), ("Zed Two", 8, Q));
+        Assert.Equal(["zoom:r", "zoom:g"], b.Build());
+        var zed = b.Person("pin:8");
+        Assert.Equal(MukanaWallReason.OverTileLimit, zed.Reason);
+        Assert.False(zed.Seated);
+        Assert.Equal("zoom:z", zed.SourceId);
+    }
+
+    [Fact]
+    public void ProgramHoldsThroughQuestionChangeAndHandDelete()
+    {
+        var b = new Board().Cand("zoom:g", "Gus One").Cand("zoom:z", "Zed Two").Cand("zoom:n", "New Guy");
+        b.Raise("q1", ("Gus One", 7, Q), ("Zed Two", 8, Q));
+        var preview = b.Build();
+        b.Wall.Sent.MarkSent("s", preview);
+        b.Raise("q1", ("Gus One", 7, Q), ("Zed Two", 8, Q), ("New Guy", 9, Q));   // after Preview's last send
+        Assert.Equal(["zoom:g", "zoom:z"], b.Build(onProgram: true));
+
+        b.Raise("q1", ("Zed Two", 8, C));                       // Mukana deletes Gus's hand
+        Assert.Equal(["zoom:g", "zoom:z"], b.Build(onProgram: true));
+        b.Raise("q2", ("New Guy", 9, Q));                       // the host puts up the next question
+        Assert.Equal(["zoom:g", "zoom:z"], b.Build(onProgram: true));
+        Assert.Equal(["zoom:n"], b.Build("other"));              // another scene on Preview follows the new question
+
+        b.Cands.RemoveAll(c => c.SourceId == "zoom:z");          // only a leaver changes Program
+        Assert.Equal(["zoom:g"], b.Build(onProgram: true));
+    }
+
+    [Fact]
+    public void DisconnectedEndpointStillEmptiesWall()
+    {
+        var b = new Board().Cand("zoom:r", "Rita Reader").Cand("zoom:g", "Gus One").Pin("Reader", "Rita Reader");
+        b.Raise("q1", ("Gus One", 7, Q));
+        Assert.Equal(["zoom:r", "zoom:g"], b.Build());
+        b.Endpoint = null;
+        Assert.Empty(b.Build());
+        Assert.Empty(b.Wall.People("s"));
     }
 }

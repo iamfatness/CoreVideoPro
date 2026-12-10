@@ -11,6 +11,8 @@ namespace CoreVideoPro.WinUI.ViewModels;
 public sealed partial class StudioViewModel
 {
     private readonly MukanaHandsWall _handsWall = new();
+    /// <summary>Per-show memory of the current question's hands, adds and removes (wired by the hands panel work).</summary>
+    private readonly MukanaHandsSession _handsSession = new();
     private MukanaPanelistLinks? _panelistLinks;
 
     /// <summary>Per-meeting panelist links (pin to live input), loaded from the same folder as the Mukana source.</summary>
@@ -37,20 +39,26 @@ public sealed partial class StudioViewModel
     private static bool UsesMukanaHands(Scene scene) =>
         scene.DynamicGallery is { } wall && TilesMembershipPolicy.NormalizeMode(wall.MembershipMode) == "mukana-hands";
 
-    private (List<MukanaHandCandidate> Candidates, HashSet<string> Excluded) MukanaHandCandidates()
+    /// <summary>Hands-wall candidates. <c>Excluded</c> is self and the reserved speaker spot (nobody bypasses them);
+    /// <c>HostIds</c> is the Zoom-host exclusion, which pinned and added people bypass; <c>Reserved</c> labels the speaker spot.</summary>
+    private (List<MukanaHandCandidate> Candidates, HashSet<string> Excluded, HashSet<string> HostIds, HashSet<string> Reserved) MukanaHandCandidates()
     {
         var candidates = new List<MukanaHandCandidate>();
         var excluded = new HashSet<string>(StringComparer.Ordinal);
+        var hostIds = new HashSet<string>(StringComparer.Ordinal);
+        var reservedIds = new HashSet<string>(StringComparer.Ordinal);
         var reserved = ReservedSpeakerParticipants().ToHashSet(StringComparer.Ordinal);
         foreach (var participant in RoomParticipantsForInputs)
         {
             var id = ShowInputRosterService.ZoomSourceId(participant.Id);
             candidates.Add(new MukanaHandCandidate(id, participant.Name, participant.Health != FeedHealth.VideoOff));
-            if (participant.Role == ParticipantRole.Host || participant.IsMe || reserved.Contains(participant.Id)) excluded.Add(id);
+            if (participant.Role == ParticipantRole.Host) hostIds.Add(id);
+            if (participant.IsMe || reserved.Contains(participant.Id)) excluded.Add(id);
+            if (reserved.Contains(participant.Id)) reservedIds.Add(id);
         }
         foreach (var local in TilesLocalVideoSources())
             candidates.Add(new MukanaHandCandidate(local.Id, local.Name, true));
-        return (candidates, excluded);
+        return (candidates, excluded, hostIds, reservedIds);
     }
 
     private IReadOnlyDictionary<int, string> MukanaHandLinks() =>
@@ -65,10 +73,10 @@ public sealed partial class StudioViewModel
             _handsWall.Leave(scene.Id);
             return null;
         }
-        var (candidates, excluded) = MukanaHandCandidates();
+        var (candidates, excluded, hostIds, reserved) = MukanaHandCandidates();
         var source = MukanaQuestions;
         var input = new MukanaHandsWallInput(source.Endpoint, source.Hands, source.HandsLive, MukanaHandLinks(), candidates, excluded,
-            TilesIdentityRoster(), CurrentTilesMeetingId());
+            TilesIdentityRoster(), CurrentTilesMeetingId(), settings.PinnedPeople, _handsSession, hostIds, reserved);
         return _handsWall.Members(scene.Id, settings, scene.Id == ActiveSceneId, input);
     }
 
@@ -78,7 +86,9 @@ public sealed partial class StudioViewModel
         get
         {
             if (_mukanaQuestions?.Hands is not { } hands) return [];
-            var (candidates, excluded) = MukanaHandCandidates();
+            var (candidates, excluded, hostIds, _) = MukanaHandCandidates();
+            // The hands table keeps today's view: a host's hand reads as excluded.
+            excluded.UnionWith(hostIds);
             return MukanaHandsMatcher.Match(hands.Panelists, MukanaHandLinks(), candidates, excluded);
         }
     }
