@@ -1315,7 +1315,7 @@ TEST(D3DProgramBuffer, MultiviewProgramPixelsAdvanceAtFixedConsumerPhases) {
       const auto tickStarted = std::chrono::steady_clock::now();
       compositor->setProgramProductionTiming(n,
           std::chrono::duration_cast<std::chrono::nanoseconds>(anchor.time_since_epoch()).count());
-      compositor->beginMonitorTick(true);
+      compositor->beginMonitorTick(true, false);
       VideoFrame source;
       source.participantId = "test"; source.width = source.pixelWidth = 64; source.height = source.pixelHeight = 64;
       source.pixelStride = 256; source.frameId = n + 1; source.timestampMs = n * 17;
