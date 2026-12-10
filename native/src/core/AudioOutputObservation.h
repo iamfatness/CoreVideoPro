@@ -17,7 +17,19 @@ struct AudioOutputObservation {
     bool empty() const { return samples == 0; }
     std::size_t size() const { return samples; }
   };
+  struct MeterChannel {
+    std::string participantId;
+    int inputLevel = 0;
+    int outputLevel = 0;
+    std::optional<double> inputPeakDbfs;
+    double gainReductionDb = 0;
+  };
   std::vector<BusTap> busTaps;
+  std::vector<MeterChannel> meterChannels;
+  int meterMasterLevel = 0;
+  double meterLoudnessLufs = -60;
+  double meterMasteringRideDb = 0;
+  bool meterLimiterActive = false;
   modules::OutputSession encoder;
   modules::OutputSenderSession sender;
   modules::AudioMixMetrics mixer;
@@ -34,6 +46,19 @@ struct AudioOutputObservation {
 };
 
 using AudioObservationStore = PublishedObservationStore<AudioOutputObservation>;
+
+// Keep the synced console's level scale and gain calculation identical in the
+// full state and the worker-owned meter feed.
+inline int audioMeterGainDb(int inputLevel, bool muted, double manualGainDb) {
+  if (muted) return -60;
+  const int delta = 68 - inputLevel;
+  int smartGainDb = 0;
+  if (delta > 28) smartGainDb = 6;
+  else if (delta > 14) smartGainDb = 3;
+  else if (delta < -12) smartGainDb = -4;
+  else if (delta < -4) smartGainDb = -2;
+  return static_cast<int>(std::clamp(smartGainDb + manualGainDb, -12.0, 12.0));
+}
 
 inline rpc::Json audioObservationMetadata(const AudioObservationStore::View& view,
                                         const std::string& epoch,

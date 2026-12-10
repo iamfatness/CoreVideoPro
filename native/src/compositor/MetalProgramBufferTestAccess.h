@@ -106,6 +106,11 @@ class MetalProgramBufferTestAccess {
   static std::function<void()> holdDisplayBlit(MetalProgramBuffer&);
   // The export thread's wait for one copy before it counts a timeout (default 2000 ms).
   static void setDisplayExportTimeoutMsForTest(MetalProgramBuffer&, int ms);
+  // Stage 2 Task 8, implemented in MetalCompositorAdapter.mm. One-shot: the
+  // NEXT recording derivative blit waits on the GPU until the returned function
+  // runs (an encoded event wait before the copy, in the slot's command buffer).
+  // Call on the render (test) thread before render().
+  static std::function<void()> holdRecordingCopy(modules::ICompositor&);
   // Review round 1 (R-B1): slots whose Monitor lease is held right now.
   static int monitorPinnedSlots(MetalProgramBuffer&);
 };

@@ -70,7 +70,7 @@ AsyncEncoderSink::~AsyncEncoderSink() {
   }
 }
 
-uint64_t AsyncEncoderSink::enqueue(Item&& item) {
+uint64_t AsyncEncoderSink::enqueue(Item&& item, bool* gateClosed) {
   uint64_t seq = 0;
   {
     std::lock_guard<std::mutex> lock(state_->queueMutex);
@@ -82,6 +82,7 @@ uint64_t AsyncEncoderSink::enqueue(Item&& item) {
     const bool media = item.kind == Kind::Video || item.kind == Kind::IsoVideo ||
                        item.kind == Kind::Audio || item.kind == Kind::IsoAudio;
     if (media && !state_->active.load(std::memory_order_acquire)) {
+      if (gateClosed) *gateClosed = true;
       return 0;
     }
 
@@ -109,6 +110,10 @@ uint64_t AsyncEncoderSink::enqueue(Item&& item) {
       state_->isoVideoBySource.clear();
       state_->consecutiveProgramItems = 0;
       state_->generationDroppedVideoBase = state_->droppedVideo.load();
+      state_->skippedFailedProgramFrames.store(0, std::memory_order_relaxed);
+      state_->firstSkippedFailedSequence.store(0, std::memory_order_relaxed);
+      state_->droppedProgramFramesThisTake.store(0, std::memory_order_relaxed);
+      state_->firstDroppedVideoSequence.store(0, std::memory_order_relaxed);  // macOS Stage 2 Task 8
       state_->generationDroppedAudioBase = state_->droppedAudio.load();
       // The wrapped writer's open is SYNCHRONOUS and applies as a FIFO item on
       // the writer thread (95-250ms on Windows). Everything the producer submits
@@ -138,6 +143,7 @@ uint64_t AsyncEncoderSink::enqueue(Item&& item) {
         // nothing has been written, so this is `requested` and never more —
         // the state advances only on observed writer evidence (Rule 7).
         const auto requested = ::corevideo::core::OutputLifecyclePolicy::requested();
+        state_->snapshot.recordingLifecycleCommandSessionId = state_->configuredSessionId;
         state_->snapshot.lifecycle = contracts::OutputLifecycle{
             state_->configuredSessionId + ":" + state_->epoch + ":" + std::to_string(item.generation),
             true, requested.state, requested.health, false, std::nullopt};
@@ -238,6 +244,16 @@ uint64_t AsyncEncoderSink::enqueue(Item&& item) {
         } else {
           state_->droppedVideo.fetch_add(1);
         }
+        // macOS Stage 2 Task 8: the delivery sequence of the first Program
+        // picture this take lost to the queue (the oldest pending one, or the
+        // arriving one when an older take holds the budget), so the recording
+        // ledger row names the frame actually dropped. 0 = none / not buffered.
+        if (kind == Kind::Video) {
+          state_->droppedProgramFramesThisTake.fetch_add(1, std::memory_order_relaxed);
+          const auto& lost = replaced ? *victim : item;
+          if (lost.frame.deliverySequence > 0 && state_->firstDroppedVideoSequence.load(std::memory_order_relaxed) == 0)
+            state_->firstDroppedVideoSequence.store(lost.frame.deliverySequence, std::memory_order_relaxed);
+        }
         if (replaced) {
           state_->queue.erase(victim);
         } else {
@@ -301,10 +317,23 @@ void AsyncEncoderSink::submit(const ProgramFrame& frame) {
   if (!state_->active.load()) {
     return;
   }
+  (void)submitRecordingFrame(frame);
+}
+
+bool AsyncEncoderSink::submitRecordingFrame(const ProgramFrame& frame) {
   Item item;
   item.kind = Kind::Video;
   item.frame = frame;
-  enqueue(std::move(item));
+  bool gateClosed = false;
+  enqueue(std::move(item), &gateClosed);
+  return !gateClosed;
+}
+
+bool AsyncEncoderSink::recordingStopApplied() const {
+  std::lock_guard<std::mutex> lock(state_->queueMutex);
+  const auto& evidence = state_->evidence;
+  return evidence.stopGeneration == state_->generation &&
+         (evidence.finalizeResult == "returned" || evidence.finalizeResult == "failed");
 }
 
 void AsyncEncoderSink::submitIsoVideo(const std::vector<IsoSourceVideoFrame>& sources) {
@@ -465,6 +494,13 @@ OutputSession AsyncEncoderSink::session() const {
       static_cast<int64_t>(state_->droppedAudio.load(std::memory_order_relaxed));
   snapshot.recordingStartupDroppedVideoFrames =
       static_cast<int64_t>(state_->startupDroppedVideo.load(std::memory_order_relaxed));
+  snapshot.recordingAppendFailures += state_->skippedFailedProgramFrames.load(std::memory_order_relaxed);
+  const auto skipped = state_->firstSkippedFailedSequence.load(std::memory_order_relaxed);
+  if (skipped > 0 && (snapshot.recordingFirstAppendFailureSequence == 0 ||
+                      skipped < snapshot.recordingFirstAppendFailureSequence))
+    snapshot.recordingFirstAppendFailureSequence = skipped;
+  snapshot.recordingQueueDroppedProgramFrames = state_->droppedProgramFramesThisTake.load(std::memory_order_relaxed);
+  snapshot.encoderQueueFirstDroppedVideoSequence = state_->firstDroppedVideoSequence.load(std::memory_order_relaxed);
   snapshot.recordingStartupDroppedAudioPackets +=
       static_cast<int64_t>(state_->startupDroppedAudio.load(std::memory_order_relaxed));
   snapshot.isoArmWaitingForProbe =
@@ -578,6 +614,7 @@ void AsyncEncoderSink::writerLoop(std::shared_ptr<State> state) {
         state->degradedWarning.store(!fresh.recordingWarning.empty() || fresh.encoderQueueDroppedVideoFrames > 0 || fresh.encoderQueueDroppedAudioPackets > 0);
         std::lock_guard<std::mutex> snapshotLock(state->snapshotMutex);
         fresh.lifecycle = state->snapshot.lifecycle;
+        fresh.recordingLifecycleCommandSessionId = state->snapshot.recordingLifecycleCommandSessionId;
         if (fresh.lifecycle) {
           if (!fresh.recordingError.empty()) {
             fresh.lifecycle->state = "failed"; fresh.lifecycle->health = "failed";
@@ -664,6 +701,7 @@ void AsyncEncoderSink::writerLoop(std::shared_ptr<State> state) {
     OutputSession fresh;
     std::string failure;
     bool invoked = false;
+    bool videoCallReturned = false;
     bool observed = false;
     bool readSession = false;
     EncoderProgress progress;
@@ -692,6 +730,7 @@ void AsyncEncoderSink::writerLoop(std::shared_ptr<State> state) {
           break;
         case Kind::Video:
           state->inner->submit(item.frame);
+          videoCallReturned = true;
           break;
         case Kind::IsoVideo:
           state->inner->submitIsoVideo(item.isoSources);
@@ -764,6 +803,15 @@ void AsyncEncoderSink::writerLoop(std::shared_ptr<State> state) {
         failure = "Recording preparation timed out waiting for Program or selected ISO media.";
         failedGeneration = item.generation;
         generationFailure = failure;
+      }
+      // A failed open bypasses already-queued media; a throw also never hands
+      // the frame back to the caller. Successful calls belong to the inner
+      // writer's own append/drop counters and must not be counted again here.
+      if (item.generation == state->generation && item.kind == Kind::Video &&
+          item.frame.recordingTakeId != 0 && !videoCallReturned) {
+        state->skippedFailedProgramFrames.fetch_add(1, std::memory_order_relaxed);
+        if (state->firstSkippedFailedSequence.load(std::memory_order_relaxed) == 0)
+          state->firstSkippedFailedSequence.store(item.frame.deliverySequence, std::memory_order_relaxed);
       }
       if (item.generation == state->generation && item.kind != Kind::Configure &&
           state->videoStartupPhase && (madeProgress || !failure.empty())) {
@@ -864,6 +912,7 @@ void AsyncEncoderSink::writerLoop(std::shared_ptr<State> state) {
             refreshActiveLifecycle(*state, lifecycle);
           }
         }
+        fresh.recordingLifecycleCommandSessionId = state->snapshot.recordingLifecycleCommandSessionId;
         fresh.lifecycle = std::move(lifecycle);
         fresh.active = fresh.lifecycle->state == "producing";
         state->snapshot = std::move(fresh);

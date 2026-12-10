@@ -68,9 +68,12 @@ final class MediaCoreBridge {
     private var nextId = 1
     private var pending: [String: CompletionBox] = [:]
     private var relaunchAttempts = 0
+    private var latestAudioMeters: JSONObject?
+    private var audioMeterDeliveryScheduled = false
 
     var onStatus: ((BridgeStatus) -> Void)?
     var onEvent: ((JSONObject) -> Void)?
+    var onAudioMeters: (@MainActor (JSONObject) -> Void)?
     var onStderrLine: ((String) -> Void)?
 
     init(corePath: String, environment: [String: String]) {
@@ -140,6 +143,8 @@ final class MediaCoreBridge {
         process = nil
         stdinHandle = nil
         lineBuffer.removeAll(keepingCapacity: true)
+        latestAudioMeters = nil
+        audioMeterDeliveryScheduled = false
         return detached
     }
 
@@ -307,7 +312,31 @@ final class MediaCoreBridge {
             }
         }
         guard policy.ready else { return }
+        if object["type"] as? String == "audio-meters" {
+            latestAudioMeters = object
+            if !audioMeterDeliveryScheduled {
+                audioMeterDeliveryScheduled = true
+                // Queue behind the handshake's status callback. Keep one pending
+                // main-thread delivery even when the UI is busy or tracking a drag.
+                callbackQueue.async { [weak self] in
+                    DispatchQueue.main.async { [weak self] in self?.deliverAudioMeters(token) }
+                }
+            }
+            return
+        }
         deliver(token) { [weak self] in self?.onEvent?(object) }
+    }
+
+    @MainActor
+    private func deliverAudioMeters(_ token: UInt64) {
+        let latest = stateQueue.sync {
+            guard policy.isCurrent(token) else { return nil as JSONObject? }
+            audioMeterDeliveryScheduled = false
+            let latest = latestAudioMeters
+            latestAudioMeters = nil
+            return latest
+        }
+        if let latest { onAudioMeters?(latest) }
     }
 
     // stateQueue only; continuations resume outside it.

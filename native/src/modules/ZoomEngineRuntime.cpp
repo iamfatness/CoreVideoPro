@@ -1199,6 +1199,18 @@ void ZoomEngineRuntime::applyEvent(const ZoomEngineEvent& event, std::optional<s
     restartBeforeJoin_ = true;
   }
   if (enteredWaitingRoom || rejectedJoin) clearMeetingMediaLocked();
+#if defined(__APPLE__)
+  if (event.kind == ZoomEngineEventKind::RawMediaStatus && !event.rawMediaActive &&
+      event.message == "manual_stop") {
+    // The Mac helper has destroyed the old regions. Its next subscription can
+    // create a new object under the same name, even if the format is unchanged.
+    // Release readers at the acknowledgment so a final pre-stop beacon cannot
+    // reopen the retired object after we clear them.
+    closeVideoStreamsLocked();
+    closeAudioStreamsLocked();
+    pendingAudio_.clear();
+  }
+#endif
   state_.apply(event);
   if (rosterEvent) {
     // C03 SHARE GENERATIONS (review round 4). Share frames (shared memory +

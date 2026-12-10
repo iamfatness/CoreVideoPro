@@ -19,6 +19,7 @@
 #include "compositor/CoreTextThumbnail.h"
 #include "compositor/OverlayRasterFrontHalf.h"
 #include "compositor/ShapeShadowRaster.h"
+#include "graphics/GraphicsPack.h"
 #include "graphics/GraphicsTextCoreText.h"
 #include "graphics/GraphicsTemplate.h"
 #include "modules/OverlayTileRaster.h"
@@ -407,6 +408,7 @@ bool drawTemplateText(CGContextRef cg, CGColorSpaceRef space, const graphics::Gr
   }
   if (resolved.substituted && warning.empty())
     warning = graphics::graphicsFontSubstitutionWarning(p.font, resolved.family);
+  const bool usesPackFont = !resolved.substituted && graphics::graphicsPackFontDeclaration(p.font).has_value();
   CfRef<CTFontRef> font(graphics::createGraphicsFont(resolved.family, resolved.weight ? resolved.weight : p.fontWeight,
                                                      p.fontSize, p.italic));
   if (!font) return false;
@@ -485,6 +487,12 @@ bool drawTemplateText(CGContextRef cg, CGColorSpaceRef space, const graphics::Gr
     CGContextSetShouldSmoothFonts(target, false);
     CGContextSetAllowsFontSubpixelPositioning(target, true);
     CGContextSetShouldSubpixelPositionFonts(target, true);
+    // Both platforms render the same pack font files. Preserve their exact
+    // fractional glyph placement to match DirectWrite's coverage.
+    if (usesPackFont) {
+      CGContextSetAllowsFontSubpixelQuantization(target, false);
+      CGContextSetShouldSubpixelQuantizeFonts(target, false);
+    }
     for (size_t n = 0; n < text.lines().size(); ++n) {
       const double x = lineX(text.lines()[n]);
       CGContextSetTextPosition(target, CGFloat(x), CGFloat(snappedBaseline(x, baseline(n))));

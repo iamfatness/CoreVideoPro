@@ -24,7 +24,10 @@ namespace corevideo::modules {
 
 namespace {
 
-constexpr int kMaxInFlight = 2;
+constexpr int kSteadyMaxInFlight = 2;
+// The Metal encoder export ring has three surfaces. Use the spare slot while
+// the first VideoToolbox callback is pending to absorb cold encoder latency.
+constexpr int kStartupMaxInFlight = 3;
 constexpr auto kPublishWait = std::chrono::milliseconds(34);  // Windows keyed-mutex consumer timeout
 constexpr int kMaxConsecutiveErrors = 30;
 
@@ -39,6 +42,27 @@ int64_t exact100ns(CMTime t) {
   return static_cast<int64_t>((static_cast<__int128>(t.value) * 10'000'000) / t.timescale);
 }
 
+OSStatus primeCompressionSession(VTCompressionSessionRef session, int width, int height, int fps) {
+  CVPixelBufferRef pixels = nullptr;
+  NSDictionary* attributes = @{(id)kCVPixelBufferIOSurfacePropertiesKey: @{}};
+  OSStatus status = CVPixelBufferCreate(kCFAllocatorDefault, width, height, kCVPixelFormatType_32BGRA,
+                                        (__bridge CFDictionaryRef)attributes, &pixels);
+  if (status != noErr) return status;
+  status = CVPixelBufferLockBaseAddress(pixels, 0);
+  if (status == noErr) {
+    std::memset(CVPixelBufferGetBaseAddress(pixels), 0, CVPixelBufferGetDataSize(pixels));
+    CVPixelBufferUnlockBaseAddress(pixels, 0);
+    // Use a private picture before the Program clock. The null frame context
+    // makes the output callback discard it before touching live counters or the sink.
+    const CMTime warmupTime = CMTimeMake(-1, fps);
+    status = VTCompressionSessionEncodeFrame(session, pixels, warmupTime, CMTimeMake(1, fps), nullptr,
+                                              nullptr, nullptr);
+    if (status == noErr) status = VTCompressionSessionCompleteFrames(session, warmupTime);
+  }
+  CVPixelBufferRelease(pixels);
+  return status;
+}
+
 }  // namespace
 
 struct VideoToolboxGpuVideoEncoder::Impl : std::enable_shared_from_this<VideoToolboxGpuVideoEncoder::Impl> {
@@ -49,6 +73,7 @@ struct VideoToolboxGpuVideoEncoder::Impl : std::enable_shared_from_this<VideoToo
   std::atomic<bool> running{false};
   std::atomic<bool> healthy{true};
   std::atomic<bool> keyframeRequested{false};
+  std::atomic<bool> receivedFirstOutput{false};
   std::atomic<int> inFlight{0};
   std::atomic<int64_t> skipped{0};
   std::atomic<int> consecutiveErrors{0};
@@ -93,6 +118,9 @@ struct VideoToolboxGpuVideoEncoder::Impl : std::enable_shared_from_this<VideoToo
     if ((infoFlags & kVTEncodeInfo_FrameDropped) != 0 || sample == nullptr) {
       self->skipped.fetch_add(1);
       return;
+    }
+    if (!self->receivedFirstOutput.load(std::memory_order_relaxed)) {
+      self->receivedFirstOutput.store(true, std::memory_order_relaxed);
     }
     self->consecutiveErrors.store(0);
     self->emit(sample, frameNumber);
@@ -293,6 +321,7 @@ bool VideoToolboxGpuVideoEncoder::start(const GpuVideoEncoderConfig& config, Gpu
   s.consecutiveErrors.store(0);
   s.skipped.store(0);
   s.keyframeRequested.store(false);
+  s.receivedFirstOutput.store(false, std::memory_order_relaxed);
   CMVideoCodecType codecType = 0;
   if (config.codec == "h264") {
     codecType = kCMVideoCodecType_H264;
@@ -373,6 +402,13 @@ bool VideoToolboxGpuVideoEncoder::start(const GpuVideoEncoderConfig& config, Gpu
     CFRelease(session);
     return false;
   }
+  // PrepareToEncodeFrames leaves the first real compression cold. Prime and
+  // drain it here on the destination's worker before admitting live pictures.
+  const OSStatus primed = primeCompressionSession(session, config.width, config.height, fps);
+  if (primed != noErr) {
+    ::corevideo::core::nativeLogf("[gpu-encode] VideoToolbox warm-up failed status=%d\n", static_cast<int>(primed));
+  }
+  s.keyframeRequested.store(true);  // the first live picture starts its own decodable GOP
   s.session = session;
   s.queue = dispatch_queue_create("us.iamfatness.corevideo.vt-encode", DISPATCH_QUEUE_SERIAL);
   s.setFailure("");
@@ -395,7 +431,9 @@ bool VideoToolboxGpuVideoEncoder::submit(const GpuVideoEncoderFrame& frame) {
     s.skipped.fetch_add(1);
     return true;
   }
-  if (s.inFlight.fetch_add(1) >= kMaxInFlight) {
+  const int limit = s.receivedFirstOutput.load(std::memory_order_relaxed)
+      ? kSteadyMaxInFlight : kStartupMaxInFlight;
+  if (s.inFlight.fetch_add(1) >= limit) {
     s.inFlight.fetch_sub(1);
     s.skipped.fetch_add(1);
     return true;

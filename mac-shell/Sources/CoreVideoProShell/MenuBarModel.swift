@@ -222,7 +222,7 @@ enum MenuBarModel {
         ftb.promise = .toggled(model.programBlackout)     // a click never does the opposite of the tick it saw
         ftb.shortcut = MenuShortcut(key: "b", command: true, shift: true)
         return [take, ftb, .separator,
-                .on(model.recordingDesired ? "Stop Recording" : "Start Recording", .recording(on: !model.recordingDesired)),
+                .on(model.recordingNeedsStop ? "Stop Recording" : "Start Recording", .recording(on: !model.recordingNeedsStop)),
                 .on(model.streamingDesired ? "Stop Stream" : "Start Stream", .streaming(on: !model.streamingDesired))]
     }
 

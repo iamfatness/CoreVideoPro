@@ -60,6 +60,7 @@ struct FailedCamera : IVirtualCameraPublisher {
   VirtualCameraStatus status() const override { VirtualCameraStatus s; s.state="failed"; s.warning="OS rejected camera"; return s; }
 };
 struct RepairableCamera : IVirtualCameraPublisher {
+  bool terminalOnFailure = false;
   std::atomic<int> attempts{0};
   std::atomic<bool> repaired{false};
   std::atomic<int> rearms{0};
@@ -70,6 +71,7 @@ struct RepairableCamera : IVirtualCameraPublisher {
     current.enabled = repaired.load();
     current.state = current.enabled ? "live" : "failed";
     current.warning = current.enabled ? "" : "CAMERA_USER_REGISTRATION_CONFLICT: test ownership mismatch";
+    current.sinkHelperGaveUp = !current.enabled && terminalOnFailure;
     return current.enabled;
   }
   void stop() override { current.enabled=false; current.state="off"; }
@@ -305,6 +307,51 @@ bool awaitState(AsyncVirtualCameraPublisher& camera, const std::string& state, s
   const auto deadline=std::chrono::steady_clock::now()+limit;
   while (camera.status().state!=state && std::chrono::steady_clock::now()<deadline) std::this_thread::sleep_for(1ms);
   return camera.status().state==state;
+}
+TEST(AsyncVirtualCameraPublisher, TerminalSinkFailureWaitsForOperatorEnable) {
+  auto inner = std::make_unique<RepairableCamera>();
+  auto* backend = inner.get();
+  backend->terminalOnFailure = true;
+  AsyncVirtualCameraPublisher camera(std::move(inner));
+  camera.start(1920, 1080, 60);
+  ASSERT_TRUE(awaitState(camera, "failed", 2s));
+  ASSERT_TRUE(camera.status().sinkHelperGaveUp);
+  std::this_thread::sleep_for(1200ms);
+  EXPECT_EQ(backend->attempts.load(), 1);
+
+  camera.stop();
+  ASSERT_TRUE(awaitState(camera, "off", 2s));
+  backend->repaired = true;
+  camera.start(1920, 1080, 60);
+  EXPECT_TRUE(awaitState(camera, "live", 2s));
+  EXPECT_EQ(backend->rearms.load(), 2);
+}
+TEST(AsyncVirtualCameraPublisher, ReenableDuringAnAttemptStillRenewsTheRetryBudget) {
+  struct BlockingCamera : RepairableCamera {
+    std::promise<void> entered;
+    std::promise<void> release;
+    std::shared_future<void> releaseSignal = release.get_future().share();
+    bool start(int width, int height, int fps) override {
+      if (attempts.load() == 0) {
+        entered.set_value();
+        releaseSignal.wait();
+      }
+      return RepairableCamera::start(width, height, fps);
+    }
+  };
+  auto inner = std::make_unique<BlockingCamera>();
+  auto* backend = inner.get();
+  backend->terminalOnFailure = true;
+  auto entered = backend->entered.get_future();
+  AsyncVirtualCameraPublisher camera(std::move(inner));
+  camera.start(1920, 1080, 60);
+  EXPECT_EQ(entered.wait_for(2s), std::future_status::ready);
+  camera.stop();
+  camera.start(1920, 1080, 60);
+  backend->release.set_value();
+  ASSERT_TRUE(awaitState(camera, "failed", 2s));
+  EXPECT_EQ(backend->attempts.load(), 2);
+  EXPECT_EQ(backend->rearms.load(), 2);
 }
 TEST(AsyncVirtualCameraPublisher, PublicationLossSchedulesTheRegistrationRetry) {
   auto inner=std::make_unique<LosingCamera>("CAMERA_EXTENSION_LOST: CoreVideo Pro Camera restarted; reconnecting.");

@@ -113,8 +113,45 @@ class ResourceExportCompositor final : public corevideo::modules::ICompositor {
     frame.participantSharedTextures.push_back(std::move(source));
     return frame;
   }
+  corevideo::modules::ProgramFrameSharedTexture renderMultiview(const corevideo::modules::CompositorRenderPlan& plan,
+      const std::vector<corevideo::modules::VideoFrame>&) override {
+    corevideo::modules::ProgramFrameSharedTexture texture;
+    texture.iosurfaceId = multiviewId;
+    texture.width = plan.width;
+    texture.height = plan.height;
+    return texture;
+  }
+  std::uint32_t multiviewId = 0;
   std::atomic<int> produced{0};
 };
+}
+
+TEST(ResourceEventStaging, ANewMultiviewIOSurfaceEmitsWithTheSameLayout) {
+  using namespace corevideo;
+  auto modules = modules::createStubModules();
+  auto compositor = std::make_unique<ResourceExportCompositor>();
+  auto* producer = compositor.get();
+  modules.compositor = std::move(compositor);
+  core::MediaCore core(std::move(modules));
+  (void)core.applyCommand(rpc::Json::Object{
+      {"type", "set-multiview-layout"}, {"canvasWidth", 1280}, {"canvasHeight", 720},
+      {"sources", rpc::Json::Array{rpc::Json::Object{
+          {"sourceId", "zoom:guest"}, {"kind", "participant-video"}, {"participantId", "guest"}, {"slot", 0}}}},
+  });
+
+  producer->multiviewId = 41;
+  core.renderDisplayTick();
+  auto events = core.drainMultiviewSharedTextureEvents();
+  ASSERT_EQ(events.size(), 1u);
+  EXPECT_EQ(events.front().get("texture")->getNumber("iosurfaceId"), 41);
+  core.renderDisplayTick();
+  EXPECT_TRUE(core.drainMultiviewSharedTextureEvents().empty());
+
+  producer->multiviewId = 42;
+  core.renderDisplayTick();
+  events = core.drainMultiviewSharedTextureEvents();
+  ASSERT_EQ(events.size(), 1u) << "a new IOSurface must be announced even when the wall layout is unchanged";
+  EXPECT_EQ(events.front().get("texture")->getNumber("iosurfaceId"), 42);
 }
 
 TEST(ResourceEventStaging, StalledFormatterCannotBlockProgramAndLatestStructureRetriesAfterDrain) {

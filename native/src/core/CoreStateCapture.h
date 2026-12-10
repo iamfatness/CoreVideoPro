@@ -28,6 +28,7 @@ class CoreStateCapture {
   rpc::Json autoProductionState(const rpc::Json& engineCapture) const;
   rpc::Json mediaPlaybackState() const;
   rpc::Json takeRecordsState() const;
+  rpc::Json programOutputsJson(const modules::ProgramBufferDiagnostics& buffer) const;
   rpc::Json zoomSubscriptionChurnState() const;
   rpc::Json sourceSheetJson() const;
   std::string resolveMeetingStateForSession(const rpc::Json& engineCapture) const;
@@ -214,6 +215,11 @@ class CoreStateCapture {
   SnapshotCounter<typename decltype(MediaCore::audioWorkerWorkMaximumNs_)::value_type> audioWorkerWorkMaximumNs_;
   SnapshotCounter<typename decltype(MediaCore::audioWorkerWorkTotalNs_)::value_type> audioWorkerWorkTotalNs_;
   SnapshotCounter<typename decltype(MediaCore::bufferedOutputSequenceGaps_)::value_type> bufferedOutputSequenceGaps_;
+  // Stage 2 Task 7: the per-output ledger rows, read (atomically, per field) at capture.
+  std::array<ProgramOutputRow, kProgramOutputCount> programOutputRows_{};
+  // The ledger itself (owned by MediaCore, valid like origin_): its defect
+  // counters, and where a row built at snapshot time reports a defect.
+  const ProgramOutputLedger* programOutputLedger_ = nullptr;
   SnapshotCounter<typename decltype(MediaCore::renderDeadlineMisses_)::value_type> renderDeadlineMisses_;
   SnapshotCounter<typename decltype(MediaCore::renderWorkerCompletedSlots_)::value_type> renderWorkerCompletedSlots_;
   SnapshotCounter<typename decltype(MediaCore::renderWorkerDeadlineMisses_)::value_type> renderWorkerDeadlineMisses_;

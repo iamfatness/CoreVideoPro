@@ -33,6 +33,7 @@
 #include "core/SourceRegistry.h"
 #include "core/TakeRecordPolicy.h"
 #include "core/ProgramAudioDelay.h"
+#include "core/ProgramOutputLedger.h"
 #include "core/GuestAvSync.h"
 #include "core/PluginHostScan.h"
 #include "modules/BrowserSourceHostAdapter.h"
@@ -398,14 +399,21 @@ class MediaCore {
   }
   void reportVideoOutputWorkerStarted();
   void reportVideoOutputWorkerProgress(int64_t workNs);
-  void setVideoOutputTickRunning(bool running) {
-    videoOutputTickRunning_.store(running, std::memory_order_release);
-  }
+  // Stage 2 Task 8 review round 1: stopping the video output worker also
+  // enqueues a recording Stop it was still draining toward (shutdown path, after
+  // the worker joined).
+  void setVideoOutputTickRunning(bool running);
   // Enables live worker ownership: audio/output drives renderAudioOutputTick and
   // the display worker drives video rendering. Command batches and startup command
   // helpers stop rendering synthetic ticks, including nonempty batches and polls.
   // Direct/unit-test callers leave this false so applyCommands stays synchronous.
-  void enableAudioOutputWorker();
+  void enableAudioOutputWorker(bool publishMeterChannels = false);
+  // Leaf-store read, valid before the first observation as well as during live
+  // operation. Does not touch the core or audio/output work locks.
+  [[nodiscard]] AudioObservationStore::View publishedAudioObservation() const {
+    return audioObservations_.acquire();
+  }
+  const std::string& audioObservationEpoch() const { return audioMonitorControlEpoch_; }
 
   // Deterministic on-device AI director: derives the richer signal bundle from
   // the core's current state (participant feeds, audio metrics, screen share,
@@ -1245,6 +1253,24 @@ class MediaCore {
     std::vector<std::string> destinations;
     std::vector<modules::OutputDestinationSettings> settings;
     bool expectsAudio = false;
+    // Stage 2 Task 7: a Program recording session is running (status recording
+    // or warning). The video output thread reads it to enable the ledger's
+    // recording row without taking coreMutex.
+    bool recordingActive = false;
+    // Stage 2 Task 8, review round 1 (spec 6.6). The newest recording take (0 =
+    // none yet); slots are stamped with it while it runs and belong to it by
+    // that stamp. When its Stop is requested: recordingStopTakeId names it,
+    // recordingStopDeferred says the video output thread enqueues the encoder's
+    // Stop barrier after the take's last stamped slot (programTick
+    // recordingStopLastTick) was delivered, or after depth + 2 periods from
+    // recordingStopRequestedNs (steady clock).
+    uint64_t recordingTakeId = 0;
+    uint64_t recordingStopTakeId = 0;
+    bool recordingStopDeferred = false;
+    bool hasPendingRecordingStart = false;
+    uint64_t recordingStopOrdinal = 0;
+    int64_t recordingStopLastTick = 0;
+    int64_t recordingStopRequestedNs = 0;
   };
   // Commands atomically publish owning configuration. Delivery never waits for
   // a render-held coreMutex, including when propagating Stop.
@@ -1262,6 +1288,47 @@ class MediaCore {
   core::IsoVideoIngress isoVideoIngress_;
   std::atomic<uint64_t> bufferedOutputSequenceGaps_{0};
   int64_t lastBufferedDeliverySequence_ = 0;
+  // Stage 2 Task 7 (S8 skeleton): the per-output Program delivery ledger. Written
+  // only by the video output thread in renderVideoOutputTick's BUFFERED branch
+  // (atomics; any reader); read into CoreStateCapture, published under
+  // programBuffer.outputs only when the buffer's telemetry is measured.
+  core::ProgramOutputLedger programOutputLedger_;
+  // Video output thread only: the outputs the ledger currently has enabled.
+  std::array<bool, core::kProgramOutputCount> programOutputLedgerEnabled_{};
+  void applyProgramOutputLedgerEnabled(const ProgramOutputConfiguration* config);
+  // Stage 2 Task 8 (video output thread only): the recording row's completion
+  // and consumer losses, read from the recorder's own counters (at most every
+  // kRecordingLedgerPullMs) and written under the row's current session.
+  void pullRecordingLedger(bool force);
+  // Video output thread: opens the recording row for a new take.
+  void updateRecordingRow(const ProgramOutputConfiguration* config);
+  // Video output thread (and the shutdown path): enqueue the deferred encoder
+  // Stop for the configured take once its last stamped slot is out, or on time.
+  void maybeEnqueueDeferredRecordingStop(const ProgramOutputConfiguration* config,
+                                         const modules::ProgramFrame* delivered);
+  // Exactly one caller enqueues each take's Stop barrier (video thread, the
+  // command thread's next Start, or shutdown): the CAS winner.
+  bool claimRecordingStop(uint64_t take);
+  std::atomic<uint64_t> recordingStopEnqueuedTake_{0};
+  // coreMutex: the take counter, the last slot stamped for a take (render
+  // thread), and the Stop request published in the configuration.
+  uint64_t recordingTake_ = 0;
+  std::optional<rpc::Json> pendingRecordingStart_;  // coreMutex, desired next take while Stop drains
+  std::atomic<uint64_t> recordingSettledTake_{0};  // published after the final ledger pull
+  uint64_t lastStampedOrdinal_ = 0;
+  uint64_t lastStampedTake_ = 0;
+  int64_t lastStampedProgramTick_ = 0;
+  uint64_t recordingStopTake_ = 0;
+  bool recordingStopDeferred_ = false;
+  int64_t recordingStopLastTick_ = 0;
+  int64_t recordingStopRequestedNs_ = 0;
+  // Video output thread: the take the recording row belongs to.
+  uint64_t recordingRowTake_ = 0;
+  uint64_t recordingLastDeliveredOrdinal_ = 0;
+  std::int64_t recordingRowFirstSequence_ = 0;
+  bool recordingLedgerMeasured_ = false;  // a buffered frame with a programTick reached the recorder
+  std::uint64_t recordingLedgerSession_ = 0;
+  std::chrono::steady_clock::time_point recordingLedgerLastPull_{};
   // Program-frame publish signal. The render thread bumps the counter and
   // notifies; the video-out tick waits on it instead of polling, so it wakes
   // once per real frame rather than acquiring coreMutex on a timer.
@@ -1582,8 +1649,11 @@ class MediaCore {
   std::unique_ptr<modules::ProgramFrame> pendingProgramPreviewJob_;
   bool programPreviewPumpActive_ = false;
   mutable AudioObservationStore audioObservations_;
+  bool publishMeterChannels_ = false;  // latched before starting the worker
   std::uint64_t appliedControlRevision_ = 0;
   void captureAudioObservation(AudioOutputObservation& observation, const AudioOutputResults* results = nullptr) const;
+  void captureMeterChannels(AudioOutputObservation& observation, const AudioOutputWorkItem& work,
+      const AudioOutputResults& results) const;
   void captureObservationMemory(AudioOutputObservation& observation) const;
   [[nodiscard]] AudioObservationStore::View audioObservation() const;
   // Video encoder/sender submission must never make the 20 ms audio worker wait.

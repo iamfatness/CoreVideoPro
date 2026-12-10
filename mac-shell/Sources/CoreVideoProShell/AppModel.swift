@@ -585,10 +585,14 @@ final class AppModel: ObservableObject {
     }
     private var recordingIso = RecordingIsoSelection()
     private var recordingCommands = RecordingCommandPolicy()
+    var recordingNeedsStop: Bool {
+        recordingDesired || recordingObservedLive || recordingCommands.needsExplicitStopOnQuit
+    }
     @Published var recordingStartedAt: Date?
     @Published var recordingArtifactPath = ""
     @Published var recordingWarning = ""
     @Published var masterLevel = 0
+    let audioMeters = AudioMeterFeed()
     // Footer MASTER L/R (StudioFooterReadout.masterLevels): measured bus-tap
     // peaks per side, else the mono masterLevel on both.
     @Published var masterLevelLeft = 0
@@ -1012,6 +1016,7 @@ final class AppModel: ObservableObject {
     var quitCoreGrace = QuitGuardPolicy.coreExitGrace
     var quitPollInterval: TimeInterval = 0.1
     private var syncTimer: Timer?
+    private var fullStatePollInFlight = false
     private var zoomTimer: Timer?
     private var startedAt = Date()
     private var programOutputStarted = false
@@ -1053,6 +1058,7 @@ final class AppModel: ObservableObject {
     var cameraExtensionQueryTimeout: TimeInterval = 5
     private var cameraExtensionQueryToken: UUID?
     private var cameraExtensionInstallsToken: UUID?
+    private var cameraExtensionChangeToken: UUID?
     /// A NEW process's CoreMediaIO view of our camera device (registered? in
     /// use?), never this process's own: see FreshProcessCameraDeviceProbe.
     /// Tests swap in FakeCameraDeviceProbe. A read blocks until that process
@@ -1094,6 +1100,7 @@ final class AppModel: ObservableObject {
     /// True only while an operator's Update camera has paused our own output
     /// (the wire says off; the persisted intent is untouched).
     @Published private(set) var virtualCameraPausedForUpdate = false
+    private var virtualCameraRefusalRearmPending = false
     /// An operator's Update camera is running (from the click until the
     /// replacement finishes or the wait gives up). A second click and the 5 s
     /// retry do nothing meanwhile, and the status reads "Updating camera…".
@@ -1553,14 +1560,16 @@ final class AppModel: ObservableObject {
         }
         // The core's whole environment: an allow-list in a shipped build, never the
         // shell's inherited environment (CoreLaunchEnvironment.coreEnvironment).
-        let coreEnvironment = CoreLaunchEnvironment.coreEnvironment(
+        var coreEnvironment = CoreLaunchEnvironment.coreEnvironment(
             inherited: ShellEnvironment.current, helpers: paths,
             zoomPublicAppKey: ShellDefaults.string(forKey: "zoomPublicAppKey"))
+        coreEnvironment["COREVIDEO_AUDIO_METER_EVENTS"] = "1"
         let bridge = MediaCoreBridge(corePath: corePath, environment: coreEnvironment)
         self.bridge = bridge
         bridge.onStatus = { [weak self] status in
-            Task { @MainActor in self?.handleBridgeStatus(status) }
+            DispatchQueue.main.async { [weak self] in self?.handleBridgeStatus(status) }
         }
+        bridge.onAudioMeters = { [weak self] event in self?.handleEvent(event) }
         bridge.onEvent = { [weak self] event in
             guard let self else { return }
             Task { @MainActor in self.handleEvent(event) }
@@ -1687,7 +1696,8 @@ final class AppModel: ObservableObject {
             if cameraExtensionOptedIn != true { cameraExtensionOptedIn = true }
             // .updateReady: the installed copy works, the update waits;
             // .needsReboot: only a restart finishes it. Neither re-submits.
-            if ![.active, .activating, .updateReady, .needsReboot].contains(cameraExtensionState) {
+            if !virtualCameraRefusalRearmPending,
+               ![.active, .activating, .updateReady, .needsReboot].contains(cameraExtensionState) {
                 activateCameraExtension()
             }
         }
@@ -1704,13 +1714,21 @@ final class AppModel: ObservableObject {
     /// label reads "off" whenever the intent is off.
     func removeVirtualCamera() {
         cameraExtensionQueryToken = nil
+        cameraRegistrationToken = nil
+        let token = UUID()
+        cameraExtensionChangeToken = token
+        // Removal supersedes any activation that was holding the producer off.
+        virtualCameraRefusalRearmPending = false
+        virtualCameraPausedForUpdate = false
+        virtualCameraHeldForLaunch = false
+        cameraUpdateInProgress = false
         virtualCameraRemovalStatus = nil
         var next = virtualCamera
         next.enabled = false
         applyVirtualCamera(next)
         cameraExtension.deactivate { [weak self] state in
             Task { @MainActor in
-                guard let self else { return }
+                guard let self, self.cameraExtensionChangeToken == token else { return }
                 // A removal that needs a restart says so in
                 // virtualCameraRemovalStatus; the state must not read as an
                 // unfinished UPDATE ("Restart your Mac to finish updating").
@@ -2069,12 +2087,19 @@ final class AppModel: ObservableObject {
 
     /// CameraExtensionPolicy.inUse over a device reading and our own intent.
     func cameraInUse(given device: CameraDeviceStatus) -> Bool {
-        // Our output off (or held off): a running device is someone else.
-        if device.runningSomewhere && (!virtualCamera.enabled || virtualCameraHeldForLaunch) {
+        let producerIntent = virtualCamera.enabled && !virtualCameraProducerRefused
+        // A refused producer has no stream. A device that is still running
+        // can belong to another app and continues to block replacement.
+        if device.runningSomewhere && (!producerIntent || virtualCameraHeldForLaunch) {
             cameraUpdateOthersHolding = true
         }
-        return CameraExtensionPolicy.inUse(device: device, intentOn: virtualCamera.enabled,
+        return CameraExtensionPolicy.inUse(device: device, intentOn: producerIntent,
                                            pausedForUpdate: virtualCameraPausedForUpdate || virtualCameraHeldForLaunch)
+    }
+
+    private var virtualCameraProducerRefused: Bool {
+        guard let core = virtualCameraCore, core.status == "failed" else { return false }
+        return core.warning.hasPrefix(VirtualCameraPresentation.producerRefusedPrefix)
     }
 
     private func releaseCameraLaunchHold() {
@@ -2189,6 +2214,7 @@ final class AppModel: ObservableObject {
         if device.isOurs(CameraExtensionPolicy.bundledVersion) {
             cameraRegistrationToken = nil
             ShellLog.write("vcam-ext: device registered (version \(CameraExtensionPolicy.bundledVersion))")
+            if virtualCameraRefusalRearmPending { finishCameraUpdate() }
             return
         }
         if Date() < deadline {
@@ -2198,6 +2224,7 @@ final class AppModel: ObservableObject {
             return
         }
         cameraRegistrationToken = nil
+        if virtualCameraRefusalRearmPending { finishCameraUpdate() }
         ShellLog.write("vcam-ext: no device \(cameraRegistrationTimeout) s after activation; asking what is installed")
         queryCameraExtensionInstalls { [weak self] installs in
             guard let self, self.cameraExtensionState == .active else { return }
@@ -2222,6 +2249,10 @@ final class AppModel: ObservableObject {
             // camera, or another result, may have landed meanwhile).
             guard self.cameraExtensionState == .updateReady, !self.cameraUpdateInProgress, !inUse else { return }
             ShellLog.write("vcam-ext: the camera is free; installing the update")
+            if self.virtualCameraProducerRefused && self.virtualCamera.enabled {
+                self.cameraUpdateInProgress = true
+                self.pauseVirtualCameraForUpdate()
+            }
             self.activateCameraExtension()
         }
     }
@@ -2235,11 +2266,15 @@ final class AppModel: ObservableObject {
         guard cameraExtensionState == .updateReady, !cameraUpdateInProgress else { return }
         cameraUpdateInProgress = true
         ShellLog.write("vcam-ext: Update camera clicked")
-        if virtualCamera.enabled && !virtualCameraPausedForUpdate {
-            virtualCameraPausedForUpdate = true
-            sendVirtualCameraSync()
-        }
+        pauseVirtualCameraForUpdate()
         waitForCameraRelease(until: Date().addingTimeInterval(cameraUpdateReleaseWait))
+    }
+
+    private func pauseVirtualCameraForUpdate() {
+        guard virtualCamera.enabled, !virtualCameraPausedForUpdate else { return }
+        virtualCameraRefusalRearmPending = virtualCameraProducerRefused
+        virtualCameraPausedForUpdate = true
+        sendVirtualCameraSync()
     }
 
     private func waitForCameraRelease(until deadline: Date) {
@@ -2283,7 +2318,14 @@ final class AppModel: ObservableObject {
     }
 
     /// Ends an operator's Update camera: our output resumes, the button returns.
-    private func finishCameraUpdate() {
+    private func finishCameraUpdate(waitForRegistration: Bool = false) {
+        // Activation can return before a new provider replaces the old one.
+        // Starting too early could repeat the refusal and latch retries again.
+        if waitForRegistration && virtualCameraRefusalRearmPending {
+            cameraUpdateInProgress = true
+            return
+        }
+        virtualCameraRefusalRearmPending = false
         cameraUpdateInProgress = false
         resumeVirtualCameraAfterUpdate()
     }
@@ -2335,19 +2377,28 @@ final class AppModel: ObservableObject {
 
     private func activateCameraExtension() {
         cameraExtensionQueryToken = nil  // an activation outranks any pending query
+        let token = UUID()
+        cameraExtensionChangeToken = token
         // Re-checked at the moment macOS offers the replacement (main queue).
         let inUse: () -> Bool = { [weak self] in
-            MainActor.assumeIsolated { self?.cameraInUseNow() ?? false }
+            MainActor.assumeIsolated {
+                guard let self, self.cameraExtensionChangeToken == token else { return true }
+                return self.cameraInUseNow()
+            }
         }
         cameraExtension.activate(deferringReplacementWhile: inUse) { [weak self] state in
             Task { @MainActor in
-                guard let self else { return }
+                guard let self, self.cameraExtensionChangeToken == token else { return }
                 self.setCameraExtensionState(state)
-                // Any result but "still working" ends an Update camera (a
-                // needsApproval included: staying paused gains nothing).
+                // An already-refused producer stays paused through approval.
+                // That OS request can still complete and register the new provider.
                 if state != .activating {
                     self.recordCameraExtensionResult("activation: \(state)")
-                    self.finishCameraUpdate()
+                    if state == .needsApproval && self.virtualCameraRefusalRearmPending {
+                        self.cameraUpdateInProgress = false
+                    } else {
+                        self.finishCameraUpdate(waitForRegistration: state == .active)
+                    }
                     self.releaseCameraLaunchHold()
                 }
             }
@@ -2377,10 +2428,12 @@ final class AppModel: ObservableObject {
 
     private func setCameraExtensionState(_ state: CameraExtensionState) {
         guard state != cameraExtensionState else { return }
+        let leftRegistration = cameraExtensionState == .active && state != .active
         ShellLog.write("vcam-ext: shell state \(cameraExtensionState) -> \(state)")
         cameraExtensionState = state
         if state != .updateReady { cameraUpdateOthersHolding = false }
         updateCameraUpdateTimer()
+        if leftRegistration && virtualCameraRefusalRearmPending { finishCameraUpdate() }
         if state == .active { verifyCameraRegistration() } else { cameraRegistrationToken = nil }
     }
 
@@ -2524,12 +2577,9 @@ final class AppModel: ObservableObject {
         startedAt = Date()
         programOutputStarted = false
         syncTimer?.invalidate()
-        // 2Hz, not 10Hz: every sync renders inside applyCommands (~100ms+ with
-        // readbacks on the Metal path today), so a faster cadence outruns the
-        // RPC thread and queues starve one-shot requests (zoom-join sat behind
-        // an unbounded sync backlog). Status/meters are fine at 2Hz; the
-        // program surface rides push events.
-        // The meter-age policy allows exactly this period (AudioObservationPolicy).
+        // Keep full-state work at 2 Hz with at most one poll in flight. The
+        // timer skips a poll when the bridge is still waiting on the previous one.
+        // Program surfaces and meters have separate push events on current cores.
         syncTimer = Timer.scheduledForOperatorUpdates(
             withTimeInterval: AudioObservationPolicy.snapshotPollInterval
         ) { [weak self] _ in
@@ -2551,10 +2601,17 @@ final class AppModel: ObservableObject {
 
     private func syncTick() async {
         guard let bridge, !quitFinishing else { return }
+        await pollCoreState { try await bridge.request($0) }
+    }
+
+    func pollCoreState(_ request: (JSONObject) async throws -> JSONObject) async {
+        guard !fullStatePollInFlight, !quitFinishing else { return }
+        fullStatePollInFlight = true
+        defer { fullStatePollInFlight = false }
         let commands: [JSONObject] = []
         let requestSeq = issueSnapshotRequest()
         do {
-            let response = try await bridge.request([
+            let response = try await request([
                 "type": "media-core-sync", "elapsedMs": elapsedMs(), "commands": commands,
             ])
             guard !quitFinishing else { return }
@@ -2594,6 +2651,8 @@ final class AppModel: ObservableObject {
     /// the last value when a key is absent, so without this a respawned core
     /// showed the DEAD core's loudness, peak and levels (never fabricate a level).
     func resetMasterMetersForProcess() {
+        audioMeters.resetForProcess()
+        audioObservation = nil
         masterLevel = 0; masterLevelLeft = 0; masterLevelRight = 0
         shortTermLufs = -120; integratedLufs = -120; momentaryLufs = -120; loudnessLufs = -120
         truePeakDbfs = -120; mixedFrameCount = 0
@@ -2601,7 +2660,8 @@ final class AppModel: ObservableObject {
     }
 
     func meterWarning(now: Date = Date()) -> String? {
-        AudioObservationPolicy.warning(audioObservation, receivedAt: audioObservationReceivedAt, now: now)
+        if let latest = audioMeters.latest { return latest.warning(nowNs: AudioMeterFeed.clockNowNs()) }
+        return AudioObservationPolicy.warning(audioObservation, receivedAt: audioObservationReceivedAt, now: now)
     }
 
     /// `requestSeq` is the `issueSnapshotRequest()` stamp of the request this
@@ -2660,13 +2720,15 @@ final class AppModel: ObservableObject {
         if let recording = snapshot["recording"] as? JSONObject {
             let nextStatus = RecordingLifecycleReadModel.status(recording)
             recordingCommands.observe(
-                nextStatus, sessionId: RecordingLifecycleReadModel.sessionId(recording))
+                nextStatus, sessionId: RecordingLifecycleReadModel.sessionId(recording),
+                commandSessionId: recording["sessionId"] as? String,
+                writerCommandSessionId: recording["lifecycleCommandSessionId"] as? String)
             recordingDesired = recordingCommands.desired
             if nextStatus == "recording", recordingStatus != "recording" {
                 recordingStartedAt = Date()
             }
             recordingStatus = nextStatus
-            recordingArtifactPath = recording["artifactPath"] as? String ?? recordingArtifactPath
+            recordingArtifactPath = recording["programPath"] as? String ?? recording["artifactPath"] as? String ?? ""
             // FRAME DROPS. The core has always published these; nothing read
             // them, so a recording could be losing frames with no sign of it
             // anywhere in the operator's view. A dropped frame is a compromised
@@ -2680,6 +2742,8 @@ final class AppModel: ObservableObject {
                 pushWarning("recording: \(warning)")
             }
             recordingWarning = warning
+        } else if snapshot["recording"] is NSNull {
+            recordingArtifactPath = ""
         }
         if let mix = snapshot["audioMixSession"] as? JSONObject {
             let monitorAccepted = monitorControl.observe(mix)
@@ -3429,6 +3493,8 @@ final class AppModel: ObservableObject {
 
     private func handleEvent(_ event: JSONObject) {
         switch event["type"] as? String {
+        case "audio-meters":
+            if !quitFinishing { audioMeters.observe(event) }
         case "program-shared-texture":
             applySharedTexture(event)
         case "program-frame-preview":
@@ -8141,7 +8207,8 @@ final class AppModel: ObservableObject {
     // ── quit guard ───────────────────────────────────────────────────────────
 
     var quitOutputs: QuitOutputs {
-        QuitOutputs(recordingStatus: recordingStatus, recordingDesired: recordingDesired,
+        QuitOutputs(recordingStatus: recordingStatus,
+                    recordingDesired: recordingDesired || recordingCommands.needsExplicitStopOnQuit,
                     streamingDesired: streamingDesired, streamStatus: streamStatus)
     }
 
@@ -8223,6 +8290,7 @@ final class AppModel: ObservableObject {
         quitFinishing = true        // before the prompt flips off: the panel stays up
         quitPromptVisible = false
         let recordingWasLive = QuitGuardPolicy.recordingLive(quitOutputs)
+        let cancelRecordingStart = recordingCommands.needsExplicitStopOnQuit
         let streamWasLive = QuitGuardPolicy.streamLive(quitOutputs)
         ShellLog.write("quit: stopping outputs recording=\(recordingWasLive) stream=\(streamWasLive)")
         let timeout = quitFinishTimeout
@@ -8236,6 +8304,7 @@ final class AppModel: ObservableObject {
                 stop: { @MainActor [weak self] remaining in
                     guard let self else { return true }
                     let landed = await self.sendQuitStops(recording: recordingWasLive,
+                                                          cancelRecordingStart: cancelRecordingStart,
                                                           stream: streamWasLive,
                                                           budget: remaining)
                     if landed { baseline = self.snapshotSequence }
@@ -8248,12 +8317,16 @@ final class AppModel: ObservableObject {
                     if self.quitCoreGone { return true }
                     // Quit owns its snapshot polls so each one uses the remaining
                     // stop budget and measures progress after the Stop acknowledgment.
+                    var recordingDone = !recordingWasLive
                     do {
                         let response = try await self.quitRequest(
                             ["type": "media-core-sync", "elapsedMs": self.elapsedMs(),
                              "commands": []], timeout: min(2, max(0.1, remaining)))
                         if let snapshot = response["snapshot"] as? JSONObject {
                             self.applySnapshot(snapshot)
+                            if recordingWasLive {
+                                recordingDone = RecordingLifecycleReadModel.finishedForQuit(snapshot["recording"] as? JSONObject)
+                            }
                         }
                     } catch {
                         if self.quitCoreGone { return true }
@@ -8261,8 +8334,6 @@ final class AppModel: ObservableObject {
                         if case BridgeError.processExited = error { return true }
                     }
                     guard self.snapshotSequence > baseline else { return false }
-                    let recordingDone = !recordingWasLive
-                        || QuitGuardPolicy.recordingTerminal(self.recordingStatus)
                     let streamDone = !streamWasLive
                         || !QuitGuardPolicy.streamLive(
                             QuitOutputs(streamStatus: self.streamStatus))
@@ -8392,40 +8463,43 @@ final class AppModel: ObservableObject {
     /// The same transport stops the operator's buttons send: streams first, then
     /// the recording session, each bounded by what is left of the quit deadline.
     /// True when every needed stop was accepted.
-    private func sendQuitStops(recording: Bool, stream: Bool, budget: TimeInterval) async -> Bool {
+    private func sendQuitStops(recording: Bool, cancelRecordingStart: Bool, stream: Bool,
+                               budget: TimeInterval) async -> Bool {
         if quitCoreGone { return true }   // no core: nothing left to stop
         let deadline = Date().addingTimeInterval(budget)
         func left(_ cap: TimeInterval) -> TimeInterval { min(cap, max(0.1, deadline.timeIntervalSinceNow)) }
         var ok = true
+        var commands: [JSONObject] = []
         if stream {
             streamingDesired = false
-            // Keep recording in the destination set ONLY while the operator still
-            // wants it (toggleStreaming's rule). A stop already in flight
-            // (finalizing/stopping, intent off) must NOT be re-requested: the
-            // core no longer owns it and would open a NEW session that nothing
-            // ever stops (final review CRITICAL 1).
-            let commands: [JSONObject] = recording && recordingDesired
+            // Keep an active writer while stopping the stream. Reasserting a
+            // recording destination for a deferred Start could open a new writer.
+            commands = recording && recordingDesired && !cancelRecordingStart
                 ? [startProgramOutput(recording: true, streaming: false)]
                 : [["type": "stop-encoder-session", "reason": "Streaming stopped on quit."]]
+            if !cancelRecordingStart {
+                do {
+                    _ = try await quitRequest([
+                        "type": "media-core-sync", "elapsedMs": elapsedMs(), "commands": commands,
+                    ], timeout: left(15))
+                } catch { ok = false }
+                commands.removeAll()
+            }
+        }
+        // A's Stop does not cancel B. Include the cancellation in the same
+        // batch as the stream stop, and repeat it if that batch was unconfirmed.
+        let recordingInFlight = ["stopping", "finalizing"].contains(recordingStatus)
+        if recording, cancelRecordingStart || !recordingInFlight {
+            let operation = recordingCommands.beginStop()
+            recordingDesired = recordingCommands.desired
+            commands.append(["type": "stop-recording-session", "reason": "Quit."])
             do {
                 _ = try await quitRequest([
                     "type": "media-core-sync", "elapsedMs": elapsedMs(), "commands": commands,
-                ], timeout: left(15))
-            } catch { ok = false }
-        }
-        // Already stopping/finalizing: the stop landed on an earlier attempt.
-        let recordingInFlight = ["stopping", "finalizing"].contains(recordingStatus)
-        if recording, !recordingInFlight {
-            let operation = recordingCommands.beginStop()
-            recordingDesired = recordingCommands.desired
-            do {
-                _ = try await quitRequest([
-                    "type": "media-core-sync", "elapsedMs": elapsedMs(),
-                    "commands": [["type": "stop-recording-session", "reason": "Quit."]],
                 ], timeout: left(30))
-                recordingCommands.finish(operation, failed: false)
+                recordingCommands.finish(operation, .accepted)
             } catch {
-                recordingCommands.finish(operation, failed: true)
+                recordingCommands.finish(operation, .unconfirmed)
                 ok = false
             }
             recordingDesired = recordingCommands.desired
@@ -8433,11 +8507,15 @@ final class AppModel: ObservableObject {
         return ok
     }
 
-    func toggleRecording() {
+    func toggleRecording() { sendRecordingCommand(stopOnly: false) }
+    func stopRecording() { sendRecordingCommand(stopOnly: true) }
+
+    private func sendRecordingCommand(stopOnly: Bool) {
         guard bridge != nil || quitRequestForTesting != nil else { return }
         // Windows CanSetRecording: no Record/Stop while outputs are closing.
         guard !quitFinishing else { return }
-        let operation = recordingCommands.begin()
+        let sessionId = UUID().uuidString
+        let operation = stopOnly ? recordingCommands.beginStop() : recordingCommands.begin(startSessionId: sessionId)
         let stop = operation.stop
         recordingDesired = recordingCommands.desired
         Task {
@@ -8481,15 +8559,20 @@ final class AppModel: ObservableObject {
                                 "renderProfile": recordingProfile.payload(fps: canvasFps),
                                 "isoSourceIds": isoIds, "isoParticipantIds": isoLegacy,
                             ],
-                            ["type": "start-recording-session", "sessionId": UUID().uuidString,
+                            ["type": "start-recording-session", "sessionId": sessionId,
                              "isoSourceIds": isoIds, "isoParticipantIds": isoLegacy],
                         ],
                     ])
                 }
-                recordingCommands.finish(operation, failed: false)
+                recordingCommands.finish(operation, .accepted)
                 recordingDesired = recordingCommands.desired
             } catch {
-                guard recordingCommands.finish(operation, failed: true) else { return }
+                let completion: RecordingCommandPolicy.Completion
+                switch error {
+                case BridgeError.notRunning, BridgeError.processExited, BridgeError.remote: completion = .refused
+                default: completion = .unconfirmed   // timeout or a transport write with no reply
+                }
+                guard recordingCommands.finish(operation, completion) else { return }
                 recordingDesired = recordingCommands.desired
                 pushWarning("recording command failed: \(error.localizedDescription)")
             }

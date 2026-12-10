@@ -307,7 +307,7 @@ class D3D11Compositor final : public ICompositor {
       monitorWorker_->submit(std::move(request));
     }
   }
-  void beginMonitorTick(bool multiviewActive) override {
+  void beginMonitorTick(bool multiviewActive, bool /*sourceSheetActive*/) override {
     earlyProgramCopySlot_ = -1;
     if (!multiviewActive) programMonitorDispatch_.discardThrough(earlyProgramCopyKey_);
     if (!monitorWorker_ || !multiviewActive || programProductionSlot_ < programBufferFrames() + 1) return;

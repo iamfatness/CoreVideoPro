@@ -366,6 +366,8 @@ TEST(EncoderRecordingSession, MediaCorePropagatesRecordingTargetsIntoEncoderSess
   ASSERT_NE(recording, nullptr);
   EXPECT_EQ(recording->getString("sessionId"), "session-b4");
   EXPECT_EQ(recording->getString("artifactPath"), "Recordings/CoreVideo Pro/tests/director-cut-program-0.mp4");
+  EXPECT_EQ(recording->getString("programPath"), recording->getString("artifactPath"));
+  EXPECT_EQ(recording->get("streams")->asArray().front().getString("path"), recording->getString("artifactPath"));
   EXPECT_EQ(recording->get("proof")->getString("containerFormat"), "mp4");
   EXPECT_EQ(recording->get("proof")->getString("videoCodec"), "h264");
   EXPECT_EQ(recording->get("proof")->getString("audioCodec"), "aac");
@@ -3290,6 +3292,30 @@ class AdmissionEncoderSink final : public corevideo::modules::IEncoderSink {
   corevideo::modules::OutputSession session_;
 };
 }  // namespace
+
+TEST(EncoderRecordingSession, CachedWriterOwnerSurvivesANewerStartInRecordingSnapshot) {
+  auto modules = corevideo::modules::createStubModules();
+  auto owned = std::make_unique<AdmissionEncoderSink>();
+  auto* sink = owned.get();
+  modules.encoder = std::move(owned);
+  corevideo::core::MediaCore mediaCore(std::move(modules));
+  (void)mediaCore.applyCommand(corevideo::rpc::Json::Object{
+      {"type", "start-recording-session"}, {"sessionId", "take-B"}});
+  sink->session_.lifecycle = corevideo::contracts::OutputLifecycle{
+      "opaque-writer-A", false, "completed", "healthy", true, std::nullopt};
+  sink->session_.recordingLifecycleCommandSessionId = "take-A";
+  const auto state = mediaCore.applyCommands({}, 16.0);
+  const auto* recording = state.get("recording");
+  ASSERT_NE(recording, nullptr);
+  EXPECT_EQ(recording->getString("sessionId"), "take-B");
+  ASSERT_NE(recording->get("lifecycle"), nullptr);
+  EXPECT_EQ(recording->get("lifecycle")->getString("sessionId"), "opaque-writer-A");
+  EXPECT_EQ(recording->getString("lifecycleCommandSessionId"), "take-A");
+  sink->session_.recordingLifecycleCommandSessionId.clear();
+  const auto legacy = mediaCore.applyCommands({}, 16.0);
+  ASSERT_NE(legacy.get("recording"), nullptr);
+  EXPECT_EQ(legacy.get("recording")->get("lifecycleCommandSessionId"), nullptr);
+}
 
 TEST(EncoderRecordingSession, IsoAdmissionAndIsoIndexSurfaceInSnapshotRecordingSection) {
   auto modules = corevideo::modules::createStubModules();

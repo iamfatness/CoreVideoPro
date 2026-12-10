@@ -1,6 +1,6 @@
 #pragma once
 
-// Test-only fault seams for the MONITOR compositor passes (multiview + preview).
+// Test-only fault seams for the MONITOR compositor passes.
 //
 // WHY THIS EXISTS (beta slice, 2026-09-09). `docs/production-realtime-execution-plan.md`
 // gate G2 is written in terms of injected faults: "monitor rendering and shell
@@ -40,6 +40,7 @@ namespace corevideo::compositor {
 enum class MonitorPass {
   Multiview,
   Preview,
+  Sheet,
 };
 
 using MonitorRenderStallFn = void (*)(MonitorPass);

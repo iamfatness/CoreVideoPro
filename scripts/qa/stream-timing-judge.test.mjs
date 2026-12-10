@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { judgeStreamTiming } from "./stream-timing-judge.mjs";
+import { judgeOutputCapture, judgeStreamTiming } from "./stream-timing-judge.mjs";
 
 const AAC = 1024 / 48000;
 const range = (n, f) => Array.from({ length: n }, (_, i) => f(i));
@@ -69,6 +69,44 @@ test("missing pictures are counted and reported, not hidden", () => {
   assert.deepEqual(verdict.failures, []);
   assert.equal(verdict.report.videoGaps, 1);
   assert.equal(verdict.report.missingPictures, 2);
+});
+
+test("strict receiver delivery rejects a single missing picture at a healthy average rate", () => {
+  const delivered = video(60, 20).filter((_, i) => i !== 342);
+  const verdict = judgeStreamTiming({
+    video: delivered, audio: audio(20), fps: 60, requireContinuousVideo: true
+  });
+  assert.ok(verdict.report.picturesPerAudioSecond > 59.9);
+  failed(verdict, /1 missing picture/);
+});
+
+test("a discarded AVFoundation tail marker never counts as a displayed picture", () => {
+  const streams = [{ index: 0, codec_type: "video" }, { index: 1, codec_type: "audio" }];
+  const packet = (stream_index, time, flags = "___") =>
+    ({ stream_index, pts_time: String(time), dts_time: String(time), flags });
+  const pictures = video(60, 2).map((time) => packet(0, time));
+  const sound = audio(2.14).map((time) => packet(1, time));
+  const tail = packet(0, 2.14, "_D_");
+  const judge = (videoPackets, destination = "recording") => judgeOutputCapture(
+    { streams, packets: [...videoPackets, ...sound] }, { runSeconds: 2.14, destination });
+
+  const verdict = judge([...pictures, tail]);
+  assert.deepEqual(verdict.failures, []);
+  assert.equal(verdict.report.videoPackets, pictures.length);
+  assert.equal(verdict.report.discardedVideoPackets, 1);
+  failed(judge([...pictures, { ...tail, flags: "___" }]), /missing picture/);
+  failed(judge([...pictures.slice(0, 60), ...pictures.slice(61), tail]), /1 missing picture/);
+  const discardedMiddle = { ...pictures[60], flags: "_D_" };
+  failed(judge([...pictures.slice(0, 60), discardedMiddle, ...pictures.slice(61), tail]), /1 missing picture/);
+  failed(judge([...pictures, tail], "srt"), /missing picture/);
+});
+
+test("strict receiver delivery rejects an abnormally early picture", () => {
+  const delivered = video(60, 20);
+  delivered.splice(342, 0, delivered[342] - 0.002);
+  failed(judgeStreamTiming({
+    video: delivered, audio: audio(20), fps: 60, requireContinuousVideo: true
+  }), /1 short step/);
 });
 
 test("backward timestamps fail", () => {

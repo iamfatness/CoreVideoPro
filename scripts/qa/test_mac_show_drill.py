@@ -13,6 +13,56 @@ spec = importlib.util.spec_from_file_location(
 drill = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(drill)
 
+
+class StrictTilesTrafficTests(unittest.TestCase):
+    def test_meter_step_needs_a_new_sequence_after_the_command(self):
+        older_loud = drill.MeterSample(sequence=7, received_at=12.02, peak_dbfs=-16)
+        early = drill.MeterSample(sequence=8, received_at=11.99, peak_dbfs=-16)
+        still_quiet = drill.MeterSample(sequence=9, received_at=12.03, peak_dbfs=-55)
+        changed = drill.MeterSample(sequence=10, received_at=12.08, peak_dbfs=-16)
+        rows = [older_loud, early, still_quiet, changed]
+        self.assertIsNone(drill.first_meter_step(rows[:-1], 7, 12, lambda peak: peak > -36))
+        observed = drill.first_meter_step(rows, 7, 12, lambda peak: peak > -36)
+        self.assertIs(observed, changed)
+        self.assertAlmostEqual((observed.received_at - 12) * 1000, 80)
+
+    def test_meter_samples_use_the_measured_master_bus(self):
+        event = {
+            "type": "audio-meters", "audioObservation": {"sequence": 42},
+            "audioRoutingMatrix": {"busTaps": [{"busId": "stream", "peakDbfs": 0, "frames": 960},
+                                               {"busId": "master", "peakDbfs": -18, "frames": 960}]},
+        }
+        sample = drill.MeterSample.parse(event, 12.5)
+        self.assertEqual((sample.sequence, sample.received_at, sample.peak_dbfs), (42, 12.5, -18))
+        event["audioRoutingMatrix"]["busTaps"][1]["frames"] = 0
+        self.assertIsNone(drill.MeterSample.parse(event, 12.5))
+
+    def test_strict_audio_uses_real_meeting_pcm_and_routes_to_both_outputs(self):
+        spine = drill.strict_audio_spine()
+        self.assertTrue(spine["startCapture"])
+        self.assertEqual(spine["subscriptions"],
+                         [{"participantId": "101", "kind": "meeting-audio", "purpose": "program", "priority": 0}])
+        routes = drill.strict_audio_routes()
+        self.assertEqual({send["sourceId"] for send in routes["sends"]}, {"zoom-mix"})
+        self.assertEqual({send["busId"] for send in routes["sends"]}, {"master", "stream"})
+
+    def test_takes_alternate_distinct_tiles_without_removing_sources(self):
+        members = ["zoom:101", "zoom:102"]
+        traffic = drill.StrictTilesTraffic(members, "rounded-glow")
+        initial = traffic.scene("set-preview-scene", traffic.preview)
+        first = traffic.take(10)
+        self.assertEqual(first[0]["operationId"], "drill-take-10")
+        self.assertEqual([row["type"] for row in first],
+                         ["begin-take-transition", "load-scene-graph", "set-preview-scene"])
+        self.assertEqual(first[1]["tiles"], initial["tiles"])
+        self.assertNotEqual(first[1]["tiles"]["style"], first[2]["tiles"]["style"])
+        self.assertEqual(first[1]["tiles"]["members"], members)
+        self.assertEqual(first[2]["tiles"]["members"], members)
+        second = traffic.take(20)
+        self.assertEqual(second[1]["sceneId"], first[2]["sceneId"])
+        self.assertEqual(second[2]["sceneId"], first[1]["sceneId"])
+
+
 FAKE_CORE = """
 import json
 import sys

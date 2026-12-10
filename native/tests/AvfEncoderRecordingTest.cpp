@@ -11,12 +11,19 @@
 #include <cstdio>
 #include <sstream>
 #include <filesystem>
+#include <future>
+#include <fstream>
 #include <memory>
 #include <string>
 #include <thread>
 #include <vector>
 
+#include <CoreVideo/CoreVideo.h>
+
 #include "AvfMp4Decode.h"
+#include "core/MediaCore.h"
+#include "modules/AsyncEncoderSink.h"
+#include "modules/DeliveryCounterPattern.h"
 #include "modules/Interfaces.h"
 
 namespace {
@@ -90,6 +97,136 @@ void recordSomeAv(IEncoderSink& encoder, int frames) {
     const auto pcm = tonePcm(960, 2);
     encoder.submitAudio(pcm.data(), 960, 2, 48000);
   }
+}
+
+TEST(AvfEncoderRecording, SequentialProgramTakesKeepBothRecordedPictures) {
+  MAKE_ENCODER_OR_SKIP(encoder);
+  const auto dir = freshTempDir("separate-takes");
+  auto request = testRequest(dir.string());
+  for (const auto* format : {"mp4", "mov"}) {
+    request.format = format;
+    std::vector<std::string> paths;
+    for (int take = 0; take < 2; ++take) {
+      request.sessionId = "take-" + std::to_string(take);
+      encoder->configureRecording(request);
+      const auto started = encoder->start({"recording"}, {});
+      ASSERT_EQ(started.recordingStatus, "recording");
+      auto frame = frameWithFullBgra(1, request.width, request.height);
+      // Distinct pictures establish which take survived, even if both files decode.
+      std::fill(frame.programFullBgra.bgra.begin(), frame.programFullBgra.bgra.end(), take ? 224 : 32);
+      encoder->submit(frame);
+      encoder->stopRecording();
+      const auto stopped = encoder->session();
+      ASSERT_EQ(stopped.recordingStatus, "stopped");
+      ASSERT_EQ(stopped.recordingArtifactPath, started.recordingArtifactPath);
+      paths.push_back(stopped.recordingArtifactPath);
+    }
+    EXPECT_EQ(fs::path(paths.front()), dir / ("avftest-program-0." + request.format));
+    ASSERT_NE(paths[0], paths[1]) << "the second take reused the first take's filename";
+    for (int take = 0; take < 2; ++take) {
+      const auto decoded = corevideo::testing::decodeMp4VideoToBgra(paths[take]);
+      ASSERT_TRUE(decoded.error.empty()) << decoded.error;
+      ASSERT_EQ(decoded.frames.size(), 1u);
+      const auto level = decoded.frames.front()[0];
+      EXPECT_TRUE(take ? level > 180 : level < 80) << "wrong take at " << paths[take];
+    }
+  }
+  fs::remove_all(dir);
+}
+
+TEST(AvfEncoderRecording, FailedSecondTakeDoesNotPublishTheFirstTakesProgramPath) {
+  MAKE_ENCODER_OR_SKIP(encoder);
+  auto* writer = encoder.get();
+  auto modules = createStubModules();
+  modules.encoder = std::move(encoder);
+  corevideo::core::MediaCore core(std::move(modules));
+  const auto dir = freshTempDir("failed-take-snapshot");
+  using Json = corevideo::rpc::Json;
+  const auto start = [&](const char* id, const char* codec) {
+    return core.applyCommands(Json::Array{
+        Json::Object{{"type", "set-recording-targets"}, {"targetFolder", dir.string()},
+                     {"filenamePrefix", "show"}, {"format", "mp4"},
+                     {"renderProfile", Json::Object{{"width", 640}, {"height", 360}, {"codec", codec}}}},
+        Json::Object{{"type", "start-recording-session"}, {"sessionId", id}}});
+  };
+
+  const auto first = start("first", "h264");
+  const auto path = (dir / "show-program-0.mp4").string();
+  ASSERT_NE(first.get("recording"), nullptr);
+  ASSERT_EQ(first.get("recording")->getString("programPath"), path);
+  writer->submit(frameWithFullBgra(1000, 640, 360));
+  (void)core.applyCommand(Json::Object{{"type", "stop-recording-session"}});
+
+  const auto second = start("second", "av1");
+  ASSERT_EQ(writer->session().recordingStatus, "failed");
+  ASSERT_TRUE(writer->session().recordingArtifactPath.empty());
+  const auto* recording = second.get("recording");
+  ASSERT_NE(recording, nullptr);
+  EXPECT_EQ(recording->getString("sessionId"), "second");
+  EXPECT_TRUE(recording->getString("artifactPath").empty());
+  EXPECT_TRUE(recording->getString("programPath").empty()) << "failed take advertises the first take's file";
+  ASSERT_NE(recording->get("streams"), nullptr);
+  const auto& streams = recording->get("streams")->asArray();
+  ASSERT_FALSE(streams.empty());
+  EXPECT_EQ(streams.front().getString("kind"), "program");
+  EXPECT_TRUE(streams.front().getString("path").empty());
+  const auto decoded = corevideo::testing::decodeMp4VideoToBgra(path);
+  ASSERT_TRUE(decoded.error.empty()) << decoded.error;
+  EXPECT_FALSE(decoded.frames.empty());
+  fs::remove_all(dir);
+}
+
+TEST(AvfEncoderRecording, SimultaneousProgramStartsCannotOverwriteOneAnother) {
+  MAKE_ENCODER_OR_SKIP(left);
+  MAKE_ENCODER_OR_SKIP(right);
+  const auto dir = freshTempDir("racing-takes");
+  const auto request = testRequest(dir.string());
+  left->configureRecording(request);
+  right->configureRecording(request);
+  std::promise<void> go;
+  auto signal = go.get_future().share();
+  auto start = [&](IEncoderSink& sink) {
+    signal.wait();
+    return sink.start({"recording"}, {});
+  };
+  auto pending = std::async(std::launch::async, start, std::ref(*left));
+  go.set_value();
+  const auto rightStart = start(*right);
+  const auto leftStart = pending.get();
+  ASSERT_EQ(leftStart.recordingStatus, "recording");
+  ASSERT_EQ(rightStart.recordingStatus, "recording");
+  const std::vector<std::string> paths{leftStart.recordingArtifactPath, rightStart.recordingArtifactPath};
+  ASSERT_NE(paths[0], paths[1]) << "two live writers own one path";
+  left->submit(frameWithFullBgra(1, 640, 360));
+  right->submit(frameWithFullBgra(1, 640, 360));
+  left->stopRecording();
+  right->stopRecording();
+  for (const auto& path : paths) {
+    const auto decoded = corevideo::testing::decodeMp4VideoToBgra(path);
+    ASSERT_TRUE(decoded.error.empty()) << decoded.error;
+    EXPECT_EQ(decoded.frames.size(), 1u);
+  }
+  fs::remove_all(dir);
+}
+
+TEST(AvfEncoderRecording, APreexistingLinkAndDirectoryRemainUntouched) {
+  MAKE_ENCODER_OR_SKIP(encoder);
+  const auto dir = freshTempDir("occupied-names");
+  const auto link = dir / "avftest-program-0.mp4";
+  const auto occupied = dir / "avftest-program-1.mp4";
+  const auto target = dir / "missing-link-target";
+  fs::create_symlink(target, link);
+  fs::create_directory(occupied);
+  encoder->configureRecording(testRequest(dir.string()));
+  const auto started = encoder->start({"recording"}, {});
+  ASSERT_EQ(started.recordingStatus, "recording");
+  EXPECT_EQ(fs::path(started.recordingArtifactPath), dir / "avftest-program-2.mp4");
+  encoder->submit(frameWithFullBgra(1, 640, 360));
+  encoder->stopRecording();
+  EXPECT_EQ(fs::read_symlink(link), target);
+  EXPECT_FALSE(fs::exists(target));
+  EXPECT_TRUE(fs::is_directory(occupied));
+  fs::remove_all(dir);
 }
 
 TEST(AvfEncoderRecording, RecordsProgramAvToPlayableFile) {
@@ -266,6 +403,34 @@ RecordingSessionRequest isoRequest(const std::string& folder) {
   bob.hasAudio = false;  // video-only capture ISO: no fabricated stem
   request.isoSources = {alice, bob};
   return request;
+}
+
+TEST(AvfEncoderRecording, IsoTakesOwnSeparateDirectoriesAndManifests) {
+  MAKE_ENCODER_OR_SKIP(first);
+  MAKE_ENCODER_OR_SKIP(second);
+  const auto dir = freshTempDir("iso-session-collision");
+  auto request = isoRequest(dir.string());
+  request.sessionId = "first";
+  first->configureRecording(request);
+  const auto a = first->start({"recording"}, {"zoom:101", "capture:cam1"});
+  request.sessionId = "second";
+  second->configureRecording(request);
+  const auto b = second->start({"recording"}, {"zoom:101", "capture:cam1"});
+  ASSERT_EQ(a.recordingStatus, "recording");
+  ASSERT_EQ(b.recordingStatus, "recording");
+  ASSERT_NE(a.recordingSessionDir, b.recordingSessionDir);
+  for (const auto& session : {a, b}) {
+    EXPECT_EQ(fs::path(session.recordingArtifactPath), fs::path(session.recordingSessionDir) / "Program.mp4");
+    std::ifstream manifest(fs::path(session.recordingSessionDir) / "manifest.json");
+    std::ostringstream contents;
+    contents << manifest.rdbuf();
+    EXPECT_NE(contents.str().find("\"sessionId\":\"" + session.recordingSessionId + "\""), std::string::npos);
+  }
+  first->submit(frameWithFullBgra(1, 640, 360));
+  second->submit(frameWithFullBgra(1, 640, 360));
+  first->stopRecording();
+  second->stopRecording();
+  fs::remove_all(dir);
 }
 
 TEST(AvfEncoderRecording, IsoWritersProduceIndependentFilesWithManifest) {
@@ -807,6 +972,253 @@ TEST(AvfEncoderRecording, HevcZoomIsoWritesNv12FramesIntoAnHvc1Track) {
   EXPECT_EQ(decoded.height, 720);
   ASSERT_FALSE(decoded.frames.empty());
   EXPECT_GT(lumaAt(decoded, 960, 540), 180) << "the scaled bright quadrant survived the HEVC encode";
+  fs::remove_all(dir);
+}
+
+// ── Stage 2 Task 8 (S5a): buffered frames carry their own picture ────────────
+// Production path: AsyncEncoderSink::submit -> AVFoundationEncoderSink::submit
+// (what MediaCore::renderVideoOutputTick calls with a delivered frame). The
+// pixel buffers are built here the way the Metal recording pool makes them
+// (IOSurface-backed BGRA at canvas size). No wall-clock assertion.
+namespace {
+
+constexpr int kRecW = 1920, kRecH = 1080;
+constexpr int64_t kFirstDeadline100ns = 10'700'000;  // depth-3 slot 0 (plan fixture table)
+constexpr int64_t kPeriod100ns = 166'667;
+
+// Counter bands for `identity`: rows [0, 32) white for a set bit, the bottom 32
+// rows the complement, mid-grey (128) elsewhere. White 255, black 0.
+std::shared_ptr<const void> counterPixelBuffer(uint32_t identity) {
+  CFDictionaryRef empty = CFDictionaryCreate(nullptr, nullptr, nullptr, 0, &kCFTypeDictionaryKeyCallBacks,
+                                             &kCFTypeDictionaryValueCallBacks);
+  const void* keys[] = {kCVPixelBufferIOSurfacePropertiesKey};
+  const void* values[] = {empty};
+  CFDictionaryRef attrs = CFDictionaryCreate(nullptr, keys, values, 1, &kCFTypeDictionaryKeyCallBacks,
+                                             &kCFTypeDictionaryValueCallBacks);
+  CVPixelBufferRef buffer = nullptr;
+  CVPixelBufferCreate(nullptr, kRecW, kRecH, kCVPixelFormatType_32BGRA, attrs, &buffer);
+  CFRelease(attrs);
+  CFRelease(empty);
+  if (!buffer) return nullptr;
+  CVPixelBufferLockBaseAddress(buffer, 0);
+  auto* base = static_cast<uint8_t*>(CVPixelBufferGetBaseAddress(buffer));
+  const size_t stride = CVPixelBufferGetBytesPerRow(buffer);
+  const int cellWidth = (kRecW / corevideo::modules::kDeliveryCounterCells) & ~1;
+  for (int y = 0; y < kRecH; ++y) {
+    uint8_t* row = base + static_cast<size_t>(y) * stride;
+    for (int x = 0; x < kRecW; ++x) {
+      uint8_t v = 128;
+      const int cell = x / cellWidth;
+      if (cell < corevideo::modules::kDeliveryCounterCells && (y < 32 || y >= kRecH - 32)) {
+        const bool bit = corevideo::modules::deliveryCounterBit(identity, cell);
+        v = (y < 32 ? bit : !bit) ? 255 : 0;
+      }
+      row[x * 4 + 0] = v; row[x * 4 + 1] = v; row[x * 4 + 2] = v; row[x * 4 + 3] = 255;
+    }
+  }
+  CVPixelBufferUnlockBaseAddress(buffer, 0);
+  return std::shared_ptr<const void>(buffer, [](const void* p) {
+    CVPixelBufferRelease(static_cast<CVPixelBufferRef>(const_cast<void*>(p)));
+  });
+}
+
+// The identity in a decoded BGRA frame, read from rows 16 and height-16 with a
+// 128 threshold by the documented rule (cells 0/35 light, 1/34 dark, cell c in
+// 2..33 is bit c-2; the bottom row is the complement). -1 if it does not decode.
+int64_t decodedIdentity(const std::vector<uint8_t>& bgra, int width, int height) {
+  const int cellWidth = (width / 36) & ~1;
+  uint32_t value = 0;
+  for (int cell = 0; cell < 36; ++cell) {
+    const size_t x = static_cast<size_t>(cell * cellWidth + cellWidth / 2);
+    const bool top = bgra[(static_cast<size_t>(16) * width + x) * 4 + 1] > 128;
+    const bool bottom = bgra[(static_cast<size_t>(height - 16) * width + x) * 4 + 1] > 128;
+    if (top == bottom) return -1;
+    if (cell == 0 || cell == 35) { if (!top) return -1; }
+    else if (cell == 1 || cell == 34) { if (top) return -1; }
+    else if (top) value |= uint32_t{1} << (cell - 2);
+  }
+  return value;
+}
+
+ProgramFrame bufferedFrame(int64_t i, bool withPicture) {
+  ProgramFrame frame;
+  frame.width = kRecW;
+  frame.height = kRecH;
+  frame.frameNumber = frame.programTick = frame.deliverySequence = i;
+  frame.timelineTimestamp100ns = kFirstDeadline100ns + (i - 1) * kPeriod100ns;
+  frame.productionSlot = i - 1;
+  frame.recordingTakeId = 1;  // composed for the take (review round 1: the stamp)
+  if (withPicture) frame.recordingPixelBuffer = counterPixelBuffer(static_cast<uint32_t>(i));
+  return frame;
+}
+
+RecordingSessionRequest bufferedRequest(const std::string& folder) {
+  auto request = testRequest(folder);
+  request.width = kRecW;
+  request.height = kRecH;
+  request.fps = 60;
+  request.targetBitrateMbps = 12.0;
+  return request;
+}
+
+// Through the async writer, one frame at a time (each drained before the next,
+// so the queue never drops and the test measures the writer, not the queue),
+// handed over at the Program rate as the video output thread does. Back to back
+// (no pacing) the hardware encoder's input reports not-ready for a few frames
+// and they are dropped and counted (measured: 4 of 30), which is the D8 rule
+// working, not what these tests are about. Pacing only; nothing here asserts
+// on time (30 frames = 0.5 s).
+OutputSession recordThroughAsyncSink(const std::string& folder, const std::vector<ProgramFrame>& frames) {
+  auto inner = createAVFoundationEncoderSink();
+  if (!inner) return {};
+  AsyncEncoderSink sink(std::move(inner));
+  sink.configureRecording(bufferedRequest(folder));
+  (void)sink.start({"recording"}, {});
+  EXPECT_TRUE(sink.drainForTest(std::chrono::seconds(10)));
+  auto next = std::chrono::steady_clock::now();
+  for (const auto& frame : frames) {
+    std::this_thread::sleep_until(next);
+    next += std::chrono::microseconds(16'667);
+    sink.submit(frame);
+    EXPECT_TRUE(sink.drainForTest(std::chrono::seconds(10)));
+  }
+  sink.stopRecording();
+  EXPECT_TRUE(sink.drainForTest(std::chrono::seconds(20)));
+  return sink.session();
+}
+
+}  // namespace
+
+TEST(AvfEncoderRecording, BufferedFramesAreMuxedOnceEachWithDeadlinePts) {
+  if (!createAVFoundationEncoderSink()) return;
+  const auto dir = freshTempDir("buffered-pts");
+  std::vector<ProgramFrame> frames;
+  for (int64_t i = 1; i <= 30; ++i) frames.push_back(bufferedFrame(i, true));
+  ASSERT_EQ(frames.back().timelineTimestamp100ns, 15'533'343);
+  const auto session = recordThroughAsyncSink(dir.string(), frames);
+  frames.clear();  // the writer must not depend on the caller's references
+  EXPECT_EQ(session.recordingDroppedNoPicture, 0);
+  EXPECT_EQ(session.recordingDroppedNotReady, 0);
+  EXPECT_EQ(session.recordingAppendFailures, 0);
+  ASSERT_FALSE(session.recordingArtifactPath.empty());
+  const auto decoded = corevideo::testing::decodeMp4VideoToBgra(session.recordingArtifactPath);
+  ASSERT_TRUE(decoded.error.empty()) << decoded.error;
+  ASSERT_EQ(decoded.width, kRecW);
+  ASSERT_EQ(decoded.frames.size(), 30u);
+  for (size_t k = 0; k < decoded.frames.size(); ++k)
+    EXPECT_EQ(decodedIdentity(decoded.frames[k], decoded.width, decoded.height), static_cast<int64_t>(k) + 1)
+        << "decoded frame " << k;
+  const auto extents = corevideo::testing::mp4TrackExtents(session.recordingArtifactPath);
+  ASSERT_TRUE(extents.video.present);
+  EXPECT_EQ(extents.video.samples, 30u);
+  // Presentation order (firstPts/lastPts are decode order). The container adds
+  // a constant composition offset for B-frames; the SPAN is the deadlines'.
+  ASSERT_EQ(extents.video.pts.size(), 30u);
+  EXPECT_NEAR(extents.video.pts.back() - extents.video.pts.front(), 0.4833343, 0.001)
+      << "PTS are the scheduled deadlines";
+  for (size_t k = 1; k < extents.video.pts.size(); ++k)
+    EXPECT_NEAR(extents.video.pts[k] - extents.video.pts[k - 1], 1.0 / 60.0, 0.001) << "sample " << k;
+  fs::remove_all(dir);
+}
+
+TEST(AvfEncoderRecording, ABufferedFrameWithNoPictureIsCountedNotFilled) {
+  if (!createAVFoundationEncoderSink()) return;
+  const auto dir = freshTempDir("buffered-no-picture");
+  std::vector<ProgramFrame> frames;
+  for (int64_t i = 1; i <= 30; ++i) {
+    const bool missing = i == 10 || i == 11;
+    frames.push_back(bufferedFrame(i, !missing));
+    if (missing) {  // a thumbnail is available, and must never be used
+      frames.back().preview.width = 320;
+      frames.back().preview.height = 180;
+      frames.back().preview.bgra.assign(320u * 180u * 4u, 0xff);
+    }
+  }
+  const auto session = recordThroughAsyncSink(dir.string(), frames);
+  EXPECT_EQ(session.recordingDroppedNoPicture, 2);
+  EXPECT_EQ(session.recordingFirstNoPictureSequence, 10);
+  EXPECT_EQ(session.recordingDroppedNotReady, 0);
+  EXPECT_EQ(session.recordingVideoFrameCount, 28);
+  const auto decoded = corevideo::testing::decodeMp4VideoToBgra(session.recordingArtifactPath);
+  ASSERT_TRUE(decoded.error.empty()) << decoded.error;
+  ASSERT_EQ(decoded.frames.size(), 28u);
+  std::vector<int64_t> identities;
+  for (const auto& f : decoded.frames) {
+    identities.push_back(decodedIdentity(f, decoded.width, decoded.height));
+    const size_t centre = (static_cast<size_t>(decoded.height / 2) * decoded.width + decoded.width / 2) * 4;
+    EXPECT_LT(f[centre + 1], 200) << "a white thumbnail reached the file";
+  }
+  std::vector<int64_t> expected;
+  for (int64_t i = 1; i <= 30; ++i) if (i != 10 && i != 11) expected.push_back(i);
+  EXPECT_EQ(identities, expected);
+  const auto extents = corevideo::testing::mp4TrackExtents(session.recordingArtifactPath);
+  EXPECT_EQ(extents.video.samples, 28u);
+  ASSERT_EQ(extents.video.pts.size(), 28u);
+  EXPECT_NEAR(extents.video.pts.back() - extents.video.pts.front(), 0.4833343, 0.001);
+  // Identities 9 and 12 are decoded frames 8 and 9 (0-based): a PTS gap of three
+  // periods, nothing padded into it.
+  EXPECT_NEAR(extents.video.pts[9] - extents.video.pts[8], 0.0500001, 0.001) << "the lost slots are a PTS gap";
+  EXPECT_NEAR(extents.video.pts[8] - extents.video.pts[7], 0.0166667, 0.001);
+  fs::remove_all(dir);
+}
+
+TEST(AvfEncoderRecording, AnUnbufferedEmptyTapIsCountedAfterTheFirstFrame) {
+  MAKE_ENCODER_OR_SKIP(encoder);
+  const auto dir = freshTempDir("unbuffered-empty-tap");
+  encoder->configureRecording(testRequest(dir.string()));
+  (void)encoder->start({"recording"}, {});
+  for (int64_t i = 1; i <= 8; ++i) {
+    ProgramFrame frame = (i == 1 || i == 5) ? ProgramFrame{} : frameWithFullBgra(i, 640, 360);
+    frame.frameNumber = i;
+    encoder->submit(frame);
+  }
+  const auto session = encoder->session();
+  EXPECT_EQ(session.recordingDroppedNoPicture, 1) << "the first tick after start is by design empty; the fifth is a loss";
+  EXPECT_EQ(session.recordingFirstNoPictureSequence, 0) << "an unbuffered frame carries no delivery sequence";
+  EXPECT_EQ(session.recordingVideoFrameCount, 6);
+  encoder->stopRecording();
+  // start() resets the counters with the rest of the session.
+  (void)encoder->start({"recording"}, {});
+  EXPECT_EQ(encoder->session().recordingDroppedNoPicture, 0);
+  encoder->stopRecording();
+  fs::remove_all(dir);
+}
+
+// Review round 1 (spec 6.6, fix 4): a buffered slot that was not composed for
+// the take (no stamp: composed before Start) is not the recording's: nothing is
+// written and nothing counted. A stamped slot the pool refused is counted by the
+// output thread, not here. A stamped slot the writer can give no presentation
+// time (deadline before the take's epoch) is counted (noPts), and every frame
+// handed to a take whose writer failed is counted (appendFailed).
+TEST(AvfEncoderRecording, BufferedFramesOutsideTheTakeAreNotCountedAndUntimedOrFailedOnesAre) {
+  MAKE_ENCODER_OR_SKIP(encoder);
+  const auto dir = freshTempDir("buffered-loss-reasons");
+  encoder->configureRecording(bufferedRequest(dir.string()));
+  (void)encoder->start({"recording"}, {});
+  auto unstamped = bufferedFrame(1, false);
+  unstamped.recordingTakeId = 0;
+  encoder->submit(unstamped);
+  auto refused = bufferedFrame(2, false);
+  refused.recordingDerivativeRefused = true;
+  encoder->submit(refused);
+  auto s = encoder->session();
+  EXPECT_EQ(s.recordingDroppedNoPicture, 0) << "a slot composed before Start (or one the pool refused) counted here";
+  encoder->submit(bufferedFrame(4, true));   // the epoch is frame 4's deadline
+  encoder->submit(bufferedFrame(3, true));   // an earlier deadline: no presentation time
+  s = encoder->session();
+  EXPECT_EQ(s.recordingVideoFrameCount, 1);
+  EXPECT_EQ(s.recordingDroppedNoPts, 1);
+  EXPECT_EQ(s.recordingFirstNoPtsSequence, 3);
+  encoder->stopRecording();
+  // A take whose writer never opened: every frame handed to it is counted.
+  auto failed = createAVFoundationEncoderSink();
+  failed->configureRecording(testRequest("/dev/null/not-a-directory"));
+  (void)failed->start({"recording"}, {});
+  ASSERT_EQ(failed->session().recordingStatus, "failed");
+  failed->submit(bufferedFrame(7, true));
+  failed->submit(bufferedFrame(8, true));
+  EXPECT_EQ(failed->session().recordingAppendFailures, 2);
+  EXPECT_EQ(failed->session().recordingFirstAppendFailureSequence, 7);
   fs::remove_all(dir);
 }
 

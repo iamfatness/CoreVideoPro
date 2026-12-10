@@ -148,6 +148,16 @@
 //   one endMonitorRead (the adapter ends it from the pass's completion handler,
 //   or at once if the pass never gets that far); an extra end is clamped and
 //   counted in leaseOverReleases.
+//
+// Recording derivative (Stage 2 Task 8, S5a; config.recordingPool): each
+// generation owns a MetalRecordingPool (core::recordingPoolCapacity(depth) BGRA
+// pixel buffers at the slot size), created in create(), so at startup or on the
+// resize preparer, never on the render thread. The adapter blits an admitted
+// slot into a pool buffer inside the slot's command buffer, before commitFrame,
+// and the frame carries it (ProgramFrame::recordingPixelBuffer) through the
+// FIFO, the carry-over and every copy. Recording holds NO lease: a stalled
+// recorder exhausts only the pool (counted: recordingPoolExhausted), never a
+// slot. The pool outlives the generation through its outstanding buffers.
 
 #import <Metal/Metal.h>
 
@@ -163,6 +173,7 @@
 #include <thread>
 #include <vector>
 
+#include "compositor/MetalRecordingPool.h"
 #include "core/ProgramBufferSchedule.h"
 #include "core/ProgramDeliveryClock.h"
 #include "modules/Interfaces.h"
@@ -185,6 +196,16 @@ struct MetalProgramBufferConfig {
   // Stage 2 Task 5: keep the Monitor lease on the newest delivered slot for the
   // multiview PGM cell (beginMonitorRead / endMonitorRead).
   bool monitorLease = false;
+  // Task 7 review round 2 (Minor C): owned by the adapter. A display export a
+  // stop abandoned, whose late completion lands AFTER the adapter took this
+  // generation's final totals (finalDiagnostics), is credited here instead, so
+  // it is counted exactly once.
+  std::shared_ptr<std::atomic<std::uint64_t>> lateAbandonSink;
+  // Stage 2 Task 8 (S5a): allocate this generation's recording derivative pool
+  // (core::recordingPoolCapacity(depth) BGRA pixel buffers at the slot size)
+  // with the generation. The adapter blits admitted slots into it while a
+  // recording runs; the pool outlives the generation through its leases.
+  bool recordingPool = false;
 };
 
 class MetalProgramBufferTestAccess;
@@ -267,6 +288,9 @@ class MetalProgramBuffer {
     std::int64_t timelineTimestamp100ns = 0;
     std::int64_t productionSlot = -1;
     std::int64_t productionAnchorNs = 0;
+    // Task 8 (review round 1): the packet's recording derivative (FIFO entries
+    // and carry-over only; latest() never has one). Released with the ref.
+    std::shared_ptr<const void> recording;
     bool valid() const { return frame != nullptr; }
   };
   // The copy take()/latest() hand out: the frame's content plus its stamps.
@@ -280,6 +304,14 @@ class MetalProgramBuffer {
   std::size_t drainDeliveredRefs(std::vector<DeliveredRef>& out);
   // diagnostics() without emitting a pending failure line (safe under a caller's lock).
   modules::ProgramBufferDiagnostics diagnosticsQuiet() const;
+  // diagnosticsQuiet() for a retired generation's FINAL totals: in the same lock
+  // section, any later abandon is credited to config.lateAbandonSink instead.
+  modules::ProgramBufferDiagnostics finalDiagnostics() const;
+
+ private:
+  modules::ProgramBufferDiagnostics collectDiagnostics(bool markFinal) const;
+
+ public:
   // Emits a pending failure line now (any thread but the delivery thread).
   void flushFailureLog();
   // The first slot this buffer has not decided (nullopt before its timeline
@@ -342,6 +374,10 @@ class MetalProgramBuffer {
   void finishStop();
   // beginStop(); finishStop(). Idempotent.
   void stop();
+
+  // Stage 2 Task 8: this generation's recording pool (null unless
+  // config.recordingPool). Render thread: acquire() for an admitted slot.
+  MetalRecordingPool* recordingPool() const;
 
   bool matches(int width, int height, int depth) const;
   int slotCount() const;

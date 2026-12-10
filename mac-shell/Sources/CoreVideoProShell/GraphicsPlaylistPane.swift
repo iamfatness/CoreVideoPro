@@ -15,6 +15,8 @@ import SwiftUI
 struct GraphicsPlaylistPane: View {
     @ObservedObject var graphics: GraphicsModel
     @State private var socialOpen = false
+    @State private var mukanaOpen = false
+    @State private var mukanaAddress = ""
 
     var body: some View {
         let lines = graphics.lines()
@@ -22,6 +24,9 @@ struct GraphicsPlaylistPane: View {
             HStack(spacing: 8) {
                 Text("PLAYLIST").font(.plexMono(10, .semibold)).tracking(1.6).foregroundStyle(Studio.secondary)
                 Spacer()
+                Button(mukanaOpen ? "Close Mukana" : "Mukana…") { mukanaOpen.toggle() }
+                    .buttonStyle(GhostButtonStyle())
+                    .help("Review questions from a Mukana API server")
                 // Windows GraphicsPlayoutControl: "Social review…" before the add button,
                 // Graphics -> Operate only; disabled while the sheet is open.
                 Button("Social review…") { socialOpen = true }
@@ -39,6 +44,11 @@ struct GraphicsPlaylistPane: View {
             GraphicsShotLayoutsBand(graphics: graphics)
             ScrollView(.vertical) {
                 LazyVStack(alignment: .leading, spacing: 8) {
+                    if mukanaOpen {
+                        MukanaReviewPane(model: graphics.mukanaReview, address: $mukanaAddress,
+                                         onAir: graphics.state?.instance(MukanaReviewModel.instanceID)?.isOnProgram == true,
+                                         available: graphics.available)
+                    }
                     if graphics.rows.isEmpty {
                         Text(graphics.documentLoaded ? "No playlist rows yet." : "Loading the graphics playlist…")
                             .font(.grotesk(12)).foregroundStyle(Studio.secondary)

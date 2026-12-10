@@ -440,15 +440,12 @@ struct ProcessingWorkspace: View {
     }
 
     var compCell: some View {
-        let reduction = stripId.flatMap { id in model.strips.first { $0.id == id }?.gainReductionDb } ?? 0
-        let gr = MasterMeterReadout.gainReduction(reduction)
         return VStack(alignment: .leading, spacing: 4) {
             cellHeader("COMP", on: inserts.compEnabled, insert: ChannelInserts.compName,
                        help: "Engage the compressor on this channel") {
                 // XAML:1185-1192: a 16-segment GR meter, height 8, and its readout.
-                SegmentedBar(level: gr.level, segments: 16).frame(height: 8).padding(.horizontal, 4)
-                Text(gr.label).font(.plexMono(9)).foregroundStyle(Studio.secondary).lineLimit(1)
-                    .fixedSize()
+                CompressorReductionMeter(stripId: stripId, feed: model.audioMeters,
+                    fallback: model.strips.first { $0.id == stripId }?.gainReductionDb ?? 0)
             }
             DspResponseCurve(kind: .comp, p1: inserts.compThresholdDb, p2: inserts.compRatio,
                              p3: inserts.compKneeDb, isEngaged: inserts.compEnabled)
@@ -505,6 +502,22 @@ struct ProcessingWorkspace: View {
                 }
             }
             .frame(height: 86)
+        }
+    }
+}
+
+private struct CompressorReductionMeter: View {
+    let stripId: String?
+    @ObservedObject var feed: AudioMeterFeed
+    let fallback: Double
+
+    var body: some View {
+        let reading = feed.latest.map { sample in stripId.flatMap { sample.channels[$0]?.gainReductionDb } ?? 0 }
+        let gr = MasterMeterReadout.gainReduction(reading ?? fallback)
+        Group {
+            SegmentedBar(level: gr.level, segments: 16).frame(height: 8).padding(.horizontal, 4)
+            Text(gr.label).font(.plexMono(9)).foregroundStyle(Studio.secondary).lineLimit(1)
+                .fixedSize()
         }
     }
 }

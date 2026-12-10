@@ -71,11 +71,9 @@ bool HelperVirtualCameraPublisher::start(int width, int height, int fps) {
   status_.sinkHelperGaveUp = decision.gaveUp;
   status_.sinkNextAttemptInMs = decision.waitMs;
   if (decision.gaveUp) {
-    // No CAMERA_ prefix: the owning worker stops retrying until the operator
-    // turns the camera off and on (rearmRetryBudget).
+    // Keep the warning from the attempt that stopped automatic retries.
     status_.state = "failed";
     status_.enabled = false;
-    status_.warning = kGaveUpWarning;
     return false;
   }
   if (!decision.spawnNow) {
@@ -189,7 +187,7 @@ void HelperVirtualCameraPublisher::failAttemptLocked(const std::string& warning,
   status_.sinkConsecutiveUnreachable = policy_.consecutiveUnreachable();
   status_.sinkConsecutiveShortRuns = policy_.consecutiveShortRuns();
   status_.sinkLastRunMs = policy_.lastRunMs();
-  if (next.gaveUp) {
+  if (next.gaveUp && outcome == VcamHelperOutcome::HelperFailed) {
     ::corevideo::core::nativeLogf(
         "[virtualcam] mac sink helper gave up after %d consecutive helper failures; last: %s\n",
         policy_.consecutiveHelperFailures(), warning.c_str());
@@ -290,11 +288,11 @@ void HelperVirtualCameraPublisher::publishLocked(const std::uint8_t* nv12, std::
   const bool gone = channel_->exited(&exitCode);
   const auto state = vcamHelperReadState(shared);
   if (state == VcamHelperState::Failed) {
-    const std::string warning = vcamHelperReadWarning(shared);
-    ::corevideo::core::nativeLogf("[virtualcam] mac sink lost; starting a new helper\n");
-    failAttemptLocked(warning.empty() ? std::string("CAMERA_EXTENSION_LOST: CoreVideo Pro Camera restarted; reconnecting.")
-                                      : warning,
-                      VcamHelperOutcome::CameraUnreachable, "reported: " + warning.substr(0, warning.find(':')));
+    const auto reported = vcamHelperReadWarning(shared);
+    const auto warning = reported.empty() ? "CAMERA_EXTENSION_LOST: CoreVideo Pro Camera restarted; reconnecting."
+                                          : reported;
+    failAttemptLocked(warning, classifyVcamHelperWarning(warning),
+                      "reported: " + warning.substr(0, warning.find(':')));
     return;
   }
   if (gone) {

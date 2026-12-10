@@ -27,7 +27,7 @@ import { readFileSync } from 'node:fs';
 import { mkdtempSync, writeFileSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { judgeIdentities, judgeRun, WINDOW_TOLERANCES, BUFFER_DEPTH_TICKS, PROGRAM_FPS, DURATION_ERROR_MEASURED_MAX_NS, discoverProgramFiles, requireFreshDir,
+import { judgeIdentities, judgeRun, WINDOW_TOLERANCES, WINDOW_TOLERANCES_GATE_ON, BUFFER_DEPTH_TICKS, PROGRAM_FPS, DURATION_ERROR_MEASURED_MAX_NS, discoverProgramFiles, requireFreshDir,
   decodeRecording, finalVerdict, UsageError, main } from '../qa/mac-buffer-output-verdict.mjs';
 
 const load = (name) => JSON.parse(readFileSync(new URL(`./fixtures/${name}`, import.meta.url), 'utf8'));
@@ -451,6 +451,20 @@ test('R2: bufferDepthTicks is an explicit, separate term: undeclared is unverifi
   const b3 = realRun(ids, pts, { bufferDepthTicks: 3 }).rows[0].window.bounds;
   for (const k of ['firstLo', 'firstHi', 'lastLo', 'lastHi']) assert.equal(b3[k], b0[k] - 3, k);
   assert.equal(BUFFER_DEPTH_TICKS.gateOff, 0);
+  // Task 8 review round 1: a gated recording is its take's composed slots (lag 0).
+  assert.equal(BUFFER_DEPTH_TICKS.gateOn, 0);
+});
+
+test('Task 8 round 1: gate on, the Stop drain leaves no end skew, so a file missing only its last frame fails', () => {
+  assert.equal(WINDOW_TOLERANCES_GATE_ON.endSkewTicks, 0);
+  for (const k of Object.keys(WINDOW_TOLERANCES)) if (k !== 'endSkewTicks') assert.equal(WINDOW_TOLERANCES_GATE_ON[k], WINDOW_TOLERANCES[k], k);
+  const short = real.identities.slice(0, -1);
+  const shortPts = real.ptsNs.slice(0, -1);
+  const gateOff = realRun(short, shortPts);
+  const gateOn = realRun(short, shortPts, { tolerances: WINDOW_TOLERANCES_GATE_ON, bufferDepthTicks: BUFFER_DEPTH_TICKS.gateOn });
+  assert.equal(gateOn.verdict, 'fail', 'gate on: the last composed frame must be in the file');
+  assert.match(gateOn.reasons.join(' '), /last/);
+  assert.notEqual(gateOff.verdict, 'fail', 'gate off keeps its one-frame end skew (unchanged)');
 });
 
 test('R2 defect 6: PTS has a lower bound (a file spaced at 120 fps fails); the upper limit is unchanged', () => {

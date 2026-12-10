@@ -1169,6 +1169,55 @@ TEST(JsonRpcServer, WaitingRoomJoinReturnsRunningOrCompletesAsyncOnAdmission) {
   }
 }
 
+TEST(JsonRpcServer, AudioMeterObservationsAdvanceWhileFullSnapshotIsStalled) {
+  struct MeterObserver : std::stringbuf {
+    std::mutex mutex;
+    std::condition_variable changed;
+    std::vector<double> sequences;
+
+    std::streamsize xsputn(const char* data, std::streamsize size) override {
+      const auto line = corevideo::rpc::Json::parse(std::string(data, static_cast<size_t>(size)));
+      if (line && line->getString("type") == "audio-meters") {
+        const auto* observation = line->get("audioObservation");
+        if (observation && !line->get("snapshot") && line->get("audioMixSession")) {
+          std::lock_guard lock(mutex);
+          sequences.push_back(observation->getNumber("sequence"));
+          changed.notify_all();
+        }
+      }
+      return std::stringbuf::xsputn(data, size);
+    }
+    bool waitForAdvance() {
+      std::unique_lock lock(mutex);
+      return changed.wait_for(lock, std::chrono::seconds(3), [&] {
+        return sequences.size() >= 2 && sequences.back() > sequences.front();
+      });
+    }
+  } observer;
+  corevideo::core::MediaCore core(corevideo::modules::createStubModules());
+  std::latch entered{1}, release{1};
+  corevideo::rpc::JsonRpcServer server(core, {}, [&](const corevideo::core::CoreStateCapture& capture,
+      corevideo::core::SnapshotProjection kind) {
+    entered.count_down();
+    release.wait();
+    return capture.assemble(kind);
+  });
+  std::istringstream input(R"({"id":1,"type":"media-core-sync","commands":[]})" "\n");
+  std::ostream output(&observer);
+  const char* envName = "COREVIDEO_AUDIO_METER_EVENTS";
+  const char* oldValue = std::getenv(envName);
+  const auto saved = oldValue ? std::optional<std::string>(oldValue) : std::nullopt;
+  setServerTestEnv(envName, "1");
+  auto run = std::async(std::launch::async, [&] { server.run(input, output); });
+  const bool snapshotStalled = waitForLatch(entered);
+  const bool advanced = snapshotStalled && observer.waitForAdvance();
+  release.count_down();
+  run.get();
+  setServerTestEnv(envName, saved ? saved->c_str() : nullptr);
+  EXPECT_TRUE(snapshotStalled);
+  EXPECT_TRUE(advanced) << "the core stopped publishing meter observations while assembling full state";
+}
+
 TEST(JsonRpcServer, SessionAndHealthUseOneZoomRosterPerResponse) {
   using corevideo::core::SnapshotProjection;
   using corevideo::modules::EngineMutexGuardrail;

@@ -315,9 +315,11 @@ final class GraphicsPlayout {
     /// With an `owner` (a guarded Shot Layout attempt) the cue does not ride an ordinary Take, carries the
     /// owner, is recorded through `attempted` before it is sent, and shares the layout's `deadline`.
     func cueCore(_ entry: GraphicsPlaylistEntry, resolved: GraphicsResolvedRow? = nil, owner: String? = nil, deadline: Date? = nil,
+                 mayCue: @MainActor () -> Bool = { true },
                  attempted: (GraphicsLayoutCue) -> Void = { _ in }) async throws -> GraphicsOperationResult {
         let ensured = try await ensureCore(entry, resolved: resolved)
         guard ensured.accepted else { return ensured }
+        guard mayCue() else { return refuse("Review and approve the question again.") }
         let id = ensured.instanceId, revision = ensured.currentRevision, epoch = self.epoch
         var body: JSONObject = ["instanceId": id, "expectedRevision": revision, "rideTake": owner == nil]
         if let owner {

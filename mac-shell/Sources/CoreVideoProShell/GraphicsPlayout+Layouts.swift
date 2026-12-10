@@ -143,7 +143,8 @@ extension GraphicsPlayout {
                     _ = try current(epoch)
                     progress[index].state = "Preparing"
                     report("Preparing")
-                    let cued = try await cueCore(entries[index], resolved: rows[index], owner: attemptId, deadline: deadline) { cues.append($0) }
+                    let cued = try await cueCore(entries[index], resolved: rows[index], owner: attemptId, deadline: deadline,
+                                                attempted: { cues.append($0) })
                     if !cued.accepted {
                         progress[index].state = "Blocked"
                         report("Blocked")

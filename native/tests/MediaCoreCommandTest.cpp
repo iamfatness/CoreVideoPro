@@ -2577,6 +2577,37 @@ TEST(MediaCoreCommand, MutedPcmChannelStillPublishesLiveInputMeters) {
   EXPECT_TRUE(participant->get("inputPeakDbfs")->asNumber() > -10.0);
 }
 
+TEST(MediaCoreCommand, AudioMeterFeedKeepsMeasuredInputWhenStripMutes) {
+  using corevideo::rpc::Json;
+  corevideo::core::MediaCore core(corevideo::modules::createStubModules());
+  core.useZoomSourcesForTest({std::make_shared<PcmTestZoomSource>()});
+  core.enableAudioOutputWorker(true);
+  std::mutex coreMutex;
+  const auto setMuted = [&](bool muted) {
+    (void)core.applyCommand(Json::Object{{"type", "sync-participant-audio-mix"},
+        {"channels", Json::Array{Json::Object{{"participantId", "pcm-speaker"}, {"muted", muted}}}}});
+    core.renderDisplayTick();
+    core.renderAudioOutputTick(coreMutex);
+    return core.publishedAudioObservation();
+  };
+
+  const auto audible = setMuted(false);
+  const auto muted = setMuted(true);
+  ASSERT_TRUE(audible.payload);
+  ASSERT_TRUE(muted.payload);
+  ASSERT_EQ(audible.payload->value.meterChannels.size(), 1u);
+  ASSERT_EQ(muted.payload->value.meterChannels.size(), 1u);
+  const auto& first = audible.payload->value.meterChannels.front();
+  const auto& last = muted.payload->value.meterChannels.front();
+  EXPECT_GT(muted.payload->sequence, audible.payload->sequence);
+  EXPECT_GT(muted.payload->revision, audible.payload->revision);
+  EXPECT_EQ(last.participantId, "pcm-speaker");
+  EXPECT_GT(first.outputLevel, 0);
+  EXPECT_EQ(last.outputLevel, 0);
+  ASSERT_TRUE(last.inputPeakDbfs.has_value());
+  EXPECT_NEAR(*last.inputPeakDbfs, -6.0, 0.1);
+}
+
 TEST(AudioDsp, BoundsFramesAndTracksInternalBridgeFaultMetrics) {
   corevideo::modules::AudioFrame frame;
   frame.participantId = "host";

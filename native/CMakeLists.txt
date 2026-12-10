@@ -251,6 +251,7 @@ if(APPLE)
     src/compositor/MetalPixelBufferTextures.mm
     src/compositor/MetalGradePreview.mm
     src/compositor/MetalProgramBuffer.mm
+    src/compositor/MetalRecordingPool.mm
     src/modules/AVFoundationEncoderAdapter.mm
     src/modules/AVFoundationMediaDecoderAdapter.mm
     src/modules/AvfCaptureDeviceAdapter.mm
@@ -262,6 +263,7 @@ if(APPLE)
     src/compositor/MetalPixelBufferTextures.mm
     src/compositor/MetalGradePreview.mm
     src/compositor/MetalProgramBuffer.mm
+    src/compositor/MetalRecordingPool.mm
     src/modules/AVFoundationEncoderAdapter.mm
     src/modules/AVFoundationMediaDecoderAdapter.mm
     src/modules/AvfCaptureDeviceAdapter.mm
@@ -1011,6 +1013,23 @@ endif()
 
 include(CTest)
 if(BUILD_TESTING)
+  if(APPLE AND COREVIDEO_BUILD_ZOOM_ENGINE)
+    # Drive the actual Mac helper callbacks with a scripted SDK and queued retries.
+    add_executable(mac-zoom-camera-test
+      tests/MacZoomCameraTest.mm
+      zoom-engine/engine/engine-comms-macos.mm
+      ${COREVIDEO_COMMS_DIR}/talkback_sdk_mac.mm)
+    target_include_directories(mac-zoom-camera-test PRIVATE
+      $<TARGET_PROPERTY:corevideo-zoom-engine,INCLUDE_DIRECTORIES>)
+    target_compile_options(mac-zoom-camera-test PRIVATE "-F${ZOOM_SDK_DIR}")
+    target_link_libraries(mac-zoom-camera-test PRIVATE
+      $<TARGET_PROPERTY:corevideo-zoom-engine,LINK_LIBRARIES>)
+    set_target_properties(mac-zoom-camera-test PROPERTIES BUILD_RPATH "${ZOOM_SDK_DIR}")
+    foreach(scenario late-privilege bounded-failure stale-callbacks
+                     preframe-destruction established-destruction revoked-privilege nested-grant)
+      add_test(NAME mac-zoom-camera-${scenario} COMMAND mac-zoom-camera-test ${scenario})
+    endforeach()
+  endif()
   # Isolated portable/disabled-GPU contract, without linking the GPU core.
   add_executable(corevideo-framer-stub-tests EXCLUDE_FROM_ALL
     tests/TestMain.cpp tests/GpuWebcamFramerTest.cpp tests/AsyncVirtualCameraPublisherTest.cpp
@@ -1185,6 +1204,7 @@ if(BUILD_TESTING)
     tests/AsyncAudioMonitorOutputTest.cpp
     tests/ImmutableJsonCaptureTest.cpp
     tests/ProgramBufferIntegrationTest.cpp
+    tests/ProgramOutputLedgerTest.cpp
     tests/OverlayTileRasterTest.cpp
     tests/PluginHostRespawnPolicyTest.cpp
     tests/NdiPixelConvertTest.cpp

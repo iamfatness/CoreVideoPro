@@ -12,10 +12,15 @@
 // live flow's double start() keeps its audio track because the second open()
 // starts from nothing.
 //
-// Program pixels: reads ProgramFrame::programFullBgra only (the Metal compositor
-// fills it during recording via wantsFullProgramReadbackForRecording). A tick
-// without it is skipped — never the 320x180 preview, which the O2 scaler would
-// upscale into the file (the MF path's old thumbnail-into-1080p defect).
+// Program pixels: a BUFFERED frame (macOS Program buffer, Stage 2 Task 8) brings
+// its own picture, ProgramFrame::recordingPixelBuffer, appended without a copy at
+// its scheduled deadline; one without it is a counted noPicture loss. An
+// unbuffered frame reads ProgramFrame::programFullBgra only (the Metal compositor
+// fills it during recording via wantsFullProgramReadbackForRecording); a tick
+// without it is skipped and counted (the first after start() excepted) — never
+// the 320x180 preview, which the O2 scaler would upscale into the file (the MF
+// path's old thumbnail-into-1080p defect). A writer not ready for more video is
+// waited for up to kWriterReadyWaitMs, then the frame is dropped and counted.
 
 #if !COREVIDEO_STUB && COREVIDEO_ENABLE_DEV_ADAPTERS && COREVIDEO_WITH_AVF_ENCODER
 
@@ -35,6 +40,7 @@
 #include <string>
 #include <thread>
 #include <vector>
+#include <unistd.h>
 
 #include "modules/AvfEncoderTestProbe.h"
 #include "modules/Interfaces.h"
@@ -58,6 +64,15 @@ CMTime ptsToTime(int64_t pts100ns) {
 }
 
 enum class VideoInput { Bgra, Nv12 };
+
+// Stage 2 Task 8 (decision D8): a video input that is not ready for more data is
+// waited for on the writer thread, up to this long in 1 ms steps; then the frame
+// is dropped and COUNTED (it used to be dropped silently, reported as success).
+constexpr int kWriterReadyWaitMs = 8;
+
+// What one video append did. NotReady and Failed both lose the frame; they are
+// counted separately (consumerNotReady vs appendFailed).
+enum class AppendResult { Appended, NotReady, Failed };
 
 class AvfMp4Writer {
  public:
@@ -102,11 +117,8 @@ class AvfMp4Writer {
     height_ = std::max(16, height);
     fps_ = std::max(1, fps);
     path_ = path;
-    // AVAssetWriter refuses to overwrite ("Cannot Save"), unlike the MF sink
-    // writer — a restarted session (the live flow's double start()) reopens
-    // the same artifact path, so replace any prior file explicitly.
-    std::error_code removeEc;
-    std::filesystem::remove(path_, removeEc);
+    // AVAssetWriter refuses existing output URLs. Keep that check intact:
+    // another writer can acquire the chosen name before startWriting.
     NSError* error = nil;
     // The container follows the artifact's extension: the operator's
     // recording format ("mov" -> QuickTime, anything else -> MPEG-4). The
@@ -207,22 +219,26 @@ class AvfMp4Writer {
     }  // @autoreleasepool
   }
 
-  bool writeVideo(const uint8_t* bgra, int srcWidth, int srcHeight, int srcStride,
-                  int64_t pts100ns, std::string& errorOut) {
+  AppendResult writeVideo(const uint8_t* bgra, int srcWidth, int srcHeight, int srcStride,
+                          int64_t pts100ns, std::string& errorOut) {
     @autoreleasepool {  // drained per call: see open()
     if (!writing_ || !adaptor_) {
       errorOut = "writer not writing";
-      return false;
+      return AppendResult::Failed;
+    }
+    if (writer_.status != AVAssetWriterStatusWriting) {
+      errorOut = notWritingError();
+      return AppendResult::Failed;  // a failed writer is never "not ready": no wait, counted appendFailed
     }
     if (!videoInput_.readyForMoreMediaData) {
-      return true;  // realtime input backpressure: drop this frame, not the session
+      return AppendResult::NotReady;  // realtime input backpressure: drop this frame (counted), not the session
     }
     CVPixelBufferRef buffer = nullptr;
     CVPixelBufferPoolRef pool = adaptor_.pixelBufferPool;
     if (!pool ||
         CVPixelBufferPoolCreatePixelBuffer(nullptr, pool, &buffer) != kCVReturnSuccess || !buffer) {
       errorOut = "pixel buffer pool exhausted";
-      return false;
+      return AppendResult::Failed;
     }
     CVPixelBufferLockBaseAddress(buffer, 0);
     auto* dst = static_cast<uint8_t*>(CVPixelBufferGetBaseAddress(buffer));
@@ -235,21 +251,81 @@ class AvfMp4Writer {
     } else if (!scaleInto(bgra, srcWidth, srcHeight, srcStride, dst, dstStride, errorOut)) {
       CVPixelBufferUnlockBaseAddress(buffer, 0);
       CVPixelBufferRelease(buffer);
-      return false;
+      return AppendResult::Failed;
     }
     CVPixelBufferUnlockBaseAddress(buffer, 0);
-    const BOOL appended = [adaptor_ appendPixelBuffer:buffer withPresentationTime:ptsToTime(pts100ns)];
-    if (appended) holdLastVideo(buffer);
+    const AppendResult result = appendReady(buffer, pts100ns, "appendPixelBuffer failed: ", errorOut);
     CVPixelBufferRelease(buffer);
-    if (!appended) {
-      errorOut = std::string("appendPixelBuffer failed: ") +
-                 (writer_.error ? writer_.error.localizedDescription.UTF8String : "unknown");
-      return false;
+    return result;
+    }  // @autoreleasepool
+  }
+
+  // Stage 2 Task 8 (S5a): append a CVPixelBuffer the caller owns (the Program
+  // buffer's recording derivative) WITHOUT a copy when it is the writer's size;
+  // another size is scaled into a writer buffer exactly as writeVideo does. The
+  // writer retains what it appends (AVAssetWriter while encoding, and the last
+  // picture for the tail hold), so the caller may release its reference at once.
+  AppendResult appendPixelBuffer(CVPixelBufferRef source, int64_t pts100ns, std::string& errorOut) {
+    @autoreleasepool {  // drained per call: see open()
+    if (!writing_ || !adaptor_ || inputKind_ != VideoInput::Bgra || !source) {
+      errorOut = "writer not accepting BGRA pixel buffers";
+      return AppendResult::Failed;
     }
+    if (writer_.status != AVAssetWriterStatusWriting) {
+      errorOut = notWritingError();
+      return AppendResult::Failed;  // review round 1: no 8 ms wait on a writer that can never be ready
+    }
+    if (!waitReadyBounded()) return AppendResult::NotReady;
+    const int srcWidth = static_cast<int>(CVPixelBufferGetWidth(source));
+    const int srcHeight = static_cast<int>(CVPixelBufferGetHeight(source));
+    if (srcWidth == width_ && srcHeight == height_)
+      return appendReady(source, pts100ns, "appendPixelBuffer failed: ", errorOut);
+    CVPixelBufferRef buffer = nullptr;
+    CVPixelBufferPoolRef pool = adaptor_.pixelBufferPool;
+    if (!pool ||
+        CVPixelBufferPoolCreatePixelBuffer(nullptr, pool, &buffer) != kCVReturnSuccess || !buffer) {
+      errorOut = "pixel buffer pool exhausted";
+      return AppendResult::Failed;
+    }
+    CVPixelBufferLockBaseAddress(source, kCVPixelBufferLock_ReadOnly);
+    CVPixelBufferLockBaseAddress(buffer, 0);
+    const bool scaled =
+        scaleInto(static_cast<const uint8_t*>(CVPixelBufferGetBaseAddress(source)), srcWidth, srcHeight,
+                  static_cast<int>(CVPixelBufferGetBytesPerRow(source)),
+                  static_cast<uint8_t*>(CVPixelBufferGetBaseAddress(buffer)), CVPixelBufferGetBytesPerRow(buffer),
+                  errorOut);
+    CVPixelBufferUnlockBaseAddress(buffer, 0);
+    CVPixelBufferUnlockBaseAddress(source, kCVPixelBufferLock_ReadOnly);
+    const AppendResult result =
+        scaled ? appendReady(buffer, pts100ns, "appendPixelBuffer failed: ", errorOut) : AppendResult::Failed;
+    CVPixelBufferRelease(buffer);
+    return result;
+    }  // @autoreleasepool
+  }
+
+  // D8: wait (writer thread) for a busy video input up to kWriterReadyWaitMs in
+  // 1 ms steps. False: still not ready, the caller drops and counts the frame.
+  // Buffered Program frames only (appendPixelBuffer); the caller has already
+  // refused a writer that is not writing.
+  bool waitReadyBounded() {
+    for (int waited = 0; !videoInput_.readyForMoreMediaData; ++waited) {
+      if (waited >= kWriterReadyWaitMs) return false;
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    return true;
+  }
+
+  // The input is ready: append, and on success hold it for the tail and count it.
+  AppendResult appendReady(CVPixelBufferRef buffer, int64_t pts100ns, const char* what, std::string& errorOut) {
+    const BOOL appended = [adaptor_ appendPixelBuffer:buffer withPresentationTime:ptsToTime(pts100ns)];
+    if (!appended) {
+      errorOut = std::string(what) + (writer_.error ? writer_.error.localizedDescription.UTF8String : "unknown");
+      return AppendResult::Failed;
+    }
+    holdLastVideo(buffer);
     ++videoFrameCount_;
     lastVideoPts100ns_ = pts100ns;
-    return true;
-    }  // @autoreleasepool
+    return AppendResult::Appended;
   }
 
   // O2: a source of another size is SCALED to fit, aspect preserved, centred on
@@ -292,22 +368,28 @@ class AvfMp4Writer {
 
   // NV12 frame into the biplanar pixel buffer (ISO Zoom sources). Crops /
   // fills to the configured dims like the MF writer: luma fill 0, chroma 128.
-  bool writeVideoNv12(const uint8_t* nv12, int srcWidth, int srcHeight, int64_t pts100ns,
-                      std::string& errorOut) {
+  AppendResult writeVideoNv12(const uint8_t* nv12, int srcWidth, int srcHeight, int64_t pts100ns,
+                              std::string& errorOut) {
     @autoreleasepool {  // drained per call: see open()
     if (!writing_ || !adaptor_ || inputKind_ != VideoInput::Nv12) {
       errorOut = "writer not accepting NV12";
-      return false;
+      return AppendResult::Failed;
     }
+    if (writer_.status != AVAssetWriterStatusWriting) {
+      errorOut = notWritingError();
+      return AppendResult::Failed;
+    }
+    // ISO: never the bounded wait (review round 1: eight not-ready ISO files would
+    // hold the shared writer thread ~64 ms a tick). Dropped and counted at once.
     if (!videoInput_.readyForMoreMediaData) {
-      return true;
+      return AppendResult::NotReady;
     }
     CVPixelBufferRef buffer = nullptr;
     CVPixelBufferPoolRef pool = adaptor_.pixelBufferPool;
     if (!pool ||
         CVPixelBufferPoolCreatePixelBuffer(nullptr, pool, &buffer) != kCVReturnSuccess || !buffer) {
       errorOut = "pixel buffer pool exhausted";
-      return false;
+      return AppendResult::Failed;
     }
     CVPixelBufferLockBaseAddress(buffer, 0);
     // Legacy crop/pad of a mismatched source (top-left copy). The ISO caller now
@@ -343,17 +425,9 @@ class AvfMp4Writer {
       }
     }
     CVPixelBufferUnlockBaseAddress(buffer, 0);
-    const BOOL appended = [adaptor_ appendPixelBuffer:buffer withPresentationTime:ptsToTime(pts100ns)];
-    if (appended) holdLastVideo(buffer);
+    const AppendResult result = appendReady(buffer, pts100ns, "appendPixelBuffer (NV12) failed: ", errorOut);
     CVPixelBufferRelease(buffer);
-    if (!appended) {
-      errorOut = std::string("appendPixelBuffer (NV12) failed: ") +
-                 (writer_.error ? writer_.error.localizedDescription.UTF8String : "unknown");
-      return false;
-    }
-    ++videoFrameCount_;
-    lastVideoPts100ns_ = pts100ns;
-    return true;
+    return result;
     }  // @autoreleasepool
   }
 
@@ -624,13 +698,17 @@ class AVFoundationEncoderSink final : public IEncoderSink {
     session_.hardwareAccelerated = true;
   }
 
-  ~AVFoundationEncoderSink() override { writer_.finalize(); }
+  ~AVFoundationEncoderSink() override {
+    writer_.finalize();
+    releaseProgramName();
+  }
 
   void configureRecording(const RecordingSessionRequest& request) override { request_ = request; }
 
   OutputSession start(const std::vector<std::string>& destinations,
                       const std::vector<std::string>& isoParticipantIds) override {
     writer_.finalize();
+    releaseProgramName();
     session_ = OutputSession{};
     session_.encoderName = "videotoolbox";
     session_.codec = "h264";
@@ -641,6 +719,7 @@ class AVFoundationEncoderSink final : public IEncoderSink {
     recordingArmed_ = std::find(destinations.begin(), destinations.end(), "recording") !=
                       destinations.end();
     clock_.reset();
+    firstSubmitSinceStart_ = true;
     isoWriters_.clear();
     if (recordingArmed_) {
       openRecordingWriter();
@@ -673,7 +752,7 @@ class AVFoundationEncoderSink final : public IEncoderSink {
       if (!entry.opened && !openIsoWriter(entry, frame, error)) {
         continue;
       }
-      bool ok = false;
+      AppendResult ok = AppendResult::Failed;
       if (isI420) {
         const int openedW = entry.writer->openedWidth();
         const int openedH = entry.writer->openedHeight();
@@ -707,7 +786,9 @@ class AVFoundationEncoderSink final : public IEncoderSink {
         ok = entry.writer->writeVideo(frame.pixels->data(), frame.pixelWidth, frame.pixelHeight,
                                       frame.pixelStride, *pts, error);
       }
-      if (!ok) {
+      if (ok == AppendResult::NotReady) {
+        ++entry.status.droppedVideoFrames;  // Task 8 (D8): counted after the bounded wait, never silent
+      } else if (ok == AppendResult::Failed) {
         entry.status.warning = "ISO video write failed: " + error;
         raiseWarning("ISO " + entry.status.sourceId + ": " + entry.status.warning);
       }
@@ -775,17 +856,55 @@ class AVFoundationEncoderSink final : public IEncoderSink {
   }
 
   void submit(const ProgramFrame& frame) override {
-    if (!recordingArmed_ || session_.recordingStatus == "failed") {
+    if (!recordingArmed_) {
       return;
     }
-    // Full-resolution Program only (the Metal tap, published one frame late).
-    // A tick without it — always the first tick after arming, and any tick the
-    // tap thread has not finished — is SKIPPED, never filled with the 320x180
+    if (session_.recordingStatus == "failed") {
+      // Review round 1: a frame handed to a take whose writer failed (open or
+      // mid-session) is lost to that take: counted, never silent.
+      countLoss(session_.recordingAppendFailures, session_.recordingFirstAppendFailureSequence,
+                frame.deliverySequence);
+      return;
+    }
+    const bool firstSubmit = firstSubmitSinceStart_;
+    firstSubmitSinceStart_ = false;
+    const int64_t sequence = frame.deliverySequence;
+    // Stage 2 Task 8 (S5a). A BUFFERED frame (Metal Program buffer) carries its
+    // own picture: the recording derivative its slot's command buffer wrote. It
+    // is appended as is, stamped with its scheduled deadline.
+    if (frame.recordingPixelBuffer) {
+      CVPixelBufferRef picture = static_cast<CVPixelBufferRef>(const_cast<void*>(frame.recordingPixelBuffer.get()));
+      const auto pts = clock_.videoPts(frame.timelineTimestamp100ns, frame.frameNumber);
+      if (!pts) {
+        // Review round 1: no presentation time (its deadline precedes the take's
+        // epoch, or a repeated frame number): never written, counted.
+        countLoss(session_.recordingDroppedNoPts, session_.recordingFirstNoPtsSequence, sequence);
+        return;
+      }
+      std::string error;
+      recordAppend(writer_.appendPixelBuffer(picture, *pts, error), sequence, error);
+      publishVideoProgress(frame);
+      return;
+    }
+    // A buffered frame WITHOUT a picture. Review round 1 (spec 6.6): a slot
+    // belongs to a recording only if it was stamped for a take when composed.
+    // Unstamped (composed before Start, or after Stop): not this take's, nothing
+    // counted. Stamped but refused by the pool: counted once, as poolExhausted,
+    // by the output thread. Stamped with no picture otherwise: a counted loss
+    // (the file shows a PTS gap). Never the preview, never another frame's tap.
+    if (frame.deliverySequence > 0 && frame.programTick > 0) {
+      if (frame.recordingTakeId != 0 && !frame.recordingDerivativeRefused)
+        countLoss(session_.recordingDroppedNoPicture, session_.recordingFirstNoPictureSequence, sequence);
+      return;
+    }
+    // Unbuffered: full-resolution Program only (the Metal tap, published one
+    // frame late). A tick without it is SKIPPED, never filled with the 320x180
     // preview: since O2 scales, the thumbnail would be upscaled into the file
-    // (review #6). A skipped tick is a missing frame the per-frame verdicts can
-    // see; a thumbnail would be a wrong picture they could miss.
+    // (review #6). The first tick after start() is by design empty (the tap is
+    // one frame late) and is not a loss; any later empty tick is counted.
     const ProgramFramePreviewPixels& src = frame.programFullBgra;
     if (src.bgra.empty() || src.width <= 0 || src.height <= 0) {
+      if (!firstSubmit) countLoss(session_.recordingDroppedNoPicture, session_.recordingFirstNoPictureSequence, sequence);
       return;
     }
     const int64_t timelineNow =
@@ -795,15 +914,9 @@ class AVFoundationEncoderSink final : public IEncoderSink {
       return;  // duplicate frame
     }
     std::string error;
-    if (!writer_.writeVideo(src.bgra.data(), src.width, src.height, src.width * 4, *pts, error)) {
-      raiseWarning("program video write failed: " + error);
-    }
-    session_.recordingVideoFrameCount = writer_.videoFrameCount();
-    session_.recordingLastFrameNumber = frame.frameNumber;
-    session_.recordingBytesWritten = writer_.bytesWritten();
-    session_.encodedFrameCount = writer_.videoFrameCount();
-    const auto last = clock_.lastVideoPts100ns();
-    session_.recordingDurationMs = last > 0 ? last / 10'000 : 0;
+    recordAppend(writer_.writeVideo(src.bgra.data(), src.width, src.height, src.width * 4, *pts, error), sequence,
+                 error);
+    publishVideoProgress(frame);
   }
 
   void submitAudio(const float* interleaved, int frameCount, int channels,
@@ -866,11 +979,45 @@ class AVFoundationEncoderSink final : public IEncoderSink {
       session_.recordingStatus = "stopped";
     }
     recordingArmed_ = false;
+    releaseProgramName();
   }
 
   OutputSession session() const override { return session_; }
 
  private:
+  // AVAssetWriter checks its URL but simultaneous starts can both accept the
+  // same previously absent path. An exclusive directory claim works across
+  // recorder processes and keeps the visible movie at its final flat path.
+  std::filesystem::path reserveProgramName(const std::filesystem::path& dir, const std::string& prefix,
+                                           const std::string& ext, std::error_code& ec) {
+    namespace fs = std::filesystem;
+    for (uint64_t take = 0; ; ++take) {
+      const auto movie = dir / (prefix + "-program-" + std::to_string(take) + ext);
+      const auto claim = movie.parent_path() / ("." + movie.filename().string() + ".recording");
+      if (!fs::create_directory(claim, ec)) {
+        if (ec && ec != std::errc::file_exists) return {};
+        continue;  // another recorder owns this name (possibly an interrupted take)
+      }
+      programNameClaim_ = claim;
+      // Inspect after gaining the claim: a previous recorder could have closed
+      // between filename selection and acquisition. Dangling links count too.
+      const auto status = fs::symlink_status(movie, ec);
+      if (ec && ec != std::errc::no_such_file_or_directory) {
+        releaseProgramName();
+        return {};
+      }
+      if (status.type() == fs::file_type::not_found) return movie;
+      releaseProgramName();
+    }
+  }
+
+  void releaseProgramName() {
+    if (programNameClaim_.empty()) return;
+    // Remove only our empty reservation directory, never a movie or a file.
+    ::rmdir(programNameClaim_.c_str());
+    programNameClaim_.clear();
+  }
+
   void openRecordingWriter() {
     namespace fs = std::filesystem;
     fs::path dir = request_.targetFolder.empty() ? fs::temp_directory_path()
@@ -889,11 +1036,15 @@ class AVFoundationEncoderSink final : public IEncoderSink {
     // scheme with the MF sink); program-only sessions keep the flat artifact.
     fs::path artifact;
     if (!request_.isoSources.empty()) {
-      dir = dir / (prefix + "-" + sessionTimestampFolder());
-      fs::create_directories(dir, ec);
-      if (!fs::exists(dir)) {
-        failRecording("recording session folder could not be created: " + dir.string());
-        return;
+      const auto base = dir / (prefix + "-" + sessionTimestampFolder());
+      dir = base;
+      // Claim the entire ISO session before writing the manifest or any stems.
+      for (uint64_t suffix = 1; !fs::create_directory(dir, ec); ++suffix) {
+        if (ec && ec != std::errc::file_exists) {
+          failRecording("recording session folder could not be created: " + dir.string() + " (" + ec.message() + ")");
+          return;
+        }
+        dir = base.string() + "-" + std::to_string(suffix);
       }
       artifact = dir / ("Program" + ext);
       int index = 0;
@@ -915,7 +1066,11 @@ class AVFoundationEncoderSink final : public IEncoderSink {
       writeManifest(dir);
       session_.recordingSessionDir = dir.string();
     } else {
-      artifact = dir / (prefix + "-program-0" + ext);
+      artifact = reserveProgramName(dir, prefix, ext, ec);
+      if (artifact.empty()) {
+        failRecording("recording path could not be reserved in " + dir.string() + ": " + ec.message());
+        return;
+      }
     }
     std::string error;
     const int width = request_.width > 0 ? request_.width : 1920;
@@ -924,6 +1079,8 @@ class AVFoundationEncoderSink final : public IEncoderSink {
                       request_.targetBitrateMbps, request_.videoCodec, error) ||
         !writer_.ensureAudioStream(2, 48000, request_.audioBitrateKbps, error) ||
         !writer_.beginWriting(error)) {
+      writer_.finalize();
+      releaseProgramName();
       failRecording("recording writer open failed: " + error);
       return;
     }
@@ -947,6 +1104,32 @@ class AVFoundationEncoderSink final : public IEncoderSink {
     session_.recordingAudioCodec = "aac";
     session_.recordingAudioBitrateKbps = request_.audioBitrateKbps;
     session_.recordingMetadataValid = true;
+  }
+
+  // One lost Program frame under one reason: the count, and the first lost
+  // frame's delivery sequence this session (0 stays "unknown" for an
+  // unbuffered frame, which carries none).
+  static void countLoss(int64_t& count, int64_t& firstSequence, int64_t sequence) {
+    ++count;
+    if (firstSequence == 0 && sequence > 0) firstSequence = sequence;
+  }
+
+  void recordAppend(AppendResult result, int64_t sequence, const std::string& error) {
+    if (result == AppendResult::NotReady) {
+      countLoss(session_.recordingDroppedNotReady, session_.recordingFirstNotReadySequence, sequence);
+    } else if (result == AppendResult::Failed) {
+      countLoss(session_.recordingAppendFailures, session_.recordingFirstAppendFailureSequence, sequence);
+      raiseWarning("program video write failed: " + error);
+    }
+  }
+
+  void publishVideoProgress(const ProgramFrame& frame) {
+    session_.recordingVideoFrameCount = writer_.videoFrameCount();
+    session_.recordingLastFrameNumber = frame.frameNumber;
+    session_.recordingBytesWritten = writer_.bytesWritten();
+    session_.encodedFrameCount = writer_.videoFrameCount();
+    const auto last = clock_.lastVideoPts100ns();
+    session_.recordingDurationMs = last > 0 ? last / 10'000 : 0;
   }
 
   void refreshIsoStreams() {
@@ -1051,11 +1234,15 @@ class AVFoundationEncoderSink final : public IEncoderSink {
 
   RecordingSessionRequest request_;
   OutputSession session_;
+  std::filesystem::path programNameClaim_;
   AvfMp4Writer writer_;
   std::map<std::string, IsoWriterEntry> isoWriters_;
   RecordingPtsClock clock_;
   std::atomic<int> audioContentLatencySamples_{0};
   bool recordingArmed_ = false;
+  // The first Program submit after start() (the unbuffered tap is one frame
+  // late by design, so that empty tick is not a loss).
+  bool firstSubmitSinceStart_ = true;
 };
 
 }  // namespace
@@ -1075,7 +1262,7 @@ AvfStoppedWriterProbe probeStoppedWriterForTest(const std::string& path) {
   }
   std::vector<uint8_t> picture(64 * 64 * 4, 0x40);
   std::vector<float> audio(4800 * 2, 0.f);
-  if (!writer.writeVideo(picture.data(), 64, 64, 64 * 4, 0, error) ||
+  if (writer.writeVideo(picture.data(), 64, 64, 64 * 4, 0, error) != AppendResult::Appended ||
       !writer.writeAudio(audio.data(), 4800, 0, error, true)) {
     probe.setUpError = error;
     return probe;
@@ -1092,6 +1279,20 @@ AvfStoppedWriterProbe probeStoppedWriterForTest(const std::string& path) {
   t0 = Clock::now();
   probe.tailRefused = !writer.reconcileTailForTest(probe.tailError);
   probe.tailMs = ms(t0);
+  {
+    std::string appendError;
+    const auto bgra = writer.writeVideo(picture.data(), 64, 64, 64 * 4, 400'000, appendError);
+    probe.bgraAppendFailed = bgra == AppendResult::Failed;
+    probe.bgraAppendNotReady = bgra == AppendResult::NotReady;
+    CVPixelBufferRef pb = nullptr;
+    CVPixelBufferCreate(nullptr, 64, 64, kCVPixelFormatType_32BGRA, nullptr, &pb);
+    if (pb) {
+      const auto direct = writer.appendPixelBuffer(pb, 500'000, appendError);
+      probe.pixelBufferAppendFailed = direct == AppendResult::Failed;
+      probe.pixelBufferAppendNotReady = direct == AppendResult::NotReady;
+      CVPixelBufferRelease(pb);
+    }
+  }
   probe.finalizeRefused = !writer.finalize(&probe.finalizeError);
   probe.setUp = true;
   return probe;
