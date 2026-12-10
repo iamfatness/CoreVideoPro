@@ -480,8 +480,8 @@ TEST(MetalCompositor, SourceTexCacheUploadsOncePerFrameId) {
   EXPECT_EQ(afterAdvance.cachedUploads, 2u);
 }
 
-// Each upload is charged to the pass that paid for it. The monitors have
-// independent caches and cannot put a reader fence on a Program source slot.
+// Each upload is charged to the pass that paid for it. Monitors reuse the
+// exact Program upload and still own the cost of their private fallback.
 TEST(MetalCompositor, UploadsAreAttributedToThePassThatPaidForThem) {
   MAKE_COMPOSITOR_OR_SKIP(compositor);
   CompositorRenderPlan plan;
@@ -499,7 +499,7 @@ TEST(MetalCompositor, UploadsAreAttributedToThePassThatPaidForThem) {
   ASSERT_NE(waitForMetalMonitorPublication(*compositor, MonitorPass::Multiview, 1).iosurfaceId, 0u);
   auto stats = compositor->sourceTexStats();
   EXPECT_EQ(stats.uploadsByPass[0] - start.uploadsByPass[0], 1u);
-  EXPECT_EQ(stats.uploadsByPass[1] - start.uploadsByPass[1], 1u) << "Multiview owns its upload";
+  EXPECT_EQ(stats.uploadsByPass[1] - start.uploadsByPass[1], 0u);
 
   // A new frame that only the multiview draws is the multiview's upload.
   frame.frameId = 2;
@@ -511,10 +511,10 @@ TEST(MetalCompositor, UploadsAreAttributedToThePassThatPaidForThem) {
   ASSERT_NE(waitForMetalMonitorPublication(*compositor, MonitorPass::Preview, 1).iosurfaceId, 0u);
   ASSERT_NE(waitForMetalMonitorPublication(*compositor, MonitorPass::Sheet, 1).iosurfaceId, 0u);
   stats = compositor->sourceTexStats();
-  EXPECT_EQ(stats.uploadsByPass[1] - start.uploadsByPass[1], 2u);
+  EXPECT_EQ(stats.uploadsByPass[1] - start.uploadsByPass[1], 1u);
   EXPECT_EQ(stats.uploadsByPass[2] - start.uploadsByPass[2], 1u);
   EXPECT_EQ(stats.uploadsByPass[3] - start.uploadsByPass[3], 1u);
-  EXPECT_EQ(stats.cachedUploads - start.cachedUploads, 5u);
+  EXPECT_EQ(stats.cachedUploads - start.cachedUploads, 4u);
 }
 
 // GPU truth: the completed handlers record GPUEndTime - GPUStartTime for the

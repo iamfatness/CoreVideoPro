@@ -255,6 +255,66 @@ TEST(MetalSourceRing, LinearUploadsSampleByteIdenticallyToTiledTextures) {
   EXPECT_TRUE(tiled.preview == linear.preview) << "preview pixels differ";
 }
 
+TEST(MetalSourceRing, MonitorsReuseTheProgramUploadAndKeepItUntilGpuCompletion) {
+  MAKE_OR_SKIP(compositor);
+  CompositorRenderPlan plan;
+  plan.renderPlanId = "plan-shared-source-upload";
+  plan.width = 320;
+  plan.height = 180;
+  plan.layers.push_back(layerFor("s", 0.0f, 0.0f, 1.0f, 1.0f));
+  const auto first = splitI420("s", 64, 36, 64, 64, 1);
+  const auto program = compositor->render(plan, {first}).sharedTexture;
+  ASSERT_NE(program.iosurfaceId, 0u);
+  const auto firstPixels = surfaceRgb(program.iosurfaceId, 0.5f, 0.5f);
+
+  auto releasePreview = cc::stallMetalMonitorQueueForTest(*compositor, cc::MonitorPass::Preview);
+  ASSERT_TRUE(static_cast<bool>(releasePreview));
+  struct ReleaseOnExit {
+    std::function<void()>& release;
+    ~ReleaseOnExit() { if (release) release(); }
+  } releaseOnExit{releasePreview};
+  compositor->renderPreview(plan, {first});
+  compositor->renderMultiview(plan, {first});
+  compositor->renderSourceSheet(plan, {first});
+  for (const auto pass : {cc::MonitorPass::Multiview, cc::MonitorPass::Sheet}) {
+    const auto published = corevideo::testing::waitForMetalMonitorPublication(*compositor, pass, 1);
+    ASSERT_NE(published.iosurfaceId, 0u);
+    EXPECT_EQ(surfaceRgb(published.iosurfaceId, 0.5f, 0.5f), firstPixels);
+  }
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+  while (cc::metalPreviewSubmissionsForTest(*compositor) < 1 && std::chrono::steady_clock::now() < deadline) {
+    std::this_thread::sleep_for(std::chrono::microseconds(200));
+  }
+  ASSERT_EQ(cc::metalPreviewSubmissionsForTest(*compositor), 1u);
+  ASSERT_EQ(cc::metalPreviewPublicationsForTest(*compositor), 0u);
+
+  for (int tick = 2; tick <= 6; ++tick) {
+    const int width = tick < 5 ? 64 : 128;
+    const auto newer = splitI420("s", width, 36, 176, 176, tick);
+    const auto live = compositor->render(plan, {newer}).sharedTexture;
+    ASSERT_NE(live.iosurfaceId, 0u);
+    EXPECT_NE(surfaceRgb(live.iosurfaceId, 0.5f, 0.5f), firstPixels);
+  }
+  releasePreview();
+  releasePreview = {};
+  const auto preview = corevideo::testing::waitForMetalMonitorPublication(*compositor, cc::MonitorPass::Preview, 1);
+  ASSERT_NE(preview.iosurfaceId, 0u);
+  EXPECT_EQ(surfaceRgb(preview.iosurfaceId, 0.5f, 0.5f), firstPixels);
+  const auto stats = compositor->sourceTexStats();
+  EXPECT_EQ(stats.uploadsByPass[0], 6u);
+  EXPECT_EQ(stats.uploadsByPass[1], 0u);
+  EXPECT_EQ(stats.uploadsByPass[2], 0u);
+  EXPECT_EQ(stats.uploadsByPass[3], 0u);
+
+  // A restarted source may reuse the frame number with different backing.
+  const auto restarted = splitI420("s", 128, 36, 64, 64, 6);
+  compositor->renderPreview(plan, {restarted});
+  const auto replacement = corevideo::testing::waitForMetalMonitorPublication(*compositor, cc::MonitorPass::Preview, 2);
+  ASSERT_NE(replacement.iosurfaceId, 0u);
+  EXPECT_EQ(surfaceRgb(replacement.iosurfaceId, 0.5f, 0.5f), firstPixels);
+  EXPECT_EQ(compositor->sourceTexStats().uploadsByPass[2], 1u);
+}
+
 // Content changes every tick; each check reads back the pass that just
 // completed. A stale slot shows the previous tick's colour, a torn upload a
 // half from another tick. Program light ticks (no GPU wait) run between the

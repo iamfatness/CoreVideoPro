@@ -8,10 +8,9 @@
 // command buffer that sampled it has finished on the GPU. A reader is recorded
 // at BIND time (while its command buffer is still being encoded, so an
 // uncommitted buffer counts as pending), and is dropped only once `isDone`
-// says the GPU completed it. Nothing else releases a slot. When every slot is
-// pending and the ring is at its cap, the caller must WAIT for the oldest
-// slot's readers; it never writes over a pending slot and never allocates past
-// the cap.
+// says the GPU completed it. A caller can also reserve slots for external
+// readers. The oldest eligible slot is the wait target at the cap. Reserved
+// slots are never offered as write or wait targets.
 //
 // Allocation-free: readers live in a fixed array per slot, and slots in a fixed
 // array per ring. Growth (a new slot) is the caller's one-time allocation,
@@ -70,6 +69,7 @@ enum class UploadSlotAction {
   Write,  // `slot` is idle: write into it now
   Grow,   // every slot is pending and the ring is under its cap: create slot `slot`, then write
   Wait,   // every slot is pending at the cap: wait for `slot`'s readers, then write into it
+  Unavailable,  // all slots are reserved by their owners
 };
 
 struct UploadSlotChoice {
@@ -81,20 +81,22 @@ struct UploadSlotChoice {
 // idle (in place, so a ring the GPU drains every tick never grows past one
 // slot), then any idle slot, then growth, then a wait on the slot written
 // longest ago. Never returns Write for a slot with a pending reader.
-template <typename Fence, std::size_t N, typename IsDone>
+template <typename Fence, std::size_t N, typename IsDone, typename CanReuse = decltype([](int) { return true; })>
 UploadSlotChoice chooseUploadSlot(std::array<Fence, N>& fences, int slotCount, int current, int maxSlots,
-                                  IsDone&& isDone) {
+                                  IsDone&& isDone, CanReuse canReuse = {}) {
   if (slotCount <= 0) return {UploadSlotAction::Grow, 0};
-  if (current >= 0 && current < slotCount && fences[static_cast<std::size_t>(current)].idle(isDone))
+  if (current >= 0 && current < slotCount && canReuse(current) && fences[static_cast<std::size_t>(current)].idle(isDone))
     return {UploadSlotAction::Write, current};
   for (int i = 0; i < slotCount; ++i)
-    if (i != current && fences[static_cast<std::size_t>(i)].idle(isDone)) return {UploadSlotAction::Write, i};
+    if (i != current && canReuse(i) && fences[static_cast<std::size_t>(i)].idle(isDone)) return {UploadSlotAction::Write, i};
   const int cap = maxSlots < static_cast<int>(N) ? maxSlots : static_cast<int>(N);
   if (slotCount < cap) return {UploadSlotAction::Grow, slotCount};
-  int oldest = 0;
-  for (int i = 1; i < slotCount; ++i)
-    if (fences[static_cast<std::size_t>(i)].writeSeq < fences[static_cast<std::size_t>(oldest)].writeSeq) oldest = i;
-  return {UploadSlotAction::Wait, oldest};
+  int oldest = -1;
+  for (int i = 0; i < slotCount; ++i)
+    if (canReuse(i) && (oldest < 0 ||
+        fences[static_cast<std::size_t>(i)].writeSeq < fences[static_cast<std::size_t>(oldest)].writeSeq)) oldest = i;
+  return oldest >= 0 ? UploadSlotChoice{UploadSlotAction::Wait, oldest}
+                     : UploadSlotChoice{UploadSlotAction::Unavailable, -1};
 }
 
 }  // namespace corevideo::compositor
