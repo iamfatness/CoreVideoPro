@@ -146,9 +146,11 @@ Settled after the builder check:
 - **Question change** means the hands data is live and either the id changes to a different non-null id,
   or it stays null for at least 5 s. A brief null between questions, or a disconnect, never clears the
   wall.
-- **Exclusions:** pinning or adding bypasses only the Zoom-host exclusion. Self (CVP's own Zoom user) and
-  the reserved speaker spot stay excluded; the panel shows "on the speaker spot". The scene's own exclusions
-  still apply, and the panel shows the reason.
+- **Exclusions:** pinning or adding bypasses the Zoom-host exclusion and the Show Inputs "Exclude from speaker
+  director" mark, which is how the owner marks the host (#1387; controller ruling 6, final review 2026-12-10).
+  Only self (CVP's own Zoom user) and the scene's own exclusions still apply to pinned and added people. A seen
+  (unpinned) Mukana person excluded from the speaker director stays off the wall, and the panel shows "Excluded
+  from the speaker director". The scene's own exclusions show "Excluded in this scene".
 - **Removing or editing while the wall is on Program** waits for the next Take, consistent with the freeze.
   The panel says "applies after the cut".
 - **Identity across a Zoom rejoin:**

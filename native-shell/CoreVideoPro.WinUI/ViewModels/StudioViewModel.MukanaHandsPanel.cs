@@ -141,11 +141,24 @@ public sealed partial class StudioViewModel : IMukanaHandsEditHost, IMukanaHands
     public bool RemoveHandsPerson(string key) => HandsEdit(e => e.Remove(key));
 
     /// <summary>A fresh per-person view of a hands-wall scene (empty for an unknown or non-hands scene).</summary>
-    public IReadOnlyList<MukanaWallPerson> HandsWallPeople(string sceneId)
+    public IReadOnlyList<MukanaWallPerson> HandsWallPeople(string sceneId) => HandsWallQuery(sceneId).People;
+
+    /// <summary>Program-held members of the scene that the current build no longer considers.</summary>
+    public IReadOnlyList<(string SourceId, string Name)> HandsWallHeld(string sceneId)
+    {
+        var (people, members) = HandsWallQuery(sceneId);
+        return MukanaWallHeld.Find(people, members, CandidateNames(MukanaHandCandidates().Candidates));
+    }
+
+    /// <summary>A read-only build for a query. Only a scene on Preview or Program writes membership log lines (its builds are
+    /// real wall changes); any other scene is a what-if and logs nothing.</summary>
+    private (IReadOnlyList<MukanaWallPerson> People, IReadOnlyList<string> Members) HandsWallQuery(string sceneId)
     {
         var scene = HandsScene(sceneId);
-        if (scene is null || MukanaHandMembersFor(scene) is null) return [];
-        return _handsWall.People(sceneId);
+        if (scene is null) return ([], []);
+        var live = sceneId == PreviewSceneId || sceneId == ActiveSceneId;
+        var members = MukanaHandMembersFor(scene, log: live);
+        return members is null ? ([], []) : (_handsWall.People(sceneId), members);
     }
 
     private bool HandsEdit(Func<MukanaHandsEditor, bool> edit)

@@ -41,6 +41,7 @@ public sealed class MukanaHandRowViewModel
     public bool CanLink => _match.Hand.Pin is not null;
     public string LinkButtonText => CanUnlink ? "Unlink" : "Link to…";
     public string AutomationName => $"{Name} {NumberText} {StatusText}, {BadgeText}";
+    public string LinkAutomationName => $"{LinkButtonText} {Name} {NumberText}".Trim();
 }
 
 /// <summary>The Hands panel header, by precedence. Pure so the order is testable.</summary>

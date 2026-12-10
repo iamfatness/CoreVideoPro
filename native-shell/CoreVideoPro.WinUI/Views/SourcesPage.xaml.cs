@@ -103,12 +103,14 @@ public sealed partial class SourcesPage : UserControl, INotifyPropertyChanged, I
         viewModel.PreviewCanvasLayers.CollectionChanged -= OnPreviewCanvasLayersChanged;
     }
 
+    // Every hands-panel row button carries its row in Tag="{x:Bind}": DataContext is not set inside an x:Bind ItemsRepeater
+    // template (app check D1, 2026-12-10: the buttons silently did nothing). Never read DataContext in these handlers.
     /// <summary>Link to… opens a flyout built here (no bound Selector); Unlink acts at once. Any failure stays inline in the panel.</summary>
     private void OnMukanaHandLinkClicked(object sender, RoutedEventArgs e)
     {
         try
         {
-            if (sender is not FrameworkElement { DataContext: ViewModels.MukanaHandRowViewModel row } button || ViewModel is not { } viewModel || row.Pin is not { } pin) return;
+            if (sender is not FrameworkElement { Tag: ViewModels.MukanaHandRowViewModel row } button || ViewModel is not { } viewModel || row.Pin is not { } pin) return;
             if (row.CanUnlink) { viewModel.UnlinkMukanaPanelist(pin); return; }
             var flyout = new MenuFlyout();
             string? group = null;
@@ -190,7 +192,7 @@ public sealed partial class SourcesPage : UserControl, INotifyPropertyChanged, I
     {
         try
         {
-            if (sender is not FrameworkElement { DataContext: MukanaPinnedRowViewModel row } || ViewModel is not { } viewModel) return;
+            if (sender is not FrameworkElement { Tag: MukanaPinnedRowViewModel row } || ViewModel is not { } viewModel) return;
             var sceneId = viewModel.PreviewScene.Id;
             var pinned = viewModel.PreviewScene.DynamicGallery?.PinnedPeople;
             var at = pinned?.FindIndex(p => string.Equals(p.DisplayName, row.DisplayName, StringComparison.Ordinal)) ?? -1;
@@ -204,7 +206,7 @@ public sealed partial class SourcesPage : UserControl, INotifyPropertyChanged, I
     {
         try
         {
-            if (sender is not FrameworkElement { DataContext: MukanaPinnedRowViewModel row } || ViewModel is not { } viewModel) return;
+            if (sender is not FrameworkElement { Tag: MukanaPinnedRowViewModel row } || ViewModel is not { } viewModel) return;
             viewModel.UnpinHandsPerson(viewModel.PreviewScene.Id, row.DisplayName);
         }
         catch (Exception ex) { LaunchLog.WriteException("mukana-hands: unpin click failed", ex); }
@@ -215,7 +217,7 @@ public sealed partial class SourcesPage : UserControl, INotifyPropertyChanged, I
     {
         try
         {
-            if (sender is not FrameworkElement { DataContext: MukanaWallPersonViewModel row } || ViewModel is not { } viewModel) return;
+            if (sender is not FrameworkElement { Tag: MukanaWallPersonViewModel row } || ViewModel is not { } viewModel) return;
             if (row.CanUnpin) viewModel.UnpinHandsPerson(viewModel.PreviewScene.Id, row.Name);
             else if (row.CanRemove) viewModel.RemoveHandsPerson(row.Key);
         }

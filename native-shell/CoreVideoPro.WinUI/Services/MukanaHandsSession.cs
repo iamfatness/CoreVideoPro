@@ -64,6 +64,8 @@ public sealed class MukanaHandsSession
             else if (QuestionId == null) { QuestionId = hands.QuestionId; changed = true; }
         }
 
+        // No live question: nothing to answer, so hands are not collected (they would join a question that does not exist).
+        if (hands.QuestionId == null) { if (changed) Changed?.Invoke(); return; }
         foreach (var hand in hands.Panelists)
         {
             var key = KeyFor(hand);
@@ -86,9 +88,12 @@ public sealed class MukanaHandsSession
 
     public bool Remove(string key)
     {
-        if (_added.Remove(key)) { _addedNames.Remove(key); Changed?.Invoke(); return true; }
-        if (_seenKeys.Contains(key) && _removed.Add(key)) { Changed?.Invoke(); return true; }
-        return false;
+        // One press takes the person off: a key that is both added and seen (same normalised name) leaves both lists.
+        var changed = false;
+        if (_added.Remove(key)) { _addedNames.Remove(key); changed = true; }
+        if (_seenKeys.Contains(key) && _removed.Add(key)) changed = true;
+        if (changed) Changed?.Invoke();
+        return changed;
     }
 
     public void Reset()

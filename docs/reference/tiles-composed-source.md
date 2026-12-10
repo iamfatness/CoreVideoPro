@@ -491,22 +491,37 @@ Spec: `docs/superpowers/specs/2026-12-10-hands-wall-pinned-and-sticky-design.md`
   only after 5 s of staying null (a brief null between questions, or a disconnect, never clears the wall). Reconnecting to the same
   server and meeting keeps everything; a new server or a new Zoom meeting id forgets Seen and Added.
 - **Pinned: saved per scene.** `DynamicGallerySettings.PinnedPeople` (ordered `{label, displayName}`, max 16), saved with the show,
-  matched each meeting by normalised display name. Pinned and added people bypass only the Zoom-host exclusion; self and the reserved
-  speaker spot stay excluded.
+  matched each meeting by normalised display name. Pinned and added people bypass the Zoom-host exclusion and the Show Inputs
+  "Exclude from speaker director" mark (how the owner marks the host, #1387); only self and the scene's own exclusions still apply to
+  them. A seen Mukana person under either exclusion stays off ("Excluded from the speaker director" / "Excluded in this scene"). The
+  raised-hands table keeps today's view (host and speaker-director-excluded hands read as Excluded).
 - **Added: per show.** Kept until removed or the meeting/server changes (not saved to the show file).
 - **Program is frozen at Take.** Pin, add, remove and move edits made while the wall is on Program say "Applies after the cut."; the
   Preview wall changes at once, Program takes it at the next Take (`TilesHandsFreeze`). A hand Mukana deletes while on Program keeps
   its tile.
 - **Reasons** (the panel's "On the wall" rows and `tiles.hands.state`): Pinned (label), Added, Hand: queued / active / answered /
-  raised, Answered earlier this question, Not in meeting, Ambiguous name, No video, On the speaker spot, Excluded in this scene,
+  raised, Answered earlier this question, Not in meeting, Ambiguous name, No video, Excluded from the speaker director, Excluded in this scene,
   Removed for this question, Over the tile limit, Held until the cut.
 - **Control API** (unauthenticated local API, positional args as the registry lists them; a successful edit replies `{"message": ...}`,
   a refusal replies the sentence). Errors: unknown scene, a scene that is not a hands wall, a missing argument.
   - `tiles.hands.pin {sceneId, label, displayName}`: the same person again relabels; label may be blank.
   - `tiles.hands.unpin {sceneId, displayName}`
-  - `tiles.hands.move {sceneId, displayName, index}`: index from 0, clamped; reorders the pinned list.
+  - `tiles.hands.move {sceneId, displayName, index}`: index from 0, clamped; reorders the pinned list. A move onto the person's own
+    place changes nothing and replies "Already at position N."
   - `tiles.hands.add {displayName}`
-  - `tiles.hands.remove {key}`: removes an added person, or a Mukana person for the current question only.
-  - `tiles.hands.state {sceneId}`: `[{key, name, label, reason, sourceId, seated}]` for everyone the wall considered.
+  - `tiles.hands.remove {key}`: removes an added person, or a Mukana person for the current question only. A key that is both
+    (same normalised name) takes the person off both lists in one press.
+  - `tiles.hands.state {sceneId}`: `[{key, name, label, reason, sourceId, seated}]` for everyone the wall considered, with the
+    panel's words (a pinned reason carries the label: "Pinned (Host)"), plus Program-held members the current build no longer
+    considers as `{key: "", reason: "Held until the cut", seated: true}`. Read-only: on a scene that is neither on Preview nor on
+    Program it writes no `mukana-hands:` membership log lines.
 - **Built-in scenes.** Only `custom-*` scenes persist. Pinning, unpinning or moving on a built-in (catalog) scene works, but the
   message adds "Built-in scene: pins last until restart. Save a copy of the scene to keep them."
+- **No live question, no collecting.** While Mukana's question id is null, hands are not added to Seen (the 5 s null rule still
+  clears the previous question).
+- **The panel's row buttons** (Up, Down, Unpin, the "On the wall" Remove/Unpin, the hands-table Link) carry their row in
+  `Tag="{x:Bind}"`: an x:Bind ItemsRepeater template does not set DataContext, and handlers that read it silently did nothing (app
+  check D1, 2026-12-10). The list AutomationIds (`MukanaPinnedList`, `MukanaWallList`, `MukanaHandsList`) sit on the ScrollViewer
+  that hosts each ItemsRepeater (the repeater has no automation peer); rows carry `MukanaPinnedRow` / `MukanaWallRow` /
+  `MukanaHandRow` and a name. The hands panel sits outside the Members tab's layer lock (`Workspace.CanEditSelected`): pin, add
+  and remove are operator actions, so they work on a locked layer. Pinned by `MukanaHandsPanelTests`.

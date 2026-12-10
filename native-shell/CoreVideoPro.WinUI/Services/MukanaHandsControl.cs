@@ -14,6 +14,8 @@ public interface IMukanaHandsControlHost
     bool RemoveHandsPerson(string key);
     bool MoveHandsPin(string sceneId, string displayName, int newIndex);
     IReadOnlyList<MukanaWallPerson> HandsWallPeople(string sceneId);
+    /// <summary>Program-held members the current build no longer considers (listed as "Held until the cut").</summary>
+    IReadOnlyList<(string SourceId, string Name)> HandsWallHeld(string sceneId);
     /// <summary>The one-line outcome of the last edit (the panel's message, including the built-in scene note).</summary>
     string HandsMessage { get; }
 }
@@ -59,17 +61,21 @@ public static class MukanaHandsControl
             case "tiles.hands.state":
             {
                 if (SceneRefusal(host, Str(args, 0)) is { } refusal) return refusal;
-                var rows = host.HandsWallPeople(Str(args, 0)).Select(p => new
-                {
-                    key = p.Key, name = p.Name, label = p.Label, reason = MukanaWallReasonText.For(p.Reason, null),
-                    sourceId = p.SourceId, seated = p.Seated,
-                });
-                return ControlInvokeResult.WithData(JsonSerializer.Serialize(rows));
+                // Same words as the panel: the reason carries the label ("Pinned (Host)"), and Program-held members with no row
+                // are listed as "Held until the cut" (key empty, seated true).
+                var rows = host.HandsWallPeople(Str(args, 0)).Select(p => new StateRow(
+                    p.Key, p.Name, p.Label, MukanaWallReasonText.For(p.Reason, p.Label), p.SourceId, p.Seated)).ToList();
+                rows.AddRange(host.HandsWallHeld(Str(args, 0)).Select(h => new StateRow(
+                    "", h.Name, null, MukanaWallReasonText.HeldUntilCut, h.SourceId, true)));
+                return ControlInvokeResult.WithData(JsonSerializer.Serialize(rows, StateJson));
             }
             default:
                 return ControlInvokeResult.Fail("Unknown hands command.");
         }
     }
+
+    private sealed record StateRow(string Key, string Name, string? Label, string Reason, string? SourceId, bool Seated);
+    private static readonly JsonSerializerOptions StateJson = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
 
     private static ControlInvokeResult? SceneRefusal(IMukanaHandsControlHost host, string sceneId)
     {

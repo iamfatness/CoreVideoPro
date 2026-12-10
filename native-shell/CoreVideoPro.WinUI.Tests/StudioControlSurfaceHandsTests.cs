@@ -24,6 +24,8 @@ public sealed class StudioControlSurfaceHandsTests
         public bool MoveHandsPin(string s, string n, int i) { Calls.Add($"move {s}|{n}|{i}"); return Result; }
         public IReadOnlyList<MukanaWallPerson> HandsWallPeople(string sceneId) =>
             [new("name:ann", "Ann", "Host", MukanaWallReason.Pinned, "zoom:1", true), new("pin:2", "Bob", null, MukanaWallReason.NoVideo, null, false)];
+        public List<(string SourceId, string Name)> Held { get; } = [];
+        public IReadOnlyList<(string SourceId, string Name)> HandsWallHeld(string sceneId) => Held;
     }
 
     private static ControlInvokeResult Run(FakeHost h, string id, params object?[] args) => MukanaHandsControl.Invoke(h, id, args);
@@ -122,7 +124,7 @@ public sealed class StudioControlSurfaceHandsTests
         Assert.Equal("name:ann", first.GetProperty("key").GetString());
         Assert.Equal("Ann", first.GetProperty("name").GetString());
         Assert.Equal("Host", first.GetProperty("label").GetString());
-        Assert.Equal("Pinned", first.GetProperty("reason").GetString());
+        Assert.Equal("Pinned (Host)", first.GetProperty("reason").GetString());   // same words as the panel (D2)
         Assert.Equal("zoom:1", first.GetProperty("sourceId").GetString());
         Assert.True(first.GetProperty("seated").GetBoolean());
         Assert.Equal(JsonValueKind.Null, list[1].GetProperty("label").ValueKind);
@@ -139,5 +141,20 @@ public sealed class StudioControlSurfaceHandsTests
             Assert.Contains(id, StudioControlSurface.SupportedActionIds);
         }
         Assert.Equal(6, MukanaHandsControl.ActionIds.Count);
+    }
+
+    [Fact]
+    public void StateListsProgramHeldPeopleAsHeldUntilTheCut()
+    {
+        var h = new FakeHost();
+        h.Held.Add(("zoom:9", "Old Answerer"));
+        var list = JsonDocument.Parse(Run(h, "tiles.hands.state", "wall").Data!).RootElement;
+        Assert.Equal(3, list.GetArrayLength());
+        var held = list[2];
+        Assert.Equal("", held.GetProperty("key").GetString());
+        Assert.Equal("Old Answerer", held.GetProperty("name").GetString());
+        Assert.Equal("Held until the cut", held.GetProperty("reason").GetString());
+        Assert.Equal("zoom:9", held.GetProperty("sourceId").GetString());
+        Assert.True(held.GetProperty("seated").GetBoolean());
     }
 }

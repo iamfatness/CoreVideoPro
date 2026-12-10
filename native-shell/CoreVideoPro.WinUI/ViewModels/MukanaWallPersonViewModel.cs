@@ -73,14 +73,8 @@ public static class MukanaWallPanelRows
         Func<string, string?> nameFor, IReadOnlySet<string>? pinnedKeys = null)
     {
         var rows = new List<MukanaWallPersonViewModel>(people.Count + 2);
-        var listed = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var p in people)
-        {
-            rows.Add(new MukanaWallPersonViewModel(p, pinnedKeys?.Contains(p.Key) == true));
-            if (p.SourceId is { } id) listed.Add(id);
-        }
-        foreach (var id in members)
-            if (listed.Add(id)) rows.Add(MukanaWallPersonViewModel.Held(id, nameFor(id) ?? id));
+        foreach (var p in people) rows.Add(new MukanaWallPersonViewModel(p, pinnedKeys?.Contains(p.Key) == true));
+        foreach (var (id, name) in MukanaWallHeld.Find(people, members, nameFor)) rows.Add(MukanaWallPersonViewModel.Held(id, name));
         return rows;
     }
 }

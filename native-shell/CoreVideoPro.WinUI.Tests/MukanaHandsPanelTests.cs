@@ -169,7 +169,7 @@ public sealed class MukanaHandsPanelTests
     [InlineData(MukanaWallReason.NotInMeeting, null, "Not in meeting")]
     [InlineData(MukanaWallReason.Ambiguous, null, "Ambiguous name")]
     [InlineData(MukanaWallReason.NoVideo, null, "No video")]
-    [InlineData(MukanaWallReason.OnSpeakerSpot, null, "On the speaker spot")]
+    [InlineData(MukanaWallReason.SpeakerDirectorExcluded, null, "Excluded from the speaker director")]
     [InlineData(MukanaWallReason.Excluded, null, "Excluded in this scene")]
     [InlineData(MukanaWallReason.RemovedThisQuestion, null, "Removed for this question")]
     [InlineData(MukanaWallReason.OverTileLimit, null, "Over the tile limit")]
@@ -294,5 +294,88 @@ public sealed class MukanaHandsPanelTests
             if (File.Exists(candidate)) return candidate;
         }
         throw new FileNotFoundException($"Could not locate {relativePath} above {AppContext.BaseDirectory}.");
+    }
+
+    // ---- final fix wave: the panel's XAML (the view cannot be instantiated in a test, so pin the markup) ----
+
+    private static System.Xml.Linq.XDocument SourcesXaml() =>
+        System.Xml.Linq.XDocument.Load(FindRepoFile(Path.Combine("native-shell", "CoreVideoPro.WinUI", "Views", "SourcesPage.xaml")));
+
+    private static string? Attr(System.Xml.Linq.XElement e, string local) =>
+        e.Attributes().FirstOrDefault(a => a.Name.LocalName == local)?.Value;
+
+    private static System.Xml.Linq.XElement HandsPanel(System.Xml.Linq.XDocument doc) =>
+        doc.Descendants().Single(e => Attr(e, "AutomationProperties.AutomationId") == "MukanaHandsPanel");
+
+    [Fact]
+    public void HandsRowButtonsCarryTheirRowInTagNotDataContext()
+    {
+        // App check D1: inside an x:Bind ItemsRepeater template DataContext is not set, so the row buttons did nothing.
+        var buttons = HandsPanel(SourcesXaml()).Descendants().Where(e => e.Name.LocalName == "Button" && Attr(e, "Click") is { } c
+            && c.StartsWith("OnMukana", StringComparison.Ordinal) && e.Ancestors().Any(a => a.Name.LocalName == "DataTemplate")).ToList();
+        Assert.Equal(5, buttons.Count);   // Up, Down, Unpin, wall row action, hands-table Link
+        Assert.All(buttons, b => Assert.Equal("{x:Bind}", Attr(b, "Tag")));
+
+        var code = File.ReadAllText(FindRepoFile(Path.Combine("native-shell", "CoreVideoPro.WinUI", "Views", "SourcesPage.xaml.cs")));
+        foreach (var handler in buttons.Select(b => Attr(b, "Click")!).Distinct())
+        {
+            var start = code.IndexOf("private void " + handler + "(", StringComparison.Ordinal);
+            Assert.True(start >= 0, handler);
+            var next = code.IndexOf("private void ", start + 1, StringComparison.Ordinal);
+            var body = code[start..(next < 0 ? code.Length : next)];
+            Assert.DoesNotContain("DataContext", body);
+        }
+        foreach (var row in new[] { "MukanaHandRowViewModel row", "MukanaPinnedRowViewModel row", "MukanaWallPersonViewModel row" })
+            Assert.DoesNotContain("DataContext: " + row, code);
+        Assert.DoesNotContain("DataContext: ViewModels.MukanaHandRowViewModel", code);
+    }
+
+    [Fact]
+    public void HandsListsAreDiscoverableInTheAutomationTree()
+    {
+        // ItemsRepeater has no automation peer: the list ids live on the ScrollViewer that hosts it, and each row has an id and name.
+        var panel = HandsPanel(SourcesXaml());
+        foreach (var id in new[] { "MukanaPinnedList", "MukanaWallList", "MukanaHandsList" })
+        {
+            var host = panel.Descendants().Single(e => Attr(e, "AutomationProperties.AutomationId") == id);
+            Assert.Equal("ScrollViewer", host.Name.LocalName);
+            Assert.False(string.IsNullOrEmpty(Attr(host, "AutomationProperties.Name")));
+            Assert.Contains(host.Elements(), e => e.Name.LocalName == "ItemsRepeater");
+        }
+        Assert.DoesNotContain(panel.Descendants(), e => e.Name.LocalName == "ItemsRepeater" && Attr(e, "AutomationProperties.AutomationId") is not null);
+        foreach (var id in new[] { "MukanaPinnedRow", "MukanaWallRow", "MukanaHandRow" })
+            Assert.Equal("{x:Bind AutomationName}", Attr(panel.Descendants().Single(e => Attr(e, "AutomationProperties.AutomationId") == id), "AutomationProperties.Name"));
+    }
+
+    [Fact]
+    public void HandsPanelIsNotUnderTheLayerLock()
+    {
+        // Pin, add and remove are operator actions, not layout edits: a locked layer must not disable them (final review I2).
+        var panel = HandsPanel(SourcesXaml());
+        Assert.DoesNotContain(panel.AncestorsAndSelf(), e => Attr(e, "IsEnabled") is { } v && v.Contains("CanEditSelected", StringComparison.Ordinal));
+        Assert.DoesNotContain(panel.Descendants(), e => Attr(e, "IsEnabled") is { } v && v.Contains("CanEditSelected", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void AStateQueryOnASceneOffAirWritesNoMembershipLog()
+    {
+        var panel = File.ReadAllText(FindRepoFile(Path.Combine(ViewModels, "StudioViewModel.MukanaHandsPanel.cs")));
+        var query = Body(panel, "private (IReadOnlyList<MukanaWallPerson> People, IReadOnlyList<string> Members) HandsWallQuery(", "    }");
+        Assert.Contains("var live = sceneId == PreviewSceneId || sceneId == ActiveSceneId;", query);
+        Assert.Contains("MukanaHandMembersFor(scene, log: live)", query);
+        var hands = File.ReadAllText(FindRepoFile(Path.Combine(ViewModels, "StudioViewModel.MukanaHands.cs")));
+        var members = Body(hands, "private IReadOnlyList<string>? MukanaHandMembersFor(Scene scene, bool log = true)", "_handsLog.Observe(");
+        Assert.Contains("if (!log) return members;", members);
+    }
+
+    [Fact]
+    public void TheHandsTableStillTreatsSpeakerDirectorExcludedAsExcluded()
+    {
+        // Only the wall's pinned and added people bypass the exclusion; the raised-hands table keeps today's view.
+        var hands = File.ReadAllText(FindRepoFile(Path.Combine(ViewModels, "StudioViewModel.MukanaHands.cs")));
+        var rows = Body(hands, "internal IReadOnlyList<MukanaHandMatch> MukanaHandRows", "MukanaHandsMatcher.Match(");
+        Assert.Contains("excluded.UnionWith(hostIds);", rows);
+        Assert.Contains("excluded.UnionWith(reserved);", rows);
+        Assert.Contains("if (participant.IsMe) excluded.Add(id);", hands);
     }
 }

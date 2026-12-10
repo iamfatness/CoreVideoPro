@@ -76,13 +76,11 @@ public sealed class MukanaHandsEditor(IMukanaHandsEditHost host)
         if (from < 0) return Fail($"{(displayName ?? "").Trim()} is not pinned.");
         var to = Math.Clamp(newIndex, 0, pinned.Count - 1);
         var person = pinned[from];
-        if (to != from)
-        {
-            pinned.RemoveAt(from);
-            pinned.Insert(to, person);
-            host.PersistPinned(sceneId, pinned);
-            host.ResyncHands();
-        }
+        if (to == from) { Message = $"Already at position {to + 1}."; return true; }
+        pinned.RemoveAt(from);
+        pinned.Insert(to, person);
+        host.PersistPinned(sceneId, pinned);
+        host.ResyncHands();
         return Done($"Moved {person.DisplayName} to position {to + 1}.", sceneId);
     }
 

@@ -100,8 +100,9 @@ public sealed partial class StudioViewModel
     private static bool UsesMukanaHands(Scene scene) =>
         scene.DynamicGallery is { } wall && TilesMembershipPolicy.NormalizeMode(wall.MembershipMode) == "mukana-hands";
 
-    /// <summary>Hands-wall candidates. <c>Excluded</c> is self and the reserved speaker spot (nobody bypasses them);
-    /// <c>HostIds</c> is the Zoom-host exclusion, which pinned and added people bypass; <c>Reserved</c> labels the speaker spot.</summary>
+    /// <summary>Hands-wall candidates. <c>Excluded</c> is self (nobody bypasses it). <c>HostIds</c> (Zoom host) and <c>Reserved</c>
+    /// (Show Inputs marked Exclude from speaker director, the owner's host marking, #1387) keep seen people off the wall; pinned
+    /// and added people bypass both.</summary>
     private (List<MukanaHandCandidate> Candidates, HashSet<string> Excluded, HashSet<string> HostIds, HashSet<string> Reserved) MukanaHandCandidates()
     {
         var candidates = new List<MukanaHandCandidate>();
@@ -114,7 +115,7 @@ public sealed partial class StudioViewModel
             var id = ShowInputRosterService.ZoomSourceId(participant.Id);
             candidates.Add(new MukanaHandCandidate(id, participant.Name, participant.Health != FeedHealth.VideoOff));
             if (participant.Role == ParticipantRole.Host) hostIds.Add(id);
-            if (participant.IsMe || reserved.Contains(participant.Id)) excluded.Add(id);
+            if (participant.IsMe) excluded.Add(id);
             if (reserved.Contains(participant.Id)) reservedIds.Add(id);
         }
         foreach (var local in TilesLocalVideoSources())
@@ -127,7 +128,7 @@ public sealed partial class StudioViewModel
 
     /// <summary>The post-policy wall members for a hands-mode scene (held on Program, see <see cref="MukanaHandsWall"/>);
     /// null for any other scene.</summary>
-    private IReadOnlyList<string>? MukanaHandMembersFor(Scene scene)
+    private IReadOnlyList<string>? MukanaHandMembersFor(Scene scene, bool log = true)
     {
         if (scene.DynamicGallery is not { } settings || !UsesMukanaHands(scene))
         {
@@ -141,6 +142,7 @@ public sealed partial class StudioViewModel
         var input = new MukanaHandsWallInput(source.Endpoint, source.Hands, source.HandsLive, MukanaHandLinks(), candidates, excluded,
             TilesIdentityRoster(), CurrentTilesMeetingId(), settings.PinnedPeople, session, hostIds, reserved);
         var members = _handsWall.Members(scene.Id, settings, scene.Id == ActiveSceneId, input);
+        if (!log) return members;
         try
         {
             var names = CandidateNames(candidates);
@@ -164,9 +166,10 @@ public sealed partial class StudioViewModel
         get
         {
             if (_mukanaQuestions?.Hands is not { } hands) return [];
-            var (candidates, excluded, hostIds, _) = MukanaHandCandidates();
-            // The hands table keeps today's view: a host's hand reads as excluded.
+            var (candidates, excluded, hostIds, reserved) = MukanaHandCandidates();
+            // The hands table keeps today's view: a host's (or speaker-director-excluded) hand reads as excluded.
             excluded.UnionWith(hostIds);
+            excluded.UnionWith(reserved);
             return MukanaHandsMatcher.Match(hands.Panelists, MukanaHandLinks(), candidates, excluded);
         }
     }

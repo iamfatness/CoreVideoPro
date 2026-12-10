@@ -7,7 +7,7 @@ namespace CoreVideoPro.WinUI.Services;
 public enum MukanaWallReason
 {
     Pinned, Added, HandQueued, HandActive, HandCalled, HandRaised, AnsweredEarlier,
-    NotInMeeting, Ambiguous, NoVideo, OnSpeakerSpot, Excluded, RemovedThisQuestion, OverTileLimit
+    NotInMeeting, Ambiguous, NoVideo, SpeakerDirectorExcluded, Excluded, RemovedThisQuestion, OverTileLimit
 }
 
 /// <summary>
@@ -51,8 +51,10 @@ public static class MukanaHandsMembership
     /// <item><paramref name="resolved"/> (seen key to source id, owned by the caller) makes a seen person's tile sticky: while
     /// that source is still a candidate the person keeps it, so a later arrival ("Table 7" for PIN 7) cannot swap the tile
     /// mid-question. Only an explicit panelist link to another present input overrides it. It is updated in place.</item>
-    /// <item><paramref name="excluded"/> (self, reserved speaker spot) applies to everyone; ids also in
-    /// <paramref name="reservedIds"/> report OnSpeakerSpot, the rest Excluded.</item>
+    /// <item><paramref name="excluded"/> (self, CoreVideo's own Zoom user) applies to everyone and reports Excluded.</item>
+    /// <item><paramref name="reservedIds"/> are Show Inputs marked "Exclude from speaker director", which is how the owner marks
+    /// the host (#1387). Like <paramref name="hostIds"/>, pinned and added people bypass it (controller ruling 6); a seen person
+    /// in it reports SpeakerDirectorExcluded.</item>
     /// </list>
     /// <paramref name="currentHands"/> only supplies a seen person's current status for the reason; null or no hand means
     /// AnsweredEarlier. An Unknown status reports HandRaised.
@@ -82,8 +84,8 @@ public static class MukanaHandsMembership
             if (!keys.Add(key)) return;
             if (hit is null) { people.Add(new MukanaWallPerson(key, name, label, reason, null, false)); return; }
             if (!tiles.Add(hit.SourceId)) return;
-            var why = excluded.Contains(hit.SourceId)
-                ? reservedIds.Contains(hit.SourceId) ? MukanaWallReason.OnSpeakerSpot : MukanaWallReason.Excluded
+            var why = excluded.Contains(hit.SourceId) ? MukanaWallReason.Excluded
+                : !hostAllowed && reservedIds.Contains(hit.SourceId) ? MukanaWallReason.SpeakerDirectorExcluded
                 : !hostAllowed && hostIds.Contains(hit.SourceId) ? MukanaWallReason.Excluded
                 : !hit.HasVideo ? MukanaWallReason.NoVideo
                 : reason;

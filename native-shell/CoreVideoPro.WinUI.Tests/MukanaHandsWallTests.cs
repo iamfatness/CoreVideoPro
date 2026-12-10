@@ -306,21 +306,28 @@ public sealed class MukanaHandsWallTests
     }
 
     [Fact]
-    public void PinnedSelfOrSpeakerSpotStaysExcluded()
+    public void PinnedSelfStaysExcluded_SpeakerDirectorExclusionIsBypassed()
     {
+        // Controller ruling 6 (final review I1): "Exclude from speaker director" is how the owner marks the host (#1387), so
+        // pinned and added people bypass it like the Zoom-host exclusion. Only self and the scene's own exclusions still apply.
         var b = new Board().Cand("zoom:me", "CVP Booth").Cand("zoom:spk", "Speaker Sue").Cand("zoom:g", "Gus One")
+            .Cand("zoom:al", "Al Added").Cand("zoom:x", "Xena Seen")
             .Pin("Host", "CVP Booth").Pin("Reader", "Speaker Sue").Pin("", "Gus One");
-        b.Excluded.UnionWith(["zoom:me", "zoom:spk"]);
-        b.Reserved.Add("zoom:spk");
+        b.Excluded.Add("zoom:me");
+        b.Reserved.UnionWith(["zoom:spk", "zoom:al", "zoom:x"]);
         b.Settings.ExcludedSourceIds = ["zoom-name:Gus One"];
-        b.Session.Add("Speaker Sue");
-        Assert.Empty(b.Build());
+        b.Session.Add("Al Added");
+        b.Raise("q1", ("Xena Seen", 9, Q));
+        Assert.Equal(["zoom:spk", "zoom:al"], b.Build());
         Assert.Equal(MukanaWallReason.Excluded, b.Person("name:cvpbooth").Reason);
-        Assert.Equal(MukanaWallReason.OnSpeakerSpot, b.Person("name:speakersue").Reason);
+        Assert.Equal(MukanaWallReason.Pinned, b.Person("name:speakersue").Reason);
+        Assert.Equal(MukanaWallReason.Added, b.Person("name:aladded").Reason);
         var gus = b.Person("name:gusone");
         Assert.Equal(MukanaWallReason.Excluded, gus.Reason);   // the scene's own exclusion
         Assert.Null(gus.Label);                               // an empty label shows no label
-        Assert.All(b.Wall.People("s"), p => Assert.False(p.Seated));
+        var seen = b.Person("pin:9");
+        Assert.Equal(MukanaWallReason.SpeakerDirectorExcluded, seen.Reason);
+        Assert.False(seen.Seated);
     }
 
     [Fact]

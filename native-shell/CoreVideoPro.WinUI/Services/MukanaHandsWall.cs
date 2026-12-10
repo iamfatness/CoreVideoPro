@@ -4,9 +4,9 @@ using CoreVideoPro.WinUI.Models;
 namespace CoreVideoPro.WinUI.Services;
 
 /// <summary>Everything one hands-wall build reads, captured on the UI thread.
-/// <see cref="Excluded"/> is self, the reserved speaker spot and anything else nobody may bypass; <see cref="HostIds"/> is
-/// the Zoom-host exclusion, which pinned and added people bypass. <see cref="ReservedIds"/> (a subset of Excluded) only
-/// labels a person as on the speaker spot.</summary>
+/// <see cref="Excluded"/> is self (CoreVideo's own Zoom user), which nobody may bypass; <see cref="HostIds"/> is the Zoom-host
+/// exclusion and <see cref="ReservedIds"/> the Show Inputs marked "Exclude from speaker director" (how the owner marks the host,
+/// #1387). Pinned and added people bypass both; seen people do not.</summary>
 public sealed record MukanaHandsWallInput(
     Uri? Endpoint,
     MukanaHands? Hands,

@@ -18,12 +18,27 @@ public static class MukanaWallReasonText
         MukanaWallReason.NotInMeeting => "Not in meeting",
         MukanaWallReason.Ambiguous => "Ambiguous name",
         MukanaWallReason.NoVideo => "No video",
-        MukanaWallReason.OnSpeakerSpot => "On the speaker spot",
+        MukanaWallReason.SpeakerDirectorExcluded => "Excluded from the speaker director",
         MukanaWallReason.Excluded => "Excluded in this scene",
         MukanaWallReason.RemovedThisQuestion => "Removed for this question",
         MukanaWallReason.OverTileLimit => "Over the tile limit",
         _ => reason.ToString(),
     };
+}
+
+/// <summary>Program-held members the current build no longer considers: a member with no row in People. The panel and
+/// tiles.hands.state both list them as "Held until the cut".</summary>
+public static class MukanaWallHeld
+{
+    public static IReadOnlyList<(string SourceId, string Name)> Find(IReadOnlyList<MukanaWallPerson> people, IReadOnlyList<string> members,
+        Func<string, string?> nameFor)
+    {
+        var listed = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var p in people) if (p.SourceId is { } id) listed.Add(id);
+        var held = new List<(string, string)>();
+        foreach (var id in members) if (listed.Add(id)) held.Add((id, nameFor(id) ?? id));
+        return held;
+    }
 }
 
 /// <summary>

@@ -115,4 +115,16 @@ public sealed class MukanaHandsMoveTests
         }
         throw new FileNotFoundException(relative);
     }
+
+    [Fact]
+    public void ANoOpMoveSaysAlreadyAtPosition()
+    {
+        var (host, editor) = Three();
+        var persists = host.Persists;
+        Assert.True(editor.Move("custom-w", "Bob", 1));
+        Assert.Equal("Already at position 2.", editor.Message);
+        Assert.Equal(persists, host.Persists);
+        Assert.True(editor.Move("custom-w", "Ann", -3));   // clamps onto its own place
+        Assert.Equal("Already at position 1.", editor.Message);
+    }
 }

@@ -196,4 +196,28 @@ public sealed class MukanaHandsSessionTests
         Assert.Equal(MukanaWallReason.NotInMeeting, row.Reason);
         Assert.Equal("Al Added", row.Name);
     }
+
+    [Fact]
+    public void RemoveTakesAPersonWhoIsBothAddedAndSeenOffInOnePress()
+    {
+        var s = New();
+        s.Observe(Q("q1", H("Zoe Smith", null)), true);   // seen as name:zoesmith (no PIN)
+        s.Add("Zoe Smith");                                  // added as name:zoesmith
+        var n = 0;
+        s.Changed += () => n++;
+        Assert.True(s.Remove("name:zoesmith"));
+        Assert.Empty(s.Added);
+        Assert.True(s.IsRemoved("name:zoesmith"));
+        Assert.Equal(1, n);
+    }
+
+    [Fact]
+    public void HandsAreNotCollectedWhileTheQuestionIsNull()
+    {
+        var s = New();
+        s.Observe(Q(null, H("A", 1, MukanaHandStatus.Queued)), true);
+        Assert.Empty(s.Seen);
+        s.Observe(Q("q1", H("A", 1, MukanaHandStatus.Queued)), true);
+        Assert.Equal(new[] { "pin:1" }, Keys(s));
+    }
 }
