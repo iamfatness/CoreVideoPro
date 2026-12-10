@@ -401,6 +401,38 @@ public sealed class MukanaHandsWallTests
     }
 
     [Fact]
+    public void UnlinkDropsLinkedStickySeat()
+    {
+        var b = new Board().Cand("zoom:c", "Cara Diaz").Cand("zoom:d", "Dan Ek");
+        b.Links[5] = "zoom:d";
+        b.Raise("q1", ("Cara Diaz", 5, Q));
+        Assert.Equal(["zoom:d"], b.Build());
+
+        // Unlink: Cara resolves to her own tile by name, never Dan's, and stays there after another hands update.
+        b.Links.Clear();
+        Assert.Equal(["zoom:c"], b.Build());
+        b.Raise("q1", ("Cara Diaz", 5, A));
+        Assert.Equal(["zoom:c"], b.Build());
+        Assert.Equal("zoom:c", b.Person("pin:5").SourceId);
+
+        // Linked again, then unlinked while Cara is not in the meeting: not in meeting, never Dan's picture.
+        b.Links[5] = "zoom:d";
+        Assert.Equal(["zoom:d"], b.Build());
+        b.Cands.RemoveAll(c => c.SourceId == "zoom:c");
+        b.Links.Clear();
+        Assert.Empty(b.Build());
+        Assert.Equal(MukanaWallReason.NotInMeeting, b.Person("pin:5").Reason);
+        Assert.Null(b.Person("pin:5").SourceId);
+
+        // A link repointed to another present input moves the seat to it.
+        b.Cand("zoom:c", "Cara Diaz").Cand("zoom:e", "Cam Two");
+        b.Links[5] = "zoom:d";
+        Assert.Equal(["zoom:d"], b.Build());
+        b.Links[5] = "zoom:e";
+        Assert.Equal(["zoom:e"], b.Build());
+    }
+
+    [Fact]
     public void SeenNameMatchingTwoInputsIsAmbiguous()
     {
         var b = new Board().Cand("zoom:p1", "Pat Lee").Cand("zoom:p2", "Pat Lee");
@@ -485,6 +517,7 @@ public sealed class MukanaHandsWallTests
         b.Raise("q2", ("New Guy", 9, Q));                       // the host puts up the next question
         Assert.Equal(["zoom:g", "zoom:z"], b.Build(onProgram: true));
         Assert.Equal(["zoom:n"], b.Build("other"));              // another scene on Preview follows the new question
+        Assert.Equal("pin:7", b.Wall.KeyFor("s", "zoom:g"));      // a held member keeps the key it was seated under
 
         b.Cands.RemoveAll(c => c.SourceId == "zoom:z");          // only a leaver changes Program
         Assert.Equal(["zoom:g"], b.Build(onProgram: true));

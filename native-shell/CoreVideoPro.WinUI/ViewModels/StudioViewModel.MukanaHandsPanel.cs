@@ -144,10 +144,11 @@ public sealed partial class StudioViewModel : IMukanaHandsEditHost, IMukanaHands
     public IReadOnlyList<MukanaWallPerson> HandsWallPeople(string sceneId) => HandsWallQuery(sceneId).People;
 
     /// <summary>Program-held members of the scene that the current build no longer considers.</summary>
-    public IReadOnlyList<(string SourceId, string Name)> HandsWallHeld(string sceneId)
+    public IReadOnlyList<(string SourceId, string Name, string Key)> HandsWallHeld(string sceneId)
     {
         var (people, members) = HandsWallQuery(sceneId);
-        return MukanaWallHeld.Find(people, members, CandidateNames(MukanaHandCandidates().Candidates));
+        return MukanaWallHeld.Find(people, members, CandidateNames(MukanaHandCandidates().Candidates))
+            .Select(h => (h.SourceId, h.Name, _handsWall.KeyFor(sceneId, h.SourceId) ?? "")).ToList();
     }
 
     /// <summary>A read-only build for a query. Only a scene on Preview or Program writes membership log lines (its builds are

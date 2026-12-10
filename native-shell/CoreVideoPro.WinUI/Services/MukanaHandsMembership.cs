@@ -19,6 +19,9 @@ public enum MukanaWallReason
 /// </summary>
 public sealed record MukanaWallPerson(string Key, string Name, string? Label, MukanaWallReason Reason, string? SourceId, bool Seated);
 
+/// <summary>A seen person's sticky tile and whether it was won through a panelist link (then it lasts only while the link does).</summary>
+public readonly record struct MukanaSeenSeat(string SourceId, bool ViaLink);
+
 /// <summary>Pure rules for a hands-driven wall: who it considers, in which order, and why each person is or is not seated.</summary>
 public static class MukanaHandsMembership
 {
@@ -48,9 +51,10 @@ public static class MukanaHandsMembership
     /// <item>Seen people resolve through the matcher with any status (panelist link, then number in name, then name), so a
     /// rejoiner with a new source id resolves again. A Zoom host among them stays excluded. Two inputs with the person's
     /// name and nothing else resolving is Ambiguous.</item>
-    /// <item><paramref name="resolved"/> (seen key to source id, owned by the caller) makes a seen person's tile sticky: while
+    /// <item><paramref name="resolved"/> (seen key to seat, owned by the caller) makes a seen person's tile sticky: while
     /// that source is still a candidate the person keeps it, so a later arrival ("Table 7" for PIN 7) cannot swap the tile
-    /// mid-question. Only an explicit panelist link to another present input overrides it. It is updated in place.</item>
+    /// mid-question. A panelist link to another present input overrides it, and a seat won through a link is dropped when
+    /// that link is removed or repointed (D4). It is updated in place.</item>
     /// <item><paramref name="excluded"/> (self, CoreVideo's own Zoom user) applies to everyone and reports Excluded.</item>
     /// <item><paramref name="reservedIds"/> are Show Inputs marked "Exclude from speaker director", which is how the owner marks
     /// the host (#1387). Like <paramref name="hostIds"/>, pinned and added people bypass it (controller ruling 6); a seen person
@@ -68,7 +72,7 @@ public static class MukanaHandsMembership
         IReadOnlySet<string> excluded,
         IReadOnlySet<string> hostIds,
         IReadOnlySet<string>? reservedIds = null,
-        IDictionary<string, string>? resolved = null)
+        IDictionary<string, MukanaSeenSeat>? resolved = null)
     {
         reservedIds ??= None;
         var people = new List<MukanaWallPerson>();
@@ -127,18 +131,25 @@ public static class MukanaHandsMembership
             var hasHand = status.TryGetValue(seen.Key, out var st);
             MukanaHandCandidate? hit = null;
             var ambiguous = false;
-            if (resolved is not null && resolved.TryGetValue(seen.Key, out var held) && byId.TryGetValue(held, out var heldHit))
+            if (resolved is not null && resolved.TryGetValue(seen.Key, out var seat))
             {
-                var relinked = seen.Pin is int pin && links.TryGetValue(pin, out var linked) && linked != held && byId.ContainsKey(linked);
-                if (!relinked) hit = heldHit;
+                var linkNow = seen.Pin is int pin && links.TryGetValue(pin, out var linked) ? linked : null;
+                // A seat won through a panelist link lasts only while that link still points at it (an Unlink or a relink
+                // re-resolves). A seat won by number or name lasts while its input is present, unless a link now names
+                // another present input.
+                var keep = byId.ContainsKey(seat.SourceId) && (seat.ViaLink
+                    ? string.Equals(linkNow, seat.SourceId, StringComparison.Ordinal)
+                    : linkNow is null || linkNow == seat.SourceId || !byId.ContainsKey(linkNow));
+                if (keep) hit = byId[seat.SourceId];
+                else resolved.Remove(seen.Key);
             }
             if (hit is null)
             {
                 // One hand at a time (exclusions are applied in Record), so the matcher's own dedupe never hides a row.
-                (hit, _, ambiguous) = MukanaHandsMatcher.ResolveOne(new MukanaHand(seen.Name, seen.Pin, "", MukanaHandStatus.Unknown),
+                (hit, var kind, ambiguous) = MukanaHandsMatcher.ResolveOne(new MukanaHand(seen.Name, seen.Pin, "", MukanaHandStatus.Unknown),
                     links, candidates, normalized);
+                if (hit is not null && resolved is not null) resolved[seen.Key] = new MukanaSeenSeat(hit.SourceId, kind == MukanaMatchKind.Linked);
             }
-            if (hit is not null && resolved is not null) resolved[seen.Key] = hit.SourceId;
             var reason = session.IsRemoved(seen.Key) ? MukanaWallReason.RemovedThisQuestion
                 : hit is null ? ambiguous ? MukanaWallReason.Ambiguous : MukanaWallReason.NotInMeeting
                 : !hasHand ? MukanaWallReason.AnsweredEarlier

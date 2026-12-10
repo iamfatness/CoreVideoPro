@@ -43,9 +43,11 @@ public sealed class MukanaHandsWall
 {
     private readonly TilesHandsFreeze _freeze = new();
     private readonly Dictionary<string, IReadOnlyList<MukanaWallPerson>> _people = new(StringComparer.Ordinal);
+    // Per scene: each tile's person key from the build that last considered it, so a Program-held member keeps its key.
+    private readonly Dictionary<string, Dictionary<string, string>> _keys = new(StringComparer.Ordinal);
     private MukanaHands? _lastHands;
-    // Sticky seen resolution (session key to source id), shared by every scene because the session is per show.
-    private readonly Dictionary<string, string> _seenTiles = new(StringComparer.Ordinal);
+    // Sticky seen resolution (session key to seat), shared by every scene because the session is per show.
+    private readonly Dictionary<string, MukanaSeenSeat> _seenTiles = new(StringComparer.Ordinal);
     private string? _seenQuestion;
     private Uri? _endpoint;
 
@@ -56,11 +58,17 @@ public sealed class MukanaHandsWall
     {
         _freeze.Members(sceneId, false, [], []);
         _people.Remove(sceneId);
+        _keys.Remove(sceneId);
         Sent.Forget(sceneId);
     }
 
     /// <summary>The last build's per-person view of the scene's wall, for the panel; empty before the first build.</summary>
     public IReadOnlyList<MukanaWallPerson> People(string sceneId) => _people.GetValueOrDefault(sceneId) ?? [];
+
+    /// <summary>The person key last seen for a tile of the scene (pinned/added "name:...", seen "pin:N"/"name:..."), or null.
+    /// Covers Program-held members the current build no longer considers.</summary>
+    public string? KeyFor(string sceneId, string sourceId)
+        => _keys.TryGetValue(sceneId, out var map) && map.TryGetValue(sourceId, out var key) ? key : null;
 
     public IReadOnlyList<string> Members(string sceneId, DynamicGallerySettings settings, bool onProgram, MukanaHandsWallInput input)
     {
@@ -82,8 +90,19 @@ public sealed class MukanaHandsWall
         // Roster presence (video on), not frame freshness: a frame gap must never drop a frozen member.
         var present = input.Candidates.Where(c => c.HasVideo).Select(c => c.SourceId).ToHashSet(StringComparer.Ordinal);
         var members = _freeze.Members(sceneId, onProgram, live, present, seed: Sent.LastSent(sceneId));
-        _people[sceneId] = Explain(considered, settings, input, live, members);
+        var people = Explain(considered, settings, input, live, members);
+        _people[sceneId] = people;
+        RememberKeys(sceneId, people, members);
         return members;
+    }
+
+    private void RememberKeys(string sceneId, IReadOnlyList<MukanaWallPerson> people, IReadOnlyList<string> members)
+    {
+        var map = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var p in people) if (p.SourceId is { } id) map.TryAdd(id, p.Key);
+        if (_keys.TryGetValue(sceneId, out var old))
+            foreach (var id in members) if (!map.ContainsKey(id) && old.TryGetValue(id, out var key)) map[id] = key;
+        _keys[sceneId] = map;
     }
 
     /// <summary>A sticky tile lives only as long as its person is seen for the same question: a question change or a session
