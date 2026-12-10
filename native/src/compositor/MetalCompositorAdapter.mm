@@ -694,7 +694,10 @@ class MetalCompositor final : public ICompositor {
     std::array<size_t, 3> offset{};
     std::array<size_t, 3> rowBytes{};
     int64_t frameId = -1;
+    std::weak_ptr<const std::vector<uint8_t>> pixels;
+    int bgraStride = 0;
   };
+  using SourceUploadLease = std::shared_ptr<const SourceSlot>;
 
   struct SourceTex {
     // What a pass binds: the CURRENT slot's textures, or (zero-copy) the
@@ -703,7 +706,6 @@ class MetalCompositor final : public ICompositor {
     id<MTLTexture> y;
     id<MTLTexture> u;
     id<MTLTexture> v;
-    int64_t frameId = -1;
     bool isI420 = false;
     int width = 0;
     int height = 0;
@@ -711,7 +713,7 @@ class MetalCompositor final : public ICompositor {
     // Zero-copy (N4): the source's current IOSurface binding; `bgra` is its
     // texture. Never uploaded into: a CPU frame for this source recreates.
     std::shared_ptr<compositor::PixelBufferBinding> zeroCopy;
-    std::array<SourceSlot, kSourceRingMaxSlots> slots;
+    std::array<std::shared_ptr<SourceSlot>, kSourceRingMaxSlots> slots;
     std::array<SourceFence, kSourceRingMaxSlots> fences{};
     int slotCount = 0;
     int current = -1;
@@ -1812,6 +1814,7 @@ class MetalCompositor final : public ICompositor {
   struct MonitorGpuCompletion {
     dispatch_semaphore_t ready = dispatch_semaphore_create(0);
     std::atomic<bool> succeeded{false};
+    std::vector<SourceUploadLease> sourceUploads;
   };
 
   id<MTLCommandBuffer> renderPassInto(PassTarget& target,
@@ -1875,7 +1878,12 @@ class MetalCompositor final : public ICompositor {
       passTarget_ = target.texture;
       const auto layers = resolveLayers(deterministicPlan, frames);
       for (const auto& layer : layers) {
-        drawLayer(encoder, layer, deterministicPlan);
+        const SourceSlot* sharedUpload = nullptr;
+        if (monitor && layer.frame && !monitor->sourceUploads.empty()) {
+          const auto index = static_cast<size_t>(layer.frame - frames.data());
+          sharedUpload = monitor->sourceUploads[index].get();
+        }
+        drawLayer(encoder, layer, deterministicPlan, sharedUpload);
       }
       // QA only (COREVIDEO_QA_PROGRAM_COUNTER=1, latched at creation): the
       // Program pass alone, after the last layer, so it can never reach a
@@ -1913,6 +1921,7 @@ class MetalCompositor final : public ICompositor {
         if (monitorRead) compositor::MetalProgramBuffer::endMonitorRead(*monitorRead);  // Task 5: the slot is free to swap
         if (inflight) dispatch_semaphore_signal(inflight);
         if (monitorCompletion) {
+          monitorCompletion->sourceUploads.clear();
           monitorCompletion->succeeded.store(completed.status == MTLCommandBufferStatusCompleted,
                                              std::memory_order_release);
           monitorCompletions->fetch_add(1, std::memory_order_release);
@@ -1959,6 +1968,7 @@ class MetalCompositor final : public ICompositor {
   struct MonitorJob {
     CompositorRenderPlan plan;
     std::vector<VideoFrame> frames;
+    std::vector<SourceUploadLease> sourceUploads;
     // Resolve the delivered slot on the Multiview worker. A pending job may
     // outlive a resize and must not keep the old Program buffer running.
     std::weak_ptr<compositor::MetalProgramBuffer> programBuffer;
@@ -2044,9 +2054,9 @@ class MetalCompositor final : public ICompositor {
     for (const auto pass : kMonitorPasses) {
       auto& lane = monitorLane(pass);
       try {
-        // Share immutable pipeline state only. The queue, target, source
-        // upload/decoder caches, overlay raster and blur scratch belong to
-        // this monitor, and never fence a Program pass.
+        // Share pipeline state and completed source uploads by read lease.
+        // The queue, target, fallback upload/decoder caches, overlay raster
+        // and blur scratch belong to this monitor.
         lane.queue = [device_ newCommandQueue];
         if (!lane.queue) continue;
         auto renderer = std::make_unique<MetalCompositor>(/*monitorOnly=*/true);
@@ -2198,7 +2208,12 @@ class MetalCompositor final : public ICompositor {
         frame.monitorGpuPixels.reset();
         if (frame.gpuPixels && frame.gpuPixels->backend != GpuVideoFrame::Backend::AppleIOSurfaceBgra)
           frame.gpuPixels.reset();
+        if (auto upload = leaseSourceUpload(frame)) {
+          job.sourceUploads.resize(job.frames.size());
+          job.sourceUploads.back() = std::move(upload);
+        }
       }
+      if (!job.sourceUploads.empty()) job.sourceUploads.resize(job.frames.size());
     }
     mailbox.wake.notify_one();
     return published();
@@ -2249,6 +2264,7 @@ class MetalCompositor final : public ICompositor {
         // this job before it acquires a delivered Program image or GPU slot.
         if (!mailbox.current(job->epoch)) continue;
         auto completed = std::make_shared<MonitorGpuCompletion>();
+        completed->sourceUploads = std::move(job->sourceUploads);
         renderer.renderPassInto(target, plan, job->frames, false, false, completed);
         const auto& stats = renderer.stats_;
         mailbox.sources.cachedUploads.store(stats.cachedUploads, std::memory_order_relaxed);
@@ -2607,6 +2623,29 @@ class MetalCompositor final : public ICompositor {
                bytesPerRow:static_cast<NSUInteger>(stride)];
   }
 
+  static bool sourceUploadMatches(const SourceTex& tex, const VideoFrame& frame) {
+    if (tex.current < 0 || tex.zeroCopy) return false;
+    const bool i420 = frame.hasI420();
+    const auto& pixels = i420 ? frame.i420 : frame.pixels;
+    const auto& slot = *tex.slots[static_cast<size_t>(tex.current)];
+    return pixels && slot.frameId == frame.frameId && slot.pixels.lock() == pixels && tex.isI420 == i420 &&
+        tex.width == (i420 ? frame.i420Width : frame.pixelWidth) &&
+        tex.height == (i420 ? frame.i420Height : frame.pixelHeight) && (i420 || slot.bgraStride == frame.pixelStride);
+  }
+
+  SourceUploadLease leaseSourceUpload(const VideoFrame& frame) const {
+    if (compositor::MetalPixelBufferTextures::canSample(frame)) return {};
+    const auto source = sourceTextures_.find(frame.participantId);
+    if (source == sourceTextures_.end() || !sourceUploadMatches(source->second, frame)) return {};
+    const auto& tex = source->second;
+    const auto& slot = tex.slots[static_cast<size_t>(tex.current)];
+    // CPU uploads into shared storage are complete before a source is offered.
+    // Leave one ring slot available to Program even if every monitor stalls.
+    if (slot.use_count() == 1 && std::count_if(tex.slots.begin(), tex.slots.end(),
+        [](const auto& candidate) { return candidate.use_count() > 1; }) >= kSourceRingMaxSlots - 1) return {};
+    return slot;
+  }
+
   // Returns the cache entry for a frame with a stable source id, uploading only
   // when the frame content advanced (one upload per new frame regardless of how
   // many passes draw it). Frames without a stable id take a scratch upload.
@@ -2634,7 +2673,7 @@ class MetalCompositor final : public ICompositor {
       tex.width = width;
       tex.height = height;
     }
-    if (tex.frameId == frame.frameId && !needsCreate) {
+    if (sourceUploadMatches(tex, frame)) {
       ++stats_.cacheHits;
       return recordSourceRead(tex) ? &tex : nullptr;
     }
@@ -2644,7 +2683,7 @@ class MetalCompositor final : public ICompositor {
     if (slotIndex < 0) {
       return nullptr;  // drawLayer falls back to a transient scratch upload
     }
-    SourceSlot& slot = tex.slots[static_cast<size_t>(slotIndex)];
+    SourceSlot& slot = *tex.slots[static_cast<size_t>(slotIndex)];
     if (isI420) {
       const uint8_t* yPlane = frame.i420->data();
       const uint8_t* uPlane = yPlane + static_cast<size_t>(width) * static_cast<size_t>(height);
@@ -2657,13 +2696,14 @@ class MetalCompositor final : public ICompositor {
       uploadPlane(slot, 0, slot.bgra, frame.pixels->data(), width, height, frame.pixelStride, 4);
     }
     slot.frameId = frame.frameId;
+    slot.pixels = isI420 ? frame.i420 : frame.pixels;
+    slot.bgraStride = frame.pixelStride;
     tex.fences[static_cast<size_t>(slotIndex)].writeSeq = ++sourceUploadSeq_;
     tex.current = slotIndex;
     tex.bgra = slot.bgra;
     tex.y = slot.y;
     tex.u = slot.u;
     tex.v = slot.v;
-    tex.frameId = frame.frameId;
     ++stats_.cachedUploads;
     // Charged to the pass that paid (the cache is per adapter, so the first
     // pass to draw a new frame uploads it). Program is index 0.
@@ -2711,19 +2751,26 @@ class MetalCompositor final : public ICompositor {
   // The ring slot a new frame is written into, per the ownership rule
   // (compositor/SourceUploadRing.h). -1 when no slot can be made or freed.
   int acquireUploadSlot(SourceTex& tex) {
-    const auto choice =
-        compositor::chooseUploadSlot(tex.fences, tex.slotCount, tex.current, kSourceRingMaxSlots, commandBufferDone);
-    auto& fence = tex.fences[static_cast<size_t>(choice.slot)];
+    // Only this renderer grants leases. Other threads can release them but
+    // cannot take ownership of a slot that has no lease already.
+    const auto choice = compositor::chooseUploadSlot(
+        tex.fences, tex.slotCount, tex.current, kSourceRingMaxSlots, commandBufferDone,
+        [&](int index) { return tex.slots[static_cast<size_t>(index)].use_count() == 1; });
     switch (choice.action) {
       case compositor::UploadSlotAction::Write:
         return choice.slot;
-      case compositor::UploadSlotAction::Grow:
-        if (!makeSourceSlot(tex, tex.slots[static_cast<size_t>(choice.slot)])) return -1;
+      case compositor::UploadSlotAction::Grow: {
+        const auto index = static_cast<size_t>(choice.slot);
+        auto slot = std::make_shared<SourceSlot>();
+        if (!makeSourceSlot(tex, *slot)) return -1;
+        tex.slots[index] = std::move(slot);
         tex.slotCount = choice.slot + 1;
-        fence = SourceFence{};
+        tex.fences[index] = SourceFence{};
         ++sourceRingGrows_;
         return choice.slot;
-      case compositor::UploadSlotAction::Wait:
+      }
+      case compositor::UploadSlotAction::Wait: {
+        auto& fence = tex.fences[static_cast<size_t>(choice.slot)];
         // Every slot is still being sampled. Wait for the GPU rather than tear
         // a frame in flight. The pass being encoded cannot be waited on (it is
         // not committed): that slot is skipped for a scratch upload instead.
@@ -2744,6 +2791,9 @@ class MetalCompositor final : public ICompositor {
                                         static_cast<unsigned long long>(sourceRingWaits_));
         }
         return choice.slot;
+      }
+      case compositor::UploadSlotAction::Unavailable:
+        return -1;
     }
     return -1;
   }
@@ -2847,11 +2897,11 @@ class MetalCompositor final : public ICompositor {
     out.found = true;
     out.slotCount = tex.slotCount;
     out.currentSlot = tex.current;
-    out.linear = tex.slotCount > 0 && tex.slots[0].buffer != nil;
+    out.linear = tex.slotCount > 0 && tex.slots[0]->buffer != nil;
     for (int i = 0; i < tex.slotCount; ++i) {
       auto& fence = tex.fences[static_cast<size_t>(i)];
       fence.prune(commandBufferDone);
-      out.slotFrameIds.push_back(tex.slots[static_cast<size_t>(i)].frameId);
+      out.slotFrameIds.push_back(tex.slots[static_cast<size_t>(i)]->frameId);
       out.slotPendingReaders.push_back(static_cast<int>(fence.count));
     }
     return out;
@@ -2949,7 +2999,6 @@ class MetalCompositor final : public ICompositor {
       tex.width = frame.gpuPixels->width;
       tex.height = frame.gpuPixels->height;
     }
-    tex.frameId = frame.frameId;
     return &tex;
   }
 
@@ -2990,7 +3039,8 @@ class MetalCompositor final : public ICompositor {
   // replaces it with a fresh encoder on the same target.
   void drawLayer(id<MTLRenderCommandEncoder> __strong& encoder,
                  const ResolvedLayer& layer,
-                 const CompositorRenderPlan& renderPlan) {
+                 const CompositorRenderPlan& renderPlan,
+                 const SourceSlot* sharedUpload) {
     const compositor::LayerRect rect{layer.plan.rect.x, layer.plan.rect.y, layer.plan.rect.width,
                                      layer.plan.rect.height};
     const float layerAlpha = compositorLayerOpacity(layer.plan);
@@ -3071,27 +3121,29 @@ class MetalCompositor final : public ICompositor {
     setLayerConstants(encoder, layer, renderPlan, layer.color, layerAlpha, crop.width, 1.f, crop.left, 0.f);
 
     const bool isI420 = layer.frame != nullptr && layer.frame->hasI420();
-    SourceTex* sourceTex = layer.frame != nullptr ? acquireSourceTex(*layer.frame) : nullptr;
+    SourceTex* sourceTex = layer.frame && !sharedUpload ? acquireSourceTex(*layer.frame) : nullptr;
     // Frames without a stable source id (no participantId) can't ride the
     // cache; give them a transient upload so their pixels still render (the
     // D3D11 shared-scratch analog).
     SourceTex scratch;
-    if (sourceTex == nullptr && layer.frame != nullptr && frameHasContent(*layer.frame) &&
+    if (!sharedUpload && !sourceTex && layer.frame && frameHasContent(*layer.frame) &&
         uploadScratchTex(*layer.frame, scratch)) {
       sourceTex = &scratch;
       ++stats_.scratchUploads;
       scratchUploadsTotal_.fetch_add(1, std::memory_order_relaxed);  // published (R-B5)
     }
-    if (sourceTex != nullptr) {
+    if (sharedUpload) ++stats_.cacheHits;
+    const bool textured = sharedUpload || sourceTex;
+    if (textured) {
       [encoder setFragmentSamplerState:sampler_ atIndex:0];
       if (isI420) {
         [encoder setRenderPipelineState:i420Pipeline_];
-        [encoder setFragmentTexture:sourceTex->y atIndex:0];
-        [encoder setFragmentTexture:sourceTex->u atIndex:1];
-        [encoder setFragmentTexture:sourceTex->v atIndex:2];
+        [encoder setFragmentTexture:(sharedUpload ? sharedUpload->y : sourceTex->y) atIndex:0];
+        [encoder setFragmentTexture:(sharedUpload ? sharedUpload->u : sourceTex->u) atIndex:1];
+        [encoder setFragmentTexture:(sharedUpload ? sharedUpload->v : sourceTex->v) atIndex:2];
       } else {
         [encoder setRenderPipelineState:texturedPipeline_];
-        [encoder setFragmentTexture:sourceTex->bgra atIndex:0];
+        [encoder setFragmentTexture:(sharedUpload ? sharedUpload->bgra : sourceTex->bgra) atIndex:0];
       }
     } else {
       [encoder setRenderPipelineState:solidPipeline_];
@@ -3102,7 +3154,6 @@ class MetalCompositor final : public ICompositor {
     // Graphics source binding (D3D11 parity): record which source generation
     // was ACTUALLY drawn textured this pass, so a bound graphic draws only over
     // its own guest's pixels; and publish subject draws for automation.
-    const bool textured = sourceTex != nullptr;
     const bool subjectKind = layer.plan.kind == "participant-video" || layer.plan.kind == "screen-share";
     if (textured && layer.frame && layer.frame->sourceGeneration && subjectKind && layerAlpha > 0)
       recordGraphicsSourceDraw(*layer.frame);
