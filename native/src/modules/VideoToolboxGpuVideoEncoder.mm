@@ -42,6 +42,27 @@ int64_t exact100ns(CMTime t) {
   return static_cast<int64_t>((static_cast<__int128>(t.value) * 10'000'000) / t.timescale);
 }
 
+OSStatus primeCompressionSession(VTCompressionSessionRef session, int width, int height, int fps) {
+  CVPixelBufferRef pixels = nullptr;
+  NSDictionary* attributes = @{(id)kCVPixelBufferIOSurfacePropertiesKey: @{}};
+  OSStatus status = CVPixelBufferCreate(kCFAllocatorDefault, width, height, kCVPixelFormatType_32BGRA,
+                                        (__bridge CFDictionaryRef)attributes, &pixels);
+  if (status != noErr) return status;
+  status = CVPixelBufferLockBaseAddress(pixels, 0);
+  if (status == noErr) {
+    std::memset(CVPixelBufferGetBaseAddress(pixels), 0, CVPixelBufferGetDataSize(pixels));
+    CVPixelBufferUnlockBaseAddress(pixels, 0);
+    // Use a private picture before the Program clock. The null frame context
+    // makes the output callback discard it before touching live counters or the sink.
+    const CMTime warmupTime = CMTimeMake(-1, fps);
+    status = VTCompressionSessionEncodeFrame(session, pixels, warmupTime, CMTimeMake(1, fps), nullptr,
+                                              nullptr, nullptr);
+    if (status == noErr) status = VTCompressionSessionCompleteFrames(session, warmupTime);
+  }
+  CVPixelBufferRelease(pixels);
+  return status;
+}
+
 }  // namespace
 
 struct VideoToolboxGpuVideoEncoder::Impl : std::enable_shared_from_this<VideoToolboxGpuVideoEncoder::Impl> {
@@ -381,6 +402,13 @@ bool VideoToolboxGpuVideoEncoder::start(const GpuVideoEncoderConfig& config, Gpu
     CFRelease(session);
     return false;
   }
+  // PrepareToEncodeFrames leaves the first real compression cold. Prime and
+  // drain it here on the destination's worker before admitting live pictures.
+  const OSStatus primed = primeCompressionSession(session, config.width, config.height, fps);
+  if (primed != noErr) {
+    ::corevideo::core::nativeLogf("[gpu-encode] VideoToolbox warm-up failed status=%d\n", static_cast<int>(primed));
+  }
+  s.keyframeRequested.store(true);  // the first live picture starts its own decodable GOP
   s.session = session;
   s.queue = dispatch_queue_create("us.iamfatness.corevideo.vt-encode", DISPATCH_QUEUE_SERIAL);
   s.setFailure("");
