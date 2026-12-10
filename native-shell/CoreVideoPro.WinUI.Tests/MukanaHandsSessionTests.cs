@@ -172,4 +172,28 @@ public sealed class MukanaHandsSessionTests
         s.Remove("nope");
         Assert.Equal(2, n);
     }
+    [Fact]
+    public void AddKeepsTheDisplayNameUntilRemovedOrReset()
+    {
+        var s = New();
+        s.Add("  Al Added ");
+        Assert.Equal("Al Added", s.AddedNames["name:aladded"]);
+        s.Remove("name:aladded");
+        Assert.False(s.AddedNames.ContainsKey("name:aladded"));
+        s.Add("Bo Added");
+        s.Reset();
+        Assert.Empty(s.AddedNames);
+    }
+
+    [Fact]
+    public void AddedNotInMeetingShowsTheNameGiven()
+    {
+        var s = New();
+        s.Add("Al Added");
+        var people = MukanaHandsMembership.Consider([], s, null, new Dictionary<int, string>(), [],
+            new HashSet<string>(), new HashSet<string>());
+        var row = Assert.Single(people);
+        Assert.Equal(MukanaWallReason.NotInMeeting, row.Reason);
+        Assert.Equal("Al Added", row.Name);
+    }
 }

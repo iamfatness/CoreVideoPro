@@ -19,6 +19,7 @@ public sealed class MukanaHandsSession
     private readonly HashSet<string> _seenKeys = new(StringComparer.Ordinal);
     private readonly HashSet<string> _removed = new(StringComparer.Ordinal);
     private readonly List<string> _added = new();
+    private readonly Dictionary<string, string> _addedNames = new(StringComparer.Ordinal);
     private DateTimeOffset? _nullSince;
     private bool _nullHandled;
 
@@ -30,6 +31,8 @@ public sealed class MukanaHandsSession
     public IReadOnlyList<MukanaSeenPerson> Seen => _seen;
     /// <summary>Added keys ("name:&lt;normalised&gt;") in add order.</summary>
     public IReadOnlyList<string> Added => _added;
+    /// <summary>The display name each added key was given (trimmed), so a person who is not in the meeting reads by name.</summary>
+    public IReadOnlyDictionary<string, string> AddedNames => _addedNames;
 
     public bool IsRemoved(string key) => _removed.Contains(key);
 
@@ -76,13 +79,14 @@ public sealed class MukanaHandsSession
         var key = "name:" + MukanaHandsMatcher.NormalizeName(displayName ?? "");
         if (key == "name:" || _added.Contains(key)) return false;
         _added.Add(key);
+        _addedNames[key] = displayName!.Trim();
         Changed?.Invoke();
         return true;
     }
 
     public bool Remove(string key)
     {
-        if (_added.Remove(key)) { Changed?.Invoke(); return true; }
+        if (_added.Remove(key)) { _addedNames.Remove(key); Changed?.Invoke(); return true; }
         if (_seenKeys.Contains(key) && _removed.Add(key)) { Changed?.Invoke(); return true; }
         return false;
     }
@@ -91,7 +95,7 @@ public sealed class MukanaHandsSession
     {
         var changed = QuestionId != null || _seen.Count > 0 || _removed.Count > 0 || _added.Count > 0;
         QuestionId = null;
-        _seen.Clear(); _seenKeys.Clear(); _removed.Clear(); _added.Clear();
+        _seen.Clear(); _seenKeys.Clear(); _removed.Clear(); _added.Clear(); _addedNames.Clear();
         _nullSince = null; _nullHandled = false;
         if (changed) Changed?.Invoke();
     }

@@ -300,6 +300,43 @@
     <TextBlock Text="HANDS" Style="{StaticResource WorkspaceSectionTitle}"/>
     <TextBlock Text="{x:Bind ViewModel.MukanaHandsHeader, Mode=OneWay}" Style="{StaticResource WorkspaceHelp}" TextWrapping="Wrap" AutomationProperties.AutomationId="MukanaHandsHeader"/>
     <TextBlock Text="{x:Bind ViewModel.MukanaHandsMessage, Mode=OneWay}" Foreground="#F2B84B" TextWrapping="Wrap" Visibility="{x:Bind ViewModel.HasMukanaHandsMessage, Mode=OneWay, Converter={StaticResource BoolToVis}}" AutomationProperties.AutomationId="MukanaHandsMessage"/>
+    <TextBlock Text="On Program: pin, add and remove apply after the cut." Style="{StaticResource WorkspaceHelp}" Foreground="#F2B84B" Visibility="{x:Bind ViewModel.MukanaHandsOnProgram, Mode=OneWay, Converter={StaticResource BoolToVis}}" AutomationProperties.AutomationId="MukanaHandsAppliesAfterCut"/>
+    <TextBlock Text="PINNED" Style="{StaticResource WorkspaceSectionTitle}"/>
+    <TextBlock Text="Nobody pinned. Pin the host and the question reader to keep them on the wall." Style="{StaticResource WorkspaceHelp}" Visibility="{x:Bind ViewModel.HasNoMukanaPinned, Mode=OneWay, Converter={StaticResource BoolToVis}}"/>
+    <ItemsRepeater ItemsSource="{x:Bind ViewModel.MukanaPinnedItems, Mode=OneWay}" AutomationProperties.AutomationId="MukanaPinnedList">
+     <ItemsRepeater.Layout><StackLayout Spacing="4"/></ItemsRepeater.Layout>
+     <ItemsRepeater.ItemTemplate><DataTemplate x:DataType="vm:MukanaPinnedRowViewModel">
+      <Grid ColumnSpacing="8" AutomationProperties.Name="{x:Bind AutomationName}"><Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+       <Border CornerRadius="4" Padding="6,1" Background="#2A3441" VerticalAlignment="Center"><TextBlock Text="{x:Bind LabelText}" FontSize="11" Foreground="#B7C1CE"/></Border>
+       <TextBlock Grid.Column="1" Text="{x:Bind DisplayName}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+       <Button Grid.Column="2" Content="Unpin" Click="OnMukanaUnpinClicked" VerticalAlignment="Center" AutomationProperties.AutomationId="MukanaPinnedUnpin" AutomationProperties.Name="{x:Bind AutomationName}"/>
+      </Grid>
+     </DataTemplate></ItemsRepeater.ItemTemplate>
+    </ItemsRepeater>
+    <Grid ColumnSpacing="8"><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+     <TextBox x:Name="MukanaPinLabelBox" PlaceholderText="Other label (optional)" MaxLength="40" AutomationProperties.Name="Pin label" AutomationProperties.AutomationId="MukanaPinLabelBox"/>
+     <Button Grid.Column="1" Content="Pin…" Click="OnMukanaPinClicked" AutomationProperties.Name="Pin a person" AutomationProperties.AutomationId="MukanaPinButton"/>
+     <Button Grid.Column="2" Content="Add to wall…" Click="OnMukanaAddToWallClicked" AutomationProperties.Name="Add a person to the wall" AutomationProperties.AutomationId="MukanaAddToWallButton"/>
+    </Grid>
+    <TextBlock Text="ON THE WALL" Style="{StaticResource WorkspaceSectionTitle}"/>
+    <ScrollViewer MaxHeight="260" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+     <ItemsRepeater ItemsSource="{x:Bind ViewModel.MukanaWallPersonItems, Mode=OneWay}" AutomationProperties.AutomationId="MukanaWallList">
+      <ItemsRepeater.Layout><StackLayout Spacing="6"/></ItemsRepeater.Layout>
+      <ItemsRepeater.ItemTemplate><DataTemplate x:DataType="vm:MukanaWallPersonViewModel">
+       <Grid ColumnSpacing="8" AutomationProperties.Name="{x:Bind AutomationName}"><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+        <StackPanel Spacing="2">
+         <StackPanel Orientation="Horizontal" Spacing="6">
+          <TextBlock Text="{x:Bind Name}" TextTrimming="CharacterEllipsis" MaxWidth="170"/>
+          <TextBlock Text="{x:Bind SeatText}" Style="{StaticResource WorkspaceHelp}" VerticalAlignment="Center"/>
+         </StackPanel>
+         <TextBlock Text="{x:Bind ReasonText}" Style="{StaticResource WorkspaceHelp}" AutomationProperties.AutomationId="MukanaWallPersonReason"/>
+        </StackPanel>
+        <Button Grid.Column="1" Content="{x:Bind ActionText}" Visibility="{x:Bind CanAct, Converter={StaticResource BoolToVis}}" Click="OnMukanaWallPersonActionClicked" VerticalAlignment="Center" AutomationProperties.Name="{x:Bind AutomationName}" AutomationProperties.AutomationId="MukanaWallPersonRemove"/>
+       </Grid>
+      </DataTemplate></ItemsRepeater.ItemTemplate>
+     </ItemsRepeater>
+    </ScrollViewer>
+    <TextBlock Text="RAISED AND QUEUED HANDS" Style="{StaticResource WorkspaceSectionTitle}"/>
     <ScrollViewer MaxHeight="260" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
      <ItemsRepeater ItemsSource="{x:Bind ViewModel.MukanaHandRowItems, Mode=OneWay}">
       <ItemsRepeater.Layout><StackLayout Spacing="6"/></ItemsRepeater.Layout>

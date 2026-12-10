@@ -11,9 +11,70 @@ namespace CoreVideoPro.WinUI.ViewModels;
 public sealed partial class StudioViewModel
 {
     private readonly MukanaHandsWall _handsWall = new();
-    /// <summary>Per-show memory of the current question's hands, adds and removes (wired by the hands panel work).</summary>
+    /// <summary>Per-show memory of the current question's hands, adds and removes. UI thread only: it is fed by
+    /// <see cref="ObserveMukanaHands"/> and edited by the hands panel; reach it through <see cref="HandsFeed"/>, which wires
+    /// its Changed event to the deferred resync.</summary>
     private readonly MukanaHandsSession _handsSession = new();
+    private MukanaHandsSessionFeed? _handsFeed;
+    private readonly MukanaHandsMembershipLog _handsLog = new();
+    private DispatcherQueueTimer? _mukanaHandsTick;
     private MukanaPanelistLinks? _panelistLinks;
+
+    private MukanaHandsSessionFeed HandsFeed
+    {
+        get
+        {
+            if (_handsFeed is null)
+            {
+                _handsFeed = new MukanaHandsSessionFeed(_handsSession);
+                // An add or remove arrives inside a panel button's Click: never rebuild the repeaters there (0xc000027b, #889).
+                _handsSession.Changed += DeferMukanaHandsChanged;
+            }
+            return _handsFeed;
+        }
+    }
+
+    /// <summary>
+    /// Feeds the Mukana source's current hands into the session, whatever is on Preview (the session is per show). Called on
+    /// the UI thread for every hands update and by the 1 s hands tick while a Mukana source is connected, because the 5 s
+    /// null-question rule is only evaluated on an observe. A new server or Zoom meeting resets the session.
+    /// </summary>
+    private void ObserveMukanaHands()
+    {
+        var source = _mukanaQuestions;
+        if (source is null) return;
+        try
+        {
+            HandsFeed.Observe(source.Endpoint, CurrentTilesMeetingId(), source.Hands, source.HandsLive);
+        }
+        catch (Exception ex) { LaunchLog.WriteException("mukana-hands: session observe failed", ex); }
+        UpdateMukanaHandsTick(source.Endpoint is not null);
+    }
+
+    /// <summary>The 1 s re-observe, a UI-thread DispatcherQueueTimer (no new thread), running only while a source is connected.</summary>
+    private void UpdateMukanaHandsTick(bool connected)
+    {
+        if (!connected) { StopMukanaHandsTick(); return; }
+        if (_mukanaHandsTick is not null || _shutdownPrepared) return;
+        _mukanaHandsTick = _dispatcher.CreateTimer();
+        _mukanaHandsTick.Interval = TimeSpan.FromSeconds(1);
+        _mukanaHandsTick.IsRepeating = true;
+        _mukanaHandsTick.Tick += OnMukanaHandsTick;
+        _mukanaHandsTick.Start();
+    }
+
+    // Guarded: a throwing DispatcherQueueTimer callback fail-fasts the process with no managed log.
+    private void OnMukanaHandsTick(DispatcherQueueTimer sender, object args) =>
+        UiDispatch.Run(_dispatcher, () => { if (!_shutdownPrepared) ObserveMukanaHands(); }, "mukana-hands-tick");
+
+    /// <summary>Stops the hands tick (source disconnected, or shutdown). Idempotent; UI thread only.</summary>
+    internal void StopMukanaHandsTick()
+    {
+        if (_mukanaHandsTick is null) return;
+        _mukanaHandsTick.Stop();
+        _mukanaHandsTick.Tick -= OnMukanaHandsTick;
+        _mukanaHandsTick = null;
+    }
 
     /// <summary>Per-meeting panelist links (pin to live input), loaded from the same folder as the Mukana source.</summary>
     internal MukanaPanelistLinks PanelistLinks
@@ -71,13 +132,30 @@ public sealed partial class StudioViewModel
         if (scene.DynamicGallery is not { } settings || !UsesMukanaHands(scene))
         {
             _handsWall.Leave(scene.Id);
+            _handsLog.Forget(scene.Id);
             return null;
         }
         var (candidates, excluded, hostIds, reserved) = MukanaHandCandidates();
         var source = MukanaQuestions;
+        var session = HandsFeed.Session;
         var input = new MukanaHandsWallInput(source.Endpoint, source.Hands, source.HandsLive, MukanaHandLinks(), candidates, excluded,
-            TilesIdentityRoster(), CurrentTilesMeetingId(), settings.PinnedPeople, _handsSession, hostIds, reserved);
-        return _handsWall.Members(scene.Id, settings, scene.Id == ActiveSceneId, input);
+            TilesIdentityRoster(), CurrentTilesMeetingId(), settings.PinnedPeople, session, hostIds, reserved);
+        var members = _handsWall.Members(scene.Id, settings, scene.Id == ActiveSceneId, input);
+        try
+        {
+            var names = CandidateNames(candidates);
+            foreach (var line in _handsLog.Observe(scene.Id, scene.Name, session.QuestionId, members, _handsWall.People(scene.Id), names))
+                LaunchLog.Write(line);
+        }
+        catch (Exception ex) { LaunchLog.WriteException("mukana-hands: membership log failed", ex); }
+        return members;
+    }
+
+    private static Func<string, string?> CandidateNames(IReadOnlyList<MukanaHandCandidate> candidates)
+    {
+        var names = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var c in candidates) names.TryAdd(c.SourceId, c.Name);
+        return id => names.GetValueOrDefault(id);
     }
 
     /// <summary>One row per raised or queued hand with how it matched, for the UI.</summary>

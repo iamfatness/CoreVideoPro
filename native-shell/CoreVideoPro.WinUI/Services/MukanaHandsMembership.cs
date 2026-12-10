@@ -108,11 +108,11 @@ public static class MukanaHandsMembership
 
         foreach (var addedKey in session.Added)
         {
-            // Added keys carry only the normalised name; the row shows the matched input's name when there is one.
+            // The row shows the matched input's name when there is one, else the name the operator added.
             var n = addedKey.StartsWith("name:", StringComparison.Ordinal) ? addedKey["name:".Length..] : addedKey;
             var hit = candidates.Where((_, i) => normalized[i] == n).DistinctBy(c => c.SourceId).Take(2).ToList();
             if (hit.Count == 1) Record(addedKey, hit[0].Name, null, MukanaWallReason.Added, hit[0], hostAllowed: true);
-            else Record(addedKey, n, null, hit.Count == 0 ? MukanaWallReason.NotInMeeting : MukanaWallReason.Ambiguous,
+            else Record(addedKey, session.AddedNames.GetValueOrDefault(addedKey) ?? n, null, hit.Count == 0 ? MukanaWallReason.NotInMeeting : MukanaWallReason.Ambiguous,
                 null, hostAllowed: true);
         }
 
