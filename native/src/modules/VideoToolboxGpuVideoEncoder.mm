@@ -24,7 +24,10 @@ namespace corevideo::modules {
 
 namespace {
 
-constexpr int kMaxInFlight = 2;
+constexpr int kSteadyMaxInFlight = 2;
+// The Metal encoder export ring has three surfaces. Use the spare slot while
+// the first VideoToolbox callback is pending to absorb cold encoder latency.
+constexpr int kStartupMaxInFlight = 3;
 constexpr auto kPublishWait = std::chrono::milliseconds(34);  // Windows keyed-mutex consumer timeout
 constexpr int kMaxConsecutiveErrors = 30;
 
@@ -49,6 +52,7 @@ struct VideoToolboxGpuVideoEncoder::Impl : std::enable_shared_from_this<VideoToo
   std::atomic<bool> running{false};
   std::atomic<bool> healthy{true};
   std::atomic<bool> keyframeRequested{false};
+  std::atomic<bool> receivedFirstOutput{false};
   std::atomic<int> inFlight{0};
   std::atomic<int64_t> skipped{0};
   std::atomic<int> consecutiveErrors{0};
@@ -93,6 +97,9 @@ struct VideoToolboxGpuVideoEncoder::Impl : std::enable_shared_from_this<VideoToo
     if ((infoFlags & kVTEncodeInfo_FrameDropped) != 0 || sample == nullptr) {
       self->skipped.fetch_add(1);
       return;
+    }
+    if (!self->receivedFirstOutput.load(std::memory_order_relaxed)) {
+      self->receivedFirstOutput.store(true, std::memory_order_relaxed);
     }
     self->consecutiveErrors.store(0);
     self->emit(sample, frameNumber);
@@ -293,6 +300,7 @@ bool VideoToolboxGpuVideoEncoder::start(const GpuVideoEncoderConfig& config, Gpu
   s.consecutiveErrors.store(0);
   s.skipped.store(0);
   s.keyframeRequested.store(false);
+  s.receivedFirstOutput.store(false, std::memory_order_relaxed);
   CMVideoCodecType codecType = 0;
   if (config.codec == "h264") {
     codecType = kCMVideoCodecType_H264;
@@ -395,7 +403,9 @@ bool VideoToolboxGpuVideoEncoder::submit(const GpuVideoEncoderFrame& frame) {
     s.skipped.fetch_add(1);
     return true;
   }
-  if (s.inFlight.fetch_add(1) >= kMaxInFlight) {
+  const int limit = s.receivedFirstOutput.load(std::memory_order_relaxed)
+      ? kSteadyMaxInFlight : kStartupMaxInFlight;
+  if (s.inFlight.fetch_add(1) >= limit) {
     s.inFlight.fetch_sub(1);
     s.skipped.fetch_add(1);
     return true;

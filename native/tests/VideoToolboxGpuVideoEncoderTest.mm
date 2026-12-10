@@ -303,6 +303,33 @@ TEST(VideoToolboxGpuVideoEncoder, H264RoundTripDecodesTheEncodedGray) {
   EXPECT_NEAR(luma, 126.0, 16.0) << "BT.709 limited range of 128: 16 + 219*128/255";
 }
 
+TEST(VideoToolboxGpuVideoEncoder, ColdStartKeepsTheThirdPictureWhileTheFirstTwoArePending) {
+  REQUIRE_VT_HARDWARE("ColdStartKeepsTheThirdPictureWhileTheFirstTwoArePending");
+  Collector out;
+  auto enc = encoder();
+  ASSERT_TRUE(enc->start(config(320, 180, 60, 2000, "h264"), out.sink())) << enc->lastFailure();
+  IOSurfaceRef surface = makeSurface(320, 180);
+  fillSolid(surface, 128, 128, 128);
+  auto first = frameFor(surface, 1);
+  first.publishedFrameNumber->store(0);
+  const bool started = enc->submit(first);
+  const bool queuedSecond = enc->submit(frameFor(surface, 2));
+  const bool queuedThird = enc->submit(frameFor(surface, 3));
+  const int pending = enc->framesInFlight();
+  first.publishedFrameNumber->store(1, std::memory_order_release);
+  enc->stop();
+  CFRelease(surface);
+
+  EXPECT_TRUE(started && queuedSecond && queuedThird);
+  EXPECT_EQ(pending, 3);
+  EXPECT_EQ(enc->framesSkipped(), 0);
+  ASSERT_EQ(out.chunks.size(), 3u);
+  for (int index = 0; index < 3; ++index) {
+    EXPECT_EQ(out.chunks[index].frameNumber, index + 1);
+    EXPECT_EQ(out.chunks[index].pts, programSampleTiming(index + 1, 60, 60).pts100ns);
+  }
+}
+
 TEST(VideoToolboxGpuVideoEncoder, HevcRoundTripHasParameterSetsAndNoReordering) {
   REQUIRE_VT_HARDWARE("HevcRoundTripHasParameterSetsAndNoReordering");
   auto enc = encoder();
