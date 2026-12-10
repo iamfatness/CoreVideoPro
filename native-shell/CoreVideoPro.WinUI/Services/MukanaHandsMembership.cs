@@ -46,7 +46,11 @@ public static class MukanaHandsMembership
     /// <item>Pinned and added people resolve by normalised display name; no match is NotInMeeting, two or more is Ambiguous
     /// (neither is seated). They bypass only <paramref name="hostIds"/>.</item>
     /// <item>Seen people resolve through the matcher with any status (panelist link, then number in name, then name), so a
-    /// rejoiner with a new source id resolves again. A Zoom host among them stays excluded.</item>
+    /// rejoiner with a new source id resolves again. A Zoom host among them stays excluded. Two inputs with the person's
+    /// name and nothing else resolving is Ambiguous.</item>
+    /// <item><paramref name="resolved"/> (seen key to source id, owned by the caller) makes a seen person's tile sticky: while
+    /// that source is still a candidate the person keeps it, so a later arrival ("Table 7" for PIN 7) cannot swap the tile
+    /// mid-question. Only an explicit panelist link to another present input overrides it. It is updated in place.</item>
     /// <item><paramref name="excluded"/> (self, reserved speaker spot) applies to everyone; ids also in
     /// <paramref name="reservedIds"/> report OnSpeakerSpot, the rest Excluded.</item>
     /// </list>
@@ -61,13 +65,16 @@ public static class MukanaHandsMembership
         IReadOnlyList<MukanaHandCandidate> candidates,
         IReadOnlySet<string> excluded,
         IReadOnlySet<string> hostIds,
-        IReadOnlySet<string>? reservedIds = null)
+        IReadOnlySet<string>? reservedIds = null,
+        IDictionary<string, string>? resolved = null)
     {
         reservedIds ??= None;
         var people = new List<MukanaWallPerson>();
         var tiles = new HashSet<string>(StringComparer.Ordinal);
         var keys = new HashSet<string>(StringComparer.Ordinal);
-        var normalized = candidates.Select(c => MukanaHandsMatcher.NormalizeName(c.Name ?? "")).ToArray();
+        var normalized = MukanaHandsMatcher.NormalizeAll(candidates);   // once per build, shared by every resolution below
+        var byId = new Dictionary<string, MukanaHandCandidate>(StringComparer.Ordinal);
+        foreach (var c in candidates) byId.TryAdd(c.SourceId, c);
 
         // One row per tile and per key: the earliest reason (pinned, then added, then seen) wins.
         void Record(string key, string name, string? label, MukanaWallReason reason, MukanaHandCandidate? hit, bool hostAllowed)
@@ -116,12 +123,22 @@ public static class MukanaHandsMembership
         foreach (var seen in session.Seen)
         {
             var hasHand = status.TryGetValue(seen.Key, out var st);
-            // Resolve one hand at a time so the matcher's own dedupe never hides a row; exclusions are applied above.
-            var match = MukanaHandsMatcher.Match([new MukanaHand(seen.Name, seen.Pin, "", hasHand ? st : MukanaHandStatus.Called)],
-                links, candidates, None, anyStatus: true).FirstOrDefault();
-            var hit = match?.SourceId is { } id ? candidates.First(c => c.SourceId == id) : null;
+            MukanaHandCandidate? hit = null;
+            var ambiguous = false;
+            if (resolved is not null && resolved.TryGetValue(seen.Key, out var held) && byId.TryGetValue(held, out var heldHit))
+            {
+                var relinked = seen.Pin is int pin && links.TryGetValue(pin, out var linked) && linked != held && byId.ContainsKey(linked);
+                if (!relinked) hit = heldHit;
+            }
+            if (hit is null)
+            {
+                // One hand at a time (exclusions are applied in Record), so the matcher's own dedupe never hides a row.
+                (hit, _, ambiguous) = MukanaHandsMatcher.ResolveOne(new MukanaHand(seen.Name, seen.Pin, "", MukanaHandStatus.Unknown),
+                    links, candidates, normalized);
+            }
+            if (hit is not null && resolved is not null) resolved[seen.Key] = hit.SourceId;
             var reason = session.IsRemoved(seen.Key) ? MukanaWallReason.RemovedThisQuestion
-                : hit is null ? MukanaWallReason.NotInMeeting
+                : hit is null ? ambiguous ? MukanaWallReason.Ambiguous : MukanaWallReason.NotInMeeting
                 : !hasHand ? MukanaWallReason.AnsweredEarlier
                 : st switch
                 {

@@ -44,6 +44,9 @@ public sealed class MukanaHandsWall
     private readonly TilesHandsFreeze _freeze = new();
     private readonly Dictionary<string, IReadOnlyList<MukanaWallPerson>> _people = new(StringComparer.Ordinal);
     private MukanaHands? _lastHands;
+    // Sticky seen resolution (session key to source id), shared by every scene because the session is per show.
+    private readonly Dictionary<string, string> _seenTiles = new(StringComparer.Ordinal);
+    private string? _seenQuestion;
     private Uri? _endpoint;
 
     public MukanaHandsSendTracker Sent { get; } = new();
@@ -69,10 +72,11 @@ public sealed class MukanaHandsWall
         }
         if (input.HandsLive && input.Hands is not null) _lastHands = input.Hands;
 
+        PruneSeenTiles(input.Session);
         IReadOnlyList<MukanaWallPerson> considered = input.Endpoint is null
             ? []
             : MukanaHandsMembership.Consider(input.Pinned, input.Session, _lastHands, input.Links, input.Candidates,
-                input.Excluded, input.HostIds, input.ReservedIds);
+                input.Excluded, input.HostIds, input.ReservedIds, _seenTiles);
         var eligible = considered.Where(p => p.Seated).Select(p => p.SourceId!).ToList();
         var live = TilesMembershipPolicy.Resolve(settings, [], null, input.Roster, input.MeetingId, eligible);
         // Roster presence (video on), not frame freshness: a frame gap must never drop a frozen member.
@@ -80,6 +84,20 @@ public sealed class MukanaHandsWall
         var members = _freeze.Members(sceneId, onProgram, live, present, seed: Sent.LastSent(sceneId));
         _people[sceneId] = Explain(considered, settings, input, live, members);
         return members;
+    }
+
+    /// <summary>A sticky tile lives only as long as its person is seen for the same question: a question change or a session
+    /// reset forgets every one, so the next question resolves from scratch.</summary>
+    private void PruneSeenTiles(MukanaHandsSession session)
+    {
+        if (!string.Equals(_seenQuestion, session.QuestionId, StringComparison.Ordinal))
+        {
+            _seenTiles.Clear();
+            _seenQuestion = session.QuestionId;
+        }
+        if (_seenTiles.Count == 0) return;
+        var keys = session.Seen.Select(p => p.Key).ToHashSet(StringComparer.Ordinal);
+        foreach (var key in _seenTiles.Keys.Where(k => !keys.Contains(k)).ToList()) _seenTiles.Remove(key);
     }
 
     /// <summary>Final reasons: an eligible person the policy dropped is the scene's exclusion or over the tile limit. Seated is

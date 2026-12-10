@@ -368,6 +368,43 @@ public sealed class MukanaHandsWallTests
     }
 
     [Fact]
+    public void SeenResolutionIsStickyWhileSourcePresent()
+    {
+        var b = new Board().Cand("zoom:g", "Gus One");
+        b.Raise("q1", ("Gus One", 7, Q));
+        Assert.Equal(["zoom:g"], b.Build());
+
+        // "Table 7" joins: number-in-name would now win for PIN 7, but Gus keeps his tile mid-question.
+        b.Cand("zoom:t7", "Table 7");
+        Assert.Equal(["zoom:g"], b.Build());
+        Assert.Equal("zoom:g", b.Person("pin:7").SourceId);
+        b.Raise("q1", ("Gus One", 7, A));
+        Assert.Equal(["zoom:g"], b.Build());
+
+        // An explicit panelist link to another present input still wins.
+        b.Links[7] = "zoom:t7";
+        Assert.Equal(["zoom:t7"], b.Build());
+        b.Links.Clear();
+        Assert.Equal(["zoom:t7"], b.Build());   // now sticky on the linked tile while it stays
+
+        // The next question resolves from scratch.
+        b.Raise("q2", ("Gus One", 7, Q));
+        b.Cands.RemoveAll(c => c.SourceId == "zoom:t7");
+        Assert.Equal(["zoom:g"], b.Build());
+    }
+
+    [Fact]
+    public void SeenNameMatchingTwoInputsIsAmbiguous()
+    {
+        var b = new Board().Cand("zoom:p1", "Pat Lee").Cand("zoom:p2", "Pat Lee");
+        b.Raise("q1", ("Pat Lee", 12, Q));
+        Assert.Empty(b.Build());
+        var pat = b.Person("pin:12");
+        Assert.Equal(MukanaWallReason.Ambiguous, pat.Reason);
+        Assert.Null(pat.SourceId);
+    }
+
+    [Fact]
     public void NoVideoNotSeatedThenReturns()
     {
         var b = new Board().Cand("zoom:r", "Rita Reader", video: false).Cand("zoom:g", "Gus One", video: false).Pin("Reader", "Rita Reader");

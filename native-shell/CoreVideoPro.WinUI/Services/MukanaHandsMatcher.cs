@@ -24,43 +24,14 @@ public static class MukanaHandsMatcher
         IReadOnlySet<string> excluded,
         bool anyStatus = false)
     {
-        var normalized = candidates.Select(c => NormalizeName(c.Name ?? "")).ToArray();
+        var normalized = NormalizeAll(candidates);
         var seen = new HashSet<string>(StringComparer.Ordinal);
         var rows = new List<MukanaHandMatch>();
         foreach (var hand in hands)
         {
             if (!anyStatus && hand.Status != MukanaHandStatus.Raised && hand.Status != MukanaHandStatus.Queued) continue;
 
-            MukanaMatchKind kind = MukanaMatchKind.Unmatched;
-            MukanaHandCandidate? hit = null;
-
-            if (hand.Pin is int pin)
-            {
-                if (links.TryGetValue(pin, out var linked))
-                {
-                    hit = candidates.FirstOrDefault(c => c.SourceId == linked);
-                    if (hit != null) kind = MukanaMatchKind.Linked;
-                }
-                if (hit == null)
-                {
-                    var digits = pin.ToString(CultureInfo.InvariantCulture);
-                    var byNumber = candidates.Where(c => ContainsWholeNumber(c.Name ?? "", digits)).Take(2).ToList();
-                    if (byNumber.Count == 1) { hit = byNumber[0]; kind = MukanaMatchKind.NumberInName; }
-                }
-            }
-            if (hit == null)
-            {
-                var n = NormalizeName(hand.Name);
-                if (n.Length > 0)
-                {
-                    var byName = new List<MukanaHandCandidate>(2);
-                    for (var i = 0; i < candidates.Count && byName.Count < 2; i++)
-                        if (normalized[i] == n && !CarriesDifferentNumber(candidates[i].Name ?? "", hand.Pin))
-                            byName.Add(candidates[i]);
-                    if (byName.Count == 1) { hit = byName[0]; kind = MukanaMatchKind.NameGuess; }
-                }
-            }
-
+            var (hit, kind, _) = ResolveOne(hand, links, candidates, normalized);
             if (hit == null) { rows.Add(new MukanaHandMatch(hand, MukanaMatchKind.Unmatched, null)); continue; }
             if (!seen.Add(hit.SourceId)) continue;
             if (excluded.Contains(hit.SourceId)) kind = MukanaMatchKind.Excluded;
@@ -68,6 +39,43 @@ public static class MukanaHandsMatcher
             rows.Add(new MukanaHandMatch(hand, kind, hit.SourceId));
         }
         return rows;
+    }
+
+    /// <summary>Each candidate's <see cref="NormalizeName"/>, computed once so several resolutions in one build share it.</summary>
+    public static string[] NormalizeAll(IReadOnlyList<MukanaHandCandidate> candidates)
+        => candidates.Select(c => NormalizeName(c.Name ?? "")).ToArray();
+
+    /// <summary>
+    /// Resolves one hand to a candidate with the same precedence as <see cref="Match"/> (panelist link, then a unique number in
+    /// the name, then a unique name), ignoring status and exclusions. <paramref name="normalized"/> is
+    /// <see cref="NormalizeAll"/> of <paramref name="candidates"/>. <c>AmbiguousName</c> is true when nothing resolved
+    /// and two or more inputs carry the hand's name.
+    /// </summary>
+    public static (MukanaHandCandidate? Hit, MukanaMatchKind Kind, bool AmbiguousName) ResolveOne(
+        MukanaHand hand,
+        IReadOnlyDictionary<int, string> links,
+        IReadOnlyList<MukanaHandCandidate> candidates,
+        string[] normalized)
+    {
+        if (hand.Pin is int pin)
+        {
+            if (links.TryGetValue(pin, out var linked) && candidates.FirstOrDefault(c => c.SourceId == linked) is { } byLink)
+                return (byLink, MukanaMatchKind.Linked, false);
+            var digits = pin.ToString(CultureInfo.InvariantCulture);
+            var byNumber = candidates.Where(c => ContainsWholeNumber(c.Name ?? "", digits)).Take(2).ToList();
+            if (byNumber.Count == 1) return (byNumber[0], MukanaMatchKind.NumberInName, false);
+        }
+        var n = NormalizeName(hand.Name);
+        if (n.Length > 0)
+        {
+            var byName = new List<MukanaHandCandidate>(2);
+            for (var i = 0; i < candidates.Count && byName.Count < 2; i++)
+                if (normalized[i] == n && !CarriesDifferentNumber(candidates[i].Name ?? "", hand.Pin))
+                    byName.Add(candidates[i]);
+            if (byName.Count == 1) return (byName[0], MukanaMatchKind.NameGuess, false);
+            if (byName.Count > 1) return (null, MukanaMatchKind.Unmatched, true);
+        }
+        return (null, MukanaMatchKind.Unmatched, false);
     }
 
     private static bool ContainsWholeNumber(string text, string digits)
