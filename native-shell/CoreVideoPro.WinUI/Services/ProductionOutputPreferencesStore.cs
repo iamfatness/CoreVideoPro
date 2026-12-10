@@ -310,6 +310,7 @@ public sealed class PersistedDynamicGallerySettings
     public bool AutoFill { get; set; } = true;
     public string? MembershipMode { get; set; }
     public int MaxTiles { get; set; } = 16;
+    public List<PinnedPerson>? PinnedPeople { get; set; }
     public string TileAspect { get; set; } = "16:9";
     public double CustomAspectRatio { get; set; } = 16.0 / 9.0;
     public double GutterPercent { get; set; } = 0.741;

@@ -119,6 +119,8 @@ public sealed class DynamicGallerySettings
     /// <summary>Meeting number the Zoom identities were saved in. Legacy session ids are only valid in this meeting.</summary>
     public string? BoundMeetingId { get; set; }
     public int MaxTiles { get; set; } = 16;
+    /// <summary>Hands wall: people seated first (Host, Reader) by display name, ahead of raised hands.</summary>
+    public List<PinnedPerson> PinnedPeople { get; set; } = [];
     public string TileAspect { get; set; } = "16:9";
     public double CustomAspectRatio { get; set; } = 16.0 / 9.0;
     public double GutterPercent { get; set; } = 0.741;
@@ -152,6 +154,7 @@ public sealed class DynamicGallerySettings
         OmittedSourceIds = [.. OmittedSourceIds],
         BoundMeetingId = BoundMeetingId,
         MaxTiles = MaxTiles,
+        PinnedPeople = PinnedPeople.Select(p => p.Clone()).ToList(),
         TileAspect = TileAspect,
         CustomAspectRatio = CustomAspectRatio,
         GutterPercent = GutterPercent,
@@ -168,6 +171,13 @@ public sealed class DynamicGallerySettings
         AnimationDurationMs = AnimationDurationMs,
         NameEachTile = NameEachTile
     };
+}
+
+public sealed class PinnedPerson
+{
+    public string Label { get; set; } = "Host";
+    public string DisplayName { get; set; } = "";
+    public PinnedPerson Clone() => new() { Label = Label, DisplayName = DisplayName };
 }
 
 public sealed class TilesMemberOverride
