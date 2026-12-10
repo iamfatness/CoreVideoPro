@@ -21,14 +21,15 @@ public static class MukanaHandsMatcher
         IReadOnlyList<MukanaHand> hands,
         IReadOnlyDictionary<int, string> links,
         IReadOnlyList<MukanaHandCandidate> candidates,
-        IReadOnlySet<string> excluded)
+        IReadOnlySet<string> excluded,
+        bool anyStatus = false)
     {
         var normalized = candidates.Select(c => NormalizeName(c.Name ?? "")).ToArray();
         var seen = new HashSet<string>(StringComparer.Ordinal);
         var rows = new List<MukanaHandMatch>();
         foreach (var hand in hands)
         {
-            if (hand.Status != MukanaHandStatus.Raised && hand.Status != MukanaHandStatus.Queued) continue;
+            if (!anyStatus && hand.Status != MukanaHandStatus.Raised && hand.Status != MukanaHandStatus.Queued) continue;
 
             MukanaMatchKind kind = MukanaMatchKind.Unmatched;
             MukanaHandCandidate? hit = null;
