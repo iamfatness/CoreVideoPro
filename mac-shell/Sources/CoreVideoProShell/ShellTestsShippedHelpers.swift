@@ -267,7 +267,7 @@ extension ShellTests {
         }
         expect(!bridge.contains("processInfo.environment") && !bridge.contains("ShellEnvironment"), "the bridge never reads the shell's environment")
         // Every other Process() runs a fixed system tool, never a helper.
-        expectEqual(processes.count, 3, "three Process() in the shell (core bridge, relaunch, archive): \(processes)")
+        expectEqual(processes.count, 4, "four Process() in the shell (core bridge, relaunch, support archive, crash-report ditto): \(processes)")
         for (name, text) in sources where text.range(of: #"(?<![A-Za-z])Process\(\)"#, options: .regularExpression) != nil
             && name != "MediaCoreBridge.swift" {
             let tools = text.components(separatedBy: "executableURL = URL(fileURLWithPath: \"").dropFirst().map { $0.prefix { $0 != "\"" } }

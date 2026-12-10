@@ -71,9 +71,9 @@ enum CrashReportScanner {
         return byPath.values.sorted { ($0.lastWrite, $0.path) < ($1.lastWrite, $1.path) }
     }
 
-    /// ~/Library/Logs/DiagnosticReports and its Retired folder.
+    /// The crash-report folder (StateRoot owns the real path; isolated runs get their own) and its Retired folder.
     static func defaultDirectories() -> [String] {
-        let base = NSHomeDirectory() + "/Library/Logs/DiagnosticReports"
+        let base = StateRoot.crashReportDirectory
         return [base, base + "/Retired"]
     }
 }
