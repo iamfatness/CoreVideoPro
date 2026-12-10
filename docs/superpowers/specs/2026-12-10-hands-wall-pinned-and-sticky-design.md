@@ -1,6 +1,6 @@
 # Hands wall: pinned people, manual adds, sticky hands — design
 
-Status: draft for owner approval, 2026-12-10. Builds on the shipped raised-hands Tiles wall
+Status: owner answers recorded 2026-12-10; awaiting approval of the whole design. Builds on the shipped raised-hands Tiles wall
 (`2026-12-08-mukana-hands-tiles-design.md`, PR #1388).
 
 ## Intent
@@ -127,14 +127,12 @@ On a normal show the audience asks (not on the panel) and panelists raise hands 
 - **App check** with the fake Zoom engine and a scripted MukanaAPI (or questions.iamfatness.us during a
   show).
 
-## Open questions (the owner's)
+## Owner answers (2026-12-10)
 
-1. **Manual adds:** stay for the whole session until removed (proposed), or leave at the next question
-   like Mukana people?
-2. **Order:** pinned first, then added, then Mukana people (proposed). Or Mukana people first, so the
-   answerers get the big tiles?
-3. **Answerers per question:** is there a cap on how many Mukana people should stay seated within one
-   question, or is it everyone who raised a hand, up to the wall's tile limit?
+1. **Manual adds** stay for the whole show until the operator removes them.
+2. **Order:** pinned (host, reader) first, then added, then Mukana answerers in the order their hands came
+   up.
+3. **Answerers:** everyone whose hand came up for the question stays, up to the wall's tile limit (16).
 
 ## Claude's calls (the owner can overrule)
 
@@ -142,6 +140,32 @@ On a normal show the audience asks (not on the panel) and panelists raise hands 
 - The hands panel hosts all the controls; there is no new page.
 - New arrivals append (stable order).
 - "Remove" on a Mukana person lasts for the current question only.
+
+Settled after the builder check:
+
+- **Question change** means the hands data is live and either the id changes to a different non-null id,
+  or it stays null for at least 5 s. A brief null between questions, or a disconnect, never clears the
+  wall.
+- **Exclusions:** pinning or adding bypasses only the Zoom-host exclusion. Self (CVP's own Zoom user) and
+  the reserved speaker spot stay excluded; the panel shows "on the speaker spot". The scene's own exclusions
+  still apply, and the panel shows the reason.
+- **Removing or editing while the wall is on Program** waits for the next Take, consistent with the freeze.
+  The panel says "applies after the cut".
+- **Identity across a Zoom rejoin:**
+  - `Seen` is keyed by the Mukana panelist PIN and resolved to a tile on each build.
+  - `Added` and pinned people are keyed by normalised display name.
+  - A rejoiner keeps their seat once matched again.
+- **Video off:** same as today. A seated person with no video drops from the tiles and returns when video
+  returns, as long as they're still pinned, added or seen. The panel shows "no video".
+- **Scope:**
+  - `Seen`, `Added` and `Removed` are per show (the meeting and question), tracked whenever hands data
+    arrives, whether or not a hands scene is on screen.
+  - Pinned people are per scene.
+- **Storage:** `PinnedPeople` lives in `DynamicGallerySettings` next to `MembershipMode` and `MaxTiles`,
+  through the same store that saves them today. Absent means none, so no repair migration is needed.
+- **Ambiguous pinned name** (two people match): seat neither, and the panel shows "ambiguous name".
+- **Matcher:** `MukanaHandsMatcher.Match` gains an "any status" parameter used only by the wall. The panel
+  table and the OHG view keep Raised/Queued as today.
 
 ## Ownership
 
