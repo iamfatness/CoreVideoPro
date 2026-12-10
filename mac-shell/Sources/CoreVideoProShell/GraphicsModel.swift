@@ -27,10 +27,14 @@ final class GraphicsModel: ObservableObject {
     /// The show document (playlist rows, template pins; everything else verbatim).
     @Published var document = GraphicsDocument() {
         // A different show stops social review (Windows OnLibraryChanged).
-        didSet { if document.showId != oldValue.showId, let review = socialReviewIfCreated {
-            let next = document.showId
-            Task { @MainActor in await review.showChanged(to: next) }
-        } }
+        didSet {
+            guard document.showId != oldValue.showId else { return }
+            mukanaReviewIfCreated?.disconnect()
+            if let review = socialReviewIfCreated {
+                let next = document.showId
+                Task { @MainActor in await review.showChanged(to: next) }
+            }
+        }
     }
     @Published var documentReadOnly = false
     @Published var documentStatus = ""
@@ -93,6 +97,13 @@ final class GraphicsModel: ObservableObject {
     }
     /// Created only if the operator ever opened social review.
     var socialReviewIfStarted: SocialReviewModel? { socialReviewIfCreated }
+    private var mukanaReviewIfCreated: MukanaReviewModel?
+    var mukanaReview: MukanaReviewModel {
+        if let existing = mukanaReviewIfCreated { return existing }
+        let review = MukanaReviewModel(playout: playout)
+        mukanaReviewIfCreated = review
+        return review
+    }
     private var lastNode: NSDictionary?
 
     init(coreRunning: @escaping () -> Bool, send: @escaping (JSONObject) async throws -> JSONObject,

@@ -4203,6 +4203,8 @@ enum ShellTests {
         }
 
         let cases: [(String, () -> Void)] = [
+            ("graphics-mukana/protocol", testMukanaProtocol),
+            ("graphics-mukana/approval-cue-and-update", testMukanaApprovalCueAndUpdate),
             ("monitor/revisioned-projection", testMonitorControlProjection),
             ("audio-route/revisioned-projection", testAudioRouteControlProjection),
             ("zoom-roster/recovery-projection", testZoomRosterProjection),
