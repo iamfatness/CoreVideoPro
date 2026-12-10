@@ -8,6 +8,8 @@ public interface IMukanaHandsEditHost
     /// <summary>The scene's wall settings when it exists and is in mukana-hands mode, else null. Read only: edits go through
     /// <see cref="PersistPinned"/>.</summary>
     DynamicGallerySettings? HandsWall(string sceneId);
+    /// <summary>True when the scene is a built-in (catalog) scene: only custom scenes persist, so its pins last until restart.</summary>
+    bool IsBuiltInScene(string sceneId);
     /// <summary>True when that scene is a hands wall on Program; a null id asks whether any hands wall is on Program.</summary>
     bool HandsWallOnProgram(string? sceneId);
     /// <summary>Saves the scene's new pinned list to every copy of the scene and to the show.</summary>
@@ -27,6 +29,7 @@ public sealed class MukanaHandsEditor(IMukanaHandsEditHost host)
     public const int MaxPinned = 16;
     public const int MaxLabelLength = 40;
     public const string AppliesAfterCut = "Applies after the cut.";
+    public const string BuiltInNote = "Built-in scene: pins last until restart. Save a copy of the scene to keep them.";
 
     public string Message { get; private set; } = "";
 
@@ -63,6 +66,26 @@ public sealed class MukanaHandsEditor(IMukanaHandsEditHost host)
         return Done($"Unpinned {(displayName ?? "").Trim()}.", sceneId);
     }
 
+    /// <summary>Moves a pinned person to <paramref name="newIndex"/> (clamped), saved like a pin.</summary>
+    public bool Move(string sceneId, string? displayName, int newIndex)
+    {
+        var key = MukanaHandsMatcher.NormalizeName(displayName ?? "");
+        if (host.HandsWall(sceneId) is not { } wall) return Fail("That scene is not a raised-hands wall.");
+        var pinned = wall.PinnedPeople.Select(p => p.Clone()).ToList();
+        var from = key.Length == 0 ? -1 : pinned.FindIndex(p => MukanaHandsMatcher.NormalizeName(p.DisplayName ?? "") == key);
+        if (from < 0) return Fail($"{(displayName ?? "").Trim()} is not pinned.");
+        var to = Math.Clamp(newIndex, 0, pinned.Count - 1);
+        var person = pinned[from];
+        if (to != from)
+        {
+            pinned.RemoveAt(from);
+            pinned.Insert(to, person);
+            host.PersistPinned(sceneId, pinned);
+            host.ResyncHands();
+        }
+        return Done($"Moved {person.DisplayName} to position {to + 1}.", sceneId);
+    }
+
     /// <summary>Adds a person for the whole show (the session's Changed resyncs the wall).</summary>
     public bool Add(string? displayName)
     {
@@ -84,6 +107,7 @@ public sealed class MukanaHandsEditor(IMukanaHandsEditHost host)
     private bool Done(string message, string? sceneId)
     {
         Message = host.HandsWallOnProgram(sceneId) ? message + " " + AppliesAfterCut : message;
+        if (sceneId is not null && host.IsBuiltInScene(sceneId)) Message += " " + BuiltInNote;
         return true;
     }
 }

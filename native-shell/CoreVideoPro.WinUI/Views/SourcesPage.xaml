@@ -306,10 +306,12 @@
     <ItemsRepeater ItemsSource="{x:Bind ViewModel.MukanaPinnedItems, Mode=OneWay}" AutomationProperties.AutomationId="MukanaPinnedList">
      <ItemsRepeater.Layout><StackLayout Spacing="4"/></ItemsRepeater.Layout>
      <ItemsRepeater.ItemTemplate><DataTemplate x:DataType="vm:MukanaPinnedRowViewModel">
-      <Grid ColumnSpacing="8" AutomationProperties.Name="{x:Bind AutomationName}"><Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+      <Grid ColumnSpacing="8" AutomationProperties.Name="{x:Bind AutomationName}"><Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
        <Border CornerRadius="4" Padding="6,1" Background="#2A3441" VerticalAlignment="Center"><TextBlock Text="{x:Bind LabelText}" FontSize="11" Foreground="#B7C1CE"/></Border>
        <TextBlock Grid.Column="1" Text="{x:Bind DisplayName}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
-       <Button Grid.Column="2" Content="Unpin" Click="OnMukanaUnpinClicked" VerticalAlignment="Center" AutomationProperties.AutomationId="MukanaPinnedUnpin" AutomationProperties.Name="{x:Bind AutomationName}"/>
+       <Button Grid.Column="2" Content="Up" Click="OnMukanaPinnedMoveUpClicked" VerticalAlignment="Center" AutomationProperties.AutomationId="MukanaPinnedMoveUp" AutomationProperties.Name="{x:Bind MoveUpName}"/>
+       <Button Grid.Column="3" Content="Down" Click="OnMukanaPinnedMoveDownClicked" VerticalAlignment="Center" AutomationProperties.AutomationId="MukanaPinnedMoveDown" AutomationProperties.Name="{x:Bind MoveDownName}"/>
+       <Button Grid.Column="4" Content="Unpin" Click="OnMukanaUnpinClicked" VerticalAlignment="Center" AutomationProperties.AutomationId="MukanaPinnedUnpin" AutomationProperties.Name="{x:Bind AutomationName}"/>
       </Grid>
      </DataTemplate></ItemsRepeater.ItemTemplate>
     </ItemsRepeater>

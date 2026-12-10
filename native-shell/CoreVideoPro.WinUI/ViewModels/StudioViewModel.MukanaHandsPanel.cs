@@ -8,7 +8,7 @@ namespace CoreVideoPro.WinUI.ViewModels;
 /// <summary>Operator panel for a Tiles scene in Mukana raised-hands mode (strangler partial): header, hand rows with link/unlink,
 /// the Pinned list, the "On the wall" list with reasons, and the pin / unpin / add / remove edits (<see cref="MukanaHandsEditor"/>).
 /// Rows are rebuilt wholesale on the UI thread whenever hands, links, the session, the Preview scene or its mode change.</summary>
-public sealed partial class StudioViewModel : IMukanaHandsEditHost
+public sealed partial class StudioViewModel : IMukanaHandsEditHost, IMukanaHandsControlHost
 {
     private ObservableCollection<MukanaHandRowViewModel> _mukanaHandRowItems = [];
     private ObservableCollection<MukanaWallPersonViewModel> _mukanaWallPersonItems = [];
@@ -133,6 +133,8 @@ public sealed partial class StudioViewModel : IMukanaHandsEditHost
     /// <summary>Pins a person (label Host, Reader or free text) on a hands-wall scene; saved with the show.</summary>
     public bool PinHandsPerson(string sceneId, string label, string displayName) => HandsEdit(e => e.Pin(sceneId, label, displayName));
     public bool UnpinHandsPerson(string sceneId, string displayName) => HandsEdit(e => e.Unpin(sceneId, displayName));
+    /// <summary>Moves a pinned person to a new place in the wall's pinned order (index clamped).</summary>
+    public bool MoveHandsPin(string sceneId, string displayName, int newIndex) => HandsEdit(e => e.Move(sceneId, displayName, newIndex));
     /// <summary>Adds a person to every hands wall for this show (until removed or the meeting changes).</summary>
     public bool AddHandsPerson(string displayName) => HandsEdit(e => e.Add(displayName));
     /// <summary>Removes an added person, or a Mukana person for the current question, by wall key.</summary>
@@ -167,6 +169,12 @@ public sealed partial class StudioViewModel : IMukanaHandsEditHost
         var scene = sceneId == PreviewSceneId ? PreviewScene : _scenes.FirstOrDefault(s => s.Id == sceneId);
         return scene is not null && UsesMukanaHands(scene) ? scene : null;
     }
+
+    bool IMukanaHandsEditHost.IsBuiltInScene(string sceneId) => SceneCatalogPolicy.IsCatalogScene(sceneId);
+
+    bool IMukanaHandsControlHost.SceneExists(string sceneId) => !string.IsNullOrEmpty(sceneId) && (sceneId == PreviewSceneId || _scenes.Any(s => s.Id == sceneId));
+    bool IMukanaHandsControlHost.IsHandsScene(string sceneId) => HandsScene(sceneId) is not null;
+    string IMukanaHandsControlHost.HandsMessage => MukanaHandsMessage;
 
     DynamicGallerySettings? IMukanaHandsEditHost.HandsWall(string sceneId) => HandsScene(sceneId)?.DynamicGallery;
 

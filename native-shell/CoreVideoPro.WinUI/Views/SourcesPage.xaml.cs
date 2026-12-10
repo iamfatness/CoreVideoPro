@@ -182,6 +182,24 @@ public sealed partial class SourcesPage : UserControl, INotifyPropertyChanged, I
         catch (Exception ex) { LaunchLog.WriteException("mukana-hands: add picker failed", ex); }
     }
 
+    /// <summary>Move up / down reorder the saved pinned list one place; the list rebuilds on a later dispatcher turn (never in the click).</summary>
+    private void OnMukanaPinnedMoveUpClicked(object sender, RoutedEventArgs e) => MovePinned(sender, -1);
+    private void OnMukanaPinnedMoveDownClicked(object sender, RoutedEventArgs e) => MovePinned(sender, 1);
+
+    private void MovePinned(object sender, int delta)
+    {
+        try
+        {
+            if (sender is not FrameworkElement { DataContext: MukanaPinnedRowViewModel row } || ViewModel is not { } viewModel) return;
+            var sceneId = viewModel.PreviewScene.Id;
+            var pinned = viewModel.PreviewScene.DynamicGallery?.PinnedPeople;
+            var at = pinned?.FindIndex(p => string.Equals(p.DisplayName, row.DisplayName, StringComparison.Ordinal)) ?? -1;
+            if (at < 0) return;
+            viewModel.MoveHandsPin(sceneId, row.DisplayName, at + delta);
+        }
+        catch (Exception ex) { LaunchLog.WriteException("mukana-hands: move click failed", ex); }
+    }
+
     private void OnMukanaUnpinClicked(object sender, RoutedEventArgs e)
     {
         try

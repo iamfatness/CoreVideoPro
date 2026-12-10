@@ -76,6 +76,7 @@ public sealed class MukanaHandsPanelTests
         public int Resyncs { get; private set; }
         public MukanaHandsSession Session { get; } = new();
         public DynamicGallerySettings? HandsWall(string sceneId) => Walls.GetValueOrDefault(sceneId);
+        public bool IsBuiltInScene(string sceneId) => false;
         public bool HandsWallOnProgram(string? sceneId) => sceneId is null ? OnProgram.Count > 0 : OnProgram.Contains(sceneId);
         public void PersistPinned(string sceneId, List<PinnedPerson> pinned)
         {

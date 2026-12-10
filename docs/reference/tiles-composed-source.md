@@ -477,3 +477,36 @@ the `MaxTiles` cap are applied before it is compared, sent or frozen.
   throws, matching the "Could not save the link." message.
 
 **Not verified live.** The panel XAML compiles and the pure logic is unit-tested; it has not been looked at in the running app.
+
+## Mukana hands wall: who is seated (pinned, added and seen; design 2026-12-10)
+
+Spec: `docs/superpowers/specs/2026-12-10-hands-wall-pinned-and-sticky-design.md`. Code: `MukanaHandsWall`, `MukanaHandsMembership`,
+`MukanaHandsSession` (+ `MukanaHandsSessionFeed`), `MukanaHandsEditor`, `MukanaHandsControl`, `StudioViewModel.MukanaHandsPanel`.
+
+- **Who is seated, in this order.** Pinned people (host, reader, free-text label), then added people, then Mukana people seen for the
+  current question, in the order their hands came up. Everyone whose hand came up stays for the question (up to the wall's tile limit,
+  16), so a person who answers (queued, active, answered) and whose hand then disappears keeps their tile.
+- **Sticky per question.** "Seen" is per show, keyed by the Mukana panelist PIN, tracked whenever hands data arrives (a hands scene
+  need not be on screen). A different non-null question id clears Seen and the question's Removed list. A null question id clears them
+  only after 5 s of staying null (a brief null between questions, or a disconnect, never clears the wall). Reconnecting to the same
+  server and meeting keeps everything; a new server or a new Zoom meeting id forgets Seen and Added.
+- **Pinned: saved per scene.** `DynamicGallerySettings.PinnedPeople` (ordered `{label, displayName}`, max 16), saved with the show,
+  matched each meeting by normalised display name. Pinned and added people bypass only the Zoom-host exclusion; self and the reserved
+  speaker spot stay excluded.
+- **Added: per show.** Kept until removed or the meeting/server changes (not saved to the show file).
+- **Program is frozen at Take.** Pin, add, remove and move edits made while the wall is on Program say "Applies after the cut."; the
+  Preview wall changes at once, Program takes it at the next Take (`TilesHandsFreeze`). A hand Mukana deletes while on Program keeps
+  its tile.
+- **Reasons** (the panel's "On the wall" rows and `tiles.hands.state`): Pinned (label), Added, Hand: queued / active / answered /
+  raised, Answered earlier this question, Not in meeting, Ambiguous name, No video, On the speaker spot, Excluded in this scene,
+  Removed for this question, Over the tile limit, Held until the cut.
+- **Control API** (unauthenticated local API, positional args as the registry lists them; a successful edit replies `{"message": ...}`,
+  a refusal replies the sentence). Errors: unknown scene, a scene that is not a hands wall, a missing argument.
+  - `tiles.hands.pin {sceneId, label, displayName}`: the same person again relabels; label may be blank.
+  - `tiles.hands.unpin {sceneId, displayName}`
+  - `tiles.hands.move {sceneId, displayName, index}`: index from 0, clamped; reorders the pinned list.
+  - `tiles.hands.add {displayName}`
+  - `tiles.hands.remove {key}`: removes an added person, or a Mukana person for the current question only.
+  - `tiles.hands.state {sceneId}`: `[{key, name, label, reason, sourceId, seated}]` for everyone the wall considered.
+- **Built-in scenes.** Only `custom-*` scenes persist. Pinning, unpinning or moving on a built-in (catalog) scene works, but the
+  message adds "Built-in scene: pins last until restart. Save a copy of the scene to keep them."

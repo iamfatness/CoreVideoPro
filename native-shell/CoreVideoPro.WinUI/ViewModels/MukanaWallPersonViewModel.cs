@@ -57,6 +57,8 @@ public sealed class MukanaPinnedRowViewModel(PinnedPerson person)
     public string DisplayName { get; } = person.DisplayName ?? "";
     public string LabelText { get; } = string.IsNullOrWhiteSpace(person.Label) ? "Pinned" : person.Label.Trim();
     public string AutomationName => $"{LabelText}: {DisplayName}";
+    public string MoveUpName => $"Move {DisplayName} up";
+    public string MoveDownName => $"Move {DisplayName} down";
 }
 
 /// <summary>Builds the "On the wall" rows. Pure so the held-until-the-cut rule is testable.</summary>
