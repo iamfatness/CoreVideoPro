@@ -77,6 +77,8 @@ enum ZoomJoinStatus {
         return warnings.last ?? "Zoom did not say why the join failed."
     }
 
+    static let waitingRoom = "Waiting for the host to admit you."
+
     static let checkingEngine = "Checking the Zoom engine…"
     static let retryingEngineCheck = "Checking the Zoom engine is taking longer than usual; trying again."
 
@@ -96,6 +98,8 @@ enum ZoomJoinStatus {
     static func reconcile(current: String, snapshot: JSONObject) -> String {
         if let failure = failure(from: snapshot) { return failure }
         switch snapshot["meetingState"] as? String {
+        case "waiting_room": return waitingRoom
+        case "idle" where current == waitingRoom: return ""
         case "in_meeting", "in-meeting": return ""
         default: return current
         }

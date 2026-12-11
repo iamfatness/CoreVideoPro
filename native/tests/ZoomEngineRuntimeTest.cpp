@@ -20,6 +20,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <future>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -1581,6 +1582,190 @@ TEST(ZoomEngineRuntime, ActualDecodedArrivalPreparesExactGpuViewWithoutRestampin
   EXPECT_EQ(compositor->sourceTexStats().scratchUploads, 0u);
 }
 #endif
+
+TEST(ZoomEngineRuntime, WaitingRoomAnswersJoinAndAdmitsAfterTheJoinDeadline) {
+  using namespace corevideo::modules;
+  using namespace std::chrono_literals;
+  setEnv("COREVIDEO_ZOOM_ENGINE_PATH", "C:/fake/corevideo-zoom-engine.exe");
+  setEnv("COREVIDEO_ZOOM_JOIN_WAIT_MS", "500");
+  ZoomEngineRuntime runtime;
+  auto fake = std::make_shared<FakeZoomEngineProcessClient>();
+  runtime.installEngineProcessForTest(fake);
+  const auto generation = ZoomEngineRuntimeTestAccess::generation(runtime);
+  auto joining = std::async(std::launch::async, [&] {
+    return runtime.join(corevideo::rpc::Json::Object{{"meetingNumber", "123456789"}});
+  });
+  ASSERT_TRUE(fake->waitForSentLines(1, 2s));
+  const auto afterDeadline = std::chrono::steady_clock::now() + 550ms;
+  const auto waiting = parseZoomEngineEvent(R"({"cmd":"waiting_room"})").value();
+  ZoomEngineRuntimeTestAccess::applyFromGeneration(runtime, waiting, generation);
+  EXPECT_TRUE(joining.wait_for(300ms) == std::future_status::ready);
+  EXPECT_EQ(joining.get().getString("meetingState"), "waiting_room");
+  std::this_thread::sleep_until(afterDeadline);
+  EXPECT_EQ(runtime.snapshot().getString("meetingState"), "waiting_room");
+  EXPECT_EQ(ZoomEngineRuntimeTestAccess::generation(runtime), generation);
+  ZoomEngineRuntimeTestAccess::applyFromGeneration(runtime, {ZoomEngineEventKind::Joined}, generation);
+  EXPECT_EQ(runtime.snapshot().getString("meetingState"), "in_meeting");
+  unsetEnv("COREVIDEO_ZOOM_ENGINE_PATH");
+  unsetEnv("COREVIDEO_ZOOM_JOIN_WAIT_MS");
+}
+
+TEST(ZoomEngineRuntime, WaitingRoomMediaWarningKeepsStaleRosterAndFramesOutsideUntilAdmission) {
+  using namespace corevideo::modules;
+  setEnv("COREVIDEO_ZOOM_ENGINE_PATH", "C:/fake/corevideo-zoom-engine.exe");
+  ZoomEngineRuntime runtime;
+  unsetEnv("COREVIDEO_ZOOM_ENGINE_PATH");
+  runtime.installEngineProcessForTest(std::make_shared<FakeZoomEngineProcessClient>());
+  const auto emit = [&](const char* line) { runtime.applyEngineEventForTest(parseZoomEngineEvent(line).value()); };
+  emit(R"({"cmd":"waiting_room"})");
+  emit(R"({"cmd":"error","msg":"raw_media_start_failed","reason":"not_in_meeting"})");
+  emit(R"({"cmd":"participants","meeting_generation":1,"roster_revision":4,"participants":[{"id":42}]})");
+  emit(R"({"cmd":"frame","participant_id":42,"source_uuid":"participant-video-42-camera","w":4,"h":4,"byte_len":24})");
+  const auto waiting = runtime.snapshot();
+  EXPECT_EQ(waiting.getString("meetingState"), "waiting_room");
+  ASSERT_TRUE(waiting.get("warnings") != nullptr);
+  EXPECT_EQ(waiting.get("warnings")->asArray().back().asString(), "raw_media_start_failed");
+  EXPECT_TRUE(waiting.get("participants")->asArray().empty());
+  EXPECT_FALSE(ZoomEngineRuntimeTestAccess::hasVideoCaches(runtime, "participant-video-42-camera", 42));
+  emit(R"({"cmd":"joined"})");
+  emit(R"({"cmd":"participants","meeting_generation":1,"roster_revision":1,"participants":[{"id":43}]})");
+  const auto admitted = runtime.snapshot();
+  EXPECT_EQ(admitted.getString("meetingState"), "in_meeting");
+  ASSERT_EQ(admitted.get("participants")->asArray().size(), 1u);
+  EXPECT_EQ(admitted.get("participants")->asArray().front().getString("userId"), "43");
+}
+
+TEST(ZoomEngineRuntime, WaitingRoomRejectionAuthenticationFailureAndHelperLossAreTerminal) {
+  using namespace corevideo::modules;
+  for (const auto* verdict : {R"({"cmd":"error","msg":"meeting_failed","reason":"MEETING_FAIL_PASSWORD_ERR"})",
+                              R"({"cmd":"auth_fail","stage":"sdk_auth"})",
+                              R"({"cmd":"error","msg":"identity_expired"})", ""}) {
+    setEnv("COREVIDEO_ZOOM_ENGINE_PATH", "C:/fake/corevideo-zoom-engine.exe");
+    ZoomEngineRuntime runtime;
+    unsetEnv("COREVIDEO_ZOOM_ENGINE_PATH");
+    auto fake = std::make_shared<FakeZoomEngineProcessClient>();
+    runtime.installEngineProcessForTest(fake);
+    runtime.applyEngineEventForTest({ZoomEngineEventKind::WaitingRoom});
+    if (*verdict) {
+      runtime.applyEngineEventForTest(parseZoomEngineEvent(verdict).value());
+    } else {
+      fake->setRunning(false);
+      ZoomEngineRuntimeTestAccess::runReader(runtime);
+    }
+    runtime.applyEngineEventForTest({ZoomEngineEventKind::Joined});
+    EXPECT_EQ(runtime.snapshot().getString("meetingState"), "error");
+  }
+}
+
+TEST(ZoomEngineRuntime, HostEndingTheWaitingSessionFencesLateAdmission) {
+  using namespace corevideo::modules;
+  setEnv("COREVIDEO_ZOOM_ENGINE_PATH", "C:/fake/corevideo-zoom-engine.exe");
+  ZoomEngineRuntime runtime;
+  unsetEnv("COREVIDEO_ZOOM_ENGINE_PATH");
+  runtime.applyEngineEventForTest({ZoomEngineEventKind::WaitingRoom});
+  runtime.applyEngineEventForTest({ZoomEngineEventKind::Left});
+  runtime.applyEngineEventForTest({ZoomEngineEventKind::Joined});
+  EXPECT_EQ(runtime.snapshot().getString("meetingState"), "idle");
+}
+
+TEST(ZoomEngineRuntime, LegacyUnversionedRosterStillWorksAfterReadmission) {
+  using namespace corevideo::modules;
+  setEnv("COREVIDEO_ZOOM_ENGINE_PATH", "C:/fake/corevideo-zoom-engine.exe");
+  ZoomEngineRuntime runtime;
+  unsetEnv("COREVIDEO_ZOOM_ENGINE_PATH");
+  const auto emit = [&](const char* line) { runtime.applyEngineEventForTest(parseZoomEngineEvent(line).value()); };
+  emit(R"({"cmd":"joined"})");
+  emit(R"({"cmd":"participants","participants":[{"id":42}]})");
+  emit(R"({"cmd":"waiting_room"})");
+  emit(R"({"cmd":"joined"})");
+  emit(R"({"cmd":"participants","participants":[{"id":43}]})");
+  const auto admitted = runtime.snapshot();
+  ASSERT_EQ(admitted.get("participants")->asArray().size(), 1u);
+  EXPECT_EQ(admitted.get("participants")->asArray().front().getString("userId"), "43");
+}
+
+TEST(ZoomEngineRuntime, ReadmissionRequiresANewerVersionedRosterGeneration) {
+  using namespace corevideo::modules;
+  setEnv("COREVIDEO_ZOOM_ENGINE_PATH", "C:/fake/corevideo-zoom-engine.exe");
+  ZoomEngineRuntime runtime;
+  unsetEnv("COREVIDEO_ZOOM_ENGINE_PATH");
+  const auto emit = [&](const char* line) { runtime.applyEngineEventForTest(parseZoomEngineEvent(line).value()); };
+  emit(R"({"cmd":"joined"})");
+  emit(R"({"cmd":"participants","meeting_generation":1,"roster_revision":4,"participants":[{"id":42}]})");
+  emit(R"({"cmd":"waiting_room"})");
+  emit(R"({"cmd":"joined"})");
+  emit(R"({"cmd":"participants","meeting_generation":1,"roster_revision":9,"participants":[{"id":42}]})");
+  EXPECT_TRUE(runtime.snapshot().get("participants")->asArray().empty());
+  emit(R"({"cmd":"participants","meeting_generation":2,"roster_revision":1,"participants":[{"id":43}]})");
+  const auto admitted = runtime.snapshot();
+  ASSERT_EQ(admitted.get("participants")->asArray().size(), 1u);
+  EXPECT_EQ(admitted.get("participants")->asArray().front().getString("userId"), "43");
+}
+
+TEST(ZoomEngineRuntime, CancellingOrReplacingWaitingJoinFencesStaleAdmission) {
+  using namespace corevideo::modules;
+  setEnv("COREVIDEO_ZOOM_ENGINE_PATH", "C:/missing/corevideo-zoom-engine.exe");
+  for (bool cancel : {false, true}) {
+    ZoomEngineRuntime runtime;
+    auto fake = std::make_shared<FakeZoomEngineProcessClient>();
+    runtime.installEngineProcessForTest(fake);
+    const auto generation = ZoomEngineRuntimeTestAccess::generation(runtime);
+    const auto waiting = parseZoomEngineEvent(R"({"cmd":"waiting_room"})").value();
+    ZoomEngineRuntimeTestAccess::applyFromGeneration(runtime, waiting, generation);
+    ASSERT_EQ(runtime.snapshot().getString("meetingState"), "waiting_room");
+    if (cancel) {
+      const auto left = runtime.leave();
+      EXPECT_EQ(left.getString("meetingState"), "idle");
+      ZoomEngineRuntimeTestAccess::applyFromGeneration(runtime, {ZoomEngineEventKind::Joined}, generation);
+      ZoomEngineRuntimeTestAccess::applyFromGeneration(runtime, waiting, generation);
+      EXPECT_EQ(runtime.snapshot().getString("meetingState"), "idle");
+    }
+    const auto retry = runtime.join(corevideo::rpc::Json::Object{{"meetingNumber", "987654321"}});
+    EXPECT_FALSE(fake->running());
+    EXPECT_EQ(retry.getString("meetingState"), "error");  // new executable deliberately missing
+    ZoomEngineRuntimeTestAccess::applyFromGeneration(runtime, {ZoomEngineEventKind::Joined}, generation);
+    EXPECT_EQ(runtime.snapshot().getString("meetingState"), "error");
+  }
+  unsetEnv("COREVIDEO_ZOOM_ENGINE_PATH");
+}
+
+TEST(ZoomEngineRuntime, RejectedJoinSurvivesSdkLeftButNotOperatorLeaveOrRetry) {
+  using namespace corevideo::modules;
+  setEnv("COREVIDEO_ZOOM_ENGINE_PATH", "C:/missing/corevideo-zoom-engine.exe");
+  setEnv("COREVIDEO_ZOOM_JOIN_WAIT_MS", "300");
+  ZoomEngineRuntime runtime;
+  auto fake = std::make_shared<FakeZoomEngineProcessClient>();
+  runtime.installEngineProcessForTest(fake);
+  const auto generation = ZoomEngineRuntimeTestAccess::generation(runtime);
+  auto joining = std::async(std::launch::async, [&] {
+    return runtime.join(corevideo::rpc::Json::Object{{"meetingNumber", "123456789"}});
+  });
+  ASSERT_TRUE(fake->waitForSentLines(1, std::chrono::seconds(2)));
+  const auto emit = [&](const char* line) {
+    ZoomEngineRuntimeTestAccess::applyFromGeneration(runtime, parseZoomEngineEvent(line).value(), generation);
+  };
+  emit(R"({"cmd":"participants","meeting_generation":1,"roster_revision":4,"participants":[{"id":42}]})");
+  emit(R"({"cmd":"error","msg":"meeting_failed","code":504,"reason":"MEETING_FAIL_APP_CAN_NOT_ANONYMOUS_JOIN_MEETING"})");
+  emit(R"({"cmd":"left"})");
+  emit(R"({"cmd":"left"})");  // Disconnecting, then Ended.
+  for (const auto& snapshot : {joining.get(), runtime.snapshot()}) {
+    EXPECT_EQ(snapshot.getString("meetingState"), "error");
+    EXPECT_TRUE(snapshot.get("participants")->asArray().empty());
+    EXPECT_GT(snapshot.getNumber("rosterRevision"), 4);
+    ASSERT_TRUE(snapshot.get("warnings") != nullptr);
+    EXPECT_EQ(snapshot.get("warnings")->asArray().back().asString(),
+              "Zoom requires you to sign in to join this meeting. Use Sign in with Zoom, then join again.");
+  }
+  EXPECT_EQ(runtime.leave().getString("meetingState"), "idle");
+  emit(R"({"cmd":"joined"})");
+  EXPECT_EQ(runtime.snapshot().getString("meetingState"), "idle");
+  EXPECT_TRUE(runtime.snapshot().get("warnings") == nullptr);
+  const auto retry = runtime.join(corevideo::rpc::Json::Object{{"meetingNumber", "987654321"}});
+  EXPECT_FALSE(fake->running());
+  EXPECT_EQ(retry.stringify().find("requires you to sign in"), std::string::npos);
+  unsetEnv("COREVIDEO_ZOOM_ENGINE_PATH");
+  unsetEnv("COREVIDEO_ZOOM_JOIN_WAIT_MS");
+}
 
 TEST(ZoomEngineRuntime, AuthAndJoinTimeoutsRetireHelperAndRejectLateEvents) {
   using namespace corevideo::modules;

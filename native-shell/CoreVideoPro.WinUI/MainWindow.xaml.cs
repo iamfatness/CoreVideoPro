@@ -79,6 +79,7 @@ public sealed partial class MainWindow : Window
         Closed += OnWindowClosed;
 
         ViewModel.MukanaQuestions.Load(CoreVideoAppData.Root);
+        ViewModel.LoadMukanaPanelistLinks(CoreVideoAppData.Root);
         StartResourceMonitoring();
         StartControlServer();
         StartUpdateCheck();

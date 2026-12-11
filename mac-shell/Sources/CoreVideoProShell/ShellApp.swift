@@ -1584,6 +1584,7 @@ struct ZoomPane: View {
         switch model.meetingState {
         case "in_meeting": return "In meeting"
         case "joining": return "Joining…"
+        case "waiting_room": return "In waiting room"
         case "error": return "Join failed"
         default: return "Ready"
         }
@@ -1665,8 +1666,8 @@ struct ZoomPane: View {
                 }
                 ZoomCameraQualityControls()
                 HStack(spacing: 8) {
-                    if inMeeting {
-                        Button("Leave meeting") { model.leaveZoom() }
+                    if inMeeting || model.meetingState == "waiting_room" {
+                        Button(inMeeting ? "Leave meeting" : "Cancel join") { model.leaveZoom() }
                             .buttonStyle(GhostButtonStyle(tint: Studio.red))
                     } else {
                         Button("Join Zoom") { model.joinZoom() }

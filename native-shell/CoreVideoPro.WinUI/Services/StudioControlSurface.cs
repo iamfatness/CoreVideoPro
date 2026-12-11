@@ -269,6 +269,8 @@ public sealed class StudioControlSurface : IControlSurface, INativeSnapshotObser
                     return ControlInvokeResult.Fail("Zoom join is unavailable in the current state.");
                 }
                 await _vm.Settings.JoinZoomCommand.ExecuteAsync(null).ConfigureAwait(true);
+                if (_vm.Settings.IsWaitingForAdmission)
+                    return new ControlInvokeResult(true, Data: "{\"meetingState\":\"waiting_room\"}");
                 return _vm.Settings.IsInMeeting
                     ? ControlInvokeResult.Success
                     : ControlInvokeResult.Fail(_vm.Settings.JoinStatus);

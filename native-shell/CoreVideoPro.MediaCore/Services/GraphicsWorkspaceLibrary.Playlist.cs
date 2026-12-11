@@ -48,6 +48,9 @@ public sealed partial class GraphicsWorkspaceLibrary
                 : new Dictionary<string, JsonElement>(StringComparer.Ordinal);
             fields[GraphicsPlaylistEntry.NameVariable] = JsonSerializer.SerializeToElement("");
             fields[GraphicsPlaylistEntry.TitleVariable] = JsonSerializer.SerializeToElement("");
+            // The Q&A row starts with every question key empty, never the template's sample asker, location or flag (final fix wave C1).
+            if (feed == GraphicsPlaylistRow.QuestionFeed)
+                foreach (var key in GraphicsQuestionFlags.QuestionKeys) fields[key] = JsonSerializer.SerializeToElement("");
             added.Add(new GraphicsPlaylistRow {
                 Id = rowId, Kind = GraphicsPlaylistRow.Title, Name = name, Feed = feed,
                 TemplateId = lowerThird.TemplateId, TemplateVersion = lowerThird.TemplateVersion, Fields = fields,

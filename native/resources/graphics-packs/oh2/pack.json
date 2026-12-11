@@ -1,0 +1,37 @@
+{
+ "id": "oh2",
+ "name": "Office Hours",
+ "genre": "office-hours",
+ "version": "1.1.0",
+ "palettes": [
+  "palettes/oh2-teal.json",
+  "palettes/oh2-blue.json",
+  "palettes/oh2-white-text.json"
+ ],
+ "fonts": [
+  {
+   "family": "Barlow",
+   "file": "fonts/Barlow-Regular.ttf",
+   "weight": 400,
+   "style": "normal",
+   "fallback": "Segoe UI"
+  },
+  {
+   "family": "Barlow",
+   "file": "fonts/Barlow-Bold.ttf",
+   "weight": 700,
+   "style": "normal",
+   "fallback": "Segoe UI"
+  }
+ ],
+ "templates": [
+  "templates/qa-question.json",
+  "templates/tile-name.json",
+  "templates/tile-name-compact.json"
+ ],
+ "metadata": {
+  "status": "OH2 SPX look (design 2026-12-08-oh2-graphics-pack-design.md): question lower third and SS_names plates.",
+  "defaultPalette": "palettes/oh2-teal.json",
+  "generator": "scripts/graphics/generate-style-packs.py"
+ }
+}

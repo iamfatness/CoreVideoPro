@@ -50,6 +50,7 @@ public partial class App : Application
                 try { LaunchLog.Write($"firstchance {e.Exception.GetType().Name} hr=0x{hr:X8} #{_firstChanceWrongThread}:\n{Environment.StackTrace}"); } catch { }
             }
         };
+        // UI-thread failures only. Other threads: ProcessFaultLogging (installed in Program.Main) and CallbackFaultBarrier.
         UnhandledException += (_, e) =>
         {
             LaunchLog.Write($"unhandled: {e.Exception}");

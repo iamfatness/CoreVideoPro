@@ -1351,6 +1351,75 @@
    "atlas": true
   },
   {
+   "name": "pack-oh2-qa-question",
+   "source": "manifest:../../../resources/graphics-packs/oh2/templates/qa-question.json",
+   "fields": {},
+   "brand": {
+    "brand.accent": "#05A5AFFF",
+    "brand.onPrimary": "#AAAAAAFF",
+    "brand.primary": "#000000E6",
+    "brand.surface": "#00000099"
+   },
+   "atlas": true
+  },
+  {
+   "name": "pack-oh2-qa-question-no-asker",
+   "source": "manifest:../../../resources/graphics-packs/oh2/templates/qa-question.json",
+   "fields": {
+    "title": "",
+    "asker": "",
+    "location": "",
+    "flag": ""
+   },
+   "brand": {
+    "brand.accent": "#05A5AFFF",
+    "brand.onPrimary": "#AAAAAAFF",
+    "brand.primary": "#000000E6",
+    "brand.surface": "#00000099"
+   },
+   "atlas": true
+  },
+  {
+   "name": "pack-oh2-qa-question-location",
+   "textTolerance": 2,
+   "source": "manifest:../../../resources/graphics-packs/oh2/templates/qa-question.json",
+   "fields": {
+    "asker": "Jeff Veley",
+    "location": "Henderson, TX",
+    "flag": "flag-us",
+    "topic": "General Questions"
+   },
+   "brand": {
+    "brand.accent": "#05A5AFFF",
+    "brand.onPrimary": "#AAAAAAFF",
+    "brand.primary": "#000000E6",
+    "brand.surface": "#00000099"
+   },
+   "atlas": true
+  },
+  {
+   "name": "pack-oh2-tile-name",
+   "source": "manifest:../../../resources/graphics-packs/oh2/templates/tile-name.json",
+   "fields": {},
+   "brand": {
+    "brand.accent": "#05A5AFFF",
+    "brand.onPrimary": "#AAAAAAFF",
+    "brand.surface": "#00000099"
+   },
+   "atlas": true
+  },
+  {
+   "name": "pack-oh2-tile-name-compact",
+   "source": "manifest:../../../resources/graphics-packs/oh2/templates/tile-name-compact.json",
+   "fields": {},
+   "brand": {
+    "brand.accent": "#05A5AFFF",
+    "brand.onPrimary": "#AAAAAAFF",
+    "brand.surface": "#00000099"
+   },
+   "atlas": true
+  },
+  {
    "name": "pack-talk-studio-segment-opener",
    "source": "manifest:../../../resources/graphics-packs/talk-studio/templates/segment-opener.json",
    "fields": {},

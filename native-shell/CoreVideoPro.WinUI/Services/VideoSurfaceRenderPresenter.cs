@@ -257,7 +257,7 @@ internal sealed class VideoSurfaceRenderPresenter : IDisposable
             {
                 var probePause = Volatile.Read(ref _controlPauseUntilForProbe) - Environment.TickCount64;
                 if (probePause > 0) { Thread.Sleep((int)Math.Min(10, probePause)); continue; }
-                while (_commands.TryDequeue(out var command)) command();
+                CallbackFaultBarrier.DrainCommands(_commands, "source-monitor: render command threw (crash averted; render thread continues)");
                 var retry = false;
                 if (!Hosts.Any(host => host.Active) ||
                     cadence.TrySubmit(Stopwatch.GetTimestamp(), Stopwatch.Frequency, 60,

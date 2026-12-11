@@ -164,10 +164,10 @@ public sealed partial class StudioViewModel
     public bool WorkspaceMemberIncluded(string id)=>BuildTilesLayerWire(PreviewScene)?.Members.Contains(id)==true;
     public bool WorkspaceMemberRouted(string id)=>ShowInputs.Any(s=>s.InShow&&ShowInputRosterService.SlotSourceId(s)==id);
     public IReadOnlyDictionary<string,WorkspaceMemberState> WorkspaceMemberStates()=>SceneWorkspaceMembershipPolicy.Build(
-        PreviewScene.DynamicGallery,GalleryMemberChoices.Select(c=>c.Id),TilesLocalSourcePolicy.RoutedSourceIds(ShowInputs),TilesIdentityRoster(),CurrentTilesMeetingId());
+        PreviewScene.DynamicGallery,GalleryMemberChoices.Select(c=>c.Id),TilesLocalSourcePolicy.RoutedSourceIds(ShowInputs),TilesIdentityRoster(),CurrentTilesMeetingId(),MukanaHandResolvedForWorkspace());
     public void WorkspaceIncludeMember(string id,bool included)
     {
-        var wall=PreviewScene.DynamicGallery;if(wall is null||wall.MembershipMode=="eligible")return;
+        var wall=PreviewScene.DynamicGallery;if(wall is null||wall.MembershipMode is "eligible" or "mukana-hands")return;
         if(wall.MembershipMode=="manual"&&included&&!WorkspaceMemberIncluded(id))
         {
             var empty=wall.ManualSlots.FindIndex(string.IsNullOrEmpty);

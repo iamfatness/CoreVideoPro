@@ -296,6 +296,34 @@
    <TextBlock Text="WHO APPEARS" Style="{StaticResource WorkspaceSectionTitle}"/>
    <ComboBox Header="Membership mode" ItemsSource="{x:Bind ViewModel.GalleryMembershipModeOptions, Mode=OneWay}" SelectedValue="{x:Bind ViewModel.GalleryMembershipMode, Mode=TwoWay}" SelectedValuePath="Value" DisplayMemberPath="Label" HorizontalAlignment="Stretch" GotFocus="OnDiscreteEditStarted"/>
    <TextBlock Text="Routed follows show assignments. All eligible follows the meeting. Manual lets you choose individual feeds. Never show excludes a member from every mode." Style="{StaticResource WorkspaceHelp}"/>
+   <StackPanel Spacing="8" Visibility="{x:Bind ViewModel.ShowMukanaHandsPanel, Mode=OneWay, Converter={StaticResource BoolToVis}}" AutomationProperties.AutomationId="MukanaHandsPanel">
+    <TextBlock Text="HANDS" Style="{StaticResource WorkspaceSectionTitle}"/>
+    <TextBlock Text="{x:Bind ViewModel.MukanaHandsHeader, Mode=OneWay}" Style="{StaticResource WorkspaceHelp}" TextWrapping="Wrap" AutomationProperties.AutomationId="MukanaHandsHeader"/>
+    <TextBlock Text="{x:Bind ViewModel.MukanaHandsMessage, Mode=OneWay}" Foreground="#F2B84B" TextWrapping="Wrap" Visibility="{x:Bind ViewModel.HasMukanaHandsMessage, Mode=OneWay, Converter={StaticResource BoolToVis}}" AutomationProperties.AutomationId="MukanaHandsMessage"/>
+    <ScrollViewer MaxHeight="260" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+     <ItemsRepeater ItemsSource="{x:Bind ViewModel.MukanaHandRowItems, Mode=OneWay}">
+      <ItemsRepeater.Layout><StackLayout Spacing="6"/></ItemsRepeater.Layout>
+      <ItemsRepeater.ItemTemplate><DataTemplate x:DataType="vm:MukanaHandRowViewModel">
+       <Grid ColumnSpacing="8" AutomationProperties.Name="{x:Bind AutomationName}"><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+        <StackPanel Spacing="2">
+         <StackPanel Orientation="Horizontal" Spacing="6">
+          <TextBlock Text="{x:Bind Name}" TextTrimming="CharacterEllipsis" MaxWidth="170"/>
+          <TextBlock Text="{x:Bind NumberText}" Style="{StaticResource WorkspaceHelp}" VerticalAlignment="Center"/>
+          <TextBlock Text="{x:Bind StatusText}" Style="{StaticResource WorkspaceHelp}" VerticalAlignment="Center"/>
+         </StackPanel>
+         <StackPanel Orientation="Horizontal" Spacing="6">
+          <Border CornerRadius="4" Padding="6,1" Background="#2A3441" Visibility="{x:Bind IsNotGuess, Converter={StaticResource BoolToVis}}"><TextBlock Text="{x:Bind BadgeText}" FontSize="11" Foreground="#B7C1CE"/></Border>
+          <Border CornerRadius="4" Padding="6,1" Background="#4A3508" Visibility="{x:Bind IsGuess, Converter={StaticResource BoolToVis}}"><TextBlock Text="{x:Bind BadgeText}" FontSize="11" Foreground="#F2B84B"/></Border>
+          <TextBlock Text="{x:Bind MatchedName}" Style="{StaticResource WorkspaceHelp}" TextTrimming="CharacterEllipsis" MaxWidth="150" VerticalAlignment="Center" Visibility="{x:Bind HasMatchedName, Converter={StaticResource BoolToVis}}"/>
+          <TextBlock Text="{x:Bind Location}" Style="{StaticResource WorkspaceHelp}" TextTrimming="CharacterEllipsis" MaxWidth="120" VerticalAlignment="Center"/>
+         </StackPanel>
+        </StackPanel>
+        <Button Grid.Column="1" Content="{x:Bind LinkButtonText}" IsEnabled="{x:Bind CanLink}" Click="OnMukanaHandLinkClicked" VerticalAlignment="Center"/>
+       </Grid>
+      </DataTemplate></ItemsRepeater.ItemTemplate>
+     </ItemsRepeater>
+    </ScrollViewer>
+   </StackPanel>
    <ListView ItemsSource="{x:Bind Workspace.Members, Mode=OneWay}" SelectedItem="{x:Bind Workspace.SelectedMember, Mode=TwoWay}" MaxHeight="220" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
     <ListView.ItemContainerStyle><Style TargetType="ListViewItem"><Setter Property="Padding" Value="4"/><Setter Property="HorizontalContentAlignment" Value="Stretch"/></Style></ListView.ItemContainerStyle>
     <ListView.ItemTemplate><DataTemplate x:DataType="vm:TilesMemberViewModel">

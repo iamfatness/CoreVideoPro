@@ -69,6 +69,7 @@ enum class ZoomEngineEventKind {
   Ready,
   AuthOk,
   AuthFail,
+  WaitingRoom,
   Joined,
   Left,
   Participants,

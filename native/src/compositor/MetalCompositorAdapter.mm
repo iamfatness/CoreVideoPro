@@ -3162,6 +3162,8 @@ class MetalCompositor final : public ICompositor {
           fitBlurPass.reserve(device_, targetWidth_, targetHeight_);
       if (!fitBlur) fitBlurFailedThisFrame_ = true;
     }
+    // Apply the layer's wipe or cell clip to both the backing and the image (#1368).
+    setScissorFromRect(encoder, clip);
     if (framing.hasLetterbox && !fitBlur) {
       drawSolidQuad(encoder, layer, renderPlan, rect, 0xff05080cu, layerAlpha);
     }
@@ -3182,15 +3184,16 @@ class MetalCompositor final : public ICompositor {
       pass.colorAttachments[0].loadAction = MTLLoadActionLoad;
       pass.colorAttachments[0].storeAction = MTLStoreActionStore;
       encoder = [passCommandBuffer_ renderCommandEncoderWithDescriptor:pass];
-      resetScissor(encoder);
+      setScissorFromRect(encoder, clip);
       if (!blurred) {
         fitBlurFailedThisFrame_ = true;
         drawSolidQuad(encoder, layer, renderPlan, rect, 0xff05080cu, layerAlpha);
       }
     }
 
-    // Main content pass: viewport = full rendered source layer; scissor = slot
-    // (or the explicit clipRect for remapped composites).
+    // Main content pass. The image viewport can extend beyond the layer clip
+    // in fill mode; scissor = slot (or the explicit clipRect for remapped
+    // composites and wipes).
     setViewportFromRect(encoder, imageRect);
     setLayerConstants(encoder, layer, renderPlan, layer.color, layerAlpha, crop.width, 1.f, crop.left, 0.f);
     bindSource(encoder);

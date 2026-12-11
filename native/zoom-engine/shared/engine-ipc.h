@@ -18,6 +18,7 @@
 #define IPC_EVT_READY       "ready"
 #define IPC_EVT_AUTH_OK     "auth_ok"
 #define IPC_EVT_AUTH_FAIL   "auth_fail"
+#define IPC_EVT_WAITING_ROOM "waiting_room"
 #define IPC_EVT_JOINED      "joined"
 #define IPC_EVT_LEFT        "left"
 #define IPC_EVT_FRAME       "frame"

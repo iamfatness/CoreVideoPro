@@ -525,7 +525,13 @@ bool parityInput(const ParityFixture& fixture, const std::string& fixturesDir, P
     if (!parsed) { error = "unreadable manifest " + path; return false; }
     GraphicsAssets assets;
     const auto slash = path.rfind('/');
-    if (!loadGraphicsAssets(*parsed, path.substr(0, slash), assets, error)) return false;
+    // A style pack template's assets are declared against the pack folder (pack.json beside templates/), the root a pack
+    // install loads them from (GraphicsTemplateRegistry::prepare with the pack root); any other manifest's sit beside it.
+    auto packageRoot = path.substr(0, slash);
+    if (const auto parent = packageRoot.rfind('/'); parent != std::string::npos && packageRoot.substr(parent + 1) == "templates" &&
+        std::ifstream(packageRoot.substr(0, parent) + "/pack.json").good())
+      packageRoot = packageRoot.substr(0, parent);
+    if (!loadGraphicsAssets(*parsed, packageRoot, assets, error)) return false;
     if (backdropOnly) {
       auto back = parsed->asObject();
       auto layers = back.at("layers").asArray();

@@ -29,6 +29,14 @@ public sealed class SceneWorkspaceParityTests
         Assert.True(states["zoom:1"].Selected);Assert.False(states["zoom:2"].CanSelect);
     }
     [Fact]
+    public void MukanaHandsModeSelectsResolvedMembersAndNothingIsEditable()
+    {
+        var wall=new DynamicGallerySettings{MembershipMode="mukana-hands"};
+        var states=SceneWorkspaceMembershipPolicy.Build(wall,["zoom:1","zoom:2"],new HashSet<string>{"zoom:1","zoom:2"},[],null,["zoom:2"]);
+        Assert.False(states["zoom:1"].Selected);Assert.True(states["zoom:2"].Selected);
+        Assert.All(states.Values,state=>Assert.False(state.CanSelect));
+    }
+    [Fact]
     public void AuthoredGraphicSurvivesCloneAndSceneRoundTrip()
     {
         var route=new SourceRoute{Id="title",WorkspaceAuthored=true,Graphic=new("text","Guest","#8AE0CA"),ParticipantId="media:revision-one",DisplayName="Guest title"};

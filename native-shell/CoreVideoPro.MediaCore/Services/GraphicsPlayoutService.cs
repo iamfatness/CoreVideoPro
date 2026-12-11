@@ -410,6 +410,16 @@ public sealed partial class GraphicsPlayoutService
         static string Plural(int count) => count == 1 ? "1 graphic" : count + " graphics";
     }
 
+    /// <summary>A Shot Layout's resolved fields (row values, data pin, overrides) as sent: the resolver does not pass <see cref="RowFields"/>,
+    /// so they are finished the same way (<see cref="GraphicsQuestionFlags.FinishSentFields"/>): no sample question defaults, the flag
+    /// follows an overridden location, and a layout never sends a <c>flag-xx</c> id the template lacks.</summary>
+    private static Dictionary<string, JsonElement> LayoutFields(GraphicsPlaylistRow resolved, NativeGraphicsTemplate installed)
+    {
+        var fields = new Dictionary<string, JsonElement>(resolved.Fields, StringComparer.Ordinal);
+        GraphicsQuestionFlags.FinishSentFields(resolved, fields, installed);
+        return fields;
+    }
+
     // ---- strip ------------------------------------------------------------------------
     public void Observe(NativeGraphicsState? state)
     {
@@ -583,7 +593,7 @@ public sealed partial class GraphicsPlayoutService
         // The row's own resolved fields are the operator-edit baseline of this revision (Update.cs RecordAired);
         // a Shot Layout's overrides are what is sent, never the baseline.
         var rowFields = RowFields(Row(entry.RowId) ?? row, entry, installed);
-        var values = resolved?.Row.Fields ?? rowFields;
+        var values = resolved is null ? rowFields : LayoutFields(resolved.Row, installed);
         var identity = entry.SourceId.Length == 0 ? null : state.Sources.FirstOrDefault(s => s.VideoOn && s.Identity?.SourceId == entry.SourceId)?.Identity;
         if (resolved is not null && resolved.Identity != identity)
             return Refuse($"{row.Name}: the selected source changed during preparation.");

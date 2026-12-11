@@ -121,3 +121,31 @@ hash equals the blob at the named commit (GitHub contents API), the same commit 
 | studio-hour/fonts/Barlow-Medium.ttf | f8906f762cb73dca441da034bc363b2d8e2e68bc10d5c05e58717646c20cc4b4 | https://raw.githubusercontent.com/google/fonts/5026800714d07231937d92eb4cceabf06e05d74e/ofl/barlow/Barlow-Medium.ttf |
 | studio-hour/fonts/Barlow-SemiBold.ttf | 86577cb32f8abe3673db53ca0f4221e6856751a4f6730c867e00f720f8bb1fc5 | https://raw.githubusercontent.com/google/fonts/5026800714d07231937d92eb4cceabf06e05d74e/ofl/barlow/Barlow-SemiBold.ttf |
 | studio-hour/fonts/OFL.txt | 186d750eb496a4c17a76385f82be6aea2ac1cf2de074a811d63786cf374ea73f | licence text, verbatim (https://raw.githubusercontent.com/google/fonts/5026800714d07231937d92eb4cceabf06e05d74e/ofl/barlow/OFL.txt) |
+
+## oh2
+
+Fetched on 2026-12-08 from the same google/fonts commit the other packs use. `Barlow-Regular.ttf` (weight 400) and
+`Barlow-Bold.ttf` (weight 700) are the family `Barlow`; the hashes below are checked by
+`GraphicsPack.ShippedPackFontsMatchTheirPinnedChecksums`. `OFL.txt` is the Barlow licence verbatim (the same text as
+`studio-hour/fonts/OFL.txt`, "Copyright 2017 The Barlow Project Authors").
+
+- Source: https://github.com/google/fonts at `5026800714d07231937d92eb4cceabf06e05d74e`
+- Licence: SIL Open Font License 1.1; copyright notices in `oh2/fonts/OFL.txt`
+
+| file | SHA-256 | from |
+|---|---|---|
+| oh2/fonts/Barlow-Regular.ttf | 95aa02c7c43096e0dd44d787ba6216864a67157e402adab59b35572e0c1577ea | https://raw.githubusercontent.com/google/fonts/5026800714d07231937d92eb4cceabf06e05d74e/ofl/barlow/Barlow-Regular.ttf |
+| oh2/fonts/Barlow-Bold.ttf | 84e6a4d61e7c3e21f3c50ea6a4f7e5303a3467864c038be6ea3759bab8d547f9 | https://raw.githubusercontent.com/google/fonts/5026800714d07231937d92eb4cceabf06e05d74e/ofl/barlow/Barlow-Bold.ttf |
+| oh2/fonts/OFL.txt | 186d750eb496a4c17a76385f82be6aea2ac1cf2de074a811d63786cf374ea73f | licence text, verbatim (https://raw.githubusercontent.com/google/fonts/5026800714d07231937d92eb4cceabf06e05d74e/ofl/barlow/OFL.txt) |
+
+### oh2 flags
+
+`oh2/assets/<sha256>.png`: 125 country flags, the `flag-xx` assets of `oh2-qa-question` (one per code in
+`GraphicsQuestionFlags.ShippedCodes`, `native-shell/CoreVideoPro.MediaCore/Services/GraphicsQuestionFlags.cs`).
+
+- Source: https://flagcdn.com/h40/<code>.png (flagpedia.net's CDN), size `h40` (40 px tall, 33-102 px wide), fetched on 2026-12-08
+  by `scripts/graphics/fetch-oh2-flags.py`, unmodified. The script checks each file's PNG signature and size (under 20 KB) and
+  writes `scripts/graphics/oh2-flags.json` (code -> SHA-256), which `generate-style-packs.py` reads to declare the assets.
+- Licence: national flags are public domain.
+- Count and size: 125 files, 43,779 bytes in all (the pack lint allows 2 MB). The SHA-256 of each file is its name and its
+  declaration's `sha256`, checked by the loader on every install.

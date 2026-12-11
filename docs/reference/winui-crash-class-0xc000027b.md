@@ -103,3 +103,36 @@ Inspector membership changes must be coalesced outside the current XAML callback
 reconciled incrementally, and preserve valid selected tab objects. Exercise
 alternating scene types with distinct colors in the compiled-XAML probe; ordinary
 model tests alone did not cover this native callback crash.
+
+## Background-thread throws and last-chance logging (hardening related to #1381)
+
+The dispatcher is not the only process killer. An exception that escapes a
+**thread-pool `Timer` callback** or a **dedicated `Thread`** loop terminates the
+process at once; `Application.UnhandledException` never sees it, and before
+this change nothing reached `launch.log`. Rules:
+
+- A background callback that runs other code (event subscribers, queued
+  delegates) goes through `CallbackFaultBarrier` (`Services/CallbackFaultBarrier.cs`):
+  `Run` for one callback, `DrainCommands` for a command queue. It catches, writes
+  the full exception to `launch.log` via `LaunchLog.WriteException` (the first
+  occurrence in full, then one example plus a suppressed count every 10 s, so a
+  16 ms timer cannot flood the log) with the tag `crash averted`, and returns so
+  the timer keeps firing and the render thread keeps running. As with
+  `UiDispatch`, every such line is a real bug at that tag; the catch is not the fix.
+  Current users: `VideoSurfaceCoordinator`'s UI flush timer (`OnUiFlushTimer`) and
+  the `VideoSurfaceRenderPresenter` render thread's command queue.
+- `ProcessFaultLogging.Install()` runs first in `Program.Main`. It hooks
+  `AppDomain.CurrentDomain.UnhandledException`, which writes a `fatal-unhandled:`
+  line with the thread and full exception, and does not try to keep the process
+  alive. `DiagnosticLog.Write` appends and closes the file synchronously, so the
+  line is in the OS file cache before the runtime tears the process down. It also
+  hooks `TaskScheduler.UnobservedTaskException`, which writes an
+  `unobserved-task:` line through the rate-limited `WriteException`. It does not
+  call `SetObserved()`: on .NET 9 an unobserved task exception is already
+  non-fatal, so `SetObserved` would change nothing today. If anyone opts into
+  `ThrowUnobservedTaskExceptions`, that is a deliberate choice to make these fatal,
+  and the logger must not quietly undo it.
+- **What this cannot catch:** a native access violation (`0xc0000005` in
+  `coreclr.dll`, #1381) or a WinUI stowed-exception fail-fast (`0xc000027b`) never
+  becomes a managed exception, so neither handler runs. For those, only the WER
+  dump has evidence (`CrashDumpScanner` / the crash-report offer).

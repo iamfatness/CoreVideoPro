@@ -87,6 +87,7 @@ The prior window is complete: beta `beta-2026-11-06-74495ad` is public; #867 and
 |---|---|
 | [#1197](https://github.com/iamfatness/CoreVideoPro/issues/1197) | A new Solo scene becomes unsaved during queued editor initialization before any rename. Reproduced separately; does not displace #1199. |
 | [#1201](https://github.com/iamfatness/CoreVideoPro/issues/1201) | Stage Volt rundown clips in the Windows media bin, cue them on Preview, and take the confirmed clip to Program. |
+| [#1227](https://github.com/iamfatness/CoreVideoPro/issues/1227) | Show Edge NDI nodes, guests and feed health in Pro Sources. [Spec](superpowers/specs/2026-11-22-edge-operator-view-design.md) and [implementation plan](superpowers/plans/2026-11-22-edge-operator-view.md). |
 | [#1310](https://github.com/iamfatness/CoreVideoPro/issues/1310) | Windows 50 fps canvas/stream is 60 fps with one picture in six dropped (fixed 60 Hz render loop). Mac leaves 50 fps off by owner decision, December 3. |
 | [#1311](https://github.com/iamfatness/CoreVideoPro/issues/1311) | Either Zoom engine can drop a static slide's only screen-share frame while subscribing. Not reproduced live. |
 | [#1312](https://github.com/iamfatness/CoreVideoPro/issues/1312) | Nothing prevents two copies of the Mac app running against the same settings files. |
@@ -674,7 +675,10 @@ Owner rulings outstanding: [#743](https://github.com/iamfatness/CoreVideoPro/iss
 
 ## Unranked — show survival and operator findings
 
-- [#1383](https://github.com/iamfatness/CoreVideoPro/issues/1383): A 9:16 phone clip on a 16:9 box showed forehead-to-nose only (every route defaulted to Fill). Owner rulings 2026-12-07: media / image layers whose aspect differs from the box default to **Fit + blur** (`fit-blur`: whole clip sharp over a blurred, darkened Fill copy, the P9 glass blur confined to the box); Fill / Fit / Fit + blur / Stretch from the Studio Preview monitor's layer menu (Take carries it); explicit choices kept. Branch `fix/1383-fit-blur`, not pushed. Windows D3D11 and the CPU preview tested; Metal compiled only in Mac CI; not run in the app. Mac Studio menu entry and Mac default rule are parity rows (`docs/mac-parity-plan.md` §4). `docs/reference/source-fit-modes.md`.
+- [#1370](https://github.com/iamfatness/CoreVideoPro/issues/1370) Preserve Zoom's sign-in requirement after SDK rejection and disconnect cleanup.
+- [#1371](https://github.com/iamfatness/CoreVideoPro/issues/1371) Keep the Zoom join active while the host decides admission, with waiting-room status and cancellation on macOS and Windows.
+- [#1368](https://github.com/iamfatness/CoreVideoPro/issues/1368) Mac Studio Tiles parity. Preserve tile bounds, wipe clipping, and Preview grading when composing Studio's monitor cells. Visual acceptance remains open pending a comparison of Scene Builder, the dedicated bus monitors, and Studio at matching scene revisions and display scales.
+- [#1383](https://github.com/iamfatness/CoreVideoPro/issues/1383): A 9:16 phone clip on a 16:9 box showed forehead-to-nose only (every route defaulted to Fill). Owner rulings 2026-12-07: media / image layers whose aspect differs from the box default to **Fit + blur** (`fit-blur`: whole clip sharp over a blurred, darkened Fill copy, the P9 glass blur confined to the box); Fill / Fit / Fit + blur / Stretch from the Studio Preview monitor's layer menu (Take carries it); explicit choices kept. Branch `fix/1383-fit-blur` (PR). Windows D3D11 and the CPU preview tested; Metal compiled only in Mac CI; not run in the app. Mac Studio menu entry and Mac default rule are parity rows (`docs/mac-parity-plan.md` §4). `docs/reference/source-fit-modes.md`.
 
 - [#1088](https://github.com/iamfatness/CoreVideoPro/issues/1088): WinUI adapter conformance has a stale nameplate golden and Windows CI skips the test without a built show engine.
 
@@ -861,6 +865,7 @@ issue exists yet for this row; one will be filed, labeled `backlog`, when the
 |---|---|
 | [#1009](https://github.com/iamfatness/CoreVideoPro/issues/1009) | PR #1025: Record no longer requires a Zoom meeting; the core starts and the encoder is checked before the intent is armed. Leave/rejoin verified by reading the real paths; tests cover the coordinator, the snapshot merge and the stub core. Remaining: installed Studio start/stop with Zoom offline, a finalized playable offline file, (crash-resume rule confirmed by the owner 2026-10-23: resume unless the Zoom rejoin failed). |
 | [#539](https://github.com/iamfatness/CoreVideoPro/issues/539) | MXL / ZoomISO Cloud / Kubernetes; parked until the source bus and plant I/O exist. |
+| [#1392](https://github.com/iamfatness/CoreVideoPro/issues/1392) | OH2 poll results (Plan 3: Mukana poll source + `oh2-poll-results`). Parked by the owner 2026-12-08: OH shows do not use polls right now. Also blocked on the Firebase path of Mukana polls. Spec §6.4. |
 
 Parked from the 2026-09-24 architecture review (do not start from that document):
 MediaCore/StudioViewModel extraction beyond #540, Program/Preview/Multiview thread
