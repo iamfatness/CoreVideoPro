@@ -177,8 +177,11 @@ bool MetalBackdropBlur::apply(id<MTLCommandBuffer> commandBuffer, id<MTLTexture>
   if (region.lowWidth <= 0 || region.lowHeight <= 0 || region.lowWidth > int(lowA_.width) ||
       region.lowHeight > int(lowA_.height))
     return false;
-  // Program is read in place: origin = region origin, max = last target texel.
-  const auto down = compositor::backdropConstants(draw, region.x0, region.y0, targetWidth - 1, targetHeight - 1);
+  // Program is read in place: origin = region origin, max = last target texel,
+  // or the layer box's last texel for a Fit + blur layer (#1383, FitBlur.h).
+  const int maxX = (region.clampX1 > 0 ? std::min(region.clampX1, targetWidth) : targetWidth) - 1;
+  const int maxY = (region.clampY1 > 0 ? std::min(region.clampY1, targetHeight) : targetHeight) - 1;
+  const auto down = compositor::backdropConstants(draw, region.x0, region.y0, maxX, maxY);
   const auto horizontal = compositor::backdropConstants(draw, 0, 0, 0, 0, 1, 0);
   const auto vertical = compositor::backdropConstants(draw, 0, 0, 0, 0, 0, 1);
   const auto place = compositor::backdropConstants(draw, 0, 0, 0, 0);

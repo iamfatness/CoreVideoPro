@@ -383,11 +383,13 @@ struct LayerCard: View {
                     })) {
                     Text("Fit").tag("fit")
                     Text("Fill").tag("fill")
+                    // #1383: Fit + blur, drawn by the shared core (Metal pass).
+                    Text("Fit+blur").tag("fit-blur")
                     Text("Stretch").tag("stretch")
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
-                .frame(width: 150)
+                .frame(width: 210)
                 Text("\(Int(layer.opacity * 100))%")
                     .font(.plexMono(9)).foregroundStyle(Studio.secondary)
             }

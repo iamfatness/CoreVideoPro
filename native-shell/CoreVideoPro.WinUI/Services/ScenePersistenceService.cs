@@ -70,6 +70,7 @@ public static class ScenePersistenceService
             RectWidth = route.CanvasRect?.Width,
             RectHeight = route.CanvasRect?.Height,
             FitMode = route.FitMode,
+            FitModeExplicit = route.FitModeExplicit,
             BorderStyle = route.BorderStyle,
             BorderColor = route.BorderColor,
             BorderThickness = route.BorderThickness,
@@ -156,6 +157,7 @@ public static class ScenePersistenceService
             ShowInputSlotNumber = persisted.ShowInputSlotNumber,
             ProductionRoleId = string.IsNullOrWhiteSpace(persisted.ProductionRoleId) ? null : persisted.ProductionRoleId,
             FitMode = SceneRoutingService.NormalizeFitMode(persisted.FitMode),
+            FitModeExplicit = persisted.FitModeExplicit,
             // Route borders were retired from the feeds (owner rule, 2026-07-31:
             // borders separate multiview tiles only, never composite into
             // program/preview) — stale persisted styles load as "none" so shell

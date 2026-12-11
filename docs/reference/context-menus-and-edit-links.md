@@ -81,7 +81,7 @@ main window** (coordinator ruling 2026-11-28, final review I2):
 | Source row (Sources list) | Edit source…, Send to Preview, Rename, Grade…, Audio…, ISO record, Remove from scene | `SourceMenuBuilder` |
 | Multiview tile (source) | Send to Preview (one-up), Edit source…, Audio…, Rename, Grade…, ISO record | `MultiviewTileMenuBuilder` |
 | Scene button / Scenes list | Cue to Preview, Take, Edit scene…, Rename, Duplicate, Remove… (disabled with the policy reason), tied graphics | `SceneMenuBuilder` |
-| Program / Preview monitor | Take, Fade to black, Edit current scene…, Graphics on Program ▸ ("Hide <name> from Program"), the source under the pointer, Sources in this scene ▸ | `MonitorMenuBuilder`, `SceneHitTest` |
+| Program / Preview monitor | Take, Fade to black, Edit current scene…, Graphics on Program ▸ ("Hide <name> from Program"), the source under the pointer, Sources in this scene ▸; on the **Preview** monitor each layer's submenu ends with **Fit ▸** (Fill / Fit / Fit + blur / Stretch, the current one checked; `local.layer.fit` → `StudioViewModel.SetPreviewLayerFitMode`, a Preview edit the Take carries, #1383, [source-fit-modes.md](source-fit-modes.md)) | `MonitorMenuBuilder`, `SceneHitTest` |
 | Audio strip / channel button | Edit processing…, Mute (Program audio), Solo (Program audio), Route ▸ | `AudioStripMenuBuilder` |
 
 **Source ids (final review I1).** Every source menu addresses the canonical source id (`zoom:<p>`, `capture:<d>`, `media:<a>`,

@@ -12,11 +12,12 @@ namespace CoreVideoPro.WinUI.Views;
 /// <paramref name="NoSourceReason"/> (default <see cref="SourceMenuBuilder.NoSourceReason"/>) and never act on a made-up id.
 /// <paramref name="TileNamesRow"/> is true when the show has a Tile names row and this source is a person it can name (then
 /// <paramref name="TileNamesRowId"/> is that row); <paramref name="TileNameHidden"/> is whether the row hides this person's plate;
-/// <paramref name="TileNamesReason"/> overrides why the tile name items are disabled (a source that is not a person).</summary>
+/// <paramref name="TileNamesReason"/> overrides why the tile name items are disabled (a source that is not a person).
+/// <paramref name="FitMode"/> is the scene layer's fit mode (#1383), set only by the monitor menu, which adds Fit ▸ on Preview.</summary>
 public sealed record SourceMenuContext(string? SourceId, string Name, int? Slot, bool Assigned, bool NameEditable, bool IsoAvailable,
     bool IsoOn, string? AudioChannel, string? SceneId = null, string? RouteId = null, bool SceneOnProgram = false,
     string? NoSourceReason = null, bool TileNamesRow = false, bool TileNameHidden = false, string? TileNamesRowId = null,
-    string? TileNamesReason = null);
+    string? TileNamesReason = null, string? FitMode = null);
 
 /// <summary>Builds the Source menu: Edit source…, Send to Preview, Rename, Fix name (for tile names)…, Hide / Show tile name, Grade…,
 /// Audio…, ISO record and (in a scene) Remove from scene…. Pure data; <see cref="ContextMenuRenderer"/> shows it and

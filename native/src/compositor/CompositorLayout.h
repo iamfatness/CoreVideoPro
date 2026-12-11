@@ -293,6 +293,8 @@ inline uint32_t parseHexColorRgba(const std::string& value, uint32_t fallback = 
 //                                source is visible, centered, with bars.
 //             "stretch"       -> map the full source to the full destination,
 //                                ignoring aspect ratio.
+//             "fit-blur"      -> "fit" geometry; the compositor fills the bars
+//                                with a blurred "fill" copy (FitBlur.h, #1383).
 //   sourceScale: source size. 1.0 = natural fit/fill/stretch size; >1 grows the
 //                rendered source and clips/pans inside the destination; <1
 //                shrinks the rendered source so it can be positioned inside the
@@ -301,6 +303,18 @@ inline uint32_t parseHexColorRgba(const std::string& value, uint32_t fallback = 
 //                the rendered source behind the clipped destination; for
 //                undersized content it positions the rendered source inside the
 //                destination.
+// #1383 "Fit + blur": the sharp pass is "fit"; the compositors fill the bars
+// with a blurred "fill" copy of the source (compositor/FitBlur.h).
+inline constexpr const char* kFitBlurMode = "fit-blur";
+inline bool isFitBlurMode(const std::string& fitMode) { return fitMode == kFitBlurMode; }
+
+// The route fit modes the core accepts. Anything else is "fill", the route
+// default (an unknown value from a newer shell degrades, it never fails).
+inline std::string normalizeRouteFitMode(const std::string& value) {
+  if (value == "fit" || value == "fill" || value == "stretch" || value == kFitBlurMode) return value;
+  return "fill";
+}
+
 struct SourceCropInterval { float left = 0.f, width = 1.f; };
 inline SourceCropInterval sourceCropInterval(float leftPercent, float rightPercent) {
   float left = std::isfinite(leftPercent) ? std::max(leftPercent, 0.f) / 100.f : 0.f;
@@ -344,7 +358,9 @@ inline SourceFraming computeSourceFraming(
   float baseW = dest.width;
   float baseH = dest.height;
   if (fitMode != "stretch") {
-    if (fitMode == "fit" || fitMode == "contain") {
+    // "fit-blur" (#1383) frames its sharp pass exactly like "fit"; the blurred
+    // fill behind it is the compositor's (compositor/FitBlur.h).
+    if (fitMode == "fit" || fitMode == "contain" || isFitBlurMode(fitMode)) {
       if (wider) {
         baseH = dest.width / sourceAspect;
       } else if (taller) {

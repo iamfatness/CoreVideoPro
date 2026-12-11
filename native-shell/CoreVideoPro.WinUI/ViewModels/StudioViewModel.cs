@@ -4000,6 +4000,9 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
             _ = SyncPreviewSceneChangeAsync();
         }
         LaunchLog.WriteVerbose($"scene-selection phase=queued scene={value}");
+        // #1383: a media layer whose size became known since it was added (or that predates the rule) gets the
+        // Fit + blur default now that its scene is on Preview; a live scene's change waits in the draft for Take.
+        if (_takeMutationDepth == 0) ApplyMediaFitDefaultsToPreview();
     }
 
     private void SchedulePreviewSceneSelectionRestore()
@@ -5951,6 +5954,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
         OnPropertyChanged(nameof(SuperSourceBackgroundOptions));
         PruneMissingSceneBackgrounds();
         RefreshSceneBackgroundSelection();
+        ApplyMediaFitDefaultsToPreview();  // #1383: sizes known now apply the media fit default (Preview only)
         SyncPreviewCanvasLayers(GetPreviewEditableRoutes());
         RefreshMultiviewGridTiles();
         RefreshProductionReadouts();
@@ -14039,6 +14043,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
         SceneRoutingService.ApplyNormalizeRouteUpdate(route, RoomVideoParticipants);
         route.ZIndex = routes.Select(r => r.ZIndex).Append(PreviewScene.DynamicGallery?.WallOrder ?? -256).Max() + SceneWorkspacePolicy.OrderStride;
         routes.Add(route);
+        SourceFitDefaults.ApplyAll([route], MediaNaturalSize);  // #1383: a portrait clip in a 16:9 box starts as Fit + blur
 
         OnPropertyChanged(nameof(CanTake));
         TakeCommand.NotifyCanExecuteChanged();
