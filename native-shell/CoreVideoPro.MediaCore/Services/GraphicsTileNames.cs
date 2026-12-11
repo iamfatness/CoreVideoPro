@@ -86,7 +86,7 @@ public static class GraphicsTileNames
     /// first, so a name of nothing but control characters is no name.</summary>
     private static (string Name, string Title, string Origin)? Pick(GraphicsTileNameCandidate c)
     {
-        var sources = Clean(c.SourcesName); var zoom = Clean(c.ZoomName);
+        var sources = Clean(c.SourcesName); var zoom = NameOnly(Clean(c.ZoomName));
         if (sources.Length > 0) return (sources, Clean(c.SourcesTitle), "sources");
         if (!c.NeedsSourcesName && zoom.Length > 0) return (zoom, "", "zoom"); // ruling 7: Zoom role labels never become titles
         return null;
@@ -101,6 +101,21 @@ public static class GraphicsTileNames
         foreach (var ch in text)
             if (!char.IsControl(ch) && ch is not (>= '\u202A' and <= '\u202E') and not (>= '\u2066' and <= '\u2069')) clean.Append(ch);
         return clean.ToString().Trim();
+    }
+
+    private static readonly Regex Pin = new(@"^[0-9]{4}$", RegexOptions.CultureInvariant); // ASCII digits only (\d matches any Unicode digit)
+
+    /// <summary>OH guests join Zoom as "Name | PIN | Place"; a plate shows only the name. Splits on '|'; splits on '/' only when a later
+    /// segment is exactly a standalone 4-digit PIN (so "AC/DC Fan" and "Ana / Interpreter" stay whole). The first trimmed segment is the
+    /// name; if it is empty the cleaned name is returned unchanged. Zoom names only, never an operator-typed Sources name.</summary>
+    public static string NameOnly(string cleanedZoomName)
+    {
+        if (string.IsNullOrEmpty(cleanedZoomName)) return cleanedZoomName ?? "";
+        var first = cleanedZoomName.Split('|')[0];
+        var slash = first.Split('/');
+        if (slash.Length > 1 && slash.Skip(1).Any(s => Pin.IsMatch(s.Trim()))) first = slash[0];
+        first = first.Trim();
+        return first.Length > 0 ? first : cleanedZoomName;
     }
 
     /// <summary>Every routed person for the rail and Manage people list, in slot order, each with what the operator needs to see: the name

@@ -222,6 +222,35 @@ TEST(MetalTilesPixels, ATileClippedToTheWallRectDrawsNothingOutsideIt) {
   }
 }
 
+TEST(MetalTilesPixels, AFitLayersLetterboxBackingStopsAtTheWipeReveal) {
+  MAKE_COMPOSITOR_OR_SKIP(compositor);
+  auto plan = decorationPlan();
+  auto background = blackBackground();
+  background.fillColor = "#004000";
+  CompositorRenderPlanLayer tile;
+  tile.layerId = "tile:test";
+  tile.kind = "participant-video";
+  tile.participantId = "test";
+  tile.order = 1;
+  tile.fitMode = "fit";
+  tile.rect = {0.25f, 0.25f, 0.5f, 0.5f};
+  tile.hasClipRect = true;
+  tile.clipRect = {0.25f, 0.25f, 0.5f, 0.25f};
+  plan.layers = {background, tile};
+
+  const auto rendered = compositor->render(plan, {solidBgra("test", 255, 255, 255, 1)});
+  const auto& image = rendered.preview;
+  ASSERT_EQ(image.width, 320);
+  ASSERT_EQ(image.height, 180);
+  const auto green = [&](int x, int y) { return image.bgra[(y * image.width + x) * 4 + 1]; };
+  // The square image starts at x=115 inside the 16:9 layer. At x=92 the
+  // backing should appear above the reveal boundary (y=90) only.
+  EXPECT_GT(green(160, 65), 245);
+  EXPECT_LT(green(92, 65), 16);
+  EXPECT_GT(green(92, 110), 60) << "unrevealed letterbox G=" << int(green(92, 110));
+  EXPECT_GT(green(160, 110), 60) << "unrevealed source interior G=" << int(green(160, 110));
+}
+
 // The wall's live background feed draws full-canvas under the tiles.
 TEST(MetalTilesPixels, ALiveBackgroundFrameDrawsUnderTheTiles) {
   MAKE_COMPOSITOR_OR_SKIP(compositor);

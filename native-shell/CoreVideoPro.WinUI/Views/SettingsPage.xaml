@@ -114,7 +114,7 @@
 
                     <StackPanel Orientation="Horizontal" Spacing="8">
                         <Button Style="{StaticResource StudioGhostButton}"
-                                Content="Leave meeting"
+                                Content="{x:Bind ViewModel.LeaveButtonLabel, Mode=OneWay}"
                                 Command="{x:Bind ViewModel.LeaveZoomCommand}"
                                 Visibility="{x:Bind ViewModel.ShowLeaveButton, Mode=OneWay, Converter={StaticResource BoolToVis}}" />
                         <Button Style="{StaticResource StudioAccentButton}"

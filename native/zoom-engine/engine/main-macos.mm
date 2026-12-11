@@ -649,6 +649,9 @@ static bool g_end_other_meeting = false;
                      R"(,"result":)" + std::to_string(static_cast<int>(error)) + "}");
 
     switch (state) {
+    case ZoomSDKMeetingStatus_InWaitingRoom:
+        EngineIpc::write(R"({"cmd":"waiting_room"})");
+        break;
     case ZoomSDKMeetingStatus_InMeeting: {
         ++g_meeting_generation;
         g_roster_revision = 0;

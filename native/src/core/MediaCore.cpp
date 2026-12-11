@@ -4077,6 +4077,50 @@ void holdDropoutForMonitoring(modules::CompositorRenderPlan& plan) {
   }
 }
 
+void appendMultiviewScene(modules::CompositorRenderPlan& multiview,
+                          modules::CompositorRenderPlan& scene,
+                          const compositor::LayerRect& cell, const char* prefix, int& order) {
+  const auto placeInCell = [&](const modules::CompositorLayerRect& rect) -> modules::CompositorLayerRect {
+    return {cell.x + rect.x * cell.width, cell.y + rect.y * cell.height,
+            rect.width * cell.width, rect.height * cell.height};
+  };
+  const float decorationScale = std::min(cell.width * multiview.width / std::max(1, scene.width),
+                                         cell.height * multiview.height / std::max(1, scene.height));
+  std::stable_sort(scene.layers.begin(), scene.layers.end(),
+      [](const auto& a, const auto& b) { return a.order < b.order; });
+  for (auto& layer : scene.layers) {
+    const modules::CompositorLayerRect canvas;
+    const auto& clip = layer.hasClipRect ? layer.clipRect : canvas;
+    // Fill framing can extend video beyond its slot. Glows and animated
+    // overlays deliberately extend past their authored rects.
+    const bool extendsRect = layer.tilesDecoration.glowPass ||
+        (layer.hasOverlayContent && modules::compositorLayerIsOverlay(layer));
+    const auto& bounds = extendsRect ? canvas : layer.rect;
+    const float left = std::max({0.f, bounds.x, clip.x});
+    const float top = std::max({0.f, bounds.y, clip.y});
+    const float right = std::min({1.f, bounds.x + bounds.width, clip.x + clip.width});
+    const float bottom = std::min({1.f, bounds.y + bounds.height, clip.y + clip.height});
+    layer.rect = placeInCell(layer.rect);
+    layer.hasClipRect = true;
+    layer.clipRect = placeInCell({left, top, std::max(0.f, right - left), std::max(0.f, bottom - top)});
+    // A zero-area normalized clip at a fractional pixel can round out to a
+    // one-pixel scissor. Keep the layer present without drawing that pixel.
+    if (right <= left || bottom <= top) layer.opacity = 0.f;
+    if (!layer.hasColorGrade) {
+      layer.colorGrade = scene.colorGrade;
+      layer.hasColorGrade = true;
+    }
+    layer.layerId = prefix + layer.layerId;
+    layer.tilesDecoration.borderWidth *= decorationScale;
+    layer.tilesDecoration.radius *= decorationScale;
+    layer.tilesDecoration.glowSize *= decorationScale;
+    layer.order = order++;
+    layer.borderStyle = "none";
+    layer.borderThickness = 0.f;
+    multiview.layers.push_back(std::move(layer));
+  }
+}
+
 }  // namespace
 
 modules::CompositorRenderPlan MediaCore::buildSourceSheetPlan(const std::vector<modules::VideoFrame>& videoFrames) const {
@@ -4127,13 +4171,12 @@ modules::CompositorRenderPlan MediaCore::buildMultiviewRenderPlan(const std::vec
     const auto pgmRect = compositor::centeredAspectRect(layout.programCell, mvCanvasW, mvCanvasH);
     const auto pvwRect = compositor::centeredAspectRect(layout.previewCell, mvCanvasW, mvCanvasH);
 
-    // PROGRAM cell: composite the FULL current program scene by remapping every
-    // program-plan layer's rect into the PGM sub-rect. This reuses the exact
-    // program layer set (routes + overlays + captions) so the PGM cell matches
-    // what the operator sees on PROGRAM.
+    // Buffered Program samples the delivered frame. The fallback remaps the
+    // current scene, as Preview still does. Sharing both completed bus frames
+    // would also preserve frame timing and decoration sampling.
     if (modules_.compositor->programBufferFrames() > 0) {
       // Always retain the cell geometry, even when the current scene is empty.
-      // D3D samples the delivered Program texture instead of recomposing intent.
+      // The compositor samples the delivered Program texture from this marker.
       modules::CompositorRenderPlanLayer marker;
       marker.layerId = "multiview-pgm:buffer-cell";
       marker.rect = {pgmRect.x, pgmRect.y, pgmRect.width, pgmRect.height};
@@ -4143,90 +4186,24 @@ modules::CompositorRenderPlan MediaCore::buildMultiviewRenderPlan(const std::vec
       marker.borderStyle = "none";
       renderPlan.layers.push_back(std::move(marker));
     } else {
-    auto programPlan = buildCompositorRenderPlan(videoFrames);
-    // This is a read-only path (buildMultiviewRenderPlan is const): use find(),
-    // never forWall(), which would insert a wall on a mere read. A wall with no
-    // TilesWallSource yet has never animated, so there is nothing to apply.
-    // SHARED-WALL COUPLING, deliberate and scoped (plan 2, the wall-texture
-    // slice, is where it goes away). One wall id now has ONE animator shared by
-    // both buses, so when the same gallery is cued in Preview and live on
-    // Program these two cells read the SAME animation state — the PVW cell shows
-    // Program's geometry for that wall, not an independent Preview animation.
-    // That is the correct trade today and the whole point of #448: the operator's
-    // complaint was the wall REBUILDING across the cut, and one shared animator
-    // is what makes the cut continuous. It is only visible at all while a wall
-    // is mid-flight on both buses at once, and in that window Program is the
-    // authority on what the wall looks like (see `enabled = programEnabled`).
-    // applyLatest is a pure read of the settled state and cannot itself advance
-    // or reset anything, so neither cell can corrupt the other's wall.
-    if (const auto* wall = tilesWallSources_.find(tilesLayer_.layerId)) {
-      wall->applyLatest(programPlan, tilesLayer_.layerId);
-    }
-    renderPlan.layers.reserve(programPlan.layers.size() + static_cast<size_t>(sourceCount) + 1);
-    std::stable_sort(programPlan.layers.begin(), programPlan.layers.end(),
-        [](const auto& a, const auto& b) { return a.order < b.order; });
-    for (const auto& src : programPlan.layers) {
-      modules::CompositorRenderPlanLayer layer = src;
-      layer.layerId = "multiview-pgm:" + src.layerId;
-      layer.rect = {
-          pgmRect.x + src.rect.x * pgmRect.width,
-          pgmRect.y + src.rect.y * pgmRect.height,
-          src.rect.width * pgmRect.width,
-          src.rect.height * pgmRect.height};
-      layer.hasClipRect = true;
-      layer.clipRect = {pgmRect.x, pgmRect.y, pgmRect.width, pgmRect.height};
-      const float decorationScale = std::min(pgmRect.width * mvCanvasW / std::max(1, outputWidth_),
-                                              pgmRect.height * mvCanvasH / std::max(1, outputHeight_));
-      layer.tilesDecoration.borderWidth *= decorationScale;
-      layer.tilesDecoration.radius *= decorationScale;
-      layer.tilesDecoration.glowSize *= decorationScale;
-      layer.order = order++;
-      layer.borderStyle = "none";
-      layer.borderThickness = 0.f;
-      renderPlan.layers.push_back(std::move(layer));
-    }
+      auto programPlan = buildCompositorRenderPlan(videoFrames);
+      // Read the animator already advanced for this wall. Program remains the
+      // animation authority for a wall shared across buses (#448).
+      if (const auto* wall = tilesWallSources_.find(tilesLayer_.layerId)) {
+        wall->applyLatest(programPlan, tilesLayer_.layerId);
+      }
+      renderPlan.layers.reserve(programPlan.layers.size() + static_cast<size_t>(sourceCount) + 1);
+      appendMultiviewScene(renderPlan, programPlan, pgmRect, "multiview-pgm:", order);
     }
 
-    // PREVIEW cell: composite the FULL previewed scene by remapping every
-    // preview-plan layer's rect into the PVW sub-rect â€” mirroring the PGM cell
-    // above â€” so the PVW cell always matches the dedicated PREVIEW monitor and
-    // follows a Take (Previewâ†’Program swaps previewSceneRoutes_). When nothing is
-    // cued in preview (no preview layers) the cell stays empty â€” an ATEM PVW bus
-    // shows what is cued or black, never an arbitrary roster source. (The old
-    // fallback drew multiviewSources_.front(), a fixed first-source feed that
-    // never reflected the preview and never swapped on Take.)
+    // The Preview cell stays empty until a scene is cued. When both buses
+    // carry the same Tiles wall, they read the same animator.
     if (hasPreviewScene()) {
       auto previewPlan = buildPreviewCompositorRenderPlan(videoFrames);
-      // Same shared-wall coupling as the PGM cell above: when Preview and
-      // Program carry the SAME wall id this reads the one shared animator, so
-      // the PVW cell mirrors Program's wall geometry rather than animating on
-      // its own. Pure read; it cannot advance or reset the wall. Owned by plan 2
-      // (the wall-texture slice), where the PVW cell gets the wall's own texture.
       if (const auto* wall = tilesWallSources_.find(previewTilesLayer_.layerId)) {
         wall->applyLatest(previewPlan, previewTilesLayer_.layerId);
       }
-      std::stable_sort(previewPlan.layers.begin(), previewPlan.layers.end(),
-          [](const auto& a, const auto& b) { return a.order < b.order; });
-      for (const auto& src : previewPlan.layers) {
-        modules::CompositorRenderPlanLayer layer = src;
-        layer.layerId = "multiview-pvw:" + src.layerId;
-        layer.rect = {
-            pvwRect.x + src.rect.x * pvwRect.width,
-            pvwRect.y + src.rect.y * pvwRect.height,
-            src.rect.width * pvwRect.width,
-            src.rect.height * pvwRect.height};
-        layer.hasClipRect = true;
-        layer.clipRect = {pvwRect.x, pvwRect.y, pvwRect.width, pvwRect.height};
-        const float decorationScale = std::min(pvwRect.width * mvCanvasW / std::max(1, outputWidth_),
-                                                pvwRect.height * mvCanvasH / std::max(1, outputHeight_));
-        layer.tilesDecoration.borderWidth *= decorationScale;
-        layer.tilesDecoration.radius *= decorationScale;
-        layer.tilesDecoration.glowSize *= decorationScale;
-        layer.order = order++;
-        layer.borderStyle = "none";
-        layer.borderThickness = 0.f;
-        renderPlan.layers.push_back(std::move(layer));
-      }
+      appendMultiviewScene(renderPlan, previewPlan, pvwRect, "multiview-pvw:", order);
     }
   }
 

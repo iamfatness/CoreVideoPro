@@ -3880,6 +3880,11 @@ final class AppModel: ObservableObject {
                 timeout: ZoomJoinStatus.joinRequestTimeout(
                     environment: ShellEnvironment.current))
             let snapshot = response["snapshot"] as? JSONObject
+            // Leave or admission may have overtaken this reply in the roster stream.
+            if let snapshot, rosterProjection.isRetiredOrOlder(snapshot) {
+                zoomJoin.joinAnswered(lastZoomSnapshot)
+                return
+            }
             zoomJoin.joinAnswered(snapshot)
             if let snapshot {
                 applyZoom(snapshot)
@@ -3894,9 +3899,13 @@ final class AppModel: ObservableObject {
     }
 
     func leaveZoom() {
-        guard let bridge else { return }
+        guard bridge != nil || quitRequestForTesting != nil else { return }
         assignedIds.removeAll()
-        Task { _ = try? await bridge.request(["type": "zoom-leave"], timeout: 15) }
+        Task {
+            if let snapshot = (try? await quitRequest(["type": "zoom-leave"], timeout: 15))?["snapshot"] as? JSONObject {
+                applyZoom(snapshot)
+            }
+        }
     }
 
     /// transport.stream.rtmp.configure (Windows StreamDestinationControl.Configure):
@@ -3962,6 +3971,7 @@ final class AppModel: ObservableObject {
               !Self.parseZoomTarget(target, fallbackPasscode: joinPasscode).meetingId.isEmpty,
               !joinInFlight else { return unavailable }
         guard await performJoin() else { return unavailable }
+        if meetingState == "waiting_room" { return .withData(#"{"meetingState":"waiting_room"}"#) }
         _ = await settle { meetingState == "in_meeting" || Self.meetingHasEnded(meetingState) }
         if meetingState == "in_meeting" { return .success }
         if Self.meetingHasEnded(meetingState) {

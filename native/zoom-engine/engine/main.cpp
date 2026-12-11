@@ -1151,6 +1151,9 @@ public:
             std::to_string(static_cast<int>(status)) +
             R"(,"result":)" + std::to_string(iResult) + "}");
         switch (status) {
+        case ZOOMSDK::MEETING_STATUS_IN_WAITING_ROOM:
+            EngineIpc::write(R"({"cmd":"waiting_room"})");
+            break;
         case ZOOMSDK::MEETING_STATUS_INMEETING:
             EngineIpc::write( R"({"cmd":"joined"})");
             if (m_participants && m_meeting_svc && *m_meeting_svc) {

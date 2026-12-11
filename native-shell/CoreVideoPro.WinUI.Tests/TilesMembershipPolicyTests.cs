@@ -70,6 +70,42 @@ public class TilesMembershipPolicyTests
         Assert.Equal(expected, TilesMembershipPolicy.Resolve(settings, ["zoom:a", "zoom:c", "zoom:absent"]));
     }
     [Fact]
+    public void MukanaHandsModeUsesHandMembersOnly()
+    {
+        var settings = new DynamicGallerySettings { MembershipMode = "mukana-hands" };
+        Assert.Equal("mukana-hands", TilesMembershipPolicy.NormalizeMode("mukana-hands"));
+        Assert.Equal(new[] { "zoom:c", "zoom:a" },
+            TilesMembershipPolicy.Resolve(settings, ["zoom:a", "zoom:b", "zoom:c"], handMembers: ["zoom:c", "zoom:a"]));
+        Assert.Empty(TilesMembershipPolicy.Resolve(settings, ["zoom:a"]));
+    }
+    [Fact]
+    public void MukanaHandsModeHonoursExcludedAndMaxTiles()
+    {
+        var settings = new DynamicGallerySettings { MembershipMode = "mukana-hands", MaxTiles = 1, ExcludedSourceIds = ["zoom:x"] };
+        Assert.Equal(new[] { "zoom:a" },
+            TilesMembershipPolicy.Resolve(settings, ["zoom:a", "zoom:x"], handMembers: ["zoom:x", "zoom:a"]));
+    }
+    [Fact]
+    public void MukanaHandsModeIgnoresOmittedSourceIds()
+    {
+        var settings = new DynamicGallerySettings { MembershipMode = "mukana-hands", OmittedSourceIds = ["zoom:a"] };
+        Assert.Equal(new[] { "zoom:a", "zoom:b" },
+            TilesMembershipPolicy.Resolve(settings, ["zoom:a", "zoom:b"], handMembers: ["zoom:a", "zoom:b"]));
+    }
+    [Fact]
+    public void OtherModesIgnoreHandMembers()
+    {
+        var settings = new DynamicGallerySettings { MembershipMode = "eligible" };
+        Assert.Equal(new[] { "zoom:a", "zoom:b" },
+            TilesMembershipPolicy.Resolve(settings, ["zoom:a", "zoom:b"], handMembers: ["zoom:b"]));
+    }
+    [Fact]
+    public void MukanaHandsModeRoundTripsThroughPersistence()
+    {
+        var wall = new DynamicGallerySettings { MembershipMode = "mukana-hands" };
+        Assert.Equal("mukana-hands", ScenePersistenceService.FromPersisted(ScenePersistenceService.ToPersisted(wall)).MembershipMode);
+    }
+    [Fact]
     public void RoutedModeUsesOnlyLiveSourcesAssignedToTheShow()
     {
         var settings = new DynamicGallerySettings

@@ -14,6 +14,7 @@
 #include <vector>
 #include <algorithm>
 #include <optional>
+#include <utility>
 
 namespace {
 using Microsoft::WRL::ComPtr;
@@ -80,7 +81,25 @@ struct Surface {
   CvMonitorStats stats;
   StatsExchange exchange;
 };
-struct Lease { std::shared_ptr<Surface> surface; };
+struct Lease {
+  std::shared_ptr<Surface> surface;
+  Lease* nextRetired = nullptr; // intrusive retirement link; guarded by Group::gate
+};
+// Leases handed from cv_monitor_release to the worker. The queue is intrusive:
+// queuing never allocates, never throws (a C ABI export called from C#) and has
+// no capacity to overflow, whatever the admission cap is. The worker detaches
+// the whole list under the gate and deletes it here, outside the lock and never
+// during GPU work. Deleting from a destructor also frees a detached list when
+// the worker unwinds on an exception instead of leaking it.
+struct RetiredLeases {
+  Lease* head = nullptr;
+  RetiredLeases() = default;
+  RetiredLeases(const RetiredLeases&) = delete;
+  RetiredLeases& operator=(const RetiredLeases&) = delete;
+  ~RetiredLeases() {
+    while (head) { auto* next = head->nextRetired; delete head; head = next; }
+  }
+};
 
 struct Group : std::enable_shared_from_this<Group> {
   ComPtr<ID3D11Device> device;
@@ -88,8 +107,7 @@ struct Group : std::enable_shared_from_this<Group> {
   Handle wake, timer;
   std::mutex gate; // configuration only; never held while doing GPU work
   std::vector<std::shared_ptr<Surface>> surfaces;
-  std::array<Lease*, 64> retirements{};
-  std::size_t retirementCount = 0;
+  Lease* retirements = nullptr; // intrusive LIFO of released leases; see RetiredLeases
   std::unordered_map<std::uint64_t, std::weak_ptr<Source>> sources;
   bool accepting = true;
   explicit Group(ID3D11Device* d, ID3D11DeviceContext* c) : device(d), context(c) {
@@ -273,19 +291,21 @@ struct Group : std::enable_shared_from_this<Group> {
     current.reserve(64);
     std::shared_ptr<Surface> creditWake;
     for (;;) {
-      std::array<Lease*, 64> retired{};
-      std::size_t retiredCount;
+      bool stop = false;
       {
-        std::lock_guard lock(gate);
-        retired = retirements; retiredCount = retirementCount; retirementCount = 0;
-        std::erase_if(surfaces, [](const auto& surface) { return surface->retired.load(); });
-        if (surfaces.empty()) {
-          if (!emptySince) emptySince = qpc();
-          if (qpc() - emptySince > frequency() * 5) { accepting = false; break; }
-        } else emptySince = 0;
-        current = surfaces;
+        RetiredLeases retired; // deleted at scope end: outside the gate, before any GPU work
+        {
+          std::lock_guard lock(gate);
+          retired.head = std::exchange(retirements, nullptr);
+          std::erase_if(surfaces, [](const auto& surface) { return surface->retired.load(); });
+          if (surfaces.empty()) {
+            if (!emptySince) emptySince = qpc();
+            if (qpc() - emptySince > frequency() * 5) { accepting = false; stop = true; }
+          } else emptySince = 0;
+          current = surfaces;
+        }
       }
-      for (std::size_t i = 0; i < retiredCount; ++i) delete retired[i];
+      if (stop) break;
       std::erase_if(sources, [](const auto& entry) { return entry.second.expired(); });
       const bool active = std::any_of(current.begin(), current.end(), [](const auto& surface) { return surface->active.load(); });
       const auto now = qpc();
@@ -340,16 +360,16 @@ struct Group : std::enable_shared_from_this<Group> {
       }
     }
     for (;;) {
-      std::array<Lease*, 64> retired{};
-      std::size_t retiredCount;
       bool empty;
       {
-        std::lock_guard lock(gate);
-        retired = retirements; retiredCount = retirementCount; retirementCount = 0;
-        std::erase_if(surfaces, [](const auto& surface) { return surface->retired.load(); });
-        empty = surfaces.empty();
+        RetiredLeases retired;
+        {
+          std::lock_guard lock(gate);
+          retired.head = std::exchange(retirements, nullptr);
+          std::erase_if(surfaces, [](const auto& surface) { return surface->retired.load(); });
+          empty = surfaces.empty();
+        }
       }
-      for (std::size_t i = 0; i < retiredCount; ++i) delete retired[i];
       if (empty) break;
       WaitForSingleObject(wake.value, 1000);
     }
@@ -404,7 +424,8 @@ void cv_monitor_release(void* value) {
     {
       std::lock_guard lock(group->gate);
       lease->surface->retired.store(true);
-      group->retirements[group->retirementCount++] = lease;
+      lease->nextRetired = group->retirements; // O(1), no allocation, no capacity
+      group->retirements = lease;
     }
     SetEvent(group->wake.value);
   } else delete lease; // A failed construction has no submitted GPU work.

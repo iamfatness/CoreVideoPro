@@ -3973,6 +3973,7 @@ enum ShellTests {
             ("oauth/loopback-lifecycle", testOAuthLoopbackLifecycleIsOneShot),
             ("oauth/loopback-broker-url", testOAuthBrokerUrlCarriesTheLoopbackReturnUri),
             ("oauth/loopback-end-to-end", testOAuthLoopbackListenerEndToEnd),
+            ("zoom/waiting-room", testWaitingRoomContinuesUntilAdmissionOrLeave),
             ("zoom/join-status-late-truth", testZoomJoinStatusPrefersZoomsReasonOverATimeout),
             ("zoom/join-status-rejoin", testZoomJoinStatusIgnoresTheOldFailureDuringARejoin),
             ("oauth/state-before-error", testOAuthCallbackChecksStateBeforeError),
