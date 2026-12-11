@@ -4,6 +4,7 @@ using CoreVideoPro.WinUI.ViewModels;
 using CoreVideoPro.WinUI.Models;
 using CoreVideoPro.WinUI.Services;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 
 namespace CoreVideoPro.WinUI.Views;
@@ -102,12 +103,14 @@ public sealed partial class SourcesPage : UserControl, INotifyPropertyChanged, I
         viewModel.PreviewCanvasLayers.CollectionChanged -= OnPreviewCanvasLayersChanged;
     }
 
+    // Every hands-panel row button carries its row in Tag="{x:Bind}": DataContext is not set inside an x:Bind ItemsRepeater
+    // template (app check D1, 2026-12-10: the buttons silently did nothing). Never read DataContext in these handlers.
     /// <summary>Link to… opens a flyout built here (no bound Selector); Unlink acts at once. Any failure stays inline in the panel.</summary>
     private void OnMukanaHandLinkClicked(object sender, RoutedEventArgs e)
     {
         try
         {
-            if (sender is not FrameworkElement { DataContext: ViewModels.MukanaHandRowViewModel row } button || ViewModel is not { } viewModel || row.Pin is not { } pin) return;
+            if (sender is not FrameworkElement { Tag: ViewModels.MukanaHandRowViewModel row } button || ViewModel is not { } viewModel || row.Pin is not { } pin) return;
             if (row.CanUnlink) { viewModel.UnlinkMukanaPanelist(pin); return; }
             var flyout = new MenuFlyout();
             string? group = null;
@@ -124,6 +127,101 @@ public sealed partial class SourcesPage : UserControl, INotifyPropertyChanged, I
             flyout.ShowAt(button);
         }
         catch (Exception ex) { LaunchLog.WriteException("mukana-hands: link picker failed", ex); }
+    }
+
+    /// <summary>Pin… opens a flyout built here (no bound Selector): each Zoom participant offers Host, Reader and, when the label
+    /// box has text, that label. The edit is saved at once; the panel rebuilds on a later dispatcher turn.</summary>
+    private void OnMukanaPinClicked(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            if (sender is not FrameworkElement button || ViewModel is not { } viewModel) return;
+            var sceneId = viewModel.PreviewScene.Id;
+            var custom = MukanaPinLabelBox.Text?.Trim() ?? "";
+            var flyout = new MenuFlyout();
+            foreach (var name in viewModel.MukanaPersonChoices())
+            {
+                var person = name;
+                var sub = new MenuFlyoutSubItem { Text = person };
+                AutomationProperties.SetAutomationId(sub, "MukanaPinPerson");
+                foreach (var label in custom.Length > 0 ? new[] { "Host", "Reader", custom } : new[] { "Host", "Reader" })
+                {
+                    var chosen = label;
+                    var item = new MenuFlyoutItem { Text = "As " + chosen };
+                    AutomationProperties.SetAutomationId(item, "MukanaPinAs");
+                    item.Click += (_, _) =>
+                    {
+                        try { if (viewModel.PinHandsPerson(sceneId, chosen, person) && chosen == custom) MukanaPinLabelBox.Text = ""; }
+                        catch (Exception ex) { LaunchLog.WriteException("mukana-hands: pin click failed", ex); }
+                    };
+                    sub.Items.Add(item);
+                }
+                flyout.Items.Add(sub);
+            }
+            if (flyout.Items.Count == 0) flyout.Items.Add(new MenuFlyoutItem { Text = "Nobody in the Zoom meeting", IsEnabled = false });
+            flyout.ShowAt(button);
+        }
+        catch (Exception ex) { LaunchLog.WriteException("mukana-hands: pin picker failed", ex); }
+    }
+
+    private void OnMukanaAddToWallClicked(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            if (sender is not FrameworkElement button || ViewModel is not { } viewModel) return;
+            var flyout = new MenuFlyout();
+            foreach (var name in viewModel.MukanaPersonChoices())
+            {
+                var person = name;
+                var item = new MenuFlyoutItem { Text = person };
+                AutomationProperties.SetAutomationId(item, "MukanaAddPerson");
+                item.Click += (_, _) => { try { viewModel.AddHandsPerson(person); } catch (Exception ex) { LaunchLog.WriteException("mukana-hands: add click failed", ex); } };
+                flyout.Items.Add(item);
+            }
+            if (flyout.Items.Count == 0) flyout.Items.Add(new MenuFlyoutItem { Text = "Nobody in the Zoom meeting", IsEnabled = false });
+            flyout.ShowAt(button);
+        }
+        catch (Exception ex) { LaunchLog.WriteException("mukana-hands: add picker failed", ex); }
+    }
+
+    /// <summary>Move up / down reorder the saved pinned list one place; the list rebuilds on a later dispatcher turn (never in the click).</summary>
+    private void OnMukanaPinnedMoveUpClicked(object sender, RoutedEventArgs e) => MovePinned(sender, -1);
+    private void OnMukanaPinnedMoveDownClicked(object sender, RoutedEventArgs e) => MovePinned(sender, 1);
+
+    private void MovePinned(object sender, int delta)
+    {
+        try
+        {
+            if (sender is not FrameworkElement { Tag: MukanaPinnedRowViewModel row } || ViewModel is not { } viewModel) return;
+            var sceneId = viewModel.PreviewScene.Id;
+            var pinned = viewModel.PreviewScene.DynamicGallery?.PinnedPeople;
+            var at = pinned?.FindIndex(p => string.Equals(p.DisplayName, row.DisplayName, StringComparison.Ordinal)) ?? -1;
+            if (at < 0) return;
+            viewModel.MoveHandsPin(sceneId, row.DisplayName, at + delta);
+        }
+        catch (Exception ex) { LaunchLog.WriteException("mukana-hands: move click failed", ex); }
+    }
+
+    private void OnMukanaUnpinClicked(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            if (sender is not FrameworkElement { Tag: MukanaPinnedRowViewModel row } || ViewModel is not { } viewModel) return;
+            viewModel.UnpinHandsPerson(viewModel.PreviewScene.Id, row.DisplayName);
+        }
+        catch (Exception ex) { LaunchLog.WriteException("mukana-hands: unpin click failed", ex); }
+    }
+
+    /// <summary>Unpin for a pinned person, Remove for an added or Mukana person (this question only for Mukana people).</summary>
+    private void OnMukanaWallPersonActionClicked(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            if (sender is not FrameworkElement { Tag: MukanaWallPersonViewModel row } || ViewModel is not { } viewModel) return;
+            if (row.CanUnpin) viewModel.UnpinHandsPerson(viewModel.PreviewScene.Id, row.Name);
+            else if (row.CanRemove) viewModel.RemoveHandsPerson(row.Key);
+        }
+        catch (Exception ex) { LaunchLog.WriteException("mukana-hands: wall row click failed", ex); }
     }
 
     private void OnViewModelPropertyChanged(object? sender, PropertyChangedEventArgs e)

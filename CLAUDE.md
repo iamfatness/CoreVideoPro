@@ -249,7 +249,7 @@ phrase they quote.
 | [`docs/reference/studioviewmodel-strangler.md`](docs/reference/studioviewmodel-strangler.md) | adding anything to `StudioViewModel.cs` or extracting from it |
 | [`docs/reference/take-tracing.md`](docs/reference/take-tracing.md) | Take, Program/Preview routing, "what did Program render" |
 | [`docs/reference/the-law-slots.md`](docs/reference/the-law-slots.md) | slot/participant assignment writes (THE LAW) |
-| [`docs/reference/tiles-composed-source.md`](docs/reference/tiles-composed-source.md) | Tiles, composed sources, source erase vs tombstone; the per-tile name line (#1073, `TilesNameLine.h`; retired by P4: `scene.tiles.names.set` now toggles the Tile names scene tie) |
+| [`docs/reference/tiles-composed-source.md`](docs/reference/tiles-composed-source.md) | Tiles, composed sources, source erase vs tombstone; the per-tile name line (#1073, `TilesNameLine.h`; retired by P4: `scene.tiles.names.set` now toggles the Tile names scene tie); the Mukana hands wall (pinned, added, sticky per-question people, reasons, `tiles.hands.*`) |
 | [`docs/reference/trustworthy-gates.md`](docs/reference/trustworthy-gates.md) | QA gates you rely on: drill latency budget, GPU-encode path evidence, the meter gate |
 | [`docs/reference/virtual-camera.md`](docs/reference/virtual-camera.md) | the virtual camera DLL, vcam SHM, Frame Server; private native-test directory permissions and checked cleanup (#1131) |
 | [`docs/reference/winui-crash-class-0xc000027b.md`](docs/reference/winui-crash-class-0xc000027b.md) | **any WinUI/XAML change** — bound collections, selectors, UI-thread callbacks |

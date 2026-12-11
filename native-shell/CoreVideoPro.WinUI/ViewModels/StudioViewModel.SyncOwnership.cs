@@ -65,6 +65,7 @@ public sealed partial class StudioViewModel
         _rsbThrottleScheduled = false;
         _multiviewLayoutTimer?.Stop();
         _multiviewerConfigTimer?.Stop();
+        StopMukanaHandsTick();
     }
 
     private async Task<T> CaptureUiOwnedAsync<T>(Func<T> capture, CancellationToken cancellationToken = default)
