@@ -128,7 +128,7 @@ struct SceneLayer: Identifiable, Equatable {
     var y = 0.0
     var width = 1.0
     var height = 1.0
-    var fitMode = "fill"      // fit | fill | stretch
+    var fitMode = "fill"      // fit | fill | stretch | fit-blur (#1383); any string round-trips
     var opacity = 1.0         // [0, 1]
     // Add overlay (Tier 0.14): a still from the media bin instead of a slot.
     var mediaAssetId: String? = nil

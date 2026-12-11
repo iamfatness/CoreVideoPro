@@ -34,6 +34,7 @@ public static class ScenePersistenceService
             OmittedSourceIds = [.. settings.OmittedSourceIds],
             BoundMeetingId = settings.BoundMeetingId,
             MaxTiles = settings.MaxTiles,
+            PinnedPeople = settings.PinnedPeople.Select(p => p.Clone()).ToList(),
             TileAspect = settings.TileAspect,
             CustomAspectRatio = settings.CustomAspectRatio,
             GutterPercent = settings.GutterPercent,
@@ -69,6 +70,7 @@ public static class ScenePersistenceService
             RectWidth = route.CanvasRect?.Width,
             RectHeight = route.CanvasRect?.Height,
             FitMode = route.FitMode,
+            FitModeExplicit = route.FitModeExplicit,
             BorderStyle = route.BorderStyle,
             BorderColor = route.BorderColor,
             BorderThickness = route.BorderThickness,
@@ -114,6 +116,15 @@ public static class ScenePersistenceService
             OmittedSourceIds = (persisted.OmittedSourceIds ?? []).Where(id => !string.IsNullOrWhiteSpace(id)).Distinct(StringComparer.Ordinal).Take(1024).ToList(),
             BoundMeetingId = string.IsNullOrWhiteSpace(persisted.BoundMeetingId) ? null : persisted.BoundMeetingId.Trim(),
             MaxTiles = Math.Clamp(persisted.MaxTiles, 1, 64),
+            PinnedPeople = (persisted.PinnedPeople ?? []).Where(p => p is not null).Take(16).Select(p =>
+            {
+                var label = (p.Label ?? "").Trim();
+                return new PinnedPerson
+                {
+                    Label = label.Length > 40 ? label[..40] : label,
+                    DisplayName = (p.DisplayName ?? "").Trim()
+                };
+            }).ToList(),
             TileAspect = DynamicGalleryLayoutService.NormalizeAspectPreset(persisted.TileAspect),
             CustomAspectRatio = Math.Clamp(persisted.CustomAspectRatio, 0.25, 4),
             GutterPercent = Math.Clamp(persisted.GutterPercent, 0, 10),
@@ -146,6 +157,7 @@ public static class ScenePersistenceService
             ShowInputSlotNumber = persisted.ShowInputSlotNumber,
             ProductionRoleId = string.IsNullOrWhiteSpace(persisted.ProductionRoleId) ? null : persisted.ProductionRoleId,
             FitMode = SceneRoutingService.NormalizeFitMode(persisted.FitMode),
+            FitModeExplicit = persisted.FitModeExplicit,
             // Route borders were retired from the feeds (owner rule, 2026-07-31:
             // borders separate multiview tiles only, never composite into
             // program/preview) — stale persisted styles load as "none" so shell

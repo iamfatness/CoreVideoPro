@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <functional>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 #include "core/SourceBus.h"
@@ -21,11 +22,14 @@ class CaptureVideoToSourceBus final : public modules::ICaptureVideoConsumer {
 };
 
 // Preserve legacy draw order and the Zoom subscription roster's authority.
+// `keepZoomIds` (#1387): Zoom guests whose retained picture survives the roster
+// merge even when the engine no longer lists them (the follow-speaker hold).
 std::vector<modules::VideoFrame> gatherSourceVideo(
     SourceBus& bus, MediaTransports* mediaTransports,
     const std::vector<modules::VideoFrame>& engineFrames,
     const std::vector<modules::VideoFrame>& browserFrames,
-    bool engineLive, int64_t mediaPresentationTime100ns, int64_t nowNs);
+    bool engineLive, int64_t mediaPresentationTime100ns, int64_t nowNs,
+    const std::unordered_set<std::string>& keepZoomIds = {});
 
 void appendStillSourceVideo(SourceBus& bus,
     const std::vector<modules::VideoFrame>& stillFrames,

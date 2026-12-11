@@ -511,6 +511,27 @@ TEST(ZoomBusRoster, EmptyEngineRosterRemovesNothing) {
   EXPECT_TRUE(bus.contains("101"));
 }
 
+// #1387: the guest held in a follow-speaker spot keeps their LAST picture on the
+// bus even after the engine lets their subscription go (camera off, an off-air
+// edit, the video budget). MediaCore names them (FollowSpeakerHold::keepAlive);
+// the Program pass then applies that source's dropout policy (hold or black).
+TEST(ZoomBusRoster, AKeptGuestKeepsTheLastPictureAfterLeavingTheTickAndTheRoster) {
+  corevideo::core::SourceBus bus;
+  corevideo::core::stageZoomAudioSources(bus, {zoomPcm("103", 1, .5f)});
+  corevideo::core::syncZoomParticipantSources(bus, {zoomFrame("101", 5), zoomFrame("103", 7)}, {"101", "103"});
+  corevideo::core::syncZoomParticipantSources(bus, {zoomFrame("101", 6)}, {"101"}, {"103"});
+  ASSERT_TRUE(bus.contains("103"));
+  EXPECT_TRUE(bus.sourceFor("103")->descriptor().hasVideo) << "a kept guest's video must not be cleared";
+  bool held = false;
+  for (const auto& v : bus.ingest(0, 1000).video)
+    if (v.participantId == "103" && v.frameId == 7 && v.hasI420()) held = true;
+  EXPECT_TRUE(held);
+  // No longer kept: today's rule applies again (audio keeps the source, video goes).
+  corevideo::core::syncZoomParticipantSources(bus, {zoomFrame("101", 7)}, {"101"});
+  ASSERT_TRUE(bus.contains("103"));
+  EXPECT_FALSE(bus.sourceFor("103")->descriptor().hasVideo);
+}
+
 // --- Task 1: CaptureDeviceSource ---
 static corevideo::modules::VideoFrame bgraFrame(const std::string& id, int w, int h, int64_t frameId) {
   corevideo::modules::VideoFrame f;
@@ -847,4 +868,25 @@ TEST(ZoomShareBus, TheSnapshotRowIsKindZoomShareAtTheSharesSize) {
   EXPECT_EQ(status[0].descriptor.kind, "zoom-share");
   EXPECT_EQ(status[0].descriptor.width, 1728);
   EXPECT_EQ(status[0].descriptor.height, 1116);
+}
+
+// #1387: the gather keeps a kept guest's retained picture even when the engine's
+// participant-video roster no longer lists them; anyone else absent from the
+// roster is still dropped exactly as before.
+TEST(SourceVideoIngress, AKeptZoomGuestSurvivesTheRosterMergeAndOthersDoNot) {
+  corevideo::core::SourceBus bus;
+  corevideo::core::syncZoomParticipantSources(bus, {zoomFrame("42", 7), zoomFrame("77", 3), zoomFrame("88", 4)},
+                                             {"42", "77", "88"});
+  corevideo::modules::VideoFrame roster42;
+  roster42.participantId = "42";
+  const auto frames = corevideo::core::gatherSourceVideo(bus, nullptr, {roster42}, {}, true, 0, 1000, {"77"});
+  ASSERT_NE(findFrame(frames, "77"), nullptr) << "the held guest's picture was dropped by the roster merge";
+  EXPECT_TRUE(findFrame(frames, "77")->hasI420());
+  EXPECT_EQ(findFrame(frames, "77")->frameId, 3);
+  EXPECT_EQ(findFrame(frames, "88"), nullptr) << "an unkept guest absent from the roster must still be dropped";
+  ASSERT_NE(findFrame(frames, "42"), nullptr);
+  EXPECT_EQ(std::count_if(frames.begin(), frames.end(), [](const auto& f) { return f.participantId == "77"; }), 1);
+  // A kept guest already on the roster is not duplicated.
+  const auto both = corevideo::core::gatherSourceVideo(bus, nullptr, {roster42}, {}, true, 0, 1000, {"42"});
+  EXPECT_EQ(std::count_if(both.begin(), both.end(), [](const auto& f) { return f.participantId == "42"; }), 1);
 }

@@ -55,7 +55,7 @@ public static class SourceFramingLayoutService
             baseWidth = viewportWidth;
             baseHeight = viewportHeight;
         }
-        else if (normalizedFit == "fit" || normalizedFit == "contain")
+        else if (normalizedFit == "fit" || normalizedFit == "contain" || normalizedFit == "fit-blur")
         {
             if (sourceAspect > viewportAspect)
             {

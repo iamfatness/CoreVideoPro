@@ -35,6 +35,58 @@ inline std::vector<uint8_t> checkerBgra(int width, int height, int cell = 24) {
   return pixels;
 }
 
+// #1383 Fit + blur: a portrait-friendly picture with hard edges and NO green
+// at all (magenta checker cells over a red/blue ramp), so a green neighbour
+// leaking into a layer-confined blur shows up as green.
+inline std::vector<uint8_t> noGreenChecker(int width, int height, int cell = 32) {
+  std::vector<uint8_t> pixels(size_t(width) * height * 4);
+  for (int y = 0; y < height; ++y) {
+    for (int x = 0; x < width; ++x) {
+      const bool on = ((x / cell) + (y / cell)) % 2 == 0;
+      const size_t o = (size_t(y) * width + x) * 4;
+      pixels[o + 0] = on ? uint8_t(255) : uint8_t(40 + (x * 200) / std::max(1, width - 1));  // B
+      pixels[o + 1] = 0;                                                                       // G
+      pixels[o + 2] = on ? uint8_t(255) : uint8_t(40 + (y * 200) / std::max(1, height - 1));  // R
+      pixels[o + 3] = 255;
+    }
+  }
+  return pixels;
+}
+
+inline corevideo::modules::VideoFrame pixelsFrame(const std::string& id, int width, int height, std::vector<uint8_t> pixels) {
+  corevideo::modules::VideoFrame frame;
+  frame.participantId = id;
+  frame.width = frame.naturalWidth = frame.pixelWidth = width;
+  frame.height = frame.naturalHeight = frame.pixelHeight = height;
+  frame.pixelStride = width * 4;
+  frame.timestampMs = 16;
+  frame.frameId = 1;
+  frame.pixels = std::make_shared<std::vector<uint8_t>>(std::move(pixels));
+  return frame;
+}
+
+inline corevideo::modules::VideoFrame solidFrame(const std::string& id, int width, int height, uint8_t r, uint8_t g, uint8_t b) {
+  std::vector<uint8_t> pixels(size_t(width) * height * 4);
+  for (size_t i = 0; i < pixels.size(); i += 4) { pixels[i] = b; pixels[i + 1] = g; pixels[i + 2] = r; pixels[i + 3] = 255; }
+  return pixelsFrame(id, width, height, std::move(pixels));
+}
+
+inline corevideo::modules::CompositorRenderPlanLayer fitLayer(const std::string& id, int order,
+    corevideo::modules::CompositorLayerRect rect, const std::string& fitMode) {
+  corevideo::modules::CompositorRenderPlanLayer layer;
+  layer.layerId = "route:" + id; layer.kind = "participant-video";
+  layer.sourceId = id; layer.participantId = id;
+  layer.order = order; layer.rect = rect; layer.opacity = 1; layer.fitMode = fitMode;
+  return layer;
+}
+
+inline corevideo::modules::CompositorRenderPlan fitPlan(std::vector<corevideo::modules::CompositorRenderPlanLayer> layers) {
+  corevideo::modules::CompositorRenderPlan plan;
+  plan.renderPlanId = "fit-blur"; plan.sceneId = "fit-blur-scene"; plan.width = 1920; plan.height = 1080;
+  plan.layers = std::move(layers);
+  return plan;
+}
+
 // Two lower-third-sized glass plates at 1080p: the "two pack graphics" of the
 // outputs-gate workload. One at the documented default look (blur 32, dark
 // tint), one at the schema maximum (blur 64) with a light tint.
@@ -83,6 +135,22 @@ inline uint64_t edgeEnergy(const corevideo::modules::ProgramFramePreviewPixels& 
         energy += uint64_t(a > b ? a - b : b - a);
       }
   return energy;
+}
+
+// #1383: the largest neighbour step (any channel, horizontal) inside a pixel
+// box of a preview. A hard edge steps by ~the full contrast; a Gaussian blur
+// spreads it over several pixels. (Edge energy, the sum of steps, is the
+// total variation, which a blur preserves for edges far apart.)
+inline int maxNeighbourStep(const corevideo::modules::ProgramFramePreviewPixels& preview, int x0, int y0, int x1, int y1) {
+  int step = 0;
+  for (int y = y0; y < y1; ++y)
+    for (int x = x0 + 1; x < x1; ++x)
+      for (int c = 0; c < 3; ++c) {
+        const int a = preview.bgra[(size_t(y) * preview.width + x) * 4 + c];
+        const int b = preview.bgra[(size_t(y) * preview.width + x - 1) * 4 + c];
+        step = std::max(step, a > b ? a - b : b - a);
+      }
+  return step;
 }
 
 inline corevideo::modules::VideoFrame checkerFrame(int width, int height) {

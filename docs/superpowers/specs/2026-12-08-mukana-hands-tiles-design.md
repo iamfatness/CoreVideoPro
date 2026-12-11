@@ -1,5 +1,7 @@
 # Tiles from Mukana raised hands — design
 
+See also `2026-12-10-hands-wall-pinned-and-sticky-design.md`: pinned (host, reader), added and per-question sticky people supersede the live-only membership below.
+
 Status: draft for owner approval (2026-12-08). Branch `feat/mukana-hands-tiles`, built on
 `feat/mukana-api-source` (MukanaAPI client, commit 1fde0fbb).
 

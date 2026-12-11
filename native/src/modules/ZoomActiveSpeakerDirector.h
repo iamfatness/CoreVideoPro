@@ -99,7 +99,7 @@ class ZoomActiveSpeakerDirector {
 
     const auto candidate = chooseCandidate(rawSpeakerId);
     if (directedSpeakerId_ == 0) {
-      return fillVacancy(candidate, nowMs);
+      return fillVacancy(candidate ? candidate : refillCandidate(), nowMs);
     }
     if (candidate == 0 || candidate == directedSpeakerId_) {
       candidateSpeakerId_ = 0;
@@ -117,7 +117,8 @@ class ZoomActiveSpeakerDirector {
     enforceIncumbent(nowMs);
     if (heldGuest_) return false;
     if (directedSpeakerId_ == 0) {
-      return fillVacancy(chooseCandidate(rawSpeakerId_), nowMs);
+      const auto candidate = chooseCandidate(rawSpeakerId_);
+      return fillVacancy(candidate ? candidate : refillCandidate(), nowMs);
     }
     if (!participantAllowed(candidateSpeakerId_) ||
         !participantFrameFresh(candidateSpeakerId_)) {
@@ -132,6 +133,7 @@ class ZoomActiveSpeakerDirector {
   }
 
   void reset() {
+    refillAfterLoss_ = false;
     heldGuest_ = 0;
     lastSpeakerId_ = 0;
     roster_.clear();
@@ -150,6 +152,7 @@ class ZoomActiveSpeakerDirector {
   [[nodiscard]] std::uint32_t directedSpeakerId() const { return directedSpeakerId_; }
   [[nodiscard]] std::uint32_t candidateSpeakerId() const { return candidateSpeakerId_; }
   [[nodiscard]] bool isExcluded(std::uint32_t id) const { return excluded(id); }
+  [[nodiscard]] bool isSourceParticipant(std::uint32_t id) const { return isSource(id); }
 
   void setFrameFresh(std::uint32_t id, bool fresh) {
     if (id == 0) {
@@ -184,6 +187,39 @@ class ZoomActiveSpeakerDirector {
                        [id](const auto& participant) { return participant.id == id; });
   }
 
+  // #1387 (owner ruling 2026-12-08 (2)): "left the meeting" is being MISSING from a
+  // delivered roster. An empty roster is an SDK gap, not a departure: it keeps the
+  // absence grace below. Mute, camera-off and frame/stat blips never count.
+  [[nodiscard]] bool departed(std::uint32_t id) const {
+    return !roster_.empty() && !inRoster(id);
+  }
+
+  // The operator's pin survives mute and camera-off (owner ruling 2026-12-08 (4));
+  // it ends on release, exclusion, host/me, removal from the show or a departure.
+  [[nodiscard]] bool pinHoldable(std::uint32_t id) const {
+    return id != 0 && !excluded(id) && !hostOrMe(id) && isSource(id) && !departed(id);
+  }
+
+  // A guest who can fill the spot without having taken the floor: on the show, on
+  // camera with a fresh picture, not the host. Mute does not matter for a picture.
+  [[nodiscard]] bool showable(std::uint32_t id) const {
+    if (id == 0 || excluded(id) || hostOrMe(id) || !isSource(id) || !participantFrameFresh(id)) return false;
+    const auto found = std::find_if(roster_.begin(), roster_.end(),
+                                    [id](const auto& participant) { return participant.id == id; });
+    return found != roster_.end() && (!requireVideo_ || found->hasVideo);
+  }
+
+  // After the incumbent LEFT or was REMOVED from the show, the spot moves to the
+  // next eligible guest with a picture (owner rulings 2026-12-08 (2), (3)): the
+  // previous speaker first, else the first such guest in roster order; 0 if none.
+  [[nodiscard]] std::uint32_t refillCandidate() const {
+    if (!refillAfterLoss_) return 0;
+    if (showable(lastSpeakerId_)) return lastSpeakerId_;
+    const auto guest = std::find_if(roster_.begin(), roster_.end(),
+                                    [this](const auto& participant) { return showable(participant.id); });
+    return guest != roster_.end() ? guest->id : 0;
+  }
+
   [[nodiscard]] bool hostOrMe(std::uint32_t id) const {
     const auto found = std::find_if(roster_.begin(), roster_.end(),
                                     [id](const auto& participant) { return participant.id == id; });
@@ -213,11 +249,16 @@ class ZoomActiveSpeakerDirector {
     });
     if (talking != roster_.end()) return talking->id;
     // A host-only talk beat must not leave a vacancy while a guest already has
-    // a content frame. Keep the last guest if present; otherwise cue a fresh
-    // guest source rather than directing the host.
+    // a content frame. Keep the last guest; otherwise cue a fresh guest source
+    // rather than directing the host.
+    // #1387 (owner rule 2026-12-07: "Hold the last active speaker who isn't the
+    // host"): the incumbent is kept whatever their mute/camera/frame state. It
+    // used to require them unmuted, on camera and fresh, so a guest who muted
+    // or turned their camera off lost the spot to a DIFFERENT guest who never
+    // spoke the moment the host talked. enforceIncumbent() already released an
+    // excluded, host/me, non-source or long-absent incumbent before this runs.
     if (rawSpeakerId != 0 && (excluded(rawSpeakerId) || hostOrMe(rawSpeakerId))) {
-      if (participantAllowed(directedSpeakerId_) && participantFrameFresh(directedSpeakerId_))
-        return directedSpeakerId_;
+      if (directedSpeakerId_ != 0) return directedSpeakerId_;
       const auto guest = std::find_if(roster_.begin(), roster_.end(), [this](const auto& participant) {
         return participantAllowed(participant.id) && participantFrameFresh(participant.id);
       });
@@ -227,17 +268,26 @@ class ZoomActiveSpeakerDirector {
   }
 
   void enforceIncumbent(std::uint64_t nowMs) {
-    if (heldGuest_ && !participantAllowed(heldGuest_)) resumeFollowing();
+    if (heldGuest_ && !pinHoldable(heldGuest_)) resumeFollowing();
     if (directedSpeakerId_ == 0) {
       directedMissingSinceMs_ = 0;
       return;
     }
     if (excluded(directedSpeakerId_) || hostOrMe(directedSpeakerId_) || !isSource(directedSpeakerId_)) {
+      // Removed from the show: the spot moves on now (owner ruling 2026-12-08 (3)).
+      refillAfterLoss_ = !excluded(directedSpeakerId_) && !hostOrMe(directedSpeakerId_);
       directedSpeakerId_ = 0;
       directedMissingSinceMs_ = 0;
       return;
     }
     if (inRoster(directedSpeakerId_)) {
+      directedMissingSinceMs_ = 0;
+      return;
+    }
+    if (departed(directedSpeakerId_)) {
+      // Left the meeting: replaced at once, no grace (owner ruling 2026-12-08 (2)).
+      refillAfterLoss_ = true;
+      directedSpeakerId_ = 0;
       directedMissingSinceMs_ = 0;
       return;
     }
@@ -255,6 +305,7 @@ class ZoomActiveSpeakerDirector {
       return false;
     }
     if (directedSpeakerId_) lastSpeakerId_ = directedSpeakerId_;
+    refillAfterLoss_ = false;
     directedSpeakerId_ = id;
     directedMissingSinceMs_ = 0;
     candidateSpeakerId_ = 0;
@@ -277,6 +328,8 @@ class ZoomActiveSpeakerDirector {
   std::vector<std::uint32_t> freshFrameParticipantIds_;
   std::vector<std::uint32_t> sourceParticipantIds_;
   bool sourceFilterActive_ = false;
+  // #1387: the incumbent left or was removed; fill with a guest who has a picture.
+  bool refillAfterLoss_ = false;
   std::uint32_t heldGuest_ = 0;
   std::uint32_t lastSpeakerId_ = 0;
   std::uint32_t rawSpeakerId_ = 0;

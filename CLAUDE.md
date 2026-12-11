@@ -226,6 +226,7 @@ phrase they quote.
 | [`docs/reference/ohg-show-engine-host.md`](docs/reference/ohg-show-engine-host.md) | the OHG show engine, `show-engine/`, its host process |
 | [`docs/reference/operator-stutter-snapshot-apply.md`](docs/reference/operator-stutter-snapshot-apply.md) | shell lag/stutter, snapshot apply cost |
 | [`docs/reference/output-supervisor.md`](docs/reference/output-supervisor.md) | stream/record destinations, restarts, the output supervisor |
+| [`docs/reference/source-fit-modes.md`](docs/reference/source-fit-modes.md) | a layer's content fitting: Fill / Fit / **Fit + blur** (`fit-blur`, #1383) / Stretch, the media default (a clip or image whose aspect differs from its box starts as Fit + blur; `SourceFitDefaults`, `FitModeExplicit`), the Studio Preview monitor's Fit ▸ menu, the three-stage draw on D3D11 / Metal / CPU preview |
 | [`docs/reference/backdrop-blur.md`](docs/reference/backdrop-blur.md) | glass plates (P9 true backdrop blur): `backdrop: {blur, tint}` on a template rect, the compositor pass on D3D11 and Metal, the shared kernel and CPU reference that judge parity, scratch reservation, the measured GPU cost and what is unverified |
 | [`docs/reference/ndi-graphics-key.md`](docs/reference/ndi-graphics-key.md) | the NDI graphics key (fill+key): graphics-only composite, straight alpha, `ndi-graphics` sender, `transport.ndi.graphicsKey.set`; NDI output is its own on/off (`transport.ndi.set`/`toggle`), independent of Streaming; see [`stream-destination-control.md`](docs/reference/stream-destination-control.md) |
 | [`docs/reference/performance-profiling.md`](docs/reference/performance-profiling.md) | measuring lag/stutter/crash: PresentMon, perf.log, dumps |
@@ -249,7 +250,7 @@ phrase they quote.
 | [`docs/reference/studioviewmodel-strangler.md`](docs/reference/studioviewmodel-strangler.md) | adding anything to `StudioViewModel.cs` or extracting from it |
 | [`docs/reference/take-tracing.md`](docs/reference/take-tracing.md) | Take, Program/Preview routing, "what did Program render" |
 | [`docs/reference/the-law-slots.md`](docs/reference/the-law-slots.md) | slot/participant assignment writes (THE LAW) |
-| [`docs/reference/tiles-composed-source.md`](docs/reference/tiles-composed-source.md) | Tiles, composed sources, source erase vs tombstone; the per-tile name line (#1073, `TilesNameLine.h`; retired by P4: `scene.tiles.names.set` now toggles the Tile names scene tie) |
+| [`docs/reference/tiles-composed-source.md`](docs/reference/tiles-composed-source.md) | Tiles, composed sources, source erase vs tombstone; the per-tile name line (#1073, `TilesNameLine.h`; retired by P4: `scene.tiles.names.set` now toggles the Tile names scene tie); the Mukana hands wall (pinned, added, sticky per-question people, reasons, `tiles.hands.*`) |
 | [`docs/reference/trustworthy-gates.md`](docs/reference/trustworthy-gates.md) | QA gates you rely on: drill latency budget, GPU-encode path evidence, the meter gate |
 | [`docs/reference/virtual-camera.md`](docs/reference/virtual-camera.md) | the virtual camera DLL, vcam SHM, Frame Server; private native-test directory permissions and checked cleanup (#1131) |
 | [`docs/reference/winui-crash-class-0xc000027b.md`](docs/reference/winui-crash-class-0xc000027b.md) | **any WinUI/XAML change** — bound collections, selectors, UI-thread callbacks |

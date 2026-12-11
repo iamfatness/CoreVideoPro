@@ -15,6 +15,27 @@ public sealed class MukanaHandsMatcherTests
     private static readonly IReadOnlySet<string> NoExcluded = new HashSet<string>();
 
     [Fact]
+    public void AnyStatusMatchesActiveAndCalled()
+    {
+        var hands = new[]
+        {
+            H("A One", 1, MukanaHandStatus.Active), H("Q Two", 2, MukanaHandStatus.Queued),
+            H("C Three", 3, MukanaHandStatus.Called), H("R Four", 4, MukanaHandStatus.Raised),
+        };
+        var cands = new[] { C("zoom:1", "A One"), C("zoom:2", "Q Two"), C("zoom:3", "C Three"), C("zoom:4", "R Four") };
+        var rows = MukanaHandsMatcher.Match(hands, NoLinks, cands, NoExcluded, anyStatus: true);
+        Assert.Equal(new[] { 1, 2, 3, 4 }, rows.Select(r => r.Hand.Pin!.Value).ToArray());
+    }
+
+    [Fact]
+    public void DefaultStillRaisedQueuedOnly()
+    {
+        var hands = new[] { H("A One", 1, MukanaHandStatus.Active), H("C Three", 3, MukanaHandStatus.Called) };
+        var cands = new[] { C("zoom:1", "A One"), C("zoom:3", "C Three") };
+        Assert.Empty(MukanaHandsMatcher.Match(hands, NoLinks, cands, NoExcluded));
+    }
+
+    [Fact]
     public void OnlyRaisedAndQueuedHandsCount()
     {
         var hands = new[]

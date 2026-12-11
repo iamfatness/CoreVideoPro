@@ -188,6 +188,107 @@ TEST(ZoomEngineRuntimeState, HostTalkingKeepsGuestWithFreshFrame) {
   EXPECT_EQ(state.snapshot().activeSpeakerId, "");
 }
 
+// #1387 (owner rule 2026-12-07): hold the last guest who spoke. The host talking
+// over a guest who has since muted or turned their camera off must not hand the
+// spot to a different guest who never took the floor; only another GUEST taking
+// the floor (past sensitivity and hold) moves it.
+TEST(ZoomEngineRuntimeState, HostTalkingNeverHandsTheSpotToAGuestWhoDidNotSpeak) {
+  corevideo::modules::ZoomEngineRuntimeState state;
+  state.apply(eventFrom(
+      R"({"cmd":"participants","meeting_generation":1,"roster_revision":1,"participants":[{"id":42,"name":"Host","has_video":true,"is_host":true},{"id":77,"name":"Ana","has_video":true},{"id":88,"name":"Ben","has_video":true}]})"), 1'000);
+  state.recordFrameIngestSuccess("participant-video-77-camera", 77, 1280, 720, 1, 1'001.0);
+  state.recordFrameIngestSuccess("participant-video-88-camera", 88, 1280, 720, 1, 1'001.0);
+  state.apply(eventFrom(R"({"cmd":"active_speaker","participant_id":77})"), 1'010);
+  ASSERT_EQ(state.snapshot().activeSpeakerId, "77");
+
+  // Ana mutes and turns her camera off; the host talks for a long time.
+  state.apply(eventFrom(
+      R"({"cmd":"participants","meeting_generation":1,"roster_revision":2,"active_speaker_id":42,"participants":[{"id":42,"name":"Host","has_video":true,"is_talking":true,"is_host":true},{"id":77,"name":"Ana","has_video":false,"is_muted":true},{"id":88,"name":"Ben","has_video":true}]})"), 5'000);
+  state.apply(eventFrom(R"({"cmd":"active_speaker","participant_id":42})"), 5'100);
+  state.advanceActiveSpeaker(20'000);
+  EXPECT_EQ(state.snapshot().activeSpeakerId, "77") << "the host talking handed the spot to a silent guest";
+
+  // Ben actually takes the floor: he gets the spot once sensitivity and hold pass.
+  state.apply(eventFrom(R"({"cmd":"active_speaker","participant_id":88})"), 20'100);
+  state.advanceActiveSpeaker(20'200);
+  EXPECT_EQ(state.snapshot().activeSpeakerId, "77");
+  state.advanceActiveSpeaker(23'000);
+  EXPECT_EQ(state.snapshot().activeSpeakerId, "88");
+}
+
+// #1387 owner ruling 2026-12-08 (2): a held guest who LEAVES the meeting is replaced
+// at once. "Left" means missing from a delivered roster; an EMPTY roster (an SDK
+// gap) is not a leave and keeps the 60 s grace.
+TEST(ZoomEngineRuntimeState, AGuestWhoLeavesTheRosterIsReleasedAtOnceButARosterGapIsNot) {
+  corevideo::modules::ZoomEngineRuntimeState state;
+  state.apply(eventFrom(
+      R"({"cmd":"participants","meeting_generation":1,"roster_revision":1,"participants":[{"id":42,"name":"Host","has_video":true,"is_host":true},{"id":77,"name":"Ana","has_video":true},{"id":88,"name":"Ben","has_video":true}]})"), 1'000);
+  state.recordFrameIngestSuccess("participant-video-77-camera", 77, 1280, 720, 1, 1'001.0);
+  state.recordFrameIngestSuccess("participant-video-88-camera", 88, 1280, 720, 1, 1'001.0);
+  state.apply(eventFrom(R"({"cmd":"active_speaker","participant_id":77})"), 1'010);
+  ASSERT_EQ(state.snapshot().activeSpeakerId, "77");
+
+  // An empty roster is a gap, not a departure: Ana keeps the spot.
+  state.apply(eventFrom(R"({"cmd":"participants","meeting_generation":1,"roster_revision":2,"participants":[]})"), 2'000);
+  state.advanceActiveSpeaker(30'000);
+  EXPECT_EQ(state.snapshot().activeSpeakerId, "77");
+
+  // Ana is missing from a delivered roster: she left. The spot moves at once to the
+  // next eligible guest with a picture (Ben), never waiting out the grace.
+  state.apply(eventFrom(
+      R"({"cmd":"participants","meeting_generation":1,"roster_revision":3,"participants":[{"id":42,"name":"Host","has_video":true,"is_host":true},{"id":88,"name":"Ben","has_video":true}]})"), 31'000);
+  EXPECT_EQ(state.snapshot().activeSpeakerId, "88") << "a departed guest held the spot";
+}
+
+// #1387 owner ruling 2026-12-08 (3): a guest the operator removes from the show
+// (no longer a source) leaves the spot NOW, and the spot moves to the next
+// eligible guest with a picture.
+TEST(ZoomEngineRuntimeState, AGuestRemovedFromTheSourcesLeavesTheSpotForTheNextGuest) {
+  corevideo::modules::ZoomEngineRuntimeState state;
+  state.apply(eventFrom(
+      R"({"cmd":"participants","meeting_generation":1,"roster_revision":1,"participants":[{"id":42,"name":"Host","has_video":true,"is_host":true},{"id":77,"name":"Ana","has_video":true},{"id":88,"name":"Ben","has_video":true}]})"), 1'000);
+  state.setSpeakerSources(true, {77, 88}, 1'000);
+  state.recordFrameIngestSuccess("participant-video-77-camera", 77, 1280, 720, 1, 1'001.0);
+  state.recordFrameIngestSuccess("participant-video-88-camera", 88, 1280, 720, 1, 1'001.0);
+  state.apply(eventFrom(R"({"cmd":"active_speaker","participant_id":77})"), 1'010);
+  ASSERT_EQ(state.snapshot().activeSpeakerId, "77");
+  state.setSpeakerSources(true, {88}, 2'000);
+  EXPECT_EQ(state.snapshot().activeSpeakerId, "88");
+}
+
+// #1387 owner ruling 2026-12-08 (4): the operator's pin ("hold guest") survives the
+// pinned guest muting or turning the camera off; only the operator releases it
+// (or the guest leaves, is excluded, or is removed from the show).
+TEST(ZoomEngineRuntimeState, TheOperatorPinSurvivesMuteAndCameraOffUntilReleased) {
+  using corevideo::rpc::Json;
+  corevideo::modules::ZoomEngineRuntimeState state;
+  state.apply(eventFrom(
+      R"({"cmd":"participants","meeting_generation":1,"roster_revision":1,"participants":[{"id":42,"name":"Host","has_video":true,"is_host":true},{"id":77,"name":"Ana","has_video":true},{"id":88,"name":"Ben","has_video":true}]})"), 1'000);
+  state.setSpeakerSources(true, {77, 88}, 1'000);
+  for (uint32_t id : {77u, 88u})
+    state.recordFrameIngestSuccess("participant-video-" + std::to_string(id) + "-camera", id, 640, 360, 1, 1'001);
+  state.applySpeakerControl(Json::Object{{"serial", 1}, {"action", "hold"}, {"participant", 77},
+      {"sourceGeneration", static_cast<double>(state.sourceGenerationForParticipant(77))}}, 1'002);
+  ASSERT_EQ(state.speakerControlStatus().getString("heldGuest"), "77");
+
+  state.apply(eventFrom(
+      R"({"cmd":"participants","meeting_generation":1,"roster_revision":2,"active_speaker_id":88,"participants":[{"id":42,"name":"Host","has_video":true,"is_host":true},{"id":77,"name":"Ana","has_video":false,"is_muted":true},{"id":88,"name":"Ben","has_video":true,"is_talking":true}]})"), 2'000);
+  state.advanceActiveSpeaker(20'000);
+  EXPECT_EQ(state.speakerControlStatus().getString("heldGuest"), "77") << "mute/camera-off released the pin";
+  EXPECT_EQ(state.snapshot().activeSpeakerId, "77");
+
+  state.applySpeakerControl(Json::Object{{"serial", 2}, {"action", "follow"}}, 20'001);
+  state.advanceActiveSpeaker(23'000);
+  EXPECT_EQ(state.snapshot().activeSpeakerId, "88");
+
+  // A pin on a guest who is then removed from the show is dropped.
+  state.applySpeakerControl(Json::Object{{"serial", 3}, {"action", "hold"}, {"participant", 88},
+      {"sourceGeneration", static_cast<double>(state.sourceGenerationForParticipant(88))}}, 23'001);
+  ASSERT_EQ(state.speakerControlStatus().getString("heldGuest"), "88");
+  state.setSpeakerSources(true, {77}, 23'002);
+  EXPECT_EQ(state.speakerControlStatus().getString("heldGuest"), "");
+}
+
 TEST(ZoomEngineRuntimeState, OperatorHoldAndResumeRespectSourceGenerationAndShotTiming) {
   corevideo::modules::ZoomEngineRuntimeState state;
   state.apply(eventFrom(R"({"cmd":"participants","meeting_generation":1,"roster_revision":1,"active_speaker_id":42,"participants":[{"id":42,"has_video":true,"is_talking":true},{"id":77,"has_video":true}]})"), 1000);

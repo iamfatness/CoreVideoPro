@@ -22,9 +22,15 @@ namespace corevideo::core {
 // ~500 ms (A/B 2026-09-19, recorded). An EMPTY roster removes nothing:
 // MediaCore's merge only filters when the roster is non-empty, so the old
 // path drew every stored frame in that state.
+//
+// `keep` (#1387) names the guests a follow-speaker spot may still hold
+// (FollowSpeakerHold::keepAlive, this meeting only): their source and LAST
+// picture survive even after both of the above let them go, so the spot holds
+// them through the Program dropout policy instead of losing the picture.
 inline void syncZoomParticipantSources(SourceBus& bus,
                                        const std::vector<modules::VideoFrame>& zoomFrames,
-                                       const std::unordered_set<std::string>& engineRoster) {
+                                       const std::unordered_set<std::string>& engineRoster,
+                                       const std::unordered_set<std::string>& keep = {}) {
   std::unordered_set<std::string> present;
   for (const auto& f : zoomFrames) {
     present.insert(f.participantId);
@@ -61,7 +67,7 @@ inline void syncZoomParticipantSources(SourceBus& bus,
   for (const std::string& id : bus.sourceIds()) {
     const ISource* source = bus.sourceFor(id);
     if (source && source->descriptor().kind == "zoom" && present.find(id) == present.end() &&
-        engineRoster.find(id) == engineRoster.end()) {
+        engineRoster.find(id) == engineRoster.end() && keep.find(id) == keep.end()) {
       if (source->descriptor().hasAudio) {
         static_cast<ZoomParticipantSource*>(bus.sourceFor(id))->clearVideo();
       } else {

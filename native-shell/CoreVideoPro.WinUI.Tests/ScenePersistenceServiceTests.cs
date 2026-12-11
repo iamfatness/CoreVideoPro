@@ -43,6 +43,55 @@ public sealed class ScenePersistenceServiceTests
     }
 
     [Fact]
+    public void PinnedPeople_RoundTripsThroughPersistence()
+    {
+        var scene = new Scene { Id = "custom-pin", Name = "Hands", Layout = "dynamic-gallery",
+            DynamicGallery = new DynamicGallerySettings { PinnedPeople =
+                [new PinnedPerson { Label = "Host", DisplayName = "Alan Scott" },
+                 new PinnedPerson { Label = "Reader", DisplayName = "Kim Lee" }] } };
+        var json = ProductionOutputPreferencesSerializer.Serialize(new ProductionOutputPreferences
+            { CustomScenes = [ScenePersistenceService.ToPersisted(scene, [])] });
+        var reloaded = ProductionOutputPreferencesSerializer.Deserialize(json);
+        var gallery = ScenePersistenceService.SceneFromPersisted(Assert.Single(reloaded!.CustomScenes)).DynamicGallery!;
+        Assert.Equal(["Host", "Reader"], gallery.PinnedPeople.Select(p => p.Label));
+        Assert.Equal(["Alan Scott", "Kim Lee"], gallery.PinnedPeople.Select(p => p.DisplayName));
+    }
+
+    [Fact]
+    public void PinnedPeople_AbsentInOldShowIsEmpty()
+    {
+        var gallery = ScenePersistenceService.FromPersisted(new PersistedDynamicGallerySettings());
+        Assert.Empty(gallery.PinnedPeople);
+        var preferences = ProductionOutputPreferencesSerializer.Deserialize("""
+            {"Version":11,"CustomScenes":[{"Id":"c1","Name":"W","Layout":"dynamic-gallery",
+            "DynamicGallery":{"MaxTiles":8},"Routes":[]}]}
+            """);
+        var restored = ScenePersistenceService.SceneFromPersisted(Assert.Single(preferences!.CustomScenes));
+        Assert.Empty(restored.DynamicGallery!.PinnedPeople);
+    }
+
+    [Fact]
+    public void PinnedPeople_CloneIsDeep()
+    {
+        var original = new DynamicGallerySettings { PinnedPeople = [new PinnedPerson { Label = "Host", DisplayName = "A" }] };
+        var clone = original.Clone();
+        clone.PinnedPeople[0].DisplayName = "B";
+        clone.PinnedPeople.Add(new PinnedPerson());
+        Assert.Single(original.PinnedPeople);
+        Assert.Equal("A", original.PinnedPeople[0].DisplayName);
+    }
+
+    [Fact]
+    public void PinnedPeople_LabelIsTrimmedAndCapped()
+    {
+        var persisted = new PersistedDynamicGallerySettings { PinnedPeople =
+            [new PinnedPerson { Label = "  " + new string('x', 60) + " ", DisplayName = " Bo " }] };
+        var p = Assert.Single(ScenePersistenceService.FromPersisted(persisted).PinnedPeople);
+        Assert.Equal(40, p.Label.Length);
+        Assert.Equal("Bo", p.DisplayName);
+    }
+
+    [Fact]
     public void SceneRoundTripsThroughPersistedDtoAndJson()
     {
         var scene = new Scene
