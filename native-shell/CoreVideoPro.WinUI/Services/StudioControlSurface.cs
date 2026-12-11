@@ -100,6 +100,7 @@ public sealed class StudioControlSurface : IControlSurface, INativeSnapshotObser
         "scene.tiles.autofill.set", "scene.tiles.slot.assign", "scene.tiles.exclusion.set",
         "scene.tiles.background.set", "scene.tiles.override.set", "scene.tiles.override.clear",
         "scene.tiles.names.set",
+        "tiles.hands.pin", "tiles.hands.unpin", "tiles.hands.move", "tiles.hands.add", "tiles.hands.remove", "tiles.hands.state",
         // Shell-owned OHG action (spec §6.3): restarting the show engine is a SHELL concern, not
         // an engine action — a dead engine could not answer one. Every `ohg.*` id comes from the
         // engine's own manifest at handshake and is deliberately NOT listed here; the 1:1
@@ -398,6 +399,13 @@ public sealed class StudioControlSurface : IControlSurface, INativeSnapshotObser
             case "scene.tiles.names.set":
                 await _vm.SetTilesNames(Bool(args, 0)).ConfigureAwait(true);
                 return ControlInvokeResult.Success;
+            case "tiles.hands.pin":
+            case "tiles.hands.unpin":
+            case "tiles.hands.move":
+            case "tiles.hands.add":
+            case "tiles.hands.remove":
+            case "tiles.hands.state":
+                return MukanaHandsControl.Invoke(_vm, RouteActionId(actionId), args);
             case "view.setMode":
                 if (!ViewModeContract.TryNormalize(Str(args, 0), out var viewMode))
                 {

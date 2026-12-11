@@ -601,6 +601,110 @@
       ]
     },
     {
+      "Id": "tiles.hands.pin",
+      "Title": "Pin on hands wall",
+      "Description": "Pin a person (label Host, Reader or free text, may be blank) on a raised-hands Tiles wall; saved with the scene. The same person again relabels. A scene that is unknown or not a hands wall is refused. Replies {message}.",
+      "OscAddress": "/cvp/tiles/hands/pin",
+      "Params": [
+        {
+          "Name": "sceneId",
+          "Type": "string",
+          "Required": true
+        },
+        {
+          "Name": "label",
+          "Type": "string",
+          "Required": false
+        },
+        {
+          "Name": "displayName",
+          "Type": "string",
+          "Required": true
+        }
+      ]
+    },
+    {
+      "Id": "tiles.hands.unpin",
+      "Title": "Unpin from hands wall",
+      "Description": "Remove a pinned person from a raised-hands Tiles wall.",
+      "OscAddress": "/cvp/tiles/hands/unpin",
+      "Params": [
+        {
+          "Name": "sceneId",
+          "Type": "string",
+          "Required": true
+        },
+        {
+          "Name": "displayName",
+          "Type": "string",
+          "Required": true
+        }
+      ]
+    },
+    {
+      "Id": "tiles.hands.move",
+      "Title": "Reorder hands wall pin",
+      "Description": "Move a pinned person to a new place (index from 0, clamped) in a raised-hands Tiles wall\u0027s pinned order.",
+      "OscAddress": "/cvp/tiles/hands/move",
+      "Params": [
+        {
+          "Name": "sceneId",
+          "Type": "string",
+          "Required": true
+        },
+        {
+          "Name": "displayName",
+          "Type": "string",
+          "Required": true
+        },
+        {
+          "Name": "index",
+          "Type": "double",
+          "Required": true,
+          "Description": "Integer, 0 = first"
+        }
+      ]
+    },
+    {
+      "Id": "tiles.hands.add",
+      "Title": "Add to hands wall",
+      "Description": "Add a person to every raised-hands wall for this show, until removed or the meeting changes.",
+      "OscAddress": "/cvp/tiles/hands/add",
+      "Params": [
+        {
+          "Name": "displayName",
+          "Type": "string",
+          "Required": true
+        }
+      ]
+    },
+    {
+      "Id": "tiles.hands.remove",
+      "Title": "Remove from hands wall",
+      "Description": "Remove an added person, or a Mukana person for the current question only, by wall key (see tiles.hands.state).",
+      "OscAddress": "/cvp/tiles/hands/remove",
+      "Params": [
+        {
+          "Name": "key",
+          "Type": "string",
+          "Required": true
+        }
+      ]
+    },
+    {
+      "Id": "tiles.hands.state",
+      "Title": "Hands wall state",
+      "Description": "List everyone the raised-hands wall considered, as [{key, name, label, reason, sourceId, seated}]. A scene that is unknown or not a hands wall is refused.",
+      "OscAddress": "/cvp/tiles/hands/state",
+      "Params": [
+        {
+          "Name": "sceneId",
+          "Type": "string",
+          "Required": true
+        }
+      ]
+    },
+    {
       "Id": "view.setMode",
       "Title": "Set view mode",
       "Description": "Set the operator view (program/preview/program-preview/multiview); programPreview is accepted as a legacy alias.",

@@ -25,6 +25,7 @@
 #include "BackdropBlurFixture.h"
 #include "compositor/BackdropBlur.h"
 #include "compositor/D3D11BackdropBlur.h"
+#include "compositor/FitBlur.h"
 #include "modules/Interfaces.h"
 
 namespace {
@@ -279,6 +280,102 @@ TEST(D3D11BackdropBlur, CompositorBlursProgramUnderAGlassPlate) {
   EXPECT_GT(inside(sharp), 0u);
   EXPECT_LT(inside(blurred) * 4, inside(sharp));
   EXPECT_EQ(outside(sharp), outside(blurred));
+}
+
+
+// #1383 Fit + blur. The layer-confined pass (loads clamped to the box, no
+// padding) against the same CPU reference, at an odd size and fractional box.
+TEST(D3D11FitBlur, LayerConfinedPassMatchesTheCpuReference) {
+  const int width = 646, height = 362;
+  auto expected = backdrop_fixture::checkerBgra(width, height, 7);
+  GpuTarget gpu(width, height, expected);
+  D3D11BackdropBlur pass;
+  std::string error;
+  ASSERT_TRUE(pass.initialize(gpu.device.get(), error)) << error;
+  ASSERT_TRUE(pass.reserve(gpu.device.get(), width, height));
+  compositor::BackdropDraw draw;
+  ASSERT_TRUE(compositor::resolveFitBlurDraw({101.3f / width, 57.7f / height, 300.f / width, 200.f / height}, .8f,
+                                             width, height, draw));
+  ASSERT_TRUE(pass.apply(gpu.context.get(), gpu.texture.get(), gpu.view.get(), width, height, draw));
+  compositor::backdropReference(expected, width, height, draw);
+  const auto difference = compare(gpu.read(), expected);
+  std::printf("[fit-blur-parity] d3d11 vs reference: max=%d mean=%.4f\n", difference.maximum, difference.mean);
+  EXPECT_LE(difference.maximum, compositor::kBackdropReferenceTolerance);
+}
+
+corevideo::modules::ProgramFrame renderD3D11(const corevideo::modules::CompositorRenderPlan& plan,
+                                             const std::vector<corevideo::modules::VideoFrame>& frames) {
+  auto compositor = corevideo::modules::createD3D11Compositor();
+  if (!compositor) throw std::runtime_error("no compositor");
+  (void)compositor->render(plan, frames);
+  return compositor->render(plan, frames);
+}
+
+const uint8_t* at(const corevideo::modules::ProgramFramePreviewPixels& p, int x, int y) {
+  return p.bgra.data() + (size_t(y) * p.width + x) * 4;
+}
+
+bool hasWarning(const corevideo::modules::ProgramFrame& frame, const std::string& warning) {
+  return std::find(frame.warnings.begin(), frame.warnings.end(), warning) != frame.warnings.end();
+}
+
+// End to end through the real compositor: a 576x1024 clip on a full 1080p box.
+TEST(D3D11FitBlur, CompositorPortraitClipShowsWholeClipSharpOverBlurredBars) {
+  using namespace backdrop_fixture;
+  const std::vector<corevideo::modules::VideoFrame> frames{pixelsFrame("media:clip", 576, 1024, noGreenChecker(576, 1024))};
+  const auto blur = renderD3D11(fitPlan({fitLayer("media:clip", 0, {0, 0, 1, 1}, "fit-blur")}), frames);
+  const auto fit = renderD3D11(fitPlan({fitLayer("media:clip", 0, {0, 0, 1, 1}, "fit")}), frames);
+  const auto fill = renderD3D11(fitPlan({fitLayer("media:clip", 0, {0, 0, 1, 1}, "fill")}), frames);
+  EXPECT_FALSE(hasWarning(blur, "source-fit-blur-unavailable"));
+  ASSERT_EQ(320, blur.preview.width);
+  ASSERT_EQ(180, blur.preview.height);
+  // The sharp pass is the fit pass: the centre columns are fit's pixels.
+  for (int y = 0; y < 180; ++y)
+    for (int x = 112; x < 208; ++x)
+      for (int c = 0; c < 3; ++c)
+        ASSERT_EQ(at(fit.preview, x, y)[c], at(blur.preview, x, y)[c]) << x << "," << y;
+  for (int y = 0; y < 180; ++y)
+    for (const int x : {4, 50, 100, 220, 270, 315}) {
+      const auto* p = at(blur.preview, x, y);
+      EXPECT_LE(p[1], 2) << x << "," << y;
+      EXPECT_GT(p[0] + p[2], 60) << x << "," << y;
+    }
+  const auto step = [](const corevideo::modules::ProgramFrame& f) {
+    return std::max(maxNeighbourStep(f.preview, 0, 0, 100, 180), maxNeighbourStep(f.preview, 220, 0, 320, 180));
+  };
+  std::printf("[fit-blur-e2e] d3d11 bars max step fill=%d fit-blur=%d\n", step(fill), step(blur));
+  EXPECT_GT(step(fill), 150);
+  EXPECT_LT(step(blur) * 4, step(fill));
+}
+
+TEST(D3D11FitBlur, CompositorBoxNeverPullsANeighbourIntoItsBars) {
+  using namespace backdrop_fixture;
+  const std::vector<corevideo::modules::VideoFrame> frames{
+      solidFrame("capture:green", 640, 360, 0, 255, 0), pixelsFrame("media:clip", 576, 1024, noGreenChecker(576, 1024))};
+  const auto frame = renderD3D11(fitPlan({fitLayer("capture:green", 0, {0, 0, 1, 1}, "fill"),
+                                          fitLayer("media:clip", 1, {.25f, .25f, .5f, .5f}, "fit-blur")}), frames);
+  EXPECT_FALSE(hasWarning(frame, "source-fit-blur-unavailable"));
+  for (int y = 0; y < frame.preview.height; ++y)
+    for (int x = 0; x < frame.preview.width; ++x) {
+      const bool inside = x >= 80 && x < 240 && y >= 45 && y < 135;
+      const auto* p = at(frame.preview, x, y);
+      if (inside) {
+        ASSERT_LE(p[1], 2) << "neighbour green leaked into the box at " << x << "," << y;
+        ASSERT_GT(p[0] + p[2], 60) << x << "," << y;
+      } else {
+        ASSERT_EQ(255, p[1]) << "outside the box changed at " << x << "," << y;
+      }
+    }
+}
+
+TEST(D3D11FitBlur, CompositorMatchingAspectIsPixelIdenticalToFill) {
+  using namespace backdrop_fixture;
+  const std::vector<corevideo::modules::VideoFrame> frames{pixelsFrame("media:wide", 1920, 1080, noGreenChecker(1920, 1080, 24))};
+  const auto blur = renderD3D11(fitPlan({fitLayer("media:wide", 0, {0, 0, 1, 1}, "fit-blur")}), frames);
+  const auto fill = renderD3D11(fitPlan({fitLayer("media:wide", 0, {0, 0, 1, 1}, "fill")}), frames);
+  const auto fit = renderD3D11(fitPlan({fitLayer("media:wide", 0, {0, 0, 1, 1}, "fit")}), frames);
+  EXPECT_EQ(fill.preview.bgra, blur.preview.bgra);
+  EXPECT_EQ(fit.preview.bgra, blur.preview.bgra);
 }
 
 }  // namespace

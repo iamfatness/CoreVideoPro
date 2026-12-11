@@ -42,6 +42,20 @@ public sealed class MukanaHandsMembershipTests
     }
 
     [Fact]
+    public void APinnedPersonWhoRaisesAHandIsListedOnceAsPinned()
+    {
+        var session = new MukanaHandsSession();
+        session.Observe(new MukanaHands("q", [new MukanaHand("Bo Chen", 4, "", MukanaHandStatus.Active),
+            new MukanaHand("Ann Lee", 3, "", MukanaHandStatus.Queued)]), true);
+        var people = MukanaHandsMembership.Consider([new CoreVideoPro.WinUI.Models.PinnedPerson { Label = "Reader", DisplayName = "Bo Chen" }],
+            session, null, NoLinks, Cands, NoExcluded, new HashSet<string> { "zoom:2" });
+        Assert.Equal(["name:bochen", "pin:3"], people.Select(p => p.Key));
+        Assert.Equal(MukanaWallReason.Pinned, people[0].Reason);
+        Assert.True(people[0].Seated);                                    // a pinned host bypasses the host exclusion
+        Assert.Equal(MukanaWallReason.AnsweredEarlier, people[1].Reason); // no current hands given: answered earlier
+    }
+
+    [Fact]
     public void ALeavingSceneDropsItsProgramHold()
     {
         var freeze = new TilesHandsFreeze();

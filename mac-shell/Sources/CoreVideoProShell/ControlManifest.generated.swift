@@ -221,6 +221,41 @@ enum ControlManifestGenerated {
             ]),
             availability: .blocked(workstream: "TIL", label: "CoreVideo Tiles")),
         ControlManifestEntry(
+            action: ControlAction(id: "tiles.hands.pin", title: "Pin on hands wall", description: "Pin a person (label Host, Reader or free text, may be blank) on a raised-hands Tiles wall; saved with the scene. The same person again relabels. A scene that is unknown or not a hands wall is refused. Replies {message}.", params: [
+                ControlParam(name: "sceneId", type: .string, required: true, description: nil),
+                ControlParam(name: "label", type: .string, required: false, description: nil),
+                ControlParam(name: "displayName", type: .string, required: true, description: nil),
+            ]),
+            availability: .blocked(workstream: "TIL", label: "CoreVideo Tiles")),
+        ControlManifestEntry(
+            action: ControlAction(id: "tiles.hands.unpin", title: "Unpin from hands wall", description: "Remove a pinned person from a raised-hands Tiles wall.", params: [
+                ControlParam(name: "sceneId", type: .string, required: true, description: nil),
+                ControlParam(name: "displayName", type: .string, required: true, description: nil),
+            ]),
+            availability: .blocked(workstream: "TIL", label: "CoreVideo Tiles")),
+        ControlManifestEntry(
+            action: ControlAction(id: "tiles.hands.move", title: "Reorder hands wall pin", description: "Move a pinned person to a new place (index from 0, clamped) in a raised-hands Tiles wall's pinned order.", params: [
+                ControlParam(name: "sceneId", type: .string, required: true, description: nil),
+                ControlParam(name: "displayName", type: .string, required: true, description: nil),
+                ControlParam(name: "index", type: .double, required: true, description: "Integer, 0 = first"),
+            ]),
+            availability: .blocked(workstream: "TIL", label: "CoreVideo Tiles")),
+        ControlManifestEntry(
+            action: ControlAction(id: "tiles.hands.add", title: "Add to hands wall", description: "Add a person to every raised-hands wall for this show, until removed or the meeting changes.", params: [
+                ControlParam(name: "displayName", type: .string, required: true, description: nil),
+            ]),
+            availability: .blocked(workstream: "TIL", label: "CoreVideo Tiles")),
+        ControlManifestEntry(
+            action: ControlAction(id: "tiles.hands.remove", title: "Remove from hands wall", description: "Remove an added person, or a Mukana person for the current question only, by wall key (see tiles.hands.state).", params: [
+                ControlParam(name: "key", type: .string, required: true, description: nil),
+            ]),
+            availability: .blocked(workstream: "TIL", label: "CoreVideo Tiles")),
+        ControlManifestEntry(
+            action: ControlAction(id: "tiles.hands.state", title: "Hands wall state", description: "List everyone the raised-hands wall considered, as [{key, name, label, reason, sourceId, seated}]. A scene that is unknown or not a hands wall is refused.", params: [
+                ControlParam(name: "sceneId", type: .string, required: true, description: nil),
+            ]),
+            availability: .blocked(workstream: "TIL", label: "CoreVideo Tiles")),
+        ControlManifestEntry(
             action: ControlAction(id: "view.setMode", title: "Set view mode", description: "Set the operator view (program/preview/program-preview/multiview); programPreview is accepted as a legacy alias.", params: [
                 ControlParam(name: "mode", type: .string, required: true, description: "program, preview, program-preview, multiview"),
             ]),

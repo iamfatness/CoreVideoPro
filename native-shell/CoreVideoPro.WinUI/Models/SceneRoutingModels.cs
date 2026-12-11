@@ -19,7 +19,11 @@ public enum SourceAudioRole
 
 public static class SourceRouteVisualDefaults
 {
+    // The route default. A media / image layer whose aspect differs from its box
+    // is switched to "fit-blur" by SourceFitDefaults (#1383) unless the operator
+    // chose a mode (SourceRoute.FitModeExplicit) or touched its framing.
     public const string FitMode = "fill";
+    public const string FitBlurMode = "fit-blur";
     // "none" by default: borders are opt-in styling. The old "accent" default
     // baked a studio-green frame around every default route into the composed
     // program — which the virtual camera, recordings, and streams all inherit.
@@ -56,6 +60,10 @@ public sealed class SourceRoute
     // supported it; the scene graph now carries it.
     public double Opacity { get; set; } = 1.0;
     public bool SourceFramingModified { get; set; }
+    // #1383: the operator picked this fit mode (Studio layer menu or the Sources
+    // inspector). "fill" is also the default value, so only this flag tells an
+    // explicit Fill from an untouched layer; the default rule never overrides it.
+    public bool FitModeExplicit { get; set; }
     public ColorGrade? ColorGrade { get; set; }
     public bool WorkspaceAuthored { get; set; }
     public SceneGraphic? Graphic { get; set; }
@@ -85,6 +93,7 @@ public sealed class SourceRoute
             SourceOffsetY = SourceOffsetY,
             Opacity = Opacity,
             SourceFramingModified = SourceFramingModified,
+            FitModeExplicit = FitModeExplicit,
             ColorGrade = ColorGrade,
             WorkspaceAuthored = WorkspaceAuthored,
             Graphic = Graphic,

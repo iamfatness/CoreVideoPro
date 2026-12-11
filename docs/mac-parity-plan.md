@@ -70,7 +70,7 @@ not change this ruling — no host imports it yet.)
 
 ## 4. Windows-only features the Mac lacks
 
-Three, all small:
+Three, all small, at the 2026-10-09 audit (item 4 was added 2026-12-07 with #1383):
 
 1. **Per-source "On dropout" policy** — hold last frame vs black, persisted,
    shipped as `set-source-policy` (#535 slice 4a). **CLOSED on this branch
@@ -92,6 +92,15 @@ Three, all small:
 3. **Tiles colour pickers** — background, border, glow (T3.5 / #476). See §5.3
    for the reclassification: Mac has no Tiles wall surface to put pickers on,
    so this is N/A-until-Tiles, not a gap to close.
+
+4. **Fit + blur picker in the Studio monitor menu, and the media default rule** (#1383, 2026-12-07). **Open.**
+   The shared core draws `fit-blur` on Metal (`MetalCompositorAdapter::drawLayer`, `MetalBackdropBlur` with the
+   layer-box clamp), the Mac stores and sends any `fitMode` string unchanged (`AppModel.swift` `SceneLayer.fitMode`,
+   `ShellPrefs.swift` decode), and the Mac layer inspector's segmented picker gains Fit+blur. Not yet on the Mac:
+   (a) Fill / Fit / Fit + blur / Stretch in the Preview monitor's layer menu (`MonitorMenu.swift`, Windows
+   `MonitorMenuBuilder` Fit ▸), (b) the default rule that switches a media layer whose aspect differs from its box to
+   `fit-blur` (Windows `SourceFitDefaults` plus `FitModeExplicit`), and (c) MP4 / MOV display-size probing for that
+   rule (Windows `IsoBmffDimensions`). Metal and the Mac shell changes are compiled only in Mac CI.
 
 ## 5. The real risk: behaviour rulings that live only in WinUI
 

@@ -121,6 +121,7 @@ public sealed partial class SceneCanvasLayerViewModel : ObservableObject
     [
         new() { Value = "fill", Label = "Fill / crop" },
         new() { Value = "fit", Label = "Fit / letterbox" },
+        new() { Value = SourceRouteVisualDefaults.FitBlurMode, Label = "Fit + blur" },
         new() { Value = "stretch", Label = "Stretch" }
     ];
 
@@ -332,6 +333,9 @@ public sealed partial class SceneCanvasLayerViewModel : ObservableObject
         SourceOffsetX = SourceRouteVisualDefaults.SourceOffsetX;
         SourceOffsetY = SourceRouteVisualDefaults.SourceOffsetY;
         FitMode = SourceRouteVisualDefaults.FitMode;
+        // Reset hands the fit back to the default rule (#1383): a portrait clip
+        // returns to Fit + blur on the next pass instead of staying an explicit Fill.
+        _route.FitModeExplicit = false;
     }
 
     public void SyncFromRoute(
@@ -516,7 +520,11 @@ public sealed partial class SceneCanvasLayerViewModel : ObservableObject
             Height = Height
         };
         _route.CanvasRect.Clamp(_route.WorkspaceAuthored||IsTilesWall?24/CanvasPixelWidth:.08,_route.WorkspaceAuthored||IsTilesWall?24/CanvasPixelHeight:.08);
-        _route.FitMode = SceneRoutingService.NormalizeFitMode(FitMode);
+        var fitMode = SceneRoutingService.NormalizeFitMode(FitMode);
+        // A different value here is the operator's choice (the inspector or the
+        // Studio layer menu); SyncFromRoute sets FitMode with notifications off.
+        if (!string.Equals(_route.FitMode, fitMode, StringComparison.Ordinal)) _route.FitModeExplicit = true;
+        _route.FitMode = fitMode;
         _route.BorderStyle = SceneRoutingService.NormalizeBorderStyle(BorderStyle);
         _route.BorderColor = SceneRoutingService.NormalizeBorderColor(BorderColor);
         _route.BorderThickness = Math.Clamp(BorderThickness, 0, 12);
