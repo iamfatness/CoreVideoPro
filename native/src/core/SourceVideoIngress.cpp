@@ -26,7 +26,8 @@ std::vector<modules::VideoFrame> gatherSourceVideo(
     SourceBus& bus, MediaTransports* mediaTransports,
     const std::vector<modules::VideoFrame>& engineFrames,
     const std::vector<modules::VideoFrame>& browserFrames,
-    bool engineLive, int64_t mediaPresentationTime100ns, int64_t nowNs) {
+    bool engineLive, int64_t mediaPresentationTime100ns, int64_t nowNs,
+    const std::unordered_set<std::string>& keepZoomIds) {
   syncCaptureSources(bus, browserFrames);
   if (mediaTransports) {
     for (const auto& change : mediaTransports->collectExpiredReleases(nowNs)) {
@@ -55,6 +56,18 @@ std::vector<modules::VideoFrame> gatherSourceVideo(
     }
   }
 
+  // #1387: a held follow-speaker guest the engine roster no longer lists keeps
+  // the picture the bus retained for them (at most kMaxRemembered ids).
+  std::vector<modules::VideoFrame> keptZoomFrames;
+  if (engineLive && !engineFrames.empty() && !keepZoomIds.empty()) {
+    for (const auto& frame : zoomFrames) {
+      if (!frame.hasContent() || keepZoomIds.find(frame.participantId) == keepZoomIds.end()) continue;
+      const bool listed = std::any_of(engineFrames.begin(), engineFrames.end(),
+          [&](const modules::VideoFrame& entry) { return entry.participantId == frame.participantId; });
+      if (!listed) keptZoomFrames.push_back(frame);
+    }
+  }
+
   std::vector<modules::VideoFrame> frames;
   frames.insert(frames.end(), slateFrames.begin(), slateFrames.end());
   frames.insert(frames.end(), captureFrames.begin(), captureFrames.end());
@@ -73,6 +86,7 @@ std::vector<modules::VideoFrame> gatherSourceVideo(
           });
       merged.push_back(withContent != frames.end() ? *withContent : std::move(engineFrame));
     }
+    for (auto& kept : keptZoomFrames) merged.push_back(std::move(kept));
     for (auto& share : shareFrames) merged.push_back(std::move(share));
     for (auto& capture : captureFrames) merged.push_back(std::move(capture));
     for (auto& media : mediaFrames) merged.push_back(std::move(media));

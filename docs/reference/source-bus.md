@@ -352,6 +352,21 @@ the bus; retiring them is **slice 4b**
     `sourceHealth`/`sourceDisplayName` are still correct on those planes —
     only `buildCompositorRenderPlan` (the real Program render) reads the true
     per-source policy.
+  - **#1387 — the follow-speaker hold reuses this policy, it adds no second hold.**
+    A guest held in an `active-speaker` spot is named to the bus
+    (`FollowSpeakerHold::keepAlive`, this meeting only, at most 8 ids):
+    `syncZoomParticipantSources` keeps their source and last frame even when they
+    are absent from both the decoded tick and the engine roster, and
+    `gatherSourceVideo` keeps that frame past the roster merge. The layer stays
+    bound to them, so `annotateLayerSource` turns them `stalled` after
+    `kOnAirStallNs` and Program shows the held frame or black per THEIR policy
+    (owner ruling 2026-12-08: a camera turned off on purpose freezes, by default).
+    A kept picture is never a reason to bind: a guest who left the meeting or was
+    removed from the show is replaced at once even though the bus still holds them.
+    What the compositor has when a Zoom source's frames stop: the bus entry's
+    `latest_` (a shared_ptr I420 copy, re-served every tick with the same frameId,
+    so the GPU upload is the last one); the engine's own decoded slot is erased on
+    unsubscribe, the bus copy is not.
 - **One resolution rule, identical in all three compositors, lives in
   `native/src/compositor/CompositorLayout.h`:** the constants
   `kWarmingSlateRgba = 0xff1b1f27` (neutral dark), `kFailedSlateRgba =
