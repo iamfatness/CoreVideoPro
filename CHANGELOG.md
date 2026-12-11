@@ -79,6 +79,22 @@ been qualified again.
 
 ## [Unreleased]
 
+## [1.3.7] - 2026-12-11
+
+- **Raised-hands Tiles wall.** People answering the current Mukana question stay on the wall as the host works through them.
+  - A panelist whose hand comes up stays seated after the host makes them active, marks them answered or clears the hand, until the live question changes.
+  - Pin the host and the question reader so they are always on the wall. Pins are saved with the show and matched by Zoom name each meeting.
+  - Add anyone in the meeting by hand. They stay until you remove them.
+  - Order: pinned people, then added people, then answerers in the order their hands came up, up to the tile limit.
+  - Program stays frozen at Take. Changes made while the wall is on air apply after the cut.
+  - Companion and automation can use `tiles.hands.pin`, `unpin`, `add`, `remove`, `move` and `state`.
+- **Studio.** A clip or image whose shape doesn't match its box now shows whole, with a blurred fill behind it, instead of being cropped. Switch between Fill, Fit, Fit + blur and Stretch from the Studio layer menu. Layers you already set keep their mode.
+- **Active speaker.** The follow-speaker spot holds the last guest who spoke and no longer goes empty when their video pauses. The host, and anyone marked "Exclude from speaker director", never takes the spot.
+  - Camera off: the spot freezes on their last frame.
+  - Guest leaves the meeting: the spot switches straight away.
+  - A held guest stays held through mute or camera-off until you release them.
+- **Mac.** These changes reach Windows builds only.
+
 ## [1.3.6] - 2026-12-08
 
 - **Office Hours graphics.** There is a new Office Hours look with the OH2 question lower third and OH2 name plates on Tiles walls.
