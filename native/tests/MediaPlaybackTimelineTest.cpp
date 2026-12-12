@@ -1315,6 +1315,36 @@ TEST(MediaTransports, ACuedClipReportsItsFirstAudioReadyOnlyAfterItsReaderDelive
   EXPECT_TRUE(ready) << "never ready after the reader delivered";
 }
 
+// A decoder that cannot report audio readiness (no IMediaVideoPrefetch, e.g. the Mac adapter) must never be
+// waited on: it is audio-ready, so a cold cut is no later than the picture-only rule.
+TEST(MediaTransports, ACuedSourceWhoseDecoderCannotReportAudioReadinessIsAudioReady) {
+  auto gate = std::make_shared<DecodeGate>();
+  MediaTransports t([gate] { return std::make_unique<TestDecoder>(gate); });
+  auto desired = testDesired(false, true);
+  desired.path = "/fixture/x.mp4";
+  ASSERT_EQ(t.apply({desired}, 0).size(), 1u);
+  bool ready = false;
+  for (int i = 0; i < 400 && !ready; ++i) {
+    ready = t.firstAudioReady("media:test");
+    if (!ready) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  EXPECT_TRUE(ready);
+}
+
+// A clip opened live is never primed; it is rolling, so it is not waiting for anything.
+TEST(MediaTransports, ALiveOpenedClipIsAudioReadyWithoutBeingPrimed) {
+  const auto gate = std::make_shared<AudioDecodeGate>();
+  gate->pending = true;  // even with its reader pending
+  LockstepTransport rig([gate] { return std::make_unique<MediaClipDecoder>(std::make_shared<PendableAudioReaders>(gate)); });
+  ASSERT_TRUE(rig.open("/fixture/x.mp4", /*cued=*/false));
+  bool ready = false;
+  for (int i = 0; i < 200 && !ready; ++i) {
+    ASSERT_TRUE(rig.step()) << "the decoder worker stopped running";
+    ready = rig.t.firstAudioReady("media:test");
+  }
+  EXPECT_TRUE(ready);
+}
+
 TEST(MediaTransports, AClipWhoseAudioDecodeFallsBehindAtItsTailIsNotEndedEarlyAndItsLastWindowIsHeard) {
   const auto gate = std::make_shared<AudioDecodeGate>();
   LockstepTransport rig([gate] { return std::make_unique<MediaClipDecoder>(std::make_shared<PendableAudioReaders>(gate)); });

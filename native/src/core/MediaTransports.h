@@ -892,13 +892,20 @@ class MediaTransports final {
         // #1322. A cued clip primes its audio reader (opened at 0, first
         // windows buffered, nothing emitted) so the Take is heard from its
         // first sample. A paused clip that has rolled never gets here.
+        // Readiness for firstAudioReady(). Only a cued, primable clip has anything to wait for: a decoder that
+        // cannot report it (no prefetch interface), and a clip that is rolling or has rolled, are audio-ready
+        // (picture-only rule, as before). mediaAudioReady() is confined to this thread (same as
+        // primeMediaAudio); the result is published for other threads.
+        bool audioReadyNow = true;
         if (prefetchDecoder && !playing && !playedOnce) {
           prefetchDecoder->primeMediaAudio(request);
-          // mediaAudioReady() is confined to this thread (same as primeMediaAudio); publish it for other threads.
-          if (prefetchDecoder->mediaAudioReady()) {
-            std::lock_guard<std::mutex> lock(entry->mutex);
-            entry->audioReady = true;
-          }
+          audioReadyNow = prefetchDecoder->mediaAudioReady();
+        }
+        if (audioReadyNow) {
+          std::lock_guard<std::mutex> lock(entry->mutex);
+          // A restart requested since this iteration read the request belongs to a decoder that does not
+          // exist yet: this reading was of the old one, so do not publish it.
+          if (!entry->restartRequested) entry->audioReady = true;
         }
         bool sawNewFrame = false;
         for (auto& sample : video) arrival.prepare(sample.frame);
