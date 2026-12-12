@@ -645,7 +645,7 @@ class MediaFoundationMediaFrameSource final : public IMediaDecoder, public IMedi
   // the playing poll retries the open and warns as before.
   void primeMediaAudio(const MediaDecodeRequest& request) override {
     constexpr int64_t kPrimeFrames = 8 * 960;
-    if (request.playing || (request.kind != "media-video" && request.kind != "background") ||
+    if (request.playing || request.kind != "media-video" ||
         request.assetId.empty() || request.assetPath.empty()) return;
     const auto path = normalizeMediaPath(request.assetPath);
     if (isStillImagePath(path)) return;

@@ -58,7 +58,9 @@ decoder" reasoning is unchanged and still true.**
   (shell, `MediaRoutePlaybackService` /
   `TransportCoordinator` / `StudioViewModel`): a looping background asset (kind
   "background") plays under key `media:<id>` on both buses, identical to Program,
-  matching §2 of the spec ("nothing" on go-live for loops). A clip (non-loop)
+  matching §2 of the spec ("nothing" on go-live for loops; the one exception today
+  is a loop only on the incoming scene of a held cold Take, which waits Cued, see
+  "A cold loop or background waits Cued" below). A clip (non-loop)
   plays under `media:<id>:live:<n>` — paused on first frame while only in
   Preview, rolling from 0 with audio on only when it actually GOES LIVE. `n` is
   the `MediaGoLiveLedger` generation for that asset, which advances only when
@@ -349,6 +351,27 @@ decoder" reasoning is unchanged and still true.**
   `GuardedShotLayoutWaitsForTheColdClipsFirstAudio`,
   `AudioBedDrawsNothing.ABedCutColdHoldsTheOutgoingSceneUntilItsSoundIsReadyAndIsHeardFromItsFirstSample`
   (a real `MediaClipDecoder` over the gated readers in `native/tests/ColdCutClipFixture.h`).
+- **A cold loop or background waits Cued and starts from its beginning at the cut
+  (lossless cold cut Task 4, 2026-12-12).** A loop is live on any bus
+  (`wantsLive = onProgram || loop`), so before this a looping clip or a background
+  that was only on the incoming scene of a held cold Take opened LIVE during the hold:
+  it rolled, and a looping clip was heard, before the cut, and was not at its start
+  when the cut landed. Now, while the hold is up, `syncMediaTransportsDesired` adds
+  the outgoing Program rows and the Preview rows first, then the incoming rows; an
+  incoming id neither of those added gets `MediaTransportDesired::holdCued`. The
+  policy is `wantsLive = onProgram || (loop && !holdCued)`: a held loop opens
+  **Cued** (poster at its first frame, silent; a looping clip primes its audio like
+  any cued clip, so `firstAudioReady` gates it), stays parked across re-syncs, and
+  **Resumes** from media 0 when the hold releases (or when an abandoned hold leaves
+  it on Preview). A loop already rolling on the outgoing scene or on Preview is never
+  `holdCued`, so a shared background keeps its continuity across the Take. A
+  background has no audio on either decoder, so only its first frame is asserted.
+  Tests: `MediaTransportPolicy.AHeldIncomingLoopOpensCuedAndResumesAtTheCut`,
+  `AHoldNeverParksALoopThatIsAlreadyRolling`,
+  `ProgramPixelContinuity.AColdLoopingClipIsSilentDuringTheHoldAndStartsFromItsBeginningAtTheCut`,
+  `AColdBackgroundShowsItsFirstFrameAtTheCut`; unchanged and green:
+  `ASharedBackgroundDoesNotFlickerAcrossATake`,
+  `MediaCoreCommand.ALoopBackgroundIgnoresPauseAndSurvivesATake`.
 - **How long a cold cut waits: the decoder's open time (measured 2026-12-11).** Before
   the hold waited for audio, the clip clock started at the cut, so whatever played
   while the file opened was skipped; now the hold absorbs it and the Take lands that

@@ -28,8 +28,11 @@
 
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
+#include <functional>
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
 #include <chrono>
@@ -590,6 +593,126 @@ TEST(ProgramPixelContinuity, AColdBackgroundCutsOnItsFirstPictureWithoutWaitingF
   EXPECT_TRUE(cut);
   EXPECT_TRUE(core.coldHoldCapLinesForTest().empty()) << "a silent background held the cut to the cap";
   EXPECT_NEAR(meanLuma(core.lastProgramFrameForTest()), 16.0, 2.0);
+}
+
+// Task 4 of the lossless cold cut: a LOOP (a looping clip, or a scene
+// background) that is only on the incoming scene of a held cold Take opens
+// Cued, not Live, so it neither rolls nor is heard before the cut and starts
+// from its beginning at the cut (MediaTransportDesired::holdCued).
+namespace {
+corevideo::rpc::Json sceneWithLoopingClipRoute(const char* sceneId, const char* type) {
+  auto scene = sceneWithClipRoute(sceneId, type);
+  auto routes = scene.get("routes")->asArray();
+  auto route = routes.front().asObject();
+  route["mediaAssetLoop"] = true;
+  routes.front() = corevideo::rpc::Json(route);
+  auto object = scene.asObject();
+  object["routes"] = corevideo::rpc::Json(routes);
+  return corevideo::rpc::Json(object);
+}
+
+std::optional<corevideo::core::MediaTransports::Status> transportRow(MediaCore& core, const std::string& sourceId) {
+  auto* transports = core.mediaTransportsForTest();
+  if (transports == nullptr) return std::nullopt;
+  for (auto& row : transports->snapshot()) {
+    if (row.sourceId == sourceId) return row;
+  }
+  return std::nullopt;
+}
+}  // namespace
+
+TEST(ProgramPixelContinuity, AColdLoopingClipIsSilentDuringTheHoldAndStartsFromItsBeginningAtTheCut) {
+  // The picture is held Pending, so the cut waits; the sound is free to flow.
+  auto rig = coldCutRig(/*audioPending=*/false, /*videoPending=*/true);
+  auto& core = *rig->core;
+  corevideo::testing::ColdCutAudioPacer pacer(core, "media:clip");
+  const auto pumpFor = [&](std::chrono::milliseconds span, const std::function<bool()>& done) {
+    const auto until = std::chrono::steady_clock::now() + span;
+    while (std::chrono::steady_clock::now() < until && !done()) {
+      pacer.pump();
+      core.renderDisplayTick();
+      std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+  };
+  pumpFor(std::chrono::milliseconds(60), [] { return false; });  // the pacer is running before the cut
+
+  (void)core.applyCommands(corevideo::rpc::Json::Array{
+      corevideo::rpc::Json::Object{
+          {"type", "begin-take-transition"}, {"operationId", "cold-loop"},
+          {"revision", 1}, {"mode", "cut"}, {"durationMs", 0}},
+      sceneWithLoopingClipRoute("incoming", "load-scene-graph"),
+      sceneWithNoBackground("outgoing", "set-preview-scene")});
+  const auto holdUntil = std::chrono::steady_clock::now() + std::chrono::milliseconds(250);
+  while (std::chrono::steady_clock::now() < holdUntil) {
+    pacer.pump();
+    core.renderDisplayTick();
+    ASSERT_EQ(core.lastProgramFrameForTest().renderPlanId, rig->beforeId) << "fixture: the cut landed during the hold";
+    ASSERT_LT(pacer.firstHeardMs(), 0)
+        << "the incoming loop was heard (media ms " << pacer.firstHeardMs() << ") before the cut";
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  }
+  const auto held = transportRow(core, "media:clip");
+  ASSERT_TRUE(held.has_value());
+  EXPECT_EQ(held->state, corevideo::core::MediaTransportState::Cued) << "the incoming loop rolled during the hold";
+
+  rig->gate->videoPending = false;
+  bool cut = false;
+  pumpFor(std::chrono::milliseconds(1000), [&] {
+    cut = core.lastProgramFrameForTest().renderPlanId != rig->beforeId;
+    return cut;
+  });
+  ASSERT_TRUE(cut) << "the loop's first picture never released the cut";
+  EXPECT_TRUE(core.coldHoldCapLinesForTest().empty()) << "released by the cap, not by readiness";
+  pumpFor(std::chrono::milliseconds(3000), [&] { return pacer.firstHeardMs() >= 0; });
+  std::fprintf(stderr, "[cold-loop-sound] first media ms heard %d\n", pacer.firstHeardMs());
+  ASSERT_GE(pacer.firstHeardMs(), 0) << "the loop was never heard";
+  EXPECT_EQ(pacer.firstHeardMs(), 0) << "the cold looping clip did not start from its beginning at the cut";
+}
+
+TEST(ProgramPixelContinuity, AColdBackgroundShowsItsFirstFrameAtTheCut) {
+  // The incoming scene also carries an ordinary clip whose first audio is held
+  // Pending: that keeps the cut waiting while the background's picture is free.
+  auto rig = coldCutRig(/*audioPending=*/true);
+  auto& core = *rig->core;
+  auto incoming = sceneWithClipRoute("incoming", "load-scene-graph").asObject();
+  incoming["background"] = *sceneWithBackground("incoming", "load-scene-graph").get("background");
+  (void)core.applyCommands(corevideo::rpc::Json::Array{
+      corevideo::rpc::Json::Object{
+          {"type", "begin-take-transition"}, {"operationId", "cold-bg-first-frame"},
+          {"revision", 1}, {"mode", "cut"}, {"durationMs", 0}},
+      corevideo::rpc::Json(incoming),
+      sceneWithNoBackground("outgoing", "set-preview-scene")});
+  ASSERT_TRUE(corevideo::testing::renderUntil(core, [](MediaCore& c) {
+    return corevideo::testing::busSourceProducing(c, "background:bg");
+  }, 500)) << "fixture: the background's first picture never arrived";
+  const auto holdUntil = std::chrono::steady_clock::now() + std::chrono::milliseconds(250);
+  while (std::chrono::steady_clock::now() < holdUntil) {
+    core.renderDisplayTick();
+    ASSERT_EQ(core.lastProgramFrameForTest().renderPlanId, rig->beforeId) << "fixture: the cut landed during the hold";
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  }
+  const auto held = transportRow(core, "background:bg");
+  ASSERT_TRUE(held.has_value());
+  EXPECT_EQ(held->state, corevideo::core::MediaTransportState::Cued) << "the incoming background rolled during the hold";
+  EXPECT_EQ(corevideo::testing::busFramesIngested(core, "background:bg"), 1)
+      << "the incoming background advanced past its first frame during the hold";
+
+  rig->gate->audioPending = false;
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(1000);
+  bool cut = false;
+  while (std::chrono::steady_clock::now() < deadline) {
+    core.renderDisplayTick();
+    if (core.lastProgramFrameForTest().renderPlanId != rig->beforeId) { cut = true; break; }
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  }
+  ASSERT_TRUE(cut) << "the clip's first audio never released the cut";
+  EXPECT_EQ(corevideo::testing::busFramesIngested(core, "background:bg"), 1)
+      << "the cut did not land on the background's first frame";
+  EXPECT_NEAR(meanLuma(core.lastProgramFrameForTest()), 16.0, 2.0);
+  // ...and from there it rolls, as a loop on Program does.
+  EXPECT_TRUE(corevideo::testing::renderUntil(core, [](MediaCore& c) {
+    return corevideo::testing::busFramesIngested(c, "background:bg") > 2;
+  })) << "the background never rolled after the cut";
 }
 
 // ---------------------------------------------------------------------------

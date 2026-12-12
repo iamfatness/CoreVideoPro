@@ -7,6 +7,11 @@ struct MediaTransportDesired {
   std::string assetId, path, kind;
   bool loop = false;      // route.mediaAssetLoop; backgrounds always true
   bool onProgram = false, onPreview = false;
+  // Lossless cold cut (owner ruling 2026-12-11): this row is ONLY on the
+  // incoming scene of a held cold Take (not on the outgoing Program scene, not
+  // on Preview). A loop opens Cued instead of Live, so it is silent and parked
+  // on its first frame until the cut, then Resumes from its beginning.
+  bool holdCued = false;
 };
 enum class MediaTransportState { Cued, Live, Paused, Ended };
 enum class MediaTransportAction {
@@ -34,11 +39,21 @@ inline MediaTransportDecision decideMediaTransport(const std::optional<MediaTran
                                                    MediaTransportState state) {
   using A = MediaTransportAction; using S = MediaTransportState;
   if (!current) return {previous ? A::Release : A::None, state};
-  const bool wantsLive = current->onProgram || current->loop;   // a loop is live on any bus
+  // A loop is live on any bus, except while it waits Cued on the incoming
+  // scene of a held cold Take (holdCued).
+  const bool wantsLive = current->onProgram || (current->loop && !current->holdCued);
   if (!previous) return wantsLive ? MediaTransportDecision{A::OpenLive, S::Live} : MediaTransportDecision{A::OpenCued, S::Cued};
   if (previous->path != current->path || previous->loop != current->loop)
     return wantsLive ? MediaTransportDecision{A::Reopen, S::Live} : MediaTransportDecision{A::Reopen, S::Cued};
-  if (current->loop) return {A::None, S::Live};
+  if (current->loop) {
+    // The hold released (the cut, or the Take abandoned onto Preview): the
+    // parked loop rolls from its beginning on the same decoder.
+    if (previous->holdCued && !current->holdCued && state == S::Cued) return {A::Resume, S::Live};
+    // Still held: stay parked. A loop already rolling is never parked: the
+    // hold only marks rows the outgoing scene and Preview do not carry.
+    if (current->holdCued) return {A::None, state};
+    return {A::None, S::Live};
+  }
   const bool wasOnProgram = previous->onProgram;
   if (!wasOnProgram && current->onProgram) return {A::Resume, S::Live};          // enters Program
   if (wasOnProgram && !current->onProgram) return {A::RestartCued, S::Cued};     // leaves Program, still cued

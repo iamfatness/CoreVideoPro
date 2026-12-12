@@ -56,6 +56,27 @@ TEST(MediaTransportPolicy, ALoopIsLiveOnAnyBusAndNeverRestartsOnATake) {
   EXPECT_EQ(decideMediaTransport(loop(false, true), loop(true, true), MediaTransportState::Live).action, MediaTransportAction::None);
   EXPECT_EQ(decideMediaTransport(loop(true, true), loop(false, true), MediaTransportState::Live).action, MediaTransportAction::None);
 }
+// Lossless cold cut (owner ruling 2026-12-11): a loop or background that is
+// only on the incoming scene of a held cold Take waits Cued (silent, parked on
+// its first frame) and Resumes from its beginning at the cut.
+TEST(MediaTransportPolicy, AHeldIncomingLoopOpensCuedAndResumesAtTheCut) {
+  auto held = loop(false, false); held.holdCued = true;
+  const auto open = decideMediaTransport(std::nullopt, held, MediaTransportState::Cued);
+  EXPECT_EQ(open.action, MediaTransportAction::OpenCued); EXPECT_EQ(open.next, MediaTransportState::Cued);
+  // A re-sync during the hold (e.g. a Preview spine tick) leaves it parked.
+  const auto again = decideMediaTransport(held, held, MediaTransportState::Cued);
+  EXPECT_EQ(again.action, MediaTransportAction::None); EXPECT_EQ(again.next, MediaTransportState::Cued);
+  const auto cut = decideMediaTransport(held, loop(true, false), MediaTransportState::Cued);
+  EXPECT_EQ(cut.action, MediaTransportAction::Resume); EXPECT_EQ(cut.next, MediaTransportState::Live);
+  // A hold abandoned onto Preview (a second Take while warming): a loop is live on any bus.
+  const auto toPreview = decideMediaTransport(held, loop(false, true), MediaTransportState::Cued);
+  EXPECT_EQ(toPreview.action, MediaTransportAction::Resume); EXPECT_EQ(toPreview.next, MediaTransportState::Live);
+}
+TEST(MediaTransportPolicy, AHoldNeverParksALoopThatIsAlreadyRolling) {
+  auto held = loop(false, false); held.holdCued = true;
+  const auto d = decideMediaTransport(loop(false, true), held, MediaTransportState::Live);
+  EXPECT_EQ(d.action, MediaTransportAction::None); EXPECT_EQ(d.next, MediaTransportState::Live);
+}
 TEST(MediaTransportPolicy, OperatorPauseAndPlayOnlyOnALiveProgramClip) {
   std::string reason;
   auto d = decideMediaOperator(clip(true, false), MediaTransportState::Live, MediaOperatorAction::Pause, reason);

@@ -2552,11 +2552,20 @@ void MediaCore::syncMediaTransportsDesired() {
   // with divergent paths ever become real, this needs a loud refusal, not a
   // silent last-write-wins.
   std::map<std::string, core::MediaTransportDesired> desired;
-  const auto addRoutes = [&](const std::vector<SceneRouteState>& routes, bool program) {
+  // `held`: the rows of the incoming scene of a held cold Take. An id that the
+  // outgoing Program scene or Preview did not already add is marked holdCued,
+  // so a loop/background waits Cued (silent, on its first frame) and Resumes
+  // from its beginning at the cut. One those buses carry keeps rolling.
+  const auto rowFor = [&](const std::string& id, bool held) -> core::MediaTransportDesired& {
+    const auto [it, inserted] = desired.try_emplace(id);
+    if (inserted && held) it->second.holdCued = true;
+    return it->second;
+  };
+  const auto addRoutes = [&](const std::vector<SceneRouteState>& routes, bool program, bool held = false) {
     for (const auto& r : routes) {
       if (r.mediaAssetId.empty() || r.mediaAssetPath.empty()) continue;
       if (modules::isStillImageMediaAsset(r.mediaAssetKind, r.mediaAssetPath)) continue;  // stills: the cache
-      auto& d = desired["media:" + r.mediaAssetId];
+      auto& d = rowFor("media:" + r.mediaAssetId, held);
       d.sourceId = "media:" + r.mediaAssetId;
       d.assetId = r.mediaAssetId;
       d.kind = r.mediaAssetKind;
@@ -2565,11 +2574,11 @@ void MediaCore::syncMediaTransportsDesired() {
       (program ? d.onProgram : d.onPreview) = true;
     }
   };
-  // A scene background always LOOPS, so it is always live on either bus; its
-  // `playing` flag is deliberately not read (Task 4 deletes the field).
-  const auto addBackground = [&](const SceneBackgroundState& bg, bool program) {
+  // A scene background always LOOPS, so it is live on either bus (except held,
+  // above); its `playing` flag is deliberately not read (Task 4 deletes the field).
+  const auto addBackground = [&](const SceneBackgroundState& bg, bool program, bool held = false) {
     if (!bg.enabled) return;
-    auto& d = desired["background:" + bg.mediaAssetId];
+    auto& d = rowFor("background:" + bg.mediaAssetId, held);
     d.sourceId = "background:" + bg.mediaAssetId;
     d.assetId = bg.mediaAssetId;
     d.kind = bg.mediaAssetKind;
@@ -2580,17 +2589,23 @@ void MediaCore::syncMediaTransportsDesired() {
   if (takeTransition_.waitingForColdMedia) {
     // A Cued decoder prepares its first frame without feeding Program audio.
     // Keep outgoing media Live until the visual cut is actually released.
-    addRoutes(sceneRoutes_, false);
-    addBackground(sceneBackground_, false);
+    // Outgoing and Preview first, so the incoming rows know which ids are
+    // already rolling there (those are never holdCued).
     addRoutes(takeTransition_.outgoingRoutes, true);
     addBackground(takeTransition_.outgoingBackground, true);
+    if (previewSceneActive_) {
+      addRoutes(previewSceneRoutes_, false);
+      addBackground(previewSceneBackground_, false);
+    }
+    addRoutes(sceneRoutes_, false, /*held=*/true);
+    addBackground(sceneBackground_, false, /*held=*/true);
   } else {
     addRoutes(sceneRoutes_, true);
     addBackground(sceneBackground_, true);
-  }
-  if (previewSceneActive_) {
-    addRoutes(previewSceneRoutes_, false);
-    addBackground(previewSceneBackground_, false);
+    if (previewSceneActive_) {
+      addRoutes(previewSceneRoutes_, false);
+      addBackground(previewSceneBackground_, false);
+    }
   }
   std::vector<core::MediaTransportDesired> rows;
   rows.reserve(desired.size());
