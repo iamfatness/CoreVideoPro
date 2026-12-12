@@ -1267,6 +1267,35 @@ class PendableAudioReaders final : public IClipReaderFactory {
 };
 }  // namespace
 
+// #1404: A COLD CUT OF A NEW SOURCE STARTS ON THE AUDIO GRID TOO. #1322 starts a clip's first roll on the
+// next audio slot not yet taken, so that slot is media sample 0. That needs the entry's demand clock. In
+// the app the audio pacer is already ticking on its 20 ms grid when the operator cuts; a source it had
+// never seen got a clock only from its next tick after the cut, while the decoder worker starts the
+// instant apply() admits the entry. The worker usually rolled first, found no grid, started the clip
+// clock at the cut instant (off the grid), and 0-19 ms of the clip's first audio were never heard (28 ms
+// here: 8 ms of phase plus a window decoded for target 0 that the tick then discarded). Here the pacer
+// is running, the cut lands 12 ms after a tick, the worker is made to roll before the next tick, and
+// the reader is ready at once, so nothing but the grid can lose a sample.
+TEST(MediaTransports, AColdCutOfANewSourceIsHeardFromItsFirstSampleWhenTheDecoderRollsBeforeThePacer) {
+  const auto gate = std::make_shared<AudioDecodeGate>();
+  LockstepTransport rig([gate] { return std::make_unique<MediaClipDecoder>(std::make_shared<PendableAudioReaders>(gate)); });
+  // The pacer is already ticking (no clip yet): two ticks on its grid, then the cut 12 ms after the last.
+  rig.runAudioTicks(rig.nowMs());
+  rig.virtualMs.fetch_add(20);
+  rig.runAudioTicks(rig.nowMs());
+  rig.virtualMs.fetch_add(12);
+  ASSERT_TRUE(rig.open("/fixture/cold-new.mp4"));
+  // The worker completes an iteration (two clock reads) before the next tick: it rolls before the pacer.
+  ASSERT_TRUE(rig.waitForClockReads(2)) << "the decoder worker never ran";
+  const auto cutAt = rig.nowMs();
+  while (rig.lastHeardMs < 300 && rig.nowMs() - cutAt < 1500) ASSERT_TRUE(rig.step());
+  const int firstHeard = rig.firstHeardMs();
+  std::fprintf(stderr, "[cold-cut-new-source] first media ms heard %d\n", firstHeard);
+  ASSERT_GE(firstHeard, 0) << "the clip was never heard";
+  EXPECT_EQ(firstHeard, 0) << "the first " << firstHeard << " ms of a cold-cut clip's audio were lost";
+  EXPECT_EQ(rig.firstGap(0, 300), -1) << "a gap in the clip's first 300 ms";
+}
+
 TEST(MediaTransports, AClipWhoseAudioDecodeFallsBehindAtItsTailIsNotEndedEarlyAndItsLastWindowIsHeard) {
   const auto gate = std::make_shared<AudioDecodeGate>();
   LockstepTransport rig([gate] { return std::make_unique<MediaClipDecoder>(std::make_shared<PendableAudioReaders>(gate)); });
@@ -1524,6 +1553,9 @@ TEST(MediaTransports, AColdCutLosesOnlyTheAudioReadersOpenTime) {
         std::make_shared<SlowOpenAudioReaders>(gate, [&rigPtr] { return rigPtr->nowMs(); }));
   });
   rigPtr = &rig;
+  // The pacer is already ticking when the operator cuts, as in the app (#1404): without it the first roll
+  // raced the first tick for the grid and this test failed on CI (81 ms heard, main 2026-12-11).
+  rig.runAudioTicks(rig.nowMs());
   for (int i = 0; i < 13; ++i) rig.virtualMs.fetch_add(1);
   ASSERT_TRUE(rig.open("/fixture/cold.mp4"));
   const auto start = rig.nowMs();

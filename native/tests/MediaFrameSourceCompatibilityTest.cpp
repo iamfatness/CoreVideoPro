@@ -1,11 +1,15 @@
 #include "modules/Interfaces.h"
 #include "modules/MediaVideoPresentation.h"
+#include "core/MediaTransports.h"
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdlib>
 #include <string>
+#include <vector>
 #include <thread>
 #include <filesystem>
 #include <fstream>
@@ -335,5 +339,81 @@ TEST(MediaFrameSourceCompatibility, MediaFoundationPrimedWhileCuedIsHeardFromIts
     std::this_thread::sleep_for(std::chrono::milliseconds(1));
   }
   std::fprintf(stderr, "[mf-prime] a cold start on the same file has its first window %lld ms after go-live (the open time a live grid loses)\n", static_cast<long long>(coldReadyAfterMs));
+#endif
+}
+
+// OPT-IN MEASUREMENT, NOT A CHECK (#1404 follow-up): how long a COLD CUT of a real clip takes to show its
+// first picture and to be heard, through the production path (MediaTransports + the Media Foundation
+// decoder factory, the real steady clock, an audio pacer popping on a fixed 20 ms grid like the audio
+// worker). On a cold cut the clip clock starts at the cut (on the next grid slot since #1404), so the
+// time to the first audio window is the head of the clip's sound that is skipped, and the time to the
+// first picture is how long Program shows no frame of it. Runs only with COREVIDEO_MEASURE_CLIP_OPEN set
+// to '|'-separated paths (COREVIDEO_MEASURE_CLIP_RUNS, default 5); each run is a new source on a new
+// transport. Files are only read.
+TEST(MediaFrameSourceCompatibility, MeasureColdCutOpenTimesOfRealClips) {
+#if defined(_WIN32) && !COREVIDEO_STUB && COREVIDEO_ENABLE_DEV_ADAPTERS && COREVIDEO_WITH_MF_ENCODER
+  const char* list = std::getenv("COREVIDEO_MEASURE_CLIP_OPEN");
+  if (!list || !*list) return;
+  const char* runsText = std::getenv("COREVIDEO_MEASURE_CLIP_RUNS");
+  const int runs = runsText ? (std::max)(1, std::atoi(runsText)) : 5;
+  const auto steadyMs = [] {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+  };
+  std::vector<std::string> paths;
+  for (std::string rest = list; !rest.empty();) {
+    const auto bar = rest.find('|');
+    paths.push_back(rest.substr(0, bar));
+    rest = bar == std::string::npos ? std::string{} : rest.substr(bar + 1);
+  }
+  int serial = 0;
+  for (const auto& path : paths) {
+    for (int run = 1; run <= runs; ++run) {
+      corevideo::core::MediaTransports transports(corevideo::modules::createMediaFoundationMediaDecoderFactory());
+      // The pacer: pops on a fixed 20 ms grid, as the audio worker does, before and after the cut.
+      std::atomic<bool> stop{false};
+      std::atomic<int64_t> firstWindowAt{0}, firstAudibleAt{0};
+      std::thread pacer([&] {
+        int64_t tick = steadyMs();
+        while (!stop.load()) {
+          for (const auto& frame : transports.popAudio(tick)) {
+            int64_t zero = 0;
+            firstWindowAt.compare_exchange_strong(zero, steadyMs());
+            bool audible = false;
+            for (const float v : frame.pcm) if (v != 0.f) { audible = true; break; }
+            zero = 0;
+            if (audible) firstAudibleAt.compare_exchange_strong(zero, steadyMs());
+          }
+          tick += 20;
+          while (steadyMs() < tick && !stop.load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+      });
+      std::this_thread::sleep_for(std::chrono::milliseconds(70));  // the grid is running before the cut
+      corevideo::core::MediaTransportDesired desired;
+      desired.assetId = "measure-" + std::to_string(++serial);
+      desired.sourceId = "media:" + desired.assetId;
+      desired.path = path; desired.kind = "video"; desired.onProgram = true;
+      const auto cutAt = steadyMs();
+      auto opened = transports.apply({desired}, 0);
+      int64_t firstPictureAt = 0;
+      if (opened.size() == 1u) {
+        auto entry = opened.front().entry;
+        for (const auto until = cutAt + 4000; steadyMs() < until;) {
+          if (!firstPictureAt) {
+            const auto frame = corevideo::core::MediaTransports::selectVideo(*entry, steadyMs() * 10000);
+            if (frame && frame->hasPixels()) firstPictureAt = steadyMs();
+          }
+          if (firstPictureAt && firstWindowAt.load() && firstAudibleAt.load()) break;
+          std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+      }
+      stop.store(true);
+      pacer.join();
+      const auto since = [&](int64_t at) { return at ? static_cast<long long>(at - cutAt) : -1LL; };
+      std::fprintf(stderr, "[clip-open] run=%d first_picture_ms=%lld first_audio_window_ms=%lld first_audible_ms=%lld file=%s\n",
+                   run, since(firstPictureAt), since(firstWindowAt.load()), since(firstAudibleAt.load()), path.c_str());
+      for (const auto& warning : transports.warnings()) std::fprintf(stderr, "[clip-open]   warning: %s\n", warning.c_str());
+      (void)transports.apply({}, 0);
+    }
+  }
 #endif
 }
