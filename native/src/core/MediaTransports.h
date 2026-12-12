@@ -467,6 +467,7 @@ class MediaTransports final {
   std::vector<modules::AudioFrame> popAudio(int64_t nowMs) {
     std::vector<modules::AudioFrame> result;
     std::lock_guard<std::mutex> lock(mutex_);
+    lastDemandMs_ = nowMs;  // the grid a new source joins at admission (#1404)
     for (auto it = audioNextTime_.begin(); it != audioNextTime_.end();) {
       if (!entries_.count(it->first)) it = audioNextTime_.erase(it); else ++it;
     }
@@ -630,9 +631,6 @@ class MediaTransports final {
   // PLAYING time only: a pause shifts its origin by the paused duration
   // (pause is a clock state).
   static constexpr int64_t kEndedAudioDrainCapMs = 500;
-  // #1404: how long a clip's first roll waits for the audio pacer's first tick to give it a demand grid.
-  // The pacer ticks every 20 ms, so two windows; past this (no pacer running) the clip rolls at once.
-  static constexpr int64_t kFirstRollGridWaitMs = 40;
   // How long a source absent from BOTH desired sets is kept before its decoder
   // is retired. See the Release case in apply() for why this is not zero.
   static constexpr int64_t kReleaseGraceMs = 750;
@@ -656,7 +654,17 @@ class MediaTransports final {
     auto entry = std::make_shared<Entry>();
     entry->desired = desired;
     entry->state = next;
-    const auto known = audioNextTime_.find(id);
+    auto known = audioNextTime_.find(id);
+    // A NEW SOURCE JOINS THE RUNNING AUDIO GRID AT ADMISSION (#1404). The audio worker ticks on one
+    // fixed 20 ms deadline grid and every demand clock is anchored on a tick of it. A source the pacer
+    // had never seen used to get its clock only from the first popAudio() tick after the cut, up to
+    // 20 ms later, while the decoder worker starts at once: rolling first, it found no grid, started
+    // the clip clock at the cut instant, off the grid, and 0-19 ms of the clip's first audio were never
+    // heard, plus a window decoded for target 0 that the first tick discarded. Its clock is now created
+    // here on the next tick of the grid, so the first roll (#1322, in run()) always has a slot to start
+    // on. With no pacer running yet (lastDemandMs_ 0) the old path stands: the first tick creates it.
+    if (known == audioNextTime_.end() && lastDemandMs_ > 0)
+      known = audioNextTime_.emplace(id, modules::MediaAudioDemandClock(lastDemandMs_ + 20)).first;
     if (known != audioNextTime_.end()) entry->audioNextTime = known->second.nextTimeMs();
     entry->wantsVideo.store(true);
     entry->wantsAudio.store(next == MediaTransportState::Live);
@@ -695,8 +703,6 @@ class MediaTransports final {
       };
       attachWake();
       bool haveSyncedPlaying = false, syncedPlaying = false, playedOnce = false;
-      // #1404: worker time at which this clip's first roll started waiting for a demand grid; 0 = not waiting.
-      int64_t firstRollGridWaitSinceMs = 0;
       // A clip CANNOT reach Ended before it has ever produced a picture: until
       // then "no new frame" is an open that has not finished, never the end of
       // the media. `playedOnce` only says the transport was rolling, which is
@@ -737,7 +743,7 @@ class MediaTransports final {
           attachWake();
           haveSyncedPlaying = false; playedOnce = false; everProducedFrame = false;
           lastFrameId = 0; lastNewFrameMs = nowMs; decoderEndedSinceMs = 0; lastAudioWindowMs = 0;
-          audioOutlastedVideo = false; firstRollGridWaitSinceMs = 0;
+          audioOutlastedVideo = false;
           std::lock_guard<std::mutex> lock(entry->mutex);
           entry->video.dropQueued(); entry->clockFrozen = false; entry->audio.clear();
           entry->pauseHeardThroughMs = -1;
@@ -787,29 +793,6 @@ class MediaTransports final {
         // The anchor is read and clockFrozen cleared under ONE lock, so
         // popAudio() cannot take that first slot (silently, as frozen) in
         // between and leave the anchor a window behind the grid.
-        // A COLD CUT OF A NEW SOURCE WAITS FOR ITS AUDIO GRID (#1404). The first roll starts on the next
-        // audio slot not yet taken (#1322, below), which needs this entry's demand clock. A source the
-        // pacer has never seen gets that clock only from popAudio()'s first tick after the cut, up to
-        // 20 ms away, while this worker starts the instant apply() admits the entry. Rolling first started
-        // the clip clock at the cut instant, off the grid, and the first slot then played media
-        // (slot - cut) onward: 0-19 ms of the clip's first audio were never heard, plus any window
-        // decoded for "no grid" (target 0), which the first tick discarded as expired. Until the tick
-        // arrives nothing is rolled, decoded or prefetched; popAudio() wakes this worker. Bounded by
-        // kFirstRollGridWaitMs, so a clip still rolls when no audio pacer is running. Picture and sound
-        // both start on the slot, so A/V stay locked.
-        if (playing && !playedOnce && entry->wantsAudio.load()) {
-          bool noGrid;
-          { std::lock_guard<std::mutex> lock(entry->mutex); noGrid = entry->audioNextTime == 0; }
-          if (noGrid) {
-            if (firstRollGridWaitSinceMs == 0) firstRollGridWaitSinceMs = nowMs;
-            if (nowMs - firstRollGridWaitSinceMs < kFirstRollGridWaitMs) {
-              std::unique_lock<std::mutex> lock(entry->mutex);
-              entry->changed.wait_for(lock, std::chrono::milliseconds(5), [&] { return entry->stop.load() || entry->wake; });
-              entry->wake = false;
-              continue;
-            }
-          }
-        }
         if (!haveSyncedPlaying || playing != syncedPlaying) {
           int64_t clockAtMs = nowMs;
           {
@@ -831,8 +814,8 @@ class MediaTransports final {
                        entry->audioNextTime >= nowMs - 20 && entry->audioNextTime <= nowMs + 40) {
               // Up to 40 ms ahead, not 20 (#1404): the next slot is at most 20 ms after the pacer's
               // latest tick, and `nowMs` was read at the top of this iteration, so it can trail that
-              // tick (the tick lands between the read and this check). At +20 such a straddle threw
-              // away a fresh grid one ms too far ahead and rolled the clip off it.
+              // tick (a tick that lands between the read and this check moves the slot on by 20).
+              // At +20 such a straddle threw a fresh grid away and rolled the clip off it.
               // THE FIRST ROLL STARTS ON THE AUDIO GRID (#1322). Audio leaves in
               // 20 ms windows on the pacer's fixed grid and a clip's first
               // window is cut at (slot - epoch). An epoch at `nowMs` put the
@@ -1095,6 +1078,8 @@ class MediaTransports final {
   bool stopped_ = false;
   std::map<std::string, MediaTransportDesired> previousDesired_;
   std::map<std::string, modules::MediaAudioDemandClock> audioNextTime_;
+  // The audio worker's latest demand tick (popAudio's nowMs, on its fixed 20 ms grid); 0 = none yet.
+  int64_t lastDemandMs_ = 0;
   std::map<std::string, std::shared_ptr<Entry>> entries_;
   // sourceId -> the command instant it went absent from both desired sets.
   std::map<std::string, int64_t> releasePendingNs_;

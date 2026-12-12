@@ -298,22 +298,33 @@ decoder" reasoning is unchanged and still true.**
   `MediaTransports.AClipCuedInPreviewIsHeardFromItsFirstAudioSampleOnTheTake`,
   `MediaFrameSourceCompatibility.MediaFoundationPrimedWhileCuedIsHeardFromItsFirstSample`
   (real MF decoder; fails with priming disabled).
-- **A cold cut of a new source waits for its audio grid (#1404, 2026-12-11).** The
-  rule above needs the entry's demand clock, and for a source the pacer has never seen
-  only `popAudio()`'s first tick after the cut creates it, up to 20 ms later. The
-  transport worker starts the instant `apply()` admits the entry, so it usually rolled
-  first: no grid, clip clock at the cut instant, and 0-19 ms of the clip's first audio
-  never heard, plus a window decoded for target 0 that the first tick discarded as
-  expired (lockstep: 28 ms lost with the tick 8 ms after the cut). Now a first roll
-  that wants audio and has no grid waits (rolling, decoding and prefetching nothing)
-  until the tick wakes it, at most `kFirstRollGridWaitMs` (40 ms) of worker time, so a
-  clip still rolls with no audio pacer. Picture and sound start on the same slot. The
-  acceptance range is up to 40 ms ahead because `nowMs` is read at the top of the
-  worker pass and can trail a tick that lands during it; at +20 that straddle threw a
-  fresh grid away (1 in 20 lockstep runs). Test:
+- **A cold cut of a new source starts on the audio grid too (#1404, 2026-12-11).** The
+  rule above needs the entry's demand clock. A source the pacer had never seen got it
+  only from `popAudio()`'s first tick after the cut, up to 20 ms later, while the
+  transport worker starts the instant `apply()` admits the entry. Rolling first, it
+  found no grid, started the clip clock at the cut instant, and 0-19 ms of the clip's
+  first audio were never heard, plus a window decoded for target 0 that the first tick
+  discarded (lockstep: 28 ms lost). The audio worker ticks on one fixed 20 ms deadline
+  grid, so `popAudio()` now records its tick (`lastDemandMs_`) and admission creates a
+  new source's demand clock on the next tick of that grid. No wait, no timeout; with no
+  pacer yet the first tick creates it as before. The acceptance range is up to 40 ms
+  ahead (was 20) because `nowMs` is read at the top of the worker pass and can trail a
+  tick that lands during it. Tests (both model a pacer already ticking before the cut):
   `MediaTransports.AColdCutOfANewSourceIsHeardFromItsFirstSampleWhenTheDecoderRollsBeforeThePacer`
-  (forces the worker to roll before the first tick; failed 20/20 before, 100/100 after).
-  `AColdCutLosesOnlyTheAudioReadersOpenTime` caught this on CI as a "flake" (81 ms).
+  (20/20 fail before, heard from 0 ms in 100/100 after) and
+  `AColdCutLosesOnlyTheAudioReadersOpenTime` (60 ms in 50/50; it had caught the race on
+  CI as a "flake", 81 ms).
+- **What a cold cut still loses: the decoder's open time (measured 2026-12-11).** The
+  clip clock starts at the cut, so whatever plays while the file opens is skipped.
+  `MediaFrameSourceCompatibility.MeasureColdCutOpenTimesOfRealClips` (opt-in:
+  `COREVIDEO_MEASURE_CLIP_OPEN` = `|`-separated paths) cold-cuts real files through
+  MediaTransports + Media Foundation with a 20 ms pacer. On the owner's clips (Windows
+  dev build, files cached after the first run): first audio 30-50 ms after the cut
+  (110 ms on a file's first open); first picture 35-60 ms for small H.264, 178 ms for
+  1080p H.264 High 10 Mbps, 223-277 ms for 4K ProRes HQ, 173-498 ms for 1080p AV1. Sound
+  can lead the picture by over 100 ms. An OBS MP4 with float PCM (`fpcm`) audio opens
+  with no audio at all ("could not be opened for Program audio", #1407). Cueing in Preview
+  first (#1322) avoids the loss.
 
 Tests: `native/tests/MediaCoreCommandTest.cpp` (media identity across buses),
 `native/tests/MediaPlaybackTimelineTest.cpp` (the `OwnedMediaFrameSource.*` cases
