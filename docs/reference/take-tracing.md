@@ -74,6 +74,21 @@ measurement rather than from the product.
   layout Take commits its own riders and never holds. **Fade To Black is not a rider**:
   `programBlackout_` is appended after `applyTakeTransition`, so pressed during a hold
   it covers the held frames.
+- **THE SHELL SHOWS A TAKE THAT IS WAITING** (lossless cold cut Task 7). The shell still
+  swaps `ActiveSceneId` at the press (Take, rollback and sync are unchanged), but the
+  scene rail's red Program tally follows the snapshot's `onAirSceneId` when the core
+  sends one, else `ActiveSceneId` (older cores, core stopped). While
+  `takeTransition.status` is `warming` the Take button reads "Taking…" and
+  `CommandStatus` reads "Waiting for <clip> to be ready" (the first media asset on the
+  incoming scene that is not on the scene still on air, "and N more" for the rest;
+  "Waiting for media to be ready" when none resolves). When the status leaves `warming`
+  the label goes back to "Take" and that status text is cleared only if nothing else
+  replaced it. Both fields are `typed: include` in `contracts/observation.schema.json`
+  (they were omitted from the typed view before). Owner: `ColdTakeIndicator`
+  (`ViewModels/Transport/`), fed from the UI-thread snapshot apply; the rail list is
+  rebuilt only when the on-air scene changes. Snapshots arrive about every 250 ms, so a
+  typical 30-50 ms hold is never shown; a slow clip's hold (up to the 750 ms cap) is.
+  Tests: `ColdTakeIndicatorTests`, `ColdTakeObservationTests`.
 - **SUBSCRIPTION CHURN IS MEASURED PER SOURCE.** `ZoomEngineRuntime` keeps a
   ledger keyed by sourceUuid — a `generation` that increments on every real
   (re)subscribe or teardown, a cumulative `churn` count, and the REASON

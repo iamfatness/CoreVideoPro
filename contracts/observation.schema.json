@@ -292,7 +292,7 @@
       "control": "include"
     },
     "onAirSceneId": {
-      "typed": "omit",
+      "typed": "include",
       "qualification": "include",
       "control": "include"
     },
@@ -317,7 +317,7 @@
       "control": "include"
     },
     "takeTransition": {
-      "typed": "omit",
+      "typed": "include",
       "qualification": "include",
       "control": "include"
     },

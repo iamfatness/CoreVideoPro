@@ -110,6 +110,7 @@ The prior window is complete: beta `beta-2026-11-06-74495ad` is public; #867 and
 | [#1357](https://github.com/iamfatness/CoreVideoPro/issues/1357) | A synchronous Preview stall starves Program production at both Mac buffer depths. Qualification holds Preview on its worker and verifies Program keeps its cadence. |
 | [#1363](https://github.com/iamfatness/CoreVideoPro/issues/1363) | The matching-macOS release golden for 14 px text exceeds its existing 8% alpha tolerance on main. Verify the intended text-alpha baseline before release. |
 | [#1367](https://github.com/iamfatness/CoreVideoPro/issues/1367) | Mac source context menus pause picture and meter refresh until dismissal. Keep observations advancing during AppKit menu tracking. |
+| [#1408](https://github.com/iamfatness/CoreVideoPro/issues/1408) | Mac: the AVFoundation decoder does not report first-audio readiness (`IMediaVideoPrefetch::mediaAudioReady()`), so a Mac cold cut holds for the first picture only and can lose the clip's first sound. Acceptance: a Mac cold cut is heard from media 0 ms, within the existing 750 ms hold cap. Lossless cold cut follow-up. |
 
 ## Active replenishing eight-hour window — November 6, 07:36–15:36 Eastern
 

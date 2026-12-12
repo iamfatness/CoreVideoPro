@@ -39,6 +39,39 @@ public sealed partial class StudioViewModel : ITransportHost, ITransportDispatch
 
     internal NativeMediaCoreStateSnapshot? NativeControlSnapshot => _bridge.Running ? _bridge.LastSnapshot : null;
 
+    // --- Lossless cold cut Task 7: a Take the core is holding for a cold clip ---
+    // The state lives in ColdTakeIndicator (strangler: smallest owner); XAML binds
+    // ColdTake.TakeButtonLabel. Fed only from the UI-thread snapshot apply (LatestUiDelivery)
+    // and the idle transport refresh, never from a background callback (0xc000027b rule).
+    public ColdTakeIndicator ColdTake { get; } = new();
+
+    /// <summary>True while the core holds the outgoing shot until the incoming clip is ready.</summary>
+    public bool IsTakeWarming => ColdTake.IsTakeWarming;
+
+    /// <summary>The scene the rail tallies red: the core's onAirSceneId, else ActiveSceneId.</summary>
+    internal string ProgramTallySceneId => ColdTake.ProgramTallySceneId(ActiveSceneId);
+
+    private void ObserveColdTake(NativeMediaCoreStateSnapshot snapshot) =>
+        ApplyColdTakeStep(() => ColdTake.Observe(snapshot, ResolveColdClipNames, CommandStatus));
+
+    private void ResetColdTake() => ApplyColdTakeStep(() => ColdTake.Reset(CommandStatus));
+
+    private void ApplyColdTakeStep(Func<ColdTakeStep> observe)
+    {
+        var wasWarming = ColdTake.IsTakeWarming;
+        var step = observe();
+        if (step.CommandStatus is { } status) CommandStatus = status;
+        if (wasWarming != ColdTake.IsTakeWarming) OnPropertyChanged(nameof(IsTakeWarming));
+        // Edge-gated: the rail list is rebuilt only when the on-air scene changes, never per snapshot.
+        if (step.ProgramTallyChanged) RefreshSceneItems();
+    }
+
+    private IReadOnlyList<string> ResolveColdClipNames(string incomingSceneId, string? onAirSceneId) =>
+        ColdTakeIndicator.ColdClipNames(
+            GetMutableRoutes(string.IsNullOrEmpty(incomingSceneId) ? ActiveSceneId : incomingSceneId).Select(ResolveRouteFromShowInput),
+            GetMutableRoutes(onAirSceneId).Select(ResolveRouteFromShowInput),
+            assetId => FindMediaAsset(assetId)?.Name);
+
     internal Task<TakeResult> TakeForControlAsync() => _transportCoordinator.TakeAsync();
 
     internal Task SetRecordingAsync(bool requested)

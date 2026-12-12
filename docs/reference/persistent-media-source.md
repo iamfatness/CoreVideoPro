@@ -380,6 +380,13 @@ decoder" reasoning is unchanged and still true.**
   `ColdTakeKeepsTheSpeakerFloorOnTheSceneStillOnAir`,
   `ACuedGraphicsRiderAppearsAtTheRealCutNotOverTheHeldShot`,
   `ASecondTakeDuringAColdHoldKeepsTheCuedRiderForTheRealCut`.
+- **The shell shows a Take that is waiting (lossless cold cut Task 7, 2026-12-12).**
+  While `takeTransition.status` is `warming` the Take button reads "Taking…" and the
+  status names the clip ("Waiting for Intro.mp4 to be ready", "... and N more ...",
+  or "Waiting for media to be ready"); the scene rail's Program tally follows
+  `onAirSceneId`, so it stays on the held shot until the cut lands. A Mac cold cut holds
+  for the first picture only until the AVFoundation decoder reports first-audio
+  readiness (follow-up issue). Details: `docs/reference/take-tracing.md`.
 - **A cold loop or background waits Cued and starts from its beginning at the cut
   (lossless cold cut Task 4, 2026-12-12).** A loop is live on any bus
   (`wantsLive = onProgram || loop`), so before this a looping clip or a background

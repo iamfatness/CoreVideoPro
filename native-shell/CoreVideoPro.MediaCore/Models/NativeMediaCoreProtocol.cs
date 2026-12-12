@@ -947,6 +947,19 @@ public sealed record NativeGraphicsKeyPreview
     public int Height { get; init; }
 }
 
+/// <summary>The snapshot's "takeTransition" node (core <c>CoreStateCapture</c>): the last Take's operation.
+/// <c>Status</c> is "idle", "warming" (a cold Take holds the outgoing shot until the clip is ready),
+/// "active" or "completed".</summary>
+public sealed record NativeTakeTransitionState
+{
+    public string OperationId { get; init; } = "";
+    public string Mode { get; init; } = "";
+    public double DurationMs { get; init; }
+    public double Progress { get; init; }
+    public string Status { get; init; } = "";
+    public bool IsWarming => string.Equals(Status, "warming", StringComparison.Ordinal);
+}
+
 public sealed record NativeMediaCoreStateSnapshot
 {
     public bool? ProgramBlackout { get; init; }
@@ -960,6 +973,13 @@ public sealed record NativeMediaCoreStateSnapshot
     public CoreVideoPro.MediaCore.Contracts.DeliveryEvidenceObservation? DeliveryEvidence { get; init; }
     public NativeMediaCorePreviewScene? PreviewScene { get; init; }
     public string? SceneId { get; init; }
+    /// <summary>The scene actually on Program (snapshot "onAirSceneId", lossless cold cut Task 6). It is the
+    /// OUTGOING scene while a cold Take holds the old shot, then the same as <see cref="SceneId"/>. Null on an
+    /// older core; the shell then treats <c>ActiveSceneId</c> as on air.</summary>
+    public string? OnAirSceneId { get; init; }
+    /// <summary>The last Take's operation (snapshot "takeTransition"). Status "warming" while the core holds
+    /// the outgoing shot for a cold clip, then "active" / "completed". Null on a core that sends none.</summary>
+    public NativeTakeTransitionState? TakeTransition { get; init; }
     public int RouteCount { get; init; }
     public int FrameCount { get; init; }
     public IReadOnlyList<NativeMediaCoreFrame> Frames { get; init; } = [];
