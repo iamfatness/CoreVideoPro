@@ -289,7 +289,7 @@ decoder" reasoning is unchanged and still true.**
   and the Windows Media Foundation adapter open the audio reader at 0 and buffer up
   to eight 20 ms windows, emitting nothing (failures stay silent there; the playing
   poll warns as before). At the first roll the clip clock starts on the next audio
-  grid slot not yet taken (`entry->audioNextTime`, within 20 ms of now), so that
+  grid slot not yet taken (`entry->audioNextTime`, from 20 ms before to 40 ms after now), so that
   slot is media sample 0; the picture moves by the same at most 20 ms. Before: a
   Take lost the reader's open time plus 0-20 ms of grid phase (lockstep: 74 ms with
   a 60 ms open). A **cold cut** (never cued) can only open its reader at go-live and
@@ -298,6 +298,22 @@ decoder" reasoning is unchanged and still true.**
   `MediaTransports.AClipCuedInPreviewIsHeardFromItsFirstAudioSampleOnTheTake`,
   `MediaFrameSourceCompatibility.MediaFoundationPrimedWhileCuedIsHeardFromItsFirstSample`
   (real MF decoder; fails with priming disabled).
+- **A cold cut of a new source waits for its audio grid (#1404, 2026-12-11).** The
+  rule above needs the entry's demand clock, and for a source the pacer has never seen
+  only `popAudio()`'s first tick after the cut creates it, up to 20 ms later. The
+  transport worker starts the instant `apply()` admits the entry, so it usually rolled
+  first: no grid, clip clock at the cut instant, and 0-19 ms of the clip's first audio
+  never heard, plus a window decoded for target 0 that the first tick discarded as
+  expired (lockstep: 28 ms lost with the tick 8 ms after the cut). Now a first roll
+  that wants audio and has no grid waits (rolling, decoding and prefetching nothing)
+  until the tick wakes it, at most `kFirstRollGridWaitMs` (40 ms) of worker time, so a
+  clip still rolls with no audio pacer. Picture and sound start on the same slot. The
+  acceptance range is up to 40 ms ahead because `nowMs` is read at the top of the
+  worker pass and can trail a tick that lands during it; at +20 that straddle threw a
+  fresh grid away (1 in 20 lockstep runs). Test:
+  `MediaTransports.AColdCutOfANewSourceIsHeardFromItsFirstSampleWhenTheDecoderRollsBeforeThePacer`
+  (forces the worker to roll before the first tick; failed 20/20 before, 100/100 after).
+  `AColdCutLosesOnlyTheAudioReadersOpenTime` caught this on CI as a "flake" (81 ms).
 
 Tests: `native/tests/MediaCoreCommandTest.cpp` (media identity across buses),
 `native/tests/MediaPlaybackTimelineTest.cpp` (the `OwnedMediaFrameSource.*` cases

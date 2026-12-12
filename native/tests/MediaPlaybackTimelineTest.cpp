@@ -1267,6 +1267,31 @@ class PendableAudioReaders final : public IClipReaderFactory {
 };
 }  // namespace
 
+// #1404: A COLD CUT OF A NEW SOURCE STARTS ON THE AUDIO GRID TOO. #1322 starts a clip's first roll on the
+// next audio slot not yet taken, so that slot is media sample 0. That needs the entry's demand clock, which
+// only the pacer's first popAudio() tick after the cut creates. In the app the decoder worker starts the
+// instant apply() admits the entry, while that tick is 0-20 ms away, so the worker usually rolled FIRST:
+// it saw no grid (audioNextTime 0), started the clip clock at the cut instant, and the first slot then
+// played media (slot - cut) onward. The clip's first 0-19 ms were never heard. Here the worker is made to
+// roll first every time (it finishes an iteration before the first tick) and the first tick lands 8 ms
+// after the cut; the reader is ready at once, so nothing but the grid can lose a sample.
+TEST(MediaTransports, AColdCutOfANewSourceIsHeardFromItsFirstSampleWhenTheDecoderRollsBeforeThePacer) {
+  const auto gate = std::make_shared<AudioDecodeGate>();
+  LockstepTransport rig([gate] { return std::make_unique<MediaClipDecoder>(std::make_shared<PendableAudioReaders>(gate)); });
+  ASSERT_TRUE(rig.open("/fixture/cold-new.mp4"));
+  // The worker completes an iteration (two clock reads) before any popAudio(): it rolls before the pacer.
+  ASSERT_TRUE(rig.waitForClockReads(2)) << "the decoder worker never ran";
+  // The pacer's first tick comes 8 ms after the cut (no tick in between: virtual time, no step).
+  rig.virtualMs.fetch_add(7);
+  const auto cutAt = rig.nowMs();
+  while (rig.lastHeardMs < 300 && rig.nowMs() - cutAt < 1500) ASSERT_TRUE(rig.step());
+  const int firstHeard = rig.firstHeardMs();
+  std::fprintf(stderr, "[cold-cut-new-source] first media ms heard %d\n", firstHeard);
+  ASSERT_GE(firstHeard, 0) << "the clip was never heard";
+  EXPECT_EQ(firstHeard, 0) << "the first " << firstHeard << " ms of a cold-cut clip's audio were lost";
+  EXPECT_EQ(rig.firstGap(0, 300), -1) << "a gap in the clip's first 300 ms";
+}
+
 TEST(MediaTransports, AClipWhoseAudioDecodeFallsBehindAtItsTailIsNotEndedEarlyAndItsLastWindowIsHeard) {
   const auto gate = std::make_shared<AudioDecodeGate>();
   LockstepTransport rig([gate] { return std::make_unique<MediaClipDecoder>(std::make_shared<PendableAudioReaders>(gate)); });
