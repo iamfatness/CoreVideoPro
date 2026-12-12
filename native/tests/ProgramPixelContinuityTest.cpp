@@ -543,6 +543,64 @@ TEST(ProgramPixelContinuity, ACuedClipTakenToProgramCutsOnTheNextTick) {
   EXPECT_NEAR(meanLuma(core.lastProgramFrameForTest()), 16.0, 2.0);
 }
 
+// Lossless cold cut Task 7 (round 2): a source already ready at the press (picture and first audio)
+// is not armed at all, so a Take to a cued clip reports no hold in its own reply: the shell never shows
+// "Taking..." for a warm Take, and Program cuts on the next tick.
+TEST(ProgramPixelContinuity, ACuedClipTakeArmsNoHoldAndItsOwnReplySaysSo) {
+  auto rig = coldCutRig(/*audioPending=*/false);
+  auto& core = *rig->core;
+  (void)core.applyCommand(sceneWithClipRoute("incoming", "set-preview-scene"));
+  auto* transports = core.mediaTransportsForTest();
+  ASSERT_NE(transports, nullptr);
+  ASSERT_TRUE(corevideo::testing::renderUntil(core, [transports](MediaCore& c) {
+    return corevideo::testing::busSourceProducing(c, "media:clip") && transports->firstAudioReady("media:clip") &&
+           transports->firstPictureReady("media:clip");
+  })) << "the cued clip never primed";
+  const auto reply = core.applyCommands(corevideo::rpc::Json::Array{
+      corevideo::rpc::Json::Object{
+          {"type", "begin-take-transition"}, {"operationId", "warm"},
+          {"revision", 1}, {"mode", "cut"}, {"durationMs", 0}},
+      sceneWithClipRoute("incoming", "load-scene-graph"),
+      sceneWithNoBackground("outgoing", "set-preview-scene")});
+  const auto* take = reply.get("takeTransition");
+  ASSERT_NE(take, nullptr);
+  EXPECT_NE(take->getString("status"), "warming") << "a warm Take armed a hold";
+  EXPECT_TRUE(take->get("coldSourceIds")->asArray().empty()) << "a warm Take lists cold sources";
+  const auto before = core.lastProgramFrameForTest().renderPlanId;
+  core.renderDisplayTick();
+  EXPECT_NE(core.lastProgramFrameForTest().renderPlanId, before) << "the warm cut did not land on the next tick";
+  EXPECT_NEAR(meanLuma(core.lastProgramFrameForTest()), 16.0, 2.0);
+}
+
+// A scene with a warm cued clip and a cold background arms only the background.
+TEST(ProgramPixelContinuity, AWarmClipWithAColdBackgroundArmsOnlyTheBackground) {
+  auto rig = coldCutRig(/*audioPending=*/false);
+  auto& core = *rig->core;
+  (void)core.applyCommand(sceneWithClipRoute("cue", "set-preview-scene"));
+  auto* transports = core.mediaTransportsForTest();
+  ASSERT_NE(transports, nullptr);
+  ASSERT_TRUE(corevideo::testing::renderUntil(core, [transports](MediaCore& c) {
+    return corevideo::testing::busSourceProducing(c, "media:clip") && transports->firstAudioReady("media:clip") &&
+           transports->firstPictureReady("media:clip");
+  })) << "the cued clip never primed";
+  auto incomingObject = sceneWithClipRoute("incoming", "load-scene-graph").asObject();
+  incomingObject["background"] = corevideo::rpc::Json::Object{
+      {"mediaAssetId", "bg"}, {"mediaAssetName", "bg"}, {"mediaAssetKind", "video"},
+      {"mediaAssetPath", "C:\\media\\bg.mp4"}, {"playing", true}};
+  const corevideo::rpc::Json incoming{incomingObject};
+  const auto reply = core.applyCommands(corevideo::rpc::Json::Array{
+      corevideo::rpc::Json::Object{
+          {"type", "begin-take-transition"}, {"operationId", "warm-clip-cold-bg"},
+          {"revision", 1}, {"mode", "cut"}, {"durationMs", 0}},
+      incoming, sceneWithNoBackground("outgoing", "set-preview-scene")});
+  const auto* take = reply.get("takeTransition");
+  ASSERT_NE(take, nullptr);
+  EXPECT_EQ(take->getString("status"), "warming");
+  std::vector<std::string> cold;
+  for (const auto& id : take->get("coldSourceIds")->asArray()) cold.push_back(id.asString());
+  EXPECT_EQ(cold, std::vector<std::string>{"background:bg"}) << "the warm clip was armed";
+}
+
 TEST(ProgramPixelContinuity, SecondTakeDuringAnAudioWarmupStartsFromTheSceneStillOnAir) {
   auto rig = coldCutRig(/*audioPending=*/true);
   auto& core = *rig->core;

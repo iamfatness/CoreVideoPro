@@ -1331,6 +1331,33 @@ TEST(MediaTransports, ACuedSourceWhoseDecoderCannotReportAudioReadinessIsAudioRe
   EXPECT_TRUE(ready);
 }
 
+// Lossless cold cut Task 7 (round 2): a Take leaves out of its hold any source already ready at the
+// press, so the transport must say whether a source already holds a picture. False for an unknown id
+// (unlike firstAudioReady): a source with no transport has no picture to cut to.
+TEST(MediaTransports, FirstPictureReadyOnlyOnceTheSourceHoldsAPicture) {
+  auto gate = std::make_shared<DecodeGate>();
+  MediaTransports t([gate] { return std::make_unique<TestDecoder>(gate); });
+  auto desired = testDesired(false, true);
+  desired.assetId = "blocked";  // the decoder blocks in its first poll until the gate opens
+  desired.path = "/fixture/x.mp4";
+  ASSERT_EQ(t.apply({desired}, 0).size(), 1u);
+  for (int i = 0; i < 400 && gate->blocked.load() == 0; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  ASSERT_GT(gate->blocked.load(), 0) << "fixture: the decoder never polled";
+  EXPECT_FALSE(t.firstPictureReady("media:test")) << "ready before the decoder produced a picture";
+  EXPECT_FALSE(t.firstPictureReady("media:unknown")) << "an unknown source has no picture";
+  {
+    std::lock_guard<std::mutex> lock(gate->mutex);
+    gate->released = true;
+  }
+  gate->changed.notify_all();
+  bool ready = false;
+  for (int i = 0; i < 400 && !ready; ++i) {
+    ready = t.firstPictureReady("media:test");
+    if (!ready) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  EXPECT_TRUE(ready) << "never ready after the decoder produced a picture";
+}
+
 // A clip opened live is never primed; it is rolling, so it is not waiting for anything.
 TEST(MediaTransports, ALiveOpenedClipIsAudioReadyWithoutBeingPrimed) {
   const auto gate = std::make_shared<AudioDecodeGate>();

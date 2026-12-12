@@ -2454,6 +2454,16 @@ void MediaCore::loadSceneGraph(const rpc::Json& command) {
   // not run its clock while the hold is on), so it never reveals a warming slate.
   takeTransition_.coldMediaSourceIds.clear();
   takeTransition_.coldAudioOnlySourceIds.clear();
+  // Task 7 (round 2): a source already ready at the press (a clip cued in
+  // Preview: picture held AND first audio buffered; a bed: first audio) is not
+  // armed at all. A Take whose sources are all ready arms no hold, reports no
+  // "warming", and cuts on the next render tick, as an uncold Take always did.
+  // A source with no transport yet is never ready: firstPictureReady is false
+  // for it, and a bed must exist before its firstAudioReady means anything.
+  const auto readyAtPress = [this](const std::string& id, bool needsPicture) {
+    return mediaTransports_ && mediaTransports_->hasSource(id) &&
+           (!needsPicture || mediaTransports_->firstPictureReady(id)) && mediaTransports_->firstAudioReady(id);
+  };
   if (!committingLayoutTake_ && isTakeSceneLoad && takeTransition_.outgoingSceneId != "unloaded" &&
       takeTransition_.outgoingSceneId != sceneId_) {
     for (const auto& route : sceneRoutes_) {
@@ -2462,15 +2472,17 @@ void MediaCore::loadSceneGraph(const rpc::Json& command) {
       // An audio bed draws nothing (see buildRenderPlanForScene), so it waits
       // for its first audio only. A bed whose file is missing never waits: a
       // failed audio open is audio-ready (MediaTransports::firstAudioReady).
-      (modules::isAudioOnlyMediaAsset(route.mediaAssetKind, route.mediaAssetPath)
-           ? takeTransition_.coldAudioOnlySourceIds
-           : takeTransition_.coldMediaSourceIds).push_back("media:" + route.mediaAssetId);
+      const bool bed = modules::isAudioOnlyMediaAsset(route.mediaAssetKind, route.mediaAssetPath);
+      const auto id = "media:" + route.mediaAssetId;
+      if (readyAtPress(id, !bed)) continue;
+      (bed ? takeTransition_.coldAudioOnlySourceIds : takeTransition_.coldMediaSourceIds).push_back(id);
     }
     if (sceneBackground_.enabled &&
         !modules::isStillImageMediaAsset(sceneBackground_.mediaAssetKind, sceneBackground_.mediaAssetPath)) {
       // A background is silent on every decoder and never primes, so it is
       // audio-ready at once: it waits for its picture only.
-      takeTransition_.coldMediaSourceIds.push_back("background:" + sceneBackground_.mediaAssetId);
+      const auto id = "background:" + sceneBackground_.mediaAssetId;
+      if (!readyAtPress(id, true)) takeTransition_.coldMediaSourceIds.push_back(id);
     }
   }
   takeTransition_.waitingForColdMedia =
