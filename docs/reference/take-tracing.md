@@ -82,9 +82,13 @@ measurement rather than from the product.
   already shows the old scene too (PreviewSceneId was swapped at the press), and the new
   scene carries no tally. The core publishes **`takeTransition.coldSourceIds`**: the cold
   sources the hold still waits for (`media:<asset>`, `background:<asset>`; clips, then
-  beds). The press arms only sources NOT already ready (Task 7 round 2: a transport entry
-  that already holds a picture, `MediaTransports::firstPictureReady`, and has its first
-  audio, `firstAudioReady`; a bed needs an entry and its first audio), so a Take to a clip
+  beds). The Take arms every candidate, applies its desired rows under the hold (a
+  relinked path or loop change Reopens the transport and discards the old picture and
+  primed audio), and only THEN leaves out the sources ready now (Task 7 rounds 2-3: a
+  transport with a SELECTED picture, `MediaTransports::firstPictureReady`, which a
+  queued-only poster does not satisfy because the Cued->Live resume drops the queue, and
+  its first audio, `firstAudioReady`; a bed needs a transport and its first audio). If
+  nothing is left it re-syncs without the hold in the same command, so a Take to a clip
   cued in Preview arms no hold at all: no `warming`, an empty list, the cut on the next
   render tick. It is that armed list in the Take's own reply, narrowed on each held render
   tick to the sources still lacking their picture or first audio

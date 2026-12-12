@@ -334,10 +334,13 @@ decoder" reasoning is unchanged and still true.**
   decoder that cannot say (the Mac `AVFoundationMediaDecoderAdapter` today), a clip
   that already rolled, and a scene background (silent on every decoder, never primed,
   so it waits for its picture only). A clip already cued in Preview is primed before
-  the Take and cuts on the next render tick; since Task 7 round 2 the press does not arm
-  it at all (a source whose transport already holds a picture, `firstPictureReady`, and
-  its first audio is left out of the hold; a bed needs a transport and its first audio),
-  so a Take whose sources are all ready reports no `warming`. **Cap:** `kMaxColdMediaHoldNs` = 750 ms
+  the Take and cuts on the next render tick; since Task 7 rounds 2-3 it is not held at
+  all: after the Take's desired rows are applied (so a relinked clip that Reopens is
+  judged on its new decoder), a source whose transport has a selected picture
+  (`firstPictureReady`; a queued-only poster does not count) and its first audio is left
+  out of the hold, a bed needs a transport and its first audio, and a Take with nothing
+  left re-syncs without the hold in the same command and reports no `warming`.
+  Test: `ProgramPixelContinuity.ARelinkedCuedClipStillHoldsUntilItsNewDecoderIsReady`. **Cap:** `kMaxColdMediaHoldNs` = 750 ms
   (covers the measured 498 ms worst first picture); at the cap the cut lands with
   whatever is ready and logs one line per source not ready:
   `[take-cold-hold] cap source=<id> waiting=<picture|audio|picture+audio>`

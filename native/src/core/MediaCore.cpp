@@ -2454,16 +2454,6 @@ void MediaCore::loadSceneGraph(const rpc::Json& command) {
   // not run its clock while the hold is on), so it never reveals a warming slate.
   takeTransition_.coldMediaSourceIds.clear();
   takeTransition_.coldAudioOnlySourceIds.clear();
-  // Task 7 (round 2): a source already ready at the press (a clip cued in
-  // Preview: picture held AND first audio buffered; a bed: first audio) is not
-  // armed at all. A Take whose sources are all ready arms no hold, reports no
-  // "warming", and cuts on the next render tick, as an uncold Take always did.
-  // A source with no transport yet is never ready: firstPictureReady is false
-  // for it, and a bed must exist before its firstAudioReady means anything.
-  const auto readyAtPress = [this](const std::string& id, bool needsPicture) {
-    return mediaTransports_ && mediaTransports_->hasSource(id) &&
-           (!needsPicture || mediaTransports_->firstPictureReady(id)) && mediaTransports_->firstAudioReady(id);
-  };
   if (!committingLayoutTake_ && isTakeSceneLoad && takeTransition_.outgoingSceneId != "unloaded" &&
       takeTransition_.outgoingSceneId != sceneId_) {
     for (const auto& route : sceneRoutes_) {
@@ -2472,17 +2462,15 @@ void MediaCore::loadSceneGraph(const rpc::Json& command) {
       // An audio bed draws nothing (see buildRenderPlanForScene), so it waits
       // for its first audio only. A bed whose file is missing never waits: a
       // failed audio open is audio-ready (MediaTransports::firstAudioReady).
-      const bool bed = modules::isAudioOnlyMediaAsset(route.mediaAssetKind, route.mediaAssetPath);
-      const auto id = "media:" + route.mediaAssetId;
-      if (readyAtPress(id, !bed)) continue;
-      (bed ? takeTransition_.coldAudioOnlySourceIds : takeTransition_.coldMediaSourceIds).push_back(id);
+      (modules::isAudioOnlyMediaAsset(route.mediaAssetKind, route.mediaAssetPath)
+           ? takeTransition_.coldAudioOnlySourceIds
+           : takeTransition_.coldMediaSourceIds).push_back("media:" + route.mediaAssetId);
     }
     if (sceneBackground_.enabled &&
         !modules::isStillImageMediaAsset(sceneBackground_.mediaAssetKind, sceneBackground_.mediaAssetPath)) {
       // A background is silent on every decoder and never primes, so it is
       // audio-ready at once: it waits for its picture only.
-      const auto id = "background:" + sceneBackground_.mediaAssetId;
-      if (!readyAtPress(id, true)) takeTransition_.coldMediaSourceIds.push_back(id);
+      takeTransition_.coldMediaSourceIds.push_back("background:" + sceneBackground_.mediaAssetId);
     }
   }
   takeTransition_.waitingForColdMedia =
@@ -2494,6 +2482,36 @@ void MediaCore::loadSceneGraph(const rpc::Json& command) {
   takeTransition_.coldMediaStartedNs = takeTransition_.waitingForColdMedia ? steadyNowNs() : 0;
   syncStillMediaDesired();
   syncMediaTransportsDesired();
+  // Task 7 (rounds 2-3): after the hold-semantics sync above has applied the
+  // Take's desired rows (a relinked path or loop change Reopens its entry and
+  // discards the old picture and primed audio), leave out every source that is
+  // ready NOW: a transport with a selected picture (not a bed) and its first
+  // audio. A source with no transport is never ready (a bed must exist before
+  // firstAudioReady means anything). If nothing is left, the Take holds
+  // nothing: re-sync without the hold so the warm sources go Live in this same
+  // command, report no "warming", and cut on the next render tick.
+  if (takeTransition_.waitingForColdMedia) {
+    const auto readyNow = [this](const std::string& id, bool needsPicture) {
+      return mediaTransports_ && mediaTransports_->hasSource(id) &&
+             (!needsPicture || mediaTransports_->firstPictureReady(id)) && mediaTransports_->firstAudioReady(id);
+    };
+    const auto dropReady = [&](std::vector<std::string>& ids, bool needsPicture) {
+      ids.erase(std::remove_if(ids.begin(), ids.end(),
+                               [&](const std::string& id) { return readyNow(id, needsPicture); }),
+                ids.end());
+    };
+    dropReady(takeTransition_.coldMediaSourceIds, true);
+    dropReady(takeTransition_.coldAudioOnlySourceIds, false);
+    takeTransition_.waitingSourceIds = takeTransition_.coldMediaSourceIds;
+    takeTransition_.waitingSourceIds.insert(takeTransition_.waitingSourceIds.end(),
+        takeTransition_.coldAudioOnlySourceIds.begin(), takeTransition_.coldAudioOnlySourceIds.end());
+    if (takeTransition_.waitingSourceIds.empty()) {
+      takeTransition_.waitingForColdMedia = false;
+      takeTransition_.coldMediaStartedNs = 0;
+      syncStillMediaDesired();
+      syncMediaTransportsDesired();
+    }
+  }
   // Nothing cold: the Take's riders go now, before the cut sees them. Held:
   // they wait for the release (render tick), with the scene-tie cut.
   promoteTakeRidersIfDue();

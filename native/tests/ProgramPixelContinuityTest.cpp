@@ -601,6 +601,57 @@ TEST(ProgramPixelContinuity, AWarmClipWithAColdBackgroundArmsOnlyTheBackground) 
   EXPECT_EQ(cold, std::vector<std::string>{"background:bg"}) << "the warm clip was armed";
 }
 
+// Task 7 (round 3): readiness is judged AFTER the Take's desired rows are applied. The clip was cued
+// and primed at one path, then relinked: the Take's row carries a new path, so its transport Reopens
+// (a new decoder, the old picture and primed audio discarded). Judged at the press, the old entry
+// looked ready and the cut landed on the warming slate with its audio head lost. It must hold.
+TEST(ProgramPixelContinuity, ARelinkedCuedClipStillHoldsUntilItsNewDecoderIsReady) {
+  auto rig = coldCutRig(/*audioPending=*/false);
+  auto& core = *rig->core;
+  (void)core.applyCommand(sceneWithClipRoute("cue", "set-preview-scene"));
+  auto* transports = core.mediaTransportsForTest();
+  ASSERT_NE(transports, nullptr);
+  ASSERT_TRUE(corevideo::testing::renderUntil(core, [transports](MediaCore& c) {
+    return corevideo::testing::busSourceProducing(c, "media:clip") && transports->firstAudioReady("media:clip") &&
+           transports->firstPictureReady("media:clip");
+  })) << "the cued clip never primed";
+  rig->gate->audioPending = true;  // the relinked file's sound is not ready yet
+  auto relinked = sceneWithClipRoute("incoming", "load-scene-graph").asObject();
+  auto routes = relinked["routes"].asArray();
+  auto route = routes.front().asObject();
+  route["mediaAssetPath"] = "C:\\media\\clip-relinked.mp4";
+  routes.front() = corevideo::rpc::Json{route};
+  relinked["routes"] = corevideo::rpc::Json{routes};
+  const auto reply = core.applyCommands(corevideo::rpc::Json::Array{
+      corevideo::rpc::Json::Object{
+          {"type", "begin-take-transition"}, {"operationId", "relinked"},
+          {"revision", 1}, {"mode", "cut"}, {"durationMs", 0}},
+      corevideo::rpc::Json{relinked}, sceneWithNoBackground("outgoing", "set-preview-scene")});
+  const auto* take = reply.get("takeTransition");
+  ASSERT_NE(take, nullptr);
+  EXPECT_EQ(take->getString("status"), "warming") << "a relinked clip was judged ready by its old decoder";
+  std::vector<std::string> cold;
+  for (const auto& id : take->get("coldSourceIds")->asArray()) cold.push_back(id.asString());
+  EXPECT_EQ(cold, std::vector<std::string>{"media:clip"});
+  for (int i = 0; i < 10; ++i) {
+    core.renderDisplayTick();
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    EXPECT_EQ(core.lastProgramFrameForTest().renderPlanId, rig->beforeId)
+        << "held tick " << i << ": the relinked clip cut before its sound was ready (warming slate / lost head)";
+  }
+  rig->gate->audioPending = false;
+  const auto start = std::chrono::steady_clock::now();
+  bool cut = false;
+  while (std::chrono::steady_clock::now() - start < std::chrono::milliseconds(700)) {
+    core.renderDisplayTick();
+    if (core.lastProgramFrameForTest().renderPlanId != rig->beforeId) { cut = true; break; }
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  }
+  ASSERT_TRUE(cut) << "the hold never released";
+  EXPECT_TRUE(core.coldHoldCapLinesForTest().empty()) << "released by the cap, not by readiness";
+  EXPECT_NEAR(meanLuma(core.lastProgramFrameForTest()), 16.0, 2.0) << "the cut showed no clip picture";
+}
+
 TEST(ProgramPixelContinuity, SecondTakeDuringAnAudioWarmupStartsFromTheSceneStillOnAir) {
   auto rig = coldCutRig(/*audioPending=*/true);
   auto& core = *rig->core;

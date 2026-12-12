@@ -1340,7 +1340,10 @@ TEST(MediaTransports, FirstPictureReadyOnlyOnceTheSourceHoldsAPicture) {
   auto desired = testDesired(false, true);
   desired.assetId = "blocked";  // the decoder blocks in its first poll until the gate opens
   desired.path = "/fixture/x.mp4";
-  ASSERT_EQ(t.apply({desired}, 0).size(), 1u);
+  auto ch = t.apply({desired}, 0);
+  ASSERT_EQ(ch.size(), 1u);
+  if (ch.empty()) return;
+  auto e = ch.front().entry;
   for (int i = 0; i < 400 && gate->blocked.load() == 0; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(5));
   ASSERT_GT(gate->blocked.load(), 0) << "fixture: the decoder never polled";
   EXPECT_FALSE(t.firstPictureReady("media:test")) << "ready before the decoder produced a picture";
@@ -1352,10 +1355,32 @@ TEST(MediaTransports, FirstPictureReadyOnlyOnceTheSourceHoldsAPicture) {
   gate->changed.notify_all();
   bool ready = false;
   for (int i = 0; i < 400 && !ready; ++i) {
+    (void)MediaTransports::selectVideo(*e, steadyNowMs() * 10000);  // a bus showing it, as a render tick does
     ready = t.firstPictureReady("media:test");
     if (!ready) std::this_thread::sleep_for(std::chrono::milliseconds(5));
   }
   EXPECT_TRUE(ready) << "never ready after the decoder produced a picture";
+}
+
+// Round 3: a poster only PREPARED (queued) does not count. The Cued->Live resume drops the queue and keeps
+// only the selected picture, so a queued-only poster would leave the cut with no picture. It counts once a
+// bus has selected it (the render tick's selectVideo).
+TEST(MediaTransports, FirstPictureReadyCountsOnlyASelectedPicture) {
+  auto gate = std::make_shared<DecodeGate>();
+  MediaTransports t([gate] { return std::make_unique<TestDecoder>(gate); });
+  auto ch = t.apply({testDesired(false, true)}, 0);
+  ASSERT_EQ(ch.size(), 1u);
+  if (ch.empty()) return;
+  auto e = ch.front().entry;
+  bool queued = false;
+  for (int i = 0; i < 400 && !queued; ++i) {
+    for (const auto& row : t.snapshot()) if (row.sourceId == "media:test" && row.videoQueued > 0) queued = true;
+    if (!queued) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  ASSERT_TRUE(queued) << "fixture: the decoder never prepared a poster";
+  EXPECT_FALSE(t.firstPictureReady("media:test")) << "a poster only in the queue counted as ready";
+  ASSERT_TRUE(MediaTransports::selectVideo(*e, steadyNowMs() * 10000).has_value());
+  EXPECT_TRUE(t.firstPictureReady("media:test")) << "the selected poster did not count";
 }
 
 // A clip opened live is never primed; it is rolling, so it is not waiting for anything.

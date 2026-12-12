@@ -532,15 +532,17 @@ class MediaTransports final {
     return found->second->audioReady;
   }
 
-  // Lossless cold cut Task 7: true when the source's video presentation already holds a picture with
-  // content (on air or prepared), so a Take to it needs no hold for its picture. False for an unknown id:
-  // a source with no transport has no picture yet. Same lock order as firstAudioReady (mutex_, then entry).
+  // Lossless cold cut Task 7: true when the source's video presentation has a SELECTED picture with
+  // content (the one a bus shows: on air, or the cued poster a render tick took), so a Take to it needs no
+  // hold for its picture. A picture only prepared in the queue does not count: the Cued->Live resume drops
+  // the queue (dropQueued keeps only the selected picture). False for an unknown id. Same lock order as
+  // firstAudioReady (mutex_, then entry).
   bool firstPictureReady(const std::string& sourceId) const {
     std::lock_guard<std::mutex> lock(mutex_);
     const auto found = entries_.find(sourceId);
     if (found == entries_.end()) return false;
     std::lock_guard<std::mutex> entryLock(found->second->mutex);
-    return found->second->video.hasFrame();
+    return found->second->video.current().hasContent();
   }
 
   // True when a transport entry exists for the source (any state). A Take uses it so a bed with no
