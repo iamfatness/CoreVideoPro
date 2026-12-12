@@ -27,7 +27,8 @@ Found while building the owner's lossless cold cut (plan `docs/superpowers/plans
 | [#1413](https://github.com/iamfatness/CoreVideoPro/issues/1413) | A stale held frame from an earlier decoder can count as picture-ready on a re-Take. Take A, away, A again: the first frame is the clip's frame 0. |
 | [#1414](https://github.com/iamfatness/CoreVideoPro/issues/1414) | Duplicate media ids with divergent paths: refuse loudly instead of last-write-wins. |
 | [#1415](https://github.com/iamfatness/CoreVideoPro/issues/1415) | "Taking…" and the Program tally can lag the real cut by up to ~250 ms; publish a snapshot when the hold releases. |
-| [#1416](https://github.com/iamfatness/CoreVideoPro/issues/1416) | Lossless cold cut test-coverage follow-ups (cap branches, dip, missing-file bed, re-Take, rail tally). |
+| [#1416](https://github.com/iamfatness/CoreVideoPro/issues/1416) | Lossless cold cut test-coverage follow-ups (cap branches, dip, missing-file bed, re-Take, rail tally) and Finding A: frame 0 held one extra output frame on a cold cut. |
+| [#1417](https://github.com/iamfatness/CoreVideoPro/issues/1417) | A cold Shot Layout Take waits but shows no "Taking…" (only the layout receipt warms). |
 
 ## Graphics 1.3.0 final QA intake
 
