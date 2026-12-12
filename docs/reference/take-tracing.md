@@ -55,6 +55,25 @@ measurement rather than from the product.
   record completes on the release tick, and a fade, dip or wipe starts there
   (`elapsedMs` 0 on the first released frame), so its duration runs from the release.
   Contract: `docs/reference/volt-native-instances.md`, "Scene ties".
+- **EVERYTHING THAT REPORTS PROGRAM FOLLOWS THE REAL CUT** (lossless cold cut Task 6).
+  During a cold-media hold Program renders the outgoing plan, so every consumer that
+  answers "what is on Program" reads `MediaCore::onAirRoutes()` / `onAirSceneId()`
+  (the outgoing routes and id while `takeTransition_.waitingForColdMedia`, else the
+  loaded scene): the multiview source tally (`programKeys`), the speaker floor's
+  capture-person links, and the snapshot's top-level **`onAirSceneId`**. The top-level
+  **`sceneId` keeps meaning the LOADED scene** (the shell's sync and
+  `NativeControlEvidence` compare it to what they sent), so during a hold `sceneId` is
+  the new scene and `onAirSceneId` the old one; they agree again at the release.
+  `mediaSources[]` already followed the cut: the held clip's transport row is
+  `onProgram: false` until the release re-syncs the transports. **Take riders** (the
+  cued graphics a Take promotes, `promoteCuedForTake`) go at the cut that puts the
+  Take's scene on air: the scene load promotes them when nothing is cold (same command
+  batch, no added delay), the hold's release otherwise (`promoteRidersAtCut`, cleared by
+  `promoteTakeRidersIfDue` just before the scene-tie cut). A second Take during a hold
+  keeps the flag, so riders promote once, at the cut that actually happens. A guarded
+  layout Take commits its own riders and never holds. **Fade To Black is not a rider**:
+  `programBlackout_` is appended after `applyTakeTransition`, so pressed during a hold
+  it covers the held frames.
 - **SUBSCRIPTION CHURN IS MEASURED PER SOURCE.** `ZoomEngineRuntime` keeps a
   ledger keyed by sourceUuid — a `generation` that increments on every real
   (re)subscribe or teardown, a cumulative `churn` count, and the REASON

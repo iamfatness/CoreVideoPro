@@ -291,6 +291,11 @@
       "qualification": "include",
       "control": "include"
     },
+    "onAirSceneId": {
+      "typed": "omit",
+      "qualification": "include",
+      "control": "include"
+    },
     "sources": {
       "typed": "include",
       "qualification": "include",

@@ -1665,10 +1665,20 @@ void MediaCore::beginTakeTransition(const rpc::Json& command) {
   }
   next.pendingSceneLoad = true;
   next.active = next.mode != "cut" && next.durationMs > 0.0;
-  // Cued graphics ride the Take: ready, opted-in cues go to Program now and
-  // leave Preview, so the operator's Preview is the truth of the next Take.
-  if (!committingLayoutTake_) graphicsInstances_.promoteCuedForTake();
+  // Cued graphics ride the Take: ready, opted-in cues go to Program and leave
+  // Preview, so the operator's Preview is the truth of the next Take. They go
+  // at the cut that puts this Take's scene on air (Task 6): the scene load
+  // promotes them when nothing is cold (no added delay), a cold hold's release
+  // otherwise, so a rider never draws over the held outgoing shot. A guarded
+  // layout Take commits its own riders (commitLayoutTake).
+  next.promoteRidersAtCut = !committingLayoutTake_;
   takeTransition_ = std::move(next);
+}
+
+void MediaCore::promoteTakeRidersIfDue() {
+  if (!takeTransition_.promoteRidersAtCut || takeTransition_.waitingForColdMedia) return;
+  takeTransition_.promoteRidersAtCut = false;
+  graphicsInstances_.promoteCuedForTake();
 }
 
 void MediaCore::publishProgramOutputConfiguration() {
@@ -2469,6 +2479,9 @@ void MediaCore::loadSceneGraph(const rpc::Json& command) {
   takeTransition_.coldMediaStartedNs = takeTransition_.waitingForColdMedia ? steadyNowNs() : 0;
   syncStillMediaDesired();
   syncMediaTransportsDesired();
+  // Nothing cold: the Take's riders go now, before the cut sees them. Held:
+  // they wait for the release (render tick), with the scene-tie cut.
+  promoteTakeRidersIfDue();
   syncGraphicsProgramScene();
 }
 
@@ -4329,8 +4342,9 @@ std::vector<modules::MultiviewTileRect> MediaCore::buildMultiviewTiles(const std
   // Program-route identities for source tally. A source tile whose feed matches a
   // program route reads tally "pgm". The core has no preview bus yet, so source
   // tiles never read "pvw" (TODO: refine once a core preview program exists).
+  // What Program shows: the outgoing scene while a cold Take holds (Task 6).
   std::set<std::string> programKeys;
-  for (const auto& route : sceneRoutes_) {
+  for (const auto& route : onAirRoutes()) {
     if (!route.participantId.empty()) programKeys.insert("p:" + route.participantId);
     if (!route.captureDeviceId.empty()) programKeys.insert("c:" + route.captureDeviceId);
     if (!route.mediaAssetId.empty()) programKeys.insert("m:" + route.mediaAssetId);
@@ -5947,9 +5961,15 @@ void MediaCore::renderSyntheticTick(bool videoOnly, int64_t mediaPresentationTim
       takeTransition_.coldAudioOnlySourceIds.clear();
       syncStillMediaDesired();
       syncMediaTransportsDesired();
-      // The hold is over: the incoming scene is now on air (a scene-tie cut).
+      // The hold is over: the incoming scene is now on air. Its Take's riders
+      // join it on this frame (Task 6), then the scene-tie cut.
+      promoteTakeRidersIfDue();
       syncGraphicsProgramScene();
     }
+  } else if (takeTransition_.promoteRidersAtCut) {
+    // A Take whose scene load never came: its riders go on this tick, before
+    // any frame renders, as they did at the press before Task 6.
+    promoteTakeRidersIfDue();
   }
   // Observe the floor on the render tick, after source-bus ingest has proved
   // which Zoom/capture feeds carry actual content. The recommendation path
@@ -6030,7 +6050,8 @@ void MediaCore::renderSyntheticTick(bool videoOnly, int64_t mediaPresentationTim
             }), false});
       }
     };
-    captureLinked(sceneRoutes_);
+    // The scene on air: the outgoing one while a cold Take holds (Task 6).
+    captureLinked(onAirRoutes());
     captureLinked(previewSceneRoutes_);
     // #1037: the epoch the roster above was read under (read before it, L3).
     const auto epoch = engineLive ? renderEngineInputs_.speakerEpoch : zoomStubEpoch_;

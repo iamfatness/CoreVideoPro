@@ -607,6 +607,7 @@ CoreStateCapture::CoreStateCapture(const MediaCore& core)
   renderedSceneAttributionTicks_ = core.renderedSceneAttributionTicks_;
   routeCount_ = core.routeCount_;
   sceneId_ = core.sceneId_;
+  onAirSceneId_ = core.onAirSceneId();
   programBlackout_ = core.programBlackout_;
   shellActiveSpeakerId_ = core.shellActiveSpeakerId_;
   shellScreenShareParticipantId_ = core.shellScreenShareParticipantId_;
@@ -784,7 +785,11 @@ rpc::Json CoreStateCapture::sessionState(const rpc::Json& engineCapture) const {
   if (lastProgramFrame_.programTick > 0)
     programFrameNode.emplace("programTick", static_cast<double>(lastProgramFrame_.programTick));
   rpc::Json::Object state{
+      // sceneId: the LOADED Program scene (the shell's sync and
+      // NativeControlEvidence compare it to what they sent). onAirSceneId: the
+      // scene Program shows, the outgoing one while a cold Take holds (Task 6).
       {"sceneId", sceneId_},
+      {"onAirSceneId", onAirSceneId_},
       {"programBlackout", programBlackout_.enabled()},
       {"programBlackoutOpacity", programBlackout_.opacity()},
       {"commandProtocolFailures", stringArray(commandProtocolFailures_)},

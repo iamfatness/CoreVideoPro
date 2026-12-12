@@ -464,6 +464,13 @@ class MediaCore {
   // readiness). The same text goes to nativeLogf. Nothing outside native/tests/
   // calls it.
   [[nodiscard]] const std::vector<std::string>& coldHoldCapLinesForTest() const { return coldHoldCapLines_; }
+  // Test seams (lossless cold cut, Task 6): the multiview tiles (tally) as the
+  // monitor pass builds them, and the speaker floor's people. Nothing outside
+  // native/tests/ calls them.
+  [[nodiscard]] std::vector<modules::MultiviewTileRect> multiviewTilesForTest() const {
+    return buildMultiviewTiles({});
+  }
+  [[nodiscard]] std::vector<FloorPerson> speakerFloorForTest() const { return speakerFloor_.snapshot(0); }
 
   // Test seam (T1.6): the source ids that own persistent channel DSP state —
   // proves the "media" pre-sum runs ONE strip chain instead of one per clip.
@@ -922,6 +929,12 @@ class MediaCore {
     std::string outgoingCaptionSpeaker;
     bool pendingSceneLoad = false;
     bool outgoingWasHeld = false;
+    // An ordinary Take's cued graphics ride the cut that puts its scene on air
+    // (Task 6). Set at the press, cleared by promoteTakeRidersIfDue: at the
+    // scene load when nothing is cold, else at the hold's release. A second
+    // Take during a hold keeps it set, so the riders promote once, at the
+    // cut that actually happens.
+    bool promoteRidersAtCut = false;
     // A cold clip is cued on its existing transport while the outgoing Program
     // scene stays on air. The cut is released when every cold clip has its first
     // decoded picture AND its first audio window (lossless cold cut, owner ruling
@@ -931,6 +944,22 @@ class MediaCore {
     std::vector<std::string> coldMediaSourceIds;      // picture + audio
     std::vector<std::string> coldAudioOnlySourceIds;  // audio beds: audio only
   };
+  // Lossless cold cut, Task 6: what Program actually shows. While a cold Take
+  // holds (waitingForColdMedia) that is the outgoing scene, whose routes the
+  // held frames render; otherwise the loaded scene. sceneId_/sceneRoutes_ keep
+  // meaning the LOADED scene (the shell compares sceneId to what it sent).
+  // Tally, the snapshot's onAirSceneId and the speaker floor read these.
+  [[nodiscard]] const std::vector<SceneRouteState>& onAirRoutes() const {
+    return takeTransition_.waitingForColdMedia ? takeTransition_.outgoingRoutes : sceneRoutes_;
+  }
+  [[nodiscard]] const std::string& onAirSceneId() const {
+    return takeTransition_.waitingForColdMedia ? takeTransition_.outgoingSceneId : sceneId_;
+  }
+  // Promotes the Take's cued graphics (its riders) when a Take left them
+  // pending and no cold hold is on: at the press for a warm Take, at the
+  // release for a held one (Task 6). Call before syncGraphicsProgramScene so
+  // the cut sees its riders.
+  void promoteTakeRidersIfDue();
 
   struct GuardedLayoutTake {
     std::string operationId, coreEpoch, sceneId;

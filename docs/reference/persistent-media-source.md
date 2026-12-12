@@ -363,6 +363,23 @@ decoder" reasoning is unchanged and still true.**
   `GuardedShotLayoutWaitsForTheColdClipsFirstAudio`,
   `AudioBedDrawsNothing.ABedCutColdHoldsTheOutgoingSceneUntilItsSoundIsReadyAndIsHeardFromItsFirstSample`
   (a real `MediaClipDecoder` over the gated readers in `native/tests/ColdCutClipFixture.h`).
+- **While a cold cut holds, everything that reports Program describes the held shot
+  (lossless cold cut Task 6, 2026-12-12).** The multiview tally, the speaker floor's
+  capture-person links and the snapshot's new top-level `onAirSceneId` read the
+  outgoing scene until the release (`MediaCore::onAirRoutes()` / `onAirSceneId()`);
+  `sceneId` stays the loaded (incoming) scene, as the shell's sync expects. The held
+  clip's `mediaSources[]` row is `onProgram: false` until the release (its transport is
+  desired on Preview, held Cued) and `true` after. Graphics cued to ride the Take
+  (riders) are promoted at the release, not at the press, so they never draw over the
+  held shot and appear in the first released frame; a Take with nothing cold promotes
+  them in the same command batch as before. Fade To Black is not a rider and covers the
+  held frames when pressed during a hold. Details: `docs/reference/take-tracing.md`.
+  Tests: `MediaCoreCommand.ColdTakeKeepsTheMultiviewTallyOnTheSceneStillOnAir`,
+  `ColdTakeReportsOnAirSceneIdAtTheRealCut`,
+  `ColdTakeKeepsTheIncomingClipOffProgramInMediaSourcesUntilTheCut`,
+  `ColdTakeKeepsTheSpeakerFloorOnTheSceneStillOnAir`,
+  `ACuedGraphicsRiderAppearsAtTheRealCutNotOverTheHeldShot`,
+  `ASecondTakeDuringAColdHoldKeepsTheCuedRiderForTheRealCut`.
 - **A cold loop or background waits Cued and starts from its beginning at the cut
   (lossless cold cut Task 4, 2026-12-12).** A loop is live on any bus
   (`wantsLive = onProgram || loop`), so before this a looping clip or a background
