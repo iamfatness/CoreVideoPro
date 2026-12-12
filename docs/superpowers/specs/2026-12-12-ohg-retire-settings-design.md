@@ -371,3 +371,9 @@ The plan opens a follow-up issue: "Mac: ⌘, opens Settings" (`CommandGroup(repl
    - (b) rewrite the adapter in PowerShell and drop Node completely, as a separate follow-up?
 
    **Recommended: (a) now, (b) as a follow-up issue.** The plan is written for (a). If you pick "drop Node now", Task 8 becomes "delete the Node staging and the adapter's Node instructions", and the adapter needs its rewrite first.
+
+## 9. Owner answers and approval (2026-12-12)
+
+The owner approved this design and its plan on 2026-12-12 through the phase review page. Answers to §8:
+
+1. Daktronics scoreboard: **keep shipping Node for the adapter now; rewrite the adapter later as its own issue** (option a, as planned).

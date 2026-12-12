@@ -374,3 +374,13 @@ matcher, and a Settings field. The Worker and the page need no change.
    Recommended: yes. The alternative is a per-show viewer code in the link, which adds one more thing for panelists to get wrong.
 3. **Should people without a PIN in their Zoom name get tally?** For example the host, or a local camera. Recommended:
    only through the existing panelist links the operator already makes on the hands wall; otherwise no.
+
+## 9. Owner answers and approval (2026-12-12)
+
+The owner approved this design and its plan on 2026-12-12 through the phase review page. Answers to §8:
+
+1. **One shared link** (`tally.iamfatness.us/officehours/`); each panelist types their PIN once and it is remembered. Personal links still work.
+2. **Fine** that anyone with the show name and a PIN can see that PIN's colour (no names are ever sent).
+3. People without a PIN get tally **only through the panelist links the operator makes on the hands wall**.
+
+Deploying to Cloudflare (plan Task 9) still waits for the owner's explicit yes at the time it runs.

@@ -362,3 +362,10 @@ regenerated control manifest: its two new ids are listed, and the Mac side does 
 2. **Should a registered guest's location show on their Tile names plate?** That makes a two-line plate where today it is
    one line. Ruling 7 kept Zoom role labels off plates. This would be the registered location, not a role.
    *Recommended: yes, because this is the issue's "location line".*
+
+## 9. Owner answers and approval (2026-12-12)
+
+The owner approved this design and its plan on 2026-12-12 through the phase review page. Answers to §8:
+
+1. No registration match: **yes, show the name only** (the part before the first `|`, no location) on Guest lower thirds, the slate and multiview, as Tile names already do.
+2. **Yes, a registered guest's location shows as a second line on their Tile names plate.**

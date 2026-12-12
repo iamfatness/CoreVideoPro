@@ -201,7 +201,7 @@ entry check (`planCut`'s `entryRefusal`, `GraphicsInstancesSceneTies.cpp:99-105`
 template marks required (`GraphicsInstances.cpp:365`), and the question text is not one. This design closes it
 on the shell side, where the arm happens: a tied Q&A row whose question text is empty is not armed for the next
 cut (its hidden instance is withdrawn), so the cut has nothing to enter. The look still moves, and the row's
-lasting note reads "No question loaded; the question stays off on the next cut." Loading or approving a
+lasting note in the operator's rail (never drawn on Program or Preview) reads "No question loaded; the question stays off on the next cut." Loading or approving a
 question re-arms it (the existing arm-key refresh, `graphics-playout.md` "Armed rows stay current"). This
 applies to every Take mode, not only Smart move.
 
@@ -313,7 +313,7 @@ owner Mac check is a follow-up.
 8. Take riders (cued graphics) and shot-layout rows wait for Settle like tied entries ("the look carries the
    graphic").
 9. Clear phase cap 1200 ms; watchdog Clear cap + T + 250 ms.
-10. Add a Transition time choice (300/500/750/1000 ms) shared by all modes, default 300, kept for the
+10. *(Superseded by §9: Smart move has its own time, default 500.)* Add a Transition time choice (300/500/750/1000 ms) shared by all modes, default 300, kept for the
     session like the mode; the control API gets an optional `durationMs`.
 11. A tied Q&A row with no question is not armed (shell side), with a lasting note; the look still moves.
     This also changes Cut/Fade/Dip/Wipe (today they enter an empty plate).
@@ -328,3 +328,13 @@ owner Mac check is a follow-up.
 2. **Taking the question look with no question approved: should the panel still move up (leaving the bottom
    third empty), or should the Take be refused?** Recommended: move anyway and say "No question loaded; the
    question stayed off" (the look is the operator's choice).
+
+## 9. Owner answers and approval (2026-12-12)
+
+The owner approved this design and its plan on 2026-12-12 through the phase review page. Answers to §8:
+
+1. Time: **Smart move gets its own time setting**, separate from the other transitions. This replaces call 10 and the shared Transition time:
+   - Choices 300, 500, 750, 1000 ms. **Default 500 ms** (controller's call, from the §8 recommendation to try 500; the recorded A/B confirms or adjusts it). Kept for the session like the mode.
+   - Cut, Fade, Dip and Wipe keep today's fixed 300 ms; the picker shows the time choice only when Smart move is selected.
+   - Control: `transport.transition.set` keeps its optional `durationMs`, which sets the Smart move time and is accepted only with mode `smart-move` (with any other mode it is refused: "Transition time applies to Smart move only.").
+2. Question look with no question: **move the tiles anyway.** Owner: "don't show no questions loaded on program." The "No question loaded" text is the row's note in the operator's rail and the status line only; **nothing is drawn on Program or Preview** for it, and no placeholder plate enters.

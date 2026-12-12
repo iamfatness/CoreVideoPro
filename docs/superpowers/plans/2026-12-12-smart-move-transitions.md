@@ -4,7 +4,7 @@
 
 **Goal:** A fifth Take transition, Smart move, that glides people present in both looks to their new boxes, slides people in or out through the nearest frame edge, crossfades everything else, and holds the new look's graphics entrances until the move settles.
 
-**Architecture:** A pure, header-only planner (`compositor/SmartMove.h`, standard library + `modules/Interfaces.h`, shared with the Mac core) matches outgoing and incoming render-plan layers by identity through a rules table (Tiles first) and composes one frame at a given elapsed time on a normalised critically damped curve. `MediaCore::applyTakeTransition` calls it for `mode == "smart-move"` after a Clear phase that waits for exiting tied graphics; `GraphicsInstances` gains an entrance gate that holds tied entries, Take riders and layout rows until Settle. The shell adds the mode and a shared Transition time to the picker, the control API and the Mac footer.
+**Architecture:** A pure, header-only planner (`compositor/SmartMove.h`, standard library + `modules/Interfaces.h`, shared with the Mac core) matches outgoing and incoming render-plan layers by identity through a rules table (Tiles first) and composes one frame at a given elapsed time on a normalised critically damped curve. `MediaCore::applyTakeTransition` calls it for `mode == "smart-move"` after a Clear phase that waits for exiting tied graphics; `GraphicsInstances` gains an entrance gate that holds tied entries, Take riders and layout rows until Settle. The shell adds the mode and a Smart-move-only time (default 500 ms) to the picker, the control API and the Mac footer.
 
 **Tech Stack:** C++20 media core (`native/`), vendored gtest (`ASSERT_*` does not abort; no `GTEST_SKIP`), D3D11 / Metal compositors, WinUI 3 / .NET 9 shell, xUnit, SwiftUI Mac shell, Node contract check.
 
@@ -13,7 +13,8 @@
 ## Global Constraints
 
 - Wire mode string `smart-move`; operator label `Smart move`. Picker order: Cut, Fade, Dip, Wipe, Smart move.
-- Transition times: 300, 500, 750, 1000 ms; default 300; shared by every non-cut mode; kept for the session (not saved), like the mode.
+- Smart move time (owner, 2026-12-12: its own setting): 300, 500, 750, 1000 ms; **default 500**; applies to Smart move only; Cut/Fade/Dip/Wipe keep the fixed 300 ms; kept for the session (not saved), like the mode. `durationMs` on `transport.transition.set` is accepted only with `smart-move` ("Transition time applies to Smart move only.").
+- The "No question loaded" note is operator-only (rail note and status line); nothing is ever drawn on Program or Preview for it (owner: "don't show no questions loaded on program").
 - Curve: `w = 6.6384 / T`; `s(t) = (1 - (1 + w t) e^(-w t)) / (1 - (1 + w T) e^(-w T))`, clamped to [0, 1]; `s(0) = 0`, `s(T) = 1` exactly.
 - Clear phase cap `kSmartMoveMaxClearMs = 1200`; gate watchdog = clear cap + T + 250 ms; log tag `[take-smart-move]`.
 - Order offsets and namespaces as today: `take-out:` (+0), `take-in:` (+100000). Moved and slid-in layers carry `take-in:<incoming layerId>`.
@@ -197,14 +198,14 @@
 ### Task 7: Windows shell: Smart move and Transition time in the picker and the control API
 
 **Files:**
-- Modify: `native-shell/CoreVideoPro.WinUI/ViewModels/StudioViewModel.cs` (`NormalizeTakeTransitionMode` ~4091, `TakeTransitionLabel` ~4297, `SetTakeTransition` ~4507, take wire ~9101, new `TakeTransitionDurationMs` beside `_takeTransitionMode` ~829)
+- Modify: `native-shell/CoreVideoPro.WinUI/ViewModels/StudioViewModel.cs` (`NormalizeTakeTransitionMode` ~4091, `TakeTransitionLabel` ~4297, `SetTakeTransition` ~4507, take wire ~9101, new `SmartMoveDurationMs` beside `_takeTransitionMode` ~829)
 - Modify: `native-shell/CoreVideoPro.WinUI/Views/StudioWorkspace.xaml` (~1088-1101), `Views/StudioWorkspace.TransportHotkeys.cs:13`
 - Modify: `native-shell/CoreVideoPro.WinUI/Services/StudioControlSurface.cs` (~309)
 - Modify: `contracts/control.manifest.json` (~148-161)
 - Test: `native-shell/CoreVideoPro.WinUI.Tests/` (new `TakeTransitionChoiceTests.cs`), `native-shell/CoreVideoPro.MediaCore.Tests/MediaCoreCommandBuilderTests.cs`
 
 **Interfaces:**
-- Produces: `public int TakeTransitionDurationMs` (observable, default 300); `public static IReadOnlyList<int> TakeTransitionTimes = [300, 500, 750, 1000];` `[RelayCommand] void SetTakeTransitionTime(int? ms)` (unknown values ignored with status "Transition time must be 300, 500, 750 or 1000 ms."); `TransitionDuration(mode, ms)` → `"Instant"` for cut else `"· {ms} ms"`; control `transport.transition.set` args `[mode, durationMs?]`.
+- Produces: `public int SmartMoveDurationMs` (observable, default 500; used only when the mode is smart-move, other modes send 300); `public static IReadOnlyList<int> SmartMoveTimes = [300, 500, 750, 1000];` `[RelayCommand] void SetTakeTransitionTime(int? ms)` (unknown values ignored with status "Transition time must be 300, 500, 750 or 1000 ms."); `TransitionDuration(mode, ms)` → `"Instant"` for cut else `"· {ms} ms"`; control `transport.transition.set` args `[mode, durationMs?]`.
 
 - [ ] **Step 1: Write the failing tests:**
   - `TakeTransitionChoiceTests.SmartMoveIsKeptAndLabelled`: `SetTakeTransition("smart-move")` → mode `smart-move`, label `Smart move`, status `Take transition set to Smart move`; `"SMART-MOVE "` normalises the same.
@@ -213,7 +214,7 @@
   - `TakeTransitionChoiceTests.TheControlActionSetsModeAndTime`: `transport.transition.set ["smart-move", 750]` → both set, `Success`; `["fade"]` leaves the time unchanged.
   - `MediaCoreCommandBuilderTests.SmartMoveRidesTheTakeCommand` (mirror the existing wipe case at ~83).
 - [ ] **Step 2: Run** `dotnet test ...WinUI.Tests... --filter TakeTransitionChoiceTests` and `dotnet test ...MediaCore.Tests... --filter SmartMoveRidesTheTakeCommand` — FAIL.
-- [ ] **Step 3: Implement** the view-model members, the flyout (a `MenuFlyoutItem` "Smart move" after Wipe, a `MenuFlyoutSeparator`, a "Time" `MenuFlyoutSubItem` or four `ToggleMenuFlyoutItem`s bound to the current time; automation names "Smart move", "Transition time 500 ms"), the button text, the control case, and the manifest: description `"Set the Take transition (cut/fade/dip/wipe/smart-move) and, optionally, its time."`, param `mode` description `"cut | fade | dip | wipe | smart-move"`, new param `{ "Name": "durationMs", "Type": "int", "Required": false, "Description": "300 | 500 | 750 | 1000" }`. Read `docs/reference/winui-crash-class-0xc000027b.md` before the XAML edit.
+- [ ] **Step 3: Implement** the view-model members, the flyout (a `MenuFlyoutItem` "Smart move" after Wipe, a `MenuFlyoutSeparator`, a "Time" `MenuFlyoutSubItem` or four `ToggleMenuFlyoutItem`s bound to the Smart move time, shown only while Smart move is the mode; automation names "Smart move", "Transition time 500 ms"), the button text, the control case, and the manifest: description `"Set the Take transition (cut/fade/dip/wipe/smart-move) and, optionally, its time."`, param `mode` description `"cut | fade | dip | wipe | smart-move"`, new param `{ "Name": "durationMs", "Type": "int", "Required": false, "Description": "Smart move only: 300 | 500 | 750 | 1000" }`. Read `docs/reference/winui-crash-class-0xc000027b.md` before the XAML edit.
 - [ ] **Step 4: Run** the Step 2 commands plus `npm run contract:check` — pass. If the WinUI layout probe for the Studio footer exists (`docs/reference/studio-layout-fit.md`), run its footer fit check: the wider label "Smart move · 1000 ms" fits the 128 px button or the button widens without clipping the footer.
 - [ ] **Step 5: Update docs:** `docs/reference/take-tracing.md` (operator picker and control param), `CLAUDE.md` reference-table row for take-tracing: "Take, Take transitions (incl. Smart move), Program/Preview routing, ...".
 - [ ] **Step 6: Commit** `shell: Smart move and Transition time in the Take picker and control API`.
