@@ -33,6 +33,12 @@ video-presentation or output-performance acceptance. `ftb-refusal-bar` (graphics
 `SetProgramBlackoutAsync` is refused "media core is offline"; the
 `ProgramBlackoutRefusalBar` error bar must open with that text inside Studio, is
 captured as `studio-ftb-refused.png`, and closing it dismisses the refusal.
+`take-button-taking-label-fits` (lossless cold cut): with `ColdTake.IsTakeWarming`
+set for the check only, the fixed 84 px Take button must show "Taking…" whole
+(natural width within its 58 px content box, the label not squeezed); captured as
+`studio-footer-take-warming.png` and `studio-take-button-warming.png`. First run
+2026-12-12: needs 50.0 px, gets 49.2 px (a standalone measure differs from the
+presenter's text by under 1 px), not clipped.
 
 `scripts/test-studio-layout.ps1` runs the Studio and Graphics probes against the
 prepared build, rejects old/missing/failed reports, and is part of the Windows

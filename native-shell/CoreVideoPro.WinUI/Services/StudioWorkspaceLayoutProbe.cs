@@ -98,6 +98,7 @@ internal static partial class StudioWorkspaceLayoutProbe
                 await ReviewImageWriter.SaveAsync(page, Path.Combine(directory, $"studio-{width}x{height}.png"));
                 checks.Add($"Full Studio: {controls.Length} footer actions contained, outputs/transport disjoint, FTB and status labels bounded at {width}x{height}; raster scale {page.XamlRoot.RasterizationScale}; native video pixels excluded");
             }
+            await CheckTakingLabelFitsAsync(page, studio, failures, checks, directory);
             studio.EditTiles(tilesSceneId);
             await Task.Delay(150); page.UpdateLayout();
             var tilesPage = Descendants(page).OfType<SourcesPage>().Single();
@@ -2067,6 +2068,51 @@ internal static partial class StudioWorkspaceLayoutProbe
     private static IEnumerable<DependencyObject> AncestorsOf(DependencyObject child)
     {
         for (var parent = Microsoft.UI.Xaml.Media.VisualTreeHelper.GetParent(child); parent is not null; parent = Microsoft.UI.Xaml.Media.VisualTreeHelper.GetParent(parent)) yield return parent;
+    }
+
+    // take-button-taking-label-fits (lossless cold cut): while a cold Take warms, the fixed
+    // 84 px Take button reads "Taking…". Its text must render whole inside the button, never
+    // clipped. The warming state is set only for this check and cleared before returning.
+    private static async Task CheckTakingLabelFitsAsync(StudioWorkspace page, StudioViewModel studio, List<string> failures, List<string> checks, string directory)
+    {
+        const string check = "take-button-taking-label-fits";
+        var footer = (FrameworkElement)page.FindName("FooterTransport");
+        try
+        {
+            studio.ColdTake.IsTakeWarming = true;
+            await Task.Delay(30); page.UpdateLayout();
+            var take = Descendants(footer).OfType<Microsoft.UI.Xaml.Controls.Button>()
+                .FirstOrDefault(button => Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(button) == "Take");
+            var label = take is null ? null : Descendants(take).OfType<Microsoft.UI.Xaml.Controls.TextBlock>()
+                .FirstOrDefault(text => text.Text == ViewModels.Transport.ColdTakeIndicator.TakingLabel);
+            if (take is null || label is null)
+            {
+                failures.Add($"{check}: no Take button showing '{ViewModels.Transport.ColdTakeIndicator.TakingLabel}' while warming");
+                return;
+            }
+            var natural = new Microsoft.UI.Xaml.Controls.TextBlock
+            {
+                Text = label.Text, FontSize = label.FontSize, FontWeight = label.FontWeight,
+                FontFamily = label.FontFamily, FontStretch = label.FontStretch, CharacterSpacing = label.CharacterSpacing,
+            };
+            natural.Measure(new Windows.Foundation.Size(double.PositiveInfinity, double.PositiveInfinity));
+            // A standalone TextBlock measures within 1 px of the presenter's own text (49.2 vs 50.0
+            // observed 2026-12-12); a clipped label would be held to the content box instead.
+            var needed = natural.DesiredSize.Width;
+            var contentBox = take.ActualWidth - take.Padding.Left - take.Padding.Right - take.BorderThickness.Left - take.BorderThickness.Right;
+            var origin = label.TransformToVisual(take).TransformPoint(new(0, 0));
+            var inside = origin.X >= -0.5 && origin.X + label.ActualWidth <= take.ActualWidth + 0.5;
+            await ReviewImageWriter.SaveAsync(footer, Path.Combine(directory, "studio-footer-take-warming.png"));
+            await ReviewImageWriter.SaveAsync(take, Path.Combine(directory, "studio-take-button-warming.png"));
+            if (Math.Abs(take.ActualWidth - 84) > 0.5 || needed > contentBox + 0.5 || label.ActualWidth > contentBox + 0.5 || label.ActualWidth + 1.0 < needed || !inside)
+                failures.Add($"{check}: '{label.Text}' needs {needed:F1} px; the button is {take.ActualWidth:F1} px with a {contentBox:F1} px content box and the label got {label.ActualWidth:F1} px at x={origin.X:F1}");
+            checks.Add($"{check}: '{label.Text}' needs {needed:F1} px and gets {label.ActualWidth:F1} px inside the {take.ActualWidth:F0} px Take button ({contentBox:F1} px content box)");
+        }
+        finally
+        {
+            studio.ColdTake.IsTakeWarming = false;
+            await Task.Delay(30); page.UpdateLayout();
+        }
     }
 
     private static bool Visible(FrameworkElement e)
