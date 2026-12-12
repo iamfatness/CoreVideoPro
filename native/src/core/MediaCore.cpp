@@ -2328,8 +2328,8 @@ void MediaCore::loadSceneGraph(const rpc::Json& command) {
   // scene id that actually changed IS the operator's Take on this wire.
   {
     const auto incomingSceneId = command.getString("sceneId", "unloaded");
-    const auto& onAirSceneId = takeTransition_.outgoingWasHeld ? takeTransition_.outgoingSceneId : sceneId_;
-    if (!incomingSceneId.empty() && incomingSceneId != "unloaded" && incomingSceneId != onAirSceneId) {
+    const auto& currentOnAirId = takeTransition_.outgoingWasHeld ? takeTransition_.outgoingSceneId : sceneId_;
+    if (!incomingSceneId.empty() && incomingSceneId != "unloaded" && incomingSceneId != currentOnAirId) {
       armTakeRecord(incomingSceneId);
     }
   }
@@ -6014,7 +6014,10 @@ void MediaCore::renderSyntheticTick(bool videoOnly, int64_t mediaPresentationTim
     }
   } else if (takeTransition_.promoteRidersAtCut) {
     // A Take whose scene load never came: its riders go on this tick, before
-    // any frame renders, as they did at the press before Task 6.
+    // any frame renders, as they did at the press before Task 6. The shell
+    // batches begin-take-transition with load-scene-graph in one sync
+    // (MediaCoreCommandBuilder.BuildSyncCommands), so this fallback only
+    // covers a scene load that never comes.
     promoteTakeRidersIfDue();
   }
   // Observe the floor on the render tick, after source-bus ingest has proved

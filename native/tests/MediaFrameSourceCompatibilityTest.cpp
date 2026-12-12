@@ -303,6 +303,7 @@ TEST(MediaFrameSourceCompatibility, MediaFoundationPrimedWhileCuedIsHeardFromIts
   auto source = corevideo::modules::createMediaFoundationMediaDecoderFactory()();
   auto* prefetch = dynamic_cast<corevideo::modules::IMediaVideoPrefetch*>(source.get());
   ASSERT_TRUE(prefetch != nullptr);
+  EXPECT_FALSE(prefetch->mediaAudioReady()) << "a decoder with no clip open reported audio ready";
   // Cued: the owner syncs the paused clock, then primes on every pass.
   request.playing = false;
   prefetch->syncMediaClock(request, steadyMs());

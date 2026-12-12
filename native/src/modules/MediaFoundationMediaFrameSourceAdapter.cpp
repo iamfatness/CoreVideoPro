@@ -671,8 +671,10 @@ class MediaFoundationMediaFrameSource final : public IMediaDecoder, public IMedi
 
   // Lossless cold cut: the first window is buffered from the clip start, or
   // there is no audio to wait for (no track and ended both set audioEnded; an
-  // open that failed while cued sets audioOpenFailed).
+  // open that failed while cued sets audioOpenFailed). Nothing open yet is not
+  // ready; more than one clip on this adapter cannot say, so it reads ready.
   bool mediaAudioReady() const override {
+    if (states_.empty()) return false;
     if (states_.size() != 1) return true;
     const auto& state = states_.begin()->second;
     return state.audioEnded || state.audioOpenFailed || state.audioWindows.bufferedThrough() >= 960;

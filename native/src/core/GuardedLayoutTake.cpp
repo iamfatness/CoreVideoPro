@@ -109,7 +109,11 @@ bool MediaCore::handleGuardedLayoutBatch(const rpc::Json::Array& commands) {
   }
   if (const auto reason = validateGuardedLayout(take); !reason.empty()) return refuse(reason);
   take.commands = commands;
-  if (!take.keepProgramScene && sceneId_ != sceneId && transition->getString("mode", "cut") == "cut") {
+  // Every Take mode warms (lossless cold cut, 2026-12-11): the warmup runs
+  // before the commit, so a fade, dip or wipe starts at the commit with the
+  // clip's first picture and audio ready (committingLayoutTake_ skips the
+  // ordinary hold in loadSceneGraph).
+  if (!take.keepProgramScene && sceneId_ != sceneId) {
     if (const auto* routes = incoming->get("routes"); routes && routes->isArray())
       for (const auto& route : routes->asArray())
         addColdAsset(route, "media:", take.coldSources, &take.coldAudioOnlySources);

@@ -10126,6 +10126,133 @@ TEST(MediaCoreCommand, AWipeToANeverCuedClipNeverShowsTheWarmingSlate) {
   EXPECT_TRUE(core.coldHoldCapLinesForTest().empty()) << "released by the cap, not by readiness";
 }
 
+// The same hold for a guarded Shot Layout Take with a fade (the shell's default
+// Take is a 300 ms fade): the receipt stays `warming` while the never-played
+// clip's first picture and first audio are pending, turns `ready` once both
+// are, and the replayed batch commits. The fade never shows the warming slate
+// and the clip is heard from media millisecond 0.
+TEST(MediaCoreCommand, GuardedShotLayoutFadeWaitsForTheColdClip) {
+  using Json = corevideo::rpc::Json;
+  using namespace corevideo::modules;
+  // The stub compositor's pixels, plus a ready fact for every graphics layer
+  // it is asked to prepare (the Shot Layout's cue must be prepared to commit).
+  class PreparingCompositor final : public ICompositor {
+   public:
+    explicit PreparingCompositor(std::unique_ptr<ICompositor> inner) : inner_(std::move(inner)) {}
+    std::string rendererName() const override { return inner_->rendererName(); }
+    bool supportsGraphicsInstances() const override { return true; }
+    ProgramFrame render(const CompositorRenderPlan& plan, const std::vector<VideoFrame>& frames) override {
+      auto frame = inner_->render(plan, frames);
+      for (const auto& layer : plan.graphicsPreparations) {
+        auto resource = std::make_shared<corevideo::graphics::GraphicsPreparedResource>();
+        resource->native = std::make_shared<int>(1);
+        frame.graphicsFacts.push_back({layer.graphicsInstanceId, layer.graphicsRevision, "ready", "", resource});
+      }
+      return frame;
+    }
+    ProgramFrameSharedTexture renderPreview(const CompositorRenderPlan& plan,
+                                            const std::vector<VideoFrame>& frames) override {
+      return inner_->renderPreview(plan, frames);
+    }
+   private:
+    std::unique_ptr<ICompositor> inner_;
+  };
+
+  auto gate = std::make_shared<corevideo::testing::ColdClipGate>();
+  gate->videoPending = true;
+  gate->audioPending = true;
+  auto modules = createStubModules();
+  modules.compositor = std::make_unique<PreparingCompositor>(std::move(modules.compositor));
+  modules.mediaDecoderFactory = corevideo::testing::coldClipDecoderFactory(gate);
+  modules.captureDevice = std::make_unique<Task5NoCaptureDevice>();
+  corevideo::core::MediaCore core(std::move(modules));
+  core.useZoomSourcesForTest({});
+  core.enableAudioOutputWorker();
+  corevideo::testing::ColdCutAudioPacer pacer(core, "media:clip");
+  const uint32_t slate = corevideo::compositor::kWarmingSlateRgba;
+  int slateFrames = 0, fadeFrames = 0, frames = 0;
+  const auto tick = [&] {
+    pacer.pump();
+    core.renderDisplayTick();
+    const auto& frame = core.lastProgramFrameForTest();
+    const auto& bgra = frame.preview.bgra;
+    ++frames;
+    if (frame.renderPlanId.rfind("take:layout-fade:", 0) == 0) ++fadeFrames;
+    for (size_t o = 0; o + 3 < bgra.size(); o += 4) {
+      if (bgra[o] == (slate & 0xff) && bgra[o + 1] == ((slate >> 8) & 0xff) && bgra[o + 2] == ((slate >> 16) & 0xff)) {
+        ++slateFrames;
+        EXPECT_TRUE(false) << "frame " << frames << " (" << frame.renderPlanId << ") shows the warming slate at byte " << o;
+        break;
+      }
+    }
+    // About one output frame per tick: the layout warmup counts ticks at the
+    // nominal frame interval toward its 750 ms fallback.
+    std::this_thread::sleep_for(std::chrono::milliseconds(16));
+  };
+  const auto initial = core.applyCommands(Json::Array{
+      slice3bEmptyScene("outgoing", "load-scene-graph"), slice3bClipScene("incoming", "set-preview-scene")});
+  const auto epoch = initial.get("graphics")->getString("coreEpoch");
+  const auto preview = initial.get("previewScene")->getNumber("revision");
+  const auto send = [&](const std::string& type, Json::Object body) {
+    body["instanceId"] = "plate"; body["coreEpoch"] = epoch; body["schemaVersion"] = 1;
+    body["clientId"] = "layout-test"; body["requestId"] = "request-" + type;
+    return core.applyCommand(Json::Object{{"type", type}, {"graphics", std::move(body)}});
+  };
+  const auto created = send("graphics-instance-create", {{"scope", "global"}, {"templateId", "compact-solid"},
+      {"templateVersion", 1}, {"fields", Json::Object{{"name", "plate"}}},
+      {"animations", Json::Object{{"in", Json::Object{{"type", "none"}}}, {"out", Json::Object{{"type", "none"}}}}}});
+  const auto revision = created.get("graphics")->get("lastResult")->getNumber("currentRevision");
+  ASSERT_GT(revision, 0.0);
+  const auto queued = send("graphics-instance-cue", {{"expectedRevision", revision}, {"cueOwner", "layout-fade"}});
+  ASSERT_TRUE(queued.get("graphics")->get("lastResult")->get("accepted")->asBool());
+  for (int i = 0; i < 5; ++i) tick();
+  ASSERT_EQ(slateFrames, 0) << "fixture: the outgoing scene itself shows the slate";
+
+  const Json::Array batch{
+      Json::Object{{"type", "begin-take-transition"}, {"operationId", "layout-fade"}, {"revision", 1},
+          {"mode", "fade"}, {"durationMs", 300},
+          {"graphicsLayout", Json::Object{{"coreEpoch", epoch}, {"sceneId", "incoming"}, {"previewRevision", preview},
+              {"playOutOthers", false},
+              {"cues", Json::Array{Json::Object{{"instanceId", "plate"}, {"cueRevision", revision}}}}}}},
+      slice3bClipScene("incoming", "load-scene-graph"), slice3bEmptyScene("outgoing", "set-preview-scene")};
+  const auto receiptOf = [](const Json& state) {
+    return state.get("graphics")->get("layoutTakeReceipts")->asArray().back().getString("disposition");
+  };
+  ASSERT_EQ("warming", receiptOf(core.applyCommands(batch)))
+      << "the fade layout committed before the never-played clip's first picture and audio";
+  const auto runFor = [&](std::chrono::milliseconds span) {
+    const auto until = std::chrono::steady_clock::now() + span;
+    while (std::chrono::steady_clock::now() < until) tick();
+  };
+  // Neither half is ready for ~100 ms, then the picture; ~60 ms later the sound.
+  runFor(std::chrono::milliseconds(100));
+  EXPECT_EQ("warming", receiptOf(core.sessionState())) << "ready with neither the clip's picture nor its sound";
+  gate->videoPending = false;
+  runFor(std::chrono::milliseconds(60));
+  EXPECT_EQ("warming", receiptOf(core.sessionState())) << "ready on the picture alone (the sound is pending)";
+  EXPECT_EQ(fadeFrames, 0) << "the fade started while the layout was warming";
+
+  gate->audioPending = false;
+  const auto readyBy = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
+  while (std::chrono::steady_clock::now() < readyBy && receiptOf(core.sessionState()) != "ready") tick();
+  ASSERT_EQ("ready", receiptOf(core.sessionState())) << "the layout never went ready after the clip's first audio";
+  EXPECT_TRUE(core.coldHoldCapLinesForTest().empty()) << "released by the cap, not by readiness";
+
+  // The command lane replays the operation once the receipt is ready.
+  ASSERT_EQ("committed", receiptOf(core.applyCommands(batch)));
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+  while (std::chrono::steady_clock::now() < deadline &&
+         core.sessionState().get("takeTransition")->getString("status") != "completed") tick();
+  EXPECT_EQ(core.sessionState().get("takeTransition")->getString("status"), "completed");
+  EXPECT_GT(fadeFrames, 0) << "the fade never rendered";
+  EXPECT_EQ(slateFrames, 0) << slateFrames << " of " << frames << " frames showed the warming slate";
+
+  const auto soundUntil = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+  while (std::chrono::steady_clock::now() < soundUntil && pacer.firstHeardMs() < 0) tick();
+  ASSERT_GE(pacer.firstHeardMs(), 0) << "the clip was never heard";
+  EXPECT_EQ(pacer.firstHeardMs(), 0) << "the first " << pacer.firstHeardMs() << " ms of the faded-in clip's sound were lost";
+}
+
 // Lossless cold cut, Task 6 (owner ruling 2026-12-11): everything that reports
 // Program follows the real cut. While a cold Take holds the outgoing shot, the
 // multiview tally, the snapshot's on-air scene, mediaSources[] and the speaker
