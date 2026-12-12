@@ -268,26 +268,10 @@ jobs:
       - name: Dist barrel + conformance from dist
         run: npm run verify:barrel:show-engine
 
-  native-stub:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: Install build tools
-        run: sudo apt-get update && sudo apt-get install -y cmake ninja-build g++
-      - name: Configure stub build
-        run: cmake -S native -B native/build -DCOREVIDEO_STUB=ON -G Ninja
-      - name: Build
-        run: cmake --build native/build
-      - name: Contract parity (protocol drift gate)
-        run: ./native/build/corevideo-native-tests --gtest_filter=ContractParity.*
-      # `-LE realtime`: AvfCaptureArrival's 4-10 s cases are wall-clock measurements
-      # (a synthetic camera thread against render ticks); a stalled shared-VM thread
-      # publishes a burst that legitimately overflows the bounded arrival queue.
-      # scripts/release-macos.sh runs them via the full ctest.
-      - name: Native stub tests (excluding realtime)
-        run: ctest --test-dir native/build --output-on-failure -LE realtime
-
-  # macOS twin of native-stub: keeps the portable core buildable + green on
+  # No Linux native-stub job (#1403): Linux is not a product platform. The portable stub build is
+  # tested on macOS (native-stub-macos, AppleClang) and Windows (the stub gate in native-shell-windows,
+  # MSVC); native-stub-tsan stays on Linux because ThreadSanitizer is most reliable there.
+  # Portable stub build on macOS: keeps the portable core buildable + green on
   # Apple Silicon for the macOS port (AppleClang has no std parallel
   # algorithms and caps POSIX shm names at 31 chars — both are covered by
   # dedicated fixes/tests that only exercise on this runner).

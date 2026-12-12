@@ -25,8 +25,13 @@ public sealed class BackgroundCallbackFaultTests
     public void AThrowingSurfacesSubscriberDoesNotStopLaterTimerFlushesAndIsReported()
     {
         var reports = new List<(string Context, Exception Error)>();
+        // Manual clock (#1403): the 16 ms throttle window is decided here, not by how fast the machine runs.
+        // On a slow CI runner a wall-clock gap between frames 1 and 2 let frame 2 apply directly, so the
+        // subscriber threw out of OnZoomVideoFrame instead of the guarded timer flush this test is about.
+        long nowMs = 10_000;
         using var coordinator = new VideoSurfaceCoordinator(startUiFlushTimer: false,
-            reportCallbackFailure: (context, error) => reports.Add((context, error)));
+            reportCallbackFailure: (context, error) => reports.Add((context, error)),
+            nowMs: () => nowMs);
         coordinator.SetZoomCaptureSubscribed(true);
         coordinator.SetPreviewParticipant("guest-1");
         coordinator.OnZoomVideoFrame(Frame(1)); // applied at once; starts the UI throttle window
@@ -42,15 +47,22 @@ public sealed class BackgroundCallbackFaultTests
         // Frame 2 arrives inside the throttle window, so only the timer flush delivers it.
         coordinator.OnZoomVideoFrame(Frame(2));
         Assert.Equal(0, notifications);
-        FlushUntil(coordinator, () => notifications >= 1);
+        coordinator.OnUiFlushTimer(); // still inside the window: nothing to deliver yet
+        Assert.Equal(0, notifications);
+        nowMs += 16;
+        coordinator.OnUiFlushTimer();
+        Assert.Equal(1, notifications);
 
         var report = Assert.Single(reports);
         Assert.IsType<InvalidOperationException>(report.Error);
         Assert.Contains("UI flush timer", report.Context, StringComparison.Ordinal);
 
         // A later flush still runs and still notifies.
-        coordinator.OnZoomVideoFrame(Frame(3));
-        FlushUntil(coordinator, () => notifications >= 2);
+        coordinator.OnZoomVideoFrame(Frame(3)); // same instant as the last flush: buffered for the timer
+        Assert.Equal(1, notifications);
+        nowMs += 16;
+        coordinator.OnUiFlushTimer();
+        Assert.Equal(2, notifications);
         Assert.Single(reports);
         Assert.Equal(3, coordinator.PreviewSurface.LastFrame?.FrameId);
     }
@@ -113,16 +125,5 @@ public sealed class BackgroundCallbackFaultTests
             if (File.Exists(candidate)) return File.ReadAllText(candidate);
         }
         throw new FileNotFoundException($"Could not locate Services/{fileName} from the test output directory.");
-    }
-
-    private static void FlushUntil(VideoSurfaceCoordinator coordinator, Func<bool> done)
-    {
-        // The throttle is wall-clock (16 ms on Environment.TickCount64); bound the wait, never assume it.
-        for (var i = 0; i < 200 && !done(); i++)
-        {
-            Thread.Sleep(5);
-            coordinator.OnUiFlushTimer();
-        }
-        Assert.True(done(), "the guarded timer flush never delivered the pending frame");
     }
 }

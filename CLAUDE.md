@@ -97,6 +97,13 @@ textures** (cross-process) for program/preview, and shared-memory I420 for Zoom 
 
 Process boundaries + where spine features (ISO/NDI/SRT/browser) plug in: `docs/architecture-seams.md`.
 
+**Platforms: Windows and macOS only** (owner, 2026-12-11). Linux is not a product platform and is not
+wanted. The `ubuntu-latest` CI jobs are build hosts only: Node/JS tests, the control contract, the Mac
+design lint, and ThreadSanitizer on the portable stub core (`native-stub-tsan`). The portable stub suite
+runs on macOS (`native-stub-macos`) and on Windows (the stub gate inside `native-shell-windows`); there is
+no plain Linux stub job (#1403). A failure seen only on a Linux runner is a test or race bug to fix, never
+a reason to add Linux support.
+
 ## Production endpoints
 
 The shell bakes `https://telemetry.corevideo.io` (telemetry + crash upload) and the OAuth broker

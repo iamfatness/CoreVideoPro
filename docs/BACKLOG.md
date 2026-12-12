@@ -928,6 +928,24 @@ These rows record specific fixes, not blanket production or fleet reliability.
 | [#529](https://github.com/iamfatness/CoreVideoPro/issues/529), [#533](https://github.com/iamfatness/CoreVideoPro/issues/533) | ISO drops/timeline fixes merged and validated in the earlier 24-minute six-ISO recording; shipped September 18. |
 | [#516](https://github.com/iamfatness/CoreVideoPro/issues/516), [#526](https://github.com/iamfatness/CoreVideoPro/issues/526), [#518](https://github.com/iamfatness/CoreVideoPro/issues/518) | Earlier render-stall, Program-buffer startup/busy-loop, and audio-log fixes merged and validated; shipped September 18. Later distinct defects retain their own issues. |
 
+## CI hygiene sweep C — [#1403](https://github.com/iamfatness/CoreVideoPro/issues/1403) (branch chore/ci-flakes-and-duplicates)
+
+`main` CI failed 8 of 9 runs, December 8-11; each run had one different failure. Owner scope (2026-12-11):
+fix each flake, remove duplicate CI work, document Linux as build hosts only.
+
+| Test | Cause | Change |
+|---|---|---|
+| `BackgroundCallbackFaultTests.AThrowingSurfacesSubscriber...` | Test timing: the 16 ms throttle window ran on the wall clock, so a slow runner applied frame 2 directly instead of through the guarded timer flush. The product frame path catches subscriber exceptions (MediaCoreSupervisor dispatch pump). | Coordinator takes an internal ms clock; the test drives it. |
+| `MukanaQuestionSourceTests.DisconnectRetries...BrieflyLocked` | Test timing: a 150 ms Task.Delay release raced the 3 x 100 ms retry budget; the cleanup error then hid the real failure. | Internal `SaveRetrying` seam; the test releases its lock on the first retry and asserts exactly one retry. |
+| `MediaTransports.AColdCutLosesOnlyTheAudioReadersOpenTime` | Test race: the virtual clock started before the decoder opened the reader; a late worker shifted the open across a 20 ms grid boundary (81 ms vs 80). | The test waits for the reader to open at the cut. Bound unchanged. |
+| `AsyncVirtualCameraPublisher.FramerFork...` | Readiness wait of 2 s for framer preparation (PNG decode, shader compile) on the paravirtual Metal device. | Bounded wait widened to 30 s; accepted states unchanged. |
+| `AvfMediaDecoder.AClipEndsOnItsLastFrameAndALoop...` | Real-clock cost claim on a shared VM (85 ms seam vs 67 allowed). | Split: `AClipEndsOnItsLastFrame` stays in CI; `ALoopSeamCostsAtMostOneExtraFramePeriodOnTheRealClock` moves to the `realtime` label (owner-Mac release ctest). |
+
+CI: Linux `native-stub` job removed (duplicate of `native-stub-macos`; Windows stub gate covers MSVC). Windows stub
+gate compiles with `/MP` (`scripts/test-native.ps1`). Follow-up noted, not changed: the frame dispatch pump in
+`MediaCoreSupervisor` swallows subscriber exceptions silently (`catch { }`); it should report them like
+`CallbackFaultBarrier`.
+
 ## CI hygiene sweep B (draft PR, branch codex/ci-flakes-b)
 
 Owner closes each issue. Outcome per issue: fixed, no-repro (with hardening), mac-unverified, deferred.
