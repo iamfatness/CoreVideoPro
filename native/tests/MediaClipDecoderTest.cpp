@@ -37,6 +37,7 @@ struct AudioScript {
   bool present = true;       // false: openAudio returns nullptr + "" (no audio track)
   int seconds = 3;
   int openLatencyMs = 0;
+  std::string openError;     // non-empty: openAudio returns nullptr + this error (the open FAILED)
 };
 struct Shared {
   int opened = 0, takesReady = 0, stillDecodes = 0, destroyed = 0;
@@ -120,6 +121,7 @@ class FakeReaders final : public IClipReaderFactory {
   std::unique_ptr<IClipAudioReader> openAudio(const std::string&, int64_t start100ns, std::function<void()>,
                                               std::string& error) override {
     error.clear();
+    if (!s_->audio.openError.empty()) { error = s_->audio.openError; return nullptr; }
     if (!s_->audio.present) return nullptr;
     s_->audioOpened += 1;
     s_->audioStarts100ns.push_back(start100ns);
@@ -473,6 +475,46 @@ TEST(MediaClipDecoder, AnAssetWithNoAudioTrackIsSilentAndNotWarned) {
   const auto s = rig.next(clip(true));
   EXPECT_EQ(s.frame.frameId, 1) << "video is unaffected";
   EXPECT_TRUE(rig.d->warnings().empty());
+}
+
+// Lossless cold cut: a cued clip reports when its first audio window is buffered.
+TEST(MediaClipDecoder, AudioIsNotReadyWhileItsReaderIsPending) {
+  AudioScript audio; audio.openLatencyMs = 500;
+  Rig rig({}, audio);
+  const auto cued = clip(false);
+  rig.next(cued);
+  rig.d->primeMediaAudio(cued);
+  EXPECT_FALSE(rig.d->mediaAudioReady());
+}
+
+TEST(MediaClipDecoder, AudioIsReadyOnceItsFirstWindowIsPrimed) {
+  AudioScript audio; audio.openLatencyMs = 500;
+  Rig rig({}, audio);
+  const auto cued = clip(false);
+  rig.next(cued);
+  rig.d->primeMediaAudio(cued);
+  EXPECT_FALSE(rig.d->mediaAudioReady());
+  rig.now += 600;  // the reader's open completes
+  rig.d->primeMediaAudio(cued);
+  EXPECT_TRUE(rig.d->mediaAudioReady());
+}
+
+TEST(MediaClipDecoder, AClipWithoutAudioIsAudioReady) {
+  AudioScript audio; audio.present = false;
+  Rig rig({}, audio);
+  const auto cued = clip(false);
+  rig.next(cued);
+  rig.d->primeMediaAudio(cued);
+  EXPECT_TRUE(rig.d->mediaAudioReady());
+}
+
+TEST(MediaClipDecoder, AClipWhoseAudioCannotOpenIsAudioReady) {
+  AudioScript audio; audio.openError = "cannot open audio";
+  Rig rig({}, audio);
+  const auto cued = clip(false);
+  rig.next(cued);
+  rig.d->primeMediaAudio(cued);
+  EXPECT_TRUE(rig.d->mediaAudioReady());
 }
 
 TEST(MediaClipDecoder, AudioWindowsAreExactly960StereoFramesAt48k) {

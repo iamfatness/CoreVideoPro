@@ -306,11 +306,15 @@ TEST(MediaFrameSourceCompatibility, MediaFoundationPrimedWhileCuedIsHeardFromIts
   // Cued: the owner syncs the paused clock, then primes on every pass.
   request.playing = false;
   prefetch->syncMediaClock(request, steadyMs());
+  EXPECT_FALSE(prefetch->mediaAudioReady()) << "audio reported ready before the first prime";
+  bool audioReady = false;
   for (const auto until = steadyMs() + 400; steadyMs() < until;) {
     prefetch->primeMediaAudio(request);
+    audioReady = audioReady || prefetch->mediaAudioReady();
     EXPECT_TRUE(source->pollMediaAudioFrames(request, steadyMs()).empty()) << "a cued clip emitted audio";
     std::this_thread::sleep_for(std::chrono::milliseconds(5));
   }
+  EXPECT_TRUE(audioReady) << "audio never reported ready within the prime loop";
   // The Take: the clock starts on a slot, and that slot is polled at once.
   request.playing = true;
   const auto takeMs = steadyMs();

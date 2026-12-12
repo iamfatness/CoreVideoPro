@@ -645,7 +645,8 @@ class MediaFoundationMediaFrameSource final : public IMediaDecoder, public IMedi
   // the playing poll retries the open and warns as before.
   void primeMediaAudio(const MediaDecodeRequest& request) override {
     constexpr int64_t kPrimeFrames = 8 * 960;
-    if (request.playing || request.kind != "media-video" || request.assetId.empty() || request.assetPath.empty()) return;
+    if (request.playing || (request.kind != "media-video" && request.kind != "background") ||
+        request.assetId.empty() || request.assetPath.empty()) return;
     const auto path = normalizeMediaPath(request.assetPath);
     if (isStillImagePath(path)) return;
     const auto found = states_.find(mediaFrameSourceId(request));
@@ -654,7 +655,9 @@ class MediaFoundationMediaFrameSource final : public IMediaDecoder, public IMedi
     if (state.generationIdentity != path + (request.loop ? "|loop" : "|once")) return;
     if (state.wasPlaying || state.audioWasPlaying || state.audioEnded) return;
     if (!state.audioReader) {
-      if (!openAudioReader(path, state) || !state.audioReader) { warnings_.clear(); return; }
+      if (!openAudioReader(path, state)) { state.audioOpenFailed = true; warnings_.clear(); return; }
+      state.audioOpenFailed = false;
+      if (!state.audioReader) { warnings_.clear(); return; }  // no audio track: audioEnded is set
       state.audioPrimed = true;
     }
     for (int chunks = 0; chunks < 8 && !state.audioEnded &&
@@ -664,6 +667,15 @@ class MediaFoundationMediaFrameSource final : public IMediaDecoder, public IMedi
       state.audioWindows.append(state.decodedAudioPts, std::move(decoded.pcm));
     }
     warnings_.clear();
+  }
+
+  // Lossless cold cut: the first window is buffered from the clip start, or
+  // there is no audio to wait for (no track and ended both set audioEnded; an
+  // open that failed while cued sets audioOpenFailed).
+  bool mediaAudioReady() const override {
+    if (states_.size() != 1) return true;
+    const auto& state = states_.begin()->second;
+    return state.audioEnded || state.audioOpenFailed || state.audioWindows.bufferedThrough() >= 960;
   }
 
   void syncMediaClock(const MediaDecodeRequest& request, int64_t nowMs) override {
@@ -749,6 +761,7 @@ class MediaFoundationMediaFrameSource final : public IMediaDecoder, public IMedi
     ComPtrLite<MediaReadCallback> audioCallback;
     ComPtrLite<IMFSourceReader> audioReader;
     bool audioEnded = false;
+    bool audioOpenFailed = false;  // the cued prime could not open the audio reader (retried each pass)
     bool audioPrimed = false;  // opened while cued (#1322): kept by the first playing poll
     MediaPlaybackTimeline clock;
     MediaAudioWindows audioWindows;
