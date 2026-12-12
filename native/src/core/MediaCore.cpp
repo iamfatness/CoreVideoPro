@@ -2434,32 +2434,65 @@ void MediaCore::loadSceneGraph(const rpc::Json& command) {
     tilesLayer_ = parseTilesLayer(*tiles, &sceneValidationWarnings_);
   }
   warnIfRoutesAndWallCollide(tilesLayer_.present, sceneRoutes_.size(), "program", sceneValidationWarnings_);
-  // #449: a never-cued clip has no first picture on the Take command. Keep the
+  // #449 + lossless cold cut (owner ruling 2026-12-11): a never-cued clip has
+  // neither its first picture nor its first audio on the Take command. Keep the
   // outgoing Program scene on air while its one existing media transport cues
-  // asynchronously. A cued clip releases on the very next render tick.
+  // (and primes its audio) asynchronously; the render tick releases the cut when
+  // both are ready, so the clip is seen and heard from its start. A cued clip is
+  // already primed and releases on the very next render tick.
   takeTransition_.coldMediaSourceIds.clear();
+  takeTransition_.coldAudioOnlySourceIds.clear();
   if (!committingLayoutTake_ && isTakeSceneLoad && takeTransition_.mode == "cut" && takeTransition_.outgoingSceneId != "unloaded" &&
       takeTransition_.outgoingSceneId != sceneId_) {
     for (const auto& route : sceneRoutes_) {
-      // An audio bed draws nothing (see buildRenderPlanForScene), so there is
-      // no first picture to wait for: holding the outgoing scene for one would
-      // only delay the cut (by the full 750 ms when its file is missing).
-      if (!route.mediaAssetId.empty() && !route.mediaAssetPath.empty() &&
-          !modules::isStillImageMediaAsset(route.mediaAssetKind, route.mediaAssetPath) &&
-          !modules::isAudioOnlyMediaAsset(route.mediaAssetKind, route.mediaAssetPath)) {
-        takeTransition_.coldMediaSourceIds.push_back("media:" + route.mediaAssetId);
-      }
+      if (route.mediaAssetId.empty() || route.mediaAssetPath.empty() ||
+          modules::isStillImageMediaAsset(route.mediaAssetKind, route.mediaAssetPath)) continue;
+      // An audio bed draws nothing (see buildRenderPlanForScene), so it waits
+      // for its first audio only. A bed whose file is missing never waits: a
+      // failed audio open is audio-ready (MediaTransports::firstAudioReady).
+      (modules::isAudioOnlyMediaAsset(route.mediaAssetKind, route.mediaAssetPath)
+           ? takeTransition_.coldAudioOnlySourceIds
+           : takeTransition_.coldMediaSourceIds).push_back("media:" + route.mediaAssetId);
     }
     if (sceneBackground_.enabled &&
         !modules::isStillImageMediaAsset(sceneBackground_.mediaAssetKind, sceneBackground_.mediaAssetPath)) {
+      // A background is silent on every decoder and never primes, so it is
+      // audio-ready at once: it waits for its picture only.
       takeTransition_.coldMediaSourceIds.push_back("background:" + sceneBackground_.mediaAssetId);
     }
   }
-  takeTransition_.waitingForColdMedia = !takeTransition_.coldMediaSourceIds.empty();
+  takeTransition_.waitingForColdMedia =
+      !takeTransition_.coldMediaSourceIds.empty() || !takeTransition_.coldAudioOnlySourceIds.empty();
+  if (takeTransition_.waitingForColdMedia) coldHoldCapLines_.clear();
   takeTransition_.coldMediaStartedNs = takeTransition_.waitingForColdMedia ? steadyNowNs() : 0;
   syncStillMediaDesired();
   syncMediaTransportsDesired();
   syncGraphicsProgramScene();
+}
+
+std::string MediaCore::coldSourceWaiting(const std::string& sourceId, bool needsPicture,
+                                         const std::vector<modules::VideoFrame>& frames) const {
+  const bool picture = !needsPicture || std::any_of(frames.begin(), frames.end(),
+      [&sourceId](const modules::VideoFrame& frame) {
+        return frame.participantId == sourceId && frame.hasContent();
+      });
+  // A decoder that cannot report audio readiness, a clip with no audio track or
+  // whose audio cannot open, and an unknown id are all audio-ready (never waited on).
+  const bool audio = !mediaTransports_ || mediaTransports_->firstAudioReady(sourceId);
+  if (picture && audio) return {};
+  return !picture && !audio ? "picture+audio" : (!picture ? "picture" : "audio");
+}
+
+bool MediaCore::coldSourcesReady(const std::vector<std::string>& clips, const std::vector<std::string>& beds,
+                                 const std::vector<modules::VideoFrame>& frames) const {
+  return std::all_of(clips.begin(), clips.end(),
+             [&](const std::string& id) { return coldSourceWaiting(id, true, frames).empty(); }) &&
+         std::all_of(beds.begin(), beds.end(),
+             [&](const std::string& id) { return coldSourceWaiting(id, false, frames).empty(); });
+}
+
+bool MediaCore::coldMediaReady(const std::vector<modules::VideoFrame>& frames) const {
+  return coldSourcesReady(takeTransition_.coldMediaSourceIds, takeTransition_.coldAudioOnlySourceIds, frames);
 }
 
 void MediaCore::syncGraphicsProgramScene() {
@@ -5870,18 +5903,29 @@ void MediaCore::renderSyntheticTick(bool videoOnly, int64_t mediaPresentationTim
         mediaPresentationTime100ns, nowNs, videoFrames);
   }
   if (takeTransition_.waitingForColdMedia) {
-    const bool ready = std::all_of(
-        takeTransition_.coldMediaSourceIds.begin(), takeTransition_.coldMediaSourceIds.end(),
-        [&videoFrames](const std::string& sourceId) {
-          return std::any_of(videoFrames.begin(), videoFrames.end(),
-              [&sourceId](const modules::VideoFrame& frame) {
-                return frame.participantId == sourceId && frame.hasContent();
-              });
-        });
+    // Every cold clip has its first picture AND first audio window, every cold
+    // bed its first audio window (lossless cold cut, owner ruling 2026-12-11).
+    const bool ready = coldMediaReady(videoFrames);
+    // The cap covers the measured worst first picture (498 ms, 1080p AV1). At
+    // the cap the cut lands with whatever is ready, and says what was not.
     constexpr int64_t kMaxColdMediaHoldNs = 750'000'000;
     if (ready || nowNs - takeTransition_.coldMediaStartedNs >= kMaxColdMediaHoldNs) {
+      if (!ready) {
+        coldHoldCapLines_.clear();
+        const auto logCap = [&](const std::vector<std::string>& ids, bool needsPicture) {
+          for (const auto& id : ids) {
+            const auto waiting = coldSourceWaiting(id, needsPicture, videoFrames);
+            if (waiting.empty()) continue;
+            coldHoldCapLines_.push_back("[take-cold-hold] cap source=" + id + " waiting=" + waiting + "\n");
+            ::corevideo::core::nativeLogf("%s", coldHoldCapLines_.back().c_str());
+          }
+        };
+        logCap(takeTransition_.coldMediaSourceIds, true);
+        logCap(takeTransition_.coldAudioOnlySourceIds, false);
+      }
       takeTransition_.waitingForColdMedia = false;
       takeTransition_.coldMediaSourceIds.clear();
+      takeTransition_.coldAudioOnlySourceIds.clear();
       syncStillMediaDesired();
       syncMediaTransportsDesired();
       // The hold is over: the incoming scene is now on air (a scene-tie cut).

@@ -459,6 +459,12 @@ class MediaCore {
   // — nothing outside native/tests/ calls it.
   [[nodiscard]] const modules::ProgramFrame& lastProgramFrameForTest() const { return lastProgramFrame_; }
 
+  // Test seam (lossless cold cut): the `[take-cold-hold] cap` lines the last
+  // cold-cut hold logged when it reached its cap (empty when it released on
+  // readiness). The same text goes to nativeLogf. Nothing outside native/tests/
+  // calls it.
+  [[nodiscard]] const std::vector<std::string>& coldHoldCapLinesForTest() const { return coldHoldCapLines_; }
+
   // Test seam (T1.6): the source ids that own persistent channel DSP state —
   // proves the "media" pre-sum runs ONE strip chain instead of one per clip.
   // Worker-domain map; only the single-threaded test path may call this.
@@ -916,11 +922,14 @@ class MediaCore {
     std::string outgoingCaptionSpeaker;
     bool pendingSceneLoad = false;
     bool outgoingWasHeld = false;
-    // A cold video clip is cued on its existing transport while the outgoing
-    // Program scene stays on air. The first decoded frame releases the cut.
+    // A cold clip is cued on its existing transport while the outgoing Program
+    // scene stays on air. The cut is released when every cold clip has its first
+    // decoded picture AND its first audio window (lossless cold cut, owner ruling
+    // 2026-12-11), and every cold audio bed its first audio window; or at the cap.
     bool waitingForColdMedia = false;
     int64_t coldMediaStartedNs = 0;
-    std::vector<std::string> coldMediaSourceIds;
+    std::vector<std::string> coldMediaSourceIds;      // picture + audio
+    std::vector<std::string> coldAudioOnlySourceIds;  // audio beds: audio only
   };
 
   struct GuardedLayoutTake {
@@ -929,11 +938,21 @@ class MediaCore {
     bool keepProgramScene = false, playOutOthers = false;
     std::vector<graphics::GraphicsInstances::LayoutCue> cues;
     rpc::Json::Array commands;
-    std::vector<std::string> coldSources;
+    std::vector<std::string> coldSources;           // picture + audio
+    std::vector<std::string> coldAudioOnlySources;  // audio beds: audio only
     double warmupMs = 0;
     bool ready = false;
   };
 
+  // Lossless cold cut: what `sourceId` still lacks before a cold cut may land —
+  // "picture", "audio", "picture+audio", or empty when ready. A bed (`needsPicture`
+  // false) waits for its audio only. Audio readiness is MediaTransports::firstAudioReady.
+  std::string coldSourceWaiting(const std::string& sourceId, bool needsPicture,
+                                const std::vector<modules::VideoFrame>& frames) const;
+  bool coldSourcesReady(const std::vector<std::string>& clips, const std::vector<std::string>& beds,
+                        const std::vector<modules::VideoFrame>& frames) const;
+  // The render-tick release predicate for takeTransition_'s cold hold.
+  bool coldMediaReady(const std::vector<modules::VideoFrame>& frames) const;
   bool handleGuardedLayoutBatch(const rpc::Json::Array& commands);
   void observeGuardedLayoutWarmup(const std::vector<modules::VideoFrame>& frames, double elapsedMs);
   std::string validateGuardedLayout(const GuardedLayoutTake& take) const;
@@ -986,6 +1005,7 @@ class MediaCore {
   graphics::GraphicsInstances graphicsInstances_;
   double overlayAnimationClockMs_ = 0.0;
   TakeTransitionState takeTransition_;
+  std::vector<std::string> coldHoldCapLines_;  // see coldHoldCapLinesForTest()
   ProgramBlackout programBlackout_;
   std::string outputProfileId_ = "canvas-1080p60";
   std::string outputResolution_ = "1920x1080";

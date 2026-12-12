@@ -8,6 +8,7 @@
 #include "core/ZoomParticipantSource.h"
 
 #include "EncoderCapacityProbeTestSupport.h"
+#include "ColdCutClipFixture.h"
 #include "MediaTestSupport.h"
 #if !COREVIDEO_STUB && COREVIDEO_WITH_AVF_MEDIA_DECODER
 #include "AvfMediaFixtures.h"
@@ -9818,6 +9819,127 @@ TEST(MediaCoreCommand, ACuedClipTakenToProgramRollsFromZeroWithOneDecoder) {
   EXPECT_EQ(CountingDecoder::restartsFor("media:clip"), 0)
       << "the frame ids regressed, so the clip cold-started on air";
   EXPECT_TRUE(slice3bWaitForAudio(core, "media:clip")) << "the taken clip never turned its audio on";
+}
+
+// Lossless cold cut (owner ruling 2026-12-11): "the clip's sound always starts
+// at its beginning." A clip never cued in Preview is cut to Program while its
+// audio reader is still opening (Pending for 150 ms, its picture ready at once).
+// The hold waits for that first audio window, so the first sound Program hears
+// from the clip is media millisecond 0 (ColdCutClipFixture's timecoded PCM),
+// heard through the production pacer's 20 ms grid.
+TEST(MediaCoreCommand, ANeverCuedClipIsHeardFromItsFirstSampleAtTheCut) {
+  using Json = corevideo::rpc::Json;
+  auto gate = std::make_shared<corevideo::testing::ColdClipGate>();
+  gate->audioPending = true;
+  auto modules = corevideo::modules::createStubModules();
+  modules.mediaDecoderFactory = corevideo::testing::coldClipDecoderFactory(gate);
+  corevideo::core::MediaCore core(std::move(modules));
+  core.enableAudioOutputWorker();  // nothing but this test drains popAudio
+  corevideo::testing::ColdCutAudioPacer pacer(core, "media:clip");
+  const auto pumpFor = [&](std::chrono::milliseconds span, const std::function<bool()>& done) {
+    const auto until = std::chrono::steady_clock::now() + span;
+    while (std::chrono::steady_clock::now() < until && !done()) {
+      pacer.pump();
+      core.renderDisplayTick();
+      std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+  };
+  (void)core.applyCommand(slice3bEmptyScene("a", "load-scene-graph"));
+  pumpFor(std::chrono::milliseconds(60), [] { return false; });  // the pacer is running before the cut
+
+  (void)core.applyCommands(Json::Array{
+      Json::Object{{"type", "begin-take-transition"}, {"operationId", "cold-sound"},
+                   {"revision", 1}, {"mode", "cut"}, {"durationMs", 0}},
+      slice3bClipScene("b", "load-scene-graph"), slice3bEmptyScene("a", "set-preview-scene")});
+  pumpFor(std::chrono::milliseconds(150), [] { return false; });
+  gate->audioPending = false;
+  pumpFor(std::chrono::milliseconds(3000), [&] { return pacer.firstHeardMs() >= 0; });
+  std::fprintf(stderr, "[cold-cut-sound] first media ms heard %d\n", pacer.firstHeardMs());
+  ASSERT_GE(pacer.firstHeardMs(), 0) << "the clip was never heard";
+  EXPECT_EQ(pacer.firstHeardMs(), 0) << "the first " << pacer.firstHeardMs() << " ms of the cold-cut clip's sound were lost";
+}
+
+// The same hold for a guarded Shot Layout Take: its receipt stays `warming`
+// while the incoming clip's picture is ready but its first audio is not, and
+// turns `ready` once the audio is.
+TEST(MediaCoreCommand, GuardedShotLayoutWaitsForTheColdClipsFirstAudio) {
+  using Json = corevideo::rpc::Json;
+  using namespace corevideo::modules;
+  class PreparingCompositor final : public ICompositor {
+   public:
+    std::string rendererName() const override { return "layout-test"; }
+    bool supportsGraphicsInstances() const override { return true; }
+    ProgramFrame render(const CompositorRenderPlan& plan, const std::vector<VideoFrame>&) override {
+      ProgramFrame frame;
+      frame.width = plan.width; frame.height = plan.height; frame.renderPlanId = plan.renderPlanId;
+      for (const auto& layer : plan.graphicsPreparations) {
+        auto resource = std::make_shared<corevideo::graphics::GraphicsPreparedResource>();
+        resource->native = std::make_shared<int>(1);
+        frame.graphicsFacts.push_back({layer.graphicsInstanceId, layer.graphicsRevision, "ready", "", resource});
+      }
+      return frame;
+    }
+  };
+
+  auto gate = std::make_shared<corevideo::testing::ColdClipGate>();
+  gate->audioPending = true;
+  auto modules = createStubModules();
+  modules.compositor = std::make_unique<PreparingCompositor>();
+  modules.mediaDecoderFactory = corevideo::testing::coldClipDecoderFactory(gate);
+  corevideo::core::MediaCore core(std::move(modules));
+  const auto initial = core.applyCommands(Json::Array{
+      slice3bEmptyScene("outgoing", "load-scene-graph"), slice3bClipScene("incoming", "set-preview-scene")});
+  const auto epoch = initial.get("graphics")->getString("coreEpoch");
+  const auto preview = initial.get("previewScene")->getNumber("revision");
+  const auto send = [&](const std::string& type, Json::Object body) {
+    body["instanceId"] = "plate"; body["coreEpoch"] = epoch; body["schemaVersion"] = 1;
+    body["clientId"] = "layout-test"; body["requestId"] = "request-" + type;
+    return core.applyCommand(Json::Object{{"type", type}, {"graphics", std::move(body)}});
+  };
+  const auto created = send("graphics-instance-create", {{"scope", "global"}, {"templateId", "compact-solid"},
+      {"templateVersion", 1}, {"fields", Json::Object{{"name", "plate"}}},
+      {"animations", Json::Object{{"in", Json::Object{{"type", "none"}}}, {"out", Json::Object{{"type", "none"}}}}}});
+  const auto revision = created.get("graphics")->get("lastResult")->getNumber("currentRevision");
+  ASSERT_GT(revision, 0.0);
+  const auto queued = send("graphics-instance-cue", {{"expectedRevision", revision}, {"cueOwner", "layout-audio"}});
+  ASSERT_TRUE(queued.get("graphics")->get("lastResult")->get("accepted")->asBool());
+  // The cued clip's picture is ready (its poster is on the bus); its sound is not.
+  ASSERT_TRUE(corevideo::testing::renderUntil(core, [](corevideo::core::MediaCore& c) {
+    return corevideo::testing::busSourceProducing(c, "media:clip");
+  })) << "fixture: the cued clip's first picture never arrived";
+  auto* transports = core.mediaTransportsForTest();
+  ASSERT_NE(transports, nullptr);
+  ASSERT_FALSE(transports->firstAudioReady("media:clip")) << "fixture: the audio was ready before its gate opened";
+
+  const Json::Array batch{
+      Json::Object{{"type", "begin-take-transition"}, {"operationId", "layout-audio"}, {"mode", "cut"},
+          {"graphicsLayout", Json::Object{{"coreEpoch", epoch}, {"sceneId", "incoming"}, {"previewRevision", preview},
+              {"playOutOthers", false},
+              {"cues", Json::Array{Json::Object{{"instanceId", "plate"}, {"cueRevision", revision}}}}}}},
+      slice3bClipScene("incoming", "load-scene-graph"), slice3bEmptyScene("outgoing", "set-preview-scene")};
+  const auto receiptOf = [](const Json& state) {
+    return state.get("graphics")->get("layoutTakeReceipts")->asArray().back().getString("disposition");
+  };
+  const auto warming = core.applyCommands(batch);
+  ASSERT_EQ("warming", receiptOf(warming)) << "the layout went ready on the picture alone (its sound is pending)";
+  // Ten ticks (~167 ms of the 750 ms warmup): the picture is ready, the sound is not.
+  for (int tick = 0; tick < 10; ++tick) core.renderDisplayTick();
+  EXPECT_EQ("warming", receiptOf(core.sessionState())) << "the layout went ready on the picture alone";
+
+  gate->audioPending = false;
+  // Well inside the 750 ms fallback (45 ticks): readiness, not the fallback, turns it ready.
+  bool ready = false;
+  for (int tick = 0; tick < 30 && !ready; ++tick) {
+    const bool audioReady = transports->firstAudioReady("media:clip");
+    core.renderDisplayTick();
+    ready = receiptOf(core.sessionState()) == "ready";
+    if (audioReady) {
+      EXPECT_TRUE(ready) << "the first audio was ready but the receipt stayed warming";
+      break;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  EXPECT_TRUE(ready) << "the layout never went ready after the clip's first audio";
 }
 
 // RULE 2: the same clip on BOTH buses is ONE rolling picture. Program and

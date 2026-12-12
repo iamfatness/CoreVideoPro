@@ -896,8 +896,12 @@ class MediaTransports final {
         // cannot report it (no prefetch interface), and a clip that is rolling or has rolled, are audio-ready
         // (picture-only rule, as before). mediaAudioReady() is confined to this thread (same as
         // primeMediaAudio); the result is published for other threads.
+        // A scene background is silent on every decoder (pollMediaAudioFrames
+        // emits nothing for media-background), so it never primes and has no
+        // first audio to wait for: a cold cut to a new background waits for its
+        // picture only instead of being held to the cap.
         bool audioReadyNow = true;
-        if (prefetchDecoder && !playing && !playedOnce) {
+        if (prefetchDecoder && !playing && !playedOnce && request.kind == "media-video") {
           prefetchDecoder->primeMediaAudio(request);
           audioReadyNow = prefetchDecoder->mediaAudioReady();
         }

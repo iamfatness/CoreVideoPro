@@ -253,11 +253,11 @@ decoder" reasoning is unchanged and still true.**
   `ProgramPixelContinuity.ACuedClipTakenToProgramNeverShowsThePlaceholder` (the
   end-to-end pixel proof, unchanged as a test, now driven by a REAL
   `core::MediaTransports` over a real decoder factory).
-  **Still cold-starts, honestly:** a clip cut to Program that was never cued in
-  Preview has no warm decoder to adopt. That is step 1 of #449 (hold the
-  outgoing picture until the first real frame), **still not done** — slice 3b did
-  not change it either, and `scripts/qa/media-take-ab.py --skip-cue` is the
-  control run that measures exactly that gap (it FAILS, deliberately).
+  **A clip never cued in Preview** has no warm decoder to adopt; the cold-cut
+  hold below (#449 step 1, then the lossless cold cut of 2026-12-11) keeps the
+  outgoing picture on Program until it is ready. `scripts/qa/media-take-ab.py
+  --skip-cue` was the control run for that gap; it has not been re-run since the
+  hold landed.
 - **The 16-decoder cap warning names the refused source** instead of just stating
   the count, and a loud, once-per-id `[media-playback]` warning fired when two
   different playback identities requested one source id — a real risk once media
@@ -292,8 +292,10 @@ decoder" reasoning is unchanged and still true.**
   grid slot not yet taken (`entry->audioNextTime`, from 20 ms before to 40 ms after now), so that
   slot is media sample 0; the picture moves by the same at most 20 ms. Before: a
   Take lost the reader's open time plus 0-20 ms of grid phase (lockstep: 74 ms with
-  a 60 ms open). A **cold cut** (never cued) can only open its reader at go-live and
-  still loses that open time, stated by `AColdCutLosesOnlyTheAudioReadersOpenTime`
+  a 60 ms open). A **cold cut** (never cued) is cued and primed the same way during
+  the cold-cut hold below, so it is heard from its first sample too. A clip opened
+  Live with no hold (a scene load that is not a cut Take) still loses its reader's
+  open time, stated at the transport level by `AColdCutLosesOnlyTheAudioReadersOpenTime`
   (60 ms with a 60 ms open; was 80). Tests:
   `MediaTransports.AClipCuedInPreviewIsHeardFromItsFirstAudioSampleOnTheTake`,
   `MediaFrameSourceCompatibility.MediaFoundationPrimedWhileCuedIsHeardFromItsFirstSample`
@@ -314,17 +316,51 @@ decoder" reasoning is unchanged and still true.**
   (20/20 fail before, heard from 0 ms in 100/100 after) and
   `AColdCutLosesOnlyTheAudioReadersOpenTime` (60 ms in 50/50; it had caught the race on
   CI as a "flake", 81 ms).
-- **What a cold cut still loses: the decoder's open time (measured 2026-12-11).** The
-  clip clock starts at the cut, so whatever plays while the file opens is skipped.
-  `MediaFrameSourceCompatibility.MeasureColdCutOpenTimesOfRealClips` (opt-in:
+- **A cold cut holds the old shot until the clip's first picture AND first sound are
+  ready (lossless cold cut, owner ruling 2026-12-11: "Hold the previous shot until the
+  clip is ready ... and the clip's sound always starts at its beginning").** On a cut
+  Take (`begin-take-transition` mode `cut`, then `load-scene-graph`), `loadSceneGraph`
+  arms the hold for every clip, scene background and audio bed in the incoming scene
+  (`takeTransition_.coldMediaSourceIds` / `coldAudioOnlySourceIds`). Program keeps the
+  outgoing scene while the incoming clip's transport opens it **Cued**, which decodes
+  its poster and primes its audio (#1322). The render tick releases the cut
+  (`MediaCore::coldMediaReady`) when every clip has a content frame in that tick AND
+  `MediaTransports::firstAudioReady` (one 20 ms window buffered from its start), and
+  every bed is `firstAudioReady` (a bed draws nothing, so it has no picture to wait
+  for). The clip then Resumes from media 0 on the audio grid (#1404). Audio-ready
+  without waiting: a clip with no audio track, an audio open that failed (#1407), a
+  decoder that cannot say (the Mac `AVFoundationMediaDecoderAdapter` today), a clip
+  that already rolled, and a scene background (silent on every decoder, never primed,
+  so it waits for its picture only). A clip already cued in Preview is primed before
+  the Take and cuts on the next render tick. **Cap:** `kMaxColdMediaHoldNs` = 750 ms
+  (covers the measured 498 ms worst first picture); at the cap the cut lands with
+  whatever is ready and logs one line per source not ready:
+  `[take-cold-hold] cap source=<id> waiting=<picture|audio|picture+audio>`
+  (`MediaCore::coldHoldCapLinesForTest()` holds the same lines for tests). A guarded
+  Shot Layout Take (`GuardedLayoutTake.cpp`) uses the same predicate on
+  `take.coldSources` / `coldAudioOnlySources`: its receipt stays `warming` until it is
+  true or its 750 ms warmup ends (no cap line there). Only cut Takes hold today. Tests:
+  `ProgramPixelContinuity.NeverCuedClipHoldsOutgoingProgramUntilItsFirstAudioIsReady`,
+  `AColdClipWithoutAudioCutsOnItsFirstPicture`, `ACuedClipTakenToProgramCutsOnTheNextTick`,
+  `SecondTakeDuringAnAudioWarmupStartsFromTheSceneStillOnAir`,
+  `AColdBackgroundCutsOnItsFirstPictureWithoutWaitingForSound`,
+  `FailedColdClipCannotHoldOutgoingProgramForever` (the cap line),
+  `MediaCoreCommand.ANeverCuedClipIsHeardFromItsFirstSampleAtTheCut`,
+  `GuardedShotLayoutWaitsForTheColdClipsFirstAudio`,
+  `AudioBedDrawsNothing.ABedCutColdHoldsTheOutgoingSceneUntilItsSoundIsReadyAndIsHeardFromItsFirstSample`
+  (a real `MediaClipDecoder` over the gated readers in `native/tests/ColdCutClipFixture.h`).
+- **How long a cold cut waits: the decoder's open time (measured 2026-12-11).** Before
+  the hold waited for audio, the clip clock started at the cut, so whatever played
+  while the file opened was skipped; now the hold absorbs it and the Take lands that
+  much later. `MediaFrameSourceCompatibility.MeasureColdCutOpenTimesOfRealClips` (opt-in:
   `COREVIDEO_MEASURE_CLIP_OPEN` = `|`-separated paths) cold-cuts real files through
   MediaTransports + Media Foundation with a 20 ms pacer. On the owner's clips (Windows
   dev build, files cached after the first run): first audio 30-50 ms after the cut
   (110 ms on a file's first open); first picture 35-60 ms for small H.264, 178 ms for
   1080p H.264 High 10 Mbps, 223-277 ms for 4K ProRes HQ, 173-498 ms for 1080p AV1. Sound
   can lead the picture by over 100 ms. An OBS MP4 with float PCM (`fpcm`) audio opens
-  with no audio at all ("could not be opened for Program audio", #1407). Cueing in Preview
-  first (#1322) avoids the loss.
+  with no audio at all ("could not be opened for Program audio", #1407); it never waits
+  for audio. Cueing in Preview first (#1322) avoids the wait.
 
 Tests: `native/tests/MediaCoreCommandTest.cpp` (media identity across buses),
 `native/tests/MediaPlaybackTimelineTest.cpp` (the `OwnedMediaFrameSource.*` cases
