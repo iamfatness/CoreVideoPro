@@ -2439,10 +2439,12 @@ void MediaCore::loadSceneGraph(const rpc::Json& command) {
   // outgoing Program scene on air while its one existing media transport cues
   // (and primes its audio) asynchronously; the render tick releases the cut when
   // both are ready, so the clip is seen and heard from its start. A cued clip is
-  // already primed and releases on the very next render tick.
+  // already primed and releases on the very next render tick. Every mode holds:
+  // a fade, dip or wipe starts at the release tick (advanceTakeTransition does
+  // not run its clock while the hold is on), so it never reveals a warming slate.
   takeTransition_.coldMediaSourceIds.clear();
   takeTransition_.coldAudioOnlySourceIds.clear();
-  if (!committingLayoutTake_ && isTakeSceneLoad && takeTransition_.mode == "cut" && takeTransition_.outgoingSceneId != "unloaded" &&
+  if (!committingLayoutTake_ && isTakeSceneLoad && takeTransition_.outgoingSceneId != "unloaded" &&
       takeTransition_.outgoingSceneId != sceneId_) {
     for (const auto& route : sceneRoutes_) {
       if (route.mediaAssetId.empty() || route.mediaAssetPath.empty() ||
@@ -4769,7 +4771,9 @@ modules::CompositorRenderPlan MediaCore::applyTakeTransition(
 }
 
 void MediaCore::advanceTakeTransition(double frameIntervalMs) {
-  if (!takeTransition_.active) return;
+  // A transition to cold media starts when the hold releases: elapsedMs stays 0
+  // through the hold, is 0 on the first released frame, and advances from there.
+  if (!takeTransition_.active || takeTransition_.waitingForColdMedia) return;
   takeTransition_.elapsedMs = (std::min)(takeTransition_.durationMs,
       takeTransition_.elapsedMs + (std::max)(0.0, frameIntervalMs));
   if (takeTransition_.elapsedMs < takeTransition_.durationMs) return;

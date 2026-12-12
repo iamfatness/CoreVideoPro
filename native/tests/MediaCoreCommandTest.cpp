@@ -9942,6 +9942,190 @@ TEST(MediaCoreCommand, GuardedShotLayoutWaitsForTheColdClipsFirstAudio) {
   EXPECT_TRUE(ready) << "the layout never went ready after the clip's first audio";
 }
 
+// Lossless cold cut, Task 5 (owner ruling 2026-12-11): fades, dips and wipes
+// hold too. A transition to a never-cued clip keeps the outgoing shot on air
+// while the clip's first picture and first audio warm; the transition then
+// starts at the release tick (elapsedMs 0 on the first released frame) and the
+// clip is heard from its beginning.
+namespace {
+// Records every Program plan the core renders: its id and the highest opacity
+// of the transition's incoming ("take-in:") layers.
+class TransitionPlanRecorder final : public corevideo::modules::ICompositor {
+ public:
+  struct Rendered { std::string planId; float incomingOpacity = -1.f; };
+  explicit TransitionPlanRecorder(std::unique_ptr<corevideo::modules::ICompositor> inner) : inner_(std::move(inner)) {}
+  std::string rendererName() const override { return inner_->rendererName(); }
+  corevideo::modules::ProgramFrame render(const corevideo::modules::CompositorRenderPlan& plan,
+                                          const std::vector<corevideo::modules::VideoFrame>& frames) override {
+    Rendered r{plan.renderPlanId};
+    for (const auto& layer : plan.layers) {
+      if (layer.layerId.rfind("take-in:", 0) == 0) r.incomingOpacity = (std::max)(r.incomingOpacity, layer.opacity);
+    }
+    rendered.push_back(std::move(r));
+    return inner_->render(plan, frames);
+  }
+  corevideo::modules::ProgramFrameSharedTexture renderPreview(
+      const corevideo::modules::CompositorRenderPlan& plan,
+      const std::vector<corevideo::modules::VideoFrame>& frames) override {
+    return inner_->renderPreview(plan, frames);
+  }
+  std::vector<Rendered> rendered;
+ private:
+  std::unique_ptr<corevideo::modules::ICompositor> inner_;
+};
+
+// No capture device: the stub's pre-connected test pattern would otherwise be
+// painted by the empty outgoing scene's legacy "show whatever arrived" grid.
+class Task5NoCaptureDevice final : public corevideo::modules::ICaptureDevice {
+ public:
+  std::vector<corevideo::modules::CaptureDeviceInfo> enumerate() const override { return {}; }
+  std::vector<corevideo::modules::CaptureDeviceInfo> selectInput(const std::string&, const std::string&) override { return {}; }
+  std::vector<corevideo::modules::CaptureDeviceInfo> setAudioSyncOffset(const std::string&, int) override { return {}; }
+  std::vector<corevideo::modules::CaptureDeviceInfo> connect(const std::string&) override { return {}; }
+};
+}  // namespace
+
+TEST(MediaCoreCommand, AFadeToANeverCuedClipStartsAfterItsFirstPictureAndAudio) {
+  using Json = corevideo::rpc::Json;
+  auto gate = std::make_shared<corevideo::testing::ColdClipGate>();
+  gate->audioPending = true;  // the picture is ready at once; the sound is not
+  auto modules = corevideo::modules::createStubModules();
+  modules.mediaDecoderFactory = corevideo::testing::coldClipDecoderFactory(gate);
+  modules.captureDevice = std::make_unique<Task5NoCaptureDevice>();
+  auto owned = std::make_unique<TransitionPlanRecorder>(std::move(modules.compositor));
+  auto* recorder = owned.get();
+  modules.compositor = std::move(owned);
+  corevideo::core::MediaCore core(std::move(modules));
+  core.useZoomSourcesForTest({});
+  core.enableAudioOutputWorker();
+  corevideo::testing::ColdCutAudioPacer pacer(core, "media:clip");
+  const auto tick = [&] {
+    pacer.pump();
+    core.renderDisplayTick();
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  };
+  (void)core.applyCommand(slice3bEmptyScene("a", "load-scene-graph"));
+  for (int i = 0; i < 20; ++i) tick();
+  const auto outgoingPlanId = recorder->rendered.back().planId;
+
+  const auto taken = core.applyCommands(Json::Array{
+      Json::Object{{"type", "begin-take-transition"}, {"operationId", "cold-fade"},
+                   {"revision", 1}, {"mode", "fade"}, {"durationMs", 500}},
+      slice3bClipScene("b", "load-scene-graph"), slice3bEmptyScene("a", "set-preview-scene")});
+  EXPECT_EQ(taken.get("takeTransition")->getString("status"), "warming");
+
+  // Holding: Program is the outgoing plan and the fade has not started.
+  const auto holdUntil = std::chrono::steady_clock::now() + std::chrono::milliseconds(150);
+  int heldTicks = 0;
+  while (std::chrono::steady_clock::now() < holdUntil) {
+    tick();
+    ++heldTicks;
+    ASSERT_EQ(recorder->rendered.back().planId, outgoingPlanId)
+        << "held tick " << heldTicks << ": the fade began before the clip's first audio was ready";
+    const auto state = core.sessionState();
+    const auto* transition = state.get("takeTransition");
+    ASSERT_EQ(transition->getString("status"), "warming") << "held tick " << heldTicks;
+    ASSERT_EQ(transition->get("progress")->asNumber(), 0.0)
+        << "held tick " << heldTicks << ": elapsedMs advanced while the hold was on";
+  }
+  ASSERT_GT(heldTicks, 0);
+  ASSERT_TRUE(corevideo::testing::busSourceProducing(core, "media:clip"))
+      << "fixture: the clip's first picture never arrived during the hold";
+
+  gate->audioPending = false;
+  const size_t heldCount = recorder->rendered.size();
+  const auto releaseDeadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(700);
+  size_t firstReleased = 0;
+  while (std::chrono::steady_clock::now() < releaseDeadline && firstReleased == 0) {
+    tick();
+    for (size_t i = heldCount; i < recorder->rendered.size(); ++i) {
+      if (recorder->rendered[i].planId != outgoingPlanId) { firstReleased = i; break; }
+    }
+  }
+  ASSERT_NE(firstReleased, 0u) << "the fade never started after the clip's first audio";
+  EXPECT_TRUE(core.coldHoldCapLinesForTest().empty()) << "released by the cap, not by readiness";
+  const auto& first = recorder->rendered[firstReleased];
+  EXPECT_EQ(first.planId.rfind("take:cold-fade:1:", 0), 0u) << "the released frame is not the fade: " << first.planId;
+  EXPECT_EQ(first.incomingOpacity, 0.f) << "the fade did not start from 0 at the release tick";
+
+  // The fade progresses from 0 and completes, measured from the release.
+  const auto afterRelease = core.sessionState().get("takeTransition")->get("progress")->asNumber();
+  EXPECT_GT(afterRelease, 0.0);
+  EXPECT_LT(afterRelease, 0.2) << "the fade's clock ran during the hold";
+  const auto completeDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+  while (std::chrono::steady_clock::now() < completeDeadline &&
+         core.sessionState().get("takeTransition")->getString("status") != "completed") tick();
+  EXPECT_EQ(core.sessionState().get("takeTransition")->getString("status"), "completed");
+  float last = -1.f;
+  for (size_t i = firstReleased; i < recorder->rendered.size(); ++i) {
+    const auto& r = recorder->rendered[i];
+    if (r.planId.rfind("take:", 0) != 0) break;
+    EXPECT_GE(r.incomingOpacity, last) << "the fade went backwards at plan " << i;
+    last = r.incomingOpacity;
+  }
+  EXPECT_GT(last, 0.5f) << "the fade never progressed";
+
+  const auto soundUntil = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+  while (std::chrono::steady_clock::now() < soundUntil && pacer.firstHeardMs() < 0) tick();
+  ASSERT_GE(pacer.firstHeardMs(), 0) << "the clip was never heard";
+  EXPECT_EQ(pacer.firstHeardMs(), 0) << "the first " << pacer.firstHeardMs() << " ms of the faded-in clip's sound were lost";
+}
+
+TEST(MediaCoreCommand, AWipeToANeverCuedClipNeverShowsTheWarmingSlate) {
+  using Json = corevideo::rpc::Json;
+  auto gate = std::make_shared<corevideo::testing::ColdClipGate>();
+  gate->videoPending = true;
+  gate->audioPending = true;
+  auto modules = corevideo::modules::createStubModules();
+  modules.mediaDecoderFactory = corevideo::testing::coldClipDecoderFactory(gate);
+  modules.captureDevice = std::make_unique<Task5NoCaptureDevice>();
+  corevideo::core::MediaCore core(std::move(modules));
+  core.useZoomSourcesForTest({});
+  core.enableAudioOutputWorker();
+  const uint32_t slate = corevideo::compositor::kWarmingSlateRgba;
+  int slateFrames = 0, wipeFrames = 0, frames = 0;
+  const auto tick = [&] {
+    core.renderDisplayTick();
+    const auto& frame = core.lastProgramFrameForTest();
+    const auto& bgra = frame.preview.bgra;
+    ASSERT_FALSE(bgra.empty());
+    ++frames;
+    if (frame.renderPlanId.rfind("take:cold-wipe:", 0) == 0) ++wipeFrames;
+    for (size_t o = 0; o + 3 < bgra.size(); o += 4) {
+      if (bgra[o] == (slate & 0xff) && bgra[o + 1] == ((slate >> 8) & 0xff) && bgra[o + 2] == ((slate >> 16) & 0xff)) {
+        ++slateFrames;
+        EXPECT_TRUE(false) << "frame " << frames << " (" << frame.renderPlanId << ") shows the warming slate at byte " << o;
+        break;
+      }
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  };
+  (void)core.applyCommand(slice3bEmptyScene("a", "load-scene-graph"));
+  for (int i = 0; i < 5; ++i) tick();
+  ASSERT_EQ(slateFrames, 0) << "fixture: the outgoing scene itself shows the slate";
+
+  (void)core.applyCommands(Json::Array{
+      Json::Object{{"type", "begin-take-transition"}, {"operationId", "cold-wipe"},
+                   {"revision", 1}, {"mode", "wipe"}, {"durationMs", 300}, {"direction", "left-to-right"}},
+      slice3bClipScene("b", "load-scene-graph"), slice3bEmptyScene("a", "set-preview-scene")});
+  // Neither half is ready for ~100 ms; then the picture, ~60 ms later the sound.
+  const auto runFor = [&](std::chrono::milliseconds span) {
+    const auto until = std::chrono::steady_clock::now() + span;
+    while (std::chrono::steady_clock::now() < until) tick();
+  };
+  runFor(std::chrono::milliseconds(100));
+  gate->videoPending = false;
+  runFor(std::chrono::milliseconds(60));
+  gate->audioPending = false;
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+  while (std::chrono::steady_clock::now() < deadline &&
+         core.sessionState().get("takeTransition")->getString("status") != "completed") tick();
+  EXPECT_EQ(core.sessionState().get("takeTransition")->getString("status"), "completed");
+  EXPECT_GT(wipeFrames, 0) << "the wipe never rendered";
+  EXPECT_EQ(slateFrames, 0) << slateFrames << " of " << frames << " frames showed the warming slate";
+  EXPECT_TRUE(core.coldHoldCapLinesForTest().empty()) << "released by the cap, not by readiness";
+}
+
 // RULE 2: the same clip on BOTH buses is ONE rolling picture. Program and
 // Preview address the identical source id - there is no `preview:` namespace
 // any more - so the preview composite is handed the very frame Program drew.

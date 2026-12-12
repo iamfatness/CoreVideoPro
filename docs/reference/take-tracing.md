@@ -51,6 +51,9 @@ measurement rather than from the product.
   (graphics operate P3), so tied graphics enter and exit on every cut path, with or
   without `begin-take-transition`. During a cold-media hold the call is unsettled and
   is repeated when the hold ends, so the cut lands when the incoming scene goes on air.
+  Every Take mode holds (cut, fade, dip, wipe; lossless cold cut Task 5): the take
+  record completes on the release tick, and a fade, dip or wipe starts there
+  (`elapsedMs` 0 on the first released frame), so its duration runs from the release.
   Contract: `docs/reference/volt-native-instances.md`, "Scene ties".
 - **SUBSCRIPTION CHURN IS MEASURED PER SOURCE.** `ZoomEngineRuntime` keeps a
   ledger keyed by sourceUuid — a `generation` that increments on every real

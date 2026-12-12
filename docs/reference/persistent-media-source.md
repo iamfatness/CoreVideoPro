@@ -296,7 +296,7 @@ decoder" reasoning is unchanged and still true.**
   Take lost the reader's open time plus 0-20 ms of grid phase (lockstep: 74 ms with
   a 60 ms open). A **cold cut** (never cued) is cued and primed the same way during
   the cold-cut hold below, so it is heard from its first sample too. A clip opened
-  Live with no hold (a scene load that is not a cut Take) still loses its reader's
+  Live with no hold (a scene load that is not a Take) still loses its reader's
   open time, stated at the transport level by `AColdCutLosesOnlyTheAudioReadersOpenTime`
   (60 ms with a 60 ms open; was 80). Tests:
   `MediaTransports.AClipCuedInPreviewIsHeardFromItsFirstAudioSampleOnTheTake`,
@@ -320,8 +320,8 @@ decoder" reasoning is unchanged and still true.**
   CI as a "flake", 81 ms).
 - **A cold cut holds the old shot until the clip's first picture AND first sound are
   ready (lossless cold cut, owner ruling 2026-12-11: "Hold the previous shot until the
-  clip is ready ... and the clip's sound always starts at its beginning").** On a cut
-  Take (`begin-take-transition` mode `cut`, then `load-scene-graph`), `loadSceneGraph`
+  clip is ready ... and the clip's sound always starts at its beginning").** On a
+  Take (`begin-take-transition` of any mode, then `load-scene-graph`), `loadSceneGraph`
   arms the hold for every clip, scene background and audio bed in the incoming scene
   (`takeTransition_.coldMediaSourceIds` / `coldAudioOnlySourceIds`). Program keeps the
   outgoing scene while the incoming clip's transport opens it **Cued**, which decodes
@@ -341,7 +341,19 @@ decoder" reasoning is unchanged and still true.**
   (`MediaCore::coldHoldCapLinesForTest()` holds the same lines for tests). A guarded
   Shot Layout Take (`GuardedLayoutTake.cpp`) uses the same predicate on
   `take.coldSources` / `coldAudioOnlySources`: its receipt stays `warming` until it is
-  true or its 750 ms warmup ends (no cap line there). Only cut Takes hold today. Tests:
+  true or its 750 ms warmup ends (no cap line there). **Fades, dips and wipes hold too
+  (lossless cold cut Task 5, 2026-12-12).** The hold arms for every
+  `takeTransition_.mode`, not only `cut`: before, a fade or wipe to a never-cued clip
+  started at once and revealed the clip's warming slate (and lost its first sound)
+  until the decoder opened. While the hold is on, `applyTakeTransition` returns the
+  outgoing plan and `advanceTakeTransition` does not add `elapsedMs`, so the
+  transition starts at the release tick: `elapsedMs` is 0 on the first released frame
+  (the incoming layers at opacity 0 / zero reveal) and the operation completes
+  `durationMs` after the release. The snapshot's `takeTransition.status` reads
+  `warming` during the hold (progress 0), then `active`, then `completed`. Tests:
+  `MediaCoreCommand.AFadeToANeverCuedClipStartsAfterItsFirstPictureAndAudio`,
+  `AWipeToANeverCuedClipNeverShowsTheWarmingSlate`; unchanged and green:
+  `TakeTransitionTracksOneEdgeTriggeredOperationToCompletion`. Cut-hold tests:
   `ProgramPixelContinuity.NeverCuedClipHoldsOutgoingProgramUntilItsFirstAudioIsReady`,
   `AColdClipWithoutAudioCutsOnItsFirstPicture`, `ACuedClipTakenToProgramCutsOnTheNextTick`,
   `SecondTakeDuringAnAudioWarmupStartsFromTheSceneStillOnAir`,
