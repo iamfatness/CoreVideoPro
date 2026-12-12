@@ -1296,6 +1296,25 @@ TEST(MediaTransports, AColdCutOfANewSourceIsHeardFromItsFirstSampleWhenTheDecode
   EXPECT_EQ(rig.firstGap(0, 300), -1) << "a gap in the clip's first 300 ms";
 }
 
+// Lossless cold cut (owner ruling 2026-12-11): the core holds the previous shot until the incoming clip's
+// first picture AND first audio are ready, so the transport must say when a cued source's first audio is.
+TEST(MediaTransports, ACuedClipReportsItsFirstAudioReadyOnlyAfterItsReaderDelivers) {
+  const auto gate = std::make_shared<AudioDecodeGate>();
+  LockstepTransport rig([gate] { return std::make_unique<MediaClipDecoder>(std::make_shared<PendableAudioReaders>(gate)); });
+  gate->pending = true;
+  ASSERT_TRUE(rig.open("/fixture/x.mp4", /*cued=*/true));
+  for (int i = 0; i < 50; ++i) ASSERT_TRUE(rig.step()) << "the decoder worker stopped running";
+  EXPECT_FALSE(rig.t.firstAudioReady("media:test")) << "ready before the reader delivered anything";
+  EXPECT_TRUE(rig.t.firstAudioReady("media:unknown")) << "an unknown source has nothing to wait for";
+  gate->pending = false;
+  bool ready = false;
+  for (int i = 0; i < 200 && !ready; ++i) {
+    ASSERT_TRUE(rig.step()) << "the decoder worker stopped running";
+    ready = rig.t.firstAudioReady("media:test");
+  }
+  EXPECT_TRUE(ready) << "never ready after the reader delivered";
+}
+
 TEST(MediaTransports, AClipWhoseAudioDecodeFallsBehindAtItsTailIsNotEndedEarlyAndItsLastWindowIsHeard) {
   const auto gate = std::make_shared<AudioDecodeGate>();
   LockstepTransport rig([gate] { return std::make_unique<MediaClipDecoder>(std::make_shared<PendableAudioReaders>(gate)); });

@@ -92,6 +92,9 @@ class MediaTransports final {
     MediaTransportState state = MediaTransportState::Cued;
     bool restartRequested = false;  // worker: a NEW decoder instance at 0, behind the held frame
     bool resumeRequested = false;   // worker: cued -> live: dropQueued + audio on + clock resume
+    // The worker has seen the decoder's mediaAudioReady() true (right after primeMediaAudio) and keeps it
+    // true until a new decoder instance (restartRequested). Read via firstAudioReady() by the render tick.
+    bool audioReady = false;
     std::mutex mutex;
     std::condition_variable changed;
     bool wake = false;
@@ -247,6 +250,7 @@ class MediaTransports final {
                 found->second->desired = *curr;
                 found->second->state = MediaTransportState::Cued;
                 found->second->restartRequested = true;
+                found->second->audioReady = false;
                 found->second->audio.clear();
                 found->second->wake = true;
               }
@@ -415,7 +419,7 @@ class MediaTransports final {
         entry->state = decision->next;
         // Ended -> Play is OpenLive on an entry that already exists: a new
         // decoder instance from 0, which is exactly what restartRequested is.
-        if (decision->action == MediaTransportAction::OpenLive) entry->restartRequested = true;
+        if (decision->action == MediaTransportAction::OpenLive) { entry->restartRequested = true; entry->audioReady = false; }
         // popAudio() updates audioNextTime under this same lock, so it is the
         // slot after the last window emitted: where the heard audio stopped.
         // Only while the clock is RUNNING: a Pause that follows a Play the
@@ -516,6 +520,16 @@ class MediaTransports final {
     }
     changed_.notify_all();
     return result;
+  }
+
+  // True when the source's worker has seen its first audio ready, or when the id is unknown (nothing to wait
+  // for). Safe from any thread; cheap (two short locks, like snapshot()).
+  bool firstAudioReady(const std::string& sourceId) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const auto found = entries_.find(sourceId);
+    if (found == entries_.end()) return true;
+    std::lock_guard<std::mutex> entryLock(found->second->mutex);
+    return found->second->audioReady;
   }
 
   std::vector<std::string> warnings() const {
@@ -747,6 +761,7 @@ class MediaTransports final {
           std::lock_guard<std::mutex> lock(entry->mutex);
           entry->video.dropQueued(); entry->clockFrozen = false; entry->audio.clear();
           entry->pauseHeardThroughMs = -1;
+          entry->audioReady = false;
         }
         if (resume) {
           // Cued -> Live (#449 hand-off, now in-place): the poster frames were
@@ -877,7 +892,14 @@ class MediaTransports final {
         // #1322. A cued clip primes its audio reader (opened at 0, first
         // windows buffered, nothing emitted) so the Take is heard from its
         // first sample. A paused clip that has rolled never gets here.
-        if (prefetchDecoder && !playing && !playedOnce) prefetchDecoder->primeMediaAudio(request);
+        if (prefetchDecoder && !playing && !playedOnce) {
+          prefetchDecoder->primeMediaAudio(request);
+          // mediaAudioReady() is confined to this thread (same as primeMediaAudio); publish it for other threads.
+          if (prefetchDecoder->mediaAudioReady()) {
+            std::lock_guard<std::mutex> lock(entry->mutex);
+            entry->audioReady = true;
+          }
+        }
         bool sawNewFrame = false;
         for (auto& sample : video) arrival.prepare(sample.frame);
         for (const auto& sample : video) {
