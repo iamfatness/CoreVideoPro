@@ -258,8 +258,9 @@ decoder" reasoning is unchanged and still true.**
   **A clip never cued in Preview** has no warm decoder to adopt; the cold-cut
   hold below (#449 step 1, then the lossless cold cut of 2026-12-11) keeps the
   outgoing picture on Program until it is ready. `scripts/qa/media-take-ab.py
-  --skip-cue` was the control run for that gap; it has not been re-run since the
-  hold landed.
+  --skip-cue` was the control run for that gap; Task 9 re-ran it against the hold
+  (2026-12-12, new `--record-only` mode, commit `0be63fc2`, real clips, Program
+  recorded): see "Real-app check" below.
 - **The 16-decoder cap warning names the refused source** instead of just stating
   the count, and a loud, once-per-id `[media-playback]` warning fired when two
   different playback identities requested one source id — a real risk once media
@@ -347,7 +348,19 @@ decoder" reasoning is unchanged and still true.**
   (`MediaCore::coldHoldCapLinesForTest()` holds the same lines for tests). A guarded
   Shot Layout Take (`GuardedLayoutTake.cpp`) uses the same predicate on
   `take.coldSources` / `coldAudioOnlySources`: its receipt stays `warming` until it is
-  true or its 750 ms warmup ends (no cap line there). **Fades, dips and wipes hold too
+  true or its 750 ms warmup ends (no cap line there; the warmup adds the nominal frame
+  interval per render tick, not wall time), for **every** Take mode (final fix wave,
+  2026-12-12: it armed for `cut` only, so a fade, dip or wipe layout to a never-cued
+  clip committed at once and showed the warming slate). The warmup runs before the
+  commit, so the transition starts at the commit; the commit itself skips the ordinary
+  hold (`committingLayoutTake_`). While an ordinary Take is holding
+  (`waitingForColdMedia`), a guarded layout Take of any mode is refused with
+  `an-earlier-take-is-warming`; while a layout is warming, another is refused with
+  `another-layout-take-is-pending` and any other scene load or transition batch is a
+  `guarded-layout-take-pending` protocol failure. Test:
+  `MediaCoreCommand.GuardedShotLayoutFadeWaitsForTheColdClip` (receipt `warming` while
+  the clip's picture, then its audio, is pending; `ready`, then `committed` on the
+  replay; no warming-slate frame in the fade; first heard media ms 0). **Fades, dips and wipes hold too
   (lossless cold cut Task 5, 2026-12-12).** The hold arms for every
   `takeTransition_.mode`, not only `cut`: before, a fade or wipe to a never-cued clip
   started at once and revealed the clip's warming slate (and lost its first sound)
@@ -436,34 +449,70 @@ decoder" reasoning is unchanged and still true.**
   `firstAudioReady` both hold, capped at 750 ms (`take_lands_ms`, `capped=1` if the cap is hit).
   Then the clip goes Live (Resume) and the pacer times, from the Resume, the first popped
   window (`first_window_ms_after_live`) and the first window with a non-zero sample
-  (`first_audible_ms_after_live`). **What is reported and why:** real files carry no timecode
-  marker, so the media position of a window cannot be read back from the PCM; the test reports
-  the time after Resume instead. A window popped 3-19 ms after the Resume is the clip's first
-  (the pacer pops on a 20 ms grid); a first-audible time well after that is either leading
-  silence in the file or lost sound, and this test cannot tell which (see the `.mov` rows).
-  Windows dev build, files cached, 5 runs each (raw lines in the Task 8 report). The old
-  live-open numbers (Windows dev build, `mode=live`, re-run the same day) are kept beside them:
+  (`first_audible_ms_after_live`). The test reads `resumeAt` just **before** the
+  `transports.apply()` that turns the clip Live, so the after-Resume times include that apply.
+  **What is reported and why:** real files carry no timecode marker, so the media position of
+  a window cannot be read back from the PCM. These are times only: they say when a window was
+  popped or first carried a non-zero sample, never which part of the clip it carried. Windows
+  dev build (Release), files cached, 5 runs each. The raw lines are in
+  `docs/qa/lossless-cold-cut-measurements-2026-12-12.md`. The old live-open numbers (Windows dev
+  build, `mode=live`, re-run the same day) are kept beside them. **End-to-end** is
+  `take_lands_ms` + first audible after Resume, per run (Take to first non-zero window,
+  approximately: the few statements between the ready poll and `resumeAt` are in neither
+  number):
 
-  | clip | HOLD: take_lands_ms | HOLD: first window / first audible after Resume | LIVE: first picture / first audible after the cut |
-  |---|---|---|---|
-  | `flash-beep.mp4` | 38-79 | 10-12 / 1010-1012 | 41-77 / 1009-1010 |
-  | `v12044gd0000cu65vpfog65m1t1hn0jg.mov` | 32-40 | 10-19 / 49-59 | 32-38 / 49-52 |
-  | `IMG_8393.MOV` | 36-45 | 4-15 / 45-55 | 39-43 / 49-50 |
-  | `Thank You Jesus for the Blood.mp4` | 60-65 | 3-10 / 3-10 | 176-179 / 29-30 |
-  | `2025-03-08 16-06-22.mp4` (#1407, float PCM) | 142-214 | none / none (no audio) | 158-196 / none |
-  | `OH2_EarthBG_03-HQ.mov` (no audio track) | 104-119 | none / none | 207-217 / none |
+  | clip | HOLD: take_lands_ms | HOLD: first window / first audible after Resume | HOLD end-to-end: Take to first audible | LIVE: first picture / first audible after the cut |
+  |---|---|---|---|---|
+  | `flash-beep.mp4` | 38-79 | 10-12 / 1010-1012 | 1050-1089 (first second of the file is silent) | 41-77 / 1009-1010 |
+  | `v12044gd0000cu65vpfog65m1t1hn0jg.mov` | 32-40 | 10-19 / 49-59 | 89-91 | 32-38 / 49-52 |
+  | `IMG_8393.MOV` | 36-45 | 4-15 / 45-55 | 89-91 | 39-43 / 49-50 |
+  | `Thank You Jesus for the Blood.mp4` | 60-65 | 3-10 / 3-10 | 68-71 | 176-179 / 29-30 |
+  | `2025-03-08 16-06-22.mp4` (#1407, float PCM) | 142-214 | none / none (no audio) | no audio | 158-196 / none |
+  | `OH2_EarthBG_03-HQ.mov` (no audio track) | 104-119 | none / none | no audio | 207-217 / none |
 
-  No run hit the 750 ms cap. The #1407 file lands on its picture (take_lands 142-214 ms with
-  `audio_ready=1`: a clip whose audio cannot open reports ready, so it never waits for sound).
-  `flash-beep.mp4` is silent for its first second (its beep is at about 1010 ms in both modes),
-  so its first audible window says nothing about lost sound; its first window popped 10-12 ms
-  after the Resume. **Surprise, not explained:** on the two phone-style `.mov` clips the first
-  audible window comes 45-59 ms after the Resume, i.e. two windows after the first popped one in
-  hold mode (one window in live mode). Either the files start with about 40 ms of silence (the
-  live mode's 20 ms gap plus one window of decoder priming) or the hold mode skips a window; the
-  PCM has no marker to tell, so this is open. `Thank You...mp4` has sound in its very first
-  window (3-10 ms after the Resume), which is the evidence that a clip with immediate sound
-  is heard from its beginning.
+  No run hit the 750 ms cap. The #1407 file landed on its picture (take_lands 142-214 ms):
+  every one of its runs printed `audio_ready=1` together with the warning "could not be opened
+  for Program audio", and none waited for sound. (That is what was observed; the test does not
+  show the mechanism.) `flash-beep.mp4` is silent for its first second (its beep is at about
+  1010 ms in both modes), so its first audible time says nothing about lost sound; its first
+  window popped 10-12 ms after the Resume. **Not explained:** on the two phone-style `.mov`
+  clips the first non-zero window comes 45-59 ms after the Resume, two windows after the first
+  popped one in hold mode (one window in live mode). This harness cannot tell leading silence
+  in the file from a skipped window. `Thank You...mp4` had a non-zero sample in its first
+  popped window (3-10 ms after the Resume); that shows when sound started, not which media
+  position it came from.
+- **Real-app check (lossless cold cut Task 9, 2026-12-12).** Which part of the clip is heard
+  and seen was measured on recordings, not inferred from timing: the real core over its IPC
+  (`scripts/qa/media-take-ab.py --skip-cue --record-only`, the shell's Take batch, Program
+  recorded) and the full WinUI app over the control API, on an isolated profile. Evidence
+  folder `D:\CoreVideo-QA\cold-cut-20261212\` (not in the repo); per-run numbers, judges and
+  recording paths in `docs/qa/lossless-cold-cut-measurements-2026-12-12.md`. What it showed:
+  - Cold cut to `IMG_8393.MOV` (loud from sample 0, looping): cross-correlating the source
+    against the recording places the source's t=0 at 1.21248 s (correlation 0.999), and the
+    recording's first eight 10 ms windows match the source within 0.1 dB, from -40.5 dBFS in
+    0-10 ms. Nothing was heard before the cut (-84.8 dBFS in the 0.3 s before). The take frame
+    reads YAVG 101.75 (source frame 0) and the next runs map one-to-one onto source frames 0-6.
+    In this run the clip's sound and picture started at their beginning. (This recording also
+    carries IMG_8393's first 80 ms, so the 45-55 ms in the harness table above was not lost
+    sound in this run; the harness gap itself is still not explained.)
+  - Cold cut to `flash-beep.mp4` (2 runs): no frame in the 35-46 luma band (no warming or
+    failed slate); the clip's picture runs 60/6/24/12/30/18 are all present after the take
+    frame; cross-correlation 1.0, beep onsets spaced as in the source.
+  - 1000 ms fade to cold 4K ProRes `OH2_EarthBG_03-HQ.mov`: `warming` for 198-229 ms, then the
+    fade starts at progress 0.03 and rises smoothly; chroma shows no slate-to-clip step.
+  - Full app: `warming` with `onAirSceneId` on the outgoing scene at +91 ms, `active` at
+    +160 ms; a warm Take never reported `warming`.
+  - **Finding A:** on a cold cut the clip's frame 0 stays on air one extra output frame
+    (16.7 ms at 60 fps): 61 frames of `flash-beep` frame-0 black in both cold runs against 60
+    warm, and `IMG_8393` frame 0 for 3 output ticks instead of 2. It is frame 0, not a black
+    or slate frame. Cause (from the code, not separately measured): the hold releases inside
+    a render tick, so the clip clock starts one output frame after frame 0 is first shown. A/V
+    alignment from the clip start (audio against the picture clock, the flash) matched a warm
+    Take within one frame (-1.8..+4.4 ms); measured from the first displayed frame cold reads
+    about one frame later than warm, because of the extra frame 0.
+  - Every recording, warm ones included, has an absolute audio-late offset (+18.5 ms at
+    48 kHz, +46 ms at 44.1 kHz); it is not caused by the cold cut and was not investigated.
+  - Not checked: a cold scene background, dips and wipes, the 750 ms cap path.
 
 Tests: `native/tests/MediaCoreCommandTest.cpp` (media identity across buses),
 `native/tests/MediaPlaybackTimelineTest.cpp` (the `OwnedMediaFrameSource.*` cases

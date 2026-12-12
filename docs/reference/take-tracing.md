@@ -71,7 +71,13 @@ measurement rather than from the product.
   batch, no added delay), the hold's release otherwise (`promoteRidersAtCut`, cleared by
   `promoteTakeRidersIfDue` just before the scene-tie cut). A second Take during a hold
   keeps the flag, so riders promote once, at the cut that actually happens. A guarded
-  layout Take commits its own riders and never holds. **Fade To Black is not a rider**:
+  layout Take commits its own riders. It never arms the ordinary render-tick hold;
+  instead its receipt stays `warming` (`GuardedLayoutTake.cpp`, same readiness
+  predicate, 750 ms warmup) until the incoming clips' first picture and audio are
+  ready, for every Take mode, and only then commits, so a fade, dip or wipe starts at
+  the commit. While an ordinary Take holds, a guarded layout Take of any mode is
+  refused (`an-earlier-take-is-warming`). Details:
+  `docs/reference/persistent-media-source.md`. **Fade To Black is not a rider**:
   `programBlackout_` is appended after `applyTakeTransition`, so pressed during a hold
   it covers the held frames.
 - **THE SHELL SHOWS A TAKE THAT IS WAITING** (lossless cold cut Task 7). The shell still
