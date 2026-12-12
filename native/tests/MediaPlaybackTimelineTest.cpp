@@ -1296,6 +1296,107 @@ TEST(MediaTransports, AColdCutOfANewSourceIsHeardFromItsFirstSampleWhenTheDecode
   EXPECT_EQ(rig.firstGap(0, 300), -1) << "a gap in the clip's first 300 ms";
 }
 
+// Lossless cold cut (owner ruling 2026-12-11): the core holds the previous shot until the incoming clip's
+// first picture AND first audio are ready, so the transport must say when a cued source's first audio is.
+TEST(MediaTransports, ACuedClipReportsItsFirstAudioReadyOnlyAfterItsReaderDelivers) {
+  const auto gate = std::make_shared<AudioDecodeGate>();
+  LockstepTransport rig([gate] { return std::make_unique<MediaClipDecoder>(std::make_shared<PendableAudioReaders>(gate)); });
+  gate->pending = true;
+  ASSERT_TRUE(rig.open("/fixture/x.mp4", /*cued=*/true));
+  for (int i = 0; i < 50; ++i) ASSERT_TRUE(rig.step()) << "the decoder worker stopped running";
+  EXPECT_FALSE(rig.t.firstAudioReady("media:test")) << "ready before the reader delivered anything";
+  EXPECT_TRUE(rig.t.firstAudioReady("media:unknown")) << "an unknown source has nothing to wait for";
+  gate->pending = false;
+  bool ready = false;
+  for (int i = 0; i < 200 && !ready; ++i) {
+    ASSERT_TRUE(rig.step()) << "the decoder worker stopped running";
+    ready = rig.t.firstAudioReady("media:test");
+  }
+  EXPECT_TRUE(ready) << "never ready after the reader delivered";
+}
+
+// A decoder that cannot report audio readiness (no IMediaVideoPrefetch, e.g. the Mac adapter) must never be
+// waited on: it is audio-ready, so a cold cut is no later than the picture-only rule.
+TEST(MediaTransports, ACuedSourceWhoseDecoderCannotReportAudioReadinessIsAudioReady) {
+  auto gate = std::make_shared<DecodeGate>();
+  MediaTransports t([gate] { return std::make_unique<TestDecoder>(gate); });
+  auto desired = testDesired(false, true);
+  desired.path = "/fixture/x.mp4";
+  ASSERT_EQ(t.apply({desired}, 0).size(), 1u);
+  bool ready = false;
+  for (int i = 0; i < 400 && !ready; ++i) {
+    ready = t.firstAudioReady("media:test");
+    if (!ready) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  EXPECT_TRUE(ready);
+}
+
+// Lossless cold cut Task 7 (round 2): a Take leaves out of its hold any source already ready at the
+// press, so the transport must say whether a source already holds a picture. False for an unknown id
+// (unlike firstAudioReady): a source with no transport has no picture to cut to.
+TEST(MediaTransports, FirstPictureReadyOnlyOnceTheSourceHoldsAPicture) {
+  auto gate = std::make_shared<DecodeGate>();
+  MediaTransports t([gate] { return std::make_unique<TestDecoder>(gate); });
+  auto desired = testDesired(false, true);
+  desired.assetId = "blocked";  // the decoder blocks in its first poll until the gate opens
+  desired.path = "/fixture/x.mp4";
+  auto ch = t.apply({desired}, 0);
+  ASSERT_EQ(ch.size(), 1u);
+  if (ch.empty()) return;
+  auto e = ch.front().entry;
+  for (int i = 0; i < 400 && gate->blocked.load() == 0; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  ASSERT_GT(gate->blocked.load(), 0) << "fixture: the decoder never polled";
+  EXPECT_FALSE(t.firstPictureReady("media:test")) << "ready before the decoder produced a picture";
+  EXPECT_FALSE(t.firstPictureReady("media:unknown")) << "an unknown source has no picture";
+  {
+    std::lock_guard<std::mutex> lock(gate->mutex);
+    gate->released = true;
+  }
+  gate->changed.notify_all();
+  bool ready = false;
+  for (int i = 0; i < 400 && !ready; ++i) {
+    (void)MediaTransports::selectVideo(*e, steadyNowMs() * 10000);  // a bus showing it, as a render tick does
+    ready = t.firstPictureReady("media:test");
+    if (!ready) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  EXPECT_TRUE(ready) << "never ready after the decoder produced a picture";
+}
+
+// Round 3: a poster only PREPARED (queued) does not count. The Cued->Live resume drops the queue and keeps
+// only the selected picture, so a queued-only poster would leave the cut with no picture. It counts once a
+// bus has selected it (the render tick's selectVideo).
+TEST(MediaTransports, FirstPictureReadyCountsOnlyASelectedPicture) {
+  auto gate = std::make_shared<DecodeGate>();
+  MediaTransports t([gate] { return std::make_unique<TestDecoder>(gate); });
+  auto ch = t.apply({testDesired(false, true)}, 0);
+  ASSERT_EQ(ch.size(), 1u);
+  if (ch.empty()) return;
+  auto e = ch.front().entry;
+  bool queued = false;
+  for (int i = 0; i < 400 && !queued; ++i) {
+    for (const auto& row : t.snapshot()) if (row.sourceId == "media:test" && row.videoQueued > 0) queued = true;
+    if (!queued) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  ASSERT_TRUE(queued) << "fixture: the decoder never prepared a poster";
+  EXPECT_FALSE(t.firstPictureReady("media:test")) << "a poster only in the queue counted as ready";
+  ASSERT_TRUE(MediaTransports::selectVideo(*e, steadyNowMs() * 10000).has_value());
+  EXPECT_TRUE(t.firstPictureReady("media:test")) << "the selected poster did not count";
+}
+
+// A clip opened live is never primed; it is rolling, so it is not waiting for anything.
+TEST(MediaTransports, ALiveOpenedClipIsAudioReadyWithoutBeingPrimed) {
+  const auto gate = std::make_shared<AudioDecodeGate>();
+  gate->pending = true;  // even with its reader pending
+  LockstepTransport rig([gate] { return std::make_unique<MediaClipDecoder>(std::make_shared<PendableAudioReaders>(gate)); });
+  ASSERT_TRUE(rig.open("/fixture/x.mp4", /*cued=*/false));
+  bool ready = false;
+  for (int i = 0; i < 200 && !ready; ++i) {
+    ASSERT_TRUE(rig.step()) << "the decoder worker stopped running";
+    ready = rig.t.firstAudioReady("media:test");
+  }
+  EXPECT_TRUE(ready);
+}
+
 TEST(MediaTransports, AClipWhoseAudioDecodeFallsBehindAtItsTailIsNotEndedEarlyAndItsLastWindowIsHeard) {
   const auto gate = std::make_shared<AudioDecodeGate>();
   LockstepTransport rig([gate] { return std::make_unique<MediaClipDecoder>(std::make_shared<PendableAudioReaders>(gate)); });

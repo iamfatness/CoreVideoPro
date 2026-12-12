@@ -19,6 +19,7 @@
 // for the clip cue too - see the second test).
 
 #include "core/MediaCore.h"
+#include "ColdCutClipFixture.h"
 #include "MediaTestSupport.h"
 #include "modules/Interfaces.h"
 #include "rpc/Json.h"
@@ -27,8 +28,11 @@
 
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
+#include <functional>
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
 #include <chrono>
@@ -352,12 +356,15 @@ TEST(ProgramPixelContinuity, NeverCuedClipHoldsOutgoingProgramUntilItsFirstPictu
   EXPECT_TRUE(cutReachedProgram) << "cold decoder never released the deferred cut";
 }
 
+// Neither the picture nor the sound of this clip ever arrives (a real decoder
+// whose readers stay Pending): the cut still happens at the 750 ms cap, and
+// the cap names the source and both halves it was still waiting for.
 TEST(ProgramPixelContinuity, FailedColdClipCannotHoldOutgoingProgramForever) {
-  auto release = std::make_shared<std::atomic_bool>(false);
+  auto gate = std::make_shared<corevideo::testing::ColdClipGate>();
+  gate->videoPending = true;
+  gate->audioPending = true;
   auto modules = corevideo::modules::createStubModules();
-  modules.mediaDecoderFactory = [release] {
-    return std::make_unique<GatedColdClipDecoder>(release);
-  };
+  modules.mediaDecoderFactory = corevideo::testing::coldClipDecoderFactory(gate);
   modules.captureDevice = std::make_unique<NoCaptureDevice>();
   MediaCore core(std::move(modules));
   core.useZoomSourcesForTest({});
@@ -379,6 +386,9 @@ TEST(ProgramPixelContinuity, FailedColdClipCannotHoldOutgoingProgramForever) {
   EXPECT_NE(core.lastProgramFrameForTest().renderPlanId, beforeId)
       << "an asset that never decodes must not pin the prior Program forever";
   EXPECT_EQ(core.sessionState().get("takeTransition")->getString("status"), "completed");
+  // The cap's diagnostic: one line per source not ready, naming what it lacked.
+  EXPECT_EQ(core.coldHoldCapLinesForTest(),
+            (std::vector<std::string>{"[take-cold-hold] cap source=media:clip waiting=picture+audio\n"}));
 }
 
 TEST(ProgramPixelContinuity, SecondTakeDuringWarmupStartsFromTheSceneStillOnAir) {
@@ -413,6 +423,405 @@ TEST(ProgramPixelContinuity, SecondTakeDuringWarmupStartsFromTheSceneStillOnAir)
   ASSERT_NE(records, nullptr);
   ASSERT_FALSE(records->asArray().empty());
   EXPECT_EQ(records->asArray().back().getString("fromSceneId"), "outgoing");
+}
+
+// ---------------------------------------------------------------------------
+// Lossless cold cut (owner ruling 2026-12-11): "Hold the previous shot until
+// the clip is ready ... and the clip's sound always starts at its beginning."
+// A cold cut holds Program until the clip's first picture AND its first audio
+// window are ready. These drive a REAL MediaClipDecoder (ColdCutClipFixture.h)
+// whose picture and sound readers can each be held Pending.
+// ---------------------------------------------------------------------------
+namespace {
+struct ColdCutRig {
+  std::shared_ptr<corevideo::testing::ColdClipGate> gate = std::make_shared<corevideo::testing::ColdClipGate>();
+  std::unique_ptr<MediaCore> core;
+  std::string beforeId;
+};
+
+std::unique_ptr<ColdCutRig> coldCutRig(bool audioPending, bool videoPending = false, bool noAudioTrack = false) {
+  auto rig = std::make_unique<ColdCutRig>();
+  rig->gate->audioPending = audioPending;
+  rig->gate->videoPending = videoPending;
+  rig->gate->noAudioTrack = noAudioTrack;
+  auto modules = corevideo::modules::createStubModules();
+  modules.mediaDecoderFactory = corevideo::testing::coldClipDecoderFactory(rig->gate);
+  modules.captureDevice = std::make_unique<NoCaptureDevice>();
+  rig->core = std::make_unique<MediaCore>(std::move(modules));
+  rig->core->useZoomSourcesForTest({});
+  rig->core->enableAudioOutputWorker();
+  (void)rig->core->applyCommand(sceneWithNoBackground("outgoing", "load-scene-graph"));
+  rig->core->renderDisplayTick();
+  rig->beforeId = rig->core->lastProgramFrameForTest().renderPlanId;
+  return rig;
+}
+
+void takeColdClip(MediaCore& core, const char* operationId, int revision = 1) {
+  (void)core.applyCommands(corevideo::rpc::Json::Array{
+      corevideo::rpc::Json::Object{
+          {"type", "begin-take-transition"}, {"operationId", operationId},
+          {"revision", revision}, {"mode", "cut"}, {"durationMs", 0}},
+      sceneWithClipRoute("incoming", "load-scene-graph"),
+      sceneWithNoBackground("outgoing", "set-preview-scene")});
+}
+}  // namespace
+
+TEST(ProgramPixelContinuity, NeverCuedClipHoldsOutgoingProgramUntilItsFirstAudioIsReady) {
+  auto rig = coldCutRig(/*audioPending=*/true);
+  auto& core = *rig->core;
+  takeColdClip(core, "cold-audio");
+  // The picture is ready: the clip's poster is on the bus.
+  ASSERT_TRUE(corevideo::testing::renderUntil(core, [](MediaCore& c) {
+    return corevideo::testing::busSourceProducing(c, "media:clip");
+  }, 500)) << "fixture: the clip's first picture never arrived";
+  for (int tick = 0; tick < 10; ++tick) {
+    core.renderDisplayTick();
+    ASSERT_EQ(core.lastProgramFrameForTest().renderPlanId, rig->beforeId)
+        << "tick " << tick << ": the cut landed on the picture while the clip's first audio was not ready";
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  }
+
+  rig->gate->audioPending = false;
+  auto* transports = core.mediaTransportsForTest();
+  ASSERT_NE(transports, nullptr);
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
+  bool cut = false;
+  while (std::chrono::steady_clock::now() < deadline) {
+    // Ready BEFORE this tick, so this very tick must release the cut.
+    const bool audioReady = transports->firstAudioReady("media:clip");
+    core.renderDisplayTick();
+    const auto& frame = core.lastProgramFrameForTest();
+    if (audioReady) {
+      ASSERT_NE(frame.renderPlanId, rig->beforeId) << "the first audio was ready but the cut did not land on the next tick";
+      EXPECT_NEAR(meanLuma(frame), 16.0, 2.0) << "the first incoming Program frame must be decoded clip pixels";
+      cut = true;
+      break;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  }
+  EXPECT_TRUE(cut) << "the clip's first audio never became ready";
+  EXPECT_TRUE(core.coldHoldCapLinesForTest().empty()) << "released by the cap, not by readiness";
+}
+
+TEST(ProgramPixelContinuity, AColdClipWithoutAudioCutsOnItsFirstPicture) {
+  auto rig = coldCutRig(/*audioPending=*/false, /*videoPending=*/true, /*noAudioTrack=*/true);
+  auto& core = *rig->core;
+  takeColdClip(core, "cold-silent");
+  for (int tick = 0; tick < 3; ++tick) {
+    core.renderDisplayTick();
+    ASSERT_EQ(core.lastProgramFrameForTest().renderPlanId, rig->beforeId) << "cut before the first picture";
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  }
+  rig->gate->videoPending = false;
+  const auto released = std::chrono::steady_clock::now();
+  bool cut = false;
+  while (std::chrono::steady_clock::now() - released < std::chrono::milliseconds(300)) {
+    core.renderDisplayTick();
+    if (core.lastProgramFrameForTest().renderPlanId != rig->beforeId) { cut = true; break; }
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  }
+  EXPECT_TRUE(cut) << "a clip with no audio track waited for sound it does not have";
+  EXPECT_NEAR(meanLuma(core.lastProgramFrameForTest()), 16.0, 2.0);
+  EXPECT_TRUE(core.coldHoldCapLinesForTest().empty()) << "released by the cap, not by its picture";
+}
+
+// A clip cued in Preview is primed (picture and sound) before the Take, so the
+// hold adds nothing: the cut renders on the first tick after the Take.
+TEST(ProgramPixelContinuity, ACuedClipTakenToProgramCutsOnTheNextTick) {
+  auto rig = coldCutRig(/*audioPending=*/false);
+  auto& core = *rig->core;
+  (void)core.applyCommand(sceneWithClipRoute("incoming", "set-preview-scene"));
+  auto* transports = core.mediaTransportsForTest();
+  ASSERT_NE(transports, nullptr);
+  ASSERT_TRUE(corevideo::testing::renderUntil(core, [transports](MediaCore& c) {
+    return corevideo::testing::busSourceProducing(c, "media:clip") && transports->firstAudioReady("media:clip");
+  })) << "the cued clip never primed";
+  const auto before = core.lastProgramFrameForTest().renderPlanId;
+  takeColdClip(core, "cued");
+  core.renderDisplayTick();
+  EXPECT_NE(core.lastProgramFrameForTest().renderPlanId, before) << "a cued clip's cut was delayed";
+  EXPECT_NEAR(meanLuma(core.lastProgramFrameForTest()), 16.0, 2.0);
+}
+
+// Lossless cold cut Task 7 (round 2): a source already ready at the press (picture and first audio)
+// is not armed at all, so a Take to a cued clip reports no hold in its own reply: the shell never shows
+// "Taking..." for a warm Take, and Program cuts on the next tick.
+TEST(ProgramPixelContinuity, ACuedClipTakeArmsNoHoldAndItsOwnReplySaysSo) {
+  auto rig = coldCutRig(/*audioPending=*/false);
+  auto& core = *rig->core;
+  (void)core.applyCommand(sceneWithClipRoute("incoming", "set-preview-scene"));
+  auto* transports = core.mediaTransportsForTest();
+  ASSERT_NE(transports, nullptr);
+  ASSERT_TRUE(corevideo::testing::renderUntil(core, [transports](MediaCore& c) {
+    return corevideo::testing::busSourceProducing(c, "media:clip") && transports->firstAudioReady("media:clip") &&
+           transports->firstPictureReady("media:clip");
+  })) << "the cued clip never primed";
+  const auto reply = core.applyCommands(corevideo::rpc::Json::Array{
+      corevideo::rpc::Json::Object{
+          {"type", "begin-take-transition"}, {"operationId", "warm"},
+          {"revision", 1}, {"mode", "cut"}, {"durationMs", 0}},
+      sceneWithClipRoute("incoming", "load-scene-graph"),
+      sceneWithNoBackground("outgoing", "set-preview-scene")});
+  const auto* take = reply.get("takeTransition");
+  ASSERT_NE(take, nullptr);
+  EXPECT_NE(take->getString("status"), "warming") << "a warm Take armed a hold";
+  EXPECT_TRUE(take->get("coldSourceIds")->asArray().empty()) << "a warm Take lists cold sources";
+  const auto before = core.lastProgramFrameForTest().renderPlanId;
+  core.renderDisplayTick();
+  EXPECT_NE(core.lastProgramFrameForTest().renderPlanId, before) << "the warm cut did not land on the next tick";
+  EXPECT_NEAR(meanLuma(core.lastProgramFrameForTest()), 16.0, 2.0);
+}
+
+// A scene with a warm cued clip and a cold background arms only the background.
+TEST(ProgramPixelContinuity, AWarmClipWithAColdBackgroundArmsOnlyTheBackground) {
+  auto rig = coldCutRig(/*audioPending=*/false);
+  auto& core = *rig->core;
+  (void)core.applyCommand(sceneWithClipRoute("cue", "set-preview-scene"));
+  auto* transports = core.mediaTransportsForTest();
+  ASSERT_NE(transports, nullptr);
+  ASSERT_TRUE(corevideo::testing::renderUntil(core, [transports](MediaCore& c) {
+    return corevideo::testing::busSourceProducing(c, "media:clip") && transports->firstAudioReady("media:clip") &&
+           transports->firstPictureReady("media:clip");
+  })) << "the cued clip never primed";
+  auto incomingObject = sceneWithClipRoute("incoming", "load-scene-graph").asObject();
+  incomingObject["background"] = corevideo::rpc::Json::Object{
+      {"mediaAssetId", "bg"}, {"mediaAssetName", "bg"}, {"mediaAssetKind", "video"},
+      {"mediaAssetPath", "C:\\media\\bg.mp4"}, {"playing", true}};
+  const corevideo::rpc::Json incoming{incomingObject};
+  const auto reply = core.applyCommands(corevideo::rpc::Json::Array{
+      corevideo::rpc::Json::Object{
+          {"type", "begin-take-transition"}, {"operationId", "warm-clip-cold-bg"},
+          {"revision", 1}, {"mode", "cut"}, {"durationMs", 0}},
+      incoming, sceneWithNoBackground("outgoing", "set-preview-scene")});
+  const auto* take = reply.get("takeTransition");
+  ASSERT_NE(take, nullptr);
+  EXPECT_EQ(take->getString("status"), "warming");
+  std::vector<std::string> cold;
+  for (const auto& id : take->get("coldSourceIds")->asArray()) cold.push_back(id.asString());
+  EXPECT_EQ(cold, std::vector<std::string>{"background:bg"}) << "the warm clip was armed";
+}
+
+// Task 7 (round 3): readiness is judged AFTER the Take's desired rows are applied. The clip was cued
+// and primed at one path, then relinked: the Take's row carries a new path, so its transport Reopens
+// (a new decoder, the old picture and primed audio discarded). Judged at the press, the old entry
+// looked ready and the cut landed on the warming slate with its audio head lost. It must hold.
+TEST(ProgramPixelContinuity, ARelinkedCuedClipStillHoldsUntilItsNewDecoderIsReady) {
+  auto rig = coldCutRig(/*audioPending=*/false);
+  auto& core = *rig->core;
+  (void)core.applyCommand(sceneWithClipRoute("cue", "set-preview-scene"));
+  auto* transports = core.mediaTransportsForTest();
+  ASSERT_NE(transports, nullptr);
+  ASSERT_TRUE(corevideo::testing::renderUntil(core, [transports](MediaCore& c) {
+    return corevideo::testing::busSourceProducing(c, "media:clip") && transports->firstAudioReady("media:clip") &&
+           transports->firstPictureReady("media:clip");
+  })) << "the cued clip never primed";
+  rig->gate->audioPending = true;  // the relinked file's sound is not ready yet
+  auto relinked = sceneWithClipRoute("incoming", "load-scene-graph").asObject();
+  auto routes = relinked["routes"].asArray();
+  auto route = routes.front().asObject();
+  route["mediaAssetPath"] = "C:\\media\\clip-relinked.mp4";
+  routes.front() = corevideo::rpc::Json{route};
+  relinked["routes"] = corevideo::rpc::Json{routes};
+  const auto reply = core.applyCommands(corevideo::rpc::Json::Array{
+      corevideo::rpc::Json::Object{
+          {"type", "begin-take-transition"}, {"operationId", "relinked"},
+          {"revision", 1}, {"mode", "cut"}, {"durationMs", 0}},
+      corevideo::rpc::Json{relinked}, sceneWithNoBackground("outgoing", "set-preview-scene")});
+  const auto* take = reply.get("takeTransition");
+  ASSERT_NE(take, nullptr);
+  EXPECT_EQ(take->getString("status"), "warming") << "a relinked clip was judged ready by its old decoder";
+  std::vector<std::string> cold;
+  for (const auto& id : take->get("coldSourceIds")->asArray()) cold.push_back(id.asString());
+  EXPECT_EQ(cold, std::vector<std::string>{"media:clip"});
+  for (int i = 0; i < 10; ++i) {
+    core.renderDisplayTick();
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    EXPECT_EQ(core.lastProgramFrameForTest().renderPlanId, rig->beforeId)
+        << "held tick " << i << ": the relinked clip cut before its sound was ready (warming slate / lost head)";
+  }
+  rig->gate->audioPending = false;
+  const auto start = std::chrono::steady_clock::now();
+  bool cut = false;
+  while (std::chrono::steady_clock::now() - start < std::chrono::milliseconds(700)) {
+    core.renderDisplayTick();
+    if (core.lastProgramFrameForTest().renderPlanId != rig->beforeId) { cut = true; break; }
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  }
+  ASSERT_TRUE(cut) << "the hold never released";
+  EXPECT_TRUE(core.coldHoldCapLinesForTest().empty()) << "released by the cap, not by readiness";
+  EXPECT_NEAR(meanLuma(core.lastProgramFrameForTest()), 16.0, 2.0) << "the cut showed no clip picture";
+}
+
+TEST(ProgramPixelContinuity, SecondTakeDuringAnAudioWarmupStartsFromTheSceneStillOnAir) {
+  auto rig = coldCutRig(/*audioPending=*/true);
+  auto& core = *rig->core;
+  (void)core.applyCommands(corevideo::rpc::Json::Array{
+      corevideo::rpc::Json::Object{
+          {"type", "begin-take-transition"}, {"operationId", "first"},
+          {"revision", 1}, {"mode", "cut"}, {"durationMs", 0}},
+      sceneWithClipRoute("cold", "load-scene-graph")});
+  ASSERT_TRUE(corevideo::testing::renderUntil(core, [](MediaCore& c) {
+    return corevideo::testing::busSourceProducing(c, "media:clip");
+  }, 500)) << "fixture: the clip's first picture never arrived";
+  core.renderDisplayTick();
+  EXPECT_EQ(core.lastProgramFrameForTest().renderPlanId, "outgoing:0:0")
+      << "the picture alone released a cut whose sound was not ready";
+
+  (void)core.applyCommands(corevideo::rpc::Json::Array{
+      corevideo::rpc::Json::Object{
+          {"type", "begin-take-transition"}, {"operationId", "second"},
+          {"revision", 2}, {"mode", "cut"}, {"durationMs", 0}},
+      sceneWithNoBackground("second", "load-scene-graph")});
+  core.renderDisplayTick();
+  EXPECT_EQ(core.lastProgramFrameForTest().renderPlanId, "second:0:0");
+  const auto state = core.sessionState();
+  const auto* records = state.get("takeRecords")->get("records");
+  ASSERT_NE(records, nullptr);
+  ASSERT_FALSE(records->asArray().empty());
+  EXPECT_EQ(records->asArray().back().getString("fromSceneId"), "outgoing");
+}
+
+// A scene background is silent on every decoder (pollMediaAudioFrames emits
+// nothing for media-background), so its cold cut waits for its picture only;
+// waiting for sound it can never have would hold every new background to the cap.
+TEST(ProgramPixelContinuity, AColdBackgroundCutsOnItsFirstPictureWithoutWaitingForSound) {
+  auto rig = coldCutRig(/*audioPending=*/true);
+  auto& core = *rig->core;
+  (void)core.applyCommands(corevideo::rpc::Json::Array{
+      corevideo::rpc::Json::Object{
+          {"type", "begin-take-transition"}, {"operationId", "cold-bg"},
+          {"revision", 1}, {"mode", "cut"}, {"durationMs", 0}},
+      sceneWithBackground("incoming", "load-scene-graph")});
+  const auto start = std::chrono::steady_clock::now();
+  bool cut = false;
+  while (std::chrono::steady_clock::now() - start < std::chrono::milliseconds(1500)) {
+    core.renderDisplayTick();
+    if (core.lastProgramFrameForTest().renderPlanId != rig->beforeId) { cut = true; break; }
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  }
+  EXPECT_TRUE(cut);
+  EXPECT_TRUE(core.coldHoldCapLinesForTest().empty()) << "a silent background held the cut to the cap";
+  EXPECT_NEAR(meanLuma(core.lastProgramFrameForTest()), 16.0, 2.0);
+}
+
+// Task 4 of the lossless cold cut: a LOOP (a looping clip, or a scene
+// background) that is only on the incoming scene of a held cold Take opens
+// Cued, not Live, so it neither rolls nor is heard before the cut and starts
+// from its beginning at the cut (MediaTransportDesired::holdCued).
+namespace {
+corevideo::rpc::Json sceneWithLoopingClipRoute(const char* sceneId, const char* type) {
+  auto scene = sceneWithClipRoute(sceneId, type);
+  auto routes = scene.get("routes")->asArray();
+  auto route = routes.front().asObject();
+  route["mediaAssetLoop"] = true;
+  routes.front() = corevideo::rpc::Json(route);
+  auto object = scene.asObject();
+  object["routes"] = corevideo::rpc::Json(routes);
+  return corevideo::rpc::Json(object);
+}
+
+std::optional<corevideo::core::MediaTransports::Status> transportRow(MediaCore& core, const std::string& sourceId) {
+  auto* transports = core.mediaTransportsForTest();
+  if (transports == nullptr) return std::nullopt;
+  for (auto& row : transports->snapshot()) {
+    if (row.sourceId == sourceId) return row;
+  }
+  return std::nullopt;
+}
+}  // namespace
+
+TEST(ProgramPixelContinuity, AColdLoopingClipIsSilentDuringTheHoldAndStartsFromItsBeginningAtTheCut) {
+  // The picture is held Pending, so the cut waits; the sound is free to flow.
+  auto rig = coldCutRig(/*audioPending=*/false, /*videoPending=*/true);
+  auto& core = *rig->core;
+  corevideo::testing::ColdCutAudioPacer pacer(core, "media:clip");
+  const auto pumpFor = [&](std::chrono::milliseconds span, const std::function<bool()>& done) {
+    const auto until = std::chrono::steady_clock::now() + span;
+    while (std::chrono::steady_clock::now() < until && !done()) {
+      pacer.pump();
+      core.renderDisplayTick();
+      std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+  };
+  pumpFor(std::chrono::milliseconds(60), [] { return false; });  // the pacer is running before the cut
+
+  (void)core.applyCommands(corevideo::rpc::Json::Array{
+      corevideo::rpc::Json::Object{
+          {"type", "begin-take-transition"}, {"operationId", "cold-loop"},
+          {"revision", 1}, {"mode", "cut"}, {"durationMs", 0}},
+      sceneWithLoopingClipRoute("incoming", "load-scene-graph"),
+      sceneWithNoBackground("outgoing", "set-preview-scene")});
+  const auto holdUntil = std::chrono::steady_clock::now() + std::chrono::milliseconds(250);
+  while (std::chrono::steady_clock::now() < holdUntil) {
+    pacer.pump();
+    core.renderDisplayTick();
+    ASSERT_EQ(core.lastProgramFrameForTest().renderPlanId, rig->beforeId) << "fixture: the cut landed during the hold";
+    ASSERT_LT(pacer.firstHeardMs(), 0)
+        << "the incoming loop was heard (media ms " << pacer.firstHeardMs() << ") before the cut";
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  }
+  const auto held = transportRow(core, "media:clip");
+  ASSERT_TRUE(held.has_value());
+  EXPECT_EQ(held->state, corevideo::core::MediaTransportState::Cued) << "the incoming loop rolled during the hold";
+
+  rig->gate->videoPending = false;
+  bool cut = false;
+  pumpFor(std::chrono::milliseconds(1000), [&] {
+    cut = core.lastProgramFrameForTest().renderPlanId != rig->beforeId;
+    return cut;
+  });
+  ASSERT_TRUE(cut) << "the loop's first picture never released the cut";
+  EXPECT_TRUE(core.coldHoldCapLinesForTest().empty()) << "released by the cap, not by readiness";
+  pumpFor(std::chrono::milliseconds(3000), [&] { return pacer.firstHeardMs() >= 0; });
+  std::fprintf(stderr, "[cold-loop-sound] first media ms heard %d\n", pacer.firstHeardMs());
+  ASSERT_GE(pacer.firstHeardMs(), 0) << "the loop was never heard";
+  EXPECT_EQ(pacer.firstHeardMs(), 0) << "the cold looping clip did not start from its beginning at the cut";
+}
+
+TEST(ProgramPixelContinuity, AColdBackgroundShowsItsFirstFrameAtTheCut) {
+  // The incoming scene also carries an ordinary clip whose first audio is held
+  // Pending: that keeps the cut waiting while the background's picture is free.
+  auto rig = coldCutRig(/*audioPending=*/true);
+  auto& core = *rig->core;
+  auto incoming = sceneWithClipRoute("incoming", "load-scene-graph").asObject();
+  incoming["background"] = *sceneWithBackground("incoming", "load-scene-graph").get("background");
+  (void)core.applyCommands(corevideo::rpc::Json::Array{
+      corevideo::rpc::Json::Object{
+          {"type", "begin-take-transition"}, {"operationId", "cold-bg-first-frame"},
+          {"revision", 1}, {"mode", "cut"}, {"durationMs", 0}},
+      corevideo::rpc::Json(incoming),
+      sceneWithNoBackground("outgoing", "set-preview-scene")});
+  ASSERT_TRUE(corevideo::testing::renderUntil(core, [](MediaCore& c) {
+    return corevideo::testing::busSourceProducing(c, "background:bg");
+  }, 500)) << "fixture: the background's first picture never arrived";
+  const auto holdUntil = std::chrono::steady_clock::now() + std::chrono::milliseconds(250);
+  while (std::chrono::steady_clock::now() < holdUntil) {
+    core.renderDisplayTick();
+    ASSERT_EQ(core.lastProgramFrameForTest().renderPlanId, rig->beforeId) << "fixture: the cut landed during the hold";
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  }
+  const auto held = transportRow(core, "background:bg");
+  ASSERT_TRUE(held.has_value());
+  EXPECT_EQ(held->state, corevideo::core::MediaTransportState::Cued) << "the incoming background rolled during the hold";
+  EXPECT_EQ(corevideo::testing::busFramesIngested(core, "background:bg"), 1)
+      << "the incoming background advanced past its first frame during the hold";
+
+  rig->gate->audioPending = false;
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(1000);
+  bool cut = false;
+  while (std::chrono::steady_clock::now() < deadline) {
+    core.renderDisplayTick();
+    if (core.lastProgramFrameForTest().renderPlanId != rig->beforeId) { cut = true; break; }
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  }
+  ASSERT_TRUE(cut) << "the clip's first audio never released the cut";
+  EXPECT_EQ(corevideo::testing::busFramesIngested(core, "background:bg"), 1)
+      << "the cut did not land on the background's first frame";
+  EXPECT_NEAR(meanLuma(core.lastProgramFrameForTest()), 16.0, 2.0);
+  // ...and from there it rolls, as a loop on Program does.
+  EXPECT_TRUE(corevideo::testing::renderUntil(core, [](MediaCore& c) {
+    return corevideo::testing::busFramesIngested(c, "background:bg") > 2;
+  })) << "the background never rolled after the cut";
 }
 
 // ---------------------------------------------------------------------------

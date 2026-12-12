@@ -13,6 +13,7 @@
 // after the bed reaches Program, against the same scene captured without the bed.
 
 #include "core/MediaCore.h"
+#include "ColdCutClipFixture.h"
 #include "MediaTestSupport.h"
 #include "compositor/CompositorLayout.h"
 #include "modules/Interfaces.h"
@@ -22,6 +23,7 @@
 
 #include <chrono>
 #include <cstdint>
+#include <cstdio>
 #include <map>
 #include <memory>
 #include <string>
@@ -252,4 +254,51 @@ TEST(AudioBedDrawsNothing, TheBedsPlanLayerIsATransparentSourcelessFill) {
   EXPECT_EQ(bed->fillColor, "#00000000");
   EXPECT_EQ(bed->opacity, 0.f);
   EXPECT_TRUE(bed->sourceHealth.empty());
+}
+
+// Lossless cold cut (owner ruling 2026-12-11): a bed has no picture to wait for,
+// but it has sound, and "the clip's sound always starts at its beginning". An
+// audio-only clip cut cold (never cued in Preview) holds the outgoing scene while
+// its audio reader is still opening, then is heard from media millisecond 0.
+// A real MediaClipDecoder over ColdCutClipFixture's readers (".wav" = no video
+// track), heard through the production pacer's 20 ms grid.
+TEST(AudioBedDrawsNothing, ABedCutColdHoldsTheOutgoingSceneUntilItsSoundIsReadyAndIsHeardFromItsFirstSample) {
+  auto gate = std::make_shared<corevideo::testing::ColdClipGate>();
+  auto modules = corevideo::modules::createStubModules();
+  modules.mediaDecoderFactory = corevideo::testing::coldClipDecoderFactory(gate);
+  modules.captureDevice = std::make_unique<NoCaptureDevice>();
+  MediaCore core(std::move(modules));
+  core.useZoomSourcesForTest({});
+  core.enableAudioOutputWorker();  // nothing but this test drains popAudio
+  corevideo::testing::ColdCutAudioPacer pacer(core, "media:bed");
+  const auto pump = [&] {
+    pacer.pump();
+    core.renderDisplayTick();
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  };
+  (void)core.applyCommand(scene("load-scene-graph", "a", {}));
+  const auto warm = std::chrono::steady_clock::now();
+  while (std::chrono::steady_clock::now() - warm < std::chrono::milliseconds(100) ||
+         !corevideo::testing::busSourceProducing(core, "background:bg")) {
+    ASSERT_LT(std::chrono::steady_clock::now() - warm, std::chrono::seconds(2)) << "fixture: the background never decoded";
+    pump();
+  }
+  const auto before = core.lastProgramFrameForTest().renderPlanId;
+
+  gate->audioPending = true;
+  (void)core.applyCommands(Json::Array{beginCut("cold-bed"), scene("load-scene-graph", "b", {bedRoute("C:\\media\\bed.wav")})});
+  const auto cutAt = std::chrono::steady_clock::now();
+  while (std::chrono::steady_clock::now() - cutAt < std::chrono::milliseconds(150)) {
+    pump();
+    ASSERT_EQ(core.lastProgramFrameForTest().renderPlanId, before)
+        << "the bed's scene reached Program before the bed's first audio was ready";
+  }
+  gate->audioPending = false;
+  const auto released = std::chrono::steady_clock::now();
+  while (pacer.firstHeardMs() < 0 && std::chrono::steady_clock::now() - released < std::chrono::seconds(3)) pump();
+  EXPECT_NE(core.lastProgramFrameForTest().renderPlanId, before) << "the bed's scene never reached Program";
+  EXPECT_TRUE(core.coldHoldCapLinesForTest().empty()) << "released by the cap, not by the bed's first audio";
+  std::fprintf(stderr, "[cold-bed] first media ms heard %d\n", pacer.firstHeardMs());
+  ASSERT_GE(pacer.firstHeardMs(), 0) << "the bed was never heard";
+  EXPECT_EQ(pacer.firstHeardMs(), 0) << "the first " << pacer.firstHeardMs() << " ms of the cold-cut bed were lost";
 }

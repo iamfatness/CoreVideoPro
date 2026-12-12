@@ -58,6 +58,13 @@ class IMediaVideoPrefetch {
   // time. Bounded by the decoder. Default: nothing (the reader opens on the
   // first playing poll, as before).
   virtual void primeMediaAudio(const MediaDecodeRequest&) {}
+  // Lossless cold cut. True when the clip's first audio window is buffered from
+  // its start, or there is nothing to wait for: no audio track, an audio open
+  // that failed, or audio that ended. False while the audio reader is still
+  // opening or decoding its first window. The owner reads it after each
+  // primeMediaAudio call. Default true: a decoder that cannot say never holds
+  // a cut.
+  virtual bool mediaAudioReady() const { return true; }
 };
 // Every gate below is hasContent(), not hasPixels() (N4): a media frame may be
 // a native GPU image with no CPU payload (the Mac zero-copy decoder). Frames

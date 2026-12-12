@@ -10636,6 +10636,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
             LiveProductionSync.IsStreamingLive(snapshot),
             programResolutionLabel,
             MasterLimiterEnabled);
+        ObserveColdTake(snapshot);
         Tm("transport");
         Tm("outputReadouts");
         RefreshAudioParticipantRows();
@@ -13223,6 +13224,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
         }
 
         Transport.ApplyIdleState(Recording, Streaming, ProgramResolutionLabel);
+        ResetColdTake();
         NotifyShowReadinessChanged();
     }
 
@@ -13249,6 +13251,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
 
     private void RefreshSceneItems()
     {
+        var programTally = ProgramTallySceneId;
         SceneItems = VisibleScenes
             .Select((scene, index) => new SceneDisplayItem
             {
@@ -13256,7 +13259,9 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
                 Id = scene.Id,
                 ThumbnailRects = SceneWorkspacePolicy.ThumbnailRects(scene,GetMutableRoutes(scene.Id)),
                 SlotNumber = index + 1,
-                IsOnProgram = scene.Id == ActiveSceneId,
+                // Lossless cold cut Task 7: the red tally follows the scene the core reports on air
+                // (the outgoing one while a cold Take holds), else ActiveSceneId on an older core.
+                IsOnProgram = scene.Id == programTally,
                 IsOnPreview = scene.Id == PreviewSceneId,
                 CanRemove = CanRemoveScene(scene.Id),
                 SelectCommand = SelectSceneCommand,

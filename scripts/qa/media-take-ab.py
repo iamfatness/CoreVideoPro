@@ -56,6 +56,7 @@ class Core:
     def __init__(self, path, env):
         self.proc = subprocess.Popen([path], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                      stderr=subprocess.PIPE, text=True, bufsize=1,
+                                     encoding="utf-8", errors="replace",
                                      env={**os.environ, **env})
         self.responses, self.events, self.stderr = {}, [], []
         self.n = 1
@@ -90,20 +91,24 @@ def fixed(route_id, pid):
     return {"routeId": route_id, "mode": "fixed", "participantId": pid, "audioRole": "mix",
             "fitMode": "fill", "opacity": 1.0, "zIndex": 0, "rect": {"x": 0, "y": 0, "width": 1, "height": 1}}
 
-def media_route(route_id, asset_id, path):
+def media_route(route_id, asset_id, path, loop=False):
     """A slice-3b media route: the asset fields + a full-canvas rect, and
     DELIBERATELY no `mediaPlaybackKey` / `mediaAssetPlaying` - those are retired
     (the core ignores them; sending them would misrepresent what a 3b shell does)."""
     return {"routeId": route_id, "mode": "fixed", "audioRole": "mix",
             "mediaAssetId": asset_id, "mediaAssetName": "QA clip",
-            "mediaAssetKind": "video", "mediaAssetPath": path, "mediaAssetLoop": False,
+            "mediaAssetKind": "video", "mediaAssetPath": path, "mediaAssetLoop": bool(loop),
             "fitMode": "fill", "opacity": 1.0, "zIndex": 0,
             "rect": {"x": 0, "y": 0, "width": 1, "height": 1}}
 
 def slice_(snap, t, phase):
     pf = snap.get("programFrame", {}) or {}
     tr = snap.get("takeRecords", {}) or {}
+    tt = snap.get("takeTransition", {}) or {}
     return {"t": round(t, 3), "phase": phase,
+            "onAirSceneId": snap.get("onAirSceneId"),
+            "takeStatus": tt.get("status"), "coldSourceIds": tt.get("coldSourceIds"),
+            "takeProgress": tt.get("progress"),
             "pgmSources": pf.get("videoSources"), "layerCount": pf.get("layerCount"),
             "renderPlanId": pf.get("renderPlanId"), "frameNumber": pf.get("frameNumber"),
             "health": pf.get("health"), "warnings": pf.get("warnings"),
@@ -249,6 +254,19 @@ def main():
     ap.add_argument("--baseline-seconds", type=float, default=0.5,
                     help="how much of the recording's head is the pre-take Program baseline (default 0.5s)")
     ap.add_argument("--post-take-frames", type=int, default=15)
+    # Lossless cold cut Task 9: drive the owner's real clips instead of the
+    # generated flat-grey fixture. With --record-only the YAVG judge below (which
+    # needs a flat first second) is skipped; the run records Program and the
+    # snapshot slices (takeTransition status / coldSourceIds / onAirSceneId) and
+    # the clip is judged by hand with ffmpeg.
+    ap.add_argument("--record-only", action="store_true",
+                    help="skip the flat-grey YAVG judge; record Program + snapshots only")
+    ap.add_argument("--loop", action="store_true", help="the Taken clip route loops")
+    ap.add_argument("--mode", default="cut", help="begin-take-transition mode (cut, fade, ...)")
+    ap.add_argument("--duration-ms", type=int, default=0, help="transition duration")
+    ap.add_argument("--program-pid", default="101", help="fake participant on Program before the Take")
+    ap.add_argument("--after-polls", type=int, default=60, help="snapshot polls after the Take")
+    ap.add_argument("--asset-id", default="clip", help="media asset id (source media:<id>)")
     a = ap.parse_args()
 
     # ABSOLUTE, always: a relative path with forward slashes reaches
@@ -270,6 +288,8 @@ def main():
 
     # GROUND TRUTH, measured from the fixture file itself and never from the
     # product: what luma does the clip's first second actually carry?
+    if a.record_only:
+        return run_record_only(a, ffmpeg, clip)
     clip_y, clip_t = yavg_series(ffmpeg, clip, "%s.clip.yavg.txt" % a.label)
     first_second = [y for y, t in zip(clip_y, clip_t) if t < 0.9]
     if not first_second:
@@ -496,6 +516,79 @@ def main():
                      "colour (%.2f); a clip held on its poster looks exactly like this"
                      % (len(moved), len(roll), expect))
     return verdict(a, fails, program)
+
+def run_record_only(a, ffmpeg, clip):
+    """Same core driver and command shapes as main(), parameterised by
+    --program-pid / --loop / --mode / --duration-ms / --asset-id; no judge."""
+    env = {"COREVIDEO_ZOOM_ENGINE_PATH": a.fake, "COREVIDEO_FAKE_ENGINE_PARTICIPANTS": "3",
+           "COREVIDEO_FAKE_ENGINE_RES": "2", "COREVIDEO_FAKE_ENGINE_FPS": "60",
+           "COREVIDEO_FAKE_NO_CHURN": "1", "COREVIDEO_FAKE_ENGINE_AUTOSUBSCRIBE": "0"}
+    core = Core(a.core, env)
+    time.sleep(1.5)
+    out = open("%s.jsonl" % a.label, "w")
+    t0 = time.time()
+    el = lambda: int((time.time() - t0) * 1000) + 1000
+    def rec(phase, resp):
+        if resp is None:
+            print("[%s] %s: TIMEOUT" % (a.label, phase)); return None
+        row = slice_(resp.get("snapshot") or {}, time.time() - t0, phase)
+        out.write(json.dumps(row) + "\n"); out.flush()
+        return row
+    pid, other = a.program_pid, ("102" if a.program_pid != "102" else "103")
+    aid, src = a.asset_id, "media:%s" % a.asset_id
+    assert core.sync([{"type": "set-verbose-diagnostics", "enabled": True}], el()) is not None
+    assert core.request({"type": "zoom-join", "payload": {"meetingNumber": "1234567890", "displayName": "ab"}},
+                        timeout=20) is not None, "join timeout"
+    time.sleep(3.0)
+    core.spine([(pid, "program"), (other, "preview")], el())
+    rec("configure", core.sync([
+        {"type": "load-scene-graph", "sceneId": "pgm", "routes": [fixed("pgm-0", pid)]},
+        {"type": "set-preview-scene", "sceneId": "pvw",
+         "routes": [fixed("pvw-0", other)] if a.skip_cue else [media_route("pvw-0", aid, clip, a.loop)]}], el()))
+    for _ in range(40):
+        core.spine([(pid, "program"), (other, "preview")], el())
+        rec("cued", core.sync([], el())); time.sleep(a.poll_ms / 1000)
+    folder = os.path.abspath("rec-%s" % a.label)
+    shutil.rmtree(folder, ignore_errors=True); os.makedirs(folder, exist_ok=True)
+    rec("record-start", core.sync([
+        {"type": "start-program-output", "destinations": ["recording"], "isoSourceIds": [], "isoParticipantIds": []},
+        {"type": "set-recording-targets", "targetFolder": folder, "filenamePrefix": "ab", "format": "mp4",
+         "quality": "high", "isoSourceIds": [], "isoParticipantIds": []},
+        {"type": "start-recording-session", "sessionId": "ab"}], el()))
+    for i in range(40):
+        if i % 4 == 0: core.spine([(pid, "program"), (other, "preview")], el())
+        rec("recording", core.sync([], el())); time.sleep(a.poll_ms / 1000)
+    rec("take", core.sync([
+        {"type": "begin-take-transition", "operationId": "ab-take-1", "revision": 1,
+         "mode": a.mode, "durationMs": a.duration_ms, "direction": "auto", "dipColor": "#000000"},
+        {"type": "load-scene-graph", "sceneId": "pvw", "routes": [media_route("pgm-0", aid, clip, a.loop)]},
+        {"type": "set-preview-scene", "sceneId": "pgm", "routes": [fixed("pvw-0", pid)]}], el()))
+    for i in range(a.after_polls):
+        if i % 4 == 0: core.spine([(pid, "preview")], el())
+        rec("after", core.sync([], el())); time.sleep(a.poll_ms / 1000)
+    rec("record-stop", core.sync([{"type": "stop-recording-session", "reason": "ab done"}], el()))
+    time.sleep(1.0)
+    rec("encoder-stop", core.sync([{"type": "stop-encoder-session", "reason": "ab done"}], el()))
+    time.sleep(2.0)
+    out.close()
+    core.request({"type": "zoom-leave", "payload": {}}, timeout=5)
+    core.kill()
+    open("%s.stderr.log" % a.label, "w").write("\n".join(core.stderr))
+    rows = [json.loads(l) for l in open("%s.jsonl" % a.label)]
+    last = None
+    for r in rows:
+        med = [m for m in (r["mediaSources"] or []) if m[0] == src]
+        key = (r["phase"], r["takeStatus"], tuple(r["coldSourceIds"] or []), r["onAirSceneId"], r["sceneId"],
+               tuple(tuple(m[:5]) for m in med),  # state only: positionMs moves every poll
+               tuple((x.get("participantId") or x.get("sourceId")) for x in (r["pgmSources"] or [])))
+        if key[:6] != (last or (None,))[:6] or key[6] != (last or [None] * 7)[6]:
+            print("%7.3f %-12s take=%s cold=%s onAir=%s scene=%s pgm=%s media=%s"
+                  % (r["t"], r["phase"], r["takeStatus"], r["coldSourceIds"], r["onAirSceneId"], r["sceneId"],
+                     list(key[6]), med))
+            last = key
+    prog = sorted(glob.glob(os.path.join(folder, "*", "Program.mp4")))
+    print("program: %s" % (prog[-1] if prog else "NONE"))
+    sys.exit(0 if prog else 1)
 
 def verdict(a, fails, program):
     dest = os.path.abspath(os.path.join("artifacts", "qa", "slice3b"))

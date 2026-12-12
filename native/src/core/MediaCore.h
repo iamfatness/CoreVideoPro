@@ -459,6 +459,19 @@ class MediaCore {
   // — nothing outside native/tests/ calls it.
   [[nodiscard]] const modules::ProgramFrame& lastProgramFrameForTest() const { return lastProgramFrame_; }
 
+  // Test seam (lossless cold cut): the `[take-cold-hold] cap` lines the last
+  // cold-cut hold logged when it reached its cap (empty when it released on
+  // readiness). The same text goes to nativeLogf. Nothing outside native/tests/
+  // calls it.
+  [[nodiscard]] const std::vector<std::string>& coldHoldCapLinesForTest() const { return coldHoldCapLines_; }
+  // Test seams (lossless cold cut, Task 6): the multiview tiles (tally) as the
+  // monitor pass builds them, and the speaker floor's people. Nothing outside
+  // native/tests/ calls them.
+  [[nodiscard]] std::vector<modules::MultiviewTileRect> multiviewTilesForTest() const {
+    return buildMultiviewTiles({});
+  }
+  [[nodiscard]] std::vector<FloorPerson> speakerFloorForTest() const { return speakerFloor_.snapshot(0); }
+
   // Test seam (T1.6): the source ids that own persistent channel DSP state —
   // proves the "media" pre-sum runs ONE strip chain instead of one per clip.
   // Worker-domain map; only the single-threaded test path may call this.
@@ -916,12 +929,42 @@ class MediaCore {
     std::string outgoingCaptionSpeaker;
     bool pendingSceneLoad = false;
     bool outgoingWasHeld = false;
-    // A cold video clip is cued on its existing transport while the outgoing
-    // Program scene stays on air. The first decoded frame releases the cut.
+    // An ordinary Take's cued graphics ride the cut that puts its scene on air
+    // (Task 6). Set at the press, cleared by promoteTakeRidersIfDue: at the
+    // scene load when nothing is cold, else at the hold's release. A second
+    // Take during a hold keeps it set, so the riders promote once, at the
+    // cut that actually happens.
+    bool promoteRidersAtCut = false;
+    // A cold clip is cued on its existing transport while the outgoing Program
+    // scene stays on air. The cut is released when every cold clip has its first
+    // decoded picture AND its first audio window (lossless cold cut, owner ruling
+    // 2026-12-11), and every cold audio bed its first audio window; or at the cap.
     bool waitingForColdMedia = false;
     int64_t coldMediaStartedNs = 0;
-    std::vector<std::string> coldMediaSourceIds;
+    std::vector<std::string> coldMediaSourceIds;      // picture + audio
+    std::vector<std::string> coldAudioOnlySourceIds;  // audio beds: audio only
+    // The cold sources NOT yet ready, published as takeTransition.coldSourceIds
+    // (Task 7: the shell names exactly what the hold waits for). The whole cold
+    // list at the Take command (nothing checked yet); each held render tick
+    // narrows it to the sources still waiting; empty when nothing is held.
+    std::vector<std::string> waitingSourceIds;
   };
+  // Lossless cold cut, Task 6: what Program actually shows. While a cold Take
+  // holds (waitingForColdMedia) that is the outgoing scene, whose routes the
+  // held frames render; otherwise the loaded scene. sceneId_/sceneRoutes_ keep
+  // meaning the LOADED scene (the shell compares sceneId to what it sent).
+  // Tally, the snapshot's onAirSceneId and the speaker floor read these.
+  [[nodiscard]] const std::vector<SceneRouteState>& onAirRoutes() const {
+    return takeTransition_.waitingForColdMedia ? takeTransition_.outgoingRoutes : sceneRoutes_;
+  }
+  [[nodiscard]] const std::string& onAirSceneId() const {
+    return takeTransition_.waitingForColdMedia ? takeTransition_.outgoingSceneId : sceneId_;
+  }
+  // Promotes the Take's cued graphics (its riders) when a Take left them
+  // pending and no cold hold is on: at the press for a warm Take, at the
+  // release for a held one (Task 6). Call before syncGraphicsProgramScene so
+  // the cut sees its riders.
+  void promoteTakeRidersIfDue();
 
   struct GuardedLayoutTake {
     std::string operationId, coreEpoch, sceneId;
@@ -929,11 +972,24 @@ class MediaCore {
     bool keepProgramScene = false, playOutOthers = false;
     std::vector<graphics::GraphicsInstances::LayoutCue> cues;
     rpc::Json::Array commands;
-    std::vector<std::string> coldSources;
+    std::vector<std::string> coldSources;           // picture + audio
+    std::vector<std::string> coldAudioOnlySources;  // audio beds: audio only
     double warmupMs = 0;
     bool ready = false;
   };
 
+  // Lossless cold cut: what `sourceId` still lacks before a cold cut may land —
+  // "picture", "audio", "picture+audio", or empty when ready. A bed (`needsPicture`
+  // false) waits for its audio only. Audio readiness is MediaTransports::firstAudioReady.
+  std::string coldSourceWaiting(const std::string& sourceId, bool needsPicture,
+                                const std::vector<modules::VideoFrame>& frames) const;
+  bool coldSourcesReady(const std::vector<std::string>& clips, const std::vector<std::string>& beds,
+                        const std::vector<modules::VideoFrame>& frames) const;
+  // The render-tick release predicate for takeTransition_'s cold hold.
+  bool coldMediaReady(const std::vector<modules::VideoFrame>& frames) const;
+  // The cold hold's sources that still lack their picture and/or first audio,
+  // clips first, then beds, in load order. Empty = the hold may release.
+  std::vector<std::string> coldSourcesWaiting(const std::vector<modules::VideoFrame>& frames) const;
   bool handleGuardedLayoutBatch(const rpc::Json::Array& commands);
   void observeGuardedLayoutWarmup(const std::vector<modules::VideoFrame>& frames, double elapsedMs);
   std::string validateGuardedLayout(const GuardedLayoutTake& take) const;
@@ -986,6 +1042,7 @@ class MediaCore {
   graphics::GraphicsInstances graphicsInstances_;
   double overlayAnimationClockMs_ = 0.0;
   TakeTransitionState takeTransition_;
+  std::vector<std::string> coldHoldCapLines_;  // see coldHoldCapLinesForTest()
   ProgramBlackout programBlackout_;
   std::string outputProfileId_ = "canvas-1080p60";
   std::string outputResolution_ = "1920x1080";

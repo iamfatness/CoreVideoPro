@@ -1073,7 +1073,8 @@
                 <!-- Keep all production actions on the same row and baseline. -->
                 <StackPanel x:Name="FooterTransport" Orientation="Horizontal" Spacing="12" VerticalAlignment="Bottom" Padding="14,0,0,0" BorderBrush="{StaticResource StudioBorderBrush}" BorderThickness="1,0,0,0">
                     <StackPanel Orientation="Horizontal" Spacing="0">
-                        <Button Style="{StaticResource TakeButton}" Width="84" Height="48" Padding="12,8" CornerRadius="8" Content="Take"
+                        <Button Style="{StaticResource TakeButton}" Width="84" Height="48" Padding="12,8" CornerRadius="8" Content="{x:Bind ViewModel.ColdTake.TakeButtonLabel, Mode=OneWay}"
+                                AutomationProperties.Name="Take"
                                 Command="{x:Bind ViewModel.TakeCommand}" IsEnabled="{x:Bind ViewModel.CanTake, Mode=OneWay}"
                                 ToolTipService.ToolTip="Take Preview to Program (Spacebar)"/>
                         <Button Style="{StaticResource TransportButton}" Width="128" Height="48" Padding="10,6" Margin="12,0,0,0" AutomationProperties.Name="Choose Take transition" ToolTipService.ToolTip="Choose Take transition">

@@ -607,6 +607,14 @@ bool MediaClipDecoder::mediaHasVideo() const { return !impl_->state.audioOnly; }
 
 void MediaClipDecoder::primeMediaAudio(const MediaDecodeRequest& request) { impl_->primeAudio(request); }
 
+// Lossless cold cut: the first 20 ms window is buffered from the clip start, or
+// there is no audio to wait for (no track, failed open, ended).
+bool MediaClipDecoder::mediaAudioReady() const {
+  const auto& state = impl_->state;
+  return state.audioAbsent || state.audioOpenFailed || state.audioEnded ||
+         state.audioWindows.bufferedThrough() >= 960;
+}
+
 // The audio reader reported its end (or there is no audio to wait for: no
 // track, or an open that failed). A reader that said Pending has not ended,
 // however long its last poll came back empty.

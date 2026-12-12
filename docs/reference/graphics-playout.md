@@ -1785,7 +1785,10 @@ makes the Take carry them:
 
 - `graphics-instance-cue` accepts `rideTake` (default true). A Rehearsal
   automation cue sends `rideTake=false`.
-- `MediaCore::beginTakeTransition` calls `GraphicsInstances::promoteCuedForTake()`:
+- The Take calls `GraphicsInstances::promoteCuedForTake()` at its cut
+  (`MediaCore::promoteTakeRidersIfDue`: in the Take's scene load when nothing is
+  cold, at a cold-media hold's release otherwise, so a rider never draws over the
+  held shot; lossless cold cut Task 6, `docs/reference/take-tracing.md`):
   every cued, ready, `rideTake` instance is shown from its cue and its cue is
   cleared, so it leaves Preview and does not ride the next Take. Slots (P2):
   the most recently cued wins against every cue it would hide or be hidden by

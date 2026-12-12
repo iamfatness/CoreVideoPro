@@ -377,6 +377,8 @@ public sealed class NativeMediaCoreWireState
     public NativeMediaCoreProgramFrame? ProgramFrame { get; init; }
     public NativeMediaCorePreviewScene? PreviewScene { get; init; }
     public string? SceneId { get; init; }
+    public string? OnAirSceneId { get; init; }
+    public NativeTakeTransitionState? TakeTransition { get; init; }
     public int? RouteCount { get; init; }
     public int? TransformCount { get; init; }
     public int? OverlayCount { get; init; }

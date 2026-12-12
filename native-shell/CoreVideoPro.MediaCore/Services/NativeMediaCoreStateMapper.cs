@@ -178,6 +178,9 @@ public static class NativeMediaCoreStateMapper
             ProgramBuffer = wire.ProgramBuffer is { ValueKind: JsonValueKind.Object } programBuffer ? programBuffer.Clone() : null,
             PreviewScene = wire.PreviewScene,
             SceneId = wire.SceneId ?? baseSnapshot.SceneId,
+            // Lossless cold cut Task 7: absent on an older core, never borrowed from the base.
+            OnAirSceneId = wire.OnAirSceneId,
+            TakeTransition = wire.TakeTransition,
             RouteCount = wire.RouteCount ?? baseSnapshot.RouteCount,
             ParticipantTransformCount = wire.TransformCount ?? baseSnapshot.ParticipantTransformCount,
             OverlayCount = wire.OverlayCount ?? baseSnapshot.OverlayCount,

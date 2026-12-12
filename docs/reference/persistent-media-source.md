@@ -58,7 +58,9 @@ decoder" reasoning is unchanged and still true.**
   (shell, `MediaRoutePlaybackService` /
   `TransportCoordinator` / `StudioViewModel`): a looping background asset (kind
   "background") plays under key `media:<id>` on both buses, identical to Program,
-  matching §2 of the spec ("nothing" on go-live for loops). A clip (non-loop)
+  matching §2 of the spec ("nothing" on go-live for loops; the one exception today
+  is a loop only on the incoming scene of a held cold Take, which waits Cued, see
+  "A cold loop or background waits Cued" below). A clip (non-loop)
   plays under `media:<id>:live:<n>` — paused on first frame while only in
   Preview, rolling from 0 with audio on only when it actually GOES LIVE. `n` is
   the `MediaGoLiveLedger` generation for that asset, which advances only when
@@ -253,11 +255,12 @@ decoder" reasoning is unchanged and still true.**
   `ProgramPixelContinuity.ACuedClipTakenToProgramNeverShowsThePlaceholder` (the
   end-to-end pixel proof, unchanged as a test, now driven by a REAL
   `core::MediaTransports` over a real decoder factory).
-  **Still cold-starts, honestly:** a clip cut to Program that was never cued in
-  Preview has no warm decoder to adopt. That is step 1 of #449 (hold the
-  outgoing picture until the first real frame), **still not done** — slice 3b did
-  not change it either, and `scripts/qa/media-take-ab.py --skip-cue` is the
-  control run that measures exactly that gap (it FAILS, deliberately).
+  **A clip never cued in Preview** has no warm decoder to adopt; the cold-cut
+  hold below (#449 step 1, then the lossless cold cut of 2026-12-11) keeps the
+  outgoing picture on Program until it is ready. `scripts/qa/media-take-ab.py
+  --skip-cue` was the control run for that gap; Task 9 re-ran it against the hold
+  (2026-12-12, new `--record-only` mode, commit `0be63fc2`, real clips, Program
+  recorded): see "Real-app check" below.
 - **The 16-decoder cap warning names the refused source** instead of just stating
   the count, and a loud, once-per-id `[media-playback]` warning fired when two
   different playback identities requested one source id — a real risk once media
@@ -292,8 +295,10 @@ decoder" reasoning is unchanged and still true.**
   grid slot not yet taken (`entry->audioNextTime`, from 20 ms before to 40 ms after now), so that
   slot is media sample 0; the picture moves by the same at most 20 ms. Before: a
   Take lost the reader's open time plus 0-20 ms of grid phase (lockstep: 74 ms with
-  a 60 ms open). A **cold cut** (never cued) can only open its reader at go-live and
-  still loses that open time, stated by `AColdCutLosesOnlyTheAudioReadersOpenTime`
+  a 60 ms open). A **cold cut** (never cued) is cued and primed the same way during
+  the cold-cut hold below, so it is heard from its first sample too. A clip opened
+  Live with no hold (a scene load that is not a Take) still loses its reader's
+  open time, stated at the transport level by `AColdCutLosesOnlyTheAudioReadersOpenTime`
   (60 ms with a 60 ms open; was 80). Tests:
   `MediaTransports.AClipCuedInPreviewIsHeardFromItsFirstAudioSampleOnTheTake`,
   `MediaFrameSourceCompatibility.MediaFoundationPrimedWhileCuedIsHeardFromItsFirstSample`
@@ -314,17 +319,200 @@ decoder" reasoning is unchanged and still true.**
   (20/20 fail before, heard from 0 ms in 100/100 after) and
   `AColdCutLosesOnlyTheAudioReadersOpenTime` (60 ms in 50/50; it had caught the race on
   CI as a "flake", 81 ms).
-- **What a cold cut still loses: the decoder's open time (measured 2026-12-11).** The
-  clip clock starts at the cut, so whatever plays while the file opens is skipped.
-  `MediaFrameSourceCompatibility.MeasureColdCutOpenTimesOfRealClips` (opt-in:
+- **A cold cut holds the old shot until the clip's first picture AND first sound are
+  ready (lossless cold cut, owner ruling 2026-12-11: "Hold the previous shot until the
+  clip is ready ... and the clip's sound always starts at its beginning").** On a
+  Take (`begin-take-transition` of any mode, then `load-scene-graph`), `loadSceneGraph`
+  arms the hold for every clip, scene background and audio bed in the incoming scene
+  (`takeTransition_.coldMediaSourceIds` / `coldAudioOnlySourceIds`). Program keeps the
+  outgoing scene while the incoming clip's transport opens it **Cued**, which decodes
+  its poster and primes its audio (#1322). The render tick releases the cut
+  (`MediaCore::coldMediaReady`) when every clip has a content frame in that tick AND
+  `MediaTransports::firstAudioReady` (one 20 ms window buffered from its start), and
+  every bed is `firstAudioReady` (a bed draws nothing, so it has no picture to wait
+  for). The clip then Resumes from media 0 on the audio grid (#1404). Audio-ready
+  without waiting: a clip with no audio track, an audio open that failed (#1407), a
+  decoder that cannot say (the Mac `AVFoundationMediaDecoderAdapter` today), a clip
+  that already rolled, and a scene background (silent on every decoder, never primed,
+  so it waits for its picture only). A clip already cued in Preview is primed before
+  the Take and cuts on the next render tick; since Task 7 rounds 2-3 it is not held at
+  all: after the Take's desired rows are applied (so a relinked clip that Reopens is
+  judged on its new decoder), a source whose transport has a selected picture
+  (`firstPictureReady`; a queued-only poster does not count) and its first audio is left
+  out of the hold, a bed needs a transport and its first audio, and a Take with nothing
+  left re-syncs without the hold in the same command and reports no `warming`.
+  Test: `ProgramPixelContinuity.ARelinkedCuedClipStillHoldsUntilItsNewDecoderIsReady`. **Cap:** `kMaxColdMediaHoldNs` = 750 ms
+  (covers the measured 498 ms worst first picture); at the cap the cut lands with
+  whatever is ready and logs one line per source not ready:
+  `[take-cold-hold] cap source=<id> waiting=<picture|audio|picture+audio>`
+  (`MediaCore::coldHoldCapLinesForTest()` holds the same lines for tests). A guarded
+  Shot Layout Take (`GuardedLayoutTake.cpp`) uses the same predicate on
+  `take.coldSources` / `coldAudioOnlySources`: its receipt stays `warming` until it is
+  true or its 750 ms warmup ends (no cap line there; the warmup adds the nominal frame
+  interval per render tick, not wall time), for **every** Take mode (final fix wave,
+  2026-12-12: it armed for `cut` only, so a fade, dip or wipe layout to a never-cued
+  clip committed at once and showed the warming slate). The warmup runs before the
+  commit, so the transition starts at the commit; the commit itself skips the ordinary
+  hold (`committingLayoutTake_`). While an ordinary Take is holding
+  (`waitingForColdMedia`), a guarded layout Take of any mode is refused with
+  `an-earlier-take-is-warming`; while a layout is warming, another is refused with
+  `another-layout-take-is-pending` and any other scene load or transition batch is a
+  `guarded-layout-take-pending` protocol failure. Test:
+  `MediaCoreCommand.GuardedShotLayoutFadeWaitsForTheColdClip` (receipt `warming` while
+  the clip's picture, then its audio, is pending; `ready`, then `committed` on the
+  replay; no warming-slate frame in the fade; first heard media ms 0). **Fades, dips and wipes hold too
+  (lossless cold cut Task 5, 2026-12-12).** The hold arms for every
+  `takeTransition_.mode`, not only `cut`: before, a fade or wipe to a never-cued clip
+  started at once and revealed the clip's warming slate (and lost its first sound)
+  until the decoder opened. While the hold is on, `applyTakeTransition` returns the
+  outgoing plan and `advanceTakeTransition` does not add `elapsedMs`, so the
+  transition starts at the release tick: `elapsedMs` is 0 on the first released frame
+  (the incoming layers at opacity 0 / zero reveal) and the operation completes
+  `durationMs` after the release. The snapshot's `takeTransition.status` reads
+  `warming` during the hold (progress 0), then `active`, then `completed`. Tests:
+  `MediaCoreCommand.AFadeToANeverCuedClipStartsAfterItsFirstPictureAndAudio`,
+  `AWipeToANeverCuedClipNeverShowsTheWarmingSlate`; unchanged and green:
+  `TakeTransitionTracksOneEdgeTriggeredOperationToCompletion`. Cut-hold tests:
+  `ProgramPixelContinuity.NeverCuedClipHoldsOutgoingProgramUntilItsFirstAudioIsReady`,
+  `AColdClipWithoutAudioCutsOnItsFirstPicture`, `ACuedClipTakenToProgramCutsOnTheNextTick`,
+  `SecondTakeDuringAnAudioWarmupStartsFromTheSceneStillOnAir`,
+  `AColdBackgroundCutsOnItsFirstPictureWithoutWaitingForSound`,
+  `FailedColdClipCannotHoldOutgoingProgramForever` (the cap line),
+  `MediaCoreCommand.ANeverCuedClipIsHeardFromItsFirstSampleAtTheCut`,
+  `GuardedShotLayoutWaitsForTheColdClipsFirstAudio`,
+  `AudioBedDrawsNothing.ABedCutColdHoldsTheOutgoingSceneUntilItsSoundIsReadyAndIsHeardFromItsFirstSample`
+  (a real `MediaClipDecoder` over the gated readers in `native/tests/ColdCutClipFixture.h`).
+- **While a cold cut holds, everything that reports Program describes the held shot
+  (lossless cold cut Task 6, 2026-12-12).** The multiview tally, the speaker floor's
+  capture-person links and the snapshot's new top-level `onAirSceneId` read the
+  outgoing scene until the release (`MediaCore::onAirRoutes()` / `onAirSceneId()`);
+  `sceneId` stays the loaded (incoming) scene, as the shell's sync expects. The held
+  clip's `mediaSources[]` row is `onProgram: false` until the release (its transport is
+  desired on Preview, held Cued) and `true` after. Graphics cued to ride the Take
+  (riders) are promoted at the release, not at the press, so they never draw over the
+  held shot and appear in the first released frame; a Take with nothing cold promotes
+  them in the same command batch as before. Fade To Black is not a rider and covers the
+  held frames when pressed during a hold. Details: `docs/reference/take-tracing.md`.
+  Tests: `MediaCoreCommand.ColdTakeKeepsTheMultiviewTallyOnTheSceneStillOnAir`,
+  `ColdTakeReportsOnAirSceneIdAtTheRealCut`,
+  `ColdTakeKeepsTheIncomingClipOffProgramInMediaSourcesUntilTheCut`,
+  `ColdTakeKeepsTheSpeakerFloorOnTheSceneStillOnAir`,
+  `ACuedGraphicsRiderAppearsAtTheRealCutNotOverTheHeldShot`,
+  `ASecondTakeDuringAColdHoldKeepsTheCuedRiderForTheRealCut`.
+- **The shell shows a Take that is waiting (lossless cold cut Task 7, 2026-12-12).**
+  The snapshot's `takeTransition.coldSourceIds` lists the cold sources the hold still
+  waits for (whole cold list at the Take, narrowed each held render tick by
+  `MediaCore::coldSourcesWaiting`, empty unless warming). While `takeTransition.status`
+  is `warming` the Take button reads "Taking…" and the status names exactly those
+  sources ("Waiting for Intro.mp4 to be ready", "... and N more ...", or "Waiting for
+  media to be ready"); the scene rail's Program tally follows `onAirSceneId`, so it
+  stays on the held shot until the shell sees the cut (up to one ~250 ms poll late). A Mac cold cut holds
+  for the first picture only until the AVFoundation decoder reports first-audio
+  readiness (follow-up issue). Details: `docs/reference/take-tracing.md`.
+- **A cold loop or background waits Cued and starts from its beginning at the cut
+  (lossless cold cut Task 4, 2026-12-12).** A loop is live on any bus
+  (`wantsLive = onProgram || loop`), so before this a looping clip or a background
+  that was only on the incoming scene of a held cold Take opened LIVE during the hold:
+  it rolled, and a looping clip was heard, before the cut, and was not at its start
+  when the cut landed. Now, while the hold is up, `syncMediaTransportsDesired` adds
+  the outgoing Program rows and the Preview rows first, then the incoming rows; an
+  incoming id neither of those added gets `MediaTransportDesired::holdCued`. The
+  policy is `wantsLive = onProgram || (loop && !holdCued)`: a held loop opens
+  **Cued** (poster at its first frame, silent; a looping clip primes its audio like
+  any cued clip, so `firstAudioReady` gates it), stays parked across re-syncs, and
+  **Resumes** from media 0 when the hold releases (or when an abandoned hold leaves
+  it on Preview). A loop already rolling on the outgoing scene or on Preview is never
+  `holdCued`, so a shared background keeps its continuity across the Take. A
+  background has no audio on either decoder, so only its first frame is asserted.
+  Tests: `MediaTransportPolicy.AHeldIncomingLoopOpensCuedAndResumesAtTheCut`,
+  `AHoldNeverParksALoopThatIsAlreadyRolling`,
+  `ProgramPixelContinuity.AColdLoopingClipIsSilentDuringTheHoldAndStartsFromItsBeginningAtTheCut`,
+  `AColdBackgroundShowsItsFirstFrameAtTheCut`; unchanged and green:
+  `ASharedBackgroundDoesNotFlickerAcrossATake`,
+  `MediaCoreCommand.ALoopBackgroundIgnoresPauseAndSurvivesATake`.
+- **How long a cold cut waits: the decoder's open time (measured 2026-12-11).** Before
+  the hold waited for audio, the clip clock started at the cut, so whatever played
+  while the file opened was skipped; now the hold absorbs it and the Take lands that
+  much later. `MediaFrameSourceCompatibility.MeasureColdCutOpenTimesOfRealClips` (opt-in:
   `COREVIDEO_MEASURE_CLIP_OPEN` = `|`-separated paths) cold-cuts real files through
   MediaTransports + Media Foundation with a 20 ms pacer. On the owner's clips (Windows
   dev build, files cached after the first run): first audio 30-50 ms after the cut
   (110 ms on a file's first open); first picture 35-60 ms for small H.264, 178 ms for
   1080p H.264 High 10 Mbps, 223-277 ms for 4K ProRes HQ, 173-498 ms for 1080p AV1. Sound
   can lead the picture by over 100 ms. An OBS MP4 with float PCM (`fpcm`) audio opens
-  with no audio at all ("could not be opened for Program audio", #1407). Cueing in Preview
-  first (#1322) avoids the loss.
+  with no audio at all ("could not be opened for Program audio", #1407); it never waits
+  for audio. Cueing in Preview first (#1322) avoids the wait.
+- **Measured through the hold path (lossless cold cut Task 8, 2026-12-12).** The same test with
+  `COREVIDEO_MEASURE_CLIP_MODE=hold` models what the app now does: the clip is opened Cued
+  (Preview, not Program) with the 20 ms pacer running, the render tick's `selectVideo` runs in
+  the poll loop, and the Take lands when `firstPictureReady` (a selected picture) AND
+  `firstAudioReady` both hold, capped at 750 ms (`take_lands_ms`, `capped=1` if the cap is hit).
+  Then the clip goes Live (Resume) and the pacer times, from the Resume, the first popped
+  window (`first_window_ms_after_live`) and the first window with a non-zero sample
+  (`first_audible_ms_after_live`). The test reads `resumeAt` just **before** the
+  `transports.apply()` that turns the clip Live, so the after-Resume times include that apply.
+  **What is reported and why:** real files carry no timecode marker, so the media position of
+  a window cannot be read back from the PCM. These are times only: they say when a window was
+  popped or first carried a non-zero sample, never which part of the clip it carried. Windows
+  dev build (Release), files cached, 5 runs each. The raw lines are in
+  `docs/qa/lossless-cold-cut-measurements-2026-12-12.md`. The old live-open numbers (Windows dev
+  build, `mode=live`, re-run the same day) are kept beside them. **End-to-end** is
+  `take_lands_ms` + first audible after Resume, per run (Take to first non-zero window,
+  approximately: the few statements between the ready poll and `resumeAt` are in neither
+  number):
+
+  | clip | HOLD: take_lands_ms | HOLD: first window / first audible after Resume | HOLD end-to-end: Take to first audible | LIVE: first picture / first audible after the cut |
+  |---|---|---|---|---|
+  | `flash-beep.mp4` | 38-79 | 10-12 / 1010-1012 | 1050-1089 (first second of the file is silent) | 41-77 / 1009-1010 |
+  | `v12044gd0000cu65vpfog65m1t1hn0jg.mov` | 32-40 | 10-19 / 49-59 | 89-91 | 32-38 / 49-52 |
+  | `IMG_8393.MOV` | 36-45 | 4-15 / 45-55 | 89-91 | 39-43 / 49-50 |
+  | `Thank You Jesus for the Blood.mp4` | 60-65 | 3-10 / 3-10 | 68-71 | 176-179 / 29-30 |
+  | `2025-03-08 16-06-22.mp4` (#1407, float PCM) | 142-214 | none / none (no audio) | no audio | 158-196 / none |
+  | `OH2_EarthBG_03-HQ.mov` (no audio track) | 104-119 | none / none | no audio | 207-217 / none |
+
+  No run hit the 750 ms cap. The #1407 file landed on its picture (take_lands 142-214 ms):
+  every one of its runs printed `audio_ready=1` together with the warning "could not be opened
+  for Program audio", and none waited for sound. (That is what was observed; the test does not
+  show the mechanism.) `flash-beep.mp4` is silent for its first second (its beep is at about
+  1010 ms in both modes), so its first audible time says nothing about lost sound; its first
+  window popped 10-12 ms after the Resume. **Not explained:** on the two phone-style `.mov`
+  clips the first non-zero window comes 45-59 ms after the Resume, two windows after the first
+  popped one in hold mode (one window in live mode). This harness cannot tell leading silence
+  in the file from a skipped window. `Thank You...mp4` had a non-zero sample in its first
+  popped window (3-10 ms after the Resume); that shows when sound started, not which media
+  position it came from.
+- **Real-app check (lossless cold cut Task 9, 2026-12-12).** Which part of the clip is heard
+  and seen was measured on recordings, not inferred from timing: the real core over its IPC
+  (`scripts/qa/media-take-ab.py --skip-cue --record-only`, the shell's Take batch, Program
+  recorded) and the full WinUI app over the control API, on an isolated profile. Evidence
+  folder `D:\CoreVideo-QA\cold-cut-20261212\` (not in the repo); per-run numbers, judges and
+  recording paths in `docs/qa/lossless-cold-cut-measurements-2026-12-12.md`. What it showed:
+  - Cold cut to `IMG_8393.MOV` (loud from sample 0, looping): cross-correlating the source
+    against the recording places the source's t=0 at 1.21248 s (correlation 0.999), and the
+    recording's first eight 10 ms windows match the source within 0.1 dB, from -40.5 dBFS in
+    0-10 ms. Nothing was heard before the cut (-84.8 dBFS in the 0.3 s before). The take frame
+    reads YAVG 101.75 (source frame 0) and the next runs map one-to-one onto source frames 0-6.
+    In this run the clip's sound and picture started at their beginning. (This recording also
+    carries IMG_8393's first 80 ms, so the 45-55 ms in the harness table above was not lost
+    sound in this run; the harness gap itself is still not explained.)
+  - Cold cut to `flash-beep.mp4` (2 runs): no frame in the 35-46 luma band (no warming or
+    failed slate); the clip's picture runs 60/6/24/12/30/18 are all present after the take
+    frame; cross-correlation 1.0, beep onsets spaced as in the source.
+  - 1000 ms fade to cold 4K ProRes `OH2_EarthBG_03-HQ.mov`: `warming` for 198-229 ms, then the
+    fade starts at progress 0.03 and rises smoothly; chroma shows no slate-to-clip step.
+  - Full app: `warming` with `onAirSceneId` on the outgoing scene at +91 ms, `active` at
+    +160 ms; a warm Take never reported `warming`.
+  - **Finding A:** on a cold cut the clip's frame 0 stays on air one extra output frame
+    (16.7 ms at 60 fps): 61 frames of `flash-beep` frame-0 black in both cold runs against 60
+    warm, and `IMG_8393` frame 0 for 3 output ticks instead of 2. It is frame 0, not a black
+    or slate frame. Cause (from the code, not separately measured): the hold releases inside
+    a render tick, so the clip clock starts one output frame after frame 0 is first shown. A/V
+    alignment from the clip start (audio against the picture clock, the flash) matched a warm
+    Take within one frame (-1.8..+4.4 ms); measured from the first displayed frame cold reads
+    about one frame later than warm, because of the extra frame 0.
+  - Every recording, warm ones included, has an absolute audio-late offset (+18.5 ms at
+    48 kHz, +46 ms at 44.1 kHz); it is not caused by the cold cut and was not investigated.
+  - Not checked: a cold scene background, dips and wipes, the 750 ms cap path.
 
 Tests: `native/tests/MediaCoreCommandTest.cpp` (media identity across buses),
 `native/tests/MediaPlaybackTimelineTest.cpp` (the `OwnedMediaFrameSource.*` cases

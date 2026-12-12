@@ -291,6 +291,11 @@
       "qualification": "include",
       "control": "include"
     },
+    "onAirSceneId": {
+      "typed": "include",
+      "qualification": "include",
+      "control": "include"
+    },
     "sources": {
       "typed": "include",
       "qualification": "include",
@@ -312,7 +317,7 @@
       "control": "include"
     },
     "takeTransition": {
-      "typed": "omit",
+      "typed": "include",
       "qualification": "include",
       "control": "include"
     },

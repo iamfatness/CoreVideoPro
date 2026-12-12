@@ -19,11 +19,15 @@ bool layoutRevision(double value, double minimum = 1) {
   return value >= minimum && value <= 9007199254740991.0 && std::floor(value) == value;
 }
 
-void addColdAsset(const rpc::Json& asset, const std::string& prefix, std::vector<std::string>& sources) {
+// A clip waits for its first picture and audio; an audio bed (`beds`) for its
+// first audio only, exactly as a plain cold cut (MediaCore::loadSceneGraph).
+void addColdAsset(const rpc::Json& asset, const std::string& prefix, std::vector<std::string>& sources,
+                  std::vector<std::string>* beds = nullptr) {
   const auto id = asset.getString("mediaAssetId");
   const auto path = asset.getString("mediaAssetPath");
-  if (!id.empty() && !path.empty() && !modules::isStillImageMediaAsset(asset.getString("mediaAssetKind"), path))
-    sources.push_back(prefix + id);
+  const auto kind = asset.getString("mediaAssetKind");
+  if (id.empty() || path.empty() || modules::isStillImageMediaAsset(kind, path)) return;
+  (beds && modules::isAudioOnlyMediaAsset(kind, path) ? *beds : sources).push_back(prefix + id);
 }
 }  // namespace
 
@@ -105,13 +109,18 @@ bool MediaCore::handleGuardedLayoutBatch(const rpc::Json::Array& commands) {
   }
   if (const auto reason = validateGuardedLayout(take); !reason.empty()) return refuse(reason);
   take.commands = commands;
-  if (!take.keepProgramScene && sceneId_ != sceneId && transition->getString("mode", "cut") == "cut") {
+  // Every Take mode warms (lossless cold cut, 2026-12-11): the warmup runs
+  // before the commit, so a fade, dip or wipe starts at the commit with the
+  // clip's first picture and audio ready (committingLayoutTake_ skips the
+  // ordinary hold in loadSceneGraph).
+  if (!take.keepProgramScene && sceneId_ != sceneId) {
     if (const auto* routes = incoming->get("routes"); routes && routes->isArray())
-      for (const auto& route : routes->asArray()) addColdAsset(route, "media:", take.coldSources);
+      for (const auto& route : routes->asArray())
+        addColdAsset(route, "media:", take.coldSources, &take.coldAudioOnlySources);
     if (const auto* background = incoming->get("background"); background && background->isObject())
       addColdAsset(*background, "background:", take.coldSources);
   }
-  if (take.coldSources.empty()) {
+  if (take.coldSources.empty() && take.coldAudioOnlySources.empty()) {
     commitGuardedLayout(std::move(take));
   } else {
     pendingLayoutTake_ = std::move(take);
@@ -149,11 +158,9 @@ void MediaCore::observeGuardedLayoutWarmup(const std::vector<modules::VideoFrame
     pendingLayoutTake_.reset();
     return;
   }
-  const bool decoded = std::all_of(take.coldSources.begin(), take.coldSources.end(), [&](const auto& source) {
-    return std::any_of(frames.begin(), frames.end(), [&](const auto& frame) {
-      return frame.participantId == source && frame.hasContent();
-    });
-  });
+  // The same predicate as a plain cold cut: every clip's first picture and
+  // first audio, every bed's first audio (lossless cold cut, 2026-12-11).
+  const bool decoded = coldSourcesReady(take.coldSources, take.coldAudioOnlySources, frames);
   // Use the existing bounded cut warmup. The command lane applies the batch
   // on a replay of this operation ID after the render tick reports readiness.
   const bool ready = decoded || take.warmupMs >= 750.0;

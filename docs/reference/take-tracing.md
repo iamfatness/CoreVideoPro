@@ -51,7 +51,70 @@ measurement rather than from the product.
   (graphics operate P3), so tied graphics enter and exit on every cut path, with or
   without `begin-take-transition`. During a cold-media hold the call is unsettled and
   is repeated when the hold ends, so the cut lands when the incoming scene goes on air.
+  Every Take mode holds (cut, fade, dip, wipe; lossless cold cut Task 5): the take
+  record completes on the release tick, and a fade, dip or wipe starts there
+  (`elapsedMs` 0 on the first released frame), so its duration runs from the release.
   Contract: `docs/reference/volt-native-instances.md`, "Scene ties".
+- **EVERYTHING THAT REPORTS PROGRAM FOLLOWS THE REAL CUT** (lossless cold cut Task 6).
+  During a cold-media hold Program renders the outgoing plan, so every consumer that
+  answers "what is on Program" reads `MediaCore::onAirRoutes()` / `onAirSceneId()`
+  (the outgoing routes and id while `takeTransition_.waitingForColdMedia`, else the
+  loaded scene): the multiview source tally (`programKeys`), the speaker floor's
+  capture-person links, and the snapshot's top-level **`onAirSceneId`**. The top-level
+  **`sceneId` keeps meaning the LOADED scene** (the shell's sync and
+  `NativeControlEvidence` compare it to what they sent), so during a hold `sceneId` is
+  the new scene and `onAirSceneId` the old one; they agree again at the release.
+  `mediaSources[]` already followed the cut: the held clip's transport row is
+  `onProgram: false` until the release re-syncs the transports. **Take riders** (the
+  cued graphics a Take promotes, `promoteCuedForTake`) go at the cut that puts the
+  Take's scene on air: the scene load promotes them when nothing is cold (same command
+  batch, no added delay), the hold's release otherwise (`promoteRidersAtCut`, cleared by
+  `promoteTakeRidersIfDue` just before the scene-tie cut). A second Take during a hold
+  keeps the flag, so riders promote once, at the cut that actually happens. A guarded
+  layout Take commits its own riders. It never arms the ordinary render-tick hold;
+  instead its receipt stays `warming` (`GuardedLayoutTake.cpp`, same readiness
+  predicate, 750 ms warmup) until the incoming clips' first picture and audio are
+  ready, for every Take mode, and only then commits, so a fade, dip or wipe starts at
+  the commit. While an ordinary Take holds, a guarded layout Take of any mode is
+  refused (`an-earlier-take-is-warming`). Details:
+  `docs/reference/persistent-media-source.md`. **Fade To Black is not a rider**:
+  `programBlackout_` is appended after `applyTakeTransition`, so pressed during a hold
+  it covers the held frames.
+- **THE SHELL SHOWS A TAKE THAT IS WAITING** (lossless cold cut Task 7). The shell still
+  swaps `ActiveSceneId` and `PreviewSceneId` at the press (Take, rollback and sync are
+  unchanged), but the scene rail's red Program tally follows the snapshot's
+  `onAirSceneId` when the core sends one, else `ActiveSceneId` (older cores, core
+  stopped). So during a hold the rail shows the OLD scene as Program while Preview
+  already shows the old scene too (PreviewSceneId was swapped at the press), and the new
+  scene carries no tally. The core publishes **`takeTransition.coldSourceIds`**: the cold
+  sources the hold still waits for (`media:<asset>`, `background:<asset>`; clips, then
+  beds). The Take arms every candidate, applies its desired rows under the hold (a
+  relinked path or loop change Reopens the transport and discards the old picture and
+  primed audio), and only THEN leaves out the sources ready now (Task 7 rounds 2-3: a
+  transport with a SELECTED picture, `MediaTransports::firstPictureReady`, which a
+  queued-only poster does not satisfy because the Cued->Live resume drops the queue, and
+  its first audio, `firstAudioReady`; a bed needs a transport and its first audio). If
+  nothing is left it re-syncs without the hold in the same command, so a Take to a clip
+  cued in Preview arms no hold at all: no `warming`, an empty list, the cut on the next
+  render tick. It is that armed list in the Take's own reply, narrowed on each held render
+  tick to the sources still lacking their picture or first audio
+  (`MediaCore::coldSourcesWaiting`, the same pass that decides the release), and empty
+  unless `status` is `warming`. While warming the Take button reads "Taking…" and
+  `CommandStatus` reads "Waiting for <name> to be ready": the first listed source the
+  media bin can name leads, every other listed source counts toward "and N more", and
+  "Waiting for media to be ready" when none can be named (or the core sends no list).
+  The text follows the list as it narrows, only while it is still the text this feature
+  set. When the status leaves `warming` the label goes back to "Take" and that text is
+  cleared only if nothing else replaced it. Timing: the Take's own sync returns a
+  snapshot at once (`MediaCoreBridgeService` publishes it), and that snapshot already
+  reports the hold, so every held Take shows "Taking…"; a warm Take arms no hold and
+  shows nothing. The RELEASE is seen only at the next snapshot
+  poll (about 250 ms), so "Taking…" and the old scene's tally can stay up to about
+  250 ms after the real cut. `onAirSceneId` and `takeTransition` are `typed: include` in
+  `contracts/observation.schema.json`. Owner: `ColdTakeIndicator`
+  (`ViewModels/Transport/`), fed from the UI-thread snapshot apply; the rail list is
+  rebuilt only when the on-air scene changes. Tests: `ColdTakeIndicatorTests`,
+  `ColdTakeObservationTests`, `MediaCoreCommand.AHeldTakeListsExactlyItsColdSourcesUntilTheCut`.
 - **SUBSCRIPTION CHURN IS MEASURED PER SOURCE.** `ZoomEngineRuntime` keeps a
   ledger keyed by sourceUuid — a `generation` that increments on every real
   (re)subscribe or teardown, a cumulative `churn` count, and the REASON
