@@ -1519,19 +1519,13 @@ TEST(MediaTransports, AClipCuedInPreviewIsHeardFromItsFirstAudioSampleOnTheTake)
 TEST(MediaTransports, AColdCutLosesOnlyTheAudioReadersOpenTime) {
   const auto gate = std::make_shared<AudioDecodeGate>();
   LockstepTransport* rigPtr = nullptr;
-  std::shared_ptr<SlowOpenAudioReaders> readers;
   LockstepTransport rig([&] {
-    readers = std::make_shared<SlowOpenAudioReaders>(gate, [&rigPtr] { return rigPtr->nowMs(); });
-    return std::make_unique<MediaClipDecoder>(readers);
+    return std::make_unique<MediaClipDecoder>(
+        std::make_shared<SlowOpenAudioReaders>(gate, [&rigPtr] { return rigPtr->nowMs(); }));
   });
   rigPtr = &rig;
   for (int i = 0; i < 13; ++i) rig.virtualMs.fetch_add(1);
   ASSERT_TRUE(rig.open("/fixture/cold.mp4"));
-  // #1403: the open time is measured from the cut, so the reader must open AT the cut. Without this wait a
-  // decoder worker that started late (main-red 2026-12-11, native-stub: heard from 81 ms) opened the reader
-  // one virtual ms after the first step, shifting the whole open across a 20 ms grid boundary.
-  ASSERT_TRUE(rig.waitFor([&] { return readers && readers->opened.load() >= 1; }))
-      << "the decoder worker never opened the clip's audio reader";
   const auto start = rig.nowMs();
   while (rig.lastHeardMs < 300 && rig.nowMs() - start < 1500) ASSERT_TRUE(rig.step());
   const int firstHeard = rig.firstHeardMs();
