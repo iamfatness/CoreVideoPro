@@ -47,6 +47,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
     private MultiviewPopoutWindow? _multiviewPopoutWindow;
     private ProgramPreviewPopoutWindow? _programPreviewPopoutWindow;
     private ProductionSettingsWindow? _productionSettingsWindow;
+    private string _lastProductionSettingsSection = ProductionSettingsSections.Default;
     private DiagnosticsWindow? _diagnosticsWindow;
     private CancellationTokenSource? _lowerThirdKeyTransitionCts;
     // The source the lower third is currently showing OR animating toward. Compared in
@@ -4894,8 +4895,22 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
     [RelayCommand]
     private void OpenProductionSettings()
     {
-        OpenProductionSettingsSection("output");
+        // Reopening the window never changes the section it is already showing; a fresh window
+        // opens on the last section the operator used this session.
+        if (_productionSettingsWindow is not null)
+        {
+            _productionSettingsWindow.Activate();
+            return;
+        }
+
+        OpenProductionSettingsSection(_lastProductionSettingsSection);
     }
+
+    /// <summary>The settings section the operator last had open this session (session-only).</summary>
+    internal string LastProductionSettingsSection => _lastProductionSettingsSection;
+
+    private void OnProductionSettingsSectionShown(object? sender, string section) =>
+        _lastProductionSettingsSection = section;
 
     [RelayCommand]
     private void OpenProductionSettingsSection(string? section)
@@ -4909,6 +4924,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
 
         _productionSettingsWindow = new ProductionSettingsWindow(this);
         _productionSettingsWindow.WindowClosed += OnProductionSettingsWindowClosed;
+        _productionSettingsWindow.SectionShown += OnProductionSettingsSectionShown;
         _productionSettingsWindow.ShowSection(section);
         _productionSettingsWindow.Activate();
     }
@@ -4918,6 +4934,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
         if (_productionSettingsWindow is not null)
         {
             _productionSettingsWindow.WindowClosed -= OnProductionSettingsWindowClosed;
+            _productionSettingsWindow.SectionShown -= OnProductionSettingsSectionShown;
             _productionSettingsWindow = null;
         }
     }

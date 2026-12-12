@@ -294,10 +294,28 @@ internal static class SceneWorkspaceIntegrationProbe
         Require(!store.Value.OhgShowEnabled,"Hiding optional workspace did not persist");
         var restored=ProductionOutputPreferencesSerializer.Deserialize(ProductionOutputPreferencesSerializer.Serialize(store.Value))!;
         Require(!restored.OhgShowEnabled && restored.CustomScenes.Count==store.Value.CustomScenes.Count,"Navigation preference round trip changed saved scenes");
-        var health=(Expander)settingsPage.FindName("HealthSection");health.IsExpanded=true;
-        await Eventually(()=>Descendants(health).OfType<DiagnosticsView>().Any(v=>v.IsLoaded));
-        health.StartBringIntoView();await Task.Delay(100);
-        if(reviewDirectory is not null) await ReviewImageWriter.SaveAsync(settingsPage,Path.Combine(reviewDirectory,"settings-health.png"));
+        // Health and support lives in the settings window. Built off-screen and shown without
+        // Activate, so the probe never takes focus on a real desktop.
+        var settingsWindow=new ProductionSettingsWindow(studio);
+        try
+        {
+            settingsWindow.AppWindow.MoveAndResize(new RectInt32(-20000,-20000,1180,780));
+            settingsWindow.AppWindow.Show(false);
+            settingsWindow.ShowSection("health");
+            var settingsRoot=(FrameworkElement)settingsWindow.Content;
+            var healthPanel=(FrameworkElement)settingsRoot.FindName("HealthPanel");
+            Require(healthPanel.Visibility==Visibility.Visible,"Health section did not show in the settings window");
+            await Eventually(()=>Descendants(healthPanel).OfType<DiagnosticsView>().Any(v=>v.IsLoaded));
+            Require(Descendants(healthPanel).OfType<Button>().Any(b=>b.Content?.ToString()=="Export support bundle"),"Support export is missing from the settings window Health section");
+            Require(Descendants(healthPanel).OfType<ToggleSwitch>().Any(t=>t.Header?.ToString()=="Share anonymous health data"),"Telemetry consent toggle is missing from the settings window Health section");
+            await Task.Delay(100);
+            if(reviewDirectory is not null) await ReviewImageWriter.SaveAsync(settingsRoot,Path.Combine(reviewDirectory,"settings-health.png"));
+            checks.Add("settings-window-health-section");
+        }
+        finally
+        {
+            settingsWindow.Close();
+        }
         checks.Add("compiled Settings enables optional navigation, safely exits the selected workspace on disable and persists without changing saved scenes; Health remains reachable");
         Require(!startup.Bridge.Running,"Isolated workspace probe started a native core");
         window.Content=null;
