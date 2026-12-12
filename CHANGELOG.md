@@ -79,6 +79,17 @@ been qualified again.
 
 ## [Unreleased]
 
+## [1.3.8] - 2026-12-12
+
+- **Cold Takes are lossless.** Taking a clip you didn't cue in Preview now keeps the previous shot on Program until the clip's first picture and first sound are ready. Then it cuts with the clip at its first frame and its sound from the very start.
+  - Applies to cuts, fades, dips, wipes, Shot Layout Takes, audio beds, and looping clips and backgrounds.
+  - Typical clips land 30-80 ms after you press Take. 4K ProRes lands in about 110 ms, and AV1 in up to about 210 ms. A Take whose clips are already cued doesn't wait at all.
+  - While it waits, the Take button reads "Taking…" and the status line names the clips it is waiting for.
+  - Tally, the scene reported to Companion, the speaker floor and graphics change when the cut actually happens, not when you press Take.
+  - Known: on a cold cut the clip's first frame is shown for one extra frame (16.7 ms). "Taking…" and tally can trail the real cut by up to a quarter second (#1415).
+- **Clip audio on a cold cut** no longer loses the first 0-28 ms of the clip's sound (#1404).
+- **Mac.** These changes reach Windows builds only. The Mac version gets only the picture half of the hold for now (#1408).
+
 ## [1.3.7] - 2026-12-11
 
 - **Raised-hands Tiles wall.** People answering the current Mukana question stay on the wall as the host works through them.
