@@ -137,7 +137,18 @@ $buildCmd = @(
   "call `"$vsDevCmd`" -arch=amd64",
   "cmake $(($cmakeBuildArgs | ForEach-Object { Quote-CmdArg $_ }) -join ' ')"
 ) -join " && "
-cmd /c $buildCmd
+# #1403: the Visual Studio generator compiles a project's sources one at a time, and the test binary is one
+# project of several hundred sources (~26 min on the Windows CI runner). The CL environment variable adds /MP
+# and /FS (parallel cl processes share one PDB) to every cl.exe call of this build only; projects still build one
+# at a time (no --parallel), so cl processes stay at one per core.
+$previousCl = $env:CL
+$env:CL = (@($previousCl, "/MP /FS") | Where-Object { $_ }) -join " "
+try {
+  cmd /c $buildCmd
+}
+finally {
+  $env:CL = $previousCl
+}
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 $artifactCandidates = @(

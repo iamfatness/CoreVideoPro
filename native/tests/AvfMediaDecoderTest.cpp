@@ -140,7 +140,7 @@ TEST(AvfMediaDecoder, PlayPauseResumeOnTheRealClockContinuesTheClip) {
   EXPECT_EQ(next, held + 1) << "the next frame of the same reader, not a reopen and not a skip";
 }
 
-TEST(AvfMediaDecoder, AClipEndsOnItsLastFrameAndALoopKeepsGoingWithABoundedSeam) {
+TEST(AvfMediaDecoder, AClipEndsOnItsLastFrame) {
   const auto p = tmp("short.mp4"); Cleanup c{p};
   ASSERT_EQ(corevideo::testing::writeFlatColourClip(p, 64, 64, 30, {{30, 0x40, 0x40, 0x40}}), "");   // 1 s
   {
@@ -156,6 +156,16 @@ TEST(AvfMediaDecoder, AClipEndsOnItsLastFrameAndALoopKeepsGoingWithABoundedSeam)
     const auto held = d->pollMediaFrames(r, steadyMs());
     ASSERT_EQ(held.size(), 1u); EXPECT_EQ(held[0].frameId, 30);
   }
+}
+
+// A real-clock cost claim (#1403): split from AClipEndsOnItsLastFrame and run under the `realtime`
+// ctest label (native/CMakeLists.txt). A stalled shared macOS VM measured an 85 ms seam (main-red
+// 2026-12-11; 45 ms on the run before). The loop rules are proven on a manual clock in the main ctest
+// (MediaClipDecoder.ALoopPreopensItsNextReaderAndAdvancesTheOffset, AudioWindowsAreContiguousAcrossALoopSeam)
+// and the Mac loop keeping going in AvfMediaPixelTest.ALoopingVideoBackgroundKeepsChangingPastItsEnd.
+TEST(AvfMediaDecoder, ALoopSeamCostsAtMostOneExtraFramePeriodOnTheRealClock) {
+  const auto p = tmp("short-loop.mp4"); Cleanup c{p};
+  ASSERT_EQ(corevideo::testing::writeFlatColourClip(p, 64, 64, 30, {{30, 0x40, 0x40, 0x40}}), "");   // 1 s
   {
     auto d = modules::createAvFoundationMediaDecoderFactory()();
     auto* pre = dynamic_cast<modules::IMediaVideoPrefetch*>(d.get());

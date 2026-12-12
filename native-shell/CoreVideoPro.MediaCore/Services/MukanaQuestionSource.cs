@@ -164,14 +164,17 @@ public sealed class MukanaQuestionSource : IDisposable
             for (var attempt = 0; ; attempt++)
             {
                 try { File.Move(temp, _preferences, true); break; }
-                catch (IOException) when (attempt < SaveRetries) { Thread.Sleep(SaveRetryDelay); }
-                catch (UnauthorizedAccessException) when (attempt < SaveRetries) { Thread.Sleep(SaveRetryDelay); }
+                catch (IOException) when (attempt < SaveRetries) { SaveRetrying?.Invoke(attempt); Thread.Sleep(SaveRetryDelay); }
+                catch (UnauthorizedAccessException) when (attempt < SaveRetries) { SaveRetrying?.Invoke(attempt); Thread.Sleep(SaveRetryDelay); }
             }
         }
         finally { if (File.Exists(temp)) File.Delete(temp); }
     }
 
     private const int SaveRetries = 3;
+    /// <summary>Test seam (#1403): called with the attempt number each time a locked save is about to be retried,
+    /// so a test can release its lock at a known point instead of racing the retry delay.</summary>
+    internal Action<int>? SaveRetrying { get; set; }
     private static readonly TimeSpan SaveRetryDelay = TimeSpan.FromMilliseconds(100);
 
     public void Refresh() { if (Endpoint is { } endpoint) Start(endpoint, force: true); }

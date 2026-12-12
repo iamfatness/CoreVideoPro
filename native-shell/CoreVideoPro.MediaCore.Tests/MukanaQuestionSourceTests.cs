@@ -87,10 +87,13 @@ public class MukanaQuestionSourceTests
             source.Load(folder.FullName);
             var prefs = Path.Combine(folder.FullName, "mukana-question-source.json");
             File.WriteAllText(prefs, "\"https://example.invalid/?event=qa\"");
-            var held = new FileStream(prefs, FileMode.Open, FileAccess.Read, FileShare.None);
-            var release = Task.Run(async () => { await Task.Delay(150); held.Dispose(); });
+            // The lock is released when the first retry is reported (#1403), not after a wall-clock delay that
+            // a busy CI machine can stretch past the whole retry budget.
+            using var held = new FileStream(prefs, FileMode.Open, FileAccess.Read, FileShare.None);
+            var retries = new List<int>();
+            source.SaveRetrying = attempt => { retries.Add(attempt); held.Dispose(); };
             source.Disconnect();
-            release.Wait();
+            Assert.Equal([0], retries);
             Assert.Equal("null", File.ReadAllText(prefs));
         }
         finally { folder.Delete(true); }

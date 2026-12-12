@@ -48,7 +48,7 @@ jobs:
         - language: javascript-typescript
           build-mode: none
         # The C++ media core is the real-time product path — scan the portable stub
-        # build (same configuration as the native-stub CI job).
+        # build (the same configuration as the native-stub-macos and native-stub-tsan CI jobs).
         - language: c-cpp
           build-mode: manual
         # The .NET shell/bridge is scanned buildless (WinUI needs a Windows rig to

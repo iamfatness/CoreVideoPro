@@ -163,7 +163,10 @@ TEST(AsyncVirtualCameraPublisher, FramerForkPreservesSourceAttributionAndOffIden
   auto clean=std::make_shared<const std::vector<uint8_t>>(1920*1080*3/2,100);
   camera.publishNv12Identified(clean,1920,1080,401,9001);
   ASSERT_TRUE(backend->await(401));
-  const auto readyDeadline=std::chrono::steady_clock::now()+2s;
+  // #1403: preparation decodes the stage PNG and compiles shaders off the publish thread. On the
+  // paravirtual Metal device of a shared macOS runner that alone can outlast 2 s (main-red 2026-12-11,
+  // still "waiting"). The wait is bounded and polls state; nothing it accepts changes.
+  const auto readyDeadline=std::chrono::steady_clock::now()+30s;
   while (camera.status().framerState != "active" && camera.status().framerState != "unavailable"
          && std::chrono::steady_clock::now()<readyDeadline) {
     std::this_thread::sleep_for(2ms);

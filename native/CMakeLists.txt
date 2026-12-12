@@ -1435,6 +1435,10 @@ if(BUILD_TESTING)
     # real AVFoundation clip on the real clock: a stalled VM can underrun a
     # window anywhere. The tail rule itself is proven deterministically in the
     # main ctest (MediaTransports.AClipWhoseAudioDecodeFallsBehindAtItsTail...).
+    # ALoopSeamCostsAtMostOneExtraFramePeriodOnTheRealClock measures the worst wall gap
+    # between new frames across real AVFoundation loop seams (<= 67 ms); a stalled VM
+    # measured 85 ms (#1403). The loop rules are manual-clock MediaClipDecoder cases and
+    # the Mac loop continuing is AvfMediaPixelTest.ALoopingVideoBackgroundKeepsChangingPastItsEnd.
     # The two RealClockDelivers... cases are the Program buffer's only end-to-end
     # runs on the production steady waiter, real clock and real GPU timing (buffer,
     # and adapter through makeProgramDeliveryWaiter()); the main ctest proves the
@@ -1448,6 +1452,7 @@ if(BUILD_TESTING)
       ":AvfCaptureArrival.FastCameraIsNotDecimatedToTheTickRate"
       ":AvfCaptureArrival.IsoMp4HoldsOneFramePerCameraDeliveryOver10Seconds"
       ":AvfMediaDecoder.AClipWhoseAudioOutlastsItsVideoPlaysToItsLastWindowWithoutAGapOnTheRealClock"
+      ":AvfMediaDecoder.ALoopSeamCostsAtMostOneExtraFramePeriodOnTheRealClock"
       ":AvfProgramTail.SteadyStopKeepsEveryPictureAndAlignedEnds"
       ":AvfProgramTail.VideoStalledBeforeStopHoldsTheFinalPictureToTheAudioEnd"
       ":AvfProgramTail.SubThresholdVideoSkewIsStillReconciled"

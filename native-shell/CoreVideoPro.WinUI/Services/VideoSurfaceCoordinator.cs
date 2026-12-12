@@ -31,6 +31,9 @@ public sealed class VideoSurfaceCoordinator : IDisposable
     private readonly Dictionary<string, VideoSurfaceState> _captureDeviceSurfaces = new(StringComparer.Ordinal);
     private readonly Dictionary<string, ZoomVideoFrame> _pendingFrames = new(StringComparer.Ordinal);
     private readonly Dictionary<string, long> _lastUiUpdateMs = new(StringComparer.Ordinal);
+    // Milliseconds clock for the UI throttle and frame timestamps. Tests pass a manual clock so the
+    // 16 ms throttle window is decided by the test, not by how fast a CI machine runs (#1403).
+    private readonly Func<long> _nowMs;
     private readonly Dictionary<string, int> _lastAppliedFrameId = new(StringComparer.Ordinal);
     private readonly Timer? _uiFlushTimer;
     private readonly Action<string, Exception>? _reportCallbackFailure;
@@ -60,9 +63,11 @@ public sealed class VideoSurfaceCoordinator : IDisposable
 
     /// <param name="startUiFlushTimer">Tests drive <see cref="OnUiFlushTimer"/> directly instead of the thread-pool timer.</param>
     /// <param name="reportCallbackFailure">Where a failed timer flush is reported; null = launch.log.</param>
-    internal VideoSurfaceCoordinator(bool startUiFlushTimer, Action<string, Exception>? reportCallbackFailure = null)
+    /// <param name="nowMs">Milliseconds clock; null = <see cref="Environment.TickCount64"/>.</param>
+    internal VideoSurfaceCoordinator(bool startUiFlushTimer, Action<string, Exception>? reportCallbackFailure = null, Func<long>? nowMs = null)
     {
         _reportCallbackFailure = reportCallbackFailure;
+        _nowMs = nowMs ?? (static () => Environment.TickCount64);
         if (startUiFlushTimer)
         {
             _uiFlushTimer = new Timer(_ => OnUiFlushTimer(), null, UiUpdateIntervalMs, UiUpdateIntervalMs);
@@ -288,7 +293,7 @@ public sealed class VideoSurfaceCoordinator : IDisposable
         }
 
         var trackerKey = CaptureDeviceKey(frame.DeviceId);
-        var now = Environment.TickCount64;
+        var now = _nowMs();
         lock (_gate)
         {
             if (_lastAppliedFrameId.TryGetValue(trackerKey, out var appliedFrameId) && frame.FrameId <= appliedFrameId)
@@ -380,7 +385,7 @@ public sealed class VideoSurfaceCoordinator : IDisposable
             Fps = measuredFps,
             Renderer = "d3d11",
             Health = "live",
-            TimestampMs = Environment.TickCount64
+            TimestampMs = _nowMs()
         };
 
         var handle = ToSharedTextureHandle(texture);
@@ -509,7 +514,7 @@ public sealed class VideoSurfaceCoordinator : IDisposable
             Renderer = renderer,
             Health = health,
             RenderPlanId = renderPlanId,
-            TimestampMs = Environment.TickCount64
+            TimestampMs = _nowMs()
         };
 
         var handle = ToSharedTextureHandle(texture);
@@ -566,7 +571,7 @@ public sealed class VideoSurfaceCoordinator : IDisposable
             Renderer = renderer,
             Health = health,
             RenderPlanId = renderPlanId,
-            TimestampMs = Environment.TickCount64
+            TimestampMs = _nowMs()
         };
 
         lock (_gate)
@@ -634,7 +639,7 @@ public sealed class VideoSurfaceCoordinator : IDisposable
             return false;
         }
 
-        var now = Environment.TickCount64;
+        var now = _nowMs();
         if (!force &&
             _lastUiUpdateMs.TryGetValue(trackerKey, out var lastUpdateMs) &&
             now - lastUpdateMs < UiUpdateIntervalMs)
@@ -704,7 +709,7 @@ public sealed class VideoSurfaceCoordinator : IDisposable
                 _trackers[key] = tracker;
             }
 
-            return tracker.Record(frameId, Environment.TickCount64);
+            return tracker.Record(frameId, _nowMs());
         }
     }
 
@@ -793,7 +798,7 @@ public sealed class VideoSurfaceCoordinator : IDisposable
             Fps = measuredFps,
             Renderer = "d3d11-multiview",
             Health = "live",
-            TimestampMs = Environment.TickCount64
+            TimestampMs = _nowMs()
         };
 
         // Build a compact signature of the layout so the overlay/bindings only rebuild on a
