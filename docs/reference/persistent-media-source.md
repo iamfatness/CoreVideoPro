@@ -429,6 +429,41 @@ decoder" reasoning is unchanged and still true.**
   can lead the picture by over 100 ms. An OBS MP4 with float PCM (`fpcm`) audio opens
   with no audio at all ("could not be opened for Program audio", #1407); it never waits
   for audio. Cueing in Preview first (#1322) avoids the wait.
+- **Measured through the hold path (lossless cold cut Task 8, 2026-12-12).** The same test with
+  `COREVIDEO_MEASURE_CLIP_MODE=hold` models what the app now does: the clip is opened Cued
+  (Preview, not Program) with the 20 ms pacer running, the render tick's `selectVideo` runs in
+  the poll loop, and the Take lands when `firstPictureReady` (a selected picture) AND
+  `firstAudioReady` both hold, capped at 750 ms (`take_lands_ms`, `capped=1` if the cap is hit).
+  Then the clip goes Live (Resume) and the pacer times, from the Resume, the first popped
+  window (`first_window_ms_after_live`) and the first window with a non-zero sample
+  (`first_audible_ms_after_live`). **What is reported and why:** real files carry no timecode
+  marker, so the media position of a window cannot be read back from the PCM; the test reports
+  the time after Resume instead. A window popped 3-19 ms after the Resume is the clip's first
+  (the pacer pops on a 20 ms grid); a first-audible time well after that is either leading
+  silence in the file or lost sound, and this test cannot tell which (see the `.mov` rows).
+  Windows dev build, files cached, 5 runs each (raw lines in the Task 8 report). The old
+  live-open numbers (Windows dev build, `mode=live`, re-run the same day) are kept beside them:
+
+  | clip | HOLD: take_lands_ms | HOLD: first window / first audible after Resume | LIVE: first picture / first audible after the cut |
+  |---|---|---|---|
+  | `flash-beep.mp4` | 38-79 | 10-12 / 1010-1012 | 41-77 / 1009-1010 |
+  | `v12044gd0000cu65vpfog65m1t1hn0jg.mov` | 32-40 | 10-19 / 49-59 | 32-38 / 49-52 |
+  | `IMG_8393.MOV` | 36-45 | 4-15 / 45-55 | 39-43 / 49-50 |
+  | `Thank You Jesus for the Blood.mp4` | 60-65 | 3-10 / 3-10 | 176-179 / 29-30 |
+  | `2025-03-08 16-06-22.mp4` (#1407, float PCM) | 142-214 | none / none (no audio) | 158-196 / none |
+  | `OH2_EarthBG_03-HQ.mov` (no audio track) | 104-119 | none / none | 207-217 / none |
+
+  No run hit the 750 ms cap. The #1407 file lands on its picture (take_lands 142-214 ms with
+  `audio_ready=1`: a clip whose audio cannot open reports ready, so it never waits for sound).
+  `flash-beep.mp4` is silent for its first second (its beep is at about 1010 ms in both modes),
+  so its first audible window says nothing about lost sound; its first window popped 10-12 ms
+  after the Resume. **Surprise, not explained:** on the two phone-style `.mov` clips the first
+  audible window comes 45-59 ms after the Resume, i.e. two windows after the first popped one in
+  hold mode (one window in live mode). Either the files start with about 40 ms of silence (the
+  live mode's 20 ms gap plus one window of decoder priming) or the hold mode skips a window; the
+  PCM has no marker to tell, so this is open. `Thank You...mp4` has sound in its very first
+  window (3-10 ms after the Resume), which is the evidence that a clip with immediate sound
+  is heard from its beginning.
 
 Tests: `native/tests/MediaCoreCommandTest.cpp` (media identity across buses),
 `native/tests/MediaPlaybackTimelineTest.cpp` (the `OwnedMediaFrameSource.*` cases

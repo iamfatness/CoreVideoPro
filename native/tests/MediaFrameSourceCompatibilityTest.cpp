@@ -352,7 +352,8 @@ TEST(MediaFrameSourceCompatibility, MediaFoundationPrimedWhileCuedIsHeardFromIts
 // worker). On a cold cut the clip clock starts at the cut (on the next grid slot since #1404), so the
 // time to the first audio window is the head of the clip's sound that is skipped, and the time to the
 // first picture is how long Program shows no frame of it. Runs only with COREVIDEO_MEASURE_CLIP_OPEN set
-// to '|'-separated paths (COREVIDEO_MEASURE_CLIP_RUNS, default 5); each run is a new source on a new
+// to '|'-separated paths (COREVIDEO_MEASURE_CLIP_RUNS, default 5; COREVIDEO_MEASURE_CLIP_MODE=hold models the app's
+// hold path: cue first, Take lands on picture+audio ready capped at 750 ms, then Resume); each run is a new source on a new
 // transport. Files are only read.
 TEST(MediaFrameSourceCompatibility, MeasureColdCutOpenTimesOfRealClips) {
 #if defined(_WIN32) && !COREVIDEO_STUB && COREVIDEO_ENABLE_DEV_ADAPTERS && COREVIDEO_WITH_MF_ENCODER
@@ -369,6 +370,8 @@ TEST(MediaFrameSourceCompatibility, MeasureColdCutOpenTimesOfRealClips) {
     paths.push_back(rest.substr(0, bar));
     rest = bar == std::string::npos ? std::string{} : rest.substr(bar + 1);
   }
+  const char* modeText = std::getenv("COREVIDEO_MEASURE_CLIP_MODE");
+  const bool holdMode = modeText && std::string(modeText) == "hold";
   int serial = 0;
   for (const auto& path : paths) {
     for (int run = 1; run <= runs; ++run) {
@@ -395,10 +398,53 @@ TEST(MediaFrameSourceCompatibility, MeasureColdCutOpenTimesOfRealClips) {
       corevideo::core::MediaTransportDesired desired;
       desired.assetId = "measure-" + std::to_string(++serial);
       desired.sourceId = "media:" + desired.assetId;
-      desired.path = path; desired.kind = "video"; desired.onProgram = true;
+      desired.path = path; desired.kind = "video"; desired.onProgram = !holdMode;
+      desired.onPreview = holdMode;
       const auto cutAt = steadyMs();
       auto opened = transports.apply({desired}, 0);
       int64_t firstPictureAt = 0;
+      if (holdMode) {
+        // The app's hold path: the clip is CUED (Preview, not Program) with the pacer running; the Take
+        // waits until a selected picture AND the first audio are ready (capped at 750 ms), then the clip
+        // goes Live (Resume) and the pacer's first popped window / first audible window is timed from it.
+        constexpr int64_t kCapMs = 750;
+        int64_t readyAt = 0;
+        bool capped = false;
+        if (opened.size() == 1u) {
+          auto entry = opened.front().entry;
+          for (;;) {
+            const auto now = steadyMs();
+            // The render tick selects the cued poster; do it here so a picture is selected.
+            (void)corevideo::core::MediaTransports::selectVideo(*entry, now * 10000);
+            if (transports.firstPictureReady(desired.sourceId) && transports.firstAudioReady(desired.sourceId)) { readyAt = now; break; }
+            if (now - cutAt >= kCapMs) { capped = true; break; }
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+          }
+          const bool picture = transports.firstPictureReady(desired.sourceId);
+          const bool audio = transports.hasSource(desired.sourceId) && transports.firstAudioReady(desired.sourceId);
+          const long long takeLands = capped ? kCapMs : static_cast<long long>(readyAt - cutAt);
+          desired.onProgram = true; desired.onPreview = false;
+          const auto resumeAt = steadyMs();
+          (void)transports.apply({desired}, 0);
+          for (const auto until = resumeAt + 1500; steadyMs() < until;) {
+            (void)corevideo::core::MediaTransports::selectVideo(*entry, steadyMs() * 10000);
+            if (firstWindowAt.load() && firstAudibleAt.load()) break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+          }
+          stop.store(true);
+          pacer.join();
+          const auto after = [&](int64_t at) { return at ? static_cast<long long>(at - resumeAt) : -1LL; };
+          std::fprintf(stderr, "[clip-open] mode=hold run=%d take_lands_ms=%lld capped=%d picture_ready=%d audio_ready=%d first_window_ms_after_live=%lld first_audible_ms_after_live=%lld file=%s\n",
+                       run, takeLands, capped ? 1 : 0, picture ? 1 : 0, audio ? 1 : 0, after(firstWindowAt.load()), after(firstAudibleAt.load()), path.c_str());
+        } else {
+          stop.store(true);
+          pacer.join();
+          std::fprintf(stderr, "[clip-open] mode=hold run=%d did not open file=%s\n", run, path.c_str());
+        }
+        for (const auto& warning : transports.warnings()) std::fprintf(stderr, "[clip-open]   warning: %s\n", warning.c_str());
+        (void)transports.apply({}, 0);
+        continue;
+      }
       if (opened.size() == 1u) {
         auto entry = opened.front().entry;
         for (const auto until = cutAt + 4000; steadyMs() < until;) {
@@ -413,7 +459,7 @@ TEST(MediaFrameSourceCompatibility, MeasureColdCutOpenTimesOfRealClips) {
       stop.store(true);
       pacer.join();
       const auto since = [&](int64_t at) { return at ? static_cast<long long>(at - cutAt) : -1LL; };
-      std::fprintf(stderr, "[clip-open] run=%d first_picture_ms=%lld first_audio_window_ms=%lld first_audible_ms=%lld file=%s\n",
+      std::fprintf(stderr, "[clip-open] mode=live run=%d first_picture_ms=%lld first_audio_window_ms=%lld first_audible_ms=%lld file=%s\n",
                    run, since(firstPictureAt), since(firstWindowAt.load()), since(firstAudibleAt.load()), path.c_str());
       for (const auto& warning : transports.warnings()) std::fprintf(stderr, "[clip-open]   warning: %s\n", warning.c_str());
       (void)transports.apply({}, 0);
