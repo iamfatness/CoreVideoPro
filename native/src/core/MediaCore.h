@@ -943,6 +943,11 @@ class MediaCore {
     int64_t coldMediaStartedNs = 0;
     std::vector<std::string> coldMediaSourceIds;      // picture + audio
     std::vector<std::string> coldAudioOnlySourceIds;  // audio beds: audio only
+    // The cold sources NOT yet ready, published as takeTransition.coldSourceIds
+    // (Task 7: the shell names exactly what the hold waits for). The whole cold
+    // list at the Take command (nothing checked yet); each held render tick
+    // narrows it to the sources still waiting; empty when nothing is held.
+    std::vector<std::string> waitingSourceIds;
   };
   // Lossless cold cut, Task 6: what Program actually shows. While a cold Take
   // holds (waitingForColdMedia) that is the outgoing scene, whose routes the
@@ -982,6 +987,9 @@ class MediaCore {
                         const std::vector<modules::VideoFrame>& frames) const;
   // The render-tick release predicate for takeTransition_'s cold hold.
   bool coldMediaReady(const std::vector<modules::VideoFrame>& frames) const;
+  // The cold hold's sources that still lack their picture and/or first audio,
+  // clips first, then beds, in load order. Empty = the hold may release.
+  std::vector<std::string> coldSourcesWaiting(const std::vector<modules::VideoFrame>& frames) const;
   bool handleGuardedLayoutBatch(const rpc::Json::Array& commands);
   void observeGuardedLayoutWarmup(const std::vector<modules::VideoFrame>& frames, double elapsedMs);
   std::string validateGuardedLayout(const GuardedLayoutTake& take) const;

@@ -75,20 +75,32 @@ measurement rather than from the product.
   `programBlackout_` is appended after `applyTakeTransition`, so pressed during a hold
   it covers the held frames.
 - **THE SHELL SHOWS A TAKE THAT IS WAITING** (lossless cold cut Task 7). The shell still
-  swaps `ActiveSceneId` at the press (Take, rollback and sync are unchanged), but the
-  scene rail's red Program tally follows the snapshot's `onAirSceneId` when the core
-  sends one, else `ActiveSceneId` (older cores, core stopped). While
-  `takeTransition.status` is `warming` the Take button reads "Taking…" and
-  `CommandStatus` reads "Waiting for <clip> to be ready" (the first media asset on the
-  incoming scene that is not on the scene still on air, "and N more" for the rest;
-  "Waiting for media to be ready" when none resolves). When the status leaves `warming`
-  the label goes back to "Take" and that status text is cleared only if nothing else
-  replaced it. Both fields are `typed: include` in `contracts/observation.schema.json`
-  (they were omitted from the typed view before). Owner: `ColdTakeIndicator`
+  swaps `ActiveSceneId` and `PreviewSceneId` at the press (Take, rollback and sync are
+  unchanged), but the scene rail's red Program tally follows the snapshot's
+  `onAirSceneId` when the core sends one, else `ActiveSceneId` (older cores, core
+  stopped). So during a hold the rail shows the OLD scene as Program while Preview
+  already shows the old scene too (PreviewSceneId was swapped at the press), and the new
+  scene carries no tally. The core publishes **`takeTransition.coldSourceIds`**: the cold
+  sources the hold still waits for (`media:<asset>`, `background:<asset>`; clips, then
+  beds). It is the whole cold list in the Take's own reply, narrowed on each held render
+  tick to the sources still lacking their picture or first audio
+  (`MediaCore::coldSourcesWaiting`, the same pass that decides the release), and empty
+  unless `status` is `warming`. While warming the Take button reads "Taking…" and
+  `CommandStatus` reads "Waiting for <name> to be ready": the first listed source the
+  media bin can name leads, every other listed source counts toward "and N more", and
+  "Waiting for media to be ready" when none can be named (or the core sends no list).
+  The text follows the list as it narrows, only while it is still the text this feature
+  set. When the status leaves `warming` the label goes back to "Take" and that text is
+  cleared only if nothing else replaced it. Timing: the Take's own sync returns a
+  snapshot at once (`MediaCoreBridgeService` publishes it), and that snapshot already
+  reports the hold, so every held Take shows "Taking…", including a hold the core
+  releases on the next render tick. The RELEASE is seen only at the next snapshot
+  poll (about 250 ms), so "Taking…" and the old scene's tally can stay up to about
+  250 ms after the real cut. `onAirSceneId` and `takeTransition` are `typed: include` in
+  `contracts/observation.schema.json`. Owner: `ColdTakeIndicator`
   (`ViewModels/Transport/`), fed from the UI-thread snapshot apply; the rail list is
-  rebuilt only when the on-air scene changes. Snapshots arrive about every 250 ms, so a
-  typical 30-50 ms hold is never shown; a slow clip's hold (up to the 750 ms cap) is.
-  Tests: `ColdTakeIndicatorTests`, `ColdTakeObservationTests`.
+  rebuilt only when the on-air scene changes. Tests: `ColdTakeIndicatorTests`,
+  `ColdTakeObservationTests`, `MediaCoreCommand.AHeldTakeListsExactlyItsColdSourcesUntilTheCut`.
 - **SUBSCRIPTION CHURN IS MEASURED PER SOURCE.** `ZoomEngineRuntime` keeps a
   ledger keyed by sourceUuid — a `generation` that increments on every real
   (re)subscribe or teardown, a cumulative `churn` count, and the REASON

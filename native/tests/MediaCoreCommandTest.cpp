@@ -10222,6 +10222,36 @@ TEST(MediaCoreCommand, ColdTakeReportsOnAirSceneIdAtTheRealCut) {
   EXPECT_EQ(after.getString("onAirSceneId"), "b");
 }
 
+// Lossless cold cut Task 7 (review fix): the shell names exactly what the core
+// waits for, so the snapshot's takeTransition carries the cold source ids while
+// the hold is up, and an empty list otherwise.
+namespace {
+std::vector<std::string> task7ColdSourceIds(const corevideo::rpc::Json& state) {
+  std::vector<std::string> ids;
+  const auto* take = state.get("takeTransition");
+  if (take == nullptr || take->get("coldSourceIds") == nullptr) return {"<missing>"};
+  for (const auto& id : take->get("coldSourceIds")->asArray()) ids.push_back(id.asString());
+  return ids;
+}
+}  // namespace
+
+TEST(MediaCoreCommand, AHeldTakeListsExactlyItsColdSourcesUntilTheCut) {
+  Task6ColdTakeRig rig;
+  EXPECT_EQ(task7ColdSourceIds(rig.core->sessionState()), std::vector<std::string>{}) << "no Take yet";
+  const auto taken = rig.take();
+  EXPECT_EQ(task7ColdSourceIds(taken), std::vector<std::string>{"media:clip"})
+      << "the Take's own reply already names what the hold waits for";
+  for (int i = 0; i < 5; ++i) {
+    rig.tick();
+    const auto state = rig.core->sessionState();
+    ASSERT_EQ(state.get("takeTransition")->getString("status"), "warming");
+    EXPECT_EQ(task7ColdSourceIds(state), std::vector<std::string>{"media:clip"}) << "held tick " << i;
+  }
+  ASSERT_TRUE(rig.release()) << "the hold never released on readiness";
+  EXPECT_EQ(task7ColdSourceIds(rig.core->sessionState()), std::vector<std::string>{})
+      << "a released Take still lists cold sources";
+}
+
 TEST(MediaCoreCommand, ColdTakeKeepsTheIncomingClipOffProgramInMediaSourcesUntilTheCut) {
   Task6ColdTakeRig rig;
   (void)rig.take();

@@ -2475,6 +2475,9 @@ void MediaCore::loadSceneGraph(const rpc::Json& command) {
   }
   takeTransition_.waitingForColdMedia =
       !takeTransition_.coldMediaSourceIds.empty() || !takeTransition_.coldAudioOnlySourceIds.empty();
+  takeTransition_.waitingSourceIds = takeTransition_.coldMediaSourceIds;
+  takeTransition_.waitingSourceIds.insert(takeTransition_.waitingSourceIds.end(),
+      takeTransition_.coldAudioOnlySourceIds.begin(), takeTransition_.coldAudioOnlySourceIds.end());
   if (takeTransition_.waitingForColdMedia) coldHoldCapLines_.clear();
   takeTransition_.coldMediaStartedNs = takeTransition_.waitingForColdMedia ? steadyNowNs() : 0;
   syncStillMediaDesired();
@@ -2508,6 +2511,15 @@ bool MediaCore::coldSourcesReady(const std::vector<std::string>& clips, const st
 
 bool MediaCore::coldMediaReady(const std::vector<modules::VideoFrame>& frames) const {
   return coldSourcesReady(takeTransition_.coldMediaSourceIds, takeTransition_.coldAudioOnlySourceIds, frames);
+}
+
+std::vector<std::string> MediaCore::coldSourcesWaiting(const std::vector<modules::VideoFrame>& frames) const {
+  std::vector<std::string> waiting;
+  for (const auto& id : takeTransition_.coldMediaSourceIds)
+    if (!coldSourceWaiting(id, true, frames).empty()) waiting.push_back(id);
+  for (const auto& id : takeTransition_.coldAudioOnlySourceIds)
+    if (!coldSourceWaiting(id, false, frames).empty()) waiting.push_back(id);
+  return waiting;
 }
 
 void MediaCore::syncGraphicsProgramScene() {
@@ -5938,7 +5950,10 @@ void MediaCore::renderSyntheticTick(bool videoOnly, int64_t mediaPresentationTim
   if (takeTransition_.waitingForColdMedia) {
     // Every cold clip has its first picture AND first audio window, every cold
     // bed its first audio window (lossless cold cut, owner ruling 2026-12-11).
-    const bool ready = coldMediaReady(videoFrames);
+    // One pass: the sources still waiting are both the release predicate and
+    // the snapshot's takeTransition.coldSourceIds (Task 7).
+    takeTransition_.waitingSourceIds = coldSourcesWaiting(videoFrames);
+    const bool ready = takeTransition_.waitingSourceIds.empty();
     // The cap covers the measured worst first picture (498 ms, 1080p AV1). At
     // the cap the cut lands with whatever is ready, and says what was not.
     constexpr int64_t kMaxColdMediaHoldNs = 750'000'000;
@@ -5959,6 +5974,7 @@ void MediaCore::renderSyntheticTick(bool videoOnly, int64_t mediaPresentationTim
       takeTransition_.waitingForColdMedia = false;
       takeTransition_.coldMediaSourceIds.clear();
       takeTransition_.coldAudioOnlySourceIds.clear();
+      takeTransition_.waitingSourceIds.clear();
       syncStillMediaDesired();
       syncMediaTransportsDesired();
       // The hold is over: the incoming scene is now on air. Its Take's riders

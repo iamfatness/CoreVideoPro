@@ -1,6 +1,5 @@
 using System.ComponentModel;
 using CoreVideoPro.MediaCore.Models;
-using CoreVideoPro.WinUI.Models;
 using CoreVideoPro.WinUI.ViewModels.Transport;
 using Xunit;
 
@@ -8,46 +7,65 @@ namespace CoreVideoPro.WinUI.Tests;
 
 // Lossless cold cut Task 7: while the core holds the outgoing shot for a cold clip
 // (takeTransition.status == "warming"), the Take button reads "Taking…", the status
-// names the clip, and the rail's red Program tally stays on the scene still on air.
+// names exactly what the core lists in takeTransition.coldSourceIds, and the rail's
+// red Program tally stays on the scene still on air.
 public sealed class ColdTakeIndicatorTests
 {
-    private static NativeMediaCoreStateSnapshot Snapshot(string? status, string? sceneId = "clip-scene", string? onAir = "host-scene") =>
+    private static readonly Dictionary<string, string> Bin = new()
+    {
+        ["intro"] = "Intro.mp4",
+        ["bumper"] = "Bumper.mov",
+        ["bg"] = "Studio loop",
+        ["bed"] = "Bed.wav"
+    };
+
+    private static string? Name(string assetId) => Bin.GetValueOrDefault(assetId);
+
+    private static NativeMediaCoreStateSnapshot Snapshot(
+        string? status, string[]? cold = null, string? sceneId = "clip-scene", string? onAir = "host-scene") =>
         new()
         {
             SceneId = sceneId,
             OnAirSceneId = onAir,
-            TakeTransition = status is null ? null : new NativeTakeTransitionState { OperationId = "take-7", Mode = "cut", Status = status }
+            TakeTransition = status is null ? null : new NativeTakeTransitionState
+            {
+                OperationId = "take-7", Mode = "cut", Status = status,
+                ColdSourceIds = cold ?? (status == "warming" ? ["media:intro"] : [])
+            }
         };
 
-    private static Func<string, string?, IReadOnlyList<string>> Names(params string[] names) => (_, _) => names;
-
     [Fact]
-    public void AWarmingTakeShowsTakingAndNamesTheClip()
+    public void AWarmingTakeShowsTakingAndNamesTheClipTheCoreWaitsFor()
     {
         var indicator = new ColdTakeIndicator();
-        string? incoming = null, outgoing = null;
 
-        var step = indicator.Observe(Snapshot("warming"), (scene, onAir) =>
-        {
-            incoming = scene;
-            outgoing = onAir;
-            return ["Intro.mp4"];
-        }, "Program ready");
+        var step = indicator.Observe(Snapshot("warming", ["media:intro"]), Name, "Program ready");
 
         Assert.True(indicator.IsTakeWarming);
         Assert.Equal("Taking…", indicator.TakeButtonLabel);
         Assert.Equal("Waiting for Intro.mp4 to be ready", step.CommandStatus);
-        Assert.Equal("clip-scene", incoming);
-        Assert.Equal("host-scene", outgoing);
+    }
+
+    [Fact]
+    public void AWarmClipOnTheIncomingSceneIsNeverNamedWhenOnlyTheBackgroundIsCold()
+    {
+        // The incoming scene carries a cued (warm) Intro.mp4 and a cold background. The core lists
+        // only the background, so the status must not mention the warm clip.
+        var indicator = new ColdTakeIndicator();
+
+        var step = indicator.Observe(Snapshot("warming", ["background:bg"]), Name, "Program ready");
+
+        Assert.Equal("Waiting for Studio loop to be ready", step.CommandStatus);
+        Assert.DoesNotContain("Intro.mp4", step.CommandStatus);
     }
 
     [Fact]
     public void TheTakeLabelAndOnlyItsOwnStatusAreRestoredWhenTheClipIsReady()
     {
         var indicator = new ColdTakeIndicator();
-        var waiting = indicator.Observe(Snapshot("warming"), Names("Intro.mp4"), "Program ready").CommandStatus!;
+        var waiting = indicator.Observe(Snapshot("warming"), Name, "Program ready").CommandStatus!;
 
-        var released = indicator.Observe(Snapshot("active", onAir: "clip-scene"), Names("Intro.mp4"), waiting);
+        var released = indicator.Observe(Snapshot("active", onAir: "clip-scene"), Name, waiting);
 
         Assert.False(indicator.IsTakeWarming);
         Assert.Equal("Take", indicator.TakeButtonLabel);
@@ -58,26 +76,29 @@ public sealed class ColdTakeIndicatorTests
     public void AStatusSomethingElseSetDuringTheHoldIsLeftAlone()
     {
         var indicator = new ColdTakeIndicator();
-        indicator.Observe(Snapshot("warming"), Names("Intro.mp4"), "Program ready");
+        indicator.Observe(Snapshot("warming", ["media:intro", "media:bumper"]), Name, "Program ready");
 
-        var released = indicator.Observe(Snapshot("completed", onAir: "clip-scene"), Names(), "Lower third shown");
+        // The core narrowed its list, but the operator's status replaced ours: keep theirs.
+        var narrowed = indicator.Observe(Snapshot("warming", ["media:bumper"]), Name, "Lower third shown");
+        var released = indicator.Observe(Snapshot("completed", onAir: "clip-scene"), Name, "Lower third shown");
 
+        Assert.Null(narrowed.CommandStatus);
         Assert.False(indicator.IsTakeWarming);
         Assert.Null(released.CommandStatus);
     }
 
     [Fact]
-    public void AHoldThatStaysUpDoesNotRewriteTheStatusOrResolveNamesAgain()
+    public void TheStatusFollowsTheCoreAsItsListNarrowsAndIsNotRewrittenWhenUnchanged()
     {
         var indicator = new ColdTakeIndicator();
-        var calls = 0;
-        IReadOnlyList<string> Count(string _, string? __) { calls++; return ["Intro.mp4"]; }
+        var first = indicator.Observe(Snapshot("warming", ["media:intro", "background:bg"]), Name, "Program ready");
+        Assert.Equal("Waiting for Intro.mp4 and 1 more to be ready", first.CommandStatus);
 
-        var first = indicator.Observe(Snapshot("warming"), Count, "Program ready");
-        var second = indicator.Observe(Snapshot("warming"), Count, first.CommandStatus!);
+        var same = indicator.Observe(Snapshot("warming", ["media:intro", "background:bg"]), Name, first.CommandStatus!);
+        Assert.Null(same.CommandStatus);
 
-        Assert.Equal(1, calls);
-        Assert.Null(second.CommandStatus);
+        var narrowed = indicator.Observe(Snapshot("warming", ["background:bg"]), Name, first.CommandStatus!);
+        Assert.Equal("Waiting for Studio loop to be ready", narrowed.CommandStatus);
         Assert.True(indicator.IsTakeWarming);
     }
 
@@ -87,7 +108,7 @@ public sealed class ColdTakeIndicatorTests
         var indicator = new ColdTakeIndicator();
         foreach (var status in new string?[] { null, "idle", "active", "completed" })
         {
-            var step = indicator.Observe(Snapshot(status), Names("Intro.mp4"), "Program updated");
+            var step = indicator.Observe(Snapshot(status), Name, "Program updated");
             Assert.False(indicator.IsTakeWarming);
             Assert.Equal("Take", indicator.TakeButtonLabel);
             Assert.Null(step.CommandStatus);
@@ -96,37 +117,26 @@ public sealed class ColdTakeIndicatorTests
 
     [Theory]
     [InlineData(new string[0], "Waiting for media to be ready")]
-    [InlineData(new[] { "Intro.mp4" }, "Waiting for Intro.mp4 to be ready")]
-    [InlineData(new[] { "Intro.mp4", "Bumper.mov" }, "Waiting for Intro.mp4 and 1 more to be ready")]
-    [InlineData(new[] { "Intro.mp4", "Bumper.mov", "Bed.wav" }, "Waiting for Intro.mp4 and 2 more to be ready")]
-    public void TheStatusNamesTheFirstClipAndCountsTheRest(string[] names, string expected) =>
-        Assert.Equal(expected, ColdTakeIndicator.WaitingStatus(names));
+    [InlineData(new[] { "media:intro" }, "Waiting for Intro.mp4 to be ready")]
+    [InlineData(new[] { "background:bg" }, "Waiting for Studio loop to be ready")]
+    [InlineData(new[] { "media:intro", "media:bumper" }, "Waiting for Intro.mp4 and 1 more to be ready")]
+    [InlineData(new[] { "media:intro", "media:bumper", "media:bed" }, "Waiting for Intro.mp4 and 2 more to be ready")]
+    // Anything the shell cannot name still counts toward "and N more"; the first it can name leads.
+    [InlineData(new[] { "media:deleted", "media:bumper" }, "Waiting for Bumper.mov and 1 more to be ready")]
+    [InlineData(new[] { "media:deleted" }, "Waiting for media to be ready")]
+    [InlineData(new[] { "media:deleted", "background:gone" }, "Waiting for media to be ready")]
+    [InlineData(new[] { "capture:cam1" }, "Waiting for media to be ready")]
+    public void TheStatusNamesTheFirstNamedSourceAndCountsTheRest(string[] coldSourceIds, string expected) =>
+        Assert.Equal(expected, ColdTakeIndicator.WaitingStatus(coldSourceIds, Name));
 
-    private static SourceRoute Route(string id, string participantId, SourceRouteMode mode = SourceRouteMode.Fixed) =>
-        new() { Id = id, Mode = mode, ParticipantId = participantId };
-
-    [Fact]
-    public void TheClipsNamedAreTheIncomingScenesMediaNotAlreadyOnAir()
-    {
-        var names = new Dictionary<string, string> { ["intro"] = "Intro.mp4", ["bumper"] = "Bumper.mov", ["logo"] = "Logo loop" };
-        var incoming = new[]
-        {
-            Route("guest", "zoom:42"),
-            Route("logo", "media:logo"),     // already rolling on the scene still on air
-            Route("intro", "media:intro"),
-            Route("intro-again", "media:intro"),
-            Route("ghost", "media:deleted"), // the bin cannot name it: left out, never guessed
-            Route("bumper", "media:bumper"),
-            Route("speaker", "media:not-fixed", SourceRouteMode.ActiveSpeaker)
-        };
-        var onAir = new[] { Route("logo", "media:logo"), Route("host", "zoom:1") };
-
-        var cold = ColdTakeIndicator.ColdClipNames(incoming, onAir, id => names.GetValueOrDefault(id));
-
-        Assert.Equal(["Intro.mp4", "Bumper.mov"], cold);
-        Assert.Equal("Waiting for Intro.mp4 and 1 more to be ready", ColdTakeIndicator.WaitingStatus(cold));
-        Assert.Empty(ColdTakeIndicator.ColdClipNames([Route("ghost", "media:deleted")], [], id => names.GetValueOrDefault(id)));
-    }
+    [Theory]
+    [InlineData("media:intro", "intro")]
+    [InlineData("background:bg", "bg")]
+    [InlineData("background:", null)]
+    [InlineData("media:", null)]
+    [InlineData("capture:cam1", null)]
+    public void ASourceIdResolvesToItsMediaAsset(string sourceId, string? assetId) =>
+        Assert.Equal(assetId, ColdTakeIndicator.AssetIdOf(sourceId));
 
     [Fact]
     public void TheTakeButtonLabelIsNotifiedWhenWarmingChanges()
@@ -135,7 +145,7 @@ public sealed class ColdTakeIndicatorTests
         var changed = new List<string?>();
         ((INotifyPropertyChanged)indicator).PropertyChanged += (_, e) => changed.Add(e.PropertyName);
 
-        indicator.Observe(Snapshot("warming"), Names("Intro.mp4"), "Program ready");
+        indicator.Observe(Snapshot("warming"), Name, "Program ready");
 
         Assert.Contains(nameof(ColdTakeIndicator.IsTakeWarming), changed);
         Assert.Contains(nameof(ColdTakeIndicator.TakeButtonLabel), changed);
@@ -147,14 +157,14 @@ public sealed class ColdTakeIndicatorTests
         var indicator = new ColdTakeIndicator();
 
         // The shell swapped ActiveSceneId to the clip scene at the press; the core still airs the host.
-        var held = indicator.Observe(Snapshot("warming"), Names("Intro.mp4"), "Program ready");
+        var held = indicator.Observe(Snapshot("warming"), Name, "Program ready");
         Assert.True(held.ProgramTallyChanged);
         Assert.Equal("host-scene", indicator.ProgramTallySceneId("clip-scene"));
 
-        var again = indicator.Observe(Snapshot("warming"), Names("Intro.mp4"), "x");
+        var again = indicator.Observe(Snapshot("warming"), Name, "x");
         Assert.False(again.ProgramTallyChanged);
 
-        var released = indicator.Observe(Snapshot("active", onAir: "clip-scene"), Names(), "x");
+        var released = indicator.Observe(Snapshot("active", onAir: "clip-scene"), Name, "x");
         Assert.True(released.ProgramTallyChanged);
         Assert.Equal("clip-scene", indicator.ProgramTallySceneId("clip-scene"));
     }
@@ -164,10 +174,10 @@ public sealed class ColdTakeIndicatorTests
     {
         var indicator = new ColdTakeIndicator();
 
-        indicator.Observe(Snapshot(null, onAir: null), Names(), "x");
+        indicator.Observe(Snapshot(null, onAir: null), Name, "x");
         Assert.Equal("clip-scene", indicator.ProgramTallySceneId("clip-scene"));
 
-        indicator.Observe(Snapshot(null, onAir: ""), Names(), "x");
+        indicator.Observe(Snapshot(null, onAir: ""), Name, "x");
         Assert.Equal("clip-scene", indicator.ProgramTallySceneId("clip-scene"));
     }
 
@@ -175,7 +185,7 @@ public sealed class ColdTakeIndicatorTests
     public void ACoreThatStopsDropsTheHoldAndTheReportedOnAirScene()
     {
         var indicator = new ColdTakeIndicator();
-        var waiting = indicator.Observe(Snapshot("warming"), Names("Intro.mp4"), "Program ready").CommandStatus!;
+        var waiting = indicator.Observe(Snapshot("warming"), Name, "Program ready").CommandStatus!;
 
         var reset = indicator.Reset(waiting);
 

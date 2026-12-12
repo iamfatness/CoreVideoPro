@@ -381,10 +381,13 @@ decoder" reasoning is unchanged and still true.**
   `ACuedGraphicsRiderAppearsAtTheRealCutNotOverTheHeldShot`,
   `ASecondTakeDuringAColdHoldKeepsTheCuedRiderForTheRealCut`.
 - **The shell shows a Take that is waiting (lossless cold cut Task 7, 2026-12-12).**
-  While `takeTransition.status` is `warming` the Take button reads "Taking…" and the
-  status names the clip ("Waiting for Intro.mp4 to be ready", "... and N more ...",
-  or "Waiting for media to be ready"); the scene rail's Program tally follows
-  `onAirSceneId`, so it stays on the held shot until the cut lands. A Mac cold cut holds
+  The snapshot's `takeTransition.coldSourceIds` lists the cold sources the hold still
+  waits for (whole cold list at the Take, narrowed each held render tick by
+  `MediaCore::coldSourcesWaiting`, empty unless warming). While `takeTransition.status`
+  is `warming` the Take button reads "Taking…" and the status names exactly those
+  sources ("Waiting for Intro.mp4 to be ready", "... and N more ...", or "Waiting for
+  media to be ready"); the scene rail's Program tally follows `onAirSceneId`, so it
+  stays on the held shot until the shell sees the cut (up to one ~250 ms poll late). A Mac cold cut holds
   for the first picture only until the AVFoundation decoder reports first-audio
   readiness (follow-up issue). Details: `docs/reference/take-tracing.md`.
 - **A cold loop or background waits Cued and starts from its beginning at the cut

@@ -12,7 +12,7 @@ public sealed class ColdTakeObservationTests
 {
     private const string WarmingState = """
         {"health":{"frameCount":12},"profile":null,"sceneId":"clip-scene","onAirSceneId":"host-scene",
-         "takeTransition":{"operationId":"take-7","revision":3,"mode":"cut","durationMs":0,"progress":0,"status":"warming"}}
+         "takeTransition":{"operationId":"take-7","revision":3,"mode":"cut","durationMs":0,"progress":0,"status":"warming","coldSourceIds":["background:bg","media:intro"]}}
         """;
 
     [Fact]
@@ -26,6 +26,7 @@ public sealed class ColdTakeObservationTests
         Assert.Equal("host-scene", snapshot.OnAirSceneId);
         Assert.Equal("warming", snapshot.TakeTransition!.Status);
         Assert.Equal("take-7", snapshot.TakeTransition.OperationId);
+        Assert.Equal(["background:bg", "media:intro"], snapshot.TakeTransition.ColdSourceIds);
     }
 
     [Fact]
@@ -40,6 +41,7 @@ public sealed class ColdTakeObservationTests
 
         Assert.Equal("host-scene", snapshot.OnAirSceneId);
         Assert.Equal("warming", snapshot.TakeTransition!.Status);
+        Assert.Empty(snapshot.TakeTransition.ColdSourceIds); // a core before Task 7 sends no list
     }
 
     [Fact]
@@ -61,5 +63,6 @@ public sealed class ColdTakeObservationTests
 
         Assert.Equal("host-scene", typed.RootElement.GetProperty("onAirSceneId").GetString());
         Assert.Equal("warming", typed.RootElement.GetProperty("takeTransition").GetProperty("status").GetString());
+        Assert.Equal(2, typed.RootElement.GetProperty("takeTransition").GetProperty("coldSourceIds").GetArrayLength());
     }
 }

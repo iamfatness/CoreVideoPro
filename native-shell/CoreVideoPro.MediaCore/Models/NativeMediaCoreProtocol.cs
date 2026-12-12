@@ -957,6 +957,9 @@ public sealed record NativeTakeTransitionState
     public double DurationMs { get; init; }
     public double Progress { get; init; }
     public string Status { get; init; } = "";
+    /// <summary>The cold sources the hold still waits for ("media:&lt;assetId&gt;", "background:&lt;assetId&gt;"),
+    /// in the core's order. Empty unless <see cref="Status"/> is "warming"; absent on an older core.</summary>
+    public IReadOnlyList<string> ColdSourceIds { get; init; } = [];
     public bool IsWarming => string.Equals(Status, "warming", StringComparison.Ordinal);
 }
 

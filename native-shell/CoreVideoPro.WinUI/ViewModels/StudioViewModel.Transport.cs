@@ -52,7 +52,7 @@ public sealed partial class StudioViewModel : ITransportHost, ITransportDispatch
     internal string ProgramTallySceneId => ColdTake.ProgramTallySceneId(ActiveSceneId);
 
     private void ObserveColdTake(NativeMediaCoreStateSnapshot snapshot) =>
-        ApplyColdTakeStep(() => ColdTake.Observe(snapshot, ResolveColdClipNames, CommandStatus));
+        ApplyColdTakeStep(() => ColdTake.Observe(snapshot, assetId => FindMediaAsset(assetId)?.Name, CommandStatus));
 
     private void ResetColdTake() => ApplyColdTakeStep(() => ColdTake.Reset(CommandStatus));
 
@@ -65,12 +65,6 @@ public sealed partial class StudioViewModel : ITransportHost, ITransportDispatch
         // Edge-gated: the rail list is rebuilt only when the on-air scene changes, never per snapshot.
         if (step.ProgramTallyChanged) RefreshSceneItems();
     }
-
-    private IReadOnlyList<string> ResolveColdClipNames(string incomingSceneId, string? onAirSceneId) =>
-        ColdTakeIndicator.ColdClipNames(
-            GetMutableRoutes(string.IsNullOrEmpty(incomingSceneId) ? ActiveSceneId : incomingSceneId).Select(ResolveRouteFromShowInput),
-            GetMutableRoutes(onAirSceneId).Select(ResolveRouteFromShowInput),
-            assetId => FindMediaAsset(assetId)?.Name);
 
     internal Task<TakeResult> TakeForControlAsync() => _transportCoordinator.TakeAsync();
 

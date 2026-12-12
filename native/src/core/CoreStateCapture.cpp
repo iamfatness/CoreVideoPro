@@ -623,6 +623,9 @@ CoreStateCapture::CoreStateCapture(const MediaCore& core)
   takeTransition_.durationMs = core.takeTransition_.durationMs;
   takeTransition_.elapsedMs = core.takeTransition_.elapsedMs;
   takeTransition_.waitingForColdMedia = core.takeTransition_.waitingForColdMedia;
+  // Only while held: a stale list never outlives its hold.
+  if (core.takeTransition_.waitingForColdMedia) takeTransition_.waitingSourceIds = core.takeTransition_.waitingSourceIds;
+  else takeTransition_.waitingSourceIds.clear();
   takeTransition_.active = core.takeTransition_.active;
   tilesLayer_.present = core.tilesLayer_.present;
   tilesLayer_.layerId = core.tilesLayer_.layerId;
@@ -877,6 +880,14 @@ rpc::Json CoreStateCapture::sessionState(const rpc::Json& engineCapture) const {
           {"status", takeTransition_.operationId.empty() ? "idle" :
               takeTransition_.waitingForColdMedia ? "warming" :
               takeTransition_.active ? "active" : "completed"},
+          // Lossless cold cut Task 7: the cold sources ("media:<asset>",
+          // "background:<asset>") the hold still waits for; empty unless warming.
+          {"coldSourceIds", [this] {
+              rpc::Json::Array ids;
+              if (takeTransition_.waitingForColdMedia)
+                for (const auto& id : takeTransition_.waitingSourceIds) ids.emplace_back(id);
+              return ids;
+          }()},
       }},
       {"meetingState", resolveMeetingStateForSession(engineCapture)},
       {"breakoutRoomId", breakoutRoomId_},

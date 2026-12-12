@@ -1,6 +1,5 @@
 using CommunityToolkit.Mvvm.ComponentModel;
 using CoreVideoPro.MediaCore.Models;
-using CoreVideoPro.WinUI.Models;
 using CoreVideoPro.WinUI.Services;
 
 namespace CoreVideoPro.WinUI.ViewModels.Transport;
@@ -14,7 +13,7 @@ public readonly record struct ColdTakeStep(string? CommandStatus, bool ProgramTa
 /// ready"). The shell's Take swaps <c>ActiveSceneId</c> at the press, but the core may hold the
 /// outgoing shot for up to 750 ms while a cold clip opens. This type turns the snapshot's two facts
 /// into operator state: <c>takeTransition.status == "warming"</c> -> the Take button reads
-/// "Taking…" and the status names the clip; <c>onAirSceneId</c> -> the scene rail's red Program
+/// "Taking…" and the status names the clip the core lists in <c>takeTransition.coldSourceIds</c>; <c>onAirSceneId</c> -> the scene rail's red Program
 /// tally (older cores send none, so the tally falls back to <c>ActiveSceneId</c>).
 ///
 /// It does not change <c>ActiveSceneId</c>, the Take, or its rollback. The owner is the
@@ -43,61 +42,58 @@ public sealed partial class ColdTakeIndicator : ObservableObject
     /// core stopped) the shell's <paramref name="activeSceneId"/>.</summary>
     public string ProgramTallySceneId(string activeSceneId) => CoreOnAirSceneId ?? activeSceneId;
 
-    /// <summary>Plain operator language; names only what the shell resolved, never a guess.</summary>
-    public static string WaitingStatus(IReadOnlyList<string> clipNames) => clipNames.Count switch
+    /// <summary>Names exactly the sources the core reports it is waiting for
+    /// (<c>takeTransition.coldSourceIds</c>). The first one the shell can name leads; every other
+    /// source, named or not, counts toward "and N more". When none can be named (or an older core
+    /// sends no list) it says "Waiting for media to be ready". Plain words, never a guess.</summary>
+    public static string WaitingStatus(IReadOnlyList<string> coldSourceIds, Func<string, string?> assetName)
     {
-        0 => UnnamedWaitingStatus,
-        1 => $"Waiting for {clipNames[0]} to be ready",
-        _ => $"Waiting for {clipNames[0]} and {clipNames.Count - 1} more to be ready"
-    };
-
-    /// <summary>The names of the media assets on the incoming scene's resolved routes that are not on
-    /// the scene still on air (a clip already rolling there is not what the core waits for). Distinct,
-    /// in layer order; an asset the bin cannot name is left out rather than guessed.</summary>
-    public static IReadOnlyList<string> ColdClipNames(
-        IEnumerable<SourceRoute> incomingRoutes,
-        IEnumerable<SourceRoute> onAirRoutes,
-        Func<string, string?> assetName)
-    {
-        var onAir = onAirRoutes.Select(MediaAssetId).OfType<string>().ToHashSet(StringComparer.Ordinal);
-        var seen = new HashSet<string>(StringComparer.Ordinal);
-        var names = new List<string>();
-        foreach (var assetId in incomingRoutes.Select(MediaAssetId).OfType<string>())
-        {
-            if (onAir.Contains(assetId) || !seen.Add(assetId)) continue;
-            if (assetName(assetId) is { Length: > 0 } name) names.Add(name);
-        }
-        return names;
+        var first = coldSourceIds
+            .Select(id => AssetIdOf(id) is { } assetId ? assetName(assetId) : null)
+            .FirstOrDefault(name => !string.IsNullOrWhiteSpace(name));
+        if (first is null) return UnnamedWaitingStatus;
+        return coldSourceIds.Count <= 1
+            ? $"Waiting for {first} to be ready"
+            : $"Waiting for {first} and {coldSourceIds.Count - 1} more to be ready";
     }
 
-    private static string? MediaAssetId(SourceRoute route) =>
-        route.Mode == SourceRouteMode.Fixed && ShowInputRosterService.TryGetMediaAssetId(route.ParticipantId, out var id)
-            ? id
+    /// <summary>The media asset id in a core cold source id: "media:&lt;asset&gt;" (a clip or bed) or
+    /// "background:&lt;asset&gt;" (a scene background, named like any media). Null for anything else.</summary>
+    public static string? AssetIdOf(string sourceId)
+    {
+        const string background = "background:";
+        if (ShowInputRosterService.TryGetMediaAssetId(sourceId, out var mediaAssetId)) return mediaAssetId;
+        return sourceId.StartsWith(background, StringComparison.Ordinal) && sourceId.Length > background.Length
+            ? sourceId[background.Length..]
             : null;
+    }
 
-    /// <summary>Applies one core snapshot. <paramref name="coldClipNames"/> is asked once, when a hold
-    /// starts, for the media names on the incoming scene (the snapshot's <c>sceneId</c>) that are not on
-    /// the scene still on air. <paramref name="currentCommandStatus"/> lets a release clear only the
-    /// text this type set.</summary>
+    /// <summary>Applies one core snapshot. While the Take is warming the status names the sources the
+    /// core lists; the core narrows that list as sources become ready, so the text follows it, but only
+    /// while the status is still the one this type set. <paramref name="currentCommandStatus"/> also lets
+    /// a release clear only that text.</summary>
     public ColdTakeStep Observe(
         NativeMediaCoreStateSnapshot snapshot,
-        Func<string, string?, IReadOnlyList<string>> coldClipNames,
+        Func<string, string?> assetName,
         string currentCommandStatus)
     {
         var onAir = string.IsNullOrEmpty(snapshot.OnAirSceneId) ? null : snapshot.OnAirSceneId;
         var tallyChanged = !string.Equals(onAir, CoreOnAirSceneId, StringComparison.Ordinal);
         CoreOnAirSceneId = onAir;
 
-        var warming = snapshot.TakeTransition?.IsWarming == true;
-        if (warming == IsTakeWarming) return new(null, tallyChanged);
-        if (warming)
+        if (snapshot.TakeTransition is { IsWarming: true } take)
         {
+            var text = WaitingStatus(take.ColdSourceIds, assetName);
+            var entering = !IsTakeWarming;
+            var stillOurs = _statusShown is not null && string.Equals(currentCommandStatus, _statusShown, StringComparison.Ordinal);
             IsTakeWarming = true;
-            _statusShown = WaitingStatus(coldClipNames(snapshot.SceneId ?? string.Empty, onAir));
-            return new(_statusShown, tallyChanged);
+            if (!entering && (!stillOurs || string.Equals(text, _statusShown, StringComparison.Ordinal)))
+                return new(null, tallyChanged);
+            _statusShown = text;
+            return new(text, tallyChanged);
         }
 
-        return new(Release(currentCommandStatus), tallyChanged);
+        return new(IsTakeWarming ? Release(currentCommandStatus) : null, tallyChanged);
     }
 
     /// <summary>The core stopped (or is not running): no hold can be up and no on-air fact stands.</summary>
