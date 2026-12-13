@@ -314,6 +314,12 @@ void GraphicsInstances::hideForScene(Instance& instance) {
 
 void GraphicsInstances::releaseSceneHold(Instance& instance) {
   instance.suspendedBy.erase(std::string(kSceneHold));
+  // Smart move (#1421): a row the cut returns to Program belongs to the
+  // incoming look, so its entrance waits for the move to settle too.
+  if (entrancesHeld_ && instance.program) {
+    instance.entranceHeld = true;
+    instance.awaitingEntrance = false;
+  }
   if (instance.suspendedBy.empty() && instance.program) restore(instance);
 }
 }  // namespace corevideo::graphics

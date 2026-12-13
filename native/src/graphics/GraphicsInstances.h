@@ -88,6 +88,21 @@ class GraphicsInstances {
   // On success the cues are the next cut's riders, and playOutOthers
   // suppresses that cut's tie entries (P3 Task 3).
   bool commitLayoutTake(const std::string& owner, const std::vector<LayoutCue>& cues, bool playOutOthers);
+  // Smart move entrance gate (#1421). While held, an instance presented by a
+  // cut's tie entry, by promoteCuedForTake or by commitLayoutTake (or a slot
+  // wait or pending Show those started) goes on Program but is not drawn and
+  // its entrance does not start; a manual Show is never held. A cut while held
+  // re-judges held instances by the ordinary rules: one that stays remains
+  // held, one that exits (or is hidden, replaced or cleared) leaves Program at
+  // once with no exit motion, since it was never seen.
+  void holdEntrances();
+  // Held instances start their entrance now (startEntrance); a suspended one
+  // replays it when restored. Idempotent.
+  void releaseEntrances();
+  bool entrancesHeld() const { return entrancesHeld_; }
+  // The longest remaining exit motion among graphics exiting on Program (a
+  // cut away, a Hide, a replace, a suspension); 0 when none. Smart move's Clear.
+  double exitRemainingMs() const;
   // Scene ties (P3): the one Program scene funnel. MediaCore calls this on every
   // scene load and when a cold-media hold ends. A cut is a change of the settled
   // on-air id; the first id after "unloaded", a repeated id and an unsettled
@@ -233,6 +248,10 @@ class GraphicsInstances {
     bool rideTake = true;
     std::string cueOwner;
     bool awaitingEntrance = false, currentlyComposed = false;
+    // Smart move gate: on Program, not drawn, entrance not started until
+    // releaseEntrances (meaningful only with a Program revision). showByTake:
+    // the last Show request came from a Take (promoteCuedForTake or a layout).
+    bool entranceHeld = false, showByTake = false;
     uint64_t readyRevision = 0;
     uint64_t cueRequestedRevision = 0;
     // Cue order (P2 Task 4): stamped on every accepted Cue. Revisions are
@@ -441,6 +460,8 @@ class GraphicsInstances {
   bool nextCutSuppress_ = false;
   rpc::Json lastCut_;
   bool sceneEntryApplying_ = false;
+  // Smart move gate (holdEntrances) and "a Take is presenting" (stampShowRequest -> showByTake).
+  bool entrancesHeld_ = false, takeEntryApplying_ = false;
   GraphicsAutomation automation_;
   bool automationApplying_=false;
   uint64_t automationSequence_=0;

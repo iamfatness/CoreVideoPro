@@ -202,7 +202,7 @@ The matching and composition are pure (`native/src/compositor/SmartMove.h`,
   moved and slid-in layers carry `take-in:<incoming id>`.
 - **Phases** (`MediaCore::smartMovePhase()`, snapshot `takeTransition.phase`, Smart move
   only): `clearing` while `clearRemainingMs > 0` (Program draws the outgoing look
-  exactly; armed by the graphics gate in a later task, 0 today), `moving` while active,
+  exactly; see Clear below), `moving` while active,
   `settled` after. The cold-cut hold runs first and is unchanged; `elapsedMs` starts at
   0 on the first moving frame. The move's last frame is drawn AT `T` (`s(T) = 1`), and
   Settle is the next tick, so the first settled frame repeats the last moving frame's
@@ -225,9 +225,38 @@ The matching and composition are pure (`native/src/compositor/SmartMove.h`,
   until Settle so its drawn geometry stays readable. Details:
   `docs/reference/tiles-composed-source.md`, "The wall during a Smart move".
 
+- **Clear (graphics leave first).** `MediaCore::armSmartMoveClear()` runs right after
+  the cut: after `syncGraphicsProgramScene()` in `loadSceneGraph` when the Take's scene
+  load holds nothing cold, else at the cold release. It sets `clearRemainingMs =
+  min(kSmartMoveMaxClearMs = 1200, GraphicsInstances::exitRemainingMs())`, the longest
+  remaining exit motion among graphics exiting on Program at that moment (tied rows the
+  cut took away, a PlayOutOthers layout's exits, a replaced occupant). While it counts
+  down, Program draws the outgoing look exactly, and those exits play over it in the
+  Global pass. `advanceTakeTransition` consumes Clear before `elapsedMs`. The time spent
+  is `smartMove.clearMs`. If the exits run past the cap, the move starts at 1200 ms anyway
+  and the core logs `[take-smart-move] clear cap 1200 ms op=<id> exitMs=N`.
+- **Entrance gate (graphics enter last).** `beginTakeTransition` calls
+  `GraphicsInstances::holdEntrances()` for a Smart move with a running clock and
+  `releaseEntrances()` for every other Take. A guarded Shot Layout raises the gate before
+  `commitLayoutTake` when its transition is a Smart move, unless the layout keeps
+  Program's scene. While the gate is up, tied rows the cut enters, the Take's riders and
+  the layout's own rows are on Program but not drawn, and their entrance does not start.
+  Settle, the tick where the move goes inactive, releases them, so they enter on the
+  first settled frame. Manual Shows are never held. The gate is safe by construction. A
+  later Cut, Fade, Dip or Wipe releases it at once. A Smart move re-Take keeps it up,
+  and the new cut re-judges held rows: one that stays remains held, and one that exits
+  is cleared with no exit. A watchdog in `advanceTakeTransition` counts render-tick time
+  from the cut, not counting cold-hold ticks. At Clear cap + `T` + 250 ms it releases the
+  gate and logs `[take-smart-move] watchdog released held entrances op=<id> heldMs=N`.
+  That line means a defect. A respawned core has no gate. The snapshot carries
+  `graphics.sceneTies.entrancesHeld` and a per-row `entranceHeld` (visibility
+  `awaiting-composition`). Test seams: `MediaCore::smartMoveGateLinesForTest()` and
+  `holdGraphicsEntrancesForTest()`.
+
 Tests: `TilesRenderPlan.SmartMove*`,
-`TilesRenderPlan.TheFrameAfterSettleIsTheMoveSLastFrameAndTheWallDoesNotFadeIn`, and the
-pure `SmartMove*` suites.
+`TilesRenderPlan.TheFrameAfterSettleIsTheMoveSLastFrameAndTheWallDoesNotFadeIn`, the
+pure `SmartMove*` suites, `MediaCoreCommand.*SmartMove*`,
+`MediaCoreCommand.AHeldEntranceIsNeverStranded` and `GraphicsSceneTies.*Held*`.
 
 Tests: `native/tests/RenderedSceneAttributionTest.cpp` (the attribution defect
 red/green, the policies, and the take record end to end),

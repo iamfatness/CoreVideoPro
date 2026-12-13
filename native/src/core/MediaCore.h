@@ -465,6 +465,17 @@ class MediaCore {
   // readiness). The same text goes to nativeLogf. Nothing outside native/tests/
   // calls it.
   [[nodiscard]] const std::vector<std::string>& coldHoldCapLinesForTest() const { return coldHoldCapLines_; }
+  // Test seam (Smart move, #1421): the `[take-smart-move]` gate lines (clear
+  // cap reached, watchdog released held entrances) since the core started.
+  // The same text goes to nativeLogf. Nothing outside native/tests/ calls it.
+  [[nodiscard]] const std::vector<std::string>& smartMoveGateLinesForTest() const { return smartMoveGateLines_; }
+  // Test seam: raises the Smart move entrance gate with no Take, the one state
+  // only a defect reaches (Settle always releases first), so the watchdog can
+  // be proved. Nothing outside native/tests/ calls it.
+  void holdGraphicsEntrancesForTest() {
+    graphicsInstances_.holdEntrances();
+    smartMoveGateHeldMs_ = 0.0;
+  }
   // Test seams (lossless cold cut, Task 6): the multiview tiles (tally) as the
   // monitor pass builds them, and the speaker floor's people. Nothing outside
   // native/tests/ calls them.
@@ -910,6 +921,10 @@ class MediaCore {
     bool retireAfterBuildOut = false;
   };
 
+  // Smart move (#1421): the Clear phase cap (Slow 600 ms at 2x pack speed) and
+  // the entrance gate watchdog's slack past Clear cap + T.
+  static constexpr double kSmartMoveMaxClearMs = 1200.0;
+  static constexpr double kSmartMoveGateWatchdogSlackMs = 250.0;
   struct TakeTransitionState {
     bool active = false;
     std::string operationId;
@@ -1038,6 +1053,15 @@ class MediaCore {
   uint64_t previewSceneRevision_ = 0;
 
   void beginTakeTransition(const rpc::Json& command);
+  // Smart move (#1421): does this begin-take-transition hold the incoming
+  // look's graphics entrances until Settle (mode smart-move with a running
+  // clock)? Read by beginTakeTransition and by a guarded layout's commit.
+  [[nodiscard]] static bool takeHoldsEntrances(const rpc::Json& command);
+  // Smart move Clear, armed right after the cut (the scene load when nothing
+  // is cold, else the cold release): Program holds the outgoing look while
+  // the graphics leaving at the cut play their exit, capped at
+  // kSmartMoveMaxClearMs. No-op for any other mode.
+  void armSmartMoveClear();
   void advanceTakeTransition(double frameIntervalMs);
   [[nodiscard]] modules::CompositorRenderPlan applyTakeTransition(
       modules::CompositorRenderPlan incoming,
@@ -1080,6 +1104,11 @@ class MediaCore {
   double overlayAnimationClockMs_ = 0.0;
   TakeTransitionState takeTransition_;
   std::vector<std::string> coldHoldCapLines_;  // see coldHoldCapLinesForTest()
+  // Smart move gate (#1421): Program time the entrance gate has been held
+  // since the cut (cold-hold ticks are not counted); the watchdog releases at
+  // kSmartMoveMaxClearMs + T + kSmartMoveGateWatchdogSlackMs.
+  double smartMoveGateHeldMs_ = 0.0;
+  std::vector<std::string> smartMoveGateLines_;  // see smartMoveGateLinesForTest()
   ProgramBlackout programBlackout_;
   std::string outputProfileId_ = "canvas-1080p60";
   std::string outputResolution_ = "1920x1080";

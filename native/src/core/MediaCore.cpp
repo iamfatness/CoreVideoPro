@@ -1673,6 +1673,39 @@ void MediaCore::beginTakeTransition(const rpc::Json& command) {
   // layout Take commits its own riders (commitLayoutTake).
   next.promoteRidersAtCut = !committingLayoutTake_;
   takeTransition_ = std::move(next);
+  // Smart move (#1421): the incoming look's tie entries and this Take's
+  // graphics wait, undrawn, for the move to settle. Any other Take opens the
+  // gate at once, so an entrance held by an earlier Smart move is never
+  // stranded (a re-Take, a Cut). A Smart move re-Take keeps entrances already
+  // held; the new cut re-judges them and the new Settle releases them.
+  if (takeHoldsEntrances(command)) {
+    graphicsInstances_.holdEntrances();
+    smartMoveGateHeldMs_ = 0.0;
+  } else {
+    graphicsInstances_.releaseEntrances();
+  }
+}
+
+bool MediaCore::takeHoldsEntrances(const rpc::Json& command) {
+  // The same mode and clock rules as beginTakeTransition: a zero-length Smart
+  // move never runs, so it never settles, so it never holds.
+  return command.getString("mode", "cut") == "smart-move" &&
+         (std::min)(5000.0, command.getNumber("durationMs", 300.0)) > 0.0;
+}
+
+void MediaCore::armSmartMoveClear() {
+  if (!smartMoveComposing() || takeTransition_.waitingForColdMedia) return;
+  const double exits = graphicsInstances_.exitRemainingMs();
+  takeTransition_.clearRemainingMs = (std::min)(kSmartMoveMaxClearMs, exits);
+  // The watchdog counts from the cut: Clear, the move and one settle frame.
+  smartMoveGateHeldMs_ = 0.0;
+  if (exits > kSmartMoveMaxClearMs) {
+    smartMoveGateLines_.push_back("[take-smart-move] clear cap " +
+        std::to_string(static_cast<int>(kSmartMoveMaxClearMs)) + " ms op=" + takeTransition_.operationId +
+        " exitMs=" + std::to_string(static_cast<int>(std::lround(exits))) + "\n");
+    if (smartMoveGateLines_.size() > 16) smartMoveGateLines_.erase(smartMoveGateLines_.begin());
+    ::corevideo::core::nativeLogf("%s", smartMoveGateLines_.back().c_str());
+  }
 }
 
 void MediaCore::promoteTakeRidersIfDue() {
@@ -2516,6 +2549,9 @@ void MediaCore::loadSceneGraph(const rpc::Json& command) {
   // they wait for the release (render tick), with the scene-tie cut.
   promoteTakeRidersIfDue();
   syncGraphicsProgramScene();
+  // Smart move (#1421): the cut happened here (nothing cold), so its Clear is
+  // armed from the exits it just started. A held Take arms at its release.
+  if (isTakeSceneLoad && !takeTransition_.waitingForColdMedia) armSmartMoveClear();
 }
 
 std::string MediaCore::coldSourceWaiting(const std::string& sourceId, bool needsPicture,
@@ -4809,8 +4845,22 @@ modules::CompositorRenderPlan MediaCore::applyTakeTransition(
 void MediaCore::advanceTakeTransition(double frameIntervalMs) {
   // A transition to cold media starts when the hold releases: elapsedMs stays 0
   // through the hold, is 0 on the first released frame, and advances from there.
-  if (!takeTransition_.active || takeTransition_.waitingForColdMedia) return;
   const double step = (std::max)(0.0, frameIntervalMs);
+  // Smart move gate watchdog (#1421): Settle releases held entrances long
+  // before this; reaching it is a defect, so it logs loudly. Cold-hold ticks
+  // are not counted (the cut has not happened).
+  if (graphicsInstances_.entrancesHeld() && !takeTransition_.waitingForColdMedia) {
+    smartMoveGateHeldMs_ += step;
+    if (smartMoveGateHeldMs_ >= kSmartMoveMaxClearMs + takeTransition_.durationMs + kSmartMoveGateWatchdogSlackMs) {
+      graphicsInstances_.releaseEntrances();
+      smartMoveGateLines_.push_back("[take-smart-move] watchdog released held entrances op=" +
+          takeTransition_.operationId + " heldMs=" + std::to_string(static_cast<int>(std::lround(smartMoveGateHeldMs_))) + "\n");
+      if (smartMoveGateLines_.size() > 16) smartMoveGateLines_.erase(smartMoveGateLines_.begin());
+      ::corevideo::core::nativeLogf("%s", smartMoveGateLines_.back().c_str());
+      smartMoveGateHeldMs_ = 0.0;
+    }
+  }
+  if (!takeTransition_.active || takeTransition_.waitingForColdMedia) return;
   if (takeTransition_.mode == "smart-move") {
     // Clear runs first; the move's clock starts on the frame after it ends, so
     // the first moving frame is drawn at elapsedMs 0 (from the drawn boxes).
@@ -4831,6 +4881,9 @@ void MediaCore::advanceTakeTransition(double frameIntervalMs) {
     if (takeTransition_.elapsedMs < takeTransition_.durationMs) return;
   }
   takeTransition_.active = false;
+  // Settle: the held entrances start now, so they play on the first settled
+  // frame (the next render), never over the move.
+  if (takeTransition_.mode == "smart-move") graphicsInstances_.releaseEntrances();
   takeTransition_.outgoingRoutes.clear();
   takeTransition_.outgoingOverlays.clear();
   takeTransition_.outgoingTiles = {};
@@ -6089,6 +6142,8 @@ void MediaCore::renderSyntheticTick(bool videoOnly, int64_t mediaPresentationTim
       // join it on this frame (Task 6), then the scene-tie cut.
       promoteTakeRidersIfDue();
       syncGraphicsProgramScene();
+      // Smart move (#1421): the real cut is now, so Clear starts now.
+      armSmartMoveClear();
     }
   } else if (takeTransition_.promoteRidersAtCut) {
     // A Take whose scene load never came: its riders go on this tick, before

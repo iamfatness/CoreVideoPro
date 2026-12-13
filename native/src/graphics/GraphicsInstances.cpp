@@ -710,6 +710,7 @@ bool GraphicsInstances::apply(const Json& command) {
       instance.program.reset(); instance.clockProgramPending.reset(); instance.awaitingEntrance=false; instance.programResource.reset(); instance.programCompactResource.reset(); instance.showPending = instance.updatePending = false;
       instance.firstDrawSubmittedFrame = 0;
       instance.timeline.clear(); instance.layered.clear(); instance.awaitingEntrance=false; instance.visibility = "hidden";
+      instance.entranceHeld = false;  // a held Smart move entrance is cleared, never shown later
     }
     return finish(requestId, true, holdRefused ? "cleared-group-holds-full" : "cleared");
   }
@@ -1269,6 +1270,9 @@ void GraphicsInstances::append(modules::CompositorRenderPlan& plan, bool preview
     // any scene (the rider exemption), so Preview draws it like any cue.
     if (preview && instance.ties.scoped() && !instance.ties.followScene && !instance.ties.ties(plan.sceneId)) continue;
     if (instance.socialExpiresAtMs && (preview || now >= *instance.socialExpiresAtMs)) continue;
+    // Smart move gate (#1421): a held entrance is on Program but not drawn
+    // until the move settles (releaseEntrances).
+    if (!preview && instance.entranceHeld && instance.program) continue;
     auto revision = preview ? instance.cue : instance.program;
     auto resource = preview ? instance.cueResource : instance.programResource;
     const auto* compactResource = preview ? &instance.cueCompactResource : &instance.programCompactResource;
@@ -1773,8 +1777,8 @@ void GraphicsInstances::setProgramRevision(Instance& instance, const std::shared
     const double now = monotonicMs_();
     instance.timeline.clear();
     instance.layered.clear();
-    if (!instance.suspendedBy.empty()) {
-      instance.visibility = "hidden";
+    if (!instance.suspendedBy.empty() || instance.entranceHeld) {
+      instance.visibility = instance.entranceHeld ? "awaiting-composition" : "hidden";
     } else {
       if (nextLayered) {
         instance.layered.configure(0, 0);
@@ -1827,7 +1831,8 @@ void GraphicsInstances::advanceCrawls() {
   const auto now = monotonicMs_();
   bool changed = false;
   for (auto& [_, instance] : instances_) {
-    if (!instance.program || !instance.programResource || !instance.programResource->crawl || instance.awaitingEntrance)
+    if (!instance.program || !instance.programResource || !instance.programResource->crawl || instance.awaitingEntrance ||
+        instance.entranceHeld)
       continue;
     if (instance.updatePending && instance.crawlBoundaryMs &&
         instance.crawlClock.reached(now, *instance.crawlBoundaryMs)) {
@@ -1867,6 +1872,7 @@ void GraphicsInstances::stampShowRequest(Instance& instance) {
   instance.showRequestSequence = ++showSequence_;
   instance.showByAutomation = automationApplying_;
   instance.showByScene = sceneEntryApplying_;  // a cut's tie entry (P3)
+  instance.showByTake = takeEntryApplying_;    // a Take's rider or layout cue (Smart move gate)
   instance.slotRefusal.clear();
 }
 
@@ -2079,8 +2085,9 @@ void GraphicsInstances::suspend(Instance& target, const std::string& by) {
   // Only the motion: a suspended graphic keeps its slot, its revision and the
   // suspensions it holds itself (a suspended Lower third still hides Tile names).
   const auto now = monotonicMs_();
-  if (target.awaitingEntrance) {
-    // Never composed yet: it never appears.
+  if (target.awaitingEntrance || target.entranceHeld) {
+    // Never composed yet (or held by the Smart move gate, which it stays
+    // under): it never appears, so it plays no exit.
     target.awaitingEntrance = false;
     target.timeline.clear(); target.layered.clear();
   } else if (layered(*target.program)) {
@@ -2103,7 +2110,12 @@ void GraphicsInstances::restore(Instance& instance) {
   // Restoring is part of the explicit action that removed the suspender; the
   // graphic replays its own entrance. One whose Program revision was never
   // drawn (shown under a Full screen, or updated while suspended) waits for
-  // composition first, like any first Show.
+  // composition first, like any first Show. One the Smart move gate holds
+  // stays held; releaseEntrances starts it.
+  if (instance.entranceHeld) {
+    instance.visibility = "awaiting-composition";
+    return;
+  }
   if (instance.firstDrawSubmittedFrame == 0 && entranceDurationMs(*instance.program) > 0 && !tileArmed(instance)) {
     instance.timeline.clear(); instance.layered.clear();
     instance.awaitingEntrance = true;
@@ -2128,6 +2140,7 @@ void GraphicsInstances::clearProgram(Instance& instance) {
   instance.showPending = instance.updatePending = false;
   instance.program.reset(); instance.clockProgramPending.reset(); instance.awaitingEntrance = false; instance.programResource.reset(); instance.programCompactResource.reset();
   instance.timeline.clear(); instance.layered.clear(); instance.visibility = "hidden"; instance.firstDrawSubmittedFrame = 0;
+  instance.entranceHeld = false;
 }
 
 // Every way Program presence ends releases the slot and the suspensions this
@@ -2160,6 +2173,10 @@ void GraphicsInstances::present(Instance& instance, std::shared_ptr<const Revisi
   instance.programResource = std::move(resource);
   instance.programCompactResource = revision->compact ? std::move(compactResource) : nullptr;
   instance.crawlBoundaryMs.reset();
+  // Smart move gate (#1421): a cut's tie entry or a Take's graphic waits,
+  // undrawn, for the move to settle (releaseEntrances). A manual Show is not
+  // held. A suspended one stays held when restored before the release.
+  instance.entranceHeld = entrancesHeld_ && (instance.showByScene || instance.showByTake);
   if (!instance.suspendedBy.empty()) {
     // Shown under a Full screen (claimSlot rule 4): on Program, suspended, never
     // visible. A graphic still playing its suspension exit finishes it.
@@ -2168,11 +2185,17 @@ void GraphicsInstances::present(Instance& instance, std::shared_ptr<const Revisi
     if (motionPhase(instance, now) != "exiting") { instance.timeline.clear(); instance.layered.clear(); }
     instance.visibility = motionPhase(instance, now);
   } else {
-    // An armed tile plate (its tile absent, P4) is never composed until its tile
-    // appears, so its entrance starts at once; the tile's arrival fades it in.
-    if (starting && entranceDurationMs(*revision) > 0 && !tileArmed(instance)) instance.awaitingEntrance = true;
-    if (instance.awaitingEntrance) instance.visibility = "awaiting-composition";
-    else startEntrance(instance, monotonicMs_());
+    if (instance.entranceHeld) {
+      instance.awaitingEntrance = false;
+      instance.timeline.clear(); instance.layered.clear();
+      instance.visibility = "awaiting-composition";
+    } else {
+      // An armed tile plate (its tile absent, P4) is never composed until its tile
+      // appears, so its entrance starts at once; the tile's arrival fades it in.
+      if (starting && entranceDurationMs(*revision) > 0 && !tileArmed(instance)) instance.awaitingEntrance = true;
+      if (instance.awaitingEntrance) instance.visibility = "awaiting-composition";
+      else startEntrance(instance, monotonicMs_());
+    }
   }
   instance.showPending = instance.updatePending = false;
 }
@@ -2184,6 +2207,12 @@ void GraphicsInstances::startHide(Instance& instance) {
   // overlap timing what it suspends is restored as its exit starts; in wait
   // timing, when the exit ends (advanceAnimations -> endProgramPresence).
   // A pending slot wait is cancelled: the waiting Show never appears.
+  // A graphic the Smart move gate still holds was never seen: it leaves
+  // Program at once, with no exit motion (#1421).
+  if (instance.entranceHeld && instance.program) {
+    clearProgram(instance);
+    return;
+  }
   if (instance.occupied && instance.program) instance.exitingFrom = instance.occupied;
   cancelSlotWait(instance);
   instance.occupied.reset();
@@ -2257,10 +2286,12 @@ bool GraphicsInstances::commitLayoutTake(const std::string& owner,
       automation_.manual(id);
     }
   }
+  takeEntryApplying_ = true;  // the Smart move gate holds a layout's own rows (#1421)
   for (const auto& cue : cues) {
     auto& instance = instances_.at(cue.instanceId);
     if (show(instance, true)) clearCue(instance);
   }
+  takeEntryApplying_ = false;
   // The layout's cues ride its cut; PlayOutOthers suppresses every tie entry
   // for that cut (P3 ruling 4).
   cutRiders_.clear();
@@ -2346,6 +2377,7 @@ void GraphicsInstances::promoteCuedForTake() {
   std::reverse(winners.begin(), winners.end());
   cutRiders_.clear();
   cutSuppress_ = false;
+  takeEntryApplying_ = true;  // the Smart move gate holds the Take's riders (#1421)
   for (const auto& id : winners) {
     auto& instance = instances_.at(id);
     if (show(instance, true)) {
@@ -2353,7 +2385,42 @@ void GraphicsInstances::promoteCuedForTake() {
       cutRiders_.insert(id);
     }
   }
+  takeEntryApplying_ = false;
   if (!winners.empty()) publish();
+}
+
+void GraphicsInstances::holdEntrances() {
+  if (entrancesHeld_) return;
+  entrancesHeld_ = true;
+  publish();
+}
+
+void GraphicsInstances::releaseEntrances() {
+  const bool wasHeld = entrancesHeld_;
+  entrancesHeld_ = false;
+  bool released = false;
+  const auto now = monotonicMs_();
+  for (auto& [_, instance] : instances_) {
+    if (!instance.entranceHeld) continue;
+    instance.entranceHeld = false;
+    released = true;
+    if (!instance.program) continue;
+    // A suspended one replays its entrance when restored (restore()).
+    if (instance.suspendedBy.empty()) startEntrance(instance, now);
+    else instance.visibility = "hidden";
+  }
+  if (wasHeld || released) publish();
+}
+
+double GraphicsInstances::exitRemainingMs() const {
+  const auto now = monotonicMs_();
+  double longest = 0;
+  for (const auto& [_, instance] : instances_) {
+    if (!instance.program || instance.entranceHeld || motionPhase(instance, now) != "exiting") continue;
+    const double remaining = exitEndsAtMs(instance, now) - now;
+    if (std::isfinite(remaining)) longest = std::max(longest, remaining);
+  }
+  return longest;
 }
 
 bool GraphicsInstances::updateAuthoring() {
@@ -2409,7 +2476,7 @@ bool GraphicsInstances::advanceAnimations() {
       changed = true;
       continue;
     }
-    if (instance.awaitingEntrance && instance.program) continue;
+    if ((instance.awaitingEntrance || instance.entranceHeld) && instance.program) continue;
     const bool useLayers = instance.program && layered(*instance.program);
     if (useLayers) instance.layered.settle(now);
     const auto phase = useLayers ? instance.layered.visibility(now) : instance.timeline.phase(now);
@@ -2499,6 +2566,7 @@ void GraphicsInstances::publish() {
           !instance.suspendedBy.empty() && instance.visibility == "hidden" ? "suspended" :
           // An armed plate (on Program, its tile absent) is on air, not entering.
           instance.visibility == "on-air" && instance.firstDrawSubmittedFrame == 0 && !(instance.tile && !tileDrawn(instance, now)) ? "entering" : instance.visibility},
+      {"entranceHeld", instance.entranceHeld && instance.program != nullptr},
       {"firstDrawSubmittedFrame", double(instance.firstDrawSubmittedFrame)},
       {"entrances", double(instance.entrances)},
       {"currentlyComposed", instance.currentlyComposed && instance.program != nullptr},
@@ -2535,7 +2603,8 @@ void GraphicsInstances::publish() {
   // Scene ties (P3): the settled on-air scene and the last cut (null until one).
   Json sceneTies = Json::Object{{"programSceneId", programSceneId_}, {"previewSceneId", previewSceneId_},
       {"nextCut", Json::Object{{"sceneId", nextCutSceneId_}, {"suppressEntries", nextCutSuppress_}}}, {"lastCut", lastCut_},
-      {"groupHolds", [&] { Json::Array ids; for (const auto& [id, _] : groupHolds_) ids.emplace_back(id); return ids; }()}};
+      {"groupHolds", [&] { Json::Array ids; for (const auto& [id, _] : groupHolds_) ids.emplace_back(id); return ids; }()},
+      {"entrancesHeld", entrancesHeld_}};
   const auto budget = GraphicsResourceBudget::process().counters();
   Json::Array operations;for(const auto& operation:operations_) operations.push_back(operation.result);
   Json::Object state{{"operations",operations},{"automation",automation_.snapshot()},{"familyAuthorities",Json::Object{{"lower-third",managedFamilies_.count("lower-third")?"instances":"legacy"},{"bug",managedFamilies_.count("bug")?"instances":"legacy"}}},{"schemaVersion", 1}, {"coreEpoch", epoch_}, {"authoring",authoringState_}, {"instances", std::move(rows)}, {"slots", std::move(slots)}, {"sceneTies", std::move(sceneTies)},

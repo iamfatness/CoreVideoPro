@@ -1322,6 +1322,18 @@ the shell only saves the tie and shows it.
   interacting slots and are exempt from that cut's exit rule. `PlayOutOthers` on a layout suppresses ties for that one Take. A
   Design workspace cue scoped to a scene keeps its meaning when it rides a Take: it shows if the Take goes into its scene and is
   held otherwise, and Preview draws it on exactly those scenes.
+- **Smart move (#1421).** With the Smart move Take transition the look carries its graphics:
+  - Exits go first. Rows the cut takes away play their own exit at the cut, as with any Take, and the tiles wait for
+    them. This is the Clear phase: Program holds the outgoing look for the longest remaining exit, capped at 1200 ms.
+  - Entrances go last. Tied rows the cut enters, the Take's riders and a Shot Layout's own rows are on Program but not
+    drawn until the move settles. Their entrance then plays on the first settled frame.
+  - Untouched: rows on air in both looks (stays, logos, Tile names plates riding their tiles) and a manual Show during
+    a move, which is never held.
+  - Gate safety: a held entrance is never stranded. Settle, any Take that is not Smart move (it opens the gate at its
+    cut), Clear all, or the core's watchdog (Clear cap + Take time + 250 ms, logged as a defect) lets it go. A later
+    cut re-judges it: a row that stays remains held until the new Settle, and a row that exits, is hidden or is replaced
+    leaves at once with no exit, because it was never seen. Core API: `docs/reference/volt-native-instances.md`
+    "Scene ties"; timing: `docs/reference/take-tracing.md` "Smart move".
 - **Rail order decides.** Among tied rows that would enter the same slot, the one higher in the rail enters. The shell sends each
   "Only in" row's playlist position as `tieOrder` on create and with every tie update; a rail move re-sends it on the next arm, so
   Manage's conflict line and the layout hint name the row the core will enter.
