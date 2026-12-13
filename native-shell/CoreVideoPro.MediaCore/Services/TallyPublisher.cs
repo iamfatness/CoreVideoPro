@@ -42,7 +42,7 @@ public sealed class TallyPublisher : IDisposable
     private readonly HttpClient _http;
     private readonly TimeProvider _time;
     private string _session = Guid.NewGuid().ToString("N");
-    private readonly object _configGate = new();
+    private readonly SemaphoreSlim _configGate = new(1, 1); // Configure, StopAsync and Dispose never interleave
     private const int MaxReplyBytes = 4096;
     private readonly object _gate = new();
     private readonly Channel<State> _channel = Channel.CreateBounded<State>(
@@ -101,18 +101,18 @@ public sealed class TallyPublisher : IDisposable
     public void Configure(Uri? baseUri, string show, string key)
     {
         // One Configure at a time, so two loops can never run.
-        lock (_configGate) ConfigureLocked(baseUri, show, key);
+        _configGate.Wait();
+        try { ConfigureLocked(baseUri, show, key); }
+        finally { _configGate.Release(); }
     }
 
     private void ConfigureLocked(Uri? baseUri, string show, string key)
     {
         CancellationTokenSource? old;
         Task oldLoop;
-        TallyPublisherKind prevKind;
         lock (_gate)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
-            prevKind = _status.Kind;
             old = _loopCts;
             oldLoop = _loop;
             _loopCts = null;
@@ -141,7 +141,7 @@ public sealed class TallyPublisher : IDisposable
             // Same base, show and key and not taken over: this is a settings edit on the same PC, so keep the session and seq. A new session
             // would take the show from ourselves' older run and invite takeover ping-pong between two PCs. A changed address or key, or a
             // restart after a takeover (the Worker answers a superseded session 409 forever), starts a new session.
-            var same = _endpoint == endpoint && _key == newKey && prevKind != TallyPublisherKind.TakenOver;
+            var same = _endpoint == endpoint && _key == newKey && _status.Kind != TallyPublisherKind.TakenOver; // read here, after the old loop has stopped
             _endpoint = endpoint;
             _key = newKey;
             _poisoned = null;
@@ -162,10 +162,16 @@ public sealed class TallyPublisher : IDisposable
         u.IsAbsoluteUri && (u.Scheme == Uri.UriSchemeHttps
             || (u.Scheme == Uri.UriSchemeHttp && (u.IsLoopback || string.Equals(u.Host, "localhost", StringComparison.OrdinalIgnoreCase))));
 
+    private void Say(string line)
+    {
+        try { Log?.Invoke(line); }
+        catch { /* a failing logger must not stop tally */ }
+    }
+
     private void RaiseChanged()
     {
         try { StatusChanged?.Invoke(); }
-        catch (Exception ex) { Log?.Invoke($"tally status subscriber threw {ex.GetType().Name}; ignored"); }
+        catch (Exception ex) { Say($"tally status subscriber threw {ex.GetType().Name}; ignored"); }
     }
 
     /// <summary>Offers the newest state. Returns at once; an unsent older state is replaced.</summary>
@@ -182,6 +188,13 @@ public sealed class TallyPublisher : IDisposable
     }
 
     public async Task StopAsync(bool sendOff)
+    {
+        await _configGate.WaitAsync().ConfigureAwait(false);
+        try { await StopLockedAsync(sendOff).ConfigureAwait(false); }
+        finally { _configGate.Release(); }
+    }
+
+    private async Task StopLockedAsync(bool sendOff)
     {
         CancellationTokenSource? cts;
         Task loop;
@@ -215,6 +228,13 @@ public sealed class TallyPublisher : IDisposable
     }
 
     public void Dispose()
+    {
+        var held = _configGate.Wait(TimeSpan.FromSeconds(3));
+        try { DisposeLocked(); }
+        finally { if (held) _configGate.Release(); }
+    }
+
+    private void DisposeLocked()
     {
         CancellationTokenSource? cts;
         lock (_gate)
@@ -260,10 +280,12 @@ public sealed class TallyPublisher : IDisposable
                     if (done == read)
                     {
                         dcts.Cancel();
-                        var got = await read.ConfigureAwait(false);
+                        await read.ConfigureAwait(false); // only a wake-up: the value is ignored, _latest is the single source of truth
                         _read = null;
-                        if (ReferenceEquals(got, _last)) continue; // a retry already sent this one
-                        _last = got;
+                        State? cur;
+                        lock (_gate) cur = _latest;
+                        if (cur == null || ReferenceEquals(cur, _last)) continue; // already sent (a retry may have taken it)
+                        _last = cur;
                     }
                     else if (_last == null) continue;
                     if (await SendAsync(_last!, ct).ConfigureAwait(false)) return;
@@ -271,7 +293,7 @@ public sealed class TallyPublisher : IDisposable
                 catch (Exception ex) when (ex is not OperationCanceledException && ex is not ChannelClosedException && !ct.IsCancellationRequested)
                 {
                     // Never die silently: say so, show it as unreachable, and try again on the next heartbeat.
-                    Log?.Invoke($"tally publisher loop error {ex.GetType().Name}: {Truncate(ex.Message)}");
+                    Say($"tally publisher loop error {ex.GetType().Name}: {Truncate(ex.Message)}");
                     MarkUnreachable();
                     await Task.Delay(HeartbeatInterval, _time, ct).ConfigureAwait(false);
                 }
@@ -380,7 +402,7 @@ public sealed class TallyPublisher : IDisposable
     private void Poison(State s, string why)
     {
         lock (_gate) _poisoned = s.Signature;
-        Log?.Invoke($"tally publish rejected as a bug and will not be retried: {why}");
+        Say($"tally publish rejected as a bug and will not be retried: {why}");
         SetStatus(new TallyPublisherStatus(TallyPublisherKind.Misconfigured, Detail: why));
     }
 

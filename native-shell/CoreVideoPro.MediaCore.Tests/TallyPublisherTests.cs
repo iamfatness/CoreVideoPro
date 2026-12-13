@@ -385,6 +385,58 @@ public sealed class TallyPublisherTests
     }
 
     [Fact]
+    public async Task TwoPublishesDuringOneBackoffNeverSendAnOlderStateAfterANewerOne()
+    {
+        var (p, h, c) = Make();
+        using var _p = p;
+        h.Enqueue(503);
+        p.Publish("live", [1], [], [1, 2, 3]);
+        await h.WaitForAsync(1);
+        Assert.Equal(250, await c.NextDelayMsAsync());
+        p.Publish("live", [2], [], [1, 2, 3]);
+        p.Publish("live", [3], [], [1, 2, 3]);
+        c.Advance(250);
+        var retry = await h.WaitForAsync(2);
+        Assert.Equal([3], retry.Body.GetProperty("program").EnumerateArray().Select(x => x.GetInt32()));
+        await WaitKindAsync(p, TallyPublisherKind.Sending);
+        await h.AssertNoMoreAsync(2); // no stale [2] afterwards
+        Assert.Equal(2000, await c.NextDelayMsAsync());
+        c.Advance(2000);
+        var hb = await h.WaitForAsync(3);
+        Assert.Equal([3], hb.Body.GetProperty("program").EnumerateArray().Select(x => x.GetInt32()));
+        foreach (var r in h.Requests.Skip(1))
+            Assert.True(r.Body.GetProperty("program")[0].GetInt32() >= 3);
+    }
+
+    [Fact]
+    public async Task ThrowingLoggerDoesNotKillTheLoop()
+    {
+        var (p, h, c) = Make();
+        using var _p = p;
+        p.Log = _ => throw new InvalidOperationException("logger");
+        h.Enqueue(400);
+        p.Publish("live", [1], [], [1]);
+        await h.WaitForAsync(1);
+        await WaitKindAsync(p, TallyPublisherKind.Misconfigured);
+        p.Publish("live", [2], [], [1]);
+        await h.WaitForAsync(2);
+        await WaitKindAsync(p, TallyPublisherKind.Sending);
+    }
+
+    [Fact]
+    public async Task StopAfterConfigureLeavesNoLoopAndConfigureAfterDisposeThrows()
+    {
+        var (p, h, c) = Make();
+        p.Publish("live", [1], [], [1]);
+        await h.WaitForAsync(1);
+        await p.StopAsync(sendOff: false);
+        c.Advance(10_000);
+        await h.AssertNoMoreAsync(1);
+        p.Dispose();
+        Assert.Throws<ObjectDisposedException>(() => p.Configure(new Uri("https://tally.test/"), "s", "k"));
+    }
+
+    [Fact]
     public async Task ThrowingStatusSubscriberDoesNotKillTheLoop()
     {
         var (p, h, c) = Make();
