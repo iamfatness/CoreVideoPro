@@ -56,6 +56,26 @@ public sealed class ProgramTallyInputTests
         };
 
     [Fact]
+    public void LastChangeSaysHowAndWhenTheListsLastChanged()
+    {
+        var input = new ProgramTallyInput();
+        Assert.Equal("none", input.LastChange.Via);
+
+        var before = System.Diagnostics.Stopwatch.GetTimestamp();
+        input.OfferFact(Fact("e1", Bus(3, "a", "zoom:1"), Bus(2, "b", "zoom:2")));
+        var change = input.LastChange;
+        Assert.Equal(("fact", 3L, 2L), (change.Via, change.ProgramRevision, change.PreviewRevision));
+        Assert.InRange(change.ReceivedTimestamp, before, System.Diagnostics.Stopwatch.GetTimestamp());
+
+        // A newer revision with the same lists is no change: LastChange stays the fact.
+        input.OfferSnapshot("e1", Snapshot(4, "zoom:1"));
+        Assert.Same(change, input.LastChange);
+
+        input.OfferSnapshot("e1", Snapshot(5, "zoom:9"));
+        Assert.Equal(("snapshot", 5L), (input.LastChange.Via, input.LastChange.ProgramRevision));
+    }
+
+    [Fact]
     public void ParsesProgramTallyFact()
     {
         const string line = """{"type":"program-tally-fact","coreEpoch":"e1","program":{"revision":5,"sceneId":"a","sources":["zoom:1","cam"]},"preview":{"revision":2,"sceneId":"b","sources":[]}}""";

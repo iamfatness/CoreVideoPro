@@ -106,6 +106,7 @@ public sealed class PanelistTallyService : IDisposable
     private string _loggedStatus = "";
     private Task _configChain = Task.CompletedTask;
     private bool _disposed;
+    private string? _publishLog; // the one line for the last publish, written after the gate is released
 
     public PanelistTallyService(ProgramTallyInput input, ITallyPublisher publisher, TimeProvider? time = null, Action<string>? log = null,
         Uri? baseUri = null)
@@ -137,6 +138,7 @@ public sealed class PanelistTallyService : IDisposable
             _mukanaPins = mukanaPins.Distinct().Order().ToList();
             RecomputeLocked(force: false);
         }
+        FlushPublishLog();
         RaiseChanged();
     }
 
@@ -148,6 +150,7 @@ public sealed class PanelistTallyService : IDisposable
             _coreRunning = running;
             RecomputeLocked(force: false);
         }
+        FlushPublishLog();
         RaiseChanged();
     }
 
@@ -159,6 +162,7 @@ public sealed class PanelistTallyService : IDisposable
             _inMeeting = inMeeting;
             RecomputeLocked(force: false);
         }
+        FlushPublishLog();
         RaiseChanged();
     }
 
@@ -185,6 +189,7 @@ public sealed class PanelistTallyService : IDisposable
                 {
                     _publisher.Configure(_configuredBase, wanted.Show, wanted.Key);
                     lock (_gate) if (_enabled && _applied == wanted) RecomputeLocked(force: true);
+                    FlushPublishLog();
                     return Task.CompletedTask;
                 };
             }
@@ -309,8 +314,9 @@ public sealed class PanelistTallyService : IDisposable
         lock (_gate)
         {
             if (_disposed) return;
-            changed = RecomputeLocked(force: false);
+            changed = RecomputeLocked(force: false, fromInput: true);
         }
+        FlushPublishLog();
         if (changed) RaiseChanged();
     }
 
@@ -333,8 +339,9 @@ public sealed class PanelistTallyService : IDisposable
         RaiseChanged();
     }
 
-    // Caller holds _gate. Returns true when the lists or the wire status changed.
-    private bool RecomputeLocked(bool force)
+    // Caller holds _gate. Returns true when the lists or the wire status changed. fromInput: an input change caused this recompute,
+    // so the publish log line carries that change's receipt time; otherwise (status, directory, settings) via=none.
+    private bool RecomputeLocked(bool force, bool fromInput = false)
     {
         var status = !_coreRunning ? "no-core" : !_inMeeting ? "no-meeting" : "live";
         var (program, preview) = _input.Current;
@@ -347,7 +354,34 @@ public sealed class PanelistTallyService : IDisposable
         if (!force && signature == _sentSignature) return changed;
         _sentSignature = signature;
         _publisher.Publish(status, lists.Program, lists.Preview, lists.Known); // non-blocking: latest wins inside the publisher
+        var change = _input.LastChange;
+        if (!fromInput) change = change with { Via = "none", ReceivedTimestamp = 0 };
+        _publishLog = PublishLogLine(change, status, lists, System.Diagnostics.Stopwatch.GetTimestamp());
         return true;
+    }
+
+    /// <summary>One line per published change (never per heartbeat), for the end-to-end latency probe
+    /// (<c>scripts/probe-tally.mjs</c>): <c>at</c> is when the input change that led here arrived, in QPC milliseconds (the same
+    /// clock as Node's <c>process.hrtime</c> on Windows); <c>via</c> is fact, snapshot, hold, or none (a status or directory change
+    /// with no list change yet). PINs only, never names.</summary>
+    public static string PublishLogLine(TallyInputChange change, string status, TallyLists lists, long publishedTimestamp)
+    {
+        static string Ms(long t) => TallyInputChange.ToQpcMs(t).ToString("0.000", CultureInfo.InvariantCulture);
+        static string Pins(IReadOnlyList<int> pins) => pins.Count == 0 ? "-" : string.Join(',', pins);
+        return $"tally: fact received rev={change.ProgramRevision} at={(change.ReceivedTimestamp == 0 ? Ms(publishedTimestamp) : Ms(change.ReceivedTimestamp))} " +
+            $"previewRev={change.PreviewRevision} via={change.Via} status={status} program={Pins(lists.Program)} preview={Pins(lists.Preview)} " +
+            $"known={Pins(lists.Known)} publishAt={Ms(publishedTimestamp)}";
+    }
+
+    private void FlushPublishLog()
+    {
+        string? line;
+        lock (_gate)
+        {
+            line = _publishLog;
+            _publishLog = null;
+        }
+        if (line is not null) LogStatusLocked(line);
     }
 
     private static bool Same(TallyLists a, TallyLists b) =>

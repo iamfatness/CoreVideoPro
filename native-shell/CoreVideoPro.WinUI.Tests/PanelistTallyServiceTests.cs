@@ -93,6 +93,45 @@ public sealed class PanelistTallyServiceTests
     }
 
     [Fact]
+    public async Task EachPublishedChangeLogsOneFactReceiptLineWithItsQpcTime()
+    {
+        var input = new ProgramTallyInput();
+        var publisher = new FakePublisher();
+        var lines = new List<string>();
+        var s = new PanelistTallyService(input, publisher, new ManualClock(), log: l => { lock (lines) lines.Add(l); },
+            baseUri: new Uri("https://tally.iamfatness.us/"));
+        s.SetDirectory(Directory(), NoPins);
+        s.SetCoreRunning(true);
+        s.SetInMeeting(true);
+        await s.ApplySettingsAsync(true, "officehours", "secret-key");
+        lock (lines) lines.Clear();
+
+        var before = System.Diagnostics.Stopwatch.GetTimestamp();
+        input.OfferFact(Fact(7, ["zoom:16778240"], ["zoom:16779264"]));
+        var after = System.Diagnostics.Stopwatch.GetTimestamp();
+
+        var line = Assert.Single(lines, l => l.StartsWith("tally: fact received ", StringComparison.Ordinal));
+        Assert.Contains("rev=7 ", line);
+        Assert.Contains(" via=fact ", line);
+        Assert.Contains(" status=live program=1685 preview=2201", line);
+        var at = double.Parse(System.Text.RegularExpressions.Regex.Match(line, @" at=([0-9.]+) ").Groups[1].Value,
+            System.Globalization.CultureInfo.InvariantCulture);
+        Assert.InRange(at, TallyInputChange.ToQpcMs(before) - 0.001, TallyInputChange.ToQpcMs(after) + 0.001);
+
+        // No change, no publish, no line.
+        lock (lines) lines.Clear();
+        input.OfferFact(Fact(8, ["zoom:16778240"], ["zoom:16779264"]));
+        Assert.DoesNotContain(lines, l => l.StartsWith("tally: fact received ", StringComparison.Ordinal));
+        // A publish the input did not cause (core stopped) is never attributed to the old fact: via=none, at = the publish time.
+        lock (lines) lines.Clear();
+        s.SetCoreRunning(false);
+        var status = Assert.Single(lines, l => l.StartsWith("tally: fact received ", StringComparison.Ordinal));
+        Assert.Contains(" via=none status=no-core ", status);
+        var m = System.Text.RegularExpressions.Regex.Match(status, @" at=([0-9.]+) .* publishAt=([0-9.]+)$");
+        Assert.Equal(m.Groups[2].Value, m.Groups[1].Value);
+    }
+
+    [Fact]
     public async Task ServiceSendsNoCoreWhenCoreStops()
     {
         var (s, input, p, _) = Make();

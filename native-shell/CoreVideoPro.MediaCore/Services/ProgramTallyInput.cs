@@ -8,6 +8,17 @@ public sealed record TallyBus(long Revision, string? SceneId, IReadOnlyList<stri
 /// <summary>The core's program-tally-fact: which sources each bus rendered, per core epoch.</summary>
 public sealed record ProgramTallyFact(string CoreEpoch, TallyBus Program, TallyBus Preview);
 
+/// <summary>How the last accepted change arrived: <c>fact</c>, <c>snapshot</c> (the backstop) or <c>hold</c> (an empty-list hold ran
+/// out), both buses' revisions, and <see cref="ReceivedTimestamp"/>, the <see cref="System.Diagnostics.Stopwatch"/> (QPC) timestamp taken
+/// when the offer arrived. Used for the one-line-per-change latency log (#1426 Task 8).</summary>
+public sealed record TallyInputChange(string Via, long ProgramRevision, long PreviewRevision, long ReceivedTimestamp)
+{
+    public static TallyInputChange None { get; } = new("none", 0, 0, 0);
+
+    /// <summary>A Stopwatch timestamp in milliseconds on the QPC clock (the same clock as Node's <c>process.hrtime</c> on Windows).</summary>
+    public static double ToQpcMs(long timestamp) => timestamp * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+}
+
 /// <summary>
 /// Revision-gated intake of the tally fact and the 250 ms snapshot backstop (#1426).
 /// A fact can be dropped under a stdout stall, so <see cref="OfferSnapshot"/> repairs;
@@ -42,6 +53,7 @@ public sealed class ProgramTallyInput : IDisposable
     private readonly Bus _preview = new();
     private string? _epoch;
     private long _tokens;
+    private TallyInputChange _lastChange = TallyInputChange.None;
 
     public ProgramTallyInput(TimeProvider? timeProvider = null) => _time = timeProvider ?? TimeProvider.System;
 
@@ -52,10 +64,16 @@ public sealed class ProgramTallyInput : IDisposable
         get { lock (_gate) return (_program.Sources, _preview.Sources); }
     }
 
+    /// <summary>How and when the last change to <see cref="Current"/> arrived.</summary>
+    public TallyInputChange LastChange
+    {
+        get { lock (_gate) return _lastChange; }
+    }
+
     public bool OfferFact(ProgramTallyFact f)
     {
         ArgumentNullException.ThrowIfNull(f);
-        return Offer(f.CoreEpoch, f.Program, f.Preview);
+        return Offer(f.CoreEpoch, f.Program, f.Preview, "fact");
     }
 
     public bool OfferSnapshot(string coreEpoch, NativeMediaCoreStateSnapshot s)
@@ -63,7 +81,7 @@ public sealed class ProgramTallyInput : IDisposable
         ArgumentNullException.ThrowIfNull(s);
         TallyBus? program = s.ProgramFrame is { } p ? new(p.Revision, p.SceneId, Distinct(p.VideoSources)) : null;
         TallyBus? preview = s.PreviewFrame is { } v ? new(v.Revision, v.SceneId, Distinct(v.VideoSources)) : null;
-        return Offer(coreEpoch, program, preview);
+        return Offer(coreEpoch, program, preview, "snapshot");
     }
 
     public void Reset()
@@ -89,8 +107,9 @@ public sealed class ProgramTallyInput : IDisposable
         }
     }
 
-    private bool Offer(string coreEpoch, TallyBus? program, TallyBus? preview)
+    private bool Offer(string coreEpoch, TallyBus? program, TallyBus? preview, string via)
     {
+        var received = System.Diagnostics.Stopwatch.GetTimestamp();
         bool accepted, changed;
         lock (_gate)
         {
@@ -107,6 +126,7 @@ public sealed class ProgramTallyInput : IDisposable
             var b = preview is not null && Apply(_preview, preview);
             accepted = a || b;
             changed = !beforeProgram.SetEquals(_program.Sources) || !beforePreview.SetEquals(_preview.Sources);
+            if (changed) _lastChange = new TallyInputChange(via, _program.Revision, _preview.Revision, received);
         }
         if (changed) RaiseChanged();
         return accepted;
@@ -149,6 +169,7 @@ public sealed class ProgramTallyInput : IDisposable
             EndHold(bus);
             changed = bus.Sources.Count != 0;
             bus.Sources = NoSources;
+            if (changed) _lastChange = new TallyInputChange("hold", _program.Revision, _preview.Revision, System.Diagnostics.Stopwatch.GetTimestamp());
         }
         if (changed) RaiseChanged();
     }
