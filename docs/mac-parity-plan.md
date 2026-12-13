@@ -52,21 +52,13 @@ other has closed outright (§5.2) — see §8 for what moved in the following
 Owner ruling, 2026-09-20: *"a lot of logic but very little value so far."*
 
 The Windows side gained a whole OHG vertical in this window (Plans 7a/7b, 38
-commits): a `CoreVideoPro.ShowEngine` project, `ShowEngineBridge`,
-`OhgHostAdapter`, a supervisor with restart policy, and an OHG Show tab with
-status strip, panelist board, program/gallery/GFX panels, settings with adapter
-hot-swap, and a legacy Isadora importer. `mac-shell` has zero references to any
+commits): a show-engine host project, an OHG Show tab, settings with adapter
+hot-swap, and a legacy Isadora importer. `mac-shell` had zero references to any
 of it.
 
-**That absence is a position, not a backlog item.** If OHG stays low-value, not
-porting it is correct and the Mac port is cheaper for it. Record it here so it
-stops reading as "behind" in future audits.
-
-Note the engine itself is portable TypeScript (`show-engine/`). What is
-Windows-specific is the *host*. If OHG ever earns its keep, a Mac host is real
-work but not a re-port of the engine. (The OHG show-engine port referenced
-elsewhere in this repo's memory is a separate, TypeScript-side effort; it does
-not change this ruling — no host imports it yet.)
+**That absence was a position, not a backlog item, and it is now moot:** the OHG
+show engine, its host and its tab were deleted from the repo (#1424), so there
+is nothing left to port. Kept here so the history still reads correctly.
 
 ## 4. Windows-only features the Mac lacks
 

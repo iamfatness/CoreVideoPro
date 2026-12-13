@@ -327,7 +327,19 @@ _Moved verbatim from `CLAUDE.md` (#737). Paths are relative to the repo root._
   used to take the positional fallback `videoFrames[routeIndex]` (uuid order), so a
   speaker scene showed the lowest-pid source. #480 removed that fallback for every
   mode: a route with no source id renders BLANK (transparent fill), including an
-  emptied OHG box.
+  emptied scene box.
+  **An empty route renders BLANK (#480).** `RouteSourcePolicy` never inherits
+  `videoFrames[routeIndex]`. A `fixed`/`none` route with no participant/capture/media
+  id (and a follow-speaker route with nobody directed) binds nothing; the compositor
+  paints a transparent fill instead of the default grey or a random guest. The shell
+  may only change a scene layer's source on an operator gesture — a ComboBox list
+  refresh that lands on the blank placeholder is ignored (`LayerSourceSelectionPolicy`,
+  log `by=operator` / `by=refresh-ignored`).
+  **A route to an unassigned slot MUST clear `ParticipantId`, role and spotlight.**
+  Writing only the slot number left the previous guest's participant id on the route, so
+  cueing a look with an empty box put the PREVIOUS guest on air. Any code that writes a
+  scene route (`SceneRouteSlotWriter.ApplySlotToRoute`) clears participant, role and
+  spotlight on every route it writes; its test is the contract.
   **#1387 (2026-12-07) — HOLD THE LAST NON-HOST SPEAKER (owner rule: "Hold the last
   active speaker who isn't the host in the active-speaker spot and don't drop them
   from the view").** The owner saw the spot go empty/black/slate. Code findings:

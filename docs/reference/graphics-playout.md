@@ -1397,7 +1397,7 @@ Words live in `GraphicsShowFileWords`. The older single-template `.cvgraphics` p
   A show near its limits (rows, designs, pins, layouts, "The image store holds 256 files; this import needs {total}.", or the image
   store's 512 MiB byte limit, "The image store holds 512 MiB of images; this import needs {n} MiB.") is refused before any write.
 - **One row drives one graphic on import too (`GraphicsPlaylistRules`, shared with `SavePlaylistAsync`).** An incoming Caption row, Tile
-  names row, Web page row on a browser source a row here already uses, or row carrying a show-engine feed a row here already carries is
+  names row, Web page row on a browser source a row here already uses, or row carrying a feed a row here already carries is
   matched to that row whatever its name: **Same graphic** (or Same content), with only **Replace** or **Skip** (default Skip) and the note
   "{Row}: this show already has {a Caption row} ({Other}). Only one row can drive this graphic, …". Asking for Add blocks the plan with
   that sentence. A second such row brought by the same file is refused in place. The planner's final check runs the same rules, so an
@@ -2679,7 +2679,7 @@ inside one scene (a coordinator ruling, owner to confirm).
 **Group commands.** Show is `Ensure` of every plate then ONE `graphics.group.trigger {slotGroup, action, excludeIds}` (operator lane);
 Hide is one group trigger. Plates are created ahead only while the row is in use: on air, cued, or tied. An "Only in" row is always
 in use (final review I2): the core enters tied graphics only at a cut and only if they already exist, so a cut that never passes
-Preview (Magic Scene, OHG, multiview solo, `scene.*`, a quick Preview then Take) must find the plates hidden and ready. An "All except" Tile names row
+Preview (Magic Scene, multiview solo, `scene.*`, a quick Preview then Take) must find the plates hidden and ready. An "All except" Tile names row
 follows every scene but its exceptions (S12) and is always in use too; an untied row holds no hidden plates. All within the core's
 32-instance cap; a person who does not fit is skipped with `no-room` or `video-off` and the reason is shown.
 Syncs are coalesced and run off the press path; a failed sync is logged and retried on the next snapshot. A Hide holds until the next
@@ -2693,7 +2693,7 @@ layout is refused while "Lower third hides tile names" is on. "Name each tile" i
 until a cut away or an operator Tile names action retires it in the same action. The switch means "a cut into this scene enters the row".
 
 **Source menu and rail.** Fix name (for tile names)... and Hide / Show tile name are on the Source menu; the rail shows a People list
-and one grouped ON AIR chip ("Tile names . N people", armed is not on air). OHG `setNameplates` writes name plus location as the title.
+and one grouped ON AIR chip ("Tile names . N people", armed is not on air).
 
 **Rulings 1-13 (one line each).**
 1. Compact also when the full plate is too wide.
@@ -2707,7 +2707,7 @@ and one grouped ON AIR chip ("Tile names . N people", armed is not on air). OHG 
 9. Plate style is the row template's pack pair. Task 8.1 (owner, 2026-12-03): a row with no look follows the show's look, then its customised
    style, and only last minimal-line in the show palette; the band is never under 25 %; never bare text (see "Tile names look" below).
 10. "Name each tile" becomes a Tile names scene tie (one-time migration with backup).
-11. OHG `setNameplates` writes name and location title; the Update rule applies.
+11. (Retired, #1424: a title-writing path that existed only through the removed show engine. Number kept so rulings 12-14 stay citable.)
 12. Burned-in Zoom names: a one-time best-effort rail warning.
 13. Per-person exclusion persists in `HiddenSourceIds`.
 14. (Solo names, 2026-11-30) A solo shot's person gets the full plate in the frame's lower third, and every other person of 90 px or

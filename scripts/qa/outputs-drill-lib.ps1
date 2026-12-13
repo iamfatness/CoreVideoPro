@@ -748,7 +748,7 @@ function Get-DrillRemoteWarmupProblems($Envelope, $Plan) {
 # the Known Folder API, which ignores those variables, so the shell is pointed at
 # the profile by COREVIDEO_APP_DATA_DIR (every store that defaults into the app
 # folder: logs, recent meetings, crash watermark and folder, telemetry consent,
-# update dismissal, OAuth relay, OHG config, RTMP ingest, credentials, the Zoom
+# update dismissal, OAuth relay, RTMP ingest, credentials, the Zoom
 # token) plus the per-store overrides (fix round 2). Fix round 3: the drill never
 # reads or uses the owner's Zoom token (a refresh spends Zoom's single-use refresh
 # token, and the owner's next join would then fail and delete their sign-in). A

@@ -26,7 +26,7 @@ diagnose. Now:
 - **Recovery is automatic and BOUNDED.** No restart needed: the next
   `CompositionTarget.Rendering` tick past the backoff deadline recreates the device and GPU
   presentation resumes. `DeviceLossPolicy.DeviceRecoveryPolicy` is the same shape as
-  `ShowEngineRestartPolicy`/`MediaCoreSupervisor`/`BrowserHostRestartPolicy`/
+  `MediaCoreSupervisor`/`BrowserHostRestartPolicy`/
   `PluginHostRespawnPolicy` — 250ms→1s→2s→5s→10s→30s, **give up after 5 consecutive
   failures**, 60s of healthy presenting resets the budget. Recreation never runs inline on
   the failing frame (that frame just drops to CPU), so the UI thread never eats a

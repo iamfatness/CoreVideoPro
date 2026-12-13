@@ -1,7 +1,6 @@
 import { defineConfig } from "vitest/config";
 
 // Root unit run: the packages that have tests but no CI job of their own.
-// show-engine is an npm workspace with its own config (`npm run test:show-engine`);
 // scripts/ tests use node:test (`npm run test:scripts`).
 export default defineConfig({
   test: {

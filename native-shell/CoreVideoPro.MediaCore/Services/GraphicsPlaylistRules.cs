@@ -3,7 +3,7 @@ using CoreVideoPro.MediaCore.Models;
 namespace CoreVideoPro.MediaCore.Services;
 
 /// <summary>One row drives one graphic (P1 final review I1, P4 Tile names): the playlist-wide rules every save and every import obeys.
-/// One row per show-engine feed, one Web page row per browser source, one Caption row and one Tile names row per show.
+/// One row per feed (Q&A question, headline), one Web page row per browser source, one Caption row and one Tile names row per show.
 /// <see cref="GraphicsWorkspaceLibrary.SavePlaylistAsync"/> and the show graphics import planner both call these, so an import can never
 /// save a playlist the next ordinary save would refuse.</summary>
 public static class GraphicsPlaylistRules
@@ -12,7 +12,7 @@ public static class GraphicsPlaylistRules
     public static string? Refusal(IReadOnlyList<GraphicsPlaylistRow> rows)
     {
         if (rows.Where(r => r.Feed is not null).GroupBy(r => r.Feed).Any(g => g.Count() > 1))
-            return "Two playlist rows carry the same show-engine feed.";
+            return "Two playlist rows carry the same feed.";
         if (rows.Where(r => r.Kind == GraphicsPlaylistRow.WebPage).GroupBy(r => r.BrowserSourceId, StringComparer.Ordinal).Any(g => g.Count() > 1))
             return $"Two Web page rows use the same browser source. {GraphicsPlaylistRow.OneRowDrivesThisGraphic}.";
         if (rows.Count(r => r.Kind == GraphicsPlaylistRow.Caption) > 1)
@@ -49,7 +49,7 @@ public static class GraphicsPlaylistRules
 
     /// <summary>What the two rows share, for the import note: "a Caption row", "a Tile names row", "a Web page row for browser source X", "the feed X".</summary>
     public static string Describe(GraphicsPlaylistRow row) =>
-        row.Feed is not null ? $"a row for the show-engine feed {row.Feed}"
+        row.Feed is not null ? $"a row for the feed {row.Feed}"
         : row.Kind == GraphicsPlaylistRow.Caption ? "a Caption row"
         : row.Kind == GraphicsPlaylistRow.TileNames ? "a Tile names row"
         : $"a Web page row for browser source {row.BrowserSourceId}";

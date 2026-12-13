@@ -82,8 +82,7 @@ real consumer, never as an unwired island.
 
 ## What this app is
 
-Three processes, not a web app (plus an optional fourth, the OHG show engine host — see
-`docs/reference/ohg-show-engine-host.md`):
+Three processes, not a web app:
 
 - **WinUI 3 (.NET 9) shell** — `native-shell/CoreVideoPro.WinUI/` — the operator console
   (the product). It owns no real-time media; it sends commands and renders shared textures.
@@ -230,7 +229,6 @@ phrase they quote.
 | [`docs/reference/monitor-input-admission.md`](docs/reference/monitor-input-admission.md) | isolated monitor holds, input identity and bounded cache retirement |
 | [`docs/reference/cpu-source-preparation.md`](docs/reference/cpu-source-preparation.md) | optional SHM BGRA GPU uploads on the preparation owner, identity fences and qualification limits |
 | [`docs/reference/observing-a-running-core.md`](docs/reference/observing-a-running-core.md) | reading live state: `GET /snapshot`, the control API |
-| [`docs/reference/ohg-show-engine-host.md`](docs/reference/ohg-show-engine-host.md) | the OHG show engine, `show-engine/`, its host process |
 | [`docs/reference/operator-stutter-snapshot-apply.md`](docs/reference/operator-stutter-snapshot-apply.md) | shell lag/stutter, snapshot apply cost |
 | [`docs/reference/output-supervisor.md`](docs/reference/output-supervisor.md) | stream/record destinations, restarts, the output supervisor |
 | [`docs/reference/source-fit-modes.md`](docs/reference/source-fit-modes.md) | a layer's content fitting: Fill / Fit / **Fit + blur** (`fit-blur`, #1383) / Stretch, the media default (a clip or image whose aspect differs from its box starts as Fit + blur; `SourceFitDefaults`, `FitModeExplicit`), the Studio Preview monitor's Fit ▸ menu, the three-stage draw on D3D11 / Metal / CPU preview |

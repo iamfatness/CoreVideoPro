@@ -447,7 +447,7 @@ public sealed partial class MagicSceneCoordinator : ObservableObject
         var changed = false;
         changed |= _host.SetAutomationGraphic("lower-third", AutomationLowerThirdsEnabled);
         // Retire only the legacy automation-owned strip. Explicit caption cues and
-        // their text belong to the operator/show-engine, not scene automation.
+        // their text belong to the operator, not scene automation.
         changed |= _host.SetAutomationGraphic("caption", false);
 
         _host.RefreshProgramLowerThirdKeyPosition();

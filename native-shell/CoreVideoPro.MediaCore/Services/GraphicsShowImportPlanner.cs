@@ -436,7 +436,7 @@ public static class GraphicsShowImportPlanner
                 // A row that is not Tile names never replaces the Tile names row by name (that converted it, owner bug 2026-11-30): it arrives as new.
                 if (match is { Kind: GraphicsPlaylistRow.TileNames } && row.Kind != GraphicsPlaylistRow.TileNames) match = null;
 
-                // One row drives one graphic: an incoming Caption, Tile names, Web page (same browser source) or show-engine feed row whose graphic a
+                // One row drives one graphic: an incoming Caption, Tile names, Web page (same browser source) or feed row whose graphic a
                 // row here already drives can only replace that row or be skipped. When that row was itself brought by this import, it is refused.
                 var driver = rowList.FirstOrDefault(r => GraphicsPlaylistRules.SameGraphic(row, r));
                 if (driver is not null && (!baseline.Any(b => b.Id == driver.Id) || replacedRows.Contains(driver.Id)))
