@@ -14,10 +14,12 @@ public sealed record OnAirNameBook(
     IReadOnlyDictionary<string, string> DefaultNames,
     IReadOnlyDictionary<string, string> DefaultLines,
     IReadOnlyDictionary<string, MukanaNameMatch> Matches,
+    IReadOnlyDictionary<string, IReadOnlyList<int>> Ambiguous,
     string Signature)
 {
     public static OnAirNameBook Empty { get; } = new(
-        new Dictionary<string, string>(), new Dictionary<string, string>(), new Dictionary<string, MukanaNameMatch>(), "");
+        new Dictionary<string, string>(), new Dictionary<string, string>(), new Dictionary<string, MukanaNameMatch>(),
+        new Dictionary<string, IReadOnlyList<int>>(), "");
 
     public string DefaultName(string? sourceId, string raw) =>
         sourceId is not null && DefaultNames.TryGetValue(sourceId, out var n) ? n : raw;
@@ -69,17 +71,23 @@ public static class OnAirNames
             if (m is not null && !string.IsNullOrWhiteSpace(m.Location)) lines[c.SourceId] = m.Location;
         }
 
+        var ambiguous = new Dictionary<string, IReadOnlyList<int>>(StringComparer.Ordinal);
+        if (enabled)
+            foreach (var kv in mukana.Ambiguous) ambiguous[kv.Key] = kv.Value.ToList();
+
         var sb = new StringBuilder();
         foreach (var kv in names.OrderBy(k => k.Key, StringComparer.Ordinal)) sb.Append("n|").Append(kv.Key).Append('|').Append(kv.Value).Append('\n');
         foreach (var kv in lines.OrderBy(k => k.Key, StringComparer.Ordinal)) sb.Append("l|").Append(kv.Key).Append('|').Append(kv.Value).Append('\n');
         foreach (var kv in matches.OrderBy(k => k.Key, StringComparer.Ordinal))
             sb.Append("m|").Append(kv.Key).Append('|').Append(kv.Value.Pin.ToString(CultureInfo.InvariantCulture)).Append('|').Append(kv.Value.How).Append('\n');
-        return new OnAirNameBook(names, lines, matches, sb.ToString());
+        foreach (var kv in ambiguous.OrderBy(k => k.Key, StringComparer.Ordinal))
+            sb.Append("a|").Append(kv.Key).Append('|').Append(PinList(kv.Value)).Append('\n');
+        return new OnAirNameBook(names, lines, matches, ambiguous, sb.ToString());
     }
 
     /// <summary>
-    /// Log lines for inputs that gained, changed or lost a match. Ambiguous inputs are listed from <paramref name="result"/>
-    /// on every call, so the caller gates the call on a signature change.
+    /// Log lines for inputs that gained, changed or lost a match, or became ambiguous (or changed their ambiguous PIN set).
+    /// <paramref name="result"/> is kept for compatibility; the books carry everything compared.
     /// </summary>
     public static IReadOnlyList<string> LogLines(OnAirNameBook before, OnAirNameBook after, MukanaNameResult result)
     {
@@ -94,8 +102,14 @@ public static class OnAirNames
         foreach (var kv in before.Matches.OrderBy(k => k.Key, StringComparer.Ordinal))
             if (!after.Matches.ContainsKey(kv.Key))
                 lines.Add($"mukana-names: {kv.Key} lost PIN {kv.Value.Pin.ToString(CultureInfo.InvariantCulture)}");
-        foreach (var kv in result.Ambiguous.OrderBy(k => k.Key, StringComparer.Ordinal))
-            lines.Add($"mukana-names: {kv.Key} ambiguous PINs {string.Join(",", kv.Value.Select(p => p.ToString(CultureInfo.InvariantCulture)))}");
+        foreach (var kv in after.Ambiguous.OrderBy(k => k.Key, StringComparer.Ordinal))
+        {
+            if (before.Ambiguous.TryGetValue(kv.Key, out var old) && old.SequenceEqual(kv.Value)) continue;
+            lines.Add($"mukana-names: {kv.Key} ambiguous PINs {PinList(kv.Value)}");
+        }
         return lines;
     }
+
+    private static string PinList(IEnumerable<int> pins) =>
+        string.Join(",", pins.Select(p => p.ToString(CultureInfo.InvariantCulture)));
 }

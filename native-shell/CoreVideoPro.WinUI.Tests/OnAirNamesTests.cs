@@ -151,4 +151,23 @@ public sealed class OnAirNamesTests
         var lines = OnAirNames.LogLines(OnAirNameBook.Empty, OnAirNames.Build(amb, ambResult, true), ambResult);
         Assert.Equal(["mukana-names: zoom:a ambiguous PINs 1383,4242"], lines);
     }
+
+    [Fact]
+    public void Ambiguity_changes_signature_and_logs_only_on_change()
+    {
+        var amb = new[] { Z("zoom:a", "x 1383 4242") };
+        var plain = new[] { Z("zoom:a", "x") };
+        var ambBook = Build(amb);
+        Assert.Equal([1383, 4242], ambBook.Ambiguous["zoom:a"]);
+        Assert.NotEqual(Build(plain).Signature, ambBook.Signature);
+        var r = MukanaNames.Resolve(amb, new Dictionary<int, string>(), Reg);
+        Assert.Empty(OnAirNames.LogLines(ambBook, Build(amb), r));
+        Assert.Single(OnAirNames.LogLines(Build(plain), ambBook, r));
+    }
+
+    [Fact]
+    public void Disabled_book_has_no_ambiguity()
+    {
+        Assert.Empty(Build([Z("zoom:a", "x 1383 4242")], enabled: false).Ambiguous);
+    }
 }
