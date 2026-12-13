@@ -41,7 +41,9 @@ public sealed class TallyPublisher : IDisposable
 
     private readonly HttpClient _http;
     private readonly TimeProvider _time;
-    private readonly string _session = Guid.NewGuid().ToString("N");
+    private string _session = Guid.NewGuid().ToString("N");
+    private readonly object _configGate = new();
+    private const int MaxReplyBytes = 4096;
     private readonly object _gate = new();
     private readonly Channel<State> _channel = Channel.CreateBounded<State>(
         new BoundedChannelOptions(1) { FullMode = BoundedChannelFullMode.DropOldest, SingleReader = true });
@@ -93,6 +95,14 @@ public sealed class TallyPublisher : IDisposable
     /// Misconfigured status, not a send.</summary>
     public void Configure(Uri? baseUri, string show, string key)
     {
+        // One Configure at a time, so two loops can never run. Every Configure mints a new session and restarts seq: the Worker remembers a
+        // session it has superseded and answers it 409 forever, so a restart after "taken over" must not reuse ours. A newer session
+        // always wins the show, so this is safe for every restart, not only after a 409.
+        lock (_configGate) ConfigureLocked(baseUri, show, key);
+    }
+
+    private void ConfigureLocked(Uri? baseUri, string show, string key)
+    {
         CancellationTokenSource? old;
         Task oldLoop;
         lock (_gate)
@@ -112,6 +122,11 @@ public sealed class TallyPublisher : IDisposable
             return;
         }
         var b = baseUri ?? ResolveBaseUri(Environment.GetEnvironmentVariable(BaseUrlEnvironmentVariable));
+        if (!IsAllowedBase(b))
+        {
+            SetStatus(new TallyPublisherStatus(TallyPublisherKind.Misconfigured, Detail: "base address must be https (http only for localhost)"));
+            return;
+        }
         var root = b.AbsoluteUri.EndsWith('/') ? b.AbsoluteUri : b.AbsoluteUri + "/";
         var cts = new CancellationTokenSource();
         lock (_gate)
@@ -119,11 +134,24 @@ public sealed class TallyPublisher : IDisposable
             _endpoint = new Uri($"{root}{show}/api/publish");
             _key = key.Trim();
             _poisoned = null;
+            _session = Guid.NewGuid().ToString("N");
+            Interlocked.Exchange(ref _seq, 0);
             _loopCts = cts;
             _status = new TallyPublisherStatus(TallyPublisherKind.Off);
             _loop = Task.Run(() => RunAsync(cts.Token));
         }
-        StatusChanged?.Invoke();
+        RaiseChanged();
+    }
+
+    // The key travels in a header, so plain http is only allowed to this machine.
+    private static bool IsAllowedBase(Uri u) =>
+        u.IsAbsoluteUri && (u.Scheme == Uri.UriSchemeHttps
+            || (u.Scheme == Uri.UriSchemeHttp && (u.IsLoopback || string.Equals(u.Host, "localhost", StringComparison.OrdinalIgnoreCase))));
+
+    private void RaiseChanged()
+    {
+        try { StatusChanged?.Invoke(); }
+        catch (Exception ex) { Log?.Invoke($"tally status subscriber threw {ex.GetType().Name}; ignored"); }
     }
 
     /// <summary>Offers the newest state. Returns at once; an unsent older state is replaced.</summary>
@@ -184,6 +212,7 @@ public sealed class TallyPublisher : IDisposable
         }
         cts?.Cancel();
         _channel.Writer.TryComplete();
+        try { _loop.Wait(TimeSpan.FromSeconds(2)); } catch { /* the loop reports its own faults */ }
         _http.Dispose();
     }
 
@@ -199,18 +228,28 @@ public sealed class TallyPublisher : IDisposable
             Task<State>? read = null;
             while (!ct.IsCancellationRequested)
             {
-                read ??= _channel.Reader.ReadAsync(ct).AsTask();
-                using var dcts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                var delay = Task.Delay(HeartbeatInterval, _time, dcts.Token);
-                var done = await Task.WhenAny(read, delay).ConfigureAwait(false);
-                if (done == read)
+                try
                 {
-                    dcts.Cancel();
-                    last = await read.ConfigureAwait(false);
-                    read = null;
+                    read ??= _channel.Reader.ReadAsync(ct).AsTask();
+                    using var dcts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                    var delay = Task.Delay(HeartbeatInterval, _time, dcts.Token);
+                    var done = await Task.WhenAny(read, delay).ConfigureAwait(false);
+                    if (done == read)
+                    {
+                        dcts.Cancel();
+                        last = await read.ConfigureAwait(false);
+                        read = null;
+                    }
+                    else if (last == null) continue;
+                    if (await SendAsync(last, ct).ConfigureAwait(false)) return;
                 }
-                else if (last == null) continue;
-                if (await SendAsync(last, ct).ConfigureAwait(false)) return;
+                catch (Exception ex) when (ex is not OperationCanceledException && ex is not ChannelClosedException && !ct.IsCancellationRequested)
+                {
+                    // Never die silently: say so, show it as unreachable, and try again on the next heartbeat.
+                    Log?.Invoke($"tally publisher loop error {ex.GetType().Name}: {Truncate(ex.Message)}");
+                    MarkUnreachable();
+                    await Task.Delay(HeartbeatInterval, _time, ct).ConfigureAwait(false);
+                }
             }
         }
         catch (OperationCanceledException) { }
@@ -276,15 +315,23 @@ public sealed class TallyPublisher : IDisposable
         using var req = new HttpRequestMessage(HttpMethod.Post, endpoint) { Content = new ByteArrayContent(body) };
         req.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
         req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key);
-        using var resp = await _http.SendAsync(req, ct).ConfigureAwait(false);
-        var text = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
-        return (resp.StatusCode, text);
+        using var resp = await _http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+        await using var stream = await resp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+        var buf = new byte[MaxReplyBytes];
+        var n = 0;
+        while (n < buf.Length)
+        {
+            var r = await stream.ReadAsync(buf.AsMemory(n), ct).ConfigureAwait(false);
+            if (r == 0) break;
+            n += r;
+        }
+        return (resp.StatusCode, System.Text.Encoding.UTF8.GetString(buf, 0, n));
     }
 
     private void SetStatus(TallyPublisherStatus s)
     {
         lock (_gate) _status = s;
-        StatusChanged?.Invoke();
+        RaiseChanged();
     }
 
     private void MarkUnreachable()

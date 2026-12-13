@@ -65,6 +65,8 @@ public sealed class TallyPublisherTests
         private readonly object _lock = new();
         public List<Seen> Requests { get; } = [];
         public Queue<Func<Task<HttpResponseMessage>>> Replies { get; } = new();
+        /// <summary>When set and no queued reply is waiting, picks the status code from the request.</summary>
+        public Func<Seen, int>? Dispatch { get; set; }
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
@@ -75,7 +77,9 @@ public sealed class TallyPublisherTests
                 Requests.Add(new Seen(request.RequestUri!, request.Headers.Authorization?.ToString(), JsonDocument.Parse(text).RootElement.Clone()));
                 if (Replies.Count > 0) reply = Replies.Dequeue();
             }
-            return reply != null ? await reply() : Json(200, """{"viewers":0}""");
+            if (reply != null) return await reply();
+            var code = Dispatch?.Invoke(Requests[^1]) ?? 200;
+            return Json(code, code == 200 ? """{"viewers":0}""" : """{"error":"superseded"}""");
         }
 
         public static Task<HttpResponseMessage> Reply(int code, string body = "{}") => Task.FromResult(Json(code, body));
@@ -248,6 +252,81 @@ public sealed class TallyPublisherTests
 
         p.Publish("live", [2], [], [1]); // a different body is tried
         await h.WaitForAsync(2);
+        await WaitKindAsync(p, TallyPublisherKind.Sending);
+    }
+
+    [Fact]
+    public async Task RestartAfterTakeoverUsesNewSessionAndIsAccepted()
+    {
+        var (p, h, _) = Make();
+        using var _p = p;
+        h.Enqueue(409, """{"error":"superseded"}""");
+        p.Publish("live", [1], [], [1]);
+        var first = await h.WaitForAsync(1);
+        await WaitKindAsync(p, TallyPublisherKind.TakenOver);
+        var oldSession = first.Body.GetProperty("session").GetString();
+        h.Dispatch = seen => seen.Body.GetProperty("session").GetString() == oldSession ? 409 : 200;
+
+        p.Configure(new Uri("https://tally.test/"), "officehours", "secret-key");
+        var again = await h.WaitForAsync(2);
+        Assert.NotEqual(oldSession, again.Body.GetProperty("session").GetString());
+        Assert.Equal(1, again.Body.GetProperty("seq").GetInt64());
+        await WaitKindAsync(p, TallyPublisherKind.Sending);
+    }
+
+    [Fact]
+    public async Task ThrowingStatusSubscriberDoesNotKillTheLoop()
+    {
+        var (p, h, c) = Make();
+        using var _p = p;
+        p.StatusChanged += () => throw new InvalidOperationException("boom");
+        p.Publish("live", [1], [], [1]);
+        await h.WaitForAsync(1);
+        await WaitKindAsync(p, TallyPublisherKind.Sending);
+        Assert.Equal(2000, await c.NextDelayMsAsync());
+        c.Advance(2000);
+        await h.WaitForAsync(2);
+    }
+
+    [Theory]
+    [InlineData("ftp://tally.test/")]
+    [InlineData("http://tally.test/")]
+    [InlineData("file:///c:/x/")]
+    public void NonHttpsRemoteBaseIsMisconfiguredAndSendsNothing(string url)
+    {
+        var h = new FakeHandler();
+        using var p = new TallyPublisher(h, new ManualClock());
+        p.Configure(new Uri(url), "s", "k");
+        p.Publish("live", [1], [], [1]);
+        Assert.Equal(TallyPublisherKind.Misconfigured, p.Status.Kind);
+        Assert.Empty(h.Requests);
+    }
+
+    [Fact]
+    public async Task HttpToLoopbackIsAllowed()
+    {
+        var h = new FakeHandler();
+        using var p = new TallyPublisher(h, new ManualClock());
+        p.Configure(new Uri("http://localhost:8787/"), "s", "k");
+        p.Publish("live", [1], [], [1]);
+        var seen = await h.WaitForAsync(1);
+        Assert.Equal("http://localhost:8787/s/api/publish", seen.Uri.ToString());
+    }
+
+    [Fact]
+    public async Task RetryPrefersNewerStateOverTheOldBody()
+    {
+        var (p, h, c) = Make();
+        using var _p = p;
+        h.Enqueue(503);
+        p.Publish("live", [1], [], [1, 2]);
+        await h.WaitForAsync(1);
+        Assert.Equal(250, await c.NextDelayMsAsync());
+        p.Publish("live", [2], [], [1, 2]);
+        c.Advance(250);
+        var retry = await h.WaitForAsync(2);
+        Assert.Equal([2], retry.Body.GetProperty("program").EnumerateArray().Select(x => x.GetInt32()));
+        Assert.Equal(2, retry.Body.GetProperty("seq").GetInt64());
         await WaitKindAsync(p, TallyPublisherKind.Sending);
     }
 
