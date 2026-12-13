@@ -80,6 +80,15 @@ measurement rather than from the product.
   `docs/reference/persistent-media-source.md`. **Fade To Black is not a rider**:
   `programBlackout_` is appended after `applyTakeTransition`, so pressed during a hold
   it covers the held frames.
+- **THE PANELIST TALLY READS THE RENDERED SOURCES, NOT THE ROUTES** (#1426). Both
+  `RenderedProgramSources` instances (Program and Preview) carry a `revision()` that moves
+  only when their bindings change; when either moves in a render tick the core stages one
+  latest-wins `program-tally-fact` (`coreEpoch` = `graphics.coreEpoch`, each bus's revision,
+  sceneId and distinct `sourceId`s) on the `zoom-roster-fact` stdout lane, and the
+  snapshot's `programFrame` (Program) and `tallyPreview` (Preview, same revision counter as the fact) are the backstop; `previewFrame` is only the fallback for older cores. A cold-cut hold keeps the
+  outgoing scene on Program; the fact's preview list carries the pending Take's incoming sources (`PendingTakeTally`)
+  until the delivered Program shows them, so the incoming people stay yellow until the cut is released.
+  See [`panelist-tally.md`](panelist-tally.md).
 - **THE SHELL SHOWS A TAKE THAT IS WAITING** (lossless cold cut Task 7). The shell still
   swaps `ActiveSceneId` and `PreviewSceneId` at the press (Take, rollback and sync are
   unchanged), but the scene rail's red Program tally follows the snapshot's

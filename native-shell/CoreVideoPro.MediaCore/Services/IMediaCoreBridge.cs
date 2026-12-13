@@ -22,6 +22,8 @@ public interface IMediaCoreBridge : IAsyncDisposable
     event Action<IsoOutputLifecycleFact>? OutputLifecycleChanged;
     event Action<ZoomVideoFrame>? ZoomVideoFrameReceived;
     event Action<ZoomSourceFormatFact>? ZoomSourceFormatReceived;
+    /// <summary>The core's program-tally-fact (#1426), raised on the stdout reader thread.</summary>
+    event Action<ProgramTallyFact>? ProgramTallyFactReceived;
     event Action<ProgramFramePreview>? ProgramFramePreviewReceived;
     event Action<ProgramSharedTexture>? ProgramSharedTextureReceived;
     event Action<ProgramSharedTexture>? PreviewSharedTextureReceived;

@@ -297,6 +297,7 @@ std::optional<ZoomEngineEvent> parseZoomEngineEvent(const std::string& line) {
   event.height = uintField(*parsed, "h");
   event.byteLength = uintField(*parsed, "byte_len");
   event.rawMediaActive = boolField(*parsed, "active");
+  event.syntheticEngine = event.kind == ZoomEngineEventKind::AuthOk && boolField(*parsed, "synthetic");
   if (event.message.empty() && event.kind == ZoomEngineEventKind::RawMediaStatus) {
     event.message = parsed->getString("reason");
   }

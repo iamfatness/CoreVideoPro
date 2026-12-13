@@ -1054,6 +1054,50 @@
           }
         ]
       }
+    },
+    {
+      "name": "tally-enabled-set-binds-bool",
+      "hosts": [
+        "windows"
+      ],
+      "request": {
+        "method": "POST",
+        "path": "/invoke",
+        "body": "{\"action\":\"tally.enabled.set\",\"args\":[\"true\"]}"
+      },
+      "expect": {
+        "status": 200,
+        "body": {
+          "ok": true
+        },
+        "invocations": [
+          {
+            "action": "tally.enabled.set",
+            "args": [
+              true
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "tally-enabled-set-needs-on",
+      "hosts": [
+        "windows"
+      ],
+      "request": {
+        "method": "POST",
+        "path": "/invoke",
+        "body": "{\"action\":\"tally.enabled.set\"}"
+      },
+      "expect": {
+        "status": 400,
+        "body": {
+          "ok": false,
+          "error": "Action 'tally.enabled.set' requires parameter 'on' at position 0."
+        },
+        "invocations": []
+      }
     }
   ],
   "snapshot": [
@@ -1215,6 +1259,10 @@
       },
       {
         "name": "streamKey",
+        "secret": true
+      },
+      {
+        "name": "tallyKey",
         "secret": true
       },
       {

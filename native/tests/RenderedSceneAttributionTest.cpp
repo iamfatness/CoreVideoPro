@@ -232,7 +232,7 @@ TEST(RenderedSceneAttribution, TheCompositedProgramTickAdvancesOnEveryCompositeW
 // stamps ticks without declaring them still publishes no composited tick.
 TEST(RenderedSceneAttribution, AD3D11ShapedCoreKeepsItsSnapshotKeySet) {
   const std::set<std::string> programFrameKeys{
-      "sceneId", "sceneIdAttribution", "sceneIdAttributionTicks", "deliverySequence", "videoSources", "frameNumber",
+      "sceneId", "revision", "sceneIdAttribution", "sceneIdAttributionTicks", "deliverySequence", "videoSources", "frameNumber",
       "renderPlanId", "renderer", "health", "width", "height", "fps", "timestampMs", "layerCount", "gpuComposed",
       "programPixelSignature", "renderPlanSignature", "warnings"};
   auto keysOf = [](const corevideo::rpc::Json& node) {

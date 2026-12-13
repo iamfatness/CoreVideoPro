@@ -117,6 +117,9 @@ class ZoomEngineRuntimeState {
     return ids;
   }
   [[nodiscard]] bool sdkAuthenticated() const { return sdkAuthenticated_; }
+  // A synthetic join (sdkJwt "synthetic", no Zoom sign-in) is accepted only from an engine whose auth_ok says it is
+  // the synthetic engine; any other auth_ok is an authentication failure (#1426 Task 8 fix round 2).
+  void requireSyntheticEngine(bool required) { requireSyntheticEngine_ = required; }
   // The DIRECTED speaker (the director's choice, not Zoom's raw event), "" when none.
   [[nodiscard]] std::string directedSpeakerIdString() const {
     return activeSpeakerId_ == 0 ? std::string{} : std::to_string(activeSpeakerId_);
@@ -173,6 +176,7 @@ class ZoomEngineRuntimeState {
   // admission. Higher revisions from the previous attachment are still stale.
   bool awaitingReadmissionRoster_ = false;
   bool sdkAuthenticated_ = false;
+  bool requireSyntheticEngine_ = false;
   bool rawMediaActive_ = false;
   std::uint32_t activeSpeakerId_ = 0;
   std::uint32_t screenShareParticipantId_ = 0;

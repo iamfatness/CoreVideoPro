@@ -1680,6 +1680,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
         _snapshotDelivery = new(action => _dispatcher.TryEnqueue(() =>
             UiDispatch.Run(_dispatcher, action, "ApplySnapshotChanged")), ApplySnapshotChanged);
         _bridge.SnapshotChanged += OnSnapshotChanged;
+        InitializePanelistTally();
         InitializeComms();
         _bridge.ZoomVideoFrameReceived += OnZoomVideoFrameReceived;
         _bridge.ProgramFramePreviewReceived += OnProgramFramePreviewReceived;
@@ -12167,6 +12168,9 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
                 StringComparer.Ordinal),
             SourceSecondaryLines = new Dictionary<string, string>(_sourceSecondaryLines, StringComparer.Ordinal),
             MukanaNamesEnabled = _mukanaNamesEnabled,
+            TallyEnabled = _tallyEnabled,
+            TallyShowName = _tallyShowName,
+            TallyKey = _tallyKey.Length > 0 ? _tallyKey : null,
             SourceDropoutPolicies = _sourceDropoutPolicies.ToDictionary(
                 pair => pair.Key,
                 pair => pair.Value,
@@ -12482,6 +12486,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
 
         RestoreSourceSecondaryLines(preferences.SourceSecondaryLines);
         RestoreMukanaNamesEnabled(preferences.MukanaNamesEnabled);
+        RestorePanelistTally(preferences.TallyEnabled, preferences.TallyShowName, preferences.TallyKey);
         _sourceDisplayNames.Clear();
         foreach (var pair in preferences.SourceDisplayNames)
         {

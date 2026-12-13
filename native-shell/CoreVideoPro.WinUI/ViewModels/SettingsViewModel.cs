@@ -756,7 +756,10 @@ public sealed partial class SettingsViewModel : ObservableObject
             return;
         }
 
-        if (ShowZoomOAuthControls && !ZoomOAuthSignedIn)
+        // QA only: the synthetic meeting (fake engine + COREVIDEO_SYNTHETIC_ZOOM_JOIN=1) joins like the in-app fake-engine probes.
+        var syntheticJoin = SyntheticZoomJoin.AllowedNow();
+        if (syntheticJoin) LaunchLog.Write("zoom-join: SYNTHETIC join (QA: fake engine and COREVIDEO_SYNTHETIC_ZOOM_JOIN=1); no Zoom sign-in used");
+        if (!syntheticJoin && ShowZoomOAuthControls && !ZoomOAuthSignedIn)
         {
             SetJoinFailure("Sign in with Zoom before joining a meeting.");
             LaunchLog.Write("zoom-join: blocked (Zoom account not signed in)");
@@ -782,9 +785,9 @@ public sealed partial class SettingsViewModel : ObservableObject
                     $"zoom-join: media core ready profile={(profile?.Name ?? "unknown")} renderer={(profile?.Renderer ?? "unknown")}");
             }
 
-            string? sdkJwt = null;
+            string? sdkJwt = syntheticJoin ? SyntheticZoomJoin.SyntheticSdkJwt : null;
             string? userZak = null;
-            if (_oauth is not null)
+            if (_oauth is not null && !syntheticJoin)
             {
                 try
                 {

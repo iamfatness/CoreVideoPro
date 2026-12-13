@@ -25,7 +25,7 @@ public sealed class ControlRedactionFixtureTests
     [Fact]
     public void EveryRedactionFixtureCaseIsRun()
     {
-        Assert.Equal(21, Names().Count());
+        Assert.Equal(22, Names().Count());
         Assert.Equal(11, Texts().Count());
         Assert.Single(Documents());
     }

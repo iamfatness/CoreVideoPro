@@ -87,6 +87,33 @@ public sealed class SupportBundleExportTests
     }
 
     [Fact]
+    public void SupportBundleRedactsTallyKey()
+    {
+        const string key = "tally-SECRET-key-9f3c";
+        // The shapes a panelist tally key could take in a collected log tail (#1426): the preferences JSON field, a key=value
+        // line, and the publisher's Authorization header. The publisher never logs the key; this is the belt-and-braces check.
+        var log = string.Join('\n',
+            $"prefs: {{ \"TallyEnabled\": true, \"TallyShowName\": \"officehours\", \"TallyKey\": \"{key}\" }}",
+            $"tally: configure show=officehours tallyKey={key}",
+            $"tally: POST https://tally.iamfatness.us/officehours/api/publish Authorization: Bearer {key}");
+
+        var redacted = SupportBundleLogRedactor.Redact(log);
+
+        Assert.DoesNotContain(key, redacted, StringComparison.Ordinal);
+        Assert.Contains("\"TallyShowName\": \"officehours\"", redacted, StringComparison.Ordinal);
+        Assert.Contains("tally.iamfatness.us/officehours", redacted, StringComparison.Ordinal);
+
+        // At rest the key is a DPAPI field like the stream keys, so a copied preferences file never carries it either.
+        Assert.Contains(nameof(CoreVideoPro.WinUI.Services.ProductionOutputPreferences.TallyKey),
+            CoreVideoPro.WinUI.Services.ProductionOutputPreferencesSerializer.SecretFieldNames);
+        var json = CoreVideoPro.WinUI.Services.ProductionOutputPreferencesSerializer.ProtectSecretFields(
+            CoreVideoPro.WinUI.Services.ProductionOutputPreferencesSerializer.Serialize(
+                new CoreVideoPro.WinUI.Services.ProductionOutputPreferences { TallyKey = key }),
+            plaintext => "dpapi:" + Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(new string(plaintext.Reverse().ToArray()))));
+        Assert.DoesNotContain(key, json, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void RecoveryState_IsSurfacedFromSupervisorHealth()
     {
         var health = new MediaCoreHealth

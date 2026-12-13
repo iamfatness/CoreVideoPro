@@ -387,7 +387,12 @@
       "control": "include"
     },
     "previewFrame": {
-      "typed": "omit",
+      "typed": "include",
+      "qualification": "include",
+      "control": "include"
+    },
+    "tallyPreview": {
+      "typed": "include",
       "qualification": "include",
       "control": "include"
     },

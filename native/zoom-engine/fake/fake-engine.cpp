@@ -11,7 +11,7 @@
 //   • Creates the two named pipes (P2E inbound, E2P outbound) and waits for the
 //     core to connect — exactly like main.cpp's ipc_setup().
 //   • Emits {"cmd":"ready"} on connect.
-//   • On `init`  → emits {"cmd":"auth_ok"}.
+//   • On `init`  → emits {"cmd":"auth_ok","synthetic":true} (the core's synthetic-join gate needs the field).
 //   • On `join`  → emits {"cmd":"joined"} then a {"cmd":"participants",...}
 //                  roster with 3 participants (numeric ids, has_video=true,
 //                  names "mv1","mv2","Producer").
@@ -1181,7 +1181,8 @@ int main(int argc, char** argv) {
                 diag("synthetic-auth-delay=" + std::to_string(ms));
                 std::this_thread::sleep_for(std::chrono::milliseconds(ms));
             }
-            EngineIpc::write(R"({"cmd":"auth_ok"})");
+            // "synthetic": this is the synthetic engine; the core accepts a synthetic (no sign-in) join only from it.
+            EngineIpc::write(R"({"cmd":"auth_ok","synthetic":true})");
 
         } else if (line.find(IPC_CMD_JOIN) != std::string::npos) {
             std::string meeting_id = json_str(line, "meeting_id");

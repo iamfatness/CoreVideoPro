@@ -41,6 +41,7 @@ public sealed partial class ProductionSettingsWindow : Window
             "recording" => RecordingPanel,
             "multiviewer" => MultiviewerPanel,
             "ffmpeg" => FfmpegPanel,
+            "tally" => TallyPanel,
             "health" => HealthPanel,
             _ => OutputPanel
         });
@@ -72,6 +73,45 @@ public sealed partial class ProductionSettingsWindow : Window
     private void OnFfmpegClicked(object sender, RoutedEventArgs args) => ShowSection("ffmpeg");
 
     private void OnHealthClicked(object sender, RoutedEventArgs args) => ShowSection("health");
+
+    private void OnTallyClicked(object sender, RoutedEventArgs args) => ShowSection("tally");
+
+    public static Visibility CollapsedWhen(bool value) => value ? Visibility.Collapsed : Visibility.Visible;
+
+    // #1426: the tally key is committed on focus loss or Enter, never per keystroke (each commit starts a new publish session),
+    // and the box is cleared after saving so the key is never held in the visual tree.
+    private void OnTallyKeyLostFocus(object sender, RoutedEventArgs args) => CommitTallyKey();
+
+    private void OnTallyKeyKeyDown(object sender, Microsoft.UI.Xaml.Input.KeyRoutedEventArgs args)
+    {
+        if (args.Key != Windows.System.VirtualKey.Enter) return;
+        args.Handled = true;
+        CommitTallyKey();
+    }
+
+    private void CommitTallyKey()
+    {
+        var key = TallyKeyBox.Password;
+        if (string.IsNullOrWhiteSpace(key)) return;
+        ViewModel.SetPanelistTallyKey(key);
+        TallyKeyBox.Password = "";
+    }
+
+    private void OnCopyTallyLinkClicked(object sender, RoutedEventArgs args)
+    {
+        var link = ViewModel.PanelistTallyLink;
+        if (string.IsNullOrEmpty(link)) return;
+        try
+        {
+            var package = new Windows.ApplicationModel.DataTransfer.DataPackage();
+            package.SetText(link);
+            Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(package);
+        }
+        catch (Exception ex)
+        {
+            LaunchLog.WriteException("tally: copy link failed", ex);
+        }
+    }
 
     /// <summary>x:Bind function binding for the section's two conditional lines. A pure static, not
     /// an IValueConverter: a converter is an untestable instance in a resource dictionary, this is
@@ -136,6 +176,7 @@ public sealed partial class ProductionSettingsWindow : Window
         RecordingPanel.Visibility = activePanel == RecordingPanel ? Visibility.Visible : Visibility.Collapsed;
         MultiviewerPanel.Visibility = activePanel == MultiviewerPanel ? Visibility.Visible : Visibility.Collapsed;
         FfmpegPanel.Visibility = activePanel == FfmpegPanel ? Visibility.Visible : Visibility.Collapsed;
+        TallyPanel.Visibility = activePanel == TallyPanel ? Visibility.Visible : Visibility.Collapsed;
         HealthPanel.Visibility = activePanel == HealthPanel ? Visibility.Visible : Visibility.Collapsed;
     }
 

@@ -1,0 +1,249 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#222222">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="robots" content="noindex">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="data:,">
+<title>Tally</title>
+<style>
+  :root { --red: #D7191C; --yellow: #FFC20A; --green: #1A9850; --grey-a: #262626; --grey-b: #3a3a3a; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; }
+  body {
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    color: #fff;
+    background: repeating-linear-gradient(45deg, var(--grey-a) 0 28px, var(--grey-b) 28px 56px);
+    -webkit-user-select: none; user-select: none;
+    overflow: hidden;
+  }
+  body.program { background: var(--red); color: #fff; }
+  body.preview { background: var(--yellow); color: #000; }
+  body.clear { background: var(--green); color: #fff; }
+  body.unknown { background: repeating-linear-gradient(45deg, var(--grey-a) 0 28px, var(--grey-b) 28px 56px); color: #fff; }
+
+  #tally { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
+           text-align: center; padding: 6vmin; }
+  #word { font-size: clamp(48px, 18vmin, 220px); font-weight: 900; letter-spacing: 0.02em; line-height: 1; }
+  #line { margin-top: 4vmin; font-size: clamp(18px, 4.5vmin, 44px); font-weight: 600; max-width: 30ch; line-height: 1.25; }
+  body.unknown #word, body.unknown #line { text-shadow: 0 2px 6px rgba(0,0,0,0.8); }
+  #pin { position: fixed; top: max(12px, env(safe-area-inset-top)); left: max(14px, env(safe-area-inset-left));
+         font-size: clamp(20px, 5vmin, 40px); font-weight: 800; opacity: 0.9; }
+  #change { position: fixed; bottom: max(12px, env(safe-area-inset-bottom)); right: max(12px, env(safe-area-inset-right));
+            font: inherit; font-size: 14px; color: inherit; background: rgba(0,0,0,0.25); border: 1px solid currentColor;
+            border-radius: 8px; padding: 8px 12px; opacity: 0.75; }
+  #banner { position: fixed; left: 0; right: 0; bottom: 0; padding: 10px 14px; padding-bottom: max(10px, env(safe-area-inset-bottom));
+            background: #000; color: #fff; font-size: 15px; text-align: left; display: none; }
+  #banner.show { display: block; }
+
+  #pad { position: fixed; inset: 0; display: none; flex-direction: column; align-items: center; justify-content: center;
+         gap: 18px; padding: 16px; background: #1b1b1b; }
+  #pad.show { display: flex; }
+  #pad h1 { margin: 0; font-size: clamp(22px, 6vmin, 40px); font-weight: 700; text-align: center; }
+  #entry { font-size: clamp(36px, 11vmin, 72px); font-weight: 800; letter-spacing: 0.08em; min-height: 1.2em;
+           border-bottom: 3px solid #555; min-width: 6ch; text-align: center; font-variant-numeric: tabular-nums; }
+  #keys { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; width: min(360px, 100%); }
+  #keys button { font: inherit; font-size: clamp(26px, 8vmin, 40px); font-weight: 700; padding: 14px 0; border-radius: 14px;
+                 border: 0; background: #333; color: #fff; touch-action: manipulation; }
+  #keys button:active { background: #555; }
+  #keys button.go { background: var(--green); }
+  #keys button.go:disabled { background: #2a2a2a; color: #666; }
+  #padError { color: #FFC20A; min-height: 1.3em; font-size: 16px; }
+</style>
+</head>
+<body class="unknown">
+<div id="tally" role="status" aria-live="assertive">
+  <div id="word">NO SIGNAL</div>
+  <div id="line">This device lost its connection. Reconnecting…</div>
+</div>
+<div id="pin" aria-label="Panelist number"></div>
+<button id="change" type="button">Change number</button>
+<div id="banner" role="alert">Keep this screen on: auto-lock is still on</div>
+
+<div id="pad" aria-label="Enter your panelist number">
+  <h1>Enter your panelist number</h1>
+  <div id="entry" aria-live="polite"></div>
+  <div id="padError"></div>
+  <div id="keys">
+    <button type="button" data-k="1">1</button><button type="button" data-k="2">2</button><button type="button" data-k="3">3</button>
+    <button type="button" data-k="4">4</button><button type="button" data-k="5">5</button><button type="button" data-k="6">6</button>
+    <button type="button" data-k="7">7</button><button type="button" data-k="8">8</button><button type="button" data-k="9">9</button>
+    <button type="button" data-k="del" aria-label="Delete">⌫</button><button type="button" data-k="0">0</button>
+    <button type="button" data-k="go" class="go" aria-label="Go" disabled>Go</button>
+  </div>
+</div>
+
+<script type="module">
+import { createPageState, onMessage, onTick, onResume, render, reconnectDelayMs } from "/pageLogic.mjs";
+
+const SHOW_RE = /^[A-Za-z0-9_-]{1,64}$/;
+const PIN_RE = /^\d{1,8}$/;
+const POLL_MS = 1000;
+const SOCKET_RETRY_WHILE_POLLING_MS = 30000;
+const PING_MS = 2000;
+const TICK_MS = 250;
+
+const parts = location.pathname.split("/").filter(Boolean);
+const show = parts[0] || "";
+const pinText = parts[1] || "";
+const storageKey = "corevideo-tally-pin:" + show;
+
+function remember(pin) { try { localStorage.setItem(storageKey, pin); } catch { /* private mode */ } }
+function recall() { try { return localStorage.getItem(storageKey); } catch { return null; } }
+function forget() { try { localStorage.removeItem(storageKey); } catch { /* private mode */ } }
+
+const $ = (id) => document.getElementById(id);
+
+if (!SHOW_RE.test(show)) {
+  location.replace("/");
+} else if (!pinText) {
+  const saved = recall();
+  if (saved && PIN_RE.test(saved)) location.replace("/" + show + "/" + saved);
+  else showPad();
+} else {
+  remember(pinText);
+  startTally(Number(pinText));
+}
+
+function showPad() {
+  document.body.className = "unknown";
+  $("tally").style.display = "none";
+  $("change").style.display = "none";
+  $("pad").classList.add("show");
+  let entry = "";
+  const draw = () => { $("entry").textContent = entry; document.querySelector('[data-k="go"]').disabled = entry.length === 0; };
+  const go = () => { if (PIN_RE.test(entry)) { remember(entry); location.replace("/" + show + "/" + entry); } };
+  const press = (k) => {
+    $("padError").textContent = "";
+    if (k === "del") entry = entry.slice(0, -1);
+    else if (k === "go") go();
+    else if (/^\d$/.test(k)) { if (entry.length < 8) entry += k; else $("padError").textContent = "Up to 8 digits"; }
+    draw();
+  };
+  $("keys").addEventListener("click", (e) => { const b = e.target.closest("button"); if (b) press(b.dataset.k); });
+  document.addEventListener("keydown", (e) => {
+    if (/^\d$/.test(e.key)) press(e.key);
+    else if (e.key === "Backspace") press("del");
+    else if (e.key === "Enter") press("go");
+  });
+  draw();
+}
+
+function startTally(pin) {
+  $("pin").textContent = String(pin);
+  $("change").addEventListener("click", (e) => { e.stopPropagation(); forget(); location.replace("/" + show + "/"); });
+
+  let s = createPageState(pin);
+  let painted = "";
+  let lastState = null;
+  const paint = () => {
+    const r = render(s);
+    const key = r.colourClass + "|" + r.word + "|" + r.line;
+    if (r.state === "program" && lastState !== "program" && navigator.vibrate) { try { navigator.vibrate(200); } catch { /* ignore */ } }
+    lastState = r.state;
+    if (key === painted) return;
+    painted = key;
+    document.body.className = r.colourClass;
+    $("word").textContent = r.word;
+    $("line").textContent = r.line;
+  };
+  const feed = (msg) => { s = onMessage(s, msg, Date.now()); paint(); };
+
+  // ---- socket with backoff, polling after two failures ----
+  const wsUrl = (location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/" + show + "/api/watch?pin=" + pin;
+  const stateUrl = "/" + show + "/api/state?pin=" + pin;
+  let ws = null;
+  let failures = 0;
+  let attempt = 0;
+  let pingTimer = 0;
+  let pollTimer = 0;
+  let retryTimer = 0;
+
+  function connect() {
+    clearTimeout(retryTimer);
+    let sock;
+    try { sock = new WebSocket(wsUrl); } catch { return onSocketDown(); }
+    ws = sock;
+    let gotMessage = false;
+    sock.onopen = () => {
+      clearInterval(pingTimer);
+      pingTimer = setInterval(() => { try { sock.send("ping"); } catch { /* closing */ } }, PING_MS);
+    };
+    sock.onmessage = (e) => {
+      if (!gotMessage) { gotMessage = true; failures = 0; attempt = 0; stopPolling(); }
+      feed(e.data);
+    };
+    sock.onclose = () => { if (ws === sock) { ws = null; clearInterval(pingTimer); onSocketDown(); } };
+    sock.onerror = () => { try { sock.close(); } catch { /* ignore */ } };
+  }
+
+  function onSocketDown() {
+    failures += 1;
+    if (failures >= 2) startPolling();
+    const delay = pollTimer ? SOCKET_RETRY_WHILE_POLLING_MS : reconnectDelayMs(attempt);
+    attempt += 1;
+    clearTimeout(retryTimer);
+    retryTimer = setTimeout(connect, delay);
+  }
+
+  async function pollOnce() {
+    try {
+      const res = await fetch(stateUrl, { cache: "no-store" });
+      if (res.ok) feed(await res.json());
+    } catch { /* the watchdog shows NO SIGNAL */ }
+  }
+  function startPolling() { if (!pollTimer) { pollOnce(); pollTimer = setInterval(pollOnce, POLL_MS); } }
+  function stopPolling() { clearInterval(pollTimer); pollTimer = 0; }
+
+  // ---- watchdog clock ----
+  setInterval(() => { s = onTick(s, Date.now()); paint(); }, TICK_MS);
+
+  // ---- resume: never trust the colour we had before sleeping ----
+  const resume = () => {
+    s = onResume(s);
+    paint();
+    if (ws && ws.readyState === WebSocket.OPEN) { try { ws.send("state"); } catch { /* closing */ } }
+    else if (pollTimer) pollOnce();
+    else { attempt = 0; connect(); }
+    requestWakeLock();
+  };
+  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") resume(); });
+  window.addEventListener("pageshow", (e) => { if (e.persisted) resume(); });
+
+  // ---- screen wake lock ----
+  let lock = null;
+  async function requestWakeLock() {
+    if (document.visibilityState !== "visible") return;
+    if (lock && !lock.released) return;
+    try {
+      if (!("wakeLock" in navigator)) throw new Error("unsupported");
+      lock = await navigator.wakeLock.request("screen");
+      $("banner").classList.remove("show");
+      lock.addEventListener("release", () => { if (document.visibilityState === "visible") requestWakeLock(); });
+    } catch {
+      $("banner").classList.add("show");
+    }
+  }
+
+  // ---- full screen on tap (and a retry of the wake lock, which some browsers only allow after a gesture) ----
+  document.addEventListener("click", () => {
+    const el = document.documentElement;
+    const req = el.requestFullscreen || el.webkitRequestFullscreen;
+    if (req && !(document.fullscreenElement || document.webkitFullscreenElement)) {
+      try { const p = req.call(el); if (p && p.catch) p.catch(() => {}); } catch { /* unsupported */ }
+    }
+    requestWakeLock();
+  });
+
+  paint();
+  connect();
+  requestWakeLock();
+}
+</script>
+</body>
+</html>

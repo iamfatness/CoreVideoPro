@@ -383,6 +383,10 @@ public static class ControlActionRegistry
             new("multiview.showClock.set", "Multiview clock", "Toggle the multiview clock.",
                 new[] { new ControlParam("on", b, true) }),
 
+            // ---- Panelist tally (#1426) -------------------------------------------------
+            new("tally.enabled.set", "Panelist tally page", "Turn the panelist tally page (tally.iamfatness.us) on or off. Uses the show name and tally key saved in Settings > Tally. Off sends one \"off\" so the page reads TALLY OFF. The state is in GET /state tally {enabled, status, sentStatus, viewers, lastSentAgeMs, program, preview, known}: status is the link, sentStatus the last status handed to the publisher.",
+                new[] { new ControlParam("on", b, true) }),
+
             // ---- Operator UI ------------------------------------------------------------
             new("ui.edit.open", "Open editor", "Jump the operator UI to the editor for one object: edit://source/<id> | scene/<id> | graphic-row/<id> | design/<id> | audio/<channel>. Selects and reveals it; never changes Program. Unknown ids are refused.",
                 new[] { new ControlParam("target", s, true, "edit://<kind>/<id>") }),

@@ -194,6 +194,11 @@ To drive the full WinUI app headlessly:
    → Button Name `"Join Zoom"`.
 Caveat: fake participants populate the roster but only become live GPU tiles when
 assigned to Show Inputs — so per-tile crash repros need that assignment.
+Join over the control API instead (no UI): launch with `COREVIDEO_ZOOM_ENGINE_PATH` = the fake exe AND
+`COREVIDEO_SYNTHETIC_ZOOM_JOIN=1`, then `zoom.join` skips the Zoom sign-in (`SyntheticZoomJoin`; without both, Join
+refuses with "Sign in with Zoom before joining a meeting.", which also blocks the UIA flow above; the core also requires the
+engine's `auth_ok` to say `"synthetic":true`, which only the fake engine sends). Fake names are fixed
+(mv1, mv2, Producer, ...): give them panelist PINs with links, see `docs/reference/panelist-tally.md` "Local end-to-end QA".
 
 ## Reference topics — read the one you need, not all of them
 
@@ -234,6 +239,7 @@ phrase they quote.
 | [`docs/reference/source-fit-modes.md`](docs/reference/source-fit-modes.md) | a layer's content fitting: Fill / Fit / **Fit + blur** (`fit-blur`, #1383) / Stretch, the media default (a clip or image whose aspect differs from its box starts as Fit + blur; `SourceFitDefaults`, `FitModeExplicit`), the Studio Preview monitor's Fit ▸ menu, the three-stage draw on D3D11 / Metal / CPU preview |
 | [`docs/reference/backdrop-blur.md`](docs/reference/backdrop-blur.md) | glass plates (P9 true backdrop blur): `backdrop: {blur, tint}` on a template rect, the compositor pass on D3D11 and Metal, the shared kernel and CPU reference that judge parity, scratch reservation, the measured GPU cost and what is unverified |
 | [`docs/reference/ndi-graphics-key.md`](docs/reference/ndi-graphics-key.md) | the NDI graphics key (fill+key): graphics-only composite, straight alpha, `ndi-graphics` sender, `transport.ndi.graphicsKey.set`; NDI output is its own on/off (`transport.ndi.set`/`toggle`), independent of Streaming; see [`stream-destination-control.md`](docs/reference/stream-destination-control.md) |
+| [`docs/reference/panelist-tally.md`](docs/reference/panelist-tally.md) | the **panelist tally page** (#1426, `tally.iamfatness.us/<show>/`): core `program-tally-fact` → `ProgramTallyInput` (epoch = `graphics.coreEpoch`) → `PanelistPinDirectory` (live links + PIN in Zoom name) → `PanelistTallyService` → `TallyPublisher`; Settings > Tally (toggle, show name, DPAPI tally key, link, status, matched panelists), the Studio warning after 10 s not sending, `tally.enabled.set` and the `tally` state node; Worker in `services/tally/` |
 | [`docs/reference/performance-profiling.md`](docs/reference/performance-profiling.md) | measuring lag/stutter/crash: PresentMon, perf.log, dumps |
 | [`docs/reference/redesign-video-delivery-audit.md`](docs/reference/redesign-video-delivery-audit.md) | UI-independent video, blocked-UI probes and combined workload qualification |
 | [`docs/reference/persistent-media-source.md`](docs/reference/persistent-media-source.md) | media/clip/still sources, cue/live/pause transport |

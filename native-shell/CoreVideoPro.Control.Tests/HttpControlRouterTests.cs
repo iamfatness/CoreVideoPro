@@ -50,6 +50,22 @@ public sealed class HttpControlRouterTests
     }
 
     [Fact]
+    public async Task TallyNodeCarriesLinkStatusAndTheStatusLastSentToThePage()
+    {
+        var surface = new FakeControlSurface { State = ControlState.Empty with
+        {
+            Tally = new ControlTallyState(true, "sending", "no-meeting", 3, 120, [1685], [2201], [1685, 2201])
+        }};
+        var response = await new HttpControlRouter(surface).HandleAsync("GET", "/state", null);
+        using var doc = JsonDocument.Parse(response.Body);
+        var tally = doc.RootElement.GetProperty("tally");
+        Assert.Equal("sending", tally.GetProperty("status").GetString());
+        Assert.Equal("no-meeting", tally.GetProperty("sentStatus").GetString());
+        Assert.Equal(1685, tally.GetProperty("program")[0].GetInt32());
+        Assert.Equal("off", ControlTallyState.Off.SentStatus);
+    }
+
+    [Fact]
     public async Task Get_Manifest_ReturnsTheActionContract()
     {
         var router = new HttpControlRouter(new FakeControlSurface());

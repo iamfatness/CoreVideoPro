@@ -750,3 +750,27 @@ TEST(MacEngineEndOtherMeeting, TheMacEngineAnswersThePromptFromTheJoinLine) {
   EXPECT_NE(source.find("hideEndOtherMeetingAlert = YES"), std::string::npos);
   EXPECT_NE(source.find("enableAutoEndOtherMeeting = NO"), std::string::npos);
 }
+
+// #1426 Task 8 fix round 2: a synthetic join (sdkJwt "synthetic", no Zoom sign-in) proceeds only when the engine
+// identifies itself as the synthetic engine in its auth_ok. The real engine never sends the field, so a real engine
+// renamed to the fake's file name is refused before any join is sent.
+TEST(ZoomEngineRuntimeState, SyntheticJoinRefusesAnEngineThatDoesNotIdentifyAsSynthetic) {
+  corevideo::modules::ZoomEngineRuntimeState state;
+  state.requireSyntheticEngine(true);
+  state.apply(eventFrom(R"({"cmd":"auth_ok"})"), 0);
+  EXPECT_FALSE(state.sdkAuthenticated()) << "the real engine's auth_ok passed the synthetic gate";
+  EXPECT_EQ(state.snapshot().meetingState, "error");
+}
+
+TEST(ZoomEngineRuntimeState, SyntheticJoinAcceptsTheSyntheticEngine) {
+  corevideo::modules::ZoomEngineRuntimeState state;
+  state.requireSyntheticEngine(true);
+  state.apply(eventFrom(R"({"cmd":"auth_ok","synthetic":true})"), 0);
+  EXPECT_TRUE(state.sdkAuthenticated());
+}
+
+TEST(ZoomEngineRuntimeState, AnOrdinaryJoinIgnoresTheSyntheticField) {
+  corevideo::modules::ZoomEngineRuntimeState state;
+  state.apply(eventFrom(R"({"cmd":"auth_ok"})"), 0);
+  EXPECT_TRUE(state.sdkAuthenticated());
+}

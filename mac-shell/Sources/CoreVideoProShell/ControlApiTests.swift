@@ -143,7 +143,7 @@ extension ShellTests {
             expectEqual(json(response.body)["error"] as? String, expected, "\(id) says why, in the operator's words")
             checked += 1
         }
-        expectEqual(checked, 97, "149 Windows actions minus 52 supported Mac actions")
+        expectEqual(checked, 98, "150 Windows actions minus 52 supported Mac actions")
         expectEqual(surface.invocations.count, 0, "an unavailable action never reaches the surface")
         let bogus = route(router, "POST", "/invoke", #"{"action":"bogus.id"}"#)
         expectEqual(bogus.status, 400, "an id in neither file keeps Windows' 400")
@@ -316,9 +316,9 @@ extension ShellTests {
         expectEqual(ControlCatalog.coerce(Float(2.5), to: .int) as? Int, 2, "int from Float rounds to even")
         expectEqual(ControlCatalog.coerce(Float(0), to: .bool) as? Bool, false, "bool from Float 0 is false")
         // 36 mac http (RC1 31 + T8 int cases 5) + 6 snapshot + 21 names + 11 texts + 1 document
-        // + 7 osc encode + 12 osc decode + 7 addresses + 7 mac routes + 1 feedback = 109
+        // + 7 osc encode + 12 osc decode + 7 addresses + 7 mac routes + 1 feedback + 1 tally (#1426) = 110
         // (each slice that appends cases updates this).
-        expectEqual(ran, 109, "every fixture case ran")
+        expectEqual(ran, 110, "every fixture case ran")
     }
 
     // ── contract: /invoke statuses and errors (Windows router output) ────────

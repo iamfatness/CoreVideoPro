@@ -1026,7 +1026,88 @@ std::vector<rpc::Json> MediaCore::drainZoomVideoFrameEvents() {
   // pump thread drain Zoom frames WITHOUT contending on the core lock â€” the
   // media-core-sync command holds that lock 50-100ms and was starving the drain,
   // causing the Zoom feed to buffer (~360ms) and drop unevenly.
-  return zoomEngineRuntime_->drainFrameEvents();
+  auto events = zoomEngineRuntime_->drainFrameEvents();
+  // Panelist tally (#1426): the same lane as zoom-roster-fact. The atomic keeps
+  // the ~8 ms pump off the leaf mutex while nothing moved.
+  if (tallyFactPending_.exchange(false, std::memory_order_acq_rel)) {
+    std::lock_guard<std::mutex> lock(tallyFactMutex_);
+    if (pendingTallyFact_) {
+      events.push_back(std::move(*pendingTallyFact_));
+      pendingTallyFact_.reset();
+    }
+  }
+  return events;
+}
+
+void MediaCore::armPendingTakeTally(const std::string& incomingSceneId) {
+  // Command thread, under coreMutex, at the Take's scene load (before sceneId_ moves). Every Take takes
+  // what Preview showed: the incoming scene's sources are what Preview last RENDERED for it. When the
+  // Preview already re-rendered another scene (a separate sync), the one before it is used.
+  std::vector<std::string> sources;
+  if (renderedPreviewSources_.sceneId() == incomingSceneId) sources = renderedPreviewSources_.distinctSourceIds();
+  else if (tallyCurrentPreviewSceneId_ == incomingSceneId) sources = tallyCurrentPreviewSources_;
+  else if (tallyPriorPreviewSceneId_ == incomingSceneId) sources = tallyPriorPreviewSources_;
+  pendingTakeTally_.arm(incomingSceneId, std::move(sources));
+  tallyPendingArmed_ = true;
+}
+
+void MediaCore::stageProgramTallyFactIfMoved() {
+  // Render thread, end of tick. The steady-state cost is these compares; the pending Take's work
+  // runs only between a Take press and the moment the delivered Program shows the incoming scene.
+  const auto programRevision = renderedProgramSources_.revision();
+  const auto previewRevision = renderedPreviewSources_.revision();
+  bool pendingMoved = tallyPendingArmed_;
+  tallyPendingArmed_ = false;
+  if (!pendingTakeTally_.empty()) {
+    const bool transitionRunning = takeTransition_.active || takeTransition_.waitingForColdMedia;
+    pendingMoved = pendingTakeTally_.observe(sceneId_, renderedProgramSources_.sceneId(),
+                                             renderedProgramSources_.distinctSourceIds(), transitionRunning) ||
+                   pendingMoved;
+  }
+  if (programRevision == tallyStagedProgramRevision_ && previewRevision == tallyStagedPreviewRevision_ &&
+      !pendingMoved)
+    return;
+  const bool programMoved = programRevision != tallyStagedProgramRevision_;
+  tallyStagedProgramRevision_ = programRevision;
+  auto previewIds = renderedPreviewSources_.distinctSourceIds();
+  if (previewRevision != tallyStagedPreviewRevision_) {
+    tallyStagedPreviewRevision_ = previewRevision;
+    if (renderedPreviewSources_.sceneId() != tallyCurrentPreviewSceneId_) {
+      tallyPriorPreviewSceneId_ = std::move(tallyCurrentPreviewSceneId_);
+      tallyPriorPreviewSources_ = std::move(tallyCurrentPreviewSources_);
+    }
+    tallyCurrentPreviewSceneId_ = renderedPreviewSources_.sceneId();
+    tallyCurrentPreviewSources_ = previewIds;
+  }
+  (void)tallyPreview_.update(renderedPreviewSources_.sceneId(), previewIds, pendingTakeTally_.sources());
+  rpc::Json::Array programIds;
+  for (auto& id : renderedProgramSources_.distinctSourceIds()) programIds.emplace_back(std::move(id));
+  rpc::Json::Array tallyPreviewIds;
+  for (const auto& id : tallyPreview_.sources()) tallyPreviewIds.emplace_back(id);
+  // Latency span (fix round 2): steady_clock is QueryPerformanceCounter on Windows, the shell's and the probe's
+  // clock. deliveredQpcMs is when the Program buffer delivered the frame this attribution follows (only when
+  // Program moved and the buffer stamped it); stagedQpcMs is now, the end of the tick that noticed it.
+  rpc::Json::Object programBus{{"revision", static_cast<double>(programRevision)},
+                               {"sceneId", renderedProgramSources_.sceneId()},
+                               {"sources", std::move(programIds)}};
+  if (programMoved && lastProgramFrame_.deliveredAt100ns > 0)
+    programBus.emplace("deliveredQpcMs", static_cast<double>(lastProgramFrame_.deliveredAt100ns) / 10'000.0);
+  const double stagedQpcMs =
+      std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
+  rpc::Json fact = rpc::Json::Object{
+      {"type", "program-tally-fact"},
+      {"coreEpoch", graphicsInstances_.epoch()},
+      {"stagedQpcMs", stagedQpcMs},
+      {"program", std::move(programBus)},
+      // Rendered Preview plus the pending Take's incoming sources, on its own revision.
+      {"preview", rpc::Json::Object{{"revision", static_cast<double>(tallyPreview_.revision())},
+                                    {"sceneId", tallyPreview_.sceneId()},
+                                    {"sources", std::move(tallyPreviewIds)}}}};
+  {
+    std::lock_guard<std::mutex> lock(tallyFactMutex_);
+    pendingTallyFact_ = std::move(fact);  // latest wins: both buses are whole lists
+  }
+  tallyFactPending_.store(true, std::memory_order_release);
 }
 
 std::vector<rpc::Json> MediaCore::drainProgramFramePreviewEvents() {
@@ -2331,6 +2412,7 @@ void MediaCore::loadSceneGraph(const rpc::Json& command) {
     const auto& currentOnAirId = takeTransition_.outgoingWasHeld ? takeTransition_.outgoingSceneId : sceneId_;
     if (!incomingSceneId.empty() && incomingSceneId != "unloaded" && incomingSceneId != currentOnAirId) {
       armTakeRecord(incomingSceneId);
+      armPendingTakeTally(incomingSceneId);
     }
   }
   takeTransition_.outgoingWasHeld = false;
@@ -7037,6 +7119,9 @@ void MediaCore::renderSyntheticTick(bool videoOnly, int64_t mediaPresentationTim
     const auto results = runAudioOutputWork(work);
     publishAudioOutputResults(results);
   }
+  // Both rendered-source instances are final for this tick (Program from the
+  // delivered frame, Preview from the plan built for it, isolated or not).
+  stageProgramTallyFactIfMoved();
   markTickPhase(TickPhase::Emit);
 }
 

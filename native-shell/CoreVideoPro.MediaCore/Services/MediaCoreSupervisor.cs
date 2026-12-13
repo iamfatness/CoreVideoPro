@@ -103,6 +103,8 @@ public sealed partial class MediaCoreSupervisor : IAsyncDisposable
     /// <see cref="ZoomRecovered"/> when Zoom was rejoined.</summary>
     public event Action<MediaCoreRecoveryOutcome>? RecoveryCompleted;
     public event Action<RawCaptureSnapshot>? ZoomRosterFactReceived;
+    /// <summary>The core's program-tally-fact (#1426); feed it to <see cref="ProgramTallyInput"/>.</summary>
+    public event Action<ProgramTallyFact>? ProgramTallyFactReceived;
     public event Action<ZoomVideoFrame>? ZoomVideoFrameReceived;
     public event Action<ZoomSourceFormatFact>? ZoomSourceFormatReceived;
     /// <summary>Comms (Zoom talkback): the core's latest-wins comms report (State null = dropped).</summary>
@@ -1360,6 +1362,13 @@ public sealed partial class MediaCoreSupervisor : IAsyncDisposable
         }
 
         if (_options.PublishHostResources) CacheHostedResource(line);
+
+        var tallyFact = CoreProtocolParser.TryParseProgramTallyFact(line);
+        if (tallyFact is not null)
+        {
+            try { ProgramTallyFactReceived?.Invoke(tallyFact); } catch { }
+            return;
+        }
 
         var rosterFact = CoreProtocolParser.TryParseZoomRosterFact(line);
         if (rosterFact is not null)

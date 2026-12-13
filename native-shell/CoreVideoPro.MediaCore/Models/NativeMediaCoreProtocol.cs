@@ -167,6 +167,8 @@ public sealed record NativeMediaCoreProgramFrame
     public double TimestampMs { get; init; }
     public required string RenderPlanId { get; init; }
     public string? SceneId { get; init; }
+    // Moves only when VideoSources' bindings move (#1426); compare per core epoch.
+    public long Revision { get; init; }
     public IReadOnlyList<NativeMediaCoreRenderedVideoSource>? VideoSources { get; init; }
     public int Width { get; init; }
     public int Height { get; init; }
@@ -175,6 +177,23 @@ public sealed record NativeMediaCoreProgramFrame
     public NativeMediaCoreColorGrade ColorGrade { get; init; } = new();
     public required string Health { get; init; }
     public string? Warning { get; init; }
+}
+
+// What the core put on the Preview plan it last built (snapshot previewFrame, #1426).
+public sealed record NativeMediaCorePreviewFrame
+{
+    public string? SceneId { get; init; }
+    public long Revision { get; init; }
+    public IReadOnlyList<NativeMediaCoreRenderedVideoSource>? VideoSources { get; init; }
+}
+
+// The panelist tally's Preview bus (snapshot tallyPreview, #1426 fix round 1): the rendered Preview plus a pending
+// Take's incoming sources until the delivered Program shows them. Same bus and revision as program-tally-fact.preview.
+public sealed record NativeMediaCoreTallyPreview
+{
+    public string? SceneId { get; init; }
+    public long Revision { get; init; }
+    public IReadOnlyList<string>? Sources { get; init; }
 }
 
 public sealed record NativeMediaCoreProgramFrameTransport
@@ -993,6 +1012,8 @@ public sealed record NativeMediaCoreStateSnapshot
         Status = "idle"
     };
     public NativeMediaCoreProgramFrame? ProgramFrame { get; init; }
+    public NativeMediaCorePreviewFrame? PreviewFrame { get; init; }
+    public NativeMediaCoreTallyPreview? TallyPreview { get; init; }
     public NativeMediaCoreProgramFramePreview? ProgramFramePreview { get; init; }
     public int ProgramFrameCount { get; init; }
     public NativeMediaCoreProgramFrameTransport ProgramTransport { get; init; } = new() { Status = "idle" };

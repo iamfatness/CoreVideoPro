@@ -213,7 +213,11 @@ So:
 - A **screen share** is red for the sharer (my call: their content is on air).
 - **Fade to black** does not clear red (my call: "when in doubt, red". FTB lifts instantly.)
 - During a **cold-cut hold**, Program is still the outgoing scene, so the incoming people stay yellow until the cut is
-  released. That follows from source B automatically.
+  released. This does NOT follow from source B alone: the Preview bus swaps to the old Program scene at the Take press,
+  while Program (the delivered frame) still shows the outgoing scene for the whole hold and for the Program buffer's 2-3
+  frames on every Take, so the incoming people were in neither list and read green (measured 2026-12-13, Task 8). The
+  core keeps the pending Take's incoming sources on the preview list until Program shows them; see §9, controller
+  ruling 2026-12-13.
 
 ### 5.5 Core change: revisions and the push fact
 
@@ -384,3 +388,10 @@ The owner approved this design and its plan on 2026-12-12 through the phase revi
 3. People without a PIN get tally **only through the panelist links the operator makes on the hands wall**.
 
 Deploying to Cloudflare (plan Task 9) still waits for the owner's explicit yes at the time it runs.
+
+**Controller ruling 2026-12-13 (Task 8, the green flash):** pending Program Take sources report preview until Program
+renders them; no timer. From the Take press until the delivered Program frame shows the incoming scene (cuts, fades,
+Tiles walls, the Program buffer delay and a whole cold hold) the incoming scene's sources are on the preview list; a
+source on both lists reads program. On air happens only when Program actually shows the source, as typical broadcast
+tally does. A blind time hold is not allowed, because it would hide a real cut-away. Implemented in the core
+(`PendingTakeTally`, `docs/reference/panelist-tally.md` "On air only when Program shows it").

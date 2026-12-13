@@ -71,7 +71,10 @@ public sealed class ProductionOutputPreferences
     // moves once to the new maximum; any other saved count is kept.
     // v19 (graphics operate P1): the Studio graphics rail is expanded by default and
     // remembers its open/closed state and width. Absent = expanded at 380 (older files).
-    public const int CurrentVersion = 19;
+    // v20 (#1426 panelist tally): TallyEnabled (off), TallyShowName ("") and TallyKey (a DPAPI
+    // secret field like the stream keys). Older files migrate with tally off and no key; nothing
+    // else changes. Downgrade drops the three fields (tally simply stays off).
+    public const int CurrentVersion = 20;
 
     private int _programBufferFrames = ProgramBufferPreference.DefaultFrames;
     public int ProgramBufferFrames
@@ -193,6 +196,12 @@ public sealed class ProductionOutputPreferences
     // #1425 "Use Mukana names on screen": registered Mukana names and locations sit under the typed Sources text above.
     // Additive, no version bump; absent = on. Only this switch is stored; Mukana values never are.
     public bool MukanaNamesEnabled { get; set; } = true;
+
+    // v20 (#1426): the panelist tally page. Off by default; the show name is the first path
+    // segment of tally.iamfatness.us/<show>/; the key is stored DPAPI-encrypted (SecretFieldNames).
+    public bool TallyEnabled { get; set; }
+    public string TallyShowName { get; set; } = "";
+    public string? TallyKey { get; set; }
 
     // #535 slice 4a: operator's per-source "on dropout" choice ("hold" |
     // "black"), keyed by the same canonical source id as SourceDisplayNames.
@@ -407,7 +416,8 @@ public static class ProductionOutputPreferencesSerializer
     [
         nameof(ProductionOutputPreferences.StreamRtmpStreamKey),
         nameof(ProductionOutputPreferences.StreamSrtPassphrase),
-        nameof(ProductionOutputPreferences.StreamSrtStreamId)
+        nameof(ProductionOutputPreferences.StreamSrtStreamId),
+        nameof(ProductionOutputPreferences.TallyKey)
     ];
 
     public static ProductionOutputPreferences? Deserialize(string? json) =>
@@ -589,6 +599,8 @@ public sealed class FileProductionOutputPreferencesStore : IProductionOutputPref
                 preferences.StreamSrtPassphrase, ref hadPlaintextSecret);
             preferences.StreamSrtStreamId = UnprotectField(nameof(preferences.StreamSrtStreamId),
                 preferences.StreamSrtStreamId, ref hadPlaintextSecret);
+            preferences.TallyKey = UnprotectField(nameof(preferences.TallyKey),
+                preferences.TallyKey, ref hadPlaintextSecret);
         }
 
         if (result.Status == ProductionPreferencesLoadStatus.Recovered)
