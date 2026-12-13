@@ -59,6 +59,7 @@ public static class MukanaApi
         """{"type":"subscribe","event":"question-cleared","enabled":true}""",
         """{"type":"subscribe","event":"hands-state-all","enabled":true}""",
         PanelistRequest,
+        RegistryRequest,
         $$"""{"type":"request","id":"{{ActiveQuestionId}}","endpoint":"active-question"}"""];
 
     private static bool IsLegacyHost(Uri uri) => uri.IdnHost is "mukana.pxclabs.com" or "hoka.pxclabs.com";
@@ -146,7 +147,8 @@ public static class MukanaApi
                     }
                     if (endpoint == "all-hands")
                     {
-                        if (Text(root, "error") is { Length: > 0 } registryError) return new(MukanaApiMessageKind.Error, Error: registryError);
+                        // A failed registry read is not a feed failure: ignore it so it neither clears the registry nor changes the status.
+                        if (Text(root, "error") is { Length: > 0 }) return MukanaApiMessage.Ignored;
                         return root.TryGetProperty("data", out var registryData) && PanelistRows(registryData, registry: true) is { } registryRows
                             ? new(MukanaApiMessageKind.Registry, Registry: registryRows) : MukanaApiMessage.Ignored;
                     }
