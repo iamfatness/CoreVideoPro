@@ -449,7 +449,29 @@ public sealed class TallyPublisher : ITallyPublisher
             Poison(s, $"HTTP {code}: {Truncate(r.Text)}");
             return Outcome.Drop;
         }
+        if (code == 500 && IsNotConfigured(r.Text))
+        {
+            // The Worker has no PUBLISH_KEYS secret: retrying in 1-8 s bursts would only say "can't reach". Say what is wrong and
+            // try again on the next heartbeat (the owner may be setting the secret now); not poisoned, so recovery is automatic.
+            SetStatus(new TallyPublisherStatus(TallyPublisherKind.Misconfigured, Detail: NotConfiguredDetail));
+            return Outcome.Drop;
+        }
         return Outcome.Retry; // 429, 5xx and anything unexpected
+    }
+
+    /// <summary>Detail carried by the Misconfigured status when the tally server has no publish keys.</summary>
+    public const string NotConfiguredDetail = "tally server not set up";
+
+    private static bool IsNotConfigured(string text)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(text);
+            return doc.RootElement.ValueKind == JsonValueKind.Object
+                && doc.RootElement.TryGetProperty("error", out var e) && e.ValueKind == JsonValueKind.String
+                && e.GetString() == "not configured";
+        }
+        catch (JsonException) { return false; }
     }
 
     private static string Truncate(string t) => t.Length <= 200 ? t : t[..200];

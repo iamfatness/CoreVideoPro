@@ -35,7 +35,7 @@ Tests run in the root vitest: `npx vitest run services/tally`.
 | `GET /` | Short help page |
 | `GET /<show>`, `GET /<show>/<pin>` | The page |
 | `POST /<show>/api/publish` | App publish (below). `Authorization: Bearer <key>`, body at most 16 KB |
-| `GET /<show>/api/watch?pin=` | WebSocket. Each message is `{"state":…,"ageMs":…}` for that PIN only. Send `ping` for `pong` (answered by the runtime) and `state` to ask again |
+| `GET /<show>/api/watch?pin=` | WebSocket, at most 200 per show (the 201st upgrade gets `429 {"error":"too many viewers for this show"}`, and the page falls back to polling `/api/state`). Each message is `{"state":…,"ageMs":…}` for that PIN only. Send `ping` for `pong` (answered by the runtime) and `state` to ask again |
 | `GET /<show>/api/state?pin=` | `{"state":…,"ageMs":…}` for that PIN only (polling fallback) |
 
 Anything else is 404. `/api/state` and `/api/watch` are rate limited to 600 per 60 s per client IP (429).

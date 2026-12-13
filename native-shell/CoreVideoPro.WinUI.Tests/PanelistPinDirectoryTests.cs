@@ -46,11 +46,21 @@ public sealed class PanelistPinDirectoryTests
     }
 
     [Fact]
-    public void LinkedPinBelongsOnlyToLinkedInput()
+    public void LinkAddsToNameMatchesBothCount()
     {
         var d = PanelistPinDirectory.Build([new PinPerson("zoom:1", "Dana 1685")], [], [1685],
             new Dictionary<int, string> { [1685] = "zoom:9" });
-        Assert.Equal(new[] { "zoom:9" }, d.SourcesByPin[1685]);
+        Assert.Equal(new[] { "zoom:1", "zoom:9" }, d.SourcesByPin[1685].OrderBy(x => x).ToArray());
+    }
+
+    [Fact]
+    public void NameMatchedSourceOnProgramReadsProgramEvenWhenLinkedOneIsNot()
+    {
+        var d = PanelistPinDirectory.Build(
+            [new PinPerson("zoom:1", "Dana 1685")], [new PinPerson("capture:phone", "Phone")], [1685],
+            new Dictionary<int, string> { [1685] = "capture:phone" });
+        var r = PanelistTallyReducer.Reduce(d, new HashSet<string> { "zoom:1" }, new HashSet<string>());
+        Assert.Equal(new[] { 1685 }, r.Program);
     }
 
     [Fact]

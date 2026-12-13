@@ -85,7 +85,7 @@ measurement rather than from the product.
   only when their bindings change; when either moves in a render tick the core stages one
   latest-wins `program-tally-fact` (`coreEpoch` = `graphics.coreEpoch`, each bus's revision,
   sceneId and distinct `sourceId`s) on the `zoom-roster-fact` stdout lane, and the
-  snapshot's `programFrame` / `previewFrame` are the backstop. A cold-cut hold keeps the
+  snapshot's `programFrame` (Program) and `tallyPreview` (Preview, same revision counter as the fact) are the backstop; `previewFrame` is only the fallback for older cores. A cold-cut hold keeps the
   outgoing scene on Program; the fact's preview list carries the pending Take's incoming sources (`PendingTakeTally`)
   until the delivered Program shows them, so the incoming people stay yellow until the cut is released.
   See [`panelist-tally.md`](panelist-tally.md).

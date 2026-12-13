@@ -14,6 +14,7 @@ import { acceptPublish, stateForPin, validatePublish } from "./lib/tallyState.mj
 
 const MAX_PUBLISH_BYTES = 16 * 1024;
 const STALE_AFTER_MS = 5000;
+const MAX_SOCKETS_PER_SHOW = 200; // page sockets per show; over it the upgrade is refused with 429 (the page falls back to polling)
 
 const SHOW_RE = /^[A-Za-z0-9_-]{1,64}$/;
 const PIN_RE = /^\d{1,8}$/;
@@ -306,6 +307,9 @@ export class TallyShow {
   watch(request, pin) {
     if ((request.headers.get("upgrade") ?? "").toLowerCase() !== "websocket") {
       return json({ error: "expected a WebSocket upgrade" }, 426);
+    }
+    if (this.ctx.getWebSockets().length >= MAX_SOCKETS_PER_SHOW) {
+      return json({ error: "too many viewers for this show" }, 429, { "retry-after": "30" });
     }
     const pair = new WebSocketPair();
     const client = pair[0];

@@ -267,6 +267,36 @@ describe("tally worker", () => {
     expect(res.status).toBe(429);
   });
 
+  it("watchRefusesUpgradeOver200SocketsPerShow", async () => {
+    const env = makeEnv();
+    const { ctx, obj } = env.show("officehours");
+    for (let i = 0; i < 200; i++) ctx.getWebSockets().push(fakeSocket(1685));
+    const req = new Request(`${BASE}/officehours/api/watch?pin=1685`, { headers: { upgrade: "websocket" } });
+    const res = obj.watch(req, 1685);
+    expect(res.status).toBe(429);
+    expect(await res.json()).toEqual({ error: "too many viewers for this show" });
+    expect(ctx.getWebSockets().length).toBe(200);
+  });
+
+  it("watchAcceptsTheSocketJustUnderTheCap", () => {
+    const env = makeEnv();
+    const { ctx, obj } = env.show("officehours");
+    for (let i = 0; i < 199; i++) ctx.getWebSockets().push(fakeSocket(1685));
+    const server = fakeSocket(1685);
+    vi.stubGlobal("WebSocketPair", function () {
+      return { 0: {}, 1: server };
+    });
+    const req = new Request(`${BASE}/officehours/api/watch?pin=1685`, { headers: { upgrade: "websocket" } });
+    try {
+      obj.watch(req, 1685); // Node's Response refuses status 101; the socket was accepted before that
+    } catch {
+      /* expected outside workerd */
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    expect(ctx.getWebSockets().length).toBe(200);
+  });
+
   it("exportsOnlyHandlerAndDurableObject", async () => {
     // workerd refuses to start when a module exports anything else (found in the local smoke).
     const mod = await import("./worker.mjs");

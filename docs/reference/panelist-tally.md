@@ -17,7 +17,7 @@ deploy, secrets and health: `services/tally/README.md`. Windows only in the shel
 | 4 | `ProgramTallyInput` | Per bus, accepts a list only when `(coreEpoch, revision)` is newer. The snapshot (`programFrame` / `tallyPreview`, about 250 ms; `previewFrame` only from a core without `tallyPreview`, never mixed) is the backstop when a fact is dropped. An empty list for the same scene is held up to 500 ms (one failed frame must not flash green) |
 | 5 | `PanelistTallyService` | Reduces with the PIN directory and calls `TallyPublisher.Publish` on the same call when the lists or the status changed |
 | 6 | `TallyPublisher` | One state in flight, latest wins, 2 s heartbeat, retry 0.25/0.5/1/2/2 s. `POST https://tally.iamfatness.us/<show>/api/publish` |
-| 7 | `TallyShow` Durable Object | Sends each page socket its own PIN's state only |
+| 7 | `TallyShow` Durable Object | Sends each page socket its own PIN's state only; at most 200 sockets per show (over that, 429 and the page polls) |
 
 **Epoch rule.** `OfferSnapshot` is passed the snapshot's `graphics.coreEpoch`, which is the same string the core puts in
 the fact (`graphicsInstances_.epoch()`). Any other string would reset both buses on every offer.
@@ -27,10 +27,11 @@ the fact (`graphicsInstances_.epoch()`). Any other string would reset both buses
 `PanelistPinDirectory` (rebuilt by `StudioViewModel.RebuildPanelistTallyDirectory` on the UI thread, on the same deferred
 turn as the Mukana names resolve, so roster, Mukana and panelist-link changes all reach it):
 
-- A panelist link on the hands wall (`MukanaPanelistLinks`) maps its PIN to that input only. Only links to **live**
+- A panelist link on the hands wall (`MukanaPanelistLinks`) adds its input to that PIN. Only links to **live**
   inputs are passed in, so a link to someone who left reads NOT FOUND, never green. Local inputs get tally only this way.
-- Otherwise every Zoom participant whose name holds the PIN as a whole 3-8 digit number (`MukanaNames.PinTokens`, the one
-  PIN tokenizer in the app).
+- Every Zoom participant whose name holds the PIN as a whole 3-8 digit number (`MukanaNames.PinTokens`, the one
+  PIN tokenizer in the app) also counts, whether or not the PIN has a link. A link never replaces name matches: Dana on a
+  laptop named "Dana 1685" and a phone linked to 1685 are both Dana.
 - Several sources for one PIN all count: on air if any one is.
 - A Mukana panelist PIN with nobody in the meeting is not `known` (the page says NOT FOUND) and Settings shows
   "Not in meeting".

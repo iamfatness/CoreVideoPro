@@ -5,8 +5,8 @@ public sealed record PinPerson(string SourceId, string Name);
 
 /// <summary>
 /// Maps panelist PINs to the on-air source ids that carry them (#1426). Zoom people match by a 3-8 digit PIN token in
-/// their name (<see cref="MukanaNames.PinTokens"/>); a linked PIN belongs only to its linked input; local inputs get a
-/// PIN only through a link. A PIN is "known" only when a source carries it, so a registered PIN with nobody in the
+/// their name (<see cref="MukanaNames.PinTokens"/>); a hands-wall link ADDS its input to the PIN (it never replaces name
+/// matches, so a laptop named "Dana 1685" and a phone linked to 1685 both count); local inputs get a PIN only through a link. A PIN is "known" only when a source carries it, so a registered PIN with nobody in the
 /// meeting stays out of <see cref="SourcesByPin"/> (<c>mukanaPins</c> is accepted for the caller but does not widen it).
 /// </summary>
 public sealed class PanelistPinDirectory
@@ -49,7 +49,7 @@ public sealed class PanelistPinDirectory
         foreach (var person in zoomPeople)
             foreach (var pin in MukanaNames.PinTokens(person.Name))
             {
-                if (pin > MaxPin || links.ContainsKey(pin)) continue;
+                if (pin > MaxPin) continue;
                 Add(pin, person);
             }
         return new PanelistPinDirectory(people);

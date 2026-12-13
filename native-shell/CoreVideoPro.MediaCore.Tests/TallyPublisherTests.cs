@@ -450,6 +450,19 @@ public sealed class TallyPublisherTests
         await h.WaitForAsync(2);
     }
 
+    [Fact]
+    public async Task WorkerNotConfiguredIsMisconfiguredNotUnreachable()
+    {
+        var (p, h, c) = Make();
+        using var _p = p;
+        h.Enqueue(500, "{\"error\":\"not configured\"}");
+        p.Publish("live", [1], [], [1]);
+        await h.WaitForAsync(1);
+        await WaitKindAsync(p, TallyPublisherKind.Misconfigured);
+        Assert.Equal(TallyPublisher.NotConfiguredDetail, p.Status.Detail);
+        await h.AssertNoMoreAsync(1); // not retried in a backoff burst
+    }
+
     [Theory]
     [InlineData("ftp://tally.test/")]
     [InlineData("http://tally.test/")]

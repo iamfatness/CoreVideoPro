@@ -293,7 +293,9 @@ public sealed class PanelistTallyService : IDisposable
                 : "Another CoreVideo took over this show",
             TallyPublisherKind.Misconfigured => s.Detail is { } d && d.StartsWith("show name or key", StringComparison.Ordinal)
                 ? "Fill in a show name (letters, numbers, - and _) and the tally key"
-                : "Tally could not send: " + (s.Detail ?? "check the settings"),
+                : s.Detail == TallyPublisher.NotConfiguredDetail
+                    ? $"The tally server ({host}) is not set up yet: it has no publish keys"
+                    : "Tally could not send: " + (s.Detail ?? "check the settings"),
             _ => $"Connecting to {host}…",
         };
     }

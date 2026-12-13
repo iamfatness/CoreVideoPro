@@ -223,6 +223,16 @@ public sealed class PanelistTallyServiceTests
     }
 
     [Fact]
+    public void NotConfiguredServerReadsAsNotSetUpNotUnreachable()
+    {
+        var line = PanelistTallyService.StatusLine(true,
+            new TallyPublisherStatus(TallyPublisherKind.Misconfigured, Detail: TallyPublisher.NotConfiguredDetail),
+            DateTimeOffset.UnixEpoch, "tally.iamfatness.us");
+        Assert.Equal("The tally server (tally.iamfatness.us) is not set up yet: it has no publish keys", line);
+        Assert.DoesNotContain("Can't reach", line);
+    }
+
+    [Fact]
     public async Task StudioWarningAfterTenSecondsNotSending()
     {
         var (s, _, p, clock) = Make();
