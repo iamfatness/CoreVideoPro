@@ -32,7 +32,15 @@ public sealed partial class GraphicsPlayoutService
             return _notArmed.GetValueOrDefault(rowId)
                 ?? _refreshRefused.Values.Where(r => r.RowId == rowId).Select(r => RefreshRefusedNote(r.Reason)).FirstOrDefault()
                 // Operator-only: a tied Q&A row with no question is not armed. Computed from the row, so loading a question ends it.
-                ?? (Row(rowId) is { SceneTies.Mode: GraphicsSceneTies.Only } row ? GraphicsSceneTieRules.ArmRefusal(row) : null);
+                ?? (Row(rowId) is { SceneTies.Mode: GraphicsSceneTies.Only } row && GraphicsSceneTieRules.Refusal(row, GraphicsSceneTies.Only) is null
+                    ? GraphicsSceneTieRules.ArmRefusal(row) : null);
+    }
+
+    /// <summary>Operator-only: the first tied row's no-question note, for the footer status line (never drawn on Program or Preview).</summary>
+    internal string? NoQuestionNote()
+    {
+        foreach (var row in Playlist) if (NotArmedReason(row.Id) is { } note && note == GraphicsSceneTieRules.NoQuestionLoaded) return note;
+        return null;
     }
     /// <summary>The ids of the tied rows the core refused to arm, in playlist order.</summary>
     public IReadOnlyList<string> NotArmedRowIds() { lock (_armGate) return Playlist.Select(r => r.Id).Where(_notArmed.ContainsKey).ToArray(); }

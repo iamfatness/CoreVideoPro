@@ -101,7 +101,8 @@ public sealed partial class GraphicsPlayoutService
         return NotArmedReason(rowId); // P3: a tied row the core could not arm keeps its note until it is armed
     }
     /// <summary>The newest refusal still visible on any row (the rail footer), or null.</summary>
-    public string? NewestRefusal() { lock (_refusals) { var now = _utcNow(); return _refusals.Values.Where(r => now - r.At < RefusalVisible && !TileStatusStale(r.Text)).OrderByDescending(r => r.At).Select(r => r.Text).FirstOrDefault(); } }
+    public string? NewestRefusal() => NewestRecordedRefusal() ?? NoQuestionNote();
+    private string? NewestRecordedRefusal() { lock (_refusals) { var now = _utcNow(); return _refusals.Values.Where(r => now - r.At < RefusalVisible && !TileStatusStale(r.Text)).OrderByDescending(r => r.At).Select(r => r.Text).FirstOrDefault(); } }
     /// <summary>Raised (with the row id) when a refusal is recorded or cleared by a later accept. UI re-reads <see cref="Refusal"/>;
     /// expiry raises nothing, so the UI schedules its own refresh after <see cref="RefusalVisible"/>.</summary>
     public event Action<string>? RefusalChanged;

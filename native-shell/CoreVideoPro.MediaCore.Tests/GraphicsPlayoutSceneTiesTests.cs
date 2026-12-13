@@ -419,6 +419,15 @@ public sealed partial class GraphicsPlayoutSceneTiesTests : IDisposable
         Assert.Equal(0, Creates);
     }
 
+    [Fact] public async Task TheStatusLineShowsTheNoQuestionNoteUntilTheRowIsFilled()
+    {
+        var (library, service) = await Build(QuestionRow(""));
+        await service.ArmTiedRowsAsync();
+        Assert.Equal(GraphicsSceneTieRules.NoQuestionLoaded, service.NewestRefusal());
+        Assert.True(await library.SavePlaylistAsync([QuestionRow("Who pays?")]), library.Status);
+        Assert.Null(service.NewestRefusal());
+    }
+
     [Fact] public async Task ApprovingAQuestionArmsTheTiedRow()
     {
         var (library, service) = await Build(QuestionRow(""));
