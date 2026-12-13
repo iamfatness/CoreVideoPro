@@ -1289,7 +1289,7 @@ public sealed class StudioControlSurface : IControlSurface, INativeSnapshotObser
 
     /// <summary><c>ohg.gfx.question.in/out</c> and <c>ohg.gfx.headline.in/out</c>: Show / Hide the row on the UI thread through
     /// <see cref="GraphicsPlayoutService.FeedActionAsync"/>, which reads the row's real state. A missing Q&amp;A or Headline row is added
-    /// first. A refusal goes to the command status line and (from playout) the rail row.</summary>
+    /// first (by an "in" press only, <see cref="PrepareFeedActionAsync"/>). A refusal goes to the command status line and (from playout) the rail row.</summary>
     private Task<ControlInvokeResult> RunFeedActionAsync(string actionId, CancellationToken cancellationToken)
     {
         var tcs = new TaskCompletionSource<ControlInvokeResult>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -1298,7 +1298,7 @@ public sealed class StudioControlSurface : IControlSurface, INativeSnapshotObser
             try
             {
                 if (_disposed) { tcs.TrySetResult(ControlInvokeResult.Fail("Control surface is shutting down.")); return; }
-                if (await _vm.GraphicsPlayout.EnsureFeedRowsAsync().ConfigureAwait(true) is { } missing)
+                if (await PrepareFeedActionAsync(_vm.GraphicsPlayout, actionId).ConfigureAwait(true) is { } missing)
                 {
                     ReportFeedRefusal(missing);
                     tcs.TrySetResult(ControlInvokeResult.Fail(missing));
@@ -1321,6 +1321,13 @@ public sealed class StudioControlSurface : IControlSurface, INativeSnapshotObser
     }
 
     private void ReportFeedRefusal(string reason) => _vm.CommandStatus = reason;
+
+    /// <summary>Before a feed action: an "in" press adds its own row when it is missing (never the other feed's); an "out" press adds
+    /// nothing, so a feed row deleted in Manage stays deleted. Null = go ahead, else the refusal.</summary>
+    internal static async Task<string?> PrepareFeedActionAsync(GraphicsPlayoutService playout, string actionId) =>
+        GraphicsPlayoutService.FeedAction(actionId) is { Show: true } route
+            ? await playout.EnsureFeedRowsAsync(route.Feed).ConfigureAwait(true)
+            : null;
 
     private void OnViewModelPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {

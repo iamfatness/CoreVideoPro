@@ -118,18 +118,20 @@ public sealed partial class GraphicsPlayoutService
         return text[..cut].TrimEnd() + "…";
     }
 
-    /// <summary>Add the Q&amp;A question and Headline rows when the playlist lacks them (an <c>ohg.gfx.*.in</c> press). Uses the newest installed
+    /// <summary>Add the Q&amp;A question and Headline rows when the playlist lacks them. With <paramref name="feed"/> (an <c>ohg.gfx.*.in</c>
+    /// press, #1424) only that feed's row is added, so a deleted row of the other feed stays deleted. Uses the newest installed
     /// compact-solid lower third, else any lower third. Null = nothing to add or saved; otherwise the refusal.</summary>
-    public async Task<string?> EnsureFeedRowsAsync(CancellationToken cancellation = default)
+    public async Task<string?> EnsureFeedRowsAsync(string? feed = null, CancellationToken cancellation = default)
     {
         await _library.LoadAsync();
-        if (GraphicsPlaylistRow.Feeds.All(feed => FeedRow(feed) is not null)) return null;
+        var wanted = feed is null ? GraphicsPlaylistRow.Feeds : GraphicsPlaylistRow.Feeds.Where(f => f == feed).ToArray();
+        if (wanted.All(f => FeedRow(f) is not null)) return null;
         var templates = _observe()?.Templates ?? [];
         var lowerThird = templates.Where(t => t.TemplateId == "compact-solid").OrderByDescending(t => t.TemplateVersion).FirstOrDefault()
             ?? templates.Where(t => t.Family == "lower-third").OrderBy(t => t.TemplateId, StringComparer.Ordinal).FirstOrDefault();
         if (lowerThird is null) return "The Q&A and Headline rows need a lower-third template. Start the engine, then try again.";
         var rows = Playlist.ToList();
-        rows.AddRange(GraphicsWorkspaceLibrary.OhgFeedRows(lowerThird, null, rows));
+        rows.AddRange(GraphicsWorkspaceLibrary.OhgFeedRows(lowerThird, null, rows).Where(r => wanted.Contains(r.Feed)));
         return await _library.SavePlaylistAsync(rows, cancellation: cancellation) ? null : _library.Status;
     }
 

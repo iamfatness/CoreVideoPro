@@ -2407,8 +2407,9 @@ A show can carry two Title rows marked by `GraphicsPlaylistRow.Feed` (`"ohg.ques
 the document on every other row; one row per feed). The ids are persisted and never change, although the OHG show engine that named
 them is retired (#1424): show files and `.cvpgraphics` exports with these rows load and save byte-for-byte as before
 (`GraphicsFeedRowsSurviveRetirementTests`). `DefaultPlaylistFor(starter, state)` adds neither row. Manage's **＋ Q&A question** adds the
-Q&A row, and an `ohg.gfx.*.in` press adds whichever feed rows are missing through `GraphicsPlayoutService.EnsureFeedRowsAsync` (newest
-`compact-solid`, else any lower third). Nothing else re-adds them, so deleting a feed row in Manage sticks. The Headline row's text is
+Q&A row, and an `ohg.gfx.*.in` press adds its own row when it is missing, never the other feed's, through
+`GraphicsPlayoutService.EnsureFeedRowsAsync(feed)` (newest `compact-solid`, else any lower third). An "out" press adds nothing, and
+nothing else re-adds them, so deleting a feed row in Manage sticks (`StudioControlSurfaceFeedRowTests`). The Headline row's text is
 typed by the operator (the builder says "The Headline row's text is typed here…"); only the Q&A row has a feed. Question: `name` = the
 question, `title` = "from {asker}", plus `asker`, `location`, `flag` (a `flag-xx` asset id from `GraphicsQuestionFlags`, `""` for none)
 and `topic`, all six written on every question (OH2 pack Plan 2; absent values `""`); Headline: the operator's text in `name`. Text is
@@ -2440,8 +2441,10 @@ on Update.
 
 **Show / Hide only on an explicit action, against the row's real state (fix round 1).** Data arriving, changing or clearing never
 shows or hides anything, and nothing keeps a separate visibility state. `ohg.gfx.question.in`/`.out` and `ohg.gfx.headline.in`/`.out`
-(Companion, OSC, the control API; the ids are kept for existing Companion buttons) are routed by `StudioControlSurface` to
-`GraphicsPlayoutService.FeedActionAsync` on the UI thread (strip owner `auto`); an "in" press first adds a missing feed row. "In" while
+(the ids are kept for existing Companion buttons; they reach Companion, OSC and the control API as static registry actions, and the
+in-app callers through `GraphicsPlayoutActions.Surface`) are routed by `StudioControlSurface` to
+`GraphicsPlayoutService.FeedActionAsync` on the UI thread (strip owner `auto`); an "in" press first adds its own row if missing
+(`StudioControlSurface.PrepareFeedActionAsync`). "In" while
 on Program and "out" while off Program are no-op successes. A Show never approves: an empty Q&A row refuses with "no approved
 question". A refusal shows inline on the rail row and on the command status line, and the next press simply retries. The question
 never touches the caption track. The OHG show engine, its tab and `showEngine.restart` are retired (#1424).
