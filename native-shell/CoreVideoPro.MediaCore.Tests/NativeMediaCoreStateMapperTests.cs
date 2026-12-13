@@ -136,6 +136,22 @@ public sealed class NativeMediaCoreStateMapperTests
     }
 
     [Fact]
+    public void MapperFillsTheTallyPreviewBus()
+    {
+        // #1426 fix round 1: the core's tally Preview bus (rendered Preview + a pending Take's incoming sources).
+        using var response = JsonDocument.Parse("""
+            {"ok":true,"snapshot":{"health":null,"profile":null,"sceneId":"a","programFrameCount":10,
+            "previewFrame":{"sceneId":"a","revision":3,"videoSources":[]},
+            "tallyPreview":{"sceneId":"a","revision":12,"sources":["zoom:101","zoom:102"]}}}
+            """);
+        var wire = CoreProtocolParser.TryParseWireState(response)!;
+        var snapshot = NativeMediaCoreStateMapper.MapNativeWireStateToSnapshot(0, 0, wire);
+        Assert.Equal(12, snapshot.TallyPreview?.Revision);
+        Assert.Equal("a", snapshot.TallyPreview?.SceneId);
+        Assert.Equal(["zoom:101", "zoom:102"], snapshot.TallyPreview!.Sources);
+    }
+
+    [Fact]
     public void LegacyFrameCannotInventActualSourceOrSceneFromDesiredCommands()
     {
         using var response = JsonDocument.Parse("""{"ok":true,"snapshot":{"health":null,"profile":null,"sceneId":"desired","programFrameCount":10,"renderPlanId":"desired:2:0"}}""");

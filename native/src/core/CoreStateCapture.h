@@ -182,6 +182,14 @@ class CoreStateCapture {
   decltype(MediaCore::recordingWriterStatus_) recordingWriterStatus_;
   decltype(MediaCore::renderedProgramSources_) renderedProgramSources_;
   decltype(MediaCore::renderedPreviewSources_) renderedPreviewSources_;
+  decltype(MediaCore::tallyPreview_) tallyPreview_;
+  rpc::Json::Object tallyPreviewNode() const {
+    rpc::Json::Array ids;
+    for (const auto& id : tallyPreview_.sources()) ids.emplace_back(id);
+    return rpc::Json::Object{{"sceneId", tallyPreview_.sceneId()},
+                             {"revision", static_cast<double>(tallyPreview_.revision())},
+                             {"sources", std::move(ids)}};
+  }
   decltype(MediaCore::sourceSheet_) sourceSheet_;
   const char* graphicsKeyPreviewState_ = "unsupported";
   decltype(MediaCore::renderedSceneAttributionState_) renderedSceneAttributionState_;

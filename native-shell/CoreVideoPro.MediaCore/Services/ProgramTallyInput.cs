@@ -80,7 +80,11 @@ public sealed class ProgramTallyInput : IDisposable
     {
         ArgumentNullException.ThrowIfNull(s);
         TallyBus? program = s.ProgramFrame is { } p ? new(p.Revision, p.SceneId, Distinct(p.VideoSources)) : null;
-        TallyBus? preview = s.PreviewFrame is { } v ? new(v.Revision, v.SceneId, Distinct(v.VideoSources)) : null;
+        // The tally Preview bus when the core sends it (rendered Preview + a pending Take's incoming sources, the same
+        // revision counter as the fact's preview); an older core has only previewFrame. Never mix the two counters.
+        TallyBus? preview = s.TallyPreview is { } t
+            ? new(t.Revision, t.SceneId, (t.Sources ?? []).Where(x => !string.IsNullOrEmpty(x)).Distinct(StringComparer.Ordinal).ToList())
+            : s.PreviewFrame is { } v ? new(v.Revision, v.SceneId, Distinct(v.VideoSources)) : null;
         return Offer(coreEpoch, program, preview, "snapshot");
     }
 

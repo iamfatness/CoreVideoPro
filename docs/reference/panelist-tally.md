@@ -11,10 +11,10 @@ deploy, secrets and health: `services/tally/README.md`. Windows only in the shel
 
 | Hop | Where | What it does |
 |---|---|---|
-| 1 | Core render thread, `MediaCore::stageProgramTallyFactIfMoved` | Compares the Program and Preview `RenderedProgramSources::revision()` at the end of each tick. Only when one moved does it build `program-tally-fact` (latest wins) |
+| 1 | Core render thread, `MediaCore::stageProgramTallyFactIfMoved` | Compares the Program and Preview `RenderedProgramSources::revision()` at the end of each tick, and the pending Take (below). Only when one moved does it build `program-tally-fact` (latest wins). `program` is the DELIVERED Program frame; `preview` is the tally Preview bus (`TallyPreviewBus`): the rendered Preview plus the pending Take's incoming sources, on its own revision |
 | 2 | Core stdout drain (the `zoom-roster-fact` lane) | Writes `{"type":"program-tally-fact","coreEpoch":…,"program":{revision,sceneId,sources},"preview":{…}}` |
 | 3 | `MediaCoreSupervisor.ProgramTallyFactReceived` → `IMediaCoreBridge.ProgramTallyFactReceived` | Raised on the stdout reader thread, no UI hop |
-| 4 | `ProgramTallyInput` | Per bus, accepts a list only when `(coreEpoch, revision)` is newer. The snapshot (`programFrame` / `previewFrame`, about 250 ms) is the backstop when a fact is dropped. An empty list for the same scene is held up to 500 ms (one failed frame must not flash green) |
+| 4 | `ProgramTallyInput` | Per bus, accepts a list only when `(coreEpoch, revision)` is newer. The snapshot (`programFrame` / `tallyPreview`, about 250 ms; `previewFrame` only from a core without `tallyPreview`, never mixed) is the backstop when a fact is dropped. An empty list for the same scene is held up to 500 ms (one failed frame must not flash green) |
 | 5 | `PanelistTallyService` | Reduces with the PIN directory and calls `TallyPublisher.Publish` on the same call when the lists or the status changed |
 | 6 | `TallyPublisher` | One state in flight, latest wins, 2 s heartbeat, retry 0.25/0.5/1/2/2 s. `POST https://tally.iamfatness.us/<show>/api/publish` |
 | 7 | `TallyShow` Durable Object | Sends each page socket its own PIN's state only |
@@ -36,7 +36,18 @@ turn as the Mukana names resolve, so roster, Mukana and panelist-link changes al
   "Not in meeting".
 
 What counts as "in the picture" is the core's `RenderedProgramSources::isVideo` rule: participant video, screen share and
-media video with non-zero opacity. Fade to black keeps red. During a cold-cut hold the incoming people stay yellow.
+media video with non-zero opacity. Fade to black keeps red.
+
+**On air only when Program shows it (fix round 1, spec ruling 2026-12-13).** From the Take press until the delivered
+Program frame shows the incoming scene, the incoming scene's sources are on the preview list, so the incoming people stay
+yellow and go straight to red; that covers cuts, fades, Tiles walls, the Program buffer's 2-3 frame delivery delay and a
+whole cold-media hold. `PendingTakeTally` (`native/src/core/PendingTakeTally.h`) is armed at the Take's scene load (the
+same "scene id differs from what is on air" test as the take record) with the sources Preview last rendered for that
+scene (or the Preview before it, if Preview already re-rendered). A source leaves the pending list as soon as the
+delivered Program shows it; the rest leave when the delivered Program shows the target scene with no transition or hold
+running, or at once when the loaded Program scene is no longer the target (cancelled or superseded). There is no timer,
+so a real cut-away is never hidden. Before this fix the incoming people read clear (green) for 70-154 ms on most Takes
+and through every cold hold (measured 2026-12-13, Task 8).
 
 ## Statuses
 
@@ -119,20 +130,28 @@ the same file the hands panel's Link writes. Run the shell from the publish fold
 
 PC: Intel Core i7-14700K, 32 GB, NVIDIA RTX 4090, Windows 11 Home 10.0.26300; Node 24.13.0, wrangler 4.172.1; Release
 shell (publish) and Release dev core (D3D11) from branch `feat/tally-page`; fake engine with 3 participants, no churn;
-default Take transition (fade, 300 ms). Two runs of 40 Takes each, all through the control API: run A 13:22:45-13:24:32
-UTC (with the core and app kills), run B 13:29:24-13:30:52 UTC (a fresh copy of the synthetic clip per round). Each run:
-5 rounds of a clip Take (cue `interview` = clip + mv2 and Take at once), a plain Take back, a Tiles Take (`five-up` wall,
-routed), a Take back, and four plain Takes alternating mv1 (1685) and mv2 (2201).
+default Take transition (fade, 300 ms). Each run is 40 Takes through the control API: 5 rounds of a clip Take (cue
+`interview` = a fresh copy of the synthetic clip + mv2, and Take at once), a plain Take back, a Tiles Take (`five-up`
+wall, routed), a Take back, and four plain Takes alternating mv1 (1685) and mv2 (2201); then a core kill and an app kill.
+
+**With the fix (run C, 13:59:53-14:01:38 UTC, core and shell with `PendingTakeTally`):**
 
 | Check | Result |
 |---|---|
-| Fact-to-push p95 at most 250 ms | **Pass.** Run A: n=105, p50 9.5 ms, p95 11.8 ms, max 13.1 ms. Run B: n=105, p50 9.9 ms, p95 12.9 ms, max 25.1 ms. All via the fact (none via the snapshot backstop). The shell hop (fact received to `Publish` called) p95 0.08 ms |
-| Right colour sequence for both PINs on every Take | **Fail.** 35 of 40 Takes in each run. The PIN coming from Preview to Program showed **clear (green)** before red: run A 35 flashes, 70-154 ms (p50 84 ms); run B 35 flashes, 71-138 ms (p50 83 ms). It is in the core's fact: at the press the Preview bus already renders the new Preview scene (the old Program scene) while Program has not yet rendered the incoming scene, so the incoming PIN is in neither list (log: `program=1685 preview=-`). The 5 clean Takes per run were the Takes where no PIN moved from Preview to Program. Every other state was right, and every Take settled to the expected colours |
-| Incoming PIN stays yellow during a cold hold | **Fail.** 3 held Takes measured (the core reported `takeTransition.status = warming` with the clip in `coldSourceIds`): run A Take 1, run B Takes 1 and 9; release 124-202 ms after the press. In all three the incoming PIN went clear (green) during the hold, then red at the release. The other 7 clip Takes armed no hold (the clip was ready at the press), so they are plain Takes |
-| Tiles Take | Both PINs ended red, as expected, but the incoming 2201 flashed clear first (the same defect), 10 of 10 |
-| Killing the core gives `no-core` within one publish | **Pass.** Run A: the first publish after the kill was `no-core` (266 ms after `taskkill`), no `live` publish in between; both sockets showed WAITING (`no-core`) 275 ms after the kill. Back to `live` 1.34 s after the kill (supervisor respawn) |
-| Killing the app gives `stale` within 5 s | **Pass.** Run A: both sockets showed `stale` 4.59 s after `taskkill /F` of the shell |
-| Studio warning | Seen live (run B, Worker stopped): UIA InfoBar "Panelist tally warning", on screen, text "Panelist tally is not sending: Can't reach 127.0.0.1, retrying (last sent 22 s ago)". Clean exit with the Worker down closed in 1.1 s (`off publish did not finish within 1 s at exit`) |
+| Fact-to-push p95 at most 250 ms | **Pass.** n=70 colour changes, p50 9.6 ms, p95 11.4 ms, max 11.8 ms, all via the fact. The shell hop (fact received to `Publish` called) p95 0.07 ms |
+| Right colour sequence for both PINs on every Take | **Pass, 40 of 40.** No clear (green) state between Take press and cut on any Take |
+| Incoming PIN stays yellow during a cold hold | **Pass.** 2 real holds (Takes 1 and 9: `takeTransition.status = warming`, the clip in `coldSourceIds`), released 194 and 134 ms after the press; 2201 stayed yellow until the cut, then red. The other 3 clip Takes armed no hold (the clip was ready at the press) and also went straight yellow to red |
+| Tiles Takes | **Pass, 5 of 5.** 2201 yellow to red with nothing between; 1685 stayed red |
+| Killing the core gives `no-core` within one publish | **Pass.** The first publish after the kill was `no-core` (266 ms after `taskkill`), no `live` publish in between; both sockets showed `no-core` at 275 ms. Back to `live` 1.33 s after the kill |
+| Killing the app gives `stale` within 5 s | **Pass.** Both sockets showed `stale` 4.96 s after `taskkill /F` of the shell |
+
+**Before the fix (runs A 13:22:45-13:24:32 and B 13:29:24-13:30:52 UTC, same PC and plan):** fact-to-push p50 9.5 / 9.9
+ms, p95 11.8 / 12.9 ms, max 13.1 / 25.1 ms (n=105 each); colour sequence **failed** on 35 of 40 Takes in each run (the PIN
+entering Program read clear for 70-154 ms, p50 83-84 ms, because the core's fact had it in neither list: `program=1685
+preview=-`); all 3 measured cold holds (A Take 1, B Takes 1 and 9) showed the incoming PIN green during the hold; core
+kill `no-core` at 275 ms, app kill `stale` at 4.59 s. Studio warning seen live in run B (UIA InfoBar "Panelist tally
+warning", on screen, "Panelist tally is not sending: Can't reach 127.0.0.1, retrying (last sent 22 s ago)"); a clean
+exit with the Worker down closed in 1.1 s (`off publish did not finish within 1 s at exit`).
 
 Not measured: a real Zoom meeting, real renamed participants (`Dana 1685`), a Mukana source, a real phone or the deployed
 Worker, the core's render-to-stdout hop, and the Settings > Tally panel's live UIA tree (it opens only by clicking).
@@ -142,3 +161,9 @@ Worker, the core's render-to-stdout hop, and the Settings > Tally panel's live U
 `PanelistTallyReducerTests`, `PanelistTallyServiceTests`, `TallyPreferencesTests`, `SupportBundleExportTests.SupportBundleRedactsTallyKey`
 (WinUI.Tests); `SyntheticZoomJoinTests` (MediaCore.Tests); `contracts/control.fixtures.json` `tally-enabled-set-*`;
 `services/tally/*.test.mjs` (root vitest); `scripts/tests/probe-tally.test.mjs` (`npm run test:scripts`).
+Native (`corevideo-native-tests`, `MediaCoreCommand.Tally*`): `TallyIncomingStaysPreviewWhileTheProgramBufferDelivers`
+(a test compositor delivering 3 frames late, the live defect), `...ThroughAFade`, `...OnACut`, `...IntoATilesWall`,
+`TallyColdHoldKeepsTheIncomingSourceOnPreviewUntilTheCut`, `TallyCutAwayIsNeverHiddenByAPendingTake`,
+`TallyPreviewRevisionOnlyMovesForwardAndTheSnapshotCarriesTheSameBus`; shell:
+`ProgramTallyInputTests.SnapshotBackstopUsesTheTallyPreviewBusWhenTheCoreSendsIt`,
+`NativeMediaCoreStateMapperTests.MapperFillsTheTallyPreviewBus`.

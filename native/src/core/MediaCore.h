@@ -23,6 +23,7 @@
 #include "core/SpeakerFloor.h"
 #include "core/RouteSourcePolicy.h"
 #include "core/RenderedProgramSources.h"
+#include "core/PendingTakeTally.h"
 #include "core/RenderedSceneAttributionPolicy.h"
 #include "core/SourceBus.h"
 #include "core/IsoVideoIngress.h"
@@ -1161,8 +1162,18 @@ class MediaCore {
   // program-tally-fact (latest wins) under tallyFactMutex_, a leaf lock the
   // Zoom-frame pump takes to drain it. Never coreMutex on the drain side.
   void stageProgramTallyFactIfMoved();
+  void armPendingTakeTally(const std::string& incomingSceneId);
   uint64_t tallyStagedProgramRevision_ = 0;
   uint64_t tallyStagedPreviewRevision_ = 0;
+  // Fix round 1: the Take's incoming sources stay on the tally's Preview bus until the DELIVERED
+  // Program shows them (PendingTakeTally.h). The fact's and the snapshot's preview bus is
+  // tallyPreview_ (rendered Preview + pending), with its own revision. The previous rendered
+  // Preview is kept so a Take armed after Preview already re-rendered still finds its scene.
+  PendingTakeTally pendingTakeTally_;
+  TallyPreviewBus tallyPreview_;
+  bool tallyPendingArmed_ = false;
+  std::string tallyPriorPreviewSceneId_, tallyCurrentPreviewSceneId_;
+  std::vector<std::string> tallyPriorPreviewSources_, tallyCurrentPreviewSources_;
   std::mutex tallyFactMutex_;
   std::optional<rpc::Json> pendingTallyFact_;
   std::atomic<bool> tallyFactPending_{false};

@@ -86,7 +86,8 @@ measurement rather than from the product.
   latest-wins `program-tally-fact` (`coreEpoch` = `graphics.coreEpoch`, each bus's revision,
   sceneId and distinct `sourceId`s) on the `zoom-roster-fact` stdout lane, and the
   snapshot's `programFrame` / `previewFrame` are the backstop. A cold-cut hold keeps the
-  outgoing scene on Program, so the incoming people stay yellow until the cut is released.
+  outgoing scene on Program; the fact's preview list carries the pending Take's incoming sources (`PendingTakeTally`)
+  until the delivered Program shows them, so the incoming people stay yellow until the cut is released.
   See [`panelist-tally.md`](panelist-tally.md).
 - **THE SHELL SHOWS A TAKE THAT IS WAITING** (lossless cold cut Task 7). The shell still
   swaps `ActiveSceneId` and `PreviewSceneId` at the press (Take, rollback and sync are

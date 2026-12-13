@@ -601,6 +601,7 @@ CoreStateCapture::CoreStateCapture(const MediaCore& core)
   recordingWriterStatus_ = core.recordingWriterStatus_;
   renderedProgramSources_ = core.renderedProgramSources_;
   renderedPreviewSources_ = core.renderedPreviewSources_;
+  tallyPreview_ = core.tallyPreview_;
   sourceSheet_ = core.sourceSheet_;
   graphicsKeyPreviewState_ = core.graphicsKeyPreviewStateName();
   renderedSceneAttributionState_ = core.renderedSceneAttributionState_;
@@ -832,6 +833,9 @@ rpc::Json CoreStateCapture::sessionState(const rpc::Json& engineCapture) const {
            {"revision", static_cast<double>(renderedPreviewSources_.revision())},
            {"videoSources", renderedPreviewSources_.videoSources()},
        }},
+      // Panelist tally (#1426 fix round 1): the same Preview bus the program-tally-fact carries
+      // (rendered Preview + a pending Take's incoming sources), for the shell's snapshot backstop.
+      {"tallyPreview", tallyPreviewNode()},
       {"programFrame", std::move(programFrameNode)},
       {"compositor",
        rpc::Json::Object{

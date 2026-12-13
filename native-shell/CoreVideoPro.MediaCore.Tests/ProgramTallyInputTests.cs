@@ -56,6 +56,30 @@ public sealed class ProgramTallyInputTests
         };
 
     [Fact]
+    public void SnapshotBackstopUsesTheTallyPreviewBusWhenTheCoreSendsIt()
+    {
+        // #1426 fix round 1: the fact's preview list is the core's tally Preview bus (its own revision). The snapshot
+        // backstop must read the same bus, or a previewFrame revision would replace it with the rendered Preview alone.
+        var input = new ProgramTallyInput();
+        input.OfferFact(Fact("e1", Bus(4, "a", "zoom:101"), Bus(12, "a", "zoom:101", "zoom:102")));
+        var snapshot = Snapshot(4, "zoom:101") with
+        {
+            PreviewFrame = new NativeMediaCorePreviewFrame
+            {
+                SceneId = "a", Revision = 30,
+                VideoSources = [new NativeMediaCoreRenderedVideoSource { SourceId = "zoom:101" }],
+            },
+            TallyPreview = new NativeMediaCoreTallyPreview { SceneId = "a", Revision = 12, Sources = ["zoom:101", "zoom:102"] },
+        };
+        input.OfferSnapshot("e1", snapshot);
+        Assert.True(input.Current.Preview.SetEquals(["zoom:101", "zoom:102"]), "the backstop dropped the pending Take's source");
+
+        // A newer tally revision from the snapshot (a dropped fact) still repairs.
+        input.OfferSnapshot("e1", snapshot with { TallyPreview = new NativeMediaCoreTallyPreview { SceneId = "a", Revision = 13, Sources = ["zoom:101"] } });
+        Assert.True(input.Current.Preview.SetEquals(["zoom:101"]));
+    }
+
+    [Fact]
     public void LastChangeSaysHowAndWhenTheListsLastChanged()
     {
         var input = new ProgramTallyInput();

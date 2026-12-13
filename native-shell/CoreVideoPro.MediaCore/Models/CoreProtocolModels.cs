@@ -376,6 +376,7 @@ public sealed class NativeMediaCoreWireState
     public System.Text.Json.JsonElement? ProgramBuffer { get; init; }
     public NativeMediaCoreProgramFrame? ProgramFrame { get; init; }
     public NativeMediaCorePreviewFrame? PreviewFrame { get; init; }
+    public NativeMediaCoreTallyPreview? TallyPreview { get; init; }
     public NativeMediaCorePreviewScene? PreviewScene { get; init; }
     public string? SceneId { get; init; }
     public string? OnAirSceneId { get; init; }

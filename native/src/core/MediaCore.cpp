@@ -1039,23 +1039,60 @@ std::vector<rpc::Json> MediaCore::drainZoomVideoFrameEvents() {
   return events;
 }
 
+void MediaCore::armPendingTakeTally(const std::string& incomingSceneId) {
+  // Command thread, under coreMutex, at the Take's scene load (before sceneId_ moves). Every Take takes
+  // what Preview showed: the incoming scene's sources are what Preview last RENDERED for it. When the
+  // Preview already re-rendered another scene (a separate sync), the one before it is used.
+  std::vector<std::string> sources;
+  if (renderedPreviewSources_.sceneId() == incomingSceneId) sources = renderedPreviewSources_.distinctSourceIds();
+  else if (tallyCurrentPreviewSceneId_ == incomingSceneId) sources = tallyCurrentPreviewSources_;
+  else if (tallyPriorPreviewSceneId_ == incomingSceneId) sources = tallyPriorPreviewSources_;
+  pendingTakeTally_.arm(incomingSceneId, std::move(sources));
+  tallyPendingArmed_ = true;
+}
+
 void MediaCore::stageProgramTallyFactIfMoved() {
-  // Render thread, end of tick. The whole steady-state cost is these two compares.
+  // Render thread, end of tick. The steady-state cost is these compares; the pending Take's work
+  // runs only between a Take press and the moment the delivered Program shows the incoming scene.
   const auto programRevision = renderedProgramSources_.revision();
   const auto previewRevision = renderedPreviewSources_.revision();
-  if (programRevision == tallyStagedProgramRevision_ && previewRevision == tallyStagedPreviewRevision_) return;
+  bool pendingMoved = tallyPendingArmed_;
+  tallyPendingArmed_ = false;
+  if (!pendingTakeTally_.empty()) {
+    const bool transitionRunning = takeTransition_.active || takeTransition_.waitingForColdMedia;
+    pendingMoved = pendingTakeTally_.observe(sceneId_, renderedProgramSources_.sceneId(),
+                                             renderedProgramSources_.distinctSourceIds(), transitionRunning) ||
+                   pendingMoved;
+  }
+  if (programRevision == tallyStagedProgramRevision_ && previewRevision == tallyStagedPreviewRevision_ &&
+      !pendingMoved)
+    return;
   tallyStagedProgramRevision_ = programRevision;
-  tallyStagedPreviewRevision_ = previewRevision;
-  auto bus = [](const RenderedProgramSources& sources) {
-    rpc::Json::Array ids;
-    for (auto& id : sources.distinctSourceIds()) ids.emplace_back(std::move(id));
-    return rpc::Json::Object{{"revision", static_cast<double>(sources.revision())},
-                             {"sceneId", sources.sceneId()}, {"sources", std::move(ids)}};
-  };
-  rpc::Json fact = rpc::Json::Object{{"type", "program-tally-fact"},
-                                     {"coreEpoch", graphicsInstances_.epoch()},
-                                     {"program", bus(renderedProgramSources_)},
-                                     {"preview", bus(renderedPreviewSources_)}};
+  auto previewIds = renderedPreviewSources_.distinctSourceIds();
+  if (previewRevision != tallyStagedPreviewRevision_) {
+    tallyStagedPreviewRevision_ = previewRevision;
+    if (renderedPreviewSources_.sceneId() != tallyCurrentPreviewSceneId_) {
+      tallyPriorPreviewSceneId_ = std::move(tallyCurrentPreviewSceneId_);
+      tallyPriorPreviewSources_ = std::move(tallyCurrentPreviewSources_);
+    }
+    tallyCurrentPreviewSceneId_ = renderedPreviewSources_.sceneId();
+    tallyCurrentPreviewSources_ = previewIds;
+  }
+  (void)tallyPreview_.update(renderedPreviewSources_.sceneId(), previewIds, pendingTakeTally_.sources());
+  rpc::Json::Array programIds;
+  for (auto& id : renderedProgramSources_.distinctSourceIds()) programIds.emplace_back(std::move(id));
+  rpc::Json::Array tallyPreviewIds;
+  for (const auto& id : tallyPreview_.sources()) tallyPreviewIds.emplace_back(id);
+  rpc::Json fact = rpc::Json::Object{
+      {"type", "program-tally-fact"},
+      {"coreEpoch", graphicsInstances_.epoch()},
+      {"program", rpc::Json::Object{{"revision", static_cast<double>(programRevision)},
+                                    {"sceneId", renderedProgramSources_.sceneId()},
+                                    {"sources", std::move(programIds)}}},
+      // Rendered Preview plus the pending Take's incoming sources, on its own revision.
+      {"preview", rpc::Json::Object{{"revision", static_cast<double>(tallyPreview_.revision())},
+                                    {"sceneId", tallyPreview_.sceneId()},
+                                    {"sources", std::move(tallyPreviewIds)}}}};
   {
     std::lock_guard<std::mutex> lock(tallyFactMutex_);
     pendingTallyFact_ = std::move(fact);  // latest wins: both buses are whole lists
@@ -2365,6 +2402,7 @@ void MediaCore::loadSceneGraph(const rpc::Json& command) {
     const auto& currentOnAirId = takeTransition_.outgoingWasHeld ? takeTransition_.outgoingSceneId : sceneId_;
     if (!incomingSceneId.empty() && incomingSceneId != "unloaded" && incomingSceneId != currentOnAirId) {
       armTakeRecord(incomingSceneId);
+      armPendingTakeTally(incomingSceneId);
     }
   }
   takeTransition_.outgoingWasHeld = false;

@@ -10529,6 +10529,251 @@ TEST(MediaCoreCommand, PreviewTallySurvivesHiddenPreviewMonitor) {
   EXPECT_EQ(facts.back().get("preview")->getString("sceneId"), "pvw");
 }
 
+// Panelist tally fix round 1 (spec ruling 2026-12-13): from the Take press until Program
+// renders the incoming scene, including a whole cold hold, the pending Program scene's sources
+// are reported on the preview list. A source on both lists reads program. Measured defect before
+// the fix: `program=1685 preview=-` at the press, so the incoming panelist's page flashed green.
+namespace {
+corevideo::rpc::Json::Array task1426Take(const char* mode, double durationMs, const char* incoming,
+                                         const char* incomingParticipant, const char* newPreview,
+                                         const char* newPreviewParticipant) {
+  using Json = corevideo::rpc::Json;
+  return Json::Array{
+      Json::Object{{"type", "begin-take-transition"}, {"operationId", std::string("t1426-") + incoming},
+                   {"revision", 1}, {"mode", mode}, {"durationMs", durationMs}},
+      Json::Object{{"type", "load-scene-graph"}, {"sceneId", incoming},
+                   {"routes", Json::Array{task1426Route("in", incomingParticipant)}}},
+      Json::Object{{"type", "set-preview-scene"}, {"sceneId", newPreview},
+                   {"routes", Json::Array{task1426Route("pv", newPreviewParticipant)}}}};
+}
+// Applies every fact in order to a (program, preview) view, as the shell's per-bus revision gate does.
+struct Task1426View {
+  std::vector<std::string> program, preview;
+  double programRevision = 0, previewRevision = 0;
+  void apply(const corevideo::rpc::Json& fact) {
+    const auto pr = fact.get("program")->getNumber("revision", -1);
+    const auto vr = fact.get("preview")->getNumber("revision", -1);
+    if (pr > programRevision) { programRevision = pr; program = task1426Sources(fact, "program"); }
+    if (vr > previewRevision) { previewRevision = vr; preview = task1426Sources(fact, "preview"); }
+  }
+  std::string stateOf(const std::string& id) const {
+    if (task1426Has(program, id)) return "program";
+    if (task1426Has(preview, id)) return "preview";
+    return "clear";
+  }
+};
+}  // namespace
+
+TEST(MediaCoreCommand, TallyIncomingStaysPreviewUntilProgramRendersItThroughAFade) {
+  corevideo::core::MediaCore core(corevideo::modules::createStubModules());
+  (void)core.applyCommands(task1426ProgramAndPreview());  // pgm: zoom:101, pvw: zoom:102
+  for (int i = 0; i < 3; ++i) core.renderDisplayTick();
+  Task1426View view;
+  for (const auto& fact : task1426TallyFacts(core)) view.apply(fact);
+  ASSERT_EQ(view.stateOf("zoom:102"), "preview") << "fixture";
+  (void)core.applyCommands(task1426Take("fade", 300, "pvw", "102", "pgm", "101"));
+  std::vector<std::string> seen102{"preview"};
+  for (int i = 0; i < 40; ++i) {
+    core.renderDisplayTick();
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    for (const auto& fact : task1426TallyFacts(core)) {
+      view.apply(fact);
+      const auto s = view.stateOf("zoom:102");
+      if (seen102.back() != s) seen102.push_back(s);
+      EXPECT_NE(view.stateOf("zoom:101"), "clear") << "tick " << i << ": the outgoing guest read clear mid-Take";
+    }
+  }
+  EXPECT_EQ(seen102, (std::vector<std::string>{"preview", "program"}))
+      << "the incoming guest must go straight from preview to program (no clear between)";
+  EXPECT_EQ(view.preview, std::vector<std::string>{"zoom:101"}) << "after the cut the pending sources are gone";
+}
+
+namespace {
+// Delivers each composed frame `depth` renders later, as the Windows Program buffer does (2 or 3
+// frames): Program attribution follows the DELIVERED frame, Preview the plan built this tick. This
+// lag is what made the incoming guest read clear at every live Take.
+class Task1426LaggingCompositor final : public corevideo::modules::ICompositor {
+ public:
+  std::string rendererName() const override { return "t1426-lagging"; }
+  int programBufferFrames() const override { return depth; }
+  corevideo::modules::ProgramFrame render(const corevideo::modules::CompositorRenderPlan& plan,
+                                          const std::vector<corevideo::modules::VideoFrame>&) override {
+    corevideo::modules::ProgramFrame frame;
+    frame.frameNumber = ++produced;
+    frame.renderPlanId = plan.renderPlanId;
+    frame.gpuComposed = true;
+    frame.renderPlanEvidence = std::make_shared<const corevideo::modules::CompositorRenderPlan>(plan);
+    queue.push_back(frame);
+    if (static_cast<int>(queue.size()) > depth) {
+      latest = queue.front();
+      queue.erase(queue.begin());
+      latest.deliverySequence = ++sequence;
+      hasLatest = true;
+    }
+    return frame;
+  }
+  bool latestDeliveredProgramFrame(corevideo::modules::ProgramFrame& out) const override {
+    if (!hasLatest) return false;
+    out = latest;
+    return true;
+  }
+  int depth = 3, produced = 0;
+  long long sequence = 0;
+  bool hasLatest = false;
+  corevideo::modules::ProgramFrame latest;
+  std::vector<corevideo::modules::ProgramFrame> queue;
+};
+}  // namespace
+
+TEST(MediaCoreCommand, TallyIncomingStaysPreviewWhileTheProgramBufferDelivers) {
+  auto modules = corevideo::modules::createStubModules();
+  modules.compositor = std::make_unique<Task1426LaggingCompositor>();
+  corevideo::core::MediaCore core(std::move(modules));
+  (void)core.applyCommands(task1426ProgramAndPreview());
+  for (int i = 0; i < 8; ++i) core.renderDisplayTick();
+  Task1426View view;
+  for (const auto& fact : task1426TallyFacts(core)) view.apply(fact);
+  ASSERT_EQ(view.stateOf("zoom:101"), "program") << "fixture: the buffered Program never delivered";
+  ASSERT_EQ(view.stateOf("zoom:102"), "preview") << "fixture";
+  (void)core.applyCommands(task1426Take("cut", 0, "pvw", "102", "pgm", "101"));
+  std::vector<std::string> seen102{"preview"};
+  for (int i = 0; i < 10; ++i) {
+    core.renderDisplayTick();
+    for (const auto& fact : task1426TallyFacts(core)) {
+      view.apply(fact);
+      if (seen102.back() != view.stateOf("zoom:102")) seen102.push_back(view.stateOf("zoom:102"));
+    }
+  }
+  EXPECT_EQ(seen102, (std::vector<std::string>{"preview", "program"}))
+      << "before the fix the core reported program=101 preview=- while the cut was in the buffer";
+  EXPECT_EQ(view.stateOf("zoom:101"), "preview");
+}
+
+TEST(MediaCoreCommand, TallyIncomingStaysPreviewIntoATilesWall) {
+  // Solo guest-1 on Program, a Tiles wall (guest-1 + guest-2) on Preview, buffered Program: guest-2 must go
+  // straight from preview to program, and guest-1 (on both) stays program throughout.
+  using Json = corevideo::rpc::Json;
+  auto modules = corevideo::modules::createStubModules();
+  modules.compositor = std::make_unique<Task1426LaggingCompositor>();
+  corevideo::core::MediaCore core(std::move(modules));
+  core.useZoomSourcesForTest({std::make_shared<Task1426ThreeGuestZoomSource>()});
+  (void)core.joinZoom(Json::Object{});
+  auto wall = [](const char* type) {
+    return Json::Object{{"type", type}, {"sceneId", "wall"}, {"routes", Json::Array{}},
+                        {"tiles", Json::Object{{"layerId", "tiles:wall"},
+                                               {"members", Json::Array{"zoom:guest-1", "zoom:guest-2"}},
+                                               {"style", Json::Object{{"backgroundColor", "#101418"}}}}}};
+  };
+  (void)core.applyCommands(Json::Array{
+      Json::Object{{"type", "load-scene-graph"}, {"sceneId", "solo"}, {"routes", Json::Array{task1426Route("p0", "guest-1")}}},
+      wall("set-preview-scene")});
+  for (int i = 0; i < 8; ++i) core.renderDisplayTick();
+  Task1426View view;
+  for (const auto& fact : task1426TallyFacts(core)) view.apply(fact);
+  ASSERT_EQ(view.stateOf("zoom:guest-1"), "program") << "fixture";
+  ASSERT_EQ(view.stateOf("zoom:guest-2"), "preview") << "fixture: the wall member is not on the Preview tally";
+  auto take = wall("load-scene-graph");
+  (void)core.applyCommands(Json::Array{
+      Json::Object{{"type", "begin-take-transition"}, {"operationId", "t1426-wall"}, {"revision", 1},
+                   {"mode", "cut"}, {"durationMs", 0}},
+      take,
+      Json::Object{{"type", "set-preview-scene"}, {"sceneId", "solo"}, {"routes", Json::Array{task1426Route("p0", "guest-1")}}}});
+  std::vector<std::string> seen2{"preview"};
+  for (int i = 0; i < 12; ++i) {
+    core.renderDisplayTick();
+    for (const auto& fact : task1426TallyFacts(core)) {
+      view.apply(fact);
+      if (seen2.back() != view.stateOf("zoom:guest-2")) seen2.push_back(view.stateOf("zoom:guest-2"));
+      EXPECT_EQ(view.stateOf("zoom:guest-1"), "program") << "tick " << i;
+    }
+  }
+  EXPECT_EQ(seen2, (std::vector<std::string>{"preview", "program"}));
+}
+
+TEST(MediaCoreCommand, TallyIncomingStaysPreviewOnACut) {
+  corevideo::core::MediaCore core(corevideo::modules::createStubModules());
+  (void)core.applyCommands(task1426ProgramAndPreview());
+  for (int i = 0; i < 3; ++i) core.renderDisplayTick();
+  Task1426View view;
+  for (const auto& fact : task1426TallyFacts(core)) view.apply(fact);
+  (void)core.applyCommands(task1426Take("cut", 0, "pvw", "102", "pgm", "101"));
+  for (int i = 0; i < 10; ++i) {
+    core.renderDisplayTick();
+    for (const auto& fact : task1426TallyFacts(core)) {
+      view.apply(fact);
+      EXPECT_NE(view.stateOf("zoom:102"), "clear") << "tick " << i << ": the incoming guest read clear";
+    }
+  }
+  EXPECT_EQ(view.stateOf("zoom:102"), "program");
+  EXPECT_EQ(view.stateOf("zoom:101"), "preview");
+}
+
+TEST(MediaCoreCommand, TallyCutAwayIsNeverHiddenByAPendingTake) {
+  // 101 leaves Program and is in neither new scene: it must read clear once the cut is on air.
+  corevideo::core::MediaCore core(corevideo::modules::createStubModules());
+  (void)core.applyCommands(task1426ProgramAndPreview());
+  for (int i = 0; i < 3; ++i) core.renderDisplayTick();
+  (void)core.applyCommands(task1426Take("cut", 0, "pvw", "102", "other", "103"));
+  Task1426View view;
+  for (int i = 0; i < 10; ++i) {
+    core.renderDisplayTick();
+    for (const auto& fact : task1426TallyFacts(core)) view.apply(fact);
+  }
+  EXPECT_EQ(view.stateOf("zoom:101"), "clear") << "a pending Take kept the cut-away guest lit";
+  EXPECT_EQ(view.stateOf("zoom:103"), "preview");
+  EXPECT_EQ(view.preview, std::vector<std::string>{"zoom:103"});
+}
+
+TEST(MediaCoreCommand, TallyColdHoldKeepsTheIncomingSourceOnPreviewUntilTheCut) {
+  Task6ColdTakeRig rig;
+  // The incoming clip scene is on Preview first, as it is for every Take the operator makes.
+  (void)rig.core->applyCommands(corevideo::rpc::Json::Array{slice3bClipScene("b", "set-preview-scene")});
+  for (int i = 0; i < 5; ++i) rig.tick();
+  Task1426View view;
+  for (const auto& fact : task1426TallyFacts(*rig.core)) view.apply(fact);
+  ASSERT_EQ(view.stateOf("media:clip"), "preview") << "fixture: the clip is not on the Preview tally";
+  (void)rig.take();
+  for (int i = 0; i < 10; ++i) {
+    rig.tick();
+    ASSERT_EQ(rig.status(), "warming") << "fixture: the hold released early (tick " << i << ")";
+    for (const auto& fact : task1426TallyFacts(*rig.core)) view.apply(fact);
+    EXPECT_EQ(view.stateOf("media:clip"), "preview") << "held tick " << i << ": the incoming clip left preview";
+    EXPECT_EQ(view.stateOf("capture:cam1"), "program") << "held tick " << i;
+  }
+  ASSERT_TRUE(rig.release()) << "the hold never released on readiness";
+  for (int i = 0; i < 5; ++i) rig.tick();
+  for (const auto& fact : task1426TallyFacts(*rig.core)) view.apply(fact);
+  EXPECT_EQ(view.stateOf("media:clip"), "program");
+  EXPECT_EQ(view.stateOf("capture:cam1"), "clear") << "the outgoing capture is in neither new scene";
+}
+
+TEST(MediaCoreCommand, TallyPreviewRevisionOnlyMovesForwardAndTheSnapshotCarriesTheSameBus) {
+  corevideo::core::MediaCore core(corevideo::modules::createStubModules());
+  (void)core.applyCommands(task1426ProgramAndPreview());
+  double last = 0;
+  auto drain = [&] {
+    for (const auto& fact : task1426TallyFacts(core)) {
+      const auto r = fact.get("preview")->getNumber("revision", -1);
+      EXPECT_GE(r, last) << "a tally fact's preview revision went backwards";
+      last = r;
+    }
+  };
+  for (int i = 0; i < 3; ++i) { core.renderDisplayTick(); drain(); }
+  (void)core.applyCommands(task1426Take("fade", 50, "pvw", "102", "pgm", "101"));
+  for (int i = 0; i < 20; ++i) {
+    core.renderDisplayTick();
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    drain();
+  }
+  const auto state = core.sessionState();
+  const auto* bus = state.get("tallyPreview");
+  ASSERT_NE(bus, nullptr) << "the snapshot backstop must carry the same preview bus as the fact";
+  EXPECT_EQ(bus->getNumber("revision", -1), last);
+  std::vector<std::string> ids;
+  for (const auto& id : bus->get("sources")->asArray()) ids.push_back(id.asString());
+  EXPECT_EQ(ids, std::vector<std::string>{"zoom:101"});
+}
+
 TEST(MediaCoreCommand, ColdTakeKeepsTheIncomingClipOffProgramInMediaSourcesUntilTheCut) {
   Task6ColdTakeRig rig;
   (void)rig.take();

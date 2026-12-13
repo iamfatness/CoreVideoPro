@@ -391,6 +391,11 @@
       "qualification": "include",
       "control": "include"
     },
+    "tallyPreview": {
+      "typed": "include",
+      "qualification": "include",
+      "control": "include"
+    },
     "colourSample": {
       "typed": "include",
       "qualification": "omit",
