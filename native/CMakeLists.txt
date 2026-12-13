@@ -1211,6 +1211,7 @@ if(BUILD_TESTING)
     tests/StillMediaFrameCacheTest.cpp
     tests/TilesLayoutTest.cpp
     tests/TilesAnimatorTest.cpp
+    tests/SmartMoveTest.cpp
     tests/TilesLayerTest.cpp
     tests/TilesMembershipTest.cpp
     tests/TilesWallSourceTest.cpp
