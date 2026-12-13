@@ -166,6 +166,49 @@ TEST(SmartMove, FollowersRideTheirTileAndAreNotMatchedOnTheirOwn) {
   for (const auto& m : matches) EXPECT_NE(m.treatment, sm::Treatment::Move);
 }
 
+// Review fix round 1: "Panel" -> "Panel + logo" with an identical wall. The
+// tile Stays; its name line (an overlay, never sameVisual) must ride it, not
+// dip through FadeOut + FadeIn in the same box.
+TEST(SmartMove, FollowersOfAStayedTileAreNotFaded) {
+  auto nameOut = layer("tile-name:zoom:1", "overlay", {0.f, .9f, .5f, .1f});
+  nameOut.sourceId = "zoom:1";
+  nameOut.hasOverlayContent = true;
+  auto nameIn = nameOut;
+  auto logo = layer("logo:a", "media", {.8f, 0.f, .2f, .2f});
+  logo.mediaAssetId = "logo";
+  std::vector<CompositorRenderPlanLayer> out{tile("zoom:1", kLeft), nameOut};
+  std::vector<CompositorRenderPlanLayer> in{tile("zoom:1", kLeft), nameIn, logo};
+  const auto matches = sm::match(out, in);
+  ASSERT_EQ(matches.size(), 3u);
+  const auto* stayed = find(matches, 0, 0);
+  const auto* name = find(matches, 1, 1);
+  ASSERT_NE(stayed, nullptr);
+  ASSERT_NE(name, nullptr);
+  if (!stayed || !name) return;
+  EXPECT_EQ(stayed->treatment, sm::Treatment::Stay);
+  EXPECT_EQ(name->treatment, sm::Treatment::Move);
+  EXPECT_EQ(name->identity, "zoom:1");
+  EXPECT_STREQ(name->rule, "tiles-follower");
+  for (const auto& m : matches) {
+    EXPECT_NE(m.treatment, sm::Treatment::FadeOut);
+  }
+}
+
+// Presence counts sourceId AND participantId: a layer keyed by another source
+// but carrying the person's participantId still keeps that person on screen.
+TEST(SmartMove, PresenceCountsSourceAndParticipant) {
+  std::vector<CompositorRenderPlanLayer> out{tile("zoom:7", kLeft)};
+  auto framed = layer("route:framed", "participant-video", kFull);
+  framed.sourceId = "framer:7";
+  framed.participantId = "7";
+  std::vector<CompositorRenderPlanLayer> in{framed};
+  const auto matches = sm::match(out, in);
+  const auto* gone = find(matches, 0, -1);
+  ASSERT_NE(gone, nullptr);
+  if (gone) EXPECT_EQ(gone->treatment, sm::Treatment::FadeOut);
+  EXPECT_EQ(sm::personKey(framed), "framer:7");
+}
+
 TEST(SmartMove, WallBackgroundsMatchOneToOne) {
   auto bgOut = layer("tiles-bg:tiles:a", "tiles-background", kFull);
   bgOut.sourceId = bgOut.layerId;

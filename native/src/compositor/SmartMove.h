@@ -87,14 +87,22 @@ struct Match {
   const char* rule = nullptr;
 };
 
-// The person a layer references: its sourceId, else its participantId
-// normalised to "zoom:<pid>" (a participantId that already carries a source
-// prefix such as "capture:<id>" is kept as is), else empty.
-inline std::string personKey(const modules::CompositorRenderPlanLayer& layer) {
-  if (!layer.sourceId.empty()) return layer.sourceId;
+namespace detail {
+// participantId normalised to "zoom:<pid>"; one that already carries a source
+// prefix such as "capture:<id>" is kept as is.
+inline std::string participantKey(const modules::CompositorRenderPlanLayer& layer) {
   if (layer.participantId.empty()) return {};
   if (layer.participantId.find(':') != std::string::npos) return layer.participantId;
   return "zoom:" + layer.participantId;
+}
+}  // namespace detail
+
+// The person a layer references first: its sourceId, else its normalised
+// participantId, else empty. Presence (slide vs fade) counts BOTH fields, since
+// spec 5.2 says either one names the person.
+inline std::string personKey(const modules::CompositorRenderPlanLayer& layer) {
+  if (!layer.sourceId.empty()) return layer.sourceId;
+  return detail::participantKey(layer);
 }
 
 // True when drawing `b` in place of `a` changes no pixel the plan describes.
@@ -143,8 +151,9 @@ inline bool sameVisual(const modules::CompositorRenderPlanLayer& a, const module
 //   2. Move: a lead identity unique on each side for its rule, valid boxes.
 //   3. Unmatched leads with a person identity, unique on their own side, slide
 //      when the other side references that person nowhere; else they fade.
-//   4. Followers ride their lead: one whose lead Moved, unique on each side by
-//      (rule, identity, kind), Moves; one whose lead slid slides the same way;
+//   4. Followers ride their lead: one whose lead Moved or Stayed, unique on each
+//      side by (rule, identity, kind), Moves (a stayed lead's followers keep
+//      their box, so nothing dips); one whose lead slid slides the same way;
 //      any other follower fades. A follower never matches on its own.
 //   5. Everything else fades.
 // A rule never matches across rules. A zero-size or non-finite box is never
@@ -159,6 +168,37 @@ inline std::vector<Match> match(const std::vector<modules::CompositorRenderPlanL
   std::vector<bool> outDone(out.size(), false), inDone(in.size(), false);
   const auto valid = [](const modules::CompositorRenderPlanLayer& l) { return detail::validBox(l.rect); };
 
+  // A layer's role under the first applicable rule: a lead (with identity), a
+  // follower (with the identity it rides), or neither.
+  struct Tag { bool lead = false; bool follower = false; size_t rule = 0; std::string identity; };
+  const auto tag = [&](const modules::CompositorRenderPlanLayer& layer) {
+    Tag t;
+    for (size_t r = 0; r < rules.size(); ++r) {
+      const auto lead = rules[r].identity ? rules[r].identity(layer) : std::string_view{};
+      if (!lead.empty()) {
+        std::string identity(lead);
+        if (identity.front() == '#' && identity.back() == ':') {
+          if (layer.sourceId.empty()) continue;
+          identity += layer.sourceId;
+        }
+        t.lead = true;
+        t.rule = r;
+        t.identity = std::move(identity);
+        return t;
+      }
+      const auto rides = rules[r].follows ? rules[r].follows(layer) : std::string_view{};
+      if (!rides.empty()) {
+        t.follower = true;
+        t.rule = r;
+        t.identity = std::string(rides);
+        return t;
+      }
+    }
+    return t;
+  };
+  // Leads present on both sides (Stayed or Moved): their followers ride along.
+  std::set<Key> ridingLeads, slidOutLeads, slidInLeads;
+
   // 1. Stay.
   {
     std::map<std::string_view, std::vector<int>> outById, inById;
@@ -171,33 +211,19 @@ inline std::vector<Match> match(const std::vector<modules::CompositorRenderPlanL
       if (!valid(out[i]) || !valid(in[j]) || !sameVisual(out[i], in[j])) continue;
       outDone[i] = inDone[j] = true;
       result.push_back({int(i), int(j), Treatment::Stay, {}, nullptr});
+      if (auto t = tag(out[i]); t.lead) ridingLeads.insert({t.rule, std::move(t.identity)});
     }
   }
 
-  // Leads and followers of the remaining layers, each under its first
-  // applicable rule.
+  // Leads and followers of the remaining layers.
   struct Tagged { int index; size_t rule; std::string identity; };
   const auto classify = [&](const Layers& side, const std::vector<bool>& done, std::vector<Tagged>& leads,
                             std::vector<Tagged>& followers) {
     for (size_t i = 0; i < side.size(); ++i) {
       if (done[i]) continue;
-      for (size_t r = 0; r < rules.size(); ++r) {
-        const auto lead = rules[r].identity ? rules[r].identity(side[i]) : std::string_view{};
-        if (!lead.empty()) {
-          std::string identity(lead);
-          if (identity.front() == '#' && identity.back() == ':') {
-            if (side[i].sourceId.empty()) continue;
-            identity += side[i].sourceId;
-          }
-          leads.push_back({int(i), r, std::move(identity)});
-          break;
-        }
-        const auto rides = rules[r].follows ? rules[r].follows(side[i]) : std::string_view{};
-        if (!rides.empty()) {
-          followers.push_back({int(i), r, std::string(rides)});
-          break;
-        }
-      }
+      auto t = tag(side[i]);
+      if (t.lead) leads.push_back({int(i), t.rule, std::move(t.identity)});
+      else if (t.follower) followers.push_back({int(i), t.rule, std::move(t.identity)});
     }
   };
   std::vector<Tagged> outLeads, inLeads, outFollowers, inFollowers;
@@ -208,7 +234,6 @@ inline std::vector<Match> match(const std::vector<modules::CompositorRenderPlanL
   std::map<Key, std::vector<size_t>> outByKey, inByKey;
   for (size_t k = 0; k < outLeads.size(); ++k) outByKey[{outLeads[k].rule, outLeads[k].identity}].push_back(k);
   for (size_t k = 0; k < inLeads.size(); ++k) inByKey[{inLeads[k].rule, inLeads[k].identity}].push_back(k);
-  std::set<Key> movedLeads, slidOutLeads, slidInLeads;
   for (const auto& [key, outKs] : outByKey) {
     const auto found = inByKey.find(key);
     if (outKs.size() != 1 || found == inByKey.end() || found->second.size() != 1) continue;
@@ -217,7 +242,7 @@ inline std::vector<Match> match(const std::vector<modules::CompositorRenderPlanL
     if (!valid(out[size_t(o.index)]) || !valid(in[size_t(n.index)])) continue;
     outDone[size_t(o.index)] = inDone[size_t(n.index)] = true;
     result.push_back({o.index, n.index, Treatment::Move, key.second, rules[key.first].name});
-    movedLeads.insert(key);
+    ridingLeads.insert(key);
   }
 
   // 3. Unmatched leads. Person presence counts every layer of the other side
@@ -226,8 +251,8 @@ inline std::vector<Match> match(const std::vector<modules::CompositorRenderPlanL
     std::unordered_set<std::string> people;
     for (const auto& l : side) {
       if (!l.graphicsInstanceId.empty()) continue;
-      auto key = personKey(l);
-      if (!key.empty()) people.insert(std::move(key));
+      if (!l.sourceId.empty()) people.insert(l.sourceId);
+      if (auto key = detail::participantKey(l); !key.empty()) people.insert(std::move(key));
     }
     return people;
   };
@@ -270,7 +295,7 @@ inline std::vector<Match> match(const std::vector<modules::CompositorRenderPlanL
   }
   for (const auto& [key, outKs] : outFollowerKeys) {
     const auto& [rule, identity, kind] = key;
-    if (movedLeads.count({rule, identity}) == 0) continue;
+    if (ridingLeads.count({rule, identity}) == 0) continue;
     const auto found = inFollowerKeys.find(key);
     if (outKs.size() != 1 || found == inFollowerKeys.end() || found->second.size() != 1) continue;
     const auto& o = outFollowers[outKs.front()];
