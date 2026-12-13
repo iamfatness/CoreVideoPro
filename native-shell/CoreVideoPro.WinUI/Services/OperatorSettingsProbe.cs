@@ -64,8 +64,6 @@ internal sealed class OperatorSettingsProbe(string reportPath, bool streamDestin
             checks.Add("first Join validates current visible field, without attempting a meeting");
             window.AppWindow.Resize(new SizeInt32(900, 640));
             checks.Add("Settings narrow window resize");
-            Require(Descendants(page).OfType<ToggleSwitch>().Any(t => t.Name == "OhgShowOption" && !t.IsOn), "Optional OHG workspace control is missing or not off by default");
-            checks.Add("Settings exposes the default-off optional OHG workspace control");
             await CheckSourceOptions(window, checks, Path.GetDirectoryName(Path.GetFullPath(reportPath))!);
             await CheckSourcesLayout(window, checks,Path.GetDirectoryName(Path.GetFullPath(reportPath))!);
             await CheckLowerThirdText(window, checks);

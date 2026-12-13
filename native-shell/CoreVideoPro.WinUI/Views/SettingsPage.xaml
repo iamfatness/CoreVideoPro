@@ -165,16 +165,6 @@
                                Style="{StaticResource StudioBody}" />
                 </StackPanel>
             </Border>
-
-            <Border Style="{StaticResource SettingsSectionBorder}">
-                <StackPanel Spacing="10">
-                    <TextBlock Text="Optional workspaces" Style="{StaticResource StudioSectionTitle}" />
-                    <ToggleSwitch x:Name="OhgShowOption" Header="Enable OHG Show workspace"
-                                  IsOn="{x:Bind Studio.OhgShowEnabled, Mode=TwoWay}" />
-                    <TextBlock Text="Show the experimental OHG controls in navigation. Turning this off preserves your OHG configuration."
-                               Style="{StaticResource StudioBody}" TextWrapping="Wrap" />
-                </StackPanel>
-            </Border>
         </StackPanel>
     </ScrollViewer>
 </UserControl>

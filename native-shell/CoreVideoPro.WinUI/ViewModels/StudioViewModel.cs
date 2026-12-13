@@ -2156,8 +2156,6 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
 
     public bool IsAutomationTab => ActiveTab == StudioTab.Automation;
 
-    public bool IsOhgShowTab => ActiveTab == StudioTab.OhgShow;
-
     public string ActiveTabKey => ActiveTab.ToString();
 
     private static readonly TabChrome SelectedTabChrome = new()
@@ -2192,7 +2190,6 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
 
     public TabChrome AutomationTabChrome => ChromeFor(ActiveTab, StudioTab.Automation);
 
-    public TabChrome OhgShowTabChrome => ChromeFor(ActiveTab, StudioTab.OhgShow);
 
     /// <summary>The chrome selector, extracted so the "selected tab is highlighted" rule is one
     /// place rather than one ternary per tab. Pure apart from the two shared static brushes.</summary>
@@ -3914,7 +3911,6 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
 
     partial void OnActiveTabChanged(StudioTab value)
     {
-        if (!KeepNavigationAvailable(value)) return;
         EditNavigationTabChanged?.Invoke(value);
         foreach (var name in StudioTabPlumbing.ActiveTabDependentProperties)
         {
@@ -12084,7 +12080,6 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
         new()
         {
             Version = ProductionOutputPreferences.CurrentVersion,
-            OhgShowEnabled = OhgShowEnabled,
             FfmpegBinDirectory = FfmpegBinDirectory,
             StreamRtmpEnabled = StreamRtmpEnabled,
             NdiOutputEnabled = NdiOutputEnabled,
@@ -12302,7 +12297,6 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
     private void ApplyProductionOutputPreferences(ProductionOutputPreferences preferences)
     {
         Overlays.RestoreAppearance(preferences.LowerThirdAppearance,preferences.LowerThirdPresets);
-        OhgShowEnabled = preferences.OhgShowEnabled;
         RestorePersistedSourceGrades(preferences.SourceGrades);
         RestoreScopePreferences(preferences.ScopeRegions);
         FfmpegBinDirectory = preferences.FfmpegBinDirectory ?? FfmpegBinDirectory;

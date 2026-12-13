@@ -4,18 +4,18 @@ using Xunit;
 
 namespace CoreVideoPro.WinUI.Tests;
 
-/// <summary>The per-route rewrite behind an OHG look (spec §8 applyLook / D11 route naming).
+/// <summary>The per-route rewrite behind scene.cue with routes (kept from the retired OHG look path, #1424).
 ///
 /// The case that matters most is an UNASSIGNED slot: publish-time resolution
 /// (<c>ResolveRouteFromShowInput</c> → <c>ShowInputRosterService.ApplySlotRoute</c>) returns
 /// early on one, so if the writer does not clear the route's own source ids the box composites
 /// WHOEVER IT CARRIED BEFORE — on preview, then on PROGRAM after the take.</summary>
-public sealed class OhgRouteSlotWriterTests
+public sealed class SceneRouteSlotWriterTests
 {
     private static SourceRoute RouteCarrying(string? participantId = "guest-was-here", string? captureDeviceId = null)
         => new()
         {
-            Id = "ohg-box-1",
+            Id = "box-1",
             Mode = SourceRouteMode.Fixed,
             ParticipantId = participantId,
             CaptureDeviceId = captureDeviceId,
@@ -39,7 +39,7 @@ public sealed class OhgRouteSlotWriterTests
     {
         var route = RouteCarrying();
 
-        OhgRouteSlotWriter.ApplyOhgSlotToRoute(route, 3, Slot(3));
+        SceneRouteSlotWriter.ApplySlotToRoute(route, 3, Slot(3));
 
         Assert.Equal(3, route.ShowInputSlotNumber);
         Assert.Null(route.ParticipantId);
@@ -54,7 +54,7 @@ public sealed class OhgRouteSlotWriterTests
     {
         var route = RouteCarrying(participantId: null, captureDeviceId: "cam-1");
 
-        OhgRouteSlotWriter.ApplyOhgSlotToRoute(route, 3, Slot(3));
+        SceneRouteSlotWriter.ApplySlotToRoute(route, 3, Slot(3));
 
         Assert.Null(route.CaptureDeviceId);
     }
@@ -64,7 +64,7 @@ public sealed class OhgRouteSlotWriterTests
     {
         var route = RouteCarrying();
 
-        OhgRouteSlotWriter.ApplyOhgSlotToRoute(route, 9, resolvedSlot: null);
+        SceneRouteSlotWriter.ApplySlotToRoute(route, 9, resolvedSlot: null);
 
         Assert.Equal(9, route.ShowInputSlotNumber);
         Assert.Null(route.ParticipantId);
@@ -76,7 +76,7 @@ public sealed class OhgRouteSlotWriterTests
     {
         var route = RouteCarrying(participantId: "stale-guest");
 
-        OhgRouteSlotWriter.ApplyOhgSlotToRoute(route, 2, Slot(2, ShowInputKind.ZoomParticipant, participantId: "16778240"));
+        SceneRouteSlotWriter.ApplySlotToRoute(route, 2, Slot(2, ShowInputKind.ZoomParticipant, participantId: "16778240"));
 
         Assert.Equal(2, route.ShowInputSlotNumber);
         Assert.Equal(SourceRouteMode.Fixed, route.Mode);
@@ -89,7 +89,7 @@ public sealed class OhgRouteSlotWriterTests
     {
         var route = RouteCarrying(participantId: "stale-guest");
 
-        OhgRouteSlotWriter.ApplyOhgSlotToRoute(route, 5, Slot(5, ShowInputKind.UvcWebcam, captureDeviceId: "cam-42"));
+        SceneRouteSlotWriter.ApplySlotToRoute(route, 5, Slot(5, ShowInputKind.UvcWebcam, captureDeviceId: "cam-42"));
 
         Assert.Equal(SourceRouteMode.CaptureDevice, route.Mode);
         Assert.Equal("cam-42", route.CaptureDeviceId);
@@ -101,7 +101,7 @@ public sealed class OhgRouteSlotWriterTests
     {
         var route = RouteCarrying();
 
-        OhgRouteSlotWriter.ApplyOhgSlotToRoute(route, null, Slot(4, ShowInputKind.ZoomParticipant, participantId: "x"));
+        SceneRouteSlotWriter.ApplySlotToRoute(route, null, Slot(4, ShowInputKind.ZoomParticipant, participantId: "x"));
 
         Assert.Equal(SourceRouteMode.None, route.Mode);
         Assert.Null(route.ShowInputSlotNumber);
@@ -116,7 +116,7 @@ public sealed class OhgRouteSlotWriterTests
         // looks at the slot, so a surviving role id would make the whole look a no-op.
         var route = RouteCarrying();
 
-        OhgRouteSlotWriter.ApplyOhgSlotToRoute(route, 1, Slot(1, ShowInputKind.ZoomParticipant, participantId: "p1"));
+        SceneRouteSlotWriter.ApplySlotToRoute(route, 1, Slot(1, ShowInputKind.ZoomParticipant, participantId: "p1"));
 
         Assert.Null(route.ProductionRoleId);
         Assert.Null(route.SpotlightIndex);
@@ -129,7 +129,7 @@ public sealed class OhgRouteSlotWriterTests
         // must never donate its source to this route.
         var route = RouteCarrying();
 
-        OhgRouteSlotWriter.ApplyOhgSlotToRoute(route, 3, Slot(7, ShowInputKind.ZoomParticipant, participantId: "wrong"));
+        SceneRouteSlotWriter.ApplySlotToRoute(route, 3, Slot(7, ShowInputKind.ZoomParticipant, participantId: "wrong"));
 
         Assert.Equal(3, route.ShowInputSlotNumber);
         Assert.Null(route.ParticipantId);

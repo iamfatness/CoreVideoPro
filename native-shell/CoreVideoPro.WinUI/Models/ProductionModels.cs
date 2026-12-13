@@ -210,7 +210,6 @@ public enum StudioTab
     Audio,
     Media,
     Automation,
-    OhgShow,
     Comms
 }
 

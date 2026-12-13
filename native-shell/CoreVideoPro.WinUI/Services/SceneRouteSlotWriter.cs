@@ -3,8 +3,8 @@ using CoreVideoPro.WinUI.Models;
 namespace CoreVideoPro.WinUI.Services;
 
 /// <summary>
-/// The route-rewrite decision behind <c>StudioViewModel.SetPreviewRouteSlots</c> (the OHG
-/// <c>applyLook</c> / <c>setPreview</c> path, spec §8 + D11), extracted as a pure static so it
+/// The route-rewrite decision behind <c>StudioViewModel.SetPreviewRouteSlots</c> (the control API's
+/// <c>scene.cue</c> with <c>routes</c>; kept after the OHG show engine was retired, #1424), extracted as a pure static so it
 /// can be unit-tested — <c>StudioViewModel</c> itself is not constructible in tests.
 ///
 /// **Why this exists at all (fix round 1).** The first cut wrote only
@@ -21,7 +21,7 @@ namespace CoreVideoPro.WinUI.Services;
 /// <see cref="ShowInputRosterService.ApplySlotRoute"/> so there is exactly one kind→route
 /// mapping in the codebase.
 /// </summary>
-internal static class OhgRouteSlotWriter
+internal static class SceneRouteSlotWriter
 {
     /// <summary>
     /// Point one stored PREVIEW route at one Show Input slot.
@@ -40,7 +40,7 @@ internal static class OhgRouteSlotWriter
     /// <paramref name="resolvedSlot"/> is the <see cref="ShowInputSlot"/> with that number from
     /// the shell's roster, or null when there is none.
     /// </summary>
-    internal static void ApplyOhgSlotToRoute(SourceRoute route, int? slot, ShowInputSlot? resolvedSlot)
+    internal static void ApplySlotToRoute(SourceRoute route, int? slot, ShowInputSlot? resolvedSlot)
     {
         // A role-targeted route short-circuits ResolveRouteFromShowInput entirely (R1), so a slot
         // written under a surviving role id would be silently ignored. Clearing it is the same
