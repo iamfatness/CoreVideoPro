@@ -397,6 +397,42 @@ public sealed partial class GraphicsPlayoutSceneTiesTests : IDisposable
         Assert.Equal(2, Creates);
     }
 
+    private static GraphicsPlaylistRow QuestionRow(string text) => Title("qa", Only("interview")) with { Feed = GraphicsPlaylistRow.QuestionFeed,
+        Fields = new Dictionary<string, JsonElement> { ["name"] = JsonSerializer.SerializeToElement(text) } };
+
+    [Fact] public async Task AnEmptyTiedQuestionRowWithdrawsItsArmAndShowsTheNote()
+    {
+        var armed = QuestionRow("What is next?");
+        _state = _state with { Instances = [Existing(armed, "centered-title", scope: "scene") with { SceneIds = ["interview"], FollowScene = true }] };
+        var (_, service) = await Build(QuestionRow(""));
+        Assert.True((await service.ArmTiedRowsAsync()).Accepted);
+        var tie = Commands.Single(c => c.Action == "graphics.instance.update").Body;
+        Assert.False(tie.GetProperty("followScene").GetBoolean());
+        Assert.Equal("global", tie.GetProperty("scope").GetString());
+        Assert.DoesNotContain(_state.Instances, i => i.FollowScene);
+        Assert.Equal(GraphicsSceneTieRules.NoQuestionLoaded, service.Refusal("qa"));
+        Assert.Equal("No question loaded; the question stays off on the next cut.", service.NotArmedReason("qa"));
+        // With no armed instance at all, nothing is created for it.
+        _state = _state with { Instances = [] }; Clear();
+        service.Observe(_state);
+        await service.ArmTiedRowsAsync();
+        Assert.Equal(0, Creates);
+    }
+
+    [Fact] public async Task ApprovingAQuestionArmsTheTiedRow()
+    {
+        var (library, service) = await Build(QuestionRow(""));
+        await service.ArmTiedRowsAsync();
+        Assert.Equal(0, Creates);
+        Assert.NotNull(service.NotArmedReason("qa"));
+        Assert.True(await library.SavePlaylistAsync([QuestionRow("Who pays?")]), library.Status);
+        Assert.True((await service.ArmTiedRowsAsync()).Accepted);
+        Assert.Equal(1, Creates);
+        Assert.True(_state.Instances.Single().FollowScene);
+        Assert.Null(service.NotArmedReason("qa"));
+        Assert.Null(service.Refusal("qa"));
+    }
+
     [Fact] public async Task UntyingANotArmedRowClearsItsNote()
     {
         FillCore();

@@ -30,7 +30,9 @@ public sealed partial class GraphicsPlayoutService
     {
         lock (_armGate)
             return _notArmed.GetValueOrDefault(rowId)
-                ?? _refreshRefused.Values.Where(r => r.RowId == rowId).Select(r => RefreshRefusedNote(r.Reason)).FirstOrDefault();
+                ?? _refreshRefused.Values.Where(r => r.RowId == rowId).Select(r => RefreshRefusedNote(r.Reason)).FirstOrDefault()
+                // Operator-only: a tied Q&A row with no question is not armed. Computed from the row, so loading a question ends it.
+                ?? (Row(rowId) is { SceneTies.Mode: GraphicsSceneTies.Only } row ? GraphicsSceneTieRules.ArmRefusal(row) : null);
     }
     /// <summary>The ids of the tied rows the core refused to arm, in playlist order.</summary>
     public IReadOnlyList<string> NotArmedRowIds() { lock (_armGate) return Playlist.Select(r => r.Id).Where(_notArmed.ContainsKey).ToArray(); }
@@ -303,7 +305,8 @@ public sealed partial class GraphicsPlayoutService
             {
                 if (Row(rowId) is not { } row) continue;
                 // Solo names S12: a Tile names row "All except" follows cuts too, so it is armed like an Only in row.
-                var armsHidden = GraphicsSceneTieRules.Follows(row) && GraphicsSceneTieRules.Refusal(row, row.SceneTies!.Mode) is null;
+                var armsHidden = GraphicsSceneTieRules.Follows(row) && GraphicsSceneTieRules.Refusal(row, row.SceneTies!.Mode) is null
+                    && GraphicsSceneTieRules.ArmRefusal(row) is null; // a tied Q&A row with no question is withdrawn (its ties sync as untied)
                 // P4: a tied Tile names row is armed as hidden plates, one per current person who can have one, each carrying the row's ties
                 // (Ensure sends them on create). An "Only in" row is always in use (final review I2: a direct cut into a tied scene must find
                 // the plates), so the sync's release rule and this arm agree.
@@ -384,7 +387,7 @@ public sealed partial class GraphicsPlayoutService
                     // Stale entries of rows no longer armable (untied, deleted, no longer "Only in", a names list or Guest) or of another epoch
                     // need no refresh: their stale mark and any refused-refresh note end.
                     var live = state.Instances.Where(i => Row(RowOf(i.InstanceId)?.Id ?? "") is { SceneTies.Mode: GraphicsSceneTies.Only } armable &&
-                        GraphicsSceneTieRules.Refusal(armable, GraphicsSceneTies.Only) is null).Select(i => i.InstanceId).ToHashSet(StringComparer.Ordinal);
+                        GraphicsSceneTieRules.Refusal(armable, GraphicsSceneTies.Only) is null && GraphicsSceneTieRules.ArmRefusal(armable) is null).Select(i => i.InstanceId).ToHashSet(StringComparer.Ordinal);
                     _staleOnAir.RemoveWhere(id => !live.Contains(id));
                     foreach (var (id, refused) in _refreshRefused.Where(r => !_staleOnAir.Contains(r.Key) || !r.Value.Key.StartsWith(epoch + "|", StringComparison.Ordinal)).ToArray())
                     {

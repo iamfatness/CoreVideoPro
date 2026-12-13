@@ -2494,9 +2494,12 @@ question queue saved on the row in the show file** and the operator types or pas
     import), does it load the first unanswered question in the list (`ForShow`, a passed-over one included). Only Next advances.
   - With nothing to show (no question loaded or waiting, and no text on the row), the Show or Cue is refused on the row ("has no questions
     waiting. Add one in its DATA card."), so an empty plate never goes up.
-  - **Scene ties are the gap.** An "Only in" tie arms the row's hidden instance with the row's current text in the core, and the cut
-    shows it without passing the funnel. A tied Q&A row with nothing loaded can therefore enter with an empty plate. Load a question
-    first (Next, or a Show), or don't tie the Q&A row.
+  - **A tied Q&A row with no question is not armed** (any Take mode). An "Only in" tie arms the row's hidden instance with the row's current
+    text, so a cut shows it without passing the funnel; `GraphicsSceneTieRules.ArmRefusal` therefore refuses to arm a Q&A row whose question
+    text (the `name` field) is empty. Its existing armed instance is withdrawn the way an untied row is (the ties sync as global, no follow),
+    none is created, and the cut enters nothing for it; the look still moves. The row's lasting rail note (operator only; nothing is ever drawn
+    on Program or Preview) reads "No question loaded; the question stays off on the next cut." Loading or approving a question changes the row's
+    content, so the arm key refreshes and the next arm re-arms it (see "Armed rows stay current").
 - **Next** (`NextQuestionAsync`; fix round 1b, corrected ruling). The list keeps its order, and "loaded" (`currentId`) is a pointer into it,
   not a removal.
   - Next moves the pointer to the next unanswered question after the current one, in list order (`GraphicsQuestionQueue.Advance`,
