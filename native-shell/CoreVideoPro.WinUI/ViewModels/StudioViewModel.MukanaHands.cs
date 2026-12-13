@@ -85,6 +85,7 @@ public sealed partial class StudioViewModel
             {
                 _panelistLinks = new MukanaPanelistLinks();
                 _panelistLinks.Changed += DeferMukanaHandsChanged;
+                _panelistLinks.Changed += DeferMukanaNamesChanged; // #1425: links also feed on-air names
             }
             return _panelistLinks;
         }

@@ -705,6 +705,26 @@
       ]
     },
     {
+      "Id": "mukana.names.set",
+      "Title": "Use Mukana names on screen",
+      "Description": "Turn on-screen names from Mukana registrations on or off (default on). Typed Sources names always win. On air, a changed name waits for Update. Replies {message}.",
+      "OscAddress": "/cvp/mukana/names/set",
+      "Params": [
+        {
+          "Name": "enabled",
+          "Type": "bool",
+          "Required": true
+        }
+      ]
+    },
+    {
+      "Id": "mukana.names.state",
+      "Title": "Mukana names state",
+      "Description": "Replies {enabled, connected, registryCount, inputs:[{sourceId, slot, zoomName, name, title, origin (typed|mukana|zoom), pin, how (linked|pin-in-name|null)}]}.",
+      "OscAddress": "/cvp/mukana/names/state",
+      "Params": []
+    },
+    {
       "Id": "view.setMode",
       "Title": "Set view mode",
       "Description": "Set the operator view (program/preview/program-preview/multiview); programPreview is accepted as a legacy alias.",

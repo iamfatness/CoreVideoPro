@@ -148,6 +148,10 @@ public static class ControlActionRegistry
                 new[] { new ControlParam("key", s, true) }),
             new("tiles.hands.state", "Hands wall state", "List everyone the raised-hands wall considered, as [{key, name, label, reason, sourceId, seated}]. A scene that is unknown or not a hands wall is refused.",
                 new[] { new ControlParam("sceneId", s, true) }),
+            new("mukana.names.set", "Use Mukana names on screen", "Turn on-screen names from Mukana registrations on or off (default on). Typed Sources names always win. On air, a changed name waits for Update. Replies {message}.",
+                new[] { new ControlParam("enabled", b, true) }),
+            new("mukana.names.state", "Mukana names state", "Replies {enabled, connected, registryCount, inputs:[{sourceId, slot, zoomName, name, title, origin (typed|mukana|zoom), pin, how (linked|pin-in-name|null)}]}.",
+                System.Array.Empty<ControlParam>()),
             new("view.setMode", "Set view mode", "Set the operator view (program/preview/program-preview/multiview); programPreview is accepted as a legacy alias.",
                 new[] { new ControlParam("mode", s, true, ViewModeContract.SupportedModes) }),
 

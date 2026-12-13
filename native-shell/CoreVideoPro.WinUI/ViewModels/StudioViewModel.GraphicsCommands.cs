@@ -15,6 +15,8 @@ public sealed partial class StudioViewModel
         var name = ResolveSourceDisplayName(sourceId, participant?.Name ?? capture?.Name ?? fallback);
         var title = participant is null ? "" : string.IsNullOrWhiteSpace(participant.Title) ? participant.RoleLabel : participant.Title;
         var org = participant is null ? "" : string.IsNullOrWhiteSpace(participant.BreakoutRoomName) ? participant.RoleLabel : participant.BreakoutRoomName;
+        // #1425: with no stored secondary line, a matched guest's line is the Mukana location (the name above is already the on-air name).
+        (title, org) = Services.OnAirNames.DefaultTitleOrg(_nameBook, sourceId, title, org);
         var resolved = Services.SourceLowerThirdText.Resolve(_sourceSecondaryLines, sourceId, title, org);
         return (name, Services.SourceLowerThirdText.Preview(resolved.Title, resolved.Org));
     }
@@ -24,7 +26,9 @@ public sealed partial class StudioViewModel
         foreach(var source in GraphicsWorkspace.State?.Sources ?? []) {
             if(source.Identity is not { } identity || !source.VideoOn) continue;
             var text=GraphicsSourceText(identity.SourceId,source.DisplayName);
-            texts[identity.SourceId]=new() {Binding=identity,Name=identity.SourceId.StartsWith("capture:",StringComparison.Ordinal)?text.Name:_sourceDisplayNames.TryGetValue(identity.SourceId,out var name)?name:null,Secondary=text.Title};
+            // #1425: a non-capture name is the on-air name (typed, Mukana or cleaned Zoom) when it differs from the raw name; else null.
+            var raw=RoomVideoParticipants.FirstOrDefault(p => "zoom:" + p.Id == identity.SourceId)?.Name ?? source.DisplayName;
+            texts[identity.SourceId]=new() {Binding=identity,Name=identity.SourceId.StartsWith("capture:",StringComparison.Ordinal)||!string.Equals(text.Name,raw,StringComparison.Ordinal)?text.Name:null,Secondary=text.Title};
         }
         return new() {Rules=rules,SourceTexts=texts};
     }

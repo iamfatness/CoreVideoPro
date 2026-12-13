@@ -256,6 +256,14 @@ enum ControlManifestGenerated {
             ]),
             availability: .blocked(workstream: "TIL", label: "CoreVideo Tiles")),
         ControlManifestEntry(
+            action: ControlAction(id: "mukana.names.set", title: "Use Mukana names on screen", description: "Turn on-screen names from Mukana registrations on or off (default on). Typed Sources names always win. On air, a changed name waits for Update. Replies {message}.", params: [
+                ControlParam(name: "enabled", type: .bool, required: true, description: nil),
+            ]),
+            availability: .blocked(workstream: "TIL", label: "CoreVideo Tiles")),
+        ControlManifestEntry(
+            action: ControlAction(id: "mukana.names.state", title: "Mukana names state", description: "Replies {enabled, connected, registryCount, inputs:[{sourceId, slot, zoomName, name, title, origin (typed|mukana|zoom), pin, how (linked|pin-in-name|null)}]}.", params: []),
+            availability: .blocked(workstream: "TIL", label: "CoreVideo Tiles")),
+        ControlManifestEntry(
             action: ControlAction(id: "view.setMode", title: "Set view mode", description: "Set the operator view (program/preview/program-preview/multiview); programPreview is accepted as a legacy alias.", params: [
                 ControlParam(name: "mode", type: .string, required: true, description: "program, preview, program-preview, multiview"),
             ]),

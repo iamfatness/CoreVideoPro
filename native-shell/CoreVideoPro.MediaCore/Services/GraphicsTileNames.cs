@@ -8,14 +8,14 @@ namespace CoreVideoPro.MediaCore.Services;
 /// <summary>One routed source the resolver may give a plate. <see cref="NeedsSourcesName"/> is true for every person kind but a Zoom
 /// participant (a camera's device name is never a person's name). <see cref="IsSelf"/> is the CoreVideo user's own Zoom video (the SDK's
 /// <c>is_me</c>): it never gets a plate, even when the operator routes it (final review M1).</summary>
-public sealed record GraphicsTileNameCandidate(string SourceId, int SlotNumber, bool IsPerson, bool NeedsSourcesName, string? SourcesName, string SourcesTitle, string? ZoomName, bool IsSelf = false)
+public sealed record GraphicsTileNameCandidate(string SourceId, int SlotNumber, bool IsPerson, bool NeedsSourcesName, string? SourcesName, string SourcesTitle, string? ZoomName, bool IsSelf = false, string? RegisteredName = null)
 {
     /// <summary>Solo names ruling S15: the person is on Program now (a route of the Program scene shows them, the current active speaker
     /// included). Past the 16-plate cap they always get a plate; the least recently visible others give theirs up.</summary>
     public bool Priority { get; init; }
 }
 
-/// <summary><paramref name="Origin"/> is "sources" or "zoom". A person with no title (<see cref="HasTitle"/> false) gets the pack's compact
+/// <summary><paramref name="Origin"/> is "sources", "mukana" or "zoom". A person with no title (<see cref="HasTitle"/> false) gets the pack's compact
 /// template as their full plate too, so the plate has no empty band.</summary>
 public sealed record GraphicsTileNamePlate(string SourceId, int SlotNumber, string Name, string Title, string Origin, IReadOnlyList<string> Flags)
 {
@@ -33,7 +33,7 @@ public sealed record GraphicsTilePerson(string SourceId, int SlotNumber, string 
     public bool HasName => Name.Length > 0;
     /// <summary>The name, or the slot label for a person with none.</summary>
     public string Display => Name.Length > 0 ? Name : Label;
-    public string OriginText => Origin switch { "sources" => GraphicsOperateWords.OriginSources, "zoom" => GraphicsOperateWords.OriginZoom, _ => "" };
+    public string OriginText => Origin switch { "sources" => GraphicsOperateWords.OriginSources, "zoom" => GraphicsOperateWords.OriginZoom, "mukana" => GraphicsOperateWords.OriginMukana, _ => "" };
     public IReadOnlyList<string> FlagTexts => [.. Flags.Select(GraphicsTileNames.FlagText).Where(t => t.Length > 0)];
     /// <summary>The core's tile state in words; a plate that steps aside names what it steps aside for (S10, "steps aside for Headline").</summary>
     public string TileStateText => TileState == "lower-third" && AsideName.Length > 0 ? GraphicsOperateWords.StepsAsideFor(AsideName) : GraphicsTileNames.TileStateText(TileState);
@@ -82,12 +82,14 @@ public static class GraphicsTileNames
             .OrderByDescending(c => c.Priority).ThenByDescending(c => recency?.Invoke(c.SourceId) ?? 0).ThenBy(c => c.SlotNumber)
             .ThenBy(c => c.SourceId, StringComparer.Ordinal).Take(MaxPlates).Select(c => c.SourceId).ToHashSet(StringComparer.Ordinal);
 
-    /// <summary>Sources name and title first, else the Zoom name (no title: ruling 7), else null (no plate). Every name is <see cref="Clean"/>ed
+    /// <summary>Sources name and title first, then a registered Mukana name (with the location as title), else the Zoom name (no title: ruling 7), else null (no plate). Every name is <see cref="Clean"/>ed
     /// first, so a name of nothing but control characters is no name.</summary>
     private static (string Name, string Title, string Origin)? Pick(GraphicsTileNameCandidate c)
     {
         var sources = Clean(c.SourcesName); var zoom = NameOnly(Clean(c.ZoomName));
         if (sources.Length > 0) return (sources, Clean(c.SourcesTitle), "sources");
+        var registered = Clean(c.RegisteredName); // a Mukana registration: its location is the title (owner answer, spec section 9)
+        if (registered.Length > 0) return (registered, Clean(c.SourcesTitle), "mukana");
         if (!c.NeedsSourcesName && zoom.Length > 0) return (zoom, "", "zoom"); // ruling 7: Zoom role labels never become titles
         return null;
     }

@@ -183,6 +183,112 @@ public sealed class MukanaApiLoopbackTests
         Assert.Empty(source.Panelists);
     }
 
+    private const string RegistryJson = """{"status":"success","data":{"panelists":[{"PanelName":"Bill Davis","PanelPIN":1685,"PanelLoc":"Austin"}]}}""";
+    private const string BillReply = """{"type":"response","endpoint":"all-hands","data":{"status":"success","data":{"panelists":[{"PanelName":"Bill Davis","PanelPIN":1685,"PanelLoc":""}]}}}""";
+
+    [Fact]
+    public async Task Socket_registry_response_sets_Registry()
+    {
+        using var server = new Fixture(acceptSockets: true);
+        var changes = 0;
+        using var source = new MukanaQuestionSource(_ => { }, () => Interlocked.Increment(ref changes), Fast);
+        source.Open(server.Root.AbsoluteUri);
+        var socket = await server.Socket.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        await Until(() => server.Received.Any(m => m.Contains("\"endpoint\":\"all-hands\"")));
+        var before = changes;
+        await Send(socket, BillReply);
+        await Until(() => source.Registry.Count == 1);
+        Assert.True(changes > before);
+        Assert.Equal(new MukanaPanelist(1685, "Bill Davis", "", false), source.Registry[0]);
+    }
+
+    [Fact]
+    public async Task Registry_error_reply_keeps_registry_and_status()
+    {
+        using var server = new Fixture(acceptSockets: true);
+        using var source = new MukanaQuestionSource(_ => { }, () => { }, Fast);
+        source.Open(server.Root.AbsoluteUri);
+        var socket = await server.Socket.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        await Until(() => source.Status == MukanaApi.LiveStatus);
+        await Send(socket, BillReply);
+        await Until(() => source.Registry.Count == 1);
+        await Send(socket, """{"type":"response","endpoint":"all-hands","error":"boom"}""");
+        await Send(socket, """{"type":"response","endpoint":"all-hands","data":{"status":"error"}}""");
+        await Send(socket, """{"type":"broadcast","event":"question-changed","data":null}""");
+        await Task.Delay(200);
+        Assert.Single(source.Registry);
+        Assert.Equal(MukanaApi.LiveStatus, source.Status);
+    }
+
+    [Fact]
+    public async Task Polling_reads_api_all_hands()
+    {
+        using var server = new Fixture(acceptSockets: false);
+        server.RegistryBody = RegistryJson;
+        using var source = new MukanaQuestionSource(_ => { }, () => { }, Fast);
+        source.Open("ws://127.0.0.1:" + server.Root.Port);
+        await Until(() => source.Registry.Count == 1);
+        Assert.Equal("Bill Davis", source.Registry[0].Name);
+    }
+
+    [Fact]
+    public void SetRegistry_identical_rows_raises_no_change()
+    {
+        var changes = 0;
+        using var source = new MukanaQuestionSource(_ => { }, () => changes++, Fast);
+        source.SetRegistry(MukanaApi.ParseRegistry(RegistryJson)!);
+        source.SetRegistry(MukanaApi.ParseRegistry(RegistryJson)!);
+        Assert.Equal(1, changes);
+    }
+
+    [Fact]
+    public async Task Registry_kept_when_socket_drops()
+    {
+        using var server = new Fixture(acceptSockets: true);
+        using var source = new MukanaQuestionSource(_ => { }, () => { }, Fast);
+        source.Open(server.Root.AbsoluteUri);
+        var socket = await server.Socket.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        await Send(socket, BillReply);
+        await Send(socket, """{"type":"broadcast","event":"hands-state-all","data":{"questionId":"q1","panelists":[{"PanelName":"Bob","PanelPIN":5,"PanelLoc":"","Status":"q"}]}}""");
+        await Until(() => source.Registry.Count == 1 && source.HandsLive);
+        await socket.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, "bye", CancellationToken.None);
+        await Until(() => !source.HandsLive);
+        Assert.Single(source.Registry);
+    }
+
+    [Fact]
+    public async Task Disconnect_clears_registry()
+    {
+        using var server = new Fixture(acceptSockets: true);
+        using var source = new MukanaQuestionSource(_ => { }, () => { }, Fast);
+        source.Open(server.Root.AbsoluteUri);
+        var socket = await server.Socket.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        await Send(socket, BillReply);
+        await Until(() => source.Registry.Count == 1);
+        source.Close();
+        Assert.Empty(source.Registry);
+    }
+
+    [Fact]
+    public async Task TryRegistration_prefers_registry_then_online()
+    {
+        using var server = new Fixture(acceptSockets: true);
+        using var source = new MukanaQuestionSource(_ => { }, () => { }, Fast);
+        source.Open(server.Root.AbsoluteUri);
+        var socket = await server.Socket.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        await Send(socket, """{"type":"response","endpoint":"panelist","data":{"panelists":[{"displayName":"B. Davis","pin":1685,"loc":"","online":true},{"displayName":"Ann","pin":77,"loc":"","online":true}]}}""");
+        await Send(socket, BillReply);
+        await Until(() => source.Registry.Count == 1 && source.Panelists.Count == 2);
+        Assert.True(source.TryRegistration(1685, out var bill));
+        Assert.Equal("Bill Davis", bill.Name);
+        Assert.True(source.TryRegistration(77, out var ann));
+        Assert.Equal("Ann", ann.Name);
+        Assert.False(source.TryRegistration(9, out _));
+    }
+
+    [Fact]
+    public void Opening_messages_request_registry() => Assert.Contains(MukanaApi.RegistryRequest, MukanaApi.OpeningMessages);
+
     private static async Task Send(WebSocket socket, string json) =>
         await socket.SendAsync(Encoding.UTF8.GetBytes(json), WebSocketMessageType.Text, true, CancellationToken.None);
 
@@ -217,6 +323,7 @@ public sealed class MukanaApiLoopbackTests
         public int SocketAttempts;
         public string ActiveHands { get; set; } = """{"status":"success","data":{"panelists":[]}}""";
         public string PanelistBody { get; set; } = """{"status":"success","data":{"panelists":[]}}""";
+        public string RegistryBody { get; set; } = """{"status":"success","data":{"panelists":[]}}""";
         public Func<HttpListenerRequest, string> Poll { get; set; } = _ => """{"status":"success","changed":false}""";
 
         public Fixture(bool acceptSockets)
@@ -270,9 +377,9 @@ public sealed class MukanaApiLoopbackTests
                     context.Response.Close();
                     return;
                 }
-                if (context.Request.Url.AbsolutePath is "/api/active-hands" or "/api/panelist")
+                if (context.Request.Url.AbsolutePath is "/api/active-hands" or "/api/panelist" or "/api/all-hands")
                 {
-                    var body = Encoding.UTF8.GetBytes(context.Request.Url.AbsolutePath == "/api/panelist" ? PanelistBody : ActiveHands);
+                    var body = Encoding.UTF8.GetBytes(context.Request.Url.AbsolutePath switch { "/api/panelist" => PanelistBody, "/api/all-hands" => RegistryBody, _ => ActiveHands });
                     context.Response.ContentType = "application/json";
                     await context.Response.OutputStream.WriteAsync(body);
                     context.Response.Close();

@@ -101,6 +101,7 @@ public sealed class StudioControlSurface : IControlSurface, INativeSnapshotObser
         "scene.tiles.background.set", "scene.tiles.override.set", "scene.tiles.override.clear",
         "scene.tiles.names.set",
         "tiles.hands.pin", "tiles.hands.unpin", "tiles.hands.move", "tiles.hands.add", "tiles.hands.remove", "tiles.hands.state",
+        "mukana.names.set", "mukana.names.state",
     };
 
     private readonly StudioViewModel _vm;
@@ -355,6 +356,9 @@ public sealed class StudioControlSurface : IControlSurface, INativeSnapshotObser
             case "tiles.hands.remove":
             case "tiles.hands.state":
                 return MukanaHandsControl.Invoke(_vm, RouteActionId(actionId), args);
+            case "mukana.names.set":
+            case "mukana.names.state":
+                return MukanaNamesControl.Invoke(_vm, actionId, args);
             case "view.setMode":
                 if (!ViewModeContract.TryNormalize(Str(args, 0), out var viewMode))
                 {

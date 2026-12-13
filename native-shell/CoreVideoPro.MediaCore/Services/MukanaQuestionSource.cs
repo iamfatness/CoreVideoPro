@@ -52,6 +52,21 @@ public sealed class MukanaQuestionSource : IDisposable
     /// <summary>The logged-in panelists from the server; empty until known.</summary>
     public IReadOnlyList<MukanaPanelist> Panelists { get; private set; } = [];
     private static readonly TimeSpan PanelistRefresh = TimeSpan.FromSeconds(30);
+    /// <summary>Everyone who registered (online or not), from the server's all-hands list; empty until known. Kept when a
+    /// socket ends or a read fails; cleared by a new endpoint or stop.</summary>
+    public IReadOnlyList<MukanaPanelist> Registry { get; private set; } = [];
+    public static readonly TimeSpan RegistryRefresh = TimeSpan.FromSeconds(60);
+
+    /// <summary>The row for a PIN: the registry first, then the online list. A blank or "Unknown" name still counts as
+    /// registered (the row is returned); callers treat that name as absent. Because the registry
+    /// is read first, a registry row with a blank or "Unknown" name wins over a named online row for the same PIN.</summary>
+    public bool TryRegistration(int pin, out MukanaPanelist row)
+    {
+        foreach (var candidate in Registry) if (candidate.Pin == pin) { row = candidate; return true; }
+        foreach (var candidate in Panelists) if (candidate.Pin == pin) { row = candidate; return true; }
+        row = default!;
+        return false;
+    }
 
     /// <summary>Classifies a pasted link: a Mukana page or PHP feed link becomes the legacy feed URL, anything else on
     /// http/https/ws/wss becomes a MukanaAPI server address.</summary>
@@ -182,7 +197,7 @@ public sealed class MukanaQuestionSource : IDisposable
         if (newEndpoint) _offer(null);
         Endpoint = endpoint;
         // A refresh of the same server keeps what is known (flagged not live until new data); only a new endpoint forgets it.
-        if (newEndpoint) { Hands = null; Panelists = []; }
+        if (newEndpoint) { Hands = null; Panelists = []; Registry = []; }
         HandsLive = false;
         HandsIncludeRaised = false;
         var api = endpoint is not null && MukanaApi.IsApiServer(endpoint);
@@ -230,6 +245,7 @@ public sealed class MukanaQuestionSource : IDisposable
         var plan = new MukanaApiFallback(_timings);
         string? lastId = null;
         var panelistsDue = DateTimeOffset.MinValue;
+        var registryDue = DateTimeOffset.MinValue;
         try
         {
             while (!token.IsCancellationRequested)
@@ -261,7 +277,9 @@ public sealed class MukanaQuestionSource : IDisposable
                     SetStatus(MukanaApi.PollingStatus);
                     var refreshPanelists = panelistsDue <= DateTimeOffset.UtcNow;
                     if (refreshPanelists) panelistsDue = DateTimeOffset.UtcNow + PanelistRefresh;
-                    await ReadRestAsync(server, refreshPanelists, token);
+                    var refreshRegistry = registryDue <= DateTimeOffset.UtcNow;
+                    if (refreshRegistry) registryDue = DateTimeOffset.UtcNow + RegistryRefresh;
+                    await ReadRestAsync(server, refreshPanelists, refreshRegistry, token);
                 }
                 catch (Exception ex) when (!token.IsCancellationRequested && ex is HttpRequestException or JsonException or OperationCanceledException)
                 {
@@ -277,7 +295,7 @@ public sealed class MukanaQuestionSource : IDisposable
 
     /// <summary>Polling mode: read the queued hands (and, when due, the panelist list) over REST. A failed read marks the hands
     /// not live and keeps the last data; it never fails the poll loop.</summary>
-    private async Task ReadRestAsync(Uri server, bool panelists, CancellationToken token)
+    private async Task ReadRestAsync(Uri server, bool panelists, bool registry, CancellationToken token)
     {
         try
         {
@@ -287,12 +305,32 @@ public sealed class MukanaQuestionSource : IDisposable
         }
         catch (Exception ex) when (!token.IsCancellationRequested && ex is HttpRequestException or OperationCanceledException)
         { SetHands(Hands, live: false, includeRaised: false); }
-        if (!panelists) return;
+        if (panelists)
+        {
+            try
+            {
+                if (MukanaApi.ParsePanelists(await Client.GetStringAsync(new Uri(server, "api/panelist"), token)) is { } list) SetPanelists(list);
+            }
+            catch (Exception ex) when (!token.IsCancellationRequested && ex is HttpRequestException or OperationCanceledException) { }
+        }
+        if (!registry) return;
         try
         {
-            if (MukanaApi.ParsePanelists(await Client.GetStringAsync(new Uri(server, "api/panelist"), token)) is { } list) SetPanelists(list);
+            if (MukanaApi.ParseRegistry(await Client.GetStringAsync(new Uri(server, "api/all-hands"), token)) is { } rows) SetRegistry(rows);
+            else NoteRegistryFailure("unreadable reply");
         }
-        catch (Exception ex) when (!token.IsCancellationRequested && ex is HttpRequestException or OperationCanceledException) { }
+        catch (Exception ex) when (!token.IsCancellationRequested && ex is HttpRequestException or OperationCanceledException)
+        { NoteRegistryFailure(ex.Message); }
+    }
+
+    private bool _registryFailing;
+
+    /// <summary>One Trace line per failure streak; the last registry is kept.</summary>
+    private void NoteRegistryFailure(string why)
+    {
+        if (_registryFailing) return;
+        _registryFailing = true;
+        System.Diagnostics.Trace.WriteLine("mukana-names: registry read failed (" + why + "); keeping the last list");
     }
 
     private void SetHands(MukanaHands? hands, bool live, bool includeRaised)
@@ -308,6 +346,14 @@ public sealed class MukanaQuestionSource : IDisposable
     {
         if (Panelists.SequenceEqual(list)) return;
         Panelists = list;
+        _changed();
+    }
+
+    internal void SetRegistry(IReadOnlyList<MukanaPanelist> list)
+    {
+        _registryFailing = false;
+        if (Registry.SequenceEqual(list)) return;
+        Registry = list;
         _changed();
     }
 
@@ -362,8 +408,14 @@ public sealed class MukanaQuestionSource : IDisposable
         try
         {
             using var timer = new PeriodicTimer(PanelistRefresh);
+            var ticks = 0;
             while (await timer.WaitForNextTickAsync(stop))
+            {
                 await socket.SendAsync(Encoding.UTF8.GetBytes(MukanaApi.PanelistRequest), WebSocketMessageType.Text, true, stop);
+                // The registry changes slowly: every second tick (60 s).
+                if (++ticks % 2 == 0)
+                    await socket.SendAsync(Encoding.UTF8.GetBytes(MukanaApi.RegistryRequest), WebSocketMessageType.Text, true, stop);
+            }
         }
         catch (Exception ex) when (ex is OperationCanceledException or WebSocketException or ObjectDisposedException or InvalidOperationException) { }
     }
@@ -382,6 +434,9 @@ public sealed class MukanaQuestionSource : IDisposable
                 break;
             case MukanaApiMessageKind.Panelists:
                 SetPanelists(message.Panelists ?? []);
+                break;
+            case MukanaApiMessageKind.Registry:
+                SetRegistry(message.Registry ?? []);
                 break;
             case MukanaApiMessageKind.Error:
                 var error = message.Error ?? "";

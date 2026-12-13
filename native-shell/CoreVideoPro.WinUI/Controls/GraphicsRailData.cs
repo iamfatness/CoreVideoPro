@@ -62,6 +62,9 @@ internal sealed class GraphicsRailDataBehavior
         catch (Exception ex) when (ex is not OutOfMemoryException) { return ex.Message.Length > 0 ? ex.Message : "Refused."; }
     }
 
+    /// <summary>The status-line suffix naming how many inputs show a registered Mukana name (#1425); empty when none.</summary>
+    public static string NamesSuffix(int count) => count > 0 ? $" · names for {count} inputs" : "";
+
     /// <summary>The Q&amp;A queue header. The count is the shell's: Mukana reports one question up, never a queue length.</summary>
     public static string QueueHeader(GraphicsFeedQuestion? next) => QuestionQueueHeader + (next is null ? " · none waiting" : " · 1 waiting");
 
@@ -358,7 +361,11 @@ internal sealed partial class GraphicsRailData : UserControl
             var hint = new TextBlock { TextWrapping = TextWrapping.Wrap, FontSize = 12, Foreground = StudioBrushes.Muted,
                 Text = "Paste your Mukana event link, or the address of your MukanaAPI server (http, https, ws or wss). MukanaAPI has no sign-in: use it only on a trusted network." };
             var feedback = new TextBlock { TextWrapping = TextWrapping.Wrap };
-            var panel = new StackPanel { Spacing = 8 }; panel.Children.Add(input); panel.Children.Add(hint); panel.Children.Add(feedback);
+            // #1425: one global switch. Applied at once (persisted by SetMukanaNamesEnabled, which defers the recompute a turn).
+            var namesSwitch = new ToggleSwitch { Header = "Use Mukana names on screen", IsOn = studio.MukanaNamesEnabled, OnContent = "On", OffContent = "Off" };
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(namesSwitch, "Use Mukana names on screen");
+            namesSwitch.Toggled += (_, _) => studio.SetMukanaNamesEnabled(namesSwitch.IsOn);
+            var panel = new StackPanel { Spacing = 8 }; panel.Children.Add(input); panel.Children.Add(hint); panel.Children.Add(namesSwitch); panel.Children.Add(feedback);
             var dialog = new ContentDialog { XamlRoot = XamlRoot, Title = "Mukana questions", Content = panel,
                 PrimaryButtonText = "Connect", CloseButtonText = "Cancel", SecondaryButtonText = source.Endpoint is null ? "" : "Disconnect" };
             dialog.PrimaryButtonClick += (_, args) => {
@@ -393,7 +400,7 @@ internal sealed partial class GraphicsRailData : UserControl
         var body = new StackPanel { Spacing = 6 };
         body.Children.Add(new TextBlock { Text = $"Approved this session: {playout.ApprovedQuestions}", FontSize = 11, Foreground = StudioBrushes.Muted });
         if (studio.MukanaQuestions.Endpoint is not null)
-            body.Children.Add(new TextBlock { Text = studio.MukanaQuestions.Status, TextWrapping = TextWrapping.Wrap, Foreground = StudioBrushes.Muted });
+            body.Children.Add(new TextBlock { Text = studio.MukanaQuestions.Status + GraphicsRailDataBehavior.NamesSuffix(studio.MukanaNamedInputCount), TextWrapping = TextWrapping.Wrap, Foreground = StudioBrushes.Muted });
         if (next is null)
             body.Children.Add(new TextBlock { Text = "Waiting for the next Mukana question.", FontSize = 11, Foreground = StudioBrushes.Muted, TextWrapping = TextWrapping.Wrap });
         else

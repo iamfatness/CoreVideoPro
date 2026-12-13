@@ -11,6 +11,45 @@ public sealed class GraphicsTileNamesTests
         new(id, slot, true, needsSources, sources, title, zoom);
     private static readonly string[] None = [];
 
+    private static GraphicsTileNameCandidate Reg(string id, int slot, string? registered, string? sources = null, string? zoom = null, bool needsSources = false, string title = "") =>
+        new(id, slot, true, needsSources, sources, title, zoom, RegisteredName: registered);
+
+    [Fact]
+    public void Registered_name_used_when_no_sources_name()
+    {
+        var plate = Assert.Single(GraphicsTileNames.Resolve([Reg("a", 1, "Bill Davis", zoom: "Bill Davis | 1685 | Austin", title: "Austin")], None).Plates);
+        Assert.Equal(("Bill Davis", "Austin", "mukana"), (plate.Name, plate.Title, plate.Origin));
+        Assert.True(plate.HasTitle);
+    }
+
+    [Fact]
+    public void Sources_name_beats_registered()
+    {
+        var plate = Assert.Single(GraphicsTileNames.Resolve([Reg("a", 1, "Bill Davis", sources: "Bill D.", zoom: "x", title: "CTO")], None).Plates);
+        Assert.Equal(("Bill D.", "CTO", "sources"), (plate.Name, plate.Title, plate.Origin));
+    }
+
+    [Fact]
+    public void Registered_name_names_a_local_input()
+    {
+        var plate = Assert.Single(GraphicsTileNames.Resolve([Reg("cam", 1, "Bill Davis", zoom: "Logitech BRIO", needsSources: true)], None).Plates);
+        Assert.Equal(("Bill Davis", "mukana"), (plate.Name, plate.Origin));
+    }
+
+    [Fact]
+    public void Zoom_fallback_still_has_no_title()
+    {
+        var plate = Assert.Single(GraphicsTileNames.Resolve([Reg("a", 1, null, zoom: "Ana", title: "X")], None).Plates);
+        Assert.Equal(("zoom", ""), (plate.Origin, plate.Title));
+    }
+
+    [Fact]
+    public void Person_origin_text_mukana()
+    {
+        var person = Assert.Single(GraphicsTileNames.People([Reg("a", 1, "Bill Davis")], None, new Dictionary<string, string>(), _ => ""));
+        Assert.Equal("from Mukana", person.OriginText);
+    }
+
     [Fact]
     public void SourcesNameWinsThenZoomThenNoPlate()
     {

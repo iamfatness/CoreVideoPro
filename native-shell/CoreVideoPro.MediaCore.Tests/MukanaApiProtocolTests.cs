@@ -225,6 +225,31 @@ public class MukanaApiProtocolTests
     public void ParsePanelistsGarbageIsNull(string body) => Assert.Null(MukanaApi.ParsePanelists(body));
 
     [Fact]
+    public void ParseRegistry_reads_name_pin_location()
+    {
+        var list = MukanaApi.ParseRegistry("""{"status":"success","data":{"panelists":[{"PanelName":"Bill Davis","PanelPIN":1685,"PanelLoc":"Austin"}]}}""");
+        Assert.Equal([new MukanaPanelist(1685, "Bill Davis", "Austin", false)], list);
+    }
+
+    [Fact]
+    public void ParseRegistry_accepts_string_pin_and_skips_rows_without_pin()
+    {
+        var list = MukanaApi.ParseRegistry("""{"status":"success","data":{"panelists":[{"PanelName":"No Pin","PanelLoc":"X"},{"PanelName":"Has Pin","PanelPIN":"42","PanelLoc":"Leeds"}]}}""");
+        Assert.Equal([new MukanaPanelist(42, "Has Pin", "Leeds", false)], list);
+    }
+
+    [Fact]
+    public void ParseRegistry_null_for_error_reply() => Assert.Null(MukanaApi.ParseRegistry("""{"status":"error"}"""));
+
+    [Fact]
+    public void ParseMessage_all_hands_response_is_registry()
+    {
+        var message = MukanaApi.ParseMessage("""{"type":"response","endpoint":"all-hands","data":{"status":"success","data":{"panelists":[{"PanelName":"Bill Davis","PanelPIN":1685,"PanelLoc":"Austin"}]}}}""");
+        Assert.Equal(MukanaApiMessageKind.Registry, message.Kind);
+        Assert.Single(message.Registry!);
+    }
+
+    [Fact]
     public void ParseRestHandsReadsActiveHandsBody()
     {
         var hands = MukanaApi.ParseRestHands("""{"status":"success","data":{"questionId":"q1","timestamp":"t","panelists":[{"PanelName":"Ann","PanelPIN":11,"PanelLoc":"","Status":"a"},{"PanelName":"Bob","PanelPIN":22,"PanelLoc":"","Status":"q"}]}}""");

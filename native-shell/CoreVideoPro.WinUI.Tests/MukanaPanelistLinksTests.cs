@@ -132,4 +132,31 @@ public sealed class MukanaPanelistLinksTests : IDisposable
 
         Assert.Empty(links.Resolve([], "111"));
     }
+
+    [Fact]
+    public void LinkedElsewhere_NamesTheOtherInputOnly()
+    {
+        var resolved = new Dictionary<int, string> { [1180] = "zoom:5" };
+        Assert.Null(MukanaPanelistLinks.LinkedElsewhere(1180, "zoom:5", resolved));
+        Assert.Null(MukanaPanelistLinks.LinkedElsewhere(999, "zoom:5", resolved));
+        Assert.Equal("zoom:5", MukanaPanelistLinks.LinkedElsewhere(1180, "zoom:9", resolved));
+    }
+
+    [Fact]
+    public void TryLink_RefusesAPinOfAnotherInputAndChangesNothing()
+    {
+        var links = new MukanaPanelistLinks();
+        links.Load(_dir.FullName);
+        var roster = new[] { Guest("5", "Ann", "P"), Guest("9", "Bee", "Q") };
+        Assert.Null(links.TryLink(1180, "zoom:5", roster, "111"));
+        Assert.Equal("zoom:5", links.TryLink(1180, "zoom:9", roster, "111"));
+        Assert.Equal("zoom:5", links.Resolve(roster, "111")[1180]);
+        Assert.Null(links.TryLink(1180, "zoom:5", roster, "111"));
+    }
+
+    [Fact]
+    public void PinLinkedElsewhereSentence()
+    {
+        Assert.Equal("PIN 1180 is linked to Ann. Unlink it there first.", SourceNameWords.PinLinkedElsewhere(1180, "Ann"));
+    }
 }

@@ -13,6 +13,18 @@ public sealed class ProductionOutputPreferencesStoreTests
         Assert.Equal(10, preferences!.RecordingWriteQueueDepth);
     }
     [Fact]
+    public void Preferences_MukanaNamesEnabled_defaults_true_and_round_trips()
+    {
+        Assert.True(System.Text.Json.JsonSerializer.Deserialize<ProductionOutputPreferences>("{}")!.MukanaNamesEnabled);
+        Assert.True(ProductionOutputPreferencesSerializer.Deserialize("{}", out _)!.MukanaNamesEnabled);
+
+        var json = ProductionOutputPreferencesSerializer.Serialize(new ProductionOutputPreferences { MukanaNamesEnabled = false });
+        var loaded = ProductionOutputPreferencesSerializer.Deserialize(json, out _);
+
+        Assert.False(loaded!.MukanaNamesEnabled);
+    }
+
+    [Fact]
     public void V15WithStreamNdiTickedLoadsWithNdiOutputOff()
     {
         var loaded = ProductionOutputPreferencesSerializer.Deserialize(

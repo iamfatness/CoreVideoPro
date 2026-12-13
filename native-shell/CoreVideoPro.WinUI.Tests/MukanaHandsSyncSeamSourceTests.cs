@@ -33,11 +33,17 @@ public sealed class MukanaHandsSyncSeamSourceTests
     public void ALinkChangeRefreshesThePanelThroughALowPriorityEnqueue()
     {
         var hands = File.ReadAllText(FindRepoFile(Path.Combine(ViewModels, "StudioViewModel.MukanaHands.cs")));
-        var changed = hands.Split('\n').Single(line => line.Contains("_panelistLinks.Changed +=", StringComparison.Ordinal));
-        Assert.DoesNotContain("RunOnUiThread", changed);
-        Assert.Contains("DeferMukanaHandsChanged", changed);
+        // Two subscribers since #1425: the hands panel and the on-air names. Both defer; neither runs inline in the click.
+        var changed = hands.Split('\n').Where(line => line.Contains("_panelistLinks.Changed +=", StringComparison.Ordinal)).ToList();
+        Assert.Equal(2, changed.Count);
+        Assert.All(changed, line => Assert.DoesNotContain("RunOnUiThread", line));
+        Assert.Single(changed, line => line.Contains("DeferMukanaHandsChanged", StringComparison.Ordinal));
+        Assert.Single(changed, line => line.Contains("DeferMukanaNamesChanged", StringComparison.Ordinal));
         var deferred = Body(hands, "private void DeferMukanaHandsChanged()", "private void OnMukanaHandsChanged()");
         Assert.Contains("UiDispatch.Enqueue(_dispatcher, DispatcherQueuePriority.Low", deferred);
+        var names = File.ReadAllText(FindRepoFile(Path.Combine(ViewModels, "StudioViewModel.MukanaNames.cs")));
+        var namesDeferred = Body(names, "private void DeferMukanaNamesChanged()", "private bool _mukanaNamesResolveQueued;");
+        Assert.Contains("UiDispatch.Enqueue(_dispatcher, DispatcherQueuePriority.Low", namesDeferred);
     }
 
     private static int Count(string source, string needle)

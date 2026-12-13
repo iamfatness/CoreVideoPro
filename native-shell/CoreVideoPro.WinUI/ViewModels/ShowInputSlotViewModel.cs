@@ -18,6 +18,13 @@ public sealed class ShowInputSlotViewModel : INotifyPropertyChanged
     private readonly Func<string?, string, string> _resolveSecondary;
     private readonly Func<string?, bool> _usesDefaultSecondary;
     private readonly Action<string?, string?, string?> _applyText;
+    // #1425: (canonical source id, raw derived name) -> on-air default (Mukana registration, else cleaned Zoom name).
+    private readonly Func<string?, string, string> _defaultName;
+    // #1425: (canonical source id, derived secondary line) -> on-air default line (Mukana location, else the derived line).
+    private readonly Func<string?, string, string> _defaultLine;
+    // #1425: (canonical source id) -> where its shown name comes from; (id, pin | null) -> link result (error sentence or null).
+    private readonly Func<string?, SourceNameInfo> _nameInfo;
+    private readonly Func<string?, int?, string?> _linkMukanaPin;
     // ISO-4: (canonical source id, enabled) -> update the operator's ISO selection.
     private readonly Action<string?, bool> _onIsoToggled;
     private IReadOnlyList<Participant> _participants = [];
@@ -41,7 +48,11 @@ public sealed class ShowInputSlotViewModel : INotifyPropertyChanged
         MultiviewInputRow? inspector = null,
         Func<string?, string, string>? resolveSecondary = null,
         Func<string?, bool>? usesDefaultSecondary = null,
-        Action<string?, string?, string?>? applyText = null)
+        Action<string?, string?, string?>? applyText = null,
+        Func<string?, string, string>? defaultName = null,
+        Func<string?, string, string>? defaultLine = null,
+        Func<string?, SourceNameInfo>? nameInfo = null,
+        Func<string?, int?, string?>? linkMukanaPin = null)
     {
         _slot = slot;
         _onChanged = onChanged;
@@ -51,6 +62,10 @@ public sealed class ShowInputSlotViewModel : INotifyPropertyChanged
         _resolveSecondary = resolveSecondary ?? ((_, derived) => derived);
         _usesDefaultSecondary = usesDefaultSecondary ?? (_ => true);
         _applyText = applyText ?? ((id, name, _) => _setDisplayName(id, name));
+        _defaultName = defaultName ?? ((_, raw) => raw);
+        _defaultLine = defaultLine ?? ((_, derived) => derived);
+        _nameInfo = nameInfo ?? (_ => SourceNameInfo.None);
+        _linkMukanaPin = linkMukanaPin ?? ((_, _) => null);
         _onIsoToggled = onIsoToggled ?? ((_, _) => { });
         Inspector = inspector ?? new MultiviewInputRow(slot.SlotNumber);
         _slot.PropertyChanged += (_, _) =>
@@ -416,6 +431,14 @@ public sealed class ShowInputSlotViewModel : INotifyPropertyChanged
     }
     public bool CanEditLowerThirdText => IsAssigned && Kind != ShowInputKind.Media;
 
+    /// <summary>Sets the name from a dialog that showed <paramref name="shownDefault"/> when it opened (#1425): a name equal to that
+    /// or to the current default stores no override.</summary>
+    public void SetDisplayNameFromDialog(string? value, string? shownDefault)
+    {
+        if (Services.OnAirNames.IsDefaultText(value, shownDefault)) value = DerivedSourceName();
+        DisplayName = value ?? string.Empty;
+    }
+
     /// <summary>Editable display name for the assigned source. Defaults to the derived
     /// Zoom/UVC/asset name; setting it stores the operator override (feeding the auto
     /// lower-thirds and multiview labels). Setting it blank resets to the derived name.</summary>
@@ -429,10 +452,24 @@ public sealed class ShowInputSlotViewModel : INotifyPropertyChanged
             // Persist blank (or "same as derived") as a reset so we never store a redundant override.
             _setDisplayName(SourceId, string.Equals(trimmed, derived, StringComparison.Ordinal) ? null : trimmed);
             OnPropertyChanged(nameof(DisplayName));
-        OnPropertyChanged(nameof(OverviewName));
-        OnPropertyChanged(nameof(AudioSummary));
+            OnPropertyChanged(nameof(OverviewName));
+            OnPropertyChanged(nameof(AudioSummary));
+            OnPropertyChanged(nameof(NameOriginCaption));
+            OnPropertyChanged(nameof(NameOriginTooltip));
         }
     }
+
+    /// <summary>Where the shown name comes from right now (#1425). Read when the flyout opens and for the row tooltip.</summary>
+    public SourceNameInfo NameInfo => _nameInfo(SourceId);
+
+    /// <summary>Row tooltip: where the name comes from; empty for a plain Zoom or device name.</summary>
+    public string NameOriginCaption => SourceNameWords.Caption(NameInfo);
+
+    /// <summary>The caption as a tooltip value; null (no tooltip) when there is nothing to say.</summary>
+    public string? NameOriginTooltip => NameOriginCaption is { Length: > 0 } caption ? caption : null;
+
+    /// <summary>Links or unlinks (null) a Mukana PIN for this input. Error sentence, or null on success.</summary>
+    public string? LinkMukanaPin(int? pin) => _linkMukanaPin(SourceId, pin);
 
     public bool IsDisplayNameEditable => !string.IsNullOrEmpty(SourceId);
 
@@ -444,22 +481,47 @@ public sealed class ShowInputSlotViewModel : INotifyPropertyChanged
         get
         {
             var participant = Kind == ShowInputKind.ZoomParticipant ? _participants.FirstOrDefault(p => p.Id == ParticipantId) : null;
-            return participant is null ? string.Empty : SourceLowerThirdText.Preview(
+            var derived = participant is null ? string.Empty : SourceLowerThirdText.Preview(
                 string.IsNullOrWhiteSpace(participant.Title) ? participant.RoleLabel : participant.Title,
                 string.IsNullOrWhiteSpace(participant.BreakoutRoomName) ? participant.RoleLabel : participant.BreakoutRoomName);
+            return _defaultLine(SourceId, derived);
         }
     }
-    public void ApplyLowerThirdText(string name, string secondary, bool useDefault)
+
+    /// <summary>The on-air defaults behind this row changed (#1425: a Mukana registration, a PIN link or the names switch).
+    /// Raises the name and secondary line readouts; no collection is touched.</summary>
+    public void NotifyOnAirNamesChanged()
     {
-        _applyText(SourceId, name.Trim() == DefaultDisplayName ? null : name, useDefault ? null : secondary);
+        OnPropertyChanged(nameof(DisplayName));
+        OnPropertyChanged(nameof(DefaultDisplayName));
+        OnPropertyChanged(nameof(OverviewName));
+        OnPropertyChanged(nameof(NameOriginCaption));
+        OnPropertyChanged(nameof(NameOriginTooltip));
+        OnPropertyChanged(nameof(DefaultSecondaryLine));
+        OnPropertyChanged(nameof(SecondaryLine));
+    }
+    /// <summary><paramref name="shownDefaultName"/> and <paramref name="shownDefaultLine"/> are the defaults the dialog showed when it
+    /// opened (#1425). A name or line equal to either those or the current default is not typed text and stores no override, so a
+    /// Mukana change while the dialog was open cannot turn the old default into typed text.</summary>
+    public void ApplyLowerThirdText(string name, string secondary, bool useDefault, string? shownDefaultName = null, string? shownDefaultLine = null)
+    {
+        var defaultLine = DefaultSecondaryLine;
+        var line = useDefault || Services.OnAirNames.IsDefaultText(secondary, shownDefaultLine, defaultLine) ? null : secondary;
+        _applyText(SourceId, Services.OnAirNames.IsDefaultText(name, shownDefaultName, DefaultDisplayName) ? null : name, line);
         OnPropertyChanged(nameof(SecondaryLine));
         OnPropertyChanged(nameof(UsesDefaultSecondaryLine));
         OnPropertyChanged(nameof(DisplayName));
         OnPropertyChanged(nameof(OverviewName));
         OnPropertyChanged(nameof(AudioSummary));
+        OnPropertyChanged(nameof(NameOriginCaption));
+        OnPropertyChanged(nameof(NameOriginTooltip));
     }
 
-    private string DerivedSourceName() => Kind switch
+    /// <summary>The on-air default name: the raw derived name through the view model's name book (#1425). Typed text layers over
+    /// it in <see cref="DisplayName"/>; a name equal to it is stored as no override.</summary>
+    private string DerivedSourceName() => _defaultName(SourceId, RawSourceName());
+
+    private string RawSourceName() => Kind switch
     {
         ShowInputKind.ZoomParticipant when ParticipantId is { Length: > 0 } pid =>
             _participants.FirstOrDefault(p => string.Equals(p.Id, pid, StringComparison.Ordinal))?.Name ?? string.Empty,

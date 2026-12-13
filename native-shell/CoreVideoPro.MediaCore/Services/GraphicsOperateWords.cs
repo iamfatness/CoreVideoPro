@@ -16,7 +16,7 @@ public static class GraphicsOperateWords
     public const string TileNamesArmed = "Tile names · armed";
     public const string TileNamesWaiting = "Participant names are enabled. No name plates are showing on Program.";
     public static string SmallTiles(int count) => count == 1 ? "1 tile too small" : $"{count} tiles too small";
-    public const string OriginSources = "from Sources", OriginZoom = "from Zoom";
+    public const string OriginSources = "from Sources", OriginZoom = "from Zoom", OriginMukana = "from Mukana";
     public const string TileTooSmall = "tile too small", NotInThisScene = "not in this scene", NoName = "no name";
     /// <summary>Solo names ruling S7: a Lower third bound to this person is on Program while "Lower third hides tile names" is off, so the
     /// core draws no plate for them (no double names).</summary>

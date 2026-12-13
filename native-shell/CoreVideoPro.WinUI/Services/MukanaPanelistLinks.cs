@@ -76,6 +76,23 @@ public sealed class MukanaPanelistLinks
         Changed?.Invoke();
     }
 
+    /// <summary>The input a PIN is already linked to when that is not <paramref name="sourceId"/>; null when the PIN is free or
+    /// already belongs to <paramref name="sourceId"/>. Pure: decides over the resolved links.</summary>
+    public static string? LinkedElsewhere(int pin, string sourceId, IReadOnlyDictionary<int, string> resolved) =>
+        resolved.TryGetValue(pin, out var other) && !string.Equals(other, sourceId, StringComparison.Ordinal) ? other : null;
+
+    /// <summary>Links like <see cref="Link"/>, but refuses a PIN that belongs to a different input: returns that input's id and changes
+    /// nothing. Null on success. A save failure throws (the previous state is restored).</summary>
+    public string? TryLink(int pin, string liveSourceId, IReadOnlyList<TilesIdentityPolicy.Person> roster, string? meetingId)
+    {
+        lock (_gate)
+        {
+            if (LinkedElsewhere(pin, liveSourceId, Resolve(roster, meetingId)) is { } other) return other;
+            Link(pin, liveSourceId, roster, meetingId);
+            return null;
+        }
+    }
+
     public void Unlink(int pin)
     {
         lock (_gate)
