@@ -427,6 +427,14 @@ public sealed class ShowInputSlotViewModel : INotifyPropertyChanged
     /// <summary>Editable display name for the assigned source. Defaults to the derived
     /// Zoom/UVC/asset name; setting it stores the operator override (feeding the auto
     /// lower-thirds and multiview labels). Setting it blank resets to the derived name.</summary>
+    /// <summary>Sets the name from a dialog that showed <paramref name="shownDefault"/> when it opened (#1425): a name equal to that
+    /// or to the current default stores no override.</summary>
+    public void SetDisplayNameFromDialog(string? value, string? shownDefault)
+    {
+        if (Services.OnAirNames.IsDefaultText(value, shownDefault)) value = DerivedSourceName();
+        DisplayName = value ?? string.Empty;
+    }
+
     public string DisplayName
     {
         get => _resolveDisplayName(SourceId, DerivedSourceName());
@@ -469,9 +477,14 @@ public sealed class ShowInputSlotViewModel : INotifyPropertyChanged
         OnPropertyChanged(nameof(DefaultSecondaryLine));
         OnPropertyChanged(nameof(SecondaryLine));
     }
-    public void ApplyLowerThirdText(string name, string secondary, bool useDefault)
+    /// <summary><paramref name="shownDefaultName"/> and <paramref name="shownDefaultLine"/> are the defaults the dialog showed when it
+    /// opened (#1425). A name or line equal to either those or the current default is not typed text and stores no override, so a
+    /// Mukana change while the dialog was open cannot turn the old default into typed text.</summary>
+    public void ApplyLowerThirdText(string name, string secondary, bool useDefault, string? shownDefaultName = null, string? shownDefaultLine = null)
     {
-        _applyText(SourceId, name.Trim() == DefaultDisplayName ? null : name, useDefault ? null : secondary);
+        var defaultLine = DefaultSecondaryLine;
+        var line = useDefault || Services.OnAirNames.IsDefaultText(secondary, shownDefaultLine, defaultLine) ? null : secondary;
+        _applyText(SourceId, Services.OnAirNames.IsDefaultText(name, shownDefaultName, DefaultDisplayName) ? null : name, line);
         OnPropertyChanged(nameof(SecondaryLine));
         OnPropertyChanged(nameof(UsesDefaultSecondaryLine));
         OnPropertyChanged(nameof(DisplayName));

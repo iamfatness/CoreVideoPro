@@ -101,6 +101,17 @@ public static class OnAirNames
 
     /// <summary>The source-default title and organisation for an input with no stored secondary line: the Mukana location when the
     /// book has one, else today's title and organisation. A stored line (custom or hidden) is applied by the caller over this.</summary>
+    /// <summary>True when <paramref name="text"/> (trimmed) equals any of the given default texts: the operator did not type anything of
+    /// their own, so nothing is stored (#1425: a default name or line is never stored as typed text). A null default is skipped.</summary>
+    public static bool IsDefaultText(string? text, params string?[] defaults)
+    {
+        var trimmed = text?.Trim();
+        if (string.IsNullOrEmpty(trimmed)) return false;
+        foreach (var d in defaults)
+            if (d is not null && string.Equals(trimmed, d.Trim(), StringComparison.Ordinal)) return true;
+        return false;
+    }
+
     public static (string Title, string Org) DefaultTitleOrg(OnAirNameBook book, string? sourceId, string title, string org) =>
         sourceId is not null && book.DefaultLines.TryGetValue(sourceId, out var line) ? (line, "") : (title, org);
 

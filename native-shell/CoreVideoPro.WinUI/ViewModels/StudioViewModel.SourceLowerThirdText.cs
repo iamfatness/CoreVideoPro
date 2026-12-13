@@ -11,6 +11,12 @@ public sealed partial class StudioViewModel
 
     public void ApplySourceLowerThirdText(string? sourceId, string? name, string? secondaryLine)
     {
+        // #1425: text equal to the on-air default name or Mukana line is not typed text; store no override.
+        if (sourceId is not null)
+        {
+            if (OnAirNames.IsDefaultText(name, DefaultSourceDisplayName(sourceId, RawSourceNameFor(sourceId)))) name = null;
+            if (_nameBook.DefaultLines.TryGetValue(sourceId, out var defaultLine) && OnAirNames.IsDefaultText(secondaryLine, defaultLine)) secondaryLine = null;
+        }
         if (string.IsNullOrWhiteSpace(sourceId) ||
             !SourceLowerThirdText.Apply(_sourceDisplayNames, _sourceSecondaryLines, sourceId, name, secondaryLine)) return;
         SaveProductionOutputPreferences();
@@ -24,6 +30,7 @@ public sealed partial class StudioViewModel
     {
         if (string.IsNullOrWhiteSpace(sourceId)) return;
         var trimmed = title?.Trim();
+        if (_nameBook.DefaultLines.TryGetValue(sourceId, out var defaultLine) && OnAirNames.IsDefaultText(trimmed, defaultLine)) trimmed = null;
         bool changed;
         if (string.IsNullOrEmpty(trimmed)) changed = _sourceSecondaryLines.Remove(sourceId);
         else if (_sourceSecondaryLines.TryGetValue(sourceId, out var existing) && existing == trimmed) changed = false;

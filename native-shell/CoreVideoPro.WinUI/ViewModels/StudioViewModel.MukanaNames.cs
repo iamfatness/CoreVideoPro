@@ -49,6 +49,16 @@ public sealed partial class StudioViewModel
     /// <summary>The on-air default secondary line under a stored one: the Mukana location, else <paramref name="derived"/>.</summary>
     public string DefaultSourceSecondaryLine(string? sourceId, string derived) => _nameBook.DefaultLine(sourceId, derived);
 
+    /// <summary>The raw (Zoom or device) name behind an input id, used only to compute its default name; empty when unknown.</summary>
+    private string RawSourceNameFor(string sourceId)
+    {
+        if (sourceId.StartsWith("zoom:", StringComparison.Ordinal))
+            return RoomParticipantsForInputs.FirstOrDefault(p => "zoom:" + p.Id == sourceId)?.Name ?? "";
+        if (sourceId.StartsWith("capture:", StringComparison.Ordinal))
+            return CaptureDevices.FirstOrDefault(d => "capture:" + d.Id == sourceId)?.Name ?? "";
+        return "";
+    }
+
     internal NameOrigin SourceNameOrigin(string? sourceId) => _nameBook.Origin(sourceId, _sourceDisplayNames);
 
     internal MukanaNameMatch? SourceMukanaMatch(string? sourceId) =>

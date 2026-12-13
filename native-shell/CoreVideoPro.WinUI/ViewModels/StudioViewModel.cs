@@ -12034,6 +12034,8 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
         }
 
         var trimmed = name?.Trim();
+        // #1425: a name equal to the on-air default (Mukana, cleaned Zoom or raw) is not typed text; store no override.
+        if (OnAirNames.IsDefaultText(trimmed, DefaultSourceDisplayName(sourceId, RawSourceNameFor(sourceId)))) trimmed = null;
         bool changed;
         if (string.IsNullOrWhiteSpace(trimmed))
         {
@@ -13763,11 +13765,11 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
         var participant = RoomVideoParticipants.FirstOrDefault(item => item.Id == source.ParticipantId);
         if (participant is null) return null;
         var isScreenShare = source.Kind == "screen-share";
-        return SourceWithOperatorText(source.SourceId,
-            participant.Name,
-            isScreenShare ? "Screen share" : string.IsNullOrWhiteSpace(participant.Title) ? participant.RoleLabel : participant.Title,
-            string.IsNullOrWhiteSpace(participant.BreakoutRoomName) ? participant.RoleLabel : participant.BreakoutRoomName,
-            participant.IsActiveSpeaker, isScreenShare);
+        var lineTitle = isScreenShare ? "Screen share" : string.IsNullOrWhiteSpace(participant.Title) ? participant.RoleLabel : participant.Title;
+        var lineOrg = string.IsNullOrWhiteSpace(participant.BreakoutRoomName) ? participant.RoleLabel : participant.BreakoutRoomName;
+        // #1425: a matched guest's line is the Mukana location, as on the Guest rows (a screen share keeps its own label).
+        if (!isScreenShare) (lineTitle, lineOrg) = OnAirNames.DefaultTitleOrg(_nameBook, source.SourceId, lineTitle, lineOrg);
+        return SourceWithOperatorText(source.SourceId, participant.Name, lineTitle, lineOrg, participant.IsActiveSpeaker, isScreenShare);
     }
 
     private static void ReconcileRoutes(List<SourceRoute> mutableRoutes, IReadOnlyList<SourceRoute> defaults)

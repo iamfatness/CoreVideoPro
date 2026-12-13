@@ -190,6 +190,36 @@ public sealed class ShowInputSlotViewModelTests
     }
 
     [Fact]
+    public void Apply_with_default_shown_at_open_stores_no_override_after_the_book_changes()
+    {
+        var mukana = true;   // the link is removed (or the switch turned off) while the flyout is open
+        var applied = new List<(string? Id, string? Name, string? Line)>();
+        var slot = new ShowInputSlot { SlotNumber = 1, Kind = ShowInputKind.ZoomParticipant, ParticipantId = "42" };
+        var editor = new ShowInputSlotViewModel(slot, () => { },
+            applyText: (id, name, line) => applied.Add((id, name, line)),
+            defaultName: (id, raw) => mukana ? "William Davis" : "Will",
+            defaultLine: (id, derived) => mukana ? "Austin" : derived);
+        editor.RefreshSourceOptions([new Participant { Id = "42", Name = "Will", Title = "Guest" }], []);
+        var shownName = editor.DefaultDisplayName;
+        var shownLine = editor.DefaultSecondaryLine;
+        mukana = false;
+
+        editor.ApplyLowerThirdText("William Davis", "Austin", useDefault: false, shownName, shownLine);
+
+        Assert.Equal(("zoom:42", (string?)null, (string?)null), applied.Single());
+    }
+
+    [Fact]
+    public void Apply_with_genuinely_typed_text_still_stores_it()
+    {
+        var (editor, _, applied) = MukanaEditor();
+
+        editor.ApplyLowerThirdText("Billy", "Chair", useDefault: false, "Bill Davis", "Austin");
+
+        Assert.Equal(("zoom:42", (string?)"Billy", (string?)"Chair"), applied.Single());
+    }
+
+    [Fact]
     public void DefaultSecondaryLine_is_mukana_location()
     {
         var (editor, _, _) = MukanaEditor();

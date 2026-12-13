@@ -11,6 +11,8 @@ internal static class SourceLowerThirdFlyout
     internal static Flyout Create(Button owner, ShowInputSlotViewModel editor)
     {
         var sourceId = editor.SourceId;
+        var shownDefaultName = editor.DefaultDisplayName;   // the defaults this dialog shows now; a later book change must not turn them into typed text
+        var shownDefaultLine = editor.DefaultSecondaryLine;
         var name = new TextBox { Header = "Name", Text = editor.DisplayName };
         var secondary = new TextBox { Header = "Title, organization or website", Text = editor.SecondaryLine };
         var mode = new ComboBox { Header = "Secondary line", ItemsSource = new[] { "Source default", "Custom text", "Hide secondary line" },
@@ -50,7 +52,7 @@ internal static class SourceLowerThirdFlyout
                 return;
             }
             var value = SourceLowerThirdText.Value((SecondaryLineMode)mode.SelectedIndex, secondary.Text);
-            editor.ApplyLowerThirdText(name.Text, value ?? "", value is null);
+            editor.ApplyLowerThirdText(name.Text, value ?? "", value is null, shownDefaultName, shownDefaultLine);
             flyout.Hide();
         };
         UpdatePreview();

@@ -90,4 +90,21 @@ public sealed class MukanaNamesWiringTests
         Assert.Equal(("Panelist", "Room 1"), OnAirNames.DefaultTitleOrg(book, "zoom:2", "Panelist", "Room 1"));
         Assert.Equal(("Panelist", "Room 1"), OnAirNames.DefaultTitleOrg(OnAirNameBook.Empty, "zoom:1", "Panelist", "Room 1"));
     }
+
+    // #1425 review C1/I1: a default name or line (Mukana, cleaned Zoom, or one shown when a dialog opened) is never typed text.
+    [Fact]
+    public void IsDefaultText_recognises_the_mukana_name_the_cleaned_zoom_name_and_the_open_time_default()
+    {
+        var candidates = MukanaNameCandidates.From([Guest("1", BillRaw)], []);
+        var book = OnAirNames.Build(candidates, MukanaNames.Resolve(candidates, new Dictionary<int, string>(), Reg), enabled: true);
+        var mukanaDefault = OnAirNames.DefaultNameOrCleaned(book, "zoom:1", BillRaw);
+        var cleanedDefault = OnAirNames.DefaultNameOrCleaned(OnAirNameBook.Empty, "zoom:1", BillRaw);
+
+        Assert.True(OnAirNames.IsDefaultText("Bill Davis", mukanaDefault));      // Fix name... saved unedited
+        Assert.True(OnAirNames.IsDefaultText(" Bill Davis ", cleanedDefault));   // no match: the cleaned Zoom name
+        Assert.True(OnAirNames.IsDefaultText("William Davis", "William Davis", "Bill Davis"));   // open-time default, book since changed
+        Assert.False(OnAirNames.IsDefaultText("Billy", mukanaDefault, null));
+        Assert.False(OnAirNames.IsDefaultText("", mukanaDefault));
+        Assert.False(OnAirNames.IsDefaultText(null, mukanaDefault));
+    }
 }

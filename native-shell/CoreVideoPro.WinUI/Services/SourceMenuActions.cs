@@ -60,6 +60,7 @@ internal static class SourceMenuActions
     {
         if (input is null) return;
         if (root is null) { studio.CommandStatus = "Rename needs the window open to ask first."; return; }
+        var shownDefault = input.DefaultDisplayName;   // #1425: the default shown at open, not the one at Apply
         var field = new TextBox { Name = "SourceNameField", Text = input.DisplayName, PlaceholderText = input.DefaultDisplayName, MinWidth = 320 };
         AutomationPropertiesName(field, $"Name for input {input.SlotNumber}");
         var dialog = new ContentDialog
@@ -74,7 +75,7 @@ internal static class SourceMenuActions
             studio.CommandStatus = GraphicsConfirm.BlockedReason("rename the source");
             return;
         }
-        if (result == ContentDialogResult.Primary) input.DisplayName = field.Text ?? string.Empty;
+        if (result == ContentDialogResult.Primary) input.SetDisplayNameFromDialog(field.Text ?? string.Empty, shownDefault);
     }
 
     private static void AutomationPropertiesName(DependencyObject element, string name) =>
