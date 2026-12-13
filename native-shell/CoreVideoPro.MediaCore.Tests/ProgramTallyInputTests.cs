@@ -1,0 +1,182 @@
+using System.Text.Json;
+using CoreVideoPro.MediaCore.Models;
+using CoreVideoPro.MediaCore.Services;
+using Xunit;
+
+namespace CoreVideoPro.MediaCore.Tests;
+
+public sealed class ProgramTallyInputTests
+{
+    private sealed class ManualClock : TimeProvider
+    {
+        private sealed class Timer(ManualClock owner, TimerCallback cb, object? state, long due) : ITimer
+        {
+            public long Due = due;
+            public bool Disposed;
+            public void Fire() => cb(state);
+            public bool Change(TimeSpan dueTime, TimeSpan period) => true;
+            public void Dispose() { Disposed = true; owner._timers.Remove(this); }
+            public ValueTask DisposeAsync() { Dispose(); return ValueTask.CompletedTask; }
+        }
+
+        private readonly List<Timer> _timers = [];
+        private long _nowMs;
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            var t = new Timer(this, callback, state, _nowMs + (long)dueTime.TotalMilliseconds);
+            _timers.Add(t);
+            return t;
+        }
+
+        public void Advance(int ms)
+        {
+            _nowMs += ms;
+            foreach (var t in _timers.Where(t => t.Due <= _nowMs).ToList())
+            {
+                t.Disposed = true;
+                _timers.Remove(t);
+                t.Fire();
+            }
+        }
+    }
+
+    private static TallyBus Bus(long rev, string? scene, params string[] sources) => new(rev, scene, sources);
+    private static ProgramTallyFact Fact(string epoch, TallyBus program, TallyBus? preview = null) =>
+        new(epoch, program, preview ?? Bus(0, null));
+
+    private static NativeMediaCoreStateSnapshot Snapshot(long programRev, params string[] programSources) =>
+        new()
+        {
+            ProgramFrame = new NativeMediaCoreProgramFrame
+            {
+                RenderPlanId = "p", Health = "live", SceneId = "s", Revision = programRev,
+                VideoSources = programSources.Select(id => new NativeMediaCoreRenderedVideoSource { SourceId = id }).ToList(),
+            },
+        };
+
+    [Fact]
+    public void ParsesProgramTallyFact()
+    {
+        const string line = """{"type":"program-tally-fact","coreEpoch":"e1","program":{"revision":5,"sceneId":"a","sources":["zoom:1","cam"]},"preview":{"revision":2,"sceneId":"b","sources":[]}}""";
+        var fact = CoreProtocolParser.TryParseProgramTallyFact(line);
+        Assert.NotNull(fact);
+        Assert.Equal("e1", fact!.CoreEpoch);
+        Assert.Equal(5, fact.Program.Revision);
+        Assert.Equal("a", fact.Program.SceneId);
+        Assert.Equal(["zoom:1", "cam"], fact.Program.Sources);
+        Assert.Equal(2, fact.Preview.Revision);
+        Assert.Empty(fact.Preview.Sources);
+    }
+
+    [Fact]
+    public void IgnoresLinesWithIdOrWrongType()
+    {
+        const string good = """{"type":"program-tally-fact","coreEpoch":"e1","program":{"revision":1,"sources":[]},"preview":{"revision":1,"sources":[]}}""";
+        Assert.NotNull(CoreProtocolParser.TryParseProgramTallyFact(good));
+        Assert.Null(CoreProtocolParser.TryParseProgramTallyFact(good.Replace("{\"type\"", "{\"id\":\"7\",\"type\"")));
+        Assert.Null(CoreProtocolParser.TryParseProgramTallyFact(good.Replace("\"type\":\"program-tally-fact\"", "\"type\":\"other\"")));
+        Assert.Null(CoreProtocolParser.TryParseProgramTallyFact("""{"type":"program-tally-fact","coreEpoch":"e1"}"""));
+        Assert.Null(CoreProtocolParser.TryParseProgramTallyFact("{not json program-tally-fact"));
+    }
+
+    [Fact]
+    public void OlderSnapshotRevisionNeverOverridesNewerFact()
+    {
+        using var input = new ProgramTallyInput();
+        Assert.True(input.OfferFact(Fact("e", Bus(5, "s", "new"))));
+        Assert.False(input.OfferSnapshot("e", Snapshot(4, "old")));
+        Assert.Equal(["new"], input.Current.Program);
+    }
+
+    [Fact]
+    public void SnapshotRepairsDroppedFact()
+    {
+        using var input = new ProgramTallyInput();
+        input.OfferFact(Fact("e", Bus(5, "s", "a")));
+        Assert.True(input.OfferSnapshot("e", Snapshot(6, "b")));
+        Assert.Equal(["b"], input.Current.Program);
+    }
+
+    [Fact]
+    public void NewCoreEpochResetsRevisionGate()
+    {
+        using var input = new ProgramTallyInput();
+        input.OfferFact(Fact("A", Bus(9, "s", "old")));
+        Assert.True(input.OfferFact(Fact("B", Bus(1, "s", "fresh"))));
+        Assert.Equal(["fresh"], input.Current.Program);
+    }
+
+    [Fact]
+    public void ChangedFiresOnlyWhenSetsDiffer()
+    {
+        using var input = new ProgramTallyInput();
+        var count = 0;
+        input.Changed += () => count++;
+        input.OfferFact(Fact("e", Bus(1, "s", "a")));
+        Assert.Equal(1, count);
+        input.OfferFact(Fact("e", Bus(2, "s", "a"))); // new revision, same set
+        Assert.Equal(1, count);
+        input.OfferFact(Fact("e", Bus(2, "s", "b"))); // stale revision
+        Assert.Equal(1, count);
+        input.OfferFact(Fact("e", Bus(3, "s", "b")));
+        Assert.Equal(2, count);
+        input.Reset();
+        Assert.Equal(3, count);
+        Assert.Empty(input.Current.Program);
+    }
+
+    [Fact]
+    public void EmptyListSameSceneHoldsUpTo500ms()
+    {
+        var clock = new ManualClock();
+        using var input = new ProgramTallyInput(clock);
+        var count = 0;
+        input.Changed += () => count++;
+        input.OfferFact(Fact("e", Bus(1, "s", "a")));
+        input.OfferFact(Fact("e", Bus(2, "s")));
+        clock.Advance(499);
+        Assert.Equal(["a"], input.Current.Program);
+        Assert.Equal(1, count);
+        input.OfferFact(Fact("e", Bus(3, "s", "a"))); // refill ends the hold
+        clock.Advance(1000);
+        Assert.Equal(["a"], input.Current.Program);
+        Assert.Equal(1, count);
+    }
+
+    [Fact]
+    public void EmptyListAfter500msApplies()
+    {
+        var clock = new ManualClock();
+        using var input = new ProgramTallyInput(clock);
+        var count = 0;
+        input.Changed += () => count++;
+        input.OfferFact(Fact("e", Bus(1, "s", "a")));
+        input.OfferFact(Fact("e", Bus(2, "s")));
+        input.OfferFact(Fact("e", Bus(3, "s"))); // a second empty does not extend the hold
+        clock.Advance(500);
+        Assert.Empty(input.Current.Program);
+        Assert.Equal(2, count);
+    }
+
+    [Fact]
+    public void EmptyListForNewSceneAppliesAtOnce()
+    {
+        var clock = new ManualClock();
+        using var input = new ProgramTallyInput(clock);
+        input.OfferFact(Fact("e", Bus(1, "s", "a")));
+        input.OfferFact(Fact("e", Bus(2, "other")));
+        Assert.Empty(input.Current.Program);
+    }
+
+    [Fact]
+    public void ProgramAndPreviewHoldIndependently()
+    {
+        var clock = new ManualClock();
+        using var input = new ProgramTallyInput(clock);
+        input.OfferFact(Fact("e", Bus(1, "s", "a"), Bus(1, "p", "b")));
+        input.OfferFact(Fact("e", Bus(2, "s", "a"), Bus(2, "q"))); // preview scene changed to empty
+        Assert.Equal(["a"], input.Current.Program);
+        Assert.Empty(input.Current.Preview);
+    }
+}

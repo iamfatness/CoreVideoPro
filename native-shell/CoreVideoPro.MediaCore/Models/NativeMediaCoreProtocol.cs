@@ -1003,6 +1003,7 @@ public sealed record NativeMediaCoreStateSnapshot
         Status = "idle"
     };
     public NativeMediaCoreProgramFrame? ProgramFrame { get; init; }
+    public NativeMediaCorePreviewFrame? PreviewFrame { get; init; }
     public NativeMediaCoreProgramFramePreview? ProgramFramePreview { get; init; }
     public int ProgramFrameCount { get; init; }
     public NativeMediaCoreProgramFrameTransport ProgramTransport { get; init; } = new() { Status = "idle" };

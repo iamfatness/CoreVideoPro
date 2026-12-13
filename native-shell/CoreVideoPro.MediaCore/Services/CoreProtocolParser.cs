@@ -37,6 +37,46 @@ public static class CoreProtocolParser
         }
     }
 
+    public static ProgramTallyFact? TryParseProgramTallyFact(string line)
+    {
+        if (line.Length > 1_048_576 || !line.Contains("\"program-tally-fact\"", StringComparison.Ordinal))
+            return null;
+        try
+        {
+            using var document = JsonDocument.Parse(line);
+            var root = document.RootElement;
+            if (root.TryGetProperty("id", out _) || ReadString(root, "type") != "program-tally-fact") return null;
+            var epoch = ReadString(root, "coreEpoch");
+            if (string.IsNullOrWhiteSpace(epoch)) return null;
+            var program = ReadTallyBus(root, "program");
+            var preview = ReadTallyBus(root, "preview");
+            return program is null || preview is null ? null : new ProgramTallyFact(epoch, program, preview);
+        }
+        catch (Exception error) when (error is JsonException or InvalidOperationException)
+        {
+            return null;
+        }
+    }
+
+    private static TallyBus? ReadTallyBus(JsonElement root, string name)
+    {
+        if (!root.TryGetProperty(name, out var bus) || bus.ValueKind != JsonValueKind.Object) return null;
+        if (!bus.TryGetProperty("revision", out var rev) || rev.ValueKind != JsonValueKind.Number ||
+            !rev.TryGetInt64(out var revision) || revision < 0) return null;
+        var sources = new List<string>();
+        if (bus.TryGetProperty("sources", out var list))
+        {
+            if (list.ValueKind != JsonValueKind.Array) return null;
+            foreach (var item in list.EnumerateArray())
+            {
+                if (item.ValueKind != JsonValueKind.String) return null;
+                var id = item.GetString();
+                if (!string.IsNullOrEmpty(id)) sources.Add(id);
+            }
+        }
+        return new TallyBus(revision, ReadString(bus, "sceneId"), sources);
+    }
+
     public static CoreResponseEnvelope? TryParseResponse(string line)
     {
         var trimmed = line.Trim();
