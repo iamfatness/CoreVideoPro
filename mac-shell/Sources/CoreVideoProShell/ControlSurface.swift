@@ -182,7 +182,8 @@ final class AppModelControlSurface: ControlSurface, @unchecked Sendable {
         case "transport.stream.srt.configure":
             return model.configureSrtForControl(args.map(\.value))
         case "transport.transition.set":
-            return setTransition(model, mode: string(0))
+            return setTransition(model, mode: string(0),
+                                 durationMs: args.count > 1 ? args[1].optionalInt : nil)
         case "transport.engine.toggle":
             return toggleEngine(model)
         case "transport.engine.set":
@@ -434,6 +435,15 @@ struct ControlArg: @unchecked Sendable {
     var string: String { value as? String ?? "" }
     var int: Int { value as? Int ?? 0 }
     var optionalString: String? { value as? String }
+    /// A JSON number may arrive as Int or Double; non-numbers (and booleans) give -1 so they fail the time check.
+    /// nil / NSNull is "absent" (nil).
+    var optionalInt: Int? {
+        guard let value, !(value is NSNull) else { return nil }
+        if value is Bool { return -1 }
+        if let i = value as? Int { return i }
+        if let d = value as? Double, d == d.rounded(), abs(d) < 1e9 { return Int(d) }
+        return -1
+    }
     /// The binder delivers a Double; a direct caller's integer is accepted too.
     var double: Double { (value as? Double) ?? (value as? Int).map(Double.init) ?? 0 }
 }

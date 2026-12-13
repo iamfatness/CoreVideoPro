@@ -2168,14 +2168,15 @@ enum ShellTests {
 
     @MainActor
     private static func testStudioFooterReadoutsAreWindows() {
-        expectEqual(StudioFooterReadout.transitions.map(\.mode), ["cut", "fade", "dip", "wipe"],
-                    "transition menu is Cut / Fade / Dip / Wipe (all built by the shared core)")
+        expectEqual(StudioFooterReadout.transitions.map(\.mode), ["cut", "fade", "dip", "wipe", "smart-move"],
+                    "transition menu is Cut / Fade / Dip / Wipe / Smart move (all built by the shared core)")
         for option in StudioFooterReadout.transitions {
             expectEqual(AppModel.normalizeTakeTransitionMode(option.mode), option.mode,
                         "\(option.label) survives the take-transition normalizer")
         }
         expectEqual(StudioFooterReadout.transitionDuration("cut"), "Instant", "cut has no duration")
         expectEqual(StudioFooterReadout.transitionDuration("dip"), "\u{00B7} 300 ms", "dip is 300 ms")
+        expectEqual(StudioFooterReadout.transitionDuration("smart-move", smartMoveMs: 750), "\u{00B7} 750 ms", "smart move shows its own time")
         var slots = (1...10).map { ShowInputSlot(id: $0) }
         expectEqual(StudioFooterReadout.setupSummary(slots: slots, guests: 0),
                     "0 inputs \u{00B7} 0 Zoom guests", "Windows SetupProgressSummary, empty")
@@ -3025,7 +3026,10 @@ enum ShellTests {
         expectEqual(AppModel.normalizeTakeTransitionMode(" CUT "), "cut", "trim + case")
         expectEqual(AppModel.normalizeTakeTransitionMode("dip"), "dip", "dip kept")
         expectEqual(AppModel.normalizeTakeTransitionMode("wipe"), "wipe", "wipe kept")
+        expectEqual(AppModel.normalizeTakeTransitionMode("smart-move"), "smart-move", "smart-move kept")
         expectEqual(AppModel.normalizeTakeTransitionMode("zoom"), "fade", "unknown -> fade")
+        expectEqual(AppModel().smartMoveDurationMs, 500, "Smart move time defaults to 500")
+        expectEqual(AppModel().takeTransitionDurationMs, 300, "Fade sends the fixed 300 ms")
         let core = FakeTakeCore()
         let model = takeModel(core)
         model.setTakeTransition("cut")
@@ -3036,6 +3040,10 @@ enum ShellTests {
         expectEqual(cmds.first?["mode"] as? String ?? "", "cut", "Cut picked -> mode cut")
         model.setTakeTransition("bogus")
         expectEqual(model.takeTransitionMode, "fade", "picker normalizes")
+        model.setTakeTransition("smart-move")
+        model.smartMoveDurationMs = 750
+        expectEqual(model.takeTransitionLabel, "Smart move", "label")
+        expectEqual(model.takeTransitionDurationMs, 750, "Smart move sends its own time")
     }
 
     @MainActor

@@ -239,6 +239,19 @@ extension ShellTests {
         expectEqual(model.takeTransitionMode, "cut", "normalized like Windows")
         expectEqual(invoke(s, "transport.transition.set", ["sideways"]), .success, "unknown mode is not an error (Windows)")
         expectEqual(model.takeTransitionMode, "fade", "unknown normalizes to fade")
+        // Smart move + its own time (#1421); refusals change nothing.
+        expectEqual(invoke(s, "transport.transition.set", ["smart-move", 750]), .success, "smart move with a time")
+        expectEqual(model.takeTransitionMode, "smart-move", "mode set"); expectEqual(model.smartMoveDurationMs, 750, "time set")
+        expectEqual(invoke(s, "transport.transition.set", ["smart-move", 1000.0]), .success, "a JSON number may be a Double")
+        expectEqual(model.smartMoveDurationMs, 1000, "Double time set")
+        expectEqual(invoke(s, "transport.transition.set", ["smart-move", 123]),
+                    .fail("Transition time must be 300, 500, 750 or 1000 ms."), "unknown time refused")
+        expectEqual(model.smartMoveDurationMs, 1000, "unknown time changed nothing")
+        expectEqual(invoke(s, "transport.transition.set", ["wipe", 500]),
+                    .fail("Transition time applies to Smart move only."), "time with another mode refused")
+        expectEqual(model.takeTransitionMode, "smart-move", "refusal kept the mode")
+        expectEqual(invoke(s, "transport.transition.set", ["smart-move"]), .success, "mode alone")
+        expectEqual(model.smartMoveDurationMs, 1000, "mode alone keeps the time")
         _ = invoke(s, "transport.transition.set", ["dip"])
         expectEqual(invoke(s, "transport.take"), .success, "take")
         let take = (core.bodies.last?["commands"] as? [[String: Any]])?.first { $0["type"] as? String == "begin-take-transition" }

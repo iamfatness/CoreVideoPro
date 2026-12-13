@@ -5327,12 +5327,13 @@ final class AppModel: ObservableObject {
         case failed(String)
     }
 
-    /// Windows `NormalizeTakeTransitionMode`: cut/dip/wipe pass, anything else is fade.
+    /// Windows `NormalizeTakeTransitionMode`: cut/dip/wipe/smart-move pass, anything else is fade.
     static func normalizeTakeTransitionMode(_ mode: String?) -> String {
         switch mode?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
         case "cut": return "cut"
         case "dip": return "dip"
         case "wipe": return "wipe"
+        case "smart-move": return "smart-move"
         default: return "fade"
         }
     }
@@ -5348,8 +5349,19 @@ final class AppModel: ObservableObject {
         case "cut": return "Cut"
         case "dip": return "Dip"
         case "wipe": return "Wipe"
+        case "smart-move": return "Smart move"
         default: return "Fade"
         }
+    }
+
+    /// Smart move's own time (#1421): 300, 500, 750 or 1000 ms, default 500, session-only like the mode.
+    static let smartMoveTimes = [300, 500, 750, 1000]
+    static let fixedTakeTransitionMs = 300
+    @Published var smartMoveDurationMs = 500
+
+    /// The time the Take sends: Smart move's chosen time, 300 ms for every other mode.
+    var takeTransitionDurationMs: Int {
+        Self.normalizeTakeTransitionMode(takeTransitionMode) == "smart-move" ? smartMoveDurationMs : Self.fixedTakeTransitionMs
     }
 
     /// Windows `CanTake` (StudioViewModel.cs:4275) minus the draft term Mac has
@@ -5652,7 +5664,7 @@ final class AppModel: ObservableObject {
             "operationId": guarded?.operationId ?? UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased(),
             "revision": takeRevision,
             "mode": Self.normalizeTakeTransitionMode(takeTransitionMode),
-            "durationMs": 300,
+            "durationMs": takeTransitionDurationMs,
             "direction": "left-to-right",
             "dipColor": "#000000",
         ]

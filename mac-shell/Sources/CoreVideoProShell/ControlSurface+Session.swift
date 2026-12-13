@@ -7,9 +7,21 @@
 import Foundation
 
 extension AppModelControlSurface {
-    /// Windows: always Success; the model normalizes like NormalizeTakeTransitionMode.
+    /// Windows TakeTransitionChoice.ApplyControl: the mode is normalized like NormalizeTakeTransitionMode; a
+    /// `durationMs` is accepted only with smart-move and only 300/500/750/1000 (#1421). Refusals change nothing.
     @MainActor
-    static func setTransition(_ model: AppModel, mode: String) -> ControlInvokeResult {
+    static func setTransition(_ model: AppModel, mode: String, durationMs: Int? = nil) -> ControlInvokeResult {
+        if let ms = durationMs {
+            guard AppModel.normalizeTakeTransitionMode(mode) == "smart-move" else {
+                return .fail("Transition time applies to Smart move only.")
+            }
+            guard AppModel.smartMoveTimes.contains(ms) else {
+                return .fail("Transition time must be 300, 500, 750 or 1000 ms.")
+            }
+            model.setTakeTransition(mode)
+            model.smartMoveDurationMs = ms
+            return .success
+        }
         model.setTakeTransition(mode)
         return .success
     }
