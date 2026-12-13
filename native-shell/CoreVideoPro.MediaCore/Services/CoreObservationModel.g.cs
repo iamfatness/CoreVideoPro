@@ -207,7 +207,7 @@ public sealed class CoreObservationModel
         "graphics" => view switch { View.Typed => 1, View.Qualification => 1, _ => 1 },
         "graphicsKeyPreview" => view switch { View.Typed => 1, View.Qualification => 1, _ => 1 },
         "sourceSheet" => view switch { View.Typed => 0, View.Qualification => 1, _ => 1 },
-        "previewFrame" => view switch { View.Typed => 0, View.Qualification => 1, _ => 1 },
+        "previewFrame" => view switch { View.Typed => 1, View.Qualification => 1, _ => 1 },
         "colourSample" => view switch { View.Typed => 1, View.Qualification => 0, _ => 0 },
         _ => 1
     };

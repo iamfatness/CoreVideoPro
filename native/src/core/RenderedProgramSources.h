@@ -4,6 +4,9 @@
 #include "modules/ProgramFramePreview.h"
 #include "rpc/Json.h"
 #include <algorithm>
+#include <cstdint>
+#include <string>
+#include <vector>
 #include <tuple>
 
 namespace corevideo::core {
@@ -45,6 +48,7 @@ class RenderedProgramSources {
       ++index;
     }
     if (!changed && index == bindings_.size()) return;
+    ++revision_;
     sceneId_ = plan.sceneId;
     bindings_.clear();
     wire_.clear();
@@ -63,7 +67,25 @@ class RenderedProgramSources {
   }
   const std::string& sceneId() const { return sceneId_; }
   const rpc::Json::Array& videoSources() const { return wire_; }
+  // Moves by one each time the video bindings (or the scene id) change, and when
+  // bindings are forgotten. Never moves for an identical plan or an overlay-only
+  // change, so a reader comparing revisions does no work while nobody moves
+  // (panelist tally, #1426).
+  uint64_t revision() const { return revision_; }
+  // Each drawn source id once, in draw order. Built only by a reader that saw the
+  // revision move; never on the per-frame path.
+  std::vector<std::string> distinctSourceIds() const {
+    std::vector<std::string> ids;
+    for (const auto& source : wire_) {
+      auto id = source.getString("sourceId");
+      if (!id.empty() && std::find(ids.begin(), ids.end(), id) == ids.end()) ids.push_back(std::move(id));
+    }
+    return ids;
+  }
   void invalidate() {
+    // Forgetting nothing is not a change: the no-Preview branch invalidates on
+    // every tick.
+    if (!sceneId_.empty() || !bindings_.empty()) ++revision_;
     sceneId_.clear(); bindings_.clear(); wire_.clear(); overlayLayers_.clear();
   }
   bool containsOverlay(const std::string& layerId, const std::string& sourceId,
@@ -97,6 +119,7 @@ class RenderedProgramSources {
   std::vector<Binding> bindings_;
   rpc::Json::Array wire_;
   std::vector<Overlay> overlayLayers_;
+  uint64_t revision_ = 0;
 };
 
 }  // namespace corevideo::core

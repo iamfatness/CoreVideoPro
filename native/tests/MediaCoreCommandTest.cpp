@@ -10379,6 +10379,156 @@ TEST(MediaCoreCommand, AHeldTakeListsExactlyItsColdSourcesUntilTheCut) {
       << "a released Take still lists cold sources";
 }
 
+// Panelist tally (#1426): the core pushes one coalesced program-tally-fact on the
+// Zoom-frame stdout lane (the zoom-roster-fact path) whenever who is in the
+// DELIVERED Program picture, or the built Preview plan, moves. It follows the
+// rendered-source attribution, so a cold Take holds the outgoing people on
+// Program until the real cut.
+namespace {
+std::vector<corevideo::rpc::Json> task1426TallyFacts(corevideo::core::MediaCore& core) {
+  std::vector<corevideo::rpc::Json> facts;
+  for (auto& event : core.drainZoomVideoFrameEvents())
+    if (event.getString("type") == "program-tally-fact") facts.push_back(std::move(event));
+  return facts;
+}
+std::vector<std::string> task1426Sources(const corevideo::rpc::Json& fact, const char* bus) {
+  std::vector<std::string> ids;
+  const auto* node = fact.get(bus);
+  if (node == nullptr || node->get("sources") == nullptr) return {"<missing>"};
+  for (const auto& id : node->get("sources")->asArray()) ids.push_back(id.asString());
+  return ids;
+}
+bool task1426Has(const std::vector<std::string>& ids, const std::string& id) {
+  return std::find(ids.begin(), ids.end(), id) != ids.end();
+}
+corevideo::rpc::Json::Object task1426Route(const char* routeId, const char* participantId) {
+  using Json = corevideo::rpc::Json;
+  return Json::Object{{"routeId", routeId}, {"mode", "fixed"}, {"participantId", participantId},
+                      {"rect", Json::Object{{"x", 0.0}, {"y", 0.0}, {"width", 1.0}, {"height", 1.0}}}};
+}
+corevideo::rpc::Json::Array task1426ProgramAndPreview() {
+  using Json = corevideo::rpc::Json;
+  return Json::Array{
+      Json::Object{{"type", "load-scene-graph"}, {"sceneId", "pgm"}, {"routes", Json::Array{task1426Route("p0", "101")}}},
+      Json::Object{{"type", "set-preview-scene"}, {"sceneId", "pvw"}, {"routes", Json::Array{task1426Route("v0", "102")}}}};
+}
+}  // namespace
+
+TEST(MediaCoreCommand, TallyFactFollowsTheHeldCutNotTheLoadedScene) {
+  Task6ColdTakeRig rig;
+  auto before = task1426TallyFacts(*rig.core);
+  ASSERT_FALSE(before.empty()) << "no tally fact for the scene already on air";
+  EXPECT_FALSE(before.back().getString("coreEpoch").empty());
+  EXPECT_EQ(before.back().get("program")->getString("sceneId"), "a");
+  const auto outgoing = task1426Sources(before.back(), "program");
+  ASSERT_TRUE(task1426Has(outgoing, "capture:cam1")) << "fixture: the outgoing capture is not on Program";
+  const auto outgoingRevision = before.back().get("program")->getNumber("revision", -1);
+  (void)rig.take();
+  for (int i = 0; i < 10; ++i) {
+    rig.tick();
+    ASSERT_EQ(rig.status(), "warming") << "fixture: the hold released early (tick " << i << ")";
+    for (const auto& fact : task1426TallyFacts(*rig.core)) {
+      EXPECT_EQ(task1426Sources(fact, "program"), outgoing) << "held tick " << i << ": Program tally left the outgoing shot";
+      EXPECT_EQ(fact.get("program")->getNumber("revision", -1), outgoingRevision) << "held tick " << i;
+    }
+  }
+  ASSERT_TRUE(rig.release()) << "the hold never released on readiness";
+  for (int i = 0; i < 5; ++i) rig.tick();
+  std::vector<corevideo::rpc::Json> programMoves;
+  double lastRevision = outgoingRevision;
+  for (auto& fact : task1426TallyFacts(*rig.core)) {
+    const auto revision = fact.get("program")->getNumber("revision", -1);
+    if (revision != lastRevision) { lastRevision = revision; programMoves.push_back(std::move(fact)); }
+  }
+  ASSERT_EQ(programMoves.size(), 1u) << "the real cut is exactly one Program tally change";
+  EXPECT_EQ(programMoves[0].get("program")->getString("sceneId"), "b");
+  EXPECT_EQ(task1426Sources(programMoves[0], "program"), std::vector<std::string>{"media:clip"});
+}
+
+namespace {
+class Task1426ThreeGuestZoomSource final : public corevideo::core::ISource {
+ public:
+  Task1426ThreeGuestZoomSource() {
+    descriptor_.sourceId = "three-guest-zoom";
+    descriptor_.kind = "zoom-slate";
+    descriptor_.hasVideo = true;
+  }
+  const corevideo::core::SourceDescriptor& descriptor() const override { return descriptor_; }
+  corevideo::core::SourceTick poll(int64_t) override {
+    corevideo::core::SourceTick tick;
+    tick.health = corevideo::core::SourceHealth::Producing;
+    ++frameId_;
+    for (const auto* participantId : {"guest-1", "guest-2", "operator-1"}) {
+      corevideo::modules::VideoFrame frame;
+      frame.participantId = participantId;
+      frame.width = frame.height = frame.i420Width = frame.i420Height = 2;
+      frame.frameId = frameId_;
+      frame.i420 = std::make_shared<const std::vector<std::uint8_t>>(6, 128);
+      tick.video.push_back(std::move(frame));
+    }
+    return tick;
+  }
+  corevideo::core::SourceIngestCounters counters() const override { return {}; }
+ private:
+  corevideo::core::SourceDescriptor descriptor_;
+  std::int64_t frameId_ = 0;
+};
+}  // namespace
+
+TEST(MediaCoreCommand, TallyFactListsTilesMembersAndBoundSpeaker) {
+  using Json = corevideo::rpc::Json;
+  corevideo::core::MediaCore core(corevideo::modules::createStubModules());
+  core.useZoomSourcesForTest({std::make_shared<Task1426ThreeGuestZoomSource>()});
+  (void)core.joinZoom(Json::Object{});  // the stub session directs "operator-1"
+  (void)core.applyCommands(Json::Array{Json::Object{
+      {"type", "load-scene-graph"}, {"sceneId", "wall"},
+      {"routes", Json::Array{Json::Object{
+          {"routeId", "follow"}, {"mode", "active-speaker"},
+          {"rect", Json::Object{{"x", 0.7}, {"y", 0.7}, {"width", 0.3}, {"height", 0.3}}}}}},
+      {"tiles", Json::Object{{"layerId", "tiles:wall"},
+                             {"members", Json::Array{"zoom:guest-1", "zoom:guest-2"}},
+                             {"style", Json::Object{{"backgroundColor", "#101418"}}}}}}});
+  for (int i = 0; i < 5; ++i) core.renderDisplayTick();
+  const auto facts = task1426TallyFacts(core);
+  ASSERT_FALSE(facts.empty()) << "no tally fact for the wall on Program";
+  auto sources = task1426Sources(facts.back(), "program");
+  std::sort(sources.begin(), sources.end());
+  EXPECT_EQ(sources, (std::vector<std::string>{"zoom:guest-1", "zoom:guest-2", "zoom:operator-1"}))
+      << "both wall members and the bound speaker are in the picture";
+}
+
+TEST(MediaCoreCommand, NoTallyFactWhenBindingsUnchanged) {
+  corevideo::core::MediaCore core(corevideo::modules::createStubModules());
+  (void)core.applyCommands(task1426ProgramAndPreview());
+  core.renderDisplayTick();
+  const auto first = task1426TallyFacts(core);
+  ASSERT_FALSE(first.empty()) << "nothing pushed for the first picture";
+  EXPECT_EQ(task1426Sources(first.back(), "program"), std::vector<std::string>{"zoom:101"});
+  EXPECT_EQ(task1426Sources(first.back(), "preview"), std::vector<std::string>{"zoom:102"});
+  for (int i = 0; i < 60; ++i) {
+    core.renderDisplayTick();
+    EXPECT_TRUE(task1426TallyFacts(core).empty()) << "tick " << i << " pushed a fact with nothing moved";
+  }
+}
+
+TEST(MediaCoreCommand, PreviewTallySurvivesHiddenPreviewMonitor) {
+  // The stub modules attach no Preview monitor surface and no shell ever
+  // opened one: the Preview bus is still tallied from the plan the core built.
+  corevideo::core::MediaCore core(corevideo::modules::createStubModules());
+  (void)core.applyCommands(task1426ProgramAndPreview());
+  for (int i = 0; i < 3; ++i) core.renderDisplayTick();
+  const auto state = core.sessionState();
+  const auto* frame = state.get("previewFrame");
+  ASSERT_NE(frame, nullptr);
+  EXPECT_FALSE(frame->get("videoSources")->asArray().empty()) << "previewFrame.videoSources empty with Preview hidden";
+  EXPECT_GE(frame->getNumber("revision", -1), 1.0) << "previewFrame carries no revision";
+  EXPECT_GE(state.get("programFrame")->getNumber("revision", -1), 1.0) << "programFrame carries no revision";
+  const auto facts = task1426TallyFacts(core);
+  ASSERT_FALSE(facts.empty());
+  EXPECT_EQ(task1426Sources(facts.back(), "preview"), std::vector<std::string>{"zoom:102"});
+  EXPECT_EQ(facts.back().get("preview")->getString("sceneId"), "pvw");
+}
+
 TEST(MediaCoreCommand, ColdTakeKeepsTheIncomingClipOffProgramInMediaSourcesUntilTheCut) {
   Task6ColdTakeRig rig;
   (void)rig.take();

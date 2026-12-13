@@ -35,6 +35,8 @@ class GraphicsInstances {
  public:
   enum class ScopePass { All, Scene, Global, Rehearsal };
   explicit GraphicsInstances(std::string epoch = {}, std::function<double()> monotonicMs = {});
+  // Fixed at construction: the core process epoch the snapshot publishes as graphics.coreEpoch.
+  const std::string& epoch() const { return epoch_; }
   bool apply(const rpc::Json& command);
   void append(modules::CompositorRenderPlan& plan, bool preview,
               const std::vector<modules::VideoFrame>& frames = {}, ScopePass scope = ScopePass::All) const;

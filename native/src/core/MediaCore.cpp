@@ -1026,7 +1026,41 @@ std::vector<rpc::Json> MediaCore::drainZoomVideoFrameEvents() {
   // pump thread drain Zoom frames WITHOUT contending on the core lock â€” the
   // media-core-sync command holds that lock 50-100ms and was starving the drain,
   // causing the Zoom feed to buffer (~360ms) and drop unevenly.
-  return zoomEngineRuntime_->drainFrameEvents();
+  auto events = zoomEngineRuntime_->drainFrameEvents();
+  // Panelist tally (#1426): the same lane as zoom-roster-fact. The atomic keeps
+  // the ~8 ms pump off the leaf mutex while nothing moved.
+  if (tallyFactPending_.exchange(false, std::memory_order_acq_rel)) {
+    std::lock_guard<std::mutex> lock(tallyFactMutex_);
+    if (pendingTallyFact_) {
+      events.push_back(std::move(*pendingTallyFact_));
+      pendingTallyFact_.reset();
+    }
+  }
+  return events;
+}
+
+void MediaCore::stageProgramTallyFactIfMoved() {
+  // Render thread, end of tick. The whole steady-state cost is these two compares.
+  const auto programRevision = renderedProgramSources_.revision();
+  const auto previewRevision = renderedPreviewSources_.revision();
+  if (programRevision == tallyStagedProgramRevision_ && previewRevision == tallyStagedPreviewRevision_) return;
+  tallyStagedProgramRevision_ = programRevision;
+  tallyStagedPreviewRevision_ = previewRevision;
+  auto bus = [](const RenderedProgramSources& sources) {
+    rpc::Json::Array ids;
+    for (auto& id : sources.distinctSourceIds()) ids.emplace_back(std::move(id));
+    return rpc::Json::Object{{"revision", static_cast<double>(sources.revision())},
+                             {"sceneId", sources.sceneId()}, {"sources", std::move(ids)}};
+  };
+  rpc::Json fact = rpc::Json::Object{{"type", "program-tally-fact"},
+                                     {"coreEpoch", graphicsInstances_.epoch()},
+                                     {"program", bus(renderedProgramSources_)},
+                                     {"preview", bus(renderedPreviewSources_)}};
+  {
+    std::lock_guard<std::mutex> lock(tallyFactMutex_);
+    pendingTallyFact_ = std::move(fact);  // latest wins: both buses are whole lists
+  }
+  tallyFactPending_.store(true, std::memory_order_release);
 }
 
 std::vector<rpc::Json> MediaCore::drainProgramFramePreviewEvents() {
@@ -7037,6 +7071,9 @@ void MediaCore::renderSyntheticTick(bool videoOnly, int64_t mediaPresentationTim
     const auto results = runAudioOutputWork(work);
     publishAudioOutputResults(results);
   }
+  // Both rendered-source instances are final for this tick (Program from the
+  // delivered frame, Preview from the plan built for it, isolated or not).
+  stageProgramTallyFactIfMoved();
   markTickPhase(TickPhase::Emit);
 }
 

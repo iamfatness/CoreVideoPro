@@ -210,6 +210,8 @@ class MediaCore {
   [[nodiscard]] rpc::Json zoomCommsCommandUnlocked(const std::string& type, const rpc::Json& payload);
   // The stub (no engine) spine half; coreMutex state.
   [[nodiscard]] rpc::Json syncStubZoomSpine(const rpc::Json& payload, double elapsedMs);
+  // Also carries the pending program-tally-fact (#1426): the Zoom-frame stdout
+  // lane drains without coreMutex, and so does the tally fact.
   [[nodiscard]] std::vector<rpc::Json> drainZoomVideoFrameEvents();
   [[nodiscard]] std::vector<rpc::Json> drainProgramFramePreviewEvents();
   [[nodiscard]] std::unique_ptr<modules::ProgramFrame> drainProgramPreviewJob();
@@ -1154,6 +1156,16 @@ class MediaCore {
   // The same attribution for the Preview plan the core last BUILT for a render (Sources
   // Phase 2, Task 6): the shell's PVW tally reads it instead of its own Preview routes.
   RenderedProgramSources renderedPreviewSources_;
+  // Panelist tally (#1426). The render tick compares the two revisions with the
+  // last pair it staged; only when one moved does it build one
+  // program-tally-fact (latest wins) under tallyFactMutex_, a leaf lock the
+  // Zoom-frame pump takes to drain it. Never coreMutex on the drain side.
+  void stageProgramTallyFactIfMoved();
+  uint64_t tallyStagedProgramRevision_ = 0;
+  uint64_t tallyStagedPreviewRevision_ = 0;
+  std::mutex tallyFactMutex_;
+  std::optional<rpc::Json> pendingTallyFact_;
+  std::atomic<bool> tallyFactPending_{false};
   // Whether `programFrame.sceneId` is currently attributed to a delivery, and how
   // long it has been since one advanced. See RenderedSceneAttributionPolicy — the
   // buffered path used to keep asserting the last attribution forever.
