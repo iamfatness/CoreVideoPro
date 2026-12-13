@@ -9,6 +9,7 @@
 // builds in the stub suite (plus the pure TilesNameLine geometry). Nothing
 // here holds state.
 #include "modules/Interfaces.h"
+#include "compositor/CompositorLayout.h"
 #include "compositor/TilesNameLine.h"
 
 #include <algorithm>
@@ -484,10 +485,14 @@ inline modules::CompositorLayerRect follow(const modules::CompositorRenderPlanLa
 //   Move      the incoming layer; box from the outgoing box (or
 //             fromOverride[identity], the box Program last drew) to the
 //             incoming box on curve(); opacity likewise. A wall background
-//             whose fill differs is emitted twice at the moving box as an
-//             exact dissolve: the old colour at its full opacity underneath,
-//             the new colour over it at opacity * p (p linear, as Fade), so
-//             the wall never lets what is under it show through mid-move.
+//             whose fill differs is emitted twice at the moving box, the new
+//             colour over the old at opacity * p (p linear, as Fade). When
+//             the new half is fully opaque (opacity 1 and fill alpha 255, as
+//             parseHexColorRgba reads it for the compositor) the old half
+//             stays at its full opacity underneath: an exact dissolve, so
+//             nothing under the wall shows through mid-move. Otherwise (a
+//             translucent or transparent new wall) the old half fades as
+//             Fade does, opacity * (1 - p), so it is gone at T (no pop).
 //   Slide     the layer itself, translated to / from offFrame(nearestEdge)
 //             on curve(); opacity unchanged.
 //   Fade      Fade's math exactly: opacity * (1 - p) / * p, p = elapsed / T
@@ -693,13 +698,16 @@ inline Summary compose(const std::vector<Match>& givenMatches, std::vector<modul
   }
   // A wall background whose colour changes crossfades while it moves
   // (decided before any layer is handed to `result`).
-  std::vector<bool> crossfade(matches.size(), false);
+  std::vector<bool> crossfade(matches.size(), false), dissolve(matches.size(), false);
   for (size_t k = 0; k < matches.size(); ++k) {
     const auto& m = matches[k];
     if (m.treatment != Treatment::Move || m.identity != detail::kWallBg) continue;
     const auto& a = out[size_t(m.outIndex)];
     const auto& b = in[size_t(m.inIndex)];
     crossfade[k] = a.hasFillColor != b.hasFillColor || (a.hasFillColor && a.fillColor != b.fillColor);
+    // Same fallback as the compositor's fill path (D3D11CompositorAdapter).
+    dissolve[k] = crossfade[k] && b.hasFillColor && b.opacity >= 1.f &&
+                  (compositor::parseHexColorRgba(b.fillColor, 0xff808080u) >> 24) == 0xffu;
   }
   const auto emit = [&](modules::CompositorRenderPlanLayer& layer, std::string_view prefix, const Rect& rect,
                         float opacity, int order) {
@@ -723,7 +731,9 @@ inline Summary compose(const std::vector<Match>& givenMatches, std::vector<modul
         emit(layer, kOut, drawn[k], layer.opacity * (1.f - p), outOrder[i]);
         break;
       case Treatment::Move:
-        if (crossfade[k]) emit(layer, kOut, drawn[k], layer.opacity, in[size_t(m.inIndex)].order - 1);
+        if (crossfade[k])
+          emit(layer, kOut, drawn[k], dissolve[k] ? layer.opacity : layer.opacity * (1.f - p),
+               in[size_t(m.inIndex)].order - 1);
         break;
       default: break;  // Stay and Move draw the incoming layer
     }

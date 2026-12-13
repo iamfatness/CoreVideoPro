@@ -503,6 +503,38 @@ TEST(SmartMove, AWallBackgroundWithADifferentColourCrossfadesWhileMoving) {
   EXPECT_NEAR(1.f - (1.f - hn->opacity) * (1.f - ho->opacity), 1.f, 1e-6);
   EXPECT_NEAR(hn->opacity, .5f, 1e-6);
 
+  // Opaque to transparent (#00000000, a "transparent background" wall): the
+  // old colour fades as Fade does and is gone at T, so nothing pops after.
+  const Layers clear{bg("tiles:b", kTop, "#00000000")};
+  const auto quarter = composeAt(out, clear, 75, 300);
+  const auto* qo = findLayer(quarter, "take-out:tiles-bg:tiles:a");
+  ASSERT_NE(qo, nullptr);
+  if (qo) EXPECT_NEAR(qo->opacity, .75f, 1e-6);
+  const auto landed = composeAt(out, clear, 300, 300);
+  const auto* lo = findLayer(landed, "take-out:tiles-bg:tiles:a");
+  const auto* ln = findLayer(landed, "take-in:tiles-bg:tiles:b");
+  ASSERT_NE(lo, nullptr);
+  ASSERT_NE(ln, nullptr);
+  if (lo) EXPECT_NEAR(lo->opacity, 0.f, 1e-6);
+  if (ln) EXPECT_NEAR(ln->opacity, 1.f, 1e-6);
+
+  // A half-opacity new wall: the complement (old a(1-p), new a p).
+  auto dim = bg("tiles:b", kTop, "#202020");
+  dim.opacity = .5f;
+  const auto dimmed = composeAt(out, {dim}, 75, 300);
+  const auto* dmo = findLayer(dimmed, "take-out:tiles-bg:tiles:a");
+  const auto* dmn = findLayer(dimmed, "take-in:tiles-bg:tiles:b");
+  ASSERT_NE(dmo, nullptr);
+  ASSERT_NE(dmn, nullptr);
+  if (!dmo || !dmn) return;
+  EXPECT_NEAR(dmo->opacity, .75f, 1e-6);
+  EXPECT_NEAR(dmn->opacity, .5f * .25f, 1e-6);
+  // A #RRGGBBAA fill with alpha below ff is translucent too.
+  const auto tinted = composeAt(out, {bg("tiles:b", kTop, "#202020cc")}, 75, 300);
+  const auto* to = findLayer(tinted, "take-out:tiles-bg:tiles:a");
+  ASSERT_NE(to, nullptr);
+  if (to) EXPECT_NEAR(to->opacity, .75f, 1e-6);
+
   // Same colour: one layer, no crossfade.
   const auto same = composeAt(out, {bg("tiles:b", kTop, "#000000")}, 75, 300);
   ASSERT_EQ(same.size(), 1u);
