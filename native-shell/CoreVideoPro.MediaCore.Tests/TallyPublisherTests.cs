@@ -275,6 +275,116 @@ public sealed class TallyPublisherTests
     }
 
     [Fact]
+    public async Task ReconfigureWithSameSettingsKeepsSessionAndSeq()
+    {
+        var (p, h, _) = Make();
+        using var _p = p;
+        p.Publish("live", [1], [], [1]);
+        var a = await h.WaitForAsync(1);
+        await WaitKindAsync(p, TallyPublisherKind.Sending);
+        p.Configure(new Uri("https://tally.test/"), "officehours", "secret-key");
+        var b = await h.WaitForAsync(2);
+        Assert.Equal(a.Body.GetProperty("session").GetString(), b.Body.GetProperty("session").GetString());
+        Assert.Equal(2, b.Body.GetProperty("seq").GetInt64());
+
+        p.Configure(new Uri("https://tally.test/"), "officehours", "other-key");
+        var c = await h.WaitForAsync(3);
+        Assert.NotEqual(a.Body.GetProperty("session").GetString(), c.Body.GetProperty("session").GetString());
+    }
+
+    [Fact]
+    public async Task ReplyBodyThatNeverCompletesTimesOutAndRetries()
+    {
+        var h = new FakeHandler();
+        h.Replies.Enqueue(() => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StreamContent(new StallStream()) }));
+        var c = new ManualClock();
+        using var p = new TallyPublisher(h, c) { RequestTimeout = TimeSpan.FromMilliseconds(200) };
+        p.Configure(new Uri("https://tally.test/"), "s", "k");
+        p.Publish("live", [1], [], [1]);
+        await h.WaitForAsync(1);
+        await WaitKindAsync(p, TallyPublisherKind.Unreachable);
+        Assert.Equal(250, await c.NextDelayMsAsync());
+        c.Advance(250);
+        await h.WaitForAsync(2);
+        await WaitKindAsync(p, TallyPublisherKind.Sending);
+    }
+
+    private sealed class StallStream : Stream
+    {
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override void Flush() { }
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken ct = default)
+        {
+            await Task.Delay(Timeout.Infinite, ct);
+            return 0;
+        }
+    }
+
+    [Fact]
+    public async Task ResetWhileReadingReplyBodyIsRetriedNotFatal()
+    {
+        var h = new FakeHandler();
+        h.Replies.Enqueue(() => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StreamContent(new ThrowingStream()) }));
+        var c = new ManualClock();
+        using var p = new TallyPublisher(h, c);
+        p.Configure(new Uri("https://tally.test/"), "s", "k");
+        p.Publish("live", [1], [], [1]);
+        await h.WaitForAsync(1);
+        Assert.Equal(250, await c.NextDelayMsAsync());
+        c.Advance(250);
+        await h.WaitForAsync(2);
+        await WaitKindAsync(p, TallyPublisherKind.Sending);
+    }
+
+    private sealed class ThrowingStream : Stream
+    {
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override void Flush() { }
+        public override int Read(byte[] buffer, int offset, int count) => throw new IOException("reset");
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken ct = default) => throw new IOException("reset");
+    }
+
+    [Fact]
+    public async Task HeartbeatSendThatFailsRetriesWithNewStatePublishedMeanwhile()
+    {
+        var (p, h, c) = Make();
+        using var _p = p;
+        p.Publish("live", [1], [], [1, 2]);
+        await h.WaitForAsync(1);
+        await WaitKindAsync(p, TallyPublisherKind.Sending);
+        Assert.Equal(2000, await c.NextDelayMsAsync());
+        h.Enqueue(503);
+        c.Advance(2000);
+        await h.WaitForAsync(2); // the heartbeat, answered 503; the loop is now in backoff with its read pending
+        Assert.Equal(250, await c.NextDelayMsAsync());
+        p.Publish("live", [2], [], [1, 2]);
+        c.Advance(250);
+        var retry = await h.WaitForAsync(3);
+        Assert.Equal([2], retry.Body.GetProperty("program").EnumerateArray().Select(x => x.GetInt32()));
+        await WaitKindAsync(p, TallyPublisherKind.Sending);
+        // and the next heartbeat repeats the newer state, not the old one
+        Assert.Equal(2000, await c.NextDelayMsAsync());
+        c.Advance(2000);
+        var hb = await h.WaitForAsync(4);
+        Assert.Equal([2], hb.Body.GetProperty("program").EnumerateArray().Select(x => x.GetInt32()));
+    }
+
+    [Fact]
     public async Task ThrowingStatusSubscriberDoesNotKillTheLoop()
     {
         var (p, h, c) = Make();

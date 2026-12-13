@@ -49,6 +49,8 @@ public sealed class TallyPublisher : IDisposable
         new BoundedChannelOptions(1) { FullMode = BoundedChannelFullMode.DropOldest, SingleReader = true });
 
     private State? _latest;
+    private State? _last; // the state the loop sends on a heartbeat; loop thread only
+    private Task<State>? _read; // the loop's pending channel read, which a Publish may complete mid-send; loop thread only
     private Uri? _endpoint;
     private string? _key;
     private CancellationTokenSource? _loopCts;
@@ -61,6 +63,9 @@ public sealed class TallyPublisher : IDisposable
     /// <summary>Called with a plain line when a body is rejected as a bug (400/413). Never receives the key.</summary>
     public Action<string>? Log { get; set; }
 
+    /// <summary>Limit for one POST including reading the reply body (8 s). Real time, not the injected clock.</summary>
+    public TimeSpan RequestTimeout { get; set; } = TimeSpan.FromSeconds(8);
+
     public event Action? StatusChanged;
 
     public TallyPublisher() : this(CreateProductionHandler(), TimeProvider.System) { }
@@ -68,7 +73,7 @@ public sealed class TallyPublisher : IDisposable
     public TallyPublisher(HttpMessageHandler handler, TimeProvider time)
     {
         _time = time;
-        _http = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(8) };
+        _http = new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan }; // RequestTimeout covers the body read too
     }
 
     private static HttpMessageHandler CreateProductionHandler() => new SocketsHttpHandler
@@ -95,9 +100,7 @@ public sealed class TallyPublisher : IDisposable
     /// Misconfigured status, not a send.</summary>
     public void Configure(Uri? baseUri, string show, string key)
     {
-        // One Configure at a time, so two loops can never run. Every Configure mints a new session and restarts seq: the Worker remembers a
-        // session it has superseded and answers it 409 forever, so a restart after "taken over" must not reuse ours. A newer session
-        // always wins the show, so this is safe for every restart, not only after a 409.
+        // One Configure at a time, so two loops can never run.
         lock (_configGate) ConfigureLocked(baseUri, show, key);
     }
 
@@ -105,9 +108,11 @@ public sealed class TallyPublisher : IDisposable
     {
         CancellationTokenSource? old;
         Task oldLoop;
+        TallyPublisherKind prevKind;
         lock (_gate)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
+            prevKind = _status.Kind;
             old = _loopCts;
             oldLoop = _loop;
             _loopCts = null;
@@ -131,11 +136,20 @@ public sealed class TallyPublisher : IDisposable
         var cts = new CancellationTokenSource();
         lock (_gate)
         {
-            _endpoint = new Uri($"{root}{show}/api/publish");
-            _key = key.Trim();
+            var endpoint = new Uri($"{root}{show}/api/publish");
+            var newKey = key.Trim();
+            // Same base, show and key and not taken over: this is a settings edit on the same PC, so keep the session and seq. A new session
+            // would take the show from ourselves' older run and invite takeover ping-pong between two PCs. A changed address or key, or a
+            // restart after a takeover (the Worker answers a superseded session 409 forever), starts a new session.
+            var same = _endpoint == endpoint && _key == newKey && prevKind != TallyPublisherKind.TakenOver;
+            _endpoint = endpoint;
+            _key = newKey;
             _poisoned = null;
-            _session = Guid.NewGuid().ToString("N");
-            Interlocked.Exchange(ref _seq, 0);
+            if (!same)
+            {
+                _session = Guid.NewGuid().ToString("N");
+                Interlocked.Exchange(ref _seq, 0);
+            }
             _loopCts = cts;
             _status = new TallyPublisherStatus(TallyPublisherKind.Off);
             _loop = Task.Run(() => RunAsync(cts.Token));
@@ -163,8 +177,8 @@ public sealed class TallyPublisher : IDisposable
             if (_disposed) return;
             _latest = s;
             if (_poisoned != null && _poisoned != s.Signature) _poisoned = null;
+            _channel.Writer.TryWrite(s);
         }
-        _channel.Writer.TryWrite(s);
     }
 
     public async Task StopAsync(bool sendOff)
@@ -220,28 +234,39 @@ public sealed class TallyPublisher : IDisposable
     {
         try
         {
-            while (_channel.Reader.TryRead(out _)) { }
-            State? last;
-            lock (_gate) last = _latest;
-            if (last != null && await SendAsync(last, ct).ConfigureAwait(false)) return;
-
-            Task<State>? read = null;
+            _read = null;
+            lock (_gate)
+            {
+                // Publish writes the channel under this same lock, so a state is either drained here and seen as _latest, or sent after.
+                while (_channel.Reader.TryRead(out _)) { }
+                _last = _latest;
+            }
+            var first = _last != null;
             while (!ct.IsCancellationRequested)
             {
                 try
                 {
-                    read ??= _channel.Reader.ReadAsync(ct).AsTask();
+                    if (first)
+                    {
+                        first = false;
+                        if (await SendAsync(_last!, ct).ConfigureAwait(false)) return;
+                        continue;
+                    }
+                    var read = _read ??= _channel.Reader.ReadAsync(ct).AsTask();
                     using var dcts = CancellationTokenSource.CreateLinkedTokenSource(ct);
                     var delay = Task.Delay(HeartbeatInterval, _time, dcts.Token);
                     var done = await Task.WhenAny(read, delay).ConfigureAwait(false);
+                    ct.ThrowIfCancellationRequested(); // a cancelled heartbeat delay must not burn a seq on a send that cannot happen
                     if (done == read)
                     {
                         dcts.Cancel();
-                        last = await read.ConfigureAwait(false);
-                        read = null;
+                        var got = await read.ConfigureAwait(false);
+                        _read = null;
+                        if (ReferenceEquals(got, _last)) continue; // a retry already sent this one
+                        _last = got;
                     }
-                    else if (last == null) continue;
-                    if (await SendAsync(last, ct).ConfigureAwait(false)) return;
+                    else if (_last == null) continue;
+                    if (await SendAsync(_last!, ct).ConfigureAwait(false)) return;
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException && ex is not ChannelClosedException && !ct.IsCancellationRequested)
                 {
@@ -259,6 +284,7 @@ public sealed class TallyPublisher : IDisposable
     /// <summary>Sends one state with retries. Returns true when the loop must stop (key rejected or taken over).</summary>
     private async Task<bool> SendAsync(State state, CancellationToken ct)
     {
+        _last = state;
         lock (_gate) if (_poisoned == state.Signature) return false;
         var body = Build(state, Interlocked.Increment(ref _seq));
         if (body.Length > MaxBodyBytes)
@@ -279,6 +305,7 @@ public sealed class TallyPublisher : IDisposable
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
             catch (HttpRequestException) { outcome = Outcome.Retry; }
+            catch (IOException) { outcome = Outcome.Retry; } // a reset in the middle of the reply body
             catch (OperationCanceledException) { outcome = Outcome.Retry; } // the 8 s HttpClient timeout
             if (outcome == Outcome.Ok || outcome == Outcome.Drop) return false;
             if (outcome == Outcome.Halt) return true;
@@ -286,9 +313,14 @@ public sealed class TallyPublisher : IDisposable
             MarkUnreachable();
             if (attempt >= RetryBackoff.Length) return false;
             await Task.Delay(RetryBackoff[attempt], _time, ct).ConfigureAwait(false);
-            if (_channel.Reader.TryRead(out var newer))
+            // _latest is always the newest offered state. (A Publish made while the loop's read is pending is handed straight to that read,
+            // and that hand-off completes asynchronously, so the channel and the read task cannot be trusted to show it yet.)
+            State? newer;
+            lock (_gate) newer = ReferenceEquals(_latest, state) ? null : _latest;
+            if (newer != null)
             {
                 state = newer;
+                _last = state;
                 body = Build(state, Interlocked.Increment(ref _seq));
                 if (body.Length > MaxBodyBytes)
                 {
@@ -315,6 +347,9 @@ public sealed class TallyPublisher : IDisposable
         using var req = new HttpRequestMessage(HttpMethod.Post, endpoint) { Content = new ByteArrayContent(body) };
         req.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
         req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key);
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        limit.CancelAfter(RequestTimeout);
+        ct = limit.Token;
         using var resp = await _http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
         await using var stream = await resp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
         var buf = new byte[MaxReplyBytes];
