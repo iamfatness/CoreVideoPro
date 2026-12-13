@@ -66,6 +66,18 @@ public sealed partial class MainWindow : Window
 
         ViewModel.MukanaQuestions.Load(CoreVideoAppData.Root);
         ViewModel.LoadMukanaPanelistLinks(CoreVideoAppData.Root);
+        // #1424: the OHG show engine is retired. Its old files move out of the app folder into a dated
+        // retired-ohg backup at launch, before the control surface is built (called from the constructor, so gating the control server cannot skip it). Retirement never throws and never
+        // overwrites; the catch is belt and braces, because nothing about it may stop the launch.
+        try
+        {
+            foreach (var line in OhgFileRetirement.Run(CoreVideoAppData.Root, DateTimeOffset.Now).LogLines()) LaunchLog.Write(line);
+        }
+        catch (Exception ex)
+        {
+            LaunchLog.Write($"ohg: retirement skipped ({ex.Message})");
+        }
+
         StartResourceMonitoring();
         StartControlServer();
         StartUpdateCheck();
@@ -139,18 +151,6 @@ public sealed partial class MainWindow : Window
             if (oscLanRequested && !oscTrustedNetwork)
             {
                 LaunchLog.Write("control: OSC remains on loopback. Unauthenticated LAN OSC requires COREVIDEO_OSC_TRUSTED_NETWORK=1 on a trusted network.");
-            }
-
-            // #1424: the OHG show engine is retired. Its old files move out of the app folder into a dated
-            // retired-ohg backup at launch, before the control surface is built. Retirement never throws and never
-            // overwrites; the catch is belt and braces, because nothing about it may stop the launch.
-            try
-            {
-                foreach (var line in OhgFileRetirement.Run(CoreVideoAppData.Root, DateTimeOffset.Now).LogLines()) LaunchLog.Write(line);
-            }
-            catch (Exception ex)
-            {
-                LaunchLog.Write($"ohg: retirement skipped ({ex.Message})");
             }
 
             var catalog = ControlCatalog.StaticOnly;

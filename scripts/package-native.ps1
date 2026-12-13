@@ -166,7 +166,6 @@ if ($LASTEXITCODE -ne 0) {
   exit $LASTEXITCODE
 }
 
-
 # Zoom SDK drops a partial Microsoft.UI.Xaml tree that shadows WinUI theme resources.
 $shadowedWinUi = Join-Path $outDir "Microsoft.UI.Xaml"
 if (Test-Path $shadowedWinUi) {

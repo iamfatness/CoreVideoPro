@@ -26,12 +26,12 @@ close existing issues, assert installed acceptance, or authorize implementation.
 | Preview | `syncPreviewScene` currently describes statically rendered Preview overlays without an independent animation clock. | Distinguish authoring simulation from cue Preview and Program runtime. Animated native authoring preview is additional work, not current capability. |
 | Core compositor | Program render plans already contain lower-third/bug overlay layers, animation-related state and legacy fallback paths. | Add a focused graphics adapter and prove coexistence before removing old fallbacks. Do not add another GPU video bus or renderer. |
 | Director state | C++ `Director.h` already produces deterministic scene recommendations and slot bindings. Typed `NativeMediaCoreAutoProduction` and generated raw observation accessors exist. `MagicSceneCoordinator` requires populated bindings before acting. | #761's original no-model diagnosis cannot be copied unchanged. Trace wire -> mapper -> recommendation -> binding -> execution; record the exact broken seam, if reproduced. A recommendation is not an executed Take. |
-| TypeScript overlays | `show-engine/src/overlayDirector.ts` structurally derives nameplates/questions/headlines, deliberately avoiding changes for identical values. | Preserve derivation behavior and tests. It may submit intent through an adapter; it must not run a second graphics animation/presentation authority. No verified native-migration inventory justifies deleting it now. |
+| TypeScript overlays | `show-engine/src/overlayDirector.ts` (retired with the OHG show engine, #1424) structurally derives nameplates/questions/headlines, deliberately avoiding changes for identical values. | Preserve derivation behavior and tests. It may submit intent through an adapter; it must not run a second graphics animation/presentation authority. No verified native-migration inventory justifies deleting it now. |
 | Contracts | `contracts/` generates additive lifecycle/identity models for C++, C# and Swift; it explicitly does not generate the whole legacy protocol. | Add a graphics contract slice through existing tooling. Do not promise generated whole-protocol TypeScript/React or a shell that has been removed. Verify any additional consumer before adding its generated model. |
 | Data integrations | The proposal lists spreadsheets, Sheets, JSON, XML/RSS and WebSockets as targets. This review does not establish a working generic native graphics data-controller framework. | Make them later gated consumers. Define transport/data limits, credentials, stale-data behavior and mapping semantics before enabling them. |
 
 Paths referenced above are in `native/src/{core,compositor,modules}/`,
-`native-shell/CoreVideoPro.{WinUI,MediaCore}/`, and `show-engine/src/`.
+`native-shell/CoreVideoPro.{WinUI,MediaCore}/`, and `show-engine/src/` (retired with the OHG show engine, #1424).
 These are static-code findings, not claims that all paths were exercised in the
 installed app. This task makes no live app/API/meeting changes.
 
@@ -59,7 +59,7 @@ installed app. This task makes no live app/API/meeting changes.
    editing is never an implicit Program action. Compatibility Apply remains an
    explicit atomic on-air edit when that is what its label says.
 4. Core owns accepted graphics state, timing, arbitration and render revisions.
-   Workers own preparation; UI owns drafts/intent. Existing optional show-engine
+   Workers own preparation; UI owns drafts/intent. Existing optional show-engine (retired with the OHG show engine, #1424)
    rules are clients of that authority, not replaced wholesale.
 5. Begin with an admission limit of eight composited instances per bus and a
    bounded shared preparation/cache budget. These are qualification limits, not

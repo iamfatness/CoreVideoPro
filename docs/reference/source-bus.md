@@ -262,7 +262,7 @@ bus removing it matches what nothing draws for it today.
   `native/build-dev/corevideo-native-tests.exe` — 1065 tests passed, 0 failed.
   Stub gate (`scripts/test-native.ps1`) — green, 100% tests passed, 0 failed.
   `node scripts/validate-multiview.mjs` — PASS. `node
-  scripts/validate-show-engine.mjs` requires a running WinUI app (none was
+  scripts/validate-show-engine.mjs` (retired with the OHG show engine, #1424) requires a running WinUI app (none was
   running, and the app was deliberately not launched for this task) — headless
   `node scripts/validate-tiles.mjs` ran instead and PASSED (fingerprint sanity,
   per-tile identity, background colour, tile-boundary/rect match, structural
