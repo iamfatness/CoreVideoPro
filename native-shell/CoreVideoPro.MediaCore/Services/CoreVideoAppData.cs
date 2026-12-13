@@ -4,7 +4,7 @@ namespace CoreVideoPro.MediaCore.Services;
 /// .NET resolves LocalApplicationData through the Known Folder API, which ignores a redirected <c>LOCALAPPDATA</c>, so an isolated run
 /// (the outputs drill, final fix round 2) sets this variable and every shell store that defaults into the app folder follows it: the
 /// logs, recent meetings, crash watermark and crash folder, telemetry consent, update dismissal, OAuth callback relay, support bundles,
-/// OHG show config, RTMP ingest sources, graphics credentials and the Zoom token. Stores with their own override keep it (it wins).
+/// RTMP ingest sources, graphics credentials and the Zoom token. Stores with their own override keep it (it wins).
 /// Fix round 3: an override must be an absolute path. A blank or relative value is refused loudly (<see cref="StartupRefusal"/> stops the
 /// app; <see cref="Root"/> throws), never used and never silently ignored, so it can neither write beside the install folder nor fall
 /// back to the owner's folder.</summary>
