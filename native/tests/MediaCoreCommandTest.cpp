@@ -12399,6 +12399,85 @@ TEST(MediaCoreCommand, SmartMoveWaitsForTiedGraphicsToLeaveBeforeMoving) {
   EXPECT_NEAR(300.0, summary->getNumber("clearMs"), 1.0) << summary->stringify();
 }
 
+// Smart move to a look with a cold clip (spec 5.5): the cold-cut hold runs
+// first and unchanged (status warming, Program holds B exactly), then Clear
+// from the real cut, then the move. Nothing moves before the release tick.
+TEST(MediaCoreCommand, ASmartMoveToAColdClipHoldsThenClearsThenMoves) {
+  using Json = corevideo::rpc::Json;
+  auto gate = std::make_shared<corevideo::testing::ColdClipGate>();
+  gate->audioPending = true;  // the hold lasts until this test opens the clip's sound
+  SceneTieRig rig({}, gate);
+  ASSERT_GT(smartMotionRow(rig, "t", {{"scope", "scene"}, {"sceneIds", Json::Array{"b"}}, {"followScene", true},
+      {"slot", "corner-tr"}}, 0, 300), 0.0);
+  for (int tick = 0; tick < 4; ++tick) rig.core->renderDisplayTick();
+  (void)rig.core->applyCommands(Json::Array{smartScene("load-scene-graph", "b", "bg-b"),
+                                            smartScene("set-preview-scene", "a", "bg-a")});
+  for (int tick = 0; tick < 4; ++tick) rig.core->renderDisplayTick();
+  ASSERT_EQ(1u, rig.observed->visible.count("t")) << "fixture: the tied row is on air in B";
+  // B's own layers. B has no routes, so the legacy "no routes: show every
+  // frame" fallback (zoom:<frame>) also draws the warming clip's frame once it
+  // decodes; that is B's fallback, not the move, so it is left out here.
+  const auto bLayers = [](const std::vector<std::string>& layerIds) {
+    std::vector<std::string> out;
+    for (const auto& id : smartSceneLayers(layerIds)) if (id.rfind("zoom:", 0) != 0) out.push_back(id);
+    return out;
+  };
+  const auto held = bLayers(rig.observed->layerIds);
+  ASSERT_FALSE(held.empty());
+  const auto joined = [](const std::vector<std::string>& ids) {
+    std::string text;
+    for (const auto& id : ids) text += id + " ";
+    return text;
+  };
+
+  const auto taken = rig.core->applyCommands(Json::Array{smartBegin("sm-cold"),
+      Json::Object{{"type", "load-scene-graph"}, {"sceneId", "a"}, {"routes", task6ClipRoutes()}},
+      smartScene("set-preview-scene", "b", "bg-b")});
+  ASSERT_EQ("warming", taken.get("takeTransition")->getString("status")) << "fixture: the clip is not cold";
+  EXPECT_EQ("clearing", taken.get("takeTransition")->getString("phase"))
+      << "Program holds the outgoing look; nothing is moving";
+  for (int tick = 0; tick < 6; ++tick) {
+    rig.core->renderDisplayTick();
+    ASSERT_EQ("warming", task6TakeStatus(*rig.core)) << "fixture: the hold released early (tick " << tick << ")";
+    EXPECT_EQ("clearing", smartPhase(*rig.core)) << "held tick " << tick;
+    EXPECT_EQ(held, bLayers(rig.observed->layerIds)) << "held tick " << tick << ": Program is not B exactly: "
+        << joined(rig.observed->layerIds) << " want " << joined(held);
+    EXPECT_FALSE(smartHasPrefix(rig.observed->layerIds, "take-")) << "held tick " << tick << ": a take frame during the hold";
+    EXPECT_EQ(1u, rig.observed->visible.count("t")) << "held tick " << tick << ": B's graphic left before the cut";
+  }
+
+  gate->audioPending = false;
+  bool released = false;
+  for (int tick = 0; tick < 40 && !released; ++tick) {
+    rig.core->renderDisplayTick();
+    released = task6TakeStatus(*rig.core) != "warming";
+    if (!released) {
+      EXPECT_FALSE(smartHasPrefix(rig.observed->layerIds, "take-in:")) << "moved during the hold";
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+  }
+  ASSERT_TRUE(released) << "the hold never released after the clip's sound opened";
+  EXPECT_EQ("active", task6TakeStatus(*rig.core));
+  EXPECT_EQ("clearing", smartPhase(*rig.core)) << "the real cut starts Clear: B's tied graphic is leaving";
+  EXPECT_FALSE(smartHasPrefix(rig.observed->layerIds, "take-in:")) << "the release tick drew a moving frame";
+
+  bool moved = false;
+  int clearingTicks = 0;
+  for (int tick = 0; tick < 200 && !moved; ++tick) {
+    const auto before = smartPhase(*rig.core);
+    rig.core->renderDisplayTick();
+    if (before == "clearing") {
+      ++clearingTicks;
+      EXPECT_FALSE(smartHasPrefix(rig.observed->layerIds, "take-in:")) << "clearing tick " << tick;
+    } else {
+      EXPECT_EQ("moving", before);
+      moved = smartHasPrefix(rig.observed->layerIds, "take-in:");
+    }
+  }
+  ASSERT_TRUE(moved) << "the move never started after Clear";
+  EXPECT_GT(clearingTicks, 0) << "Clear did not run after the release";
+}
+
 TEST(MediaCoreCommand, SmartMoveShowsTiedGraphicsAndRidersAfterTheMoveSettles) {
   using Json = corevideo::rpc::Json;
   SceneTieRig rig;  // Program intro, Preview interview

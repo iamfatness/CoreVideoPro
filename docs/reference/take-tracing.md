@@ -201,8 +201,9 @@ The matching and composition are pure (`native/src/compositor/SmartMove.h`,
   grades are baked and ids namespaced `take-out:` (+0) / `take-in:` (+100000) as today;
   moved and slid-in layers carry `take-in:<incoming id>`.
 - **Phases** (`MediaCore::smartMovePhase()`, snapshot `takeTransition.phase`, Smart move
-  only): `clearing` while `clearRemainingMs > 0` (Program draws the outgoing look
-  exactly; see Clear below), `moving` while active,
+  only): `clearing` while a cold hold waits or `clearRemainingMs > 0` (Program draws
+  the outgoing look exactly; see Clear below; snapshot `status` reads `warming` during
+  the hold, `active` after), `moving` while active,
   `settled` after. The cold-cut hold runs first and is unchanged; `elapsedMs` starts at
   0 on the first moving frame. The move's last frame is drawn AT `T` (`s(T) = 1`), and
   Settle is the next tick, so the first settled frame repeats the last moving frame's
@@ -256,8 +257,27 @@ The matching and composition are pure (`native/src/compositor/SmartMove.h`,
   `graphics.sceneTies.entrancesHeld` and a per-row `entranceHeld` (visibility
   `awaiting-composition`). Test seams: `MediaCore::smartMoveGateLinesForTest()` and
   `holdGraphicsEntrancesForTest()`.
+- **Re-Take (spec 5.5).** `beginTakeTransition` decides where the new Take starts from
+  what Program last drew. *Mid-move* (the old Smart move has drawn a moving frame,
+  `smartMoveLogged`): a new Smart move fills `TakeTransitionState::smartMoveFrom` from
+  `lastRenderPlan_`'s `take-in:` layers that carry a rule identity (`smartMoveDrawnBoxes`,
+  keyed by identity, read once per Take). `compose` uses those boxes as the start of
+  every Move, a Stay that Program drew elsewhere, and every leaver's slide or fade, so
+  nothing jumps back. The old Take's leavers (`take-out:`) are dropped: a person only in
+  the newest look slides in again from off frame. The boxes are read only when the cached
+  plan's id is this Take's (`take:<op>:<rev>:`) and Program has a wall; an identity drawn
+  at two different boxes is left out. *During the hold or Clear* (no moving frame drawn
+  yet), Program still shows the old look, so the new Take, of any mode, copies the
+  `outgoing*` state and sets `outgoingWasHeld`, as a re-Take during a cold hold does; if
+  the old Smart move drew no frame at all, its own `smartMoveFrom` carries over. A Cut,
+  Fade, Dip or Wipe mid-move starts from the current scene as before. Fade To Black stays
+  appended after the transition and covers a move; the move completes under it.
 
 Tests: `TilesRenderPlan.SmartMove*`,
+`TilesRenderPlan.ASecondSmartMoveMidMoveContinuesFromWhereTilesAreDrawn`,
+`TilesRenderPlan.ASecondTakeDuringClearStartsFromTheLookStillOnAir`,
+`MediaCoreCommand.ASmartMoveToAColdClipHoldsThenClearsThenMoves`,
+`ProgramBlackout.FadeToBlackCoversASmartMove`,
 `TilesRenderPlan.TheFrameAfterSettleIsTheMoveSLastFrameAndTheWallDoesNotFadeIn`, the
 pure `SmartMove*` suites, `MediaCoreCommand.*SmartMove*`,
 `MediaCoreCommand.AHeldEntranceIsNeverStranded` and `GraphicsSceneTies.*Held*`.

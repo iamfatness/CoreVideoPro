@@ -9,6 +9,7 @@
 #include "MonitorTestMode.h"
 #include "compositor/TilesPlanAnimation.h"
 #include "compositor/CompositorLayout.h"
+#include "graphics/GraphicsPreparedResource.h"
 
 #include <gtest/gtest.h>
 
@@ -195,6 +196,14 @@ class RecordingCompositor final : public corevideo::modules::ICompositor {
     frame.renderPlanId = renderPlan.renderPlanId;
     frame.renderer = "recording-test";
     frame.health = "live";
+    // As SceneTieCompositor does: every graphics preparation is ready at once.
+    if (graphicsInstances) {
+      for (const auto& layer : renderPlan.graphicsPreparations) {
+        auto resource = std::make_shared<corevideo::graphics::GraphicsPreparedResource>();
+        resource->native = std::make_shared<int>(1);
+        frame.graphicsFacts.push_back({layer.graphicsInstanceId, layer.graphicsRevision, "ready", "", resource});
+      }
+    }
     return frame;
   }
 
@@ -217,6 +226,10 @@ class RecordingCompositor final : public corevideo::modules::ICompositor {
     lastMultiviewPlan = renderPlan;
     return {};
   }
+
+  // Off unless a test drives native graphics instances (Smart move Clear).
+  bool supportsGraphicsInstances() const override { return graphicsInstances; }
+  bool graphicsInstances = false;
 
   corevideo::modules::CompositorRenderPlan lastPlan;
   corevideo::modules::CompositorRenderPlan lastPreviewPlan;
@@ -1954,10 +1967,10 @@ corevideo::rpc::Json smartWallB(const char* type) {
   return corevideo::rpc::Json{object};
 }
 
-corevideo::rpc::Json beginSmartMove(double durationMs = 300.0) {
+corevideo::rpc::Json beginSmartMove(double durationMs = 300.0, const char* operationId = "op-smart") {
   return corevideo::rpc::Json{corevideo::rpc::Json::Object{
       {"type", corevideo::rpc::Json{"begin-take-transition"}},
-      {"operationId", corevideo::rpc::Json{"op-smart"}},
+      {"operationId", corevideo::rpc::Json{operationId}},
       {"revision", corevideo::rpc::Json{1.0}},
       {"mode", corevideo::rpc::Json{"smart-move"}},
       {"durationMs", corevideo::rpc::Json{durationMs}}}};
@@ -2145,6 +2158,97 @@ TEST(TilesRenderPlan, SmartMoveStartsFromAWallThatWasStillAnimating) {
   const auto* first = findLayer(compositor->lastPlan, "take-in:tile:capture:g1");
   ASSERT_NE(first, nullptr);
   expectSameRect(first->rect, drawn, "the move starts from wall A's drawn box, not its target", 1e-4f);
+}
+
+// Re-Take (#1421, spec 5.5): a Smart move pressed while another is moving
+// starts from the boxes Program last drew, not from either look's target.
+TEST(TilesRenderPlan, ASecondSmartMoveMidMoveContinuesFromWhereTilesAreDrawn) {
+  RecordingCompositor* compositor = nullptr;
+  MediaCore core(smartMoveModules(&compositor));
+  loadSmartMoveLooks(core, *compositor);
+  const auto* previewG1 = findLayer(compositor->lastPreviewPlan, "tile:capture:g1");
+  ASSERT_NE(previewG1, nullptr);
+  const auto boxB = previewG1->rect;
+
+  take(core, beginSmartMove(), smartWallB("load-scene-graph"));
+  // T/2 of the 300 ms move at 17 ms ticks.
+  for (int tick = 0; tick < 9; ++tick) (void)core.applyCommands(corevideo::rpc::Json::Array{});
+  const auto* midG1 = findLayer(compositor->lastPlan, "take-in:tile:capture:g1");
+  const auto* midG5 = findLayer(compositor->lastPlan, "take-in:tile:capture:g5");
+  ASSERT_NE(midG1, nullptr) << "fixture: the first move is not mid-flight";
+  ASSERT_NE(midG5, nullptr) << "fixture: g5 is not sliding in";
+  const auto drawnG1 = midG1->rect;
+  const auto drawnG5 = midG5->rect;
+  ASSERT_GT(std::abs(drawnG1.height - boxB.height), 0.01f) << "fixture: g1 is already at its wall-B box";
+
+  // Back to wall A, mid-move.
+  (void)core.applyCommands(corevideo::rpc::Json::Array{beginSmartMove(300.0, "op-smart-2"),
+                                                       smartWallA("load-scene-graph")});
+  const auto* first = findLayer(compositor->lastPlan, "take-in:tile:capture:g1");
+  ASSERT_NE(first, nullptr) << "the re-Take's first frame is not a Smart move frame";
+  expectSameRect(first->rect, drawnG1, "g1 continues from the box Program last drew");
+  const auto* leaving = findLayer(compositor->lastPlan, "take-out:tile:capture:g5");
+  ASSERT_NE(leaving, nullptr) << "g5 (only in wall B) must slide out";
+  expectSameRect(leaving->rect, drawnG5, "g5 slides out from where it was drawn sliding in");
+  const auto* arriving = findLayer(compositor->lastPlan, "take-in:tile:capture:g4");
+  ASSERT_NE(arriving, nullptr);
+  EXPECT_TRUE(offFrame(arriving->rect)) << "the old slide-out is dropped: g4 slides in again from off frame";
+}
+
+// Re-Take during Clear (spec 5.5): Program still shows the old look, so the new
+// Take keeps that outgoing look, as a re-Take during a cold hold does. The
+// first Take's look (wall B) has never reached Program and must not appear.
+TEST(TilesRenderPlan, ASecondTakeDuringClearStartsFromTheLookStillOnAir) {
+  using Json = corevideo::rpc::Json;
+  RecordingCompositor* compositor = nullptr;
+  MediaCore core(smartMoveModules(&compositor));
+  compositor->graphicsInstances = true;
+  // A graphic tied to wall A with a 300 ms exit: leaving at the cut, it is Clear.
+  // It enters at the cut to wall A (from a wall-less scene).
+  (void)core.applyCommands(Json::Array{wallLessScene("load-scene-graph", "solo")});
+  const auto epoch = core.sessionState().get("graphics")->getString("coreEpoch");
+  const auto created = core.applyCommand(Json::Object{{"type", "graphics-instance-create"},
+      {"graphics", Json::Object{{"instanceId", "t"}, {"coreEpoch", epoch}, {"schemaVersion", 1},
+          {"clientId", "tiles-test"}, {"requestId", "tiles-clear-1"}, {"scope", "scene"},
+          {"sceneIds", Json::Array{"wall-a"}}, {"followScene", true}, {"slot", "corner-tr"},
+          {"templateId", "compact-solid"}, {"templateVersion", 1}, {"fields", Json::Object{{"name", "t"}}},
+          {"animations", Json::Object{{"in", Json::Object{{"type", "none"}}},
+              {"out", Json::Object{{"type", "fade"}, {"direction", "left"}, {"easing", "linear"},
+                                   {"durationMs", 300}}}}}}}});
+  ASSERT_GT(created.get("graphics")->get("lastResult")->getNumber("currentRevision"), 0.0)
+      << created.get("graphics")->get("lastResult")->stringify();
+  for (int tick = 0; tick < 4; ++tick) core.renderDisplayTick();
+  loadSmartMoveLooks(core, *compositor);
+  const auto graphicOnAir = [&] {
+    return std::any_of(compositor->lastPlan.layers.begin(), compositor->lastPlan.layers.end(),
+                       [](const auto& layer) { return layer.graphicsInstanceId == "t"; });
+  };
+  for (int tick = 0; tick < 40 && !graphicOnAir(); ++tick) core.renderDisplayTick();
+  const auto* onAirG1 = findLayer(compositor->lastPlan, "tile:capture:g1");
+  ASSERT_NE(onAirG1, nullptr);
+  const auto boxA = onAirG1->rect;
+  ASSERT_TRUE(graphicOnAir()) << "fixture: the tied graphic is not on air in wall A "
+                              << core.sessionState().get("graphics")->get("instances")->stringify();
+
+  const auto taken = core.applyCommands(Json::Array{beginSmartMove(), smartWallB("load-scene-graph")});
+  ASSERT_EQ("clearing", taken.get("takeTransition")->getString("phase"))
+      << "fixture: the tied graphic is not leaving " << taken.get("graphics")->get("sceneTies")->stringify();
+  (void)core.applyCommands(Json::Array{});
+  ASSERT_EQ("clearing", core.sessionState().get("takeTransition")->getString("phase"));
+
+  // A third look while wall A is still on air.
+  const auto wallC = wallSceneWithDuration("load-scene-graph", "wall-c", {"capture:g1", "capture:g2"}, 100.0);
+  (void)core.applyCommands(Json::Array{beginSmartMove(300.0, "op-smart-2"), wallC});
+  const auto* g1 = findLayer(compositor->lastPlan, "take-in:tile:capture:g1");
+  if (g1 == nullptr) g1 = findLayer(compositor->lastPlan, "take-out:tile:capture:g1");
+  ASSERT_NE(g1, nullptr) << "the re-Take's first frame is not a take frame";
+  expectSameRect(g1->rect, boxA, "the re-Take starts from wall A, the look still on air");
+  for (const auto& layer : compositor->lastPlan.layers) {
+    EXPECT_EQ(layer.layerId.find("capture:g5"), std::string::npos)
+        << layer.layerId << ": wall B never reached Program, so nothing of it may be drawn";
+  }
+  ASSERT_NE(findLayer(compositor->lastPlan, "take-out:tile:capture:g4"), nullptr)
+      << "g4 (on air in wall A, not in wall C) must leave from the outgoing look";
 }
 
 // THE PROPERTY (owner report, live broadcast 2026-09-09: "Tiles background still

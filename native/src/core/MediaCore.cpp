@@ -1639,9 +1639,13 @@ void MediaCore::beginTakeTransition(const rpc::Json& command) {
   next.durationMs = (std::max)(0.0, (std::min)(5000.0, command.getNumber("durationMs", 300.0)));
   next.direction = command.getString("direction", "left-to-right");
   next.dipColor = command.getString("dipColor", "#000000");
-  if (takeTransition_.waitingForColdMedia) {
-    // A second Take during warmup starts from what is still on air, not the
-    // first incoming scene that has never reached Program.
+  // A Smart move that has not drawn its first moving frame (cold hold, Clear,
+  // or not rendered yet) still shows its outgoing look on Program.
+  const bool smartMoveOutgoingOnAir = smartMoveComposing() && !takeTransition_.smartMoveLogged;
+  if (takeTransition_.waitingForColdMedia || smartMoveOutgoingOnAir) {
+    // A second Take during warmup, or during a Smart move's Clear, starts from
+    // what is still on air, not the first incoming scene that has never
+    // reached Program (spec 5.5).
     next.outgoingSceneId = takeTransition_.outgoingSceneId;
     next.outgoingRoutes = takeTransition_.outgoingRoutes;
     next.outgoingBackground = takeTransition_.outgoingBackground;
@@ -1652,7 +1656,18 @@ void MediaCore::beginTakeTransition(const rpc::Json& command) {
     next.outgoingCaptionText = takeTransition_.outgoingCaptionText;
     next.outgoingCaptionSpeaker = takeTransition_.outgoingCaptionSpeaker;
     next.outgoingWasHeld = true;
+    // A Smart move that drew no frame of its own (no hold, Clear or moving
+    // frame yet) leaves on Program the boxes it would have started from, so a
+    // re-Take of a re-Take keeps them.
+    if (next.mode == "smart-move" && smartMoveOutgoingOnAir && !takeTransition_.waitingForColdMedia &&
+        takeTransition_.smartMoveClearMs <= 0.0) {
+      next.smartMoveFrom = takeTransition_.smartMoveFrom;
+    }
   } else {
+    // A Smart move re-Take mid-move starts from the boxes Program last drew,
+    // not from the scene's settled boxes (spec 5.5). The old Take's leavers
+    // (take-out:) are dropped; only what persists is carried.
+    if (next.mode == "smart-move" && smartMoveComposing()) next.smartMoveFrom = smartMoveDrawnBoxes();
     next.outgoingSceneId = sceneId_;
     next.outgoingRoutes = sceneRoutes_;
     next.outgoingBackground = sceneBackground_;
@@ -1684,6 +1699,35 @@ void MediaCore::beginTakeTransition(const rpc::Json& command) {
   } else {
     graphicsInstances_.releaseEntrances();
   }
+}
+
+std::map<std::string, modules::CompositorLayerRect> MediaCore::smartMoveDrawnBoxes() const {
+  std::map<std::string, modules::CompositorLayerRect> drawn;
+  // lastRenderPlan_ is cached only while Program has a wall; its id names the
+  // Take that built it, so a plan from before this Take is never read.
+  const std::string planPrefix =
+      "take:" + takeTransition_.operationId + ":" + std::to_string(takeTransition_.revision) + ":";
+  if (!tilesLayer_.present || lastRenderPlan_.renderPlanId.compare(0, planPrefix.size(), planPrefix) != 0) {
+    return drawn;
+  }
+  constexpr std::string_view kIn = "take-in:";
+  std::vector<std::string> ambiguous;
+  for (const auto& layer : lastRenderPlan_.layers) {
+    if (layer.layerId.size() <= kIn.size() || layer.layerId.compare(0, kIn.size(), kIn) != 0) continue;
+    if (!compositor::smart_move::detail::validBox(layer.rect)) continue;
+    // The rules read the incoming id, as compose() does after stripping.
+    auto probe = layer;
+    probe.layerId.erase(0, kIn.size());
+    auto identity = compositor::smart_move::detail::leadIdentity(probe, compositor::smart_move::kRules);
+    if (identity.empty()) continue;  // followers ride their lead; others have no rule
+    const auto [it, inserted] = drawn.try_emplace(std::move(identity), layer.rect);
+    // A wall colour crossfade draws two halves at one box: the same box agrees.
+    if (!inserted && !compositor::smart_move::detail::sameRect(it->second, layer.rect)) {
+      ambiguous.push_back(it->first);
+    }
+  }
+  for (const auto& identity : ambiguous) drawn.erase(identity);
+  return drawn;
 }
 
 bool MediaCore::takeHoldsEntrances(const rpc::Json& command) {
@@ -4893,7 +4937,9 @@ void MediaCore::advanceTakeTransition(double frameIntervalMs) {
 const char* MediaCore::smartMovePhaseOf(const TakeTransitionState& state) {
   if (state.mode != "smart-move") return nullptr;
   if (!state.active) return "settled";
-  return state.clearRemainingMs > 0.0 ? "clearing" : "moving";
+  // A cold hold keeps the outgoing look on Program exactly, as Clear does;
+  // nothing moves until the release and Clear are over.
+  return state.waitingForColdMedia || state.clearRemainingMs > 0.0 ? "clearing" : "moving";
 }
 
 modules::CompositorRenderPlan MediaCore::prepareTakeSides(
