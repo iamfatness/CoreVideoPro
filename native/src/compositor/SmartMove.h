@@ -409,12 +409,36 @@ inline std::string leadIdentity(const modules::CompositorRenderPlanLayer& layer,
   for (const auto& rule : rules) {
     const auto id = rule.identity ? rule.identity(layer) : std::string_view{};
     if (!id.empty()) {
-      if (id.front() == '#' && id.back() == ':') return layer.sourceId.empty() ? std::string{} : std::string(id) + layer.sourceId;
+      if (id.front() == '#' && id.back() == ':') {
+        if (layer.sourceId.empty()) continue;  // as match(): the rule does not apply
+        return std::string(id) + layer.sourceId;
+      }
       return std::string(id);
     }
     if (rule.follows && !rule.follows(layer).empty()) return {};
   }
   return {};
+}
+// True when `identity` is what match() records for this layer: its lead
+// identity (a per-source reserved one completed with the sourceId), else the
+// identity it rides as a follower, else empty. Allocation-free.
+inline bool carriesIdentity(const modules::CompositorRenderPlanLayer& layer, std::string_view identity,
+                            std::span<const Rule> rules) {
+  for (const auto& rule : rules) {
+    const auto id = rule.identity ? rule.identity(layer) : std::string_view{};
+    if (!id.empty()) {
+      if (id.front() == '#' && id.back() == ':') {
+        if (layer.sourceId.empty()) continue;  // match() skips the rule for this layer
+        const std::string_view source = layer.sourceId;
+        return identity.size() == id.size() + source.size() && identity.substr(0, id.size()) == id &&
+               identity.substr(id.size()) == source;
+      }
+      return identity == id;
+    }
+    const auto rides = rule.follows ? rule.follows(layer) : std::string_view{};
+    if (!rides.empty()) return identity == rides;
+  }
+  return identity.empty();
 }
 // A person lead's identity (reserved '#' identities have no followers).
 inline std::string_view personLead(const modules::CompositorRenderPlanLayer& layer, std::span<const Rule> rules,
@@ -480,11 +504,14 @@ inline modules::CompositorLayerRect follow(const modules::CompositorRenderPlanLa
 // before "take-out:", so rank 0 draws just above that persisting layer (and
 // above any incoming layer sharing its order) and below every incoming layer
 // with a higher order; a later rank keeps the leavers' own outgoing order and
-// may tie or pass incoming layers at the next orders. A leaving layer with no
-// persisting layer below it keeps its take-out order. Semantic depth classes
-// (overlay, lower third, key) are not considered: they follow the kind, so a
-// leaver stays in its own class. A colour-crossfading wall background draws
-// both halves at the incoming background's order.
+// may tie or pass incoming layers at the next orders, including unrelated
+// ones in the same depth class (accepted). A leaving layer with no persisting
+// layer below it keeps its take-out order. Semantic depth classes (overlay,
+// lower third, key) are not considered: they follow the kind, so a leaver
+// stays in its own class. A colour-crossfading wall background draws its new
+// half at the incoming background's order and its old half one below (a
+// full-box fill under its replacement), so a leaver lifted onto that
+// background (rank 0, same order) draws above both halves.
 // Allocations: `matches` (unless given), a few per-call index vectors, and
 // `result` (cleared, then reserved). A per-frame caller can keep `result` and
 // compute matchTake() once per Take.
@@ -498,8 +525,15 @@ inline Summary compose(const std::vector<Match>& givenMatches, std::vector<modul
   for (auto& l : out) detail::stripPrefix(l.layerId, kOut);
   for (auto& l : in) detail::stripPrefix(l.layerId, kIn);
 
-  // Every layer must appear in exactly one given match; a stale or foreign
-  // list is never trusted (it is recomputed here instead).
+  // A given list is trusted only when it fits these plans: every index in
+  // range; every layer of both sides in exactly one match; Stay / Move have
+  // both sides, SlideOut / FadeOut only the outgoing, SlideIn / FadeIn only
+  // the incoming; a Stay pairs equal layerIds; every other match's identity
+  // equals the one its layer(s) carry under the rules (lead identity, per-
+  // source reserved identities completed, or the identity a follower rides;
+  // empty for a layer no rule names). Otherwise it is recomputed here. Not
+  // checked: that the treatment is the one match() would pick today (e.g.
+  // sameVisual for a Stay, presence for slide vs fade).
   std::vector<int> outMatch(out.size(), -1), inMatch(in.size(), -1);
   const auto index = [&](const std::vector<Match>& list) {
     std::fill(outMatch.begin(), outMatch.end(), -1);
@@ -508,8 +542,15 @@ inline Summary compose(const std::vector<Match>& givenMatches, std::vector<modul
       const auto& m = list[k];
       if (m.outIndex < -1 || m.inIndex < -1 || (m.outIndex < 0 && m.inIndex < 0)) return false;
       if (m.outIndex >= int(out.size()) || m.inIndex >= int(in.size())) return false;
-      if ((m.treatment == Treatment::Stay || m.treatment == Treatment::Move) && (m.outIndex < 0 || m.inIndex < 0))
-        return false;
+      const bool both = m.treatment == Treatment::Stay || m.treatment == Treatment::Move;
+      const bool outOnly = m.treatment == Treatment::SlideOut || m.treatment == Treatment::FadeOut;
+      if (both ? (m.outIndex < 0 || m.inIndex < 0) : outOnly ? (m.inIndex >= 0) : (m.outIndex >= 0)) return false;
+      if (m.treatment == Treatment::Stay) {
+        if (out[size_t(m.outIndex)].layerId != in[size_t(m.inIndex)].layerId) return false;
+      } else {
+        if (m.outIndex >= 0 && !detail::carriesIdentity(out[size_t(m.outIndex)], m.identity, rules)) return false;
+        if (m.inIndex >= 0 && !detail::carriesIdentity(in[size_t(m.inIndex)], m.identity, rules)) return false;
+      }
       if (m.outIndex >= 0) {
         if (outMatch[size_t(m.outIndex)] >= 0) return false;
         outMatch[size_t(m.outIndex)] = int(k);
@@ -680,7 +721,7 @@ inline Summary compose(const std::vector<Match>& givenMatches, std::vector<modul
         emit(layer, kOut, drawn[k], layer.opacity * (1.f - p), outOrder[i]);
         break;
       case Treatment::Move:
-        if (crossfade[k]) emit(layer, kOut, drawn[k], layer.opacity * (1.f - p), in[size_t(m.inIndex)].order);
+        if (crossfade[k]) emit(layer, kOut, drawn[k], layer.opacity * (1.f - p), in[size_t(m.inIndex)].order - 1);
         break;
       default: break;  // Stay and Move draw the incoming layer
     }

@@ -491,7 +491,7 @@ TEST(SmartMove, AWallBackgroundWithADifferentColourCrossfadesWhileMoving) {
   EXPECT_NEAR(n->opacity, .25f, 1e-6);
   EXPECT_EQ(o->fillColor, "#000000");
   EXPECT_EQ(n->fillColor, "#202020");
-  EXPECT_EQ(o->order, n->order);  // both halves at the incoming background's depth
+  EXPECT_EQ(o->order, n->order - 1);  // old half just under the new, at the incoming background's depth
 
   // Same colour: one layer, no crossfade.
   const auto same = composeAt(out, {bg("tiles:b", kTop, "#000000")}, 75, 300);
@@ -707,6 +707,62 @@ TEST(SmartMove, ACachedMatchListComposesTheSameFrame) {
       EXPECT_EQ((*frame)[i].opacity, once[i].opacity);
     }
   }
+}
+
+TEST(SmartMove, ASlidOutTileDrawsAboveBothHalvesOfAColourChangingWallBackground) {
+  // An all-new wall: zoom:1 leaves, zoom:2 arrives, the background changes colour.
+  auto oldBg = wallBg("tiles:a", kFull, 10);
+  oldBg.fillColor = "#000000";
+  auto newBg = wallBg("tiles:b", kTop, 10);
+  newBg.fillColor = "#202020";
+  const Layers out{oldBg, orderedTile("zoom:1", kLeft, 11)};
+  const Layers in{newBg, orderedTile("zoom:2", {0.f, 0.f, .5f, .5f}, 11)};
+  const auto result = composeAt(out, in, 0, 300);
+  const auto* oldHalf = findLayer(result, "take-out:tiles-bg:tiles:a");
+  const auto* newHalf = findLayer(result, "take-in:tiles-bg:tiles:b");
+  const auto* leaving = findLayer(result, "take-out:tile:zoom:1");
+  ASSERT_NE(oldHalf, nullptr);
+  ASSERT_NE(newHalf, nullptr);
+  ASSERT_NE(leaving, nullptr);
+  if (!oldHalf || !newHalf || !leaving) return;
+  EXPECT_NEAR(oldHalf->opacity, 1.f, 1e-6);  // t = 0: the old colour is fully up
+  EXPECT_TRUE(drawsAbove(*leaving, *oldHalf));
+  EXPECT_TRUE(drawsAbove(*leaving, *newHalf));
+  EXPECT_TRUE(drawsAbove(*newHalf, *oldHalf));
+}
+
+TEST(SmartMove, ASameShapeForeignMatchListIsNotTrusted) {
+  // Mid-move, zoom:1's box is now held by zoom:2 (same size wall).
+  const Layers out{orderedTile("zoom:1", kLeft, 11)};
+  const Layers in{orderedTile("zoom:2", kRight, 11)};
+  // A list cached from plans where zoom:1 was on both sides: same shape.
+  const auto foreign = sm::matchTake(takeOut(out), takeIn({orderedTile("zoom:1", kRight, 11)}));
+  ASSERT_EQ(foreign.size(), 1u);
+  if (foreign.size() != 1u) return;
+  EXPECT_EQ(foreign[0].treatment, sm::Treatment::Move);
+  Layers result;
+  const auto summary = sm::compose(foreign, takeOut(out), takeIn(in), 0, 300, {}, result);
+  EXPECT_EQ(summary.matched, 0);
+  EXPECT_EQ(summary.slidOut, 1);
+  EXPECT_EQ(summary.slidIn, 1);
+  const auto* gone = findLayer(result, "take-out:tile:zoom:1");
+  const auto* arriving = findLayer(result, "take-in:tile:zoom:2");
+  ASSERT_NE(gone, nullptr);
+  ASSERT_NE(arriving, nullptr);
+  if (!gone || !arriving) return;
+  EXPECT_TRUE(sameRect(gone->rect, kLeft));  // not moved into the new person
+  EXPECT_TRUE(sameRect(arriving->rect, sm::offFrame(kRight, sm::Edge::Right)));
+
+  // A Stay pairing different layerIds is not trusted either.
+  auto media = layer("media:a", "media", kFull);
+  media.mediaAssetId = "a";
+  auto other = layer("media:b", "media", kFull);
+  other.mediaAssetId = "a";
+  Layers stayed;
+  const auto s2 = sm::compose(std::vector<sm::Match>{{0, 0, sm::Treatment::Stay, {}, nullptr}}, takeOut({media}),
+                              takeIn({other}), 75, 300, {}, stayed);
+  EXPECT_EQ(s2.stayed, 0);
+  EXPECT_EQ(s2.faded, 2);
 }
 
 TEST(SmartMove, CurveIsTotal) {
