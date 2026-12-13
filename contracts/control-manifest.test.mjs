@@ -62,11 +62,11 @@ test('unsupported param type is refused, not guessed', () => {
   assert.throws(() => generateControlSwift(m, platforms), /unsupported param type 'float' on a\.two/);
 });
 
-test('the checked-in pair validates and the generated catalog has 143 entries', () => {
+test('the checked-in pair validates and the generated catalog has 147 entries', () => {
   const real = JSON.parse(readFileSync(resolve(root, 'contracts/control.manifest.json'), 'utf8'));
   const rows = JSON.parse(readFileSync(resolve(root, 'contracts/control.platforms.json'), 'utf8'));
   validatePlatforms(real, rows);
   const swift = readFileSync(resolve(root, 'mac-shell/Sources/CoreVideoProShell/ControlManifest.generated.swift'), 'utf8');
   assert.equal(swift.match(/ControlManifestEntry\(\r?\n/g).length, real.Actions.length);
-  assert.equal(real.Actions.length, 143, '138 existing actions plus the six tiles.hands commands, minus showEngine.restart (#1424)');
+  assert.equal(real.Actions.length, 147, '143 actions plus the four ohg.gfx feed actions (#1424)');
 });
