@@ -139,8 +139,26 @@ the pictures are the fixture's mock-ups and the footer says the slot settings we
 
 ## Edit Back button (P6)
 
-The Studio nav shows **Back to <tab>** after an Edit… jump (`EditBackButton`, Alt+Left). Fit rule: below 1400 px of nav width
+The Studio nav shows **Back to <tab>** after an Edit… jump (`EditBackButton`, Alt+Left). Fit rule: below 1500 px of nav width (1400 until the Settings button, #1427)
 the label is hidden and the arrow, tooltip and automation name remain. At 1360x768 the labelled button grew the nav scroll by
 57 px and pushed Media out, which is why the rule exists. `CheckBackButtonFitsAsync` asserts the nav does not scroll at 1904,
-1600, 1424 and 1360; 1280 and 1400-1423 are not probed. Back must also return focus to the origin control. See
+1600, 1424 and 1360; 1280 and 1425-1499 are not probed. Back must also return focus to the origin control. See
 [context-menus-and-edit-links.md](context-menus-and-edit-links.md).
+
+## Settings button (#1427)
+
+The top bar has an always-visible **Settings** button (`SettingsButton`, gear plus word) at the start of the right-hand,
+non-scrolling group in `StudioWorkspace.xaml`, so it never scrolls away with the tab row. It runs
+`StudioViewModel.OpenProductionSettingsCommand` (opens on the last section used this session, or only activates the
+window if it is open); Ctrl+, does the same on every tab (`StudioWorkspace.SettingsButton.cs`, `VirtualKey` 188, not
+gated on text focus). `Button` has no `KeyboardAcceleratorTextOverride`, so the hint "Settings (Ctrl+,)" is the tooltip.
+Fit rule: the word shows from `SettingsLabelMinWidth` = **1600** px of Studio width (`StudioWorkspace.ShowsSettingsLabel`);
+below it only the gear stays (39 px, tooltip and automation name "Settings"). Because the button takes about 94 px
+(39 px without the word) from the centred tab row, the Edit Back label threshold moved from 1400 to **1500** px:
+at 1424 the labelled Back plus Settings grew the tab scroll by 40 px.
+`CheckSettingsButtonFitsAsync` fails `settings-button-fits {size}` when Settings is not visible or sized, leaves
+`NavTitleBar`, overlaps any visible button in the bar, grows the tab `ScrollViewer.ScrollableWidth` by more than 1 px over
+a baseline measured with it collapsed, or is not named "Settings". Checks: `settings-button-fits-at-1904x1000`, `-1600x900`,
+`-1424x860`, `-1360x768`, with `studio-settings-{w}x{h}.png`. First run 2026-12-12: 94x36 with the word at 1904 and
+1600, 39x36 gear only at 1424 and 1360, tab scroll 0 with and without the button at every size. Sizes between those four
+(for example 1500-1599) are not probed.

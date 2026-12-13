@@ -41,6 +41,8 @@ public sealed partial class StudioWorkspace : UserControl
         AttachShiftF10Guard();
         AttachGraphicsHotkeys();
         AttachTransportHotkeys();
+        AttachSettingsShortcut();
+        AttachSettingsLabelFit();
     }
 
     // ==== #1076 graphics hotkeys ====
@@ -132,9 +134,9 @@ public sealed partial class StudioWorkspace : UserControl
     }
 
     // The nav bar has no room for "Back to Graphics" at 1360 px (it would push Media under the scroll edge):
-    // below 1400 px the button keeps its arrow, tooltip and automation name, and drops the visible label.
+    // below 1500 px (was 1400 before the Settings button, #1427) the button keeps its arrow, tooltip and automation name, and drops the visible label.
     private void OnNavTitleBarSizeChanged(object sender, SizeChangedEventArgs args) =>
-        EditBackLabel.Visibility = args.NewSize.Width < 1400 ? Visibility.Collapsed : Visibility.Visible;
+        EditBackLabel.Visibility = args.NewSize.Width < 1500 ? Visibility.Collapsed : Visibility.Visible;
 
     private Task NextTickAsync()
     {

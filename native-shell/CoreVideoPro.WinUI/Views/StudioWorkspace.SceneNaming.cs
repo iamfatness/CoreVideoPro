@@ -8,8 +8,7 @@ public sealed partial class StudioWorkspace
 {
     private void OnOpenHealth(object sender, RoutedEventArgs e)
     {
-        ViewModel?.SelectTabCommand.Execute("settings");
-        StudioSettingsPage.OpenHealth();
+        ViewModel?.OpenProductionSettingsSectionCommand.Execute("health");
     }
 
     private void OnEditTiles(object sender, RoutedEventArgs e)

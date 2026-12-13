@@ -23,7 +23,8 @@ public sealed class OhgSettingsSectionContentTests
         Assert.Contains("x:Name=\"OhgPanel\"", xaml, StringComparison.Ordinal);
 
         // ShowSection("ohg") must actually route to it, and ShowPanel must hide it with the rest.
-        Assert.Contains("\"ohg\" => OhgPanel", code, StringComparison.Ordinal);
+        Assert.Contains("ShowPanel(OhgPanel)", code, StringComparison.Ordinal);
+        Assert.Contains("string.Equals(section?.Trim(), \"ohg\", StringComparison.OrdinalIgnoreCase)", code, StringComparison.Ordinal);
         Assert.Contains("OhgPanel.Visibility", code, StringComparison.Ordinal);
     }
 

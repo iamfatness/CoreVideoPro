@@ -86,6 +86,10 @@
                             Content="FFmpeg"
                             Style="{StaticResource SettingsMenuButton}"
                             Click="OnFfmpegClicked" />
+                    <Button x:Name="HealthMenuButton"
+                            Content="Health and support"
+                            Style="{StaticResource SettingsMenuButton}"
+                            Click="OnHealthClicked" />
                     <Button x:Name="OhgMenuButton"
                             Content="OHG show"
                             AutomationProperties.Name="OHG settings menu"
@@ -870,6 +874,57 @@
                     </Border>
                 </StackPanel>
             </ScrollViewer>
+
+            <Grid x:Name="HealthPanel" Visibility="Collapsed" RowSpacing="14">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="*" />
+                </Grid.RowDefinitions>
+                <TextBlock Text="Health and support" Style="{StaticResource OperatorSectionTitle}" />
+
+                <!-- S3 opt-in telemetry: default OFF, one line of copy stating exactly what is sent,
+                     and a preview so egress is inspectable before consent (spec S3 / 7). -->
+                <Border Grid.Row="1" Style="{StaticResource OperatorSectionBorder}">
+                    <StackPanel Spacing="10">
+                        <TextBlock Text="Diagnostics &amp; telemetry" Style="{StaticResource SettingsLabel}" />
+
+                        <ToggleSwitch Header="Share anonymous health data"
+                                      OffContent="Off"
+                                      OnContent="On"
+                                      IsOn="{x:Bind ViewModel.Settings.TelemetryEnabled, Mode=TwoWay}" />
+
+                        <TextBlock Text="{x:Bind ViewModel.Settings.TelemetryConsentCopy}"
+                                   Style="{StaticResource OperatorSummary}"
+                                   TextWrapping="Wrap" />
+
+                        <TextBlock Text="{x:Bind ViewModel.Settings.TelemetryConfigStatus}"
+                                   Style="{StaticResource OperatorSummary}"
+                                   FontSize="12"
+                                   Foreground="{StaticResource StudioAccentBrush}"
+                                   TextWrapping="Wrap" />
+
+                        <Button Style="{StaticResource OperatorGhostButton}"
+                                Content="Preview what's sent"
+                                Command="{x:Bind ViewModel.Settings.PreviewTelemetryCommand}" />
+
+                        <Border Background="#0D0D0D" BorderBrush="{StaticResource StudioBorderBrush}"
+                                BorderThickness="1" CornerRadius="8" Padding="12"
+                                Visibility="{x:Bind views:ProductionSettingsWindow.VisibleWhen(ViewModel.Settings.ShowTelemetryPreview), Mode=OneWay}">
+                            <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto"
+                                          MaxHeight="320">
+                                <TextBlock Text="{x:Bind ViewModel.Settings.TelemetryPreviewJson, Mode=OneWay}"
+                                           FontFamily="Consolas" FontSize="12"
+                                           Foreground="{StaticResource StudioTextBrush}"
+                                           IsTextSelectionEnabled="True"
+                                           TextWrapping="NoWrap" />
+                            </ScrollViewer>
+                        </Border>
+                    </StackPanel>
+                </Border>
+
+                <views:DiagnosticsView Grid.Row="2" ViewModel="{x:Bind ViewModel}" />
+            </Grid>
 
             <ScrollViewer x:Name="OhgPanel"
                           Visibility="Collapsed"

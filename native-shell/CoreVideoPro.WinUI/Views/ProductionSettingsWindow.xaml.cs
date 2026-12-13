@@ -33,7 +33,7 @@ public sealed partial class ProductionSettingsWindow : Window
         InitializeComponent();
         Closed += OnWindowClosed;
         ApplyChromeAndSize();
-        ShowSection("output");
+        ShowSection(ProductionSettingsSections.Default);
     }
 
     public StudioViewModel ViewModel { get; }
@@ -45,22 +45,31 @@ public sealed partial class ProductionSettingsWindow : Window
 
     public event EventHandler? WindowClosed;
 
+    /// <summary>Raised with the normalized key each time a section is shown, so the owner can
+    /// remember the last-used section. The OHG panel (removed in a later task) never raises it.</summary>
+    public event EventHandler<string>? SectionShown;
+
     public void ShowSection(string? section)
     {
-        var normalized = string.IsNullOrWhiteSpace(section)
-            ? "output"
-            : section.Trim().ToLowerInvariant();
-
-        ShowPanel(normalized switch
+        // Until the OHG panel is retired it is not a remembered section: show it and stop.
+        if (string.Equals(section?.Trim(), "ohg", StringComparison.OrdinalIgnoreCase))
         {
-            "stream" or "streaming" => StreamingPanel,
+            ShowPanel(OhgPanel);
+            return;
+        }
+
+        var key = ProductionSettingsSections.Normalize(section);
+        ShowPanel(key switch
+        {
+            "streaming" => StreamingPanel,
             "audio" => AudioPanel,
-            "record" or "recording" => RecordingPanel,
-            "multiviewer" or "multiview" => MultiviewerPanel,
+            "recording" => RecordingPanel,
+            "multiviewer" => MultiviewerPanel,
             "ffmpeg" => FfmpegPanel,
-            "ohg" => OhgPanel,
+            "health" => HealthPanel,
             _ => OutputPanel
         });
+        SectionShown?.Invoke(this, key);
     }
 
     private void OnWindowClosed(object sender, WindowEventArgs args)
@@ -86,6 +95,8 @@ public sealed partial class ProductionSettingsWindow : Window
     private void OnMultiviewerClicked(object sender, RoutedEventArgs args) => ShowSection("multiviewer");
 
     private void OnFfmpegClicked(object sender, RoutedEventArgs args) => ShowSection("ffmpeg");
+
+    private void OnHealthClicked(object sender, RoutedEventArgs args) => ShowSection("health");
 
     private void OnOhgClicked(object sender, RoutedEventArgs args) => Guarded("ohg section", () => ShowSection("ohg"));
 
@@ -499,6 +510,7 @@ public sealed partial class ProductionSettingsWindow : Window
         RecordingPanel.Visibility = activePanel == RecordingPanel ? Visibility.Visible : Visibility.Collapsed;
         MultiviewerPanel.Visibility = activePanel == MultiviewerPanel ? Visibility.Visible : Visibility.Collapsed;
         FfmpegPanel.Visibility = activePanel == FfmpegPanel ? Visibility.Visible : Visibility.Collapsed;
+        HealthPanel.Visibility = activePanel == HealthPanel ? Visibility.Visible : Visibility.Collapsed;
         OhgPanel.Visibility = activePanel == OhgPanel ? Visibility.Visible : Visibility.Collapsed;
     }
 

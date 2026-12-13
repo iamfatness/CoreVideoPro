@@ -40,7 +40,7 @@ the Preview scene it cued (`SceneCuedByEdit`). Rules:
    alone and says "Automation stays paused: Preview changed after the edit…". Manual mode is never touched. Release builds
    construct the coordinator with scene automation unavailable, so this applies only where Set & Forget can run at all.
 
-The Studio nav shows **Back to <tab>** (`EditBackButton`, also **Alt+Left**). Below 1400 px of nav width the label is hidden and
+The Studio nav shows **Back to <tab>** (`EditBackButton`, also **Alt+Left**). Below 1500 px (1400 before #1427) of nav width the label is hidden and
 the arrow, tooltip and automation name remain; the fit is probed at 1904, 1600, 1424 and 1360
 ([studio-layout-fit.md](studio-layout-fit.md#edit-back-button-p6)). Edit… from a multiview tile or monitor passes the tile as
 the focus origin; from the pop-out multiview it first brings the main window forward.
@@ -164,4 +164,4 @@ redirects the owner's preference files so a probe never modifies them: `COREVIDE
 Real Menu key and Escape presses; Shift+F10 on a real keyboard with a scene rail button, a Scenes list row and an Audio
 channel button focused (I2); the Scenes list Menu key (its flyout sits on the template root while focus is on the
 `ListViewItem`); F-keys pressed while a menu is open; Alt+Left; opening a real design from `edit://design`; the
-pop-out multiview menu and its Edit… jump; Mute, Solo and Route on a live core; Back focus return at 1280 px and 1400–1423 px.
+pop-out multiview menu and its Edit… jump; Mute, Solo and Route on a live core; Back focus return at 1280 px and 1425–1499 px.
