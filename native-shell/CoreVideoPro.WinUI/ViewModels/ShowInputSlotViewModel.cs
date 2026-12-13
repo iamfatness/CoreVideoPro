@@ -22,6 +22,9 @@ public sealed class ShowInputSlotViewModel : INotifyPropertyChanged
     private readonly Func<string?, string, string> _defaultName;
     // #1425: (canonical source id, derived secondary line) -> on-air default line (Mukana location, else the derived line).
     private readonly Func<string?, string, string> _defaultLine;
+    // #1425: (canonical source id) -> where its shown name comes from; (id, pin | null) -> link result (error sentence or null).
+    private readonly Func<string?, SourceNameInfo> _nameInfo;
+    private readonly Func<string?, int?, string?> _linkMukanaPin;
     // ISO-4: (canonical source id, enabled) -> update the operator's ISO selection.
     private readonly Action<string?, bool> _onIsoToggled;
     private IReadOnlyList<Participant> _participants = [];
@@ -47,7 +50,9 @@ public sealed class ShowInputSlotViewModel : INotifyPropertyChanged
         Func<string?, bool>? usesDefaultSecondary = null,
         Action<string?, string?, string?>? applyText = null,
         Func<string?, string, string>? defaultName = null,
-        Func<string?, string, string>? defaultLine = null)
+        Func<string?, string, string>? defaultLine = null,
+        Func<string?, SourceNameInfo>? nameInfo = null,
+        Func<string?, int?, string?>? linkMukanaPin = null)
     {
         _slot = slot;
         _onChanged = onChanged;
@@ -59,6 +64,8 @@ public sealed class ShowInputSlotViewModel : INotifyPropertyChanged
         _applyText = applyText ?? ((id, name, _) => _setDisplayName(id, name));
         _defaultName = defaultName ?? ((_, raw) => raw);
         _defaultLine = defaultLine ?? ((_, derived) => derived);
+        _nameInfo = nameInfo ?? (_ => SourceNameInfo.None);
+        _linkMukanaPin = linkMukanaPin ?? ((_, _) => null);
         _onIsoToggled = onIsoToggled ?? ((_, _) => { });
         Inspector = inspector ?? new MultiviewInputRow(slot.SlotNumber);
         _slot.PropertyChanged += (_, _) =>
@@ -450,6 +457,18 @@ public sealed class ShowInputSlotViewModel : INotifyPropertyChanged
         }
     }
 
+    /// <summary>Where the shown name comes from right now (#1425). Read when the flyout opens and for the row tooltip.</summary>
+    public SourceNameInfo NameInfo => _nameInfo(SourceId);
+
+    /// <summary>Row tooltip: where the name comes from; empty for a plain Zoom or device name.</summary>
+    public string NameOriginCaption => SourceNameWords.Caption(NameInfo);
+
+    /// <summary>The caption as a tooltip value; null (no tooltip) when there is nothing to say.</summary>
+    public string? NameOriginTooltip => NameOriginCaption is { Length: > 0 } caption ? caption : null;
+
+    /// <summary>Links or unlinks (null) a Mukana PIN for this input. Error sentence, or null on success.</summary>
+    public string? LinkMukanaPin(int? pin) => _linkMukanaPin(SourceId, pin);
+
     public bool IsDisplayNameEditable => !string.IsNullOrEmpty(SourceId);
 
     public string DefaultDisplayName => DerivedSourceName();
@@ -474,6 +493,8 @@ public sealed class ShowInputSlotViewModel : INotifyPropertyChanged
         OnPropertyChanged(nameof(DisplayName));
         OnPropertyChanged(nameof(DefaultDisplayName));
         OnPropertyChanged(nameof(OverviewName));
+        OnPropertyChanged(nameof(NameOriginCaption));
+        OnPropertyChanged(nameof(NameOriginTooltip));
         OnPropertyChanged(nameof(DefaultSecondaryLine));
         OnPropertyChanged(nameof(SecondaryLine));
     }

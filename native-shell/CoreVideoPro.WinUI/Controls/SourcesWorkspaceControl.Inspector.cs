@@ -19,7 +19,8 @@ public sealed partial class SourcesWorkspaceControl
     private StackPanel BuildInspector()
     {
         var panel = new StackPanel { Spacing = 10 };
-        var title = Text("", 17); Bind(title, TextBlock.TextProperty, State, "SelectedInput.OverviewName"); panel.Children.Add(title);
+        var title = Text("", 17); Bind(title, TextBlock.TextProperty, State, "SelectedInput.OverviewName");
+        Bind(title, ToolTipService.ToolTipProperty, State, "SelectedInput.NameOriginTooltip"); panel.Children.Add(title);
         var headingActions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
         var grade = Button("Grade…", () => Grade(State.SelectedInput)); grade.Name = "InspectorGradeSource"; Bind(grade, FrameworkElement.TagProperty, State, "SelectedInput.SourceColorGradeId");
         Bind(grade, Microsoft.UI.Xaml.Controls.Control.IsEnabledProperty, State, "SelectedInput.IsAssigned"); headingActions.Children.Add(grade);

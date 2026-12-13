@@ -65,6 +65,12 @@ public interface IShowInputsHost
     /// <summary>#1425: the on-air default secondary line under typed text (Mukana location, else <paramref name="derived"/>).</summary>
     string DefaultSourceSecondaryLine(string? sourceId, string derived);
 
+    /// <summary>#1425: where this input's shown name comes from, for the Sources Text flyout and the row tooltip.</summary>
+    Services.SourceNameInfo SourceNameInfoFor(string? sourceId);
+
+    /// <summary>#1425: links (or, with null, unlinks) a Mukana PIN for an input. Returns an error sentence, or null on success.</summary>
+    string? LinkMukanaPin(string? sourceId, int? pin);
+
     void SetSourceDisplayName(string? sourceId, string? name);
     string ResolveSourceSecondaryLine(string? sourceId, string derived);
     bool UsesDefaultSourceSecondaryLine(string? sourceId);

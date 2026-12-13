@@ -64,6 +64,44 @@ public sealed partial class StudioViewModel
     internal MukanaNameMatch? SourceMukanaMatch(string? sourceId) =>
         sourceId is not null && _nameBook.Matches.TryGetValue(sourceId, out var match) ? match : null;
 
+    /// <summary>Where an input's shown name comes from, for the Sources Text flyout and the row tooltip. Connected means a Mukana
+    /// source is attached; HasMeeting means a Zoom meeting id is known (a link needs one).</summary>
+    public SourceNameInfo SourceNameInfoFor(string? sourceId) => new(
+        SourceNameOrigin(sourceId), SourceMukanaMatch(sourceId),
+        sourceId is null ? "" : RawSourceNameFor(sourceId),
+        _mukanaQuestions?.Endpoint is not null,
+        !string.IsNullOrEmpty(CurrentTilesMeetingId()));
+
+    /// <summary>Links a Mukana PIN to an input, or with null unlinks every PIN linked to it. Returns an error sentence, or null.
+    /// Uses the same <see cref="PanelistLinks"/> as the hands panel; its Changed event already defers the names recompute and the
+    /// hands panel refresh, so nothing bound rebuilds inside the caller's click.</summary>
+    public string? LinkMukanaPin(string? sourceId, int? pin)
+    {
+        if (string.IsNullOrEmpty(sourceId)) return SourceNameWords.SaveFailed;
+        try
+        {
+            var meetingId = CurrentTilesMeetingId();
+            var roster = TilesIdentityRoster();
+            if (pin is null)
+            {
+                foreach (var (linkedPin, _) in PanelistLinks.Resolve(roster, meetingId).Where(l => l.Value == sourceId).ToList())
+                    PanelistLinks.Unlink(linkedPin);
+                return null;
+            }
+            if (string.IsNullOrEmpty(meetingId)) return SourceNameWords.NoMeeting;   // linking without a meeting id would wipe the saved links
+            // One PIN per input: replace what this input was linked to.
+            foreach (var (linkedPin, _) in PanelistLinks.Resolve(roster, meetingId).Where(l => l.Value == sourceId && l.Key != pin.Value).ToList())
+                PanelistLinks.Unlink(linkedPin);
+            PanelistLinks.Link(pin.Value, sourceId, roster, meetingId);
+            return null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
+        {
+            LaunchLog.WriteException("mukana-names: PIN link failed", ex);
+            return SourceNameWords.SaveFailed;
+        }
+    }
+
     /// <summary>The registered Mukana name of an input when the switch is on and it matched a non-blank name; else null.</summary>
     private string? RegisteredSourceName(string sourceId) =>
         SourceMukanaMatch(sourceId) is { } match && !string.IsNullOrWhiteSpace(match.Name) ? match.Name : null;
