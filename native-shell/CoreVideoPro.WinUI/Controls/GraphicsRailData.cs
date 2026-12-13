@@ -62,10 +62,10 @@ internal sealed class GraphicsRailDataBehavior
         catch (Exception ex) when (ex is not OutOfMemoryException) { return ex.Message.Length > 0 ? ex.Message : "Refused."; }
     }
 
-    /// <summary>The Q&amp;A queue header. The count is the shell's: Mukana reports one question up, never a queue length.</summary>
     /// <summary>The status-line suffix naming how many inputs show a registered Mukana name (#1425); empty when none.</summary>
     public static string NamesSuffix(int count) => count > 0 ? $" · names for {count} inputs" : "";
 
+    /// <summary>The Q&amp;A queue header. The count is the shell's: Mukana reports one question up, never a queue length.</summary>
     public static string QueueHeader(GraphicsFeedQuestion? next) => QuestionQueueHeader + (next is null ? " · none waiting" : " · 1 waiting");
 
     /// <summary>Pause needs a playing crawl, Resume a paused one, Restart always.</summary>

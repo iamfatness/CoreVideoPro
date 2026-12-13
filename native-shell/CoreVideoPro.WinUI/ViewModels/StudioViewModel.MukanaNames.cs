@@ -70,7 +70,7 @@ public sealed partial class StudioViewModel : IMukanaNamesControlHost
         SourceNameOrigin(sourceId), SourceMukanaMatch(sourceId),
         sourceId is null ? "" : RawSourceNameFor(sourceId),
         _mukanaQuestions?.Endpoint is not null,
-        !string.IsNullOrEmpty(CurrentTilesMeetingId()));
+        !string.IsNullOrEmpty(CurrentTilesMeetingId()), LinkedPinFor(sourceId));
 
     /// <summary>Links a Mukana PIN to an input, or with null unlinks every PIN linked to it. Returns an error sentence, or null.
     /// Uses the same <see cref="PanelistLinks"/> as the hands panel; its Changed event already defers the names recompute and the
@@ -89,10 +89,12 @@ public sealed partial class StudioViewModel : IMukanaNamesControlHost
                 return null;
             }
             if (string.IsNullOrEmpty(meetingId)) return SourceNameWords.NoMeeting;   // linking without a meeting id would wipe the saved links
-            // One PIN per input: replace what this input was linked to.
+            // Link the new PIN first, so a failed save keeps the old link; a PIN that belongs to another input is refused.
+            if (PanelistLinks.TryLink(pin.Value, sourceId, roster, meetingId) is { } other)
+                return SourceNameWords.PinLinkedElsewhere(pin.Value, OtherInputLabel(other));
+            // One PIN per input: now drop the input's other PINs.
             foreach (var (linkedPin, _) in PanelistLinks.Resolve(roster, meetingId).Where(l => l.Value == sourceId && l.Key != pin.Value).ToList())
                 PanelistLinks.Unlink(linkedPin);
-            PanelistLinks.Link(pin.Value, sourceId, roster, meetingId);
             return null;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
@@ -100,6 +102,22 @@ public sealed partial class StudioViewModel : IMukanaNamesControlHost
             LaunchLog.WriteException("mukana-names: PIN link failed", ex);
             return SourceNameWords.SaveFailed;
         }
+    }
+
+    /// <summary>How the operator knows another input: its name in Sources, else "input N", else its source id.</summary>
+    private string OtherInputLabel(string sourceId)
+    {
+        var editor = ShowInputEditors.FirstOrDefault(e => e.SourceId == sourceId);
+        if (editor is null) return sourceId;
+        return !string.IsNullOrWhiteSpace(editor.DisplayName) ? editor.DisplayName.Trim() : $"input {editor.SlotNumber}";
+    }
+
+    /// <summary>The PIN linked to an input in the current meeting (even to an unregistered PIN, or with the names switch off); else null.</summary>
+    private int? LinkedPinFor(string? sourceId)
+    {
+        if (string.IsNullOrEmpty(sourceId)) return null;
+        var links = PanelistLinks.Resolve(TilesIdentityRoster(), CurrentTilesMeetingId()).Where(l => l.Value == sourceId).Select(l => l.Key).ToList();
+        return links.Count == 0 ? null : links.Min();
     }
 
     /// <summary>The registered Mukana name of an input when the switch is on and it matched a non-blank name; else null.</summary>

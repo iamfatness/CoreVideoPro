@@ -431,9 +431,6 @@ public sealed class ShowInputSlotViewModel : INotifyPropertyChanged
     }
     public bool CanEditLowerThirdText => IsAssigned && Kind != ShowInputKind.Media;
 
-    /// <summary>Editable display name for the assigned source. Defaults to the derived
-    /// Zoom/UVC/asset name; setting it stores the operator override (feeding the auto
-    /// lower-thirds and multiview labels). Setting it blank resets to the derived name.</summary>
     /// <summary>Sets the name from a dialog that showed <paramref name="shownDefault"/> when it opened (#1425): a name equal to that
     /// or to the current default stores no override.</summary>
     public void SetDisplayNameFromDialog(string? value, string? shownDefault)
@@ -442,6 +439,9 @@ public sealed class ShowInputSlotViewModel : INotifyPropertyChanged
         DisplayName = value ?? string.Empty;
     }
 
+    /// <summary>Editable display name for the assigned source. Defaults to the derived
+    /// Zoom/UVC/asset name; setting it stores the operator override (feeding the auto
+    /// lower-thirds and multiview labels). Setting it blank resets to the derived name.</summary>
     public string DisplayName
     {
         get => _resolveDisplayName(SourceId, DerivedSourceName());
@@ -452,8 +452,10 @@ public sealed class ShowInputSlotViewModel : INotifyPropertyChanged
             // Persist blank (or "same as derived") as a reset so we never store a redundant override.
             _setDisplayName(SourceId, string.Equals(trimmed, derived, StringComparison.Ordinal) ? null : trimmed);
             OnPropertyChanged(nameof(DisplayName));
-        OnPropertyChanged(nameof(OverviewName));
-        OnPropertyChanged(nameof(AudioSummary));
+            OnPropertyChanged(nameof(OverviewName));
+            OnPropertyChanged(nameof(AudioSummary));
+            OnPropertyChanged(nameof(NameOriginCaption));
+            OnPropertyChanged(nameof(NameOriginTooltip));
         }
     }
 
@@ -511,6 +513,8 @@ public sealed class ShowInputSlotViewModel : INotifyPropertyChanged
         OnPropertyChanged(nameof(DisplayName));
         OnPropertyChanged(nameof(OverviewName));
         OnPropertyChanged(nameof(AudioSummary));
+        OnPropertyChanged(nameof(NameOriginCaption));
+        OnPropertyChanged(nameof(NameOriginTooltip));
     }
 
     /// <summary>The on-air default name: the raw derived name through the view model's name book (#1425). Typed text layers over

@@ -3,7 +3,7 @@ using System.Globalization;
 namespace CoreVideoPro.WinUI.Services;
 
 /// <summary>What the Sources Text flyout needs to say about one input's on-screen name (#1425).</summary>
-public sealed record SourceNameInfo(NameOrigin Origin, MukanaNameMatch? Match, string RawZoomName, bool Connected, bool HasMeeting)
+public sealed record SourceNameInfo(NameOrigin Origin, MukanaNameMatch? Match, string RawZoomName, bool Connected, bool HasMeeting, int? LinkedPin = null)
 {
     public static SourceNameInfo None { get; } = new(NameOrigin.Zoom, null, "", false, false);
 }
@@ -13,6 +13,10 @@ public static class SourceNameWords
 {
     public const string NotConnected = "Connect Mukana to use registered names.";
     public const string NoMeeting = "Join the Zoom meeting to link panelists.";
+    /// <summary>Refusal when a PIN already belongs to a different input.</summary>
+    public static string PinLinkedElsewhere(int pin, string otherInputLabel) =>
+        $"PIN {pin.ToString(CultureInfo.InvariantCulture)} is linked to {otherInputLabel}. Unlink it there first.";
+
     public const string SaveFailed = "Could not save the link.";
     public const string MukanaLocation = "Mukana location";
     public const string SourceDefault = "Source default";

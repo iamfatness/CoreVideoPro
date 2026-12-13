@@ -243,4 +243,20 @@ public sealed class ShowInputSlotViewModelTests
             ConnectionState = CaptureConnectionState.Detected,
             SignalPresent = false
         };
+
+    [Fact]
+    public void TypingAName_RaisesTheOriginCaptionAndTooltip()
+    {
+        var slot = new ShowInputSlot { SlotNumber = 1 };
+        var editor = new ShowInputSlotViewModel(slot, () => { });
+        var changes = new List<string?>();
+        editor.PropertyChanged += (_, args) => changes.Add(args.PropertyName);
+        editor.DisplayName = "Typed";
+        Assert.Contains(nameof(editor.NameOriginCaption), changes);
+        Assert.Contains(nameof(editor.NameOriginTooltip), changes);
+        changes.Clear();
+        editor.ApplyLowerThirdText("Other", "", true);
+        Assert.Contains(nameof(editor.NameOriginCaption), changes);
+        Assert.Contains(nameof(editor.NameOriginTooltip), changes);
+    }
 }

@@ -21,7 +21,7 @@ internal static class SourceLowerThirdFlyout
         var mode = new ComboBox { Header = "Secondary line", ItemsSource = new[] { SourceNameWords.DefaultModeLabel(info), "Custom text", "Hide secondary line" },
             SelectedIndex = (int)SourceLowerThirdText.Mode(editor.UsesDefaultSecondaryLine, editor.SecondaryLine), HorizontalAlignment = HorizontalAlignment.Stretch };
         var refusal = SourceNameWords.PinRefusal(info);
-        var initialPin = info.Match is { How: MukanaNameHow.Linked } linked ? linked.Pin.ToString(System.Globalization.CultureInfo.InvariantCulture) : "";
+        var initialPin = info.LinkedPin is { } existing ? existing.ToString(System.Globalization.CultureInfo.InvariantCulture) : "";
         var pin = new TextBox { Header = SourceNameWords.PinHeader, Text = initialPin, MaxLength = 9, IsEnabled = refusal is null };
         var pinNote = new TextBlock { Text = refusal ?? "", FontSize = 12, TextWrapping = TextWrapping.Wrap, Opacity = 0.7,
             Visibility = refusal is null ? Visibility.Collapsed : Visibility.Visible };

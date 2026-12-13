@@ -58,7 +58,8 @@ public sealed class MukanaQuestionSource : IDisposable
     public static readonly TimeSpan RegistryRefresh = TimeSpan.FromSeconds(60);
 
     /// <summary>The row for a PIN: the registry first, then the online list. A blank or "Unknown" name still counts as
-    /// registered (the row is returned); callers treat that name as absent.</summary>
+    /// registered (the row is returned); callers treat that name as absent. Because the registry
+    /// is read first, a registry row with a blank or "Unknown" name wins over a named online row for the same PIN.</summary>
     public bool TryRegistration(int pin, out MukanaPanelist row)
     {
         foreach (var candidate in Registry) if (candidate.Pin == pin) { row = candidate; return true; }

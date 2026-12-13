@@ -2805,12 +2805,13 @@ line there adds " · names for N inputs".
 
 **Control.** `mukana.names.set {enabled: bool}` replies `{message}`. `mukana.names.state` replies `{enabled, connected,
 registryCount, inputs:[{sourceId, slot, zoomName, name, title, origin: "typed"|"mukana"|"zoom", pin, how: "linked"|"pin-in-name"|null}]}`,
-computed fresh from the live inputs, links and registry. Neither changes Program. The Mac manifest lists both ids; the Mac shell does
+computed fresh from the live inputs, links and registry. An input with no match (a local input with no link) reports origin `zoom`; its `name` is its device or typed name. Neither changes Program. The Mac manifest lists both ids; the Mac shell does
 not implement them (`control.platforms.json`).
 
 **Log.** `launch.log` lines start `mukana-names: `: one per input that gained, changed or lost a match (`zoom:<pid> -> PIN 1685
 (pin-in-name) "Bill Davis" / "Austin"`, `... lost PIN 1685`, `... ambiguous PINs 1383,4242`), the switch (`Use Mukana names on
 screen on|off`), a double link, `PIN link failed` and `resolve failed` (the previous book is kept; names never blank).
+The registry-read-failed line is a Trace line, not a `launch.log` line.
 
 ## Programme final review fixes (F.2)
 
