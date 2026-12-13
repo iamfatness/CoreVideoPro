@@ -1063,9 +1063,8 @@ class MediaCore {
   // kSmartMoveMaxClearMs. No-op for any other mode.
   void armSmartMoveClear();
   // Smart move re-Take (#1421, spec 5.5): the box Program last drew for each
-  // rule identity, read from lastRenderPlan_'s take-in: layers of the moving
-  // Take. Empty when that plan is not this Take's (a stale cache); an
-  // identity drawn at two different boxes is left out (ambiguous).
+  // rule identity (smart_move::drawnBoxes over lastRenderPlan_). Empty when
+  // that plan is not this Take's (a stale cache, or no Program wall).
   [[nodiscard]] std::map<std::string, modules::CompositorLayerRect> smartMoveDrawnBoxes() const;
   void advanceTakeTransition(double frameIntervalMs);
   [[nodiscard]] modules::CompositorRenderPlan applyTakeTransition(

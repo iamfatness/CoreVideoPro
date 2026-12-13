@@ -807,6 +807,94 @@ TEST(SmartMove, ASameShapeForeignMatchListIsNotTrusted) {
   EXPECT_EQ(s2.faded, 2);
 }
 
+// Re-Take (spec 5.5): the boxes a composed frame drew, read from its
+// "take-in:" layers by lead identity.
+TEST(SmartMove, DrawnBoxesReadTheIncomingLeadsOfAFrame) {
+  const CompositorLayerRect mid{.25f, 0.f, .5f, .75f};
+  auto in1 = tile("zoom:1", mid);
+  in1.layerId = "take-in:" + in1.layerId;
+  auto glow = layer("take-in:tiles-glow:zoom:1", "tiles-glow", {0.f, 0.f, .9f, .9f});
+  auto leaving = tile("zoom:2", kRight);
+  leaving.layerId = "take-out:" + leaving.layerId;
+  auto bgNew = layer("take-in:tiles-bg:wall", "tiles-background", kTop);
+  auto bgOld = layer("take-in:tiles-bg:wall-old", "tiles-background", kTop);  // crossfade halves, one box
+  auto dupA = tile("zoom:3", kLeft);
+  dupA.layerId = "take-in:" + dupA.layerId;
+  auto dupB = dupA;
+  dupB.rect = kRight;  // the same person drawn twice at different boxes: ambiguous
+  auto bad = tile("zoom:4", {0.f, 0.f, 0.f, 0.f});
+  bad.layerId = "take-in:" + bad.layerId;
+  const auto drawn = sm::drawnBoxes({in1, glow, leaving, bgNew, bgOld, dupA, dupB, bad});
+  ASSERT_EQ(drawn.size(), 2u);
+  ASSERT_EQ(drawn.count("zoom:1"), 1u);
+  EXPECT_EQ(drawn.at("zoom:1").x, mid.x);
+  EXPECT_EQ(drawn.at("zoom:1").height, mid.height);
+  ASSERT_EQ(drawn.count("#wall-bg"), 1u);
+  EXPECT_EQ(drawn.at("#wall-bg").height, kTop.height);
+  EXPECT_EQ(drawn.count("zoom:2"), 0u) << "a take-out: leaver is dropped";
+  EXPECT_EQ(drawn.count("zoom:3"), 0u) << "an identity drawn at two boxes is ambiguous";
+  EXPECT_EQ(drawn.count("zoom:4"), 0u) << "an invalid box is never a start";
+}
+
+// placeAt moves a side's leads to the drawn boxes, its followers with them,
+// keeps prefixes and opacity, and leaves everything else alone.
+TEST(SmartMove, PlaceAtPutsASideAtTheDrawnBoxes) {
+  const CompositorLayerRect drawnBox{.1f, .2f, .4f, .4f};
+  std::map<std::string, CompositorLayerRect> from{{"zoom:1", drawnBox}, {"#wall-bg", kTop}};
+  auto lead = tile("zoom:1", kLeft);
+  lead.layerId = "take-out:" + lead.layerId;
+  lead.opacity = .5f;
+  auto glow = layer("take-out:tiles-glow:zoom:1", "tiles-glow", kLeft);  // covers its tile
+  auto other = tile("zoom:2", kRight);  // not in `from`
+  auto bg = layer("tiles-bg:wall", "tiles-background", kFull);  // unprefixed side
+  auto logo = layer("take-out:logo:a", "media", {.8f, 0.f, .2f, .2f});
+  std::vector<CompositorRenderPlanLayer> side{lead, glow, other, bg, logo};
+  sm::placeAt(from, side);
+  EXPECT_EQ(side[0].layerId, "take-out:tile:zoom:1");
+  EXPECT_EQ(side[0].rect.x, drawnBox.x);
+  EXPECT_EQ(side[0].rect.width, drawnBox.width);
+  EXPECT_EQ(side[0].opacity, .5f) << "boxes only";
+  EXPECT_EQ(side[1].layerId, "take-out:tiles-glow:zoom:1");
+  EXPECT_EQ(side[1].rect.x, drawnBox.x) << "the glow rides its tile";
+  EXPECT_EQ(side[1].rect.height, drawnBox.height);
+  EXPECT_EQ(side[2].rect.x, kRight.x) << "a lead not in from keeps its box";
+  EXPECT_EQ(side[3].layerId, "tiles-bg:wall");
+  EXPECT_EQ(side[3].rect.height, kTop.height);
+  EXPECT_EQ(side[4].layerId, "take-out:logo:a");
+  EXPECT_EQ(side[4].rect.x, .8f) << "a layer no rule names is untouched";
+
+  // A duplicated lead on the side is not placed (as match() never moves it).
+  std::vector<CompositorRenderPlanLayer> twice{tile("zoom:1", kLeft), tile("zoom:1", kRight)};
+  sm::placeAt(from, twice);
+  EXPECT_EQ(twice[0].rect.x, kLeft.x);
+  EXPECT_EQ(twice[1].rect.x, kRight.x);
+
+  // An empty `from` changes nothing.
+  std::vector<CompositorRenderPlanLayer> same{tile("zoom:1", kLeft)};
+  sm::placeAt({}, same);
+  EXPECT_EQ(same[0].rect.x, kLeft.x);
+}
+
+// Placed then composed at 0, the frame is the drawn picture: a Clear frame and
+// the first moving frame agree.
+TEST(SmartMove, APlacedSideComposesFromTheSameBoxes) {
+  const CompositorLayerRect drawnBox{.1f, .2f, .4f, .4f};
+  const std::map<std::string, CompositorLayerRect> from{{"zoom:1", drawnBox}};
+  std::vector<CompositorRenderPlanLayer> out{tile("zoom:1", kLeft)};
+  out[0].layerId = "take-out:" + out[0].layerId;
+  std::vector<CompositorRenderPlanLayer> in{tile("zoom:1", kTop)};
+  in[0].layerId = "take-in:" + in[0].layerId;
+  auto clear = out;
+  sm::placeAt(from, clear);
+  std::vector<CompositorRenderPlanLayer> first;
+  (void)sm::compose(out, in, 0, 300, from, first);
+  ASSERT_EQ(first.size(), 1u);
+  EXPECT_EQ(first[0].rect.x, clear[0].rect.x);
+  EXPECT_EQ(first[0].rect.y, clear[0].rect.y);
+  EXPECT_EQ(first[0].rect.width, clear[0].rect.width);
+  EXPECT_EQ(first[0].rect.height, clear[0].rect.height);
+}
+
 TEST(SmartMove, CurveIsTotal) {
   EXPECT_EQ(sm::curve(10, std::numeric_limits<double>::infinity()), 1.0);
   EXPECT_EQ(sm::curve(10, std::numeric_limits<double>::quiet_NaN()), 1.0);

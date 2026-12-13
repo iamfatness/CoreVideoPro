@@ -777,6 +777,87 @@ inline std::vector<Match> matchTake(std::vector<modules::CompositorRenderPlanLay
   return match(out, in);
 }
 
+// Re-Take (spec 5.5): the box each rule identity was drawn at in a composed
+// Smart move frame. Reads only the frame's "take-in:" layers (what persists
+// into a re-Take's outgoing look); leaving "take-out:" layers are dropped.
+// Lead identities only (followers ride their lead; layers no rule names are
+// skipped), valid boxes only. An identity drawn at two different boxes is
+// left out as ambiguous; the two halves of a colour-crossfading wall
+// background share one box, so they agree. Meant for once per Take.
+inline std::map<std::string, modules::CompositorLayerRect> drawnBoxes(
+    const std::vector<modules::CompositorRenderPlanLayer>& planLayers) {
+  constexpr std::string_view kIn = "take-in:";
+  const std::span<const Rule> rules = kRules;
+  std::map<std::string, modules::CompositorLayerRect> drawn;
+  std::vector<std::string> ambiguous;
+  for (const auto& layer : planLayers) {
+    if (layer.layerId.size() <= kIn.size() || layer.layerId.compare(0, kIn.size(), kIn) != 0) continue;
+    if (!detail::validBox(layer.rect)) continue;
+    auto probe = layer;  // the rules read the incoming id, as compose() does
+    probe.layerId.erase(0, kIn.size());
+    auto identity = detail::leadIdentity(probe, rules);
+    if (identity.empty()) continue;
+    const auto [it, inserted] = drawn.try_emplace(std::move(identity), layer.rect);
+    if (!inserted && !detail::sameRect(it->second, layer.rect)) ambiguous.push_back(it->first);
+  }
+  for (const auto& identity : ambiguous) drawn.erase(identity);
+  return drawn;
+}
+
+// Re-Take (spec 5.5): places one plan side at the boxes Program last drew,
+// so a frame drawn from it exactly (a cold hold, Clear) shows that picture
+// instead of the side's settled boxes. Each lead whose identity is in `from`
+// (valid box) takes that box; its followers (glow, name line) ride it as in
+// compose(); a lead whose identity is duplicated on this side, and anything
+// no rule names, keeps its own box. Boxes only: opacity is unchanged.
+// `layers` may be namespaced "take-out:" (set aside while matching, then
+// restored). Allocates a few small per-call vectors; a no-op for an empty
+// `from`.
+inline void placeAt(const std::map<std::string, modules::CompositorLayerRect>& from,
+                    std::vector<modules::CompositorRenderPlanLayer>& layers) {
+  using Rect = modules::CompositorLayerRect;
+  if (from.empty() || layers.empty()) return;
+  constexpr std::string_view kOut = "take-out:";
+  const std::span<const Rule> rules = kRules;
+  std::vector<bool> stripped(layers.size(), false);
+  for (size_t i = 0; i < layers.size(); ++i) {
+    auto& id = layers[i].layerId;
+    if (id.size() > kOut.size() && id.compare(0, kOut.size(), kOut) == 0) {
+      id.erase(0, kOut.size());
+      stripped[i] = true;
+    }
+  }
+  std::vector<std::string> identity(layers.size());
+  for (size_t i = 0; i < layers.size(); ++i) identity[i] = detail::leadIdentity(layers[i], rules);
+  struct Placed { int rule; std::string_view person; Rect ref; Rect box; };
+  std::vector<Placed> placed;
+  for (size_t i = 0; i < layers.size(); ++i) {
+    if (identity[i].empty()) continue;
+    bool duplicate = false;
+    for (size_t j = 0; j < layers.size() && !duplicate; ++j) duplicate = j != i && identity[j] == identity[i];
+    if (duplicate) continue;
+    const auto found = from.find(identity[i]);
+    if (found == from.end() || !detail::validBox(found->second)) continue;
+    int rule = -1;
+    const auto person = detail::personLead(layers[i], rules, rule);
+    if (!person.empty()) placed.push_back({rule, person, layers[i].rect, found->second});
+    layers[i].rect = found->second;
+  }
+  for (auto& layer : layers) {
+    const int rule = detail::followerRule(layer, rules);
+    if (rule < 0) continue;
+    const auto rides = rules[size_t(rule)].follows(layer);
+    for (const auto& lead : placed) {
+      if (lead.rule == rule && lead.person == rides) {
+        layer.rect = detail::follow(layer, lead.ref, lead.box);
+        break;
+      }
+    }
+  }
+  for (size_t i = 0; i < layers.size(); ++i)
+    if (stripped[i]) layers[i].layerId.insert(0, kOut);
+}
+
 // One-shot form: matches, then composes.
 inline Summary compose(std::vector<modules::CompositorRenderPlanLayer> out,
                        std::vector<modules::CompositorRenderPlanLayer> in, double elapsedMs, double durationMs,

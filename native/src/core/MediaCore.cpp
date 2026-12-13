@@ -1656,13 +1656,9 @@ void MediaCore::beginTakeTransition(const rpc::Json& command) {
     next.outgoingCaptionText = takeTransition_.outgoingCaptionText;
     next.outgoingCaptionSpeaker = takeTransition_.outgoingCaptionSpeaker;
     next.outgoingWasHeld = true;
-    // A Smart move that drew no frame of its own (no hold, Clear or moving
-    // frame yet) leaves on Program the boxes it would have started from, so a
-    // re-Take of a re-Take keeps them.
-    if (next.mode == "smart-move" && smartMoveOutgoingOnAir && !takeTransition_.waitingForColdMedia &&
-        takeTransition_.smartMoveClearMs <= 0.0) {
-      next.smartMoveFrom = takeTransition_.smartMoveFrom;
-    }
+    // The hold and Clear draw the outgoing look at smartMoveFrom (placeAt),
+    // so those boxes are what Program shows: a Smart move re-Take keeps them.
+    if (next.mode == "smart-move") next.smartMoveFrom = takeTransition_.smartMoveFrom;
   } else {
     // A Smart move re-Take mid-move starts from the boxes Program last drew,
     // not from the scene's settled boxes (spec 5.5). The old Take's leavers
@@ -1702,32 +1698,14 @@ void MediaCore::beginTakeTransition(const rpc::Json& command) {
 }
 
 std::map<std::string, modules::CompositorLayerRect> MediaCore::smartMoveDrawnBoxes() const {
-  std::map<std::string, modules::CompositorLayerRect> drawn;
   // lastRenderPlan_ is cached only while Program has a wall; its id names the
   // Take that built it, so a plan from before this Take is never read.
   const std::string planPrefix =
       "take:" + takeTransition_.operationId + ":" + std::to_string(takeTransition_.revision) + ":";
   if (!tilesLayer_.present || lastRenderPlan_.renderPlanId.compare(0, planPrefix.size(), planPrefix) != 0) {
-    return drawn;
+    return {};
   }
-  constexpr std::string_view kIn = "take-in:";
-  std::vector<std::string> ambiguous;
-  for (const auto& layer : lastRenderPlan_.layers) {
-    if (layer.layerId.size() <= kIn.size() || layer.layerId.compare(0, kIn.size(), kIn) != 0) continue;
-    if (!compositor::smart_move::detail::validBox(layer.rect)) continue;
-    // The rules read the incoming id, as compose() does after stripping.
-    auto probe = layer;
-    probe.layerId.erase(0, kIn.size());
-    auto identity = compositor::smart_move::detail::leadIdentity(probe, compositor::smart_move::kRules);
-    if (identity.empty()) continue;  // followers ride their lead; others have no rule
-    const auto [it, inserted] = drawn.try_emplace(std::move(identity), layer.rect);
-    // A wall colour crossfade draws two halves at one box: the same box agrees.
-    if (!inserted && !compositor::smart_move::detail::sameRect(it->second, layer.rect)) {
-      ambiguous.push_back(it->first);
-    }
-  }
-  for (const auto& identity : ambiguous) drawn.erase(identity);
-  return drawn;
+  return compositor::smart_move::drawnBoxes(lastRenderPlan_.layers);
 }
 
 bool MediaCore::takeHoldsEntrances(const rpc::Json& command) {
@@ -4800,6 +4778,8 @@ modules::CompositorRenderPlan MediaCore::applyTakeTransition(
         takeTransition_.outgoingCaptionEnabled, takeTransition_.outgoingCaptionText,
         takeTransition_.outgoingCaptionSpeaker, videoFrames, takeTransition_.outgoingTiles);
     graphicsInstances_.append(outgoing, false, videoFrames, graphics::GraphicsInstances::ScopePass::Scene);
+    // A Smart move re-Take taken mid-move holds the picture Program last drew.
+    compositor::smart_move::placeAt(takeTransition_.smartMoveFrom, outgoing.layers);
     return outgoing;
   }
   if (!takeTransition_.active || takeTransition_.mode == "cut") {
@@ -4830,6 +4810,8 @@ modules::CompositorRenderPlan MediaCore::applyTakeTransition(
     // match cached on the first moving frame when there is one.
     if (takeTransition_.clearRemainingMs > 0.0) {
       combined.layers = std::move(outgoing.layers);
+      // A re-Take mid-move clears over the picture Program last drew.
+      compositor::smart_move::placeAt(takeTransition_.smartMoveFrom, combined.layers);
     } else if (takeTransition_.smartMoveLogged) {
       (void)compositor::smart_move::compose(takeTransition_.smartMoveMatches, std::move(outgoing.layers),
           std::move(incoming.layers), takeTransition_.elapsedMs, takeTransition_.durationMs,
