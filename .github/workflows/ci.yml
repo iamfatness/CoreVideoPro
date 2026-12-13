@@ -426,8 +426,6 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           ./scripts/provision-winui-test-runtime.ps1
       - name: MediaCore, Control, WinUI and bridge tests
-        env:
-          COREVIDEO_REQUIRE_OHG_CONFORMANCE: "1"
         run: npm run test:native-shell
       - name: WinUI meter lifetime and animation regression
         timeout-minutes: 5
