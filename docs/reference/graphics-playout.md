@@ -1327,12 +1327,15 @@ the shell only saves the tie and shows it.
     them. This is the Clear phase: Program holds the outgoing look for the longest remaining exit, capped at 1200 ms.
   - Entrances go last. Tied rows the cut enters, the Take's riders and a Shot Layout's own rows are on Program but not
     drawn until the move settles. Their entrance then plays on the first settled frame.
-  - Untouched: rows on air in both looks (stays, logos, Tile names plates riding their tiles) and a manual Show during
-    a move, which is never held.
+  - Untouched: rows on air in both looks (stays, logos, Tile names plates riding their tiles), including a graphic
+    Program is already drawing that the Take shows again (a Shot Layout that lists the on-air logo, a rider cued from
+    an on-air row): it is never held, stays drawn on every frame and does not re-enter. A manual Show during a move is
+    never held either.
   - Gate safety: a held entrance is never stranded. Settle, any Take that is not Smart move (it opens the gate at its
-    cut), Clear all, or the core's watchdog (Clear cap + Take time + 250 ms, logged as a defect) lets it go. A later
-    cut re-judges it: a row that stays remains held until the new Settle, and a row that exits, is hidden or is replaced
-    leaves at once with no exit, because it was never seen. Core API: `docs/reference/volt-native-instances.md`
+    cut) or the core's watchdog (Clear cap + Take time + 250 ms, logged as a defect) starts it. Clear all clears held
+    rows, which never appear; the gate itself stays up until Settle. A later cut re-judges a held row: a row that stays
+    remains held until the new Settle, and a row that exits, is hidden or is replaced leaves at once with no exit,
+    because it was never seen. A respawned core starts with the gate down. Core API: `docs/reference/volt-native-instances.md`
     "Scene ties"; timing: `docs/reference/take-tracing.md` "Smart move".
 - **Rail order decides.** Among tied rows that would enter the same slot, the one higher in the rail enters. The shell sends each
   "Only in" row's playlist position as `tieOrder` on create and with every tie update; a rail move re-sends it on the next arm, so

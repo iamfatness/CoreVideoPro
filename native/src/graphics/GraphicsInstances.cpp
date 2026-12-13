@@ -2165,6 +2165,11 @@ void GraphicsInstances::present(Instance& instance, std::shared_ptr<const Revisi
   instance.replacedBy.clear(); instance.replacedVia.clear(); instance.slotRefusal.clear();
   if (instance.socialExpiresAtMs) instance.socialExpiresAtMs = monotonicMs_() + 15000;
   const bool starting = !instance.program;
+  // Smart move gate (#1421): a graphic Program is drawing now (composed, not
+  // held, its motion not hidden) is on air in both looks, so it is never held:
+  // re-shown by a Take, a layout or a cut it stays drawn on every frame.
+  const bool wasDrawn = instance.program && !instance.entranceHeld && instance.firstDrawSubmittedFrame != 0 &&
+      motionPhase(instance, monotonicMs_()) != "hidden";
   if (instance.program != revision) instance.firstDrawSubmittedFrame = 0;
   instance.clockProgramPending.reset();
   setProgramRevision(instance, revision);
@@ -2175,8 +2180,9 @@ void GraphicsInstances::present(Instance& instance, std::shared_ptr<const Revisi
   instance.crawlBoundaryMs.reset();
   // Smart move gate (#1421): a cut's tie entry or a Take's graphic waits,
   // undrawn, for the move to settle (releaseEntrances). A manual Show is not
-  // held. A suspended one stays held when restored before the release.
-  instance.entranceHeld = entrancesHeld_ && (instance.showByScene || instance.showByTake);
+  // held, nor is a graphic already drawn (wasDrawn). A suspended one stays held
+  // when restored before the release.
+  instance.entranceHeld = entrancesHeld_ && !wasDrawn && (instance.showByScene || instance.showByTake);
   if (!instance.suspendedBy.empty()) {
     // Shown under a Full screen (claimSlot rule 4): on Program, suspended, never
     // visible. A graphic still playing its suspension exit finishes it.

@@ -248,7 +248,11 @@ The matching and composition are pure (`native/src/compositor/SmartMove.h`,
   is cleared with no exit. A watchdog in `advanceTakeTransition` counts render-tick time
   from the cut, not counting cold-hold ticks. At Clear cap + `T` + 250 ms it releases the
   gate and logs `[take-smart-move] watchdog released held entrances op=<id> heldMs=N`.
-  That line means a defect. A respawned core has no gate. The snapshot carries
+  That line means a defect. The spec's "core reset" maps to two things: a respawned core
+  starts with the gate down and no transition, and Clear all (`graphics-program-clear`)
+  clears held rows so they never appear (the gate stays up until Settle; only Settle,
+  another Take or the watchdog lowers it). A graphic Program is already drawing is never
+  held (on air in both looks). The snapshot carries
   `graphics.sceneTies.entrancesHeld` and a per-row `entranceHeld` (visibility
   `awaiting-composition`). Test seams: `MediaCore::smartMoveGateLinesForTest()` and
   `holdGraphicsEntrancesForTest()`.

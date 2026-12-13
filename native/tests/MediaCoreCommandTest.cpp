@@ -11756,14 +11756,28 @@ class SceneTieCompositor final : public corevideo::modules::ICompositor {
     }
     visible.clear();
     layerIds.clear();
+    graphicsOpacity.clear();
     blackout = false;
     for (const auto& layer : plan.layers) {
       layerIds.push_back(layer.layerId);
-      if (!layer.graphicsInstanceId.empty()) visible.insert(layer.graphicsInstanceId);
+      if (!layer.graphicsInstanceId.empty()) {
+        visible.insert(layer.graphicsInstanceId);
+        graphicsOpacity[layer.graphicsInstanceId] = layer.opacity;
+        if (submitDraws) {
+          if (frame.frameNumber == 0) frame.frameNumber = ++drawnFrames;
+          // As a GPU compositor reports a drawn graphic (Smart move tests).
+          if (layer.graphicsAwaitingEntrance)
+            frame.graphicsFacts.push_back({layer.graphicsInstanceId, layer.graphicsRevision, "composition-eligible", ""});
+          frame.graphicsFacts.push_back({layer.graphicsInstanceId, layer.graphicsRevision, "draw-submitted", ""});
+        }
+      }
       blackout = blackout || layer.programBlackout;
     }
     return frame;
   }
+  int64_t drawnFrames = 0;
+  bool submitDraws = false;  // report composition-eligible / draw-submitted facts for drawn graphics
+  std::map<std::string, float> graphicsOpacity;  // each drawn graphic's layer opacity
   std::set<std::string> visible;
   std::vector<std::string> layerIds;  // every Program plan layer, in plan order (Smart move tests)
   bool blackout = false;  // the Program plan carried the Fade To Black layer
@@ -12524,4 +12538,76 @@ TEST(MediaCoreCommand, ASmartMoveShotLayoutHoldsItsOwnRowsUntilSettle) {
     EXPECT_EQ(1u, rig.observed->visible.count("c")) << "the layout's row is not on the first settled frame";
   }
   ASSERT_TRUE(settled);
+}
+
+// Fix round 1 (spec 5.4): a graphic Program is already drawing is on air in
+// both looks. A Smart move Take that shows it again (a Shot Layout listing the
+// logo, a rider cued from an on-air row) never holds it: it is drawn, fully
+// opaque, on every frame of the Take and never re-enters.
+namespace {
+// "logo": a global corner graphic with 300 ms fades, shown by hand and drawn;
+// then cued again (owner = a layout's, or none for an ordinary rider).
+double smartLogoOnAirAndCued(SceneTieRig& rig, const std::string& owner) {
+  rig.observed->submitDraws = true;
+  const auto revision = smartMotionRow(rig, "logo", {{"scope", "global"}, {"slot", "corner-tl"}}, 300, 300);
+  if (!(revision > 0)) return 0;
+  for (int tick = 0; tick < 4; ++tick) rig.core->renderDisplayTick();
+  const auto shown = rig.send("graphics-instance-trigger", "logo", {{"action", "show"}, {"expectedRevision", revision}});
+  if (!shown.get("graphics")->get("lastResult")->get("accepted")->asBool()) return 0;
+  // The entrance settles on the wall clock: tick until the logo is on air.
+  for (int tick = 0; tick < 100 && smartRow(*rig.core, "logo").getString("visibility") != "on-air"; ++tick) {
+    rig.core->renderDisplayTick();
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  }
+  SmartJson::Object cue{{"expectedRevision", revision}};
+  if (!owner.empty()) cue["cueOwner"] = owner;
+  const auto queued = rig.send("graphics-instance-cue", "logo", std::move(cue));
+  if (!queued.get("graphics")->get("lastResult")->get("accepted")->asBool()) return 0;
+  for (int tick = 0; tick < 4; ++tick) rig.core->renderDisplayTick();
+  return smartRow(*rig.core, "logo").getNumber("cueRevision");
+}
+void expectLogoDrawnThroughTheMove(SceneTieRig& rig) {
+  EXPECT_FALSE(smartRow(*rig.core, "logo").get("entranceHeld")->asBool()) << "a drawn logo was held";
+  bool settled = false;
+  for (int tick = 0; tick < 100 && !settled; ++tick) {
+    settled = smartPhase(*rig.core) == "settled";
+    rig.core->renderDisplayTick();
+    ASSERT_EQ(1u, rig.observed->visible.count("logo")) << "the logo left Program on tick " << tick;
+    EXPECT_EQ(1.f, rig.observed->graphicsOpacity["logo"]) << "the logo re-entered on tick " << tick;
+  }
+  ASSERT_TRUE(settled) << "the move never settled";
+  EXPECT_EQ("on-air", smartRow(*rig.core, "logo").getString("visibility"));
+}
+}  // namespace
+
+TEST(MediaCoreCommand, ALogoOnAirInBothLooksIsDrawnOnEveryFrameOfASmartMove) {
+  using Json = corevideo::rpc::Json;
+  SceneTieRig rig;
+  const auto cueRevision = smartLogoOnAirAndCued(rig, "layout-logo");
+  ASSERT_GT(cueRevision, 0.0) << "fixture: the on-air logo was not cued";
+  ASSERT_EQ(1u, rig.observed->visible.count("logo"));
+  ASSERT_EQ(1.f, rig.observed->graphicsOpacity["logo"]) << "fixture: the logo's entrance has not settled "
+      << rig.observed->graphicsOpacity["logo"] << " " << smartRow(*rig.core, "logo").stringify();
+  const auto previewRevision = rig.core->sessionState().get("previewScene")->getNumber("revision");
+  auto begin = smartBegin("layout-logo").asObject();
+  begin["graphicsLayout"] = Json::Object{{"coreEpoch", rig.epoch}, {"sceneId", "interview"},
+      {"previewRevision", previewRevision}, {"playOutOthers", false},
+      {"cues", Json::Array{Json::Object{{"instanceId", "logo"}, {"cueRevision", cueRevision}}}}};
+  const auto taken = rig.core->applyCommands(Json::Array{Json{begin}, smartScene("load-scene-graph", "interview"),
+                                                         smartScene("set-preview-scene", "intro")});
+  ASSERT_EQ("committed", taken.get("graphics")->get("layoutTakeReceipts")->asArray().back().getString("disposition"))
+      << taken.get("graphics")->get("layoutTakeReceipts")->stringify();
+  ASSERT_EQ(1u, rig.observed->visible.count("logo")) << "the logo left the Take's own frame";
+  expectLogoDrawnThroughTheMove(rig);
+}
+
+TEST(MediaCoreCommand, ARiderCuedFromAnOnAirRowIsDrawnOnEveryFrameOfASmartMove) {
+  using Json = corevideo::rpc::Json;
+  SceneTieRig rig;
+  ASSERT_GT(smartLogoOnAirAndCued(rig, ""), 0.0) << "fixture: the on-air logo was not cued";
+  ASSERT_EQ(1.f, rig.observed->graphicsOpacity["logo"]) << "fixture: the logo's entrance has not settled";
+  (void)rig.core->applyCommands(Json::Array{smartBegin("rider-logo"), smartScene("load-scene-graph", "interview"),
+                                            smartScene("set-preview-scene", "intro")});
+  ASSERT_EQ(1u, rig.observed->visible.count("logo")) << "the logo left the Take's own frame";
+  expectLogoDrawnThroughTheMove(rig);
 }
