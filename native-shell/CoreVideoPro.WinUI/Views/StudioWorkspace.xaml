@@ -1179,12 +1179,21 @@
             </cvcontrols:StudioFooterLayoutPanel>
         </Border>
 
-        <controls:InfoBar Grid.Row="4"
-                          IsOpen="{x:Bind ViewModel.HasProductionPreferencesWarning, Mode=OneWay}"
-                          IsClosable="False"
-                          Severity="Warning"
-                          Title="Review restored settings"
-                          Message="{x:Bind ViewModel.ProductionPreferencesWarning, Mode=OneWay}" />
+        <StackPanel Grid.Row="4">
+            <controls:InfoBar IsOpen="{x:Bind ViewModel.HasProductionPreferencesWarning, Mode=OneWay}"
+                              IsClosable="False"
+                              Severity="Warning"
+                              Title="Review restored settings"
+                              Message="{x:Bind ViewModel.ProductionPreferencesWarning, Mode=OneWay}" />
+            <!-- #1426: tally on and not "Sending" for 10 s. Clears itself when sending resumes or tally is turned off. -->
+            <controls:InfoBar x:Name="PanelistTallyWarningBar"
+                              AutomationProperties.Name="Panelist tally warning"
+                              IsOpen="{x:Bind ViewModel.PanelistTallyWarningVisible, Mode=OneWay}"
+                              IsClosable="False"
+                              Severity="Warning"
+                              Title="Panelist tally"
+                              Message="{x:Bind ViewModel.PanelistTallyWarningText, Mode=OneWay}" />
+        </StackPanel>
 
         <!-- Task 6.6: a refused Fade to Black press is shown here, never only in CommandStatus. It stays until the next
              press succeeds or the operator closes it. -->

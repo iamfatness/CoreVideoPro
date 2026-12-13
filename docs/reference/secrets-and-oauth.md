@@ -5,7 +5,8 @@ _Moved verbatim from `CLAUDE.md` (#737). Paths are relative to the repo root._
 - **Credentials at rest use DPAPI** via `DpapiSecretProtector` (WinUI, CurrentUser
   scope, `"dpapi:"+base64` field-level format): Zoom OAuth tokens
   (`FileZoomTokenStore` encrypt/decrypt delegates) and the RTMP stream key / SRT
-  passphrase in `production-output-preferences.json` (prefs schema **v4**). Legacy
+  passphrase in `production-output-preferences.json` (prefs schema **v4**; the panelist
+  tally key `TallyKey` joined the same secret fields at **v20**, #1426). Legacy
   plaintext files load fine and re-save encrypted on first load (never lose a working
   token). Any NEW persisted credential must ride the same delegates — never write a
   secret plaintext, and give every new secret-bearing bundle field a redaction test

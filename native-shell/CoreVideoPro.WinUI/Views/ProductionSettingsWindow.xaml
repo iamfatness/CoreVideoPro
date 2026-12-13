@@ -5,6 +5,7 @@
     xmlns:cvcontrols="using:CoreVideoPro.WinUI.Controls"
     xmlns:views="using:CoreVideoPro.WinUI.Views"
     xmlns:vm="using:CoreVideoPro.WinUI.ViewModels"
+    xmlns:services="using:CoreVideoPro.WinUI.Services"
     Title="Settings">
     <Grid Background="{StaticResource StudioBackgroundBrush}">
         <Grid.Resources>
@@ -86,6 +87,11 @@
                             Content="FFmpeg"
                             Style="{StaticResource SettingsMenuButton}"
                             Click="OnFfmpegClicked" />
+                    <Button x:Name="TallyMenuButton"
+                            Content="Tally"
+                            AutomationProperties.Name="Tally"
+                            Style="{StaticResource SettingsMenuButton}"
+                            Click="OnTallyClicked" />
                     <Button x:Name="HealthMenuButton"
                             Content="Health and support"
                             Style="{StaticResource SettingsMenuButton}"
@@ -865,6 +871,118 @@
                                           OnContent="On"
                                           OffContent="Off"
                                           IsOn="{x:Bind ViewModel.MultiviewShowClock, Mode=TwoWay}" />
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
+            </ScrollViewer>
+
+            <!-- #1426 panelist tally page (spec 5.2). The table is local only; names never leave the PC. Every readout is
+                 updated on the UI thread by StudioViewModel.RefreshPanelistTallyView, signature-gated (0xc000027b). -->
+            <ScrollViewer x:Name="TallyPanel"
+                          Visibility="Collapsed"
+                          VerticalScrollBarVisibility="Auto"
+                          HorizontalScrollBarVisibility="Disabled">
+                <StackPanel Spacing="14">
+                    <TextBlock Text="Tally" Style="{StaticResource OperatorSectionTitle}" />
+                    <TextBlock Text="Panelists see on a phone or tablet whether they are on Program (red), on Preview (yellow) or off air (green). Only panelist numbers and their states leave this PC."
+                               Style="{StaticResource OperatorSummary}" />
+
+                    <Border Style="{StaticResource OperatorSectionBorder}">
+                        <StackPanel Spacing="12">
+                            <TextBlock Text="PANELIST TALLY PAGE" Style="{StaticResource SettingsLabel}" />
+                            <ToggleSwitch x:Name="TallyEnabledSwitch"
+                                          Header="Panelist tally page"
+                                          AutomationProperties.Name="Panelist tally page"
+                                          OnContent="On"
+                                          OffContent="Off"
+                                          IsOn="{x:Bind ViewModel.PanelistTallyEnabled, Mode=TwoWay}" />
+                            <TextBox x:Name="TallyShowNameBox"
+                                     Header="Show name"
+                                     AutomationProperties.Name="Show name"
+                                     PlaceholderText="officehours"
+                                     MaxLength="64"
+                                     Text="{x:Bind ViewModel.PanelistTallyShowName, Mode=TwoWay}" />
+                            <PasswordBox x:Name="TallyKeyBox"
+                                         Header="Tally key"
+                                         AutomationProperties.Name="Tally key"
+                                         PlaceholderText="Paste the tally key"
+                                         LostFocus="OnTallyKeyLostFocus"
+                                         KeyDown="OnTallyKeyKeyDown" />
+                            <TextBlock x:Name="TallyKeyStatusText"
+                                       Text="{x:Bind ViewModel.PanelistTallyKeySummary, Mode=OneWay}"
+                                       AutomationProperties.Name="Tally key status"
+                                       Style="{StaticResource OperatorSummary}" />
+                        </StackPanel>
+                    </Border>
+
+                    <Border Style="{StaticResource OperatorSectionBorder}">
+                        <StackPanel Spacing="10">
+                            <TextBlock Text="PANELIST LINK" Style="{StaticResource SettingsLabel}" />
+                            <Grid ColumnSpacing="10">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock x:Name="TallyLinkText"
+                                           Text="{x:Bind ViewModel.PanelistTallyLink, Mode=OneWay}"
+                                           AutomationProperties.Name="Panelist link"
+                                           IsTextSelectionEnabled="True"
+                                           VerticalAlignment="Center"
+                                           Style="{StaticResource SettingsValue}" />
+                                <Button x:Name="TallyCopyLinkButton"
+                                        Grid.Column="1"
+                                        Content="Copy"
+                                        AutomationProperties.Name="Copy panelist link"
+                                        MinWidth="96"
+                                        Style="{StaticResource OperatorGhostButton}"
+                                        Click="OnCopyTallyLinkClicked" />
+                            </Grid>
+                            <TextBlock x:Name="TallyLinkHintText"
+                                       Text="{x:Bind ViewModel.PanelistTallyShowNameHint, Mode=OneWay}"
+                                       AutomationProperties.Name="Panelist link help"
+                                       Style="{StaticResource OperatorSummary}" />
+                        </StackPanel>
+                    </Border>
+
+                    <Border Style="{StaticResource OperatorSectionBorder}">
+                        <StackPanel Spacing="10">
+                            <TextBlock Text="STATUS" Style="{StaticResource SettingsLabel}" />
+                            <TextBlock x:Name="TallyStatusText"
+                                       Text="{x:Bind ViewModel.PanelistTallyStatusLine, Mode=OneWay}"
+                                       AutomationProperties.Name="Tally status"
+                                       Style="{StaticResource SettingsValue}" />
+                        </StackPanel>
+                    </Border>
+
+                    <Border Style="{StaticResource OperatorSectionBorder}">
+                        <StackPanel Spacing="10">
+                            <TextBlock Text="MATCHED PANELISTS" Style="{StaticResource SettingsLabel}" />
+                            <TextBlock Text="A panelist matches when their Zoom name contains their number, or through a panelist link on the hands wall. Shown on this PC only."
+                                       Style="{StaticResource OperatorSummary}" />
+                            <TextBlock x:Name="TallyNoPanelistsText"
+                                       Text="No panelist numbers found in the meeting yet."
+                                       AutomationProperties.Name="No matched panelists"
+                                       Style="{StaticResource OperatorSummary}"
+                                       Visibility="{x:Bind views:ProductionSettingsWindow.CollapsedWhen(ViewModel.PanelistTallyHasRows), Mode=OneWay}" />
+                            <ItemsControl x:Name="TallyPanelistTable"
+                                          AutomationProperties.Name="Matched panelists"
+                                          ItemsSource="{x:Bind ViewModel.PanelistTallyRows}">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate x:DataType="services:TallyPanelistRow">
+                                        <Grid ColumnSpacing="12" Padding="0,4"
+                                              AutomationProperties.Name="{x:Bind AccessibleName}">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="90" />
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="140" />
+                                            </Grid.ColumnDefinitions>
+                                            <TextBlock Text="{x:Bind PinText}" Style="{StaticResource SettingsValue}" />
+                                            <TextBlock Grid.Column="1" Text="{x:Bind Names}" Style="{StaticResource OperatorSummary}" TextTrimming="CharacterEllipsis" />
+                                            <TextBlock Grid.Column="2" Text="{x:Bind State}" Style="{StaticResource SettingsValue}" />
+                                        </Grid>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
                         </StackPanel>
                     </Border>
                 </StackPanel>

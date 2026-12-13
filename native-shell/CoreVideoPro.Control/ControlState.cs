@@ -46,6 +46,19 @@ public sealed record ControlGraphicsPlaylistRow(string Id, string Kind, string N
 /// hotkey ("" or Shift+F1..Shift+F11).</summary>
 public sealed record ControlGraphicsLayout(string Id, string Name, string SceneId, string Hotkey);
 
+/// <summary>The <c>tally</c> node of control state (#1426, spec 5.2).</summary>
+public sealed record ControlTallyState(
+    bool Enabled,
+    string Status,
+    int? Viewers,
+    long? LastSentAgeMs,
+    IReadOnlyList<int> Program,
+    IReadOnlyList<int> Preview,
+    IReadOnlyList<int> Known)
+{
+    public static ControlTallyState Off { get; } = new(false, "off", null, null, [], [], []);
+}
+
 /// <summary>Flat, serializable feedback snapshot for control-surface button state (Companion
 /// feedbacks, WS clients). Built by the WinUI adapter from ViewModel state + the core snapshot,
 /// and emitted (coalesced) on change. Field names are the stable feedback contract — keep them
@@ -157,6 +170,10 @@ public sealed record ControlState
     public IReadOnlyList<ControlGraphicsPlaylistRow> GraphicsPlaylist { get; init; } = [];
     public IReadOnlyList<ControlGraphicsLayout> GraphicsLayouts { get; init; } = [];
     public IReadOnlyList<ControlAudioSourceState> AudioSources { get; init; } = System.Array.Empty<ControlAudioSourceState>();
+    /// <summary>Panelist tally page (#1426): the Settings toggle, the publisher's measured link state
+    /// (off | connecting | sending | unreachable | key-rejected | taken-over | misconfigured), the viewer count from the last
+    /// accepted publish, the age of that publish, and the PIN lists last handed to the publisher. Loopback only, so PINs are fine.</summary>
+    public ControlTallyState Tally { get; init; } = ControlTallyState.Off;
 
     public static ControlState Empty { get; } = new();
 }

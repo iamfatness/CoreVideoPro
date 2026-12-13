@@ -95,6 +95,34 @@ public sealed class SettingsSurfaceContentTests
         }
     }
 
+    /// <summary>#1426 accessibility check (no settings-window UIA probe exists and the app is not launched here): every
+    /// interactive or announced control in the Tally panel, the Tally menu button and the Studio warning carries a
+    /// non-empty AutomationProperties.Name, so UIA exposes each by name.</summary>
+    [Fact]
+    public void TallyPanel_EveryControlHasAUiaName()
+    {
+        var xaml = Read("Views", "ProductionSettingsWindow.xaml");
+        var start = xaml.IndexOf("<ScrollViewer x:Name=\"TallyPanel\"", StringComparison.Ordinal);
+        var end = xaml.IndexOf("<Grid x:Name=\"HealthPanel\"", StringComparison.Ordinal);
+        Assert.True(start >= 0 && end > start, "Tally panel not found before the Health panel");
+        var panel = xaml[start..end];
+
+        var controls = System.Text.RegularExpressions.Regex.Matches(panel,
+            @"<(?:ToggleSwitch|TextBox|PasswordBox|Button|ItemsControl)\s[^>]*>|<TextBlock\s+x:Name=[^>]*>", System.Text.RegularExpressions.RegexOptions.Singleline);
+        Assert.True(controls.Count >= 8, $"expected the toggle, two boxes, Copy, the table and the named readouts; found {controls.Count}");
+        foreach (System.Text.RegularExpressions.Match control in controls)
+            Assert.Matches("AutomationProperties.Name=\"[^\"]+\"", control.Value);
+        Assert.Contains("AutomationProperties.Name=\"{x:Bind AccessibleName}\"", panel, StringComparison.Ordinal); // each table row
+
+        var menu = System.Text.RegularExpressions.Regex.Match(xaml, "<Button x:Name=\"TallyMenuButton\"[^>]*>", System.Text.RegularExpressions.RegexOptions.Singleline);
+        Assert.Contains("AutomationProperties.Name=\"Tally\"", menu.Value, StringComparison.Ordinal);
+        Assert.Contains("\"tally\" => TallyPanel", Read("Views", "ProductionSettingsWindow.xaml.cs"), StringComparison.Ordinal);
+
+        var studio = Read("Views", "StudioWorkspace.xaml");
+        var bar = System.Text.RegularExpressions.Regex.Match(studio, "<controls:InfoBar x:Name=\"PanelistTallyWarningBar\"[^>]*>", System.Text.RegularExpressions.RegexOptions.Singleline);
+        Assert.Contains("AutomationProperties.Name=\"Panelist tally warning\"", bar.Value, StringComparison.Ordinal);
+    }
+
     private static string Read(string folder, string fileName)
     {
         for (var directory = new DirectoryInfo(AppContext.BaseDirectory); directory is not null; directory = directory.Parent)

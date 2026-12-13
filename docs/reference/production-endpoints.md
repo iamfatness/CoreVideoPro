@@ -15,6 +15,7 @@ Shipped builds bake the production hosts; env vars override for staging only.
 |---|---|---|---|---|
 | Telemetry + crash upload | `https://telemetry.corevideo.io` | `corevideo-telemetry-ingest`, `services/telemetry-ingest/` | `CrashReportingConfig.DefaultEndpoint` (used by `CrashReportCoordinator` and `TelemetryEventService`) | `COREVIDEO_TELEMETRY_ENDPOINT` |
 | Ops monitor | `https://ops.corevideo.io` | `corevideo-ops-monitor`, `services/ops-monitor/` | none (the shell never calls it; the worker probes the others) | `COREVIDEO_OPS_MONITOR_ENDPOINT` (scripts only) |
+| Panelist tally page (#1426) | `https://tally.iamfatness.us` (`/<show>/` page, `POST /<show>/api/publish`) | `corevideo-tally`, `services/tally/` (`workers_dev: false`; deploy only with the owner's yes) | `TallyPublisher.DefaultBaseUrl`; publish key is the operator's DPAPI `TallyKey`, never baked | `COREVIDEO_TALLY_BASE_URL` (local `wrangler dev` QA only; https, or http to localhost) |
 | Zoom OAuth broker | `https://corevideo.iamfatness.us` (start `/oauth/start`, Zoom redirect `/oauth/callback`; owner ruling 2026-10-25, do not move) | broker lives in the site repo (`site-worker.js`), not here | `ZoomOAuthManifest.DefaultBrokerStartUrl` / `DefaultBrokerCallbackUrl`, `src/config/zoomOAuth.json` | `COREVIDEO_ZOOM_OAUTH_BROKER_START_URL` |
 
 The telemetry **API key is a secret and is NOT baked in**: with no `COREVIDEO_TELEMETRY_API_KEY`

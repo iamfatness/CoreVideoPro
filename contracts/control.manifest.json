@@ -2146,6 +2146,19 @@
       ]
     },
     {
+      "Id": "tally.enabled.set",
+      "Title": "Panelist tally page",
+      "Description": "Turn the panelist tally page (tally.iamfatness.us) on or off. Uses the show name and tally key saved in Settings \u003E Tally. Off sends one \u0022off\u0022 so the page reads TALLY OFF. The state is in GET /state tally {enabled, status, viewers, lastSentAgeMs, program, preview, known}.",
+      "OscAddress": "/cvp/tally/enabled/set",
+      "Params": [
+        {
+          "Name": "on",
+          "Type": "bool",
+          "Required": true
+        }
+      ]
+    },
+    {
       "Id": "ui.edit.open",
       "Title": "Open editor",
       "Description": "Jump the operator UI to the editor for one object: edit://source/\u003Cid\u003E | scene/\u003Cid\u003E | graphic-row/\u003Cid\u003E | design/\u003Cid\u003E | audio/\u003Cchannel\u003E. Selects and reveals it; never changes Program. Unknown ids are refused.",

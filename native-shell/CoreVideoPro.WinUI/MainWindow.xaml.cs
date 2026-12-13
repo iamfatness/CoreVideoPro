@@ -452,6 +452,8 @@ public sealed partial class MainWindow : Window
             // The UI continuation is required for AppWindow handlers and Close.
             await Task.WhenAll(
                     StopControlServerAsync(),
+                    // #1426: one "off" to the panelist tally page so phones read TALLY OFF, bounded to 1 s.
+                    ViewModel.StopPanelistTallyForShutdownAsync(),
                     Task.Run(async () => await ViewModel.DisposeAsync().ConfigureAwait(false)))
                 .WaitAsync(ShutdownTimeout)
                 .ConfigureAwait(true);

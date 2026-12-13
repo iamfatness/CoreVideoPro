@@ -179,13 +179,15 @@ public sealed partial class StudioViewModel : IMukanaNamesControlHost
     /// section rebuilds under the sender's Click (0xc000027b, #889). Coalesced: one queued resolve covers a burst.</summary>
     private void DeferMukanaNamesChanged()
     {
-        if (_dispatcher is null) { RunOnUiThread(RecomputeMukanaNames); return; }
+        if (_dispatcher is null) { RunOnUiThread(() => { RecomputeMukanaNames(); RebuildPanelistTallyDirectory(); }); return; }
         if (_mukanaNamesResolveQueued) return;
         _mukanaNamesResolveQueued = true;
         UiDispatch.Enqueue(_dispatcher, DispatcherQueuePriority.Low, () =>
         {
             _mukanaNamesResolveQueued = false;
-            if (!_shutdownPrepared) RecomputeMukanaNames();
+            if (_shutdownPrepared) return;
+            RecomputeMukanaNames();
+            RebuildPanelistTallyDirectory(); // #1426: the same roster, Mukana and link triggers feed the tally PIN directory
         }, "mukana-names");
     }
     private bool _mukanaNamesResolveQueued;

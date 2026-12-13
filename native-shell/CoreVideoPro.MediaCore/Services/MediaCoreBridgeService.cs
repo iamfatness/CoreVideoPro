@@ -68,6 +68,7 @@ public sealed class MediaCoreBridgeService : IMediaCoreBridge, IGradePreviewTran
         _supervisor.ZoomRosterFactReceived += QueueRosterFact;
         _supervisor.ZoomVideoFrameReceived += frame => ZoomVideoFrameReceived?.Invoke(frame);
         _supervisor.ZoomSourceFormatReceived += fact => ZoomSourceFormatReceived?.Invoke(fact);
+        _supervisor.ProgramTallyFactReceived += fact => ProgramTallyFactReceived?.Invoke(fact);
         _supervisor.ZoomCommsStateReceived += update => ZoomCommsStateReceived?.Invoke(update);
         _supervisor.ProgramFramePreviewReceived += preview => ProgramFramePreviewReceived?.Invoke(preview);
         _supervisor.ProgramSharedTextureReceived += texture => ProgramSharedTextureReceived?.Invoke(texture);
@@ -88,6 +89,7 @@ public sealed class MediaCoreBridgeService : IMediaCoreBridge, IGradePreviewTran
     public event Action<IsoOutputLifecycleFact>? OutputLifecycleChanged;
     public event Action<ZoomVideoFrame>? ZoomVideoFrameReceived;
     public event Action<ZoomSourceFormatFact>? ZoomSourceFormatReceived;
+    public event Action<ProgramTallyFact>? ProgramTallyFactReceived;
     public event Action<ZoomCommsUpdate>? ZoomCommsStateReceived;
     public Task<ZoomCommsCommandResult> SendCommsAsync(string verb, IReadOnlyDictionary<string, object?> payload,
         CancellationToken cancellationToken = default) => _supervisor.SendCommsAsync(verb, payload, cancellationToken);

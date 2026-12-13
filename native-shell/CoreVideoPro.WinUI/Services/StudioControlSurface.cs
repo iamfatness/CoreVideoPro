@@ -54,6 +54,8 @@ public sealed class StudioControlSurface : IControlSurface, INativeSnapshotObser
         nameof(StudioViewModel.ProgramBufferFrames), nameof(StudioViewModel.ProgramBufferRestartRequired),
         // Graphics playout (#1076): strip truth, guest entries and playlist edits light buttons.
         nameof(StudioViewModel.GraphicsStrip), nameof(StudioViewModel.GuestEntries), nameof(StudioViewModel.GraphicsPlayoutStatus),
+        // Panelist tally (#1426): the toggle and the measured link state (not the 1 s age text).
+        nameof(StudioViewModel.PanelistTallyEnabled), nameof(StudioViewModel.PanelistTallyStatusKey),
     };
 
     /// <summary>transport.ndi.set / toggle: <see cref="StudioViewModel.SetNdiOutput"/> returns the
@@ -102,6 +104,7 @@ public sealed class StudioControlSurface : IControlSurface, INativeSnapshotObser
         "scene.tiles.names.set",
         "tiles.hands.pin", "tiles.hands.unpin", "tiles.hands.move", "tiles.hands.add", "tiles.hands.remove", "tiles.hands.state",
         "mukana.names.set", "mukana.names.state",
+        "tally.enabled.set",
     };
 
     private readonly StudioViewModel _vm;
@@ -811,6 +814,11 @@ public sealed class StudioControlSurface : IControlSurface, INativeSnapshotObser
                 _vm.MultiviewShowClock = Bool(args, 0);
                 return ControlInvokeResult.Success;
 
+            // ---- Panelist tally (#1426) ---------------------------------------------
+            case "tally.enabled.set":
+                _vm.PanelistTallyEnabled = Bool(args, 0); // persists, then configures or stops off the UI thread
+                return ControlInvokeResult.Success;
+
             // ---- Automation ---------------------------------------------------------
             case "automation.magic":
             case "automation.toggle":
@@ -1269,6 +1277,7 @@ public sealed class StudioControlSurface : IControlSurface, INativeSnapshotObser
             GraphicsStrip = ControlStrip(),
             GraphicsPlaylist = ControlPlaylist(),
             GraphicsLayouts = ControlLayouts(),
+            Tally = _vm.PanelistTallyControlState(),
         }, _vm.NativeControlSnapshot);
 
         return state;

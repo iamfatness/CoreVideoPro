@@ -17,9 +17,22 @@ public sealed record TallyPublisherStatus(
     DateTimeOffset? TakenOverAtUtc = null,
     string? Detail = null);
 
+/// <summary>The publisher seen by its owner (the shell's PanelistTallyService), so the owner can be tested without HTTP.
+/// <see cref="StatusChanged"/> may be raised while the publisher holds its configuration gate: handlers marshal and never call
+/// <see cref="Configure"/>, <see cref="StopAsync"/> or Dispose synchronously.</summary>
+public interface ITallyPublisher : IDisposable
+{
+    TallyPublisherStatus Status { get; }
+    event Action? StatusChanged;
+    Action<string>? Log { get; set; }
+    void Configure(Uri? baseUri, string show, string key);
+    void Publish(string status, IReadOnlyList<int> program, IReadOnlyList<int> preview, IReadOnlyList<int> known);
+    Task StopAsync(bool sendOff);
+}
+
 /// <summary>Posts the full tally state (integer PINs only, never names) to the tally Worker on every change plus a 2 s heartbeat. Latest
 /// wins: one state is in flight, newer ones replace older ones that have not been sent. Never blocks the caller (#1426, spec 5.6).</summary>
-public sealed class TallyPublisher : IDisposable
+public sealed class TallyPublisher : ITallyPublisher
 {
     public const string DefaultBaseUrl = "https://tally.iamfatness.us/";
     public const string BaseUrlEnvironmentVariable = "COREVIDEO_TALLY_BASE_URL";

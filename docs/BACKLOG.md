@@ -30,6 +30,17 @@ Found while building the owner's lossless cold cut (plan `docs/superpowers/plans
 | [#1416](https://github.com/iamfatness/CoreVideoPro/issues/1416) | Lossless cold cut test-coverage follow-ups (cap branches, dip, missing-file bed, re-Take, rail tally) and Finding A: frame 0 held one extra output frame on a cold cut. |
 | [#1417](https://github.com/iamfatness/CoreVideoPro/issues/1417) | A cold Shot Layout Take waits but shows no "Taking…" (only the layout receipt warms). |
 
+## Panelist tally page — December 12 (#1426)
+
+Spec `docs/superpowers/specs/2026-12-12-tally-page-design.md` (owner approved 2026-12-12); reference
+[`panelist-tally.md`](reference/panelist-tally.md). The owner ranks the follow-ups.
+
+| Item | Scope and acceptance |
+|---|---|
+| [#1426](https://github.com/iamfatness/CoreVideoPro/issues/1426) | Panelist tally page at `tally.iamfatness.us/<show>/`: Worker + page (`services/tally/`), core `program-tally-fact`, shell input, PIN directory, publisher, Settings > Tally, Studio warning, `tally.enabled.set`. Deploy waits for the owner's yes. Accept: a PIN in a Zoom name turns that panelist's page red on Take within 250 ms p95, yellow on Preview, green otherwise; a wrong key or an unreachable Worker shows the Studio warning after 10 s. |
+| Follow-up (issue to file): Mac panelist tally publisher | Swift `URLSession` publisher with the same wire contract, a PIN directory using the Mac hands matcher, and a Settings field. The core fact is already shared; the Worker and page need no change. Control action `tally.enabled.set` is blocked on Mac (workstream TLY) until then. |
+| Follow-up (issue to file): Companion tally | Companion feedbacks or presets for the panelist tally state (on/off toggle and the `tally` state node). |
+
 ## OHG retirement follow-ups — December 12 (unranked intake)
 
 Found while retiring the OHG show engine (spec `docs/superpowers/specs/2026-12-12-ohg-retire-settings-design.md`). The owner ranks them.
