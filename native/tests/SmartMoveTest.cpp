@@ -491,6 +491,7 @@ TEST(SmartMove, AWallBackgroundWithADifferentColourCrossfadesWhileMoving) {
   EXPECT_NEAR(n->opacity, .25f, 1e-6);
   EXPECT_EQ(o->fillColor, "#000000");
   EXPECT_EQ(n->fillColor, "#202020");
+  EXPECT_EQ(o->order, n->order);  // both halves at the incoming background's depth
 
   // Same colour: one layer, no crossfade.
   const auto same = composeAt(out, {bg("tiles:b", kTop, "#000000")}, 75, 300);
@@ -606,5 +607,112 @@ TEST(SmartMove, FollowersTakeTheirTilesInterpolatedBox) {
     if (original) EXPECT_TRUE(sameRect(l.rect, original->rect)) << l.layerId;
     EXPECT_EQ(l.opacity, 1.f) << l.layerId;
   }
+}
+
+// ---- Task 2 fix round 1: stacking of leaving layers ----------------------
+
+// The compositor's draw order within a depth class: (order, layerId).
+bool drawsAbove(const CompositorRenderPlanLayer& a, const CompositorRenderPlanLayer& b) {
+  if (a.order != b.order) return a.order > b.order;
+  return a.layerId > b.layerId;
+}
+CompositorRenderPlanLayer wallBg(const std::string& wall, CompositorLayerRect rect, int order) {
+  auto l = layer("tiles-bg:" + wall, "tiles-background", rect);
+  l.hasFillColor = true;
+  l.fillColor = "#101010";
+  l.order = order;
+  return l;
+}
+CompositorRenderPlanLayer orderedTile(const std::string& member, CompositorLayerRect rect, int order) {
+  auto l = tile(member, rect);
+  l.order = order;
+  return l;
+}
+
+TEST(SmartMove, ASlidOutTileDrawsAboveTheMovedWallBackground) {
+  // Wall of 4 (full frame) to wall of 2 (top half): zoom:3 and zoom:4 leave.
+  const Layers out{wallBg("tiles:a", kFull, 10), orderedTile("zoom:1", {0.f, 0.f, .5f, .5f}, 11),
+                   orderedTile("zoom:2", {.5f, 0.f, .5f, .5f}, 12), orderedTile("zoom:3", {0.f, .5f, .5f, .5f}, 13),
+                   orderedTile("zoom:4", {.5f, .5f, .5f, .5f}, 14)};
+  const Layers in{wallBg("tiles:b", kTop, 10), orderedTile("zoom:1", {0.f, 0.f, .5f, .5f}, 11),
+                  orderedTile("zoom:2", {.5f, 0.f, .5f, .5f}, 12)};
+  sm::Summary summary;
+  const auto result = composeAt(out, in, 0, 300, {}, &summary);
+  EXPECT_EQ(summary.slidOut, 2);
+  const auto* bg = findLayer(result, "take-in:tiles-bg:tiles:b");
+  const auto* two = findLayer(result, "take-in:tile:zoom:2");
+  const auto* three = findLayer(result, "take-out:tile:zoom:3");
+  const auto* four = findLayer(result, "take-out:tile:zoom:4");
+  ASSERT_NE(bg, nullptr);
+  ASSERT_NE(two, nullptr);
+  ASSERT_NE(three, nullptr);
+  ASSERT_NE(four, nullptr);
+  if (!bg || !two || !three || !four) return;
+  EXPECT_GT(three->order, bg->order);
+  EXPECT_GT(four->order, bg->order);
+  EXPECT_TRUE(drawsAbove(*three, *bg));
+  EXPECT_TRUE(drawsAbove(*four, *bg));
+  // Lifted onto the highest persisting layer below them (zoom:2), keeping
+  // their own outgoing order.
+  EXPECT_EQ(three->order, two->order);
+  EXPECT_TRUE(drawsAbove(*three, *two));
+  EXPECT_TRUE(drawsAbove(*four, *three));
+  // At t = 0 they are still where they were, fully opaque.
+  EXPECT_TRUE(sameRect(three->rect, out[3].rect));
+  EXPECT_EQ(three->opacity, 1.f);
+}
+
+TEST(SmartMove, AFadedOutLayerInsideTheWallDrawsAboveTheWallBackground) {
+  auto clip = layer("media:clip", "media", {.25f, .25f, .5f, .5f});
+  clip.mediaAssetId = "clip";
+  clip.order = 20;
+  // A layer under the wall with nothing persisting below it keeps its order.
+  auto under = layer("media:under", "media", kFull);
+  under.mediaAssetId = "under";
+  under.order = 5;
+  const Layers out{under, wallBg("tiles:a", kFull, 10), clip};
+  const Layers in{wallBg("tiles:b", kTop, 10)};
+  const auto result = composeAt(out, in, 75, 300);
+  const auto* bg = findLayer(result, "take-in:tiles-bg:tiles:b");
+  const auto* faded = findLayer(result, "take-out:media:clip");
+  const auto* low = findLayer(result, "take-out:media:under");
+  ASSERT_NE(bg, nullptr);
+  ASSERT_NE(faded, nullptr);
+  ASSERT_NE(low, nullptr);
+  if (!bg || !faded || !low) return;
+  EXPECT_TRUE(drawsAbove(*faded, *bg));
+  EXPECT_GE(faded->order, bg->order);
+  EXPECT_NEAR(faded->opacity, .75f, 1e-6);
+  EXPECT_EQ(low->order, 5);
+}
+
+TEST(SmartMove, ACachedMatchListComposesTheSameFrame) {
+  const Layers out{wallBg("tiles:a", kFull, 10), orderedTile("zoom:1", kLeft, 11), orderedTile("zoom:2", kRight, 12)};
+  const Layers in{wallBg("tiles:b", kTop, 10), orderedTile("zoom:1", kTop, 11)};
+  const auto matches = sm::matchTake(takeOut(out), takeIn(in));
+  const auto once = composeAt(out, in, 120, 300);
+  Layers cached;
+  sm::compose(matches, takeOut(out), takeIn(in), 120, 300, {}, cached);
+  // A stale list (from other plans) is never trusted: recomputed, same frame.
+  Layers stale;
+  sm::compose(std::vector<sm::Match>{{0, 0, sm::Treatment::Stay, {}, nullptr}}, takeOut(out), takeIn(in), 120, 300, {},
+              stale);
+  for (const auto* frame : {&cached, &stale}) {
+    ASSERT_EQ(frame->size(), once.size());
+    if (frame->size() != once.size()) return;
+    for (size_t i = 0; i < once.size(); ++i) {
+      EXPECT_EQ((*frame)[i].layerId, once[i].layerId);
+      EXPECT_EQ((*frame)[i].order, once[i].order);
+      EXPECT_TRUE(sameRect((*frame)[i].rect, once[i].rect));
+      EXPECT_EQ((*frame)[i].opacity, once[i].opacity);
+    }
+  }
+}
+
+TEST(SmartMove, CurveIsTotal) {
+  EXPECT_EQ(sm::curve(10, std::numeric_limits<double>::infinity()), 1.0);
+  EXPECT_EQ(sm::curve(10, std::numeric_limits<double>::quiet_NaN()), 1.0);
+  EXPECT_EQ(sm::curve(std::numeric_limits<double>::quiet_NaN(), 300), 0.0);
+  EXPECT_EQ(sm::curve(std::numeric_limits<double>::infinity(), 300), 1.0);
 }
 }  // namespace

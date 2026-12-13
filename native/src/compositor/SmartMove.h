@@ -11,6 +11,7 @@
 #include "modules/Interfaces.h"
 #include "compositor/TilesNameLine.h"
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <map>
@@ -338,7 +339,7 @@ inline std::vector<Match> match(const std::vector<modules::CompositorRenderPlanL
 // The move curve: a critically damped spring normalised so that s(0) = 0 and
 // s(T) = 1 exactly, w = 6.6384 / T, clamped to [0, 1]. durationMs <= 0 is 1.
 inline double curve(double elapsedMs, double durationMs) {
-  if (!(durationMs > 0.0)) return 1.0;
+  if (!(durationMs > 0.0) || !std::isfinite(durationMs)) return 1.0;
   if (!(elapsedMs > 0.0)) return 0.0;  // also NaN
   if (elapsedMs >= durationMs) return 1.0;
   const double w = 6.6384 / durationMs;
@@ -437,6 +438,7 @@ inline modules::CompositorLayerRect follow(const modules::CompositorRenderPlanLa
                                            const modules::CompositorLayerRect& box) {
   if (sameRect(ref, box)) return follower.rect;  // the tile is where it was: exactly unchanged
   if (sameRect(follower.rect, ref)) return box;
+  if (!validBox(ref) || !validBox(box)) return follower.rect;  // nothing sane to scale by
   if (follower.kind == "overlay") {
     const auto r = followTilesNameLine({follower.rect.x, follower.rect.y, follower.rect.width, follower.rect.height},
                                        {ref.x, ref.y, ref.width, ref.height}, {box.x, box.y, box.width, box.height},
@@ -468,9 +470,25 @@ inline modules::CompositorLayerRect follow(const modules::CompositorRenderPlanLa
 // side, whatever their own treatment (a follower present on one side only
 // fades while it rides). An override also moves a stayed lead (the box
 // Program drew differs) and is where a leaving lead slides or fades from.
-// Allocations: match() (per call) plus `result` (reserved). A per-frame
-// caller can keep its `result` vector to reuse its capacity.
-inline Summary compose(std::vector<modules::CompositorRenderPlanLayer> out,
+// Stacking: a persisting layer (Stay / Move, followers included) is drawn
+// from the incoming side at its incoming order. Each leaving layer (SlideOut
+// / FadeOut) is lifted into that band: it takes the emitted order of the
+// highest persisting layer that was below it in the outgoing plan ("below" =
+// the compositor's own tie-break, by (order, layerId)), plus its rank among
+// the leavers lifted onto that same layer (0, 1, ... in outgoing order). On an
+// equal order the compositor breaks the tie by layerId, and "take-in:" sorts
+// before "take-out:", so rank 0 draws just above that persisting layer (and
+// above any incoming layer sharing its order) and below every incoming layer
+// with a higher order; a later rank keeps the leavers' own outgoing order and
+// may tie or pass incoming layers at the next orders. A leaving layer with no
+// persisting layer below it keeps its take-out order. Semantic depth classes
+// (overlay, lower third, key) are not considered: they follow the kind, so a
+// leaver stays in its own class. A colour-crossfading wall background draws
+// both halves at the incoming background's order.
+// Allocations: `matches` (unless given), a few per-call index vectors, and
+// `result` (cleared, then reserved). A per-frame caller can keep `result` and
+// compute matchTake() once per Take.
+inline Summary compose(const std::vector<Match>& givenMatches, std::vector<modules::CompositorRenderPlanLayer> out,
                        std::vector<modules::CompositorRenderPlanLayer> in, double elapsedMs, double durationMs,
                        const std::map<std::string, modules::CompositorLayerRect>& fromOverride,
                        std::vector<modules::CompositorRenderPlanLayer>& result) {
@@ -480,7 +498,40 @@ inline Summary compose(std::vector<modules::CompositorRenderPlanLayer> out,
   for (auto& l : out) detail::stripPrefix(l.layerId, kOut);
   for (auto& l : in) detail::stripPrefix(l.layerId, kIn);
 
-  const auto matches = match(out, in, rules);
+  // Every layer must appear in exactly one given match; a stale or foreign
+  // list is never trusted (it is recomputed here instead).
+  std::vector<int> outMatch(out.size(), -1), inMatch(in.size(), -1);
+  const auto index = [&](const std::vector<Match>& list) {
+    std::fill(outMatch.begin(), outMatch.end(), -1);
+    std::fill(inMatch.begin(), inMatch.end(), -1);
+    for (size_t k = 0; k < list.size(); ++k) {
+      const auto& m = list[k];
+      if (m.outIndex < -1 || m.inIndex < -1 || (m.outIndex < 0 && m.inIndex < 0)) return false;
+      if (m.outIndex >= int(out.size()) || m.inIndex >= int(in.size())) return false;
+      if ((m.treatment == Treatment::Stay || m.treatment == Treatment::Move) && (m.outIndex < 0 || m.inIndex < 0))
+        return false;
+      if (m.outIndex >= 0) {
+        if (outMatch[size_t(m.outIndex)] >= 0) return false;
+        outMatch[size_t(m.outIndex)] = int(k);
+      }
+      if (m.inIndex >= 0) {
+        if (inMatch[size_t(m.inIndex)] >= 0) return false;
+        inMatch[size_t(m.inIndex)] = int(k);
+      }
+    }
+    for (const int k : outMatch)
+      if (k < 0) return false;
+    for (const int k : inMatch)
+      if (k < 0) return false;
+    return true;
+  };
+  std::vector<Match> own;
+  const bool trusted = index(givenMatches);
+  if (!trusted) {
+    own = match(out, in, rules);
+    index(own);
+  }
+  const std::vector<Match>& matches = trusted ? givenMatches : own;
   const double s = curve(elapsedMs, durationMs);
   double progress = durationMs > 0.0 ? elapsedMs / durationMs : 1.0;
   if (!(progress > 0.0)) progress = 0.0;
@@ -572,11 +623,30 @@ inline Summary compose(std::vector<modules::CompositorRenderPlanLayer> out,
   result.clear();
   result.reserve(out.size() + in.size());
   Summary summary;
-  // Outgoing-side layers first (take-out: order), then incoming, each in plan order.
-  std::vector<int> outMatch(out.size(), -1), inMatch(in.size(), -1);
-  for (size_t k = 0; k < matches.size(); ++k) {
-    if (matches[k].outIndex >= 0) outMatch[size_t(matches[k].outIndex)] = int(k);
-    if (matches[k].inIndex >= 0) inMatch[size_t(matches[k].inIndex)] = int(k);
+  // Leaving layers' orders (see the stacking note above compose).
+  std::vector<int> outOrder(out.size());
+  {
+    std::vector<size_t> byDepth(out.size());
+    for (size_t i = 0; i < out.size(); ++i) {
+      byDepth[i] = i;
+      outOrder[i] = out[i].order;
+    }
+    std::stable_sort(byDepth.begin(), byDepth.end(), [&](size_t a, size_t b) {
+      if (out[a].order != out[b].order) return out[a].order < out[b].order;
+      return out[a].layerId < out[b].layerId;
+    });
+    bool havePersisting = false;
+    int persistingOrder = 0, rank = 0;
+    for (const size_t i : byDepth) {
+      const auto& m = matches[size_t(outMatch[i])];
+      if (m.treatment == Treatment::Stay || m.treatment == Treatment::Move) {
+        havePersisting = true;
+        persistingOrder = in[size_t(m.inIndex)].order;
+        rank = 0;
+      } else if (havePersisting) {
+        outOrder[i] = persistingOrder + rank++;
+      }
+    }
   }
   // A wall background whose colour changes crossfades while it moves
   // (decided before any layer is handed to `result`).
@@ -589,8 +659,9 @@ inline Summary compose(std::vector<modules::CompositorRenderPlanLayer> out,
     crossfade[k] = a.hasFillColor != b.hasFillColor || (a.hasFillColor && a.fillColor != b.fillColor);
   }
   const auto emit = [&](modules::CompositorRenderPlanLayer& layer, std::string_view prefix, const Rect& rect,
-                        float opacity) {
+                        float opacity, int order) {
     layer.layerId.insert(0, prefix);
+    layer.order = order;
     layer.rect = rect;
     layer.opacity = detail::clamp01(opacity);
     result.push_back(std::move(layer));
@@ -602,14 +673,14 @@ inline Summary compose(std::vector<modules::CompositorRenderPlanLayer> out,
     switch (m.treatment) {
       case Treatment::SlideOut:
         if (!isFollower[k]) ++summary.slidOut;
-        emit(layer, kOut, drawn[k], layer.opacity);
+        emit(layer, kOut, drawn[k], layer.opacity, outOrder[i]);
         break;
       case Treatment::FadeOut:
         if (!isFollower[k]) ++summary.faded;
-        emit(layer, kOut, drawn[k], layer.opacity * (1.f - p));
+        emit(layer, kOut, drawn[k], layer.opacity * (1.f - p), outOrder[i]);
         break;
       case Treatment::Move:
-        if (crossfade[k]) emit(layer, kOut, drawn[k], layer.opacity * (1.f - p));
+        if (crossfade[k]) emit(layer, kOut, drawn[k], layer.opacity * (1.f - p), in[size_t(m.inIndex)].order);
         break;
       default: break;  // Stay and Move draw the incoming layer
     }
@@ -621,26 +692,47 @@ inline Summary compose(std::vector<modules::CompositorRenderPlanLayer> out,
     switch (m.treatment) {
       case Treatment::Stay:
         if (!isFollower[k]) ++(stayMoves[k] ? summary.matched : summary.stayed);
-        emit(layer, kIn, drawn[k], layer.opacity);
+        emit(layer, kIn, drawn[k], layer.opacity, layer.order);
         break;
       case Treatment::Move: {
         if (!isFollower[k]) ++summary.matched;
-        if (crossfade[k]) emit(layer, kIn, drawn[k], layer.opacity * p);
-        else emit(layer, kIn, drawn[k], detail::lerp(out[size_t(m.outIndex)].opacity, layer.opacity, s));
+        if (crossfade[k]) emit(layer, kIn, drawn[k], layer.opacity * p, layer.order);
+        else emit(layer, kIn, drawn[k], detail::lerp(out[size_t(m.outIndex)].opacity, layer.opacity, s), layer.order);
         break;
       }
       case Treatment::SlideIn:
         if (!isFollower[k]) ++summary.slidIn;
-        emit(layer, kIn, drawn[k], layer.opacity);
+        emit(layer, kIn, drawn[k], layer.opacity, layer.order);
         break;
       case Treatment::FadeIn:
         if (!isFollower[k]) ++summary.faded;
-        emit(layer, kIn, drawn[k], layer.opacity * p);
+        emit(layer, kIn, drawn[k], layer.opacity * p, layer.order);
         break;
       default: break;
     }
   }
   return summary;
+}
+
+// match() for a Take's namespaced plans (prefixes set aside on copies). The
+// result depends only on the two plans, so a caller can compute it once per
+// Take (or per plan revision) and hand it to compose() every frame.
+inline std::vector<Match> matchTake(std::vector<modules::CompositorRenderPlanLayer> out,
+                                    std::vector<modules::CompositorRenderPlanLayer> in) {
+  for (auto& l : out) detail::stripPrefix(l.layerId, "take-out:");
+  for (auto& l : in) detail::stripPrefix(l.layerId, "take-in:");
+  return match(out, in);
+}
+
+// One-shot form: matches, then composes.
+inline Summary compose(std::vector<modules::CompositorRenderPlanLayer> out,
+                       std::vector<modules::CompositorRenderPlanLayer> in, double elapsedMs, double durationMs,
+                       const std::map<std::string, modules::CompositorLayerRect>& fromOverride,
+                       std::vector<modules::CompositorRenderPlanLayer>& result) {
+  for (auto& l : out) detail::stripPrefix(l.layerId, "take-out:");
+  for (auto& l : in) detail::stripPrefix(l.layerId, "take-in:");
+  const auto matches = match(out, in);
+  return compose(matches, std::move(out), std::move(in), elapsedMs, durationMs, fromOverride, result);
 }
 
 }  // namespace corevideo::compositor::smart_move

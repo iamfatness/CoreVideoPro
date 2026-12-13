@@ -168,8 +168,14 @@ later, in the Global pass).
 - Fit during the move: the moved layer keeps the incoming layer's fit mode (tiles are always `fill`,
   `MediaCore.cpp:5334-5336`), so the picture crops continuously as the box changes shape; no letterbox flash.
 - Order: moved and slid-in layers take incoming order (namespaced `take-in:`, +100000 as today,
-  `MediaCore.cpp:4772-4773`); slid-out and faded-out layers keep `take-out:` order. Moved layer ids are
-  `take-in:<incoming id>` so tile-plate tests that know `take-in:` keep working.
+  `MediaCore.cpp:4772-4773`). Moved layer ids are `take-in:<incoming id>` so tile-plate tests that know
+  `take-in:` keep working. Slid-out and faded-out layers keep their `take-out:` ids. Each one is lifted to
+  sit just above the highest moved or stayed layer that was below it in the old look, so a leaving tile is
+  never hidden under the moved wall background. In detail, it takes that persisting layer's emitted order
+  plus its rank among the layers lifted onto the same one, in old-look order. On an equal order the
+  compositor's layerId tie-break draws `take-out:` above `take-in:`. A leaving layer with nothing persisting
+  below it keeps its `take-out:` order. A wall background crossfading its colour draws both halves at the
+  incoming background's order.
 - Clear phase length = the longest remaining exit motion of graphics leaving Program at the cut, capped at
   1200 ms (Slow 600 ms at 2x pack speed). During Clear, Program draws the outgoing plan exactly (as the cold
   hold does, `MediaCore.cpp:4708-4719`).
@@ -319,6 +325,9 @@ owner Mac check is a follow-up.
     This also changes Cut/Fade/Dip/Wipe (today they enter an empty plate).
 12. Smart move is not the default transition (Fade stays the default).
 13. OHG transition lists are not touched (phase A removes OHG).
+14. A moved tile name line rides the moving tile from the start using the new look's name offset
+    (`followTilesNameLine`, as the wall animation does today). If the two looks lay the name out
+    differently, it jumps by that difference at t = 0 (accepted).
 
 ## 8. Questions only the owner can answer
 
