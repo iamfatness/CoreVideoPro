@@ -90,6 +90,8 @@ internal static partial class StudioWorkspaceLayoutProbe
                 CheckDirectorHeader(page, failures, $"{width}x{height}");
                 await CheckBackButtonFitsAsync(page, studio, failures, $"{width}x{height}", directory, width, height);
                 checks.Add($"back-button-fits-at-{width}x{height}: the P6 Back button sits inside the nav bar without growing it, hiding the Studio button or adding scroll");
+                var settingsNumbers = await CheckSettingsButtonFitsAsync(page, failures, $"{width}x{height}", directory, width, height);
+                checks.Add($"settings-button-fits-at-{width}x{height}: the always-visible Settings button sits inside the nav bar, overlaps no other button, adds no tab scroll and is named Settings ({settingsNumbers})");
                 checks.Add($"Multiview assignment, preparation, renderer failure and available-picture states are mutually exclusive at {width}x{height}");
                 foreach (var entry in savedHealth) ((Microsoft.UI.Xaml.Controls.TextBlock)page.FindName(entry.Key)).Text = entry.Value;
                 studio.ProgramBlackoutLabel = "Fade to Black";
@@ -1976,6 +1978,42 @@ internal static partial class StudioWorkspaceLayoutProbe
             await Task.Delay(60); page.UpdateLayout();
             if (back.Visibility != wasVisible) failures.Add($"back-button-fits {size}: Back did not hide again");
         }
+    }
+
+    /// <summary>#1427: the top-bar Settings button (right-hand, non-scrolling group) must be visible, inside the nav bar,
+    /// clear of every other button, and must not make the tab row scroll more than it does without the button.</summary>
+    private static async Task<string> CheckSettingsButtonFitsAsync(StudioWorkspace page, List<string> failures, string size, string directory, int width, int height)
+    {
+        var bar = (FrameworkElement)page.FindName("NavTitleBar");
+        var button = (Microsoft.UI.Xaml.Controls.Button)page.FindName("SettingsButton");
+        var scroller = Descendants(bar).OfType<Microsoft.UI.Xaml.Controls.ScrollViewer>().First();
+        button.Visibility = Visibility.Collapsed;
+        await Task.Delay(120); page.UpdateLayout();
+        var baseline = scroller.ScrollableWidth;
+        button.Visibility = Visibility.Visible;
+        await Task.Delay(120); page.UpdateLayout();
+        if (button.Visibility != Visibility.Visible || button.ActualWidth <= 0 || button.ActualHeight <= 0)
+        {
+            failures.Add($"settings-button-fits {size}: Settings is not visible or has no size ({button.ActualWidth:F0}x{button.ActualHeight:F0})");
+            return "button not visible";
+        }
+        var b = button.TransformToVisual(page).TransformPoint(new(0, 0));
+        var o0 = bar.TransformToVisual(page).TransformPoint(new(0, 0));
+        if (b.X < o0.X - 1 || b.Y < o0.Y - 1 || b.X + button.ActualWidth > o0.X + bar.ActualWidth + 1 || b.Y + button.ActualHeight > o0.Y + bar.ActualHeight + 1)
+            failures.Add($"settings-button-fits {size}: Settings leaves the nav bar ({b.X:F0},{b.Y:F0},{button.ActualWidth:F0}x{button.ActualHeight:F0})");
+        foreach (var other in Descendants(bar).OfType<ButtonBase>().Where(Visible).Where(x => x != button && x.ActualWidth > 0 && x.ActualHeight > 0))
+        {
+            var o = other.TransformToVisual(page).TransformPoint(new(0, 0));
+            if (Math.Min(b.X + button.ActualWidth, o.X + other.ActualWidth) - Math.Max(b.X, o.X) > 1 &&
+                Math.Min(b.Y + button.ActualHeight, o.Y + other.ActualHeight) - Math.Max(b.Y, o.Y) > 1)
+                failures.Add($"settings-button-fits {size}: Settings overlaps '{Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(other)}' ({other.Content})");
+        }
+        if (scroller.ScrollableWidth > baseline + 1) failures.Add($"settings-button-fits {size}: nav scroll grew {baseline:F0} -> {scroller.ScrollableWidth:F0}");
+        if (Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(button) != "Settings") failures.Add($"settings-button-fits {size}: automation name is not 'Settings'");
+        // Probe numbers for the doc: label shown/hidden, button width, scroll with and without the button.
+        var numbers = $"label {((FrameworkElement)page.FindName("SettingsButtonLabel")).Visibility}, button {button.ActualWidth:F0}x{button.ActualHeight:F0} at x={b.X:F0}, tab scroll {baseline:F0} without / {scroller.ScrollableWidth:F0} with";
+        await ReviewImageWriter.SaveAsync(page, Path.Combine(directory, $"studio-settings-{width}x{height}.png"));
+        return numbers;
     }
 
     private static void CheckRailFits(FrameworkElement page, Controls.GraphicsRailControl rail, List<string> failures, string size)

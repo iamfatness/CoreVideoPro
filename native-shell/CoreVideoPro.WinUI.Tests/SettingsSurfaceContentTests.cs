@@ -41,6 +41,42 @@ public sealed class SettingsSurfaceContentTests
         Assert.DoesNotContain("SelectTabCommand.Execute(\"settings\")", code, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void TopBar_HasAlwaysVisibleSettingsButton()
+    {
+        var xaml = Read("Views", "StudioWorkspace.xaml");
+        foreach (var needle in new[]
+                 {
+                     "x:Name=\"SettingsButton\"", "AutomationProperties.Name=\"Settings\"",
+                     "ToolTipService.ToolTip=\"Settings (Ctrl+,)\"", "Command=\"{x:Bind ViewModel.OpenProductionSettingsCommand}\"",
+                     "x:Name=\"SettingsButtonLabel\"",
+                 })
+        {
+            Assert.Contains(needle, xaml, StringComparison.Ordinal);
+        }
+
+        var rightGroup = xaml.IndexOf("Grid.Column=\"2\" Orientation=\"Horizontal\"", StringComparison.Ordinal);
+        var button = xaml.IndexOf("x:Name=\"SettingsButton\"", StringComparison.Ordinal);
+        Assert.True(rightGroup >= 0 && button > rightGroup, "Settings must sit in the non-scrolling right-hand group, not the tab ScrollViewer");
+    }
+
+    [Fact]
+    public void SettingsShortcut_IsCtrlComma()
+    {
+        var code = Read("Views", "StudioWorkspace.SettingsButton.cs");
+        Assert.Contains("(VirtualKey)188", code, StringComparison.Ordinal);
+        Assert.Contains("VirtualKeyModifiers.Control", code, StringComparison.Ordinal);
+        Assert.Contains("\"Ctrl+,\"", code, StringComparison.Ordinal);
+        Assert.Contains("AttachSettingsShortcut();", Read("Views", "StudioWorkspace.xaml.cs"), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(1599, false)]
+    [InlineData(1600, true)]
+    [InlineData(1904, true)]
+    public void SettingsLabel_HidesBelowThreshold(double width, bool shown) =>
+        Assert.Equal(shown, Views.StudioWorkspace.ShowsSettingsLabel(width));
+
     private static string Read(string folder, string fileName)
     {
         for (var directory = new DirectoryInfo(AppContext.BaseDirectory); directory is not null; directory = directory.Parent)
