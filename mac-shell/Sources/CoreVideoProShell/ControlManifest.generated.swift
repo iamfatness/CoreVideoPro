@@ -638,6 +638,18 @@ enum ControlManifestGenerated {
             ]),
             availability: .blocked(workstream: "GFX", label: "Graphics engine")),
         ControlManifestEntry(
+            action: ControlAction(id: "ohg.gfx.question.in", title: "Show Q&A question", description: "Show the Q&A question row on Program. It never approves a question; an empty row is refused.", params: []),
+            availability: .blocked(workstream: "GFX", label: "Graphics engine")),
+        ControlManifestEntry(
+            action: ControlAction(id: "ohg.gfx.question.out", title: "Hide Q&A question", description: "Hide the Q&A question row.", params: []),
+            availability: .blocked(workstream: "GFX", label: "Graphics engine")),
+        ControlManifestEntry(
+            action: ControlAction(id: "ohg.gfx.headline.in", title: "Show headline", description: "Show the Headline row on Program.", params: []),
+            availability: .blocked(workstream: "GFX", label: "Graphics engine")),
+        ControlManifestEntry(
+            action: ControlAction(id: "ohg.gfx.headline.out", title: "Hide headline", description: "Hide the Headline row.", params: []),
+            availability: .blocked(workstream: "GFX", label: "Graphics engine")),
+        ControlManifestEntry(
             action: ControlAction(id: "audio.zoomMode.set", title: "Zoom audio mode", description: "Choose independently routed ISO stems or Zoom's combined fallback mix.", params: [
                 ControlParam(name: "mode", type: .string, required: true, description: "perGuestIso | programMix"),
             ]),

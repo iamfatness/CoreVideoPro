@@ -328,6 +328,11 @@ public static class ControlActionRegistry
             new("graphics.layout.cancel", "Cancel shot layout", "Cancel the shot layout that is cueing or preparing. Program is unchanged."),
             new("graphics.data.publish", "Publish graphics data", "Publish the row's staged local data revision to the graphics that bind it.",
                 new[] { new ControlParam("rowId", s, true) }),
+            // Q&A and Headline rows (#1424): the ids keep their old names for Companion buttons; the shell runs them on the playlist's feed rows.
+            new("ohg.gfx.question.in", "Show Q&A question", "Show the Q&A question row on Program. It never approves a question; an empty row is refused."),
+            new("ohg.gfx.question.out", "Hide Q&A question", "Hide the Q&A question row."),
+            new("ohg.gfx.headline.in", "Show headline", "Show the Headline row on Program."),
+            new("ohg.gfx.headline.out", "Hide headline", "Hide the Headline row."),
 
             // ---- Audio ------------------------------------------------------------------
             new("audio.zoomMode.set", "Zoom audio mode", "Choose independently routed ISO stems or Zoom's combined fallback mix.",

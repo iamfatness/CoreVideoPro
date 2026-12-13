@@ -88,6 +88,7 @@ public sealed class StudioControlSurface : IControlSurface, INativeSnapshotObser
         "graphics.layout.list", "graphics.layout.set", "graphics.layout.remove", "graphics.layout.cue", "graphics.layout.take",
         "graphics.row.toggle", "graphics.row.update", "graphics.show.next", "graphics.palette.updateOnAir", "graphics.layout.cancel", "graphics.data.publish",
         "graphics.tileNames.fixName", "graphics.tileNames.person.set",
+        "ohg.gfx.question.in", "ohg.gfx.question.out", "ohg.gfx.headline.in", "ohg.gfx.headline.out",
         "audio.zoomMode.set", "audio.monitor.set", "audio.monitor.volume", "audio.route.set", "audio.masterLimiter.set",
         "audio.mastering.set", "audio.mastering.target", "audio.vst.scan",
         "multiview.layout.set", "multiview.tileCount.set",
