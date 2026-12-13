@@ -12399,6 +12399,30 @@ TEST(MediaCoreCommand, SmartMoveWaitsForTiedGraphicsToLeaveBeforeMoving) {
   EXPECT_NEAR(300.0, summary->getNumber("clearMs"), 1.0) << summary->stringify();
 }
 
+// A long tick (a stall) that ends Clear carries its leftover frame time into
+// the move, as the gate watchdog already counts the whole tick (#1421).
+TEST(MediaCoreCommand, ALongTickAtTheEndOfClearCarriesIntoTheMoveAndTheWatchdogStaysQuiet) {
+  using Json = corevideo::rpc::Json;
+  SceneTieRig rig;
+  ASSERT_GT(smartMotionRow(rig, "t", {{"scope", "scene"}, {"sceneIds", Json::Array{"b"}}, {"followScene", true},
+      {"slot", "corner-tr"}}, 0, 300), 0.0);
+  for (int tick = 0; tick < 4; ++tick) rig.core->renderDisplayTick();
+  (void)rig.core->applyCommands(Json::Array{smartScene("load-scene-graph", "b", "bg-b"),
+                                            smartScene("set-preview-scene", "a", "bg-a")});
+  for (int tick = 0; tick < 4; ++tick) rig.core->renderDisplayTick();
+  // 300 ms of Clear, 300 ms move. The Take's own frame is tick 1 at 60 fps.
+  (void)rig.core->applyCommands(Json::Array{smartBegin("sm-stall"),
+      smartScene("load-scene-graph", "a", "bg-a"), smartScene("set-preview-scene", "b", "bg-b")});
+  for (int tick = 0; tick < 6; ++tick) rig.core->renderDisplayTick();  // 7 x 17 = 119 ms of Clear
+  ASSERT_EQ("clearing", smartPhase(*rig.core));
+  // The stall: the profile command's own 500 ms tick spends the 181 ms of Clear left and has 319 ms over.
+  (void)rig.core->applyCommands(Json::Array{SmartJson::Object{{"type", "set-output-profile"}, {"fps", 2.0}}});
+  EXPECT_EQ("moving", smartPhase(*rig.core));
+  rig.core->renderDisplayTick();
+  EXPECT_EQ("settled", smartPhase(*rig.core)) << "the leftover of the stall tick was dropped from the move";
+  EXPECT_TRUE(rig.core->smartMoveGateLinesForTest().empty()) << "the watchdog fired";
+}
+
 // Smart move to a look with a cold clip (spec 5.5): the cold-cut hold runs
 // first and unchanged (status warming, Program holds B exactly), then Clear
 // from the real cut, then the move. Nothing moves before the release tick.

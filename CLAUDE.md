@@ -140,7 +140,7 @@ per-config suffix: **Debug and Release write to the exact same path**,
 This cost a full false regression on 2026-09-12 — a drill reported `coreMutex`
 over-budget 1% -> 81% and was reported to the owner as a real regression caused
 by the branch. The tell was uniform inflation across trivial stages (emit 32x,
-plan 19x) and the binary SIZE: 8,322,560 bytes Debug vs 2,168,832 Release. With
+plan 19x) and the binary SIZE: 8,322,560 bytes Debug vs 2,168,832 Release (2026-09 figures; the Release core measured 4,993,024 bytes in 2026-12, `docs/qa/smart-move-ab-2026-12.md`). With
 `--config Release` every metric matched baseline and the drill passed. **Check
 the size, or `--config`, before believing any native perf number.** (Libraries
 DO get a per-config dir — `build-dev/Release/corevideo_native.lib` — so a

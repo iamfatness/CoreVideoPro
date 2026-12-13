@@ -215,7 +215,9 @@ The matching and composition are pure (`native/src/compositor/SmartMove.h`,
   the outgoing look exactly; see Clear below; snapshot `status` reads `warming` during
   the hold, `active` after), `moving` while active,
   `settled` after. The cold-cut hold runs first and is unchanged; `elapsedMs` starts at
-  0 on the first moving frame. The move's last frame is drawn AT `T` (`s(T) = 1`), and
+  0 on the first moving frame, plus the leftover of the tick that ended Clear when that tick was a stall over 100 ms (`step -
+  spent`; an ordinary frame's remainder is dropped, so the first moving frame is at 0; a stall tick longer than the Clear time left starts the move that far in; the
+  gate watchdog counts the whole tick). The move's last frame is drawn AT `T` (`s(T) = 1`), and
   Settle is the next tick, so the first settled frame repeats the last moving frame's
   geometry: nothing pops. Fade To Black stays appended after the transition.
 - **Match once per Take.** On the first moving frame the render tick (non-const,
@@ -244,7 +246,8 @@ The matching and composition are pure (`native/src/compositor/SmartMove.h`,
   cut took away, a PlayOutOthers layout's exits, a replaced occupant). While it counts
   down, Program draws the outgoing look exactly, and those exits play over it in the
   Global pass. `advanceTakeTransition` consumes Clear before `elapsedMs`. The time spent
-  is `smartMove.clearMs`. If the exits run past the cap, the move starts at 1200 ms anyway
+  is `smartMove.clearMs`. Clear waits for every graphic exiting on Program at the cut,
+  including an unrelated Hide still playing, capped at 1.2 s: accepted behaviour. If the exits run past the cap, the move starts at 1200 ms anyway
   and the core logs `[take-smart-move] clear cap 1200 ms op=<id> exitMs=N`.
 - **Entrance gate (graphics enter last).** `beginTakeTransition` calls
   `GraphicsInstances::holdEntrances()` for a Smart move with a running clock and
@@ -287,7 +290,7 @@ The matching and composition are pure (`native/src/compositor/SmartMove.h`,
   `outgoingWasHeld`, as a re-Take during a cold hold does; a new Smart move also keeps the
   old Take's `smartMoveFrom` (those are the boxes the hold or Clear is drawing). A Cut,
   Fade, Dip or Wipe re-Take starts from the current scene's (or held look's) own boxes as
-  before. Fade To Black stays appended after the transition and covers a move; the move
+  before; mid-move that means the settled boxes (a snap), accepted for now. Fade To Black stays appended after the transition and covers a move; the move
   completes under it.
 
 Tests: `TilesRenderPlan.SmartMove*`,

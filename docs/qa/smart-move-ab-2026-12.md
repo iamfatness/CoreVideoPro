@@ -34,7 +34,8 @@ corevideo-native corevideo-zoom-engine-fake`.
 
 The core is a Release build: it imports `VCRUNTIME140.dll` and no debug CRT
 (`VCRUNTIME140D` / `MSVCP140D`). The CLAUDE.md size figures (8.3 MB Debug, 2.2 MB
-Release) date from 2026-09 and no longer apply to today's core.
+Release) date from 2026-09 and no longer apply to today's core. The Debug exe size was
+not measured here.
 
 **Hardware.** Intel Core i7-14700K (20 cores, 28 threads), 31.7 GB RAM, NVIDIA GeForce
 RTX 4090 (driver 32.0.16.2147; desktop 2560x1440 at 170 Hz). Also attached: a Parsec
@@ -42,7 +43,9 @@ virtual display and two DisplayLink USB adapters. ASUS board, Windows 11 Home
 10.0.26300. The owner's desk was otherwise idle; other user processes were not
 controlled.
 
-**Evidence folder:** `D:\CoreVideo-QA\smart-move-20261213-0206\`
+**Evidence folder:** `D:\CoreVideo-QA\smart-move-20261213-0206\` (a local folder on this machine, not durable: it is not in the repo or any backup).
+
+**Sample size.** Each mode ran once (n=1) in each comparison below; run-to-run spread was not measured, so differences are single-run readings.
 
 ## 1. Recorded A/B (Panel ↔ Panel + question)
 
@@ -184,9 +187,12 @@ summaries (`<label>.summary.json`) are in the same folder.
 - Frame-stepped recording: in all four Smart move Takes, the tied question first
   draws on the frame after the last moving frame and is fully gone before the first
   moving frame back. With Fade it cross-fades with the scene, as before.
-- Render work: Smart move within 10 % of Fade at 1080p60 (mean −1.7 %, p95 −8.1 %).
+- Render work: Smart move within 10 % of Fade at 1080p60 (mean −1.7 %, p95 −8.1 %; one
+  run per mode, spread not measured).
 - Delivery at 1080p60 in the measured windows: 0 underruns, 0 output deadline
-  misses. Recordings have continuous 60 fps timestamps.
+  misses. The render worker's own `deadlineMisses` counter was not zero over the whole
+  processes (1 in the A/B, 6 in the Smart move perf run); all happened while scenes were
+  loading, before any Take or recording (see sections 1 and 2). Recordings have continuous 60 fps timestamps.
 
 **Unverified:**
 - **4K** (see section 2): the runs did not render at 4K, so there is no 4K evidence.
@@ -203,6 +209,10 @@ summaries (`<label>.summary.json`) are in the same folder.
   pack template and "Next" were not exercised.
 - **The real Zoom engine and a real meeting.** Only the fake engine was used. The real
   engine was not swapped or touched.
+- **ISO recordings, virtual camera and stream outputs.** Only the Program recording was
+  examined. Audio continuity across Takes was not measured.
+- **Per-frame re-match cost after a mid-move roster change.** Fake-engine roster churn
+  was off (`COREVIDEO_FAKE_NO_CHURN=1`).
 - **GPU time.** Render work above is render-thread CPU time. GPU execution and
   presentation were not measured, and the Studio monitor cells were not judged.
 - **Duration.** These are minutes-long bounded runs on one machine, not a soak. They

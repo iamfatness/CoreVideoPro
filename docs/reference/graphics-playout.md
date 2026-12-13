@@ -1331,8 +1331,8 @@ the shell only saves the tie and shows it.
     Program is already drawing that the Take shows again (a Shot Layout that lists the on-air logo, a rider cued from
     an on-air row): it is never held, stays drawn on every frame and does not re-enter. A manual Show during a move is
     never held either.
-  - Gate safety: a held entrance is never stranded. Settle, any Take that is not Smart move (it opens the gate at its
-    cut) or the core's watchdog (Clear cap + Take time + 250 ms, logged as a defect) starts it. Clear all clears held
+  - Gate safety: a held entrance is never stranded. Settle, any Take that is not Smart move (it opens the gate at
+    `begin-take-transition`, before the scene load) or the core's watchdog (Clear cap + Take time + 250 ms, logged as a defect) starts it. Clear all clears held
     rows, which never appear; the gate itself stays up until Settle. A later cut re-judges a held row: a row that stays
     remains held until the new Settle, and a row that exits, is hidden or is replaced leaves at once with no exit,
     because it was never seen. A respawned core starts with the gate down. Core API: `docs/reference/volt-native-instances.md`

@@ -4894,6 +4894,13 @@ void MediaCore::advanceTakeTransition(double frameIntervalMs) {
       const double spent = (std::min)(takeTransition_.clearRemainingMs, step);
       takeTransition_.clearRemainingMs -= spent;
       takeTransition_.smartMoveClearMs += spent;
+      // A long tick (a stall, over 100 ms) that ends Clear carries its leftover
+      // into the move, as the gate watchdog above counts the whole tick. An
+      // ordinary frame's remainder is dropped so the first moving frame is
+      // still drawn at elapsedMs 0.
+      const double leftover = step - spent;
+      if (takeTransition_.clearRemainingMs > 0.0 || step <= 100.0 || leftover <= 0.0) return;
+      takeTransition_.elapsedMs = (std::min)(takeTransition_.durationMs, leftover);
       return;
     }
     // The move's last frame is drawn AT T (s(T) = 1 exactly), and Settle is the
