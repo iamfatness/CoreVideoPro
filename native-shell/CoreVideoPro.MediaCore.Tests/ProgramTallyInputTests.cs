@@ -80,6 +80,25 @@ public sealed class ProgramTallyInputTests
     }
 
     [Fact]
+    public void ParsesTheCoreTimingStampsAndCarriesThemIntoLastChange()
+    {
+        // Fix round 2: the core's QPC stamps (stage time; Program delivery time when Program moved) reach the log line.
+        const string line = """{"type":"program-tally-fact","coreEpoch":"e1","stagedQpcMs":1234.5,"program":{"revision":5,"sceneId":"a","sources":["zoom:1"],"deliveredQpcMs":1220.25},"preview":{"revision":2,"sceneId":"b","sources":[]}}""";
+        var fact = CoreProtocolParser.TryParseProgramTallyFact(line)!;
+        Assert.Equal(1234.5, fact.CoreStagedQpcMs);
+        Assert.Equal(1220.25, fact.ProgramDeliveredQpcMs);
+        var input = new ProgramTallyInput();
+        input.OfferFact(fact);
+        Assert.Equal(1234.5, input.LastChange.CoreStagedQpcMs);
+        Assert.Equal(1220.25, input.LastChange.ProgramDeliveredQpcMs);
+
+        // An older core sends neither stamp.
+        var old = CoreProtocolParser.TryParseProgramTallyFact("""{"type":"program-tally-fact","coreEpoch":"e1","program":{"revision":6,"sceneId":"a","sources":[]},"preview":{"revision":3,"sceneId":"b","sources":[]}}""")!;
+        Assert.Null(old.CoreStagedQpcMs);
+        Assert.Null(old.ProgramDeliveredQpcMs);
+    }
+
+    [Fact]
     public void LastChangeSaysHowAndWhenTheListsLastChanged()
     {
         var input = new ProgramTallyInput();

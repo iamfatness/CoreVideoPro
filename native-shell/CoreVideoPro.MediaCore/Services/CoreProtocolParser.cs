@@ -50,7 +50,12 @@ public static class CoreProtocolParser
             if (string.IsNullOrWhiteSpace(epoch)) return null;
             var program = ReadTallyBus(root, "program");
             var preview = ReadTallyBus(root, "preview");
-            return program is null || preview is null ? null : new ProgramTallyFact(epoch, program, preview);
+            if (program is null || preview is null) return null;
+            static double? Stamp(JsonElement element, string name) =>
+                element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.Number && value.TryGetDouble(out var ms) && ms > 0
+                    ? ms : null;
+            var delivered = root.TryGetProperty("program", out var programNode) ? Stamp(programNode, "deliveredQpcMs") : null;
+            return new ProgramTallyFact(epoch, program, preview, Stamp(root, "stagedQpcMs"), delivered);
         }
         catch (Exception error) when (error is JsonException or InvalidOperationException)
         {

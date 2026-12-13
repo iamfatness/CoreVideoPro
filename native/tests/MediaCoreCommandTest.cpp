@@ -10608,6 +10608,8 @@ class Task1426LaggingCompositor final : public corevideo::modules::ICompositor {
       latest = queue.front();
       queue.erase(queue.begin());
       latest.deliverySequence = ++sequence;
+      latest.deliveredAt100ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+          std::chrono::steady_clock::now().time_since_epoch()).count() / 100;
       hasLatest = true;
     }
     return frame;
@@ -10688,6 +10690,31 @@ TEST(MediaCoreCommand, TallyIncomingStaysPreviewIntoATilesWall) {
     }
   }
   EXPECT_EQ(seen2, (std::vector<std::string>{"preview", "program"}));
+}
+
+TEST(MediaCoreCommand, TallyFactCarriesTheDeliveredCutAndStageTimesOnTheQpcClock) {
+  // Fix round 2: the latency span starts where Program actually shows the cut. The fact carries the delivered frame's
+  // time (program.deliveredQpcMs, only when Program moved) and its own staging time (stagedQpcMs), both on
+  // steady_clock in ms, which on Windows is QueryPerformanceCounter: the shell's `at=` and the probe's clock.
+  auto modules = corevideo::modules::createStubModules();
+  modules.compositor = std::make_unique<Task1426LaggingCompositor>();
+  corevideo::core::MediaCore core(std::move(modules));
+  const auto before = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
+  (void)core.applyCommands(task1426ProgramAndPreview());
+  for (int i = 0; i < 8; ++i) core.renderDisplayTick();
+  const auto after = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
+  bool sawDelivered = false;
+  for (const auto& fact : task1426TallyFacts(core)) {
+    const auto staged = fact.getNumber("stagedQpcMs", -1);
+    EXPECT_GE(staged, before);
+    EXPECT_LE(staged, after);
+    if (const auto* delivered = fact.get("program")->get("deliveredQpcMs")) {
+      sawDelivered = true;
+      EXPECT_GE(delivered->asNumber(), before);
+      EXPECT_LE(delivered->asNumber(), staged) << "delivery after the stage that reports it";
+    }
+  }
+  EXPECT_TRUE(sawDelivered) << "no fact named when Program delivered the cut";
 }
 
 TEST(MediaCoreCommand, TallyIncomingStaysPreviewOnACut) {

@@ -196,7 +196,8 @@ Caveat: fake participants populate the roster but only become live GPU tiles whe
 assigned to Show Inputs — so per-tile crash repros need that assignment.
 Join over the control API instead (no UI): launch with `COREVIDEO_ZOOM_ENGINE_PATH` = the fake exe AND
 `COREVIDEO_SYNTHETIC_ZOOM_JOIN=1`, then `zoom.join` skips the Zoom sign-in (`SyntheticZoomJoin`; without both, Join
-refuses with "Sign in with Zoom before joining a meeting.", which also blocks the UIA flow above). Fake names are fixed
+refuses with "Sign in with Zoom before joining a meeting.", which also blocks the UIA flow above; the core also requires the
+engine's `auth_ok` to say `"synthetic":true`, which only the fake engine sends). Fake names are fixed
 (mv1, mv2, Producer, ...): give them panelist PINs with links, see `docs/reference/panelist-tally.md` "Local end-to-end QA".
 
 ## Reference topics — read the one you need, not all of them

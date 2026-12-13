@@ -384,7 +384,7 @@ public static class ControlActionRegistry
                 new[] { new ControlParam("on", b, true) }),
 
             // ---- Panelist tally (#1426) -------------------------------------------------
-            new("tally.enabled.set", "Panelist tally page", "Turn the panelist tally page (tally.iamfatness.us) on or off. Uses the show name and tally key saved in Settings > Tally. Off sends one \"off\" so the page reads TALLY OFF. The state is in GET /state tally {enabled, status, sentStatus, viewers, lastSentAgeMs, program, preview, known}: status is the link, sentStatus the status last sent to the page.",
+            new("tally.enabled.set", "Panelist tally page", "Turn the panelist tally page (tally.iamfatness.us) on or off. Uses the show name and tally key saved in Settings > Tally. Off sends one \"off\" so the page reads TALLY OFF. The state is in GET /state tally {enabled, status, sentStatus, viewers, lastSentAgeMs, program, preview, known}: status is the link, sentStatus the last status handed to the publisher.",
                 new[] { new ControlParam("on", b, true) }),
 
             // ---- Operator UI ------------------------------------------------------------

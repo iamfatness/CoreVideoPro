@@ -308,6 +308,9 @@ rpc::Json ZoomEngineRuntime::join(const rpc::Json& payload, const std::function<
       // Async send (increment 3): the sender thread owns the pipe write. A send
       // failure is applied by the sender as an Error event with stage "init",
       // which the auth wait loop below observes (meetingState == "error").
+      // The in-app fake-engine probes and the QA control-API join send the synthetic JWT: only the synthetic
+      // engine may accept it (its auth_ok carries "synthetic":true; the real engine never does).
+      state_.requireSyntheticEngine(config_.sdkJwt == "synthetic");
       enqueueEngineSendLocked("init", buildZoomEngineInitCommand(initCommand));
       initialized_ = true;
       waitForAuth = true;

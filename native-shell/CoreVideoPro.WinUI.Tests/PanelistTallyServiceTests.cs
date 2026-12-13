@@ -107,7 +107,7 @@ public sealed class PanelistTallyServiceTests
         lock (lines) lines.Clear();
 
         var before = System.Diagnostics.Stopwatch.GetTimestamp();
-        input.OfferFact(Fact(7, ["zoom:16778240"], ["zoom:16779264"]));
+        input.OfferFact(Fact(7, ["zoom:16778240"], ["zoom:16779264"]) with { CoreStagedQpcMs = 1.5, ProgramDeliveredQpcMs = 1.25 });
         var after = System.Diagnostics.Stopwatch.GetTimestamp();
 
         var line = Assert.Single(lines, l => l.StartsWith("tally: fact received ", StringComparison.Ordinal));
@@ -127,8 +127,41 @@ public sealed class PanelistTallyServiceTests
         s.SetCoreRunning(false);
         var status = Assert.Single(lines, l => l.StartsWith("tally: fact received ", StringComparison.Ordinal));
         Assert.Contains(" via=none status=no-core ", status);
+        Assert.Contains(" coreStagedAt=- programDeliveredAt=-", status); // never the old fact's core stamps
         var m = System.Text.RegularExpressions.Regex.Match(status, @" at=([0-9.]+) .* publishAt=([0-9.]+)$");
         Assert.Equal(m.Groups[2].Value, m.Groups[1].Value);
+    }
+
+    [Fact]
+    public void PublishLogLineCarriesTheCoreStampsOrDashes()
+    {
+        var lists = new TallyLists([1685], [2201], [1685, 2201]);
+        var withStamps = PanelistTallyService.PublishLogLine(new TallyInputChange("fact", 5, 2, 10_000_000, 1234.5, 1220.25), "live", lists, 10_000_000);
+        Assert.Contains(" coreStagedAt=1234.500 programDeliveredAt=1220.250", withStamps);
+        var without = PanelistTallyService.PublishLogLine(new TallyInputChange("snapshot", 5, 2, 10_000_000), "live", lists, 10_000_000);
+        Assert.Contains(" coreStagedAt=- programDeliveredAt=-", without);
+    }
+
+    [Fact]
+    public async Task ConcurrentPublishesNeverLoseALogLine()
+    {
+        // Fix round 2: the pending log line was one slot; two recomputes before a flush lost one. Every publish logs.
+        var input = new ProgramTallyInput();
+        var publisher = new FakePublisher();
+        var lines = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        var s = new PanelistTallyService(input, publisher, new ManualClock(), log: lines.Enqueue, baseUri: new Uri("https://tally.iamfatness.us/"));
+        s.SetDirectory(Directory(), NoPins);
+        s.SetCoreRunning(true);
+        s.SetInMeeting(true);
+        await s.ApplySettingsAsync(true, "officehours", "secret-key");
+        var before = publisher.Published.Count;
+        lines.Clear(); // the enable publish is before the count
+        var tasks = Enumerable.Range(1, 200).Select(i => Task.Run(() =>
+            input.OfferFact(Fact(i, i % 2 == 0 ? ["zoom:16778240"] : ["zoom:16779264"], [])))).ToArray();
+        await Task.WhenAll(tasks);
+        var published = publisher.Published.Count - before;
+        Assert.True(published > 0);
+        Assert.Equal(published, lines.Count(l => l.StartsWith("tally: fact received ", StringComparison.Ordinal)));
     }
 
     [Fact]

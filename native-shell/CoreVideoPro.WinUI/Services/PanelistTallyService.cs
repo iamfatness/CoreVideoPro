@@ -106,7 +106,9 @@ public sealed class PanelistTallyService : IDisposable
     private string _loggedStatus = "";
     private Task _configChain = Task.CompletedTask;
     private bool _disposed;
-    private string? _publishLog; // the one line for the last publish, written after the gate is released
+    // One line per publish, queued under _gate and written after it is released (never one slot: two recomputes before a
+    // flush would lose a line).
+    private readonly Queue<string> _publishLogs = new();
 
     public PanelistTallyService(ProgramTallyInput input, ITallyPublisher publisher, TimeProvider? time = null, Action<string>? log = null,
         Uri? baseUri = null)
@@ -355,8 +357,8 @@ public sealed class PanelistTallyService : IDisposable
         _sentSignature = signature;
         _publisher.Publish(status, lists.Program, lists.Preview, lists.Known); // non-blocking: latest wins inside the publisher
         var change = _input.LastChange;
-        if (!fromInput) change = change with { Via = "none", ReceivedTimestamp = 0 };
-        _publishLog = PublishLogLine(change, status, lists, System.Diagnostics.Stopwatch.GetTimestamp());
+        if (!fromInput) change = change with { Via = "none", ReceivedTimestamp = 0, CoreStagedQpcMs = null, ProgramDeliveredQpcMs = null };
+        _publishLogs.Enqueue(PublishLogLine(change, status, lists, System.Diagnostics.Stopwatch.GetTimestamp()));
         return true;
     }
 
@@ -368,20 +370,23 @@ public sealed class PanelistTallyService : IDisposable
     {
         static string Ms(long t) => TallyInputChange.ToQpcMs(t).ToString("0.000", CultureInfo.InvariantCulture);
         static string Pins(IReadOnlyList<int> pins) => pins.Count == 0 ? "-" : string.Join(',', pins);
+        static string Stamp(double? ms) => ms is { } v ? v.ToString("0.000", CultureInfo.InvariantCulture) : "-";
         return $"tally: fact received rev={change.ProgramRevision} at={(change.ReceivedTimestamp == 0 ? Ms(publishedTimestamp) : Ms(change.ReceivedTimestamp))} " +
             $"previewRev={change.PreviewRevision} via={change.Via} status={status} program={Pins(lists.Program)} preview={Pins(lists.Preview)} " +
-            $"known={Pins(lists.Known)} publishAt={Ms(publishedTimestamp)}";
+            $"known={Pins(lists.Known)} publishAt={Ms(publishedTimestamp)} coreStagedAt={Stamp(change.CoreStagedQpcMs)} " +
+            $"programDeliveredAt={Stamp(change.ProgramDeliveredQpcMs)}";
     }
 
     private void FlushPublishLog()
     {
-        string? line;
+        string[] lines;
         lock (_gate)
         {
-            line = _publishLog;
-            _publishLog = null;
+            if (_publishLogs.Count == 0) return;
+            lines = _publishLogs.ToArray();
+            _publishLogs.Clear();
         }
-        if (line is not null) LogStatusLocked(line);
+        foreach (var line in lines) LogStatusLocked(line);
     }
 
     private static bool Same(TallyLists a, TallyLists b) =>

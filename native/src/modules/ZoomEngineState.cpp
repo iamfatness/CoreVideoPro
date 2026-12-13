@@ -35,6 +35,12 @@ void ZoomEngineRuntimeState::apply(const ZoomEngineEvent& event, std::uint64_t n
       events_.emplace_back("Zoom engine ready.");
       break;
     case ZoomEngineEventKind::AuthOk:
+      if (requireSyntheticEngine_ && !event.syntheticEngine) {
+        sdkAuthenticated_ = false;
+        meetingState_ = "error";
+        addWarning("Synthetic join refused: the Zoom engine did not identify as the synthetic engine.");
+        break;
+      }
       sdkAuthenticated_ = true;
       events_.emplace_back("Zoom SDK authenticated.");
       if (meetingState_ == "idle") {

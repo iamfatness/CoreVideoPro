@@ -5,13 +5,17 @@ namespace CoreVideoPro.MediaCore.Services;
 /// <summary>One bus of the core's program-tally-fact (#1426).</summary>
 public sealed record TallyBus(long Revision, string? SceneId, IReadOnlyList<string> Sources);
 
-/// <summary>The core's program-tally-fact: which sources each bus rendered, per core epoch.</summary>
-public sealed record ProgramTallyFact(string CoreEpoch, TallyBus Program, TallyBus Preview);
+/// <summary>The core's program-tally-fact: which sources each bus rendered, per core epoch. <see cref="CoreStagedQpcMs"/> is when
+/// the core staged the fact and <see cref="ProgramDeliveredQpcMs"/> (only when Program moved) when the Program buffer delivered the
+/// frame that shows it, both on the QPC clock in ms; null from an older core.</summary>
+public sealed record ProgramTallyFact(string CoreEpoch, TallyBus Program, TallyBus Preview, double? CoreStagedQpcMs = null,
+    double? ProgramDeliveredQpcMs = null);
 
 /// <summary>How the last accepted change arrived: <c>fact</c>, <c>snapshot</c> (the backstop) or <c>hold</c> (an empty-list hold ran
 /// out), both buses' revisions, and <see cref="ReceivedTimestamp"/>, the <see cref="System.Diagnostics.Stopwatch"/> (QPC) timestamp taken
 /// when the offer arrived. Used for the one-line-per-change latency log (#1426 Task 8).</summary>
-public sealed record TallyInputChange(string Via, long ProgramRevision, long PreviewRevision, long ReceivedTimestamp)
+public sealed record TallyInputChange(string Via, long ProgramRevision, long PreviewRevision, long ReceivedTimestamp,
+    double? CoreStagedQpcMs = null, double? ProgramDeliveredQpcMs = null)
 {
     public static TallyInputChange None { get; } = new("none", 0, 0, 0);
 
@@ -73,7 +77,7 @@ public sealed class ProgramTallyInput : IDisposable
     public bool OfferFact(ProgramTallyFact f)
     {
         ArgumentNullException.ThrowIfNull(f);
-        return Offer(f.CoreEpoch, f.Program, f.Preview, "fact");
+        return Offer(f.CoreEpoch, f.Program, f.Preview, "fact", f.CoreStagedQpcMs, f.ProgramDeliveredQpcMs);
     }
 
     public bool OfferSnapshot(string coreEpoch, NativeMediaCoreStateSnapshot s)
@@ -111,7 +115,8 @@ public sealed class ProgramTallyInput : IDisposable
         }
     }
 
-    private bool Offer(string coreEpoch, TallyBus? program, TallyBus? preview, string via)
+    private bool Offer(string coreEpoch, TallyBus? program, TallyBus? preview, string via, double? coreStagedQpcMs = null,
+        double? programDeliveredQpcMs = null)
     {
         var received = System.Diagnostics.Stopwatch.GetTimestamp();
         bool accepted, changed;
@@ -130,7 +135,7 @@ public sealed class ProgramTallyInput : IDisposable
             var b = preview is not null && Apply(_preview, preview);
             accepted = a || b;
             changed = !beforeProgram.SetEquals(_program.Sources) || !beforePreview.SetEquals(_preview.Sources);
-            if (changed) _lastChange = new TallyInputChange(via, _program.Revision, _preview.Revision, received);
+            if (changed) _lastChange = new TallyInputChange(via, _program.Revision, _preview.Revision, received, coreStagedQpcMs, programDeliveredQpcMs);
         }
         if (changed) RaiseChanged();
         return accepted;

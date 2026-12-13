@@ -47,8 +47,8 @@ public sealed record ControlGraphicsPlaylistRow(string Id, string Kind, string N
 public sealed record ControlGraphicsLayout(string Id, string Name, string SceneId, string Hotkey);
 
 /// <summary>The <c>tally</c> node of control state (#1426, spec 5.2). <see cref="Status"/> is the publisher's link status
-/// (off | connecting | sending | unreachable | key-rejected | taken-over | misconfigured); <see cref="SentStatus"/> is the wire
-/// status last handed to the page (live | no-core | no-meeting | off).</summary>
+/// (off | connecting | sending | unreachable | key-rejected | taken-over | misconfigured); <see cref="SentStatus"/> is the
+/// last status handed to the publisher (live | no-core | no-meeting | off).</summary>
 public sealed record ControlTallyState(
     bool Enabled,
     string Status,

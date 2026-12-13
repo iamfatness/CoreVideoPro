@@ -38,7 +38,8 @@ turn as the Mukana names resolve, so roster, Mukana and panelist-link changes al
 What counts as "in the picture" is the core's `RenderedProgramSources::isVideo` rule: participant video, screen share and
 media video with non-zero opacity. Fade to black keeps red.
 
-**On air only when Program shows it (fix round 1, spec ruling 2026-12-13).** From the Take press until the delivered
+**On air only when Program shows it (spec §9, controller ruling 2026-12-13: pending Program Take sources report preview
+until Program renders them; no timer).** From the Take press until the delivered
 Program frame shows the incoming scene, the incoming scene's sources are on the preview list, so the incoming people stay
 yellow and go straight to red; that covers cuts, fades, Tiles walls, the Program buffer's 2-3 frame delivery delay and a
 whole cold-media hold. `PendingTakeTally` (`native/src/core/PendingTakeTally.h`) is armed at the Take's scene load (the
@@ -81,10 +82,12 @@ Settings > **Tally** (`ProductionSettingsSections` key `tally`):
 **Studio warning.** While the toggle is on and the publisher is not Sending (Off, no reply yet, counts as not sending)
 for 10 s, a Warning InfoBar ("Panelist tally") opens in the Studio footer row and closes itself when sending resumes or
 tally is turned off. `launch.log` gets one `tally: status <key>` line per status change, and one
-`tally: fact received rev=N at=<QPC ms> previewRev=M via=<fact|snapshot|hold|none> status=… program=… preview=… known=… publishAt=<QPC ms>`
+`tally: fact received rev=N at=<QPC ms> previewRev=M via=<fact|snapshot|hold|none> status=… program=… preview=… known=… publishAt=<QPC ms> coreStagedAt=<QPC ms|-> programDeliveredAt=<QPC ms|->`
 line per published change (never per 2 s heartbeat; PINs only, never names). `at` is when the input change that caused the
-publish reached `ProgramTallyInput` (`TallyInputChange`, Stopwatch = QueryPerformanceCounter); a publish the input did not cause
-(core, meeting, directory or settings change) reads `via=none` with `at` = `publishAt`. The line is written after the service
+publish reached `ProgramTallyInput` (`TallyInputChange`, Stopwatch = QueryPerformanceCounter); `coreStagedAt` and
+`programDeliveredAt` are the core's own stamps from the fact (below), `-` from the snapshot backstop or an older core. A
+publish the input did not cause (core, meeting, directory or settings change) reads `via=none` with `at` = `publishAt`
+and no core stamps. Lines are queued under the service's lock and written after it, so none is lost. The line is written after the service
 releases its lock, after `Publish` was called.
 
 **Threading rules.** `TallyPublisher.StatusChanged` is raised while the publisher holds its configuration gate, so the
@@ -99,7 +102,7 @@ signature-gated (0xc000027b rules).
   workstream TLY.
 - `GET /state` carries `tally: {enabled, status, sentStatus, viewers, lastSentAgeMs, program, preview, known}`. `status`
   is the link: `off | connecting | sending | unreachable | key-rejected | taken-over | misconfigured`. `sentStatus` is the
-  wire status last handed to the page: `live | no-core | no-meeting | off`. The lists are the PINs last handed to the
+  last status handed to the publisher: `live | no-core | no-meeting | off`. The lists are the PINs last handed to the
   publisher. The control API is loopback only, so PINs there are fine; names are never in it.
 
 `COREVIDEO_TALLY_BASE_URL` overrides the base address for local `wrangler dev` QA only (https, or http to localhost).
@@ -107,24 +110,53 @@ It is not shown in the UI.
 
 ## Latency measurement
 
-The target is 250 ms p95 from the shell receiving the core's change to the page socket receiving the new state.
-`scripts/probe-tally.mjs` measures it on one PC: it runs the Worker under `npx wrangler@4.172.1 dev --local` (never login,
-deploy or secret put), opens one `/api/watch` socket per PIN, stamps every message with `process.hrtime` (QPC on Windows, the
-same clock as the `at=` in `launch.log`; checked: a Node reading falls between two .NET Stopwatch readings), and pairs each
-socket colour change with the publish line that caused it. It prints p50 / p95 / max. Not timed here: the core's render tick
-to its stdout write, and the network to a real phone (the Worker ran on the same PC).
+**Target (spec):** 250 ms p95 from the real Program cut reaching the delivered Program frame to the page socket receiving
+the new state.
+
+The core stamps every `program-tally-fact` on `steady_clock` in ms, which on Windows is QueryPerformanceCounter, the same
+clock as the shell's Stopwatch (`at=`) and Node's `process.hrtime`: `stagedQpcMs` when the render tick stages the fact, and,
+when Program moved, `program.deliveredQpcMs`, when the Program buffer delivered the frame that shows the cut
+(`deliveredAt100ns`; absent without the buffer). The shell copies them into the log line. So the probe measures:
+
+| Span | From | To | What it covers |
+|---|---|---|---|
+| core-to-push (the spec span) | `programDeliveredAt` for a change to red, else `coreStagedAt` | socket arrival | delivered frame (or stage) -> render-tick pickup -> stdout -> shell -> publish -> Worker -> socket |
+| fact-to-push (partial) | `at` (shell received) | socket arrival | shell -> publish -> Worker -> socket only |
+
+Not timed: the press-to-delivered part (the 2-3 frame Program buffer and any cold hold are by design, not latency; the
+incoming person is yellow then), and the network to a real phone (the Worker ran on the same PC).
+
+`scripts/probe-tally.mjs` runs the Worker under `npx wrangler@4.172.1 dev --local` (never login, deploy or secret put),
+opens one `/api/watch` socket per PIN, and with `--drive` drives the app over the control API (synthetic join, inputs,
+tally on, 40 Takes; `--kills` adds the core and app kills). It pairs each socket colour change with the publish line that
+caused it and judges the run, **exiting 1 on any failure**: launch log missing or without publish lines; no pairs;
+unmatched socket transitions after this run's first publish line above `--max-unmatched` (default 0; earlier ones are the
+Worker's state from a previous run, and `stale` / `offline` are the Worker's own timing); core-to-push or fact-to-push p95
+above 250 ms; core-to-push unverified (no core stamps) unless `--allow-unverified`; a Take whose colours never settled;
+any PIN whose colours between one Take press and the next are not exactly `[]` or `[new colour]` (so preview -> clear ->
+program fails); and with `--kills`, a first publish after the core kill that is not `no-core`, a page that does not show
+`no-core`, or `stale` later than 5 s after the app kill. It writes `ws.ndjson`, `drive.ndjson` and `verdict.json`.
+Unit tests: `scripts/tests/probe-tally.test.mjs`.
 
 ### Local end-to-end QA
 
 Launch the app on a fresh profile (`COREVIDEO_APP_DATA_DIR` and the other isolation overrides, see the outputs drill) with
 `COREVIDEO_ZOOM_ENGINE_PATH` = `corevideo-zoom-engine-fake.exe`, `COREVIDEO_SYNTHETIC_ZOOM_JOIN=1` and
 `COREVIDEO_TALLY_BASE_URL=http://127.0.0.1:8787/`. Then `zoom.join` through the control API joins the synthetic meeting
-without a Zoom sign-in (`SyntheticZoomJoin`: both variables are required; the real engine always needs sign-in; the
-`launch.log` says `zoom-join: SYNTHETIC join`). The fake engine cannot rename people, so PINs come from panelist links:
+without a Zoom sign-in. Three gates must all hold: the shell's `SyntheticZoomJoin` (both variables), and in the core the
+engine's `auth_ok` must carry `"synthetic":true`, which only the fake engine sends (`ZoomEngineRuntimeState::
+requireSyntheticEngine`, armed whenever the init carries the synthetic JWT). A real engine renamed to the fake's file name
+is refused ("Synthetic join refused: the Zoom engine did not identify as the synthetic engine."). The `launch.log` says
+`zoom-join: SYNTHETIC join`. The fake engine cannot rename people, so PINs come from panelist links:
 `mukana-panelist-links.json` in the profile, `{"MeetingId":"<meeting number>","Links":{"1685":"zoom-name:mv1","2201":"zoom-name:mv2"}}`,
 the same file the hands panel's Link writes. Run the shell from the publish folder with the core staged beside it
 (`scripts/launch-native.ps1` does this): from `bin/x64/Release/…` the shell does not find `native/build-dev` and reports
-"No native media core binary found".
+"No native media core binary found" (BACKLOG follow-up). Then, with the app's PID:
+
+```
+node scripts/probe-tally.mjs --show e2e --pins 1685,2201 --out <folder> --launch-log <profile>\launch.log \
+     --drive --kills --app-pid <pid> --media media:<clip id> --clips media:<id1>,...,media:<id5>
+```
 
 ### Measured 2026-12-13 (local only, no deploy)
 
@@ -134,16 +166,22 @@ default Take transition (fade, 300 ms). Each run is 40 Takes through the control
 `interview` = a fresh copy of the synthetic clip + mv2, and Take at once), a plain Take back, a Tiles Take (`five-up`
 wall, routed), a Take back, and four plain Takes alternating mv1 (1685) and mv2 (2201); then a core kill and an app kill.
 
-**With the fix (run C, 13:59:53-14:01:38 UTC, core and shell with `PendingTakeTally`):**
+**With the fix, judged by the committed probe (run D, 14:44:56-14:46:36 UTC, fix round 2 build):**
+`node scripts/probe-tally.mjs ... --drive --kills` printed `RESULT: PASS` and exited 0.
 
 | Check | Result |
 |---|---|
-| Fact-to-push p95 at most 250 ms | **Pass.** n=70 colour changes, p50 9.6 ms, p95 11.4 ms, max 11.8 ms, all via the fact. The shell hop (fact received to `Publish` called) p95 0.07 ms |
-| Right colour sequence for both PINs on every Take | **Pass, 40 of 40.** No clear (green) state between Take press and cut on any Take |
-| Incoming PIN stays yellow during a cold hold | **Pass.** 2 real holds (Takes 1 and 9: `takeTransition.status = warming`, the clip in `coldSourceIds`), released 194 and 134 ms after the press; 2201 stayed yellow until the cut, then red. The other 3 clip Takes armed no hold (the clip was ready at the press) and also went straight yellow to red |
-| Tiles Takes | **Pass, 5 of 5.** 2201 yellow to red with nothing between; 1685 stayed red |
-| Killing the core gives `no-core` within one publish | **Pass.** The first publish after the kill was `no-core` (266 ms after `taskkill`), no `live` publish in between; both sockets showed `no-core` at 275 ms. Back to `live` 1.33 s after the kill |
-| Killing the app gives `stale` within 5 s | **Pass.** Both sockets showed `stale` 4.96 s after `taskkill /F` of the shell |
+| Spec span: delivered cut (or core stage) to push, p95 at most 250 ms | **Pass.** core-to-push n=70, p50 19.6 ms, p95 35.3 ms, max 38.1 ms; of which delivered cut -> red n=35, p50 29.5 ms, p95 37.1 ms, max 38.1 ms. Core stage to shell receipt: 0.13-12.6 ms (p50 5.0 ms); delivered frame to core stage 8.5-17.4 ms (p50 16.9 ms, within one 60 Hz tick) |
+| Partial span: fact-to-push (shell received -> page) | n=70, p50 9.7 ms, p95 11.7 ms, max 15.6 ms |
+| Right colour sequence for both PINs on every Take | **Pass, 40 of 40**, no clear state between press and cut; 0 unmatched socket transitions |
+| Incoming PIN stays yellow during a cold hold | **Pass** for the 1 real hold in this run (Take 1, `warming`); the other 4 clip Takes found the clip ready and armed no hold (they also went straight yellow to red). Run C had 2 real holds, both yellow throughout |
+| Tiles Takes | **Pass, 5 of 5** |
+| Core kill gives `no-core` within one publish | **Pass.** First publish after the kill `no-core` at 272 ms; both pages `no-core` at 282 ms |
+| App kill gives `stale` within 5 s | **Pass.** Both pages `stale` 4.13 s after `taskkill /F` |
+
+**Run C (13:59:53-14:01:38 UTC, fix round 1 build, judged by a scratch script before the probe judged runs):** colour
+sequence 40 of 40; 2 real cold holds yellow throughout; Tiles 5 of 5; fact-to-push n=70, p50 9.6 / p95 11.4 / max 11.8 ms
+(the spec span was not measured then); core kill `no-core` at 275 ms; app kill `stale` at 4.96 s.
 
 **Before the fix (runs A 13:22:45-13:24:32 and B 13:29:24-13:30:52 UTC, same PC and plan):** fact-to-push p50 9.5 / 9.9
 ms, p95 11.8 / 12.9 ms, max 13.1 / 25.1 ms (n=105 each); colour sequence **failed** on 35 of 40 Takes in each run (the PIN
@@ -166,4 +204,8 @@ Native (`corevideo-native-tests`, `MediaCoreCommand.Tally*`): `TallyIncomingStay
 `TallyColdHoldKeepsTheIncomingSourceOnPreviewUntilTheCut`, `TallyCutAwayIsNeverHiddenByAPendingTake`,
 `TallyPreviewRevisionOnlyMovesForwardAndTheSnapshotCarriesTheSameBus`; shell:
 `ProgramTallyInputTests.SnapshotBackstopUsesTheTallyPreviewBusWhenTheCoreSendsIt`,
-`NativeMediaCoreStateMapperTests.MapperFillsTheTallyPreviewBus`.
+`NativeMediaCoreStateMapperTests.MapperFillsTheTallyPreviewBus`. Fix round 2: `MediaCoreCommand.TallyFactCarriesTheDeliveredCutAndStageTimesOnTheQpcClock`,
+`ZoomEngineRuntimeState.SyntheticJoin*` / `AnOrdinaryJoinIgnoresTheSyntheticField` (the handshake gate),
+`ProgramTallyInputTests.ParsesTheCoreTimingStampsAndCarriesThemIntoLastChange`,
+`PanelistTallyServiceTests.ConcurrentPublishesNeverLoseALogLine` / `PublishLogLineCarriesTheCoreStampsOrDashes`, and the
+probe's judge in `scripts/tests/probe-tally.test.mjs`.

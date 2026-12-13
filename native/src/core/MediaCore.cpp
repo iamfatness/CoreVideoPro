@@ -1067,6 +1067,7 @@ void MediaCore::stageProgramTallyFactIfMoved() {
   if (programRevision == tallyStagedProgramRevision_ && previewRevision == tallyStagedPreviewRevision_ &&
       !pendingMoved)
     return;
+  const bool programMoved = programRevision != tallyStagedProgramRevision_;
   tallyStagedProgramRevision_ = programRevision;
   auto previewIds = renderedPreviewSources_.distinctSourceIds();
   if (previewRevision != tallyStagedPreviewRevision_) {
@@ -1083,12 +1084,21 @@ void MediaCore::stageProgramTallyFactIfMoved() {
   for (auto& id : renderedProgramSources_.distinctSourceIds()) programIds.emplace_back(std::move(id));
   rpc::Json::Array tallyPreviewIds;
   for (const auto& id : tallyPreview_.sources()) tallyPreviewIds.emplace_back(id);
+  // Latency span (fix round 2): steady_clock is QueryPerformanceCounter on Windows, the shell's and the probe's
+  // clock. deliveredQpcMs is when the Program buffer delivered the frame this attribution follows (only when
+  // Program moved and the buffer stamped it); stagedQpcMs is now, the end of the tick that noticed it.
+  rpc::Json::Object programBus{{"revision", static_cast<double>(programRevision)},
+                               {"sceneId", renderedProgramSources_.sceneId()},
+                               {"sources", std::move(programIds)}};
+  if (programMoved && lastProgramFrame_.deliveredAt100ns > 0)
+    programBus.emplace("deliveredQpcMs", static_cast<double>(lastProgramFrame_.deliveredAt100ns) / 10'000.0);
+  const double stagedQpcMs =
+      std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
   rpc::Json fact = rpc::Json::Object{
       {"type", "program-tally-fact"},
       {"coreEpoch", graphicsInstances_.epoch()},
-      {"program", rpc::Json::Object{{"revision", static_cast<double>(programRevision)},
-                                    {"sceneId", renderedProgramSources_.sceneId()},
-                                    {"sources", std::move(programIds)}}},
+      {"stagedQpcMs", stagedQpcMs},
+      {"program", std::move(programBus)},
       // Rendered Preview plus the pending Take's incoming sources, on its own revision.
       {"preview", rpc::Json::Object{{"revision", static_cast<double>(tallyPreview_.revision())},
                                     {"sceneId", tallyPreview_.sceneId()},

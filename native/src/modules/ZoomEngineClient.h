@@ -112,6 +112,9 @@ struct ZoomEngineEvent {
   // subscriptions re-arm; false after stop_raw_media (StopRawRecording +
   // unsubscribe_all) completes on the engine's command loop.
   bool rawMediaActive = false;
+  // AuthOk only: the engine says it is the SYNTHETIC engine (corevideo-zoom-engine-fake, wire "synthetic":true).
+  // The real engine never sends it; a synthetic join requires it (#1426 Task 8, ZoomEngineRuntimeState).
+  bool syntheticEngine = false;
   std::vector<ZoomEngineParticipant> participants;
   // CommsState only: the parsed engine line.
   std::shared_ptr<const rpc::Json> commsState;
