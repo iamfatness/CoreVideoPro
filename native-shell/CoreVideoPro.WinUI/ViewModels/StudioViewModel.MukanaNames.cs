@@ -12,7 +12,7 @@ namespace CoreVideoPro.WinUI.ViewModels;
 /// Recomputed on the UI thread, signature-gated, on a roster change, a Mukana change, a PIN link change and a switch change.
 /// A drawn graphic picks the new text up only through the existing Update path (Guest rows and Tile names plates go amber).
 /// </summary>
-public sealed partial class StudioViewModel
+public sealed partial class StudioViewModel : IMukanaNamesControlHost
 {
     private OnAirNameBook _nameBook = OnAirNameBook.Empty;
     private bool _mukanaNamesEnabled = true;
@@ -191,4 +191,41 @@ public sealed partial class StudioViewModel
         RefreshTileNames(_graphicsPlayout);
         OnPropertyChanged(nameof(NameBook));
     }
+    // ---- mukana.names.* control host ------------------------------------------------------------------------------
+    bool IMukanaNamesControlHost.Enabled => _mukanaNamesEnabled;
+
+    /// <summary>The switch from a control caller: persists at once, and the book recompute follows on the usual deferred turn.
+    /// <see cref="IMukanaNamesControlHost.State"/> never reads the book, so a set then a state sees the new answer.</summary>
+    void IMukanaNamesControlHost.SetEnabled(bool on) => SetMukanaNamesEnabled(on);
+
+    /// <summary>Computed fresh from the live inputs, links and registry with the current switch (the same resolve the book
+    /// uses), so it never lags the deferred recompute. Read-only: the book and the operator maps are not touched.</summary>
+    MukanaNamesStateView IMukanaNamesControlHost.State()
+    {
+        var candidates = MukanaNameCandidatesNow();
+        var source = _mukanaQuestions;
+        var links = PanelistLinks.Resolve(TilesIdentityRoster(), CurrentTilesMeetingId());
+        var result = _mukanaNamesEnabled
+            ? MukanaNames.Resolve(candidates, links, pin => source is not null && source.TryRegistration(pin, out var row) ? row : null)
+            : new MukanaNameResult(new Dictionary<string, MukanaNameMatch>(), new Dictionary<string, IReadOnlyList<int>>());
+        var book = OnAirNames.Build(candidates, result, _mukanaNamesEnabled);
+        var slots = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (var slot in ShowInputs)
+            if (ShowInputRosterService.SlotSourceId(slot) is { } id) slots.TryAdd(id, slot.SlotNumber);
+        var inputs = candidates.Select(c =>
+        {
+            var name = _sourceDisplayNames.TryGetValue(c.SourceId, out var typed) && !string.IsNullOrWhiteSpace(typed)
+                ? typed : OnAirNames.DefaultNameOrCleaned(book, c.SourceId, c.RawName);
+            var title = _sourceSecondaryLines.TryGetValue(c.SourceId, out var line) ? line : book.DefaultLine(c.SourceId, "");
+            book.Matches.TryGetValue(c.SourceId, out var match);
+            return new MukanaNamesInputView(c.SourceId, slots.TryGetValue(c.SourceId, out var n) ? n : null, c.RawName, name, title,
+                book.Origin(c.SourceId, _sourceDisplayNames) switch { NameOrigin.Typed => "typed", NameOrigin.Mukana => "mukana", _ => "zoom" },
+                match?.Pin, match is null ? null : match.How == MukanaNameHow.Linked ? "linked" : "pin-in-name");
+        }).ToList();
+        return new MukanaNamesStateView(_mukanaNamesEnabled, source?.Endpoint is not null, source?.Registry.Count ?? 0, inputs);
+    }
+
+    /// <summary>How many inputs have a Mukana registered name right now, for the connection status suffix.</summary>
+    internal int MukanaNamedInputCount =>
+        _nameBook.Matches.Values.Count(m => !string.IsNullOrWhiteSpace(m.Name));
 }
