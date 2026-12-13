@@ -12,7 +12,7 @@ public sealed record OhgRetirementResult(string? BackupFolder, IReadOnlyList<str
     public IEnumerable<string> LogLines()
     {
         if (NothingToDo) yield break;
-        if (BackupFolder is not null)
+        if (BackupFolder is not null && Moved.Count > 0)
             yield return $"ohg: retired {Moved.Count} old OHG files to {BackupFolder}";
         foreach (var (file, reason) in Failed)
             yield return $"ohg: could not retire {file} ({reason}); left in place and ignored";
@@ -46,6 +46,7 @@ public static class OhgFileRetirement
             }
             if (present.Count == 0) return new OhgRetirementResult(null, moved, failed);
 
+            var parentExisted = Directory.Exists(Path.Combine(appFolder, "retired-ohg"));
             string backup;
             try { backup = CreateBackupFolder(Path.Combine(appFolder, "retired-ohg"), now); }
             catch (Exception ex)
@@ -61,10 +62,20 @@ public static class OhgFileRetirement
                     File.Move(Path.Combine(appFolder, name), Path.Combine(backup, name), overwrite: false);
                     moved.Add(name);
                 }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                catch (Exception ex)
                 {
                     failed.Add((name, ex.Message));
                 }
+            }
+            if (moved.Count == 0)
+            {
+                // Nothing moved: do not leave an empty dated folder (or an empty retired-ohg we created) behind.
+                try { Directory.Delete(backup); } catch { /* ignore */ }
+                if (!parentExisted)
+                {
+                    try { Directory.Delete(Path.GetDirectoryName(backup)!); } catch { /* ignore */ }
+                }
+                return new OhgRetirementResult(null, moved, failed);
             }
             return new OhgRetirementResult(backup, moved, failed);
         }

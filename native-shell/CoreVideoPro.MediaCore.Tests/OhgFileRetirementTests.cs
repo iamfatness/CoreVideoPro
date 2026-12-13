@@ -76,11 +76,11 @@ public sealed class OhgFileRetirementTests : IDisposable
     public void Run_LockedFileIsLeftAndNamed_OthersMove()
     {
         CreateAll();
-        OhgFileRetirementResultHolder first;
+        OhgRetirementResult first;
         using (new FileStream(P("show-engine.log"), FileMode.Open, FileAccess.ReadWrite, FileShare.None))
         {
             var r = OhgFileRetirement.Run(_dir, Now);
-            first = new OhgFileRetirementResultHolder(r);
+            first = r;
             var f = Assert.Single(r.Failed);
             Assert.Equal("show-engine.log", f.File);
             Assert.False(string.IsNullOrWhiteSpace(f.Reason));
@@ -90,8 +90,28 @@ public sealed class OhgFileRetirementTests : IDisposable
         }
         var second = OhgFileRetirement.Run(_dir, Now);
         Assert.Equal(1, second.Moved.Count);
-        Assert.NotEqual(first.Result.BackupFolder, second.BackupFolder);
+        Assert.NotEqual(first.BackupFolder, second.BackupFolder);
         Assert.False(File.Exists(P("show-engine.log")));
+    }
+
+    [Fact]
+    public void Run_AllMovesFail_LeavesNoEmptyBackupFolder()
+    {
+        CreateAll();
+        var locks = OhgFileRetirement.FileNames
+            .Select(n => new FileStream(P(n), FileMode.Open, FileAccess.ReadWrite, FileShare.None)).ToList();
+        try
+        {
+            var r = OhgFileRetirement.Run(_dir, Now);
+            Assert.Null(r.BackupFolder);
+            Assert.False(r.NothingToDo);
+            Assert.Empty(r.Moved);
+            Assert.Equal(5, r.Failed.Count);
+            Assert.False(Directory.Exists(P("retired-ohg")));
+            Assert.All(r.LogLines(), l => Assert.Contains("could not retire", l));
+            Assert.Equal(5, r.LogLines().Count());
+        }
+        finally { foreach (var l in locks) l.Dispose(); }
     }
 
     [Fact]
@@ -113,5 +133,4 @@ public sealed class OhgFileRetirementTests : IDisposable
         Assert.True(OhgFileRetirement.Run(_dir, Now).NothingToDo);
     }
 
-    private sealed record OhgFileRetirementResultHolder(OhgRetirementResult Result);
 }
