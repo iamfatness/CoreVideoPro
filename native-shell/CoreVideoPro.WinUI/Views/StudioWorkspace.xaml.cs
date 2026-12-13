@@ -42,6 +42,7 @@ public sealed partial class StudioWorkspace : UserControl
         AttachGraphicsHotkeys();
         AttachTransportHotkeys();
         AttachSettingsShortcut();
+        AttachSettingsLabelFit();
     }
 
     // ==== #1076 graphics hotkeys ====

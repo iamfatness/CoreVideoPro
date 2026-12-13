@@ -142,7 +142,7 @@ the pictures are the fixture's mock-ups and the footer says the slot settings we
 The Studio nav shows **Back to <tab>** after an Edit… jump (`EditBackButton`, Alt+Left). Fit rule: below 1500 px of nav width (1400 until the Settings button, #1427)
 the label is hidden and the arrow, tooltip and automation name remain. At 1360x768 the labelled button grew the nav scroll by
 57 px and pushed Media out, which is why the rule exists. `CheckBackButtonFitsAsync` asserts the nav does not scroll at 1904,
-1600, 1424 and 1360; 1280 and 1400-1423 are not probed. Back must also return focus to the origin control. See
+1600, 1424 and 1360; 1280 and 1425-1499 are not probed. Back must also return focus to the origin control. See
 [context-menus-and-edit-links.md](context-menus-and-edit-links.md).
 
 ## Settings button (#1427)

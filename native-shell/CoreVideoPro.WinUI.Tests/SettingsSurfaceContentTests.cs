@@ -66,8 +66,11 @@ public sealed class SettingsSurfaceContentTests
         var code = Read("Views", "StudioWorkspace.SettingsButton.cs");
         Assert.Contains("(VirtualKey)188", code, StringComparison.Ordinal);
         Assert.Contains("VirtualKeyModifiers.Control", code, StringComparison.Ordinal);
-        Assert.Contains("\"Ctrl+,\"", code, StringComparison.Ordinal);
+        // Button has no KeyboardAcceleratorTextOverride (WMC0011 / CS1061), so the visible hint is the tooltip.
+        Assert.Contains("ToolTipService.ToolTip=\"Settings (Ctrl+,)\"", Read("Views", "StudioWorkspace.xaml"), StringComparison.Ordinal);
+        Assert.Contains("command.CanExecute(null)", code, StringComparison.Ordinal);
         Assert.Contains("AttachSettingsShortcut();", Read("Views", "StudioWorkspace.xaml.cs"), StringComparison.Ordinal);
+        Assert.Contains("AttachSettingsLabelFit();", Read("Views", "StudioWorkspace.xaml.cs"), StringComparison.Ordinal);
     }
 
     [Theory]
