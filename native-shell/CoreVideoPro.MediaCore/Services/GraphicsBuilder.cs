@@ -105,13 +105,13 @@ public static partial class GraphicsBuilder
         var tileNames = existing?.Kind == GraphicsPlaylistRow.TileNames || kind.RowKind == GraphicsPlaylistRow.TileNames;
         if (tileNames) { list = []; followSources = false; playOutAfterMs = 0; } // plates never auto-hide
         if (list.Count > 0) followSources = false; // a names list is the binding
-        if (existing?.Feed is not null) { list = []; followSources = false; } // a feed row's text is the show engine's (KeepBindings)
+        if (existing?.Feed is not null) { list = []; followSources = false; } // a feed row's text is the feed's or typed (KeepBindings)
         var fields = draft.Fields.ValueKind == JsonValueKind.Object
             ? draft.Fields.EnumerateObject().ToDictionary(p => p.Name, p => p.Value.Clone(), StringComparer.Ordinal)
             : new Dictionary<string, JsonElement>(StringComparer.Ordinal);
         var trimmed = name.Trim(); if (trimmed.Length == 0) trimmed = template.Name; if (trimmed.Length > 128) trimmed = trimmed[..128];
         // A feed row (Q&A question, Headline) stays a Title on any look: a feed is valid on a Title only, and dropping it silently would
-        // cut the show engine off the row (review round 2).
+        // cut the ohg.gfx.* actions and the Mukana questions off the row (review round 2).
         var rowKind = tileNames ? GraphicsPlaylistRow.TileNames
             : existing?.Feed is not null ? GraphicsPlaylistRow.Title
             : kind.Family == "lower-third" ? (followSources ? GraphicsPlaylistRow.Guest : GraphicsPlaylistRow.Title) : kind.RowKind;

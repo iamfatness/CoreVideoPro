@@ -17,7 +17,18 @@ public sealed partial class StudioViewModel
     internal MukanaQuestionSource MukanaQuestions => _mukanaQuestions ??= new(question =>
         GraphicsPlayout.OfferQuestion(question?.Fields() ?? GraphicsPlayoutService.FeedFields("", "")),
         () => { OnPropertyChanged(nameof(GraphicsPlayoutStatus)); RunOnUiThread(() => { ObserveMukanaHands(); OnMukanaHandsChanged(); }); });
-    internal bool UsesQuestionFeed => _mukanaQuestions?.Endpoint is not null || OhgShow is not null;
+    /// <summary>True only while a Mukana question source is connected (#1424; never the retired OHG show engine). The Q&amp;A row then keeps its
+    /// approval queue; otherwise it runs from its local question queue.</summary>
+    internal bool UsesQuestionFeed => ProbeUsesQuestionFeed ?? _mukanaQuestions?.Endpoint is not null;
+
+    private bool? _probeUsesQuestionFeed;
+    /// <summary>Layout-probe seam (spec §5.7): when set, <see cref="UsesQuestionFeed"/> returns it, so the approval-queue checks run without a
+    /// network source. Null in the product. The rail and the Designer refresh on <see cref="GraphicsPlayoutStatus"/>.</summary>
+    internal bool? ProbeUsesQuestionFeed
+    {
+        get => _probeUsesQuestionFeed;
+        set { _probeUsesQuestionFeed = value; OnPropertyChanged(nameof(GraphicsPlayoutStatus)); }
+    }
 
     private string _guestEntriesSignature = "";
 
@@ -47,7 +58,7 @@ public sealed partial class StudioViewModel
             CurrentSceneIds = () => new[] { ActiveSceneId, PreviewSceneId }.Where(id => !string.IsNullOrEmpty(id)).Select(id => id!).ToArray(),
             // P1 Task 11: Web page and Caption rows reach Program through the existing DSK key set and caption cue path.
             BrowserAir = new BrowserOverlayAirAdapter(this), CaptionAir = new CaptionAirAdapter(this),
-            // Task 8.3: without the OHG show engine the Q&A row runs from its local question queue (every Show and Cue funnels through it).
+            // Task 8.3: without a Mukana source the Q&A row runs from its local question queue (every Show and Cue funnels through it).
             LocalQuestions = () => !UsesQuestionFeed
         };
         service.ProgramShowsZoomWindow = ProgramRoutesAZoomWindow;

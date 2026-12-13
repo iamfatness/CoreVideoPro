@@ -71,7 +71,7 @@ public sealed partial class GraphicsPlayoutControl : UserControl, IEditRevealSur
     private readonly Button _socialReview = StudioBrushes.GhostButton("Social review…");
     private readonly Button _addWeb = StudioBrushes.GhostButton("＋ Web page"), _addCaption = StudioBrushes.GhostButton("＋ Caption"),
         _addTileNames = StudioBrushes.GhostButton("＋ Tile names"),
-        // Task 8.3: Manage offers the Q&A question row always (OHG or not) and the Data crawl import.
+        // Task 8.3: Manage offers the Q&A question row always (Mukana connected or not) and the Data crawl import.
         _addQuestion = StudioBrushes.GhostButton(GraphicsManageAdd.QuestionLabel), _addCrawl = StudioBrushes.GhostButton(GraphicsManageAdd.CrawlLabel);
     private string _selectedKey = "", _listSignature = "", _inspectorSignature = "", _mirroredStatus = "";
     private bool _loading;

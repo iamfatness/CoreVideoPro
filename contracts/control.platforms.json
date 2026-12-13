@@ -154,8 +154,7 @@
     {"id": "automation.captions.set", "mac": "supported"},
     {"id": "browser.add", "mac": "blocked", "blockedOn": "BRW"},
     {"id": "browser.remove", "mac": "blocked", "blockedOn": "BRW"},
-    {"id": "browser.reload", "mac": "blocked", "blockedOn": "BRW"},
-    {"id": "showEngine.restart", "mac": "notApplicable", "reason": "the OHG show engine is not part of macOS 1.0"}
+    {"id": "browser.reload", "mac": "blocked", "blockedOn": "BRW"}
   ],
   "feedbackFields": [
     {"field": "recording", "mac": "supported"},
@@ -184,8 +183,6 @@
     {"field": "input/{slot}/inShow", "mac": "supported"},
     {"field": "input/{slot}/kind", "mac": "supported"},
     {"field": "input/{slot}/source", "mac": "supported"},
-    {"field": "input/{slot}/name", "mac": "supported"},
-    {"field": "ohg/health/engine", "mac": "notApplicable", "reason": "the OHG show engine is not part of macOS 1.0"},
-    {"field": "ohg/shadow/lastCommand", "mac": "notApplicable", "reason": "the OHG show engine is not part of macOS 1.0"}
+    {"field": "input/{slot}/name", "mac": "supported"}
   ]
 }

@@ -4,7 +4,7 @@ namespace CoreVideoPro.Control;
 
 /// <summary>Composes the static <see cref="ControlActionRegistry"/> table with zero or more
 /// live <see cref="IControlActionProvider"/>s into one merged action catalog. This is the seam
-/// that lets a host (e.g. the OHG show engine) contribute its own remotely-invocable actions
+/// that lets a host contribute its own remotely-invocable actions
 /// without touching the hand-authored static table.
 ///
 /// The static registry's actions always come first, in their declared order; each included

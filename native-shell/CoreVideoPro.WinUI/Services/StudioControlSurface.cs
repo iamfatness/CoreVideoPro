@@ -1,6 +1,5 @@
 using CoreVideoPro.Control;
 using CoreVideoPro.MediaCore.Services;
-using CoreVideoPro.ShowEngine;
 using CoreVideoPro.WinUI.Models;
 using CoreVideoPro.WinUI.ViewModels;
 using CoreVideoPro.WinUI.ViewModels.Transport;
@@ -101,36 +100,17 @@ public sealed class StudioControlSurface : IControlSurface, INativeSnapshotObser
         "scene.tiles.background.set", "scene.tiles.override.set", "scene.tiles.override.clear",
         "scene.tiles.names.set",
         "tiles.hands.pin", "tiles.hands.unpin", "tiles.hands.move", "tiles.hands.add", "tiles.hands.remove", "tiles.hands.state",
-        // Shell-owned OHG action (spec §6.3): restarting the show engine is a SHELL concern, not
-        // an engine action — a dead engine could not answer one. Every `ohg.*` id comes from the
-        // engine's own manifest at handshake and is deliberately NOT listed here; the 1:1
-        // coverage test pins this set against the STATIC registry only.
-        "showEngine.restart",
     };
 
     private readonly StudioViewModel _vm;
     private readonly DispatcherQueue _dispatcher;
     private readonly DispatcherQueueTimer _feedbackTimer;
-    private readonly ShowEngineBridge? _bridge;
-    /// <summary>The OHG host adapter, held in a SLOT rather than a readonly field so a saved show
-    /// config can swap it live (<see cref="ReplaceOhgAdapter"/>). Read at APPLY time — see
-    /// <see cref="OhgAdapterSlot"/>.</summary>
-    private readonly OhgAdapterSlot _ohgAdapterSlot = new();
     private bool _disposed;
 
-    /// <summary>The OHG show engine is OPTIONAL (both trailing arguments null = the app has no
-    /// show config, which is the default). Nothing about the existing surface changes when it is
-    /// absent; an `ohg.*` invoke simply fails with a plain reason.</summary>
-    public StudioControlSurface(
-        StudioViewModel viewModel,
-        DispatcherQueue dispatcher,
-        ShowEngineBridge? bridge = null,
-        OhgHostAdapter? ohgAdapter = null)
+    public StudioControlSurface(StudioViewModel viewModel, DispatcherQueue dispatcher)
     {
         _vm = viewModel;
         _dispatcher = dispatcher;
-        _bridge = bridge;
-        _ohgAdapterSlot.Replace(ohgAdapter);
         _feedbackTimer = _dispatcher.CreateTimer();
         _feedbackTimer.IsRepeating = false;
         _feedbackTimer.Interval = FeedbackDebounce;
@@ -142,26 +122,10 @@ public sealed class StudioControlSurface : IControlSurface, INativeSnapshotObser
         // debounces through _feedbackTimer (2026-10-31 startup NullReference fail-fast).
         _ = _vm.GraphicsPlayout;
         _vm.PropertyChanged += OnViewModelPropertyChanged;
-
-        if (_bridge is null)
-        {
-            return;
-        }
-
-        // ALL THREE fire on the show engine's READER THREAD (spec §6.1). Every one of them is
-        // marshaled through UiDispatch, never a raw TryEnqueue with a throwing body — a throwing
-        // queued callback fail-fasts the process with no managed log (CLAUDE.md).
-        _bridge.SnapshotChanged += OnBridgeSnapshotChanged;
-        _bridge.HealthChanged += OnBridgeHealthChanged;
-        _bridge.HostCommand += OnBridgeHostCommand;
     }
 
     public event EventHandler<ControlState>? StateChanged;
 
-    /// <summary>True for an action the OHG show engine owns. Spec §3: `ohg.*` invokes never
-    /// touch the UI thread — they go straight to the bridge, which talks to another process.
-    /// The DOT is part of the prefix on purpose: "ohgx.y" is somebody else's namespace and must
-    /// keep falling through to the ViewModel switch (where it fails honestly).</summary>
     /// <summary><c>graphics.playOut</c> takes the instance id either as the registry's third
     /// parameter or, the way the playlist/strip chips and OSC send it, as the only argument.
     /// Returns "" when the call names a playlist row instead (rowId [+ sourceId]).</summary>
@@ -173,29 +137,13 @@ public sealed class StudioControlSurface : IControlSurface, INativeSnapshotObser
         return first.StartsWith(GraphicsPlayoutService.InstancePrefix, StringComparison.Ordinal) ? first : string.Empty;
     }
 
-    public static bool IsBridgeAction(string? id) => id is not null && id.StartsWith("ohg.", StringComparison.Ordinal);
-
     public Task<ControlInvokeResult> InvokeAsync(string actionId, IReadOnlyList<object?> args, CancellationToken cancellationToken = default)
     {
-        // P1 Task 12 fix round 1: the Q&A / Headline in/out ids are explicit operator actions the SHELL owns. They run
-        // against the rows' real state on the UI thread (idempotent; a refusal is reported and the next press retries),
-        // then the engine is told so its snapshot follows. Every other ohg.* id stays marshal-free below.
+        // The Q&A / Headline in/out ids (ohg.gfx.*; the persisted names are kept) are explicit operator actions. They run
+        // against the rows' real state on the UI thread (idempotent; a refusal is reported and the next press retries).
         if (GraphicsPlayoutService.FeedAction(actionId) is not null)
         {
-            return RunFeedActionAsync(actionId, args, cancellationToken);
-        }
-
-        // Marshal-free paths, taken BEFORE the dispatcher enqueue below.
-        if (IsBridgeAction(actionId))
-        {
-            return _bridge is null
-                ? Task.FromResult(ControlInvokeResult.Fail(NoShowEngine))
-                : _bridge.InvokeAsync(actionId, args, cancellationToken);
-        }
-
-        if (string.Equals(actionId, RestartActionId, StringComparison.Ordinal))
-        {
-            return RestartShowEngineAsync(cancellationToken);
+            return RunFeedActionAsync(actionId, cancellationToken);
         }
 
         var tcs = new TaskCompletionSource<ControlInvokeResult>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -673,7 +621,7 @@ public sealed class StudioControlSurface : IControlSurface, INativeSnapshotObser
                 var presetLayouts = _vm.GraphicsPlayout.Layouts.Count == 0 ? GraphicsWorkspaceLibrary.DefaultShotLayouts() : null;
                 try
                 {
-                    var rows = GraphicsWorkspaceLibrary.WithStarterRows(GraphicsWorkspaceLibrary.DefaultPlaylistFor(starter, graphicsState, ohgEnabled: _vm.OhgShow is not null), _vm.GraphicsPlayout.Playlist);
+                    var rows = GraphicsWorkspaceLibrary.WithStarterRows(GraphicsWorkspaceLibrary.DefaultPlaylistFor(starter, graphicsState), _vm.GraphicsPlayout.Playlist);
                     return await _vm.GraphicsLibrary.SavePlaylistAsync(rows, presetLayouts).ConfigureAwait(true) ? ControlInvokeResult.Success : ControlInvokeResult.Fail(_vm.GraphicsLibrary.Status);
                 }
                 catch (InvalidOperationException ex) { return ControlInvokeResult.Fail(ex.Message); }
@@ -1318,7 +1266,7 @@ public sealed class StudioControlSurface : IControlSurface, INativeSnapshotObser
             GraphicsLayouts = ControlLayouts(),
         }, _vm.NativeControlSnapshot);
 
-        return WithOhg(state, _bridge?.Latest, _bridge?.Health ?? StoppedHealth, _ohgAdapterSlot.Current?.ShadowLastCommand);
+        return state;
     }
 
     /// <summary>Serves the media core's own snapshot to read-only transports (GET /snapshot).
@@ -1339,59 +1287,10 @@ public sealed class StudioControlSurface : IControlSurface, INativeSnapshotObser
             observation.UnavailableReason);
     }
 
-    private static readonly ShowEngineHealth StoppedHealth =
-        new(ShowEngineState.Stopped, Generation: 0, RestartCount: 0, LastError: null, LastCrashAt: null);
-
-    /// <summary>Spec §7's state node, as a pure projection so it is unit-testable without a
-    /// DispatcherQueue. `Ohg`/`OhgFields` stay NULL until the engine has published a snapshot —
-    /// an absent node is honest about "nothing to report", where an empty object would read as
-    /// "a show with nothing in it". `OhgEngineHealth` is ALWAYS present.</summary>
-    public static ControlState WithOhg(
-        ControlState baseState,
-        ShowEngineSnapshot? latest,
-        ShowEngineHealth health,
-        string? shadowLast)
-        => baseState with
-        {
-            Ohg = latest?.Snapshot,
-            OhgFields = latest?.Fields,
-            OhgEngineHealth = health.State.ToString().ToLowerInvariant(),
-            OhgShadowLastCommand = shadowLast ?? string.Empty,
-        };
-
-    // ---- OHG show engine (Plan 7a Task 11, spec §3/§7/§8) ---------------------------
-
-    internal const string RestartActionId = "showEngine.restart";
-    internal const string NoShowEngine = "OHG show engine is not configured";
-
-    /// <summary>The shell action behind the workspace's Restart button. Marshal-free like the
-    /// `ohg.*` forwards — the supervisor owns its own threading, and a restart must work even
-    /// when the UI thread is the thing that is wedged.</summary>
-    private async Task<ControlInvokeResult> RestartShowEngineAsync(CancellationToken cancellationToken)
-    {
-        if (_bridge is null)
-        {
-            return ControlInvokeResult.Fail(NoShowEngine);
-        }
-
-        try
-        {
-            await _bridge.RestartAsync(cancellationToken).ConfigureAwait(false);
-            return ControlInvokeResult.Success;
-        }
-        catch (Exception ex)
-        {
-            // RestartAsync throws when the engine was never started (nothing to restart) — a
-            // legitimate refusal, not a crash.
-            return ControlInvokeResult.Fail(ex.Message);
-        }
-    }
-
     /// <summary><c>ohg.gfx.question.in/out</c> and <c>ohg.gfx.headline.in/out</c>: Show / Hide the row on the UI thread through
-    /// <see cref="GraphicsPlayoutService.FeedActionAsync"/>, which reads the row's real state. A refusal goes to the command
-    /// status line, the OHG tab's strip and (from playout) the rail row. The engine is then informed best-effort so its own
-    /// request flag tracks; its answer never decides what is on air.</summary>
-    private Task<ControlInvokeResult> RunFeedActionAsync(string actionId, IReadOnlyList<object?> args, CancellationToken cancellationToken)
+    /// <see cref="GraphicsPlayoutService.FeedActionAsync"/>, which reads the row's real state. A missing Q&amp;A or Headline row is added
+    /// first. A refusal goes to the command status line and (from playout) the rail row.</summary>
+    private Task<ControlInvokeResult> RunFeedActionAsync(string actionId, CancellationToken cancellationToken)
     {
         var tcs = new TaskCompletionSource<ControlInvokeResult>(TaskCreationOptions.RunContinuationsAsynchronously);
         async void RunOnUi()
@@ -1409,107 +1308,20 @@ public sealed class StudioControlSurface : IControlSurface, INativeSnapshotObser
                 var result = await _vm.GraphicsPlayout.FeedActionAsync(actionId, cancellationToken).ConfigureAwait(true);
                 if (!result.Accepted) ReportFeedRefusal(result.Reason);
                 tcs.TrySetResult(result.Accepted ? ControlInvokeResult.Success : ControlInvokeResult.Fail(result.Reason));
-                if (result.Accepted && _bridge is not null)
-                {
-                    try { await _bridge.InvokeAsync(actionId, args, CancellationToken.None).ConfigureAwait(true); }
-                    catch (Exception ex) when (ex is not OutOfMemoryException) { LaunchLog.Write($"ohg: {actionId} not forwarded to the engine :: {ex.Message}"); }
-                }
             }
             catch (Exception ex) when (ex is not OutOfMemoryException)
             {
-                LaunchLog.Write($"ohg: {actionId} failed :: {ex}");
+                LaunchLog.Write($"graphics: {actionId} failed :: {ex}");
                 tcs.TrySetResult(ControlInvokeResult.Fail(ex.Message));
             }
         }
 
-        UiDispatch.Run(_dispatcher, RunOnUi, "control-surface.ohg-feed-row");
+        UiDispatch.Run(_dispatcher, RunOnUi, "control-surface.feed-row");
         return tcs.Task;
     }
 
-    private void ReportFeedRefusal(string reason)
-    {
-        _vm.CommandStatus = reason;
-        _vm.OhgShow?.NoteAdapterRefusal(reason);
-    }
+    private void ReportFeedRefusal(string reason) => _vm.CommandStatus = reason;
 
-    // Reader thread -> the EXISTING 150 ms feedback debounce, so an engine ticking at 4 Hz
-    // coalesces into the same push rate as every other feedback source.
-    private void OnBridgeSnapshotChanged(object? sender, ShowEngineSnapshot snapshot) => ScheduleFeedbackPush();
-
-    private void OnBridgeHealthChanged(object? sender, ShowEngineHealth health) => ScheduleFeedbackPush();
-
-    private void ScheduleFeedbackPush() => UiDispatch.Run(_dispatcher, () =>
-    {
-        if (_disposed)
-        {
-            return;
-        }
-
-        _feedbackTimer.Stop();
-        _feedbackTimer.Start();
-    }, "control-surface.ohg-feedback");
-
-    // Host commands DO touch the ViewModel, so they marshal (spec §3). ApplyAsync never throws
-    // by contract; the wrapper below is belt-and-braces because this body runs inside a queued
-    // dispatcher callback.
-    //
-    // AND THEY RUN ONE AT A TIME, IN SEQ ORDER. Marshaling alone only orders the STARTS: `cut` and
-    // `auto` await TakeAsync, and the next command's `applyLook` would otherwise run inside that
-    // await and rewrite the preview draft mid-take — putting the wrong guest on air. The queue
-    // holds each command until its predecessor has fully finished, awaits included.
-    private void OnBridgeHostCommand(object? sender, ShowEngineHostCommand command)
-    {
-        var binding = _ohgAdapterSlot.Capture();
-        UiDispatch.Run(_dispatcher,
-            () => _ = _ohgCommands.Enqueue(() => ApplyHostCommandAsync(command, binding)),
-            "control-surface.ohg-host-command");
-    }
-    /// <summary>Serializes <see cref="ApplyHostCommandAsync"/> across awaits. Enqueued from inside
-    /// the UiDispatch callback above, so every link runs on the UI thread.</summary>
-    private readonly SequentialAsyncQueue _ohgCommands = new(
-        ex => LaunchLog.Write($"ohg: host command queue link failed :: {ex}"));
-
-    private async Task ApplyHostCommandAsync(ShowEngineHostCommand command, OhgAdapterSlot.Binding binding)
-    {
-        // Reject commands queued before a settings swap or engine restart.
-        var adapter = _ohgAdapterSlot.Resolve(binding, command.Generation, _bridge?.Health.Generation ?? -1);
-        if (_disposed || adapter is null)
-        {
-            return;
-        }
-
-        try
-        {
-            var refusal = await adapter.ApplyAsync(command).ConfigureAwait(true);
-            if (_disposed || _ohgAdapterSlot.Resolve(binding, command.Generation, _bridge?.Health.Generation ?? -1) is null) return;
-            if (refusal is { Length: > 0 })
-            {
-                // Operator-visible: a refused host command must never be silent.
-                _vm.CommandStatus = refusal;
-
-                // ...and on the OHG tab's own status strip (spec §10). The operator producing the
-                // show is looking at that strip, not at the workspace-wide command status line.
-                _vm.OhgShow?.NoteAdapterRefusal(refusal);
-            }
-
-            // Shadow mode's whole product value is SEEING what the engine would have done, so the
-            // adapter's last shadowed line is pushed to the workspace after EVERY apply — a
-            // refusal included (the adapter records what it was asked to do either way).
-            if (adapter.ShadowLastCommand is { Length: > 0 } shadowed)
-            {
-                _vm.OhgShow?.SetShadowLastCommand(shadowed);
-            }
-        }
-        catch (Exception ex)
-        {
-            LaunchLog.Write($"ohg: host command '{command?.Name}' threw :: {ex}");
-        }
-    }
-
-    /// <summary>UI-thread settings swap: retire queued payloads and reject commands
-    /// from the old engine even between the swap and the subsequent restart.</summary>
-    public void ReplaceOhgAdapter(OhgHostAdapter? adapter)
-        => _ohgAdapterSlot.Replace(adapter, (long)(_bridge?.Health.Generation ?? 0) + 1);
     private void OnViewModelPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
         if (_disposed || _feedbackTimer is null || e.PropertyName is null || !FeedbackProps.Contains(e.PropertyName))
@@ -1715,12 +1527,6 @@ public sealed class StudioControlSurface : IControlSurface, INativeSnapshotObser
 
         _disposed = true;
         _vm.PropertyChanged -= OnViewModelPropertyChanged;
-        if (_bridge is not null)
-        {
-            _bridge.SnapshotChanged -= OnBridgeSnapshotChanged;
-            _bridge.HealthChanged -= OnBridgeHealthChanged;
-            _bridge.HostCommand -= OnBridgeHostCommand;
-        }
 
         _feedbackTimer.Stop();
     }

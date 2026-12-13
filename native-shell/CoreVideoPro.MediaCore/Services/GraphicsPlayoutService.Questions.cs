@@ -2,8 +2,8 @@ using CoreVideoPro.MediaCore.Models;
 
 namespace CoreVideoPro.MediaCore.Services;
 
-/// <summary>Task 8.3 (owner ruling 2026-12-03): Q&amp;A without the OHG show engine, one path. With OHG on, the engine feeds the Q&amp;A row
-/// exactly as before (<see cref="OfferFeedAsync"/> / <see cref="ApproveQuestionAsync"/>, untouched here). With OHG off, the shell drives the
+/// <summary>Task 8.3 (owner ruling 2026-12-03): Q&amp;A without a question feed, one path. With a Mukana source connected, Mukana feeds the Q&amp;A
+/// row through the approval queue (<see cref="OfferFeedAsync"/> / <see cref="ApproveQuestionAsync"/>, untouched here). Without one, the shell drives the
 /// row from its local queue (<see cref="GraphicsPlaylistRow.Questions"/>, saved in the show file):
 /// <list type="bullet">
 /// <item>Add / paste / reorder / delete edit the queue (<see cref="AddQuestionsAsync"/>, <see cref="MoveQuestionAsync"/>, <see cref="RemoveQuestionAsync"/>).</item>
@@ -23,8 +23,8 @@ namespace CoreVideoPro.MediaCore.Services;
 public sealed partial class GraphicsPlayoutService
 {
     private const string NoQuestionRow = "There is no Q&A question row. Add it in Graphics, Manage.";
-    /// <summary>True while the Q&amp;A row runs from its local queue: OHG is not configured (the shell binds <c>StudioViewModel.OhgShow is null</c>).
-    /// Null or false = the OHG path, unchanged: no Show or Cue touches the queue.</summary>
+    /// <summary>True while the Q&amp;A row runs from its local queue: no Mukana source is connected (the shell binds
+    /// <c>!StudioViewModel.UsesQuestionFeed</c>). Null or false = the approval path: no Show or Cue touches the queue.</summary>
     public Func<bool>? LocalQuestions { get; set; }
     private bool UsesLocalQuestions => LocalQuestions?.Invoke() == true;
     private Task _questionAired = Task.CompletedTask;
@@ -36,7 +36,7 @@ public sealed partial class GraphicsPlayoutService
     internal Task QuestionAiredForTests => _questionAired;
 
     /// <summary>The one funnel every Show and Cue of the Q&amp;A row passes (fix round 1): with the local queue in use, loads the first waiting
-    /// question when none is on the row; null = go ahead, else the refusal (nothing to show: never an empty plate). Any other row, or OHG on:
+    /// question when none is on the row; null = go ahead, else the refusal (nothing to show: never an empty plate). Any other row, or a feed connected:
     /// null, untouched.</summary>
     private async Task<string?> QuestionGuardAsync(string rowId) =>
         UsesLocalQuestions && Row(rowId) is { Feed: GraphicsPlaylistRow.QuestionFeed } ? await PrepareQuestionShowAsync(rowId, refreshCue: false) : null;
@@ -112,7 +112,7 @@ public sealed partial class GraphicsPlayoutService
     }
 
     /// <summary>The template a new Q&amp;A row uses: the show pack's Q&amp;A question template (<c>{pack}-qa-question</c>, the pack naming rule
-    /// tile names follow too) when the show's pack (<see cref="GraphicsTileNames.ShowPack"/>) ships one; otherwise the lower third the OHG
+    /// tile names follow too) when the show's pack (<see cref="GraphicsTileNames.ShowPack"/>) ships one; otherwise the lower third the feed
     /// rows use (the newest compact-solid, else the first lower third by id). Null when the catalog has no lower third.</summary>
     public static NativeGraphicsTemplate? QuestionTemplate(IReadOnlyList<NativeGraphicsTemplate> catalog, IReadOnlyList<GraphicsPlaylistRow> show)
     {
@@ -124,7 +124,7 @@ public sealed partial class GraphicsPlayoutService
     }
 
     /// <summary>Manage → Add graphic → Q&amp;A question: adds the one Q&amp;A row (empty text, no questions yet) on <see cref="QuestionTemplate"/>.
-    /// Refused when the show already has one. The OHG starter path (<see cref="EnsureFeedRowsAsync"/>) is unchanged.</summary>
+    /// Refused when the show already has one. <see cref="EnsureFeedRowsAsync"/> (an <c>ohg.gfx.*.in</c> press) adds missing feed rows.</summary>
     public async Task<NativeGraphicsOperationResult> AddQuestionRowAsync(CancellationToken cancellation = default)
     {
         await _library.LoadAsync();
@@ -167,7 +167,7 @@ public sealed partial class GraphicsPlayoutService
             Reason = onAir ? $"{row.Name} has the next question. Update puts it on Program." : $"{row.Name} has the next question. Show it when ready." };
     }
 
-    /// <summary>Before the row's normal Show with OHG off: when no question is on the row yet, the first waiting one is loaded. Null = go
+    /// <summary>Before the row's normal Show with the local queue in use: when no question is on the row yet, the first waiting one is loaded. Null = go
     /// ahead and Show; else the refusal (recorded on the row, the rail shows it). The question the pointer is on is shown as it is, aired or
     /// not; with no pointer, or the pointer's question gone, the first unanswered question in the list is loaded (fix round 1c).</summary>
     public async Task<string?> PrepareQuestionShowAsync(string rowId, CancellationToken cancellation = default) => await PrepareQuestionShowAsync(rowId, refreshCue: true, cancellation);
@@ -190,7 +190,7 @@ public sealed partial class GraphicsPlayoutService
         return await LoadQuestionAsync(row, queue, loaded, cancellation, refreshCue);
     }
 
-    /// <summary>Writes the loaded question as the row's text (name = the question, title = "from {asker}", each clipped like the OHG feed's)
+    /// <summary>Writes the loaded question as the row's text (name = the question, title = "from {asker}", each clipped like the feed text)
     /// with the queue in one save; a cued copy follows at once, Program waits for Update. Null when saved, else the reason.</summary>
     private async Task<string?> LoadQuestionAsync(GraphicsPlaylistRow row, GraphicsQuestionQueue queue, GraphicsQuestionItem loaded, CancellationToken cancellation, bool refreshCue = true)
     {

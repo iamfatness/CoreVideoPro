@@ -40,8 +40,9 @@ public sealed record GraphicsPlaylistRow
     /// <summary>Why a second row cannot drive a Web page's browser source or the caption track (P1 final review I1): Duplicate
     /// is disabled with this reason, and a playlist save carrying such a pair is refused.</summary>
     public const string OneRowDrivesThisGraphic = "Only one row can drive this graphic";
-    /// <summary>P1 Task 12: the two show-engine feeds a Title row can carry. The OHG engine supplies the row's text and a
-    /// visibility request; the row (the operator) owns what is on air.</summary>
+    /// <summary>P1 Task 12: the two feeds a Title row can carry. Persisted ids: they never change, though the OHG show engine that
+    /// named them is retired (#1424). A connected Mukana source supplies questions; the Headline text is typed; the row (the operator)
+    /// owns what is on air.</summary>
     public const string QuestionFeed = "ohg.question", HeadlineFeed = "ohg.headline";
     public static readonly IReadOnlyList<string> Feeds = [QuestionFeed, HeadlineFeed];
     public static readonly IReadOnlyList<int> PlayOutAfterChoices = [0, 8000, 15000];
@@ -60,7 +61,7 @@ public sealed record GraphicsPlaylistRow
     /// and omitted from the document then, so a document written before Task 11 loads and saves unchanged.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? BrowserSourceId { get; init; }
-    /// <summary>P1 Task 12: a Title row the OHG show engine feeds (<see cref="QuestionFeed"/> or <see cref="HeadlineFeed"/>).
+    /// <summary>P1 Task 12: a Q&amp;A question or Headline Title row (<see cref="QuestionFeed"/> or <see cref="HeadlineFeed"/>).
     /// Null on every other row and omitted from the document then, so older documents load and save unchanged.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? Feed { get; init; }

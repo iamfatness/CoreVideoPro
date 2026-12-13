@@ -33,7 +33,7 @@ public sealed class OscControlRouter
 
         if (_catalog.ExposureOf(actionId) == OscExposure.LoopbackOnly && sender is not null && !IPAddress.IsLoopback(sender.Address))
         {
-            return ControlInvokeResult.Fail($"'{actionId}' is not exposed to LAN OSC senders (set COREVIDEO_OSC_OHG_LAN=1)");
+            return ControlInvokeResult.Fail($"'{actionId}' is not exposed to LAN OSC senders");
         }
 
         if (!_catalog.TryBind(actionId, message.Args, out var bound, out var error))

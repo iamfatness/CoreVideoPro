@@ -5,8 +5,8 @@ using Xunit;
 
 namespace CoreVideoPro.WinUI.Tests;
 
-/// <summary>Task 8.3 (owner ruling 2026-12-03): Q&amp;A without the OHG show engine. The rail's DATA card for the Q&amp;A row shows the local
-/// question queue when OHG is off, and the OHG approval queue, unchanged, when OHG is on. Manage → Add graphic offers "Q&amp;A question"
+/// <summary>Task 8.3 (owner ruling 2026-12-03): Q&amp;A without a question feed. The rail's DATA card for the Q&amp;A row shows the local
+/// question queue when no Mukana source is connected, and the approval queue when one is. Manage → Add graphic offers "Q&amp;A question"
 /// always and "Data crawl…". The XAML cannot be built headless, so the words, the enabled rules and the branch live in
 /// <see cref="GraphicsRailQuestions"/> and <see cref="GraphicsManageAdd"/> and are tested here; the layout probe captures the card.</summary>
 public sealed class GraphicsRailQuestionsTests
@@ -18,25 +18,25 @@ public sealed class GraphicsRailQuestionsTests
         GraphicsQuestionQueue.Empty.Add(texts.Select(t => new GraphicsQuestionDraft(t.StartsWith('A') ? "Ada" : null, t)).ToArray()).Queue;
 
     [Fact]
-    public void OhgOnKeepsTheApprovalQueueExactlyAsBefore()
+    public void FeedConnectedKeepsTheApprovalQueueExactlyAsBefore()
     {
         var row = QaRow(Queue("Ada asks?"));
-        Assert.False(GraphicsRailQuestions.UsesLocalQueue(row, ohgConfigured: true));
+        Assert.False(GraphicsRailQuestions.UsesLocalQueue(row, feedConnected: true));
         // The approval card's words and its rebuild signature are the pre-8.3 ones; the local queue is not part of it.
         Assert.Equal("Question approval · 1 waiting", GraphicsRailDataBehavior.QueueHeader(new GraphicsFeedQuestion("Why?", "from Ada")));
         Assert.Equal("Question approval · none waiting", GraphicsRailDataBehavior.QueueHeader(null));
-        Assert.Equal("q|Why?|from Ada|2", GraphicsRailQuestions.BodySignature(row, ohgConfigured: true, new GraphicsFeedQuestion("Why?", "from Ada"), approved: 2));
+        Assert.Equal("q|Why?|from Ada|2", GraphicsRailQuestions.BodySignature(row, feedConnected: true, new GraphicsFeedQuestion("Why?", "from Ada"), approved: 2));
         Assert.Equal(GraphicsRailQuestions.BodySignature(QaRow(), true, null, 0), GraphicsRailQuestions.BodySignature(row, true, null, 0));
     }
 
     [Fact]
-    public void OhgOffUsesTheLocalQueueOnTheQaRowOnly()
+    public void NoFeedUsesTheLocalQueueOnTheQaRowOnly()
     {
         var row = QaRow();
-        Assert.True(GraphicsRailQuestions.UsesLocalQueue(row, ohgConfigured: false));
+        Assert.True(GraphicsRailQuestions.UsesLocalQueue(row, feedConnected: false));
         var headline = row with { Id = "headline", Feed = GraphicsPlaylistRow.HeadlineFeed };
         Assert.False(GraphicsRailQuestions.UsesLocalQueue(headline, false));
-        // The local card rebuilds when the queue changes, never on the OHG offer.
+        // The local card rebuilds when the queue changes, never on a feed offer.
         Assert.NotEqual(GraphicsRailQuestions.BodySignature(row, false, null, 0), GraphicsRailQuestions.BodySignature(QaRow(Queue("Why?")), false, null, 0));
         Assert.Equal(GraphicsRailQuestions.BodySignature(row, false, null, 0), GraphicsRailQuestions.BodySignature(row, false, new GraphicsFeedQuestion("x", ""), 5));
         Assert.NotEqual(GraphicsRailQuestions.BodySignature(row, false, null, 0), GraphicsRailQuestions.BodySignature(row, true, null, 0));
@@ -129,8 +129,8 @@ public sealed class GraphicsRailQuestionsTests
         Assert.False(GraphicsManageAdd.QuestionEnabled([.. none, QaRow()], busy: false)); // one Q&A row per show
         Assert.Equal("＋ Q&A question", GraphicsManageAdd.QuestionLabel);
         Assert.Equal("＋ Data crawl…", GraphicsManageAdd.CrawlLabel);
-        Assert.Contains("type or paste", GraphicsManageAdd.QuestionTip(ohgConfigured: false));
-        Assert.Contains("Mukana", GraphicsManageAdd.QuestionTip(ohgConfigured: true));
+        Assert.Contains("type or paste", GraphicsManageAdd.QuestionTip(feedConnected: false));
+        Assert.Contains("Mukana", GraphicsManageAdd.QuestionTip(feedConnected: true));
         Assert.Equal("There is already a Q&A question row. Add questions in its DATA card on the Studio rail.", GraphicsManageAdd.QuestionExists);
     }
 }

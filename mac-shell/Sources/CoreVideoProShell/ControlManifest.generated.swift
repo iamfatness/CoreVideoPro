@@ -767,9 +767,6 @@ enum ControlManifestGenerated {
                 ControlParam(name: "browserId", type: .string, required: true, description: "browser:<n>"),
             ]),
             availability: .blocked(workstream: "BRW", label: "Browser sources")),
-        ControlManifestEntry(
-            action: ControlAction(id: "showEngine.restart", title: "Restart show engine", description: "Restart the OHG show engine subprocess (used after it gives up, or after a config change).", params: []),
-            availability: .notApplicable(reason: "the OHG show engine is not part of macOS 1.0")),
     ]
     static let feedbackFields: [(field: String, availability: ControlMacAvailability)] = [
         ("recording", .supported),
@@ -799,7 +796,5 @@ enum ControlManifestGenerated {
         ("input/{slot}/kind", .supported),
         ("input/{slot}/source", .supported),
         ("input/{slot}/name", .supported),
-        ("ohg/health/engine", .notApplicable(reason: "the OHG show engine is not part of macOS 1.0")),
-        ("ohg/shadow/lastCommand", .notApplicable(reason: "the OHG show engine is not part of macOS 1.0")),
     ]
 }

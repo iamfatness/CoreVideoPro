@@ -69,25 +69,6 @@ public sealed class HttpControlServerTests
     }
 
     [Fact]
-    public async Task State_SerializesOhgVerbatim()
-    {
-        var surface = new FakeControlSurface
-        {
-            State = ControlState.Empty with
-            {
-                Ohg = JsonDocument.Parse("{\"revision\":7,\"slots\":[]}").RootElement.Clone()
-            }
-        };
-        var port = GetFreePort();
-        await using var server = new HttpControlServer(surface, new HttpControlServerOptions { ListenPort = port });
-        server.Start();
-
-        using var http = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{port}/") };
-        var state = await http.GetStringAsync("state");
-        Assert.Contains("\"ohg\":{\"revision\":7,\"slots\":[]}", state);
-    }
-
-    [Fact]
     public async Task WebSocket_ReceivesInitialStateAndPushesUpdates()
     {
         var surface = new FakeControlSurface { State = ControlState.Empty with { Recording = false } };

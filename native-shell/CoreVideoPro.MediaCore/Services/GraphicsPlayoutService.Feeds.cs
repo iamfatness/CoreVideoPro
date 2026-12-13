@@ -4,7 +4,7 @@ using CoreVideoPro.MediaCore.Models;
 
 namespace CoreVideoPro.MediaCore.Services;
 
-/// <summary>The OHG question the show engine has up that the operator has not approved onto the Q&amp;A row yet.
+/// <summary>The question the connected Mukana source has up that the operator has not approved onto the Q&amp;A row yet.
 /// <see cref="Title"/> is the row's second line, "from {asker}" (empty when the feed names nobody).
 /// <para>Plan 2 Task 5: a Mukana question also carries the asker, their free-text location and the topic (clipped like the
 /// feed text; "" when absent). <see cref="Fields"/> is what Studio offers, so they reach the Q&amp;A row on approval. A question
@@ -36,34 +36,35 @@ public sealed record GraphicsFeedQuestion(string Text, string Title)
     }
 }
 
-/// <summary>Q&amp;A question and Headline rows (P1 Task 12): Title rows the OHG show engine FEEDS. The engine supplies text only;
-/// the row owns what is on air.
+/// <summary>Q&amp;A question and Headline rows (P1 Task 12): Title rows with a persisted feed id (<c>ohg.question</c> /
+/// <c>ohg.headline</c>; the names are kept for saved shows, #1424). A connected Mukana source supplies questions only; the Headline
+/// row's text is typed by the operator. The row owns what is on air.
 /// <list type="bullet">
 /// <item>Headline text goes straight into the row's fields. While the row is on air that edit waits for Update, like any row edit.</item>
 /// <item>A new question does NOT reach the row by itself (owner ruling 2026-11-14: the operator approves each question). It waits as
 /// <see cref="NextQuestion"/> until <see cref="ApproveQuestionAsync"/>. Approving fills the row; it never shows it, and a Show never
 /// approves (fix round 1). On air, an approved question turns the row amber and waits for Update.</item>
-/// <item>Show / Hide happen only on an explicit action: the rail row, the OHG tab, or <c>ohg.gfx.*.in/out</c> through
+/// <item>Show / Hide happen only on an explicit action: the rail row, Manage, or <c>ohg.gfx.*.in/out</c> through
 /// <see cref="FeedActionAsync"/>. Each reads the row's REAL state (no shadow visibility state anywhere): in when on Program and out
 /// when off Program are no-op successes, and a refused Show is recorded on the row so the next press simply retries. A row shown
 /// by <c>ohg.gfx.*</c> is listed in the strip with owner <see cref="AutoOwner"/> until it leaves Program.</item>
 /// </list></summary>
 public sealed partial class GraphicsPlayoutService
 {
-    /// <summary>The strip owner of a playlist row the show engine put on air.</summary>
+    /// <summary>The strip owner of a playlist row an <c>ohg.gfx.*</c> action put on air.</summary>
     public const string AutoOwner = "auto";
     /// <summary>The compatibility lower-third name field takes 256 UTF-8 bytes; a longer question is cut at a character boundary
     /// with an ellipsis rather than refused at Show (Mukana questions run to 279 characters).</summary>
     public const int FeedTextLimitBytes = 256;
 
-    /// <summary>Row instances the engine showed, and whether Program has confirmed them yet (a Show is accepted before the
+    /// <summary>Row instances an <c>ohg.gfx.*</c> action showed, and whether Program has confirmed them yet (a Show is accepted before the
     /// snapshot shows it on Program, so an unconfirmed entry is kept until it lands).</summary>
     private readonly Dictionary<string, bool> _autoShown = new(StringComparer.Ordinal);
     /// <summary>The newest skipped questions (bounded): a skipped question stays skipped even after others came and went.</summary>
     private readonly List<string> _skippedQuestions = [];
     private const int SkippedMemory = 32;
 
-    /// <summary>The engine's question waiting for approval, or null.</summary>
+    /// <summary>The offered question waiting for approval, or null.</summary>
     public GraphicsFeedQuestion? NextQuestion { get; private set; }
     /// <summary>Every field the waiting question was offered with (asker, location, flag, topic beside name and title), written to the
     /// row as a whole on approval so a question with no location clears the previous one's.</summary>
@@ -72,14 +73,14 @@ public sealed partial class GraphicsPlayoutService
     public int ApprovedQuestions { get; private set; }
     public GraphicsPlaylistRow? FeedRow(string feed) => Playlist.FirstOrDefault(r => r.Feed == feed);
 
-    /// <summary>True while this row instance is on Program because the show engine asked for it.</summary>
+    /// <summary>True while this row instance is on Program because an <c>ohg.gfx.*</c> action asked for it.</summary>
     public bool IsAutoShown(string instanceId) { lock (_autoShown) return _autoShown.ContainsKey(instanceId); }
 
     /// <summary>Question field ids beside name and title (OH2 pack, Plan 2): the asker's name, their free-text location and the topic.
     /// The flag asset id is <see cref="GraphicsQuestionFlags.FlagField"/>.</summary>
     public const string AskerField = "asker", LocationField = "location", TopicField = "topic";
 
-    /// <summary>The engine's question as row fields: name = the question, title = "from {asker}", plus asker and empty location, flag
+    /// <summary>A question as row fields: name = the question, title = "from {asker}", plus asker and empty location, flag
     /// and topic (every key, always: see the four-argument form).</summary>
     public static IReadOnlyDictionary<string, string> QuestionFields(string text, string asker) => QuestionFields(text, asker, "", "");
 
@@ -117,7 +118,7 @@ public sealed partial class GraphicsPlayoutService
         return text[..cut].TrimEnd() + "…";
     }
 
-    /// <summary>Add the Q&amp;A question and Headline rows when the playlist lacks them (OHG enabled). Uses the newest installed
+    /// <summary>Add the Q&amp;A question and Headline rows when the playlist lacks them (an <c>ohg.gfx.*.in</c> press). Uses the newest installed
     /// compact-solid lower third, else any lower third. Null = nothing to add or saved; otherwise the refusal.</summary>
     public async Task<string?> EnsureFeedRowsAsync(CancellationToken cancellation = default)
     {
@@ -132,7 +133,7 @@ public sealed partial class GraphicsPlayoutService
         return await _library.SavePlaylistAsync(rows, cancellation: cancellation) ? null : _library.Status;
     }
 
-    /// <summary>The show engine's current data for a feed (P1 Task 12). Headline: written into the row (an on-air row waits for
+    /// <summary>A feed's current data (P1 Task 12; a Mukana question). Headline: written into the row (an on-air row waits for
     /// Update). Question: offered as <see cref="NextQuestion"/> unless the row already shows it or the operator skipped it.
     /// Empty text never blanks a row.</summary>
     public async Task OfferFeedAsync(string feed, IReadOnlyDictionary<string, string> fields, CancellationToken cancellation = default)
@@ -184,8 +185,8 @@ public sealed partial class GraphicsPlayoutService
         Changed?.Invoke(this, EventArgs.Empty);
     }
 
-    /// <summary>The four <c>ohg.gfx.*</c> visibility actions, routed to the rows by the shell (fix round 1: the shell, not the
-    /// engine's visibility flag, owns what is on air). Null for every other action id.</summary>
+    /// <summary>The four <c>ohg.gfx.*</c> visibility actions (ids kept, #1424), routed to the rows by the shell: the row's real state
+    /// decides what is on air. Null for every other action id.</summary>
     public static (string Feed, bool Show)? FeedAction(string? actionId) => actionId switch {
         "ohg.gfx.question.in" => (GraphicsPlaylistRow.QuestionFeed, true),
         "ohg.gfx.question.out" => (GraphicsPlaylistRow.QuestionFeed, false),
@@ -261,7 +262,7 @@ public sealed partial class GraphicsPlayoutService
         return await _library.SavePlaylistAsync(rows, cancellation: cancellation);
     }
 
-    /// <summary>Forget engine ownership of an instance once it has been on Program and left it (an operator Hide, Clear all).</summary>
+    /// <summary>Forget <c>ohg.gfx.*</c> ownership of an instance once it has been on Program and left it (an operator Hide, Clear all).</summary>
     private void PruneAutoShown(NativeGraphicsState state)
     {
         lock (_autoShown)

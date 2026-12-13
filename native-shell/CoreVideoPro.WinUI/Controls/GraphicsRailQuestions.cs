@@ -3,23 +3,23 @@ using CoreVideoPro.MediaCore.Services;
 
 namespace CoreVideoPro.WinUI.Controls;
 
-/// <summary>Task 8.3 (owner ruling 2026-12-03, Q&amp;A without the OHG show engine): the DATA card's local question queue without any XAML, so it
-/// runs headless in tests. One branch decides everything: with OHG configured (<c>StudioViewModel.OhgShow</c> is set) the Q&amp;A row keeps the
-/// OHG approval queue exactly as before (<see cref="GraphicsRailData.QuestionQueue"/>); without it the row uses its local queue
+/// <summary>Task 8.3 (owner ruling 2026-12-03, Q&amp;A without a question feed): the DATA card's local question queue without any XAML, so it
+/// runs headless in tests. One branch decides everything: with a Mukana source connected (<c>StudioViewModel.UsesQuestionFeed</c>) the Q&amp;A
+/// row keeps the approval queue (<see cref="GraphicsRailData.QuestionQueue"/>); without one the row uses its local queue
 /// (<see cref="GraphicsPlaylistRow.Questions"/>) and the row's Show first loads the first waiting question
 /// (<see cref="GraphicsPlayoutService.PrepareQuestionShowAsync"/>).</summary>
 internal static class GraphicsRailQuestions
 {
     internal const string LocalHeader = "Questions";
 
-    /// <summary>The Q&amp;A row's DATA card shows the local queue: OHG is not configured.</summary>
-    public static bool UsesLocalQueue(GraphicsPlaylistRow row, bool ohgConfigured) => row.Feed == GraphicsPlaylistRow.QuestionFeed && !ohgConfigured;
+    /// <summary>The Q&amp;A row's DATA card shows the local queue: no Mukana source is connected.</summary>
+    public static bool UsesLocalQueue(GraphicsPlaylistRow row, bool feedConnected) => row.Feed == GraphicsPlaylistRow.QuestionFeed && !feedConnected;
 
 
-    /// <summary>When the Q&amp;A card body is rebuilt. With OHG on it is the pre-8.3 signature (the offered question and the approved count);
-    /// without OHG it is the local queue's content.</summary>
-    public static string BodySignature(GraphicsPlaylistRow row, bool ohgConfigured, GraphicsFeedQuestion? next, int approved) =>
-        ohgConfigured ? $"q|{next?.Text}|{next?.Title}|{approved}"
+    /// <summary>When the Q&amp;A card body is rebuilt. With a Mukana source connected it is the approval signature (the offered question and the
+    /// approved count); without one it is the local queue's content.</summary>
+    public static string BodySignature(GraphicsPlaylistRow row, bool feedConnected, GraphicsFeedQuestion? next, int approved) =>
+        feedConnected ? $"q|{next?.Text}|{next?.Title}|{approved}"
             : "local|" + (row.Questions is { } queue ? queue.CurrentId + "|" + string.Join("\u001f", queue.Items.Select(q => $"{q.Id}\u001e{q.Asker}\u001e{q.Text}\u001e{q.Answered}")) : "");
 
     /// <summary>The card's header: the waiting count (the count is the queue's own; nothing is reported by a server).</summary>
@@ -72,7 +72,7 @@ internal static class GraphicsManageAdd
 
     public static bool QuestionEnabled(IReadOnlyList<GraphicsPlaylistRow> rows, bool busy) => !busy && rows.All(r => r.Feed != GraphicsPlaylistRow.QuestionFeed);
 
-    public static string QuestionTip(bool ohgConfigured) => ohgConfigured
+    public static string QuestionTip(bool feedConnected) => feedConnected
         ? "Add the Q&A question row. Approve incoming Mukana questions on the DATA card."
         : "Add the Q&A question row. On its DATA card, connect Mukana or type or paste questions.";
 }

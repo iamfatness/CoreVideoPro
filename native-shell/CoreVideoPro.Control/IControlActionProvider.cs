@@ -13,7 +13,7 @@ public enum OscExposure
 
 /// <summary>A source of remotely-invocable actions that composes into a <see cref="ControlCatalog"/>
 /// alongside the static <see cref="ControlActionRegistry"/> table. Implementations own a live,
-/// possibly-changing set of actions (e.g. actions generated per show-engine session) and raise
+/// possibly-changing set of actions (e.g. actions a host generates per session) and raise
 /// <see cref="ActionsChanged"/> whenever that set changes so the catalog can re-merge.</summary>
 public interface IControlActionProvider
 {

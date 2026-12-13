@@ -227,10 +227,10 @@ public sealed partial class GraphicsPlayoutServiceTests
     }
 
     [Fact]
-    public async Task WithOhgOnShowAndCueNeverTouchTheLocalQueue()
+    public async Task WithAFeedConnectedShowAndCueNeverTouchTheLocalQueue()
     {
         var (_, service, row) = await BuildWithWaitingQuestions();
-        service.LocalQuestions = () => false; // OHG configured: the pre-8.3 behaviour, the row shows its own text
+        service.LocalQuestions = () => false; // a question feed connected: the approval behaviour, the row shows its own text
         ClearCommands();
         await service.ToPreviewAsync(GraphicsPlayoutService.EntryFor(row));
         Assert.Equal("", Field(service.FeedRow(GraphicsPlaylistRow.QuestionFeed)!, "name"));

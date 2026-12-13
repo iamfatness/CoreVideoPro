@@ -605,7 +605,7 @@ public sealed class GraphicsEditRoundTripTests : IDisposable
         var lowerThird = GraphicsBuilder.Kind("lower-third")!;
         Assert.Equal("This graphic's text comes from the Q&A question feed, so it has no names list and does not follow Sources.",
             GraphicsBuilder.FeedNote(rows.Single(r => r.Id == "qa-question")));
-        Assert.Equal("This graphic's text comes from the Headline feed, so it has no names list and does not follow Sources.",
+        Assert.Equal("The Headline row's text is typed here, so it has no names list and does not follow Sources.",
             GraphicsBuilder.FeedNote(rows.Single(r => r.Id == "headline")));
         Assert.False(GraphicsBuilder.OffersNamesAndSources(lowerThird, rows.Single(r => r.Id == "qa-question")));
         Assert.True(GraphicsBuilder.OffersNamesAndSources(lowerThird, rows.Single(r => r.Id == "guest")));

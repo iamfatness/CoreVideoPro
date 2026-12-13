@@ -127,11 +127,6 @@ public sealed class MukanaQuestionSource : IDisposable
         { SetStatus("Could not load the saved Mukana source."); }
     }
 
-    public void ApplyLegacy(Uri? endpoint)
-    {
-        if (_preferences is not null && !File.Exists(_preferences)) Start(endpoint);
-    }
-
     public void Connect(string link)
     {
         var endpoint = Resolve(link);

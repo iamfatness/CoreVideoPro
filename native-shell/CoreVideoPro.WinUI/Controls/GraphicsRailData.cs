@@ -107,7 +107,7 @@ internal sealed partial class GraphicsRailData : UserControl
         public TextBlock Name = null!, State = null!;
         public Button Toggle = null!, Update = null!, Remove = null!;
         public List<Button> ClockChips = []; public TextBlock? ClockReadout; public TextBlock? ScoreReadout;
-        /// <summary>The Q&amp;A row's local queue (Task 8.3, OHG off); built on first need and kept, so typed text survives refreshes.</summary>
+        /// <summary>The Q&amp;A row's local queue (Task 8.3, no Mukana source); built on first need and kept, so typed text survives refreshes.</summary>
         public LocalQuestionsView? Local;
         public string BodySignature = "";
     }
@@ -155,8 +155,7 @@ internal sealed partial class GraphicsRailData : UserControl
     private void OnLibraryChanged(object? sender, EventArgs e) => Refresh();
     private void OnStudioProperty(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
     {
-        if (e.PropertyName is nameof(StudioViewModel.GraphicsStrip) or nameof(StudioViewModel.GraphicsPlayoutStatus) or nameof(StudioViewModel.GraphicsPlayoutBusy)
-            or nameof(StudioViewModel.OhgShow)) Refresh();
+        if (e.PropertyName is nameof(StudioViewModel.GraphicsStrip) or nameof(StudioViewModel.GraphicsPlayoutStatus) or nameof(StudioViewModel.GraphicsPlayoutBusy)) Refresh();
     }
 
     public void Refresh()
@@ -322,10 +321,10 @@ internal sealed partial class GraphicsRailData : UserControl
             foreach (var chip in card.ClockChips) if (chip.IsEnabled != enabled) chip.IsEnabled = enabled;
         }
         string signature;
-        // Task 8.3: OHG on keeps the approval queue and its signature exactly as before; OHG off shows the row's local queue.
-        var ohg = studio.UsesQuestionFeed;
+        // Task 8.3: a connected Mukana source keeps the approval queue and its signature; without one the row shows its local queue.
+        var feed = studio.UsesQuestionFeed;
         if (row.Feed == GraphicsPlaylistRow.QuestionFeed)
-            signature = GraphicsRailQuestions.BodySignature(row, ohg, playout.NextQuestion, playout.ApprovedQuestions) + "|" + studio.MukanaQuestions.Status;
+            signature = GraphicsRailQuestions.BodySignature(row, feed, playout.NextQuestion, playout.ApprovedQuestions) + "|" + studio.MukanaQuestions.Status;
         else if (row.DataBinding is { } b)
         {
             var source = library.Document.DataSources.FirstOrDefault(s => s.Id == b.SourceId);
@@ -337,7 +336,7 @@ internal sealed partial class GraphicsRailData : UserControl
         card.BodySignature = signature;
         foreach (var child in card.Body.Children.Where(c => c is not FrameworkElement { Tag: "rail-data-countdown" or "rail-data-score" }).ToArray()) card.Body.Children.Remove(child);
         if (row.Feed == GraphicsPlaylistRow.QuestionFeed) card.Body.Children.Add(MukanaConnection(studio));
-        if (GraphicsRailQuestions.UsesLocalQueue(row, ohg))
+        if (GraphicsRailQuestions.UsesLocalQueue(row, feed))
         {
             card.Local ??= new LocalQuestionsView(Host, row);
             card.Local.Update(row);
@@ -420,11 +419,9 @@ internal sealed partial class GraphicsRailData : UserControl
         });
         ToolTipService.SetToolTip(approve, "Puts the question on this row. It does not show it: press Show when ready. On air, Update puts it on Program.");
         Make("Skip", "Skip question", next is not null, () => { playout.SkipQuestion(); return Task.CompletedTask; });
-        // The existing OHG action: ask the engine to poll Mukana now (only when the show engine is running).
+        // Sync asks the connected Mukana source to poll now.
         if (studio.MukanaQuestions.Endpoint is not null)
             Make("Sync", "Sync Mukana now", true, () => { studio.MukanaQuestions.Refresh(); return Task.CompletedTask; });
-        else if (studio.OhgShow is { } ohg)
-            Make("Sync", "Sync Mukana now", true, () => ohg.MukanaSyncCommand.ExecuteAsync(null));
         body.Children.Add(buttons);
         var rehearse = RehearseButton(host, row);
         rehearse.HorizontalAlignment = HorizontalAlignment.Left;

@@ -2224,13 +2224,6 @@
           "Description": "browser:\u003Cn\u003E"
         }
       ]
-    },
-    {
-      "Id": "showEngine.restart",
-      "Title": "Restart show engine",
-      "Description": "Restart the OHG show engine subprocess (used after it gives up, or after a config change).",
-      "OscAddress": "/cvp/showEngine/restart",
-      "Params": []
     }
   ],
   "FeedbackFields": [
@@ -2260,8 +2253,6 @@
     "input/{slot}/inShow",
     "input/{slot}/kind",
     "input/{slot}/source",
-    "input/{slot}/name",
-    "ohg/health/engine",
-    "ohg/shadow/lastCommand"
+    "input/{slot}/name"
   ]
 }

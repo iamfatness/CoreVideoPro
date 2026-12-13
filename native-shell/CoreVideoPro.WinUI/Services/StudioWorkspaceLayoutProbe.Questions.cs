@@ -1,7 +1,5 @@
-using CoreVideoPro.Control;
 using CoreVideoPro.MediaCore.Models;
 using CoreVideoPro.MediaCore.Services;
-using CoreVideoPro.ShowEngine;
 using CoreVideoPro.WinUI.ViewModels;
 using CoreVideoPro.WinUI.Views;
 using Microsoft.UI.Xaml;
@@ -9,22 +7,12 @@ using Microsoft.UI.Xaml.Automation;
 
 namespace CoreVideoPro.WinUI.Services;
 
-/// <summary>Task 8.3 (owner ruling 2026-12-03): the Q&amp;A row's DATA card without the OHG show engine, in the real rail. With OHG off the card
+/// <summary>Task 8.3 (owner ruling 2026-12-03): the Q&amp;A row's DATA card without a question feed, in the real rail. With no Mukana source the card
 /// shows the local queue: what is on the row, Next (off while nothing waits), the waiting count, the waiting list with move and delete, and the
 /// add form. Typing a question and pressing Add question saves it; Next loads the first one onto the row. The card is captured at 300, 380 and
 /// 560 px and must stay inside the rail's viewport at each width.</summary>
 internal static partial class StudioWorkspaceLayoutProbe
 {
-    /// <summary>An OHG view model over a stub invoker, so the approval-queue check sees "OHG configured" without starting any engine.</summary>
-    private static OhgShowViewModel ProbeOhgShow() => new(new ProbeOhgInvoker(), action => action(), () => null,
-        () => new ShowEngineHealth(ShowEngineState.Stopped, 0, 0, null, null), [], driveHost: false);
-
-    private sealed class ProbeOhgInvoker : IOhgActionInvoker
-    {
-        public Task<ControlInvokeResult> InvokeAsync(string actionId, IReadOnlyList<object?> args, CancellationToken ct = default) => Task.FromResult(ControlInvokeResult.Success);
-        public Task<ControlInvokeResult> RestartEngineAsync(CancellationToken ct = default) => Task.FromResult(ControlInvokeResult.Success);
-    }
-
     private static async Task CheckLocalQuestionsCardAsync(StudioWorkspace page, StudioViewModel studio, Controls.GraphicsRailControl rail, string evidence, List<string> checks, List<string> failures)
     {
         const string check = "qa-local-data-card";
@@ -44,9 +32,9 @@ internal static partial class StudioWorkspaceLayoutProbe
         var card = Card();
         if (card is null) { failures.Add($"{check}: the Q&A row has no DATA card"); return; }
         if (Descendants(card).OfType<Microsoft.UI.Xaml.Controls.Expander>().Any(e => e.Tag as string == "question-queue"))
-            failures.Add($"{check}: with OHG off the card still shows the OHG approval queue");
+            failures.Add($"{check}: with no question feed the card still shows the approval queue");
         if (Descendants(card).OfType<FrameworkElement>().FirstOrDefault(e => e.Tag as string == "question-local") is not { } local || !Visible(local))
-        { failures.Add($"{check}: with OHG off the card shows no local question queue"); return; }
+        { failures.Add($"{check}: with no question feed the card shows no local question queue"); return; }
         var empty = Words(card);
         if (!empty.Contains("Questions · none waiting")) failures.Add($"{check}: the empty card does not say 'Questions · none waiting' [{string.Join(" | ", empty)}]");
         if (!empty.Contains("No questions yet. Type one below, or paste several.")) failures.Add($"{check}: the empty card does not invite a first question");
@@ -129,6 +117,6 @@ internal static partial class StudioWorkspaceLayoutProbe
             if (!studio.GraphicsStrip.OnProgram.Select(i => i.InstanceId).SequenceEqual(programBefore)) failures.Add($"{check}: Next off air changed Program");
             await ReviewImageWriter.SaveAsync(Card()!, Path.Combine(evidence, "rail-qa-local-after-next.png"));
         }
-        checks.Add($"{check}: with OHG off the Q&A row's DATA card is the local queue (no approval expander): 'Questions · none waiting', Next off, the 0/60 and 0/256 bytes counters (a question one byte over the on-air clip is flagged, rail-qa-local-over-limit.png); typing and Add question saves the question and clears the form, the waiting list names each asker with move and delete, and the header counts 3 waiting; Next puts the first question on the row (header 2 waiting, 'On the row: …') and leaves Program alone; every button and box stays inside the rail viewport; captures {string.Join(", ", waitingCapture)}, rail-qa-local-after-next.png");
+        checks.Add($"{check}: with no question feed the Q&A row's DATA card is the local queue (no approval expander): 'Questions · none waiting', Next off, the 0/60 and 0/256 bytes counters (a question one byte over the on-air clip is flagged, rail-qa-local-over-limit.png); typing and Add question saves the question and clears the form, the waiting list names each asker with move and delete, and the header counts 3 waiting; Next puts the first question on the row (header 2 waiting, 'On the row: …') and leaves Program alone; every button and box stays inside the rail viewport; captures {string.Join(", ", waitingCapture)}, rail-qa-local-after-next.png");
     }
 }
