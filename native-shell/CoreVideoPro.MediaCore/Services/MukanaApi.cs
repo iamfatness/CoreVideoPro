@@ -15,11 +15,11 @@ public sealed record MukanaHands(string? QuestionId, IReadOnlyList<MukanaHand> P
 /// <summary>A logged-in panelist from the server's panelist list (<c>/api/panelist</c>); <paramref name="Pin"/> is the number hands carry.</summary>
 public sealed record MukanaPanelist(int Pin, string Name, string Location, bool Online);
 
-public enum MukanaApiMessageKind { Ignored, Question, Hands, Error, Panelists }
+public enum MukanaApiMessageKind { Ignored, Question, Hands, Error, Panelists, Registry }
 
 /// <summary>One parsed WebSocket message. For <see cref="MukanaApiMessageKind.Question"/>, a null question withdraws the offer.</summary>
 public sealed record MukanaApiMessage(MukanaApiMessageKind Kind, GraphicsFeedQuestion? Question = null, MukanaHands? Hands = null, string? Error = null,
-    IReadOnlyList<MukanaPanelist>? Panelists = null)
+    IReadOnlyList<MukanaPanelist>? Panelists = null, IReadOnlyList<MukanaPanelist>? Registry = null)
 {
     public static readonly MukanaApiMessage Ignored = new(MukanaApiMessageKind.Ignored);
 }
@@ -49,6 +49,9 @@ public static class MukanaApi
 
     /// <summary>The WebSocket request for the panelist list; sent on connect and every 30 s.</summary>
     public const string PanelistRequest = """{"type":"request","id":"cvp-panelist","endpoint":"panelist"}""";
+
+    /// <summary>The WebSocket request for the registration list (every panelist who registered, online or not); refreshed every 60 s.</summary>
+    public const string RegistryRequest = """{"type":"request","id":"cvp-registry","endpoint":"all-hands"}""";
 
     /// <summary>The messages sent on every WebSocket open: opt in to cleared questions (nulls are sent only to opted-in
     /// clients) and to hands with raised-only hands, then ask for the current question (broadcasts only fire on change).</summary>
@@ -141,6 +144,12 @@ public static class MukanaApi
                         return root.TryGetProperty("data", out var panelistData) && PanelistRows(panelistData) is { } rows
                             ? new(MukanaApiMessageKind.Panelists, Panelists: rows) : MukanaApiMessage.Ignored;
                     }
+                    if (endpoint == "all-hands")
+                    {
+                        if (Text(root, "error") is { Length: > 0 } registryError) return new(MukanaApiMessageKind.Error, Error: registryError);
+                        return root.TryGetProperty("data", out var registryData) && PanelistRows(registryData, registry: true) is { } registryRows
+                            ? new(MukanaApiMessageKind.Registry, Registry: registryRows) : MukanaApiMessage.Ignored;
+                    }
                     if (endpoint != "active-question") return MukanaApiMessage.Ignored;
                     if (Text(root, "error") is { Length: > 0 } error) return new(MukanaApiMessageKind.Error, Error: error);
                     if (!root.TryGetProperty("data", out var response) || response.ValueKind != JsonValueKind.Object ||
@@ -167,6 +176,10 @@ public static class MukanaApi
     /// PIN are skipped (they cannot be matched to a hand).</summary>
     public static IReadOnlyList<MukanaPanelist>? ParsePanelists(string body) => SuccessData(body) is { } data ? PanelistRows(data) : null;
 
+    /// <summary>Parses a <c>/api/all-hands</c> body (the registration list: <c>PanelName</c>, <c>PanelPIN</c>, <c>PanelLoc</c>);
+    /// null when it is not a success reply with a panelist list. Rows without a PIN are skipped. Rows are never online.</summary>
+    public static IReadOnlyList<MukanaPanelist>? ParseRegistry(string body) => SuccessData(body) is { } data ? PanelistRows(data, registry: true) : null;
+
     /// <summary>Parses a <c>/api/active-hands</c> body (the same rows as the hands broadcast, without raised-only hands).</summary>
     public static MukanaHands? ParseRestHands(string body) => SuccessData(body) is { } data ? ParseHands(data) : null;
 
@@ -184,7 +197,7 @@ public static class MukanaApi
     }
 
     // The WebSocket wraps the REST body in "data", so a panelist response may carry {panelists} or {status,data:{panelists}}.
-    private static IReadOnlyList<MukanaPanelist>? PanelistRows(JsonElement data)
+    private static IReadOnlyList<MukanaPanelist>? PanelistRows(JsonElement data, bool registry = false)
     {
         if (data.ValueKind == JsonValueKind.Object && !data.TryGetProperty("panelists", out _) &&
             data.TryGetProperty("data", out var inner)) data = inner;
@@ -195,8 +208,10 @@ public static class MukanaApi
             if (row.ValueKind != JsonValueKind.Object) continue;
             string Field(string name) => row.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() ?? "" : "";
             int pin;
-            if (row.TryGetProperty("pin", out var p) && p.ValueKind == JsonValueKind.Number && p.TryGetInt32(out var n)) pin = n;
-            else if (!int.TryParse(Field("pin"), out pin)) continue;
+            var pinKey = registry ? "PanelPIN" : "pin";
+            if (row.TryGetProperty(pinKey, out var p) && p.ValueKind == JsonValueKind.Number && p.TryGetInt32(out var n)) pin = n;
+            else if (!int.TryParse(Field(pinKey), out pin)) continue;
+            if (registry) { rows.Add(new(pin, Field("PanelName"), Field("PanelLoc"), false)); continue; }
             var online = row.TryGetProperty("online", out var o) && o.ValueKind == JsonValueKind.True;
             rows.Add(new(pin, Field("displayName"), Field("loc"), online));
         }
