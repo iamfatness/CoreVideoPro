@@ -1,0 +1,10 @@
+{
+  "name": "CoreVideo tally",
+  "short_name": "Tally",
+  "description": "Full-screen on-air tally for panelists.",
+  "display": "fullscreen",
+  "scope": "/",
+  "background_color": "#222222",
+  "theme_color": "#222222",
+  "orientation": "any"
+}

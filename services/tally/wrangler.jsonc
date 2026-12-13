@@ -1,0 +1,37 @@
+{
+  "$schema": "../../node_modules/wrangler/config-schema.json",
+  // Panelist tally page (#1426). Spec: docs/superpowers/specs/2026-12-12-tally-page-design.md §5.7.
+  // A separate Worker on its own custom domain: never touch corevideo.iamfatness.us (the OAuth broker).
+  // Deploying needs the owner's explicit yes at the time it runs (plan Task 9); see README.md.
+  "name": "corevideo-tally",
+  "main": "worker.mjs",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": false,
+  "preview_urls": false,
+  "routes": [{ "pattern": "tally.iamfatness.us", "custom_domain": true }],
+
+  // One Durable Object per show (idFromName(<show>)): last publish, viewer sockets, stale alarm.
+  "durable_objects": {
+    "bindings": [{ "name": "SHOWS", "class_name": "TallyShow" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["TallyShow"] }],
+
+  // The page (index.html, pageLogic.mjs, manifest). The Worker runs first so it owns routing;
+  // it fetches /index.html for /<show> and /<show>/<pin>, so no HTML path rewriting.
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS",
+    "run_worker_first": true,
+    "html_handling": "none"
+  },
+
+  // Abuse limit per client IP on /api/state and /api/watch (same shape as MukanaAPI).
+  "ratelimits": [{ "name": "RATE_LIMITER", "namespace_id": "1426", "simple": { "limit": 600, "period": 60 } }],
+
+  "observability": { "enabled": true }
+
+  // Secret (never in this file): PUBLISH_KEYS = comma-separated publish keys.
+  //   npx wrangler secret put PUBLISH_KEYS      (owner-gated, deploy task only)
+  // Unset or empty => every publish returns 500 {"error":"not configured"}; the service never runs open.
+  // Local dev: put PUBLISH_KEYS=<dev key> in services/tally/.dev.vars (git-ignored).
+}
