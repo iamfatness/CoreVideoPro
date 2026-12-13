@@ -484,8 +484,10 @@ inline modules::CompositorLayerRect follow(const modules::CompositorRenderPlanLa
 //   Move      the incoming layer; box from the outgoing box (or
 //             fromOverride[identity], the box Program last drew) to the
 //             incoming box on curve(); opacity likewise. A wall background
-//             whose fill differs is emitted twice at the moving box, the old
-//             colour fading out and the new fading in (Fade's linear math).
+//             whose fill differs is emitted twice at the moving box as an
+//             exact dissolve: the old colour at its full opacity underneath,
+//             the new colour over it at opacity * p (p linear, as Fade), so
+//             the wall never lets what is under it show through mid-move.
 //   Slide     the layer itself, translated to / from offFrame(nearestEdge)
 //             on curve(); opacity unchanged.
 //   Fade      Fade's math exactly: opacity * (1 - p) / * p, p = elapsed / T
@@ -721,7 +723,7 @@ inline Summary compose(const std::vector<Match>& givenMatches, std::vector<modul
         emit(layer, kOut, drawn[k], layer.opacity * (1.f - p), outOrder[i]);
         break;
       case Treatment::Move:
-        if (crossfade[k]) emit(layer, kOut, drawn[k], layer.opacity * (1.f - p), in[size_t(m.inIndex)].order - 1);
+        if (crossfade[k]) emit(layer, kOut, drawn[k], layer.opacity, in[size_t(m.inIndex)].order - 1);
         break;
       default: break;  // Stay and Move draw the incoming layer
     }

@@ -487,11 +487,21 @@ TEST(SmartMove, AWallBackgroundWithADifferentColourCrossfadesWhileMoving) {
   EXPECT_TRUE(sameRect(o->rect, n->rect));  // both at the moving rect
   const float s = float(sm::curve(75, 300));
   EXPECT_NEAR(n->rect.height, 1.f + (.5f - 1.f) * s, 1e-6);
-  EXPECT_NEAR(o->opacity, .75f, 1e-6);
+  EXPECT_NEAR(o->opacity, 1.f, 1e-6);  // exact dissolve: old colour stays fully up underneath
   EXPECT_NEAR(n->opacity, .25f, 1e-6);
   EXPECT_EQ(o->fillColor, "#000000");
   EXPECT_EQ(n->fillColor, "#202020");
   EXPECT_EQ(o->order, n->order - 1);  // old half just under the new, at the incoming background's depth
+
+  // Mid-move (p = 0.5) the two halves together still cover the wall fully.
+  const auto half = composeAt(out, in, 150, 300);
+  const auto* ho = findLayer(half, "take-out:tiles-bg:tiles:a");
+  const auto* hn = findLayer(half, "take-in:tiles-bg:tiles:b");
+  ASSERT_NE(ho, nullptr);
+  ASSERT_NE(hn, nullptr);
+  if (!ho || !hn) return;
+  EXPECT_NEAR(1.f - (1.f - hn->opacity) * (1.f - ho->opacity), 1.f, 1e-6);
+  EXPECT_NEAR(hn->opacity, .5f, 1e-6);
 
   // Same colour: one layer, no crossfade.
   const auto same = composeAt(out, {bg("tiles:b", kTop, "#000000")}, 75, 300);
