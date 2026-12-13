@@ -2427,7 +2427,7 @@ To receive Mukana questions, open Studio graphics, add a **Q&A question** row if
 - **WebSocket (primary).** On open the client sends `{"type":"subscribe","event":"question-cleared","enabled":true}` (the server sends a null `question-changed` only to opted-in clients), subscribes to `hands-state-all`, and requests `active-question` once (the server broadcasts only on change, so the current question would otherwise wait for the next one). `question-changed` data `{id,name,question,location,tag,timestamp}` becomes the same offer as the legacy feed via `GraphicsPlayoutService.QuestionFields`; null withdraws the offer. Both sources carry the asker, location and topic (`location`/`tag` here, `l`/`tag` in the PHP feed; a missing or non-string value is "") on `GraphicsFeedQuestion`, and Studio offers `GraphicsFeedQuestion.Fields()`, so approval writes asker, location, flag and topic to the Q&A row (Plan 2 Task 5). The operator still approves every question. The server's ws-lib pings are answered by `ClientWebSocket`; the client also runs a 15 s keep-alive with a 10 s timeout. Status: "Connected to MukanaAPI (live)".
 - **Long-poll (fallback).** After 3 socket attempts that fail or last under 30 s (1 s, 2 s backoff between them) the client polls `GET /api/poll/question?lastId=<id>&timeout=25000&sendUnchanged=true` (lastId omitted, never empty, when no question is known) and retries the WebSocket every 60 s; a socket that then stays up 30 s returns to live. Status: "Connected to MukanaAPI (polling)". **A cleared question shows up to 25 s late in polling mode:** the server does not wake a waiting poll when the question clears, so the clear only arrives in the timeout reply (`changed:false, data:null`). A new question still arrives at once.
 - **Failure.** "MukanaAPI unreachable, retrying in Ns" (doubling backoff, capped at 30 s). A server-side error reply (for example "Not authenticated with Firebase") reads "MukanaAPI server error: <reason>".
-- **Hands.** `MukanaQuestionSource.Hands` holds the typed `hands-state-all` list (`MukanaHand(Name, Pin, Location, Status)`: Active/Queued/Called/Raised, host's order, raised-only last). It is **kept when the socket ends**, with `HandsLive` false until new data arrives (null only for the legacy feed, before the first read, or after a new endpoint or stop). **Polling-mode hands are queued-only** (`HandsIncludeRaised` false: the REST read has no raised-only hands). `Panelists` is the server's logged-in panelist list (`/api/panelist`, refreshed about every 30 s): `MukanaPanelist(Pin, Name, Location, Online)`. A Tiles scene in **Mukana raised hands** mode consumes hands and panelists (see `tiles-composed-source.md`); no hands-table graphic does yet.
+- **Hands.** `MukanaQuestionSource.Hands` holds the typed `hands-state-all` list (`MukanaHand(Name, Pin, Location, Status)`: Active/Queued/Called/Raised, host's order, raised-only last). It is **kept when the socket ends**, with `HandsLive` false until new data arrives (null only for the legacy feed, before the first read, or after a new endpoint or stop). **Polling-mode hands are queued-only** (`HandsIncludeRaised` false: the REST read has no raised-only hands). `Panelists` is the server's logged-in panelist list (`/api/panelist`, refreshed about every 30 s): `MukanaPanelist(Pin, Name, Location, Online)`. `Panelists` is **online-only**: a guest who closes Mukana drops off it. `Registry` (#1425) is everyone who registered for the event, online or not, from the server's `all-hands` list (`MukanaApi.RegistryRequest` `{"type":"request","id":"cvp-registry","endpoint":"all-hands"}` on open and every 60 s on the socket; REST `api/all-hands` every 60 s when polling; `MukanaApi.ParseRegistry` reads `PanelName`/`PanelPIN`/`PanelLoc`, skipping rows without an integer PIN). It is kept when the socket ends or a read fails (one `mukana-names: registry read failed` Trace line per failure streak) and cleared with `Panelists` (new endpoint, Disconnect, stop); identical rows raise no change. `TryRegistration(pin)` looks in `Registry` first, then `Panelists`. A Tiles scene in **Mukana raised hands** mode consumes hands and panelists (see `tiles-composed-source.md`); no hands-table graphic does yet. On-air names use the registry (see "Clean names from Mukana (#1425)" below); the hands wall keeps raw Zoom names.
 - **No auth.** MukanaAPI has no client authentication and serves its whole event (including `/api/dump-all`) to anyone who can reach it. Keep it on a trusted network or behind a proxy the operator controls; never expose it to the public internet.
 
 
@@ -2641,8 +2641,12 @@ system: every person on Program gets a plate, solo or multi-up, in one look with
   turned back on ("Name people on screen is back on in: ..."). Backed up first (`<doc>.pre-names-on-repair-<stamp>.bak`; neither tag
   is a prefix of the other), one write of rows and the flag, decision logged. Program is unchanged until the next cut.
 
-**Name source.** The Sources name and title first; with no Sources name the Zoom name is the fallback with no title (Zoom role labels
-such as "Host" are never titles), and a person with no title gets the compact plate so there is no empty band. Junk flags
+**Name source.** The Sources name and title first (operator-typed); then, with "Use Mukana names on screen" on, the person's
+Mukana registration (#1425: `GraphicsTileNameCandidate.RegisteredName`, origin `mukana`, "from Mukana" in the People list) with the
+registered location as the title unless a secondary line was typed or hidden (owner answer 2, 2026-12-12: the location is the plate's
+second line); last the cleaned Zoom name (`NameOnly(Clean(raw))`, the part before the first `|`) with no title (Zoom role labels
+such as "Host" are never titles, and a location is never parsed from Zoom text). A person with no title gets the compact plate so
+there is no empty band. See "Clean names from Mukana (#1425)". Junk flags
 (`device-name`, `generic-name`, `emoji-only`, `email`, `too-long`) show as amber chips in the People list. **Fix name** (people list,
 Source menu, `graphics.tileNames.fixName`) writes the Sources name. **Hide tile name** (`graphics.tileNames.person.set`) puts the source
 in the row's `HiddenSourceIds` (bounded to the 64 most recent).
@@ -2722,7 +2726,7 @@ compact plates are 30.16 MiB of the 64 MiB tile-plate budget. Mac goldens for th
 - Shot layouts: a Tile names row contributes no entry (reason ends " Tile names: not available yet."); a Guest row cues exactly one plate (Program subject if routed, else first routed guest, else the subject); two layout rows whose slots interact (the shared table above) are refused, and the layout disabled, before any side effect (slots-enabled hosts only). Exception until P4 (Task 12): the Tile names stub is never refused against a Full screen row, because the stub puts nothing on air; its pair with a Lower third (while "Lower third hides tile names" is on) is still refused, and P4 testing should expect the Full screen pair to be refused again once the stub shows plates.
 - `GraphicsTileNamesMigration.Migrate` (pure) moves layouts with a Guest row on a scene routing 2+ people to the Tile names row, once per show (`GraphicsShowDocument.TileNamesMigrated`), logging each change to launch.log and showing a session-only Manage notice. It waits while the show has no playlist or layouts. `ApplyAsync` runs it: when it changes anything, it first copies the document once to `<name>.pre-tile-names-<yyyyMMddHHmmss>.bak` beside it (`GraphicsDocumentStore.BackupOnceAsync`, never replacing an earlier copy), logs the path and names the file in the notice; a backup that cannot be written stops the migration with the show unchanged (final review I3). A `tileNames` row fails v1.2.0's playlist validation; rolling back uses the earlier `pre-1.3.0` copies (below and CHANGELOG "Upgrade notes").
 
-**Tile names resolver (P4 Task 6):** `GraphicsTileNames` (MediaCore, pure) decides who gets a plate: people only, Sources name then Zoom name (Zoom fallback has an empty title), junk flags (`device-name`, `generic-name`, `emoji-only`, `email`, `too-long`), at most 16 plates, `HiddenSourceIds` on the Tile names row (ruling 13, round-trips through the show file via `GraphicsShowPackageRows`), and the row's pack pair for full and compact templates (ruling 9). A Tile names row now takes scene ties (Only in and All except); the P3 layout offer still leaves it in its layout.
+**Tile names resolver (P4 Task 6):** `GraphicsTileNames` (MediaCore, pure) decides who gets a plate: people only, Sources name, then the Mukana registered name (#1425, title = the effective line), then Zoom name (Zoom fallback has an empty title), junk flags (`device-name`, `generic-name`, `emoji-only`, `email`, `too-long`), at most 16 plates, `HiddenSourceIds` on the Tile names row (ruling 13, round-trips through the show file via `GraphicsShowPackageRows`), and the row's pack pair for full and compact templates (ruling 9). A Tile names row now takes scene ties (Only in and All except); the P3 layout offer still leaves it in its layout.
 
 **Tile names look (Task 8.1, owner ruling 2026-12-03; fix round 1).** The owner's Tile names row had `templateId ""` and a saved `style`; ruling 9's fallback picked minimal-line, whose plates were bare type and a 2 px rule, so names drew as white text with no plate. `GraphicsTileNames.Templates(row, catalog, show)` (MediaCore, pure; every caller passes the show's playlist) resolves, in order: (a) **row**: a designed pair, a full tile name template (`Chosen`), or any template of a pack that has a tile name pair; (b) **show**: `ShowPack`, the one rule for "the show's pack" (fix round 1, I3): among the show's guest rows and rows whose template is a lower third, the pack most of them use, counting only packs with a tile name pair, ties to the smaller pack id; row order never matters (a design or curated look has no pack and is not counted); (c) **style**: the row's style only when it is *customised* (`IsCustomStyle`: valid and different from `new LowerThirdAppearance()`, the style every row deserializes to; fix round 1, I2), on the fallback pack's plates, its colours as palette overrides (`Overrides`/`StyleOverrides`: background with its opacity as `brand.primary` and `brand.surface`, name colour `brand.onPrimary`, title colour `brand.onPrimaryMuted`, accent `brand.accent`; the row's own `BrandOverrides` win); (d) **fallback**: minimal-line in the show palette (a default style never overrides the per-show palette, ruling 2026-11-27). The result carries `Pack` and `Look` (`LookRow/LookShow/LookStyle/LookFallback`). **The band is never under 25 %** (fix round 1, I1): every plate's palette is `GraphicsTileNames.PlatePalette` (row override -> show palette, the customised style beneath the row override), then `ClampPlate` raises every plate colour (every token but the on-colours) under 0x40 to 0x40, keeping its RGB, whatever the style (minimal-accent's opacity 0), the show palette or the row override. The create, `DesiredPalette` (stale check and Update on air), the arm content key and the row thumbnail all use it. **Gap:** a pack plate takes colours but not a font or text sizes (pack looks draw their own), so (c) applies colours only. **New rows** the app creates (Name each tile migration, solo names upgrade, `scene.tiles.names.set`, the shot-layout recreate) get `templateId ""` (`TileNamesSceneMigration.NewRowTemplate`, fix round 1, M5), so they follow the show's look (the look editor opens such a row on the look it resolves to, `GraphicsTileNamesLook.EditorLook`, and saving that same look keeps `templateId ""`, `EditorSave(..., followed)`; picking another look pins it); they used to be pinned to the most-used pack's `-tile-name`, else minimal-line. The owner's show resolves to (b), talk-studio (guest row `talk-studio-lower-third`), on the show palette. Manage's "Tile name style" picker says which look a row with none follows (`GraphicsTileNames.LookText`, e.g. "Following the show's look: Talk: Studio"). **Re-sync:** the view model's Tile names signature includes the row's style, `GraphicsTileNamesLook.ShowSignature` (every other row's kind and template, sorted, so a reorder is not a change) and the catalog's `templatesRevision` and completeness (fix round 1, M3: summary rows carry no `family` until fetched). A change to another row's look that changes the show's pack is a Tile names look change: hidden and armed plates take it at once; **drawn plates keep their look until Hide then Show** (Update does not swap a plate's template; `TileLookChangedOnAir` reports it and the Tile names row turns amber; fix round 1, M8). **A band always (native):** the band rule (`lintGraphicsPackTileNames`, `docs/reference/graphics-packs.md`) requires every pack tile name template to draw a rect under its name text that covers it, at least 25 % opaque in the pack's default palette where the name sits; a failing pack loses only its tile name pair (fix round 1, M1). minimal-line's plates gained a `brand.surface` band (templateVersion 2, pack 1.1.0). On the owner's wall (273.8 px tiles, compact shrunk to 154/256) the compact names are: corporate-clarity 15.6 px (under the 16 px floor: too small, unchanged), talk-studio 16.8, esports-neon 18.0, minimal-line and news-signal 19.25, worship-grace 20.5, sports-kinetic 21.7 px; every pack but corporate-clarity draws its band there (`GraphicsCompositionPixel.EveryPacksTileNameDrawsABandBehindTheNameOnTheOwnersWall`, real D3D11 pixels).
 
@@ -2737,6 +2741,76 @@ compact plates are 30.16 MiB of the 64 MiB tile-plate budget. Mac goldens for th
 - **Source menu.** After Rename: **Fix name (for tile names)…** (`local.source.fixTileName [SourceId]`) and **Hide tile name** / **Show tile name** (`graphics.tileNames.person.set [rowId, SourceId, shown]`, which is why the id is in `ContextMenuSafety.ProgramChangingIds`). Both are disabled with "No Tile names row" when the show has none, the no-source reason when there is no source, and "Not a person with a tile name" for a source that is not a person. `SourceMenuContext` carries `TileNamesRow`, `TileNameHidden`, `TileNamesRowId` and `TileNamesReason`; every context goes through `SourceMenuActions.WithTileNames`.
 - **Burned-in names (ruling 12, best effort).** On the first successful Tile names Show where Program routes a Screen source whose name contains "Zoom" (`GraphicsTileNames.ProgramShowsZoomWindow`, asked by `ProgramShowsZoomWindow` until it has warned once per session), the row's refusal line and the rail footer say `GraphicsOperateWords.BurnedInZoomNames` for 6 s (the P1 refusal path). It changes nothing.
 - **Probe.** `scripts/test-studio-layout.ps1` (studio probe, `CheckGraphicsRailAsync`): the people list, grouped chip, minimum rail width (300), keyed refresh and focus, contrast (4.5:1), armed state and the Source menu items are `rail-tile-names-*` and `source-menu-tile-names`; screenshots `rail-tile-names-300.png`, `-380.png`, `-armed-380.png` and `source-menu-tile-names.png` land in the report's `rail/` folder.
+
+## Clean names from Mukana (#1425)
+
+Spec: `docs/superpowers/specs/2026-12-12-mukana-clean-names-design.md` (approved by the owner 2026-12-12). Guests join Zoom as
+`Bill Davis | 1685 | Austin`; on screen they read "Bill Davis" with the line "Austin", taken from their Mukana registration.
+
+**Layers.** Each input has an on-air default name and line, held in memory by the on-air name book (`OnAirNameBook`,
+`StudioViewModel.MukanaNames.cs`; pure rules in `Services/MukanaNames.cs` and `Services/OnAirNames.cs`). Operator-typed Sources text
+layers over it per field and is the only thing stored: Mukana values are never written into `_sourceDisplayNames`,
+`_sourceSecondaryLines` or `ProductionOutputPreferences.SourceDisplayNames/SourceSecondaryLines`, and nothing of the book is saved.
+Readers use the effective layer: Guest rows (`GraphicsSourceText`), Tile names candidates, multiview labels, the slate name in the
+source policy wire, the Sources rows and `ShowInputSlotViewModel` defaults. The hands wall keeps raw Zoom names.
+
+**Rules (spec §5.2).** Candidates are the Zoom participants in `RoomParticipantsForInputs` (raw Zoom name) and the local video inputs.
+1. **PIN link.** A link (`MukanaPanelistLinks`: the hands panel's Link to… or the Sources flyout's Mukana PIN) gives the input its PIN.
+   A linked PIN belongs only to its linked input. An input linked twice takes the lowest PIN and logs a warning.
+2. **PIN in the Zoom name** (Zoom participants only; local inputs match only by link). A token is a standalone run of 3 or more ASCII
+   digits, optionally led by `#`. It counts only if it is a registered PIN (registry or online list). One distinct registered PIN is a
+   match; two or more is ambiguous (no match, one log line). Two inputs with the same PIN both match (one person, two devices).
+3. **Default name.** Switch on and matched with a non-blank name (the server's placeholder "Unknown" counts as blank): the registered
+   name, origin `mukana`. Else, for Zoom, `GraphicsTileNames.NameOnly(GraphicsTileNames.Clean(raw))`, origin `zoom` (owner answer 1:
+   the `| PIN | Town` decoration is dropped even with no match or with the switch off). Else the raw device name.
+4. **Default line.** Switch on, matched, non-blank location: the location. Otherwise today's default (the Zoom title or role label for
+   Guest rows, nothing for Tile names). Never parsed from Zoom text.
+5. **Operator layer.** A typed name beats the default name; a stored line (custom or hidden) beats the default line, separately.
+
+Lookup is `MukanaQuestionSource.TryRegistration(pin)`: `Registry` (from `all-hands`) first, then `Panelists` (online).
+
+**Cases (spec §5.3, short form).**
+
+| Zoom name / situation | On screen |
+|---|---|
+| `Bill Davis \| 1685 \| Austin`, 1685 registered "Bill Davis" / "Austin" | "Bill Davis" / "Austin", origin Mukana |
+| Registered "William Davis" / "Austin, TX" | "William Davis" / "Austin, TX": the registration wins |
+| `J.J. Mc Kenna \| 1383 \| Santa Venetia, CA`, 1383 not registered | "J.J. Mc Kenna", no line (cleaned Zoom) |
+| `Bill Davis 1685` or `1685` alone, registered | Matched |
+| `Ann 1383 Bee 4242`, both registered | Ambiguous: cleaned fallback, one log line |
+| `Room 12`, `Bill \| 555-1234` | No match; the fallback keeps the part before the first `\|` |
+| PIN linked to X, Y's name carries it | X matches, Y falls back |
+| Linked to 1685, name carries 4242 | The link wins: 1685 |
+| Operator typed "Dr. Bill Davis" | "Dr. Bill Davis" plus the Mukana location unless a line was typed or hidden |
+| Socket drops or a polling read fails | Last registry kept; names do not change |
+| Disconnect or a different server | Registry cleared; cleaned Zoom names; a drawn plate goes amber |
+| Legacy hoka PHP feed | No registration; cleaned fallback only |
+| Identical registry refresh | No change, no re-resolve, no amber |
+| Self view (`IsMe`) | Resolved like anyone; still never gets a Tile names plate |
+| Switch off | Cleaned Zoom name and today's line; typed text unchanged |
+
+**Update.** No new path to Program. The book is recomputed on the UI thread (deferred one dispatcher turn, signature-gated) on a
+roster change (a Zoom rename included), a Mukana change, a PIN link change and a switch change, then refreshes the way a typed rename
+does (`ScheduleShowInputRefresh`, `RefreshGuestEntries`, `RefreshTileNames`). An on-air Guest row and a drawn Tile names plate turn
+amber and Program changes only on Update on air (`graphics.row.update`); an armed, undrawn plate follows the existing `whileUndrawn`
+rule. The slate name and multiview labels are not graphics: they take the new name at the next sync, like a typed rename.
+
+**Operator surfaces.** The Sources Text flyout shows the origin under the name ("From Mukana · PIN {pin} (in Zoom name)" or
+"(linked)", "Typed in Sources (Mukana: {name})", "Zoom name: {raw}"), names the secondary mode "Mukana location" when it applies, and
+has a **Mukana PIN** field (Apply links the PIN to this input through `MukanaPanelistLinks`, clearing it unlinks; disabled with
+"Join the Zoom meeting to link panelists." or "Connect Mukana to use registered names."; a failed save reads "Could not save the
+link."). The People list says "from Mukana". The switch **Use Mukana names on screen** (default on,
+`ProductionOutputPreferences.MukanaNamesEnabled`, absent = on) is in the Mukana connection dialog on the Q&A DATA card, and the status
+line there adds " · names for N inputs".
+
+**Control.** `mukana.names.set {enabled: bool}` replies `{message}`. `mukana.names.state` replies `{enabled, connected,
+registryCount, inputs:[{sourceId, slot, zoomName, name, title, origin: "typed"|"mukana"|"zoom", pin, how: "linked"|"pin-in-name"|null}]}`,
+computed fresh from the live inputs, links and registry. Neither changes Program. The Mac manifest lists both ids; the Mac shell does
+not implement them (`control.platforms.json`).
+
+**Log.** `launch.log` lines start `mukana-names: `: one per input that gained, changed or lost a match (`zoom:<pid> -> PIN 1685
+(pin-in-name) "Bill Davis" / "Austin"`, `... lost PIN 1685`, `... ambiguous PINs 1383,4242`), the switch (`Use Mukana names on
+screen on|off`), a double link, `PIN link failed` and `resolve failed` (the previous book is kept; names never blank).
 
 ## Programme final review fixes (F.2)
 

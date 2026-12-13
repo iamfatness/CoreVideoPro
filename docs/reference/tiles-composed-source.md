@@ -467,6 +467,10 @@ the `MaxTiles` cap are applied before it is compared, sent or frozen.
   "Could not save the link." (logged, never thrown into XAML). The picker is a `MenuFlyout` built on click from
   `TilesMemberChoicePolicy.Build(RoomParticipantsForInputs, TilesLocalVideoSources())`; there is no bound Selector. Rows are
   rebuilt wholesale when hands, links, Preview/Program scene or the mode change (`RefreshMukanaHandsPanel`).
+  Links also feed on-air names (#1425): a linked PIN gives that input its Mukana registered name and location, beats a PIN in a
+  Zoom name and belongs only to its linked input (see `graphics-playout.md` "Clean names from Mukana (#1425)"). The Sources Text
+  flyout's **Mukana PIN** field writes the same link (Apply links, clearing unlinks, one PIN per input) with the same refusals,
+  plus "Connect Mukana to use registered names." with no Mukana source. The wall itself still shows raw Zoom names.
 - **No data versus empty.** Connected but `Hands == null` or not live means no trustworthy data: the wall keeps its last members
   (minus anyone excluded now) and the header says "Mukana hands paused: <status>". An empty list from a live connection means
   nobody has a hand up, and the wall empties. The two are never the same state.
