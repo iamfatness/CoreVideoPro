@@ -298,6 +298,7 @@ TEST(MetalTilesPixels, AParticipantLayerPartlyOffFrameDrawsOnlyItsVisiblePart) {
   source.pixels = pixels;
   const auto rendered = compositor->render(plan, {source});
   ASSERT_TRUE(rendered.gpuComposed);
+  for (const auto& warning : rendered.warnings) EXPECT_TRUE(false) << "Metal warning: " << warning;
   const auto& image = rendered.preview;
   ASSERT_EQ(image.width, 320); ASSERT_EQ(image.height, 180);
   const auto at = [&](int x, int y, int c) { return image.bgra[(static_cast<size_t>(y) * 320 + x) * 4 + c]; };

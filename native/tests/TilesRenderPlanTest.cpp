@@ -2367,9 +2367,14 @@ TEST(TilesRenderPlan, ASecondTakeDuringClearStartsFromTheLookStillOnAir) {
 }
 
 // Task 6 (#1421): mid-slide, a leaving tile's box is partly off frame. In the
-// multiview it may draw only inside the PGM cell, never into a neighbour. The
-// cell is computed the way buildMultiviewRenderPlan places it (pgmPvwTop, no
-// source tiles, the default 1920x1080 canvas), not read back from a layer.
+// multiview it may draw only its visible part, mapped into the PGM cell, and
+// never into a neighbour. The cell is computed the way buildMultiviewRenderPlan
+// places it (pgmPvwTop, no source tiles, the default 1920x1080 canvas).
+//
+// Unbuffered, the multiview rebuilds Program's plan AFTER this tick's
+// advanceTakeTransition, so the cell drawn on tick N shows the geometry
+// Program draws on tick N+1. The test pairs them that way, so the expected
+// clip comes from Program's own plan, not from the multiview layer under test.
 TEST(TilesStudioTest, ProgramCellClipsATileSlidingOffFrame) {
   RecordingCompositor* compositor = nullptr;
   MediaCore core(smartMoveModules(&compositor));
@@ -2380,36 +2385,50 @@ TEST(TilesStudioTest, ProgramCellClipsATileSlidingOffFrame) {
       corevideo::compositor::computeMultiviewLayout("pgmPvwTop", 0).programCell, 1920.f, 1080.f);
   ASSERT_GT(cell.width, 0.f);
   ASSERT_LT(cell.width, 1.f) << "pgmPvwTop: the PGM cell is a part of the multiview";
+  const auto inCell = [&](float x, float y, float w, float h) {
+    return corevideo::modules::CompositorLayerRect{cell.x + x * cell.width, cell.y + y * cell.height,
+                                                   w * cell.width, h * cell.height};
+  };
 
   take(core, beginSmartMove(), smartWallB("load-scene-graph"));
+  ASSERT_NE(findLayer(compositor->lastMultiviewPlan, "multiview-pgm:take-out:tile:capture:g4"), nullptr)
+      << "the PGM cell does not show the leaving tile";
   bool sawPartlyOff = false;
   for (int tick = 0; tick < 40; ++tick) {
-    // Unbuffered, the multiview rebuilds Program's plan after this tick's
-    // advanceTakeTransition, one frame ahead of Program: near the end the cell
-    // can already be past the move, so stop at the cell's own settle.
-    const auto* leaving = findLayer(compositor->lastMultiviewPlan, "multiview-pgm:take-out:tile:capture:g4");
-    if (tick == 0) ASSERT_NE(leaving, nullptr) << "the PGM cell does not show the leaving tile";
-    if (leaving == nullptr) break;
-    const auto& mv = leaving->rect;
-    const bool partlyOutside = mv.x < cell.x - 1e-4f || mv.x + mv.width > cell.x + cell.width + 1e-4f ||
-                               mv.y < cell.y - 1e-4f || mv.y + mv.height > cell.y + cell.height + 1e-4f;
-    const bool partlyInside = mv.x < cell.x + cell.width && mv.x + mv.width > cell.x &&
-                              mv.y < cell.y + cell.height && mv.y + mv.height > cell.y;
-    if (partlyOutside && partlyInside) {
-      sawPartlyOff = true;
-      ASSERT_TRUE(leaving->hasClipRect);
-      const auto& clip = leaving->clipRect;
-      EXPECT_GE(clip.x, cell.x - 1e-5f) << "tick " << tick;
-      EXPECT_GE(clip.y, cell.y - 1e-5f) << "tick " << tick;
-      EXPECT_LE(clip.x + clip.width, cell.x + cell.width + 1e-5f) << "tick " << tick;
-      EXPECT_LE(clip.y + clip.height, cell.y + cell.height + 1e-5f) << "tick " << tick;
-      EXPECT_GT(clip.width, 0.f) << "the visible part still draws (tick " << tick << ")";
-      EXPECT_GT(clip.height, 0.f) << "tick " << tick;
-      EXPECT_GT(leaving->opacity, 0.f) << "tick " << tick;
-    }
+    const auto* cellLayer = findLayer(compositor->lastMultiviewPlan, "multiview-pgm:take-out:tile:capture:g4");
+    if (cellLayer == nullptr) break;  // the cell has settled
+    const auto drawn = *cellLayer;
     (void)core.applyCommands(corevideo::rpc::Json::Array{});
+    const auto* program = findLayer(compositor->lastPlan, "take-out:tile:capture:g4");
+    if (program == nullptr) break;
+    const auto& r = program->rect;
+    expectSameRect(drawn.rect, inCell(r.x, r.y, r.width, r.height), "the cell shows Program's next box");
+    const bool partlyOff = (r.x < -1e-4f || r.y < -1e-4f || r.x + r.width > 1.f + 1e-4f ||
+                            r.y + r.height > 1.f + 1e-4f) &&
+                           r.x < 1.f && r.y < 1.f && r.x + r.width > 0.f && r.y + r.height > 0.f;
+    if (!partlyOff) continue;
+    sawPartlyOff = true;
+    // The visible part: the box within the frame (and within any clip of its own).
+    float left = std::max(0.f, r.x), top = std::max(0.f, r.y);
+    float right = std::min(1.f, r.x + r.width), bottom = std::min(1.f, r.y + r.height);
+    if (program->hasClipRect) {
+      left = std::max(left, program->clipRect.x);
+      top = std::max(top, program->clipRect.y);
+      right = std::min(right, program->clipRect.x + program->clipRect.width);
+      bottom = std::min(bottom, program->clipRect.y + program->clipRect.height);
+    }
+    ASSERT_GT(right, left);
+    ASSERT_GT(bottom, top);
+    const auto& mv = drawn.rect;
+    EXPECT_TRUE(mv.x < cell.x - 1e-4f || mv.y < cell.y - 1e-4f || mv.x + mv.width > cell.x + cell.width + 1e-4f ||
+                mv.y + mv.height > cell.y + cell.height + 1e-4f)
+        << "tick " << tick << ": the mapped box extends outside the cell, so only the clip keeps it in";
+    ASSERT_TRUE(drawn.hasClipRect);
+    expectSameRect(drawn.clipRect, inCell(left, top, right - left, bottom - top),
+                   "the clip is exactly the visible part, mapped into the cell");
+    EXPECT_GT(drawn.opacity, 0.f) << "tick " << tick;
   }
-  EXPECT_TRUE(sawPartlyOff) << "fixture: g4 was never seen partly outside the PGM cell mid-slide";
+  EXPECT_TRUE(sawPartlyOff) << "fixture: g4 was never seen partly off frame mid-slide";
 }
 
 // THE PROPERTY (owner report, live broadcast 2026-09-09: "Tiles background still
