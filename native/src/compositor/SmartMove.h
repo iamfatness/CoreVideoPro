@@ -6,8 +6,10 @@
 //
 // Spec: docs/superpowers/specs/2026-12-12-smart-move-transitions-design.md
 // section 5.2. Portable by design (std + modules/Interfaces.h only) so it
-// builds in the stub suite. Nothing here holds state.
+// builds in the stub suite (plus the pure TilesNameLine geometry). Nothing
+// here holds state.
 #include "modules/Interfaces.h"
+#include "compositor/TilesNameLine.h"
 
 #include <array>
 #include <cmath>
@@ -329,6 +331,316 @@ inline std::vector<Match> match(const std::vector<modules::CompositorRenderPlanL
   for (size_t j = 0; j < in.size(); ++j)
     if (!inDone[j]) result.push_back({-1, int(j), Treatment::FadeIn, {}, nullptr});
   return result;
+}
+
+// ---- Step 2: composition at a time (spec 5.3) ------------------------------
+
+// The move curve: a critically damped spring normalised so that s(0) = 0 and
+// s(T) = 1 exactly, w = 6.6384 / T, clamped to [0, 1]. durationMs <= 0 is 1.
+inline double curve(double elapsedMs, double durationMs) {
+  if (!(durationMs > 0.0)) return 1.0;
+  if (!(elapsedMs > 0.0)) return 0.0;  // also NaN
+  if (elapsedMs >= durationMs) return 1.0;
+  const double w = 6.6384 / durationMs;
+  const double end = 1.0 - (1.0 + w * durationMs) * std::exp(-w * durationMs);
+  const double value = (1.0 - (1.0 + w * elapsedMs) * std::exp(-w * elapsedMs)) / end;
+  return value < 0.0 ? 0.0 : value > 1.0 ? 1.0 : value;
+}
+
+enum class Edge { Left, Right, Top, Bottom };
+
+// The frame edge nearest the box centre; ties go left, right, top, bottom.
+inline Edge nearestEdge(const modules::CompositorLayerRect& r) {
+  const float cx = r.x + r.width * .5f, cy = r.y + r.height * .5f;
+  Edge edge = Edge::Left;
+  float best = cx;
+  if (1.f - cx < best) { best = 1.f - cx; edge = Edge::Right; }
+  if (cy < best) { best = cy; edge = Edge::Top; }
+  if (1.f - cy < best) { edge = Edge::Bottom; }
+  return edge;
+}
+
+// The same box placed just past `edge` (the frame is 0..1 on both axes).
+inline modules::CompositorLayerRect offFrame(const modules::CompositorLayerRect& r, Edge edge) {
+  auto out = r;
+  switch (edge) {
+    case Edge::Left: out.x = -r.width; break;
+    case Edge::Right: out.x = 1.f; break;
+    case Edge::Top: out.y = -r.height; break;
+    case Edge::Bottom: out.y = 1.f; break;
+  }
+  return out;
+}
+
+// What one composed frame did, for the take record and the log line. Each
+// count is per lead layer (a person, a wall background, an untouched layer);
+// followers (glow, name line) ride their tile and are not counted, so
+// `matched` reads as "people and backgrounds that glided". A wall background
+// that crossfades its colour while moving counts once, as matched.
+struct Summary {
+  int matched = 0, slidIn = 0, slidOut = 0, faded = 0, stayed = 0;
+};
+
+namespace detail {
+inline float lerp(float a, float b, double s) {
+  if (s >= 1.0) return b;  // exact landing: no pop at Settle
+  return a + (b - a) * float(s);
+}
+inline modules::CompositorLayerRect lerp(const modules::CompositorLayerRect& a,
+                                         const modules::CompositorLayerRect& b, double s) {
+  return {lerp(a.x, b.x, s), lerp(a.y, b.y, s), lerp(a.width, b.width, s), lerp(a.height, b.height, s)};
+}
+inline float clamp01(float v) { return v < 0.f ? 0.f : v > 1.f ? 1.f : v; }
+inline void stripPrefix(std::string& id, std::string_view prefix) {
+  if (id.size() >= prefix.size() && id.compare(0, prefix.size(), prefix) == 0) id.erase(0, prefix.size());
+}
+// The rule a follower layer rides under, or -1.
+inline int followerRule(const modules::CompositorRenderPlanLayer& layer, std::span<const Rule> rules) {
+  for (size_t r = 0; r < rules.size(); ++r) {
+    if (rules[r].identity && !rules[r].identity(layer).empty()) return -1;  // a lead first
+    if (rules[r].follows && !rules[r].follows(layer).empty()) return int(r);
+  }
+  return -1;
+}
+// The identity a lead layer carries under its first rule (reserved per-source
+// identities completed with the sourceId), or empty. Allocates only for leads.
+inline std::string leadIdentity(const modules::CompositorRenderPlanLayer& layer, std::span<const Rule> rules) {
+  for (const auto& rule : rules) {
+    const auto id = rule.identity ? rule.identity(layer) : std::string_view{};
+    if (!id.empty()) {
+      if (id.front() == '#' && id.back() == ':') return layer.sourceId.empty() ? std::string{} : std::string(id) + layer.sourceId;
+      return std::string(id);
+    }
+    if (rule.follows && !rule.follows(layer).empty()) return {};
+  }
+  return {};
+}
+// A person lead's identity (reserved '#' identities have no followers).
+inline std::string_view personLead(const modules::CompositorRenderPlanLayer& layer, std::span<const Rule> rules,
+                                   int& rule) {
+  for (size_t r = 0; r < rules.size(); ++r) {
+    const auto id = rules[r].identity ? rules[r].identity(layer) : std::string_view{};
+    if (!id.empty()) {
+      if (id.front() == '#') return {};
+      rule = int(r);
+      return id;
+    }
+    if (rules[r].follows && !rules[r].follows(layer).empty()) return {};
+  }
+  return {};
+}
+// Places a follower that sat at `own` beside its tile at `ref` (same side)
+// on the tile's box `box` this frame. A glow covers its tile; a name line
+// keeps its offset like TilesPlanAnimation does (followTilesNameLine).
+inline modules::CompositorLayerRect follow(const modules::CompositorRenderPlanLayer& follower,
+                                           const modules::CompositorLayerRect& ref,
+                                           const modules::CompositorLayerRect& box) {
+  if (sameRect(ref, box)) return follower.rect;  // the tile is where it was: exactly unchanged
+  if (sameRect(follower.rect, ref)) return box;
+  if (follower.kind == "overlay") {
+    const auto r = followTilesNameLine({follower.rect.x, follower.rect.y, follower.rect.width, follower.rect.height},
+                                       {ref.x, ref.y, ref.width, ref.height}, {box.x, box.y, box.width, box.height},
+                                       follower.overlay.appearance.anchor);
+    return {r.x, r.y, r.width, r.height};
+  }
+  // Any other follower keeps its place relative to the tile, scaled with it.
+  const float sx = box.width / ref.width, sy = box.height / ref.height;
+  return {box.x + (follower.rect.x - ref.x) * sx, box.y + (follower.rect.y - ref.y) * sy, follower.rect.width * sx,
+          follower.rect.height * sy};
+}
+}  // namespace detail
+
+// Composes one Smart move frame at `elapsedMs` of `durationMs` into `result`
+// (cleared first). `out` / `in` arrive namespaced by MediaCore ("take-out:"
+// +0 / "take-in:" +100000); the prefixes are set aside for matching and every
+// emitted layer carries its side's prefix and order again.
+//   Stay      the incoming layer, untouched (once).
+//   Move      the incoming layer; box from the outgoing box (or
+//             fromOverride[identity], the box Program last drew) to the
+//             incoming box on curve(); opacity likewise. A wall background
+//             whose fill differs is emitted twice at the moving box, the old
+//             colour fading out and the new fading in (Fade's linear math).
+//   Slide     the layer itself, translated to / from offFrame(nearestEdge)
+//             on curve(); opacity unchanged.
+//   Fade      Fade's math exactly: opacity * (1 - p) / * p, p = elapsed / T
+//             linear (MediaCore.cpp "fade" branch), box unchanged.
+// Followers (glow, name line) ride their tile's box this frame on their own
+// side, whatever their own treatment (a follower present on one side only
+// fades while it rides). An override also moves a stayed lead (the box
+// Program drew differs) and is where a leaving lead slides or fades from.
+// Allocations: match() (per call) plus `result` (reserved). A per-frame
+// caller can keep its `result` vector to reuse its capacity.
+inline Summary compose(std::vector<modules::CompositorRenderPlanLayer> out,
+                       std::vector<modules::CompositorRenderPlanLayer> in, double elapsedMs, double durationMs,
+                       const std::map<std::string, modules::CompositorLayerRect>& fromOverride,
+                       std::vector<modules::CompositorRenderPlanLayer>& result) {
+  using Rect = modules::CompositorLayerRect;
+  constexpr std::string_view kOut = "take-out:", kIn = "take-in:";
+  const std::span<const Rule> rules = kRules;
+  for (auto& l : out) detail::stripPrefix(l.layerId, kOut);
+  for (auto& l : in) detail::stripPrefix(l.layerId, kIn);
+
+  const auto matches = match(out, in, rules);
+  const double s = curve(elapsedMs, durationMs);
+  double progress = durationMs > 0.0 ? elapsedMs / durationMs : 1.0;
+  if (!(progress > 0.0)) progress = 0.0;
+  if (progress > 1.0) progress = 1.0;
+  const float p = float(progress);
+
+  const auto overrideFor = [&](std::string_view identity, const Rect& fallback) -> Rect {
+    if (identity.empty()) return fallback;
+    const auto found = fromOverride.find(std::string(identity));
+    return found != fromOverride.end() && detail::validBox(found->second) ? found->second : fallback;
+  };
+
+  // Each match's drawn box (leads first; followers then ride their lead).
+  struct Lead { int rule = -1; std::string_view identity; Rect box{}; Rect outRect{}; Rect inRect{}; bool hasOut = false, hasIn = false; };
+  std::vector<Lead> leads;
+  leads.reserve(matches.size());
+  std::vector<Rect> drawn(matches.size());
+  std::vector<bool> isFollower(matches.size(), false), stayMoves(matches.size(), false);
+  for (size_t k = 0; k < matches.size(); ++k) {
+    const auto& m = matches[k];
+    const auto* o = m.outIndex >= 0 ? &out[size_t(m.outIndex)] : nullptr;
+    const auto* n = m.inIndex >= 0 ? &in[size_t(m.inIndex)] : nullptr;
+    if (detail::followerRule(o ? *o : *n, rules) >= 0) {
+      isFollower[k] = true;
+      continue;
+    }
+    int rule = -1;
+    const auto person = detail::personLead(o ? *o : *n, rules, rule);
+    // A Stay match carries no identity; the override key is the lead's own.
+    std::string stayIdentity;
+    if (m.treatment == Treatment::Stay) stayIdentity = detail::leadIdentity(*n, rules);
+    const std::string_view identity = !m.identity.empty() ? std::string_view(m.identity) : std::string_view(stayIdentity);
+    Rect box{};
+    switch (m.treatment) {
+      case Treatment::Stay: {
+        const Rect from = overrideFor(identity, n->rect);
+        stayMoves[k] = !detail::sameRect(from, n->rect);
+        box = stayMoves[k] ? detail::lerp(from, n->rect, s) : n->rect;
+        break;
+      }
+      case Treatment::Move: box = detail::lerp(overrideFor(identity, o->rect), n->rect, s); break;
+      case Treatment::SlideOut: {
+        const Rect from = overrideFor(identity, o->rect);
+        box = detail::lerp(from, offFrame(from, nearestEdge(from)), s);
+        break;
+      }
+      case Treatment::SlideIn: box = detail::lerp(offFrame(n->rect, nearestEdge(n->rect)), n->rect, s); break;
+      case Treatment::FadeOut: box = overrideFor(identity, o->rect); break;
+      case Treatment::FadeIn: box = n->rect; break;
+    }
+    drawn[k] = box;
+    if (!person.empty()) {
+      Lead lead;
+      lead.rule = rule;
+      lead.identity = person;
+      lead.box = box;
+      if (o) { lead.outRect = o->rect; lead.hasOut = true; }
+      if (n) { lead.inRect = n->rect; lead.hasIn = true; }
+      leads.push_back(lead);
+    }
+  }
+  const auto leadFor = [&](int rule, std::string_view identity) -> const Lead* {
+    for (const auto& lead : leads)
+      if (lead.rule == rule && lead.identity == identity) return &lead;
+    return nullptr;
+  };
+  for (size_t k = 0; k < matches.size(); ++k) {
+    if (!isFollower[k]) continue;
+    const auto& m = matches[k];
+    // A follower drawn from its incoming layer rides relative to the incoming
+    // tile; one only on the outgoing side, relative to the outgoing tile.
+    const bool fromIn = m.inIndex >= 0;
+    const auto& self = fromIn ? in[size_t(m.inIndex)] : out[size_t(m.outIndex)];
+    const int rule = detail::followerRule(self, rules);
+    const auto* lead = leadFor(rule, rules[size_t(rule)].follows(self));
+    if (lead && (fromIn ? lead->hasIn : lead->hasOut)) {
+      drawn[k] = detail::follow(self, fromIn ? lead->inRect : lead->outRect, lead->box);
+      continue;
+    }
+    // No lead on its own side: it keeps the treatment's own geometry.
+    switch (m.treatment) {
+      case Treatment::Move: drawn[k] = detail::lerp(out[size_t(m.outIndex)].rect, self.rect, s); break;
+      case Treatment::SlideOut: drawn[k] = detail::lerp(self.rect, offFrame(self.rect, nearestEdge(self.rect)), s); break;
+      case Treatment::SlideIn: drawn[k] = detail::lerp(offFrame(self.rect, nearestEdge(self.rect)), self.rect, s); break;
+      default: drawn[k] = self.rect; break;
+    }
+  }
+
+  result.clear();
+  result.reserve(out.size() + in.size());
+  Summary summary;
+  // Outgoing-side layers first (take-out: order), then incoming, each in plan order.
+  std::vector<int> outMatch(out.size(), -1), inMatch(in.size(), -1);
+  for (size_t k = 0; k < matches.size(); ++k) {
+    if (matches[k].outIndex >= 0) outMatch[size_t(matches[k].outIndex)] = int(k);
+    if (matches[k].inIndex >= 0) inMatch[size_t(matches[k].inIndex)] = int(k);
+  }
+  // A wall background whose colour changes crossfades while it moves
+  // (decided before any layer is handed to `result`).
+  std::vector<bool> crossfade(matches.size(), false);
+  for (size_t k = 0; k < matches.size(); ++k) {
+    const auto& m = matches[k];
+    if (m.treatment != Treatment::Move || m.identity != detail::kWallBg) continue;
+    const auto& a = out[size_t(m.outIndex)];
+    const auto& b = in[size_t(m.inIndex)];
+    crossfade[k] = a.hasFillColor != b.hasFillColor || (a.hasFillColor && a.fillColor != b.fillColor);
+  }
+  const auto emit = [&](modules::CompositorRenderPlanLayer& layer, std::string_view prefix, const Rect& rect,
+                        float opacity) {
+    layer.layerId.insert(0, prefix);
+    layer.rect = rect;
+    layer.opacity = detail::clamp01(opacity);
+    result.push_back(std::move(layer));
+  };
+  for (size_t i = 0; i < out.size(); ++i) {
+    const size_t k = size_t(outMatch[i]);
+    const auto& m = matches[k];
+    auto& layer = out[i];
+    switch (m.treatment) {
+      case Treatment::SlideOut:
+        if (!isFollower[k]) ++summary.slidOut;
+        emit(layer, kOut, drawn[k], layer.opacity);
+        break;
+      case Treatment::FadeOut:
+        if (!isFollower[k]) ++summary.faded;
+        emit(layer, kOut, drawn[k], layer.opacity * (1.f - p));
+        break;
+      case Treatment::Move:
+        if (crossfade[k]) emit(layer, kOut, drawn[k], layer.opacity * (1.f - p));
+        break;
+      default: break;  // Stay and Move draw the incoming layer
+    }
+  }
+  for (size_t j = 0; j < in.size(); ++j) {
+    const size_t k = size_t(inMatch[j]);
+    const auto& m = matches[k];
+    auto& layer = in[j];
+    switch (m.treatment) {
+      case Treatment::Stay:
+        if (!isFollower[k]) ++(stayMoves[k] ? summary.matched : summary.stayed);
+        emit(layer, kIn, drawn[k], layer.opacity);
+        break;
+      case Treatment::Move: {
+        if (!isFollower[k]) ++summary.matched;
+        if (crossfade[k]) emit(layer, kIn, drawn[k], layer.opacity * p);
+        else emit(layer, kIn, drawn[k], detail::lerp(out[size_t(m.outIndex)].opacity, layer.opacity, s));
+        break;
+      }
+      case Treatment::SlideIn:
+        if (!isFollower[k]) ++summary.slidIn;
+        emit(layer, kIn, drawn[k], layer.opacity);
+        break;
+      case Treatment::FadeIn:
+        if (!isFollower[k]) ++summary.faded;
+        emit(layer, kIn, drawn[k], layer.opacity * p);
+        break;
+      default: break;
+    }
+  }
+  return summary;
 }
 
 }  // namespace corevideo::compositor::smart_move

@@ -3,6 +3,7 @@
 
 #include <cmath>
 #include <limits>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -296,5 +297,314 @@ TEST(SmartMove, EveryLayerAppearsExactlyOnce) {
   EXPECT_EQ(moved, 9 + 1);       // nine shared members plus the wall background
   EXPECT_EQ(slidOut, 7 + 7);     // seven departing tiles, each with its glow
   EXPECT_EQ(stayed, 1);
+}
+
+// ---- Task 2: composition at a time -------------------------------------
+
+using Layers = std::vector<CompositorRenderPlanLayer>;
+using Overrides = std::map<std::string, CompositorLayerRect>;
+
+// MediaCore namespaces both plans before composing (take-out: +0,
+// take-in: +100000).
+Layers takeOut(Layers layers) {
+  for (auto& l : layers) l.layerId = "take-out:" + l.layerId;
+  return layers;
+}
+Layers takeIn(Layers layers) {
+  for (auto& l : layers) {
+    l.layerId = "take-in:" + l.layerId;
+    l.order += 100000;
+  }
+  return layers;
+}
+const CompositorRenderPlanLayer* findLayer(const Layers& layers, const std::string& id) {
+  for (const auto& l : layers)
+    if (l.layerId == id) return &l;
+  return nullptr;
+}
+int countLayer(const Layers& layers, const std::string& id) {
+  int n = 0;
+  for (const auto& l : layers) n += l.layerId == id ? 1 : 0;
+  return n;
+}
+bool sameRect(const CompositorLayerRect& a, const CompositorLayerRect& b) {
+  return a.x == b.x && a.y == b.y && a.width == b.width && a.height == b.height;
+}
+Layers composeAt(const Layers& out, const Layers& in, double elapsed, double duration,
+                 const Overrides& from = {}, sm::Summary* summary = nullptr) {
+  Layers result;
+  const auto s = sm::compose(takeOut(out), takeIn(in), elapsed, duration, from, result);
+  if (summary) *summary = s;
+  return result;
+}
+
+TEST(SmartMove, CurveStartsAtZeroAndLandsExactlyAtTheDuration) {
+  EXPECT_EQ(sm::curve(0, 300), 0.0);
+  EXPECT_EQ(sm::curve(300, 300), 1.0);
+  EXPECT_NEAR(sm::curve(150, 300), 0.852, 0.005);
+  double previous = -1;
+  for (int t = 0; t <= 300; ++t) {
+    const double v = sm::curve(t, 300);
+    EXPECT_GE(v, previous) << t;
+    EXPECT_GE(v, 0.0);
+    EXPECT_LE(v, 1.0);
+    previous = v;
+  }
+  EXPECT_EQ(sm::curve(400, 300), 1.0);
+  EXPECT_EQ(sm::curve(-5, 300), 0.0);
+  EXPECT_EQ(sm::curve(0, 0), 1.0);
+  EXPECT_EQ(sm::curve(10, -1), 1.0);
+}
+
+TEST(SmartMove, AMovedTileIsAtItsOldBoxAtZeroAndItsNewBoxAtTheEnd) {
+  const CompositorLayerRect oldBox{.1f, .2f, .3f, .4f};
+  const CompositorLayerRect newBox{.55f, .05f, .35f, .45f};
+  auto incoming = tile("zoom:1", newBox);
+  incoming.opacity = .8f;
+  const Layers out{tile("zoom:1", oldBox)}, in{incoming};
+
+  const auto start = composeAt(out, in, 0, 500);
+  ASSERT_EQ(start.size(), 1u);
+  if (start.size() != 1u) return;
+  EXPECT_EQ(start[0].layerId, "take-in:tile:zoom:1");
+  EXPECT_TRUE(sameRect(start[0].rect, oldBox));
+  EXPECT_EQ(start[0].order, 100000);
+
+  const auto middle = composeAt(out, in, 250, 500);
+  ASSERT_EQ(middle.size(), 1u);
+  if (middle.size() != 1u) return;
+  const float s = float(sm::curve(250, 500));
+  EXPECT_NEAR(middle[0].rect.x, oldBox.x + (newBox.x - oldBox.x) * s, 1e-6);
+  EXPECT_NEAR(middle[0].rect.width, oldBox.width + (newBox.width - oldBox.width) * s, 1e-6);
+
+  const auto end = composeAt(out, in, 500, 500);
+  ASSERT_EQ(end.size(), 1u);
+  if (end.size() != 1u) return;
+  EXPECT_EQ(end[0].layerId, "take-in:tile:zoom:1");
+  EXPECT_TRUE(sameRect(end[0].rect, newBox));
+  EXPECT_NEAR(end[0].opacity, .8f, 1e-6);
+}
+
+TEST(SmartMove, AMovedTileUsesTheFromOverride) {
+  const CompositorLayerRect drawn{.3f, .3f, .2f, .2f};
+  const Layers out{tile("zoom:1", kLeft)}, in{tile("zoom:1", kRight)};
+  const Overrides from{{"zoom:1", drawn}};
+  const auto start = composeAt(out, in, 0, 300, from);
+  ASSERT_EQ(start.size(), 1u);
+  if (start.size() != 1u) return;
+  EXPECT_TRUE(sameRect(start[0].rect, drawn));
+  const auto end = composeAt(out, in, 300, 300, from);
+  ASSERT_EQ(end.size(), 1u);
+  if (end.size() != 1u) return;
+  EXPECT_TRUE(sameRect(end[0].rect, kRight));
+  // An override for another identity changes nothing.
+  const auto other = composeAt(out, in, 0, 300, {{"zoom:9", drawn}});
+  ASSERT_EQ(other.size(), 1u);
+  if (other.size() != 1u) return;
+  EXPECT_TRUE(sameRect(other[0].rect, kLeft));
+}
+
+TEST(SmartMove, SlidesUseTheNearestEdge) {
+  const CompositorLayerRect leftBox{.1f, .3f, .2f, .3f};  // centre x .2
+  EXPECT_EQ(sm::nearestEdge(leftBox), sm::Edge::Left);
+  EXPECT_EQ(sm::nearestEdge({.7f, .3f, .2f, .3f}), sm::Edge::Right);
+  EXPECT_EQ(sm::nearestEdge({.4f, .05f, .2f, .2f}), sm::Edge::Top);
+  EXPECT_EQ(sm::nearestEdge({.4f, .75f, .2f, .2f}), sm::Edge::Bottom);
+  EXPECT_EQ(sm::nearestEdge(kFull), sm::Edge::Left);  // all tie: left first
+  EXPECT_EQ(sm::nearestEdge({.5f, 0.f, .5f, .5f}), sm::Edge::Right);  // right ties top: right first
+  EXPECT_TRUE(sameRect(sm::offFrame(leftBox, sm::Edge::Left), {-.2f, .3f, .2f, .3f}));
+  EXPECT_TRUE(sameRect(sm::offFrame(leftBox, sm::Edge::Right), {1.f, .3f, .2f, .3f}));
+  EXPECT_TRUE(sameRect(sm::offFrame(leftBox, sm::Edge::Top), {.1f, -.3f, .2f, .3f}));
+  EXPECT_TRUE(sameRect(sm::offFrame(leftBox, sm::Edge::Bottom), {.1f, 1.f, .2f, .3f}));
+
+  auto leaving = tile("zoom:2", leftBox);
+  leaving.opacity = .9f;
+  const CompositorLayerRect rightBox{.7f, .3f, .2f, .3f};
+  const Layers out{leaving}, in{tile("zoom:3", rightBox)};
+
+  const auto start = composeAt(out, in, 0, 300);
+  ASSERT_EQ(start.size(), 2u);
+  if (start.size() != 2u) return;
+  const auto* goneAt0 = findLayer(start, "take-out:tile:zoom:2");
+  const auto* newAt0 = findLayer(start, "take-in:tile:zoom:3");
+  ASSERT_NE(goneAt0, nullptr);
+  ASSERT_NE(newAt0, nullptr);
+  if (!goneAt0 || !newAt0) return;
+  EXPECT_TRUE(sameRect(goneAt0->rect, leftBox));
+  EXPECT_TRUE(sameRect(newAt0->rect, sm::offFrame(rightBox, sm::Edge::Right)));
+  EXPECT_NEAR(goneAt0->opacity, .9f, 1e-6);
+  EXPECT_NEAR(newAt0->opacity, 1.f, 1e-6);
+
+  const auto end = composeAt(out, in, 300, 300);
+  const auto* gone = findLayer(end, "take-out:tile:zoom:2");
+  const auto* arrived = findLayer(end, "take-in:tile:zoom:3");
+  ASSERT_NE(gone, nullptr);
+  ASSERT_NE(arrived, nullptr);
+  if (!gone || !arrived) return;
+  EXPECT_TRUE(sameRect(gone->rect, sm::offFrame(leftBox, sm::Edge::Left)));
+  EXPECT_TRUE(sameRect(arrived->rect, rightBox));
+  EXPECT_NEAR(gone->opacity, .9f, 1e-6);
+  EXPECT_NEAR(arrived->opacity, 1.f, 1e-6);
+  EXPECT_EQ(gone->order, 0);
+  EXPECT_EQ(arrived->order, 100000);
+}
+
+TEST(SmartMove, FadedLayersUseFadeMath) {
+  auto oldMedia = layer("media:a", "media", kFull);
+  oldMedia.mediaAssetId = "a";
+  oldMedia.opacity = .8f;
+  auto newMedia = layer("media:b", "media", kFull);
+  newMedia.mediaAssetId = "b";
+  newMedia.opacity = .6f;
+  const auto result = composeAt({oldMedia}, {newMedia}, 75, 300);  // T/4, linear like Fade
+  const auto* o = findLayer(result, "take-out:media:a");
+  const auto* n = findLayer(result, "take-in:media:b");
+  ASSERT_NE(o, nullptr);
+  ASSERT_NE(n, nullptr);
+  if (!o || !n) return;
+  EXPECT_NEAR(o->opacity, .75f * .8f, 1e-6);
+  EXPECT_NEAR(n->opacity, .25f * .6f, 1e-6);
+  EXPECT_TRUE(sameRect(o->rect, kFull));
+  EXPECT_TRUE(sameRect(n->rect, kFull));
+}
+
+TEST(SmartMove, AWallBackgroundWithADifferentColourCrossfadesWhileMoving) {
+  auto bg = [](const std::string& wall, CompositorLayerRect rect, const std::string& colour) {
+    auto l = layer("tiles-bg:" + wall, "tiles-background", rect);
+    l.hasFillColor = true;
+    l.fillColor = colour;
+    return l;
+  };
+  const Layers out{bg("tiles:a", kFull, "#000000")}, in{bg("tiles:b", kTop, "#202020")};
+  const auto result = composeAt(out, in, 75, 300);
+  ASSERT_EQ(result.size(), 2u);
+  if (result.size() != 2u) return;
+  const auto* o = findLayer(result, "take-out:tiles-bg:tiles:a");
+  const auto* n = findLayer(result, "take-in:tiles-bg:tiles:b");
+  ASSERT_NE(o, nullptr);
+  ASSERT_NE(n, nullptr);
+  if (!o || !n) return;
+  EXPECT_TRUE(sameRect(o->rect, n->rect));  // both at the moving rect
+  const float s = float(sm::curve(75, 300));
+  EXPECT_NEAR(n->rect.height, 1.f + (.5f - 1.f) * s, 1e-6);
+  EXPECT_NEAR(o->opacity, .75f, 1e-6);
+  EXPECT_NEAR(n->opacity, .25f, 1e-6);
+  EXPECT_EQ(o->fillColor, "#000000");
+  EXPECT_EQ(n->fillColor, "#202020");
+
+  // Same colour: one layer, no crossfade.
+  const auto same = composeAt(out, {bg("tiles:b", kTop, "#000000")}, 75, 300);
+  ASSERT_EQ(same.size(), 1u);
+  if (same.size() != 1u) return;
+  EXPECT_EQ(same[0].layerId, "take-in:tiles-bg:tiles:b");
+  EXPECT_NEAR(same[0].opacity, 1.f, 1e-6);
+}
+
+TEST(SmartMove, SummaryCountsEachTreatment) {
+  auto glow = [](const std::string& member, CompositorLayerRect rect) {
+    return layer("tiles-glow:" + member, "tiles-glow", rect);
+  };
+  auto stay = layer("background:a", "media", kFull);
+  stay.mediaAssetId = "asset";
+  auto oldMedia = layer("media:a", "media", kFull);
+  oldMedia.mediaAssetId = "a";
+  auto newMedia = layer("media:b", "media", kFull);
+  newMedia.mediaAssetId = "b";
+  const Layers out{stay, tile("zoom:1", kLeft), glow("zoom:1", kLeft), tile("zoom:2", kRight), oldMedia};
+  const Layers in{stay, tile("zoom:1", kTop), glow("zoom:1", kTop), tile("zoom:3", kBottom), newMedia};
+  sm::Summary summary;
+  const auto result = composeAt(out, in, 100, 300, {}, &summary);
+  EXPECT_EQ(summary.matched, 1);  // zoom:1 (its glow rides it and is not counted)
+  EXPECT_EQ(summary.slidOut, 1);  // zoom:2
+  EXPECT_EQ(summary.slidIn, 1);   // zoom:3
+  EXPECT_EQ(summary.faded, 2);    // media:a out, media:b in
+  EXPECT_EQ(summary.stayed, 1);   // background:a
+  EXPECT_EQ(result.size(), 7u);
+  EXPECT_EQ(countLayer(result, "take-in:background:a"), 1);
+  EXPECT_EQ(countLayer(result, "take-out:background:a"), 0);
+
+  sm::Summary none;
+  composeAt({oldMedia}, {newMedia}, 0, 300, {}, &none);
+  EXPECT_EQ(none.matched, 0);
+  EXPECT_EQ(none.faded, 2);
+}
+
+TEST(SmartMove, FollowersTakeTheirTilesInterpolatedBox) {
+  auto glow = [](const std::string& member, CompositorLayerRect rect) {
+    return layer("tiles-glow:" + member, "tiles-glow", rect);
+  };
+  // The name band sits in the tile's lower-left corner, inset .02 / .03.
+  auto name = [](const std::string& member, CompositorLayerRect tileRect) {
+    auto l = layer("tile-name:" + member, "overlay",
+                   {tileRect.x + .02f, tileRect.y + tileRect.height - .03f - .05f, .2f, .05f});
+    l.hasOverlayContent = true;
+    l.overlay.appearance.anchor = "lower-left";
+    return l;
+  };
+  const CompositorLayerRect oldBox{0.f, 0.f, .5f, 1.f};
+  const CompositorLayerRect newBox{.5f, 0.f, .5f, .5f};
+  const CompositorLayerRect drawn{.1f, .1f, .4f, .8f};
+  const Layers out{tile("zoom:1", oldBox), glow("zoom:1", oldBox), name("zoom:1", oldBox)};
+  const Layers in{tile("zoom:1", newBox), glow("zoom:1", newBox), name("zoom:1", newBox)};
+
+  for (const double t : {0.0, 120.0, 300.0}) {
+    const auto result = composeAt(out, in, t, 300, {{"zoom:1", drawn}});
+    ASSERT_EQ(result.size(), 3u) << t;
+    if (result.size() != 3u) return;
+    const auto* v = findLayer(result, "take-in:tile:zoom:1");
+    const auto* g = findLayer(result, "take-in:tiles-glow:zoom:1");
+    const auto* n = findLayer(result, "take-in:tile-name:zoom:1");
+    ASSERT_NE(v, nullptr);
+    ASSERT_NE(g, nullptr);
+    ASSERT_NE(n, nullptr);
+    if (!v || !g || !n) return;
+    EXPECT_TRUE(sameRect(g->rect, v->rect)) << t;
+    const auto expected = corevideo::compositor::followTilesNameLine(
+        {in[2].rect.x, in[2].rect.y, in[2].rect.width, in[2].rect.height},
+        {newBox.x, newBox.y, newBox.width, newBox.height},
+        {v->rect.x, v->rect.y, v->rect.width, v->rect.height}, "lower-left");
+    EXPECT_NEAR(n->rect.x, expected.x, 1e-6) << t;
+    EXPECT_NEAR(n->rect.y, expected.y, 1e-6) << t;
+    EXPECT_NEAR(n->rect.width, expected.width, 1e-6) << t;
+    if (t == 0.0) EXPECT_TRUE(sameRect(v->rect, drawn));
+    if (t == 300.0) EXPECT_TRUE(sameRect(n->rect, in[2].rect));
+  }
+
+  // A follower on only one side rides its tile while it fades: the outgoing
+  // glow (no incoming glow) takes the moving tile box, the incoming name
+  // keeps its offset from the moving tile.
+  const Layers outGlowOnly{tile("zoom:1", oldBox), glow("zoom:1", oldBox)};
+  const Layers inNameOnly{tile("zoom:1", newBox), name("zoom:1", newBox)};
+  const auto mid = composeAt(outGlowOnly, inNameOnly, 150, 300);
+  ASSERT_EQ(mid.size(), 3u);
+  if (mid.size() != 3u) return;
+  const auto* v = findLayer(mid, "take-in:tile:zoom:1");
+  const auto* g = findLayer(mid, "take-out:tiles-glow:zoom:1");
+  const auto* n = findLayer(mid, "take-in:tile-name:zoom:1");
+  ASSERT_NE(v, nullptr);
+  ASSERT_NE(g, nullptr);
+  ASSERT_NE(n, nullptr);
+  if (!v || !g || !n) return;
+  EXPECT_TRUE(sameRect(g->rect, v->rect));
+  EXPECT_NEAR(g->opacity, .5f, 1e-6);
+  EXPECT_NEAR(n->opacity, .5f, 1e-6);
+  const auto expected = corevideo::compositor::followTilesNameLine(
+      {inNameOnly[1].rect.x, inNameOnly[1].rect.y, inNameOnly[1].rect.width, inNameOnly[1].rect.height},
+      {newBox.x, newBox.y, newBox.width, newBox.height},
+      {v->rect.x, v->rect.y, v->rect.width, v->rect.height}, "lower-left");
+  EXPECT_NEAR(n->rect.x, expected.x, 1e-6);
+  EXPECT_NEAR(n->rect.y, expected.y, 1e-6);
+
+  // Followers of a stayed tile do not move at all.
+  const Layers same{tile("zoom:1", oldBox), glow("zoom:1", oldBox), name("zoom:1", oldBox)};
+  const auto still = composeAt(same, same, 150, 300);
+  ASSERT_EQ(still.size(), 3u);
+  if (still.size() != 3u) return;
+  for (const auto& l : still) {
+    const auto* original = findLayer(same, l.layerId.substr(8));
+    ASSERT_NE(original, nullptr) << l.layerId;
+    if (original) EXPECT_TRUE(sameRect(l.rect, original->rect)) << l.layerId;
+    EXPECT_EQ(l.opacity, 1.f) << l.layerId;
+  }
 }
 }  // namespace
