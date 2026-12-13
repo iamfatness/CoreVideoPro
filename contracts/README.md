@@ -264,8 +264,8 @@ Invariants of `control.platforms.json` (checked by the tests and by `contract:ch
 
 - Exactly one row per registry action, in registry order, and one row per state field, in
   `StateFields` order. No id appears twice (the tests parse arrays, so duplicates are visible).
-- At the RC1 baseline (+4 ohg.gfx rows since #1424): 114 action rows (13 supported, 2 notApplicable, 99 blocked: RC2 12,
-  RC3 11, STU 10, AUD 2, MED 3, TIL 8, GFX 47, OUT 3, BRW 3) and 29 feedback rows
+- At the RC1 baseline: 110 action rows (13 supported, 2 notApplicable, 95 blocked: RC2 12,
+  RC3 11, STU 10, AUD 2, MED 3, TIL 8, GFX 43, OUT 3, BRW 3) and 29 feedback rows
   (10 supported, 2 notApplicable). Rows only ever move toward `supported`.
 - `showEngine.restart` and the `ohg/health/engine` / `ohg/shadow/lastCommand` state fields were removed with the
   retired OHG show engine (#1424); the Mac "not available" example is now `view.setMode`.
