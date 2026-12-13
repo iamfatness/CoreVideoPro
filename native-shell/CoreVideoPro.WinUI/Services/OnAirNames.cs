@@ -1,0 +1,101 @@
+using System.Globalization;
+using System.Text;
+using CoreVideoPro.MediaCore.Services;
+
+namespace CoreVideoPro.WinUI.Services;
+
+public enum NameOrigin { Typed, Mukana, Zoom }
+
+/// <summary>
+/// The default on-air names and secondary lines for the current inputs (#1425): the Mukana registered name, else the
+/// cleaned Zoom name. Operator-typed text layers over it and is never written into it.
+/// </summary>
+public sealed record OnAirNameBook(
+    IReadOnlyDictionary<string, string> DefaultNames,
+    IReadOnlyDictionary<string, string> DefaultLines,
+    IReadOnlyDictionary<string, MukanaNameMatch> Matches,
+    string Signature)
+{
+    public static OnAirNameBook Empty { get; } = new(
+        new Dictionary<string, string>(), new Dictionary<string, string>(), new Dictionary<string, MukanaNameMatch>(), "");
+
+    public string DefaultName(string? sourceId, string raw) =>
+        sourceId is not null && DefaultNames.TryGetValue(sourceId, out var n) ? n : raw;
+
+    public string DefaultLine(string? sourceId, string derived) =>
+        sourceId is not null && DefaultLines.TryGetValue(sourceId, out var l) ? l : derived;
+
+    public NameOrigin Origin(string? sourceId, IReadOnlyDictionary<string, string> typed)
+    {
+        if (sourceId is null) return NameOrigin.Zoom;
+        if (typed.TryGetValue(sourceId, out var t) && !string.IsNullOrWhiteSpace(t)) return NameOrigin.Typed;
+        return Matches.TryGetValue(sourceId, out var m) && !string.IsNullOrWhiteSpace(m.Name)
+            ? NameOrigin.Mukana : NameOrigin.Zoom;
+    }
+
+    public IReadOnlyDictionary<string, string> Effective(IReadOnlyDictionary<string, string> typed)
+    {
+        var map = new Dictionary<string, string>(DefaultNames, StringComparer.Ordinal);
+        foreach (var kv in typed)
+            if (!string.IsNullOrWhiteSpace(kv.Value)) map[kv.Key] = kv.Value;
+        return map;
+    }
+}
+
+public static class OnAirNames
+{
+    public static OnAirNameBook Build(IReadOnlyList<MukanaNameCandidate> candidates, MukanaNameResult mukana, bool enabled)
+    {
+        var names = new Dictionary<string, string>(StringComparer.Ordinal);
+        var lines = new Dictionary<string, string>(StringComparer.Ordinal);
+        var matches = new Dictionary<string, MukanaNameMatch>(StringComparer.Ordinal);
+
+        foreach (var c in candidates)
+        {
+            MukanaNameMatch? m = null;
+            if (enabled && mukana.Matches.TryGetValue(c.SourceId, out var found)) { m = found; matches[c.SourceId] = found; }
+            bool hasName = m is not null && !string.IsNullOrWhiteSpace(m.Name);
+
+            if (c.IsZoom)
+            {
+                var name = hasName ? m!.Name : GraphicsTileNames.NameOnly(GraphicsTileNames.Clean(c.RawName));
+                if (!string.IsNullOrEmpty(name) && !string.Equals(name, c.RawName, StringComparison.Ordinal))
+                    names[c.SourceId] = name;
+            }
+            else if (hasName)
+            {
+                names[c.SourceId] = m!.Name;
+            }
+            if (m is not null && !string.IsNullOrWhiteSpace(m.Location)) lines[c.SourceId] = m.Location;
+        }
+
+        var sb = new StringBuilder();
+        foreach (var kv in names.OrderBy(k => k.Key, StringComparer.Ordinal)) sb.Append("n|").Append(kv.Key).Append('|').Append(kv.Value).Append('\n');
+        foreach (var kv in lines.OrderBy(k => k.Key, StringComparer.Ordinal)) sb.Append("l|").Append(kv.Key).Append('|').Append(kv.Value).Append('\n');
+        foreach (var kv in matches.OrderBy(k => k.Key, StringComparer.Ordinal))
+            sb.Append("m|").Append(kv.Key).Append('|').Append(kv.Value.Pin.ToString(CultureInfo.InvariantCulture)).Append('|').Append(kv.Value.How).Append('\n');
+        return new OnAirNameBook(names, lines, matches, sb.ToString());
+    }
+
+    /// <summary>
+    /// Log lines for inputs that gained, changed or lost a match. Ambiguous inputs are listed from <paramref name="result"/>
+    /// on every call, so the caller gates the call on a signature change.
+    /// </summary>
+    public static IReadOnlyList<string> LogLines(OnAirNameBook before, OnAirNameBook after, MukanaNameResult result)
+    {
+        var lines = new List<string>();
+        foreach (var kv in after.Matches.OrderBy(k => k.Key, StringComparer.Ordinal))
+        {
+            var m = kv.Value;
+            if (before.Matches.TryGetValue(kv.Key, out var old) && old == m) continue;
+            var how = m.How == MukanaNameHow.Linked ? "linked" : "pin-in-name";
+            lines.Add($"mukana-names: {kv.Key} -> PIN {m.Pin.ToString(CultureInfo.InvariantCulture)} ({how}) \"{m.Name}\" / \"{m.Location}\"");
+        }
+        foreach (var kv in before.Matches.OrderBy(k => k.Key, StringComparer.Ordinal))
+            if (!after.Matches.ContainsKey(kv.Key))
+                lines.Add($"mukana-names: {kv.Key} lost PIN {kv.Value.Pin.ToString(CultureInfo.InvariantCulture)}");
+        foreach (var kv in result.Ambiguous.OrderBy(k => k.Key, StringComparer.Ordinal))
+            lines.Add($"mukana-names: {kv.Key} ambiguous PINs {string.Join(",", kv.Value.Select(p => p.ToString(CultureInfo.InvariantCulture)))}");
+        return lines;
+    }
+}
