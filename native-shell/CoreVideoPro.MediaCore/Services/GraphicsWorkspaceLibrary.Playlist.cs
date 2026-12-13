@@ -7,16 +7,10 @@ public sealed partial class GraphicsWorkspaceLibrary
 {
     /// <summary>The five default rows for a show starter, built from the same curated
     /// templates and sample copy that <see cref="GraphicsShowStarters.Prepare"/> uses.
-    /// Hotkeys F1..F5 in row order. With <paramref name="ohgEnabled"/> (P1 Task 12) the OHG
-    /// Q&amp;A question and Headline rows follow, on the starter's lower third. Pure; nothing is
-    /// created, cued or shown.</summary>
-    public static IReadOnlyList<GraphicsPlaylistRow> DefaultPlaylistFor(GraphicsShowStarter starter, NativeGraphicsState state, bool ohgEnabled = false)
-    {
-        var rows = DefaultStarterRows(starter, state);
-        if (!ohgEnabled) return rows;
-        var lowerThird = GraphicsShowStarters.Prepare(starter, state)[0];
-        return [.. rows, .. OhgFeedRows(lowerThird.Template, lowerThird.Draft.Style, rows)];
-    }
+    /// Hotkeys F1..F5 in row order. No Q&amp;A question or Headline row: those are added on
+    /// request (<see cref="OhgFeedRows"/>). Pure; nothing is created, cued or shown.</summary>
+    public static IReadOnlyList<GraphicsPlaylistRow> DefaultPlaylistFor(GraphicsShowStarter starter, NativeGraphicsState state)
+        => DefaultStarterRows(starter, state);
 
     /// <summary>W6 D1: whether the show has rows the operator made. The Tile names row that "Name people on screen" adds to every new show does
     /// not count, so a show holding only it still offers the starter card and the starter rows.</summary>
@@ -31,9 +25,9 @@ public sealed partial class GraphicsWorkspaceLibrary
         return [.. starter.Where(r => existing.All(e => e.Id != r.Id)).Select(r => keys.Contains(r.Hotkey) ? r with { Hotkey = "" } : r), .. existing];
     }
 
-    /// <summary>P1 Task 12: the OHG feed rows missing from <paramref name="existing"/> — a Q&amp;A question row (name =
+    /// <summary>P1 Task 12: the feed rows missing from <paramref name="existing"/> — a Q&amp;A question row (name =
     /// the question, title = "from {asker}") and a Headline row (name = the headline), both Title rows on the given
-    /// lower-third template, with empty text until the show engine supplies it. No hotkey (the F-keys belong to the
+    /// lower-third template, with empty text until a question is approved or the headline is typed. The method name is kept (#1424). No hotkey (the F-keys belong to the
     /// operator's own rows).</summary>
     public static IReadOnlyList<GraphicsPlaylistRow> OhgFeedRows(NativeGraphicsTemplate lowerThird, LowerThirdAppearance? style, IReadOnlyList<GraphicsPlaylistRow> existing)
     {

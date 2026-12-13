@@ -122,7 +122,7 @@ public static class GraphicsPlayoutActions
                 if (studio.GraphicsWorkspace.State is not { CoreEpoch.Length: > 0 } state)
                     return ControlInvokeResult.Fail("Native Graphics is unavailable. Start the engine, then add your first graphic.");
                 IReadOnlyList<GraphicsPlaylistRow> rows;
-                try { rows = GraphicsWorkspaceLibrary.DefaultPlaylistFor(starter, state, ohgEnabled: studio.OhgShow is not null); }
+                try { rows = GraphicsWorkspaceLibrary.DefaultPlaylistFor(starter, state); }
                 catch (InvalidOperationException ex) { return ControlInvokeResult.Fail(ex.Message); }
                 var layouts = playout.Layouts.Count == 0 ? GraphicsWorkspaceLibrary.DefaultShotLayouts() : null;
                 return await studio.GraphicsLibrary.SavePlaylistAsync(rows, layouts) ? ControlInvokeResult.Success : ControlInvokeResult.Fail(studio.GraphicsLibrary.Status);

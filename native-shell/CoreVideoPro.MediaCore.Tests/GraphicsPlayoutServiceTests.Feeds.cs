@@ -5,21 +5,28 @@ using Xunit;
 
 namespace CoreVideoPro.MediaCore.Tests;
 
-/// <summary>P1 Task 12: Q&amp;A question and Headline rows. The show engine supplies data and visibility requests; the row owns
-/// what is on air, a new question waits for approval, and an engine-shown row is listed with owner "auto".</summary>
+/// <summary>P1 Task 12: Q&amp;A question and Headline rows. A feed supplies data and the ohg.gfx.* actions request visibility; the row
+/// owns what is on air, a new question waits for approval, and a row shown by an ohg.gfx.* action is listed with owner "auto".</summary>
 public sealed partial class GraphicsPlayoutServiceTests
 {
     private async Task<GraphicsPlayoutService> BuildWithFeedRows()
     {
         var (library, service) = Build();
-        Assert.True(await library.SavePlaylistAsync(GraphicsWorkspaceLibrary.DefaultPlaylistFor(GraphicsShowStarters.All[0], _state, ohgEnabled: true)), library.Status);
+        Assert.True(await library.SavePlaylistAsync(WithFeedRows(GraphicsWorkspaceLibrary.DefaultPlaylistFor(GraphicsShowStarters.All[0], _state))), library.Status);
         return service;
+    }
+
+    /// <summary>The starter rows plus the Q&amp;A question and Headline rows on the starter's lower third.</summary>
+    private IReadOnlyList<GraphicsPlaylistRow> WithFeedRows(IReadOnlyList<GraphicsPlaylistRow> rows)
+    {
+        var lowerThird = GraphicsShowStarters.Prepare(GraphicsShowStarters.All[0], _state)[0];
+        return [.. rows, .. GraphicsWorkspaceLibrary.OhgFeedRows(lowerThird.Template, lowerThird.Draft.Style, rows)];
     }
 
     private static string Field(GraphicsPlaylistRow row, string key) => row.Fields.TryGetValue(key, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString()! : "";
 
     [Fact]
-    public async Task DefaultPlaylistWithOhgAddsTheQaQuestionAndHeadlineRows()
+    public async Task FeedRowsAddTheQaQuestionAndHeadlineRows()
     {
         Assert.DoesNotContain(GraphicsWorkspaceLibrary.DefaultPlaylistFor(GraphicsShowStarters.All[0], _state), r => r.Feed is not null);
         var service = await BuildWithFeedRows();
@@ -336,7 +343,7 @@ public sealed partial class GraphicsPlayoutServiceTests
     {
         _state = _state with { Templates = [.. _state.Templates, design] };
         var (library, service) = Build();
-        var playlist = GraphicsWorkspaceLibrary.DefaultPlaylistFor(GraphicsShowStarters.All[0], _state, ohgEnabled: true)
+        var playlist = WithFeedRows(GraphicsWorkspaceLibrary.DefaultPlaylistFor(GraphicsShowStarters.All[0], _state))
             .Select(r => r.Feed != GraphicsPlaylistRow.QuestionFeed ? r : r with { TemplateId = design.TemplateId, TemplateVersion = 1,
                 Fields = rowFields is null ? r.Fields : rowFields.ToDictionary(p => p.Key, p => JsonSerializer.SerializeToElement(p.Value), StringComparer.Ordinal) }).ToList();
         Assert.True(await library.SavePlaylistAsync(playlist), library.Status);

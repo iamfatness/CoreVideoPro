@@ -13,7 +13,7 @@ namespace CoreVideoPro.WinUI.Tests;
 /// reference the control is retained on the finalizable queue until the GC
 /// releases it off the UI thread — the exact population that feeds the crash.
 ///
-/// Source-analysis test in the shape of OhgShowPageContentTests.Page_GuardsEveryUiCallback:
+/// Source-analysis test in the shape of the retired OHG page-content tests:
 /// it reads the control's source so it also catches a NEW per-element handler
 /// added later without a matching teardown.
 /// </summary>

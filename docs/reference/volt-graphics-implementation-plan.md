@@ -84,7 +84,7 @@ inside its UI. Unsupported controls are absent/disabled with a named reason.
 | `contracts/` generator and fixtures | Add graphics schema/types/validators for current supported native/shell consumers | Preserve additive existing contracts and exact enum/revision validation; do not introduce unused generated clients |
 | WinUI `OverlaysViewModel`, designer and Graphics page | Focused library/editor/cue/runtime view models and native texture preview | Keep source text in Sources, use shared adjustments, avoid new behavior in `StudioViewModel.cs` |
 | Existing `GraphicsOverlaySync` | Keep caption transcript ownership separate; add an explicit graphics adapter only if needed | Its name is not proof that it already manages template instances |
-| `show-engine/src/overlayDirector.ts` | Preserve pure derivation/change detection and translate accepted intent | Never let TS and C++ both own animation or automatically reveal the same instance |
+| `show-engine/src/overlayDirector.ts` (retired with the OHG show engine, #1424) | Preserve pure derivation/change detection and translate accepted intent | Never let TS and C++ both own animation or automatically reveal the same instance |
 | `ViewModels/MagicScene/MagicSceneCoordinator.cs`, native `Director.h` | Prove the #761 observation/binding/execution path and publish qualified events | Never infer successful Takes from recommendations or mapped UI intent |
 | Existing JSON/secret stores and show serializer | Versioned graphics documents, atomic writes, migration and protected credential references | Do not reopen/overwrite the production preferences file to work around an absent API |
 
@@ -109,7 +109,7 @@ owner-approved desired result instead of blessing it as a golden image.
 | Draft compare, Apply/Cancel, saved preset/duplicate | Preview changes privately; explicit Apply/Update changes complete on-air revision once; preset save has no Program effect |
 | Scene Builder/Tiles layering and Take | Shared ordering/safe region and scene/global scope are deterministic; source selection, framing, opacity and grades keep their native effect |
 | Source grades and scope ROI | No graphics change to grade state or scope masks; editor/ROI guides never enter outputs |
-| Keyboard/API/OSC and optional show-engine controls | Same semantic action -> same instance; no double trigger or bypass of manual priority |
+| Keyboard/API/OSC and optional show-engine controls (retired with the OHG show engine, #1424) | Same semantic action -> same instance; no double trigger or bypass of manual priority |
 | Webcam-only framer/LUFS and source ISOs | Existing output-specific behavior survives; global Graphics controls cannot accidentally burn guides into clean/source recordings |
 | Recording, stream destinations, Program buffer and audio | Migration and graphics saves leave unrelated settings unchanged; decoded A/V and per-output scheduling remain qualified |
 | Automation manual override and restart | Old settings migrate visibly; activation does not re-arm automatically; a manual decision remains authoritative |

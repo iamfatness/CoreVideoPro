@@ -159,14 +159,13 @@ Other commands:
 
 ```powershell
 npm run test:unit           # vitest: services + Companion module tests
-npm run test:show-engine    # show-engine workspace tests
 npm run test:scripts        # node:test suites under scripts/
 npm run build:studio        # C++ media core + native Studio shell (Windows)
 npm run run:studio          # launch the native Studio shell (Windows)
 npm run pack:native         # stage the WinUI shell + native core for distribution
 ```
 
-Full Windows gate (contracts + show-engine/native/shell suites): `npm run test:gate`.
+Full Windows gate (contracts + native/shell suites): `npm run test:gate`.
 Offline readiness report: `npm run alpha:preflight`.
 
 On macOS, build the Swift shell with `cd mac-shell && swift build -c release`.

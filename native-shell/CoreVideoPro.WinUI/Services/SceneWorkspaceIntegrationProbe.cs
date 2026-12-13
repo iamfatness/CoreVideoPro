@@ -286,14 +286,8 @@ internal static class SceneWorkspaceIntegrationProbe
         checks.Add("compiled desktop and compact Scene Builder layout exposes the Properties drawer without page overflow");
         var settingsPage=new SettingsPage {ViewModel=studio.Settings,Studio=studio};window.Content=settingsPage;
         await Eventually(()=>settingsPage.IsLoaded);
-        var optional=(ToggleSwitch)settingsPage.FindName("OhgShowOption");
-        Require(!optional.IsOn && studio.OhgShowNavigationVisibility==Visibility.Collapsed,"Optional workspace is not off for a fresh profile");
-        optional.IsOn=true;await Eventually(()=>studio.OhgShowEnabled);
-        studio.ActiveTab=StudioTab.OhgShow;
-        optional.IsOn=false;await Eventually(()=>studio.ActiveTab==StudioTab.Settings);
-        Require(!store.Value.OhgShowEnabled,"Hiding optional workspace did not persist");
         var restored=ProductionOutputPreferencesSerializer.Deserialize(ProductionOutputPreferencesSerializer.Serialize(store.Value))!;
-        Require(!restored.OhgShowEnabled && restored.CustomScenes.Count==store.Value.CustomScenes.Count,"Navigation preference round trip changed saved scenes");
+        Require(restored.CustomScenes.Count==store.Value.CustomScenes.Count,"Preference round trip changed saved scenes");
         // Health and support lives in the settings window. Built off-screen and shown without
         // Activate, so the probe never takes focus on a real desktop.
         var settingsWindow=new ProductionSettingsWindow(studio);

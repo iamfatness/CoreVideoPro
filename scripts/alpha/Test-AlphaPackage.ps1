@@ -23,10 +23,8 @@ try {
         if (-not $name.StartsWith($prefix) -or $name -match '(^|/)\.\.(/|$)') { throw 'Unexpected archive path.' }
         if ($name.EndsWith('/')) { continue }
         $relative = $name.Substring($prefix.Length)
-        if ($relative -match '^show-engine/dist/' -and
-            ($relative -notmatch '\.(js|d\.ts)$' -or $relative -match '(?i)(^|/)(tests?|fixtures?|__[^/]+__)(/|$)|\.(test|spec)\.|\.map$')) {
-            throw "Development or unexpected show-engine payload: $relative"
-        }
+        # The OHG show engine was retired (#1424); Node ships only for the scoreboard adapter.
+        if ($relative -match '(?i)^(show-engine/|corevideo-show-engine-runtime\.json$)') { throw "Retired show-engine payload: $relative" }
         if ($relative -in @('sdk.dll','corevideo-zoom-engine.exe')) { throw "Legacy root Zoom component is forbidden: $relative" }
         if ($relative -match '(?i)^zoom-runtime/windows/x64/bin/(?:.*/)?(?:msvcp[0-9].*|msvcr[0-9].*|vcruntime[0-9].*|concrt[0-9].*|vcomp[0-9].*|ucrtbase|api-ms-win-crt-.*)\.dll$') {
             throw "App-local CRT is forbidden inside the isolated Zoom SDK: $relative"
@@ -45,8 +43,8 @@ try {
         'Register-VirtualCamera.cmd','Unregister-VirtualCamera.cmd','Remove-OwnedShortcuts.ps1','Install-CrashDumps.ps1','Refresh-FrameServer.ps1',
         'Remove-PreviousInstallations.ps1','PreviousInstallations.psm1',
         'msvcp140.dll','msvcp140_atomic_wait.dll','vcruntime140.dll','vcruntime140_1.dll',
-        'node/node.exe','show-engine/dist/host/main.js','show-engine/package.json',
-        'corevideo-show-engine-runtime.json',"notices/$($nodePin.license)")) {
+        'node/node.exe','daktronics-scoreboard.mjs',
+        'corevideo-node-runtime.json',"notices/$($nodePin.license)")) {
         if (-not $entries.ContainsKey($required)) { throw "Missing package component: $required" }
     }
     if (-not @($entries.Keys | Where-Object { $_ -like '*.xbf' }).Count) { throw 'Compiled XAML is missing.' }
@@ -54,10 +52,10 @@ try {
     try { $nodeHash = [BitConverter]::ToString($nodeSha.ComputeHash($nodeStream)).Replace('-','').ToLowerInvariant() }
     finally { $nodeSha.Dispose(); $nodeStream.Dispose() }
     if ($nodeHash -ne $nodePin.sha256) { throw 'Node executable does not match the pinned upstream runtime.' }
-    $nodeReader = [IO.StreamReader]::new($entries['corevideo-show-engine-runtime.json'].Open())
+    $nodeReader = [IO.StreamReader]::new($entries['corevideo-node-runtime.json'].Open())
     try { $runtime = $nodeReader.ReadToEnd() | ConvertFrom-Json } finally { $nodeReader.Dispose() }
     if ($runtime.nodeSource -ne $nodePin.url -or $runtime.nodeVersion -ne $nodePin.version -or
-        $runtime.nodeSha256 -ne $nodePin.sha256 -or $runtime.entry -ne 'show-engine/dist/host/main.js') {
+        $runtime.nodeSha256 -ne $nodePin.sha256 -or $runtime.entry -ne 'daktronics-scoreboard.mjs') {
         throw 'Invalid or private Node runtime provenance.'
     }
     if (-not @($entries.Keys | Where-Object { $_ -like 'Assets/Fonts/*.ttf' }).Count) { throw 'Bundled fonts are missing.' }

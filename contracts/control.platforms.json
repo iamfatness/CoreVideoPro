@@ -131,6 +131,10 @@
     {"id": "graphics.palette.updateOnAir", "mac": "blocked", "blockedOn": "GFX"},
     {"id": "graphics.layout.cancel", "mac": "blocked", "blockedOn": "GFX"},
     {"id": "graphics.data.publish", "mac": "blocked", "blockedOn": "GFX"},
+    {"id": "ohg.gfx.question.in", "mac": "blocked", "blockedOn": "GFX"},
+    {"id": "ohg.gfx.question.out", "mac": "blocked", "blockedOn": "GFX"},
+    {"id": "ohg.gfx.headline.in", "mac": "blocked", "blockedOn": "GFX"},
+    {"id": "ohg.gfx.headline.out", "mac": "blocked", "blockedOn": "GFX"},
     {"id": "audio.zoomMode.set", "mac": "supported"},
     {"id": "audio.monitor.set", "mac": "supported"},
     {"id": "settings.programBuffer.set", "mac": "blocked", "blockedOn": "STU"},
@@ -154,8 +158,7 @@
     {"id": "automation.captions.set", "mac": "supported"},
     {"id": "browser.add", "mac": "blocked", "blockedOn": "BRW"},
     {"id": "browser.remove", "mac": "blocked", "blockedOn": "BRW"},
-    {"id": "browser.reload", "mac": "blocked", "blockedOn": "BRW"},
-    {"id": "showEngine.restart", "mac": "notApplicable", "reason": "the OHG show engine is not part of macOS 1.0"}
+    {"id": "browser.reload", "mac": "blocked", "blockedOn": "BRW"}
   ],
   "feedbackFields": [
     {"field": "recording", "mac": "supported"},
@@ -184,8 +187,6 @@
     {"field": "input/{slot}/inShow", "mac": "supported"},
     {"field": "input/{slot}/kind", "mac": "supported"},
     {"field": "input/{slot}/source", "mac": "supported"},
-    {"field": "input/{slot}/name", "mac": "supported"},
-    {"field": "ohg/health/engine", "mac": "notApplicable", "reason": "the OHG show engine is not part of macOS 1.0"},
-    {"field": "ohg/shadow/lastCommand", "mac": "notApplicable", "reason": "the OHG show engine is not part of macOS 1.0"}
+    {"field": "input/{slot}/name", "mac": "supported"}
   ]
 }

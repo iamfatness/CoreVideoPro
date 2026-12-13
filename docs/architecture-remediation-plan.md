@@ -95,7 +95,7 @@ Primary files: `native/src/rpc/JsonRpcServer.cpp`, Zoom runtime, native core com
 
 Acceptance: both shells produce equivalent routing/output intent for shared scenarios; presentation-only differences remain local; behavior tests cover the extracted responsibility. Line-count reduction is not the acceptance metric. Do not combine broad class moves with untested behavior changes.
 
-The development React/Node implementation remains a supported contract client and deterministic test harness. TypeScript show-engine features that are not yet shipping remain explicitly scoped as such until deliberately integrated.
+The development React/Node implementation remains a supported contract client and deterministic test harness.
 
 **Phase 5 — release proof and documentation**
 

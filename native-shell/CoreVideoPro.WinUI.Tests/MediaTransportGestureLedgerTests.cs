@@ -107,7 +107,7 @@ public sealed class MediaTransportGestureLedgerTests
     // it only from the retry-scheduling callback, so an already-scheduled retry still reached
     // _bridge.SyncAsync. StudioViewModel is not constructible in tests (CLAUDE.md strangler
     // note), so this reads the send path's own source and fails if the gate is not in front of
-    // the send — the same shape as OhgShowPageContentTests.Page_GuardsEveryUiCallback.
+    // the send — the same shape as the retired OHG page-content tests.
 
     [Fact]
     public void TheSendPathAsksTheLedgerBeforeItReachesTheBridge()

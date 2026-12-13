@@ -59,7 +59,6 @@ no thumbnail past slot 10. The shared core numbers above apply to both.
   1/6-width tiles at 13-16. The pgmPvwSide strip splits into two columns past
   8 sources.
 - **Not changed:**
-  - The OHG show engine keeps its own `capacity` of 10 (`ShowConfigValidator.hostCapacity`, persisted OHG configs; the Companion `ohg/slot/{slot}` expansion follows it).
   - The director's panel threshold (2..10) is a separate setting.
   - The media decoder pool (`MediaTransports` `kMaxDecoders` 16) counts clips, not slots.
 

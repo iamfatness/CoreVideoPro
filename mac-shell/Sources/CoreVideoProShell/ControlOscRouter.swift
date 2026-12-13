@@ -68,7 +68,7 @@ enum ControlOscFeedback {
         }
     }
 
-    /// The lines whose platform row is supported (graphics/* and ohg/* never are on the Mac).
+    /// The lines whose platform row is supported (graphics/* never are on the Mac).
     static func encode(_ state: [String: Any]) -> [ControlOscMessage] {
         var out: [ControlOscMessage] = []
         for line in scalars where supported.contains(line.field) {

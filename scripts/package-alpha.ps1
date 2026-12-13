@@ -38,15 +38,16 @@ Get-ChildItem -LiteralPath $publish | Where-Object { $_.Name -notlike 'runtime-p
     ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination $app -Recurse -Force }
 Get-ChildItem -LiteralPath $app -Recurse -File -Filter '*.pdb' | ForEach-Object { Remove-Item -LiteralPath $_.FullName }
 Copy-Item -LiteralPath (Join-Path $repoRoot 'native-shell/CoreVideoPro.WinUI/Assets') -Destination $app -Recurse -Force
-# Reuse the normal host staging path, but pin its input and replace its private
-# build-machine provenance with public upstream identity before ZIP creation.
+# Pinned Node ships only for the Daktronics scoreboard adapter (the OHG show engine
+# was retired, #1424). Reuse the normal staging path, but pin its input and replace
+# its private build-machine provenance with public upstream identity before ZIP creation.
 & (Join-Path $PSScriptRoot 'sync-node-runtime-to-app.ps1') -AppDir $app -NodeExe $NodeExe
-if (-not $?) { throw 'Node/show-engine staging failed.' }
+if (-not $?) { throw 'Node runtime staging failed.' }
 $nodeManifest = [ordered]@{
     nodeVersion=$nodePin.version; nodeSha256=$nodePin.sha256
-    nodeSource=$nodePin.url; entry='show-engine/dist/host/main.js'
+    nodeSource=$nodePin.url; entry='daktronics-scoreboard.mjs'
 }
-$nodeManifest | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $app 'corevideo-show-engine-runtime.json') -Encoding UTF8
+$nodeManifest | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $app 'corevideo-node-runtime.json') -Encoding UTF8
 $nativeFiles = @('corevideo-native.exe','corevideo-browser-host.exe','corevideo-plugin-host.exe','corevideo-virtualcam.dll','corevideo-monitor-presenter.dll')
 foreach ($file in $nativeFiles) {
     $source = Join-Path $native $file
@@ -157,10 +158,6 @@ exit /b %errorlevel%
 $files = @(Get-ChildItem -LiteralPath $app -Recurse -File)
 foreach ($file in $files) {
     $relative = $file.FullName.Substring($app.Length + 1).Replace('\','/')
-    if ($relative -match '^show-engine/dist/' -and
-        ($relative -notmatch '\.(js|d\.ts)$' -or $relative -match '(?i)(^|/)(tests?|fixtures?|__[^/]+__)(/|$)|\.(test|spec)\.|\.map$')) {
-        throw "Development or unexpected show-engine payload: $relative. Rebuild show-engine from a clean dist directory."
-    }
     if ($relative -match '^zoom-runtime/windows/x64/bin/' -and $file.Name -match $crtFilePattern) {
         throw "App-local CRT is forbidden inside the isolated Zoom SDK: $relative"
     }

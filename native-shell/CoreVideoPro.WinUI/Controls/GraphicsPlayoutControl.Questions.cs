@@ -3,7 +3,7 @@ using CoreVideoPro.WinUI.ViewModels;
 namespace CoreVideoPro.WinUI.Controls;
 
 /// <summary>Task 8.3 (owner ruling 2026-12-03): Manage's "＋ Q&amp;A question" adds the one Q&amp;A row (its questions are typed or pasted in its
-/// DATA card on the Studio rail when OHG is off; with OHG on the engine feeds it as before), and "＋ Data crawl…" opens Design's crawl import.</summary>
+/// DATA card on the Studio rail when no Mukana source is connected; with one connected Mukana feeds it), and "＋ Data crawl…" opens Design's crawl import.</summary>
 public sealed partial class GraphicsPlayoutControl
 {
     private async Task AddQuestionRowAsync()

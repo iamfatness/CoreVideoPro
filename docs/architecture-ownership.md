@@ -45,23 +45,20 @@ should be reused through core snapshots, not reimplemented in new shell code.
 | Persisted production preferences and scene document | Windows `ProductionOutputPreferencesStore`, Swift `AppModel` preferences | Shell persists user document; native owns accepted rendering state. Define document schema and migration independently from runtime snapshots. |
 | Scene editing and route pickers | Windows `SceneRoutingService`, `StudioViewModel`; Swift `AppModel.buildRoutes`; React scene helpers | UI labels, canvas gestures and selection stay local. Route resolution and identity rules should converge on explicit core requests. |
 | Final source binding and render plan | Native `RouteSourcePolicy`, `MediaCore`, compositor adapters | Shared pure binding policy now extracted; GPU allocation/rendering stays in adapters. |
-| Stable editorial identity | TypeScript show-engine `personKey`, `identity`, `panelistDb`, `liveSlots`; Windows session role registry; Swift slot source IDs | No universal durable identity contract exists yet. Define durable person key separately from Zoom participant/session ID, including ambiguous-name/PIN collision handling. |
-| Program/preview Take | Windows `TransportCoordinator.TakeAsync`; Swift `AppModel.take`; TypeScript `ProgramBus` | Still shell-owned. Introduce a native atomic Take operation with an operation ID and scene revision before retiring shell swaps. |
+| Stable editorial identity | Windows session role registry; Swift slot source IDs | No universal durable identity contract exists yet. Define durable person key separately from Zoom participant/session ID, including ambiguous-name/PIN collision handling. |
+| Program/preview Take | Windows `TransportCoordinator.TakeAsync`; Swift `AppModel.take` | Still shell-owned. Introduce a native atomic Take operation with an operation ID and scene revision before retiring shell swaps. |
 | Zoom lifecycle and roster | Native `ZoomEngineRuntime` / subprocess; shell supervisors and participant UI | Core owns SDK operation state; shells own interaction and presentation, consume operation/status snapshots. |
 | Output sessions and observed health | Native encoder/output sender/core snapshots; shell transport coordinators | Core owns writer/destination lifecycle and session IDs; requested state belongs to commands/reconciliation. |
 | Audio topology and DSP | Core/audio modules; shell mixer presenters | Core owns applied routing/mix state. UI owns controls, meters and editing intent. |
 | Platform UI-thread work | Windows dispatcher and Swift main actor | Retain platform scheduling at a narrow adapter boundary; pure policy must not reference UI controls. |
-| Development show-engine | TypeScript identity, hands queue, roles, program bus, overlays, gallery, speaker gate | Supported deterministic development client/harness. Do not advertise every show-engine feature as shipping native behavior. |
 
 ## Deliberate differences requiring migration work
 
 - Windows can Take a pending media cue when preview and program use the same
   scene ID, promoting playback with a new Take version. Swift currently rejects
-  same-scene Take. TypeScript `ProgramBus` models a bus swap without native media
-  playback promotion. These are behavioral differences, not naming differences.
+  same-scene Take. These are behavioral differences, not naming differences.
 - Windows production roles are session assignments and intentionally not persisted.
-  TypeScript show-engine roles can follow `pin:`, normalized `name:`, then `id:`
-  person keys across reconnects. Swift production inputs bind source IDs and have
+  Swift production inputs bind source IDs and have
   their own offline/rebind behavior. Porting name/PIN matching without collision
   rules would risk routing the wrong guest.
 - Swift coalesces scene edits with a 120 ms task debounce. Windows transport sends

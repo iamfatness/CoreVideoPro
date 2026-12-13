@@ -7,9 +7,8 @@ namespace CoreVideoPro.WinUI.ViewModels;
 /// <summary>
 /// Keyed in-place synchronisation of an <see cref="ObservableCollection{T}"/> against an incoming
 /// ordered list — the ONE place the 0xc000027b rule ("never <c>Clear()</c>+<c>Add</c> a bound
-/// collection; update rows in place; insert/remove individually") is implemented for the OHG
-/// workspace, so every keyed collection (panelists, slots, gallery, unseated, and Task 5's look
-/// boxes) obeys it identically.
+/// collection; update rows in place; insert/remove individually") is implemented
+/// (the OHG workspace it was written for is retired, #1424), so every keyed collection obeys it identically.
 ///
 /// Contract:
 /// <list type="bullet">

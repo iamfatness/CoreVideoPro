@@ -18,7 +18,7 @@ public sealed class ControlCatalogTests
     [Fact]
     public void ProviderActions_AppearAfterStaticOnes_AndBindLikeAnyOther()
     {
-        var provider = new FakeActionProvider("show-engine", OscExposure.LoopbackOnly,
+        var provider = new FakeActionProvider("fake-provider", OscExposure.LoopbackOnly,
             new ControlAction("ohg.panelist.remove", "Remove", "…", new[] { new ControlParam("slot", ControlParamType.Int) }),
             new ControlAction("ohg.program.cut", "Cut", "…"));
         var catalog = new ControlCatalog(new[] { provider });

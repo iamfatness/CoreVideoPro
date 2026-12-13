@@ -102,7 +102,6 @@ public sealed partial class EditNavigationService : ObservableObject
         StudioTab.Audio => "Audio",
         StudioTab.Media => "Media",
         StudioTab.Automation => "Automation",
-        StudioTab.OhgShow => "OHG Show",
         StudioTab.Comms => "Comms",
         _ => tab.ToString(),
     };

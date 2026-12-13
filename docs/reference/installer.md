@@ -2,6 +2,11 @@
 
 _Moved verbatim from `CLAUDE.md` (#737). Paths are relative to the repo root._
 
+Package contents (#1424): the package no longer contains `show-engine\` (the OHG show
+engine was retired); `node\` (shipped only in the release zip built by `package-alpha.ps1`; the MSIX and `pack:native`
+packages carry no Node) holds the pinned `node.exe` for the Daktronics scoreboard
+adapter (`daktronics-scoreboard.mjs`) only, described by `corevideo-node-runtime.json`.
+
 Three rules, all learned from the owner's own machine:
 
 Upgrade retirement (#865): after payload, camera ownership, registry and shortcuts

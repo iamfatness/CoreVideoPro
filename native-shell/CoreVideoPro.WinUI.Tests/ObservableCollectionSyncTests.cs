@@ -7,8 +7,7 @@ using Xunit;
 
 namespace CoreVideoPro.WinUI.Tests;
 
-/// <summary>The keyed in-place collection sync every OHG collection rides (Plan 7b Task 3, reused
-/// by Task 5's look boxes). The contract that matters is the 0xc000027b one: no <c>Reset</c>, ever.</summary>
+/// <summary>The keyed in-place collection sync a keyed shell collection rides (written for the retired OHG workspace, #1424). The contract that matters is the 0xc000027b one: no <c>Reset</c>, ever.</summary>
 public sealed class ObservableCollectionSyncTests
 {
     private sealed record Row(string Key, string Value);

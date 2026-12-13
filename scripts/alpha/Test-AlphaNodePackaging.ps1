@@ -19,17 +19,18 @@ $required = @('CoreVideoPro.WinUI.exe','coreclr.dll','hostfxr.dll','Microsoft.UI
     'Register-VirtualCamera.cmd','Unregister-VirtualCamera.cmd','Remove-OwnedShortcuts.ps1',
     'Remove-PreviousInstallations.ps1','PreviousInstallations.psm1','Install-CrashDumps.ps1','Refresh-FrameServer.ps1',
     'msvcp140.dll','msvcp140_atomic_wait.dll','vcruntime140.dll','vcruntime140_1.dll',
-    'show-engine/dist/host/main.js','show-engine/package.json',"notices/$($pin.license)",'App.xbf','Assets/Fonts/Test.ttf')
+    'daktronics-scoreboard.mjs',"notices/$($pin.license)",'App.xbf','Assets/Fonts/Test.ttf')
 $cases = @(
     @{ name='valid'; error='' },
     @{ name='missing-node'; remove='node/node.exe'; error='Missing package component: node/node.exe' },
     @{ name='missing-monitor-owner'; remove='corevideo-monitor-presenter.dll'; error='Missing package component: corevideo-monitor-presenter.dll' },
-    @{ name='missing-host'; remove='show-engine/dist/host/main.js'; error='Missing package component: show-engine/dist/host/main.js' },
+    @{ name='missing-adapter'; remove='daktronics-scoreboard.mjs'; error='Missing package component: daktronics-scoreboard.mjs' },
     @{ name='missing-notice'; remove="notices/$($pin.license)"; error='Missing package component: notices/' },
     @{ name='wrong-node'; error='Node executable does not match' },
     @{ name='private-provenance'; error='Invalid or private Node runtime provenance' },
-    @{ name='test-fixture'; extra='show-engine/dist/fixtures/private.js'; error='Development or unexpected show-engine payload' },
-    @{ name='source-map'; extra='show-engine/dist/host/main.js.map'; error='Development or unexpected show-engine payload' },
+    @{ name='wrong-entry'; error='Invalid or private Node runtime provenance' },
+    @{ name='retired-show-engine'; extra='show-engine/dist/host/main.js'; error='Retired show-engine payload' },
+    @{ name='retired-runtime-manifest'; extra='corevideo-show-engine-runtime.json'; error='Retired show-engine payload' },
     @{ name='backslash-entry'; backslash='node/node.exe'; error='Archive entry uses backslash separators' }
 )
 try {
@@ -40,8 +41,10 @@ try {
         if ($case.name -eq 'wrong-node') { $files['node/node.exe'] = $utf8.GetBytes('incorrect runtime') }
         $source = $pin.url
         if ($case.name -eq 'private-provenance') { $source = 'C:\Users\private\node.exe' }
-        $files['corevideo-show-engine-runtime.json'] = $utf8.GetBytes((@{
-            nodeVersion=$pin.version; nodeSha256=$pin.sha256; nodeSource=$source; entry='show-engine/dist/host/main.js'
+        $entry = 'daktronics-scoreboard.mjs'
+        if ($case.name -eq 'wrong-entry') { $entry = 'show-engine/dist/host/main.js' }
+        $files['corevideo-node-runtime.json'] = $utf8.GetBytes((@{
+            nodeVersion=$pin.version; nodeSha256=$pin.sha256; nodeSource=$source; entry=$entry
         } | ConvertTo-Json))
         if ($case.remove) { $files.Remove($case.remove) }
         if ($case.extra) { $files[$case.extra] = $utf8.GetBytes('private development fixture') }

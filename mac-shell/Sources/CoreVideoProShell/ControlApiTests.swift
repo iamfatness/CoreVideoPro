@@ -143,14 +143,14 @@ extension ShellTests {
             expectEqual(json(response.body)["error"] as? String, expected, "\(id) says why, in the operator's words")
             checked += 1
         }
-        expectEqual(checked, 92, "144 Windows actions minus 52 supported Mac actions")
+        expectEqual(checked, 95, "147 Windows actions minus 52 supported Mac actions")
         expectEqual(surface.invocations.count, 0, "an unavailable action never reaches the surface")
         let bogus = route(router, "POST", "/invoke", #"{"action":"bogus.id"}"#)
         expectEqual(bogus.status, 400, "an id in neither file keeps Windows' 400")
         expectEqual(json(bogus.body)["error"] as? String, "Unknown action 'bogus.id'.", "Windows text")
-        let showEngine = route(router, "POST", "/invoke", #"{"action":"showEngine.restart"}"#)
-        expectEqual(json(showEngine.body)["error"] as? String,
-                    "'showEngine.restart' is not available on macOS (the OHG show engine is not part of macOS 1.0).",
+        let viewMode = route(router, "POST", "/invoke", #"{"action":"view.setMode"}"#)
+        expectEqual(json(viewMode.body)["error"] as? String,
+                    "'view.setMode' is not available on macOS (the Mac console has no view modes (owner decision 5)).",
                     "a hand-checked N/A sentence (fixture-derived operand)")
     }
 

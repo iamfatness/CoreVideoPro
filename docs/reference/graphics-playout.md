@@ -23,7 +23,7 @@ Studio runs the show; the Graphics tab edits it. Nothing reaches Program until t
 
 - **Rows.** Every graphic in the show is a row in the playlist (Graphics → Manage; on the rail, a SHOW tile, a BRANDING switch, a DATA card or FOR THIS SHOT): Guest name (one row, one entry per
   show-input slot bound to a person or local source), Show title, Logo, LIVE bug, Sponsor card, a Names list, a countdown,
-  Web page and Caption rows, the Q&A question row (fed by OHG when it is on, else its local queue) and (OHG on) the Headline row. Each row has a hotkey (F1..F12 by default, in
+  Web page and Caption rows, the Q&A question row (fed by a connected Mukana source, else its local queue) and the operator-typed Headline row. Each row has a hotkey (F1..F12 by default, in
   row order) and a "hides after" of manual, 8 s or 15 s.
 - **Vocabulary** (`GraphicsOperateWords`, one list for the rail, Manage, menus and refusals): **Cue** stages a graphic on
   Preview so it rides the next Take; **Show** puts it on Program now; **Hide** takes it off Program; **Remove cue** (the X beside
@@ -1397,7 +1397,7 @@ Words live in `GraphicsShowFileWords`. The older single-template `.cvgraphics` p
   A show near its limits (rows, designs, pins, layouts, "The image store holds 256 files; this import needs {total}.", or the image
   store's 512 MiB byte limit, "The image store holds 512 MiB of images; this import needs {n} MiB.") is refused before any write.
 - **One row drives one graphic on import too (`GraphicsPlaylistRules`, shared with `SavePlaylistAsync`).** An incoming Caption row, Tile
-  names row, Web page row on a browser source a row here already uses, or row carrying a show-engine feed a row here already carries is
+  names row, Web page row on a browser source a row here already uses, or row carrying a feed a row here already carries is
   matched to that row whatever its name: **Same graphic** (or Same content), with only **Replace** or **Skip** (default Skip) and the note
   "{Row}: this show already has {a Caption row} ({Other}). Only one row can drive this graphic, …". Asking for Add blocks the plan with
   that sentence. A second such row brought by the same file is refused in place. The planner's final check runs the same rules, so an
@@ -1745,7 +1745,7 @@ row off Program.
 
 The new rail's BRANDING section is `GraphicsRailBranding`: one row per Logo, Live bug and Sponsor row (`GraphicsRailSections.SectionOf`): the row's 64x36 picture (the SHOW tiles' thumbnail source; the kind label LOGO / BUG / SPONSOR when the core has none) with the F-key tag on it, a 2 px tally ring on the row (red on air, green cued, hairline off), the row name over a second line ("on air 0:13" with live time, "held", "cued", "off") and a ToggleSwitch whose on-fill is the tally red (no theme blue anywhere in the rail; `GraphicsRailLook.TallySwitch`). The switch shows the core's state only (on = `TallyOf.Kind` is on air or held, `GraphicsRailSwitchModel`); a click sends `graphics.row.toggle` through the operator path and changes nothing locally, so a refusal or an ignored toggle snaps the switch back and the core's reason shows under it.
 
-The DATA section is `GraphicsRailData`: a card per Data row with Show / Hide and the amber Update, the Q&A approval queue with OHG on (collapsed by default, its header carries "N waiting") or the Q&A row's local question queue with OHG off (Task 8.3, see "Q&A without the OHG show engine"), Load / Publish data (quiet secondary buttons beside each other, in the rail type scale: 11 px muted lines, plain words such as "Loaded revision 2 · published revision 1") with the crawl transport, and the countdown transport (disabled buttons stay readable, 3:1 or better). The data UI was moved, not copied: `GraphicsRailData.QuestionQueue` and `GraphicsRailData.DataActions` (formerly `GraphicsPlayoutControl.Data.cs` and `.Feeds.cs`) are the one implementation the old rail's EDIT and the new cards both call, and the crawl and countdown enabled rules and words live in `GraphicsRailDataBehavior`. Both controls take a `Studio` property, write in place, replace a card body only when its content signature changes, and detach on `Studio = null`.
+The DATA section is `GraphicsRailData`: a card per Data row with Show / Hide and the amber Update, the Q&A approval queue with a Mukana source connected (collapsed by default, its header carries "N waiting") or the Q&A row's local question queue without one (Task 8.3, see "Q&A without a Mukana source"), Load / Publish data (quiet secondary buttons beside each other, in the rail type scale: 11 px muted lines, plain words such as "Loaded revision 2 · published revision 1") with the crawl transport, and the countdown transport (disabled buttons stay readable, 3:1 or better). The data UI was moved, not copied: `GraphicsRailData.QuestionQueue` and `GraphicsRailData.DataActions` (formerly `GraphicsPlayoutControl.Data.cs` and `.Feeds.cs`) are the one implementation the old rail's EDIT and the new cards both call, and the crawl and countdown enabled rules and words live in `GraphicsRailDataBehavior`. Both controls take a `Studio` property, write in place, replace a card body only when its content signature changes, and detach on `Studio = null`.
 
 **Picture-rail polish (W4 Task 4.10 fix round 1).** A changed on-air tile keeps its picture clean: the amber "Changed · Update" strip sits under the caption in the state line's place (the tile keeps its height; a refusal or notice keeps the line), and the time chip stays on the picture over its scrim. The ON AIR pill for Tile names reads "Names · N"; a pill that cannot fit beside the 16:9 key preview wraps to a full-width line under it (at the 300 px minimum every pill sits under the preview and the name may squeeze). The collapsed 44 px column has one entry per row (Tile names appears once) and an amber ring for a changed graphic. FOR THIS SHOT's switch label is "Name people" (the full phrase and the state sentence are the tooltip and help text; with no Program scene the switch is disabled and the tooltip says so).
 
@@ -2403,12 +2403,16 @@ is refused. DSK in/out in the
 
 ## Q&A and Headline rows
 
-With the OHG show engine on, the playlist carries two Title rows marked by `GraphicsPlaylistRow.Feed` (`"ohg.question"` /
-`"ohg.headline"`; additive, omitted from the document on every other row; one row per feed). `DefaultPlaylistFor(starter, state,
-ohgEnabled)` adds them on the starter's lower third, and `GraphicsPlayoutService.EnsureFeedRowsAsync` adds missing ones (newest
-`compact-solid`, else any lower third) when the OHG view model attaches or the engine first sends data. Question: `name` = the
+A show can carry two Title rows marked by `GraphicsPlaylistRow.Feed` (`"ohg.question"` / `"ohg.headline"`; additive, omitted from
+the document on every other row; one row per feed). The ids are persisted and never change, although the OHG show engine that named
+them is retired (#1424): show files and `.cvpgraphics` exports with these rows load and save byte-for-byte as before
+(`GraphicsFeedRowsSurviveRetirementTests`). `DefaultPlaylistFor(starter, state)` adds neither row. Manage's **＋ Q&A question** adds the
+Q&A row, and an `ohg.gfx.*.in` press adds its own row when it is missing, never the other feed's, through
+`GraphicsPlayoutService.EnsureFeedRowsAsync(feed)` (newest `compact-solid`, else any lower third). An "out" press adds nothing, and
+nothing else re-adds them, so deleting a feed row in Manage sticks (`StudioControlSurfaceFeedRowTests`). The Headline row's text is
+typed by the operator (the builder says "The Headline row's text is typed here…"); only the Q&A row has a feed. Question: `name` = the
 question, `title` = "from {asker}", plus `asker`, `location`, `flag` (a `flag-xx` asset id from `GraphicsQuestionFlags`, `""` for none)
-and `topic`, all six written on every question (OH2 pack Plan 2; absent values `""`); Headline: `name` = "name · location". Text is
+and `topic`, all six written on every question (OH2 pack Plan 2; absent values `""`); Headline: the operator's text in `name`. Text is
 clipped to 256 UTF-8 bytes with an ellipsis (the compatibility lower third's field limit; Mukana questions run to 279 characters).
 A new Q&A row starts with every question key `""`. When fields are sent for a row (Show, Cue, Update, Shot Layouts, row thumbnails;
 `GraphicsQuestionFlags.FinishSentFields`): a Q&A row sends `""` for any question key the template declares and the row lacks, so a
@@ -2416,7 +2420,7 @@ template's sample asker, location or flag never airs; the flag is recomputed fro
 declares `location` and an image `flag` (an EDIT box or a layout override of the location); and a non-empty image `flag` the template
 does not declare as an asset is sent as `""`. A Designer save to a Q&A row keeps the row's current question in all six keys.
 
-To receive Mukana questions, open Studio graphics, add a **Q&A question** row if needed, then select **Connect Mukana…** on its DATA card. Paste the event link and select **Connect**. The connection starts immediately and is remembered on this computer. In **Question approval**, select **Approve**, then **Show**. For a question already on Program, approve the next one and select **Update**. **Disconnect** returns a standalone row to its saved local queue. The OHG show engine is optional. Any page link on `mukana.pxclabs.com` (the root or `full.html`) maps to the REST question feed `hoka.pxclabs.com/phpsdk/php-panel-rest.php?event=<event>&req=question`. That server answers only inside its own UTC window (12:00–19:00 UTC as of 2026-12-07; owner ruling: widen it on the server for nightly shows, the app keeps the sign-in-free feed); outside it the row reads "Mukana feed closed: <Mukana's reason>", never a bare idle.
+To receive Mukana questions, open Studio graphics, add a **Q&A question** row if needed, then select **Connect Mukana…** on its DATA card. Paste the event link and select **Connect**. The connection starts immediately and is remembered on this computer. In **Question approval**, select **Approve**, then **Show**. For a question already on Program, approve the next one and select **Update**. **Disconnect** returns the row to its saved local queue. Any page link on `mukana.pxclabs.com` (the root or `full.html`) maps to the REST question feed `hoka.pxclabs.com/phpsdk/php-panel-rest.php?event=<event>&req=question`. That server answers only inside its own UTC window (12:00–19:00 UTC as of 2026-12-07; owner ruling: widen it on the server for nightly shows, the app keeps the sign-in-free feed); outside it the row reads "Mukana feed closed: <Mukana's reason>", never a bare idle.
 
 **Two kinds of Mukana source (owner ruling 2026-12-08).** The Connect Mukana… box takes either a Mukana page link (above: the legacy hoka PHP feed, kept as is) or the address of the owner's **MukanaAPI** server (`ohglobal/MukanaAPI`, Node, default port 3001, one event per server instance, the event set in the server's own env), for example `http://192.168.1.20:3001`, `ws://host:3001` or `https://mukana-api.example.com`. `MukanaQuestionSource.Resolve` classifies: any http/https/ws/wss address whose host is not `mukana.pxclabs.com` or `hoka.pxclabs.com` is a MukanaAPI server, except an explicit PHP-panel feed URL carrying `req=question` (self-hosted feeds and the acceptance probe's loopback fixture stay legacy). A server address is saved canonically in `mukana-question-source.json` as http(s) with a trailing `/` (a pasted `/api/...` path is dropped back to the root); the rail button reads "Mukana · MukanaAPI host:port". Pure logic lives in `MukanaApi` (addresses, message parsing, statuses) and `MukanaApiFallback` (the transport plan), tested without a network plus a loopback HttpListener server (`MukanaApiProtocolTests`, `MukanaApiFallbackTests`, `MukanaApiLoopbackTests`).
 
@@ -2427,34 +2431,37 @@ To receive Mukana questions, open Studio graphics, add a **Q&A question** row if
 - **No auth.** MukanaAPI has no client authentication and serves its whole event (including `/api/dump-all`) to anyone who can reach it. Keep it on a trusted network or behind a proxy the operator controls; never expose it to the public internet.
 
 
-**The engine supplies data; the row owns visibility** (`GraphicsPlayoutService.Feeds.cs`). Headline text is written into the row; on
-air it waits for Update like any edit. A new question is NOT written: it waits as `NextQuestion` (owner ruling 2026-11-14: the
-operator approves each question). The rail's Q&A row has a **Question approval** expander: approved count (this session, counted by
-the shell, reset on restart and not reported to Mukana; Mukana reports no queue), the waiting question, **Approve** (fills the row;
-never shows it), **Skip** (remembered for the newest 32 skipped questions) and **Sync** (`ohg.mukana.sync`). An approved question on
-an on-air row turns it amber; Program changes only on Update.
+**Mukana supplies questions; the row owns visibility** (`GraphicsPlayoutService.Feeds.cs`). Typed Headline text is a row edit; on
+air it waits for Update like any edit. A new Mukana question is NOT written: it waits as `NextQuestion` (owner ruling 2026-11-14: the
+operator approves each question). With a Mukana source connected, the rail's Q&A row has a **Question approval** expander: approved
+count (this session, counted by the shell, reset on restart and not reported to Mukana; Mukana reports no queue), the waiting question,
+**Approve** (fills the row; never shows it), **Skip** (remembered for the newest 32 skipped questions) and **Sync** (asks the connected
+Mukana source to poll now, `MukanaQuestionSource.Refresh`). An approved question on an on-air row turns it amber; Program changes only
+on Update.
 
 **Show / Hide only on an explicit action, against the row's real state (fix round 1).** Data arriving, changing or clearing never
 shows or hides anything, and nothing keeps a separate visibility state. `ohg.gfx.question.in`/`.out` and `ohg.gfx.headline.in`/`.out`
-(Companion, OSC, the control API) are routed by `StudioControlSurface` to `GraphicsPlayoutService.FeedActionAsync` on the UI thread
-(strip owner `auto`), then forwarded to the engine best-effort so its own flag tracks. The OHG tab's buttons call the rows directly
-(`IOhgFeedRows`, owner `playlist`), and its headline ON AIR tag reads the row (`FeedOnAir`). "In" while on Program and "out" while
-off Program are no-op successes. A Show never approves: an empty Q&A row refuses with "no approved question". A refusal shows inline
-on the rail row, on the command status line and on the OHG tab's strip, and the next press simply retries. While OHG is on, the rows
-are re-added if missing (on attach, on the first strip with templates, and on engine data), so deleting one in Manage does not stick.
-The OHG question no longer touches the caption track. Host side: [ohg-show-engine-host.md](ohg-show-engine-host.md).
+(the ids are kept for existing Companion buttons; they reach Companion, OSC and the control API as static registry actions, and the
+in-app callers through `GraphicsPlayoutActions.Surface`) are routed by `StudioControlSurface` to
+`GraphicsPlayoutService.FeedActionAsync` on the UI thread (strip owner `auto`); an "in" press first adds its own row if missing
+(`StudioControlSurface.PrepareFeedActionAsync`). "In" while
+on Program and "out" while off Program are no-op successes. A Show never approves: an empty Q&A row refuses with "no approved
+question". A refusal shows inline on the rail row and on the command status line, and the next press simply retries. The question
+never touches the caption track. The OHG show engine, its tab and `showEngine.restart` are retired (#1424).
 
-### Q&A without the OHG show engine (Task 8.3, owner ruling 2026-12-03)
+### Q&A without a Mukana source (Task 8.3, owner ruling 2026-12-03)
 
-One path: with OHG configured (`StudioViewModel.OhgShow` set) everything above is unchanged. Without it, the Q&A row uses a **local
-question queue saved on the row in the show file** and the operator types or pastes the questions. The branch is one predicate,
-`GraphicsRailQuestions.UsesLocalQueue(row, ohgConfigured)` (WinUI), used by the rail's DATA card and by the control surface's row toggle.
+One path: with a Mukana source connected (`StudioViewModel.UsesQuestionFeed`, which is
+`ProbeUsesQuestionFeed ?? _mukanaQuestions?.Endpoint is not null`; never tied to OHG) the approval queue above applies. Without one,
+the Q&A row uses a **local question queue saved on the row in the show file** and the operator types or pastes the questions. The
+branch is one predicate, `GraphicsRailQuestions.UsesLocalQueue(row, feedConnected)` (WinUI), used by the rail's DATA card and by the
+control surface's row toggle.
 
 - **Adding the row.** Manage has **＋ Q&A question** (always offered; off with the reason while the show has its Q&A row) and
-  **＋ Data crawl…** (opens Design's Data crawl… import through `GraphicsBuilderControl.RequestCrawlImport`). The starter with OHG on
-  is unchanged; with OHG off it adds no Q&A row. `GraphicsPlayoutService.AddQuestionRowAsync` puts the row on
+  **＋ Data crawl…** (opens Design's Data crawl… import through `GraphicsBuilderControl.RequestCrawlImport`). The starter adds no
+  Q&A row. `GraphicsPlayoutService.AddQuestionRowAsync` puts the row on
   `QuestionTemplate(catalog, show)`: the show pack's (`GraphicsTileNames.ShowPack`) `{pack}-qa-question` template when the pack ships one
-  (Studio Hour does), else the lower third the OHG rows use (newest `compact-solid`, else the first lower third). No core = refused out
+  (Studio Hour does), else the lower third the feed rows use (newest `compact-solid`, else the first lower third). No core = refused out
   loud ("needs a lower-third template").
 - **The queue** (`GraphicsPlaylistRow.Questions`, `GraphicsQuestionQueue`; additive, omitted when null, valid only on the
   `ohg.question` row, so older show files load and save unchanged): ordered `items` of `{id, asker?, text, answered}` plus `currentId`
@@ -2470,7 +2477,7 @@ question queue saved on the row in the show file** and the operator types or pas
   longer than fits on air is left out and named ("Line 3 is longer than fits on air (256 bytes)."), never cut.
 - **Show and Cue: one funnel** (fix round 1). Every Show and Cue of the Q&A row goes through the playout service's `PlayInAsync` /
   `ToPreviewAsync`, and a shot layout through `CueLayoutAsync`. With the local queue in use (`GraphicsPlayoutService.LocalQuestions`,
-  bound by the shell to `OhgShow is null`), each passes `QuestionGuardAsync` first. That covers the rail toggle and F-key
+  bound by the shell to `!UsesQuestionFeed`), each passes `QuestionGuardAsync` first. That covers the rail toggle and F-key
   (`graphics.row.toggle`), Manage's Show (`graphics.playIn`), Cue (`graphics.toPreview`, the rail's Ctrl+click and Ctrl+F), the
   hosts without a control surface (`GraphicsPlayoutActions.DirectAsync`), and a shot layout naming the row (refused whole before anything
   is staged).
@@ -2500,16 +2507,17 @@ question queue saved on the row in the show file** and the operator types or pas
   - or Program showing its text, seen in a snapshot (`ObserveQuestionAir`), which covers a Take of its cue and a tie entry.
   `currentId` is the pointer ("loaded"). An answered question leaves the waiting list and stays in the show file, so a reload never brings
   it back; a loaded, unaired one is still there after a reload. There is no answered-history UI.
-- **Text on the row** is written as the OHG path writes it (`QuestionFields`: `name` = the question, `title` = "from {asker}", `asker`,
+- **Text on the row** is written as the Mukana path writes it (`QuestionFields`: `name` = the question, `title` = "from {asker}", `asker`,
   and `""` for `location`, `flag` and `topic`, so a local question clears a Mukana question's location); the
-  queue's limits keep both under that clip, so it never cuts a local question. The OHG path and its clip are unchanged.
+  queue's limits keep both under that clip, so it never cuts a local question. The Mukana path and its clip are unchanged.
 - **The DATA card** (`GraphicsRailData.Questions.cs`, words and rules in `GraphicsRailQuestions`): the line for the row ("On the row: …"),
   **Next**, and an expander headed "Questions · N waiting" with the waiting list (↑ / ↓ / ✕, automation names "Move up: …",
   "Move down: …", "Delete question: …"), the add form (Asker (optional) with 0/60, Question with a UTF-8 byte counter against the clip, "0/256 bytes", which turns amber with
   "· too long to go on air" past it and Add refuses, **Add question**) and
   **Paste several…** (a flyout, **Add all**). Built once per card and written in place; only the waiting list is rebuilt, when the queue
-  changes, so typed text survives refreshes. With OHG on the card is the Question approval expander with its pre-8.3 signature.
-- **Probes.** The layout probe runs the approval check with a probe OHG view model and then `qa-local-data-card` with OHG off (captures
+  changes, so typed text survives refreshes. With a Mukana source connected the card is the Question approval expander with its approval signature.
+- **Probes.** The layout probe runs the approval check with `studio.ProbeUsesQuestionFeed = true` (no network source) and then, with it
+  back to `null`, `qa-local-data-card` (captures
   `rail/rail-qa-local-300/380/560.png`, `rail-qa-local-over-limit.png` and `rail-qa-local-after-next.png`); the graphics layout probe checks `qa-and-crawl-add-in-manage`;
   the acceptance probe's `qa-local:show-first-and-next` adds the row on a real core, Shows the first question, and Next + Update carries
   the second with no entrance.
@@ -2671,7 +2679,7 @@ inside one scene (a coordinator ruling, owner to confirm).
 **Group commands.** Show is `Ensure` of every plate then ONE `graphics.group.trigger {slotGroup, action, excludeIds}` (operator lane);
 Hide is one group trigger. Plates are created ahead only while the row is in use: on air, cued, or tied. An "Only in" row is always
 in use (final review I2): the core enters tied graphics only at a cut and only if they already exist, so a cut that never passes
-Preview (Magic Scene, OHG, multiview solo, `scene.*`, a quick Preview then Take) must find the plates hidden and ready. An "All except" Tile names row
+Preview (Magic Scene, multiview solo, `scene.*`, a quick Preview then Take) must find the plates hidden and ready. An "All except" Tile names row
 follows every scene but its exceptions (S12) and is always in use too; an untied row holds no hidden plates. All within the core's
 32-instance cap; a person who does not fit is skipped with `no-room` or `video-off` and the reason is shown.
 Syncs are coalesced and run off the press path; a failed sync is logged and retried on the next snapshot. A Hide holds until the next
@@ -2685,7 +2693,7 @@ layout is refused while "Lower third hides tile names" is on. "Name each tile" i
 until a cut away or an operator Tile names action retires it in the same action. The switch means "a cut into this scene enters the row".
 
 **Source menu and rail.** Fix name (for tile names)... and Hide / Show tile name are on the Source menu; the rail shows a People list
-and one grouped ON AIR chip ("Tile names . N people", armed is not on air). OHG `setNameplates` writes name plus location as the title.
+and one grouped ON AIR chip ("Tile names . N people", armed is not on air).
 
 **Rulings 1-13 (one line each).**
 1. Compact also when the full plate is too wide.
@@ -2699,7 +2707,7 @@ and one grouped ON AIR chip ("Tile names . N people", armed is not on air). OHG 
 9. Plate style is the row template's pack pair. Task 8.1 (owner, 2026-12-03): a row with no look follows the show's look, then its customised
    style, and only last minimal-line in the show palette; the band is never under 25 %; never bare text (see "Tile names look" below).
 10. "Name each tile" becomes a Tile names scene tie (one-time migration with backup).
-11. OHG `setNameplates` writes name and location title; the Update rule applies.
+11. (Retired, #1424: a title-writing path that existed only through the removed show engine. Number kept so rulings 12-14 stay citable.)
 12. Burned-in Zoom names: a one-time best-effort rail warning.
 13. Per-person exclusion persists in `HiddenSourceIds`.
 14. (Solo names, 2026-11-30) A solo shot's person gets the full plate in the frame's lower third, and every other person of 90 px or

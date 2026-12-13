@@ -14,7 +14,7 @@ const pascal = {
 		},
 		{ Id: 'transport.take', Title: 'Take', Description: 't', OscAddress: '/cvp/transport/take', Params: [] },
 	],
-	FeedbackFields: ['recording', 'ohg/slot/{slot}/tally'],
+	FeedbackFields: ['recording', 'input/{slot}/name'],
 }
 const camel = {
 	version: 1,
@@ -29,7 +29,7 @@ const camel = {
 		},
 		{ id: 'transport.take', title: 'Take', description: 't', oscAddress: '/cvp/transport/take', params: [] },
 	],
-	feedbackFields: ['recording', 'ohg/slot/{slot}/tally'],
+	feedbackFields: ['recording', 'input/{slot}/name'],
 }
 
 describe('normalizeManifest', () => {
@@ -38,7 +38,7 @@ describe('normalizeManifest', () => {
 		expect(m.actions.map((a) => a.id)).toEqual(['scene.select', 'transport.take'])
 		expect(m.actions[0].params[0]).toMatchObject({ name: 'sceneId', type: 'string', required: true })
 		expect(m.actions[0].title).toBe('Select scene')
-		expect(m.feedbackFields).toEqual(['recording', 'ohg/slot/{slot}/tally'])
+		expect(m.feedbackFields).toEqual(['recording', 'input/{slot}/name'])
 	})
 	it('reads a camelCase manifest', () => {
 		expect(normalizeManifest(camel)).toEqual(normalizeManifest(pascal))

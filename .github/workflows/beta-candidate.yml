@@ -67,11 +67,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Production native tests
         run: ctest --test-dir native/build-dev -C Release --output-on-failure
-      - name: Build the self-contained shell and show engine
+      - name: Build the self-contained shell
         run: |
           dotnet publish native-shell/CoreVideoPro.WinUI/CoreVideoPro.WinUI.csproj -c Release -p:Platform=x64 -p:WindowsAppSDKSelfContained=true -p:SelfContained=true -p:SourceRevisionId=$env:EXPECTED_COMMIT -r win-x64 -o artifacts/beta-publish
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          npm run build:show-engine
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Verify bundled runtime and compiled Sources controls
         run: |

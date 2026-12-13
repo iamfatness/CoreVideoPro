@@ -9,7 +9,7 @@
    restores decorative borders on every scene route. The previous no-route-borders rule
    remains intact; a Tiles composite owns its own visual treatment.
 2. **Dynamic membership and ordering come from the show engine.** Reuse
-   `show-engine/src/galleryDirector.ts`, the live-slot model, speaker recency, and tally
+   `show-engine/src/galleryDirector.ts` (retired with the OHG show engine, #1424), the live-slot model, speaker recency, and tally
    derivation. Do not create a second gallery authority in WinUI or the native core.
 3. **Rendering stays on the GPU.** "CPU fallback" applies to ISO *encoding*, not gallery
    composition. A large gallery must not fall back to CPU compositing.
@@ -59,7 +59,7 @@ softness 0–100%, animation 100–1000 ms, and spacing 0–10%.
 Zoom roster + speaker events
           |
           v
-show-engine GalleryDirector ---- operator overrides / exclusions
+show-engine GalleryDirector (retired, #1424) ---- operator overrides / exclusions
           |
           v
 Tiles assignment + TilesStyle ---- persisted scene definition

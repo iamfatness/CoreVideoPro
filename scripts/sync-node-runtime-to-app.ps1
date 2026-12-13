@@ -1,9 +1,8 @@
-# Stage a Node.js runtime + the built show-engine host beside the packaged app.
-# The show-engine host (`show-engine/dist/host/main.js`) has NO runtime npm
-# dependencies, so this only needs to copy `show-engine/dist/**` +
-# `show-engine/package.json` and a `node.exe` that satisfies `engines.node`
-# (>=24) alongside it. `ShowEnginePaths` (Task 9) probes
-# `<AppDir>\node\node.exe` + `<AppDir>\show-engine\dist\host\main.js`.
+# Stage the Node.js runtime beside the packaged app for the Daktronics scoreboard
+# adapter (`daktronics-scoreboard.mjs`, docs/reference/sports-scoreboard.md).
+# The OHG show engine that used to ship here was retired (#1424); only
+# `<AppDir>/node/node.exe` and the `corevideo-node-runtime.json` manifest are
+# staged. The adapter script itself is copied by the packaging script.
 param(
   [Parameter(Mandatory = $true)]
   [string]$AppDir,
@@ -11,8 +10,6 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
-$repoRoot = Split-Path -Parent $PSScriptRoot
-$showEngineDir = Join-Path $repoRoot "show-engine"
 
 function Write-NodeRuntimeManifest {
   param(
@@ -28,7 +25,7 @@ function Write-NodeRuntimeManifest {
     nodeSource = $NodeSource
   } | ConvertTo-Json -Depth 4
 
-  $manifestPath = Join-Path $AppDir "corevideo-show-engine-runtime.json"
+  $manifestPath = Join-Path $AppDir "corevideo-node-runtime.json"
   $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
   $resolvedManifestPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($manifestPath)
   [System.IO.File]::WriteAllText($resolvedManifestPath, $manifest, $utf8NoBom)
@@ -70,16 +67,6 @@ $versionString = $versionOutput.Trim()
 if ($versionString -notmatch '^v(\d+)\.') {
   throw "Unable to parse Node version from '$versionString'."
 }
-$majorVersion = [int]$Matches[1]
-if ($majorVersion -lt 24) {
-  throw "show-engine requires Node 24+, found $versionString"
-}
-
-$distHostMain = Join-Path $showEngineDir "dist\host\main.js"
-if (-not (Test-Path $distHostMain)) {
-  throw "show-engine/dist/host/main.js is missing - run npm run build:show-engine first"
-}
-
 Write-Host "[node-runtime] staging node $versionString runtime beside packaged app..." -ForegroundColor Cyan
 
 $nodeOutDir = Join-Path $AppDir "node"
@@ -89,16 +76,6 @@ if (-not (Test-Path $nodeOutDir)) {
 Copy-Item -Path $nodeSource -Destination (Join-Path $nodeOutDir "node.exe") -Force
 Write-Host "[node-runtime] staged node.exe from $nodeSource" -ForegroundColor DarkGray
 
-$showEngineOutDir = Join-Path $AppDir "show-engine"
-$distOutDir = Join-Path $showEngineOutDir "dist"
-if (Test-Path $distOutDir) {
-  Remove-Item $distOutDir -Recurse -Force
-}
-New-Item -ItemType Directory -Path $distOutDir -Force | Out-Null
-Copy-Item -Path (Join-Path $showEngineDir "dist\*") -Destination $distOutDir -Recurse -Force
-Copy-Item -Path (Join-Path $showEngineDir "package.json") -Destination (Join-Path $showEngineOutDir "package.json") -Force
-Write-Host "[node-runtime] staged show-engine/dist/** + package.json" -ForegroundColor DarkGray
+Write-NodeRuntimeManifest -NodeVersion $versionString -Entry "daktronics-scoreboard.mjs" -NodeSource $nodeSource
 
-Write-NodeRuntimeManifest -NodeVersion $versionString -Entry "show-engine\dist\host\main.js" -NodeSource $nodeSource
-
-Write-Host "[node-runtime] staged show-engine host runtime ($versionString) into $AppDir" -ForegroundColor DarkGray
+Write-Host "[node-runtime] staged scoreboard adapter runtime ($versionString) into $AppDir" -ForegroundColor DarkGray

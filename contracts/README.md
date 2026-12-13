@@ -267,6 +267,9 @@ Invariants of `control.platforms.json` (checked by the tests and by `contract:ch
 - At the RC1 baseline: 110 action rows (13 supported, 2 notApplicable, 95 blocked: RC2 12,
   RC3 11, STU 10, AUD 2, MED 3, TIL 8, GFX 43, OUT 3, BRW 3) and 29 feedback rows
   (10 supported, 2 notApplicable). Rows only ever move toward `supported`.
+- `showEngine.restart` and the `ohg/health/engine` / `ohg/shadow/lastCommand` state fields were removed with the
+  retired OHG show engine (#1424); the Mac "not available" example is now `view.setMode`.
+- `ohg.gfx.question.in/out` and `ohg.gfx.headline.in/out` are static actions since #1424; their names are kept for Companion buttons.
 - `masteringTarget` in the macOS `/state` is the Windows index (0 = -14, 1 = -16, 2 = -23 LUFS)
   when the continuous macOS target equals one of those, and `-1` otherwise (a macOS-only value).
 

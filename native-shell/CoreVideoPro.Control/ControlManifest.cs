@@ -41,8 +41,7 @@ public sealed record ControlManifest(
         "multiviewLayoutMode", "multiviewTileCount",
         "automationOn", "autoTake", "autoAssignInputs", "autoLowerThirds", "autoCaptions",
         "audioMonitorOn", "audioMonitorVolume", "masterLimiterOn",
-        "input/{slot}/inShow", "input/{slot}/kind", "input/{slot}/source", "input/{slot}/name",
-        "ohg/health/engine", "ohg/shadow/lastCommand"
+        "input/{slot}/inShow", "input/{slot}/kind", "input/{slot}/source", "input/{slot}/name"
     };
 
     public static ControlManifest Build(OscAddressMap? addressMap = null, ControlCatalog? catalog = null)

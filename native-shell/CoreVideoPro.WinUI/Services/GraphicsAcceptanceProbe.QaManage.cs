@@ -13,7 +13,6 @@ internal sealed partial class GraphicsAcceptanceProbe
 
     private async Task<string?> QaManageShowCueAsync()
     {
-        if (_studio.OhgShow is not null) return "the probe has the OHG show engine configured; this case is the OHG-off path";
         var playout = _studio.GraphicsPlayout;
         await _studio.GraphicsLibrary.LoadAsync();
         if (playout.FeedRow(GraphicsPlaylistRow.QuestionFeed) is { } old)

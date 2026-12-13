@@ -72,9 +72,9 @@ extension ShellTests {
         spin(until: { server.feedbackTargets.count == 2 }, limit: 2)
         expectEqual(server.feedbackTargets.count, 2, "both senders are targets")
         // An unavailable action is refused, logged, never answered.
-        client.send(ControlOscCodec.encode(ControlOscMessage(address: "/cvp/showEngine/restart", args: [])), to: port)
+        client.send(ControlOscCodec.encode(ControlOscMessage(address: "/cvp/view/setMode", args: [])), to: port)
         spin(until: { server.lastRefusal != nil }, limit: 2)
-        expectEqual(server.lastRefusal?.actionId, "showEngine.restart", "refusal recorded")
+        expectEqual(server.lastRefusal?.actionId, "view.setMode", "refusal recorded")
         expectEqual(surface.invocations.count, 1, "the refused action never reached the surface")
         // Oversize is dropped without harm.
         client.send(Data(count: 65_000), to: port)

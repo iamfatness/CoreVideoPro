@@ -228,7 +228,7 @@ internal static partial class StudioWorkspaceLayoutProbe
             new GraphicsPlaylistRow { Id = "rail-clock", Kind = GraphicsPlaylistRow.Title, Name = "Countdown", Hotkey = "F4", Clock = new NativeGraphicsClockConfiguration { Mode = "countdown", DurationSeconds = 300 } },
             new GraphicsPlaylistRow { Id = "rail-names", Kind = GraphicsPlaylistRow.Title, Name = "Panel names", Hotkey = "F5",
                 Variants = [new GraphicsPlaylistVariant { Id = "ada", Name = "Ada Lovelace", Title = "Analyst" }, new GraphicsPlaylistVariant { Id = "grace", Name = "Grace Hopper", Title = "Admiral" }] },
-            // P1 Task 12: the OHG Q&A question row (Feed) carries its approval queue in the rail.
+            // P1 Task 12: the Q&A question row (Feed) carries its approval queue in the rail while a question feed is connected.
             new GraphicsPlaylistRow { Id = "rail-qa", Kind = GraphicsPlaylistRow.Title, Name = "Q&A question", Feed = GraphicsPlaylistRow.QuestionFeed },
         };
         var layouts = new[]
@@ -400,9 +400,9 @@ internal static partial class StudioWorkspaceLayoutProbe
             checks.Add($"{check}: row cards carry a rebuilt-on-Opening context flyout (right-click and Menu key), are focusable, and list Show/Hide, Cue, Update on air, Edit text, Edit design, Hotkey, Duplicate, Remove with access keys");
         }
 
-        // qa-row-expander-lists-the-approved-queue-and-approve-does-not-show (P1 Task 12). Task 8.3: the approval queue is the OHG card, so the
-        // check runs with OHG configured (a probe OHG view model over a stub invoker; no engine starts) and the local queue is checked after it.
-        studio.OhgShow = ProbeOhgShow();
+        // qa-row-expander-lists-the-approved-queue-and-approve-does-not-show (P1 Task 12). Task 8.3: the approval queue is the connected-feed
+        // card, so the check runs with the probe's question-feed switch on (#1424; no network source) and the local queue is checked after it.
+        studio.ProbeUsesQuestionFeed = true;
         await Task.Delay(200); page.UpdateLayout();
         {
             const string check = "qa-row-expander-lists-the-approved-queue-and-approve-does-not-show";
@@ -445,9 +445,9 @@ internal static partial class StudioWorkspaceLayoutProbe
             await playout.OfferFeedAsync(GraphicsPlaylistRow.QuestionFeed, GraphicsPlayoutService.QuestionFields("Probe: a second question that is long enough to wrap across the rail width twice?", "Bo"));
             await Task.Delay(150); page.UpdateLayout();
             if (Descendants(rail).OfType<Microsoft.UI.Xaml.Controls.Expander>().FirstOrDefault(e => e.Tag as string == "question-queue") is { } openQueue) { openQueue.IsExpanded = false; await Task.Delay(150); page.UpdateLayout(); }
-            checks.Add($"{check}: with OHG configured, the Q&A row's rail expander lists the waiting question with its asker and the approved count; Approve puts it on the row and counts it, and nothing goes to Preview or Program");
+            checks.Add($"{check}: with a question feed connected, the Q&A row's rail expander lists the waiting question with its asker and the approved count; Approve puts it on the row and counts it, and nothing goes to Preview or Program");
         }
-        studio.OhgShow = null;
+        studio.ProbeUsesQuestionFeed = null;
         await Task.Delay(200); page.UpdateLayout();
         await CheckLocalQuestionsCardAsync(page, studio, rail, evidence, checks, failures);
 

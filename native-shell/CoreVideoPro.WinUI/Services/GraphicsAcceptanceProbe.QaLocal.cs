@@ -14,7 +14,6 @@ internal sealed partial class GraphicsAcceptanceProbe
 
     private async Task<string?> QaLocalAsync()
     {
-        if (_studio.OhgShow is not null) return "the probe has the OHG show engine configured; this case is the OHG-off path";
         // The kinds run leaves an OHG-shaped Q&A row behind; start from a show without one, as the owner's is.
         var playout = _studio.GraphicsPlayout;
         await _studio.GraphicsLibrary.LoadAsync();

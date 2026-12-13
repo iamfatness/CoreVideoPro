@@ -28,8 +28,8 @@ with RTMP off, the OH Framer off and no SRT passphrase; `New-DrillIsolatedProfil
   (the browser host reads `LOCALAPPDATA`; the core resolves no folder of its own);
 - the .NET shell resolves its folders with the Known Folder API, which ignores those variables, so the shell's app
   folder is moved by `COREVIDEO_APP_DATA_DIR` (`CoreVideoAppData`): `launch.log`, `media-core.log`, `perf.log`,
-  `show-engine.log`, `recent-meetings.json` (written on `zoom.join`), the crash watermark, telemetry consent, update
-  dismissal, the OAuth callback relay, support bundles, the OHG show config, RTMP ingest sources, feed and social
+  `recent-meetings.json` (written on `zoom.join`), the crash watermark, telemetry consent, update
+  dismissal, the OAuth callback relay, support bundles, RTMP ingest sources, feed and social
   credentials and the Zoom token all follow it. The stores with their own override keep it: `COREVIDEO_OUTPUT_PREFS_DIR`,
   `COREVIDEO_SHOW_INPUT_ROSTER_DIR`, `COREVIDEO_MEDIA_BIN_DIR`, `COREVIDEO_SOURCES_WORKSPACE_PREFS_PATH`,
   `COREVIDEO_STUDIO_LAYOUT_PREFS_PATH`, `COREVIDEO_GRAPHICS_DOCUMENT_PATH` and `COREVIDEO_GRAPHICS_ASSET_ROOT`
@@ -604,7 +604,7 @@ The PowerShell test covers:
   shell without the app-folder override (or, for a meeting run, the token override) is refused. .NET:
   `CoreVideoAppDataTests` (every app-folder store follows the override; the crash scan lists only the run's folder; the
   token store writes a rotated token to its own file; a blank or relative override refuses startup and is never used),
-  `ShowEngineLogTests`, and the activation rule that an isolated primary gets no pending-callback file.
+  and the activation rule that an isolated primary gets no pending-callback file.
 - Readiness, invariants and throughout flags on sample snapshots: a frozen
   webcam, a 720p remote, a software Program encoder and a slow stream each fail;
   a software ISO is recorded as a fact and in `encoderPlacement` without failing

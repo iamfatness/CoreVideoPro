@@ -21,7 +21,7 @@ render tick, never under `coreMutex`, the same reason `BrowserSourceHostAdapter`
 its own supervisor thread.
 
 - **The ladder is the HOUSE ladder** (`modules/OutputDestinationSupervisorPolicy.h`), adopted
-  verbatim from `BrowserHostRestartPolicy` / `PluginHostRespawnPolicy` / `ShowEngineRestartPolicy`
+  verbatim from `BrowserHostRestartPolicy` / `PluginHostRespawnPolicy`
   / `MediaCoreSupervisor`: 5→10→20→40→60 s, **give up after 5 consecutive failures**, reset the
   budget after a healthy RUN, and an operator reset (`recover`) always clears give-up.
 - **HEALTHY = accepted units advancing, re-evaluated at read time.** `framesSent +
@@ -36,7 +36,7 @@ its own supervisor thread.
   — restarting an encoder over a 1.2 s hiccup costs a reconnect and a keyframe for nothing;
   30 s = "has it earned its budget back?"; 15 s = "did it ever come up at all?".
 - **Generations are checked by OBJECT IDENTITY, not a counter** (`DestinationEventStamp`
-  carries a `weak_ptr` to the run token). `ShowEngineSupervisor`'s stated reason applies
+  carries a `weak_ptr` to the run token). the former show-engine supervisor's stated reason (retired, #1424) applies
   exactly: a number-only guard reds nothing when the child object is swapped, and a retired
   FFmpeg child's last snapshot would otherwise vouch for the generation that replaced it.
 - **A terminal failure BYPASSES the ladder.** The show engine's exit 78 is the model: an

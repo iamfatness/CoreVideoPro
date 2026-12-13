@@ -1842,6 +1842,34 @@
       ]
     },
     {
+      "Id": "ohg.gfx.question.in",
+      "Title": "Show Q\u0026A question",
+      "Description": "Show the Q\u0026A question row on Program. It never approves a question; an empty row is refused.",
+      "OscAddress": "/cvp/ohg/gfx/question/in",
+      "Params": []
+    },
+    {
+      "Id": "ohg.gfx.question.out",
+      "Title": "Hide Q\u0026A question",
+      "Description": "Hide the Q\u0026A question row.",
+      "OscAddress": "/cvp/ohg/gfx/question/out",
+      "Params": []
+    },
+    {
+      "Id": "ohg.gfx.headline.in",
+      "Title": "Show headline",
+      "Description": "Show the Headline row on Program.",
+      "OscAddress": "/cvp/ohg/gfx/headline/in",
+      "Params": []
+    },
+    {
+      "Id": "ohg.gfx.headline.out",
+      "Title": "Hide headline",
+      "Description": "Hide the Headline row.",
+      "OscAddress": "/cvp/ohg/gfx/headline/out",
+      "Params": []
+    },
+    {
       "Id": "audio.zoomMode.set",
       "Title": "Zoom audio mode",
       "Description": "Choose independently routed ISO stems or Zoom\u0027s combined fallback mix.",
@@ -2224,13 +2252,6 @@
           "Description": "browser:\u003Cn\u003E"
         }
       ]
-    },
-    {
-      "Id": "showEngine.restart",
-      "Title": "Restart show engine",
-      "Description": "Restart the OHG show engine subprocess (used after it gives up, or after a config change).",
-      "OscAddress": "/cvp/showEngine/restart",
-      "Params": []
     }
   ],
   "FeedbackFields": [
@@ -2260,8 +2281,6 @@
     "input/{slot}/inShow",
     "input/{slot}/kind",
     "input/{slot}/source",
-    "input/{slot}/name",
-    "ohg/health/engine",
-    "ohg/shadow/lastCommand"
+    "input/{slot}/name"
   ]
 }

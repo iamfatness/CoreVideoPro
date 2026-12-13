@@ -56,7 +56,6 @@ earlier architecture work was wrong.
 | Produced Program, source health, recording/stream session and destination progress | Media core and output adapters | Shells, monitoring and qualification | Per process/output session generation; observed progress never inferred from desired state |
 | Physical capture/device discovery and link state | Owning platform adapter, reported through core | Shell pickers and diagnostics; shell requests selected device | Device/source instance; preferences store selected ID, not a fabricated connected state |
 | Local panel layout, selection, dialogs, accessibility focus and in-progress text edit | Each native shell | Its own views only | Local UI session; not sent through the control-state stream |
-| Optional show-engine editorial state (hands, looks, panelist metadata) | Show engine for its explicitly hosted domain | Shell show-engine views; native core only through an explicit command/result boundary | Host generation and revision; its snapshot cannot overwrite native applied Program state |
 
 The local Control API is another command client, not an authority. Its writes
 must enter the same admission and revision checks as shell actions. Two clients
@@ -85,7 +84,6 @@ the two underlying fields and cannot persist the combination.
 | `SetScene`, `SetAudioRoute`, `SetMuted`, `SetDevice`, `Take` | Shell or Control API submits intent; core is the applied-state authority | Core executor; result returns to every interested control client | Revisioned commands; `Take` is noncoalescible, setters may replace an unsent older value only before admission |
 | `ControlApplied` / `ControlRejected` and core control snapshot | Core serialized executor | Shell views, Control API, optional show engine | Ordered applied results; snapshot barrier on gap or lost reply |
 | `OutputLifecycleChanged`, `CaptureDeviceChanged`, `SourceHealthChanged` | Core adapter for the actual device/destination | Shell readouts, Control API, qualification | Owner facts and snapshots; health observations may coalesce, lifecycle edges may not |
-| `ShowEditorialChanged` and show-engine snapshot | Optional show engine | Its shell views and explicit native command adapter | Host generation/revision; cannot directly write native Program state |
 | Meters, frame timing and packet counters | Media core measurement owner | UI meters and diagnostics | Sampled observation, latest value and freshness; no command replay |
 
 Fan-out is inside each process after its authority or reducer commits. Across

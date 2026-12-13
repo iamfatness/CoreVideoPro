@@ -583,7 +583,7 @@ public sealed class GraphicsShowImportPlannerTests : IDisposable
         ["caption", Caption("captions", "Captions"), Caption("live-captions", "Live captions"), "a Caption row"],
         ["tile names", TileNames("tile-names", "Tile names"), TileNames("plates", "Name plates"), "a Tile names row"],
         ["web page", WebPage("web", "Scoreboard", "browser-1"), WebPage("web-2", "Scores page", "browser-1"), "a Web page row for browser source browser-1"],
-        ["feed", FeedRow("qa", "Q&A question"), FeedRow("question", "Audience question"), "a row for the show-engine feed ohg.question"],
+        ["feed", FeedRow("qa", "Q&A question"), FeedRow("question", "Audience question"), "a row for the feed ohg.question"],
     ];
 
     [Theory]
@@ -666,6 +666,6 @@ public sealed class GraphicsShowImportPlannerTests : IDisposable
         Assert.StartsWith("The playlist has two Caption rows.", GraphicsPlaylistRules.Refusal([Caption("a", "A"), Caption("b", "B")]));
         Assert.StartsWith("The playlist has two Tile names rows.", GraphicsPlaylistRules.Refusal([TileNames("a", "A"), TileNames("b", "B")]));
         Assert.StartsWith("Two Web page rows use the same browser source.", GraphicsPlaylistRules.Refusal([WebPage("a", "A", "s"), WebPage("b", "B", "s")]));
-        Assert.Equal("Two playlist rows carry the same show-engine feed.", GraphicsPlaylistRules.Refusal([FeedRow("a", "A"), FeedRow("b", "B")]));
+        Assert.Equal("Two playlist rows carry the same feed.", GraphicsPlaylistRules.Refusal([FeedRow("a", "A"), FeedRow("b", "B")]));
     }
 }

@@ -519,13 +519,13 @@
       "request": {
         "method": "POST",
         "path": "/invoke",
-        "body": "{\"action\":\"showEngine.restart\"}"
+        "body": "{\"action\":\"view.setMode\"}"
       },
       "expect": {
         "status": 422,
         "body": {
           "ok": false,
-          "error": "'showEngine.restart' is not available on macOS (the OHG show engine is not part of macOS 1.0)."
+          "error": "'view.setMode' is not available on macOS (the Mac console has no view modes (owner decision 5))."
         },
         "invocations": []
       }
@@ -1766,12 +1766,12 @@
           "mac"
         ],
         "message": {
-          "address": "/cvp/showEngine/restart",
+          "address": "/cvp/view/setMode",
           "args": []
         },
         "result": {
           "ok": false,
-          "error": "'showEngine.restart' is not available on macOS (the OHG show engine is not part of macOS 1.0)."
+          "error": "'view.setMode' is not available on macOS (the Mac console has no view modes (owner decision 5))."
         },
         "invocations": []
       }
@@ -2021,18 +2021,6 @@
           "graphics/automationArmed",
           {
             "i": 0
-          }
-        ],
-        [
-          "ohg/health/engine",
-          {
-            "s": "stopped"
-          }
-        ],
-        [
-          "ohg/shadow/lastCommand",
-          {
-            "s": ""
           }
         ]
       ]

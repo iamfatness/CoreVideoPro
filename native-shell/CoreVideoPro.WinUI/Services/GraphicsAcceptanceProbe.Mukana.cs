@@ -9,7 +9,6 @@ internal sealed partial class GraphicsAcceptanceProbe
     {
         var link = Environment.GetEnvironmentVariable("COREVIDEO_QA_MUKANA_LINK");
         if (string.IsNullOrEmpty(link)) return "Set COREVIDEO_QA_MUKANA_LINK to a read-only question feed or attendee link.";
-        if (_studio.OhgShow is not null) return "The standalone test requires the OHG engine to be absent.";
         var source = _studio.MukanaQuestions;
         source.Load(_evidence);
         try
@@ -19,9 +18,8 @@ internal sealed partial class GraphicsAcceptanceProbe
                 return "Could not add the standalone Q&A row.";
             var row = playout.FeedRow(GraphicsPlaylistRow.QuestionFeed)!;
             source.Connect(link);
-            if (!File.Exists(Path.Combine(_evidence, "mukana-question-source.json")) ||
-                File.Exists(new CoreVideoPro.ShowEngine.ShowConfigStore(_evidence).FilePath) || !_studio.UsesQuestionFeed)
-                return "Connection requires OHG configuration or did not save the standalone source.";
+            if (!File.Exists(Path.Combine(_evidence, "mukana-question-source.json")) || !_studio.UsesQuestionFeed)
+                return "Connection did not save the standalone source.";
             if (!await Until(() => playout.NextQuestion is not null, TimeSpan.FromSeconds(45)))
                 return $"No question reached approval. {source.Status}";
             var question = playout.NextQuestion!;

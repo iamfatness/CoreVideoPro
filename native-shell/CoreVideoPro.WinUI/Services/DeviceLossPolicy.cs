@@ -60,7 +60,7 @@ internal static class DeviceLossPolicy
 
     /// <summary>
     /// Bounded recovery ladder for shared-device recreation. Deliberately the SAME shape as
-    /// <c>ShowEngineRestartPolicy</c> / <c>MediaCoreSupervisor</c> / <c>BrowserHostRestartPolicy</c> /
+    /// <c>MediaCoreSupervisor</c> / <c>BrowserHostRestartPolicy</c> /
     /// <c>PluginHostRespawnPolicy</c>: escalating backoff, a hard consecutive-failure ceiling,
     /// and a healthy-run reset. Only the ladder VALUES differ, because recreating a D3D device
     /// costs milliseconds rather than a process launch.

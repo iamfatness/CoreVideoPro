@@ -80,6 +80,21 @@ public sealed class SettingsSurfaceContentTests
     public void SettingsLabel_HidesBelowThreshold(double width, bool shown) =>
         Assert.Equal(shown, Views.StudioWorkspace.ShowsSettingsLabel(width));
 
+    [Fact]
+    public void NoOhgSurfacesRemain()
+    {
+        foreach (var (folder, file) in new[]
+                 {
+                     ("Views", "ProductionSettingsWindow.xaml"), ("Views", "ProductionSettingsWindow.xaml.cs"),
+                     ("Views", "SettingsPage.xaml"), ("Views", "StudioWorkspace.xaml"),
+                 })
+        {
+            var text = Read(folder, file);
+            Assert.DoesNotContain("Ohg", text, StringComparison.Ordinal);
+            Assert.DoesNotContain("OHG", text, StringComparison.Ordinal);
+        }
+    }
+
     private static string Read(string folder, string fileName)
     {
         for (var directory = new DirectoryInfo(AppContext.BaseDirectory); directory is not null; directory = directory.Parent)

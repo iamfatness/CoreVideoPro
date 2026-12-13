@@ -6,8 +6,8 @@ namespace CoreVideoPro.MediaCore.Services;
 /// <see cref="GraphicsBuilder.RowFrom"/> rebuilds from the form. Pinned by <c>GraphicsEditRoundTripTests</c> for every row kind.</summary>
 public static partial class GraphicsBuilder
 {
-    /// <summary>The bindings the form does not show: a Q&amp;A question or Headline row keeps its show-engine feed (without it the OHG engine
-    /// finds no row and its questions never reach air) and the Q&amp;A row its local question queue (Task 8.3), and a data table row keeps its data binding while it stays on the same template (a
+    /// <summary>The bindings the form does not show: a Q&amp;A question or Headline row keeps its persisted feed id (without it the
+    /// <c>ohg.gfx.*</c> actions and the Mukana questions find no row) and the Q&amp;A row its local question queue (Task 8.3), and a data table row keeps its data binding while it stays on the same template (a
     /// re-pin to a newer design version re-reads the binding from the design: <see cref="GraphicsDesignWorkflow.PlaylistRow(GraphicsDesign, NativeGraphicsTemplate, NativeGraphicsDraft, IReadOnlyList{GraphicsPlaylistRow}, GraphicsPlaylistRow?)"/>).
     /// Each is kept only where the row can still carry it (a Title without a names list or Sources following), so a save never fails on it.</summary>
     internal static GraphicsPlaylistRow KeepBindings(GraphicsPlaylistRow? existing, NativeGraphicsTemplate template, GraphicsPlaylistRow edited)
@@ -23,12 +23,13 @@ public static partial class GraphicsBuilder
         };
     }
 
-    /// <summary>Why the builder shows no names list and no "Names from Sources" for <paramref name="row"/>: a Q&amp;A question or Headline
-    /// row's text comes from its show-engine feed (<see cref="KeepBindings"/> keeps the feed, so the two controls would be ignored).
-    /// Null for every other row.</summary>
+    /// <summary>Why the builder shows no names list and no "Names from Sources" for <paramref name="row"/>: a Q&amp;A question row's text
+    /// comes from its question feed, and a Headline row's text is typed by the operator (<see cref="KeepBindings"/> keeps the feed id, so the
+    /// two controls would be ignored). Null for every other row.</summary>
     public static string? FeedNote(GraphicsPlaylistRow? row) => row?.Feed switch {
         null => null,
-        var feed => $"This graphic's text comes from the {(feed == GraphicsPlaylistRow.QuestionFeed ? "Q&A question" : feed == GraphicsPlaylistRow.HeadlineFeed ? "Headline" : feed)} feed, so it has no names list and does not follow Sources.",
+        GraphicsPlaylistRow.HeadlineFeed => "The Headline row's text is typed here, so it has no names list and does not follow Sources.",
+        var feed => $"This graphic's text comes from the {(feed == GraphicsPlaylistRow.QuestionFeed ? "Q&A question" : feed)} feed, so it has no names list and does not follow Sources.",
     };
 
     /// <summary>True when the builder offers the names list and "Names from Sources" for this kind and edited row (null = a new graphic):

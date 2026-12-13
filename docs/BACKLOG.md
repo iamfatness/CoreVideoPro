@@ -30,6 +30,16 @@ Found while building the owner's lossless cold cut (plan `docs/superpowers/plans
 | [#1416](https://github.com/iamfatness/CoreVideoPro/issues/1416) | Lossless cold cut test-coverage follow-ups (cap branches, dip, missing-file bed, re-Take, rail tally) and Finding A: frame 0 held one extra output frame on a cold cut. |
 | [#1417](https://github.com/iamfatness/CoreVideoPro/issues/1417) | A cold Shot Layout Take waits but shows no "Taking…" (only the layout receipt warms). |
 
+## OHG retirement follow-ups — December 12 (unranked intake)
+
+Found while retiring the OHG show engine (spec `docs/superpowers/specs/2026-12-12-ohg-retire-settings-design.md`). The owner ranks them.
+
+| Unranked intake | Finding and acceptance |
+|---|---|
+| [#1430](https://github.com/iamfatness/CoreVideoPro/issues/1430) | Mac: Cmd+, opens Settings (`CommandGroup(replacing: .appSettings)` sets `selectedTab = .settings`; spec 5.8). |
+| [#1431](https://github.com/iamfatness/CoreVideoPro/issues/1431) | Port `daktronics-scoreboard.mjs` to PowerShell and drop the bundled Node from the release package (spec 4.3 B). |
+| [#1432](https://github.com/iamfatness/CoreVideoPro/issues/1432) | Remove the unused control action provider seam (spec 7 call 7). |
+
 ## Graphics 1.3.0 final QA intake
 
 | Unranked intake | Finding and acceptance |
@@ -44,7 +54,7 @@ Found while building the owner's lossless cold cut (plan `docs/superpowers/plans
 | Layout Q&A pointer | Validate all layout inputs before loading a queued question; on refusal, preserve the current pointer and waiting order. Measure the extra library lookup on Cue before optimizing OHG wrappers. |
 | Pack reinstall and count checks | After a failed pack reinstall, converge native and shell pack readiness. Prove an empty pack fixture fails the native pack count tests. |
 | Large-text font fallback | Compare cached and uncached large mixed-script text at scale 1 and 4K. Profile the outline decision before memoizing it. |
-| Graphics QA lifecycle | Make crawl import window-scoped if a second import surface is added, dispose the probe OHG view model, and verify persistent fields when testing old show files. |
+| Graphics QA lifecycle | Make crawl import window-scoped if a second import surface is added, and verify persistent fields when testing old show files. |
 
 ## Graphics 1.3.0 carry-overs — December 2 (PR #1285, unranked intake)
 
@@ -696,8 +706,6 @@ Owner rulings outstanding: [#743](https://github.com/iamfatness/CoreVideoPro/iss
 - [#1371](https://github.com/iamfatness/CoreVideoPro/issues/1371) Keep the Zoom join active while the host decides admission, with waiting-room status and cancellation on macOS and Windows.
 - [#1368](https://github.com/iamfatness/CoreVideoPro/issues/1368) Mac Studio Tiles parity. Preserve tile bounds, wipe clipping, and Preview grading when composing Studio's monitor cells. Visual acceptance remains open pending a comparison of Scene Builder, the dedicated bus monitors, and Studio at matching scene revisions and display scales.
 - [#1383](https://github.com/iamfatness/CoreVideoPro/issues/1383): A 9:16 phone clip on a 16:9 box showed forehead-to-nose only (every route defaulted to Fill). Owner rulings 2026-12-07: media / image layers whose aspect differs from the box default to **Fit + blur** (`fit-blur`: whole clip sharp over a blurred, darkened Fill copy, the P9 glass blur confined to the box); Fill / Fit / Fit + blur / Stretch from the Studio Preview monitor's layer menu (Take carries it); explicit choices kept. Branch `fix/1383-fit-blur` (PR). Windows D3D11 and the CPU preview tested; Metal compiled only in Mac CI; not run in the app. Mac Studio menu entry and Mac default rule are parity rows (`docs/mac-parity-plan.md` §4). `docs/reference/source-fit-modes.md`.
-
-- [#1088](https://github.com/iamfatness/CoreVideoPro/issues/1088): WinUI adapter conformance has a stale nameplate golden and Windows CI skips the test without a built show engine.
 
 - (not filed): Program snapshot. The Program monitor menu (P6) omits Snapshot because no still-capture path exists in the shell or core; add the capture path, then the menu item. Owner decides whether to file.
 

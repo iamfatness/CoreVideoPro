@@ -352,7 +352,7 @@ public sealed partial class GraphicsDesignerControl : UserControl
             if (!_saving && _attached?.DesignerPlaylistRowName is { } name) Say(RowEditMessage(name));
             RefreshAll();
         }
-        else if (e.PropertyName is nameof(StudioViewModel.GraphicsPlayoutStatus) or nameof(StudioViewModel.OhgShow)) SyncQuestionSamples();
+        else if (e.PropertyName == nameof(StudioViewModel.GraphicsPlayoutStatus)) SyncQuestionSamples();
         else if (e.PropertyName == nameof(StudioViewModel.IsGraphicsDesignerVisible)) RefreshAll();
     }
     private void OnLibraryChanged(object? sender, EventArgs e)

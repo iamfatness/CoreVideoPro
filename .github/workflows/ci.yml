@@ -229,45 +229,6 @@ jobs:
       - run: npm run test:unit
       - run: npm run test:scripts
 
-  # The show-engine workspace once had no CI coverage of any kind: no workflow
-  # typechecked it or ran `test:show-engine`. Its tests ran solely when someone typed the command
-  # locally, and its test files were never typechecked at all (the package
-  # tsconfig excludes them so they stay out of dist, and vitest strips types
-  # with esbuild rather than checking them). That let seven fixtures drift out
-  # of sync with the types they construct while every test still passed.
-  # `typecheck:show-engine` runs both configs — sources and tests — so a
-  # fixture contradicting its types is a red build, which is what
-  # `index.test.ts` already claims to guarantee.
-  show-engine:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
-          cache: npm
-      - run: npm ci
-      - name: Typecheck (sources and tests)
-        run: npm run typecheck:show-engine
-      - name: Tests
-        run: npm run test:show-engine
-      - name: Build
-        run: npm run build:show-engine
-      - name: Host smoke
-        run: npm run smoke:show-engine-host
-      # The ONLY guard on the `dist` surface Plans 7-9 actually consume, and
-      # until now the only one nothing ran automatically. `npm test` cannot
-      # make these checks: it does not build, so it can prove an export line
-      # exists in `src/index.ts` but not that the name survives compilation
-      # into `dist/index.js` / `dist/index.d.ts`. This step resolves every
-      # runtime name from the built barrel, compiles every type-only name
-      # against the emitted `.d.ts`, and EXECUTES the host conformance suite
-      # from `dist` against three host shapes with no test framework loaded.
-      # (It builds first itself; the Build step above stays as the earlier,
-      # narrower failure signal.)
-      - name: Dist barrel + conformance from dist
-        run: npm run verify:barrel:show-engine
-
   # No Linux native-stub job (#1403): Linux is not a product platform. The portable stub build is
   # tested on macOS (native-stub-macos, AppleClang) and Windows (the stub gate in native-shell-windows,
   # MSVC); native-stub-tsan stays on Linux because ThreadSanitizer is most reliable there.
@@ -464,11 +425,7 @@ jobs:
           dotnet restore native-shell/CoreVideoPro.WinUI.Tests/CoreVideoPro.WinUI.Tests.csproj
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           ./scripts/provision-winui-test-runtime.ps1
-      - name: Build show engine for WinUI adapter conformance
-        run: npm run build:show-engine
       - name: MediaCore, Control, WinUI and bridge tests
-        env:
-          COREVIDEO_REQUIRE_OHG_CONFORMANCE: "1"
         run: npm run test:native-shell
       - name: WinUI meter lifetime and animation regression
         timeout-minutes: 5

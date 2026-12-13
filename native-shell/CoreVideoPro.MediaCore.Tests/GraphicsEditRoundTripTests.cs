@@ -504,7 +504,7 @@ public sealed class GraphicsEditRoundTripTests : IDisposable
     }
 
     /// <summary>Bug 2: opening the Q&amp;A question (or Headline) row with Edit design… and saving the builder, or re-pinning its design,
-    /// dropped the row's show-engine feed: it became a plain Title, so the OHG engine's questions and ohg.gfx.question.in found "no Q&amp;A
+    /// dropped the row's feed: it became a plain Title, so questions and ohg.gfx.question.in found "no Q&amp;A
     /// question row" and the approved question never reached air.</summary>
     [Fact] public async Task TheBuilderAndADesignRePinKeepAFeedRowsFeed()
     {
@@ -605,7 +605,7 @@ public sealed class GraphicsEditRoundTripTests : IDisposable
         var lowerThird = GraphicsBuilder.Kind("lower-third")!;
         Assert.Equal("This graphic's text comes from the Q&A question feed, so it has no names list and does not follow Sources.",
             GraphicsBuilder.FeedNote(rows.Single(r => r.Id == "qa-question")));
-        Assert.Equal("This graphic's text comes from the Headline feed, so it has no names list and does not follow Sources.",
+        Assert.Equal("The Headline row's text is typed here, so it has no names list and does not follow Sources.",
             GraphicsBuilder.FeedNote(rows.Single(r => r.Id == "headline")));
         Assert.False(GraphicsBuilder.OffersNamesAndSources(lowerThird, rows.Single(r => r.Id == "qa-question")));
         Assert.True(GraphicsBuilder.OffersNamesAndSources(lowerThird, rows.Single(r => r.Id == "guest")));

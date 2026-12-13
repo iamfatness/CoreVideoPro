@@ -67,7 +67,7 @@ main window** (coordinator ruling 2026-11-28, final review I2):
 - Second line of defence: every context menu's Opening consults the suppression.
   - `ContextMenuRenderer.Render` empties any flyout that is its target's `ContextFlyout`. That covers every built menu, including
     the XAML-declared ones on the scene rail button, the Scenes list row and the Audio channel button and strip.
-  - The static XAML menus (the Scene background ComboBox and the OHG Show seat, box and gallery buttons) use
+  - The static XAML menus (the Scene background ComboBox) use
     `OnStaticContextMenuOpening`, which hides them on the next dispatcher turn.
 - The older per-owner swallow, `ContextMenuKeys.IsShiftKeyboardRequest`, stays.
 - Pop-out windows (multiview, mixer) are separate windows. The multiview buttons keep their own swallow.

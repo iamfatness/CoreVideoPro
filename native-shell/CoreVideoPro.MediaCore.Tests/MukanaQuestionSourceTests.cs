@@ -62,7 +62,7 @@ public class MukanaQuestionSourceTests
     }
 
     [Fact]
-    public void DisconnectPersistsAndPreventsAnOldConfigFromReconnecting()
+    public void DisconnectPersistsAcrossAReload()
     {
         var folder = Directory.CreateTempSubdirectory();
         try
@@ -72,7 +72,6 @@ public class MukanaQuestionSourceTests
             source.Disconnect();
             using var reopened = new MukanaQuestionSource(_ => { }, () => { });
             reopened.Load(folder.FullName);
-            reopened.ApplyLegacy(new Uri("https://example.invalid/?event=qa&req=question"));
             Assert.Null(reopened.Endpoint);
         }
         finally { folder.Delete(true); }

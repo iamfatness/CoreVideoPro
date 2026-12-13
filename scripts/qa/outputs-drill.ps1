@@ -35,7 +35,7 @@
   (New-DrillIsolatedProfile): LOCALAPPDATA, APPDATA and WEBVIEW2_USER_DATA_FOLDER
   point there for the core and its children, and the shell's own stores
   (COREVIDEO_APP_DATA_DIR: logs, recent meetings, crash watermark and folder,
-  telemetry consent, update dismissal, OAuth relay, OHG config, RTMP ingest,
+  telemetry consent, update dismissal, OAuth relay, RTMP ingest,
   credentials; plus output preferences, Input roster, media bin, Sources
   workspace, Studio layout, graphics document and assets) are redirected by
   their overrides, because the
