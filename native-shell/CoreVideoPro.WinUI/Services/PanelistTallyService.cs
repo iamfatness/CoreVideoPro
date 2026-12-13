@@ -22,6 +22,22 @@ public static class PanelistTallySettings
         return IsValidShowName(first) ? first : "";
     }
 
+    /// <summary>In a meeting from the snapshot's <c>meetingState</c>: true for <c>in_meeting</c>, false for any other value, and null
+    /// (unknown: keep the previous value) when it is empty or missing.</summary>
+    public static bool? InMeetingFrom(string? meetingState) =>
+        string.IsNullOrEmpty(meetingState) ? null : string.Equals(meetingState, "in_meeting", StringComparison.Ordinal);
+
+    /// <summary>What the Settings "Show name" box writes back. The box shows the effective name (the Mukana default when nothing is
+    /// stored), so a write-back of that default with nothing stored is not an edit. Returns the new stored name, or null for no change.
+    /// Clearing the box stores "" (follow the Mukana source again).</summary>
+    public static string? ShowNameEdit(string stored, string defaultName, string? incoming)
+    {
+        var trimmed = (incoming ?? "").Trim();
+        if (trimmed == stored) return null;
+        if (stored.Length == 0 && trimmed == defaultName) return null;
+        return trimmed;
+    }
+
     /// <summary>The link panelists open: <c>https://tally.iamfatness.us/&lt;show&gt;/</c>, then they type their number.</summary>
     public static string PanelistLink(Uri baseUri, string? show)
     {

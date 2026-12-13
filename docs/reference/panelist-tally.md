@@ -44,7 +44,7 @@ media video with non-zero opacity. Fade to black keeps red. During a cold-cut ho
 |---|---|---|
 | `live` | Core running and in a Zoom meeting | ON AIR / GET READY / OFF AIR / NOT FOUND per PIN |
 | `no-core` | Core stopped or recovering (health `Stopped` or `Recovering`, or no core yet) | WAITING |
-| `no-meeting` | Snapshot `meetingState` is not `in_meeting` | WAITING |
+| `no-meeting` | Snapshot `meetingState` is set and is not `in_meeting` (an empty or missing `meetingState` is unknown and keeps the previous value) | WAITING |
 | `off` | Toggle turned off, or a clean app exit (one best-effort publish, bounded to 1 s in `MainWindow.ShutdownAsync`) | TALLY OFF |
 
 The Worker turns a show `stale` (NO SIGNAL) 5 s after the last publish unless it is `off`; the page shows NO SIGNAL on its
@@ -56,7 +56,9 @@ Settings > **Tally** (`ProductionSettingsSections` key `tally`):
 
 - **Panelist tally page** toggle, off by default (`TallyEnabled`, preferences v20).
 - **Show name** (`TallyShowName`). Empty falls back to the first path segment of a `questions.iamfatness.us` Mukana
-  source (`PanelistTallySettings.DefaultShowName`), else the operator fills it in.
+  source (`PanelistTallySettings.DefaultShowName`), else the operator fills it in. The box shows that default, but an
+  unedited box never stores it: only an explicit edit saves (`PanelistTallySettings.ShowNameEdit`), so an empty stored
+  name keeps following the Mukana source. Clearing the box goes back to following it.
 - **Tally key**: a password box committed on focus loss or Enter, then cleared. Stored DPAPI-encrypted (`TallyKey` is in
   `ProductionOutputPreferencesSerializer.SecretFieldNames`); never bound back to the UI and never logged.
 - **Panelist link** with Copy.
@@ -79,9 +81,10 @@ signature-gated (0xc000027b rules).
 
 - `tally.enabled.set [on]`: the Settings toggle (persists, then configures or stops off the UI thread). Mac: blocked on
   workstream TLY.
-- `GET /state` carries `tally: {enabled, status, viewers, lastSentAgeMs, program, preview, known}`. `status` is
-  `off | connecting | sending | unreachable | key-rejected | taken-over | misconfigured`. The lists are the PINs last
-  handed to the publisher. The control API is loopback only, so PINs there are fine; names are never in it.
+- `GET /state` carries `tally: {enabled, status, sentStatus, viewers, lastSentAgeMs, program, preview, known}`. `status`
+  is the link: `off | connecting | sending | unreachable | key-rejected | taken-over | misconfigured`. `sentStatus` is the
+  wire status last handed to the page: `live | no-core | no-meeting | off`. The lists are the PINs last handed to the
+  publisher. The control API is loopback only, so PINs there are fine; names are never in it.
 
 `COREVIDEO_TALLY_BASE_URL` overrides the base address for local `wrangler dev` QA only (https, or http to localhost).
 It is not shown in the UI.

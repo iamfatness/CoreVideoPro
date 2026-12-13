@@ -49,9 +49,10 @@ public sealed partial class StudioViewModel
         get => EffectivePanelistTallyShowName();
         set
         {
-            var trimmed = (value ?? "").Trim();
-            if (trimmed == _tallyShowName) return;
-            _tallyShowName = trimmed;
+            // The box shows the Mukana default when nothing is stored; writing that back is not an edit and never saves it.
+            if (PanelistTallySettings.ShowNameEdit(_tallyShowName, PanelistTallySettings.DefaultShowName(_mukanaQuestions?.Endpoint), value)
+                is not { } stored) return;
+            _tallyShowName = stored;
             OnPropertyChanged();
             OnPropertyChanged(nameof(PanelistTallyLink));
             OnPropertyChanged(nameof(PanelistTallyShowNameHint));
@@ -120,7 +121,8 @@ public sealed partial class StudioViewModel
             if (service is null) return;
             var health = _bridge.Health;
             service.SetCoreRunning(!health.Stopped && !health.Recovering);
-            service.SetInMeeting(string.Equals(snapshot.MeetingState, "in_meeting", StringComparison.Ordinal));
+            // An empty or missing meetingState is unknown: keep the previous value (same rule as the Tiles audio latch).
+            if (PanelistTallySettings.InMeetingFrom(snapshot.MeetingState) is { } inMeeting) service.SetInMeeting(inMeeting);
             if (snapshot.Graphics?.CoreEpoch is { Length: > 0 } epoch) _tallyInput.OfferSnapshot(epoch, snapshot);
         }
         catch (Exception ex) { LaunchLog.WriteException("tally: snapshot intake failed", ex); }
@@ -209,7 +211,7 @@ public sealed partial class StudioViewModel
     {
         if (_panelistTally is not { } service) return ControlTallyState.Off;
         var v = service.View;
-        return new ControlTallyState(v.Enabled, v.StatusKey, v.Viewers, v.LastSentAgeMs, v.Program, v.Preview, v.Known);
+        return new ControlTallyState(v.Enabled, v.StatusKey, v.SentStatus, v.Viewers, v.LastSentAgeMs, v.Program, v.Preview, v.Known);
     }
 
     /// <summary>Clean exit: one "off" publish, bounded to 1 s; never blocks the close beyond that.</summary>

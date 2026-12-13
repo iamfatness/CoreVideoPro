@@ -46,17 +46,20 @@ public sealed record ControlGraphicsPlaylistRow(string Id, string Kind, string N
 /// hotkey ("" or Shift+F1..Shift+F11).</summary>
 public sealed record ControlGraphicsLayout(string Id, string Name, string SceneId, string Hotkey);
 
-/// <summary>The <c>tally</c> node of control state (#1426, spec 5.2).</summary>
+/// <summary>The <c>tally</c> node of control state (#1426, spec 5.2). <see cref="Status"/> is the publisher's link status
+/// (off | connecting | sending | unreachable | key-rejected | taken-over | misconfigured); <see cref="SentStatus"/> is the wire
+/// status last handed to the page (live | no-core | no-meeting | off).</summary>
 public sealed record ControlTallyState(
     bool Enabled,
     string Status,
+    string SentStatus,
     int? Viewers,
     long? LastSentAgeMs,
     IReadOnlyList<int> Program,
     IReadOnlyList<int> Preview,
     IReadOnlyList<int> Known)
 {
-    public static ControlTallyState Off { get; } = new(false, "off", null, null, [], [], []);
+    public static ControlTallyState Off { get; } = new(false, "off", "off", null, null, [], [], []);
 }
 
 /// <summary>Flat, serializable feedback snapshot for control-surface button state (Companion

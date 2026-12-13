@@ -20,6 +20,29 @@ public sealed class TallyPreferencesTests
     public void ShowNameDefaultsFromQuestionsIamfatnessPath(string? mukana, string expected) =>
         Assert.Equal(expected, PanelistTallySettings.DefaultShowName(mukana is null ? null : Uri.TryCreate(mukana, UriKind.Absolute, out var u) ? u : null));
 
+    [Theory]
+    [InlineData("in_meeting", true)]
+    [InlineData("idle", false)]
+    [InlineData("joining", false)]
+    [InlineData("", null)]
+    [InlineData(null, null)]
+    public void EmptyOrMissingMeetingStateIsUnknownNotOutOfMeeting(string? meetingState, bool? expected) =>
+        Assert.Equal(expected, PanelistTallySettings.InMeetingFrom(meetingState));
+
+    // The Settings box shows the effective name (the Mukana default when nothing is stored). Writing back what it shows must never
+    // store the default: only an explicit edit changes the stored name (null = no change).
+    [Theory]
+    [InlineData("", "officehours", "officehours", null)]      // unedited box showing the default: no save
+    [InlineData("", "officehours", " officehours ", null)]    // same, with stray spaces
+    [InlineData("", "officehours", "", null)]                  // still empty: no change
+    [InlineData("", "officehours", "latenight", "latenight")]  // an explicit edit saves
+    [InlineData("latenight", "officehours", "latenight", null)] // unchanged stored name
+    [InlineData("latenight", "officehours", "", "")]           // clearing goes back to following Mukana
+    [InlineData("latenight", "officehours", "officehours", "officehours")] // explicit edit to the default text while one is stored
+    [InlineData("", "", "officehours", "officehours")]         // no Mukana default: typing saves
+    public void ShowNameBoxOnlySavesAnExplicitEdit(string stored, string defaultName, string? incoming, string? expected) =>
+        Assert.Equal(expected, PanelistTallySettings.ShowNameEdit(stored, defaultName, incoming));
+
     [Fact]
     public void DefaultsAreOffWithNoShowAndNoKey()
     {

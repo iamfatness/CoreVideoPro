@@ -743,7 +743,7 @@ enum ControlManifestGenerated {
             ]),
             availability: .supported),
         ControlManifestEntry(
-            action: ControlAction(id: "tally.enabled.set", title: "Panelist tally page", description: "Turn the panelist tally page (tally.iamfatness.us) on or off. Uses the show name and tally key saved in Settings > Tally. Off sends one \"off\" so the page reads TALLY OFF. The state is in GET /state tally {enabled, status, viewers, lastSentAgeMs, program, preview, known}.", params: [
+            action: ControlAction(id: "tally.enabled.set", title: "Panelist tally page", description: "Turn the panelist tally page (tally.iamfatness.us) on or off. Uses the show name and tally key saved in Settings > Tally. Off sends one \"off\" so the page reads TALLY OFF. The state is in GET /state tally {enabled, status, sentStatus, viewers, lastSentAgeMs, program, preview, known}: status is the link, sentStatus the status last sent to the page.", params: [
                 ControlParam(name: "on", type: .bool, required: true, description: nil),
             ]),
             availability: .blocked(workstream: "TLY", label: "Panelist tally (Mac publisher follow-up)")),
