@@ -18,6 +18,7 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -202,6 +203,47 @@ TEST(ProgramFramePreviewHealth, ParticipantExportEventPreservesNativeSourceIncar
   ASSERT_NE(events[0].get("sourceGeneration"), nullptr);
   EXPECT_EQ(events[0].get("sourceGeneration")->asNumber(), 4);
   EXPECT_EQ(events[0].get("participantId")->asString(), "capture:cam");
+}
+
+// Task 6 (#1421), CPU twin of TilesGpuPicture.AParticipantLayerPartlyOffFrameDrawsOnlyItsVisiblePart:
+// a Smart move slides a tile past the frame edge. Layer rect {-0.25,0,0.5,0.5}:
+// only the left quarter, top half is visible, and it must show the source's
+// right (green) half. Red there means the layer was squeezed into the visible
+// box; anything right of it or below it means a wrap or a spill.
+TEST(ProgramFramePreviewHealth, AParticipantLayerPartlyOffFrameDrawsOnlyItsVisiblePart) {
+  corevideo::modules::CompositorRenderPlanLayer background;
+  background.layerId = "background"; background.kind = "tiles-background"; background.order = 0;
+  background.rect = {0.f, 0.f, 1.f, 1.f}; background.opacity = 1.f;
+  background.hasFillColor = true; background.fillColor = "#000000";
+  auto tile = makeSourceLayer("producing");
+  tile.layerId = "take-out:tile:capture:a"; tile.order = 1; tile.fitMode = "stretch";
+  tile.rect = {-0.25f, 0.f, 0.5f, 0.5f};
+  auto plan = makePlan(background);
+  plan.layers.push_back(tile);
+
+  auto frame = makeSolidFrame("capture:a", 0xff00ff00u, 64, 64);
+  auto pixels = std::make_shared<std::vector<uint8_t>>(*frame.pixels);
+  for (int y = 0; y < 64; ++y) for (int x = 0; x < 32; ++x) {
+    const size_t at = (static_cast<size_t>(y) * 64 + x) * 4;
+    (*pixels)[at + 0] = 0; (*pixels)[at + 1] = 0; (*pixels)[at + 2] = 255;  // BGRA red, left half
+  }
+  frame.pixels = std::move(pixels);
+
+  corevideo::modules::ProgramFramePreviewPixels preview;
+  corevideo::modules::ProgramFrame programFrame;
+  corevideo::modules::fillSyntheticProgramFramePreview(preview, plan, {frame}, programFrame);
+  ASSERT_GT(preview.width, 0);
+  ASSERT_GT(preview.height, 0);
+  const auto pixelAt = [&](float nx, float ny) {
+    return previewPixelRgba(preview, static_cast<int>(nx * preview.width), static_cast<int>(ny * preview.height));
+  };
+  for (const float nx : {0.02f, 0.125f, 0.23f}) {
+    EXPECT_EQ(pixelAt(nx, 0.25f), 0xff00ff00u) << "x=" << nx << ": the visible part is the source's right half";
+  }
+  for (const auto& p : std::vector<std::pair<float, float>>{{0.28f, 0.25f}, {0.6f, 0.25f}, {0.99f, 0.25f},
+                                                             {0.125f, 0.75f}, {0.99f, 0.75f}}) {
+    EXPECT_EQ(pixelAt(p.first, p.second) & 0x00ffffffu, 0u) << "x=" << p.first << " y=" << p.second;
+  }
 }
 
 TEST(SourcePreviewDemand, InactiveByDefaultAndStopsOnExplicitReleaseOrExpiredConsumerLease) {

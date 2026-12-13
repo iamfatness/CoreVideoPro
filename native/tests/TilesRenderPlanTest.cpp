@@ -2366,6 +2366,52 @@ TEST(TilesRenderPlan, ASecondTakeDuringClearStartsFromTheLookStillOnAir) {
       << "g4 (on air in wall A, not in wall C) must leave from the outgoing look";
 }
 
+// Task 6 (#1421): mid-slide, a leaving tile's box is partly off frame. In the
+// multiview it may draw only inside the PGM cell, never into a neighbour. The
+// cell is computed the way buildMultiviewRenderPlan places it (pgmPvwTop, no
+// source tiles, the default 1920x1080 canvas), not read back from a layer.
+TEST(TilesStudioTest, ProgramCellClipsATileSlidingOffFrame) {
+  RecordingCompositor* compositor = nullptr;
+  MediaCore core(smartMoveModules(&compositor));
+  (void)core.applyCommands(corevideo::rpc::Json::Array{corevideo::rpc::Json{corevideo::rpc::Json::Object{
+      {"type", corevideo::rpc::Json{"configure-multiviewer"}}, {"layoutMode", corevideo::rpc::Json{"pgmPvwTop"}}}}});
+  loadSmartMoveLooks(core, *compositor);
+  const auto cell = corevideo::compositor::centeredAspectRect(
+      corevideo::compositor::computeMultiviewLayout("pgmPvwTop", 0).programCell, 1920.f, 1080.f);
+  ASSERT_GT(cell.width, 0.f);
+  ASSERT_LT(cell.width, 1.f) << "pgmPvwTop: the PGM cell is a part of the multiview";
+
+  take(core, beginSmartMove(), smartWallB("load-scene-graph"));
+  bool sawPartlyOff = false;
+  for (int tick = 0; tick < 40; ++tick) {
+    // Unbuffered, the multiview rebuilds Program's plan after this tick's
+    // advanceTakeTransition, one frame ahead of Program: near the end the cell
+    // can already be past the move, so stop at the cell's own settle.
+    const auto* leaving = findLayer(compositor->lastMultiviewPlan, "multiview-pgm:take-out:tile:capture:g4");
+    if (tick == 0) ASSERT_NE(leaving, nullptr) << "the PGM cell does not show the leaving tile";
+    if (leaving == nullptr) break;
+    const auto& mv = leaving->rect;
+    const bool partlyOutside = mv.x < cell.x - 1e-4f || mv.x + mv.width > cell.x + cell.width + 1e-4f ||
+                               mv.y < cell.y - 1e-4f || mv.y + mv.height > cell.y + cell.height + 1e-4f;
+    const bool partlyInside = mv.x < cell.x + cell.width && mv.x + mv.width > cell.x &&
+                              mv.y < cell.y + cell.height && mv.y + mv.height > cell.y;
+    if (partlyOutside && partlyInside) {
+      sawPartlyOff = true;
+      ASSERT_TRUE(leaving->hasClipRect);
+      const auto& clip = leaving->clipRect;
+      EXPECT_GE(clip.x, cell.x - 1e-5f) << "tick " << tick;
+      EXPECT_GE(clip.y, cell.y - 1e-5f) << "tick " << tick;
+      EXPECT_LE(clip.x + clip.width, cell.x + cell.width + 1e-5f) << "tick " << tick;
+      EXPECT_LE(clip.y + clip.height, cell.y + cell.height + 1e-5f) << "tick " << tick;
+      EXPECT_GT(clip.width, 0.f) << "the visible part still draws (tick " << tick << ")";
+      EXPECT_GT(clip.height, 0.f) << "tick " << tick;
+      EXPECT_GT(leaving->opacity, 0.f) << "tick " << tick;
+    }
+    (void)core.applyCommands(corevideo::rpc::Json::Array{});
+  }
+  EXPECT_TRUE(sawPartlyOff) << "fixture: g4 was never seen partly outside the PGM cell mid-slide";
+}
+
 // THE PROPERTY (owner report, live broadcast 2026-09-09: "Tiles background still
 // refreshing on cut to program, that should be seamless"): the wall's LIVE
 // background feed rode the same 1500ms kTilesStaleFrameMs admission the tiles
@@ -2882,6 +2928,57 @@ TEST(TilesGpuPicture, HeldBlackRecoveryAndDepartureMatchTheActualPicture) {
   EXPECT_EQ(picture("2"), 0xffe0c020u);
   tick(145); // 246 * 17 ms > four seconds since the last new frame.
   EXPECT_EQ(findLayer(core.lastRenderPlanForTest(), "tile:zoom:2"), nullptr);
+}
+
+// Task 6 (#1421): a Smart move slides a tile past the frame edge. Layer rect
+// {-0.25,0,0.5,0.5} of a 320x180 target: only x 0..80, y 0..90 is visible.
+// The source is red on its left half and green on its right half, so the
+// visible part must be green only. Red there means the layer was squeezed
+// into the visible box (stretched); anything past x 80 means it wrapped or
+// spilled. The adapter reports any draw failure in its warnings.
+TEST(TilesGpuPicture, AParticipantLayerPartlyOffFrameDrawsOnlyItsVisiblePart) {
+  corevideo::core::ComApartmentLifetime apartment;
+  corevideo::test::MonitorTestMode mode(false);
+  auto compositor = corevideo::modules::createD3D11Compositor();
+  ASSERT_TRUE(compositor);
+  mode.verify(*compositor, "TilesGpuPicture");
+  corevideo::modules::CompositorRenderPlan plan;
+  plan.width = 320; plan.height = 180; plan.fps = 60;
+  plan.sceneId = "off-frame"; plan.renderPlanId = "off-frame";
+  corevideo::modules::CompositorRenderPlanLayer background;
+  background.layerId = "background"; background.kind = "tiles-background"; background.order = 0;
+  background.rect = {0, 0, 1, 1}; background.hasFillColor = true; background.fillColor = "#000000";
+  corevideo::modules::CompositorRenderPlanLayer tile;
+  tile.layerId = "take-out:tile:zoom:test"; tile.sourceId = "zoom:test"; tile.participantId = "test";
+  tile.kind = "participant-video"; tile.fitMode = "stretch"; tile.order = 1;
+  tile.rect = {-0.25f, 0.f, 0.5f, 0.5f};
+  plan.layers = {background, tile};
+  corevideo::modules::VideoFrame source;
+  source.participantId = "test"; source.width = source.pixelWidth = source.naturalWidth = 64;
+  source.height = source.pixelHeight = source.naturalHeight = 64; source.pixelStride = 256; source.frameId = 1;
+  auto pixels = std::make_shared<std::vector<uint8_t>>(64 * 64 * 4, 0);
+  for (int y = 0; y < 64; ++y) for (int x = 0; x < 64; ++x) {
+    const size_t at = (static_cast<size_t>(y) * 64 + x) * 4;
+    (*pixels)[at + (x < 32 ? 2 : 1)] = 255;  // BGRA: red left half, green right half
+    (*pixels)[at + 3] = 255;
+  }
+  source.pixels = pixels;
+
+  const auto rendered = compositor->render(plan, {source});
+  ASSERT_TRUE(rendered.gpuComposed);
+  for (const auto& warning : rendered.warnings) EXPECT_TRUE(false) << "D3D11 warning: " << warning;
+  const auto& image = rendered.preview;
+  ASSERT_EQ(image.width, 320); ASSERT_EQ(image.height, 180);
+  const auto at = [&](int x, int y, int c) { return image.bgra[(static_cast<size_t>(y) * 320 + x) * 4 + c]; };
+  // The visible part: the source's right (green) half, unsqueezed.
+  for (const int x : {6, 40, 76}) {
+    EXPECT_GT(at(x, 45, 1), 240) << "x=" << x;
+    EXPECT_LT(at(x, 45, 2), 16) << "x=" << x << ": red means the off-frame half was squeezed in";
+  }
+  // Nothing wraps to the right edge, spills right of the box, or below it.
+  for (const auto& p : std::vector<std::pair<int, int>>{{90, 45}, {200, 45}, {316, 45}, {40, 135}, {316, 135}}) {
+    for (int c = 0; c < 3; ++c) EXPECT_LE(at(p.first, p.second, c), 2) << "x=" << p.first << " y=" << p.second;
+  }
 }
 #endif
 

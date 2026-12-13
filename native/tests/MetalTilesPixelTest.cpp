@@ -274,4 +274,41 @@ TEST(MetalTilesPixels, ALiveBackgroundFrameDrawsUnderTheTiles) {
   EXPECT_GT(img[centre], 245); EXPECT_GT(img[centre + 1], 245); EXPECT_GT(img[centre + 2], 245);
 }
 
+// Task 6 (#1421), Metal twin of TilesGpuPicture.AParticipantLayerPartlyOffFrameDrawsOnlyItsVisiblePart
+// (TilesRenderPlanTest.cpp): a Smart move slides a tile past the frame edge.
+// Layer rect {-0.25,0,0.5,0.5} of 320x180: only x 0..80, y 0..90 is visible,
+// and it must show the source's right (green) half. Red there means the
+// layer was squeezed into the visible box; anything right of it or below it
+// means a wrap or a spill. CI-only (native-stub-macos).
+TEST(MetalTilesPixels, AParticipantLayerPartlyOffFrameDrawsOnlyItsVisiblePart) {
+  MAKE_COMPOSITOR_OR_SKIP(compositor);
+  CompositorRenderPlan plan = decorationPlan();
+  CompositorRenderPlanLayer tile;
+  tile.layerId = "take-out:tile:test"; tile.sourceId = "zoom:test"; tile.participantId = "test";
+  tile.kind = "participant-video"; tile.fitMode = "stretch"; tile.order = 2;
+  tile.rect = {-0.25f, 0.f, 0.5f, 0.5f};
+  plan.layers = {blackBackground(), tile};
+  auto source = solidBgra("test", 0, 255, 0, 1);
+  auto pixels = std::make_shared<std::vector<uint8_t>>(64 * 64 * 4, 0);
+  for (int y = 0; y < 64; ++y) for (int x = 0; x < 64; ++x) {
+    const size_t at = (static_cast<size_t>(y) * 64 + x) * 4;
+    (*pixels)[at + (x < 32 ? 2 : 1)] = 255;  // BGRA: red left half, green right half
+    (*pixels)[at + 3] = 255;
+  }
+  source.pixels = pixels;
+  const auto rendered = compositor->render(plan, {source});
+  ASSERT_TRUE(rendered.gpuComposed);
+  const auto& image = rendered.preview;
+  ASSERT_EQ(image.width, 320); ASSERT_EQ(image.height, 180);
+  const auto at = [&](int x, int y, int c) { return image.bgra[(static_cast<size_t>(y) * 320 + x) * 4 + c]; };
+  for (const int x : {6, 40, 76}) {
+    EXPECT_GT(at(x, 45, 1), 240) << "x=" << x;
+    EXPECT_LT(at(x, 45, 2), 16) << "x=" << x << ": red means the off-frame half was squeezed in";
+  }
+  const int outside[][2] = {{90, 45}, {200, 45}, {316, 45}, {40, 135}, {316, 135}};
+  for (const auto& p : outside) {
+    for (int c = 0; c < 3; ++c) EXPECT_LE(at(p[0], p[1], c), 2) << "x=" << p[0] << " y=" << p[1] << " c=" << c;
+  }
+}
+
 #endif  // COREVIDEO_WITH_METAL
