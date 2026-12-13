@@ -14,6 +14,23 @@ This is a release exclusion, not completion of the deferred director's acceptanc
 | 1 | [#1203](https://github.com/iamfatness/CoreVideoPro/issues/1203) | Record Windows Zoom camera ISOs at the applied camera size from the start. Decode a 360p → 1080p → 360p take to verify the 1080p file retains HD detail when delivered. |
 | 2 | [#1358](https://github.com/iamfatness/CoreVideoPro/issues/1358) | Write an editable Program cut timeline beside Windows ISO recordings on Stop and verify the recorded edits and ISO angle switching in Resolve. |
 
+## Owner ideas — December 12 (unranked intake)
+
+Owner ideas, not designed yet. Each needs a brainstorm with the owner before any plan. The owner ranks them.
+
+| Unranked intake | Idea and open questions |
+|---|---|
+| [#1420](https://github.com/iamfatness/CoreVideoPro/issues/1420) | Better graphics movement and animation. Today's options are fade, cut, slide, 3 speeds and pack-authored motion. Open: what looks wrong (easing, per-layer choreography, speed), which looks come first, reference examples. |
+| [#1421](https://github.com/iamfatness/CoreVideoPro/issues/1421) | Smart transitions: items that are in both shots move and resize to their new place instead of only fading. Open: shots, graphics or both; how items are matched; interaction with the cold-cut hold (#1418) and audio. |
+| [#1423](https://github.com/iamfatness/CoreVideoPro/issues/1423) | QR code design and display: a QR element in the Designer (link or fed text, palette colours, centre logo, caption), shown like any graphic, with scannability checks. Open: what the codes link to, fixed or changing links, where they sit on screen. |
+| [#450](https://github.com/iamfatness/CoreVideoPro/issues/450) | Superseded by the 2026-12-12 gap analysis and owner ruling: retire OHG (#1424) and rebuild clean names natively (#1425). |
+| [#1424](https://github.com/iamfatness/CoreVideoPro/issues/1424) | **Ruled 2026-12-12: retire OHG now.** It runs in shadow mode and drives nothing, but switches off the typed Q&A queue and re-adds its rail rows. Keep the native Mukana question source, the `ohg.question`/`ohg.headline` row ids and the Q&A/Headline in/out actions. Back up the owner's OHG files, then delete them. |
+| [#1425](https://github.com/iamfatness/CoreVideoPro/issues/1425) | **Ruled 2026-12-12: clean names, automatic on PIN match.** Fill the Sources name and location from the MukanaAPI panelist list; on air it waits for Update. Follows #1424. |
+| [#1426](https://github.com/iamfatness/CoreVideoPro/issues/1426) | Panelist tally page at tally.iamfatness.us (Cloudflare): full screen red = Program, yellow = Preview, green = neither, from the app's real scene routes. Open: panelist identity, how the app publishes state, offline display. |
+| [#1427](https://github.com/iamfatness/CoreVideoPro/issues/1427) | Settings button: the production settings window opens only from two "More" buttons and the OHG tab. Wanted: an always-visible Settings button in the top bar. |
+| [#1428](https://github.com/iamfatness/CoreVideoPro/issues/1428) | Video aux (wall on one output, show on another). Kept by owner 2026-12-12. |
+| [#1429](https://github.com/iamfatness/CoreVideoPro/issues/1429) | Colour bars source. Kept by owner 2026-12-12. |
+
 ## Lossless cold cut follow-ups — December 12 (unranked intake)
 
 Found while building the owner's lossless cold cut (plan `docs/superpowers/plans/2026-12-11-lossless-cold-cut.md`; real-app evidence `D:\CoreVideo-QA\cold-cut-20261212\`). The owner ranks them.
