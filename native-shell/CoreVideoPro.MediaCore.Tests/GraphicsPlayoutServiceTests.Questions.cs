@@ -14,7 +14,7 @@ public sealed partial class GraphicsPlayoutServiceTests
     private async Task<(GraphicsWorkspaceLibrary Library, GraphicsPlayoutService Service, GraphicsPlaylistRow Row)> BuildWithQuestionRow()
     {
         var (library, service) = await BuildWithDefaultPlaylist();
-        service.LocalQuestions = () => true; // OHG off (the shell sets this from StudioViewModel.OhgShow)
+        service.LocalQuestions = () => true; // no Mukana source connected, so the local queue is used
         var added = await service.AddQuestionRowAsync();
         Assert.True(added.Accepted, added.Reason);
         return (library, service, service.FeedRow(GraphicsPlaylistRow.QuestionFeed)!);

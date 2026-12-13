@@ -80,6 +80,7 @@ been qualified again.
 ## [Unreleased]
 
 - **Settings button in the top bar (Ctrl+,) opens all settings; Health and support moved there.** The button stays visible on every tab. Below 1600 px it shows only the gear. The Back button now drops its label below 1500 px (was 1400) to make room.
+- **OHG show engine retired.** Q&A uses your Mukana source or the typed queue. Old OHG files are moved to `retired-ohg` on first launch.
 
 ## [1.3.8] - 2026-12-12
 
