@@ -5156,7 +5156,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
     // without constructing this (non-constructible-in-tests) view model.
     private IReadOnlyDictionary<string, MediaCoreSourcePolicyWire> BuildSourcePolicyWires() =>
         ProductionStateHelper.BuildSourcePolicyWires(
-            RoomParticipantsForInputs, CaptureDevices, _sourceDropoutPolicies, _sourceDisplayNames);
+            RoomParticipantsForInputs, CaptureDevices, _sourceDropoutPolicies, EffectiveSourceDisplayNames);
 
     public void ToggleMixerSolo(string participantId)
     {
@@ -9284,7 +9284,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
                 MultiviewParticipants("production-sync"),
                 CaptureDevices,
                 VisualMediaAssets,
-                _sourceDisplayNames)
+                EffectiveSourceDisplayNames)
             : [];
         var multiviewGrid = ShowInputRosterService.ResolveGridShape(multiviewSources.Count);
 
@@ -10952,6 +10952,8 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
         var muteChanged = ParticipantMapper.HasMuteChanges(RoomParticipantsForInputs, roomParticipants);
         RoomParticipantsForInputs = roomParticipants;
         RoomVideoParticipants = ParticipantMapper.VideoParticipantsInRoom(mapped, _currentRoomId);
+        // #1425: a Zoom rename is not structural (the gate below ignores names), so the name book observes every apply.
+        ObserveMukanaNameInputs();
         if (muteChanged)
         {
             RefreshAudioParticipantRows();
@@ -11195,6 +11197,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
     {
         RoomVideoParticipants = [];
         RoomParticipantsForInputs = [];
+        ObserveMukanaNameInputs();
         ResetMixerMeetingSession();
         CurrentRoomLabel = "No meeting";
         MultiviewTiles = [];
@@ -12016,10 +12019,10 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
         }
     }
 
-    // The operator-facing display name for a canonical source id, defaulting to the
-    // derived Zoom/UVC/asset name when there is no override.
+    // The operator-facing display name for a canonical source id: the typed override, else the
+    // on-air default (#1425: Mukana registration, else the cleaned Zoom name, else the derived name).
     public string ResolveSourceDisplayName(string? sourceId, string derivedName) =>
-        ShowInputRosterService.ResolveDisplayName(_sourceDisplayNames, sourceId, derivedName);
+        ShowInputRosterService.ResolveDisplayName(_sourceDisplayNames, sourceId, DefaultSourceDisplayName(sourceId, derivedName));
 
     // Set (or, when blank, clear/reset) the operator override for a source, then persist
     // and propagate it to the auto lower-thirds and multiview labels.
@@ -12161,6 +12164,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
                 pair => pair.Value,
                 StringComparer.Ordinal),
             SourceSecondaryLines = new Dictionary<string, string>(_sourceSecondaryLines, StringComparer.Ordinal),
+            MukanaNamesEnabled = _mukanaNamesEnabled,
             SourceDropoutPolicies = _sourceDropoutPolicies.ToDictionary(
                 pair => pair.Key,
                 pair => pair.Value,
@@ -12475,6 +12479,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
         }
 
         RestoreSourceSecondaryLines(preferences.SourceSecondaryLines);
+        RestoreMukanaNamesEnabled(preferences.MukanaNamesEnabled);
         _sourceDisplayNames.Clear();
         foreach (var pair in preferences.SourceDisplayNames)
         {
@@ -12691,6 +12696,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
         }
 
         RefreshShowInputEditors();
+        ObserveMukanaNameInputs(); // #1425: a local input assigned or removed can gain or lose a linked Mukana name
         RefreshMultiviewGridTiles();
         RefreshRoutingMatricesIfVisible();
         SchedulePreviewRoutingRefresh();
@@ -14958,7 +14964,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
         }
 
         var sources = ShowInputRosterService.BuildMultiviewLayoutSources(
-            ShowInputs, MultiviewParticipants("multiview-layout"), CaptureDevices, VisualMediaAssets, _sourceDisplayNames);
+            ShowInputs, MultiviewParticipants("multiview-layout"), CaptureDevices, VisualMediaAssets, EffectiveSourceDisplayNames);
         var grid = ShowInputRosterService.ResolveGridShape(sources.Count);
         var signature = string.Join("|", sources.Select(s => $"{s.Slot}:{s.Kind}:{s.SourceId}:{s.Label}")) +
             $"#{grid.Columns}x{grid.Rows}";

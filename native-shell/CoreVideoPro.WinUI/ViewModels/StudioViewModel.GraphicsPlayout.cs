@@ -16,7 +16,7 @@ public sealed partial class StudioViewModel
     private MukanaQuestionSource? _mukanaQuestions;
     internal MukanaQuestionSource MukanaQuestions => _mukanaQuestions ??= new(question =>
         GraphicsPlayout.OfferQuestion(question?.Fields() ?? GraphicsPlayoutService.FeedFields("", "")),
-        () => { OnPropertyChanged(nameof(GraphicsPlayoutStatus)); RunOnUiThread(() => { ObserveMukanaHands(); OnMukanaHandsChanged(); }); });
+        () => { OnPropertyChanged(nameof(GraphicsPlayoutStatus)); RunOnUiThread(() => { ObserveMukanaHands(); OnMukanaHandsChanged(); DeferMukanaNamesChanged(); }); });
     /// <summary>True only while a Mukana question source is connected (#1424; never the retired OHG show engine). The Q&amp;A row then keeps its
     /// approval queue; otherwise it runs from its local question queue.</summary>
     internal bool UsesQuestionFeed => ProbeUsesQuestionFeed ?? _mukanaQuestions?.Endpoint is not null;
@@ -497,7 +497,8 @@ public sealed partial class StudioViewModel
     /// the people an Active speaker or Spotlight route of those scenes can show (<see cref="SoloNames.FollowRoutePeople"/>), so their plates
     /// are ready before a speaker change. People the Program scene shows now carry <see cref="GraphicsTileNameCandidate.Priority"/> (S15):
     /// past the 16-plate cap they always get a plate. The Sources name is
-    /// only what the operator typed (<c>_sourceDisplayNames</c>); the Zoom name is the participant's own. Screen, Media and Browser
+    /// only what the operator typed (<c>_sourceDisplayNames</c>); the registered name is the Mukana registration (#1425, switch on); the title
+    /// is the stored secondary line, else the Mukana location; the Zoom name is the participant's own. Screen, Media and Browser
     /// inputs never qualify. The CoreVideo user's own Zoom video is marked <c>IsSelf</c> and the resolver never names it (final review M1).</summary>
     internal IReadOnlyList<GraphicsTileNameCandidate> TileNameCandidates()
     {
@@ -505,13 +506,13 @@ public sealed partial class StudioViewModel
         string? Zoom(string sourceId) => RoomVideoParticipants.FirstOrDefault(p => "zoom:" + p.Id == sourceId)?.Name;
         bool Self(string sourceId) => RoomVideoParticipants.Any(p => p.IsMe && "zoom:" + p.Id == sourceId);
         string? SourcesName(string sourceId) => _sourceDisplayNames.TryGetValue(sourceId, out var name) && !string.IsNullOrWhiteSpace(name) ? name : null;
-        string Title(string sourceId) => _sourceSecondaryLines.TryGetValue(sourceId, out var title) ? title : "";
+        string Title(string sourceId) => _sourceSecondaryLines.TryGetValue(sourceId, out var title) ? title : DefaultSourceSecondaryLine(sourceId, "");
         foreach (var editor in ShowInputEditors.OrderBy(e => e.SlotNumber)) {
             if (!editor.IsAssigned || editor.SourceId is not { Length: > 0 } sourceId || !seen.Add(sourceId)) continue;
             var person = editor.Kind is ShowInputKind.ZoomParticipant or ShowInputKind.UvcWebcam or ShowInputKind.Blackmagic or ShowInputKind.Aja or ShowInputKind.Ndi or ShowInputKind.SrtIngest or ShowInputKind.RtmpIngest;
             if (!person) continue;
             people.Add(new(sourceId, editor.SlotNumber, true, editor.Kind != ShowInputKind.ZoomParticipant, SourcesName(sourceId), Title(sourceId), Zoom(sourceId),
-                IsSelf: editor.Kind == ShowInputKind.ZoomParticipant && Self(sourceId)));
+                IsSelf: editor.Kind == ShowInputKind.ZoomParticipant && Self(sourceId), RegisteredName: RegisteredSourceName(sourceId)));
         }
         var next = 1000; // Fixed routes follow the numbered slots
         foreach (var sceneId in new[] { ActiveSceneId, PreviewSceneId }.Where(id => !string.IsNullOrEmpty(id)).Distinct(StringComparer.Ordinal))
@@ -519,14 +520,16 @@ public sealed partial class StudioViewModel
                 if (route.Mode != SourceRouteMode.Fixed || !route.Visible || route.ParticipantId is not { Length: > 0 } pid) continue;
                 var sourceId = "zoom:" + pid;
                 if (!seen.Add(sourceId)) continue;
-                people.Add(new(sourceId, next++, true, false, SourcesName(sourceId), Title(sourceId), Zoom(sourceId), IsSelf: Self(sourceId)));
+                people.Add(new(sourceId, next++, true, false, SourcesName(sourceId), Title(sourceId), Zoom(sourceId), IsSelf: Self(sourceId),
+                    RegisteredName: RegisteredSourceName(sourceId)));
             }
         var routes = new[] { ActiveSceneId, PreviewSceneId }.Where(id => !string.IsNullOrEmpty(id)).Distinct(StringComparer.Ordinal).SelectMany(id => GetMutableRoutes(id!)).ToArray();
         foreach (var participant in SoloNames.FollowRoutePeople(routes, RoomVideoParticipants))
         {
             var sourceId = "zoom:" + participant.Id;
             if (!seen.Add(sourceId)) continue;
-            people.Add(new(sourceId, next++, true, false, SourcesName(sourceId), Title(sourceId), participant.Name, IsSelf: participant.IsMe));
+            people.Add(new(sourceId, next++, true, false, SourcesName(sourceId), Title(sourceId), participant.Name, IsSelf: participant.IsMe,
+                RegisteredName: RegisteredSourceName(sourceId)));
         }
         var onProgram = string.IsNullOrEmpty(ActiveSceneId) ? (IReadOnlySet<string>)new HashSet<string>() : SoloNames.OnProgramSourceIds(GetMutableRoutes(ActiveSceneId), RoomVideoParticipants,
             slot => ShowInputEditors.FirstOrDefault(e => e.SlotNumber == slot) is { IsAssigned: true, SourceId: { Length: > 0 } source } ? source : null);
@@ -544,9 +547,14 @@ public sealed partial class StudioViewModel
         return (true, row.Id, row.HiddenSourceIds?.Contains(sourceId, StringComparer.Ordinal) == true, null);
     }
 
-    /// <summary>The name Fix name… starts from: the Sources name the operator typed, else the Zoom name, else empty.</summary>
+    /// <summary>The name Fix name… starts from: the on-air name (#1425): the Sources name the operator typed, else the registered
+    /// Mukana name, else the cleaned Zoom name, else empty.</summary>
     internal string TileNameCurrent(string sourceId) =>
-        TileNameCandidates().FirstOrDefault(c => c.SourceId == sourceId) is { } c ? (c.SourcesName is { Length: > 0 } sources ? sources : c.ZoomName ?? "") : "";
+        TileNameCandidates().FirstOrDefault(c => c.SourceId == sourceId) is { } c
+            ? c.SourcesName is { Length: > 0 } sources ? sources
+              : c.RegisteredName is { Length: > 0 } registered ? registered
+              : c.ZoomName is { } zoom ? GraphicsTileNames.NameOnly(GraphicsTileNames.Clean(zoom)) : ""
+            : "";
 
     /// <summary>Ruling 12 (best effort): does Program route a screen capture whose name contains "Zoom"? Raw SDK feeds carry no Zoom name
     /// overlays, so a window capture is the only way Zoom's own names get burned in.</summary>
@@ -575,7 +583,7 @@ public sealed partial class StudioViewModel
         }
         var people = TileNameCandidates();
         var strip = service.Strip;
-        var signature = string.Join('|', people.Select(p => $"{p.SourceId}:{p.SlotNumber}:{p.SourcesName}:{p.SourcesTitle}:{p.ZoomName}:{(p.IsSelf ? "me" : "")}:{(p.Priority ? "on" : "")}")) + "#" +
+        var signature = string.Join('|', people.Select(p => $"{p.SourceId}:{p.SlotNumber}:{p.SourcesName}:{p.SourcesTitle}:{p.ZoomName}:{p.RegisteredName}:{(p.IsSelf ? "me" : "")}:{(p.Priority ? "on" : "")}")) + "#" +
             string.Join('|', rows.Select(r => r.Id + ":" + GraphicsTileNamesLook.Signature(r) + ":" + string.Join(',', r.HiddenSourceIds ?? []) + ":" + (r.SceneTies is null ? "" : r.SceneTies.Mode + string.Join(',', r.SceneTies.Scenes.Select(t => t.SceneId))))) + "#" +
             GraphicsTileNamesLook.ShowSignature(GraphicsLibrary.Document.Playlist) + "#" +
             // Fix round 1 (M3): the look resolves from the catalog, whose summary rows lack a family until fetched, so a new catalog revision

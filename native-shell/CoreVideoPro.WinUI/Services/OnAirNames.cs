@@ -86,6 +86,25 @@ public static class OnAirNames
     }
 
     /// <summary>
+    /// The on-air default name for an input: the book's entry, else for a Zoom input the cleaned Zoom name (the book may not have
+    /// seen a participant who joined since the last resolve; the result is what the book would hold), else <paramref name="raw"/>.
+    /// Idempotent: passing a default back in returns it.
+    /// </summary>
+    public static string DefaultNameOrCleaned(OnAirNameBook book, string? sourceId, string raw)
+    {
+        if (sourceId is null) return raw;
+        if (book.DefaultNames.TryGetValue(sourceId, out var name)) return name;
+        if (!sourceId.StartsWith("zoom:", StringComparison.Ordinal)) return raw;
+        var cleaned = GraphicsTileNames.NameOnly(GraphicsTileNames.Clean(raw));
+        return cleaned.Length > 0 ? cleaned : raw;
+    }
+
+    /// <summary>The source-default title and organisation for an input with no stored secondary line: the Mukana location when the
+    /// book has one, else today's title and organisation. A stored line (custom or hidden) is applied by the caller over this.</summary>
+    public static (string Title, string Org) DefaultTitleOrg(OnAirNameBook book, string? sourceId, string title, string org) =>
+        sourceId is not null && book.DefaultLines.TryGetValue(sourceId, out var line) ? (line, "") : (title, org);
+
+    /// <summary>
     /// Log lines for inputs that gained, changed or lost a match, or became ambiguous (or changed their ambiguous PIN set).
     /// <paramref name="result"/> is kept for compatibility; the books carry everything compared.
     /// </summary>

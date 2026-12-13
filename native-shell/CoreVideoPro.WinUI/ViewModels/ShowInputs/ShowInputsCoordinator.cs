@@ -204,7 +204,8 @@ public sealed class ShowInputsCoordinator
                 OnShowInputIsoToggled,
                 MultiviewInputRows.Rows[slot.SlotNumber - 1],
                 _host.ResolveSourceSecondaryLine, _host.UsesDefaultSourceSecondaryLine,
-                _host.ApplySourceLowerThirdText));
+                _host.ApplySourceLowerThirdText,
+                _host.DefaultSourceDisplayName, _host.DefaultSourceSecondaryLine));
         }
 
         RefreshShowInputEditors(force: true);

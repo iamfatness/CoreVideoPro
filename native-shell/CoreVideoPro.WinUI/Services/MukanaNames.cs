@@ -1,5 +1,6 @@
 using System.Globalization;
 using CoreVideoPro.MediaCore.Services;
+using CoreVideoPro.WinUI.Models;
 
 namespace CoreVideoPro.WinUI.Services;
 
@@ -89,5 +90,26 @@ public static class MukanaNames
         var loc = GraphicsTileNames.Clean(row.Location);
         if (loc.Equals("Unknown", StringComparison.OrdinalIgnoreCase)) loc = "";
         return new MukanaNameMatch(id, row.Pin, name, loc, how);
+    }
+}
+
+/// <summary>The inputs considered for Mukana names (#1425): every Zoom participant in the room with its raw Zoom name, then every
+/// local video source with its derived device name. Raw names are kept so the matcher, and the hands wall reading the same
+/// names, still see the PIN.</summary>
+public static class MukanaNameCandidates
+{
+    public static IReadOnlyList<MukanaNameCandidate> From(IEnumerable<Participant> room, IEnumerable<(string Id, string Name)> locals)
+    {
+        var list = new List<MukanaNameCandidate>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var participant in room)
+        {
+            if (string.IsNullOrWhiteSpace(participant.Id)) continue;
+            var id = ShowInputRosterService.ZoomSourceId(participant.Id);
+            if (seen.Add(id)) list.Add(new MukanaNameCandidate(id, participant.Name ?? "", true));
+        }
+        foreach (var (id, name) in locals)
+            if (!string.IsNullOrWhiteSpace(id) && seen.Add(id)) list.Add(new MukanaNameCandidate(id, name ?? "", false));
+        return list;
     }
 }

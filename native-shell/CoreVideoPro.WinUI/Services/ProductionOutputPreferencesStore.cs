@@ -190,6 +190,10 @@ public sealed class ProductionOutputPreferences
     // Absent key uses metadata; empty value deliberately hides the second line.
     public Dictionary<string, string> SourceSecondaryLines { get; set; } = new(StringComparer.Ordinal);
 
+    // #1425 "Use Mukana names on screen": registered Mukana names and locations sit under the typed Sources text above.
+    // Additive, no version bump; absent = on. Only this switch is stored; Mukana values never are.
+    public bool MukanaNamesEnabled { get; set; } = true;
+
     // #535 slice 4a: operator's per-source "on dropout" choice ("hold" |
     // "black"), keyed by the same canonical source id as SourceDisplayNames.
     // Absent key = default "hold". Not secret-bearing.

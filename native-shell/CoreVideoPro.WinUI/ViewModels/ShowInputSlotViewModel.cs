@@ -18,6 +18,10 @@ public sealed class ShowInputSlotViewModel : INotifyPropertyChanged
     private readonly Func<string?, string, string> _resolveSecondary;
     private readonly Func<string?, bool> _usesDefaultSecondary;
     private readonly Action<string?, string?, string?> _applyText;
+    // #1425: (canonical source id, raw derived name) -> on-air default (Mukana registration, else cleaned Zoom name).
+    private readonly Func<string?, string, string> _defaultName;
+    // #1425: (canonical source id, derived secondary line) -> on-air default line (Mukana location, else the derived line).
+    private readonly Func<string?, string, string> _defaultLine;
     // ISO-4: (canonical source id, enabled) -> update the operator's ISO selection.
     private readonly Action<string?, bool> _onIsoToggled;
     private IReadOnlyList<Participant> _participants = [];
@@ -41,7 +45,9 @@ public sealed class ShowInputSlotViewModel : INotifyPropertyChanged
         MultiviewInputRow? inspector = null,
         Func<string?, string, string>? resolveSecondary = null,
         Func<string?, bool>? usesDefaultSecondary = null,
-        Action<string?, string?, string?>? applyText = null)
+        Action<string?, string?, string?>? applyText = null,
+        Func<string?, string, string>? defaultName = null,
+        Func<string?, string, string>? defaultLine = null)
     {
         _slot = slot;
         _onChanged = onChanged;
@@ -51,6 +57,8 @@ public sealed class ShowInputSlotViewModel : INotifyPropertyChanged
         _resolveSecondary = resolveSecondary ?? ((_, derived) => derived);
         _usesDefaultSecondary = usesDefaultSecondary ?? (_ => true);
         _applyText = applyText ?? ((id, name, _) => _setDisplayName(id, name));
+        _defaultName = defaultName ?? ((_, raw) => raw);
+        _defaultLine = defaultLine ?? ((_, derived) => derived);
         _onIsoToggled = onIsoToggled ?? ((_, _) => { });
         Inspector = inspector ?? new MultiviewInputRow(slot.SlotNumber);
         _slot.PropertyChanged += (_, _) =>
@@ -444,10 +452,22 @@ public sealed class ShowInputSlotViewModel : INotifyPropertyChanged
         get
         {
             var participant = Kind == ShowInputKind.ZoomParticipant ? _participants.FirstOrDefault(p => p.Id == ParticipantId) : null;
-            return participant is null ? string.Empty : SourceLowerThirdText.Preview(
+            var derived = participant is null ? string.Empty : SourceLowerThirdText.Preview(
                 string.IsNullOrWhiteSpace(participant.Title) ? participant.RoleLabel : participant.Title,
                 string.IsNullOrWhiteSpace(participant.BreakoutRoomName) ? participant.RoleLabel : participant.BreakoutRoomName);
+            return _defaultLine(SourceId, derived);
         }
+    }
+
+    /// <summary>The on-air defaults behind this row changed (#1425: a Mukana registration, a PIN link or the names switch).
+    /// Raises the name and secondary line readouts; no collection is touched.</summary>
+    public void NotifyOnAirNamesChanged()
+    {
+        OnPropertyChanged(nameof(DisplayName));
+        OnPropertyChanged(nameof(DefaultDisplayName));
+        OnPropertyChanged(nameof(OverviewName));
+        OnPropertyChanged(nameof(DefaultSecondaryLine));
+        OnPropertyChanged(nameof(SecondaryLine));
     }
     public void ApplyLowerThirdText(string name, string secondary, bool useDefault)
     {
@@ -459,7 +479,11 @@ public sealed class ShowInputSlotViewModel : INotifyPropertyChanged
         OnPropertyChanged(nameof(AudioSummary));
     }
 
-    private string DerivedSourceName() => Kind switch
+    /// <summary>The on-air default name: the raw derived name through the view model's name book (#1425). Typed text layers over
+    /// it in <see cref="DisplayName"/>; a name equal to it is stored as no override.</summary>
+    private string DerivedSourceName() => _defaultName(SourceId, RawSourceName());
+
+    private string RawSourceName() => Kind switch
     {
         ShowInputKind.ZoomParticipant when ParticipantId is { Length: > 0 } pid =>
             _participants.FirstOrDefault(p => string.Equals(p.Id, pid, StringComparison.Ordinal))?.Name ?? string.Empty,

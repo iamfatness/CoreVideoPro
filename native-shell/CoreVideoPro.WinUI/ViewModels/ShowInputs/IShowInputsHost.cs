@@ -59,6 +59,12 @@ public interface IShowInputsHost
 
     string ResolveSourceDisplayName(string? sourceId, string derivedName);
 
+    /// <summary>#1425: the on-air default name under typed text (Mukana registration, else the cleaned Zoom name).</summary>
+    string DefaultSourceDisplayName(string? sourceId, string raw);
+
+    /// <summary>#1425: the on-air default secondary line under typed text (Mukana location, else <paramref name="derived"/>).</summary>
+    string DefaultSourceSecondaryLine(string? sourceId, string derived);
+
     void SetSourceDisplayName(string? sourceId, string? name);
     string ResolveSourceSecondaryLine(string? sourceId, string derived);
     bool UsesDefaultSourceSecondaryLine(string? sourceId);

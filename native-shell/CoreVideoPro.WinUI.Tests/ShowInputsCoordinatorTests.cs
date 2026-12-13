@@ -1313,6 +1313,8 @@ public sealed class ShowInputsCoordinatorTests
         public void SetCaptureDeviceAudioSource(string? captureDeviceId, string? audioDeviceId) { }
 
         public string ResolveSourceDisplayName(string? sourceId, string derivedName) => derivedName;
+        public string DefaultSourceDisplayName(string? sourceId, string raw) => raw;
+        public string DefaultSourceSecondaryLine(string? sourceId, string derived) => derived;
 
         public void SetSourceDisplayName(string? sourceId, string? name) { }
         public string ResolveSourceSecondaryLine(string? sourceId, string derived) => derived;
