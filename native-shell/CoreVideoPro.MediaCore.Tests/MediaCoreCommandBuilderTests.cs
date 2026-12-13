@@ -94,6 +94,15 @@ public sealed class MediaCoreCommandBuilderTests
     }
 
     [Fact]
+    public void SmartMoveRidesTheTakeCommand()
+    {
+        var command = MediaCoreCommandBuilder.BuildTakeTransitionCommand(new("take-7", 7, "smart-move", 750));
+        Assert.Equal("begin-take-transition", command.Type);
+        Assert.Equal("smart-move", GetString(command, "mode"));
+        Assert.Equal(750, command.ExtensionData!["durationMs"].GetInt32());
+    }
+
+    [Fact]
     public void GuardedTakeWireCarriesExactSceneAndCueIdentities()
     {
         var guard = new GraphicsLayoutTakeGuard("core-a", "interview", 23, false, true, [new("first", 7), new("second", 9)]);

@@ -307,8 +307,7 @@ public sealed class StudioControlSurface : IControlSurface, INativeSnapshotObser
             case "transport.take":
                 return await RunTake(_vm.TakeCommand.CanExecute(null), _vm.TakeForControlAsync).ConfigureAwait(true);
             case "transport.transition.set":
-                _vm.SetTakeTransitionCommand.Execute(Str(args, 0));
-                return ControlInvokeResult.Success;
+                return _vm.ApplyTakeTransitionControl(args);
             case "transport.record.toggle":
                 return await RunTransportToggle(_vm.ToggleRecordingCommand, "recording").ConfigureAwait(true);
             case "transport.record.set":

@@ -10,7 +10,10 @@ namespace CoreVideoPro.WinUI.Views;
 
 public sealed partial class StudioWorkspace
 {
-    public string TransitionDuration(string mode) => mode == "cut" ? "Instant" : "· 300 ms";
+    public string TransitionDuration(string mode, int smartMoveMs) => Services.TakeTransitionChoice.TransitionDuration(mode, smartMoveMs);
+
+    /// <summary>A Smart move time row in the picker: the time, marked when it is the current one.</summary>
+    public string TimeChoiceText(int ms, int current) => ms == current ? $"{ms} ms  ✓" : $"{ms} ms";
 
     private void AttachTransportHotkeys()
     {

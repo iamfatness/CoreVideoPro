@@ -182,6 +182,16 @@ measurement rather than from the product.
 A fifth Take transition beside cut, fade, dip and wipe: `begin-take-transition
 {mode: "smart-move", durationMs}` (an older core normalises the mode to `cut`).
 Spec: `docs/superpowers/specs/2026-12-12-smart-move-transitions-design.md`.
+
+**Operator picker and control (Task 7).** The Studio footer's Take transition button lists
+Cut, Fade, Dip, Wipe, Smart move. While Smart move is chosen the same menu shows **Time**
+rows 300, 500, 750 and 1000 ms (default 500, own setting, kept for the session and not
+saved; `StudioViewModel.SmartMoveDurationMs`, rules in `TakeTransitionChoice`). Cut, Fade,
+Dip and Wipe keep the fixed 300 ms; the button reads `Smart move · 500 ms`. Control:
+`transport.transition.set [mode, durationMs?]`; `durationMs` is accepted only with
+`smart-move` and one of the four times, else refused ("Transition time applies to Smart
+move only." / "Transition time must be 300, 500, 750 or 1000 ms."). The button is 172 px
+wide so "Smart move · 1000 ms" does not clip.
 The matching and composition are pure (`native/src/compositor/SmartMove.h`,
 `smart_move::match` / `compose`); MediaCore only feeds them both sides.
 
