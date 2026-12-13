@@ -82,6 +82,25 @@ been qualified again.
 - **Settings button in the top bar (Ctrl+,) opens all settings; Health and support moved there.** The button stays visible on every tab. Below 1600 px it shows only the gear. The Back button now drops its label below 1500 px (was 1400) to make room.
 - **OHG show engine retired.** Q&A uses your Mukana source or the typed queue. Old OHG files are moved to `retired-ohg` on first launch.
 
+## [1.4.0] - 2026-12-13
+
+- **Settings button.** A gear **Settings** button now sits at the top right of Studio, and Ctrl+, opens the same window at the section you used last. Health and support moved into the settings window (#1427).
+- **OHG retired.** The OHG show engine and its tab are gone; it ran in the background and drove nothing (#1424). The typed and pasted Q&A queue works again without Mukana. Mukana questions, `ohg.gfx.*` Companion actions and saved shows are unchanged. On first launch the old OHG files move to a `retired-ohg` folder in the app data folder; nothing is deleted.
+- **Clean names from Mukana.** A guest named `Bill Davis | 1685 | Austin` in Zoom shows on air as **Bill Davis**, with **Austin** as the location line on Tile names, taken from their Mukana registration (#1425).
+  - A guest without a matching registration shows the Zoom name with `| PIN | Town` removed.
+  - A name you type in Sources always wins. Mukana and cleaned names are never saved as typed text.
+  - Sources shows where each name came from and has a Mukana PIN field. Turn it off with "Use Mukana names on screen" in the Mukana dialog.
+- **Smart move transition.** A fifth Take transition: people in both looks glide to their new boxes, people in only one slide in or out, and graphics leave first and arrive last (#1421).
+  - Its own time setting: 300, 500, 750 or 1000 ms (default 500). Cut, Fade, Dip and Wipe keep 300 ms.
+  - A Q&A row with no question loaded is no longer put on air; "No question loaded" shows only to the operator.
+- **Panelist tally page.** Panelists open tally.iamfatness.us/<show>, type their PIN once, and their phone shows red when they are on Program, yellow on Preview and green otherwise (#1426).
+  - Turn it on in Settings → Tally, with the show name and the tally key.
+  - Panelists are matched by the PIN in their Zoom name or by a hands-wall link.
+  - An incoming panelist stays yellow until Program really shows them, including while a clip loads.
+  - Measured locally: the phone changes 20 ms after the cut on Program (35 ms for 95% of changes).
+  - A Studio warning shows when tally hasn't sent for 10 seconds.
+- **Mac.** These changes reach Windows builds only, except the Smart move picker (#1430, #1444).
+
 ## [1.3.8] - 2026-12-12
 
 - **Cold Takes are lossless.** Taking a clip you didn't cue in Preview now keeps the previous shot on Program until the clip's first picture and first sound are ready. Then it cuts with the clip at its first frame and its sound from the very start.
