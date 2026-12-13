@@ -177,6 +177,58 @@ measurement rather than from the product.
   continuity** — the ledger has to watch frameId actually advance across the
   take, not just that something arrived.
 
+## Smart move (#1421, phase C, 2026-12-12)
+
+A fifth Take transition beside cut, fade, dip and wipe: `begin-take-transition
+{mode: "smart-move", durationMs}` (an older core normalises the mode to `cut`).
+Spec: `docs/superpowers/specs/2026-12-12-smart-move-transitions-design.md`.
+The matching and composition are pure (`native/src/compositor/SmartMove.h`,
+`smart_move::match` / `compose`); MediaCore only feeds them both sides.
+
+- **Treatments.** Every layer of the outgoing and incoming plan gets one: **Stay**
+  (identical visual: drawn once, the incoming layer, untouched), **Move** (a rule gives
+  both sides the same unique identity; rule 1 is Tiles: `tile:<member>` by member, the
+  wall background `tiles-bg:` as one reserved identity, glow and name line riding their
+  tile), **Slide out / Slide in** (a person the other look shows nowhere, through the
+  nearest frame edge), **Fade** (anything else, exactly Fade's linear math). Two camera
+  scenes match nothing and read `matched=0`: a fade in which identical layers (a shared
+  background) stay still at full opacity.
+- **Curve.** `s(t) = (1 - (1 + wt) e^-wt) / (1 - (1 + wT) e^-wT)`, `w = 6.6384 / T`,
+  clamped to [0, 1]; moves and slides follow it, fades stay linear.
+- **Where boxes start.** The outgoing plan is built as for Fade, then the outgoing wall's
+  latest sampled geometry is applied read-only (`TilesWallSource::applyLatest`), so a
+  wall taken mid-animation glides from where it was drawn, not from its target. Then
+  grades are baked and ids namespaced `take-out:` (+0) / `take-in:` (+100000) as today;
+  moved and slid-in layers carry `take-in:<incoming id>`.
+- **Phases** (`MediaCore::smartMovePhase()`, snapshot `takeTransition.phase`, Smart move
+  only): `clearing` while `clearRemainingMs > 0` (Program draws the outgoing look
+  exactly; armed by the graphics gate in a later task, 0 today), `moving` while active,
+  `settled` after. The cold-cut hold runs first and is unchanged; `elapsedMs` starts at
+  0 on the first moving frame. The move's last frame is drawn AT `T` (`s(T) = 1`), and
+  Settle is the next tick, so the first settled frame repeats the last moving frame's
+  geometry: nothing pops. Fade To Black stays appended after the transition.
+- **Match once per Take.** On the first moving frame the render tick (non-const,
+  `observeSmartMoveStart`) builds both sides once, runs `smart_move::matchTake`, caches
+  the list in `TakeTransitionState::smartMoveMatches`, and records the summary. Every
+  plan build after that (render tick, snapshot, multiview) passes the cached list to
+  `compose`, which re-validates it by identity and re-matches if the plan changed
+  mid-move (someone joined). Plan builders stay const.
+- **Snapshot** `takeTransition.smartMove {matched, slidIn, slidOut, faded, stayed,
+  clearMs}` for the latest Smart move (per person: a tile's glow and name line count
+  with their tile; zeros until the first moving frame). **Log line**, once per Take on
+  that frame: `[take-smart-move] op=<id> matched=N in=N out=N faded=N stayed=N
+  clearMs=N T=N`.
+- **The Program wall is not advanced while a Smart move composes** (hold, Clear or move):
+  the plan carries the take's namespaced layers, so `TilesWallSource::advance` is not
+  called at all and the wall's generation does not move; the multiview Program cell skips
+  its `applyLatest` too. The outgoing wall is kept alive (not registered, not advanced)
+  until Settle so its drawn geometry stays readable. Details:
+  `docs/reference/tiles-composed-source.md`, "The wall during a Smart move".
+
+Tests: `TilesRenderPlan.SmartMove*`,
+`TilesRenderPlan.TheFrameAfterSettleIsTheMoveSLastFrameAndTheWallDoesNotFadeIn`, and the
+pure `SmartMove*` suites.
+
 Tests: `native/tests/RenderedSceneAttributionTest.cpp` (the attribution defect
 red/green, the policies, and the take record end to end),
 `native/tests/SourceContinuityLedgerTest.cpp`, and

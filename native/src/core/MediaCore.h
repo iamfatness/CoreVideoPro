@@ -10,6 +10,7 @@
 #include "compositor/TilesMembership.h"
 #include "compositor/TilesHoldEpisodeLog.h"
 #include "compositor/TilesPlanAnimation.h"
+#include "compositor/SmartMove.h"
 #include "core/TilesWallSource.h"
 #include "core/GradePreviewController.h"
 #include "core/SourceGradeState.h"
@@ -948,7 +949,43 @@ class MediaCore {
     // list at the Take command (nothing checked yet); each held render tick
     // narrows it to the sources still waiting; empty when nothing is held.
     std::vector<std::string> waitingSourceIds;
+    // Smart move (#1421, mode "smart-move"). Clear: graphics leaving at the cut
+    // play their exit while Program holds the outgoing look; the move's clock
+    // (elapsedMs) runs only once clearRemainingMs reaches 0. smartMoveClearMs is
+    // the Clear time actually spent (the snapshot's and log line's clearMs).
+    double clearRemainingMs = 0;
+    double smartMoveClearMs = 0;
+    // The box Program last drew per rule identity, on a re-Take mid-move;
+    // empty means "from the outgoing plan as drawn".
+    std::map<std::string, modules::CompositorLayerRect> smartMoveFrom;
+    // Matched once per Take on the render tick's first moving frame and reused
+    // by every plan build (compose() re-validates it by identity, so a plan
+    // that changed mid-move falls back to a fresh match).
+    std::vector<compositor::smart_move::Match> smartMoveMatches;
+    compositor::smart_move::Summary smartMoveSummary;
+    bool smartMoveLogged = false;
   };
+  // "clearing" / "moving" / "settled" for a Smart move Take; nullptr for any
+  // other mode. Published as takeTransition.phase.
+  [[nodiscard]] static const char* smartMovePhaseOf(const TakeTransitionState& state);
+  [[nodiscard]] const char* smartMovePhase() const { return smartMovePhaseOf(takeTransition_); }
+  // True while a Smart move Take owns Program (hold, Clear or move): the
+  // program Tiles wall is not advanced and the outgoing wall is kept.
+  [[nodiscard]] bool smartMoveComposing() const {
+    return takeTransition_.active && takeTransition_.mode == "smart-move";
+  }
+  // The render tick's once-per-Take match on the first moving frame: caches
+  // smartMoveMatches, records smartMoveSummary and logs [take-smart-move].
+  void observeSmartMoveStart(const std::vector<modules::VideoFrame>& videoFrames);
+  // Builds the outgoing side of a non-cut Take and readies both sides for
+  // combining: Scene-pass graphics, (Smart move) the outgoing wall's latest
+  // geometry read-only, grades baked, ids namespaced take-out:/take-in:.
+  [[nodiscard]] modules::CompositorRenderPlan prepareTakeSides(
+      modules::CompositorRenderPlan& incoming, const std::vector<modules::VideoFrame>& videoFrames) const;
+  // Program's own scene plan before the Take transition (Scene-pass graphics
+  // included), as buildCompositorRenderPlan starts it.
+  [[nodiscard]] modules::CompositorRenderPlan buildProgramScenePlan(
+      const std::vector<modules::VideoFrame>& videoFrames) const;
   // Lossless cold cut, Task 6: what Program actually shows. While a cold Take
   // holds (waitingForColdMedia) that is the outgoing scene, whose routes the
   // held frames render; otherwise the loaded scene. sceneId_/sceneRoutes_ keep

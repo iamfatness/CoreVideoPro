@@ -627,6 +627,10 @@ CoreStateCapture::CoreStateCapture(const MediaCore& core)
   if (core.takeTransition_.waitingForColdMedia) takeTransition_.waitingSourceIds = core.takeTransition_.waitingSourceIds;
   else takeTransition_.waitingSourceIds.clear();
   takeTransition_.active = core.takeTransition_.active;
+  // Smart move (#1421): the phase inputs and the latest move's summary only.
+  takeTransition_.clearRemainingMs = core.takeTransition_.clearRemainingMs;
+  takeTransition_.smartMoveClearMs = core.takeTransition_.smartMoveClearMs;
+  takeTransition_.smartMoveSummary = core.takeTransition_.smartMoveSummary;
   tilesLayer_.present = core.tilesLayer_.present;
   tilesLayer_.layerId = core.tilesLayer_.layerId;
   transformCount_ = core.transformCount_;
@@ -869,7 +873,8 @@ rpc::Json CoreStateCapture::sessionState(const rpc::Json& engineCapture) const {
       {"graphics", graphicsState_},
       {"mediaPlayback", mediaPlaybackState()},
       {"autoProduction", autoProductionState(engineCapture)},
-      {"takeTransition", rpc::Json::Object{
+      {"takeTransition", [this] {
+        rpc::Json::Object node{
           {"operationId", takeTransition_.operationId},
           {"revision", static_cast<double>(takeTransition_.revision)},
           {"mode", takeTransition_.mode},
@@ -888,7 +893,20 @@ rpc::Json CoreStateCapture::sessionState(const rpc::Json& engineCapture) const {
                 for (const auto& id : takeTransition_.waitingSourceIds) ids.emplace_back(id);
               return ids;
           }()},
-      }},
+        };
+        // Smart move only (#1421): which phase Program is in, and what the
+        // latest Smart move matched (counted per person, on its first moving
+        // frame; zeros until then).
+        if (const char* phase = MediaCore::smartMovePhaseOf(takeTransition_)) {
+          const auto& summary = takeTransition_.smartMoveSummary;
+          node.emplace("phase", phase);
+          node.emplace("smartMove", rpc::Json::Object{
+              {"matched", summary.matched}, {"slidIn", summary.slidIn}, {"slidOut", summary.slidOut},
+              {"faded", summary.faded}, {"stayed", summary.stayed},
+              {"clearMs", std::round(takeTransition_.smartMoveClearMs)}});
+        }
+        return node;
+      }()},
       {"meetingState", resolveMeetingStateForSession(engineCapture)},
       {"breakoutRoomId", breakoutRoomId_},
       {"breakoutRoomName", breakoutRoomName_},

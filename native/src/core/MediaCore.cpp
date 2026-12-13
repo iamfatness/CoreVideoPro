@@ -1633,7 +1633,7 @@ void MediaCore::beginTakeTransition(const rpc::Json& command) {
   next.operationId = command.getString("operationId");
   next.revision = static_cast<int64_t>(command.getNumber("revision", 0.0));
   next.mode = command.getString("mode", "cut");
-  if (next.mode != "fade" && next.mode != "dip" && next.mode != "wipe") {
+  if (next.mode != "fade" && next.mode != "dip" && next.mode != "wipe" && next.mode != "smart-move") {
     next.mode = "cut";
   }
   next.durationMs = (std::max)(0.0, (std::min)(5000.0, command.getNumber("durationMs", 300.0)));
@@ -4289,8 +4289,9 @@ modules::CompositorRenderPlan MediaCore::buildMultiviewRenderPlan(const std::vec
     } else {
       auto programPlan = buildCompositorRenderPlan(videoFrames);
       // Read the animator already advanced for this wall. Program remains the
-      // animation authority for a wall shared across buses (#448).
-      if (const auto* wall = tilesWallSources_.find(tilesLayer_.layerId)) {
+      // animation authority for a wall shared across buses (#448). Not during
+      // a Smart move: Program draws the move's own geometry.
+      if (const auto* wall = smartMoveComposing() ? nullptr : tilesWallSources_.find(tilesLayer_.layerId)) {
         wall->applyLatest(programPlan, tilesLayer_.layerId);
       }
       renderPlan.layers.reserve(programPlan.layers.size() + static_cast<size_t>(sourceCount) + 1);
@@ -4690,13 +4691,17 @@ void MediaCore::advanceOverlayAnimation(double frameIntervalMs) {
   overlayCount_ = static_cast<int>(overlayIds_.size());
 }
 
-modules::CompositorRenderPlan MediaCore::buildCompositorRenderPlan(const std::vector<modules::VideoFrame>& videoFrames) const {
+modules::CompositorRenderPlan MediaCore::buildProgramScenePlan(const std::vector<modules::VideoFrame>& videoFrames) const {
   auto plan = buildRenderPlanForScene(sceneId_, routeCount_, overlayCount_, sceneBackground_, sceneRoutes_,
                                       colorGrade_, overlayAssets_, captionEnabled_, captionText_, captionSpeaker_,
                                       videoFrames, tilesLayer_);
   plan.warnings.insert(plan.warnings.end(), sceneValidationWarnings_.begin(), sceneValidationWarnings_.end());
   graphicsInstances_.append(plan, false, videoFrames, graphics::GraphicsInstances::ScopePass::Scene);
-  plan = applyTakeTransition(std::move(plan), videoFrames);
+  return plan;
+}
+
+modules::CompositorRenderPlan MediaCore::buildCompositorRenderPlan(const std::vector<modules::VideoFrame>& videoFrames) const {
+  auto plan = applyTakeTransition(buildProgramScenePlan(videoFrames), videoFrames);
   graphicsInstances_.append(plan, false, videoFrames, graphics::GraphicsInstances::ScopePass::Global);
   programBlackout_.append(plan);
   return plan;
@@ -4725,52 +4730,13 @@ modules::CompositorRenderPlan MediaCore::applyTakeTransition(
       1.0, takeTransition_.durationMs > 0.0
           ? takeTransition_.elapsedMs / takeTransition_.durationMs
           : 1.0)));
-  auto outgoing = buildRenderPlanForScene(
-      takeTransition_.outgoingSceneId,
-      static_cast<int>(takeTransition_.outgoingRoutes.size()),
-      static_cast<int>(takeTransition_.outgoingOverlays.size()),
-      takeTransition_.outgoingBackground,
-      takeTransition_.outgoingRoutes,
-      takeTransition_.outgoingColorGrade,
-      takeTransition_.outgoingOverlays,
-      takeTransition_.outgoingCaptionEnabled,
-      takeTransition_.outgoingCaptionText,
-      takeTransition_.outgoingCaptionSpeaker,
-      videoFrames,
-      takeTransition_.outgoingTiles);
-
-  graphicsInstances_.append(outgoing, false, videoFrames, graphics::GraphicsInstances::ScopePass::Scene);
-
-  // One combined plan has one global grade. Bake each scene's global grade into
-  // the layers that do not already carry a route-specific grade, then neutralize
-  // the combined global value so outgoing and incoming retain their own look.
-  auto bakeSceneGrade = [](modules::CompositorRenderPlan& plan) {
-    for (auto& layer : plan.layers) {
-      if (!layer.hasColorGrade) {
-        layer.hasColorGrade = true;
-        layer.colorGrade = plan.colorGrade;
-      }
-    }
-    plan.colorGrade = {};
-  };
-  bakeSceneGrade(outgoing);
-  bakeSceneGrade(incoming);
+  auto outgoing = prepareTakeSides(incoming, videoFrames);
 
   auto scaleOpacity = [](std::vector<modules::CompositorRenderPlanLayer>& layers, float amount) {
     for (auto& layer : layers) {
       layer.opacity = (std::max)(0.f, (std::min)(1.f, layer.opacity * amount));
     }
   };
-  auto namespaceLayers = [](std::vector<modules::CompositorRenderPlanLayer>& layers,
-                            const std::string& prefix, int orderOffset) {
-    for (auto& layer : layers) {
-      layer.layerId = prefix + layer.layerId;
-      layer.order += orderOffset;
-    }
-  };
-
-  namespaceLayers(outgoing.layers, "take-out:", 0);
-  namespaceLayers(incoming.layers, "take-in:", 100000);
 
   modules::CompositorRenderPlan combined = incoming;
   combined.renderPlanId = "take:" + takeTransition_.operationId + ":" +
@@ -4778,7 +4744,21 @@ modules::CompositorRenderPlan MediaCore::applyTakeTransition(
   combined.layers.clear();
   combined.layers.reserve(outgoing.layers.size() + incoming.layers.size() + 1);
 
-  if (takeTransition_.mode == "fade") {
+  if (takeTransition_.mode == "smart-move") {
+    // Clear: graphics leaving at the cut play their exit over the outgoing look,
+    // drawn exactly (as the cold hold does). Then the move (spec 5.3), from the
+    // match cached on the first moving frame when there is one.
+    if (takeTransition_.clearRemainingMs > 0.0) {
+      combined.layers = std::move(outgoing.layers);
+    } else if (takeTransition_.smartMoveLogged) {
+      (void)compositor::smart_move::compose(takeTransition_.smartMoveMatches, std::move(outgoing.layers),
+          std::move(incoming.layers), takeTransition_.elapsedMs, takeTransition_.durationMs,
+          takeTransition_.smartMoveFrom, combined.layers);
+    } else {
+      (void)compositor::smart_move::compose(std::move(outgoing.layers), std::move(incoming.layers),
+          takeTransition_.elapsedMs, takeTransition_.durationMs, takeTransition_.smartMoveFrom, combined.layers);
+    }
+  } else if (takeTransition_.mode == "fade") {
     scaleOpacity(outgoing.layers, 1.f - progress);
     scaleOpacity(incoming.layers, progress);
     combined.layers.insert(combined.layers.end(), outgoing.layers.begin(), outgoing.layers.end());
@@ -4830,13 +4810,111 @@ void MediaCore::advanceTakeTransition(double frameIntervalMs) {
   // A transition to cold media starts when the hold releases: elapsedMs stays 0
   // through the hold, is 0 on the first released frame, and advances from there.
   if (!takeTransition_.active || takeTransition_.waitingForColdMedia) return;
-  takeTransition_.elapsedMs = (std::min)(takeTransition_.durationMs,
-      takeTransition_.elapsedMs + (std::max)(0.0, frameIntervalMs));
-  if (takeTransition_.elapsedMs < takeTransition_.durationMs) return;
+  const double step = (std::max)(0.0, frameIntervalMs);
+  if (takeTransition_.mode == "smart-move") {
+    // Clear runs first; the move's clock starts on the frame after it ends, so
+    // the first moving frame is drawn at elapsedMs 0 (from the drawn boxes).
+    if (takeTransition_.clearRemainingMs > 0.0) {
+      const double spent = (std::min)(takeTransition_.clearRemainingMs, step);
+      takeTransition_.clearRemainingMs -= spent;
+      takeTransition_.smartMoveClearMs += spent;
+      return;
+    }
+    // The move's last frame is drawn AT T (s(T) = 1 exactly), and Settle is the
+    // tick after it, so the first settled frame repeats that frame's geometry.
+    if (takeTransition_.elapsedMs < takeTransition_.durationMs) {
+      takeTransition_.elapsedMs = (std::min)(takeTransition_.durationMs, takeTransition_.elapsedMs + step);
+      return;
+    }
+  } else {
+    takeTransition_.elapsedMs = (std::min)(takeTransition_.durationMs, takeTransition_.elapsedMs + step);
+    if (takeTransition_.elapsedMs < takeTransition_.durationMs) return;
+  }
   takeTransition_.active = false;
   takeTransition_.outgoingRoutes.clear();
   takeTransition_.outgoingOverlays.clear();
   takeTransition_.outgoingTiles = {};
+  takeTransition_.smartMoveMatches.clear();
+}
+
+const char* MediaCore::smartMovePhaseOf(const TakeTransitionState& state) {
+  if (state.mode != "smart-move") return nullptr;
+  if (!state.active) return "settled";
+  return state.clearRemainingMs > 0.0 ? "clearing" : "moving";
+}
+
+modules::CompositorRenderPlan MediaCore::prepareTakeSides(
+    modules::CompositorRenderPlan& incoming, const std::vector<modules::VideoFrame>& videoFrames) const {
+  auto outgoing = buildRenderPlanForScene(
+      takeTransition_.outgoingSceneId,
+      static_cast<int>(takeTransition_.outgoingRoutes.size()),
+      static_cast<int>(takeTransition_.outgoingOverlays.size()),
+      takeTransition_.outgoingBackground,
+      takeTransition_.outgoingRoutes,
+      takeTransition_.outgoingColorGrade,
+      takeTransition_.outgoingOverlays,
+      takeTransition_.outgoingCaptionEnabled,
+      takeTransition_.outgoingCaptionText,
+      takeTransition_.outgoingCaptionSpeaker,
+      videoFrames,
+      takeTransition_.outgoingTiles);
+
+  graphicsInstances_.append(outgoing, false, videoFrames, graphics::GraphicsInstances::ScopePass::Scene);
+
+  // Smart move moves boxes from where the outgoing wall DREW them: its latest
+  // sampled geometry, read only (the wall is never advanced here).
+  if (takeTransition_.mode == "smart-move" && takeTransition_.outgoingTiles.present) {
+    if (const auto* wall = tilesWallSources_.find(takeTransition_.outgoingTiles.layerId)) {
+      wall->applyLatest(outgoing, takeTransition_.outgoingTiles.layerId);
+    }
+  }
+
+  // One combined plan has one global grade. Bake each scene's global grade into
+  // the layers that do not already carry a route-specific grade, then neutralize
+  // the combined global value so outgoing and incoming retain their own look.
+  auto bakeSceneGrade = [](modules::CompositorRenderPlan& plan) {
+    for (auto& layer : plan.layers) {
+      if (!layer.hasColorGrade) {
+        layer.hasColorGrade = true;
+        layer.colorGrade = plan.colorGrade;
+      }
+    }
+    plan.colorGrade = {};
+  };
+  bakeSceneGrade(outgoing);
+  bakeSceneGrade(incoming);
+
+  auto namespaceLayers = [](std::vector<modules::CompositorRenderPlanLayer>& layers,
+                            const std::string& prefix, int orderOffset) {
+    for (auto& layer : layers) {
+      layer.layerId = prefix + layer.layerId;
+      layer.order += orderOffset;
+    }
+  };
+
+  namespaceLayers(outgoing.layers, "take-out:", 0);
+  namespaceLayers(incoming.layers, "take-in:", 100000);
+  return outgoing;
+}
+
+void MediaCore::observeSmartMoveStart(const std::vector<modules::VideoFrame>& videoFrames) {
+  auto& take = takeTransition_;
+  if (!smartMoveComposing() || take.waitingForColdMedia || take.clearRemainingMs > 0.0 || take.smartMoveLogged) {
+    return;
+  }
+  // Once per Take, never per frame: one extra build of both sides, one match.
+  auto incoming = buildProgramScenePlan(videoFrames);
+  auto outgoing = prepareTakeSides(incoming, videoFrames);
+  take.smartMoveMatches = compositor::smart_move::matchTake(outgoing.layers, incoming.layers);
+  std::vector<modules::CompositorRenderPlanLayer> scratch;
+  take.smartMoveSummary = compositor::smart_move::compose(take.smartMoveMatches, std::move(outgoing.layers),
+      std::move(incoming.layers), 0.0, take.durationMs, take.smartMoveFrom, scratch);
+  take.smartMoveLogged = true;
+  const auto& summary = take.smartMoveSummary;
+  ::corevideo::core::nativeLogf(
+      "[take-smart-move] op=%s matched=%d in=%d out=%d faded=%d stayed=%d clearMs=%d T=%d\n",
+      take.operationId.c_str(), summary.matched, summary.slidIn, summary.slidOut, summary.faded, summary.stayed,
+      static_cast<int>(std::lround(take.smartMoveClearMs)), static_cast<int>(std::lround(take.durationMs)));
 }
 
 modules::CompositorRenderPlan MediaCore::buildPreviewCompositorRenderPlan(const std::vector<modules::VideoFrame>& videoFrames, bool rehearsal) const {
@@ -6148,7 +6226,13 @@ void MediaCore::renderSyntheticTick(bool videoOnly, int64_t mediaPresentationTim
   // rest of this tick — no pixel work. Covers members of EITHER bus's wall
   // (sourceIds are globally unique, so one combined pass is cheaper and
   // simpler than computing it twice).
-  const bool anyWallActive = tilesLayer_.present || previewTilesLayer_.present;
+  // Smart move (#1421): the outgoing wall is drawn every frame of the move, so
+  // its members (a person leaving, sliding out) are admitted from the same
+  // gather; without this a member only the outgoing wall names has no age and
+  // vanishes instead of sliding.
+  const TilesLayerState* smartMoveOutgoingWall =
+      smartMoveComposing() && takeTransition_.outgoingTiles.present ? &takeTransition_.outgoingTiles : nullptr;
+  const bool anyWallActive = tilesLayer_.present || previewTilesLayer_.present || smartMoveOutgoingWall != nullptr;
   if (anyWallActive) {
     std::vector<std::string> combinedMembers;
     std::unordered_set<std::string> seenMembers;
@@ -6163,7 +6247,14 @@ void MediaCore::renderSyntheticTick(bool videoOnly, int64_t mediaPresentationTim
         combinedMembers.push_back(member);
       }
     }
-    for (const auto* wall : {&tilesLayer_, &previewTilesLayer_}) {
+    if (smartMoveOutgoingWall != nullptr) {
+      for (const auto& member : smartMoveOutgoingWall->members) {
+        if (seenMembers.insert(member).second) combinedMembers.push_back(member);
+      }
+    }
+    for (const TilesLayerState* wall :
+         std::initializer_list<const TilesLayerState*>{&tilesLayer_, &previewTilesLayer_, smartMoveOutgoingWall}) {
+      if (wall == nullptr) continue;
       if (wall->present && !wall->style.backgroundSourceId.empty() && seenMembers.insert(wall->style.backgroundSourceId).second)
         combinedMembers.push_back(wall->style.backgroundSourceId);
     }
@@ -6248,6 +6339,7 @@ void MediaCore::renderSyntheticTick(bool videoOnly, int64_t mediaPresentationTim
   sourceGrades_.observe(videoFrames);
   observeGuardedLayoutWarmup(videoFrames, static_cast<double>(frameIntervalMs));
   graphicsInstances_.advanceCrawls();
+  observeSmartMoveStart(videoFrames);
   auto renderPlan = buildCompositorRenderPlan(videoFrames);
   const double animationNowMs = static_cast<double>(std::chrono::duration_cast<std::chrono::microseconds>(
       std::chrono::steady_clock::now().time_since_epoch()).count()) / 1000.0;
@@ -6323,8 +6415,15 @@ void MediaCore::renderSyntheticTick(bool videoOnly, int64_t mediaPresentationTim
     // Preview simply does not animate; nothing on air moves because of an
     // off-air edit.
     const bool enabled = programEnabled;
-    tilesWallSources_.forWall(programWallId).advance(renderPlan, programWallId,
-        programPresent, enabled, tilesLayer_.style.animationDurationMs, animationNowMs);
+    // Smart move (#1421): while a Smart move owns Program the plan carries the
+    // take's namespaced layers, not this wall's tiles; advancing would feed the
+    // animator a tileless (or the outgoing wall's) plan. Nothing is called, so
+    // the generation does not move; the first settled frame adopts the wall
+    // where the move left it.
+    if (!smartMoveComposing()) {
+      tilesWallSources_.forWall(programWallId).advance(renderPlan, programWallId,
+          programPresent, enabled, tilesLayer_.style.animationDurationMs, animationNowMs);
+    }
     wallContinuous = wallExistedBefore && tilesWallGeneration(programWallId) == generationBefore;
   }
   // Advance Preview on the SAME render clock even when its wall is empty, so
@@ -6364,7 +6463,16 @@ void MediaCore::renderSyntheticTick(bool videoOnly, int64_t mediaPresentationTim
   std::vector<std::string> liveWallIds;
   if (tilesLayer_.present) liveWallIds.push_back(programWallId);
   if (previewTilesLayer_.present) liveWallIds.push_back(previewWallId);
-  tilesWallSources_.releaseAllExcept(liveWallIds);
+  // A Smart move reads the outgoing wall's drawn geometry every frame of the
+  // move, so it stays alive (not registered, not advanced) until Settle.
+  if (smartMoveComposing() && takeTransition_.outgoingTiles.present &&
+      std::find(liveWallIds.begin(), liveWallIds.end(), takeTransition_.outgoingTiles.layerId) == liveWallIds.end()) {
+    auto retained = liveWallIds;
+    retained.push_back(takeTransition_.outgoingTiles.layerId);
+    tilesWallSources_.releaseAllExcept(retained);
+  } else {
+    tilesWallSources_.releaseAllExcept(liveWallIds);
+  }
   // Task 4: the wall is a SOURCE (parent spec section 2), so it registers like
   // one — the first real consumer of SourceRegistry's Kind::Composed. Its
   // lifetime mirrors tilesWallSources_'s own exactly (same liveWallIds set,

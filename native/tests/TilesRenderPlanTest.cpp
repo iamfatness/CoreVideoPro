@@ -1917,6 +1917,236 @@ TEST(TilesRenderPlan, AWallThatWasNeverInPreviewIsHandedNothing) {
   EXPECT_TRUE(allSettled(previewAfter)) << "the preview wall lost its state to a take it was not part of";
 }
 
+// ---- Smart move (#1421, Task 3) --------------------------------------------
+// Wall A: full frame, g1..g4. Wall B: the top two thirds, g1..g3 + g5. A Smart
+// move Take from A to B glides g1..g3, slides g4 out and g5 in.
+namespace {
+
+const std::vector<std::string>& smartMoveFeeds() {
+  static const std::vector<std::string> feeds{"capture:g1", "capture:g2", "capture:g3", "capture:g4",
+                                              "capture:g5"};
+  return feeds;
+}
+
+corevideo::modules::ModuleSet smartMoveModules(RecordingCompositor** compositor) {
+  auto modules = corevideo::modules::createStubModules();
+  auto ownedCompositor = std::make_unique<RecordingCompositor>();
+  *compositor = ownedCompositor.get();
+  modules.compositor = std::move(ownedCompositor);
+  modules.captureDevice = std::make_unique<LiveWallCaptureDevice>(smartMoveFeeds());
+  return modules;
+}
+
+corevideo::rpc::Json smartWallA(const char* type, double durationMs = 100.0,
+                                std::vector<std::string> members = {"capture:g1", "capture:g2", "capture:g3",
+                                                                    "capture:g4"}) {
+  return wallSceneWithDuration(type, "wall-a", members, durationMs);
+}
+
+corevideo::rpc::Json smartWallB(const char* type) {
+  auto scene = wallSceneWithDuration(type, "wall-b", {"capture:g1", "capture:g2", "capture:g3", "capture:g5"}, 100.0);
+  auto object = scene.asObject();
+  auto tiles = object.at("tiles").asObject();
+  tiles.insert_or_assign("rect", corevideo::rpc::Json{corevideo::rpc::Json::Object{
+                                     {"x", corevideo::rpc::Json{0.0}}, {"y", corevideo::rpc::Json{0.0}},
+                                     {"w", corevideo::rpc::Json{1.0}}, {"h", corevideo::rpc::Json{0.6667}}}});
+  object.insert_or_assign("tiles", corevideo::rpc::Json{tiles});
+  return corevideo::rpc::Json{object};
+}
+
+corevideo::rpc::Json beginSmartMove(double durationMs = 300.0) {
+  return corevideo::rpc::Json{corevideo::rpc::Json::Object{
+      {"type", corevideo::rpc::Json{"begin-take-transition"}},
+      {"operationId", corevideo::rpc::Json{"op-smart"}},
+      {"revision", corevideo::rpc::Json{1.0}},
+      {"mode", corevideo::rpc::Json{"smart-move"}},
+      {"durationMs", corevideo::rpc::Json{durationMs}}}};
+}
+
+bool offFrame(const corevideo::modules::CompositorLayerRect& r) {
+  return r.x + r.width <= 1e-6f || r.x >= 1.f - 1e-6f || r.y + r.height <= 1e-6f || r.y >= 1.f - 1e-6f;
+}
+
+void expectSameRect(const corevideo::modules::CompositorLayerRect& got,
+                    const corevideo::modules::CompositorLayerRect& want, const char* what, float tol = 1e-5f) {
+  EXPECT_NEAR(got.x, want.x, tol) << what;
+  EXPECT_NEAR(got.y, want.y, tol) << what;
+  EXPECT_NEAR(got.width, want.width, tol) << what;
+  EXPECT_NEAR(got.height, want.height, tol) << what;
+}
+
+// Program = wall A, Preview = wall B, both settled (a wall's first sample is
+// an adoption). Returns wall A's and wall B's drawn g1 boxes.
+void loadSmartMoveLooks(MediaCore& core, const RecordingCompositor& compositor) {
+  (void)core.applyCommands(corevideo::rpc::Json::Array{smartWallA("load-scene-graph"),
+                                                       smartWallB("set-preview-scene")});
+  settlePreviewWall(core, compositor, 4);
+}
+
+const corevideo::rpc::Json* takeTransitionNode(const corevideo::rpc::Json& state) {
+  return state.get("takeTransition");
+}
+
+}  // namespace
+
+TEST(TilesRenderPlan, SmartMoveIsAcceptedAndReportedActive) {
+  RecordingCompositor* compositor = nullptr;
+  MediaCore core(smartMoveModules(&compositor));
+  loadSmartMoveLooks(core, *compositor);
+
+  take(core, beginSmartMove(), smartWallB("load-scene-graph"));
+  const auto state = core.sessionState();
+  const auto* transition = takeTransitionNode(state);
+  ASSERT_NE(transition, nullptr);
+  EXPECT_EQ(transition->getString("mode"), "smart-move") << "the core normalised Smart move to a cut";
+  EXPECT_EQ(transition->getString("status"), "active");
+  EXPECT_EQ(transition->getString("phase"), "moving");
+  const auto* summary = transition->get("smartMove");
+  ASSERT_NE(summary, nullptr) << "a Smart move publishes what it matched";
+  EXPECT_EQ(summary->get("matched")->asNumber(), 4.0) << "g1..g3 and the wall background glide";
+  EXPECT_EQ(summary->get("slidIn")->asNumber(), 1.0);
+  EXPECT_EQ(summary->get("slidOut")->asNumber(), 1.0);
+  EXPECT_EQ(summary->get("clearMs")->asNumber(), 0.0);
+}
+
+TEST(TilesRenderPlan, SmartMoveGlidesSharedTilesAndSlidesTheOthers) {
+  RecordingCompositor* compositor = nullptr;
+  MediaCore core(smartMoveModules(&compositor));
+  loadSmartMoveLooks(core, *compositor);
+  const auto* wallAG1 = findLayer(compositor->lastPlan, "tile:capture:g1");
+  const auto* wallBG1 = findLayer(compositor->lastPreviewPlan, "tile:capture:g1");
+  ASSERT_NE(wallAG1, nullptr);
+  ASSERT_NE(wallBG1, nullptr);
+  const auto boxA = wallAG1->rect;
+  const auto boxB = wallBG1->rect;
+  ASSERT_GT(std::abs(boxA.height - boxB.height), 0.05f) << "precondition: the two looks place g1 differently";
+
+  take(core, beginSmartMove(), smartWallB("load-scene-graph"));
+  const auto* first = findLayer(compositor->lastPlan, "take-in:tile:capture:g1");
+  ASSERT_NE(first, nullptr) << "the first released frame is not a Smart move frame";
+  expectSameRect(first->rect, boxA, "g1 starts at its wall-A box");
+  const auto* arriving = findLayer(compositor->lastPlan, "take-in:tile:capture:g5");
+  ASSERT_NE(arriving, nullptr);
+  EXPECT_TRUE(offFrame(arriving->rect)) << "g5 starts off frame";
+  ASSERT_NE(findLayer(compositor->lastPlan, "take-out:tile:capture:g4"), nullptr);
+
+  corevideo::modules::CompositorRenderPlan lastMove = compositor->lastPlan;
+  for (int tick = 0; tick < 40; ++tick) {
+    (void)core.applyCommands(corevideo::rpc::Json::Array{});
+    if (findLayer(compositor->lastPlan, "take-in:tile:capture:g1") == nullptr) break;
+    lastMove = compositor->lastPlan;
+  }
+  const auto* landed = findLayer(lastMove, "take-in:tile:capture:g1");
+  ASSERT_NE(landed, nullptr);
+  expectSameRect(landed->rect, boxB, "g1 lands exactly on its wall-B box", 1e-6f);
+  const auto* leaving = findLayer(lastMove, "take-out:tile:capture:g4");
+  ASSERT_NE(leaving, nullptr);
+  EXPECT_TRUE(offFrame(leaving->rect)) << "g4 ends off frame";
+}
+
+TEST(TilesRenderPlan, TheFrameAfterSettleIsTheMoveSLastFrameAndTheWallDoesNotFadeIn) {
+  RecordingCompositor* compositor = nullptr;
+  MediaCore core(smartMoveModules(&compositor));
+  loadSmartMoveLooks(core, *compositor);
+
+  take(core, beginSmartMove(), smartWallB("load-scene-graph"));
+  corevideo::modules::CompositorRenderPlan lastMove = compositor->lastPlan;
+  bool settled = false;
+  for (int tick = 0; tick < 40 && !settled; ++tick) {
+    (void)core.applyCommands(corevideo::rpc::Json::Array{});
+    if (findLayer(compositor->lastPlan, "take-in:tile:capture:g1") == nullptr) settled = true;
+    else lastMove = compositor->lastPlan;
+  }
+  ASSERT_TRUE(settled) << "the move never settled";
+  const auto* moved = findLayer(lastMove, "take-in:tile:capture:g1");
+  const auto* after = findLayer(compositor->lastPlan, "tile:capture:g1");
+  ASSERT_NE(moved, nullptr);
+  ASSERT_NE(after, nullptr);
+  expectSameRect(after->rect, moved->rect, "the first settled frame is the move's last frame", 1e-6f);
+  for (int frame = 0; frame <= 10; ++frame) {
+    const auto tiles = tileLayers(compositor->lastPlan);
+    ASSERT_EQ(tiles.size(), 4u) << "frame " << frame;
+    for (const auto* tile : tiles) {
+      EXPECT_EQ(tile->opacity, 1.f) << tile->layerId << " faded after the move (frame " << frame << ")";
+    }
+    (void)core.applyCommands(corevideo::rpc::Json::Array{});
+  }
+  const auto state = core.sessionState();
+  EXPECT_EQ(takeTransitionNode(state)->getString("phase"), "settled");
+}
+
+TEST(TilesRenderPlan, SmartMoveBetweenTwoCameraScenesIsAFadeThatKeepsIdenticalLayersStill) {
+  RecordingCompositor* compositor = nullptr;
+  MediaCore core(smartMoveModules(&compositor));
+  const auto cameraScene = [](const char* type, const char* sceneId, const char* participantId) {
+    return corevideo::rpc::Json{corevideo::rpc::Json::Object{
+        {"type", corevideo::rpc::Json{type}},
+        {"sceneId", corevideo::rpc::Json{sceneId}},
+        {"background", corevideo::rpc::Json{corevideo::rpc::Json::Object{
+                           {"mediaAssetId", corevideo::rpc::Json{"bg"}},
+                           {"mediaAssetName", corevideo::rpc::Json{"bg"}},
+                           {"mediaAssetKind", corevideo::rpc::Json{"image"}},
+                           {"mediaAssetPath", corevideo::rpc::Json{"C:\\media\\bg.png"}}}}},
+        {"routes", corevideo::rpc::Json{corevideo::rpc::Json::Array{corevideo::rpc::Json{corevideo::rpc::Json::Object{
+                       {"routeId", corevideo::rpc::Json{"cam"}},
+                       {"mode", corevideo::rpc::Json{"fixed"}},
+                       {"participantId", corevideo::rpc::Json{participantId}}}}}}}}};
+  };
+  (void)core.applyCommands(corevideo::rpc::Json::Array{cameraScene("load-scene-graph", "cam-1", "capture:g1")});
+  ASSERT_NE(findLayer(compositor->lastPlan, "background:bg"), nullptr) << "precondition: the shared background";
+
+  take(core, beginSmartMove(), cameraScene("load-scene-graph", "cam-2", "capture:g2"));
+  int moveFrames = 0;
+  for (int tick = 0; tick < 40; ++tick) {
+    const auto& plan = compositor->lastPlan;
+    const bool moving = std::any_of(plan.layers.begin(), plan.layers.end(),
+                                    [](const auto& l) { return l.layerId.rfind("take-", 0) == 0; });
+    if (!moving) break;
+    ++moveFrames;
+    int backgrounds = 0;
+    for (const auto& layer : plan.layers) {
+      if (layer.kind != "media-background") continue;
+      ++backgrounds;
+      EXPECT_EQ(layer.opacity, 1.f) << layer.layerId << " dipped during the move (frame " << moveFrames << ")";
+    }
+    EXPECT_EQ(backgrounds, 1) << "the identical background must be drawn once (frame " << moveFrames << ")";
+    (void)core.applyCommands(corevideo::rpc::Json::Array{});
+  }
+  EXPECT_GT(moveFrames, 5) << "no Smart move frames were composed";
+  const auto state = core.sessionState();
+  const auto* summary = takeTransitionNode(state)->get("smartMove");
+  ASSERT_NE(summary, nullptr);
+  EXPECT_EQ(summary->get("matched")->asNumber(), 0.0);
+  EXPECT_EQ(summary->get("stayed")->asNumber(), 1.0);
+}
+
+TEST(TilesRenderPlan, SmartMoveStartsFromAWallThatWasStillAnimating) {
+  // Reference: wall A's settled g1 box with four members.
+  RecordingCompositor* referenceCompositor = nullptr;
+  MediaCore reference(smartMoveModules(&referenceCompositor));
+  (void)reference.applyCommands(corevideo::rpc::Json::Array{smartWallA("load-scene-graph", 2000.0)});
+  const auto* settledG1 = findLayer(referenceCompositor->lastPlan, "tile:capture:g1");
+  ASSERT_NE(settledG1, nullptr);
+  const auto target = settledG1->rect;
+
+  RecordingCompositor* compositor = nullptr;
+  MediaCore core(smartMoveModules(&compositor));
+  (void)core.applyCommands(corevideo::rpc::Json::Array{
+      smartWallA("load-scene-graph", 2000.0, {"capture:g1"}), smartWallB("set-preview-scene")});
+  // g2..g4 join: g1 springs from full frame toward the 4-up layout over 2 s.
+  (void)core.applyCommands(corevideo::rpc::Json::Array{smartWallA("load-scene-graph", 2000.0)});
+  const auto* drawnG1 = findLayer(compositor->lastPlan, "tile:capture:g1");
+  ASSERT_NE(drawnG1, nullptr);
+  const auto drawn = drawnG1->rect;
+  ASSERT_GT(std::abs(drawn.width - target.width) + std::abs(drawn.height - target.height), 0.05f)
+      << "precondition: wall A must still be animating at the Take";
+
+  take(core, beginSmartMove(), smartWallB("load-scene-graph"));
+  const auto* first = findLayer(compositor->lastPlan, "take-in:tile:capture:g1");
+  ASSERT_NE(first, nullptr);
+  expectSameRect(first->rect, drawn, "the move starts from wall A's drawn box, not its target", 1e-4f);
+}
+
 // THE PROPERTY (owner report, live broadcast 2026-09-09: "Tiles background still
 // refreshing on cut to program, that should be seamless"): the wall's LIVE
 // background feed rode the same 1500ms kTilesStaleFrameMs admission the tiles
