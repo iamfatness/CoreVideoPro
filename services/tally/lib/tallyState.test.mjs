@@ -31,6 +31,12 @@ describe("stateForPin", () => {
     expect(r.state).toBe("stale");
     expect(r.ageMs).toBe(5001);
   });
+  test("off does not go stale; live/no-core/no-meeting do", () => {
+    expect(stateForPin(show({ status: "off" }), 1, 10000).state).toBe("off");
+    expect(stateForPin(show({ status: "no-core" }), 1, 10000).state).toBe("stale");
+    expect(stateForPin(show({ status: "no-meeting" }), 1, 10000).state).toBe("stale");
+    expect(stateForPin(show({ status: "live" }), 1, 10000).state).toBe("stale");
+  });
   test("status off/no-meeting/no-core pass through", () => {
     for (const status of ["off", "no-meeting", "no-core"]) {
       expect(stateForPin(show({ status, program: [1685] }), 1685, 10).state).toBe(status);
@@ -77,6 +83,12 @@ describe("validatePublish", () => {
     expect(validatePublish(body({ session: "" })).ok).toBe(false);
     expect(validatePublish(null).ok).toBe(false);
     expect(validatePublish([]).ok).toBe(false);
+    expect(validatePublish(body({ seq: Number.MAX_SAFE_INTEGER + 1 })).ok).toBe(false);
+    expect(validatePublish(body({ seq: NaN })).ok).toBe(false);
+    expect(validatePublish(body({ seq: undefined })).ok).toBe(false);
+    expect(validatePublish(body({ status: undefined })).ok).toBe(false);
+    expect(validatePublish(body({ known: undefined })).ok).toBe(false);
+    expect(validatePublish(body({ session: undefined })).ok).toBe(false);
     const bad = validatePublish(body({ status: "x" }));
     expect(bad.status).toBe(400);
   });

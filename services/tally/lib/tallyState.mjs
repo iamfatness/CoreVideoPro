@@ -23,7 +23,9 @@ export function validatePublish(body) {
   if (typeof body.session !== "string" || body.session.length < 1 || body.session.length > MAX_SESSION) {
     return bad(`session must be a string of 1..${MAX_SESSION} characters`);
   }
-  if (!Number.isInteger(body.seq) || body.seq < 0) return bad("seq must be an integer >= 0");
+  if (!Number.isInteger(body.seq) || body.seq < 0 || body.seq > Number.MAX_SAFE_INTEGER) {
+    return bad("seq must be an integer 0..MAX_SAFE_INTEGER");
+  }
   if (!STATUSES.has(body.status)) return bad("status must be live, no-core, no-meeting or off");
   for (const name of ["program", "preview", "known"]) {
     const err = pinList(body[name], name);
@@ -77,7 +79,8 @@ export function acceptPublish(current, incoming, nowMs = Date.now()) {
 export function stateForPin(show, pin, nowMs, staleAfterMs = 5000) {
   if (!show) return { state: "no-show", ageMs: 0 };
   const ageMs = Math.max(0, nowMs - show.receivedAtMs);
-  if (ageMs > staleAfterMs) return { state: "stale", ageMs };
+  // `off` is a deliberate state (clean app close publishes it once, no heartbeats follow).
+  if (show.status !== "off" && ageMs > staleAfterMs) return { state: "stale", ageMs };
   if (show.status !== "live") return { state: show.status, ageMs };
   if (show.program.has(pin)) return { state: "program", ageMs };
   if (show.preview.has(pin)) return { state: "preview", ageMs };
