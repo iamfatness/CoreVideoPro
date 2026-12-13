@@ -9,6 +9,25 @@ public sealed class GraphicsSceneTieRulesTests
     private static GraphicsSceneTies Ties(string mode, params (string Id, string Name)[] scenes) => new() { Mode = mode, Scenes = scenes.Select(s => new GraphicsSceneTie(s.Id, s.Name)).ToArray() };
     private static GraphicsPlaylistRow Row(string id, GraphicsSceneTies? ties) => new() { Id = id, Name = id.ToUpperInvariant(), SceneTies = ties };
 
+    private static GraphicsPlaylistRow Question(string text) => new() { Id = "q", Name = "Q&A", Feed = GraphicsPlaylistRow.QuestionFeed,
+        SceneTies = Ties("only", ("x", "X")), Fields = new Dictionary<string, System.Text.Json.JsonElement> { ["name"] = System.Text.Json.JsonSerializer.SerializeToElement(text) } };
+
+    [Fact]
+    public void AnEmptyQuestionRowIsNotArmable()
+    {
+        Assert.Equal("No question loaded; the question stays off on the next cut.", GraphicsSceneTieRules.ArmRefusal(Question("")));
+        Assert.Equal("No question loaded; the question stays off on the next cut.", GraphicsSceneTieRules.ArmRefusal(Question("  ")));
+        Assert.False(GraphicsSceneTieRules.Wire(Question("")).FollowScene);
+    }
+
+    [Fact]
+    public void AQuestionRowWithTextIsArmable()
+    {
+        Assert.Null(GraphicsSceneTieRules.ArmRefusal(Question("What is next?")));
+        Assert.True(GraphicsSceneTieRules.Wire(Question("What is next?")).FollowScene);
+        Assert.Null(GraphicsSceneTieRules.ArmRefusal(Row("a", Ties("only", ("x", "X")))));
+    }
+
     [Fact]
     public void WireForOnlyExceptAndNone()
     {

@@ -2,6 +2,7 @@
 #include "core/MediaCore.h"
 #include "modules/ProgramFramePreview.h"
 #include <gtest/gtest.h>
+#include <algorithm>
 
 using namespace corevideo;
 TEST(ProgramBlackout, ReversesFromCurrentOpacityAndRepeatedSetDoesNotRestart) {
@@ -94,4 +95,49 @@ TEST(ProgramBlackout, RemappedBlackStillDrawsOverGraphics) {
   }
   const auto sorted = modules::sortCompositorRenderPlan(multiview);
   EXPECT_EQ(sorted.layers.back().layerId, "multiview-pgm:program-fade-to-black");
+}
+
+// Smart move (#1421, spec 5.5): Fade To Black pressed mid-move covers it (the
+// black is appended after the transition), and the move completes underneath.
+TEST(ProgramBlackout, FadeToBlackCoversASmartMove) {
+  core::MediaCore core;
+  auto command = [](const char* text) { return *rpc::Json::parse(text); };
+  const auto isTakeLayer = [](const modules::CompositorRenderPlanLayer& layer) {
+    return layer.layerId.rfind("take-", 0) == 0;
+  };
+  (void)core.applyCommands({command(R"({"type":"load-scene-graph","sceneId":"wall-a","routes":[],
+      "tiles":{"layerId":"tiles:wall-a","members":[],"style":{"backgroundColor":"#101418"}}})")});
+  (void)core.applyCommands({command(R"({"type":"begin-take-transition","operationId":"ftb-move","revision":1,
+                                  "mode":"smart-move","durationMs":300})"),
+                      command(R"({"type":"load-scene-graph","sceneId":"wall-b","routes":[],
+      "tiles":{"layerId":"tiles:wall-b","members":[],"rect":{"x":0,"y":0,"w":0.5,"h":0.5},
+               "style":{"backgroundColor":"#101418"}}})")});
+  for (int tick = 0; tick < 3; ++tick) (void)core.applyCommands({});
+  ASSERT_EQ(core.sessionState().get("takeTransition")->getString("phase"), "moving");
+
+  (void)core.applyCommands({command(R"({"type":"program-blackout","enabled":true,"durationMs":0})")});
+  const auto plan = core.lastRenderPlanForTest();
+  ASSERT_TRUE(std::any_of(plan.layers.begin(), plan.layers.end(), isTakeLayer))
+      << "fixture: the FTB frame is not a Smart move frame";
+  ASSERT_FALSE(plan.layers.empty());
+  const auto& black = plan.layers.back();
+  EXPECT_EQ(black.layerId, "program-fade-to-black");
+  EXPECT_TRUE(black.programBlackout);
+  for (const auto& layer : plan.layers) {
+    if (isTakeLayer(layer)) EXPECT_LT(layer.order, black.order) << layer.layerId << " is above the black";
+  }
+  const auto sorted = modules::sortCompositorRenderPlan(plan);
+  EXPECT_EQ(sorted.layers.back().layerId, "program-fade-to-black") << "a take layer draws over the black";
+
+  bool settled = false;
+  for (int tick = 0; tick < 60 && !settled; ++tick) {
+    (void)core.applyCommands({});
+    settled = core.sessionState().get("takeTransition")->getString("phase") == "settled";
+  }
+  ASSERT_TRUE(settled) << "the move did not reach Settle under the black";
+  (void)core.applyCommands({});
+  const auto after = core.lastRenderPlanForTest();
+  EXPECT_FALSE(std::any_of(after.layers.begin(), after.layers.end(), isTakeLayer));
+  ASSERT_FALSE(after.layers.empty());
+  EXPECT_EQ(after.layers.back().layerId, "program-fade-to-black");
 }

@@ -1685,3 +1685,170 @@ TEST(GraphicsSceneTies, FollowLeavesAnOnAirPlateAloneAndNeedsAProgramScene) {
   EXPECT_FALSE(state.apply(Json::Object{{"type", "graphics-group-trigger"}, {"graphics", body}}));
   EXPECT_EQ("invalid-group-trigger", reason(state));
 }
+
+// --- Smart move (#1421): the entrance gate and the Clear phase's exit time ---
+namespace {
+// A corner row tied Only in `scenes`, with a 200 ms fade entrance and a
+// `exitMs` fade exit.
+bool createTiedMotion(GraphicsInstances& state, const std::string& id, std::vector<std::string> scenes,
+                      double exitMs = 200, const std::string& slot = "corner-tr") {
+  auto body = baseBody(id, slot);
+  body["animations"] = Json::Object{
+      {"in", Json::Object{{"type", "fade"}, {"direction", "left"}, {"easing", "linear"}, {"durationMs", 200}}},
+      {"out", Json::Object{{"type", "fade"}, {"direction", "left"}, {"easing", "linear"}, {"durationMs", exitMs}}}};
+  body["scope"] = "scene"; body["sceneIds"] = strings(scenes); body["followScene"] = true;
+  return createWith(state, id, std::move(body));
+}
+bool programHas(const GraphicsInstances& state, const std::string& id) {
+  corevideo::modules::CompositorRenderPlan plan; plan.sceneId = "any";
+  state.append(plan, false, {}, GraphicsInstances::ScopePass::Global);
+  return hasLayer(plan, id);
+}
+}  // namespace
+
+TEST(GraphicsSceneTies, HeldEntrancesAreNotDrawnUntilReleased) {
+  double now = 0;
+  GraphicsInstances state{"test-core", [&] { return now; }};
+  ASSERT_TRUE(createTiedMotion(state, "t", {"interview"}));
+  cut(state, "intro");
+  state.holdEntrances();
+  EXPECT_TRUE(state.entrancesHeld());
+  cut(state, "interview");
+  EXPECT_EQ(Ids{"t"}, cutList(state, "entered"));
+  EXPECT_GT(rowFor(state, "t").getNumber("programRevision"), 0.) << "the held entrance is on Program";
+  EXPECT_TRUE(rowFor(state, "t").get("entranceHeld")->asBool());
+  EXPECT_FALSE(programHas(state, "t")) << "a held entrance was drawn";
+  const auto entrancesBefore = rowFor(state, "t").getNumber("entrances");
+  now = 400; state.observe({});
+  EXPECT_FALSE(programHas(state, "t")) << "a held entrance was drawn after a tick";
+  EXPECT_GT(rowFor(state, "t").getNumber("programRevision"), 0.) << "the tick retired a held entrance";
+  EXPECT_EQ(entrancesBefore, rowFor(state, "t").getNumber("entrances")) << "the entrance started while held";
+  state.releaseEntrances();
+  EXPECT_FALSE(state.entrancesHeld());
+  EXPECT_FALSE(rowFor(state, "t").get("entranceHeld")->asBool());
+  EXPECT_TRUE(programHas(state, "t"));
+  EXPECT_EQ("entering", visibility(state, "t"));
+  EXPECT_EQ(entrancesBefore + 1, rowFor(state, "t").getNumber("entrances"));
+  state.releaseEntrances();  // idempotent
+  EXPECT_EQ(entrancesBefore + 1, rowFor(state, "t").getNumber("entrances"));
+  now = 700; drawProgram(state);
+  EXPECT_EQ("on-air", visibility(state, "t"));
+}
+
+TEST(GraphicsSceneTies, AManualShowWhileHeldIsShownAtOnce) {
+  double now = 0;
+  GraphicsInstances state{"test-core", [&] { return now; }};
+  ASSERT_TRUE(createGlobal(state, "m", "corner-tl"));
+  cut(state, "intro");
+  state.holdEntrances();
+  ASSERT_TRUE(showFor(state, "m")) << reason(state);
+  EXPECT_FALSE(rowFor(state, "m").get("entranceHeld")->asBool());
+  EXPECT_TRUE(programHas(state, "m")) << "a manual Show was held by the Smart move gate";
+}
+
+TEST(GraphicsSceneTies, AHeldTakeRiderIsDrawnOnlyAfterRelease) {
+  double now = 0;
+  GraphicsInstances state{"test-core", [&] { return now; }};
+  ASSERT_TRUE(createGlobal(state, "c", "lower-third"));
+  cut(state, "intro");
+  ASSERT_TRUE(cueFor(state, "c")) << reason(state);
+  state.holdEntrances();
+  state.promoteCuedForTake();
+  cut(state, "interview");
+  EXPECT_GT(rowFor(state, "c").getNumber("programRevision"), 0.);
+  EXPECT_FALSE(programHas(state, "c"));
+  state.releaseEntrances();
+  EXPECT_TRUE(programHas(state, "c"));
+}
+
+TEST(GraphicsSceneTies, AHeldEntranceCutAwayIsClearedWithoutAnExit) {
+  double now = 0;
+  GraphicsInstances state{"test-core", [&] { return now; }};
+  ASSERT_TRUE(createTiedMotion(state, "t", {"interview"}));
+  ASSERT_TRUE(createTiedMotion(state, "both", {"intro", "interview"}));
+  cut(state, "intro"); cut(state, "interview"); cut(state, "intro");
+  now = 1000; state.observe({});
+  state.holdEntrances();
+  cut(state, "interview");  // t enters, held
+  ASSERT_TRUE(rowFor(state, "t").get("entranceHeld")->asBool());
+  now = 1050;
+  cut(state, "intro");  // superseded before Settle: t exits, never seen
+  EXPECT_EQ(Ids{"t"}, cutList(state, "exited"));
+  EXPECT_EQ(0., rowFor(state, "t").getNumber("programRevision")) << "a held entrance cut away stayed on Program";
+  EXPECT_EQ("hidden", visibility(state, "t"));
+  EXPECT_FALSE(programHas(state, "t")) << "a never-seen entrance drew an exit";
+  EXPECT_EQ(0., state.exitRemainingMs()) << "a never-seen entrance holds Clear";
+  state.releaseEntrances();
+  EXPECT_FALSE(programHas(state, "t"));
+}
+
+TEST(GraphicsSceneTies, AHeldEntranceThatStaysThroughTheNextCutStaysHeld) {
+  double now = 0;
+  GraphicsInstances state{"test-core", [&] { return now; }};
+  ASSERT_TRUE(createTiedMotion(state, "t", {"interview", "panel"}));
+  cut(state, "intro");
+  state.holdEntrances();
+  cut(state, "interview");
+  cut(state, "panel");
+  EXPECT_EQ(Ids{}, cutList(state, "exited"));
+  EXPECT_TRUE(rowFor(state, "t").get("entranceHeld")->asBool());
+  EXPECT_FALSE(programHas(state, "t"));
+  state.releaseEntrances();
+  EXPECT_TRUE(programHas(state, "t"));
+}
+
+TEST(GraphicsSceneTies, AHeldEntranceHiddenOrReplacedLeavesWithoutAnExit) {
+  double now = 0;
+  GraphicsInstances state{"test-core", [&] { return now; }};
+  ASSERT_TRUE(createTiedMotion(state, "t", {"interview"}, 200, "lower-third"));
+  ASSERT_TRUE(createGlobal(state, "m", "lower-third"));
+  cut(state, "intro");
+  state.holdEntrances();
+  cut(state, "interview");
+  ASSERT_TRUE(rowFor(state, "t").get("entranceHeld")->asBool());
+  ASSERT_TRUE(showFor(state, "m")) << reason(state);  // a manual Show replaces it in its slot
+  EXPECT_EQ(0., rowFor(state, "t").getNumber("programRevision"));
+  EXPECT_FALSE(programHas(state, "t"));
+  EXPECT_TRUE(programHas(state, "m"));
+  EXPECT_EQ(0., state.exitRemainingMs());
+}
+
+TEST(GraphicsSceneTies, ExitRemainingMsIsTheLongestExit) {
+  double now = 0;
+  GraphicsInstances state{"test-core", [&] { return now; }};
+  ASSERT_TRUE(createTiedMotion(state, "short", {"interview"}, 300, "corner-tr"));
+  ASSERT_TRUE(createTiedMotion(state, "long", {"interview"}, 600, "corner-tl"));
+  cut(state, "intro"); cut(state, "interview");
+  ProgramFrame eligible; eligible.frameNumber = 1;
+  for (const char* id : {"short", "long"})
+    eligible.graphicsFacts.push_back({id, uint64_t(rowFor(state, id).getNumber("programRevision")), "composition-eligible", ""});
+  state.observe(eligible);
+  now = 500; drawProgram(state);
+  ASSERT_EQ("on-air", visibility(state, "long"));
+  EXPECT_EQ(0., state.exitRemainingMs());
+  cut(state, "intro");
+  EXPECT_NEAR(600., state.exitRemainingMs(), 1e-6);
+  now = 650;
+  EXPECT_NEAR(450., state.exitRemainingMs(), 1e-6);
+  now = 1200; state.observe({});
+  EXPECT_EQ(0., state.exitRemainingMs());
+}
+
+TEST(GraphicsSceneTies, AGlobalRowReturningAtAHeldCutWaitsForTheRelease) {
+  double now = 0;
+  GraphicsInstances state{"test-core", [&] { return now; }};
+  ASSERT_TRUE(createGlobal(state, "g", "corner-tr", {"interview"}));
+  cut(state, "intro");
+  ASSERT_TRUE(showFor(state, "g")) << reason(state);
+  drawProgram(state);
+  cut(state, "interview");
+  EXPECT_EQ(Ids{"g"}, cutList(state, "held"));
+  now = 500; state.observe({});
+  state.holdEntrances();
+  cut(state, "panel");
+  EXPECT_EQ(Ids{"g"}, cutList(state, "restored"));
+  EXPECT_TRUE(rowFor(state, "g").get("entranceHeld")->asBool());
+  EXPECT_FALSE(programHas(state, "g")) << "a returning row entered during the move";
+  state.releaseEntrances();
+  EXPECT_TRUE(programHas(state, "g"));
+}

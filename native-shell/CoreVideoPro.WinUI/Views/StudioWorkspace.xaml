@@ -1074,10 +1074,10 @@
                                 AutomationProperties.Name="Take"
                                 Command="{x:Bind ViewModel.TakeCommand}" IsEnabled="{x:Bind ViewModel.CanTake, Mode=OneWay}"
                                 ToolTipService.ToolTip="Take Preview to Program (Spacebar)"/>
-                        <Button Style="{StaticResource TransportButton}" Width="128" Height="48" Padding="10,6" Margin="12,0,0,0" AutomationProperties.Name="Choose Take transition" ToolTipService.ToolTip="Choose Take transition">
+                        <Button Style="{StaticResource TransportButton}" Width="172" Height="48" Padding="10,6" Margin="12,0,0,0" AutomationProperties.Name="Choose Take transition" ToolTipService.ToolTip="Choose Take transition">
                             <StackPanel Orientation="Horizontal" Spacing="8">
                                 <TextBlock Text="{x:Bind ViewModel.TakeTransitionLabel, Mode=OneWay}" FontSize="12"/>
-                                <TextBlock Text="{x:Bind TransitionDuration(ViewModel.TakeTransitionMode), Mode=OneWay}" FontSize="11" Opacity="0.7"/>
+                                <TextBlock Text="{x:Bind TransitionDuration(ViewModel.TakeTransitionMode, ViewModel.SmartMoveDurationMs), Mode=OneWay}" FontSize="11" Opacity="0.7"/>
                                 <FontIcon Glyph="&#xE70D;" FontSize="8"/>
                             </StackPanel>
                             <Button.Flyout>
@@ -1094,6 +1094,35 @@
                                     <MenuFlyoutItem Text="Wipe"
                                                     Command="{x:Bind ViewModel.SetTakeTransitionCommand}"
                                                     CommandParameter="wipe" />
+                                    <MenuFlyoutItem Text="Smart move"
+                                                    AutomationProperties.Name="Smart move"
+                                                    Command="{x:Bind ViewModel.SetTakeTransitionCommand}"
+                                                    CommandParameter="smart-move" />
+                                    <MenuFlyoutSeparator Visibility="{x:Bind ViewModel.IsSmartMoveTakeTransition, Mode=OneWay}" />
+                                    <MenuFlyoutItem Text="{x:Bind TimeChoiceText(300, ViewModel.SmartMoveDurationMs), Mode=OneWay}"
+                                                    AutomationProperties.Name="Transition time 300 ms"
+                                                    Visibility="{x:Bind ViewModel.IsSmartMoveTakeTransition, Mode=OneWay}"
+                                                    Command="{x:Bind ViewModel.SetTakeTransitionTimeCommand}">
+                                        <MenuFlyoutItem.CommandParameter><x:Int32>300</x:Int32></MenuFlyoutItem.CommandParameter>
+                                    </MenuFlyoutItem>
+                                    <MenuFlyoutItem Text="{x:Bind TimeChoiceText(500, ViewModel.SmartMoveDurationMs), Mode=OneWay}"
+                                                    AutomationProperties.Name="Transition time 500 ms"
+                                                    Visibility="{x:Bind ViewModel.IsSmartMoveTakeTransition, Mode=OneWay}"
+                                                    Command="{x:Bind ViewModel.SetTakeTransitionTimeCommand}">
+                                        <MenuFlyoutItem.CommandParameter><x:Int32>500</x:Int32></MenuFlyoutItem.CommandParameter>
+                                    </MenuFlyoutItem>
+                                    <MenuFlyoutItem Text="{x:Bind TimeChoiceText(750, ViewModel.SmartMoveDurationMs), Mode=OneWay}"
+                                                    AutomationProperties.Name="Transition time 750 ms"
+                                                    Visibility="{x:Bind ViewModel.IsSmartMoveTakeTransition, Mode=OneWay}"
+                                                    Command="{x:Bind ViewModel.SetTakeTransitionTimeCommand}">
+                                        <MenuFlyoutItem.CommandParameter><x:Int32>750</x:Int32></MenuFlyoutItem.CommandParameter>
+                                    </MenuFlyoutItem>
+                                    <MenuFlyoutItem Text="{x:Bind TimeChoiceText(1000, ViewModel.SmartMoveDurationMs), Mode=OneWay}"
+                                                    AutomationProperties.Name="Transition time 1000 ms"
+                                                    Visibility="{x:Bind ViewModel.IsSmartMoveTakeTransition, Mode=OneWay}"
+                                                    Command="{x:Bind ViewModel.SetTakeTransitionTimeCommand}">
+                                        <MenuFlyoutItem.CommandParameter><x:Int32>1000</x:Int32></MenuFlyoutItem.CommandParameter>
+                                    </MenuFlyoutItem>
                                 </MenuFlyout>
                             </Button.Flyout>
                         </Button>

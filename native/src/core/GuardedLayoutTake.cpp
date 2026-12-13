@@ -175,7 +175,16 @@ void MediaCore::commitGuardedLayout(GuardedLayoutTake take) {
     recordLayoutTake(take.operationId, "refused", reason);
     return;
   }
+  // Smart move (#1421): a Shot Layout's own rows wait for the move to settle,
+  // like any Take's graphics. The gate goes up before they are shown (the
+  // begin-take-transition below arrives after commitLayoutTake). A layout
+  // that keeps Program's scene sends no transition, so it never holds.
+  // The batch's first command is its begin-take-transition (handleGuardedLayoutBatch).
+  const bool wasHeld = graphicsInstances_.entrancesHeld();
+  const bool holds = !take.keepProgramScene && !take.commands.empty() && takeHoldsEntrances(take.commands.front());
+  if (holds) graphicsInstances_.holdEntrances();
   if (!graphicsInstances_.commitLayoutTake(take.operationId, take.cues, take.playOutOthers)) {
+    if (holds && !wasHeld) graphicsInstances_.releaseEntrances();
     recordLayoutTake(take.operationId, "refused", "layout-cues-changed");
     return;
   }

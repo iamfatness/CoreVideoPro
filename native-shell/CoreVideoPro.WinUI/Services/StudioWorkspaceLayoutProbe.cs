@@ -101,6 +101,7 @@ internal static partial class StudioWorkspaceLayoutProbe
                 checks.Add($"Full Studio: {controls.Length} footer actions contained, outputs/transport disjoint, FTB and status labels bounded at {width}x{height}; raster scale {page.XamlRoot.RasterizationScale}; native video pixels excluded");
             }
             await CheckTakingLabelFitsAsync(page, studio, failures, checks, directory);
+            await CheckTransitionLabelFitsAsync(page, studio, failures, checks, directory);
             studio.EditTiles(tilesSceneId);
             await Task.Delay(150); page.UpdateLayout();
             var tilesPage = Descendants(page).OfType<SourcesPage>().Single();
@@ -2149,6 +2150,52 @@ internal static partial class StudioWorkspaceLayoutProbe
         finally
         {
             studio.ColdTake.IsTakeWarming = false;
+            await Task.Delay(30); page.UpdateLayout();
+        }
+    }
+
+    // transition-button-smart-move-fits (#1421): the picker button reads "Smart move · 1000 ms" at its
+    // widest. Every text must render whole inside the button and the button must stay inside the footer.
+    private static async Task CheckTransitionLabelFitsAsync(StudioWorkspace page, StudioViewModel studio, List<string> failures, List<string> checks, string directory)
+    {
+        const string check = "transition-button-smart-move-fits";
+        var footer = (FrameworkElement)page.FindName("FooterTransport");
+        var originalMode = studio.TakeTransitionMode;
+        var originalMs = studio.SmartMoveDurationMs;
+        try
+        {
+            studio.TakeTransitionMode = "smart-move";
+            studio.SmartMoveDurationMs = 1000;
+            await Task.Delay(30); page.UpdateLayout();
+            var button = Descendants(footer).OfType<Microsoft.UI.Xaml.Controls.Button>()
+                .FirstOrDefault(b => Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(b) == "Choose Take transition");
+            if (button is null) { failures.Add($"{check}: no Choose Take transition button"); return; }
+            var texts = Descendants(button).OfType<Microsoft.UI.Xaml.Controls.TextBlock>().ToList();
+            if (!texts.Any(t => t.Text == "Smart move") || !texts.Any(t => t.Text == "· 1000 ms"))
+            {
+                failures.Add($"{check}: the button reads '{string.Join("|", texts.Select(t => t.Text))}', not 'Smart move' and '· 1000 ms'");
+                return;
+            }
+            var contentBox = button.ActualWidth - button.Padding.Left - button.Padding.Right - button.BorderThickness.Left - button.BorderThickness.Right;
+            var used = 0.0;
+            foreach (var t in texts)
+            {
+                var natural = new Microsoft.UI.Xaml.Controls.TextBlock { Text = t.Text, FontSize = t.FontSize, FontWeight = t.FontWeight, FontFamily = t.FontFamily };
+                natural.Measure(new Windows.Foundation.Size(double.PositiveInfinity, double.PositiveInfinity));
+                if (t.ActualWidth + 1.0 < natural.DesiredSize.Width) failures.Add($"{check}: '{t.Text}' needs {natural.DesiredSize.Width:F1} px and got {t.ActualWidth:F1} px");
+                var origin = t.TransformToVisual(button).TransformPoint(new(0, 0));
+                if (origin.X < -0.5 || origin.X + t.ActualWidth > button.ActualWidth + 0.5) failures.Add($"{check}: '{t.Text}' sits outside the {button.ActualWidth:F1} px button");
+                used += natural.DesiredSize.Width;
+            }
+            var inFooter = button.TransformToVisual(footer).TransformPoint(new(0, 0));
+            if (inFooter.X + button.ActualWidth > footer.ActualWidth + 0.5) failures.Add($"{check}: the button ends at {inFooter.X + button.ActualWidth:F1} px, past the {footer.ActualWidth:F1} px footer");
+            await ReviewImageWriter.SaveAsync(button, Path.Combine(directory, "studio-transition-button-smart-move.png"));
+            checks.Add($"{check}: texts need {used:F1} px of the {button.ActualWidth:F0} px button ({contentBox:F1} px content box), inside the footer");
+        }
+        finally
+        {
+            studio.TakeTransitionMode = originalMode;
+            studio.SmartMoveDurationMs = originalMs;
             await Task.Delay(30); page.UpdateLayout();
         }
     }

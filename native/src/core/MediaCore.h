@@ -10,6 +10,7 @@
 #include "compositor/TilesMembership.h"
 #include "compositor/TilesHoldEpisodeLog.h"
 #include "compositor/TilesPlanAnimation.h"
+#include "compositor/SmartMove.h"
 #include "core/TilesWallSource.h"
 #include "core/GradePreviewController.h"
 #include "core/SourceGradeState.h"
@@ -467,6 +468,17 @@ class MediaCore {
   // readiness). The same text goes to nativeLogf. Nothing outside native/tests/
   // calls it.
   [[nodiscard]] const std::vector<std::string>& coldHoldCapLinesForTest() const { return coldHoldCapLines_; }
+  // Test seam (Smart move, #1421): the `[take-smart-move]` gate lines (clear
+  // cap reached, watchdog released held entrances) since the core started.
+  // The same text goes to nativeLogf. Nothing outside native/tests/ calls it.
+  [[nodiscard]] const std::vector<std::string>& smartMoveGateLinesForTest() const { return smartMoveGateLines_; }
+  // Test seam: raises the Smart move entrance gate with no Take, the one state
+  // only a defect reaches (Settle always releases first), so the watchdog can
+  // be proved. Nothing outside native/tests/ calls it.
+  void holdGraphicsEntrancesForTest() {
+    graphicsInstances_.holdEntrances();
+    smartMoveGateHeldMs_ = 0.0;
+  }
   // Test seams (lossless cold cut, Task 6): the multiview tiles (tally) as the
   // monitor pass builds them, and the speaker floor's people. Nothing outside
   // native/tests/ calls them.
@@ -912,6 +924,10 @@ class MediaCore {
     bool retireAfterBuildOut = false;
   };
 
+  // Smart move (#1421): the Clear phase cap (Slow 600 ms at 2x pack speed) and
+  // the entrance gate watchdog's slack past Clear cap + T.
+  static constexpr double kSmartMoveMaxClearMs = 1200.0;
+  static constexpr double kSmartMoveGateWatchdogSlackMs = 250.0;
   struct TakeTransitionState {
     bool active = false;
     std::string operationId;
@@ -951,7 +967,43 @@ class MediaCore {
     // list at the Take command (nothing checked yet); each held render tick
     // narrows it to the sources still waiting; empty when nothing is held.
     std::vector<std::string> waitingSourceIds;
+    // Smart move (#1421, mode "smart-move"). Clear: graphics leaving at the cut
+    // play their exit while Program holds the outgoing look; the move's clock
+    // (elapsedMs) runs only once clearRemainingMs reaches 0. smartMoveClearMs is
+    // the Clear time actually spent (the snapshot's and log line's clearMs).
+    double clearRemainingMs = 0;
+    double smartMoveClearMs = 0;
+    // The box Program last drew per rule identity, on a re-Take mid-move;
+    // empty means "from the outgoing plan as drawn".
+    std::map<std::string, modules::CompositorLayerRect> smartMoveFrom;
+    // Matched once per Take on the render tick's first moving frame and reused
+    // by every plan build (compose() re-validates it by identity, so a plan
+    // that changed mid-move falls back to a fresh match).
+    std::vector<compositor::smart_move::Match> smartMoveMatches;
+    compositor::smart_move::Summary smartMoveSummary;
+    bool smartMoveLogged = false;
   };
+  // "clearing" / "moving" / "settled" for a Smart move Take; nullptr for any
+  // other mode. Published as takeTransition.phase.
+  [[nodiscard]] static const char* smartMovePhaseOf(const TakeTransitionState& state);
+  [[nodiscard]] const char* smartMovePhase() const { return smartMovePhaseOf(takeTransition_); }
+  // True while a Smart move Take owns Program (hold, Clear or move): the
+  // program Tiles wall is not advanced and the outgoing wall is kept.
+  [[nodiscard]] bool smartMoveComposing() const {
+    return takeTransition_.active && takeTransition_.mode == "smart-move";
+  }
+  // The render tick's once-per-Take match on the first moving frame: caches
+  // smartMoveMatches, records smartMoveSummary and logs [take-smart-move].
+  void observeSmartMoveStart(const std::vector<modules::VideoFrame>& videoFrames);
+  // Builds the outgoing side of a non-cut Take and readies both sides for
+  // combining: Scene-pass graphics, (Smart move) the outgoing wall's latest
+  // geometry read-only, grades baked, ids namespaced take-out:/take-in:.
+  [[nodiscard]] modules::CompositorRenderPlan prepareTakeSides(
+      modules::CompositorRenderPlan& incoming, const std::vector<modules::VideoFrame>& videoFrames) const;
+  // Program's own scene plan before the Take transition (Scene-pass graphics
+  // included), as buildCompositorRenderPlan starts it.
+  [[nodiscard]] modules::CompositorRenderPlan buildProgramScenePlan(
+      const std::vector<modules::VideoFrame>& videoFrames) const;
   // Lossless cold cut, Task 6: what Program actually shows. While a cold Take
   // holds (waitingForColdMedia) that is the outgoing scene, whose routes the
   // held frames render; otherwise the loaded scene. sceneId_/sceneRoutes_ keep
@@ -1004,6 +1056,19 @@ class MediaCore {
   uint64_t previewSceneRevision_ = 0;
 
   void beginTakeTransition(const rpc::Json& command);
+  // Smart move (#1421): does this begin-take-transition hold the incoming
+  // look's graphics entrances until Settle (mode smart-move with a running
+  // clock)? Read by beginTakeTransition and by a guarded layout's commit.
+  [[nodiscard]] static bool takeHoldsEntrances(const rpc::Json& command);
+  // Smart move Clear, armed right after the cut (the scene load when nothing
+  // is cold, else the cold release): Program holds the outgoing look while
+  // the graphics leaving at the cut play their exit, capped at
+  // kSmartMoveMaxClearMs. No-op for any other mode.
+  void armSmartMoveClear();
+  // Smart move re-Take (#1421, spec 5.5): the box Program last drew for each
+  // rule identity (smart_move::drawnBoxes over lastRenderPlan_). Empty when
+  // that plan is not this Take's (a stale cache, or no Program wall).
+  [[nodiscard]] std::map<std::string, modules::CompositorLayerRect> smartMoveDrawnBoxes() const;
   void advanceTakeTransition(double frameIntervalMs);
   [[nodiscard]] modules::CompositorRenderPlan applyTakeTransition(
       modules::CompositorRenderPlan incoming,
@@ -1046,6 +1111,11 @@ class MediaCore {
   double overlayAnimationClockMs_ = 0.0;
   TakeTransitionState takeTransition_;
   std::vector<std::string> coldHoldCapLines_;  // see coldHoldCapLinesForTest()
+  // Smart move gate (#1421): Program time the entrance gate has been held
+  // since the cut (cold-hold ticks are not counted); the watchdog releases at
+  // kSmartMoveMaxClearMs + T + kSmartMoveGateWatchdogSlackMs.
+  double smartMoveGateHeldMs_ = 0.0;
+  std::vector<std::string> smartMoveGateLines_;  // see smartMoveGateLinesForTest()
   ProgramBlackout programBlackout_;
   std::string outputProfileId_ = "canvas-1080p60";
   std::string outputResolution_ = "1920x1080";

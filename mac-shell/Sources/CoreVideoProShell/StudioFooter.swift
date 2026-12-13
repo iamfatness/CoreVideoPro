@@ -32,12 +32,13 @@ enum StudioFooterReadout {
     /// compositor honours all three (MetalCompositor.ClipRectConfinesLayerPixels,
     /// SourcelessFillColorLayerPaintsItsParsedColour).
     static let transitions: [(mode: String, label: String)] = [
-        ("cut", "Cut"), ("fade", "Fade"), ("dip", "Dip"), ("wipe", "Wipe"),
+        ("cut", "Cut"), ("fade", "Fade"), ("dip", "Dip"), ("wipe", "Wipe"), ("smart-move", "Smart move"),
     ]
 
     /// Windows `TransitionDuration(mode)`: a cut has no duration.
-    static func transitionDuration(_ mode: String) -> String {
-        mode == "cut" ? "Instant" : "\u{00B7} 300 ms"
+    static func transitionDuration(_ mode: String, smartMoveMs: Int = 500) -> String {
+        mode == "cut" ? "Instant"
+            : "\u{00B7} \(mode == "smart-move" ? smartMoveMs : AppModel.fixedTakeTransitionMs) ms"
     }
 
     /// Windows SetupProgressSummary: "N inputs · M Zoom guests".
@@ -704,7 +705,7 @@ struct FooterTransportGroup: View {
                 HStack(spacing: 6) {
                     Text(model.takeTransitionLabel).font(.grotesk(12, .semibold))
                         .foregroundStyle(Studio.textPrimary)
-                    Text(StudioFooterReadout.transitionDuration(model.takeTransitionMode))
+                    Text(StudioFooterReadout.transitionDuration(model.takeTransitionMode, smartMoveMs: model.smartMoveDurationMs))
                         .font(.grotesk(11)).foregroundStyle(Studio.secondary)
                     Spacer(minLength: 0)
                     FooterChevron()
@@ -718,7 +719,7 @@ struct FooterTransportGroup: View {
             .buttonStyle(.plain)
             .accessibilityLabel("Choose Take transition")
             .accessibilityValue(model.takeTransitionLabel)
-            .help("Choose Take transition. Cut is instant; Fade, Dip and Wipe run 300 ms.")
+            .help("Choose Take transition. Cut is instant; Fade, Dip and Wipe run 300 ms; Smart move runs 300 to 1000 ms.")
             .popover(isPresented: $transitionsShown, arrowEdge: .top) {
                 VStack(alignment: .leading, spacing: 2) {
                     ForEach(StudioFooterReadout.transitions, id: \.mode) { option in
@@ -734,13 +735,31 @@ struct FooterTransportGroup: View {
                                 Text(option.label).font(.grotesk(13, .medium))
                                     .foregroundStyle(Studio.textPrimary)
                                 Spacer()
-                                Text(StudioFooterReadout.transitionDuration(option.mode))
+                                Text(StudioFooterReadout.transitionDuration(option.mode, smartMoveMs: model.smartMoveDurationMs))
                                     .font(.grotesk(11)).foregroundStyle(Studio.secondary)
                             }
                             .padding(.horizontal, 10).padding(.vertical, 7)
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                    }
+                    if model.takeTransitionMode == "smart-move" {
+                        // Smart move's own time (#1421); the other modes stay 300 ms.
+                        HStack(spacing: 4) {
+                            ForEach(AppModel.smartMoveTimes, id: \.self) { ms in
+                                Button { model.smartMoveDurationMs = ms } label: {
+                                    Text("\(ms)").font(.grotesk(11, .medium))
+                                        .foregroundStyle(model.smartMoveDurationMs == ms ? Studio.accent : Studio.textPrimary)
+                                        .frame(maxWidth: .infinity).padding(.vertical, 5)
+                                        .background(RoundedRectangle(cornerRadius: 6)
+                                            .fill(model.smartMoveDurationMs == ms ? Studio.surface : Color.clear))
+                                        .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("Smart move \(ms) milliseconds")
+                            }
+                        }
+                        .padding(.horizontal, 6).padding(.top, 4)
                     }
                 }
                 .padding(6)

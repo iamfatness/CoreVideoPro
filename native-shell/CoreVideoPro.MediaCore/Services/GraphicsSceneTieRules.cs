@@ -16,11 +16,23 @@ public static class GraphicsSceneTieRules
         return null;
     }
 
+    /// <summary>The operator-only words (rail note) of a tied Q&amp;A row with no question: it is not armed, so the cut enters nothing for it.</summary>
+    public const string NoQuestionLoaded = "No question loaded; the question stays off on the next cut.";
+
+    /// <summary>Why this row must not be armed for the next cut even though it is tied, or null. A Q&amp;A question row whose question text
+    /// (its <c>name</c> field) is empty would enter as an empty plate, so it is withdrawn from the arm until a question is loaded or approved.
+    /// The words are for the operator's rail only; nothing is ever drawn on Program or Preview for them.</summary>
+    public static string? ArmRefusal(GraphicsPlaylistRow row) =>
+        row.Feed == GraphicsPlaylistRow.QuestionFeed && !HasQuestionText(row) ? NoQuestionLoaded : null;
+
+    private static bool HasQuestionText(GraphicsPlaylistRow row) =>
+        row.Fields.TryGetValue(GraphicsPlaylistEntry.NameVariable, out var v) && v.ValueKind == System.Text.Json.JsonValueKind.String && !string.IsNullOrWhiteSpace(v.GetString());
+
     /// <summary>The tie fields to send on <c>graphics.instance.create</c> / the tie-metadata update for this row. <paramref name="railOrder"/> is
     /// the row's position in the playlist: an "Only in" row sends it as <c>tieOrder</c> so the core enters tied rows in rail order (final
     /// review I1), which is the order <see cref="Conflicts"/> and <see cref="LayoutHint"/> promise. Other rows send 0.</summary>
     public static (string Scope, IReadOnlyList<string> SceneIds, IReadOnlyList<string> ExceptSceneIds, bool FollowScene, int TieOrder) Wire(GraphicsPlaylistRow row, int railOrder = 0) =>
-        row.SceneTies is not { } ties ? ("global", [], [], false, 0)
+        row.SceneTies is not { } ties || ArmRefusal(row) is not null ? ("global", [], [], false, 0) // an unarmable Q&A row is withdrawn like an untied one
         : ties.Mode == GraphicsSceneTies.Only ? ("scene", Ids(ties), [], true, Math.Clamp(railOrder, 0, MaxTieOrder))
         // Solo names S12: a Tile names row "All except" follows every scene but its exceptions (a cut enters it), so new scenes are named.
         : ("global", [], Ids(ties), row.Kind == GraphicsPlaylistRow.TileNames, 0);

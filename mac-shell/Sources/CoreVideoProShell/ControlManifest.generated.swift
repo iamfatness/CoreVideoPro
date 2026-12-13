@@ -68,8 +68,9 @@ enum ControlManifestGenerated {
             action: ControlAction(id: "transport.take", title: "Take", description: "Cut/transition Preview to Program.", params: []),
             availability: .supported),
         ControlManifestEntry(
-            action: ControlAction(id: "transport.transition.set", title: "Set transition", description: "Set the Take transition (cut/fade/dip/wipe).", params: [
-                ControlParam(name: "mode", type: .string, required: true, description: "cut | fade | dip | wipe"),
+            action: ControlAction(id: "transport.transition.set", title: "Set transition", description: "Set the Take transition (cut/fade/dip/wipe/smart-move) and, optionally, its time.", params: [
+                ControlParam(name: "mode", type: .string, required: true, description: "cut | fade | dip | wipe | smart-move"),
+                ControlParam(name: "durationMs", type: .int, required: false, description: "Smart move only: 300 | 500 | 750 | 1000"),
             ]),
             availability: .supported),
         ControlManifestEntry(

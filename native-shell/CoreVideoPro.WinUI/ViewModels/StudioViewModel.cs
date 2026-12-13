@@ -21,7 +21,7 @@ using WinRT.Interop;
 
 namespace CoreVideoPro.WinUI.ViewModels;
 
-public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
+public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable, ITakeTransitionHost
 {
     private const string MultiviewSoloSceneAId = "multiview-solo-a";
     private const string MultiviewSoloSceneBId = "multiview-solo-b";
@@ -828,6 +828,12 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
 
     [ObservableProperty]
     private string _takeTransitionMode = "fade";
+
+    /// <summary>Smart move's own time (300, 500, 750 or 1000 ms); the other modes always send 300 ms. Kept for the session.</summary>
+    [ObservableProperty]
+    private int _smartMoveDurationMs = TakeTransitionChoice.DefaultSmartMoveMs;
+
+    public static IReadOnlyList<int> SmartMoveTimes => TakeTransitionChoice.SmartMoveTimes;
 
     [ObservableProperty]
     private ColorGrade _colorGrade = ProductionCatalog.ColorGrade;
@@ -4084,16 +4090,16 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
 
         OnPropertyChanged(nameof(TakeTransitionLabel));
         OnPropertyChanged(nameof(TakeToolTip));
+        OnPropertyChanged(nameof(IsSmartMoveTakeTransition));
     }
 
+    partial void OnSmartMoveDurationMsChanged(int value) => OnPropertyChanged(nameof(TakeToolTip));
+
     private static string NormalizeTakeTransitionMode(string? transitionMode) =>
-        transitionMode?.Trim().ToLowerInvariant() switch
-        {
-            "cut" => "cut",
-            "dip" => "dip",
-            "wipe" => "wipe",
-            _ => "fade"
-        };
+        TakeTransitionChoice.Normalize(transitionMode);
+
+    /// <summary>True while Smart move is the Take transition (the picker shows its Time choices only then).</summary>
+    public bool IsSmartMoveTakeTransition => TakeTransitionMode == "smart-move";
 
     // The top-right toggle controls the Zoom CAPTURE SUBSCRIPTION, not the media core.
     // The media core / compositor is always on (started on join, stopped on leave) so
@@ -4292,13 +4298,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
         Scenes.Any(scene => string.Equals(scene.Id, ActiveSceneId, StringComparison.Ordinal)) &&
         (_graphicsPlayout?.PreparedLayout is not null || PreviewSceneId != ActiveSceneId || HasPendingPreviewTake));
 
-    public string TakeTransitionLabel => TakeTransitionMode switch
-    {
-        "cut" => "Cut",
-        "dip" => "Dip",
-        "wipe" => "Wipe",
-        _ => "Fade"
-    };
+    public string TakeTransitionLabel => TakeTransitionChoice.Label(TakeTransitionMode);
 
     public string TakeToolTip =>
         $"Take Preview to Program using {TakeTransitionLabel}, then swap the previous Program back to Preview.";
@@ -4504,9 +4504,14 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
     [RelayCommand]
     private void SetTakeTransition(string? transitionMode)
     {
-        TakeTransitionMode = NormalizeTakeTransitionMode(transitionMode);
-        CommandStatus = $"Take transition set to {TakeTransitionLabel}";
+        TakeTransitionChoice.SetMode(this, transitionMode);
     }
+
+    [RelayCommand]
+    private void SetTakeTransitionTime(int? ms) => TakeTransitionChoice.SetTime(this, ms);
+
+    internal ControlInvokeResult ApplyTakeTransitionControl(IReadOnlyList<object?> args) =>
+        TakeTransitionChoice.ApplyControl(this, args);
 
     // Recording orchestration (arm/disarm, disk pre-flight, #286 rollback, backpressure retry)
     // lives in TransportCoordinator.ToggleRecordingAsync (PR2 strangler). This stays the
@@ -9113,7 +9118,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
                         guardedTake?.OperationId ?? Guid.NewGuid().ToString("N"),
                         version,
                         NormalizeTakeTransitionMode(TakeTransitionMode),
-                        DurationMs: 300, GraphicsLayout: guardedTake?.Guard)
+                        DurationMs: TakeTransitionChoice.WireDurationMs(TakeTransitionMode, SmartMoveDurationMs), GraphicsLayout: guardedTake?.Guard)
                 };
             }
             var commands = MediaCoreCommandBuilder.BuildSyncCommands(context);

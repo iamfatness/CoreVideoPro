@@ -1714,15 +1714,19 @@ void MediaCore::beginTakeTransition(const rpc::Json& command) {
   next.operationId = command.getString("operationId");
   next.revision = static_cast<int64_t>(command.getNumber("revision", 0.0));
   next.mode = command.getString("mode", "cut");
-  if (next.mode != "fade" && next.mode != "dip" && next.mode != "wipe") {
+  if (next.mode != "fade" && next.mode != "dip" && next.mode != "wipe" && next.mode != "smart-move") {
     next.mode = "cut";
   }
   next.durationMs = (std::max)(0.0, (std::min)(5000.0, command.getNumber("durationMs", 300.0)));
   next.direction = command.getString("direction", "left-to-right");
   next.dipColor = command.getString("dipColor", "#000000");
-  if (takeTransition_.waitingForColdMedia) {
-    // A second Take during warmup starts from what is still on air, not the
-    // first incoming scene that has never reached Program.
+  // A Smart move that has not drawn its first moving frame (cold hold, Clear,
+  // or not rendered yet) still shows its outgoing look on Program.
+  const bool smartMoveOutgoingOnAir = smartMoveComposing() && !takeTransition_.smartMoveLogged;
+  if (takeTransition_.waitingForColdMedia || smartMoveOutgoingOnAir) {
+    // A second Take during warmup, or during a Smart move's Clear, starts from
+    // what is still on air, not the first incoming scene that has never
+    // reached Program (spec 5.5).
     next.outgoingSceneId = takeTransition_.outgoingSceneId;
     next.outgoingRoutes = takeTransition_.outgoingRoutes;
     next.outgoingBackground = takeTransition_.outgoingBackground;
@@ -1733,7 +1737,14 @@ void MediaCore::beginTakeTransition(const rpc::Json& command) {
     next.outgoingCaptionText = takeTransition_.outgoingCaptionText;
     next.outgoingCaptionSpeaker = takeTransition_.outgoingCaptionSpeaker;
     next.outgoingWasHeld = true;
+    // The hold and Clear draw the outgoing look at smartMoveFrom (placeAt),
+    // so those boxes are what Program shows: a Smart move re-Take keeps them.
+    if (next.mode == "smart-move") next.smartMoveFrom = takeTransition_.smartMoveFrom;
   } else {
+    // A Smart move re-Take mid-move starts from the boxes Program last drew,
+    // not from the scene's settled boxes (spec 5.5). The old Take's leavers
+    // (take-out:) are dropped; only what persists is carried.
+    if (next.mode == "smart-move" && smartMoveComposing()) next.smartMoveFrom = smartMoveDrawnBoxes();
     next.outgoingSceneId = sceneId_;
     next.outgoingRoutes = sceneRoutes_;
     next.outgoingBackground = sceneBackground_;
@@ -1754,6 +1765,50 @@ void MediaCore::beginTakeTransition(const rpc::Json& command) {
   // layout Take commits its own riders (commitLayoutTake).
   next.promoteRidersAtCut = !committingLayoutTake_;
   takeTransition_ = std::move(next);
+  // Smart move (#1421): the incoming look's tie entries and this Take's
+  // graphics wait, undrawn, for the move to settle. Any other Take opens the
+  // gate at once, so an entrance held by an earlier Smart move is never
+  // stranded (a re-Take, a Cut). A Smart move re-Take keeps entrances already
+  // held; the new cut re-judges them and the new Settle releases them.
+  if (takeHoldsEntrances(command)) {
+    graphicsInstances_.holdEntrances();
+    smartMoveGateHeldMs_ = 0.0;
+  } else {
+    graphicsInstances_.releaseEntrances();
+  }
+}
+
+std::map<std::string, modules::CompositorLayerRect> MediaCore::smartMoveDrawnBoxes() const {
+  // lastRenderPlan_ is cached only while Program has a wall; its id names the
+  // Take that built it, so a plan from before this Take is never read.
+  const std::string planPrefix =
+      "take:" + takeTransition_.operationId + ":" + std::to_string(takeTransition_.revision) + ":";
+  if (!tilesLayer_.present || lastRenderPlan_.renderPlanId.compare(0, planPrefix.size(), planPrefix) != 0) {
+    return {};
+  }
+  return compositor::smart_move::drawnBoxes(lastRenderPlan_.layers);
+}
+
+bool MediaCore::takeHoldsEntrances(const rpc::Json& command) {
+  // The same mode and clock rules as beginTakeTransition: a zero-length Smart
+  // move never runs, so it never settles, so it never holds.
+  return command.getString("mode", "cut") == "smart-move" &&
+         (std::min)(5000.0, command.getNumber("durationMs", 300.0)) > 0.0;
+}
+
+void MediaCore::armSmartMoveClear() {
+  if (!smartMoveComposing() || takeTransition_.waitingForColdMedia) return;
+  const double exits = graphicsInstances_.exitRemainingMs();
+  takeTransition_.clearRemainingMs = (std::min)(kSmartMoveMaxClearMs, exits);
+  // The watchdog counts from the cut: Clear, the move and one settle frame.
+  smartMoveGateHeldMs_ = 0.0;
+  if (exits > kSmartMoveMaxClearMs) {
+    smartMoveGateLines_.push_back("[take-smart-move] clear cap " +
+        std::to_string(static_cast<int>(kSmartMoveMaxClearMs)) + " ms op=" + takeTransition_.operationId +
+        " exitMs=" + std::to_string(static_cast<int>(std::lround(exits))) + "\n");
+    if (smartMoveGateLines_.size() > 16) smartMoveGateLines_.erase(smartMoveGateLines_.begin());
+    ::corevideo::core::nativeLogf("%s", smartMoveGateLines_.back().c_str());
+  }
 }
 
 void MediaCore::promoteTakeRidersIfDue() {
@@ -2598,6 +2653,9 @@ void MediaCore::loadSceneGraph(const rpc::Json& command) {
   // they wait for the release (render tick), with the scene-tie cut.
   promoteTakeRidersIfDue();
   syncGraphicsProgramScene();
+  // Smart move (#1421): the cut happened here (nothing cold), so its Clear is
+  // armed from the exits it just started. A held Take arms at its release.
+  if (isTakeSceneLoad && !takeTransition_.waitingForColdMedia) armSmartMoveClear();
 }
 
 std::string MediaCore::coldSourceWaiting(const std::string& sourceId, bool needsPicture,
@@ -4371,8 +4429,9 @@ modules::CompositorRenderPlan MediaCore::buildMultiviewRenderPlan(const std::vec
     } else {
       auto programPlan = buildCompositorRenderPlan(videoFrames);
       // Read the animator already advanced for this wall. Program remains the
-      // animation authority for a wall shared across buses (#448).
-      if (const auto* wall = tilesWallSources_.find(tilesLayer_.layerId)) {
+      // animation authority for a wall shared across buses (#448). Not during
+      // a Smart move: Program draws the move's own geometry.
+      if (const auto* wall = smartMoveComposing() ? nullptr : tilesWallSources_.find(tilesLayer_.layerId)) {
         wall->applyLatest(programPlan, tilesLayer_.layerId);
       }
       renderPlan.layers.reserve(programPlan.layers.size() + static_cast<size_t>(sourceCount) + 1);
@@ -4772,13 +4831,17 @@ void MediaCore::advanceOverlayAnimation(double frameIntervalMs) {
   overlayCount_ = static_cast<int>(overlayIds_.size());
 }
 
-modules::CompositorRenderPlan MediaCore::buildCompositorRenderPlan(const std::vector<modules::VideoFrame>& videoFrames) const {
+modules::CompositorRenderPlan MediaCore::buildProgramScenePlan(const std::vector<modules::VideoFrame>& videoFrames) const {
   auto plan = buildRenderPlanForScene(sceneId_, routeCount_, overlayCount_, sceneBackground_, sceneRoutes_,
                                       colorGrade_, overlayAssets_, captionEnabled_, captionText_, captionSpeaker_,
                                       videoFrames, tilesLayer_);
   plan.warnings.insert(plan.warnings.end(), sceneValidationWarnings_.begin(), sceneValidationWarnings_.end());
   graphicsInstances_.append(plan, false, videoFrames, graphics::GraphicsInstances::ScopePass::Scene);
-  plan = applyTakeTransition(std::move(plan), videoFrames);
+  return plan;
+}
+
+modules::CompositorRenderPlan MediaCore::buildCompositorRenderPlan(const std::vector<modules::VideoFrame>& videoFrames) const {
+  auto plan = applyTakeTransition(buildProgramScenePlan(videoFrames), videoFrames);
   graphicsInstances_.append(plan, false, videoFrames, graphics::GraphicsInstances::ScopePass::Global);
   programBlackout_.append(plan);
   return plan;
@@ -4797,6 +4860,8 @@ modules::CompositorRenderPlan MediaCore::applyTakeTransition(
         takeTransition_.outgoingCaptionEnabled, takeTransition_.outgoingCaptionText,
         takeTransition_.outgoingCaptionSpeaker, videoFrames, takeTransition_.outgoingTiles);
     graphicsInstances_.append(outgoing, false, videoFrames, graphics::GraphicsInstances::ScopePass::Scene);
+    // A Smart move re-Take taken mid-move holds the picture Program last drew.
+    compositor::smart_move::placeAt(takeTransition_.smartMoveFrom, outgoing.layers);
     return outgoing;
   }
   if (!takeTransition_.active || takeTransition_.mode == "cut") {
@@ -4807,52 +4872,13 @@ modules::CompositorRenderPlan MediaCore::applyTakeTransition(
       1.0, takeTransition_.durationMs > 0.0
           ? takeTransition_.elapsedMs / takeTransition_.durationMs
           : 1.0)));
-  auto outgoing = buildRenderPlanForScene(
-      takeTransition_.outgoingSceneId,
-      static_cast<int>(takeTransition_.outgoingRoutes.size()),
-      static_cast<int>(takeTransition_.outgoingOverlays.size()),
-      takeTransition_.outgoingBackground,
-      takeTransition_.outgoingRoutes,
-      takeTransition_.outgoingColorGrade,
-      takeTransition_.outgoingOverlays,
-      takeTransition_.outgoingCaptionEnabled,
-      takeTransition_.outgoingCaptionText,
-      takeTransition_.outgoingCaptionSpeaker,
-      videoFrames,
-      takeTransition_.outgoingTiles);
-
-  graphicsInstances_.append(outgoing, false, videoFrames, graphics::GraphicsInstances::ScopePass::Scene);
-
-  // One combined plan has one global grade. Bake each scene's global grade into
-  // the layers that do not already carry a route-specific grade, then neutralize
-  // the combined global value so outgoing and incoming retain their own look.
-  auto bakeSceneGrade = [](modules::CompositorRenderPlan& plan) {
-    for (auto& layer : plan.layers) {
-      if (!layer.hasColorGrade) {
-        layer.hasColorGrade = true;
-        layer.colorGrade = plan.colorGrade;
-      }
-    }
-    plan.colorGrade = {};
-  };
-  bakeSceneGrade(outgoing);
-  bakeSceneGrade(incoming);
+  auto outgoing = prepareTakeSides(incoming, videoFrames);
 
   auto scaleOpacity = [](std::vector<modules::CompositorRenderPlanLayer>& layers, float amount) {
     for (auto& layer : layers) {
       layer.opacity = (std::max)(0.f, (std::min)(1.f, layer.opacity * amount));
     }
   };
-  auto namespaceLayers = [](std::vector<modules::CompositorRenderPlanLayer>& layers,
-                            const std::string& prefix, int orderOffset) {
-    for (auto& layer : layers) {
-      layer.layerId = prefix + layer.layerId;
-      layer.order += orderOffset;
-    }
-  };
-
-  namespaceLayers(outgoing.layers, "take-out:", 0);
-  namespaceLayers(incoming.layers, "take-in:", 100000);
 
   modules::CompositorRenderPlan combined = incoming;
   combined.renderPlanId = "take:" + takeTransition_.operationId + ":" +
@@ -4860,7 +4886,23 @@ modules::CompositorRenderPlan MediaCore::applyTakeTransition(
   combined.layers.clear();
   combined.layers.reserve(outgoing.layers.size() + incoming.layers.size() + 1);
 
-  if (takeTransition_.mode == "fade") {
+  if (takeTransition_.mode == "smart-move") {
+    // Clear: graphics leaving at the cut play their exit over the outgoing look,
+    // drawn exactly (as the cold hold does). Then the move (spec 5.3), from the
+    // match cached on the first moving frame when there is one.
+    if (takeTransition_.clearRemainingMs > 0.0) {
+      combined.layers = std::move(outgoing.layers);
+      // A re-Take mid-move clears over the picture Program last drew.
+      compositor::smart_move::placeAt(takeTransition_.smartMoveFrom, combined.layers);
+    } else if (takeTransition_.smartMoveLogged) {
+      (void)compositor::smart_move::compose(takeTransition_.smartMoveMatches, std::move(outgoing.layers),
+          std::move(incoming.layers), takeTransition_.elapsedMs, takeTransition_.durationMs,
+          takeTransition_.smartMoveFrom, combined.layers);
+    } else {
+      (void)compositor::smart_move::compose(std::move(outgoing.layers), std::move(incoming.layers),
+          takeTransition_.elapsedMs, takeTransition_.durationMs, takeTransition_.smartMoveFrom, combined.layers);
+    }
+  } else if (takeTransition_.mode == "fade") {
     scaleOpacity(outgoing.layers, 1.f - progress);
     scaleOpacity(incoming.layers, progress);
     combined.layers.insert(combined.layers.end(), outgoing.layers.begin(), outgoing.layers.end());
@@ -4911,14 +4953,138 @@ modules::CompositorRenderPlan MediaCore::applyTakeTransition(
 void MediaCore::advanceTakeTransition(double frameIntervalMs) {
   // A transition to cold media starts when the hold releases: elapsedMs stays 0
   // through the hold, is 0 on the first released frame, and advances from there.
+  const double step = (std::max)(0.0, frameIntervalMs);
+  // Smart move gate watchdog (#1421): Settle releases held entrances long
+  // before this; reaching it is a defect, so it logs loudly. Cold-hold ticks
+  // are not counted (the cut has not happened).
+  if (graphicsInstances_.entrancesHeld() && !takeTransition_.waitingForColdMedia) {
+    smartMoveGateHeldMs_ += step;
+    if (smartMoveGateHeldMs_ >= kSmartMoveMaxClearMs + takeTransition_.durationMs + kSmartMoveGateWatchdogSlackMs) {
+      graphicsInstances_.releaseEntrances();
+      smartMoveGateLines_.push_back("[take-smart-move] watchdog released held entrances op=" +
+          takeTransition_.operationId + " heldMs=" + std::to_string(static_cast<int>(std::lround(smartMoveGateHeldMs_))) + "\n");
+      if (smartMoveGateLines_.size() > 16) smartMoveGateLines_.erase(smartMoveGateLines_.begin());
+      ::corevideo::core::nativeLogf("%s", smartMoveGateLines_.back().c_str());
+      smartMoveGateHeldMs_ = 0.0;
+    }
+  }
   if (!takeTransition_.active || takeTransition_.waitingForColdMedia) return;
-  takeTransition_.elapsedMs = (std::min)(takeTransition_.durationMs,
-      takeTransition_.elapsedMs + (std::max)(0.0, frameIntervalMs));
-  if (takeTransition_.elapsedMs < takeTransition_.durationMs) return;
+  if (takeTransition_.mode == "smart-move") {
+    // Clear runs first; the move's clock starts on the frame after it ends, so
+    // the first moving frame is drawn at elapsedMs 0 (from the drawn boxes).
+    if (takeTransition_.clearRemainingMs > 0.0) {
+      const double spent = (std::min)(takeTransition_.clearRemainingMs, step);
+      takeTransition_.clearRemainingMs -= spent;
+      takeTransition_.smartMoveClearMs += spent;
+      // A long tick (a stall, over 100 ms) that ends Clear carries its leftover
+      // into the move, as the gate watchdog above counts the whole tick. An
+      // ordinary frame's remainder is dropped so the first moving frame is
+      // still drawn at elapsedMs 0.
+      const double leftover = step - spent;
+      if (takeTransition_.clearRemainingMs > 0.0 || step <= 100.0 || leftover <= 0.0) return;
+      takeTransition_.elapsedMs = (std::min)(takeTransition_.durationMs, leftover);
+      return;
+    }
+    // The move's last frame is drawn AT T (s(T) = 1 exactly), and Settle is the
+    // tick after it, so the first settled frame repeats that frame's geometry.
+    if (takeTransition_.elapsedMs < takeTransition_.durationMs) {
+      takeTransition_.elapsedMs = (std::min)(takeTransition_.durationMs, takeTransition_.elapsedMs + step);
+      return;
+    }
+  } else {
+    takeTransition_.elapsedMs = (std::min)(takeTransition_.durationMs, takeTransition_.elapsedMs + step);
+    if (takeTransition_.elapsedMs < takeTransition_.durationMs) return;
+  }
   takeTransition_.active = false;
+  // Settle: the held entrances start now, so they play on the first settled
+  // frame (the next render), never over the move.
+  if (takeTransition_.mode == "smart-move") graphicsInstances_.releaseEntrances();
   takeTransition_.outgoingRoutes.clear();
   takeTransition_.outgoingOverlays.clear();
   takeTransition_.outgoingTiles = {};
+  takeTransition_.smartMoveMatches.clear();
+}
+
+const char* MediaCore::smartMovePhaseOf(const TakeTransitionState& state) {
+  if (state.mode != "smart-move") return nullptr;
+  if (!state.active) return "settled";
+  // A cold hold keeps the outgoing look on Program exactly, as Clear does;
+  // nothing moves until the release and Clear are over.
+  return state.waitingForColdMedia || state.clearRemainingMs > 0.0 ? "clearing" : "moving";
+}
+
+modules::CompositorRenderPlan MediaCore::prepareTakeSides(
+    modules::CompositorRenderPlan& incoming, const std::vector<modules::VideoFrame>& videoFrames) const {
+  auto outgoing = buildRenderPlanForScene(
+      takeTransition_.outgoingSceneId,
+      static_cast<int>(takeTransition_.outgoingRoutes.size()),
+      static_cast<int>(takeTransition_.outgoingOverlays.size()),
+      takeTransition_.outgoingBackground,
+      takeTransition_.outgoingRoutes,
+      takeTransition_.outgoingColorGrade,
+      takeTransition_.outgoingOverlays,
+      takeTransition_.outgoingCaptionEnabled,
+      takeTransition_.outgoingCaptionText,
+      takeTransition_.outgoingCaptionSpeaker,
+      videoFrames,
+      takeTransition_.outgoingTiles);
+
+  graphicsInstances_.append(outgoing, false, videoFrames, graphics::GraphicsInstances::ScopePass::Scene);
+
+  // Smart move moves boxes from where the outgoing wall DREW them: its latest
+  // sampled geometry, read only (the wall is never advanced here).
+  if (takeTransition_.mode == "smart-move" && takeTransition_.outgoingTiles.present) {
+    if (const auto* wall = tilesWallSources_.find(takeTransition_.outgoingTiles.layerId)) {
+      wall->applyLatest(outgoing, takeTransition_.outgoingTiles.layerId);
+    }
+  }
+
+  // One combined plan has one global grade. Bake each scene's global grade into
+  // the layers that do not already carry a route-specific grade, then neutralize
+  // the combined global value so outgoing and incoming retain their own look.
+  auto bakeSceneGrade = [](modules::CompositorRenderPlan& plan) {
+    for (auto& layer : plan.layers) {
+      if (!layer.hasColorGrade) {
+        layer.hasColorGrade = true;
+        layer.colorGrade = plan.colorGrade;
+      }
+    }
+    plan.colorGrade = {};
+  };
+  bakeSceneGrade(outgoing);
+  bakeSceneGrade(incoming);
+
+  auto namespaceLayers = [](std::vector<modules::CompositorRenderPlanLayer>& layers,
+                            const std::string& prefix, int orderOffset) {
+    for (auto& layer : layers) {
+      layer.layerId = prefix + layer.layerId;
+      layer.order += orderOffset;
+    }
+  };
+
+  namespaceLayers(outgoing.layers, "take-out:", 0);
+  namespaceLayers(incoming.layers, "take-in:", 100000);
+  return outgoing;
+}
+
+void MediaCore::observeSmartMoveStart(const std::vector<modules::VideoFrame>& videoFrames) {
+  auto& take = takeTransition_;
+  if (!smartMoveComposing() || take.waitingForColdMedia || take.clearRemainingMs > 0.0 || take.smartMoveLogged) {
+    return;
+  }
+  // Once per Take, never per frame: one extra build of both sides, one match.
+  auto incoming = buildProgramScenePlan(videoFrames);
+  auto outgoing = prepareTakeSides(incoming, videoFrames);
+  take.smartMoveMatches = compositor::smart_move::matchTake(outgoing.layers, incoming.layers);
+  std::vector<modules::CompositorRenderPlanLayer> scratch;
+  take.smartMoveSummary = compositor::smart_move::compose(take.smartMoveMatches, std::move(outgoing.layers),
+      std::move(incoming.layers), 0.0, take.durationMs, take.smartMoveFrom, scratch);
+  take.smartMoveLogged = true;
+  const auto& summary = take.smartMoveSummary;
+  ::corevideo::core::nativeLogf(
+      "[take-smart-move] op=%s matched=%d in=%d out=%d faded=%d stayed=%d clearMs=%d T=%d\n",
+      take.operationId.c_str(), summary.matched, summary.slidIn, summary.slidOut, summary.faded, summary.stayed,
+      static_cast<int>(std::lround(take.smartMoveClearMs)), static_cast<int>(std::lround(take.durationMs)));
 }
 
 modules::CompositorRenderPlan MediaCore::buildPreviewCompositorRenderPlan(const std::vector<modules::VideoFrame>& videoFrames, bool rehearsal) const {
@@ -6093,6 +6259,8 @@ void MediaCore::renderSyntheticTick(bool videoOnly, int64_t mediaPresentationTim
       // join it on this frame (Task 6), then the scene-tie cut.
       promoteTakeRidersIfDue();
       syncGraphicsProgramScene();
+      // Smart move (#1421): the real cut is now, so Clear starts now.
+      armSmartMoveClear();
     }
   } else if (takeTransition_.promoteRidersAtCut) {
     // A Take whose scene load never came: its riders go on this tick, before
@@ -6230,7 +6398,13 @@ void MediaCore::renderSyntheticTick(bool videoOnly, int64_t mediaPresentationTim
   // rest of this tick — no pixel work. Covers members of EITHER bus's wall
   // (sourceIds are globally unique, so one combined pass is cheaper and
   // simpler than computing it twice).
-  const bool anyWallActive = tilesLayer_.present || previewTilesLayer_.present;
+  // Smart move (#1421): the outgoing wall is drawn every frame of the move, so
+  // its members (a person leaving, sliding out) are admitted from the same
+  // gather; without this a member only the outgoing wall names has no age and
+  // vanishes instead of sliding.
+  const TilesLayerState* smartMoveOutgoingWall =
+      smartMoveComposing() && takeTransition_.outgoingTiles.present ? &takeTransition_.outgoingTiles : nullptr;
+  const bool anyWallActive = tilesLayer_.present || previewTilesLayer_.present || smartMoveOutgoingWall != nullptr;
   if (anyWallActive) {
     std::vector<std::string> combinedMembers;
     std::unordered_set<std::string> seenMembers;
@@ -6245,7 +6419,14 @@ void MediaCore::renderSyntheticTick(bool videoOnly, int64_t mediaPresentationTim
         combinedMembers.push_back(member);
       }
     }
-    for (const auto* wall : {&tilesLayer_, &previewTilesLayer_}) {
+    if (smartMoveOutgoingWall != nullptr) {
+      for (const auto& member : smartMoveOutgoingWall->members) {
+        if (seenMembers.insert(member).second) combinedMembers.push_back(member);
+      }
+    }
+    for (const TilesLayerState* wall :
+         std::initializer_list<const TilesLayerState*>{&tilesLayer_, &previewTilesLayer_, smartMoveOutgoingWall}) {
+      if (wall == nullptr) continue;
       if (wall->present && !wall->style.backgroundSourceId.empty() && seenMembers.insert(wall->style.backgroundSourceId).second)
         combinedMembers.push_back(wall->style.backgroundSourceId);
     }
@@ -6330,6 +6511,7 @@ void MediaCore::renderSyntheticTick(bool videoOnly, int64_t mediaPresentationTim
   sourceGrades_.observe(videoFrames);
   observeGuardedLayoutWarmup(videoFrames, static_cast<double>(frameIntervalMs));
   graphicsInstances_.advanceCrawls();
+  observeSmartMoveStart(videoFrames);
   auto renderPlan = buildCompositorRenderPlan(videoFrames);
   const double animationNowMs = static_cast<double>(std::chrono::duration_cast<std::chrono::microseconds>(
       std::chrono::steady_clock::now().time_since_epoch()).count()) / 1000.0;
@@ -6405,8 +6587,15 @@ void MediaCore::renderSyntheticTick(bool videoOnly, int64_t mediaPresentationTim
     // Preview simply does not animate; nothing on air moves because of an
     // off-air edit.
     const bool enabled = programEnabled;
-    tilesWallSources_.forWall(programWallId).advance(renderPlan, programWallId,
-        programPresent, enabled, tilesLayer_.style.animationDurationMs, animationNowMs);
+    // Smart move (#1421): while a Smart move owns Program the plan carries the
+    // take's namespaced layers, not this wall's tiles; advancing would feed the
+    // animator a tileless (or the outgoing wall's) plan. Nothing is called, so
+    // the generation does not move; the first settled frame adopts the wall
+    // where the move left it.
+    if (!smartMoveComposing()) {
+      tilesWallSources_.forWall(programWallId).advance(renderPlan, programWallId,
+          programPresent, enabled, tilesLayer_.style.animationDurationMs, animationNowMs);
+    }
     wallContinuous = wallExistedBefore && tilesWallGeneration(programWallId) == generationBefore;
   }
   // Advance Preview on the SAME render clock even when its wall is empty, so
@@ -6446,7 +6635,16 @@ void MediaCore::renderSyntheticTick(bool videoOnly, int64_t mediaPresentationTim
   std::vector<std::string> liveWallIds;
   if (tilesLayer_.present) liveWallIds.push_back(programWallId);
   if (previewTilesLayer_.present) liveWallIds.push_back(previewWallId);
-  tilesWallSources_.releaseAllExcept(liveWallIds);
+  // A Smart move reads the outgoing wall's drawn geometry every frame of the
+  // move, so it stays alive (not registered, not advanced) until Settle.
+  if (smartMoveComposing() && takeTransition_.outgoingTiles.present &&
+      std::find(liveWallIds.begin(), liveWallIds.end(), takeTransition_.outgoingTiles.layerId) == liveWallIds.end()) {
+    auto retained = liveWallIds;
+    retained.push_back(takeTransition_.outgoingTiles.layerId);
+    tilesWallSources_.releaseAllExcept(retained);
+  } else {
+    tilesWallSources_.releaseAllExcept(liveWallIds);
+  }
   // Task 4: the wall is a SOURCE (parent spec section 2), so it registers like
   // one — the first real consumer of SourceRegistry's Kind::Composed. Its
   // lifetime mirrors tilesWallSources_'s own exactly (same liveWallIds set,

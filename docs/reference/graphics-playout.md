@@ -1322,6 +1322,21 @@ the shell only saves the tie and shows it.
   interacting slots and are exempt from that cut's exit rule. `PlayOutOthers` on a layout suppresses ties for that one Take. A
   Design workspace cue scoped to a scene keeps its meaning when it rides a Take: it shows if the Take goes into its scene and is
   held otherwise, and Preview draws it on exactly those scenes.
+- **Smart move (#1421).** With the Smart move Take transition the look carries its graphics:
+  - Exits go first. Rows the cut takes away play their own exit at the cut, as with any Take, and the tiles wait for
+    them. This is the Clear phase: Program holds the outgoing look for the longest remaining exit, capped at 1200 ms.
+  - Entrances go last. Tied rows the cut enters, the Take's riders and a Shot Layout's own rows are on Program but not
+    drawn until the move settles. Their entrance then plays on the first settled frame.
+  - Untouched: rows on air in both looks (stays, logos, Tile names plates riding their tiles), including a graphic
+    Program is already drawing that the Take shows again (a Shot Layout that lists the on-air logo, a rider cued from
+    an on-air row): it is never held, stays drawn on every frame and does not re-enter. A manual Show during a move is
+    never held either.
+  - Gate safety: a held entrance is never stranded. Settle, any Take that is not Smart move (it opens the gate at
+    `begin-take-transition`, before the scene load) or the core's watchdog (Clear cap + Take time + 250 ms, logged as a defect) starts it. Clear all clears held
+    rows, which never appear; the gate itself stays up until Settle. A later cut re-judges a held row: a row that stays
+    remains held until the new Settle, and a row that exits, is hidden or is replaced leaves at once with no exit,
+    because it was never seen. A respawned core starts with the gate down. Core API: `docs/reference/volt-native-instances.md`
+    "Scene ties"; timing: `docs/reference/take-tracing.md` "Smart move".
 - **Rail order decides.** Among tied rows that would enter the same slot, the one higher in the rail enters. The shell sends each
   "Only in" row's playlist position as `tieOrder` on create and with every tie update; a rail move re-sends it on the next arm, so
   Manage's conflict line and the layout hint name the row the core will enter.
@@ -2486,9 +2501,12 @@ control surface's row toggle.
     import), does it load the first unanswered question in the list (`ForShow`, a passed-over one included). Only Next advances.
   - With nothing to show (no question loaded or waiting, and no text on the row), the Show or Cue is refused on the row ("has no questions
     waiting. Add one in its DATA card."), so an empty plate never goes up.
-  - **Scene ties are the gap.** An "Only in" tie arms the row's hidden instance with the row's current text in the core, and the cut
-    shows it without passing the funnel. A tied Q&A row with nothing loaded can therefore enter with an empty plate. Load a question
-    first (Next, or a Show), or don't tie the Q&A row.
+  - **A tied Q&A row with no question is not armed** (any Take mode). An "Only in" tie arms the row's hidden instance with the row's current
+    text, so a cut shows it without passing the funnel; `GraphicsSceneTieRules.ArmRefusal` therefore refuses to arm a Q&A row whose question
+    text (the `name` field) is empty. Its existing armed instance is withdrawn the way an untied row is (the ties sync as global, no follow),
+    none is created, and the cut enters nothing for it; the look still moves. The row's lasting rail note (operator only; nothing is ever drawn
+    on Program or Preview) reads "No question loaded; the question stays off on the next cut." Loading or approving a question changes the row's
+    content, so the arm key refreshes and the next arm re-arms it (see "Armed rows stay current").
 - **Next** (`NextQuestionAsync`; fix round 1b, corrected ruling). The list keeps its order, and "loaded" (`currentId`) is a pointer into it,
   not a removal.
   - Next moves the pointer to the next unanswered question after the current one, in list order (`GraphicsQuestionQueue.Advance`,

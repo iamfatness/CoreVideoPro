@@ -186,6 +186,132 @@ measurement rather than from the product.
   continuity** — the ledger has to watch frameId actually advance across the
   take, not just that something arrived.
 
+## Smart move (#1421, phase C, 2026-12-12)
+
+A fifth Take transition beside cut, fade, dip and wipe: `begin-take-transition
+{mode: "smart-move", durationMs}` (an older core normalises the mode to `cut`).
+Spec: `docs/superpowers/specs/2026-12-12-smart-move-transitions-design.md`.
+
+**Operator picker and control (Task 7).** The Studio footer's Take transition button lists
+Cut, Fade, Dip, Wipe, Smart move. While Smart move is chosen the same menu shows **Time**
+rows 300, 500, 750 and 1000 ms (default 500, own setting, kept for the session and not
+saved; `StudioViewModel.SmartMoveDurationMs`, rules in `TakeTransitionChoice`). Cut, Fade,
+Dip and Wipe keep the fixed 300 ms; the button reads `Smart move · 500 ms`. Control:
+`transport.transition.set [mode, durationMs?]`; `durationMs` is accepted only with
+`smart-move` and one of the four times, else refused ("Transition time applies to Smart
+move only." / "Transition time must be 300, 500, 750 or 1000 ms."). The button is 172 px
+wide so "Smart move · 1000 ms" does not clip.
+The matching and composition are pure (`native/src/compositor/SmartMove.h`,
+`smart_move::match` / `compose`); MediaCore only feeds them both sides.
+
+- **Treatments.** Every layer of the outgoing and incoming plan gets one: **Stay**
+  (identical visual: drawn once, the incoming layer, untouched), **Move** (a rule gives
+  both sides the same unique identity; rule 1 is Tiles: `tile:<member>` by member, the
+  wall background `tiles-bg:` as one reserved identity, glow and name line riding their
+  tile), **Slide out / Slide in** (a person the other look shows nowhere, through the
+  nearest frame edge), **Fade** (anything else, exactly Fade's linear math). Two camera
+  scenes match nothing and read `matched=0`: a fade in which identical layers (a shared
+  background) stay still at full opacity.
+- **Curve.** `s(t) = (1 - (1 + wt) e^-wt) / (1 - (1 + wT) e^-wT)`, `w = 6.6384 / T`,
+  clamped to [0, 1]; moves and slides follow it, fades stay linear.
+- **Where boxes start.** The outgoing plan is built as for Fade, then the outgoing wall's
+  latest sampled geometry is applied read-only (`TilesWallSource::applyLatest`), so a
+  wall taken mid-animation glides from where it was drawn, not from its target. Then
+  grades are baked and ids namespaced `take-out:` (+0) / `take-in:` (+100000) as today;
+  moved and slid-in layers carry `take-in:<incoming id>`.
+- **Phases** (`MediaCore::smartMovePhase()`, snapshot `takeTransition.phase`, Smart move
+  only): `clearing` while a cold hold waits or `clearRemainingMs > 0` (Program draws
+  the outgoing look exactly; see Clear below; snapshot `status` reads `warming` during
+  the hold, `active` after), `moving` while active,
+  `settled` after. The cold-cut hold runs first and is unchanged; `elapsedMs` starts at
+  0 on the first moving frame, plus the leftover of the tick that ended Clear when that tick was a stall over 100 ms (`step -
+  spent`; an ordinary frame's remainder is dropped, so the first moving frame is at 0; a stall tick longer than the Clear time left starts the move that far in; the
+  gate watchdog counts the whole tick). The move's last frame is drawn AT `T` (`s(T) = 1`), and
+  Settle is the next tick, so the first settled frame repeats the last moving frame's
+  geometry: nothing pops. Fade To Black stays appended after the transition.
+- **Match once per Take.** On the first moving frame the render tick (non-const,
+  `observeSmartMoveStart`) builds both sides once, runs `smart_move::matchTake`, caches
+  the list in `TakeTransitionState::smartMoveMatches`, and records the summary. Every
+  plan build after that (render tick, snapshot, multiview) passes the cached list to
+  `compose`, which re-validates it by identity and re-matches if the plan changed
+  mid-move (someone joined). Plan builders stay const.
+- **Snapshot** `takeTransition.smartMove {matched, slidIn, slidOut, faded, stayed,
+  clearMs}` for the latest Smart move (per person: a tile's glow and name line count
+  with their tile; zeros until the first moving frame). **Log line**, once per Take on
+  that frame: `[take-smart-move] op=<id> matched=N in=N out=N faded=N stayed=N
+  clearMs=N T=N`.
+- **The Program wall is not advanced while a Smart move composes** (hold, Clear or move):
+  the plan carries the take's namespaced layers, so `TilesWallSource::advance` is not
+  called at all and the wall's generation does not move; the multiview Program cell skips
+  its `applyLatest` too. The outgoing wall is kept alive (not registered, not advanced)
+  until Settle so its drawn geometry stays readable. Details:
+  `docs/reference/tiles-composed-source.md`, "The wall during a Smart move".
+
+- **Clear (graphics leave first).** `MediaCore::armSmartMoveClear()` runs right after
+  the cut: after `syncGraphicsProgramScene()` in `loadSceneGraph` when the Take's scene
+  load holds nothing cold, else at the cold release. It sets `clearRemainingMs =
+  min(kSmartMoveMaxClearMs = 1200, GraphicsInstances::exitRemainingMs())`, the longest
+  remaining exit motion among graphics exiting on Program at that moment (tied rows the
+  cut took away, a PlayOutOthers layout's exits, a replaced occupant). While it counts
+  down, Program draws the outgoing look exactly, and those exits play over it in the
+  Global pass. `advanceTakeTransition` consumes Clear before `elapsedMs`. The time spent
+  is `smartMove.clearMs`. Clear waits for every graphic exiting on Program at the cut,
+  including an unrelated Hide still playing, capped at 1.2 s: accepted behaviour. If the exits run past the cap, the move starts at 1200 ms anyway
+  and the core logs `[take-smart-move] clear cap 1200 ms op=<id> exitMs=N`.
+- **Entrance gate (graphics enter last).** `beginTakeTransition` calls
+  `GraphicsInstances::holdEntrances()` for a Smart move with a running clock and
+  `releaseEntrances()` for every other Take. A guarded Shot Layout raises the gate before
+  `commitLayoutTake` when its transition is a Smart move, unless the layout keeps
+  Program's scene. While the gate is up, tied rows the cut enters, the Take's riders and
+  the layout's own rows are on Program but not drawn, and their entrance does not start.
+  Settle, the tick where the move goes inactive, releases them, so they enter on the
+  first settled frame. Manual Shows are never held. The gate is safe by construction. A
+  later Cut, Fade, Dip or Wipe releases it at once. A Smart move re-Take keeps it up,
+  and the new cut re-judges held rows: one that stays remains held, and one that exits
+  is cleared with no exit. A watchdog in `advanceTakeTransition` counts render-tick time
+  from the cut, not counting cold-hold ticks. At Clear cap + `T` + 250 ms it releases the
+  gate and logs `[take-smart-move] watchdog released held entrances op=<id> heldMs=N`.
+  That line means a defect. The spec's "core reset" maps to two things: a respawned core
+  starts with the gate down and no transition, and Clear all (`graphics-program-clear`)
+  clears held rows so they never appear (the gate stays up until Settle; only Settle,
+  another Take or the watchdog lowers it). A graphic Program is already drawing is never
+  held (on air in both looks). The snapshot carries
+  `graphics.sceneTies.entrancesHeld` and a per-row `entranceHeld` (visibility
+  `awaiting-composition`). Test seams: `MediaCore::smartMoveGateLinesForTest()` and
+  `holdGraphicsEntrancesForTest()`.
+- **Re-Take (spec 5.5).** `beginTakeTransition` decides where the new Take starts from
+  what Program last drew. *Mid-move* (the old Smart move has drawn a moving frame,
+  `smartMoveLogged`): a new Smart move fills `TakeTransitionState::smartMoveFrom` with
+  `smart_move::drawnBoxes(lastRenderPlan_.layers)` (via `MediaCore::smartMoveDrawnBoxes`):
+  the box of every `take-in:` lead by rule identity, read once per Take. `compose` uses
+  those boxes as the start of every Move, a Stay that Program drew elsewhere, and every
+  leaver's slide or fade, and the new Take's cold hold and Clear draw the outgoing look
+  through `smart_move::placeAt(smartMoveFrom, ...)` (leads to their drawn box, followers
+  riding them), so the hold, Clear and the first moving frame all show the picture Program
+  last drew. Boxes only: opacities (a half-faded layer, a wall colour mid-crossfade) are the
+  outgoing look's own. The old Take's leavers (`take-out:`) are dropped: a person only in
+  the newest look slides in again from off frame. The boxes are read only when the cached
+  plan's id is this Take's (`take:<op>:<rev>:`) and Program has a wall; an identity drawn
+  at two different boxes is left out. Known limit: `lastRenderPlan_` is cached only while
+  Program has a wall, so a re-Take from a move whose incoming look has no wall starts from
+  settled boxes. *During the hold or Clear* (no moving frame drawn yet), Program still
+  shows the old look, so the new Take, of any mode, copies the `outgoing*` state and sets
+  `outgoingWasHeld`, as a re-Take during a cold hold does; a new Smart move also keeps the
+  old Take's `smartMoveFrom` (those are the boxes the hold or Clear is drawing). A Cut,
+  Fade, Dip or Wipe re-Take starts from the current scene's (or held look's) own boxes as
+  before; mid-move that means the settled boxes (a snap), accepted for now. Fade To Black stays appended after the transition and covers a move; the move
+  completes under it.
+
+Tests: `TilesRenderPlan.SmartMove*`,
+`TilesRenderPlan.ASecondSmartMoveMidMoveContinuesFromWhereTilesAreDrawn`,
+`TilesRenderPlan.ASecondTakeDuringClearStartsFromTheLookStillOnAir`,
+`TilesRenderPlan.AReTakeMidMoveInto*HoldsTheDrawnPicture`,
+`MediaCoreCommand.ASmartMoveToAColdClipHoldsThenClearsThenMoves`,
+`ProgramBlackout.FadeToBlackCoversASmartMove`,
+`TilesRenderPlan.TheFrameAfterSettleIsTheMoveSLastFrameAndTheWallDoesNotFadeIn`, the
+pure `SmartMove*` suites, `MediaCoreCommand.*SmartMove*`,
+`MediaCoreCommand.AHeldEntranceIsNeverStranded` and `GraphicsSceneTies.*Held*`.
+
 Tests: `native/tests/RenderedSceneAttributionTest.cpp` (the attribution defect
 red/green, the policies, and the take record end to end),
 `native/tests/SourceContinuityLedgerTest.cpp`, and

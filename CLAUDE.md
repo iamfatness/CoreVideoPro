@@ -139,7 +139,7 @@ per-config suffix: **Debug and Release write to the exact same path**,
 This cost a full false regression on 2026-09-12 — a drill reported `coreMutex`
 over-budget 1% -> 81% and was reported to the owner as a real regression caused
 by the branch. The tell was uniform inflation across trivial stages (emit 32x,
-plan 19x) and the binary SIZE: 8,322,560 bytes Debug vs 2,168,832 Release. With
+plan 19x) and the binary SIZE: 8,322,560 bytes Debug vs 2,168,832 Release (2026-09 figures; the Release core measured 4,993,024 bytes in 2026-12, `docs/qa/smart-move-ab-2026-12.md`). With
 `--config Release` every metric matched baseline and the drill passed. **Check
 the size, or `--config`, before believing any native perf number.** (Libraries
 DO get a per-config dir — `build-dev/Release/corevideo_native.lib` — so a
@@ -259,7 +259,7 @@ phrase they quote.
 | [`docs/reference/srt-ingest.md`](docs/reference/srt-ingest.md) | SRT contribution feeds in |
 | [`docs/reference/stream-failure-reasons.md`](docs/reference/stream-failure-reasons.md) | stream error surfacing |
 | [`docs/reference/studioviewmodel-strangler.md`](docs/reference/studioviewmodel-strangler.md) | adding anything to `StudioViewModel.cs` or extracting from it |
-| [`docs/reference/take-tracing.md`](docs/reference/take-tracing.md) | Take, Program/Preview routing, "what did Program render" |
+| [`docs/reference/take-tracing.md`](docs/reference/take-tracing.md) | Take, Take transitions (incl. Smart move), Program/Preview routing, "what did Program render" |
 | [`docs/reference/the-law-slots.md`](docs/reference/the-law-slots.md) | slot/participant assignment writes (THE LAW) |
 | [`docs/reference/tiles-composed-source.md`](docs/reference/tiles-composed-source.md) | Tiles, composed sources, source erase vs tombstone; the per-tile name line (#1073, `TilesNameLine.h`; retired by P4: `scene.tiles.names.set` now toggles the Tile names scene tie); the Mukana hands wall (pinned, added, sticky per-question people, reasons, `tiles.hands.*`) |
 | [`docs/reference/trustworthy-gates.md`](docs/reference/trustworthy-gates.md) | QA gates you rely on: drill latency budget, GPU-encode path evidence, the meter gate |

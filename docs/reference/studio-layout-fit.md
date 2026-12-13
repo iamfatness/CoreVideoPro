@@ -40,6 +40,8 @@ set for the check only, the fixed 84 px Take button must show "Taking…" whole
 2026-12-12: needs 50.0 px, gets 49.2 px (a standalone measure differs from the
 presenter's text by under 1 px), not clipped.
 
+`transition-button-smart-move-fits` (#1421): with Smart move at 1000 ms the Choose Take transition button (172 px, widened from 128) shows "Smart move" and "· 1000 ms" whole, inside the button and the footer; captured as `studio-transition-button-smart-move.png`.
+
 `scripts/test-studio-layout.ps1` runs the Studio and Graphics probes against the
 prepared build, rejects old/missing/failed reports, and is part of the Windows
 CI job. Qualification requires 100% raster scaling and never changes the host's

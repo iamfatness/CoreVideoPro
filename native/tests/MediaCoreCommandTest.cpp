@@ -12177,14 +12177,31 @@ class SceneTieCompositor final : public corevideo::modules::ICompositor {
       frame.graphicsFacts.push_back({layer.graphicsInstanceId, layer.graphicsRevision, "ready", "", resource});
     }
     visible.clear();
+    layerIds.clear();
+    graphicsOpacity.clear();
     blackout = false;
     for (const auto& layer : plan.layers) {
-      if (!layer.graphicsInstanceId.empty()) visible.insert(layer.graphicsInstanceId);
+      layerIds.push_back(layer.layerId);
+      if (!layer.graphicsInstanceId.empty()) {
+        visible.insert(layer.graphicsInstanceId);
+        graphicsOpacity[layer.graphicsInstanceId] = layer.opacity;
+        if (submitDraws) {
+          if (frame.frameNumber == 0) frame.frameNumber = ++drawnFrames;
+          // As a GPU compositor reports a drawn graphic (Smart move tests).
+          if (layer.graphicsAwaitingEntrance)
+            frame.graphicsFacts.push_back({layer.graphicsInstanceId, layer.graphicsRevision, "composition-eligible", ""});
+          frame.graphicsFacts.push_back({layer.graphicsInstanceId, layer.graphicsRevision, "draw-submitted", ""});
+        }
+      }
       blackout = blackout || layer.programBlackout;
     }
     return frame;
   }
+  int64_t drawnFrames = 0;
+  bool submitDraws = false;  // report composition-eligible / draw-submitted facts for drawn graphics
+  std::map<std::string, float> graphicsOpacity;  // each drawn graphic's layer opacity
   std::set<std::string> visible;
+  std::vector<std::string> layerIds;  // every Program plan layer, in plan order (Smart move tests)
   bool blackout = false;  // the Program plan carried the Fade To Black layer
 };
 std::vector<std::string> sceneTieIds(const corevideo::rpc::Json* array) {
@@ -12683,4 +12700,439 @@ TEST(MediaCoreCommand, GuardedShotLayoutTakesUpToThirtyTwoCuesAndRefusesMoreBefo
   EXPECT_EQ("incoming", taken.getString("sceneId"));
   EXPECT_EQ("committed", taken.get("graphics")->get("layoutTakeReceipts")->asArray().back().getString("disposition"));
   EXPECT_EQ(24u, observed->visible.size());
+}
+
+// Smart move (#1421): graphics tied to the outgoing look leave first (Clear),
+// the tiles move, then the incoming look's tied rows, the Take's riders and a
+// Shot Layout's own rows enter on the first settled frame. Manual Shows are
+// never held; a held entrance is never stranded.
+namespace {
+using SmartJson = corevideo::rpc::Json;
+SmartJson smartScene(const char* type, const char* sceneId, const char* backgroundId = nullptr) {
+  SmartJson::Object scene{{"type", type}, {"sceneId", sceneId}, {"routes", SmartJson::Array{}}};
+  if (backgroundId) {
+    scene["background"] = SmartJson::Object{{"mediaAssetId", backgroundId}, {"mediaAssetName", backgroundId},
+        {"mediaAssetKind", "image"}, {"mediaAssetPath", std::string("C:\\media\\") + backgroundId + ".png"}};
+  }
+  return scene;
+}
+SmartJson smartBegin(const char* operationId, const char* mode = "smart-move", double durationMs = 300.0) {
+  return SmartJson::Object{{"type", "begin-take-transition"}, {"operationId", operationId}, {"revision", 1.0},
+      {"mode", mode}, {"durationMs", durationMs}};
+}
+// A compact-solid graphic with a fade entrance of inMs and a fade exit of
+// outMs (0 = none). Returns its revision.
+double smartMotionRow(SceneTieRig& rig, const std::string& id, SmartJson::Object body, double inMs, double outMs) {
+  const auto motion = [](double ms) {
+    return ms > 0 ? SmartJson::Object{{"type", "fade"}, {"direction", "left"}, {"easing", "linear"}, {"durationMs", ms}}
+                  : SmartJson::Object{{"type", "none"}};
+  };
+  body["templateId"] = "compact-solid"; body["templateVersion"] = 1;
+  body["fields"] = SmartJson::Object{{"name", id}};
+  body["animations"] = SmartJson::Object{{"in", motion(inMs)}, {"out", motion(outMs)}};
+  const auto created = rig.send("graphics-instance-create", id, std::move(body));
+  return created.get("graphics")->get("lastResult")->getNumber("currentRevision");
+}
+std::string smartPhase(corevideo::core::MediaCore& core) {
+  const auto state = core.sessionState();
+  const auto* transition = state.get("takeTransition");
+  return transition ? transition->getString("phase") : std::string();
+}
+SmartJson smartRow(corevideo::core::MediaCore& core, const std::string& id) {
+  const auto state = core.sessionState();
+  for (const auto& instance : state.get("graphics")->get("instances")->asArray())
+    if (instance.getString("instanceId") == id) return instance;
+  return SmartJson{};
+}
+bool smartGateHeld(corevideo::core::MediaCore& core) {
+  const auto state = core.sessionState();
+  const auto* held = state.get("graphics")->get("sceneTies")->get("entrancesHeld");
+  return held && held->asBool();
+}
+std::vector<std::string> smartSceneLayers(const std::vector<std::string>& layerIds) {
+  std::vector<std::string> out;
+  for (const auto& id : layerIds) if (id.rfind("graphics:", 0) != 0) out.push_back(id);
+  return out;
+}
+bool smartHasPrefix(const std::vector<std::string>& layerIds, const std::string& prefix) {
+  return std::any_of(layerIds.begin(), layerIds.end(), [&](const auto& id) { return id.rfind(prefix, 0) == 0; });
+}
+// Cues a global corner/lower-third rider for the next Take; ready on return.
+void smartCueRider(SceneTieRig& rig, const std::string& id, const std::string& owner = {}) {
+  const auto revision = smartMotionRow(rig, id, {{"scope", "global"}, {"slot", "lower-third"}}, 2000, 0);
+  ASSERT_GT(revision, 0.0);
+  for (int tick = 0; tick < 4; ++tick) rig.core->renderDisplayTick();
+  SmartJson::Object cue{{"expectedRevision", revision}};
+  if (!owner.empty()) cue["cueOwner"] = owner;
+  const auto queued = rig.send("graphics-instance-cue", id, std::move(cue));
+  ASSERT_TRUE(queued.get("graphics")->get("lastResult")->get("accepted")->asBool());
+  for (int tick = 0; tick < 4; ++tick) rig.core->renderDisplayTick();
+  ASSERT_EQ("ready", smartRow(*rig.core, id).getString("cuePreparation"));
+}
+}  // namespace
+
+TEST(MediaCoreCommand, SmartMoveWaitsForTiedGraphicsToLeaveBeforeMoving) {
+  using Json = corevideo::rpc::Json;
+  SceneTieRig rig;
+  ASSERT_GT(smartMotionRow(rig, "t", {{"scope", "scene"}, {"sceneIds", Json::Array{"b"}}, {"followScene", true},
+      {"slot", "corner-tr"}}, 0, 300), 0.0);
+  for (int tick = 0; tick < 4; ++tick) rig.core->renderDisplayTick();
+  // B on Program with its tied row on air; A on Preview.
+  (void)rig.core->applyCommands(Json::Array{smartScene("load-scene-graph", "b", "bg-b"),
+                                            smartScene("set-preview-scene", "a", "bg-a")});
+  for (int tick = 0; tick < 4; ++tick) rig.core->renderDisplayTick();
+  ASSERT_EQ(1u, rig.observed->visible.count("t")) << "fixture: the tied row is on air in B";
+  const auto outgoing = smartSceneLayers(rig.observed->layerIds);
+  ASSERT_FALSE(outgoing.empty()) << "fixture: B draws no scene layers";
+
+  const auto taken = rig.core->applyCommands(Json::Array{smartBegin("sm-clear"),
+      smartScene("load-scene-graph", "a", "bg-a"), smartScene("set-preview-scene", "b", "bg-b")});
+  EXPECT_EQ("clearing", taken.get("takeTransition")->getString("phase"));
+  const auto* lastCut = taken.get("graphics")->get("sceneTies")->get("lastCut");
+  ASSERT_TRUE(lastCut && lastCut->isObject());
+  EXPECT_EQ(std::vector<std::string>{"t"}, sceneTieIds(lastCut->get("exited")));
+
+  std::vector<std::string> expected;
+  for (const auto& id : outgoing) expected.push_back("take-out:" + id);
+  // The Take's own command batch renders the first clearing frame.
+  EXPECT_EQ(expected, smartSceneLayers(rig.observed->layerIds)) << "the Take's frame is not the outgoing look";
+  int clearingTicks = 1;
+  bool moved = false;
+  for (int tick = 0; tick < 200 && !moved; ++tick) {
+    const auto before = smartPhase(*rig.core);
+    rig.core->renderDisplayTick();
+    if (before == "clearing") {
+      ++clearingTicks;
+      EXPECT_EQ(expected, smartSceneLayers(rig.observed->layerIds))
+          << "clearing tick " << tick << ": Program is not the outgoing look as drawn";
+    } else {
+      moved = true;
+      EXPECT_EQ("moving", before);
+      EXPECT_TRUE(smartHasPrefix(rig.observed->layerIds, "take-in:")) << "the tiles did not move after Clear";
+    }
+  }
+  ASSERT_TRUE(moved) << "Clear never ended";
+  constexpr int kFrameMs = 17;  // 60 fps render tick
+  EXPECT_GE(clearingTicks * kFrameMs, 300 - 1) << clearingTicks << " clearing ticks";
+  EXPECT_LT((clearingTicks - 1) * kFrameMs, 300) << clearingTicks << " clearing ticks";
+  const auto afterClear = rig.core->sessionState();
+  const auto* summary = afterClear.get("takeTransition")->get("smartMove");
+  ASSERT_NE(summary, nullptr);
+  EXPECT_NEAR(300.0, summary->getNumber("clearMs"), 1.0) << summary->stringify();
+}
+
+// A long tick (a stall) that ends Clear carries its leftover frame time into
+// the move, as the gate watchdog already counts the whole tick (#1421).
+TEST(MediaCoreCommand, ALongTickAtTheEndOfClearCarriesIntoTheMoveAndTheWatchdogStaysQuiet) {
+  using Json = corevideo::rpc::Json;
+  SceneTieRig rig;
+  ASSERT_GT(smartMotionRow(rig, "t", {{"scope", "scene"}, {"sceneIds", Json::Array{"b"}}, {"followScene", true},
+      {"slot", "corner-tr"}}, 0, 300), 0.0);
+  for (int tick = 0; tick < 4; ++tick) rig.core->renderDisplayTick();
+  (void)rig.core->applyCommands(Json::Array{smartScene("load-scene-graph", "b", "bg-b"),
+                                            smartScene("set-preview-scene", "a", "bg-a")});
+  for (int tick = 0; tick < 4; ++tick) rig.core->renderDisplayTick();
+  // 300 ms of Clear, 300 ms move. The Take's own frame is tick 1 at 60 fps.
+  (void)rig.core->applyCommands(Json::Array{smartBegin("sm-stall"),
+      smartScene("load-scene-graph", "a", "bg-a"), smartScene("set-preview-scene", "b", "bg-b")});
+  for (int tick = 0; tick < 6; ++tick) rig.core->renderDisplayTick();  // 7 x 17 = 119 ms of Clear
+  ASSERT_EQ("clearing", smartPhase(*rig.core));
+  // The stall: the profile command's own 500 ms tick spends the 181 ms of Clear left and has 319 ms over.
+  (void)rig.core->applyCommands(Json::Array{SmartJson::Object{{"type", "set-output-profile"}, {"fps", 2.0}}});
+  EXPECT_EQ("moving", smartPhase(*rig.core));
+  rig.core->renderDisplayTick();
+  EXPECT_EQ("settled", smartPhase(*rig.core)) << "the leftover of the stall tick was dropped from the move";
+  EXPECT_TRUE(rig.core->smartMoveGateLinesForTest().empty()) << "the watchdog fired";
+}
+
+// Smart move to a look with a cold clip (spec 5.5): the cold-cut hold runs
+// first and unchanged (status warming, Program holds B exactly), then Clear
+// from the real cut, then the move. Nothing moves before the release tick.
+TEST(MediaCoreCommand, ASmartMoveToAColdClipHoldsThenClearsThenMoves) {
+  using Json = corevideo::rpc::Json;
+  auto gate = std::make_shared<corevideo::testing::ColdClipGate>();
+  gate->audioPending = true;  // the hold lasts until this test opens the clip's sound
+  SceneTieRig rig({}, gate);
+  ASSERT_GT(smartMotionRow(rig, "t", {{"scope", "scene"}, {"sceneIds", Json::Array{"b"}}, {"followScene", true},
+      {"slot", "corner-tr"}}, 0, 300), 0.0);
+  for (int tick = 0; tick < 4; ++tick) rig.core->renderDisplayTick();
+  (void)rig.core->applyCommands(Json::Array{smartScene("load-scene-graph", "b", "bg-b"),
+                                            smartScene("set-preview-scene", "a", "bg-a")});
+  for (int tick = 0; tick < 4; ++tick) rig.core->renderDisplayTick();
+  ASSERT_EQ(1u, rig.observed->visible.count("t")) << "fixture: the tied row is on air in B";
+  // B's own layers. B has no routes, so the legacy "no routes: show every
+  // frame" fallback (zoom:<frame>) also draws the warming clip's frame once it
+  // decodes; that is B's fallback, not the move, so it is left out here.
+  const auto bLayers = [](const std::vector<std::string>& layerIds) {
+    std::vector<std::string> out;
+    for (const auto& id : smartSceneLayers(layerIds)) if (id.rfind("zoom:", 0) != 0) out.push_back(id);
+    return out;
+  };
+  const auto held = bLayers(rig.observed->layerIds);
+  ASSERT_FALSE(held.empty());
+  const auto joined = [](const std::vector<std::string>& ids) {
+    std::string text;
+    for (const auto& id : ids) text += id + " ";
+    return text;
+  };
+
+  const auto taken = rig.core->applyCommands(Json::Array{smartBegin("sm-cold"),
+      Json::Object{{"type", "load-scene-graph"}, {"sceneId", "a"}, {"routes", task6ClipRoutes()}},
+      smartScene("set-preview-scene", "b", "bg-b")});
+  ASSERT_EQ("warming", taken.get("takeTransition")->getString("status")) << "fixture: the clip is not cold";
+  EXPECT_EQ("clearing", taken.get("takeTransition")->getString("phase"))
+      << "Program holds the outgoing look; nothing is moving";
+  for (int tick = 0; tick < 6; ++tick) {
+    rig.core->renderDisplayTick();
+    ASSERT_EQ("warming", task6TakeStatus(*rig.core)) << "fixture: the hold released early (tick " << tick << ")";
+    EXPECT_EQ("clearing", smartPhase(*rig.core)) << "held tick " << tick;
+    EXPECT_EQ(held, bLayers(rig.observed->layerIds)) << "held tick " << tick << ": Program is not B exactly: "
+        << joined(rig.observed->layerIds) << " want " << joined(held);
+    EXPECT_FALSE(smartHasPrefix(rig.observed->layerIds, "take-")) << "held tick " << tick << ": a take frame during the hold";
+    EXPECT_EQ(1u, rig.observed->visible.count("t")) << "held tick " << tick << ": B's graphic left before the cut";
+  }
+
+  gate->audioPending = false;
+  bool released = false;
+  for (int tick = 0; tick < 40 && !released; ++tick) {
+    rig.core->renderDisplayTick();
+    released = task6TakeStatus(*rig.core) != "warming";
+    if (!released) {
+      EXPECT_FALSE(smartHasPrefix(rig.observed->layerIds, "take-in:")) << "moved during the hold";
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+  }
+  ASSERT_TRUE(released) << "the hold never released after the clip's sound opened";
+  EXPECT_EQ("active", task6TakeStatus(*rig.core));
+  EXPECT_EQ("clearing", smartPhase(*rig.core)) << "the real cut starts Clear: B's tied graphic is leaving";
+  EXPECT_FALSE(smartHasPrefix(rig.observed->layerIds, "take-in:")) << "the release tick drew a moving frame";
+
+  bool moved = false;
+  int clearingTicks = 0;
+  for (int tick = 0; tick < 200 && !moved; ++tick) {
+    const auto before = smartPhase(*rig.core);
+    rig.core->renderDisplayTick();
+    if (before == "clearing") {
+      ++clearingTicks;
+      EXPECT_FALSE(smartHasPrefix(rig.observed->layerIds, "take-in:")) << "clearing tick " << tick;
+    } else {
+      EXPECT_EQ("moving", before);
+      moved = smartHasPrefix(rig.observed->layerIds, "take-in:");
+    }
+  }
+  ASSERT_TRUE(moved) << "the move never started after Clear";
+  EXPECT_GT(clearingTicks, 0) << "Clear did not run after the release";
+}
+
+TEST(MediaCoreCommand, SmartMoveShowsTiedGraphicsAndRidersAfterTheMoveSettles) {
+  using Json = corevideo::rpc::Json;
+  SceneTieRig rig;  // Program intro, Preview interview
+  ASSERT_GT(smartMotionRow(rig, "t", {{"scope", "scene"}, {"sceneIds", Json::Array{"interview"}},
+      {"followScene", true}, {"slot", "corner-tr"}}, 2000, 0), 0.0);
+  smartCueRider(rig, "c");
+  const auto taken = rig.core->applyCommands(Json::Array{smartBegin("sm-settle"),
+      smartScene("load-scene-graph", "interview"), smartScene("set-preview-scene", "intro")});
+  const auto* lastCut = taken.get("graphics")->get("sceneTies")->get("lastCut");
+  ASSERT_TRUE(lastCut && lastCut->isObject());
+  EXPECT_EQ(std::vector<std::string>{"t"}, sceneTieIds(lastCut->get("entered")));
+  EXPECT_EQ("moving", taken.get("takeTransition")->getString("phase")) << "nothing leaves, so no Clear";
+  bool settled = false;
+  int movingTicks = 0;
+  for (int tick = 0; tick < 100 && !settled; ++tick) {
+    const auto before = smartPhase(*rig.core);
+    rig.core->renderDisplayTick();
+    if (before != "settled") {
+      ++movingTicks;
+      EXPECT_EQ(0u, rig.observed->visible.count("t")) << "the tied row drew during the move (tick " << tick << ")";
+      EXPECT_EQ(0u, rig.observed->visible.count("c")) << "the rider drew during the move (tick " << tick << ")";
+      continue;
+    }
+    settled = true;
+    EXPECT_EQ(1u, rig.observed->visible.count("t")) << "the tied row is not on the first settled frame";
+    EXPECT_EQ(1u, rig.observed->visible.count("c")) << "the rider is not on the first settled frame";
+    EXPECT_EQ("entering", smartRow(*rig.core, "t").getString("visibility"));
+    EXPECT_EQ("entering", smartRow(*rig.core, "c").getString("visibility"));
+  }
+  ASSERT_TRUE(settled) << "the move never settled";
+  EXPECT_GT(movingTicks, 10);
+  EXPECT_FALSE(smartGateHeld(*rig.core));
+}
+
+TEST(MediaCoreCommand, AHeldEntranceIsNeverStranded) {
+  using Json = corevideo::rpc::Json;
+  const Json::Object tiedInterviewAndPanel{{"scope", "scene"}, {"sceneIds", Json::Array{"interview", "panel"}},
+      {"followScene", true}, {"slot", "corner-tr"}};
+  {
+    // A Cut Take before Settle opens the gate at that cut; the row stays on
+    // air in C and enters there, not over the move.
+    SceneTieRig rig;
+    ASSERT_GT(smartMotionRow(rig, "t", tiedInterviewAndPanel, 2000, 0), 0.0);
+    for (int tick = 0; tick < 4; ++tick) rig.core->renderDisplayTick();
+    (void)rig.core->applyCommands(Json::Array{smartBegin("sm-1"), smartScene("load-scene-graph", "interview"),
+                                              smartScene("set-preview-scene", "panel")});
+    rig.core->renderDisplayTick();
+    rig.core->renderDisplayTick();
+    ASSERT_EQ("moving", smartPhase(*rig.core));
+    ASSERT_TRUE(smartGateHeld(*rig.core));
+    ASSERT_TRUE(smartRow(*rig.core, "t").get("entranceHeld")->asBool());
+    EXPECT_EQ(0u, rig.observed->visible.count("t"));
+    const auto cut = rig.core->applyCommands(Json::Array{smartBegin("cut-2", "cut"),
+        smartScene("load-scene-graph", "panel"), smartScene("set-preview-scene", "intro")});
+    EXPECT_FALSE(cut.get("graphics")->get("sceneTies")->get("entrancesHeld")->asBool()) << "a Cut left the gate up";
+    EXPECT_FALSE(smartRow(*rig.core, "t").get("entranceHeld")->asBool());
+    rig.core->renderDisplayTick();
+    EXPECT_EQ(1u, rig.observed->visible.count("t")) << "the entrance was stranded by a Cut";
+  }
+  {
+    // Graphics reset (Clear all) during the move: the held row leaves Program
+    // with no exit and never appears at Settle.
+    SceneTieRig rig;
+    ASSERT_GT(smartMotionRow(rig, "t", tiedInterviewAndPanel, 2000, 300), 0.0);
+    for (int tick = 0; tick < 4; ++tick) rig.core->renderDisplayTick();
+    (void)rig.core->applyCommands(Json::Array{smartBegin("sm-reset"), smartScene("load-scene-graph", "interview"),
+                                              smartScene("set-preview-scene", "intro")});
+    rig.core->renderDisplayTick();
+    ASSERT_TRUE(smartRow(*rig.core, "t").get("entranceHeld")->asBool());
+    const auto cleared = rig.core->applyCommand(Json::Object{{"type", "graphics-program-clear"}, {"graphics", Json::Object{
+        {"coreEpoch", rig.epoch}, {"schemaVersion", 1}, {"clientId", "scene-tie-test"}, {"requestId", "clear-all"},
+        {"channel", "all"}}}});
+    ASSERT_TRUE(cleared.get("graphics")->get("lastResult")->get("accepted")->asBool())
+        << cleared.get("graphics")->get("lastResult")->stringify();
+    EXPECT_FALSE(smartRow(*rig.core, "t").get("entranceHeld")->asBool());
+    EXPECT_EQ(0.0, smartRow(*rig.core, "t").getNumber("programRevision"));
+    for (int tick = 0; tick < 40; ++tick) {
+      rig.core->renderDisplayTick();
+      EXPECT_EQ(0u, rig.observed->visible.count("t")) << "a cleared held entrance appeared (tick " << tick << ")";
+    }
+    EXPECT_EQ("settled", smartPhase(*rig.core));
+    EXPECT_FALSE(smartGateHeld(*rig.core));
+  }
+  {
+    // The watchdog: a gate no Settle releases opens at Clear cap + T + 250 ms
+    // (1200 + 300 + 250 = 1750 ms of render ticks after the cut), loudly.
+    SceneTieRig rig;
+    ASSERT_GT(smartMotionRow(rig, "t", tiedInterviewAndPanel, 0, 0), 0.0);
+    for (int tick = 0; tick < 4; ++tick) rig.core->renderDisplayTick();
+    rig.core->holdGraphicsEntrancesForTest();
+    (void)rig.core->applyCommands(Json::Array{smartScene("load-scene-graph", "interview")});
+    ASSERT_TRUE(smartRow(*rig.core, "t").get("entranceHeld")->asBool());
+    int released = -1;
+    for (int tick = 0; tick < 200 && released < 0; ++tick) {
+      rig.core->renderDisplayTick();
+      if (rig.observed->visible.count("t")) released = tick;
+    }
+    ASSERT_GE(released, 0) << "the watchdog never released the held entrance";
+    // Tick index `released` is the first frame drawn after the release, so the
+    // gate counted `released` loop ticks plus the cut's own frame (17 ms each).
+    const int countedMs = (released + 1) * 17;
+    EXPECT_GE(countedMs, 1750) << "released early at tick " << released;
+    EXPECT_LT(countedMs, 1750 + 17) << "released late at tick " << released;
+    const auto& lines = rig.core->smartMoveGateLinesForTest();
+    EXPECT_TRUE(std::any_of(lines.begin(), lines.end(), [](const std::string& line) {
+      return line.find("[take-smart-move] watchdog released held entrances") != std::string::npos;
+    })) << "the watchdog did not log";
+    EXPECT_FALSE(smartGateHeld(*rig.core));
+  }
+}
+
+TEST(MediaCoreCommand, ASmartMoveShotLayoutHoldsItsOwnRowsUntilSettle) {
+  using Json = corevideo::rpc::Json;
+  SceneTieRig rig;
+  smartCueRider(rig, "c", "layout-sm");
+  const auto cueRevision = smartRow(*rig.core, "c").getNumber("cueRevision");
+  ASSERT_GT(cueRevision, 0.0);
+  const auto previewRevision = rig.core->sessionState().get("previewScene")->getNumber("revision");
+  auto begin = smartBegin("layout-sm").asObject();
+  begin["graphicsLayout"] = Json::Object{{"coreEpoch", rig.epoch}, {"sceneId", "interview"},
+      {"previewRevision", previewRevision}, {"playOutOthers", false},
+      {"cues", Json::Array{Json::Object{{"instanceId", "c"}, {"cueRevision", cueRevision}}}}};
+  const auto taken = rig.core->applyCommands(Json::Array{Json{begin}, smartScene("load-scene-graph", "interview"),
+                                                         smartScene("set-preview-scene", "intro")});
+  ASSERT_EQ("committed", taken.get("graphics")->get("layoutTakeReceipts")->asArray().back().getString("disposition"))
+      << taken.get("graphics")->get("layoutTakeReceipts")->stringify();
+  EXPECT_TRUE(smartRow(*rig.core, "c").get("entranceHeld")->asBool());
+  bool settled = false;
+  for (int tick = 0; tick < 100 && !settled; ++tick) {
+    const auto before = smartPhase(*rig.core);
+    rig.core->renderDisplayTick();
+    if (before != "settled") {
+      EXPECT_EQ(0u, rig.observed->visible.count("c")) << "the layout's row drew during the move (tick " << tick << ")";
+      continue;
+    }
+    settled = true;
+    EXPECT_EQ(1u, rig.observed->visible.count("c")) << "the layout's row is not on the first settled frame";
+  }
+  ASSERT_TRUE(settled);
+}
+
+// Fix round 1 (spec 5.4): a graphic Program is already drawing is on air in
+// both looks. A Smart move Take that shows it again (a Shot Layout listing the
+// logo, a rider cued from an on-air row) never holds it: it is drawn, fully
+// opaque, on every frame of the Take and never re-enters.
+namespace {
+// "logo": a global corner graphic with 300 ms fades, shown by hand and drawn;
+// then cued again (owner = a layout's, or none for an ordinary rider).
+double smartLogoOnAirAndCued(SceneTieRig& rig, const std::string& owner) {
+  rig.observed->submitDraws = true;
+  const auto revision = smartMotionRow(rig, "logo", {{"scope", "global"}, {"slot", "corner-tl"}}, 300, 300);
+  if (!(revision > 0)) return 0;
+  for (int tick = 0; tick < 4; ++tick) rig.core->renderDisplayTick();
+  const auto shown = rig.send("graphics-instance-trigger", "logo", {{"action", "show"}, {"expectedRevision", revision}});
+  if (!shown.get("graphics")->get("lastResult")->get("accepted")->asBool()) return 0;
+  // The entrance settles on the wall clock: tick until the logo is on air.
+  for (int tick = 0; tick < 100 && smartRow(*rig.core, "logo").getString("visibility") != "on-air"; ++tick) {
+    rig.core->renderDisplayTick();
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  }
+  SmartJson::Object cue{{"expectedRevision", revision}};
+  if (!owner.empty()) cue["cueOwner"] = owner;
+  const auto queued = rig.send("graphics-instance-cue", "logo", std::move(cue));
+  if (!queued.get("graphics")->get("lastResult")->get("accepted")->asBool()) return 0;
+  for (int tick = 0; tick < 4; ++tick) rig.core->renderDisplayTick();
+  return smartRow(*rig.core, "logo").getNumber("cueRevision");
+}
+void expectLogoDrawnThroughTheMove(SceneTieRig& rig) {
+  EXPECT_FALSE(smartRow(*rig.core, "logo").get("entranceHeld")->asBool()) << "a drawn logo was held";
+  bool settled = false;
+  for (int tick = 0; tick < 100 && !settled; ++tick) {
+    settled = smartPhase(*rig.core) == "settled";
+    rig.core->renderDisplayTick();
+    ASSERT_EQ(1u, rig.observed->visible.count("logo")) << "the logo left Program on tick " << tick;
+    EXPECT_EQ(1.f, rig.observed->graphicsOpacity["logo"]) << "the logo re-entered on tick " << tick;
+  }
+  ASSERT_TRUE(settled) << "the move never settled";
+  EXPECT_EQ("on-air", smartRow(*rig.core, "logo").getString("visibility"));
+}
+}  // namespace
+
+TEST(MediaCoreCommand, ALogoOnAirInBothLooksIsDrawnOnEveryFrameOfASmartMove) {
+  using Json = corevideo::rpc::Json;
+  SceneTieRig rig;
+  const auto cueRevision = smartLogoOnAirAndCued(rig, "layout-logo");
+  ASSERT_GT(cueRevision, 0.0) << "fixture: the on-air logo was not cued";
+  ASSERT_EQ(1u, rig.observed->visible.count("logo"));
+  ASSERT_EQ(1.f, rig.observed->graphicsOpacity["logo"]) << "fixture: the logo's entrance has not settled "
+      << rig.observed->graphicsOpacity["logo"] << " " << smartRow(*rig.core, "logo").stringify();
+  const auto previewRevision = rig.core->sessionState().get("previewScene")->getNumber("revision");
+  auto begin = smartBegin("layout-logo").asObject();
+  begin["graphicsLayout"] = Json::Object{{"coreEpoch", rig.epoch}, {"sceneId", "interview"},
+      {"previewRevision", previewRevision}, {"playOutOthers", false},
+      {"cues", Json::Array{Json::Object{{"instanceId", "logo"}, {"cueRevision", cueRevision}}}}};
+  const auto taken = rig.core->applyCommands(Json::Array{Json{begin}, smartScene("load-scene-graph", "interview"),
+                                                         smartScene("set-preview-scene", "intro")});
+  ASSERT_EQ("committed", taken.get("graphics")->get("layoutTakeReceipts")->asArray().back().getString("disposition"))
+      << taken.get("graphics")->get("layoutTakeReceipts")->stringify();
+  ASSERT_EQ(1u, rig.observed->visible.count("logo")) << "the logo left the Take's own frame";
+  expectLogoDrawnThroughTheMove(rig);
+}
+
+TEST(MediaCoreCommand, ARiderCuedFromAnOnAirRowIsDrawnOnEveryFrameOfASmartMove) {
+  using Json = corevideo::rpc::Json;
+  SceneTieRig rig;
+  ASSERT_GT(smartLogoOnAirAndCued(rig, ""), 0.0) << "fixture: the on-air logo was not cued";
+  ASSERT_EQ(1.f, rig.observed->graphicsOpacity["logo"]) << "fixture: the logo's entrance has not settled";
+  (void)rig.core->applyCommands(Json::Array{smartBegin("rider-logo"), smartScene("load-scene-graph", "interview"),
+                                            smartScene("set-preview-scene", "intro")});
+  ASSERT_EQ(1u, rig.observed->visible.count("logo")) << "the logo left the Take's own frame";
+  expectLogoDrawnThroughTheMove(rig);
 }
