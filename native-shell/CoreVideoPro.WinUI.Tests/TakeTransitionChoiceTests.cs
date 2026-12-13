@@ -79,4 +79,26 @@ public sealed class TakeTransitionChoiceTests
         Assert.Equal(500, host.SmartMoveDurationMs);
         Assert.Equal("fade", host.TakeTransitionMode);
     }
+
+    [Fact]
+    public void TheTimeIsAcceptedAsALongOrAJsonNumber()
+    {
+        var host = new Host();
+        Assert.True(TakeTransitionChoice.ApplyControl(host, ["smart-move", 1000L]).Ok);
+        Assert.Equal(1000, host.SmartMoveDurationMs);
+        var json = System.Text.Json.JsonDocument.Parse("300").RootElement;
+        Assert.True(TakeTransitionChoice.ApplyControl(host, ["smart-move", json]).Ok);
+        Assert.Equal(300, host.SmartMoveDurationMs);
+    }
+
+    [Fact]
+    public void ANonNumericTimeIsRefusedWithTheTimesText()
+    {
+        var host = new Host();
+        var result = TakeTransitionChoice.ApplyControl(host, ["smart-move", "750"]);
+        Assert.False(result.Ok);
+        Assert.StartsWith("Transition time must be 300", result.Error);
+        Assert.Equal(500, host.SmartMoveDurationMs);
+        Assert.Equal("fade", host.TakeTransitionMode);
+    }
 }

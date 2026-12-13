@@ -68,15 +68,21 @@
         "Title" : "Take"
       },
       {
-        "Description" : "Set the Take transition (cut\/fade\/dip\/wipe).",
+        "Description" : "Set the Take transition (cut\/fade\/dip\/wipe\/smart-move) and, optionally, its time.",
         "Id" : "transport.transition.set",
         "OscAddress" : "\/cvp\/transport\/transition\/set",
         "Params" : [
           {
-            "Description" : "cut | fade | dip | wipe",
+            "Description" : "cut | fade | dip | wipe | smart-move",
             "Name" : "mode",
             "Required" : true,
             "Type" : "string"
+          },
+          {
+            "Description" : "Smart move only: 300 | 500 | 750 | 1000",
+            "Name" : "durationMs",
+            "Required" : false,
+            "Type" : "int"
           }
         ],
         "Title" : "Set transition"
