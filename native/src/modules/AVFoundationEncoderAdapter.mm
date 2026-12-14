@@ -35,8 +35,10 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <limits>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -47,6 +49,7 @@
 #include "modules/IsoFrameConform.h"
 #include "modules/RecordingArtifactNaming.h"
 #include "modules/RecordingPtsClock.h"
+#include "modules/RecordingTrackWorker.h"
 
 namespace corevideo::modules {
 namespace {
@@ -230,7 +233,7 @@ class AvfMp4Writer {
       errorOut = notWritingError();
       return AppendResult::Failed;  // a failed writer is never "not ready": no wait, counted appendFailed
     }
-    if (!videoInput_.readyForMoreMediaData) {
+    if (!videoInput_.readyForMoreMediaData && !(waitsForBusyInput_ && waitReadyBounded())) {
       return AppendResult::NotReady;  // realtime input backpressure: drop this frame (counted), not the session
     }
     CVPixelBufferRef buffer = nullptr;
@@ -302,6 +305,10 @@ class AvfMp4Writer {
     return result;
     }  // @autoreleasepool
   }
+
+  // A writer fed from its own RecordingTrackWorker may wait out a busy input:
+  // the wait holds only that file's thread, and its queue absorbs the arrivals.
+  void setWaitsForBusyInput(bool waits) { waitsForBusyInput_ = waits; }
 
   // D8: wait (writer thread) for a busy video input up to kWriterReadyWaitMs in
   // 1 ms steps. False: still not ready, the caller drops and counts the frame.
@@ -381,7 +388,8 @@ class AvfMp4Writer {
     }
     // ISO: never the bounded wait (review round 1: eight not-ready ISO files would
     // hold the shared writer thread ~64 ms a tick). Dropped and counted at once.
-    if (!videoInput_.readyForMoreMediaData) {
+    // A file with its own worker thread waits there instead (setWaitsForBusyInput).
+    if (!videoInput_.readyForMoreMediaData && !(waitsForBusyInput_ && waitReadyBounded())) {
       return AppendResult::NotReady;
     }
     CVPixelBufferRef buffer = nullptr;
@@ -688,6 +696,7 @@ class AvfMp4Writer {
   bool tailHoldsRealSample_ = false;
   CVPixelBufferRef lastVideoBuffer_ = nullptr;
   int64_t bytesWritten_ = 0;
+  bool waitsForBusyInput_ = false;
 };
 
 class AVFoundationEncoderSink final : public IEncoderSink {
@@ -699,11 +708,20 @@ class AVFoundationEncoderSink final : public IEncoderSink {
   }
 
   ~AVFoundationEncoderSink() override {
+    retireIsoWriters();
     writer_.finalize();
     releaseProgramName();
   }
 
   void configureRecording(const RecordingSessionRequest& request) override { request_ = request; }
+
+  // The Windows design (#814): every ISO file gets its own RecordingTrackWorker
+  // thread and bounded queue, so one busy file never holds up another or the
+  // Program writer on the shared dispatcher. AsyncEncoderSink turns this on; a
+  // caller that uses the sink directly keeps the synchronous path, where a
+  // submit followed by a read sees exact counts.
+  void enableIndependentIsoWriters() override { independentIsoWriters_ = true; }
+  bool supportsIndependentRecordingQueues() const override { return independentIsoWriters_; }
 
   OutputSession start(const std::vector<std::string>& destinations,
                       const std::vector<std::string>& isoParticipantIds) override {
@@ -720,7 +738,7 @@ class AVFoundationEncoderSink final : public IEncoderSink {
                       destinations.end();
     clock_.reset();
     firstSubmitSinceStart_ = true;
-    isoWriters_.clear();
+    retireIsoWriters();
     if (recordingArmed_) {
       openRecordingWriter();
     }
@@ -733,67 +751,29 @@ class AVFoundationEncoderSink final : public IEncoderSink {
     }
     for (const auto& source : sources) {
       auto it = isoWriters_.find(source.sourceId);
-      if (it == isoWriters_.end() || it->second.failed) {
+      if (it == isoWriters_.end() || it->second->failed) {
         continue;
       }
-      auto& entry = it->second;
+      auto& entry = *it->second;
       const auto& frame = source.frame;
-      const bool isI420 = frame.hasI420();
-      if (!isI420 && !frame.hasPixels()) {
+      if (!frame.hasI420() && !frame.hasPixels()) {
         continue;
       }
       const int64_t timelineNow =
           source.timelineTimestamp100ns > 0 ? source.timelineTimestamp100ns : now100ns();
+      // The clock stays on the submitting thread; only the write moves.
       const auto pts = clock_.videoPtsForSource(timelineNow, source.sourceId, frame.frameId);
       if (!pts) {
         continue;  // same frame resubmitted this tick
       }
-      std::string error;
-      if (!entry.opened && !openIsoWriter(entry, frame, error)) {
-        continue;
-      }
-      AppendResult ok = AppendResult::Failed;
-      if (isI420) {
-        const int openedW = entry.writer->openedWidth();
-        const int openedH = entry.writer->openedHeight();
-        if (frame.i420Width != openedW || frame.i420Height != openedH) {
-          // #482 / #1203: aspect-preserving, centred, legal-black letterbox —
-          // never a crop of the top-left corner.
-          conformI420ToNv12(frame.i420->data(), frame.i420Width, frame.i420Height, openedW,
-                            openedH, entry.nv12Scratch);
-        } else {
-          i420ToNv12(frame.i420->data(), frame.i420Width, frame.i420Height, entry.nv12Scratch);
-        }
-        ok = entry.writer->writeVideoNv12(entry.nv12Scratch.data(), openedW, openedH, *pts, error);
-      } else if (frame.pixelWidth != entry.writer->openedWidth() ||
-                 frame.pixelHeight != entry.writer->openedHeight()) {
-        // Same ruling as Windows: no BGRA scaler exists, so a size change after
-        // open is refused loudly rather than silently cropped/padded.
-        if (!entry.loggedSizeChange) {
-          entry.loggedSizeChange = true;
-          // The source id, never the guest's name: this warning reaches the triage summary and
-          // the support bundle, where a bare name cannot be scrubbed (finalization below already
-          // names the source id).
-          entry.status.warning = "ISO " + source.sourceId + " changed size " + std::to_string(frame.pixelWidth) + "x" +
-                                 std::to_string(frame.pixelHeight) + " after its writer opened at " +
-                                 std::to_string(entry.writer->openedWidth()) + "x" +
-                                 std::to_string(entry.writer->openedHeight()) +
-                                 "; frames at the new size are not recorded.";
-          raiseWarning(entry.status.warning);
-        }
-        continue;
+      if (entry.worker) {
+        // The frame's pixels are shared, immutable buffers: the copy is a handoff.
+        // A full queue replaces this file's own oldest picture and counts it.
+        (void)entry.worker->post(RecordingTrackWorker::Kind::Video,
+                                 [&entry, frame, when = *pts] { writeIsoVideo(entry, frame, when); });
       } else {
-        ok = entry.writer->writeVideo(frame.pixels->data(), frame.pixelWidth, frame.pixelHeight,
-                                      frame.pixelStride, *pts, error);
+        writeIsoVideo(entry, frame, *pts);
       }
-      if (ok == AppendResult::NotReady) {
-        ++entry.status.droppedVideoFrames;  // Task 8 (D8): counted after the bounded wait, never silent
-      } else if (ok == AppendResult::Failed) {
-        entry.status.warning = "ISO video write failed: " + error;
-        raiseWarning("ISO " + entry.status.sourceId + ": " + entry.status.warning);
-      }
-      entry.status.videoFrameCount = entry.writer->videoFrameCount();
-      entry.status.bytesWritten = entry.writer->bytesWritten();
     }
     refreshIsoStreams();
   }
@@ -804,10 +784,11 @@ class AVFoundationEncoderSink final : public IEncoderSink {
     }
     for (const auto& source : sources) {
       auto it = isoWriters_.find(source.sourceId);
-      if (it == isoWriters_.end() || it->second.failed || !it->second.opened) {
+      if (it == isoWriters_.end() || it->second->failed || !it->second->opened) {
         continue;
       }
-      auto& entry = it->second;
+      auto& entry = *it->second;
+      // Set once before `opened` is published and never changed while writing.
       if (!entry.writer->audioConfigured()) {
         continue;  // video-only ISO (hasAudio=false): no fabricated stem
       }
@@ -835,22 +816,21 @@ class AVFoundationEncoderSink final : public IEncoderSink {
           source.timelineTimestamp100ns > 0 ? source.timelineTimestamp100ns : now100ns();
       const auto advance =
           clock_.isoAudioAdvance(timelineNow, source.sourceId, source.frameCount, source.sampleRate);
-      std::string error;
-      if (advance.silenceFrames > 0 &&
-          !entry.writer->writeAudioSilence(advance.silenceFrames, advance.silencePts100ns, error)) {
-        entry.status.warning = "ISO silence-fill failed: " + error;
-        raiseWarning("ISO " + entry.status.sourceId + ": " + entry.status.warning);
-        continue;
+      IsoAudioWrite write;
+      write.silenceFrames = advance.silenceFrames;
+      write.silencePts100ns = advance.silencePts100ns;
+      write.realPts100ns = advance.realPts100ns;
+      write.frameCount = source.frameCount;
+      write.channels = source.channels;
+      if (source.frameCount > 0 && !source.pcm.empty()) write.pcm = source.pcm;
+      if (entry.worker) {
+        const auto samples = static_cast<uint64_t>(std::max(0, write.frameCount)) +
+                             static_cast<uint64_t>(std::max<int64_t>(0, write.silenceFrames));
+        (void)entry.worker->post(RecordingTrackWorker::Kind::Audio,
+                                 [&entry, write = std::move(write)] { writeIsoAudio(entry, write); }, 0, samples);
+      } else {
+        writeIsoAudio(entry, write);
       }
-      if (source.frameCount > 0 && !source.pcm.empty()) {
-        toStereo(source.pcm, source.channels, source.frameCount, entry.stereoScratch);
-        if (!entry.writer->writeAudio(entry.stereoScratch.data(), source.frameCount,
-                                      advance.realPts100ns, error)) {
-          entry.status.warning = "ISO audio write failed: " + error;
-          raiseWarning("ISO " + entry.status.sourceId + ": " + entry.status.warning);
-        }
-      }
-      entry.status.audioSampleCount = entry.writer->audioSampleCount();
     }
     refreshIsoStreams();
   }
@@ -955,11 +935,16 @@ class AVFoundationEncoderSink final : public IEncoderSink {
       session_.recordingWarning = "Program recording could not align its A/V tail: " + tailError + ".";
       raiseWarning(session_.recordingWarning);
     }
+    // Every file's queued media is written before its file closes. A worker
+    // that does not drain in time is abandoned; its file is not finalized here.
+    drainIsoWorkers();
     // Each ISO finalizes independently — its own moov, no 0-byte tails.
-    for (auto& [sourceId, entry] : isoWriters_) {
-      if (entry.opened) {
+    for (auto& [sourceId, owned] : isoWriters_) {
+      auto& entry = *owned;
+      if (entry.opened && !entry.abandoned) {
         std::string isoFinalizeError, isoTailError;
         const bool isoFinalized = entry.writer->finalize(&isoFinalizeError, &isoTailError);
+        std::lock_guard<std::mutex> lock(entry.statusMutex);
         if (!isoTailError.empty()) {
           // Windows parity: on the ISO track only; never the session-wide Program warning.
           entry.status.warning = "ISO writer could not align its A/V tail: " + isoTailError;
@@ -970,6 +955,8 @@ class AVFoundationEncoderSink final : public IEncoderSink {
           entry.status.warning = "ISO finalization failed for " + sourceId + ": " + isoFinalizeError;
           failRecording(entry.status.warning);
         }
+        entry.status.videoFrameCount = entry.writer->videoFrameCount();
+        entry.status.audioSampleCount = entry.writer->audioSampleCount();
         entry.status.bytesWritten = entry.writer->bytesWritten();
       }
     }
@@ -1049,11 +1036,16 @@ class AVFoundationEncoderSink final : public IEncoderSink {
       artifact = dir / ("Program" + ext);
       int index = 0;
       for (const auto& selection : request_.isoSources) {
-        IsoWriterEntry entry;
+        auto owned = std::make_unique<IsoWriterEntry>();
+        auto& entry = *owned;
         entry.writer = std::make_unique<AvfMp4Writer>();
         entry.hasAudio = selection.hasAudio;
         entry.targetWidth = selection.targetWidth;
         entry.targetHeight = selection.targetHeight;
+        entry.fps = request_.fps;
+        entry.targetBitrateMbps = request_.targetBitrateMbps;
+        entry.audioBitrateKbps = request_.audioBitrateKbps;
+        entry.videoCodec = request_.videoCodec;
         entry.status.sourceId = selection.sourceId;
         entry.status.displayName = selection.displayName;
         char number[8];
@@ -1061,7 +1053,16 @@ class AVFoundationEncoderSink final : public IEncoderSink {
         std::string name = sanitizeForFilename(selection.displayName, selection.sourceId);
         fs::path isoPath = dir / ("ISO-" + std::string(number) + "-" + name + ext);
         entry.status.path = isoPath.string();
-        isoWriters_.emplace(selection.sourceId, std::move(entry));
+        if (independentIsoWriters_) {
+          // The operator's write-queue depth, in frames, as on Windows (4..30,
+          // default 10). The startup allowance covers the encoder's open.
+          const auto depth = static_cast<size_t>(std::clamp(request_.writeQueueDepth, 4, 30));
+          entry.worker = std::make_unique<RecordingTrackWorker>(
+              [] {}, [] {}, depth, 96, 96, true,
+              static_cast<uint64_t>(48000) * depth / static_cast<uint64_t>(std::max(1, request_.fps)),
+              (std::numeric_limits<size_t>::max)(), 96 * 960);
+        }
+        isoWriters_.emplace(selection.sourceId, std::move(owned));
       }
       writeManifest(dir);
       session_.recordingSessionDir = dir.string();
@@ -1135,9 +1136,75 @@ class AVFoundationEncoderSink final : public IEncoderSink {
   void refreshIsoStreams() {
     session_.isoStreams.clear();
     session_.isoStreams.reserve(isoWriters_.size());
-    for (const auto& [sourceId, entry] : isoWriters_) {
-      session_.isoStreams.push_back(entry.status);
+    for (const auto& [sourceId, owned] : isoWriters_) {
+      auto& entry = *owned;
+      IsoStreamStatus status;
+      std::string raised;
+      {
+        std::lock_guard<std::mutex> lock(entry.statusMutex);
+        status = entry.status;
+        raised.swap(entry.pendingWarning);
+      }
+      // A worker cannot touch the session; its warning is raised here instead.
+      if (!raised.empty()) raiseWarning("ISO " + sourceId + ": " + raised);
+      if (entry.worker) {
+        const auto e = entry.worker->evidence();
+        status.writeQueue = {true, e.videoCapacity, e.queueHighWater, e.queuedVideo, e.acceptedVideo,
+                             e.completedVideo, e.droppedVideo - e.startupDroppedVideo, e.startupDroppedVideo,
+                             e.droppedAudio - e.startupDroppedAudio, e.startupDroppedAudio,
+                             e.queuedAudioSamples, e.highWaterBytes, e.oldestQueuedAgeMs, e.lastOverflowReason};
+        // Queue losses join the writer's own not-ready drops: one count per file.
+        status.droppedVideoFrames += e.droppedVideo;
+        status.droppedAudioPackets += e.droppedAudio;
+        status.queuedVideoFrames = e.queuedVideo;
+        status.queuedAudioPackets = e.queuedAudio;
+        status.videoWorkUs = e.videoWorkUs;
+        status.audioWorkUs = e.audioWorkUs;
+        status.maximumWorkUs = e.maximumWorkUs;
+        if (!e.error.empty()) status.warning = "ISO writer failure: " + e.error;
+        if (e.droppedVideo || e.droppedAudio)
+          status.warning = "ISO recording lost " + std::to_string(e.droppedVideo) + " video frames and " +
+                           std::to_string(e.droppedAudio) + " audio packets: " + sourceId +
+                           " (its file writer's queue was full; the writer was blocked or slower than real time)";
+        if (e.abandoned)
+          status.warning = "ISO writer for " + sourceId +
+                           " stopped responding and was abandoned at Stop; its file was not finalized.";
+      }
+      session_.isoStreams.push_back(std::move(status));
     }
+  }
+
+  // Close every ISO worker, then wait for all of them inside one shared bound
+  // (#1030: never wait on one writer without a bound). Writes are done when
+  // this returns, except for a worker that had to be abandoned.
+  void drainIsoWorkers() {
+    for (auto& [sourceId, owned] : isoWriters_) {
+      if (owned->worker) owned->worker->close();
+    }
+    const auto deadline = std::chrono::steady_clock::now() + kIsoWorkerJoinBound;
+    for (auto& [sourceId, owned] : isoWriters_) {
+      auto& entry = *owned;
+      if (!entry.worker || entry.abandoned) continue;
+      const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(
+          deadline - std::chrono::steady_clock::now());
+      if (entry.worker->joinFor(std::max(left, std::chrono::milliseconds(1)))) continue;
+      entry.worker->abandon();
+      entry.abandoned = true;
+      ::corevideo::core::nativeLogf("[avf-encoder] ISO writer for %s did not finish within %lld ms and was abandoned\n",
+                                    sourceId.c_str(), static_cast<long long>(kIsoWorkerJoinBound.count()));
+    }
+  }
+
+  // End every ISO file's worker before its entry goes away. An abandoned
+  // worker may still be inside a write that references its entry, so that
+  // entry is deliberately leaked instead of destroyed (RecordingTrackWorker's
+  // lifetime contract). Its work touches nothing but the entry.
+  void retireIsoWriters() {
+    drainIsoWorkers();
+    for (auto& [sourceId, owned] : isoWriters_) {
+      if (owned->abandoned && !owned->worker->exited()) (void)owned.release();
+    }
+    isoWriters_.clear();
   }
 
   void writeManifest(const std::filesystem::path& dir) {
@@ -1149,7 +1216,8 @@ class AVFoundationEncoderSink final : public IEncoderSink {
                                           .count()) +
                        ",\"entries\":[";
     bool first = true;
-    for (const auto& [sourceId, entry] : isoWriters_) {
+    for (const auto& [sourceId, owned] : isoWriters_) {
+      const auto& entry = *owned;
       if (!first) {
         body += ",";
       }
@@ -1190,24 +1258,55 @@ class AVFoundationEncoderSink final : public IEncoderSink {
            100;
   }
 
+  // What one ISO audio tick writes, decided on the submitting thread.
+  struct IsoAudioWrite {
+    int64_t silenceFrames = 0;
+    int64_t silencePts100ns = 0;
+    int64_t realPts100ns = 0;
+    int frameCount = 0;
+    int channels = 0;
+    std::vector<float> pcm;
+  };
+
+  // One ISO file. With a worker, the writer, scratch buffers and open state
+  // belong to the worker thread; `status` crosses threads under statusMutex,
+  // and `opened`/`failed` are the only other fields the submitting thread reads.
   struct IsoWriterEntry {
     std::unique_ptr<AvfMp4Writer> writer;
+    std::mutex statusMutex;
     IsoStreamStatus status;
+    std::string pendingWarning;  // raised on the session by the submitting thread
     bool hasAudio = false;
-    bool opened = false;
-    bool failed = false;
+    std::atomic<bool> opened{false};
+    std::atomic<bool> failed{false};
+    bool abandoned = false;
     bool loggedSizeChange = false;
+    bool startupFinished = false;  // worker thread only
     bool departureLogged = false;  // #1030: one log per departure
     int targetWidth = 0;   // selected canvas for a Zoom camera; 0 = source-native
     int targetHeight = 0;
+    // Copied from the take's request when the entry is made, so a worker never
+    // reads a request the operator is editing.
+    int fps = 60;
+    double targetBitrateMbps = 0;
+    int audioBitrateKbps = 128;
+    std::string videoCodec;
     std::vector<uint8_t> nv12Scratch;
     std::vector<float> stereoScratch;
+    // Last, so it stops before anything it writes to is destroyed.
+    std::unique_ptr<RecordingTrackWorker> worker;
   };
+
+  static void warnIso(IsoWriterEntry& entry, const std::string& warning) {
+    std::lock_guard<std::mutex> lock(entry.statusMutex);
+    entry.status.warning = warning;
+    entry.pendingWarning = warning;
+  }
 
   // Lazily open one ISO writer when its first real frame arrives. A Zoom camera
   // (target size selected at join, #1203) opens at that size regardless of the
   // first frame's size; any other source opens at its native frame size.
-  bool openIsoWriter(IsoWriterEntry& entry, const VideoFrame& frame, std::string& error) {
+  static bool openIsoWriter(IsoWriterEntry& entry, const VideoFrame& frame) {
     const bool isI420 = frame.hasI420();
     int width = isI420 ? frame.i420Width : frame.pixelWidth;
     int height = isI420 ? frame.i420Height : frame.pixelHeight;
@@ -1215,28 +1314,109 @@ class AVFoundationEncoderSink final : public IEncoderSink {
       width = entry.targetWidth;
       height = entry.targetHeight;
     }
+    std::string error;
     entry.writer->setTailHoldsRealSample(true);
-    if (!entry.writer->open(entry.status.path, width, height, request_.fps,
-                            request_.targetBitrateMbps, request_.videoCodec, error,
+    entry.writer->setWaitsForBusyInput(entry.worker != nullptr);
+    if (!entry.writer->open(entry.status.path, width, height, entry.fps,
+                            entry.targetBitrateMbps, entry.videoCodec, error,
                             isI420 ? VideoInput::Nv12 : VideoInput::Bgra) ||
         (entry.hasAudio &&
-         !entry.writer->ensureAudioStream(2, 48000, request_.audioBitrateKbps, error)) ||
+         !entry.writer->ensureAudioStream(2, 48000, entry.audioBitrateKbps, error)) ||
         !entry.writer->beginWriting(error)) {
       entry.failed = true;
-      entry.status.warning = "ISO writer open failed: " + error;
-      raiseWarning("ISO " + entry.status.sourceId + ": " + entry.status.warning);
+      warnIso(entry, "ISO writer open failed: " + error);
       return false;
     }
-    entry.opened = true;
-    entry.status.trackOpen = true;
+    {
+      std::lock_guard<std::mutex> lock(entry.statusMutex);
+      entry.status.trackOpen = true;
+    }
+    entry.opened = true;  // published last: audio may follow from here
     return true;
   }
+
+  // One ISO picture into its file. Runs on the file's worker when it has one,
+  // otherwise on the submitting thread. Touches only the entry.
+  static void writeIsoVideo(IsoWriterEntry& entry, const VideoFrame& frame, int64_t pts) {
+    if (entry.failed) return;
+    if (!entry.opened && !openIsoWriter(entry, frame)) return;
+    std::string error;
+    AppendResult ok = AppendResult::Failed;
+    if (frame.hasI420()) {
+      const int openedW = entry.writer->openedWidth();
+      const int openedH = entry.writer->openedHeight();
+      if (frame.i420Width != openedW || frame.i420Height != openedH) {
+        // #482 / #1203: aspect-preserving, centred, legal-black letterbox —
+        // never a crop of the top-left corner.
+        conformI420ToNv12(frame.i420->data(), frame.i420Width, frame.i420Height, openedW,
+                          openedH, entry.nv12Scratch);
+      } else {
+        i420ToNv12(frame.i420->data(), frame.i420Width, frame.i420Height, entry.nv12Scratch);
+      }
+      ok = entry.writer->writeVideoNv12(entry.nv12Scratch.data(), openedW, openedH, pts, error);
+    } else if (frame.pixelWidth != entry.writer->openedWidth() ||
+               frame.pixelHeight != entry.writer->openedHeight()) {
+      // Same ruling as Windows: no BGRA scaler exists, so a size change after
+      // open is refused loudly rather than silently cropped/padded.
+      if (!entry.loggedSizeChange) {
+        entry.loggedSizeChange = true;
+        // The source id, never the guest's name: this warning reaches the triage summary and
+        // the support bundle, where a bare name cannot be scrubbed (finalization below already
+        // names the source id).
+        warnIso(entry, "ISO " + entry.status.sourceId + " changed size " + std::to_string(frame.pixelWidth) + "x" +
+                           std::to_string(frame.pixelHeight) + " after its writer opened at " +
+                           std::to_string(entry.writer->openedWidth()) + "x" +
+                           std::to_string(entry.writer->openedHeight()) +
+                           "; frames at the new size are not recorded.");
+      }
+      return;
+    } else {
+      ok = entry.writer->writeVideo(frame.pixels->data(), frame.pixelWidth, frame.pixelHeight,
+                                    frame.pixelStride, pts, error);
+    }
+    if (ok == AppendResult::Failed) warnIso(entry, "ISO video write failed: " + error);
+    // The first written picture ends the open allowance: from here this file's
+    // queue holds the operator's depth, not the startup burst.
+    if (ok == AppendResult::Appended && entry.worker && !entry.startupFinished) {
+      entry.startupFinished = true;
+      entry.worker->finishStartup();
+    }
+    std::lock_guard<std::mutex> lock(entry.statusMutex);
+    if (ok == AppendResult::NotReady) {
+      ++entry.status.droppedVideoFrames;  // Task 8 (D8): counted after the bounded wait, never silent
+    }
+    entry.status.videoFrameCount = entry.writer->videoFrameCount();
+    entry.status.bytesWritten = entry.writer->bytesWritten();
+  }
+
+  static void writeIsoAudio(IsoWriterEntry& entry, const IsoAudioWrite& write) {
+    if (entry.failed || !entry.opened) return;
+    std::string error;
+    if (write.silenceFrames > 0 &&
+        !entry.writer->writeAudioSilence(write.silenceFrames, write.silencePts100ns, error)) {
+      warnIso(entry, "ISO silence-fill failed: " + error);
+      return;
+    }
+    if (write.frameCount > 0 && !write.pcm.empty()) {
+      toStereo(write.pcm, write.channels, write.frameCount, entry.stereoScratch);
+      if (!entry.writer->writeAudio(entry.stereoScratch.data(), write.frameCount,
+                                    write.realPts100ns, error)) {
+        warnIso(entry, "ISO audio write failed: " + error);
+      }
+    }
+    std::lock_guard<std::mutex> lock(entry.statusMutex);
+    entry.status.audioSampleCount = entry.writer->audioSampleCount();
+  }
+
+  // Matches AsyncEncoderSink's finalize grace and the Windows track join bound.
+  static constexpr std::chrono::milliseconds kIsoWorkerJoinBound{4000};
 
   RecordingSessionRequest request_;
   OutputSession session_;
   std::filesystem::path programNameClaim_;
   AvfMp4Writer writer_;
-  std::map<std::string, IsoWriterEntry> isoWriters_;
+  std::map<std::string, std::unique_ptr<IsoWriterEntry>> isoWriters_;
+  bool independentIsoWriters_ = false;
   RecordingPtsClock clock_;
   std::atomic<int> audioContentLatencySamples_{0};
   bool recordingArmed_ = false;

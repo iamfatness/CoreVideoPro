@@ -433,6 +433,57 @@ TEST(AvfEncoderRecording, IsoTakesOwnSeparateDirectoriesAndManifests) {
   fs::remove_all(dir);
 }
 
+// The Windows per-file design on the Mac recorder: with independent ISO
+// writers on, each file is fed from its own worker and queue, and Stop writes
+// everything that was accepted before the file closes.
+TEST(AvfEncoderRecording, IndependentIsoWritersWriteEveryAcceptedFrameBeforeStop) {
+  MAKE_ENCODER_OR_SKIP(encoder);
+  encoder->enableIndependentIsoWriters();
+  ASSERT_TRUE(encoder->supportsIndependentRecordingQueues());
+  const auto dir = freshTempDir("iso-workers");
+  encoder->configureRecording(isoRequest(dir.string()));
+  const auto started = encoder->start({"recording"}, {"zoom:101", "capture:cam1"});
+  EXPECT_EQ(started.recordingStatus, "recording");
+
+  constexpr int kFrames = 20;
+  for (int i = 1; i <= kFrames; ++i) {
+    encoder->submit(frameWithFullBgra(i, 640, 360));
+    const auto pcm = tonePcm(960, 2);
+    encoder->submitAudio(pcm.data(), 960, 2, 48000);
+    std::vector<IsoSourceVideoFrame> iso;
+    iso.push_back({"zoom:101", "Alice", isoI420Frame("zoom:101", i, 90)});
+    iso.push_back({"capture:cam1", "Bob Jones", isoBgraFrame("capture:cam1", i)});
+    encoder->submitIsoVideo(iso);
+    // Feed at the real 60 fps rate. Each file's queue holds ten frames once
+    // its first picture is written; a burst faster than the encoder can ever
+    // run would overflow it, and that drop is the queue working as designed.
+    std::this_thread::sleep_for(std::chrono::milliseconds(16));
+  }
+  encoder->stopRecording();
+
+  const auto session = encoder->session();
+  EXPECT_EQ(session.recordingStatus, "stopped");
+  ASSERT_EQ(session.isoStreams.size(), 2u);
+  for (const auto& stream : session.isoStreams) {
+    EXPECT_TRUE(stream.trackOpen) << stream.sourceId;
+    EXPECT_TRUE(stream.warning.empty()) << stream.warning;
+    EXPECT_TRUE(stream.writeQueue.observed) << stream.sourceId;
+    EXPECT_EQ(stream.writeQueue.depth, 10u) << "the default write-queue depth";
+    EXPECT_EQ(stream.writeQueue.accepted, static_cast<uint64_t>(kFrames)) << stream.sourceId;
+    EXPECT_EQ(stream.writeQueue.completed, static_cast<uint64_t>(kFrames)) << stream.sourceId;
+    EXPECT_EQ(stream.writeQueue.queued, 0u) << stream.sourceId;
+    EXPECT_EQ(stream.droppedVideoFrames, 0u) << stream.sourceId;
+    EXPECT_EQ(stream.videoFrameCount, kFrames) << stream.sourceId;
+    std::error_code ec;
+    EXPECT_GT(std::filesystem::file_size(stream.path, ec), 0u) << stream.path;
+  }
+  // A second take starts clean workers and files.
+  const auto again = encoder->start({"recording"}, {"zoom:101", "capture:cam1"});
+  EXPECT_EQ(again.recordingStatus, "recording");
+  encoder->stopRecording();
+  std::filesystem::remove_all(dir);
+}
+
 TEST(AvfEncoderRecording, IsoWritersProduceIndependentFilesWithManifest) {
   MAKE_ENCODER_OR_SKIP(encoder);
   const auto dir = freshTempDir("iso");
