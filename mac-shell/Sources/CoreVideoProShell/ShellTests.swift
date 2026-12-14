@@ -2462,12 +2462,23 @@ enum ShellTests {
         var nine = RecordingIsoSelection()
         let ids = (1...9).map { "zoom:\($0)" }
         expectEqual(nine.resolve(recordingRequested: true, enabled: true, selected: Set(ids),
-                                 eligible: ids, assigned: Set(ids)), Array(ids.prefix(8)),
-                    "eight-writer cap")
+                                 eligible: ids, assigned: Set(ids)),
+                    Array(ids.prefix(RecordingIsoSelection.limit)),
+                    "Mac writer cap")
         nine.noteOperatorEdit()
         expectEqual(nine.resolve(recordingRequested: true, enabled: true, selected: Set(ids),
-                                 eligible: [ids[8]], assigned: Set(ids)), Array(ids.prefix(8)),
+                                 eligible: [ids[8]], assigned: Set(ids)),
+                    Array(ids.prefix(RecordingIsoSelection.limit)),
                     "retained sources keep their slots under the cap")
+        expectEqual(RecordingIsoSelection.limit, 4, "a Mac take carries four ISOs")
+        let four = Set(ids.prefix(4))
+        expect(RecordingIsoSelection.admits(arming: ids[3], visible: Set(ids.prefix(3))),
+               "the fourth ISO is admitted")
+        expect(!RecordingIsoSelection.admits(arming: ids[4], visible: four),
+               "a fifth ISO is refused")
+        expect(RecordingIsoSelection.admits(arming: ids[0], visible: four),
+               "an armed ISO can always be toggled off")
+        expect(RecordingIsoSelection.limitNotice.contains("4"), "the refusal names the limit")
     }
 
     private static func testIsoPreflightWarnsLoudly() {

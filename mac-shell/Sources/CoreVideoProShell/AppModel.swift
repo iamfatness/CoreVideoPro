@@ -1386,7 +1386,9 @@ final class AppModel: ObservableObject {
         monitorDeviceChoice = prefs.monitorDeviceId ?? ""
         monitorDeviceChoiceName = prefs.monitorDeviceName ?? ""
         isoRecordingEnabled = prefs.isoRecordingEnabled
-        isoSelectedSourceIds = Set(prefs.isoSelectedSourceIds)
+        // A show saved before the Mac limit may carry more; keep the first few
+        // in the order the resolver would have recorded them.
+        isoSelectedSourceIds = Set(prefs.isoSelectedSourceIds.sorted().prefix(RecordingIsoSelection.limit))
         pruneStaleZoomIsoIntent()   // last meeting's unslotted guests
         autoTakeEnabled = false // Ignore legacy saved auto-take intent in the first release.
         autoConfidenceThreshold = prefs.autoConfidenceThreshold
@@ -3424,6 +3426,11 @@ final class AppModel: ObservableObject {
     func toggleSlotIso(_ slotId: Int) {
         guard let slot = slots.first(where: { $0.id == slotId }),
               let key = slot.sourceKey else { return }
+        guard isoSelectedSourceIds.contains(key)
+                || RecordingIsoSelection.admits(arming: key, visible: visibleIsoSelection) else {
+            sourcesStatus = RecordingIsoSelection.limitNotice
+            return
+        }
         recordingIso.noteOperatorEdit()
         if isoSelectedSourceIds.contains(key) {
             isoSelectedSourceIds.remove(key)
@@ -6208,7 +6215,7 @@ final class AppModel: ObservableObject {
     // ── routing matrix (video: ISO columns exclusive, multiview membership) ──
 
     // One source per ISO column (the Windows exclusive-destination rule).
-    @Published var isoColumnAssignments: [Int: String] = [:]  // 1...8 → sourceId
+    @Published var isoColumnAssignments: [Int: String] = [:]  // 1...limit → sourceId
 
     struct RoutingRow: Identifiable {
         let id: String       // routing sourceId (zoom:<pid> / capture:<id> / synthetic)
@@ -6296,7 +6303,7 @@ final class AppModel: ObservableObject {
         var columns = isoColumnAssignments.filter { visible.contains($0.value) }
         let placed = Set(columns.values)
         for source in visible.sorted() where !placed.contains(source) {
-            guard let free = (1...8).first(where: { columns[$0] == nil }) else { break }
+            guard let free = (1...RecordingIsoSelection.limit).first(where: { columns[$0] == nil }) else { break }
             columns[free] = source
         }
         if columns != isoColumnAssignments { isoColumnAssignments = columns }
@@ -6331,7 +6338,7 @@ final class AppModel: ObservableObject {
                             recording: Bool?) -> [String] {
         // Windows ComputeEligiblePresentIsoSourceIds (ShowInputsCoordinator.cs
         // :334-365): only ASSIGNED, present sources are eligible, and a video-off
-        // Zoom guest never takes one of the 8 ISO encoder slots. Unassign keeps
+        // Zoom guest never takes one of the ISO encoder slots (four on Mac). Unassign keeps
         // the source's ISO intent but removes it from what records.
         let present = Set(roster.filter(\.hasVideo).map { "zoom:" + $0.id })
             .union(captureDevices.filter { $0.connectionState == "connected" }
@@ -6346,6 +6353,11 @@ final class AppModel: ObservableObject {
     }
 
     func toggleIsoSource(_ sourceId: String) {
+        guard isoSelectedSourceIds.contains(sourceId)
+                || RecordingIsoSelection.admits(arming: sourceId, visible: visibleIsoSelection) else {
+            sourcesStatus = RecordingIsoSelection.limitNotice
+            return
+        }
         recordingIso.noteOperatorEdit()
         if isoSelectedSourceIds.contains(sourceId) {
             isoSelectedSourceIds.remove(sourceId)

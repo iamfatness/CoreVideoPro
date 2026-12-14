@@ -1,6 +1,7 @@
 #include "core/BoundedAsyncLog.h"
 #include "modules/RecordingQueuePolicy.h"
 #include "core/MediaCore.h"
+#include "core/IsoRecordingLimit.h"
 #include "core/MultiviewFeed.h"
 #include "core/CoreStateCapture.h"
 #include "core/AudioObservationFootprint.h"
@@ -3019,10 +3020,17 @@ void MediaCore::configureEncoderRecordingRequest() {
 
 std::vector<std::string> MediaCore::readIsoSourceIds(const rpc::Json& command) const {
   // Prefer the ISO-1 scheme-qualified list; fall back to the legacy bare-id list.
-  if (command.get("isoSourceIds")) {
-    return command.getStringArray("isoSourceIds");
+  auto ids = command.get("isoSourceIds") ? command.getStringArray("isoSourceIds")
+                                         : command.getStringArray("isoParticipantIds");
+  // The platform limit holds whatever the shell sends. The kept ids are the
+  // first ones in the order given, and the snapshot's isoSourceIds mirrors
+  // them, so the operator reads what will record.
+  if (ids.size() > kMaxIsoRecordings) {
+    ::corevideo::core::nativeLogf("[recording] ISO selection of %zu trimmed to the platform limit of %zu\n", ids.size(),
+               kMaxIsoRecordings);
+    ids.resize(kMaxIsoRecordings);
   }
-  return command.getStringArray("isoParticipantIds");
+  return ids;
 }
 
 std::string MediaCore::normalizeIsoSourceId(const std::string& rawId) {

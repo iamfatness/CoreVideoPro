@@ -575,7 +575,7 @@ struct TabPill: View {
 struct RoutingPane: View {
     @EnvironmentObject var model: AppModel
 
-    let isoColumns = Array(1...8)
+    let isoColumns = Array(1...RecordingIsoSelection.limit)
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {

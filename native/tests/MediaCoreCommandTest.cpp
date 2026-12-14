@@ -2,6 +2,7 @@
 #include "core/AudioControlSourcePolicy.h"
 #include "core/BoundedAsyncLog.h"
 #include "core/CoreStateCapture.h"
+#include "core/IsoRecordingLimit.h"
 #include "core/StreamBackpressurePolicy.h"
 #include "core/MediaCore.h"
 #include "core/RenderTickPhases.h"
@@ -2007,7 +2008,11 @@ TEST(MediaCoreCommand, ProfileMirrorsNativeMediaCoreShape) {
   EXPECT_EQ(profile.getString("maxProgramResolution"), "3840x2160");
   EXPECT_EQ(profile.get("maxProgramFps")->asNumber(), 60);
   EXPECT_GE(profile.get("maxParticipantFeeds")->asNumber(), 8);
-  EXPECT_GE(profile.get("maxIsoRecordings")->asNumber(), 8);
+#if defined(__APPLE__)
+  EXPECT_EQ(profile.get("maxIsoRecordings")->asNumber(), 4);
+#else
+  EXPECT_EQ(profile.get("maxIsoRecordings")->asNumber(), 8);
+#endif
   ASSERT_NE(profile.get("capabilities"), nullptr);
   const auto& capabilities = *profile.get("capabilities");
   EXPECT_TRUE(jsonArrayContains(capabilities, "audio-mixer"));
@@ -10974,8 +10979,10 @@ TEST(MediaCoreRenderGather, IsoDisplayNamesFollowRosterChangesBeforeTheNextTick)
   runtime->applyEngineEventForTest(*lateRoster);
   runtime->applyEngineEventForTest(*event); // Delayed older roster must not replace the names.
 
+  // Four ids: the Mac ISO limit. A participant missing from the roster is
+  // covered after Leave below, where every name falls back to its id.
   const corevideo::rpc::Json isoIds = corevideo::rpc::Json::Array{
-      "zoom:1", "zoom:2", "zoom:3", "zoom:4", "capture:local-camera"};
+      "zoom:1", "zoom:2", "zoom:3", "capture:local-camera"};
   const auto guardBefore = corevideo::modules::EngineMutexGuardrail::forbiddenAcquisitions().load();
   {
     corevideo::modules::ForbidEngineMutexScope forbid("test.cmd");
@@ -10985,7 +10992,6 @@ TEST(MediaCoreRenderGather, IsoDisplayNamesFollowRosterChangesBeforeTheNextTick)
   EXPECT_EQ(capture->names.at("zoom:1"), "Alice");
   EXPECT_EQ(capture->names.at("zoom:2"), "Zoom User 2");
   EXPECT_EQ(capture->names.at("zoom:3"), "Late Guest");
-  EXPECT_EQ(capture->names.at("zoom:4"), "4");
   EXPECT_EQ(capture->sizes.at("zoom:1"), (std::pair{1920, 1080}));
   EXPECT_EQ(capture->sizes.at("capture:local-camera"), (std::pair{0, 0}));
 
@@ -11000,6 +11006,30 @@ TEST(MediaCoreRenderGather, IsoDisplayNamesFollowRosterChangesBeforeTheNextTick)
   EXPECT_EQ(capture->names.at("zoom:3"), "3");
   EXPECT_EQ(corevideo::modules::EngineMutexGuardrail::forbiddenAcquisitions().load(), guardBefore)
       << "ISO display name resolution took the Zoom engine mutex";
+  core.reset();
+}
+
+TEST(MediaCoreRenderGather, IsoSelectionIsTrimmedToThePlatformLimit) {
+  auto modules = corevideo::modules::createStubModules();
+  auto encoder = std::make_unique<IsoNameCapturingEncoder>();
+  auto* capture = encoder.get();
+  modules.encoder = std::move(encoder);
+  auto core = std::make_unique<corevideo::core::MediaCore>(std::move(modules));
+  corevideo::rpc::Json::Array isoIds;
+  for (int id = 1; id <= 10; ++id) isoIds.emplace_back("capture:camera-" + std::to_string(id));
+  (void)core->applyCommand(corevideo::rpc::Json::Object{
+      {"type", "start-recording-session"}, {"sessionId", "iso-limit"}, {"isoSourceIds", isoIds}});
+  const auto limit = corevideo::core::kMaxIsoRecordings;
+#if defined(__APPLE__)
+  EXPECT_EQ(limit, 4u);
+#else
+  EXPECT_EQ(limit, 8u);
+#endif
+  ASSERT_EQ(capture->names.size(), limit);
+  // The kept sources are the first ones in the order the shell sent them.
+  EXPECT_EQ(capture->names.count("capture:camera-1"), 1u);
+  EXPECT_EQ(capture->names.count("capture:camera-" + std::to_string(limit)), 1u);
+  EXPECT_EQ(capture->names.count("capture:camera-" + std::to_string(limit + 1)), 0u);
   core.reset();
 }
 

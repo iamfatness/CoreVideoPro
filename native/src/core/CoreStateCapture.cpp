@@ -3,6 +3,7 @@
 #include "modules/SharedGpuVideoEncoder.h"
 #include "modules/RecordingQueuePolicy.h"
 #include "core/MediaCore.h"
+#include "core/IsoRecordingLimit.h"
 #include "core/AudioObservationFootprint.h"
 #include "core/DeliveryTrace.h"
 #include "modules/MonitorInputEvidence.h"
@@ -1522,7 +1523,7 @@ rpc::Json CoreStateCapture::profile(const AudioOutputObservation& observation) c
       {"maxProgramResolution", "3840x2160"},
       {"maxProgramFps", 60},
       {"maxParticipantFeeds", 10},
-      {"maxIsoRecordings", 8},
+      {"maxIsoRecordings", static_cast<double>(kMaxIsoRecordings)},
       {"capabilities", capabilities.available},
       {"capabilityStates", capabilities.states},
   };
