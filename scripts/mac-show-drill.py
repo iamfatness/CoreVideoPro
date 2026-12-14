@@ -345,7 +345,7 @@ def load_env(sources):
     }
 
 
-def strict_audio_spine():
+def strict_audio_spine(iso_participants=()):
     # The fake engine auto-subscribes video only. A meeting-audio subscription
     # publishes its deterministic tone through the production Zoom PCM ring.
     return {
@@ -353,8 +353,14 @@ def strict_audio_spine():
                       "checks": [], "blockers": [], "warnings": []},
         "participants": [{"sdkUserId": "101", "displayName": "show-drill", "role": "guest",
                           "videoOn": True, "muted": False, "talking": True, "audioLevel": 60}],
+        # ISO-recorded participants are subscribed the way the shell does it
+        # (an explicit camera stream), which is what the every-arrival ISO feed
+        # is keyed on; the fake engine's automatic streams do not carry it.
         "subscriptions": [{"participantId": "101", "kind": "meeting-audio", "purpose": "program",
-                           "priority": 0}],
+                           "priority": 0}] + [
+            {"participantId": str(pid), "kind": "participant-video", "purpose": "program",
+             "priority": index + 1, "resolution": "1080p"}
+            for index, pid in enumerate(iso_participants)],
         "startCapture": True, "blocked": False, "warnings": [], "summary": "Show drill meeting audio",
     }
 
@@ -666,6 +672,21 @@ def iso_verdict(snapshot, iso_ids, ffprobe, frame_rate=60.0):
     that was written twice with fresh timestamps. Report it as that.
     """
     failures = []
+    def find_key(node, key):
+        if isinstance(node, dict):
+            if key in node:
+                return node[key]
+            for value in node.values():
+                found = find_key(value, key)
+                if found is not None:
+                    return found
+        return None
+    chain = find_key(snapshot, "isoVideoBySource") or {}
+    for source_id in sorted(chain):
+        row = chain[source_id]
+        print(f"ISO chain {source_id}: " + " ".join(
+            f"{name}={int(row.get(name) or 0)}" for name in
+            ("queued", "heldFrameSuppressed", "queueOverflowed", "submitted", "duplicateRejected", "dropped", "written")))
     streams = [s for s in (snapshot.get("recording", {}).get("streams") or []) if s.get("kind") == "iso"]
     by_source = {s.get("sourceId"): s for s in streams}
     if len(streams) != len(iso_ids):
@@ -1251,7 +1272,8 @@ def main():
             return 1
         if args.strict_output_delivery:
             audio = core.request({"type": "zoom-media-spine-sync", "elapsedMs": 250,
-                                  "spinePayload": strict_audio_spine()}, step="synthetic-audio")
+                                  "spinePayload": strict_audio_spine(
+                                      [101 + i for i in range(args.iso or 0)])}, step="synthetic-audio")
             if not audio or audio.get("ok") is False:
                 print("FAIL could not subscribe the synthetic Zoom test tone")
                 core.kill()
@@ -1980,6 +2002,9 @@ def main():
     for line in core.stderr:
         if "[vt-stream]" in line:
             print(f"STREAM encoder {line.strip()}")
+    iso_lines = [line.strip() for line in core.stderr if "iso" in line.lower()]
+    for line in iso_lines[:12] + iso_lines[-6:]:
+        print(f"ISO core log: {line[:260]}")
     if args.iso:
         failures.extend(iso_verdict((iso_final or {}).get("snapshot") or snapshot,
                                     iso_source_ids(args.iso), "ffprobe"))

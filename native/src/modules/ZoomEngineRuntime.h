@@ -117,13 +117,9 @@ class ZoomEngineRuntime {
   [[nodiscard]] std::vector<VideoFrame> latestDecodedVideoFrames(int64_t timestampMs);
   void setVideoConsumerDemand(const std::vector<SourceVideoDemand>& demands);
   void appendCpuVideoFrames(std::vector<VideoFrame>& destination);
-  static constexpr bool independentIsoVideoSupported() {
-#if defined(__APPLE__)
-    return false; // The separate macOS SDK helper has not adopted this transport.
-#else
-    return true;
-#endif
-  }
+  // Every engine (Windows, the macOS SDK helper, the fake) writes the ISO
+  // arrival ring, so ISO files are fed every arrival on every platform.
+  static constexpr bool independentIsoVideoSupported() { return true; }
   [[nodiscard]] std::vector<VideoFrame> pollCompositorVideoFrames(int64_t timestampMs);
   [[nodiscard]] std::vector<AudioFrame> pollCompositorAudioFrames(int64_t timestampMs);
 

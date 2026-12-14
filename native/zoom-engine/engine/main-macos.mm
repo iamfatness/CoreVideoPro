@@ -81,6 +81,8 @@
 #include <signal.h>
 #include <sys/stat.h>
 #include "engine-writer.h"
+#include "iso-video-demand.h"
+#include "iso-video-ring.h"
 #include "i420-content-range-tracker.h"
 #include "i420-even-frame.h"
 #include "i420-range-expand.h"
@@ -996,6 +998,11 @@ static uint32_t shm_seq_begin(uint32_t current)
 // C++ ivars inside an ObjC class.
 struct VideoTarget {
     ShmRegion shm;
+    // ISO arrival ring (shared/iso-video-ring.h): every published frame of a
+    // source the core is ISO-recording, so the file does not depend on which
+    // frames the Program tick happened to sample. Created on demand.
+    ShmRegion iso_shm;
+    bool      iso_fail_reported = false;
     uint32_t requested_resolution = 1;
     uint64_t  frame_count = 0;
     uint32_t  last_beacon_w = 0;    // beacon dedup: emit on dims change
@@ -1337,6 +1344,28 @@ static void video_on_frame(uint32_t participant_id, uint64_t epoch, ZoomSDKYUVRa
         std::atomic_thread_fence(std::memory_order_release);
         hdr->sequence = seq + 1;
 
+        // ISO arrival ring: the same picture and sequence just published, so
+        // the core can record every arrival of an ISO-armed source.
+        if (const uint32_t iso_epoch = IsoVideoDemand::instance().get(source_uuid)) {
+            const bool mapped = target.iso_shm.ptr ||
+                shm_region_create(target.iso_shm, EngineIpc::shm_prefix() + source_uuid + "-iso",
+                                  zoom_iso::bytes);
+            const auto captured = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                std::chrono::steady_clock::now().time_since_epoch()).count() / 100;
+            const auto *published = reinterpret_cast<const uint8_t *>(pixels);
+            const bool wrote = mapped &&
+                zoom_iso::write(target.iso_shm.ptr, target.iso_shm.size, iso_epoch, seq + 1, w, h,
+                                published, published + y_len, published + y_len + y_len / 4, captured);
+            if (!wrote && !target.iso_fail_reported) {
+                target.iso_fail_reported = true;  // once per failure episode
+                EngineIpc::write("{\"cmd\":\"error\",\"stage\":\"iso_video\",\"reason\":\"arrival_ring_write_failed\"}");
+            } else if (wrote) {
+                target.iso_fail_reported = false;
+            }
+        } else if (target.iso_shm.ptr) {
+            shm_region_destroy(target.iso_shm);
+        }
+
         live.attempts = 0; // a frame reached SHM; a subsequent outage starts a new budget
         ++target.frame_count;
         if (target.frame_count == 1 && (w != src_w || h != src_h)) {
@@ -1394,7 +1423,10 @@ static void video_teardown_locked(uint32_t participant_id)
     auto it = g_video.find(participant_id);
     if (it == g_video.end()) return;
     video_release_renderer_locked(it->second);
-    for (auto &t : it->second.targets) shm_region_destroy(t.second.shm);
+    for (auto &t : it->second.targets) {
+        shm_region_destroy(t.second.shm);
+        shm_region_destroy(t.second.iso_shm);
+    }
     g_video.erase(it);
 }
 
@@ -1435,6 +1467,7 @@ static void video_subscribe(uint32_t participant_id, const std::string &source_u
             auto t = old->second.targets.find(source_uuid);
             if (t != old->second.targets.end()) {
                 shm_region_destroy(t->second.shm);
+                shm_region_destroy(t->second.iso_shm);
                 old->second.targets.erase(t);
             }
             if (old->second.targets.empty()) video_teardown_locked(bound->second);
@@ -1587,6 +1620,7 @@ static void video_unsubscribe(const std::string &source_uuid)
     auto t = sub->second.targets.find(source_uuid);
     if (t != sub->second.targets.end()) {
         shm_region_destroy(t->second.shm);
+        shm_region_destroy(t->second.iso_shm);
         sub->second.targets.erase(t);
     }
     if (sub->second.targets.empty()) video_teardown_locked(participant_id);
@@ -3015,6 +3049,10 @@ int main(int argc, char **argv)
                     const uint32_t pid = json_uint(msg, "participant_id");
                     video_subscribe(pid, uuid, res);
                 });
+            } else if (engine_command_name(line) == "iso_video") {
+                // Leaf table only (no SDK call), so it is set on this thread.
+                if (!IsoVideoDemand::instance().set(json_str(msg, "source_uuid"), json_uint(msg, "epoch")))
+                    EngineIpc::write("{\"cmd\":\"error\",\"stage\":\"iso_video\",\"reason\":\"arrival_ring_capacity\"}");
             } else {
                 // Unknown or missing cmd: log each distinct name once (bounded)
                 // so an unhandled command is visible instead of vanishing.
