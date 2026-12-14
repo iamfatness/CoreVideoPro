@@ -518,10 +518,10 @@ class SrtStreamReceiver:
         self.watcher.start()
         print(f"STREAM SRT listener on :{self.port} ({self.receiver}) -> {self.stem}-N.ts")
 
-    def start_command(self, destinations):
+    def start_command(self, destinations, iso_ids=()):
         self.started_at = self.started_at or time.monotonic()
         return {"type": "start-program-output", "destinations": destinations,
-                "isoSourceIds": [], "isoParticipantIds": [],
+                "isoSourceIds": list(iso_ids), "isoParticipantIds": legacy_iso_ids(iso_ids),
                 "destinationSettings": [{
                     "id": "srt", "label": "show-drill", "protocol": "srt",
                     "host": "127.0.0.1", "port": self.port, "mode": "caller", "latencyMs": 120,
@@ -627,6 +627,100 @@ def check_delivered_media(path, ffprobe, ffmpeg, seconds, destination):
                 failures.append(f"--strict-output-delivery: {destination} carries no audible test signal")
             else:
                 print(f"OUTPUT {destination} decoded audio peak: {peak[1]} dBFS")
+    return failures
+
+
+def iso_source_ids(count):
+    """The first `count` synthetic Zoom feeds (the fake engine numbers them 101..)."""
+    return [f"zoom:{101 + i}" for i in range(count)]
+
+
+def legacy_iso_ids(iso_ids):
+    return [i.split(":", 1)[1] for i in iso_ids if i.startswith("zoom:")]
+
+
+# An ISO is written at its source's own cadence. One and a half frame periods
+# between neighbouring pictures is a missing picture, not timestamp jitter.
+ISO_GAP_FRAME_PERIODS = 1.5
+
+
+def iso_packet_times(path, ffprobe):
+    probe = subprocess.run(
+        [ffprobe, "-hide_banner", "-v", "error", "-select_streams", "v:0", "-count_frames",
+         "-show_entries", "stream=width,height,nb_read_frames:packet=pts_time", "-of", "json", path],
+        capture_output=True, text=True, timeout=180)
+    if probe.returncode != 0:
+        raise RuntimeError((probe.stderr or "").strip()[:200] or f"ffprobe exited {probe.returncode}")
+    data = json.loads(probe.stdout)
+    stream = (data.get("streams") or [{}])[0]
+    times = sorted(float(p["pts_time"]) for p in data.get("packets", []) if p.get("pts_time") not in (None, "N/A"))
+    return int(stream.get("width") or 0), int(stream.get("height") or 0), int(stream.get("nb_read_frames") or 0), times
+
+
+def iso_verdict(snapshot, iso_ids, ffprobe, frame_rate=60.0):
+    """Judge every armed ISO from what its writer reported and what its file holds.
+
+    This checks writer loss counters, the decoded picture count against the
+    writer's own count, and the spacing of picture timestamps. It does not
+    compare pixel identities with source arrivals, so it cannot see a picture
+    that was written twice with fresh timestamps. Report it as that.
+    """
+    failures = []
+    streams = [s for s in (snapshot.get("recording", {}).get("streams") or []) if s.get("kind") == "iso"]
+    by_source = {s.get("sourceId"): s for s in streams}
+    if len(streams) != len(iso_ids):
+        failures.append(f"--iso: armed {len(iso_ids)} ISO recordings, the core reports {len(streams)}")
+    period = 1.0 / frame_rate
+    for source_id in iso_ids:
+        stream = by_source.get(source_id)
+        if stream is None:
+            failures.append(f"--iso: {source_id} has no ISO writer in the snapshot")
+            continue
+        label = f"ISO {source_id}"
+        path = stream.get("path") or ""
+        if not os.path.isabs(path):
+            path = os.path.join(REPO, path) if path else ""
+        problems = []
+        if stream.get("warning"):
+            problems.append(f"writer warning: {stream['warning']}")
+        if stream.get("droppedFrames"):
+            problems.append(f"writer dropped {int(stream['droppedFrames'])} video frames")
+        if stream.get("fallbackReason"):
+            problems.append(f"encoder fallback: {stream['fallbackReason']}")
+        written = int(stream.get("framesWritten") or 0)
+        held = int(stream.get("heldFrames") or 0)
+        tail = int(stream.get("tailFrames") or 0)
+        if not path or not os.path.isfile(path):
+            failures.append(f"--iso: {label} wrote no file (path={path or 'none'})")
+            continue
+        try:
+            width, height, decoded, times = iso_packet_times(path, ffprobe)
+        except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as error:
+            failures.append(f"--iso: {label} could not be read back: {error}")
+            continue
+        if (width, height) != (1920, 1080):
+            problems.append(f"file is {width}x{height}, expected 1920x1080")
+        if decoded != written + tail:
+            problems.append(f"file decodes {decoded} pictures, writer reported {written} plus {tail} tail")
+        gaps = [(b - a) for a, b in zip(times, times[1:]) if (b - a) > ISO_GAP_FRAME_PERIODS * period]
+        # A held picture is a counted, source-caused repeat (owner ruling
+        # 2026-10-23); it sits a second or more after its predecessor.
+        unexplained = len(gaps) - held
+        if unexplained > 0:
+            problems.append(f"{len(gaps)} timestamp gaps over {ISO_GAP_FRAME_PERIODS} frame periods "
+                            f"(worst {max(gaps) * 1000:.1f} ms), {held} explained by held frames")
+        span = (times[-1] - times[0]) if len(times) > 1 else 0.0
+        rate = (len(times) - 1) / span if span > 0 else 0.0
+        if span > 0 and abs(rate - frame_rate) > 0.5:
+            problems.append(f"pictures arrive at {rate:.2f} fps, expected {frame_rate:.0f}")
+        row = (f"{label}: {decoded} pictures over {span:.1f}s at {rate:.2f} fps, dropped "
+               f"{int(stream.get('droppedFrames') or 0)}, held={held}"
+               f"{', source stalled' if held else ''}, encoder {stream.get('encoderPath') or 'unreported'}")
+        if problems:
+            print(f"FAIL {row}")
+            failures.extend(f"--iso: {label}: {problem}" for problem in problems)
+        else:
+            print(f"PASS {row}")
     return failures
 
 
@@ -1076,6 +1170,9 @@ def main():
                              "(default: COREVIDEO_FFMPEG_BIN_DIR). Never Homebrew's GPL build.")
     parser.add_argument("--strict-output-delivery", action="store_true",
                         help="record during operator traffic and require one continuously decodable SRT capture")
+    parser.add_argument("--iso", type=int, default=0, metavar="COUNT",
+                        help="with --strict-output-delivery: also record COUNT ISO files from the first "
+                             "synthetic feeds and judge each writer and file")
     parser.add_argument("--measure-meter-latency", action="store_true",
                         help="measure two synthetic audio steps through the separate Mac meter event feed")
     args = parser.parse_args()
@@ -1085,6 +1182,10 @@ def main():
         parser.error("--strict-output-delivery requires synthetic sources via --load")
     if args.strict_output_delivery and args.advisory_recorded_rate:
         parser.error("--strict-output-delivery requires the recording rate gate")
+    if args.iso and not args.strict_output_delivery:
+        parser.error("--iso requires --strict-output-delivery")
+    if args.iso < 0 or args.iso > args.load:
+        parser.error("--iso needs that many synthetic sources via --load")
     if args.measure_meter_latency and not args.strict_output_delivery:
         parser.error("--measure-meter-latency requires --strict-output-delivery")
     folder = os.path.join(REPO, "artifacts", "show-drill")
@@ -1297,13 +1398,14 @@ def main():
 
     def start_recording(elapsed):
         # Output configuration replaces the destination set. Keep SRT in the batch.
+        iso_ids = iso_source_ids(args.iso)
         return step("record-start", [
-            stream.start_command(["recording", "srt"]) if stream else
+            stream.start_command(["recording", "srt"], iso_ids) if stream else
             {"type": "start-program-output", "destinations": ["recording"],
-             "isoSourceIds": [], "isoParticipantIds": []},
+             "isoSourceIds": iso_ids, "isoParticipantIds": legacy_iso_ids(iso_ids)},
             {"type": "set-recording-targets", "targetFolder": folder,
              "filenamePrefix": "drill", "format": "mp4", "quality": "high",
-             "isoSourceIds": [], "isoParticipantIds": []},
+             "isoSourceIds": iso_ids, "isoParticipantIds": legacy_iso_ids(iso_ids)},
             {"type": "start-recording-session", "sessionId": "drill"},
         ], elapsed)
 
@@ -1408,6 +1510,10 @@ def main():
     step("encoder-stop", [{"type": "stop-encoder-session",
                            "reason": "drill complete"}], stop_elapsed + 1000)
     time.sleep(2.5)
+    iso_final = None
+    if args.iso:
+        # The writers finalize after Stop returns; read their closing counts.
+        iso_final = step("iso-final", [], stop_elapsed + 4000)
     # The last [render] window the gates read below was rendered with the
     # graphics still on air; only now clear Program and prove the limit is not wedged.
     last_render_with_graphics = next(
@@ -1871,6 +1977,12 @@ def main():
             print(f"  {line}")
 
     core.kill()
+    for line in core.stderr:
+        if "[vt-stream]" in line:
+            print(f"STREAM encoder {line.strip()}")
+    if args.iso:
+        failures.extend(iso_verdict((iso_final or {}).get("snapshot") or snapshot,
+                                    iso_source_ids(args.iso), "ffprobe"))
     if stream:
         failures.extend(stream.verdict(snapshot, core.stderr, expected_stream_end))
         if args.strict_output_delivery and artifact and os.path.isfile(artifact):
