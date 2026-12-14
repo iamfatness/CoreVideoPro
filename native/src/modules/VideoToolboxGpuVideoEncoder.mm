@@ -24,10 +24,13 @@ namespace corevideo::modules {
 
 namespace {
 
-constexpr int kSteadyMaxInFlight = 2;
-// The Metal encoder export ring has three surfaces. Use the spare slot while
-// the first VideoToolbox callback is pending to absorb cold encoder latency.
-constexpr int kStartupMaxInFlight = 3;
+// The Metal encoder export ring has six surfaces (kEncoderRingSize). Five may
+// be in flight, so a stall of the shared hardware encoder delays the stream by
+// up to five frame periods instead of discarding frames; the sixth stays free
+// for the compositor to write. Use that spare slot too while the first
+// VideoToolbox callback is pending, to absorb cold encoder latency.
+constexpr int kSteadyMaxInFlight = 5;
+constexpr int kStartupMaxInFlight = 6;
 constexpr auto kPublishWait = std::chrono::milliseconds(34);  // Windows keyed-mutex consumer timeout
 constexpr int kMaxConsecutiveErrors = 30;
 
@@ -76,6 +79,10 @@ struct VideoToolboxGpuVideoEncoder::Impl : std::enable_shared_from_this<VideoToo
   std::atomic<bool> receivedFirstOutput{false};
   std::atomic<int> inFlight{0};
   std::atomic<int64_t> skipped{0};
+  // Why a frame did not reach the stream, by cause, so a short stream can be
+  // attributed. `skipped` stays their total.
+  std::atomic<int64_t> offered{0}, emitted{0};
+  std::atomic<int64_t> refusedInFlight{0}, missingSurface{0}, droppedByEncoder{0};
   std::atomic<int> consecutiveErrors{0};
   mutable std::mutex failureMutex;
   std::string failure;
@@ -117,8 +124,10 @@ struct VideoToolboxGpuVideoEncoder::Impl : std::enable_shared_from_this<VideoToo
     }
     if ((infoFlags & kVTEncodeInfo_FrameDropped) != 0 || sample == nullptr) {
       self->skipped.fetch_add(1);
+      self->droppedByEncoder.fetch_add(1);
       return;
     }
+    self->emitted.fetch_add(1);
     if (!self->receivedFirstOutput.load(std::memory_order_relaxed)) {
       self->receivedFirstOutput.store(true, std::memory_order_relaxed);
     }
@@ -427,8 +436,10 @@ bool VideoToolboxGpuVideoEncoder::submit(const GpuVideoEncoderFrame& frame) {
   Impl& s = *impl_;
   std::lock_guard<std::mutex> gate(s.submitMutex);
   if (!s.running.load() || !s.healthy.load()) return false;
+  s.offered.fetch_add(1);
   if (frame.iosurfaceId == 0) {
     s.skipped.fetch_add(1);
+    s.missingSurface.fetch_add(1);
     return true;
   }
   const int limit = s.receivedFirstOutput.load(std::memory_order_relaxed)
@@ -436,6 +447,7 @@ bool VideoToolboxGpuVideoEncoder::submit(const GpuVideoEncoderFrame& frame) {
   if (s.inFlight.fetch_add(1) >= limit) {
     s.inFlight.fetch_sub(1);
     s.skipped.fetch_add(1);
+    s.refusedInFlight.fetch_add(1);
     return true;
   }
   std::shared_ptr<Impl> owner = impl_;
@@ -472,6 +484,13 @@ void VideoToolboxGpuVideoEncoder::stop() {
     s.session = nullptr;
   }
   s.queue = nullptr;  // ARC releases the dispatch queue
+  if (wasRunning) {
+    ::corevideo::core::nativeLogf(
+        "[vt-stream] offered=%lld emitted=%lld skipped=%lld (in-flight limit %lld, no surface %lld, encoder dropped %lld)\n",
+        static_cast<long long>(s.offered.load()), static_cast<long long>(s.emitted.load()),
+        static_cast<long long>(s.skipped.load()), static_cast<long long>(s.refusedInFlight.load()),
+        static_cast<long long>(s.missingSurface.load()), static_cast<long long>(s.droppedByEncoder.load()));
+  }
 }
 
 bool VideoToolboxGpuVideoEncoder::healthy() const { return impl_->healthy.load(); }

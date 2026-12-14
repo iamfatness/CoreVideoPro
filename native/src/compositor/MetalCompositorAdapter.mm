@@ -1423,7 +1423,12 @@ class MetalCompositor final : public ICompositor {
     }
   }
 
-  static constexpr int kEncoderRingSize = 3;
+  // Six surfaces: with ISO encodes sharing the hardware encoder, a stream frame
+  // can take several frame periods to come back. Three surfaces let the stream
+  // encoder hold only two in flight, and it discarded every frame that arrived
+  // during such a stall (258 of 3,624 in a 60 s four-ISO drill, 2026-12-12).
+  // VideoToolboxGpuVideoEncoder's in-flight limits follow this size.
+  static constexpr int kEncoderRingSize = 6;
   static constexpr int64_t kSlotBeingRewritten = -2;
   enum EncoderRingState : int { kEncRingNone = 0, kEncRingBuilding, kEncRingReady, kEncRingFailed };
   struct EncoderSlot {

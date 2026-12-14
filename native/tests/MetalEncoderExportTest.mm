@@ -116,6 +116,9 @@ TEST(MetalEncoderExport, ExportsTheComposedFrameIntoTheRing) {
   EXPECT_NEAR(r, 200, 1);
 }
 
+// The compositor's encoder export ring (MetalCompositorAdapter kEncoderRingSize).
+constexpr int kRingSlots = 6;
+
 TEST(MetalEncoderExport, NeverRewritesAnInUseSurface) {
   MAKE_COMPOSITOR_OR_SKIP(compositor, "NeverRewritesAnInUseSurface");
   const auto plan = solidPlan(true);
@@ -132,20 +135,20 @@ TEST(MetalEncoderExport, NeverRewritesAnInUseSurface) {
   };
   hold(first.encoderSharedTexture.iosurfaceId);
   std::set<uint32_t> seen{first.encoderSharedTexture.iosurfaceId};
-  for (int i = 0; i < 6; ++i) {
+  for (int i = 0; i < 2 * kRingSlots; ++i) {
     const auto f = compositor->render(plan, {});
     const uint32_t id = f.encoderSharedTexture.iosurfaceId;
     EXPECT_EQ(heldIds.count(id), 0u) << "tick " << i << " rewrote an in-use surface";
     if (id != 0) seen.insert(id);
     std::this_thread::sleep_for(std::chrono::milliseconds(2));
   }
-  ASSERT_EQ(seen.size(), 3u) << "fixture invariant: the ring has exactly three slots";
+  ASSERT_EQ(seen.size(), static_cast<size_t>(kRingSlots)) << "fixture invariant: the ring has exactly six slots";
   for (uint32_t id : seen) {
     if (!heldIds.count(id)) hold(id);
   }
   const auto shedBefore = compositor->encoderExportShedFrames();
   const auto blocked = compositor->render(plan, {});
-  EXPECT_EQ(blocked.encoderSharedTexture.iosurfaceId, 0u) << "all three in use: nothing is exported";
+  EXPECT_EQ(blocked.encoderSharedTexture.iosurfaceId, 0u) << "every slot in use: nothing is exported";
   EXPECT_FALSE(compositor->encoderExporting());
   EXPECT_EQ(compositor->encoderExportShedFrames() - shedBefore, 1) << "exactly one shed for that tick";
   for (IOSurfaceRef s : held) {
@@ -175,9 +178,9 @@ TEST(MetalEncoderExport, ARewrittenSlotStopsAdvertisingItsOldFrameAtCommit) {
     std::this_thread::sleep_for(std::chrono::milliseconds(1));
   }
   ASSERT_EQ(published->load(), first.frameNumber) << "precondition: the first blit completed";
-  // Three slots: the third render after `first` rewrites first's slot.
+  // Six slots: the sixth render after `first` rewrites first's slot.
   ProgramFrame rewrite;
-  for (int i = 0; i < 3; ++i) {
+  for (int i = 0; i < kRingSlots; ++i) {
     std::this_thread::sleep_for(std::chrono::milliseconds(3));  // let earlier blits finish, so no slot reads in use
     rewrite = compositor->render(plan, {});
   }
