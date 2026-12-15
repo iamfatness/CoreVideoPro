@@ -285,6 +285,15 @@ void checkTileNameFamily(const GraphicsMotionStyleBody& body, const std::string&
         refuse("pack-motion-tile-name-stagger", where + " role \"" + role + "\" staggers; Tile names run on a 16-up wall and take no stagger");
 }
 
+// Spec 6.6: Tile names run on a 16-up wall and take scale and opacity only, so the
+// merged tile-name body (base plus its family) may never play a focus pull.
+void checkTileNameFocus(const GraphicsMotionStyleBody& body, const std::string& where) {
+  for (const auto* phase : {body.in ? &*body.in : nullptr, body.out ? &*body.out : nullptr})
+    if (phase) for (const auto& [role, move] : phase->roles)
+      if (move.motion.type == "focus")
+        refuse("pack-motion-tile-name-focus", where + " role \"" + role + "\" focuses; Tile names take no focus pull (override the role in the tile-name family)");
+}
+
 void mergePhase(std::optional<GraphicsMotionPhaseStyle>& into, const std::optional<GraphicsMotionPhaseStyle>& from) {
   if (!from) return;
   if (!into) { into = *from; return; }
@@ -324,6 +333,7 @@ bool readGraphicsMotionStyle(const Json& value, const std::string& packId, const
     checkEffective(out.base, "motion");
     if (const auto tile = out.families.find("tile-name"); tile != out.families.end()) checkTileNameFamily(tile->second, "motion.families.tile-name");
     for (const auto& [family, _] : out.families) checkEffective(motionStyleBodyFor(out, family), "motion.families." + family);
+    checkTileNameFocus(motionStyleBodyFor(out, "tile-name"), "motion.families.tile-name");
     checkEffective(motionStyleBodyFor(out, "tile-name"), "motion.families.tile-name");
     return true;
   } catch (const StyleError& e) {

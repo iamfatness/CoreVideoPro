@@ -275,6 +275,87 @@ TEST(GraphicsMotion, PushAndOvershootRoundTripThroughJson) {
   EXPECT_EQ(centred, GraphicsLayerMotion::read(centred.json()));
 }
 
+TEST(GraphicsMotion, FocusSharpensWhileFadingIn) {
+  const GraphicsBox box{100, 100, 200, 50};
+  GraphicsLayerMotion motion;
+  motion.type = "focus";
+  motion.radius = 12;
+  motion.durationMs = 1000;
+  motion.easing = "linear";
+  const auto start = sampleUnit(motion, box, {}, Phase::In, 0);
+  EXPECT_EQ(12., start.blurPx);
+  EXPECT_EQ(0., start.opacity);
+  const auto quarter = sampleUnit(motion, box, {}, Phase::In, 250);
+  EXPECT_NEAR(9., quarter.blurPx, 1e-12);
+  EXPECT_NEAR(.25, quarter.opacity, 1e-12);
+  EXPECT_EQ(1., quarter.transform.sx) << "focus never moves or scales";
+  EXPECT_EQ(0., quarter.transform.tx);
+  EXPECT_FALSE(quarter.clip);
+  EXPECT_EQ(0., sampleUnit(motion, box, {}, Phase::In, 1000).blurPx);
+  const auto settled = sampleUnit(motion, box, {}, Phase::Settled, 0);
+  EXPECT_EQ(0., settled.blurPx);
+  EXPECT_EQ(1., settled.opacity);
+  // The out phase blurs back up as it fades.
+  EXPECT_NEAR(3., sampleUnit(motion, box, {}, Phase::Out, 250).blurPx, 1e-12);
+  EXPECT_NEAR(12., sampleUnit(motion, box, {}, Phase::Out, 1000).blurPx, 1e-12);
+  // Every other move leaves the run sharp.
+  motion.type = "fade";
+  EXPECT_EQ(0., sampleUnit(motion, box, {}, Phase::In, 250).blurPx);
+}
+
+TEST(GraphicsMotion, ParentFocusBlursItsChildren) {
+  GraphicsDrawing drawing;
+  drawing.width = 1920;
+  drawing.height = 1080;
+  GraphicsLayerMotion parentFocus;
+  parentFocus.type = "focus";
+  parentFocus.radius = 12;
+  parentFocus.durationMs = 1000;
+  parentFocus.easing = "linear";
+  GraphicsLayerMotion childFocus = parentFocus;
+  childFocus.radius = 16;
+  GraphicsMotionUnit parent;
+  parent.nodeId = "group";
+  parent.in = parentFocus;
+  parent.box = {0, 0, 800, 200};
+  GraphicsMotionUnit child;
+  child.nodeId = "name";
+  child.parent = 0;
+  child.root = false;
+  child.in = childFocus;
+  child.box = {20, 20, 400, 60};
+  drawing.units = {parent, child};
+  GraphicsMotionState entering;
+  entering.phase = Phase::In;
+  entering.elapsedMs = 500;  // parent blur 6, child blur 8
+  EXPECT_NEAR(6., sampleRun(drawing, 0, entering).blurPx, 1e-12);
+  EXPECT_NEAR(10., sampleRun(drawing, 1, entering).blurPx, 1e-12);
+  // A parent's scale scales its child's blur into drawing units.
+  drawing.units[0].in->type = "push";
+  drawing.units[0].in->from = 1.25;
+  entering.elapsedMs = 0;  // parent scale 1.25, child blur 16
+  EXPECT_NEAR(20., sampleRun(drawing, 1, entering).blurPx, 1e-12);
+  entering.phase = Phase::Settled;
+  EXPECT_EQ(0., sampleRun(drawing, 1, entering).blurPx);
+}
+
+TEST(GraphicsMotion, FocusRoundTripsThroughJson) {
+  using J = corevideo::rpc::Json;
+  const auto parsed = J::parse(R"({"type":"focus","radius":8,"durationMs":300,"easing":"expo-out"})");
+  ASSERT_TRUE(parsed);
+  if (!parsed) return;
+  const auto motion = GraphicsLayerMotion::read(*parsed);
+  EXPECT_EQ("focus", motion.type);
+  EXPECT_EQ(8., motion.radius);
+  EXPECT_EQ(motion, GraphicsLayerMotion::read(motion.json()));
+  EXPECT_EQ(8., motion.json().getNumber("radius"));
+  const auto plain = GraphicsLayerMotion::read(*J::parse(R"({"type":"focus","durationMs":300})"));
+  EXPECT_EQ(12., plain.radius);
+  EXPECT_EQ(nullptr, GraphicsLayerMotion::read(*J::parse(R"({"type":"fade","durationMs":300})")).json().get("radius"));
+  EXPECT_TRUE(isGraphicsMotionType("focus"));
+  EXPECT_EQ(10u, kGraphicsMotionTypes.size());
+}
+
 TEST(GraphicsMotion, RunsFollowPaintOrder) {
   const auto runs = planRuns(motionDrawing("bar-first.json"));
   ASSERT_EQ(4u, runs.size());
@@ -609,6 +690,27 @@ TEST(GraphicsMotion, PlaceRunIsTheSharedRunGeometry) {
   }
   EXPECT_FALSE(placeRun(layout, layout.runs.size(), settled, std::nullopt, placement));
   EXPECT_FALSE(placeRun(layout, 0, state(Phase::Hidden, 0), std::nullopt, placement));
+  // Focus: the placement carries the sample's blur (Task 6), and only that.
+  for (size_t i = 0; i < layout.runs.size(); ++i) {
+    const auto& id = drawing->primitives[layout.runs[i].first].id;
+    if (id != "plate") continue;
+    for (const auto phase : {Phase::Settled, Phase::In}) {
+      auto focused = *drawing;
+      auto& unit = focused.units[size_t(layout.runs[i].unit)];
+      GraphicsLayerMotion focus;
+      focus.type = "focus";
+      focus.radius = 20;
+      focus.durationMs = 400;
+      focus.easing = "linear";
+      unit.in = focus;
+      layout.drawing = std::make_shared<GraphicsDrawing>(focused);
+      const auto at = state(phase, 100);
+      ASSERT_TRUE(placeRun(layout, i, at, std::nullopt, placement)) << id;
+      const auto sample = sampleRun(focused, layout.runs[i].unit, at);
+      EXPECT_EQ(sample.blurPx, placement.blurPx) << id;
+      EXPECT_EQ(phase == Phase::In ? 15. : 0., placement.blurPx) << id;
+    }
+  }
 }
 
 TEST(GraphicsMotion, PolishSummaryBoundsStaggerAndFlagsLoops) {
@@ -685,6 +787,23 @@ TEST(GraphicsMotion, PolishValidationRefusesBadShapesWithExactReasons) {
     n["animations"] = motion(M{{"type","slide"},{"durationMs",300},{"easing","back-out"},{"overshoot",1.1}}); }));
   EXPECT_EQ("loaded", edit("plate", [&](M& n) {
     n["animations"] = motion(M{{"type","wipe"},{"durationMs",300},{"easing","back-out"},{"overshoot",1}}); }));
+  // Focus pull: radius 2-24 template px, only on focus.
+  EXPECT_EQ("loaded", edit("plate", [&](M& n) {
+    n["animations"] = motion(M{{"type","focus"},{"durationMs",300},{"radius",2}}); }));
+  EXPECT_EQ("loaded", edit("plate", [&](M& n) {
+    n["animations"] = motion(M{{"type","focus"},{"durationMs",300},{"radius",24},{"easing","expo-out"}}); }));
+  EXPECT_EQ("template-motion-focus-radius", edit("plate", [&](M& n) {
+    n["animations"] = motion(M{{"type","focus"},{"durationMs",300},{"radius",1.9}}); }));
+  EXPECT_EQ("template-motion-focus-radius", edit("plate", [&](M& n) {
+    n["animations"] = motion(M{{"type","focus"},{"durationMs",300},{"radius",24.1}}); }));
+  EXPECT_EQ("template-motion-focus-radius", edit("plate", [&](M& n) {
+    n["animations"] = motion(M{{"type","focus"},{"durationMs",300},{"radius","big"}}); }));
+  EXPECT_EQ("template-layer-motion", edit("plate", [&](M& n) {
+    n["animations"] = motion(M{{"type","fade"},{"durationMs",300},{"radius",12}}); }));
+  EXPECT_EQ("template-layer-motion", edit("plate", [&](M& n) {
+    n["animations"] = motion(M{{"type","focus"},{"durationMs",300},{"direction","left"}}); }));
+  EXPECT_EQ("template-motion-overshoot", edit("plate", [&](M& n) {
+    n["animations"] = motion(M{{"type","focus"},{"durationMs",300},{"easing","back-out"}}); }));
   // P6 stagger.
   EXPECT_EQ("template-stagger", edit("name-label", [](M& n) { n["stagger"] = M{{"by","char"},{"ms",60}}; }));
   EXPECT_EQ("template-stagger", edit("name-label", [](M& n) { n["stagger"] = M{{"by","word"},{"ms",5}}; }));

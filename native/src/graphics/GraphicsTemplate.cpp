@@ -916,7 +916,7 @@ GraphicsLayerMotion GraphicsLayerMotion::read(const Json& value) {
   for (const auto& [key, item] : value.asObject()) {
     need(key == "type" || key == "startMs" || key == "durationMs" ||
         key == "easing" || key == "direction" || key == "distance" || key == "feather" ||
-        key == "from" || key == "overshoot", error);
+        key == "from" || key == "overshoot" || key == "radius", error);
   }
   const auto string = [&](const char* key, const char* fallback) {
     const auto* property = value.get(key);
@@ -961,6 +961,13 @@ GraphicsLayerMotion GraphicsLayerMotion::read(const Json& value) {
     motion.from = from->asNumber();
   }
   motion.anchored = push && value.get("direction") != nullptr;
+  const bool focus = motion.type == "focus";
+  if (const auto* radius = value.get("radius")) {
+    need(focus, error);
+    need(radius->isNumber() && std::isfinite(radius->asNumber()) && radius->asNumber() >= 2 && radius->asNumber() <= 24,
+         "template-motion-focus-radius");
+    motion.radius = radius->asNumber();
+  }
   need(!value.get("feather") || reveal, error);
   if (reveal) motion.feather = number("feather", 32, 0, 512);
   motion.direction = string("direction", grow ? "down" : "left");
@@ -978,6 +985,7 @@ Json GraphicsLayerMotion::json() const {
   if (type == "slide" || type == "wipe" || type == "grow" || type == "reveal" || (type == "push" && anchored))
     value["direction"] = direction;
   if (type == "push") value["from"] = from;
+  if (type == "focus") value["radius"] = radius;
   if (easing == "back-out") value["overshoot"] = overshoot;
   if (type == "slide" || type == "rise") value["distance"] = distanceEdge ? Json("edge") : Json(distance);
   if (type == "reveal") value["feather"] = feather;

@@ -66,7 +66,9 @@ Linux and macOS stub jobs in `ci.yml`). It rejects:
   `roles`), `pack-motion-move` (the role's layer move or stagger is refused), `pack-motion-out-speed` (outside
   0.25-4), `pack-motion-too-long` (worst case `(order-1) x gapMs` + the slowest move plus its stagger spread at 12 words,
   over 3000 ms; a mirrored out at a slow speed counts too), `pack-motion-tile-name-stagger` (a stagger written inside the
-  `tile-name` family). A merged family phase with no `order`, and a missing `motion.in`, are `pack-motion-shape`.
+  `tile-name` family), `pack-motion-tile-name-focus` (the merged `tile-name` body, base plus its family, would
+  play a `focus` move in or out: Tile names run on a 16-up wall and take scale and opacity only, spec 6.6; a pack whose
+  base focuses must override that role in its `tile-name` family). A merged family phase with no `order`, and a missing `motion.in`, are `pack-motion-shape`.
   A bad `motion` block invalidates the whole pack (templates and fonts included), loudly, with that reason; it never
   loads partly.
 

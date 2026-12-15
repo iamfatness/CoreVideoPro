@@ -114,6 +114,10 @@ GraphicsMotionSample sampleUnit(const GraphicsLayerMotion& motion, const Graphic
     }
     transform = {scale, scale, fixedX * (1 - scale), fixedY * (1 - scale)};
     sample.opacity = qOpacity;
+  } else if (motion.type == "focus") {
+    // Focus pull: radius -> 0 (template px, sigma = blurPx / 2) as opacity 0 -> 1.
+    sample.opacity = qOpacity;
+    sample.blurPx = (1 - qOpacity) * motion.radius;
   } else if (motion.type == "pop") {
     const double t = q - 1;
     const double scale = 1 + .5 * t * t * (2.70158 * t + 1.70158);
@@ -183,6 +187,9 @@ GraphicsMotionSample sampleRun(const GraphicsDrawing& drawing, int unit, const G
       result.clip = result.clip ? intersect(*result.clip, clip) : clip;
     }
     if (sample.edge) result.edge = transformEdge(result.transform, *sample.edge);
+    // A child's blur is in its parent's units: scale it into the drawing's, and
+    // add independent Gaussian blurs in quadrature.
+    if (sample.blurPx > 0) result.blurPx = std::hypot(result.blurPx, sample.blurPx * result.transform.sx);
     result.transform = result.transform.then(sample.transform);
     result.opacity *= sample.opacity;
   };
@@ -284,6 +291,7 @@ bool placeRun(const GraphicsRunLayout& layout, size_t index, const GraphicsMotio
   if (out.destination.width <= 0 || out.destination.height <= 0) return false;
   out.mask = mask;
   out.opacity = sample.opacity;
+  out.blurPx = sample.blurPx;
   out.edge = sample.edge && sample.edge->width > 0 ? sample.edge : std::nullopt;
   return true;
 }

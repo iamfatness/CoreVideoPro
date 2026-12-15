@@ -1274,6 +1274,15 @@ Template schema (core `GraphicsTemplate` validates; `GraphicsMotion` samples):
   runs it backwards. Without `direction` it scales about its centre; with one, that edge
   (`left|right|up|down`) stays put. Same sx/sy path as pop and grow, no new GPU work.
   A `from` outside the range is refused (`template-motion-push-from`).
+- `animations.in|out` `{type:"focus", radius}` (focus pull, #1420): the layer starts blurred
+  by `radius` template px (2-24, default 12; Gaussian sigma = radius / 2) and sharpens to 0
+  while it fades in; the out phase blurs back up as it fades. `radius` is only on `focus`, and
+  one outside the range is refused (`template-motion-focus-radius`); `back-out` is refused on it.
+  The sample and the shared run placement carry `blurPx` (`placeRun`); a parent's blur and a
+  child's (scaled by the parent) add in quadrature. The GPU pass is a per-run, alpha-preserving
+  blur of the run's own atlas slice (`compositor/FocusBlur.h`, see
+  [backdrop-blur.md](backdrop-blur.md)); until the D3D11 and Metal passes land, a focus layer
+  draws sharp with its fade. Tile-name styles never focus (`pack-motion-tile-name-focus`).
 - Easing `back-out` with `overshoot` 0-1 (default 0.5; 0.5 peaks near 1.10 of the way, 1
   near 1.30): valid only on slide, rise, wipe, grow, push and pop; any other move, or an
   `overshoot` without `back-out`, is refused (`template-motion-overshoot`). Opacity and

@@ -20,8 +20,8 @@ enum class GraphicsMotionPhase { Settled, In, Out, Hidden };
 // Every layer motion type a template may name (the GraphicsTemplate validator's
 // one list). The contract-parity test also accepts these where a shell's motion
 // spec carries a "type" field, so it never reads one as a request.
-inline constexpr std::array<std::string_view, 9> kGraphicsMotionTypes{
-    "cut", "fade", "rise", "slide", "wipe", "grow", "pop", "reveal", "push"};
+inline constexpr std::array<std::string_view, 10> kGraphicsMotionTypes{
+    "cut", "fade", "rise", "slide", "wipe", "grow", "pop", "reveal", "push", "focus"};
 inline bool isGraphicsMotionType(std::string_view type) {
   return std::find(kGraphicsMotionTypes.begin(), kGraphicsMotionTypes.end(), type) != kGraphicsMotionTypes.end();
 }
@@ -45,6 +45,8 @@ struct GraphicsLayerMotion {
   bool anchored = false;
   // back-out only: the overshoot amount, 0-1.
   double overshoot = 0.5;
+  // focus only: the start blur in template px (2-24), sharpening to 0.
+  double radius = 12;
   static GraphicsLayerMotion read(const rpc::Json& value);
   rpc::Json json() const;
   bool operator==(const GraphicsLayerMotion&) const = default;
@@ -125,6 +127,10 @@ struct GraphicsMotionSample {
   std::optional<GraphicsBox> clip;
   // The innermost reveal's feather: a child's edge replaces its parent's.
   std::optional<GraphicsRevealEdge> edge;
+  // Focus pull: the run's Gaussian blur radius in drawing units (sigma =
+  // blurPx / 2); a parent's blur and a child's (scaled by the parent) add in
+  // quadrature. 0 = sharp.
+  double blurPx = 0;
 };
 GraphicsMotionSample sampleUnit(const GraphicsLayerMotion&, const GraphicsBox&,
     const std::optional<GraphicsBox>& mask, GraphicsMotionPhase, double elapsedMs);
@@ -153,6 +159,8 @@ struct GraphicsRunPlacement {
   std::optional<GraphicsBox> mask;
   double opacity = 1;
   std::optional<GraphicsRevealEdge> edge;
+  // Focus pull (compositor/FocusBlur.h): > 0 draws the run blurred.
+  double blurPx = 0;
 };
 bool placeRun(const GraphicsRunLayout&, size_t index, const GraphicsMotionState&,
     std::optional<double> crawlDistance, GraphicsRunPlacement&);

@@ -30,6 +30,20 @@ not grid-aligned, and `BackdropRegion::clampX1/clampY1` stop every load at the l
 only), Metal (clamp in `MetalBackdropBlur::apply`) and the CPU reference. Glass plates leave the clamp at 0 (the
 frame edge), so everything below is unchanged for them. Its failure warning is `source-fit-blur-unavailable`.
 
+## Third user: focus pull on graphics runs (#1420)
+
+A layer whose move is `focus` blurs its own pre-rastered run while `placement.blurPx > 0` (a settled
+run resolves nothing). `compositor/FocusBlur.h` reuses `backdropKernel` and `backdropLayerRegion`: the
+region is the run's atlas slice in ATLAS px, loads clamped to the slice (slices are stacked with only a
+2 px gutter, so an unclamped load would read the neighbour). Sigma is `blurPx / 2` drawing units mapped
+to atlas px by `slice.width / placement.destination.width`. Unlike glass and Fit + blur, which blur
+opaque Program RGB and write alpha 1, a run is premultiplied BGRA with transparent surroundings, so the
+focus reference (`focusBlurReference`) blurs **all four premultiplied channels** and composites with the
+sharp run's premultiplied blend (`src * k + dst * (1 - src.a * k)`, k = opacity x reveal-edge coverage);
+an RGB-only blur would draw opaque boxes around text. Its constant block is `FocusBlurShaderConstants`
+(160 bytes). The D3D11 and Metal passes are judged against that reference with
+`kBackdropReferenceTolerance`; until they land a focus run draws sharp with its fade.
+
 ## Where the code is
 
 | Piece | File |

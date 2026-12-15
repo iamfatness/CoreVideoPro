@@ -206,8 +206,9 @@ TEST(GraphicsMotionStyle, DraftLayoutReportsRoles) {
 // ---- Pack `motion` block (#1420, Task 2) ----
 
 namespace {
-// The spec 6.2 example, literally, except `focus` (Task 6) which is still a fade
-// without its radius.
+// The spec 6.2 example, literally, except `primary` is a fade without its radius:
+// the literal example (focus on primary, no tile-name family) is refused by
+// pack-motion-tile-name-focus (spec 6.6), see TileNameFamilyNeverFocuses.
 const char* kSpecExample = R"({
   "in": {
     "order": ["plate", "accent", "primary", "secondary", "label", "media"],
@@ -345,6 +346,59 @@ TEST(GraphicsMotionStyle, MotionFamilyComesFromMetadataThenTileNameThenFamily) {
   EXPECT_EQ("tile-name", motionFamilyOf(doc(R"({"family":"lower-third","metadata":{"tileName":"compact"}})")));
   EXPECT_EQ("lower-third", motionFamilyOf(doc(R"({"family":"lower-third","metadata":{}})")));
   EXPECT_EQ("qa", motionFamilyOf(doc(R"({"family":"qa"})")));
+}
+
+TEST(GraphicsMotionStyle, TileNameFamilyNeverFocuses) {
+  // Spec 6.6: Tile names run on a 16-up wall and take scale and opacity only.
+  const std::string literal = R"({
+  "in": {
+    "order": ["plate", "accent", "primary", "secondary", "label", "media"],
+    "gapMs": 90,
+    "roles": {
+      "plate":     {"type": "push",  "from": 1.06, "durationMs": 380, "easing": "expo-out"},
+      "accent":    {"type": "wipe",  "direction": "left", "durationMs": 300, "easing": "quint-out"},
+      "primary":   {"type": "focus", "radius": 12, "durationMs": 340, "easing": "expo-out", "stagger": {"by": "word", "ms": 40}},
+      "secondary": {"type": "rise",  "distance": 10, "durationMs": 300, "easing": "back-out", "overshoot": 0.6},
+      "label":     {"type": "fade",  "durationMs": 200},
+      "media":     {"type": "pop",   "durationMs": 300}
+    }
+  },
+  "out": {"mirror": true, "speed": 1.6})";
+  GraphicsMotionStyle style;
+  std::string error;
+  // The base focuses and the merged tile-name body would inherit it.
+  EXPECT_FALSE(readStyle(literal + "}", style, error));
+  EXPECT_NE(std::string::npos, error.find("pack-motion-tile-name-focus")) << error;
+  EXPECT_TRUE(!style.base.in && style.packId.empty());
+  // A tile-name family that replaces the move reads, and only the tile-name body loses focus.
+  ASSERT_TRUE(readStyle(literal + R"(, "families": {"tile-name": {"in": {"roles": {"primary": {"type": "fade", "durationMs": 200}}}}}})",
+                        style, error)) << error;
+  EXPECT_EQ("focus", style.base.in->roles.at("primary").motion.type);
+  EXPECT_EQ(12., style.base.in->roles.at("primary").motion.radius);
+  EXPECT_EQ("focus", motionStyleBodyFor(style, "lower-third").in->roles.at("primary").motion.type);
+  EXPECT_EQ("fade", motionStyleBodyFor(style, "tile-name").in->roles.at("primary").motion.type);
+  // Focus written inside the tile-name family is refused, in and out.
+  for (const char* family : {
+           R"({"in":{"order":["primary"],"roles":{"primary":{"type":"fade","durationMs":200}}},)"
+           R"("families":{"tile-name":{"in":{"roles":{"primary":{"type":"focus","durationMs":200}}}}}})",
+           R"({"in":{"order":["primary"],"roles":{"primary":{"type":"fade","durationMs":200}}},)"
+           R"("families":{"tile-name":{"out":{"order":["primary"],"roles":{"primary":{"type":"focus","radius":4,"durationMs":200}}}}}})",
+           // The base's own out focuses and the tile-name family keeps it.
+           R"({"in":{"order":["primary"],"roles":{"primary":{"type":"fade","durationMs":200}}},)"
+           R"("out":{"order":["primary"],"roles":{"primary":{"type":"focus","durationMs":200}}}})"}) {
+    GraphicsMotionStyle bad;
+    EXPECT_FALSE(readStyle(family, bad, error)) << family;
+    EXPECT_NE(std::string::npos, error.find("pack-motion-tile-name-focus")) << family << " -> " << error;
+  }
+  // Other families may focus.
+  GraphicsMotionStyle qa;
+  EXPECT_TRUE(readStyle(R"({"in":{"order":["primary"],"roles":{"primary":{"type":"fade","durationMs":200}}},)"
+                        R"("families":{"qa":{"in":{"roles":{"primary":{"type":"focus","radius":8,"durationMs":200}}}}}})", qa, error)) << error;
+  // A bad radius inside a role is the move's refusal, by its template reason.
+  GraphicsMotionStyle wide;
+  EXPECT_FALSE(readStyle(R"({"in":{"order":["primary"],"roles":{"primary":{"type":"focus","radius":30,"durationMs":200}}}})", wide, error));
+  EXPECT_NE(std::string::npos, error.find("pack-motion-move")) << error;
+  EXPECT_NE(std::string::npos, error.find("template-motion-focus-radius")) << error;
 }
 
 TEST(GraphicsMotionStyle, TileNameBodyAlwaysDropsStaggerButTheFamilyMayNotWriteOne) {

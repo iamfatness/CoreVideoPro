@@ -1042,6 +1042,7 @@ if(BUILD_TESTING)
     tests/OverlayRasterFrontHalfTest.cpp
     tests/GraphicsMotionTest.cpp
     tests/GraphicsMotionStyleTest.cpp
+    tests/FocusBlurTest.cpp
     tests/GraphicsDesignSeedsTest.cpp
     tests/GraphicsEditorShapesTest.cpp
     tests/GraphicsKeyPixelsTest.cpp
@@ -1138,6 +1139,7 @@ if(BUILD_TESTING)
     tests/D3D11BackdropBlurTest.cpp
     tests/GraphicsBackdropTest.cpp
     tests/FitBlurTest.cpp
+    tests/FocusBlurTest.cpp
     tests/D3D11GraphicsReferenceTest.cpp
     tests/D2DCurveFlatteningTest.cpp
     tests/DirectorTest.cpp
