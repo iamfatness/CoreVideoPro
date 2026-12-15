@@ -256,7 +256,10 @@ double phaseTotalMs(const GraphicsMotionPhaseStyle& phase) {
   return gaps + longest;
 }
 
-void checkEffective(const GraphicsMotionStyleBody& body, const std::string& where, bool tileName) {
+void checkEffective(const GraphicsMotionStyleBody& body, const std::string& where) {
+  for (const auto* phase : {body.in ? &*body.in : nullptr, body.out ? &*body.out : nullptr})
+    if (phase && phase->order.empty())
+      refuse("pack-motion-shape", where + " ends up with a phase that has no order (a family phase over a base without that phase needs its own order)");
   double inTotal = 0;
   if (body.in) {
     inTotal = phaseTotalMs(*body.in);
@@ -268,7 +271,11 @@ void checkEffective(const GraphicsMotionStyleBody& body, const std::string& wher
   } else if (body.mirrorOut && inTotal / body.outSpeed > 3000) {
     refuse("pack-motion-too-long", where + ".out mirrors .in at speed " + std::to_string(body.outSpeed) + " and runs past 3000 ms");
   }
-  if (!tileName) return;
+}
+
+// An explicit stagger written inside the `tile-name` family is refused (the merged
+// tile-name body drops base stagger on its own; see motionStyleBodyFor).
+void checkTileNameFamily(const GraphicsMotionStyleBody& body, const std::string& where) {
   for (const auto* phase : {body.in ? &*body.in : nullptr, body.out ? &*body.out : nullptr})
     if (phase) for (const auto& [role, move] : phase->roles)
       if (!move.staggerBy.empty())
@@ -281,6 +288,17 @@ void mergePhase(std::optional<GraphicsMotionPhaseStyle>& into, const std::option
   if (!from->order.empty()) into->order = from->order;
   if (from->hasGap) { into->gapMs = from->gapMs; into->hasGap = true; }
   for (const auto& [role, move] : from->roles) into->roles[role] = move;
+}
+}  // namespace
+
+namespace {
+void mergeFamily(GraphicsMotionStyleBody& merged, const GraphicsMotionStyleBody& over) {
+  mergePhase(merged.in, over.in);
+  mergePhase(merged.out, over.out);
+  if (over.hasMirror || over.out) { merged.mirrorOut = over.mirrorOut; merged.hasMirror = true; }
+  // Mirror and own out roles are exclusive: a family that mirrors drops the base's own out.
+  if (over.hasMirror && over.mirrorOut) merged.out.reset();
+  if (over.hasSpeed) { merged.outSpeed = over.outSpeed; merged.hasSpeed = true; }
 }
 }  // namespace
 
@@ -299,9 +317,11 @@ bool readGraphicsMotionStyle(const Json& value, const std::string& packId, const
         out.families[family] = readBody(body, "motion.families." + family, false);
       }
     }
-    checkEffective(out.base, "motion", false);
-    for (const auto& [family, _] : out.families)
-      checkEffective(motionStyleBodyFor(out, family), "motion.families." + family, family == "tile-name");
+    if (!out.base.in) refuse("pack-motion-shape", "motion.in is required (the entrance order every family builds on)");
+    checkEffective(out.base, "motion");
+    if (const auto tile = out.families.find("tile-name"); tile != out.families.end()) checkTileNameFamily(tile->second, "motion.families.tile-name");
+    for (const auto& [family, _] : out.families) checkEffective(motionStyleBodyFor(out, family), "motion.families." + family);
+    checkEffective(motionStyleBodyFor(out, "tile-name"), "motion.families.tile-name");
     return true;
   } catch (const StyleError& e) {
     error = e.what();
@@ -313,14 +333,14 @@ bool readGraphicsMotionStyle(const Json& value, const std::string& packId, const
 GraphicsMotionStyleBody motionStyleBodyFor(const GraphicsMotionStyle& style, const std::string& family) {
   GraphicsMotionStyleBody merged = style.base;
   const auto found = style.families.find(family);
-  if (found == style.families.end()) return merged;
-  const auto& over = found->second;
-  mergePhase(merged.in, over.in);
-  mergePhase(merged.out, over.out);
-  if (over.hasMirror || over.out) { merged.mirrorOut = over.mirrorOut; merged.hasMirror = true; }
-  if (over.hasSpeed) { merged.outSpeed = over.outSpeed; merged.hasSpeed = true; }
+  if (found != style.families.end()) mergeFamily(merged, found->second);
+  // Tile names run on a 16-up wall: base stagger never reaches them.
+  if (family == "tile-name")
+    for (auto* phase : {merged.in ? &*merged.in : nullptr, merged.out ? &*merged.out : nullptr})
+      if (phase) for (auto& [role, move] : phase->roles) { move.staggerBy.clear(); move.staggerMs = 0; }
   return merged;
 }
+
 
 std::string motionFamilyOf(const Json& templateDocument) {
   if (const auto* metadata = templateDocument.get("metadata"); metadata && metadata->isObject()) {

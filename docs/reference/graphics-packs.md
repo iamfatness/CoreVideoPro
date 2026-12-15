@@ -25,7 +25,7 @@ packs/<id>/
 `motion` (optional, #1420) is the pack's motion style: `{in:{order,gapMs,roles}, out:{mirror,speed}|{order,gapMs,roles}, families:{<family>:{in,out}}}`,
 one move per layer role (the vocabulary of `isGraphicsLayerRole`). `readGraphicsMotionStyle` reads it with the
 manifest; a pack with no block has no style and loads as before. A role move is an ordinary layer move plus an
-optional `stagger:{by,ms}`. `loadBuiltInPacks` publishes each pack's style in `Publication::motionStyles`, keyed by pack id.
+optional `stagger:{by,ms}`. `motion.in` (with its `order`) is required; `out` is optional. A family block merges over the base (its `order` and `gapMs` replace only when given, its `roles` override per role); a family phase the base lacks must bring its own `order`, a family that mirrors its `out` drops the base's own `out` roles, and a family `out` with roles stops mirroring. The merged `tile-name` body (declared or not) always drops stagger, so Tile name plates never stagger on the 16-up wall; writing a stagger inside a `tile-name` family is refused. `loadBuiltInPacks` publishes each pack's style in `Publication::motionStyles`, keyed by pack id.
 
 - `id` = folder name: lowercase letters, digits, hyphens, leading letter, at most 64.
 - `fonts[]` entries: `{family, file: "fonts/<name>.ttf|otf", weight: 100..900 step 100, style:
@@ -65,8 +65,10 @@ Linux and macOS stub jobs in `ci.yml`). It rejects:
   `pack-motion-order` (an unknown or repeated role in `order`), `pack-motion-role-unknown` (an unknown role key in
   `roles`), `pack-motion-move` (the role's layer move or stagger is refused), `pack-motion-out-speed` (outside
   0.25-4), `pack-motion-too-long` (worst case `(order-1) x gapMs` + the slowest move plus its stagger spread at 12 words,
-  over 3000 ms; a mirrored out at a slow speed counts too), `pack-motion-tile-name-stagger` (the merged `tile-name`
-  family staggers).
+  over 3000 ms; a mirrored out at a slow speed counts too), `pack-motion-tile-name-stagger` (a stagger written inside the
+  `tile-name` family). A merged family phase with no `order`, and a missing `motion.in`, are `pack-motion-shape`.
+  A bad `motion` block invalidates the whole pack (templates and fonts included), loudly, with that reason; it never
+  loads partly.
 
 ## Install
 

@@ -272,10 +272,15 @@ TEST(GraphicsMotionStyle, RefusesBadBlocksWithNamedReasons) {
       {"pack-motion-tile-name-stagger",
        R"({"in":{"order":["primary"],"roles":{"primary":{"type":"fade","durationMs":200}}},)"
        R"("families":{"tile-name":{"in":{"roles":{"primary":{"type":"fade","durationMs":200,"stagger":{"by":"line","ms":40}}}}}}})"},
-      // The base stagger reaches the tile-name family through the merge.
-      {"pack-motion-tile-name-stagger",
-       R"({"in":{"order":["primary"],"roles":{"primary":{"type":"fade","durationMs":200,"stagger":{"by":"line","ms":40}}}},)"
-       R"("families":{"tile-name":{"out":{"speed":2}}}})"},
+      // A merged phase must keep an order, and a base `in` is required.
+      {"pack-motion-shape", R"({})"},
+      {"pack-motion-shape", R"({"out":{"speed":2}})"},
+      {"pack-motion-shape",
+       R"({"in":{"order":["plate"],"roles":{"plate":{"type":"fade","durationMs":200}}},)"
+       R"("families":{"crawl":{"out":{"roles":{"plate":{"type":"cut"}}}}}})"},
+      {"pack-motion-shape",
+       R"({"in":{"order":["plate"]},"out":{"mirror":true},)"
+       R"("families":{"crawl":{"out":{"roles":{"plate":{"type":"cut"}}}}}})"},
   };
   for (const auto& row : rows) {
     GraphicsMotionStyle style;
@@ -338,4 +343,49 @@ TEST(GraphicsMotionStyle, MotionFamilyComesFromMetadataThenTileNameThenFamily) {
   EXPECT_EQ("tile-name", motionFamilyOf(doc(R"({"family":"lower-third","metadata":{"tileName":"compact"}})")));
   EXPECT_EQ("lower-third", motionFamilyOf(doc(R"({"family":"lower-third","metadata":{}})")));
   EXPECT_EQ("qa", motionFamilyOf(doc(R"({"family":"qa"})")));
+}
+
+TEST(GraphicsMotionStyle, TileNameBodyAlwaysDropsStaggerButTheFamilyMayNotWriteOne) {
+  GraphicsMotionStyle style;
+  std::string error;
+  // The base staggers and the pack declares no tile-name family: the pack reads, and the
+  // tile-name body carries no stagger while the base and other families keep it.
+  ASSERT_TRUE(readStyle(kSpecExample, style, error)) << error;
+  EXPECT_EQ("word", style.base.in->roles.at("primary").staggerBy);
+  EXPECT_EQ("word", motionStyleBodyFor(style, "lower-third").in->roles.at("primary").staggerBy);
+  const auto tile = motionStyleBodyFor(style, "tile-name");
+  EXPECT_EQ("", tile.in->roles.at("primary").staggerBy);
+  EXPECT_EQ(0, tile.in->roles.at("primary").staggerMs);
+  EXPECT_EQ("fade", tile.in->roles.at("primary").motion.type) << "only the stagger goes";
+  // Declared tile-name family without its own stagger: same result.
+  GraphicsMotionStyle declared;
+  ASSERT_TRUE(readStyle(R"({"in":{"order":["primary"],"roles":{"primary":{"type":"fade","durationMs":200,"stagger":{"by":"line","ms":40}}}},
+    "families":{"tile-name":{"out":{"speed":2}}}})", declared, error)) << error;
+  EXPECT_EQ("", motionStyleBodyFor(declared, "tile-name").in->roles.at("primary").staggerBy);
+  // An explicit stagger inside the tile-name family stays refused (also in its out phase).
+  GraphicsMotionStyle bad;
+  EXPECT_FALSE(readStyle(R"({"in":{"order":["primary"],"roles":{"primary":{"type":"fade","durationMs":200}}},
+    "families":{"tile-name":{"out":{"order":["primary"],"roles":{"primary":{"type":"fade","durationMs":200,"stagger":{"by":"word","ms":30}}}}}}})", bad, error));
+  EXPECT_NE(std::string::npos, error.find("pack-motion-tile-name-stagger")) << error;
+}
+
+TEST(GraphicsMotionStyle, FamilyMirrorDropsTheBasesOwnOutRolesAndViceVersa) {
+  GraphicsMotionStyle style;
+  std::string error;
+  ASSERT_TRUE(readStyle(R"({"in":{"order":["plate"],"roles":{"plate":{"type":"fade","durationMs":200}}},
+    "out":{"order":["plate"],"roles":{"plate":{"type":"cut"}}},
+    "families":{"crawl":{"out":{"mirror":true,"speed":2}}}})", style, error)) << error;
+  const auto crawl = motionStyleBodyFor(style, "crawl");
+  EXPECT_TRUE(crawl.mirrorOut);
+  EXPECT_FALSE(crawl.out.has_value()) << "mirror and own roles are exclusive";
+  EXPECT_FALSE(motionStyleBodyFor(style, "lower-third").mirrorOut);
+  EXPECT_TRUE(motionStyleBodyFor(style, "lower-third").out.has_value());
+  // And a family with its own out over a mirroring base stops mirroring.
+  GraphicsMotionStyle mirrored;
+  ASSERT_TRUE(readStyle(R"({"in":{"order":["plate"],"roles":{"plate":{"type":"fade","durationMs":200}}},
+    "families":{"crawl":{"out":{"order":["plate"],"roles":{"plate":{"type":"cut"}}}}}})", mirrored, error)) << error;
+  const auto own = motionStyleBodyFor(mirrored, "crawl");
+  EXPECT_FALSE(own.mirrorOut);
+  ASSERT_TRUE(own.out.has_value());
+  EXPECT_FALSE(own.out->order.empty());
 }

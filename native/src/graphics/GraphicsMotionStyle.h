@@ -86,6 +86,7 @@ bool readGraphicsMotionStyle(const rpc::Json& value, const std::string& packId, 
                              GraphicsMotionStyle& out, std::string& error);
 
 // The style a template of `family` plays: the family entry merged over the base
+// (the `tile-name` body always has its stagger dropped; a family that mirrors its out drops the base's own out roles)
 // (its in/out replace order and gapMs only when they give them; its roles
 // override the base's per role). An unknown family is the base.
 GraphicsMotionStyleBody motionStyleBodyFor(const GraphicsMotionStyle& style, const std::string& family);
