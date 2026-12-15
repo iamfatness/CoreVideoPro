@@ -1172,6 +1172,31 @@ design row uses its saved motion and a built-in row uses the default fade.
 The instance leaves air when its last layer finishes. Show during Out and
 Play Out during In reverse the current move from its current position.
 
+### Layer roles (pack motion style, #1420)
+
+A layer may carry an optional `role` key naming what it is for. The vocabulary
+is closed: `plate`, `accent`, `primary`, `secondary`, `label`, `media`,
+`decoration`, `crawl`. Any other value (or a non-string) fails the template load
+with `template-layer-role`. Roles do nothing visible by themselves; the pack
+motion style (later tasks) moves layers by role.
+
+When `role` is absent the core infers one, in this order (`GraphicsMotionStyle.cpp`,
+`resolveLayerRoles`): the explicit key; the text field binding (`name`,
+`question`, `asker` primary; `title`, `location`, `topic` secondary; `label`
+label); the layer kind (image media, crawl crawl); a rect or ellipse whose box
+contains a text layer's box, 0.5 px tolerance, plate; any other shape accent. A
+group with no role takes the role of its largest descendant rect or ellipse when
+that shape contains a descendant text layer, otherwise it has none. Unbound
+text has no role.
+
+Inference runs once, at template load, on `GraphicsTemplate::defaultLayout()`:
+the layout with the template's default field values and every flow child
+placed. `resolve()` copies each node's `role` and `roleInferred` from it, and the
+Designer's private layout (`GraphicsTemplateDraft`) reports both on every
+node. So the Designer's "(auto)" and the core always agree, whatever text a cue
+carries. `native/tests/fixtures/graphics-editor/layer-roles.json` pins the
+expected roles.
+
 ### Acceptance 3
 
 1. Open a lower-third design. On **Plate**, choose **Wipe**, set **From left**, and set **Takes** to 0.35 s.

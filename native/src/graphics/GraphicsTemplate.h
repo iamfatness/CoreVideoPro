@@ -91,7 +91,10 @@ struct GraphicsBackdropSet {
   std::vector<GraphicsBackdropPlate> plates;
   std::shared_ptr<const GraphicsDrawing> motion;  // set only for a runs (atlas) raster
 };
-struct GraphicsNodeGeometry { std::string id,parent,type; GraphicsBox box,clip; bool visible=true; };
+// `role` is the layer's motion role (pack motion style, #1420): the document's
+// own `role` key, else the one inferred on the default-field layout
+// (GraphicsTemplate::defaultLayout); empty when the node has none.
+struct GraphicsNodeGeometry { std::string id,parent,type; GraphicsBox box,clip; bool visible=true; std::string role; bool roleInferred=false; };
 struct GraphicsDrawing {
   double width = 0, height = 0;
   std::vector<GraphicsPrimitive> primitives;
@@ -118,11 +121,17 @@ class GraphicsTemplate {
   double height() const { return document_.get("bounds")->getNumber("height"); }
   const GraphicsMotionSummary& motionSummary() const { return motion_; }
   rpc::Json defaultFields() const;
+  // The node geometry laid out with the template's default field values (flow
+  // children placed), roles filled in. Role inference reads this layout
+  // everywhere, so the Designer's "(auto)" and the core agree whatever text a
+  // cue carries.
+  const std::vector<GraphicsNodeGeometry>& defaultLayout() const { return defaultLayout_; }
   std::optional<GraphicsPlacement> defaultPlacement() const { std::optional<GraphicsPlacement> value; if (const auto* p = document_.get("defaultPlacement")) GraphicsPlacement::read(*p,value); return value; }
   bool validateFields(const rpc::Json& fields, bool requireValues, std::string& error) const;
   bool resolve(const rpc::Json& fields, const rpc::Json& brand, GraphicsDrawing& drawing, std::string& error, std::shared_ptr<const GraphicsAsset> logo = {}) const;
  private:
   GraphicsMotionSummary motion_;
+  std::vector<GraphicsNodeGeometry> defaultLayout_;
   rpc::Json document_;
   std::array<uint8_t, 32> hash_{};
   GraphicsAssets assets_;

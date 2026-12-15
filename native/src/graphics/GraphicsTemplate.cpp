@@ -1,4 +1,5 @@
 #include "graphics/GraphicsTemplate.h"
+#include "graphics/GraphicsMotionStyle.h"
 #include "modules/Sha256.h"
 #include <algorithm>
 #include <cmath>
@@ -633,7 +634,7 @@ class Layout {
     const auto nodeId = node.getString("id"), type = node.getString("type"); need(validTemplateId(nodeId) && ids_.insert(nodeId).second, "template-layer-id");
     // "fixed": true marks a pack layer's raw hex colours as deliberate (a white
     // LIVE dot); only the pack lint reads it (GraphicsPack.cpp), drawing ignores it.
-    std::set<std::string> allowed{"id", "type", "x", "y", "width", "height", "opacity", "visible", "metadata", "animations", "loop", "fixed"};
+    std::set<std::string> allowed{"id", "type", "x", "y", "width", "height", "opacity", "visible", "metadata", "animations", "loop", "fixed", "role"};
     if (type == "group") allowed.insert({"children", "flow", "gap", "padding", "minWidth", "maxWidth"});
     else if (type == "rect") allowed.insert({"fill", "cornerRadius", "stroke", "strokeWidth", "minWidth", "maxWidth", "shape", "points", "skewX", "shadow", "backdrop"});
     else if (type == "ellipse") allowed.insert({"fill", "stroke", "strokeWidth", "shadow"});
@@ -644,6 +645,7 @@ class Layout {
     else if (type == "image") allowed.insert({"asset", "fit", "align", "verticalAlign", "collapseWhenEmpty", "missing"});
     else need(false, "unsupported-template-node-type");
     keys(node, allowed);
+    if (const auto* role = node.get("role")) need(role->isString() && isGraphicsLayerRole(role->asString()), "template-layer-role");
     need(autoWidth(node) || (!node.get("minWidth") && !node.get("maxWidth")), "template-auto-width-type");
     bool visible = parentVisible;
     if (const auto* property = node.get("visible")) {
@@ -1030,7 +1032,11 @@ bool GraphicsTemplate::validateFields(const Json& values, bool requireValues, st
 bool GraphicsTemplate::resolve(const Json& fields, const Json& brand, GraphicsDrawing& drawing, std::string& error, std::shared_ptr<const GraphicsAsset> logo) const {
   try {
     if (!validateFields(fields, true, error)) throw std::runtime_error(error);
-    need(brand.isObject(), "template-brand-required"); drawing = Layout(document_, fields, brand, assets_, false, std::move(logo)).run(); error.clear(); return true;
+    need(brand.isObject(), "template-brand-required"); drawing = Layout(document_, fields, brand, assets_, false, std::move(logo)).run();
+    // Roles come from the default-field layout, not this one (one answer per template).
+    for (auto& node : drawing.nodes)
+      for (const auto& known : defaultLayout_) if (known.id == node.id) { node.role = known.role; node.roleInferred = known.roleInferred; break; }
+    error.clear(); return true;
   } catch (const std::exception& e) { error = e.what(); return false; }
 }
 std::shared_ptr<const GraphicsTemplate> GraphicsTemplate::load(const std::string& manifest, std::string& error, GraphicsAssets assets) {
@@ -1097,6 +1103,11 @@ std::shared_ptr<const GraphicsTemplate> GraphicsTemplate::load(const std::string
       if (unit.root && !unit.out) motion.outFollows = true;
     }
     motion.anyFollows = motion.inFollows || motion.outFollows;
+    definition->defaultLayout_ = analysis.nodes;
+    {
+      const auto roles = resolveLayerRoles(d, definition->defaultLayout_);
+      for (size_t i = 0; i < roles.size(); ++i) { definition->defaultLayout_[i].role = roles[i].role; definition->defaultLayout_[i].roleInferred = roles[i].inferred; }
+    }
     motion.crawl = layout.hasCrawl();
     motion.crawlItemsField = layout.crawlItemsField();
     for (const auto& field : fields->asArray()) if (boolean(field,"required"))

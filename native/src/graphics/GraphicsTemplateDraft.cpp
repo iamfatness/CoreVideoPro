@@ -60,7 +60,7 @@ void GraphicsTemplateDraft::run() {
         Json::Array nodes;
         for(const auto& node:drawing.nodes) nodes.emplace_back(Json::Object{{"id",node.id},{"parent",node.parent},{"type",node.type},
           {"x",node.box.x},{"y",node.box.y},{"width",node.box.width},{"height",node.box.height},
-          {"clipX",node.clip.x},{"clipY",node.clip.y},{"clipWidth",node.clip.width},{"clipHeight",node.clip.height},{"visible",node.visible}});
+          {"clipX",node.clip.x},{"clipY",node.clip.y},{"clipWidth",node.clip.width},{"clipHeight",node.clip.height},{"visible",node.visible},{"role",node.role},{"roleInferred",node.roleInferred}});
         Json::Object layout{{"width",drawing.width},{"height",drawing.height},{"nodes",std::move(nodes)}};
         if (!request->fitCheck.isNull())
           layout["fitCheck"] = checkQuestionFit(*result->definition, request->fields, request->brand, request->fitCheck, [&] {

@@ -172,6 +172,7 @@ add_library(corevideo_native
   src/graphics/GraphicsCuratedTemplates.cpp
   src/graphics/GraphicsTemplateDraft.cpp
   src/graphics/GraphicsMotion.cpp
+  src/graphics/GraphicsMotionStyle.cpp
   src/graphics/GraphicsThumbnail.cpp
   src/graphics/GraphicsAutomation.cpp
   src/graphics/GraphicsClock.cpp
@@ -1040,6 +1041,7 @@ if(BUILD_TESTING)
     tests/GraphicsRasterParity.cpp tests/GraphicsRasterParityTest.cpp
     tests/OverlayRasterFrontHalfTest.cpp
     tests/GraphicsMotionTest.cpp
+    tests/GraphicsMotionStyleTest.cpp
     tests/GraphicsDesignSeedsTest.cpp
     tests/GraphicsEditorShapesTest.cpp
     tests/GraphicsKeyPixelsTest.cpp
@@ -1387,6 +1389,7 @@ if(BUILD_TESTING)
     tests/GraphicsPackTest.cpp tests/GraphicsBuiltInPacksTest.cpp
     tests/GraphicsStylePacksTest.cpp
     tests/GraphicsMotionTest.cpp
+    tests/GraphicsMotionStyleTest.cpp
     tests/GraphicsDesignSeedsTest.cpp
     tests/GraphicsEditorShapesTest.cpp
     tests/GradePreviewTest.cpp tests/IsolatedMonitorPixelTest.cpp
