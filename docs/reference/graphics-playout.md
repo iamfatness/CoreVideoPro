@@ -441,6 +441,25 @@ the catalog does not list.
   (a playlist row takes back-out only on a slide, as the core does; the
   gateway leaves that refusal to the core).
 
+### The Mac shell (#1420, Task 11)
+
+`GraphicsMotionStyleChoice.swift` ports the same rule
+(`GraphicsPlayout.motionStyle(for:rows:catalog:)`, with `showPack` ported from
+`GraphicsTileNames.ShowPack`); `ShellTestsGraphicsPlayout`
+`graphics-playout/motion-style-vectors` replays every row of
+`motion-style.vectors.json` by name. `GraphicsTemplate` reads the catalog row's
+`pack` (id, name), `tileName` and the document's `metadata.pack`;
+`GraphicsInstance` reads `motionStyle`, `cueMotionStyle`, `programMotionStyle`,
+`motionStylePending` and `motionStyleWarning`. `GraphicsPlayout.ensureCore` sends
+`motionStyle` on create and, with `animations`, on a motion-changing cue update
+(`null` = none), comparing through the style-aware `sameMotion` (T9-c1). A Cue
+that times out on `motion-style-slow` says so. The gateway knows `motionStyle`
+on create and update (id or null, else `invalid-motion-style`), and playlist rows
+accept `expo-out`, `quint-out` and `back-out` (back-out only on a slide). The Mac
+has no row thumbnails, Update on air for designs or private preview yet, so it
+sends `motionStyle` nowhere else. The Mac's pack-template motion (pack looks
+still send the default fade, and row speed is not sent) is Task 15.
+
 ## One colour field (graphics styles slice 2)
 
 `CvColorField` (`WinUI/Controls/CvColorField.cs`, model in

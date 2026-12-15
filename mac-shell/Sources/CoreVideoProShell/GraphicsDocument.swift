@@ -152,10 +152,12 @@ struct GraphicsRow: Equatable, Identifiable {
         typealias V = GraphicsValue
         guard let type = V.string(t, "type", "none"), ["none", "fade", "slide"].contains(type),
               let direction = V.string(t, "direction", "left"), ["left", "right", "up", "down"].contains(direction),
-              let easing = V.string(t, "easing", "linear"), ["linear", "ease-in", "ease-out", "ease-in-out"].contains(easing),
+              let easing = V.string(t, "easing", "linear"),
+              ["linear", "ease-in", "ease-out", "ease-in-out", "expo-out", "quint-out", "back-out"].contains(easing),
               let duration = V.double(t, "durationMs", 0), duration.isFinite, (0...3000).contains(duration)
         else { return false }
-        return true
+        // #1420 Task 4 (carry T4-c1): back-out overshoots 1, which a fade would show as opacity past 1: only a slide may use it.
+        return easing != "back-out" || type == "slide"
     }
 
     static func validMotion(_ m: JSONObject) -> Bool {

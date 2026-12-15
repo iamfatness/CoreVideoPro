@@ -55,6 +55,7 @@ extension ScriptedGraphicsCore {
                 guard let index else { return (false, "instance-not-found") }
                 if let fields = g["fields"] { instances[index]["fields"] = fields }
                 if let animations = g["animations"] { instances[index]["animations"] = animations }
+                if let style = g["motionStyle"] { instances[index]["motionStyle"] = style }
                 if let version = g["templateVersion"] { instances[index]["templateVersion"] = version }
                 instances[index]["revision"] = nextRevision
                 node["nextRevision"] = nextRevision + 1
@@ -124,6 +125,12 @@ extension ShellTests {
             ("graphics-playout/epoch-change-mid-show", testGraphicsEpochChangeMidShow),
             ("graphics-playout/pinned-template-reinstalled", testGraphicsPinnedTemplateReinstalled),
             ("graphics-playout/no-template-refused", testGraphicsRowWithoutTemplateRefused),
+            ("graphics-playout/motion-style-vectors", testGraphicsMotionStyleVectors),
+            ("graphics-playout/motion-style-sent-and-compared", testGraphicsMotionStyleSentAndCompared),
+            ("graphics-playout/motion-style-same-motion", testGraphicsMotionStyleSameMotion),
+            ("graphics-playout/motion-style-gateway", testGraphicsMotionStyleGateway),
+            ("graphics-playout/motion-easings-accepted", testGraphicsMotionEasingsAccepted),
+            ("graphics-playout/motion-style-catalog-row", testGraphicsMotionStyleCatalogRow),
         ]
     }
 
@@ -402,5 +409,179 @@ extension ShellTests {
         let result = showAndSettle(model, GraphicsPlayout.entry(for: sponsor))
         expectEqual(result?.reason, "Sponsor card has no graphic yet. Choose an image or template for it first.", "placeholder row refused")
         expect(core.commands.isEmpty, "nothing sent")
+    }
+    // ── pack motion style (#1420 Task 11) ─────────────────────────────────
+
+    /// The vectors' catalog rows (GraphicsShellVectorTests.CatalogRow): templateId, version, family, runtime, tileName, pack, metadataPack.
+    static func motionStyleCatalog(_ rows: [JSONObject]) -> [GraphicsTemplate] {
+        rows.map { json in
+            var t = GraphicsTemplate()
+            t.templateId = GraphicsJSON.string(json["templateId"])
+            t.templateVersion = Int(GraphicsJSON.int(json["templateVersion"]))
+            t.family = GraphicsJSON.string(json["family"])
+            t.runtime = GraphicsJSON.string(json["runtime"])
+            t.tileName = GraphicsJSON.string(json["tileName"])
+            let pack = json["pack"] as? JSONObject
+            t.packId = pack?["id"] as? String
+            t.packName = pack?["name"] as? String
+            t.metadataPack = json["metadataPack"] as? String
+            t.animations = json["animations"] as? JSONObject
+            return t
+        }
+    }
+
+    /// contracts/graphics-shell/motion-style.vectors.json (GraphicsShellVectorTests.MotionStyleVectors, Task 10): every row's
+    /// `motionStyle` is the Swift choice, the row thumbnail names it only for an own row, and the pack name matches. The vectors'
+    /// `animations` are Windows' EffectiveMotion; the Mac pack-branch motion is Task 15's, so it is not judged here.
+    static func testGraphicsMotionStyleVectors() {
+        let want = ["pack-look-own", "pack-look-row-slide-whole", "pack-look-speed", "pack-look-other-pack-in-show", "design-from-a-look",
+                    "design-look-pack-gone-follows-show", "blank-design-studio-hour-show", "blank-design-no-show",
+                    "blank-design-tied-show-smaller-id", "blank-design-tile-names-rows-do-not-count", "curated-look"]
+        var replayed: [String] = []
+        for vector in loadGraphicsVectors("motion-style") {
+            let id = vector["id"] as? String ?? "?"
+            guard vector["operation"] as? String == "motionStyle" else { expect(false, "motion-style \(id): unknown operation"); continue }
+            let input = vector["input"] as? JSONObject ?? [:], expected = vector["expected"] as? JSONObject ?? [:]
+            let catalog = motionStyleCatalog(input["catalog"] as? [JSONObject] ?? [])
+            let row = GraphicsRow(json: input["row"] as? JSONObject ?? [:])
+            let show = (input["showRows"] as? [JSONObject] ?? []).map(GraphicsRow.init(json:))
+            let templateId = input["templateId"] as? String ?? "", version = (input["templateVersion"] as? NSNumber)?.intValue ?? 0
+            guard let template = catalog.first(where: { $0.templateId == templateId && $0.templateVersion == version }) else {
+                expect(false, "motion-style \(id): template \(templateId) v\(version) in the vector's catalog"); continue
+            }
+            let style = GraphicsPlayout.motionStyle(for: template, rows: show, catalog: catalog)
+            expectEqual(style, expected["motionStyle"] as? String, "motion-style \(id): motionStyle")
+            expectEqual(row.motion == nil ? style : nil, expected["thumbnailMotionStyle"] as? String, "motion-style \(id): thumbnail style (own rows only)")
+            expectEqual(GraphicsMotionStyleChoice.packName(style, catalog), expected["packName"] as? String, "motion-style \(id): pack name")
+            print("  motion-style vector \(id): \(style ?? "none")")
+            replayed.append(id)
+        }
+        expectEqual(replayed.sorted(), want.sorted(), "every motion-style vector replayed by name")
+    }
+
+    /// A pack look sends its pack on create; a styled revision that reports in/out none is not a change (T9-c1); a different
+    /// style on the instance is, and the update names the row's style.
+    @MainActor
+    static func testGraphicsMotionStyleSentAndCompared() {
+        var rows = interviewRows()
+        guard let index = rows.firstIndex(where: { $0.id == "title" }),
+              var packTemplate = realCatalogTemplates.first(where: { $0["templateId"] as? String == rows[index].templateId }) else {
+            expect(false, "the interview title row and its template"); return
+        }
+        packTemplate["templateId"] = "studio-hour-title"
+        packTemplate["pack"] = ["id": "studio-hour", "name": "Studio Hour"] as JSONObject
+        rows[index].templateId = "studio-hour-title"
+        rows[index].json.removeValue(forKey: "motion")
+        let title = rows[index]
+        let (model, core) = playoutModel(rows)
+        core.node["templates"] = realCatalogTemplates + [packTemplate]
+        model.observe(snapshot: ["graphics": core.node])
+        let shown = showAndSettle(model, GraphicsPlayout.entry(for: title))
+        expectEqual(shown?.accepted, true, "a pack look shows: \(shown?.reason ?? "nil")")
+        guard let create = core.commands.first?["graphics"] as? JSONObject else { expect(false, "no create sent"); return }
+        expectEqual(create["motionStyle"] as? String, "studio-hour", "create names the look's own pack")
+        let id = GraphicsPlayoutIds.instanceId(rowId: title.id, sourceId: "")
+        func setInstance(_ body: (inout JSONObject) -> Void) {
+            var instances = core.node["instances"] as? [JSONObject] ?? []
+            if let i = instances.firstIndex(where: { $0["instanceId"] as? String == id }) { body(&instances[i]) }
+            core.node["instances"] = instances
+            model.observe(snapshot: ["graphics": core.node])
+        }
+        // The core reports a styled revision's in/out as none.
+        setInstance { instance in
+            var motion = instance["animations"] as? JSONObject ?? [:]
+            motion["in"] = ["type": "none", "direction": "left", "easing": "linear", "durationMs": 0] as JSONObject
+            motion["out"] = ["type": "none", "direction": "left", "easing": "linear", "durationMs": 0] as JSONObject
+            instance["animations"] = motion
+        }
+        _ = awaitMain { await model.playout.hide(id) }
+        var before = core.commands.count
+        _ = showAndSettle(model, GraphicsPlayout.entry(for: title))
+        expectEqual(Array(core.transcript.dropFirst(before)), ["graphics-instance-cue:\(id)", "graphics-instance-trigger:show:\(id)"],
+                    "a styled revision reading in/out none is not a design change: no update")
+        // Another style on the instance: the cue copy is updated to the row's.
+        setInstance { $0["motionStyle"] = "news-signal" }
+        _ = awaitMain { await model.playout.hide(id) }
+        before = core.commands.count
+        _ = showAndSettle(model, GraphicsPlayout.entry(for: title))
+        expectEqual(core.transcript.dropFirst(before).first, "graphics-instance-update:\(id)", "a style change updates the cue copy")
+        let update = core.commands.count > before ? core.commands[before]["graphics"] as? JSONObject ?? [:] : [:]
+        expectEqual(update["motionStyle"] as? String, "studio-hour", "the update names the row's style")
+        expect(update["animations"] != nil, "with its motion")
+    }
+
+    static func testGraphicsMotionStyleSameMotion() {
+        let sent = GraphicsPlayout.defaultMotion
+        let none: JSONObject = ["layers": "own", "in": ["type": "none"] as JSONObject, "out": ["type": "none"] as JSONObject]
+        typealias C = GraphicsMotionStyleChoice
+        expect(C.sameMotion(sent, nil, sent, nil), "unstyled: exact motion matches")
+        expect(!C.sameMotion(none, nil, sent, nil), "unstyled: in/out none is a change")
+        expect(C.sameMotion(none, "studio-hour", sent, "studio-hour"), "styled own: in/out none matches whatever was sent")
+        expect(!C.sameMotion(none, "news-signal", sent, "studio-hour"), "a different style is a change")
+        expect(!C.sameMotion(sent, nil, sent, "studio-hour"), "a style added is a change")
+        expect(!C.sameMotion(sent, "studio-hour", sent, nil), "a style removed is a change")
+        expect(!C.sameMotion(nil, "studio-hour", sent, "studio-hour"), "no reported motion is a change")
+        var whole = sent; whole["layers"] = "whole"
+        var wholeNone = none; wholeNone["layers"] = "whole"
+        expect(!C.sameMotion(wholeNone, "studio-hour", whole, "studio-hour"), "whole motion is compared exactly")
+        var fast = none; fast["speed"] = 1.5
+        expect(!C.sameMotion(fast, "studio-hour", sent, "studio-hour"), "a speed change is a change")
+        expectEqual(C.preparingReason, "graphics-motion-style-preparing", "the core's transient preparing reason")
+    }
+
+    static func testGraphicsMotionStyleGateway() {
+        let observed = GraphicsState(node: gatewayObservedNode)
+        func refusal(_ style: Any) -> String? {
+            let body: JSONObject = ["schemaVersion": 1, "requestId": "req-1", "clientId": "graphics-playout", "coreEpoch": "epoch-1",
+                                    "instanceId": "featured", "expectedRevision": 3, "target": "cue", "motionStyle": style]
+            let text = String(data: (try? JSONSerialization.data(withJSONObject: body)) ?? Data(), encoding: .utf8) ?? ""
+            switch GraphicsCommandRequest.build(action: "graphics.instance.update", request: text, observed: observed) {
+            case .success: return nil
+            case .failure(let f): return f.error
+            }
+        }
+        expectEqual(refusal("studio-hour"), nil, "a pack id is accepted")
+        expectEqual(refusal(NSNull()), nil, "null (none) is accepted")
+        expectEqual(refusal("Studio Hour"), "invalid-motion-style", "not an id")
+        expectEqual(refusal(3), "invalid-motion-style", "not a string")
+        expect(GraphicsCommandRequest.parameters["graphics.instance.create"]?.contains("motionStyle") == true, "create carries motionStyle")
+    }
+
+    /// Carry T4-c1: rows accept the core's new easings; back-out only on a slide (it overshoots, a fade would show opacity past 1).
+    static func testGraphicsMotionEasingsAccepted() {
+        for easing in ["expo-out", "quint-out", "back-out"] {
+            expect(GraphicsRow.validTransition(["type": "slide", "direction": "up", "easing": easing, "durationMs": 400]), "\(easing) on a slide")
+        }
+        for easing in ["expo-out", "quint-out"] {
+            expect(GraphicsRow.validTransition(["type": "fade", "direction": "left", "easing": easing, "durationMs": 300]), "\(easing) on a fade")
+        }
+        expect(!GraphicsRow.validTransition(["type": "fade", "direction": "left", "easing": "back-out", "durationMs": 300]), "back-out refused on a fade")
+        expect(!GraphicsRow.validTransition(["type": "none", "direction": "left", "easing": "back-out", "durationMs": 0]), "back-out refused on none")
+        expect(!GraphicsRow.validTransition(["type": "slide", "direction": "left", "easing": "bounce", "durationMs": 300]), "an unknown easing is refused")
+    }
+
+    /// The core's catalog row: `pack.id`/`pack.name`, `tileName`, and the document's `metadata.pack` (T1-cv1: a layer's `role`
+    /// survives in the document).
+    static func testGraphicsMotionStyleCatalogRow() {
+        let row: JSONObject = ["schemaVersion": 1, "templateId": "design-news-look-d4e5f6", "templateVersion": 1, "name": "N", "family": "lower-third",
+                               "runtime": "declarative", "metadata": ["pack": "news-signal"] as JSONObject,
+                               "layers": [["id": "name", "type": "text", "role": "primary"] as JSONObject]]
+        let look: JSONObject = ["templateId": "news-signal-tile-name", "templateVersion": 2, "runtime": "declarative", "family": "tile-name",
+                                "tileName": "full", "pack": ["id": "news-signal", "name": "News: Signal"] as JSONObject]
+        let state = GraphicsState(node: ["schemaVersion": 1, "coreEpoch": "e", "templates": [row, look]])
+        expectEqual(state.templates[0].metadataPack, "news-signal", "a design's metadata.pack")
+        expectEqual(state.templates[0].packId, nil, "a design has no catalog pack")
+        expectEqual(((state.templates[0].definition?["layers"] as? [JSONObject])?.first)?["role"] as? String, "primary", "the layer role is kept")
+        expectEqual(state.templates[1].packId, "news-signal", "pack.id")
+        expectEqual(state.templates[1].packName, "News: Signal", "pack.name")
+        expectEqual(state.templates[1].tileName, "full", "tileName")
+        let instanceNode: JSONObject = ["instanceId": "i", "motionStyle": "studio-hour", "cueMotionStyle": "studio-hour", "programMotionStyle": NSNull(),
+                                        "motionStylePending": true, "motionStyleWarning": "motion-style-slow"]
+        let instance = GraphicsState(node: ["schemaVersion": 1, "coreEpoch": "e", "instances": [instanceNode]]).instances[0]
+        expectEqual(instance.motionStyle, "studio-hour", "motionStyle")
+        expectEqual(instance.cueMotionStyle, "studio-hour", "cueMotionStyle")
+        expectEqual(instance.programMotionStyle, nil, "null programMotionStyle is none")
+        expect(instance.motionStylePending, "motionStylePending")
+        expectEqual(instance.motionStyleWarning, GraphicsMotionStyleChoice.slowWarning, "motionStyleWarning")
     }
 }
