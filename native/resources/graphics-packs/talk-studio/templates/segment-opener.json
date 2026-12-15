@@ -1,7 +1,7 @@
 {
  "schemaVersion": 1,
  "templateId": "talk-studio-segment-opener",
- "templateVersion": 1,
+ "templateVersion": 2,
  "name": "Talk: Studio segment opener",
  "family": "title",
  "canvas": {
@@ -52,7 +52,8 @@
    "height": 280,
    "fill": {
     "token": "brand.primary"
-   }
+   },
+   "role": "plate"
   },
   {
    "id": "voice-0",
@@ -64,7 +65,8 @@
    "fill": {
     "token": "brand.accent"
    },
-   "cornerRadius": 11
+   "cornerRadius": 11,
+   "role": "accent"
   },
   {
    "id": "voice-1",
@@ -76,7 +78,8 @@
    "fill": {
     "token": "brand.secondary"
    },
-   "cornerRadius": 11
+   "cornerRadius": 11,
+   "role": "accent"
   },
   {
    "id": "voice-2",
@@ -88,7 +91,8 @@
    "fill": {
     "token": "brand.accent"
    },
-   "cornerRadius": 11
+   "cornerRadius": 11,
+   "role": "accent"
   },
   {
    "id": "voice-3",
@@ -100,7 +104,8 @@
    "fill": {
     "token": "brand.secondary"
    },
-   "cornerRadius": 11
+   "cornerRadius": 11,
+   "role": "accent"
   },
   {
    "id": "voice-4",
@@ -112,7 +117,8 @@
    "fill": {
     "token": "brand.accent"
    },
-   "cornerRadius": 11
+   "cornerRadius": 11,
+   "role": "accent"
   },
   {
    "id": "voice-5",
@@ -124,7 +130,8 @@
    "fill": {
     "token": "brand.secondary"
    },
-   "cornerRadius": 11
+   "cornerRadius": 11,
+   "role": "accent"
   },
   {
    "id": "show",
@@ -148,7 +155,8 @@
    "overflow": "ellipsis",
    "textTransform": "uppercase",
    "letterSpacing": 0.1,
-   "collapseWhenEmpty": true
+   "collapseWhenEmpty": true,
+   "role": "label"
   },
   {
    "id": "segment",
@@ -170,7 +178,8 @@
    "align": "left",
    "maxLines": 1,
    "overflow": "ellipsis",
-   "minFontSize": 40
+   "minFontSize": 40,
+   "role": "primary"
   },
   {
    "id": "credit",
@@ -193,7 +202,8 @@
    "maxLines": 1,
    "overflow": "ellipsis",
    "minFontSize": 20,
-   "collapseWhenEmpty": true
+   "collapseWhenEmpty": true,
+   "role": "secondary"
   }
  ],
  "animations": {

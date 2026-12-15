@@ -1,7 +1,7 @@
 {
  "schemaVersion": 1,
  "templateId": "studio-hour-name-tag",
- "templateVersion": 1,
+ "templateVersion": 2,
  "name": "Studio Hour name with tag",
  "family": "lower-third",
  "canvas": {
@@ -55,24 +55,7 @@
    "fill": {
     "token": "brand.accent"
    },
-   "animations": {
-    "in": {
-     "type": "reveal",
-     "startMs": 0,
-     "durationMs": 300,
-     "easing": "expo-out",
-     "direction": "left",
-     "feather": 24
-    },
-    "out": {
-     "type": "reveal",
-     "startMs": 0,
-     "durationMs": 260,
-     "easing": "ease-in",
-     "direction": "left",
-     "feather": 24
-    }
-   }
+   "role": "plate"
   },
   {
    "id": "title-bar",
@@ -90,25 +73,8 @@
     "dy": 8,
     "blur": 15
    },
-   "fixed": true,
-   "animations": {
-    "in": {
-     "type": "reveal",
-     "startMs": 150,
-     "durationMs": 400,
-     "easing": "expo-out",
-     "direction": "left",
-     "feather": 24
-    },
-    "out": {
-     "type": "reveal",
-     "startMs": 0,
-     "durationMs": 260,
-     "easing": "ease-in",
-     "direction": "left",
-     "feather": 24
-    }
-   }
+   "role": "plate",
+   "fixed": true
   },
   {
    "id": "name-edge",
@@ -126,25 +92,8 @@
     "dy": 8,
     "blur": 15
    },
-   "fixed": true,
-   "animations": {
-    "in": {
-     "type": "reveal",
-     "startMs": 0,
-     "durationMs": 400,
-     "easing": "expo-out",
-     "direction": "left",
-     "feather": 24
-    },
-    "out": {
-     "type": "reveal",
-     "startMs": 0,
-     "durationMs": 260,
-     "easing": "ease-in",
-     "direction": "left",
-     "feather": 24
-    }
-   }
+   "role": "accent",
+   "fixed": true
   },
   {
    "id": "name-bar",
@@ -156,24 +105,7 @@
    "fill": {
     "token": "brand.secondary"
    },
-   "animations": {
-    "in": {
-     "type": "reveal",
-     "startMs": 80,
-     "durationMs": 400,
-     "easing": "expo-out",
-     "direction": "left",
-     "feather": 24
-    },
-    "out": {
-     "type": "reveal",
-     "startMs": 0,
-     "durationMs": 260,
-     "easing": "ease-in",
-     "direction": "left",
-     "feather": 24
-    }
-   }
+   "role": "plate"
   },
   {
    "id": "name-text",
@@ -196,21 +128,7 @@
    "maxLines": 1,
    "overflow": "ellipsis",
    "letterSpacing": 0.01,
-   "animations": {
-    "in": {
-     "type": "rise",
-     "startMs": 250,
-     "durationMs": 300,
-     "easing": "quint-out",
-     "distance": 10
-    },
-    "out": {
-     "type": "fade",
-     "startMs": 0,
-     "durationMs": 140,
-     "easing": "ease-in"
-    }
-   }
+   "role": "primary"
   },
   {
    "id": "title-text",
@@ -234,21 +152,7 @@
    "overflow": "ellipsis",
    "textTransform": "uppercase",
    "letterSpacing": 0.08,
-   "animations": {
-    "in": {
-     "type": "rise",
-     "startMs": 330,
-     "durationMs": 300,
-     "easing": "quint-out",
-     "distance": 10
-    },
-    "out": {
-     "type": "fade",
-     "startMs": 0,
-     "durationMs": 140,
-     "easing": "ease-in"
-    }
-   }
+   "role": "secondary"
   },
   {
    "id": "tag-text",
@@ -272,26 +176,14 @@
    "overflow": "ellipsis",
    "textTransform": "uppercase",
    "letterSpacing": 0.06,
-   "animations": {
-    "in": {
-     "type": "rise",
-     "startMs": 200,
-     "durationMs": 300,
-     "easing": "quint-out",
-     "distance": 10
-    },
-    "out": {
-     "type": "fade",
-     "startMs": 0,
-     "durationMs": 140,
-     "easing": "ease-in"
-    }
-   }
+   "role": "label"
   }
  ],
  "animations": {
   "in": {
-   "type": "none"
+   "type": "fade",
+   "durationMs": 200,
+   "easing": "ease-out"
   },
   "out": {
    "type": "fade",

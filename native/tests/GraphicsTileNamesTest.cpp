@@ -1,4 +1,6 @@
 #include "graphics/GraphicsInstances.h"
+#include "graphics/GraphicsMotionStyle.h"
+#include "graphics/GraphicsPack.h"
 #include "graphics/GraphicsResourceBudget.h"
 #include "graphics/GraphicsTemplate.h"
 #include "modules/GraphicsRehearsalPlan.h"
@@ -85,7 +87,9 @@ struct PackTemplate {
   std::string tileName;  // metadata.tileName: "full", "compact" or ""
   size_t nodes = 0;
   double width = 0, height = 0;
+  int version = 1;
   std::string manifest;
+  std::string pack;  // the pack folder, whose motion style plays the template (#1420 Task 12)
 };
 size_t countNodes(const Json& layers) {
   size_t total = 0;
@@ -110,7 +114,9 @@ std::vector<PackTemplate> shippedLowerThirds() {
       row.nodes = countNodes(*document->get("layers"));
       row.width = document->get("bounds")->getNumber("width");
       row.height = document->get("bounds")->getNumber("height");
+      row.version = int(document->getNumber("templateVersion", 1));
       row.manifest = text;
+      row.pack = pack.path().filename().string();
       out.push_back(std::move(row));
     }
   }
@@ -166,7 +172,7 @@ TEST(GraphicsTileNames, SixteenPlatesAndSixteenGraphicsFitTheRevisionAndNodeCaps
   for (int index = 0; index < 16; ++index) {
     const auto id = "plate-" + std::to_string(index);
     ASSERT_TRUE(state.apply(requestFor(id, "graphics-instance-create",
-        {{"templateId", plate->id}, {"templateVersion", 1}, {"scope", "global"}, {"fields", Json::Object{{"name", "Person " + std::to_string(index)}}}})))
+        {{"templateId", plate->id}, {"templateVersion", plate->version}, {"scope", "global"}, {"fields", Json::Object{{"name", "Person " + std::to_string(index)}}}})))
         << id << ": " << reason(state);
     EXPECT_EQ("created-hidden", reason(state));
     ids.push_back(id);
@@ -193,20 +199,31 @@ TEST(GraphicsTileNames, SixteenPlatesAndSixteenGraphicsFitTheRevisionAndNodeCaps
   for (const auto& id : ids) EXPECT_NE(rowFor(state, id).getNumber("programRevision"), rev(state, id)) << id;
 }
 
+// A shipped template as the rail plays it: styled by its pack's motion style (#1420 Task 12, ruling 11), so the plate budget
+// is judged on the motion units the wall really prepares.
+std::shared_ptr<const corevideo::graphics::GraphicsTemplate> styledPackTemplate(const PackTemplate& row, std::string& error) {
+  const auto base = corevideo::graphics::GraphicsTemplate::load(row.manifest, error);
+  if (!base) return base;
+  corevideo::graphics::GraphicsPackManifest manifest;
+  if (!corevideo::graphics::readGraphicsPackManifest(utf8(kShippedPacks / row.pack), manifest, error)) return {};
+  if (!manifest.motion) return base;
+  return corevideo::graphics::styleTemplate(base, *manifest.motion);
+}
+
 TEST(GraphicsTileNames, PlateRastersFitTheGpuBudget) {
   const auto lowerThirds = shippedLowerThirds();
   ASSERT_FALSE(lowerThirds.empty());
   const auto admission = [](const PackTemplate& row) -> uint64_t {
     std::string error;
     auto input = std::make_shared<corevideo::graphics::GraphicsTemplateInput>();
-    input->definition = corevideo::graphics::GraphicsTemplate::load(row.manifest, error);
+    input->definition = styledPackTemplate(row, error);
     EXPECT_NE(input->definition, nullptr) << row.id << ": " << error;
     // The canvas is 1920x1080, so at a 1920x1080 output a plate rasters at its bounds.
     return corevideo::graphics::overlayAdmissionBytes(input.get(), int(row.width), int(row.height));
   };
   for (const auto& row : lowerThirds) {
     std::string error;
-    const auto definition = corevideo::graphics::GraphicsTemplate::load(row.manifest, error);
+    const auto definition = styledPackTemplate(row, error);
     std::printf("[tile-names-admission] %s %gx%g units=%d stagger=%d layered=%d admits %llu B\n", row.id.c_str(), row.width, row.height,
                 definition ? int(definition->motionSummary().units) : -1, definition ? int(definition->motionSummary().staggerUnits) : -1,
                 definition ? int(definition->motionSummary().layered) : -1, (unsigned long long)admission(row));
@@ -232,7 +249,7 @@ TEST(GraphicsTileNames, PlateRastersFitTheGpuBudget) {
     if (row.tileName.empty()) continue;
     ++tileNameTemplates;
     // Each plate is light: a whole-graphic motion or at most 5 units (no stagger), so 16 + 16 fit.
-    const auto definition = corevideo::graphics::GraphicsTemplate::load(row.manifest, error);
+    const auto definition = styledPackTemplate(row, error);
     ASSERT_NE(definition, nullptr) << row.id << ": " << error;
     EXPECT_LE(definition->motionSummary().units + definition->motionSummary().staggerUnits, 5u) << row.id;
   }
@@ -2664,13 +2681,15 @@ TEST(GraphicsTemplateCatalogFetch, OptedInSnapshotCarriesOnlyASummaryAndTheRevis
 }
 
 // Task 8.2: the one summary row templatePacks would misname as built in, another version of a pack template's id (an
-// operator import beside news-signal-bug v1), says builtIn: false; the pack's own row says nothing.
+// operator import of the version after the shipped news-signal-bug, one the pack does not ship), says builtIn: false; the pack's
+// own row says nothing.
 TEST(GraphicsTemplateCatalogFetch, AnImportedVersionOfAPackTemplateIdSaysItIsNotBuiltIn) {
   GraphicsInstances state{"test-core"};
   ASSERT_TRUE(loadPacks(state));
   std::ifstream file(kShippedPacks / "news-signal" / "templates" / "bug.json", std::ios::binary);
   auto document = Json::parse(std::string(std::istreambuf_iterator<char>(file), {}))->asObject();
-  document["templateVersion"] = 2;
+  const int shipped = int(document["templateVersion"].asNumber());
+  document["templateVersion"] = shipped + 1;
   const auto manifest = Json(std::move(document)).stringify();
   ASSERT_TRUE(graphicsTest::applyRetryingBusy(state, [&] { return requestFor("installer", "graphics-template-install", {{"manifest", manifest}}); }));
   const auto rowAt = [&](int version) -> const Json* {
@@ -2678,10 +2697,10 @@ TEST(GraphicsTemplateCatalogFetch, AnImportedVersionOfAPackTemplateIdSaysItIsNot
       if (item.getString("templateId") == "news-signal-bug" && int(item.getNumber("templateVersion")) == version) return &item;
     return nullptr;
   };
-  ASSERT_TRUE(waitFor([&] { state.observe({}); return rowAt(2) != nullptr; }, std::chrono::seconds(5)));
+  ASSERT_TRUE(waitFor([&] { state.observe({}); return rowAt(shipped + 1) != nullptr; }, std::chrono::seconds(5)));
   state.setTemplateCatalogByFetch(true);
-  const auto* pack = rowAt(1);
-  const auto* imported = rowAt(2);
+  const auto* pack = rowAt(shipped);
+  const auto* imported = rowAt(shipped + 1);
   ASSERT_NE(nullptr, pack);
   ASSERT_NE(nullptr, imported);
   EXPECT_EQ(nullptr, pack->get("builtIn")) << "the pack's row is named by templatePacks";
@@ -2741,7 +2760,7 @@ TEST(GraphicsTemplateCatalogFetch, FetchReturnsTheFullRowsAndNamesMissingKeys) {
 TEST(GraphicsTemplateCatalogFetch, SummarySnapshotBench) {
   GraphicsInstances state{"test-core"};
   ASSERT_TRUE(loadPacks(state));
-  state.setTemplateCatalogByFetch(true, true);
+  state.setTemplateCatalogByFetch(true, 2);  // the WinUI shell reads an omitted templateVersion as 2
   constexpr int runs = 50;
   size_t rows = 0, templateBytes = 0, snapshotBytes = 0, fetchBytes = 0;
   double templatesUs = 0, wholeUs = 0, fetchCopyUs = 0, fetchStringifyUs = 0;
@@ -2750,7 +2769,7 @@ TEST(GraphicsTemplateCatalogFetch, SummarySnapshotBench) {
   for (const auto& pack : state.snapshot().get("templatePacks")->asArray())
     for (const auto& id : pack.get("templates")->asArray()) packIds.insert(id.asString());
   for (const auto& row : state.snapshot().get("templates")->asArray())
-    if (sixteen.size() < corevideo::graphics::GraphicsTemplateRegistry::kMaxCatalogFetch && packIds.count(row.getString("templateId"))) sixteen.emplace_back(row.getString("templateId"), int(row.getNumber("templateVersion", 1)));
+    if (sixteen.size() < corevideo::graphics::GraphicsTemplateRegistry::kMaxCatalogFetch && packIds.count(row.getString("templateId"))) sixteen.emplace_back(row.getString("templateId"), int(row.getNumber("templateVersion", 2)));  // omitted: 2
   for (int i = 0; i < runs; ++i) {
     const auto snapshot = state.snapshot();
     const auto t1 = std::chrono::steady_clock::now();

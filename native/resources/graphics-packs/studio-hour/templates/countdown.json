@@ -1,7 +1,7 @@
 {
  "schemaVersion": 1,
  "templateId": "studio-hour-countdown",
- "templateVersion": 1,
+ "templateVersion": 2,
  "name": "Studio Hour countdown",
  "family": "clock",
  "canvas": {
@@ -53,7 +53,8 @@
    "fill": {
     "token": "brand.accent"
    },
-   "cornerRadius": 27
+   "cornerRadius": 27,
+   "role": "accent"
   },
   {
    "id": "card",
@@ -65,7 +66,8 @@
    "fill": {
     "token": "brand.primary"
    },
-   "cornerRadius": 27
+   "cornerRadius": 27,
+   "role": "plate"
   },
   {
    "id": "label-text",
@@ -88,7 +90,8 @@
    "maxLines": 1,
    "overflow": "ellipsis",
    "textTransform": "uppercase",
-   "letterSpacing": 0.16
+   "letterSpacing": 0.16,
+   "role": "label"
   },
   {
    "id": "time-text",
@@ -109,7 +112,8 @@
    },
    "align": "center",
    "maxLines": 1,
-   "overflow": "ellipsis"
+   "overflow": "ellipsis",
+   "role": "primary"
   },
   {
    "id": "caption-text",
@@ -132,7 +136,8 @@
    "maxLines": 1,
    "overflow": "ellipsis",
    "opacity": 0.75,
-   "collapseWhenEmpty": true
+   "collapseWhenEmpty": true,
+   "role": "secondary"
   }
  ],
  "animations": {

@@ -1,7 +1,7 @@
 {
  "schemaVersion": 1,
  "templateId": "worship-grace-lower-third",
- "templateVersion": 1,
+ "templateVersion": 2,
  "name": "Worship Grace lower third",
  "family": "lower-third",
  "canvas": {
@@ -59,7 +59,8 @@
       "offset": 1
      }
     ]
-   }
+   },
+   "role": "plate"
   },
   {
    "id": "rule",
@@ -71,21 +72,7 @@
    "fill": {
     "token": "brand.accent"
    },
-   "animations": {
-    "in": {
-     "type": "rise",
-     "startMs": 0,
-     "durationMs": 800,
-     "easing": "ease-in-out",
-     "distance": 6
-    },
-    "out": {
-     "type": "fade",
-     "startMs": 0,
-     "durationMs": 400,
-     "easing": "ease-in-out"
-    }
-   }
+   "role": "accent"
   },
   {
    "id": "name-text",
@@ -107,21 +94,7 @@
    "align": "left",
    "maxLines": 1,
    "overflow": "ellipsis",
-   "animations": {
-    "in": {
-     "type": "rise",
-     "startMs": 150,
-     "durationMs": 800,
-     "easing": "ease-in-out",
-     "distance": 6
-    },
-    "out": {
-     "type": "fade",
-     "startMs": 0,
-     "durationMs": 400,
-     "easing": "ease-in-out"
-    }
-   }
+   "role": "primary"
   }
  ],
  "animations": {

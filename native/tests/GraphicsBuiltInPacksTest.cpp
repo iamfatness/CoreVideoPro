@@ -184,7 +184,7 @@ TEST(GraphicsBuiltInPacks, ShippedPacksJoinTheCatalogAsBuiltInRowsThatNamePack) 
   // Every shipped pack loads: none is invalid on main.
   for (const auto& row : published->packs.asArray()) EXPECT_EQ("ready", row.getString("state")) << row.stringify();
   // A built-in pack template can never be removed.
-  EXPECT_EQ("template-built-in", removeWhenIdle(registry, "news-signal-anchor", 1));
+  EXPECT_EQ("template-built-in", removeWhenIdle(registry, "news-signal-anchor", int(anchor->getNumber("templateVersion"))));
 }
 
 TEST(GraphicsBuiltInPacks, BuiltInPacksNeverSpendTheImportedLibrarysSlots) {
@@ -220,8 +220,9 @@ TEST(GraphicsBuiltInPacks, BuiltInPacksNeverSpendTheImportedLibrarysSlots) {
     else EXPECT_EQ("template-library-capacity", row.getString("reason")) << row.stringify();
   }
   // The shell cannot remove one either.
-  EXPECT_FALSE(applyWhenIdle(state, "template-library-busy", [] {
-    return request("graphics-template-remove", {{"instanceId", "installer"}, {"templateId", "pack-a-anchor"}, {"templateVersion", 1}});
+  const int anchorVersion = int(Json::parse(readFile(kShippedPacks / "news-signal" / "templates" / "anchor.json"))->getNumber("templateVersion"));
+  EXPECT_FALSE(applyWhenIdle(state, "template-library-busy", [&] {
+    return request("graphics-template-remove", {{"instanceId", "installer"}, {"templateId", "pack-a-anchor"}, {"templateVersion", anchorVersion}});
   }));
   EXPECT_EQ("template-built-in", state.snapshot().get("lastResult")->getString("reason"));
 }
@@ -393,7 +394,13 @@ TEST(GraphicsBuiltInPacks, SpeedScalesTheLayerClockAndWholeGraphicTransitions) {
 TEST(GraphicsBuiltInPacks, PublicationCarriesEachPacksMotionStyle) {
   PacksDir dir;
   const auto styled = dir.add("news-signal");
-  dir.add("pack-a");  // no motion block: no style
+  {
+    // No motion block: no style (the shipped News pack has one since Task 12; this copy drops it).
+    const auto plain = dir.add("pack-a");
+    auto stripped = Json::parse(readFile(plain / "pack.json"))->asObject();
+    stripped.erase("motion");
+    writeFile(plain / "pack.json", Json(stripped).stringify());
+  }
   auto manifest = Json::parse(readFile(styled / "pack.json"))->asObject();
   manifest["motion"] = *Json::parse(R"({"in":{"order":["primary"],"roles":{"primary":{"type":"fade","durationMs":200}}}})");
   writeFile(styled / "pack.json", Json(manifest).stringify());

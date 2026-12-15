@@ -1,7 +1,7 @@
 {
  "schemaVersion": 1,
  "templateId": "worship-grace-bug",
- "templateVersion": 1,
+ "templateVersion": 2,
  "name": "Worship Grace corner bug",
  "family": "bug",
  "canvas": {
@@ -37,7 +37,8 @@
    "height": 2,
    "fill": {
     "token": "brand.accent"
-   }
+   },
+   "role": "accent"
   },
   {
    "id": "channel-text",
@@ -66,7 +67,8 @@
     "x": 0,
     "y": 2,
     "blur": 6
-   }
+   },
+   "role": "primary"
   }
  ],
  "animations": {

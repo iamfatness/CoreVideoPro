@@ -169,6 +169,15 @@ void lintLayers(const Json& layers, const std::string& templateName,
   }
 }
 
+void lintLayerRoles(const Json& layers, const std::string& templateName, std::vector<std::string>& problems) {
+  if (!layers.isArray()) return;
+  for (const auto& node : layers.asArray()) {
+    if (!node.isObject()) continue;
+    if (node.getString("role").empty()) problems.push_back("template " + templateName + ": layer " + node.getString("id") + " has no role");
+    if (const auto* children = node.get("children")) lintLayerRoles(*children, templateName, problems);
+  }
+}
+
 // Alpha (0..255) of one colour value: "#RGB", "#RGBA", "#RRGGBB", "#RRGGBBAA", or {"token": t} looked up
 // in `palette` (-1 when the token is not in it), or {"color": ...} (a gradient stop).
 int colourAlpha(const Json& value, const Json* palette) {
@@ -564,6 +573,22 @@ std::vector<std::string> lintPack(const std::string& dir, std::vector<std::strin
 std::vector<std::string> lintGraphicsPack(const std::string& dir) {
   std::vector<std::string> bands;
   return lintPack(dir, bands);
+}
+
+std::vector<std::string> lintGraphicsPackRoles(const std::string& dir) {
+  std::vector<std::string> problems;
+  GraphicsPackManifest manifest;
+  std::string error;
+  if (!readGraphicsPackManifest(dir, manifest, error)) return {error};
+  const auto root = pathFromUtf8(manifest.root);
+  for (const auto& relative : manifest.templates) {
+    std::string text;
+    if (!readBytes(root / pathFromUtf8(relative), 256 * 1024, text)) { problems.push_back(relative + ": missing or larger than 256 KiB"); continue; }
+    const auto document = Json::parse(text);
+    if (!document || !document->isObject()) { problems.push_back(relative + ": not a JSON object"); continue; }
+    if (const auto* layers = document->get("layers")) lintLayerRoles(*layers, relative, problems);
+  }
+  return problems;
 }
 
 std::vector<std::string> lintGraphicsPackTileNames(const std::string& dir) {

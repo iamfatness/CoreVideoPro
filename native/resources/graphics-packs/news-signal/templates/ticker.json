@@ -1,7 +1,7 @@
 {
  "schemaVersion": 1,
  "templateId": "news-signal-ticker",
- "templateVersion": 1,
+ "templateVersion": 2,
  "name": "News Signal ticker",
  "family": "lower-third",
  "canvas": {
@@ -37,15 +37,47 @@
  ],
  "layers": [
   {
-   "id": "band",
-   "type": "rect",
+   "id": "crawl-band",
+   "type": "group",
    "x": 0,
    "y": 0,
    "width": 1920,
    "height": 64,
-   "fill": {
-    "token": "brand.surface"
-   }
+   "role": "plate",
+   "children": [
+    {
+     "id": "band",
+     "type": "rect",
+     "x": 0,
+     "y": 0,
+     "width": 1920,
+     "height": 64,
+     "fill": {
+      "token": "brand.surface"
+     },
+     "role": "plate"
+    },
+    {
+     "id": "crawl",
+     "type": "crawl",
+     "x": 280,
+     "y": 10,
+     "width": 1620,
+     "height": 44,
+     "items": {
+      "field": "items"
+     },
+     "font": "Barlow Semi Condensed",
+     "fontSize": 40,
+     "fontWeight": 600,
+     "color": {
+      "token": "brand.onPrimary"
+     },
+     "speed": 140,
+     "gap": 96,
+     "role": "crawl"
+    }
+   ]
   },
   {
    "id": "label-plate",
@@ -56,26 +88,8 @@
    "height": 64,
    "fill": {
     "token": "brand.accent"
-   }
-  },
-  {
-   "id": "crawl",
-   "type": "crawl",
-   "x": 280,
-   "y": 10,
-   "width": 1620,
-   "height": 44,
-   "items": {
-    "field": "items"
    },
-   "font": "Barlow Semi Condensed",
-   "fontSize": 40,
-   "fontWeight": 600,
-   "color": {
-    "token": "brand.onPrimary"
-   },
-   "speed": 140,
-   "gap": 96
+   "role": "plate"
   },
   {
    "id": "label-text",
@@ -98,7 +112,8 @@
    "maxLines": 1,
    "overflow": "ellipsis",
    "textTransform": "uppercase",
-   "letterSpacing": 0.06
+   "letterSpacing": 0.06,
+   "role": "label"
   }
  ],
  "animations": {
@@ -121,6 +136,7 @@
  },
  "metadata": {
   "pack": "news-signal",
-  "generator": "scripts/graphics/generate-style-packs.py"
+  "generator": "scripts/graphics/generate-style-packs.py",
+  "motionFamily": "crawl"
  }
 }

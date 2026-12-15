@@ -1,7 +1,7 @@
 {
  "schemaVersion": 1,
  "templateId": "worship-grace-name-tag",
- "templateVersion": 1,
+ "templateVersion": 2,
  "name": "Worship Grace name with ministry",
  "family": "lower-third",
  "canvas": {
@@ -74,7 +74,8 @@
       "offset": 1
      }
     ]
-   }
+   },
+   "role": "plate"
   },
   {
    "id": "tag-text",
@@ -98,21 +99,7 @@
    "overflow": "ellipsis",
    "textTransform": "uppercase",
    "letterSpacing": 0.16,
-   "animations": {
-    "in": {
-     "type": "rise",
-     "startMs": 0,
-     "durationMs": 800,
-     "easing": "ease-in-out",
-     "distance": 6
-    },
-    "out": {
-     "type": "fade",
-     "startMs": 0,
-     "durationMs": 400,
-     "easing": "ease-in-out"
-    }
-   }
+   "role": "label"
   },
   {
    "id": "name-text",
@@ -134,21 +121,7 @@
    "align": "left",
    "maxLines": 1,
    "overflow": "ellipsis",
-   "animations": {
-    "in": {
-     "type": "rise",
-     "startMs": 150,
-     "durationMs": 800,
-     "easing": "ease-in-out",
-     "distance": 6
-    },
-    "out": {
-     "type": "fade",
-     "startMs": 0,
-     "durationMs": 400,
-     "easing": "ease-in-out"
-    }
-   }
+   "role": "primary"
   },
   {
    "id": "rule",
@@ -160,21 +133,7 @@
    "fill": {
     "token": "brand.accent"
    },
-   "animations": {
-    "in": {
-     "type": "rise",
-     "startMs": 0,
-     "durationMs": 800,
-     "easing": "ease-in-out",
-     "distance": 6
-    },
-    "out": {
-     "type": "fade",
-     "startMs": 0,
-     "durationMs": 400,
-     "easing": "ease-in-out"
-    }
-   }
+   "role": "accent"
   },
   {
    "id": "title-text",
@@ -196,21 +155,7 @@
    "align": "left",
    "maxLines": 1,
    "overflow": "ellipsis",
-   "animations": {
-    "in": {
-     "type": "rise",
-     "startMs": 300,
-     "durationMs": 800,
-     "easing": "ease-in-out",
-     "distance": 6
-    },
-    "out": {
-     "type": "fade",
-     "startMs": 0,
-     "durationMs": 400,
-     "easing": "ease-in-out"
-    }
-   }
+   "role": "secondary"
   }
  ],
  "animations": {

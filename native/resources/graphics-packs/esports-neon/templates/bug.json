@@ -1,7 +1,7 @@
 {
  "schemaVersion": 1,
  "templateId": "esports-neon-bug",
- "templateVersion": 1,
+ "templateVersion": 2,
  "name": "Esports Neon corner bug",
  "family": "bug",
  "canvas": {
@@ -65,6 +65,7 @@
      0.4
     ]
    ],
+   "role": "plate",
    "shadow": {
     "color": {
      "token": "brand.accent"
@@ -83,6 +84,7 @@
    "fill": {
     "token": "brand.accent"
    },
+   "role": "accent",
    "loop": {
     "type": "pulse",
     "periodMs": 1200
@@ -109,7 +111,8 @@
    "maxLines": 1,
    "overflow": "ellipsis",
    "textTransform": "uppercase",
-   "letterSpacing": 0.08
+   "letterSpacing": 0.08,
+   "role": "primary"
   }
  ],
  "animations": {

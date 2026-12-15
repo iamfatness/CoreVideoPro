@@ -1,7 +1,7 @@
 {
  "schemaVersion": 1,
  "templateId": "studio-hour-crawl",
- "templateVersion": 1,
+ "templateVersion": 2,
  "name": "Studio Hour crawl",
  "family": "lower-third",
  "canvas": {
@@ -36,16 +36,48 @@
  ],
  "layers": [
   {
-   "id": "band",
-   "type": "rect",
+   "id": "crawl-band",
+   "type": "group",
    "x": 0,
    "y": 0,
    "width": 1920,
    "height": 88,
-   "fill": {
-    "token": "brand.primary"
-   },
-   "opacity": 0.97
+   "role": "plate",
+   "children": [
+    {
+     "id": "band",
+     "type": "rect",
+     "x": 0,
+     "y": 0,
+     "width": 1920,
+     "height": 88,
+     "fill": {
+      "token": "brand.primary"
+     },
+     "opacity": 0.97,
+     "role": "plate"
+    },
+    {
+     "id": "crawl",
+     "type": "crawl",
+     "x": 358,
+     "y": 21,
+     "width": 1562,
+     "height": 56,
+     "items": {
+      "field": "items"
+     },
+     "font": "Barlow Condensed",
+     "fontSize": 46,
+     "fontWeight": 500,
+     "color": {
+      "token": "brand.onPrimary"
+     },
+     "speed": 140,
+     "gap": 96,
+     "role": "crawl"
+    }
+   ]
   },
   {
    "id": "rule",
@@ -56,26 +88,8 @@
    "height": 5,
    "fill": {
     "token": "brand.accent"
-   }
-  },
-  {
-   "id": "crawl",
-   "type": "crawl",
-   "x": 358,
-   "y": 21,
-   "width": 1562,
-   "height": 56,
-   "items": {
-    "field": "items"
    },
-   "font": "Barlow Condensed",
-   "fontSize": 46,
-   "fontWeight": 500,
-   "color": {
-    "token": "brand.onPrimary"
-   },
-   "speed": 140,
-   "gap": 96
+   "role": "accent"
   },
   {
    "id": "tag-plate",
@@ -85,6 +99,7 @@
    "width": 320,
    "height": 83,
    "fill": "#FFC857FF",
+   "role": "plate",
    "fixed": true
   },
   {
@@ -107,6 +122,7 @@
    "overflow": "ellipsis",
    "textTransform": "uppercase",
    "letterSpacing": 0.08,
+   "role": "label",
    "fixed": true
   }
  ],
@@ -130,6 +146,7 @@
  },
  "metadata": {
   "pack": "studio-hour",
-  "generator": "scripts/graphics/generate-style-packs.py"
+  "generator": "scripts/graphics/generate-style-packs.py",
+  "motionFamily": "crawl"
  }
 }

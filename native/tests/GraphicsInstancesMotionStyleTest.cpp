@@ -38,6 +38,7 @@ using corevideo::rpc::Json;
 namespace fs = std::filesystem;
 
 const fs::path kShippedPacks = fs::path(std::string(COREVIDEO_REPO_ROOT)) / "native" / "resources" / "graphics-packs";
+const fs::path kStyleFixtures = fs::path(std::string(COREVIDEO_REPO_ROOT)) / "native" / "tests" / "fixtures" / "graphics-motion-style";
 
 std::string utf8(const fs::path& path) {
   const auto value = path.u8string();
@@ -62,12 +63,14 @@ bool waitFor(const std::function<bool()>& done, std::chrono::seconds limit = std
   return true;
 }
 
-// Strips every layer's own `animations` (and loops), so the template carries no layer motion.
+// Strips every layer's own `animations` and explicit `role` (the shipped packs name roles since Task 12), so the
+// template carries no layer motion and infers its roles, as these fixtures were written for.
 Json stripLayerMotion(const Json& layers) {
   Json::Array out;
   for (const auto& layer : layers.asArray()) {
     auto copy = layer.asObject();
     copy.erase("animations");
+    copy.erase("role");
     if (const auto found = copy.find("children"); found != copy.end()) found->second = stripLayerMotion(found->second);
     out.emplace_back(std::move(copy));
   }
@@ -110,9 +113,16 @@ struct MotionPacks {
     const auto dir = root / id;
     fs::copy(kShippedPacks / "news-signal", dir, fs::copy_options::recursive);
     const auto shipped = dir / "templates";
-    const auto read = [&](const std::string& file) { return Json::parse(readFile(shipped / file))->asObject(); };
-    auto lower = read("lower-third.json"), legacy = read("lower-third.json");
-    auto full = read("tile-name.json"), compact = read("tile-name-compact.json"), clock = read("clock-bug.json");
+    // Version 1 whatever the shipped version, so the fixture never follows a pack's version bumps.
+    const auto read = [&](const fs::path& file) {
+      auto document = Json::parse(readFile(file))->asObject();
+      document["templateVersion"] = 1;
+      return document;
+    };
+    // The legacy template is news-signal's v1 lower third as it shipped before Task 12: layer motion and no roles.
+    auto legacy = read(kStyleFixtures / "legacy-news-lower-third.json");
+    auto lower = read(shipped / "lower-third.json");
+    auto full = read(shipped / "tile-name.json"), compact = read(shipped / "tile-name-compact.json"), clock = read(shipped / "clock-bug.json");
     for (const auto& entry : fs::directory_iterator(shipped)) fs::remove(entry.path());
     lower["templateId"] = id + "-lower-third";
     Json::Array roled;
@@ -137,10 +147,12 @@ struct MotionPacks {
     writeFile(shipped / "clock-bug.json", Json(clock).stringify());
     auto manifest = Json::parse(readFile(dir / "pack.json"))->asObject();
     manifest["id"] = id;
+    manifest["version"] = "1.1.0";  // fixed, so the expected style identities never follow the shipped pack's version
     manifest["templates"] = Json::Array{"templates/lower-third.json", "templates/legacy.json",
                                         "templates/tile-name.json", "templates/tile-name-compact.json",
                                         "templates/clock-bug.json"};
     if (motion) manifest["motion"] = *Json::parse(motion);
+    else manifest.erase("motion");
     writeFile(dir / "pack.json", Json(manifest).stringify());
   }
 };

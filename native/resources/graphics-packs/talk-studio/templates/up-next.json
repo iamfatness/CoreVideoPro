@@ -1,7 +1,7 @@
 {
  "schemaVersion": 1,
  "templateId": "talk-studio-up-next",
- "templateVersion": 1,
+ "templateVersion": 2,
  "name": "Talk Studio up next",
  "family": "lower-third",
  "canvas": {
@@ -55,20 +55,7 @@
     "token": "brand.accent"
    },
    "cornerRadius": 28.0,
-   "animations": {
-    "in": {
-     "type": "pop",
-     "startMs": 0,
-     "durationMs": 400,
-     "easing": "ease-out"
-    },
-    "out": {
-     "type": "fade",
-     "startMs": 0,
-     "durationMs": 200,
-     "easing": "ease-in"
-    }
-   }
+   "role": "plate"
   },
   {
    "id": "name-pill",
@@ -81,20 +68,7 @@
     "token": "brand.primary"
    },
    "cornerRadius": 44.0,
-   "animations": {
-    "in": {
-     "type": "pop",
-     "startMs": 90,
-     "durationMs": 400,
-     "easing": "ease-out"
-    },
-    "out": {
-     "type": "fade",
-     "startMs": 0,
-     "durationMs": 200,
-     "easing": "ease-in"
-    }
-   }
+   "role": "plate"
   },
   {
    "id": "label-text",
@@ -118,20 +92,7 @@
    "overflow": "ellipsis",
    "textTransform": "uppercase",
    "letterSpacing": 0.08,
-   "animations": {
-    "in": {
-     "type": "pop",
-     "startMs": 90,
-     "durationMs": 400,
-     "easing": "ease-out"
-    },
-    "out": {
-     "type": "fade",
-     "startMs": 0,
-     "durationMs": 200,
-     "easing": "ease-in"
-    }
-   }
+   "role": "label"
   },
   {
    "id": "name-text",
@@ -153,20 +114,7 @@
    "align": "left",
    "maxLines": 1,
    "overflow": "ellipsis",
-   "animations": {
-    "in": {
-     "type": "pop",
-     "startMs": 180,
-     "durationMs": 400,
-     "easing": "ease-out"
-    },
-    "out": {
-     "type": "fade",
-     "startMs": 0,
-     "durationMs": 200,
-     "easing": "ease-in"
-    }
-   }
+   "role": "primary"
   },
   {
    "id": "topic-text",
@@ -188,25 +136,14 @@
    "align": "right",
    "maxLines": 1,
    "overflow": "ellipsis",
-   "animations": {
-    "in": {
-     "type": "pop",
-     "startMs": 180,
-     "durationMs": 400,
-     "easing": "ease-out"
-    },
-    "out": {
-     "type": "fade",
-     "startMs": 0,
-     "durationMs": 200,
-     "easing": "ease-in"
-    }
-   }
+   "role": "secondary"
   }
  ],
  "animations": {
   "in": {
-   "type": "none"
+   "type": "fade",
+   "durationMs": 200,
+   "easing": "ease-out"
   },
   "out": {
    "type": "fade",

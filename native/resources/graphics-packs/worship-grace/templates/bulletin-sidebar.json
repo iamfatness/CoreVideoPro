@@ -1,7 +1,7 @@
 {
  "schemaVersion": 1,
  "templateId": "worship-grace-bulletin-sidebar",
- "templateVersion": 1,
+ "templateVersion": 2,
  "name": "Worship: Grace bulletin sidebar",
  "family": "lower-third",
  "canvas": {
@@ -42,16 +42,48 @@
  ],
  "layers": [
   {
-   "id": "panel",
-   "type": "rect",
+   "id": "crawl-band",
+   "type": "group",
    "x": 0,
    "y": 0,
    "width": 308,
    "height": 120,
-   "fill": {
-    "token": "brand.secondary"
-   },
-   "cornerRadius": 0
+   "role": "plate",
+   "children": [
+    {
+     "id": "panel",
+     "type": "rect",
+     "x": 0,
+     "y": 0,
+     "width": 308,
+     "height": 120,
+     "fill": {
+      "token": "brand.secondary"
+     },
+     "cornerRadius": 0,
+     "role": "plate"
+    },
+    {
+     "id": "headlines",
+     "type": "crawl",
+     "x": 20,
+     "y": 66,
+     "width": 268,
+     "height": 42,
+     "items": {
+      "field": "crawl-items"
+     },
+     "font": "Cormorant Garamond",
+     "fontSize": 30,
+     "fontWeight": 600,
+     "color": {
+      "token": "brand.onSecondary"
+     },
+     "speed": 72,
+     "gap": 66,
+     "role": "crawl"
+    }
+   ]
   },
   {
    "id": "divider",
@@ -63,7 +95,8 @@
    "fill": {
     "token": "brand.onSecondary"
    },
-   "opacity": 0.52
+   "opacity": 0.52,
+   "role": "accent"
   },
   {
    "id": "section",
@@ -87,26 +120,8 @@
    "overflow": "ellipsis",
    "textTransform": "uppercase",
    "letterSpacing": 0.045,
-   "minFontSize": 18
-  },
-  {
-   "id": "headlines",
-   "type": "crawl",
-   "x": 20,
-   "y": 66,
-   "width": 268,
-   "height": 42,
-   "items": {
-    "field": "crawl-items"
-   },
-   "font": "Cormorant Garamond",
-   "fontSize": 30,
-   "fontWeight": 600,
-   "color": {
-    "token": "brand.onSecondary"
-   },
-   "speed": 72,
-   "gap": 66
+   "minFontSize": 18,
+   "role": "label"
   }
  ],
  "animations": {
@@ -129,6 +144,7 @@
  },
  "metadata": {
   "pack": "worship-grace",
-  "generator": "scripts/graphics/generate-style-packs.py"
+  "generator": "scripts/graphics/generate-style-packs.py",
+  "motionFamily": "crawl"
  }
 }

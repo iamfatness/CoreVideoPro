@@ -1,7 +1,7 @@
 {
  "schemaVersion": 1,
  "templateId": "studio-hour-tile-name-compact",
- "templateVersion": 1,
+ "templateVersion": 2,
  "name": "Studio Hour tile name (compact)",
  "family": "lower-third",
  "canvas": {
@@ -38,22 +38,7 @@
    "fill": {
     "token": "brand.accent"
    },
-   "animations": {
-    "in": {
-     "type": "wipe",
-     "startMs": 0,
-     "durationMs": 200,
-     "easing": "expo-out",
-     "direction": "down"
-    },
-    "out": {
-     "type": "wipe",
-     "startMs": 0,
-     "durationMs": 140,
-     "easing": "ease-in",
-     "direction": "down"
-    }
-   }
+   "role": "accent"
   },
   {
    "id": "band",
@@ -64,7 +49,8 @@
    "height": 50,
    "fill": {
     "token": "brand.surface"
-   }
+   },
+   "role": "plate"
   },
   {
    "id": "name-text",
@@ -85,7 +71,8 @@
    },
    "align": "left",
    "maxLines": 1,
-   "overflow": "ellipsis"
+   "overflow": "ellipsis",
+   "role": "primary"
   }
  ],
  "animations": {

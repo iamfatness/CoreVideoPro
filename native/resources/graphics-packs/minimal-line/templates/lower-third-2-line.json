@@ -1,7 +1,7 @@
 {
  "schemaVersion": 1,
  "templateId": "minimal-line-lower-third-2-line",
- "templateVersion": 1,
+ "templateVersion": 2,
  "name": "Minimal Line two-line",
  "family": "lower-third",
  "canvas": {
@@ -65,24 +65,7 @@
     "y": 2,
     "blur": 6
    },
-   "animations": {
-    "in": {
-     "type": "reveal",
-     "startMs": 100,
-     "durationMs": 500,
-     "easing": "quint-out",
-     "direction": "left",
-     "feather": 64
-    },
-    "out": {
-     "type": "reveal",
-     "startMs": 0,
-     "durationMs": 350,
-     "easing": "ease-in",
-     "direction": "left",
-     "feather": 64
-    }
-   }
+   "role": "primary"
   },
   {
    "id": "rule",
@@ -94,24 +77,7 @@
    "fill": {
     "token": "brand.accent"
    },
-   "animations": {
-    "in": {
-     "type": "reveal",
-     "startMs": 0,
-     "durationMs": 500,
-     "easing": "quint-out",
-     "direction": "left",
-     "feather": 64
-    },
-    "out": {
-     "type": "reveal",
-     "startMs": 0,
-     "durationMs": 350,
-     "easing": "ease-in",
-     "direction": "left",
-     "feather": 64
-    }
-   }
+   "role": "accent"
   },
   {
    "id": "title-text",
@@ -143,29 +109,14 @@
     "y": 2,
     "blur": 6
    },
-   "animations": {
-    "in": {
-     "type": "reveal",
-     "startMs": 200,
-     "durationMs": 500,
-     "easing": "quint-out",
-     "direction": "left",
-     "feather": 64
-    },
-    "out": {
-     "type": "reveal",
-     "startMs": 0,
-     "durationMs": 350,
-     "easing": "ease-in",
-     "direction": "left",
-     "feather": 64
-    }
-   }
+   "role": "secondary"
   }
  ],
  "animations": {
   "in": {
-   "type": "none"
+   "type": "fade",
+   "durationMs": 200,
+   "easing": "ease-out"
   },
   "out": {
    "type": "fade",
