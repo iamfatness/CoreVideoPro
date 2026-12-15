@@ -194,7 +194,7 @@ enum GraphicsCommandRequest {
             if objectFields.contains(name) { continue }
             // #1420: a pack id or null (none); the core refuses an id that names no installed pack.
             if name == "motionStyle" {
-                guard value is NSNull || (value as? String).map { validId($0) } == true else { return refuse("invalid-motion-style") }
+                guard value is NSNull || (value as? String).map({ validId($0) }) == true else { return refuse("invalid-motion-style") }
                 continue
             }
             if name == "manifest" {
