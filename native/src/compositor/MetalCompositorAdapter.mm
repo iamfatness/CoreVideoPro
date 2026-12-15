@@ -67,6 +67,7 @@
 #include "compositor/MetalCompositorLibrary.h"
 #include "compositor/MetalBackdropBlur.h"  // P9 true backdrop blur ("glass")
 #include "compositor/FitBlur.h"            // #1383 Fit + blur (the same blur, confined to a layer box)
+#include "compositor/FocusBlur.h"          // #1420 focus pull (the same blur, one run's own atlas slice)
 #include "compositor/MetalCompositorTestHooks.h"
 #include "compositor/SourceUploadRing.h"
 #include "compositor/MetalProgramBuffer.h"
@@ -454,6 +455,7 @@ class MetalCompositor final : public ICompositor {
       monitorBackdropBlur_.reserve(device_, targetWidth_, targetHeight_);
     backdropFailedThisFrame_ = false;
     fitBlurFailedThisFrame_ = false;
+    focusFailedThisFrame_ = false;
     // The LIGHT display tick (skipCpuReadback) does NO readbacks and NO GPU
     // wait — an 8MB full-res readback under coreMutex at 60fps held the lock
     // at ~86%+ duty and starved every RPC request (sampled root cause of the
@@ -485,8 +487,11 @@ class MetalCompositor final : public ICompositor {
     if (backdropFailedThisFrame_) frame.warnings.push_back("graphics-backdrop-unavailable");
     // #1383: a Fit + blur layer whose blur could not run drew plain fit bars.
     if (fitBlurFailedThisFrame_) frame.warnings.push_back("source-fit-blur-unavailable");
+    // #1420: a focus run whose blur could not run drew sharp instead, and says so.
+    if (focusFailedThisFrame_) frame.warnings.push_back("graphics-focus-unavailable");
     backdropFailedThisFrame_ = false;
     fitBlurFailedThisFrame_ = false;
+    focusFailedThisFrame_ = false;
     if (programBufferDown) frame.warnings.push_back("program-buffer-failed");
     if (overlayRaster_.pendingThisFrame()) frame.warnings.push_back("graphics-preparing");
     if (overlayRaster_.failedThisFrame()) frame.warnings.push_back("graphics-preparation-failed");
@@ -3455,8 +3460,10 @@ class MetalCompositor final : public ICompositor {
   // are core decisions (overlay.graphicsMotion, overlay.graphicsCrawlDistance);
   // the math is the shared headers', so this is the D3D11 loop with Metal's
   // three state calls. A crawl scroll is a per-frame destination change over a
-  // static atlas: no re-raster while it runs.
-  bool drawOverlayRuns(id<MTLRenderCommandEncoder> encoder,
+  // static atlas: no re-raster while it runs. `encoder` is a reference: a run
+  // that is blurring (#1420 focus pull, drawFocusRun) ends it and replaces it
+  // with a fresh encoder on the same target; every run sets all of its state.
+  bool drawOverlayRuns(id<MTLRenderCommandEncoder> __strong& encoder,
                        const ResolvedLayer& layer,
                        const CompositorRenderPlan& renderPlan,
                        id<MTLTexture> atlas,
@@ -3494,6 +3501,14 @@ class MetalCompositor final : public ICompositor {
       float revealEdge[4];
       graphics::revealEdgeConstants(placement.edge, layout.width, layout.height, animated.x, animated.y,
                                     animated.width, animated.height, int(targetWidth_), int(targetHeight_), revealEdge);
+      // #1420 focus pull: only a run blurring by at least kFocusBlurMinBlurPx
+      // does any focus work; every other run takes the sharp draw below.
+      if (compositor::focusBlurRuns(placement.blurPx) &&
+          drawFocusRun(encoder, atlas, layout, i, placement, destination, scissor, alpha * float(placement.opacity),
+                       revealEdge)) {
+        composited = true;
+        continue;
+      }
       setScissorFromRect(encoder, scissor);
       setViewportFromRect(encoder, destination);
       setLayerConstants(encoder, layer, renderPlan, 0xffffffffu, alpha * float(placement.opacity),
@@ -3506,6 +3521,50 @@ class MetalCompositor final : public ICompositor {
       composited = true;
     }
     return composited;
+  }
+
+  // #1420 focus pull (compositor/FocusBlur.h, MetalBackdropBlur::applyRun):
+  // draws run `run` as a blur of its OWN atlas slice (never the target beneath
+  // it). Metal cannot render while a compute pass reads, so, like
+  // drawBackdrops, this ends `encoder`, encodes the blur and composite, and
+  // continues in a fresh encoder that loads the target. False when the run
+  // should draw sharp: nothing to blur (resolve declines), or the pass cannot
+  // run, which also marks the frame `graphics-focus-unavailable`. Called only
+  // while the run blurs.
+  //
+  // Coverage (carry T7-c1): Metal's sharp run draw is the full-screen triangle
+  // clipped to a fractional viewport, so every edge, right and bottom included,
+  // follows the pixel-centre rule; the composite's own centre test therefore
+  // covers exactly its pixels and no D3D11-style viewport-scissor truncation
+  // applies (measured: MetalFocusBlur.FocusPassHonoursTheMaskAndRevealEdge).
+  bool drawFocusRun(id<MTLRenderCommandEncoder> __strong& encoder, id<MTLTexture> atlas,
+                    const graphics::GraphicsRunLayout& layout, size_t run, const graphics::GraphicsRunPlacement& placement,
+                    const compositor::LayerRect& destination, const compositor::LayerRect& scissor, float opacity,
+                    const float revealEdge[4]) {
+    compositor::FocusBlurDraw focus;
+    if (!compositor::resolveFocusBlurDraw(layout, run, placement, destination, scissor, opacity, revealEdge, targetWidth_,
+                                          targetHeight_, focus))
+      return false;
+    if (focus.bounds.empty()) return true;  // the sharp draw would cover no pixel either
+    // A pass on the monitor queue uses the monitor queue's scratch (Stage 2 Task 4).
+    MetalBackdropBlur& pass = encodingOnMonitorQueue_ ? monitorBackdropBlur_ : backdropBlur_;
+    // Grows the scratch only for a secondary target larger than Program (once).
+    if (!passCommandBuffer_ || !passTarget_ || !atlas || compositor::focusBlurUnavailableForTest() || !pass.ready() ||
+        !pass.reserve(device_, targetWidth_, targetHeight_)) {
+      focusFailedThisFrame_ = true;
+      return false;
+    }
+    [encoder endEncoding];
+    encoder = nil;
+    const bool ok = pass.applyRun(passCommandBuffer_, atlas, passTarget_, focus);
+    if (!ok) focusFailedThisFrame_ = true;
+    MTLRenderPassDescriptor* next = [MTLRenderPassDescriptor renderPassDescriptor];
+    next.colorAttachments[0].texture = passTarget_;
+    next.colorAttachments[0].loadAction = MTLLoadActionLoad;
+    next.colorAttachments[0].storeAction = MTLStoreActionStore;
+    encoder = [passCommandBuffer_ renderCommandEncoderWithDescriptor:next];
+    resetScissor(encoder);
+    return ok;
   }
 
   void recordGraphicsSourceDraw(const VideoFrame& frame) {
@@ -3785,6 +3844,7 @@ class MetalCompositor final : public ICompositor {
   bool pgmCellDrawnThisPass_ = false;                 // render thread
   bool backdropFailedThisFrame_ = false;
   bool fitBlurFailedThisFrame_ = false;  // #1383, reported like backdropFailedThisFrame_
+  bool focusFailedThisFrame_ = false;    // #1420, reported like backdropFailedThisFrame_
   id<MTLCommandBuffer> passCommandBuffer_ = nil;  // set only inside renderPassInto
   id<MTLTexture> passTarget_ = nil;
 };
