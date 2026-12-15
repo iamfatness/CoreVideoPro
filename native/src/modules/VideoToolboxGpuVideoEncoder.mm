@@ -24,13 +24,13 @@ namespace corevideo::modules {
 
 namespace {
 
-// The Metal encoder export ring has six surfaces (kEncoderRingSize). Five may
-// be in flight, so a stall of the shared hardware encoder delays the stream by
-// up to five frame periods instead of discarding frames; the sixth stays free
+// The Metal encoder export ring has twelve surfaces (kEncoderRingSize). Eleven
+// may be in flight, so a stall of the shared hardware encoder delays the stream
+// by up to eleven frame periods instead of discarding frames; the last stays free
 // for the compositor to write. Use that spare slot too while the first
 // VideoToolbox callback is pending, to absorb cold encoder latency.
-constexpr int kSteadyMaxInFlight = 5;
-constexpr int kStartupMaxInFlight = 6;
+constexpr int kSteadyMaxInFlight = 11;
+constexpr int kStartupMaxInFlight = 12;
 constexpr auto kPublishWait = std::chrono::milliseconds(34);  // Windows keyed-mutex consumer timeout
 constexpr int kMaxConsecutiveErrors = 30;
 

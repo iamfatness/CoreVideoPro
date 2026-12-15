@@ -117,7 +117,7 @@ TEST(MetalEncoderExport, ExportsTheComposedFrameIntoTheRing) {
 }
 
 // The compositor's encoder export ring (MetalCompositorAdapter kEncoderRingSize).
-constexpr int kRingSlots = 6;
+constexpr int kRingSlots = 12;
 
 TEST(MetalEncoderExport, NeverRewritesAnInUseSurface) {
   MAKE_COMPOSITOR_OR_SKIP(compositor, "NeverRewritesAnInUseSurface");
@@ -142,7 +142,7 @@ TEST(MetalEncoderExport, NeverRewritesAnInUseSurface) {
     if (id != 0) seen.insert(id);
     std::this_thread::sleep_for(std::chrono::milliseconds(2));
   }
-  ASSERT_EQ(seen.size(), static_cast<size_t>(kRingSlots)) << "fixture invariant: the ring has exactly six slots";
+  ASSERT_EQ(seen.size(), static_cast<size_t>(kRingSlots)) << "fixture invariant: the ring has exactly twelve slots";
   for (uint32_t id : seen) {
     if (!heldIds.count(id)) hold(id);
   }
@@ -178,7 +178,7 @@ TEST(MetalEncoderExport, ARewrittenSlotStopsAdvertisingItsOldFrameAtCommit) {
     std::this_thread::sleep_for(std::chrono::milliseconds(1));
   }
   ASSERT_EQ(published->load(), first.frameNumber) << "precondition: the first blit completed";
-  // Six slots: the sixth render after `first` rewrites first's slot.
+  // Twelve slots: the twelfth render after `first` rewrites first's slot.
   ProgramFrame rewrite;
   for (int i = 0; i < kRingSlots; ++i) {
     std::this_thread::sleep_for(std::chrono::milliseconds(3));  // let earlier blits finish, so no slot reads in use
