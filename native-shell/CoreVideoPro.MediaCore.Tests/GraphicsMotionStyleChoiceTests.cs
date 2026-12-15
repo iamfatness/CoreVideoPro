@@ -235,6 +235,52 @@ public sealed class GraphicsMotionStyleChoiceTests
     public void ThePreparingRefusalIsATransientThumbnailReason() =>
         Assert.Contains(GraphicsMotionStyleChoice.PreparingReason, GraphicsRowThumbnails.TransientReasons);
 
+    /// <summary>Review ruling T10-honest: the sentence says exactly what the thumbnail retry does (1, 4, 16 s, then parked).</summary>
+    [Fact]
+    public void ThePreparingSentenceSaysExactlyWhenItIsAskedAgain()
+    {
+        Assert.Equal("The graphic's pack motion is still being prepared. The picture is asked for again after 1, 4 and 16 seconds, " +
+            "then not again until the row changes, the graphics engine restarts or its library is ready again.",
+            GraphicsCoreReasons.Describe(GraphicsMotionStyleChoice.PreparingReason));
+        Assert.Equal([TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(4), TimeSpan.FromSeconds(16)], GraphicsRowThumbnails.TransientBackoff);
+        Assert.DoesNotContain("by itself", GraphicsCoreReasons.Describe(GraphicsMotionStyleChoice.PreparingReason));
+    }
+
+    /// <summary>Review fix round 1: the Designer reads Preview several times per pointer move. The pack style is resolved once per input
+    /// change, never per read, and a scratch edit (a drag) does not resolve it again.</summary>
+    [Fact]
+    public void ReadingThePreviewRepeatedlyResolvesTheStyleOnce()
+    {
+        var state = new NativeGraphicsState { SchemaVersion = 1, CoreEpoch = "e", Templates = Catalog() };
+        IReadOnlyList<GraphicsPlaylistRow> show = StudioHourShow();
+        var session = new GraphicsWorkspaceSession((_, _, _) => Task.FromResult(new NativeGraphicsOperationResult { Accepted = true }), () => state) { ShowRows = () => show };
+        session.Observe(state);
+        session.Browse(Find(BlankDesign));
+        for (var i = 0; i < 20; i++) Assert.Equal("studio-hour", session.Preview!.MotionStyle);
+        Assert.Equal(1, session.MotionStyleResolutions);
+        // A Designer edit makes a new scratch on every pointer move: the style is still not resolved again.
+        session.Edit(session.Draft! with { Scratch = NativeGraphicsScratch.From(JsonSerializer.SerializeToElement(new { templateId = BlankDesign, templateVersion = 1, moved = 1 })) });
+        for (var i = 0; i < 5; i++) Assert.Equal("studio-hour", session.Preview!.MotionStyle);
+        Assert.Equal(1, session.MotionStyleResolutions);
+        // A new show is a new input: resolved once more.
+        show = [];
+        Assert.Null(session.Preview!.MotionStyle);
+        Assert.Null(session.Preview!.MotionStyle);
+        Assert.Equal(2, session.MotionStyleResolutions);
+    }
+
+    /// <summary>Review minor: a design whose full catalog row has not arrived names nothing (its metadata.pack is unknown), never the show's pack.</summary>
+    [Fact]
+    public void ASummaryOnlyDesignRowNamesNoStyleInThePreview()
+    {
+        var summary = Find(NewsDesign) with { SummaryOnly = true };
+        var state = new NativeGraphicsState { SchemaVersion = 1, CoreEpoch = "e", Templates = [.. Catalog().Where(t => t.TemplateId != NewsDesign), summary] };
+        var session = new GraphicsWorkspaceSession((_, _, _) => Task.FromResult(new NativeGraphicsOperationResult { Accepted = true }), () => state) { ShowRows = StudioHourShow };
+        session.Observe(state);
+        session.Browse(Find(NewsDesign));
+        Assert.Null(session.Preview!.MotionStyle);
+    }
+
     [Fact]
     public void BackOutExpoOutAndQuintOutAreValidWholeGraphicEasings()
     {

@@ -23,7 +23,7 @@ public static class GraphicsCoreReasons
         // #1420 pack motion style.
         ["graphics-motion-style-unknown"] = "This graphic's style pack is not installed in the graphics engine, so its motion cannot play. Reinstall the pack or pick another look.",
         ["invalid-motion-style"] = "The graphics engine refused this graphic's motion style.",
-        ["graphics-motion-style-preparing"] = "The graphic's pack motion is still being prepared. It retries by itself.",
+        ["graphics-motion-style-preparing"] = GraphicsMotionStyleChoice.PreparingWords,
         ["motion-style-slow"] = "The graphic's pack motion is taking longer than usual to prepare. Retry when ready.",
         ["graphics-hold-outside-scenes"] = "Tile names are not held down: Program is not in a scene that names people.",
     };

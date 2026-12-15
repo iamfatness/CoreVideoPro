@@ -11,6 +11,11 @@ public static class GraphicsMotionStyleChoice
 {
     /// <summary>The core's thumbnail refusal while a styled definition is still resolving on its worker: transient, retried.</summary>
     public const string PreparingReason = "graphics-motion-style-preparing";
+    /// <summary>What the operator reads for <see cref="PreparingReason"/> (review ruling T10-honest): exactly what the shell does. A row
+    /// thumbnail asks again after 1, 4 and 16 s, then waits for the row to change, a core restart or the template library to become ready
+    /// (<see cref="GraphicsRowThumbnails.TransientBackoff"/>).</summary>
+    public const string PreparingWords = "The graphic's pack motion is still being prepared. The picture is asked for again after 1, 4 and 16 seconds, " +
+        "then not again until the row changes, the graphics engine restarts or its library is ready again.";
     /// <summary>The core's per-instance warning when a style has waited more than 2 s.</summary>
     public const string SlowWarning = "motion-style-slow";
 

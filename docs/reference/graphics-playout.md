@@ -422,11 +422,15 @@ the catalog does not list.
   `graphics-motion-style-preparing` is a transient refusal, retried with the
   other busy reasons.
 - **Private preview.** `GraphicsWorkspaceSession.Preview` stamps the draft's
-  `MotionStyle` (judged on a Designer scratch's own manifest, show rows from
-  `GraphicsWorkspaceLibrary`), and `NativeGraphicsPreview` sends it, so the
+  `MotionStyle` (show rows from `GraphicsWorkspaceLibrary`), and
+  `NativeGraphicsPreview` sends it, so the
   Builder and Designer previews play what Program will. It is never stored with
   a draft or a saved cue. The Design workspace's cue commands (Cues &
-  automation) send none.
+  automation) send none. `Preview` is read several times per Designer pointer
+  move, so the style is cached on its inputs (template id/version, the catalog
+  lists, the show rows) and no manifest is parsed: a Designer scratch keeps its
+  installed design's `metadata.pack` (the Designer never edits it). A design
+  whose full catalog row has not arrived previews with no style until it does.
 - **Slow styles.** A Cue that times out while the row reports
   `motionStyleWarning: "motion-style-slow"` says so on the row ("The graphic's
   pack motion is taking longer than usual to prepare. Retry when ready.")

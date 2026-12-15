@@ -96,20 +96,25 @@ public sealed partial class GraphicsWorkspaceSession
     /// show's pack). Set by <see cref="GraphicsWorkspaceLibrary"/>; null = no show rows.</summary>
     public Func<IReadOnlyList<GraphicsPlaylistRow>>? ShowRows { get; set; }
     /// <summary>#1420 Task 10: the pack motion style the private preview plays, named exactly as the rail's instance names it, so the preview
-    /// plays what Program will. A Designer scratch is judged on its own manifest (its <c>metadata.pack</c>).</summary>
+    /// plays what Program will. Review fix round 1: <see cref="Preview"/> is read several times per Designer pointer move, so the answer is
+    /// cached on its inputs (template id and version, the catalog lists and the show rows, all by reference) and never parses a manifest: a
+    /// Designer scratch keeps its installed design's <c>metadata.pack</c> (the Designer never edits it). Only a full catalog row is judged
+    /// (a summary row has no document, so its <c>metadata.pack</c> is unknown): none until it arrives, as the rail refuses to air it.</summary>
     private string? PreviewMotionStyle(NativeGraphicsDraft draft)
     {
         if (State is not { } state) return null;
-        var template = state.Templates.FirstOrDefault(t => t.TemplateId == draft.TemplateId && t.TemplateVersion == draft.TemplateVersion)
-            ?? state.TemplateSummary.FirstOrDefault(t => t.TemplateId == draft.TemplateId && t.TemplateVersion == draft.TemplateVersion)
-            ?? state.Templates.Where(t => t.TemplateId == draft.TemplateId).OrderByDescending(t => t.TemplateVersion).FirstOrDefault();
-        if (template is null) return null;
-        if (draft.Scratch is { } scratch) {
-            try { using var parsed = JsonDocument.Parse(scratch.Manifest); template = template with { Definition = parsed.RootElement.Clone() }; }
-            catch (JsonException) { }
-        }
-        return GraphicsMotionStyleChoice.For(template, ShowRows?.Invoke() ?? [], state.TemplateSummary);
+        var rows = ShowRows?.Invoke() ?? [];
+        var key = (draft.TemplateId, draft.TemplateVersion, state.Templates, state.TemplateSummary, rows);
+        if (_previewMotionStyle is { } cached && cached.Key.Equals(key)) return cached.Style;
+        MotionStyleResolutions++;
+        var template = state.Templates.FirstOrDefault(t => t.TemplateId == draft.TemplateId && t.TemplateVersion == draft.TemplateVersion && !t.SummaryOnly);
+        var style = template is null ? null : GraphicsMotionStyleChoice.For(template, rows, state.TemplateSummary);
+        _previewMotionStyle = (key, style);
+        return style;
     }
+    private ((string, int, IReadOnlyList<NativeGraphicsTemplate>, IReadOnlyList<NativeGraphicsTemplate>, IReadOnlyList<GraphicsPlaylistRow>) Key, string? Style)? _previewMotionStyle;
+    /// <summary>Test seam: how many times the preview's pack style was resolved (a cache miss).</summary>
+    internal int MotionStyleResolutions { get; private set; }
     public NativeGraphicsLayout? AuthoringLayout {
         get {
             if(Preview is not { } preview || State?.Authoring is not {State:"validated",Input:{ } input,Layout:{ } layout}) return null;
