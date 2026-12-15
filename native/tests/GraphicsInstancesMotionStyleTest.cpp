@@ -10,12 +10,17 @@
 
 #include "graphics/GraphicsInstances.h"
 #include "graphics/GraphicsMotion.h"
+#include "graphics/GraphicsMotionStyle.h"
+#include "graphics/GraphicsTemplateRegistry.h"
 #include "graphics/GraphicsTemplate.h"
 #include "graphics/GraphicsTemplateDraft.h"
 #include "modules/Sha256.h"
 #include "rpc/Json.h"
 
+#include <algorithm>
 #include <atomic>
+#include <cstdio>
+#include <vector>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
@@ -173,8 +178,25 @@ struct Fixture {
     return Json::Object{{"templateId", templateId}, {"templateVersion", 1}, {"scope", "global"},
                         {"fields", Json::Object{{"name", "Ada"}}}};
   }
+  // A styled-definition miss resolves on the resolver worker (review T9-I2); settle() waits
+  // until no row is waiting for one, running the command owner's absorb pass (observe).
+  bool settle() {
+    return waitFor([&] {
+      state.observe({});
+      for (const auto& row : state.snapshot().get("instances")->asArray())
+        if (const auto* pending = row.get("motionStylePending"); pending && pending->asBool()) return false;
+      return true;
+    }, std::chrono::seconds(10));
+  }
   bool create(const std::string& id, Json::Object body) {
-    return state.apply(request(id, "graphics-instance-create", std::move(body)));
+    const bool accepted = state.apply(request(id, "graphics-instance-create", std::move(body)));
+    return settle() && accepted;
+  }
+  bool update(const std::string& id, Json::Object body) {
+    body["target"] = "cue";
+    body["expectedRevision"] = revisionOf(state, id);
+    const bool accepted = state.apply(request(id, "graphics-instance-update", std::move(body)));
+    return settle() && accepted;
   }
   // The preparation candidate for the instance's draft: its content hash and resolved input.
   const CompositorRenderPlanLayer* candidate(CompositorRenderPlan& plan, const std::string& layerId) {
@@ -276,16 +298,15 @@ TEST(GraphicsInstancesMotionStyle, StyleIsPartOfTheContentHash) {
   }
   // An update that changes only the style is a content change: a new revision and hash.
   const auto before = revisionOf(f.state, "a");
-  ASSERT_TRUE(f.state.apply(request("a", "graphics-instance-update", {{"target", "cue"}, {"expectedRevision", before}, {"motionStyle", "motion-b"}})))
-      << reason(f.state);
+  ASSERT_TRUE(f.update("a", {{"motionStyle", "motion-b"}})) << reason(f.state);
   EXPECT_NE("unchanged", reason(f.state));
   EXPECT_GT(revisionOf(f.state, "a"), before);
   EXPECT_EQ("motion-b", rowFor(f.state, "a")->getString("motionStyle"));
   // Sending the same style again changes nothing.
-  ASSERT_TRUE(f.state.apply(request("a", "graphics-instance-update", {{"target", "cue"}, {"expectedRevision", revisionOf(f.state, "a")}, {"motionStyle", "motion-b"}})));
+  ASSERT_TRUE(f.update("a", {{"motionStyle", "motion-b"}}));
   EXPECT_EQ("unchanged", reason(f.state));
   // null clears it: back to the unstyled identity.
-  ASSERT_TRUE(f.state.apply(request("a", "graphics-instance-update", {{"target", "cue"}, {"expectedRevision", revisionOf(f.state, "a")}, {"motionStyle", Json{}}})));
+  ASSERT_TRUE(f.update("a", {{"motionStyle", Json{}}}));
   EXPECT_TRUE(rowFor(f.state, "a")->get("motionStyle")->isNull());
 }
 
@@ -303,8 +324,7 @@ TEST(GraphicsInstancesMotionStyle, TemplateLevelTransitionIsNoneUnderOwn) {
   EXPECT_EQ("none", row->get("programAnimations")->get("in")->getString("type"));
   EXPECT_EQ("none", row->get("programAnimations")->get("out")->getString("type"));
   // Switching the row to "whole" brings back the fade it sent: the style never ate it.
-  ASSERT_TRUE(f.state.apply(request("lt", "graphics-instance-update", {{"target", "cue"}, {"expectedRevision", revisionOf(f.state, "lt")},
-      {"animations", Json::Object{{"layers", "whole"}}}}))) << reason(f.state);
+  ASSERT_TRUE(f.update("lt", {{"animations", Json::Object{{"layers", "whole"}}}})) << reason(f.state);
   EXPECT_EQ("fade", rowFor(f.state, "lt")->get("animations")->get("in")->getString("type"));
   EXPECT_EQ(200, rowFor(f.state, "lt")->get("animations")->get("in")->getNumber("durationMs"));
 }
@@ -384,6 +404,9 @@ TEST(GraphicsInstancesMotionStyle, ThumbnailKeyEqualsProgramContentHash) {
     if (!f.state.apply(request("", "graphics-template-thumbnail", std::move(body)))) return "refused:" + reason(f.state);
     return f.state.snapshot().get("lastResult")->getString("thumbnailKey");
   };
+  // A miss is a retryable refusal while the worker resolves it (review T9-I2), then the key.
+  EXPECT_EQ("refused:graphics-motion-style-preparing", thumbnail("motion-a"));
+  ASSERT_TRUE(waitFor([&] { return f.state.motionStyleResolutions() >= 1; }));
   const auto styledKey = thumbnail("motion-a");
   const auto plainKey = thumbnail(nullptr);
   ASSERT_EQ(64u, styledKey.size()) << styledKey;
@@ -401,6 +424,21 @@ TEST(GraphicsInstancesMotionStyle, AuthoringPreviewPlaysTheStyle) {
   ASSERT_TRUE(f.load());
   Json::Object draft{{"templateId", "motion-a-lower-third"}, {"templateVersion", 1}, {"motionStyle", "motion-a"},
                      {"fields", Json::Object{{"name", "Ada"}}}, {"play", Json::Object{{"mode", "in"}, {"token", 1}}}};
+  // First admission is a cache miss: the private compiler styles it (off the lock), the
+  // overlay keeps the sent in/out, and the pair is queued so the next admission is exact.
+  const auto first = f.state.authoringPreview(draft);
+  ASSERT_TRUE(first && first->graphicsTemplate);
+  EXPECT_EQ("fade", first->graphicsMotion->graphicIn.type);
+  std::shared_ptr<const corevideo::graphics::GraphicsTemplateInput> compiledFirst;
+  ASSERT_TRUE(waitFor([&] {
+    std::string why;
+    compiledFirst = corevideo::graphics::resolveGraphicsTemplateInput(first->graphicsTemplate, why);
+    return compiledFirst != nullptr;
+  }, std::chrono::seconds(5)));
+  EXPECT_EQ(kStyleAInMs, compiledFirst->definition->motionSummary().inMs);
+  ASSERT_TRUE(waitFor([&] { return f.state.motionStyleResolutions() >= 1; }));
+  f.state.observe({});
+  draft["play"] = Json::Object{{"mode", "in"}, {"token", 3}};
   const auto overlay = f.state.authoringPreview(draft);
   ASSERT_TRUE(overlay && overlay->graphicsMotion && overlay->graphicsTemplate);
   EXPECT_EQ("none", overlay->graphicsMotion->graphicIn.type);
@@ -501,8 +539,7 @@ TEST(GraphicsInstancesMotionStyle, CompactPlateUsesTheSamePack) {
   ASSERT_TRUE(full && full->overlay.graphicsTemplate);
   EXPECT_EQ("motion-a@1.1.0", full->overlay.graphicsTemplate->definition->document().get("metadata")->getString("motionStyle"));
   // Changing the style re-styles both copies.
-  ASSERT_TRUE(f.state.apply(request("plate", "graphics-instance-update", {{"target", "cue"}, {"expectedRevision", revisionOf(f.state, "plate")},
-      {"motionStyle", "motion-b"}}))) << reason(f.state);
+  ASSERT_TRUE(f.update("plate", {{"motionStyle", "motion-b"}})) << reason(f.state);
   ASSERT_TRUE(f.state.apply(request("plate", "graphics-instance-cue", {{"expectedRevision", revisionOf(f.state, "plate")}}))) << reason(f.state);
   const auto* restyled = f.candidate(plan, "compact:pending-cue:plate");
   ASSERT_TRUE(restyled && restyled->overlay.graphicsTemplate);
@@ -517,14 +554,12 @@ TEST(GraphicsInstancesMotionStyle, StyledDefinitionIsResolvedOncePerTemplateAndP
   ASSERT_TRUE(f.create("one", body)) << reason(f.state);
   EXPECT_EQ(1u, f.state.motionStyleResolutions());
   ASSERT_TRUE(f.create("two", body)) << reason(f.state);
-  ASSERT_TRUE(f.state.apply(request("one", "graphics-instance-update", {{"target", "cue"}, {"expectedRevision", revisionOf(f.state, "one")},
-      {"fields", Json::Object{{"name", "Grace"}}}}))) << reason(f.state);
+  ASSERT_TRUE(f.update("one", {{"fields", Json::Object{{"name", "Grace"}}}})) << reason(f.state);
   ASSERT_TRUE(f.state.apply(request("", "graphics-template-thumbnail", {{"subjectId", "row-ada"}, {"templateId", "motion-a-lower-third"},
       {"templateVersion", 1}, {"motionStyle", "motion-a"}}))) << reason(f.state);
   EXPECT_EQ(1u, f.state.motionStyleResolutions());
   // Another pack is another resolution.
-  ASSERT_TRUE(f.state.apply(request("one", "graphics-instance-update", {{"target", "cue"}, {"expectedRevision", revisionOf(f.state, "one")},
-      {"motionStyle", "motion-b"}}))) << reason(f.state);
+  ASSERT_TRUE(f.update("one", {{"motionStyle", "motion-b"}})) << reason(f.state);
   EXPECT_EQ(2u, f.state.motionStyleResolutions());
 }
 
@@ -540,6 +575,7 @@ TEST(GraphicsInstancesMotionStyle, OperatorInstalledPackCarriesItsStyle) {
   Json::Object body{{"templateId", "op-pack-lower-third"}, {"templateVersion", 1}, {"scope", "global"},
                     {"fields", Json::Object{{"name", "Ada"}}}, {"motionStyle", "op-pack"}};
   ASSERT_TRUE(state.apply(request("lt", "graphics-instance-create", body))) << reason(state);
+  ASSERT_TRUE(waitFor([&] { state.observe({}); return !rowFor(state, "lt")->get("motionStylePending")->asBool(); }));
   ASSERT_TRUE(state.apply(request("lt", "graphics-instance-trigger", {{"action", "show"}, {"expectedRevision", revisionOf(state, "lt")}})));
   CompositorRenderPlan plan; plan.width = 1920; plan.height = 1080;
   state.append(plan, false);
@@ -548,4 +584,171 @@ TEST(GraphicsInstancesMotionStyle, OperatorInstalledPackCarriesItsStyle) {
   ASSERT_TRUE(item && item->overlay.graphicsTemplate);
   EXPECT_EQ(kStyleAInMs, item->overlay.graphicsTemplate->definition->motionSummary().inMs);
   EXPECT_EQ("op-pack@1.1.0", item->overlay.graphicsTemplate->definition->document().get("metadata")->getString("motionStyle"));
+}
+
+namespace {
+Json stripLayerMotionAndStagger(const Json& layers) {
+  Json::Array out;
+  for (const auto& layer : layers.asArray()) {
+    auto copy = layer.asObject();
+    copy.erase("animations");
+    copy.erase("stagger");
+    if (const auto found = copy.find("children"); found != copy.end()) found->second = stripLayerMotionAndStagger(found->second);
+    out.emplace_back(std::move(copy));
+  }
+  return out;
+}
+}  // namespace
+
+// Review T9-I2: what a styled-definition cache miss costs on the largest shipped template
+// (oh2 qa-question, layer motion stripped so every role is styled). Prints the figures.
+TEST(GraphicsInstancesMotionStyle, MissCostOnTheLargestShippedTemplate) {
+  MotionPacks packs;
+  const auto dir = packs.root / "oh2";
+  fs::copy(kShippedPacks / "oh2", dir, fs::copy_options::recursive);
+  const auto file = dir / "templates" / "qa-question.json";
+  auto document = Json::parse(readFile(file))->asObject();
+  document["layers"] = stripLayerMotionAndStagger(document.at("layers"));
+  writeFile(file, Json(document).stringify());
+  corevideo::graphics::GraphicsTemplateRegistry registry;
+  ASSERT_TRUE(registry.loadBuiltInPacks(utf8(packs.root)));
+  std::shared_ptr<const corevideo::graphics::GraphicsTemplate> base;
+  ASSERT_TRUE(waitFor([&] {
+    const auto published = registry.poll();
+    for (const auto& [key, definition] : published->definitions) if (key.first == "oh2-qa-question") base = definition;
+    return base != nullptr;
+  }));
+  corevideo::graphics::GraphicsMotionStyle style;
+  std::string error;
+  ASSERT_TRUE(corevideo::graphics::readGraphicsMotionStyle(*Json::parse(R"({"in":{"order":["plate","accent","primary","secondary","label","media","decoration","crawl"],"gapMs":100,"roles":{
+    "plate":{"type":"grow","direction":"down","durationMs":400,"easing":"expo-out"},
+    "accent":{"type":"wipe","direction":"left","durationMs":300,"easing":"quint-out"},
+    "primary":{"type":"rise","distance":12,"durationMs":340,"easing":"expo-out","stagger":{"by":"word","ms":40}},
+    "secondary":{"type":"slide","direction":"left","durationMs":300},
+    "label":{"type":"fade","durationMs":200},"media":{"type":"pop","durationMs":300}}},
+    "out":{"mirror":true,"speed":1.5}})"), "cost", "1.0.0", style, error)) << error;
+  const auto time = [](const std::function<void()>& work) {
+    std::vector<double> runs;
+    for (int i = 0; i < 25; ++i) {
+      const auto start = std::chrono::steady_clock::now();
+      work();
+      runs.push_back(std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - start).count());
+    }
+    std::sort(runs.begin(), runs.end());
+    return std::make_pair(runs[runs.size() / 2], runs.back());
+  };
+  corevideo::graphics::GraphicsStyledDocument styled;
+  const auto resolver = time([&] { std::string e; corevideo::graphics::applyGraphicsMotionStyle(*base, style, styled, e); });
+  ASSERT_TRUE(styled.applied);
+  const auto manifest = styled.document.stringify();
+  const auto load = time([&] { std::string e; corevideo::graphics::GraphicsTemplate::load(manifest, e, base->assets()); });
+  std::shared_ptr<const corevideo::graphics::GraphicsTemplate> result;
+  const auto full = time([&] { result = corevideo::graphics::styleTemplate(base, style); });
+  ASSERT_NE(result, base);
+  std::printf("[motion-style-cost] %s %zu B: resolver median %.1f us worst %.1f us; load median %.1f us worst %.1f us; "
+              "styleTemplate median %.1f us worst %.1f us\n", base->id().c_str(), manifest.size(),
+              resolver.first, resolver.second, load.first, load.second, full.first, full.second);
+  // The control-path cost now (review T9-I2): one create naming the style, on a miss (queued
+  // to the worker) and on a hit, against the same create with no style, plus the absorb pass.
+  auto manifestJson = Json::parse(readFile(dir / "pack.json"))->asObject();
+  manifestJson["motion"] = *Json::parse(R"({"in":{"order":["plate","accent","primary","secondary","label","media"],"gapMs":100,"roles":{
+    "plate":{"type":"grow","direction":"down","durationMs":400,"easing":"expo-out"},
+    "accent":{"type":"wipe","direction":"left","durationMs":300,"easing":"quint-out"},
+    "primary":{"type":"rise","distance":12,"durationMs":340,"easing":"expo-out"},
+    "secondary":{"type":"slide","direction":"left","durationMs":300},
+    "label":{"type":"fade","durationMs":200},"media":{"type":"pop","durationMs":300}}},"out":{"mirror":true,"speed":1.5}})");
+  writeFile(dir / "pack.json", Json(manifestJson).stringify());
+  double now = 0;
+  GraphicsInstances state{"test-core", [&] { return now; }};
+  ASSERT_TRUE(state.loadBuiltInPacks(utf8(packs.root)));
+  ASSERT_TRUE(waitFor([&] { state.observe({}); return catalogRow(state, "oh2-qa-question") != nullptr; }));
+  const auto createUs = [&](const std::string& id, bool styledRow) {
+    Json::Object body{{"templateId", "oh2-qa-question"}, {"templateVersion", base->version()}, {"scope", "global"}};
+    if (styledRow) body["motionStyle"] = "oh2";
+    const auto command = request(id, "graphics-instance-create", std::move(body));
+    const auto start = std::chrono::steady_clock::now();
+    const bool accepted = state.apply(command);
+    const double us = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - start).count();
+    EXPECT_TRUE(accepted) << reason(state);
+    return us;
+  };
+  const double plainUs = createUs("plain", false);
+  const double missUs = createUs("miss", true);
+  EXPECT_TRUE(rowFor(state, "miss")->get("motionStylePending")->asBool());
+  double absorbWorstUs = 0;
+  ASSERT_TRUE(waitFor([&] {
+    const auto start = std::chrono::steady_clock::now();
+    state.observe({});
+    absorbWorstUs = std::max(absorbWorstUs, std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - start).count());
+    return !rowFor(state, "miss")->get("motionStylePending")->asBool();
+  }));
+  const double hitUs = createUs("hit", true);
+  EXPECT_FALSE(rowFor(state, "hit")->get("motionStylePending")->asBool());
+  std::printf("[motion-style-cost] control path (apply create, oh2-qa-question): no style %.1f us; miss %.1f us (queued); "
+              "hit %.1f us; worst observe() while absorbing %.1f us\n", plainUs, missUs, hitUs, absorbWorstUs);
+}
+
+TEST(GraphicsInstancesMotionStyle, EditedInOutOnAStyledRowIsKept) {
+  // Review T9-I1: an in/out edit on a styled row is a change (not "unchanged"), and a later
+  // switch to "whole" plays the edited transition.
+  Fixture f;
+  ASSERT_TRUE(f.load());
+  auto body = f.lowerThird();
+  body["motionStyle"] = "motion-a";
+  body["animations"] = Json::Object{{"in", Json::Object{{"type", "fade"}, {"durationMs", 200}}}};
+  ASSERT_TRUE(f.create("lt", body)) << reason(f.state);
+  const auto before = revisionOf(f.state, "lt");
+  ASSERT_TRUE(f.update("lt", {{"animations", Json::Object{{"in", Json::Object{{"type", "slide"}, {"direction", "left"}, {"durationMs", 300}}}}}}))
+      << reason(f.state);
+  EXPECT_NE("unchanged", reason(f.state));
+  EXPECT_GT(revisionOf(f.state, "lt"), before);
+  EXPECT_EQ("none", rowFor(f.state, "lt")->get("animations")->get("in")->getString("type"));
+  ASSERT_TRUE(f.update("lt", {{"animations", Json::Object{{"layers", "whole"}}}})) << reason(f.state);
+  const auto* in = rowFor(f.state, "lt")->get("animations")->get("in");
+  EXPECT_EQ("slide", in->getString("type"));
+  EXPECT_EQ(300, in->getNumber("durationMs"));
+  // And back to "own": styled again, the slide kept beside it.
+  ASSERT_TRUE(f.update("lt", {{"animations", Json::Object{{"layers", "own"}}}})) << reason(f.state);
+  EXPECT_EQ("none", rowFor(f.state, "lt")->get("animations")->get("in")->getString("type"));
+  ASSERT_TRUE(f.state.apply(request("lt", "graphics-instance-trigger", {{"action", "show"}, {"expectedRevision", revisionOf(f.state, "lt")}})));
+  CompositorRenderPlan plan;
+  const auto* item = f.candidate(plan, "graphics:lt");
+  ASSERT_TRUE(item && item->overlay.graphicsTemplate);
+  EXPECT_EQ("motion-a@1.1.0", item->overlay.graphicsTemplate->definition->document().get("metadata")->getString("motionStyle"));
+}
+
+TEST(GraphicsInstancesMotionStyle, AMissNeverResolvesOnTheControlPath) {
+  // Review T9-I2: with the resolver worker held, a create naming a style is admitted at once
+  // and waits; nothing is resolved on the caller, nothing is offered for preparation and a
+  // stray ready fact is ignored. Released, the row is styled and prepares as usual.
+  Fixture f;
+  ASSERT_TRUE(f.load());
+  f.state.pauseMotionStyleResolverForTest(true);
+  auto body = f.lowerThird();
+  body["motionStyle"] = "motion-a";
+  ASSERT_TRUE(f.state.apply(request("lt", "graphics-instance-create", body))) << reason(f.state);
+  EXPECT_EQ("created-hidden", reason(f.state));
+  EXPECT_EQ(0u, f.state.motionStyleResolutions());
+  EXPECT_TRUE(rowFor(f.state, "lt")->get("motionStylePending")->asBool());
+  ASSERT_TRUE(f.state.apply(request("lt", "graphics-instance-trigger", {{"action", "show"}, {"expectedRevision", revisionOf(f.state, "lt")}})))
+      << reason(f.state);
+  CompositorRenderPlan plan;
+  EXPECT_EQ(nullptr, f.candidate(plan, "graphics:lt"));
+  f.ready("lt");
+  EXPECT_EQ(0, rowFor(f.state, "lt")->getNumber("programRevision"));
+  // A thumbnail of the same pair is a retryable refusal, not a key for the wrong picture.
+  EXPECT_FALSE(f.state.apply(request("", "graphics-template-thumbnail", {{"subjectId", "row-lt"}, {"templateId", "motion-a-lower-third"},
+      {"templateVersion", 1}, {"motionStyle", "motion-a"}})));
+  EXPECT_EQ("graphics-motion-style-preparing", reason(f.state));
+  f.state.pauseMotionStyleResolverForTest(false);
+  ASSERT_TRUE(f.settle());
+  EXPECT_EQ(1u, f.state.motionStyleResolutions());
+  EXPECT_FALSE(rowFor(f.state, "lt")->get("motionStylePending")->asBool());
+  const auto* item = f.candidate(plan, "graphics:lt");
+  ASSERT_TRUE(item && item->overlay.graphicsTemplate);
+  EXPECT_EQ(kStyleAInMs, item->overlay.graphicsTemplate->definition->motionSummary().inMs);
+  // The waiting Show presents once the styled revision is prepared.
+  f.ready("lt");
+  EXPECT_EQ(revisionOf(f.state, "lt"), rowFor(f.state, "lt")->getNumber("programRevision"));
+  EXPECT_EQ("none", rowFor(f.state, "lt")->get("programAnimations")->get("in")->getString("type"));
 }

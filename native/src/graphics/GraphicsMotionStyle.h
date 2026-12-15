@@ -4,11 +4,16 @@
 #include "graphics/GraphicsTemplate.h"
 #include "rpc/Json.h"
 #include <array>
+#include <atomic>
+#include <condition_variable>
+#include <deque>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 // Pack motion style (#1420), layer roles. A layer's optional `role` key names
@@ -140,5 +145,38 @@ bool applyGraphicsMotionStyle(const GraphicsTemplate& base, const GraphicsMotion
 // Call per instance (spec 8.1.1), never at template load.
 std::shared_ptr<const GraphicsTemplate> styleTemplate(const std::shared_ptr<const GraphicsTemplate>& base,
                                                       const GraphicsMotionStyle& style);
+
+// Review T9-I2: styleTemplate costs ~1.4 ms on the largest shipped template (a full
+// GraphicsTemplate::load), so it never runs on the control owner. This worker resolves
+// (base, style) pairs on its own thread; GraphicsInstances queues a pair on a cache miss
+// and takes the results when it next runs. Its mutex guards only the queues (no work
+// and no logging under it). Duplicate requests for a queued pair are dropped.
+class GraphicsMotionStyleResolver {
+ public:
+  struct Result {
+    std::shared_ptr<const GraphicsTemplate> base, styled;  // styled == base: nothing applied
+    std::shared_ptr<const GraphicsMotionStyle> style;
+  };
+  GraphicsMotionStyleResolver() = default;
+  ~GraphicsMotionStyleResolver();
+  GraphicsMotionStyleResolver(const GraphicsMotionStyleResolver&) = delete;
+  GraphicsMotionStyleResolver& operator=(const GraphicsMotionStyleResolver&) = delete;
+  void request(std::shared_ptr<const GraphicsTemplate> base, std::shared_ptr<const GraphicsMotionStyle> style);
+  // Finished results since the last call; empty (and no lock taken) when there are none.
+  std::vector<Result> take();
+  uint64_t resolutions() const { return resolutions_.load(std::memory_order_acquire); }
+  // Test seam: while paused the worker resolves nothing.
+  void setPausedForTest(bool paused);
+ private:
+  void run();
+  std::mutex mutex_;
+  std::condition_variable wake_;
+  std::deque<Result> queue_;
+  std::vector<Result> done_;
+  std::atomic<bool> hasDone_{false};
+  std::atomic<uint64_t> resolutions_{0};
+  bool stopping_ = false, paused_ = false;
+  std::thread worker_;
+};
 
 }  // namespace corevideo::graphics

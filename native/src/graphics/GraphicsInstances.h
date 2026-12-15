@@ -104,8 +104,13 @@ class GraphicsInstances {
   // replays it when restored. Idempotent.
   void releaseEntrances();
   bool entrancesHeld() const { return entrancesHeld_; }
-  // Pack motion style (#1420, Task 9): how many times a styled definition was resolved (cache misses).
-  uint64_t motionStyleResolutions() const { return styledResolutions_; }
+  // Pack motion style (#1420, Task 9): how many styled definitions the resolver worker built (cache misses).
+  uint64_t motionStyleResolutions() const { return styleResolver_ ? styleResolver_->resolutions() : 0; }
+  // Test seam (review T9-I2): hold the resolver worker so a miss stays pending.
+  void pauseMotionStyleResolverForTest(bool paused) {
+    if (!styleResolver_) styleResolver_ = std::make_unique<GraphicsMotionStyleResolver>();
+    styleResolver_->setPausedForTest(paused);
+  }
   // The longest remaining exit motion among graphics exiting on Program (a
   // cut away, a Hide, a replace, a suspension); 0 when none. Smart move's Clear.
   double exitRemainingMs() const;
@@ -175,6 +180,11 @@ class GraphicsInstances {
     std::string motionStyle, styledKey;
     std::shared_ptr<const GraphicsTemplate> styled;
     GraphicsTransition authoredEntrance, authoredExit;
+    // Review T9-I2: the styled definition is not resolved yet (a cache miss queued on the
+    // resolver worker). The revision is admitted but never offered for preparation; when the
+    // result arrives (absorbMotionStyles) it is replaced by its styled (or unstyled, ruling 2)
+    // form with the same number. Its hash carries "motionStylePending" so it matches nothing.
+    bool stylePending = false;
   };
   // Round 2: a compact copy shrunk to fit a narrow tile, with its own content identity (so its raster is prepared once at the
   // scaled size and never confused with the designed compact's) and the resource the compositor reported for it.
@@ -336,12 +346,22 @@ class GraphicsInstances {
   // it. applyMotionStyle() runs after readAnimations/readRevision and before hashRevision: under
   // layers "own" with a pack style that moves something it sets styled/styledKey and makes the
   // template-level in/out none; otherwise (whole, no style, a pack without `motion`, a legacy
-  // template the resolver leaves alone) the revision is exactly today's. Resolution happens here,
-  // when a revision is admitted (command owner), never on the render thread; styledFor() caches it.
+  // template the resolver leaves alone) the revision is exactly today's. It only looks the styled
+  // definition up (styledLookup); a miss is queued on the resolver worker and the revision waits
+  // (stylePending) until absorbMotionStyles() finishes it (review T9-I2: no parse under coreMutex).
   static void unstyle(Revision&);
   void applyMotionStyle(Revision&) const;
-  std::shared_ptr<const GraphicsTemplate> styledFor(const std::shared_ptr<const GraphicsTemplate>& base,
-                                                    const std::shared_ptr<const GraphicsMotionStyle>& style) const;
+  static bool stylePendingOf(const Revision& revision) {
+    return revision.stylePending || (revision.compact && revision.compact->stylePending);
+  }
+  // Cache lookup only (never resolves); null on a miss.
+  std::shared_ptr<const GraphicsTemplate> styledLookup(const std::shared_ptr<const GraphicsTemplate>& base,
+                                                       const std::shared_ptr<const GraphicsMotionStyle>& style) const;
+  void requestStyle(const std::shared_ptr<const GraphicsTemplate>& base,
+                    const std::shared_ptr<const GraphicsMotionStyle>& style) const;
+  // Takes the resolver's finished results into the cache and replaces every waiting revision
+  // whose styles are now known. True when an instance changed. Command owner only.
+  bool absorbMotionStyles();
   // "" when `value` (a create/update/thumbnail/draft motionStyle) is null or names an installed
   // pack; else invalid-motion-style (not a string) or graphics-motion-style-unknown.
   std::string motionStyleRefusal(const rpc::Json& value) const;
@@ -528,7 +548,7 @@ class GraphicsInstances {
     std::shared_ptr<const GraphicsMotionStyle> style;
   };
   mutable std::list<StyledEntry> styledCache_;
-  mutable uint64_t styledResolutions_ = 0;
+  mutable std::unique_ptr<GraphicsMotionStyleResolver> styleResolver_;
   std::shared_ptr<GraphicsTemplateDraft> authoringCompiler_;
   std::shared_ptr<const void> authoringPublication_;
   double authoringCompileMs_ = 0;

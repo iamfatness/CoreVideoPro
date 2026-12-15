@@ -727,4 +727,65 @@ std::shared_ptr<const GraphicsTemplate> styleTemplate(const std::shared_ptr<cons
   }
   return definition;
 }
+
+GraphicsMotionStyleResolver::~GraphicsMotionStyleResolver() {
+  {
+    std::lock_guard lock(mutex_);
+    stopping_ = true;
+  }
+  wake_.notify_all();
+  if (worker_.joinable()) worker_.join();
+}
+
+void GraphicsMotionStyleResolver::request(std::shared_ptr<const GraphicsTemplate> base,
+                                          std::shared_ptr<const GraphicsMotionStyle> style) {
+  if (!base || !style) return;
+  {
+    std::lock_guard lock(mutex_);
+    if (stopping_) return;
+    for (const auto& queued : queue_)
+      if (queued.base == base && queued.style == style) return;
+    queue_.push_back(Result{std::move(base), nullptr, std::move(style)});
+    if (!worker_.joinable()) worker_ = std::thread([this] { run(); });
+  }
+  wake_.notify_one();
+}
+
+std::vector<GraphicsMotionStyleResolver::Result> GraphicsMotionStyleResolver::take() {
+  std::vector<Result> out;
+  if (!hasDone_.load(std::memory_order_acquire)) return out;
+  std::lock_guard lock(mutex_);
+  out.swap(done_);
+  hasDone_.store(false, std::memory_order_release);
+  return out;
+}
+
+void GraphicsMotionStyleResolver::setPausedForTest(bool paused) {
+  {
+    std::lock_guard lock(mutex_);
+    paused_ = paused;
+  }
+  wake_.notify_all();
+}
+
+void GraphicsMotionStyleResolver::run() {
+  for (;;) {
+    Result job;
+    {
+      std::unique_lock lock(mutex_);
+      wake_.wait(lock, [&] { return stopping_ || (!paused_ && !queue_.empty()); });
+      if (stopping_) return;
+      job = queue_.front();  // stays queued (deduplicating) until resolved
+    }
+    // The parse, validation and logging happen here, never under the caller's lock.
+    job.styled = styleTemplate(job.base, *job.style);
+    {
+      std::lock_guard lock(mutex_);
+      if (!queue_.empty() && queue_.front().base == job.base && queue_.front().style == job.style) queue_.pop_front();
+      resolutions_.fetch_add(1, std::memory_order_acq_rel);
+      done_.push_back(std::move(job));
+      hasDone_.store(true, std::memory_order_release);
+    }
+  }
+}
 }  // namespace corevideo::graphics

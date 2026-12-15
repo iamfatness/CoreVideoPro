@@ -345,8 +345,8 @@ gets no style).
   are unchanged. In every other case (`layers: "whole"`, no style, a pack without
   `motion`, a legacy template with layer motion and no roles, ruling 2) the
   revision, its in/out and its hash are exactly today's. The in/out the shell
-  sent are kept beside the styled revision, so switching the row to `whole`
-  plays them again.
+  sent are kept beside the styled revision (an edit to them is a change, not
+  "unchanged"), so switching the row to `whole` plays the latest ones.
 - **Same identity everywhere.** A row thumbnail with the same `motionStyle` has
   the same key as Program's content hash. A Tile names plate's compact copy is
   styled with the same pack (the `tile-name` family). The thumbnail request has
@@ -358,12 +358,30 @@ gets no style).
   overlay keeps the in/out the draft sent (whether the resolver applies is known
   only after the compile), which matters only for a top-level layer left
   without its own motion.
-- **Where it runs.** Styling happens when a revision is admitted (create,
-  update, thumbnail, draft admission) on the command owner, never on the render
-  thread. Styled definitions are cached by (base definition hash,
-  `<pack>@<version>`), 64 entries, least recently used out; a reinstalled
-  template or reloaded pack restyles. `GraphicsInstances::motionStyleResolutions()`
-  counts misses.
+- **Where it runs.** Never under coreMutex (review T9-I2). A styled definition
+  costs a full `GraphicsTemplate::load`: on the largest shipped template (oh2
+  `qa-question`, 31.6 KB, Release) `styleTemplate` measured median 1.48 ms, worst
+  1.70 ms (resolver 45 µs, load 1.32 ms), far over the resource pump's ~0.1 ms
+  budget. So the command owner only looks styled definitions up in a cache keyed
+  by (base definition hash, `<pack>@<version>`), 64 entries, least recently
+  used out (a reinstalled template or reloaded pack resolves again). A miss is
+  queued on `GraphicsMotionStyleResolver`, a worker thread that runs
+  `styleTemplate` and its log lines; its mutex guards only the queues. Until the
+  result arrives the revision is admitted but waits: the snapshot row reports
+  `motionStylePending: true`, it is never offered for preparation, its hash
+  carries `motionStylePending` (so it matches no prepared resource) and a ready
+  fact for it is ignored. A Show, Cue or Update sent meanwhile waits like any
+  preparation. When the result arrives (the next `apply` or `observe`), the
+  draft and a pending Cue of it are replaced by their styled (or, ruling 2,
+  unstyled) form with the same revision number, and preparation starts. A
+  thumbnail on a miss is refused `graphics-motion-style-preparing`, which the
+  shell retries like its other transient thumbnail refusals. A draft miss is
+  styled by the private compiler thread (and queued, so the next admission is
+  exact). Measured on the control path (`MissCostOnTheLargestShippedTemplate`):
+  `apply(create)` on that template takes 149 µs with no style, 170 µs on a miss
+  (queued) and 153 µs on a hit; before this change a miss added the full
+  ~1.5 ms. `GraphicsInstances::motionStyleResolutions()` counts worker
+  resolutions.
 - **Snapshot.** Each instance reports `motionStyle`, `cueMotionStyle` and
   `programMotionStyle`: the pack id that revision was sent with, or null.
 - **Operator packs.** A pack installed with `graphics-template-install packRoot`

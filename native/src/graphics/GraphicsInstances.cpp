@@ -163,12 +163,18 @@ std::optional<modules::CompositorOverlayContent> GraphicsInstances::authoringPre
   const auto* scratch=draft.get("scratch");
   // Pack motion style (#1420 Task 9): an installed template is styled here, like an instance
   // (cached); a scratch revision is styled by the private compiler, off this lock.
+  // A miss (review T9-I2) is also styled by the compiler, and queued so the next admission hits.
   std::shared_ptr<const GraphicsMotionStyle> scratchStyle;
-  if (scratch && !scratch->isNull()) {
+  const auto compilerStyle = [&] {
     if (revision.definition && revision.layerMotion == "own" && !revision.motionStyle.empty())
       if (const auto found = templatesPublication_->motionStyles.find(revision.motionStyle); found != templatesPublication_->motionStyles.end())
         scratchStyle = found->second;
-  } else applyMotionStyle(revision);
+  };
+  if (scratch && !scratch->isNull()) compilerStyle();
+  else {
+    applyMotionStyle(revision);
+    if (revision.stylePending) { revision.stylePending = false; revision.styledKey.clear(); compilerStyle(); }
+  }
   hashRevision(templateId, revision);
   if(revision.definition) {
     std::string manifest,expected,packageRoot;
@@ -197,7 +203,7 @@ std::optional<modules::CompositorOverlayContent> GraphicsInstances::authoringPre
     input->fields=revision.templateInput->fields; input->brand=revision.templateInput->brand; input->placement=revision.placement;
     input->wholeGraphicMotion = revision.templateInput->wholeGraphicMotion;
     input->draft=authoringCompiler_; input->draftKey=key; revision.templateInput=std::move(input);
-    if(scratch && !scratch->isNull()) {
+    if((scratch && !scratch->isNull()) || scratchStyle) {
       auto identity=std::string(reinterpret_cast<const char*>(revision.contentHash.data()),revision.contentHash.size())+key;
       revision.contentHash=modules::hashing::sha256(reinterpret_cast<const uint8_t*>(identity.data()),identity.size());
     }
@@ -296,6 +302,8 @@ bool GraphicsInstances::layered(const Revision& revision) {
 }
 
 void GraphicsInstances::unstyle(Revision& revision) {
+  // A waiting revision still carries the in/out it was sent with.
+  if (revision.stylePending) { revision.stylePending = false; revision.styledKey.clear(); }
   if (!revision.styled) return;
   revision.entrance = revision.authoredEntrance;
   revision.exit = revision.authoredExit;
@@ -310,38 +318,86 @@ std::string GraphicsInstances::motionStyleRefusal(const Json& value) const {
   return templatesPublication_->packIds.count(value.asString()) ? std::string{} : "graphics-motion-style-unknown";
 }
 
-std::shared_ptr<const GraphicsTemplate> GraphicsInstances::styledFor(const std::shared_ptr<const GraphicsTemplate>& base,
-                                                                     const std::shared_ptr<const GraphicsMotionStyle>& style) const {
+namespace {
+std::string styledCacheKey(const GraphicsTemplate& base, const GraphicsMotionStyle& style) {
   static constexpr char hex[] = "0123456789abcdef";
   std::string key;
-  key.reserve(64 + 2 + style->packId.size() + style->packVersion.size());
-  for (const auto byte : base->hash()) { key += hex[byte >> 4]; key += hex[byte & 15]; }
-  key += '|'; key += style->packId; key += '@'; key += style->packVersion;
+  key.reserve(64 + 2 + style.packId.size() + style.packVersion.size());
+  for (const auto byte : base.hash()) { key += hex[byte >> 4]; key += hex[byte & 15]; }
+  key += '|'; key += style.packId; key += '@'; key += style.packVersion;
+  return key;
+}
+}  // namespace
+
+std::shared_ptr<const GraphicsTemplate> GraphicsInstances::styledLookup(const std::shared_ptr<const GraphicsTemplate>& base,
+                                                                        const std::shared_ptr<const GraphicsMotionStyle>& style) const {
+  const auto key = styledCacheKey(*base, *style);
   for (auto it = styledCache_.begin(); it != styledCache_.end(); ++it) {
     if (it->key != key) continue;
     if (it->base == base && it->style == style) {
       styledCache_.splice(styledCache_.begin(), styledCache_, it);
       return styledCache_.front().styled;
     }
-    styledCache_.erase(it);  // a reinstalled template or reloaded pack: restyle
+    styledCache_.erase(it);  // a reinstalled template or reloaded pack: resolve again
     break;
   }
-  ++styledResolutions_;
-  auto styled = styleTemplate(base, *style);
-  styledCache_.push_front(StyledEntry{std::move(key), base, styled, style});
-  if (styledCache_.size() > kStyledCacheEntries) styledCache_.pop_back();
-  return styled;
+  return nullptr;
+}
+
+void GraphicsInstances::requestStyle(const std::shared_ptr<const GraphicsTemplate>& base,
+                                     const std::shared_ptr<const GraphicsMotionStyle>& style) const {
+  if (!styleResolver_) styleResolver_ = std::make_unique<GraphicsMotionStyleResolver>();
+  styleResolver_->request(base, style);
+}
+
+bool GraphicsInstances::absorbMotionStyles() {
+  if (!styleResolver_) return false;
+  auto results = styleResolver_->take();
+  if (results.empty()) return false;
+  for (auto& result : results) {
+    auto key = styledCacheKey(*result.base, *result.style);
+    styledCache_.remove_if([&](const StyledEntry& entry) { return entry.key == key; });
+    styledCache_.push_front(StyledEntry{std::move(key), std::move(result.base), std::move(result.styled), std::move(result.style)});
+    if (styledCache_.size() > kStyledCacheEntries) styledCache_.pop_back();
+  }
+  bool changed = false;
+  for (auto& [_, instance] : instances_) {
+    if (!stylePendingOf(*instance.draft)) continue;
+    auto next = std::make_shared<Revision>(*instance.draft);
+    if (next->compact && next->compact->stylePending) {
+      auto compact = std::make_shared<Revision>(*next->compact);
+      applyMotionStyle(*compact);
+      if (!compact->stylePending) hashRevision(compact->definition->id(), *compact);
+      next->compact = std::move(compact);
+    }
+    if (next->stylePending) applyMotionStyle(*next);
+    if (stylePendingOf(*next)) continue;  // another pair is still resolving
+    hashRevision(instance.templateId, *next);
+    const auto previous = instance.draft;
+    instance.draft = next;
+    if (instance.pendingCue == previous) instance.pendingCue = next;
+    changed = true;
+  }
+  return changed;
 }
 
 void GraphicsInstances::applyMotionStyle(Revision& revision) const {
-  // A revision reaching here is unstyled (fresh, or unstyle()d before its edits were read).
+  // A revision reaching here is unstyled (fresh, waiting, or unstyle()d before its edits were read).
   revision.styled.reset();
   revision.styledKey.clear();
+  revision.stylePending = false;
   if (revision.motionStyle.empty() || !revision.definition || revision.layerMotion != "own") return;
   const auto found = templatesPublication_->motionStyles.find(revision.motionStyle);
   if (found == templatesPublication_->motionStyles.end()) return;  // ruling 1: a pack with no `motion` block, no style
-  auto styled = styledFor(revision.definition, found->second);
-  if (!styled || styled == revision.definition) return;  // ruling 2: nothing to style, today's revision
+  auto styled = styledLookup(revision.definition, found->second);
+  if (!styled) {
+    // Review T9-I2: a miss never resolves here. The worker builds it; the revision waits.
+    requestStyle(revision.definition, found->second);
+    revision.stylePending = true;
+    revision.styledKey = found->second->packId + "@" + found->second->packVersion;
+    return;
+  }
+  if (styled == revision.definition) return;  // ruling 2: nothing to style, today's revision
   revision.styled = std::move(styled);
   revision.styledKey = found->second->packId + "@" + found->second->packVersion;
   revision.authoredEntrance = revision.entrance;
@@ -467,6 +523,8 @@ void GraphicsInstances::hashRevision(const std::string& templateId, Revision& re
   // Pack motion style (#1420 Task 9): only when the style applied, so every unstyled identity
   // (no style, layers "whole", a pack without `motion`, a legacy template) is unchanged.
   if (revision.styled) content["motionStyle"] = revision.styledKey;
+  // A waiting revision (review T9-I2) is never prepared: its identity matches nothing.
+  else if (revision.stylePending) content["motionStylePending"] = revision.styledKey;
   // Absent for a revision without a palette, so pre-palette identities are unchanged.
   if (!revision.palette.isNull()) content["palette"] = revision.palette;
   // Tile plates (P4): the compact copy is part of the plate's content. Absent
@@ -555,6 +613,7 @@ bool GraphicsInstances::finish(const std::string& id, bool accepted, const std::
 
 bool GraphicsInstances::apply(const Json& command) {
   updateTemplates();
+  absorbMotionStyles();
   updateClocks();
   advanceAnimations();
   pendingFingerprint_.clear(); pendingClient_.clear(); pendingInstance_.clear(); pendingThumbnailKey_.clear();
@@ -692,6 +751,9 @@ bool GraphicsInstances::apply(const Json& command) {
       return finish(requestId, false, refusal);
     if (!readRevision(*body, revision)) return finish(requestId, false, "invalid-fields-or-style");
     applyMotionStyle(revision);
+    // Review T9-I2: the style is resolving off this thread; a retryable refusal (the shell's
+    // transient thumbnail backoff), never a key for the wrong picture.
+    if (revision.stylePending) return finish(requestId, false, "graphics-motion-style-preparing");
     hashRevision(templateId, revision);
     static constexpr char hex[] = "0123456789abcdef";
     for (const auto byte : revision.contentHash) { pendingThumbnailKey_ += hex[byte >> 4]; pendingThumbnailKey_ += hex[byte & 15]; }
@@ -1054,7 +1116,10 @@ bool GraphicsInstances::apply(const Json& command) {
         (revision.compact && old.compact && revision.compact->contentHash == old.compact->contentHash);
     if (revision.imageReference.stringify()==old.imageReference.stringify() && revision.name == old.name && revision.title == old.title && revision.sourceId == old.sourceId && sameStyle && sameBinding && sameCompact &&
         sameDefinition(revision.definition,old.definition) && revision.placement == old.placement && revision.entrance == old.entrance && revision.exit == old.exit && revision.layerMotion == old.layerMotion && revision.speed == old.speed && revision.templateFields.stringify() == old.templateFields.stringify() &&
-        revision.motionStyle == old.motionStyle && sameDefinition(revision.styled, old.styled)) {
+        revision.motionStyle == old.motionStyle && sameDefinition(revision.styled, old.styled) &&
+        stylePendingOf(revision) == stylePendingOf(old) &&
+        // Review T9-I1: a styled row keeps the in/out it was sent; an edit to them is a change.
+        revision.authoredEntrance == old.authoredEntrance && revision.authoredExit == old.authoredExit) {
       if (target == "program" && instance.program && instance.program != instance.draft) {
         instance.updatePending = true;
         instance.updateWhileUndrawn = whileUndrawn;
@@ -1315,7 +1380,7 @@ void GraphicsInstances::append(modules::CompositorRenderPlan& plan, bool preview
         }
       }
       if (instance.clockProgramPending) plan.graphicsPreparations.push_back(layer(instance,*instance.clockProgramPending,plan.width,plan.height));
-      if (instance.pendingCue && instance.cuePreparation != "failed" &&
+      if (instance.pendingCue && instance.cuePreparation != "failed" && !stylePendingOf(*instance.pendingCue) &&
           (!instance.pendingCue->binding || sources_->contains(*instance.pendingCue->binding))) {
         if (!instance.pendingCueResource) {
           auto candidate = layer(instance, *instance.pendingCue, plan.width, plan.height);
@@ -1332,7 +1397,7 @@ void GraphicsInstances::append(modules::CompositorRenderPlan& plan, bool preview
     // Preparation is private even when the cue belongs to another scene.
     // Program rendering returns readiness; Preview never needs to mutate core.
     if (!preview && scope != ScopePass::Scene && instance.pendingCue != instance.draft && instance.cue != instance.draft &&
-        instance.draft->fieldsReady && (!instance.draft->binding || sources_->contains(*instance.draft->binding)) &&
+        instance.draft->fieldsReady && !stylePendingOf(*instance.draft) && (!instance.draft->binding || sources_->contains(*instance.draft->binding)) &&
         (instance.cued || instance.showPending || instance.updatePending || instance.ties.followScene)) {
       // A follow-scene row is prepared ahead of its entry (P3), so a cut into
       // its scene presents it at once instead of a frame later.
@@ -1649,6 +1714,7 @@ void GraphicsInstances::observeSources(const std::vector<modules::ZoomEnginePart
 
 void GraphicsInstances::observe(const modules::ProgramFrame& frame) {
   bool changed = updateTemplates();
+  changed = absorbMotionStyles() || changed;
   changed = updateAuthoring() || changed;
   changed = updateClocks() || changed;
   changed = advanceAnimations() || changed;
@@ -1760,7 +1826,7 @@ void GraphicsInstances::observe(const modules::ProgramFrame& frame) {
       if (instance.cueResource != fact.preparedResource) changed = true;
       instance.cueResource = fact.preparedResource;
     }
-    if (instance.pendingCue && instance.pendingCue->number == fact.revision && matchesFact(instance.pendingCue)) {
+    if (instance.pendingCue && instance.pendingCue->number == fact.revision && matchesFact(instance.pendingCue) && !stylePendingOf(*instance.pendingCue)) {
       const bool ready = fact.state == "ready" && resourceMatches(fact.preparedResource, instance.pendingCue->contentHash);
       const auto state = fact.state == "ready" && !ready ? "failed" : fact.state;
       const auto warning = fact.state == "ready" && !ready ? "Graphics preparation reported ready without a matching resource." : fact.reasonText();
@@ -1779,7 +1845,7 @@ void GraphicsInstances::observe(const modules::ProgramFrame& frame) {
       if (instance.programResource != fact.preparedResource) changed = true;
       instance.programResource = fact.preparedResource;
     }
-    if (instance.draft->number != fact.revision || !matchesFact(instance.draft)) continue;
+    if (instance.draft->number != fact.revision || !matchesFact(instance.draft) || stylePendingOf(*instance.draft)) continue;
     // Clock ticks retain the logical edit revision. A completion for previous
     // digits must never fail or replace the latest requested text.
     if (instance.clock && fact.state=="ready" && !resourceMatches(fact.preparedResource,instance.draft->contentHash)) continue;
@@ -2686,6 +2752,8 @@ void GraphicsInstances::publish() {
       {"programPalette", instance.program ? instance.program->palette : Json{}},
       // Pack motion style (#1420 Task 9): the pack id each revision was sent with; null for none.
       {"motionStyle", instance.draft->motionStyle.empty() ? Json{} : Json{instance.draft->motionStyle}},
+      // Review T9-I2: the draft's styled definition is still resolving off the control owner.
+      {"motionStylePending", stylePendingOf(*instance.draft)},
       {"cueMotionStyle", instance.cue && !instance.cue->motionStyle.empty() ? Json{instance.cue->motionStyle} : Json{}},
       {"programMotionStyle", instance.program && !instance.program->motionStyle.empty() ? Json{instance.program->motionStyle} : Json{}}});
   }
