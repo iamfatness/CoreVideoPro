@@ -95,7 +95,13 @@ struct MotionPacks {
   fs::path root;
   MotionPacks() {
     static std::atomic<int> sequence{0};
-    root = fs::temp_directory_path() / ("cvp-motion-style-packs-" +
+    // Canonical: on macOS the temp directory sits under /var -> /private/var, and a package whose
+    // path has a symlinked ancestor is refused (GraphicsAssets noLinks: graphics-package-link), so
+    // a pack with assets (oh2's flags) would never load from the raw temp path (ruling T9-mac).
+    std::error_code ec;
+    auto temp = fs::canonical(fs::temp_directory_path(), ec);
+    if (ec) temp = fs::temp_directory_path();
+    root = temp / ("cvp-motion-style-packs-" +
         std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + "-" + std::to_string(++sequence));
     fs::create_directories(root);
   }
