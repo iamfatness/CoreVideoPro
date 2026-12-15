@@ -131,6 +131,7 @@ extension ShellTests {
             ("graphics-playout/motion-style-gateway", testGraphicsMotionStyleGateway),
             ("graphics-playout/motion-easings-accepted", testGraphicsMotionEasingsAccepted),
             ("graphics-playout/motion-style-catalog-row", testGraphicsMotionStyleCatalogRow),
+            ("graphics-playout/pack-look-plays-its-authored-motion", testGraphicsPackLookPlaysItsAuthoredMotion),
         ]
     }
 
@@ -431,10 +432,11 @@ extension ShellTests {
     }
 
     /// contracts/graphics-shell/motion-style.vectors.json (GraphicsShellVectorTests.MotionStyleVectors, Task 10): every row's
-    /// `motionStyle` is the Swift choice, the row thumbnail names it only for an own row, and the pack name matches. The vectors'
-    /// `animations` are Windows' EffectiveMotion; the Mac pack-branch motion is Task 15's, so it is not judged here.
+    /// `motionStyle` is the Swift choice, the row thumbnail names it only for an own row, and the pack name matches. Task 15: the
+    /// `animations` (Windows' GraphicsBuilder.EffectiveMotion, row speed included) equal `GraphicsPlayout.effectiveMotion`.
     static func testGraphicsMotionStyleVectors() {
-        let want = ["pack-look-own", "pack-look-row-slide-whole", "pack-look-speed", "pack-look-other-pack-in-show", "design-from-a-look",
+        let want = ["pack-look-own", "pack-look-row-slide-whole", "pack-look-speed", "pack-look-speed-half", "pack-look-speed-double",
+                    "pack-look-row-slide-speed", "pack-look-other-pack-in-show", "design-from-a-look",
                     "design-look-pack-gone-follows-show", "blank-design-studio-hour-show", "blank-design-no-show",
                     "blank-design-tied-show-smaller-id", "blank-design-tile-names-rows-do-not-count", "curated-look"]
         var replayed: [String] = []
@@ -453,6 +455,10 @@ extension ShellTests {
             expectEqual(style, expected["motionStyle"] as? String, "motion-style \(id): motionStyle")
             expectEqual(row.motion == nil ? style : nil, expected["thumbnailMotionStyle"] as? String, "motion-style \(id): thumbnail style (own rows only)")
             expectEqual(GraphicsMotionStyleChoice.packName(style, catalog), expected["packName"] as? String, "motion-style \(id): pack name")
+            let motion = GraphicsPlayout.effectiveMotion(template, rowMotion: row.motion, speed: row.motionSpeed,
+                                                         playoutDefault: input["playoutDefault"] as? JSONObject ?? [:])
+            let wanted = GraphicsPlayout.normalizedMotion(expected["animations"] as? JSONObject ?? [:])
+            expect((motion as NSDictionary).isEqual(to: wanted), "motion-style \(id): animations \(motion) == \(wanted)")
             print("  motion-style vector \(id): \(style ?? "none")")
             replayed.append(id)
         }
@@ -508,6 +514,65 @@ extension ShellTests {
         let update = core.commands.count > before ? core.commands[before]["graphics"] as? JSONObject ?? [:] : [:]
         expectEqual(update["motionStyle"] as? String, "studio-hour", "the update names the row's style")
         expect(update["animations"] != nil, "with its motion")
+    }
+
+    /// #1420 Task 15 (spec 7.5), the regression for spec 2's defect: a Studio Hour look with no row motion sends its template's own
+    /// authored motion (`layers: own`, the template's in/out) with `motionStyle: studio-hour`, never the playout default fade; at
+    /// row speed 1.5 it also sends `speed: 1.5`; a row Slide plays the whole graphic at the row speed.
+    @MainActor
+    static func testGraphicsPackLookPlaysItsAuthoredMotion() {
+        let authored: JSONObject = ["layers": "own",
+                                    "in": ["type": "slide", "direction": "up", "easing": "expo-out", "durationMs": 400] as JSONObject,
+                                    "out": ["type": "fade", "direction": "left", "easing": "ease-in", "durationMs": 180] as JSONObject]
+        func create(_ edit: (inout GraphicsRow) -> Void) -> JSONObject? {
+            var rows = interviewRows()
+            guard let index = rows.firstIndex(where: { $0.id == "title" }),
+                  var packTemplate = realCatalogTemplates.first(where: { $0["templateId"] as? String == rows[index].templateId }) else {
+                expect(false, "the interview title row and its template"); return nil
+            }
+            packTemplate["templateId"] = "studio-hour-title"
+            packTemplate["pack"] = ["id": "studio-hour", "name": "Studio Hour"] as JSONObject
+            packTemplate["animations"] = authored
+            rows[index].templateId = "studio-hour-title"
+            rows[index].json.removeValue(forKey: "motion")
+            rows[index].json.removeValue(forKey: "motionSpeed")
+            edit(&rows[index])
+            let row = rows[index]
+            let (model, core) = playoutModel(rows)
+            core.node["templates"] = realCatalogTemplates + [packTemplate]
+            model.observe(snapshot: ["graphics": core.node])
+            let shown = showAndSettle(model, GraphicsPlayout.entry(for: row))
+            expectEqual(shown?.accepted, true, "a pack look shows: \(shown?.reason ?? "nil")")
+            guard let body = core.commands.first, body["type"] as? String == "graphics-instance-create" else {
+                expect(false, "no create sent: \(core.transcript)"); return nil
+            }
+            return body["graphics"] as? JSONObject
+        }
+        func motion(_ body: JSONObject?) -> JSONObject { GraphicsPlayout.normalizedMotion(body?["animations"] as? JSONObject ?? [:]) }
+        func equal(_ a: JSONObject, _ b: JSONObject) -> Bool { (a as NSDictionary).isEqual(to: b) }
+
+        let own = create { _ in }
+        expectEqual(own?["motionStyle"] as? String, "studio-hour", "the look names its own pack")
+        expect(equal(motion(own), GraphicsPlayout.normalizedMotion(authored)), "its own authored motion, layers own: \(motion(own))")
+        expect(!equal(motion(own), GraphicsPlayout.normalizedMotion(GraphicsPlayout.defaultMotion)), "never the playout default fade")
+        expect(motion(own)["speed"] == nil, "no speed at 1x")
+
+        let fast = create { $0.json["motionSpeed"] = 1.5 }
+        var wanted = authored; wanted["speed"] = 1.5
+        expect(equal(motion(fast), GraphicsPlayout.normalizedMotion(wanted)), "row speed 1.5 is sent with the pack motion: \(motion(fast))")
+        expectEqual((motion(fast)["speed"] as? NSNumber)?.doubleValue, 1.5, "speed 1.5")
+        expectEqual(fast?["motionStyle"] as? String, "studio-hour", "still the pack's style")
+
+        let slide: JSONObject = ["layers": "own", "in": ["type": "slide", "direction": "right", "easing": "ease-out", "durationMs": 300] as JSONObject,
+                                 "out": ["type": "slide", "direction": "right", "easing": "ease-in", "durationMs": 200] as JSONObject]
+        let picked = create { $0.json["motion"] = slide; $0.json["motionSpeed"] = 2 }
+        var wantedSlide = slide; wantedSlide["layers"] = "whole"; wantedSlide["speed"] = 2
+        expect(equal(motion(picked), GraphicsPlayout.normalizedMotion(wantedSlide)), "a row Slide plays whole at the row speed: \(motion(picked))")
+
+        let outOfRange = GraphicsRow(json: ["motionSpeed": 8])
+        expectEqual(outOfRange.motionSpeed, nil, "a speed outside 0.25-4 reads nil")
+        expect(!GraphicsRow.validRow(["id": "r", "kind": "title", "name": "R", "motionSpeed": 8]), "and the row is refused")
+        expect(GraphicsRow.validRow(["id": "r", "kind": "title", "name": "R", "motionSpeed": 0.5]), "0.5 is a valid row speed")
     }
 
     static func testGraphicsMotionStyleSameMotion() {

@@ -269,10 +269,9 @@ final class GraphicsPlayout {
             : state.sources.first { $0.videoOn && $0.identity?.sourceId == entry.sourceId }?.identity
         if let resolved, resolved.identity != identity { return refuse("\(row.name): the selected source changed during preparation.") }
         let id = entry.instanceId
-        let motion: JSONObject
-        if var rowMotion = row.motion { rowMotion["layers"] = "whole"; motion = Self.normalizedMotion(rowMotion) }
-        else if Self.isDesignTemplateId(templateId), var own = installed.animations { own["layers"] = "own"; motion = Self.normalizedMotion(own) }
-        else { motion = Self.defaultMotion }
+        // #1420 Task 15 (spec 6.5): a pack look or a design plays its own authored motion unless the row picked one, at the row
+        // speed: the same request Windows sends for the same row (GraphicsBuilder.EffectiveMotion).
+        let motion = Self.effectiveMotion(installed, rowMotion: row.motion, speed: row.motionSpeed, playoutDefault: Self.defaultMotion)
         // #1420 Task 11: the pack whose motion style the row plays (its own pack, a design's look or the show's), like `palette`.
         // Sent under `whole` too (the core ignores it there).
         let motionStyle = Self.motionStyle(for: installed, rows: rows(), catalog: state.templates)
@@ -615,14 +614,32 @@ final class GraphicsPlayout {
         return values
     }
 
-    /// NativeGraphicsAnimations with every default filled, so two copies compare by value.
+    /// GraphicsBuilder.EffectiveMotion (#1420 Task 15, spec 6.5): what the instance plays. A row motion (Fade, Cut, Slide) plays the
+    /// whole graphic; else a pack look or a design plays its template's own authored motion (`own`, the pack style's choreography);
+    /// else the playout default. `speed` is sent when the row has one other than 1, on any of the three.
+    nonisolated static func effectiveMotion(_ template: GraphicsTemplate, rowMotion: JSONObject?, speed: Double?,
+                                            playoutDefault: JSONObject) -> JSONObject {
+        var motion: JSONObject
+        if var chosen = rowMotion { chosen["layers"] = "whole"; motion = chosen }
+        else if !(template.packId ?? "").isEmpty || isDesignTemplateId(template.templateId) {
+            motion = template.animations ?? [:]; motion["layers"] = "own"
+        } else { motion = playoutDefault }
+        motion.removeValue(forKey: "speed")
+        if let speed, speed != 1 { motion["speed"] = speed }
+        return normalizedMotion(motion)
+    }
+
+    /// NativeGraphicsAnimations with every default filled, so two copies compare by value. `speed` is kept only when it is not 1
+    /// (the core reports it only then; Speed null = as authored).
     nonisolated static func normalizedMotion(_ m: JSONObject) -> JSONObject {
         func transition(_ t: Any?) -> JSONObject {
             let t = t as? JSONObject ?? [:]
             return ["type": t["type"] as? String ?? "none", "direction": t["direction"] as? String ?? "left",
                     "easing": t["easing"] as? String ?? "linear", "durationMs": (t["durationMs"] as? NSNumber)?.doubleValue ?? 0]
         }
-        return ["layers": m["layers"] as? String ?? "own", "in": transition(m["in"]), "out": transition(m["out"])]
+        var normalized: JSONObject = ["layers": m["layers"] as? String ?? "own", "in": transition(m["in"]), "out": transition(m["out"])]
+        if GraphicsJSON.isNumber(m["speed"]), let speed = (m["speed"] as? NSNumber)?.doubleValue, speed != 1 { normalized["speed"] = speed }
+        return normalized
     }
 
     nonisolated static func sameMotion(_ existing: JSONObject?, _ motion: JSONObject) -> Bool {

@@ -463,8 +463,20 @@ that times out on `motion-style-slow` says so. The gateway knows `motionStyle`
 on create and update (id or null, else `invalid-motion-style`), and playlist rows
 accept `expo-out`, `quint-out` and `back-out` (back-out only on a slide). The Mac
 has no row thumbnails, Update on air for designs or private preview yet, so it
-sends `motionStyle` nowhere else. The Mac's pack-template motion (pack looks
-still send the default fade, and row speed is not sent) is Task 15.
+sends `motionStyle` nowhere else.
+
+**Pack motion and speed (Task 15, spec 6.5).** `GraphicsPlayout.effectiveMotion`
+ports `GraphicsBuilder.EffectiveMotion`, so the Mac sends the same instance
+request as Windows for the same row: a row motion (Fade, Cut, Slide) plays
+`whole`; else a pack look (`packId`) or a design plays its template's own
+authored `animations` under `own`; else the playout default fade. The row's
+`motionSpeed` (`GraphicsRow.motionSpeed`, 0.25 to 4 as `ValidSpeed`, else the
+row is refused) is sent as `animations.speed` when it is not 1, and
+`normalizedMotion` keeps it so a speed change is a change.
+`graphics-playout/motion-style-vectors` now also judges every vector's
+`animations` (pack rows at 0.5x, 1.5x and 2x and a Slide row at 2x included),
+and `graphics-playout/pack-look-plays-its-authored-motion` is the regression
+for the old defect (pack looks sent the default fade and no speed).
 
 ## One colour field (graphics styles slice 2)
 

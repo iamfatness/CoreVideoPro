@@ -32,6 +32,10 @@ public sealed partial class GraphicsShellVectorTests
             ("pack-look-own", studio[0], studio),
             ("pack-look-row-slide-whole", R("guest-a", GraphicsPlaylistRow.Guest, "studio-hour-lower-third", GraphicsBuilder.MotionFor("slide-right", 300)), studio),
             ("pack-look-speed", R("guest-a", GraphicsPlaylistRow.Guest, "studio-hour-lower-third", speed: 1.5), studio),
+            // #1420 Task 15: the Mac replays `animations` too: pack motion at half and double speed, and a Slide row (whole) at a speed.
+            ("pack-look-speed-half", R("guest-a", GraphicsPlaylistRow.Guest, "studio-hour-lower-third", speed: .5), studio),
+            ("pack-look-speed-double", R("guest-a", GraphicsPlaylistRow.Guest, "studio-hour-lower-third", speed: 2), studio),
+            ("pack-look-row-slide-speed", R("guest-a", GraphicsPlaylistRow.Guest, "studio-hour-lower-third", GraphicsBuilder.MotionFor("slide-up", 300), 2), studio),
             ("pack-look-other-pack-in-show", studio[3], studio),
             ("design-from-a-look", R("design", GraphicsPlaylistRow.Title, GraphicsMotionStyleChoiceTests.NewsDesign), studio),
             ("design-look-pack-gone-follows-show", R("design", GraphicsPlaylistRow.Title, GraphicsMotionStyleChoiceTests.GonePackDesign), studio),
