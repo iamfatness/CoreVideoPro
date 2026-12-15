@@ -88,8 +88,27 @@ public sealed partial class GraphicsWorkspaceSession
                     : GraphicsPreviewSamples.Apply(preview, template, PreviewSample);
                 preview = preview with { Fields = fields };
             }
-            return ApplyOperatorTestCopy(preview);
+            preview = ApplyOperatorTestCopy(preview);
+            return preview is null ? null : preview with { MotionStyle = PreviewMotionStyle(preview) };
         }
+    }
+    /// <summary>The show's rows, for the pack motion style a preview plays (<see cref="GraphicsMotionStyleChoice.For"/>: a blank design takes the
+    /// show's pack). Set by <see cref="GraphicsWorkspaceLibrary"/>; null = no show rows.</summary>
+    public Func<IReadOnlyList<GraphicsPlaylistRow>>? ShowRows { get; set; }
+    /// <summary>#1420 Task 10: the pack motion style the private preview plays, named exactly as the rail's instance names it, so the preview
+    /// plays what Program will. A Designer scratch is judged on its own manifest (its <c>metadata.pack</c>).</summary>
+    private string? PreviewMotionStyle(NativeGraphicsDraft draft)
+    {
+        if (State is not { } state) return null;
+        var template = state.Templates.FirstOrDefault(t => t.TemplateId == draft.TemplateId && t.TemplateVersion == draft.TemplateVersion)
+            ?? state.TemplateSummary.FirstOrDefault(t => t.TemplateId == draft.TemplateId && t.TemplateVersion == draft.TemplateVersion)
+            ?? state.Templates.Where(t => t.TemplateId == draft.TemplateId).OrderByDescending(t => t.TemplateVersion).FirstOrDefault();
+        if (template is null) return null;
+        if (draft.Scratch is { } scratch) {
+            try { using var parsed = JsonDocument.Parse(scratch.Manifest); template = template with { Definition = parsed.RootElement.Clone() }; }
+            catch (JsonException) { }
+        }
+        return GraphicsMotionStyleChoice.For(template, ShowRows?.Invoke() ?? [], state.TemplateSummary);
     }
     public NativeGraphicsLayout? AuthoringLayout {
         get {

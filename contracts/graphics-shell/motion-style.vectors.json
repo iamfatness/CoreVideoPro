@@ -1,0 +1,5345 @@
+{
+  "area": "motion-style",
+  "description": "GraphicsMotionStyleChoice.For (pack look -> its pack; design -> metadata.pack when installed, else the show's pack by the Tile names rule; curated -> none), GraphicsBuilder.EffectiveMotion, the thumbnail rule (own rows only) and PackName (#1420 Task 10).",
+  "generatedBy": "native-shell/CoreVideoPro.MediaCore.Tests/GraphicsShellVectorTests.cs",
+  "rows": [
+    {
+      "id": "pack-look-own",
+      "operation": "motionStyle",
+      "input": {
+        "row": {
+          "id": "guest-a",
+          "kind": "guest",
+          "name": "guest-a",
+          "hotkey": "",
+          "playOutAfterMs": 0,
+          "templateId": "studio-hour-lower-third",
+          "templateVersion": 1,
+          "fields": {},
+          "style": {
+            "version": 1,
+            "preset": "compact-solid",
+            "anchor": "lower-left",
+            "fontFamily": "Segoe UI",
+            "nameSize": 42,
+            "titleSize": 28,
+            "nameColor": "#F4F7FA",
+            "titleColor": "#44C1A1",
+            "backgroundColor": "#0C1118",
+            "accentColor": "#44C1A1",
+            "backgroundOpacity": 0.9,
+            "padding": 20,
+            "width": 0.6,
+            "cornerRadius": 8,
+            "safeOffsetX": 0.05,
+            "safeOffsetY": 0.06,
+            "showLogo": true,
+            "logoScale": 1,
+            "isValid": true
+          },
+          "imagePath": null,
+          "image": null,
+          "followSources": false,
+          "dataBinding": null,
+          "sourceMappings": {},
+          "showClock": false,
+          "motion": null,
+          "variants": [],
+          "placement": null,
+          "clock": null
+        },
+        "templateId": "studio-hour-lower-third",
+        "templateVersion": 1,
+        "showRows": [
+          {
+            "id": "guest-a",
+            "kind": "guest",
+            "name": "guest-a",
+            "hotkey": "",
+            "playOutAfterMs": 0,
+            "templateId": "studio-hour-lower-third",
+            "templateVersion": 1,
+            "fields": {},
+            "style": {
+              "version": 1,
+              "preset": "compact-solid",
+              "anchor": "lower-left",
+              "fontFamily": "Segoe UI",
+              "nameSize": 42,
+              "titleSize": 28,
+              "nameColor": "#F4F7FA",
+              "titleColor": "#44C1A1",
+              "backgroundColor": "#0C1118",
+              "accentColor": "#44C1A1",
+              "backgroundOpacity": 0.9,
+              "padding": 20,
+              "width": 0.6,
+              "cornerRadius": 8,
+              "safeOffsetX": 0.05,
+              "safeOffsetY": 0.06,
+              "showLogo": true,
+              "logoScale": 1,
+              "isValid": true
+            },
+            "imagePath": null,
+            "image": null,
+            "followSources": false,
+            "dataBinding": null,
+            "sourceMappings": {},
+            "showClock": false,
+            "motion": null,
+            "variants": [],
+            "placement": null,
+            "clock": null
+          },
+          {
+            "id": "guest-b",
+            "kind": "guest",
+            "name": "guest-b",
+            "hotkey": "",
+            "playOutAfterMs": 0,
+            "templateId": "studio-hour-lower-third",
+            "templateVersion": 1,
+            "fields": {},
+            "style": {
+              "version": 1,
+              "preset": "compact-solid",
+              "anchor": "lower-left",
+              "fontFamily": "Segoe UI",
+              "nameSize": 42,
+              "titleSize": 28,
+              "nameColor": "#F4F7FA",
+              "titleColor": "#44C1A1",
+              "backgroundColor": "#0C1118",
+              "accentColor": "#44C1A1",
+              "backgroundOpacity": 0.9,
+              "padding": 20,
+              "width": 0.6,
+              "cornerRadius": 8,
+              "safeOffsetX": 0.05,
+              "safeOffsetY": 0.06,
+              "showLogo": true,
+              "logoScale": 1,
+              "isValid": true
+            },
+            "imagePath": null,
+            "image": null,
+            "followSources": false,
+            "dataBinding": null,
+            "sourceMappings": {},
+            "showClock": false,
+            "motion": null,
+            "variants": [],
+            "placement": null,
+            "clock": null
+          },
+          {
+            "id": "guest-c",
+            "kind": "guest",
+            "name": "guest-c",
+            "hotkey": "",
+            "playOutAfterMs": 0,
+            "templateId": "studio-hour-lower-third",
+            "templateVersion": 1,
+            "fields": {},
+            "style": {
+              "version": 1,
+              "preset": "compact-solid",
+              "anchor": "lower-left",
+              "fontFamily": "Segoe UI",
+              "nameSize": 42,
+              "titleSize": 28,
+              "nameColor": "#F4F7FA",
+              "titleColor": "#44C1A1",
+              "backgroundColor": "#0C1118",
+              "accentColor": "#44C1A1",
+              "backgroundOpacity": 0.9,
+              "padding": 20,
+              "width": 0.6,
+              "cornerRadius": 8,
+              "safeOffsetX": 0.05,
+              "safeOffsetY": 0.06,
+              "showLogo": true,
+              "logoScale": 1,
+              "isValid": true
+            },
+            "imagePath": null,
+            "image": null,
+            "followSources": false,
+            "dataBinding": null,
+            "sourceMappings": {},
+            "showClock": false,
+            "motion": null,
+            "variants": [],
+            "placement": null,
+            "clock": null
+          },
+          {
+            "id": "news",
+            "kind": "title",
+            "name": "news",
+            "hotkey": "",
+            "playOutAfterMs": 0,
+            "templateId": "news-signal-lower-third",
+            "templateVersion": 1,
+            "fields": {},
+            "style": {
+              "version": 1,
+              "preset": "compact-solid",
+              "anchor": "lower-left",
+              "fontFamily": "Segoe UI",
+              "nameSize": 42,
+              "titleSize": 28,
+              "nameColor": "#F4F7FA",
+              "titleColor": "#44C1A1",
+              "backgroundColor": "#0C1118",
+              "accentColor": "#44C1A1",
+              "backgroundOpacity": 0.9,
+              "padding": 20,
+              "width": 0.6,
+              "cornerRadius": 8,
+              "safeOffsetX": 0.05,
+              "safeOffsetY": 0.06,
+              "showLogo": true,
+              "logoScale": 1,
+              "isValid": true
+            },
+            "imagePath": null,
+            "image": null,
+            "followSources": false,
+            "dataBinding": null,
+            "sourceMappings": {},
+            "showClock": false,
+            "motion": null,
+            "variants": [],
+            "placement": null,
+            "clock": null
+          }
+        ],
+        "playoutDefault": {
+          "layers": "own",
+          "in": {
+            "type": "slide",
+            "direction": "left",
+            "easing": "ease-out",
+            "durationMs": 350
+          },
+          "out": {
+            "type": "fade",
+            "direction": "left",
+            "easing": "ease-in",
+            "durationMs": 250
+          }
+        },
+        "catalog": [
+          {
+            "templateId": "studio-hour-lower-third",
+            "templateVersion": 1,
+            "family": "lower-third",
+            "runtime": "declarative",
+            "tileName": "",
+            "pack": {
+              "id": "studio-hour",
+              "name": "Studio Hour"
+            },
+            "metadataPack": "studio-hour",
+            "animations": {
+              "layers": "own",
+              "in": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-out",
+                "durationMs": 300
+              },
+              "out": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-in",
+                "durationMs": 200
+              }
+            }
+          },
+          {
+            "templateId": "studio-hour-tile-name",
+            "templateVersion": 1,
+            "family": "tile-name",
+            "runtime": "declarative",
+            "tileName": "full",
+            "pack": {
+              "id": "studio-hour",
+              "name": "Studio Hour"
+            },
+            "metadataPack": "studio-hour",
+            "animations": {
+              "layers": "own",
+              "in": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-out",
+                "durationMs": 300
+              },
+              "out": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-in",
+                "durationMs": 200
+              }
+            }
+          },
+          {
+            "templateId": "studio-hour-tile-name-compact",
+            "templateVersion": 1,
+            "family": "tile-name",
+            "runtime": "declarative",
+            "tileName": "compact",
+            "pack": {
+              "id": "studio-hour",
+              "name": "Studio Hour"
+            },
+            "metadataPack": "studio-hour",
+            "animations": {
+              "layers": "own",
+              "in": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-out",
+                "durationMs": 300
+              },
+              "out": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-in",
+                "durationMs": 200
+              }
+            }
+          },
+          {
+            "templateId": "news-signal-lower-third",
+            "templateVersion": 1,
+            "family": "lower-third",
+            "runtime": "declarative",
+            "tileName": "",
+            "pack": {
+              "id": "news-signal",
+              "name": "News: Signal"
+            },
+            "metadataPack": "news-signal",
+            "animations": {
+              "layers": "own",
+              "in": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-out",
+                "durationMs": 300
+              },
+              "out": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-in",
+                "durationMs": 200
+              }
+            }
+          },
+          {
+            "templateId": "news-signal-tile-name",
+            "templateVersion": 1,
+            "family": "tile-name",
+            "runtime": "declarative",
+            "tileName": "full",
+            "pack": {
+              "id": "news-signal",
+              "name": "News: Signal"
+            },
+            "metadataPack": "news-signal",
+            "animations": {
+              "layers": "own",
+              "in": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-out",
+                "durationMs": 300
+              },
+              "out": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-in",
+                "durationMs": 200
+              }
+            }
+          },
+          {
+            "templateId": "news-signal-tile-name-compact",
+            "templateVersion": 1,
+            "family": "tile-name",
+            "runtime": "declarative",
+            "tileName": "compact",
+            "pack": {
+              "id": "news-signal",
+              "name": "News: Signal"
+            },
+            "metadataPack": "news-signal",
+            "animations": {
+              "layers": "own",
+              "in": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-out",
+                "durationMs": 300
+              },
+              "out": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-in",
+                "durationMs": 200
+              }
+            }
+          },
+          {
+            "templateId": "corporate-lower-third",
+            "templateVersion": 1,
+            "family": "lower-third",
+            "runtime": "declarative",
+            "tileName": "",
+            "pack": null,
+            "metadataPack": null,
+            "animations": {
+              "layers": "own",
+              "in": {
+                "type": "none",
+                "direction": "left",
+                "easing": "linear",
+                "durationMs": 0
+              },
+              "out": {
+                "type": "none",
+                "direction": "left",
+                "easing": "linear",
+                "durationMs": 0
+              }
+            }
+          },
+          {
+            "templateId": "design-blank-a1b2c3",
+            "templateVersion": 1,
+            "family": "lower-third",
+            "runtime": "declarative",
+            "tileName": "",
+            "pack": null,
+            "metadataPack": null,
+            "animations": {
+              "layers": "own",
+              "in": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-out",
+                "durationMs": 250
+              },
+              "out": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-in",
+                "durationMs": 250
+              }
+            }
+          },
+          {
+            "templateId": "design-news-look-d4e5f6",
+            "templateVersion": 1,
+            "family": "lower-third",
+            "runtime": "declarative",
+            "tileName": "",
+            "pack": null,
+            "metadataPack": "news-signal",
+            "animations": {
+              "layers": "own",
+              "in": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-out",
+                "durationMs": 250
+              },
+              "out": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-in",
+                "durationMs": 250
+              }
+            }
+          },
+          {
+            "templateId": "design-old-look-0a0b0c",
+            "templateVersion": 1,
+            "family": "lower-third",
+            "runtime": "declarative",
+            "tileName": "",
+            "pack": null,
+            "metadataPack": "esports-neon",
+            "animations": {
+              "layers": "own",
+              "in": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-out",
+                "durationMs": 250
+              },
+              "out": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-in",
+                "durationMs": 250
+              }
+            }
+          }
+        ]
+      },
+      "expected": {
+        "animations": {
+          "layers": "own",
+          "in": {
+            "type": "fade",
+            "direction": "left",
+            "easing": "ease-out",
+            "durationMs": 300
+          },
+          "out": {
+            "type": "fade",
+            "direction": "left",
+            "easing": "ease-in",
+            "durationMs": 200
+          }
+        },
+        "motionStyle": "studio-hour",
+        "thumbnailMotionStyle": "studio-hour",
+        "packName": "Studio Hour"
+      }
+    },
+    {
+      "id": "pack-look-row-slide-whole",
+      "operation": "motionStyle",
+      "input": {
+        "row": {
+          "id": "guest-a",
+          "kind": "guest",
+          "name": "guest-a",
+          "hotkey": "",
+          "playOutAfterMs": 0,
+          "templateId": "studio-hour-lower-third",
+          "templateVersion": 1,
+          "fields": {},
+          "style": {
+            "version": 1,
+            "preset": "compact-solid",
+            "anchor": "lower-left",
+            "fontFamily": "Segoe UI",
+            "nameSize": 42,
+            "titleSize": 28,
+            "nameColor": "#F4F7FA",
+            "titleColor": "#44C1A1",
+            "backgroundColor": "#0C1118",
+            "accentColor": "#44C1A1",
+            "backgroundOpacity": 0.9,
+            "padding": 20,
+            "width": 0.6,
+            "cornerRadius": 8,
+            "safeOffsetX": 0.05,
+            "safeOffsetY": 0.06,
+            "showLogo": true,
+            "logoScale": 1,
+            "isValid": true
+          },
+          "imagePath": null,
+          "image": null,
+          "followSources": false,
+          "dataBinding": null,
+          "sourceMappings": {},
+          "showClock": false,
+          "motion": {
+            "layers": "own",
+            "in": {
+              "type": "slide",
+              "direction": "right",
+              "easing": "ease-out",
+              "durationMs": 300
+            },
+            "out": {
+              "type": "slide",
+              "direction": "right",
+              "easing": "ease-in",
+              "durationMs": 200
+            }
+          },
+          "variants": [],
+          "placement": null,
+          "clock": null
+        },
+        "templateId": "studio-hour-lower-third",
+        "templateVersion": 1,
+        "showRows": [
+          {
+            "id": "guest-a",
+            "kind": "guest",
+            "name": "guest-a",
+            "hotkey": "",
+            "playOutAfterMs": 0,
+            "templateId": "studio-hour-lower-third",
+            "templateVersion": 1,
+            "fields": {},
+            "style": {
+              "version": 1,
+              "preset": "compact-solid",
+              "anchor": "lower-left",
+              "fontFamily": "Segoe UI",
+              "nameSize": 42,
+              "titleSize": 28,
+              "nameColor": "#F4F7FA",
+              "titleColor": "#44C1A1",
+              "backgroundColor": "#0C1118",
+              "accentColor": "#44C1A1",
+              "backgroundOpacity": 0.9,
+              "padding": 20,
+              "width": 0.6,
+              "cornerRadius": 8,
+              "safeOffsetX": 0.05,
+              "safeOffsetY": 0.06,
+              "showLogo": true,
+              "logoScale": 1,
+              "isValid": true
+            },
+            "imagePath": null,
+            "image": null,
+            "followSources": false,
+            "dataBinding": null,
+            "sourceMappings": {},
+            "showClock": false,
+            "motion": null,
+            "variants": [],
+            "placement": null,
+            "clock": null
+          },
+          {
+            "id": "guest-b",
+            "kind": "guest",
+            "name": "guest-b",
+            "hotkey": "",
+            "playOutAfterMs": 0,
+            "templateId": "studio-hour-lower-third",
+            "templateVersion": 1,
+            "fields": {},
+            "style": {
+              "version": 1,
+              "preset": "compact-solid",
+              "anchor": "lower-left",
+              "fontFamily": "Segoe UI",
+              "nameSize": 42,
+              "titleSize": 28,
+              "nameColor": "#F4F7FA",
+              "titleColor": "#44C1A1",
+              "backgroundColor": "#0C1118",
+              "accentColor": "#44C1A1",
+              "backgroundOpacity": 0.9,
+              "padding": 20,
+              "width": 0.6,
+              "cornerRadius": 8,
+              "safeOffsetX": 0.05,
+              "safeOffsetY": 0.06,
+              "showLogo": true,
+              "logoScale": 1,
+              "isValid": true
+            },
+            "imagePath": null,
+            "image": null,
+            "followSources": false,
+            "dataBinding": null,
+            "sourceMappings": {},
+            "showClock": false,
+            "motion": null,
+            "variants": [],
+            "placement": null,
+            "clock": null
+          },
+          {
+            "id": "guest-c",
+            "kind": "guest",
+            "name": "guest-c",
+            "hotkey": "",
+            "playOutAfterMs": 0,
+            "templateId": "studio-hour-lower-third",
+            "templateVersion": 1,
+            "fields": {},
+            "style": {
+              "version": 1,
+              "preset": "compact-solid",
+              "anchor": "lower-left",
+              "fontFamily": "Segoe UI",
+              "nameSize": 42,
+              "titleSize": 28,
+              "nameColor": "#F4F7FA",
+              "titleColor": "#44C1A1",
+              "backgroundColor": "#0C1118",
+              "accentColor": "#44C1A1",
+              "backgroundOpacity": 0.9,
+              "padding": 20,
+              "width": 0.6,
+              "cornerRadius": 8,
+              "safeOffsetX": 0.05,
+              "safeOffsetY": 0.06,
+              "showLogo": true,
+              "logoScale": 1,
+              "isValid": true
+            },
+            "imagePath": null,
+            "image": null,
+            "followSources": false,
+            "dataBinding": null,
+            "sourceMappings": {},
+            "showClock": false,
+            "motion": null,
+            "variants": [],
+            "placement": null,
+            "clock": null
+          },
+          {
+            "id": "news",
+            "kind": "title",
+            "name": "news",
+            "hotkey": "",
+            "playOutAfterMs": 0,
+            "templateId": "news-signal-lower-third",
+            "templateVersion": 1,
+            "fields": {},
+            "style": {
+              "version": 1,
+              "preset": "compact-solid",
+              "anchor": "lower-left",
+              "fontFamily": "Segoe UI",
+              "nameSize": 42,
+              "titleSize": 28,
+              "nameColor": "#F4F7FA",
+              "titleColor": "#44C1A1",
+              "backgroundColor": "#0C1118",
+              "accentColor": "#44C1A1",
+              "backgroundOpacity": 0.9,
+              "padding": 20,
+              "width": 0.6,
+              "cornerRadius": 8,
+              "safeOffsetX": 0.05,
+              "safeOffsetY": 0.06,
+              "showLogo": true,
+              "logoScale": 1,
+              "isValid": true
+            },
+            "imagePath": null,
+            "image": null,
+            "followSources": false,
+            "dataBinding": null,
+            "sourceMappings": {},
+            "showClock": false,
+            "motion": null,
+            "variants": [],
+            "placement": null,
+            "clock": null
+          }
+        ],
+        "playoutDefault": {
+          "layers": "own",
+          "in": {
+            "type": "slide",
+            "direction": "left",
+            "easing": "ease-out",
+            "durationMs": 350
+          },
+          "out": {
+            "type": "fade",
+            "direction": "left",
+            "easing": "ease-in",
+            "durationMs": 250
+          }
+        },
+        "catalog": [
+          {
+            "templateId": "studio-hour-lower-third",
+            "templateVersion": 1,
+            "family": "lower-third",
+            "runtime": "declarative",
+            "tileName": "",
+            "pack": {
+              "id": "studio-hour",
+              "name": "Studio Hour"
+            },
+            "metadataPack": "studio-hour",
+            "animations": {
+              "layers": "own",
+              "in": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-out",
+                "durationMs": 300
+              },
+              "out": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-in",
+                "durationMs": 200
+              }
+            }
+          },
+          {
+            "templateId": "studio-hour-tile-name",
+            "templateVersion": 1,
+            "family": "tile-name",
+            "runtime": "declarative",
+            "tileName": "full",
+            "pack": {
+              "id": "studio-hour",
+              "name": "Studio Hour"
+            },
+            "metadataPack": "studio-hour",
+            "animations": {
+              "layers": "own",
+              "in": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-out",
+                "durationMs": 300
+              },
+              "out": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-in",
+                "durationMs": 200
+              }
+            }
+          },
+          {
+            "templateId": "studio-hour-tile-name-compact",
+            "templateVersion": 1,
+            "family": "tile-name",
+            "runtime": "declarative",
+            "tileName": "compact",
+            "pack": {
+              "id": "studio-hour",
+              "name": "Studio Hour"
+            },
+            "metadataPack": "studio-hour",
+            "animations": {
+              "layers": "own",
+              "in": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-out",
+                "durationMs": 300
+              },
+              "out": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-in",
+                "durationMs": 200
+              }
+            }
+          },
+          {
+            "templateId": "news-signal-lower-third",
+            "templateVersion": 1,
+            "family": "lower-third",
+            "runtime": "declarative",
+            "tileName": "",
+            "pack": {
+              "id": "news-signal",
+              "name": "News: Signal"
+            },
+            "metadataPack": "news-signal",
+            "animations": {
+              "layers": "own",
+              "in": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-out",
+                "durationMs": 300
+              },
+              "out": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-in",
+                "durationMs": 200
+              }
+            }
+          },
+          {
+            "templateId": "news-signal-tile-name",
+            "templateVersion": 1,
+            "family": "tile-name",
+            "runtime": "declarative",
+            "tileName": "full",
+            "pack": {
+              "id": "news-signal",
+              "name": "News: Signal"
+            },
+            "metadataPack": "news-signal",
+            "animations": {
+              "layers": "own",
+              "in": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-out",
+                "durationMs": 300
+              },
+              "out": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-in",
+                "durationMs": 200
+              }
+            }
+          },
+          {
+            "templateId": "news-signal-tile-name-compact",
+            "templateVersion": 1,
+            "family": "tile-name",
+            "runtime": "declarative",
+            "tileName": "compact",
+            "pack": {
+              "id": "news-signal",
+              "name": "News: Signal"
+            },
+            "metadataPack": "news-signal",
+            "animations": {
+              "layers": "own",
+              "in": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-out",
+                "durationMs": 300
+              },
+              "out": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-in",
+                "durationMs": 200
+              }
+            }
+          },
+          {
+            "templateId": "corporate-lower-third",
+            "templateVersion": 1,
+            "family": "lower-third",
+            "runtime": "declarative",
+            "tileName": "",
+            "pack": null,
+            "metadataPack": null,
+            "animations": {
+              "layers": "own",
+              "in": {
+                "type": "none",
+                "direction": "left",
+                "easing": "linear",
+                "durationMs": 0
+              },
+              "out": {
+                "type": "none",
+                "direction": "left",
+                "easing": "linear",
+                "durationMs": 0
+              }
+            }
+          },
+          {
+            "templateId": "design-blank-a1b2c3",
+            "templateVersion": 1,
+            "family": "lower-third",
+            "runtime": "declarative",
+            "tileName": "",
+            "pack": null,
+            "metadataPack": null,
+            "animations": {
+              "layers": "own",
+              "in": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-out",
+                "durationMs": 250
+              },
+              "out": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-in",
+                "durationMs": 250
+              }
+            }
+          },
+          {
+            "templateId": "design-news-look-d4e5f6",
+            "templateVersion": 1,
+            "family": "lower-third",
+            "runtime": "declarative",
+            "tileName": "",
+            "pack": null,
+            "metadataPack": "news-signal",
+            "animations": {
+              "layers": "own",
+              "in": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-out",
+                "durationMs": 250
+              },
+              "out": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-in",
+                "durationMs": 250
+              }
+            }
+          },
+          {
+            "templateId": "design-old-look-0a0b0c",
+            "templateVersion": 1,
+            "family": "lower-third",
+            "runtime": "declarative",
+            "tileName": "",
+            "pack": null,
+            "metadataPack": "esports-neon",
+            "animations": {
+              "layers": "own",
+              "in": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-out",
+                "durationMs": 250
+              },
+              "out": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-in",
+                "durationMs": 250
+              }
+            }
+          }
+        ]
+      },
+      "expected": {
+        "animations": {
+          "layers": "whole",
+          "in": {
+            "type": "slide",
+            "direction": "right",
+            "easing": "ease-out",
+            "durationMs": 300
+          },
+          "out": {
+            "type": "slide",
+            "direction": "right",
+            "easing": "ease-in",
+            "durationMs": 200
+          }
+        },
+        "motionStyle": "studio-hour",
+        "thumbnailMotionStyle": null,
+        "packName": "Studio Hour"
+      }
+    },
+    {
+      "id": "pack-look-speed",
+      "operation": "motionStyle",
+      "input": {
+        "row": {
+          "id": "guest-a",
+          "kind": "guest",
+          "name": "guest-a",
+          "hotkey": "",
+          "playOutAfterMs": 0,
+          "templateId": "studio-hour-lower-third",
+          "templateVersion": 1,
+          "fields": {},
+          "style": {
+            "version": 1,
+            "preset": "compact-solid",
+            "anchor": "lower-left",
+            "fontFamily": "Segoe UI",
+            "nameSize": 42,
+            "titleSize": 28,
+            "nameColor": "#F4F7FA",
+            "titleColor": "#44C1A1",
+            "backgroundColor": "#0C1118",
+            "accentColor": "#44C1A1",
+            "backgroundOpacity": 0.9,
+            "padding": 20,
+            "width": 0.6,
+            "cornerRadius": 8,
+            "safeOffsetX": 0.05,
+            "safeOffsetY": 0.06,
+            "showLogo": true,
+            "logoScale": 1,
+            "isValid": true
+          },
+          "imagePath": null,
+          "image": null,
+          "followSources": false,
+          "dataBinding": null,
+          "sourceMappings": {},
+          "showClock": false,
+          "motion": null,
+          "motionSpeed": 1.5,
+          "variants": [],
+          "placement": null,
+          "clock": null
+        },
+        "templateId": "studio-hour-lower-third",
+        "templateVersion": 1,
+        "showRows": [
+          {
+            "id": "guest-a",
+            "kind": "guest",
+            "name": "guest-a",
+            "hotkey": "",
+            "playOutAfterMs": 0,
+            "templateId": "studio-hour-lower-third",
+            "templateVersion": 1,
+            "fields": {},
+            "style": {
+              "version": 1,
+              "preset": "compact-solid",
+              "anchor": "lower-left",
+              "fontFamily": "Segoe UI",
+              "nameSize": 42,
+              "titleSize": 28,
+              "nameColor": "#F4F7FA",
+              "titleColor": "#44C1A1",
+              "backgroundColor": "#0C1118",
+              "accentColor": "#44C1A1",
+              "backgroundOpacity": 0.9,
+              "padding": 20,
+              "width": 0.6,
+              "cornerRadius": 8,
+              "safeOffsetX": 0.05,
+              "safeOffsetY": 0.06,
+              "showLogo": true,
+              "logoScale": 1,
+              "isValid": true
+            },
+            "imagePath": null,
+            "image": null,
+            "followSources": false,
+            "dataBinding": null,
+            "sourceMappings": {},
+            "showClock": false,
+            "motion": null,
+            "variants": [],
+            "placement": null,
+            "clock": null
+          },
+          {
+            "id": "guest-b",
+            "kind": "guest",
+            "name": "guest-b",
+            "hotkey": "",
+            "playOutAfterMs": 0,
+            "templateId": "studio-hour-lower-third",
+            "templateVersion": 1,
+            "fields": {},
+            "style": {
+              "version": 1,
+              "preset": "compact-solid",
+              "anchor": "lower-left",
+              "fontFamily": "Segoe UI",
+              "nameSize": 42,
+              "titleSize": 28,
+              "nameColor": "#F4F7FA",
+              "titleColor": "#44C1A1",
+              "backgroundColor": "#0C1118",
+              "accentColor": "#44C1A1",
+              "backgroundOpacity": 0.9,
+              "padding": 20,
+              "width": 0.6,
+              "cornerRadius": 8,
+              "safeOffsetX": 0.05,
+              "safeOffsetY": 0.06,
+              "showLogo": true,
+              "logoScale": 1,
+              "isValid": true
+            },
+            "imagePath": null,
+            "image": null,
+            "followSources": false,
+            "dataBinding": null,
+            "sourceMappings": {},
+            "showClock": false,
+            "motion": null,
+            "variants": [],
+            "placement": null,
+            "clock": null
+          },
+          {
+            "id": "guest-c",
+            "kind": "guest",
+            "name": "guest-c",
+            "hotkey": "",
+            "playOutAfterMs": 0,
+            "templateId": "studio-hour-lower-third",
+            "templateVersion": 1,
+            "fields": {},
+            "style": {
+              "version": 1,
+              "preset": "compact-solid",
+              "anchor": "lower-left",
+              "fontFamily": "Segoe UI",
+              "nameSize": 42,
+              "titleSize": 28,
+              "nameColor": "#F4F7FA",
+              "titleColor": "#44C1A1",
+              "backgroundColor": "#0C1118",
+              "accentColor": "#44C1A1",
+              "backgroundOpacity": 0.9,
+              "padding": 20,
+              "width": 0.6,
+              "cornerRadius": 8,
+              "safeOffsetX": 0.05,
+              "safeOffsetY": 0.06,
+              "showLogo": true,
+              "logoScale": 1,
+              "isValid": true
+            },
+            "imagePath": null,
+            "image": null,
+            "followSources": false,
+            "dataBinding": null,
+            "sourceMappings": {},
+            "showClock": false,
+            "motion": null,
+            "variants": [],
+            "placement": null,
+            "clock": null
+          },
+          {
+            "id": "news",
+            "kind": "title",
+            "name": "news",
+            "hotkey": "",
+            "playOutAfterMs": 0,
+            "templateId": "news-signal-lower-third",
+            "templateVersion": 1,
+            "fields": {},
+            "style": {
+              "version": 1,
+              "preset": "compact-solid",
+              "anchor": "lower-left",
+              "fontFamily": "Segoe UI",
+              "nameSize": 42,
+              "titleSize": 28,
+              "nameColor": "#F4F7FA",
+              "titleColor": "#44C1A1",
+              "backgroundColor": "#0C1118",
+              "accentColor": "#44C1A1",
+              "backgroundOpacity": 0.9,
+              "padding": 20,
+              "width": 0.6,
+              "cornerRadius": 8,
+              "safeOffsetX": 0.05,
+              "safeOffsetY": 0.06,
+              "showLogo": true,
+              "logoScale": 1,
+              "isValid": true
+            },
+            "imagePath": null,
+            "image": null,
+            "followSources": false,
+            "dataBinding": null,
+            "sourceMappings": {},
+            "showClock": false,
+            "motion": null,
+            "variants": [],
+            "placement": null,
+            "clock": null
+          }
+        ],
+        "playoutDefault": {
+          "layers": "own",
+          "in": {
+            "type": "slide",
+            "direction": "left",
+            "easing": "ease-out",
+            "durationMs": 350
+          },
+          "out": {
+            "type": "fade",
+            "direction": "left",
+            "easing": "ease-in",
+            "durationMs": 250
+          }
+        },
+        "catalog": [
+          {
+            "templateId": "studio-hour-lower-third",
+            "templateVersion": 1,
+            "family": "lower-third",
+            "runtime": "declarative",
+            "tileName": "",
+            "pack": {
+              "id": "studio-hour",
+              "name": "Studio Hour"
+            },
+            "metadataPack": "studio-hour",
+            "animations": {
+              "layers": "own",
+              "in": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-out",
+                "durationMs": 300
+              },
+              "out": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-in",
+                "durationMs": 200
+              }
+            }
+          },
+          {
+            "templateId": "studio-hour-tile-name",
+            "templateVersion": 1,
+            "family": "tile-name",
+            "runtime": "declarative",
+            "tileName": "full",
+            "pack": {
+              "id": "studio-hour",
+              "name": "Studio Hour"
+            },
+            "metadataPack": "studio-hour",
+            "animations": {
+              "layers": "own",
+              "in": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-out",
+                "durationMs": 300
+              },
+              "out": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-in",
+                "durationMs": 200
+              }
+            }
+          },
+          {
+            "templateId": "studio-hour-tile-name-compact",
+            "templateVersion": 1,
+            "family": "tile-name",
+            "runtime": "declarative",
+            "tileName": "compact",
+            "pack": {
+              "id": "studio-hour",
+              "name": "Studio Hour"
+            },
+            "metadataPack": "studio-hour",
+            "animations": {
+              "layers": "own",
+              "in": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-out",
+                "durationMs": 300
+              },
+              "out": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-in",
+                "durationMs": 200
+              }
+            }
+          },
+          {
+            "templateId": "news-signal-lower-third",
+            "templateVersion": 1,
+            "family": "lower-third",
+            "runtime": "declarative",
+            "tileName": "",
+            "pack": {
+              "id": "news-signal",
+              "name": "News: Signal"
+            },
+            "metadataPack": "news-signal",
+            "animations": {
+              "layers": "own",
+              "in": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-out",
+                "durationMs": 300
+              },
+              "out": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-in",
+                "durationMs": 200
+              }
+            }
+          },
+          {
+            "templateId": "news-signal-tile-name",
+            "templateVersion": 1,
+            "family": "tile-name",
+            "runtime": "declarative",
+            "tileName": "full",
+            "pack": {
+              "id": "news-signal",
+              "name": "News: Signal"
+            },
+            "metadataPack": "news-signal",
+            "animations": {
+              "layers": "own",
+              "in": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-out",
+                "durationMs": 300
+              },
+              "out": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-in",
+                "durationMs": 200
+              }
+            }
+          },
+          {
+            "templateId": "news-signal-tile-name-compact",
+            "templateVersion": 1,
+            "family": "tile-name",
+            "runtime": "declarative",
+            "tileName": "compact",
+            "pack": {
+              "id": "news-signal",
+              "name": "News: Signal"
+            },
+            "metadataPack": "news-signal",
+            "animations": {
+              "layers": "own",
+              "in": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-out",
+                "durationMs": 300
+              },
+              "out": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-in",
+                "durationMs": 200
+              }
+            }
+          },
+          {
+            "templateId": "corporate-lower-third",
+            "templateVersion": 1,
+            "family": "lower-third",
+            "runtime": "declarative",
+            "tileName": "",
+            "pack": null,
+            "metadataPack": null,
+            "animations": {
+              "layers": "own",
+              "in": {
+                "type": "none",
+                "direction": "left",
+                "easing": "linear",
+                "durationMs": 0
+              },
+              "out": {
+                "type": "none",
+                "direction": "left",
+                "easing": "linear",
+                "durationMs": 0
+              }
+            }
+          },
+          {
+            "templateId": "design-blank-a1b2c3",
+            "templateVersion": 1,
+            "family": "lower-third",
+            "runtime": "declarative",
+            "tileName": "",
+            "pack": null,
+            "metadataPack": null,
+            "animations": {
+              "layers": "own",
+              "in": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-out",
+                "durationMs": 250
+              },
+              "out": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-in",
+                "durationMs": 250
+              }
+            }
+          },
+          {
+            "templateId": "design-news-look-d4e5f6",
+            "templateVersion": 1,
+            "family": "lower-third",
+            "runtime": "declarative",
+            "tileName": "",
+            "pack": null,
+            "metadataPack": "news-signal",
+            "animations": {
+              "layers": "own",
+              "in": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-out",
+                "durationMs": 250
+              },
+              "out": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-in",
+                "durationMs": 250
+              }
+            }
+          },
+          {
+            "templateId": "design-old-look-0a0b0c",
+            "templateVersion": 1,
+            "family": "lower-third",
+            "runtime": "declarative",
+            "tileName": "",
+            "pack": null,
+            "metadataPack": "esports-neon",
+            "animations": {
+              "layers": "own",
+              "in": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-out",
+                "durationMs": 250
+              },
+              "out": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-in",
+                "durationMs": 250
+              }
+            }
+          }
+        ]
+      },
+      "expected": {
+        "animations": {
+          "layers": "own",
+          "in": {
+            "type": "fade",
+            "direction": "left",
+            "easing": "ease-out",
+            "durationMs": 300
+          },
+          "out": {
+            "type": "fade",
+            "direction": "left",
+            "easing": "ease-in",
+            "durationMs": 200
+          },
+          "speed": 1.5
+        },
+        "motionStyle": "studio-hour",
+        "thumbnailMotionStyle": "studio-hour",
+        "packName": "Studio Hour"
+      }
+    },
+    {
+      "id": "pack-look-other-pack-in-show",
+      "operation": "motionStyle",
+      "input": {
+        "row": {
+          "id": "news",
+          "kind": "title",
+          "name": "news",
+          "hotkey": "",
+          "playOutAfterMs": 0,
+          "templateId": "news-signal-lower-third",
+          "templateVersion": 1,
+          "fields": {},
+          "style": {
+            "version": 1,
+            "preset": "compact-solid",
+            "anchor": "lower-left",
+            "fontFamily": "Segoe UI",
+            "nameSize": 42,
+            "titleSize": 28,
+            "nameColor": "#F4F7FA",
+            "titleColor": "#44C1A1",
+            "backgroundColor": "#0C1118",
+            "accentColor": "#44C1A1",
+            "backgroundOpacity": 0.9,
+            "padding": 20,
+            "width": 0.6,
+            "cornerRadius": 8,
+            "safeOffsetX": 0.05,
+            "safeOffsetY": 0.06,
+            "showLogo": true,
+            "logoScale": 1,
+            "isValid": true
+          },
+          "imagePath": null,
+          "image": null,
+          "followSources": false,
+          "dataBinding": null,
+          "sourceMappings": {},
+          "showClock": false,
+          "motion": null,
+          "variants": [],
+          "placement": null,
+          "clock": null
+        },
+        "templateId": "news-signal-lower-third",
+        "templateVersion": 1,
+        "showRows": [
+          {
+            "id": "guest-a",
+            "kind": "guest",
+            "name": "guest-a",
+            "hotkey": "",
+            "playOutAfterMs": 0,
+            "templateId": "studio-hour-lower-third",
+            "templateVersion": 1,
+            "fields": {},
+            "style": {
+              "version": 1,
+              "preset": "compact-solid",
+              "anchor": "lower-left",
+              "fontFamily": "Segoe UI",
+              "nameSize": 42,
+              "titleSize": 28,
+              "nameColor": "#F4F7FA",
+              "titleColor": "#44C1A1",
+              "backgroundColor": "#0C1118",
+              "accentColor": "#44C1A1",
+              "backgroundOpacity": 0.9,
+              "padding": 20,
+              "width": 0.6,
+              "cornerRadius": 8,
+              "safeOffsetX": 0.05,
+              "safeOffsetY": 0.06,
+              "showLogo": true,
+              "logoScale": 1,
+              "isValid": true
+            },
+            "imagePath": null,
+            "image": null,
+            "followSources": false,
+            "dataBinding": null,
+            "sourceMappings": {},
+            "showClock": false,
+            "motion": null,
+            "variants": [],
+            "placement": null,
+            "clock": null
+          },
+          {
+            "id": "guest-b",
+            "kind": "guest",
+            "name": "guest-b",
+            "hotkey": "",
+            "playOutAfterMs": 0,
+            "templateId": "studio-hour-lower-third",
+            "templateVersion": 1,
+            "fields": {},
+            "style": {
+              "version": 1,
+              "preset": "compact-solid",
+              "anchor": "lower-left",
+              "fontFamily": "Segoe UI",
+              "nameSize": 42,
+              "titleSize": 28,
+              "nameColor": "#F4F7FA",
+              "titleColor": "#44C1A1",
+              "backgroundColor": "#0C1118",
+              "accentColor": "#44C1A1",
+              "backgroundOpacity": 0.9,
+              "padding": 20,
+              "width": 0.6,
+              "cornerRadius": 8,
+              "safeOffsetX": 0.05,
+              "safeOffsetY": 0.06,
+              "showLogo": true,
+              "logoScale": 1,
+              "isValid": true
+            },
+            "imagePath": null,
+            "image": null,
+            "followSources": false,
+            "dataBinding": null,
+            "sourceMappings": {},
+            "showClock": false,
+            "motion": null,
+            "variants": [],
+            "placement": null,
+            "clock": null
+          },
+          {
+            "id": "guest-c",
+            "kind": "guest",
+            "name": "guest-c",
+            "hotkey": "",
+            "playOutAfterMs": 0,
+            "templateId": "studio-hour-lower-third",
+            "templateVersion": 1,
+            "fields": {},
+            "style": {
+              "version": 1,
+              "preset": "compact-solid",
+              "anchor": "lower-left",
+              "fontFamily": "Segoe UI",
+              "nameSize": 42,
+              "titleSize": 28,
+              "nameColor": "#F4F7FA",
+              "titleColor": "#44C1A1",
+              "backgroundColor": "#0C1118",
+              "accentColor": "#44C1A1",
+              "backgroundOpacity": 0.9,
+              "padding": 20,
+              "width": 0.6,
+              "cornerRadius": 8,
+              "safeOffsetX": 0.05,
+              "safeOffsetY": 0.06,
+              "showLogo": true,
+              "logoScale": 1,
+              "isValid": true
+            },
+            "imagePath": null,
+            "image": null,
+            "followSources": false,
+            "dataBinding": null,
+            "sourceMappings": {},
+            "showClock": false,
+            "motion": null,
+            "variants": [],
+            "placement": null,
+            "clock": null
+          },
+          {
+            "id": "news",
+            "kind": "title",
+            "name": "news",
+            "hotkey": "",
+            "playOutAfterMs": 0,
+            "templateId": "news-signal-lower-third",
+            "templateVersion": 1,
+            "fields": {},
+            "style": {
+              "version": 1,
+              "preset": "compact-solid",
+              "anchor": "lower-left",
+              "fontFamily": "Segoe UI",
+              "nameSize": 42,
+              "titleSize": 28,
+              "nameColor": "#F4F7FA",
+              "titleColor": "#44C1A1",
+              "backgroundColor": "#0C1118",
+              "accentColor": "#44C1A1",
+              "backgroundOpacity": 0.9,
+              "padding": 20,
+              "width": 0.6,
+              "cornerRadius": 8,
+              "safeOffsetX": 0.05,
+              "safeOffsetY": 0.06,
+              "showLogo": true,
+              "logoScale": 1,
+              "isValid": true
+            },
+            "imagePath": null,
+            "image": null,
+            "followSources": false,
+            "dataBinding": null,
+            "sourceMappings": {},
+            "showClock": false,
+            "motion": null,
+            "variants": [],
+            "placement": null,
+            "clock": null
+          }
+        ],
+        "playoutDefault": {
+          "layers": "own",
+          "in": {
+            "type": "slide",
+            "direction": "left",
+            "easing": "ease-out",
+            "durationMs": 350
+          },
+          "out": {
+            "type": "fade",
+            "direction": "left",
+            "easing": "ease-in",
+            "durationMs": 250
+          }
+        },
+        "catalog": [
+          {
+            "templateId": "studio-hour-lower-third",
+            "templateVersion": 1,
+            "family": "lower-third",
+            "runtime": "declarative",
+            "tileName": "",
+            "pack": {
+              "id": "studio-hour",
+              "name": "Studio Hour"
+            },
+            "metadataPack": "studio-hour",
+            "animations": {
+              "layers": "own",
+              "in": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-out",
+                "durationMs": 300
+              },
+              "out": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-in",
+                "durationMs": 200
+              }
+            }
+          },
+          {
+            "templateId": "studio-hour-tile-name",
+            "templateVersion": 1,
+            "family": "tile-name",
+            "runtime": "declarative",
+            "tileName": "full",
+            "pack": {
+              "id": "studio-hour",
+              "name": "Studio Hour"
+            },
+            "metadataPack": "studio-hour",
+            "animations": {
+              "layers": "own",
+              "in": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-out",
+                "durationMs": 300
+              },
+              "out": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-in",
+                "durationMs": 200
+              }
+            }
+          },
+          {
+            "templateId": "studio-hour-tile-name-compact",
+            "templateVersion": 1,
+            "family": "tile-name",
+            "runtime": "declarative",
+            "tileName": "compact",
+            "pack": {
+              "id": "studio-hour",
+              "name": "Studio Hour"
+            },
+            "metadataPack": "studio-hour",
+            "animations": {
+              "layers": "own",
+              "in": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-out",
+                "durationMs": 300
+              },
+              "out": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-in",
+                "durationMs": 200
+              }
+            }
+          },
+          {
+            "templateId": "news-signal-lower-third",
+            "templateVersion": 1,
+            "family": "lower-third",
+            "runtime": "declarative",
+            "tileName": "",
+            "pack": {
+              "id": "news-signal",
+              "name": "News: Signal"
+            },
+            "metadataPack": "news-signal",
+            "animations": {
+              "layers": "own",
+              "in": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-out",
+                "durationMs": 300
+              },
+              "out": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-in",
+                "durationMs": 200
+              }
+            }
+          },
+          {
+            "templateId": "news-signal-tile-name",
+            "templateVersion": 1,
+            "family": "tile-name",
+            "runtime": "declarative",
+            "tileName": "full",
+            "pack": {
+              "id": "news-signal",
+              "name": "News: Signal"
+            },
+            "metadataPack": "news-signal",
+            "animations": {
+              "layers": "own",
+              "in": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-out",
+                "durationMs": 300
+              },
+              "out": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-in",
+                "durationMs": 200
+              }
+            }
+          },
+          {
+            "templateId": "news-signal-tile-name-compact",
+            "templateVersion": 1,
+            "family": "tile-name",
+            "runtime": "declarative",
+            "tileName": "compact",
+            "pack": {
+              "id": "news-signal",
+              "name": "News: Signal"
+            },
+            "metadataPack": "news-signal",
+            "animations": {
+              "layers": "own",
+              "in": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-out",
+                "durationMs": 300
+              },
+              "out": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-in",
+                "durationMs": 200
+              }
+            }
+          },
+          {
+            "templateId": "corporate-lower-third",
+            "templateVersion": 1,
+            "family": "lower-third",
+            "runtime": "declarative",
+            "tileName": "",
+            "pack": null,
+            "metadataPack": null,
+            "animations": {
+              "layers": "own",
+              "in": {
+                "type": "none",
+                "direction": "left",
+                "easing": "linear",
+                "durationMs": 0
+              },
+              "out": {
+                "type": "none",
+                "direction": "left",
+                "easing": "linear",
+                "durationMs": 0
+              }
+            }
+          },
+          {
+            "templateId": "design-blank-a1b2c3",
+            "templateVersion": 1,
+            "family": "lower-third",
+            "runtime": "declarative",
+            "tileName": "",
+            "pack": null,
+            "metadataPack": null,
+            "animations": {
+              "layers": "own",
+              "in": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-out",
+                "durationMs": 250
+              },
+              "out": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-in",
+                "durationMs": 250
+              }
+            }
+          },
+          {
+            "templateId": "design-news-look-d4e5f6",
+            "templateVersion": 1,
+            "family": "lower-third",
+            "runtime": "declarative",
+            "tileName": "",
+            "pack": null,
+            "metadataPack": "news-signal",
+            "animations": {
+              "layers": "own",
+              "in": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-out",
+                "durationMs": 250
+              },
+              "out": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-in",
+                "durationMs": 250
+              }
+            }
+          },
+          {
+            "templateId": "design-old-look-0a0b0c",
+            "templateVersion": 1,
+            "family": "lower-third",
+            "runtime": "declarative",
+            "tileName": "",
+            "pack": null,
+            "metadataPack": "esports-neon",
+            "animations": {
+              "layers": "own",
+              "in": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-out",
+                "durationMs": 250
+              },
+              "out": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-in",
+                "durationMs": 250
+              }
+            }
+          }
+        ]
+      },
+      "expected": {
+        "animations": {
+          "layers": "own",
+          "in": {
+            "type": "fade",
+            "direction": "left",
+            "easing": "ease-out",
+            "durationMs": 300
+          },
+          "out": {
+            "type": "fade",
+            "direction": "left",
+            "easing": "ease-in",
+            "durationMs": 200
+          }
+        },
+        "motionStyle": "news-signal",
+        "thumbnailMotionStyle": "news-signal",
+        "packName": "News: Signal"
+      }
+    },
+    {
+      "id": "design-from-a-look",
+      "operation": "motionStyle",
+      "input": {
+        "row": {
+          "id": "design",
+          "kind": "title",
+          "name": "design",
+          "hotkey": "",
+          "playOutAfterMs": 0,
+          "templateId": "design-news-look-d4e5f6",
+          "templateVersion": 1,
+          "fields": {},
+          "style": {
+            "version": 1,
+            "preset": "compact-solid",
+            "anchor": "lower-left",
+            "fontFamily": "Segoe UI",
+            "nameSize": 42,
+            "titleSize": 28,
+            "nameColor": "#F4F7FA",
+            "titleColor": "#44C1A1",
+            "backgroundColor": "#0C1118",
+            "accentColor": "#44C1A1",
+            "backgroundOpacity": 0.9,
+            "padding": 20,
+            "width": 0.6,
+            "cornerRadius": 8,
+            "safeOffsetX": 0.05,
+            "safeOffsetY": 0.06,
+            "showLogo": true,
+            "logoScale": 1,
+            "isValid": true
+          },
+          "imagePath": null,
+          "image": null,
+          "followSources": false,
+          "dataBinding": null,
+          "sourceMappings": {},
+          "showClock": false,
+          "motion": null,
+          "variants": [],
+          "placement": null,
+          "clock": null
+        },
+        "templateId": "design-news-look-d4e5f6",
+        "templateVersion": 1,
+        "showRows": [
+          {
+            "id": "guest-a",
+            "kind": "guest",
+            "name": "guest-a",
+            "hotkey": "",
+            "playOutAfterMs": 0,
+            "templateId": "studio-hour-lower-third",
+            "templateVersion": 1,
+            "fields": {},
+            "style": {
+              "version": 1,
+              "preset": "compact-solid",
+              "anchor": "lower-left",
+              "fontFamily": "Segoe UI",
+              "nameSize": 42,
+              "titleSize": 28,
+              "nameColor": "#F4F7FA",
+              "titleColor": "#44C1A1",
+              "backgroundColor": "#0C1118",
+              "accentColor": "#44C1A1",
+              "backgroundOpacity": 0.9,
+              "padding": 20,
+              "width": 0.6,
+              "cornerRadius": 8,
+              "safeOffsetX": 0.05,
+              "safeOffsetY": 0.06,
+              "showLogo": true,
+              "logoScale": 1,
+              "isValid": true
+            },
+            "imagePath": null,
+            "image": null,
+            "followSources": false,
+            "dataBinding": null,
+            "sourceMappings": {},
+            "showClock": false,
+            "motion": null,
+            "variants": [],
+            "placement": null,
+            "clock": null
+          },
+          {
+            "id": "guest-b",
+            "kind": "guest",
+            "name": "guest-b",
+            "hotkey": "",
+            "playOutAfterMs": 0,
+            "templateId": "studio-hour-lower-third",
+            "templateVersion": 1,
+            "fields": {},
+            "style": {
+              "version": 1,
+              "preset": "compact-solid",
+              "anchor": "lower-left",
+              "fontFamily": "Segoe UI",
+              "nameSize": 42,
+              "titleSize": 28,
+              "nameColor": "#F4F7FA",
+              "titleColor": "#44C1A1",
+              "backgroundColor": "#0C1118",
+              "accentColor": "#44C1A1",
+              "backgroundOpacity": 0.9,
+              "padding": 20,
+              "width": 0.6,
+              "cornerRadius": 8,
+              "safeOffsetX": 0.05,
+              "safeOffsetY": 0.06,
+              "showLogo": true,
+              "logoScale": 1,
+              "isValid": true
+            },
+            "imagePath": null,
+            "image": null,
+            "followSources": false,
+            "dataBinding": null,
+            "sourceMappings": {},
+            "showClock": false,
+            "motion": null,
+            "variants": [],
+            "placement": null,
+            "clock": null
+          },
+          {
+            "id": "guest-c",
+            "kind": "guest",
+            "name": "guest-c",
+            "hotkey": "",
+            "playOutAfterMs": 0,
+            "templateId": "studio-hour-lower-third",
+            "templateVersion": 1,
+            "fields": {},
+            "style": {
+              "version": 1,
+              "preset": "compact-solid",
+              "anchor": "lower-left",
+              "fontFamily": "Segoe UI",
+              "nameSize": 42,
+              "titleSize": 28,
+              "nameColor": "#F4F7FA",
+              "titleColor": "#44C1A1",
+              "backgroundColor": "#0C1118",
+              "accentColor": "#44C1A1",
+              "backgroundOpacity": 0.9,
+              "padding": 20,
+              "width": 0.6,
+              "cornerRadius": 8,
+              "safeOffsetX": 0.05,
+              "safeOffsetY": 0.06,
+              "showLogo": true,
+              "logoScale": 1,
+              "isValid": true
+            },
+            "imagePath": null,
+            "image": null,
+            "followSources": false,
+            "dataBinding": null,
+            "sourceMappings": {},
+            "showClock": false,
+            "motion": null,
+            "variants": [],
+            "placement": null,
+            "clock": null
+          },
+          {
+            "id": "news",
+            "kind": "title",
+            "name": "news",
+            "hotkey": "",
+            "playOutAfterMs": 0,
+            "templateId": "news-signal-lower-third",
+            "templateVersion": 1,
+            "fields": {},
+            "style": {
+              "version": 1,
+              "preset": "compact-solid",
+              "anchor": "lower-left",
+              "fontFamily": "Segoe UI",
+              "nameSize": 42,
+              "titleSize": 28,
+              "nameColor": "#F4F7FA",
+              "titleColor": "#44C1A1",
+              "backgroundColor": "#0C1118",
+              "accentColor": "#44C1A1",
+              "backgroundOpacity": 0.9,
+              "padding": 20,
+              "width": 0.6,
+              "cornerRadius": 8,
+              "safeOffsetX": 0.05,
+              "safeOffsetY": 0.06,
+              "showLogo": true,
+              "logoScale": 1,
+              "isValid": true
+            },
+            "imagePath": null,
+            "image": null,
+            "followSources": false,
+            "dataBinding": null,
+            "sourceMappings": {},
+            "showClock": false,
+            "motion": null,
+            "variants": [],
+            "placement": null,
+            "clock": null
+          }
+        ],
+        "playoutDefault": {
+          "layers": "own",
+          "in": {
+            "type": "slide",
+            "direction": "left",
+            "easing": "ease-out",
+            "durationMs": 350
+          },
+          "out": {
+            "type": "fade",
+            "direction": "left",
+            "easing": "ease-in",
+            "durationMs": 250
+          }
+        },
+        "catalog": [
+          {
+            "templateId": "studio-hour-lower-third",
+            "templateVersion": 1,
+            "family": "lower-third",
+            "runtime": "declarative",
+            "tileName": "",
+            "pack": {
+              "id": "studio-hour",
+              "name": "Studio Hour"
+            },
+            "metadataPack": "studio-hour",
+            "animations": {
+              "layers": "own",
+              "in": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-out",
+                "durationMs": 300
+              },
+              "out": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-in",
+                "durationMs": 200
+              }
+            }
+          },
+          {
+            "templateId": "studio-hour-tile-name",
+            "templateVersion": 1,
+            "family": "tile-name",
+            "runtime": "declarative",
+            "tileName": "full",
+            "pack": {
+              "id": "studio-hour",
+              "name": "Studio Hour"
+            },
+            "metadataPack": "studio-hour",
+            "animations": {
+              "layers": "own",
+              "in": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-out",
+                "durationMs": 300
+              },
+              "out": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-in",
+                "durationMs": 200
+              }
+            }
+          },
+          {
+            "templateId": "studio-hour-tile-name-compact",
+            "templateVersion": 1,
+            "family": "tile-name",
+            "runtime": "declarative",
+            "tileName": "compact",
+            "pack": {
+              "id": "studio-hour",
+              "name": "Studio Hour"
+            },
+            "metadataPack": "studio-hour",
+            "animations": {
+              "layers": "own",
+              "in": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-out",
+                "durationMs": 300
+              },
+              "out": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-in",
+                "durationMs": 200
+              }
+            }
+          },
+          {
+            "templateId": "news-signal-lower-third",
+            "templateVersion": 1,
+            "family": "lower-third",
+            "runtime": "declarative",
+            "tileName": "",
+            "pack": {
+              "id": "news-signal",
+              "name": "News: Signal"
+            },
+            "metadataPack": "news-signal",
+            "animations": {
+              "layers": "own",
+              "in": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-out",
+                "durationMs": 300
+              },
+              "out": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-in",
+                "durationMs": 200
+              }
+            }
+          },
+          {
+            "templateId": "news-signal-tile-name",
+            "templateVersion": 1,
+            "family": "tile-name",
+            "runtime": "declarative",
+            "tileName": "full",
+            "pack": {
+              "id": "news-signal",
+              "name": "News: Signal"
+            },
+            "metadataPack": "news-signal",
+            "animations": {
+              "layers": "own",
+              "in": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-out",
+                "durationMs": 300
+              },
+              "out": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-in",
+                "durationMs": 200
+              }
+            }
+          },
+          {
+            "templateId": "news-signal-tile-name-compact",
+            "templateVersion": 1,
+            "family": "tile-name",
+            "runtime": "declarative",
+            "tileName": "compact",
+            "pack": {
+              "id": "news-signal",
+              "name": "News: Signal"
+            },
+            "metadataPack": "news-signal",
+            "animations": {
+              "layers": "own",
+              "in": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-out",
+                "durationMs": 300
+              },
+              "out": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-in",
+                "durationMs": 200
+              }
+            }
+          },
+          {
+            "templateId": "corporate-lower-third",
+            "templateVersion": 1,
+            "family": "lower-third",
+            "runtime": "declarative",
+            "tileName": "",
+            "pack": null,
+            "metadataPack": null,
+            "animations": {
+              "layers": "own",
+              "in": {
+                "type": "none",
+                "direction": "left",
+                "easing": "linear",
+                "durationMs": 0
+              },
+              "out": {
+                "type": "none",
+                "direction": "left",
+                "easing": "linear",
+                "durationMs": 0
+              }
+            }
+          },
+          {
+            "templateId": "design-blank-a1b2c3",
+            "templateVersion": 1,
+            "family": "lower-third",
+            "runtime": "declarative",
+            "tileName": "",
+            "pack": null,
+            "metadataPack": null,
+            "animations": {
+              "layers": "own",
+              "in": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-out",
+                "durationMs": 250
+              },
+              "out": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-in",
+                "durationMs": 250
+              }
+            }
+          },
+          {
+            "templateId": "design-news-look-d4e5f6",
+            "templateVersion": 1,
+            "family": "lower-third",
+            "runtime": "declarative",
+            "tileName": "",
+            "pack": null,
+            "metadataPack": "news-signal",
+            "animations": {
+              "layers": "own",
+              "in": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-out",
+                "durationMs": 250
+              },
+              "out": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-in",
+                "durationMs": 250
+              }
+            }
+          },
+          {
+            "templateId": "design-old-look-0a0b0c",
+            "templateVersion": 1,
+            "family": "lower-third",
+            "runtime": "declarative",
+            "tileName": "",
+            "pack": null,
+            "metadataPack": "esports-neon",
+            "animations": {
+              "layers": "own",
+              "in": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-out",
+                "durationMs": 250
+              },
+              "out": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-in",
+                "durationMs": 250
+              }
+            }
+          }
+        ]
+      },
+      "expected": {
+        "animations": {
+          "layers": "own",
+          "in": {
+            "type": "fade",
+            "direction": "left",
+            "easing": "ease-out",
+            "durationMs": 250
+          },
+          "out": {
+            "type": "fade",
+            "direction": "left",
+            "easing": "ease-in",
+            "durationMs": 250
+          }
+        },
+        "motionStyle": "news-signal",
+        "thumbnailMotionStyle": "news-signal",
+        "packName": "News: Signal"
+      }
+    },
+    {
+      "id": "design-look-pack-gone-follows-show",
+      "operation": "motionStyle",
+      "input": {
+        "row": {
+          "id": "design",
+          "kind": "title",
+          "name": "design",
+          "hotkey": "",
+          "playOutAfterMs": 0,
+          "templateId": "design-old-look-0a0b0c",
+          "templateVersion": 1,
+          "fields": {},
+          "style": {
+            "version": 1,
+            "preset": "compact-solid",
+            "anchor": "lower-left",
+            "fontFamily": "Segoe UI",
+            "nameSize": 42,
+            "titleSize": 28,
+            "nameColor": "#F4F7FA",
+            "titleColor": "#44C1A1",
+            "backgroundColor": "#0C1118",
+            "accentColor": "#44C1A1",
+            "backgroundOpacity": 0.9,
+            "padding": 20,
+            "width": 0.6,
+            "cornerRadius": 8,
+            "safeOffsetX": 0.05,
+            "safeOffsetY": 0.06,
+            "showLogo": true,
+            "logoScale": 1,
+            "isValid": true
+          },
+          "imagePath": null,
+          "image": null,
+          "followSources": false,
+          "dataBinding": null,
+          "sourceMappings": {},
+          "showClock": false,
+          "motion": null,
+          "variants": [],
+          "placement": null,
+          "clock": null
+        },
+        "templateId": "design-old-look-0a0b0c",
+        "templateVersion": 1,
+        "showRows": [
+          {
+            "id": "guest-a",
+            "kind": "guest",
+            "name": "guest-a",
+            "hotkey": "",
+            "playOutAfterMs": 0,
+            "templateId": "studio-hour-lower-third",
+            "templateVersion": 1,
+            "fields": {},
+            "style": {
+              "version": 1,
+              "preset": "compact-solid",
+              "anchor": "lower-left",
+              "fontFamily": "Segoe UI",
+              "nameSize": 42,
+              "titleSize": 28,
+              "nameColor": "#F4F7FA",
+              "titleColor": "#44C1A1",
+              "backgroundColor": "#0C1118",
+              "accentColor": "#44C1A1",
+              "backgroundOpacity": 0.9,
+              "padding": 20,
+              "width": 0.6,
+              "cornerRadius": 8,
+              "safeOffsetX": 0.05,
+              "safeOffsetY": 0.06,
+              "showLogo": true,
+              "logoScale": 1,
+              "isValid": true
+            },
+            "imagePath": null,
+            "image": null,
+            "followSources": false,
+            "dataBinding": null,
+            "sourceMappings": {},
+            "showClock": false,
+            "motion": null,
+            "variants": [],
+            "placement": null,
+            "clock": null
+          },
+          {
+            "id": "guest-b",
+            "kind": "guest",
+            "name": "guest-b",
+            "hotkey": "",
+            "playOutAfterMs": 0,
+            "templateId": "studio-hour-lower-third",
+            "templateVersion": 1,
+            "fields": {},
+            "style": {
+              "version": 1,
+              "preset": "compact-solid",
+              "anchor": "lower-left",
+              "fontFamily": "Segoe UI",
+              "nameSize": 42,
+              "titleSize": 28,
+              "nameColor": "#F4F7FA",
+              "titleColor": "#44C1A1",
+              "backgroundColor": "#0C1118",
+              "accentColor": "#44C1A1",
+              "backgroundOpacity": 0.9,
+              "padding": 20,
+              "width": 0.6,
+              "cornerRadius": 8,
+              "safeOffsetX": 0.05,
+              "safeOffsetY": 0.06,
+              "showLogo": true,
+              "logoScale": 1,
+              "isValid": true
+            },
+            "imagePath": null,
+            "image": null,
+            "followSources": false,
+            "dataBinding": null,
+            "sourceMappings": {},
+            "showClock": false,
+            "motion": null,
+            "variants": [],
+            "placement": null,
+            "clock": null
+          },
+          {
+            "id": "guest-c",
+            "kind": "guest",
+            "name": "guest-c",
+            "hotkey": "",
+            "playOutAfterMs": 0,
+            "templateId": "studio-hour-lower-third",
+            "templateVersion": 1,
+            "fields": {},
+            "style": {
+              "version": 1,
+              "preset": "compact-solid",
+              "anchor": "lower-left",
+              "fontFamily": "Segoe UI",
+              "nameSize": 42,
+              "titleSize": 28,
+              "nameColor": "#F4F7FA",
+              "titleColor": "#44C1A1",
+              "backgroundColor": "#0C1118",
+              "accentColor": "#44C1A1",
+              "backgroundOpacity": 0.9,
+              "padding": 20,
+              "width": 0.6,
+              "cornerRadius": 8,
+              "safeOffsetX": 0.05,
+              "safeOffsetY": 0.06,
+              "showLogo": true,
+              "logoScale": 1,
+              "isValid": true
+            },
+            "imagePath": null,
+            "image": null,
+            "followSources": false,
+            "dataBinding": null,
+            "sourceMappings": {},
+            "showClock": false,
+            "motion": null,
+            "variants": [],
+            "placement": null,
+            "clock": null
+          },
+          {
+            "id": "news",
+            "kind": "title",
+            "name": "news",
+            "hotkey": "",
+            "playOutAfterMs": 0,
+            "templateId": "news-signal-lower-third",
+            "templateVersion": 1,
+            "fields": {},
+            "style": {
+              "version": 1,
+              "preset": "compact-solid",
+              "anchor": "lower-left",
+              "fontFamily": "Segoe UI",
+              "nameSize": 42,
+              "titleSize": 28,
+              "nameColor": "#F4F7FA",
+              "titleColor": "#44C1A1",
+              "backgroundColor": "#0C1118",
+              "accentColor": "#44C1A1",
+              "backgroundOpacity": 0.9,
+              "padding": 20,
+              "width": 0.6,
+              "cornerRadius": 8,
+              "safeOffsetX": 0.05,
+              "safeOffsetY": 0.06,
+              "showLogo": true,
+              "logoScale": 1,
+              "isValid": true
+            },
+            "imagePath": null,
+            "image": null,
+            "followSources": false,
+            "dataBinding": null,
+            "sourceMappings": {},
+            "showClock": false,
+            "motion": null,
+            "variants": [],
+            "placement": null,
+            "clock": null
+          }
+        ],
+        "playoutDefault": {
+          "layers": "own",
+          "in": {
+            "type": "slide",
+            "direction": "left",
+            "easing": "ease-out",
+            "durationMs": 350
+          },
+          "out": {
+            "type": "fade",
+            "direction": "left",
+            "easing": "ease-in",
+            "durationMs": 250
+          }
+        },
+        "catalog": [
+          {
+            "templateId": "studio-hour-lower-third",
+            "templateVersion": 1,
+            "family": "lower-third",
+            "runtime": "declarative",
+            "tileName": "",
+            "pack": {
+              "id": "studio-hour",
+              "name": "Studio Hour"
+            },
+            "metadataPack": "studio-hour",
+            "animations": {
+              "layers": "own",
+              "in": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-out",
+                "durationMs": 300
+              },
+              "out": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-in",
+                "durationMs": 200
+              }
+            }
+          },
+          {
+            "templateId": "studio-hour-tile-name",
+            "templateVersion": 1,
+            "family": "tile-name",
+            "runtime": "declarative",
+            "tileName": "full",
+            "pack": {
+              "id": "studio-hour",
+              "name": "Studio Hour"
+            },
+            "metadataPack": "studio-hour",
+            "animations": {
+              "layers": "own",
+              "in": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-out",
+                "durationMs": 300
+              },
+              "out": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-in",
+                "durationMs": 200
+              }
+            }
+          },
+          {
+            "templateId": "studio-hour-tile-name-compact",
+            "templateVersion": 1,
+            "family": "tile-name",
+            "runtime": "declarative",
+            "tileName": "compact",
+            "pack": {
+              "id": "studio-hour",
+              "name": "Studio Hour"
+            },
+            "metadataPack": "studio-hour",
+            "animations": {
+              "layers": "own",
+              "in": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-out",
+                "durationMs": 300
+              },
+              "out": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-in",
+                "durationMs": 200
+              }
+            }
+          },
+          {
+            "templateId": "news-signal-lower-third",
+            "templateVersion": 1,
+            "family": "lower-third",
+            "runtime": "declarative",
+            "tileName": "",
+            "pack": {
+              "id": "news-signal",
+              "name": "News: Signal"
+            },
+            "metadataPack": "news-signal",
+            "animations": {
+              "layers": "own",
+              "in": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-out",
+                "durationMs": 300
+              },
+              "out": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-in",
+                "durationMs": 200
+              }
+            }
+          },
+          {
+            "templateId": "news-signal-tile-name",
+            "templateVersion": 1,
+            "family": "tile-name",
+            "runtime": "declarative",
+            "tileName": "full",
+            "pack": {
+              "id": "news-signal",
+              "name": "News: Signal"
+            },
+            "metadataPack": "news-signal",
+            "animations": {
+              "layers": "own",
+              "in": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-out",
+                "durationMs": 300
+              },
+              "out": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-in",
+                "durationMs": 200
+              }
+            }
+          },
+          {
+            "templateId": "news-signal-tile-name-compact",
+            "templateVersion": 1,
+            "family": "tile-name",
+            "runtime": "declarative",
+            "tileName": "compact",
+            "pack": {
+              "id": "news-signal",
+              "name": "News: Signal"
+            },
+            "metadataPack": "news-signal",
+            "animations": {
+              "layers": "own",
+              "in": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-out",
+                "durationMs": 300
+              },
+              "out": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-in",
+                "durationMs": 200
+              }
+            }
+          },
+          {
+            "templateId": "corporate-lower-third",
+            "templateVersion": 1,
+            "family": "lower-third",
+            "runtime": "declarative",
+            "tileName": "",
+            "pack": null,
+            "metadataPack": null,
+            "animations": {
+              "layers": "own",
+              "in": {
+                "type": "none",
+                "direction": "left",
+                "easing": "linear",
+                "durationMs": 0
+              },
+              "out": {
+                "type": "none",
+                "direction": "left",
+                "easing": "linear",
+                "durationMs": 0
+              }
+            }
+          },
+          {
+            "templateId": "design-blank-a1b2c3",
+            "templateVersion": 1,
+            "family": "lower-third",
+            "runtime": "declarative",
+            "tileName": "",
+            "pack": null,
+            "metadataPack": null,
+            "animations": {
+              "layers": "own",
+              "in": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-out",
+                "durationMs": 250
+              },
+              "out": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-in",
+                "durationMs": 250
+              }
+            }
+          },
+          {
+            "templateId": "design-news-look-d4e5f6",
+            "templateVersion": 1,
+            "family": "lower-third",
+            "runtime": "declarative",
+            "tileName": "",
+            "pack": null,
+            "metadataPack": "news-signal",
+            "animations": {
+              "layers": "own",
+              "in": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-out",
+                "durationMs": 250
+              },
+              "out": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-in",
+                "durationMs": 250
+              }
+            }
+          },
+          {
+            "templateId": "design-old-look-0a0b0c",
+            "templateVersion": 1,
+            "family": "lower-third",
+            "runtime": "declarative",
+            "tileName": "",
+            "pack": null,
+            "metadataPack": "esports-neon",
+            "animations": {
+              "layers": "own",
+              "in": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-out",
+                "durationMs": 250
+              },
+              "out": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-in",
+                "durationMs": 250
+              }
+            }
+          }
+        ]
+      },
+      "expected": {
+        "animations": {
+          "layers": "own",
+          "in": {
+            "type": "fade",
+            "direction": "left",
+            "easing": "ease-out",
+            "durationMs": 250
+          },
+          "out": {
+            "type": "fade",
+            "direction": "left",
+            "easing": "ease-in",
+            "durationMs": 250
+          }
+        },
+        "motionStyle": "studio-hour",
+        "thumbnailMotionStyle": "studio-hour",
+        "packName": "Studio Hour"
+      }
+    },
+    {
+      "id": "blank-design-studio-hour-show",
+      "operation": "motionStyle",
+      "input": {
+        "row": {
+          "id": "design",
+          "kind": "title",
+          "name": "design",
+          "hotkey": "",
+          "playOutAfterMs": 0,
+          "templateId": "design-blank-a1b2c3",
+          "templateVersion": 1,
+          "fields": {},
+          "style": {
+            "version": 1,
+            "preset": "compact-solid",
+            "anchor": "lower-left",
+            "fontFamily": "Segoe UI",
+            "nameSize": 42,
+            "titleSize": 28,
+            "nameColor": "#F4F7FA",
+            "titleColor": "#44C1A1",
+            "backgroundColor": "#0C1118",
+            "accentColor": "#44C1A1",
+            "backgroundOpacity": 0.9,
+            "padding": 20,
+            "width": 0.6,
+            "cornerRadius": 8,
+            "safeOffsetX": 0.05,
+            "safeOffsetY": 0.06,
+            "showLogo": true,
+            "logoScale": 1,
+            "isValid": true
+          },
+          "imagePath": null,
+          "image": null,
+          "followSources": false,
+          "dataBinding": null,
+          "sourceMappings": {},
+          "showClock": false,
+          "motion": null,
+          "variants": [],
+          "placement": null,
+          "clock": null
+        },
+        "templateId": "design-blank-a1b2c3",
+        "templateVersion": 1,
+        "showRows": [
+          {
+            "id": "guest-a",
+            "kind": "guest",
+            "name": "guest-a",
+            "hotkey": "",
+            "playOutAfterMs": 0,
+            "templateId": "studio-hour-lower-third",
+            "templateVersion": 1,
+            "fields": {},
+            "style": {
+              "version": 1,
+              "preset": "compact-solid",
+              "anchor": "lower-left",
+              "fontFamily": "Segoe UI",
+              "nameSize": 42,
+              "titleSize": 28,
+              "nameColor": "#F4F7FA",
+              "titleColor": "#44C1A1",
+              "backgroundColor": "#0C1118",
+              "accentColor": "#44C1A1",
+              "backgroundOpacity": 0.9,
+              "padding": 20,
+              "width": 0.6,
+              "cornerRadius": 8,
+              "safeOffsetX": 0.05,
+              "safeOffsetY": 0.06,
+              "showLogo": true,
+              "logoScale": 1,
+              "isValid": true
+            },
+            "imagePath": null,
+            "image": null,
+            "followSources": false,
+            "dataBinding": null,
+            "sourceMappings": {},
+            "showClock": false,
+            "motion": null,
+            "variants": [],
+            "placement": null,
+            "clock": null
+          },
+          {
+            "id": "guest-b",
+            "kind": "guest",
+            "name": "guest-b",
+            "hotkey": "",
+            "playOutAfterMs": 0,
+            "templateId": "studio-hour-lower-third",
+            "templateVersion": 1,
+            "fields": {},
+            "style": {
+              "version": 1,
+              "preset": "compact-solid",
+              "anchor": "lower-left",
+              "fontFamily": "Segoe UI",
+              "nameSize": 42,
+              "titleSize": 28,
+              "nameColor": "#F4F7FA",
+              "titleColor": "#44C1A1",
+              "backgroundColor": "#0C1118",
+              "accentColor": "#44C1A1",
+              "backgroundOpacity": 0.9,
+              "padding": 20,
+              "width": 0.6,
+              "cornerRadius": 8,
+              "safeOffsetX": 0.05,
+              "safeOffsetY": 0.06,
+              "showLogo": true,
+              "logoScale": 1,
+              "isValid": true
+            },
+            "imagePath": null,
+            "image": null,
+            "followSources": false,
+            "dataBinding": null,
+            "sourceMappings": {},
+            "showClock": false,
+            "motion": null,
+            "variants": [],
+            "placement": null,
+            "clock": null
+          },
+          {
+            "id": "guest-c",
+            "kind": "guest",
+            "name": "guest-c",
+            "hotkey": "",
+            "playOutAfterMs": 0,
+            "templateId": "studio-hour-lower-third",
+            "templateVersion": 1,
+            "fields": {},
+            "style": {
+              "version": 1,
+              "preset": "compact-solid",
+              "anchor": "lower-left",
+              "fontFamily": "Segoe UI",
+              "nameSize": 42,
+              "titleSize": 28,
+              "nameColor": "#F4F7FA",
+              "titleColor": "#44C1A1",
+              "backgroundColor": "#0C1118",
+              "accentColor": "#44C1A1",
+              "backgroundOpacity": 0.9,
+              "padding": 20,
+              "width": 0.6,
+              "cornerRadius": 8,
+              "safeOffsetX": 0.05,
+              "safeOffsetY": 0.06,
+              "showLogo": true,
+              "logoScale": 1,
+              "isValid": true
+            },
+            "imagePath": null,
+            "image": null,
+            "followSources": false,
+            "dataBinding": null,
+            "sourceMappings": {},
+            "showClock": false,
+            "motion": null,
+            "variants": [],
+            "placement": null,
+            "clock": null
+          },
+          {
+            "id": "news",
+            "kind": "title",
+            "name": "news",
+            "hotkey": "",
+            "playOutAfterMs": 0,
+            "templateId": "news-signal-lower-third",
+            "templateVersion": 1,
+            "fields": {},
+            "style": {
+              "version": 1,
+              "preset": "compact-solid",
+              "anchor": "lower-left",
+              "fontFamily": "Segoe UI",
+              "nameSize": 42,
+              "titleSize": 28,
+              "nameColor": "#F4F7FA",
+              "titleColor": "#44C1A1",
+              "backgroundColor": "#0C1118",
+              "accentColor": "#44C1A1",
+              "backgroundOpacity": 0.9,
+              "padding": 20,
+              "width": 0.6,
+              "cornerRadius": 8,
+              "safeOffsetX": 0.05,
+              "safeOffsetY": 0.06,
+              "showLogo": true,
+              "logoScale": 1,
+              "isValid": true
+            },
+            "imagePath": null,
+            "image": null,
+            "followSources": false,
+            "dataBinding": null,
+            "sourceMappings": {},
+            "showClock": false,
+            "motion": null,
+            "variants": [],
+            "placement": null,
+            "clock": null
+          }
+        ],
+        "playoutDefault": {
+          "layers": "own",
+          "in": {
+            "type": "slide",
+            "direction": "left",
+            "easing": "ease-out",
+            "durationMs": 350
+          },
+          "out": {
+            "type": "fade",
+            "direction": "left",
+            "easing": "ease-in",
+            "durationMs": 250
+          }
+        },
+        "catalog": [
+          {
+            "templateId": "studio-hour-lower-third",
+            "templateVersion": 1,
+            "family": "lower-third",
+            "runtime": "declarative",
+            "tileName": "",
+            "pack": {
+              "id": "studio-hour",
+              "name": "Studio Hour"
+            },
+            "metadataPack": "studio-hour",
+            "animations": {
+              "layers": "own",
+              "in": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-out",
+                "durationMs": 300
+              },
+              "out": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-in",
+                "durationMs": 200
+              }
+            }
+          },
+          {
+            "templateId": "studio-hour-tile-name",
+            "templateVersion": 1,
+            "family": "tile-name",
+            "runtime": "declarative",
+            "tileName": "full",
+            "pack": {
+              "id": "studio-hour",
+              "name": "Studio Hour"
+            },
+            "metadataPack": "studio-hour",
+            "animations": {
+              "layers": "own",
+              "in": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-out",
+                "durationMs": 300
+              },
+              "out": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-in",
+                "durationMs": 200
+              }
+            }
+          },
+          {
+            "templateId": "studio-hour-tile-name-compact",
+            "templateVersion": 1,
+            "family": "tile-name",
+            "runtime": "declarative",
+            "tileName": "compact",
+            "pack": {
+              "id": "studio-hour",
+              "name": "Studio Hour"
+            },
+            "metadataPack": "studio-hour",
+            "animations": {
+              "layers": "own",
+              "in": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-out",
+                "durationMs": 300
+              },
+              "out": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-in",
+                "durationMs": 200
+              }
+            }
+          },
+          {
+            "templateId": "news-signal-lower-third",
+            "templateVersion": 1,
+            "family": "lower-third",
+            "runtime": "declarative",
+            "tileName": "",
+            "pack": {
+              "id": "news-signal",
+              "name": "News: Signal"
+            },
+            "metadataPack": "news-signal",
+            "animations": {
+              "layers": "own",
+              "in": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-out",
+                "durationMs": 300
+              },
+              "out": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-in",
+                "durationMs": 200
+              }
+            }
+          },
+          {
+            "templateId": "news-signal-tile-name",
+            "templateVersion": 1,
+            "family": "tile-name",
+            "runtime": "declarative",
+            "tileName": "full",
+            "pack": {
+              "id": "news-signal",
+              "name": "News: Signal"
+            },
+            "metadataPack": "news-signal",
+            "animations": {
+              "layers": "own",
+              "in": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-out",
+                "durationMs": 300
+              },
+              "out": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-in",
+                "durationMs": 200
+              }
+            }
+          },
+          {
+            "templateId": "news-signal-tile-name-compact",
+            "templateVersion": 1,
+            "family": "tile-name",
+            "runtime": "declarative",
+            "tileName": "compact",
+            "pack": {
+              "id": "news-signal",
+              "name": "News: Signal"
+            },
+            "metadataPack": "news-signal",
+            "animations": {
+              "layers": "own",
+              "in": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-out",
+                "durationMs": 300
+              },
+              "out": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-in",
+                "durationMs": 200
+              }
+            }
+          },
+          {
+            "templateId": "corporate-lower-third",
+            "templateVersion": 1,
+            "family": "lower-third",
+            "runtime": "declarative",
+            "tileName": "",
+            "pack": null,
+            "metadataPack": null,
+            "animations": {
+              "layers": "own",
+              "in": {
+                "type": "none",
+                "direction": "left",
+                "easing": "linear",
+                "durationMs": 0
+              },
+              "out": {
+                "type": "none",
+                "direction": "left",
+                "easing": "linear",
+                "durationMs": 0
+              }
+            }
+          },
+          {
+            "templateId": "design-blank-a1b2c3",
+            "templateVersion": 1,
+            "family": "lower-third",
+            "runtime": "declarative",
+            "tileName": "",
+            "pack": null,
+            "metadataPack": null,
+            "animations": {
+              "layers": "own",
+              "in": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-out",
+                "durationMs": 250
+              },
+              "out": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-in",
+                "durationMs": 250
+              }
+            }
+          },
+          {
+            "templateId": "design-news-look-d4e5f6",
+            "templateVersion": 1,
+            "family": "lower-third",
+            "runtime": "declarative",
+            "tileName": "",
+            "pack": null,
+            "metadataPack": "news-signal",
+            "animations": {
+              "layers": "own",
+              "in": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-out",
+                "durationMs": 250
+              },
+              "out": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-in",
+                "durationMs": 250
+              }
+            }
+          },
+          {
+            "templateId": "design-old-look-0a0b0c",
+            "templateVersion": 1,
+            "family": "lower-third",
+            "runtime": "declarative",
+            "tileName": "",
+            "pack": null,
+            "metadataPack": "esports-neon",
+            "animations": {
+              "layers": "own",
+              "in": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-out",
+                "durationMs": 250
+              },
+              "out": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-in",
+                "durationMs": 250
+              }
+            }
+          }
+        ]
+      },
+      "expected": {
+        "animations": {
+          "layers": "own",
+          "in": {
+            "type": "fade",
+            "direction": "left",
+            "easing": "ease-out",
+            "durationMs": 250
+          },
+          "out": {
+            "type": "fade",
+            "direction": "left",
+            "easing": "ease-in",
+            "durationMs": 250
+          }
+        },
+        "motionStyle": "studio-hour",
+        "thumbnailMotionStyle": "studio-hour",
+        "packName": "Studio Hour"
+      }
+    },
+    {
+      "id": "blank-design-no-show",
+      "operation": "motionStyle",
+      "input": {
+        "row": {
+          "id": "design",
+          "kind": "title",
+          "name": "design",
+          "hotkey": "",
+          "playOutAfterMs": 0,
+          "templateId": "design-blank-a1b2c3",
+          "templateVersion": 1,
+          "fields": {},
+          "style": {
+            "version": 1,
+            "preset": "compact-solid",
+            "anchor": "lower-left",
+            "fontFamily": "Segoe UI",
+            "nameSize": 42,
+            "titleSize": 28,
+            "nameColor": "#F4F7FA",
+            "titleColor": "#44C1A1",
+            "backgroundColor": "#0C1118",
+            "accentColor": "#44C1A1",
+            "backgroundOpacity": 0.9,
+            "padding": 20,
+            "width": 0.6,
+            "cornerRadius": 8,
+            "safeOffsetX": 0.05,
+            "safeOffsetY": 0.06,
+            "showLogo": true,
+            "logoScale": 1,
+            "isValid": true
+          },
+          "imagePath": null,
+          "image": null,
+          "followSources": false,
+          "dataBinding": null,
+          "sourceMappings": {},
+          "showClock": false,
+          "motion": null,
+          "variants": [],
+          "placement": null,
+          "clock": null
+        },
+        "templateId": "design-blank-a1b2c3",
+        "templateVersion": 1,
+        "showRows": [],
+        "playoutDefault": {
+          "layers": "own",
+          "in": {
+            "type": "slide",
+            "direction": "left",
+            "easing": "ease-out",
+            "durationMs": 350
+          },
+          "out": {
+            "type": "fade",
+            "direction": "left",
+            "easing": "ease-in",
+            "durationMs": 250
+          }
+        },
+        "catalog": [
+          {
+            "templateId": "studio-hour-lower-third",
+            "templateVersion": 1,
+            "family": "lower-third",
+            "runtime": "declarative",
+            "tileName": "",
+            "pack": {
+              "id": "studio-hour",
+              "name": "Studio Hour"
+            },
+            "metadataPack": "studio-hour",
+            "animations": {
+              "layers": "own",
+              "in": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-out",
+                "durationMs": 300
+              },
+              "out": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-in",
+                "durationMs": 200
+              }
+            }
+          },
+          {
+            "templateId": "studio-hour-tile-name",
+            "templateVersion": 1,
+            "family": "tile-name",
+            "runtime": "declarative",
+            "tileName": "full",
+            "pack": {
+              "id": "studio-hour",
+              "name": "Studio Hour"
+            },
+            "metadataPack": "studio-hour",
+            "animations": {
+              "layers": "own",
+              "in": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-out",
+                "durationMs": 300
+              },
+              "out": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-in",
+                "durationMs": 200
+              }
+            }
+          },
+          {
+            "templateId": "studio-hour-tile-name-compact",
+            "templateVersion": 1,
+            "family": "tile-name",
+            "runtime": "declarative",
+            "tileName": "compact",
+            "pack": {
+              "id": "studio-hour",
+              "name": "Studio Hour"
+            },
+            "metadataPack": "studio-hour",
+            "animations": {
+              "layers": "own",
+              "in": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-out",
+                "durationMs": 300
+              },
+              "out": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-in",
+                "durationMs": 200
+              }
+            }
+          },
+          {
+            "templateId": "news-signal-lower-third",
+            "templateVersion": 1,
+            "family": "lower-third",
+            "runtime": "declarative",
+            "tileName": "",
+            "pack": {
+              "id": "news-signal",
+              "name": "News: Signal"
+            },
+            "metadataPack": "news-signal",
+            "animations": {
+              "layers": "own",
+              "in": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-out",
+                "durationMs": 300
+              },
+              "out": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-in",
+                "durationMs": 200
+              }
+            }
+          },
+          {
+            "templateId": "news-signal-tile-name",
+            "templateVersion": 1,
+            "family": "tile-name",
+            "runtime": "declarative",
+            "tileName": "full",
+            "pack": {
+              "id": "news-signal",
+              "name": "News: Signal"
+            },
+            "metadataPack": "news-signal",
+            "animations": {
+              "layers": "own",
+              "in": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-out",
+                "durationMs": 300
+              },
+              "out": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-in",
+                "durationMs": 200
+              }
+            }
+          },
+          {
+            "templateId": "news-signal-tile-name-compact",
+            "templateVersion": 1,
+            "family": "tile-name",
+            "runtime": "declarative",
+            "tileName": "compact",
+            "pack": {
+              "id": "news-signal",
+              "name": "News: Signal"
+            },
+            "metadataPack": "news-signal",
+            "animations": {
+              "layers": "own",
+              "in": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-out",
+                "durationMs": 300
+              },
+              "out": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-in",
+                "durationMs": 200
+              }
+            }
+          },
+          {
+            "templateId": "corporate-lower-third",
+            "templateVersion": 1,
+            "family": "lower-third",
+            "runtime": "declarative",
+            "tileName": "",
+            "pack": null,
+            "metadataPack": null,
+            "animations": {
+              "layers": "own",
+              "in": {
+                "type": "none",
+                "direction": "left",
+                "easing": "linear",
+                "durationMs": 0
+              },
+              "out": {
+                "type": "none",
+                "direction": "left",
+                "easing": "linear",
+                "durationMs": 0
+              }
+            }
+          },
+          {
+            "templateId": "design-blank-a1b2c3",
+            "templateVersion": 1,
+            "family": "lower-third",
+            "runtime": "declarative",
+            "tileName": "",
+            "pack": null,
+            "metadataPack": null,
+            "animations": {
+              "layers": "own",
+              "in": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-out",
+                "durationMs": 250
+              },
+              "out": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-in",
+                "durationMs": 250
+              }
+            }
+          },
+          {
+            "templateId": "design-news-look-d4e5f6",
+            "templateVersion": 1,
+            "family": "lower-third",
+            "runtime": "declarative",
+            "tileName": "",
+            "pack": null,
+            "metadataPack": "news-signal",
+            "animations": {
+              "layers": "own",
+              "in": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-out",
+                "durationMs": 250
+              },
+              "out": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-in",
+                "durationMs": 250
+              }
+            }
+          },
+          {
+            "templateId": "design-old-look-0a0b0c",
+            "templateVersion": 1,
+            "family": "lower-third",
+            "runtime": "declarative",
+            "tileName": "",
+            "pack": null,
+            "metadataPack": "esports-neon",
+            "animations": {
+              "layers": "own",
+              "in": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-out",
+                "durationMs": 250
+              },
+              "out": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-in",
+                "durationMs": 250
+              }
+            }
+          }
+        ]
+      },
+      "expected": {
+        "animations": {
+          "layers": "own",
+          "in": {
+            "type": "fade",
+            "direction": "left",
+            "easing": "ease-out",
+            "durationMs": 250
+          },
+          "out": {
+            "type": "fade",
+            "direction": "left",
+            "easing": "ease-in",
+            "durationMs": 250
+          }
+        },
+        "motionStyle": null,
+        "thumbnailMotionStyle": null,
+        "packName": null
+      }
+    },
+    {
+      "id": "blank-design-tied-show-smaller-id",
+      "operation": "motionStyle",
+      "input": {
+        "row": {
+          "id": "design",
+          "kind": "title",
+          "name": "design",
+          "hotkey": "",
+          "playOutAfterMs": 0,
+          "templateId": "design-blank-a1b2c3",
+          "templateVersion": 1,
+          "fields": {},
+          "style": {
+            "version": 1,
+            "preset": "compact-solid",
+            "anchor": "lower-left",
+            "fontFamily": "Segoe UI",
+            "nameSize": 42,
+            "titleSize": 28,
+            "nameColor": "#F4F7FA",
+            "titleColor": "#44C1A1",
+            "backgroundColor": "#0C1118",
+            "accentColor": "#44C1A1",
+            "backgroundOpacity": 0.9,
+            "padding": 20,
+            "width": 0.6,
+            "cornerRadius": 8,
+            "safeOffsetX": 0.05,
+            "safeOffsetY": 0.06,
+            "showLogo": true,
+            "logoScale": 1,
+            "isValid": true
+          },
+          "imagePath": null,
+          "image": null,
+          "followSources": false,
+          "dataBinding": null,
+          "sourceMappings": {},
+          "showClock": false,
+          "motion": null,
+          "variants": [],
+          "placement": null,
+          "clock": null
+        },
+        "templateId": "design-blank-a1b2c3",
+        "templateVersion": 1,
+        "showRows": [
+          {
+            "id": "a",
+            "kind": "guest",
+            "name": "a",
+            "hotkey": "",
+            "playOutAfterMs": 0,
+            "templateId": "studio-hour-lower-third",
+            "templateVersion": 1,
+            "fields": {},
+            "style": {
+              "version": 1,
+              "preset": "compact-solid",
+              "anchor": "lower-left",
+              "fontFamily": "Segoe UI",
+              "nameSize": 42,
+              "titleSize": 28,
+              "nameColor": "#F4F7FA",
+              "titleColor": "#44C1A1",
+              "backgroundColor": "#0C1118",
+              "accentColor": "#44C1A1",
+              "backgroundOpacity": 0.9,
+              "padding": 20,
+              "width": 0.6,
+              "cornerRadius": 8,
+              "safeOffsetX": 0.05,
+              "safeOffsetY": 0.06,
+              "showLogo": true,
+              "logoScale": 1,
+              "isValid": true
+            },
+            "imagePath": null,
+            "image": null,
+            "followSources": false,
+            "dataBinding": null,
+            "sourceMappings": {},
+            "showClock": false,
+            "motion": null,
+            "variants": [],
+            "placement": null,
+            "clock": null
+          },
+          {
+            "id": "b",
+            "kind": "guest",
+            "name": "b",
+            "hotkey": "",
+            "playOutAfterMs": 0,
+            "templateId": "studio-hour-lower-third",
+            "templateVersion": 1,
+            "fields": {},
+            "style": {
+              "version": 1,
+              "preset": "compact-solid",
+              "anchor": "lower-left",
+              "fontFamily": "Segoe UI",
+              "nameSize": 42,
+              "titleSize": 28,
+              "nameColor": "#F4F7FA",
+              "titleColor": "#44C1A1",
+              "backgroundColor": "#0C1118",
+              "accentColor": "#44C1A1",
+              "backgroundOpacity": 0.9,
+              "padding": 20,
+              "width": 0.6,
+              "cornerRadius": 8,
+              "safeOffsetX": 0.05,
+              "safeOffsetY": 0.06,
+              "showLogo": true,
+              "logoScale": 1,
+              "isValid": true
+            },
+            "imagePath": null,
+            "image": null,
+            "followSources": false,
+            "dataBinding": null,
+            "sourceMappings": {},
+            "showClock": false,
+            "motion": null,
+            "variants": [],
+            "placement": null,
+            "clock": null
+          },
+          {
+            "id": "c",
+            "kind": "guest",
+            "name": "c",
+            "hotkey": "",
+            "playOutAfterMs": 0,
+            "templateId": "news-signal-lower-third",
+            "templateVersion": 1,
+            "fields": {},
+            "style": {
+              "version": 1,
+              "preset": "compact-solid",
+              "anchor": "lower-left",
+              "fontFamily": "Segoe UI",
+              "nameSize": 42,
+              "titleSize": 28,
+              "nameColor": "#F4F7FA",
+              "titleColor": "#44C1A1",
+              "backgroundColor": "#0C1118",
+              "accentColor": "#44C1A1",
+              "backgroundOpacity": 0.9,
+              "padding": 20,
+              "width": 0.6,
+              "cornerRadius": 8,
+              "safeOffsetX": 0.05,
+              "safeOffsetY": 0.06,
+              "showLogo": true,
+              "logoScale": 1,
+              "isValid": true
+            },
+            "imagePath": null,
+            "image": null,
+            "followSources": false,
+            "dataBinding": null,
+            "sourceMappings": {},
+            "showClock": false,
+            "motion": null,
+            "variants": [],
+            "placement": null,
+            "clock": null
+          },
+          {
+            "id": "d",
+            "kind": "title",
+            "name": "d",
+            "hotkey": "",
+            "playOutAfterMs": 0,
+            "templateId": "news-signal-lower-third",
+            "templateVersion": 1,
+            "fields": {},
+            "style": {
+              "version": 1,
+              "preset": "compact-solid",
+              "anchor": "lower-left",
+              "fontFamily": "Segoe UI",
+              "nameSize": 42,
+              "titleSize": 28,
+              "nameColor": "#F4F7FA",
+              "titleColor": "#44C1A1",
+              "backgroundColor": "#0C1118",
+              "accentColor": "#44C1A1",
+              "backgroundOpacity": 0.9,
+              "padding": 20,
+              "width": 0.6,
+              "cornerRadius": 8,
+              "safeOffsetX": 0.05,
+              "safeOffsetY": 0.06,
+              "showLogo": true,
+              "logoScale": 1,
+              "isValid": true
+            },
+            "imagePath": null,
+            "image": null,
+            "followSources": false,
+            "dataBinding": null,
+            "sourceMappings": {},
+            "showClock": false,
+            "motion": null,
+            "variants": [],
+            "placement": null,
+            "clock": null
+          }
+        ],
+        "playoutDefault": {
+          "layers": "own",
+          "in": {
+            "type": "slide",
+            "direction": "left",
+            "easing": "ease-out",
+            "durationMs": 350
+          },
+          "out": {
+            "type": "fade",
+            "direction": "left",
+            "easing": "ease-in",
+            "durationMs": 250
+          }
+        },
+        "catalog": [
+          {
+            "templateId": "studio-hour-lower-third",
+            "templateVersion": 1,
+            "family": "lower-third",
+            "runtime": "declarative",
+            "tileName": "",
+            "pack": {
+              "id": "studio-hour",
+              "name": "Studio Hour"
+            },
+            "metadataPack": "studio-hour",
+            "animations": {
+              "layers": "own",
+              "in": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-out",
+                "durationMs": 300
+              },
+              "out": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-in",
+                "durationMs": 200
+              }
+            }
+          },
+          {
+            "templateId": "studio-hour-tile-name",
+            "templateVersion": 1,
+            "family": "tile-name",
+            "runtime": "declarative",
+            "tileName": "full",
+            "pack": {
+              "id": "studio-hour",
+              "name": "Studio Hour"
+            },
+            "metadataPack": "studio-hour",
+            "animations": {
+              "layers": "own",
+              "in": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-out",
+                "durationMs": 300
+              },
+              "out": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-in",
+                "durationMs": 200
+              }
+            }
+          },
+          {
+            "templateId": "studio-hour-tile-name-compact",
+            "templateVersion": 1,
+            "family": "tile-name",
+            "runtime": "declarative",
+            "tileName": "compact",
+            "pack": {
+              "id": "studio-hour",
+              "name": "Studio Hour"
+            },
+            "metadataPack": "studio-hour",
+            "animations": {
+              "layers": "own",
+              "in": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-out",
+                "durationMs": 300
+              },
+              "out": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-in",
+                "durationMs": 200
+              }
+            }
+          },
+          {
+            "templateId": "news-signal-lower-third",
+            "templateVersion": 1,
+            "family": "lower-third",
+            "runtime": "declarative",
+            "tileName": "",
+            "pack": {
+              "id": "news-signal",
+              "name": "News: Signal"
+            },
+            "metadataPack": "news-signal",
+            "animations": {
+              "layers": "own",
+              "in": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-out",
+                "durationMs": 300
+              },
+              "out": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-in",
+                "durationMs": 200
+              }
+            }
+          },
+          {
+            "templateId": "news-signal-tile-name",
+            "templateVersion": 1,
+            "family": "tile-name",
+            "runtime": "declarative",
+            "tileName": "full",
+            "pack": {
+              "id": "news-signal",
+              "name": "News: Signal"
+            },
+            "metadataPack": "news-signal",
+            "animations": {
+              "layers": "own",
+              "in": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-out",
+                "durationMs": 300
+              },
+              "out": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-in",
+                "durationMs": 200
+              }
+            }
+          },
+          {
+            "templateId": "news-signal-tile-name-compact",
+            "templateVersion": 1,
+            "family": "tile-name",
+            "runtime": "declarative",
+            "tileName": "compact",
+            "pack": {
+              "id": "news-signal",
+              "name": "News: Signal"
+            },
+            "metadataPack": "news-signal",
+            "animations": {
+              "layers": "own",
+              "in": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-out",
+                "durationMs": 300
+              },
+              "out": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-in",
+                "durationMs": 200
+              }
+            }
+          },
+          {
+            "templateId": "corporate-lower-third",
+            "templateVersion": 1,
+            "family": "lower-third",
+            "runtime": "declarative",
+            "tileName": "",
+            "pack": null,
+            "metadataPack": null,
+            "animations": {
+              "layers": "own",
+              "in": {
+                "type": "none",
+                "direction": "left",
+                "easing": "linear",
+                "durationMs": 0
+              },
+              "out": {
+                "type": "none",
+                "direction": "left",
+                "easing": "linear",
+                "durationMs": 0
+              }
+            }
+          },
+          {
+            "templateId": "design-blank-a1b2c3",
+            "templateVersion": 1,
+            "family": "lower-third",
+            "runtime": "declarative",
+            "tileName": "",
+            "pack": null,
+            "metadataPack": null,
+            "animations": {
+              "layers": "own",
+              "in": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-out",
+                "durationMs": 250
+              },
+              "out": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-in",
+                "durationMs": 250
+              }
+            }
+          },
+          {
+            "templateId": "design-news-look-d4e5f6",
+            "templateVersion": 1,
+            "family": "lower-third",
+            "runtime": "declarative",
+            "tileName": "",
+            "pack": null,
+            "metadataPack": "news-signal",
+            "animations": {
+              "layers": "own",
+              "in": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-out",
+                "durationMs": 250
+              },
+              "out": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-in",
+                "durationMs": 250
+              }
+            }
+          },
+          {
+            "templateId": "design-old-look-0a0b0c",
+            "templateVersion": 1,
+            "family": "lower-third",
+            "runtime": "declarative",
+            "tileName": "",
+            "pack": null,
+            "metadataPack": "esports-neon",
+            "animations": {
+              "layers": "own",
+              "in": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-out",
+                "durationMs": 250
+              },
+              "out": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-in",
+                "durationMs": 250
+              }
+            }
+          }
+        ]
+      },
+      "expected": {
+        "animations": {
+          "layers": "own",
+          "in": {
+            "type": "fade",
+            "direction": "left",
+            "easing": "ease-out",
+            "durationMs": 250
+          },
+          "out": {
+            "type": "fade",
+            "direction": "left",
+            "easing": "ease-in",
+            "durationMs": 250
+          }
+        },
+        "motionStyle": "news-signal",
+        "thumbnailMotionStyle": "news-signal",
+        "packName": "News: Signal"
+      }
+    },
+    {
+      "id": "blank-design-tile-names-rows-do-not-count",
+      "operation": "motionStyle",
+      "input": {
+        "row": {
+          "id": "design",
+          "kind": "title",
+          "name": "design",
+          "hotkey": "",
+          "playOutAfterMs": 0,
+          "templateId": "design-blank-a1b2c3",
+          "templateVersion": 1,
+          "fields": {},
+          "style": {
+            "version": 1,
+            "preset": "compact-solid",
+            "anchor": "lower-left",
+            "fontFamily": "Segoe UI",
+            "nameSize": 42,
+            "titleSize": 28,
+            "nameColor": "#F4F7FA",
+            "titleColor": "#44C1A1",
+            "backgroundColor": "#0C1118",
+            "accentColor": "#44C1A1",
+            "backgroundOpacity": 0.9,
+            "padding": 20,
+            "width": 0.6,
+            "cornerRadius": 8,
+            "safeOffsetX": 0.05,
+            "safeOffsetY": 0.06,
+            "showLogo": true,
+            "logoScale": 1,
+            "isValid": true
+          },
+          "imagePath": null,
+          "image": null,
+          "followSources": false,
+          "dataBinding": null,
+          "sourceMappings": {},
+          "showClock": false,
+          "motion": null,
+          "variants": [],
+          "placement": null,
+          "clock": null
+        },
+        "templateId": "design-blank-a1b2c3",
+        "templateVersion": 1,
+        "showRows": [
+          {
+            "id": "tiles",
+            "kind": "tileNames",
+            "name": "tiles",
+            "hotkey": "",
+            "playOutAfterMs": 0,
+            "templateId": "studio-hour-tile-name",
+            "templateVersion": 1,
+            "fields": {},
+            "style": {
+              "version": 1,
+              "preset": "compact-solid",
+              "anchor": "lower-left",
+              "fontFamily": "Segoe UI",
+              "nameSize": 42,
+              "titleSize": 28,
+              "nameColor": "#F4F7FA",
+              "titleColor": "#44C1A1",
+              "backgroundColor": "#0C1118",
+              "accentColor": "#44C1A1",
+              "backgroundOpacity": 0.9,
+              "padding": 20,
+              "width": 0.6,
+              "cornerRadius": 8,
+              "safeOffsetX": 0.05,
+              "safeOffsetY": 0.06,
+              "showLogo": true,
+              "logoScale": 1,
+              "isValid": true
+            },
+            "imagePath": null,
+            "image": null,
+            "followSources": false,
+            "dataBinding": null,
+            "sourceMappings": {},
+            "showClock": false,
+            "motion": null,
+            "variants": [],
+            "placement": null,
+            "clock": null
+          }
+        ],
+        "playoutDefault": {
+          "layers": "own",
+          "in": {
+            "type": "slide",
+            "direction": "left",
+            "easing": "ease-out",
+            "durationMs": 350
+          },
+          "out": {
+            "type": "fade",
+            "direction": "left",
+            "easing": "ease-in",
+            "durationMs": 250
+          }
+        },
+        "catalog": [
+          {
+            "templateId": "studio-hour-lower-third",
+            "templateVersion": 1,
+            "family": "lower-third",
+            "runtime": "declarative",
+            "tileName": "",
+            "pack": {
+              "id": "studio-hour",
+              "name": "Studio Hour"
+            },
+            "metadataPack": "studio-hour",
+            "animations": {
+              "layers": "own",
+              "in": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-out",
+                "durationMs": 300
+              },
+              "out": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-in",
+                "durationMs": 200
+              }
+            }
+          },
+          {
+            "templateId": "studio-hour-tile-name",
+            "templateVersion": 1,
+            "family": "tile-name",
+            "runtime": "declarative",
+            "tileName": "full",
+            "pack": {
+              "id": "studio-hour",
+              "name": "Studio Hour"
+            },
+            "metadataPack": "studio-hour",
+            "animations": {
+              "layers": "own",
+              "in": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-out",
+                "durationMs": 300
+              },
+              "out": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-in",
+                "durationMs": 200
+              }
+            }
+          },
+          {
+            "templateId": "studio-hour-tile-name-compact",
+            "templateVersion": 1,
+            "family": "tile-name",
+            "runtime": "declarative",
+            "tileName": "compact",
+            "pack": {
+              "id": "studio-hour",
+              "name": "Studio Hour"
+            },
+            "metadataPack": "studio-hour",
+            "animations": {
+              "layers": "own",
+              "in": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-out",
+                "durationMs": 300
+              },
+              "out": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-in",
+                "durationMs": 200
+              }
+            }
+          },
+          {
+            "templateId": "news-signal-lower-third",
+            "templateVersion": 1,
+            "family": "lower-third",
+            "runtime": "declarative",
+            "tileName": "",
+            "pack": {
+              "id": "news-signal",
+              "name": "News: Signal"
+            },
+            "metadataPack": "news-signal",
+            "animations": {
+              "layers": "own",
+              "in": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-out",
+                "durationMs": 300
+              },
+              "out": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-in",
+                "durationMs": 200
+              }
+            }
+          },
+          {
+            "templateId": "news-signal-tile-name",
+            "templateVersion": 1,
+            "family": "tile-name",
+            "runtime": "declarative",
+            "tileName": "full",
+            "pack": {
+              "id": "news-signal",
+              "name": "News: Signal"
+            },
+            "metadataPack": "news-signal",
+            "animations": {
+              "layers": "own",
+              "in": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-out",
+                "durationMs": 300
+              },
+              "out": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-in",
+                "durationMs": 200
+              }
+            }
+          },
+          {
+            "templateId": "news-signal-tile-name-compact",
+            "templateVersion": 1,
+            "family": "tile-name",
+            "runtime": "declarative",
+            "tileName": "compact",
+            "pack": {
+              "id": "news-signal",
+              "name": "News: Signal"
+            },
+            "metadataPack": "news-signal",
+            "animations": {
+              "layers": "own",
+              "in": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-out",
+                "durationMs": 300
+              },
+              "out": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-in",
+                "durationMs": 200
+              }
+            }
+          },
+          {
+            "templateId": "corporate-lower-third",
+            "templateVersion": 1,
+            "family": "lower-third",
+            "runtime": "declarative",
+            "tileName": "",
+            "pack": null,
+            "metadataPack": null,
+            "animations": {
+              "layers": "own",
+              "in": {
+                "type": "none",
+                "direction": "left",
+                "easing": "linear",
+                "durationMs": 0
+              },
+              "out": {
+                "type": "none",
+                "direction": "left",
+                "easing": "linear",
+                "durationMs": 0
+              }
+            }
+          },
+          {
+            "templateId": "design-blank-a1b2c3",
+            "templateVersion": 1,
+            "family": "lower-third",
+            "runtime": "declarative",
+            "tileName": "",
+            "pack": null,
+            "metadataPack": null,
+            "animations": {
+              "layers": "own",
+              "in": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-out",
+                "durationMs": 250
+              },
+              "out": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-in",
+                "durationMs": 250
+              }
+            }
+          },
+          {
+            "templateId": "design-news-look-d4e5f6",
+            "templateVersion": 1,
+            "family": "lower-third",
+            "runtime": "declarative",
+            "tileName": "",
+            "pack": null,
+            "metadataPack": "news-signal",
+            "animations": {
+              "layers": "own",
+              "in": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-out",
+                "durationMs": 250
+              },
+              "out": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-in",
+                "durationMs": 250
+              }
+            }
+          },
+          {
+            "templateId": "design-old-look-0a0b0c",
+            "templateVersion": 1,
+            "family": "lower-third",
+            "runtime": "declarative",
+            "tileName": "",
+            "pack": null,
+            "metadataPack": "esports-neon",
+            "animations": {
+              "layers": "own",
+              "in": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-out",
+                "durationMs": 250
+              },
+              "out": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-in",
+                "durationMs": 250
+              }
+            }
+          }
+        ]
+      },
+      "expected": {
+        "animations": {
+          "layers": "own",
+          "in": {
+            "type": "fade",
+            "direction": "left",
+            "easing": "ease-out",
+            "durationMs": 250
+          },
+          "out": {
+            "type": "fade",
+            "direction": "left",
+            "easing": "ease-in",
+            "durationMs": 250
+          }
+        },
+        "motionStyle": null,
+        "thumbnailMotionStyle": null,
+        "packName": null
+      }
+    },
+    {
+      "id": "curated-look",
+      "operation": "motionStyle",
+      "input": {
+        "row": {
+          "id": "corp",
+          "kind": "title",
+          "name": "corp",
+          "hotkey": "",
+          "playOutAfterMs": 0,
+          "templateId": "corporate-lower-third",
+          "templateVersion": 1,
+          "fields": {},
+          "style": {
+            "version": 1,
+            "preset": "compact-solid",
+            "anchor": "lower-left",
+            "fontFamily": "Segoe UI",
+            "nameSize": 42,
+            "titleSize": 28,
+            "nameColor": "#F4F7FA",
+            "titleColor": "#44C1A1",
+            "backgroundColor": "#0C1118",
+            "accentColor": "#44C1A1",
+            "backgroundOpacity": 0.9,
+            "padding": 20,
+            "width": 0.6,
+            "cornerRadius": 8,
+            "safeOffsetX": 0.05,
+            "safeOffsetY": 0.06,
+            "showLogo": true,
+            "logoScale": 1,
+            "isValid": true
+          },
+          "imagePath": null,
+          "image": null,
+          "followSources": false,
+          "dataBinding": null,
+          "sourceMappings": {},
+          "showClock": false,
+          "motion": null,
+          "variants": [],
+          "placement": null,
+          "clock": null
+        },
+        "templateId": "corporate-lower-third",
+        "templateVersion": 1,
+        "showRows": [
+          {
+            "id": "guest-a",
+            "kind": "guest",
+            "name": "guest-a",
+            "hotkey": "",
+            "playOutAfterMs": 0,
+            "templateId": "studio-hour-lower-third",
+            "templateVersion": 1,
+            "fields": {},
+            "style": {
+              "version": 1,
+              "preset": "compact-solid",
+              "anchor": "lower-left",
+              "fontFamily": "Segoe UI",
+              "nameSize": 42,
+              "titleSize": 28,
+              "nameColor": "#F4F7FA",
+              "titleColor": "#44C1A1",
+              "backgroundColor": "#0C1118",
+              "accentColor": "#44C1A1",
+              "backgroundOpacity": 0.9,
+              "padding": 20,
+              "width": 0.6,
+              "cornerRadius": 8,
+              "safeOffsetX": 0.05,
+              "safeOffsetY": 0.06,
+              "showLogo": true,
+              "logoScale": 1,
+              "isValid": true
+            },
+            "imagePath": null,
+            "image": null,
+            "followSources": false,
+            "dataBinding": null,
+            "sourceMappings": {},
+            "showClock": false,
+            "motion": null,
+            "variants": [],
+            "placement": null,
+            "clock": null
+          },
+          {
+            "id": "guest-b",
+            "kind": "guest",
+            "name": "guest-b",
+            "hotkey": "",
+            "playOutAfterMs": 0,
+            "templateId": "studio-hour-lower-third",
+            "templateVersion": 1,
+            "fields": {},
+            "style": {
+              "version": 1,
+              "preset": "compact-solid",
+              "anchor": "lower-left",
+              "fontFamily": "Segoe UI",
+              "nameSize": 42,
+              "titleSize": 28,
+              "nameColor": "#F4F7FA",
+              "titleColor": "#44C1A1",
+              "backgroundColor": "#0C1118",
+              "accentColor": "#44C1A1",
+              "backgroundOpacity": 0.9,
+              "padding": 20,
+              "width": 0.6,
+              "cornerRadius": 8,
+              "safeOffsetX": 0.05,
+              "safeOffsetY": 0.06,
+              "showLogo": true,
+              "logoScale": 1,
+              "isValid": true
+            },
+            "imagePath": null,
+            "image": null,
+            "followSources": false,
+            "dataBinding": null,
+            "sourceMappings": {},
+            "showClock": false,
+            "motion": null,
+            "variants": [],
+            "placement": null,
+            "clock": null
+          },
+          {
+            "id": "guest-c",
+            "kind": "guest",
+            "name": "guest-c",
+            "hotkey": "",
+            "playOutAfterMs": 0,
+            "templateId": "studio-hour-lower-third",
+            "templateVersion": 1,
+            "fields": {},
+            "style": {
+              "version": 1,
+              "preset": "compact-solid",
+              "anchor": "lower-left",
+              "fontFamily": "Segoe UI",
+              "nameSize": 42,
+              "titleSize": 28,
+              "nameColor": "#F4F7FA",
+              "titleColor": "#44C1A1",
+              "backgroundColor": "#0C1118",
+              "accentColor": "#44C1A1",
+              "backgroundOpacity": 0.9,
+              "padding": 20,
+              "width": 0.6,
+              "cornerRadius": 8,
+              "safeOffsetX": 0.05,
+              "safeOffsetY": 0.06,
+              "showLogo": true,
+              "logoScale": 1,
+              "isValid": true
+            },
+            "imagePath": null,
+            "image": null,
+            "followSources": false,
+            "dataBinding": null,
+            "sourceMappings": {},
+            "showClock": false,
+            "motion": null,
+            "variants": [],
+            "placement": null,
+            "clock": null
+          },
+          {
+            "id": "news",
+            "kind": "title",
+            "name": "news",
+            "hotkey": "",
+            "playOutAfterMs": 0,
+            "templateId": "news-signal-lower-third",
+            "templateVersion": 1,
+            "fields": {},
+            "style": {
+              "version": 1,
+              "preset": "compact-solid",
+              "anchor": "lower-left",
+              "fontFamily": "Segoe UI",
+              "nameSize": 42,
+              "titleSize": 28,
+              "nameColor": "#F4F7FA",
+              "titleColor": "#44C1A1",
+              "backgroundColor": "#0C1118",
+              "accentColor": "#44C1A1",
+              "backgroundOpacity": 0.9,
+              "padding": 20,
+              "width": 0.6,
+              "cornerRadius": 8,
+              "safeOffsetX": 0.05,
+              "safeOffsetY": 0.06,
+              "showLogo": true,
+              "logoScale": 1,
+              "isValid": true
+            },
+            "imagePath": null,
+            "image": null,
+            "followSources": false,
+            "dataBinding": null,
+            "sourceMappings": {},
+            "showClock": false,
+            "motion": null,
+            "variants": [],
+            "placement": null,
+            "clock": null
+          }
+        ],
+        "playoutDefault": {
+          "layers": "own",
+          "in": {
+            "type": "slide",
+            "direction": "left",
+            "easing": "ease-out",
+            "durationMs": 350
+          },
+          "out": {
+            "type": "fade",
+            "direction": "left",
+            "easing": "ease-in",
+            "durationMs": 250
+          }
+        },
+        "catalog": [
+          {
+            "templateId": "studio-hour-lower-third",
+            "templateVersion": 1,
+            "family": "lower-third",
+            "runtime": "declarative",
+            "tileName": "",
+            "pack": {
+              "id": "studio-hour",
+              "name": "Studio Hour"
+            },
+            "metadataPack": "studio-hour",
+            "animations": {
+              "layers": "own",
+              "in": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-out",
+                "durationMs": 300
+              },
+              "out": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-in",
+                "durationMs": 200
+              }
+            }
+          },
+          {
+            "templateId": "studio-hour-tile-name",
+            "templateVersion": 1,
+            "family": "tile-name",
+            "runtime": "declarative",
+            "tileName": "full",
+            "pack": {
+              "id": "studio-hour",
+              "name": "Studio Hour"
+            },
+            "metadataPack": "studio-hour",
+            "animations": {
+              "layers": "own",
+              "in": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-out",
+                "durationMs": 300
+              },
+              "out": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-in",
+                "durationMs": 200
+              }
+            }
+          },
+          {
+            "templateId": "studio-hour-tile-name-compact",
+            "templateVersion": 1,
+            "family": "tile-name",
+            "runtime": "declarative",
+            "tileName": "compact",
+            "pack": {
+              "id": "studio-hour",
+              "name": "Studio Hour"
+            },
+            "metadataPack": "studio-hour",
+            "animations": {
+              "layers": "own",
+              "in": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-out",
+                "durationMs": 300
+              },
+              "out": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-in",
+                "durationMs": 200
+              }
+            }
+          },
+          {
+            "templateId": "news-signal-lower-third",
+            "templateVersion": 1,
+            "family": "lower-third",
+            "runtime": "declarative",
+            "tileName": "",
+            "pack": {
+              "id": "news-signal",
+              "name": "News: Signal"
+            },
+            "metadataPack": "news-signal",
+            "animations": {
+              "layers": "own",
+              "in": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-out",
+                "durationMs": 300
+              },
+              "out": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-in",
+                "durationMs": 200
+              }
+            }
+          },
+          {
+            "templateId": "news-signal-tile-name",
+            "templateVersion": 1,
+            "family": "tile-name",
+            "runtime": "declarative",
+            "tileName": "full",
+            "pack": {
+              "id": "news-signal",
+              "name": "News: Signal"
+            },
+            "metadataPack": "news-signal",
+            "animations": {
+              "layers": "own",
+              "in": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-out",
+                "durationMs": 300
+              },
+              "out": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-in",
+                "durationMs": 200
+              }
+            }
+          },
+          {
+            "templateId": "news-signal-tile-name-compact",
+            "templateVersion": 1,
+            "family": "tile-name",
+            "runtime": "declarative",
+            "tileName": "compact",
+            "pack": {
+              "id": "news-signal",
+              "name": "News: Signal"
+            },
+            "metadataPack": "news-signal",
+            "animations": {
+              "layers": "own",
+              "in": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-out",
+                "durationMs": 300
+              },
+              "out": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-in",
+                "durationMs": 200
+              }
+            }
+          },
+          {
+            "templateId": "corporate-lower-third",
+            "templateVersion": 1,
+            "family": "lower-third",
+            "runtime": "declarative",
+            "tileName": "",
+            "pack": null,
+            "metadataPack": null,
+            "animations": {
+              "layers": "own",
+              "in": {
+                "type": "none",
+                "direction": "left",
+                "easing": "linear",
+                "durationMs": 0
+              },
+              "out": {
+                "type": "none",
+                "direction": "left",
+                "easing": "linear",
+                "durationMs": 0
+              }
+            }
+          },
+          {
+            "templateId": "design-blank-a1b2c3",
+            "templateVersion": 1,
+            "family": "lower-third",
+            "runtime": "declarative",
+            "tileName": "",
+            "pack": null,
+            "metadataPack": null,
+            "animations": {
+              "layers": "own",
+              "in": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-out",
+                "durationMs": 250
+              },
+              "out": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-in",
+                "durationMs": 250
+              }
+            }
+          },
+          {
+            "templateId": "design-news-look-d4e5f6",
+            "templateVersion": 1,
+            "family": "lower-third",
+            "runtime": "declarative",
+            "tileName": "",
+            "pack": null,
+            "metadataPack": "news-signal",
+            "animations": {
+              "layers": "own",
+              "in": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-out",
+                "durationMs": 250
+              },
+              "out": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-in",
+                "durationMs": 250
+              }
+            }
+          },
+          {
+            "templateId": "design-old-look-0a0b0c",
+            "templateVersion": 1,
+            "family": "lower-third",
+            "runtime": "declarative",
+            "tileName": "",
+            "pack": null,
+            "metadataPack": "esports-neon",
+            "animations": {
+              "layers": "own",
+              "in": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-out",
+                "durationMs": 250
+              },
+              "out": {
+                "type": "fade",
+                "direction": "left",
+                "easing": "ease-in",
+                "durationMs": 250
+              }
+            }
+          }
+        ]
+      },
+      "expected": {
+        "animations": {
+          "layers": "own",
+          "in": {
+            "type": "slide",
+            "direction": "left",
+            "easing": "ease-out",
+            "durationMs": 350
+          },
+          "out": {
+            "type": "fade",
+            "direction": "left",
+            "easing": "ease-in",
+            "durationMs": 250
+          }
+        },
+        "motionStyle": null,
+        "thumbnailMotionStyle": null,
+        "packName": null
+      }
+    }
+  ]
+}

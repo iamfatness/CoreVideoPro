@@ -195,6 +195,10 @@ public static partial class GraphicsBuilder
     }
 
     // ---- motion ----------------------------------------------------------------------------
+    /// <summary>The Builder's "Fade" for a pack look (300 ms in, 200 ms out). Public so the Builder control and the pack motion upgrade
+    /// (#1420 ruling 16) share one literal.</summary>
+    public static NativeGraphicsAnimations PackFade { get; } = new() {
+        In = new() { Type = "fade", DurationMs = 300, Easing = "ease-out" }, Out = new() { Type = "fade", DurationMs = 200, Easing = "ease-in" } };
     /// <summary>What the instance plays for a pack look: its own authored motion (layered, "own") unless a preset
     /// was picked, at <paramref name="speed"/>. Mirrors <see cref="GraphicsPlayoutService"/> so the private
     /// preview plays exactly what Program will.</summary>

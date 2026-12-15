@@ -394,6 +394,49 @@ gets no style).
   is a known pack, and its `motion` block styles its rows like a built-in
   pack's. A built-in pack keeps the style of its own id.
 
+### Which pack the Windows shell names (#1420, Task 10)
+
+`GraphicsMotionStyleChoice.For(template, showRows, catalog)` is the one rule
+(shared with the Mac through `contracts/graphics-shell/motion-style.vectors.json`):
+a pack look names its own pack; a design names its manifest's `metadata.pack`
+(a design made from a look keeps its look's) when that pack is installed, else
+the show's pack by the Tile names rule (`GraphicsTileNames.ShowPack`: the pack
+most guest / lower third rows use, packs with a tile name pair only, ties to the
+smaller id); a curated, imported or compatibility look names none. Never a pack
+the catalog does not list.
+
+- **Rail (`GraphicsPlayoutService`).** Create sends `motionStyle` when there is
+  one (a curated row's body is unchanged). A cue update that changes the motion
+  sends `animations` and `motionStyle` together (`null` = none). It is sent under
+  `whole` too; the core ignores it there. Update on air sends Program's
+  `motionStyle` back unchanged.
+- **Styled rows read in/out none (review carry T9-c1).** The shell compares its
+  motion through `GraphicsMotionStyleChoice.SameMotion`: a styled report matches
+  a sent `own` motion with the same style, layers and speed, whatever in/out was
+  sent, so a styled row never reads as changed for ever. A different
+  `motionStyle` from Program's is a design change (Show again), like a template
+  version (`DesignDiffers`, Tile names `TileLookChangedOnAir`).
+- **Row thumbnails** send the same `motionStyle` as the row's instance, so the key
+  equals Program's content hash, but only for a row playing its own motion (no
+  row Slide / Fade / Cut): the request has no `animations`.
+  `graphics-motion-style-preparing` is a transient refusal, retried with the
+  other busy reasons.
+- **Private preview.** `GraphicsWorkspaceSession.Preview` stamps the draft's
+  `MotionStyle` (judged on a Designer scratch's own manifest, show rows from
+  `GraphicsWorkspaceLibrary`), and `NativeGraphicsPreview` sends it, so the
+  Builder and Designer previews play what Program will. It is never stored with
+  a draft or a saved cue. The Design workspace's cue commands (Cues &
+  automation) send none.
+- **Slow styles.** A Cue that times out while the row reports
+  `motionStyleWarning: "motion-style-slow"` says so on the row ("The graphic's
+  pack motion is taking longer than usual to prepare. Retry when ready.")
+  instead of the generic "still preparing".
+- **Gateway.** `motionStyle` is a known key on create, update and thumbnail: a
+  lowercase id or null, else `invalid-motion-style`. The gateway and playlist
+  rows accept the whole-graphic easings `expo-out`, `quint-out` and `back-out`
+  (a playlist row takes back-out only on a slide, as the core does; the
+  gateway leaves that refusal to the core).
+
 ## One colour field (graphics styles slice 2)
 
 `CvColorField` (`WinUI/Controls/CvColorField.cs`, model in

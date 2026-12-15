@@ -20,6 +20,11 @@ public static class GraphicsCoreReasons
         // W6 Task 6.2 fix round 3: the group hold table is full (64), never reachable for a group with plates.
         ["graphics-group-holds-full"] = "Tile names could not be held down: too many hidden name groups. Show or remove an old Tile names row, then try again.",
         ["cleared-group-holds-full"] = "Cleared. Some tile names could not be held down; the next cut may bring them back.",
+        // #1420 pack motion style.
+        ["graphics-motion-style-unknown"] = "This graphic's style pack is not installed in the graphics engine, so its motion cannot play. Reinstall the pack or pick another look.",
+        ["invalid-motion-style"] = "The graphics engine refused this graphic's motion style.",
+        ["graphics-motion-style-preparing"] = "The graphic's pack motion is still being prepared. It retries by itself.",
+        ["motion-style-slow"] = "The graphic's pack motion is taking longer than usual to prepare. Retry when ready.",
         ["graphics-hold-outside-scenes"] = "Tile names are not held down: Program is not in a scene that names people.",
     };
 

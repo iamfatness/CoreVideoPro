@@ -73,14 +73,17 @@ public sealed class GraphicsPlayoutTileNamesTests : IDisposable
         static NativeGraphicsOperationResult Ok(string id, long revision, string reason = "accepted") => new() { Accepted = true, InstanceId = id, CurrentRevision = revision, Reason = reason };
         static NativeGraphicsInstance Shown(NativeGraphicsInstance i) => i with {
             ProgramRevision = i.Revision, Visibility = "visible", ProgramFields = i.Fields, ProgramTemplateVersion = i.TemplateVersion, ProgramAnimations = i.Animations,
-            ProgramStyle = i.Style, ProgramPlacement = i.Placement, ProgramImage = i.Image, ProgramPalette = i.Palette };
+            ProgramStyle = i.Style, ProgramPlacement = i.Placement, ProgramImage = i.Image, ProgramPalette = i.Palette, ProgramMotionStyle = i.MotionStyle };
+        // Like the core (#1420 Task 9): the pack motion style a revision was sent with; absent on an update keeps it.
+        static string? StyleOf(JsonElement input, string? current) =>
+            input.TryGetProperty("motionStyle", out var ms) ? (ms.ValueKind == JsonValueKind.String ? ms.GetString() : null) : current;
         switch (action) {
             case "graphics.instance.create":
                 if (_state.Instances.Count >= 32) return Task.FromResult(new NativeGraphicsOperationResult { Reason = "instance-capacity" });
                 _state = _state with { Instances = [.. _state.Instances, new() {
                     InstanceId = id, Revision = 1, TemplateId = input.GetProperty("templateId").GetString()!, TemplateVersion = input.GetProperty("templateVersion").GetInt32(),
                     Scope = input.TryGetProperty("scope", out var createScope) ? createScope.GetString()! : "global", Palette = input.TryGetProperty("palette", out var pal) ? pal.Clone() : null,
-                    SceneIds = Strings(input, "sceneIds"), ExceptSceneIds = Strings(input, "exceptSceneIds"), FollowScene = input.TryGetProperty("followScene", out var createFollow) && createFollow.GetBoolean(), Animations = JsonSerializer.Deserialize<NativeGraphicsAnimations>(input.GetProperty("animations"), Json)!,
+                    SceneIds = Strings(input, "sceneIds"), ExceptSceneIds = Strings(input, "exceptSceneIds"), FollowScene = input.TryGetProperty("followScene", out var createFollow) && createFollow.GetBoolean(), Animations = JsonSerializer.Deserialize<NativeGraphicsAnimations>(input.GetProperty("animations"), Json)!, MotionStyle = StyleOf(input, null),
                     Placement = input.TryGetProperty("placement", out var place) && place.ValueKind == JsonValueKind.Object ? JsonSerializer.Deserialize<NativeGraphicsPlacement>(place, Json) : null,
                     Fields = JsonSerializer.Deserialize<NativeGraphicsFields>(input.GetProperty("fields"), Json)!,
                     Binding = input.TryGetProperty("binding", out var b) && b.ValueKind == JsonValueKind.Object ? JsonSerializer.Deserialize<SourceInstanceIdentity>(b, Json) : null,
@@ -112,6 +115,7 @@ public sealed class GraphicsPlayoutTileNamesTests : IDisposable
                         Palette = input.TryGetProperty("palette", out var np) ? np.Clone() : i.Palette,
                         Placement = input.TryGetProperty("placement", out var nplace) ? (nplace.ValueKind == JsonValueKind.Object ? JsonSerializer.Deserialize<NativeGraphicsPlacement>(nplace, Json) : null) : i.Placement,
                         Animations = input.TryGetProperty("animations", out var na) && na.ValueKind == JsonValueKind.Object ? JsonSerializer.Deserialize<NativeGraphicsAnimations>(na, Json)! : i.Animations,
+                        MotionStyle = StyleOf(input, i.MotionStyle),
                         Tile = input.TryGetProperty("tile", out var nt) && nt.ValueKind == JsonValueKind.Object && i.Tile is { } tile
                             ? tile with { CompactTemplateId = nt.GetProperty("compactTemplateId").GetString()!, CompactTemplateVersion = nt.GetProperty("compactTemplateVersion").GetInt32() } : i.Tile };
                     return program ? Shown(next) : next; }) };
@@ -560,7 +564,7 @@ public sealed class GraphicsPlayoutTileNamesTests : IDisposable
         Assert.True((await service.EnsureInstanceAsync(entry)).Accepted);
         var id = GraphicsPlayoutService.InstanceIdFor(entry);
         _state = _state with { Instances = [.. _state.Instances.Select(i => i.InstanceId == id ? i with { ProgramRevision = i.Revision, Visibility = "visible", ProgramFields = i.Fields, ProgramTemplateVersion = i.TemplateVersion,
-            ProgramAnimations = i.Animations, ProgramStyle = i.Style, ProgramPlacement = i.Placement, ProgramImage = i.Image, ProgramPalette = i.Palette } : i)] };
+            ProgramAnimations = i.Animations, ProgramStyle = i.Style, ProgramPlacement = i.Placement, ProgramImage = i.Image, ProgramPalette = i.Palette, ProgramMotionStyle = i.MotionStyle } : i)] };
         service.Observe(_state); Clear();
         Assert.False(service.RowDirtyOnAir("guest"));
         var renamed = entry with { Bindings = new Dictionary<string, string> { ["name"] = "Ada Lovelace", ["title"] = "CTO" } };

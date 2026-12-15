@@ -37,8 +37,13 @@ public sealed record NativeGraphicsDraft(string TemplateId, int TemplateVersion,
     /// compatibility look, which keeps drawing from its appearance.</summary>
     public IReadOnlyDictionary<string, string>? PaletteWire(GraphicsPalette? palette) =>
         Declarative && palette is not null ? palette.Resolve(BrandOverrides) : null;
+    /// <summary>Pack motion style (#1420 Task 10) the private preview plays: the pack <see cref="Services.GraphicsMotionStyleChoice.For"/> names for
+    /// this draft's template in the show, stamped by <see cref="Services.GraphicsWorkspaceSession.Preview"/>. Never stored with the draft (a saved
+    /// cue keeps its shape); it rides only the preview wire.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string? MotionStyle { get; init; }
     public NativeGraphicsPreview ForPreview(NativeGraphicsPreviewPlay? play = null, GraphicsPalette? palette = null) =>
-        new(TemplateId, TemplateVersion, Fields, StyleWire(), Animations, Placement, Scratch, Image, play) { Palette = PaletteWire(palette) };
+        new(TemplateId, TemplateVersion, Fields, StyleWire(), Animations, Placement, Scratch, Image, play) { Palette = PaletteWire(palette), MotionStyle = MotionStyle };
 }
 public sealed record NativeGraphicsPreviewPlay(string Mode, int Token);
 public sealed record GraphicsFitCopy(string Text, string Title);
@@ -53,6 +58,9 @@ public sealed record NativeGraphicsPreview(string TemplateId, int TemplateVersio
     public IReadOnlyDictionary<string, string>? Palette { get; init; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public GraphicsFitRequest? FitCheck { get; init; }
+    /// <summary>Pack motion style (#1420): a pack id, or absent for none (the core's authoring draft key <c>motionStyle</c>).</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? MotionStyle { get; init; }
 }
 
 public sealed record NativeGraphicsPlacement

@@ -17,8 +17,7 @@ namespace CoreVideoPro.WinUI.Controls;
 public sealed partial class GraphicsBuilderControl
 {
     private const string PackMotionId = "pack";
-    private static readonly NativeGraphicsAnimations PackFade = new() {
-        In = new() { Type = "fade", DurationMs = 300, Easing = "ease-out" }, Out = new() { Type = "fade", DurationMs = 200, Easing = "ease-in" } };
+    private static NativeGraphicsAnimations PackFade => GraphicsBuilder.PackFade;
 
     private readonly VariableSizedWrapGrid _styles = new() { Orientation = Orientation.Horizontal, ItemWidth = 84, ItemHeight = 34, Margin = new Thickness(0, 0, 0, 2) };
     private readonly StackPanel _elements = new() { Spacing = 4 };
