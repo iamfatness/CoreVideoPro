@@ -4,9 +4,10 @@
 //
 // A layer whose move is `focus` enters blurred and sharpens while it fades in
 // (GraphicsMotion: blurPx goes radius -> 0 as opacity goes 0 -> 1). Each GPU
-// compositor (D3D11, Metal) draws such a run, while placement.blurPx > 0, as a
+// compositor (D3D11, Metal) draws such a run, while focusBlurRuns(blurPx), as a
 // blur of the run's OWN atlas slice instead of the sharp textured quad. A
-// settled run (blurPx 0) resolves nothing and costs nothing.
+// settled run (blurPx 0) resolves nothing and costs nothing. Decide with
+// focusBlurRuns / resolveFocusBlurDraw, never with `blurPx > 0`.
 //
 // The machinery is the backdrop blur's (compositor/BackdropBlur.h): the same
 // kernel plan (backdropKernel: power-of-two downsample, <= 12-tap radius,
@@ -108,6 +109,20 @@ inline bool resolveFocusBlurDraw(const graphics::GraphicsRunLayout& layout, size
   out.kernel = backdropKernel(placement.blurPx * 0.5 * double(slice.width) / placement.destination.width);
   out.region = backdropLayerRegion({slice.x, slice.y, slice.x + slice.width, slice.y + slice.height}, out.kernel);
   return out.region.lowWidth > 0 && out.region.lowHeight > 0;
+}
+
+// D3D11's sharp run draw is a full-screen triangle under a viewport set to the
+// destination. Its left and top edges are triangle edges (pixel centre inside,
+// top-left rule), but its right and bottom edges are the rasterizer's implicit
+// viewport scissor, which TRUNCATES a fractional extent: the column/row whose
+// centre lies inside a fractional right/bottom edge is not drawn (measured,
+// D3D11FocusBlur.FocusPassHonoursTheMaskAndRevealEdge, hardware and WARP).
+// The D3D11 focus pass applies this to its bounds so a blurred run covers
+// exactly the pixels its sharp draw does and nothing pops at the hand-off.
+// Metal decides its own coverage against its own sharp draw (Task 8).
+inline void clipToD3D11ViewportScissor(FocusBlurDraw& draw) {
+  draw.bounds.x1 = std::min(draw.bounds.x1, int(std::floor(draw.destination[2])));
+  draw.bounds.y1 = std::min(draw.bounds.y1, int(std::floor(draw.destination[3])));
 }
 
 // The one constant block every stage of both shaders reads (160 bytes, every

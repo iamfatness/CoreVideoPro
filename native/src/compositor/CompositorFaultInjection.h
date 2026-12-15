@@ -161,4 +161,19 @@ inline void setProgramBufferTextureFaultForTest(ProgramBufferTextureFaultFn faul
   programBufferTextureFaultSlot().store(fault, std::memory_order_release);
 }
 
+// #1420 focus pull: in-process tests may make the D3D11/Metal focus pass behave
+// as if it never initialized, to prove a blurring run then draws sharp and the
+// frame says `graphics-focus-unavailable`. Read only while a run is blurring
+// (never for a sharp run), one relaxed load. No command or environment variable arms it.
+inline std::atomic<bool>& focusBlurUnavailableFlag() noexcept {
+  static std::atomic<bool> armed{false};
+  return armed;
+}
+[[nodiscard]] inline bool focusBlurUnavailableForTest() noexcept {
+  return focusBlurUnavailableFlag().load(std::memory_order_relaxed);
+}
+inline void setFocusBlurUnavailableForTest(bool unavailable) noexcept {
+  focusBlurUnavailableFlag().store(unavailable, std::memory_order_relaxed);
+}
+
 }  // namespace corevideo::compositor

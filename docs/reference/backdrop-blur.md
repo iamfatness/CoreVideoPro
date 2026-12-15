@@ -44,7 +44,44 @@ focus reference (`focusBlurReference`) blurs **all four premultiplied channels**
 sharp run's premultiplied blend (`src * k + dst * (1 - src.a * k)`, k = opacity x reveal-edge coverage);
 an RGB-only blur would draw opaque boxes around text. Its constant block is `FocusBlurShaderConstants`
 (160 bytes). The D3D11 and Metal passes are judged against that reference with
-`kBackdropReferenceTolerance`; until they land a focus run draws sharp with its fade.
+`kBackdropReferenceTolerance`. D3D11 is below ("Focus pull (per-run blur)"); until the Metal pass lands a
+focus run draws sharp with its fade on Mac.
+
+## Focus pull (per-run blur) on D3D11 (#1420)
+
+`D3D11BackdropBlur::applyRun`, called from `D3D11Compositor::drawOverlayLayer`'s run loop
+(`drawFocusRun`) instead of the sharp textured quad, only for a run where `focusBlurRuns(placement.blurPx)`
+and `resolveFocusBlurDraw` succeeds. Every other run, and every graphic without a focus entrance, takes the
+unchanged sharp path: no new render-thread work when nothing is blurring.
+
+- **Source = the run's own atlas slice.** The downsample reads the overlay atlas SRV directly (no region
+  copy, no Program read) with integer loads clamped to the slice (`source.zw`, further clamped to the
+  atlas), so the neighbouring slices 2 px away never leak in. Never blur a run by reading Program.
+- **Alpha-preserving stages** (ruling 4): `focusDownsample`, `focusBlur` and `focusComposite` in
+  `kFocusPixelShaders` carry all four premultiplied channels; the glass stages stay RGB-only. The
+  composite bilinear-upsamples with the sharp draw's uv mapping, multiplies by opacity x the reveal-edge
+  feather (the overlay shader's expression), and blends premultiplied (ONE, INV_SRC_ALPHA, the
+  compositor's `premultipliedBlendState_`), scissored to `bounds`.
+- **Coverage = the sharp draw's** (carry T6-c2, measured): pixel centre inside the destination on the left
+  and top (triangle edges), but the right and bottom are D3D11's implicit viewport scissor, which truncates
+  a fractional edge. `clipToD3D11ViewportScissor` applies that to the bounds;
+  `D3D11FocusBlur.FocusPassHonoursTheMaskAndRevealEdge` draws the same run with the real overlay shader
+  and the focus pass over a transparent target and finds them identical (max 0 levels) on the RTX 4090
+  and on WARP, including the mask scissor and the feather.
+- **Scratch:** the two half-float low planes the glass pass already reserves with Program (nothing new is
+  allocated, nothing is created per frame). A slice whose low-resolution size exceeds them is refused.
+- **Per run per frame:** three low-resolution draws and one composite draw, four constant-buffer
+  `Map(WRITE_DISCARD)`s; no create, copy, read-back, flush or wait.
+- **Failure:** pass not ready, scratch not reserved, no bound target or a refused draw: the run draws
+  sharp (with its fade) and the frame carries `graphics-focus-unavailable` and `health: degraded`.
+  Tests force it with `setFocusBlurUnavailableForTest` (`CompositorFaultInjection.h`).
+- **The NDI graphics key pass** draws focus runs too (the run's own pixels, alpha preserved).
+
+Parity: `D3D11FocusBlur.RunPassMatchesTheCpuReference` (a text-like premultiplied slice between red
+neighbours, blurPx 12 / 8 / 2, at 1920x1080 and at an odd 1366x769 with the run off the bottom edge):
+max 1 level on every channel against `focusBlurReference`. End to end,
+`D3D11FocusBlur.CompositorFocusPullSharpensToTheSharpRaster`: a settled focus layer is pixel-identical to
+the same template with a fade, and mid-entrance it is softer (max text step 49 vs 111) with no warning.
 
 ## Where the code is
 
@@ -133,6 +170,20 @@ bytes), idle desktop, isolated pass:
 Two plates cost about 0.2 % of the 16.67 ms frame, and the worst case the schema permits about 1.3 %. On
 this GPU the pass is very likely to fit with large headroom. That is an inference from an isolated
 measurement, not proof of the gate.
+
+**Focus pull** (`D3D11FocusBlurBench.*`, same harness; measured 2026-12-15, same RTX 4090, Release
+`corevideo-native-tests.exe`, isolated pass): four runs blurred together, a lower third's name and title
+(996x62, 996x42) and a Q&A's question and asker (1400x120, 600x48), at 1080p and at 4K (sizes x2). The 16
+tile-name plates of the outputs workload never focus (spec 6.6), so they add no focus work.
+
+| Workload (4 runs) | blurPx | Downsample | GPU mean | p99 | max | Per run | CPU encode mean / p99 |
+|---|---|---|---|---|---|---|---|
+| 1080p, entrance start | 24 | 4 | 38 us | 39 us | 41 us | 9.5 us | 2.4 us / 6.0 us |
+| 1080p, mid-ease | 6 | 2 | 34 us | 35 us | 37 us | 8.5 us | 2.7 us / 17.8 us |
+| 4K, entrance start | 48 | 8 | 60 us | 61 us | 62 us | 15 us | 3.2 us / 20.3 us |
+| 4K, mid-ease | 12 | 2 | 54 us | 55 us | 57 us | 13.5 us | 4.5 us / 22.3 us |
+
+Four focus runs cost about 0.2 % (1080p) and 0.4 % (4K) of a 16.67 ms frame on this GPU, isolated.
 
 **Unverified:** the outputs release gate itself. No 30-minute outputs soak with two glass pack graphics
 plus a crawl on air at 1080p60 has been run. The bench measures the pass in isolation on an idle GPU, not

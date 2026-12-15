@@ -27,6 +27,15 @@ _Moved verbatim from `CLAUDE.md` (#737). Paths are relative to the repo root._
   base template, its id@version and its hash never change. Do not call it from the loader or the
   registry: the core does not know a show's pack until an instance names `motionStyle`.
 
+- **Never blur a graphics run by reading Program; it must read its own atlas slice (#1420 focus
+  pull).** A run is premultiplied text on transparent: blurring what is already composited beneath
+  it (the glass pass's source) would smear the scene into the text and draw an opaque box. The D3D11
+  pass reads the run's slice from the atlas SRV with every load clamped to the slice (slices sit 2 px
+  apart), blurs all four channels and composites premultiplied (`D3D11BackdropBlur::applyRun`,
+  `compositor/FocusBlur.h`). Decide with `focusBlurRuns`, never `blurPx > 0`. The D3D11 sharp run
+  draw's right/bottom edges are the implicit viewport scissor, which truncates a fractional edge
+  (hardware and WARP), so the focus bounds go through `clipToD3D11ViewportScissor`.
+
 - **Atlas run geometry has one implementation: `graphics::placeRun` (styles slice 8, 2026-11-28).**
   The D3D11 and Metal overlay loops used to duplicate motion, crawl and mask math. Both now call
   `placeRun` and `revealEdgeConstants` and only map the result to API state. Put new per-run motion
