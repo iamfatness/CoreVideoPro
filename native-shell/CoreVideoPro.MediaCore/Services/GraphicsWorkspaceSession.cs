@@ -89,7 +89,7 @@ public sealed partial class GraphicsWorkspaceSession
                 preview = preview with { Fields = fields };
             }
             preview = ApplyOperatorTestCopy(preview);
-            return preview is null ? null : preview with { MotionStyle = PreviewMotionStyle(preview) };
+            return preview is null ? null : preview with { MotionStyle = MotionStyleFor(preview.TemplateId, preview.TemplateVersion) };
         }
     }
     /// <summary>The show's rows, for the pack motion style a preview plays (<see cref="GraphicsMotionStyleChoice.For"/>: a blank design takes the
@@ -98,20 +98,29 @@ public sealed partial class GraphicsWorkspaceSession
     /// <summary>#1420 Task 10: the pack motion style the private preview plays, named exactly as the rail's instance names it, so the preview
     /// plays what Program will. Review fix round 1: <see cref="Preview"/> is read several times per Designer pointer move, so the answer is
     /// cached on its inputs (template id and version, the catalog lists and the show rows, all by reference) and never parses a manifest: a
-    /// Designer scratch keeps its installed design's <c>metadata.pack</c> (the Designer never edits it). Only a full catalog row is judged
-    /// (a summary row has no document, so its <c>metadata.pack</c> is unknown): none until it arrives, as the rail refuses to air it.</summary>
-    private string? PreviewMotionStyle(NativeGraphicsDraft draft)
+    /// Designer scratch keeps its installed design's <c>metadata.pack</c> (the Designer never edits it). A design is judged on its full catalog
+    /// row only (a summary row has no document, so its <c>metadata.pack</c> is unknown): none until it arrives, as the rail refuses to air it.
+    /// A pack look's summary row already names its pack, which is all <see cref="GraphicsMotionStyleChoice.For"/> reads for it (Task 13).
+    /// #1420 Task 13 (carry T10-c1): this is the session's ONE resolution path, shared by the private preview, the Builder's Motion list
+    /// (<see cref="DraftMotionStyle"/>) and every Cues &amp; automation command that sends <c>animations</c> (create, Cue / Update on air,
+    /// restore / duplicate, starters), so they name the same style as the rail's instance (<see cref="GraphicsPlayoutService"/>).</summary>
+    private string? MotionStyleFor(string templateId, int templateVersion)
     {
         if (State is not { } state) return null;
         var rows = ShowRows?.Invoke() ?? [];
-        var key = (draft.TemplateId, draft.TemplateVersion, state.Templates, state.TemplateSummary, rows);
+        var key = (templateId, templateVersion, state.Templates, state.TemplateSummary, rows);
         if (_previewMotionStyle is { } cached && cached.Key.Equals(key)) return cached.Style;
         MotionStyleResolutions++;
-        var template = state.Templates.FirstOrDefault(t => t.TemplateId == draft.TemplateId && t.TemplateVersion == draft.TemplateVersion && !t.SummaryOnly);
+        var matches = state.Templates.Where(t => t.TemplateId == templateId && t.TemplateVersion == templateVersion);
+        var template = matches.FirstOrDefault(t => !t.SummaryOnly) ?? matches.FirstOrDefault(t => t.Pack is { Id.Length: > 0 });
         var style = template is null ? null : GraphicsMotionStyleChoice.For(template, rows, state.TemplateSummary);
         _previewMotionStyle = (key, style);
         return style;
     }
+    /// <summary>The pack whose motion style the current draft plays (null = none): what the Builder's Motion list is named for.</summary>
+    public string? DraftMotionStyle => Draft is { } draft ? MotionStyleFor(draft.TemplateId, draft.TemplateVersion) : null;
+    /// <summary>That pack's name as the catalog lists it ("Studio Hour"), or null.</summary>
+    public string? DraftMotionStyleName => DraftMotionStyle is { } style && State is { } state ? GraphicsMotionStyleChoice.PackName(style, state.TemplateSummary) : null;
     private ((string, int, IReadOnlyList<NativeGraphicsTemplate>, IReadOnlyList<NativeGraphicsTemplate>, IReadOnlyList<GraphicsPlaylistRow>) Key, string? Style)? _previewMotionStyle;
     /// <summary>Test seam: how many times the preview's pack style was resolved (a cache miss).</summary>
     internal int MotionStyleResolutions { get; private set; }
@@ -563,6 +572,7 @@ public sealed partial class GraphicsWorkspaceSession
             var body = new Dictionary<string, object?> { ["instanceId"] = id, ["templateId"] = template.TemplateId,
                 ["templateVersion"] = template.TemplateVersion, ["scope"] = scope, ["sceneId"] = sceneId, ["fields"] = draft.Fields, ["style"] = draft.StyleWire(), ["palette"] = draft.PaletteWire(Palette), ["animations"] = draft.Animations, ["placement"] = draft.Placement, ["image"] = draft.Image, ["binding"] = draft.Binding };
             AddSlot(body, template);
+            AddMotionStyle(body, template.TemplateId, template.TemplateVersion, create: true);
             if (!await Send("graphics.instance.create", body, cancellation)) return false;
             // Selection here is deliberate operator intent, not metadata refresh.
             Busy = false; Select(id); Busy = true; if(draft.Scratch is not null) {Draft=draft;NotifyPreview();} return true;
@@ -728,6 +738,7 @@ public sealed partial class GraphicsWorkspaceSession
         if (cue.SceneIds is { Count: > 0 }) body["sceneIds"] = cue.SceneIds; else body["sceneId"] = cue.SceneId;
         if (binding is not null) body["binding"] = binding;
         AddSlot(body, State?.Templates.FirstOrDefault(t => t.TemplateId == draft.TemplateId && t.TemplateVersion == draft.TemplateVersion));
+        AddMotionStyle(body, draft.TemplateId, draft.TemplateVersion, create: true);
         if (!await Send("graphics.instance.create", body, cancellation)) return false;
         Busy = false; Select(id); Busy = true;
         Draft=draft with {Binding=binding};NotifyPreview();
@@ -746,11 +757,21 @@ public sealed partial class GraphicsWorkspaceSession
         if (Draft is not { } draft || Selected is not { } selected) { Status = "Choose a cue first."; return false; }
         if(draft.Scratch is not null) { Status="Save the edited template as an immutable version before Cue or Update."; return false; }
         var fields = selected.Clock is null ? draft.Fields : JsonSerializer.SerializeToElement(draft.Fields.EnumerateObject().Where(p=>p.Name!="time").ToDictionary(p=>p.Name,p=>p.Value.Clone()),Json);
-        var result = await SendOperation("graphics.instance.update", new() { ["instanceId"] = selected.InstanceId, ["expectedRevision"] = _draftBaseRevision,
-            ["target"] = target, ["templateVersion"] = draft.TemplateVersion, ["fields"] = fields, ["style"] = draft.StyleWire(), ["palette"] = draft.PaletteWire(Palette), ["animations"] = draft.Animations, ["placement"] = draft.Placement, ["image"] = draft.Image, ["binding"] = draft.Binding }, cancellation);
+        var body = new Dictionary<string, object?> { ["instanceId"] = selected.InstanceId, ["expectedRevision"] = _draftBaseRevision,
+            ["target"] = target, ["templateVersion"] = draft.TemplateVersion, ["fields"] = fields, ["style"] = draft.StyleWire(), ["palette"] = draft.PaletteWire(Palette), ["animations"] = draft.Animations, ["placement"] = draft.Placement, ["image"] = draft.Image, ["binding"] = draft.Binding };
+        AddMotionStyle(body, draft.TemplateId, draft.TemplateVersion, create: false);
+        var result = await SendOperation("graphics.instance.update", body, cancellation);
         if (result is {Accepted:true,CurrentRevision:>0} && result.InstanceId == selected.InstanceId)
             _draftBaseRevision = result.CurrentRevision;
         return result.Accepted;
+    }
+    /// <summary>#1420 Task 13 (carry T10-c1): name the pack motion style on a Cues &amp; automation command exactly as the rail does
+    /// (<see cref="GraphicsPlayoutService"/>): a create carries it only when there is one; an update always says which, null = none (an absent
+    /// key would keep the instance's current style). Resolved by <see cref="MotionStyleFor"/>, the path the private preview uses.</summary>
+    private void AddMotionStyle(Dictionary<string, object?> body, string templateId, int templateVersion, bool create)
+    {
+        var style = MotionStyleFor(templateId, templateVersion);
+        if (style is not null || !create) body["motionStyle"] = style;
     }
     private Task<bool> SelectedCommand(string action, Dictionary<string, object?> extra, CancellationToken cancellation)
     {

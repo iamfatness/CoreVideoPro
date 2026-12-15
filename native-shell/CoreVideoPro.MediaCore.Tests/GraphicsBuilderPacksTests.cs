@@ -169,6 +169,151 @@ public sealed class GraphicsBuilderPacksTests
         Assert.Equal("m", GraphicsBuilder.SizeOf(null));
     }
 
+    // ---- #1420 Task 13: "<Pack> motion" is the row Motion default (spec 6.5) --------------------------------------------------------
+
+    [Fact]
+    public void PackMotionIsTheDefaultAndIsNamedForThePack()
+    {
+        Assert.Equal("Studio Hour motion", GraphicsBuilder.PackMotionLabel("Studio Hour"));
+        // The list: the pack's motion first (the default), then Fade, Cut and the four Slides.
+        Assert.Equal(["Studio Hour motion", "Fade", "Cut", "Slide in from left", "Slide in from right", "Slide up from below", "Slide down from above"],
+            GraphicsBuilder.MotionChoices("Studio Hour"));
+        Assert.Equal("Plays the Studio Hour style's choreography. Fade, Cut and Slide replace it for this graphic.", GraphicsBuilder.PackMotionTooltip("Studio Hour"));
+        // No pack style: the classic list, unchanged.
+        Assert.Equal(GraphicsBuilder.MotionPresets.Select(m => m.Label), GraphicsBuilder.MotionChoices(null));
+    }
+
+    [Fact]
+    public void ADesignInAStudioHourShowOffersStudioHourMotion()
+    {
+        var catalog = GraphicsMotionStyleChoiceTests.Catalog();
+        var state = new NativeGraphicsState { SchemaVersion = 1, CoreEpoch = "e", Templates = catalog };
+        var session = new GraphicsWorkspaceSession((_, _, _) => Task.FromResult(new NativeGraphicsOperationResult { Accepted = true }), () => state) {
+            ShowRows = GraphicsMotionStyleChoiceTests.StudioHourShow };
+        session.Observe(state);
+        session.Browse(catalog.Single(t => t.TemplateId == GraphicsMotionStyleChoiceTests.BlankDesign));
+        Assert.Equal("studio-hour", session.DraftMotionStyle);
+        Assert.Equal("Studio Hour", session.DraftMotionStyleName);
+        Assert.Equal("Studio Hour motion", GraphicsBuilder.MotionChoices(session.DraftMotionStyleName)[0]);
+        // A pack look names its own pack whatever the show uses.
+        session.Browse(catalog.Single(t => t.TemplateId == "news-signal-lower-third"));
+        Assert.Equal("News: Signal motion", GraphicsBuilder.MotionChoices(session.DraftMotionStyleName)[0]);
+        // A curated look has no pack style: the classic list.
+        session.Browse(catalog.Single(t => t.TemplateId == "corporate-lower-third"));
+        Assert.Null(session.DraftMotionStyleName);
+        // A blank design in a show with no pack has none either.
+        session.ShowRows = () => [];
+        session.Browse(catalog.Single(t => t.TemplateId == GraphicsMotionStyleChoiceTests.BlankDesign));
+        Assert.Null(session.DraftMotionStyleName);
+    }
+
+    [Fact]
+    public void APackLookWhoseFullRowHasNotArrivedStillNamesItsPack()
+    {
+        // A summary-only catalog row still names its pack (templatePacks); only a design needs its full row (metadata.pack).
+        var catalog = GraphicsMotionStyleChoiceTests.Catalog();
+        var summary = catalog.Single(t => t.TemplateId == "news-signal-lower-third") with { SummaryOnly = true, Definition = default };
+        var state = new NativeGraphicsState { SchemaVersion = 1, CoreEpoch = "e", Templates = [.. catalog.Where(t => t.TemplateId != summary.TemplateId), summary] };
+        var session = new GraphicsWorkspaceSession((_, _, _) => Task.FromResult(new NativeGraphicsOperationResult { Accepted = true }), () => state) {
+            ShowRows = GraphicsMotionStyleChoiceTests.StudioHourShow };
+        session.Observe(state);
+        session.Browse(summary);
+        Assert.Equal("news-signal", session.DraftMotionStyle);
+    }
+
+    [Fact]
+    public void PackMotionAtEverySpeedSendsOwnWithSpeed()
+    {
+        var catalog = GraphicsMotionStyleChoiceTests.Catalog();
+        foreach (var template in new[] { catalog.Single(t => t.TemplateId == "studio-hour-lower-third"), catalog.Single(t => t.TemplateId == GraphicsMotionStyleChoiceTests.BlankDesign) })
+            foreach (var (label, speed) in GraphicsBuilder.SpeedChoices) {
+                Assert.Contains(speed, new[] { .5, .75, 1, 1.5, 2 });
+                var motion = GraphicsBuilder.EffectiveMotion(template, null, speed, GraphicsPlayoutService.Motion);
+                Assert.Equal("own", motion.Layers);
+                Assert.Equal(speed == 1 ? null : speed, motion.Speed);
+                Assert.True(GraphicsPlaylistRow.ValidMotion(motion), label);
+            }
+        Assert.Equal(["0.5×", "0.75×", "1.0×", "1.5×", "2.0×"], GraphicsBuilder.SpeedChoices.Select(c => c.Label));
+    }
+
+    /// <summary>A design now offers the pack list: a row saved from the classic list with a Quick (150 ms) slide is re-saved unchanged while the
+    /// operator keeps that pick; a new pick saves the pack list's preset.</summary>
+    [Fact]
+    public void APackListPickKeepsTheRowsOwnTimingUntilItChanges()
+    {
+        var quickSlide = GraphicsBuilder.MotionFor("slide-left", 150)!;
+        Assert.Same(quickSlide, GraphicsBuilder.PackListMotion("slide-left", quickSlide));
+        Assert.Equal(GraphicsBuilder.MotionFor("slide-up", 300), GraphicsBuilder.PackListMotion("slide-up", quickSlide));
+        Assert.Null(GraphicsBuilder.PackListMotion(GraphicsBuilder.PackMotionPresetId, quickSlide));
+        Assert.Equal(GraphicsBuilder.PackFade, GraphicsBuilder.PackListMotion("default", null));
+        var slowFade = GraphicsBuilder.PackFade with { In = GraphicsBuilder.PackFade.In with { DurationMs = 600 } };
+        Assert.Same(slowFade, GraphicsBuilder.PackListMotion("default", slowFade));
+        Assert.Equal(GraphicsBuilder.MotionFor("cut", 300), GraphicsBuilder.PackListMotion("cut", null));
+    }
+
+    /// <summary>Carry T4-c1: a pack's own motion that eases with expo-out, quint-out or (on a slide) back-out reaches the Builder's private
+    /// preview: the draft's motion check accepts it at every speed.</summary>
+    [Fact]
+    public void TheBuilderAcceptsThePackStyleEasings()
+    {
+        var look = GraphicsMotionStyleChoiceTests.Catalog().Single(t => t.TemplateId == "studio-hour-lower-third");
+        foreach (var (inEase, type) in new[] { ("expo-out", "fade"), ("quint-out", "fade"), ("back-out", "slide") }) {
+            var template = look with { Animations = new() { In = new() { Type = type, Direction = "left", DurationMs = 400, Easing = inEase },
+                Out = new() { Type = "fade", DurationMs = 200, Easing = "ease-in" } } };
+            var state = new NativeGraphicsState { SchemaVersion = 1, CoreEpoch = "e", Templates = [template] };
+            var session = new GraphicsWorkspaceSession((_, _, _) => Task.FromResult(new NativeGraphicsOperationResult { Accepted = true }), () => state);
+            session.Observe(state);
+            session.Browse(template);
+            foreach (var (_, speed) in GraphicsBuilder.SpeedChoices) {
+                var motion = GraphicsBuilder.EffectiveMotion(template, null, speed, GraphicsPlayoutService.Motion);
+                session.SetAnimations(motion);
+                Assert.Equal(motion, session.Draft!.Animations);
+            }
+        }
+    }
+
+    /// <summary>Carry T10-c1: the Design workspace's Cues &amp; automation commands name the same pack style the rail names (one resolution
+    /// path, <see cref="GraphicsWorkspaceSession.DraftMotionStyle"/>): create, update (Cue / Update on air) and restore / duplicate.</summary>
+    [Fact]
+    public async Task CuesAndAutomationCommandsSendTheRailsMotionStyle()
+    {
+        var catalog = GraphicsMotionStyleChoiceTests.Catalog();
+        var design = catalog.Single(t => t.TemplateId == GraphicsMotionStyleChoiceTests.BlankDesign);
+        NativeGraphicsState state = new() { SchemaVersion = 1, CoreEpoch = "e", Templates = catalog };
+        var sent = new List<(string Action, JsonElement Body)>();
+        var session = new GraphicsWorkspaceSession((action, json, _) => {
+            using var doc = JsonDocument.Parse(json); var body = doc.RootElement.Clone();
+            sent.Add((action, body));
+            if (action == "graphics.instance.create")
+                state = state with { Instances = [.. state.Instances, new NativeGraphicsInstance { InstanceId = body.GetProperty("instanceId").GetString()!, TemplateId = body.GetProperty("templateId").GetString()!,
+                    TemplateVersion = 1, Revision = 1, Fields = new() }] };
+            return Task.FromResult(new NativeGraphicsOperationResult { Accepted = true, CurrentRevision = 2 });
+        }, () => state) { ShowRows = GraphicsMotionStyleChoiceTests.StudioHourShow };
+        session.Observe(state);
+        session.Browse(design);
+        // The rail's answer for this design in this show.
+        var rail = GraphicsMotionStyleChoice.For(design, GraphicsMotionStyleChoiceTests.StudioHourShow(), state.TemplateSummary);
+        Assert.Equal("studio-hour", rail);
+
+        Assert.True(await session.CreateAsync(design));
+        Assert.Equal(rail, sent.Last(s => s.Action == "graphics.instance.create").Body.GetProperty("motionStyle").GetString());
+
+        Assert.True(await session.CueAsync());
+        var update = sent.Last(s => s.Action == "graphics.instance.update").Body;
+        Assert.Equal(rail, update.GetProperty("motionStyle").GetString());
+
+        Assert.True(await session.DuplicateAsync());
+        Assert.Equal(rail, sent.Last(s => s.Action == "graphics.instance.create").Body.GetProperty("motionStyle").GetString());
+
+        // A curated look names no style: create leaves the key out; an update says none (null) so a style it had is dropped, as the rail does.
+        var curated = catalog.Single(t => t.TemplateId == "corporate-lower-third");
+        session.Browse(curated);
+        Assert.True(await session.CreateAsync(curated));
+        Assert.False(sent.Last(s => s.Action == "graphics.instance.create").Body.TryGetProperty("motionStyle", out _));
+        Assert.True(await session.CueAsync());
+        Assert.Equal(JsonValueKind.Null, sent.Last(s => s.Action == "graphics.instance.update").Body.GetProperty("motionStyle").ValueKind);
+    }
+
     [Fact]
     public void PackDefaultMotionPlaysThePacksOwnLayeredMotionAtTheChosenSpeed()
     {
@@ -181,6 +326,11 @@ public sealed class GraphicsBuilderPacksTests
         Assert.Equal(("whole", "slide", .5), (picked.Layers, picked.In.Type, picked.Speed!.Value));
         // A classic look without row motion keeps the playout default fade.
         Assert.Equal(GraphicsPlayoutService.Motion, GraphicsBuilder.EffectiveMotion(NewsAndSports[5], null, null, GraphicsPlayoutService.Motion));
+        // #1420 Task 13 (spec 6.5): Fade, Cut and every Slide are explicit choices and still flatten the graphic to `whole`, at every speed.
+        foreach (var explicitMotion in new[] { GraphicsBuilder.PackFade, GraphicsBuilder.MotionFor("cut", 300)! }
+                     .Concat(GraphicsBuilder.MotionPresets.Where(m => m.Id.StartsWith("slide-", StringComparison.Ordinal)).Select(m => GraphicsBuilder.MotionFor(m.Id, 300)!)))
+            foreach (var (_, speed) in GraphicsBuilder.SpeedChoices)
+                Assert.Equal("whole", GraphicsBuilder.EffectiveMotion(pack, explicitMotion, speed, GraphicsPlayoutService.Motion).Layers);
         // Speed is on the wire only when it is not 1, and only inside the core's range.
         Assert.DoesNotContain("speed", JsonSerializer.Serialize(GraphicsPlayoutService.Motion, Web));
         Assert.Contains("\"speed\":1.5", JsonSerializer.Serialize(motion, Web));

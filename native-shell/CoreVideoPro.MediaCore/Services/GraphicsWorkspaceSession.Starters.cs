@@ -36,9 +36,11 @@ public sealed partial class GraphicsWorkspaceSession
             if (State?.CoreEpoch != epoch) { Status = "The media core reconnected. Add the show template again; nothing was shown."; return false; }
             var draft = graphic.Draft;
             var id = "graphic-" + Guid.NewGuid().ToString("N");
-            if (!await Send("graphics.instance.create", new() { ["instanceId"] = id, ["templateId"] = draft.TemplateId,
+            var body = new Dictionary<string, object?> { ["instanceId"] = id, ["templateId"] = draft.TemplateId,
                 ["templateVersion"] = draft.TemplateVersion, ["scope"] = "global", ["fields"] = draft.Fields,
-                ["style"] = draft.StyleWire(), ["palette"] = draft.PaletteWire(Palette), ["animations"] = draft.Animations, ["placement"] = draft.Placement, ["image"] = draft.Image }, cancellation)) {
+                ["style"] = draft.StyleWire(), ["palette"] = draft.PaletteWire(Palette), ["animations"] = draft.Animations, ["placement"] = draft.Placement, ["image"] = draft.Image };
+            AddMotionStyle(body, draft.TemplateId, draft.TemplateVersion, create: true);
+            if (!await Send("graphics.instance.create", body, cancellation)) {
                 Status = $"Added {added.Count} of four hidden graphics before the operation stopped: {Status}. Nothing was shown; existing graphics were kept.";
                 return false;
             }

@@ -425,12 +425,18 @@ the catalog does not list.
   `MotionStyle` (show rows from `GraphicsWorkspaceLibrary`), and
   `NativeGraphicsPreview` sends it, so the
   Builder and Designer previews play what Program will. It is never stored with
-  a draft or a saved cue. The Design workspace's cue commands (Cues &
-  automation) send none. `Preview` is read several times per Designer pointer
+  a draft or a saved cue. `Preview` is read several times per Designer pointer
   move, so the style is cached on its inputs (template id/version, the catalog
   lists, the show rows) and no manifest is parsed: a Designer scratch keeps its
   installed design's `metadata.pack` (the Designer never edits it). A design
-  whose full catalog row has not arrived previews with no style until it does.
+  whose full catalog row has not arrived previews with no style until it does;
+  a pack look's summary row already names its pack, so it is styled at once.
+- **Cues & automation (Task 13, carry T10-c1).** The Design workspace's own
+  commands name the same style through the same session path
+  (`GraphicsWorkspaceSession.MotionStyleFor`, also behind `Preview` and
+  `DraftMotionStyle`): create, restore / duplicate and the starter graphics send
+  `motionStyle` when there is one; Cue and Update on air (`graphics.instance.update`
+  with the draft's `animations`) always send it, `null` = none, as the rail does.
 - **Slow styles.** A Cue that times out while the row reports
   `motionStyleWarning: "motion-style-slow"` says so on the row ("The graphic's
   pack motion is taking longer than usual to prepare. Retry when ready.")
@@ -703,15 +709,29 @@ strip and a pack look brings the pack knobs. Code: `GraphicsBuilder.Packs.cs`
   placement. Full-width bars (bounds 1920 wide: the News ticker and title) run
   edge to edge by design and are never snapped. Placement follows the compositor rule (the anchor point of the box
   sits at the frame's anchor point plus x, y).
-- **Motion and speed.** A pack look's Motion list starts with **Pack default**
-  (the row's `motion` stays null and the instance plays the pack's own authored
-  layered motion, `layers: "own"`), then Fade, Cut and the slides. **Speed** is
-  0.5× / 0.75× / 1.0× / 1.5× / 2.0×, saved as the row's `motionSpeed` (omitted at 1)
-  and sent as the core's `animations.speed`
-  ([native instances](volt-native-instances.md)). `GraphicsBuilder.EffectiveMotion`
-  is shared by playout and the Builder preview, so Play in shows what Show will
-  play. Playout now also gives a pack look with no row motion its own motion
-  instead of the playout default fade (as designs already were).
+- **Motion and speed (#1420 Task 13, spec 6.5).** Whenever the graphic plays a
+  pack's motion style (`GraphicsWorkspaceSession.DraftMotionStyle`, the same
+  `GraphicsMotionStyleChoice.For` answer the rail sends: a pack look, or a design
+  that plays its look's or the show's pack), the Motion list starts with
+  **"<Pack> motion"**, named for the pack (`GraphicsBuilder.PackMotionLabel`, e.g.
+  "Studio Hour motion"). It is the default: the row's `motion` stays null and the
+  instance plays the pack's layered style, `layers: "own"`. Then Fade
+  (`GraphicsBuilder.PackFade`), Cut and the four slides (`GraphicsBuilder.MotionChoices`).
+  Tooltip: "Plays the <Pack> style's choreography. Fade, Cut and Slide replace it
+  for this graphic." **The design rule:** Fade, Cut and Slide are explicit choices
+  and always play `whole` (they flatten the layer choreography), at every speed;
+  only "<Pack> motion" plays the style. **Speed** is 0.5× / 0.75× / 1.0× / 1.5× / 2.0×
+  and applies to "<Pack> motion" too, saved as the row's `motionSpeed` (omitted
+  at 1) and sent as the core's `animations.speed`
+  ([native instances](volt-native-instances.md)). A graphic with no pack style
+  (a curated or classic look, a blank design in a show with no pack) keeps the
+  classic list (Fade (default), Cut, slides; Quick / Normal / Slow). The list is
+  swapped only when the pack's name changes (a design's style can arrive with its
+  full catalog row after it opened), and the operator's choice is carried across
+  the swap. A row's own motion is kept exactly while its preset stays picked
+  (`GraphicsBuilder.PackListMotion`): a design row saved from the classic list
+  with a Quick slide keeps its 150 ms when re-saved from the pack list. `GraphicsBuilder.EffectiveMotion` is shared by playout and the Builder
+  preview, so Play in shows what Show will play.
 - **Optional elements.** Second line and Tag switch to the sibling look in the
   same pack (`GraphicsBuilder.Sibling`: one-line, two-line, name + tag lower
   thirds; a tag rides with the second line), carrying every typed text field
@@ -729,7 +749,7 @@ strip and a pack look brings the pack knobs. Code: `GraphicsBuilder.Packs.cs`
   pack looks to its fixture and checks, at 1360×768, 1600×900 and 1080p: News
   selected with its 2 cards, preview at least 630 / 840 / 950 px wide, 5 colour
   roles inside the inspector, Position / Size / Safe area, optional elements,
-  Pack default motion, Add speaker, and Play in / Play out / Loop / Save to show /
+  "News: Signal motion" as the Motion default, Add speaker, and Play in / Play out / Loop / Save to show /
   Save & Cue on the captured page (`graphics-builder-pack-*.png`). It renders no
   native pixels (the probe has no core), so its cards say "preparing".
 - **Not done here.** The Mac Builder (slice 13, blocked on the Metal private
@@ -1711,7 +1731,7 @@ new graphic). Pure decisions are `GraphicsTileNamesLook`:
   **Place in the tile** (Top/Bottom × Left/Centre/Right; the core reads a plate's placement anchor inside the person's tile and |x|, |y| as
   insets of at least 16 px, so `GraphicsTileNamesLook.Placement` saves ±16 and `RowFrom` normalizes any drag or safe-area placement,
   the default saving as no override); **Size** S/M/L (placement scale, applied by the core to the full AND the compact plate:
-  `buildCompactRevision` copies the full revision's placement since this change); **Motion** (Pack default, at most 5 motion units by
+  `buildCompactRevision` copies the full revision's placement since this change); **Motion** ("<Pack> motion", the default, at most 5 motion units by
   the pack lint, or a whole-graphic preset, 0 node units, at a speed). Not offered: Typeface / name and second-line sizes (a declarative
   look takes no `nameSize`; the core ignores `fontFamily` for it), names list, Names from Sources, Second line / Tag (they would leave
   the tile name looks), Safe area, Hides after (plates stay until Hide), Save & Cue. The fields area says where names come from and

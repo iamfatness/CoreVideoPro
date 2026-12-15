@@ -614,7 +614,7 @@ internal static partial class GraphicsWorkspaceLayoutProbe
             foreach (var label in GraphicsTileNamesLook.PositionChoices.Select(c => c.Label).Concat(["S", "M", "L"]))
                 Require(Descendants(form).OfType<Microsoft.UI.Xaml.Controls.Primitives.ToggleButton>().Any(b => NameOf(b) == label && Shown(b) && b.ActualWidth >= 24), $"Tile names control {label} is missing or squeezed.");
             Require(Descendants(form).OfType<CvColorField>().Count(Shown) >= 3, "The Tile names editor shows no colour roles.");
-            Require(Descendants(form).OfType<ComboBox>().Single(c => c.Header?.ToString() == "Motion").SelectedItem as string == "Pack default", "Tile names motion does not start on Pack default.");
+            Require(Descendants(form).OfType<ComboBox>().Single(c => c.Header?.ToString() == "Motion").SelectedItem as string == GraphicsBuilder.PackMotionLabel("Talk: Studio"), "Tile names motion does not start on Talk: Studio motion (#1420 Task 13).");
             Require(Descendants(form).OfType<TextBlock>().Any(t => t.Text == GraphicsTileNamesLook.NamesNote && Shown(t)), "The Tile names editor does not say where each plate's name comes from.");
             foreach (var (w, h, suffix) in new[] { (1320d, 640d, "1360x768"), (1840d, 820d, "1080p") })
             {
@@ -730,7 +730,7 @@ internal static partial class GraphicsWorkspaceLayoutProbe
                 Require(Descendants(form).OfType<CheckBox>().Any(c => c.Content?.ToString() == "Safe area 90 %" && c.IsChecked == true && c.ActualHeight > 0), $"Safe area is not on at {suffix}.");
                 Require(Descendants(form).OfType<CheckBox>().Any(c => c.Content?.ToString() == "Second line" && c.IsChecked == true) &&
                     Descendants(form).OfType<CheckBox>().Any(c => c.Content?.ToString() == "Tag" && c.IsChecked == false && c.IsEnabled), $"Optional elements do not reflect the two-line look at {suffix}.");
-                Require(Descendants(form).OfType<ComboBox>().Single(c => c.Header?.ToString() == "Motion").SelectedItem as string == "Pack default", $"A pack look does not default to Pack default motion at {suffix}.");
+                Require(Descendants(form).OfType<ComboBox>().Single(c => c.Header?.ToString() == "Motion").SelectedItem as string == GraphicsBuilder.PackMotionLabel("News: Signal"), $"A pack look does not default to its pack's motion (News: Signal motion) at {suffix}.");
                 Require(Descendants(form).OfType<Button>().Any(b => b.Content?.ToString() == "+ Add speaker"), "Add speaker is missing from the names list.");
                 static bool Shown(DependencyObject? element) { for (; element is not null; element = VisualTreeHelper.GetParent(element)) if (element is UIElement { Visibility: Visibility.Collapsed }) return false; return true; }
                 Require(Descendants(form).OfType<ComboBox>().Where(c => c.Header?.ToString() == "Position").All(c => !Shown(c)), $"The nine-anchor Position list shows for a pack look at {suffix}.");

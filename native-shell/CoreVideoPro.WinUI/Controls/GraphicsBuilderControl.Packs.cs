@@ -16,8 +16,7 @@ namespace CoreVideoPro.WinUI.Controls;
 /// Pure decisions live in <see cref="GraphicsBuilder"/> (GraphicsBuilder.Packs.cs).</summary>
 public sealed partial class GraphicsBuilderControl
 {
-    private const string PackMotionId = "pack";
-    private static NativeGraphicsAnimations PackFade => GraphicsBuilder.PackFade;
+    private const string PackMotionId = GraphicsBuilder.PackMotionPresetId;
 
     private readonly VariableSizedWrapGrid _styles = new() { Orientation = Orientation.Horizontal, ItemWidth = 84, ItemHeight = 34, Margin = new Thickness(0, 0, 0, 2) };
     private readonly StackPanel _elements = new() { Spacing = 4 };
@@ -32,7 +31,9 @@ public sealed partial class GraphicsBuilderControl
     private readonly Button _addSpeaker = StudioBrushes.GhostButton("+ Add speaker");
     private readonly TextBlock _speakers = Note("");
     private string _styleId = "", _stylesSignature = "", _styleTemplateKey = "";
-    private bool _packMotion;
+    /// <summary>The pack whose motion the Motion list offers ("Studio Hour"), or null for the classic list.</summary>
+    private string? _packMotionName;
+    private bool PackMotionList => _packMotionName is not null;
 
     // ---- Tile names editor (owner requirement 2026-11-30) ------------------------------------
     // Opened only for the Tile names row: its looks are the packs' tile name plates, and its knobs are the ones a plate honours
@@ -242,20 +243,26 @@ public sealed partial class GraphicsBuilderControl
     private GraphicsBuilderPack? CurrentPack => _session?.Template is { Pack: not null } t
         ? GraphicsBuilder.PacksFor(Kind, _session.State).FirstOrDefault(p => p.Id == t.Pack!.Id) : null;
 
-    /// <summary>Swaps the Motion / Speed choices when the look moves between a pack and a classic look.</summary>
+    /// <summary>#1420 Task 13 (spec 6.5): the Motion list follows the pack motion style the draft plays (<see cref="GraphicsWorkspaceSession.DraftMotionStyle"/>,
+    /// the resolution the rail and the private preview use): a pack look, or a design that plays its look's or the show's pack, lists
+    /// "&lt;Pack&gt; motion" first (the default), then Fade, Cut and the Slides, with speeds as multipliers. No style: the classic presets.
+    /// The list is swapped only when the style's name changes; the operator's choice is carried across the swap (a design's style can
+    /// arrive after it opened, with its full catalog row), and the swap runs inside _loading so it is not an edit
+    /// (docs/reference/winui-crash-class-0xc000027b.md: ItemsSource replaced whole, SelectedIndex set after, no re-entrant handler).</summary>
     private void SyncMotionItems()
     {
-        var pack = _session?.Template?.Pack is not null;
-        if (pack == _packMotion && _motion.ItemsSource is not null) return;
-        _packMotion = pack;
+        var name = _session?.DraftMotionStyleName;
+        if (name == _packMotionName && _motion.ItemsSource is not null) return;
+        var hadList = _motion.ItemsSource is not null;
+        var keepMotion = hadList ? SelectedMotion : null; var keepSpeed = hadList ? SelectedSpeed : null;
+        _packMotionName = name;
         var wasLoading = _loading; _loading = true;
         try {
-            _motion.ItemsSource = pack ? new[] { "Pack default" }.Concat(GraphicsBuilder.MotionPresets.Select(m => m.Id == "default" ? "Fade" : m.Label)).ToArray()
-                : GraphicsBuilder.MotionPresets.Select(m => m.Label).ToArray();
-            _speed.ItemsSource = pack ? GraphicsBuilder.SpeedChoices.Select(c => c.Label).ToArray() : GraphicsBuilder.MotionSpeeds.Select(m => m.Label).ToArray();
-            SetMotion(null);
+            _motion.ItemsSource = GraphicsBuilder.MotionChoices(name).ToArray();
+            _speed.ItemsSource = PackMotionList ? GraphicsBuilder.SpeedChoices.Select(c => c.Label).ToArray() : GraphicsBuilder.MotionSpeeds.Select(m => m.Label).ToArray();
+            SetMotion(keepMotion, keepSpeed);
         } finally { _loading = wasLoading; }
-        ToolTipService.SetToolTip(_motion, pack ? "Pack default plays this style's own choreography. Shown on Program when you Show it; Play in previews it here."
+        ToolTipService.SetToolTip(_motion, name is not null ? GraphicsBuilder.PackMotionTooltip(name)
             : "How the graphic comes in and goes out on air. Shown on Program when you Show it; Play in previews it here.");
     }
 
