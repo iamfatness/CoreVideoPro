@@ -658,3 +658,35 @@ TEST(RtmpFfmpegArgs, ACaBundlePathWithSpacesIsQuotedAsOneArgument) {
   const std::string args = corevideo::modules::buildRtmpFfmpegArguments(config);
   EXPECT_NE(args.find("-ca_file \"/Library/Application Support/CoreVideo Pro/ca.pem\""), std::string::npos) << args;
 }
+
+// #1452: the raw-video fallback converts and labels BT.709 limited. swscale's
+// default for a BGRA pipe is BT.601, the exact defect fixed on every other output.
+TEST(RtmpFfmpegArgs, RawBgraIsConvertedAndLabelledBt709Limited) {
+  auto config = baseConfig();
+  config.videoInputPixelFormat = "bgra";
+  const auto args = buildRtmpFfmpegArguments(config);
+  EXPECT_NE(args.find("-vf scale=out_color_matrix=bt709:out_range=tv,setparams=range=tv:colorspace=bt709:"
+                      "color_primaries=bt709:color_trc=bt709"), std::string::npos) << args;
+  EXPECT_NE(args.find("-colorspace bt709 -color_primaries bt709 -color_trc bt709 -color_range tv"),
+            std::string::npos) << args;
+}
+
+TEST(RtmpFfmpegArgs, RawNv12TapIsLabelledButNeverReconverted) {
+  auto config = baseConfig();
+  config.videoInputPixelFormat = "nv12";
+  const auto args = buildRtmpFfmpegArguments(config);
+  EXPECT_EQ(args.find("out_color_matrix"), std::string::npos) << args;
+  // The frames are LABELLED, or FFmpeg 8 treats the tap as BT.601 and converts it.
+  EXPECT_NE(args.find("-vf setparams=range=tv:colorspace=bt709:color_primaries=bt709:color_trc=bt709"),
+            std::string::npos) << args;
+  EXPECT_NE(args.find("-colorspace bt709 -color_primaries bt709 -color_trc bt709 -color_range tv"),
+            std::string::npos) << args;
+}
+
+TEST(RtmpFfmpegArgs, GpuBitstreamCopyAddsNoColourFilter) {
+  auto config = baseConfig();
+  config.videoBitstreamInput = true;
+  const auto args = buildRtmpFfmpegArguments(config);
+  EXPECT_EQ(args.find("setparams"), std::string::npos) << args;
+  EXPECT_EQ(args.find("-colorspace"), std::string::npos) << "copy keeps the encoder's own VUI: " << args;
+}

@@ -1069,6 +1069,7 @@ if(BUILD_TESTING)
     tests/BrowserSourceTest.cpp
     tests/AudioMasteringTest.cpp
     tests/VirtualCameraFrameTest.cpp
+    tests/Bt709LimitedTest.cpp
     tests/VirtualCameraDeliveryEvidenceTest.cpp
     tests/DeliveryCounterPatternTest.cpp
     tests/CaptureLivenessPolicyTest.cpp
@@ -1090,6 +1091,7 @@ if(BUILD_TESTING)
     tests/ImageResizeTest.cpp
     tests/VirtualCameraShmRoundtripTest.cpp
     tests/MediaFoundationGpuVideoEncoderTest.cpp
+    tests/MfVideoColourTagsTest.cpp
     tests/StreamBackpressureRateProbeTest.cpp
     tests/WgcScreenCaptureTest.cpp
     tests/CaptureDeviceLifecycleTest.cpp

@@ -332,6 +332,9 @@ TEST(MediaFoundationGpuVideoEncoder, RejectsUnrepresentableBitrateBeforeHardware
 }
 
 TEST(MediaFoundationGpuVideoEncoder, DirectSharedTextureH264RoundTrip) { runRoundTrip("h264", "h264", false); }
+// #1452: the H.264 stream (the default codec) is labelled BT.709 limited too;
+// the mux step probes color_range/space/transfer/primaries.
+TEST(MediaFoundationGpuVideoEncoder, DirectSharedTextureH264MuxIsLabelledBt709Limited) { runRoundTrip("h264", "h264", true); }
 TEST(MediaFoundationGpuVideoEncoder, RequestIdrProducesAnotherDecodableH264Frame) {
   runRoundTrip("h264", "h264", false, true);
 }

@@ -6846,7 +6846,7 @@ void MediaCore::renderSyntheticTick(bool videoOnly, int64_t mediaPresentationTim
   // The tap scales on-GPU to 1080p and converts to NV12 on its own thread.
 #if defined(__APPLE__) && defined(COREVIDEO_WITH_MAC_VIRTUALCAM) && COREVIDEO_WITH_MAC_VIRTUALCAM
   // macOS virtual camera (roadmap M9.2): the camera is fed ONLY by the Metal
-  // compositor's GPU NV12 tap (resize + mirror + BT.601 on the GPU, a single
+  // compositor's GPU NV12 tap (resize + mirror + BT.709 limited on the GPU, a single
   // 3 MB memcpy of finished NV12 on the tap thread). Enabling it must NOT arm
   // the 8 MB BGRA full-program readback — that stays for recording/encoding.
   renderPlan.vcamNv12Tap = virtualCameraEnabled_;

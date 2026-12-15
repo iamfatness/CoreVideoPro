@@ -3912,7 +3912,7 @@ enum ShellTests {
         let w = 1280, h = 720
         let slate = StandbySlate.nv12(width: w, height: h)!
         expect(classify(Array(slate[0..<(w * h)]), w, h), "the real slate is a slate")
-        expect(!classify([UInt8](repeating: 82, count: w * h), w, h), "BT.601 red (Y 82) is not a slate")
+        expect(!classify([UInt8](repeating: 63, count: w * h), w, h), "BT.709 red (Y 63) is not a slate")
         expect(!classify([UInt8](repeating: 24, count: w * h), w, h), "flat dark, no bar, is not a slate")
         // Flat Y 130 everywhere: the middle row matches, rows h/4 and 3h/4 do not.
         expect(!classify([UInt8](repeating: 130, count: w * h), w, h), "flat 130, no dark field, is not a slate")

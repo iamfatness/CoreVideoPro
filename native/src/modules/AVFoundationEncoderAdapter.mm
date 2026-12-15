@@ -121,13 +121,24 @@ class AvfMp4Writer {
                  (error ? error.localizedDescription.UTF8String : "no diagnostics");
       return false;
     }
-    NSDictionary* videoSettings = @{
+    NSMutableDictionary* videoSettings = [@{
       AVVideoCodecKey : avCodec,
       AVVideoWidthKey : @(width_),
       AVVideoHeightKey : @(height_),
       AVVideoCompressionPropertiesKey :
           @{AVVideoAverageBitRateKey : @(static_cast<int64_t>(std::max(1.0, bitrateMbps) * 1e6))},
-    };
+    } mutableCopy];
+    if (inputKind_ != VideoInput::Nv12) {
+      // #1452: the Program arrives as full-range R'G'B' BGRA and AVFoundation
+      // does the R'G'B' -> Y'CbCr step. Pin it to Rec.709 (the encoder's
+      // default output is video range) so the file is converted and tagged
+      // BT.709 like every other output, never left to a resolution-based guess.
+      videoSettings[AVVideoColorPropertiesKey] = @{
+        AVVideoColorPrimariesKey : AVVideoColorPrimaries_ITU_R_709_2,
+        AVVideoTransferFunctionKey : AVVideoTransferFunction_ITU_R_709_2,
+        AVVideoYCbCrMatrixKey : AVVideoYCbCrMatrix_ITU_R_709_2,
+      };
+    }
     videoInput_ = [AVAssetWriterInput assetWriterInputWithMediaType:AVMediaTypeVideo
                                                      outputSettings:videoSettings];
     videoInput_.expectsMediaDataInRealTime = YES;

@@ -727,10 +727,9 @@ decisions recorded there). Plan: `docs/superpowers/plans/2026-12-14-colour-bars.
   (pre-existing behaviour for any unknown kind).
 - **Mac:** the core half is shared and compiles there; the Mac shell does not offer the
   source yet (`docs/mac-parity-plan.md` §4 item 5).
-- **Found while building it (not fixed here):** the Program NV12 tap that feeds the Program
-  recording, NDI and the virtual camera converts with BT.601 studio-swing math
-  (`kVcamNv12YPixelShader`), while the recording is tagged BT.709 full range. Bars make this
-  visible: in the e2e recording every patch decodes to the BT.601 value of its R'G'B' within ±1
-  (yellow 75 % reads 161/44/141 instead of 168/44/136), neutral patches match RP 219, and the file
-  says full range (`pc`) while the data is 16-235. Filed as #1452 (needs an owner ruling: fixing it
-  changes every output's pixels). Measure with `node scripts/qa/bars-tone-e2e.mjs --out <dir>`.
+- **Found while building it, fixed by #1452:** the Program NV12 tap that feeds the Program
+  recording, NDI and the virtual camera converted with BT.601 studio-swing math while the
+  recording was tagged BT.709 full range (yellow 75 % read 161/44/141 instead of 168/44/136).
+  Since #1452 every output is BT.709 limited and labelled `bt709/tv`; the e2e reads every patch
+  within ±1 on the Program recording, SRT and NDI (`docs/reference/output-colour.md`). Measure with
+  `node scripts/qa/bars-tone-e2e.mjs --out <dir> [--outputs recording,srt,ndi] [--raw-stream]`.

@@ -75,8 +75,13 @@ final class SourceStream: NSObject, CMIOExtensionStreamSource, @unchecked Sendab
                 }
             }
         }
+        // BT.709 video range: what the core's GPU tap writes (#1452).
         CVBufferSetAttachment(buffer, kCVImageBufferYCbCrMatrixKey,
-                              kCVImageBufferYCbCrMatrix_ITU_R_601_4, .shouldPropagate)
+                              kCVImageBufferYCbCrMatrix_ITU_R_709_2, .shouldPropagate)
+        CVBufferSetAttachment(buffer, kCVImageBufferColorPrimariesKey,
+                              kCVImageBufferColorPrimaries_ITU_R_709_2, .shouldPropagate)
+        CVBufferSetAttachment(buffer, kCVImageBufferTransferFunctionKey,
+                              kCVImageBufferTransferFunction_ITU_R_709_2, .shouldPropagate)
         return buffer
     }
 

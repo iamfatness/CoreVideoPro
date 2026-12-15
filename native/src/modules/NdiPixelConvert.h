@@ -1,7 +1,10 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <vector>
+
+#include "modules/Bt709Limited.h"
 
 namespace corevideo::modules {
 
@@ -13,8 +16,9 @@ namespace corevideo::modules {
 // (the GPU tap that already feeds the virtual camera and RTMP), while NDI's proven
 // path here is UYVY. This is the bridge.
 //
-// It is a pure BYTE SHUFFLE, not a color conversion: NV12 and UYVY are both
-// BT.601-range YUV, so no matrix or clamping is involved. The only real work is
+// It is a pure BYTE SHUFFLE, not a color conversion: the NV12 tap is already
+// BT.709 limited range (Bt709Limited.h, #1452) and so is the UYVY NDI expects
+// for HD, so no matrix or clamping is involved. The only real work is
 // the chroma resample — NV12 is 4:2:0 (one UV pair per 2x2 luma block) and UYVY is
 // 4:2:2 (one UV pair per 2x1), so each NV12 chroma row is read by the TWO luma
 // rows it covers. That keeps it memory-bound rather than compute-bound, which
@@ -58,6 +62,41 @@ inline bool nv12ToUyvy(const uint8_t* nv12, int width, int height, std::size_t n
     }
   }
   return true;
+}
+
+// Convert a packed BGRA buffer to packed UYVY (4:2:2) for NDI when no NV12 tap
+// exists (the Mac full-res BGRA Program, or the preview fallback). BT.709
+// limited range, the same numbers as the NV12 tap (Bt709Limited.h, #1452);
+// chroma is the 2x1 average. Output stride is width*2 bytes.
+inline void convertBgraToUyvy(const uint8_t* bgra, int width, int height, std::vector<uint8_t>& uyvy) {
+  const std::size_t outBytes = static_cast<std::size_t>(width) * static_cast<std::size_t>(height) * 2u;
+  uyvy.resize(outBytes);
+  std::size_t out = 0;
+  for (int y = 0; y < height; ++y) {
+    const uint8_t* row = bgra + static_cast<std::size_t>(y) * static_cast<std::size_t>(width) * 4u;
+    for (int x = 0; x + 1 < width; x += 2) {
+      const uint8_t* p0 = row + static_cast<std::size_t>(x) * 4u;
+      const uint8_t* p1 = p0 + 4u;
+      const int b0 = p0[0], g0 = p0[1], r0 = p0[2];
+      const int b1 = p1[0], g1 = p1[1], r1 = p1[2];
+      const int avgB = (b0 + b1 + 1) / 2;
+      const int avgG = (g0 + g1 + 1) / 2;
+      const int avgR = (r0 + r1 + 1) / 2;
+      uyvy[out++] = bt709::cb(avgR, avgG, avgB);  // U
+      uyvy[out++] = bt709::luma(r0, g0, b0);      // Y0
+      uyvy[out++] = bt709::cr(avgR, avgG, avgB);  // V
+      uyvy[out++] = bt709::luma(r1, g1, b1);      // Y1
+    }
+    if (width % 2 != 0) {
+      // Odd trailing pixel: emit it as its own macropixel pair.
+      const uint8_t* p0 = row + static_cast<std::size_t>(width - 1) * 4u;
+      const int b0 = p0[0], g0 = p0[1], r0 = p0[2];
+      uyvy[out++] = bt709::cb(r0, g0, b0);
+      uyvy[out++] = bt709::luma(r0, g0, b0);
+      uyvy[out++] = bt709::cr(r0, g0, b0);
+      uyvy[out++] = bt709::luma(r0, g0, b0);
+    }
+  }
 }
 
 }  // namespace corevideo::modules

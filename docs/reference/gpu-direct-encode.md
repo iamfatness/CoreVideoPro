@@ -2,6 +2,11 @@
 
 _Moved verbatim from `CLAUDE.md` (#737). Paths are relative to the repo root._
 
+**Colour (#1452):** the video processor converts to BT.709 limited and the MF types carry the BT.709 /
+16-235 VUI for **every** codec. Until #1452 only HEVC did (#569); H.264, the default, went out BT.709
+full range (the driver's choice) with no VUI. The FFmpeg raw fallback labels its frames with
+`setparams` before encoding. See `output-colour.md`.
+
 The live STREAM is now encoded directly from the compositor's GPU texture by the
 Media Foundation hardware H.264 MFT — vMix/Vectar parity — instead of the old
 GPU→CPU-readback→~186 MB/s raw pipe→external ffmpeg path that capped 1080p60 at

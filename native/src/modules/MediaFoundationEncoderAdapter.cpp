@@ -4,6 +4,8 @@
 #include <limits>
 #include "modules/IsoFrameConform.h"
 #include "modules/Interfaces.h"
+#include "modules/MfVideoColourTags.h"
+#include "modules/VideoColourTags.h"
 #include "modules/EncoderCapacityProbe.h"
 #include "modules/IsoEncoderAdmission.h"
 #include "modules/IsoEncoderPlacement.h"
@@ -106,16 +108,19 @@ EncoderProbeKey recordingProbeKey(const RecordingSessionRequest& request) {
 // plane interleave (below) runs on the async encoder thread, never a lock.
 enum class VideoInput { Bgra, Nv12 };
 
-// Zoom raw I420 is requested as full-range BT.709 and the compositor's Windows
-// NV12 tap uses the same matrix/range. Preserve that contract at the MF media
-// type boundary so H.264/HEVC VUI/container metadata is not left unspecified.
-void setBt709FullRange(IMFMediaType* type) {
-  if (type == nullptr) return;
-  type->SetUINT32(MF_MT_VIDEO_PRIMARIES, MFVideoPrimaries_BT709);
-  type->SetUINT32(MF_MT_TRANSFER_FUNCTION, MFVideoTransFunc_709);
-  type->SetUINT32(MF_MT_YUV_MATRIX, MFVideoTransferMatrix_BT709);
-  type->SetUINT32(MF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_0_255);
-}
+// Colour labels (#1452). Every writer states on its MF media types what its
+// samples are, so the H.264/HEVC VUI and the MP4 colr box are never left
+// unspecified or wrong:
+//   - Program NV12 comes from the compositor's GPU tap: BT.709 LIMITED range
+//     (Bt709Limited.h). Before #1452 the tap was BT.601 and this said BT.709
+//     FULL range, so players lifted blacks and decoded colours with the wrong
+//     matrix.
+//   - ISO NV12 is Zoom/capture I420 passed through without a colour convert,
+//     so it carries that source's own matrix and range (isoI420ColourTags):
+//     Zoom is full-range BT.709 at the core.
+//   - BGRA input (Program away from the 1080p tap, capture ISOs): the output
+//     type carries the Program tags so Media Foundation's own R'G'B' -> Y'CbCr
+//     step converts to, and labels, BT.709 limited.
 
 // Cheap I420 (planar Y/U/V) -> NV12 (Y plane + interleaved UV) conversion. No
 // color-space math, just a chroma-plane interleave; runs on the async encoder
@@ -236,7 +241,8 @@ class Mp4Writer {
  public:
   bool open(const std::filesystem::path& path, int width, int height, int fps, int bitrateMbps,
             const std::string& codec, std::string& errorOut, VideoInput videoInput = VideoInput::Bgra,
-            bool enableHardwareTransforms = true, bool variableVideoDurations = false) {
+            bool enableHardwareTransforms = true, bool variableVideoDurations = false,
+            VideoColourTags colourTags = programOutputColourTags()) {
     // RESET ALL per-session state before configuring the new sink writer. This
     // writer object is REUSED across recording sessions (every encoder start()
     // reopens it), and stream indices / audioConfigured_ describe the PREVIOUS
@@ -304,9 +310,9 @@ class Mp4Writer {
     MFSetAttributeSize(outputType.Get(), MF_MT_FRAME_SIZE, static_cast<UINT32>(width_), static_cast<UINT32>(height_));
     MFSetAttributeRatio(outputType.Get(), MF_MT_FRAME_RATE, static_cast<UINT32>(fps_), 1);
     MFSetAttributeRatio(outputType.Get(), MF_MT_PIXEL_ASPECT_RATIO, 1, 1);
-    if (videoInput == VideoInput::Nv12) {
-      setBt709FullRange(outputType.Get());
-    }
+    // NV12 is written as delivered, so the output says what the samples are.
+    // BGRA is converted by Media Foundation, which takes its target from here.
+    applyMfColourTags(outputType.Get(), videoInput == VideoInput::Nv12 ? colourTags : programOutputColourTags());
 
     videoOutputType_ = outputType;
 
@@ -324,7 +330,7 @@ class Mp4Writer {
       // async encoder thread — no CPU color-convert (spec §2b).
       inputType->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_NV12);
       inputType->SetUINT32(MF_MT_DEFAULT_STRIDE, static_cast<UINT32>(width_));
-      setBt709FullRange(inputType.Get());
+      applyMfColourTags(inputType.Get(), colourTags);
     } else {
       inputType->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_RGB32);
       // Top-down BGRA: negative stride so row 0 is the top scanline, matching the
@@ -1369,7 +1375,8 @@ std::pair<int, int> isoWriterDimensions(const IsoWriterEntry& entry, const Video
 // Prepare a real source's recording geometry without retaining its pixel payload.
 // Opening happens only on that file's worker, before the shared take begins.
 bool prepareIsoWriter(IsoWriterEntry& entry, int w, int h, VideoInput input,
-                      const RecordingSessionRequest& request, bool resetPreparationFormat = false) {
+                      const RecordingSessionRequest& request, bool resetPreparationFormat = false,
+                      VideoColourTags colourTags = isoI420ColourTags(true, false)) {
   if (entry.failed || w <= 0 || h <= 0) return false;
   const int fps = request.fps > 0 ? request.fps : kDefaultFps;
   const int bitrate = request.targetBitrateMbps > 0 ? request.targetBitrateMbps : 18;
@@ -1400,8 +1407,10 @@ bool prepareIsoWriter(IsoWriterEntry& entry, int w, int h, VideoInput input,
     // pure-video capture source (a camera with no paired audio) opens
     // VIDEO-ONLY, so its ISO is honestly video-only, NOT an all-silence AAC
     // track. submitIsoAudio then skips it (audioConfigured() stays false).
+    // #1452: an I420 ISO is the source's samples, labelled with the matrix and
+    // range of the frame that opened it (an MP4 track has one colour label).
     if (!entry.writer.open(entry.path, w, h, fps, bitrate, codec, error, input,
-                           entry.encoderPath == IsoEncoderPath::Hardware, true) ||
+                           entry.encoderPath == IsoEncoderPath::Hardware, true, colourTags) ||
         (entry.hasAudio &&
          !entry.writer.ensureAudioStream(2, 48000, request.audioBitrateKbps, error)) ||
         !entry.writer.beginWriting(error)) {
@@ -1446,7 +1455,8 @@ void writeIsoVideo(IsoWriterEntry& entry, const IsoSourceVideoFrame& src,
   }
   std::string error;
   const auto [width, height] = isoWriterDimensions(entry, frame);
-  if (!prepareIsoWriter(entry, width, height, haveI420 ? VideoInput::Nv12 : VideoInput::Bgra, request)) return;
+  if (!prepareIsoWriter(entry, width, height, haveI420 ? VideoInput::Nv12 : VideoInput::Bgra, request, false,
+                        isoI420ColourTags(frame.i420FullRange, frame.i420Bt601))) return;
   bool ok = false;
   entry.writeStallQa.beforeWrite(entry.sourceId, entry.videoFrameCount);
   if (haveI420) {
@@ -2073,6 +2083,7 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
             const bool i420 = source.frame.hasI420();
             const auto [width, height] = isoWriterDimensions(entry, source.frame);
             const auto input = i420 ? VideoInput::Nv12 : VideoInput::Bgra;
+            const auto colourTags = isoI420ColourTags(source.frame.i420FullRange, source.frame.i420Bt601);
             if (entry.prepared.load(std::memory_order_acquire) &&
                 (width != entry.preparationWidth || height != entry.preparationHeight || input != entry.preparationInput)) {
               entry.prepared.store(false, std::memory_order_release);
@@ -2085,8 +2096,8 @@ class MediaFoundationEncoderSink final : public IEncoderSink {
             if (!entry.preparationQueued) {
               const auto request = isoRequest_;
               entry.preparationQueued = entry.worker->post(RecordingTrackWorker::Kind::Video,
-                  [this, &entry, request, width, height, input] {
-                    if (prepareIsoWriter(entry, width, height, input, *request, true)) {
+                  [this, &entry, request, width, height, input, colourTags] {
+                    if (prepareIsoWriter(entry, width, height, input, *request, true, colourTags)) {
                       std::lock_guard<std::mutex> readyLock(epochMutex_);
                       if (width != entry.preparationWidth || height != entry.preparationHeight || input != entry.preparationInput) {
                         entry.preparationQueued = false;

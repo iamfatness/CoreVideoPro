@@ -1,5 +1,9 @@
 # ISO recording
 
+**Colour labels (#1452):** an I420 ISO (Zoom) is passed through without a colour convert and is labelled
+with the source's own matrix and range (`isoI420ColourTags`): Zoom is BT.709 **full** range. A BGRA
+capture ISO is converted by Media Foundation to BT.709 limited and labelled so. See `output-colour.md`.
+
 ## Edit the live cut in post
 
 When a Windows ISO take finishes, its recording folder contains `Program cuts.fcpxml`. In DaVinci Resolve, use **File → Import → Timeline** and select the XML. Keep the MP4s together if you move the folder. If Resolve asks for media, point it to the new location.
