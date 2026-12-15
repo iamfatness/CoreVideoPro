@@ -333,6 +333,7 @@ public sealed partial class GraphicsWorkspaceSession
             $"{i.InstanceId}:{i.Label}:{i.RackOrder}:{i.Revision}:{i.CueRevision}:{i.CuePending}:{i.ProgramRevision}:{i.Preparation}:{i.Visibility}:{i.CurrentlyComposed}:{i.Warning}:{i.CueWarning}:{i.BindingState}:{i.Clock?.State}:{i.Clock?.Text}:{i.ClockConfigurationRevision}")) +
             "|" + string.Join('|', state.Templates.Select(t => $"{t.TemplateId}:{t.TemplateVersion}:{t.ManifestHash}:{t.Thumbnail?.State}")) +
             "|" + string.Join('|', state.TemplateInstalls.Select(i => $"{i.ClientId}:{i.RequestId}:{i.State}:{i.Reason}"));
+        CompletePendingRoles();
         if (signature == _statusSignature && !epochChanged) return;
         _statusSignature = signature;
         if(clockTextChanged) PreviewChanged?.Invoke(this,EventArgs.Empty);
@@ -447,6 +448,25 @@ public sealed partial class GraphicsWorkspaceSession
         if (_gesture is not null) { CancelGesture(); return; }
         if (_undo.Count == 0) return;
         Draft = _undo[^1]; _undo.RemoveAt(_undo.Count - 1); CompareOriginal = false; StopOneShotPreview(); NotifyPreview();
+        CompletePendingRoles();
+    }
+    private (string Hash, bool Pending) _rolesPending = ("", false);
+    /// <summary>T14-I1: a first motion edit made before the core reported the draft's layout left its role stamp
+    /// pending in the document; once <see cref="RoleLayout"/> is known the inferred roles are written in place. No undo
+    /// step: the stamp completes the motion edit already on the stack (an undone-to draft still pending completes too).</summary>
+    private void CompletePendingRoles()
+    {
+        if (Busy || Draft is not { Scratch: { } scratch } draft) return;
+        if (_rolesPending.Hash != scratch.Hash) {
+            bool pending;
+            try { pending = GraphicsTemplateEditor.RolesPending(scratch); }
+            catch (Exception ex) when (ex is InvalidDataException or JsonException) { pending = false; }
+            _rolesPending = (scratch.Hash, pending);
+        }
+        if (!_rolesPending.Pending || RoleLayout is not { } layout) return;
+        try { Draft = draft with { Scratch = GraphicsTemplateEditor.CompletePendingRoles(scratch, layout) }; }
+        catch (Exception ex) when (ex is InvalidDataException or JsonException) { return; }
+        NotifyPreview();
     }
     public void CancelDraft() {
         if (Busy || Selected is not { } selected) return;

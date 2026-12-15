@@ -182,12 +182,69 @@ public static partial class GraphicsTemplateEditor
                 throw new InvalidDataException(StaggerTooLong(stagger.By));
         }
         else if (ReadMotion(node, phase) is null) return scratch;
-        if (motion is not null && layout is not null &&
-            !rows.Any(row => row.Node["animations"] is not null || row.Node["role"] is not null))
-            foreach (var row in rows)
-                if (InferredRole(layout, row.Node["id"]?.GetValue<string>()) is { } role) row.Node["role"] = role;
+        if (motion is not null)
+        {
+            // Ruling 10's guard, judged before this edit: a design with no layer motion and no roles yet.
+            if (!rows.Any(row => row.Node["animations"] is not null || row.Node["role"] is not null))
+            {
+                if (layout is not null) StampRoles(rows.Select(row => row.Node), layout);
+                else SetRolesPending(root, true);  // T14-I1: never silently legacy; stamped when the layout arrives
+            }
+            else if (layout is not null && RolesPending(root))
+            {
+                StampRoles(rows.Select(row => row.Node), layout);
+                SetRolesPending(root, false);
+            }
+        }
         WriteMotion(node, phase, motion);
         if (Mirrors(root)) MirrorOut(root);
+        return Save(root);
+    }
+
+    private const string RolesPendingKey = "motionRolesPending";
+
+    /// <summary>True while a design's first motion edit is waiting for the core's layout to stamp its inferred roles
+    /// (T14-I1). The design must not be saved in this state: it would load as a legacy design without pack motion.</summary>
+    public static bool RolesPending(NativeGraphicsScratch scratch) => RolesPending(Read(scratch));
+
+    private static bool RolesPending(JsonObject root) => root["metadata"] is JsonObject metadata &&
+        metadata[RolesPendingKey] is JsonValue flag && flag.TryGetValue<bool>(out var on) && on;
+
+    private static void SetRolesPending(JsonObject root, bool on)
+    {
+        if (root["metadata"] is not null and not JsonObject)
+            throw new InvalidDataException("Template metadata must be an object to store motion settings.");
+        if (!on)
+        {
+            if (root["metadata"] is JsonObject current)
+            {
+                current.Remove(RolesPendingKey);
+                if (current.Count == 0) root.Remove("metadata");
+            }
+            return;
+        }
+        if (root["metadata"] is not JsonObject metadata)
+        {
+            metadata = new JsonObject();
+            root["metadata"] = metadata;
+        }
+        metadata[RolesPendingKey] = true;
+    }
+
+    private static void StampRoles(IEnumerable<JsonObject> nodes, NativeGraphicsLayout layout)
+    {
+        foreach (var node in nodes)
+            if (node["role"] is null && InferredRole(layout, node["id"]?.GetValue<string>()) is { } role) node["role"] = role;
+    }
+
+    /// <summary>Finish a deferred role stamp (T14-I1): every layer with no explicit role gets the role the core
+    /// inferred on <paramref name="layout"/>, and the pending mark goes. Unchanged when no stamp is pending.</summary>
+    public static NativeGraphicsScratch CompletePendingRoles(NativeGraphicsScratch scratch, NativeGraphicsLayout layout)
+    {
+        var root = Read(scratch);
+        if (!RolesPending(root)) return scratch;
+        StampRoles(Walk(root["layers"]!.AsArray()).Select(row => row.Node), layout);
+        SetRolesPending(root, false);
         return Save(root);
     }
 

@@ -226,9 +226,13 @@ public sealed class GraphicsTemplateEditorMotionTests
 
         // Ruling 10: a design that already has layer motion and no roles (an old design) is never stamped,
         // so an unrelated edit cannot re-animate it; it becomes styled only when the operator sets a Role.
-        var legacy = GraphicsTemplateEditor.SetLayerMotion(Seed(), "plate", "in", GraphicsMotionModel.DefaultFor("wipe"));
-        Assert.All(layout.Nodes, node => Assert.Null(LayerJson(legacy, node.Id)["role"]));
+        var legacy = Legacy();
         legacy = GraphicsTemplateEditor.SetLayerMotion(legacy, "accent", "in", GraphicsMotionModel.DefaultFor("grow"), layout);
+        Assert.All(layout.Nodes, node => Assert.Null(LayerJson(legacy, node.Id)["role"]));
+        // ... nor marked for a later stamp when no layout is known (T14-I1 keeps ruling 10).
+        legacy = GraphicsTemplateEditor.SetLayerMotion(legacy, "plate", "in", GraphicsMotionModel.DefaultFor("push"));
+        Assert.False(GraphicsTemplateEditor.RolesPending(legacy));
+        Assert.Same(legacy, GraphicsTemplateEditor.CompletePendingRoles(legacy, layout));
         Assert.All(layout.Nodes, node => Assert.Null(LayerJson(legacy, node.Id)["role"]));
 
         // A design with an explicit role already is not stamped either.
@@ -239,11 +243,57 @@ public sealed class GraphicsTemplateEditorMotionTests
 
         // Removing motion that is not there is no edit and stamps nothing; a node the layout does not know stays auto.
         var seed = Seed();
-        Assert.Same(seed,GraphicsTemplateEditor.SetLayerMotion(seed, "plate", "in", null, layout));
+        Assert.Same(seed, GraphicsTemplateEditor.SetLayerMotion(seed, "plate", "in", null, layout));
         var partial = layout with { Nodes = [layout.Nodes[0]] };
         var some = GraphicsTemplateEditor.SetLayerMotion(Seed(), "accent", "in", GraphicsMotionModel.DefaultFor("fade"), partial);
         Assert.Equal("plate", LayerJson(some, "plate")["role"]!.GetValue<string>());
         Assert.Null(LayerJson(some, "accent")["role"]);
+    }
+
+    /// <summary>An old design: baked layer motion (a preset writes it without stamping) and no roles.</summary>
+    private static NativeGraphicsScratch Legacy() => GraphicsTemplateEditor.ApplyMotionPreset(Seed(), "everything-fades");
+
+    [Fact]
+    public void NullLayoutFirstEditDefersTheRoleStampUntilTheLayoutArrives()
+    {
+        // T14-I1: the first move given before the core reported the draft layout marks the stamp pending,
+        // never a silently legacy design.
+        var layout = SeedLayout();
+        var scratch = GraphicsTemplateEditor.SetLayerMotion(Seed(), "plate", "in", GraphicsMotionModel.DefaultFor("push"));
+        Assert.True(GraphicsTemplateEditor.RolesPending(scratch));
+        Assert.All(layout.Nodes, node => Assert.Null(LayerJson(scratch, node.Id)["role"]));
+        Assert.True(JsonNode.Parse(scratch.Manifest)!["metadata"]!["motionRolesPending"]!.GetValue<bool>());
+        // More edits before the layout keep it pending; an explicit Role set meanwhile is kept.
+        scratch = GraphicsTemplateEditor.SetLayerMotion(scratch, "accent", "in", GraphicsMotionModel.DefaultFor("wipe"));
+        scratch = GraphicsTemplateEditor.SetLayerRole(scratch, "name-label", "label");
+        Assert.True(GraphicsTemplateEditor.RolesPending(scratch));
+        var done = GraphicsTemplateEditor.CompletePendingRoles(scratch, layout);
+        Assert.False(GraphicsTemplateEditor.RolesPending(done));
+        Assert.Null(JsonNode.Parse(done.Manifest)!["metadata"]);
+        Assert.Equal(["plate", "accent", "label", "secondary"], layout.Nodes.Select(node => LayerJson(done, node.Id)["role"]!.GetValue<string>()));
+        Assert.Same(done, GraphicsTemplateEditor.CompletePendingRoles(done, layout));
+        // A motion edit that arrives with the layout completes the pending stamp itself.
+        var viaEdit = GraphicsTemplateEditor.SetLayerMotion(scratch, "plate", "in", GraphicsMotionModel.DefaultFor("fade"), layout);
+        Assert.False(GraphicsTemplateEditor.RolesPending(viaEdit));
+        Assert.Equal("plate", LayerJson(viaEdit, "plate")["role"]!.GetValue<string>());
+        // Existing metadata survives the mark and its removal.
+        var mirrored = GraphicsTemplateEditor.SetOutMirrorsIn(Seed(), false);
+        var marked = GraphicsTemplateEditor.SetLayerMotion(mirrored, "plate", "in", GraphicsMotionModel.DefaultFor("fade"));
+        var completed = GraphicsTemplateEditor.CompletePendingRoles(marked, layout);
+        Assert.False(JsonNode.Parse(completed.Manifest)!["metadata"]!["motionOutMirrorsIn"]!.GetValue<bool>());
+        Assert.Null(JsonNode.Parse(completed.Manifest)!["metadata"]!["motionRolesPending"]);
+    }
+
+    [Fact]
+    public void MotionPresetsWriteNoRolesAndNoPendingStamp()
+    {
+        // A preset is an explicit whole-graphic choice: it opts the design out of the pack style (legacy) until a Role is set.
+        foreach (var (preset, _) in GraphicsMotionModel.Presets)
+        {
+            var scratch = GraphicsTemplateEditor.ApplyMotionPreset(Seed(), preset);
+            Assert.False(GraphicsTemplateEditor.RolesPending(scratch));
+            Assert.All(new[] { "plate", "accent", "name-label", "title-label" }, id => Assert.Null(LayerJson(scratch, id)["role"]));
+        }
     }
 
     [Fact]

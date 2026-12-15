@@ -1381,6 +1381,22 @@ layer motion and no roles is never stamped: an unrelated edit must not re-animat
 old design (spec §5). It joins the pack style only when the operator sets a Role.
 A layer the layout does not know yet stays unstamped and the core infers it.
 
+If that first move comes before the core has reported any layout for the draft (a new
+or just-opened design, or right after Save changes the version), the stamp is deferred,
+never skipped (T14-I1): the editor marks the document `metadata.motionRolesPending:
+true`, and `GraphicsWorkspaceSession` writes the inferred roles to every layer without
+an explicit role, and removes the mark, as soon as `RoleLayout` arrives (no extra undo
+step; an Undo back to a still-pending draft completes the same way). A motion edit that
+arrives with the layout completes it too. While the mark is there,
+`GraphicsDesignService.SaveAsync` refuses with "The preview is still working out the
+layer roles. Save again in a moment.", so a pending design is never saved as a legacy
+one. The core ignores the mark. A design that was already legacy is never marked.
+
+**Motion presets do not stamp roles.** Build left to right, Everything fades and Bar
+first, words after give every top-level layer its own move, an explicit whole-graphic
+choice, so a preset opts the design out of the pack style (legacy) until the operator
+sets a Role (`MotionPresetsWriteNoRolesAndNoPendingStamp`).
+
 ### Pack motion style resolution (#1420)
 
 `applyGraphicsMotionStyle` (`GraphicsMotionStyle.cpp`) turns a pack's motion
