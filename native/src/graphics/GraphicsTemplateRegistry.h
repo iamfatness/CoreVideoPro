@@ -12,6 +12,15 @@
 #include <thread>
 
 namespace corevideo::graphics {
+
+// The implicit template versions an opted-in catalog summary may leave out (handshake graphicsCatalogDefaultVersion).
+// 1 is the original convention; 2 is what the WinUI shell reads since the shipped packs moved to version 2 (#1420
+// Task 12), so the summary riding every reply stays under its byte budget (SummarySnapshotBench).
+inline constexpr std::array<int, 2> kGraphicsCatalogDefaultVersions{1, 2};
+inline bool isGraphicsCatalogDefaultVersion(int version) {
+  for (const int known : kGraphicsCatalogDefaultVersions) if (known == version) return true;
+  return false;
+}
 // Single bounded package owner. Parsing, validation, SHA and catalog building
 // happen here, never on the control/render owner. Versions are immutable.
 class GraphicsTemplateRegistry {
@@ -43,7 +52,9 @@ class GraphicsTemplateRegistry {
     // graphics-template-catalog-fetch: the full row and the revision at which
     // it last changed. All three are shared immutable leases.
     rpc::Json catalogSummary = rpc::Json::Array{};
-    rpc::Json catalogDefaultVersionSummary = rpc::Json::Array{};
+    // The summary for a client that reads an omitted templateVersion as N (handshake graphicsCatalogDefaultVersion),
+    // keyed by N in kGraphicsCatalogDefaultVersions: rows at version N leave templateVersion out.
+    std::map<int, rpc::Json> catalogDefaultVersionSummaries;
     uint64_t templatesRevision = 0;
     struct CatalogRow { rpc::Json row; uint64_t revision = 0; };
     std::shared_ptr<const std::map<std::pair<std::string, int>, CatalogRow>> catalogRows;

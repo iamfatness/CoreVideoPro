@@ -28,9 +28,10 @@ public sealed class GraphicsTemplateCatalogCacheTests
     [Fact]
     public void SummaryCanOmitTheDefaultVersionAndKeepNondefaultVersions()
     {
+        // The shell reads an omitted version as NativeGraphicsTemplateCatalogConverter.CatalogDefaultVersion (2 since #1420 Task 12).
         var snapshot = SummaryWithPacks("test", 3, [],
-            new { templateId = "opener", revision = 3 }, new { templateId = "opener", revision = 3, templateVersion = 2 });
-        Assert.Equal(new[] { 1, 2 }, snapshot.Templates.Select(row => row.TemplateVersion));
+            new { templateId = "opener", revision = 3 }, new { templateId = "opener", revision = 3, templateVersion = 1 });
+        Assert.Equal(new[] { 2, 1 }, snapshot.Templates.Select(row => row.TemplateVersion));
     }
 
     private static NativeGraphicsState Summary(string epoch, long revision, params (string Id, long Revision)[] rows) =>

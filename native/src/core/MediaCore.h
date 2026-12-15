@@ -138,8 +138,8 @@ class MediaCore {
   }
   // The handshake opt-in ("graphicsCatalog":"fetch"): snapshots carry the
   // catalog summary and templatesRevision instead of the full rows. Under coreMutex.
-  void setGraphicsTemplateCatalogByFetch(bool byFetch, bool defaultVersionOne = false) {
-    graphicsInstances_.setTemplateCatalogByFetch(byFetch, defaultVersionOne);
+  void setGraphicsTemplateCatalogByFetch(bool byFetch, int defaultVersion = 0) {
+    graphicsInstances_.setTemplateCatalogByFetch(byFetch, defaultVersion);
   }
   explicit MediaCore(modules::ModuleSet modules = modules::createDefaultModules());
   // Clears the compositor's vcam sink before members are destroyed (see the

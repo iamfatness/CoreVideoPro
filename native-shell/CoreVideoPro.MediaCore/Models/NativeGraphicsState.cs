@@ -226,6 +226,11 @@ public sealed record NativeGraphicsTemplate
 /// plain list.</summary>
 public sealed class NativeGraphicsTemplateCatalogConverter : JsonConverter<IReadOnlyList<NativeGraphicsTemplate>>
 {
+    /// <summary>The templateVersion a catalog summary row means when it leaves the key out. The shell advertises it in the
+    /// handshake (<c>graphicsCatalogDefaultVersion</c>) and the core omits exactly that version. 2 since the built-in packs
+    /// moved to version 2 (#1420 Task 12), so the summary riding every reply stays small.</summary>
+    public const int CatalogDefaultVersion = 2;
+
     /// <summary>The keys the core adds to a template document in a catalog row (GraphicsTemplateRegistry::publishLocked). A template
     /// document may not carry any of them (the core refuses unknown top-level keys), so dropping them gives the document back exactly.
     /// Pinned on the core side by GraphicsTemplateRegistry.CatalogRowIsTheDocumentPlusOnlyTheCoresKeys.</summary>
@@ -250,7 +255,7 @@ public sealed class NativeGraphicsTemplateCatalogConverter : JsonConverter<IRead
         if (row.ValueKind != JsonValueKind.Object) throw new JsonException("a template row must be an object");
         var template = row.Deserialize<NativeGraphicsTemplate>(options) ?? throw new JsonException("a template row is null");
         if (template.Revision > 0 && !row.TryGetProperty("templateVersion", out _))
-            template = template with { TemplateVersion = 1 };
+            template = template with { TemplateVersion = CatalogDefaultVersion };
         return row.TryGetProperty("definition", out _) ? template : template with { CatalogRow = row };
     }
 

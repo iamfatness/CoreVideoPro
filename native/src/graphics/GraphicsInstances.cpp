@@ -100,10 +100,11 @@ GraphicsInstances::GraphicsInstances(std::string epoch, std::function<double()> 
   publish();
 }
 
-void GraphicsInstances::setTemplateCatalogByFetch(bool byFetch, bool defaultVersionOne) {
-  if (byFetch == templateCatalogByFetch_ && defaultVersionOne == catalogDefaultVersionOne_) return;
+void GraphicsInstances::setTemplateCatalogByFetch(bool byFetch, int defaultVersion) {
+  if (!isGraphicsCatalogDefaultVersion(defaultVersion)) defaultVersion = 0;
+  if (byFetch == templateCatalogByFetch_ && defaultVersion == catalogDefaultVersion_) return;
   templateCatalogByFetch_ = byFetch;
-  catalogDefaultVersionOne_ = defaultVersionOne;
+  catalogDefaultVersion_ = defaultVersion;
   publish();
 }
 
@@ -2825,7 +2826,8 @@ void GraphicsInstances::publish() {
           {"gpuLimit", double(budget.gpuLimit)}, {"preparationLimit", double(budget.preparationLimit)}}},
       // F.0: an opted-in shell gets the summary and fetches full rows by revision.
       {"templates", !templateCatalogByFetch_ ? templatesPublication_->catalog :
-          catalogDefaultVersionOne_ ? templatesPublication_->catalogDefaultVersionSummary : templatesPublication_->catalogSummary},
+          templatesPublication_->catalogDefaultVersionSummaries.count(catalogDefaultVersion_)
+              ? templatesPublication_->catalogDefaultVersionSummaries.at(catalogDefaultVersion_) : templatesPublication_->catalogSummary},
       {"templatesRevision", double(templatesPublication_->templatesRevision)}, {"templateInstalls", templatesPublication_->installs},
       {"templatePacks", templatesPublication_->packs}, {"thumbnails", templatesPublication_->instanceThumbnails}, {"thumbnailsRevision", double(templatesPublication_->instanceThumbnailsRevision)}, {"templateThumbnailPalette", templatesPublication_->thumbnailPalette},
       {"encodedTemplateAssetBytes", double(templatesPublication_->encodedAssetBytes)}, {"encodedTemplateAssetLimit", 128 * 1024 * 1024},

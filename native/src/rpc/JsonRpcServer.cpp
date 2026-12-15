@@ -228,9 +228,12 @@ Json JsonRpcServer::handle(const Json& request) {
     // (the WinUI shell); its snapshots then carry only the catalog summary. A
     // shell that does not (the Mac shell) keeps the full catalog. Sticky.
     if (request.getString("graphicsCatalog") == "fetch") {
-      const bool defaultVersionOne = request.getNumber("graphicsCatalogDefaultVersion") == 1;
-      mediaCore_.setGraphicsTemplateCatalogByFetch(true, defaultVersionOne);
-      if (defaultVersionOne) reply["graphicsCatalogDefaultVersion"] = 1;
+      // A client that reads an omitted templateVersion as N (1, or 2 since the packs moved to version 2) says so; the
+      // reply echoes the N the core honours, and rows at version N leave templateVersion out.
+      const int defaultVersion = int(request.getNumber("graphicsCatalogDefaultVersion"));
+      const bool known = graphics::isGraphicsCatalogDefaultVersion(defaultVersion);
+      mediaCore_.setGraphicsTemplateCatalogByFetch(true, known ? defaultVersion : 0);
+      if (known) reply["graphicsCatalogDefaultVersion"] = defaultVersion;
       reply["graphicsCatalog"] = "fetch";
     }
     return success(id, std::move(reply));

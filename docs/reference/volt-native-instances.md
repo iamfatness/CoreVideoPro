@@ -79,9 +79,14 @@ echoes `graphicsCatalog: "fetch"`) gets `graphics.templatesByFetch: true` and,
 in `templates`, one summary row per template instead of the full row:
 `{templateId, templateVersion, revision, tileName?, plateAdmissionBytes?}` (plus `builtIn: false` only on another version of a pack template's id; a row `templatePacks` lists is built in), where `revision`
 is the catalog revision at which that row last changed. WinUI also sends
-`graphicsCatalogDefaultVersion: 1`. When the core echoes that capability it
-omits `templateVersion` on version-one summary rows. Other versions, full rows
-and fetch keys always carry their explicit versions. The opt-in is per core
+`graphicsCatalogDefaultVersion: N`, the version it reads when a summary row
+leaves `templateVersion` out. The core honours N = 1 (the original convention)
+or N = 2 (`kGraphicsCatalogDefaultVersions`); it echoes the N it honours and
+omits `templateVersion` on summary rows at version N, and an unknown N gets no
+echo and every version spelled out. WinUI sends 2 since the built-in packs moved
+to version 2 (#1420 Task 12: 111 pack rows at version 2 would otherwise add
+about 2 KB to every reply; `NativeGraphicsTemplateCatalogConverter.CatalogDefaultVersion`).
+Other versions, full rows and fetch keys always carry their explicit versions. The opt-in is per core
 process and sticky. A client that does not opt in (the Mac shell, QA tools, the
 native tests) keeps the full rows exactly as before. The full rows come from the
 top-level request `graphics-template-catalog-fetch {templates: [1..8
