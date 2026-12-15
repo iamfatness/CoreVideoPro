@@ -382,6 +382,10 @@ TEST(ProgramPixelContinuity, FailedColdClipCannotHoldOutgoingProgramForever) {
   EXPECT_EQ(core.sessionState().get("takeTransition")->getString("status"), "warming");
 
   std::this_thread::sleep_for(std::chrono::milliseconds(800));
+  // The cap's tick Resumes the clip and still shows the outgoing shot; the next
+  // tick cuts (the two-tick release, #1416 Finding A).
+  core.renderDisplayTick();
+  EXPECT_EQ(core.lastProgramFrameForTest().renderPlanId, beforeId) << "the cap cut on its own tick";
   core.renderDisplayTick();
   EXPECT_NE(core.lastProgramFrameForTest().renderPlanId, beforeId)
       << "an asset that never decodes must not pin the prior Program forever";
@@ -487,12 +491,17 @@ TEST(ProgramPixelContinuity, NeverCuedClipHoldsOutgoingProgramUntilItsFirstAudio
   const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
   bool cut = false;
   while (std::chrono::steady_clock::now() < deadline) {
-    // Ready BEFORE this tick, so this very tick must release the cut.
+    // Ready BEFORE this tick, so this tick releases: it Resumes the clip (still
+    // showing the outgoing shot) and the NEXT tick cuts (#1416 Finding A).
     const bool audioReady = transports->firstAudioReady("media:clip");
     core.renderDisplayTick();
+    if (audioReady) {
+      ASSERT_EQ(core.lastProgramFrameForTest().renderPlanId, rig->beforeId) << "the release cut on its own tick";
+      core.renderDisplayTick();
+    }
     const auto& frame = core.lastProgramFrameForTest();
     if (audioReady) {
-      ASSERT_NE(frame.renderPlanId, rig->beforeId) << "the first audio was ready but the cut did not land on the next tick";
+      ASSERT_NE(frame.renderPlanId, rig->beforeId) << "the first audio was ready but the cut did not land on the tick after the release";
       EXPECT_NEAR(meanLuma(frame), 16.0, 2.0) << "the first incoming Program frame must be decoded clip pixels";
       cut = true;
       break;
@@ -986,4 +995,214 @@ TEST(ProgramPixelContinuity, AFadeAwayFromAHeldShareFadesThePictureNotABlank) {
   const double after = lumaAt(h.tick(130), 0.75, 0.5);
   EXPECT_LT(after, 0x20) << "the hold outlived the transition";
   EXPECT_FALSE(h.core->sessionState().get("screenShare")->get("holding")->asBool(true));
+}
+
+// ---------------------------------------------------------------------------
+// Lossless cold cut follow-ups (#1413, #1416 Finding A and coverage).
+// ---------------------------------------------------------------------------
+namespace {
+void takeScene(MediaCore& core, const char* operationId, int revision, corevideo::rpc::Json program,
+               corevideo::rpc::Json preview) {
+  (void)core.applyCommands(corevideo::rpc::Json::Array{
+      corevideo::rpc::Json::Object{
+          {"type", "begin-take-transition"}, {"operationId", operationId},
+          {"revision", revision}, {"mode", "cut"}, {"durationMs", 0}},
+      std::move(program), std::move(preview)});
+}
+}  // namespace
+
+// #1413: Take A, Take away (A back to Preview: a new decoder at 0 behind its held LAST frame), Take A
+// again. The re-Take's first Program frame must be the clip's frame 0, never the stale frame the
+// earlier decoder left behind (which used to count as "picture ready").
+TEST(ProgramPixelContinuity, ARetakenClipStartsFromItsFirstFrameNotTheEarlierRunsLastFrame) {
+  auto rig = coldCutRig(/*audioPending=*/false);
+  rig->gate->markFrameZero = true;
+  auto& core = *rig->core;
+  takeColdClip(core, "first", 1);
+  // Let it roll past frame 0 so the held frame is a later one (luma 16).
+  ASSERT_TRUE(corevideo::testing::renderUntil(core, [&](MediaCore& c) {
+    const auto& frame = c.lastProgramFrameForTest();
+    return frame.renderPlanId != rig->beforeId && std::fabs(meanLuma(frame) - 16.0) < 2.0;
+  })) << "fixture: the clip never rolled past its first frame";
+  for (int i = 0; i < 10; ++i) {
+    core.renderDisplayTick();
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  }
+  takeScene(core, "away", 2, sceneWithNoBackground("outgoing", "load-scene-graph"),
+            sceneWithClipRoute("incoming", "set-preview-scene"));
+  for (int i = 0; i < 15; ++i) {
+    core.renderDisplayTick();
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  }
+  const auto awayId = core.lastProgramFrameForTest().renderPlanId;
+  takeScene(core, "again", 3, sceneWithClipRoute("incoming", "load-scene-graph"),
+            sceneWithNoBackground("outgoing", "set-preview-scene"));
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+  bool cut = false;
+  while (std::chrono::steady_clock::now() < deadline && !cut) {
+    core.renderDisplayTick();
+    const auto& frame = core.lastProgramFrameForTest();
+    if (frame.renderPlanId != awayId) {
+      cut = true;
+      EXPECT_NEAR(meanLuma(frame), corevideo::testing::kColdClipFrameZeroLuma, 2.0)
+          << "the re-Take's first Program frame is not the clip's frame 0 (a stale held frame went on air)";
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  }
+  EXPECT_TRUE(cut) << "the re-Take never reached Program";
+}
+
+// #1413 at the transport: right after a clip leaves Program for Preview (RestartCued), its held frame
+// belongs to the earlier decoder and is not a ready picture; the new decoder's first picture is.
+TEST(ProgramPixelContinuity, ARestartedClipsHeldFrameIsNotAReadyPicture) {
+  auto rig = coldCutRig(/*audioPending=*/false);
+  auto& core = *rig->core;
+  takeColdClip(core, "first", 1);
+  auto* transports = core.mediaTransportsForTest();
+  ASSERT_TRUE(corevideo::testing::renderUntil(core, [&](MediaCore& c) {
+    return c.lastProgramFrameForTest().renderPlanId != rig->beforeId;
+  })) << "fixture: the clip never reached Program";
+  rig->gate->videoPending = true;  // the new decoder's first picture is not ready yet
+  rig->gate->audioPending = true;
+  takeScene(core, "away", 2, sceneWithNoBackground("outgoing", "load-scene-graph"),
+            sceneWithClipRoute("incoming", "set-preview-scene"));
+  EXPECT_FALSE(transports->firstPictureReady("media:clip")) << "the earlier decoder's held frame counts as ready";
+  EXPECT_FALSE(transports->firstAudioReady("media:clip")) << "RestartCued kept the earlier decoder's audio readiness";
+  for (int i = 0; i < 10; ++i) {
+    core.renderDisplayTick();
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    EXPECT_FALSE(transports->firstPictureReady("media:clip")) << "tick " << i;
+    EXPECT_FALSE(transports->firstAudioReady("media:clip")) << "tick " << i;
+  }
+  rig->gate->videoPending = false;
+  rig->gate->audioPending = false;
+  EXPECT_TRUE(corevideo::testing::renderUntil(core, [transports](MediaCore&) {
+    return transports->firstPictureReady("media:clip") && transports->firstAudioReady("media:clip");
+  })) << "the new decoder's first picture and audio never became ready";
+}
+
+// #1416 Finding A: frame 0 used to stay on air one extra output frame on a cold cut, because the
+// release resumed the clip's clock and cut Program on the SAME tick (a warm Take resumes at the press
+// and cuts on the next tick). The release now resumes the clip on the tick that finds it ready and
+// cuts on the next, like a warm Take: on that first tick Program still shows the outgoing shot
+// while the transport is already Live, and the cut's first frame is frame 0.
+TEST(ProgramPixelContinuity, AColdCutResumesTheClipOneTickBeforeItsFirstFrameGoesOnAir) {
+  auto rig = coldCutRig(/*audioPending=*/true);
+  rig->gate->markFrameZero = true;
+  auto& core = *rig->core;
+  takeColdClip(core, "cold");
+  ASSERT_TRUE(corevideo::testing::renderUntil(core, [](MediaCore& c) {
+    return corevideo::testing::busSourceProducing(c, "media:clip");
+  }, 500)) << "fixture: the clip's first picture never arrived";
+  rig->gate->audioPending = false;
+  bool resumedWhileOutgoing = false, cut = false;
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(600);
+  while (std::chrono::steady_clock::now() < deadline && !cut) {
+    core.renderDisplayTick();
+    const auto& frame = core.lastProgramFrameForTest();
+    const auto row = transportRow(core, "media:clip");
+    if (frame.renderPlanId == rig->beforeId) {
+      if (row && row->state == corevideo::core::MediaTransportState::Live) resumedWhileOutgoing = true;
+    } else {
+      cut = true;
+      EXPECT_TRUE(resumedWhileOutgoing) << "the clip's clock was resumed on the same tick as the cut";
+      EXPECT_NEAR(meanLuma(frame), corevideo::testing::kColdClipFrameZeroLuma, 2.0)
+          << "the cut's first frame is not the clip's frame 0";
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  }
+  EXPECT_TRUE(cut) << "the hold never released";
+  EXPECT_TRUE(core.coldHoldCapLinesForTest().empty()) << "released by the cap, not by readiness";
+}
+
+// #1416: the cap with the picture ready and the sound never ready names the missing half (audio).
+TEST(ProgramPixelContinuity, TheCapWithThePictureReadyAndTheSoundNeverNamesTheAudio) {
+  auto rig = coldCutRig(/*audioPending=*/true);
+  auto& core = *rig->core;
+  takeColdClip(core, "never-heard");
+  ASSERT_TRUE(corevideo::testing::renderUntil(core, [](MediaCore& c) {
+    return corevideo::testing::busSourceProducing(c, "media:clip");
+  }, 500)) << "fixture: the clip's first picture never arrived";
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+  while (std::chrono::steady_clock::now() < deadline &&
+         core.lastProgramFrameForTest().renderPlanId == rig->beforeId) {
+    core.renderDisplayTick();
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  EXPECT_NE(core.lastProgramFrameForTest().renderPlanId, rig->beforeId) << "the cap never released the cut";
+  EXPECT_EQ(core.coldHoldCapLinesForTest(),
+            (std::vector<std::string>{"[take-cold-hold] cap source=media:clip waiting=audio\n"}));
+}
+
+// #1416: a second Take over a held (cued) loop. The loop never reached Program, so it is never heard
+// and Program cuts to the second scene at once.
+TEST(ProgramPixelContinuity, ASecondTakeOverAHeldLoopCutsAtOnceAndTheLoopIsNeverHeard) {
+  auto rig = coldCutRig(/*audioPending=*/false, /*videoPending=*/true);
+  auto& core = *rig->core;
+  corevideo::testing::ColdCutAudioPacer pacer(core, "media:clip");
+  takeScene(core, "loop", 1, sceneWithLoopingClipRoute("incoming", "load-scene-graph"),
+            sceneWithNoBackground("outgoing", "set-preview-scene"));
+  for (int i = 0; i < 10; ++i) {
+    pacer.pump();
+    core.renderDisplayTick();
+    ASSERT_EQ(core.lastProgramFrameForTest().renderPlanId, rig->beforeId) << "fixture: the loop's hold released";
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  }
+  takeScene(core, "second", 2, sceneWithNoBackground("second", "load-scene-graph"),
+            sceneWithNoBackground("outgoing", "set-preview-scene"));
+  core.renderDisplayTick();
+  EXPECT_EQ(core.lastProgramFrameForTest().renderPlanId, "second:0:0");
+  rig->gate->videoPending = false;  // the loop's decoder could roll now, if anything still wanted it
+  const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(300);
+  while (std::chrono::steady_clock::now() < until) {
+    pacer.pump();
+    core.renderDisplayTick();
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  }
+  EXPECT_LT(pacer.firstHeardMs(), 0) << "the abandoned loop was heard (media ms " << pacer.firstHeardMs() << ")";
+  const auto row = transportRow(core, "media:clip");
+  EXPECT_TRUE(!row || row->state != corevideo::core::MediaTransportState::Live) << "the abandoned loop is rolling";
+}
+
+// #1416 (decided): a loop already rolling on Preview is warm, so a Take to a scene that carries it
+// plus a cold clip does not hold it: it keeps rolling through the hold (no restart) and is on air
+// at its running position, exactly like a shared background (ASharedBackgroundDoesNotFlickerAcrossATake).
+// Restarting it would jump the picture the operator is watching on Preview.
+TEST(ProgramPixelContinuity, ALoopRollingOnPreviewKeepsRollingThroughAColdHold) {
+  auto rig = coldCutRig(/*audioPending=*/false);
+  auto& core = *rig->core;
+  using Json = corevideo::rpc::Json;
+  const auto loopRoute = Json::Object{{"routeId", "loop-route"}, {"mode", "fixed"}, {"mediaAssetId", "loop"},
+      {"mediaAssetName", "loop"}, {"mediaAssetKind", "video"}, {"mediaAssetPath", "C:\\media\\loop.mp4"},
+      {"mediaAssetLoop", true}, {"rect", Json::Object{{"x", 0}, {"y", 0}, {"width", 0.5}, {"height", 1}}}};
+  const auto clipRoute = Json::Object{{"routeId", "clip-route"}, {"mode", "fixed"}, {"mediaAssetId", "clip"},
+      {"mediaAssetName", "clip"}, {"mediaAssetKind", "video"}, {"mediaAssetPath", "C:\\media\\clip.mp4"},
+      {"rect", Json::Object{{"x", 0.5}, {"y", 0}, {"width", 0.5}, {"height", 1}}}};
+  (void)core.applyCommand(Json::Object{{"type", "set-preview-scene"}, {"sceneId", "incoming"},
+                                       {"routes", Json::Array{loopRoute}}});
+  ASSERT_TRUE(corevideo::testing::renderUntil(core, [](MediaCore& c) {
+    const auto row = transportRow(c, "media:loop");
+    return row && row->state == corevideo::core::MediaTransportState::Live && row->positionMs > 100;
+  })) << "fixture: the Preview loop never rolled";
+  const auto restartsBefore = transportRow(core, "media:loop")->decoderRestarts;
+  rig->gate->audioPending = true;  // the cold clip (a new decoder) holds the cut; the loop is already primed
+  takeScene(core, "with-loop", 1,
+            Json::Object{{"type", "load-scene-graph"}, {"sceneId", "incoming"}, {"routes", Json::Array{loopRoute, clipRoute}}},
+            sceneWithNoBackground("outgoing", "set-preview-scene"));
+  ASSERT_EQ(core.sessionState().get("takeTransition")->getString("status"), "warming");
+  int64_t last = -1;
+  for (int i = 0; i < 20; ++i) {
+    core.renderDisplayTick();
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    const auto row = transportRow(core, "media:loop");
+    ASSERT_TRUE(row.has_value());
+    EXPECT_EQ(row->state, corevideo::core::MediaTransportState::Live) << "held tick " << i << ": the warm loop was parked";
+    EXPECT_EQ(row->decoderRestarts, restartsBefore) << "held tick " << i << ": the warm loop restarted";
+    last = row->positionMs;
+  }
+  EXPECT_GT(last, 100) << "the warm loop was sent back to its beginning during the hold";
+  std::vector<std::string> cold;
+  const auto state = core.sessionState();  // the arrays below live in it
+  for (const auto& id : state.get("takeTransition")->get("coldSourceIds")->asArray()) cold.push_back(id.asString());
+  EXPECT_EQ(cold, std::vector<std::string>{"media:clip"}) << "the warm loop was armed";
 }

@@ -2660,10 +2660,16 @@ void MediaCore::loadSceneGraph(const rpc::Json& command) {
 
 std::string MediaCore::coldSourceWaiting(const std::string& sourceId, bool needsPicture,
                                          const std::vector<modules::VideoFrame>& frames) const {
-  const bool picture = !needsPicture || std::any_of(frames.begin(), frames.end(),
-      [&sourceId](const modules::VideoFrame& frame) {
-        return frame.participantId == sourceId && frame.hasContent();
-      });
+  // #1413: the picture must be THIS decoder's. A transport restarted behind its
+  // held frame (RestartCued) still gathers that frame, but it is the earlier
+  // run's, so firstPictureReady() (fresh pictures only) decides.
+  const bool picture = !needsPicture ||
+      (std::any_of(frames.begin(), frames.end(),
+           [&sourceId](const modules::VideoFrame& frame) {
+             return frame.participantId == sourceId && frame.hasContent();
+           }) &&
+       (!mediaTransports_ || !mediaTransports_->hasSource(sourceId) ||
+        mediaTransports_->firstPictureReady(sourceId)));
   // A decoder that cannot report audio readiness, a clip with no audio track or
   // whose audio cannot open, and an unknown id are all audio-ready (never waited on).
   const bool audio = !mediaTransports_ || mediaTransports_->firstAudioReady(sourceId);
@@ -2721,7 +2727,9 @@ void MediaCore::syncStillMediaDesired() {
   // cache keeps the first request per key, so a still on both buses is ONE entry.
   addRoutes(sceneRoutes_, "media:");
   addRoutes(previewSceneRoutes_, "media:");
-  if (takeTransition_.waitingForColdMedia) {
+  // The outgoing scene is drawn while a cold hold waits and through a running
+  // fade/dip/wipe (#1410): its stills stay decoded until it leaves Program.
+  if (takeTransition_.waitingForColdMedia || takeTransition_.active) {
     addRoutes(takeTransition_.outgoingRoutes, "media:");
   }
   // Sources Phase 2, Task 5: a still that sits in a Show Input slot is on the wall even
@@ -2783,7 +2791,7 @@ void MediaCore::syncMediaTransportsDesired() {
     d.loop = true;
     (program ? d.onProgram : d.onPreview) = true;
   };
-  if (takeTransition_.waitingForColdMedia) {
+  if (takeTransition_.waitingForColdMedia && !takeTransition_.coldReleaseDue) {
     // A Cued decoder prepares its first frame without feeding Program audio.
     // Keep outgoing media Live until the visual cut is actually released.
     // Outgoing and Preview first, so the incoming rows know which ids are
@@ -2802,6 +2810,17 @@ void MediaCore::syncMediaTransportsDesired() {
     if (previewSceneActive_) {
       addRoutes(previewSceneRoutes_, false);
       addBackground(previewSceneBackground_, false);
+    }
+    // #1410: the OUTGOING scene is still on Program while a fade, dip or wipe
+    // runs (and on the release tick of a cold hold, which still draws it), so
+    // its clips stay Live on Program, rolling or held on their last frame, until
+    // it leaves. Dropping them at the press restarted a clip going back to
+    // Preview behind a frozen picture, and released one leaving both buses, so
+    // a long fade drew its warming slate. advanceTakeTransition re-syncs when
+    // the transition completes.
+    if (takeTransition_.active || takeTransition_.coldReleaseDue) {
+      addRoutes(takeTransition_.outgoingRoutes, true);
+      addBackground(takeTransition_.outgoingBackground, true);
     }
   }
   std::vector<core::MediaTransportDesired> rows;
@@ -5003,6 +5022,10 @@ void MediaCore::advanceTakeTransition(double frameIntervalMs) {
   takeTransition_.outgoingOverlays.clear();
   takeTransition_.outgoingTiles = {};
   takeTransition_.smartMoveMatches.clear();
+  // #1410: the outgoing scene has left Program: its clips and stills go now
+  // (back to Cued on Preview, or released), not at the press.
+  syncStillMediaDesired();
+  syncMediaTransportsDesired();
 }
 
 const char* MediaCore::smartMovePhaseOf(const TakeTransitionState& state) {
@@ -6230,25 +6253,11 @@ void MediaCore::renderSyntheticTick(bool videoOnly, int64_t mediaPresentationTim
     // bed its first audio window (lossless cold cut, owner ruling 2026-12-11).
     // One pass: the sources still waiting are both the release predicate and
     // the snapshot's takeTransition.coldSourceIds (Task 7).
-    takeTransition_.waitingSourceIds = coldSourcesWaiting(videoFrames);
-    const bool ready = takeTransition_.waitingSourceIds.empty();
-    // The cap covers the measured worst first picture (498 ms, 1080p AV1). At
-    // the cap the cut lands with whatever is ready, and says what was not.
-    constexpr int64_t kMaxColdMediaHoldNs = 750'000'000;
-    if (ready || nowNs - takeTransition_.coldMediaStartedNs >= kMaxColdMediaHoldNs) {
-      if (!ready) {
-        coldHoldCapLines_.clear();
-        const auto logCap = [&](const std::vector<std::string>& ids, bool needsPicture) {
-          for (const auto& id : ids) {
-            const auto waiting = coldSourceWaiting(id, needsPicture, videoFrames);
-            if (waiting.empty()) continue;
-            coldHoldCapLines_.push_back("[take-cold-hold] cap source=" + id + " waiting=" + waiting + "\n");
-            ::corevideo::core::nativeLogf("%s", coldHoldCapLines_.back().c_str());
-          }
-        };
-        logCap(takeTransition_.coldMediaSourceIds, true);
-        logCap(takeTransition_.coldAudioOnlySourceIds, false);
-      }
+    // #1416 Finding A: the release is two ticks. The tick that finds the cold
+    // sources ready (or reaches the cap) Resumes them and keeps the outgoing
+    // shot (coldReleaseDue); this, the next tick, cuts.
+    if (takeTransition_.coldReleaseDue) {
+      takeTransition_.coldReleaseDue = false;
       takeTransition_.waitingForColdMedia = false;
       takeTransition_.coldMediaSourceIds.clear();
       takeTransition_.coldAudioOnlySourceIds.clear();
@@ -6261,6 +6270,32 @@ void MediaCore::renderSyntheticTick(bool videoOnly, int64_t mediaPresentationTim
       syncGraphicsProgramScene();
       // Smart move (#1421): the real cut is now, so Clear starts now.
       armSmartMoveClear();
+    } else {
+      takeTransition_.waitingSourceIds = coldSourcesWaiting(videoFrames);
+      const bool ready = takeTransition_.waitingSourceIds.empty();
+      // The cap covers the measured worst first picture (498 ms, 1080p AV1). At
+      // the cap the cut lands with whatever is ready, and says what was not.
+      constexpr int64_t kMaxColdMediaHoldNs = 750'000'000;
+      if (ready || nowNs - takeTransition_.coldMediaStartedNs >= kMaxColdMediaHoldNs) {
+        if (!ready) {
+          coldHoldCapLines_.clear();
+          const auto logCap = [&](const std::vector<std::string>& ids, bool needsPicture) {
+            for (const auto& id : ids) {
+              const auto waiting = coldSourceWaiting(id, needsPicture, videoFrames);
+              if (waiting.empty()) continue;
+              coldHoldCapLines_.push_back("[take-cold-hold] cap source=" + id + " waiting=" + waiting + "\n");
+              ::corevideo::core::nativeLogf("%s", coldHoldCapLines_.back().c_str());
+            }
+          };
+          logCap(takeTransition_.coldMediaSourceIds, true);
+          logCap(takeTransition_.coldAudioOnlySourceIds, false);
+        }
+        // Resume the incoming sources now (their clocks start on the audio
+        // grid); this tick still draws the outgoing shot. The cut is next tick.
+        takeTransition_.coldReleaseDue = true;
+        takeTransition_.waitingSourceIds.clear();
+        syncMediaTransportsDesired();
+      }
     }
   } else if (takeTransition_.promoteRidersAtCut) {
     // A Take whose scene load never came: its riders go on this tick, before

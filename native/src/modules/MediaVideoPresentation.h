@@ -81,14 +81,21 @@ class MediaVideoPresentation {
   const VideoFrame& select(int64_t target100ns) {
     while (!queued_.empty() && queued_.front().due100ns <= target100ns) {
       current_ = std::move(queued_.front().frame); queued_.pop_front();
+      stale_ = false;
     }
     return current_;
   }
   // A paused clip: keep showing the frame that is on air and do not advance,
   // whatever the queued due times say. With nothing on air yet (a cue poster),
   // the first prepared frame is shown and then held.
+  // A STALE held frame (markStale: it belongs to an earlier decoder instance)
+  // is shown only until the new decoder's first frame arrives, which then
+  // replaces it (#1413): a cue poster is always the clip's own frame 0.
   const VideoFrame& hold() {
-    if (!current_.hasContent() && !queued_.empty()) { current_ = std::move(queued_.front().frame); queued_.pop_front(); }
+    if ((!current_.hasContent() || stale_) && !queued_.empty()) {
+      current_ = std::move(queued_.front().frame); queued_.pop_front();
+      stale_ = false;
+    }
     return current_;
   }
   // Resume: frames prepared before the pause were scheduled against the old
@@ -105,6 +112,14 @@ class MediaVideoPresentation {
   // refilled frames may restart their ids on the new identity, and the dedup
   // must not mistake the first of them for a repeat of the last old one.
   void dropQueued() { queued_.clear(); hasIdentity_ = false; }
+  // RestartCued / Ended->Play (#1413): a NEW decoder instance starts at 0. The
+  // held frame stays on screen (no placeholder) but it is the earlier run's
+  // picture, not this decoder's: it no longer counts as a ready picture
+  // (hasFreshPicture) and the first frame the new decoder delivers replaces it.
+  // The queue was the earlier decoder's: dropped.
+  void markStale() { stale_ = current_.hasContent(); dropQueued(); }
+  // The selected picture belongs to the current decoder instance.
+  bool hasFreshPicture() const { return current_.hasContent() && !stale_; }
   void shift(int64_t delta100ns) { for (auto& sample : queued_) sample.due100ns += delta100ns; }
   const VideoFrame& current() const { return current_; }
   bool hasFrame() const { return current_.hasContent() || !queued_.empty(); }
@@ -118,6 +133,7 @@ class MediaVideoPresentation {
  private:
   std::deque<ScheduledMediaVideo> queued_;
   VideoFrame current_;
+  bool stale_ = false;  // current_ is an earlier decoder instance's frame (markStale)
   bool hasIdentity_ = false;
   int64_t lastFrameId_ = 0;
 };
