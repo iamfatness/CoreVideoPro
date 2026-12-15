@@ -29,7 +29,8 @@ Owner ideas, not designed yet. Each needs a brainstorm with the owner before any
 | [#1426](https://github.com/iamfatness/CoreVideoPro/issues/1426) | Panelist tally page at tally.iamfatness.us (Cloudflare): full screen red = Program, yellow = Preview, green = neither, from the app's real scene routes. Open: panelist identity, how the app publishes state, offline display. |
 | [#1427](https://github.com/iamfatness/CoreVideoPro/issues/1427) | Settings button: the production settings window opens only from two "More" buttons and the OHG tab. Wanted: an always-visible Settings button in the top bar. |
 | [#1428](https://github.com/iamfatness/CoreVideoPro/issues/1428) | Video aux (wall on one output, show on another). Kept by owner 2026-12-12. |
-| [#1429](https://github.com/iamfatness/CoreVideoPro/issues/1429) | Colour bars source. Kept by owner 2026-12-12. |
+| [#1429](https://github.com/iamfatness/CoreVideoPro/issues/1429) | Colour bars source. Kept by owner 2026-12-12. **Built 2026-12-14** (branch `feat/colour-bars`): Bars & tone (RP 219 bars + 1 kHz tone, `capture:builtin.bars`) per the approved short design; reference `docs/reference/source-bus.md` "Bars & tone". Mac shell entry open (`docs/mac-parity-plan.md` §4 item 5). |
+| [#1452](https://github.com/iamfatness/CoreVideoPro/issues/1452) | Found by Bars & tone: the Program NV12 tap (recording, NDI, webcam) converts with BT.601 math while the recording is tagged BT.709 full range; coloured bars decode to BT.601 values. Acceptance: Rec.709 limited tap and tag; Bars & tone recording decodes to RP 219 within ±1. Changes every output's pixels: owner ruling first. |
 
 ## Lossless cold cut follow-ups — December 12 (unranked intake)
 

@@ -69,6 +69,10 @@ public static class MediaCoreCommandBuilder
             })
         ]);
         commands.AddRange(BuildSourcePolicyCommands(context.SourcePolicies));
+        if (context.BarsToneLevelDbfs is { } barsToneLevel)
+        {
+            commands.Add(Command("set-bars-tone", new Dictionary<string, object?> { ["levelDbfs"] = barsToneLevel }));
+        }
         commands.AddRange([
             BuildOutputProfileCommand(context.CanvasOutputProfile),
             BuildSrtIngestSourcesCommand(context.SrtIngestSources),

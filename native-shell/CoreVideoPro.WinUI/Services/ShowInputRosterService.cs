@@ -30,7 +30,8 @@ public static class ShowInputRosterService
         new() { Value = ShowInputKind.RtmpIngest, Label = "RTMP ingest" },
         new() { Value = ShowInputKind.Ndi, Label = "NDI input" },
         new() { Value = ShowInputKind.Media, Label = "Media asset" },
-        new() { Value = ShowInputKind.Browser, Label = "Browser source" }
+        new() { Value = ShowInputKind.Browser, Label = "Browser source" },
+        new() { Value = ShowInputKind.BarsTone, Label = "Bars & tone" }
     ];
 
     /// <summary>Stable identity prefix used to bind a media asset to a route/tile.</summary>
@@ -111,6 +112,11 @@ public static class ShowInputRosterService
         if (device.Id.StartsWith("browser:", StringComparison.Ordinal))
         {
             return ShowInputKind.Browser;
+        }
+
+        if (BuiltInSources.IsBuiltIn(device.Id))
+        {
+            return ShowInputKind.BarsTone;
         }
 
         return device.Vendor.ToLowerInvariant() switch
@@ -216,6 +222,7 @@ public static class ShowInputRosterService
                 ShowInputKind.RtmpIngest => "RTMP",
                 ShowInputKind.Ndi => "NDI",
                 ShowInputKind.Browser => "Browser",
+                ShowInputKind.BarsTone => BuiltInSources.Group,
                 _ => "Camera"
             };
             options.Add(new ShowInputSourceOption
@@ -295,7 +302,7 @@ public static class ShowInputRosterService
     }
 
     /// <summary>Fixed submenu order for the source-picker menu.</summary>
-    public static readonly IReadOnlyList<string> UnifiedSourceGroups = ["Zoom", "Camera", "Screen", "Browser", "Media", "SRT", "NDI"];
+    public static readonly IReadOnlyList<string> UnifiedSourceGroups = ["Zoom", "Camera", "Screen", "Browser", "Media", "SRT", "NDI", BuiltInSources.Group];
 
     /// <summary>The label shown on a slot's picker button: "Camera · Elgato HD60" for a bound
     /// source (group carries the type, so no separate type chip is needed), the bare label for
@@ -324,7 +331,7 @@ public static class ShowInputRosterService
         ShowInputKind.ZoomParticipant when slot.ParticipantId is { Length: > 0 } pid => ZoomSourceId(pid),
         // A Media slot stores its "media:<assetId>" id directly in ParticipantId.
         ShowInputKind.Media when slot.ParticipantId is { Length: > 0 } media => media,
-        ShowInputKind.Blackmagic or ShowInputKind.Aja or ShowInputKind.UvcWebcam or ShowInputKind.Screen or ShowInputKind.SrtIngest or ShowInputKind.Ndi or ShowInputKind.RtmpIngest or ShowInputKind.Browser
+        ShowInputKind.Blackmagic or ShowInputKind.Aja or ShowInputKind.UvcWebcam or ShowInputKind.Screen or ShowInputKind.SrtIngest or ShowInputKind.Ndi or ShowInputKind.RtmpIngest or ShowInputKind.Browser or ShowInputKind.BarsTone
             when slot.CaptureDeviceId is { Length: > 0 } cap => CaptureSourceId(cap),
         _ => null
     };
@@ -510,6 +517,10 @@ public static class ShowInputRosterService
                     Label = $"{device.Name} - {device.FormatLabel} - {device.ConnectionLabel}"
                 })
                 .ToList(),
+            ShowInputKind.BarsTone => captureDevices
+                .Where(device => BuiltInSources.IsBuiltIn(device.Id))
+                .Select(device => new ShowInputSourceOption { Value = device.Id, Label = device.Name })
+                .ToList(),
             _ => []
         };
     }
@@ -536,7 +547,7 @@ public static class ShowInputRosterService
             return;
         }
 
-        if (slot.Kind is ShowInputKind.Blackmagic or ShowInputKind.Aja or ShowInputKind.UvcWebcam or ShowInputKind.Screen or ShowInputKind.SrtIngest or ShowInputKind.Ndi or ShowInputKind.RtmpIngest or ShowInputKind.Browser)
+        if (slot.Kind is ShowInputKind.Blackmagic or ShowInputKind.Aja or ShowInputKind.UvcWebcam or ShowInputKind.Screen or ShowInputKind.SrtIngest or ShowInputKind.Ndi or ShowInputKind.RtmpIngest or ShowInputKind.Browser or ShowInputKind.BarsTone)
         {
             route.Mode = SourceRouteMode.CaptureDevice;
             route.ParticipantId = null;
@@ -634,7 +645,7 @@ public static class ShowInputRosterService
         var assignedDeviceIds = new HashSet<string>(
             slots
                 .Where(slot => slot.InShow &&
-                    slot.Kind is ShowInputKind.Blackmagic or ShowInputKind.Aja or ShowInputKind.UvcWebcam or ShowInputKind.Screen or ShowInputKind.SrtIngest or ShowInputKind.Ndi or ShowInputKind.RtmpIngest or ShowInputKind.Browser &&
+                    slot.Kind is ShowInputKind.Blackmagic or ShowInputKind.Aja or ShowInputKind.UvcWebcam or ShowInputKind.Screen or ShowInputKind.SrtIngest or ShowInputKind.Ndi or ShowInputKind.RtmpIngest or ShowInputKind.Browser or ShowInputKind.BarsTone &&
                     !string.IsNullOrWhiteSpace(slot.CaptureDeviceId))
                 .Select(slot => slot.CaptureDeviceId!),
             StringComparer.Ordinal);
@@ -735,7 +746,7 @@ public static class ShowInputRosterService
                 ParticipantId: pid);
         }
 
-        if (slot.Kind is ShowInputKind.Blackmagic or ShowInputKind.Aja or ShowInputKind.UvcWebcam or ShowInputKind.Screen or ShowInputKind.SrtIngest or ShowInputKind.Ndi or ShowInputKind.RtmpIngest or ShowInputKind.Browser &&
+        if (slot.Kind is ShowInputKind.Blackmagic or ShowInputKind.Aja or ShowInputKind.UvcWebcam or ShowInputKind.Screen or ShowInputKind.SrtIngest or ShowInputKind.Ndi or ShowInputKind.RtmpIngest or ShowInputKind.Browser or ShowInputKind.BarsTone &&
             slot.CaptureDeviceId is { Length: > 0 } deviceId &&
             devicesById.TryGetValue(deviceId, out var device))
         {
@@ -868,7 +879,7 @@ public static class ShowInputRosterService
         {
             ShowInputKind.ZoomParticipant =>
                 !string.IsNullOrWhiteSpace(slot.ParticipantId) && participantsById.ContainsKey(slot.ParticipantId),
-            ShowInputKind.Blackmagic or ShowInputKind.Aja or ShowInputKind.UvcWebcam or ShowInputKind.Screen or ShowInputKind.SrtIngest or ShowInputKind.Ndi or ShowInputKind.RtmpIngest or ShowInputKind.Browser =>
+            ShowInputKind.Blackmagic or ShowInputKind.Aja or ShowInputKind.UvcWebcam or ShowInputKind.Screen or ShowInputKind.SrtIngest or ShowInputKind.Ndi or ShowInputKind.RtmpIngest or ShowInputKind.Browser or ShowInputKind.BarsTone =>
                 !string.IsNullOrWhiteSpace(slot.CaptureDeviceId) && devicesById.ContainsKey(slot.CaptureDeviceId),
             ShowInputKind.Media =>
                 TryGetMediaAssetId(slot.ParticipantId, out var mediaAssetId) && mediaAssetsById.ContainsKey(mediaAssetId),

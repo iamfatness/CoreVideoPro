@@ -62,7 +62,7 @@ is nothing left to port. Kept here so the history still reads correctly.
 
 ## 4. Windows-only features the Mac lacks
 
-Three, all small, at the 2026-10-09 audit (item 4 was added 2026-12-07 with #1383):
+Three, all small, at the 2026-10-09 audit (item 4 was added 2026-12-07 with #1383, item 5 on 2026-12-14 with #1429):
 
 1. **Per-source "On dropout" policy** — hold last frame vs black, persisted,
    shipped as `set-source-policy` (#535 slice 4a). **CLOSED on this branch
@@ -93,6 +93,15 @@ Three, all small, at the 2026-10-09 audit (item 4 was added 2026-12-07 with #138
    `MonitorMenuBuilder` Fit ▸), (b) the default rule that switches a media layer whose aspect differs from its box to
    `fit-blur` (Windows `SourceFitDefaults` plus `FitModeExplicit`), and (c) MP4 / MOV display-size probing for that
    rule (Windows `IsoBmffDimensions`). Metal and the Mac shell changes are compiled only in Mac CI.
+
+5. **Bars & tone source** (#1429, 2026-12-14). **Open.** The core half is shared: `core::BarsToneSource`
+   (`native/src/core/BarsToneSource.h`) and `MediaCore::syncBarsToneDesired` put SMPTE RP 219 bars and a
+   1 kHz tone on the bus whenever a `capture-input` route names `captureDeviceId: "builtin.bars"`, and the
+   Metal compositor draws it like any BGRA capture frame (a static picture, uploaded once per size). Not yet on
+   the Mac: (a) a "Bars & tone" entry in the source menus (`SourceMenu.swift`, `ControlSourceId.swift`
+   `windowsKind`, `ShowInputPersistence.swift` `sourceKey`) that routes as `capture:builtin.bars`, (b) a mixer
+   strip for `capture:builtin.bars` with default Program sends while it is used, and (c) the −20 / −18 dBFS level
+   sent as `set-bars-tone`. Windows reference: `BuiltInSources`, `StudioViewModel.BarsTone.cs`.
 
 ## 5. The real risk: behaviour rulings that live only in WinUI
 

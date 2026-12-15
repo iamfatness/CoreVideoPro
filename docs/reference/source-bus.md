@@ -668,3 +668,69 @@ the core reports signal-loss support. An unreported source has a disabled
 control and a plain-language explanation. Status text uses the core's applied
 decision and ages, including the distinction between a held picture and Program
 black.
+
+## Bars & tone, the built-in line-up source (#1429, 2026-12-14)
+
+Spec: `docs/superpowers/specs/2026-12-14-colour-bars-design.md` (owner approved; builder
+decisions recorded there). Plan: `docs/superpowers/plans/2026-12-14-colour-bars.md`.
+
+- **One source, `core::BarsToneSource`** (`native/src/core/BarsToneSource.h`, header-only,
+  kind `"builtin"`, id **`capture:builtin.bars`**). `MediaCore` owns one instance for its life
+  (`barsTone_`) so the picture is generated once per canvas size and the tone phase never
+  restarts. It is ON THE BUS ONLY WHILE SOMETHING ROUTES IT: `MediaCore::syncBarsToneDesired`
+  (called from `syncMediaTransportsDesired`, i.e. every scene / preview / Take / held-Take
+  change, and from the multiview layout and output-profile commands) adds it when a Program,
+  Preview or held-Take outgoing route is a `capture-input` route with `captureDeviceId:
+  "builtin.bars"`, or the Show Inputs wall lists `capture:builtin.bars`, and removes it
+  otherwise. An unused Bars & tone therefore adds nothing to Program, the outputs, the mixer
+  or `sources[]` (`BarsToneMediaCore.UnusedBarsNeverJoinTheBusAndProgramIsUnchanged`).
+- **Why a capture-family id.** Like a browser source, nothing in the shell connects it, but
+  every `capture:` consumer already handles the scheme: `resolveRouteSource`'s `capture-input`
+  branch, the multiview wall, Tiles local members, ISO selection, display names. Its bus
+  kind is `"builtin"`, not `"capture"`, so no capture-adapter rule (liveness, tombstones, the
+  `syncCaptureSources` mirror) can touch it — every one of them `dynamic_cast`s to
+  `CaptureDeviceSource` first. `gatherSourceVideo` files `"builtin"` frames in the capture
+  bucket so they survive the Zoom roster merge while a meeting is live
+  (`BarsToneGather.KeptThroughTheZoomRosterMergeWhileAMeetingIsLive`); before this, any
+  unknown kind fell into the Zoom bucket and vanished during a meeting.
+- **Picture:** SMPTE RP 219 HD bars as full-range R'G'B' BGRA, built once per canvas size
+  (`setCanvasSize` compares two ints and returns). The frame id changes only with the size,
+  so the D3D11 source-texture cache uploads it once and hits every tick after; no per-tick
+  render work. On Windows production the D3D11 Program path composes only GPU-prepared CPU sources, so
+  the picture is offered to the shared `CpuSourcePreparation` owner once per size through a
+  `CpuVideoArrival`, exactly like a still image, and `poll` only re-offers the same descriptor if
+  idle retirement stopped its token (`BarsToneSource.OffersThePictureForGpuPreparationOncePerSize`). A CPU
+  BGRA frame without that token reads as `(empty)` to the D3D11 compositor and draws the placeholder
+  tile; the first e2e recording caught exactly that while every stub-compositor test passed. 75 % bars are R'G'B' 191; PLUGE +2 % / +4 % are 5 / 10. Converted by a correct
+  Rec.709 limited-range encoder these read the RP 219 8-bit code values within ±1 (unit-tested
+  per patch at 720p, 1080p and 4K). **The −2 % PLUGE step cannot be below black in an R'G'B'
+  canvas and reads Y 16, not 12.** 4K and 720p scale the 1920 layout with nearest-neighbour
+  edges (`FourKIsTheExact1080LayoutDoubledWithNearestNeighbourEdges`).
+- **Tone:** 1 kHz, stereo, 48 kHz, −20 dBFS peak by default, −18 dBFS (EBU) by
+  `set-bars-tone {levelDbfs}` (anything else refused). 1 kHz at 48 kHz is exactly 48 samples
+  per cycle, so a frame counter is the phase; `pollAudio` returns exactly one 960-frame block
+  per audio-worker gather, which is the block `steadyAudioFrameFeed` emits, so the mixer never
+  sees a partial block. **The tone is live only while the source is on Program** (current
+  scene routes, or the outgoing scene of a held cold Take), the same rule as a media clip's
+  Cued/Live audio; on Preview only, or on the wall only, the picture is up and the tone is
+  silent. The shell gives `capture:builtin.bars` a mixer strip with unity default sends to
+  master / pgm-l / pgm-r / stream / mon while a slot or route uses it, so fader, mute and
+  sends behave as for any source.
+- **Shell:** `ShowInputKind.BarsTone` (appended last; the roster stores kinds by name),
+  `BuiltInSources` (`native-shell/CoreVideoPro.WinUI/Services/BuiltInSources.cs`): a
+  `CaptureDevice` the device refresh always adds (`ApplyDiscoveredCaptureDevices`), picker
+  group "Built in", never connected (`ConnectCaptureDeviceAsync` returns early, and
+  `QueueSelectedCaptureDevicesOnline` lists physical kinds only). The level lives on the
+  Sources toolbar ("Tone −20 dBFS" drop-down), is persisted in the production output
+  preferences (`BarsToneLevelDbfs`) and is sent as `set-bars-tone` only while the source is in
+  use. An older build reading a roster that holds a `BarsTone` slot fails to parse the roster
+  (pre-existing behaviour for any unknown kind).
+- **Mac:** the core half is shared and compiles there; the Mac shell does not offer the
+  source yet (`docs/mac-parity-plan.md` §4 item 5).
+- **Found while building it (not fixed here):** the Program NV12 tap that feeds the Program
+  recording, NDI and the virtual camera converts with BT.601 studio-swing math
+  (`kVcamNv12YPixelShader`), while the recording is tagged BT.709 full range. Bars make this
+  visible: in the e2e recording every patch decodes to the BT.601 value of its R'G'B' within ±1
+  (yellow 75 % reads 161/44/141 instead of 168/44/136), neutral patches match RP 219, and the file
+  says full range (`pc`) while the data is 16-235. Filed as #1452 (needs an owner ruling: fixing it
+  changes every output's pixels). Measure with `node scripts/qa/bars-tone-e2e.mjs --out <dir>`.
