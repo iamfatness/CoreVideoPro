@@ -157,7 +157,8 @@ class GraphicsMotionStyleResolver {
     std::shared_ptr<const GraphicsTemplate> base, styled;  // styled == base: nothing applied
     std::shared_ptr<const GraphicsMotionStyle> style;
   };
-  GraphicsMotionStyleResolver() = default;
+  // The worker starts here, so the first miss (possibly under the caller's lock) never creates a thread.
+  GraphicsMotionStyleResolver();
   ~GraphicsMotionStyleResolver();
   GraphicsMotionStyleResolver(const GraphicsMotionStyleResolver&) = delete;
   GraphicsMotionStyleResolver& operator=(const GraphicsMotionStyleResolver&) = delete;

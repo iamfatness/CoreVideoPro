@@ -728,6 +728,8 @@ std::shared_ptr<const GraphicsTemplate> styleTemplate(const std::shared_ptr<cons
   return definition;
 }
 
+GraphicsMotionStyleResolver::GraphicsMotionStyleResolver() : worker_([this] { run(); }) {}
+
 GraphicsMotionStyleResolver::~GraphicsMotionStyleResolver() {
   {
     std::lock_guard lock(mutex_);
@@ -743,10 +745,12 @@ void GraphicsMotionStyleResolver::request(std::shared_ptr<const GraphicsTemplate
   {
     std::lock_guard lock(mutex_);
     if (stopping_) return;
+    // Already queued, or resolved and not yet taken: nothing to do.
     for (const auto& queued : queue_)
       if (queued.base == base && queued.style == style) return;
+    for (const auto& finished : done_)
+      if (finished.base == base && finished.style == style) return;
     queue_.push_back(Result{std::move(base), nullptr, std::move(style)});
-    if (!worker_.joinable()) worker_ = std::thread([this] { run(); });
   }
   wake_.notify_one();
 }

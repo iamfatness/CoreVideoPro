@@ -371,9 +371,15 @@ gets no style).
   `motionStylePending: true`, it is never offered for preparation, its hash
   carries `motionStylePending` (so it matches no prepared resource) and a ready
   fact for it is ignored. A Show, Cue or Update sent meanwhile waits like any
-  preparation. When the result arrives (the next `apply` or `observe`), the
-  draft and a pending Cue of it are replaced by their styled (or, ruling 2,
-  unstyled) form with the same revision number, and preparation starts. A
+  preparation. When the result arrives (the next `apply`, `observe` or draft
+  admission), every waiting revision (the draft and a pending Cue, also one an
+  update or a clock tick split from the draft) is replaced by its styled (or,
+  ruling 2, unstyled) form with the same revision number, and preparation
+  starts. A wait longer than 2 s is logged once (`[graphics-motion-style] <id>:
+  waiting N ms for <pack>`) and the row reports `motionStyleWarning:
+  "motion-style-slow"` until it finishes; `motionStylePending` covers the draft
+  and the pending Cue. The worker thread starts with `GraphicsInstances`, never
+  on a miss. A
   thumbnail on a miss is refused `graphics-motion-style-preparing`, which the
   shell retries like its other transient thumbnail refusals. A draft miss is
   styled by the private compiler thread (and queued, so the next admission is

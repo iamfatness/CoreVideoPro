@@ -105,12 +105,9 @@ class GraphicsInstances {
   void releaseEntrances();
   bool entrancesHeld() const { return entrancesHeld_; }
   // Pack motion style (#1420, Task 9): how many styled definitions the resolver worker built (cache misses).
-  uint64_t motionStyleResolutions() const { return styleResolver_ ? styleResolver_->resolutions() : 0; }
+  uint64_t motionStyleResolutions() const { return styleResolver_->resolutions(); }
   // Test seam (review T9-I2): hold the resolver worker so a miss stays pending.
-  void pauseMotionStyleResolverForTest(bool paused) {
-    if (!styleResolver_) styleResolver_ = std::make_unique<GraphicsMotionStyleResolver>();
-    styleResolver_->setPausedForTest(paused);
-  }
+  void pauseMotionStyleResolverForTest(bool paused) { styleResolver_->setPausedForTest(paused); }
   // The longest remaining exit motion among graphics exiting on Program (a
   // cut away, a Hide, a replace, a suspension); 0 when none. Smart move's Clear.
   double exitRemainingMs() const;
@@ -185,6 +182,7 @@ class GraphicsInstances {
     // result arrives (absorbMotionStyles) it is replaced by its styled (or unstyled, ruling 2)
     // form with the same number. Its hash carries "motionStylePending" so it matches nothing.
     bool stylePending = false;
+    double stylePendingSinceMs = 0;  // monotonic ms when it started waiting
   };
   // Round 2: a compact copy shrunk to fit a narrow tile, with its own content identity (so its raster is prepared once at the
   // scaled size and never confused with the designed compact's) and the resource the compositor reported for it.
@@ -278,6 +276,8 @@ class GraphicsInstances {
     // releaseEntrances (meaningful only with a Program revision). showByTake:
     // the last Show request came from a Take (promoteCuedForTake or a layout).
     bool entranceHeld = false, showByTake = false;
+    // "motion-style-slow" while a revision has waited on its style past kMotionStyleWaitWarnMs.
+    std::string motionStyleWarning;
     uint64_t readyRevision = 0;
     uint64_t cueRequestedRevision = 0;
     // Cue order (P2 Task 4): stamped on every accepted Cue. Revisions are
@@ -362,6 +362,9 @@ class GraphicsInstances {
   // Takes the resolver's finished results into the cache and replaces every waiting revision
   // whose styles are now known. True when an instance changed. Command owner only.
   bool absorbMotionStyles();
+  // A waiting revision older than this is logged once and flagged motion-style-slow.
+  static constexpr double kMotionStyleWaitWarnMs = 2000;
+  bool checkMotionStyleWaits();
   // "" when `value` (a create/update/thumbnail/draft motionStyle) is null or names an installed
   // pack; else invalid-motion-style (not a string) or graphics-motion-style-unknown.
   std::string motionStyleRefusal(const rpc::Json& value) const;

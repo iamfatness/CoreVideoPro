@@ -14,6 +14,7 @@
 #include "graphics/GraphicsTemplate.h"
 #include "graphics/GraphicsTemplateDraft.h"
 #include "graphics/GraphicsCompatibility.h"
+#include "core/BoundedAsyncLog.h"
 
 namespace corevideo::graphics {
 using rpc::Json;
@@ -87,7 +88,7 @@ Json resourceState(const std::shared_ptr<const GraphicsPreparedResource>& resour
 GraphicsInstances::GraphicsInstances(std::string epoch, std::function<double()> monotonicMs)
     : monotonicMs_(monotonicMs ? std::move(monotonicMs) : [] {
         return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
-      }), epoch_(std::move(epoch)) {
+      }), epoch_(std::move(epoch)), styleResolver_(std::make_unique<GraphicsMotionStyleResolver>()) {
   if (epoch_.empty()) {
     std::random_device random;
     std::ostringstream value;
@@ -135,6 +136,7 @@ bool GraphicsInstances::validId(const std::string& value) {
 std::optional<modules::CompositorOverlayContent> GraphicsInstances::authoringPreview(const Json& draft, bool* busy) {
   if (busy) *busy = false;
   updateTemplates();
+  absorbMotionStyles();
   if (!draft.isObject() || draft.asObject().size() > 12) return {};
   for (const auto& [key, _] : draft.asObject())
     if (key != "templateId" && key != "templateVersion" && key != "fields" && key != "style" && key != "animations" && key != "placement" && key != "scratch" && key != "image" && key != "play" && key != "palette" && key != "fitCheck" && key != "motionStyle") return {};
@@ -346,12 +348,10 @@ std::shared_ptr<const GraphicsTemplate> GraphicsInstances::styledLookup(const st
 
 void GraphicsInstances::requestStyle(const std::shared_ptr<const GraphicsTemplate>& base,
                                      const std::shared_ptr<const GraphicsMotionStyle>& style) const {
-  if (!styleResolver_) styleResolver_ = std::make_unique<GraphicsMotionStyleResolver>();
   styleResolver_->request(base, style);
 }
 
 bool GraphicsInstances::absorbMotionStyles() {
-  if (!styleResolver_) return false;
   auto results = styleResolver_->take();
   if (results.empty()) return false;
   for (auto& result : results) {
@@ -360,10 +360,11 @@ bool GraphicsInstances::absorbMotionStyles() {
     styledCache_.push_front(StyledEntry{std::move(key), std::move(result.base), std::move(result.styled), std::move(result.style)});
     if (styledCache_.size() > kStyledCacheEntries) styledCache_.pop_back();
   }
-  bool changed = false;
-  for (auto& [_, instance] : instances_) {
-    if (!stylePendingOf(*instance.draft)) continue;
-    auto next = std::make_shared<Revision>(*instance.draft);
+  // Re-run on every waiting revision, not only the draft (re-review: a pending Cue split from
+  // the draft by an update or a clock tick waits on its own copy). Same number, new hash; the
+  // waiting copy was never offered for preparation, so no resource is dropped.
+  const auto finish = [&](const std::string& templateId, const std::shared_ptr<const Revision>& waiting) -> std::shared_ptr<const Revision> {
+    auto next = std::make_shared<Revision>(*waiting);
     if (next->compact && next->compact->stylePending) {
       auto compact = std::make_shared<Revision>(*next->compact);
       applyMotionStyle(*compact);
@@ -371,12 +372,47 @@ bool GraphicsInstances::absorbMotionStyles() {
       next->compact = std::move(compact);
     }
     if (next->stylePending) applyMotionStyle(*next);
-    if (stylePendingOf(*next)) continue;  // another pair is still resolving
-    hashRevision(instance.templateId, *next);
-    const auto previous = instance.draft;
-    instance.draft = next;
-    if (instance.pendingCue == previous) instance.pendingCue = next;
-    changed = true;
+    if (stylePendingOf(*next)) return nullptr;  // another pair is still resolving
+    hashRevision(templateId, *next);
+    return next;
+  };
+  bool changed = false;
+  for (auto& [_, instance] : instances_) {
+    const auto previousDraft = instance.draft;
+    if (stylePendingOf(*instance.draft))
+      if (auto next = finish(instance.templateId, instance.draft)) { instance.draft = std::move(next); changed = true; }
+    if (instance.pendingCue && stylePendingOf(*instance.pendingCue)) {
+      if (instance.pendingCue == previousDraft && instance.draft != previousDraft) instance.pendingCue = instance.draft;
+      else if (auto next = finish(instance.templateId, instance.pendingCue)) instance.pendingCue = std::move(next);
+      else continue;
+      instance.pendingCueResource.reset(); instance.pendingCueCompactResource.reset();
+      changed = true;
+    }
+  }
+  return changed;
+}
+
+bool GraphicsInstances::checkMotionStyleWaits() {
+  // Never silent: a revision that has waited on its style longer than the bound is logged once
+  // and reported on the snapshot (motionStyleWarning) until it is finished.
+  const double now = monotonicMs_();
+  bool changed = false;
+  for (auto& [id, instance] : instances_) {
+    double since = -1;
+    for (const auto* revision : {&instance.draft, &instance.pendingCue})
+      if (*revision && stylePendingOf(**revision)) {
+        const double started = (*revision)->stylePending ? (*revision)->stylePendingSinceMs
+                                                         : (*revision)->compact->stylePendingSinceMs;
+        since = since < 0 ? started : std::min(since, started);
+      }
+    std::string warning;
+    if (since >= 0 && now - since > kMotionStyleWaitWarnMs) {
+      warning = "motion-style-slow";
+      if (instance.motionStyleWarning.empty())
+        core::nativeLogf("[graphics-motion-style] %s: waiting %.0f ms for %s (bound %.0f ms)\n", id.c_str(), now - since,
+                         instance.draft->motionStyle.c_str(), kMotionStyleWaitWarnMs);
+    }
+    if (warning != instance.motionStyleWarning) { instance.motionStyleWarning = warning; changed = true; }
   }
   return changed;
 }
@@ -394,6 +430,7 @@ void GraphicsInstances::applyMotionStyle(Revision& revision) const {
     // Review T9-I2: a miss never resolves here. The worker builds it; the revision waits.
     requestStyle(revision.definition, found->second);
     revision.stylePending = true;
+    revision.stylePendingSinceMs = monotonicMs_();
     revision.styledKey = found->second->packId + "@" + found->second->packVersion;
     return;
   }
@@ -1715,6 +1752,7 @@ void GraphicsInstances::observeSources(const std::vector<modules::ZoomEnginePart
 void GraphicsInstances::observe(const modules::ProgramFrame& frame) {
   bool changed = updateTemplates();
   changed = absorbMotionStyles() || changed;
+  changed = checkMotionStyleWaits() || changed;
   changed = updateAuthoring() || changed;
   changed = updateClocks() || changed;
   changed = advanceAnimations() || changed;
@@ -2753,7 +2791,8 @@ void GraphicsInstances::publish() {
       // Pack motion style (#1420 Task 9): the pack id each revision was sent with; null for none.
       {"motionStyle", instance.draft->motionStyle.empty() ? Json{} : Json{instance.draft->motionStyle}},
       // Review T9-I2: the draft's styled definition is still resolving off the control owner.
-      {"motionStylePending", stylePendingOf(*instance.draft)},
+      {"motionStylePending", stylePendingOf(*instance.draft) || (instance.pendingCue && stylePendingOf(*instance.pendingCue))},
+      {"motionStyleWarning", instance.motionStyleWarning},
       {"cueMotionStyle", instance.cue && !instance.cue->motionStyle.empty() ? Json{instance.cue->motionStyle} : Json{}},
       {"programMotionStyle", instance.program && !instance.program->motionStyle.empty() ? Json{instance.program->motionStyle} : Json{}}});
   }

@@ -105,7 +105,7 @@ struct MotionPacks {
     const auto shipped = dir / "templates";
     const auto read = [&](const std::string& file) { return Json::parse(readFile(shipped / file))->asObject(); };
     auto lower = read("lower-third.json"), legacy = read("lower-third.json");
-    auto full = read("tile-name.json"), compact = read("tile-name-compact.json");
+    auto full = read("tile-name.json"), compact = read("tile-name-compact.json"), clock = read("clock-bug.json");
     for (const auto& entry : fs::directory_iterator(shipped)) fs::remove(entry.path());
     lower["templateId"] = id + "-lower-third";
     Json::Array roled;
@@ -121,14 +121,18 @@ struct MotionPacks {
     full["layers"] = stripLayerMotion(full.at("layers"));
     compact["templateId"] = id + "-tile-name-compact";
     compact["layers"] = stripLayerMotion(compact.at("layers"));
+    clock["templateId"] = id + "-clock";
+    clock["layers"] = stripLayerMotion(clock.at("layers"));
     writeFile(shipped / "lower-third.json", Json(lower).stringify());
     writeFile(shipped / "legacy.json", Json(legacy).stringify());
     writeFile(shipped / "tile-name.json", Json(full).stringify());
     writeFile(shipped / "tile-name-compact.json", Json(compact).stringify());
+    writeFile(shipped / "clock-bug.json", Json(clock).stringify());
     auto manifest = Json::parse(readFile(dir / "pack.json"))->asObject();
     manifest["id"] = id;
     manifest["templates"] = Json::Array{"templates/lower-third.json", "templates/legacy.json",
-                                        "templates/tile-name.json", "templates/tile-name-compact.json"};
+                                        "templates/tile-name.json", "templates/tile-name-compact.json",
+                                        "templates/clock-bug.json"};
     if (motion) manifest["motion"] = *Json::parse(motion);
     writeFile(dir / "pack.json", Json(manifest).stringify());
   }
@@ -221,6 +225,13 @@ struct Fixture {
     auto resource = std::make_shared<corevideo::graphics::GraphicsPreparedResource>();
     resource->native = std::make_shared<int>(1);
     frame.graphicsFacts.push_back({id, uint64_t(revisionOf(state, id)), "ready", "", resource});
+    state.observe(frame);
+  }
+  void readyAt(const std::string& id, uint64_t revision) {
+    ProgramFrame frame;
+    auto resource = std::make_shared<corevideo::graphics::GraphicsPreparedResource>();
+    resource->native = std::make_shared<int>(1);
+    frame.graphicsFacts.push_back({id, revision, "ready", "", resource});
     state.observe(frame);
   }
   void composed(const std::string& id) {
@@ -751,4 +762,77 @@ TEST(GraphicsInstancesMotionStyle, AMissNeverResolvesOnTheControlPath) {
   f.ready("lt");
   EXPECT_EQ(revisionOf(f.state, "lt"), rowFor(f.state, "lt")->getNumber("programRevision"));
   EXPECT_EQ("none", rowFor(f.state, "lt")->get("programAnimations")->get("in")->getString("type"));
+}
+
+// ---- Re-review (fix round 2): every waiting revision is finished, not only the draft ----
+
+TEST(GraphicsInstancesMotionStyle, PendingCueSplitByAnUpdateStillPrepares) {
+  // Path A: create (miss) -> Cue (pending cue = draft N, waiting) -> update (draft N+1) before
+  // the worker finishes. The waiting cue N must still be styled, offered and promoted.
+  Fixture f;
+  ASSERT_TRUE(f.load());
+  f.state.pauseMotionStyleResolverForTest(true);
+  auto body = f.lowerThird();
+  body["motionStyle"] = "motion-a";
+  ASSERT_TRUE(f.state.apply(request("lt", "graphics-instance-create", body))) << reason(f.state);
+  const auto cued = uint64_t(revisionOf(f.state, "lt"));
+  ASSERT_TRUE(f.state.apply(request("lt", "graphics-instance-cue", {{"expectedRevision", double(cued)}}))) << reason(f.state);
+  ASSERT_TRUE(f.state.apply(request("lt", "graphics-instance-update", {{"target", "cue"}, {"expectedRevision", double(cued)},
+      {"fields", Json::Object{{"name", "Grace"}}}}))) << reason(f.state);
+  ASSERT_GT(uint64_t(revisionOf(f.state, "lt")), cued);
+  EXPECT_TRUE(rowFor(f.state, "lt")->get("motionStylePending")->asBool());
+  f.state.pauseMotionStyleResolverForTest(false);
+  ASSERT_TRUE(f.settle()) << rowFor(f.state, "lt")->stringify();
+  CompositorRenderPlan plan;
+  const auto* item = f.candidate(plan, "pending-cue:lt");
+  ASSERT_TRUE(item && item->overlay.graphicsTemplate) << "the split pending cue is never offered for preparation";
+  EXPECT_EQ(cued, item->graphicsRevision);
+  EXPECT_EQ("motion-a@1.1.0", item->overlay.graphicsTemplate->definition->document().get("metadata")->getString("motionStyle"));
+  f.readyAt("lt", cued);
+  EXPECT_EQ(double(cued), rowFor(f.state, "lt")->getNumber("cueRevision"));
+  EXPECT_EQ("motion-a", rowFor(f.state, "lt")->getString("cueMotionStyle"));
+}
+
+TEST(GraphicsInstancesMotionStyle, PendingCueSplitByAClockTickStillPrepares) {
+  // Path B: a clock tick revises the draft and the waiting pending cue into separate copies.
+  Fixture f;
+  ASSERT_TRUE(f.load());
+  f.state.pauseMotionStyleResolverForTest(true);
+  Json::Object body{{"templateId", "motion-a-clock"}, {"templateVersion", 1}, {"scope", "global"}, {"motionStyle", "motion-a"}};
+  ASSERT_TRUE(f.state.apply(request("clk", "graphics-instance-create", body))) << reason(f.state);
+  // The first clock sample makes the draft showable.
+  ASSERT_TRUE(waitFor([&] { f.state.observe({}); return rowFor(f.state, "clk")->getString("preparation") != "waiting-clock"; },
+                      std::chrono::seconds(5)));
+  const auto cued = revisionOf(f.state, "clk");
+  ASSERT_TRUE(f.state.apply(request("clk", "graphics-instance-cue", {{"expectedRevision", cued}}))) << reason(f.state);
+  // The next tick (hh:mm:ss) splits the pending cue from the draft.
+  const auto time = rowFor(f.state, "clk")->get("fields")->getString("time");
+  ASSERT_TRUE(waitFor([&] { f.state.observe({}); return rowFor(f.state, "clk")->get("fields")->getString("time") != time; },
+                      std::chrono::seconds(5)));
+  EXPECT_TRUE(rowFor(f.state, "clk")->get("motionStylePending")->asBool());
+  f.state.pauseMotionStyleResolverForTest(false);
+  ASSERT_TRUE(f.settle()) << rowFor(f.state, "clk")->stringify();
+  CompositorRenderPlan plan;
+  const auto* item = f.candidate(plan, "pending-cue:clk");
+  ASSERT_TRUE(item && item->overlay.graphicsTemplate) << "the split pending cue is never offered for preparation";
+  EXPECT_EQ("motion-a@1.1.0", item->overlay.graphicsTemplate->definition->document().get("metadata")->getString("motionStyle"));
+  f.readyAt("clk", item->graphicsRevision);
+  EXPECT_EQ(double(item->graphicsRevision), rowFor(f.state, "clk")->getNumber("cueRevision"));
+}
+
+TEST(GraphicsInstancesMotionStyle, ALongStyleWaitIsReportedNeverSilent) {
+  Fixture f;
+  ASSERT_TRUE(f.load());
+  f.state.pauseMotionStyleResolverForTest(true);
+  auto body = f.lowerThird();
+  body["motionStyle"] = "motion-a";
+  ASSERT_TRUE(f.state.apply(request("lt", "graphics-instance-create", body))) << reason(f.state);
+  f.state.observe({});
+  EXPECT_EQ("", rowFor(f.state, "lt")->getString("motionStyleWarning"));
+  f.now += 2001;  // past the 2 s bound (GraphicsInstances::kMotionStyleWaitWarnMs)
+  f.state.observe({});
+  EXPECT_EQ("motion-style-slow", rowFor(f.state, "lt")->getString("motionStyleWarning"));
+  f.state.pauseMotionStyleResolverForTest(false);
+  ASSERT_TRUE(f.settle());
+  EXPECT_EQ("", rowFor(f.state, "lt")->getString("motionStyleWarning"));
 }
