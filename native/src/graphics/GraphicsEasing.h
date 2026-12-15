@@ -15,6 +15,8 @@ inline double motionEase(std::string_view easing, double t, double overshoot = 0
   if (easing == "expo-out") return t >= 1 ? 1. : 1 - std::pow(2., -10 * t);
   if (easing == "quint-out") { const double u = 1 - t; return 1 - u * u * u * u * u; }
   if (easing == "back-out") {
+    if (t <= 0) return 0.;  // exact endpoints: the polynomial rounds off 0 by an ulp
+    if (t >= 1) return 1.;
     const double c1 = 3.40316 * overshoot, c3 = c1 + 1, s = t - 1;
     return 1 + c3 * s * s * s + c1 * s * s;
   }

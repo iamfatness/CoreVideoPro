@@ -41,8 +41,8 @@ TEST(GraphicsMotion, BackOutOvershootsThenSettles) {
 TEST(GraphicsMotion, WholeGraphicTransitionAcceptsTheNewEasings) {
   const auto read = [](const char* type, const char* easing) {
     GraphicsTransition out;
-    rpc::Json::Object object{{"type", type}, {"easing", easing}, {"durationMs", 300}};
-    return GraphicsTransition::read(rpc::Json(object), out);
+    corevideo::rpc::Json::Object object{{"type", type}, {"easing", easing}, {"durationMs", 300}};
+    return GraphicsTransition::read(corevideo::rpc::Json(object), out);
   };
   EXPECT_TRUE(read("slide", "expo-out"));
   EXPECT_TRUE(read("fade", "quint-out"));
@@ -61,6 +61,13 @@ TEST(GraphicsMotion, BackOutNeverLeavesOpacityRange) {
       const auto s = sampleUnit(motion, box, {}, phase, i * 10.);
       EXPECT_GE(s.opacity, 0.); EXPECT_LE(s.opacity, 1.);
     }
+  motion.type = "pop";
+  for (auto phase : {GraphicsMotionPhase::In, GraphicsMotionPhase::Out})
+    for (int i = 0; i <= 100; ++i) {
+      const auto s = sampleUnit(motion, box, {}, phase, i * 10.);
+      EXPECT_GE(s.opacity, 0.); EXPECT_LE(s.opacity, 1.);
+    }
+  motion.type = "rise";
   // Out phase really overshoots: the offset goes past zero then back (q below 0).
   EXPECT_GT(sampleUnit(motion, box, {}, GraphicsMotionPhase::Out, 580).transform.ty, 40.);
   // Whole-graphic slide alpha is clamped too.
@@ -570,4 +577,19 @@ TEST(GraphicsMotion, PolishValidationRefusesBadShapesWithExactReasons) {
   EXPECT_EQ("template-layer-loop", edit("shine", [](M& n) { n["loop"] = M{{"type","sweep"},{"periodMs",1000},{"distance",4}}; }));
   EXPECT_EQ("template-layer-loop", edit("accent", [](M& n) { n["loop"] = M{{"type","drift"},{"periodMs",1000},{"direction","diagonal"}}; }));
   EXPECT_EQ("loaded", edit("accent", [](M& n) { n["loop"] = M{{"type","drift"},{"periodMs",4000},{"distance",6},{"direction","left"}}; }));
+}
+
+TEST(GraphicsMotion, GrowKeepsItsUpwardOvershootAndSettles) {
+  GraphicsLayerMotion motion;
+  motion.type = "grow"; motion.easing = "back-out"; motion.direction = "left"; motion.durationMs = 1000;
+  const GraphicsBox box{0, 0, 100, 50};
+  double peak = 0;
+  for (auto phase : {GraphicsMotionPhase::In, GraphicsMotionPhase::Out})
+    for (int i = 0; i <= 100; ++i) {
+      const double sx = sampleUnit(motion, box, {}, phase, i * 10.).transform.sx;
+      EXPECT_GE(sx, 0.);
+      if (phase == GraphicsMotionPhase::In) peak = (std::max)(peak, sx);
+    }
+  EXPECT_GT(peak, 1.05);
+  EXPECT_EQ(1., sampleUnit(motion, box, {}, GraphicsMotionPhase::In, 1000).transform.sx);
 }

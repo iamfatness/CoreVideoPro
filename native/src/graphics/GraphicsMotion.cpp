@@ -39,8 +39,8 @@ GraphicsMotionSample sampleUnit(const GraphicsLayerMotion& motion, const Graphic
   const double eased = motionEase(motion.easing, u);
   const double q = phase == GraphicsMotionPhase::Settled ? 1. :
       phase == GraphicsMotionPhase::Out ? 1. - eased : eased;  // back-out: q may leave [0, 1]
-  // Only rise and slide may overshoot; opacity, clips and scales stay in [0, 1].
-  const double qOpacity = std::clamp(q, 0., 1.), qc = qOpacity;
+  // rise, slide and grow may overshoot upward; opacity and clips stay in [0, 1].
+  const double qOpacity = std::clamp(q, 0., 1.), qc = qOpacity, qg = (std::max)(q, 0.);
   const bool left = motion.direction == "left", right = motion.direction == "right";
   const bool up = motion.direction == "up";
   const auto area = mask.value_or(box);
@@ -95,18 +95,18 @@ GraphicsMotionSample sampleUnit(const GraphicsLayerMotion& motion, const Graphic
     if (motion.feather > 0 && qc < 1) sample.edge = edge;
   } else if (motion.type == "grow") {
     if (left || right) {
-      transform.sx = qc;
-      transform.tx = (box.x + (right ? box.width : 0.)) * (1 - qc);
+      transform.sx = qg;
+      transform.tx = (box.x + (right ? box.width : 0.)) * (1 - qg);
     } else {
-      transform.sy = qc;
-      transform.ty = (box.y + (up ? 0. : box.height)) * (1 - qc);
+      transform.sy = qg;
+      transform.ty = (box.y + (up ? 0. : box.height)) * (1 - qg);
     }
   } else if (motion.type == "pop") {
     const double t = q - 1;
     const double scale = 1 + .5 * t * t * (2.70158 * t + 1.70158);
     transform = {scale, scale, (box.x + box.width / 2) * (1 - scale),
         (box.y + box.height / 2) * (1 - scale)};
-    sample.opacity = std::min(1., q / .4);
+    sample.opacity = std::clamp(q / .4, 0., 1.);
   } else {
     sample.opacity = q >= 1 ? 1 : 0;
   }
