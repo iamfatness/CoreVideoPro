@@ -330,7 +330,26 @@ decoder" reasoning is unchanged and still true.**
   (`MediaCore::coldMediaReady`) when every clip has a content frame in that tick AND
   `MediaTransports::firstAudioReady` (one 20 ms window buffered from its start), and
   every bed is `firstAudioReady` (a bed draws nothing, so it has no picture to wait
-  for). The clip then Resumes from media 0 on the audio grid (#1404). Audio-ready
+  for). The clip then Resumes from media 0 on the audio grid (#1404). **The release takes
+  two render ticks (#1416 Finding A, 2026-12-14):** the tick that finds the sources ready
+  (or reaches the cap) Resumes their transports and still draws the outgoing shot
+  (`takeTransition_.coldReleaseDue`); the next tick cuts, promotes riders and runs the
+  scene-tie cut. That is the warm Take's shape (Resume at the press, cut on the next
+  tick): before, the clip's clock started on the same tick its frame 0 first went on air,
+  so frame 0 stayed on air one extra output frame (61 vs 60 frames of `flash-beep` black).
+  Test: `ProgramPixelContinuity.AColdCutResumesTheClipOneTickBeforeItsFirstFrameGoesOnAir`;
+  real core, 4 cold runs against a warm control: `docs/qa/lossless-cold-cut-measurements-2026-12-12.md`
+  section 3 (first black run 59-61 frames, warm 60; audio vs first frame +5.6..+22.9 ms, warm +19.2,
+  was +33..+40). **A picture counts only if it is this decoder's (#1413, 2026-12-14):** a clip that left
+  Program for Preview (`RestartCued`) or was replayed after it ended keeps its held frame on
+  screen while a NEW decoder opens at 0, but `MediaVideoPresentation::markStale()` (set in
+  `MediaTransports::apply`, under the entry lock with `restartRequested`) marks that frame as
+  the earlier run's: `firstPictureReady()` and the render-tick predicate do not count it,
+  the worker drops frames the old decoder delivers after the restart was requested, and the
+  new decoder's first frame replaces it (`hold()`). So Take A, Take away, Take A again
+  starts at A's frame 0, never at the frame A last showed. Tests:
+  `ProgramPixelContinuity.ARetakenClipStartsFromItsFirstFrameNotTheEarlierRunsLastFrame`,
+  `ARestartedClipsHeldFrameIsNotAReadyPicture`. Audio-ready
   without waiting: a clip with no audio track, an audio open that failed (#1407), a
   decoder that cannot say (the Mac `AVFoundationMediaDecoderAdapter` today), a clip
   that already rolled, and a scene background (silent on every decoder, never primed,
@@ -348,8 +367,13 @@ decoder" reasoning is unchanged and still true.**
   (`MediaCore::coldHoldCapLinesForTest()` holds the same lines for tests). A guarded
   Shot Layout Take (`GuardedLayoutTake.cpp`) uses the same predicate on
   `take.coldSources` / `coldAudioOnlySources`: its receipt stays `warming` until it is
-  true or its 750 ms warmup ends (no cap line there; the warmup adds the nominal frame
-  interval per render tick, not wall time), for **every** Take mode (final fix wave,
+  true or its 750 ms warmup ends (the warmup adds the nominal frame interval per render
+  tick, not wall time; at its end it logs the same `[take-cold-hold] cap` lines, #1416),
+  and while it warms the snapshot's `takeTransition` reports it like a cold Take: status
+  `warming`, the layout's operation id and mode, `coldSourceIds` the sources still
+  waiting (empty once ready, until the replay commits it), so the shell shows "Taking…"
+  (#1417, `MediaCoreCommand.AColdShotLayoutTakeReportsWarmingAndNamesTheClipItWaitsFor`,
+  `AGuardedShotLayoutFallbackLogsTheColdHoldCapLine`), for **every** Take mode (final fix wave,
   2026-12-12: it armed for `cut` only, so a fade, dip or wipe layout to a never-cued
   clip committed at once and showed the warming slate). The warmup runs before the
   commit, so the transition starts at the commit; the commit itself skips the ordinary
@@ -406,9 +430,30 @@ decoder" reasoning is unchanged and still true.**
   is `warming` the Take button reads "Taking…" and the status names exactly those
   sources ("Waiting for Intro.mp4 to be ready", "... and N more ...", or "Waiting for
   media to be ready"); the scene rail's Program tally follows `onAirSceneId`, so it
-  stays on the held shot until the shell sees the cut (up to one ~250 ms poll late). A Mac cold cut holds
+  stays on the held shot until the shell sees the cut. The shell sees it at once (#1415,
+  2026-12-14): the core stages a `program-tally-fact` on the tick the delivered Program
+  first shows the incoming scene (the panelist tally page reads the same fact), and
+  `MediaCoreBridgeService` polls the snapshot as soon as a fact shows Program on another
+  scene (`ProgramCutSnapshotTrigger`; no new timer). A Mac cold cut holds
   for the first picture only until the AVFoundation decoder reports first-audio
   readiness (follow-up issue). Details: `docs/reference/take-tracing.md`.
+- **A fade, dip or wipe keeps the outgoing clip on Program until it completes (#1410,
+  2026-12-14).** `syncMediaTransportsDesired` adds the transition's outgoing routes and
+  background as Program rows while `takeTransition_.active` (and on a cold hold's release
+  tick), and `syncStillMediaDesired` keeps the outgoing stills; `advanceTakeTransition`
+  re-syncs when the transition completes. Before, the outgoing clip left Program at the
+  press: one going back to Preview restarted Cued behind a frozen picture (an ended clip
+  showed the warming slate in the real app), one leaving both buses was released and its
+  layer drew the warming slate after the 750 ms release grace. The outgoing clip now rolls
+  (or holds its last frame once ended) to the end of the transition, and its sound plays at
+  full level until the transition completes, then stops (there is still no audio
+  crossfade, #1411). Tests: `MediaCoreCommand.AFadeAwayFromAClipKeepsItOnProgramUntilTheFadeCompletes`,
+  `AFadeAwayFromAClipLeavingBothBusesNeverDrawsTheWarmingSlate`.
+- **A loop already rolling on Preview is warm (decided 2026-12-14, #1416).** A Take to a
+  scene that carries it and a cold clip does not hold it: it keeps rolling through the
+  hold and goes on air at its running position, like a shared background; restarting it
+  would jump the picture the operator is watching on Preview. Test:
+  `ProgramPixelContinuity.ALoopRollingOnPreviewKeepsRollingThroughAColdHold`.
 - **A cold loop or background waits Cued and starts from its beginning at the cut
   (lossless cold cut Task 4, 2026-12-12).** A loop is live on any bus
   (`wantsLive = onProgram || loop`), so before this a looping clip or a background
@@ -502,7 +547,7 @@ decoder" reasoning is unchanged and still true.**
     fade starts at progress 0.03 and rises smoothly; chroma shows no slate-to-clip step.
   - Full app: `warming` with `onAirSceneId` on the outgoing scene at +91 ms, `active` at
     +160 ms; a warm Take never reported `warming`.
-  - **Finding A:** on a cold cut the clip's frame 0 stays on air one extra output frame
+  - **Finding A (fixed 2026-12-14, two-tick release above):** on a cold cut the clip's frame 0 stayed on air one extra output frame
     (16.7 ms at 60 fps): 61 frames of `flash-beep` frame-0 black in both cold runs against 60
     warm, and `IMG_8393` frame 0 for 3 output ticks instead of 2. It is frame 0, not a black
     or slate frame. Cause (from the code, not separately measured): the hold releases inside
@@ -512,7 +557,10 @@ decoder" reasoning is unchanged and still true.**
     about one frame later than warm, because of the extra frame 0.
   - Every recording, warm ones included, has an absolute audio-late offset (+18.5 ms at
     48 kHz, +46 ms at 44.1 kHz); it is not caused by the cold cut and was not investigated.
-  - Not checked: a cold scene background, dips and wipes, the 750 ms cap path.
+  - Not checked in the real app: a cold scene background, dips and wipes, the 750 ms cap
+    path (the cap during a fade and a dip are covered in unit tests since 2026-12-14:
+    `MediaCoreCommand.AColdFadeReleasedByTheCapStartsTheFadeFromZero`,
+    `ADipToANeverCuedClipHoldsThenDipsWithoutTheWarmingSlate`).
 
 Tests: `native/tests/MediaCoreCommandTest.cpp` (media identity across buses),
 `native/tests/MediaPlaybackTimelineTest.cpp` (the `OwnedMediaFrameSource.*` cases

@@ -38,14 +38,14 @@ Found while building the owner's lossless cold cut (plan `docs/superpowers/plans
 | Unranked intake | Finding and acceptance |
 |---|---|
 | [#1409](https://github.com/iamfatness/CoreVideoPro/issues/1409) | Program recordings carry audio 18-46 ms behind picture, warm Takes included; Media Foundation may not trim AAC priming. Measure a known-sync clip into Program recording; offset within one frame or cause fixed. |
-| [#1410](https://github.com/iamfatness/CoreVideoPro/issues/1410) | A fade away from a clip drops the outgoing clip's transport mid-fade; an ended clip fading back to Preview turns into the warming slate. No warming-slate frame in a recorded fade. |
+| [#1410](https://github.com/iamfatness/CoreVideoPro/issues/1410) | A fade away from a clip drops the outgoing clip's transport mid-fade; an ended clip fading back to Preview turns into the warming slate. No warming-slate frame in a recorded fade. **Fix on branch `fix/cold-cut-followups` (2026-12-14):** outgoing clips stay Live on Program until the transition completes; unit-tested, recorded fade unverified. |
 | [#1411](https://github.com/iamfatness/CoreVideoPro/issues/1411) | Transitions have no audio crossfade; the incoming clip starts at full level. Needs an owner decision first. |
 | [#1412](https://github.com/iamfatness/CoreVideoPro/issues/1412) | The screen-share hold reads the incoming scene during a cold-cut hold. Use the on-air routes. |
-| [#1413](https://github.com/iamfatness/CoreVideoPro/issues/1413) | A stale held frame from an earlier decoder can count as picture-ready on a re-Take. Take A, away, A again: the first frame is the clip's frame 0. |
+| [#1413](https://github.com/iamfatness/CoreVideoPro/issues/1413) | A stale held frame from an earlier decoder can count as picture-ready on a re-Take. Take A, away, A again: the first frame is the clip's frame 0. **Fix on branch `fix/cold-cut-followups` (2026-12-14):** the earlier decoder's held frame is marked stale and never counts as ready. |
 | [#1414](https://github.com/iamfatness/CoreVideoPro/issues/1414) | Duplicate media ids with divergent paths: refuse loudly instead of last-write-wins. |
-| [#1415](https://github.com/iamfatness/CoreVideoPro/issues/1415) | "Taking…" and the Program tally can lag the real cut by up to ~250 ms; publish a snapshot when the hold releases. |
-| [#1416](https://github.com/iamfatness/CoreVideoPro/issues/1416) | Lossless cold cut test-coverage follow-ups (cap branches, dip, missing-file bed, re-Take, rail tally) and Finding A: frame 0 held one extra output frame on a cold cut. |
-| [#1417](https://github.com/iamfatness/CoreVideoPro/issues/1417) | A cold Shot Layout Take waits but shows no "Taking…" (only the layout receipt warms). |
+| [#1415](https://github.com/iamfatness/CoreVideoPro/issues/1415) | "Taking…" and the Program tally can lag the real cut by up to ~250 ms; publish a snapshot when the hold releases. **Fix on branch `fix/cold-cut-followups` (2026-12-14):** the bridge polls the snapshot as soon as a program-tally-fact shows a new Program scene (the fact itself already moves at the release). |
+| [#1416](https://github.com/iamfatness/CoreVideoPro/issues/1416) | Lossless cold cut test-coverage follow-ups (cap branches, dip, missing-file bed, re-Take, rail tally) and Finding A: frame 0 held one extra output frame on a cold cut. **Branch `fix/cold-cut-followups` (2026-12-14):** the listed tests added; Finding A fixed (two-tick release: Resume, then cut, like a warm Take). |
+| [#1417](https://github.com/iamfatness/CoreVideoPro/issues/1417) | A cold Shot Layout Take waits but shows no "Taking…" (only the layout receipt warms). **Fix on branch `fix/cold-cut-followups` (2026-12-14):** the snapshot's `takeTransition` reports the warming layout. |
 
 ## Panelist tally page — December 12 (#1426)
 
