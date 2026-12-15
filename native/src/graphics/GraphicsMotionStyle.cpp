@@ -377,6 +377,7 @@ using PhaseMoves = std::map<std::string, PlacedMove>;
 
 struct NodeEdit {
   bool in = false, out = false;
+  bool fadeIn = false, fadeOut = false;  // ruling T3-cv1: a top-level rider's synthesized graphic fade
 };
 
 void collectStyleNodes(const Json& nodes, int parent, const std::map<std::string, std::string>& roles,
@@ -545,6 +546,7 @@ bool applyGraphicsMotionStyle(const GraphicsTemplate& base, const GraphicsMotion
 
   // Rules 3-5 and 7: place the phases, fold the lowest priority role while the units exceed the cap.
   std::set<std::string> folded;
+  std::set<size_t> fadeFolded;  // top-level riders whose synthesized fade was folded (they cut)
   PhaseMoves inMoves, outMoves;
   std::vector<NodeEdit> edits(nodes.size());
   for (;;) {
@@ -565,9 +567,23 @@ bool applyGraphicsMotionStyle(const GraphicsTemplate& base, const GraphicsMotion
         edits[i].in = !node.ownIn && inMoves.count(node.role);
         edits[i].out = !node.ownOut && outMoves.count(node.role);
       }
-      if (node.animated || node.loops || edits[i].in || edits[i].out) ++units;
+      // Ruling T3-cv1: a top-level node that would otherwise ride the graphic (whose transition becomes
+      // `none`) fades the missing phase instead of cutting.
+      if (node.parent < 0 && !fadeFolded.count(i)) {
+        edits[i].fadeIn = !node.ownIn && !edits[i].in;
+        edits[i].fadeOut = !node.ownOut && !edits[i].out;
+      }
+      if (node.animated || node.loops || edits[i].in || edits[i].out || edits[i].fadeIn || edits[i].fadeOut) ++units;
     }
     if (units <= cap) break;
+    // Synthesized fades are the lowest priority: fold them first, last layer first.
+    bool foldedFade = false;
+    for (size_t i = nodes.size(); i-- > 0 && !foldedFade;)
+      if ((edits[i].fadeIn || edits[i].fadeOut) && !edits[i].in && !edits[i].out && !nodes[i].animated && !nodes[i].loops) {
+        fadeFolded.insert(i);
+        foldedFade = true;
+      }
+    if (foldedFade) continue;
     std::string victim;
     for (auto role = priority.rbegin(); role != priority.rend() && victim.empty(); ++role) {
       if (folded.count(*role)) continue;
@@ -579,16 +595,69 @@ bool applyGraphicsMotionStyle(const GraphicsTemplate& base, const GraphicsMotion
     out.foldedRoles.push_back(victim);
   }
 
+  // Ruling T3-cv1 timing: in from 0 ms for the duration of the first role in `order` with a move; out ends
+  // when the last out unit ends (stagger spread included), with the same duration.
+  bool anyStyle = false;
+  for (const auto& edit : edits) anyStyle = anyStyle || edit.in || edit.out;
+  double fadeMs = 200;
+  if (body.in) {
+    for (const auto& role : body.in->order)
+      if (const auto move = body.in->roles.find(role); move != body.in->roles.end() && move->second.motion.type != "cut") {
+        fadeMs = std::max(1.0, move->second.motion.durationMs);
+        break;
+      }
+  }
+  const auto spread = [](const StyleNode& node, const std::string& by, double ms) {
+    if (by.empty()) return 0.0;
+    const double pieces = by == "word" ? double(kGraphicsStaggerMaxWords) : node.json->getNumber("maxLines", 1);
+    return (pieces - 1) * ms;
+  };
+  double outEnd = 0;
+  for (size_t i = 0; i < nodes.size(); ++i) {
+    const auto& node = nodes[i];
+    if (edits[i].out) {
+      const auto& move = outMoves.at(node.role);
+      const bool staggers = node.type == "text" && !node.animated && !node.ownStagger;
+      const std::string by = move.staggerBy == "word" && node.wraps ? "line" : move.staggerBy;
+      outEnd = std::max(outEnd, move.motion.startMs + move.motion.durationMs + (staggers ? spread(node, by, move.staggerMs) : 0));
+    } else if (node.ownOut) {
+      const auto* motion = node.json->get("animations")->get("out");
+      double own = motion->getNumber("startMs", 0) + motion->getNumber("durationMs", 0);
+      if (const auto* stagger = node.json->get("stagger")) own += spread(node, stagger->getString("by"), stagger->getNumber("ms", 0));
+      outEnd = std::max(outEnd, own);
+    }
+  }
+  GraphicsLayerMotion fadeIn, fadeOut;
+  fadeIn.type = fadeOut.type = "fade";
+  fadeIn.easing = "ease-out";
+  fadeOut.easing = "ease-in";
+  fadeIn.durationMs = fadeMs;
+  if (outEnd <= 0) outEnd = fadeMs;
+  fadeOut.startMs = std::max(0.0, outEnd - fadeMs);
+  fadeOut.durationMs = std::max(1.0, outEnd - fadeOut.startMs);
+  if (anyStyle && !fadeFolded.empty()) {
+    std::string ids;
+    for (const size_t i : fadeFolded) ids += (ids.empty() ? "" : ",") + nodes[i].id;
+    out.notes.push_back("graphic fade folded on " + ids + " (cap " + std::to_string(cap) + "); they cut");
+  }
+
   // Rules 4 and 6: write the motion (and a stagger on a text that owns its unit).
   std::map<std::string, Json::Object> changes;
   for (size_t i = 0; i < nodes.size(); ++i) {
     const auto& node = nodes[i];
-    if (!edits[i].in && !edits[i].out) continue;
+    const bool fades = anyStyle && (edits[i].fadeIn || edits[i].fadeOut);
+    if (!edits[i].in && !edits[i].out && !fades) continue;
     Json::Object animations;
     if (node.animated) animations = node.json->get("animations")->asObject();
     if (edits[i].in) animations["in"] = inMoves.at(node.role).motion.json();
     if (edits[i].out) animations["out"] = outMoves.at(node.role).motion.json();
+    if (fades && edits[i].fadeIn) animations["in"] = fadeIn.json();
+    if (fades && edits[i].fadeOut) animations["out"] = fadeOut.json();
     Json::Object change{{"animations", Json(std::move(animations))}};
+    if (!edits[i].in && !edits[i].out) {
+      changes[node.id] = std::move(change);
+      continue;
+    }
     const PlacedMove* staggered = nullptr;
     if (edits[i].in && !inMoves.at(node.role).staggerBy.empty()) staggered = &inMoves.at(node.role);
     else if (edits[i].out && !outMoves.at(node.role).staggerBy.empty()) staggered = &outMoves.at(node.role);
@@ -604,7 +673,7 @@ bool applyGraphicsMotionStyle(const GraphicsTemplate& base, const GraphicsMotion
     }
     changes[node.id] = std::move(change);
   }
-  if (changes.empty()) {
+  if (!anyStyle) {
     out.foldedRoles.clear();
     out.notes.clear();
     return true;  // nothing in the template carries a role the style moves
@@ -634,17 +703,17 @@ std::shared_ptr<const GraphicsTemplate> styleTemplate(const std::shared_ptr<cons
     return base;
   }
   if (!styled.applied) return base;
+  auto definition = GraphicsTemplate::load(styled.document.stringify(), error, base->assets());
+  if (!definition) {
+    core::nativeLogf("[graphics-motion-style] %s: not applied: %s\n", who.c_str(), error.c_str());
+    return base;
+  }
   for (const auto& note : styled.notes) core::nativeLogf("[graphics-motion-style] %s: %s\n", who.c_str(), note.c_str());
   if (!styled.foldedRoles.empty()) {
     std::string roles;
     for (const auto& role : styled.foldedRoles) roles += (roles.empty() ? "" : ",") + role;
     const size_t cap = motionFamilyOf(base->document()) == "tile-name" ? kGraphicsMotionStyleTileNameUnitCap : kGraphicsMotionStyleUnitCap;
     core::nativeLogf("[graphics-motion-style] %s: folded %s (cap %zu)\n", who.c_str(), roles.c_str(), cap);
-  }
-  auto definition = GraphicsTemplate::load(styled.document.stringify(), error, base->assets());
-  if (!definition) {
-    core::nativeLogf("[graphics-motion-style] %s: not applied: %s\n", who.c_str(), error.c_str());
-    return base;
   }
   return definition;
 }

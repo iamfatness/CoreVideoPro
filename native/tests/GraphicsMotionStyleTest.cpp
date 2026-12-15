@@ -4,6 +4,8 @@
 #include "modules/Sha256.h"
 #include "gtest/gtest.h"
 #include <chrono>
+#include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -493,6 +495,42 @@ void collectMotion(const Json& nodes, Json::Object& animations, Json::Object& st
     if (const auto* children = node.get("children")) collectMotion(*children, animations, staggers);
   }
 }
+
+// Golden fixtures are written and compared in this form: two-space indent, numbers rounded to 1e-6
+// (1.6 not 1.6000000000000001), arrays of scalars on one line.
+std::string prettyJson(const Json& value, int depth = 0) {
+  const std::string pad(size_t(depth) * 2, ' '), inner(size_t(depth + 1) * 2, ' ');
+  if (value.isNumber()) {
+    const double rounded = std::round(value.asNumber() * 1e6) / 1e6;
+    char text[64];
+    if (rounded == std::floor(rounded) && std::fabs(rounded) < 1e15) std::snprintf(text, sizeof text, "%lld", static_cast<long long>(rounded));
+    else std::snprintf(text, sizeof text, "%.10g", rounded);
+    return text;
+  }
+  if (value.isObject()) {
+    if (value.asObject().empty()) return "{}";
+    std::string out = "{\n";
+    bool first = true;
+    for (const auto& [key, item] : value.asObject()) {
+      out += (first ? "" : ",\n") + inner + Json(key).stringify() + ": " + prettyJson(item, depth + 1);
+      first = false;
+    }
+    return out + "\n" + pad + "}";
+  }
+  if (value.isArray()) {
+    if (value.asArray().empty()) return "[]";
+    bool scalars = true;
+    for (const auto& item : value.asArray()) scalars = scalars && !item.isObject() && !item.isArray();
+    std::string out = scalars ? "[" : "[\n";
+    bool first = true;
+    for (const auto& item : value.asArray()) {
+      out += (first ? "" : (scalars ? ", " : ",\n")) + (scalars ? "" : inner) + prettyJson(item, depth + 1);
+      first = false;
+    }
+    return out + (scalars ? "]" : "\n" + pad + "]");
+  }
+  return value.stringify();
+}
 }  // namespace
 
 TEST(GraphicsMotionStyle, ResolvesOrderAndGapsAndSkipsAbsentRoles) {
@@ -582,7 +620,10 @@ TEST(GraphicsMotionStyle, DecorationRidesItsParent) {
   ASSERT_TRUE(styled.result.applied);
   const auto& doc = styled.result.document;
   EXPECT_FALSE(findNode(*doc.get("layers"), "card-wash")->get("animations")) << "decoration rides the card";
-  EXPECT_FALSE(findNode(*doc.get("layers"), "scanlines")->get("animations")) << "even with a decoration move in the style";
+  // Top level, its parent is the graphic: the decoration move never applies, only the graphic fade (ruling T3-cv1).
+  ASSERT_TRUE(animationOf(doc, "scanlines", "in"));
+  EXPECT_EQ("fade", animationOf(doc, "scanlines", "in")->getString("type"));
+  EXPECT_EQ(400, animationOf(doc, "scanlines", "in")->getNumber("durationMs")) << "the stress style's first move (plate grow)";
   EXPECT_TRUE(findNode(*doc.get("layers"), "card")->get("animations"));
 }
 
@@ -693,6 +734,81 @@ TEST(GraphicsMotionStyle, TemplateLevelTransitionBecomesNoneWhenApplied) {
   EXPECT_EQ(plain.base->document().stringify(), plain.result.document.stringify());
 }
 
+// ---- Ruling T3-cv1: top-level riders fade with the graphic instead of cutting ----
+
+namespace {
+// plate, accent, primary, secondary, label all present: the mirrored out (speed 1.6) ends with the plate at
+// 360 / 1.6 + 380 / 1.6 = 462.5 ms. The first role with a move is plate (380 ms).
+std::string fullLowerThird(const std::string& extra) {
+  return styledDocument(rect("plate", 0, 0, 1000, 400) + "," + rect("strip", 0, 0, 4, 10) + "," + text("name-text", "name", 20, 20) + "," +
+                        text("title-text", "title", 20, 60) + "," + text("label-text", "label", 20, 100) + "," + extra);
+}
+
+void expectGraphicFade(const Json& document, const std::string& id) {
+  const auto* in = animationOf(document, id, "in");
+  const auto* out = animationOf(document, id, "out");
+  ASSERT_TRUE(in && out) << id;
+  EXPECT_EQ("fade", in->getString("type")) << id;
+  EXPECT_EQ(0, in->getNumber("startMs")) << id;
+  EXPECT_EQ(380, in->getNumber("durationMs")) << id;
+  EXPECT_EQ("ease-out", in->getString("easing")) << id;
+  EXPECT_EQ("fade", out->getString("type")) << id;
+  EXPECT_EQ(82.5, out->getNumber("startMs")) << id;
+  EXPECT_EQ(380, out->getNumber("durationMs")) << id;
+  EXPECT_EQ("ease-in", out->getString("easing")) << id;
+}
+}  // namespace
+
+TEST(GraphicsMotionStyle, TopLevelDecorationFadesWithTheGraphic) {
+  const auto styled = styleOf(fullLowerThird(rect("wash", 0, 0, 1000, 400, R"(,"role":"decoration","opacity":0.1)")), styleFrom(kOrderStyle));
+  ASSERT_TRUE(styled.result.applied);
+  const auto& doc = styled.result.document;
+  expectGraphicFade(doc, "wash");
+  // Its out ends exactly when the last out unit (the plate) ends.
+  const auto* plate = animationOf(doc, "plate", "out");
+  ASSERT_TRUE(plate);
+  EXPECT_EQ(462.5, plate->getNumber("startMs") + plate->getNumber("durationMs"));
+  std::string error;
+  const auto loaded = GraphicsTemplate::load(doc.stringify(), error);
+  ASSERT_TRUE(loaded) << error;
+  EXPECT_EQ(462.5, loaded->motionSummary().outMs);
+  EXPECT_FALSE(loaded->motionSummary().inFollows) << "no root layer is left to follow the `none` transition";
+}
+
+TEST(GraphicsMotionStyle, TopLevelRolelessLayersFadeWithTheGraphic) {
+  const std::string literal = R"({"id":"literal","type":"text","x":500,"y":300,"width":200,"height":30,"text":"Fixed","font":"Arial","fontSize":20,"color":"#FFFFFF"})";
+  const std::string box = R"({"id":"box","type":"group","x":500,"y":340,"width":200,"height":40,"children":[)"
+      R"({"id":"box-text","type":"text","x":0,"y":0,"width":200,"height":30,"text":"Also fixed","font":"Arial","fontSize":20,"color":"#FFFFFF"}]})";
+  const auto styled = styleOf(fullLowerThird(literal + "," + box), styleFrom(kOrderStyle));
+  ASSERT_TRUE(styled.result.applied);
+  const auto& doc = styled.result.document;
+  expectGraphicFade(doc, "literal");
+  expectGraphicFade(doc, "box");
+  EXPECT_FALSE(findNode(*doc.get("layers"), "box-text")->get("animations")) << "a nested rider rides its group's fade";
+  std::string error;
+  EXPECT_TRUE(GraphicsTemplate::load(doc.stringify(), error)) << error;
+}
+
+TEST(GraphicsMotionStyle, SynthesizedFadesFoldBeforeAnyRole) {
+  // 16 role units plus two top-level decorations: the two fades fold (the units stay at 16), no role folds.
+  std::string layers = rect("plate", 0, 0, 1000, 400, R"(,"role":"plate")");
+  for (int i = 0; i < 7; ++i) layers += "," + rect("accent-" + std::to_string(i), 900, i * 20, 10, 10, R"(,"role":"accent")");
+  for (int i = 0; i < 8; ++i) layers += "," + text("primary-" + std::to_string(i), "name", 20, i * 30, R"(,"role":"primary")");
+  layers += "," + rect("wash-a", 0, 0, 1000, 400, R"(,"role":"decoration")") + "," + rect("wash-b", 0, 0, 1000, 400, R"(,"role":"decoration")");
+  const auto styled = styleOf(styledDocument(layers), styleFrom(kOrderStyle));
+  ASSERT_TRUE(styled.result.applied);
+  EXPECT_TRUE(styled.result.foldedRoles.empty());
+  EXPECT_FALSE(findNode(*styled.result.document.get("layers"), "wash-a")->get("animations"));
+  EXPECT_FALSE(findNode(*styled.result.document.get("layers"), "wash-b")->get("animations"));
+  bool noted = false;
+  for (const auto& note : styled.result.notes) noted = noted || note.find("graphic fade folded on wash-a,wash-b") != std::string::npos;
+  EXPECT_TRUE(noted);
+  std::string error;
+  const auto loaded = GraphicsTemplate::load(styled.result.document.stringify(), error);
+  ASSERT_TRUE(loaded) << error;
+  EXPECT_EQ(kGraphicsMotionStyleUnitCap, loaded->motionSummary().units);
+}
+
 TEST(GraphicsMotionStyle, LegacyAuthoredTemplatesAreLeftUntouched) {
   std::string error;
   const auto base = GraphicsTemplate::load(readFile(kStyleFixtures / "legacy-studio-hour-lower-third.json"), error);
@@ -713,8 +829,14 @@ TEST(GraphicsMotionStyle, RoleInOrderWithoutAMoveRidesAndARoleOutsideOrderIsIgno
                                   "label":{"type":"fade","durationMs":300}}}})"));
   ASSERT_TRUE(styled.result.applied);
   const auto& layers = *styled.result.document.get("layers");
-  EXPECT_FALSE(findNode(layers, "strip")->get("animations"));
-  EXPECT_FALSE(findNode(layers, "label-text")->get("animations"));
+  // No role motion: at the top level they only fade with the graphic (ruling T3-cv1), never the label move.
+  for (const char* id : {"strip", "label-text"}) {
+    const auto* in = animationOf(styled.result.document, id, "in");
+    ASSERT_TRUE(in) << id;
+    EXPECT_EQ("fade", in->getString("type")) << id;
+    EXPECT_EQ(0, in->getNumber("startMs")) << id;
+    EXPECT_EQ(300, in->getNumber("durationMs")) << id;
+  }
   EXPECT_EQ(90, startOf(styled.result.document, "name-text")) << "the moveless accent takes no slot";
 }
 
@@ -847,10 +969,10 @@ TEST(GraphicsMotionStyle, GoldenResolvedMotionMatchesFixtures) {
     if (update) {
       Json::Object rewritten = fixture->asObject();
       rewritten["expected"] = expected;
-      std::ofstream(entry.path(), std::ios::binary) << Json(rewritten).stringify() << "\n";
+      std::ofstream(entry.path(), std::ios::binary) << prettyJson(Json(rewritten)) << "\n";
     } else {
       ASSERT_TRUE(want) << entry.path() << " has no expected block (run with UPDATE_GRAPHICS_FIXTURES=1)";
-      EXPECT_EQ(want->stringify(), Json(expected).stringify()) << entry.path();
+      EXPECT_EQ(prettyJson(*want), prettyJson(Json(expected))) << entry.path();
     }
     std::string loadError;
     EXPECT_TRUE(GraphicsTemplate::load(styled.result.document.stringify(), loadError)) << entry.path() << ": " << loadError;

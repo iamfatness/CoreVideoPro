@@ -1,1 +1,271 @@
-{"expected":{"animations":{"card":{"in":{"direction":"down","durationMs":400,"easing":"expo-out","startMs":0,"type":"grow"},"out":{"direction":"left","durationMs":250,"easing":"ease-in","startMs":80,"type":"wipe"}},"card-edge":{"in":{"direction":"down","durationMs":250,"easing":"quint-out","startMs":80,"type":"wipe"}},"texts":{"in":{"distance":12,"durationMs":320,"easing":"expo-out","startMs":160,"type":"rise"},"out":{"durationMs":150,"easing":"ease-in","startMs":40,"type":"fade"}},"topic-text":{"in":{"direction":"right","durationMs":250,"easing":"linear","startMs":600,"type":"slide"},"out":{"durationMs":150,"easing":"ease-in","startMs":0,"type":"fade"}}},"applied":true,"foldedRoles":[],"stagger":{},"templateAnimations":{"in":{"type":"none"},"out":{"type":"none"}}},"style":{"in":{"gapMs":80,"order":["plate","accent","primary","secondary"],"roles":{"accent":{"direction":"down","durationMs":250,"easing":"quint-out","type":"wipe"},"plate":{"direction":"down","durationMs":400,"easing":"expo-out","type":"grow"},"primary":{"distance":12,"durationMs":320,"easing":"expo-out","stagger":{"by":"word","ms":40},"type":"rise"},"secondary":{"durationMs":240,"easing":"ease-out","type":"fade"}}},"out":{"gapMs":40,"order":["secondary","primary","plate"],"roles":{"plate":{"direction":"left","durationMs":250,"easing":"ease-in","type":"wipe"},"primary":{"durationMs":150,"easing":"ease-in","type":"fade"},"secondary":{"durationMs":150,"easing":"ease-in","type":"fade"}}}},"template":{"animations":{"in":{"direction":"left","durationMs":300,"type":"slide"},"out":{"durationMs":200,"type":"fade"}},"bounds":{"height":300,"width":1000},"brandTokens":[],"canvas":{"height":1080,"width":1920},"family":"lower-third","fields":[{"default":"Ada Otieno","id":"name","type":"string"},{"default":"What changes next season?","id":"question","type":"string"},{"default":"Season preview","id":"topic","type":"string"}],"layers":[{"children":[{"fill":"#102030","height":300,"id":"card-bg","type":"rect","width":1000,"x":0,"y":0},{"fill":"#FFFFFF","height":300,"id":"card-edge","loop":{"periodMs":2000,"type":"pulse"},"type":"rect","width":6,"x":0,"y":0},{"children":[{"color":"#FFFFFF","font":"Arial","fontSize":28,"height":40,"id":"asker-text","text":{"field":"name"},"type":"text","width":800,"x":0,"y":0},{"color":"#FFFFFF","font":"Arial","fontSize":28,"height":90,"id":"question-text","maxLines":2,"overflow":"wrap-then-ellipsis","text":{"field":"question"},"type":"text","width":800,"x":0,"y":50}],"height":200,"id":"texts","type":"group","width":900,"x":20,"y":20},{"animations":{"in":{"direction":"right","durationMs":250,"easing":"linear","startMs":600,"type":"slide"}},"color":"#FFFFFF","font":"Arial","fontSize":20,"height":30,"id":"topic-text","role":"secondary","text":{"field":"topic"},"type":"text","width":600,"x":20,"y":240}],"height":300,"id":"card","type":"group","width":1000,"x":0,"y":0}],"name":"Golden grouped","schemaVersion":1,"templateId":"golden-grouped","templateVersion":2}}
+{
+  "expected": {
+    "animations": {
+      "card": {
+        "in": {
+          "direction": "down",
+          "durationMs": 400,
+          "easing": "expo-out",
+          "startMs": 0,
+          "type": "grow"
+        },
+        "out": {
+          "direction": "left",
+          "durationMs": 250,
+          "easing": "ease-in",
+          "startMs": 80,
+          "type": "wipe"
+        }
+      },
+      "card-edge": {
+        "in": {
+          "direction": "down",
+          "durationMs": 250,
+          "easing": "quint-out",
+          "startMs": 80,
+          "type": "wipe"
+        }
+      },
+      "texts": {
+        "in": {
+          "distance": 12,
+          "durationMs": 320,
+          "easing": "expo-out",
+          "startMs": 160,
+          "type": "rise"
+        },
+        "out": {
+          "durationMs": 150,
+          "easing": "ease-in",
+          "startMs": 40,
+          "type": "fade"
+        }
+      },
+      "topic-text": {
+        "in": {
+          "direction": "right",
+          "durationMs": 250,
+          "easing": "linear",
+          "startMs": 600,
+          "type": "slide"
+        },
+        "out": {
+          "durationMs": 150,
+          "easing": "ease-in",
+          "startMs": 0,
+          "type": "fade"
+        }
+      }
+    },
+    "applied": true,
+    "foldedRoles": [],
+    "stagger": {},
+    "templateAnimations": {
+      "in": {
+        "type": "none"
+      },
+      "out": {
+        "type": "none"
+      }
+    }
+  },
+  "style": {
+    "in": {
+      "gapMs": 80,
+      "order": ["plate", "accent", "primary", "secondary"],
+      "roles": {
+        "accent": {
+          "direction": "down",
+          "durationMs": 250,
+          "easing": "quint-out",
+          "type": "wipe"
+        },
+        "plate": {
+          "direction": "down",
+          "durationMs": 400,
+          "easing": "expo-out",
+          "type": "grow"
+        },
+        "primary": {
+          "distance": 12,
+          "durationMs": 320,
+          "easing": "expo-out",
+          "stagger": {
+            "by": "word",
+            "ms": 40
+          },
+          "type": "rise"
+        },
+        "secondary": {
+          "durationMs": 240,
+          "easing": "ease-out",
+          "type": "fade"
+        }
+      }
+    },
+    "out": {
+      "gapMs": 40,
+      "order": ["secondary", "primary", "plate"],
+      "roles": {
+        "plate": {
+          "direction": "left",
+          "durationMs": 250,
+          "easing": "ease-in",
+          "type": "wipe"
+        },
+        "primary": {
+          "durationMs": 150,
+          "easing": "ease-in",
+          "type": "fade"
+        },
+        "secondary": {
+          "durationMs": 150,
+          "easing": "ease-in",
+          "type": "fade"
+        }
+      }
+    }
+  },
+  "template": {
+    "animations": {
+      "in": {
+        "direction": "left",
+        "durationMs": 300,
+        "type": "slide"
+      },
+      "out": {
+        "durationMs": 200,
+        "type": "fade"
+      }
+    },
+    "bounds": {
+      "height": 300,
+      "width": 1000
+    },
+    "brandTokens": [],
+    "canvas": {
+      "height": 1080,
+      "width": 1920
+    },
+    "family": "lower-third",
+    "fields": [
+      {
+        "default": "Ada Otieno",
+        "id": "name",
+        "type": "string"
+      },
+      {
+        "default": "What changes next season?",
+        "id": "question",
+        "type": "string"
+      },
+      {
+        "default": "Season preview",
+        "id": "topic",
+        "type": "string"
+      }
+    ],
+    "layers": [
+      {
+        "children": [
+          {
+            "fill": "#102030",
+            "height": 300,
+            "id": "card-bg",
+            "type": "rect",
+            "width": 1000,
+            "x": 0,
+            "y": 0
+          },
+          {
+            "fill": "#FFFFFF",
+            "height": 300,
+            "id": "card-edge",
+            "loop": {
+              "periodMs": 2000,
+              "type": "pulse"
+            },
+            "type": "rect",
+            "width": 6,
+            "x": 0,
+            "y": 0
+          },
+          {
+            "children": [
+              {
+                "color": "#FFFFFF",
+                "font": "Arial",
+                "fontSize": 28,
+                "height": 40,
+                "id": "asker-text",
+                "text": {
+                  "field": "name"
+                },
+                "type": "text",
+                "width": 800,
+                "x": 0,
+                "y": 0
+              },
+              {
+                "color": "#FFFFFF",
+                "font": "Arial",
+                "fontSize": 28,
+                "height": 90,
+                "id": "question-text",
+                "maxLines": 2,
+                "overflow": "wrap-then-ellipsis",
+                "text": {
+                  "field": "question"
+                },
+                "type": "text",
+                "width": 800,
+                "x": 0,
+                "y": 50
+              }
+            ],
+            "height": 200,
+            "id": "texts",
+            "type": "group",
+            "width": 900,
+            "x": 20,
+            "y": 20
+          },
+          {
+            "animations": {
+              "in": {
+                "direction": "right",
+                "durationMs": 250,
+                "easing": "linear",
+                "startMs": 600,
+                "type": "slide"
+              }
+            },
+            "color": "#FFFFFF",
+            "font": "Arial",
+            "fontSize": 20,
+            "height": 30,
+            "id": "topic-text",
+            "role": "secondary",
+            "text": {
+              "field": "topic"
+            },
+            "type": "text",
+            "width": 600,
+            "x": 20,
+            "y": 240
+          }
+        ],
+        "height": 300,
+        "id": "card",
+        "type": "group",
+        "width": 1000,
+        "x": 0,
+        "y": 0
+      }
+    ],
+    "name": "Golden grouped",
+    "schemaVersion": 1,
+    "templateId": "golden-grouped",
+    "templateVersion": 2
+  }
+}

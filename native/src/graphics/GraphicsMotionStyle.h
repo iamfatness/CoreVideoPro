@@ -117,6 +117,11 @@ std::string motionFamilyOf(const rpc::Json& templateDocument);
 //     priority roles (last in `order`) until it fits; explicit units stay;
 //  8. the template-level in/out become `none`;
 //  9. metadata.motionStyle = "<packId>@<packVersion>".
+// Ruling T3-cv1: a top-level layer the style leaves without an in (or out),
+// i.e. no role, decoration, or a moveless or folded role, gets a synthesized
+// fade for that phase instead of cutting: in from 0 ms for the duration of the
+// first role in `order` with a move; out ending when the last out unit ends,
+// same duration. These fades fold first under the cap (last layer first).
 inline constexpr size_t kGraphicsMotionStyleUnitCap = 16, kGraphicsMotionStyleTileNameUnitCap = 5;
 struct GraphicsStyledDocument {
   rpc::Json document;
@@ -124,8 +129,8 @@ struct GraphicsStyledDocument {
   std::vector<std::string> foldedRoles;  // in fold order
   std::vector<std::string> notes;        // e.g. a stagger skipped because its text does not own its unit
 };
-// Pure document -> document. `out.document` is the base document itself when
-// nothing applied. False (with `error`) only when the base cannot be read.
+// Pure document -> document. `out.document` is an unchanged copy of the base
+// document when nothing applied. False (with `error`) only when the base cannot be read.
 bool applyGraphicsMotionStyle(const GraphicsTemplate& base, const GraphicsMotionStyle& style,
                               GraphicsStyledDocument& out, std::string& error);
 // Loads the styled document with base->assets(). Returns `base` itself when

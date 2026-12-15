@@ -1245,8 +1245,11 @@ calls it yet (Task 9 wires `motionStyle` on instances). Rules, each pinned by a
 9. **Identity.** `metadata.motionStyle` = `"<packId>@<packVersion>"`, so the
    styled definition hashes differently; id and version are the base's.
 
-When no layer carries a role the style moves, nothing is applied and the base is
-used. Log lines (media-core.log): `[graphics-motion-style] <id>@<v> <pack>: not
+Ruling T3-cv1: a top-level layer the style leaves without an in or out (no role,
+`decoration`, a moveless or folded role) gets a synthesized graphic fade for that
+phase instead of cutting at the `none` transition; the timing and its fold-first
+cap priority are in `graphics-packs.md`. When no layer carries a role the style
+moves, nothing is applied and the base is used. Log lines (media-core.log): `[graphics-motion-style] <id>@<v> <pack>: not
 applied: <reason>` when the styled copy fails to load (the base plays),
 `... folded <roles> (cap N)`, and `... stagger skipped on <node> (...)`.
 Goldens: `native/tests/fixtures/graphics-motion-style/*.json` (`template`,
