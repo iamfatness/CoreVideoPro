@@ -5,7 +5,7 @@ namespace CoreVideoPro.MediaCore.Services;
 
 public sealed record GraphicsLayerMotion(string Type, double StartMs, double DurationMs,
     string Easing = "ease-out", string? Direction = null, double? Distance = null, bool FromEdge = false,
-    double? Feather = null);
+    double? Feather = null, double? From = null, double? Radius = null, double? Overshoot = null);
 
 /// <summary>P6: a text layer's move repeats per line or per word, each piece <c>Ms</c> after the last.</summary>
 public sealed record GraphicsLayerStagger(string By, double Ms);
@@ -21,10 +21,23 @@ public static class GraphicsMotionModel
 {
     public static IReadOnlyList<(string Id, string Label)> Moves { get; } =
         [("cut", "Cut"), ("fade", "Fade"), ("rise", "Fade + rise"), ("slide", "Slide"),
-         ("wipe", "Wipe"), ("grow", "Grow"), ("pop", "Pop"), ("reveal", "Reveal")];
+         ("wipe", "Wipe"), ("grow", "Grow"), ("pop", "Pop"), ("reveal", "Reveal"),
+         ("push", "Push"), ("focus", "Focus pull")];
     public static IReadOnlyList<(string Id, string Label)> Feels { get; } =
         [("ease-out", "Ease out"), ("ease-in", "Ease in"), ("ease-in-out", "Smooth"), ("linear", "Linear"),
-         ("expo-out", "Snap, then settle"), ("quint-out", "Quick, then settle")];
+         ("expo-out", "Snap, then settle"), ("quint-out", "Quick, then settle"), ("back-out", "Overshoot")];
+
+    /// <summary>The Feel list for a move: Overshoot only where the move travels or scales (native template-motion-overshoot).</summary>
+    public static IReadOnlyList<(string Id, string Label)> FeelsFor(string type) =>
+        Overshoots(type) ? Feels : FeelsWithoutOvershoot;
+    private static readonly IReadOnlyList<(string Id, string Label)> FeelsWithoutOvershoot =
+        [.. Feels.Where(choice => choice.Id != "back-out")];
+    public static bool Overshoots(string type) => type is "slide" or "rise" or "wipe" or "grow" or "push" or "pop";
+
+    /// <summary>The closed layer-role vocabulary (native kGraphicsLayerRoles), named for the Designer's Role list.</summary>
+    public static IReadOnlyList<(string Id, string Label)> Roles { get; } =
+        [("plate", "Plate"), ("accent", "Accent"), ("primary", "Main text"), ("secondary", "Supporting text"),
+         ("label", "Label"), ("media", "Media"), ("decoration", "Decoration"), ("crawl", "Crawl")];
     public static IReadOnlyList<(string Id, string Label)> Staggers { get; } =
         [("none", "All at once"), ("line", "Line by line"), ("word", "Word by word")];
     public static IReadOnlyList<(string Id, string Label)> StaggerDelays { get; } =
@@ -48,6 +61,18 @@ public static class GraphicsMotionModel
 
     public static IReadOnlyList<(string Id, string Label)> Feathers(string type) => type == "reveal"
         ? [("0", "Hard edge"), ("16", "Soft 16 px"), ("32", "Soft 32 px"), ("64", "Soft 64 px"), ("128", "Soft 128 px")]
+        : [];
+
+    public static IReadOnlyList<(string Id, string Label)> Scales(string type) => type == "push"
+        ? [("1.04", "Subtle push 1.04×"), ("1.06", "Push 1.06×"), ("1.12", "Strong push 1.12×"), ("0.92", "Pull in 0.92×")]
+        : [];
+
+    public static IReadOnlyList<(string Id, string Label)> Blurs(string type) => type == "focus"
+        ? [("4", "4 px"), ("8", "8 px"), ("12", "12 px"), ("16", "16 px"), ("24", "24 px")]
+        : [];
+
+    public static IReadOnlyList<(string Id, string Label)> Amounts(string easing) => easing == "back-out"
+        ? [("0.25", "Light"), ("0.5", "Medium"), ("1", "Strong")]
         : [];
 
     public static IReadOnlyList<(string Id, string Label)> LoopDirections(string type) => type switch
@@ -82,6 +107,8 @@ public static class GraphicsMotionModel
         "grow" => new(type, 0, 300, Direction: "down"),
         "pop" => new(type, 0, 350, "linear"),
         "reveal" => new(type, 0, 400, "expo-out", Direction: "left", Feather: 32),
+        "push" => new(type, 0, 380, "expo-out", From: 1.06),
+        "focus" => new(type, 0, 340, "expo-out", Radius: 12),
         _ => throw new InvalidDataException("Choose a move from the list.")
     };
 
@@ -93,6 +120,7 @@ public static class GraphicsMotionModel
             var direction = Directions(motion.Type).First(choice => choice.Id == (motion.Direction ?? DefaultFor(motion.Type).Direction)).Label;
             return move + " " + direction.ToLowerInvariant();
         }
+        if (motion.Type == "push") return (motion.From ?? DefaultFor("push").From) < 1 ? "Pull in" : "Push in";
         return Moves.First(choice => choice.Id == motion.Type).Label;
     }
 

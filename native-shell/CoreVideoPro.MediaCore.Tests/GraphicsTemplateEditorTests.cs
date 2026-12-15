@@ -80,6 +80,20 @@ public sealed class GraphicsTemplateEditorTests
         state=state with {Authoring=state.Authoring with {Key="second",Input=state.Authoring.Input! with {Fields=JsonSerializer.SerializeToElement(new {name="Edited"})}}};session.Observe(state);Assert.NotNull(session.AuthoringLayout);
         session.EditTemplate(d=>GraphicsTemplateEditor.Set(d,"plate","width",JsonSerializer.SerializeToElement(800)));Assert.Null(session.AuthoringLayout);
     }
+    [Fact]
+    public void RoleLayoutStaysUsableOneEditBehindButNeverForAnotherTemplate()
+    {
+        // #1420 Task 14: the Designer's Role "(auto)" and the first motion edit's role stamping read the core's last
+        // layout for the previewed template, even while a newer edit's layout is pending.
+        var state=State();var fields=JsonSerializer.SerializeToElement(new {name="Ada"});
+        state=state with {Authoring=new() {Key="first",State="validated",Input=new() {TemplateId="card",TemplateVersion=1,ManifestHash=state.Templates[0].ManifestHash,Fields=fields},Layout=new() {Width=640,Height=200,Nodes=[new() {Id="heading",Width=600,Height=100,Visible=true,Role="primary",RoleInferred=true}]}}};
+        var session=new GraphicsWorkspaceSession((_,_,_)=>throw new InvalidOperationException(),()=>state);session.Observe(state);session.Select("featured");
+        session.EditTemplate(d=>GraphicsTemplateEditor.Set(d,"plate","width",JsonSerializer.SerializeToElement(800)));
+        Assert.Null(session.AuthoringLayout);
+        Assert.Equal("primary",session.RoleLayout!.Nodes.Single().Role);
+        state=state with {Authoring=state.Authoring with {Input=state.Authoring.Input! with {TemplateId="other"}}};session.Observe(state);
+        Assert.Null(session.RoleLayout);
+    }
     [Theory]
     [InlineData(false)] [InlineData(true)]
     public async Task SavePublishesExactVersionWithoutApplyingAndRejectsConflictingImports(bool conflict)

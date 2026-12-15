@@ -82,7 +82,7 @@
 - Modify: `native/src/graphics/GraphicsTemplate.h` (`GraphicsNodeGeometry` gains `std::string role; bool roleInferred = false;`)
 - Modify: `native/src/graphics/GraphicsTemplate.cpp:636` (allow `"role"` on every node; validate it against the vocabulary with reason `template-layer-role`), and `resolve()` (fill `drawing.nodes[*].role/roleInferred` after layout)
 - Modify: `native/src/graphics/GraphicsTemplateDraft.cpp:61` (the draft layout node JSON gains `"role"` and `"roleInferred"`)
-- Create: `native/tests/fixtures/graphics-editor/layer-roles.json` (template plus expected `{nodeId: role}` and the inferred set; shared with Task 14)
+- Create: `native/tests/fixtures/graphics-editor/layer-roles.json` (template plus expected `{nodeId: role}` and the inferred set)
 - Create: `native/tests/GraphicsMotionStyleTest.cpp` (register it in both `corevideo-native-tests` source lists, `native/CMakeLists.txt` ~1039 and ~1388)
 
 **Interfaces:**

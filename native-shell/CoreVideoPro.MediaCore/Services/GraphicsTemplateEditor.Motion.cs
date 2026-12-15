@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using CoreVideoPro.MediaCore.Models;
 
@@ -59,10 +60,14 @@ public static partial class GraphicsTemplateEditor
         var defaults = GraphicsMotionModel.DefaultFor(type);
         var distance = motion["distance"] as JsonValue;
         var edge = distance is null ? defaults.FromEdge : distance.TryGetValue<string>(out var text) && text == "edge";
+        var easing = motion["easing"]?.GetValue<string>() ?? "ease-out";
         return new(type, motion["startMs"]?.GetValue<double>() ?? 0, motion["durationMs"]?.GetValue<double>() ?? 0,
-            motion["easing"]?.GetValue<string>() ?? "ease-out", motion["direction"]?.GetValue<string>() ?? defaults.Direction,
+            easing, motion["direction"]?.GetValue<string>() ?? defaults.Direction,
             edge ? null : distance?.GetValue<double>() ?? defaults.Distance, edge,
-            type == "reveal" ? motion["feather"]?.GetValue<double>() ?? defaults.Feather : null);
+            type == "reveal" ? motion["feather"]?.GetValue<double>() ?? defaults.Feather : null,
+            type == "push" ? motion["from"]?.GetValue<double>() ?? defaults.From : null,
+            type == "focus" ? motion["radius"]?.GetValue<double>() ?? defaults.Radius : null,
+            easing == "back-out" ? motion["overshoot"]?.GetValue<double>() ?? 0.5 : null);
     }
 
     /// <summary>A layer the native core gives its own motion unit: its own moves, or a loop (P7).</summary>
@@ -154,7 +159,13 @@ public static partial class GraphicsTemplateEditor
         return Save(root);
     }
 
-    public static NativeGraphicsScratch SetLayerMotion(NativeGraphicsScratch scratch, string id, string phase, GraphicsLayerMotion? motion)
+    /// <summary>Set or clear a layer's own move. <paramref name="layout"/> is the draft layout whose roles the core
+    /// inferred: the first move given to a design with no layer motion and no roles yet writes those inferred roles
+    /// explicitly, so the pack's motion style keeps animating the other layers (an animated layer with no roles
+    /// anywhere marks a legacy design, which the core leaves untouched). A design that already has layer motion
+    /// and no roles is never stamped: an unrelated edit must not re-animate it (ruling 10).</summary>
+    public static NativeGraphicsScratch SetLayerMotion(NativeGraphicsScratch scratch, string id, string phase, GraphicsLayerMotion? motion,
+        NativeGraphicsLayout? layout = null)
     {
         CheckPhase(phase);
         var root = Read(scratch);
@@ -171,8 +182,59 @@ public static partial class GraphicsTemplateEditor
                 throw new InvalidDataException(StaggerTooLong(stagger.By));
         }
         else if (ReadMotion(node, phase) is null) return scratch;
+        if (motion is not null && layout is not null &&
+            !rows.Any(row => row.Node["animations"] is not null || row.Node["role"] is not null))
+            foreach (var row in rows)
+                if (InferredRole(layout, row.Node["id"]?.GetValue<string>()) is { } role) row.Node["role"] = role;
         WriteMotion(node, phase, motion);
         if (Mirrors(root)) MirrorOut(root);
+        return Save(root);
+    }
+
+    /// <summary>The role the core inferred for a node, or null. A node the layout reports as explicit is not an
+    /// inference: the layout may predate the edit that removed that role.</summary>
+    private static string? InferredRole(NativeGraphicsLayout? layout, string? id)
+    {
+        if (layout is null || id is null) return null;
+        foreach (var node in layout.Nodes)
+            if (node.Id == id)
+                return node.RoleInferred && GraphicsMotionModel.Roles.Any(choice => choice.Id == node.Role) ? node.Role : null;
+        return null;
+    }
+
+    /// <summary>A layer's role for the Designer: its explicit role (Inferred false), else the role the core inferred
+    /// on the draft layout (Inferred true; "" when the layout is not known yet or infers none).</summary>
+    public static (string Role, bool Inferred) LayerRole(NativeGraphicsScratch scratch, string id, NativeGraphicsLayout? layout) =>
+        LayerRole(Layer(scratch, id), layout);
+
+    /// <summary>The same from a layer already read with <see cref="Layer"/>: no second parse of the document.</summary>
+    public static (string Role, bool Inferred) LayerRole(JsonElement layer, NativeGraphicsLayout? layout)
+    {
+        if (layer.ValueKind != JsonValueKind.Object) return ("", true);
+        if (layer.TryGetProperty("role", out var role) && role.ValueKind == JsonValueKind.String)
+            return (role.GetString() ?? "", false);
+        var id = layer.TryGetProperty("id", out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+        return (InferredRole(layout, id) ?? "", true);
+    }
+
+    /// <summary>Give a layer an explicit motion role, or return it to the core's inference (null).</summary>
+    public static NativeGraphicsScratch SetLayerRole(NativeGraphicsScratch scratch, string id, string? role)
+    {
+        if (role is not null && !GraphicsMotionModel.Roles.Any(choice => choice.Id == role))
+            throw new InvalidDataException("Choose a role from the list.");
+        var root = Read(scratch);
+        var node = Walk(root["layers"]!.AsArray()).FirstOrDefault(row => row.Node["id"]?.GetValue<string>() == id).Node
+            ?? throw new InvalidDataException("Layer was removed.");
+        if (role is null)
+        {
+            if (node["role"] is null) return scratch;
+            node.Remove("role");
+        }
+        else
+        {
+            if (node["role"] is JsonValue current && current.TryGetValue<string>(out var text) && text == role) return scratch;
+            node["role"] = role;
+        }
         return Save(root);
     }
 
@@ -185,9 +247,18 @@ public static partial class GraphicsTemplateEditor
         if (motion.Type == "cut" && motion.DurationMs != 0) throw new InvalidDataException("Cut takes no time.");
         if (motion.Type != "cut" && motion.DurationMs < 50) throw new InvalidDataException("Takes must be at least 0.05 s.");
         if (!GraphicsMotionModel.Feels.Any(choice => choice.Id == motion.Easing)) throw new InvalidDataException("Choose a feel from the list.");
-        var directions = GraphicsMotionModel.Directions(motion.Type);
+        if (motion.Easing == "back-out" && !GraphicsMotionModel.Overshoots(motion.Type))
+            throw new InvalidDataException("Overshoot needs a move that travels or scales.");
+        if (motion.Overshoot is { } amount && (motion.Easing != "back-out" || !double.IsFinite(amount) || amount < 0 || amount > 1))
+            throw new InvalidDataException("Choose an amount from the list.");
+        // A push may hold one edge still (a pack layer's anchor); the Designer offers the centred push only.
+        var directions = GraphicsMotionModel.Directions(motion.Type == "push" ? "slide" : motion.Type);
         if (motion.Direction is { } direction && !directions.Any(choice => choice.Id == direction))
             throw new InvalidDataException("Choose a direction from the list.");
+        if (motion.From is { } from && (motion.Type != "push" || !double.IsFinite(from) || from < 0.8 || from > 1.25))
+            throw new InvalidDataException("Choose a scale from the list.");
+        if (motion.Radius is { } radius && (motion.Type != "focus" || !double.IsFinite(radius) || radius < 2 || radius > 24))
+            throw new InvalidDataException("Choose a blur from the list.");
         if ((motion.FromEdge || motion.Distance is not null) && motion.Type is not ("slide" or "rise") ||
             motion.Distance is { } distance && (!double.IsFinite(distance) || distance < 1 || distance > 4096))
             throw new InvalidDataException("Choose a travel distance from the list.");
@@ -217,6 +288,10 @@ public static partial class GraphicsTemplateEditor
             ["durationMs"] = motion.DurationMs, ["easing"] = motion.Easing };
         var defaults = GraphicsMotionModel.DefaultFor(motion.Type);
         if (defaults.Direction is not null) value["direction"] = motion.Direction ?? defaults.Direction;
+        else if (motion.Type == "push" && motion.Direction is not null) value["direction"] = motion.Direction;
+        if (motion.Type == "push") value["from"] = motion.From ?? defaults.From;
+        if (motion.Type == "focus") value["radius"] = motion.Radius ?? defaults.Radius;
+        if (motion.Easing == "back-out") value["overshoot"] = motion.Overshoot ?? 0.5;
         if (motion.Type is "slide" or "rise")
             value["distance"] = motion.FromEdge || motion.Distance is null && defaults.FromEdge
                 ? JsonValue.Create("edge") : JsonValue.Create(motion.Distance ?? defaults.Distance);
@@ -224,10 +299,18 @@ public static partial class GraphicsTemplateEditor
         animations[phase] = value;
     }
 
-    public static GraphicsLayerMotion Mirror(GraphicsLayerMotion motion, double inTotalMs) =>
-        motion with { StartMs = Math.Max(0, inTotalMs - (motion.StartMs + motion.DurationMs)), Easing = ReverseEase(motion.Easing) };
+    public static GraphicsLayerMotion Mirror(GraphicsLayerMotion motion, double inTotalMs)
+    {
+        var easing = ReverseEase(motion.Easing);
+        return motion with { StartMs = Math.Max(0, inTotalMs - (motion.StartMs + motion.DurationMs)), Easing = easing,
+            Overshoot = easing == "back-out" ? motion.Overshoot : null };
+    }
 
-    private static string ReverseEase(string easing) => easing switch { "ease-in" => "ease-out", "ease-out" => "ease-in", _ => easing };
+    // An overshoot on the way out would swing past the resting state; the mirrored Out eases in instead.
+    private static string ReverseEase(string easing) => easing switch
+    {
+        "ease-in" => "ease-out", "ease-out" => "ease-in", "back-out" => "ease-in", _ => easing
+    };
 
     private static void MirrorOut(JsonObject root)
     {

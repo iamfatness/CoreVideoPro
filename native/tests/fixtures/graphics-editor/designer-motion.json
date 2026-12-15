@@ -51,18 +51,18 @@
       },
       "animations": {
         "in": {
-          "type": "wipe",
+          "type": "push",
           "startMs": 0,
-          "durationMs": 350,
-          "easing": "ease-out",
-          "direction": "left"
+          "durationMs": 380,
+          "easing": "expo-out",
+          "from": 1.06
         },
         "out": {
-          "type": "wipe",
-          "startMs": 250,
-          "durationMs": 350,
-          "easing": "ease-in",
-          "direction": "left"
+          "type": "push",
+          "startMs": 220,
+          "durationMs": 380,
+          "easing": "expo-out",
+          "from": 1.06
         }
       }
     },
@@ -84,8 +84,9 @@
           "type": "grow",
           "startMs": 0,
           "durationMs": 300,
-          "easing": "ease-out",
-          "direction": "down"
+          "easing": "back-out",
+          "direction": "down",
+          "overshoot": 0.25
         },
         "out": {
           "type": "grow",
@@ -94,7 +95,8 @@
           "easing": "ease-in",
           "direction": "down"
         }
-      }
+      },
+      "role": "accent"
     },
     {
       "id": "name-label",
@@ -123,18 +125,18 @@
       "overflow": "ellipsis",
       "animations": {
         "in": {
-          "type": "rise",
+          "type": "focus",
           "startMs": 200,
-          "durationMs": 300,
-          "easing": "ease-out",
-          "distance": 24
+          "durationMs": 340,
+          "easing": "expo-out",
+          "radius": 12
         },
         "out": {
-          "type": "rise",
-          "startMs": 100,
-          "durationMs": 300,
-          "easing": "ease-in",
-          "distance": 24
+          "type": "focus",
+          "startMs": 60,
+          "durationMs": 340,
+          "easing": "expo-out",
+          "radius": 12
         }
       }
     },

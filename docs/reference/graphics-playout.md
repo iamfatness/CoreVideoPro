@@ -1287,12 +1287,20 @@ keys move the selected bar by 50 ms and Shift+arrow changes its duration.
 | Grow | The layer scales from one edge. |
 | Pop | The layer grows from its centre, overshoots slightly, and settles. |
 | Reveal | Like Wipe, but the leading edge is soft. **Edge** sets the feather (hard, or 16 to 128 px). |
+| Push | The layer fades in while it scales to its size from just larger (**Push in**) or smaller (**Pull in**). **Scale** picks 1.04×, 1.06× (default), 1.12× or 0.92× (`from`). |
+| Focus pull | The layer fades in while it sharpens from a blur. **Blur** picks 4 to 24 px (default 12 px, `radius`). |
 
 **Starts at**, **Takes**, and **Feel** set the delay, duration and easing.
 **Snap, then settle** (`expo-out`) and **Quick, then settle** (`quint-out`) are
 the pack conventions for reveals and text moves.
+**Overshoot** (`back-out`) passes the resting place and settles back; **Amount** picks
+Light, Medium (default) or Strong (`overshoot` 0.25, 0.5, 1). The Feel list offers it
+only for moves that travel or scale (Slide, Fade + rise, Wipe, Grow, Push, Pop); the
+editor refuses it elsewhere, as the core does (`template-motion-overshoot`). A
+mirrored Out turns an Overshoot into **Ease in**.
 Slide, Wipe, Reveal, and Grow have direction controls. Fade + rise and Slide have a
-travel-distance control.
+travel-distance control. The Designer offers a centred Push only; a push that holds an
+edge still (`direction`, from a pack layer) keeps that edge when edited.
 
 **Build** (text layers with their own move) repeats the move **Line by line**
 or **Word by word**, each piece a **Gap** later (0.04 to 0.15 s). Out uses
@@ -1355,6 +1363,23 @@ node. So the Designer's "(auto)" and the core always agree, whatever text a cue
 carries. `native/tests/fixtures/graphics-editor/layer-roles.json` pins the
 expected roles. A group never takes the role of a `decoration` shape: the
 largest non-decoration shape decides.
+
+**Role in the Designer (#1420 Task 14).** The layer inspector shows **Role** under
+Opacity: **Auto (Main text)** names the role the core inferred on the draft layout,
+then the eight roles (Plate, Accent, Main text, Supporting text, Label, Media,
+Decoration, Crawl). Choosing one writes `role`; **Auto** removes it. Plain **Auto**
+means the layout has not arrived yet or the core infers no role; the Designer never
+guesses one. It reads the core's last layout for the previewed template, even one
+edit behind (`GraphicsWorkspaceSession.RoleLayout`).
+
+**Role stamping on the first motion edit.** A design with layer motion and no roles
+counts as legacy and the style leaves it alone (resolution rule 1 below). So the first
+move given to a design that has **no layer motion and no roles yet** first writes every
+layer's inferred role explicitly (`GraphicsTemplateEditor.SetLayerMotion` with the
+layout), and the pack style keeps moving the other layers. A design that already has
+layer motion and no roles is never stamped: an unrelated edit must not re-animate an
+old design (spec §5). It joins the pack style only when the operator sets a Role.
+A layer the layout does not know yet stays unstamped and the core infers it.
 
 ### Pack motion style resolution (#1420)
 

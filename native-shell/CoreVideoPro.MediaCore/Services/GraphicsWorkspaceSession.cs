@@ -136,6 +136,12 @@ public sealed partial class GraphicsWorkspaceSession
             return layout;
         }
     }
+    /// <summary>The draft layout's roles for the Designer's Role "(auto)" and the first motion edit's role stamping
+    /// (#1420 Task 14): the core's last layout for the template being previewed, even one edit behind (roles come from
+    /// the default-field layout, so a pending edit rarely changes them; a layer the layout does not know stays auto).</summary>
+    public NativeGraphicsLayout? RoleLayout =>
+        Preview is { } preview && State?.Authoring is { Input: { } input, Layout: { } layout } &&
+        input.TemplateId == preview.TemplateId && input.TemplateVersion == preview.TemplateVersion ? layout : null;
     private int _previewPlayToken;
     public NativeGraphicsPreviewPlay? PreviewPlay { get; private set; }
 
