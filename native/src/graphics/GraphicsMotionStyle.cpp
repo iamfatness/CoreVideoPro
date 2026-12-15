@@ -1,4 +1,5 @@
 #include "graphics/GraphicsMotionStyle.h"
+#include "core/BoundedAsyncLog.h"
 #include <algorithm>
 #include <cmath>
 #include <map>
@@ -84,6 +85,8 @@ class Resolver {
       for (const size_t i : below) {
         if (entries_[i].type == "text" && boxes_.count(entries_[i].id)) belowTexts.push_back(i);
         if ((entries_[i].type == "rect" || entries_[i].type == "ellipse") && boxes_.count(entries_[i].id)) {
+          resolve(i);
+          if (roles_[i].role == "decoration") continue;  // decoration never decides a group's role
           const auto& box = boxes_.at(entries_[i].id);
           if (box.width * box.height > largestArea) { largestArea = box.width * box.height; largest = i; }
         }
@@ -348,5 +351,301 @@ std::string motionFamilyOf(const Json& templateDocument) {
     if (!metadata->getString("tileName").empty()) return "tile-name";
   }
   return templateDocument.getString("family");
+}
+}  // namespace corevideo::graphics
+
+// ---- Pack motion style resolution (#1420, Task 3) ----
+namespace corevideo::graphics {
+namespace {
+struct StyleNode {
+  const Json* json = nullptr;
+  std::string id, type;
+  std::string role;  // the motion role after eligibility and group sharing; "" rides
+  int parent = -1;
+  std::vector<int> children;
+  bool animated = false, ownIn = false, ownOut = false, loops = false, ownStagger = false, wraps = false;
+  bool owner = false;
+};
+
+// One role's move in a phase, at its absolute start.
+struct PlacedMove {
+  GraphicsLayerMotion motion;
+  std::string staggerBy;
+  double staggerMs = 0;
+};
+using PhaseMoves = std::map<std::string, PlacedMove>;
+
+struct NodeEdit {
+  bool in = false, out = false;
+};
+
+void collectStyleNodes(const Json& nodes, int parent, const std::map<std::string, std::string>& roles,
+                       std::vector<StyleNode>& out) {
+  if (!nodes.isArray()) return;
+  for (const auto& node : nodes.asArray()) {
+    const int at = int(out.size());
+    StyleNode entry;
+    entry.json = &node;
+    entry.id = node.getString("id");
+    entry.type = node.getString("type");
+    entry.parent = parent;
+    if (const auto role = roles.find(entry.id); role != roles.end()) entry.role = role->second;
+    if (const auto* animations = node.get("animations"); animations && animations->isObject()) {
+      entry.animated = true;
+      entry.ownIn = animations->get("in") != nullptr;
+      entry.ownOut = animations->get("out") != nullptr;
+    }
+    entry.loops = node.get("loop") != nullptr;
+    entry.ownStagger = node.get("stagger") != nullptr;
+    entry.wraps = node.getString("overflow") == "wrap-then-ellipsis";
+    out.push_back(std::move(entry));
+    if (parent >= 0) out[size_t(parent)].children.push_back(at);
+    if (out[size_t(at)].type == "group")
+      if (const auto* children = node.get("children")) collectStyleNodes(*children, at, roles, out);
+  }
+}
+
+std::string mirroredEasing(const std::string& easing) {
+  if (easing == "ease-in") return "ease-out";
+  if (easing == "ease-out" || easing == "back-out") return "ease-in";  // no overshoot when leaving
+  return easing;
+}
+
+// The roles of `phase` that take a slot: in `order`, given a move, carried by a
+// unit owner and not folded. Each starts gapMs after the previous one.
+std::vector<std::string> presentRoles(const GraphicsMotionPhaseStyle& phase, const std::set<std::string>& owned,
+                                      const std::set<std::string>& folded) {
+  std::vector<std::string> roles;
+  for (const auto& role : phase.order)
+    if (phase.roles.count(role) && owned.count(role) && !folded.count(role)) roles.push_back(role);
+  return roles;
+}
+
+PhaseMoves placePhase(const GraphicsMotionPhaseStyle& phase, const std::vector<std::string>& roles) {
+  PhaseMoves moves;
+  double slot = 0;
+  for (size_t i = 0; i < roles.size(); ++i) {
+    if (i) slot += phase.gapMs;
+    const auto& move = phase.roles.at(roles[i]);
+    PlacedMove placed{move.motion, move.staggerBy, move.staggerMs};
+    placed.motion.startMs = slot + move.motion.startMs;
+    moves[roles[i]] = std::move(placed);
+  }
+  return moves;
+}
+
+// Mirrored out: the in roles reversed with the same gaps, timing divided by
+// speed, eases reversed. A stagger keeps its ms.
+PhaseMoves mirrorPhase(const GraphicsMotionPhaseStyle& in, std::vector<std::string> roles, double speed) {
+  std::reverse(roles.begin(), roles.end());
+  PhaseMoves moves;
+  double slot = 0;
+  for (size_t i = 0; i < roles.size(); ++i) {
+    if (i) slot += in.gapMs;
+    const auto& move = in.roles.at(roles[i]);
+    PlacedMove placed{move.motion, move.staggerBy, move.staggerMs};
+    placed.motion.startMs = (slot + move.motion.startMs) / speed;
+    placed.motion.durationMs = move.motion.durationMs / speed;
+    if (placed.motion.type != "cut") placed.motion.durationMs = std::max(1.0, placed.motion.durationMs);
+    placed.motion.easing = mirroredEasing(move.motion.easing);
+    moves[roles[i]] = std::move(placed);
+  }
+  return moves;
+}
+
+Json rebuildLayers(const Json& nodes, const std::map<std::string, Json::Object>& edits) {
+  Json::Array result;
+  for (const auto& node : nodes.asArray()) {
+    const auto edit = edits.find(node.getString("id"));
+    const auto* children = node.get("children");
+    if (edit == edits.end() && !(children && children->isArray())) {
+      result.push_back(node);
+      continue;
+    }
+    Json::Object object = node.asObject();
+    if (edit != edits.end())
+      for (const auto& [key, value] : edit->second) object[key] = value;
+    if (children && children->isArray()) object["children"] = rebuildLayers(*children, edits);
+    result.push_back(Json(std::move(object)));
+  }
+  return Json(std::move(result));
+}
+}  // namespace
+
+bool applyGraphicsMotionStyle(const GraphicsTemplate& base, const GraphicsMotionStyle& style, GraphicsStyledDocument& out,
+                              std::string& error) {
+  out = {};
+  error.clear();
+  const Json& document = base.document();
+  out.document = document;
+  const auto* layers = document.get("layers");
+  if (!layers || !layers->isArray()) {
+    error = "template has no layers";
+    return false;
+  }
+  std::map<std::string, std::string> roles;
+  for (const auto& node : base.defaultLayout()) roles[node.id] = node.role;
+  std::vector<StyleNode> nodes;
+  collectStyleNodes(*layers, -1, roles, nodes);
+
+  // Rule 1: legacy-authored (baked motion, no explicit role anywhere) is left alone.
+  bool anyAnimated = false, anyExplicitRole = false;
+  for (const auto& node : nodes) {
+    anyAnimated = anyAnimated || node.animated;
+    anyExplicitRole = anyExplicitRole || node.json->get("role") != nullptr;
+  }
+  if (anyAnimated && !anyExplicitRole) return true;
+
+  const auto family = motionFamilyOf(document);
+  const auto body = motionStyleBodyFor(style, family);
+  const size_t cap = family == "tile-name" ? kGraphicsMotionStyleTileNameUnitCap : kGraphicsMotionStyleUnitCap;
+  // Ruling 22: crawl rides its band unless the crawl family names a crawl move.
+  bool crawlMoves = false;
+  if (family == "crawl")
+    if (const auto found = style.families.find("crawl"); found != style.families.end())
+      for (const auto* phase : {found->second.in ? &*found->second.in : nullptr, found->second.out ? &*found->second.out : nullptr})
+        crawlMoves = crawlMoves || (phase && phase->roles.count("crawl"));
+
+  // Rule 2: eligibility, then same-role sharing (children come after their parent in `nodes`).
+  for (auto& node : nodes)
+    if (node.role == "decoration" || (node.role == "crawl" && !crawlMoves)) node.role.clear();
+  for (size_t i = nodes.size(); i-- > 0;) {
+    auto& node = nodes[i];
+    if (node.type != "group" || !node.role.empty() || node.animated) continue;
+    std::string shared;
+    size_t carriers = 0;
+    bool same = true;
+    for (const int child : node.children) {
+      const auto& role = nodes[size_t(child)].role;
+      if (role.empty()) continue;
+      if (carriers++ == 0) shared = role;
+      else same = same && role == shared;
+    }
+    if (carriers >= 2 && same) node.role = shared;
+  }
+  // The unit owner is the highest node of its role: its nearest role-bearing ancestor has another role (or none).
+  std::vector<std::string> above(nodes.size());
+  std::set<std::string> owned;
+  for (size_t i = 0; i < nodes.size(); ++i) {
+    auto& node = nodes[i];
+    if (node.parent >= 0) {
+      const auto& parent = nodes[size_t(node.parent)];
+      above[i] = parent.role.empty() ? above[size_t(node.parent)] : parent.role;
+    }
+    node.owner = !node.role.empty() && above[i] != node.role;
+    if (node.owner) owned.insert(node.role);
+  }
+
+  // Priority, highest first: the in order, then any role only the own out orders.
+  std::vector<std::string> priority;
+  for (const auto* phase : {body.in ? &*body.in : nullptr, body.out ? &*body.out : nullptr})
+    if (phase)
+      for (const auto& role : phase->order)
+        if (std::find(priority.begin(), priority.end(), role) == priority.end()) priority.push_back(role);
+
+  // Rules 3-5 and 7: place the phases, fold the lowest priority role while the units exceed the cap.
+  std::set<std::string> folded;
+  PhaseMoves inMoves, outMoves;
+  std::vector<NodeEdit> edits(nodes.size());
+  for (;;) {
+    inMoves.clear();
+    outMoves.clear();
+    std::vector<std::string> inRoles;
+    if (body.in) {
+      inRoles = presentRoles(*body.in, owned, folded);
+      inMoves = placePhase(*body.in, inRoles);
+    }
+    if (body.out) outMoves = placePhase(*body.out, presentRoles(*body.out, owned, folded));
+    else if (body.mirrorOut && body.in) outMoves = mirrorPhase(*body.in, inRoles, body.outSpeed);
+    size_t units = 0;
+    for (size_t i = 0; i < nodes.size(); ++i) {
+      const auto& node = nodes[i];
+      edits[i] = {};
+      if (node.owner && !folded.count(node.role)) {
+        edits[i].in = !node.ownIn && inMoves.count(node.role);
+        edits[i].out = !node.ownOut && outMoves.count(node.role);
+      }
+      if (node.animated || node.loops || edits[i].in || edits[i].out) ++units;
+    }
+    if (units <= cap) break;
+    std::string victim;
+    for (auto role = priority.rbegin(); role != priority.rend() && victim.empty(); ++role) {
+      if (folded.count(*role)) continue;
+      for (size_t i = 0; i < nodes.size(); ++i)
+        if (nodes[i].role == *role && (edits[i].in || edits[i].out) && !nodes[i].animated && !nodes[i].loops) { victim = *role; break; }
+    }
+    if (victim.empty()) break;  // only explicit units remain over the cap; they are never dropped
+    folded.insert(victim);
+    out.foldedRoles.push_back(victim);
+  }
+
+  // Rules 4 and 6: write the motion (and a stagger on a text that owns its unit).
+  std::map<std::string, Json::Object> changes;
+  for (size_t i = 0; i < nodes.size(); ++i) {
+    const auto& node = nodes[i];
+    if (!edits[i].in && !edits[i].out) continue;
+    Json::Object animations;
+    if (node.animated) animations = node.json->get("animations")->asObject();
+    if (edits[i].in) animations["in"] = inMoves.at(node.role).motion.json();
+    if (edits[i].out) animations["out"] = outMoves.at(node.role).motion.json();
+    Json::Object change{{"animations", Json(std::move(animations))}};
+    const PlacedMove* staggered = nullptr;
+    if (edits[i].in && !inMoves.at(node.role).staggerBy.empty()) staggered = &inMoves.at(node.role);
+    else if (edits[i].out && !outMoves.at(node.role).staggerBy.empty()) staggered = &outMoves.at(node.role);
+    if (staggered) {
+      if (node.type != "text") {
+        out.notes.push_back("stagger skipped on " + node.id + " (role " + node.role + " is carried by a " + node.type + ", not a text)");
+      } else if (node.animated || node.ownStagger) {
+        out.notes.push_back("stagger skipped on " + node.id + " (it has motion of its own)");
+      } else {
+        const std::string by = staggered->staggerBy == "word" && node.wraps ? "line" : staggered->staggerBy;
+        change["stagger"] = Json(Json::Object{{"by", by}, {"ms", staggered->staggerMs}});
+      }
+    }
+    changes[node.id] = std::move(change);
+  }
+  if (changes.empty()) {
+    out.foldedRoles.clear();
+    out.notes.clear();
+    return true;  // nothing in the template carries a role the style moves
+  }
+
+  // Rules 8 and 9.
+  Json::Object styled = document.asObject();
+  styled["layers"] = rebuildLayers(*layers, changes);
+  styled["animations"] = Json(Json::Object{{"in", Json(Json::Object{{"type", "none"}})}, {"out", Json(Json::Object{{"type", "none"}})}});
+  Json::Object metadata;
+  if (const auto* existing = document.get("metadata"); existing && existing->isObject()) metadata = existing->asObject();
+  metadata["motionStyle"] = style.packId + "@" + style.packVersion;
+  styled["metadata"] = Json(std::move(metadata));
+  out.document = Json(std::move(styled));
+  out.applied = true;
+  return true;
+}
+
+std::shared_ptr<const GraphicsTemplate> styleTemplate(const std::shared_ptr<const GraphicsTemplate>& base,
+                                                      const GraphicsMotionStyle& style) {
+  if (!base) return base;
+  const std::string who = base->id() + "@" + std::to_string(base->version()) + " " + style.packId;
+  GraphicsStyledDocument styled;
+  std::string error;
+  if (!applyGraphicsMotionStyle(*base, style, styled, error)) {
+    core::nativeLogf("[graphics-motion-style] %s: not applied: %s\n", who.c_str(), error.c_str());
+    return base;
+  }
+  if (!styled.applied) return base;
+  for (const auto& note : styled.notes) core::nativeLogf("[graphics-motion-style] %s: %s\n", who.c_str(), note.c_str());
+  if (!styled.foldedRoles.empty()) {
+    std::string roles;
+    for (const auto& role : styled.foldedRoles) roles += (roles.empty() ? "" : ",") + role;
+    const size_t cap = motionFamilyOf(base->document()) == "tile-name" ? kGraphicsMotionStyleTileNameUnitCap : kGraphicsMotionStyleUnitCap;
+    core::nativeLogf("[graphics-motion-style] %s: folded %s (cap %zu)\n", who.c_str(), roles.c_str(), cap);
+  }
+  auto definition = GraphicsTemplate::load(styled.document.stringify(), error, base->assets());
+  if (!definition) {
+    core::nativeLogf("[graphics-motion-style] %s: not applied: %s\n", who.c_str(), error.c_str());
+    return base;
+  }
+  return definition;
 }
 }  // namespace corevideo::graphics

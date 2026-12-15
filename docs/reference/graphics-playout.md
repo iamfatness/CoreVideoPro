@@ -1195,7 +1195,62 @@ placed. `resolve()` copies each node's `role` and `roleInferred` from it, and th
 Designer's private layout (`GraphicsTemplateDraft`) reports both on every
 node. So the Designer's "(auto)" and the core always agree, whatever text a cue
 carries. `native/tests/fixtures/graphics-editor/layer-roles.json` pins the
-expected roles.
+expected roles. A group never takes the role of a `decoration` shape: the
+largest non-decoration shape decides.
+
+### Pack motion style resolution (#1420)
+
+`applyGraphicsMotionStyle` (`GraphicsMotionStyle.cpp`) turns a pack's motion
+style (`graphics-packs.md`, `motion`) into ordinary per-layer `animations` on a
+copy of the template document; `styleTemplate` loads that copy with the base's
+assets. The sampler, atlas, renderers and every cap then run unchanged on the
+result. Resolution is per instance (spec §8.1.1), never at template load. Nothing
+calls it yet (Task 9 wires `motionStyle` on instances). Rules, each pinned by a
+`GraphicsMotionStyle.*` test:
+
+1. **Legacy skip.** A template with layer `animations` and no explicit `role`
+   on any layer gets no style; the document stays byte-identical and
+   `styleTemplate` returns the base pointer. This keeps v1 designs and imported
+   shows exactly as authored.
+2. **Unit owner.** Role motion goes on the highest node carrying a role.
+   Descendants with the same role or no role ride it; a child with another role
+   nests its own unit on top. A role-less group without motion of its own whose
+   two or more role-bearing children all share one role carries that role (one
+   unit). `decoration` rides its parent; `crawl` rides too (its band's move
+   carries it, the scroll is untouched) unless the template's family is `crawl`
+   and the pack's `crawl` family names a `crawl` move.
+3. **Timing.** A role is present in a phase when a unit owner carries it, the
+   phase has a move for it and it is in `order`. Each present role starts
+   `gapMs` after the previous present role; absent roles close up and same-role
+   owners start together. A layer's `startMs` is its slot plus the move's own
+   `startMs`. A role listed in `order` with no move gets no motion and takes no
+   slot; a role with a move but not in `order` is ignored.
+4. **Per-phase fill.** A layer's own `in` or `out` is kept byte-identical; only
+   the missing phase is filled.
+5. **Mirrored out.** The present in roles reversed with the same gaps; start and
+   duration divided by `speed` (duration at least 1 ms); `ease-in`/`ease-out`
+   swap, `back-out` becomes `ease-in`, other easings stay. A pack `out` with its
+   own `roles` replaces the mirror.
+6. **Stagger.** A role `stagger` goes only on a `text` unit owner with no
+   motion or stagger of its own (the loader needs a stagger's own
+   `animations`); `word` on a `wrap-then-ellipsis` text becomes `line` with the
+   same ms. A stagger whose role is carried by a group (or by a text with its
+   own motion) is skipped and logged.
+7. **Unit cap.** Authored units (explicit, loop-only and new) above 16 (5 for the
+   `tile-name` family) fold the lowest-priority role (last in `order`) that adds
+   a new unit, repeatedly; its nodes ride their parent and the gaps close up.
+   Explicit units are never dropped, so a template that loads today still loads.
+8. **Transition.** Applied, the template-level `animations` become
+   `{"in":{"type":"none"},"out":{"type":"none"}}`.
+9. **Identity.** `metadata.motionStyle` = `"<packId>@<packVersion>"`, so the
+   styled definition hashes differently; id and version are the base's.
+
+When no layer carries a role the style moves, nothing is applied and the base is
+used. Log lines (media-core.log): `[graphics-motion-style] <id>@<v> <pack>: not
+applied: <reason>` when the styled copy fails to load (the base plays),
+`... folded <roles> (cap N)`, and `... stagger skipped on <node> (...)`.
+Goldens: `native/tests/fixtures/graphics-motion-style/*.json` (`template`,
+`style`, `expected`; regenerate with `UPDATE_GRAPHICS_FIXTURES=1`).
 
 ### Acceptance 3
 

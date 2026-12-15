@@ -5,6 +5,7 @@
 #include "rpc/Json.h"
 #include <array>
 #include <map>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -93,5 +94,46 @@ GraphicsMotionStyleBody motionStyleBodyFor(const GraphicsMotionStyle& style, con
 
 // metadata.motionFamily, else "tile-name" when metadata.tileName is set, else the document's `family`.
 std::string motionFamilyOf(const rpc::Json& templateDocument);
+
+// Pack motion style resolution (#1420, Task 3): a role style turned into
+// ordinary per-layer `animations` on a copy of the template document. The
+// rules (docs/reference/graphics-playout.md "Pack motion style resolution"):
+//  1. legacy skip: a template with layer animations and no explicit `role` is
+//     left untouched (applied = false);
+//  2. role motion goes on the highest node carrying a role; same-role and
+//     role-less descendants ride it; a role-less group (no motion of its own)
+//     whose two or more role-bearing children share one role carries it;
+//     `decoration` rides, and so does `crawl` unless the `crawl` family names a
+//     crawl move;
+//  3. a role starts gapMs after the previous present role in `order` (a role is
+//     present when a unit owner carries it and the phase has a move for it);
+//  4. a layer's own `in` / `out` is kept, only the missing phase is filled;
+//  5. a mirrored out reverses the present order with the same gaps, divides
+//     start and duration by `speed`, swaps ease-in/ease-out and back-out ->
+//     ease-in;
+//  6. a role stagger goes only on a text unit owner without animations of its
+//     own; word on a wrap-then-ellipsis text becomes line;
+//  7. more than the cap (16, tile-name 5) authored units folds the lowest
+//     priority roles (last in `order`) until it fits; explicit units stay;
+//  8. the template-level in/out become `none`;
+//  9. metadata.motionStyle = "<packId>@<packVersion>".
+inline constexpr size_t kGraphicsMotionStyleUnitCap = 16, kGraphicsMotionStyleTileNameUnitCap = 5;
+struct GraphicsStyledDocument {
+  rpc::Json document;
+  bool applied = false;
+  std::vector<std::string> foldedRoles;  // in fold order
+  std::vector<std::string> notes;        // e.g. a stagger skipped because its text does not own its unit
+};
+// Pure document -> document. `out.document` is the base document itself when
+// nothing applied. False (with `error`) only when the base cannot be read.
+bool applyGraphicsMotionStyle(const GraphicsTemplate& base, const GraphicsMotionStyle& style,
+                              GraphicsStyledDocument& out, std::string& error);
+// Loads the styled document with base->assets(). Returns `base` itself when
+// nothing applied or the styled document fails to load; that failure is logged
+// "[graphics-motion-style] <id>@<v> <pack>: not applied: <reason>". Folding is
+// logged "[graphics-motion-style] <id>@<v> <pack>: folded <roles> (cap N)".
+// Call per instance (spec 8.1.1), never at template load.
+std::shared_ptr<const GraphicsTemplate> styleTemplate(const std::shared_ptr<const GraphicsTemplate>& base,
+                                                      const GraphicsMotionStyle& style);
 
 }  // namespace corevideo::graphics
