@@ -3645,3 +3645,159 @@ TEST(EncoderRecordingSession, RecordingDepthReachesConsumerAndRefusalRetainsPrev
   ASSERT_NE(recording, nullptr);
   EXPECT_NE(recording->getString("queueSettingWarning").find("refused"), std::string::npos);
 }
+
+#if defined(_WIN32) && !COREVIDEO_STUB && COREVIDEO_ENABLE_DEV_ADAPTERS && COREVIDEO_WITH_MF_ENCODER
+namespace {
+// Reads a recording back through Media Foundation: the presentation time of
+// the first bright picture and of the first audible sample. The writer adds no
+// edit list (checked below) and MF reports the file's own sample times, so
+// these are the times any player presents them at.
+struct FlashBeep { double flashMs = -1; double beepMs = -1; };
+FlashBeep readFlashAndBeep(const std::filesystem::path& path) {
+  FlashBeep result;
+  if (FAILED(MFStartup(MF_VERSION))) return result;
+  {
+    Microsoft::WRL::ComPtr<IMFSourceReader> reader;
+    if (SUCCEEDED(MFCreateSourceReaderFromURL(path.wstring().c_str(), nullptr, &reader))) {
+      Microsoft::WRL::ComPtr<IMFMediaType> pcm, nv12;
+      MFCreateMediaType(&pcm);
+      pcm->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Audio);
+      pcm->SetGUID(MF_MT_SUBTYPE, MFAudioFormat_Float);
+      reader->SetCurrentMediaType(MF_SOURCE_READER_FIRST_AUDIO_STREAM, nullptr, pcm.Get());
+      MFCreateMediaType(&nv12);
+      nv12->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
+      nv12->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_NV12);
+      reader->SetCurrentMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM, nullptr, nv12.Get());
+      Microsoft::WRL::ComPtr<IMFMediaType> audioType;
+      UINT32 channels = 1, rate = 48000;
+      if (SUCCEEDED(reader->GetCurrentMediaType(MF_SOURCE_READER_FIRST_AUDIO_STREAM, &audioType))) {
+        audioType->GetUINT32(MF_MT_AUDIO_NUM_CHANNELS, &channels);
+        audioType->GetUINT32(MF_MT_AUDIO_SAMPLES_PER_SECOND, &rate);
+      }
+      const auto scan = [&](DWORD stream, auto&& inspect) {
+        reader->SetStreamSelection(static_cast<DWORD>(MF_SOURCE_READER_ALL_STREAMS), FALSE);
+        reader->SetStreamSelection(stream, TRUE);
+        PROPVARIANT start; PropVariantInit(&start); start.vt = VT_I8; start.hVal.QuadPart = 0;
+        reader->SetCurrentPosition(GUID_NULL, start);
+        for (int guard = 0; guard < 100000; ++guard) {
+          DWORD flags = 0; LONGLONG time = 0;
+          Microsoft::WRL::ComPtr<IMFSample> sample;
+          if (FAILED(reader->ReadSample(stream, 0, nullptr, &flags, &time, &sample)) ||
+              (flags & MF_SOURCE_READERF_ENDOFSTREAM)) return;
+          if (!sample) continue;
+          Microsoft::WRL::ComPtr<IMFMediaBuffer> buffer;
+          BYTE* bytes = nullptr; DWORD length = 0;
+          if (FAILED(sample->ConvertToContiguousBuffer(&buffer)) || FAILED(buffer->Lock(&bytes, nullptr, &length))) return;
+          const bool done = inspect(time, bytes, length);
+          buffer->Unlock();
+          if (done) return;
+        }
+      };
+      scan(static_cast<DWORD>(MF_SOURCE_READER_FIRST_AUDIO_STREAM), [&](LONGLONG time, const BYTE* bytes, DWORD length) {
+        const auto* samples = reinterpret_cast<const float*>(bytes);
+        const size_t frames = length / sizeof(float) / channels;
+        for (size_t i = 0; i < frames; ++i) {
+          if (std::abs(samples[i * channels]) > 0.1f) { result.beepMs = time / 1e4 + i * 1000.0 / rate; return true; }
+        }
+        return false;
+      });
+      scan(static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM), [&](LONGLONG time, const BYTE* bytes, DWORD length) {
+        uint64_t sum = 0; const DWORD luma = length * 2 / 3;
+        for (DWORD i = 0; i < luma; i += 61) sum += bytes[i];
+        if (sum / (luma / 61 + 1) > 128) { result.flashMs = time / 1e4; return true; }
+        return false;
+      });
+    }
+  }
+  MFShutdown();
+  return result;
+}
+}  // namespace
+
+// #1409, the writer half: Program and an ISO each get a white frame and a
+// beep stamped at the same timeline instant (1.000 s after the first frame).
+// Read back, picture and sound must land together: the recording writers add
+// no A/V offset of their own (no AAC priming left in the file, no edit list
+// needed), so a clip that reaches them in sync stays in sync. With
+// COREVIDEO_KEEP_AVSYNC_RECORDING=1 the files are kept for an ffmpeg check.
+TEST(EncoderRecordingSession, MediaFoundationProgramAndIsoKeepAFlashAndBeepTogether) {
+  const corevideo::testing::ForcedEncoderCapacity ampleCapacity;
+  auto encoder = corevideo::modules::createMediaFoundationEncoderSink();
+  if (!encoder) return;
+  namespace fs = std::filesystem;
+  std::error_code ec;
+  const auto dir = fs::temp_directory_path() / "corevideo-avsync-1409";
+  fs::remove_all(dir, ec);
+  corevideo::modules::RecordingSessionRequest request;
+  request.sessionId = "avsync-1409"; request.targetFolder = dir.string();
+  request.filenamePrefix = "avsync"; request.format = "mp4"; request.quality = "high";
+  request.width = 640; request.height = 360; request.fps = 30;
+  request.videoCodec = "h264"; request.audioCodec = "aac"; request.audioBitrateKbps = 160;
+  request.targetBitrateMbps = 4;
+  request.isoSources = {{"zoom:A", "Guest", true}};
+  encoder->configureRecording(request);
+  encoder->start({"recording"}, {});
+
+  const int64_t base = std::chrono::duration_cast<std::chrono::nanoseconds>(
+      std::chrono::steady_clock::now().time_since_epoch()).count() / 100;
+  constexpr int64_t kFrame100ns = 333333;  // 30 fps
+  constexpr int kFlashFrame = 30;           // 1.000 s (999.999 ms on the 100 ns grid)
+  constexpr int kBeepSample = 48000;        // 1.000 s
+  int64_t nextFrame = 0;
+  for (int block = 0; block < 80; ++block) {  // 1.6 s of 20 ms audio blocks
+    const int64_t blockStart = base + block * 200000;
+    while (base + nextFrame * kFrame100ns <= blockStart) {
+      const bool flash = nextFrame == kFlashFrame;
+      corevideo::modules::ProgramFrame frame;
+      frame.width = 640; frame.height = 360; frame.frameNumber = nextFrame + 1;
+      frame.timelineTimestamp100ns = base + nextFrame * kFrame100ns;
+      frame.preview.width = 640; frame.preview.height = 360;
+      frame.preview.bgra.assign(static_cast<size_t>(640) * 360 * 4, flash ? 0xF0 : 0x10);
+      encoder->submit(frame);
+      auto iso = makeIsoI420("zoom:A", 640, 360, nextFrame + 1, flash ? 235 : 16);
+      iso.timelineTimestamp100ns = frame.timelineTimestamp100ns;
+      encoder->submitIsoVideo({iso});
+      ++nextFrame;
+    }
+    // A 1 kHz square beep from sample 48000 for 100 ms; silence elsewhere.
+    std::vector<float> stereo(static_cast<size_t>(960) * 2, 0.f);
+    corevideo::modules::IsoSourceAudio mono;
+    mono.sourceId = "zoom:A"; mono.frameCount = 960; mono.channels = 1; mono.sampleRate = 48000;
+    mono.pcm.assign(960, 0.f);
+    for (int i = 0; i < 960; ++i) {
+      const int sample = block * 960 + i;
+      if (sample < kBeepSample || sample >= kBeepSample + 4800) continue;
+      const float value = ((sample - kBeepSample) / 24) % 2 == 0 ? 0.5f : -0.5f;
+      mono.pcm[static_cast<size_t>(i)] = value;
+      stereo[static_cast<size_t>(i) * 2] = stereo[static_cast<size_t>(i) * 2 + 1] = value;
+    }
+    encoder->submitAudioAt(stereo.data(), 960, 2, 48000, blockStart);
+    mono.timelineTimestamp100ns = blockStart;
+    encoder->submitIsoAudio({mono});
+  }
+  const auto session = encoder->session();
+  EXPECT_TRUE(session.recordingWarning.empty()) << session.recordingWarning;
+  encoder->stopRecording();
+  encoder.reset();
+  ASSERT_FALSE(session.recordingSessionDir.empty());
+  const fs::path sessionDir(session.recordingSessionDir);
+  std::vector<fs::path> files;
+  for (const auto& entry : fs::directory_iterator(sessionDir, ec)) {
+    if (entry.path().extension() == ".mp4") files.push_back(entry.path());
+  }
+  ASSERT_EQ(files.size(), 2u) << "expected Program and one ISO in " << sessionDir.string();
+  for (const auto& file : files) {
+    EXPECT_EQ(fileAsciiCount(file, "elst"), 0u) << file.string() << " carries an edit list";
+    const auto measured = readFlashAndBeep(file);
+    std::fprintf(stderr, "[avsync-1409] %s flash %.3f ms beep %.3f ms (audio %+.3f ms)\n",
+                 file.filename().string().c_str(), measured.flashMs, measured.beepMs, measured.beepMs - measured.flashMs);
+    ASSERT_TRUE(measured.flashMs >= 0) << file.string() << ": no flash";
+    ASSERT_TRUE(measured.beepMs >= 0) << file.string() << ": no beep";
+    EXPECT_TRUE(std::abs(measured.flashMs - 1000.0) <= 1.0) << file.string() << " flash at " << measured.flashMs;
+    EXPECT_TRUE(std::abs(measured.beepMs - 1000.0) <= 1.0) << file.string() << " beep at " << measured.beepMs;
+  }
+  const char* keep = std::getenv("COREVIDEO_KEEP_AVSYNC_RECORDING");
+  if (keep == nullptr || std::string(keep) != "1") fs::remove_all(dir, ec);
+  else std::fprintf(stderr, "[avsync-1409] kept %s\n", sessionDir.string().c_str());
+}
+#endif

@@ -468,3 +468,74 @@ TEST(MediaFrameSourceCompatibility, MeasureColdCutOpenTimesOfRealClips) {
   }
 #endif
 }
+
+// #1409 opt-in measurement: the A/V offset of real flash + beep clips through
+// the Windows media decoder, on a synthetic clock (exact, not timed). For each
+// clip in COREVIDEO_MEASURE_AVSYNC_CLIP ('|'-separated), prints every flash's
+// due time, the nearest beep's first audible sample and the offset (positive =
+// audio late). Reads the first COREVIDEO_MEASURE_AVSYNC_SECONDS (default 8) s.
+TEST(MediaFrameSourceCompatibility, MeasureAvSyncOfRealFlashBeepClips) {
+#if defined(_WIN32) && !COREVIDEO_STUB && COREVIDEO_ENABLE_DEV_ADAPTERS && COREVIDEO_WITH_MF_ENCODER
+  const char* list = std::getenv("COREVIDEO_MEASURE_AVSYNC_CLIP");
+  if (!list || !*list) return;
+  const char* secondsText = std::getenv("COREVIDEO_MEASURE_AVSYNC_SECONDS");
+  const int64_t seconds = secondsText ? (std::max)(1, std::atoi(secondsText)) : 8;
+  for (std::string rest = list; !rest.empty();) {
+    const auto bar = rest.find('|');
+    const std::string path = rest.substr(0, bar);
+    rest = bar == std::string::npos ? std::string{} : rest.substr(bar + 1);
+    auto decoder = corevideo::modules::createMediaFoundationMediaDecoderFactory()();
+    ASSERT_NE(decoder, nullptr);
+    auto* prefetch = dynamic_cast<corevideo::modules::IMediaVideoPrefetch*>(decoder.get());
+    ASSERT_NE(prefetch, nullptr);
+    corevideo::modules::MediaDecodeRequest request;
+    request.kind = "media-video"; request.sourceId = "media:avsync"; request.assetId = "avsync";
+    request.assetKind = "video"; request.assetPath = path; request.playing = true;
+    constexpr int64_t t0Ms = 1'000'000;
+    std::vector<double> flashes, beeps;
+    bool bright = false;
+    auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+    double lastDue = 0;
+    while (lastDue < seconds * 1000.0 && !prefetch->mediaEnded() && std::chrono::steady_clock::now() < deadline) {
+      for (const auto& scheduled : prefetch->prefetchMediaVideo(request, t0Ms)) {
+        const auto& pixels = scheduled.frame.pixels;
+        if (!pixels || pixels->empty()) continue;
+        uint64_t sum = 0; size_t count = 0;
+        for (size_t i = 1; i < pixels->size(); i += 4 * 61) { sum += (*pixels)[i]; ++count; }
+        const double due = (scheduled.due100ns - t0Ms * 10000) / 10000.0;
+        lastDue = due;
+        const bool now = count && sum / count > 128;
+        if (now && !bright) flashes.push_back(due);
+        bright = now;
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    int64_t lastLoud = -1'000'000;
+    for (int64_t window = 0; window < seconds * 50; ++window) {
+      std::vector<corevideo::modules::AudioFrame> frames;
+      deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+      while (frames.empty() && std::chrono::steady_clock::now() < deadline) {
+        frames = decoder->pollMediaAudioFrames(request, t0Ms + window * 20);
+        if (frames.empty()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      }
+      if (frames.empty()) break;
+      const auto& pcm = frames.front().pcm;
+      for (size_t i = 0; i < pcm.size() / 2; ++i) {
+        const int64_t sample = window * 960 + static_cast<int64_t>(i);
+        if (std::abs(pcm[i * 2]) > 0.0316f) {  // -30 dBFS
+          if (sample - lastLoud > 4800) beeps.push_back(sample / 48.0);
+          lastLoud = sample;
+        }
+      }
+    }
+    std::fprintf(stderr, "[avsync-measure] %s: %zu flashes, %zu beeps\n", path.c_str(), flashes.size(), beeps.size());
+    for (const auto flash : flashes) {
+      double nearest = -1;
+      for (const auto beep : beeps) if (nearest < 0 || std::abs(beep - flash) < std::abs(nearest - flash)) nearest = beep;
+      if (nearest >= 0 && std::abs(nearest - flash) < 300)
+        std::fprintf(stderr, "[avsync-measure]   flash %9.3f ms  beep %9.3f ms  audio %+7.3f ms\n", flash, nearest, nearest - flash);
+    }
+    if (flashes.empty() && !beeps.empty()) std::fprintf(stderr, "[avsync-measure]   first audible sample %.3f ms\n", beeps.front());
+  }
+#endif
+}

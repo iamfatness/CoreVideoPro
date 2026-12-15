@@ -4644,6 +4644,136 @@ TEST(MediaFoundationMediaFrameSource, PausedAudioIsSilentAndResumesFromThePaused
   source.reset(); // Release owned decoder workers before deleting their fixture.
 }
 
+#if COREVIDEO_WITH_MF_ENCODER
+// #1409. A 1 s, 30 fps, 160x96 H.264 (two B-frames) + 48 kHz stereo AAC MP4
+// written by FFmpeg: a white flash on frames 15-16 (0.500 s) and a 1 kHz beep
+// (peak 0.07) from 0.500 s; every other frame black, every other sample silent. FFmpeg's
+// own decode puts flash and beep at 0.500 s. Both tracks carry an edit list
+// with media_time 1024: the AAC priming (21.3 ms at 48 kHz) and the B-frame
+// composition shift (66.7 ms at the 15360 video timescale).
+void writeFlashBeepEditListFixture(const std::filesystem::path& path) {
+  const auto bytes = corevideo::modules::base64Decode(R"(
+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
+)");
+  std::ofstream output(path, std::ios::binary | std::ios::trunc);
+  output.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+}
+
+// Media Foundation's MPEG-4 source ignores edit lists: unfixed, the flash was
+// due at 566.7 ms and the beep heard at 521.4 ms, and Program carried the
+// clip's audio 18-46 ms off its picture (#1409). Each track must present its
+// first edited sample at 0, so flash and beep both land at 500 ms of the clip.
+TEST(MediaFoundationMediaFrameSource, ContainerEditListsKeepAClipsFlashAndBeepTogether) {
+  const auto path = std::filesystem::temp_directory_path() /
+      ("corevideo-mf-edit-list-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".mp4");
+  writeFlashBeepEditListFixture(path);
+  struct Cleanup { std::filesystem::path path; ~Cleanup() { std::error_code ignored; std::filesystem::remove(path, ignored); } } cleanup{path};
+  auto source = testMediaDecoder();
+  ASSERT_NE(source, nullptr);
+  auto* prefetch = dynamic_cast<corevideo::modules::IMediaVideoPrefetch*>(source.get());
+  ASSERT_NE(prefetch, nullptr);
+  corevideo::modules::MediaDecodeRequest request;
+  request.kind = "media-video";
+  request.sourceId = "media:edit-list";
+  request.assetId = "edit-list";
+  request.assetKind = "video";
+  request.assetPath = path.string();
+  request.playing = true;
+  // A synthetic clock: the clip goes live at t0 and every due time / audio
+  // window below is relative to it, so the measurement is exact, not timed.
+  constexpr int64_t t0Ms = 1'000'000;
+
+  double flashMs = -1;
+  auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  while (flashMs < 0 && std::chrono::steady_clock::now() < deadline && !prefetch->mediaEnded()) {
+    for (const auto& scheduled : prefetch->prefetchMediaVideo(request, t0Ms)) {
+      const auto& pixels = scheduled.frame.pixels;
+      if (!pixels || pixels->empty()) continue;
+      uint64_t sum = 0;
+      for (size_t i = 0; i < pixels->size(); i += 4) sum += (*pixels)[i + 1];  // green ~ luma
+      if (sum / (pixels->size() / 4) > 128) { flashMs = (scheduled.due100ns - t0Ms * 10000) / 10000.0; break; }
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+
+  double beepMs = -1;
+  for (int64_t window = 0; window < 50 && beepMs < 0; ++window) {
+    std::vector<corevideo::modules::AudioFrame> frames;
+    deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    while (frames.empty() && std::chrono::steady_clock::now() < deadline) {
+      frames = source->pollMediaAudioFrames(request, t0Ms + window * 20);
+      if (frames.empty()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    if (frames.empty()) break;
+    const auto& pcm = frames.front().pcm;
+    for (size_t i = 0; i < pcm.size(); i += 2) {
+      if (std::abs(pcm[i]) > 0.02f) { beepMs = window * 20 + static_cast<double>(i / 2) / 48.0; break; }
+    }
+  }
+  std::fprintf(stderr, "[edit-list] flash due %.3f ms, beep heard %.3f ms of the clip\n", flashMs, beepMs);
+  ASSERT_TRUE(flashMs >= 0) << "no flash frame decoded";
+  ASSERT_TRUE(beepMs >= 0) << "no beep heard";
+  EXPECT_TRUE(std::abs(flashMs - 500.0) <= 1.0) << "flash due at " << flashMs << " ms of the clip";
+  EXPECT_TRUE(std::abs(beepMs - 500.0) <= 1.0) << "beep heard at " << beepMs << " ms of the clip";
+  EXPECT_TRUE(std::abs(beepMs - flashMs) <= 1.0) << "audio " << (beepMs - flashMs) << " ms after picture";
+  source.reset();  // Release owned decoder workers before deleting their fixture.
+}
+#endif  // COREVIDEO_WITH_MF_ENCODER
+
 #if COREVIDEO_WITH_MF_ENCODER  // the FFmpeg fallback exists only behind Media Foundation
 // ProRes MOVs (Media Foundation has no decoder) run on the FFmpeg fallback,
 // which paces itself with -re and cannot be paused in place: the adapter stops
