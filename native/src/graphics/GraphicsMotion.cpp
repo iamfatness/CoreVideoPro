@@ -19,15 +19,6 @@ std::optional<GraphicsRevealEdge> transformEdge(const GraphicsAffine& transform,
 }
 }  // namespace
 
-double motionEase(const std::string& easing, double t) {
-  if (easing == "ease-in") return t * t;
-  if (easing == "ease-out") return t * (2 - t);
-  if (easing == "ease-in-out") return t * t * (3 - 2 * t);
-  if (easing == "expo-out") return t >= 1 ? 1. : 1 - std::pow(2., -10 * t);
-  if (easing == "quint-out") { const double u = 1 - t; return 1 - u * u * u * u * u; }
-  return t;
-}
-
 GraphicsBox GraphicsAffine::apply(const GraphicsBox& box) const {
   return {sx * box.x + tx, sy * box.y + ty, sx * box.width, sy * box.height};
 }
@@ -47,7 +38,9 @@ GraphicsMotionSample sampleUnit(const GraphicsLayerMotion& motion, const Graphic
       std::clamp((elapsedMs - motion.startMs) / motion.durationMs, 0., 1.);
   const double eased = motionEase(motion.easing, u);
   const double q = phase == GraphicsMotionPhase::Settled ? 1. :
-      phase == GraphicsMotionPhase::Out ? 1. - eased : eased;
+      phase == GraphicsMotionPhase::Out ? 1. - eased : eased;  // back-out: q may leave [0, 1]
+  // Only rise and slide may overshoot; opacity, clips and scales stay in [0, 1].
+  const double qOpacity = std::clamp(q, 0., 1.), qc = qOpacity;
   const bool left = motion.direction == "left", right = motion.direction == "right";
   const bool up = motion.direction == "up";
   const auto area = mask.value_or(box);
@@ -63,7 +56,7 @@ GraphicsMotionSample sampleUnit(const GraphicsLayerMotion& motion, const Graphic
   sample.clip = mask;
   auto& transform = sample.transform;
   if (motion.type == "fade" || motion.type == "rise") {
-    sample.opacity = q;
+    sample.opacity = qOpacity;
     if (motion.type == "rise") transform.ty = (1 - q) * distance;
   } else if (motion.type == "slide") {
     const double travel = (1 - q) * distance;
@@ -72,10 +65,10 @@ GraphicsMotionSample sampleUnit(const GraphicsLayerMotion& motion, const Graphic
   } else if (motion.type == "wipe") {
     GraphicsBox wipe = box;
     if (left || right) {
-      wipe.width *= q;
+      wipe.width *= qc;
       if (right) wipe.x += box.width - wipe.width;
     } else {
-      wipe.height *= q;
+      wipe.height *= qc;
       if (!up) wipe.y += box.height - wipe.height;
     }
     sample.clip = mask ? intersect(*mask, wipe) : wipe;
@@ -84,7 +77,7 @@ GraphicsMotionSample sampleUnit(const GraphicsLayerMotion& motion, const Graphic
     // plus the feather, so the whole box is fully covered exactly at q = 1.
     const bool vertical = !(left || right);
     const double extent = vertical ? box.height : box.width;
-    const double travel = q * (extent + motion.feather);
+    const double travel = qc * (extent + motion.feather);
     const double shown = std::min(extent, travel);
     const bool fromStart = left || up;
     GraphicsBox reveal = box;
@@ -99,14 +92,14 @@ GraphicsMotionSample sampleUnit(const GraphicsLayerMotion& motion, const Graphic
       edge.lead = fromStart ? box.x + travel : box.x + box.width - travel;
     }
     sample.clip = mask ? intersect(*mask, reveal) : reveal;
-    if (motion.feather > 0 && q < 1) sample.edge = edge;
+    if (motion.feather > 0 && qc < 1) sample.edge = edge;
   } else if (motion.type == "grow") {
     if (left || right) {
-      transform.sx = q;
-      transform.tx = (box.x + (right ? box.width : 0.)) * (1 - q);
+      transform.sx = qc;
+      transform.tx = (box.x + (right ? box.width : 0.)) * (1 - qc);
     } else {
-      transform.sy = q;
-      transform.ty = (box.y + (up ? 0. : box.height)) * (1 - q);
+      transform.sy = qc;
+      transform.ty = (box.y + (up ? 0. : box.height)) * (1 - qc);
     }
   } else if (motion.type == "pop") {
     const double t = q - 1;

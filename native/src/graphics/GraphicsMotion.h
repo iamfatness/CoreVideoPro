@@ -26,8 +26,8 @@ inline bool isGraphicsMotionType(std::string_view type) {
   return std::find(kGraphicsMotionTypes.begin(), kGraphicsMotionTypes.end(), type) != kGraphicsMotionTypes.end();
 }
 // Layer motion easings (spec 6.3: expo-out reveals, quint-out text moves).
-inline constexpr std::array<std::string_view, 6> kGraphicsMotionEasings{
-    "linear", "ease-in", "ease-out", "ease-in-out", "expo-out", "quint-out"};
+inline constexpr std::array<std::string_view, 7> kGraphicsMotionEasings{
+    "linear", "ease-in", "ease-out", "ease-in-out", "expo-out", "quint-out", "back-out"};
 inline bool isGraphicsMotionEasing(std::string_view easing) {
   return std::find(kGraphicsMotionEasings.begin(), kGraphicsMotionEasings.end(), easing) != kGraphicsMotionEasings.end();
 }
@@ -99,7 +99,6 @@ struct GraphicsMotionState {
   bool operator==(const GraphicsMotionState&) const = default;
 };
 struct GraphicsDrawing;
-double motionEase(const std::string& easing, double t);
 struct GraphicsAffine {
   double sx = 1, sy = 1, tx = 0, ty = 0;
   GraphicsBox apply(const GraphicsBox&) const;

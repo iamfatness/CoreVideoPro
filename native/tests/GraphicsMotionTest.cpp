@@ -12,6 +12,64 @@ TEST(GraphicsMotion, EasingMatchesTheWholeGraphicTimeline) {
   EXPECT_EQ(.25, motionEase("ease-in", .5));
   EXPECT_EQ(.5, motionEase("ease-in-out", .5));
   EXPECT_EQ(.3, motionEase("linear", .3));
+  // Every easing, through the whole-graphic timeline: slide moves x by the shared ease.
+  for (const char* name : {"linear", "ease-in", "ease-out", "ease-in-out", "expo-out", "quint-out", "back-out"}) {
+    GraphicsTimeline timeline;
+    GraphicsTransition transition{"slide", "right", name, 1000};
+    timeline.show(transition, 0);
+    for (double t : {0., .25, .5, .8, 1.})
+      EXPECT_NEAR(1 - motionEase(name, t), timeline.sample(t * 1000).x, 1e-12) << name << " " << t;
+  }
+}
+
+TEST(GraphicsMotion, BackOutOvershootsThenSettles) {
+  EXPECT_EQ(0., motionEase("back-out", 0));
+  EXPECT_EQ(1., motionEase("back-out", 1));
+  EXPECT_EQ(.875, motionEase("back-out", .5, 0));
+  for (auto [overshoot, peak] : {std::pair{.5, 1.0999}, std::pair{1., 1.3012}}) {
+    double best = 0, at = 0;
+    for (int i = 0; i <= 10000; ++i) {
+      const double t = i / 10000.;
+      const double v = motionEase("back-out", t, overshoot);
+      if (v > best) { best = v; at = t; }
+    }
+    EXPECT_NEAR(peak, best, 1e-3);
+    if (overshoot == .5) EXPECT_NEAR(.580, at, .01);
+  }
+}
+
+TEST(GraphicsMotion, WholeGraphicTransitionAcceptsTheNewEasings) {
+  const auto read = [](const char* type, const char* easing) {
+    GraphicsTransition out;
+    rpc::Json::Object object{{"type", type}, {"easing", easing}, {"durationMs", 300}};
+    return GraphicsTransition::read(rpc::Json(object), out);
+  };
+  EXPECT_TRUE(read("slide", "expo-out"));
+  EXPECT_TRUE(read("fade", "quint-out"));
+  EXPECT_TRUE(read("slide", "back-out"));
+  EXPECT_FALSE(read("fade", "back-out"));  // overshoot would push opacity past 1
+  EXPECT_FALSE(read("none", "back-out"));
+  EXPECT_FALSE(read("slide", "bounce"));
+}
+
+TEST(GraphicsMotion, BackOutNeverLeavesOpacityRange) {
+  GraphicsLayerMotion motion;
+  motion.type = "rise"; motion.easing = "back-out"; motion.durationMs = 1000; motion.distance = 40;
+  const GraphicsBox box{0, 0, 100, 50};
+  for (auto phase : {GraphicsMotionPhase::In, GraphicsMotionPhase::Out})
+    for (int i = 0; i <= 100; ++i) {
+      const auto s = sampleUnit(motion, box, {}, phase, i * 10.);
+      EXPECT_GE(s.opacity, 0.); EXPECT_LE(s.opacity, 1.);
+    }
+  // Out phase really overshoots: the offset goes past zero then back (q below 0).
+  EXPECT_GT(sampleUnit(motion, box, {}, GraphicsMotionPhase::Out, 580).transform.ty, 40.);
+  // Whole-graphic slide alpha is clamped too.
+  GraphicsTimeline timeline;
+  timeline.show({"slide", "left", "back-out", 1000}, 0);
+  for (int i = 0; i <= 100; ++i) {
+    const auto s = timeline.sample(i * 10.);
+    EXPECT_GE(s.alpha, 0.); EXPECT_LE(s.alpha, 1.);
+  }
 }
 
 TEST(GraphicsMotion, PreviewPlayModesMapToPhases) {
