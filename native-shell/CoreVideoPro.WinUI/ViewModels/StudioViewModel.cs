@@ -13280,19 +13280,19 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
 
     private void RefreshSceneItems()
     {
-        var programTally = ProgramTallySceneId;
         SceneItems = VisibleScenes
-            .Select((scene, index) => new SceneDisplayItem
+            .Select((scene, index) => (scene, index, tally: SceneRailTally.Of(scene.Id, ColdTake, ActiveSceneId, PreviewSceneId)))
+            .Select(row => new SceneDisplayItem
             {
-                Scene = scene,
-                Id = scene.Id,
-                ThumbnailRects = SceneWorkspacePolicy.ThumbnailRects(scene,GetMutableRoutes(scene.Id)),
-                SlotNumber = index + 1,
+                Scene = row.scene,
+                Id = row.scene.Id,
+                ThumbnailRects = SceneWorkspacePolicy.ThumbnailRects(row.scene, GetMutableRoutes(row.scene.Id)),
+                SlotNumber = row.index + 1,
                 // Lossless cold cut Task 7: the red tally follows the scene the core reports on air
                 // (the outgoing one while a cold Take holds), else ActiveSceneId on an older core.
-                IsOnProgram = scene.Id == programTally,
-                IsOnPreview = scene.Id == PreviewSceneId,
-                CanRemove = CanRemoveScene(scene.Id),
+                IsOnProgram = row.tally.IsOnProgram,
+                IsOnPreview = row.tally.IsOnPreview,
+                CanRemove = CanRemoveScene(row.scene.Id),
                 SelectCommand = SelectSceneCommand,
                 RemoveCommand = RemoveSceneCommand,
                 DuplicateCommand = DuplicateSceneCommand
