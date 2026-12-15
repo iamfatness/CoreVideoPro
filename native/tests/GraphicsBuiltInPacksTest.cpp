@@ -389,3 +389,24 @@ TEST(GraphicsBuiltInPacks, SpeedScalesTheLayerClockAndWholeGraphicTransitions) {
   EXPECT_NEAR(600, fade.scaled(0.5).durationMs, 1e-9);
   EXPECT_NEAR(300, fade.scaled(1).durationMs, 1e-9);
 }
+
+TEST(GraphicsBuiltInPacks, PublicationCarriesEachPacksMotionStyle) {
+  PacksDir dir;
+  const auto styled = dir.add("news-signal");
+  dir.add("pack-a");  // no motion block: no style
+  auto manifest = Json::parse(readFile(styled / "pack.json"))->asObject();
+  manifest["motion"] = *Json::parse(R"({"in":{"order":["primary"],"roles":{"primary":{"type":"fade","durationMs":200}}}})");
+  writeFile(styled / "pack.json", Json(manifest).stringify());
+  GraphicsTemplateRegistry registry;
+  ASSERT_TRUE(registry.loadBuiltInPacks(utf8(dir.root)));
+  std::shared_ptr<const GraphicsTemplateRegistry::Publication> published;
+  ASSERT_TRUE(waitFor([&] {
+    published = registry.poll();
+    return published->packs.asArray().size() == 2;
+  }));
+  for (const auto& row : published->packs.asArray()) ASSERT_EQ("ready", row.getString("state")) << row.stringify();
+  ASSERT_EQ(1u, published->motionStyles.count("news-signal"));
+  EXPECT_EQ(manifest.at("version").asString(), published->motionStyles.at("news-signal")->packVersion);
+  EXPECT_EQ("news-signal", published->motionStyles.at("news-signal")->packId);
+  EXPECT_EQ(0u, published->motionStyles.count("pack-a"));
+}

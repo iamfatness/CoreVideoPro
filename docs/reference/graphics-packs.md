@@ -15,12 +15,17 @@ The template placement is a starting point. The show operator sets the size and 
 
 ```
 packs/<id>/
-  pack.json    {id, name, genre, version, palettes:[...], fonts:[...], templates:[...], metadata?}
+  pack.json    {id, name, genre, version, palettes:[...], fonts:[...], templates:[...], metadata?, motion?}
   palettes/    <name>.json  {"brand.primary": "#RRGGBBAA", ...}
   templates/   <name>.json  ordinary declarative template documents
   fonts/       OFL .ttf/.otf + OFL.txt
   assets/      PNG only, <= 2 MB per pack (template assets: assets/<sha256>.png)
 ```
+
+`motion` (optional, #1420) is the pack's motion style: `{in:{order,gapMs,roles}, out:{mirror,speed}|{order,gapMs,roles}, families:{<family>:{in,out}}}`,
+one move per layer role (the vocabulary of `isGraphicsLayerRole`). `readGraphicsMotionStyle` reads it with the
+manifest; a pack with no block has no style and loads as before. A role move is an ordinary layer move plus an
+optional `stagger:{by,ms}`. `loadBuiltInPacks` publishes each pack's style in `Publication::motionStyles`, keyed by pack id.
 
 - `id` = folder name: lowercase letters, digits, hyphens, leading letter, at most 64.
 - `fonts[]` entries: `{family, file: "fonts/<name>.ttf|otf", weight: 100..900 step 100, style:
@@ -55,7 +60,13 @@ Linux and macOS stub jobs in `ci.yml`). It rejects:
   `fonts/OFL.txt`, more than 8 MB of fonts;
 - palettes with unknown tokens, a missing required token, or a value that is not `#RRGGBBAA`; an
   unlisted file in `palettes/` or `templates/`;
-- an asset that is not a PNG (extension and signature), or more than 2 MB of assets in one pack.
+- an asset that is not a PNG (extension and signature), or more than 2 MB of assets in one pack;
+- a bad `motion` block, one named reason each: `pack-motion-shape` (wrong type, unsupported key, missing `order`),
+  `pack-motion-order` (an unknown or repeated role in `order`), `pack-motion-role-unknown` (an unknown role key in
+  `roles`), `pack-motion-move` (the role's layer move or stagger is refused), `pack-motion-out-speed` (outside
+  0.25-4), `pack-motion-too-long` (worst case `(order-1) x gapMs` + the slowest move plus its stagger spread at 12 words,
+  over 3000 ms; a mirrored out at a slow speed counts too), `pack-motion-tile-name-stagger` (the merged `tile-name`
+  family staggers).
 
 ## Install
 

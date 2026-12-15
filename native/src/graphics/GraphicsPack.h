@@ -3,7 +3,7 @@
 // Graphics style packs (graphics styles spec 6.2, slice 7). A pack is a folder
 //
 //   <packs>/<id>/
-//     pack.json    {id, name, genre, version, palettes[], fonts[], templates[]}
+//     pack.json    {id, name, genre, version, palettes[], fonts[], templates[], motion?}
 //     palettes/    <name>.json: {"brand.primary": "#RRGGBBAA", ...}
 //     templates/   <name>.json: ordinary declarative template documents
 //     fonts/       OFL .ttf/.otf files plus OFL.txt
@@ -19,6 +19,8 @@
 // graphic carries a warning; it never fails on air. Strict pack-font mode
 // (graphicsPackFontsStrict) turns that substitution into a preparation failure
 // for tests.
+
+#include "graphics/GraphicsMotionStyle.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -43,6 +45,9 @@ struct GraphicsPackManifest {
   std::vector<std::string> palettes;   // "palettes/<name>.json"
   std::vector<GraphicsPackFont> fonts;
   std::vector<std::string> templates;  // "templates/<name>.json"
+  // The optional `motion` block (#1420), read and validated with the manifest;
+  // a bad block fails the manifest read with its pack-motion-* name. No block = no style.
+  std::optional<GraphicsMotionStyle> motion;
 };
 
 // Limits a pack must stay inside (spec 6.2). Template limits are the

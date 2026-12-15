@@ -362,7 +362,7 @@ bool readGraphicsPackManifest(const std::string& dir, GraphicsPackManifest& out,
   const auto parsed = Json::parse(text, &parseError);
   if (!parsed || !parsed->isObject()) { error = "pack.json is not a JSON object" + (parseError.empty() ? "" : ": " + parseError); return false; }
   const auto& d = *parsed;
-  static const std::set<std::string> allowed{"id", "name", "genre", "version", "palettes", "fonts", "templates", "metadata"};
+  static const std::set<std::string> allowed{"id", "name", "genre", "version", "palettes", "fonts", "templates", "metadata", "motion"};
   for (const auto& [key, _] : d.asObject())
     if (!allowed.count(key)) { error = "pack.json: unsupported key \"" + key + "\""; return false; }
   std::error_code ec;
@@ -429,6 +429,12 @@ bool readGraphicsPackManifest(const std::string& dir, GraphicsPackManifest& out,
       return false;
     }
     out.fonts.push_back(std::move(font));
+  }
+  if (const auto* motion = d.get("motion")) {
+    GraphicsMotionStyle style;
+    std::string motionError;
+    if (!readGraphicsMotionStyle(*motion, out.id, out.version, style, motionError)) { error = "pack.json: " + motionError; return false; }
+    out.motion = std::move(style);
   }
   error.clear();
   return true;

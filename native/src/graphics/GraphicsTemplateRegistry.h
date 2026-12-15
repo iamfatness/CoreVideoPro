@@ -1,5 +1,6 @@
 #pragma once
 #include "graphics/GraphicsInstanceThumbnails.h"
+#include "graphics/GraphicsMotionStyle.h"
 #include "graphics/GraphicsTemplate.h"
 #include <array>
 #include <atomic>
@@ -27,6 +28,8 @@ class GraphicsTemplateRegistry {
     rpc::Json instanceThumbnails = rpc::Json::Array{};
     uint64_t instanceThumbnailsRevision = 0;
     std::map<std::pair<std::string, int>, std::shared_ptr<const GraphicsTemplate>> definitions;
+    // Pack motion styles (#1420), keyed by pack id; a pack with no `motion` block has no entry.
+    std::map<std::string, std::shared_ptr<const GraphicsMotionStyle>> motionStyles;
     // Finish task F.0: the catalog by revision. templatesRevision moves whenever
     // a catalog row is added, changed (document, thumbnail, pack, package root)
     // or removed, and only then. catalogSummary is what an opted-in snapshot
@@ -146,6 +149,7 @@ class GraphicsTemplateRegistry {
   // Built-in pack templates (key -> {id, name, genre}) and per-pack status rows.
   std::map<std::pair<std::string, int>, rpc::Json> packKeys_;
   rpc::Json::Array packs_;
+  std::map<std::string, std::shared_ptr<const GraphicsMotionStyle>> motionStyles_;
   std::map<std::pair<std::string,int>,rpc::Json> thumbnails_;
   bool stopping_ = false;
   std::thread worker_;

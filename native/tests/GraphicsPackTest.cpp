@@ -578,3 +578,32 @@ TEST(GraphicsPack, PackRootIsNeverMixedWithAManifest) {
   EXPECT_FALSE(state.apply(packRequest("mixed", {{"packRoot", utf8(pack.root)}, {"manifest", "{}"}})));
   EXPECT_EQ("graphics-pack-root-invalid", state.snapshot().get("lastResult")->getString("reason"));
 }
+
+// Pack motion style (#1420, Task 2).
+TEST(GraphicsPack, PackMotionErrorsAreLintProblems) {
+  PackCopy copy;
+  EXPECT_TRUE(copy.lint().empty()) << joined(copy.lint());
+  auto manifest = Json::parse(readFile(copy.root / "pack.json"))->asObject();
+  manifest["motion"] = *Json::parse(R"({"in":{"order":["primary"],"roles":{"hero":{"type":"fade","durationMs":200}}}})");
+  writeFile(copy.root / "pack.json", Json(manifest).stringify());
+  const auto problems = copy.lint();
+  EXPECT_TRUE(mentions(problems, "pack-motion-role-unknown")) << joined(problems);
+}
+
+TEST(GraphicsPack, ManifestReadsAValidMotionBlockAndAcceptsItsAbsence) {
+  PackCopy none;
+  GraphicsPackManifest plain;
+  std::string error;
+  ASSERT_TRUE(readGraphicsPackManifest(utf8(none.root), plain, error)) << error;
+  EXPECT_FALSE(plain.motion.has_value());
+  PackCopy copy;
+  auto manifest = Json::parse(readFile(copy.root / "pack.json"))->asObject();
+  manifest["motion"] = *Json::parse(R"({"in":{"order":["primary"],"roles":{"primary":{"type":"fade","durationMs":200}}}})");
+  writeFile(copy.root / "pack.json", Json(manifest).stringify());
+  GraphicsPackManifest styled;
+  ASSERT_TRUE(readGraphicsPackManifest(utf8(copy.root), styled, error)) << error;
+  ASSERT_TRUE(styled.motion.has_value());
+  EXPECT_EQ(styled.id, styled.motion->packId);
+  EXPECT_EQ(styled.version, styled.motion->packVersion);
+  EXPECT_TRUE(copy.lint().empty()) << joined(copy.lint());
+}

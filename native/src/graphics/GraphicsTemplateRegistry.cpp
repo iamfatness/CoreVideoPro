@@ -282,6 +282,7 @@ void GraphicsTemplateRegistry::publishLocked() {
   }
   publication->definitions = definitions_; publication->installs = std::move(installs);
   publication->packs = packs_;
+  publication->motionStyles = motionStyles_;
   publication->instanceThumbnails = instanceThumbnails_.snapshot(&publication->instanceThumbnailsRevision);
   publication->thumbnailPalette = Json::Object{{"revision", double(thumbnailPaletteRevision_)}, {"palette", thumbnailPalette_}};
   publication->encodedAssetBytes = assetBytes_; publication->documentBytes = documentBytes_;
@@ -520,6 +521,9 @@ void GraphicsTemplateRegistry::loadPacks(const std::string& dir) {
       status["tileNamesRejected"] = tileNamesRejected;
       std::fprintf(stderr, "graphics pack %s: tile name plates rejected: %s\n", id.c_str(), tileNamesRejected.c_str());
     }
+    // A reload replaces the pack's style; an invalid pack or one with no block has none.
+    if (error.empty() && pack.motion) motionStyles_[id] = std::make_shared<const GraphicsMotionStyle>(*pack.motion);
+    else motionStyles_.erase(id);
     packs_.erase(std::remove_if(packs_.begin(), packs_.end(), [&](const Json& row) { return row.getString("id") == id; }), packs_.end());
     packs_.emplace_back(std::move(status));
     publishLocked();
