@@ -97,7 +97,7 @@ public sealed partial class GraphicsWorkspaceLibrary
     public async Task<bool> SavePlaylistAsync(IReadOnlyList<GraphicsPlaylistRow> rows, IReadOnlyList<ShotLayout>? layouts = null,
         CancellationToken cancellation = default, bool? tileNamesMigrated = null, bool? sceneTieOfferDismissed = null, bool? nameEachTileMigrated = null,
         bool? tileNamesRepaired = null, bool? tileNamesPlacementNormalized = null, bool? soloNamesMigrated = null, bool? soloNamesMigrated2 = null,
-        bool? soloNamesUntiedRepaired = null)
+        bool? soloNamesUntiedRepaired = null, bool? packMotionMigrated = null)
     {
         await LoadAsync();
         // A row whose only fault is its scene ties (an "Only in" row that gained a names list or became a Guest row) is refused with the
@@ -115,6 +115,8 @@ public sealed partial class GraphicsWorkspaceLibrary
         // A row this save drops leaves the shot layouts in the same write (never a layout naming a graphic that is gone); Save logs both.
         layouts ??= GraphicsLayoutReferences.WithoutRows(Document.ShotLayouts, Document.Playlist.Select(r => r.Id).Where(id => rows.All(r => r.Id != id)).ToArray());
         var templates = Document.Templates.ToList();
+        // A row re-pinned to a new version (the pack motion upgrade, #1420 O1) gains that version's pin here; Save prunes the pins no longer
+        // referenced, so rolling back uses the upgrade's backup.
         foreach (var key in rows.SelectMany(r => r.TemplateRefs()).Select(p => (Id: p.TemplateId, Version: p.TemplateVersion)).Distinct()) {
             var installed = _session.State?.Templates.FirstOrDefault(t => t.TemplateId == key.Id && t.TemplateVersion == key.Version);
             if (installed?.Definition is not { } definition) continue;
@@ -128,7 +130,8 @@ public sealed partial class GraphicsWorkspaceLibrary
             NameEachTileMigrated = nameEachTileMigrated ?? Document.NameEachTileMigrated, TileNamesRepaired = tileNamesRepaired ?? Document.TileNamesRepaired,
             TileNamesPlacementNormalized = tileNamesPlacementNormalized ?? Document.TileNamesPlacementNormalized,
             SoloNamesMigrated = soloNamesMigrated ?? Document.SoloNamesMigrated, SoloNamesMigrated2 = soloNamesMigrated2 ?? Document.SoloNamesMigrated2,
-            SoloNamesUntiedRepaired = soloNamesUntiedRepaired ?? Document.SoloNamesUntiedRepaired },
+            SoloNamesUntiedRepaired = soloNamesUntiedRepaired ?? Document.SoloNamesUntiedRepaired,
+            PackMotionMigrated = packMotionMigrated ?? Document.PackMotionMigrated },
             "Playlist saved. Program and Preview are unchanged.", cancellation);
     }
 

@@ -189,6 +189,7 @@ public sealed partial class StudioViewModel
         MaybeRepairTileNames();
         MaybeMigrateSoloNames();
         MaybeRepairSoloNames();
+        MaybeMigratePackMotion();
         ReconcileLegacyNameLines();
         var tied = GalleryNameEachTile;
         if (tied != _galleryNameTied) { _galleryNameTied = tied; OnPropertyChanged(nameof(GalleryNameEachTile)); }
@@ -458,7 +459,66 @@ public sealed partial class StudioViewModel
             return;
         }
         if (!PreUpgradeBackupReady("graphics: solo names repair")) return;
-        _ = RepairSoloNamesAsync(Scenes.Select(scene => (scene.Id, scene.Name, scene.DynamicGallery is not null, scene.DynamicGallery?.NameEachTile ?? false)).ToArray());
+        _soloNamesRepairTask = RepairSoloNamesAsync(Scenes.Select(scene => (scene.Id, scene.Name, scene.DynamicGallery is not null, scene.DynamicGallery?.NameEachTile ?? false)).ToArray());
+    }
+
+    /// <summary>The running (or finished) solo names repair; the pack motion upgrade starts only after it completes.</summary>
+    private Task? _soloNamesRepairTask;
+
+    // ---- #1420 O1: rows on built-in pack looks move to the pack motion versions, keeping deliberate choices, once ----------------
+    private bool _packMotionMigrationAttempted;
+    /// <summary>When the catalog first listed a pack motion version this session; the wait for the show's other packs is bounded from here.</summary>
+    private DateTime? _packMotionCatalogSince;
+    /// <summary>How long the upgrade waits for packs the show was saved on that the core has not listed yet (it loads them one at a time).
+    /// Past this it runs, and a row whose pack is still missing waits for the next launch.</summary>
+    private static readonly TimeSpan PackMotionPackWait = TimeSpan.FromSeconds(30);
+
+    /// <summary>Runs <see cref="GraphicsPackMotionMigration"/> once per show, with the guards of <see cref="MaybeMigrateTileNames"/>, strictly
+    /// after the Tile names repair and the solo names steps have finished (each saves the playlist; never two saves at once), and only once
+    /// the catalog lists the built-in packs at their pack motion versions with full rows (so the save pins the shipped documents) and every
+    /// pack the show's rows were saved on (<see cref="GraphicsPackMotionMigration.PacksNotLoaded"/>; at most <see cref="PackMotionPackWait"/>:
+    /// the core loads its packs one at a time, and a run after the first one upgraded only that pack's rows in the real-app check). Backed up
+    /// first; launch.log gets the backup line and one summary line, every line prefixed <c>"graphics: pack motion upgrade: "</c>. A row on air or
+    /// cued waits for the next launch (the flag stays false). A hosted, read-only console does not run it.</summary>
+    internal void MaybeMigratePackMotion()
+    {
+        if (_packMotionMigrationAttempted || _graphicsPlayout is null || !GraphicsLibrary.Loaded || GraphicsLibrary.ReadOnly || GraphicsLibrary.Busy || Scenes.Count == 0) return;
+        var document = GraphicsLibrary.Document;
+        if (document.PackMotionMigrated) return;
+        static bool Running(Task? task) => task is { IsCompleted: false };
+        if (!(document.TileNamesRepaired && document.TileNamesPlacementNormalized) && _tileNamesRepairTask is not { IsCompleted: true }) return;
+        if (SoloNames.Needed(document) && !_soloNamesMigrationAttempted || Running(_soloNamesMigrationTask)) return;
+        if (SoloNames.RepairNeeded(document) && !_soloNamesRepairAttempted || Running(_soloNamesRepairTask)) return;
+        var graphics = _bridge.LastSnapshot?.Graphics;
+        var catalog = graphics?.TemplateSummary ?? [];
+        if (graphics is not { TemplatesComplete: true } || !GraphicsPackMotionMigration.CatalogReady(catalog)) return;
+        _packMotionCatalogSince ??= DateTime.UtcNow;
+        if (GraphicsPackMotionMigration.PacksNotLoaded(document, catalog).Count > 0 && DateTime.UtcNow - _packMotionCatalogSince < PackMotionPackWait) return;
+        _packMotionMigrationAttempted = true;
+        if (_bridge.Supervisor.HostedReadOnly)
+        {
+            LaunchLog.Write("graphics: pack motion upgrade: not run: this console is a read-only host of a running show. It runs from the first writable console.");
+            return;
+        }
+        if (!PreUpgradeBackupReady("graphics: pack motion upgrade")) return;
+        var strip = GraphicsPlayout.Strip;
+        var onAirOrCued = strip.OnProgram.Concat(strip.OnPreview).Concat(strip.Armed).Concat(strip.Held).Select(i => i.RowId)
+            .Where(id => !string.IsNullOrEmpty(id)).ToHashSet(StringComparer.Ordinal);
+        _ = MigratePackMotionAsync(catalog, onAirOrCued);
+    }
+
+    private async Task MigratePackMotionAsync(IReadOnlyList<NativeGraphicsTemplate> catalog, IReadOnlySet<string> onAirOrCued)
+    {
+        try
+        {
+            var notice = await GraphicsPackMotionMigration.ApplyAsync(GraphicsLibrary, catalog, onAirOrCued,
+                line => LaunchLog.Write("graphics: pack motion upgrade: " + line), DateTime.Now);
+            if (notice.Length > 0) TileNamesMigrationNotice = TileNamesMigrationNotice.Length == 0 ? WithPreUpgradeBackupNote(notice) : TileNamesMigrationNotice + " " + notice;
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            LaunchLog.Write($"graphics: pack motion upgrade: failed: {ex.Message}");
+        }
     }
 
     private async Task RepairSoloNamesAsync(IReadOnlyList<(string SceneId, string SceneName, bool TilesWall, bool NameEachTile)> scenes)

@@ -1,0 +1,3846 @@
+{
+  "schemaVersion": 3,
+  "showId": "default",
+  "authority": "legacy",
+  "cues": [
+    {
+      "id": "graphic-a4ede6ed4fd7403c873937f6188826ed",
+      "name": "Webinar · Guest introduction",
+      "scope": "global",
+      "sceneId": "",
+      "sourceId": "",
+      "draft": {
+        "templateId": "compact-solid",
+        "templateVersion": 1,
+        "fields": {
+          "name": "Guest Name",
+          "title": "Guest title"
+        },
+        "style": {
+          "version": 1,
+          "preset": "compact-solid",
+          "anchor": "lower-left",
+          "fontFamily": "Segoe UI",
+          "nameSize": 42,
+          "titleSize": 28,
+          "nameColor": "#FFFFFF",
+          "titleColor": "#E1E9F2",
+          "backgroundColor": "#172433",
+          "accentColor": "#B99AFF",
+          "backgroundOpacity": 0.9,
+          "padding": 20,
+          "width": 0.6,
+          "cornerRadius": 8,
+          "safeOffsetX": 0.05,
+          "safeOffsetY": 0.06,
+          "showLogo": true,
+          "logoScale": 1,
+          "isValid": true
+        },
+        "animations": {
+          "layers": "own",
+          "in": {
+            "type": "fade",
+            "direction": "left",
+            "easing": "ease-out",
+            "durationMs": 250
+          },
+          "out": {
+            "type": "fade",
+            "direction": "left",
+            "easing": "ease-in",
+            "durationMs": 200
+          }
+        },
+        "placement": null,
+        "scratch": null,
+        "image": null
+      },
+      "clockConfiguration": null
+    },
+    {
+      "id": "graphic-4aba9df17ded41deb5a543d41b041ea7",
+      "name": "Webinar · Welcome title",
+      "scope": "global",
+      "sceneId": "",
+      "sourceId": "",
+      "draft": {
+        "templateId": "centered-title",
+        "templateVersion": 1,
+        "fields": {
+          "heading": "Heading placeholder",
+          "subtitle": "Subtitle placeholder",
+          "text-size": 64
+        },
+        "style": {
+          "version": 1,
+          "preset": "compact-solid",
+          "anchor": "lower-left",
+          "fontFamily": "Segoe UI",
+          "nameSize": 42,
+          "titleSize": 28,
+          "nameColor": "#FFFFFF",
+          "titleColor": "#E1E9F2",
+          "backgroundColor": "#B99AFF",
+          "accentColor": "#B99AFF",
+          "backgroundOpacity": 0.9,
+          "padding": 20,
+          "width": 0.6,
+          "cornerRadius": 8,
+          "safeOffsetX": 0.05,
+          "safeOffsetY": 0.06,
+          "showLogo": true,
+          "logoScale": 1,
+          "isValid": true
+        },
+        "animations": {
+          "layers": "own",
+          "in": {
+            "type": "fade",
+            "direction": "left",
+            "easing": "ease-out",
+            "durationMs": 250
+          },
+          "out": {
+            "type": "fade",
+            "direction": "left",
+            "easing": "ease-in",
+            "durationMs": 200
+          }
+        },
+        "placement": {
+          "anchor": "center",
+          "x": 0,
+          "y": 0,
+          "scale": 1
+        },
+        "scratch": null,
+        "image": null
+      },
+      "clockConfiguration": null
+    },
+    {
+      "id": "graphic-d957b30267774e179d0d2fda1037773e",
+      "name": "Webinar · Show logo",
+      "scope": "global",
+      "sceneId": "",
+      "sourceId": "",
+      "draft": {
+        "templateId": "corner-logo",
+        "templateVersion": 1,
+        "fields": {
+          "logo": "logo",
+          "show-logo": true
+        },
+        "style": {
+          "version": 1,
+          "preset": "compact-solid",
+          "anchor": "lower-left",
+          "fontFamily": "Segoe UI",
+          "nameSize": 42,
+          "titleSize": 28,
+          "nameColor": "#FFFFFF",
+          "titleColor": "#E1E9F2",
+          "backgroundColor": "#B99AFF",
+          "accentColor": "#B99AFF",
+          "backgroundOpacity": 0.9,
+          "padding": 20,
+          "width": 0.6,
+          "cornerRadius": 8,
+          "safeOffsetX": 0.05,
+          "safeOffsetY": 0.06,
+          "showLogo": true,
+          "logoScale": 1,
+          "isValid": true
+        },
+        "animations": {
+          "layers": "own",
+          "in": {
+            "type": "fade",
+            "direction": "left",
+            "easing": "ease-out",
+            "durationMs": 250
+          },
+          "out": {
+            "type": "fade",
+            "direction": "left",
+            "easing": "ease-in",
+            "durationMs": 200
+          }
+        },
+        "placement": {
+          "anchor": "upper-right",
+          "x": -64,
+          "y": 48,
+          "scale": 1
+        },
+        "scratch": null,
+        "image": null
+      },
+      "clockConfiguration": null
+    },
+    {
+      "id": "graphic-94ce24c738b84082bff2091533886ef1",
+      "name": "Webinar · Live clock",
+      "scope": "global",
+      "sceneId": "",
+      "sourceId": "",
+      "draft": {
+        "templateId": "clock-panel",
+        "templateVersion": 1,
+        "fields": {
+          "label": "LIVE",
+          "text-size": 56,
+          "time": "14:54:36"
+        },
+        "style": {
+          "version": 1,
+          "preset": "compact-solid",
+          "anchor": "lower-left",
+          "fontFamily": "Segoe UI",
+          "nameSize": 42,
+          "titleSize": 28,
+          "nameColor": "#FFFFFF",
+          "titleColor": "#E1E9F2",
+          "backgroundColor": "#B99AFF",
+          "accentColor": "#B99AFF",
+          "backgroundOpacity": 0.9,
+          "padding": 20,
+          "width": 0.6,
+          "cornerRadius": 8,
+          "safeOffsetX": 0.05,
+          "safeOffsetY": 0.06,
+          "showLogo": true,
+          "logoScale": 1,
+          "isValid": true
+        },
+        "animations": {
+          "layers": "own",
+          "in": {
+            "type": "fade",
+            "direction": "left",
+            "easing": "ease-out",
+            "durationMs": 250
+          },
+          "out": {
+            "type": "fade",
+            "direction": "left",
+            "easing": "ease-in",
+            "durationMs": 200
+          }
+        },
+        "placement": {
+          "anchor": "upper-right",
+          "x": -64,
+          "y": 48,
+          "scale": 1
+        },
+        "scratch": null,
+        "image": null
+      },
+      "clockConfiguration": {
+        "mode": "wall",
+        "zone": "local",
+        "format": "hms",
+        "finish": "hold-zero",
+        "offsetMinutes": 0,
+        "durationSeconds": 300,
+        "restoreRemainingSeconds": null
+      }
+    }
+  ],
+  "templates": [
+    {
+      "templateId": "centered-title",
+      "templateVersion": 1,
+      "manifestHash": "64961187a2f04090509a8332b1917f0b13737d7ab1f1a5609f5579f07caf84b0",
+      "definition": {
+        "animations": {
+          "in": {
+            "durationMs": 250,
+            "easing": "ease-out",
+            "type": "fade"
+          },
+          "out": {
+            "durationMs": 200,
+            "easing": "ease-in",
+            "type": "fade"
+          }
+        },
+        "bounds": {
+          "height": 288,
+          "width": 1440
+        },
+        "brandTokens": [
+          "brand.primary",
+          "brand.onPrimary",
+          "brand.onPrimaryMuted",
+          "brand.fontBody",
+          "brand.accent"
+        ],
+        "canvas": {
+          "height": 1080,
+          "width": 1920
+        },
+        "defaultPlacement": {
+          "anchor": "center",
+          "scale": 1,
+          "x": 0,
+          "y": 0
+        },
+        "family": "title",
+        "fields": [
+          {
+            "default": "Welcome",
+            "id": "heading",
+            "maxLength": 256,
+            "required": true,
+            "type": "string"
+          },
+          {
+            "default": "Live conversation",
+            "id": "subtitle",
+            "maxLength": 512,
+            "type": "string"
+          },
+          {
+            "default": 64,
+            "id": "text-size",
+            "maximum": 120,
+            "minimum": 24,
+            "type": "number"
+          }
+        ],
+        "layers": [
+          {
+            "cornerRadius": 18,
+            "fill": {
+              "token": "brand.primary"
+            },
+            "height": 288,
+            "id": "plate",
+            "type": "rect",
+            "width": 1440,
+            "x": 0,
+            "y": 0
+          },
+          {
+            "align": "center",
+            "color": {
+              "token": "brand.onPrimary"
+            },
+            "font": {
+              "token": "brand.fontBody"
+            },
+            "fontSize": {
+              "field": "text-size"
+            },
+            "fontWeight": 600,
+            "height": 100,
+            "id": "heading-label",
+            "lineHeight": 1.2,
+            "maxLines": 1,
+            "overflow": "ellipsis",
+            "text": {
+              "field": "heading"
+            },
+            "type": "text",
+            "width": 1344,
+            "x": 48,
+            "y": 52
+          },
+          {
+            "align": "center",
+            "collapseWhenEmpty": true,
+            "color": {
+              "token": "brand.onPrimary"
+            },
+            "font": {
+              "token": "brand.fontBody"
+            },
+            "fontSize": 32,
+            "fontWeight": 600,
+            "height": 58,
+            "id": "subtitle-label",
+            "lineHeight": 1.2,
+            "maxLines": 1,
+            "overflow": "ellipsis",
+            "text": {
+              "field": "subtitle"
+            },
+            "type": "text",
+            "width": 1344,
+            "x": 48,
+            "y": 174
+          }
+        ],
+        "name": "Centered title",
+        "schemaVersion": 1,
+        "templateId": "centered-title",
+        "templateVersion": 1
+      },
+      "packageRoot": ""
+    },
+    {
+      "templateId": "corner-logo",
+      "templateVersion": 1,
+      "manifestHash": "5e2a31231137a532fe771b84a56efa4e0fe9eb9f23c36975ce5ef177c9cd63b2",
+      "definition": {
+        "animations": {
+          "in": {
+            "durationMs": 250,
+            "easing": "ease-out",
+            "type": "fade"
+          },
+          "out": {
+            "durationMs": 200,
+            "easing": "ease-in",
+            "type": "fade"
+          }
+        },
+        "assets": [
+          {
+            "file": "assets/5c998247459cadf4c7229c685d5ca8257e92e1154a19767a4be874c69def0d09.png",
+            "id": "logo",
+            "sha256": "5c998247459cadf4c7229c685d5ca8257e92e1154a19767a4be874c69def0d09"
+          }
+        ],
+        "bounds": {
+          "height": 192,
+          "width": 192
+        },
+        "brandTokens": [
+          "brand.primary",
+          "brand.onPrimary",
+          "brand.onPrimaryMuted",
+          "brand.fontBody",
+          "brand.accent"
+        ],
+        "canvas": {
+          "height": 1080,
+          "width": 1920
+        },
+        "defaultPlacement": {
+          "anchor": "upper-right",
+          "scale": 1,
+          "x": -64,
+          "y": 48
+        },
+        "family": "bug",
+        "fields": [
+          {
+            "default": "logo",
+            "id": "logo",
+            "type": "image"
+          },
+          {
+            "default": true,
+            "id": "show-logo",
+            "type": "boolean"
+          }
+        ],
+        "layers": [
+          {
+            "align": "center",
+            "asset": {
+              "field": "logo"
+            },
+            "fit": "contain",
+            "height": 168,
+            "id": "logo-image",
+            "type": "image",
+            "verticalAlign": "center",
+            "visible": {
+              "field": "show-logo"
+            },
+            "width": 168,
+            "x": 12,
+            "y": 12
+          }
+        ],
+        "name": "Corner logo bug",
+        "schemaVersion": 1,
+        "templateId": "corner-logo",
+        "templateVersion": 1
+      },
+      "packageRoot": ""
+    },
+    {
+      "templateId": "clock-panel",
+      "templateVersion": 1,
+      "manifestHash": "15895c8d46681f06592f93063bf3342a176d981451e48e82340a81320a970f89",
+      "definition": {
+        "animations": {
+          "in": {
+            "durationMs": 250,
+            "easing": "ease-out",
+            "type": "fade"
+          },
+          "out": {
+            "durationMs": 200,
+            "easing": "ease-in",
+            "type": "fade"
+          }
+        },
+        "bounds": {
+          "height": 150,
+          "width": 420
+        },
+        "brandTokens": [
+          "brand.primary",
+          "brand.onPrimary",
+          "brand.onPrimaryMuted",
+          "brand.fontBody",
+          "brand.accent"
+        ],
+        "canvas": {
+          "height": 1080,
+          "width": 1920
+        },
+        "defaultPlacement": {
+          "anchor": "upper-right",
+          "scale": 1,
+          "x": -64,
+          "y": 48
+        },
+        "family": "clock",
+        "fields": [
+          {
+            "default": "LIVE",
+            "id": "label",
+            "maxLength": 128,
+            "type": "string"
+          },
+          {
+            "default": "00:00:00",
+            "id": "time",
+            "maxLength": 32,
+            "required": true,
+            "type": "string"
+          },
+          {
+            "default": 56,
+            "id": "text-size",
+            "maximum": 90,
+            "minimum": 24,
+            "type": "number"
+          }
+        ],
+        "layers": [
+          {
+            "cornerRadius": 12,
+            "fill": {
+              "token": "brand.primary"
+            },
+            "height": 150,
+            "id": "plate",
+            "type": "rect",
+            "width": 420,
+            "x": 0,
+            "y": 0
+          },
+          {
+            "align": "center",
+            "collapseWhenEmpty": true,
+            "color": {
+              "token": "brand.onPrimary"
+            },
+            "font": {
+              "token": "brand.fontBody"
+            },
+            "fontSize": 24,
+            "fontWeight": 600,
+            "height": 38,
+            "id": "label-text",
+            "lineHeight": 1.2,
+            "maxLines": 1,
+            "overflow": "ellipsis",
+            "text": {
+              "field": "label"
+            },
+            "type": "text",
+            "width": 380,
+            "x": 20,
+            "y": 12
+          },
+          {
+            "align": "center",
+            "color": {
+              "token": "brand.onPrimary"
+            },
+            "font": {
+              "token": "brand.fontBody"
+            },
+            "fontSize": {
+              "field": "text-size"
+            },
+            "fontWeight": 600,
+            "height": 76,
+            "id": "clock-text",
+            "lineHeight": 1.2,
+            "maxLines": 1,
+            "overflow": "ellipsis",
+            "text": {
+              "field": "time"
+            },
+            "type": "text",
+            "width": 380,
+            "x": 20,
+            "y": 55
+          }
+        ],
+        "name": "Clock and countdown",
+        "schemaVersion": 1,
+        "templateId": "clock-panel",
+        "templateVersion": 1
+      },
+      "packageRoot": ""
+    },
+    {
+      "templateId": "image-b05b1210e73ccd38ad9b35c580ce4646",
+      "templateVersion": 1,
+      "manifestHash": "f587488c9d2605953b88181348dabd4e2c4d6928417f607060789997338db57e",
+      "definition": {
+        "animations": {
+          "in": {
+            "durationMs": 0,
+            "easing": "linear",
+            "type": "none"
+          },
+          "out": {
+            "durationMs": 0,
+            "easing": "linear",
+            "type": "none"
+          }
+        },
+        "assets": [
+          {
+            "file": "assets/b05b1210e73ccd38ad9b35c580ce4646f4db47abdc0625b3dcff97304985408d.jpg",
+            "id": "logo",
+            "sha256": "b05b1210e73ccd38ad9b35c580ce4646f4db47abdc0625b3dcff97304985408d"
+          }
+        ],
+        "bounds": {
+          "height": 192,
+          "width": 192
+        },
+        "brandTokens": [],
+        "canvas": {
+          "height": 1080,
+          "width": 1920
+        },
+        "family": "bug",
+        "fields": [],
+        "layers": [
+          {
+            "asset": "logo",
+            "fit": "contain",
+            "height": 192,
+            "id": "logo-image",
+            "type": "image",
+            "width": 192,
+            "x": 0,
+            "y": 0
+          }
+        ],
+        "name": "Imported logo b05b1210",
+        "schemaVersion": 1,
+        "templateId": "image-b05b1210e73ccd38ad9b35c580ce4646",
+        "templateVersion": 1
+      },
+      "packageRoot": "C:\\CoreVideoProData\\graphics"
+    },
+    {
+      "templateId": "news-signal-clock-bug",
+      "templateVersion": 1,
+      "manifestHash": "1f1ffda049d33de4ced22ec9d4b182d79526bba7b3876f3cbf9b859bec1456a2",
+      "definition": {
+        "animations": {
+          "in": {
+            "durationMs": 200,
+            "easing": "ease-out",
+            "type": "fade"
+          },
+          "out": {
+            "durationMs": 200,
+            "easing": "ease-in",
+            "type": "fade"
+          }
+        },
+        "bounds": {
+          "height": 72,
+          "width": 280
+        },
+        "brandTokens": [
+          "brand.accent",
+          "brand.onPrimary",
+          "brand.onPrimaryMuted",
+          "brand.primary"
+        ],
+        "canvas": {
+          "height": 1080,
+          "width": 1920
+        },
+        "defaultPlacement": {
+          "anchor": "upper-left",
+          "scale": 1,
+          "x": 64,
+          "y": 48
+        },
+        "family": "clock",
+        "fields": [
+          {
+            "bindable": true,
+            "default": "19:42",
+            "id": "time",
+            "maxLength": 32,
+            "required": true,
+            "type": "string"
+          },
+          {
+            "bindable": true,
+            "default": "ET",
+            "id": "zone",
+            "maxLength": 16,
+            "type": "string"
+          }
+        ],
+        "layers": [
+          {
+            "fill": {
+              "token": "brand.primary"
+            },
+            "height": 72,
+            "id": "plate",
+            "type": "rect",
+            "width": 280,
+            "x": 0,
+            "y": 0
+          },
+          {
+            "fill": {
+              "token": "brand.accent"
+            },
+            "height": 72,
+            "id": "strip",
+            "type": "rect",
+            "width": 8,
+            "x": 0,
+            "y": 0
+          },
+          {
+            "align": "left",
+            "color": {
+              "token": "brand.onPrimary"
+            },
+            "font": "Barlow Semi Condensed",
+            "fontSize": 44,
+            "fontWeight": 700,
+            "height": 52,
+            "id": "time-text",
+            "lineHeight": 1.2,
+            "maxLines": 1,
+            "overflow": "ellipsis",
+            "text": {
+              "field": "time"
+            },
+            "type": "text",
+            "width": 170,
+            "x": 24,
+            "y": 10
+          },
+          {
+            "align": "right",
+            "color": {
+              "token": "brand.onPrimaryMuted"
+            },
+            "font": "Barlow Semi Condensed",
+            "fontSize": 26,
+            "fontWeight": 600,
+            "height": 34,
+            "id": "zone-text",
+            "lineHeight": 1.2,
+            "maxLines": 1,
+            "overflow": "ellipsis",
+            "text": {
+              "field": "zone"
+            },
+            "textTransform": "uppercase",
+            "type": "text",
+            "width": 74,
+            "x": 190,
+            "y": 20
+          }
+        ],
+        "metadata": {
+          "generator": "scripts/graphics/generate-style-packs.py",
+          "pack": "news-signal"
+        },
+        "name": "News Signal clock bug",
+        "schemaVersion": 1,
+        "templateId": "news-signal-clock-bug",
+        "templateVersion": 1
+      },
+      "packageRoot": "C:\\Program Files\\CoreVideoPro\\v1.4.0\\packs\\news-signal"
+    },
+    {
+      "templateId": "oh2-qa-question",
+      "templateVersion": 1,
+      "manifestHash": "739e7d250fc164cf4cff9fbfca8223b2e4319f4f2507c2f57ae9461d68f6bd6d",
+      "definition": {
+        "animations": {
+          "in": {
+            "type": "none"
+          },
+          "out": {
+            "durationMs": 250,
+            "easing": "ease-in",
+            "type": "fade"
+          }
+        },
+        "assets": [
+          {
+            "file": "assets/5696304a820652f5e73ecf125f293b3ee0deca69c93ac43422c78dcb290db584.png",
+            "id": "flag-us",
+            "optional": true,
+            "sha256": "5696304a820652f5e73ecf125f293b3ee0deca69c93ac43422c78dcb290db584"
+          },
+          {
+            "file": "assets/c6a0b1b087f62170a41cd9d0b35bd532df0286608cc7c1c5a8c3639937b6c867.png",
+            "id": "flag-ca",
+            "optional": true,
+            "sha256": "c6a0b1b087f62170a41cd9d0b35bd532df0286608cc7c1c5a8c3639937b6c867"
+          },
+          {
+            "file": "assets/9bfcaed4ac48cb0b542302c47af6f7a55a6049ab57667d3f2788aab92312a66c.png",
+            "id": "flag-mx",
+            "optional": true,
+            "sha256": "9bfcaed4ac48cb0b542302c47af6f7a55a6049ab57667d3f2788aab92312a66c"
+          },
+          {
+            "file": "assets/8820205493088b72ad72545a9d9486f620c8f48d262e03395c94c926c810a608.png",
+            "id": "flag-gt",
+            "optional": true,
+            "sha256": "8820205493088b72ad72545a9d9486f620c8f48d262e03395c94c926c810a608"
+          },
+          {
+            "file": "assets/5e38510c6654c74fa5e7d3e9145e6be18b054ded7a627c2b13ab44148d898049.png",
+            "id": "flag-bz",
+            "optional": true,
+            "sha256": "5e38510c6654c74fa5e7d3e9145e6be18b054ded7a627c2b13ab44148d898049"
+          },
+          {
+            "file": "assets/9944d1efe58f6dd9fae53bda3cff36fbb38e974800bb406b9c41aecf7a1c861e.png",
+            "id": "flag-sv",
+            "optional": true,
+            "sha256": "9944d1efe58f6dd9fae53bda3cff36fbb38e974800bb406b9c41aecf7a1c861e"
+          },
+          {
+            "file": "assets/40b0f52cb77ec753d5c119a47eded0d673470537d0401f8b5c1231429a1a20fa.png",
+            "id": "flag-hn",
+            "optional": true,
+            "sha256": "40b0f52cb77ec753d5c119a47eded0d673470537d0401f8b5c1231429a1a20fa"
+          },
+          {
+            "file": "assets/687cf5a870382316b1e645a80065bbe45f412caf30778ea1ee5b41b40713a4d8.png",
+            "id": "flag-ni",
+            "optional": true,
+            "sha256": "687cf5a870382316b1e645a80065bbe45f412caf30778ea1ee5b41b40713a4d8"
+          },
+          {
+            "file": "assets/79fae402d85cb6d6f21804d45eadd80672fbd08a03a244810a8c24a41d91452d.png",
+            "id": "flag-cr",
+            "optional": true,
+            "sha256": "79fae402d85cb6d6f21804d45eadd80672fbd08a03a244810a8c24a41d91452d"
+          },
+          {
+            "file": "assets/378280cc07884ddbb5c86fc721ed067bb9fef628a4e2e1fbdfee48d54489b948.png",
+            "id": "flag-pa",
+            "optional": true,
+            "sha256": "378280cc07884ddbb5c86fc721ed067bb9fef628a4e2e1fbdfee48d54489b948"
+          },
+          {
+            "file": "assets/9350785c8262a9327865a306bf5a2067c244ebdc7efdb4c0848757b9bded0ed5.png",
+            "id": "flag-cu",
+            "optional": true,
+            "sha256": "9350785c8262a9327865a306bf5a2067c244ebdc7efdb4c0848757b9bded0ed5"
+          },
+          {
+            "file": "assets/1319eb2c2e936f9b8d797fe2f554f05faf37808ba93ac76e99463ba00fc0849a.png",
+            "id": "flag-jm",
+            "optional": true,
+            "sha256": "1319eb2c2e936f9b8d797fe2f554f05faf37808ba93ac76e99463ba00fc0849a"
+          },
+          {
+            "file": "assets/d9bba9a508ec36bb97a89502d047de3c8688a5b0bc1b94010401cc45ae2d3114.png",
+            "id": "flag-ht",
+            "optional": true,
+            "sha256": "d9bba9a508ec36bb97a89502d047de3c8688a5b0bc1b94010401cc45ae2d3114"
+          },
+          {
+            "file": "assets/17f47bb7fd6b6b09f740da4b9121eebd1373c5a21657d57d8f192a76ba341b9d.png",
+            "id": "flag-do",
+            "optional": true,
+            "sha256": "17f47bb7fd6b6b09f740da4b9121eebd1373c5a21657d57d8f192a76ba341b9d"
+          },
+          {
+            "file": "assets/7d336ee5627660a269b4a1f3dd3917c101012e06d0c36ff3bac0ac43e9e4cd17.png",
+            "id": "flag-bs",
+            "optional": true,
+            "sha256": "7d336ee5627660a269b4a1f3dd3917c101012e06d0c36ff3bac0ac43e9e4cd17"
+          },
+          {
+            "file": "assets/257d80b90713576a5d333600951bd15c351c951d8fdb84d19c8f422a3ba3fcf4.png",
+            "id": "flag-bb",
+            "optional": true,
+            "sha256": "257d80b90713576a5d333600951bd15c351c951d8fdb84d19c8f422a3ba3fcf4"
+          },
+          {
+            "file": "assets/d355189aa21e63ba650584d3c9f107eb4e8ee2e9ba8c09af18504176a22217a9.png",
+            "id": "flag-tt",
+            "optional": true,
+            "sha256": "d355189aa21e63ba650584d3c9f107eb4e8ee2e9ba8c09af18504176a22217a9"
+          },
+          {
+            "file": "assets/e0910b67ad3a67b9dbcf9884791256c72dbd2a116b74c4c6018957accc08a02f.png",
+            "id": "flag-ag",
+            "optional": true,
+            "sha256": "e0910b67ad3a67b9dbcf9884791256c72dbd2a116b74c4c6018957accc08a02f"
+          },
+          {
+            "file": "assets/dfe111b09e715810673eeec3b5558ab227c7ebbab7dde54946910c519e528d49.png",
+            "id": "flag-dm",
+            "optional": true,
+            "sha256": "dfe111b09e715810673eeec3b5558ab227c7ebbab7dde54946910c519e528d49"
+          },
+          {
+            "file": "assets/aca04b7f85f0a36a0cc157a6961dee9420d311549e24e2235b640aeade912687.png",
+            "id": "flag-gd",
+            "optional": true,
+            "sha256": "aca04b7f85f0a36a0cc157a6961dee9420d311549e24e2235b640aeade912687"
+          },
+          {
+            "file": "assets/dd3fec90606559c7ac030414045295ca85db4c83bf4820b4afa5b14e4aeaf13f.png",
+            "id": "flag-kn",
+            "optional": true,
+            "sha256": "dd3fec90606559c7ac030414045295ca85db4c83bf4820b4afa5b14e4aeaf13f"
+          },
+          {
+            "file": "assets/605f03273666ac06127e1b9342e81725be525f4674397787951146d471ce32b5.png",
+            "id": "flag-lc",
+            "optional": true,
+            "sha256": "605f03273666ac06127e1b9342e81725be525f4674397787951146d471ce32b5"
+          },
+          {
+            "file": "assets/6dc4e879567d869fd60b6e541fba5746a3f85834fc46e45b39d40bed86c53b28.png",
+            "id": "flag-vc",
+            "optional": true,
+            "sha256": "6dc4e879567d869fd60b6e541fba5746a3f85834fc46e45b39d40bed86c53b28"
+          },
+          {
+            "file": "assets/c5cafbc1c645609788a6c90b6a51bc8a2b338c22657fbf143d93b563b8b2a5c2.png",
+            "id": "flag-co",
+            "optional": true,
+            "sha256": "c5cafbc1c645609788a6c90b6a51bc8a2b338c22657fbf143d93b563b8b2a5c2"
+          },
+          {
+            "file": "assets/1d3d901e665f9c6aea9260828ea79c12f51857df1c8eff88f58c18fe20e65be9.png",
+            "id": "flag-ve",
+            "optional": true,
+            "sha256": "1d3d901e665f9c6aea9260828ea79c12f51857df1c8eff88f58c18fe20e65be9"
+          },
+          {
+            "file": "assets/9392b9740645ca1eabaecea1a7043abf8f41d4f8144775ff413f41ae83284d52.png",
+            "id": "flag-ec",
+            "optional": true,
+            "sha256": "9392b9740645ca1eabaecea1a7043abf8f41d4f8144775ff413f41ae83284d52"
+          },
+          {
+            "file": "assets/5ba3485354b2ec9711b8d629e94b8648ba07be87fe5328a5aa7d53e8a0d9bdcf.png",
+            "id": "flag-pe",
+            "optional": true,
+            "sha256": "5ba3485354b2ec9711b8d629e94b8648ba07be87fe5328a5aa7d53e8a0d9bdcf"
+          },
+          {
+            "file": "assets/4210c9c7c9d5c8e4df4f28612e5afdf697aacc50fc88cba9e1a7d25425238717.png",
+            "id": "flag-bo",
+            "optional": true,
+            "sha256": "4210c9c7c9d5c8e4df4f28612e5afdf697aacc50fc88cba9e1a7d25425238717"
+          },
+          {
+            "file": "assets/249a3d0ffb6baa41552edaec8dfb5d0106703f05925239e2dfc712b8474c9df2.png",
+            "id": "flag-br",
+            "optional": true,
+            "sha256": "249a3d0ffb6baa41552edaec8dfb5d0106703f05925239e2dfc712b8474c9df2"
+          },
+          {
+            "file": "assets/786a6c03c2126d4babd2e4b6960f426f34113c2f8b77cd24fc3afe35f75f5f3a.png",
+            "id": "flag-py",
+            "optional": true,
+            "sha256": "786a6c03c2126d4babd2e4b6960f426f34113c2f8b77cd24fc3afe35f75f5f3a"
+          },
+          {
+            "file": "assets/aa10bfc9d3d6f9f039e2ffe3d4f02bb2c15b27dca9d04bfc4ff892b66c90679e.png",
+            "id": "flag-uy",
+            "optional": true,
+            "sha256": "aa10bfc9d3d6f9f039e2ffe3d4f02bb2c15b27dca9d04bfc4ff892b66c90679e"
+          },
+          {
+            "file": "assets/028892814732910675c400999337c39fd6e0f9e1f0ae2d114283bf77e3e15379.png",
+            "id": "flag-ar",
+            "optional": true,
+            "sha256": "028892814732910675c400999337c39fd6e0f9e1f0ae2d114283bf77e3e15379"
+          },
+          {
+            "file": "assets/5c62152c0b7c876f7411343498e6300d9be213dd5ede111a6aa49c3be2e0771d.png",
+            "id": "flag-cl",
+            "optional": true,
+            "sha256": "5c62152c0b7c876f7411343498e6300d9be213dd5ede111a6aa49c3be2e0771d"
+          },
+          {
+            "file": "assets/d2e5d3a520245e64df6dc87f3b2e9c10fa1f6ff85f5ec0b0055b54b0b9cdca27.png",
+            "id": "flag-gy",
+            "optional": true,
+            "sha256": "d2e5d3a520245e64df6dc87f3b2e9c10fa1f6ff85f5ec0b0055b54b0b9cdca27"
+          },
+          {
+            "file": "assets/d078a4b8261b3428d8d9c629136ca419061525425a0b98bd0fc4765256224dd0.png",
+            "id": "flag-sr",
+            "optional": true,
+            "sha256": "d078a4b8261b3428d8d9c629136ca419061525425a0b98bd0fc4765256224dd0"
+          },
+          {
+            "file": "assets/659e266f0efde0e09e6fe4a153388ce8e36232a7d23873bcd7a5d58830de4be5.png",
+            "id": "flag-pr",
+            "optional": true,
+            "sha256": "659e266f0efde0e09e6fe4a153388ce8e36232a7d23873bcd7a5d58830de4be5"
+          },
+          {
+            "file": "assets/94f29281d0b2b67b035dd279a4b43b18b8be9e889f5287af2b2c5e3723e0c810.png",
+            "id": "flag-gb",
+            "optional": true,
+            "sha256": "94f29281d0b2b67b035dd279a4b43b18b8be9e889f5287af2b2c5e3723e0c810"
+          },
+          {
+            "file": "assets/3d67eb9367c3f8903cce0f1af01203d4e5edeb72c0106a6ef856d25ff943eb5b.png",
+            "id": "flag-ie",
+            "optional": true,
+            "sha256": "3d67eb9367c3f8903cce0f1af01203d4e5edeb72c0106a6ef856d25ff943eb5b"
+          },
+          {
+            "file": "assets/53872045d0c4d62402647c1bd89913e8ab5cc45252afe776fb9eb280674f1037.png",
+            "id": "flag-fr",
+            "optional": true,
+            "sha256": "53872045d0c4d62402647c1bd89913e8ab5cc45252afe776fb9eb280674f1037"
+          },
+          {
+            "file": "assets/dc3dd77b8173022ade904f163ddc52805fcb21316fcf414c32734a9c98c3efc1.png",
+            "id": "flag-de",
+            "optional": true,
+            "sha256": "dc3dd77b8173022ade904f163ddc52805fcb21316fcf414c32734a9c98c3efc1"
+          },
+          {
+            "file": "assets/071c3af3d0b0755d45fb1738dc0e87016c280f7b54a4b85e4611a7aa58bdbe5c.png",
+            "id": "flag-nl",
+            "optional": true,
+            "sha256": "071c3af3d0b0755d45fb1738dc0e87016c280f7b54a4b85e4611a7aa58bdbe5c"
+          },
+          {
+            "file": "assets/9f6a572934aca0bfe0a10350ae4f33e0d82123f64161023e925b2c08e9b93925.png",
+            "id": "flag-be",
+            "optional": true,
+            "sha256": "9f6a572934aca0bfe0a10350ae4f33e0d82123f64161023e925b2c08e9b93925"
+          },
+          {
+            "file": "assets/a2395232d5fda119591fcf637852d4198b587f3f6f9359594e528117734f4454.png",
+            "id": "flag-lu",
+            "optional": true,
+            "sha256": "a2395232d5fda119591fcf637852d4198b587f3f6f9359594e528117734f4454"
+          },
+          {
+            "file": "assets/2d807ed896b1aca7810cd8dc6968c6b5f23620da10ba0f0da40923dedb8aafb5.png",
+            "id": "flag-ch",
+            "optional": true,
+            "sha256": "2d807ed896b1aca7810cd8dc6968c6b5f23620da10ba0f0da40923dedb8aafb5"
+          },
+          {
+            "file": "assets/2e2a7c5b4e89e882da614fbbc4fac28c12bd08a925926f38b16c1948768334cb.png",
+            "id": "flag-at",
+            "optional": true,
+            "sha256": "2e2a7c5b4e89e882da614fbbc4fac28c12bd08a925926f38b16c1948768334cb"
+          },
+          {
+            "file": "assets/a64cd3f8f02852f877cedb0709a7637a1e3c7eb5dcb8b41c7ed2a87a0587f296.png",
+            "id": "flag-it",
+            "optional": true,
+            "sha256": "a64cd3f8f02852f877cedb0709a7637a1e3c7eb5dcb8b41c7ed2a87a0587f296"
+          },
+          {
+            "file": "assets/8d52183c1143f06dc6cee003e46f4c703fd098d7432b3542648eca9e80494e2b.png",
+            "id": "flag-es",
+            "optional": true,
+            "sha256": "8d52183c1143f06dc6cee003e46f4c703fd098d7432b3542648eca9e80494e2b"
+          },
+          {
+            "file": "assets/5aeb33a5920ad3a8f14001f2f0c8c3f6f12519fe5776aef414c3e3ca5f21346f.png",
+            "id": "flag-pt",
+            "optional": true,
+            "sha256": "5aeb33a5920ad3a8f14001f2f0c8c3f6f12519fe5776aef414c3e3ca5f21346f"
+          },
+          {
+            "file": "assets/78b937df0b860fed7ccbcbe6bd2206a8783cc92ba6787ca5d19a5d92fe0dc775.png",
+            "id": "flag-dk",
+            "optional": true,
+            "sha256": "78b937df0b860fed7ccbcbe6bd2206a8783cc92ba6787ca5d19a5d92fe0dc775"
+          },
+          {
+            "file": "assets/fce986aa04548251547ab51c8712474db943de95e9729d19ebfeb49b44b4c8bc.png",
+            "id": "flag-no",
+            "optional": true,
+            "sha256": "fce986aa04548251547ab51c8712474db943de95e9729d19ebfeb49b44b4c8bc"
+          },
+          {
+            "file": "assets/cc663a019552cdb4a6741cc700c4214df34a87f4fc90abc6f17011e0a40a94e4.png",
+            "id": "flag-se",
+            "optional": true,
+            "sha256": "cc663a019552cdb4a6741cc700c4214df34a87f4fc90abc6f17011e0a40a94e4"
+          },
+          {
+            "file": "assets/b8d33b8b9e98dcc0cc09f100736713d93daaa9f342db9c93cb92d057c13f36ed.png",
+            "id": "flag-fi",
+            "optional": true,
+            "sha256": "b8d33b8b9e98dcc0cc09f100736713d93daaa9f342db9c93cb92d057c13f36ed"
+          },
+          {
+            "file": "assets/180325c3ba511fa6547e723d0bb73524cb39c82030396c3df00dbb3f814942f2.png",
+            "id": "flag-is",
+            "optional": true,
+            "sha256": "180325c3ba511fa6547e723d0bb73524cb39c82030396c3df00dbb3f814942f2"
+          },
+          {
+            "file": "assets/7e560c48836dc95a85e86763686b733454e7226bcad0caa9c7422d99c7749a7c.png",
+            "id": "flag-ee",
+            "optional": true,
+            "sha256": "7e560c48836dc95a85e86763686b733454e7226bcad0caa9c7422d99c7749a7c"
+          },
+          {
+            "file": "assets/645630d51b2968c8aee6ca8ea1d4823b774fa54a2e8fad4c05ae6c7909430c28.png",
+            "id": "flag-lv",
+            "optional": true,
+            "sha256": "645630d51b2968c8aee6ca8ea1d4823b774fa54a2e8fad4c05ae6c7909430c28"
+          },
+          {
+            "file": "assets/9751db97692527c7ac9532669c5b93a17500649f6d7d673d84c45171c0035f93.png",
+            "id": "flag-lt",
+            "optional": true,
+            "sha256": "9751db97692527c7ac9532669c5b93a17500649f6d7d673d84c45171c0035f93"
+          },
+          {
+            "file": "assets/1e50f8aa12532787b1ac9699427255e3bd656e4ed77e5478fe59b0292204bb46.png",
+            "id": "flag-pl",
+            "optional": true,
+            "sha256": "1e50f8aa12532787b1ac9699427255e3bd656e4ed77e5478fe59b0292204bb46"
+          },
+          {
+            "file": "assets/5f07a3f0bef6264d66475079b9640b7335e1c88d760c212977fa90aa79414632.png",
+            "id": "flag-cz",
+            "optional": true,
+            "sha256": "5f07a3f0bef6264d66475079b9640b7335e1c88d760c212977fa90aa79414632"
+          },
+          {
+            "file": "assets/72e3104f5ca26605443e5fadd6c52b68712547f436b529728a816860bb463d19.png",
+            "id": "flag-sk",
+            "optional": true,
+            "sha256": "72e3104f5ca26605443e5fadd6c52b68712547f436b529728a816860bb463d19"
+          },
+          {
+            "file": "assets/5e54bb353099fd19f6e6ce673d7248bf83090909d5b4728367971fae097b23b0.png",
+            "id": "flag-hu",
+            "optional": true,
+            "sha256": "5e54bb353099fd19f6e6ce673d7248bf83090909d5b4728367971fae097b23b0"
+          },
+          {
+            "file": "assets/37c463135e3fbd09539b6bbcd2edb668897657161b7e5a205ecd0294f4100f14.png",
+            "id": "flag-si",
+            "optional": true,
+            "sha256": "37c463135e3fbd09539b6bbcd2edb668897657161b7e5a205ecd0294f4100f14"
+          },
+          {
+            "file": "assets/37700c20552eff5509370aa315cab83f84a878f3ca47c39f65bb280ef0c99422.png",
+            "id": "flag-hr",
+            "optional": true,
+            "sha256": "37700c20552eff5509370aa315cab83f84a878f3ca47c39f65bb280ef0c99422"
+          },
+          {
+            "file": "assets/65458f3db09cabf5e23ceb4e27463f3ced69fa3bdd65ff1107a0dbfec2281c97.png",
+            "id": "flag-ba",
+            "optional": true,
+            "sha256": "65458f3db09cabf5e23ceb4e27463f3ced69fa3bdd65ff1107a0dbfec2281c97"
+          },
+          {
+            "file": "assets/8546428298ff6a5dd91cf86ddeac0c26974b97fa7aa26d331f2ef9ea4df85e08.png",
+            "id": "flag-rs",
+            "optional": true,
+            "sha256": "8546428298ff6a5dd91cf86ddeac0c26974b97fa7aa26d331f2ef9ea4df85e08"
+          },
+          {
+            "file": "assets/f66ae28c5d3ca1acca514b255230450c44139a40fecf24f0ce6117010216a8d6.png",
+            "id": "flag-me",
+            "optional": true,
+            "sha256": "f66ae28c5d3ca1acca514b255230450c44139a40fecf24f0ce6117010216a8d6"
+          },
+          {
+            "file": "assets/35b772b223c5fb4ee46824a36bb3d57e9bc265edccfe8ed2ef8428d53e1fb821.png",
+            "id": "flag-mk",
+            "optional": true,
+            "sha256": "35b772b223c5fb4ee46824a36bb3d57e9bc265edccfe8ed2ef8428d53e1fb821"
+          },
+          {
+            "file": "assets/826f9f5839de461c03d17336abbd7f049f3bf3b05e454cfc8e949fbc28e27acf.png",
+            "id": "flag-al",
+            "optional": true,
+            "sha256": "826f9f5839de461c03d17336abbd7f049f3bf3b05e454cfc8e949fbc28e27acf"
+          },
+          {
+            "file": "assets/fc15dfe76236add91f31ea67cdb54460705929e95dba010fcd9d35d65f8f35bd.png",
+            "id": "flag-gr",
+            "optional": true,
+            "sha256": "fc15dfe76236add91f31ea67cdb54460705929e95dba010fcd9d35d65f8f35bd"
+          },
+          {
+            "file": "assets/255dc714157ed06093e8621b08b31835f43f83e6a512ae050cacad11c250f70f.png",
+            "id": "flag-bg",
+            "optional": true,
+            "sha256": "255dc714157ed06093e8621b08b31835f43f83e6a512ae050cacad11c250f70f"
+          },
+          {
+            "file": "assets/99cd421d27b25d2c5da6492e504e437d9c4ca296167f53f09b06d5162fdc4bb1.png",
+            "id": "flag-ro",
+            "optional": true,
+            "sha256": "99cd421d27b25d2c5da6492e504e437d9c4ca296167f53f09b06d5162fdc4bb1"
+          },
+          {
+            "file": "assets/31b2f57e339d539d943f9199efb00dbd289a4518e461e3d2f724d41db9c9fe0e.png",
+            "id": "flag-md",
+            "optional": true,
+            "sha256": "31b2f57e339d539d943f9199efb00dbd289a4518e461e3d2f724d41db9c9fe0e"
+          },
+          {
+            "file": "assets/d06d0d497c940d1034331308b2f98c1bf2f2839f034756ef2ab67413bccadce9.png",
+            "id": "flag-ua",
+            "optional": true,
+            "sha256": "d06d0d497c940d1034331308b2f98c1bf2f2839f034756ef2ab67413bccadce9"
+          },
+          {
+            "file": "assets/4e980c20f56bca6204cdf0e541650d4cb2552e39af1b830c31be497412af6232.png",
+            "id": "flag-by",
+            "optional": true,
+            "sha256": "4e980c20f56bca6204cdf0e541650d4cb2552e39af1b830c31be497412af6232"
+          },
+          {
+            "file": "assets/48496ca087e7ba2023d5d0123c3204e443e327da5d7767b8f06b52fbb4233296.png",
+            "id": "flag-ru",
+            "optional": true,
+            "sha256": "48496ca087e7ba2023d5d0123c3204e443e327da5d7767b8f06b52fbb4233296"
+          },
+          {
+            "file": "assets/f01c664d7ffd6738d650344b95cf712e83ccc069d07f9503a3da805454e7fd5d.png",
+            "id": "flag-mt",
+            "optional": true,
+            "sha256": "f01c664d7ffd6738d650344b95cf712e83ccc069d07f9503a3da805454e7fd5d"
+          },
+          {
+            "file": "assets/0fd22f0ee1cbef00ede7d94089df4f84da9eef197eac88990b7623043dd9cbd0.png",
+            "id": "flag-cy",
+            "optional": true,
+            "sha256": "0fd22f0ee1cbef00ede7d94089df4f84da9eef197eac88990b7623043dd9cbd0"
+          },
+          {
+            "file": "assets/03806761e83b955debf314ed5ff70e8446726e97266865d3cdf37ee2357e43b7.png",
+            "id": "flag-li",
+            "optional": true,
+            "sha256": "03806761e83b955debf314ed5ff70e8446726e97266865d3cdf37ee2357e43b7"
+          },
+          {
+            "file": "assets/99bb7c02397f2ab595c29f268a4d8187e25c08a5b97662a9a529dcb695b7a1ee.png",
+            "id": "flag-mc",
+            "optional": true,
+            "sha256": "99bb7c02397f2ab595c29f268a4d8187e25c08a5b97662a9a529dcb695b7a1ee"
+          },
+          {
+            "file": "assets/47a8192f865039ded2c626b8ae06dc374432fea2978c40afde68435bd62fcef6.png",
+            "id": "flag-sm",
+            "optional": true,
+            "sha256": "47a8192f865039ded2c626b8ae06dc374432fea2978c40afde68435bd62fcef6"
+          },
+          {
+            "file": "assets/ab282d36e7151e4835350b7b6b62edc231f75fe30569d3a0ae14bd2488007e9d.png",
+            "id": "flag-ad",
+            "optional": true,
+            "sha256": "ab282d36e7151e4835350b7b6b62edc231f75fe30569d3a0ae14bd2488007e9d"
+          },
+          {
+            "file": "assets/cb4b0b70284df40d67c9c99b6efd383da3024ea7f5e2f9d37b22582bcd6e8562.png",
+            "id": "flag-va",
+            "optional": true,
+            "sha256": "cb4b0b70284df40d67c9c99b6efd383da3024ea7f5e2f9d37b22582bcd6e8562"
+          },
+          {
+            "file": "assets/eb3cd6aba81315a7db38b55a555938f3d4c1553342eafb3a37e13d4d1fe76450.png",
+            "id": "flag-au",
+            "optional": true,
+            "sha256": "eb3cd6aba81315a7db38b55a555938f3d4c1553342eafb3a37e13d4d1fe76450"
+          },
+          {
+            "file": "assets/2a69d660a346b756b26e5faba477f8033901b76b2ccf35d00463620be4a794c4.png",
+            "id": "flag-nz",
+            "optional": true,
+            "sha256": "2a69d660a346b756b26e5faba477f8033901b76b2ccf35d00463620be4a794c4"
+          },
+          {
+            "file": "assets/50cb3bfc445efb91587b72aa29f5e6ea8e531344280036667b8ad3cb733afa2b.png",
+            "id": "flag-fj",
+            "optional": true,
+            "sha256": "50cb3bfc445efb91587b72aa29f5e6ea8e531344280036667b8ad3cb733afa2b"
+          },
+          {
+            "file": "assets/f5a853f366b7fcff2c2d54d9694e51df9ac0e83c72bc470a7de88701d110ba45.png",
+            "id": "flag-pg",
+            "optional": true,
+            "sha256": "f5a853f366b7fcff2c2d54d9694e51df9ac0e83c72bc470a7de88701d110ba45"
+          },
+          {
+            "file": "assets/795884c5f26f69c1a76a2c0e068449dab1b13290fd670e37fc6e413b08f4139e.png",
+            "id": "flag-cn",
+            "optional": true,
+            "sha256": "795884c5f26f69c1a76a2c0e068449dab1b13290fd670e37fc6e413b08f4139e"
+          },
+          {
+            "file": "assets/5e8946a63379c96fbdc490d3ea0752992babd8363a0e66e52d1fa02a64527b17.png",
+            "id": "flag-jp",
+            "optional": true,
+            "sha256": "5e8946a63379c96fbdc490d3ea0752992babd8363a0e66e52d1fa02a64527b17"
+          },
+          {
+            "file": "assets/9ddd95e5044186b509b6a2f73812e6a021ec9b20d9a0421925680c257ca1a04e.png",
+            "id": "flag-kr",
+            "optional": true,
+            "sha256": "9ddd95e5044186b509b6a2f73812e6a021ec9b20d9a0421925680c257ca1a04e"
+          },
+          {
+            "file": "assets/4c550c1a726205f2214ccc75931ce3099ddbbd9da59b08a2e4629800b65b7bd5.png",
+            "id": "flag-in",
+            "optional": true,
+            "sha256": "4c550c1a726205f2214ccc75931ce3099ddbbd9da59b08a2e4629800b65b7bd5"
+          },
+          {
+            "file": "assets/8c38882c1614badee3c97d573fa31392978f2780b4b3008fb6e188aeceb69af4.png",
+            "id": "flag-pk",
+            "optional": true,
+            "sha256": "8c38882c1614badee3c97d573fa31392978f2780b4b3008fb6e188aeceb69af4"
+          },
+          {
+            "file": "assets/2214dfd974b348620637dee1f161f09ecdb548edbfc3ee92a396ff192480ff5a.png",
+            "id": "flag-bd",
+            "optional": true,
+            "sha256": "2214dfd974b348620637dee1f161f09ecdb548edbfc3ee92a396ff192480ff5a"
+          },
+          {
+            "file": "assets/2ef284fd2229eb6cd3593907ad30b239f8427ffeea9daabd86f471dd958eb3c2.png",
+            "id": "flag-id",
+            "optional": true,
+            "sha256": "2ef284fd2229eb6cd3593907ad30b239f8427ffeea9daabd86f471dd958eb3c2"
+          },
+          {
+            "file": "assets/089e20ed35c6c16e3d28ced61045285b63c344e00620bf90376dbe9a12865d52.png",
+            "id": "flag-ph",
+            "optional": true,
+            "sha256": "089e20ed35c6c16e3d28ced61045285b63c344e00620bf90376dbe9a12865d52"
+          },
+          {
+            "file": "assets/8302f4e08d66c54e435d1eebde807397b58b5fe2c5303c19d346bf0e4ec70b50.png",
+            "id": "flag-vn",
+            "optional": true,
+            "sha256": "8302f4e08d66c54e435d1eebde807397b58b5fe2c5303c19d346bf0e4ec70b50"
+          },
+          {
+            "file": "assets/67e8c455e9430037e9fe1a2a241d00e87d3d507edd03b77326061e7d1249a8ae.png",
+            "id": "flag-th",
+            "optional": true,
+            "sha256": "67e8c455e9430037e9fe1a2a241d00e87d3d507edd03b77326061e7d1249a8ae"
+          },
+          {
+            "file": "assets/cfa5f23d144106a08268fd9cd9aa18ddfb893eed0a255e288e5648b396774fee.png",
+            "id": "flag-my",
+            "optional": true,
+            "sha256": "cfa5f23d144106a08268fd9cd9aa18ddfb893eed0a255e288e5648b396774fee"
+          },
+          {
+            "file": "assets/e37196e73515658aff5de74b55e4254b75fe6a017005e46684662fe3516dffd3.png",
+            "id": "flag-sg",
+            "optional": true,
+            "sha256": "e37196e73515658aff5de74b55e4254b75fe6a017005e46684662fe3516dffd3"
+          },
+          {
+            "file": "assets/940fe3da8f1cc7ea63202e704585e57542f310efb60b6b5f653d80bf254d3848.png",
+            "id": "flag-tw",
+            "optional": true,
+            "sha256": "940fe3da8f1cc7ea63202e704585e57542f310efb60b6b5f653d80bf254d3848"
+          },
+          {
+            "file": "assets/2d0ac0b0aade1db3b0038ac9ba6bba39caa16f3085344baa149ba37c0ed52c5e.png",
+            "id": "flag-hk",
+            "optional": true,
+            "sha256": "2d0ac0b0aade1db3b0038ac9ba6bba39caa16f3085344baa149ba37c0ed52c5e"
+          },
+          {
+            "file": "assets/3e9b312bbc0a696cdaae38cb37714d50396dcc17bac933aaa69c7736e39926ec.png",
+            "id": "flag-il",
+            "optional": true,
+            "sha256": "3e9b312bbc0a696cdaae38cb37714d50396dcc17bac933aaa69c7736e39926ec"
+          },
+          {
+            "file": "assets/74cbcf8d080395b8d9849a3c0b373d4ac707f2b73481e214b943fd12e805001b.png",
+            "id": "flag-tr",
+            "optional": true,
+            "sha256": "74cbcf8d080395b8d9849a3c0b373d4ac707f2b73481e214b943fd12e805001b"
+          },
+          {
+            "file": "assets/5c1047834d75709525229be741d2cefddf38aa4aa153aabf9c76d6a0b408e27d.png",
+            "id": "flag-sa",
+            "optional": true,
+            "sha256": "5c1047834d75709525229be741d2cefddf38aa4aa153aabf9c76d6a0b408e27d"
+          },
+          {
+            "file": "assets/709f7c8b8a3c4cdc39c35e60f918e944dee6544913bf7f9a1f4efa27aba7cf70.png",
+            "id": "flag-ae",
+            "optional": true,
+            "sha256": "709f7c8b8a3c4cdc39c35e60f918e944dee6544913bf7f9a1f4efa27aba7cf70"
+          },
+          {
+            "file": "assets/ad23c366786827c20a6e989b7f937418a889888b14d16d38fbefdb2ed6c67fcf.png",
+            "id": "flag-qa",
+            "optional": true,
+            "sha256": "ad23c366786827c20a6e989b7f937418a889888b14d16d38fbefdb2ed6c67fcf"
+          },
+          {
+            "file": "assets/6015e3d991364ac735eac1cbd45550c19edd63309e9a07961cc0ea6a37f3096c.png",
+            "id": "flag-kw",
+            "optional": true,
+            "sha256": "6015e3d991364ac735eac1cbd45550c19edd63309e9a07961cc0ea6a37f3096c"
+          },
+          {
+            "file": "assets/78386fb4e371201e76b0e181b9b8f30065ee345177dff620265dddb725a3712b.png",
+            "id": "flag-ir",
+            "optional": true,
+            "sha256": "78386fb4e371201e76b0e181b9b8f30065ee345177dff620265dddb725a3712b"
+          },
+          {
+            "file": "assets/e7d203e0c9ef02a75b140b8c7cd9cb62220bd83689e4bfa24b1afe6c21863fe7.png",
+            "id": "flag-iq",
+            "optional": true,
+            "sha256": "e7d203e0c9ef02a75b140b8c7cd9cb62220bd83689e4bfa24b1afe6c21863fe7"
+          },
+          {
+            "file": "assets/9313b9f86445835ee2a1a026bda52ee079a9b8b203dc43e11396fb5d25f70e91.png",
+            "id": "flag-lk",
+            "optional": true,
+            "sha256": "9313b9f86445835ee2a1a026bda52ee079a9b8b203dc43e11396fb5d25f70e91"
+          },
+          {
+            "file": "assets/c8558367f79fbb410f264d737c1aab917eb26d0d9c3743d982259008f9061fe3.png",
+            "id": "flag-np",
+            "optional": true,
+            "sha256": "c8558367f79fbb410f264d737c1aab917eb26d0d9c3743d982259008f9061fe3"
+          },
+          {
+            "file": "assets/9dd15436c71357bfe6059992a9a83cd60e634a3ae99200c7d67a5410e986b9d2.png",
+            "id": "flag-kz",
+            "optional": true,
+            "sha256": "9dd15436c71357bfe6059992a9a83cd60e634a3ae99200c7d67a5410e986b9d2"
+          },
+          {
+            "file": "assets/6076be1144054cb5cecb1fe958b5f0bbfd23d6a1894146300c60fc54a09b15ca.png",
+            "id": "flag-ng",
+            "optional": true,
+            "sha256": "6076be1144054cb5cecb1fe958b5f0bbfd23d6a1894146300c60fc54a09b15ca"
+          },
+          {
+            "file": "assets/578e76b5df534886afc8d2c1efbe02d2151fa41014481815f50916b1bb935c51.png",
+            "id": "flag-za",
+            "optional": true,
+            "sha256": "578e76b5df534886afc8d2c1efbe02d2151fa41014481815f50916b1bb935c51"
+          },
+          {
+            "file": "assets/daac663373714f59ac5176e4c3897a710bbe9d83bab3f5d4910d9581b53918c3.png",
+            "id": "flag-eg",
+            "optional": true,
+            "sha256": "daac663373714f59ac5176e4c3897a710bbe9d83bab3f5d4910d9581b53918c3"
+          },
+          {
+            "file": "assets/813c3582aa9c1281fadfad7aaf0298ce59c5521cb47c5919d5357993b1bc5a1e.png",
+            "id": "flag-ke",
+            "optional": true,
+            "sha256": "813c3582aa9c1281fadfad7aaf0298ce59c5521cb47c5919d5357993b1bc5a1e"
+          },
+          {
+            "file": "assets/9167badea1a0a11abba4da35a78d72871ea11b53addd369fbf6dc834b6ebde91.png",
+            "id": "flag-gh",
+            "optional": true,
+            "sha256": "9167badea1a0a11abba4da35a78d72871ea11b53addd369fbf6dc834b6ebde91"
+          },
+          {
+            "file": "assets/5b3ff5e7872066515801cc827688988d998f26ad90a5d6a0145d76a54a1ff909.png",
+            "id": "flag-et",
+            "optional": true,
+            "sha256": "5b3ff5e7872066515801cc827688988d998f26ad90a5d6a0145d76a54a1ff909"
+          },
+          {
+            "file": "assets/f41a1e3b3672c0adc2dd497c023cd09de4536806b47b3aa372e322a21ddc4cba.png",
+            "id": "flag-ma",
+            "optional": true,
+            "sha256": "f41a1e3b3672c0adc2dd497c023cd09de4536806b47b3aa372e322a21ddc4cba"
+          },
+          {
+            "file": "assets/0cfd287e2c237f56b1784a704913ea4d6dc00d2fed824759f84d4f664e9befb7.png",
+            "id": "flag-dz",
+            "optional": true,
+            "sha256": "0cfd287e2c237f56b1784a704913ea4d6dc00d2fed824759f84d4f664e9befb7"
+          },
+          {
+            "file": "assets/b0293a358a7e9dd1fbe98a8dbc200935c1926b1a431455f880f31a67dc4e6307.png",
+            "id": "flag-tn",
+            "optional": true,
+            "sha256": "b0293a358a7e9dd1fbe98a8dbc200935c1926b1a431455f880f31a67dc4e6307"
+          },
+          {
+            "file": "assets/35e4139610c5cbcb025894ac97b55a6c259919a1f3775757710f3ecec5c857d4.png",
+            "id": "flag-tz",
+            "optional": true,
+            "sha256": "35e4139610c5cbcb025894ac97b55a6c259919a1f3775757710f3ecec5c857d4"
+          },
+          {
+            "file": "assets/83b9145a413588efeccd3ad2abc47bcdf11c22d0e5a448be41c633b25742ab70.png",
+            "id": "flag-ug",
+            "optional": true,
+            "sha256": "83b9145a413588efeccd3ad2abc47bcdf11c22d0e5a448be41c633b25742ab70"
+          },
+          {
+            "file": "assets/2a96a36a785b535857baee3e4494dfac275563ab85f0d0ceb6cd112143bdbcfa.png",
+            "id": "flag-zw",
+            "optional": true,
+            "sha256": "2a96a36a785b535857baee3e4494dfac275563ab85f0d0ceb6cd112143bdbcfa"
+          },
+          {
+            "file": "assets/c9e18d1550654344d4fb1f6f2992f2bb925f17fb51db8efd3e46a9d52c1300a7.png",
+            "id": "flag-ge",
+            "optional": true,
+            "sha256": "c9e18d1550654344d4fb1f6f2992f2bb925f17fb51db8efd3e46a9d52c1300a7"
+          },
+          {
+            "file": "assets/3db065ffb4f32c40b721beef135ac748c8bf8ec92f5aacf86ea4901e0e9f2c8c.png",
+            "id": "flag-am",
+            "optional": true,
+            "sha256": "3db065ffb4f32c40b721beef135ac748c8bf8ec92f5aacf86ea4901e0e9f2c8c"
+          },
+          {
+            "file": "assets/cd60096c80f2a6ab9f9354949240746eec6b167f97f2fc64f14a9c1da3458f2b.png",
+            "id": "flag-az",
+            "optional": true,
+            "sha256": "cd60096c80f2a6ab9f9354949240746eec6b167f97f2fc64f14a9c1da3458f2b"
+          }
+        ],
+        "bounds": {
+          "height": 292,
+          "width": 1872
+        },
+        "brandTokens": [
+          "brand.accent",
+          "brand.onPrimary",
+          "brand.primary",
+          "brand.surface"
+        ],
+        "canvas": {
+          "height": 1080,
+          "width": 1920
+        },
+        "defaultPlacement": {
+          "anchor": "lower-center",
+          "scale": 1,
+          "x": 0,
+          "y": -24
+        },
+        "family": "lower-third",
+        "fields": [
+          {
+            "bindable": true,
+            "default": "Office Hours",
+            "id": "label",
+            "maxLength": 48,
+            "type": "string"
+          },
+          {
+            "bindable": true,
+            "default": "What would you tell someone starting their first live show?",
+            "id": "name",
+            "maxLength": 512,
+            "required": true,
+            "type": "string"
+          },
+          {
+            "bindable": true,
+            "default": "from Maya, Lagos",
+            "id": "title",
+            "maxLength": 128,
+            "type": "string"
+          },
+          {
+            "bindable": true,
+            "default": "Maya Okafor",
+            "id": "asker",
+            "maxLength": 128,
+            "type": "string"
+          },
+          {
+            "bindable": true,
+            "default": "Lagos NG",
+            "id": "location",
+            "maxLength": 128,
+            "type": "string"
+          },
+          {
+            "bindable": true,
+            "default": "flag-ng",
+            "id": "flag",
+            "maxLength": 16,
+            "type": "image"
+          },
+          {
+            "bindable": true,
+            "default": "",
+            "id": "topic",
+            "maxLength": 64,
+            "type": "string"
+          }
+        ],
+        "layers": [
+          {
+            "animations": {
+              "in": {
+                "direction": "down",
+                "durationMs": 800,
+                "easing": "ease-in-out",
+                "feather": 0,
+                "startMs": 0,
+                "type": "reveal"
+              },
+              "out": {
+                "direction": "down",
+                "durationMs": 700,
+                "easing": "ease-in-out",
+                "feather": 0,
+                "startMs": 150,
+                "type": "reveal"
+              }
+            },
+            "fill": {
+              "token": "brand.surface"
+            },
+            "height": 248,
+            "id": "panel",
+            "type": "rect",
+            "width": 1872,
+            "x": 0,
+            "y": 44
+          },
+          {
+            "animations": {
+              "in": {
+                "direction": "down",
+                "durationMs": 800,
+                "easing": "ease-in-out",
+                "feather": 0,
+                "startMs": 0,
+                "type": "reveal"
+              },
+              "out": {
+                "direction": "down",
+                "durationMs": 700,
+                "easing": "ease-in-out",
+                "feather": 0,
+                "startMs": 150,
+                "type": "reveal"
+              }
+            },
+            "fill": {
+              "angle": 180,
+              "stops": [
+                "#0672854D",
+                "#06728500"
+              ],
+              "type": "linear"
+            },
+            "fixed": true,
+            "height": 20,
+            "id": "panel-glow",
+            "type": "rect",
+            "width": 1872,
+            "x": 0,
+            "y": 44
+          },
+          {
+            "animations": {
+              "in": {
+                "direction": "down",
+                "durationMs": 800,
+                "easing": "ease-in-out",
+                "feather": 0,
+                "startMs": 0,
+                "type": "reveal"
+              },
+              "out": {
+                "direction": "down",
+                "durationMs": 700,
+                "easing": "ease-in-out",
+                "feather": 0,
+                "startMs": 150,
+                "type": "reveal"
+              }
+            },
+            "fill": {
+              "token": "brand.accent"
+            },
+            "height": 248,
+            "id": "panel-edge",
+            "type": "rect",
+            "width": 13,
+            "x": 0,
+            "y": 44
+          },
+          {
+            "animations": {
+              "in": {
+                "direction": "down",
+                "distance": 248,
+                "durationMs": 800,
+                "easing": "ease-in-out",
+                "startMs": 0,
+                "type": "slide"
+              },
+              "out": {
+                "direction": "down",
+                "distance": 248,
+                "durationMs": 700,
+                "easing": "ease-in-out",
+                "startMs": 150,
+                "type": "slide"
+              }
+            },
+            "fill": {
+              "token": "brand.primary"
+            },
+            "height": 44,
+            "id": "bar",
+            "type": "rect",
+            "width": 1872,
+            "x": 0,
+            "y": 0
+          },
+          {
+            "animations": {
+              "in": {
+                "direction": "down",
+                "distance": 248,
+                "durationMs": 800,
+                "easing": "ease-in-out",
+                "startMs": 0,
+                "type": "slide"
+              },
+              "out": {
+                "direction": "down",
+                "distance": 248,
+                "durationMs": 700,
+                "easing": "ease-in-out",
+                "startMs": 150,
+                "type": "slide"
+              }
+            },
+            "fill": {
+              "token": "brand.accent"
+            },
+            "height": 44,
+            "id": "bar-edge",
+            "type": "rect",
+            "width": 13,
+            "x": 0,
+            "y": 0
+          },
+          {
+            "animations": {
+              "in": {
+                "direction": "down",
+                "distance": 248,
+                "durationMs": 800,
+                "easing": "ease-in-out",
+                "startMs": 0,
+                "type": "slide"
+              },
+              "out": {
+                "direction": "down",
+                "distance": 248,
+                "durationMs": 700,
+                "easing": "ease-in-out",
+                "startMs": 150,
+                "type": "slide"
+              }
+            },
+            "children": [
+              {
+                "children": [
+                  {
+                    "align": "left",
+                    "color": {
+                      "token": "brand.onPrimary"
+                    },
+                    "font": "Barlow",
+                    "fontSize": 38,
+                    "fontWeight": 700,
+                    "height": 36,
+                    "id": "label-text",
+                    "lineHeight": 1.2,
+                    "maxLines": 1,
+                    "overflow": "ellipsis",
+                    "text": {
+                      "field": "label"
+                    },
+                    "textTransform": "uppercase",
+                    "type": "text",
+                    "width": 1300,
+                    "x": 0,
+                    "y": 0
+                  }
+                ],
+                "height": 36,
+                "id": "label-group",
+                "maxWidth": 1300,
+                "minWidth": 1,
+                "type": "group",
+                "width": "auto",
+                "x": 0,
+                "y": 0
+              },
+              {
+                "children": [
+                  {
+                    "cornerRadius": 3.5,
+                    "fill": {
+                      "token": "brand.onPrimary"
+                    },
+                    "height": 7,
+                    "id": "topic-dot",
+                    "maxWidth": 7,
+                    "minWidth": 1,
+                    "type": "rect",
+                    "width": "auto",
+                    "x": 12,
+                    "y": 15
+                  },
+                  {
+                    "align": "left",
+                    "collapseWhenEmpty": true,
+                    "color": {
+                      "token": "brand.onPrimary"
+                    },
+                    "font": "Barlow",
+                    "fontSize": 38,
+                    "fontWeight": 400,
+                    "height": 36,
+                    "id": "topic-text",
+                    "lineHeight": 1.2,
+                    "maxLines": 1,
+                    "overflow": "ellipsis",
+                    "text": {
+                      "field": "topic"
+                    },
+                    "textTransform": "uppercase",
+                    "type": "text",
+                    "width": 466,
+                    "x": 32,
+                    "y": 0
+                  }
+                ],
+                "height": 36,
+                "id": "topic-group",
+                "maxWidth": 500,
+                "minWidth": 1,
+                "type": "group",
+                "width": "auto",
+                "x": 0,
+                "y": 0
+              }
+            ],
+            "flow": "horizontal",
+            "height": 36,
+            "id": "bar-content",
+            "type": "group",
+            "width": 1830,
+            "x": 30,
+            "y": 8
+          },
+          {
+            "animations": {
+              "in": {
+                "direction": "down",
+                "durationMs": 800,
+                "easing": "ease-in-out",
+                "feather": 0,
+                "startMs": 0,
+                "type": "reveal"
+              },
+              "out": {
+                "direction": "down",
+                "durationMs": 700,
+                "easing": "ease-in-out",
+                "feather": 0,
+                "startMs": 150,
+                "type": "reveal"
+              }
+            },
+            "children": [
+              {
+                "align": "right",
+                "animations": {
+                  "in": {
+                    "durationMs": 500,
+                    "easing": "ease-out",
+                    "startMs": 800,
+                    "type": "fade"
+                  },
+                  "out": {
+                    "durationMs": 250,
+                    "easing": "ease-in",
+                    "startMs": 0,
+                    "type": "fade"
+                  }
+                },
+                "collapseWhenEmpty": true,
+                "color": {
+                  "token": "brand.onPrimary"
+                },
+                "font": "Barlow",
+                "fontSize": 38,
+                "fontWeight": 700,
+                "height": 46,
+                "id": "asker-text",
+                "lineHeight": 1.2,
+                "maxLines": 1,
+                "minFontSize": 24,
+                "overflow": "ellipsis",
+                "text": {
+                  "field": "asker"
+                },
+                "textTransform": "uppercase",
+                "type": "text",
+                "width": 526,
+                "x": 24,
+                "y": 51
+              },
+              {
+                "align": "right",
+                "animations": {
+                  "in": {
+                    "durationMs": 500,
+                    "easing": "ease-out",
+                    "startMs": 800,
+                    "type": "fade"
+                  },
+                  "out": {
+                    "durationMs": 250,
+                    "easing": "ease-in",
+                    "startMs": 0,
+                    "type": "fade"
+                  }
+                },
+                "collapseWhenEmpty": true,
+                "color": {
+                  "token": "brand.onPrimary"
+                },
+                "font": "Barlow",
+                "fontSize": 30,
+                "fontWeight": 400,
+                "height": 36,
+                "id": "location-text",
+                "lineHeight": 1.2,
+                "maxLines": 1,
+                "opacity": 0.7,
+                "overflow": "ellipsis",
+                "text": {
+                  "field": "location"
+                },
+                "textTransform": "uppercase",
+                "type": "text",
+                "width": 464,
+                "x": 24,
+                "y": 97
+              },
+              {
+                "align": "left",
+                "animations": {
+                  "in": {
+                    "durationMs": 400,
+                    "easing": "ease-out",
+                    "startMs": 800,
+                    "type": "fade"
+                  },
+                  "out": {
+                    "durationMs": 250,
+                    "easing": "ease-in",
+                    "startMs": 0,
+                    "type": "fade"
+                  }
+                },
+                "asset": {
+                  "field": "flag"
+                },
+                "collapseWhenEmpty": true,
+                "fit": "contain",
+                "height": 27,
+                "id": "flag-image",
+                "missing": "hide",
+                "type": "image",
+                "verticalAlign": "center",
+                "width": 54,
+                "x": 496,
+                "y": 97
+              },
+              {
+                "cornerRadius": 5.5,
+                "fill": {
+                  "token": "brand.accent"
+                },
+                "height": 185,
+                "id": "divider",
+                "type": "rect",
+                "width": 11,
+                "x": 1846,
+                "y": 33
+              },
+              {
+                "align": "left",
+                "animations": {
+                  "in": {
+                    "distance": 40,
+                    "durationMs": 600,
+                    "easing": "quint-out",
+                    "startMs": 200,
+                    "type": "rise"
+                  },
+                  "out": {
+                    "durationMs": 250,
+                    "easing": "ease-in",
+                    "startMs": 0,
+                    "type": "fade"
+                  }
+                },
+                "color": {
+                  "token": "brand.onPrimary"
+                },
+                "font": "Barlow",
+                "fontSize": 38,
+                "fontWeight": 400,
+                "height": 140,
+                "id": "question-text",
+                "lineHeight": 1.2,
+                "maxLines": 3,
+                "minFontSize": 24,
+                "overflow": "wrap-then-ellipsis",
+                "text": {
+                  "field": "name"
+                },
+                "type": "text",
+                "width": 1240,
+                "x": 586,
+                "y": 46
+              }
+            ],
+            "height": 248,
+            "id": "panel-content",
+            "type": "group",
+            "width": 1872,
+            "x": 0,
+            "y": 44
+          }
+        ],
+        "metadata": {
+          "generator": "scripts/graphics/generate-style-packs.py",
+          "pack": "oh2"
+        },
+        "name": "OH2 Q&A question",
+        "schemaVersion": 1,
+        "templateId": "oh2-qa-question",
+        "templateVersion": 1
+      },
+      "packageRoot": "C:\\Program Files\\CoreVideoPro\\v1.4.0\\packs\\oh2"
+    },
+    {
+      "templateId": "studio-hour-lower-third-2-line",
+      "templateVersion": 1,
+      "manifestHash": "848d9348c054f85e6ce27078514c741b20d5c6fdc22ea3961ce0b1ee0e4f3caf",
+      "definition": {
+        "animations": {
+          "in": {
+            "type": "none"
+          },
+          "out": {
+            "durationMs": 200,
+            "easing": "ease-in",
+            "type": "fade"
+          }
+        },
+        "bounds": {
+          "height": 238,
+          "width": 1072
+        },
+        "brandTokens": [
+          "brand.accent",
+          "brand.onPrimaryMuted",
+          "brand.onSecondary",
+          "brand.primary",
+          "brand.secondary"
+        ],
+        "canvas": {
+          "height": 1080,
+          "width": 1920
+        },
+        "defaultPlacement": {
+          "anchor": "lower-left",
+          "scale": 1,
+          "x": 70,
+          "y": -146
+        },
+        "family": "lower-third",
+        "fields": [
+          {
+            "bindable": true,
+            "default": "Ada Otieno",
+            "id": "name",
+            "maxLength": 256,
+            "required": true,
+            "type": "string"
+          },
+          {
+            "bindable": true,
+            "default": "Head of Engineering, Northwind",
+            "id": "title",
+            "maxLength": 512,
+            "type": "string"
+          }
+        ],
+        "layers": [
+          {
+            "animations": {
+              "in": {
+                "direction": "left",
+                "durationMs": 400,
+                "easing": "expo-out",
+                "feather": 24,
+                "startMs": 150,
+                "type": "reveal"
+              },
+              "out": {
+                "direction": "left",
+                "durationMs": 260,
+                "easing": "ease-in",
+                "feather": 24,
+                "startMs": 0,
+                "type": "reveal"
+              }
+            },
+            "fill": {
+              "token": "brand.primary"
+            },
+            "fixed": true,
+            "height": 62,
+            "id": "title-bar",
+            "shadow": {
+              "blur": 15,
+              "color": "#00000059",
+              "dx": 0,
+              "dy": 8
+            },
+            "type": "rect",
+            "width": 800,
+            "x": 36,
+            "y": 140
+          },
+          {
+            "animations": {
+              "in": {
+                "direction": "left",
+                "durationMs": 400,
+                "easing": "expo-out",
+                "feather": 24,
+                "startMs": 0,
+                "type": "reveal"
+              },
+              "out": {
+                "direction": "left",
+                "durationMs": 260,
+                "easing": "ease-in",
+                "feather": 24,
+                "startMs": 0,
+                "type": "reveal"
+              }
+            },
+            "fill": {
+              "token": "brand.accent"
+            },
+            "fixed": true,
+            "height": 104,
+            "id": "name-edge",
+            "shadow": {
+              "blur": 15,
+              "color": "#00000059",
+              "dx": 0,
+              "dy": 8
+            },
+            "type": "rect",
+            "width": 940,
+            "x": 36,
+            "y": 36
+          },
+          {
+            "animations": {
+              "in": {
+                "direction": "left",
+                "durationMs": 400,
+                "easing": "expo-out",
+                "feather": 24,
+                "startMs": 80,
+                "type": "reveal"
+              },
+              "out": {
+                "direction": "left",
+                "durationMs": 260,
+                "easing": "ease-in",
+                "feather": 24,
+                "startMs": 0,
+                "type": "reveal"
+              }
+            },
+            "fill": {
+              "token": "brand.secondary"
+            },
+            "height": 104,
+            "id": "name-bar",
+            "type": "rect",
+            "width": 925,
+            "x": 51,
+            "y": 36
+          },
+          {
+            "align": "left",
+            "animations": {
+              "in": {
+                "distance": 10,
+                "durationMs": 300,
+                "easing": "quint-out",
+                "startMs": 250,
+                "type": "rise"
+              },
+              "out": {
+                "durationMs": 140,
+                "easing": "ease-in",
+                "startMs": 0,
+                "type": "fade"
+              }
+            },
+            "color": {
+              "token": "brand.onSecondary"
+            },
+            "font": "Barlow Condensed",
+            "fontSize": 69,
+            "fontWeight": 700,
+            "height": 84,
+            "id": "name-text",
+            "letterSpacing": 0.01,
+            "lineHeight": 1.2,
+            "maxLines": 1,
+            "overflow": "ellipsis",
+            "text": {
+              "field": "name"
+            },
+            "type": "text",
+            "width": 864,
+            "x": 82,
+            "y": 60
+          },
+          {
+            "align": "left",
+            "animations": {
+              "in": {
+                "distance": 10,
+                "durationMs": 300,
+                "easing": "quint-out",
+                "startMs": 330,
+                "type": "rise"
+              },
+              "out": {
+                "durationMs": 140,
+                "easing": "ease-in",
+                "startMs": 0,
+                "type": "fade"
+              }
+            },
+            "color": {
+              "token": "brand.onPrimaryMuted"
+            },
+            "font": "Barlow",
+            "fontSize": 34,
+            "fontWeight": 600,
+            "height": 40,
+            "id": "title-text",
+            "letterSpacing": 0.08,
+            "lineHeight": 1.2,
+            "maxLines": 1,
+            "overflow": "ellipsis",
+            "text": {
+              "field": "title"
+            },
+            "textTransform": "uppercase",
+            "type": "text",
+            "width": 724,
+            "x": 82,
+            "y": 155
+          }
+        ],
+        "metadata": {
+          "generator": "scripts/graphics/generate-style-packs.py",
+          "pack": "studio-hour"
+        },
+        "name": "Studio Hour two-line",
+        "schemaVersion": 1,
+        "templateId": "studio-hour-lower-third-2-line",
+        "templateVersion": 1
+      },
+      "packageRoot": "C:\\Program Files\\CoreVideoPro\\v1.4.0\\packs\\studio-hour"
+    },
+    {
+      "templateId": "news-signal-tile-name",
+      "templateVersion": 1,
+      "manifestHash": "a5ed1cbb285b419485c26f80a76b11560041067bf77270aee515ea1f8dff3a0b",
+      "definition": {
+        "animations": {
+          "in": {
+            "durationMs": 200,
+            "easing": "ease-out",
+            "type": "fade"
+          },
+          "out": {
+            "durationMs": 200,
+            "easing": "ease-in",
+            "type": "fade"
+          }
+        },
+        "bounds": {
+          "height": 84,
+          "width": 560
+        },
+        "brandTokens": [
+          "brand.accent",
+          "brand.onPrimary",
+          "brand.onPrimaryMuted",
+          "brand.primary",
+          "brand.surface"
+        ],
+        "canvas": {
+          "height": 1080,
+          "width": 1920
+        },
+        "defaultPlacement": {
+          "anchor": "lower-left",
+          "scale": 1,
+          "x": 16,
+          "y": -16
+        },
+        "family": "lower-third",
+        "fields": [
+          {
+            "bindable": true,
+            "default": "Ada Otieno",
+            "id": "name",
+            "maxLength": 128,
+            "required": true,
+            "type": "string"
+          },
+          {
+            "bindable": true,
+            "default": "Head of Engineering",
+            "id": "title",
+            "maxLength": 128,
+            "type": "string"
+          }
+        ],
+        "layers": [
+          {
+            "animations": {
+              "in": {
+                "direction": "down",
+                "durationMs": 200,
+                "easing": "expo-out",
+                "startMs": 0,
+                "type": "wipe"
+              },
+              "out": {
+                "direction": "down",
+                "durationMs": 140,
+                "easing": "ease-in",
+                "startMs": 0,
+                "type": "wipe"
+              }
+            },
+            "fill": {
+              "token": "brand.accent"
+            },
+            "height": 84,
+            "id": "strip",
+            "type": "rect",
+            "width": 8,
+            "x": 0,
+            "y": 0
+          },
+          {
+            "fill": {
+              "angle": 180,
+              "stops": [
+                {
+                  "token": "brand.primary"
+                },
+                {
+                  "token": "brand.surface"
+                }
+              ],
+              "type": "linear"
+            },
+            "height": 84,
+            "id": "name-bar",
+            "type": "rect",
+            "width": 552,
+            "x": 8,
+            "y": 0
+          },
+          {
+            "fill": "#FFFFFF33",
+            "fixed": true,
+            "height": 2,
+            "id": "highlight",
+            "type": "rect",
+            "width": 552,
+            "x": 8,
+            "y": 0
+          },
+          {
+            "align": "left",
+            "color": {
+              "token": "brand.onPrimary"
+            },
+            "font": "Barlow Semi Condensed",
+            "fontSize": 38,
+            "fontWeight": 600,
+            "height": 48,
+            "id": "name-text",
+            "lineHeight": 1.2,
+            "maxLines": 1,
+            "overflow": "ellipsis",
+            "text": {
+              "field": "name"
+            },
+            "type": "text",
+            "width": 514,
+            "x": 30,
+            "y": 7
+          },
+          {
+            "align": "left",
+            "collapseWhenEmpty": true,
+            "color": {
+              "token": "brand.onPrimaryMuted"
+            },
+            "font": "Barlow Semi Condensed",
+            "fontSize": 22,
+            "fontWeight": 400,
+            "height": 26,
+            "id": "title-text",
+            "lineHeight": 1.2,
+            "maxLines": 1,
+            "overflow": "ellipsis",
+            "text": {
+              "field": "title"
+            },
+            "type": "text",
+            "width": 514,
+            "x": 30,
+            "y": 53
+          }
+        ],
+        "metadata": {
+          "generator": "scripts/graphics/generate-style-packs.py",
+          "pack": "news-signal",
+          "tileName": "full"
+        },
+        "name": "News Signal tile name",
+        "schemaVersion": 1,
+        "templateId": "news-signal-tile-name",
+        "templateVersion": 1
+      },
+      "packageRoot": "C:\\Program Files\\CoreVideoPro\\v1.4.0\\packs\\news-signal"
+    }
+  ],
+  "studioLowerThird": {
+    "cue": {
+      "id": "studio-9d6921952d314340ac875f347dab61fc",
+      "name": "Webinar · Guest introduction",
+      "scope": "global",
+      "sceneId": "",
+      "sourceId": "",
+      "draft": {
+        "templateId": "compact-solid",
+        "templateVersion": 1,
+        "fields": {
+          "name": "Guest Name",
+          "title": "Guest title"
+        },
+        "style": {
+          "version": 1,
+          "preset": "compact-solid",
+          "anchor": "lower-left",
+          "fontFamily": "Segoe UI",
+          "nameSize": 42,
+          "titleSize": 28,
+          "nameColor": "#FFFFFF",
+          "titleColor": "#E1E9F2",
+          "backgroundColor": "#172433",
+          "accentColor": "#B99AFF",
+          "backgroundOpacity": 0.9,
+          "padding": 20,
+          "width": 0.6,
+          "cornerRadius": 8,
+          "safeOffsetX": 0.05,
+          "safeOffsetY": 0.06,
+          "showLogo": true,
+          "logoScale": 1,
+          "isValid": true
+        },
+        "animations": {
+          "layers": "own",
+          "in": {
+            "type": "fade",
+            "direction": "left",
+            "easing": "ease-out",
+            "durationMs": 250
+          },
+          "out": {
+            "type": "fade",
+            "direction": "left",
+            "easing": "ease-in",
+            "durationMs": 200
+          }
+        },
+        "placement": null,
+        "scratch": null,
+        "image": {
+          "templateId": "image-b05b1210e73ccd38ad9b35c580ce4646",
+          "templateVersion": 1,
+          "assetId": "logo"
+        }
+      },
+      "clockConfiguration": null
+    },
+    "followProgramSource": true
+  },
+  "stylePresets": {},
+  "templateStyles": {},
+  "brand": null,
+  "sourceOverrides": null,
+  "automationRules": [],
+  "playlist": [
+    {
+      "id": "qa-question",
+      "kind": "title",
+      "name": "Q&A question",
+      "hotkey": "F1",
+      "playOutAfterMs": 0,
+      "templateId": "oh2-qa-question",
+      "feed": "ohg.question",
+      "questions": {
+        "items": [
+          {
+            "id": "q-1",
+            "asker": "Asker 1",
+            "text": "Placeholder question 1?",
+            "answered": true
+          },
+          {
+            "id": "q-2",
+            "asker": "Asker 2",
+            "text": "Placeholder question 2?",
+            "answered": true
+          },
+          {
+            "id": "q-3",
+            "asker": "Asker 3",
+            "text": "Placeholder question 3?",
+            "answered": true
+          },
+          {
+            "id": "q-4",
+            "asker": "Asker 4",
+            "text": "Placeholder question 4?",
+            "answered": true
+          },
+          {
+            "id": "q-5",
+            "asker": "Asker 5",
+            "text": "Placeholder question 5?",
+            "answered": true
+          },
+          {
+            "id": "q-6",
+            "asker": "Asker 6",
+            "text": "Placeholder question 6?",
+            "answered": true
+          },
+          {
+            "id": "q-7",
+            "asker": "Asker 7",
+            "text": "Placeholder question 7?",
+            "answered": true
+          }
+        ],
+        "currentId": "q-7"
+      },
+      "templateVersion": 1,
+      "fields": {
+        "label": "Producer Question",
+        "name": "Placeholder question text?",
+        "title": "from Asker One",
+        "asker": "Asker One",
+        "location": "City One",
+        "flag": "",
+        "topic": "General Questions"
+      },
+      "style": {
+        "version": 1,
+        "preset": "compact-solid",
+        "anchor": "lower-left",
+        "fontFamily": "Segoe UI",
+        "nameSize": 42,
+        "titleSize": 28,
+        "nameColor": "#F4F7FA",
+        "titleColor": "#44C1A1",
+        "backgroundColor": "#0C1118",
+        "accentColor": "#44C1A1",
+        "backgroundOpacity": 0.9,
+        "padding": 20,
+        "width": 0.6,
+        "cornerRadius": 8,
+        "safeOffsetX": 0.05,
+        "safeOffsetY": 0.06,
+        "showLogo": true,
+        "logoScale": 1,
+        "isValid": true
+      },
+      "imagePath": null,
+      "image": null,
+      "followSources": false,
+      "dataBinding": null,
+      "sourceMappings": {},
+      "showClock": false,
+      "motion": null,
+      "variants": [],
+      "placement": {
+        "anchor": "lower-center",
+        "x": 0,
+        "y": -54,
+        "scale": 0.923
+      },
+      "clock": null,
+      "sceneTies": {
+        "mode": "only",
+        "scenes": [
+          {
+            "sceneId": "custom-5f82a78c",
+            "sceneName": "Hands Raised"
+          }
+        ]
+      }
+    },
+    {
+      "id": "title",
+      "kind": "title",
+      "name": "Show title",
+      "hotkey": "F2",
+      "playOutAfterMs": 0,
+      "templateId": "centered-title",
+      "templateVersion": 1,
+      "fields": {
+        "heading": "Show title placeholder",
+        "subtitle": "Subtitle placeholder",
+        "text-size": 64
+      },
+      "style": {
+        "version": 1,
+        "preset": "compact-solid",
+        "anchor": "lower-left",
+        "fontFamily": "Segoe UI",
+        "nameSize": 42,
+        "titleSize": 28,
+        "nameColor": "#F4F7FA",
+        "titleColor": "#44C1A1",
+        "backgroundColor": "#0C1118",
+        "accentColor": "#44C1A1",
+        "backgroundOpacity": 0.9,
+        "padding": 20,
+        "width": 0.6,
+        "cornerRadius": 8,
+        "safeOffsetX": 0.05,
+        "safeOffsetY": 0.06,
+        "showLogo": true,
+        "logoScale": 1,
+        "isValid": true
+      },
+      "imagePath": null,
+      "image": null,
+      "followSources": false,
+      "dataBinding": null,
+      "sourceMappings": {},
+      "showClock": false,
+      "motion": null,
+      "variants": [],
+      "placement": {
+        "anchor": "center",
+        "x": 2.56683349609375,
+        "y": 0,
+        "scale": 1
+      },
+      "clock": null
+    },
+    {
+      "id": "live-bug",
+      "kind": "liveBug",
+      "name": "LIVE bug",
+      "hotkey": "F4",
+      "playOutAfterMs": 0,
+      "templateId": "clock-panel",
+      "templateVersion": 1,
+      "fields": {
+        "label": "BACK IN"
+      },
+      "style": {
+        "version": 1,
+        "preset": "compact-solid",
+        "anchor": "lower-left",
+        "fontFamily": "Segoe UI",
+        "nameSize": 42,
+        "titleSize": 28,
+        "nameColor": "#F4F7FA",
+        "titleColor": "#44C1A1",
+        "backgroundColor": "#0C1118",
+        "accentColor": "#44C1A1",
+        "backgroundOpacity": 0.9,
+        "padding": 20,
+        "width": 0.6,
+        "cornerRadius": 8,
+        "safeOffsetX": 0.05,
+        "safeOffsetY": 0.06,
+        "showLogo": true,
+        "logoScale": 1,
+        "isValid": true
+      },
+      "imagePath": null,
+      "image": null,
+      "followSources": false,
+      "dataBinding": null,
+      "sourceMappings": {},
+      "showClock": true,
+      "motion": null,
+      "variants": [],
+      "placement": null,
+      "clock": {
+        "mode": "countdown",
+        "zone": "local",
+        "format": "hms",
+        "finish": "hold-zero",
+        "offsetMinutes": 0,
+        "durationSeconds": 90,
+        "restoreRemainingSeconds": null
+      },
+      "brandOverrides": {
+        "brand.primary": "#0C1118E6",
+        "brand.onPrimary": "#F4F7FAFF",
+        "brand.onPrimaryMuted": "#44C1A1FF"
+      },
+      "stack": true
+    },
+    {
+      "id": "logo-2",
+      "kind": "logo",
+      "name": "Logo",
+      "hotkey": "",
+      "playOutAfterMs": 0,
+      "templateId": "image-b05b1210e73ccd38ad9b35c580ce4646",
+      "templateVersion": 1,
+      "fields": {},
+      "style": {
+        "version": 1,
+        "preset": "compact-solid",
+        "anchor": "lower-left",
+        "fontFamily": "Segoe UI",
+        "nameSize": 42,
+        "titleSize": 28,
+        "nameColor": "#F4F7FA",
+        "titleColor": "#44C1A1",
+        "backgroundColor": "#0C1118",
+        "accentColor": "#44C1A1",
+        "backgroundOpacity": 0.9,
+        "padding": 20,
+        "width": 0.6,
+        "cornerRadius": 8,
+        "safeOffsetX": 0.05,
+        "safeOffsetY": 0.06,
+        "showLogo": true,
+        "logoScale": 1,
+        "isValid": true
+      },
+      "imagePath": null,
+      "image": null,
+      "followSources": false,
+      "dataBinding": null,
+      "sourceMappings": {},
+      "showClock": false,
+      "motion": null,
+      "variants": [],
+      "placement": {
+        "anchor": "lower-left",
+        "x": 1657.5000433444986,
+        "y": -834.2999969959258,
+        "scale": 1
+      },
+      "clock": null,
+      "brandOverrides": {
+        "brand.primary": "#0C1118E6",
+        "brand.onPrimary": "#F4F7FAFF",
+        "brand.onPrimaryMuted": "#44C1A1FF"
+      },
+      "stack": true
+    },
+    {
+      "id": "news-signal-anchor",
+      "kind": "guest",
+      "name": "Talk Studio lower third",
+      "hotkey": "F9",
+      "playOutAfterMs": 8000,
+      "templateId": "studio-hour-lower-third-2-line",
+      "templateVersion": 1,
+      "fields": {
+        "name": "Name",
+        "title": "Title placeholder"
+      },
+      "style": {
+        "version": 1,
+        "preset": "compact-solid",
+        "anchor": "lower-left",
+        "fontFamily": "Segoe UI",
+        "nameSize": 42,
+        "titleSize": 28,
+        "nameColor": "#F4F7FA",
+        "titleColor": "#44C1A1",
+        "backgroundColor": "#0C1118",
+        "accentColor": "#44C1A1",
+        "backgroundOpacity": 0.9,
+        "padding": 20,
+        "width": 0.6,
+        "cornerRadius": 8,
+        "safeOffsetX": 0.05,
+        "safeOffsetY": 0.06,
+        "showLogo": true,
+        "logoScale": 1,
+        "isValid": true
+      },
+      "imagePath": null,
+      "image": null,
+      "followSources": true,
+      "dataBinding": null,
+      "sourceMappings": {},
+      "showClock": false,
+      "motion": null,
+      "variants": [],
+      "placement": {
+        "anchor": "lower-left",
+        "x": 96,
+        "y": -54,
+        "scale": 1
+      },
+      "clock": null
+    },
+    {
+      "id": "tile-names",
+      "kind": "tileNames",
+      "name": "Tile names",
+      "hotkey": "",
+      "playOutAfterMs": 0,
+      "templateId": "news-signal-tile-name",
+      "templateVersion": 1,
+      "fields": {},
+      "style": {
+        "version": 1,
+        "preset": "compact-solid",
+        "anchor": "lower-left",
+        "fontFamily": "Segoe UI",
+        "nameSize": 42,
+        "titleSize": 28,
+        "nameColor": "#F4F7FA",
+        "titleColor": "#44C1A1",
+        "backgroundColor": "#0C1118",
+        "accentColor": "#44C1A1",
+        "backgroundOpacity": 0.9,
+        "padding": 20,
+        "width": 0.6,
+        "cornerRadius": 8,
+        "safeOffsetX": 0.05,
+        "safeOffsetY": 0.06,
+        "showLogo": true,
+        "logoScale": 1,
+        "isValid": true
+      },
+      "imagePath": null,
+      "image": null,
+      "followSources": false,
+      "dataBinding": null,
+      "sourceMappings": {},
+      "showClock": false,
+      "motion": null,
+      "variants": [],
+      "placement": null,
+      "clock": null,
+      "sceneTies": {
+        "mode": "only",
+        "scenes": [
+          {
+            "sceneId": "custom-3356fc09",
+            "sceneName": "CoreVideo Tiles 2"
+          }
+        ]
+      }
+    },
+    {
+      "id": "news-signal-clock-bug",
+      "kind": "liveBug",
+      "name": "News Signal clock bug",
+      "hotkey": "",
+      "playOutAfterMs": 0,
+      "templateId": "news-signal-clock-bug",
+      "templateVersion": 1,
+      "fields": {
+        "time": "19:42",
+        "zone": "ET"
+      },
+      "style": {
+        "version": 1,
+        "preset": "compact-solid",
+        "anchor": "lower-left",
+        "fontFamily": "Segoe UI",
+        "nameSize": 42,
+        "titleSize": 28,
+        "nameColor": "#F4F7FA",
+        "titleColor": "#44C1A1",
+        "backgroundColor": "#0C1118",
+        "accentColor": "#44C1A1",
+        "backgroundOpacity": 0.9,
+        "padding": 20,
+        "width": 0.6,
+        "cornerRadius": 8,
+        "safeOffsetX": 0.05,
+        "safeOffsetY": 0.06,
+        "showLogo": true,
+        "logoScale": 1,
+        "isValid": true
+      },
+      "imagePath": null,
+      "image": null,
+      "followSources": false,
+      "dataBinding": null,
+      "sourceMappings": {},
+      "showClock": true,
+      "motion": null,
+      "variants": [],
+      "placement": {
+        "anchor": "upper-left",
+        "x": 96,
+        "y": 54,
+        "scale": 1
+      },
+      "clock": {
+        "mode": "wall",
+        "zone": "local",
+        "format": "hms",
+        "finish": "hold-zero",
+        "offsetMinutes": 0,
+        "durationSeconds": 300,
+        "restoreRemainingSeconds": null
+      },
+      "stack": true
+    },
+    {
+      "id": "guest-fade",
+      "kind": "guest",
+      "name": "Guest fade",
+      "hotkey": "",
+      "playOutAfterMs": 0,
+      "templateId": "studio-hour-lower-third-2-line",
+      "templateVersion": 1,
+      "fields": {
+        "name": "Name",
+        "title": "Title placeholder"
+      },
+      "style": {
+        "version": 1,
+        "preset": "compact-solid",
+        "anchor": "lower-left",
+        "fontFamily": "Segoe UI",
+        "nameSize": 42,
+        "titleSize": 28,
+        "nameColor": "#F4F7FA",
+        "titleColor": "#44C1A1",
+        "backgroundColor": "#0C1118",
+        "accentColor": "#44C1A1",
+        "backgroundOpacity": 0.9,
+        "padding": 20,
+        "width": 0.6,
+        "cornerRadius": 8,
+        "safeOffsetX": 0.05,
+        "safeOffsetY": 0.06,
+        "showLogo": true,
+        "logoScale": 1,
+        "isValid": true
+      },
+      "imagePath": null,
+      "image": null,
+      "followSources": true,
+      "dataBinding": null,
+      "sourceMappings": {},
+      "showClock": false,
+      "motion": {
+        "layers": "own",
+        "in": {
+          "type": "fade",
+          "direction": "left",
+          "easing": "ease-out",
+          "durationMs": 300
+        },
+        "out": {
+          "type": "fade",
+          "direction": "left",
+          "easing": "ease-in",
+          "durationMs": 200
+        }
+      },
+      "variants": [],
+      "placement": null,
+      "clock": null
+    },
+    {
+      "id": "guest-slide",
+      "kind": "guest",
+      "name": "Guest slide",
+      "hotkey": "",
+      "playOutAfterMs": 0,
+      "templateId": "studio-hour-lower-third-2-line",
+      "templateVersion": 1,
+      "fields": {
+        "name": "Name",
+        "title": "Title placeholder"
+      },
+      "style": {
+        "version": 1,
+        "preset": "compact-solid",
+        "anchor": "lower-left",
+        "fontFamily": "Segoe UI",
+        "nameSize": 42,
+        "titleSize": 28,
+        "nameColor": "#F4F7FA",
+        "titleColor": "#44C1A1",
+        "backgroundColor": "#0C1118",
+        "accentColor": "#44C1A1",
+        "backgroundOpacity": 0.9,
+        "padding": 20,
+        "width": 0.6,
+        "cornerRadius": 8,
+        "safeOffsetX": 0.05,
+        "safeOffsetY": 0.06,
+        "showLogo": true,
+        "logoScale": 1,
+        "isValid": true
+      },
+      "imagePath": null,
+      "image": null,
+      "followSources": true,
+      "dataBinding": null,
+      "sourceMappings": {},
+      "showClock": false,
+      "motion": {
+        "layers": "own",
+        "in": {
+          "type": "slide",
+          "direction": "left",
+          "easing": "ease-out",
+          "durationMs": 300
+        },
+        "out": {
+          "type": "slide",
+          "direction": "left",
+          "easing": "ease-in",
+          "durationMs": 200
+        }
+      },
+      "variants": [],
+      "placement": null,
+      "clock": null
+    },
+    {
+      "id": "clock-fast",
+      "kind": "liveBug",
+      "name": "Clock fast fade",
+      "hotkey": "",
+      "playOutAfterMs": 0,
+      "templateId": "news-signal-clock-bug",
+      "templateVersion": 1,
+      "fields": {
+        "time": "19:42",
+        "zone": "ET"
+      },
+      "style": {
+        "version": 1,
+        "preset": "compact-solid",
+        "anchor": "lower-left",
+        "fontFamily": "Segoe UI",
+        "nameSize": 42,
+        "titleSize": 28,
+        "nameColor": "#F4F7FA",
+        "titleColor": "#44C1A1",
+        "backgroundColor": "#0C1118",
+        "accentColor": "#44C1A1",
+        "backgroundOpacity": 0.9,
+        "padding": 20,
+        "width": 0.6,
+        "cornerRadius": 8,
+        "safeOffsetX": 0.05,
+        "safeOffsetY": 0.06,
+        "showLogo": true,
+        "logoScale": 1,
+        "isValid": true
+      },
+      "imagePath": null,
+      "image": null,
+      "followSources": false,
+      "dataBinding": null,
+      "sourceMappings": {},
+      "showClock": true,
+      "motion": {
+        "layers": "own",
+        "in": {
+          "type": "fade",
+          "direction": "left",
+          "easing": "ease-out",
+          "durationMs": 300
+        },
+        "out": {
+          "type": "fade",
+          "direction": "left",
+          "easing": "ease-in",
+          "durationMs": 200
+        }
+      },
+      "variants": [],
+      "placement": null,
+      "clock": {
+        "mode": "wall",
+        "zone": "local",
+        "format": "hms",
+        "finish": "hold-zero",
+        "offsetMinutes": 0,
+        "durationSeconds": 300,
+        "restoreRemainingSeconds": null
+      },
+      "motionSpeed": 1.5,
+      "stack": true
+    }
+  ],
+  "shotLayouts": [
+    {
+      "id": "panel",
+      "name": "Panel",
+      "sceneId": "panel",
+      "rowIds": [
+        "logo"
+      ],
+      "rowSettings": {},
+      "hotkey": "Shift+F3",
+      "playOutOthers": false
+    },
+    {
+      "id": "clean",
+      "name": "Clean",
+      "sceneId": "",
+      "rowIds": [],
+      "rowSettings": {},
+      "hotkey": "Shift+F11",
+      "playOutOthers": true
+    }
+  ],
+  "designs": [
+    {
+      "designId": "design-lower-third-063a59",
+      "name": "Lower third",
+      "family": "lower-third",
+      "templateId": "design-lower-third-063a59",
+      "templateVersion": 5,
+      "definition": {
+        "animations": {
+          "in": {
+            "durationMs": 250,
+            "easing": "ease-out",
+            "type": "fade"
+          },
+          "out": {
+            "direction": "left",
+            "durationMs": 250,
+            "easing": "ease-in",
+            "type": "fade"
+          }
+        },
+        "bounds": {
+          "height": 168,
+          "width": 1060
+        },
+        "brandTokens": [
+          "brand.primary",
+          "brand.onPrimary",
+          "brand.accent",
+          "brand.fontBody"
+        ],
+        "canvas": {
+          "height": 1080,
+          "width": 1920
+        },
+        "defaultPlacement": {
+          "anchor": "lower-left",
+          "scale": 1,
+          "x": 96,
+          "y": -54
+        },
+        "family": "lower-third",
+        "fields": [
+          {
+            "bindable": true,
+            "default": "Name",
+            "id": "name",
+            "maxLength": 128,
+            "required": true,
+            "type": "string"
+          },
+          {
+            "bindable": true,
+            "default": "Title",
+            "id": "title",
+            "maxLength": 256,
+            "type": "string"
+          }
+        ],
+        "layers": [
+          {
+            "animations": {
+              "in": {
+                "durationMs": 0,
+                "easing": "ease-out",
+                "startMs": 0,
+                "type": "cut"
+              },
+              "out": {
+                "durationMs": 0,
+                "easing": "ease-in",
+                "startMs": 250,
+                "type": "cut"
+              }
+            },
+            "backdrop": {
+              "blur": 32,
+              "tint": "#0A0F1866"
+            },
+            "fill": {
+              "token": "brand.primary"
+            },
+            "height": 168,
+            "id": "plate",
+            "metadata": {
+              "label": "Plate"
+            },
+            "opacity": 0.56,
+            "type": "rect",
+            "width": 1060,
+            "x": 0,
+            "y": 0
+          },
+          {
+            "animations": {
+              "in": {
+                "durationMs": 250,
+                "easing": "ease-out",
+                "startMs": 0,
+                "type": "fade"
+              },
+              "out": {
+                "durationMs": 250,
+                "easing": "ease-in",
+                "startMs": 0,
+                "type": "fade"
+              }
+            },
+            "fill": {
+              "token": "brand.accent"
+            },
+            "height": 168,
+            "id": "accent",
+            "metadata": {
+              "label": "Accent bar"
+            },
+            "type": "rect",
+            "width": 8,
+            "x": 0,
+            "y": 0
+          },
+          {
+            "align": "left",
+            "animations": {
+              "in": {
+                "durationMs": 250,
+                "easing": "ease-out",
+                "startMs": 0,
+                "type": "fade"
+              },
+              "out": {
+                "durationMs": 250,
+                "easing": "ease-in",
+                "startMs": 0,
+                "type": "fade"
+              }
+            },
+            "color": {
+              "token": "brand.onPrimary"
+            },
+            "font": {
+              "token": "brand.fontBody"
+            },
+            "fontSize": 42,
+            "fontWeight": 600,
+            "height": 62,
+            "id": "name-label",
+            "lineHeight": 1.2,
+            "maxLines": 1,
+            "metadata": {
+              "label": "Name"
+            },
+            "overflow": "ellipsis",
+            "text": {
+              "field": "name"
+            },
+            "type": "text",
+            "width": 996,
+            "x": 14.413783106310603,
+            "y": 61.1378763133082
+          },
+          {
+            "align": "left",
+            "animations": {
+              "in": {
+                "durationMs": 250,
+                "easing": "ease-in",
+                "startMs": 0,
+                "type": "fade"
+              },
+              "out": {
+                "durationMs": 250,
+                "easing": "ease-out",
+                "startMs": 0,
+                "type": "fade"
+              }
+            },
+            "collapseWhenEmpty": true,
+            "color": {
+              "token": "brand.onPrimary"
+            },
+            "font": {
+              "token": "brand.fontBody"
+            },
+            "fontSize": 28,
+            "fontWeight": 600,
+            "height": 42,
+            "id": "title-label",
+            "lineHeight": 1.2,
+            "maxLines": 1,
+            "metadata": {
+              "label": "Title"
+            },
+            "overflow": "ellipsis",
+            "text": {
+              "field": "title"
+            },
+            "type": "text",
+            "width": 996,
+            "x": 16.482752832873103,
+            "y": 126.00002104660553
+          }
+        ],
+        "metadata": {},
+        "name": "Lower third",
+        "schemaVersion": 1,
+        "templateId": "design-lower-third-063a59",
+        "templateVersion": 5
+      },
+      "assets": [],
+      "updatedAt": "2026-11-28T14:38:03.5743332+00:00",
+      "packageRoot": null
+    },
+    {
+      "designId": "design-lower-third-6b9e73",
+      "name": "Lower third",
+      "family": "lower-third",
+      "templateId": "design-lower-third-6b9e73",
+      "templateVersion": 2,
+      "definition": {
+        "animations": {
+          "in": {
+            "durationMs": 250,
+            "easing": "ease-out",
+            "type": "fade"
+          },
+          "out": {
+            "durationMs": 200,
+            "easing": "ease-in",
+            "type": "fade"
+          }
+        },
+        "bounds": {
+          "height": 168,
+          "width": 1060
+        },
+        "brandTokens": [
+          "brand.primary",
+          "brand.onPrimary",
+          "brand.accent",
+          "brand.fontBody",
+          "brand.foreground"
+        ],
+        "canvas": {
+          "height": 1080,
+          "width": 1920
+        },
+        "defaultPlacement": {
+          "anchor": "lower-left",
+          "scale": 1,
+          "x": 96,
+          "y": -54
+        },
+        "family": "lower-third",
+        "fields": [
+          {
+            "bindable": true,
+            "default": "Name",
+            "id": "name",
+            "maxLength": 128,
+            "required": true,
+            "type": "string"
+          },
+          {
+            "bindable": true,
+            "default": "Title",
+            "id": "title",
+            "maxLength": 256,
+            "type": "string"
+          }
+        ],
+        "layers": [
+          {
+            "fill": {
+              "token": "brand.primary"
+            },
+            "height": 168,
+            "id": "plate",
+            "metadata": {
+              "label": "Plate"
+            },
+            "opacity": 1,
+            "type": "rect",
+            "width": 1060,
+            "x": 0,
+            "y": 0
+          },
+          {
+            "fill": {
+              "token": "brand.accent"
+            },
+            "height": 168,
+            "id": "accent",
+            "metadata": {
+              "label": "Accent bar"
+            },
+            "opacity": 1,
+            "type": "rect",
+            "width": 8,
+            "x": 0,
+            "y": 0
+          },
+          {
+            "align": "left",
+            "color": {
+              "token": "brand.foreground"
+            },
+            "font": {
+              "token": "brand.fontBody"
+            },
+            "fontSize": 42,
+            "fontWeight": 600,
+            "height": 62,
+            "id": "name-label",
+            "lineHeight": 1.2,
+            "maxLines": 1,
+            "metadata": {
+              "label": "Name"
+            },
+            "overflow": "ellipsis",
+            "text": {
+              "field": "name"
+            },
+            "type": "text",
+            "width": 996,
+            "x": 15.448264286435858,
+            "y": 58.03447223531782
+          },
+          {
+            "align": "left",
+            "collapseWhenEmpty": true,
+            "color": {
+              "token": "brand.primary"
+            },
+            "font": {
+              "token": "brand.fontBody"
+            },
+            "fontSize": 28,
+            "fontWeight": 600,
+            "height": 42,
+            "id": "title-label",
+            "lineHeight": 1.2,
+            "maxLines": 1,
+            "metadata": {
+              "label": "Title"
+            },
+            "overflow": "ellipsis",
+            "text": {
+              "field": "name"
+            },
+            "type": "text",
+            "width": 996,
+            "x": 32,
+            "y": 94
+          }
+        ],
+        "name": "Lower third",
+        "schemaVersion": 1,
+        "templateId": "design-lower-third-6b9e73",
+        "templateVersion": 2
+      },
+      "assets": [],
+      "updatedAt": "2026-11-13T01:56:26.4517861+00:00",
+      "packageRoot": null
+    },
+    {
+      "designId": "design-tile-names-plate-2b2f3b",
+      "name": "Tile names plate",
+      "family": "lower-third",
+      "templateId": "design-tile-names-plate-2b2f3b",
+      "templateVersion": 1,
+      "definition": {
+        "animations": {
+          "in": {
+            "type": "none"
+          },
+          "out": {
+            "durationMs": 200,
+            "easing": "ease-in",
+            "type": "fade"
+          }
+        },
+        "bounds": {
+          "height": 84,
+          "width": 560
+        },
+        "brandTokens": [
+          "brand.onPrimary",
+          "brand.onPrimaryMuted",
+          "brand.primary"
+        ],
+        "canvas": {
+          "height": 1080,
+          "width": 1920
+        },
+        "defaultPlacement": {
+          "anchor": "lower-left",
+          "scale": 1,
+          "x": 16,
+          "y": -16
+        },
+        "family": "lower-third",
+        "fields": [
+          {
+            "bindable": true,
+            "default": "Ada Otieno",
+            "id": "name",
+            "maxLength": 128,
+            "required": true,
+            "type": "string"
+          },
+          {
+            "bindable": true,
+            "default": "Head of Engineering",
+            "id": "title",
+            "maxLength": 128,
+            "type": "string"
+          }
+        ],
+        "layers": [
+          {
+            "animations": {
+              "in": {
+                "durationMs": 400,
+                "easing": "ease-out",
+                "startMs": 0,
+                "type": "pop"
+              },
+              "out": {
+                "durationMs": 200,
+                "easing": "ease-in",
+                "startMs": 0,
+                "type": "fade"
+              }
+            },
+            "cornerRadius": 30,
+            "fill": {
+              "token": "brand.primary"
+            },
+            "height": 84,
+            "id": "name-pill",
+            "type": "rect",
+            "width": 560,
+            "x": 0,
+            "y": 0
+          },
+          {
+            "align": "left",
+            "color": {
+              "token": "brand.onPrimary"
+            },
+            "font": "Poppins",
+            "fontSize": 32,
+            "fontWeight": 600,
+            "height": 48,
+            "id": "name-text",
+            "lineHeight": 1.2,
+            "maxLines": 1,
+            "overflow": "ellipsis",
+            "text": {
+              "field": "name"
+            },
+            "type": "text",
+            "width": 500,
+            "x": 30,
+            "y": 6
+          },
+          {
+            "align": "left",
+            "collapseWhenEmpty": true,
+            "color": {
+              "token": "brand.onPrimaryMuted"
+            },
+            "font": "Poppins",
+            "fontSize": 19,
+            "fontWeight": 500,
+            "height": 26,
+            "id": "title-text",
+            "lineHeight": 1.2,
+            "maxLines": 1,
+            "overflow": "ellipsis",
+            "text": {
+              "field": "title"
+            },
+            "type": "text",
+            "width": 500,
+            "x": 30,
+            "y": 52
+          }
+        ],
+        "metadata": {
+          "generator": "scripts/graphics/generate-style-packs.py",
+          "pack": "talk-studio",
+          "tileName": "full"
+        },
+        "name": "Tile names plate",
+        "schemaVersion": 1,
+        "templateId": "design-tile-names-plate-2b2f3b",
+        "templateVersion": 1
+      },
+      "assets": [],
+      "updatedAt": "2026-12-04T13:13:00.7397921+00:00",
+      "packageRoot": "C:\\Program Files\\CoreVideoPro\\v1.4.0\\packs\\talk-studio",
+      "tileName": {
+        "variant": "full",
+        "partnerDesignId": "design-tile-names-plate-compact-621447"
+      }
+    },
+    {
+      "designId": "design-tile-names-plate-compact-621447",
+      "name": "Tile names plate (compact)",
+      "family": "lower-third",
+      "templateId": "design-tile-names-plate-compact-621447",
+      "templateVersion": 1,
+      "definition": {
+        "animations": {
+          "in": {
+            "type": "none"
+          },
+          "out": {
+            "durationMs": 200,
+            "easing": "ease-in",
+            "type": "fade"
+          }
+        },
+        "bounds": {
+          "height": 52,
+          "width": 400
+        },
+        "brandTokens": [
+          "brand.onPrimary",
+          "brand.primary"
+        ],
+        "canvas": {
+          "height": 1080,
+          "width": 1920
+        },
+        "defaultPlacement": {
+          "anchor": "lower-left",
+          "scale": 1,
+          "x": 16,
+          "y": -16
+        },
+        "family": "lower-third",
+        "fields": [
+          {
+            "bindable": true,
+            "default": "Ada Otieno",
+            "id": "name",
+            "maxLength": 128,
+            "required": true,
+            "type": "string"
+          }
+        ],
+        "layers": [
+          {
+            "animations": {
+              "in": {
+                "durationMs": 400,
+                "easing": "ease-out",
+                "startMs": 0,
+                "type": "pop"
+              },
+              "out": {
+                "durationMs": 200,
+                "easing": "ease-in",
+                "startMs": 0,
+                "type": "fade"
+              }
+            },
+            "cornerRadius": 26,
+            "fill": {
+              "token": "brand.primary"
+            },
+            "height": 52,
+            "id": "name-pill",
+            "type": "rect",
+            "width": 400,
+            "x": 0,
+            "y": 0
+          },
+          {
+            "align": "left",
+            "color": {
+              "token": "brand.onPrimary"
+            },
+            "font": "Poppins",
+            "fontSize": 28,
+            "fontWeight": 600,
+            "height": 44,
+            "id": "name-text",
+            "lineHeight": 1.2,
+            "maxLines": 1,
+            "overflow": "ellipsis",
+            "text": {
+              "field": "name"
+            },
+            "type": "text",
+            "width": 350,
+            "x": 26,
+            "y": 4
+          }
+        ],
+        "metadata": {
+          "generator": "scripts/graphics/generate-style-packs.py",
+          "pack": "talk-studio",
+          "tileName": "compact"
+        },
+        "name": "Tile names plate (compact)",
+        "schemaVersion": 1,
+        "templateId": "design-tile-names-plate-compact-621447",
+        "templateVersion": 1
+      },
+      "assets": [],
+      "updatedAt": "2026-12-04T13:13:00.8782243+00:00",
+      "packageRoot": "C:\\Program Files\\CoreVideoPro\\v1.4.0\\packs\\talk-studio",
+      "tileName": {
+        "variant": "compact",
+        "partnerDesignId": "design-tile-names-plate-2b2f3b"
+      }
+    }
+  ],
+  "dataSources": [],
+  "feeds": [],
+  "sourceColumns": [],
+  "palette": {
+    "version": 1,
+    "colors": {
+      "brand.primary": "#091233E6",
+      "brand.secondary": "#E1E9F2FF",
+      "brand.accent": "#0727C1FF",
+      "brand.surface": "#172433B3",
+      "brand.onPrimary": "auto",
+      "brand.onPrimaryMuted": "auto",
+      "brand.onSecondary": "auto",
+      "brand.onAccent": "auto"
+    }
+  },
+  "tileNamesMigrated": true,
+  "nameEachTileMigrated": true,
+  "tileNamesRepaired": true,
+  "tileNamesPlacementNormalized": true,
+  "soloNamesMigrated": true,
+  "soloNamesMigrated2": true,
+  "soloNamesUntiedRepaired": true
+}
