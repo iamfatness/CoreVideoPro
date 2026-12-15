@@ -20,6 +20,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cstdio>
+#include <cstdlib>
 #include <vector>
 #include <chrono>
 #include <filesystem>
@@ -611,9 +612,12 @@ Json stripLayerMotionAndStagger(const Json& layers) {
 }
 }  // namespace
 
-// Review T9-I2: what a styled-definition cache miss costs on the largest shipped template
-// (oh2 qa-question, layer motion stripped so every role is styled). Prints the figures.
+// Review T9-I2: a styled-definition cache miss on the largest shipped template (oh2
+// qa-question, layer motion stripped so every role is styled) resolves off the control path.
+// The functional checks always run; the timing loops and their printed figures run only with
+// COREVIDEO_MEASURE_MOTION_STYLE set (ruling T9-mac: a timing measurement never gates CI).
 TEST(GraphicsInstancesMotionStyle, MissCostOnTheLargestShippedTemplate) {
+  const bool measure = std::getenv("COREVIDEO_MEASURE_MOTION_STYLE") != nullptr;
   MotionPacks packs;
   const auto dir = packs.root / "oh2";
   fs::copy(kShippedPacks / "oh2", dir, fs::copy_options::recursive);
@@ -623,12 +627,24 @@ TEST(GraphicsInstancesMotionStyle, MissCostOnTheLargestShippedTemplate) {
   writeFile(file, Json(document).stringify());
   corevideo::graphics::GraphicsTemplateRegistry registry;
   ASSERT_TRUE(registry.loadBuiltInPacks(utf8(packs.root)));
+  // Wait for the pack's verdict, then say why if it was refused (a refusal never reads as a timeout).
+  std::shared_ptr<const corevideo::graphics::GraphicsTemplateRegistry::Publication> published;
+  const auto packRow = [&]() -> const Json* {
+    published = registry.poll();
+    if (!published || !published->packs.isArray()) return nullptr;
+    for (const auto& row : published->packs.asArray()) if (row.getString("id") == "oh2") return &row;
+    return nullptr;
+  };
+  ASSERT_TRUE(waitFor([&] { return packRow() != nullptr; })) << "the registry never listed the oh2 pack";
+  const auto* oh2 = packRow();
+  ASSERT_TRUE(oh2 != nullptr);
+  ASSERT_EQ("ready", oh2->getString("state")) << "oh2 with its question's layer motion stripped: " << Json(*oh2).stringify();
   std::shared_ptr<const corevideo::graphics::GraphicsTemplate> base;
   ASSERT_TRUE(waitFor([&] {
-    const auto published = registry.poll();
-    for (const auto& [key, definition] : published->definitions) if (key.first == "oh2-qa-question") base = definition;
+    const auto lease = registry.poll();
+    for (const auto& [key, definition] : lease->definitions) if (key.first == "oh2-qa-question") base = definition;
     return base != nullptr;
-  }));
+  })) << "oh2 is ready but oh2-qa-question was never published: " << Json(*oh2).stringify();
   corevideo::graphics::GraphicsMotionStyle style;
   std::string error;
   ASSERT_TRUE(corevideo::graphics::readGraphicsMotionStyle(*Json::parse(R"({"in":{"order":["plate","accent","primary","secondary","label","media","decoration","crawl"],"gapMs":100,"roles":{
@@ -638,9 +654,9 @@ TEST(GraphicsInstancesMotionStyle, MissCostOnTheLargestShippedTemplate) {
     "secondary":{"type":"slide","direction":"left","durationMs":300},
     "label":{"type":"fade","durationMs":200},"media":{"type":"pop","durationMs":300}}},
     "out":{"mirror":true,"speed":1.5}})"), "cost", "1.0.0", style, error)) << error;
-  const auto time = [](const std::function<void()>& work) {
+  const auto time = [measure](const std::function<void()>& work) {
     std::vector<double> runs;
-    for (int i = 0; i < 25; ++i) {
+    for (int i = 0; i < (measure ? 25 : 1); ++i) {
       const auto start = std::chrono::steady_clock::now();
       work();
       runs.push_back(std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - start).count());
@@ -656,7 +672,7 @@ TEST(GraphicsInstancesMotionStyle, MissCostOnTheLargestShippedTemplate) {
   std::shared_ptr<const corevideo::graphics::GraphicsTemplate> result;
   const auto full = time([&] { result = corevideo::graphics::styleTemplate(base, style); });
   ASSERT_NE(result, base);
-  std::printf("[motion-style-cost] %s %zu B: resolver median %.1f us worst %.1f us; load median %.1f us worst %.1f us; "
+  if (measure) std::printf("[motion-style-cost] %s %zu B: resolver median %.1f us worst %.1f us; load median %.1f us worst %.1f us; "
               "styleTemplate median %.1f us worst %.1f us\n", base->id().c_str(), manifest.size(),
               resolver.first, resolver.second, load.first, load.second, full.first, full.second);
   // The control-path cost now (review T9-I2): one create naming the style, on a miss (queued
@@ -695,7 +711,7 @@ TEST(GraphicsInstancesMotionStyle, MissCostOnTheLargestShippedTemplate) {
   }));
   const double hitUs = createUs("hit", true);
   EXPECT_FALSE(rowFor(state, "hit")->get("motionStylePending")->asBool());
-  std::printf("[motion-style-cost] control path (apply create, oh2-qa-question): no style %.1f us; miss %.1f us (queued); "
+  if (measure) std::printf("[motion-style-cost] control path (apply create, oh2-qa-question): no style %.1f us; miss %.1f us (queued); "
               "hit %.1f us; worst observe() while absorbing %.1f us\n", plainUs, missUs, hitUs, absorbWorstUs);
 }
 
