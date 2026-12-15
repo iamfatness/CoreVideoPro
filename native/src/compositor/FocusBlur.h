@@ -32,6 +32,16 @@
 //      map it to the slice (the same mapping as the sharp draw's uv), bilinear
 //      upsample (manual, clamped), multiply by opacity x reveal-edge coverage,
 //      premultiplied blend over the target inside the scissor.
+//
+// The pass runs only while blurPx >= kFocusBlurMinBlurPx (controller ruling
+// T6-small): below it the run draws sharp, because the minimum downsample of 2
+// would otherwise show text at half resolution through the ease's long tail
+// and then snap sharp.
+//
+// The blur is isotropic and uses the horizontal scale: sampleRun scales a
+// child's blur by its ancestors' sx, and the atlas sigma maps by slice.width /
+// destination.width, so a non-uniform ancestor (a vertical grow) blurs the run
+// vertically by the horizontal factor. This is deliberate; do not "fix" it per axis.
 
 #include <algorithm>
 #include <cmath>
@@ -46,6 +56,11 @@
 
 namespace corevideo::compositor {
 
+// Smallest blurPx (drawing units) the focus pass draws; below it the run is sharp.
+inline constexpr double kFocusBlurMinBlurPx = 1.5;
+
+inline bool focusBlurRuns(double blurPx) { return std::isfinite(blurPx) && blurPx >= kFocusBlurMinBlurPx; }
+
 struct FocusBlurDraw {
   BackdropKernel kernel;       // sigma = blurPx / 2 in drawing units, in atlas px (see resolveFocusBlurDraw)
   BackdropRegion region;       // in ATLAS px; origin at the slice, loads clamped to the slice (clampX1/Y1 = slice end)
@@ -59,7 +74,7 @@ struct FocusBlurDraw {
 // output for that run; `destination` is placement.destination mapped to the
 // layer's normalized target rect, `scissor` the layer clip ∩ placement mask
 // (normalized), `opacity` and `revealEdge` exactly what the sharp draw would
-// use. False when the run is sharp (blurPx <= 0) or nothing would be drawn.
+// use. False when the run is sharp (!focusBlurRuns(blurPx)) or nothing would be drawn.
 //
 // blurPx is in drawing units (sampleRun already scales a child's blur by its
 // parents' scale), and the destination is in drawing units too, so the atlas
@@ -70,7 +85,7 @@ inline bool resolveFocusBlurDraw(const graphics::GraphicsRunLayout& layout, size
                                  const LayerRect& scissor, float opacity, const float revealEdge[4], int targetWidth,
                                  int targetHeight, FocusBlurDraw& out) {
   out = {};
-  if (!(placement.blurPx > 0.0) || !std::isfinite(placement.blurPx)) return false;
+  if (!focusBlurRuns(placement.blurPx)) return false;
   if (targetWidth <= 0 || targetHeight <= 0 || !(opacity > 0.f) || run >= layout.slices.size()) return false;
   const auto& slice = layout.slices[run];
   if (slice.width <= 0 || slice.height <= 0 || !(placement.destination.width > 0.0)) return false;

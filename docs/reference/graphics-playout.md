@@ -1280,7 +1280,7 @@ Template schema (core `GraphicsTemplate` validates; `GraphicsMotion` samples):
   one outside the range is refused (`template-motion-focus-radius`); `back-out` is refused on it.
   The sample and the shared run placement carry `blurPx` (`placeRun`); a parent's blur and a
   child's (scaled by the parent) add in quadrature. The GPU pass is a per-run, alpha-preserving
-  blur of the run's own atlas slice (`compositor/FocusBlur.h`, see
+  blur of the run's own atlas slice, skipped below 1.5 drawing px (`compositor/FocusBlur.h`, see
   [backdrop-blur.md](backdrop-blur.md)); until the D3D11 and Metal passes land, a focus layer
   draws sharp with its fade. Tile-name styles never focus (`pack-motion-tile-name-focus`).
 - Easing `back-out` with `overshoot` 0-1 (default 0.5; 0.5 peaks near 1.10 of the way, 1

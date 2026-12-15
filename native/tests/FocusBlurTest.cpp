@@ -74,26 +74,31 @@ const float kNoEdge[4]{};
 
 TEST(FocusBlur, RegionNeverReadsOutsideTheSlice) {
   // Three slices stacked with the atlas's 2 px gutter: solid red above and
-  // below the run's slice (y 40..80), which is a white block on transparent.
-  Image atlas(64, 102, kClear);
+  // below the run's slice (y 40..81), which is a white block on transparent.
+  // The slice is 41 px tall, not a multiple of the downsample (4), so the last
+  // low-resolution row spans y 80..83: without the clamp it reads the gutter
+  // and the red slice below.
+  Image atlas(64, 103, kClear);
   atlas.fill(0, 0, 64, 38, kRed);
-  atlas.fill(0, 82, 64, 102, kRed);
+  atlas.fill(0, 83, 64, 103, kRed);
   atlas.fill(16, 50, 48, 70, kWhite);
-  const auto layout = layoutOf(64, 40, {{0, 0, 64, 38}, {0, 40, 64, 40}, {0, 82, 64, 20}}, 64, 102);
+  const auto layout = layoutOf(64, 41, {{0, 0, 64, 38}, {0, 40, 64, 41}, {0, 83, 64, 20}}, 64, 103);
   compositor::FocusBlurDraw draw;
-  ASSERT_TRUE(compositor::resolveFocusBlurDraw(layout, 1, placementOf(64, 40, 24), kWhole, kWhole, 1.f, kNoEdge,
-                                               64, 40, draw));
+  ASSERT_TRUE(compositor::resolveFocusBlurDraw(layout, 1, placementOf(64, 41, 24), kWhole, kWhole, 1.f, kNoEdge,
+                                               64, 41, draw));
+  ASSERT_EQ(4, draw.kernel.downsample);
+  EXPECT_EQ(11, draw.region.lowHeight);
   EXPECT_EQ(40, draw.region.y0);
-  EXPECT_EQ(80, draw.region.clampY1);
+  EXPECT_EQ(81, draw.region.clampY1);
   EXPECT_EQ(64, draw.region.clampX1);
   const auto blurred = [&](const compositor::FocusBlurDraw& d) {
-    Image target(64, 40, kBlack);
-    compositor::focusBlurReference(atlas.pixels, atlas.width, atlas.height, target.pixels, 64, 40, d);
+    Image target(64, 41, kBlack);
+    compositor::focusBlurReference(atlas.pixels, atlas.width, atlas.height, target.pixels, 64, 41, d);
     return target;
   };
   const auto target = blurred(draw);
   int lit = 0;
-  for (int y = 0; y < 40; ++y) {
+  for (int y = 0; y < 41; ++y) {
     for (int x = 0; x < 64; ++x) {
       const auto p = target.at(x, y);
       EXPECT_EQ(p.r, p.g) << x << "," << y << " red leaked in";
@@ -101,15 +106,27 @@ TEST(FocusBlur, RegionNeverReadsOutsideTheSlice) {
       if (p.g > 0) ++lit;
     }
   }
-  EXPECT_GT(lit, 64 * 40 / 2) << "the white block blurred out across the slice";
-  // Control: the same draw with its loads clamped to the atlas instead reads the neighbours.
+  EXPECT_GT(lit, 64 * 41 / 2) << "the white block blurred out across the slice";
+  // Control: ONLY the clamp removed (loads limited by the atlas instead) reads the red slice below.
   auto unclamped = draw;
   unclamped.region.clampY1 = atlas.height;
-  unclamped.region.y0 = 36;
   const auto leaked = blurred(unclamped);
   int red = 0;
-  for (int y = 0; y < 40; ++y) for (int x = 0; x < 64; ++x) red += leaked.at(x, y).r > leaked.at(x, y).g ? 1 : 0;
+  for (int y = 0; y < 41; ++y) for (int x = 0; x < 64; ++x) red += leaked.at(x, y).r > leaked.at(x, y).g ? 1 : 0;
   EXPECT_GT(red, 0) << "the check above can see a leak";
+}
+
+TEST(FocusBlur, ASubPixelBlurDrawsSharp) {
+  // Controller ruling T6-small: below 1.5 drawing px the pass is skipped and the run draws sharp.
+  EXPECT_EQ(1.5, compositor::kFocusBlurMinBlurPx);
+  const auto layout = layoutOf(64, 40, {{0, 0, 64, 40}}, 64, 40);
+  compositor::FocusBlurDraw draw;
+  EXPECT_FALSE(compositor::resolveFocusBlurDraw(layout, 0, placementOf(64, 40, 1.49), kWhole, kWhole, 1.f, kNoEdge, 64, 40, draw));
+  EXPECT_FALSE(compositor::resolveFocusBlurDraw(layout, 0, placementOf(64, 40, 0.1), kWhole, kWhole, 1.f, kNoEdge, 64, 40, draw));
+  EXPECT_TRUE(compositor::resolveFocusBlurDraw(layout, 0, placementOf(64, 40, 1.5), kWhole, kWhole, 1.f, kNoEdge, 64, 40, draw));
+  EXPECT_FALSE(compositor::focusBlurRuns(1.49));
+  EXPECT_TRUE(compositor::focusBlurRuns(1.5));
+  EXPECT_FALSE(compositor::focusBlurRuns(std::nan("")));
 }
 
 TEST(FocusBlur, ZeroBlurResolvesNothing) {

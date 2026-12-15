@@ -32,8 +32,10 @@ frame edge), so everything below is unchanged for them. Its failure warning is `
 
 ## Third user: focus pull on graphics runs (#1420)
 
-A layer whose move is `focus` blurs its own pre-rastered run while `placement.blurPx > 0` (a settled
-run resolves nothing). `compositor/FocusBlur.h` reuses `backdropKernel` and `backdropLayerRegion`: the
+A layer whose move is `focus` blurs its own pre-rastered run while `placement.blurPx >= kFocusBlurMinBlurPx`
+(1.5 drawing px, controller ruling T6-small: below it the run draws sharp, so text never sits at the minimum 2x
+downsample through the ease's tail and then snaps; a settled run resolves nothing). The blur is isotropic and uses
+the horizontal scale (a vertical grow ancestor blurs it by the horizontal factor). `compositor/FocusBlur.h` reuses `backdropKernel` and `backdropLayerRegion`: the
 region is the run's atlas slice in ATLAS px, loads clamped to the slice (slices are stacked with only a
 2 px gutter, so an unclamped load would read the neighbour). Sigma is `blurPx / 2` drawing units mapped
 to atlas px by `slice.width / placement.destination.width`. Unlike glass and Fit + blur, which blur
