@@ -170,6 +170,111 @@ TEST(GraphicsMotion, PopOvershootsAboutTheCentreAndGrowScalesFromItsEdge) {
   EXPECT_NEAR(150., grow.y + grow.height, 1e-9);
 }
 
+TEST(GraphicsMotion, PushScalesFromItsStartScaleToOneWhileFadingIn) {
+  const GraphicsBox box{100, 100, 200, 50};
+  GraphicsLayerMotion motion;
+  motion.type = "push";
+  motion.from = 1.06;
+  motion.durationMs = 1000;
+  motion.easing = "linear";
+  const auto start = sampleUnit(motion, box, {}, Phase::In, 0);
+  EXPECT_NEAR(1.06, start.transform.sx, 1e-12);
+  EXPECT_NEAR(1.06, start.transform.sy, 1e-12);
+  EXPECT_EQ(0., start.opacity);
+  const auto half = sampleUnit(motion, box, {}, Phase::In, 500);
+  EXPECT_NEAR(1.03, half.transform.sx, 1e-12);
+  EXPECT_NEAR(.5, half.opacity, 1e-12);
+  const auto settled = sampleUnit(motion, box, {}, Phase::Settled, 0);
+  EXPECT_EQ(1., settled.transform.sx);
+  EXPECT_EQ(0., settled.transform.tx);
+  EXPECT_EQ(0., settled.transform.ty);
+  EXPECT_EQ(1., settled.opacity);
+  for (int ms : {0, 250, 500, 750, 1000}) {
+    const auto placed = sampleUnit(motion, box, {}, Phase::In, ms).transform.apply(box);
+    EXPECT_NEAR(200., placed.x + placed.width / 2, 1e-9) << ms;
+    EXPECT_NEAR(125., placed.y + placed.height / 2, 1e-9) << ms;
+  }
+  // A pull-in starts smaller; the out phase runs the same curve backwards.
+  motion.from = .9;
+  EXPECT_NEAR(.9, sampleUnit(motion, box, {}, Phase::In, 0).transform.sx, 1e-12);
+  EXPECT_NEAR(.95, sampleUnit(motion, box, {}, Phase::Out, 500).transform.sx, 1e-12);
+  EXPECT_NEAR(.9, sampleUnit(motion, box, {}, Phase::Out, 1000).transform.sx, 1e-12);
+}
+
+TEST(GraphicsMotion, PushHeldEdgeStaysPut) {
+  const GraphicsBox box{100, 100, 200, 50};
+  GraphicsLayerMotion motion;
+  motion.type = "push";
+  motion.from = 1.2;
+  motion.durationMs = 1000;
+  motion.easing = "linear";
+  motion.anchored = true;
+  motion.direction = "left";
+  for (int ms : {0, 300, 700}) {
+    const auto placed = sampleUnit(motion, box, {}, Phase::In, ms).transform.apply(box);
+    EXPECT_NEAR(100., placed.x, 1e-9) << ms;
+  }
+  motion.direction = "right";
+  EXPECT_NEAR(300., [&] { const auto b = sampleUnit(motion, box, {}, Phase::In, 300).transform.apply(box); return b.x + b.width; }(), 1e-9);
+  motion.direction = "up";
+  EXPECT_NEAR(100., sampleUnit(motion, box, {}, Phase::In, 300).transform.apply(box).y, 1e-9);
+  motion.direction = "down";
+  EXPECT_NEAR(150., [&] { const auto b = sampleUnit(motion, box, {}, Phase::In, 300).transform.apply(box); return b.y + b.height; }(), 1e-9);
+}
+
+TEST(GraphicsMotion, BackOutSlidePassesItsRestPoseThenSettles) {
+  const GraphicsBox box{100, 100, 200, 50};
+  GraphicsLayerMotion motion;
+  motion.type = "slide";
+  motion.direction = "left";
+  motion.distance = 80;
+  motion.distanceEdge = false;
+  motion.easing = "back-out";
+  motion.overshoot = .5;
+  motion.durationMs = 1000;
+  EXPECT_GT(sampleUnit(motion, box, {}, Phase::In, 600).transform.tx, 0.);
+  EXPECT_EQ(0., sampleUnit(motion, box, {}, Phase::In, 1000).transform.tx);
+  // The amount scales the peak: none never passes rest.
+  motion.overshoot = 0;
+  EXPECT_LE(sampleUnit(motion, box, {}, Phase::In, 600).transform.tx, 0.);
+}
+
+TEST(GraphicsMotion, PopKeepsItsExactPreChangeScaleCurve) {
+  const GraphicsBox box{100, 50, 200, 100};
+  GraphicsLayerMotion motion;
+  motion.type = "pop";
+  motion.durationMs = 1000;
+  for (const char* easing : {"linear", "ease-out"}) {
+    motion.easing = easing;
+    for (int ms = 0; ms <= 1000; ms += 25) {
+      const double q = motionEase(easing, ms / 1000.);
+      const double t = q - 1;
+      const double scale = 1 + .5 * t * t * (2.70158 * t + 1.70158);
+      const auto got = sampleUnit(motion, box, {}, Phase::In, ms);
+      EXPECT_EQ(scale, got.transform.sx) << easing << ms;
+      EXPECT_EQ((box.x + box.width / 2) * (1 - scale), got.transform.tx) << easing << ms;
+      EXPECT_EQ(std::clamp(q / .4, 0., 1.), got.opacity) << easing << ms;
+    }
+  }
+}
+
+TEST(GraphicsMotion, PushAndOvershootRoundTripThroughJson) {
+  using J = corevideo::rpc::Json;
+  const auto parsed = J::parse(R"({"type":"push","from":1.1,"direction":"up","durationMs":300,"easing":"back-out","overshoot":0.7})");
+  ASSERT_TRUE(parsed);
+  if (!parsed) return;
+  const auto motion = GraphicsLayerMotion::read(*parsed);
+  EXPECT_EQ(1.1, motion.from);
+  EXPECT_TRUE(motion.anchored);
+  EXPECT_EQ(.7, motion.overshoot);
+  EXPECT_EQ(motion, GraphicsLayerMotion::read(motion.json()));
+  const auto centred = GraphicsLayerMotion::read(*J::parse(R"({"type":"push","durationMs":300})"));
+  EXPECT_FALSE(centred.anchored);
+  EXPECT_EQ(1.06, centred.from);
+  EXPECT_EQ(nullptr, centred.json().get("direction"));
+  EXPECT_EQ(centred, GraphicsLayerMotion::read(centred.json()));
+}
+
 TEST(GraphicsMotion, RunsFollowPaintOrder) {
   const auto runs = planRuns(motionDrawing("bar-first.json"));
   ASSERT_EQ(4u, runs.size());
@@ -557,6 +662,29 @@ TEST(GraphicsMotion, PolishValidationRefusesBadShapesWithExactReasons) {
     n["animations"] = motion(M{{"type","reveal"},{"durationMs",300},{"easing","bounce"}}); }));
   EXPECT_EQ("loaded", edit("plate", [&](M& n) {
     n["animations"] = motion(M{{"type","reveal"},{"durationMs",300},{"direction","up"},{"feather",0}}); }));
+  // Push and overshoot.
+  EXPECT_EQ("loaded", edit("plate", [&](M& n) {
+    n["animations"] = motion(M{{"type","push"},{"durationMs",300},{"from",1.06}}); }));
+  EXPECT_EQ("loaded", edit("plate", [&](M& n) {
+    n["animations"] = motion(M{{"type","push"},{"durationMs",300},{"from",.8},{"direction","left"},{"easing","back-out"},{"overshoot",.6}}); }));
+  EXPECT_EQ("template-motion-push-from", edit("plate", [&](M& n) {
+    n["animations"] = motion(M{{"type","push"},{"durationMs",300},{"from",.79}}); }));
+  EXPECT_EQ("template-motion-push-from", edit("plate", [&](M& n) {
+    n["animations"] = motion(M{{"type","push"},{"durationMs",300},{"from",1.26}}); }));
+  EXPECT_EQ("template-layer-motion", edit("plate", [&](M& n) {
+    n["animations"] = motion(M{{"type","fade"},{"durationMs",300},{"from",1.1}}); }));
+  EXPECT_EQ("template-motion-overshoot", edit("plate", [&](M& n) {
+    n["animations"] = motion(M{{"type","fade"},{"durationMs",300},{"overshoot",.5}}); }));
+  EXPECT_EQ("template-motion-overshoot", edit("plate", [&](M& n) {
+    n["animations"] = motion(M{{"type","reveal"},{"durationMs",300},{"easing","back-out"}}); }));
+  EXPECT_EQ("template-motion-overshoot", edit("plate", [&](M& n) {
+    n["animations"] = motion(M{{"type","fade"},{"durationMs",300},{"easing","back-out"}}); }));
+  EXPECT_EQ("template-motion-overshoot", edit("plate", [&](M& n) {
+    n["animations"] = motion(M{{"type","slide"},{"durationMs",300},{"easing","ease-out"},{"overshoot",.5}}); }));
+  EXPECT_EQ("template-motion-overshoot", edit("plate", [&](M& n) {
+    n["animations"] = motion(M{{"type","slide"},{"durationMs",300},{"easing","back-out"},{"overshoot",1.1}}); }));
+  EXPECT_EQ("loaded", edit("plate", [&](M& n) {
+    n["animations"] = motion(M{{"type","wipe"},{"durationMs",300},{"easing","back-out"},{"overshoot",1}}); }));
   // P6 stagger.
   EXPECT_EQ("template-stagger", edit("name-label", [](M& n) { n["stagger"] = M{{"by","char"},{"ms",60}}; }));
   EXPECT_EQ("template-stagger", edit("name-label", [](M& n) { n["stagger"] = M{{"by","word"},{"ms",5}}; }));

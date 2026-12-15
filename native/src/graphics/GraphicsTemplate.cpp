@@ -915,7 +915,8 @@ GraphicsLayerMotion GraphicsLayerMotion::read(const Json& value) {
   need(value.isObject(), error);
   for (const auto& [key, item] : value.asObject()) {
     need(key == "type" || key == "startMs" || key == "durationMs" ||
-        key == "easing" || key == "direction" || key == "distance" || key == "feather", error);
+        key == "easing" || key == "direction" || key == "distance" || key == "feather" ||
+        key == "from" || key == "overshoot", error);
   }
   const auto string = [&](const char* key, const char* fallback) {
     const auto* property = value.get(key);
@@ -940,7 +941,26 @@ GraphicsLayerMotion GraphicsLayerMotion::read(const Json& value) {
   motion.startMs = number("startMs", 0, 0, 3000);
   motion.durationMs = number("durationMs", 0, cut ? 0 : 1, cut ? 0 : 3000);
   need(motion.startMs + motion.durationMs <= 3000, "template-motion-too-long");
-  need(!value.get("direction") || slide || grow || reveal || motion.type == "wipe", error);
+  const bool push = motion.type == "push";
+  need(!value.get("direction") || slide || grow || reveal || push || motion.type == "wipe", error);
+  // back-out overshoots past 1, which only travel and scale can show; opacity
+  // and clips are clamped, so every other move refuses it by name.
+  const bool backOut = motion.easing == "back-out";
+  need(!backOut || slide || rise || grow || push || motion.type == "wipe" || motion.type == "pop", "template-motion-overshoot");
+  need(!value.get("overshoot") || backOut, "template-motion-overshoot");
+  if (backOut) {
+    const auto* amount = value.get("overshoot");
+    need(!amount || amount->isNumber(), "template-motion-overshoot");
+    motion.overshoot = amount ? amount->asNumber() : 0.5;
+    need(std::isfinite(motion.overshoot) && motion.overshoot >= 0 && motion.overshoot <= 1, "template-motion-overshoot");
+  }
+  if (const auto* from = value.get("from")) {
+    need(push, error);
+    need(from->isNumber() && std::isfinite(from->asNumber()) && from->asNumber() >= 0.8 && from->asNumber() <= 1.25,
+         "template-motion-push-from");
+    motion.from = from->asNumber();
+  }
+  motion.anchored = push && value.get("direction") != nullptr;
   need(!value.get("feather") || reveal, error);
   if (reveal) motion.feather = number("feather", 32, 0, 512);
   motion.direction = string("direction", grow ? "down" : "left");
@@ -955,7 +975,10 @@ GraphicsLayerMotion GraphicsLayerMotion::read(const Json& value) {
 
 Json GraphicsLayerMotion::json() const {
   Json::Object value{{"type", type}, {"startMs", startMs}, {"durationMs", durationMs}, {"easing", easing}};
-  if (type == "slide" || type == "wipe" || type == "grow" || type == "reveal") value["direction"] = direction;
+  if (type == "slide" || type == "wipe" || type == "grow" || type == "reveal" || (type == "push" && anchored))
+    value["direction"] = direction;
+  if (type == "push") value["from"] = from;
+  if (easing == "back-out") value["overshoot"] = overshoot;
   if (type == "slide" || type == "rise") value["distance"] = distanceEdge ? Json("edge") : Json(distance);
   if (type == "reveal") value["feather"] = feather;
   return value;

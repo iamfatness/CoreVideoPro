@@ -1269,6 +1269,15 @@ Template schema (core `GraphicsTemplate` validates; `GraphicsMotion` samples):
 
 - `animations.in|out` `{type:"reveal", direction, feather}`: `feather` 0-512 template px
   (default 32; only on `reveal`). Easings add `expo-out` and `quint-out`.
+- `animations.in|out` `{type:"push", from, direction?}`: scales the layer from `from`
+  (0.80-1.25, default 1.06; under 1 is a pull-in) to 1 while it fades in; the out phase
+  runs it backwards. Without `direction` it scales about its centre; with one, that edge
+  (`left|right|up|down`) stays put. Same sx/sy path as pop and grow, no new GPU work.
+  A `from` outside the range is refused (`template-motion-push-from`).
+- Easing `back-out` with `overshoot` 0-1 (default 0.5; 0.5 peaks near 1.10 of the way, 1
+  near 1.30): valid only on slide, rise, wipe, grow, push and pop; any other move, or an
+  `overshoot` without `back-out`, is refused (`template-motion-overshoot`). Opacity and
+  clips are clamped, so only travel and scale overshoot. Pop keeps its own fixed curve.
 - Text `stagger: {by:"line"|"word", ms}`: `ms` 10-1000; needs the layer's own
   `animations`; `word` refuses `overflow:"wrap-then-ellipsis"`
   (`template-stagger-word-wrap`). The bound piece count (word 12, line `maxLines`)

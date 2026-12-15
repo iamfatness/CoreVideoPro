@@ -20,8 +20,8 @@ enum class GraphicsMotionPhase { Settled, In, Out, Hidden };
 // Every layer motion type a template may name (the GraphicsTemplate validator's
 // one list). The contract-parity test also accepts these where a shell's motion
 // spec carries a "type" field, so it never reads one as a request.
-inline constexpr std::array<std::string_view, 8> kGraphicsMotionTypes{
-    "cut", "fade", "rise", "slide", "wipe", "grow", "pop", "reveal"};
+inline constexpr std::array<std::string_view, 9> kGraphicsMotionTypes{
+    "cut", "fade", "rise", "slide", "wipe", "grow", "pop", "reveal", "push"};
 inline bool isGraphicsMotionType(std::string_view type) {
   return std::find(kGraphicsMotionTypes.begin(), kGraphicsMotionTypes.end(), type) != kGraphicsMotionTypes.end();
 }
@@ -38,6 +38,13 @@ struct GraphicsLayerMotion {
   // reveal only: the soft leading edge in template px (0 = a hard edge, as wipe).
   double feather = 0;
   bool distanceEdge = false;
+  // push only: the scale the layer starts from (0.80-1.25; under 1 is a pull-in),
+  // and whether `direction` was written (then it names the edge held still;
+  // absent, the layer scales about its centre).
+  double from = 1.06;
+  bool anchored = false;
+  // back-out only: the overshoot amount, 0-1.
+  double overshoot = 0.5;
   static GraphicsLayerMotion read(const rpc::Json& value);
   rpc::Json json() const;
   bool operator==(const GraphicsLayerMotion&) const = default;

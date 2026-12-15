@@ -206,18 +206,17 @@ TEST(GraphicsMotionStyle, DraftLayoutReportsRoles) {
 // ---- Pack `motion` block (#1420, Task 2) ----
 
 namespace {
-// The spec 6.2 example with the moves that do not exist yet swapped for ones
-// that do (push -> rise, focus -> fade, back-out -> expo-out) and their
-// parameters (from, radius, overshoot) dropped; Tasks 4-6 widen it.
+// The spec 6.2 example, literally, except `focus` (Task 6) which is still a fade
+// without its radius.
 const char* kSpecExample = R"({
   "in": {
     "order": ["plate", "accent", "primary", "secondary", "label", "media"],
     "gapMs": 90,
     "roles": {
-      "plate":     {"type": "rise", "distance": 12, "durationMs": 380, "easing": "expo-out"},
+      "plate":     {"type": "push",  "from": 1.06, "durationMs": 380, "easing": "expo-out"},
       "accent":    {"type": "wipe", "direction": "left", "durationMs": 300, "easing": "quint-out"},
       "primary":   {"type": "fade", "durationMs": 340, "easing": "expo-out", "stagger": {"by": "word", "ms": 40}},
-      "secondary": {"type": "rise", "distance": 10, "durationMs": 300, "easing": "expo-out"},
+      "secondary": {"type": "rise",  "distance": 10, "durationMs": 300, "easing": "back-out", "overshoot": 0.6},
       "label":     {"type": "fade", "durationMs": 200},
       "media":     {"type": "pop", "durationMs": 300}
     }

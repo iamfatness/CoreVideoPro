@@ -36,7 +36,7 @@ GraphicsMotionSample sampleUnit(const GraphicsLayerMotion& motion, const Graphic
   }
   const double u = motion.durationMs == 0 ? (elapsedMs >= motion.startMs ? 1. : 0.) :
       std::clamp((elapsedMs - motion.startMs) / motion.durationMs, 0., 1.);
-  const double eased = motionEase(motion.easing, u);
+  const double eased = motionEase(motion.easing, u, motion.overshoot);
   const double q = phase == GraphicsMotionPhase::Settled ? 1. :
       phase == GraphicsMotionPhase::Out ? 1. - eased : eased;  // back-out: q may leave [0, 1]
   // rise, slide and grow may overshoot upward; opacity and clips stay in [0, 1].
@@ -101,6 +101,19 @@ GraphicsMotionSample sampleUnit(const GraphicsLayerMotion& motion, const Graphic
       transform.sy = qg;
       transform.ty = (box.y + (up ? 0. : box.height)) * (1 - qg);
     }
+  } else if (motion.type == "push") {
+    // from -> 1 as q goes 0 -> 1, with opacity; about the centre, or holding
+    // the named edge still (left/right hold x, up/down hold y).
+    const double scale = 1 + (motion.from - 1) * (1 - q);
+    double fixedX = box.x + box.width / 2, fixedY = box.y + box.height / 2;
+    if (motion.anchored) {
+      if (left) fixedX = box.x;
+      else if (right) fixedX = box.x + box.width;
+      else if (up) fixedY = box.y;
+      else fixedY = box.y + box.height;
+    }
+    transform = {scale, scale, fixedX * (1 - scale), fixedY * (1 - scale)};
+    sample.opacity = qOpacity;
   } else if (motion.type == "pop") {
     const double t = q - 1;
     const double scale = 1 + .5 * t * t * (2.70158 * t + 1.70158);
