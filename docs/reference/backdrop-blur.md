@@ -44,8 +44,7 @@ focus reference (`focusBlurReference`) blurs **all four premultiplied channels**
 sharp run's premultiplied blend (`src * k + dst * (1 - src.a * k)`, k = opacity x reveal-edge coverage);
 an RGB-only blur would draw opaque boxes around text. Its constant block is `FocusBlurShaderConstants`
 (160 bytes). The D3D11 and Metal passes are judged against that reference with
-`kBackdropReferenceTolerance`. D3D11 is below ("Focus pull (per-run blur)"); until the Metal pass lands a
-focus run draws sharp with its fade on Mac.
+`kBackdropReferenceTolerance`. D3D11 and Metal are below ("Focus pull (per-run blur)").
 
 ## Focus pull (per-run blur) on D3D11 (#1420)
 
@@ -83,6 +82,26 @@ max 1 level on every channel against `focusBlurReference`. End to end,
 `D3D11FocusBlur.CompositorFocusPullSharpensToTheSharpRaster`: a settled focus layer is pixel-identical to
 the same template with a fade, and mid-entrance it is softer (max text step 49 vs 111) with no warning.
 
+## Focus pull (per-run blur) on Metal (#1420)
+
+`MetalBackdropBlur::applyRun`, called from `MetalCompositor::drawOverlayRuns` (`drawFocusRun`) under the same
+rule as D3D11: only for a run where `focusBlurRuns(placement.blurPx)` and `resolveFocusBlurDraw` succeed.
+
+- **Encoder split, as glass:** Metal cannot read while rendering, so `drawFocusRun` ends the render
+  encoder, `applyRun` encodes one compute encoder (`focusDownsample` reading the run's atlas slice
+  directly, then the two `focusBlur` stages, all four premultiplied channels, into the reserved half-float
+  planes) and one render encoder (loadAction Load, `focusComposite` with the premultiplied overlay blend,
+  scissored to `bounds`), and the run loop continues in a fresh encoder that loads the target. Every run
+  sets all of its own state, so nothing is lost across the split. A monitor pass uses the monitor queue's
+  scratch (`monitorBackdropBlur_`), never Program's.
+- **Coverage = Metal's own sharp draw** (carry T7-c1, measured, not assumed): Metal's sharp run draw is the full-screen triangle clipped to a fractional viewport, with no implicit viewport scissor, so all four edges follow the pixel-centre rule: a column or row whose centre lies inside a fractional right or bottom edge IS drawn. The composite's own centre test therefore matches it with no clip (`clipToD3D11ViewportScissor` is D3D11-only). `MetalFocusBlur.FocusPassHonoursTheMaskAndRevealEdge` draws the run with the real `compositorOverlay` pipeline and with the focus pass over a transparent target: max 0 levels apart, including the mask scissor, the feather and the 500.8 / 230.8 edges (Mac CI, Apple M-series paravirtual GPU, 2026-12-15).
+- **Failure:** no pass command buffer, pass not ready, scratch not reserved or a refused draw: the run draws
+  sharp and the frame carries `graphics-focus-unavailable`.
+
+Tests (run only in the `native-metal-macos` CI job; the stub build never compiles them):
+`MetalFocusBlur.RunPassMatchesTheCpuReference`, `...FocusPassHonoursTheMaskAndRevealEdge`,
+`...CompositorFocusPullSharpensToTheSharpRaster`, `...UnavailablePassDrawsSharpAndWarns`. Measured on Mac CI (run 49491171466): parity max 1 level at every case; settled focus pixel-identical to the fade; mid-entrance max text step 45 vs 111 for the same fade.
+
 ## Where the code is
 
 | Piece | File |
@@ -90,7 +109,7 @@ the same template with a fade, and mid-entrance it is softer (max text step 49 v
 | Schema, limits, plate collection (`collectBackdrops`) | `native/src/graphics/GraphicsTemplate.{h,cpp}` |
 | Kernel plan, fixed-grid region, per-frame geometry, constant layout, **CPU reference** | `native/src/compositor/BackdropBlur.h` (portable, shared) |
 | Windows pass (HLSL) | `native/src/compositor/D3D11BackdropBlur.{h,cpp}`; wired in `D3D11CompositorAdapter::drawBackdrops` |
-| Mac pass (MSL) | `native/src/compositor/MetalBackdropBlur.{h,mm}`; wired in `MetalCompositorAdapter::drawBackdrops` |
+| Mac pass (MSL) | `native/src/compositor/MetalBackdropBlur.{h,mm}`; wired in `MetalCompositorAdapter::drawBackdrops`; focus runs in `drawFocusRun` |
 | Plates travel with the prepared raster | `CompositorOverlayRaster::activeBackdrops`, `CoreTextOverlayRaster::activeBackdrops` |
 | Designer (Windows) | `GraphicsTemplateEditor.SetBackdrop`, "Glass" expander in `GraphicsDesignerControl.Content.cs` |
 

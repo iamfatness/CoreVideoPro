@@ -34,7 +34,7 @@ _Moved verbatim from `CLAUDE.md` (#737). Paths are relative to the repo root._
   apart), blurs all four channels and composites premultiplied (`D3D11BackdropBlur::applyRun`,
   `compositor/FocusBlur.h`). Decide with `focusBlurRuns`, never `blurPx > 0`. The D3D11 sharp run
   draw's right/bottom edges are the implicit viewport scissor, which truncates a fractional edge
-  (hardware and WARP), so the focus bounds go through `clipToD3D11ViewportScissor`.
+  (hardware and WARP), so the focus bounds go through `clipToD3D11ViewportScissor`. Metal's sharp draw has no such truncation (pixel-centre rule on every edge, measured), so the Metal pass must NOT apply that clip.
 
 - **Atlas run geometry has one implementation: `graphics::placeRun` (styles slice 8, 2026-11-28).**
   The D3D11 and Metal overlay loops used to duplicate motion, crawl and mask math. Both now call

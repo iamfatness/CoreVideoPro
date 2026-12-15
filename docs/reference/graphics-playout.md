@@ -1281,9 +1281,8 @@ Template schema (core `GraphicsTemplate` validates; `GraphicsMotion` samples):
   The sample and the shared run placement carry `blurPx` (`placeRun`); a parent's blur and a
   child's (scaled by the parent) add in quadrature. The GPU pass is a per-run, alpha-preserving
   blur of the run's own atlas slice, skipped below 1.5 drawing px (`compositor/FocusBlur.h`, see
-  [backdrop-blur.md](backdrop-blur.md), "Focus pull"). Windows draws it (D3D11, Task 7); until the
-  Metal pass lands, a focus layer draws sharp with its fade on Mac. If the pass cannot run, the run
-  draws sharp and the frame says `graphics-focus-unavailable`. Tile-name styles never focus
+  [backdrop-blur.md](backdrop-blur.md), "Focus pull"). Windows (D3D11) and Mac (Metal) both draw
+  it. If the pass cannot run, the run draws sharp and the frame says `graphics-focus-unavailable`. Tile-name styles never focus
   (`pack-motion-tile-name-focus`).
 - Easing `back-out` with `overshoot` 0-1 (default 0.5; 0.5 peaks near 1.10 of the way, 1
   near 1.30): valid only on slide, rise, wipe, grow, push and pop; any other move, or an
