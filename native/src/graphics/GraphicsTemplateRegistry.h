@@ -8,6 +8,7 @@
 #include <deque>
 #include <map>
 #include <mutex>
+#include <set>
 #include <thread>
 
 namespace corevideo::graphics {
@@ -30,6 +31,10 @@ class GraphicsTemplateRegistry {
     std::map<std::pair<std::string, int>, std::shared_ptr<const GraphicsTemplate>> definitions;
     // Pack motion styles (#1420), keyed by pack id; a pack with no `motion` block has no entry.
     std::map<std::string, std::shared_ptr<const GraphicsMotionStyle>> motionStyles;
+    // Every installed pack id (built-in packs that loaded, and operator-installed packs), with or
+    // without a `motion` block. Task 9: a motionStyle naming none of these is refused; a known
+    // pack with no style is "no style" (ruling 1).
+    std::set<std::string> packIds;
     // Finish task F.0: the catalog by revision. templatesRevision moves whenever
     // a catalog row is added, changed (document, thumbnail, pack, package root)
     // or removed, and only then. catalogSummary is what an opted-in snapshot
@@ -150,6 +155,9 @@ class GraphicsTemplateRegistry {
   std::map<std::pair<std::string, int>, rpc::Json> packKeys_;
   rpc::Json::Array packs_;
   std::map<std::string, std::shared_ptr<const GraphicsMotionStyle>> motionStyles_;
+  // Operator-installed pack ids (submitPack), for Publication::packIds. Their `motion` joins
+  // motionStyles_ unless a built-in pack owns the id.
+  std::set<std::string> operatorPackIds_;
   std::map<std::pair<std::string,int>,rpc::Json> thumbnails_;
   bool stopping_ = false;
   std::thread worker_;

@@ -135,9 +135,10 @@ bool GraphicsInstances::validId(const std::string& value) {
 std::optional<modules::CompositorOverlayContent> GraphicsInstances::authoringPreview(const Json& draft, bool* busy) {
   if (busy) *busy = false;
   updateTemplates();
-  if (!draft.isObject() || draft.asObject().size() > 11) return {};
+  if (!draft.isObject() || draft.asObject().size() > 12) return {};
   for (const auto& [key, _] : draft.asObject())
-    if (key != "templateId" && key != "templateVersion" && key != "fields" && key != "style" && key != "animations" && key != "placement" && key != "scratch" && key != "image" && key != "play" && key != "palette" && key != "fitCheck") return {};
+    if (key != "templateId" && key != "templateVersion" && key != "fields" && key != "style" && key != "animations" && key != "placement" && key != "scratch" && key != "image" && key != "play" && key != "palette" && key != "fitCheck" && key != "motionStyle") return {};
+  if (const auto* style = draft.get("motionStyle"); style && !motionStyleRefusal(*style).empty()) return {};
   if (const auto* play = draft.get("play"); play && !play->isNull()) {
     if (!play->isObject() || play->asObject().size() != 2) return {};
     const auto mode = play->getString("mode");
@@ -159,9 +160,19 @@ std::optional<modules::CompositorOverlayContent> GraphicsInstances::authoringPre
       if (!readAnimations(*animations, revision)) return {};
   }
   if (!readRevision(draft, revision) || !revision.fieldsReady) return {};
+  const auto* scratch=draft.get("scratch");
+  // Pack motion style (#1420 Task 9): an installed template is styled here, like an instance
+  // (cached); a scratch revision is styled by the private compiler, off this lock.
+  std::shared_ptr<const GraphicsMotionStyle> scratchStyle;
+  if (scratch && !scratch->isNull()) {
+    if (revision.definition && revision.layerMotion == "own" && !revision.motionStyle.empty())
+      if (const auto found = templatesPublication_->motionStyles.find(revision.motionStyle); found != templatesPublication_->motionStyles.end())
+        scratchStyle = found->second;
+  } else applyMotionStyle(revision);
   hashRevision(templateId, revision);
   if(revision.definition) {
-    const auto* scratch=draft.get("scratch"); std::string manifest,expected,packageRoot;
+    std::string manifest,expected,packageRoot;
+    const auto& parent = drawnDefinition(revision);
     if(scratch && !scratch->isNull()) {
       if(!scratch->isObject() || scratch->asObject().size()<2 || scratch->asObject().size()>3 || !scratch->get("manifest") || !scratch->get("manifest")->isString() || !scratch->get("hash") || !scratch->get("hash")->isString()) return {};
       for (const auto& [key, value] : scratch->asObject())
@@ -170,17 +181,19 @@ std::optional<modules::CompositorOverlayContent> GraphicsInstances::authoringPre
       if (packageRoot.size() > 2048 || packageRoot.find('\0') != std::string::npos) return {};
       manifest=scratch->getString("manifest");expected=scratch->getString("hash");
     } else {
-      manifest=revision.definition->document().stringify(); static constexpr char hex[]="0123456789abcdef";
-      for(auto byte:revision.definition->hash()) {expected+=hex[byte>>4];expected+=hex[byte&15];}
+      manifest=parent->document().stringify(); static constexpr char hex[]="0123456789abcdef";
+      for(auto byte:parent->hash()) {expected+=hex[byte>>4];expected+=hex[byte&15];}
     }
     if(!authoringCompiler_) authoringCompiler_=std::make_shared<GraphicsTemplateDraft>();
     std::string key;
     const auto* fitCheck = draft.get("fitCheck");
-    if(!authoringCompiler_->submit(std::move(manifest),expected,revision.definition,key,revision.templateFields,revision.templateInput->brand,std::move(packageRoot),busy, fitCheck ? *fitCheck : Json{},revision.placement)) return {};
+    if(!authoringCompiler_->submit(std::move(manifest),expected,parent,key,revision.templateFields,revision.templateInput->brand,std::move(packageRoot),busy, fitCheck ? *fitCheck : Json{},revision.placement,scratchStyle)) return {};
     authoringKey_=key;
-    authoringInput_=Json::Object{{"templateId",templateId},{"templateVersion",int(version)},{"manifestHash",expected},{"fields",revision.templateFields},
+    Json::Object echo{{"templateId",templateId},{"templateVersion",int(version)},{"manifestHash",expected},{"fields",revision.templateFields},
       {"style",draft.get("style") ? *draft.get("style") : Json{Json::Object{}}}};
-    auto input=std::make_shared<GraphicsTemplateInput>(); input->definition=revision.definition; input->logo=revision.image;
+    if (!revision.motionStyle.empty()) echo["motionStyle"] = revision.motionStyle;
+    authoringInput_=std::move(echo);
+    auto input=std::make_shared<GraphicsTemplateInput>(); input->definition=parent; input->logo=revision.image;
     input->fields=revision.templateInput->fields; input->brand=revision.templateInput->brand; input->placement=revision.placement;
     input->wholeGraphicMotion = revision.templateInput->wholeGraphicMotion;
     input->draft=authoringCompiler_; input->draftKey=key; revision.templateInput=std::move(input);
@@ -244,7 +257,13 @@ std::string GraphicsInstances::buildCompactRevision(const Revision& full, const 
   // anchor and insets come from the full revision's placement.
   compact.placement = full.placement;
   compact.binding = full.binding; compact.sourceId = full.sourceId;
-  compact.speed = full.speed; compact.entrance = full.entrance; compact.exit = full.exit; compact.layerMotion = full.layerMotion;
+  compact.speed = full.speed; compact.layerMotion = full.layerMotion;
+  // Pack motion style (#1420 Task 9): the compact copy starts from the full plate's authored in/out
+  // and is styled with the same pack (its own tile-name family).
+  compact.entrance = full.styled ? full.authoredEntrance : full.entrance;
+  compact.exit = full.styled ? full.authoredExit : full.exit;
+  compact.motionStyle = full.motionStyle;
+  applyMotionStyle(compact);
   compact.number = full.number;
   hashRevision(tile.compactTemplateId, compact);
   // Round 2 (owner defect 2026-12-02): the name text layer's font size, the floor a scaled plate is judged by.
@@ -273,7 +292,63 @@ bool GraphicsInstances::readAnimations(const Json& animations, Revision& revisio
 }
 
 bool GraphicsInstances::layered(const Revision& revision) {
-  return revision.layerMotion == "own" && revision.definition && revision.definition->motionSummary().layered;
+  return revision.layerMotion == "own" && drawnDefinition(revision) && drawnDefinition(revision)->motionSummary().layered;
+}
+
+void GraphicsInstances::unstyle(Revision& revision) {
+  if (!revision.styled) return;
+  revision.entrance = revision.authoredEntrance;
+  revision.exit = revision.authoredExit;
+  revision.styled.reset();
+  revision.styledKey.clear();
+}
+
+std::string GraphicsInstances::motionStyleRefusal(const Json& value) const {
+  if (value.isNull()) return {};
+  if (!value.isString()) return "invalid-motion-style";
+  // Ruling 1: any installed pack is accepted, with or without a `motion` block.
+  return templatesPublication_->packIds.count(value.asString()) ? std::string{} : "graphics-motion-style-unknown";
+}
+
+std::shared_ptr<const GraphicsTemplate> GraphicsInstances::styledFor(const std::shared_ptr<const GraphicsTemplate>& base,
+                                                                     const std::shared_ptr<const GraphicsMotionStyle>& style) const {
+  static constexpr char hex[] = "0123456789abcdef";
+  std::string key;
+  key.reserve(64 + 2 + style->packId.size() + style->packVersion.size());
+  for (const auto byte : base->hash()) { key += hex[byte >> 4]; key += hex[byte & 15]; }
+  key += '|'; key += style->packId; key += '@'; key += style->packVersion;
+  for (auto it = styledCache_.begin(); it != styledCache_.end(); ++it) {
+    if (it->key != key) continue;
+    if (it->base == base && it->style == style) {
+      styledCache_.splice(styledCache_.begin(), styledCache_, it);
+      return styledCache_.front().styled;
+    }
+    styledCache_.erase(it);  // a reinstalled template or reloaded pack: restyle
+    break;
+  }
+  ++styledResolutions_;
+  auto styled = styleTemplate(base, *style);
+  styledCache_.push_front(StyledEntry{std::move(key), base, styled, style});
+  if (styledCache_.size() > kStyledCacheEntries) styledCache_.pop_back();
+  return styled;
+}
+
+void GraphicsInstances::applyMotionStyle(Revision& revision) const {
+  // A revision reaching here is unstyled (fresh, or unstyle()d before its edits were read).
+  revision.styled.reset();
+  revision.styledKey.clear();
+  if (revision.motionStyle.empty() || !revision.definition || revision.layerMotion != "own") return;
+  const auto found = templatesPublication_->motionStyles.find(revision.motionStyle);
+  if (found == templatesPublication_->motionStyles.end()) return;  // ruling 1: a pack with no `motion` block, no style
+  auto styled = styledFor(revision.definition, found->second);
+  if (!styled || styled == revision.definition) return;  // ruling 2: nothing to style, today's revision
+  revision.styled = std::move(styled);
+  revision.styledKey = found->second->packId + "@" + found->second->packVersion;
+  revision.authoredEntrance = revision.entrance;
+  revision.authoredExit = revision.exit;
+  // Spec 8.1.7: the choreography alone carries the graphic.
+  revision.entrance = GraphicsTransition{};
+  revision.exit = GraphicsTransition{};
 }
 
 bool GraphicsInstances::readRevision(const Json& request, Revision& revision) {
@@ -301,6 +376,12 @@ bool GraphicsInstances::readRevision(const Json& request, Revision& revision) {
     if (!GraphicsPlacement::read(*placement,revision.placement)) return false;
   }
   if (const auto* animations = request.get("animations"); animations && !readAnimations(*animations, revision)) return false;
+  // Pack motion style (#1420 Task 9): a pack id, or null for none; absent keeps the current one.
+  // apply() refuses a bad one by name first (motionStyleRefusal); applyMotionStyle resolves it.
+  if (const auto* style = request.get("motionStyle")) {
+    if (!motionStyleRefusal(*style).empty()) return false;
+    revision.motionStyle = style->isString() ? style->asString() : std::string{};
+  }
   if (const auto* fields = request.get("fields")) {
     if (!fields->isObject()) return false;
     if (revision.definition) {
@@ -383,6 +464,9 @@ void GraphicsInstances::hashRevision(const std::string& templateId, Revision& re
       {"templateFields", revision.templateFields}};
   // Whole-graphic opacity must fade a flattened raster. Its lease cannot adopt an atlas.
   if (wholeGraphicMotion) content["wholeGraphicMotion"] = true;
+  // Pack motion style (#1420 Task 9): only when the style applied, so every unstyled identity
+  // (no style, layers "whole", a pack without `motion`, a legacy template) is unchanged.
+  if (revision.styled) content["motionStyle"] = revision.styledKey;
   // Absent for a revision without a palette, so pre-palette identities are unchanged.
   if (!revision.palette.isNull()) content["palette"] = revision.palette;
   // Tile plates (P4): the compact copy is part of the plate's content. Absent
@@ -399,7 +483,7 @@ void GraphicsInstances::hashRevision(const std::string& templateId, Revision& re
     const auto& a = revision.appearance;
     const auto alpha = unsigned(std::lround(a.backgroundOpacity * 255)); static constexpr char hex[] = "0123456789ABCDEF";
     const auto background = a.backgroundColor + hex[alpha >> 4] + hex[alpha & 15];
-    auto input = std::make_shared<GraphicsTemplateInput>(); input->definition = revision.definition; input->logo = revision.image; input->fields = revision.templateFields; input->placement=revision.placement;
+    auto input = std::make_shared<GraphicsTemplateInput>(); input->definition = drawnDefinition(revision); input->logo = revision.image; input->fields = revision.templateFields; input->placement=revision.placement;
     input->brand = graphicsBrand(a, background, revision.definition->assets().count("logo") != 0, revision.palette);
     input->wholeGraphicMotion = wholeGraphicMotion;
     revision.templateInput = std::move(input);
@@ -488,8 +572,8 @@ bool GraphicsInstances::apply(const Json& command) {
   // Bound before serializing a dedup fingerprint, and refuse unsupported knobs.
   static const std::set<std::string> common{"schemaVersion", "requestId", "clientId", "coreEpoch", "instanceId", "expectedRevision"};
   static const std::map<std::string, std::set<std::string>> actionKeys{
-      {"graphics-instance-create", {"templateId", "templateVersion", "scope", "sceneId", "sceneIds", "exceptSceneIds", "followScene", "tieOrder", "sourceId", "fields", "style", "palette", "animations", "binding", "placement", "image", "slot", "stack", "slotGroup", "tile"}},
-      {"graphics-instance-update", {"label", "rackOrder", "templateVersion", "sourceId", "fields", "style", "palette", "target", "animations", "binding", "placement", "image", "slot", "stack", "slotGroup", "scope", "sceneId", "sceneIds", "exceptSceneIds", "followScene", "tieOrder", "tile", "whileUndrawn"}},
+      {"graphics-instance-create", {"templateId", "templateVersion", "scope", "sceneId", "sceneIds", "exceptSceneIds", "followScene", "tieOrder", "sourceId", "fields", "style", "palette", "motionStyle", "animations", "binding", "placement", "image", "slot", "stack", "slotGroup", "tile"}},
+      {"graphics-instance-update", {"label", "rackOrder", "templateVersion", "sourceId", "fields", "style", "palette", "motionStyle", "target", "animations", "binding", "placement", "image", "slot", "stack", "slotGroup", "scope", "sceneId", "sceneIds", "exceptSceneIds", "followScene", "tieOrder", "tile", "whileUndrawn"}},
       {"graphics-instance-cue", {"rideTake", "cueOwner"}}, {"graphics-instance-trigger", {"action", "target", "cueOwner"}},
       {"graphics-clock-control", {"action","configuration","expectedClockRevision"}},
       {"graphics-instance-remove", {}}, {"graphics-program-clear", {"channel"}},
@@ -497,7 +581,7 @@ bool GraphicsInstances::apply(const Json& command) {
       {"graphics-authority-set", {"family", "authority"}},
       {"graphics-template-install", {"manifest", "packageRoot", "packRoot"}}, {"graphics-template-list", {"includeThumbnails", "palette"}},
       {"graphics-template-remove", {"templateId", "templateVersion"}},
-      {"graphics-template-thumbnail", {"subjectId", "templateId", "templateVersion", "fields", "style", "palette", "image", "retainSubjects"}},
+      {"graphics-template-thumbnail", {"subjectId", "templateId", "templateVersion", "fields", "style", "palette", "motionStyle", "image", "retainSubjects"}},
       {"graphics-slots-configure", {"replaceTiming", "lowerThirdSuspendsTileNames"}},
       {"graphics-cut-ties", {"sceneId", "suppressEntries"}},
       {"graphics-group-trigger", {"slotGroup", "action", "excludeIds"}}};
@@ -548,6 +632,7 @@ bool GraphicsInstances::apply(const Json& command) {
         return finish(requestId, false, "graphics-package-root-invalid");
     } else if(key=="image") {if(!value.isNull() && (!value.isObject() || value.asObject().size()!=3)) return finish(requestId,false,"invalid-graphics-image");}
     else if (key == "palette") {if (!graphicsPaletteValid(value)) return finish(requestId, false, "invalid-graphics-palette");}
+    else if (key == "motionStyle") {if (const auto refusal = motionStyleRefusal(value); !refusal.empty()) return finish(requestId, false, refusal);}
     else if (key == "configuration") {
       if(type=="graphics-automation-configure") {std::vector<GraphicsAutomation::Rule> rules;Json texts;std::string error;if(!GraphicsAutomation::readConfiguration(value,rules,texts,error)) return finish(requestId,false,error);}
       else {GraphicsClockConfig config;if(!GraphicsClockConfig::read(value,config)) return finish(requestId,false,"invalid-clock-configuration");}
@@ -606,6 +691,7 @@ bool GraphicsInstances::apply(const Json& command) {
     if (const auto refusal = seedRevision(templateId, body->getNumber("templateVersion", 0), revision); !refusal.empty())
       return finish(requestId, false, refusal);
     if (!readRevision(*body, revision)) return finish(requestId, false, "invalid-fields-or-style");
+    applyMotionStyle(revision);
     hashRevision(templateId, revision);
     static constexpr char hex[] = "0123456789abcdef";
     for (const auto byte : revision.contentHash) { pendingThumbnailKey_ += hex[byte >> 4]; pendingThumbnailKey_ += hex[byte & 15]; }
@@ -777,6 +863,7 @@ bool GraphicsInstances::apply(const Json& command) {
     revision.number = revisionClock_ + 1;
     if (!readRevision(*body, revision)) return finish(requestId, false, "invalid-fields-or-style");
     if (revision.binding && !sources_->contains(*revision.binding)) return finish(requestId, false, "source-identity-changed");
+    applyMotionStyle(revision);
     // Tile plates (P4): a Tile names plate bound to a person names a compact
     // lower third, prepared beside the full plate.
     if (const auto refusal = readGraphicsTileBinding(*body, instance.stack ? GraphicsSlot::Free : instance.slot,
@@ -907,6 +994,8 @@ bool GraphicsInstances::apply(const Json& command) {
     if(instance.clock) if(const auto* fields=body->get("fields")) if(const auto* time=fields->get("time"))
       if(time->stringify()!=instance.draft->templateFields.get("time")->stringify()) return finish(requestId,false,"clock-time-controlled");
     Revision revision = *instance.draft;
+    // The edits below read into the revision as authored; the style is re-applied after them.
+    unstyle(revision);
     if(const auto* version=body->get("templateVersion")) {
       const auto value=version->asNumber();
       if(value<1 || value>2147483647.) return finish(requestId,false,"template-version-not-installed");
@@ -934,6 +1023,7 @@ bool GraphicsInstances::apply(const Json& command) {
     }
     if (!readRevision(*body, revision)) return finish(requestId, false, "invalid-fields-or-style");
     if (revision.binding && !sources_->contains(*revision.binding)) return finish(requestId, false, "source-identity-changed");
+    applyMotionStyle(revision);
     // Tile plates (P4): `tile` is content. The compact copy is rebuilt from the
     // edited revision, so a field, palette, binding or motion edit reaches it.
     auto tile = instance.tile;
@@ -963,7 +1053,8 @@ bool GraphicsInstances::apply(const Json& command) {
     const bool sameCompact = revision.compact == old.compact ||
         (revision.compact && old.compact && revision.compact->contentHash == old.compact->contentHash);
     if (revision.imageReference.stringify()==old.imageReference.stringify() && revision.name == old.name && revision.title == old.title && revision.sourceId == old.sourceId && sameStyle && sameBinding && sameCompact &&
-        sameDefinition(revision.definition,old.definition) && revision.placement == old.placement && revision.entrance == old.entrance && revision.exit == old.exit && revision.layerMotion == old.layerMotion && revision.speed == old.speed && revision.templateFields.stringify() == old.templateFields.stringify()) {
+        sameDefinition(revision.definition,old.definition) && revision.placement == old.placement && revision.entrance == old.entrance && revision.exit == old.exit && revision.layerMotion == old.layerMotion && revision.speed == old.speed && revision.templateFields.stringify() == old.templateFields.stringify() &&
+        revision.motionStyle == old.motionStyle && sameDefinition(revision.styled, old.styled)) {
       if (target == "program" && instance.program && instance.program != instance.draft) {
         instance.updatePending = true;
         instance.updateWhileUndrawn = whileUndrawn;
@@ -1483,7 +1574,7 @@ void GraphicsInstances::append(modules::CompositorRenderPlan& plan, bool preview
       const auto& clock = preview && !continuing ? instance.cueCrawlClock : instance.crawlClock;
       content.overlay.graphicsCrawlDistance = clock.sample(now, playback.speed, playback.passWidth, playback.loop).distance;
     }
-    if (preview && layered(*revision) && revision->definition->motionSummary().loops) {
+    if (preview && layered(*revision) && drawnDefinition(*revision)->motionSummary().loops) {
       // A cued graphic sits settled on Preview; its loops (P7) keep running.
       content.overlay.graphicsMotion = GraphicsMotionState{GraphicsMotionPhase::Settled, 0, revision->entrance, revision->exit, now};
     }
@@ -1791,7 +1882,7 @@ void GraphicsInstances::setProgramRevision(Instance& instance, const std::shared
     }
   }
   if (nextLayered) {
-    const auto& summary = revision->definition->motionSummary();
+    const auto& summary = drawnDefinition(*revision)->motionSummary();
     instance.layered.configure(motionTotal(summary, revision->entrance, true),
         motionTotal(summary, revision->exit, false), revision->speed);
   }
@@ -1807,7 +1898,8 @@ void GraphicsInstances::acceptPreparedUpdate(Instance& instance) {
   }
   if (instance.programResource && instance.programResource->crawl &&
       instance.draftResource && instance.draftResource->crawl &&
-      sameDefinition(instance.program->definition, instance.draft->definition)) {
+      sameDefinition(instance.program->definition, instance.draft->definition) &&
+      sameDefinition(instance.program->styled, instance.draft->styled)) {
     const auto& playback = *instance.programResource->crawl;
     if (playback.loop && !instance.crawlBoundaryMs)
       instance.crawlBoundaryMs = instance.crawlClock.nextBoundary(monotonicMs_(), playback);
@@ -2130,7 +2222,7 @@ std::string GraphicsInstances::motionPhase(const Instance& instance, double now)
 }
 
 double GraphicsInstances::entranceDurationMs(const Revision& revision) {
-  return (layered(revision) ? motionTotal(revision.definition->motionSummary(), revision.entrance, true) :
+  return (layered(revision) ? motionTotal(drawnDefinition(revision)->motionSummary(), revision.entrance, true) :
       (revision.entrance.type != "none" ? revision.entrance.durationMs : 0)) / revision.speed;
 }
 
@@ -2591,7 +2683,11 @@ void GraphicsInstances::publish() {
       {"programSourceId", instance.program ? instance.program->sourceId : ""},
       {"programFields", instance.program ? (instance.program->definition ? instance.program->templateFields : Json{Json::Object{{"name", instance.program->name}, {"title", instance.program->title}}}) : Json{}},
       {"programStyle", instance.program ? styleState(instance.program->appearance) : Json{}},
-      {"programPalette", instance.program ? instance.program->palette : Json{}}});
+      {"programPalette", instance.program ? instance.program->palette : Json{}},
+      // Pack motion style (#1420 Task 9): the pack id each revision was sent with; null for none.
+      {"motionStyle", instance.draft->motionStyle.empty() ? Json{} : Json{instance.draft->motionStyle}},
+      {"cueMotionStyle", instance.cue && !instance.cue->motionStyle.empty() ? Json{instance.cue->motionStyle} : Json{}},
+      {"programMotionStyle", instance.program && !instance.program->motionStyle.empty() ? Json{instance.program->motionStyle} : Json{}}});
   }
   Json::Object occupancy;
   const auto ordered = orderedInstances();

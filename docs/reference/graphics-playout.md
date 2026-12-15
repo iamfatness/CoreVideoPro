@@ -322,6 +322,54 @@ sections 4.1 and 10 (owner rulings 2026-11-27).
   `GraphicsShellVectorTests.PaletteVectors`) pins both. There is no Mac palette
   UI yet.
 
+## Pack motion style on instances (#1420, Task 9)
+
+The shell names the pack whose motion style a graphic plays, the same way it
+sends `palette`; the core never picks one itself (a shell that sends nothing
+gets no style).
+
+- **Wire key.** `motionStyle`: a pack id string, or `null` for none, on
+  `graphics.instance.create` / `update` (absent on update keeps the current
+  one), on the private authoring preview draft and on
+  `graphics-template-thumbnail`. A value that is not a string or null is refused
+  `invalid-motion-style`; an id that names no installed pack (built-in or
+  operator-installed) is refused `graphics-motion-style-unknown`. An installed
+  pack with no `motion` block is accepted and means no style (ruling 1).
+- **When it applies.** Only under `animations.layers: "own"` (the default), when
+  the pack has a `motion` block and the resolver moves something (the rules in
+  "Pack motion style resolution" below). Then the revision draws the styled
+  definition, its template-level in/out become `none` (spec 8.1.7: the
+  choreography alone carries the graphic, and it leaves air when the last unit
+  finishes, divided by `animations.speed`), and its content hash gains
+  `motionStyle: "<packId>@<packVersion>"`. `templateId` and `templateVersion`
+  are unchanged. In every other case (`layers: "whole"`, no style, a pack without
+  `motion`, a legacy template with layer motion and no roles, ruling 2) the
+  revision, its in/out and its hash are exactly today's. The in/out the shell
+  sent are kept beside the styled revision, so switching the row to `whole`
+  plays them again.
+- **Same identity everywhere.** A row thumbnail with the same `motionStyle` has
+  the same key as Program's content hash. A Tile names plate's compact copy is
+  styled with the same pack (the `tile-name` family). The thumbnail request has
+  no `animations`, so it assumes `own`, as it already does for layer motion: a
+  `whole` row's shell should not send `motionStyle` on its thumbnail.
+- **Authoring preview.** An installed template is styled when the draft is
+  admitted; a scratch (unsaved Designer) revision is styled by the private
+  compiler thread, and the style is part of its key. For a scratch the
+  overlay keeps the in/out the draft sent (whether the resolver applies is known
+  only after the compile), which matters only for a top-level layer left
+  without its own motion.
+- **Where it runs.** Styling happens when a revision is admitted (create,
+  update, thumbnail, draft admission) on the command owner, never on the render
+  thread. Styled definitions are cached by (base definition hash,
+  `<pack>@<version>`), 64 entries, least recently used out; a reinstalled
+  template or reloaded pack restyles. `GraphicsInstances::motionStyleResolutions()`
+  counts misses.
+- **Snapshot.** Each instance reports `motionStyle`, `cueMotionStyle` and
+  `programMotionStyle`: the pack id that revision was sent with, or null.
+- **Operator packs.** A pack installed with `graphics-template-install packRoot`
+  is a known pack, and its `motion` block styles its rows like a built-in
+  pack's. A built-in pack keeps the style of its own id.
+
 ## One colour field (graphics styles slice 2)
 
 `CvColorField` (`WinUI/Controls/CvColorField.cs`, model in
@@ -1204,8 +1252,8 @@ largest non-decoration shape decides.
 style (`graphics-packs.md`, `motion`) into ordinary per-layer `animations` on a
 copy of the template document; `styleTemplate` loads that copy with the base's
 assets. The sampler, atlas, renderers and every cap then run unchanged on the
-result. Resolution is per instance (spec §8.1.1), never at template load. Nothing
-calls it yet (Task 9 wires `motionStyle` on instances). Rules, each pinned by a
+result. Resolution is per instance (spec §8.1.1), never at template load; the
+`motionStyle` wire key is in "Pack motion style on instances" above. Rules, each pinned by a
 `GraphicsMotionStyle.*` test:
 
 1. **Legacy skip.** A template with layer `animations` and no explicit `role`

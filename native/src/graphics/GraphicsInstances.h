@@ -3,6 +3,7 @@
 #include "modules/Interfaces.h"
 #include "rpc/Json.h"
 #include "graphics/GraphicsMotion.h"
+#include "graphics/GraphicsMotionStyle.h"
 #include "graphics/GraphicsSourceCatalog.h"
 #include "graphics/GraphicsTemplateRegistry.h"
 #include "graphics/GraphicsPlacement.h"
@@ -13,6 +14,7 @@
 #include "graphics/GraphicsTileNames.h"
 #include <cstddef>
 #include <functional>
+#include <list>
 #include <map>
 #include <deque>
 #include <memory>
@@ -102,6 +104,8 @@ class GraphicsInstances {
   // replays it when restored. Idempotent.
   void releaseEntrances();
   bool entrancesHeld() const { return entrancesHeld_; }
+  // Pack motion style (#1420, Task 9): how many times a styled definition was resolved (cache misses).
+  uint64_t motionStyleResolutions() const { return styledResolutions_; }
   // The longest remaining exit motion among graphics exiting on Program (a
   // cut away, a Hide, a replace, a suspension); 0 when none. Smart move's Clear.
   double exitRemainingMs() const;
@@ -161,6 +165,16 @@ class GraphicsInstances {
     // Round 2 (owner defect 2026-12-02): on a compact copy, its name text layer's font size at the 1080 reference (0 when the
     // design has no text layer bound to the `name` field). placeTileName's floor for a scaled plate.
     double nameTextPx = 0;
+    // Pack motion style (#1420, Task 9). motionStyle: the pack id the shell sent ("" = none).
+    // styled: the definition styled with that pack's style, set only when the style applies
+    // (layers "own", the pack has a `motion` block, and the resolver moved something); the
+    // revision then draws `styled` (drawnDefinition()), its template-level in/out are none and its hash
+    // carries styledKey ("<pack>@<version>"). authoredEntrance/authoredExit keep the in/out the
+    // revision had before styling, so a later edit (or a switch to "whole") gets them back
+    // (unstyle()). `definition` stays the base template: identity, fields, version, assets.
+    std::string motionStyle, styledKey;
+    std::shared_ptr<const GraphicsTemplate> styled;
+    GraphicsTransition authoredEntrance, authoredExit;
   };
   // Round 2: a compact copy shrunk to fit a narrow tile, with its own content identity (so its raster is prepared once at the
   // scaled size and never confused with the designed compact's) and the resource the compositor reported for it.
@@ -313,6 +327,24 @@ class GraphicsInstances {
   bool nodeCapacity(const std::string& instanceId,const Revision&) const;
   static bool readAnimations(const rpc::Json&, Revision&);
   static bool layered(const Revision&);
+  // The definition a revision draws and animates with: `styled` when set, else `definition`.
+  static const std::shared_ptr<const GraphicsTemplate>& drawnDefinition(const Revision& revision) {
+    return revision.styled ? revision.styled : revision.definition;
+  }
+  // Pack motion style (#1420, Task 9). unstyle() undoes a previous application (the authored
+  // in/out come back); call it on a revision copied from a styled one before reading edits into
+  // it. applyMotionStyle() runs after readAnimations/readRevision and before hashRevision: under
+  // layers "own" with a pack style that moves something it sets styled/styledKey and makes the
+  // template-level in/out none; otherwise (whole, no style, a pack without `motion`, a legacy
+  // template the resolver leaves alone) the revision is exactly today's. Resolution happens here,
+  // when a revision is admitted (command owner), never on the render thread; styledFor() caches it.
+  static void unstyle(Revision&);
+  void applyMotionStyle(Revision&) const;
+  std::shared_ptr<const GraphicsTemplate> styledFor(const std::shared_ptr<const GraphicsTemplate>& base,
+                                                    const std::shared_ptr<const GraphicsMotionStyle>& style) const;
+  // "" when `value` (a create/update/thumbnail/draft motionStyle) is null or names an installed
+  // pack; else invalid-motion-style (not a string) or graphics-motion-style-unknown.
+  std::string motionStyleRefusal(const rpc::Json& value) const;
   void setProgramRevision(Instance&, const std::shared_ptr<const Revision>&);
   static void startEntrance(Instance&, double now);
   void acceptPreparedUpdate(Instance&);
@@ -486,6 +518,17 @@ class GraphicsInstances {
   uint64_t showSequence_ = 0;
   uint64_t cueSequence_ = 0;
   GraphicsTemplateRegistry templates_;
+  // T3-cv2: styled definitions by (base definition hash, "<pack>@<version>"), least recently used
+  // first out, at most kStyledCacheEntries. An entry is reused only for the same base and style
+  // objects (a reinstalled template or reloaded pack restyles). Command owner only.
+  static constexpr size_t kStyledCacheEntries = 64;
+  struct StyledEntry {
+    std::string key;
+    std::shared_ptr<const GraphicsTemplate> base, styled;
+    std::shared_ptr<const GraphicsMotionStyle> style;
+  };
+  mutable std::list<StyledEntry> styledCache_;
+  mutable uint64_t styledResolutions_ = 0;
   std::shared_ptr<GraphicsTemplateDraft> authoringCompiler_;
   std::shared_ptr<const void> authoringPublication_;
   double authoringCompileMs_ = 0;

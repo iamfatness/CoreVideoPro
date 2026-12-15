@@ -283,6 +283,8 @@ void GraphicsTemplateRegistry::publishLocked() {
   publication->definitions = definitions_; publication->installs = std::move(installs);
   publication->packs = packs_;
   publication->motionStyles = motionStyles_;
+  publication->packIds = operatorPackIds_;
+  for (const auto& row : packs_) if (row.getString("state") == "ready") publication->packIds.insert(row.getString("id"));
   publication->instanceThumbnails = instanceThumbnails_.snapshot(&publication->instanceThumbnailsRevision);
   publication->thumbnailPalette = Json::Object{{"revision", double(thumbnailPaletteRevision_)}, {"palette", thumbnailPalette_}};
   publication->encodedAssetBytes = assetBytes_; publication->documentBytes = documentBytes_;
@@ -401,11 +403,11 @@ void GraphicsTemplateRegistry::run() {
     std::string error, detail;
     std::vector<std::string> manifests;
     std::string packageRoot = job->packageRoot;
+    GraphicsPackManifest pack;
     if (job->packRoot.empty()) manifests.push_back(job->manifest);
     else {
       // The full pack lint runs first; a pack with any problem installs nothing (a tile name band problem leaves out only the
       // tile name pair, Task 8.1 fix round 1).
-      GraphicsPackManifest pack;
       if (!graphicsPackInstallManifests(job->packRoot, manifests, detail) ||
           !readGraphicsPackManifest(job->packRoot, pack, detail)) { error = "graphics-pack-invalid"; manifests.clear(); }
       else packageRoot = pack.root;
@@ -449,6 +451,18 @@ void GraphicsTemplateRegistry::run() {
         }
         for (auto& asset : newAssets) assetPool_.emplace(std::move(asset));
         assetBytes_ += addedBytes;
+        // Task 9: an operator-installed pack is a known pack, and its `motion` block styles its
+        // rows the same way a built-in pack's does. A built-in pack keeps the style of its id.
+        if (!job->packRoot.empty() && !pack.id.empty()) {
+          operatorPackIds_.insert(pack.id);
+          const bool builtInPack = std::any_of(packs_.begin(), packs_.end(), [&](const Json& row) {
+            return row.getString("id") == pack.id && row.getString("state") == "ready";
+          });
+          if (!builtInPack) {
+            if (pack.motion) motionStyles_[pack.id] = std::make_shared<const GraphicsMotionStyle>(*pack.motion);
+            else motionStyles_.erase(pack.id);
+          }
+        }
       }
       job->state = error.empty() && !definitions.empty() ? "installed" : "failed";
       job->reason = error;
