@@ -484,6 +484,44 @@ TEST(AvfEncoderRecording, IndependentIsoWritersWriteEveryAcceptedFrameBeforeStop
   std::filesystem::remove_all(dir);
 }
 
+// Files beyond the hardware encoder's ISO slots encode in software, and each
+// file says which path it was given.
+TEST(AvfEncoderRecording, IsoFilesBeyondTheHardwareSlotsEncodeInSoftware) {
+  ::setenv("COREVIDEO_MAC_HARDWARE_ISO_SLOTS", "1", 1);
+  struct Restore { ~Restore() { ::unsetenv("COREVIDEO_MAC_HARDWARE_ISO_SLOTS"); } } restore;
+  MAKE_ENCODER_OR_SKIP(encoder);
+  const auto dir = freshTempDir("iso-placement");
+  encoder->configureRecording(isoRequest(dir.string()));
+  const auto started = encoder->start({"recording"}, {"zoom:101", "capture:cam1"});
+  EXPECT_EQ(started.recordingStatus, "recording");
+  for (int i = 1; i <= 20; ++i) {
+    encoder->submit(frameWithFullBgra(i, 640, 360));
+    std::vector<IsoSourceVideoFrame> iso;
+    iso.push_back({"zoom:101", "Alice", isoI420Frame("zoom:101", i, 90)});
+    iso.push_back({"capture:cam1", "Bob Jones", isoBgraFrame("capture:cam1", i)});
+    encoder->submitIsoVideo(iso);
+  }
+  encoder->stopRecording();
+  const auto session = encoder->session();
+  ASSERT_EQ(session.isoStreams.size(), 2u);
+  int software = 0;
+  for (const auto& stream : session.isoStreams) {
+    EXPECT_TRUE(stream.warning.empty()) << stream.warning;
+    EXPECT_GT(stream.videoFrameCount, 0) << stream.sourceId;
+    EXPECT_EQ(stream.encoderPath, stream.plannedEncoderPath) << stream.sourceId;
+    const bool second = stream.isoIndex == 2;
+    EXPECT_EQ(stream.plannedEncoderPath, second ? "software" : "hardware") << stream.sourceId;
+    EXPECT_EQ(stream.fallbackReason, second ? "hardware-encoder-budget" : "") << stream.sourceId;
+    if (stream.encoderPath == "software") {
+      ++software;
+      const auto decoded = corevideo::testing::decodeMp4VideoToBgra(stream.path);
+      EXPECT_GT(decoded.frames.size(), 0u) << "the software-encoded file must decode: " << decoded.error;
+    }
+  }
+  EXPECT_EQ(software, 1);
+  std::filesystem::remove_all(dir);
+}
+
 TEST(AvfEncoderRecording, IsoWritersProduceIndependentFilesWithManifest) {
   MAKE_ENCODER_OR_SKIP(encoder);
   const auto dir = freshTempDir("iso");

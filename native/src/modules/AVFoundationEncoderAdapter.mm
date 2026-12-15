@@ -39,6 +39,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <sys/sysctl.h>
 #include <string>
 #include <thread>
 #include <vector>
@@ -83,7 +84,7 @@ class AvfMp4Writer {
 
   bool open(const std::string& path, int width, int height, int fps, double bitrateMbps,
             const std::string& codec, std::string& errorOut,
-            VideoInput videoInput = VideoInput::Bgra) {
+            VideoInput videoInput = VideoInput::Bgra, bool softwareEncoder = false) {
     // Every AVFoundation call here runs on the recorder's process-lifetime writer
     // thread (AsyncEncoderSink). Without a pool, autoreleased writer inputs and
     // buffers were never drained: measured, 35 finished recordings exhausted the
@@ -136,13 +137,17 @@ class AvfMp4Writer {
                  (error ? error.localizedDescription.UTF8String : "no diagnostics");
       return false;
     }
-    NSDictionary* videoSettings = @{
+    NSMutableDictionary* videoSettings = [@{
       AVVideoCodecKey : avCodec,
       AVVideoWidthKey : @(width_),
       AVVideoHeightKey : @(height_),
       AVVideoCompressionPropertiesKey :
           @{AVVideoAverageBitRateKey : @(static_cast<int64_t>(std::max(1.0, bitrateMbps) * 1e6))},
-    };
+    } mutableCopy];
+    if (softwareEncoder) {
+      // Keep this file off the hardware encoder (see hardwareIsoSlots()).
+      videoSettings[AVVideoEncoderSpecificationKey] = @{@"EnableHardwareAcceleratedVideoEncoder" : @NO};
+    }
     videoInput_ = [AVAssetWriterInput assetWriterInputWithMediaType:AVMediaTypeVideo
                                                      outputSettings:videoSettings];
     videoInput_.expectsMediaDataInRealTime = YES;
@@ -1053,6 +1058,15 @@ class AVFoundationEncoderSink final : public IEncoderSink {
         std::string name = sanitizeForFilename(selection.displayName, selection.sourceId);
         fs::path isoPath = dir / ("ISO-" + std::string(number) + "-" + name + ext);
         entry.status.path = isoPath.string();
+        entry.status.isoIndex = index;
+        // Placement by selection order: the first files take the hardware
+        // slots, the rest encode in software. Only H.264 has a software
+        // encoder fast enough for live 1080p60, so other codecs stay on
+        // hardware.
+        const bool h264 = request_.videoCodec.empty() || request_.videoCodec == "h264";
+        entry.softwareEncoder = h264 && index > hardwareIsoSlots();
+        entry.status.plannedEncoderPath = entry.softwareEncoder ? "software" : "hardware";
+        if (entry.softwareEncoder) entry.status.fallbackReason = "hardware-encoder-budget";
         if (independentIsoWriters_) {
           // The operator's write-queue depth, in frames, as on Windows (4..30,
           // default 10). The startup allowance covers the encoder's open.
@@ -1282,6 +1296,7 @@ class AVFoundationEncoderSink final : public IEncoderSink {
     bool abandoned = false;
     bool loggedSizeChange = false;
     bool startupFinished = false;  // worker thread only
+    bool softwareEncoder = false;  // placement decided when the take opens
     bool departureLogged = false;  // #1030: one log per departure
     int targetWidth = 0;   // selected canvas for a Zoom camera; 0 = source-native
     int targetHeight = 0;
@@ -1296,6 +1311,27 @@ class AVFoundationEncoderSink final : public IEncoderSink {
     // Last, so it stops before anything it writes to is destroyed.
     std::unique_ptr<RecordingTrackWorker> worker;
   };
+
+  // How many ISO files the hardware encoder carries beside Program and one
+  // stream. Measured 2026-12-12 on an M3 Max (two encode engines): about 400
+  // encoded 1080p60 frames a second in total, so six sessions; a seventh
+  // starves the stream and the Program file. Files beyond this encode in
+  // software at about one CPU core each.
+  //
+  // Chips with one encode engine (the base and Pro M-series) are given one
+  // slot by the same arithmetic. That figure is NOT measured. Apple exposes no
+  // engine count, so the performance-core count stands in for the chip class.
+  static int hardwareIsoSlots() {
+    if (const char* forced = std::getenv("COREVIDEO_MAC_HARDWARE_ISO_SLOTS")) {
+      return std::clamp(std::atoi(forced), 0, 8);
+    }
+    int performanceCores = 0;
+    size_t size = sizeof(performanceCores);
+    if (sysctlbyname("hw.perflevel0.physicalcpu", &performanceCores, &size, nullptr, 0) != 0) {
+      performanceCores = 0;
+    }
+    return performanceCores >= 10 ? 4 : 1;
+  }
 
   static void warnIso(IsoWriterEntry& entry, const std::string& warning) {
     std::lock_guard<std::mutex> lock(entry.statusMutex);
@@ -1319,7 +1355,7 @@ class AVFoundationEncoderSink final : public IEncoderSink {
     entry.writer->setWaitsForBusyInput(entry.worker != nullptr);
     if (!entry.writer->open(entry.status.path, width, height, entry.fps,
                             entry.targetBitrateMbps, entry.videoCodec, error,
-                            isI420 ? VideoInput::Nv12 : VideoInput::Bgra) ||
+                            isI420 ? VideoInput::Nv12 : VideoInput::Bgra, entry.softwareEncoder) ||
         (entry.hasAudio &&
          !entry.writer->ensureAudioStream(2, 48000, entry.audioBitrateKbps, error)) ||
         !entry.writer->beginWriting(error)) {
@@ -1330,6 +1366,10 @@ class AVFoundationEncoderSink final : public IEncoderSink {
     {
       std::lock_guard<std::mutex> lock(entry.statusMutex);
       entry.status.trackOpen = true;
+      // The path REQUESTED of AVFoundation, which does not report the encoder
+      // it instantiated. Software is certain (hardware was disabled for the
+      // file); hardware is what the system gives when it has a free session.
+      entry.status.encoderPath = entry.softwareEncoder ? "software" : "hardware";
     }
     entry.opened = true;  // published last: audio may follow from here
     return true;

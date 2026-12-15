@@ -2008,11 +2008,7 @@ TEST(MediaCoreCommand, ProfileMirrorsNativeMediaCoreShape) {
   EXPECT_EQ(profile.getString("maxProgramResolution"), "3840x2160");
   EXPECT_EQ(profile.get("maxProgramFps")->asNumber(), 60);
   EXPECT_GE(profile.get("maxParticipantFeeds")->asNumber(), 8);
-#if defined(__APPLE__)
-  EXPECT_EQ(profile.get("maxIsoRecordings")->asNumber(), 4);
-#else
   EXPECT_EQ(profile.get("maxIsoRecordings")->asNumber(), 8);
-#endif
   ASSERT_NE(profile.get("capabilities"), nullptr);
   const auto& capabilities = *profile.get("capabilities");
   EXPECT_TRUE(jsonArrayContains(capabilities, "audio-mixer"));
@@ -11020,11 +11016,7 @@ TEST(MediaCoreRenderGather, IsoSelectionIsTrimmedToThePlatformLimit) {
   (void)core->applyCommand(corevideo::rpc::Json::Object{
       {"type", "start-recording-session"}, {"sessionId", "iso-limit"}, {"isoSourceIds", isoIds}});
   const auto limit = corevideo::core::kMaxIsoRecordings;
-#if defined(__APPLE__)
-  EXPECT_EQ(limit, 4u);
-#else
   EXPECT_EQ(limit, 8u);
-#endif
   ASSERT_EQ(capture->names.size(), limit);
   // The kept sources are the first ones in the order the shell sent them.
   EXPECT_EQ(capture->names.count("capture:camera-1"), 1u);

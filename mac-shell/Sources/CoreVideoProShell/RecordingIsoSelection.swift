@@ -4,10 +4,10 @@ import Foundation
 /// Availability admits a writer; it does not revoke one already in the take.
 /// Port of native-shell RecordingIsoSelection.cs (#1188: 1d6649c8, 0203e310).
 struct RecordingIsoSelection {
-    /// The most ISO recordings a Mac take carries (owner ruling 2026-12-10:
-    /// eight feeds, one stream, four ISOs). Windows carries eight. The core
-    /// reports the same number as `maxIsoRecordings` and trims to it.
-    static let limit = 4
+    /// The most ISO recordings a take carries: eight, as on Windows. The core
+    /// reports the same number as `maxIsoRecordings` and trims to it, and
+    /// places files beyond the hardware encoder's capacity on software.
+    static let limit = 8
 
     /// Whether the operator may arm `key` given the ISO sources they can see.
     /// Disarming, and re-arming something already armed, is always allowed.
@@ -17,7 +17,7 @@ struct RecordingIsoSelection {
 
     /// What the operator reads when a further ISO is refused.
     static let limitNotice =
-        "ISO recording is limited to \(limit) sources on Mac. Turn one off to record another."
+        "ISO recording is limited to \(limit) sources. Turn one off to record another."
 
     private var active: [String] = []
     private var selected: Set<String>?
