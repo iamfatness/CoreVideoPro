@@ -60,7 +60,7 @@ public sealed class GraphicsPackMotionMigrationTests : IDisposable
         Assert.Equal(2, migrated.Single(r => r.Id == "plain").TemplateVersion);
         Assert.Equal(2, migrated.Single(r => r.Id == "image").Image!.TemplateVersion);
         Assert.True(migrated.Where(r => r.Id != "image").All(r => r.IsValid));
-        Assert.Equal(rows[3].IsValid, migrated[3].IsValid);   // the bare image row is a shape test only; the upgrade never changes validity
+        Assert.Equal(rows[3] with { Image = rows[3].Image! with { TemplateVersion = 2 } }, migrated[3]);   // only the image's pin moved
         var line = Assert.Single(log);
         Assert.Contains("Guest (v1→v2, Fade→Pack motion)", line);
         Assert.Contains("Tile names (v1→v2)", line);
@@ -199,6 +199,119 @@ public sealed class GraphicsPackMotionMigrationTests : IDisposable
         await GraphicsPackMotionMigration.ApplyAsync(library, full, NoneOnAir, log.Add, new DateTime(2026, 12, 16, 9, 0, 0));
         Assert.Equal("changed: Guest (v1→v2, Fade→Pack motion); kept: none", log.Last());
         Assert.True(library.Document.PackMotionMigrated);
+    }
+
+    // ---- fix round 1 ------------------------------------------------------------------------------------------------------------
+
+    // Review I1: the plan is made after the backup, from the document and the on-air set as they are then. An operator save that lands
+    // while the backup is written survives, and a row taken to air in that window waits.
+    [Fact] public async Task AnOperatorEditDuringTheBackupSurvivesAndARowTakenThenWaits()
+    {
+        var rows = new[] { Row("guest", "Guest", motion: GraphicsBuilder.PackFade), Row("live", "Live", motion: GraphicsBuilder.PackFade), TileRow() };
+        var library = await SavedShow(rows);
+        var takenToAir = false;
+        var log = new List<string>();
+        void Log(string line)
+        {
+            log.Add(line);
+            if (!line.StartsWith("backup written: ", StringComparison.Ordinal)) return;
+            // The backup has finished; before the upgrade saves, the operator renames Guest, adds a row and takes Live to air.
+            var edited = library.Document.Playlist.Select(r => r.Id == "guest" ? r with { Name = "Guest renamed" } : r)
+                .Append(Row("added", "Added", "centered-title", kind: GraphicsPlaylistRow.Title)).ToArray();
+            Assert.True(library.SavePlaylistAsync(edited).GetAwaiter().GetResult(), library.Status);
+            takenToAir = true;
+        }
+        IReadOnlySet<string> OnAir() => takenToAir ? new HashSet<string>(StringComparer.Ordinal) { "live" } : NoneOnAir;
+        await GraphicsPackMotionMigration.ApplyAsync(library, Catalog, OnAir, Log, new DateTime(2026, 12, 15, 9, 0, 0));
+        var after = library.Document.Playlist;
+        Assert.Contains(after, r => r.Id == "added");
+        var guest = after.Single(r => r.Id == "guest");
+        Assert.Equal(("Guest renamed", 2, null), (guest.Name, guest.TemplateVersion, guest.Motion));
+        Assert.Equal(1, after.Single(r => r.Id == "live").TemplateVersion);
+        Assert.False(library.Document.PackMotionMigrated);
+        Assert.Equal("changed: Guest renamed (v1→v2, Fade→Pack motion), Tile names (v1→v2); kept: none; waits for next launch: Live (on air or cued)", log.Last());
+    }
+
+    // Review m1: a row re-pinned while the session has no full row for the new version gets no pin; the flag stays false so the next
+    // launch, with the full catalog, pins it.
+    [Fact] public async Task AMissingNewPinKeepsTheFlagFalse()
+    {
+        IReadOnlyList<NativeGraphicsTemplate> summaryOnly = [Import("studio-hour-lower-third", 1), Pack("studio-hour-lower-third", 2) with { Definition = null }];
+        var library = await SavedShow([Row("guest", "Guest", motion: GraphicsBuilder.PackFade)], summaryOnly);
+        var log = new List<string>();
+        await GraphicsPackMotionMigration.ApplyAsync(library, summaryOnly, NoneOnAir, log.Add, new DateTime(2026, 12, 15, 9, 0, 0));
+        Assert.Equal(2, library.Document.Playlist.Single().TemplateVersion);
+        Assert.False(library.Document.PackMotionMigrated);
+        Assert.Equal("changed: Guest (v1→v2, Fade→Pack motion); kept: none; not pinned yet: studio-hour-lower-third@2 (retries next launch)", log.Last());
+
+        // Next launch: the full row is there; nothing left to re-pin, the save pins it and the flag is set.
+        _state = _state with { Templates = Catalog }; _session!.Observe(_state);
+        log.Clear();
+        await GraphicsPackMotionMigration.ApplyAsync(library, Catalog, NoneOnAir, log.Add, new DateTime(2026, 12, 16, 9, 0, 0));
+        Assert.Contains(library.Document.Templates, t => t.TemplateId == "studio-hour-lower-third" && t.TemplateVersion == 2);
+        Assert.True(library.Document.PackMotionMigrated);
+    }
+
+    // Review m2: a row with no pin whose template the catalog does not list at all (a pack still loading) waits instead of being skipped.
+    [Fact] public void AnUnpinnedRowOfAnUnlistedTemplateWaits()
+    {
+        IReadOnlyList<NativeGraphicsTemplate> partial = [Pack("news-signal-tile-name", 2, "news-signal", "full")];
+        var rows = new[] { Row("guest", "Guest", "oh2-qa-question"), Row("title", "Title", "centered-title", kind: GraphicsPlaylistRow.Title) };
+        var (_, log) = GraphicsPackMotionMigration.Migrate(rows, [.. partial, GraphicsWireCatalog.Curated("centered-title")], NoneOnAir, pins: []);
+        Assert.Equal("changed: none; kept: none; waits for next launch: Guest (template oh2-qa-question not listed)", Assert.Single(log));
+        Assert.Equal(["template oh2-qa-question"], GraphicsPackMotionMigration.PacksNotLoaded(new GraphicsShowDocument { Playlist = rows }, [.. partial, GraphicsWireCatalog.Curated("centered-title")]));
+    }
+
+    // Review m5: the default timing on whole layers is a deliberate layers choice and is kept.
+    [Fact] public void ADefaultTimedFadeOnWholeLayersIsKept()
+    {
+        var whole = GraphicsBuilder.PackFade with { Layers = "whole" };
+        var (migrated, log) = GraphicsPackMotionMigration.Migrate([Row("guest", "Guest", motion: whole)], Catalog, NoneOnAir);
+        Assert.Equal(whole, migrated.Single().Motion);
+        Assert.Equal("changed: Guest (v1→v2); kept: Guest (Fade, whole graphic)", Assert.Single(log));
+    }
+
+    // Review I2: the WinUI step's gate, as a pure decision.
+    private static PackMotionGateInput Gate(GraphicsShowDocument? document = null) => new()
+    {
+        Document = document ?? new GraphicsShowDocument { TileNamesRepaired = true, TileNamesPlacementNormalized = true },
+        TemplatesComplete = true, Catalog = Catalog,
+    };
+
+    [Fact] public void TheGateWaitsForTheEarlierStepsInOrder()
+    {
+        Assert.Equal(PackMotionGate.Run, GraphicsPackMotionMigration.Gate(Gate()));
+        Assert.Equal(PackMotionGate.Done, GraphicsPackMotionMigration.Gate(Gate() with { Document = Gate().Document with { PackMotionMigrated = true } }));
+        // The Tile names repair: pending until its flags are set or its task has finished.
+        var unrepaired = Gate(new GraphicsShowDocument { TileNamesRepaired = true });
+        Assert.Equal(PackMotionGate.WaitEarlierSteps, GraphicsPackMotionMigration.Gate(unrepaired));
+        Assert.Equal(PackMotionGate.Run, GraphicsPackMotionMigration.Gate(unrepaired with { TileNamesRepairTaskCompleted = true }));
+        // Solo names: needed and not yet attempted, or running; then its repair the same way.
+        Assert.Equal(PackMotionGate.WaitEarlierSteps, GraphicsPackMotionMigration.Gate(Gate() with { SoloNamesNeeded = true }));
+        Assert.Equal(PackMotionGate.WaitEarlierSteps, GraphicsPackMotionMigration.Gate(Gate() with { SoloNamesNeeded = true, SoloNamesAttempted = true, SoloNamesRunning = true }));
+        Assert.Equal(PackMotionGate.Run, GraphicsPackMotionMigration.Gate(Gate() with { SoloNamesNeeded = true, SoloNamesAttempted = true }));
+        Assert.Equal(PackMotionGate.WaitEarlierSteps, GraphicsPackMotionMigration.Gate(Gate() with { SoloNamesRepairNeeded = true }));
+        Assert.Equal(PackMotionGate.WaitEarlierSteps, GraphicsPackMotionMigration.Gate(Gate() with { SoloNamesRepairNeeded = true, SoloNamesRepairAttempted = true, SoloNamesRepairRunning = true }));
+        Assert.Equal(PackMotionGate.Run, GraphicsPackMotionMigration.Gate(Gate() with { SoloNamesRepairNeeded = true, SoloNamesRepairAttempted = true }));
+    }
+
+    [Fact] public void TheGateWaitsForTheCatalogAndThePacksAtMostThirtySecondsAndNeverRunsOnAHostedConsole()
+    {
+        Assert.Equal(PackMotionGate.WaitCatalog, GraphicsPackMotionMigration.Gate(Gate() with { TemplatesComplete = false }));
+        Assert.Equal(PackMotionGate.WaitCatalog, GraphicsPackMotionMigration.Gate(Gate() with { Catalog = [Import("studio-hour-lower-third", 1)] }));
+        // A show saved on Studio Hour while only News: Signal is listed: wait for its pack (the caller starts its clock), at most 30 s.
+        var row = Row("guest", "Guest");
+        var pin = new GraphicsSavedTemplate("studio-hour-lower-third", 1, "h", JsonSerializer.SerializeToElement(new { metadata = new { pack = "studio-hour" } }));
+        var show = new GraphicsShowDocument { TileNamesRepaired = true, TileNamesPlacementNormalized = true, Playlist = [row], Templates = [pin] };
+        var loading = Gate(show) with { Catalog = [Pack("news-signal-tile-name", 2, "news-signal", "full")] };
+        Assert.Equal(PackMotionGate.WaitPacks, GraphicsPackMotionMigration.Gate(loading));
+        Assert.Equal(PackMotionGate.WaitPacks, GraphicsPackMotionMigration.Gate(loading with { WaitedForPacks = TimeSpan.FromSeconds(29) }));
+        Assert.Equal(TimeSpan.FromSeconds(30), GraphicsPackMotionMigration.PackWait);
+        Assert.Equal(PackMotionGate.Run, GraphicsPackMotionMigration.Gate(loading with { WaitedForPacks = TimeSpan.FromSeconds(30) }));
+        Assert.Equal(PackMotionGate.Run, GraphicsPackMotionMigration.Gate(loading with { Catalog = Catalog }));
+        // A hosted, read-only console never runs it (the caller logs the line once).
+        Assert.Equal(PackMotionGate.NotRunHostedReadOnly, GraphicsPackMotionMigration.Gate(Gate() with { HostedReadOnly = true }));
+        Assert.Equal(PackMotionGate.WaitEarlierSteps, GraphicsPackMotionMigration.Gate(Gate() with { HostedReadOnly = true, SoloNamesNeeded = true }));
     }
 
     // ---- the owner-shaped show (Fixtures/owner-show-2026-12.json, sanitized; memory "test with a real upgraded show") ----------

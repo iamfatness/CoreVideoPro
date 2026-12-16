@@ -16,6 +16,25 @@ public static class GraphicsPackMotionMigration
     public const string BackupTag = "pre-pack-motion";
     /// <summary>The first built-in template version that carries a pack motion style (Task 12 moved every pack template to v2 or later).</summary>
     public const int FirstPackMotionVersion = 2;
+    /// <summary>How long the WinUI step waits for packs the show was saved on that the core has not listed yet (<see cref="PacksNotLoaded"/>).</summary>
+    public static readonly TimeSpan PackWait = TimeSpan.FromSeconds(30);
+
+    /// <summary>The WinUI step's gate (review I2), pure. In order: the show is already upgraded; the earlier upgrade steps (Tile names repair,
+    /// solo names, solo names repair; each saves the playlist and two saves never run at once) are pending or running; the catalog is not
+    /// complete or lists no pack motion version yet; a pack the show was saved on is not listed and <see cref="PackWait"/> has not passed
+    /// (<see cref="PackMotionGateInput.WaitedForPacks"/> null = the caller has not started its clock: it starts one on this answer); a hosted,
+    /// read-only console never runs it; otherwise run.</summary>
+    public static PackMotionGate Gate(PackMotionGateInput input)
+    {
+        var document = input.Document;
+        if (document.PackMotionMigrated) return PackMotionGate.Done;
+        var repairFinished = document.TileNamesRepaired && document.TileNamesPlacementNormalized || input.TileNamesRepairTaskCompleted;
+        if (!repairFinished || input.SoloNamesNeeded && !input.SoloNamesAttempted || input.SoloNamesRunning ||
+            input.SoloNamesRepairNeeded && !input.SoloNamesRepairAttempted || input.SoloNamesRepairRunning) return PackMotionGate.WaitEarlierSteps;
+        if (!input.TemplatesComplete || !CatalogReady(input.Catalog)) return PackMotionGate.WaitCatalog;
+        if (PacksNotLoaded(document, input.Catalog).Count > 0 && !(input.WaitedForPacks >= PackWait)) return PackMotionGate.WaitPacks;
+        return input.HostedReadOnly ? PackMotionGate.NotRunHostedReadOnly : PackMotionGate.Run;
+    }
 
     /// <summary>True once the catalog lists a built-in pack template at a pack motion version. Before that (a core still loading its packs,
     /// or an older core) the upgrade must wait: run against a catalog without the packs it would find nothing and set the flag for good.</summary>
@@ -29,38 +48,71 @@ public static class GraphicsPackMotionMigration
     public static IReadOnlyList<string> PacksNotLoaded(GraphicsShowDocument document, IReadOnlyList<NativeGraphicsTemplate> catalog)
     {
         var loaded = catalog.Where(IsBuiltInPack).Select(t => t.Pack!.Id).ToHashSet(StringComparer.Ordinal);
-        return document.Playlist.SelectMany(PackRefs).Select(r => PinPack(document.Templates, r.TemplateId, r.TemplateVersion))
-            .OfType<string>().Where(pack => !loaded.Contains(pack)).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
+        var listed = catalog.Select(t => t.TemplateId).ToHashSet(StringComparer.Ordinal);
+        return document.Playlist.SelectMany(PackRefs).Select(r => Missing(document.Templates, loaded, listed, r.TemplateId, r.TemplateVersion))
+            .OfType<string>().Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
     }
 
+    /// <summary>Why a template ref cannot be judged yet: "&lt;pack&gt;" when its pin names a built-in pack the catalog does not list, or
+    /// "template &lt;id&gt;" when it has no pin and the catalog lists no version of it (review m2: a pack still loading, its pin lost). Null when
+    /// it can be judged. A design, a blank ref and a listed template never wait.</summary>
+    private static string? Missing(IReadOnlyList<GraphicsSavedTemplate> pins, IReadOnlySet<string> loadedPacks, IReadOnlySet<string> listed, string templateId, int templateVersion)
+    {
+        if (templateId.Length == 0 || GraphicsDesignIds.IsDesignTemplateId(templateId)) return null;
+        if (PinPack(pins, templateId, templateVersion) is { } pack) return loadedPacks.Contains(pack) ? null : pack;
+        var pinned = pins.Any(p => p.TemplateId == templateId && p.TemplateVersion == templateVersion);
+        return !pinned && !listed.Contains(templateId) ? "template " + templateId : null;
+    }
+
+    /// <summary>Runs the upgrade on the loaded show (see the overload taking a function).</summary>
+    public static Task<string> ApplyAsync(GraphicsWorkspaceLibrary library, IReadOnlyList<NativeGraphicsTemplate> catalog,
+        IReadOnlySet<string> onAirOrCuedRowIds, Action<string> log, DateTime localNow) =>
+        ApplyAsync(library, catalog, () => onAirOrCuedRowIds, log, localNow);
+
     /// <summary>Runs the upgrade on the loaded show. When it changes a row, the document as it was is first copied once to
-    /// <see cref="BackupTag"/> beside it; a backup that cannot be written stops the upgrade (nothing saved, flag false). Rows on air or cued
-    /// (<paramref name="onAirOrCuedRowIds"/>) wait: the other rows are saved and the flag stays false, so the next launch upgrades them.
-    /// Logs the backup line, then exactly one summary line. Returns the operator notice ("" when nothing changed or nothing was saved).
-    /// A show whose flag is already set is left alone.</summary>
+    /// <see cref="BackupTag"/> beside it; a backup that cannot be written stops the upgrade (nothing saved, flag false). The plan is made after
+    /// the backup (review I1), from the document and <paramref name="onAirOrCuedRowIds"/> as they are then, and handed to the save with no
+    /// await in between, so an operator save during the backup is kept and a row taken to air meanwhile waits. Rows on air or cued, and rows
+    /// whose pack is not listed, wait: the other rows are saved and the flag stays false, so the next launch upgrades them. The flag is set
+    /// in a second write only when nothing waits and every row on a built-in pack version has its pin (review m1). Logs the backup line, then
+    /// exactly one summary line. Returns the operator notice ("" when nothing changed or nothing was saved). A show whose flag is already
+    /// set is left alone.</summary>
     public static async Task<string> ApplyAsync(GraphicsWorkspaceLibrary library, IReadOnlyList<NativeGraphicsTemplate> catalog,
-        IReadOnlySet<string> onAirOrCuedRowIds, Action<string> log, DateTime localNow)
+        Func<IReadOnlySet<string>> onAirOrCuedRowIds, Action<string> log, DateTime localNow)
     {
         await library.LoadAsync();
-        var document = library.Document;
-        if (document.PackMotionMigrated) return "";
-        var plan = Plan(document.Playlist, catalog, onAirOrCuedRowIds, document.Templates);
         string? backup = null;
-        if (plan.Changed.Count > 0)
+        var backedUp = false;
+        Result plan;
+        Task<bool> saving;
+        while (true)
         {
+            var document = library.Document;
+            if (document.PackMotionMigrated) return "";
+            plan = Plan(document.Playlist, catalog, onAirOrCuedRowIds(), document.Templates);
+            if (plan.Changed.Count == 0 || backedUp)
+            {
+                saving = library.SavePlaylistAsync(plan.Rows, packMotionMigrated: false);   // no await between the plan and the save
+                break;
+            }
             try { (backup, var created) = await library.BackupOnceAsync(BackupTag, localNow); if (backup is not null) log((created ? "backup written: " : "backup kept: ") + backup); }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
                 log("not run: the pre-upgrade backup could not be written (" + ex.Message + "). The show is unchanged.");
                 return "";
             }
+            backedUp = true;   // re-plan: the document or the on-air set may have changed while the backup was written
         }
-        if (!await library.SavePlaylistAsync(plan.Rows, packMotionMigrated: plan.Waiting.Count == 0))
+        if (!await saving)
         {
             log("not saved: " + library.Status);
             return "";
         }
-        log(plan.Summary);
+        var unpinned = Unpinned(library.Document, catalog);
+        var summary = plan.Summary + (unpinned.Count > 0 ? "; not pinned yet: " + string.Join(", ", unpinned) + " (retries next launch)" : "");
+        if (plan.Waiting.Count == 0 && unpinned.Count == 0 && !await library.SavePlaylistAsync(library.Document.Playlist, packMotionMigrated: true))
+            summary += "; flag not saved: " + library.Status;
+        log(summary);
         if (plan.Changed.Count == 0) return "";
         var toPack = plan.Changed.Count(c => c.ToPackMotion);
         var notice = $"Pack motion: {plan.Changed.Count} graphic{(plan.Changed.Count == 1 ? "" : "s")} moved to the new pack looks" +
@@ -69,6 +121,13 @@ public static class GraphicsPackMotionMigration
         if (plan.Waiting.Count > 0) notice += $" {string.Join(", ", plan.Waiting.Select(w => w.Name))} will be upgraded on the next launch.";
         return backup is null ? notice : $"{notice} The previous show is saved as {Path.GetFileName(backup)}.";
     }
+
+    /// <summary>Rows on a built-in pack version the save did not pin (the session had no full row for it): <c>id@version</c>.</summary>
+    private static IReadOnlyList<string> Unpinned(GraphicsShowDocument document, IReadOnlyList<NativeGraphicsTemplate> catalog) =>
+        document.Playlist.SelectMany(PackRefs).Distinct()
+            .Where(r => catalog.Any(t => IsBuiltInPack(t) && t.TemplateId == r.TemplateId && t.TemplateVersion == r.TemplateVersion))
+            .Where(r => !document.Templates.Any(p => p.TemplateId == r.TemplateId && p.TemplateVersion == r.TemplateVersion))
+            .Select(r => $"{r.TemplateId}@{r.TemplateVersion}").ToArray();
 
     /// <summary>Pure. <paramref name="pins"/> (the show's template pins) lets a row whose pinned pack the catalog does not list yet wait for the
     /// next launch; without them such a row is left as it is.</summary>
@@ -104,6 +163,7 @@ public static class GraphicsPackMotionMigration
 
         var outRows = new List<GraphicsPlaylistRow>(rows.Count);
         var loadedPacks = catalog.Where(IsBuiltInPack).Select(t => t.Pack!.Id).ToHashSet(StringComparer.Ordinal);
+        var listed = catalog.Select(t => t.TemplateId).ToHashSet(StringComparer.Ordinal);
         var changed = new List<Change>(); var kept = new List<Keep>(); var waiting = new List<Wait>();
         foreach (var row in rows)
         {
@@ -112,8 +172,8 @@ public static class GraphicsPackMotionMigration
             if (own is null && image is null)
             {
                 // Saved on a built-in pack the core has not listed yet (still loading, or missing from this build): wait, never skip for good.
-                if (PackRefs(row).Select(r => PinPack(pins, r.TemplateId, r.TemplateVersion)).FirstOrDefault(p => p is not null && !loadedPacks.Contains(p)) is { } missing)
-                    waiting.Add(new(row.Name, $"pack {missing} not loaded"));
+                if (PackRefs(row).Select(r => Missing(pins, loadedPacks, listed, r.TemplateId, r.TemplateVersion)).FirstOrDefault(m => m is not null) is { } missing)
+                    waiting.Add(new(row.Name, missing.StartsWith("template ", StringComparison.Ordinal) ? missing + " not listed" : $"pack {missing} not loaded"));
                 outRows.Add(row); continue;
             }
             if (onAirOrCuedRowIds.Contains(row.Id)) { waiting.Add(new(row.Name, "on air or cued")); outRows.Add(row); continue; }
@@ -148,11 +208,14 @@ public static class GraphicsPackMotionMigration
 
     private static bool NormalSpeed(double? speed) => speed is null || speed == 1;
 
-    /// <summary>The Builder's old default: Fade in 300 ms ease-out, out 200 ms ease-in (<see cref="GraphicsBuilder.PackFade"/>), at Normal speed.
-    /// A fade's direction and the layers mode do not change what it plays, so they are not compared (v1.4.0 wrote "left" on every fade).</summary>
-    private static bool IsOldDefault(NativeGraphicsAnimations? motion, double? speed)
+    /// <summary>The Builder's old default: Fade in 300 ms ease-out, out 200 ms ease-in (<see cref="GraphicsBuilder.PackFade"/>) in its layers mode
+    /// (<c>own</c>), at Normal speed. A fade's direction does not change what it plays, so it is not compared (v1.4.0 wrote "left" on every
+    /// fade); a different layers mode is a deliberate choice (review m5).</summary>
+    private static bool IsOldDefault(NativeGraphicsAnimations? motion, double? speed) =>
+        motion is not null && NormalSpeed(speed) && NormalSpeed(motion.Speed) && DefaultTiming(motion) && motion.Layers == GraphicsBuilder.PackFade.Layers;
+
+    private static bool DefaultTiming(NativeGraphicsAnimations motion)
     {
-        if (motion is null || !NormalSpeed(speed) || !NormalSpeed(motion.Speed)) return false;
         static bool Same(NativeGraphicsTransition a, NativeGraphicsTransition b) => a.Type == b.Type && a.Easing == b.Easing && a.DurationMs == b.DurationMs;
         return Same(motion.In, GraphicsBuilder.PackFade.In) && Same(motion.Out, GraphicsBuilder.PackFade.Out);
     }
@@ -162,7 +225,8 @@ public static class GraphicsPackMotionMigration
     private static string? Deliberate(NativeGraphicsAnimations? motion, double? speed)
     {
         var parts = new List<string>();
-        if (motion is not null && !IsOldDefault(motion, null)) parts.Add(MotionName(motion));
+        if (motion is not null && !IsOldDefault(motion, null))
+            parts.Add(DefaultTiming(motion) && motion.Layers == "whole" ? MotionName(motion) + ", whole graphic" : MotionName(motion));
         var effective = !NormalSpeed(speed) ? speed : motion?.Speed is { } own && own != 1 ? own : null;
         if (effective is { } s) parts.Add("speed " + s.ToString("0.##", CultureInfo.InvariantCulture) + "×");
         return parts.Count == 0 ? null : string.Join(", ", parts);
@@ -176,4 +240,26 @@ public static class GraphicsPackMotionMigration
         var ms = (int)Math.Round(motion.In.DurationMs);
         return ms == 300 ? name : $"{name} {ms} ms";
     }
+}
+
+/// <summary>The answer of <see cref="GraphicsPackMotionMigration.Gate"/>.</summary>
+public enum PackMotionGate { Done, WaitEarlierSteps, WaitCatalog, WaitPacks, NotRunHostedReadOnly, Run }
+
+/// <summary>What the WinUI step knows when it asks <see cref="GraphicsPackMotionMigration.Gate"/>.</summary>
+public sealed record PackMotionGateInput
+{
+    public GraphicsShowDocument Document { get; init; } = new();
+    /// <summary>The Tile names repair task of this session has finished (its flags may still be false after a failed save).</summary>
+    public bool TileNamesRepairTaskCompleted { get; init; }
+    public bool SoloNamesNeeded { get; init; }
+    public bool SoloNamesAttempted { get; init; }
+    public bool SoloNamesRunning { get; init; }
+    public bool SoloNamesRepairNeeded { get; init; }
+    public bool SoloNamesRepairAttempted { get; init; }
+    public bool SoloNamesRepairRunning { get; init; }
+    public bool TemplatesComplete { get; init; }
+    public IReadOnlyList<NativeGraphicsTemplate> Catalog { get; init; } = [];
+    /// <summary>Time since the gate first answered <see cref="PackMotionGate.WaitPacks"/> (a monotonic clock); null before that.</summary>
+    public TimeSpan? WaitedForPacks { get; init; }
+    public bool HostedReadOnly { get; init; }
 }
