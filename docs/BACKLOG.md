@@ -39,7 +39,7 @@ Found while building the owner's lossless cold cut (plan `docs/superpowers/plans
 
 | Unranked intake | Finding and acceptance |
 |---|---|
-| [#1409](https://github.com/iamfatness/CoreVideoPro/issues/1409) | Program recordings carry audio 18-46 ms behind picture, warm Takes included; Media Foundation may not trim AAC priming. Measure a known-sync clip into Program recording; offset within one frame or cause fixed. |
+| [#1409](https://github.com/iamfatness/CoreVideoPro/issues/1409) | **Fix in PR (branch `fix/1409-recording-av-sync`), 2026-12-14.** Cause: Media Foundation's MP4/MOV source ignores the container edit list, so a clip's AAC priming (21-48 ms) played as audio delay and a B-frame track's composition shift (up to 67 ms) as picture delay. The Windows clip decoder now applies each track's edit (`Mp4EditList`). Measured through the decoder: `flash-beep.mp4` +21.354 ms before, +0.021 ms after; a B-frame clip -45.250 ms before, +0.083 ms after. The recording writers add no offset (Program and ISO both read back 0.000 ms). Open: the installed-app Program recording was not re-measured (the owner's app was running). |
 | [#1410](https://github.com/iamfatness/CoreVideoPro/issues/1410) | A fade away from a clip drops the outgoing clip's transport mid-fade; an ended clip fading back to Preview turns into the warming slate. No warming-slate frame in a recorded fade. |
 | [#1411](https://github.com/iamfatness/CoreVideoPro/issues/1411) | Transitions have no audio crossfade; the incoming clip starts at full level. Needs an owner decision first. |
 | [#1412](https://github.com/iamfatness/CoreVideoPro/issues/1412) | The screen-share hold reads the incoming scene during a cold-cut hold. Use the on-air routes. |

@@ -197,6 +197,7 @@ add_library(corevideo_native
   src/modules/HardwareCaptureDeviceAdapters.cpp
   src/modules/MediaFoundationEncoderAdapter.cpp
   src/modules/MediaClipDecoder.cpp
+  src/modules/Mp4EditList.cpp
   src/modules/MediaFoundationMediaFrameSourceAdapter.cpp
   src/modules/NdiOutputSenderAdapter.cpp
   src/modules/NdiReceiveCaptureAdapter.cpp
@@ -1172,6 +1173,7 @@ if(BUILD_TESTING)
     tests/MediaFrameSourceCompatibilityTest.cpp
     tests/MediaPlaybackTimelineTest.cpp
     tests/MediaClipDecoderTest.cpp
+    tests/Mp4EditListTest.cpp
     tests/MultiviewLayoutTest.cpp
     tests/AnchoredFrameDeadlineTrackerTest.cpp
     tests/ProgramAudioDelayTest.cpp

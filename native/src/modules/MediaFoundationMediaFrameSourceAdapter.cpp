@@ -5,6 +5,7 @@
 #include "modules/MediaFrameReadStep.h"
 #include "modules/MediaPlaybackTimeline.h"
 #include "modules/MediaVideoPresentation.h"
+#include "modules/Mp4EditList.h"
 
 #if !COREVIDEO_STUB && COREVIDEO_ENABLE_DEV_ADAPTERS && COREVIDEO_WITH_MF_ENCODER
 
@@ -772,7 +773,32 @@ class MediaFoundationMediaFrameSource final : public IMediaDecoder, public IMedi
     bool videoPending = false;
     int64_t decodedVideoPts = 0, decodedVideoDuration = 0, videoLoopOffset = 0;
     int64_t decodedAudioPts = 0, audioLoopOffset = 0, audioEndPts = 0;
+    // #1409: the container's edit list, which Media Foundation ignores. Read
+    // once per identity (`state = {}` clears it) on the first reader open.
+    Mp4EditTimings edits;
+    bool editsRead = false;
   };
+
+  // Media Foundation's MPEG-4 source reports MEDIA time: it skips neither an
+  // AAC track's priming nor a B-frame track's composition shift, and ignores
+  // empty edits (measured, see Mp4EditList.h). Every sample time below goes
+  // through the track's edit so both tracks share the presentation timeline
+  // FFmpeg and AVFoundation already use. Not an MP4/MOV: no edits, times as-is.
+  static const Mp4EditTimings& editTimings(AssetState& state) {
+    if (!state.editsRead) {
+      state.editsRead = true;
+      state.edits = readMp4EditTimings(state.path).value_or(Mp4EditTimings{});
+      for (const auto* track : {&state.edits.video, &state.edits.audio}) {
+        if (!track->present && !track->unsupportedEdits) continue;
+        ::corevideo::core::nativeLogf(
+            "[media-edit-list] %s: %s mediaStart=%.4fs emptyLead=%.4fs segment=%.4fs%s\n", state.path.c_str(),
+            track == &state.edits.video ? "video" : "audio", track->mediaStart100ns / 1e7,
+            track->emptyLead100ns / 1e7, track->segmentDuration100ns / 1e7,
+            track->unsupportedEdits ? " - MORE EDITS THAN SUPPORTED, only the first media edit is applied" : "");
+      }
+    }
+    return state.edits;
+  }
 
   static void cancelReaders(AssetState& state) {
     if (state.videoCallback) state.videoCallback->cancel();
@@ -1070,6 +1096,7 @@ class MediaFoundationMediaFrameSource final : public IMediaDecoder, public IMedi
             SUCCEEDED(mediaType->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video)) &&
             SUCCEEDED(mediaType->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_RGB32)) &&
             SUCCEEDED(state.reader->SetCurrentMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM, nullptr, mediaType.get()))) {
+          (void)editTimings(state);  // read with the open, never on a later decode (#1409)
           return true;
         }
       }
@@ -1142,11 +1169,13 @@ class MediaFoundationMediaFrameSource final : public IMediaDecoder, public IMedi
       state.audioReader = {};
       return false;
     }
+    (void)editTimings(state);  // read with the open, never on a later decode (#1409)
     const auto audioPts = state.clock.elapsed100ns(currentAudioRequestMs_ * 10000);
     const auto seekPts = mediaLoopSeek100ns(audioPts, state.audioLoopOffset);
     if (seekPts > 0) {
       PROPVARIANT position{}; position.vt = VT_I8;
-      position.hVal.QuadPart = seekPts;
+      // The reader seeks in media time; the clock is presentation time.
+      position.hVal.QuadPart = (std::max)(LONGLONG{0}, static_cast<LONGLONG>(editTimings(state).audio.mediaTime100ns(seekPts)));
       if (FAILED(state.audioReader->SetCurrentPosition(GUID_NULL, position))) {
         warnings_.push_back("Media audio could not seek to its shared playback clock.");
         return false;
@@ -1264,7 +1293,7 @@ class MediaFoundationMediaFrameSource final : public IMediaDecoder, public IMedi
     frame.pixelWidth = frame.width;
     frame.pixelHeight = frame.height;
     frame.pixelStride = stride;
-    state.decodedVideoPts = sampleTime;
+    state.decodedVideoPts = editTimings(state).video.presentationTime100ns(sampleTime);
     LONGLONG duration = 0; sample->GetSampleDuration(&duration);
     state.decodedVideoDuration = duration;
     frame.frameId = ++state.frameId;
@@ -1325,19 +1354,36 @@ class MediaFoundationMediaFrameSource final : public IMediaDecoder, public IMedi
       buffer->Unlock();
       return false;
     }
-    std::vector<float> pcm(floatCount);
-    std::memcpy(pcm.data(), data, floatCount * sizeof(float));
+    // #1409: map the chunk onto the track's edit. Priming (and any media
+    // before the edit) is dropped, so the clip's first presented sample plays
+    // at 0 with its first picture; media past the edit's end is dropped too,
+    // so a loop repeats at the edit's length, the same period as its video.
+    const auto& edit = editTimings(state).audio;
+    const auto trimmed = trimAudioChunkToEdit(edit, sampleTime, floatCount / channels, static_cast<int>(sampleRate));
+    if (trimmed.pastEnd) {
+      buffer->Unlock();
+      state.audioEnded = true;
+      state.audioEndPts = state.audioLoopOffset + edit.presentationEnd100ns();
+      return false;
+    }
+    const auto* samples = reinterpret_cast<const float*>(data);
+    std::vector<float> pcm(samples + trimmed.dropFrames * channels,
+                           samples + (trimmed.dropFrames + trimmed.keepFrames) * channels);
     buffer->Unlock();
 
-    state.decodedAudioPts = sampleTime + state.audioLoopOffset;
-    state.audioEndPts = state.decodedAudioPts + static_cast<int64_t>(floatCount / channels) * 10000000 / sampleRate;
     frame.sampleRate = static_cast<int>(sampleRate);
     frame.channels = static_cast<int>(channels);
     frame.timestampMs = timestampMs;
-    frame.sampleCount = static_cast<int>(floatCount / static_cast<size_t>(channels));
     frame.voiceActive = true;
+    // A chunk wholly before the edit (the priming) is consumed with nothing to
+    // append: true with no samples, so the caller reads on instead of stopping.
+    if (trimmed.keepFrames == 0) return true;
+    state.decodedAudioPts = trimmed.firstSample * 10000000 / static_cast<int64_t>(sampleRate) + state.audioLoopOffset;
+    state.audioEndPts = (trimmed.firstSample + static_cast<int64_t>(trimmed.keepFrames)) * 10000000 /
+                        static_cast<int64_t>(sampleRate) + state.audioLoopOffset;
+    frame.sampleCount = static_cast<int>(trimmed.keepFrames);
     frame.pcm = std::move(pcm);
-    return frame.sampleCount > 0;
+    return true;
   }
 
   std::function<void()> mediaWake_;
