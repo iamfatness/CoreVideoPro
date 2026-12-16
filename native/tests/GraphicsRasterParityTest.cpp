@@ -205,6 +205,37 @@ TEST(GraphicsRasterParity, IndexIsWellFormed) {
     EXPECT_TRUE(curated.count(definition->id())) << "curated look missing from the index: " << definition->id();
 }
 
+// #1420 (Mac parity run 49562033715): the v2 pack templates carry no layer motion, so unstyled they prepared no atlas
+// while the parity layout still placed their primitives in atlas slices (regions off by the run's source offset), and
+// every text was judged over its plate. An atlas pack fixture plays its pack's style (one run per role), and a layout
+// has slices exactly when the rasters prepare an atlas.
+TEST(GraphicsRasterParity, AtlasFixturesAreLayeredAndTheirLayoutFollowsTheRaster) {
+  const std::string dir = std::string(COREVIDEO_REPO_ROOT) + "/native/tests/fixtures/graphics-parity";
+  std::string error;
+  const auto fixtures = loadParityIndex(dir + "/index.json", error);
+  ASSERT_TRUE(error.empty()) << error;
+  int packAtlases = 0;
+  for (const auto& fixture : fixtures) {
+    ParityInput input;
+    std::string inputError;
+    ASSERT_TRUE(parityInput(fixture, dir, input, inputError)) << fixture.name << ": " << inputError;
+    if (!input.templated) continue;
+    const auto& graphic = *input.overlay.graphicsTemplate;
+    const bool rasterAtlas = input.drawing.crawl ||
+        (graphic.definition->motionSummary().layered && !graphic.wholeGraphicMotion);
+    const auto layout = fixtureLayout(fixture, input);
+    EXPECT_EQ(fixture.atlas && rasterAtlas, layout.get("slices") != nullptr) << fixture.name;
+    if (fixture.atlas && fixture.name.rfind("pack-", 0) == 0) {
+      ++packAtlases;
+      EXPECT_TRUE(rasterAtlas) << fixture.name << ": an atlas pack fixture prepares no atlas (is it styled?)";
+      EXPECT_FALSE(graphic.definition->document().get("metadata") == nullptr ||
+                   graphic.definition->document().get("metadata")->getString("motionStyle").empty())
+          << fixture.name << ": not styled with its pack's motion";
+    }
+  }
+  EXPECT_GT(packAtlases, 0);
+}
+
 // Review additions: the bounds the first set did not reach.
 
 TEST(GraphicsRasterParity, EdgeBandAllows48AndFails49) {

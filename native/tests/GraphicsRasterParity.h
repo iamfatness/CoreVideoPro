@@ -78,7 +78,9 @@ struct ParityRegion {
 // as a geometry region "<id>.shadow" with no grow.
 // Boxes are in RASTER px. With `atlas`, primitives are placed in their atlas
 // slice (planRuns + packAtlas, the code both rasters use), as the atlas
-// texture holds them.
+// texture holds them. fixtureLayout passes `atlas` only when the rasters
+// prepare one (layered motion or a crawl); an `atlas` pack fixture is styled
+// with its pack's motion style in parityInput (#1420), so it is layered.
 rpc::Json layoutSummary(const GraphicsDrawing& drawing, double scale, bool atlas);
 
 std::vector<ParityRegion> regionsFromLayout(const rpc::Json& summary);

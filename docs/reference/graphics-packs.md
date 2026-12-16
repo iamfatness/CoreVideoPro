@@ -188,8 +188,11 @@ saved row pinned to version 1 reinstalls as an operator import, and the O1 upgra
 template keeps a template-level fade (or the pack's slide) for a caller that sends no motion style and for a row whose Motion
 flattens the graphic (`layers: "whole"`); `GraphicsStylePacks.AV2TemplateWithNoMotionStyleNeverCuts` checks that none is `none`.
 Settled frames did not change: with all motion keys stripped, every one of the 113 pack parity fixtures rendered byte-identical
-from origin/main's and the regenerated templates on Windows (2026-12-15). The Windows reference rows were refreshed because the
-motion atlas a fixture prepares follows the layer motion. Shadows and glows grow a
+from origin/main's and the regenerated templates on Windows (2026-12-15). An `atlas` pack parity fixture renders its template
+under the pack's motion style (`parityInput` applies `applyGraphicsMotionStyle`, as a pack row does by default): a v2 template is
+one layer unstyled and prepares no atlas, so without the style every text would be judged over its plate, gradient or a
+neighbour's shadow instead of alone in its run's slice (the Mac parity failures of run 49562033715). The parity layout packs slices
+only when the rasters prepare an atlas (`fixtureLayout`), never by the `atlas` flag alone. Shadows and glows grow a
 template's bounds by their reach, so the bounds never clip them.
 
 All but `oh2` also include `segment-opener`, `question-sidebar`, `bulletin-sidebar`, and `qa-question`.
@@ -391,6 +394,7 @@ stores only the full template; the compact one is the same pack's pair).
   (`pack-oh2-qa-question`, `pack-oh2-qa-question-no-asker` with empty `title`, `asker`, `location` and `flag`, and
   `pack-oh2-qa-question-location`: Jeff Veley, Henderson, TX, the US flag and the topic General Questions) on the owner's Mac after merge (`COREVIDEO_WRITE_MAC_GOLDENS=1`); until then Mac parity for them is
   unverified.
-  **#1420 Task 12 moved 71 pack fixtures** (their `pack-*` rows: the templates lost their layer motion, so the motion atlas each
-  one prepares changed shape, while the settled pixels did not): the Windows rows were refreshed (no other row changed), and the Mac goldens for those
-  fixtures are pending the same regeneration on the owner's Mac; until then Mac parity for them is unverified.
+  **#1420 Task 12 moved the pack fixtures** to the v2 templates: the 75 `atlas` `pack-*` rows now hold the styled atlas (40 of them
+  byte-identical to the v1 atlas on origin/main, 35 packed differently because the style's role units differ from the old layer
+  motion), and no other row changed. The Mac goldens for those fixtures are pending the same regeneration on the owner's Mac; until
+  then Mac golden parity for them is unverified (Mac-vs-Windows parity is judged on every CI run).
