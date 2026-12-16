@@ -460,6 +460,35 @@ std::unique_ptr<ColdCutRig> coldCutRig(bool audioPending, bool videoPending = fa
   return rig;
 }
 
+// The production render loop's pacing, for a test that judges WHICH clip frame a
+// cut lands on. The cold hold releases over two ticks (#1416 Finding A): the
+// first Resumes the clip's clock, the next cuts. In production the cut tick is one
+// output frame (1/60 s) of media time after the release tick, so a 30 fps clip
+// still shows frame 0. A test that ticks with renderDisplayTick() samples media at
+// the wall clock instead, so the frame at the cut depended on how long a tick and
+// a sleep took: a slow macOS runner spent 40+ ms between the two ticks and the
+// clip's frame 1 was already due (native-stub-macos, PR #1454). Here every tick
+// is one production slot, run no earlier than its slot's instant: the media due on
+// Program follows the tick count, never the runner's speed.
+class PacedRenderTicks {
+ public:
+  explicit PacedRenderTicks(MediaCore& core)
+      : core_(core), anchorNs_(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                         std::chrono::steady_clock::now().time_since_epoch()).count()) {}
+  void tick() {
+    // The presentation instant MediaCore::renderDisplayTick derives from (slot, anchor).
+    const int64_t slotNs = anchorNs_ + (slot_ / 60) * 1'000'000'000 + ((slot_ % 60) * 1'000'000'000 + 59) / 60;
+    std::this_thread::sleep_until(std::chrono::steady_clock::time_point(
+        std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::nanoseconds(slotNs))));
+    core_.renderDisplayTick(slot_++, anchorNs_);
+  }
+
+ private:
+  MediaCore& core_;
+  int64_t anchorNs_;
+  int64_t slot_ = 1;  // the render loop's slots are 1-based
+};
+
 void takeColdClip(MediaCore& core, const char* operationId, int revision = 1) {
   (void)core.applyCommands(corevideo::rpc::Json::Array{
       corevideo::rpc::Json::Object{
@@ -818,8 +847,9 @@ TEST(ProgramPixelContinuity, AColdBackgroundShowsItsFirstFrameAtTheCut) {
   rig->gate->audioPending = false;
   const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(1000);
   bool cut = false;
+  PacedRenderTicks paced(core);  // the release tick and the cut tick one output frame apart
   while (std::chrono::steady_clock::now() < deadline) {
-    core.renderDisplayTick();
+    paced.tick();
     if (core.lastProgramFrameForTest().renderPlanId != rig->beforeId) { cut = true; break; }
     std::this_thread::sleep_for(std::chrono::milliseconds(2));
   }
@@ -1097,8 +1127,9 @@ TEST(ProgramPixelContinuity, AColdCutResumesTheClipOneTickBeforeItsFirstFrameGoe
   rig->gate->audioPending = false;
   bool resumedWhileOutgoing = false, cut = false;
   const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(600);
+  PacedRenderTicks paced(core);  // the release tick and the cut tick one output frame apart
   while (std::chrono::steady_clock::now() < deadline && !cut) {
-    core.renderDisplayTick();
+    paced.tick();
     const auto& frame = core.lastProgramFrameForTest();
     const auto row = transportRow(core, "media:clip");
     if (frame.renderPlanId == rig->beforeId) {

@@ -13443,10 +13443,23 @@ TEST(MediaCoreCommand, AColdShotLayoutTakeReportsWarmingAndNamesTheClipItWaitsFo
 TEST(MediaCoreCommand, AGuardedShotLayoutFallbackLogsTheColdHoldCapLine) {
   LayoutTakeRig rig(/*audioPending=*/true, /*videoPending=*/true);
   ASSERT_EQ("warming", LayoutTakeRig::receiptOf(rig.core->applyCommands(rig.batch)));
-  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
-  while (std::chrono::steady_clock::now() < deadline && LayoutTakeRig::receiptOf(rig.core->sessionState()) != "ready")
+  // The layout fallback counts render ticks at the nominal output interval (60 fps: 17 ms a tick),
+  // not wall time, so it fires on a fixed tick whatever the machine's speed. A wall-clock budget
+  // here starved it on slow macOS runners (about 69 ms a tick: some 43 ticks in 3 s, 45 needed).
+  constexpr int kTickMs = 17;
+  constexpr int kFallbackTick = (750 + kTickMs - 1) / kTickMs;  // 45: the first tick at >= 750 ms
+  int ticks = 0;
+  while (ticks < kFallbackTick - 1) {
     rig.tick();
-  ASSERT_EQ("ready", LayoutTakeRig::receiptOf(rig.core->sessionState())) << "the 750 ms fallback never fired";
+    ++ticks;
+    const auto held = rig.core->sessionState();
+    ASSERT_EQ("warming", LayoutTakeRig::receiptOf(held)) << "the fallback fired early, at tick " << ticks;
+  }
+  rig.tick();
+  const auto fired = rig.core->sessionState();
+  ASSERT_EQ("ready", LayoutTakeRig::receiptOf(fired))
+      << "the 750 ms fallback did not fire on tick " << kFallbackTick << " (receipt "
+      << LayoutTakeRig::receiptOf(fired) << ")";
   EXPECT_EQ(rig.core->coldHoldCapLinesForTest(),
             (std::vector<std::string>{"[take-cold-hold] cap source=media:clip waiting=picture+audio\n"}));
 }
