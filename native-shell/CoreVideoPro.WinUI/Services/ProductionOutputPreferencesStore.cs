@@ -232,6 +232,10 @@ public sealed class ProductionOutputPreferences
     public string? ZoomCameraMaxResolution { get; set; } = ZoomCameraResolutionPreference.Default;
     public int ZoomCameraMaxFps { get; set; } = ZoomCameraFrameRatePreference.Default;
 
+    // Bars & tone (#1429): the tone level, -20 dBFS (default) or -18 dBFS (EBU). Any other
+    // stored value reads back as -20 (BuiltInSources.NormalizeToneLevel).
+    public double BarsToneLevelDbfs { get; set; } = BuiltInSources.DefaultToneLevelDbfs;
+
     // Custom scenes (scenes redesign S2): previously scenes lived only in
     // process memory and died with the app. Persisted on scene lifecycle ops
     // (new/save/update/remove/duplicate) — not on every canvas drag; unsaved

@@ -26,6 +26,7 @@ public sealed partial class SourcesWorkspaceState : ObservableObject
             ShowInputKind.Media => "Media",
             ShowInputKind.SrtIngest or ShowInputKind.RtmpIngest or ShowInputKind.Ndi => "Network",
             ShowInputKind.Browser => "Browser",
+            ShowInputKind.BarsTone => "Built in",
             _ => "Unassigned"
         };
         return (Category == "All sources" || Category == category) &&

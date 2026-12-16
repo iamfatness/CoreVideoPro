@@ -12,7 +12,10 @@ public enum ShowInputKind
     Media,
     Browser,
     Ndi,
-    RtmpIngest
+    RtmpIngest,
+    // Bars & tone (#1429): the core's built-in line-up source, capture:builtin.bars.
+    // Appended LAST: the roster stores kinds by name, so order never matters on disk.
+    BarsTone
 }
 
 public sealed class ShowInputKindOption
@@ -112,18 +115,19 @@ public sealed partial class ShowInputSlot : CommunityToolkit.Mvvm.ComponentModel
         ShowInputKind.Ndi => "NDI input",
         ShowInputKind.Media => "Media",
         ShowInputKind.Browser => "Browser",
+        ShowInputKind.BarsTone => "Bars & tone",
         _ => "Unassigned"
     };
 
     public bool IsAssigned => Kind switch
     {
         ShowInputKind.ZoomParticipant or ShowInputKind.Media => !string.IsNullOrWhiteSpace(ParticipantId),
-        ShowInputKind.Blackmagic or ShowInputKind.Aja or ShowInputKind.UvcWebcam or ShowInputKind.Screen or ShowInputKind.SrtIngest or ShowInputKind.Ndi or ShowInputKind.RtmpIngest or ShowInputKind.Browser => !string.IsNullOrWhiteSpace(CaptureDeviceId),
+        ShowInputKind.Blackmagic or ShowInputKind.Aja or ShowInputKind.UvcWebcam or ShowInputKind.Screen or ShowInputKind.SrtIngest or ShowInputKind.Ndi or ShowInputKind.RtmpIngest or ShowInputKind.Browser or ShowInputKind.BarsTone => !string.IsNullOrWhiteSpace(CaptureDeviceId),
         _ => false
     };
 
     public bool IsSourcePickerEnabled =>
-        Kind is ShowInputKind.ZoomParticipant or ShowInputKind.Blackmagic or ShowInputKind.Aja or ShowInputKind.UvcWebcam or ShowInputKind.Screen or ShowInputKind.SrtIngest or ShowInputKind.Ndi or ShowInputKind.RtmpIngest or ShowInputKind.Media or ShowInputKind.Browser;
+        Kind is ShowInputKind.ZoomParticipant or ShowInputKind.Blackmagic or ShowInputKind.Aja or ShowInputKind.UvcWebcam or ShowInputKind.Screen or ShowInputKind.SrtIngest or ShowInputKind.Ndi or ShowInputKind.RtmpIngest or ShowInputKind.Media or ShowInputKind.Browser or ShowInputKind.BarsTone;
 
     public bool IsAudioPickerEnabled =>
         Kind is ShowInputKind.UvcWebcam or ShowInputKind.Blackmagic or ShowInputKind.Aja;
@@ -145,7 +149,7 @@ public sealed partial class ShowInputSlot : CommunityToolkit.Mvvm.ComponentModel
         else
         {
             ParticipantId = null;
-            if (value is ShowInputKind.SrtIngest or ShowInputKind.Ndi or ShowInputKind.RtmpIngest or ShowInputKind.Browser)
+            if (value is ShowInputKind.SrtIngest or ShowInputKind.Ndi or ShowInputKind.RtmpIngest or ShowInputKind.Browser or ShowInputKind.BarsTone)
             {
                 AudioDeviceId = null;  // no paired-audio concept (browser audio is BR-3)
             }

@@ -356,6 +356,9 @@ public sealed record MediaCoreProductionSyncContext
     // the failed slate).
     public IReadOnlyDictionary<string, MediaCoreSourcePolicyWire> SourcePolicies { get; init; } =
         new Dictionary<string, MediaCoreSourcePolicyWire>(StringComparer.Ordinal);
+    // Bars & tone (#1429): the tone level in dBFS (-20 or -18), sent as set-bars-tone. Null
+    // while nothing uses the source, so an unused Bars & tone adds nothing to the sync.
+    public double? BarsToneLevelDbfs { get; init; }
     public MediaCoreBrandKitWire BrandKit { get; init; } = DefaultBrandKit;
     public bool AudioLimiterEnabled { get; init; } = true;
     // Mastering chain (docs/mastering-chain-spec.md M1) - master-bus processor

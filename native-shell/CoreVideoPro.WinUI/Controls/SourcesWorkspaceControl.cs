@@ -69,6 +69,7 @@ public sealed partial class SourcesWorkspaceControl : UserControl, IEditRevealSu
         leftTools.Children.Add(columns);
         var quality = new DropDownButton { Background = Brush(32,49,59), Foreground = Brush(231,240,243), Content = "Zoom quality", FontSize = 12 };
         quality.Flyout = new Flyout { Content = BuildQuality() }; leftTools.Children.Add(quality);
+        leftTools.Children.Add(BuildBarsToneLevel());
         leftTools.Children.Add(Button("Source catalog", () => CatalogRequested?.Invoke(this, EventArgs.Empty)));
         var rightTools = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, HorizontalAlignment = HorizontalAlignment.Right };
         _grade = Button("Grade selected…", () => Grade(State.SelectedInput)); _grade.Name = "GradeSelectedSource";
@@ -204,6 +205,27 @@ public sealed partial class SourcesWorkspaceControl : UserControl, IEditRevealSu
         if (input is null || Studio is null) return;
         SourceGradeLauncher.Open(Studio, input);
     }
+    /// <summary>#1429: the Bars &amp; tone source's one setting, its tone level (−20 dBFS or −18 dBFS EBU).</summary>
+    private DropDownButton BuildBarsToneLevel()
+    {
+        var picker = new DropDownButton { Background = Brush(32,49,59), Foreground = Brush(231,240,243), FontSize = 12, Name = "BarsToneLevel" };
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(picker, "Bars & tone level");
+        Bind(picker, ContentControl.ContentProperty, this, "Studio.BarsToneLevelLabel");
+        var menu = new MenuFlyout(); menu.Opening += (_, _) =>
+        {
+            menu.Items.Clear(); if (Studio is not { } studio) return;
+            foreach (var level in StudioViewModel.BarsToneLevelChoices)
+            {
+                var item = new ToggleMenuFlyoutItem { Text = StudioViewModel.FormatBarsToneLevel(level), IsChecked = studio.BarsToneLevelDbfs == level };
+                item.Click += (_, _) => { if (ReferenceEquals(studio, Studio)) studio.BarsToneLevelDbfs = level; };
+                menu.Items.Add(item);
+            }
+        };
+        picker.Flyout = menu;
+        ToolTipService.SetToolTip(picker, "Bars & tone: level of the 1 kHz line-up tone");
+        return picker;
+    }
+
     private StackPanel BuildQuality()
     {
         var panel = new StackPanel { Spacing = 10, Width = 280 };

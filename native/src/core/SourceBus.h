@@ -14,7 +14,7 @@ namespace corevideo::core {
 
 struct SourceDescriptor {
   std::string sourceId;   // canonical scheme:id == VideoFrame::participantId
-  std::string kind;       // "zoom" | "capture" | "media" | "still" | "composed" | "test"
+  std::string kind;       // "zoom" | "capture" | "media" | "still" | "composed" | "test" | "builtin" (Bars & tone)
   int width = 0;
   int height = 0;
   std::optional<int> fpsNumerator, fpsDenominator;

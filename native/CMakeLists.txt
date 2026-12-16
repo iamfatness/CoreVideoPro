@@ -1100,6 +1100,7 @@ if(BUILD_TESTING)
     tests/ProgramFramePreviewHealthTest.cpp
     tests/SourceBusCaptureLossTest.cpp
     tests/SourceBusTest.cpp
+    tests/BarsToneSourceTest.cpp
     tests/SourceAudioIngressTest.cpp
     tests/ZoomRangeExcursionProbeTest.cpp
     tests/I420ContentRangeTrackerTest.cpp
