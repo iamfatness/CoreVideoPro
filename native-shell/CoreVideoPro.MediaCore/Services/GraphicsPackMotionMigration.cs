@@ -9,7 +9,7 @@ namespace CoreVideoPro.MediaCore.Services;
 /// template, or its image's) to the highest built-in version of that id, the Tile names row included. A row whose Motion is the Builder's old
 /// default (<see cref="GraphicsBuilder.PackFade"/>, Fade 300/200) at Normal speed becomes Pack motion (Motion null); every other motion and every
 /// speed is a deliberate choice and is kept. Curated looks, imports and designs are untouched. A row on air or cued waits for the next launch.
-/// Pure <see cref="Migrate"/>; <see cref="ApplyAsync"/> backs the show up first and saves rows and the flag in one write.</summary>
+/// Pure <see cref="Migrate"/>; <see cref="ApplyAsync"/> backs the show up first, plans from the document as it is after the backup, saves the rows with the flag false, then sets the flag in a second write only when no row waits and every pack row has its new pin.</summary>
 public static class GraphicsPackMotionMigration
 {
     /// <summary>The backup tag: <c>&lt;document&gt;.pre-pack-motion-&lt;yyyyMMddHHmmss&gt;.bak</c>.</summary>
