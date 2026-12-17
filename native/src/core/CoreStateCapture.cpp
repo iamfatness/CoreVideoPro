@@ -628,6 +628,20 @@ CoreStateCapture::CoreStateCapture(const MediaCore& core)
   if (core.takeTransition_.waitingForColdMedia) takeTransition_.waitingSourceIds = core.takeTransition_.waitingSourceIds;
   else takeTransition_.waitingSourceIds.clear();
   takeTransition_.active = core.takeTransition_.active;
+  // #1417: a guarded Shot Layout Take warming its cold clips holds Program like
+  // a cold Take, so it reports as one (its begin-take-transition is applied
+  // only at the commit): "warming", its own id and mode, the sources waiting.
+  if (core.pendingLayoutTake_) {
+    const auto& layout = *core.pendingLayoutTake_;
+    takeTransition_.operationId = layout.operationId;
+    takeTransition_.revision = layout.revision;
+    takeTransition_.mode = layout.mode;
+    takeTransition_.durationMs = layout.durationMs;
+    takeTransition_.elapsedMs = 0;
+    takeTransition_.active = false;
+    takeTransition_.waitingForColdMedia = true;
+    takeTransition_.waitingSourceIds = layout.waitingSources;
+  }
   // Smart move (#1421): the phase inputs and the latest move's summary only.
   takeTransition_.clearRemainingMs = core.takeTransition_.clearRemainingMs;
   takeTransition_.smartMoveClearMs = core.takeTransition_.smartMoveClearMs;

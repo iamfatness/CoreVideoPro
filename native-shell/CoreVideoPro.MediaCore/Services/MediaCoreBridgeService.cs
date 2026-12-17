@@ -20,6 +20,8 @@ public sealed class MediaCoreBridgeService : IMediaCoreBridge, IGradePreviewTran
     private readonly object _pollTimerGate = new();
     private Timer? _spineSyncTimer;
     private readonly SingleFlightTimerWork _pollWork = new();
+    private readonly ProgramCutSnapshotTrigger _programCutTrigger = new();
+    private int _snapshotPollRequested;
     private readonly SingleFlightTimerWork _spineWork = new();
     private readonly TimeProvider _time;
     private long? _sessionStartedAt;
@@ -68,7 +70,14 @@ public sealed class MediaCoreBridgeService : IMediaCoreBridge, IGradePreviewTran
         _supervisor.ZoomRosterFactReceived += QueueRosterFact;
         _supervisor.ZoomVideoFrameReceived += frame => ZoomVideoFrameReceived?.Invoke(frame);
         _supervisor.ZoomSourceFormatReceived += fact => ZoomSourceFormatReceived?.Invoke(fact);
-        _supervisor.ProgramTallyFactReceived += fact => ProgramTallyFactReceived?.Invoke(fact);
+        _supervisor.ProgramTallyFactReceived += fact =>
+        {
+            ProgramTallyFactReceived?.Invoke(fact);
+            // #1415: Program now shows another scene (for a cold Take, the hold just released). The
+            // "Taking…" label and the rail's Program tally come from the snapshot: poll it now
+            // instead of waiting up to 250 ms for the timer.
+            if (_programCutTrigger.Observe(fact)) RequestSnapshotPoll();
+        };
         _supervisor.ZoomCommsStateReceived += update => ZoomCommsStateReceived?.Invoke(update);
         _supervisor.ProgramFramePreviewReceived += preview => ProgramFramePreviewReceived?.Invoke(preview);
         _supervisor.ProgramSharedTextureReceived += texture => ProgramSharedTextureReceived?.Invoke(texture);
@@ -719,7 +728,26 @@ public sealed class MediaCoreBridgeService : IMediaCoreBridge, IGradePreviewTran
         }
     }
 
+    /// <summary>#1415: poll the core snapshot now (off the timer). The timer and this request share the
+    /// single-flight admission; a request that lands while a poll is in flight marks it to run once
+    /// more, so the snapshot read always starts after the event that asked for it.</summary>
+    internal void RequestSnapshotPoll()
+    {
+        Interlocked.Exchange(ref _snapshotPollRequested, 1);
+        _ = _pollWork.RunAsync(_pollWork.CurrentGeneration, PollLoopAsync);
+    }
+
     private async Task PollLoopAsync()
+    {
+        do
+        {
+            Interlocked.Exchange(ref _snapshotPollRequested, 0);
+            await PollOnceAsync().ConfigureAwait(false);
+        }
+        while (Volatile.Read(ref _snapshotPollRequested) == 1 && Running);
+    }
+
+    private async Task PollOnceAsync()
     {
         if (!Running)
         {

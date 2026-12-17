@@ -54,6 +54,11 @@ measurement rather than from the product.
   Every Take mode holds (cut, fade, dip, wipe; lossless cold cut Task 5): the take
   record completes on the release tick, and a fade, dip or wipe starts there
   (`elapsedMs` 0 on the first released frame), so its duration runs from the release.
+  The release is two render ticks (#1416 Finding A): the first Resumes the incoming
+  clips and still draws the outgoing shot, the second cuts, as a warm Take does.
+  Through a fade, dip or wipe the outgoing scene's clips stay Live on Program until the
+  transition completes (#1410), so the outgoing picture never freezes or turns into the
+  warming slate mid-transition.
   Contract: `docs/reference/volt-native-instances.md`, "Scene ties".
 - **EVERYTHING THAT REPORTS PROGRAM FOLLOWS THE REAL CUT** (lossless cold cut Task 6).
   During a cold-media hold Program renders the outgoing plan, so every consumer that
@@ -75,7 +80,9 @@ measurement rather than from the product.
   instead its receipt stays `warming` (`GuardedLayoutTake.cpp`, same readiness
   predicate, 750 ms warmup) until the incoming clips' first picture and audio are
   ready, for every Take mode, and only then commits, so a fade, dip or wipe starts at
-  the commit. While an ordinary Take holds, a guarded layout Take of any mode is
+  the commit. While it warms, the snapshot's `takeTransition` reports it as `warming`
+  with its own operation id, mode and `coldSourceIds` (#1417), so the shell shows
+  "Taking…" for it too. While an ordinary Take holds, a guarded layout Take of any mode is
   refused (`an-earlier-take-is-warming`). Details:
   `docs/reference/persistent-media-source.md`. **Fade To Black is not a rider**:
   `programBlackout_` is appended after `applyTakeTransition`, so pressed during a hold
@@ -117,12 +124,17 @@ measurement rather than from the product.
   cleared only if nothing else replaced it. Timing: the Take's own sync returns a
   snapshot at once (`MediaCoreBridgeService` publishes it), and that snapshot already
   reports the hold, so every held Take shows "Taking…"; a warm Take arms no hold and
-  shows nothing. The RELEASE is seen only at the next snapshot
-  poll (about 250 ms), so "Taking…" and the old scene's tally can stay up to about
-  250 ms after the real cut. `onAirSceneId` and `takeTransition` are `typed: include` in
+  shows nothing. The RELEASE is seen at once (#1415): the core stages a
+  `program-tally-fact` on the tick the delivered Program first shows the new scene, and
+  `MediaCoreBridgeService` polls the snapshot as soon as a fact names another Program
+  scene (`ProgramCutSnapshotTrigger`, no timer; a poll already in flight runs once
+  more). Before, "Taking…" and the old scene's tally could stay up to one 250 ms poll
+  after the real cut. Test: `MediaCoreBridgePollTests.AProgramTallyFactShowingANewScenePollsTheSnapshotAtOnce`;
+  the core side: `MediaCoreCommand.TheProgramTallyFactMovesAtTheColdHoldReleaseNotAtThePress`. `onAirSceneId` and `takeTransition` are `typed: include` in
   `contracts/observation.schema.json`. Owner: `ColdTakeIndicator`
   (`ViewModels/Transport/`), fed from the UI-thread snapshot apply; the rail list is
-  rebuilt only when the on-air scene changes. Tests: `ColdTakeIndicatorTests`,
+  rebuilt only when the on-air scene changes; each rail item's lights come from
+  `SceneRailTally.Of`. Tests: `ColdTakeIndicatorTests`,
   `ColdTakeObservationTests`, `MediaCoreCommand.AHeldTakeListsExactlyItsColdSourcesUntilTheCut`.
 - **SUBSCRIPTION CHURN IS MEASURED PER SOURCE.** `ZoomEngineRuntime` keeps a
   ledger keyed by sourceUuid — a `generation` that increments on every real

@@ -32,7 +32,13 @@ struct ColdClipGate {
   std::atomic<bool> videoPending{false};  // the video reader says Pending
   std::atomic<bool> audioPending{false};  // the audio reader says Pending
   std::atomic<bool> noAudioTrack{false};  // openAudio: nullptr with no error (the file has no audio)
+  std::atomic<bool> audioOpenFails{false};  // openAudio: nullptr WITH an error (a missing or unreadable file)
+  // Frame 0 is brighter (0x40, luma 64) than every later frame (0x10, luma 16),
+  // so a test can tell the clip's first frame from any other on Program.
+  std::atomic<bool> markFrameZero{false};
 };
+
+constexpr double kColdClipFrameZeroLuma = 64.0;
 
 constexpr int64_t kColdClipMs = 10'000;
 constexpr int64_t kColdClipFrame100ns = 333'333;
@@ -45,7 +51,8 @@ class ColdClipVideoReader final : public modules::IClipVideoReader {
     if (gate_->videoPending.load()) return modules::ClipReadStatus::Pending;
     if (next_ * kColdClipFrame100ns >= kColdClipMs * 10'000) return modules::ClipReadStatus::EndOfStream;
     out.width = 64; out.height = 36;
-    auto pixels = std::make_shared<std::vector<uint8_t>>(64u * 36u * 4u, uint8_t{0x10});
+    const uint8_t level = next_ == 0 && gate_->markFrameZero.load() ? uint8_t{0x40} : uint8_t{0x10};
+    auto pixels = std::make_shared<std::vector<uint8_t>>(64u * 36u * 4u, level);
     for (size_t i = 3; i < pixels->size(); i += 4) (*pixels)[i] = 0xff;
     out.bgra = std::move(pixels);
     out.pts100ns = next_ * kColdClipFrame100ns; out.duration100ns = kColdClipFrame100ns;
@@ -96,6 +103,7 @@ class ColdClipReaders final : public modules::IClipReaderFactory {
   std::unique_ptr<modules::IClipAudioReader> openAudio(const std::string&, int64_t start100ns,
                                                        std::function<void()>, std::string& error) override {
     error.clear();
+    if (gate_->audioOpenFails.load()) { error = "fixture: the audio cannot be opened"; return nullptr; }
     if (gate_->noAudioTrack.load()) return nullptr;
     return std::make_unique<ColdClipAudioReader>(start100ns, gate_);
   }

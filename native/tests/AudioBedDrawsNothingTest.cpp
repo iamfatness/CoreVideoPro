@@ -302,3 +302,29 @@ TEST(AudioBedDrawsNothing, ABedCutColdHoldsTheOutgoingSceneUntilItsSoundIsReadyA
   ASSERT_GE(pacer.firstHeardMs(), 0) << "the bed was never heard";
   EXPECT_EQ(pacer.firstHeardMs(), 0) << "the first " << pacer.firstHeardMs() << " ms of the cold-cut bed were lost";
 }
+
+// #1416: a cold-cut bed whose file cannot be opened (missing, unreadable) has no sound to wait for:
+// a failed audio open is audio-ready, so the cut lands at once, never at the 750 ms cap.
+TEST(AudioBedDrawsNothing, AColdCutToABedWhoseFileCannotOpenNeverWaits) {
+  auto gate = std::make_shared<corevideo::testing::ColdClipGate>();
+  gate->audioOpenFails = true;
+  auto modules = corevideo::modules::createStubModules();
+  modules.mediaDecoderFactory = corevideo::testing::coldClipDecoderFactory(gate);
+  modules.captureDevice = std::make_unique<NoCaptureDevice>();
+  MediaCore core(std::move(modules));
+  core.useZoomSourcesForTest({});
+  core.enableAudioOutputWorker();
+  (void)core.applyCommand(scene("load-scene-graph", "a", {}));
+  for (int i = 0; i < 5; ++i) core.renderDisplayTick();
+  const auto before = core.lastProgramFrameForTest().renderPlanId;
+  (void)core.applyCommands(Json::Array{beginCut("missing-bed"), scene("load-scene-graph", "b", {bedRoute("C:\media\missing.wav")})});
+  const auto cutAt = std::chrono::steady_clock::now();
+  bool cut = false;
+  while (!cut && std::chrono::steady_clock::now() - cutAt < std::chrono::milliseconds(400)) {
+    core.renderDisplayTick();
+    cut = core.lastProgramFrameForTest().renderPlanId != before;
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  }
+  EXPECT_TRUE(cut) << "a bed whose file cannot open held the cut";
+  EXPECT_TRUE(core.coldHoldCapLinesForTest().empty()) << "released by the cap: the failed bed was waited on";
+}

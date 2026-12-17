@@ -266,6 +266,11 @@ def main():
     ap.add_argument("--duration-ms", type=int, default=0, help="transition duration")
     ap.add_argument("--program-pid", default="101", help="fake participant on Program before the Take")
     ap.add_argument("--after-polls", type=int, default=60, help="snapshot polls after the Take")
+    ap.add_argument("--away-mode", default=None,
+                    help="after --after-polls, Take back AWAY from the clip with this mode (fade, dip, wipe, cut); "
+                         "the clip returns to Preview (#1410)")
+    ap.add_argument("--away-duration-ms", type=int, default=1000, help="duration of the --away-mode Take")
+    ap.add_argument("--away-polls", type=int, default=60, help="snapshot polls after the away Take")
     ap.add_argument("--asset-id", default="clip", help="media asset id (source media:<id>)")
     a = ap.parse_args()
 
@@ -566,6 +571,17 @@ def run_record_only(a, ffmpeg, clip):
     for i in range(a.after_polls):
         if i % 4 == 0: core.spine([(pid, "preview")], el())
         rec("after", core.sync([], el())); time.sleep(a.poll_ms / 1000)
+    if a.away_mode:
+        # #1410: Take back to the participant scene; the clip (rolling or ended) goes back to Preview.
+        core.spine([(pid, "program")], el())
+        rec("away", core.sync([
+            {"type": "begin-take-transition", "operationId": "ab-take-2", "revision": 2,
+             "mode": a.away_mode, "durationMs": a.away_duration_ms, "direction": "auto", "dipColor": "#000000"},
+            {"type": "load-scene-graph", "sceneId": "pgm", "routes": [fixed("pgm-0", pid)]},
+            {"type": "set-preview-scene", "sceneId": "pvw", "routes": [media_route("pvw-0", aid, clip, a.loop)]}], el()))
+        for i in range(a.away_polls):
+            if i % 4 == 0: core.spine([(pid, "program")], el())
+            rec("after-away", core.sync([], el())); time.sleep(a.poll_ms / 1000)
     rec("record-stop", core.sync([{"type": "stop-recording-session", "reason": "ab done"}], el()))
     time.sleep(1.0)
     rec("encoder-stop", core.sync([{"type": "stop-encoder-session", "reason": "ab done"}], el()))
