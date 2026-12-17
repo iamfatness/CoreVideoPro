@@ -33,3 +33,16 @@ The only sensible approach is a persistent generated source in the existing sour
 - Registry kind: a new `Generated` kind or an existing one.
 - The source id (`builtin.bars`, my suggestion) and where the dBFS setting lives in the UI.
 - Whether 4K canvases use the 3840-wide RP 219 layout or a scaled 1920 pattern. My call: scale the 1920 layout exactly with nearest-neighbour edges.
+
+## Builder decisions (2026-12-14)
+
+- **Registry kind and id.** A new bus kind, `"builtin"`, with the capture-family id `capture:builtin.bars` (the suggested `builtin.bars` is the device id inside it). The shell routes it as a `capture-input` layer, like a browser source, so every `capture:` consumer (multiview wall, Tiles local members, ISO, display names) works unchanged; the `"builtin"` kind keeps every capture-adapter rule away from it. The shell has a matching `ShowInputKind.BarsTone` and a "Built in" picker group.
+- **Where the dBFS setting lives.** A "Tone −20 dBFS / Tone −18 dBFS (EBU)" drop-down on the Sources page toolbar, persisted with the production output preferences and sent as `set-bars-tone` only while the source is in use. There is one Bars & tone source, so one setting.
+- **4K.** As suggested: the 1920 layout scaled exactly with nearest-neighbour edges (4K is the 1080 picture with every pixel doubled; 720p takes every 1.5th pixel).
+- **RP 219 options.** `*2` = 75 % white and `*3` = 0 % black (the I/Q options are NTSC legacy). The ramp runs 0 % to 100 % across bars 2 to 7. Geometry: d = 240, bars from 1440/7 with boundaries rounded per sixth of a bar.
+- **Picture limit.** The canvas is full-range R'G'B', so the −2 % PLUGE step cannot go below black and reads Y 16 instead of Y 12. Every other patch converts to its RP 219 value within ±1 through a Rec.709 limited-range encoder.
+- **Tone level convention.** dBFS is peak relative to full scale (a full-scale sine is 0 dBFS): −20 dBFS is peak 0.1, RMS −23.0 dBFS.
+- **When the tone plays.** Only while Bars & tone is on Program (Program routes, or the outgoing scene of a held Take), the same Cued/Live rule as a media clip; the strip's mute and sends then apply. On Preview or the wall only, the picture is up and the tone is silent.
+- **When it exists.** The core puts the source on its bus only while a route or the wall names it, so an unused Bars & tone adds nothing to Program, the outputs, the mixer or the snapshot.
+- **Mac.** The core half is shared; the Mac shell entry, strip and level are a parity row (`docs/mac-parity-plan.md` §4 item 5).
+- **Acceptance gap found, not fixed here.** The Program NV12 tap that feeds the recording, NDI and the webcam converts with BT.601 math, so coloured bars in a recording decode to BT.601 values (neutral patches and the tone pass). Filed as #1452; fixing it changes every output, so it waits for an owner ruling.

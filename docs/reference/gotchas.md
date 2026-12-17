@@ -2,6 +2,14 @@
 
 _Moved verbatim from `CLAUDE.md` (#737). Paths are relative to the repo root._
 
+- **Media Foundation ignores MP4/MOV edit lists (#1409, 2026-12-14).** Its MPEG-4 source
+  returns raw media times: AAC priming plays as the clip's first 21-48 ms and a B-frame
+  track's first picture is due at its composition delay. Any new Media Foundation reader of
+  clip media must map its sample times through `Mp4EditList` the way
+  `MediaFoundationMediaFrameSourceAdapter` does, or its audio and picture drift apart. Do
+  not "fix" sync with a fixed offset: the shift is per file and per track. See
+  `persistent-media-source.md`.
+
 - **An invalid Windows Program buffer must expire.** Startup prewarms before the
   render worker starts. The render owner retries a failed allocation after two
   seconds and releases its partial resources before waiting. Keep the retry and

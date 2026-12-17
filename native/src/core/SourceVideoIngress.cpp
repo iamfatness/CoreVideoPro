@@ -49,7 +49,9 @@ std::vector<modules::VideoFrame> gatherSourceVideo(
     for (size_t index = 0; index < result.video.size(); ++index) {
       const auto& kind = index < result.videoKinds.size() ? result.videoKinds[index] : std::string{};
       auto& bucket = kind == "zoom-slate" ? slateFrames
-          : kind == "capture" ? captureFrames
+          // Bars & tone (#1429, kind "builtin") rides the capture bucket: it is
+          // not a Zoom participant, so the roster merge below must keep it.
+          : (kind == "capture" || kind == "builtin") ? captureFrames
           : kind == "media" ? mediaFrames
           : kind == "zoom-share" ? shareFrames : zoomFrames;
       bucket.push_back(std::move(result.video[index]));

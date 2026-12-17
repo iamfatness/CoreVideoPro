@@ -7,6 +7,22 @@ namespace CoreVideoPro.MediaCore.Tests;
 
 public sealed class MediaCoreCommandBuilderTests
 {
+    [Fact]
+    public void BarsToneLevelIsSentOnlyWhileTheSourceIsInUse()
+    {
+        var unused = MediaCoreCommandBuilder.BuildSyncCommands(new MediaCoreProductionSyncContext { ActiveSceneId = "intro" });
+        Assert.DoesNotContain(unused, command => command.Type == "set-bars-tone");
+
+        var used = MediaCoreCommandBuilder.BuildSyncCommands(new MediaCoreProductionSyncContext
+        {
+            ActiveSceneId = "intro",
+            BarsToneLevelDbfs = -18
+        });
+        var command = Assert.Single(used, command => command.Type == "set-bars-tone");
+        using var json = JsonDocument.Parse(JsonSerializer.Serialize(command));
+        Assert.Equal(-18, json.RootElement.GetProperty("levelDbfs").GetDouble());
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

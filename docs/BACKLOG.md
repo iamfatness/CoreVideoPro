@@ -29,7 +29,8 @@ Owner ideas, not designed yet. Each needs a brainstorm with the owner before any
 | [#1426](https://github.com/iamfatness/CoreVideoPro/issues/1426) | Panelist tally page at tally.iamfatness.us (Cloudflare): full screen red = Program, yellow = Preview, green = neither, from the app's real scene routes. Open: panelist identity, how the app publishes state, offline display. |
 | [#1427](https://github.com/iamfatness/CoreVideoPro/issues/1427) | Settings button: the production settings window opens only from two "More" buttons and the OHG tab. Wanted: an always-visible Settings button in the top bar. |
 | [#1428](https://github.com/iamfatness/CoreVideoPro/issues/1428) | Video aux (wall on one output, show on another). Kept by owner 2026-12-12. |
-| [#1429](https://github.com/iamfatness/CoreVideoPro/issues/1429) | Colour bars source. Kept by owner 2026-12-12. |
+| [#1429](https://github.com/iamfatness/CoreVideoPro/issues/1429) | Colour bars source. Kept by owner 2026-12-12. **Built 2026-12-14** (branch `feat/colour-bars`): Bars & tone (RP 219 bars + 1 kHz tone, `capture:builtin.bars`) per the approved short design; reference `docs/reference/source-bus.md` "Bars & tone". Mac shell entry open (`docs/mac-parity-plan.md` §4 item 5). |
+| [#1452](https://github.com/iamfatness/CoreVideoPro/issues/1452) | Found by Bars & tone: the Program NV12 tap (recording, NDI, webcam) converts with BT.601 math while the recording is tagged BT.709 full range; coloured bars decode to BT.601 values. Acceptance: Rec.709 limited tap and tag; Bars & tone recording decodes to RP 219 within ±1. Changes every output's pixels: owner ruling first. |
 
 ## Lossless cold cut follow-ups — December 12 (unranked intake)
 
@@ -37,7 +38,7 @@ Found while building the owner's lossless cold cut (plan `docs/superpowers/plans
 
 | Unranked intake | Finding and acceptance |
 |---|---|
-| [#1409](https://github.com/iamfatness/CoreVideoPro/issues/1409) | Program recordings carry audio 18-46 ms behind picture, warm Takes included; Media Foundation may not trim AAC priming. Measure a known-sync clip into Program recording; offset within one frame or cause fixed. |
+| [#1409](https://github.com/iamfatness/CoreVideoPro/issues/1409) | **Fix in PR (branch `fix/1409-recording-av-sync`), 2026-12-14.** Cause: Media Foundation's MP4/MOV source ignores the container edit list, so a clip's AAC priming (21-48 ms) played as audio delay and a B-frame track's composition shift (up to 67 ms) as picture delay. The Windows clip decoder now applies each track's edit (`Mp4EditList`). Measured through the decoder: `flash-beep.mp4` +21.354 ms before, +0.021 ms after; a B-frame clip -45.250 ms before, +0.083 ms after. The recording writers add no offset (Program and ISO both read back 0.000 ms). Open: the installed-app Program recording was not re-measured (the owner's app was running). |
 | [#1410](https://github.com/iamfatness/CoreVideoPro/issues/1410) | A fade away from a clip drops the outgoing clip's transport mid-fade; an ended clip fading back to Preview turns into the warming slate. No warming-slate frame in a recorded fade. |
 | [#1411](https://github.com/iamfatness/CoreVideoPro/issues/1411) | Transitions have no audio crossfade; the incoming clip starts at full level. Needs an owner decision first. |
 | [#1412](https://github.com/iamfatness/CoreVideoPro/issues/1412) | The screen-share hold reads the incoming scene during a cold-cut hold. Use the on-air routes. |
