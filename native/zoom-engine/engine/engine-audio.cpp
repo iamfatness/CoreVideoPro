@@ -14,10 +14,16 @@ bool EngineAudio::init(IpcFd e2p_fd,
                        const std::string &source_uuid,
                        uint32_t participant_id,
                        bool isolate_audio,
-                       bool audience_audio)
+                       bool audience_audio,
+                       bool share_audio)
 {
     // isolate wins if both are set — defensive, the plugin UI prevents this.
     if (isolate_audio) audience_audio = false;
+    // #1460: a share target is fed ONLY by the share-audio callback.
+    if (share_audio) {
+        isolate_audio = false;
+        audience_audio = false;
+    }
 
     m_e2p_fd = e2p_fd;
     {
@@ -26,12 +32,14 @@ bool EngineAudio::init(IpcFd e2p_fd,
         if (it == m_targets.end()) {
             m_targets.emplace(source_uuid,
                 std::make_unique<AudioTarget>(e2p_fd, participant_id,
-                                              isolate_audio, audience_audio));
+                                              isolate_audio, audience_audio,
+                                              share_audio));
         } else if (it->second) {
             it->second->e2p_fd = e2p_fd;
             it->second->participant_id = participant_id;
             it->second->isolate_audio = isolate_audio;
             it->second->audience_audio = audience_audio;
+            it->second->share_audio = share_audio;
         }
     }
 
@@ -164,7 +172,8 @@ bool EngineAudio::ensure_shm(AudioTarget &target,
 void EngineAudio::output_audio_frame(AudioTarget &target,
                                      const std::string &source_uuid,
                                      AudioRawData *data,
-                                     const char *stage)
+                                     const char *stage,
+                                     uint32_t sharer_id)
 {
     const uint32_t byte_len = data->GetBufferLen();
     if (byte_len == 0) return;
@@ -213,10 +222,16 @@ void EngineAudio::output_audio_frame(AudioTarget &target,
     // Z2b: the core drains rings on its own 50Hz poll - the pipe event is a
     // DISCOVERY beacon only. Per-packet events (100/s/stream) saturated the
     // pipe and stalled producers; one per second keeps discovery + liveness.
+    // #1460: a share target's participant_id stays the synthetic 0 (the core
+    // keys share audio by subscription). sharer_id is diagnostics only: keying
+    // by the sharer would put a placeholder frame on the sharer's own strip.
     if (target.frame_count == 1 || target.frame_count % 100 == 0) {
         EngineIpc::write(
             R"({"cmd":"audio","source_uuid":")" + source_uuid +
             R"(","participant_id":)" + std::to_string(target.participant_id) +
+            (target.share_audio
+                 ? std::string(R"(,"sharer_id":)") + std::to_string(sharer_id)
+                 : std::string()) +
             R"(,"byte_len":)" + std::to_string(byte_len) + "}");
     }
 }
@@ -229,7 +244,9 @@ void EngineAudio::onMixedAudioRawDataReceived(AudioRawData *data)
     for (auto &entry : m_targets) {
         if (!entry.second) continue;
         // Skip isolate AND audience targets — both receive only one-way audio.
-        if (entry.second->isolate_audio || entry.second->audience_audio) continue;
+        // #1460: share targets receive only share audio.
+        if (entry.second->isolate_audio || entry.second->audience_audio ||
+            entry.second->share_audio) continue;
         output_audio_frame(*entry.second, entry.first, data,
                            "audio_frame_received");
     }
@@ -245,7 +262,9 @@ void EngineAudio::onOneWayAudioRawDataReceived(AudioRawData *data, uint32_t user
     // determine whether this user is "claimed" by any isolate target.
     bool claimed_by_isolate = false;
     for (auto &entry : m_targets) {
-        if (!entry.second || !entry.second->isolate_audio) continue;
+        // #1460: share targets never take one-way audio.
+        if (!entry.second || !entry.second->isolate_audio ||
+            entry.second->share_audio) continue;
         if (entry.second->participant_id != user_id) continue;
         claimed_by_isolate = true;
         output_audio_frame(*entry.second, entry.first, data,
@@ -258,11 +277,26 @@ void EngineAudio::onOneWayAudioRawDataReceived(AudioRawData *data, uint32_t user
     // among the non-isolated set."
     if (claimed_by_isolate) return;
     for (auto &entry : m_targets) {
-        if (!entry.second || !entry.second->audience_audio) continue;
+        if (!entry.second || !entry.second->audience_audio ||
+            entry.second->share_audio) continue;
         output_audio_frame(*entry.second, entry.first, data,
                            "audio_audience_frame_received");
     }
 }
-void EngineAudio::onShareAudioRawDataReceived(AudioRawData *, uint32_t) {}
+
+// #1460: the sharer's computer sound. Every share target gets it whatever
+// user_id is, so a sharer change continues on the same ring with no
+// re-subscribe. user_id is reported as sharer_id for diagnostics only.
+void EngineAudio::onShareAudioRawDataReceived(AudioRawData *data, uint32_t user_id)
+{
+    if (!data || m_e2p_fd == kIpcInvalidFd || data->GetBufferLen() == 0) return;
+
+    std::lock_guard<std::mutex> lock(m_targets_mtx);
+    for (auto &entry : m_targets) {
+        if (!entry.second || !entry.second->share_audio) continue;
+        output_audio_frame(*entry.second, entry.first, data,
+                           "audio_share_frame_received", user_id);
+    }
+}
 void EngineAudio::onOneWayInterpreterAudioRawDataReceived(AudioRawData *,
                                                            const zchar_t *) {}
