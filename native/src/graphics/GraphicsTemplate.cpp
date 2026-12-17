@@ -1,4 +1,5 @@
 #include "graphics/GraphicsTemplate.h"
+#include "graphics/GraphicsMotionStyle.h"
 #include "modules/Sha256.h"
 #include <algorithm>
 #include <cmath>
@@ -633,7 +634,7 @@ class Layout {
     const auto nodeId = node.getString("id"), type = node.getString("type"); need(validTemplateId(nodeId) && ids_.insert(nodeId).second, "template-layer-id");
     // "fixed": true marks a pack layer's raw hex colours as deliberate (a white
     // LIVE dot); only the pack lint reads it (GraphicsPack.cpp), drawing ignores it.
-    std::set<std::string> allowed{"id", "type", "x", "y", "width", "height", "opacity", "visible", "metadata", "animations", "loop", "fixed"};
+    std::set<std::string> allowed{"id", "type", "x", "y", "width", "height", "opacity", "visible", "metadata", "animations", "loop", "fixed", "role"};
     if (type == "group") allowed.insert({"children", "flow", "gap", "padding", "minWidth", "maxWidth"});
     else if (type == "rect") allowed.insert({"fill", "cornerRadius", "stroke", "strokeWidth", "minWidth", "maxWidth", "shape", "points", "skewX", "shadow", "backdrop"});
     else if (type == "ellipse") allowed.insert({"fill", "stroke", "strokeWidth", "shadow"});
@@ -644,6 +645,7 @@ class Layout {
     else if (type == "image") allowed.insert({"asset", "fit", "align", "verticalAlign", "collapseWhenEmpty", "missing"});
     else need(false, "unsupported-template-node-type");
     keys(node, allowed);
+    if (const auto* role = node.get("role")) need(role->isString() && isGraphicsLayerRole(role->asString()), "template-layer-role");
     need(autoWidth(node) || (!node.get("minWidth") && !node.get("maxWidth")), "template-auto-width-type");
     bool visible = parentVisible;
     if (const auto* property = node.get("visible")) {
@@ -913,7 +915,8 @@ GraphicsLayerMotion GraphicsLayerMotion::read(const Json& value) {
   need(value.isObject(), error);
   for (const auto& [key, item] : value.asObject()) {
     need(key == "type" || key == "startMs" || key == "durationMs" ||
-        key == "easing" || key == "direction" || key == "distance" || key == "feather", error);
+        key == "easing" || key == "direction" || key == "distance" || key == "feather" ||
+        key == "from" || key == "overshoot" || key == "radius", error);
   }
   const auto string = [&](const char* key, const char* fallback) {
     const auto* property = value.get(key);
@@ -938,7 +941,33 @@ GraphicsLayerMotion GraphicsLayerMotion::read(const Json& value) {
   motion.startMs = number("startMs", 0, 0, 3000);
   motion.durationMs = number("durationMs", 0, cut ? 0 : 1, cut ? 0 : 3000);
   need(motion.startMs + motion.durationMs <= 3000, "template-motion-too-long");
-  need(!value.get("direction") || slide || grow || reveal || motion.type == "wipe", error);
+  const bool push = motion.type == "push";
+  need(!value.get("direction") || slide || grow || reveal || push || motion.type == "wipe", error);
+  // back-out overshoots past 1, which only travel and scale can show; opacity
+  // and clips are clamped, so every other move refuses it by name.
+  const bool backOut = motion.easing == "back-out";
+  need(!backOut || slide || rise || grow || push || motion.type == "wipe" || motion.type == "pop", "template-motion-overshoot");
+  need(!value.get("overshoot") || backOut, "template-motion-overshoot");
+  if (backOut) {
+    const auto* amount = value.get("overshoot");
+    need(!amount || amount->isNumber(), "template-motion-overshoot");
+    motion.overshoot = amount ? amount->asNumber() : 0.5;
+    need(std::isfinite(motion.overshoot) && motion.overshoot >= 0 && motion.overshoot <= 1, "template-motion-overshoot");
+  }
+  if (const auto* from = value.get("from")) {
+    need(push, error);
+    need(from->isNumber() && std::isfinite(from->asNumber()) && from->asNumber() >= 0.8 && from->asNumber() <= 1.25,
+         "template-motion-push-from");
+    motion.from = from->asNumber();
+  }
+  motion.anchored = push && value.get("direction") != nullptr;
+  const bool focus = motion.type == "focus";
+  if (const auto* radius = value.get("radius")) {
+    need(focus, error);
+    need(radius->isNumber() && std::isfinite(radius->asNumber()) && radius->asNumber() >= 2 && radius->asNumber() <= 24,
+         "template-motion-focus-radius");
+    motion.radius = radius->asNumber();
+  }
   need(!value.get("feather") || reveal, error);
   if (reveal) motion.feather = number("feather", 32, 0, 512);
   motion.direction = string("direction", grow ? "down" : "left");
@@ -953,7 +982,11 @@ GraphicsLayerMotion GraphicsLayerMotion::read(const Json& value) {
 
 Json GraphicsLayerMotion::json() const {
   Json::Object value{{"type", type}, {"startMs", startMs}, {"durationMs", durationMs}, {"easing", easing}};
-  if (type == "slide" || type == "wipe" || type == "grow" || type == "reveal") value["direction"] = direction;
+  if (type == "slide" || type == "wipe" || type == "grow" || type == "reveal" || (type == "push" && anchored))
+    value["direction"] = direction;
+  if (type == "push") value["from"] = from;
+  if (type == "focus") value["radius"] = radius;
+  if (easing == "back-out") value["overshoot"] = overshoot;
   if (type == "slide" || type == "rise") value["distance"] = distanceEdge ? Json("edge") : Json(distance);
   if (type == "reveal") value["feather"] = feather;
   return value;
@@ -1030,7 +1063,11 @@ bool GraphicsTemplate::validateFields(const Json& values, bool requireValues, st
 bool GraphicsTemplate::resolve(const Json& fields, const Json& brand, GraphicsDrawing& drawing, std::string& error, std::shared_ptr<const GraphicsAsset> logo) const {
   try {
     if (!validateFields(fields, true, error)) throw std::runtime_error(error);
-    need(brand.isObject(), "template-brand-required"); drawing = Layout(document_, fields, brand, assets_, false, std::move(logo)).run(); error.clear(); return true;
+    need(brand.isObject(), "template-brand-required"); drawing = Layout(document_, fields, brand, assets_, false, std::move(logo)).run();
+    // Roles come from the default-field layout, not this one (one answer per template).
+    for (auto& node : drawing.nodes)
+      for (const auto& known : defaultLayout_) if (known.id == node.id) { node.role = known.role; node.roleInferred = known.roleInferred; break; }
+    error.clear(); return true;
   } catch (const std::exception& e) { error = e.what(); return false; }
 }
 std::shared_ptr<const GraphicsTemplate> GraphicsTemplate::load(const std::string& manifest, std::string& error, GraphicsAssets assets) {
@@ -1097,6 +1134,11 @@ std::shared_ptr<const GraphicsTemplate> GraphicsTemplate::load(const std::string
       if (unit.root && !unit.out) motion.outFollows = true;
     }
     motion.anyFollows = motion.inFollows || motion.outFollows;
+    definition->defaultLayout_ = analysis.nodes;
+    {
+      const auto roles = resolveLayerRoles(d, definition->defaultLayout_);
+      for (size_t i = 0; i < roles.size(); ++i) { definition->defaultLayout_[i].role = roles[i].role; definition->defaultLayout_[i].roleInferred = roles[i].inferred; }
+    }
     motion.crawl = layout.hasCrawl();
     motion.crawlItemsField = layout.crawlItemsField();
     for (const auto& field : fields->asArray()) if (boolean(field,"required"))

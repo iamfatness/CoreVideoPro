@@ -19,15 +19,6 @@ std::optional<GraphicsRevealEdge> transformEdge(const GraphicsAffine& transform,
 }
 }  // namespace
 
-double motionEase(const std::string& easing, double t) {
-  if (easing == "ease-in") return t * t;
-  if (easing == "ease-out") return t * (2 - t);
-  if (easing == "ease-in-out") return t * t * (3 - 2 * t);
-  if (easing == "expo-out") return t >= 1 ? 1. : 1 - std::pow(2., -10 * t);
-  if (easing == "quint-out") { const double u = 1 - t; return 1 - u * u * u * u * u; }
-  return t;
-}
-
 GraphicsBox GraphicsAffine::apply(const GraphicsBox& box) const {
   return {sx * box.x + tx, sy * box.y + ty, sx * box.width, sy * box.height};
 }
@@ -45,9 +36,11 @@ GraphicsMotionSample sampleUnit(const GraphicsLayerMotion& motion, const Graphic
   }
   const double u = motion.durationMs == 0 ? (elapsedMs >= motion.startMs ? 1. : 0.) :
       std::clamp((elapsedMs - motion.startMs) / motion.durationMs, 0., 1.);
-  const double eased = motionEase(motion.easing, u);
+  const double eased = motionEase(motion.easing, u, motion.overshoot);
   const double q = phase == GraphicsMotionPhase::Settled ? 1. :
-      phase == GraphicsMotionPhase::Out ? 1. - eased : eased;
+      phase == GraphicsMotionPhase::Out ? 1. - eased : eased;  // back-out: q may leave [0, 1]
+  // rise, slide and grow may overshoot upward; opacity and clips stay in [0, 1].
+  const double qOpacity = std::clamp(q, 0., 1.), qc = qOpacity, qg = (std::max)(q, 0.);
   const bool left = motion.direction == "left", right = motion.direction == "right";
   const bool up = motion.direction == "up";
   const auto area = mask.value_or(box);
@@ -63,7 +56,7 @@ GraphicsMotionSample sampleUnit(const GraphicsLayerMotion& motion, const Graphic
   sample.clip = mask;
   auto& transform = sample.transform;
   if (motion.type == "fade" || motion.type == "rise") {
-    sample.opacity = q;
+    sample.opacity = qOpacity;
     if (motion.type == "rise") transform.ty = (1 - q) * distance;
   } else if (motion.type == "slide") {
     const double travel = (1 - q) * distance;
@@ -72,10 +65,10 @@ GraphicsMotionSample sampleUnit(const GraphicsLayerMotion& motion, const Graphic
   } else if (motion.type == "wipe") {
     GraphicsBox wipe = box;
     if (left || right) {
-      wipe.width *= q;
+      wipe.width *= qc;
       if (right) wipe.x += box.width - wipe.width;
     } else {
-      wipe.height *= q;
+      wipe.height *= qc;
       if (!up) wipe.y += box.height - wipe.height;
     }
     sample.clip = mask ? intersect(*mask, wipe) : wipe;
@@ -84,7 +77,7 @@ GraphicsMotionSample sampleUnit(const GraphicsLayerMotion& motion, const Graphic
     // plus the feather, so the whole box is fully covered exactly at q = 1.
     const bool vertical = !(left || right);
     const double extent = vertical ? box.height : box.width;
-    const double travel = q * (extent + motion.feather);
+    const double travel = qc * (extent + motion.feather);
     const double shown = std::min(extent, travel);
     const bool fromStart = left || up;
     GraphicsBox reveal = box;
@@ -99,21 +92,38 @@ GraphicsMotionSample sampleUnit(const GraphicsLayerMotion& motion, const Graphic
       edge.lead = fromStart ? box.x + travel : box.x + box.width - travel;
     }
     sample.clip = mask ? intersect(*mask, reveal) : reveal;
-    if (motion.feather > 0 && q < 1) sample.edge = edge;
+    if (motion.feather > 0 && qc < 1) sample.edge = edge;
   } else if (motion.type == "grow") {
     if (left || right) {
-      transform.sx = q;
-      transform.tx = (box.x + (right ? box.width : 0.)) * (1 - q);
+      transform.sx = qg;
+      transform.tx = (box.x + (right ? box.width : 0.)) * (1 - qg);
     } else {
-      transform.sy = q;
-      transform.ty = (box.y + (up ? 0. : box.height)) * (1 - q);
+      transform.sy = qg;
+      transform.ty = (box.y + (up ? 0. : box.height)) * (1 - qg);
     }
+  } else if (motion.type == "push") {
+    // from -> 1 as q goes 0 -> 1, with opacity; about the centre, or holding
+    // the named edge still (left/right hold x, up/down hold y).
+    const double scale = 1 + (motion.from - 1) * (1 - q);
+    double fixedX = box.x + box.width / 2, fixedY = box.y + box.height / 2;
+    if (motion.anchored) {
+      if (left) fixedX = box.x;
+      else if (right) fixedX = box.x + box.width;
+      else if (up) fixedY = box.y;
+      else fixedY = box.y + box.height;
+    }
+    transform = {scale, scale, fixedX * (1 - scale), fixedY * (1 - scale)};
+    sample.opacity = qOpacity;
+  } else if (motion.type == "focus") {
+    // Focus pull: radius -> 0 (template px, sigma = blurPx / 2) as opacity 0 -> 1.
+    sample.opacity = qOpacity;
+    sample.blurPx = (1 - qOpacity) * motion.radius;
   } else if (motion.type == "pop") {
     const double t = q - 1;
     const double scale = 1 + .5 * t * t * (2.70158 * t + 1.70158);
     transform = {scale, scale, (box.x + box.width / 2) * (1 - scale),
         (box.y + box.height / 2) * (1 - scale)};
-    sample.opacity = std::min(1., q / .4);
+    sample.opacity = std::clamp(q / .4, 0., 1.);
   } else {
     sample.opacity = q >= 1 ? 1 : 0;
   }
@@ -177,6 +187,9 @@ GraphicsMotionSample sampleRun(const GraphicsDrawing& drawing, int unit, const G
       result.clip = result.clip ? intersect(*result.clip, clip) : clip;
     }
     if (sample.edge) result.edge = transformEdge(result.transform, *sample.edge);
+    // A child's blur is in its parent's units: scale it into the drawing's, and
+    // add independent Gaussian blurs in quadrature.
+    if (sample.blurPx > 0) result.blurPx = std::hypot(result.blurPx, sample.blurPx * result.transform.sx);
     result.transform = result.transform.then(sample.transform);
     result.opacity *= sample.opacity;
   };
@@ -278,6 +291,7 @@ bool placeRun(const GraphicsRunLayout& layout, size_t index, const GraphicsMotio
   if (out.destination.width <= 0 || out.destination.height <= 0) return false;
   out.mask = mask;
   out.opacity = sample.opacity;
+  out.blurPx = sample.blurPx;
   out.edge = sample.edge && sample.edge->width > 0 ? sample.edge : std::nullopt;
   return true;
 }

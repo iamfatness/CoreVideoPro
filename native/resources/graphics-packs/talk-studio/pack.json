@@ -2,7 +2,7 @@
  "id": "talk-studio",
  "name": "Talk: Studio",
  "genre": "talk",
- "version": "1.1.0",
+ "version": "1.2.0",
  "palettes": [
   "palettes/studio-coral.json",
   "palettes/mint.json",
@@ -45,6 +45,56 @@
   "templates/bulletin-sidebar.json",
   "templates/qa-question.json"
  ],
+ "motion": {
+  "in": {
+   "order": [
+    "plate",
+    "primary",
+    "secondary",
+    "label",
+    "accent",
+    "media"
+   ],
+   "gapMs": 130,
+   "roles": {
+    "plate": {
+     "type": "pop",
+     "durationMs": 380,
+     "easing": "ease-out"
+    },
+    "primary": {
+     "type": "push",
+     "durationMs": 340,
+     "easing": "expo-out",
+     "from": 1.08
+    },
+    "secondary": {
+     "type": "fade",
+     "durationMs": 300,
+     "easing": "ease-out"
+    },
+    "label": {
+     "type": "fade",
+     "durationMs": 260,
+     "easing": "ease-out"
+    },
+    "accent": {
+     "type": "pop",
+     "durationMs": 300,
+     "easing": "ease-out"
+    },
+    "media": {
+     "type": "pop",
+     "durationMs": 300,
+     "easing": "ease-out"
+    }
+   }
+  },
+  "out": {
+   "mirror": true,
+   "speed": 1.6
+  }
+ },
  "metadata": {
   "status": "Wave 1 (graphics styles slice 10).",
   "defaultPalette": "palettes/studio-coral.json",

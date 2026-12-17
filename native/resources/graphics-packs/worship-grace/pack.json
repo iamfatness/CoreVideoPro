@@ -2,7 +2,7 @@
  "id": "worship-grace",
  "name": "Worship: Grace",
  "genre": "worship",
- "version": "1.1.0",
+ "version": "1.2.0",
  "palettes": [
   "palettes/warm.json",
   "palettes/midnight.json",
@@ -61,6 +61,75 @@
   "templates/bulletin-sidebar.json",
   "templates/qa-question.json"
  ],
+ "motion": {
+  "in": {
+   "order": [
+    "plate",
+    "accent",
+    "label",
+    "primary",
+    "secondary",
+    "media"
+   ],
+   "gapMs": 120,
+   "roles": {
+    "plate": {
+     "type": "fade",
+     "durationMs": 560,
+     "easing": "ease-in-out"
+    },
+    "accent": {
+     "type": "wipe",
+     "durationMs": 480,
+     "easing": "ease-in-out",
+     "direction": "left"
+    },
+    "label": {
+     "type": "fade",
+     "durationMs": 360,
+     "easing": "ease-in-out"
+    },
+    "primary": {
+     "type": "rise",
+     "durationMs": 480,
+     "easing": "ease-in-out",
+     "distance": 6
+    },
+    "secondary": {
+     "type": "fade",
+     "durationMs": 400,
+     "easing": "ease-in-out"
+    },
+    "media": {
+     "type": "fade",
+     "durationMs": 400,
+     "easing": "ease-in-out"
+    }
+   }
+  },
+  "out": {
+   "mirror": true,
+   "speed": 1.4
+  },
+  "families": {
+   "title": {
+    "in": {
+     "roles": {
+      "primary": {
+       "type": "rise",
+       "durationMs": 480,
+       "easing": "ease-in-out",
+       "distance": 6,
+       "stagger": {
+        "by": "line",
+        "ms": 150
+       }
+      }
+     }
+    }
+   }
+  }
+ },
  "metadata": {
   "status": "Wave 1 (graphics styles slice 10).",
   "defaultPalette": "palettes/warm.json",

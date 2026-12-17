@@ -1,7 +1,7 @@
 {
  "schemaVersion": 1,
  "templateId": "corporate-clarity-tile-name",
- "templateVersion": 1,
+ "templateVersion": 2,
  "name": "Corporate Clarity tile name",
  "family": "lower-third",
  "canvas": {
@@ -46,7 +46,8 @@
    "fill": {
     "token": "brand.primary"
    },
-   "cornerRadius": 8
+   "cornerRadius": 8,
+   "role": "plate"
   },
   {
    "id": "strip",
@@ -57,7 +58,8 @@
    "height": 56,
    "fill": {
     "token": "brand.accent"
-   }
+   },
+   "role": "accent"
   },
   {
    "id": "name-text",
@@ -78,7 +80,8 @@
    },
    "align": "left",
    "maxLines": 1,
-   "overflow": "ellipsis"
+   "overflow": "ellipsis",
+   "role": "primary"
   },
   {
    "id": "title-text",
@@ -100,7 +103,8 @@
    "align": "left",
    "maxLines": 1,
    "overflow": "ellipsis",
-   "collapseWhenEmpty": true
+   "collapseWhenEmpty": true,
+   "role": "secondary"
   }
  ],
  "animations": {

@@ -19,6 +19,15 @@ caps (P1), angled/multi-stop/radial gradients (P2), polygon and skew plates
 line/word builds and looping accents (P5-P7), with the expo-out / quint-out
 pack easings, and true backdrop blur (P9: "glass" plates, compositor-blurred
 Program behind a rounded rect; never imitated with a frosted fill).
+
+Motion (#1420, pack motion style): each pack declares its choreography once, by
+layer role, in pack.json `motion` (`pack_motion` below); every layer names its
+`role` explicitly (the pack lint requires it), and the core turns the style into
+per-layer motion per instance. Templates carry no per-layer motion of their own
+except deliberate exceptions (the esports scanline glitch cut; the news name
+bar's sweep is a `loop`, untouched by styles). Each template keeps a
+template-level fade (ruling 12): what plays when a caller sends no motion style
+or the row's Motion flattens the graphic (`layers: "whole"`).
 """
 import json
 import os
@@ -36,10 +45,19 @@ def fld(name):
     return {'field': name}
 
 
+# The closed role vocabulary (GraphicsMotionStyle.h kGraphicsLayerRoles, spec 6.1).
+ROLES = ('plate', 'accent', 'primary', 'secondary', 'label', 'media', 'decoration', 'crawl')
+
+
 def node(kind, ident, x, y, w, h, **props):
+    # Every layer names its motion role (`role=`), so a pack style never relies on inference.
     n = {'id': ident, 'type': kind, 'x': x, 'y': y, 'width': w, 'height': h}
     n.update(props)
     return n
+
+
+def group(ident, x, y, w, h, role, children, **props):
+    return node('group', ident, x, y, w, h, role=role, children=children, **props)
 
 
 def rect(ident, x, y, w, h, fill, **props):
@@ -111,8 +129,22 @@ def shadow_margin(layers):
     return int(-(-reach // 4) * 4)
 
 
+def check_roles(slug, layers):
+    for n in layers:
+        assert n.get('role') in ROLES, (slug, n['id'], n.get('role'))
+        check_roles(slug, n.get('children', []))
+
+
 def template(pack, slug, name, family, width, height, fields, layers, placement, graphic_in=None,
-             graphic_out=None, tile_name=None, version=1):
+             graphic_out=None, tile_name=None, version=2, motion_family=None):
+    # Version 2 (#1420 Task 12): explicit roles, per-layer motion moved into the pack style. An id@version never
+    # changes content (contracts/graphics-pack-template-hashes.json), so any later content change is version 3.
+    # Ruling 12: the template-level transition is always a real fade or slide, never `none`.
+    if graphic_in and graphic_in.get('type') == 'none':
+        graphic_in = None
+    if graphic_out and graphic_out.get('type') == 'none':
+        graphic_out = None
+    check_roles(slug, layers)
     # Shadows and glows paint outside their shape, and the template bounds clip
     # everything: grow the bounds by the shadow's reach on every side, move the
     # layers in by the same margin, and move the placement out so the plate
@@ -148,6 +180,9 @@ def template(pack, slug, name, family, width, height, fields, layers, placement,
         # P4 smart tile names: the core finds the pair by this tag (full / compact).
         doc['metadata']['tileName'] = tile_name
         assert width <= (560 if tile_name == 'full' else 400) and height <= (96 if tile_name == 'full' else 56), (slug, width, height)
+    if motion_family:
+        # The pack style's family for this template (ruling 22: crawl bands play the `crawl` family).
+        doc['metadata']['motionFamily'] = motion_family
     assert count_layers(layers) <= 64, (slug, count_layers(layers))
     assert len(fields) <= 32
     return slug, doc
@@ -172,8 +207,27 @@ UPPER_LEFT = {'anchor': 'upper-left', 'x': 64, 'y': 48, 'scale': 1}
 BOTTOM = {'anchor': 'lower-center', 'x': 0, 'y': 0, 'scale': 1}
 
 PACKS = {}
-# Minimal Line already shipped revised tile plates at 1.1.0.
-PACK_VERSIONS = {'minimal-line': '1.2.0'}
+# 1.2.0 (#1420 Task 12): motion styles, roles and every template one version up. Minimal Line already shipped revised
+# tile plates at 1.2.0, so it is one step ahead.
+PACK_VERSIONS = {'minimal-line': '1.3.0'}
+DEFAULT_PACK_VERSION = '1.2.0'
+
+
+def move(kind, duration, easing='ease-out', **extra):
+    """One role's move in a pack style (an ordinary layer move; `startMs` only when the role waits inside its slot)."""
+    m = {'type': kind, 'durationMs': duration, 'easing': easing}
+    m.update(extra)
+    return m
+
+
+def pack_motion(order, gap, roles, out_speed, families=None):
+    """A pack's `motion` block (graphics-packs.md): roles build in `order`, each `gap` ms after the previous present
+    role; the out mirrors the in (reversed order, same gaps, eases reversed, back-out to ease-in) `out_speed` times
+    faster."""
+    m = {'in': {'order': order, 'gapMs': gap, 'roles': roles}, 'out': {'mirror': True, 'speed': out_speed}}
+    if families:
+        m['families'] = families
+    return m
 
 
 # Sidebar and feature treatments have editable placements on the 1080p design canvas.
@@ -184,49 +238,51 @@ def segment_opener(p, name, heading, body, weight, body_weight):
     paper = tok('secondary' if reverse else 'primary')
     ink = tok('onSecondary' if reverse else 'onPrimary')
     accent = tok('accent')
-    layers = [rect('plate', 0, 0, width, height, paper)]
-    # Keep the signature in the right-hand field so changing copy never obscures it.
+    layers = [rect('plate', 0, 0, width, height, paper, role='plate')]
+    # Keep the signature in the right-hand field so changing copy never obscures it. The marks are accents: they build
+    # with the pack's accent move.
     if p == 'news-signal':
-        layers.extend([rect('strap', 0, 0, 12, height, accent), rect('desk', 920, 0, 280, height, tok('secondary'))])
+        layers.extend([rect('strap', 0, 0, 12, height, accent, role='accent'),
+                       rect('desk', 920, 0, 280, height, tok('secondary'), role='accent')])
         for i, length in enumerate((176, 128, 196, 80, 152)):
             layers.append(rect('column-' + str(i), 958, 74 + i*32, length, 8 if i == 0 else 3,
-                               accent if i == 0 else tok('onSecondary')))
+                               accent if i == 0 else tok('onSecondary'), role='accent'))
     elif p == 'sports-kinetic':
         for i in range(5):
             layers.append(node('line', 'lane-' + str(i), 910 + i*34, 28, 96, 224,
-                               diagonal='up', stroke=accent, strokeWidth=14 if i == 2 else 4))
+                               diagonal='up', stroke=accent, strokeWidth=14 if i == 2 else 4, role='accent'))
     elif p == 'worship-grace':
         for i, size in enumerate((192, 142, 84)):
             layers.append(ellipse('halo-' + str(i), 1054 - size//2, 140 - size//2, size, size,
-                                  paper, stroke=ink, strokeWidth=2, opacity=0.65))
-        layers.append(rect('horizon', 912, 140, 284, 2, ink))
+                                  paper, stroke=ink, strokeWidth=2, opacity=0.65, role='accent'))
+        layers.append(rect('horizon', 912, 140, 284, 2, ink, role='accent'))
     elif p == 'corporate-clarity':
         for i, h in enumerate((48, 88, 136, 192)):
-            layers.append(rect('step-' + str(i), 932 + 54*i, 224-h, 44, h, accent, opacity=0.35 + i*0.21))
+            layers.append(rect('step-' + str(i), 932 + 54*i, 224-h, 44, h, accent, opacity=0.35 + i*0.21, role='accent'))
     elif p == 'esports-neon':
         for i in range(3):
             x = 906 + i*80
-            layers.extend([node('line', 'up-' + str(i), x, 62, 64, 78, diagonal='down', stroke=accent, strokeWidth=8),
-                           node('line', 'down-' + str(i), x, 140, 64, 78, diagonal='up', stroke=accent, strokeWidth=8)])
+            layers.extend([node('line', 'up-' + str(i), x, 62, 64, 78, diagonal='down', stroke=accent, strokeWidth=8, role='accent'),
+                           node('line', 'down-' + str(i), x, 140, 64, 78, diagonal='up', stroke=accent, strokeWidth=8, role='accent')])
     elif p == 'talk-studio':
         for i, h in enumerate((50, 106, 172, 126, 76, 42)):
             layers.append(rect('voice-' + str(i), 935+i*38, (height-h)//2, 22, h,
-                               accent if i % 2 == 0 else tok('secondary'), cornerRadius=11))
+                               accent if i % 2 == 0 else tok('secondary'), cornerRadius=11, role='accent'))
     elif p == 'studio-hour':
-        layers.append(rect('studio-field', 920, 0, 280, height, tok('primary')))
+        layers.append(rect('studio-field', 920, 0, 280, height, tok('primary'), role='accent'))
         for i, h in enumerate((16, 42, 94, 146, 78, 32, 56, 18)):
-            layers.append(rect('meter-' + str(i), 956+i*27, (height-h)//2, 12, h, accent))
+            layers.append(rect('meter-' + str(i), 956+i*27, (height-h)//2, 12, h, accent, role='accent'))
     else:
-        layers.extend([rect('division', 926, 36, 2, 208, ink),
-                       ellipse('disc', 982, 68, 144, 144, ink),
-                       ellipse('counter', 1014, 100, 80, 80, paper)])
+        layers.extend([rect('division', 926, 36, 2, 208, ink, role='accent'),
+                       ellipse('disc', 982, 68, 144, 144, ink, role='accent'),
+                       ellipse('counter', 1014, 100, 80, 80, paper, role='accent')])
     layers.extend([
         text('show', 44, 34, 824, 36, fld('label'), body, 24, body_weight, ink,
-             textTransform='uppercase', letterSpacing=0.1, collapseWhenEmpty=True),
+             textTransform='uppercase', letterSpacing=0.1, collapseWhenEmpty=True, role='label'),
         text('segment', 42, 84, 834, 108, fld('name'), heading, 78, weight, ink,
-             minFontSize=40, lineHeight=1.1),
+             minFontSize=40, lineHeight=1.1, role='primary'),
         text('credit', 46, 208, 822, 40, fld('title'), body, 28, body_weight, ink,
-             minFontSize=20, collapseWhenEmpty=True)])
+             minFontSize=20, collapseWhenEmpty=True, role='secondary')])
     return template(p, 'segment-opener', name + ' segment opener', 'title', width, height,
                     [field('label', name, max_length=64), field('name', 'The opening shot', True, 128),
                      field('title', 'With Avery Morgan', max_length=128)], layers, CENTER,
@@ -245,37 +301,38 @@ def broadcast_panels(p, name, heading, body, weight, body_weight):
     radius = {'talk-studio': 20, 'corporate-clarity': 8, 'studio-hour': 12}.get(p, 0)
 
     def masthead(width, height):
-        layers = [rect('panel', 0, 0, width, height, paper, cornerRadius=radius)]
+        # The panel first (the caller may wrap it with a crawl in one band group), then the masthead.
+        layers = [rect('panel', 0, 0, width, height, paper, cornerRadius=radius, role='plate')]
         left, right = pad, pad
         label_ink = ink
         if p in ('news-signal', 'studio-hour'):
             header = accent if p == 'news-signal' else tok('primary')
             label_ink = contrast if p == 'news-signal' else tok('onPrimary')
-            layers.extend([rect('masthead', 0, 0, width, 50, header, cornerRadius=radius),
-                           rect('masthead-base', 0, 25, width, 25, header)])
+            layers.extend([rect('masthead', 0, 0, width, 50, header, cornerRadius=radius, role='plate'),
+                           rect('masthead-base', 0, 25, width, 25, header, role='plate')])
         elif p == 'sports-kinetic':
-            layers.append(rect('score-strip', 0, 0, width, 5, accent))
+            layers.append(rect('score-strip', 0, 0, width, 5, accent, role='accent'))
             for i in range(3):
                 layers.append(node('line', 'pace-' + str(i), width - 53 + 10*i, 16, 9, 20,
-                                   diagonal='up', stroke=accent, strokeWidth=4))
+                                   diagonal='up', stroke=accent, strokeWidth=4, role='accent'))
             right = 68
         elif p == 'worship-grace':
-            layers.append(rect('divider', (width - 64)//2, 50, 64, 2, tok('onSecondary'), opacity=0.52))
+            layers.append(rect('divider', (width - 64)//2, 50, 64, 2, tok('onSecondary'), opacity=0.52, role='accent'))
         elif p == 'corporate-clarity':
-            layers.extend([rect('register', pad, 18, 12, 12, accent),
-                           rect('divider', pad, 50, width - 2*pad, 1, ink, opacity=0.4)])
+            layers.extend([rect('register', pad, 18, 12, 12, accent, role='accent'),
+                           rect('divider', pad, 50, width - 2*pad, 1, ink, opacity=0.4, role='accent')])
             left += 23
         elif p == 'esports-neon':
-            layers.extend([rect('signal', pad, 10, 50, 3, accent),
-                           node('line', 'notch', width-38, 15, 16, 16, diagonal='up', stroke=accent, strokeWidth=3)])
+            layers.extend([rect('signal', pad, 10, 50, 3, accent, role='accent'),
+                           node('line', 'notch', width-38, 15, 16, 16, diagonal='up', stroke=accent, strokeWidth=3, role='accent')])
             right = 48
         elif p == 'talk-studio':
-            layers.append(ellipse('mic-light', pad, 20, 12, 12, accent))
+            layers.append(ellipse('mic-light', pad, 20, 12, 12, accent, role='accent'))
             left += 24
         else:
-            layers.append(rect('hairline', pad, 49, width - 2*pad, 2, ink))
+            layers.append(rect('hairline', pad, 49, width - 2*pad, 2, ink, role='accent'))
         layers.append(text('section', left, 14, width-left-right, 33, fld('label'), body, 22, body_weight,
-                           label_ink, textTransform='uppercase', letterSpacing=0.045, align=align, minFontSize=18))
+                           label_ink, textTransform='uppercase', letterSpacing=0.045, align=align, minFontSize=18, role='label'))
         return layers
 
     question = 'How do you plan the opening shot for a live show?'
@@ -285,28 +342,32 @@ def broadcast_panels(p, name, heading, body, weight, body_weight):
         layers.extend([
             text('question', pad, 65, width-2*pad, height-126, fld('name'), heading,
                  32 if compact else 44, weight, ink, align=align, maxLines=3,
-                 lineHeight=1.12, minFontSize=23 if compact else 32, overflow='wrap-then-ellipsis'),
+                 lineHeight=1.12, minFontSize=23 if compact else 32, overflow='wrap-then-ellipsis', role='primary'),
             text('attribution', pad, height-43, width-2*pad, 33, fld('title'), body, 22,
-                 body_weight, ink, align=align, minFontSize=18, collapseWhenEmpty=True)])
+                 body_weight, ink, align=align, minFontSize=18, collapseWhenEmpty=True, role='secondary')])
         return template(p, 'question-sidebar' if compact else 'qa-question',
                         name + (' question sidebar' if compact else ' audience question'), 'lower-third', width, height,
                         [field('label', 'Audience Q&A', max_length=48), field('name', question, True, 512),
                          field('title', 'from Avery', max_length=128)], layers,
                         {'anchor': 'upper-left', 'x': 64 if compact else 96, 'y': 160 if compact else 100, 'scale': 1})
 
+    # The bulletin is a crawl band (ruling 22): the panel and its crawl sit in one band group, so the crawl rides the
+    # panel's move (the scroll itself is untouched), and the template plays the pack's `crawl` family. Nothing in the
+    # masthead overlaps the crawl, so drawing it before the masthead changes no pixel.
     width, height = 308, 120
-    layers = masthead(width, height)
-    layers.append(node('crawl', 'headlines', pad, 66, width-2*pad, 42, items=fld('crawl-items'),
-                       font=heading, fontSize=30, fontWeight=weight, color=ink, speed=72, gap=66))
+    panel, *head = masthead(width, height)
+    crawl = node('crawl', 'headlines', pad, 66, width-2*pad, 42, items=fld('crawl-items'),
+                 font=heading, fontSize=30, fontWeight=weight, color=ink, speed=72, gap=66, role='crawl')
+    layers = [group('crawl-band', 0, 0, width, height, 'plate', [panel, crawl]), *head]
     bulletin = template(p, 'bulletin-sidebar', name + ' bulletin sidebar', 'lower-third', width, height,
                         [field('label', 'Coming up', max_length=48),
                          field('crawl-revision', '1', max_length=32),
                          field('crawl-items', '["Meet the panel","Audience questions","Closing remarks"]', True, 4096)],
-                        layers, {'anchor': 'lower-right', 'x': -64, 'y': -90, 'scale': 1})
+                        layers, {'anchor': 'lower-right', 'x': -64, 'y': -90, 'scale': 1}, motion_family='crawl')
     return [segment_opener(p, name, heading, body, weight, body_weight), question_card(True), bulletin] + ([] if p == 'studio-hour' else [question_card(False)])
 
 
-def pack(ident, name, genre, fonts, palettes, templates, panels=True):
+def pack(ident, name, genre, fonts, palettes, templates, panels=True, motion=None):
     # panels=False: the pack ships only its own templates, without the shared broadcast panels (oh2).
     heading = fonts[0]['family']
     body = fonts[-1]['family']
@@ -314,7 +375,8 @@ def pack(ident, name, genre, fonts, palettes, templates, panels=True):
     body_weight = {'minimal-line': 700, 'worship-grace': 500, 'sports-kinetic': 700}.get(ident, 600)
     if panels:
         templates = [*templates, *broadcast_panels(ident, name, heading, body, heading_weight, body_weight)]
-    PACKS[ident] = {'name': name, 'genre': genre, 'fonts': fonts, 'palettes': palettes, 'templates': templates}
+    assert motion, ident + ' declares no motion style'
+    PACKS[ident] = {'name': name, 'genre': genre, 'fonts': fonts, 'palettes': palettes, 'templates': templates, 'motion': motion}
 
 
 def palette(name, primary, secondary, accent, surface, on_primary, on_primary_muted, on_secondary, on_accent,
@@ -330,8 +392,21 @@ def palette(name, primary, secondary, accent, surface, on_primary, on_primary_mu
 
 # ── News: Signal ────────────────────────────────────────────────────────────
 # Stacked name bar over a secondary title bar, hard accent strip at left, red
-# tag, subtle top-down gradient and a 1 px highlight line. Strip wipes up
-# (200 ms), plate reveals left to right (400 ms), text follows; out 70 %.
+# tag, subtle top-down gradient and a 1 px highlight line. Motion (spec 6.4,
+# crisp, ~550 ms): the strip wipes down, the bars reveal left to right with a
+# feathered edge (expo-out), the name and title rise; the name bar keeps its
+# 8 s shine sweep (a `loop`, which no style touches).
+NEWS_MOTION = pack_motion(
+    ['accent', 'plate', 'primary', 'secondary', 'label', 'media'], 90, {
+        'accent': move('wipe', 200, 'expo-out', direction='down'),
+        'plate': move('reveal', 380, 'expo-out', direction='left', feather=24),
+        'primary': move('rise', 300, 'quint-out', distance=12),
+        'secondary': move('rise', 280, 'quint-out', distance=10),
+        'label': move('fade', 220, 'ease-out'),
+        'media': move('fade', 220, 'ease-out')},
+    1.5)
+
+
 def news():
     F = 'Barlow Semi Condensed'
     p = 'news-signal'
@@ -340,213 +415,222 @@ def news():
     tag_f = field('tag', 'LIVE', max_length=32)
 
     def strip(h):
-        return animate(rect('strip', 0, 0, 10, h, tok('accent')),
-                       motion('wipe', 0, 200, 'expo-out', direction='down'), motion('wipe', 0, 140, 'ease-in', direction='down'))
+        return rect('strip', 0, 0, 10, h, tok('accent'), role='accent')
 
     def name_bar(w, h, y=0):
-        n = animate(rect('name-bar', 10, y, w - 10, h,
-                            {'type': 'linear', 'angle': 180, 'stops': [tok('primary'), tok('surface')]}),
-                       motion('reveal', 150, 400, 'expo-out', direction='left', feather=24), motion('reveal', 0, 280, 'ease-in', direction='left', feather=24))
+        n = rect('name-bar', 10, y, w - 10, h, {'type': 'linear', 'angle': 180, 'stops': [tok('primary'), tok('surface')]}, role='plate')
         n['loop'] = {'type': 'sweep', 'periodMs': 8000, 'durationMs': 900, 'direction': 'left'}
         return n
 
     def highlight(w, y=0):
-        return animate(fixed(rect('highlight', 10, y, w - 10, 2, '#FFFFFF33')),
-                       motion('reveal', 150, 400, 'expo-out', direction='left', feather=24), motion('reveal', 0, 280, 'ease-in', direction='left', feather=24))
+        # The 1 px light on the name bar reveals with the bar (a plate), not with the strip.
+        return fixed(rect('highlight', 10, y, w - 10, 2, '#FFFFFF33', role='plate'))
 
     def name_text(w, y, size=50):
-        return animate(text('name-text', 38, y, w - 60, int(size * 1.25), fld('name'), F, size, 600, tok('onPrimary')),
-                       motion('rise', 250, 300, 'quint-out', distance=12), motion('fade', 0, 140, 'ease-in'))
+        return text('name-text', 38, y, w - 60, int(size * 1.25), fld('name'), F, size, 600, tok('onPrimary'), role='primary')
 
     lt1 = template(p, 'lower-third', 'News Signal lower third', 'lower-third', 1080, 96, [name_f], [
         strip(96), name_bar(1080, 96), highlight(1080), name_text(1080, 16)], LOWER_LEFT)
     lt2 = template(p, 'lower-third-2-line', 'News Signal two-line', 'lower-third', 1080, 150, [name_f, title_f], [
         strip(150), name_bar(1080, 92), highlight(1080),
-        animate(rect('title-bar', 10, 92, 860, 58, tok('secondary')),
-                motion('reveal', 250, 400, 'expo-out', direction='left', feather=24), motion('reveal', 0, 280, 'ease-in', direction='left', feather=24)),
+        rect('title-bar', 10, 92, 860, 58, tok('secondary'), role='plate'),
         name_text(1080, 14),
-        animate(text('title-text', 38, 100, 820, 42, fld('title'), F, 32, 400, tok('onSecondary')),
-                motion('rise', 350, 300, 'quint-out', distance=12), motion('fade', 0, 140, 'ease-in'))], LOWER_LEFT)
+        text('title-text', 38, 100, 820, 42, fld('title'), F, 32, 400, tok('onSecondary'), role='secondary')], LOWER_LEFT)
     tag = template(p, 'name-tag', 'News Signal name with tag', 'lower-third', 1080, 150, [name_f, title_f, tag_f], [
         strip(150), name_bar(1080, 92), highlight(1080),
-        animate(rect('title-bar', 10, 92, 860, 58, tok('secondary')),
-                motion('reveal', 250, 400, 'expo-out', direction='left', feather=24), motion('reveal', 0, 280, 'ease-in', direction='left', feather=24)),
-        animate(rect('tag-plate', 900, 92, 180, 58, tok('accent')),
-                motion('reveal', 350, 300, 'expo-out', direction='left', feather=16), motion('reveal', 0, 200, 'ease-in', direction='left', feather=16)),
+        rect('title-bar', 10, 92, 860, 58, tok('secondary'), role='plate'),
+        rect('tag-plate', 900, 92, 180, 58, tok('accent'), role='plate'),
         name_text(1080, 14),
-        animate(text('title-text', 38, 100, 840, 42, fld('title'), F, 32, 400, tok('onSecondary')),
-                motion('rise', 350, 300, 'quint-out', distance=12), motion('fade', 0, 140, 'ease-in')),
-        animate(text('tag-text', 900, 102, 180, 40, fld('tag'), F, 30, 700, tok('onAccent'), align='center',
-                     textTransform='uppercase', letterSpacing=0.06),
-                motion('rise', 350, 300, 'quint-out', distance=12), motion('fade', 0, 140, 'ease-in'))], LOWER_LEFT)
+        text('title-text', 38, 100, 840, 42, fld('title'), F, 32, 400, tok('onSecondary'), role='secondary'),
+        text('tag-text', 900, 102, 180, 40, fld('tag'), F, 30, 700, tok('onAccent'), align='center',
+             textTransform='uppercase', letterSpacing=0.06, role='label')], LOWER_LEFT)
     title = template(p, 'title', 'News Signal full-width title', 'title', 1920, 180,
                      [field('heading', 'Election Night Special', True), field('subtitle', 'Results as they come in', max_length=512)], [
-        animate(rect('plate', 0, 0, 1920, 124, {'type': 'linear', 'angle': 180, 'stops': [tok('primary'), tok('surface')]}),
-                motion('reveal', 0, 400, 'expo-out', direction='left', feather=32), motion('reveal', 0, 280, 'ease-in', direction='left', feather=32)),
-        animate(rect('rule', 0, 124, 1920, 6, tok('accent')),
-                motion('reveal', 100, 400, 'expo-out', direction='left', feather=32), motion('reveal', 0, 280, 'ease-in', direction='left', feather=32)),
-        animate(rect('sub-bar', 0, 130, 1920, 50, tok('secondary')),
-                motion('reveal', 200, 400, 'expo-out', direction='left', feather=32), motion('reveal', 0, 280, 'ease-in', direction='left', feather=32)),
-        animate(text('heading-text', 96, 22, 1728, 84, fld('heading'), F, 68, 700, tok('onPrimary'), textTransform='uppercase',
-                     letterSpacing=0.02), motion('rise', 250, 300, 'quint-out', distance=12), motion('fade', 0, 140, 'ease-in')),
-        animate(text('subtitle-text', 96, 134, 1728, 42, fld('subtitle'), F, 32, 400, tok('onSecondary')),
-                motion('rise', 350, 300, 'quint-out', distance=12), motion('fade', 0, 140, 'ease-in'))], BOTTOM)
+        rect('plate', 0, 0, 1920, 124, {'type': 'linear', 'angle': 180, 'stops': [tok('primary'), tok('surface')]}, role='plate'),
+        rect('rule', 0, 124, 1920, 6, tok('accent'), role='accent'),
+        rect('sub-bar', 0, 130, 1920, 50, tok('secondary'), role='plate'),
+        text('heading-text', 96, 22, 1728, 84, fld('heading'), F, 68, 700, tok('onPrimary'), textTransform='uppercase',
+             letterSpacing=0.02, role='primary'),
+        text('subtitle-text', 96, 134, 1728, 42, fld('subtitle'), F, 32, 400, tok('onSecondary'), role='secondary')], BOTTOM)
     bug = template(p, 'bug', 'News Signal corner bug', 'bug', 300, 72, [field('channel', 'NEWS 24', True, 32), tag_f], [
-        rect('plate', 0, 0, 300, 72, tok('primary')),
-        rect('tag-plate', 0, 0, 104, 72, tok('accent')),
-        fixed(ellipse('dot', 12, 29, 14, 14, '#FFFFFFFF')),
-        text('tag-text', 32, 16, 68, 40, fld('tag'), F, 28, 700, tok('onAccent'), textTransform='uppercase'),
+        rect('plate', 0, 0, 300, 72, tok('primary'), role='plate'),
+        rect('tag-plate', 0, 0, 104, 72, tok('accent'), role='plate'),
+        fixed(ellipse('dot', 12, 29, 14, 14, '#FFFFFFFF', role='accent')),
+        text('tag-text', 32, 16, 68, 40, fld('tag'), F, 28, 700, tok('onAccent'), textTransform='uppercase', role='label'),
         text('channel-text', 116, 14, 172, 44, fld('channel'), F, 34, 700, tok('onPrimary'), textTransform='uppercase',
-             letterSpacing=0.04)], UPPER_RIGHT)
+             letterSpacing=0.04, role='primary')], UPPER_RIGHT)
     clock = template(p, 'clock-bug', 'News Signal clock bug', 'clock', 280, 72, [field('time', '19:42', True, 32), field('zone', 'ET', max_length=16)], [
-        rect('plate', 0, 0, 280, 72, tok('primary')),
-        rect('strip', 0, 0, 8, 72, tok('accent')),
-        text('time-text', 24, 10, 170, 52, fld('time'), F, 44, 700, tok('onPrimary')),
-        text('zone-text', 190, 20, 74, 34, fld('zone'), F, 26, 600, tok('onPrimaryMuted'), align='right', textTransform='uppercase')], UPPER_LEFT)
+        rect('plate', 0, 0, 280, 72, tok('primary'), role='plate'),
+        rect('strip', 0, 0, 8, 72, tok('accent'), role='accent'),
+        text('time-text', 24, 10, 170, 52, fld('time'), F, 44, 700, tok('onPrimary'), role='primary'),
+        text('zone-text', 190, 20, 74, 34, fld('zone'), F, 26, 600, tok('onPrimaryMuted'), align='right', textTransform='uppercase',
+             role='secondary')], UPPER_LEFT)
+    # The ticker is a crawl band (ruling 22): the band and the crawl in one group, so the crawl rides the band's move.
     ticker = template(p, 'ticker', 'News Signal ticker', 'lower-third', 1920, 64,
                       [field('label', 'BREAKING', max_length=32), field('items', '["Polls close in the east at eight","Turnout up on last cycle","Live results all night"]', True, 4096)], [
-        rect('band', 0, 0, 1920, 64, tok('surface')),
-        rect('label-plate', 0, 0, 260, 64, tok('accent')),
-        node('crawl', 'crawl', 280, 10, 1620, 44, items=fld('items'), font=F, fontSize=40, fontWeight=600, color=tok('onPrimary'), speed=140, gap=96),
+        group('crawl-band', 0, 0, 1920, 64, 'plate', [
+            rect('band', 0, 0, 1920, 64, tok('surface'), role='plate'),
+            node('crawl', 'crawl', 280, 10, 1620, 44, items=fld('items'), font=F, fontSize=40, fontWeight=600, color=tok('onPrimary'),
+                 speed=140, gap=96, role='crawl')]),
+        rect('label-plate', 0, 0, 260, 64, tok('accent'), role='plate'),
         text('label-text', 0, 12, 260, 40, fld('label'), F, 32, 700, tok('onAccent'), align='center', textTransform='uppercase',
-             letterSpacing=0.06)], BOTTOM)
-    # Tile names (P4): light by design, 16 full + 16 compact plates must fit the 64 MiB tile-plate GPU
-    # budget, so one strip wipe plus the whole-graphic fade is all the motion.
+             letterSpacing=0.06, role='label')], BOTTOM, motion_family='crawl')
+    # Tile names (P4): light by design, 16 full + 16 compact plates must fit the 64 MiB tile-plate GPU budget (at most 5
+    # motion units each, no stagger).
     tn_full, tn_compact = tile_name_fields()
-
-    def tn_strip(h):
-        return animate(rect('strip', 0, 0, 8, h, tok('accent')),
-                       motion('wipe', 0, 200, 'expo-out', direction='down'), motion('wipe', 0, 140, 'ease-in', direction='down'))
-
     bar = {'type': 'linear', 'angle': 180, 'stops': [tok('primary'), tok('surface')]}
     tn = template(p, 'tile-name', 'News Signal tile name', 'lower-third', 560, 84, tn_full, [
-        tn_strip(84), rect('name-bar', 8, 0, 552, 84, bar), fixed(rect('highlight', 8, 0, 552, 2, '#FFFFFF33')),
-        text('name-text', 30, 7, 514, 48, fld('name'), F, 38, 600, tok('onPrimary')),
-        text('title-text', 30, 53, 514, 26, fld('title'), F, 22, 400, tok('onPrimaryMuted'), collapseWhenEmpty=True)],
+        rect('strip', 0, 0, 8, 84, tok('accent'), role='accent'), rect('name-bar', 8, 0, 552, 84, bar, role='plate'),
+        fixed(rect('highlight', 8, 0, 552, 2, '#FFFFFF33', role='plate')),
+        text('name-text', 30, 7, 514, 48, fld('name'), F, 38, 600, tok('onPrimary'), role='primary'),
+        text('title-text', 30, 53, 514, 26, fld('title'), F, 22, 400, tok('onPrimaryMuted'), collapseWhenEmpty=True, role='secondary')],
         TILE_LEFT, tile_name='full')
     tnc = template(p, 'tile-name-compact', 'News Signal tile name (compact)', 'lower-third', 400, 52, tn_compact, [
-        tn_strip(52), rect('name-bar', 6, 0, 394, 52, bar), fixed(rect('highlight', 6, 0, 394, 2, '#FFFFFF33')),
-        text('name-text', 22, 5, 366, 42, fld('name'), F, 32, 600, tok('onPrimary'))],
+        rect('strip', 0, 0, 6, 52, tok('accent'), role='accent'), rect('name-bar', 6, 0, 394, 52, bar, role='plate'),
+        fixed(rect('highlight', 6, 0, 394, 2, '#FFFFFF33', role='plate')),
+        text('name-text', 22, 5, 366, 42, fld('name'), F, 32, 600, tok('onPrimary'), role='primary')],
         TILE_LEFT, tile_name='compact')
     pack(p, 'News: Signal', 'news',
          [{'family': F, 'files': ['BarlowSemiCondensed-Regular.ttf', 'BarlowSemiCondensed-SemiBold.ttf', 'BarlowSemiCondensed-Bold.ttf']}],
          {'navy-red': palette('Navy / Red', '#0B1F3AFF', '#13315CFF', '#E63946FF', '#0A0F18B3', '#FFFFFFFF', '#C9D3E2FF', '#D8E2F0FF', '#FFFFFFFF'),
           'charcoal-gold': palette('Charcoal / Gold', '#26282CFF', '#F2EEE4FF', '#E2A72EFF', '#17181BFF', '#FFFFFFFF', '#D4D0C6FF', '#26282CFF', '#17181BFF'),
           'white-blue': palette('White / Blue', '#FFFFFFFF', '#1B4F9CFF', '#1B4F9CFF', '#E6EBF2FF', '#14181FFF', '#4A5363FF', '#FFFFFFFF', '#FFFFFFFF')},
-         [lt1, lt2, tag, title, bug, clock, ticker, tn, tnc])
+         [lt1, lt2, tag, title, bug, clock, ticker, tn, tnc], motion=NEWS_MOTION)
 
 
 # ── Sports: Kinetic ─────────────────────────────────────────────────────────
 # 12-degree skewed plates in team colour, dark stat block, diagonal speed
-# lines at 15 %. Bold italic caps, tight tracking. Plates slam in from the
-# side, staggered 60 ms; text snaps.
+# lines at 15 %. Bold italic caps, tight tracking. Motion (spec 6.4, punchy,
+# ~450 ms): the plates slam in from the left with a strong overshoot, the name
+# cuts in once the plate has landed, the title slides in after it.
+SPORTS_MOTION = pack_motion(
+    ['plate', 'primary', 'secondary', 'label', 'accent', 'media'], 80, {
+        'plate': move('slide', 300, 'back-out', direction='left', distance=160, overshoot=0.9),
+        # The name waits inside its slot for the plate to land (80 + 170 = 250 ms), then cuts in.
+        'primary': move('cut', 0, startMs=170),
+        'secondary': move('slide', 260, 'back-out', direction='left', distance=120, overshoot=0.7),
+        'label': move('slide', 240, 'back-out', direction='left', distance=80, overshoot=0.7),
+        'accent': move('wipe', 200, 'expo-out', direction='left'),
+        'media': move('fade', 200, 'ease-out')},
+    1.6)
+
+
 def sports():
     F = 'Barlow Condensed'
     p = 'sports-kinetic'
     name_f = field('name', 'Marcus Reyes', True)
     title_f = field('title', 'Forward  |  #9', max_length=512)
 
-    def slam(n, start):
-        return animate(n, motion('slide', start, 250, 'expo-out', direction='left', distance=160),
-                       motion('slide', 0, 180, 'ease-in', direction='left', distance=160))
-
-    def snap(n, start):
-        return animate(n, motion('cut', start, 0), motion('cut', 0, 0))
-
     def speed_lines(x, y, w, h, count=5):
+        # Texture: it rides the graphic (decoration), never builds on its own.
         lines = []
         step = w // count
         for i in range(count):
             lines.append(fixed(node('line', 'speed-%d' % i, x + i * step, y, h // 2, h, diagonal='up',
-                                    stroke='#FFFFFFFF', strokeWidth=3, opacity=0.15)))
-        return {'id': 'speed-lines', 'type': 'group', 'x': 0, 'y': 0, 'width': x + w, 'height': y + h, 'children': lines}
+                                    stroke='#FFFFFFFF', strokeWidth=3, opacity=0.15, role='decoration')))
+        return group('speed-lines', 0, 0, x + w, y + h, 'decoration', lines)
 
     def caps(ident, x, y, w, h, value, size, color, weight=700, **props):
         return text(ident, x, y, w, h, value, F, size, weight, color, fontStyle='italic', textTransform='uppercase',
                     letterSpacing=props.pop('letterSpacing', -0.01), **props)
 
     lt1 = template(p, 'lower-third', 'Sports Kinetic lower third', 'lower-third', 1000, 100, [name_f], [
-        slam(rect('name-plate', 0, 0, 1000, 100, tok('teamA'), skewX=12,
-                  shadow={'color': tok('surface'), 'dx': 8, 'dy': 8, 'blur': 0}), 0),
+        rect('name-plate', 0, 0, 1000, 100, tok('teamA'), skewX=12,
+             shadow={'color': tok('surface'), 'dx': 8, 'dy': 8, 'blur': 0}, role='plate'),
         speed_lines(640, 0, 300, 100),
-        snap(caps('name-text', 48, 10, 860, 80, fld('name'), 66, tok('onPrimary')), 250)], LOWER_LEFT)
+        caps('name-text', 48, 10, 860, 80, fld('name'), 66, tok('onPrimary'), role='primary')], LOWER_LEFT)
     lt2 = template(p, 'lower-third-2-line', 'Sports Kinetic two-line', 'lower-third', 1000, 160, [name_f, title_f], [
-        slam(rect('name-plate', 0, 0, 1000, 100, tok('teamA'), skewX=12,
-                  shadow={'color': tok('surface'), 'dx': 8, 'dy': 8, 'blur': 0}), 0),
-        slam(rect('title-plate', 60, 104, 640, 56, tok('surface'), skewX=12), 60),
+        rect('name-plate', 0, 0, 1000, 100, tok('teamA'), skewX=12,
+             shadow={'color': tok('surface'), 'dx': 8, 'dy': 8, 'blur': 0}, role='plate'),
+        rect('title-plate', 60, 104, 640, 56, tok('surface'), skewX=12, role='plate'),
         speed_lines(640, 0, 300, 100),
-        snap(caps('name-text', 48, 10, 860, 80, fld('name'), 66, tok('onPrimary')), 250),
-        snap(caps('title-text', 100, 110, 560, 44, fld('title'), 34, tok('onSecondary'), 600), 310)], LOWER_LEFT)
+        caps('name-text', 48, 10, 860, 80, fld('name'), 66, tok('onPrimary'), role='primary'),
+        caps('title-text', 100, 110, 560, 44, fld('title'), 34, tok('onSecondary'), 600, role='secondary')], LOWER_LEFT)
     tag = template(p, 'name-tag', 'Sports Kinetic name with number', 'lower-third', 1000, 120,
                    [name_f, title_f, field('number', '9', max_length=4)], [
-        slam(rect('number-block', 0, 0, 150, 120, tok('surface'), skewX=12), 0),
-        slam(rect('name-plate', 130, 0, 870, 76, tok('teamA'), skewX=12), 60),
-        slam(rect('title-plate', 120, 80, 600, 40, tok('secondary'), skewX=12), 120),
-        snap(caps('number-text', 0, 10, 150, 100, fld('number'), 88, tok('onPrimary'), align='center'), 250),
-        snap(caps('name-text', 180, 6, 780, 64, fld('name'), 54, tok('onPrimary')), 280),
-        snap(caps('title-text', 160, 82, 540, 36, fld('title'), 28, tok('onSecondary'), 600), 310)], LOWER_LEFT)
+        rect('number-block', 0, 0, 150, 120, tok('surface'), skewX=12, role='plate'),
+        rect('name-plate', 130, 0, 870, 76, tok('teamA'), skewX=12, role='plate'),
+        rect('title-plate', 120, 80, 600, 40, tok('secondary'), skewX=12, role='plate'),
+        caps('number-text', 0, 10, 150, 100, fld('number'), 88, tok('onPrimary'), align='center', role='label'),
+        caps('name-text', 180, 6, 780, 64, fld('name'), 54, tok('onPrimary'), role='primary'),
+        caps('title-text', 160, 82, 540, 36, fld('title'), 28, tok('onSecondary'), 600, role='secondary')], LOWER_LEFT)
     title = template(p, 'title', 'Sports Kinetic full-width title', 'title', 1920, 200,
                      [field('heading', 'Championship Final', True), field('subtitle', 'Live from City Stadium', max_length=512)], [
-        slam(rect('plate', 0, 20, 1920, 130, tok('teamA')), 0),
-        slam(rect('sub-plate', 360, 150, 1200, 50, tok('surface'), skewX=-12), 60),
+        rect('plate', 0, 20, 1920, 130, tok('teamA'), role='plate'),
+        rect('sub-plate', 360, 150, 1200, 50, tok('surface'), skewX=-12, role='plate'),
         speed_lines(1400, 20, 420, 130, 6),
-        snap(caps('heading-text', 96, 30, 1728, 110, fld('heading'), 96, tok('onPrimary'), align='center', letterSpacing=0.0), 250),
-        snap(caps('subtitle-text', 400, 154, 1120, 42, fld('subtitle'), 32, tok('onSecondary'), 600, align='center'), 310)], BOTTOM)
+        caps('heading-text', 96, 30, 1728, 110, fld('heading'), 96, tok('onPrimary'), align='center', letterSpacing=0.0, role='primary'),
+        caps('subtitle-text', 400, 154, 1120, 42, fld('subtitle'), 32, tok('onSecondary'), 600, align='center', role='secondary')], BOTTOM)
     bug = template(p, 'bug', 'Sports Kinetic corner bug', 'bug', 240, 80, [field('channel', 'LIVE', True, 32)], [
-        rect('plate', 0, 0, 240, 80, tok('teamA'), skewX=12),
-        caps('channel-text', 50, 8, 140, 64, fld('channel'), 54, tok('onPrimary'), align='center')], UPPER_RIGHT)
+        rect('plate', 0, 0, 240, 80, tok('teamA'), skewX=12, role='plate'),
+        caps('channel-text', 50, 8, 140, 64, fld('channel'), 54, tok('onPrimary'), align='center', role='primary')], UPPER_RIGHT)
     score = template(p, 'score-bug', 'Sports Kinetic score bug', 'bug', 620, 72,
                      [field('team-a', 'CITY', True, 8), field('score-a', '2', max_length=4), field('team-b', 'ROVERS', True, 8),
                       field('score-b', '1', max_length=4), field('clock', '67:12', max_length=12), field('period', '2ND', max_length=8)], [
-        rect('team-a-plate', 0, 0, 170, 72, tok('teamA')),
-        rect('score-plate', 170, 0, 140, 72, tok('surface')),
-        rect('team-b-plate', 310, 0, 170, 72, tok('teamB')),
-        rect('clock-plate', 480, 0, 140, 72, tok('primary')),
-        caps('team-a-text', 0, 8, 170, 56, fld('team-a'), 44, tok('onPrimary'), align='center'),
-        caps('score-a-text', 170, 4, 70, 64, fld('score-a'), 54, tok('onSecondary'), align='center'),
-        caps('score-b-text', 240, 4, 70, 64, fld('score-b'), 54, tok('onSecondary'), align='center'),
-        caps('team-b-text', 310, 8, 170, 56, fld('team-b'), 44, tok('onPrimary'), align='center'),
-        caps('clock-text', 480, 2, 140, 44, fld('clock'), 36, tok('onPrimary'), align='center'),
-        caps('period-text', 480, 40, 140, 30, fld('period'), 24, tok('onPrimaryMuted'), 600, align='center')], UPPER_LEFT)
+        rect('team-a-plate', 0, 0, 170, 72, tok('teamA'), role='plate'),
+        rect('score-plate', 170, 0, 140, 72, tok('surface'), role='plate'),
+        rect('team-b-plate', 310, 0, 170, 72, tok('teamB'), role='plate'),
+        rect('clock-plate', 480, 0, 140, 72, tok('primary'), role='plate'),
+        caps('team-a-text', 0, 8, 170, 56, fld('team-a'), 44, tok('onPrimary'), align='center', role='primary'),
+        caps('score-a-text', 170, 4, 70, 64, fld('score-a'), 54, tok('onSecondary'), align='center', role='secondary'),
+        caps('score-b-text', 240, 4, 70, 64, fld('score-b'), 54, tok('onSecondary'), align='center', role='secondary'),
+        caps('team-b-text', 310, 8, 170, 56, fld('team-b'), 44, tok('onPrimary'), align='center', role='primary'),
+        caps('clock-text', 480, 2, 140, 44, fld('clock'), 36, tok('onPrimary'), align='center', role='label'),
+        caps('period-text', 480, 40, 140, 30, fld('period'), 24, tok('onPrimaryMuted'), 600, align='center', role='label')], UPPER_LEFT)
     stat = template(p, 'stat-lower-third', 'Sports Kinetic stat lower third', 'lower-third', 1100, 150,
                     [name_f, field('stat-1', '24', max_length=8), field('label-1', 'Goals', max_length=24),
                      field('stat-2', '11', max_length=8), field('label-2', 'Assists', max_length=24),
                      field('stat-3', '89%', max_length=8), field('label-3', 'Pass accuracy', max_length=24)], [
-        slam(rect('name-plate', 0, 0, 1100, 70, tok('teamA'), skewX=12), 0),
-        slam(rect('stat-block', 30, 74, 1040, 76, tok('surface'), skewX=12), 60),
-        snap(caps('name-text', 40, 6, 1000, 58, fld('name'), 50, tok('onPrimary')), 250),
-        snap(caps('stat-1-text', 80, 78, 120, 66, fld('stat-1'), 56, tok('accent')), 310),
-        snap(caps('label-1-text', 200, 96, 160, 36, fld('label-1'), 28, tok('onSecondary'), 600), 310),
-        snap(caps('stat-2-text', 400, 78, 120, 66, fld('stat-2'), 56, tok('accent')), 310),
-        snap(caps('label-2-text', 520, 96, 160, 36, fld('label-2'), 28, tok('onSecondary'), 600), 310),
-        snap(caps('stat-3-text', 720, 78, 130, 66, fld('stat-3'), 56, tok('accent')), 310),
-        snap(caps('label-3-text', 850, 96, 200, 36, fld('label-3'), 28, tok('onSecondary'), 600), 310)], LOWER_LEFT)
+        rect('name-plate', 0, 0, 1100, 70, tok('teamA'), skewX=12, role='plate'),
+        rect('stat-block', 30, 74, 1040, 76, tok('surface'), skewX=12, role='plate'),
+        caps('name-text', 40, 6, 1000, 58, fld('name'), 50, tok('onPrimary'), role='primary'),
+        caps('stat-1-text', 80, 78, 120, 66, fld('stat-1'), 56, tok('accent'), role='secondary'),
+        caps('label-1-text', 200, 96, 160, 36, fld('label-1'), 28, tok('onSecondary'), 600, role='label'),
+        caps('stat-2-text', 400, 78, 120, 66, fld('stat-2'), 56, tok('accent'), role='secondary'),
+        caps('label-2-text', 520, 96, 160, 36, fld('label-2'), 28, tok('onSecondary'), 600, role='label'),
+        caps('stat-3-text', 720, 78, 130, 66, fld('stat-3'), 56, tok('accent'), role='secondary'),
+        caps('label-3-text', 850, 96, 200, 36, fld('label-3'), 28, tok('onSecondary'), 600, role='label')], LOWER_LEFT)
     team = lambda name, a, b, prim, sec, acc: palette(name, prim, sec, acc, '#101216F2', '#FFFFFFFF', '#D8DCE3FF', '#FFFFFFFF', '#101216FF', a, b)
-    # Tile names (P4): light by design (see news); the whole plate slams in as one graphic.
+    # Tile names (P4): light by design (see news). Without a style the whole plate slides in as one graphic.
     tn_full, tn_compact = tile_name_fields()
     tn_in = {'type': 'slide', 'direction': 'left', 'durationMs': 250, 'easing': 'ease-out'}
     tn_out = {'type': 'fade', 'durationMs': 180, 'easing': 'ease-in'}
     tn = template(p, 'tile-name', 'Sports Kinetic tile name', 'lower-third', 560, 84, tn_full, [
-        rect('name-plate', 10, 0, 540, 84, tok('teamA'), skewX=12),
-        caps('name-text', 48, 6, 470, 50, fld('name'), 44, tok('onPrimary')),
-        caps('title-text', 52, 54, 450, 26, fld('title'), 22, tok('onPrimary'), 600, collapseWhenEmpty=True)],
+        rect('name-plate', 10, 0, 540, 84, tok('teamA'), skewX=12, role='plate'),
+        caps('name-text', 48, 6, 470, 50, fld('name'), 44, tok('onPrimary'), role='primary'),
+        caps('title-text', 52, 54, 450, 26, fld('title'), 22, tok('onPrimary'), 600, collapseWhenEmpty=True, role='secondary')],
         TILE_LEFT, tn_in, tn_out, tile_name='full')
     tnc = template(p, 'tile-name-compact', 'Sports Kinetic tile name (compact)', 'lower-third', 400, 52, tn_compact, [
-        rect('name-plate', 8, 0, 384, 52, tok('teamA'), skewX=12),
-        caps('name-text', 36, 4, 330, 44, fld('name'), 36, tok('onPrimary'))],
+        rect('name-plate', 8, 0, 384, 52, tok('teamA'), skewX=12, role='plate'),
+        caps('name-text', 36, 4, 330, 44, fld('name'), 36, tok('onPrimary'), role='primary')],
         TILE_LEFT, tn_in, tn_out, tile_name='compact')
     pack(p, 'Sports: Kinetic', 'sports',
          [{'family': F, 'files': ['BarlowCondensed-Regular.ttf', 'BarlowCondensed-Bold.ttf', 'BarlowCondensed-SemiBoldItalic.ttf', 'BarlowCondensed-BoldItalic.ttf']}],
          {'home-red': team('Home Red', '#C8102EFF', '#1D428AFF', '#14171CFF', '#2A2F38FF', '#FFC72CFF'),
           'away-blue': team('Away Blue', '#1D428AFF', '#C8102EFF', '#0F1A2EFF', '#26324AFF', '#7FD1FFFF'),
           'night': team('Night', '#00A86BFF', '#F2A900FF', '#0B0D10FF', '#1C2026FF', '#00E08FFF')},
-         [lt1, lt2, tag, title, bug, score, stat, tn, tnc])
+         [lt1, lt2, tag, title, bug, score, stat, tn, tnc], motion=SPORTS_MOTION)
 
 
 # ── Worship: Grace ──────────────────────────────────────────────────────────
 # No hard box: a soft dark gradient rising from the bottom, a thin gold rule.
-# 800 ms dissolve, gentle 6 px rise, text follows 150 ms. The glass plate
-# variant needs true backdrop blur (P9) and ships when P9 is on main.
+# Motion (spec 6.4, gentle, up to ~900 ms): the wash dissolves, the rule wipes
+# in, the name rises 6 px on a slow ease, the title fades after it. Full-frame
+# titles (scripture) build their text line by line (the `title` family).
+# The glass variant uses true backdrop blur (P9).
+WORSHIP_PRIMARY = move('rise', 480, 'ease-in-out', distance=6)
+WORSHIP_MOTION = pack_motion(
+    ['plate', 'accent', 'label', 'primary', 'secondary', 'media'], 120, {
+        'plate': move('fade', 560, 'ease-in-out'),
+        'accent': move('wipe', 480, 'ease-in-out', direction='left'),
+        'label': move('fade', 360, 'ease-in-out'),
+        'primary': WORSHIP_PRIMARY,
+        'secondary': move('fade', 400, 'ease-in-out'),
+        'media': move('fade', 400, 'ease-in-out')},
+    1.4,
+    {'title': {'in': {'roles': {'primary': dict(WORSHIP_PRIMARY, stagger={'by': 'line', 'ms': 150})}}}})
+
+
 def worship():
     SERIF, SANS = 'Cormorant Garamond', 'Montserrat'
     p = 'worship-grace'
@@ -555,80 +639,81 @@ def worship():
     soft_in = {'type': 'fade', 'durationMs': 800, 'easing': 'ease-in-out'}
     soft_out = {'type': 'fade', 'durationMs': 560, 'easing': 'ease-in-out'}
 
-    def rise(n, start):
-        return animate(n, motion('rise', start, 800, 'ease-in-out', distance=6), motion('fade', 0, 400, 'ease-in-out'))
-
     def wash(w, h):
         return rect('wash', 0, 0, w, h, {'type': 'linear', 'angle': 180, 'stops': [
-            {'color': tok('surface'), 'offset': 0}, {'color': tok('primary'), 'offset': 0.55}, {'color': tok('primary'), 'offset': 1}]})
+            {'color': tok('surface'), 'offset': 0}, {'color': tok('primary'), 'offset': 0.55}, {'color': tok('primary'), 'offset': 1}]},
+            role='plate')
 
     lt1 = template(p, 'lower-third', 'Worship Grace lower third', 'lower-third', 1200, 140, [name_f], [
         wash(1200, 140),
-        rise(rect('rule', 80, 104, 360, 2, tok('accent')), 0),
-        rise(text('name-text', 80, 30, 1040, 70, fld('name'), SERIF, 56, 600, tok('onPrimary')), 150)], LOWER_LEFT, soft_in, soft_out)
+        rect('rule', 80, 104, 360, 2, tok('accent'), role='accent'),
+        text('name-text', 80, 30, 1040, 70, fld('name'), SERIF, 56, 600, tok('onPrimary'), role='primary')], LOWER_LEFT, soft_in, soft_out)
     lt2 = template(p, 'lower-third-2-line', 'Worship Grace two-line', 'lower-third', 1200, 170, [name_f, title_f], [
         wash(1200, 170),
-        rise(text('name-text', 80, 20, 1040, 70, fld('name'), SERIF, 56, 600, tok('onPrimary')), 150),
-        rise(rect('rule', 80, 96, 360, 2, tok('accent')), 0),
-        rise(text('title-text', 80, 110, 1040, 38, fld('title'), SANS, 26, 400, tok('onPrimaryMuted'), textTransform='uppercase',
-                  letterSpacing=0.12), 300)], LOWER_LEFT, soft_in, soft_out)
+        text('name-text', 80, 20, 1040, 70, fld('name'), SERIF, 56, 600, tok('onPrimary'), role='primary'),
+        rect('rule', 80, 96, 360, 2, tok('accent'), role='accent'),
+        text('title-text', 80, 110, 1040, 38, fld('title'), SANS, 26, 400, tok('onPrimaryMuted'), textTransform='uppercase',
+             letterSpacing=0.12, role='secondary')], LOWER_LEFT, soft_in, soft_out)
     tag = template(p, 'name-tag', 'Worship Grace name with ministry', 'lower-third', 1200, 170,
                    [name_f, title_f, field('tag', 'Youth Ministry', max_length=48)], [
         wash(1200, 170),
-        rise(text('tag-text', 80, 12, 600, 34, fld('tag'), SANS, 22, 500, tok('accent'), textTransform='uppercase', letterSpacing=0.16), 0),
-        rise(text('name-text', 80, 44, 1040, 70, fld('name'), SERIF, 56, 600, tok('onPrimary')), 150),
-        rise(rect('rule', 80, 118, 360, 2, tok('accent')), 0),
-        rise(text('title-text', 80, 128, 1040, 36, fld('title'), SANS, 24, 400, tok('onPrimaryMuted')), 300)], LOWER_LEFT, soft_in, soft_out)
+        text('tag-text', 80, 12, 600, 34, fld('tag'), SANS, 22, 500, tok('accent'), textTransform='uppercase', letterSpacing=0.16,
+             role='label'),
+        text('name-text', 80, 44, 1040, 70, fld('name'), SERIF, 56, 600, tok('onPrimary'), role='primary'),
+        rect('rule', 80, 118, 360, 2, tok('accent'), role='accent'),
+        text('title-text', 80, 128, 1040, 36, fld('title'), SANS, 24, 400, tok('onPrimaryMuted'), role='secondary')],
+        LOWER_LEFT, soft_in, soft_out)
     title = template(p, 'title', 'Worship Grace full-width title', 'title', 1920, 300,
                      [field('heading', 'Sunday Gathering', True), field('subtitle', 'Welcome home', max_length=512)], [
         wash(1920, 300),
-        rise(text('heading-text', 160, 70, 1600, 110, fld('heading'), SERIF, 92, 600, tok('onPrimary'), align='center'), 150),
-        rise(rect('rule', 860, 192, 200, 2, tok('accent')), 0),
-        rise(text('subtitle-text', 160, 208, 1600, 56, fld('subtitle'), SERIF, 40, 400, tok('onPrimaryMuted'), align='center',
-                  fontStyle='italic'), 300)], BOTTOM, soft_in, soft_out)
+        text('heading-text', 160, 70, 1600, 110, fld('heading'), SERIF, 92, 600, tok('onPrimary'), align='center', role='primary'),
+        rect('rule', 860, 192, 200, 2, tok('accent'), role='accent'),
+        text('subtitle-text', 160, 208, 1600, 56, fld('subtitle'), SERIF, 40, 400, tok('onPrimaryMuted'), align='center',
+             fontStyle='italic', role='secondary')], BOTTOM, soft_in, soft_out)
     bug = template(p, 'bug', 'Worship Grace corner bug', 'bug', 360, 84, [field('channel', 'Grace Church', True, 48)], [
-        rect('rule', 0, 70, 120, 2, tok('accent')),
+        rect('rule', 0, 70, 120, 2, tok('accent'), role='accent'),
         text('channel-text', 0, 10, 360, 56, fld('channel'), SERIF, 44, 600, tok('onPrimary'),
-             shadow={'color': tok('primary'), 'x': 0, 'y': 2, 'blur': 6})], UPPER_RIGHT, soft_in, soft_out)
+             shadow={'color': tok('primary'), 'x': 0, 'y': 2, 'blur': 6}, role='primary')], UPPER_RIGHT, soft_in, soft_out)
     scripture = template(p, 'scripture', 'Worship Grace scripture', 'title', 1600, 360,
                          [field('verse', 'The Lord is my shepherd; I shall not want. He makes me lie down in green pastures. He leads me beside still waters.', True, 1024),
                           field('reference', 'Psalm 23:1-2', max_length=64)], [
         rect('wash', 0, 0, 1600, 360, {'type': 'radial', 'stops': [{'color': tok('primary'), 'offset': 0},
-            {'color': tok('primary'), 'offset': 0.6}, {'color': tok('surface'), 'offset': 1}]}),
-        rise(text('verse-text', 120, 48, 1360, 220, fld('verse'), SERIF, 52, 400, tok('onPrimary'), align='center',
-                  maxLines=3, overflow='wrap-then-ellipsis', lineHeight=1.3, stagger={'by': 'line', 'ms': 150}), 150),
-        rise(rect('rule', 740, 286, 120, 2, tok('accent')), 0),
-        rise(text('reference-text', 120, 298, 1360, 40, fld('reference'), SANS, 26, 500, tok('accent'), align='center',
-                  textTransform='uppercase', letterSpacing=0.16), 300)], CENTER, soft_in, soft_out)
+            {'color': tok('primary'), 'offset': 0.6}, {'color': tok('surface'), 'offset': 1}]}, role='plate'),
+        text('verse-text', 120, 48, 1360, 220, fld('verse'), SERIF, 52, 400, tok('onPrimary'), align='center',
+             maxLines=3, overflow='wrap-then-ellipsis', lineHeight=1.3, role='primary'),
+        rect('rule', 740, 286, 120, 2, tok('accent'), role='accent'),
+        text('reference-text', 120, 298, 1360, 40, fld('reference'), SANS, 26, 500, tok('accent'), align='center',
+             textTransform='uppercase', letterSpacing=0.16, role='secondary')], CENTER, soft_in, soft_out)
     lyrics = template(p, 'lyrics', 'Worship Grace lyrics', 'title', 1600, 200,
                       [field('line-1', 'How great is our God, sing with me', True, 256), field('line-2', 'How great is our God, all will see', max_length=256)], [
-        rise(text('line-1-text', 0, 20, 1600, 76, fld('line-1'), SERIF, 60, 600, tok('onPrimary'), align='center',
-                  shadow={'color': tok('primary'), 'x': 0, 'y': 3, 'blur': 8}), 0),
-        rise(text('line-2-text', 0, 104, 1600, 76, fld('line-2'), SERIF, 60, 600, tok('onPrimary'), align='center',
-                  shadow={'color': tok('primary'), 'x': 0, 'y': 3, 'blur': 8}, collapseWhenEmpty=True), 150)], LOWER_CENTER, soft_in, soft_out)
+        text('line-1-text', 0, 20, 1600, 76, fld('line-1'), SERIF, 60, 600, tok('onPrimary'), align='center',
+             shadow={'color': tok('primary'), 'x': 0, 'y': 3, 'blur': 8}, role='primary'),
+        text('line-2-text', 0, 104, 1600, 76, fld('line-2'), SERIF, 60, 600, tok('onPrimary'), align='center',
+             shadow={'color': tok('primary'), 'x': 0, 'y': 3, 'blur': 8}, collapseWhenEmpty=True, role='secondary')],
+        LOWER_CENTER, soft_in, soft_out)
     glass = template(p, 'glass-lower-third', 'Worship Grace glass lower third', 'lower-third', 1100, 170, [name_f, title_f], [
         # The glass: Program blurred behind a rounded plate whose own fill is the
         # palette surface (clear in the stock palettes), then a light veil of the
         # primary for text contrast. Opacity on the plate would dim the glass too.
-        rect('glass', 0, 0, 1100, 170, tok('surface'), cornerRadius=16, backdrop={'blur': 24}),
-        rect('veil', 0, 0, 1100, 170, tok('primary'), cornerRadius=16, opacity=0.4),
-        rise(text('name-text', 48, 22, 1004, 70, fld('name'), SERIF, 56, 600, tok('onPrimary')), 150),
-        rise(rect('rule', 48, 100, 300, 2, tok('accent')), 0),
-        rise(text('title-text', 48, 114, 1004, 38, fld('title'), SANS, 26, 400, tok('onPrimaryMuted'), textTransform='uppercase',
-                  letterSpacing=0.12), 300)], LOWER_LEFT, soft_in, soft_out)
-    # Tile names (P4): centred, no hard box, the whole plate dissolves as one graphic (no node motion).
+        rect('glass', 0, 0, 1100, 170, tok('surface'), cornerRadius=16, backdrop={'blur': 24}, role='plate'),
+        rect('veil', 0, 0, 1100, 170, tok('primary'), cornerRadius=16, opacity=0.4, role='plate'),
+        text('name-text', 48, 22, 1004, 70, fld('name'), SERIF, 56, 600, tok('onPrimary'), role='primary'),
+        rect('rule', 48, 100, 300, 2, tok('accent'), role='accent'),
+        text('title-text', 48, 114, 1004, 38, fld('title'), SANS, 26, 400, tok('onPrimaryMuted'), textTransform='uppercase',
+             letterSpacing=0.12, role='secondary')], LOWER_LEFT, soft_in, soft_out)
+    # Tile names (P4): centred, no hard box. Without a style the whole plate dissolves as one graphic.
     tn_full, tn_compact = tile_name_fields()
     tn = template(p, 'tile-name', 'Worship Grace tile name', 'lower-third', 560, 90, tn_full, [
         wash(560, 90),
-        text('name-text', 20, 6, 520, 50, fld('name'), SERIF, 40, 600, tok('onPrimary'), align='center'),
-        rect('rule', 200, 58, 160, 2, tok('accent')),
+        text('name-text', 20, 6, 520, 50, fld('name'), SERIF, 40, 600, tok('onPrimary'), align='center', role='primary'),
+        rect('rule', 200, 58, 160, 2, tok('accent'), role='accent'),
         text('title-text', 20, 64, 520, 22, fld('title'), SANS, 16, 400, tok('onPrimaryMuted'), align='center',
-             textTransform='uppercase', letterSpacing=0.12, collapseWhenEmpty=True)],
+             textTransform='uppercase', letterSpacing=0.12, collapseWhenEmpty=True, role='secondary')],
         TILE_CENTER, soft_in, soft_out, tile_name='full')
     tnc = template(p, 'tile-name-compact', 'Worship Grace tile name (compact)', 'lower-third', 400, 56, tn_compact, [
         wash(400, 56),
-        text('name-text', 16, 4, 368, 42, fld('name'), SERIF, 34, 600, tok('onPrimary'), align='center'),
-        rect('rule', 140, 46, 120, 2, tok('accent'))],
+        text('name-text', 16, 4, 368, 42, fld('name'), SERIF, 34, 600, tok('onPrimary'), align='center', role='primary'),
+        rect('rule', 140, 46, 120, 2, tok('accent'), role='accent')],
         TILE_CENTER, soft_in, soft_out, tile_name='compact')
     pack(p, 'Worship: Grace', 'worship',
          [{'family': SERIF, 'fallback': 'Georgia', 'files': ['CormorantGaramond-Regular.ttf', 'CormorantGaramond-Italic.ttf', 'CormorantGaramond-SemiBold.ttf']},
@@ -636,12 +721,26 @@ def worship():
          {'warm': palette('Warm', '#2B1A12E6', '#F3E6D3FF', '#D9A94EFF', '#2B1A1200', '#FFF8EEFF', '#E8D9C3FF', '#2B1A12FF', '#2B1A12FF'),
           'midnight': palette('Midnight', '#0B1230E6', '#DCE3F5FF', '#C9B37AFF', '#0B123000', '#FFFFFFFF', '#C9D2EAFF', '#0B1230FF', '#0B1230FF'),
           'light': palette('Light', '#FBF8F2F2', '#3A3026FF', '#A5782BFF', '#FBF8F200', '#2A221BFF', '#5C5045FF', '#FBF8F2FF', '#FFFFFFFF')},
-         [lt1, lt2, tag, title, bug, scripture, lyrics, glass, tn, tnc])
+         [lt1, lt2, tag, title, bug, scripture, lyrics, glass, tn, tnc], motion=WORSHIP_MOTION)
 
 
 # ── Corporate: Clarity ──────────────────────────────────────────────────────
-# Rounded 8 px plate, brand-primary accent strip, soft shadow. Slide + fade
-# 450 ms (ease-out stands in for quint-out until slice 8 names the curves).
+# Rounded 8 px plate, brand-primary accent strip, soft shadow. Motion (spec
+# 6.4, calm, ~600 ms): the plate pushes in from 1.04, the strip wipes down,
+# the name rises with a soft overshoot and builds word by word (a wrapping
+# text builds line by line), the title fades in after it.
+CORPORATE_MOTION = pack_motion(
+    ['plate', 'accent', 'primary', 'secondary', 'label', 'media'], 90, {
+        'plate': move('push', 380, 'expo-out', **{'from': 1.04}),
+        'accent': move('wipe', 260, 'quint-out', direction='down'),
+        # A light word build: the in-total counts the worst case (12 words), which stays under 900 ms.
+        'primary': dict(move('rise', 320, 'back-out', distance=10, overshoot=0.3), stagger={'by': 'word', 'ms': 35}),
+        'secondary': move('fade', 300, 'ease-out'),
+        'label': move('fade', 240, 'ease-out'),
+        'media': move('fade', 240, 'ease-out')},
+    1.6)
+
+
 def corporate():
     F = 'Montserrat'
     p = 'corporate-clarity'
@@ -652,93 +751,110 @@ def corporate():
     fade_out = {'type': 'fade', 'durationMs': 300, 'easing': 'ease-in'}
 
     def plate(w, h):
-        return rect('plate', 0, 0, w, h, tok('primary'), cornerRadius=8, shadow=soft)
+        return rect('plate', 0, 0, w, h, tok('primary'), cornerRadius=8, shadow=soft, role='plate')
 
-    def follow(n, start, build=True):
-        if build and n.get('overflow') != 'wrap-then-ellipsis':
-            n['stagger'] = {'by': 'word', 'ms': 80}
-        return animate(n, motion('rise', start, 300, 'quint-out', distance=8), motion('fade', 0, 200, 'ease-in'))
+    def strip(x, y, h):
+        return rect('strip', x, y, 6, h, tok('accent'), role='accent')
 
     lt1 = template(p, 'lower-third', 'Corporate Clarity lower third', 'lower-third', 980, 96, [name_f], [
-        plate(980, 96), rect('strip', 24, 22, 6, 52, tok('accent')),
-        follow(text('name-text', 52, 20, 900, 56, fld('name'), F, 42, 600, tok('onPrimary')), 150)], LOWER_LEFT, slide_in, fade_out)
+        plate(980, 96), strip(24, 22, 52),
+        text('name-text', 52, 20, 900, 56, fld('name'), F, 42, 600, tok('onPrimary'), role='primary')], LOWER_LEFT, slide_in, fade_out)
     lt2 = template(p, 'lower-third-2-line', 'Corporate Clarity two-line', 'lower-third', 980, 130, [name_f, title_f], [
-        plate(980, 130), rect('strip', 24, 22, 6, 86, tok('accent')),
-        follow(text('name-text', 52, 16, 900, 56, fld('name'), F, 42, 600, tok('onPrimary')), 150),
-        follow(text('title-text', 52, 74, 900, 38, fld('title'), F, 26, 400, tok('onPrimaryMuted'), collapseWhenEmpty=True), 230)],
+        plate(980, 130), strip(24, 22, 86),
+        text('name-text', 52, 16, 900, 56, fld('name'), F, 42, 600, tok('onPrimary'), role='primary'),
+        text('title-text', 52, 74, 900, 38, fld('title'), F, 26, 400, tok('onPrimaryMuted'), collapseWhenEmpty=True, role='secondary')],
         LOWER_LEFT, slide_in, fade_out)
     tag = template(p, 'name-tag', 'Corporate Clarity name with tag', 'lower-third', 980, 130,
                    [name_f, title_f, field('tag', 'Speaker', max_length=32)], [
-        plate(980, 130), rect('strip', 24, 22, 6, 86, tok('accent')),
-        rect('tag-plate', 820, 22, 136, 36, tok('accent'), cornerRadius=18),
-        text('tag-text', 820, 25, 136, 30, fld('tag'), F, 20, 600, tok('onAccent'), align='center', textTransform='uppercase', letterSpacing=0.08),
-        follow(text('name-text', 52, 16, 750, 56, fld('name'), F, 42, 600, tok('onPrimary')), 150),
-        follow(text('title-text', 52, 74, 900, 38, fld('title'), F, 26, 400, tok('onPrimaryMuted')), 230)], LOWER_LEFT, slide_in, fade_out)
+        plate(980, 130), strip(24, 22, 86),
+        rect('tag-plate', 820, 22, 136, 36, tok('accent'), cornerRadius=18, role='plate'),
+        text('tag-text', 820, 25, 136, 30, fld('tag'), F, 20, 600, tok('onAccent'), align='center', textTransform='uppercase',
+             letterSpacing=0.08, role='label'),
+        text('name-text', 52, 16, 750, 56, fld('name'), F, 42, 600, tok('onPrimary'), role='primary'),
+        text('title-text', 52, 74, 900, 38, fld('title'), F, 26, 400, tok('onPrimaryMuted'), role='secondary')], LOWER_LEFT, slide_in, fade_out)
     title = template(p, 'title', 'Corporate Clarity full-width title', 'title', 1600, 220,
                      [field('heading', 'Quarterly All-Hands', True), field('subtitle', 'Product, people and the year ahead', max_length=512)], [
-        rect('plate', 0, 0, 1600, 220, tok('primary'), cornerRadius=8, shadow=soft),
-        rect('strip', 0, 0, 1600, 8, tok('accent'), cornerRadius=4),
-        follow(text('heading-text', 80, 42, 1440, 84, fld('heading'), F, 64, 600, tok('onPrimary'), align='center'), 150),
-        follow(text('subtitle-text', 80, 134, 1440, 48, fld('subtitle'), F, 32, 400, tok('onPrimaryMuted'), align='center'), 230)],
+        rect('plate', 0, 0, 1600, 220, tok('primary'), cornerRadius=8, shadow=soft, role='plate'),
+        rect('strip', 0, 0, 1600, 8, tok('accent'), cornerRadius=4, role='accent'),
+        text('heading-text', 80, 42, 1440, 84, fld('heading'), F, 64, 600, tok('onPrimary'), align='center', role='primary'),
+        text('subtitle-text', 80, 134, 1440, 48, fld('subtitle'), F, 32, 400, tok('onPrimaryMuted'), align='center', role='secondary')],
         CENTER, {'type': 'fade', 'durationMs': 450, 'easing': 'ease-out'}, fade_out)
     bug = template(p, 'bug', 'Corporate Clarity corner bug', 'bug', 280, 72, [field('channel', 'Northwind', True, 32)], [
-        rect('plate', 0, 0, 280, 72, tok('primary'), cornerRadius=8, shadow=soft),
-        rect('strip', 16, 18, 6, 36, tok('accent')),
-        text('channel-text', 36, 14, 230, 44, fld('channel'), F, 30, 600, tok('onPrimary'))], UPPER_RIGHT,
+        rect('plate', 0, 0, 280, 72, tok('primary'), cornerRadius=8, shadow=soft, role='plate'),
+        strip(16, 18, 36),
+        text('channel-text', 36, 14, 230, 44, fld('channel'), F, 30, 600, tok('onPrimary'), role='primary')], UPPER_RIGHT,
         {'type': 'fade', 'durationMs': 450, 'easing': 'ease-out'}, fade_out)
     webinar = template(p, 'webinar-title', 'Corporate Clarity webinar title card', 'title', 1400, 420,
                        [field('kicker', 'Webinar', max_length=48), field('heading', 'Scaling Support Without Burnout', True),
                         field('presenter', 'Ada Otieno, Head of Engineering', max_length=256), field('date', 'Thursday 4 December, 16:00 GMT', max_length=96)], [
-        rect('plate', 0, 0, 1400, 420, tok('primary'), cornerRadius=8, shadow=soft),
-        rect('band', 0, 0, 1400, 420, {'type': 'linear', 'angle': 135, 'stops': [tok('accent'), tok('primary'), tok('primary')]}, cornerRadius=8, opacity=0.25),
+        rect('plate', 0, 0, 1400, 420, tok('primary'), cornerRadius=8, shadow=soft, role='plate'),
+        # The tint shares the plate's box, so as a plate it pushes in exactly with it.
+        rect('band', 0, 0, 1400, 420, {'type': 'linear', 'angle': 135, 'stops': [tok('accent'), tok('primary'), tok('primary')]}, cornerRadius=8,
+             opacity=0.25, role='plate'),
         # The pill keeps a margin round the text box: a text region is judged
         # with its box grown by 0.35 x the size, which must stay on the pill.
-        rect('kicker-plate', 80, 56, 180, 52, tok('accent'), cornerRadius=26),
-        text('kicker-text', 96, 66, 148, 32, fld('kicker'), F, 20, 600, tok('onAccent'), align='center', textTransform='uppercase', letterSpacing=0.1),
-        follow(text('heading-text', 80, 128, 1240, 160, fld('heading'), F, 60, 600, tok('onPrimary'), maxLines=2,
-                    overflow='wrap-then-ellipsis', lineHeight=1.15), 150),
-        follow(text('presenter-text', 80, 304, 1240, 44, fld('presenter'), F, 30, 500, tok('onPrimary')), 230),
-        follow(text('date-text', 80, 352, 1240, 40, fld('date'), F, 26, 400, tok('onPrimaryMuted')), 310)], CENTER,
+        rect('kicker-plate', 80, 56, 180, 52, tok('accent'), cornerRadius=26, role='plate'),
+        text('kicker-text', 96, 66, 148, 32, fld('kicker'), F, 20, 600, tok('onAccent'), align='center', textTransform='uppercase',
+             letterSpacing=0.1, role='label'),
+        text('heading-text', 80, 128, 1240, 160, fld('heading'), F, 60, 600, tok('onPrimary'), maxLines=2,
+             overflow='wrap-then-ellipsis', lineHeight=1.15, role='primary'),
+        text('presenter-text', 80, 304, 1240, 44, fld('presenter'), F, 30, 500, tok('onPrimary'), role='secondary'),
+        text('date-text', 80, 352, 1240, 40, fld('date'), F, 26, 400, tok('onPrimaryMuted'), role='secondary')], CENTER,
         {'type': 'fade', 'durationMs': 450, 'easing': 'ease-out'}, fade_out)
     company = template(p, 'speaker-company', 'Corporate Clarity speaker with company', 'lower-third', 1100, 130,
                        [name_f, field('role', 'Head of Engineering', max_length=256), field('company', 'NORTHWIND', True, 64)], [
         plate(1100, 130),
-        rect('company-plate', 0, 0, 300, 130, tok('secondary'), cornerRadius=8),
+        rect('company-plate', 0, 0, 300, 130, tok('secondary'), cornerRadius=8, role='plate'),
         text('company-text', 20, 44, 260, 42, fld('company'), F, 30, 600, tok('onSecondary'), align='center', textTransform='uppercase',
-             letterSpacing=0.06),
-        rect('strip', 324, 22, 6, 86, tok('accent')),
-        follow(text('name-text', 352, 16, 720, 56, fld('name'), F, 42, 600, tok('onPrimary')), 150),
-        follow(text('role-text', 352, 74, 720, 38, fld('role'), F, 26, 400, tok('onPrimaryMuted')), 230)], LOWER_LEFT, slide_in, fade_out)
+             letterSpacing=0.06, role='label'),
+        strip(324, 22, 86),
+        text('name-text', 352, 16, 720, 56, fld('name'), F, 42, 600, tok('onPrimary'), role='primary'),
+        text('role-text', 352, 74, 720, 38, fld('role'), F, 26, 400, tok('onPrimaryMuted'), role='secondary')], LOWER_LEFT, slide_in, fade_out)
     glass = template(p, 'glass-lower-third', 'Corporate Clarity glass lower third', 'lower-third', 980, 130, [name_f, title_f], [
-        rect('glass', 0, 0, 980, 130, tok('surface'), cornerRadius=8, backdrop={'blur': 32}),
-        rect('veil', 0, 0, 980, 130, tok('primary'), cornerRadius=8, opacity=0.55),
-        rect('strip', 24, 22, 6, 86, tok('accent')),
-        follow(text('name-text', 52, 16, 900, 56, fld('name'), F, 42, 600, tok('onPrimary')), 150),
-        follow(text('title-text', 52, 74, 900, 38, fld('title'), F, 26, 400, tok('onPrimaryMuted'), collapseWhenEmpty=True), 230)],
+        rect('glass', 0, 0, 980, 130, tok('surface'), cornerRadius=8, backdrop={'blur': 32}, role='plate'),
+        rect('veil', 0, 0, 980, 130, tok('primary'), cornerRadius=8, opacity=0.55, role='plate'),
+        strip(24, 22, 86),
+        text('name-text', 52, 16, 900, 56, fld('name'), F, 42, 600, tok('onPrimary'), role='primary'),
+        text('title-text', 52, 74, 900, 38, fld('title'), F, 26, 400, tok('onPrimaryMuted'), collapseWhenEmpty=True, role='secondary')],
         LOWER_LEFT, slide_in, fade_out)
-    # Tile names (P4): no soft shadow (its reach would eat the 560 x 96 bounds) and no staggered text
-    # (stagger units blow the tile-plate GPU budget): the plate slides in as one graphic.
+    # Tile names (P4): no soft shadow (its reach would eat the 560 x 96 bounds); the tile-name family never staggers.
+    # Without a style the plate slides in as one graphic.
     tn_full, tn_compact = tile_name_fields()
     tn = template(p, 'tile-name', 'Corporate Clarity tile name', 'lower-third', 560, 84, tn_full, [
-        rect('plate', 0, 0, 560, 84, tok('primary'), cornerRadius=8), rect('strip', 18, 14, 6, 56, tok('accent')),
-        text('name-text', 40, 6, 504, 44, fld('name'), F, 30, 600, tok('onPrimary')),
-        text('title-text', 40, 50, 504, 26, fld('title'), F, 19, 400, tok('onPrimaryMuted'), collapseWhenEmpty=True)],
+        rect('plate', 0, 0, 560, 84, tok('primary'), cornerRadius=8, role='plate'), strip(18, 14, 56),
+        text('name-text', 40, 6, 504, 44, fld('name'), F, 30, 600, tok('onPrimary'), role='primary'),
+        text('title-text', 40, 50, 504, 26, fld('title'), F, 19, 400, tok('onPrimaryMuted'), collapseWhenEmpty=True, role='secondary')],
         TILE_LEFT, slide_in, fade_out, tile_name='full')
     tnc = template(p, 'tile-name-compact', 'Corporate Clarity tile name (compact)', 'lower-third', 400, 52, tn_compact, [
-        rect('plate', 0, 0, 400, 52, tok('primary'), cornerRadius=8), rect('strip', 16, 12, 6, 28, tok('accent')),
-        text('name-text', 36, 6, 352, 40, fld('name'), F, 26, 600, tok('onPrimary'))],
+        rect('plate', 0, 0, 400, 52, tok('primary'), cornerRadius=8, role='plate'), strip(16, 12, 28),
+        text('name-text', 36, 6, 352, 40, fld('name'), F, 26, 600, tok('onPrimary'), role='primary')],
         TILE_LEFT, slide_in, fade_out, tile_name='compact')
     pack(p, 'Corporate: Clarity', 'corporate',
          [{'family': F, 'files': ['Montserrat-Regular.ttf', 'Montserrat-Medium.ttf', 'Montserrat-SemiBold.ttf']}],
          {'clarity-blue': palette('Clarity Blue', '#FFFFFFFF', '#1F4E8CFF', '#1F6FEBFF', '#0B1F3A40', '#14213DFF', '#5A6578FF', '#FFFFFFFF', '#FFFFFFFF'),
           'graphite': palette('Graphite', '#22262EFF', '#3B82F6FF', '#3B82F6FF', '#00000066', '#FFFFFFFF', '#AEB6C4FF', '#FFFFFFFF', '#FFFFFFFF'),
           'forest': palette('Forest', '#F7F8F5FF', '#1E5B3AFF', '#2E8B57FF', '#0F2A1A40', '#16241BFF', '#55635AFF', '#FFFFFFFF', '#FFFFFFFF')},
-         [lt1, lt2, tag, title, bug, webinar, company, glass, tn, tnc])
+         [lt1, lt2, tag, title, bug, webinar, company, glass, tn, tnc], motion=CORPORATE_MOTION)
 
 
 # ── Esports: Neon ───────────────────────────────────────────────────────────
 # Angular HUD frame (polygon with cut corners) on near-black, accent glow,
-# scanlines. 250 ms stepped in (three opacity steps as staggered cuts).
+# scanlines. Motion (spec 6.4, snappy, ~450 ms): the frame cuts in, the
+# scanlines glitch on 80 ms later (an explicit cut, the pack's one deliberate
+# exception), the accent wipes in fast and the name focus-pulls from 8 px.
+# Tile names never focus-pull (spec 6.6): their name fades.
+ESPORTS_MOTION = pack_motion(
+    ['plate', 'accent', 'primary', 'secondary', 'label', 'media'], 80, {
+        'plate': move('cut', 0),
+        'accent': move('wipe', 140, 'quint-out', direction='down'),
+        'primary': move('focus', 260, 'expo-out', radius=8),
+        'secondary': move('fade', 200, 'ease-out'),
+        'label': move('fade', 160, 'ease-out'),
+        'media': move('fade', 160, 'ease-out')},
+    2,
+    {'tile-name': {'in': {'roles': {'primary': move('fade', 200, 'ease-out')}}}})
+
+
 def esports():
     F = 'Chakra Petch'
     p = 'esports-neon'
@@ -746,263 +862,283 @@ def esports():
     title_f = field('title', 'Team Vertex  |  Entry fragger', max_length=512)
     glow = {'color': tok('accent'), 'blur': 14, 'spread': 1}
 
-    def hud(ident, x, y, w, h, fill, cut=0.12, shadow=None):
+    def hud(ident, x, y, w, h, fill, cut=0.12, shadow=None, role='plate'):
         cx, cy = cut * h / w, cut
         pts = [[cx * 2, 0], [1, 0], [1, 1 - cy * 2], [1 - cx * 2, 1], [0, 1], [0, cy * 2]]
         pts = [[round(a, 4), round(b, 4)] for a, b in pts]
-        n = rect(ident, x, y, w, h, fill, shape='polygon', points=pts)
+        n = rect(ident, x, y, w, h, fill, shape='polygon', points=pts, role=role)
         if shadow:
             n['shadow'] = shadow
         return n
 
-    def glitch(n, start):
-        return animate(n, motion('cut', start, 0), motion('cut', 0, 0))
+    def glitch(n, start=80):
+        # The deliberate exception (spec 6.4): the scanlines cut on a beat after the frame, explicit, so no style fills it.
+        return animate(n, motion('cut', start, 0))
 
     def scanlines(x, y, w, h, count=6):
-        step = h / count
-        lines = [rect('scan-%d' % i, 0, round(i * step), w, 1, tok('onPrimary'), opacity=0.07) for i in range(count)]
-        return {'id': 'scanlines', 'type': 'group', 'x': x, 'y': y, 'width': w, 'height': h, 'children': lines}
+        lines = [rect('scan-%d' % i, 0, round(i * step), w, 1, tok('onPrimary'), opacity=0.07, role='decoration')
+                 for step in (h / count,) for i in range(count)]
+        return group('scanlines', x, y, w, h, 'decoration', lines)
 
     def caps(ident, x, y, w, h, value, size, color, weight=700, **props):
         return text(ident, x, y, w, h, value, F, size, weight, color, textTransform=props.pop('textTransform', 'uppercase'),
                     letterSpacing=props.pop('letterSpacing', 0.08), **props)
 
+    def accent_bar(x, y, w, h):
+        return dict(rect('accent-bar', x, y, w, h, tok('accent'), role='accent'), loop={'type': 'pulse', 'periodMs': 1600})
+
+    fade_in = {'type': 'fade', 'durationMs': 180, 'easing': 'ease-out'}
+    fade_out = {'type': 'fade', 'durationMs': 180, 'easing': 'ease-in'}
     lt1 = template(p, 'lower-third', 'Esports Neon lower third', 'lower-third', 900, 96, [name_f], [
-        glitch(hud('frame', 0, 0, 900, 96, tok('primary'), shadow=glow), 0),
-        glitch(scanlines(10, 8, 880, 80), 80),
-        glitch(dict(rect('accent-bar', 24, 20, 6, 56, tok('accent')), loop={'type': 'pulse', 'periodMs': 1600}), 160),
-        glitch(caps('name-text', 50, 16, 820, 64, fld('name'), 52, tok('onPrimary')), 250)], LOWER_LEFT,
-        {'type': 'none'}, {'type': 'fade', 'durationMs': 180, 'easing': 'ease-in'})
+        hud('frame', 0, 0, 900, 96, tok('primary'), shadow=glow),
+        glitch(scanlines(10, 8, 880, 80)),
+        accent_bar(24, 20, 6, 56),
+        caps('name-text', 50, 16, 820, 64, fld('name'), 52, tok('onPrimary'), role='primary')], LOWER_LEFT, fade_in, fade_out)
     lt2 = template(p, 'lower-third-2-line', 'Esports Neon two-line', 'lower-third', 900, 140, [name_f, title_f], [
-        glitch(hud('frame', 0, 0, 900, 140, tok('primary'), shadow=glow), 0),
-        glitch(scanlines(10, 8, 880, 124, 8), 80),
-        glitch(dict(rect('accent-bar', 24, 20, 6, 100, tok('accent')), loop={'type': 'pulse', 'periodMs': 1600}), 160),
-        glitch(caps('name-text', 50, 14, 820, 64, fld('name'), 52, tok('onPrimary')), 250),
-        glitch(caps('title-text', 50, 84, 820, 40, fld('title'), 28, tok('accent'), 600, letterSpacing=0.04), 250)], LOWER_LEFT,
-        {'type': 'none'}, {'type': 'fade', 'durationMs': 180, 'easing': 'ease-in'})
+        hud('frame', 0, 0, 900, 140, tok('primary'), shadow=glow),
+        glitch(scanlines(10, 8, 880, 124, 8)),
+        accent_bar(24, 20, 6, 100),
+        caps('name-text', 50, 14, 820, 64, fld('name'), 52, tok('onPrimary'), role='primary'),
+        caps('title-text', 50, 84, 820, 40, fld('title'), 28, tok('accent'), 600, letterSpacing=0.04, role='secondary')], LOWER_LEFT,
+        fade_in, fade_out)
     tag = template(p, 'name-tag', 'Esports Neon name with role tag', 'lower-third', 900, 140,
                    [name_f, title_f, field('tag', 'MVP', max_length=16)], [
-        glitch(hud('frame', 0, 0, 900, 140, tok('primary'), shadow=glow), 0),
-        glitch(scanlines(10, 8, 880, 124, 8), 80),
-        glitch(hud('tag-plate', 740, 18, 136, 44, tok('accent'), 0.2), 160),
-        glitch(caps('tag-text', 740, 22, 136, 36, fld('tag'), 26, tok('onAccent'), align='center'), 250),
-        glitch(caps('name-text', 30, 14, 700, 64, fld('name'), 52, tok('onPrimary')), 250),
-        glitch(caps('title-text', 30, 84, 840, 40, fld('title'), 28, tok('accent'), 600, letterSpacing=0.04), 250)], LOWER_LEFT,
-        {'type': 'none'}, {'type': 'fade', 'durationMs': 180, 'easing': 'ease-in'})
+        hud('frame', 0, 0, 900, 140, tok('primary'), shadow=glow),
+        glitch(scanlines(10, 8, 880, 124, 8)),
+        hud('tag-plate', 740, 18, 136, 44, tok('accent'), 0.2),
+        caps('tag-text', 740, 22, 136, 36, fld('tag'), 26, tok('onAccent'), align='center', role='label'),
+        caps('name-text', 30, 14, 700, 64, fld('name'), 52, tok('onPrimary'), role='primary'),
+        caps('title-text', 30, 84, 840, 40, fld('title'), 28, tok('accent'), 600, letterSpacing=0.04, role='secondary')], LOWER_LEFT,
+        fade_in, fade_out)
     title = template(p, 'title', 'Esports Neon full-width title', 'title', 1800, 220,
                      [field('heading', 'Grand Final', True), field('subtitle', 'Vertex vs Halcyon  |  Best of five', max_length=512)], [
-        glitch(hud('frame', 0, 0, 1800, 220, tok('primary'), 0.15, glow), 0),
-        glitch(scanlines(20, 14, 1760, 192, 10), 80),
-        glitch(caps('heading-text', 60, 30, 1680, 110, fld('heading'), 92, tok('onPrimary'), align='center', letterSpacing=0.12), 250),
-        glitch(caps('subtitle-text', 60, 146, 1680, 48, fld('subtitle'), 32, tok('accent'), 600, align='center'), 250)], CENTER,
-        {'type': 'none'}, {'type': 'fade', 'durationMs': 180, 'easing': 'ease-in'})
+        hud('frame', 0, 0, 1800, 220, tok('primary'), 0.15, glow),
+        glitch(scanlines(20, 14, 1760, 192, 10)),
+        caps('heading-text', 60, 30, 1680, 110, fld('heading'), 92, tok('onPrimary'), align='center', letterSpacing=0.12, role='primary'),
+        caps('subtitle-text', 60, 146, 1680, 48, fld('subtitle'), 32, tok('accent'), 600, align='center', role='secondary')], CENTER,
+        fade_in, fade_out)
     bug = template(p, 'bug', 'Esports Neon corner bug', 'bug', 260, 76, [field('channel', 'LIVE', True, 24)], [
         hud('frame', 0, 0, 260, 76, tok('primary'), 0.2, glow),
-        dict(rect('pulse', 24, 30, 16, 16, tok('accent')), loop={'type': 'pulse', 'periodMs': 1200}),
-        caps('channel-text', 52, 12, 190, 52, fld('channel'), 40, tok('onPrimary'))], UPPER_RIGHT)
+        dict(rect('pulse', 24, 30, 16, 16, tok('accent'), role='accent'), loop={'type': 'pulse', 'periodMs': 1200}),
+        caps('channel-text', 52, 12, 190, 52, fld('channel'), 40, tok('onPrimary'), role='primary')], UPPER_RIGHT)
     player = template(p, 'player-card', 'Esports Neon player card', 'lower-third', 760, 300,
                       [name_f, field('team', 'Team Vertex', max_length=64), field('role', 'Entry fragger', max_length=64),
                        field('stat-1', '1.32', max_length=8), field('label-1', 'Rating', max_length=16),
                        field('stat-2', '87.4', max_length=8), field('label-2', 'ADR', max_length=16),
                        field('stat-3', '62%', max_length=8), field('label-3', 'HS', max_length=16)], [
-        glitch(hud('frame', 0, 0, 760, 300, tok('primary'), 0.08, glow), 0),
-        glitch(scanlines(12, 10, 736, 280, 10), 80),
-        glitch(rect('header', 30, 30, 700, 2, tok('accent')), 160),
-        glitch(caps('team-text', 30, 40, 700, 34, fld('team'), 24, tok('accent'), 600), 250),
-        glitch(caps('name-text', 30, 74, 700, 80, fld('name'), 64, tok('onPrimary'), letterSpacing=0.1), 250),
-        glitch(caps('role-text', 30, 152, 700, 34, fld('role'), 24, tok('onPrimaryMuted'), 600, letterSpacing=0.04), 250),
-        glitch(caps('stat-1-text', 30, 200, 220, 56, fld('stat-1'), 46, tok('onPrimary')), 250),
-        glitch(caps('label-1-text', 30, 254, 220, 30, fld('label-1'), 20, tok('accent'), 600), 250),
-        glitch(caps('stat-2-text', 270, 200, 220, 56, fld('stat-2'), 46, tok('onPrimary')), 250),
-        glitch(caps('label-2-text', 270, 254, 220, 30, fld('label-2'), 20, tok('accent'), 600), 250),
-        glitch(caps('stat-3-text', 510, 200, 220, 56, fld('stat-3'), 46, tok('onPrimary')), 250),
-        glitch(caps('label-3-text', 510, 254, 220, 30, fld('label-3'), 20, tok('accent'), 600), 250)], LOWER_LEFT,
-        {'type': 'none'}, {'type': 'fade', 'durationMs': 180, 'easing': 'ease-in'})
+        hud('frame', 0, 0, 760, 300, tok('primary'), 0.08, glow),
+        glitch(scanlines(12, 10, 736, 280, 10)),
+        rect('header', 30, 30, 700, 2, tok('accent'), role='accent'),
+        caps('team-text', 30, 40, 700, 34, fld('team'), 24, tok('accent'), 600, role='label'),
+        caps('name-text', 30, 74, 700, 80, fld('name'), 64, tok('onPrimary'), letterSpacing=0.1, role='primary'),
+        caps('role-text', 30, 152, 700, 34, fld('role'), 24, tok('onPrimaryMuted'), 600, letterSpacing=0.04, role='secondary'),
+        caps('stat-1-text', 30, 200, 220, 56, fld('stat-1'), 46, tok('onPrimary'), role='secondary'),
+        caps('label-1-text', 30, 254, 220, 30, fld('label-1'), 20, tok('accent'), 600, role='label'),
+        caps('stat-2-text', 270, 200, 220, 56, fld('stat-2'), 46, tok('onPrimary'), role='secondary'),
+        caps('label-2-text', 270, 254, 220, 30, fld('label-2'), 20, tok('accent'), 600, role='label'),
+        caps('stat-3-text', 510, 200, 220, 56, fld('stat-3'), 46, tok('onPrimary'), role='secondary'),
+        caps('label-3-text', 510, 254, 220, 30, fld('label-3'), 20, tok('accent'), 600, role='label')], LOWER_LEFT, fade_in, fade_out)
     casters = template(p, 'caster-duo', 'Esports Neon caster duo', 'lower-third', 1500, 120,
                        [field('caster-1', 'SABLE', True, 64), field('handle-1', '@sablecasts', max_length=64),
                         field('caster-2', 'RIOT GRRL', max_length=64), field('handle-2', '@riotgrrl', max_length=64)], [
-        glitch(hud('frame-1', 0, 0, 720, 120, tok('primary'), 0.15, glow), 0),
-        glitch(hud('frame-2', 780, 0, 720, 120, tok('primary'), 0.15, glow), 60),
-        glitch(rect('bar-1', 24, 22, 6, 76, tok('accent')), 160),
-        glitch(rect('bar-2', 804, 22, 6, 76, tok('accent')), 160),
-        glitch(caps('caster-1-text', 50, 12, 640, 60, fld('caster-1'), 48, tok('onPrimary')), 250),
-        glitch(caps('handle-1-text', 50, 70, 640, 36, fld('handle-1'), 26, tok('accent'), 600, textTransform='none', letterSpacing=0.02), 250),
-        glitch(caps('caster-2-text', 830, 12, 640, 60, fld('caster-2'), 48, tok('onPrimary')), 250),
-        glitch(caps('handle-2-text', 830, 70, 640, 36, fld('handle-2'), 26, tok('accent'), 600, textTransform='none', letterSpacing=0.02), 250)],
-        LOWER_CENTER, {'type': 'none'}, {'type': 'fade', 'durationMs': 180, 'easing': 'ease-in'})
-    # Tile names (P4): HUD frame without the glow (its reach would eat the bounds); three stepped cuts.
+        hud('frame-1', 0, 0, 720, 120, tok('primary'), 0.15, glow),
+        hud('frame-2', 780, 0, 720, 120, tok('primary'), 0.15, glow),
+        rect('bar-1', 24, 22, 6, 76, tok('accent'), role='accent'),
+        rect('bar-2', 804, 22, 6, 76, tok('accent'), role='accent'),
+        caps('caster-1-text', 50, 12, 640, 60, fld('caster-1'), 48, tok('onPrimary'), role='primary'),
+        caps('handle-1-text', 50, 70, 640, 36, fld('handle-1'), 26, tok('accent'), 600, textTransform='none', letterSpacing=0.02, role='secondary'),
+        caps('caster-2-text', 830, 12, 640, 60, fld('caster-2'), 48, tok('onPrimary'), role='primary'),
+        caps('handle-2-text', 830, 70, 640, 36, fld('handle-2'), 26, tok('accent'), 600, textTransform='none', letterSpacing=0.02, role='secondary')],
+        LOWER_CENTER, fade_in, fade_out)
+    # Tile names (P4): HUD frame without the glow (its reach would eat the bounds); the scanlines ride the graphic.
     tn_full, tn_compact = tile_name_fields()
-    tn_out = {'type': 'fade', 'durationMs': 180, 'easing': 'ease-in'}
     tn = template(p, 'tile-name', 'Esports Neon tile name', 'lower-third', 560, 84, tn_full, [
-        glitch(hud('frame', 0, 0, 560, 84, tok('primary')), 0),
-        glitch(rect('accent-bar', 20, 14, 5, 56, tok('accent')), 80),
+        hud('frame', 0, 0, 560, 84, tok('primary')),
+        rect('accent-bar', 20, 14, 5, 56, tok('accent'), role='accent'),
         scanlines(8, 6, 544, 72, 5),
-        glitch(caps('name-text', 42, 6, 500, 46, fld('name'), 36, tok('onPrimary')), 160),
-        caps('title-text', 42, 52, 500, 26, fld('title'), 20, tok('accent'), 600, letterSpacing=0.04, collapseWhenEmpty=True)],
-        TILE_LEFT, {'type': 'none'}, tn_out, tile_name='full')
+        caps('name-text', 42, 6, 500, 46, fld('name'), 36, tok('onPrimary'), role='primary'),
+        caps('title-text', 42, 52, 500, 26, fld('title'), 20, tok('accent'), 600, letterSpacing=0.04, collapseWhenEmpty=True, role='secondary')],
+        TILE_LEFT, fade_in, fade_out, tile_name='full')
     tnc = template(p, 'tile-name-compact', 'Esports Neon tile name (compact)', 'lower-third', 400, 52, tn_compact, [
-        glitch(hud('frame', 0, 0, 400, 52, tok('primary')), 0),
-        glitch(rect('accent-bar', 18, 10, 5, 32, tok('accent')), 80),
-        glitch(caps('name-text', 38, 4, 350, 44, fld('name'), 30, tok('onPrimary')), 160)],
-        TILE_LEFT, {'type': 'none'}, tn_out, tile_name='compact')
+        hud('frame', 0, 0, 400, 52, tok('primary')),
+        rect('accent-bar', 18, 10, 5, 32, tok('accent'), role='accent'),
+        caps('name-text', 38, 4, 350, 44, fld('name'), 30, tok('onPrimary'), role='primary')],
+        TILE_LEFT, fade_in, fade_out, tile_name='compact')
     pack(p, 'Esports: Neon', 'esports',
          [{'family': F, 'files': ['ChakraPetch-Regular.ttf', 'ChakraPetch-SemiBold.ttf', 'ChakraPetch-Bold.ttf']}],
          {'neon-cyan': palette('Neon Cyan', '#0A0D14F2', '#141A26FF', '#22E5FFFF', '#05070BFF', '#F2F7FFFF', '#9AA7BDFF', '#F2F7FFFF', '#05070BFF'),
           'toxic': palette('Toxic Green', '#0A0F0BF2', '#141C16FF', '#7CFF4FFF', '#050805FF', '#F3FFF0FF', '#9DB59AFF', '#F3FFF0FF', '#050805FF'),
           'magenta': palette('Magenta', '#120A14F2', '#1E1424FF', '#FF3DCBFF', '#08050AFF', '#FFF0FBFF', '#B79AB3FF', '#FFF0FBFF', '#08050AFF')},
-         [lt1, lt2, tag, title, bug, player, casters, tn, tnc])
+         [lt1, lt2, tag, title, bug, player, casters, tn, tnc], motion=ESPORTS_MOTION)
 
 
 # ── Talk: Studio ────────────────────────────────────────────────────────────
-# Two-tone pills (name pill + role pill), handle line. Pop 400 ms (back-out
-# arrives with slice 8), pills staggered 90 ms.
+# Two-tone pills (name pill + role pill), handle line. Motion (spec 6.4,
+# friendly, ~600 ms): the pills pop, the name pushes in from 1.08, the title
+# fades in after it.
+TALK_MOTION = pack_motion(
+    ['plate', 'primary', 'secondary', 'label', 'accent', 'media'], 130, {
+        'plate': move('pop', 380),
+        'primary': move('push', 340, 'expo-out', **{'from': 1.08}),
+        'secondary': move('fade', 300, 'ease-out'),
+        'label': move('fade', 260, 'ease-out'),
+        'accent': move('pop', 300),
+        'media': move('pop', 300)},
+    1.6)
+
+
 def talk():
     F = 'Poppins'
     p = 'talk-studio'
     name_f = field('name', 'Ada Otieno', True)
     title_f = field('title', 'Author, The Long Signal', max_length=512)
 
-    def pop(n, start):
-        return animate(n, motion('pop', start, 400), motion('fade', 0, 200, 'ease-in'))
+    def pill(ident, x, y, w, h, fill, role='plate'):
+        return rect(ident, x, y, w, h, fill, cornerRadius=h / 2, role=role)
 
-    def pill(ident, x, y, w, h, fill):
-        return rect(ident, x, y, w, h, fill, cornerRadius=h / 2)
-
+    fade_in = {'type': 'fade', 'durationMs': 200, 'easing': 'ease-out'}
+    fade_out = {'type': 'fade', 'durationMs': 200, 'easing': 'ease-in'}
     lt1 = template(p, 'lower-third', 'Talk Studio lower third', 'lower-third', 900, 84, [name_f], [
-        pop(pill('name-pill', 0, 0, 900, 84, tok('primary')), 0),
-        pop(text('name-text', 40, 14, 820, 56, fld('name'), F, 40, 600, tok('onPrimary')), 90)], LOWER_LEFT,
-        {'type': 'none'}, {'type': 'fade', 'durationMs': 200, 'easing': 'ease-in'})
+        pill('name-pill', 0, 0, 900, 84, tok('primary')),
+        text('name-text', 40, 14, 820, 56, fld('name'), F, 40, 600, tok('onPrimary'), role='primary')], LOWER_LEFT, fade_in, fade_out)
     lt2 = template(p, 'lower-third-2-line', 'Talk Studio two-line', 'lower-third', 900, 140, [name_f, title_f], [
-        pop(pill('name-pill', 0, 0, 900, 84, tok('primary')), 0),
-        pop(pill('role-pill', 40, 88, 640, 52, tok('secondary')), 90),
-        pop(text('name-text', 40, 14, 820, 56, fld('name'), F, 40, 600, tok('onPrimary')), 90),
-        pop(text('title-text', 70, 96, 590, 36, fld('title'), F, 24, 500, tok('onSecondary')), 180)], LOWER_LEFT,
-        {'type': 'none'}, {'type': 'fade', 'durationMs': 200, 'easing': 'ease-in'})
+        pill('name-pill', 0, 0, 900, 84, tok('primary')),
+        pill('role-pill', 40, 88, 640, 52, tok('secondary')),
+        text('name-text', 40, 14, 820, 56, fld('name'), F, 40, 600, tok('onPrimary'), role='primary'),
+        text('title-text', 70, 96, 590, 36, fld('title'), F, 24, 500, tok('onSecondary'), role='secondary')], LOWER_LEFT, fade_in, fade_out)
     handle = template(p, 'name-handle', 'Talk Studio guest with handle', 'lower-third', 900, 140,
                       [name_f, title_f, field('handle', '@adaotieno', max_length=64)], [
-        pop(pill('name-pill', 0, 0, 900, 84, tok('primary')), 0),
-        pop(pill('role-pill', 40, 88, 520, 52, tok('secondary')), 90),
-        pop(pill('handle-pill', 570, 88, 290, 52, tok('accent')), 180),
-        pop(text('name-text', 40, 14, 820, 56, fld('name'), F, 40, 600, tok('onPrimary')), 90),
-        pop(text('title-text', 70, 96, 470, 36, fld('title'), F, 24, 500, tok('onSecondary')), 180),
-        pop(text('handle-text', 590, 96, 250, 36, fld('handle'), F, 24, 600, tok('onAccent'), align='center'), 270)], LOWER_LEFT,
-        {'type': 'none'}, {'type': 'fade', 'durationMs': 200, 'easing': 'ease-in'})
+        pill('name-pill', 0, 0, 900, 84, tok('primary')),
+        pill('role-pill', 40, 88, 520, 52, tok('secondary')),
+        pill('handle-pill', 570, 88, 290, 52, tok('accent')),
+        text('name-text', 40, 14, 820, 56, fld('name'), F, 40, 600, tok('onPrimary'), role='primary'),
+        text('title-text', 70, 96, 470, 36, fld('title'), F, 24, 500, tok('onSecondary'), role='secondary'),
+        text('handle-text', 590, 96, 250, 36, fld('handle'), F, 24, 600, tok('onAccent'), align='center', role='label')], LOWER_LEFT,
+        fade_in, fade_out)
     title = template(p, 'title', 'Talk Studio full-width title', 'title', 1600, 240,
                      [field('heading', 'The Late Conversation', True), field('subtitle', 'Tonight: stories that stay with you', max_length=512)], [
-        pop(pill('plate', 0, 0, 1600, 150, tok('primary')), 0),
-        pop(pill('sub-pill', 300, 160, 1000, 72, tok('secondary')), 90),
-        pop(text('heading-text', 80, 30, 1440, 90, fld('heading'), F, 68, 600, tok('onPrimary'), align='center'), 90),
-        pop(text('subtitle-text', 320, 174, 960, 44, fld('subtitle'), F, 30, 500, tok('onSecondary'), align='center'), 180)], CENTER,
-        {'type': 'none'}, {'type': 'fade', 'durationMs': 200, 'easing': 'ease-in'})
+        pill('plate', 0, 0, 1600, 150, tok('primary')),
+        pill('sub-pill', 300, 160, 1000, 72, tok('secondary')),
+        text('heading-text', 80, 30, 1440, 90, fld('heading'), F, 68, 600, tok('onPrimary'), align='center', role='primary'),
+        text('subtitle-text', 320, 174, 960, 44, fld('subtitle'), F, 30, 500, tok('onSecondary'), align='center', role='secondary')], CENTER,
+        fade_in, fade_out)
     bug = template(p, 'bug', 'Talk Studio corner bug', 'bug', 300, 72, [field('channel', 'Studio Live', True, 32)], [
         pill('plate', 0, 0, 300, 72, tok('primary')),
-        pill('dot', 18, 22, 28, 28, tok('accent')),
-        text('channel-text', 56, 12, 230, 48, fld('channel'), F, 30, 600, tok('onPrimary'))], UPPER_RIGHT)
+        pill('dot', 18, 22, 28, 28, tok('accent'), role='accent'),
+        text('channel-text', 56, 12, 230, 48, fld('channel'), F, 30, 600, tok('onPrimary'), role='primary')], UPPER_RIGHT)
     next_up = template(p, 'up-next', 'Talk Studio up next', 'lower-third', 1000, 150,
                        [field('label', 'Up next', max_length=32), field('name', 'Dr. Lena Park', True), field('topic', 'Why sleep is the new diet', max_length=256)], [
-        pop(pill('label-pill', 0, 0, 220, 56, tok('accent')), 0),
-        pop(pill('name-pill', 0, 62, 1000, 88, tok('primary')), 90),
-        pop(text('label-text', 0, 10, 220, 36, fld('label'), F, 24, 600, tok('onAccent'), align='center', textTransform='uppercase',
-                 letterSpacing=0.08), 90),
-        pop(text('name-text', 40, 70, 560, 56, fld('name'), F, 38, 600, tok('onPrimary')), 180),
-        pop(text('topic-text', 600, 82, 370, 40, fld('topic'), F, 24, 400, tok('onPrimaryMuted'), align='right'), 180)], LOWER_LEFT,
-        {'type': 'none'}, {'type': 'fade', 'durationMs': 200, 'easing': 'ease-in'})
-    # Tile names (P4): a single rounded pill with a pop, light by design.
+        pill('label-pill', 0, 0, 220, 56, tok('accent')),
+        pill('name-pill', 0, 62, 1000, 88, tok('primary')),
+        text('label-text', 0, 10, 220, 36, fld('label'), F, 24, 600, tok('onAccent'), align='center', textTransform='uppercase',
+             letterSpacing=0.08, role='label'),
+        text('name-text', 40, 70, 560, 56, fld('name'), F, 38, 600, tok('onPrimary'), role='primary'),
+        text('topic-text', 600, 82, 370, 40, fld('topic'), F, 24, 400, tok('onPrimaryMuted'), align='right', role='secondary')], LOWER_LEFT,
+        fade_in, fade_out)
+    # Tile names (P4): a single rounded pill, light by design.
     tn_full, tn_compact = tile_name_fields()
-    tn_out = {'type': 'fade', 'durationMs': 200, 'easing': 'ease-in'}
     tn = template(p, 'tile-name', 'Talk Studio tile name', 'lower-third', 560, 84, tn_full, [
-        pop(rect('name-pill', 0, 0, 560, 84, tok('primary'), cornerRadius=30), 0),
-        text('name-text', 30, 6, 500, 48, fld('name'), F, 32, 600, tok('onPrimary')),
-        text('title-text', 30, 52, 500, 26, fld('title'), F, 19, 500, tok('onPrimaryMuted'), collapseWhenEmpty=True)],
-        TILE_LEFT, {'type': 'none'}, tn_out, tile_name='full')
+        rect('name-pill', 0, 0, 560, 84, tok('primary'), cornerRadius=30, role='plate'),
+        text('name-text', 30, 6, 500, 48, fld('name'), F, 32, 600, tok('onPrimary'), role='primary'),
+        text('title-text', 30, 52, 500, 26, fld('title'), F, 19, 500, tok('onPrimaryMuted'), collapseWhenEmpty=True, role='secondary')],
+        TILE_LEFT, fade_in, fade_out, tile_name='full')
     tnc = template(p, 'tile-name-compact', 'Talk Studio tile name (compact)', 'lower-third', 400, 52, tn_compact, [
-        pop(pill('name-pill', 0, 0, 400, 52, tok('primary')), 0),
-        text('name-text', 26, 4, 350, 44, fld('name'), F, 28, 600, tok('onPrimary'))],
-        TILE_LEFT, {'type': 'none'}, tn_out, tile_name='compact')
+        pill('name-pill', 0, 0, 400, 52, tok('primary')),
+        text('name-text', 26, 4, 350, 44, fld('name'), F, 28, 600, tok('onPrimary'), role='primary')],
+        TILE_LEFT, fade_in, fade_out, tile_name='compact')
     pack(p, 'Talk: Studio', 'talk',
          [{'family': F, 'files': ['Poppins-Regular.ttf', 'Poppins-Medium.ttf', 'Poppins-SemiBold.ttf']}],
          {'studio-coral': palette('Studio Coral', '#1E1B2EFF', '#FF6F59FF', '#FFD166FF', '#1E1B2EB3', '#FFFFFFFF', '#C9C5DAFF', '#FFFFFFFF', '#1E1B2EFF'),
           'mint': palette('Mint', '#0E2A2AFF', '#2EC4B6FF', '#CBF3F0FF', '#0E2A2AB3', '#FFFFFFFF', '#B8D6D3FF', '#0E2A2AFF', '#0E2A2AFF'),
           'mono': palette('Mono', '#111111FF', '#F2F2F2FF', '#FFFFFFFF', '#111111B3', '#FFFFFFFF', '#BDBDBDFF', '#111111FF', '#111111FF')},
-         [lt1, lt2, handle, title, bug, next_up, tn, tnc])
+         [lt1, lt2, handle, title, bug, next_up, tn, tnc], motion=TALK_MOTION)
 
 
 # ── Minimal: Line ───────────────────────────────────────────────────────────
 # No plate: a hairline rule and large weight contrast, wide tracking on the
-# title. A wipe stands in for the text mask reveal until slice 8 adds it.
+# title. Motion (spec 6.4, no scale, ~650 ms): the rule wipes in, the band and
+# the name reveal behind a soft feathered edge (quint-out), the title fades.
+MINIMAL_MOTION = pack_motion(
+    ['accent', 'plate', 'primary', 'secondary', 'label', 'media'], 120, {
+        'accent': move('wipe', 320, 'quint-out', direction='left'),
+        'plate': move('reveal', 400, 'quint-out', direction='left', feather=64),
+        'primary': move('reveal', 500, 'quint-out', direction='left', feather=64),
+        'secondary': move('fade', 350, 'ease-out'),
+        'label': move('fade', 300, 'ease-out'),
+        'media': move('fade', 300, 'ease-out')},
+    1.75)
+
+
 def minimal():
     F = 'Inter'
     p = 'minimal-line'
     name_f = field('name', 'Ada Otieno', True)
     title_f = field('title', 'Head of Engineering', max_length=512)
     shade = {'color': tok('surface'), 'x': 0, 'y': 2, 'blur': 6}
+    fade_in = {'type': 'fade', 'durationMs': 200, 'easing': 'ease-out'}
+    fade_out = {'type': 'fade', 'durationMs': 200, 'easing': 'ease-in'}
 
-    def reveal(n, start):
-        return animate(n, motion('reveal', start, 500, 'quint-out', direction='left', feather=64),
-                       motion('reveal', 0, 350, 'ease-in', direction='left', feather=64))
+    def rule(x, y, w, h=2):
+        return rect('rule', x, y, w, h, tok('accent'), role='accent')
 
     lt1 = template(p, 'lower-third', 'Minimal Line single-line name', 'lower-third', 1000, 90, [name_f], [
-        reveal(rect('rule', 0, 84, 480, 2, tok('accent')), 0),
-        reveal(text('name-text', 0, 10, 1000, 66, fld('name'), F, 52, 700, tok('onPrimary'), letterSpacing=-0.01, shadow=shade), 100)],
-        LOWER_LEFT, {'type': 'none'}, {'type': 'fade', 'durationMs': 200, 'easing': 'ease-in'})
+        rule(0, 84, 480),
+        text('name-text', 0, 10, 1000, 66, fld('name'), F, 52, 700, tok('onPrimary'), letterSpacing=-0.01, shadow=shade, role='primary')],
+        LOWER_LEFT, fade_in, fade_out)
     lt2 = template(p, 'lower-third-2-line', 'Minimal Line two-line', 'lower-third', 1000, 130, [name_f, title_f], [
-        reveal(text('name-text', 0, 0, 1000, 66, fld('name'), F, 52, 700, tok('onPrimary'), letterSpacing=-0.01, shadow=shade), 100),
-        reveal(rect('rule', 0, 76, 480, 2, tok('accent')), 0),
-        reveal(text('title-text', 0, 88, 1000, 36, fld('title'), F, 22, 400, tok('onPrimaryMuted'), textTransform='uppercase',
-                    letterSpacing=0.24, shadow=shade), 200)], LOWER_LEFT,
-        {'type': 'none'}, {'type': 'fade', 'durationMs': 200, 'easing': 'ease-in'})
+        text('name-text', 0, 0, 1000, 66, fld('name'), F, 52, 700, tok('onPrimary'), letterSpacing=-0.01, shadow=shade, role='primary'),
+        rule(0, 76, 480),
+        text('title-text', 0, 88, 1000, 36, fld('title'), F, 22, 400, tok('onPrimaryMuted'), textTransform='uppercase',
+             letterSpacing=0.24, shadow=shade, role='secondary')], LOWER_LEFT, fade_in, fade_out)
     tag = template(p, 'name-tag', 'Minimal Line name with tag', 'lower-third', 1000, 130,
                    [name_f, title_f, field('tag', 'Guest', max_length=24)], [
-        reveal(text('tag-text', 0, 0, 400, 30, fld('tag'), F, 18, 700, tok('accent'), textTransform='uppercase', letterSpacing=0.3, shadow=shade), 0),
-        reveal(text('name-text', 0, 26, 1000, 66, fld('name'), F, 52, 700, tok('onPrimary'), letterSpacing=-0.01, shadow=shade), 100),
-        reveal(rect('rule', 0, 98, 480, 2, tok('accent')), 0),
-        reveal(text('title-text', 0, 106, 1000, 24, fld('title'), F, 18, 400, tok('onPrimaryMuted'), textTransform='uppercase',
-                    letterSpacing=0.24, shadow=shade), 200)], LOWER_LEFT,
-        {'type': 'none'}, {'type': 'fade', 'durationMs': 200, 'easing': 'ease-in'})
+        text('tag-text', 0, 0, 400, 30, fld('tag'), F, 18, 700, tok('accent'), textTransform='uppercase', letterSpacing=0.3, shadow=shade,
+             role='label'),
+        text('name-text', 0, 26, 1000, 66, fld('name'), F, 52, 700, tok('onPrimary'), letterSpacing=-0.01, shadow=shade, role='primary'),
+        rule(0, 98, 480),
+        text('title-text', 0, 106, 1000, 24, fld('title'), F, 18, 400, tok('onPrimaryMuted'), textTransform='uppercase',
+             letterSpacing=0.24, shadow=shade, role='secondary')], LOWER_LEFT, fade_in, fade_out)
     title = template(p, 'title', 'Minimal Line full-width title', 'title', 1600, 220,
                      [field('heading', 'In Conversation', True), field('subtitle', 'Season four, episode two', max_length=512)], [
-        reveal(text('heading-text', 0, 20, 1600, 110, fld('heading'), F, 92, 700, tok('onPrimary'), align='center', letterSpacing=-0.02,
-                    shadow=shade), 100),
-        reveal(rect('rule', 640, 146, 320, 2, tok('accent')), 0),
-        reveal(text('subtitle-text', 0, 164, 1600, 40, fld('subtitle'), F, 24, 400, tok('onPrimaryMuted'), align='center',
-                    textTransform='uppercase', letterSpacing=0.3, shadow=shade), 200)], CENTER,
-        {'type': 'none'}, {'type': 'fade', 'durationMs': 200, 'easing': 'ease-in'})
+        text('heading-text', 0, 20, 1600, 110, fld('heading'), F, 92, 700, tok('onPrimary'), align='center', letterSpacing=-0.02,
+             shadow=shade, role='primary'),
+        rule(640, 146, 320),
+        text('subtitle-text', 0, 164, 1600, 40, fld('subtitle'), F, 24, 400, tok('onPrimaryMuted'), align='center',
+             textTransform='uppercase', letterSpacing=0.3, shadow=shade, role='secondary')], CENTER, fade_in, fade_out)
     bug = template(p, 'bug', 'Minimal Line corner bug', 'bug', 260, 70, [field('channel', 'Line', True, 24)], [
-        text('channel-text', 0, 4, 260, 52, fld('channel'), F, 40, 700, tok('onPrimary'), align='right', shadow=shade),
-        rect('rule', 140, 62, 120, 2, tok('accent'))], UPPER_RIGHT)
+        text('channel-text', 0, 4, 260, 52, fld('channel'), F, 40, 700, tok('onPrimary'), align='right', shadow=shade, role='primary'),
+        rule(140, 62, 120)], UPPER_RIGHT)
     quote = template(p, 'quote', 'Minimal Line quote', 'title', 1400, 340,
                      [field('quote', 'Simplicity is not the absence of clutter; it is the presence of clarity.', True, 1024),
                       field('attribution', 'Ada Otieno', max_length=128)], [
-        reveal(rect('rule', 0, 0, 2, 340, tok('accent')), 0),
-        reveal(text('quote-text', 48, 10, 1340, 230, fld('quote'), F, 48, 400, tok('onPrimary'), maxLines=3,
-                    overflow='wrap-then-ellipsis', lineHeight=1.3, fontStyle='italic', shadow=shade), 100),
-        reveal(text('attribution-text', 48, 274, 1340, 40, fld('attribution'), F, 22, 700, tok('onPrimaryMuted'),
-                    textTransform='uppercase', letterSpacing=0.3, shadow=shade), 200)], CENTER,
-        {'type': 'none'}, {'type': 'fade', 'durationMs': 200, 'easing': 'ease-in'})
+        rule(0, 0, 2, 340),
+        text('quote-text', 48, 10, 1340, 230, fld('quote'), F, 48, 400, tok('onPrimary'), maxLines=3,
+             overflow='wrap-then-ellipsis', lineHeight=1.3, fontStyle='italic', shadow=shade, role='primary'),
+        text('attribution-text', 48, 274, 1340, 40, fld('attribution'), F, 22, 700, tok('onPrimaryMuted'),
+             textTransform='uppercase', letterSpacing=0.3, shadow=shade, role='secondary')], CENTER, fade_in, fade_out)
     # Tile names (P4): type and a rule on a band. Owner ruling 2026-12-03 (Task 8.1): a tile name plate always has a visible band
     # behind the name (the pack lint checks it), so Minimal's plates sit on a brand.surface band (60 % black in Ink and Gold,
-    # 60 % white in Paper) that reveals with the rule. The band changed the plates' content, so they are version 2 (fix round 1, M2):
+    # 60 % white in Paper). The band made them version 2 (fix round 1, M2); roles and the pack style make them version 3 (#1420):
     # a playlist save pins a row's template by id, version and manifest hash, and an id@version never changes content.
     tn_full, tn_compact = tile_name_fields()
-    tn_out = {'type': 'fade', 'durationMs': 200, 'easing': 'ease-in'}
     tn = template(p, 'tile-name', 'Minimal Line tile name', 'lower-third', 560, 84, tn_full, [
-        reveal(rect('band', 0, 0, 560, 84, tok('surface')), 0),
-        reveal(text('name-text', 16, 4, 528, 48, fld('name'), F, 40, 700, tok('onPrimary'), letterSpacing=-0.01, shadow=shade), 100),
-        reveal(rect('rule', 16, 54, 240, 2, tok('accent')), 0),
-        reveal(text('title-text', 16, 58, 528, 22, fld('title'), F, 17, 400, tok('onPrimaryMuted'), textTransform='uppercase',
-                    letterSpacing=0.24, shadow=shade, collapseWhenEmpty=True), 200)],
-        TILE_LEFT, {'type': 'none'}, tn_out, tile_name='full', version=2)
+        rect('band', 0, 0, 560, 84, tok('surface'), role='plate'),
+        text('name-text', 16, 4, 528, 48, fld('name'), F, 40, 700, tok('onPrimary'), letterSpacing=-0.01, shadow=shade, role='primary'),
+        rule(16, 54, 240),
+        text('title-text', 16, 58, 528, 22, fld('title'), F, 17, 400, tok('onPrimaryMuted'), textTransform='uppercase',
+             letterSpacing=0.24, shadow=shade, collapseWhenEmpty=True, role='secondary')],
+        TILE_LEFT, fade_in, fade_out, tile_name='full', version=3)
     tnc = template(p, 'tile-name-compact', 'Minimal Line tile name (compact)', 'lower-third', 400, 52, tn_compact, [
-        reveal(rect('band', 0, 0, 400, 52, tok('surface')), 0),
-        reveal(text('name-text', 14, 4, 372, 40, fld('name'), F, 32, 700, tok('onPrimary'), letterSpacing=-0.01, shadow=shade), 100),
-        reveal(rect('rule', 14, 46, 160, 2, tok('accent')), 0)],
-        TILE_LEFT, {'type': 'none'}, tn_out, tile_name='compact', version=2)
+        rect('band', 0, 0, 400, 52, tok('surface'), role='plate'),
+        text('name-text', 14, 4, 372, 40, fld('name'), F, 32, 700, tok('onPrimary'), letterSpacing=-0.01, shadow=shade, role='primary'),
+        rule(14, 46, 160)],
+        TILE_LEFT, fade_in, fade_out, tile_name='compact', version=3)
     pack(p, 'Minimal: Line', 'minimal',
          [{'family': F, 'files': ['Inter-Regular.ttf', 'Inter-Italic.ttf', 'Inter-Bold.ttf']}],
          {'ink': palette('Ink', '#00000000', '#FFFFFFFF', '#FFFFFFFF', '#00000099', '#FFFFFFFF', '#D9D9D9FF', '#111111FF', '#111111FF'),
           'paper': palette('Paper', '#00000000', '#111111FF', '#111111FF', '#FFFFFF99', '#111111FF', '#4D4D4DFF', '#FFFFFFFF', '#FFFFFFFF'),
           'gold': palette('Gold', '#00000000', '#E0B44CFF', '#E0B44CFF', '#00000099', '#FFFFFFFF', '#E8DCC0FF', '#111111FF', '#111111FF')},
-         [lt1, lt2, tag, title, bug, quote, tn, tnc])
+         [lt1, lt2, tag, title, bug, quote, tn, tnc], motion=MINIMAL_MOTION)
 
 
 # ── Studio Hour ─────────────────────────────────────────────────────────────
@@ -1011,7 +1147,19 @@ def minimal():
 # 700/600/500 for names and numbers, Barlow 600/500 for the small caps. The mockup sizes are cqw of a 1920 frame (1 cqw = 19.2 px),
 # converted here and rounded to whole pixels. Its bars hug their text; template bars are fixed widths (the other packs' rule), so
 # long text ellipsizes inside the bar instead of growing it.
+# Motion (spec 6.4, ~700 ms): the blue edge wipes in, the bars reveal behind a feathered edge (expo-out), the name focus-pulls
+# from 10 px, the title rises. Tile names never focus-pull (spec 6.6): their name rises.
 STUDIO_LOWER = {'anchor': 'lower-left', 'x': 106, 'y': -182, 'scale': 1}
+STUDIO_MOTION = pack_motion(
+    ['accent', 'plate', 'primary', 'secondary', 'label', 'media'], 120, {
+        'accent': move('wipe', 300, 'expo-out', direction='left'),
+        'plate': move('reveal', 400, 'expo-out', direction='left', feather=24),
+        'primary': move('focus', 360, 'expo-out', radius=10),
+        'secondary': move('rise', 300, 'quint-out', distance=10),
+        'label': move('fade', 240, 'ease-out'),
+        'media': move('fade', 240, 'ease-out')},
+    1.6,
+    {'tile-name': {'in': {'roles': {'primary': move('rise', 300, 'quint-out', distance=8)}}}})
 
 
 def studio():
@@ -1021,82 +1169,80 @@ def studio():
     title_f = field('title', 'Head of Engineering, Northwind', max_length=512)
     # filter: drop-shadow(0 .4cqw .8cqw rgba(0,0,0,.35)) on the stacked bars.
     drop = {'color': '#00000059', 'dx': 0, 'dy': 8, 'blur': 15}
-
-    def reveal(n, start, duration=400):
-        return animate(n, motion('reveal', start, duration, 'expo-out', direction='left', feather=24),
-                       motion('reveal', 0, 260, 'ease-in', direction='left', feather=24))
-
-    def rise(n, start):
-        return animate(n, motion('rise', start, 300, 'quint-out', distance=10), motion('fade', 0, 140, 'ease-in'))
+    fade_in = {'type': 'fade', 'durationMs': 200, 'easing': 'ease-out'}
+    fade_out = {'type': 'fade', 'durationMs': 200, 'easing': 'ease-in'}
 
     # .g-lt: the name on a paper bar with a 0.8 cqw blue left edge (3.6 cqw Barlow Condensed 700, ink), the title on an ink bar in
     # sky caps (1.75 cqw Barlow 600, 0.08 em).
     def name_plate(y, w=940):
-        return [reveal(fixed(rect('name-edge', 0, y, w, 104, tok('accent'), shadow=drop)), 0),
-                reveal(rect('name-bar', 15, y, w - 15, 104, tok('secondary')), 80)]
+        return [fixed(rect('name-edge', 0, y, w, 104, tok('accent'), shadow=drop, role='accent')),
+                rect('name-bar', 15, y, w - 15, 104, tok('secondary'), role='plate')]
 
     def name_text(y, w=940):
-        return rise(text('name-text', 46, y + 24, w - 76, 84, fld('name'), BC, 69, 700, tok('onSecondary'), letterSpacing=0.01), 250)
+        return text('name-text', 46, y + 24, w - 76, 84, fld('name'), BC, 69, 700, tok('onSecondary'), letterSpacing=0.01, role='primary')
 
     def title_bar(y, w=800):
-        return reveal(fixed(rect('title-bar', 0, y, w, 62, tok('primary'), shadow=drop)), 150)
+        return fixed(rect('title-bar', 0, y, w, 62, tok('primary'), shadow=drop, role='plate'))
 
     def title_text(y, w=800):
-        return rise(text('title-text', 46, y + 15, w - 76, 40, fld('title'), B, 34, 600, tok('onPrimaryMuted'),
-                         textTransform='uppercase', letterSpacing=0.08), 330)
+        return text('title-text', 46, y + 15, w - 76, 40, fld('title'), B, 34, 600, tok('onPrimaryMuted'),
+                    textTransform='uppercase', letterSpacing=0.08, role='secondary')
 
     lt1 = template(p, 'lower-third', 'Studio Hour lower third', 'lower-third', 1000, 104, [name_f], [
-        *name_plate(0), name_text(0)], STUDIO_LOWER, {'type': 'none'}, {'type': 'fade', 'durationMs': 200, 'easing': 'ease-in'})
+        *name_plate(0), name_text(0)], STUDIO_LOWER, fade_in, fade_out)
     lt2 = template(p, 'lower-third-2-line', 'Studio Hour two-line', 'lower-third', 1000, 166, [name_f, title_f], [
-        title_bar(104), *name_plate(0), name_text(0), title_text(104)], STUDIO_LOWER,
-        {'type': 'none'}, {'type': 'fade', 'durationMs': 200, 'easing': 'ease-in'})
+        title_bar(104), *name_plate(0), name_text(0), title_text(104)], STUDIO_LOWER, fade_in, fade_out)
     # A name with tag (a kind the launch packs ship): a blue chip above the name bar.
     tag = template(p, 'name-tag', 'Studio Hour name with tag', 'lower-third', 1000, 210,
                    [name_f, title_f, field('tag', 'Guest', max_length=32)], [
-        reveal(rect('tag-plate', 0, 0, 180, 44, tok('accent')), 0, 300),
+        rect('tag-plate', 0, 0, 180, 44, tok('accent'), role='plate'),
         title_bar(148), *name_plate(44), name_text(44), title_text(148),
-        rise(text('tag-text', 0, 8, 180, 34, fld('tag'), BC, 28, 700, tok('onAccent'), align='center', textTransform='uppercase',
-                  letterSpacing=0.06), 200)], STUDIO_LOWER, {'type': 'none'}, {'type': 'fade', 'durationMs': 200, 'easing': 'ease-in'})
+        text('tag-text', 0, 8, 180, 34, fld('tag'), BC, 28, 700, tok('onAccent'), align='center', textTransform='uppercase',
+             letterSpacing=0.06, role='label')], STUDIO_LOWER, fade_in, fade_out)
     # .g-hl: a blue tag (2.5 cqw Barlow Condensed 700 caps, 5.5 cqw in) and the headline on an ink gradient bar (3.1 cqw, 600),
     # 5.6 cqw tall, 4.5 cqw above the bottom. Full width, so no shadow: its reach would push the bounds past the frame.
     headline = template(p, 'headline', 'Studio Hour headline', 'lower-third', 1920, 108,
                         [field('label', 'Now', max_length=32), field('name', 'Why every show needs a second camera', True, 512)], [
-        reveal(rect('tag-plate', 0, 0, 320, 108, tok('accent')), 0),
-        reveal(rect('text-bar', 320, 0, 1600, 108, {'type': 'linear', 'angle': 90, 'stops': [tok('primary'), tok('surface')]}, opacity=0.96), 100),
-        rise(text('label-text', 106, 36, 200, 58, fld('label'), BC, 48, 700, tok('onAccent'), textTransform='uppercase',
-                  letterSpacing=0.06), 200),
-        rise(text('name-text', 358, 31, 1520, 72, fld('name'), BC, 60, 600, tok('onPrimary')), 280)],
-        {'anchor': 'lower-center', 'x': 0, 'y': -86, 'scale': 1}, {'type': 'none'}, {'type': 'fade', 'durationMs': 200, 'easing': 'ease-in'})
+        rect('tag-plate', 0, 0, 320, 108, tok('accent'), role='plate'),
+        rect('text-bar', 320, 0, 1600, 108, {'type': 'linear', 'angle': 90, 'stops': [tok('primary'), tok('surface')]}, opacity=0.96,
+             role='plate'),
+        text('label-text', 106, 36, 200, 58, fld('label'), BC, 48, 700, tok('onAccent'), textTransform='uppercase',
+             letterSpacing=0.06, role='label'),
+        text('name-text', 358, 31, 1520, 72, fld('name'), BC, 60, 600, tok('onPrimary'), role='primary')],
+        {'anchor': 'lower-center', 'x': 0, 'y': -86, 'scale': 1}, fade_in, fade_out)
     # .g-title: 8 cqw Barlow Condensed 700 white with a soft shadow, a 10 x 0.5 cqw blue rule, a 2 cqw Barlow 600 sky caps line.
     title = template(p, 'title', 'Studio Hour centered title', 'title', 1600, 250,
                      [field('heading', 'The Studio Hour', True), field('subtitle', 'Live conversation, every Thursday', max_length=512)], [
-        rise(fixed(text('heading-text', 0, 0, 1600, 185, fld('heading'), BC, 154, 700, tok('onPrimary'), align='center',
-                        letterSpacing=-0.005, shadow={'color': '#00000066', 'x': 0, 'y': 6, 'blur': 16})), 100),
-        reveal(rect('rule', 704, 172, 192, 10, tok('accent')), 250, 300),
-        rise(text('subtitle-text', 0, 200, 1600, 46, fld('subtitle'), B, 38, 600, tok('onPrimaryMuted'), align='center',
-                  textTransform='uppercase', letterSpacing=0.16, collapseWhenEmpty=True), 320)], CENTER,
-        {'type': 'fade', 'durationMs': 300, 'easing': 'ease-out'}, {'type': 'fade', 'durationMs': 200, 'easing': 'ease-in'})
+        fixed(text('heading-text', 0, 0, 1600, 185, fld('heading'), BC, 154, 700, tok('onPrimary'), align='center',
+                   letterSpacing=-0.005, shadow={'color': '#00000066', 'x': 0, 'y': 6, 'blur': 16}, role='primary')),
+        rect('rule', 704, 172, 192, 10, tok('accent'), role='accent'),
+        text('subtitle-text', 0, 200, 1600, 46, fld('subtitle'), B, 38, 600, tok('onPrimaryMuted'), align='center',
+             textTransform='uppercase', letterSpacing=0.16, collapseWhenEmpty=True, role='secondary')], CENTER,
+        {'type': 'fade', 'durationMs': 300, 'easing': 'ease-out'}, fade_out)
     # .g-logo: a 5.4 cqw rounded blue square (140 degree light-to-deep gradient) with the mark, and a two-line wordmark over a
     # small sky caps line. The square is the accent under a fixed light/shade wash, so a palette still recolours it.
     bug = template(p, 'bug', 'Studio Hour logo', 'bug', 230, 104,
                    [field('mark', 'SH', True, 4), field('line-1', 'Studio', max_length=24), field('line-2', 'Hour', max_length=24),
                     field('tag', 'Live', max_length=24)], [
-        fixed(rect('square', 0, 0, 104, 104, tok('accent'), cornerRadius=21, shadow={'color': '#00000066', 'dx': 0, 'dy': 6, 'blur': 12})),
-        fixed(rect('square-wash', 0, 0, 104, 104, {'type': 'linear', 'angle': 140, 'stops': ['#FFFFFF2E', '#00000038']}, cornerRadius=21)),
-        text('mark-text', 0, 28, 104, 60, fld('mark'), BC, 50, 700, tok('onAccent'), align='center', letterSpacing=-0.02),
+        fixed(rect('square', 0, 0, 104, 104, tok('accent'), cornerRadius=21, shadow={'color': '#00000066', 'dx': 0, 'dy': 6, 'blur': 12},
+                   role='plate')),
+        fixed(rect('square-wash', 0, 0, 104, 104, {'type': 'linear', 'angle': 140, 'stops': ['#FFFFFF2E', '#00000038']}, cornerRadius=21,
+                   role='plate')),
+        text('mark-text', 0, 28, 104, 60, fld('mark'), BC, 50, 700, tok('onAccent'), align='center', letterSpacing=-0.02, role='label'),
         fixed(text('line-1-text', 123, 4, 107, 42, fld('line-1'), BC, 42, 600, tok('onPrimary'), lineHeight=0.95,
-                   shadow={'color': '#00000080', 'x': 0, 'y': 4, 'blur': 10})),
+                   shadow={'color': '#00000080', 'x': 0, 'y': 4, 'blur': 10}, role='primary')),
         fixed(text('line-2-text', 123, 44, 107, 42, fld('line-2'), BC, 42, 600, tok('onPrimary'), lineHeight=0.95,
-                   shadow={'color': '#00000080', 'x': 0, 'y': 4, 'blur': 10})),
+                   shadow={'color': '#00000080', 'x': 0, 'y': 4, 'blur': 10}, role='primary')),
         fixed(text('tag-text', 123, 83, 107, 24, fld('tag'), B, 20, 600, tok('onPrimaryMuted'), textTransform='uppercase',
-                   letterSpacing=0.12, shadow={'color': '#00000080', 'x': 0, 'y': 2, 'blur': 6}))],
+                   letterSpacing=0.12, shadow={'color': '#00000080', 'x': 0, 'y': 2, 'blur': 6}, role='secondary'))],
         {'anchor': 'upper-right', 'x': -69, 'y': 69, 'scale': 1})
     # .g-live: a white pill (0.6 cqw corners), a red dot with a 25 % red ring, LIVE in 2.1 cqw Barlow Condensed 700 at 0.1 em.
     live = template(p, 'live-bug', 'Studio Hour LIVE bug', 'bug', 172, 66, [field('label', 'LIVE', True, 16)], [
-        rect('pill', 0, 0, 172, 66, tok('secondary'), cornerRadius=12),
-        fixed(ellipse('dot-ring', 19, 14, 38, 38, '#FF2D2D40')),
-        fixed(ellipse('dot', 25, 20, 26, 26, '#FF2D2DFF')),
-        text('label-text', 66, 17, 96, 48, fld('label'), BC, 40, 700, tok('onSecondary'), textTransform='uppercase', letterSpacing=0.1)],
+        rect('pill', 0, 0, 172, 66, tok('secondary'), cornerRadius=12, role='plate'),
+        fixed(ellipse('dot-ring', 19, 14, 38, 38, '#FF2D2D40', role='accent')),
+        fixed(ellipse('dot', 25, 20, 26, 26, '#FF2D2DFF', role='accent')),
+        text('label-text', 66, 17, 96, 48, fld('label'), BC, 40, 700, tok('onSecondary'), textTransform='uppercase', letterSpacing=0.1,
+             role='label')],
         {'anchor': 'upper-left', 'x': 73, 'y': 73, 'scale': 1})
     # .g-sp: a paper card (0.8 cqw corners) with the ink-and-blue wave mark, "Brought to you by" in small caps and the sponsor in
     # 2.7 cqw Barlow Condensed 700. The wave is the mockup's SVG path drawn as line segments (no round caps).
@@ -1106,21 +1252,21 @@ def studio():
         if y0 == y1:
             # An integer-pixel end cap has the same coverage on D2D and Core Graphics.
             left, right = round(34 + x0 * k), round(34 + x1 * k)
-            return rect(ident, left, round(21 + y0 * k - 2.5), right - left, 5, tok('accent'))
+            return rect(ident, left, round(21 + y0 * k - 2.5), right - left, 5, tok('accent'), role='accent')
         return node('line', ident, 34 + x0 * k, 21 + min(y0, y1) * k, (x1 - x0) * k, abs(y1 - y0) * k,
-                    diagonal='up' if y1 < y0 else 'down', stroke=tok('accent'), strokeWidth=5)
+                    diagonal='up' if y1 < y0 else 'down', stroke=tok('accent'), strokeWidth=5, role='accent')
 
     wave = [(7, 20, 10, 20), (10, 20, 13, 12), (13, 12, 17, 28), (17, 28, 21, 16), (21, 16, 24, 24), (24, 24, 27, 20), (27, 20, 33, 20)]
     sponsor = template(p, 'sponsor', 'Studio Hour sponsor card', 'lower-third', 540, 119,
                        [field('label', 'Brought to you by', max_length=64), field('sponsor', 'Northwind Audio', True, 64)], [
-        fixed(rect('card', 0, 0, 540, 119, tok('secondary'), cornerRadius=15, opacity=0.96, shadow=drop)),
-        rect('mark', 34, 21, 77, 77, tok('primary'), cornerRadius=17),
+        fixed(rect('card', 0, 0, 540, 119, tok('secondary'), cornerRadius=15, opacity=0.96, shadow=drop, role='plate')),
+        rect('mark', 34, 21, 77, 77, tok('primary'), cornerRadius=17, role='accent'),
         *[wave_segment('wave-%d' % i, *s) for i, s in enumerate(wave)],
         text('label-text', 136, 17, 370, 32, fld('label'), BC, 32, 700, tok('onSecondary'), opacity=0.68, textTransform='uppercase',
-             letterSpacing=0.1),
-        text('sponsor-text', 136, 48, 370, 54, fld('sponsor'), BC, 52, 700, tok('onSecondary'), lineHeight=1.0)],
+             letterSpacing=0.1, role='label'),
+        text('sponsor-text', 136, 48, 370, 54, fld('sponsor'), BC, 52, 700, tok('onSecondary'), lineHeight=1.0, role='primary')],
         {'anchor': 'lower-right', 'x': -69, 'y': -182, 'scale': 1},
-        {'type': 'slide', 'direction': 'right', 'durationMs': 400, 'easing': 'ease-out'}, {'type': 'fade', 'durationMs': 200, 'easing': 'ease-in'})
+        {'type': 'slide', 'direction': 'right', 'durationMs': 400, 'easing': 'ease-out'}, fade_out)
     # .g-cd: an ink card (1.4 cqw corners, a 0.5 cqw blue top edge), a sky caps label, the time in Barlow Condensed 700 and a
     # caption at 75 %. The core's countdown writes HH:MM:SS (the mockup shows MM:SS at 11 cqw), so the time is 180 px to fit.
     countdown = template(p, 'countdown', 'Studio Hour countdown', 'clock', 860, 352,
@@ -1128,14 +1274,14 @@ def studio():
                           field('caption', 'The Studio Hour', max_length=128)], [
         # The blue top edge follows the rounded corners, as a CSS border-top does: a rounded accent plate under an opaque
         # ink card set 10 px lower (the mockup's card is 88 % ink; opaque here, so the edge never shows through it).
-        rect('edge', 0, 0, 860, 60, tok('accent'), cornerRadius=27),
-        rect('card', 0, 10, 860, 342, tok('primary'), cornerRadius=27),
+        rect('edge', 0, 0, 860, 60, tok('accent'), cornerRadius=27, role='accent'),
+        rect('card', 0, 10, 860, 342, tok('primary'), cornerRadius=27, role='plate'),
         text('label-text', 40, 40, 780, 42, fld('label'), B, 35, 600, tok('onPrimaryMuted'), align='center', textTransform='uppercase',
-             letterSpacing=0.16),
-        text('time-text', 40, 84, 780, 189, fld('time'), BC, 180, 700, tok('onPrimary'), align='center', lineHeight=1.05),
+             letterSpacing=0.16, role='label'),
+        text('time-text', 40, 84, 780, 189, fld('time'), BC, 180, 700, tok('onPrimary'), align='center', lineHeight=1.05, role='primary'),
         text('caption-text', 40, 266, 780, 46, fld('caption'), BC, 38, 500, tok('onPrimary'), align='center', opacity=0.75,
-             collapseWhenEmpty=True)], CENTER,
-        {'type': 'fade', 'durationMs': 250, 'easing': 'ease-out'}, {'type': 'fade', 'durationMs': 200, 'easing': 'ease-in'})
+             collapseWhenEmpty=True, role='secondary')], CENTER,
+        {'type': 'fade', 'durationMs': 250, 'easing': 'ease-out'}, fade_out)
     # .g-qa: a paper card (1 cqw corners, 46 cqw wide) under an ink header with "Your questions" and the asker in sky caps
     # (1.5 cqw Barlow 600, 0.12 em); the question in 3 cqw Barlow Condensed 600, up to two lines. The Q&A feed writes the question
     # as name and the asker line as title.
@@ -1143,48 +1289,50 @@ def studio():
                   [field('label', 'Your questions', max_length=48), field('name', 'What would you tell someone starting their first live show?', True, 512),
                    field('title', 'from Maya, Lagos', max_length=128)], [
         fixed(rect('card', 0, 0, 883, 251, tok('secondary'), cornerRadius=19, opacity=0.97,
-                   shadow={'color': '#00000059', 'dx': 0, 'dy': 10, 'blur': 19})),
-        rect('header', 0, 0, 883, 64, tok('primary'), cornerRadius=19),
-        rect('header-base', 0, 32, 883, 32, tok('primary')),
-        text('label-text', 35, 22, 480, 38, fld('label'), B, 29, 600, tok('onPrimaryMuted'), textTransform='uppercase', letterSpacing=0.12),
+                   shadow={'color': '#00000059', 'dx': 0, 'dy': 10, 'blur': 19}, role='plate')),
+        rect('header', 0, 0, 883, 64, tok('primary'), cornerRadius=19, role='plate'),
+        rect('header-base', 0, 32, 883, 32, tok('primary'), role='plate'),
+        text('label-text', 35, 22, 480, 38, fld('label'), B, 29, 600, tok('onPrimaryMuted'), textTransform='uppercase', letterSpacing=0.12,
+             role='label'),
         text('title-text', 420, 22, 428, 38, fld('title'), B, 29, 600, tok('onPrimaryMuted'), align='right', textTransform='uppercase',
-             letterSpacing=0.12, collapseWhenEmpty=True),
-        rise(text('name-text', 35, 101, 813, 126, fld('name'), BC, 58, 600, tok('onSecondary'), lineHeight=1.08, maxLines=2,
-                  overflow='wrap-then-ellipsis'), 150)],
+             letterSpacing=0.12, collapseWhenEmpty=True, role='secondary'),
+        text('name-text', 35, 101, 813, 126, fld('name'), BC, 58, 600, tok('onSecondary'), lineHeight=1.08, maxLines=2,
+             overflow='wrap-then-ellipsis', role='primary')],
         {'anchor': 'upper-left', 'x': 106, 'y': 134, 'scale': 1},
-        {'type': 'fade', 'durationMs': 250, 'easing': 'ease-out'}, {'type': 'fade', 'durationMs': 200, 'easing': 'ease-in'})
+        {'type': 'fade', 'durationMs': 250, 'easing': 'ease-out'}, fade_out)
     # .g-crawl: a 4.6 cqw ink bar with a 0.25 cqw blue top rule, a gold tag (2.1 cqw Barlow Condensed 700 ink caps) and the items in
     # 2.4 cqw Barlow Condensed 500 white. The gold tag and its ink text are fixed (the mockup's highlight colour in every palette).
+    # A crawl band (ruling 22): the bar and the crawl in one group, so the crawl rides the bar's move; the rule, drawn after
+    # it now, never overlaps the crawl, so no pixel changes.
     crawl = template(p, 'crawl', 'Studio Hour crawl', 'lower-third', 1920, 88,
                      [field('label', 'Coming up', max_length=32),
                       field('items', '["Next: Dr. Lena Park on sleep","Send questions with #StudioHour","Live every Thursday at 8"]', True, 4096)], [
-        rect('band', 0, 0, 1920, 88, tok('primary'), opacity=0.97),
-        rect('rule', 0, 0, 1920, 5, tok('accent')),
-        node('crawl', 'crawl', 358, 21, 1562, 56, items=fld('items'), font=BC, fontSize=46, fontWeight=500, color=tok('onPrimary'),
-             speed=140, gap=96),
-        fixed(rect('tag-plate', 0, 5, 320, 83, '#FFC857FF')),
-        fixed(text('label-text', 106, 27, 200, 48, fld('label'), BC, 40, 700, '#0C1626FF', textTransform='uppercase', letterSpacing=0.08))],
-        BOTTOM)
+        group('crawl-band', 0, 0, 1920, 88, 'plate', [
+            rect('band', 0, 0, 1920, 88, tok('primary'), opacity=0.97, role='plate'),
+            node('crawl', 'crawl', 358, 21, 1562, 56, items=fld('items'), font=BC, fontSize=46, fontWeight=500, color=tok('onPrimary'),
+                 speed=140, gap=96, role='crawl')]),
+        rect('rule', 0, 0, 1920, 5, tok('accent'), role='accent'),
+        fixed(rect('tag-plate', 0, 5, 320, 83, '#FFC857FF', role='plate')),
+        fixed(text('label-text', 106, 27, 200, 48, fld('label'), BC, 40, 700, '#0C1626FF', textTransform='uppercase', letterSpacing=0.08,
+                   role='label'))],
+        BOTTOM, motion_family='crawl')
     # Tile names (P4). .g-tn: the name in Barlow Condensed 700 white on an 88 % ink band with a blue rule under it, the title in sky
     # caps. The mockup's title sits on a sky bar; a bar cannot collapse with an empty title (Zoom names have none), so here the
     # title is sky caps on the ink band. .g-tnc: Barlow Condensed 600 on an 88 % ink band with a 0.4 cqw blue left edge, 240 px wide
     # so it fits the owner's 273.8 px wall tiles (16 px insets) at its designed size, a 34 px name. Light by design (see news).
     tn_full, tn_compact = tile_name_fields()
-    tn_out = {'type': 'fade', 'durationMs': 200, 'easing': 'ease-in'}
     tn = template(p, 'tile-name', 'Studio Hour tile name', 'lower-third', 560, 92, tn_full, [
-        rect('band', 0, 0, 560, 92, tok('surface')),
-        animate(rect('rule', 0, 58, 560, 4, tok('accent')),
-                motion('reveal', 0, 300, 'expo-out', direction='left', feather=24), motion('reveal', 0, 200, 'ease-in', direction='left', feather=24)),
-        text('name-text', 24, 6, 520, 55, fld('name'), BC, 46, 700, tok('onPrimary')),
+        rect('band', 0, 0, 560, 92, tok('surface'), role='plate'),
+        rect('rule', 0, 58, 560, 4, tok('accent'), role='accent'),
+        text('name-text', 24, 6, 520, 55, fld('name'), BC, 46, 700, tok('onPrimary'), role='primary'),
         text('title-text', 24, 64, 520, 24, fld('title'), B, 19, 600, tok('onPrimaryMuted'), textTransform='uppercase', letterSpacing=0.1,
-             collapseWhenEmpty=True)],
-        TILE_LEFT, {'type': 'fade', 'durationMs': 200, 'easing': 'ease-out'}, tn_out, tile_name='full')
+             collapseWhenEmpty=True, role='secondary')],
+        TILE_LEFT, fade_in, fade_out, tile_name='full')
     tnc = template(p, 'tile-name-compact', 'Studio Hour tile name (compact)', 'lower-third', 240, 50, tn_compact, [
-        animate(rect('edge', 0, 0, 7, 50, tok('accent')),
-                motion('wipe', 0, 200, 'expo-out', direction='down'), motion('wipe', 0, 140, 'ease-in', direction='down')),
-        rect('band', 7, 0, 233, 50, tok('surface')),
-        text('name-text', 19, 7, 213, 41, fld('name'), BC, 34, 600, tok('onPrimary'))],
-        TILE_LEFT, {'type': 'fade', 'durationMs': 200, 'easing': 'ease-out'}, tn_out, tile_name='compact')
+        rect('edge', 0, 0, 7, 50, tok('accent'), role='accent'),
+        rect('band', 7, 0, 233, 50, tok('surface'), role='plate'),
+        text('name-text', 19, 7, 213, 41, fld('name'), BC, 34, 600, tok('onPrimary'), role='primary')],
+        TILE_LEFT, fade_in, fade_out, tile_name='compact')
     shared = dict(primary='#0C1626FF', secondary='#F5F7FAFF', surface='#0C1626E0', on_primary='#FFFFFFFF', on_secondary='#0C1626FF')
     pack(p, 'Studio Hour', 'studio',
          [{'family': BC, 'files': ['BarlowCondensed-Medium.ttf', 'BarlowCondensed-SemiBold.ttf', 'BarlowCondensed-Bold.ttf']},
@@ -1192,7 +1340,7 @@ def studio():
          {'studio-blue': palette('Studio Blue', accent='#2F8CFFFF', on_primary_muted='#BFD9FFFF', on_accent='#FFFFFFFF', **shared),
           'studio-gold': palette('Studio Gold', accent='#FFC857FF', on_primary_muted='#FFE3A3FF', on_accent='#0C1626FF', **shared),
           'studio-red': palette('Studio Red', accent='#E5433FFF', on_primary_muted='#FFC9C7FF', on_accent='#FFFFFFFF', **shared)},
-         [lt1, lt2, tag, headline, title, bug, live, sponsor, countdown, qa, crawl, tn, tnc])
+         [lt1, lt2, tag, headline, title, bug, live, sponsor, countdown, qa, crawl, tn, tnc], motion=STUDIO_MOTION)
     STATUS[p] = 'Task 8.2 (owner ruling 2026-12-03): the approved graphics rail mockup look.'
 
 
@@ -1202,28 +1350,25 @@ def studio():
 # docs/superpowers/specs/2026-12-08-oh2-graphics-pack-design.md, sections 5 and 6. 1920 x 1080: 1 vw = 19.2 px,
 # 1 vh = 10.8 px; OH2's font size (--nameFontSize / --contentFontSize) is 2 vw = 38 px. Barlow 400 (REGU) and 700 (BOLD).
 # No title, bug or shared broadcast panels (pack(panels=False)): the catalog summary has a byte budget.
+# Motion (spec 6.4, ~750 ms): the panel and its glow push in from 1.05, the topic bar wipes in, its label fades, the asker
+# and the question focus-pull, the location and the flag fade in last. Tile names never focus-pull (spec 6.6): their
+# name fades.
+OH2_MOTION = pack_motion(
+    ['plate', 'accent', 'label', 'primary', 'secondary', 'media'], 100, {
+        'plate': move('push', 420, 'expo-out', **{'from': 1.05}),
+        'accent': move('wipe', 300, 'quint-out', direction='left'),
+        'label': move('fade', 250, 'ease-out'),
+        'primary': move('focus', 380, 'expo-out', radius=10),
+        'secondary': move('fade', 300, 'ease-out'),
+        'media': move('fade', 250, 'ease-out')},
+    1.6,
+    {'tile-name': {'in': {'roles': {'primary': move('fade', 250, 'ease-out')}}}})
+
+
 def oh2():
     B = 'Barlow'
     p = 'oh2'
-    # Every layer has its own out motion, so this whole-graphic fade drives nothing in the layered raster (a layer with
-    # its own motion never follows the graphic); it is only the fallback for a raster without layer motion.
     out = {'type': 'fade', 'durationMs': 250, 'easing': 'ease-in'}
-
-    # OH2 animates with an 800 ms ease-in-out cubic: the engine's ease-in-out. The out reverses the in (spec 6.2): the
-    # texts fade first (0-250 ms), then the panel closes downward and the bar rides back down with it (150-850 ms).
-    # An out motion runs its in curve backwards (GraphicsMotion sampleUnit: q = 1 - eased), so the same type and
-    # direction close what they opened.
-    def reveal_up(n):
-        # #thick: clip-path inset(100% 0 0 0) opened over 800 ms, from the bottom up. A reveal's direction names the side
-        # it enters from (GraphicsMotion), so bottom-up is 'down'; its top edge then tracks the bar's 248 px rise exactly.
-        return animate(n, motion('reveal', 0, 800, 'ease-in-out', direction='down', feather=0),
-                       motion('reveal', 150, 700, 'ease-in-out', direction='down', feather=0))
-
-    def ride(n):
-        # #slim: from bottom 0 to the top of the panel as #thick grows to 23 vh (248 px), 800 ms; back down on the way out.
-        # A slide entering from below (direction 'down'), not a rise: #slim stays opaque while it moves, and a rise fades.
-        return animate(n, motion('slide', 0, 800, 'ease-in-out', direction='down', distance=248),
-                       motion('slide', 150, 700, 'ease-in-out', direction='down', distance=248))
 
     # question.html / question.css. #slim (rgba(0,0,0,.9)) is the topic bar riding on #thick (rgba(0,0,0,.6), 23 vh,
     # inset teal top shadow rgba(6,114,133,.3), about 20 px deep); .accent / .accentShaded are --accentColor edges font/3
@@ -1238,6 +1383,10 @@ def oh2():
     # and its flag (OH2 #questionName, #questionLocation, #flag).
     # maxLines is 3, the engine's limit (GraphicsTemplate maxLines 1..3), where OH2 flows freely; a real 300-character
     # question fits three 1240 px lines above the 24 px floor (Oh2QuestionFitsTheLongestMukanaQuestion).
+    # Two groups carry the motion (#1420 Task 12): the panel group (#thick: the panel, its glow and edge, and everything
+    # inside it, panel-relative) pushes in as one, so every text and the pill scale with the panel and never draw outside it
+    # (Oh2QuestionTextNeverShowsOutsideTheOpeningPanel); the bar group (#slim) wipes in. Neither overlaps the other, so the
+    # settled frame is the one the separate layers drew.
     qa = template(p, 'qa-question', 'OH2 Q&A question', 'lower-third', 1872, 292,
                   [field('label', 'Office Hours', max_length=48),
                    field('name', 'What would you tell someone starting their first live show?', True, 512),
@@ -1246,55 +1395,45 @@ def oh2():
                    field('location', 'Lagos NG', max_length=128),
                    field('flag', 'flag-ng', max_length=16, kind='image'),
                    field('topic', '', max_length=64)], [
-        reveal_up(rect('panel', 0, 44, 1872, 248, tok('surface'))),
-        reveal_up(fixed(rect('panel-glow', 0, 44, 1872, 20,
-                             {'type': 'linear', 'angle': 180, 'stops': ['#0672854D', '#06728500']}))),
-        reveal_up(rect('panel-edge', 0, 44, 13, 248, tok('accent'))),
-        ride(rect('bar', 0, 0, 1872, 44, tok('primary'))),
-        ride(rect('bar-edge', 0, 0, 13, 44, tok('accent'))),
-        # The box ends at the bar's bottom edge (8 + 36 = 44); the caps (no descenders) sit on a baseline about 38 px down.
-        # The topic follows the label as "·  TOPIC" (OH2's topic bar). A horizontal flow advances by each child's declared
-        # width, so the label and the topic each sit in a width "auto" group, which measures its text (GraphicsTemplate
-        # contentWidth): the topic starts where the label's ink ends. The dot is an auto-width rect, sized from the topic group's
-        # content like a plate: with no topic the group shrinks to its 1 px minimum and clips the dot (at x 12) away, so an empty
-        # topic leaves no stray dot. The template has no fallback or switch from feed strings, so the topic is appended to the
-        # label, not swapped in for it.
-        ride(node('group', 'bar-content', 30, 8, 1830, 36, flow='horizontal', children=[
-            node('group', 'label-group', 0, 0, 'auto', 36, minWidth=1, maxWidth=1300, children=[
-                text('label-text', 0, 0, 1300, 36, fld('label'), B, 38, 700, tok('onPrimary'), textTransform='uppercase')]),
-            node('group', 'topic-group', 0, 0, 'auto', 36, minWidth=1, maxWidth=500, children=[
-                rect('topic-dot', 12, 15, 'auto', 7, tok('onPrimary'), minWidth=1, maxWidth=7, cornerRadius=3.5),
-                text('topic-text', 32, 0, 466, 36, fld('topic'), B, 38, 400, tok('onPrimary'), textTransform='uppercase',
-                     collapseWhenEmpty=True)])])),
-        # Everything inside #thick sits in a group with the panel's geometry that carries the panel's reveal: a child's
-        # own motion composes under its parent's (GraphicsMotion sampleRun walks the unit chain; the parent's clip is taken
-        # before the child's transform), so the texts and the pill are clipped by the opening and closing panel and never
-        # draw over the bar or outside the panel, whatever their own fade or rise does. Children are panel-relative.
-        reveal_up(node('group', 'panel-content', 0, 44, 1872, 248, children=[
+        group('panel-group', 0, 44, 1872, 248, 'plate', [
+            rect('panel', 0, 0, 1872, 248, tok('surface'), role='plate'),
+            fixed(rect('panel-glow', 0, 0, 1872, 20, {'type': 'linear', 'angle': 180, 'stops': ['#0672854D', '#06728500']}, role='plate')),
+            rect('panel-edge', 0, 0, 13, 248, tok('accent'), role='plate'),
             # #personZone: the asker (BOLD caps, the question's first line) over the location (REGU caps, 0.8 em, 70 % of the
             # text colour) and its flag (0.7 em tall, right of the location). The asker is one line now that it is a name, not
             # "from <name>, <place>": a long name shrinks to 24 px before it ellipsizes, so the location always has its line.
             # The location box ends 8 px before the flag box; the flag hugs the location's end (align left) and collapses when
             # the shell sends "" (no location or an unshipped country). The flag declarations are optional and the layer hides
             # a missing PNG, so one lost file costs one flag, never the whole pack (a pack with any problem installs nothing).
-            animate(text('asker-text', 24, 51, 526, 46, fld('asker'), B, 38, 700, tok('onPrimary'), align='right',
-                         minFontSize=24, textTransform='uppercase', collapseWhenEmpty=True),
-                    motion('fade', 800, 500, 'ease-out'), motion('fade', 0, 250, 'ease-in')),
-            animate(text('location-text', 24, 97, 464, 36, fld('location'), B, 30, 400, tok('onPrimary'), align='right',
-                         opacity=0.7, textTransform='uppercase', collapseWhenEmpty=True),
-                    motion('fade', 800, 500, 'ease-out'), motion('fade', 0, 250, 'ease-in')),
-            # OH2 changeFlag fades the flag over 400 ms. It starts at 800 ms with the asker and location, so the flag never shows
-            # before the location it belongs to.
-            animate(node('image', 'flag-image', 496, 97, 54, 27, asset=fld('flag'), fit='contain', align='left',
-                         verticalAlign='center', collapseWhenEmpty=True, missing='hide'),
-                    motion('fade', 800, 400, 'ease-out'), motion('fade', 0, 250, 'ease-in')),
-            # #divider2 moves in from Y -400 over 800 ms in OH2 (question.html:205). Here it is not moved: it rides the panel's
-            # reveal, which clips it as the panel opens (a deliberate simplification, see docs/reference/graphics-packs.md).
-            rect('divider', 1846, 33, 11, 185, tok('accent'), cornerRadius=5.5),
-            animate(text('question-text', 586, 46, 1240, 140, fld('name'), B, 38, 400, tok('onPrimary'), maxLines=3,
-                         lineHeight=1.2, minFontSize=24, overflow='wrap-then-ellipsis'),
-                    motion('rise', 200, 600, 'quint-out', distance=40), motion('fade', 0, 250, 'ease-in'))]))],
-        {'anchor': 'lower-center', 'x': 0, 'y': -24, 'scale': 1}, {'type': 'none'}, out)
+            text('asker-text', 24, 51, 526, 46, fld('asker'), B, 38, 700, tok('onPrimary'), align='right',
+                 minFontSize=24, textTransform='uppercase', collapseWhenEmpty=True, role='primary'),
+            text('location-text', 24, 97, 464, 36, fld('location'), B, 30, 400, tok('onPrimary'), align='right',
+                 opacity=0.7, textTransform='uppercase', collapseWhenEmpty=True, role='secondary'),
+            node('image', 'flag-image', 496, 97, 54, 27, asset=fld('flag'), fit='contain', align='left',
+                 verticalAlign='center', collapseWhenEmpty=True, missing='hide', role='media'),
+            # #divider2 moves in from Y -400 over 800 ms in OH2 (question.html:205). Here it rides the panel's push (a
+            # deliberate simplification, see docs/reference/graphics-packs.md).
+            rect('divider', 1846, 33, 11, 185, tok('accent'), cornerRadius=5.5, role='decoration'),
+            text('question-text', 586, 46, 1240, 140, fld('name'), B, 38, 400, tok('onPrimary'), maxLines=3,
+                 lineHeight=1.2, minFontSize=24, overflow='wrap-then-ellipsis', role='primary')]),
+        group('bar-group', 0, 0, 1872, 44, 'accent', [
+            rect('bar', 0, 0, 1872, 44, tok('primary'), role='accent'),
+            rect('bar-edge', 0, 0, 13, 44, tok('accent'), role='accent'),
+            # The box ends at the bar's bottom edge (8 + 36 = 44); the caps (no descenders) sit on a baseline about 38 px down.
+            # The topic follows the label as "·  TOPIC" (OH2's topic bar). A horizontal flow advances by each child's declared
+            # width, so the label and the topic each sit in a width "auto" group, which measures its text (GraphicsTemplate
+            # contentWidth): the topic starts where the label's ink ends. The dot is an auto-width rect, sized from the topic
+            # group's content like a plate: with no topic the group shrinks to its 1 px minimum and clips the dot (at x 12) away,
+            # so an empty topic leaves no stray dot. The template has no fallback or switch from feed strings, so the topic is
+            # appended to the label, not swapped in for it.
+            node('group', 'bar-content', 30, 8, 1830, 36, flow='horizontal', role='label', children=[
+                node('group', 'label-group', 0, 0, 'auto', 36, minWidth=1, maxWidth=1300, role='label', children=[
+                    text('label-text', 0, 0, 1300, 36, fld('label'), B, 38, 700, tok('onPrimary'), textTransform='uppercase', role='label')]),
+                node('group', 'topic-group', 0, 0, 'auto', 36, minWidth=1, maxWidth=500, role='label', children=[
+                    rect('topic-dot', 12, 15, 'auto', 7, tok('onPrimary'), minWidth=1, maxWidth=7, cornerRadius=3.5, role='label'),
+                    text('topic-text', 32, 0, 466, 36, fld('topic'), B, 38, 400, tok('onPrimary'), textTransform='uppercase',
+                         collapseWhenEmpty=True, role='label')])])])],
+        {'anchor': 'lower-center', 'x': 0, 'y': -24, 'scale': 1}, None, out)
     # One optional PNG per shipped country, in GraphicsQuestionFlags.ShippedCodes order (scripts/graphics/fetch-oh2-flags.py wrote
     # assets/<sha256>.png and oh2-flags.json; 125 of the engine's 127 declarations per template).
     with open(os.path.join(ROOT, 'scripts', 'graphics', 'oh2-flags.json'), encoding='utf-8') as f:
@@ -1309,25 +1448,22 @@ def oh2():
     # 64 px (name 34 px at y 2, title 22 px at y 40), without the pill. The edge keeps .backBar's proportion: the border is
     # 0.6 of the name's font size (20 px beside a 34 px name, 18 px beside the compact's 30 px), the name 0.2 em past it.
     tn_full, tn_compact = tile_name_fields()
-
-    def edge_wipe(n):
-        return animate(n, motion('wipe', 0, 200, 'expo-out', direction='down'), motion('wipe', 0, 140, 'ease-in', direction='down'))
-
     tn_in = {'type': 'fade', 'durationMs': 200, 'easing': 'ease-out'}
     tn_out = {'type': 'fade', 'durationMs': 200, 'easing': 'ease-in'}
     tn = template(p, 'tile-name', 'OH2 tile name', 'lower-third', 560, 64, tn_full, [
-        rect('band', 0, 0, 560, 64, tok('surface')),
-        edge_wipe(rect('edge', 0, 0, 20, 64, tok('accent'))),
-        text('name-text', 28, 2, 520, 40, fld('name'), B, 34, 700, tok('onPrimary'), textTransform='uppercase'),
+        rect('band', 0, 0, 560, 64, tok('surface'), role='plate'),
+        rect('edge', 0, 0, 20, 64, tok('accent'), role='accent'),
+        text('name-text', 28, 2, 520, 40, fld('name'), B, 34, 700, tok('onPrimary'), textTransform='uppercase', role='primary'),
         text('title-text', 28, 40, 520, 24, fld('title'), B, 22, 400, tok('onPrimary'), textTransform='uppercase',
-             collapseWhenEmpty=True)],
+             collapseWhenEmpty=True, role='secondary')],
         TILE_LEFT, tn_in, tn_out, tile_name='full')
     # The compact plate: the same edge and band, 240 px wide so it fits the owner's 273.8 px wall tiles (16 px insets). A long
     # name (name-only Zoom names, Plan 2) shrinks to 20 px before it ellipsizes.
     tnc = template(p, 'tile-name-compact', 'OH2 tile name (compact)', 'lower-third', 240, 50, tn_compact, [
-        edge_wipe(rect('edge', 0, 0, 18, 50, tok('accent'))),
-        rect('band', 18, 0, 222, 50, tok('surface')),
-        text('name-text', 24, 7, 210, 40, fld('name'), B, 30, 700, tok('onPrimary'), textTransform='uppercase', minFontSize=20)],
+        rect('edge', 0, 0, 18, 50, tok('accent'), role='accent'),
+        rect('band', 18, 0, 222, 50, tok('surface'), role='plate'),
+        text('name-text', 24, 7, 210, 40, fld('name'), B, 30, 700, tok('onPrimary'), textTransform='uppercase', minFontSize=20,
+             role='primary')],
         TILE_LEFT, tn_in, tn_out, tile_name='compact')
     # variables.css: --accentColor rgb(5,165,175), --leaderColor rgb(167,249,255), --white rgb(170,170,170) (a light grey, kept).
     teal = dict(primary='#000000E6', secondary='#05A5AFFF', accent='#05A5AFFF', surface='#00000099',
@@ -1337,7 +1473,7 @@ def oh2():
           'oh2-blue': palette('OH2 Blue', primary='#000000E6', secondary='#2F6BFFFF', accent='#2F6BFFFF', surface='#00000099',
                               on_primary='#AAAAAAFF', on_primary_muted='#BFD3FFFF', on_secondary='#FFFFFFFF', on_accent='#FFFFFFFF'),
           'oh2-white-text': palette('OH2 White Text', on_primary='#FFFFFFFF', **teal)},
-         [qa, tn, tnc], panels=False)
+         [qa, tn, tnc], panels=False, motion=OH2_MOTION)
     STATUS[p] = 'OH2 SPX look (design 2026-12-08-oh2-graphics-pack-design.md): question lower third and SS_names plates.'
 
 
@@ -1383,10 +1519,11 @@ def main():
         for slug, doc in p['templates']:
             write(os.path.join(base, 'templates', slug + '.json'), doc)
         write(os.path.join(base, 'pack.json'), {
-            'id': ident, 'name': p['name'], 'genre': p['genre'], 'version': PACK_VERSIONS.get(ident, '1.1.0'),
+            'id': ident, 'name': p['name'], 'genre': p['genre'], 'version': PACK_VERSIONS.get(ident, DEFAULT_PACK_VERSION),
             'palettes': ['palettes/' + n + '.json' for n in p['palettes']],
             'fonts': font_entries(p['fonts']),
             'templates': HAND_WRITTEN.get(ident, []) + ['templates/' + slug + '.json' for slug, _ in p['templates']],
+            'motion': p['motion'],
             'metadata': {'status': STATUS.get(ident, 'Wave 1 (graphics styles slice 10).'),
                          'defaultPalette': 'palettes/' + next(iter(p['palettes'])) + '.json',
                          'generator': 'scripts/graphics/generate-style-packs.py'},

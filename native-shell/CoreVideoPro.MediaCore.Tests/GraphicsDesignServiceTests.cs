@@ -202,6 +202,25 @@ public sealed class GraphicsDesignServiceTests : IDisposable
         Assert.True(IsInstalled(design.TemplateId, 1));
     }
 
+    [Fact] public async Task SaveRefusesADesignWhoseRoleStampIsPending()
+    {
+        // T14-I1: a first motion edit made before the preview reported layer roles must not be saved as a legacy
+        // design (layer motion, no roles), which would silently lose the show's pack motion.
+        var (library, service) = Build();
+        var design = (await service.CreateBlankAsync("lower-third", "Guest strap")).Design!;
+        var layer = GraphicsTemplateEditor.Layers(NativeGraphicsScratch.From(design.Definition))[0].Id;
+        var pending = GraphicsTemplateEditor.SetLayerMotion(NativeGraphicsScratch.From(design.Definition), layer, "in", GraphicsMotionModel.DefaultFor("push"));
+        var refused = await service.SaveAsync(design.DesignId, pending);
+        Assert.False(refused.Ok);
+        Assert.Equal(GraphicsDesignService.RolesPendingMessage, refused.Message);
+        Assert.Equal(1, Assert.Single(library.Document.Designs).TemplateVersion);
+        Assert.False(IsInstalled(design.TemplateId, 2));
+        var layout = new NativeGraphicsLayout { Nodes = [new() { Id = layer, Role = "plate", RoleInferred = true }] };
+        var saved = await service.SaveAsync(design.DesignId, GraphicsTemplateEditor.CompletePendingRoles(pending, layout));
+        Assert.True(saved.Ok, saved.Message);
+        Assert.Equal("plate", Assert.Single(library.Document.Designs).Definition.GetProperty("layers")[0].GetProperty("role").GetString());
+    }
+
     [Fact] public async Task SaveInstallsTheNextVersionStoresItAndRemovesTheUnusedOldVersion()
     {
         var (library, service) = Build();
@@ -753,8 +772,11 @@ public sealed class GraphicsDesignServiceTests : IDisposable
         Assert.Equal(200, _session!.Draft!.Animations.Out.DurationMs);
         _session.EditTemplate(document =>
         {
-            var plate = GraphicsTemplateEditor.SetLayerMotion(document, "plate", "in", new("wipe", 0, 350, Direction: "left"));
-            return GraphicsTemplateEditor.SetLayerMotion(plate, "name-label", "in", new("rise", 200, 300, Distance: 24));
+            // The core's draft layout has arrived, so the first move stamps the inferred roles (T14).
+            var layout = new NativeGraphicsLayout { Nodes = [new() { Id = "plate", Role = "plate", RoleInferred = true },
+                new() { Id = "name-label", Role = "primary", RoleInferred = true }] };
+            var plate = GraphicsTemplateEditor.SetLayerMotion(document, "plate", "in", new("wipe", 0, 350, Direction: "left"), layout);
+            return GraphicsTemplateEditor.SetLayerMotion(plate, "name-label", "in", new("rise", 200, 300, Distance: 24), layout);
         });
         Assert.Equal(200, _session.Draft!.Animations.Out.DurationMs);
         var saved = await workflow.SaveToPlaylistAsync();

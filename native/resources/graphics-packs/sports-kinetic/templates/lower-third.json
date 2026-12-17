@@ -1,7 +1,7 @@
 {
  "schemaVersion": 1,
  "templateId": "sports-kinetic-lower-third",
- "templateVersion": 1,
+ "templateVersion": 2,
  "name": "Sports Kinetic lower third",
  "family": "lower-third",
  "canvas": {
@@ -47,24 +47,7 @@
     "dy": 8,
     "blur": 0
    },
-   "animations": {
-    "in": {
-     "type": "slide",
-     "startMs": 0,
-     "durationMs": 250,
-     "easing": "expo-out",
-     "direction": "left",
-     "distance": 160
-    },
-    "out": {
-     "type": "slide",
-     "startMs": 0,
-     "durationMs": 180,
-     "easing": "ease-in",
-     "direction": "left",
-     "distance": 160
-    }
-   }
+   "role": "plate"
   },
   {
    "id": "speed-lines",
@@ -73,6 +56,7 @@
    "y": 12,
    "width": 940,
    "height": 100,
+   "role": "decoration",
    "children": [
     {
      "id": "speed-0",
@@ -85,6 +69,7 @@
      "stroke": "#FFFFFFFF",
      "strokeWidth": 3,
      "opacity": 0.15,
+     "role": "decoration",
      "fixed": true
     },
     {
@@ -98,6 +83,7 @@
      "stroke": "#FFFFFFFF",
      "strokeWidth": 3,
      "opacity": 0.15,
+     "role": "decoration",
      "fixed": true
     },
     {
@@ -111,6 +97,7 @@
      "stroke": "#FFFFFFFF",
      "strokeWidth": 3,
      "opacity": 0.15,
+     "role": "decoration",
      "fixed": true
     },
     {
@@ -124,6 +111,7 @@
      "stroke": "#FFFFFFFF",
      "strokeWidth": 3,
      "opacity": 0.15,
+     "role": "decoration",
      "fixed": true
     },
     {
@@ -137,6 +125,7 @@
      "stroke": "#FFFFFFFF",
      "strokeWidth": 3,
      "opacity": 0.15,
+     "role": "decoration",
      "fixed": true
     }
    ]
@@ -164,20 +153,7 @@
    "fontStyle": "italic",
    "textTransform": "uppercase",
    "letterSpacing": -0.01,
-   "animations": {
-    "in": {
-     "type": "cut",
-     "startMs": 250,
-     "durationMs": 0,
-     "easing": "ease-out"
-    },
-    "out": {
-     "type": "cut",
-     "startMs": 0,
-     "durationMs": 0,
-     "easing": "ease-out"
-    }
-   }
+   "role": "primary"
   }
  ],
  "animations": {

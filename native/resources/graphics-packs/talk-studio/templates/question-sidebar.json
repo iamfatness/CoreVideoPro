@@ -1,7 +1,7 @@
 {
  "schemaVersion": 1,
  "templateId": "talk-studio-question-sidebar",
- "templateVersion": 1,
+ "templateVersion": 2,
  "name": "Talk: Studio question sidebar",
  "family": "lower-third",
  "canvas": {
@@ -52,7 +52,8 @@
    "fill": {
     "token": "brand.primary"
    },
-   "cornerRadius": 20
+   "cornerRadius": 20,
+   "role": "plate"
   },
   {
    "id": "mic-light",
@@ -63,7 +64,8 @@
    "height": 12,
    "fill": {
     "token": "brand.accent"
-   }
+   },
+   "role": "accent"
   },
   {
    "id": "section",
@@ -87,7 +89,8 @@
    "overflow": "ellipsis",
    "textTransform": "uppercase",
    "letterSpacing": 0.045,
-   "minFontSize": 18
+   "minFontSize": 18,
+   "role": "label"
   },
   {
    "id": "question",
@@ -109,7 +112,8 @@
    "align": "left",
    "maxLines": 3,
    "overflow": "wrap-then-ellipsis",
-   "minFontSize": 23
+   "minFontSize": 23,
+   "role": "primary"
   },
   {
    "id": "attribution",
@@ -132,7 +136,8 @@
    "maxLines": 1,
    "overflow": "ellipsis",
    "minFontSize": 18,
-   "collapseWhenEmpty": true
+   "collapseWhenEmpty": true,
+   "role": "secondary"
   }
  ],
  "animations": {

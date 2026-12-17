@@ -1,7 +1,7 @@
 {
  "schemaVersion": 1,
  "templateId": "studio-hour-bulletin-sidebar",
- "templateVersion": 1,
+ "templateVersion": 2,
  "name": "Studio Hour bulletin sidebar",
  "family": "lower-third",
  "canvas": {
@@ -44,16 +44,48 @@
  ],
  "layers": [
   {
-   "id": "panel",
-   "type": "rect",
+   "id": "crawl-band",
+   "type": "group",
    "x": 0,
    "y": 0,
    "width": 308,
    "height": 120,
-   "fill": {
-    "token": "brand.secondary"
-   },
-   "cornerRadius": 12
+   "role": "plate",
+   "children": [
+    {
+     "id": "panel",
+     "type": "rect",
+     "x": 0,
+     "y": 0,
+     "width": 308,
+     "height": 120,
+     "fill": {
+      "token": "brand.secondary"
+     },
+     "cornerRadius": 12,
+     "role": "plate"
+    },
+    {
+     "id": "headlines",
+     "type": "crawl",
+     "x": 20,
+     "y": 66,
+     "width": 268,
+     "height": 42,
+     "items": {
+      "field": "crawl-items"
+     },
+     "font": "Barlow Condensed",
+     "fontSize": 30,
+     "fontWeight": 700,
+     "color": {
+      "token": "brand.onSecondary"
+     },
+     "speed": 72,
+     "gap": 66,
+     "role": "crawl"
+    }
+   ]
   },
   {
    "id": "masthead",
@@ -65,7 +97,8 @@
    "fill": {
     "token": "brand.primary"
    },
-   "cornerRadius": 12
+   "cornerRadius": 12,
+   "role": "plate"
   },
   {
    "id": "masthead-base",
@@ -76,7 +109,8 @@
    "height": 25,
    "fill": {
     "token": "brand.primary"
-   }
+   },
+   "role": "plate"
   },
   {
    "id": "section",
@@ -100,26 +134,8 @@
    "overflow": "ellipsis",
    "textTransform": "uppercase",
    "letterSpacing": 0.045,
-   "minFontSize": 18
-  },
-  {
-   "id": "headlines",
-   "type": "crawl",
-   "x": 20,
-   "y": 66,
-   "width": 268,
-   "height": 42,
-   "items": {
-    "field": "crawl-items"
-   },
-   "font": "Barlow Condensed",
-   "fontSize": 30,
-   "fontWeight": 700,
-   "color": {
-    "token": "brand.onSecondary"
-   },
-   "speed": 72,
-   "gap": 66
+   "minFontSize": 18,
+   "role": "label"
   }
  ],
  "animations": {
@@ -142,6 +158,7 @@
  },
  "metadata": {
   "pack": "studio-hour",
-  "generator": "scripts/graphics/generate-style-packs.py"
+  "generator": "scripts/graphics/generate-style-packs.py",
+  "motionFamily": "crawl"
  }
 }

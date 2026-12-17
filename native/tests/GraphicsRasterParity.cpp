@@ -13,6 +13,7 @@
 #include "graphics/GraphicsAssets.h"
 #include "graphics/GraphicsCompatibility.h"
 #include "graphics/GraphicsMotion.h"
+#include "graphics/GraphicsMotionStyle.h"
 #include "modules/OverlayTileRaster.h"
 
 namespace corevideo::graphics::parity {
@@ -547,6 +548,23 @@ bool parityInput(const ParityFixture& fixture, const std::string& fixturesDir, P
       definition = GraphicsTemplate::load(manifest, error, std::move(assets));
     }
     if (!definition) return false;
+    // An atlas fixture of a style pack template plays the pack's motion style, as a pack row does by default (#1420):
+    // since templates v2 the per-layer motion lives in the style, so the unstyled template is one layer and prepares
+    // no atlas. Styled, each role is its own run, which is the atlas a show prepares and the one the fixture judges.
+    if (fixture.atlas && packageRoot != path.substr(0, slash)) {
+      const auto pack = Json::parse(readFile(packageRoot + "/pack.json"));
+      if (!pack) { error = "unreadable pack.json beside " + path; return false; }
+      if (const auto* motion = pack->get("motion")) {
+        GraphicsMotionStyle style;
+        if (!readGraphicsMotionStyle(*motion, pack->getString("id"), pack->getString("version"), style, error)) return false;
+        GraphicsStyledDocument styled;
+        if (!applyGraphicsMotionStyle(*definition, style, styled, error)) return false;
+        if (styled.applied) {
+          definition = GraphicsTemplate::load(styled.document.stringify(), error, definition->assets());
+          if (!definition) { error = "styled " + value + ": " + error; return false; }
+        }
+      }
+    }
   } else {
     error = "unknown fixture source " + fixture.source;
     return false;
@@ -573,7 +591,15 @@ bool parityInput(const ParityFixture& fixture, const std::string& fixturesDir, P
 }
 
 Json fixtureLayout(const ParityFixture& fixture, const ParityInput& input) {
-  if (input.templated) return layoutSummary(input.drawing, input.scale, fixture.atlas);
+  if (input.templated) {
+    // Place primitives in atlas slices only when the rasters prepare an atlas (the condition in
+    // CompositorOverlayRaster and CoreTextOverlayRaster): otherwise the texture is the plain frame and slice
+    // coordinates would misplace every judged region by its run's source offset.
+    const auto& graphic = *input.overlay.graphicsTemplate;
+    const bool rasterAtlas = input.drawing.crawl ||
+        (graphic.definition->motionSummary().layered && !graphic.wholeGraphicMotion);
+    return layoutSummary(input.drawing, input.scale, fixture.atlas && rasterAtlas);
+  }
   // Legacy: the shared tile layout (OverlayTileRaster), text lines and the accent bar.
   const auto layout = modules::computeOverlayTileLayout(input.overlay, input.width, input.height);
   Json::Array primitives;

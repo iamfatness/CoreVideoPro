@@ -2,7 +2,7 @@
  "id": "oh2",
  "name": "Office Hours",
  "genre": "office-hours",
- "version": "1.1.0",
+ "version": "1.2.0",
  "palettes": [
   "palettes/oh2-teal.json",
   "palettes/oh2-blue.json",
@@ -29,6 +29,71 @@
   "templates/tile-name.json",
   "templates/tile-name-compact.json"
  ],
+ "motion": {
+  "in": {
+   "order": [
+    "plate",
+    "accent",
+    "label",
+    "primary",
+    "secondary",
+    "media"
+   ],
+   "gapMs": 100,
+   "roles": {
+    "plate": {
+     "type": "push",
+     "durationMs": 420,
+     "easing": "expo-out",
+     "from": 1.05
+    },
+    "accent": {
+     "type": "wipe",
+     "durationMs": 300,
+     "easing": "quint-out",
+     "direction": "left"
+    },
+    "label": {
+     "type": "fade",
+     "durationMs": 250,
+     "easing": "ease-out"
+    },
+    "primary": {
+     "type": "focus",
+     "durationMs": 380,
+     "easing": "expo-out",
+     "radius": 10
+    },
+    "secondary": {
+     "type": "fade",
+     "durationMs": 300,
+     "easing": "ease-out"
+    },
+    "media": {
+     "type": "fade",
+     "durationMs": 250,
+     "easing": "ease-out"
+    }
+   }
+  },
+  "out": {
+   "mirror": true,
+   "speed": 1.6
+  },
+  "families": {
+   "tile-name": {
+    "in": {
+     "roles": {
+      "primary": {
+       "type": "fade",
+       "durationMs": 250,
+       "easing": "ease-out"
+      }
+     }
+    }
+   }
+  }
+ },
  "metadata": {
   "status": "OH2 SPX look (design 2026-12-08-oh2-graphics-pack-design.md): question lower third and SS_names plates.",
   "defaultPalette": "palettes/oh2-teal.json",

@@ -172,6 +172,7 @@ add_library(corevideo_native
   src/graphics/GraphicsCuratedTemplates.cpp
   src/graphics/GraphicsTemplateDraft.cpp
   src/graphics/GraphicsMotion.cpp
+  src/graphics/GraphicsMotionStyle.cpp
   src/graphics/GraphicsThumbnail.cpp
   src/graphics/GraphicsAutomation.cpp
   src/graphics/GraphicsClock.cpp
@@ -1034,7 +1035,7 @@ if(BUILD_TESTING)
     tests/TestMain.cpp
     tests/GraphicsPreparationCacheTest.cpp
     tests/ColourSampleTest.cpp
-    tests/GraphicsInstancesTest.cpp tests/GraphicsSlotsTest.cpp tests/GraphicsSceneTiesTest.cpp tests/GraphicsTileNamesTest.cpp tests/GraphicsAutomationTest.cpp tests/GraphicsInstanceThumbnailsTest.cpp
+    tests/GraphicsInstancesTest.cpp tests/GraphicsInstancesMotionStyleTest.cpp tests/GraphicsSlotsTest.cpp tests/GraphicsSceneTiesTest.cpp tests/GraphicsTileNamesTest.cpp tests/GraphicsAutomationTest.cpp tests/GraphicsInstanceThumbnailsTest.cpp
     tests/GraphicsTemplateTest.cpp
     tests/GraphicsStylePrimitivesTest.cpp
     tests/GraphicsPackTest.cpp tests/GraphicsPackFontsD3D11Test.cpp tests/GraphicsBuiltInPacksTest.cpp
@@ -1042,6 +1043,8 @@ if(BUILD_TESTING)
     tests/GraphicsRasterParity.cpp tests/GraphicsRasterParityTest.cpp
     tests/OverlayRasterFrontHalfTest.cpp
     tests/GraphicsMotionTest.cpp
+    tests/GraphicsMotionStyleTest.cpp
+    tests/FocusBlurTest.cpp
     tests/GraphicsDesignSeedsTest.cpp
     tests/GraphicsEditorShapesTest.cpp
     tests/GraphicsKeyPixelsTest.cpp
@@ -1141,6 +1144,7 @@ if(BUILD_TESTING)
     tests/D3D11BackdropBlurTest.cpp
     tests/GraphicsBackdropTest.cpp
     tests/FitBlurTest.cpp
+    tests/FocusBlurTest.cpp
     tests/D3D11GraphicsReferenceTest.cpp
     tests/D2DCurveFlatteningTest.cpp
     tests/DirectorTest.cpp
@@ -1387,12 +1391,13 @@ if(BUILD_TESTING)
   # target remains the CI gate; share its exact compile contract and fixtures.
   add_executable(corevideo-graphics-tests EXCLUDE_FROM_ALL
     tests/TestMain.cpp tests/GraphicsPreparationCacheTest.cpp
-    tests/GraphicsInstancesTest.cpp tests/GraphicsSlotsTest.cpp tests/GraphicsSceneTiesTest.cpp tests/GraphicsTileNamesTest.cpp tests/GraphicsAutomationTest.cpp tests/GraphicsRpcPixelTest.cpp tests/GraphicsInstanceThumbnailsTest.cpp
+    tests/GraphicsInstancesTest.cpp tests/GraphicsInstancesMotionStyleTest.cpp tests/GraphicsSlotsTest.cpp tests/GraphicsSceneTiesTest.cpp tests/GraphicsTileNamesTest.cpp tests/GraphicsAutomationTest.cpp tests/GraphicsRpcPixelTest.cpp tests/GraphicsInstanceThumbnailsTest.cpp
     tests/GraphicsTemplateTest.cpp
     tests/GraphicsStylePrimitivesTest.cpp
     tests/GraphicsPackTest.cpp tests/GraphicsBuiltInPacksTest.cpp
     tests/GraphicsStylePacksTest.cpp
     tests/GraphicsMotionTest.cpp
+    tests/GraphicsMotionStyleTest.cpp
     tests/GraphicsDesignSeedsTest.cpp
     tests/GraphicsEditorShapesTest.cpp
     tests/GradePreviewTest.cpp tests/IsolatedMonitorPixelTest.cpp

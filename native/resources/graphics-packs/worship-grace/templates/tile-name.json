@@ -1,7 +1,7 @@
 {
  "schemaVersion": 1,
  "templateId": "worship-grace-tile-name",
- "templateVersion": 1,
+ "templateVersion": 2,
  "name": "Worship Grace tile name",
  "family": "lower-third",
  "canvas": {
@@ -67,7 +67,8 @@
       "offset": 1
      }
     ]
-   }
+   },
+   "role": "plate"
   },
   {
    "id": "name-text",
@@ -88,7 +89,8 @@
    },
    "align": "center",
    "maxLines": 1,
-   "overflow": "ellipsis"
+   "overflow": "ellipsis",
+   "role": "primary"
   },
   {
    "id": "rule",
@@ -99,7 +101,8 @@
    "height": 2,
    "fill": {
     "token": "brand.accent"
-   }
+   },
+   "role": "accent"
   },
   {
    "id": "title-text",
@@ -123,7 +126,8 @@
    "overflow": "ellipsis",
    "textTransform": "uppercase",
    "letterSpacing": 0.12,
-   "collapseWhenEmpty": true
+   "collapseWhenEmpty": true,
+   "role": "secondary"
   }
  ],
  "animations": {

@@ -603,6 +603,9 @@ public sealed partial class GraphicsPlayoutService
         // A design or a built-in style pack template (slice 11) plays its own authored motion unless the row picked one;
         // the Builder's private preview plays the same (GraphicsBuilder.EffectiveMotion).
         var motion = GraphicsBuilder.EffectiveMotion(installed, row.Motion, row.MotionSpeed, Motion);
+        // #1420 Task 10: the pack whose motion style the row plays (its own pack, a design's look or the show's), like `palette`. Sent under
+        // `whole` too (the core ignores it there); the private preview and the row thumbnail name the same one.
+        var motionStyle = GraphicsMotionStyleChoice.For(installed, Playlist, state.TemplateSummary);
         // A plate's placement is always the plate placement the Tile names editor shows (review fix round 1): a row saved by an earlier test build
         // with a frame placement (x 96 from the safe-area snap) would otherwise put every plate 96 px inside its tile.
         var placement = tileNames ? GraphicsTileNamesLook.Normalize(row.Placement ?? installed.DefaultPlacement) : row.Placement ?? installed.DefaultPlacement;
@@ -630,6 +633,7 @@ public sealed partial class GraphicsPlayoutService
                 ["instanceId"] = id, ["templateId"] = templateId, ["templateVersion"] = version, ["scope"] = "global", ["sceneId"] = "",
                 ["fields"] = fields, ["style"] = draft.StyleWire(), ["animations"] = motion, ["placement"] = placement, ["image"] = row.Image };
             if (palette is not null) body["palette"] = palette;
+            if (motionStyle is not null) body["motionStyle"] = motionStyle;
             if (identity is not null) body["binding"] = identity;
             if (_slotsEnabled || tileNames) { body["slot"] = slot; body["stack"] = stack; }
             if (tileNames) { body["slotGroup"] = row.Id; body["tile"] = tileWire; }
@@ -669,7 +673,8 @@ public sealed partial class GraphicsPlayoutService
         }
         // Only the cue copy is refreshed. Program changes only on the next Show or on an explicit
         // Update on air (UpdateRowOnAirAsync, target=program, no replayed entrance), never here.
-        var designChanged = existing.TemplateVersion != version || existing.Animations != motion;
+        // A styled revision reports its in/out as none (T9-c1): compare through SameMotion, which also catches a style change.
+        var designChanged = existing.TemplateVersion != version || !GraphicsMotionStyleChoice.SameMotion(existing.Animations, existing.MotionStyle, motion, motionStyle);
         var paletteChanged = declarative && !GraphicsPalette.SameResolved(GraphicsPalette.FromWire(existing.Palette), palette);
         var tileChanged = tileNames && (existing.Tile is null || existing.Tile.CompactTemplateId != compactId || existing.Tile.CompactTemplateVersion != compactVersion);
         // A plate's place and size in the tile (Tile names look editor): the draft follows the row. On air it waits for a Show (RowDesignChangedOnAir).
@@ -682,6 +687,7 @@ public sealed partial class GraphicsPlayoutService
         if (designChanged) {
             update["templateVersion"] = version;
             update["animations"] = motion;
+            update["motionStyle"] = motionStyle;   // null = none (absent would keep the current one)
         }
         if (paletteChanged) update["palette"] = palette;
         if (tileChanged) update["tile"] = tileWire;
@@ -748,7 +754,8 @@ public sealed partial class GraphicsPlayoutService
             // A preparation that failed is final: say why at once (W6 I5: a crawl too long for the canvas), never "still preparing".
             if (current.CuePreparation == "failed") return Refuse(PreparationFailure(current.CueWarning));
             if (current.CueRevision == revision && !current.CuePending) break;
-            if (_utcNow() >= until) return Refuse("The graphic is still preparing. Retry when ready.");
+            if (_utcNow() >= until) return Refuse(current.MotionStyleWarning == GraphicsMotionStyleChoice.SlowWarning
+                ? GraphicsCoreReasons.Describe(GraphicsMotionStyleChoice.SlowWarning) : "The graphic is still preparing. Retry when ready.");
             await _delay(TimeSpan.FromMilliseconds(50), cancellation);
         }
         return new() { Accepted = true, InstanceId = id, CurrentRevision = revision, Reason = "Cued to Preview; it rides the next Take." };

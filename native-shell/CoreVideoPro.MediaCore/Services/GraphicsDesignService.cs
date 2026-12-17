@@ -128,9 +128,14 @@ public sealed class GraphicsDesignService
     /// store it as the design's definition, then remove superseded versions nothing references. A non-null result of
     /// <paramref name="accept"/>(installed template) refuses the save after the install (W3: the Tile names contract and budget need
     /// the core's measured plate bytes): that installed version is removed, the document is unchanged, and the result fails with it.</summary>
+    public const string RolesPendingMessage = "The preview is still working out the layer roles. Save again in a moment.";
+
     public Task<GraphicsDesignResult> SaveAsync(string designId, NativeGraphicsScratch scratch, CancellationToken ct = default, Func<NativeGraphicsTemplate, string?>? accept = null) => Run(async () => {
         if (Find(designId) is not { } design) return Fail(Missing);
         if (ParseManifest(scratch) is not { } manifest) return Fail("The design is not a valid template.");
+        // T14-I1: a first motion edit made before the preview reported layer roles; saved now, the design would
+        // load as a legacy one and lose the show's pack motion. The Designer stamps the roles when the layout arrives.
+        if (GraphicsTemplateEditor.RolesPending(scratch)) return Fail(RolesPendingMessage);
         var state = Available();
         var version = checked(state.Templates.Where(t => t.TemplateId == design.TemplateId).Select(t => t.TemplateVersion)
             .Concat(_library.Document.Templates.Where(t => t.TemplateId == design.TemplateId).Select(t => t.TemplateVersion))

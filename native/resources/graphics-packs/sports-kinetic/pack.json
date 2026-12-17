@@ -2,7 +2,7 @@
  "id": "sports-kinetic",
  "name": "Sports: Kinetic",
  "genre": "sports",
- "version": "1.1.0",
+ "version": "1.2.0",
  "palettes": [
   "palettes/home-red.json",
   "palettes/away-blue.json",
@@ -53,6 +53,66 @@
   "templates/bulletin-sidebar.json",
   "templates/qa-question.json"
  ],
+ "motion": {
+  "in": {
+   "order": [
+    "plate",
+    "primary",
+    "secondary",
+    "label",
+    "accent",
+    "media"
+   ],
+   "gapMs": 80,
+   "roles": {
+    "plate": {
+     "type": "slide",
+     "durationMs": 300,
+     "easing": "back-out",
+     "direction": "left",
+     "distance": 160,
+     "overshoot": 0.9
+    },
+    "primary": {
+     "type": "cut",
+     "durationMs": 0,
+     "easing": "ease-out",
+     "startMs": 170
+    },
+    "secondary": {
+     "type": "slide",
+     "durationMs": 260,
+     "easing": "back-out",
+     "direction": "left",
+     "distance": 120,
+     "overshoot": 0.7
+    },
+    "label": {
+     "type": "slide",
+     "durationMs": 240,
+     "easing": "back-out",
+     "direction": "left",
+     "distance": 80,
+     "overshoot": 0.7
+    },
+    "accent": {
+     "type": "wipe",
+     "durationMs": 200,
+     "easing": "expo-out",
+     "direction": "left"
+    },
+    "media": {
+     "type": "fade",
+     "durationMs": 200,
+     "easing": "ease-out"
+    }
+   }
+  },
+  "out": {
+   "mirror": true,
+   "speed": 1.6
+  }
+ },
  "metadata": {
   "status": "Wave 1 (graphics styles slice 10).",
   "defaultPalette": "palettes/home-red.json",

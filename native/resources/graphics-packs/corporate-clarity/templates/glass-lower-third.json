@@ -1,7 +1,7 @@
 {
  "schemaVersion": 1,
  "templateId": "corporate-clarity-glass-lower-third",
- "templateVersion": 1,
+ "templateVersion": 2,
  "name": "Corporate Clarity glass lower third",
  "family": "lower-third",
  "canvas": {
@@ -50,7 +50,8 @@
    "cornerRadius": 8,
    "backdrop": {
     "blur": 32
-   }
+   },
+   "role": "plate"
   },
   {
    "id": "veil",
@@ -63,7 +64,8 @@
     "token": "brand.primary"
    },
    "cornerRadius": 8,
-   "opacity": 0.55
+   "opacity": 0.55,
+   "role": "plate"
   },
   {
    "id": "strip",
@@ -74,7 +76,8 @@
    "height": 86,
    "fill": {
     "token": "brand.accent"
-   }
+   },
+   "role": "accent"
   },
   {
    "id": "name-text",
@@ -96,25 +99,7 @@
    "align": "left",
    "maxLines": 1,
    "overflow": "ellipsis",
-   "stagger": {
-    "by": "word",
-    "ms": 80
-   },
-   "animations": {
-    "in": {
-     "type": "rise",
-     "startMs": 150,
-     "durationMs": 300,
-     "easing": "quint-out",
-     "distance": 8
-    },
-    "out": {
-     "type": "fade",
-     "startMs": 0,
-     "durationMs": 200,
-     "easing": "ease-in"
-    }
-   }
+   "role": "primary"
   },
   {
    "id": "title-text",
@@ -137,25 +122,7 @@
    "maxLines": 1,
    "overflow": "ellipsis",
    "collapseWhenEmpty": true,
-   "stagger": {
-    "by": "word",
-    "ms": 80
-   },
-   "animations": {
-    "in": {
-     "type": "rise",
-     "startMs": 230,
-     "durationMs": 300,
-     "easing": "quint-out",
-     "distance": 8
-    },
-    "out": {
-     "type": "fade",
-     "startMs": 0,
-     "durationMs": 200,
-     "easing": "ease-in"
-    }
-   }
+   "role": "secondary"
   }
  ],
  "animations": {

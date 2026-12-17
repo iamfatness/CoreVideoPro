@@ -7,12 +7,15 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <functional>
 #include <iterator>
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
 #include <utility>
@@ -21,6 +24,7 @@
 #include "graphics/GraphicsAssets.h"
 #include "graphics/GraphicsCompatibility.h"
 #include "graphics/GraphicsMotion.h"
+#include "graphics/GraphicsMotionStyle.h"
 #include "graphics/GraphicsPack.h"
 #include "graphics/GraphicsTemplate.h"
 #include "gtest/gtest.h"
@@ -220,9 +224,15 @@ TEST(GraphicsStylePacks, Oh2QuestionTextNeverShowsOutsideTheOpeningPanel) {
   using corevideo::graphics::GraphicsMotionPhase;
   using corevideo::graphics::GraphicsMotionState;
   std::string error;
-  // Loaded with its flag PNGs, so the location and the flag (default flag-ng) are judged too (Plan 2 Task 2).
-  const auto definition = loadOh2Question(error);
-  ASSERT_TRUE(definition) << error;
+  // Loaded with its flag PNGs, so the location and the flag (default flag-ng) are judged too (Plan 2 Task 2), and played
+  // the way the rail plays it: styled by the oh2 pack's motion style (#1420 Task 12, ruling 11).
+  const auto shipped = loadOh2Question(error);
+  ASSERT_TRUE(shipped) << error;
+  corevideo::graphics::GraphicsPackManifest manifest;
+  ASSERT_TRUE(corevideo::graphics::readGraphicsPackManifest(utf8Path(kPacks / kOh2), manifest, error)) << error;
+  ASSERT_TRUE(manifest.motion.has_value()) << "oh2 ships no motion style";
+  const auto definition = corevideo::graphics::styleTemplate(shipped, *manifest.motion);
+  ASSERT_NE(definition, shipped) << "the oh2 style did not apply";
   const auto brand = oh2Brand();
   GraphicsDrawing drawing;
   ASSERT_TRUE(definition->resolve(definition->defaultFields(), brand, drawing, error)) << error;
@@ -256,7 +266,14 @@ TEST(GraphicsStylePacks, Oh2QuestionTextNeverShowsOutsideTheOpeningPanel) {
         }
         if (shown.width <= 0 || shown.height <= 0) continue;
         ++visibleSamples;
-        const GraphicsBox area = open.clip ? *open.clip : panel->box;
+        // The panel's area at this instant: its box moved by its own unit (the push scales it), cut by its clip.
+        GraphicsBox area = open.transform.apply(panel->box);
+        if (open.clip) {
+          const double left = std::max(area.x, open.clip->x), top = std::max(area.y, open.clip->y);
+          const double right = std::min(area.x + area.width, open.clip->x + open.clip->width);
+          const double bottom = std::min(area.y + area.height, open.clip->y + open.clip->height);
+          area = {left, top, std::max(0., right - left), std::max(0., bottom - top)};
+        }
         const auto where = std::string(id) + (phase == GraphicsMotionPhase::In ? " in " : " out ") + std::to_string(ms) + " ms";
         EXPECT_GE(shown.y, area.y - 1e-6) << where << ": drawn above the panel's open edge";
         EXPECT_LE(shown.y + shown.height, area.y + area.height + 1e-6) << where;
@@ -427,8 +444,9 @@ TEST(GraphicsStylePacks, EveryPackShipsATileNamePair) {
     ASSERT_TRUE(found.count("compact")) << id;
     EXPECT_EQ(std::string(id) + "-tile-name", found.at("full").getString("templateId"));
     EXPECT_EQ(std::string(id) + "-tile-name-compact", found.at("compact").getString("templateId"));
-    // Minimal Line's plates are version 2 since they gained a band (Task 8.1 fix round 1, M2); a pair's two plates share a version.
-    const int version = std::string(id) == "minimal-line" ? 2 : 1;
+    // Minimal Line's plates are version 2 since they gained a band (Task 8.1 fix round 1, M2), and every template moved one
+    // version up when the packs gained motion styles and roles (#1420 Task 12); a pair's two plates share a version.
+    const int version = std::string(id) == "minimal-line" ? 3 : 2;
     EXPECT_EQ(version, int(found.at("full").getNumber("templateVersion"))) << id;
     EXPECT_EQ(version, int(found.at("compact").getNumber("templateVersion"))) << id;
     EXPECT_EQ("lower-third", found.at("full").getString("family")) << id;
@@ -484,6 +502,383 @@ TEST(GraphicsStylePacks, TileNameFieldsAreNameAndOptionalTitle) {
     EXPECT_TRUE(compact[0]->get("required") && compact[0]->get("required")->asBool()) << id;
     EXPECT_TRUE(compact[0]->get("bindable") && compact[0]->get("bindable")->asBool()) << id;
   }
+}
+
+// ---- Pack motion styles and roles (#1420, Task 12) ----
+
+using corevideo::graphics::GraphicsMotionStyle;
+using corevideo::graphics::GraphicsMotionStyleBody;
+
+std::vector<std::string> allPacks() {
+  std::vector<std::string> ids(std::begin(kWaveOne), std::end(kWaveOne));
+  ids.push_back(kOh2);
+  return ids;
+}
+
+std::vector<std::string> packTemplateFiles(const fs::path& root, const std::string& pack) {
+  std::vector<std::string> files;
+  const auto manifest = Json::parse(readText(root / pack / "pack.json"));
+  if (!manifest || !manifest->get("templates")) return files;
+  for (const auto& file : manifest->get("templates")->asArray()) files.push_back(file.asString());
+  return files;
+}
+
+// A shipped template loaded the way a pack install loads it (assets from the pack root).
+std::shared_ptr<const GraphicsTemplate> loadPackTemplate(const fs::path& root, const std::string& pack, const std::string& file,
+                                                         std::string& error) {
+  const auto text = readText(root / pack / file);
+  const auto document = Json::parse(text);
+  if (!document) { error = file + " does not parse"; return {}; }
+  corevideo::graphics::GraphicsAssets assets;
+  if (document->get("assets") && !corevideo::graphics::loadGraphicsAssets(*document, utf8Path(root / pack), assets, error)) return {};
+  return GraphicsTemplate::load(text, error, std::move(assets));
+}
+
+std::optional<GraphicsMotionStyle> packMotionStyle(const std::string& pack, std::string& error) {
+  corevideo::graphics::GraphicsPackManifest manifest;
+  if (!corevideo::graphics::readGraphicsPackManifest(utf8Path(kPacks / pack), manifest, error)) return std::nullopt;
+  return manifest.motion;
+}
+
+std::string hashHex(const GraphicsTemplate& definition) {
+  static constexpr char hex[] = "0123456789abcdef";
+  std::string out;
+  for (const auto byte : definition.hash()) { out += hex[byte >> 4]; out += hex[byte & 15]; }
+  return out;
+}
+
+void forEachLayer(const Json& layers, const std::function<void(const Json&, const Json* parent)>& visit, const Json* parent = nullptr) {
+  if (!layers.isArray()) return;
+  for (const auto& layer : layers.asArray()) {
+    visit(layer, parent);
+    if (const auto* children = layer.get("children")) forEachLayer(*children, visit, &layer);
+  }
+}
+
+TEST(GraphicsStylePacks, EveryPackDeclaresAMotionStyle) {
+  for (const auto& pack : allPacks()) {
+    std::string error;
+    const auto style = packMotionStyle(pack, error);
+    ASSERT_TRUE(error.empty()) << pack << ": " << error;
+    ASSERT_TRUE(style.has_value()) << pack << " ships no motion block";
+    ASSERT_TRUE(style->base.in.has_value()) << pack;
+    EXPECT_FALSE(style->base.in->order.empty()) << pack;
+    EXPECT_FALSE(style->base.in->roles.empty()) << pack;
+    const auto manifest = Json::parse(readText(kPacks / pack / "pack.json"));
+    EXPECT_EQ(pack == "minimal-line" ? "1.3.0" : "1.2.0", manifest->getString("version")) << pack;
+  }
+}
+
+TEST(GraphicsStylePacks, EveryShippedLayerHasAnExplicitRole) {
+  size_t layers = 0;
+  for (const auto& pack : allPacks())
+    for (const auto& file : packTemplateFiles(kPacks, pack)) {
+      const auto document = Json::parse(readText(kPacks / pack / file));
+      ASSERT_TRUE(document) << pack << "/" << file;
+      forEachLayer(*document->get("layers"), [&](const Json& layer, const Json*) {
+        ++layers;
+        const auto role = layer.getString("role");
+        EXPECT_TRUE(corevideo::graphics::isGraphicsLayerRole(role))
+            << pack << "/" << file << ": layer " << layer.getString("id") << " has no role (\"" << role << "\")";
+      });
+    }
+  EXPECT_GT(layers, 500u);
+}
+
+// Ruling 12: a v2 template played without a motion style (an old shell, the control API, the outputs drill) still enters
+// and leaves with a template-level transition, never a hard cut.
+TEST(GraphicsStylePacks, AV2TemplateWithNoMotionStyleNeverCuts) {
+  for (const auto& pack : allPacks())
+    for (const auto& file : packTemplateFiles(kPacks, pack)) {
+      const auto document = Json::parse(readText(kPacks / pack / file));
+      ASSERT_TRUE(document) << pack << "/" << file;
+      const auto where = pack + "/" + file;
+      EXPECT_GE(document->getNumber("templateVersion"), 2) << where;
+      const auto* animations = document->get("animations");
+      ASSERT_TRUE(animations) << where;
+      for (const char* phase : {"in", "out"}) {
+        const auto* transition = animations->get(phase);
+        ASSERT_TRUE(transition) << where << " " << phase;
+        const auto type = transition->getString("type");
+        EXPECT_TRUE(type == "fade" || type == "slide") << where << " " << phase << " is " << type;
+        EXPECT_GT(transition->getNumber("durationMs"), 0) << where << " " << phase;
+      }
+      forEachLayer(*document->get("layers"), [&](const Json& layer, const Json*) {
+        const auto* in = layer.get("animations") ? layer.get("animations")->get("in") : nullptr;
+        if (in) EXPECT_FALSE(in->getString("type") == "cut" && in->getNumber("startMs", 0) == 0)
+            << where << ": layer " << layer.getString("id") << " cuts in at 0 ms";
+      });
+    }
+}
+
+// Spec 8.1.2 and ruling 20: an id@version never changes content. contracts/graphics-pack-template-hashes.json holds the
+// catalog's manifest hash of every shipped id@version (the v1 rows seeded from origin/main before Task 12 regenerated
+// the packs). Rows are only ever added: COREVIDEO_WRITE_TEMPLATE_HASHES=1 adds the rows of new versions and never
+// rewrites one.
+TEST(GraphicsStylePacks, ShippedTemplateVersionsAreImmutable) {
+  const fs::path file = fs::path(COREVIDEO_REPO_ROOT) / "contracts" / "graphics-pack-template-hashes.json";
+  const bool write = std::getenv("COREVIDEO_WRITE_TEMPLATE_HASHES") != nullptr;
+  std::map<std::string, std::string> rows;
+  if (const auto existing = Json::parse(readText(file)); existing && existing->get("rows"))
+    for (const auto& [key, value] : existing->get("rows")->asObject()) rows[key] = value.asString();
+  ASSERT_TRUE(write || !rows.empty()) << "no hash file at " << utf8Path(file);
+  size_t shipped = 0, added = 0;
+  for (const auto& pack : allPacks())
+    for (const auto& name : packTemplateFiles(kPacks, pack)) {
+      std::string error;
+      const auto definition = loadPackTemplate(kPacks, pack, name, error);
+      ASSERT_TRUE(definition) << pack << "/" << name << ": " << error;
+      ++shipped;
+      const auto key = definition->id() + "@" + std::to_string(definition->version());
+      const auto hash = hashHex(*definition);
+      if (const auto row = rows.find(key); row != rows.end()) {
+        EXPECT_EQ(row->second, hash) << key << " (" << pack << "/" << name << ") changed content without a new templateVersion";
+      } else if (write) {
+        rows[key] = hash;
+        ++added;
+      } else {
+        EXPECT_TRUE(false) << key << " is not in " << utf8Path(file) << " (a new version: add its row with COREVIDEO_WRITE_TEMPLATE_HASHES=1)";
+      }
+    }
+  EXPECT_GE(shipped, 100u);
+  if (write && added) {
+    std::ofstream out(file, std::ios::binary);
+    out << "{\n \"note\": \"Manifest hash (sha256 of the canonical document, the catalog's manifestHash) of every shipped "
+           "pack template id@version. Rows are only ever added; GraphicsStylePacks.ShippedTemplateVersionsAreImmutable fails "
+           "when a shipped id@version no longer matches its row.\",\n \"rows\": {";
+    size_t i = 0;
+    for (const auto& [key, hash] : rows) out << (i++ ? ",\n" : "\n") << "  \"" << key << "\": \"" << hash << "\"";
+    out << "\n }\n}\n";
+  }
+}
+
+// ---- The style each row resolves to (golden: native/tests/fixtures/graphics-motion-style/packs.json) ----
+
+struct StyledLayer {
+  const Json* base = nullptr;    // the shipped node
+  const Json* styled = nullptr;  // the same node in the styled document
+  std::string id, role, motionRole;  // motionRole: "" when the node rides (decoration, crawl)
+  bool owner = false, topLevel = false;
+};
+
+std::vector<StyledLayer> styledLayers(const Json& baseDocument, const Json& styledDocument) {
+  std::map<std::string, const Json*> styled;
+  forEachLayer(*styledDocument.get("layers"), [&](const Json& layer, const Json*) { styled[layer.getString("id")] = &layer; });
+  std::vector<StyledLayer> out;
+  std::map<std::string, std::string> ownerRoleAbove;  // node id -> the motion role carried above it
+  forEachLayer(*baseDocument.get("layers"), [&](const Json& layer, const Json* parent) {
+    StyledLayer entry;
+    entry.base = &layer;
+    entry.id = layer.getString("id");
+    entry.styled = styled.count(entry.id) ? styled.at(entry.id) : nullptr;
+    entry.role = layer.getString("role");
+    entry.motionRole = entry.role == "decoration" || entry.role == "crawl" ? std::string() : entry.role;
+    entry.topLevel = parent == nullptr;
+    const std::string above = parent ? ownerRoleAbove[parent->getString("id")] : std::string();
+    entry.owner = !entry.motionRole.empty() && entry.motionRole != above;
+    ownerRoleAbove[entry.id] = entry.motionRole.empty() ? above : entry.motionRole;
+    out.push_back(entry);
+  });
+  return out;
+}
+
+std::string mirroredEasing(const std::string& easing) {
+  if (easing == "ease-in") return "ease-out";
+  if (easing == "ease-out" || easing == "back-out") return "ease-in";
+  return easing;
+}
+
+const Json* phaseOf(const Json* node, const char* phase) {
+  const auto* animations = node ? node->get("animations") : nullptr;
+  return animations ? animations->get(phase) : nullptr;
+}
+
+struct PackRow { std::string pack, file, kind; };
+
+std::vector<PackRow> motionRows() {
+  std::vector<PackRow> rows;
+  for (const auto& pack : allPacks()) {
+    if (pack != kOh2) rows.push_back({pack, "templates/lower-third-2-line.json", "lower third"});
+    rows.push_back({pack, "templates/tile-name.json", "tile name"});
+    rows.push_back({pack, "templates/tile-name-compact.json", "tile name (compact)"});
+    rows.push_back({pack, "templates/qa-question.json", "Q&A"});
+    if (pack == "studio-hour") rows.push_back({pack, "templates/crawl.json", "crawl"});
+    else if (pack == "news-signal") rows.push_back({pack, "templates/ticker.json", "crawl"});
+    else if (pack != kOh2) rows.push_back({pack, "templates/bulletin-sidebar.json", "crawl"});
+  }
+  return rows;
+}
+
+TEST(GraphicsStylePacks, Oh2ShipsNoLowerThirdOrCrawlTemplate) {
+  for (const auto& file : packTemplateFiles(kPacks, kOh2))
+    for (const char* absent : {"lower-third", "crawl", "ticker", "bulletin-sidebar"})
+      EXPECT_EQ(std::string::npos, file.find(absent)) << "oh2 ships " << file << ": add its row to ResolvedMotionMatchesThePackStyle";
+}
+
+TEST(GraphicsStylePacks, ResolvedMotionMatchesThePackStyle) {
+  const fs::path goldenFile = fs::path(COREVIDEO_REPO_ROOT) / "native" / "tests" / "fixtures" / "graphics-motion-style" / "packs.json";
+  const bool update = std::getenv("UPDATE_GRAPHICS_FIXTURES") != nullptr;
+  const auto golden = Json::parse(readText(goldenFile));
+  ASSERT_TRUE(update || (golden && golden->get("rows"))) << "no golden at " << utf8Path(goldenFile)
+                                                        << " (run with UPDATE_GRAPHICS_FIXTURES=1)";
+  std::map<std::string, Json> computed;
+  for (const auto& row : motionRows()) {
+    const auto where = row.pack + "/" + row.file + " (" + row.kind + ")";
+    std::string error;
+    const auto style = packMotionStyle(row.pack, error);
+    ASSERT_TRUE(style) << where << ": " << error;
+    const auto base = loadPackTemplate(kPacks, row.pack, row.file, error);
+    ASSERT_TRUE(base) << where << ": " << error;
+    const auto styled = corevideo::graphics::styleTemplate(base, *style);
+    ASSERT_NE(styled, base) << where << ": the pack style did not apply";
+    const auto family = corevideo::graphics::motionFamilyOf(base->document());
+    const auto body = corevideo::graphics::motionStyleBodyFor(*style, family);
+    ASSERT_TRUE(body.in) << where;
+    const auto layers = styledLayers(base->document(), styled->document());
+    // The roles that take a slot: in `order`, with a move, carried by a unit owner.
+    const auto present = [&](const corevideo::graphics::GraphicsMotionPhaseStyle& phase) {
+      std::vector<std::string> roles;
+      for (const auto& role : phase.order)
+        if (phase.roles.count(role) &&
+            std::any_of(layers.begin(), layers.end(), [&](const StyledLayer& l) { return l.owner && l.motionRole == role; }))
+          roles.push_back(role);
+      return roles;
+    };
+    const auto inRoles = present(*body.in);
+    ASSERT_FALSE(inRoles.empty()) << where;
+    auto outRoles = inRoles;
+    std::reverse(outRoles.begin(), outRoles.end());
+    ASSERT_TRUE(body.mirrorOut && !body.out) << where << ": the shipped styles mirror their out";
+    Json::Array resolved;
+    for (const auto& layer : layers) {
+      ASSERT_NE(layer.styled, nullptr) << where << ": " << layer.id;
+      const auto* baseIn = phaseOf(layer.base, "in");
+      const auto* baseOut = phaseOf(layer.base, "out");
+      const auto* in = phaseOf(layer.styled, "in");
+      const auto* out = phaseOf(layer.styled, "out");
+      // Explicit exceptions (the esports glitch cut) are byte-identical; a loop (the news sweep) is untouched.
+      if (baseIn) EXPECT_EQ(baseIn->stringify(), in ? in->stringify() : "") << where << ": " << layer.id << " explicit in changed";
+      if (baseOut) EXPECT_EQ(baseOut->stringify(), out ? out->stringify() : "") << where << ": " << layer.id << " explicit out changed";
+      if (const auto* loop = layer.base->get("loop"))
+        EXPECT_EQ(loop->stringify(), layer.styled->get("loop") ? layer.styled->get("loop")->stringify() : "") << where << ": " << layer.id;
+      if (layer.owner && body.in->roles.count(layer.motionRole)) {
+        const auto& move = body.in->roles.at(layer.motionRole);
+        const auto slot = size_t(std::find(inRoles.begin(), inRoles.end(), layer.motionRole) - inRoles.begin());
+        ASSERT_LT(slot, inRoles.size()) << where << ": " << layer.id;
+        if (!baseIn) {
+          ASSERT_TRUE(in) << where << ": " << layer.id << " (" << layer.role << ") got no in";
+          EXPECT_EQ(move.motion.type, in->getString("type")) << where << ": " << layer.id;
+          EXPECT_EQ(move.motion.easing, in->getString("easing")) << where << ": " << layer.id;
+          EXPECT_NEAR(move.motion.durationMs, in->getNumber("durationMs"), 1e-9) << where << ": " << layer.id;
+          EXPECT_NEAR(double(slot) * body.in->gapMs + move.motion.startMs, in->getNumber("startMs", 0), 1e-9)
+              << where << ": " << layer.id << " (" << layer.role << ") starts off its slot";
+        }
+        if (!baseOut) {
+          const auto back = size_t(std::find(outRoles.begin(), outRoles.end(), layer.motionRole) - outRoles.begin());
+          ASSERT_TRUE(out) << where << ": " << layer.id << " got no out";
+          EXPECT_EQ(move.motion.type, out->getString("type")) << where << ": " << layer.id;
+          EXPECT_EQ(mirroredEasing(move.motion.easing), out->getString("easing")) << where << ": " << layer.id;
+          EXPECT_NEAR((double(back) * body.in->gapMs + move.motion.startMs) / body.outSpeed, out->getNumber("startMs", 0), 1e-9)
+              << where << ": " << layer.id;
+        }
+      } else if (!layer.owner && !layer.topLevel && !baseIn && !baseOut) {
+        EXPECT_EQ(nullptr, layer.styled->get("animations")) << where << ": " << layer.id << " rides its parent";
+      }
+      if (in || out) {
+        Json::Object entry{{"id", layer.id}, {"role", layer.role}};
+        if (in) entry["in"] = *in;
+        if (out) entry["out"] = *out;
+        if (const auto* stagger = layer.styled->get("stagger")) entry["stagger"] = *stagger;
+        resolved.push_back(Json(std::move(entry)));
+      }
+    }
+    // Spec 5 anti-goal / ruling 19: in-moves finish in about 400-900 ms; tile names and crawls never run past 900 ms.
+    const double inMs = styled->motionSummary().inMs;
+    if (row.kind == "lower third" || row.kind == "Q&A") {
+      EXPECT_GE(inMs, 400) << where << ": in " << inMs << " ms";
+      EXPECT_LE(inMs, 900) << where << ": in " << inMs << " ms (stagger counted at its worst case)";
+    } else {
+      EXPECT_LE(inMs, 900) << where << ": in " << inMs << " ms";
+    }
+    std::printf("[pack-motion] %-36s %-20s in %4.0f ms out %4.0f ms units %zu\n", (row.pack + "/" + row.file).c_str(), row.kind.c_str(),
+                inMs, styled->motionSummary().outMs, styled->motionSummary().units);
+    computed[row.pack + "/" + row.file] = Json(Json::Object{
+        {"template", base->id() + "@" + std::to_string(base->version())}, {"family", family}, {"layers", Json(std::move(resolved))}});
+  }
+  if (update) {
+    std::ofstream out(goldenFile, std::ios::binary);
+    out << "{\n \"note\": \"Per-layer motion each shipped pack row resolves to under its pack style (#1420 Task 12). "
+           "Regenerate with UPDATE_GRAPHICS_FIXTURES=1 after a pack style or template change.\",\n \"rows\": {";
+    size_t i = 0;
+    for (const auto& [key, value] : computed) out << (i++ ? ",\n" : "\n") << "  \"" << key << "\": " << value.stringify();
+    out << "\n }\n}\n";
+    return;
+  }
+  for (const auto& [key, value] : computed) {
+    const auto* want = golden->get("rows")->get(key);
+    ASSERT_TRUE(want) << key << " has no golden row (run with UPDATE_GRAPHICS_FIXTURES=1)";
+    EXPECT_EQ(want->stringify(), value.stringify()) << key;
+  }
+  EXPECT_EQ(golden->get("rows")->asObject().size(), computed.size()) << "the golden has rows no shipped template resolves";
+}
+
+// Spec 6.6 and the 64 MiB tile-plate budget: a pack's Tile name plates never focus-pull and stay within 5 motion units.
+TEST(GraphicsStylePacks, TileNameFamilyNeverFocusPullsAndFitsThePlateBudget) {
+  for (const auto& pack : allPacks()) {
+    std::string error;
+    const auto style = packMotionStyle(pack, error);
+    ASSERT_TRUE(style) << pack << ": " << error;
+    for (const char* file : {"templates/tile-name.json", "templates/tile-name-compact.json"}) {
+      const auto where = pack + "/" + file;
+      const auto base = loadPackTemplate(kPacks, pack, file, error);
+      ASSERT_TRUE(base) << where << ": " << error;
+      EXPECT_EQ("tile-name", corevideo::graphics::motionFamilyOf(base->document())) << where;
+      const auto styled = corevideo::graphics::styleTemplate(base, *style);
+      ASSERT_NE(styled, base) << where << ": the pack style did not apply";
+      forEachLayer(*styled->document().get("layers"), [&](const Json& layer, const Json*) {
+        for (const char* phase : {"in", "out"})
+          if (const auto* move = phaseOf(&layer, phase)) EXPECT_NE("focus", move->getString("type")) << where << ": " << layer.getString("id");
+        EXPECT_EQ(nullptr, layer.get("stagger")) << where << ": " << layer.getString("id");
+      });
+      EXPECT_LE(styled->motionSummary().units + styled->motionSummary().staggerUnits, 5u) << where;
+    }
+  }
+}
+
+// Ruling 22: a crawl rides its band's move; its scroll (speed, pass width, window) is the same styled or not.
+TEST(GraphicsStylePacks, ACrawlRidesItsBandAndScrollsTheSameDistance) {
+  for (const auto& pack : allPacks())
+    for (const auto& file : packTemplateFiles(kPacks, pack)) {
+      std::string error;
+      const auto base = loadPackTemplate(kPacks, pack, file, error);
+      ASSERT_TRUE(base) << pack << "/" << file << ": " << error;
+      if (!base->motionSummary().crawl) continue;
+      const auto where = pack + "/" + file;
+      EXPECT_EQ("crawl", corevideo::graphics::motionFamilyOf(base->document())) << where << " is not stamped motionFamily crawl";
+      const auto style = packMotionStyle(pack, error);
+      ASSERT_TRUE(style) << where << ": " << error;
+      const auto styled = corevideo::graphics::styleTemplate(base, *style);
+      ASSERT_NE(styled, base) << where;
+      forEachLayer(*styled->document().get("layers"), [&](const Json& layer, const Json* parent) {
+        if (layer.getString("type") != "crawl") return;
+        EXPECT_EQ(nullptr, layer.get("animations")) << where << ": the crawl moves on its own";
+        ASSERT_TRUE(parent) << where << ": the crawl is not inside its band";
+        EXPECT_TRUE(phaseOf(parent, "in") && phaseOf(parent, "out")) << where << ": the crawl's band does not move";
+      });
+      const auto manifest = Json::parse(readText(kPacks / pack / "pack.json"));
+      const auto colors = Json::parse(readText(kPacks / pack / manifest->get("palettes")->asArray().front().asString()));
+      const auto brand = corevideo::graphics::graphicsBrand(corevideo::graphics::defaultAppearance("compact-solid"),
+                                                            colors->getString("brand.primary"), false, *colors);
+      GraphicsDrawing before, after;
+      ASSERT_TRUE(base->resolve(base->defaultFields(), brand, before, error)) << where << ": " << error;
+      ASSERT_TRUE(styled->resolve(styled->defaultFields(), brand, after, error)) << where << ": " << error;
+      ASSERT_TRUE(before.crawl && after.crawl) << where;
+      EXPECT_EQ(before.crawl->speed, after.crawl->speed) << where;
+      EXPECT_EQ(before.crawl->passWidth, after.crawl->passWidth) << where;
+      EXPECT_EQ(before.crawl->window.x, after.crawl->window.x) << where;
+      EXPECT_EQ(before.crawl->window.width, after.crawl->window.width) << where;
+      EXPECT_EQ(before.crawl->loop, after.crawl->loop) << where;
+    }
 }
 
 }  // namespace

@@ -15,6 +15,8 @@ public sealed partial class GraphicsDesignerControl
     private readonly ScrollViewer _motionScroll = new() { VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
         HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Visibility = Visibility.Collapsed };
     private string _motionPanelSignature = "";
+    /// <summary>The roles the core inferred on the draft, for the first motion edit's role stamping (Task 14).</summary>
+    private NativeGraphicsLayout? RoleLayout => _session?.RoleLayout;
 
     private void RefreshMotionPanel(IReadOnlyList<GraphicsDesignerRow> rows)
     {
@@ -56,9 +58,9 @@ public sealed partial class GraphicsDesignerControl
             CommitPendingText();
             var applied = Apply(scratch =>
             {
-                if (follows.IsChecked == true) return GraphicsTemplateEditor.SetLayerMotion(scratch, id, phase, null);
+                if (follows.IsChecked == true) return GraphicsTemplateEditor.SetLayerMotion(scratch, id, phase, null, RoleLayout);
                 var bar = GraphicsMotionModel.Bars(scratch, phase).Single(item => item.LayerId == id);
-                return GraphicsTemplateEditor.SetLayerMotion(scratch, id, phase, MotionForBar(scratch, bar, phase));
+                return GraphicsTemplateEditor.SetLayerMotion(scratch, id, phase, MotionForBar(scratch, bar, phase), RoleLayout);
             });
             if (!applied) _motionPanelSignature = "";
             RefreshAll();
@@ -68,7 +70,7 @@ public sealed partial class GraphicsDesignerControl
 
         var moves = new Grid { RowSpacing = 4, ColumnSpacing = 4 };
         for (var i = 0; i < 4; i++) moves.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
-        for (var i = 0; i < 2; i++) moves.RowDefinitions.Add(new() { Height = GridLength.Auto });
+        for (var i = 0; i < (GraphicsMotionModel.Moves.Count + 3) / 4; i++) moves.RowDefinitions.Add(new() { Height = GridLength.Auto });
         for (var i = 0; i < GraphicsMotionModel.Moves.Count; i++)
         {
             var (type, label) = GraphicsMotionModel.Moves[i];
@@ -88,7 +90,7 @@ public sealed partial class GraphicsDesignerControl
                     var start = GraphicsTemplateEditor.LayerMotion(scratch, id, phase)?.StartMs ?? 0;
                     var move = GraphicsMotionModel.DefaultFor(type);
                     return GraphicsTemplateEditor.SetLayerMotion(scratch, id, phase,
-                        move with { StartMs = Math.Min(start, 3000 - move.DurationMs) });
+                        move with { StartMs = Math.Min(start, 3000 - move.DurationMs) }, RoleLayout);
                 });
             };
             Grid.SetColumn(button, i % 4); Grid.SetRow(button, i / 4); moves.Children.Add(button);
@@ -103,8 +105,21 @@ public sealed partial class GraphicsDesignerControl
         timing.Children.Add(startBox);
         Grid.SetColumn(durationBox, 1); timing.Children.Add(durationBox);
         _motionPanel.Children.Add(timing);
-        _motionPanel.Children.Add(MotionChoice(id, phase, "Feel", GraphicsMotionModel.Feels, basis.Easing,
-            canEdit && own is not null, (move, choice) => move with { Easing = choice }));
+        _motionPanel.Children.Add(MotionChoice(id, phase, "Feel", GraphicsMotionModel.FeelsFor(basis.Type), basis.Easing,
+            canEdit && own is not null, (move, choice) => move with { Easing = choice,
+                Overshoot = choice == "back-out" ? move.Overshoot ?? 0.5 : null }));
+        if (GraphicsMotionModel.Amounts(basis.Easing) is { Count: > 0 } amounts)
+            _motionPanel.Children.Add(MotionChoice(id, phase, "Amount", amounts,
+                (basis.Overshoot ?? 0.5).ToString(CultureInfo.InvariantCulture), canEdit && own is not null,
+                (move, choice) => move with { Overshoot = double.Parse(choice, CultureInfo.InvariantCulture) }));
+        if (GraphicsMotionModel.Scales(basis.Type) is { Count: > 0 } scales)
+            _motionPanel.Children.Add(MotionChoice(id, phase, "Scale", scales,
+                (basis.From ?? 1.06).ToString(CultureInfo.InvariantCulture), canEdit,
+                (move, choice) => move with { From = double.Parse(choice, CultureInfo.InvariantCulture) }));
+        if (GraphicsMotionModel.Blurs(basis.Type) is { Count: > 0 } blurs)
+            _motionPanel.Children.Add(MotionChoice(id, phase, "Blur", blurs,
+                (basis.Radius ?? 12).ToString(CultureInfo.InvariantCulture), canEdit,
+                (move, choice) => move with { Radius = double.Parse(choice, CultureInfo.InvariantCulture) }));
         if (GraphicsMotionModel.Directions(basis.Type) is { Count: > 0 } directions)
             _motionPanel.Children.Add(MotionChoice(id, phase, basis.Type == "grow" ? "Grows" : "From", directions,
                 basis.Direction, canEdit, (move, choice) => move with { Direction = choice }));
@@ -212,7 +227,7 @@ public sealed partial class GraphicsDesignerControl
                     var own = GraphicsTemplateEditor.LayerMotion(scratch, id, phase)
                         ?? throw new InvalidOperationException("Give this layer its own motion first.");
                     return GraphicsTemplateEditor.SetLayerMotion(scratch, id, phase,
-                        duration ? own with { DurationMs = value } : own with { StartMs = value });
+                        duration ? own with { DurationMs = value } : own with { StartMs = value }, RoleLayout);
                 });
             }
             catch (InvalidDataException ex) { Say(ex.Message); return false; }
@@ -237,7 +252,7 @@ public sealed partial class GraphicsDesignerControl
             {
                 var own = GraphicsTemplateEditor.LayerMotion(scratch, id, phase)
                     ?? throw new InvalidOperationException("Give this layer its own motion first.");
-                return GraphicsTemplateEditor.SetLayerMotion(scratch, id, phase, change(own, choice));
+                return GraphicsTemplateEditor.SetLayerMotion(scratch, id, phase, change(own, choice), RoleLayout);
             }));
         };
         return combo;

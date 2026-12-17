@@ -37,7 +37,8 @@ public sealed class GraphicsRowThumbnails : IDisposable
     /// each of these waits in turn, then parked until a new core epoch or the template library becoming ready re-arms it once.</summary>
     public static readonly IReadOnlyList<TimeSpan> TransientBackoff = [TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(4), TimeSpan.FromSeconds(16)];
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
-    public static readonly IReadOnlyList<string> TransientReasons = ["template-library-busy", "graphics-command-overloaded", "thumbnail-queue-full", GraphicsCommandGateway.ThumbnailYielded];
+    public static readonly IReadOnlyList<string> TransientReasons = ["template-library-busy", "graphics-command-overloaded", "thumbnail-queue-full", GraphicsCommandGateway.ThumbnailYielded,
+        GraphicsMotionStyleChoice.PreparingReason];   // a styled definition still resolving on the core's worker (#1420 T9-c2)
     public const string RetainedReason = "thumbnail-subjects-retained";
 
     private readonly GraphicsWorkspaceLibrary _library;
@@ -162,6 +163,9 @@ public sealed class GraphicsRowThumbnails : IDisposable
         if (!declarative) body["style"] = new NativeGraphicsDraft(templateId, version, default, row.Style, new NativeGraphicsAnimations()).StyleWire();
         else if (palette is not null) body["palette"] = new SortedDictionary<string, string>(palette.ToDictionary(p => p.Key, p => p.Value), StringComparer.Ordinal);
         if (row.Image is not null) body["image"] = row.Image;
+        // #1420 Task 10 (T9-c1): the style the row's instance is sent, so the thumbnail key equals Program's content hash. The request has no
+        // `animations` (the core assumes own), so a row that plays whole (its own Slide / Fade / Cut) sends none.
+        if (row.Motion is null && GraphicsMotionStyleChoice.For(installed, document.Playlist, state.TemplateSummary) is { } motionStyle) body["motionStyle"] = motionStyle;
         return body;
     }
 

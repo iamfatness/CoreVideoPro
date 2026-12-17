@@ -1,7 +1,7 @@
 {
  "schemaVersion": 1,
  "templateId": "esports-neon-tile-name-compact",
- "templateVersion": 1,
+ "templateVersion": 2,
  "name": "Esports Neon tile name (compact)",
  "family": "lower-third",
  "canvas": {
@@ -65,20 +65,7 @@
      0.24
     ]
    ],
-   "animations": {
-    "in": {
-     "type": "cut",
-     "startMs": 0,
-     "durationMs": 0,
-     "easing": "ease-out"
-    },
-    "out": {
-     "type": "cut",
-     "startMs": 0,
-     "durationMs": 0,
-     "easing": "ease-out"
-    }
-   }
+   "role": "plate"
   },
   {
    "id": "accent-bar",
@@ -90,20 +77,7 @@
    "fill": {
     "token": "brand.accent"
    },
-   "animations": {
-    "in": {
-     "type": "cut",
-     "startMs": 80,
-     "durationMs": 0,
-     "easing": "ease-out"
-    },
-    "out": {
-     "type": "cut",
-     "startMs": 0,
-     "durationMs": 0,
-     "easing": "ease-out"
-    }
-   }
+   "role": "accent"
   },
   {
    "id": "name-text",
@@ -127,25 +101,14 @@
    "overflow": "ellipsis",
    "textTransform": "uppercase",
    "letterSpacing": 0.08,
-   "animations": {
-    "in": {
-     "type": "cut",
-     "startMs": 160,
-     "durationMs": 0,
-     "easing": "ease-out"
-    },
-    "out": {
-     "type": "cut",
-     "startMs": 0,
-     "durationMs": 0,
-     "easing": "ease-out"
-    }
-   }
+   "role": "primary"
   }
  ],
  "animations": {
   "in": {
-   "type": "none"
+   "type": "fade",
+   "durationMs": 180,
+   "easing": "ease-out"
   },
   "out": {
    "type": "fade",

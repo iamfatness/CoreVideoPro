@@ -1,7 +1,7 @@
 {
  "schemaVersion": 1,
  "templateId": "esports-neon-segment-opener",
- "templateVersion": 1,
+ "templateVersion": 2,
  "name": "Esports: Neon segment opener",
  "family": "title",
  "canvas": {
@@ -51,7 +51,8 @@
    "height": 280,
    "fill": {
     "token": "brand.primary"
-   }
+   },
+   "role": "plate"
   },
   {
    "id": "up-0",
@@ -64,7 +65,8 @@
    "stroke": {
     "token": "brand.accent"
    },
-   "strokeWidth": 8
+   "strokeWidth": 8,
+   "role": "accent"
   },
   {
    "id": "down-0",
@@ -77,7 +79,8 @@
    "stroke": {
     "token": "brand.accent"
    },
-   "strokeWidth": 8
+   "strokeWidth": 8,
+   "role": "accent"
   },
   {
    "id": "up-1",
@@ -90,7 +93,8 @@
    "stroke": {
     "token": "brand.accent"
    },
-   "strokeWidth": 8
+   "strokeWidth": 8,
+   "role": "accent"
   },
   {
    "id": "down-1",
@@ -103,7 +107,8 @@
    "stroke": {
     "token": "brand.accent"
    },
-   "strokeWidth": 8
+   "strokeWidth": 8,
+   "role": "accent"
   },
   {
    "id": "up-2",
@@ -116,7 +121,8 @@
    "stroke": {
     "token": "brand.accent"
    },
-   "strokeWidth": 8
+   "strokeWidth": 8,
+   "role": "accent"
   },
   {
    "id": "down-2",
@@ -129,7 +135,8 @@
    "stroke": {
     "token": "brand.accent"
    },
-   "strokeWidth": 8
+   "strokeWidth": 8,
+   "role": "accent"
   },
   {
    "id": "show",
@@ -153,7 +160,8 @@
    "overflow": "ellipsis",
    "textTransform": "uppercase",
    "letterSpacing": 0.1,
-   "collapseWhenEmpty": true
+   "collapseWhenEmpty": true,
+   "role": "label"
   },
   {
    "id": "segment",
@@ -175,7 +183,8 @@
    "align": "left",
    "maxLines": 1,
    "overflow": "ellipsis",
-   "minFontSize": 40
+   "minFontSize": 40,
+   "role": "primary"
   },
   {
    "id": "credit",
@@ -198,7 +207,8 @@
    "maxLines": 1,
    "overflow": "ellipsis",
    "minFontSize": 20,
-   "collapseWhenEmpty": true
+   "collapseWhenEmpty": true,
+   "role": "secondary"
   }
  ],
  "animations": {

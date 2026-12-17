@@ -303,10 +303,11 @@ jobs:
       # added there and not here still gates CI through this step.
       - name: Metal compositor tests
         run: ./native/build-metal/corevideo-native-tests --gtest_filter='MetalCompositor.*-MetalCompositor.VcamTapDeliversEveryRenderedFrame:MetalCompositor.VcamTapPreparationNeverStallsTheRenderTick'
-      # P9 glass parity is judged against the shared CPU reference; its own step
-      # so the [backdrop-parity] lines show in the log (ctest prints failures only).
+      # P9 glass and #1420 focus pull parity are judged against the shared CPU
+      # reference; their own step so the [backdrop-parity] / [focus-parity] lines
+      # show in the log (ctest prints failures only).
       - name: Metal backdrop blur tests
-        run: ./native/build-metal/corevideo-native-tests --gtest_filter='MetalBackdropBlur*'
+        run: ./native/build-metal/corevideo-native-tests --gtest_filter='MetalBackdropBlur*:MetalFocusBlur*'
       - name: AVFoundation encoder tests
         run: ./native/build-metal/corevideo-native-tests --gtest_filter='AvfEncoderRecording.*'
       - name: CoreAudio adapter tests

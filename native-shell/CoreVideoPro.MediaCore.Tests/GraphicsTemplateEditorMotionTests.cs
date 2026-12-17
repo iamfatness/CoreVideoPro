@@ -72,6 +72,11 @@ public sealed class GraphicsTemplateEditorMotionTests
         scratch = GraphicsTemplateEditor.SetLayerMotion(scratch, "text-1", "in", new("fade", 100, 250));
         scratch = GraphicsTemplateEditor.Group(scratch, "title-label").Scratch;
         scratch = GraphicsTemplateEditor.SetLayerMotion(scratch, "group-1", "in", new("slide", 0, 400, "ease-in-out", "left", FromEdge: true));
+        // Task 14: a push, a focus pull, an overshoot and an explicit role, in the shape the Designer writes.
+        scratch = GraphicsTemplateEditor.SetLayerMotion(scratch, "plate", "in", GraphicsMotionModel.DefaultFor("push"));
+        scratch = GraphicsTemplateEditor.SetLayerMotion(scratch, "name-label", "in", GraphicsMotionModel.DefaultFor("focus") with { StartMs = 200 });
+        scratch = GraphicsTemplateEditor.SetLayerMotion(scratch, "accent", "in", new("grow", 0, 300, "back-out", "down", Overshoot: 0.25));
+        scratch = GraphicsTemplateEditor.SetLayerRole(scratch, "accent", "accent");
 
         var root = new DirectoryInfo(AppContext.BaseDirectory);
         while (root is not null && !File.Exists(Path.Combine(root.FullName, "native", "CMakeLists.txt"))) root = root.Parent;
@@ -80,6 +85,215 @@ public sealed class GraphicsTemplateEditorMotionTests
         if (Environment.GetEnvironmentVariable("UPDATE_GRAPHICS_FIXTURES") == "1")
             File.WriteAllText(fixture, JsonNode.Parse(scratch.Manifest)!.ToJsonString(new() { WriteIndented = true }) + Environment.NewLine);
         Assert.True(JsonNode.DeepEquals(JsonNode.Parse(File.ReadAllText(fixture)), JsonNode.Parse(scratch.Manifest)));
+    }
+
+    private static JsonNode LayerJson(NativeGraphicsScratch scratch, string id) =>
+        JsonNode.Parse(GraphicsTemplateEditor.Layer(scratch, id).GetRawText())!;
+
+    private static NativeGraphicsLayout SeedLayout() => new()
+    {
+        Width = 1060, Height = 168,
+        Nodes =
+        [
+            new() { Id = "plate", Type = "rect", Role = "plate", RoleInferred = true, Visible = true },
+            new() { Id = "accent", Type = "rect", Role = "accent", RoleInferred = true, Visible = true },
+            new() { Id = "name-label", Type = "text", Role = "primary", RoleInferred = true, Visible = true },
+            new() { Id = "title-label", Type = "text", Role = "secondary", RoleInferred = true, Visible = true },
+        ]
+    };
+
+    [Fact]
+    public void PushFocusAndOvershootWriteTheNativeShapeAndRoundTrip()
+    {
+        var push = GraphicsMotionModel.DefaultFor("push");
+        Assert.Equal(new GraphicsLayerMotion("push", 0, 380, "expo-out", From: 1.06), push);
+        Assert.Equal(new GraphicsLayerMotion("focus", 0, 340, "expo-out", Radius: 12), GraphicsMotionModel.DefaultFor("focus"));
+        var scratch = GraphicsTemplateEditor.SetLayerMotion(Seed(), "plate", "in", push);
+        scratch = GraphicsTemplateEditor.SetLayerMotion(scratch, "name-label", "in", GraphicsMotionModel.DefaultFor("focus"));
+        scratch = GraphicsTemplateEditor.SetLayerMotion(scratch, "accent", "in", new("wipe", 0, 300, "back-out", "left", Overshoot: 0.5));
+        Assert.True(JsonNode.DeepEquals(JsonNode.Parse("""{"type":"push","startMs":0,"durationMs":380,"easing":"expo-out","from":1.06}"""),
+            LayerJson(scratch, "plate")["animations"]!["in"]));
+        Assert.True(JsonNode.DeepEquals(JsonNode.Parse("""{"type":"focus","startMs":0,"durationMs":340,"easing":"expo-out","radius":12}"""),
+            LayerJson(scratch, "name-label")["animations"]!["in"]));
+        Assert.True(JsonNode.DeepEquals(JsonNode.Parse("""{"type":"wipe","startMs":0,"durationMs":300,"easing":"back-out","direction":"left","overshoot":0.5}"""),
+            LayerJson(scratch, "accent")["animations"]!["in"]));
+        Assert.Equal(push, GraphicsTemplateEditor.LayerMotion(scratch, "plate", "in"));
+        Assert.Equal(new GraphicsLayerMotion("focus", 0, 340, "expo-out", Radius: 12), GraphicsTemplateEditor.LayerMotion(scratch, "name-label", "in"));
+        Assert.Equal(new GraphicsLayerMotion("wipe", 0, 300, "back-out", "left", Overshoot: 0.5), GraphicsTemplateEditor.LayerMotion(scratch, "accent", "in"));
+        // The mirrored Out reverses Overshoot to Ease in and drops its amount.
+        Assert.True(JsonNode.DeepEquals(JsonNode.Parse("""{"type":"wipe","startMs":80,"durationMs":300,"easing":"ease-in","direction":"left"}"""),
+            LayerJson(scratch, "accent")["animations"]!["out"]));
+        var bars = GraphicsMotionModel.Bars(scratch, "in");
+        Assert.Equal("Push in", bars.Single(bar => bar.LayerId == "plate").Caption);
+        Assert.Equal("Focus pull", bars.Single(bar => bar.LayerId == "name-label").Caption);
+        scratch = GraphicsTemplateEditor.SetLayerMotion(scratch, "plate", "in", push with { From = 0.92, Easing = "back-out", Overshoot = 1 });
+        Assert.Equal("Pull in", GraphicsMotionModel.Bars(scratch, "in").Single(bar => bar.LayerId == "plate").Caption);
+        Assert.Equal(push with { From = 0.92, Easing = "back-out", Overshoot = 1 }, GraphicsTemplateEditor.LayerMotion(scratch, "plate", "in"));
+        // An anchored push (a pack layer's held edge) keeps its direction.
+        scratch = GraphicsTemplateEditor.SetLayerMotion(scratch, "plate", "in", push with { Direction = "left" });
+        Assert.Equal("left", LayerJson(scratch, "plate")["animations"]!["in"]!["direction"]!.GetValue<string>());
+        Assert.Equal(push with { Direction = "left" }, GraphicsTemplateEditor.LayerMotion(scratch, "plate", "in"));
+
+        Assert.Equal(["1.04", "1.06", "1.12", "0.92"], GraphicsMotionModel.Scales("push").Select(choice => choice.Id));
+        Assert.Equal("Pull in 0.92×", GraphicsMotionModel.Scales("push")[3].Label);
+        Assert.Empty(GraphicsMotionModel.Scales("fade"));
+        Assert.Equal(["4 px", "8 px", "12 px", "16 px", "24 px"], GraphicsMotionModel.Blurs("focus").Select(choice => choice.Label));
+        Assert.Equal(["4", "8", "12", "16", "24"], GraphicsMotionModel.Blurs("focus").Select(choice => choice.Id));
+        Assert.Empty(GraphicsMotionModel.Blurs("push"));
+        Assert.Equal([("0.25", "Light"), ("0.5", "Medium"), ("1", "Strong")], GraphicsMotionModel.Amounts("back-out"));
+        Assert.Empty(GraphicsMotionModel.Amounts("ease-out"));
+        Assert.Contains(("push", "Push"), GraphicsMotionModel.Moves);
+        Assert.Contains(("focus", "Focus pull"), GraphicsMotionModel.Moves);
+        Assert.Contains(("back-out", "Overshoot"), GraphicsMotionModel.Feels);
+
+        Assert.Equal("Choose a scale from the list.", Assert.Throws<InvalidDataException>(() =>
+            GraphicsTemplateEditor.SetLayerMotion(Seed(), "plate", "in", push with { From = 1.5 })).Message);
+        Assert.Equal("Choose a scale from the list.", Assert.Throws<InvalidDataException>(() =>
+            GraphicsTemplateEditor.SetLayerMotion(Seed(), "plate", "in", new("fade", 0, 250, From: 1.06))).Message);
+        Assert.Equal("Choose a blur from the list.", Assert.Throws<InvalidDataException>(() =>
+            GraphicsTemplateEditor.SetLayerMotion(Seed(), "plate", "in", new("focus", 0, 340, Radius: 30))).Message);
+        Assert.Equal("Choose an amount from the list.", Assert.Throws<InvalidDataException>(() =>
+            GraphicsTemplateEditor.SetLayerMotion(Seed(), "plate", "in", new("wipe", 0, 300, "back-out", "left", Overshoot: 2))).Message);
+        Assert.Equal("Choose an amount from the list.", Assert.Throws<InvalidDataException>(() =>
+            GraphicsTemplateEditor.SetLayerMotion(Seed(), "plate", "in", new("wipe", 0, 300, "ease-out", "left", Overshoot: 0.5))).Message);
+    }
+
+    [Fact]
+    public void OvershootIsOfferedOnlyForSpatialMoves()
+    {
+        foreach (var (type, _) in GraphicsMotionModel.Moves)
+        {
+            var spatial = type is "slide" or "rise" or "wipe" or "grow" or "push" or "pop";
+            Assert.Equal(spatial, GraphicsMotionModel.FeelsFor(type).Any(choice => choice.Id == "back-out"));
+            Assert.Equal(GraphicsMotionModel.Feels.Count - (spatial ? 0 : 1), GraphicsMotionModel.FeelsFor(type).Count);
+        }
+        Assert.Equal("Overshoot needs a move that travels or scales.", Assert.Throws<InvalidDataException>(() =>
+            GraphicsTemplateEditor.SetLayerMotion(Seed(), "plate", "in", new("fade", 0, 250, "back-out"))).Message);
+        Assert.Throws<InvalidDataException>(() =>
+            GraphicsTemplateEditor.SetLayerMotion(Seed(), "plate", "in", GraphicsMotionModel.DefaultFor("focus") with { Easing = "back-out" }));
+        // Pop with Overshoot is accepted and defaults to Medium.
+        var scratch = GraphicsTemplateEditor.SetLayerMotion(Seed(), "plate", "in", new("pop", 0, 350, "back-out"));
+        Assert.Equal(0.5, GraphicsTemplateEditor.LayerMotion(scratch, "plate", "in")!.Overshoot);
+    }
+
+    [Fact]
+    public void RoleShowsAutoAndOverrideRoundTrips()
+    {
+        var layout = SeedLayout();
+        var scratch = Seed();
+        Assert.Equal(("primary", true), GraphicsTemplateEditor.LayerRole(scratch, "name-label", layout));
+        Assert.Equal(("", true), GraphicsTemplateEditor.LayerRole(scratch, "name-label", null));
+        scratch = GraphicsTemplateEditor.SetLayerRole(scratch, "name-label", "label");
+        Assert.Equal(("label", false), GraphicsTemplateEditor.LayerRole(scratch, "name-label", layout));
+        Assert.Equal("label", LayerJson(scratch, "name-label")["role"]!.GetValue<string>());
+        // A layout that still reports the old explicit role is not taken as the inferred one.
+        var stale = layout with { Nodes = [.. layout.Nodes.Select(node => node.Id == "name-label" ? node with { Role = "label", RoleInferred = false } : node)] };
+        // Designer edits and the saved manifest keep the role (T1-cv1).
+        scratch = GraphicsTemplateEditor.SetLayerMotion(scratch, "name-label", "in", GraphicsMotionModel.DefaultFor("focus"), layout);
+        scratch = GraphicsTemplateEditor.SetLabel(scratch, "name-label", "Guest name");
+        scratch = GraphicsTemplateEditor.Group(scratch, "name-label").Scratch;
+        scratch = GraphicsTemplateEditor.Duplicate(scratch, "name-label", out var copy);
+        Assert.Equal(("label", false), GraphicsTemplateEditor.LayerRole(scratch, "name-label", layout));
+        Assert.Equal(("label", false), GraphicsTemplateEditor.LayerRole(scratch, copy, layout));
+        // The manifest a save writes is the scratch manifest.
+        Assert.Equal("label", JsonNode.Parse(scratch.Manifest)!
+            ["layers"]!.AsArray().SelectMany(Flatten).First(node => node["id"]!.GetValue<string>() == "name-label")["role"]!.GetValue<string>());
+        scratch = GraphicsTemplateEditor.SetLayerRole(scratch, "name-label", null);
+        Assert.Null(LayerJson(scratch, "name-label")["role"]);
+        Assert.Equal(("", true), GraphicsTemplateEditor.LayerRole(scratch, "name-label", stale));
+        Assert.Equal(("primary", true), GraphicsTemplateEditor.LayerRole(scratch, "name-label", layout));
+        Assert.Same(scratch, GraphicsTemplateEditor.SetLayerRole(scratch, "name-label", null));
+        Assert.Equal("Choose a role from the list.", Assert.Throws<InvalidDataException>(() =>
+            GraphicsTemplateEditor.SetLayerRole(scratch, "name-label", "hero")).Message);
+        Assert.Equal(["plate", "accent", "primary", "secondary", "label", "media", "decoration", "crawl"],
+            GraphicsMotionModel.Roles.Select(choice => choice.Id));
+    }
+
+    private static IEnumerable<JsonNode> Flatten(JsonNode? node) =>
+        node is null ? [] : [node, .. (node["children"] as JsonArray ?? new JsonArray()).SelectMany(Flatten)];
+
+    [Fact]
+    public void FirstMotionEditMaterializesInferredRoles()
+    {
+        var layout = SeedLayout();
+        var scratch = GraphicsTemplateEditor.SetLayerMotion(Seed(), "plate", "in", GraphicsMotionModel.DefaultFor("push"), layout);
+        foreach (var node in layout.Nodes)
+            Assert.Equal(node.Role, LayerJson(scratch, node.Id)["role"]!.GetValue<string>());
+        // Only the first edit stamps: later edits never rewrite roles.
+        var changed = layout with { Nodes = [.. layout.Nodes.Select(node => node with { Role = "decoration" })] };
+        scratch = GraphicsTemplateEditor.SetLayerMotion(scratch, "accent", "in", GraphicsMotionModel.DefaultFor("wipe"), changed);
+        Assert.Equal("accent", LayerJson(scratch, "accent")["role"]!.GetValue<string>());
+
+        // Ruling 10: a design that already has layer motion and no roles (an old design) is never stamped,
+        // so an unrelated edit cannot re-animate it; it becomes styled only when the operator sets a Role.
+        var legacy = Legacy();
+        legacy = GraphicsTemplateEditor.SetLayerMotion(legacy, "accent", "in", GraphicsMotionModel.DefaultFor("grow"), layout);
+        Assert.All(layout.Nodes, node => Assert.Null(LayerJson(legacy, node.Id)["role"]));
+        // ... nor marked for a later stamp when no layout is known (T14-I1 keeps ruling 10).
+        legacy = GraphicsTemplateEditor.SetLayerMotion(legacy, "plate", "in", GraphicsMotionModel.DefaultFor("push"));
+        Assert.False(GraphicsTemplateEditor.RolesPending(legacy));
+        Assert.Same(legacy, GraphicsTemplateEditor.CompletePendingRoles(legacy, layout));
+        Assert.All(layout.Nodes, node => Assert.Null(LayerJson(legacy, node.Id)["role"]));
+
+        // A design with an explicit role already is not stamped either.
+        var authored = GraphicsTemplateEditor.SetLayerRole(Seed(), "accent", "decoration");
+        authored = GraphicsTemplateEditor.SetLayerMotion(authored, "plate", "in", GraphicsMotionModel.DefaultFor("fade"), layout);
+        Assert.Null(LayerJson(authored, "plate")["role"]);
+        Assert.Equal("decoration", LayerJson(authored, "accent")["role"]!.GetValue<string>());
+
+        // Removing motion that is not there is no edit and stamps nothing; a node the layout does not know stays auto.
+        var seed = Seed();
+        Assert.Same(seed, GraphicsTemplateEditor.SetLayerMotion(seed, "plate", "in", null, layout));
+        var partial = layout with { Nodes = [layout.Nodes[0]] };
+        var some = GraphicsTemplateEditor.SetLayerMotion(Seed(), "accent", "in", GraphicsMotionModel.DefaultFor("fade"), partial);
+        Assert.Equal("plate", LayerJson(some, "plate")["role"]!.GetValue<string>());
+        Assert.Null(LayerJson(some, "accent")["role"]);
+    }
+
+    /// <summary>An old design: baked layer motion (a preset writes it without stamping) and no roles.</summary>
+    private static NativeGraphicsScratch Legacy() => GraphicsTemplateEditor.ApplyMotionPreset(Seed(), "everything-fades");
+
+    [Fact]
+    public void NullLayoutFirstEditDefersTheRoleStampUntilTheLayoutArrives()
+    {
+        // T14-I1: the first move given before the core reported the draft layout marks the stamp pending,
+        // never a silently legacy design.
+        var layout = SeedLayout();
+        var scratch = GraphicsTemplateEditor.SetLayerMotion(Seed(), "plate", "in", GraphicsMotionModel.DefaultFor("push"));
+        Assert.True(GraphicsTemplateEditor.RolesPending(scratch));
+        Assert.All(layout.Nodes, node => Assert.Null(LayerJson(scratch, node.Id)["role"]));
+        Assert.True(JsonNode.Parse(scratch.Manifest)!["metadata"]!["motionRolesPending"]!.GetValue<bool>());
+        // More edits before the layout keep it pending; an explicit Role set meanwhile is kept.
+        scratch = GraphicsTemplateEditor.SetLayerMotion(scratch, "accent", "in", GraphicsMotionModel.DefaultFor("wipe"));
+        scratch = GraphicsTemplateEditor.SetLayerRole(scratch, "name-label", "label");
+        Assert.True(GraphicsTemplateEditor.RolesPending(scratch));
+        var done = GraphicsTemplateEditor.CompletePendingRoles(scratch, layout);
+        Assert.False(GraphicsTemplateEditor.RolesPending(done));
+        Assert.Null(JsonNode.Parse(done.Manifest)!["metadata"]);
+        Assert.Equal(["plate", "accent", "label", "secondary"], layout.Nodes.Select(node => LayerJson(done, node.Id)["role"]!.GetValue<string>()));
+        Assert.Same(done, GraphicsTemplateEditor.CompletePendingRoles(done, layout));
+        // A motion edit that arrives with the layout completes the pending stamp itself.
+        var viaEdit = GraphicsTemplateEditor.SetLayerMotion(scratch, "plate", "in", GraphicsMotionModel.DefaultFor("fade"), layout);
+        Assert.False(GraphicsTemplateEditor.RolesPending(viaEdit));
+        Assert.Equal("plate", LayerJson(viaEdit, "plate")["role"]!.GetValue<string>());
+        // Existing metadata survives the mark and its removal.
+        var mirrored = GraphicsTemplateEditor.SetOutMirrorsIn(Seed(), false);
+        var marked = GraphicsTemplateEditor.SetLayerMotion(mirrored, "plate", "in", GraphicsMotionModel.DefaultFor("fade"));
+        var completed = GraphicsTemplateEditor.CompletePendingRoles(marked, layout);
+        Assert.False(JsonNode.Parse(completed.Manifest)!["metadata"]!["motionOutMirrorsIn"]!.GetValue<bool>());
+        Assert.Null(JsonNode.Parse(completed.Manifest)!["metadata"]!["motionRolesPending"]);
+    }
+
+    [Fact]
+    public void MotionPresetsWriteNoRolesAndNoPendingStamp()
+    {
+        // A preset is an explicit whole-graphic choice: it opts the design out of the pack style (legacy) until a Role is set.
+        foreach (var (preset, _) in GraphicsMotionModel.Presets)
+        {
+            var scratch = GraphicsTemplateEditor.ApplyMotionPreset(Seed(), preset);
+            Assert.False(GraphicsTemplateEditor.RolesPending(scratch));
+            Assert.All(new[] { "plate", "accent", "name-label", "title-label" }, id => Assert.Null(LayerJson(scratch, id)["role"]));
+        }
     }
 
     [Fact]

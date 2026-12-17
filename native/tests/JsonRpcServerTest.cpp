@@ -1482,15 +1482,23 @@ TEST(JsonRpcServer, CompactCatalogOmitsVersionOneOnlyForClientsThatReadTheDefaul
   using corevideo::rpc::Json;
   corevideo::core::MediaCore core(corevideo::modules::createStubModules());
   corevideo::rpc::JsonRpcServer server(core);
-  for (bool compact : {false, true, false}) {
+  // 0: no default; 1: the original convention; 2: the WinUI shell since the packs moved to version 2 (#1420 Task 12);
+  // 7: unknown, so no default. The stub catalog is all version 1.
+  for (int version : {0, 1, 2, 7, 0}) {
     auto hello = Json::Object{{"id","hello"},{"type","handshake"},{"graphicsCatalog","fetch"}};
-    if (compact) hello["graphicsCatalogDefaultVersion"] = 1;
-    server.handle(hello);
+    if (version) hello["graphicsCatalogDefaultVersion"] = version;
+    const auto reply = server.handle(hello);
+    const bool known = version == 1 || version == 2;
+    const auto* echo = reply.get("result") ? reply.get("result")->get("graphicsCatalogDefaultVersion") : reply.get("graphicsCatalogDefaultVersion");
+    EXPECT_EQ(known, echo != nullptr) << version;
+    if (echo) EXPECT_EQ(version, int(echo->asNumber()));
     auto response = server.handle(Json::Object{{"id","sync"},{"type","media-core-sync"},{"commands",Json::Array{}}});
     const auto& rows = response.get("snapshot")->get("graphics")->get("templates")->asArray();
     ASSERT_FALSE(rows.empty());
-    for (const auto& row : rows)
-      if (row.getNumber("templateVersion", 1) == 1) EXPECT_EQ(row.get("templateVersion") == nullptr, compact);
+    for (const auto& row : rows) {
+      ASSERT_TRUE(row.get("templateVersion") == nullptr || row.getNumber("templateVersion") == 1) << row.stringify();
+      EXPECT_EQ(row.get("templateVersion") == nullptr, version == 1) << version << ": " << row.stringify();
+    }
   }
 }
 TEST(JsonRpcServer, TemplateCatalogFetchIsAnsweredWithoutCoreMutexOrAResponseAssemblySlot) {

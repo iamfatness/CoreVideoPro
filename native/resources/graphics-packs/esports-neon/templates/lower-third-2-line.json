@@ -1,7 +1,7 @@
 {
  "schemaVersion": 1,
  "templateId": "esports-neon-lower-third-2-line",
- "templateVersion": 1,
+ "templateVersion": 2,
  "name": "Esports Neon two-line",
  "family": "lower-third",
  "canvas": {
@@ -72,26 +72,13 @@
      0.24
     ]
    ],
+   "role": "plate",
    "shadow": {
     "color": {
      "token": "brand.accent"
     },
     "blur": 14,
     "spread": 1
-   },
-   "animations": {
-    "in": {
-     "type": "cut",
-     "startMs": 0,
-     "durationMs": 0,
-     "easing": "ease-out"
-    },
-    "out": {
-     "type": "cut",
-     "startMs": 0,
-     "durationMs": 0,
-     "easing": "ease-out"
-    }
    }
   },
   {
@@ -101,6 +88,7 @@
    "y": 32,
    "width": 880,
    "height": 124,
+   "role": "decoration",
    "children": [
     {
      "id": "scan-0",
@@ -112,7 +100,8 @@
      "fill": {
       "token": "brand.onPrimary"
      },
-     "opacity": 0.07
+     "opacity": 0.07,
+     "role": "decoration"
     },
     {
      "id": "scan-1",
@@ -124,7 +113,8 @@
      "fill": {
       "token": "brand.onPrimary"
      },
-     "opacity": 0.07
+     "opacity": 0.07,
+     "role": "decoration"
     },
     {
      "id": "scan-2",
@@ -136,7 +126,8 @@
      "fill": {
       "token": "brand.onPrimary"
      },
-     "opacity": 0.07
+     "opacity": 0.07,
+     "role": "decoration"
     },
     {
      "id": "scan-3",
@@ -148,7 +139,8 @@
      "fill": {
       "token": "brand.onPrimary"
      },
-     "opacity": 0.07
+     "opacity": 0.07,
+     "role": "decoration"
     },
     {
      "id": "scan-4",
@@ -160,7 +152,8 @@
      "fill": {
       "token": "brand.onPrimary"
      },
-     "opacity": 0.07
+     "opacity": 0.07,
+     "role": "decoration"
     },
     {
      "id": "scan-5",
@@ -172,7 +165,8 @@
      "fill": {
       "token": "brand.onPrimary"
      },
-     "opacity": 0.07
+     "opacity": 0.07,
+     "role": "decoration"
     },
     {
      "id": "scan-6",
@@ -184,7 +178,8 @@
      "fill": {
       "token": "brand.onPrimary"
      },
-     "opacity": 0.07
+     "opacity": 0.07,
+     "role": "decoration"
     },
     {
      "id": "scan-7",
@@ -196,19 +191,14 @@
      "fill": {
       "token": "brand.onPrimary"
      },
-     "opacity": 0.07
+     "opacity": 0.07,
+     "role": "decoration"
     }
    ],
    "animations": {
     "in": {
      "type": "cut",
      "startMs": 80,
-     "durationMs": 0,
-     "easing": "ease-out"
-    },
-    "out": {
-     "type": "cut",
-     "startMs": 0,
      "durationMs": 0,
      "easing": "ease-out"
     }
@@ -224,23 +214,10 @@
    "fill": {
     "token": "brand.accent"
    },
+   "role": "accent",
    "loop": {
     "type": "pulse",
     "periodMs": 1600
-   },
-   "animations": {
-    "in": {
-     "type": "cut",
-     "startMs": 160,
-     "durationMs": 0,
-     "easing": "ease-out"
-    },
-    "out": {
-     "type": "cut",
-     "startMs": 0,
-     "durationMs": 0,
-     "easing": "ease-out"
-    }
    }
   },
   {
@@ -265,20 +242,7 @@
    "overflow": "ellipsis",
    "textTransform": "uppercase",
    "letterSpacing": 0.08,
-   "animations": {
-    "in": {
-     "type": "cut",
-     "startMs": 250,
-     "durationMs": 0,
-     "easing": "ease-out"
-    },
-    "out": {
-     "type": "cut",
-     "startMs": 0,
-     "durationMs": 0,
-     "easing": "ease-out"
-    }
-   }
+   "role": "primary"
   },
   {
    "id": "title-text",
@@ -302,25 +266,14 @@
    "overflow": "ellipsis",
    "textTransform": "uppercase",
    "letterSpacing": 0.04,
-   "animations": {
-    "in": {
-     "type": "cut",
-     "startMs": 250,
-     "durationMs": 0,
-     "easing": "ease-out"
-    },
-    "out": {
-     "type": "cut",
-     "startMs": 0,
-     "durationMs": 0,
-     "easing": "ease-out"
-    }
-   }
+   "role": "secondary"
   }
  ],
  "animations": {
   "in": {
-   "type": "none"
+   "type": "fade",
+   "durationMs": 180,
+   "easing": "ease-out"
   },
   "out": {
    "type": "fade",

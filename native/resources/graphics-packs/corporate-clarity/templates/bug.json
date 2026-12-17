@@ -1,7 +1,7 @@
 {
  "schemaVersion": 1,
  "templateId": "corporate-clarity-bug",
- "templateVersion": 1,
+ "templateVersion": 2,
  "name": "Corporate Clarity corner bug",
  "family": "bug",
  "canvas": {
@@ -48,7 +48,8 @@
     "dy": 8,
     "blur": 24,
     "spread": 0
-   }
+   },
+   "role": "plate"
   },
   {
    "id": "strip",
@@ -59,7 +60,8 @@
    "height": 36,
    "fill": {
     "token": "brand.accent"
-   }
+   },
+   "role": "accent"
   },
   {
    "id": "channel-text",
@@ -80,7 +82,8 @@
    },
    "align": "left",
    "maxLines": 1,
-   "overflow": "ellipsis"
+   "overflow": "ellipsis",
+   "role": "primary"
   }
  ],
  "animations": {

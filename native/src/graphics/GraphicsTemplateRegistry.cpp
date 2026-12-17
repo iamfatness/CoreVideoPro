@@ -244,11 +244,12 @@ void GraphicsTemplateRegistry::publishLocked() {
   const auto previous = std::atomic_load(&publication_);
   if (!changed && previous) {
     publication->catalog = previous->catalog; publication->catalogSummary = previous->catalogSummary;
-    publication->catalogDefaultVersionSummary = previous->catalogDefaultVersionSummary;
+    publication->catalogDefaultVersionSummaries = previous->catalogDefaultVersionSummaries;
     publication->catalogRows = previous->catalogRows;
   } else {
     templatesRevision_ = next;
-    Json::Array catalog, summary, defaultVersionSummary;
+    Json::Array catalog, summary;
+    std::map<int, Json::Array> defaultVersionSummaries;
     // Task 8.2: a summary row never says builtIn: true. The snapshot's templatePacks lists every ready pack's template ids, and a
     // pack template is the only built-in row, so the shell reads "built in" from that list. Only the rare row that list would
     // misname, another version of a pack template's id (an operator import), says builtIn: false. This keeps the summary, which
@@ -264,12 +265,17 @@ void GraphicsTemplateRegistry::publishLocked() {
       if (const auto tileName = entry.row.getString("tileName"); !tileName.empty()) brief["tileName"] = tileName;
       if (const auto* bytes = entry.row.get("plateAdmissionBytes")) brief["plateAdmissionBytes"] = *bytes;
       summary.emplace_back(brief);
-      // Only clients that advertise the implicit v1 convention receive this shape.
-      if (key.second == 1) brief.erase("templateVersion");
-      defaultVersionSummary.emplace_back(std::move(brief));
+      // Only clients that advertise an implicit default version receive these shapes: a row at that version leaves
+      // templateVersion out (the shipped packs are version 2 since #1420 Task 12, so the WinUI shell reads 2).
+      for (const int version : kGraphicsCatalogDefaultVersions) {
+        Json::Object row = brief;
+        if (key.second == version) row.erase("templateVersion");
+        defaultVersionSummaries[version].emplace_back(std::move(row));
+      }
     }
     publication->catalog = std::move(catalog); publication->catalogSummary = std::move(summary);
-    publication->catalogDefaultVersionSummary = std::move(defaultVersionSummary);
+    publication->catalogDefaultVersionSummaries.clear();
+    for (auto& [version, rows] : defaultVersionSummaries) publication->catalogDefaultVersionSummaries[version] = Json(std::move(rows));
     catalogRows_ = rows; publication->catalogRows = std::move(rows);
   }
   publication->templatesRevision = templatesRevision_;
@@ -282,6 +288,9 @@ void GraphicsTemplateRegistry::publishLocked() {
   }
   publication->definitions = definitions_; publication->installs = std::move(installs);
   publication->packs = packs_;
+  publication->motionStyles = motionStyles_;
+  publication->packIds = operatorPackIds_;
+  for (const auto& row : packs_) if (row.getString("state") == "ready") publication->packIds.insert(row.getString("id"));
   publication->instanceThumbnails = instanceThumbnails_.snapshot(&publication->instanceThumbnailsRevision);
   publication->thumbnailPalette = Json::Object{{"revision", double(thumbnailPaletteRevision_)}, {"palette", thumbnailPalette_}};
   publication->encodedAssetBytes = assetBytes_; publication->documentBytes = documentBytes_;
@@ -400,11 +409,11 @@ void GraphicsTemplateRegistry::run() {
     std::string error, detail;
     std::vector<std::string> manifests;
     std::string packageRoot = job->packageRoot;
+    GraphicsPackManifest pack;
     if (job->packRoot.empty()) manifests.push_back(job->manifest);
     else {
       // The full pack lint runs first; a pack with any problem installs nothing (a tile name band problem leaves out only the
       // tile name pair, Task 8.1 fix round 1).
-      GraphicsPackManifest pack;
       if (!graphicsPackInstallManifests(job->packRoot, manifests, detail) ||
           !readGraphicsPackManifest(job->packRoot, pack, detail)) { error = "graphics-pack-invalid"; manifests.clear(); }
       else packageRoot = pack.root;
@@ -448,6 +457,18 @@ void GraphicsTemplateRegistry::run() {
         }
         for (auto& asset : newAssets) assetPool_.emplace(std::move(asset));
         assetBytes_ += addedBytes;
+        // Task 9: an operator-installed pack is a known pack, and its `motion` block styles its
+        // rows the same way a built-in pack's does. A built-in pack keeps the style of its id.
+        if (!job->packRoot.empty() && !pack.id.empty()) {
+          operatorPackIds_.insert(pack.id);
+          const bool builtInPack = std::any_of(packs_.begin(), packs_.end(), [&](const Json& row) {
+            return row.getString("id") == pack.id && row.getString("state") == "ready";
+          });
+          if (!builtInPack) {
+            if (pack.motion) motionStyles_[pack.id] = std::make_shared<const GraphicsMotionStyle>(*pack.motion);
+            else motionStyles_.erase(pack.id);
+          }
+        }
       }
       job->state = error.empty() && !definitions.empty() ? "installed" : "failed";
       job->reason = error;
@@ -520,6 +541,9 @@ void GraphicsTemplateRegistry::loadPacks(const std::string& dir) {
       status["tileNamesRejected"] = tileNamesRejected;
       std::fprintf(stderr, "graphics pack %s: tile name plates rejected: %s\n", id.c_str(), tileNamesRejected.c_str());
     }
+    // A reload replaces the pack's style; an invalid pack or one with no block has none.
+    if (error.empty() && pack.motion) motionStyles_[id] = std::make_shared<const GraphicsMotionStyle>(*pack.motion);
+    else motionStyles_.erase(id);
     packs_.erase(std::remove_if(packs_.begin(), packs_.end(), [&](const Json& row) { return row.getString("id") == id; }), packs_.end());
     packs_.emplace_back(std::move(status));
     publishLocked();

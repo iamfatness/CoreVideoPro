@@ -1,7 +1,7 @@
 {
  "schemaVersion": 1,
  "templateId": "corporate-clarity-qa-question",
- "templateVersion": 1,
+ "templateVersion": 2,
  "name": "Corporate: Clarity audience question",
  "family": "lower-third",
  "canvas": {
@@ -52,7 +52,8 @@
    "fill": {
     "token": "brand.primary"
    },
-   "cornerRadius": 8
+   "cornerRadius": 8,
+   "role": "plate"
   },
   {
    "id": "register",
@@ -63,7 +64,8 @@
    "height": 12,
    "fill": {
     "token": "brand.accent"
-   }
+   },
+   "role": "accent"
   },
   {
    "id": "divider",
@@ -75,7 +77,8 @@
    "fill": {
     "token": "brand.onPrimary"
    },
-   "opacity": 0.4
+   "opacity": 0.4,
+   "role": "accent"
   },
   {
    "id": "section",
@@ -99,7 +102,8 @@
    "overflow": "ellipsis",
    "textTransform": "uppercase",
    "letterSpacing": 0.045,
-   "minFontSize": 18
+   "minFontSize": 18,
+   "role": "label"
   },
   {
    "id": "question",
@@ -121,7 +125,8 @@
    "align": "left",
    "maxLines": 3,
    "overflow": "wrap-then-ellipsis",
-   "minFontSize": 32
+   "minFontSize": 32,
+   "role": "primary"
   },
   {
    "id": "attribution",
@@ -144,7 +149,8 @@
    "maxLines": 1,
    "overflow": "ellipsis",
    "minFontSize": 18,
-   "collapseWhenEmpty": true
+   "collapseWhenEmpty": true,
+   "role": "secondary"
   }
  ],
  "animations": {

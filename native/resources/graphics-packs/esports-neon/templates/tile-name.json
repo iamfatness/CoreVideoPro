@@ -1,7 +1,7 @@
 {
  "schemaVersion": 1,
  "templateId": "esports-neon-tile-name",
- "templateVersion": 1,
+ "templateVersion": 2,
  "name": "Esports Neon tile name",
  "family": "lower-third",
  "canvas": {
@@ -72,20 +72,7 @@
      0.24
     ]
    ],
-   "animations": {
-    "in": {
-     "type": "cut",
-     "startMs": 0,
-     "durationMs": 0,
-     "easing": "ease-out"
-    },
-    "out": {
-     "type": "cut",
-     "startMs": 0,
-     "durationMs": 0,
-     "easing": "ease-out"
-    }
-   }
+   "role": "plate"
   },
   {
    "id": "accent-bar",
@@ -97,20 +84,7 @@
    "fill": {
     "token": "brand.accent"
    },
-   "animations": {
-    "in": {
-     "type": "cut",
-     "startMs": 80,
-     "durationMs": 0,
-     "easing": "ease-out"
-    },
-    "out": {
-     "type": "cut",
-     "startMs": 0,
-     "durationMs": 0,
-     "easing": "ease-out"
-    }
-   }
+   "role": "accent"
   },
   {
    "id": "scanlines",
@@ -119,6 +93,7 @@
    "y": 6,
    "width": 544,
    "height": 72,
+   "role": "decoration",
    "children": [
     {
      "id": "scan-0",
@@ -130,7 +105,8 @@
      "fill": {
       "token": "brand.onPrimary"
      },
-     "opacity": 0.07
+     "opacity": 0.07,
+     "role": "decoration"
     },
     {
      "id": "scan-1",
@@ -142,7 +118,8 @@
      "fill": {
       "token": "brand.onPrimary"
      },
-     "opacity": 0.07
+     "opacity": 0.07,
+     "role": "decoration"
     },
     {
      "id": "scan-2",
@@ -154,7 +131,8 @@
      "fill": {
       "token": "brand.onPrimary"
      },
-     "opacity": 0.07
+     "opacity": 0.07,
+     "role": "decoration"
     },
     {
      "id": "scan-3",
@@ -166,7 +144,8 @@
      "fill": {
       "token": "brand.onPrimary"
      },
-     "opacity": 0.07
+     "opacity": 0.07,
+     "role": "decoration"
     },
     {
      "id": "scan-4",
@@ -178,7 +157,8 @@
      "fill": {
       "token": "brand.onPrimary"
      },
-     "opacity": 0.07
+     "opacity": 0.07,
+     "role": "decoration"
     }
    ]
   },
@@ -204,20 +184,7 @@
    "overflow": "ellipsis",
    "textTransform": "uppercase",
    "letterSpacing": 0.08,
-   "animations": {
-    "in": {
-     "type": "cut",
-     "startMs": 160,
-     "durationMs": 0,
-     "easing": "ease-out"
-    },
-    "out": {
-     "type": "cut",
-     "startMs": 0,
-     "durationMs": 0,
-     "easing": "ease-out"
-    }
-   }
+   "role": "primary"
   },
   {
    "id": "title-text",
@@ -241,12 +208,15 @@
    "overflow": "ellipsis",
    "textTransform": "uppercase",
    "letterSpacing": 0.04,
-   "collapseWhenEmpty": true
+   "collapseWhenEmpty": true,
+   "role": "secondary"
   }
  ],
  "animations": {
   "in": {
-   "type": "none"
+   "type": "fade",
+   "durationMs": 180,
+   "easing": "ease-out"
   },
   "out": {
    "type": "fade",

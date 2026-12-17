@@ -1,7 +1,7 @@
 {
  "schemaVersion": 1,
  "templateId": "talk-studio-bug",
- "templateVersion": 1,
+ "templateVersion": 2,
  "name": "Talk Studio corner bug",
  "family": "bug",
  "canvas": {
@@ -38,7 +38,8 @@
    "fill": {
     "token": "brand.primary"
    },
-   "cornerRadius": 36.0
+   "cornerRadius": 36.0,
+   "role": "plate"
   },
   {
    "id": "dot",
@@ -50,7 +51,8 @@
    "fill": {
     "token": "brand.accent"
    },
-   "cornerRadius": 14.0
+   "cornerRadius": 14.0,
+   "role": "accent"
   },
   {
    "id": "channel-text",
@@ -71,7 +73,8 @@
    },
    "align": "left",
    "maxLines": 1,
-   "overflow": "ellipsis"
+   "overflow": "ellipsis",
+   "role": "primary"
   }
  ],
  "animations": {

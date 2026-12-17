@@ -1,7 +1,7 @@
 {
  "schemaVersion": 1,
  "templateId": "studio-hour-title",
- "templateVersion": 1,
+ "templateVersion": 2,
  "name": "Studio Hour centered title",
  "family": "title",
  "canvas": {
@@ -62,22 +62,8 @@
     "y": 6,
     "blur": 16
    },
-   "fixed": true,
-   "animations": {
-    "in": {
-     "type": "rise",
-     "startMs": 100,
-     "durationMs": 300,
-     "easing": "quint-out",
-     "distance": 10
-    },
-    "out": {
-     "type": "fade",
-     "startMs": 0,
-     "durationMs": 140,
-     "easing": "ease-in"
-    }
-   }
+   "role": "primary",
+   "fixed": true
   },
   {
    "id": "rule",
@@ -89,24 +75,7 @@
    "fill": {
     "token": "brand.accent"
    },
-   "animations": {
-    "in": {
-     "type": "reveal",
-     "startMs": 250,
-     "durationMs": 300,
-     "easing": "expo-out",
-     "direction": "left",
-     "feather": 24
-    },
-    "out": {
-     "type": "reveal",
-     "startMs": 0,
-     "durationMs": 260,
-     "easing": "ease-in",
-     "direction": "left",
-     "feather": 24
-    }
-   }
+   "role": "accent"
   },
   {
    "id": "subtitle-text",
@@ -131,21 +100,7 @@
    "textTransform": "uppercase",
    "letterSpacing": 0.16,
    "collapseWhenEmpty": true,
-   "animations": {
-    "in": {
-     "type": "rise",
-     "startMs": 320,
-     "durationMs": 300,
-     "easing": "quint-out",
-     "distance": 10
-    },
-    "out": {
-     "type": "fade",
-     "startMs": 0,
-     "durationMs": 140,
-     "easing": "ease-in"
-    }
-   }
+   "role": "secondary"
   }
  ],
  "animations": {

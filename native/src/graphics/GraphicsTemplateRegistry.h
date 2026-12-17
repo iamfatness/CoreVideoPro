@@ -1,5 +1,6 @@
 #pragma once
 #include "graphics/GraphicsInstanceThumbnails.h"
+#include "graphics/GraphicsMotionStyle.h"
 #include "graphics/GraphicsTemplate.h"
 #include <array>
 #include <atomic>
@@ -7,9 +8,19 @@
 #include <deque>
 #include <map>
 #include <mutex>
+#include <set>
 #include <thread>
 
 namespace corevideo::graphics {
+
+// The implicit template versions an opted-in catalog summary may leave out (handshake graphicsCatalogDefaultVersion).
+// 1 is the original convention; 2 is what the WinUI shell reads since the shipped packs moved to version 2 (#1420
+// Task 12), so the summary riding every reply stays under its byte budget (SummarySnapshotBench).
+inline constexpr std::array<int, 2> kGraphicsCatalogDefaultVersions{1, 2};
+inline bool isGraphicsCatalogDefaultVersion(int version) {
+  for (const int known : kGraphicsCatalogDefaultVersions) if (known == version) return true;
+  return false;
+}
 // Single bounded package owner. Parsing, validation, SHA and catalog building
 // happen here, never on the control/render owner. Versions are immutable.
 class GraphicsTemplateRegistry {
@@ -27,6 +38,12 @@ class GraphicsTemplateRegistry {
     rpc::Json instanceThumbnails = rpc::Json::Array{};
     uint64_t instanceThumbnailsRevision = 0;
     std::map<std::pair<std::string, int>, std::shared_ptr<const GraphicsTemplate>> definitions;
+    // Pack motion styles (#1420), keyed by pack id; a pack with no `motion` block has no entry.
+    std::map<std::string, std::shared_ptr<const GraphicsMotionStyle>> motionStyles;
+    // Every installed pack id (built-in packs that loaded, and operator-installed packs), with or
+    // without a `motion` block. Task 9: a motionStyle naming none of these is refused; a known
+    // pack with no style is "no style" (ruling 1).
+    std::set<std::string> packIds;
     // Finish task F.0: the catalog by revision. templatesRevision moves whenever
     // a catalog row is added, changed (document, thumbnail, pack, package root)
     // or removed, and only then. catalogSummary is what an opted-in snapshot
@@ -35,7 +52,9 @@ class GraphicsTemplateRegistry {
     // graphics-template-catalog-fetch: the full row and the revision at which
     // it last changed. All three are shared immutable leases.
     rpc::Json catalogSummary = rpc::Json::Array{};
-    rpc::Json catalogDefaultVersionSummary = rpc::Json::Array{};
+    // The summary for a client that reads an omitted templateVersion as N (handshake graphicsCatalogDefaultVersion),
+    // keyed by N in kGraphicsCatalogDefaultVersions: rows at version N leave templateVersion out.
+    std::map<int, rpc::Json> catalogDefaultVersionSummaries;
     uint64_t templatesRevision = 0;
     struct CatalogRow { rpc::Json row; uint64_t revision = 0; };
     std::shared_ptr<const std::map<std::pair<std::string, int>, CatalogRow>> catalogRows;
@@ -146,6 +165,10 @@ class GraphicsTemplateRegistry {
   // Built-in pack templates (key -> {id, name, genre}) and per-pack status rows.
   std::map<std::pair<std::string, int>, rpc::Json> packKeys_;
   rpc::Json::Array packs_;
+  std::map<std::string, std::shared_ptr<const GraphicsMotionStyle>> motionStyles_;
+  // Operator-installed pack ids (submitPack), for Publication::packIds. Their `motion` joins
+  // motionStyles_ unless a built-in pack owns the id.
+  std::set<std::string> operatorPackIds_;
   std::map<std::pair<std::string,int>,rpc::Json> thumbnails_;
   bool stopping_ = false;
   std::thread worker_;

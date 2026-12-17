@@ -1,7 +1,7 @@
 {
  "schemaVersion": 1,
  "templateId": "studio-hour-tile-name",
- "templateVersion": 1,
+ "templateVersion": 2,
  "name": "Studio Hour tile name",
  "family": "lower-third",
  "canvas": {
@@ -45,7 +45,8 @@
    "height": 92,
    "fill": {
     "token": "brand.surface"
-   }
+   },
+   "role": "plate"
   },
   {
    "id": "rule",
@@ -57,24 +58,7 @@
    "fill": {
     "token": "brand.accent"
    },
-   "animations": {
-    "in": {
-     "type": "reveal",
-     "startMs": 0,
-     "durationMs": 300,
-     "easing": "expo-out",
-     "direction": "left",
-     "feather": 24
-    },
-    "out": {
-     "type": "reveal",
-     "startMs": 0,
-     "durationMs": 200,
-     "easing": "ease-in",
-     "direction": "left",
-     "feather": 24
-    }
-   }
+   "role": "accent"
   },
   {
    "id": "name-text",
@@ -95,7 +79,8 @@
    },
    "align": "left",
    "maxLines": 1,
-   "overflow": "ellipsis"
+   "overflow": "ellipsis",
+   "role": "primary"
   },
   {
    "id": "title-text",
@@ -119,7 +104,8 @@
    "overflow": "ellipsis",
    "textTransform": "uppercase",
    "letterSpacing": 0.1,
-   "collapseWhenEmpty": true
+   "collapseWhenEmpty": true,
+   "role": "secondary"
   }
  ],
  "animations": {

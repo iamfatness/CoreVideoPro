@@ -271,7 +271,7 @@ public sealed partial class GraphicsDesignerControl
         {
             var motion = MotionForBar(scratch, bar, phase);
             var (start, duration) = GraphicsMotionModel.Drag(motion.StartMs, motion.DurationMs, handle, delta, fine);
-            return GraphicsTemplateEditor.SetLayerMotion(scratch, bar.LayerId, phase, motion with { StartMs = start, DurationMs = duration });
+            return GraphicsTemplateEditor.SetLayerMotion(scratch, bar.LayerId, phase, motion with { StartMs = start, DurationMs = duration }, RoleLayout);
         });
     }
 
@@ -309,7 +309,7 @@ public sealed partial class GraphicsDesignerControl
         var (start, duration) = GraphicsMotionModel.Drag(drag.Motion.StartMs, drag.Motion.DurationMs, drag.Handle,
             pixels / drag.Track.ActualWidth * drag.Range, KeyDownNow(VirtualKey.Control));
         if (Apply(scratch => GraphicsTemplateEditor.SetLayerMotion(scratch, drag.Bar.LayerId, drag.Phase,
-                drag.Motion with { StartMs = start, DurationMs = duration })))
+                drag.Motion with { StartMs = start, DurationMs = duration }, RoleLayout)))
             SizeMotionBar(drag.Track, drag.Button, drag.Bar, start, duration, drag.Range);
         e.Handled = true;
     }

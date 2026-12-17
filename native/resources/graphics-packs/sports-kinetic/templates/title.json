@@ -1,7 +1,7 @@
 {
  "schemaVersion": 1,
  "templateId": "sports-kinetic-title",
- "templateVersion": 1,
+ "templateVersion": 2,
  "name": "Sports Kinetic full-width title",
  "family": "title",
  "canvas": {
@@ -46,24 +46,7 @@
    "fill": {
     "token": "brand.teamA"
    },
-   "animations": {
-    "in": {
-     "type": "slide",
-     "startMs": 0,
-     "durationMs": 250,
-     "easing": "expo-out",
-     "direction": "left",
-     "distance": 160
-    },
-    "out": {
-     "type": "slide",
-     "startMs": 0,
-     "durationMs": 180,
-     "easing": "ease-in",
-     "direction": "left",
-     "distance": 160
-    }
-   }
+   "role": "plate"
   },
   {
    "id": "sub-plate",
@@ -76,24 +59,7 @@
     "token": "brand.surface"
    },
    "skewX": -12,
-   "animations": {
-    "in": {
-     "type": "slide",
-     "startMs": 60,
-     "durationMs": 250,
-     "easing": "expo-out",
-     "direction": "left",
-     "distance": 160
-    },
-    "out": {
-     "type": "slide",
-     "startMs": 0,
-     "durationMs": 180,
-     "easing": "ease-in",
-     "direction": "left",
-     "distance": 160
-    }
-   }
+   "role": "plate"
   },
   {
    "id": "speed-lines",
@@ -102,6 +68,7 @@
    "y": 0,
    "width": 1820,
    "height": 150,
+   "role": "decoration",
    "children": [
     {
      "id": "speed-0",
@@ -114,6 +81,7 @@
      "stroke": "#FFFFFFFF",
      "strokeWidth": 3,
      "opacity": 0.15,
+     "role": "decoration",
      "fixed": true
     },
     {
@@ -127,6 +95,7 @@
      "stroke": "#FFFFFFFF",
      "strokeWidth": 3,
      "opacity": 0.15,
+     "role": "decoration",
      "fixed": true
     },
     {
@@ -140,6 +109,7 @@
      "stroke": "#FFFFFFFF",
      "strokeWidth": 3,
      "opacity": 0.15,
+     "role": "decoration",
      "fixed": true
     },
     {
@@ -153,6 +123,7 @@
      "stroke": "#FFFFFFFF",
      "strokeWidth": 3,
      "opacity": 0.15,
+     "role": "decoration",
      "fixed": true
     },
     {
@@ -166,6 +137,7 @@
      "stroke": "#FFFFFFFF",
      "strokeWidth": 3,
      "opacity": 0.15,
+     "role": "decoration",
      "fixed": true
     },
     {
@@ -179,6 +151,7 @@
      "stroke": "#FFFFFFFF",
      "strokeWidth": 3,
      "opacity": 0.15,
+     "role": "decoration",
      "fixed": true
     }
    ]
@@ -206,20 +179,7 @@
    "fontStyle": "italic",
    "textTransform": "uppercase",
    "letterSpacing": 0.0,
-   "animations": {
-    "in": {
-     "type": "cut",
-     "startMs": 250,
-     "durationMs": 0,
-     "easing": "ease-out"
-    },
-    "out": {
-     "type": "cut",
-     "startMs": 0,
-     "durationMs": 0,
-     "easing": "ease-out"
-    }
-   }
+   "role": "primary"
   },
   {
    "id": "subtitle-text",
@@ -244,20 +204,7 @@
    "fontStyle": "italic",
    "textTransform": "uppercase",
    "letterSpacing": -0.01,
-   "animations": {
-    "in": {
-     "type": "cut",
-     "startMs": 310,
-     "durationMs": 0,
-     "easing": "ease-out"
-    },
-    "out": {
-     "type": "cut",
-     "startMs": 0,
-     "durationMs": 0,
-     "easing": "ease-out"
-    }
-   }
+   "role": "secondary"
   }
  ],
  "animations": {

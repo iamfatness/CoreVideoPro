@@ -1,7 +1,7 @@
 {
  "schemaVersion": 1,
  "templateId": "corporate-clarity-speaker-company",
- "templateVersion": 1,
+ "templateVersion": 2,
  "name": "Corporate Clarity speaker with company",
  "family": "lower-third",
  "canvas": {
@@ -66,7 +66,8 @@
     "dy": 8,
     "blur": 24,
     "spread": 0
-   }
+   },
+   "role": "plate"
   },
   {
    "id": "company-plate",
@@ -78,7 +79,8 @@
    "fill": {
     "token": "brand.secondary"
    },
-   "cornerRadius": 8
+   "cornerRadius": 8,
+   "role": "plate"
   },
   {
    "id": "company-text",
@@ -101,7 +103,8 @@
    "maxLines": 1,
    "overflow": "ellipsis",
    "textTransform": "uppercase",
-   "letterSpacing": 0.06
+   "letterSpacing": 0.06,
+   "role": "label"
   },
   {
    "id": "strip",
@@ -112,7 +115,8 @@
    "height": 86,
    "fill": {
     "token": "brand.accent"
-   }
+   },
+   "role": "accent"
   },
   {
    "id": "name-text",
@@ -134,25 +138,7 @@
    "align": "left",
    "maxLines": 1,
    "overflow": "ellipsis",
-   "stagger": {
-    "by": "word",
-    "ms": 80
-   },
-   "animations": {
-    "in": {
-     "type": "rise",
-     "startMs": 150,
-     "durationMs": 300,
-     "easing": "quint-out",
-     "distance": 8
-    },
-    "out": {
-     "type": "fade",
-     "startMs": 0,
-     "durationMs": 200,
-     "easing": "ease-in"
-    }
-   }
+   "role": "primary"
   },
   {
    "id": "role-text",
@@ -174,25 +160,7 @@
    "align": "left",
    "maxLines": 1,
    "overflow": "ellipsis",
-   "stagger": {
-    "by": "word",
-    "ms": 80
-   },
-   "animations": {
-    "in": {
-     "type": "rise",
-     "startMs": 230,
-     "durationMs": 300,
-     "easing": "quint-out",
-     "distance": 8
-    },
-    "out": {
-     "type": "fade",
-     "startMs": 0,
-     "durationMs": 200,
-     "easing": "ease-in"
-    }
-   }
+   "role": "secondary"
   }
  ],
  "animations": {

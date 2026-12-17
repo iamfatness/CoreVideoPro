@@ -1,7 +1,7 @@
 {
  "schemaVersion": 1,
  "templateId": "worship-grace-title",
- "templateVersion": 1,
+ "templateVersion": 2,
  "name": "Worship Grace full-width title",
  "family": "title",
  "canvas": {
@@ -67,7 +67,8 @@
       "offset": 1
      }
     ]
-   }
+   },
+   "role": "plate"
   },
   {
    "id": "heading-text",
@@ -89,21 +90,7 @@
    "align": "center",
    "maxLines": 1,
    "overflow": "ellipsis",
-   "animations": {
-    "in": {
-     "type": "rise",
-     "startMs": 150,
-     "durationMs": 800,
-     "easing": "ease-in-out",
-     "distance": 6
-    },
-    "out": {
-     "type": "fade",
-     "startMs": 0,
-     "durationMs": 400,
-     "easing": "ease-in-out"
-    }
-   }
+   "role": "primary"
   },
   {
    "id": "rule",
@@ -115,21 +102,7 @@
    "fill": {
     "token": "brand.accent"
    },
-   "animations": {
-    "in": {
-     "type": "rise",
-     "startMs": 0,
-     "durationMs": 800,
-     "easing": "ease-in-out",
-     "distance": 6
-    },
-    "out": {
-     "type": "fade",
-     "startMs": 0,
-     "durationMs": 400,
-     "easing": "ease-in-out"
-    }
-   }
+   "role": "accent"
   },
   {
    "id": "subtitle-text",
@@ -152,21 +125,7 @@
    "maxLines": 1,
    "overflow": "ellipsis",
    "fontStyle": "italic",
-   "animations": {
-    "in": {
-     "type": "rise",
-     "startMs": 300,
-     "durationMs": 800,
-     "easing": "ease-in-out",
-     "distance": 6
-    },
-    "out": {
-     "type": "fade",
-     "startMs": 0,
-     "durationMs": 400,
-     "easing": "ease-in-out"
-    }
-   }
+   "role": "secondary"
   }
  ],
  "animations": {

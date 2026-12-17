@@ -1,0 +1,306 @@
+{
+  "expected": {
+    "animations": {
+      "label-box": {
+        "in": {
+          "direction": "left",
+          "durationMs": 300,
+          "easing": "quint-out",
+          "startMs": 90,
+          "type": "wipe"
+        },
+        "out": {
+          "direction": "left",
+          "durationMs": 187.5,
+          "easing": "quint-out",
+          "startMs": 168.75,
+          "type": "wipe"
+        }
+      },
+      "label-text": {
+        "in": {
+          "durationMs": 200,
+          "easing": "ease-out",
+          "startMs": 360,
+          "type": "fade"
+        },
+        "out": {
+          "durationMs": 125,
+          "easing": "ease-in",
+          "startMs": 0,
+          "type": "fade"
+        }
+      },
+      "name-text": {
+        "in": {
+          "durationMs": 340,
+          "easing": "expo-out",
+          "startMs": 180,
+          "type": "fade"
+        },
+        "out": {
+          "durationMs": 212.5,
+          "easing": "expo-out",
+          "startMs": 112.5,
+          "type": "fade"
+        }
+      },
+      "plate": {
+        "in": {
+          "distance": 12,
+          "durationMs": 380,
+          "easing": "expo-out",
+          "startMs": 0,
+          "type": "rise"
+        },
+        "out": {
+          "distance": 12,
+          "durationMs": 237.5,
+          "easing": "expo-out",
+          "startMs": 225,
+          "type": "rise"
+        }
+      },
+      "strip": {
+        "in": {
+          "direction": "left",
+          "durationMs": 300,
+          "easing": "quint-out",
+          "startMs": 90,
+          "type": "wipe"
+        },
+        "out": {
+          "direction": "left",
+          "durationMs": 187.5,
+          "easing": "quint-out",
+          "startMs": 168.75,
+          "type": "wipe"
+        }
+      },
+      "title-text": {
+        "in": {
+          "distance": 10,
+          "durationMs": 300,
+          "easing": "expo-out",
+          "startMs": 270,
+          "type": "rise"
+        },
+        "out": {
+          "distance": 10,
+          "durationMs": 187.5,
+          "easing": "expo-out",
+          "startMs": 56.25,
+          "type": "rise"
+        }
+      },
+      "wash": {
+        "in": {
+          "durationMs": 380,
+          "easing": "ease-out",
+          "startMs": 0,
+          "type": "fade"
+        },
+        "out": {
+          "durationMs": 380,
+          "easing": "ease-in",
+          "startMs": 385,
+          "type": "fade"
+        }
+      }
+    },
+    "applied": true,
+    "foldedRoles": [],
+    "stagger": {
+      "name-text": {
+        "by": "word",
+        "ms": 40
+      }
+    },
+    "templateAnimations": {
+      "in": {
+        "type": "none"
+      },
+      "out": {
+        "type": "none"
+      }
+    }
+  },
+  "style": {
+    "in": {
+      "gapMs": 90,
+      "order": ["plate", "accent", "primary", "secondary", "label", "media"],
+      "roles": {
+        "accent": {
+          "direction": "left",
+          "durationMs": 300,
+          "easing": "quint-out",
+          "type": "wipe"
+        },
+        "label": {
+          "durationMs": 200,
+          "type": "fade"
+        },
+        "media": {
+          "durationMs": 300,
+          "type": "pop"
+        },
+        "plate": {
+          "distance": 12,
+          "durationMs": 380,
+          "easing": "expo-out",
+          "type": "rise"
+        },
+        "primary": {
+          "durationMs": 340,
+          "easing": "expo-out",
+          "stagger": {
+            "by": "word",
+            "ms": 40
+          },
+          "type": "fade"
+        },
+        "secondary": {
+          "distance": 10,
+          "durationMs": 300,
+          "easing": "expo-out",
+          "type": "rise"
+        }
+      }
+    },
+    "out": {
+      "mirror": true,
+      "speed": 1.6
+    }
+  },
+  "template": {
+    "animations": {
+      "in": {
+        "durationMs": 200,
+        "type": "fade"
+      },
+      "out": {
+        "durationMs": 200,
+        "type": "fade"
+      }
+    },
+    "bounds": {
+      "height": 200,
+      "width": 1000
+    },
+    "brandTokens": [],
+    "canvas": {
+      "height": 1080,
+      "width": 1920
+    },
+    "family": "lower-third",
+    "fields": [
+      {
+        "default": "Ada Otieno",
+        "id": "name",
+        "type": "string"
+      },
+      {
+        "default": "Host, Studio Hour",
+        "id": "title",
+        "type": "string"
+      },
+      {
+        "default": "LIVE",
+        "id": "label",
+        "type": "string"
+      }
+    ],
+    "layers": [
+      {
+        "fill": "#102030",
+        "height": 160,
+        "id": "plate",
+        "role": "plate",
+        "type": "rect",
+        "width": 900,
+        "x": 0,
+        "y": 0
+      },
+      {
+        "fill": "#FFFFFF",
+        "height": 160,
+        "id": "strip",
+        "role": "accent",
+        "type": "rect",
+        "width": 8,
+        "x": 0,
+        "y": 0
+      },
+      {
+        "color": "#FFFFFF",
+        "font": "Arial",
+        "fontSize": 36,
+        "height": 50,
+        "id": "name-text",
+        "role": "primary",
+        "text": {
+          "field": "name"
+        },
+        "type": "text",
+        "width": 600,
+        "x": 30,
+        "y": 20
+      },
+      {
+        "color": "#FFFFFF",
+        "font": "Arial",
+        "fontSize": 22,
+        "height": 30,
+        "id": "title-text",
+        "role": "secondary",
+        "text": {
+          "field": "title"
+        },
+        "type": "text",
+        "width": 600,
+        "x": 30,
+        "y": 80
+      },
+      {
+        "fill": "#C00000",
+        "height": 40,
+        "id": "label-box",
+        "role": "accent",
+        "type": "rect",
+        "width": 120,
+        "x": 700,
+        "y": 20
+      },
+      {
+        "color": "#FFFFFF",
+        "font": "Arial",
+        "fontSize": 18,
+        "height": 30,
+        "id": "label-text",
+        "role": "label",
+        "text": {
+          "field": "label"
+        },
+        "type": "text",
+        "width": 100,
+        "x": 710,
+        "y": 25
+      },
+      {
+        "fill": "#FFFFFF",
+        "height": 160,
+        "id": "wash",
+        "opacity": 0.1,
+        "role": "decoration",
+        "type": "rect",
+        "width": 900,
+        "x": 0,
+        "y": 0
+      }
+    ],
+    "name": "Golden lower third",
+    "schemaVersion": 1,
+    "templateId": "golden-lower-third",
+    "templateVersion": 2
+  }
+}

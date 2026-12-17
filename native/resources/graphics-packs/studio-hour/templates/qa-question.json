@@ -1,7 +1,7 @@
 {
  "schemaVersion": 1,
  "templateId": "studio-hour-qa-question",
- "templateVersion": 1,
+ "templateVersion": 2,
  "name": "Studio Hour Q&A question",
  "family": "lower-third",
  "canvas": {
@@ -61,6 +61,7 @@
     "dy": 10,
     "blur": 19
    },
+   "role": "plate",
    "fixed": true
   },
   {
@@ -73,7 +74,8 @@
    "fill": {
     "token": "brand.primary"
    },
-   "cornerRadius": 19
+   "cornerRadius": 19,
+   "role": "plate"
   },
   {
    "id": "header-base",
@@ -84,7 +86,8 @@
    "height": 32,
    "fill": {
     "token": "brand.primary"
-   }
+   },
+   "role": "plate"
   },
   {
    "id": "label-text",
@@ -107,7 +110,8 @@
    "maxLines": 1,
    "overflow": "ellipsis",
    "textTransform": "uppercase",
-   "letterSpacing": 0.12
+   "letterSpacing": 0.12,
+   "role": "label"
   },
   {
    "id": "title-text",
@@ -131,7 +135,8 @@
    "overflow": "ellipsis",
    "textTransform": "uppercase",
    "letterSpacing": 0.12,
-   "collapseWhenEmpty": true
+   "collapseWhenEmpty": true,
+   "role": "secondary"
   },
   {
    "id": "name-text",
@@ -153,21 +158,7 @@
    "align": "left",
    "maxLines": 2,
    "overflow": "wrap-then-ellipsis",
-   "animations": {
-    "in": {
-     "type": "rise",
-     "startMs": 150,
-     "durationMs": 300,
-     "easing": "quint-out",
-     "distance": 10
-    },
-    "out": {
-     "type": "fade",
-     "startMs": 0,
-     "durationMs": 140,
-     "easing": "ease-in"
-    }
-   }
+   "role": "primary"
   }
  ],
  "animations": {

@@ -95,7 +95,7 @@ public sealed partial class GraphicsDesignerControl
         if (document is not null) { try { fields = GraphicsTemplateEditor.TemplateFields(document); } catch (Exception ex) when (ex is InvalidDataException or JsonException) { } }
         var signature = inspection is null ? "" : $"{inspection.Id}:{inspection.Kind}:{inspection.ShowsVariable is null}:{inspection.FontChoice}:{inspection.ColourChoice}:{inspection.FillChoice}:{inspection.ImageSource}:"
             + string.Join(',', fields.Select(f => f.Id + "/" + f.Type))
-            + (document is null ? "" : ContentSignature(GraphicsTemplateEditor.Layer(document, inspection.Id)));
+            + (document is null ? "" : LayerSignature(GraphicsTemplateEditor.Layer(document, inspection.Id)));
         if (signature != _inspectorSignature) { _inspectorSignature = signature; BuildLayerInspector(inspection, fields, document); }
         if (inspection is not null) foreach (var refresh in _inspectorRefresh) refresh(inspection);
         var editable = CanEdit && inspection is { Locked: false };
@@ -137,7 +137,33 @@ public sealed partial class GraphicsDesignerControl
         opacity.EditStarted += (_, _) => _session?.BeginGesture(); opacity.EditCompleted += (_, _) => _session?.EndGesture();
         _inspectorRefresh.Add(l => { if (Math.Abs(opacity.Value - l.Opacity) > 1e-9) opacity.Value = l.Opacity; });
         _inspectorInputs.Add(opacity); _layerBody.Children.Add(opacity);
+        if (document is not null) BuildRoleChoice(id, content);
         AddContentControls(layer, content);
+    }
+
+    /// <summary>The inspector rebuilds when a layer's content or its role (explicit, or the core's inference arriving) changes.</summary>
+    private string LayerSignature(JsonElement content)
+    {
+        var (role, inferred) = GraphicsTemplateEditor.LayerRole(content, RoleLayout);
+        return ContentSignature(content) + "|role:" + role + (inferred ? "~" : "");
+    }
+
+    // #1420 Task 14: the layer's motion role. "Auto (...)" is the role the core inferred on the draft
+    // layout; plain "Auto" while that layout is not known or names no role (never a guessed role).
+    private void BuildRoleChoice(string id, JsonElement content)
+    {
+        var (role, inferred) = GraphicsTemplateEditor.LayerRole(content, RoleLayout);
+        var name = GraphicsMotionModel.Roles.FirstOrDefault(choice => choice.Id == role).Label;
+        var auto = inferred && name is not null ? $"Auto ({name})" : "Auto";
+        var current = inferred ? "" : role;
+        var box = Choice("Role", [("", auto), .. GraphicsMotionModel.Roles], current);
+        ToolTipService.SetToolTip(box, "Which part of the look this layer is. A pack's motion style moves each role in turn.");
+        box.SelectionChanged += (_, _) =>
+        {
+            if (_loading || box.SelectedValue is not string value || value == current) return;
+            AfterSelectionChanged(() => Apply(s => GraphicsTemplateEditor.SetLayerRole(s, id, value.Length == 0 ? null : value)));
+        };
+        _layerBody.Children.Add(box);
     }
 
     private void BuildCrawl(GraphicsLayerInspection layer, JsonElement node)

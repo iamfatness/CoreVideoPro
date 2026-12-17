@@ -64,6 +64,13 @@ struct GraphicsTemplate {
     var fields: [GraphicsTemplateField] = []
     var defaultPlacement: JSONObject?
     var animations: JSONObject?
+    /// The catalog row's `pack` (a pack look's own pack; nil for a design, curated or imported look) and its display name.
+    var packId: String?
+    var packName: String?
+    /// The document's `metadata.pack`: the look a design was made from (#1420 Task 11, GraphicsMotionStyleChoice).
+    var metadataPack: String?
+    /// The catalog row's `tileName` ("full" / "compact" for a Tile names plate, else "").
+    var tileName = ""
 }
 
 struct GraphicsSourceIdentity: Equatable {
@@ -134,6 +141,15 @@ struct GraphicsInstance {
     var palette: [String: String]?
     var cuePalette: [String: String]?
     var programPalette: [String: String]?
+    /// Pack motion style (#1420 Task 9/11): the pack id the draft, cue and Program revisions were sent with; nil = none. A styled
+    /// revision reports its in/out as none (GraphicsMotionStyleChoice.sameMotion).
+    var motionStyle: String?
+    var cueMotionStyle: String?
+    var programMotionStyle: String?
+    /// The draft's (or its pending Cue's) styled definition is still resolving on the core's worker.
+    var motionStylePending = false
+    /// "motion-style-slow" while a style has waited longer than 2 s, else "".
+    var motionStyleWarning = ""
 
     /// On Program: an accepted Program revision that is not hidden or building
     /// out (GraphicsPlayoutService.IsOnProgram, :96).
@@ -205,6 +221,10 @@ struct GraphicsState {
         i.palette = GraphicsPalette.fromWire(json["palette"])
         i.cuePalette = GraphicsPalette.fromWire(json["cuePalette"])
         i.programPalette = GraphicsPalette.fromWire(json["programPalette"])
+        func style(_ key: String) -> String? { (json[key] as? String).flatMap { $0.isEmpty ? nil : $0 } }
+        i.motionStyle = style("motionStyle"); i.cueMotionStyle = style("cueMotionStyle"); i.programMotionStyle = style("programMotionStyle")
+        i.motionStylePending = GraphicsJSON.bool(json["motionStylePending"])
+        i.motionStyleWarning = GraphicsJSON.string(json["motionStyleWarning"])
         i.cueOwner = GraphicsJSON.string(json["cueOwner"])
         i.cuePending = GraphicsJSON.bool(json["cuePending"])
         i.cuePreparation = GraphicsJSON.string(json["cuePreparation"], default: "unprepared")
@@ -272,6 +292,11 @@ struct GraphicsState {
         t.fields = fields(json["fields"])
         t.defaultPlacement = json["defaultPlacement"] as? JSONObject
         t.animations = json["animations"] as? JSONObject
+        let pack = json["pack"] as? JSONObject
+        t.packId = (pack?["id"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        t.packName = pack?["name"] as? String
+        t.metadataPack = ((t.definition?["metadata"] as? JSONObject)?["pack"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        t.tileName = GraphicsJSON.string(json["tileName"])
         return t
     }
 }

@@ -3,7 +3,7 @@
 // Graphics style packs (graphics styles spec 6.2, slice 7). A pack is a folder
 //
 //   <packs>/<id>/
-//     pack.json    {id, name, genre, version, palettes[], fonts[], templates[]}
+//     pack.json    {id, name, genre, version, palettes[], fonts[], templates[], motion?}
 //     palettes/    <name>.json: {"brand.primary": "#RRGGBBAA", ...}
 //     templates/   <name>.json: ordinary declarative template documents
 //     fonts/       OFL .ttf/.otf files plus OFL.txt
@@ -19,6 +19,8 @@
 // graphic carries a warning; it never fails on air. Strict pack-font mode
 // (graphicsPackFontsStrict) turns that substitution into a preparation failure
 // for tests.
+
+#include "graphics/GraphicsMotionStyle.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -43,6 +45,9 @@ struct GraphicsPackManifest {
   std::vector<std::string> palettes;   // "palettes/<name>.json"
   std::vector<GraphicsPackFont> fonts;
   std::vector<std::string> templates;  // "templates/<name>.json"
+  // The optional `motion` block (#1420), read and validated with the manifest;
+  // a bad block fails the manifest read with its pack-motion-* name. No block = no style.
+  std::optional<GraphicsMotionStyle> motion;
 };
 
 // Limits a pack must stay inside (spec 6.2). Template limits are the
@@ -79,6 +84,15 @@ std::vector<std::string> lintGraphicsPack(const std::string& dir);
 // problem here rejects only the pack's tile name pair (fix round 1, M1); CI
 // requires it empty for every shipped pack.
 std::vector<std::string> lintGraphicsPackTileNames(const std::string& dir);
+
+// The role rule for shipped packs (#1420 Task 12, spec 6.1), apart from the pack
+// lint: every layer of every template names its motion role explicitly
+// (`template <file>: layer <id> has no role`), so a shipped pack never depends on
+// role inference. Operator packs are not asked (an imported pack without roles
+// still installs and infers its roles); CI requires it empty for every shipped
+// pack (GraphicsPack.ShippedPacksPassTheLint). A bad role value is the template
+// loader's own refusal (`template-layer-role`).
+std::vector<std::string> lintGraphicsPackRoles(const std::string& dir);
 
 // The template documents a pack installs, in manifest order, each with the
 // package root graphics-template-install resolves assets against (the pack

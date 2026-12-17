@@ -1,7 +1,7 @@
 {
  "schemaVersion": 1,
  "templateId": "esports-neon-qa-question",
- "templateVersion": 1,
+ "templateVersion": 2,
  "name": "Esports: Neon audience question",
  "family": "lower-third",
  "canvas": {
@@ -52,7 +52,8 @@
    "fill": {
     "token": "brand.primary"
    },
-   "cornerRadius": 0
+   "cornerRadius": 0,
+   "role": "plate"
   },
   {
    "id": "signal",
@@ -63,7 +64,8 @@
    "height": 3,
    "fill": {
     "token": "brand.accent"
-   }
+   },
+   "role": "accent"
   },
   {
    "id": "notch",
@@ -76,7 +78,8 @@
    "stroke": {
     "token": "brand.accent"
    },
-   "strokeWidth": 3
+   "strokeWidth": 3,
+   "role": "accent"
   },
   {
    "id": "section",
@@ -100,7 +103,8 @@
    "overflow": "ellipsis",
    "textTransform": "uppercase",
    "letterSpacing": 0.045,
-   "minFontSize": 18
+   "minFontSize": 18,
+   "role": "label"
   },
   {
    "id": "question",
@@ -122,7 +126,8 @@
    "align": "left",
    "maxLines": 3,
    "overflow": "wrap-then-ellipsis",
-   "minFontSize": 32
+   "minFontSize": 32,
+   "role": "primary"
   },
   {
    "id": "attribution",
@@ -145,7 +150,8 @@
    "maxLines": 1,
    "overflow": "ellipsis",
    "minFontSize": 18,
-   "collapseWhenEmpty": true
+   "collapseWhenEmpty": true,
+   "role": "secondary"
   }
  ],
  "animations": {
