@@ -144,3 +144,12 @@ resamplers, slow trims, depth-keyed signals only. 4. Every interleaved-buffer er
 frame-aligned. 5. Telemetry and settings are separate fields, always. 6. Every
 discontinuity gets a ramp. 7. Explicit routing — nothing summed twice implicitly.
 8. Instrument first, fix second; a fix without a measurement is a guess.
+
+## 6. Zoom screen-share audio (#1460, 2026-12-16)
+
+The sharer's computer sound is a third Zoom audio path, beside `zoom-mix` and the per-guest
+ISO stems. The core ingests it as `zoom-share-audio`, and A1 shows it as the fixed strip "Zoom
+screen share". In `perGuestIso` its Program sends are seeded by default. In `programMix` they
+are not, until the live check shows whether `zoom-mix` already contains share audio (summing
+both would double it, invariant 7). Details: `docs/reference/source-bus.md`, "Zoom screen share
+audio".

@@ -15,7 +15,10 @@ public enum ShowInputKind
     RtmpIngest,
     // Bars & tone (#1429): the core's built-in line-up source, capture:builtin.bars.
     // Appended LAST: the roster stores kinds by name, so order never matters on disk.
-    BarsTone
+    BarsTone,
+    // Zoom screen share (#1460): follows whoever is sharing; no participant or device binding.
+    // Appended LAST: the roster stores kinds by name, so order never matters on disk.
+    ZoomScreenShare
 }
 
 public sealed class ShowInputKindOption
@@ -116,18 +119,21 @@ public sealed partial class ShowInputSlot : CommunityToolkit.Mvvm.ComponentModel
         ShowInputKind.Media => "Media",
         ShowInputKind.Browser => "Browser",
         ShowInputKind.BarsTone => "Bars & tone",
+        ShowInputKind.ZoomScreenShare => "Zoom screen share",
         _ => "Unassigned"
     };
 
     public bool IsAssigned => Kind switch
     {
+        // #1460: follows whoever is sharing, so the kind alone is the whole binding.
+        ShowInputKind.ZoomScreenShare => true,
         ShowInputKind.ZoomParticipant or ShowInputKind.Media => !string.IsNullOrWhiteSpace(ParticipantId),
         ShowInputKind.Blackmagic or ShowInputKind.Aja or ShowInputKind.UvcWebcam or ShowInputKind.Screen or ShowInputKind.SrtIngest or ShowInputKind.Ndi or ShowInputKind.RtmpIngest or ShowInputKind.Browser or ShowInputKind.BarsTone => !string.IsNullOrWhiteSpace(CaptureDeviceId),
         _ => false
     };
 
     public bool IsSourcePickerEnabled =>
-        Kind is ShowInputKind.ZoomParticipant or ShowInputKind.Blackmagic or ShowInputKind.Aja or ShowInputKind.UvcWebcam or ShowInputKind.Screen or ShowInputKind.SrtIngest or ShowInputKind.Ndi or ShowInputKind.RtmpIngest or ShowInputKind.Media or ShowInputKind.Browser or ShowInputKind.BarsTone;
+        Kind is ShowInputKind.ZoomParticipant or ShowInputKind.Blackmagic or ShowInputKind.Aja or ShowInputKind.UvcWebcam or ShowInputKind.Screen or ShowInputKind.SrtIngest or ShowInputKind.Ndi or ShowInputKind.RtmpIngest or ShowInputKind.Media or ShowInputKind.Browser or ShowInputKind.BarsTone or ShowInputKind.ZoomScreenShare;
 
     public bool IsAudioPickerEnabled =>
         Kind is ShowInputKind.UvcWebcam or ShowInputKind.Blackmagic or ShowInputKind.Aja;
@@ -143,6 +149,13 @@ public sealed partial class ShowInputSlot : CommunityToolkit.Mvvm.ComponentModel
         }
         else if (value is ShowInputKind.ZoomParticipant or ShowInputKind.Media)
         {
+            CaptureDeviceId = null;
+            AudioDeviceId = null;
+        }
+        else if (value == ShowInputKind.ZoomScreenShare)
+        {
+            // #1460: no person, device or paired microphone; its audio is the zoom-share-audio strip.
+            ParticipantId = null;
             CaptureDeviceId = null;
             AudioDeviceId = null;
         }

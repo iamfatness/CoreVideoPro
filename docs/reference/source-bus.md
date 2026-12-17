@@ -734,3 +734,83 @@ decisions recorded there). Plan: `docs/superpowers/plans/2026-12-14-colour-bars.
   (yellow 75 % reads 161/44/141 instead of 168/44/136), neutral patches match RP 219, and the file
   says full range (`pc`) while the data is 16-235. Filed as #1452 (needs an owner ruling: fixing it
   changes every output's pixels). Measure with `node scripts/qa/bars-tone-e2e.mjs --out <dir>`.
+
+## Zoom screen share audio, the `zoom-share-audio` channel (#1460, 2026-12-16)
+
+Owner ruling 2: share audio is **always** in the Program mix while someone shares. It does not
+follow video, and the A1 fader and mute still apply.
+
+- **Subscription:** `ZoomMediaSpinePayloadBuilder` adds
+  `{participantId:"0", kind:"screen-share-audio", purpose:"program", priority:1}` whenever any
+  participant is sharing. Share routes and Show Inputs make no difference, and nothing is added
+  when nobody shares. It uses the synthetic id `0` (as `meeting-audio` does), never the sharer's,
+  so a sharer change continues on the same ring. The core delivers the PCM as mixer source
+  `zoom-share-audio` (`MixerChannelSetPolicy.ZoomShareAudioSourceId`). Shared fixture case:
+  `sharer-share-audio` in `contracts/tiles-spine.fixtures.json`.
+- **Strip:** the core's FADER LAW drops a source with no strip and no sends. So the A1 strip
+  "Zoom screen share" always exists, even with no share input and no participants. It is in
+  `StudioViewModel.AlwaysPresentAudioSourceIds()` and has a fixed routing-matrix row in
+  `AddFixedAudioRoutingSources`, next to `zoom-mix` and `media`. It is not a participant
+  channel: `MixerChannelSetPolicy.IsZoomParticipantChannel` is false and per-guest lip-sync
+  trim is refused (`GuestAvSyncController`).
+- **Program sends:** `EnsureDefaultZoomShareAudioRoutingSends` seeds unity sends to master,
+  pgm-l, pgm-r, stream and mon. This seeder is separate from the participant seeder, which
+  returns early with an empty roster. One policy, `SeedsZoomShareAudioProgramSends`, decides
+  the mode:
+  - `perGuestIso` (the default): seeded, because `zoom-mix` has no Program sends.
+  - `programMix`: **not seeded yet**, and the matrix row starts unrouted. Zoom's mixed callback
+    may already carry share audio, so a live tap check decides (#1460 plan Task 8). The
+    change is one line.
+- **The operator's routing stands:** the defaults are seeded only while the operator has never
+  touched the row (a fresh show). The first operator edit on the `zoom-share-audio` row
+  (`RememberZoomShareAudioRoutingEdit`) makes the routing theirs: the seeder gets
+  `operatorOwnsRouting: true` and adds nothing, and the row (`ZoomShareAudioRowSource`) stages
+  no defaults. The routing is persisted as `ProductionOutputPreferences.ZoomShareAudioRouting`
+  (bus and gain per routed send; null means never touched) and restored onto the row at the
+  next launch (`RestoreZoomShareAudioRouting`, without raising `RouteChanged`). So an unrouted
+  `stream` stays unrouted across syncs and restarts. Only local matrix edits mark the row as
+  the operator's; a control-API route edit changes the core but is not persisted here.
+
+## The "Zoom screen share" Show Input, `ShowInputKind.ZoomScreenShare` (#1460, 2026-12-16)
+
+Owner ruling 1: a Show Input kind that follows whoever is sharing. The "Automatic – Screen
+Share" layer mode still works as before.
+
+- **Binding:** none. The kind is the whole binding, so `IsAssigned` is true with no participant
+  and no device. It is appended last to `ShowInputKind`, because the roster stores kinds by name.
+  Its canonical source id is `zoom-share` (`ShowInputRosterService.ZoomScreenShareSourceId`).
+  This is deliberately not a `zoom:` id, which roster-aware code reads as a guest. The id is
+  listed in the picker's Zoom group as "Zoom screen share", with or without a meeting.
+- **One per show:** the picker offers it only to the slot that holds it, or to every slot when
+  no slot does (`ZoomScreenShareSlotNumber`, and the coordinator's option signature carries it).
+  The slot editor refuses it from a stale list. Roster garbage collection
+  (`ShowInputRosterSerializer.GarbageCollect`, run on every load and every capture) keeps one
+  share slot: the lowest-numbered in-show one, else the lowest-numbered parked one. It
+  unassigns every other share slot and writes a `WARNING show-inputs:` line to `launch.log`.
+- **Layers:** a layer that picks the input is stored as `Fixed` plus the slot number, with no
+  participant or device, so it follows a later reassignment of that input. At sync,
+  `ShowInputRosterService.ApplySlotRoute` resolves it to `SourceRouteMode.ScreenShare`, which is
+  the same wire as the `screen-share` route mode. The control API's slot writer resolves it the
+  same way.
+- **Stored-route readers:** code that asks whether a *stored* layer shows the share must call
+  `ShowInputRosterService.IsZoomScreenShareLayer(route, ShowInputs)`, not test
+  `Mode == ScreenShare`. That helper resolves the slot binding first
+  (`ResolveShowInputBinding`, the pure part of `ResolveRouteFromShowInput`). Its callers are the
+  share cue banner (`FindZoomShareCueScene`), the route warnings
+  (`SceneRoutingService.GetRouteWarnings`), layout presets
+  (`SceneCanvasLayoutService.ApplyPreset`) and adding a layer (`BuildAddedSourceRoute`).
+- **Fit:** picking the input onto a layer sets fit mode `fit`, as picking the Automatic -
+  Screen Share mode does, so slides are not cropped. This happens only on the pick, in
+  `SceneCanvasLayerViewModel.OnParticipantIdChanged`. A fit the operator chooses later stands.
+- **Spine:** with the input in the show (`HasZoomScreenShareInShow`) and someone sharing, the
+  share video is subscribed at `preview` even when no layer uses share mode. This is
+  `BuildInput.ZoomScreenShareInputInShow`. A share layer on Program still subscribes at
+  `program`. Shared fixture case: `share-input-in-show-warms-preview`, with input key
+  `shareInputInShow`.
+- **Audio:** `IsShowInputAudioSource` is true and its routing id is `zoom-share-audio`, the
+  fixed strip described in the section above. The input does not create a second strip; its
+  routing row only relabels that strip "Input NN - Zoom screen share". It has no ISO toggle
+  and no paired microphone.
+- **Not yet:** a multiview wall tile, because the core has no share tile kind. The share input
+  is therefore never a wall source or an "unresolved assignment". Control API `inputs.assign`
+  also does not accept `zoom-share` yet.

@@ -30,6 +30,15 @@ public sealed class MixerChannelSetPolicyTests
         Assert.True(MixerChannelSetPolicy.DisplayOnMixer("capture:cam-1", zoomIds));
     }
 
+    // #1460: the share-audio strip is a fixed console channel like zoom-mix, never a guest.
+    [Fact]
+    public void ZoomShareAudioIsNotAParticipantChannelAndAlwaysDisplays()
+    {
+        Assert.Equal("zoom-share-audio", MixerChannelSetPolicy.ZoomShareAudioSourceId);
+        Assert.False(MixerChannelSetPolicy.IsZoomParticipantChannel("zoom-share-audio"));
+        Assert.True(MixerChannelSetPolicy.DisplayOnMixer("zoom-share-audio", new HashSet<string>(StringComparer.Ordinal)));
+    }
+
     [Fact]
     public void CameraOffWallIsoAndStickySourcesAreDisplayedAndUnroutedCameraOffIsNot()
     {
