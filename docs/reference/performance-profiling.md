@@ -149,7 +149,7 @@ last 1.5ms of every frame — high-res waitable timer + 500µs tail (200µs meas
 timer wakes ~300-400µs late); (2) the vcam tap thread runs BELOW_NORMAL (it does the most
 bus-hostile work in the app); (3) WASAPI monitor thread uses MMCSS "Pro Audio" instead of
 raw TIME_CRITICAL (`avrt.h` must be included AFTER `windows.h`); (4) **GPU BGRA→NV12** in
-the tap — two pixel shaders on the tap's own device (R8 luma + R8G8 half-res chroma; BT.601
+the tap — two pixel shaders on the tap's own device (R8 luma + R8G8 half-res chroma; BT.709 limited since #1452, was BT.601
 studio-swing matched to `convertBgraToNv12`), readback 8MB→3MB/frame, scalar convert gone;
 (5) the Frame Server DLL reader caps torn retries 8→2 and skips the copy when no new frame
 was published. Rules distilled: never spin in hot loops (waitable timer + tiny tail); raw

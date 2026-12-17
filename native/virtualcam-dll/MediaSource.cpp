@@ -4,6 +4,7 @@
 #include <mfreadwrite.h>
 
 #include "VcamLog.h"
+#include "modules/MfVideoColourTags.h"
 
 using Microsoft::WRL::ComPtr;
 using Microsoft::WRL::Make;
@@ -23,6 +24,10 @@ HRESULT MediaSource::BuildMediaType(IMFMediaType** outType) {
   MFSetAttributeRatio(type.Get(), MF_MT_PIXEL_ASPECT_RATIO, 1, 1);
   type->SetUINT32(MF_MT_DEFAULT_STRIDE, static_cast<UINT32>(width_));
   type->SetUINT32(MF_MT_SAMPLE_SIZE, width_ * height_ * 3 / 2);
+  // #1452 (owner ruling 2026-12-14): the core's tap writes BT.709 limited range
+  // (Bt709Limited.h), so the camera SAYS so. Without these attributes a
+  // consumer guesses; Media Foundation's own NV12 -> RGB step reads them.
+  corevideo::modules::applyMfColourTags(type.Get(), corevideo::modules::programOutputColourTags());
   *outType = type.Detach();
   return S_OK;
 }

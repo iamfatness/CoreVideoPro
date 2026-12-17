@@ -231,9 +231,12 @@ fragment float4 compositorI420(VSOut in [[stage_in]],
 // macOS virtual camera GPU NV12 tap (roadmap M9.2; docs/virtual-camera-macos-spec.md
 // §4 law 4). ONE compute pass after the program pass does resize + mirror +
 // BGRA->NV12 so the CPU only ever copies finished NV12. One thread per 2x2 luma
-// block of the fixed 1920x1080 destination. The arithmetic is INT with
-// truncating division — identical in MSL and C++ — so the output matches
-// convertBgraToNv12 (VirtualCameraFrame.h) bit for bit on a 1080p canvas.
+// block of the fixed 1920x1080 destination. BT.709 LIMITED RANGE (#1452): the
+// arithmetic is Bt709Limited.h's 16.16 integer fixed point with the bias folded
+// in (every numerator non-negative, so >> 16 is the same in MSL and C++) and the
+// same rounded 2x2 chroma average, so the output matches convertBgraToNv12
+// (VirtualCameraFrame.h) bit for bit on a 1080p canvas. Keep the constants
+// below identical to Bt709Limited.h (MetalCompositorTest pins the parity).
 // Kept in its own library so a failure here can never take the program
 // pipeline down with it.
 inline constexpr char kVcamNv12KernelSource[] = R"MSL(
@@ -279,18 +282,18 @@ kernel void vcamBgraToNv12(texture2d<float, access::sample> src [[texture(0)]],
       const uint x = gid.x * 2 + dx;
       const uint y = gid.y * 2 + dy;
       const int3 c = vcamSourceRgb(src, x, y, p);
-      const int luma = (66 * c.x + 129 * c.y + 25 * c.z + 128) / 256 + 16;
+      const int luma = (11966 * c.x + 40254 * c.y + 4064 * c.z + (16 << 16) + 32768) >> 16;
       out[y * kVcamDstW + x] = uchar(clamp(luma, 0, 255));
       sr += c.x;
       sg += c.y;
       sb += c.z;
     }
   }
-  const int r = sr / 4;
-  const int g = sg / 4;
-  const int b = sb / 4;
-  const int u = (-38 * r - 74 * g + 112 * b + 128) / 256 + 128;
-  const int v = (112 * r - 94 * g - 18 * b + 128) / 256 + 128;
+  const int r = (sr + 2) / 4;
+  const int g = (sg + 2) / 4;
+  const int b = (sb + 2) / 4;
+  const int u = (-6596 * r - 22188 * g + 28784 * b + (128 << 16) + 32768) >> 16;
+  const int v = (28784 * r - 26145 * g - 2639 * b + (128 << 16) + 32768) >> 16;
   const uint uv = kVcamDstW * kVcamDstH + gid.y * kVcamDstW + gid.x * 2;
   out[uv] = uchar(clamp(u, 0, 255));
   out[uv + 1] = uchar(clamp(v, 0, 255));

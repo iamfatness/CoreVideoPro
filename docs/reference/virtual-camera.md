@@ -1,5 +1,14 @@
 # Virtual camera (program feed → a webcam for Zoom/Teams/OBS)
 
+## Colour (#1452, 2026-12-14)
+
+The camera's NV12 is the Program tap, **BT.709 limited range** (`Bt709Limited.h`), and the DLL's media
+type says so (`MF_MT_YUV_MATRIX` BT.709, `MF_MT_VIDEO_NOMINAL_RANGE` 16-235, 709 primaries/transfer;
+`MediaSource::BuildMediaType`). Before #1452 it was BT.601 with no attributes. Media Foundation's own
+converter honours the attributes (unit-tested); whether Zoom/Teams/browsers read them is NOT measured.
+A camera DLL upgrade needs the Frame Server refresh (`installer.md`, #781) before consumers see the new
+type. See `output-colour.md`.
+
 ## Registration failure recovery (#857)
 
 ### Desktop-user installation boundary (October 19)

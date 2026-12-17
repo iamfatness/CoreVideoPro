@@ -156,8 +156,13 @@ class CmioVirtualCameraSink final : public IVirtualCameraSink {
     copyPlane(buffer, 0, nv12, width, height);
     copyPlane(buffer, 1, nv12 + lumaBytes, width, height / 2);
     CVPixelBufferUnlockBaseAddress(buffer, 0);
-    CVBufferSetAttachment(buffer, kCVImageBufferYCbCrMatrixKey, kCVImageBufferYCbCrMatrix_ITU_R_601_4,
+    // BT.709 video range: the Metal tap converts with Bt709Limited.h (#1452).
+    CVBufferSetAttachment(buffer, kCVImageBufferYCbCrMatrixKey, kCVImageBufferYCbCrMatrix_ITU_R_709_2,
                           kCVAttachmentMode_ShouldPropagate);
+    CVBufferSetAttachment(buffer, kCVImageBufferColorPrimariesKey, kCVImageBufferColorPrimaries_ITU_R_709_2,
+                          kCVAttachmentMode_ShouldPropagate);
+    CVBufferSetAttachment(buffer, kCVImageBufferTransferFunctionKey,
+                          kCVImageBufferTransferFunction_ITU_R_709_2, kCVAttachmentMode_ShouldPropagate);
 
     if (format_ == nullptr || !CMVideoFormatDescriptionMatchesImageBuffer(format_, buffer)) {
       if (format_ != nullptr) { CFRelease(format_); format_ = nullptr; }

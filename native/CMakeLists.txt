@@ -463,7 +463,8 @@ if(WIN32)
   # The RPC audio worker uses MMCSS even in the stub configuration.
   # ProgramAacEncoder is compiled in the Windows stub too, where its focused
   # native test exercises the real OS AAC MFT without enabling media adapters.
-  target_link_libraries(corevideo_native PUBLIC winmm windowscodecs ole32 avrt mfplat mf mfuuid wmcodecdspuuid)
+  # mfreadwrite backs MfVideoColourTagsTest (sink writer + source reader round trip, #1452).
+  target_link_libraries(corevideo_native PUBLIC winmm windowscodecs ole32 avrt mfplat mf mfreadwrite mfuuid wmcodecdspuuid)
 endif()
 
 if(COREVIDEO_WITH_MF_ENCODER)
@@ -1070,6 +1071,7 @@ if(BUILD_TESTING)
     tests/BrowserSourceTest.cpp
     tests/AudioMasteringTest.cpp
     tests/VirtualCameraFrameTest.cpp
+    tests/Bt709LimitedTest.cpp
     tests/VirtualCameraDeliveryEvidenceTest.cpp
     tests/DeliveryCounterPatternTest.cpp
     tests/CaptureLivenessPolicyTest.cpp
@@ -1091,6 +1093,7 @@ if(BUILD_TESTING)
     tests/ImageResizeTest.cpp
     tests/VirtualCameraShmRoundtripTest.cpp
     tests/MediaFoundationGpuVideoEncoderTest.cpp
+    tests/MfVideoColourTagsTest.cpp
     tests/StreamBackpressureRateProbeTest.cpp
     tests/WgcScreenCaptureTest.cpp
     tests/CaptureDeviceLifecycleTest.cpp

@@ -1266,11 +1266,11 @@ TEST(MetalCompositor, A4KShareFrameRendersAt1080pOutput) {
 // ── GPU NV12 tap for the macOS virtual camera (roadmap M9.2, Task 5) ─────────
 //
 // Every expected value below is a fixture constant hand-computed from the
-// integer BT.601 formula (VirtualCameraFrame.h convertBgraToNv12), never from
-// the code under test:
-//   red  (r=255,g=0,b=0): Y=(66*255+128)/256+16=82  U=(-38*255+128)/256+128=91
-//                         V=(112*255+128)/256+128=240
-//   blue (r=0,g=0,b=255): Y=(25*255+128)/256+16=41
+// BT.709 limited-range formula (#1452; Bt709Limited.h, the SMPTE RP 219 100 %
+// bars), never from the code under test:
+//   red  (r=255,g=0,b=0): Y=16+219*0.2126=62.6->63  Cb=128-112*0.2126/0.9278=102.3->102
+//                         Cr=240
+//   blue (r=0,g=0,b=255): Y=16+219*0.0722=31.8->32
 // The +-1 tolerance is only for the BGRA unorm round trip through the program
 // texture; the bit-exact property is pinned by the CPU-oracle test.
 
@@ -1497,11 +1497,11 @@ std::vector<int64_t> renderWhileTapHeld(ICompositor& compositor, HoldableVcamCap
   return held;
 }
 
-TEST(MetalCompositor, VcamTapDeliversBt601Nv12OfTheProgram) {
+TEST(MetalCompositor, VcamTapDeliversBt709LimitedNv12OfTheProgram) {
   MAKE_COMPOSITOR_OR_SKIP(compositor);
   ASSERT_TRUE(compositor->publishesVcamFrames());
   auto capture = installVcamCapture(*compositor);
-  const auto plan = vcamPlan("vcam-bt601", kVcamW, kVcamH);
+  const auto plan = vcamPlan("vcam-bt709", kVcamW, kVcamH);
   const std::vector<VideoFrame> frames{bgraFrame("cam", 320, 180, 0, 0, 255)};
   ASSERT_GE(renderUntilDelivered(*compositor, plan, frames, *capture, 2), 1u) << "the vcam sink never fired";
   const auto delivery = capture->last();
@@ -1511,8 +1511,8 @@ TEST(MetalCompositor, VcamTapDeliversBt601Nv12OfTheProgram) {
   EXPECT_EQ(delivery.deliveredAt100ns, 0);
   EXPECT_GT(delivery.programSequence, 0);
   ASSERT_EQ(delivery.nv12->size(), kVcamBytes);
-  EXPECT_NEAR(nv12Y(*delivery.nv12, 960, 540), 82, 1);
-  EXPECT_NEAR(nv12U(*delivery.nv12, 960, 540), 91, 1);
+  EXPECT_NEAR(nv12Y(*delivery.nv12, 960, 540), 63, 1);
+  EXPECT_NEAR(nv12U(*delivery.nv12, 960, 540), 102, 1);
   EXPECT_NEAR(nv12V(*delivery.nv12, 960, 540), 240, 1);
   compositor->setIdentifiedVcamFrameSink({});
 }
@@ -1577,15 +1577,15 @@ TEST(MetalCompositor, VcamTapMirrorsOnTheGpu) {
   compositor->setVcamMirror(true);
   const auto mirrored = renderUntilAFrameRenderedHereIsDelivered(*compositor, plan, frames, *capture);
   ASSERT_TRUE(mirrored.nv12) << "no frame rendered after the mirror-on toggle was delivered";
-  EXPECT_NEAR(nv12Y(*mirrored.nv12, 100, 540), 41, 1) << "mirror on: the left edge shows the blue right half";
-  EXPECT_NEAR(nv12Y(*mirrored.nv12, 1819, 540), 82, 1);
+  EXPECT_NEAR(nv12Y(*mirrored.nv12, 100, 540), 32, 1) << "mirror on: the left edge shows the blue right half";
+  EXPECT_NEAR(nv12Y(*mirrored.nv12, 1819, 540), 63, 1);
 
   compositor->setVcamMirror(false);
   const auto plain = renderUntilAFrameRenderedHereIsDelivered(*compositor, plan, frames, *capture);
   ASSERT_TRUE(plain.nv12) << "no frame rendered after the mirror-off toggle was delivered";
   EXPECT_GT(plain.programSequence, mirrored.programSequence);
-  EXPECT_NEAR(nv12Y(*plain.nv12, 100, 540), 82, 1) << "mirror off: the left edge is red";
-  EXPECT_NEAR(nv12Y(*plain.nv12, 1819, 540), 41, 1);
+  EXPECT_NEAR(nv12Y(*plain.nv12, 100, 540), 63, 1) << "mirror off: the left edge is red";
+  EXPECT_NEAR(nv12Y(*plain.nv12, 1819, 540), 32, 1);
   compositor->setIdentifiedVcamFrameSink({});
 }
 
@@ -1618,9 +1618,9 @@ TEST(MetalCompositor, VcamTapScalesANon1080pCanvasTo1080p) {
   EXPECT_EQ(delivery.width, kVcamW);
   EXPECT_EQ(delivery.height, kVcamH);
   ASSERT_EQ(delivery.nv12->size(), kVcamBytes);
-  EXPECT_NEAR(nv12Y(*delivery.nv12, 960, 540), 82, 1);
-  EXPECT_NEAR(nv12Y(*delivery.nv12, 0, 0), 82, 1);
-  EXPECT_NEAR(nv12Y(*delivery.nv12, 1919, 1079), 82, 1);
+  EXPECT_NEAR(nv12Y(*delivery.nv12, 960, 540), 63, 1);
+  EXPECT_NEAR(nv12Y(*delivery.nv12, 0, 0), 63, 1);
+  EXPECT_NEAR(nv12Y(*delivery.nv12, 1919, 1079), 63, 1);
   compositor->setIdentifiedVcamFrameSink({});
 }
 

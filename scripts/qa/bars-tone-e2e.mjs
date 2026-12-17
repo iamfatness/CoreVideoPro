@@ -11,8 +11,24 @@
  *   - the tone's frequency (zero crossings), peak and RMS dBFS, and the largest
  *     sample-to-sample step against a clean sine's (a discontinuity detector).
  *
+ *
+ * #1452 (every output BT.709 limited): --outputs adds the other headless outputs,
+ * each judged the same way (every RP 219 bar within +-1, and the label):
+ *   iso     an ISO of the Bars source itself (the BGRA capture-ISO path: Media
+ *           Foundation's own R'G'B' -> Y'CbCr step);
+ *   srt     Program streamed over SRT (caller) to a local `ffmpeg -i srt://...
+ *           ?mode=listener -c copy` listener; --raw-stream forces the FFmpeg
+ *           raw-video path (COREVIDEO_GPU_ENCODE=0) instead of GPU-direct;
+ *   ndi     Program over NDI (own source name, never the operator's), received
+ *           by scripts/qa/ndi-bars-probe.py: wire Y'CbCr and the NDI runtime's RGB.
+ * Each file is also decoded to RGB by ffmpeg HONOURING ITS TAGS (`rgbFromTags`):
+ * a correctly labelled output gives back the canvas R'G'B' (191, 0, 255...).
+ * The virtual camera is NOT driven here: starting it creates an OS camera next
+ * to the operator's. It carries the same tap bytes the Program recording does.
+ *
  * Usage: node scripts/qa/bars-tone-e2e.mjs --out <dir> [--seconds 65] [--build-dir native/build-dev]
- *        [--ffmpeg C:\ffmpeg\bin\ffmpeg.exe] [--level -20]
+ *        [--core <exe>] [--ffmpeg C:\ffmpeg\bin\ffmpeg.exe] [--level -20]
+ *        [--outputs recording,iso,srt,ndi] [--raw-stream] [--srt-port 19452]
  * Writes <out>/bars-tone-e2e.json. Exit 1 when a measurement misses its bound.
  */
 import { spawn, spawnSync } from "node:child_process";
@@ -30,7 +46,12 @@ const seconds = Number(arg("seconds", 65));
 const level = Number(arg("level", -20));
 const buildDir = resolve(arg("build-dir", join(repoRoot, "native", "build-dev")));
 const ffmpeg = arg("ffmpeg", "C:\\ffmpeg\\bin\\ffmpeg.exe");
-const core = join(buildDir, "corevideo-native.exe");
+const core = resolve(arg("core", join(buildDir, "corevideo-native.exe")));
+const outputs = new Set(arg("outputs", "recording").split(",").map((o) => o.trim()).filter(Boolean));
+outputs.add("recording");
+const rawStream = args.includes("--raw-stream");
+const srtPort = Number(arg("srt-port", 19452));
+const ndiName = `CVP 1452 bars ${process.pid}`;
 if (!existsSync(core)) throw new Error(`missing ${core}`);
 mkdirSync(out, { recursive: true });
 const appData = join(out, "appdata");
@@ -41,7 +62,8 @@ mkdirSync(recordings, { recursive: true });
 const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("COREVIDEO_")));
 const child = spawn(core, [], {
   cwd: buildDir,
-  env: { ...env, COREVIDEO_APP_DATA_DIR: appData, COREVIDEO_PROGRAM_BUFFER_FRAMES: "2" },
+  env: { ...env, COREVIDEO_APP_DATA_DIR: appData, COREVIDEO_PROGRAM_BUFFER_FRAMES: "2",
+    COREVIDEO_FFMPEG_BIN_DIR: dirname(ffmpeg), ...(rawStream ? { COREVIDEO_GPU_ENCODE: "0" } : {}) },
   stdio: ["pipe", "pipe", "pipe"],
 });
 let buffer = "", handshake = null, nextId = 1;
@@ -69,7 +91,18 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const started = Date.now();
 const sync = (commands) => send("media-core-sync", { elapsedMs: Date.now() - started, commands });
 
-const report = { seconds, level, core, coreBytes: statSync(core).size, failures: [] };
+const report = { seconds, level, core, coreBytes: statSync(core).size, outputs: [...outputs], rawStream, failures: [] };
+const srtFile = join(out, "srt-program.ts");
+let srtListener = null, ndiProbe = null;
+if (outputs.has("srt")) {
+  srtListener = spawn(ffmpeg, ["-v", "error", "-y", "-i", `srt://127.0.0.1:${srtPort}?mode=listener&transtype=live`, "-c", "copy", "-t", String(Math.min(seconds, 30)), srtFile], { stdio: ["ignore", "ignore", "pipe"] });
+  srtListener.stderr.on("data", (c) => stderrLines.push(`[srt-listener] ${c.toString().trim()}`));
+}
+const destinations = ["recording", ...(outputs.has("srt") ? ["srt"] : []), ...(outputs.has("ndi") ? ["ndi"] : [])];
+const destinationSettings = [
+  ...(outputs.has("srt") ? [{ id: "srt", protocol: "srt", mode: "caller", host: "127.0.0.1", port: srtPort, latencyMs: 120, ffmpegBinDirectory: dirname(ffmpeg), videoCodec: "h264", targetBitrateMbps: 20, fps: 60 }] : []),
+  ...(outputs.has("ndi") ? [{ id: "ndi", protocol: "ndi", ndiName }] : []),
+];
 try {
   for (let i = 0; i < 200 && !handshake; i += 1) await sleep(50);
   if (!handshake) throw new Error("no handshake");
@@ -84,11 +117,15 @@ try {
     { type: "sync-participant-audio-mix", limiterEnabled: true, channels: [{ participantId: bars, muted: false }] },
     { type: "sync-audio-routing-matrix", sends },
     { type: "prepare-encoder-session", preparedAtMs: Date.now() - started, reason: "bars e2e warmup" },
-    { type: "start-program-output", destinations: ["recording"] },
+    { type: "start-program-output", destinations, destinationSettings, ...(outputs.has("iso") ? { isoSourceIds: [bars] } : {}) },
     { type: "set-recording-targets", renderProfile: profile, targetFolder: recordings, filenamePrefix: "bars", format: "mp4", quality: "high" },
   ]);
   await sleep(2000);
-  await sync([{ type: "start-recording-session", renderProfile: profile, sessionId: "bars-e2e", startedAtMs: Date.now(), targetFolder: recordings, filenamePrefix: "bars", format: "mp4", quality: "high" }]);
+  await sync([{ type: "start-recording-session", renderProfile: profile, sessionId: "bars-e2e", startedAtMs: Date.now(), targetFolder: recordings, filenamePrefix: "bars", format: "mp4", quality: "high", ...(outputs.has("iso") ? { isoSourceIds: [bars] } : {}) }]);
+  if (outputs.has("ndi")) {
+    await sleep(3000);
+    ndiProbe = spawnSync("python", [join(here, "ndi-bars-probe.py"), "--match", ndiName, "--timeout", "20"], { encoding: "utf8", timeout: 90000 });
+  }
   await sleep(seconds * 1000);
   const live = (await sync([])).snapshot;
   report.sourceRow = (live?.sources ?? []).find((s) => s.sourceId === bars) ?? null;
@@ -99,6 +136,7 @@ try {
   report.recordingState = stop?.recording?.lifecycle?.state ?? null;
   report.programPathReported = stop?.recording?.programPath ?? (stop?.recording?.streams ?? []).find((s) => s.kind === "program")?.path ?? null;
   report.programNv12 = stop?.recording?.programNv12 ?? null;
+  report.isoStreams = (stop?.recording?.streams ?? []).filter((s) => s.kind !== "program").map((s) => ({ kind: s.kind, path: s.path, sourceId: s.sourceId }));
 } finally {
   try { child.stdin.end(); } catch {}
   await sleep(1500);
@@ -120,16 +158,8 @@ const programPath = report.programPathReported && existsSync(isAbsolute(report.p
 report.programPath = programPath ?? null;
 if (!programPath) { report.failures.push("no Program MP4"); finish(); }
 
-const probe = spawnSync(ffmpeg.replace(/ffmpeg(\.exe)?$/i, "ffprobe$1"), ["-v", "error", "-print_format", "json", "-show_streams", programPath], { encoding: "utf8" });
-const streams = JSON.parse(probe.stdout || "{}").streams ?? [];
-const v = streams.find((s) => s.codec_type === "video"), a = streams.find((s) => s.codec_type === "audio");
-report.video = v ? { codec: v.codec_name, width: v.width, height: v.height, pix_fmt: v.pix_fmt, color_range: v.color_range ?? null, color_space: v.color_space ?? null, color_primaries: v.color_primaries ?? null, color_transfer: v.color_transfer ?? null } : null;
-report.audio = a ? { codec: a.codec_name, sample_rate: a.sample_rate, channels: a.channels, duration: a.duration } : null;
-
-// --- picture: one decoded frame 10 s in, as STORED 4:2:0 code values (no range/matrix conversion)
+const ffprobe = ffmpeg.replace(/ffmpeg(\.exe)?$/i, "ffprobe$1");
 const W = 1920, H = 1080;
-const yuv = spawnSync(ffmpeg, ["-v", "error", "-ss", "10", "-i", programPath, "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "yuv420p", "-"], { maxBuffer: 64 * 1024 * 1024 });
-const frame = yuv.stdout;
 const patches = [
   ["gray40", 120, 300, [104, 128, 128]], ["white75", 343, 300, [180, 128, 128]], ["yellow75", 548, 300, [168, 44, 136]],
   ["cyan75", 754, 300, [145, 147, 44]], ["green75", 960, 300, [134, 63, 52]], ["magenta75", 1166, 300, [63, 193, 204]],
@@ -140,16 +170,76 @@ const patches = [
 ];
 const rgbOf = { gray40: [102, 102, 102], white75: [191, 191, 191], yellow75: [191, 191, 0], cyan75: [0, 191, 191], green75: [0, 191, 0], magenta75: [191, 0, 191], red75: [191, 0, 0], blue75: [0, 0, 191], cyan100: [0, 255, 255], blue100: [0, 0, 255], yellow100: [255, 255, 0], red100: [255, 0, 0], gray15: [38, 38, 38], black0: [0, 0, 0], white100: [255, 255, 255], "pluge-2": [0, 0, 0], "pluge+2": [5, 5, 5], "pluge+4": [10, 10, 10] };
 const bt601 = ([r, g, b]) => [Math.round(16 + (65.481 * r + 128.553 * g + 24.966 * b) / 255), Math.round(128 + (-37.797 * r - 74.203 * g + 112 * b) / 255), Math.round(128 + (112 * r - 93.786 * g - 18.214 * b) / 255)];
-const mean = (plane, w, x0, y0, n) => { let s = 0, c = 0; for (let y = y0 - n; y <= y0 + n; y += 1) for (let x = x0 - n; x <= x0 + n; x += 1) { s += plane(x, y); c += 1; } return s / c; };
-report.patches = [];
-if (frame && frame.length >= W * H * 3 / 2) {
-  const Y = (x, y) => frame[y * W + x], U = (x, y) => frame[W * H + (y >> 1) * (W / 2) + (x >> 1)], V = (x, y) => frame[W * H + (W * H) / 4 + (y >> 1) * (W / 2) + (x >> 1)];
-  for (const [name, x, y, target] of patches) {
-    const got = [mean(Y, W, x, y, 6), mean(U, W, x, y, 6), mean(V, W, x, y, 6)].map((n) => Math.round(n * 10) / 10);
-    const err = got.map((g, i) => Math.round((g - target[i]) * 10) / 10);
-    report.patches.push({ name, got, rp219_709: target, err709: err, bt601FromSameRgb: bt601(rgbOf[name]), within1: err.every((e) => Math.abs(e) <= 1) });
+const mean = (plane, x0, y0, n) => { let s = 0, c = 0; for (let y = y0 - n; y <= y0 + n; y += 1) for (let x = x0 - n; x <= x0 + n; x += 1) { s += plane(x, y); c += 1; } return s / c; };
+const round1 = (n) => Math.round(n * 10) / 10;
+
+// One output file: its colour label, every bar's STORED code values (an identity
+// range conversion, no matrix), and the RGB ffmpeg decodes when it honours the label.
+function analysePicture(label, path, at) {
+  const result = { path, label: null, patches: [], rgbFromTags: [], failures: [] };
+  const probe = spawnSync(ffprobe, ["-v", "error", "-print_format", "json", "-show_streams", path], { encoding: "utf8" });
+  const streams = JSON.parse(probe.stdout || "{}").streams ?? [];
+  const v = streams.find((s) => s.codec_type === "video");
+  if (!v) { result.failures.push(`${label}: no video stream`); return result; }
+  result.label = { codec: v.codec_name, width: v.width, height: v.height, pix_fmt: v.pix_fmt, color_range: v.color_range ?? null, color_space: v.color_space ?? null, color_primaries: v.color_primaries ?? null, color_transfer: v.color_transfer ?? null };
+  const range = v.color_range === "pc" ? "pc" : "tv";
+  const stored = spawnSync(ffmpeg, ["-v", "error", "-ss", String(at), "-i", path, "-frames:v", "1", "-vf", `scale=in_range=${range}:out_range=${range}`, "-f", "rawvideo", "-pix_fmt", "yuv420p", "-"], { maxBuffer: 64 * 1024 * 1024 }).stdout;
+  if (stored && stored.length >= W * H * 3 / 2) {
+    const Y = (x, y) => stored[y * W + x], U = (x, y) => stored[W * H + (y >> 1) * (W / 2) + (x >> 1)], V = (x, y) => stored[W * H + (W * H) / 4 + (y >> 1) * (W / 2) + (x >> 1)];
+    for (const [name, x, y, target] of patches) {
+      const got = [mean(Y, x, y, 6), mean(U, x, y, 6), mean(V, x, y, 6)].map(round1);
+      const err = got.map((g, i) => round1(g - target[i]));
+      result.patches.push({ name, got, rp219_709: target, err709: err, bt601FromSameRgb: bt601(rgbOf[name]), within1: err.every((e) => Math.abs(e) <= 1) });
+    }
+  } else result.failures.push(`${label}: could not decode a video frame`);
+  const rgb = spawnSync(ffmpeg, ["-v", "error", "-ss", String(at), "-i", path, "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"], { maxBuffer: 64 * 1024 * 1024 }).stdout;
+  if (rgb && rgb.length >= W * H * 3) {
+    for (const [name, x, y] of patches) {
+      const got = [0, 1, 2].map((c) => round1(mean((px, py) => rgb[(py * W + px) * 3 + c], x, y, 6)));
+      const err = got.map((g, i) => round1(g - rgbOf[name][i]));
+      result.rgbFromTags.push({ name, got, canvas: rgbOf[name], err, within3: err.every((e) => Math.abs(e) <= 3) });
+    }
   }
-} else report.failures.push("could not decode a video frame");
+  for (const p of result.patches) if (!p.within1 && p.name !== "pluge-2") result.failures.push(`${label}: ${p.name} off RP 219 709 target by ${p.err709.join("/")}`);
+  const l = result.label;
+  if (l.color_space !== "bt709" || l.color_range !== "tv" || l.color_primaries !== "bt709" || l.color_transfer !== "bt709")
+    result.failures.push(`${label}: labelled ${l.color_primaries}/${l.color_transfer}/${l.color_space}/${l.color_range}, want bt709/bt709/bt709/tv`);
+  return result;
+}
+
+const program = analysePicture("program", programPath, 10);
+report.video = program.label;
+report.patches = program.patches;
+report.rgbFromTags = program.rgbFromTags;
+report.failures.push(...program.failures);
+if (outputs.has("iso")) {
+  const isoPath = findMp4(recordings).filter((p) => p !== programPath).sort((a, b) => statSync(b).size - statSync(a).size)[0];
+  if (!isoPath) report.failures.push("iso: no ISO MP4");
+  else { report.iso = analysePicture("iso", isoPath, 10); report.failures.push(...report.iso.failures); }
+}
+if (outputs.has("srt")) {
+  if (srtListener && srtListener.exitCode === null) await new Promise((r) => { const t = setTimeout(() => { try { srtListener.kill(); } catch {} r(); }, 15000); srtListener.on("exit", () => { clearTimeout(t); r(); }); });
+  if (!existsSync(srtFile) || statSync(srtFile).size < 100000) report.failures.push("srt: listener captured nothing");
+  else { report.srt = analysePicture("srt", srtFile, 5); report.failures.push(...report.srt.failures); }
+}
+if (outputs.has("ndi")) {
+  let parsed = null; try { parsed = JSON.parse((ndiProbe?.stdout ?? "").trim().split(/\r?\n/).pop() || "null"); } catch {}
+  report.ndi = parsed ?? { error: `probe produced no JSON: ${(ndiProbe?.stderr ?? "").slice(-400)}` };
+  if (report.ndi.error) report.failures.push(`ndi: ${report.ndi.error}`);
+  else {
+    report.ndi.patches = Object.entries(report.ndi.uyvy).map(([name, got]) => {
+      const target = patches.find((p) => p[0] === name)[3];
+      const err = got.map((g, i) => round1(g - target[i]));
+      return { name, got, rp219_709: target, err709: err, within2: err.every((e) => Math.abs(e) <= 2) };
+    });
+    report.ndi.rgbFromRuntime = Object.entries(report.ndi.rgb).map(([name, got]) => {
+      const err = got.map((g, i) => round1(g - rgbOf[name][i]));
+      return { name, got, canvas: rgbOf[name], err, within3: err.every((e) => Math.abs(e) <= 3) };
+    });
+    // SpeedHQ is lossy: the wire is judged +-2, and the runtime's RGB is reported.
+    for (const p of report.ndi.patches) if (!p.within2) report.failures.push(`ndi: ${p.name} wire Y'CbCr off RP 219 by ${p.err709.join("/")}`);
+  }
+}
 
 // --- tone: decode the whole audio as f32le stereo 48 kHz
 const pcmRaw = spawnSync(ffmpeg, ["-v", "error", "-i", programPath, "-vn", "-f", "f32le", "-acodec", "pcm_f32le", "-ar", "48000", "-ac", "2", "-"], { maxBuffer: 512 * 1024 * 1024 }).stdout;
@@ -185,7 +275,6 @@ if (pcmRaw && pcmRaw.length > 48000 * 8) {
   if (Math.abs(report.tone.peakDbfs - level) > 0.2) report.failures.push(`tone peak ${report.tone.peakDbfs} dBFS`);
   if (gaps > 0) report.failures.push(`${gaps} low-RMS 1 ms windows (dropouts)`);
 } else report.failures.push("no decodable audio");
-for (const p of report.patches) if (!p.within1 && p.name !== "pluge-2") report.failures.push(`${p.name} off RP 219 709 target by ${p.err709.join("/")}`);
 finish();
 
 function finish() {

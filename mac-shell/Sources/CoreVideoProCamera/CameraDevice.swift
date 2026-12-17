@@ -51,14 +51,17 @@ final class ProgramFrameStore: @unchecked Sendable {
     }
 }
 
-/// Builds the NV12 ('420v', BT.601 video range) format descriptions both
-/// streams advertise.
+/// Builds the NV12 ('420v', BT.709 video range) format descriptions both
+/// streams advertise. BT.709 is what the core's GPU tap writes (#1452, owner
+/// ruling 2026-12-14: every output is Rec.709 limited range).
 enum CameraFormatFactory {
     static let pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
 
     static func formatDescription(width: Int, height: Int) -> CMFormatDescription? {
         let extensions = [
-            kCMFormatDescriptionExtension_YCbCrMatrix: kCMFormatDescriptionYCbCrMatrix_ITU_R_601_4
+            kCMFormatDescriptionExtension_YCbCrMatrix: kCMFormatDescriptionYCbCrMatrix_ITU_R_709_2,
+            kCMFormatDescriptionExtension_ColorPrimaries: kCMFormatDescriptionColorPrimaries_ITU_R_709_2,
+            kCMFormatDescriptionExtension_TransferFunction: kCMFormatDescriptionTransferFunction_ITU_R_709_2
         ] as CFDictionary
         var description: CMFormatDescription?
         let status = CMVideoFormatDescriptionCreate(

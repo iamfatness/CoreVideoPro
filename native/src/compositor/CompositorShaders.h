@@ -36,6 +36,7 @@
 // exact 80-byte layout.
 #include "compositor/CompositorShaderParams.h"
 #include "compositor/AdvancedGradeShaders.h"
+#include "modules/Bt709Limited.h"
 #include "modules/Interfaces.h"
 
 namespace corevideo::modules {
@@ -362,40 +363,41 @@ float4 main(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
 }
 )";
 
-// Virtual-camera GPU BGRA->NV12 convert (tap device2, see vcamTapLoop). Two
-// fullscreen-triangle passes turn the 1080p BGRA shared texture into NV12
-// planes ON the GPU, so the tap thread reads back ~3MB of finished NV12 (R8
-// luma + half-res R8G8 chroma stagings) instead of ~8MB of BGRA that a ~15ms
-// scalar CPU loop then converts. The math below is EXACTLY convertBgraToNv12's
-// BT.601 studio-swing fixed-point matrix (VirtualCameraFrame.h):
-//   Y = (66 R + 129 G + 25 B)/256 + 16
-//   U = (-38 R -  74 G + 112 B)/256 + 128
-//   V = (112 R -  94 G -  18 B)/256 + 128
-// expressed on [0,1] UNORM values (byte offsets /255); the UNORM render-target
-// store rounds to nearest, matching the CPU's "+128 then shift" rounding class.
-inline constexpr char kVcamNv12YPixelShader[] = R"(
+// Program GPU BGRA->NV12 convert (the Program buffer's NV12 and the vcam tap on
+// device2, see vcamTapLoop). This NV12 feeds the 1080p Program recording, NDI
+// (UYVY is a byte shuffle of it) and the virtual camera. Two fullscreen-triangle
+// passes turn the 1080p BGRA texture into NV12 planes ON the GPU, so the CPU
+// reads back ~3MB of finished NV12 (R8 luma + half-res R8G8 chroma stagings)
+// instead of ~8MB of BGRA.
+//
+// BT.709 LIMITED RANGE (#1452, owner ruling 2026-12-14). Before #1452 this was
+// BT.601 studio swing while the recording said BT.709 full range, so every
+// saturated colour decoded wrong. The weights are Bt709Limited.h's, on [0,1]
+// UNORM values (byte offsets /255); the UNORM render-target store rounds to
+// nearest, the same rounding the C++ fixed point does (convertBgraToNv12).
+inline constexpr char kVcamNv12YPixelShader[] = COREVIDEO_BT709_LIMITED_HLSL R"(
 Texture2D srcTex : register(t0);
 SamplerState srcSampler : register(s0);
 
 float main(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
   float3 rgb = srcTex.Sample(srcSampler, uv).rgb;
-  return dot(rgb, float3(66.0, 129.0, 25.0) / 256.0) + 16.0 / 255.0;
+  return dot(rgb, kBt709Y) + 16.0 / 255.0;
 }
 )";
 
 // Chroma pass at half resolution (960x540 for the fixed 1080p vcam). Each
 // target pixel's interpolated uv lands exactly on the source 2x2 block CENTER
 // ((2i+1)/W, (2j+1)/H), so a single linear-filtered sample IS the 2x2 box
-// average convertBgraToNv12 computes before its U/V dot products. R8G8 output
-// = interleaved U (.x) then V (.y), NV12's UV-plane byte order.
-inline constexpr char kVcamNv12UvPixelShader[] = R"(
+// average convertBgraToNv12 computes before its Cb/Cr dot products. R8G8 output
+// = interleaved Cb (.x) then Cr (.y), NV12's UV-plane byte order.
+inline constexpr char kVcamNv12UvPixelShader[] = COREVIDEO_BT709_LIMITED_HLSL R"(
 Texture2D srcTex : register(t0);
 SamplerState srcSampler : register(s0);
 
 float2 main(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
   float3 rgb = srcTex.Sample(srcSampler, uv).rgb;
-  float u = dot(rgb, float3(-38.0, -74.0, 112.0) / 256.0) + 128.0 / 255.0;
-  float v = dot(rgb, float3(112.0, -94.0, -18.0) / 256.0) + 128.0 / 255.0;
+  float u = dot(rgb, kBt709Cb) + 128.0 / 255.0;
+  float v = dot(rgb, kBt709Cr) + 128.0 / 255.0;
   return float2(u, v);
 }
 )";

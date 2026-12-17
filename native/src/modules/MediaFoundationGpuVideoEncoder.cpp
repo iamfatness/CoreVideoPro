@@ -4,6 +4,8 @@
 #include <limits>
 
 #include "modules/EncoderCapacityProbe.h"
+#include "modules/MfVideoColourTags.h"
+#include "modules/VideoColourTags.h"
 
 #if defined(_WIN32)
 
@@ -449,9 +451,7 @@ class MediaFoundationGpuVideoEncoderImpl final : public GpuVideoEncoder {
     outType->SetUINT32(MF_MT_AVG_BITRATE, static_cast<UINT32>(config_.bitrateKbps) * 1000u);
     outType->SetUINT32(MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive);
     outType->SetUINT32(MF_MT_MPEG2_PROFILE, profileForCodec(config_.codec));
-    if (config_.codec == "hevc" || config_.codec == "h265") {
-      setHevcColorType(outType.Get());
-    }
+    setProgramColorType(outType.Get());
     MFSetAttributeSize(outType.Get(), MF_MT_FRAME_SIZE, static_cast<UINT32>(config_.width),
                        static_cast<UINT32>(config_.height));
     MFSetAttributeRatio(outType.Get(), MF_MT_FRAME_RATE, static_cast<UINT32>(config_.fps), 1);
@@ -463,9 +463,7 @@ class MediaFoundationGpuVideoEncoderImpl final : public GpuVideoEncoder {
     inType->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
     inType->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_NV12);
     inType->SetUINT32(MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive);
-    if (config_.codec == "hevc" || config_.codec == "h265") {
-      setHevcColorType(inType.Get());
-    }
+    setProgramColorType(inType.Get());
     MFSetAttributeSize(inType.Get(), MF_MT_FRAME_SIZE, static_cast<UINT32>(config_.width),
                        static_cast<UINT32>(config_.height));
     MFSetAttributeRatio(inType.Get(), MF_MT_FRAME_RATE, static_cast<UINT32>(config_.fps), 1);
@@ -554,13 +552,13 @@ class MediaFoundationGpuVideoEncoderImpl final : public GpuVideoEncoder {
     return true;
   }
 
-  static void setHevcColorType(IMFMediaType* type) {
+  static void setProgramColorType(IMFMediaType* type) {
     // Match the explicit BGRA -> limited-range BT.709 NV12 conversion below.
     // Missing VUI leaves downstream ingest guessing the matrix and transfer.
-    type->SetUINT32(MF_MT_VIDEO_PRIMARIES, MFVideoPrimaries_BT709);
-    type->SetUINT32(MF_MT_TRANSFER_FUNCTION, MFVideoTransFunc_709);
-    type->SetUINT32(MF_MT_YUV_MATRIX, MFVideoTransferMatrix_BT709);
-    type->SetUINT32(MF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_16_235);
+    // EVERY codec (#1452): #569 did this for HEVC only, so H.264 streams went
+    // out untagged and the video processor's undefined default range (measured
+    // BT.709 FULL range on an RTX 4090) instead of BT.709 limited.
+    applyMfColourTags(type, programOutputColourTags());
   }
 
   bool createVideoProcessor() {
@@ -579,7 +577,9 @@ class MediaFoundationGpuVideoEncoderImpl final : public GpuVideoEncoder {
     if (FAILED(videoDevice_->CreateVideoProcessor(videoProcessorEnum_.Get(), 0, &videoProcessor_))) {
       return fail("video-processor");
     }
-    if (config_.codec == "hevc" || config_.codec == "h265") {
+    {
+      // Every codec (#1452): full-range R'G'B' in, BT.709 limited Y'CbCr out,
+      // the same conversion as the compositor's NV12 tap (Bt709Limited.h).
       D3D11_VIDEO_PROCESSOR_COLOR_SPACE inputColor{};
       inputColor.Nominal_Range = D3D11_VIDEO_PROCESSOR_NOMINAL_RANGE_0_255;
       videoContext_->VideoProcessorSetStreamColorSpace(videoProcessor_.Get(), 0, &inputColor);

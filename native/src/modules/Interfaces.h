@@ -734,7 +734,7 @@ struct CompositorRenderPlan {
   bool fullProgramReadback = false;
   // macOS virtual camera only (COREVIDEO_WITH_MAC_VIRTUALCAM, roadmap M9.2):
   // when true, the Metal compositor runs its GPU NV12 tap (resize + mirror +
-  // BT.601 in one compute pass) after the program pass on EVERY tick and pushes
+  // BT.709 limited (#1452) in one compute pass) after the program pass on EVERY tick and pushes
   // the finished 1920x1080 NV12 to the identified vcam sink. It does NOT arm the
   // 8 MB BGRA full-program readback above. MediaCore sets it only under
   // __APPLE__ + COREVIDEO_WITH_MAC_VIRTUALCAM; every other compositor ignores it,
