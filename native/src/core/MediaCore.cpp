@@ -1498,6 +1498,8 @@ void MediaCore::applyCommandMutation(const rpc::Json& command) {
     loadSceneGraph(command);
   } else if (type == "set-preview-scene") {
     applyPreviewScene(command);
+  } else if (type == "set-bars-tone") {
+    setBarsTone(command);
   } else if (type == "set-participant-transform") {
     setParticipantTransform(command);
   } else if (type == "set-overlay-asset") {
@@ -2011,6 +2013,7 @@ void MediaCore::setOutputProfile(const rpc::Json& command) {
   if (outputProfileId_.empty()) {
     outputProfileId_ = "canvas-" + outputResolution_ + "-" + std::to_string(outputFps_);
   }
+  syncBarsToneDesired();  // Bars & tone follows the canvas size (regenerated only on change)
 }
 
 namespace {
@@ -2743,7 +2746,68 @@ void MediaCore::syncStillMediaDesired() {
   stillMediaCache_->setDesired(std::move(desired));
 }
 
+// Bars & tone (#1429). The source joins the bus only while something names it:
+// a Program, Preview or held-Take route (`capture-input`, captureDeviceId
+// "builtin.bars") or the Show Inputs wall. Its tone is live only while it is on
+// Program (the outgoing scene while a cold Take is held), the same rule as a
+// media clip's Cued/Live audio. Called from every route / wall / canvas change,
+// never per tick; the picture is regenerated only when the canvas size changes.
+void MediaCore::syncBarsToneDesired() {
+  if (!sourceBus_) return;
+  const auto names = [](const std::vector<SceneRouteState>& routes) {
+    return std::any_of(routes.begin(), routes.end(), [](const SceneRouteState& route) {
+      return route.mode == "capture-input" && route.mediaAssetId.empty() &&
+             route.captureDeviceId == core::kBarsToneCaptureDeviceId;
+    });
+  };
+  const bool held = takeTransition_.waitingForColdMedia;
+  const bool onProgram = names(held ? takeTransition_.outgoingRoutes : sceneRoutes_);
+  const bool incomingHeld = held && names(sceneRoutes_);
+  const bool onPreview = previewSceneActive_ && names(previewSceneRoutes_);
+  const bool onWall = std::any_of(multiviewSources_.begin(), multiviewSources_.end(),
+      [](const MultiviewSource& source) {
+        return source.sourceId == core::kBarsToneSourceId ||
+               (source.kind == "capture" && source.captureDeviceId == core::kBarsToneCaptureDeviceId);
+      });
+  const bool wanted = onProgram || incomingHeld || onPreview || onWall;
+  if (wanted) {
+    if (!barsTone_) {
+      barsTone_ = std::make_shared<core::BarsToneSource>(outputWidth_, outputHeight_,
+                                                         modules_.cpuSourcePreparation);
+      barsTone_->setToneLevelDbfs(barsToneLevelDbfs_);
+    }
+    barsTone_->setCanvasSize(outputWidth_, outputHeight_);
+  }
+  if (barsTone_) barsTone_->setToneLive(onProgram);
+  if (wanted && !barsToneOnBus_) {
+    sourceBus_->add(barsTone_);
+    ::corevideo::core::nativeLogf("[bars-tone] on bus program=%d preview=%d wall=%d %dx%d\n",
+                                  onProgram ? 1 : 0, onPreview ? 1 : 0, onWall ? 1 : 0, outputWidth_, outputHeight_);
+  } else if (!wanted && barsToneOnBus_) {
+    sourceBus_->remove(core::kBarsToneSourceId);
+    ::corevideo::core::nativeLogf("[bars-tone] off bus\n");
+  }
+  barsToneOnBus_ = wanted;
+}
+
+void MediaCore::setBarsTone(const rpc::Json& command) {
+  const rpc::Json* level = command.get("levelDbfs");
+  if (!level || !level->isNumber()) {
+    pushSceneWarningOnce(sceneValidationWarnings_, "set-bars-tone: levelDbfs must be -20 or -18");
+    return;
+  }
+  const double dbfs = level->asNumber();
+  if (dbfs != -20.0 && dbfs != -18.0) {
+    pushSceneWarningOnce(sceneValidationWarnings_,
+        "set-bars-tone: levelDbfs must be -20 or -18 (got " + std::to_string(dbfs) + ")");
+    return;
+  }
+  barsToneLevelDbfs_ = dbfs;
+  if (barsTone_) barsTone_->setToneLevelDbfs(dbfs);
+}
+
 void MediaCore::syncMediaTransportsDesired() {
+  syncBarsToneDesired();
   if (!mediaTransports_ || !sourceBus_) return;
   // HAZARD, named rather than guessed at: the desired set is keyed by SOURCE
   // ID (`media:<assetId>` / `background:<assetId>`), so two routes carrying the
@@ -2945,6 +3009,7 @@ void MediaCore::startProgramOutput(const rpc::Json& command) {
     outputFps_ = clampIntValue(static_cast<int>(streamProfile->getNumber("fps", outputFps_)), 1, 120);
     outputTargetBitrateMbps_ = std::max(0.5, std::min(80.0, streamProfile->getNumber("targetBitrateMbps", outputTargetBitrateMbps_)));
     streamVideoCodec_ = normalizeVideoCodec(streamProfile->getString("codec", streamVideoCodec_), streamVideoCodec_);
+    syncBarsToneDesired();  // the canvas may have changed size
   }
   if (const rpc::Json* recordingProfile = command.get("recordingOutputProfile"); recordingProfile && recordingProfile->isObject()) {
     applyRecordingProfile(
@@ -4128,6 +4193,7 @@ bool MediaCore::applyMultiviewLayout(const rpc::Json& layout) {
   multiviewStructureEmitted_ = false;
   // A still in a slot is decoded for the wall even when no scene routes it.
   syncStillMediaDesired();
+  syncBarsToneDesired();
   return true;
 }
 

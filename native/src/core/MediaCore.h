@@ -23,6 +23,7 @@
 #include "core/ScreenShareHold.h"
 #include "core/SpeakerFloor.h"
 #include "core/RouteSourcePolicy.h"
+#include "core/BarsToneSource.h"
 #include "core/RenderedProgramSources.h"
 #include "core/PendingTakeTally.h"
 #include "core/RenderedSceneAttributionPolicy.h"
@@ -520,6 +521,17 @@ class MediaCore {
   [[nodiscard]] std::shared_ptr<const core::SourceRegistry::Snapshot> sourceRegistrySnapshotForTest() const {
     return sourceRegistry_.snapshot();
   }
+  // Bars & tone (#1429): whether the built-in source is on the bus (routed on
+  // Program, Preview, a held Take's outgoing scene or the Show Inputs wall),
+  // whether its tone is live (on Program only), and the tone level.
+  struct BarsToneStateForTest {
+    bool onBus = false;
+    bool toneLive = false;
+    double levelDbfs = -20.0;
+  };
+  [[nodiscard]] BarsToneStateForTest barsToneStateForTest() const {
+    return {barsToneOnBus_, barsTone_ && barsTone_->toneLive(), barsToneLevelDbfs_};
+  }
   const std::vector<std::string>& sceneValidationWarningsForTest() const {
     return sceneValidationWarnings_;
   }
@@ -839,6 +851,16 @@ class MediaCore {
   static constexpr const char* kCoreProcessEpoch = "core-process";
   core::SourceRegistry sourceRegistry_{"core-registry"};
   std::unique_ptr<core::SourceBus> sourceBus_;
+  // Bars & tone (#1429): created the first time something routes it, then kept
+  // for the core's life so the picture is generated once per canvas size and
+  // the tone phase never restarts. It sits on sourceBus_ only while something
+  // routes it (syncBarsToneDesired), so an unused Bars & tone changes nothing on
+  // Program, outputs or the snapshot, and costs no allocation.
+  std::shared_ptr<core::BarsToneSource> barsTone_;
+  bool barsToneOnBus_ = false;
+  double barsToneLevelDbfs_ = -20.0;
+  void syncBarsToneDesired();
+  void setBarsTone(const rpc::Json& command);
   bool defaultZoomSlate_ = true;
   // DECLARED AFTER sourceBus_ ON PURPOSE, so it is DESTROYED FIRST. Every
   // kind-"media" bus source holds a shared_ptr to one of its entries, and the

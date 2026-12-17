@@ -51,6 +51,7 @@ public static class TilesLocalSourcePolicy
         ShowInputKind.RtmpIngest => "RTMP",
         ShowInputKind.Ndi => "NDI",
         ShowInputKind.Browser => "Browser",
+        ShowInputKind.BarsTone => BuiltInSources.Group,
         ShowInputKind.Media => "Media",
         _ => "Camera"
     };

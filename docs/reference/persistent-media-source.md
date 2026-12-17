@@ -303,6 +303,40 @@ decoder" reasoning is unchanged and still true.**
   `MediaTransports.AClipCuedInPreviewIsHeardFromItsFirstAudioSampleOnTheTake`,
   `MediaFrameSourceCompatibility.MediaFoundationPrimedWhileCuedIsHeardFromItsFirstSample`
   (real MF decoder; fails with priming disabled).
+- **A clip's sound plays with its picture: the Windows decoder applies the MP4/MOV edit
+  list (#1409, 2026-12-14).** Media Foundation's MPEG-4 source ignores `elst`: it reports
+  an AAC track's encoder priming (FFmpeg 1024 samples, Apple 2112) as the first 21-48 ms of
+  the clip, shows a B-frame H.264 track's first picture at its composition delay (66.7 ms
+  for two B-frames at 30 fps), and does not apply empty edits. FFmpeg and AVFoundation
+  apply edit lists, so the file plays in sync everywhere except our Windows clip path, and
+  Program (and every Program recording) carried the clip's audio 21 ms late on FFmpeg
+  AAC, 48 ms late on an iPhone MOV, or 26-45 ms EARLY on a B-frame H.264 file. The four
+  2026-12-12 Program recordings of `flash-beep.mp4` measured +13.6 to +22.9 ms; less the
+  21.3 ms priming that leaves -7.7 to +1.6 ms, inside one 60 fps frame (inferred: the app
+  run was not repeated, see the #1409 PR).
+  `Mp4EditList` (portable) reads each first `vide`/`soun` track's edit by walking box
+  headers (no `mdat` or sample tables read); `MediaFoundationMediaFrameSourceAdapter` maps
+  every video and audio sample time through it (`presentation = media - mediaStart +
+  emptyLead`), seeks the audio reader in media time, drops audio before the edit (the
+  priming) and after its end (so a loop repeats at the edit's length, the same period as
+  its video; before, `flash-beep.mp4`'s 673,792 decoded samples made each audio loop
+  37 ms longer than its 14.000 s video loop, computed, not measured on air). One edit per track is
+  modelled; more edits are logged loudly (`[media-edit-list] ... MORE EDITS THAN
+  SUPPORTED`) and only the first media edit applies. Each open logs the edit it applied.
+  Measured through the decoder on a synthetic clock (opt-in
+  `MediaFrameSourceCompatibility.MeasureAvSyncOfRealFlashBeepClips`,
+  `COREVIDEO_MEASURE_AVSYNC_CLIP=<path>|...`): `flash-beep.mp4` audio +21.354 ms before,
+  +0.021 ms after on all eight flashes; a two-B-frame clip -45.250 ms before, +0.083 ms
+  after; `IMG_8393.MOV` first audible 47.979 ms before, 0.083 ms after. The recording
+  writers add nothing: Program and ISO files written with a flash and a beep at the same
+  timeline instant read back at 1000.000 ms / 1000.000 ms in both (ffmpeg agrees), no
+  edit list in the file, so the Media Foundation AAC encoder leaves no priming in them.
+  Tests: `Mp4EditList.*` (parser and chunk trim),
+  `MediaFoundationMediaFrameSource.ContainerEditListsKeepAClipsFlashAndBeepTogether`
+  (embedded FFmpeg fixture; flash 566.667 ms and beep 521.396 ms before, both 500 ms
+  after), `EncoderRecordingSession.MediaFoundationProgramAndIsoKeepAFlashAndBeepTogether`
+  (a guard: the writers were already exact). The Mac decoder (AVFoundation) applies edit
+  lists itself and is unchanged.
 - **A cold cut of a new source starts on the audio grid too (#1404, 2026-12-11).** The
   rule above needs the entry's demand clock. A source the pacer had never seen got it
   only from `popAudio()`'s first tick after the cut, up to 20 ms later, while the
