@@ -455,7 +455,10 @@ public sealed partial class SceneCanvasLayerViewModel : ObservableObject
             _route.CaptureDeviceId = showInput.Kind is ShowInputKind.Blackmagic or ShowInputKind.Aja or ShowInputKind.UvcWebcam or ShowInputKind.Screen or ShowInputKind.SrtIngest or ShowInputKind.Ndi or ShowInputKind.RtmpIngest or ShowInputKind.Browser or ShowInputKind.BarsTone
                 ? showInput.CaptureDeviceId
                 : null;
-            _route.Mode = showInput.Kind == ShowInputKind.ZoomParticipant
+            // #1460: a share-input layer is stored bound to the INPUT (Fixed + slot, no ids), so it
+            // follows a later reassignment of that input; ResolveRouteFromShowInput turns it into
+            // the screen-share mode at sync (ShowInputRosterService.ApplySlotRoute).
+            _route.Mode = showInput.Kind is ShowInputKind.ZoomParticipant or ShowInputKind.ZoomScreenShare
                 ? SourceRouteMode.Fixed
                 : SourceRouteMode.CaptureDevice;
         }

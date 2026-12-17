@@ -397,6 +397,7 @@ public sealed class StudioViewModelAudioStatusTests
 
     [Theory]
     [InlineData(ShowInputKind.ZoomParticipant, true)]
+    [InlineData(ShowInputKind.ZoomScreenShare, true)]
     [InlineData(ShowInputKind.UvcWebcam, false)]
     [InlineData(ShowInputKind.Blackmagic, false)]
     [InlineData(ShowInputKind.SrtIngest, false)]

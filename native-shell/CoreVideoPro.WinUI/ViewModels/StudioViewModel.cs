@@ -4659,6 +4659,16 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
         var sources = new List<RoutingSource>();
         foreach (var input in ShowInputs.Where(IsShowInputAudioSource))
         {
+            if (input.Kind == ShowInputKind.ZoomScreenShare)
+            {
+                // #1460: the share input names the ONE fixed share strip; no second strip.
+                AddUniqueRoutingSource(sources, new RoutingSource(
+                    MixerChannelSetPolicy.ZoomShareAudioSourceId,
+                    $"{input.SlotLabel} - {ZoomShareAudioLabel}",
+                    DefaultUnrouted: !SeedsZoomShareAudioProgramSends(_zoomAudioMode)));
+                continue;
+            }
+
             var sourceId = ResolveAudioRoutingMatrixSourceId(FormatInputSourceId(input.SlotNumber));
             // Product default: each ISO stem reaches Program L/R through its own
             // strip. In explicit ProgramMix mode the stems stage unrouted so the
@@ -4681,7 +4691,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
     }
 
     public static bool IsShowInputAudioSource(ShowInputSlot slot) =>
-        slot.IsAssigned && slot.Kind == ShowInputKind.ZoomParticipant;
+        slot.IsAssigned && slot.Kind is ShowInputKind.ZoomParticipant or ShowInputKind.ZoomScreenShare;
 
     private static void AddUniqueRoutingSource(ICollection<RoutingSource> sources, RoutingSource source)
     {
@@ -9129,7 +9139,8 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
                     syncContext.PreviewSceneId,
                     syncContext.PreviewTilesLayer,
                     participants.Select(participant => participant.Id)),
-                Multiview = multiview
+                Multiview = multiview,
+                ZoomScreenShareInputInShow = ShowInputRosterService.HasZoomScreenShareInShow(ShowInputs)
             };
         var payload = ZoomMediaSpinePayloadBuilder.Build(input);
         AddSpeakerControlRequest(payload, nativeSnapshot);
@@ -11799,6 +11810,17 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
             ShowInputs.FirstOrDefault(slot => slot.SlotNumber == slotNumber) is not { } input)
         {
             return sourceId;
+        }
+
+        return ResolveShowInputAudioRoutingId(input, sourceId);
+    }
+
+    /// <summary>The mixer/routing id a Show Input's audio rides on, else <paramref name="sourceId"/>.</summary>
+    public static string ResolveShowInputAudioRoutingId(ShowInputSlot input, string sourceId)
+    {
+        if (input.Kind == ShowInputKind.ZoomScreenShare)
+        {
+            return MixerChannelSetPolicy.ZoomShareAudioSourceId; // #1460: the fixed share strip
         }
 
         if (input.Kind == ShowInputKind.ZoomParticipant && input.ParticipantId is { Length: > 0 } participantId)

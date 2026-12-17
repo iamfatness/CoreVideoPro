@@ -130,6 +130,8 @@ public static class ShowInputRosterSerializer
         record.Kind switch
         {
             ShowInputKind.Unassigned => null,
+            // #1460: one per show; the kind is the whole source identity.
+            ShowInputKind.ZoomScreenShare => nameof(ShowInputKind.ZoomScreenShare),
             ShowInputKind.ZoomParticipant or ShowInputKind.Media =>
                 string.IsNullOrWhiteSpace(record.ParticipantId) ? null : $"{record.Kind}:{record.ParticipantId}",
             _ => string.IsNullOrWhiteSpace(record.CaptureDeviceId) ? null : $"{record.Kind}:{record.CaptureDeviceId}"
