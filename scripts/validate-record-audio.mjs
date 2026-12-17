@@ -36,8 +36,19 @@
  *      tone AND |programYavg - no-bed| <= 0.5 (scripts/qa/record-audio-bed-rules.mjs). Without
  *      --no-bed-yavg the picture check fails rather than being skipped.
  *
+ * --share-audio leg (#1460): Zoom screen-share audio never reached Program.
+ * Runs the FAKE engine with a sharer (COREVIDEO_FAKE_SHARE_PARTICIPANT_ID=101,
+ * whose share audio is a fixed 880 Hz tone; the meeting mix is 330 Hz), adds
+ * the shell's "screen-share-audio" subscription (participantId "0"), sends the
+ * shell-shaped console (a "zoom-share-audio" strip + a "zoom-mix" strip with
+ * no sends, the perGuestIso default) and "zoom-share-audio" ->
+ * master/pgm-l/pgm-r/stream/mon at 0 dB, records Program, and FAILS unless the
+ * recording is non-silent AND dominated by 880 Hz.
+ *   --share-audio --muted: the same with the share strip MUTED. FAILS unless an
+ *   audio track was decoded and measured silent (the A1 mute applies).
+ *
  * Usage: node ./scripts/validate-record-audio.mjs [--seconds 30] [--keep-artifact] [--media]
- *        [--media-bed [--no-bed | --no-bed-yavg <n>]]
+ *        [--media-bed [--no-bed | --no-bed-yavg <n>]] [--share-audio [--muted]]
  */
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, statSync, rmSync, mkdtempSync } from "node:fs";
@@ -72,7 +83,17 @@ if (noBedYavg !== undefined && (!bedLeg || noBed)) {
   console.error("--no-bed-yavg only applies to the --media-bed leg without --no-bed.");
   process.exit(1);
 }
-const recordSeconds = Number(argValue("seconds", mediaLeg ? 10 : 30));
+const shareAudioLeg = args.includes("--share-audio");
+const shareMuted = args.includes("--muted");    // with --share-audio: the share strip is muted (must be silent)
+if (shareMuted && !shareAudioLeg) {
+  console.error("--muted only applies with --share-audio.");
+  process.exit(1);
+}
+if (shareAudioLeg && mediaLeg) {
+  console.error("--share-audio cannot be combined with --media / --media-bed.");
+  process.exit(1);
+}
+const recordSeconds = Number(argValue("seconds", mediaLeg || shareAudioLeg ? 10 : 30));
 const keepArtifact = args.includes("--keep-artifact");
 
 if (!existsSync(nativeCore) || (!mediaLeg && !existsSync(fakeEngine))) {
@@ -137,9 +158,21 @@ if (mediaLeg) {
   }
 }
 
+// --share-audio: the fake engine's sharer and its fixed share-audio tone.
+const SHARE_TONE_HZ = 880;
+const SHARE_PARTICIPANT_ID = "101";
+// --share-audio runs with its own LOCALAPPDATA (temp dir, deleted afterwards)
+// so nothing it spawns can touch the owner's %LOCALAPPDATA%\CoreVideoPro.
+const shareTempDir = shareAudioLeg ? mkdtempSync(join(tmpdir(), "corevideo-validate-share-")) : null;
+
 const child = spawn(nativeCore, [], {
   cwd: buildDir,
-  env: { ...process.env, COREVIDEO_ZOOM_ENGINE_PATH: fakeEngine, COREVIDEO_FAKE_NO_CHURN: "1" },
+  env: {
+    ...process.env,
+    COREVIDEO_ZOOM_ENGINE_PATH: fakeEngine,
+    COREVIDEO_FAKE_NO_CHURN: "1",
+    ...(shareAudioLeg ? { COREVIDEO_FAKE_SHARE_PARTICIPANT_ID: SHARE_PARTICIPANT_ID, LOCALAPPDATA: shareTempDir } : {}),
+  },
   stdio: ["pipe", "pipe", "pipe"],
 });
 
@@ -212,6 +245,9 @@ function buildSpinePayload(participants) {
       purpose: index === 0 ? "active-speaker" : "program",
       priority: 10 + index,
     })),
+    // --share-audio: the shell's share-audio subscription (synthetic id 0,
+    // whoever is sharing) -> uuid screen-share-audio-0-program.
+    ...(shareAudioLeg ? [{ participantId: "0", kind: "screen-share-audio", purpose: "program", priority: 1 }] : []),
   ];
   return {
     readiness: { status: "ready", platform: process.platform === "darwin" ? "macos" : "windows", sdkVersion: "fake-engine", checks: [], blockers: [], warnings: [], summary: "record-audio validation" },
@@ -402,15 +438,15 @@ try {
   if (!handshake) throw new Error("no native-core handshake");
   console.log(`Handshake     : ${handshake.profile?.name ?? "unknown"}`);
 
+  // Shell-shaped channel strip (MediaCoreCommandBuilder.BuildAudioMixCommand).
+  const strip = (participantId, muted = false) => ({
+    participantId, inputLevel: 0, muted, noiseSuppression: false, manualGainDb: 0,
+    pan: 0, solo: false, pluginInserts: [], insertSettings: {},
+  });
   let sceneAndAudioCommands;
   if (mediaLeg) {
     // No Zoom at all: the media clip is the only audio source.
     console.log(`Media clip    : ${mediaClipPath} (${bedLeg ? `audio-only wav bed${noBed ? ", NOT routed (--no-bed)" : ""}` : "H.264 + AAC"} ${MEDIA_TONE_HZ} Hz)`);
-    // Shell-shaped channel strip (MediaCoreCommandBuilder.BuildAudioMixCommand).
-    const strip = (participantId) => ({
-      participantId, inputLevel: 0, muted: false, noiseSuppression: false, manualGainDb: 0,
-      pan: 0, solo: false, pluginInserts: [], insertSettings: {},
-    });
     sceneAndAudioCommands = [
       {
         type: "load-scene-graph",
@@ -470,12 +506,31 @@ try {
     if (participants.length === 0) throw new Error("fake engine did not present a video participant");
     await sleep(2000);  // audio/video subscriptions + first ring packets
 
-    sceneAndAudioCommands = [
+    const programScene = {
+      type: "load-scene-graph",
+      sceneId: "record-audio-validation",
+      routes: [{ routeId: "program", mode: "fixed", audioRole: "mix", participantId: participants[0].id }],
+    };
+    sceneAndAudioCommands = shareAudioLeg ? [
+      programScene,
+      // The shell ALWAYS syncs a console (fader law live): the share strip
+      // (muted with --muted) and zoom-mix, which has NO Program sends in the
+      // perGuestIso default - so the 330 Hz mix must not reach the recording.
       {
-        type: "load-scene-graph",
-        sceneId: "record-audio-validation",
-        routes: [{ routeId: "program", mode: "fixed", audioRole: "mix", participantId: participants[0].id }],
+        type: "sync-participant-audio-mix",
+        limiterEnabled: true,
+        channels: [strip("zoom-share-audio", shareMuted), strip("zoom-mix")],
       },
+      {
+        type: "sync-audio-routing-matrix",
+        sends: ["master", "pgm-l", "pgm-r", "stream", "mon"].map((busId) => ({
+          sourceId: "zoom-share-audio", busId, gainDb: 0, busPluginInserts: [],
+        })),
+        busSends: [],
+        monitorBusId: "",
+      },
+    ] : [
+      programScene,
       {
         type: "sync-audio-routing-matrix",
         sends: [
@@ -485,6 +540,9 @@ try {
         ],
       },
     ];
+    if (shareAudioLeg) {
+      console.log(`Share audio   : sharer ${SHARE_PARTICIPANT_ID}, ${SHARE_TONE_HZ} Hz, strip ${shareMuted ? "MUTED (must be silent)" : "live"}`);
+    }
   }
 
   await send("media-core-sync", {
@@ -576,6 +634,25 @@ try {
         }
       }
     }
+    if (shareAudioLeg) {
+      // Does the recording CARRY the share audio (or, muted, nothing)?
+      if (!ffmpegBin) {
+        failures.push("--share-audio needs ffmpeg to judge the recorded audio");
+      } else {
+        const sound = mediaAudioVerdict(artifactAbsolute, ffmpegBin, SHARE_TONE_HZ);
+        console.log(`share audio   : ${JSON.stringify(sound)}`);
+        if (shareMuted) {
+          // An audio track decoded and measured silent, or FAIL (same rule as --no-bed).
+          const silence = noBedSilenceFailure(sound);
+          if (silence) failures.push(silence.replace("--no-bed", "--share-audio --muted"));
+        } else if (!sound.pass) {
+          failures.push(
+            `recorded audio does not carry the screen-share audio ` +
+            `(peak ${sound.peak ?? "n/a"}, rms ${sound.rms ?? "n/a"}, ${SHARE_TONE_HZ} Hz share ${sound.toneShare ?? "n/a"}` +
+            `${sound.reason ? `, ${sound.reason}` : ""}) — share audio is not reaching Program`);
+        }
+      }
+    }
     if (bedLeg) {
       const yavg = ffmpegBin ? programYavg(artifactAbsolute, ffmpegBin) : null;
       console.log(`programYavg=${yavg === null ? "n/a" : yavg.toFixed(3)}`);
@@ -620,6 +697,11 @@ try {
     // The core may still hold the clip open for a moment after kill().
     for (let attempt = 0; attempt < 10 && existsSync(mediaTempDir); attempt += 1) {
       try { rmSync(mediaTempDir, { recursive: true, force: true }); } catch { await sleep(300); }
+    }
+  }
+  if (shareTempDir) {
+    for (let attempt = 0; attempt < 10 && existsSync(shareTempDir); attempt += 1) {
+      try { rmSync(shareTempDir, { recursive: true, force: true }); } catch { await sleep(300); }
     }
   }
 }
