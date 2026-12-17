@@ -2313,6 +2313,12 @@ void ZoomEngineRuntime::ingestAudioEventLocked(const ZoomEngineEvent& event) {
       (event.participantId == 0 && isIso)) {
     return;
   }
+  // #1460: a share-audio event the engine wrote before it saw our unsubscribe
+  // can arrive after it. Re-registering would reopen the dying ring (replaying
+  // the ended share) and leave the next share on that dead mapping and cursor.
+  if (isShare && sentSubscriptions_.find(event.sourceUuid) == sentSubscriptions_.end()) {
+    return;
+  }
 
   // Z2b: the pipe event only REGISTERS the stream (and primes an immediate
   // drain); steady-state draining happens on the 50Hz poll with the region

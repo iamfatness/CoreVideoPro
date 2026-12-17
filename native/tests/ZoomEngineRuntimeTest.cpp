@@ -927,40 +927,44 @@ TEST(ZoomEngineRuntime, ShareAudioUsesDedicatedShareAudioSubscription) {
 }
 
 TEST(ZoomEngineRuntime, IngestsShareAudioPcmAsZoomShareAudio) {
+  setEnv("COREVIDEO_ZOOM_ENGINE_PATH", "C:/fake/corevideo-zoom-engine.exe");
+  auto fake = std::make_shared<FakeZoomEngineProcessClient>();
+  {
+    corevideo::modules::ZoomEngineRuntime runtime;
+    runtime.installEngineProcessForTest(fake);
+    // Share audio is ingested only while its subscription is live.
+    EXPECT_FALSE(runtime.syncSpine(spinePayload(corevideo::rpc::Json::Array{
+                                       subscriptionRequest("0", "screen-share-audio", "program"),
+                                   }),
+                                   0.0)
+                     .isNull());
+
+    ShareAudioRingForTest ring;
+    ASSERT_TRUE(ring.create(kShareAudioUuid));
+    ring.write(8192);
+
+    // The beacon keeps the synthetic id 0 (Zoom's share-audio callback is not
+    // tied to a roster guest), which ingest must accept for share audio.
+    runtime.applyEngineEventForTest(shareAudioEvent(kShareAudioUuid, 0));
+
+    const auto frames = runtime.pollCompositorAudioFrames(100);
+    const auto* share = audioFrameFor(frames, "zoom-share-audio");
+    ASSERT_NE(share, nullptr);
+    EXPECT_EQ(share->sampleRate, 48000);
+    EXPECT_EQ(share->channels, 1);
+    EXPECT_TRUE(share->requiresSteadyFeedPriming);
+    ASSERT_EQ(share->pcm.size(), 4u);
+    EXPECT_EQ(share->pcm[0], 0.25f);
+    // Never the meeting mix, and never a participant-audio channel for id 0.
+    EXPECT_EQ(audioFrameFor(frames, "zoom-mix"), nullptr);
+    EXPECT_EQ(audioFrameFor(frames, "0"), nullptr);
+
+    // No placeholder: with nothing new, share audio emits no frame at all.
+    const auto idle = runtime.pollCompositorAudioFrames(120);
+    EXPECT_EQ(audioFrameFor(idle, "zoom-share-audio"), nullptr);
+    EXPECT_EQ(audioFrameFor(idle, "0"), nullptr);
+  }
   unsetEnv("COREVIDEO_ZOOM_ENGINE_PATH");
-  corevideo::modules::ZoomEngineRuntime runtime;
-
-  const std::string sourceUuid = std::string(kShareAudioUuid) + "-cvp-test-" + std::to_string(
-#if defined(_WIN32)
-          static_cast<unsigned long>(::GetCurrentProcessId())
-#else
-          static_cast<unsigned long>(::getpid())
-#endif
-      );
-  ShareAudioRingForTest ring;
-  ASSERT_TRUE(ring.create(sourceUuid));
-  ring.write(8192);
-
-  // The beacon keeps the synthetic id 0 (Zoom's share-audio callback is not
-  // tied to a roster guest), which ingest must accept for share audio.
-  runtime.applyEngineEventForTest(shareAudioEvent(sourceUuid, 0));
-
-  const auto frames = runtime.pollCompositorAudioFrames(100);
-  const auto* share = audioFrameFor(frames, "zoom-share-audio");
-  ASSERT_NE(share, nullptr);
-  EXPECT_EQ(share->sampleRate, 48000);
-  EXPECT_EQ(share->channels, 1);
-  EXPECT_TRUE(share->requiresSteadyFeedPriming);
-  ASSERT_EQ(share->pcm.size(), 4u);
-  EXPECT_EQ(share->pcm[0], 0.25f);
-  // Never the meeting mix, and never a participant-audio channel for id 0.
-  EXPECT_EQ(audioFrameFor(frames, "zoom-mix"), nullptr);
-  EXPECT_EQ(audioFrameFor(frames, "0"), nullptr);
-
-  // No placeholder: with nothing new, share audio emits no frame at all.
-  const auto idle = runtime.pollCompositorAudioFrames(120);
-  EXPECT_EQ(audioFrameFor(idle, "zoom-share-audio"), nullptr);
-  EXPECT_EQ(audioFrameFor(idle, "0"), nullptr);
 }
 
 TEST(ZoomEngineRuntime, ShareAudioSurvivesSharerChange) {
@@ -1044,6 +1048,62 @@ TEST(ZoomEngineRuntime, ShareAudioResumesAfterResubscribe) {
     // A later share: the engine creates a FRESH ring (write counter restarts at
     // 0) and writes five packets before the core's next poll. All five must be
     // heard - a reader still holding the old ring, or the old cursor, loses them.
+    EXPECT_FALSE(runtime.syncSpine(payload, 20.0).isNull());
+    ASSERT_TRUE(fake->waitForSentLines(3, std::chrono::milliseconds(5000)));
+    ShareAudioRingForTest second;
+    ASSERT_TRUE(second.create(kShareAudioUuid));
+    for (int packet = 0; packet < 5; ++packet) {
+      second.write(static_cast<std::int16_t>(1024 * (packet + 1)));
+    }
+    runtime.applyEngineEventForTest(shareAudioEvent(kShareAudioUuid, 0));
+    const auto frames = runtime.pollCompositorAudioFrames(200);
+    const auto* share = audioFrameFor(frames, "zoom-share-audio");
+    ASSERT_NE(share, nullptr);
+    ASSERT_EQ(share->pcm.size(), 20u) << "got " << share->pcm.size() << " samples of the second share";
+    EXPECT_EQ(share->pcm[0], 1024.0f / 32768.0f);
+    EXPECT_EQ(share->pcm[19], 5120.0f / 32768.0f);
+  }
+  unsetEnv("COREVIDEO_ZOOM_ENGINE_PATH");
+}
+
+// #1460 review: a share-audio event the engine wrote to the pipe before it saw
+// the unsubscribe can arrive after it. It must not re-register the stream: that
+// reopened the dying ring, replayed its audio, and left the next share reading
+// the dead mapping with the old cursor.
+TEST(ZoomEngineRuntime, ShareAudioLateEventAfterUnsubscribeIsDropped) {
+  setEnv("COREVIDEO_ZOOM_ENGINE_PATH", "C:/fake/corevideo-zoom-engine.exe");
+  auto fake = std::make_shared<FakeZoomEngineProcessClient>();
+  {
+    corevideo::modules::ZoomEngineRuntime runtime;
+    runtime.installEngineProcessForTest(fake);
+
+    const auto payload = spinePayload(corevideo::rpc::Json::Array{
+        subscriptionRequest("0", "screen-share-audio", "program"),
+    });
+    EXPECT_FALSE(runtime.syncSpine(payload, 0.0).isNull());
+    ASSERT_TRUE(fake->waitForSentLines(1, std::chrono::milliseconds(5000)));
+
+    {
+      ShareAudioRingForTest first;
+      ASSERT_TRUE(first.create(kShareAudioUuid));
+      for (int packet = 0; packet < 3; ++packet) first.write(4096);
+      runtime.applyEngineEventForTest(shareAudioEvent(kShareAudioUuid, 0));
+      const auto frames = runtime.pollCompositorAudioFrames(100);
+      const auto* share = audioFrameFor(frames, "zoom-share-audio");
+      ASSERT_NE(share, nullptr);
+      EXPECT_EQ(share->pcm.size(), 12u);
+
+      EXPECT_FALSE(runtime.syncSpine(spinePayload(corevideo::rpc::Json::Array{}), 10.0).isNull());
+      ASSERT_TRUE(fake->waitForSentLines(2, std::chrono::milliseconds(5000)));
+
+      // The late event, while the engine's ring still exists.
+      runtime.applyEngineEventForTest(shareAudioEvent(kShareAudioUuid, 0));
+      const auto late = runtime.pollCompositorAudioFrames(110);
+      const auto* replay = audioFrameFor(late, "zoom-share-audio");
+      EXPECT_EQ(replay, nullptr) << "late event replayed " << (replay ? replay->pcm.size() : 0u)
+                                 << " samples of the ended share";
+    }
+
     EXPECT_FALSE(runtime.syncSpine(payload, 20.0).isNull());
     ASSERT_TRUE(fake->waitForSentLines(3, std::chrono::milliseconds(5000)));
     ShareAudioRingForTest second;
