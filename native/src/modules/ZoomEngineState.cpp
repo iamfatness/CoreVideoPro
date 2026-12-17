@@ -201,7 +201,15 @@ void ZoomEngineRuntimeState::apply(const ZoomEngineEvent& event, std::uint64_t n
       auto& stats = subscriptionStats_[key];
       stats.sourceUuid = event.sourceUuid;
       stats.participantId = participantIdString(event.participantId);
-      stats.kind = "participant-audio";
+      // #1460: share audio is its own kind, so it never mints a
+      // participant-audio placeholder (for id 0 or a diagnostic sharer id);
+      // its PCM reaches the mixer only as "zoom-share-audio".
+      if (event.sourceUuid.rfind("screen-share-audio-", 0) == 0) {
+        stats.participantId = "0";
+        stats.kind = "screen-share-audio";
+      } else {
+        stats.kind = "participant-audio";
+      }
       ++stats.audioPacketsReceived;
       break;
     }
