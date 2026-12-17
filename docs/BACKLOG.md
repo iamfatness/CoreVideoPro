@@ -32,6 +32,12 @@ Owner ideas, not designed yet. Each needs a brainstorm with the owner before any
 | [#1429](https://github.com/iamfatness/CoreVideoPro/issues/1429) | Colour bars source. Kept by owner 2026-12-12. **Built 2026-12-14** (branch `feat/colour-bars`): Bars & tone (RP 219 bars + 1 kHz tone, `capture:builtin.bars`) per the approved short design; reference `docs/reference/source-bus.md` "Bars & tone". Mac shell entry open (`docs/mac-parity-plan.md` §4 item 5). |
 | [#1452](https://github.com/iamfatness/CoreVideoPro/issues/1452) | Found by Bars & tone: the Program NV12 tap (recording, NDI, webcam) converts with BT.601 math while the recording is tagged BT.709 full range; coloured bars decode to BT.601 values. Acceptance: Rec.709 limited tap and tag; Bars & tone recording decodes to RP 219 within ±1. Changes every output's pixels: owner ruling first. |
 
+## Screen share input and audio — December 16
+
+| Item | Scope and acceptance |
+|---|---|
+| [#1460](https://github.com/iamfatness/CoreVideoPro/issues/1460) | **Owner report and rulings 2026-12-16.** Share audio never reaches Program: the engine's `onShareAudioRawDataReceived` is an empty stub (Windows and Mac) and nothing subscribes to share audio. A share is reachable only as the Automatic – Screen Share layer mode. Ruled: a new Show Input kind "Zoom screen share" that follows whoever is sharing, with its own A1 strip; share audio is always in the mix while someone shares, and the A1 fader and mute apply. Accept: guest share sound heard in Program, recording, virtual camera and NDI, and metered on its own strip; covered by a fake-engine end-to-end test. |
+
 ## Lossless cold cut follow-ups — December 12 (unranked intake)
 
 Found while building the owner's lossless cold cut (plan `docs/superpowers/plans/2026-12-11-lossless-cold-cut.md`; real-app evidence `D:\CoreVideo-QA\cold-cut-20261212\`). The owner ranks them.
