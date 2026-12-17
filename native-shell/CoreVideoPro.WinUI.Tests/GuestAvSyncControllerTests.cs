@@ -38,6 +38,18 @@ public sealed class GuestAvSyncControllerTests
         Assert.Equal(new[] { ("101", -10), ("202", 200), ("101", 0) }, sends);
     }
 
+    // #1460: the share-audio strip is not a guest; a per-guest lip-sync trim cannot apply to it.
+    [Theory]
+    [InlineData("zoom-mix")]
+    [InlineData("zoom-share-audio")]
+    public void FixedZoomChannelsAreNotAdjustableGuests(string selected)
+    {
+        var controller = new GuestAvSyncController(
+            (_, offset) => Task.FromResult(new NativeZoomGuestAvSyncAck { OffsetMs = offset }),
+            () => selected, () => true);
+        Assert.False(controller.CanAdjust);
+    }
+
     [Fact]
     public async Task ProgramMixCannotPretendToApplyGuestTrimAndSnapshotRepairsState()
     {

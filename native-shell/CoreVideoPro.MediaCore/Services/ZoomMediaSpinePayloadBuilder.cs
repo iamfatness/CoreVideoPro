@@ -25,6 +25,14 @@ public static class ZoomMediaSpinePayloadBuilder
     /// </summary>
     public const string MeetingMixParticipantId = "0";
 
+    /// <summary>
+    /// Subscription kind for the sharer's computer sound (#1460). Keyed at
+    /// <see cref="MeetingMixParticipantId"/>, never the sharer's id, so a sharer change continues
+    /// on the same ring; the core delivers it as mixer source
+    /// <see cref="MixerChannelSetPolicy.ZoomShareAudioSourceId"/>.
+    /// </summary>
+    public const string ScreenShareAudioKind = "screen-share-audio";
+
     public sealed record BuildInput
     {
         public IReadOnlyList<MediaCoreParticipantWire> Participants { get; init; } = [];
@@ -363,6 +371,17 @@ public static class ZoomMediaSpinePayloadBuilder
                     ["priority"] = 5
                 });
             }
+
+            // #1460 owner ruling 2: share audio is ALWAYS in the Program mix while someone
+            // shares (not audio-follow-video), so it is subscribed whatever the share routes
+            // or Show Inputs are. The A1 "Zoom screen share" strip's fader and mute apply.
+            subscriptions.Add(new Dictionary<string, object?>
+            {
+                ["participantId"] = MeetingMixParticipantId,
+                ["kind"] = ScreenShareAudioKind,
+                ["purpose"] = "program",
+                ["priority"] = 1
+            });
         }
 
         // WHO gets raw video, in what order and at what purpose is ZoomSourceSetPolicy's

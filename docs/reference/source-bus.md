@@ -734,3 +734,30 @@ decisions recorded there). Plan: `docs/superpowers/plans/2026-12-14-colour-bars.
   (yellow 75 % reads 161/44/141 instead of 168/44/136), neutral patches match RP 219, and the file
   says full range (`pc`) while the data is 16-235. Filed as #1452 (needs an owner ruling: fixing it
   changes every output's pixels). Measure with `node scripts/qa/bars-tone-e2e.mjs --out <dir>`.
+
+## Zoom screen share audio, the `zoom-share-audio` channel (#1460, 2026-12-16)
+
+Owner ruling 2: share audio is **always** in the Program mix while someone shares. It does not
+follow video, and the A1 fader and mute still apply.
+
+- **Subscription:** `ZoomMediaSpinePayloadBuilder` adds
+  `{participantId:"0", kind:"screen-share-audio", purpose:"program", priority:1}` whenever any
+  participant is sharing. Share routes and Show Inputs make no difference, and nothing is added
+  when nobody shares. It uses the synthetic id `0` (as `meeting-audio` does), never the sharer's,
+  so a sharer change continues on the same ring. The core delivers the PCM as mixer source
+  `zoom-share-audio` (`MixerChannelSetPolicy.ZoomShareAudioSourceId`). Shared fixture case:
+  `sharer-share-audio` in `contracts/tiles-spine.fixtures.json`.
+- **Strip:** the core's FADER LAW drops a source with no strip and no sends. So the A1 strip
+  "Zoom screen share" always exists, even with no share input and no participants. It is in
+  `StudioViewModel.AlwaysPresentAudioSourceIds()` and has a fixed routing-matrix row in
+  `AddFixedAudioRoutingSources`, next to `zoom-mix` and `media`. It is not a participant
+  channel: `MixerChannelSetPolicy.IsZoomParticipantChannel` is false and per-guest lip-sync
+  trim is refused (`GuestAvSyncController`).
+- **Program sends:** `EnsureDefaultZoomShareAudioRoutingSends` seeds unity sends to master,
+  pgm-l, pgm-r, stream and mon. This seeder is separate from the participant seeder, which
+  returns early with an empty roster. One policy, `SeedsZoomShareAudioProgramSends`, decides
+  the mode:
+  - `perGuestIso` (the default): seeded, because `zoom-mix` has no Program sends.
+  - `programMix`: **not seeded yet**, and the matrix row starts unrouted. Zoom's mixed callback
+    may already carry share audio, so a live tap check decides (#1460 plan Task 8). The
+    change is one line.

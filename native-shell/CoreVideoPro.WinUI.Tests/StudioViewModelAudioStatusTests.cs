@@ -2655,6 +2655,58 @@ public sealed class StudioViewModelAudioStatusTests
         }
     }
 
+    // #1460 owner ruling 2: share audio is ALWAYS in the Program mix while someone shares, and
+    // the core's FADER LAW drops a source with no strip or sends. So the share strip's row exists
+    // in every mode, even with no share Show Input and no participants.
+    [Theory]
+    [InlineData(ZoomAudioMode.PerGuestIso, false)]
+    [InlineData(ZoomAudioMode.ProgramMix, true)]
+    public void AudioRoutingMatrixAlwaysHasTheZoomShareAudioRow(ZoomAudioMode mode, bool defaultUnrouted)
+    {
+        var sources = new List<RoutingSource>();
+        StudioViewModel.AddFixedAudioRoutingSources(sources, mode);
+
+        var row = Assert.Single(sources, source => source.Id == "zoom-share-audio");
+        Assert.Equal("Zoom screen share", row.Label);
+        Assert.Equal(defaultUnrouted, row.DefaultUnrouted);
+        Assert.Contains(sources, source => source.Id == "zoom-mix");
+        Assert.Contains(sources, source => source.Id == "media");
+    }
+
+    [Fact]
+    public void ZoomShareAudioStripAlwaysExistsOnTheMixer()
+    {
+        Assert.Contains("zoom-share-audio", StudioViewModel.AlwaysPresentAudioSourceIds());
+        Assert.True(StudioViewModel.IsConcreteAudioMixSourceId("zoom-share-audio"));
+    }
+
+    [Fact]
+    public void EnsureDefaultZoomShareAudioRoutingSends_PerGuestIsoSeedsProgramWithNoParticipants()
+    {
+        // Separate from the participant seeder, which returns early with an empty roster.
+        var sends = StudioViewModel.EnsureDefaultZoomShareAudioRoutingSends(
+            [new MediaCoreAudioRoutingSendWire("zoom-share-audio", "master", -4)],
+            ZoomAudioMode.PerGuestIso);
+
+        Assert.Contains(sends, send => send.SourceId == "zoom-share-audio" && send.BusId == "master" && send.GainDb == -4);
+        foreach (var busId in new[] { "pgm-l", "pgm-r", "stream", "mon" })
+        {
+            Assert.Contains(sends, send => send.SourceId == "zoom-share-audio" && send.BusId == busId && send.GainDb == 0);
+        }
+        Assert.Equal(5, sends.Count);
+        Assert.Empty(StudioViewModel.EnsureDefaultZoomAudioRoutingSends([], [], ZoomAudioMode.PerGuestIso));
+    }
+
+    [Fact]
+    public void EnsureDefaultZoomShareAudioRoutingSends_ProgramMixWaitsOnTheMixedAudioCheck()
+    {
+        // #1460: Zoom's mixed audio may already carry share audio; seeding here could double it.
+        Assert.False(StudioViewModel.SeedsZoomShareAudioProgramSends(ZoomAudioMode.ProgramMix));
+        Assert.True(StudioViewModel.SeedsZoomShareAudioProgramSends(ZoomAudioMode.PerGuestIso));
+        var existing = new List<MediaCoreAudioRoutingSendWire> { new("zoom-mix", "master", 0) };
+        Assert.Same(existing, StudioViewModel.EnsureDefaultZoomShareAudioRoutingSends(existing, ZoomAudioMode.ProgramMix));
+    }
+
     [Fact]
     public void EnsureDefaultZoomAudioRoutingSends_NoParticipantsLeavesSendsUntouched()
     {

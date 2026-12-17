@@ -38,6 +38,38 @@ public sealed class ZoomMediaSpinePayloadBuilderTests
         Assert.Empty(Shortfall(payload));
     }
 
+    // #1460 owner ruling 2: share audio is ALWAYS in the Program mix while someone shares, so
+    // its subscription follows the sharer alone, never a share route or a share Show Input.
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void ShareAudioIsSubscribedWheneverSomeoneSharesWhateverTheRoutes(bool sharing, bool shareRouted)
+    {
+        var input = new ZoomMediaSpinePayloadBuilder.BuildInput
+        {
+            Participants = [Guest("1", "Host"), Guest("9", "Presenter", videoOn: false) with { IsScreenSharing = sharing }],
+            ProgramSceneRoutes = shareRouted ? [Route(null, "screen-share")] : [Route("1")]
+        };
+        var subscriptions = Assert.IsAssignableFrom<IReadOnlyList<Dictionary<string, object?>>>(
+            ZoomMediaSpinePayloadBuilder.Build(input)["subscriptions"]);
+        var shareAudio = subscriptions.Where(s => Equals(s["kind"], "screen-share-audio")).ToList();
+        if (!sharing)
+        {
+            Assert.Empty(shareAudio);
+            return;
+        }
+
+        var entry = Assert.Single(shareAudio);
+        // The synthetic id, never the sharer's: a sharer change continues on the same ring.
+        Assert.Equal(ZoomMediaSpinePayloadBuilder.MeetingMixParticipantId, entry["participantId"]);
+        Assert.Equal("program", entry["purpose"]);
+        Assert.Equal(1, entry["priority"]);
+        Assert.Equal(4, entry.Count);
+        Assert.DoesNotContain("9", Audio(ZoomMediaSpinePayloadBuilder.Build(input)));
+    }
+
     [Fact]
     public void NativeRosterProjectionUsesCurrentSpeakerAndCameraState()
     {

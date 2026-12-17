@@ -43,7 +43,8 @@ public sealed class GuestAvSyncController : ObservableObject
         get
         {
             var id = _selectedParticipantId();
-            return !string.IsNullOrWhiteSpace(id) && !id.Contains(':') && id != "zoom-mix"
+            return !string.IsNullOrWhiteSpace(id) && !id.Contains(':') && id != "zoom-mix" &&
+                   id != MixerChannelSetPolicy.ZoomShareAudioSourceId
                 ? id : null;
         }
     }

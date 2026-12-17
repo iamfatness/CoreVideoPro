@@ -4581,13 +4581,77 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
                 "local-machine-audio",
                 ResolveLocalAudioRoutingSourceLabel(SelectedLocalAudioCaptureDeviceName)));
         }
+        AddFixedAudioRoutingSources(sources, _zoomAudioMode);
+        AudioRoutingMatrix.Build(sources);
+        RefreshAudioProcessingTargets();
+    }
+
+    /// <summary>The audio routing rows every show has, whatever its Show Inputs.</summary>
+    internal static void AddFixedAudioRoutingSources(List<RoutingSource> sources, ZoomAudioMode zoomAudioMode)
+    {
         AddUniqueRoutingSource(sources, new RoutingSource(
             "zoom-mix",
             "Zoom meeting mix (fallback mode)",
-            DefaultUnrouted: IsPerGuestIsoAudio));
+            DefaultUnrouted: zoomAudioMode == ZoomAudioMode.PerGuestIso));
+        // #1460: the share strip ALWAYS exists (even with no share Show Input), because share
+        // audio is always in the Program mix while someone shares and the core's FADER LAW
+        // drops a source with no strip and no sends. A share Show Input routes to this same row.
+        AddUniqueRoutingSource(sources, new RoutingSource(
+            MixerChannelSetPolicy.ZoomShareAudioSourceId,
+            ZoomShareAudioLabel,
+            DefaultUnrouted: !SeedsZoomShareAudioProgramSends(zoomAudioMode)));
         AddUniqueRoutingSource(sources, new RoutingSource("media", "Media playback"));
-        AudioRoutingMatrix.Build(sources);
-        RefreshAudioProcessingTargets();
+    }
+
+    /// <summary>A1 strip and routing-row label for <see cref="MixerChannelSetPolicy.ZoomShareAudioSourceId"/>.</summary>
+    public const string ZoomShareAudioLabel = "Zoom screen share";
+
+    /// <summary>
+    /// Mixer strips that exist whatever the roster, routes or PCM state. A method, not a
+    /// static field: touching a static field runs this class's brush-building type initializer.
+    /// </summary>
+    internal static IReadOnlyList<string> AlwaysPresentAudioSourceIds() =>
+        [MixerChannelSetPolicy.ZoomShareAudioSourceId];
+
+    /// <summary>
+    /// THE share-audio Program policy (#1460). PerGuestIso: zoom-mix has no Program sends, so
+    /// the share strip carries share audio to Program. ProgramMix: NOT seeded yet — Zoom's mixed
+    /// callback may already contain share audio, and seeding would double it. The live
+    /// mixed-audio tap check (plan Task 8: tap-ring-zoom-mix.f32 vs tap-ring-zoom-share-audio.f32)
+    /// decides; if the mix does NOT carry share audio, return true for ProgramMix too.
+    /// </summary>
+    public static bool SeedsZoomShareAudioProgramSends(ZoomAudioMode zoomAudioMode) =>
+        zoomAudioMode == ZoomAudioMode.PerGuestIso;
+
+    /// <summary>
+    /// Seeds the share strip's Program sends (#1460 owner ruling 2: always in the mix while
+    /// someone shares; the A1 fader and mute apply). Deliberately separate from
+    /// <see cref="EnsureDefaultZoomAudioRoutingSends"/>, which returns early with no participants.
+    /// Completes missing buses at unity; an operator's own gain on a bus survives.
+    /// </summary>
+    public static IReadOnlyList<MediaCoreAudioRoutingSendWire> EnsureDefaultZoomShareAudioRoutingSends(
+        IReadOnlyList<MediaCoreAudioRoutingSendWire> sends,
+        ZoomAudioMode zoomAudioMode)
+    {
+        if (!SeedsZoomShareAudioProgramSends(zoomAudioMode))
+        {
+            return sends;
+        }
+
+        const string sourceId = MixerChannelSetPolicy.ZoomShareAudioSourceId;
+        string[] requiredBusIds = ["master", "pgm-l", "pgm-r", "stream", "mon"];
+        var completed = sends.ToList();
+        foreach (var busId in requiredBusIds)
+        {
+            if (!completed.Any(send =>
+                    string.Equals(send.SourceId, sourceId, StringComparison.Ordinal) &&
+                    string.Equals(send.BusId, busId, StringComparison.OrdinalIgnoreCase)))
+            {
+                completed.Add(new MediaCoreAudioRoutingSendWire(sourceId, busId, 0));
+            }
+        }
+
+        return completed;
     }
 
     private List<RoutingSource> BuildAssignedAudioSources()
@@ -9274,6 +9338,8 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
             RoomParticipantsForInputs.Select(participant => participant.Id).ToList(),
             _zoomAudioMode)
             .ToList();
+        audioRoutingSends = EnsureDefaultZoomShareAudioRoutingSends(audioRoutingSends, _zoomAudioMode)
+            .ToList();
         audioRoutingSends = BuiltInSources.EnsureDefaultAudioRoutingSends(
             audioRoutingSends,
             BuiltInSources.BarsToneAudioSourceIds(ShowInputs, resolvedProgramRoutes, PreviewSceneRoutes))
@@ -9557,6 +9623,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
         IReadOnlyList<MediaCoreAudioRoutingSendWire>? audioRoutingSends = null)
     {
         var sourceIds = new List<string>();
+        sourceIds.AddRange(AlwaysPresentAudioSourceIds());
         sourceIds.AddRange(_zoomAudioSourceIds);
         sourceIds.AddRange(_audioMixChannels.Where(channel => channel is not null).Select(channel => channel.ParticipantId));
         sourceIds.AddRange(ResolveSceneMediaAudioSourceIds(PreviewSceneRoutes));
@@ -11773,6 +11840,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
         return sourceId switch
         {
             "zoom-mix" => "Zoom program mix",
+            MixerChannelSetPolicy.ZoomShareAudioSourceId => ZoomShareAudioLabel,
             "media" => "Media playback",
             _ => sourceId
         };
