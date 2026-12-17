@@ -23,6 +23,10 @@ concurrency:
   group: smoke-staging
   cancel-in-progress: false
 
+# Least privilege: every job only reads the repo.
+permissions:
+  contents: read
+
 jobs:
   smoke:
     runs-on: ubuntu-latest
