@@ -281,6 +281,17 @@ public sealed partial class SceneCanvasLayerViewModel : ObservableObject
             return;
         }
 
+        // #1460 review: picking the Zoom screen share INPUT fits the layer exactly like picking
+        // the Automatic - Screen Share mode (OnModeChanged), so slides are not cropped. Only on
+        // the pick; a later fit the operator chooses stands (a refresh runs suppressed).
+        if (TryParseShowInputValue(value, out var pickedSlot) &&
+            _showInputs.FirstOrDefault(slot => slot.SlotNumber == pickedSlot) is { Kind: ShowInputKind.ZoomScreenShare })
+        {
+            _suppressChangeNotification = true;
+            try { FitMode = "fit"; }
+            finally { _suppressChangeNotification = false; }
+        }
+
         ApplyRoute();
         _onChanged(this);
     }

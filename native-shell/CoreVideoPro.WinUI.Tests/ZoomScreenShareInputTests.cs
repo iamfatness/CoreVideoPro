@@ -136,6 +136,177 @@ public sealed class ZoomScreenShareInputTests
         Assert.False(ShowInputRosterService.HasZoomScreenShareInShow([parked]));
     }
 
+    // ---- #1460 review fix 1: a STORED share-input layer (Fixed + slot) is a share layer ----
+
+    [Fact]
+    public void ResolvingAStoredShareInputLayerGivesTheScreenShareMode()
+    {
+        // Pins StudioViewModel.ResolveRouteFromShowInput's slot step (it delegates to
+        // ClearAutomaticModeBinding + TryApplyShowInputSlot, the same pieces as this seam).
+        var stored = new SourceRoute { Id = "l", Mode = SourceRouteMode.Fixed, ShowInputSlotNumber = 3 };
+        var resolved = ShowInputRosterService.ResolveShowInputBinding(stored, [ShareSlot(3)]);
+        Assert.Equal(SourceRouteMode.ScreenShare, resolved.Mode);
+        Assert.Null(resolved.ParticipantId);
+        Assert.Null(resolved.CaptureDeviceId);
+        Assert.Equal(SourceRouteMode.Fixed, stored.Mode); // a clone; the stored layer stays input-bound
+
+        var clone = stored.Clone();
+        Assert.True(ShowInputRosterService.TryApplyShowInputSlot(clone, [ShareSlot(3)]));
+        Assert.Equal(SourceRouteMode.ScreenShare, clone.Mode);
+
+        // No such slot / an unassigned slot / a role route: left alone.
+        Assert.Equal(SourceRouteMode.Fixed, ShowInputRosterService.ResolveShowInputBinding(stored, [ShareSlot(4)]).Mode);
+        Assert.Equal(SourceRouteMode.Fixed, ShowInputRosterService.ResolveShowInputBinding(stored, [new ShowInputSlot { SlotNumber = 3 }]).Mode);
+        var role = new SourceRoute { Id = "r", Mode = SourceRouteMode.Fixed, ShowInputSlotNumber = 3, ProductionRoleId = "host" };
+        Assert.Equal(SourceRouteMode.Fixed, ShowInputRosterService.ResolveShowInputBinding(role, [ShareSlot(3)]).Mode);
+    }
+
+    [Fact]
+    public void IsZoomScreenShareLayerSeesTheModeAndTheShareInput()
+    {
+        IReadOnlyList<ShowInputSlot> slots = [ShareSlot(3), new ShowInputSlot { SlotNumber = 1, Kind = ShowInputKind.ZoomParticipant, ParticipantId = "9", InShow = true }];
+        Assert.True(ShowInputRosterService.IsZoomScreenShareLayer(new SourceRoute { Id = "x", Mode = SourceRouteMode.ScreenShare }, slots));
+        Assert.True(ShowInputRosterService.IsZoomScreenShareLayer(new SourceRoute { Id = "x", Mode = SourceRouteMode.Fixed, ShowInputSlotNumber = 3 }, slots));
+        Assert.False(ShowInputRosterService.IsZoomScreenShareLayer(new SourceRoute { Id = "x", Mode = SourceRouteMode.Fixed, ShowInputSlotNumber = 1 }, slots));
+        // An automatic active-speaker layer with a stale slot number is not a share layer.
+        Assert.False(ShowInputRosterService.IsZoomScreenShareLayer(new SourceRoute { Id = "x", Mode = SourceRouteMode.ActiveSpeaker, ShowInputSlotNumber = 3 }, slots));
+        Assert.False(ShowInputRosterService.IsZoomScreenShareLayer(new SourceRoute { Id = "x", Mode = SourceRouteMode.Fixed, ShowInputSlotNumber = 3 }, null));
+    }
+
+    [Fact]
+    public void TheShareCueFindsASceneWhoseLayerIsBoundToTheShareInput()
+    {
+        var talk = new Scene { Id = "talk", Name = "Talk" };
+        var slides = new Scene { Id = "slides", Name = "Slides" };
+        var routes = new Dictionary<string, IReadOnlyList<SourceRoute>>
+        {
+            ["talk"] = [new SourceRoute { Id = "a", Mode = SourceRouteMode.Fixed, ShowInputSlotNumber = 1 }],
+            ["slides"] = [new SourceRoute { Id = "b", Mode = SourceRouteMode.Fixed, ShowInputSlotNumber = 3 }]
+        };
+        IReadOnlyList<ShowInputSlot> slots = [new ShowInputSlot { SlotNumber = 1, Kind = ShowInputKind.ZoomParticipant, ParticipantId = "9", InShow = true }, ShareSlot(3)];
+
+        Assert.Same(slides, StudioViewModel.FindZoomShareCueScene([talk, slides], id => routes[id], slots));
+
+        routes["slides"][0].Visible = false;
+        Assert.Null(StudioViewModel.FindZoomShareCueScene([talk, slides], id => routes[id], slots));
+    }
+
+    [Fact]
+    public void AStoredShareInputLayerGetsTheShareWarningsNotTheParticipantOne()
+    {
+        var scene = new Scene { Id = "s", Name = "Slides", Layout = "single" };
+        var stored = new SourceRoute { Id = "b", Mode = SourceRouteMode.Fixed, ShowInputSlotNumber = 3 };
+
+        var idle = SceneRoutingService.GetRouteWarnings(scene, [stored], [], anyoneSharing: false, showInputs: [ShareSlot(3)]);
+        Assert.Contains(idle, warning => warning.Contains("screen share is unavailable", StringComparison.Ordinal));
+        Assert.DoesNotContain(idle, warning => warning.Contains("participant is unavailable", StringComparison.Ordinal));
+
+        var held = SceneRoutingService.GetRouteWarnings(scene, [stored], [], holdingShareOnProgram: true, showInputs: [ShareSlot(3)]);
+        Assert.Contains(held, warning => warning.Contains("Program is holding the last picture", StringComparison.Ordinal));
+
+        Assert.DoesNotContain(SceneRoutingService.GetRouteWarnings(scene, [stored], [], anyoneSharing: true, showInputs: [ShareSlot(3)]),
+            warning => warning.Contains("screen share", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void ALayoutPresetFitsAStoredShareInputLayer()
+    {
+        var routes = new List<SourceRoute>
+        {
+            new() { Id = "cam", Mode = SourceRouteMode.Fixed, ShowInputSlotNumber = 1 },
+            new() { Id = "share", Mode = SourceRouteMode.Fixed, ShowInputSlotNumber = 3 }
+        };
+        SceneCanvasLayoutService.ApplyPreset("speaker-slides", routes,
+            [new ShowInputSlot { SlotNumber = 1, Kind = ShowInputKind.ZoomParticipant, ParticipantId = "9", InShow = true }, ShareSlot(3)]);
+        Assert.Equal(SourceRouteVisualDefaults.FitMode, routes[0].FitMode);
+        Assert.Equal("fit", routes[1].FitMode);
+        Assert.True(routes[1].SourceFramingModified);
+    }
+
+    // ---- #1460 review fix 3: one share input per show on load and capture ----
+
+    [Fact]
+    public void TwoInShowShareSlotsKeepTheLowestNumberedOnLoad()
+    {
+        var json = ShowInputRosterSerializer.Serialize(new ShowInputRosterSnapshot
+        {
+            Version = ShowInputRosterSerializer.CurrentVersion,
+            Slots =
+            [
+                new ShowInputSlotRecord { SlotNumber = 5, Kind = ShowInputKind.ZoomScreenShare, InShow = true },
+                new ShowInputSlotRecord { SlotNumber = 2, Kind = ShowInputKind.ZoomScreenShare, InShow = true },
+                new ShowInputSlotRecord { SlotNumber = 7, Kind = ShowInputKind.ZoomScreenShare, InShow = true }
+            ]
+        });
+        var slots = Enumerable.Range(1, 8).Select(n => new ShowInputSlot { SlotNumber = n }).ToList();
+        ShowInputRosterSerializer.ApplyTo(slots, ShowInputRosterSerializer.Deserialize(json));
+
+        Assert.Equal([2], slots.Where(s => s.Kind == ShowInputKind.ZoomScreenShare).Select(s => s.SlotNumber));
+        Assert.Equal(ShowInputKind.Unassigned, slots[4].Kind);
+        Assert.Equal(ShowInputKind.Unassigned, slots[6].Kind);
+        Assert.Equal(2, ShowInputRosterService.ZoomScreenShareSlotNumber(slots));
+    }
+
+    [Fact]
+    public void AnInShowShareSlotWinsOverALowerParkedOneAndCaptureDedupesToo()
+    {
+        var parked = ShareSlot(1);
+        parked.InShow = false;
+        var collected = ShowInputRosterSerializer.CaptureFrom([parked, ShareSlot(4)]);
+        Assert.Equal(ShowInputKind.Unassigned, collected.Slots.Single(s => s.SlotNumber == 1).Kind);
+        Assert.Equal(ShowInputKind.ZoomScreenShare, collected.Slots.Single(s => s.SlotNumber == 4).Kind);
+
+        var twoInShow = ShowInputRosterSerializer.CaptureFrom([ShareSlot(6), ShareSlot(3)]);
+        Assert.Equal(ShowInputKind.ZoomScreenShare, twoInShow.Slots.Single(s => s.SlotNumber == 3).Kind);
+        Assert.Equal(ShowInputKind.Unassigned, twoInShow.Slots.Single(s => s.SlotNumber == 6).Kind);
+    }
+
+    // ---- #1460 review fix 4: picking the share input defaults the layer to Fit ----
+
+    [Fact]
+    public void PickingTheShareInputOntoALayerFitsItOnceAndTheOperatorsLaterChoiceStands()
+    {
+        var route = new SourceRoute { Id = "layer", Mode = SourceRouteMode.Fixed, ParticipantId = "jamal", FitMode = "fill" };
+        var layer = new SceneCanvasLayerViewModel(0, route, [new Participant { Id = "jamal", Name = "Jamal" }],
+            [], [ShareSlot(3)], [], _ => { });
+        Assert.Equal("fill", layer.FitMode);
+
+        Assert.True(layer.TrySelectSource("input-03"));
+        Assert.Equal("fit", layer.FitMode);
+        Assert.Equal("fit", route.FitMode);
+        Assert.True(route.SourceFramingModified);
+
+        layer.FitMode = "fill"; // the operator's later choice
+        layer.AudioRole = "isolated"; // any later route apply
+        Assert.Equal("fill", route.FitMode);
+        layer.SyncFromRoute(route, [], [], [ShareSlot(3)], []); // a refresh is not a pick
+        Assert.Equal("fill", layer.FitMode);
+        Assert.Equal("fill", route.FitMode);
+    }
+
+    [Fact]
+    public void PickingAParticipantInputDoesNotChangeTheFit()
+    {
+        var route = new SourceRoute { Id = "layer", Mode = SourceRouteMode.Fixed, ParticipantId = "jamal", FitMode = "fill" };
+        var guest = new ShowInputSlot { SlotNumber = 2, Kind = ShowInputKind.ZoomParticipant, ParticipantId = "jamal", InShow = true };
+        var layer = new SceneCanvasLayerViewModel(0, route, [new Participant { Id = "jamal", Name = "Jamal" }],
+            [], [guest], [], _ => { });
+        Assert.True(layer.TrySelectSource("input-02"));
+        Assert.Equal("fill", route.FitMode);
+    }
+
+    [Fact]
+    public void AddingALayerOnTheShareInputStartsAsFit()
+    {
+        var route = SceneRoutingService.BuildAddedSourceRoute("scene-1", 0, "input-03", null, [ShareSlot(3)]);
+        SceneRoutingService.ApplyNormalizeRouteUpdate(route, []);
+        Assert.Equal("fit", route.FitMode);
+        Assert.True(route.SourceFramingModified);
+
+        var camera = SceneRoutingService.BuildAddedSourceRoute("scene-1", 0, "input-01", null, [ShareSlot(3)]);
+        Assert.Equal(SourceRouteVisualDefaults.FitMode, camera.FitMode);
+    }
+
     private static ShowInputSlot ShareSlot(int number) => new()
     {
         SlotNumber = number,

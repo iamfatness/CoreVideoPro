@@ -81,6 +81,63 @@ public static class ShowInputRosterService
     public static bool HasZoomScreenShareInShow(IEnumerable<ShowInputSlot> slots) =>
         slots.Any(slot => slot.InShow && slot.Kind == ShowInputKind.ZoomScreenShare);
 
+    /// <summary>
+    /// #1460 review: THE answer to "does this STORED layer show the Zoom screen share?". A
+    /// layer bound to the share Show Input is stored as Fixed + slot number and only becomes
+    /// <see cref="SourceRouteMode.ScreenShare"/> at sync, so a bare <c>Mode == ScreenShare</c>
+    /// check on a stored route misses it. Resolves the slot binding first.
+    /// </summary>
+    public static bool IsZoomScreenShareLayer(SourceRoute route, IEnumerable<ShowInputSlot>? slots) =>
+        route.Mode == SourceRouteMode.ScreenShare ||
+        (route.ShowInputSlotNumber is not null &&
+         ResolveShowInputBinding(route, slots).Mode == SourceRouteMode.ScreenShare);
+
+    /// <summary>
+    /// The pure Show Input half of <c>StudioViewModel.ResolveRouteFromShowInput</c>: a clone of
+    /// <paramref name="route"/> with automatic modes cleared of stale bindings and a slot-bound
+    /// route resolved through <see cref="ApplySlotRoute"/>. Role routes and the standalone
+    /// fallback (which need live roles/participants) are left to the view-model.
+    /// </summary>
+    public static SourceRoute ResolveShowInputBinding(SourceRoute route, IEnumerable<ShowInputSlot>? slots)
+    {
+        var resolved = route.Clone();
+        ClearAutomaticModeBinding(resolved);
+        if (string.IsNullOrWhiteSpace(resolved.ProductionRoleId))
+        {
+            TryApplyShowInputSlot(resolved, slots);
+        }
+
+        return resolved;
+    }
+
+    /// <summary>Older show files can retain a slot or person when a layer is switched to an
+    /// automatic mode (active speaker / screen share); drop them.</summary>
+    public static void ClearAutomaticModeBinding(SourceRoute resolved)
+    {
+        if (resolved.Mode is SourceRouteMode.ActiveSpeaker or SourceRouteMode.ScreenShare)
+        {
+            resolved.ShowInputSlotNumber = null;
+            resolved.ParticipantId = null;
+            resolved.CaptureDeviceId = null;
+            resolved.ProductionRoleId = null;
+        }
+    }
+
+    /// <summary>Applies the assigned slot a route is bound to (by number). False when the route
+    /// has no slot, or the slot is missing or unassigned.</summary>
+    public static bool TryApplyShowInputSlot(SourceRoute resolved, IEnumerable<ShowInputSlot>? slots)
+    {
+        if (resolved.ShowInputSlotNumber is not { } slotNumber ||
+            slots?.FirstOrDefault(slot => slot.SlotNumber == slotNumber) is not { } slot ||
+            !slot.IsAssigned)
+        {
+            return false;
+        }
+
+        ApplySlotRoute(resolved, slot);
+        return true;
+    }
+
     /// <summary>Swaps the full source assignment (kind, source ids, audio device, in-show flag)
     /// between two slots — the multiviewer drag-drop reorder. Slot NUMBERS stay fixed; the
     /// CONTENT moves, so the wall order (slot order) changes. Kind is written first because its

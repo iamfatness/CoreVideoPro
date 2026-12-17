@@ -122,8 +122,38 @@ public static class ShowInputRosterSerializer
             }
         }
 
+        EnforceOneZoomScreenShare(ordered);
+
         snapshot.Version = CurrentVersion;
         return snapshot;
+    }
+
+    /// <summary>
+    /// #1460: one "Zoom screen share" input per show, on every load and capture (the picker
+    /// already refuses a second; a hand-edited or merged roster can still hold several). Keeps
+    /// the lowest-numbered IN-SHOW share slot (else the lowest-numbered parked one) and
+    /// unassigns every other share slot, loudly.
+    /// </summary>
+    private static void EnforceOneZoomScreenShare(IReadOnlyList<ShowInputSlotRecord> ordered)
+    {
+        var shares = ordered.Where(record => record.Kind == ShowInputKind.ZoomScreenShare).ToList();
+        if (shares.Count < 2)
+        {
+            return;
+        }
+
+        var keeper = shares.FirstOrDefault(record => record.InShow) ?? shares[0];
+        foreach (var duplicate in shares.Where(record => !ReferenceEquals(record, keeper)))
+        {
+            LaunchLog.Write(
+                $"WARNING show-inputs: slot {duplicate.SlotNumber} also held the Zoom screen share input " +
+                $"(one per show); kept slot {keeper.SlotNumber}, unassigned slot {duplicate.SlotNumber}");
+            duplicate.Kind = ShowInputKind.Unassigned;
+            duplicate.ParticipantId = null;
+            duplicate.CaptureDeviceId = null;
+            duplicate.AudioDeviceId = null;
+            duplicate.InShow = false;
+        }
     }
 
     private static string? SourceKey(ShowInputSlotRecord record) =>

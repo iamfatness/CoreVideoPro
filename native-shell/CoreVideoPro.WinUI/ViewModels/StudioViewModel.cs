@@ -938,6 +938,11 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
     // this backing field by ApplyProductionOutputPreferences; v10 makes
     // independently routed ISO stems the product default.
     private ZoomAudioMode _zoomAudioMode = ZoomAudioMode.PerGuestIso;
+    // #1460 review: the operator's routing of the zoom-share-audio row once they have touched
+    // it (persisted as ProductionOutputPreferences.ZoomShareAudioRouting); null = never
+    // touched, so the default Program sends are seeded.
+    private List<PersistedAudioRoutingSend>? _zoomShareAudioRouting;
+    private bool _zoomShareAudioRoutingRestorePending;
     public ZoomAudioMode ZoomAudioMode => _zoomAudioMode;
     public bool IsPerGuestIsoAudio => _zoomAudioMode == ZoomAudioMode.PerGuestIso;
 
@@ -4581,13 +4586,15 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
                 "local-machine-audio",
                 ResolveLocalAudioRoutingSourceLabel(SelectedLocalAudioCaptureDeviceName)));
         }
-        AddFixedAudioRoutingSources(sources, _zoomAudioMode);
+        AddFixedAudioRoutingSources(sources, _zoomAudioMode, _zoomShareAudioRouting is not null);
         AudioRoutingMatrix.Build(sources);
+        RestoreZoomShareAudioRoutingIfPending();
         RefreshAudioProcessingTargets();
     }
 
     /// <summary>The audio routing rows every show has, whatever its Show Inputs.</summary>
-    internal static void AddFixedAudioRoutingSources(List<RoutingSource> sources, ZoomAudioMode zoomAudioMode)
+    internal static void AddFixedAudioRoutingSources(
+        List<RoutingSource> sources, ZoomAudioMode zoomAudioMode, bool zoomShareAudioRoutingOwned = false)
     {
         AddUniqueRoutingSource(sources, new RoutingSource(
             "zoom-mix",
@@ -4596,12 +4603,33 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
         // #1460: the share strip ALWAYS exists (even with no share Show Input), because share
         // audio is always in the Program mix while someone shares and the core's FADER LAW
         // drops a source with no strip and no sends. A share Show Input routes to this same row.
-        AddUniqueRoutingSource(sources, new RoutingSource(
-            MixerChannelSetPolicy.ZoomShareAudioSourceId,
-            ZoomShareAudioLabel,
-            DefaultUnrouted: !SeedsZoomShareAudioProgramSends(zoomAudioMode)));
+        AddUniqueRoutingSource(sources, ZoomShareAudioRowSource(zoomAudioMode, zoomShareAudioRoutingOwned, ZoomShareAudioLabel));
         AddUniqueRoutingSource(sources, new RoutingSource("media", "Media playback"));
     }
+
+    /// <summary>
+    /// The zoom-share-audio routing row. Its staged defaults follow the share-audio Program
+    /// policy only while the operator has never touched the row (#1460 review); once they have,
+    /// the row stages nothing and their routing (restored by
+    /// <see cref="RestoreZoomShareAudioRouting"/>) stands.
+    /// </summary>
+    internal static RoutingSource ZoomShareAudioRowSource(ZoomAudioMode zoomAudioMode, bool owned, string label) =>
+        new(MixerChannelSetPolicy.ZoomShareAudioSourceId, label,
+            DefaultUnrouted: owned || !SeedsZoomShareAudioProgramSends(zoomAudioMode));
+
+    /// <summary>The operator's routing of the zoom-share-audio row, for persistence.</summary>
+    internal static List<PersistedAudioRoutingSend>? CaptureZoomShareAudioRouting(AudioRoutingMatrixViewModel matrix) =>
+        matrix.RowSends(MixerChannelSetPolicy.ZoomShareAudioSourceId)?
+            .Select(send => new PersistedAudioRoutingSend { BusId = send.BusId, GainDb = send.GainDb })
+            .ToList();
+
+    /// <summary>Puts persisted operator routing back on the zoom-share-audio row (a restore,
+    /// not an edit: no RouteChanged). False when the row is not built yet.</summary>
+    internal static bool RestoreZoomShareAudioRouting(
+        AudioRoutingMatrixViewModel matrix, IReadOnlyList<PersistedAudioRoutingSend> routing) =>
+        matrix.RestoreRowSends(MixerChannelSetPolicy.ZoomShareAudioSourceId,
+            routing.Where(send => !string.IsNullOrWhiteSpace(send.BusId))
+                .Select(send => (send.BusId, send.GainDb)).ToList());
 
     /// <summary>A1 strip and routing-row label for <see cref="MixerChannelSetPolicy.ZoomShareAudioSourceId"/>.</summary>
     public const string ZoomShareAudioLabel = "Zoom screen share";
@@ -4628,12 +4656,16 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
     /// someone shares; the A1 fader and mute apply). Deliberately separate from
     /// <see cref="EnsureDefaultZoomAudioRoutingSends"/>, which returns early with no participants.
     /// Completes missing buses at unity; an operator's own gain on a bus survives.
+    /// #1460 review: seeds ONLY while the operator has never touched the share row
+    /// (<paramref name="operatorOwnsRouting"/> false: a fresh show). Once they have, their
+    /// routing stands, so an unrouted bus stays unrouted across syncs and restarts.
     /// </summary>
     public static IReadOnlyList<MediaCoreAudioRoutingSendWire> EnsureDefaultZoomShareAudioRoutingSends(
         IReadOnlyList<MediaCoreAudioRoutingSendWire> sends,
-        ZoomAudioMode zoomAudioMode)
+        ZoomAudioMode zoomAudioMode,
+        bool operatorOwnsRouting)
     {
-        if (!SeedsZoomShareAudioProgramSends(zoomAudioMode))
+        if (operatorOwnsRouting || !SeedsZoomShareAudioProgramSends(zoomAudioMode))
         {
             return sends;
         }
@@ -4662,10 +4694,8 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
             if (input.Kind == ShowInputKind.ZoomScreenShare)
             {
                 // #1460: the share input names the ONE fixed share strip; no second strip.
-                AddUniqueRoutingSource(sources, new RoutingSource(
-                    MixerChannelSetPolicy.ZoomShareAudioSourceId,
-                    $"{input.SlotLabel} - {ZoomShareAudioLabel}",
-                    DefaultUnrouted: !SeedsZoomShareAudioProgramSends(_zoomAudioMode)));
+                AddUniqueRoutingSource(sources, ZoomShareAudioRowSource(
+                    _zoomAudioMode, _zoomShareAudioRouting is not null, $"{input.SlotLabel} - {ZoomShareAudioLabel}"));
                 continue;
             }
 
@@ -9349,7 +9379,8 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
             RoomParticipantsForInputs.Select(participant => participant.Id).ToList(),
             _zoomAudioMode)
             .ToList();
-        audioRoutingSends = EnsureDefaultZoomShareAudioRoutingSends(audioRoutingSends, _zoomAudioMode)
+        audioRoutingSends = EnsureDefaultZoomShareAudioRoutingSends(
+                audioRoutingSends, _zoomAudioMode, operatorOwnsRouting: _zoomShareAudioRouting is not null)
             .ToList();
         audioRoutingSends = BuiltInSources.EnsureDefaultAudioRoutingSends(
             audioRoutingSends,
@@ -12305,6 +12336,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
             ZoomCameraMaxResolution = ZoomCameraMaxResolution,
             ZoomCameraMaxFps = ZoomCameraMaxFps,
             BarsToneLevelDbfs = BarsToneLevelDbfs,
+            ZoomShareAudioRouting = _zoomShareAudioRouting?.ToList(),
             SourceGrades = CapturePersistedSourceGrades(),
             ScopeRegions = CaptureScopePreferences(),
             CustomScenes = _scenes
@@ -12569,6 +12601,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
         _zoomAudioMode = ZoomAudioModePreference.Parse(preferences.ZoomAudioMode);
         LoadZoomCameraPreferences(preferences);
         LoadBarsTonePreferences(preferences);
+        LoadZoomShareAudioRoutingPreferences(preferences);
         OnPropertyChanged(nameof(ZoomAudioMode));
         OnPropertyChanged(nameof(IsPerGuestIsoAudio));
         if (_zoomAudioMode == ZoomAudioMode.PerGuestIso)
@@ -13637,7 +13670,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
         if (scene.DynamicGallery is null && mutableRoutes.Count>0)
         {
             ReconcileRoutes(mutableRoutes, defaults);
-            SceneCanvasLayoutService.EnsureCanvasRects(mutableRoutes, scene.Layout);
+            SceneCanvasLayoutService.EnsureCanvasRects(mutableRoutes, scene.Layout, ShowInputs);
         }
         var workingRoutes = mutableRoutes.Select(ResolveRouteFromShowInput).ToList();
 
@@ -13926,7 +13959,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
 
         PreviewRouteWarnings = SceneRoutingService
             .GetRouteWarnings(scene, workingRoutes, RoomVideoParticipants, HoldingProgramShare(scene.Id),
-                RoomParticipantsForInputs.Any(p => p.IsScreenSharing))
+                RoomParticipantsForInputs.Any(p => p.IsScreenSharing), ShowInputs)
             .Take(3)
             .ToList();
 
@@ -14058,14 +14091,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
         // holds the production role. No holder (or holder left) -> ParticipantId
         // stays null and the layer renders the placeholder slate, exactly like
         // a fixed route to an absent participant.
-        if (route.Mode is SourceRouteMode.ActiveSpeaker or SourceRouteMode.ScreenShare)
-        {
-            // Older show files can retain a slot or person when a layer is switched to automatic.
-            resolved.ShowInputSlotNumber = null;
-            resolved.ParticipantId = null;
-            resolved.CaptureDeviceId = null;
-            resolved.ProductionRoleId = null;
-        }
+        ShowInputRosterService.ClearAutomaticModeBinding(resolved);
         if (!string.IsNullOrWhiteSpace(resolved.ProductionRoleId))
         {
             resolved.ParticipantId = _participantProductionRoles
@@ -14086,18 +14112,17 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
             return resolved;
         }
 
-        if (resolved.ShowInputSlotNumber is not { } slotNumber ||
-            ShowInputs.FirstOrDefault(slot => slot.SlotNumber == slotNumber) is not { } slot ||
-            !slot.IsAssigned)
+        // Pure slot -> route mapping lives in the roster service so it stays unit-testable
+        // (ShowInputRosterService.ResolveShowInputBinding is this method minus roles, the
+        // standalone fallback and grades). Media slots resolve to a Fixed route carrying a
+        // "media:{assetId}" identity in ParticipantId, matching how ad-hoc media is added to
+        // the multiview (see RefreshMultiviewGridTiles / BuildMediaSceneTile). A layer on the
+        // Zoom screen share input (Fixed + slot) resolves to SourceRouteMode.ScreenShare (#1460).
+        if (!ShowInputRosterService.TryApplyShowInputSlot(resolved, ShowInputs))
         {
             return resolved;
         }
 
-        // Pure slot -> route mapping lives in the roster service so it stays unit-testable.
-        // Media slots resolve to a Fixed route carrying a "media:{assetId}" identity in
-        // ParticipantId, matching how ad-hoc media is added to the multiview
-        // (see RefreshMultiviewGridTiles / BuildMediaSceneTile).
-        ShowInputRosterService.ApplySlotRoute(resolved, slot);
         ApplyKnownColorGradeToRoute(resolved);
         return resolved;
     }
@@ -14185,7 +14210,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
 
         var routes = GetPreviewEditableRoutes();
         var index = routes.Count;
-        var route = SceneRoutingService.BuildAddedSourceRoute(PreviewSceneId, index, optionValue, SelectedMediaAssetId);
+        var route = SceneRoutingService.BuildAddedSourceRoute(PreviewSceneId, index, optionValue, SelectedMediaAssetId, ShowInputs);
         SceneRoutingService.ApplyNormalizeRouteUpdate(route, RoomVideoParticipants);
         route.ZIndex = routes.Select(r => r.ZIndex).Append(PreviewScene.DynamicGallery?.WallOrder ?? -256).Max() + SceneWorkspacePolicy.OrderStride;
         routes.Add(route);
