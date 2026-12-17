@@ -204,6 +204,11 @@ tile-name plates of the outputs workload never focus (spec 6.6), so they add no 
 
 Four focus runs cost about 0.2 % (1080p) and 0.4 % (4K) of a 16.67 ms frame on this GPU, isolated.
 
+**In a loaded show:** the spec 6.6 worst case (a lower third and a Q&A entering with focus pull while 16 Tile
+names plates enter on a 16-up wall, Program buffer 3, Program recording) against origin/main's core, at 1080p60
+and 4K30, is recorded in [`docs/qa/pack-motion-ab-2026-12.md`](../qa/pack-motion-ab-2026-12.md) (render-thread
+CPU time per slot, Program buffer underruns and output deadline misses; GPU time is not measured there).
+
 **Unverified:** the outputs release gate itself. No 30-minute outputs soak with two glass pack graphics
 plus a crawl on air at 1080p60 has been run. The bench measures the pass in isolation on an idle GPU, not
 the pass inside a loaded show with encoders, ISO and the vcam running. Mac GPU time is not measured on
