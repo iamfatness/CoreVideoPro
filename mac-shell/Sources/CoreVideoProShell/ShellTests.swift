@@ -1544,12 +1544,12 @@ enum ShellTests {
         model.zoomAudioSourceIds = ["11", "22"]
         model.meetingAudioSubscribed = true
         model.refreshStrips()
-        expectEqual(model.scheduledStripIds, Set(["zoom-mix", "11", "22"]),
+        expectEqual(model.scheduledStripIds, Set(["zoom-mix", "11", "22", "zoom-share-audio"]),
                     "a changed strip SET schedules a full channel sync (late guests get a fader)")
         model.editStrip("22") { $0.muted = true }
         let channels = model.audioMixCommand()["channels"] as? [JSONObject] ?? []
         expectEqual(channels.compactMap { $0["participantId"] as? String },
-                    ["zoom-mix", "11", "22"],
+                    ["zoom-mix", "11", "22", "zoom-share-audio"],   // #1460: the share strip always exists
                     "sync-participant-audio-mix carries a strip for every source (FADER LAW)")
         expectEqual(channels.first { $0["participantId"] as? String == "22" }?["muted"] as? Bool, true,
                     "the A1's mute rides the wire")
@@ -1623,7 +1623,7 @@ enum ShellTests {
                     "mix FIRST, then routing, then the mics: a muted source is never heard at unity (M6)")
         let channels = batch.first?["channels"] as? [JSONObject] ?? []
         expectEqual(Set(channels.compactMap { $0["participantId"] as? String }),
-                    Set(["zoom-mix", "11"]), "the full channel list again")
+                    Set(["zoom-mix", "11", "zoom-share-audio"]), "the full channel list again")
         expectEqual(channels.first { $0["participantId"] as? String == "11" }?["muted"] as? Bool, true,
                     "the A1's mute is in the very first command the new core applies")
         let resent = (batch.count > 1 ? batch[1]["sends"] as? [JSONObject] : nil) ?? []
@@ -4138,7 +4138,7 @@ enum ShellTests {
             ("camera-kit/device-name", testDeviceNamePolicy),
             ("camera-kit/slate-classifier", testSlateClassifier),
             ("camera-kit/producer-attestation", testProducerAttestation),
-        ] + tier0Cases + vcamUpdateCases + mediaCases + c16aAuditionCases + sourcesCases + controlParityCases + controlOscServerCases + gradeCases + graphicsFontsCases + graphicsCases + graphicsGatewayCases + graphicsOperateCases + graphicsDocumentCases + graphicsPlayoutCases + graphicsPlaylistCases + graphicsHotkeyCases + graphicsTakeCases + graphicsAuthorityCases + graphicsLiveCases + graphicsReviewCases + graphicsDesignResyncCases + graphicsLayoutParityCases + graphicsNamesCases + graphicsClockCases + graphicsPaletteCases + audioPhase2Cases + controlPhase2Cases + quickWinCases + streamingCases + ndiPhase4Cases + gradePhase2Cases + sourcesPhase2Cases + commsCases + commsModelCases + commsWiringCases + commsModelReviewCases + commsPageCases + commsKeysCases + controlRC7Cases + leftoverCases + socialCases + socialPlayoutCases + socialSheetCases + socialLiveCases + tilesCases + tilesLiveCases + graphicsDataCases + graphicsDataDesignCases + graphicsDataSheetCases + graphicsDataPublishCases + graphicsDataLiveCases + audioPhase4Cases + graphicsLayoutCases + graphicsGuardedTakeCases + socialYouTubeCases + socialTwitchAuthCases + socialTwitchEventSubCases + telemetryCases + bundleSecretCases + sixteenSlotCases + c16aSyncCases + c16aCases + fileSafetyCases + menuSceneCases + c15StatusCases + c15OptionsCases + layerTargetCases + layerTargetShareCases + c15AdvisoryCases + menuSourceCases + menuAudioCases + menuBarCases + menuIntCases + menuMonitorCases + shareMenusIntCases + cueProgramCases + takeMechanismCases + c15HlsCases + c19LogCases + c19SystemCases + c19TriageCases + releaseGuardCases + shippedHelperCases + stateRootCases + review7Cases + crashCases
+        ] + tier0Cases + vcamUpdateCases + mediaCases + c16aAuditionCases + sourcesCases + controlParityCases + controlOscServerCases + gradeCases + graphicsFontsCases + graphicsCases + graphicsGatewayCases + graphicsOperateCases + graphicsDocumentCases + graphicsPlayoutCases + graphicsPlaylistCases + graphicsHotkeyCases + graphicsTakeCases + graphicsAuthorityCases + graphicsLiveCases + graphicsReviewCases + graphicsDesignResyncCases + graphicsLayoutParityCases + graphicsNamesCases + graphicsClockCases + graphicsPaletteCases + audioPhase2Cases + controlPhase2Cases + quickWinCases + streamingCases + ndiPhase4Cases + gradePhase2Cases + sourcesPhase2Cases + commsCases + commsModelCases + commsWiringCases + commsModelReviewCases + commsPageCases + commsKeysCases + controlRC7Cases + leftoverCases + socialCases + socialPlayoutCases + socialSheetCases + socialLiveCases + tilesCases + tilesLiveCases + graphicsDataCases + graphicsDataDesignCases + graphicsDataSheetCases + graphicsDataPublishCases + graphicsDataLiveCases + audioPhase4Cases + graphicsLayoutCases + graphicsGuardedTakeCases + socialYouTubeCases + socialTwitchAuthCases + socialTwitchEventSubCases + telemetryCases + bundleSecretCases + sixteenSlotCases + c16aSyncCases + c16aCases + fileSafetyCases + menuSceneCases + c15StatusCases + c15OptionsCases + layerTargetCases + layerTargetShareCases + shareInputCases + c15AdvisoryCases + menuSourceCases + menuAudioCases + menuBarCases + menuIntCases + menuMonitorCases + shareMenusIntCases + cueProgramCases + takeMechanismCases + c15HlsCases + c19LogCases + c19SystemCases + c19TriageCases + releaseGuardCases + shippedHelperCases + stateRootCases + review7Cases + crashCases
         // COREVIDEO_SHELL_TESTS_FILTER=<prefix> runs only the matching cases (mutation runs,
         // iteration); COREVIDEO_SHELL_TEST_FILTER is accepted too. Unset, every case runs.
         let env = ProcessInfo.processInfo.environment

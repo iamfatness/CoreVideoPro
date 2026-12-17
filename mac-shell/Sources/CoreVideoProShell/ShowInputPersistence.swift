@@ -14,7 +14,9 @@ import Foundation
 extension ShowInputSlot {
     /// The scheme-qualified id the wire, the ISO selection and the routing
     /// matrix all use: "zoom:<pid>" / "capture:<deviceId>"; nil when unassigned.
+    /// The Zoom screen share input (#1460) has no id: its key is the kind alone.
     var sourceKey: String? {
+        if kind == ZoomScreenShareInput.kind { return ZoomScreenShareInput.sourceKey }
         guard !sourceId.isEmpty else { return nil }
         switch kind {
         case "zoom": return "zoom:" + sourceId
@@ -61,20 +63,25 @@ extension AppModel {
     /// A duplicate of an earlier slot's source is dropped (Windows L7 GC).
     func restoreSlotAssignments(_ saved: [PersistedSlot]) {
         var seen: Set<String> = []
-        for record in saved.sorted(by: { $0.slotId < $1.slotId }) {
+        // #1460: one Zoom screen share input per show, loudly (a hand-edited or merged file).
+        let (records, warnings) = ZoomScreenShareInput.enforceOne(saved)
+        warnings.forEach { ShellLog.write($0) }
+        for record in records.sorted(by: { $0.slotId < $1.slotId }) {
             // Capture only (plan D2): a Zoom record in an older file is skipped —
-            // Zoom reuses user ids across meetings.
-            guard record.kind == "capture" || record.kind == "media",
-                  !record.sourceId.isEmpty,
+            // Zoom reuses user ids across meetings. The Zoom screen share input (#1460)
+            // names no person, so it is restored; it has no source id.
+            let share = record.kind == ZoomScreenShareInput.kind
+            guard record.kind == "capture" || record.kind == "media" || share,
+                  share || !record.sourceId.isEmpty,
                   let index = slots.firstIndex(where: { $0.id == record.slotId }),
                   slots[index].kind == "unassigned" else { continue }
             var slot = ShowInputSlot(id: record.slotId)
             slot.kind = record.kind
-            slot.sourceId = record.sourceId
-            slot.name = record.name
-            slot.sourceName = record.name
+            slot.sourceId = share ? "" : record.sourceId
+            slot.name = share && record.name.isEmpty ? ZoomScreenShareInput.label : record.name
+            slot.sourceName = share ? ZoomScreenShareInput.label : record.name
             slot.inShow = record.inShow
-            slot.offline = true
+            slot.offline = !share   // the share input has no source to go missing
             guard let key = slot.sourceKey, seen.insert(key).inserted else { continue }
             ShowInputWriteScope.run("restore") { slots[index] = slot }
             if record.kind == "capture" { captureReconnectPending.insert(record.sourceId) }

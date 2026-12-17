@@ -191,7 +191,10 @@ extension AppModel {
         let layer = SceneLayer(
             id: "\(sceneId)-overlay-\(scenes[index].layers.count)-\(UUID().uuidString.prefix(8))",
             slotId: slotId, target: roleTarget, x: rect.x, y: rect.y, width: rect.w, height: rect.h,
-            fitMode: mediaAssetId == nil && roleTarget != .screenShare ? "fill" : "fit", opacity: 1,
+            // #1460: a layer added on the Zoom screen share INPUT fits like the share mode.
+            fitMode: mediaAssetId == nil && roleTarget != .screenShare
+                && !ZoomScreenShareInput.isShareLayer(.slot(slotId ?? 0), slots: slots) ? "fill" : "fit",
+            opacity: 1,
             mediaAssetId: mediaAssetId)
         var placed = layer
         placed.workspaceAuthored = true   // the operator placed it (Windows BuildAddedSourceRoute)

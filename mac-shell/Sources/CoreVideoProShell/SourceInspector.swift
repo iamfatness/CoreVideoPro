@@ -298,6 +298,7 @@ struct SourceInspector: View {
                 .accessibilityLabel("Input \(slot.id) microphone")
             } else {
                 Text(slot.kind == "zoom" ? "Zoom source audio"
+                     : slot.kind == ZoomScreenShareInput.kind ? ZoomScreenShareInput.audioSummary
                      : slot.kind == "media" ? "Media audio plays through the Media strip" : "No source")
                     .font(.grotesk(12))
             }

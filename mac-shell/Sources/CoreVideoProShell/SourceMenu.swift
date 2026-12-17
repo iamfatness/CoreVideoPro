@@ -145,6 +145,7 @@ enum SourceMenu {
         let id: String
         switch kind {
         case "zoom": id = sourceId
+        case ZoomScreenShareInput.kind: id = AudioConsolePolicy.shareAudioId   // #1460: the fixed share strip
         case "capture": id = "capture:" + sourceId
         case "media": id = AudioConsolePolicy.mediaId
         default: return nil

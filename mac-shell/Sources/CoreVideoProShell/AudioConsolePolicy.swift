@@ -21,7 +21,10 @@
 //   - "media"     — the ONE media strip that governs every media:<assetId> clip
 //                   through the core alias (core/AudioControlSourcePolicy.h, T1.6),
 //                   while Program or Preview carries a fixed media route (Windows
-//                   ResolveSceneMediaAudioSourceIds).
+//                   ResolveSceneMediaAudioSourceIds);
+//   - "zoom-share-audio" — the Zoom screen share strip (#1460), ALWAYS: share audio is
+//                   always in the Program mix while someone shares, and the fader law
+//                   drops a source with no strip.
 // and nothing else: the core's echo supplies measurements only (see mergeStrips).
 //
 // THE A1's MUTE IS ONLY SET BY THE A1 (#481). A strip's mute, gain, pan and solo
@@ -71,6 +74,12 @@ enum ZoomAudioMode: Equatable {
 enum AudioConsolePolicy {
     static let meetingMixId = "zoom-mix"
     static let mediaId = "media"
+    /// #1460: the Zoom screen-share audio channel, the sharer's computer sound whoever is
+    /// sharing (Windows MixerChannelSetPolicy.ZoomShareAudioSourceId). The core ingests the
+    /// `screen-share-audio` subscription under this id; it is a fixed strip, never a guest.
+    static let shareAudioId = "zoom-share-audio"
+    /// Its A1 strip and routing-row label (Windows StudioViewModel.ZoomShareAudioLabel).
+    static let shareAudioLabel = "Zoom screen share"
     /// The buses every default send covers (Windows EnsureDefault*AudioRoutingSends).
     static let defaultSendBuses = ["master", "pgm-l", "pgm-r", "stream", "mon"]
 
@@ -78,7 +87,18 @@ enum AudioConsolePolicy {
     /// scheme) that is not one of the shell's named sources.
     static func isZoomParticipantChannel(_ id: String) -> Bool {
         !id.isEmpty && !id.contains(":")
-            && id != meetingMixId && id != "local-machine-audio" && id != mediaId
+            && id != meetingMixId && id != shareAudioId && id != "local-machine-audio" && id != mediaId
+    }
+
+    /// THE share-audio Program policy (#1460; Windows SeedsZoomShareAudioProgramSends).
+    /// perGuestIso: zoom-mix has no Program sends, so the share strip carries share audio to
+    /// Program and its default sends are seeded. programMix: NOT seeded (the row starts
+    /// unrouted): Zoom's mixed callback may already contain share audio and seeding would
+    /// double it. The live mixed-audio tap check (plan Task 8: tap-ring-zoom-mix.f32 vs
+    /// tap-ring-zoom-share-audio.f32) decides; if the mix does NOT carry share audio, return
+    /// true for programMix too, on both platforms.
+    static func seedsShareAudioProgramSends(_ mode: ZoomAudioMode) -> Bool {
+        mode == .perGuestIso
     }
 
     /// A1: a guest stem's strip is meter-only while Zoom program mix is on
@@ -107,13 +127,18 @@ enum AudioConsolePolicy {
     /// The strips the console must have, in console order.
     /// `mediaStrip`: Program or Preview carries a fixed media route (Windows
     /// ResolveSceneMediaAudioSourceIds over both buses' routes).
+    /// `shareAudio` (#1460): the always-present "Zoom screen share" strip (Windows
+    /// AlwaysPresentAudioSourceIds; the model always passes true). Last, so the console's first
+    /// strip (the default SHOW selection) stays the meeting mix or a guest.
     static func expectedSourceIds(meetingAudio: Bool, zoomAudioIds: [String],
-                                  captureAudioIds: [String], mediaStrip: Bool) -> [String] {
+                                  captureAudioIds: [String], mediaStrip: Bool,
+                                  shareAudio: Bool = false) -> [String] {
         var ids: [String] = []
         if meetingAudio { ids.append(meetingMixId) }
         ids.append(contentsOf: zoomAudioIds)
         ids.append(contentsOf: captureAudioIds)
         if mediaStrip { ids.append(mediaId) }
+        if shareAudio { ids.append(shareAudioId) }
         var seen: Set<String> = []
         return ids.filter { !$0.isEmpty && seen.insert($0).inserted }
     }
@@ -202,11 +227,17 @@ enum AudioConsolePolicy {
     /// source is using an implicit default route."). The core takes a bus's
     /// chain from any send to it that carries one (MediaCore.cpp
     /// applyOrderedBusInserts), so a bus with no send has no chain on the wire.
+    ///
+    /// `shareAudio` / `shareAudioRouting` (#1460): the "Zoom screen share" row. While the
+    /// operator has never edited it (`shareAudioRouting` nil) it gets the defaults only when
+    /// seedsShareAudioProgramSends; once they have, their persisted routing IS the row (an
+    /// unrouted bus stays unrouted across syncs and launches; Windows ZoomShareAudioRouting).
     static func baseRoutingSends(
         zoomAudioIds: [String], captureAudioIds: [String], mediaRouted: Bool,
         operatorEdits: [AudioRouteKey: AudioRouteControlProjection.Draft],
         zoomAudioMode: ZoomAudioMode = .perGuestIso, meetingAudio: Bool = false,
-        busInserts: [String: [String]] = [:]
+        busInserts: [String: [String]] = [:],
+        shareAudio: Bool = false, shareAudioRouting: [PersistedAudioRoutingSend]? = nil
     ) -> [JSONObject] {
         var matrix: [AudioRouteKey: Double] = [:]
         let zoomDefaults: [String]
@@ -220,6 +251,15 @@ enum AudioConsolePolicy {
                 matrix[AudioRouteKey(source: source, bus: bus)] = 0
             }
         }
+        if shareAudio {
+            if let shareAudioRouting {
+                for send in shareAudioRouting where !send.busId.isEmpty {
+                    matrix[AudioRouteKey(source: shareAudioId, bus: send.busId)] = max(-60, min(10, send.gainDb))
+                }
+            } else if seedsShareAudioProgramSends(zoomAudioMode) {
+                for bus in defaultSendBuses { matrix[AudioRouteKey(source: shareAudioId, bus: bus)] = 0 }
+            }
+        }
         for (key, edit) in operatorEdits {
             if edit.enabled { matrix[key] = max(-60, min(10, edit.gainDb)) } else { matrix[key] = nil }
         }
@@ -230,6 +270,17 @@ enum AudioConsolePolicy {
             ["sourceId": key.source, "busId": key.bus, "gainDb": matrix[key] ?? 0,
              "busPluginInserts": busInserts[key.bus] ?? []]
         }
+    }
+
+    /// #1460: the share row's routed sends in a base matrix, for persistence once the operator
+    /// has edited that row (Windows CaptureZoomShareAudioRouting). Sorted by bus.
+    static func shareAudioRouting(fromBase sends: [JSONObject]) -> [PersistedAudioRoutingSend] {
+        sends.filter { $0["sourceId"] as? String == shareAudioId }
+            .compactMap { send -> PersistedAudioRoutingSend? in
+                guard let bus = send["busId"] as? String, !bus.isEmpty else { return nil }
+                return PersistedAudioRoutingSend(busId: bus, gainDb: (send["gainDb"] as? NSNumber)?.doubleValue ?? 0)
+            }
+            .sorted { $0.busId < $1.busId }
     }
 
     /// Windows AudioMeterScale.ToLevel: a calibrated -60..0 dBFS -> 0..100 scale.
