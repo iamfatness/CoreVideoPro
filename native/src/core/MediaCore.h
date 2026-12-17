@@ -139,8 +139,8 @@ class MediaCore {
   }
   // The handshake opt-in ("graphicsCatalog":"fetch"): snapshots carry the
   // catalog summary and templatesRevision instead of the full rows. Under coreMutex.
-  void setGraphicsTemplateCatalogByFetch(bool byFetch, bool defaultVersionOne = false) {
-    graphicsInstances_.setTemplateCatalogByFetch(byFetch, defaultVersionOne);
+  void setGraphicsTemplateCatalogByFetch(bool byFetch, int defaultVersion = 0) {
+    graphicsInstances_.setTemplateCatalogByFetch(byFetch, defaultVersion);
   }
   explicit MediaCore(modules::ModuleSet modules = modules::createDefaultModules());
   // Clears the compositor's vcam sink before members are destroyed (see the
@@ -981,6 +981,13 @@ class MediaCore {
     // decoded picture AND its first audio window (lossless cold cut, owner ruling
     // 2026-12-11), and every cold audio bed its first audio window; or at the cap.
     bool waitingForColdMedia = false;
+    // #1416 Finding A: the hold's release takes TWO render ticks, like a warm
+    // Take (Resume at the press, cut on the next tick). The tick that finds the
+    // cold sources ready (or hits the cap) Resumes their transports and still
+    // shows the outgoing shot; the next tick cuts. Frame 0 then goes on air when
+    // the clip's clock is at it, not one tick early (it used to stay on air one
+    // extra output frame). True only on that first tick.
+    bool coldReleaseDue = false;
     int64_t coldMediaStartedNs = 0;
     std::vector<std::string> coldMediaSourceIds;      // picture + audio
     std::vector<std::string> coldAudioOnlySourceIds;  // audio beds: audio only
@@ -1051,6 +1058,13 @@ class MediaCore {
     rpc::Json::Array commands;
     std::vector<std::string> coldSources;           // picture + audio
     std::vector<std::string> coldAudioOnlySources;  // audio beds: audio only
+    // #1417: what the snapshot's takeTransition reports while this layout warms
+    // (its own begin-take-transition, applied only at the commit): status
+    // "warming" and the cold sources still waiting, like an ordinary cold Take.
+    std::string mode;
+    double durationMs = 0;
+    int64_t revision = 0;
+    std::vector<std::string> waitingSources;
     double warmupMs = 0;
     bool ready = false;
   };

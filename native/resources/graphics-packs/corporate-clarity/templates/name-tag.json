@@ -1,7 +1,7 @@
 {
  "schemaVersion": 1,
  "templateId": "corporate-clarity-name-tag",
- "templateVersion": 1,
+ "templateVersion": 2,
  "name": "Corporate Clarity name with tag",
  "family": "lower-third",
  "canvas": {
@@ -64,7 +64,8 @@
     "dy": 8,
     "blur": 24,
     "spread": 0
-   }
+   },
+   "role": "plate"
   },
   {
    "id": "strip",
@@ -75,7 +76,8 @@
    "height": 86,
    "fill": {
     "token": "brand.accent"
-   }
+   },
+   "role": "accent"
   },
   {
    "id": "tag-plate",
@@ -87,7 +89,8 @@
    "fill": {
     "token": "brand.accent"
    },
-   "cornerRadius": 18
+   "cornerRadius": 18,
+   "role": "plate"
   },
   {
    "id": "tag-text",
@@ -110,7 +113,8 @@
    "maxLines": 1,
    "overflow": "ellipsis",
    "textTransform": "uppercase",
-   "letterSpacing": 0.08
+   "letterSpacing": 0.08,
+   "role": "label"
   },
   {
    "id": "name-text",
@@ -132,25 +136,7 @@
    "align": "left",
    "maxLines": 1,
    "overflow": "ellipsis",
-   "stagger": {
-    "by": "word",
-    "ms": 80
-   },
-   "animations": {
-    "in": {
-     "type": "rise",
-     "startMs": 150,
-     "durationMs": 300,
-     "easing": "quint-out",
-     "distance": 8
-    },
-    "out": {
-     "type": "fade",
-     "startMs": 0,
-     "durationMs": 200,
-     "easing": "ease-in"
-    }
-   }
+   "role": "primary"
   },
   {
    "id": "title-text",
@@ -172,25 +158,7 @@
    "align": "left",
    "maxLines": 1,
    "overflow": "ellipsis",
-   "stagger": {
-    "by": "word",
-    "ms": 80
-   },
-   "animations": {
-    "in": {
-     "type": "rise",
-     "startMs": 230,
-     "durationMs": 300,
-     "easing": "quint-out",
-     "distance": 8
-    },
-    "out": {
-     "type": "fade",
-     "startMs": 0,
-     "durationMs": 200,
-     "easing": "ease-in"
-    }
-   }
+   "role": "secondary"
   }
  ],
  "animations": {

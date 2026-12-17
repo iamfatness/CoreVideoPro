@@ -1,7 +1,7 @@
 {
  "schemaVersion": 1,
  "templateId": "news-signal-title",
- "templateVersion": 1,
+ "templateVersion": 2,
  "name": "News Signal full-width title",
  "family": "title",
  "canvas": {
@@ -57,24 +57,7 @@
      }
     ]
    },
-   "animations": {
-    "in": {
-     "type": "reveal",
-     "startMs": 0,
-     "durationMs": 400,
-     "easing": "expo-out",
-     "direction": "left",
-     "feather": 32
-    },
-    "out": {
-     "type": "reveal",
-     "startMs": 0,
-     "durationMs": 280,
-     "easing": "ease-in",
-     "direction": "left",
-     "feather": 32
-    }
-   }
+   "role": "plate"
   },
   {
    "id": "rule",
@@ -86,24 +69,7 @@
    "fill": {
     "token": "brand.accent"
    },
-   "animations": {
-    "in": {
-     "type": "reveal",
-     "startMs": 100,
-     "durationMs": 400,
-     "easing": "expo-out",
-     "direction": "left",
-     "feather": 32
-    },
-    "out": {
-     "type": "reveal",
-     "startMs": 0,
-     "durationMs": 280,
-     "easing": "ease-in",
-     "direction": "left",
-     "feather": 32
-    }
-   }
+   "role": "accent"
   },
   {
    "id": "sub-bar",
@@ -115,24 +81,7 @@
    "fill": {
     "token": "brand.secondary"
    },
-   "animations": {
-    "in": {
-     "type": "reveal",
-     "startMs": 200,
-     "durationMs": 400,
-     "easing": "expo-out",
-     "direction": "left",
-     "feather": 32
-    },
-    "out": {
-     "type": "reveal",
-     "startMs": 0,
-     "durationMs": 280,
-     "easing": "ease-in",
-     "direction": "left",
-     "feather": 32
-    }
-   }
+   "role": "plate"
   },
   {
    "id": "heading-text",
@@ -156,21 +105,7 @@
    "overflow": "ellipsis",
    "textTransform": "uppercase",
    "letterSpacing": 0.02,
-   "animations": {
-    "in": {
-     "type": "rise",
-     "startMs": 250,
-     "durationMs": 300,
-     "easing": "quint-out",
-     "distance": 12
-    },
-    "out": {
-     "type": "fade",
-     "startMs": 0,
-     "durationMs": 140,
-     "easing": "ease-in"
-    }
-   }
+   "role": "primary"
   },
   {
    "id": "subtitle-text",
@@ -192,21 +127,7 @@
    "align": "left",
    "maxLines": 1,
    "overflow": "ellipsis",
-   "animations": {
-    "in": {
-     "type": "rise",
-     "startMs": 350,
-     "durationMs": 300,
-     "easing": "quint-out",
-     "distance": 12
-    },
-    "out": {
-     "type": "fade",
-     "startMs": 0,
-     "durationMs": 140,
-     "easing": "ease-in"
-    }
-   }
+   "role": "secondary"
   }
  ],
  "animations": {

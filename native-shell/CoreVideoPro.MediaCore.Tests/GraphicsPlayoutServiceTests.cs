@@ -68,7 +68,7 @@ public sealed partial class GraphicsPlayoutServiceTests : IDisposable
             case "graphics.instance.create":
                 var binding = input.TryGetProperty("binding", out var b) && b.ValueKind == JsonValueKind.Object ? JsonSerializer.Deserialize<SourceInstanceIdentity>(b, Json) : null;
                 _state = _state with { Instances = [.. _state.Instances, new() { InstanceId = id, Revision = 1, TemplateId = input.GetProperty("templateId").GetString()!, TemplateVersion = input.GetProperty("templateVersion").GetInt32(), Scope = "global",
-                    Animations = JsonSerializer.Deserialize<NativeGraphicsAnimations>(input.GetProperty("animations"), Json)!,
+                    Animations = Reported(JsonSerializer.Deserialize<NativeGraphicsAnimations>(input.GetProperty("animations"), Json)!, MotionStyleOf(input, null)), MotionStyle = MotionStyleOf(input, null),
                     Fields = JsonSerializer.Deserialize<NativeGraphicsFields>(input.GetProperty("fields"), Json)!, Binding = binding, SourceId = binding?.SourceId ?? "",
                     // The core echoes the resolved show palette it accepted (graphics styles slice 1).
                     Palette = input.TryGetProperty("palette", out var createdPalette) && createdPalette.ValueKind == JsonValueKind.Object ? createdPalette.Clone() : null }] };
@@ -78,7 +78,9 @@ public sealed partial class GraphicsPlayoutServiceTests : IDisposable
                 _state = _state with { Instances = Map(i => i with { Revision = revision, Fields = JsonSerializer.Deserialize<NativeGraphicsFields>(input.GetProperty("fields"), Json)!,
                     ProgramRevision = input.GetProperty("target").GetString() == "program" ? revision : i.ProgramRevision,
                     TemplateVersion = input.TryGetProperty("templateVersion", out var version) ? version.GetInt32() : i.TemplateVersion,
-                    Animations = input.TryGetProperty("animations", out var animations) ? JsonSerializer.Deserialize<NativeGraphicsAnimations>(animations, Json)! : i.Animations,
+                    // Like the core: absent motionStyle keeps the current one; a styled own revision reports in/out none (Task 9).
+                    MotionStyle = MotionStyleOf(input, i.MotionStyle),
+                    Animations = input.TryGetProperty("animations", out var animations) ? Reported(JsonSerializer.Deserialize<NativeGraphicsAnimations>(animations, Json)!, MotionStyleOf(input, i.MotionStyle)) : i.Animations,
                     Palette = input.TryGetProperty("palette", out var palette) ? (palette.ValueKind == JsonValueKind.Object ? palette.Clone() : null) : i.Palette }) };
                 break;
             case "graphics.instance.cue":
@@ -91,7 +93,7 @@ public sealed partial class GraphicsPlayoutServiceTests : IDisposable
             case "graphics.instance.trigger":
                 if (_refuseHide && input.GetProperty("action").GetString() == "hide") return Task.FromResult(new NativeGraphicsOperationResult { Reason = "hide-refused" });
                 _state = input.GetProperty("action").GetString() switch {
-                    "show" => _showDoesNotLand ? _state : _state with { Instances = Map(i => i with { ProgramRevision = i.CueRevision, ProgramTemplateVersion = i.TemplateVersion, Visibility = "visible", CueRevision = 0, Cued = false }) },
+                    "show" => _showDoesNotLand ? _state : _state with { Instances = Map(i => i with { ProgramRevision = i.CueRevision, ProgramTemplateVersion = i.TemplateVersion, ProgramMotionStyle = i.MotionStyle, Visibility = "visible", CueRevision = 0, Cued = false }) },
                     "hide" => _state with { Instances = Map(i => i with { ProgramRevision = 0, Visibility = "hidden" }) },
                     "uncue" => _state with { Instances = Map(i => !input.TryGetProperty("cueOwner", out var cancelOwner) || i.CueOwner == cancelOwner.GetString()
                         ? i with { CueRevision = 0, Cued = false, CuePending = false, CueOwner = "" } : i) },
@@ -120,6 +122,11 @@ public sealed partial class GraphicsPlayoutServiceTests : IDisposable
     }
     // Auto-out hides run on a pool thread, so readers take a locked snapshot.
     private (string Action, JsonElement Body)[] Commands { get { lock (_commands) return [.. _commands]; } }
+    private static string? MotionStyleOf(JsonElement input, string? current) =>
+        input.TryGetProperty("motionStyle", out var style) ? (style.ValueKind == JsonValueKind.String ? style.GetString() : null) : current;
+    /// <summary>The core styles an own revision of a pack with a motion block (every pack here): its in/out read none.</summary>
+    private static NativeGraphicsAnimations Reported(NativeGraphicsAnimations sent, string? style) =>
+        style is not null && sent.Layers != "whole" ? sent with { In = new(), Out = new() } : sent;
     private void ClearCommands() { lock (_commands) _commands.Clear(); }
     private IEnumerable<string> Actions => Commands.Select(c => c.Action);
     private IEnumerable<JsonElement> Bodies(string action) => Commands.Where(c => c.Action == action).Select(c => c.Body);

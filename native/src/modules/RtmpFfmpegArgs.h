@@ -16,6 +16,7 @@
 #include <string_view>
 
 #include "modules/HlsOutputPolicy.h"
+#include "modules/VideoColourTags.h"
 
 namespace corevideo::modules {
 
@@ -221,6 +222,25 @@ inline void appendFfmpegMuxerOutput(std::ostringstream& args, const RtmpFfmpegAr
        << quoteRtmpArgument(config.endpoint);
 }
 
+// #1452: the raw path's colour. A BGRA pipe is full-range R'G'B' that FFmpeg's
+// own scaler turns into Y'CbCr, and swscale's default is BT.601: pin it to
+// BT.709 limited like every other output. An NV12 pipe is the compositor tap,
+// already BT.709 limited (Bt709Limited.h), and must only be reformatted.
+// `setparams` LABELS the frames entering the encoder: FFmpeg 8 negotiates
+// colourspace, so encoder tags alone on an unlabelled NV12 pipe made it treat
+// the tap as BT.601 and convert it again (measured: yellow 75 % 168 -> 175,
+// green 133 -> 155). The encoder flags then write the VUI.
+inline void appendProgramColourArguments(std::ostringstream& args, const std::string& inputPixelFormat) {
+  const auto tags = programOutputColourTags();
+  const bool rgb = inputPixelFormat == "bgra" || inputPixelFormat == "rgba" || inputPixelFormat == "bgr0";
+  args << " -vf ";
+  if (rgb) args << "scale=out_color_matrix=" << ffmpegColourSpace(tags) << ":out_range=" << ffmpegColourRange(tags) << ",";
+  args << "setparams=range=" << ffmpegColourRange(tags) << ":colorspace=" << ffmpegColourSpace(tags)
+       << ":color_primaries=bt709:color_trc=bt709";
+  args << " -colorspace " << ffmpegColourSpace(tags) << " -color_primaries bt709 -color_trc bt709"
+       << " -color_range " << ffmpegColourRange(tags);
+}
+
 inline std::string buildRtmpFfmpegArguments(const RtmpFfmpegArgsConfig& config) {
   const int fps = (std::max)(1, config.fps);
   const int bitrateKbps = (std::max)(1, config.bitrateKbps);
@@ -333,7 +353,9 @@ inline std::string buildRtmpFfmpegArguments(const RtmpFfmpegArgsConfig& config) 
   if (!config.h264Profile.empty() && config.h264Profile != "auto") {
     args << " -profile:v " << config.h264Profile;
   }
-  args << " -bf " << (std::max)(0, (std::min)(4, config.bFrames)) << " -pix_fmt yuv420p"
+  args << " -bf " << (std::max)(0, (std::min)(4, config.bFrames)) << " -pix_fmt yuv420p";
+  appendProgramColourArguments(args, config.videoInputPixelFormat);
+  args
        << " -c:a aac -b:a " << audioBitrateKbps << "k -ar 48000"
        // Keep the audio clock tied to wallclock-paced video so A/V stays in sync
        // when the PCM pipe briefly under/overruns relative to the frame pipe.

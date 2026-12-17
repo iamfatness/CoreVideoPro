@@ -3,6 +3,7 @@
 #include "modules/Interfaces.h"
 #include "rpc/Json.h"
 #include "graphics/GraphicsMotion.h"
+#include "graphics/GraphicsMotionStyle.h"
 #include "graphics/GraphicsSourceCatalog.h"
 #include "graphics/GraphicsTemplateRegistry.h"
 #include "graphics/GraphicsPlacement.h"
@@ -13,6 +14,7 @@
 #include "graphics/GraphicsTileNames.h"
 #include <cstddef>
 #include <functional>
+#include <list>
 #include <map>
 #include <deque>
 #include <memory>
@@ -61,7 +63,9 @@ class GraphicsInstances {
   // Without the opt-in (the Mac shell, QA tools, tests) the snapshot carries the
   // full catalog exactly as before. Both name templatesRevision. Sticky; called
   // under the control owner like every other state change.
-  void setTemplateCatalogByFetch(bool byFetch, bool defaultVersionOne = false);
+  // defaultVersion: the templateVersion an opted-in client reads when a summary row leaves it out (0: none; 1 or 2, see
+  // kGraphicsCatalogDefaultVersions).
+  void setTemplateCatalogByFetch(bool byFetch, int defaultVersion = 0);
   // Full catalog rows by key (at most 8). Thread-safe without coreMutex: it
   // reads only the registry's published lease (an atomic load).
   GraphicsTemplateRegistry::CatalogFetch fetchTemplateCatalog(const std::vector<std::pair<std::string, int>>& keys) const {
@@ -102,6 +106,10 @@ class GraphicsInstances {
   // replays it when restored. Idempotent.
   void releaseEntrances();
   bool entrancesHeld() const { return entrancesHeld_; }
+  // Pack motion style (#1420, Task 9): how many styled definitions the resolver worker built (cache misses).
+  uint64_t motionStyleResolutions() const { return styleResolver_->resolutions(); }
+  // Test seam (review T9-I2): hold the resolver worker so a miss stays pending.
+  void pauseMotionStyleResolverForTest(bool paused) { styleResolver_->setPausedForTest(paused); }
   // The longest remaining exit motion among graphics exiting on Program (a
   // cut away, a Hide, a replace, a suspension); 0 when none. Smart move's Clear.
   double exitRemainingMs() const;
@@ -161,6 +169,22 @@ class GraphicsInstances {
     // Round 2 (owner defect 2026-12-02): on a compact copy, its name text layer's font size at the 1080 reference (0 when the
     // design has no text layer bound to the `name` field). placeTileName's floor for a scaled plate.
     double nameTextPx = 0;
+    // Pack motion style (#1420, Task 9). motionStyle: the pack id the shell sent ("" = none).
+    // styled: the definition styled with that pack's style, set only when the style applies
+    // (layers "own", the pack has a `motion` block, and the resolver moved something); the
+    // revision then draws `styled` (drawnDefinition()), its template-level in/out are none and its hash
+    // carries styledKey ("<pack>@<version>"). authoredEntrance/authoredExit keep the in/out the
+    // revision had before styling, so a later edit (or a switch to "whole") gets them back
+    // (unstyle()). `definition` stays the base template: identity, fields, version, assets.
+    std::string motionStyle, styledKey;
+    std::shared_ptr<const GraphicsTemplate> styled;
+    GraphicsTransition authoredEntrance, authoredExit;
+    // Review T9-I2: the styled definition is not resolved yet (a cache miss queued on the
+    // resolver worker). The revision is admitted but never offered for preparation; when the
+    // result arrives (absorbMotionStyles) it is replaced by its styled (or unstyled, ruling 2)
+    // form with the same number. Its hash carries "motionStylePending" so it matches nothing.
+    bool stylePending = false;
+    double stylePendingSinceMs = 0;  // monotonic ms when it started waiting
   };
   // Round 2: a compact copy shrunk to fit a narrow tile, with its own content identity (so its raster is prepared once at the
   // scaled size and never confused with the designed compact's) and the resource the compositor reported for it.
@@ -254,6 +278,8 @@ class GraphicsInstances {
     // releaseEntrances (meaningful only with a Program revision). showByTake:
     // the last Show request came from a Take (promoteCuedForTake or a layout).
     bool entranceHeld = false, showByTake = false;
+    // "motion-style-slow" while a revision has waited on its style past kMotionStyleWaitWarnMs.
+    std::string motionStyleWarning;
     uint64_t readyRevision = 0;
     uint64_t cueRequestedRevision = 0;
     // Cue order (P2 Task 4): stamped on every accepted Cue. Revisions are
@@ -313,6 +339,37 @@ class GraphicsInstances {
   bool nodeCapacity(const std::string& instanceId,const Revision&) const;
   static bool readAnimations(const rpc::Json&, Revision&);
   static bool layered(const Revision&);
+  // The definition a revision draws and animates with: `styled` when set, else `definition`.
+  static const std::shared_ptr<const GraphicsTemplate>& drawnDefinition(const Revision& revision) {
+    return revision.styled ? revision.styled : revision.definition;
+  }
+  // Pack motion style (#1420, Task 9). unstyle() undoes a previous application (the authored
+  // in/out come back); call it on a revision copied from a styled one before reading edits into
+  // it. applyMotionStyle() runs after readAnimations/readRevision and before hashRevision: under
+  // layers "own" with a pack style that moves something it sets styled/styledKey and makes the
+  // template-level in/out none; otherwise (whole, no style, a pack without `motion`, a legacy
+  // template the resolver leaves alone) the revision is exactly today's. It only looks the styled
+  // definition up (styledLookup); a miss is queued on the resolver worker and the revision waits
+  // (stylePending) until absorbMotionStyles() finishes it (review T9-I2: no parse under coreMutex).
+  static void unstyle(Revision&);
+  void applyMotionStyle(Revision&) const;
+  static bool stylePendingOf(const Revision& revision) {
+    return revision.stylePending || (revision.compact && revision.compact->stylePending);
+  }
+  // Cache lookup only (never resolves); null on a miss.
+  std::shared_ptr<const GraphicsTemplate> styledLookup(const std::shared_ptr<const GraphicsTemplate>& base,
+                                                       const std::shared_ptr<const GraphicsMotionStyle>& style) const;
+  void requestStyle(const std::shared_ptr<const GraphicsTemplate>& base,
+                    const std::shared_ptr<const GraphicsMotionStyle>& style) const;
+  // Takes the resolver's finished results into the cache and replaces every waiting revision
+  // whose styles are now known. True when an instance changed. Command owner only.
+  bool absorbMotionStyles();
+  // A waiting revision older than this is logged once and flagged motion-style-slow.
+  static constexpr double kMotionStyleWaitWarnMs = 2000;
+  bool checkMotionStyleWaits();
+  // "" when `value` (a create/update/thumbnail/draft motionStyle) is null or names an installed
+  // pack; else invalid-motion-style (not a string) or graphics-motion-style-unknown.
+  std::string motionStyleRefusal(const rpc::Json& value) const;
   void setProgramRevision(Instance&, const std::shared_ptr<const Revision>&);
   static void startEntrance(Instance&, double now);
   void acceptPreparedUpdate(Instance&);
@@ -486,6 +543,17 @@ class GraphicsInstances {
   uint64_t showSequence_ = 0;
   uint64_t cueSequence_ = 0;
   GraphicsTemplateRegistry templates_;
+  // T3-cv2: styled definitions by (base definition hash, "<pack>@<version>"), least recently used
+  // first out, at most kStyledCacheEntries. An entry is reused only for the same base and style
+  // objects (a reinstalled template or reloaded pack restyles). Command owner only.
+  static constexpr size_t kStyledCacheEntries = 64;
+  struct StyledEntry {
+    std::string key;
+    std::shared_ptr<const GraphicsTemplate> base, styled;
+    std::shared_ptr<const GraphicsMotionStyle> style;
+  };
+  mutable std::list<StyledEntry> styledCache_;
+  mutable std::unique_ptr<GraphicsMotionStyleResolver> styleResolver_;
   std::shared_ptr<GraphicsTemplateDraft> authoringCompiler_;
   std::shared_ptr<const void> authoringPublication_;
   double authoringCompileMs_ = 0;
@@ -493,7 +561,7 @@ class GraphicsInstances {
   rpc::Json authoringInput_,authoringState_;
   std::shared_ptr<const GraphicsTemplateRegistry::Publication> templatesPublication_;
   bool templateCatalogByFetch_ = false;
-  bool catalogDefaultVersionOne_ = false;
+  int catalogDefaultVersion_ = 0;
   rpc::Json snapshot_ = rpc::Json::Object{{"schemaVersion", 1}, {"instances", rpc::Json::Array{}}};
 };
 }  // namespace corevideo::graphics

@@ -38,6 +38,7 @@
 #include "compositor/D3DGradeScopes.h"
 #include "compositor/D3D11BackdropBlur.h"  // P9 true backdrop blur ("glass")
 #include "compositor/FitBlur.h"            // #1383 Fit + blur (the same blur, confined to a layer box)
+#include "compositor/FocusBlur.h"          // #1420 focus pull (the same blur, one run's own atlas slice)
 #include "modules/OverlayTileRaster.h"
 #include "modules/ProgramFramePreview.h"
 #include "modules/VirtualCameraFrame.h"  // nv12FrameSize (vcam tap NV12 buffer layout)
@@ -538,6 +539,7 @@ class D3D11Compositor final : public ICompositor {
     overlayRaster_.beginFrame();
     backdropFailedThisFrame_ = false;
     fitBlurFailedThisFrame_ = false;
+    focusFailedThisFrame_ = false;
     const float background[4] = {0.047f, 0.067f, 0.094f, 1.f};
     ID3D11RenderTargetView* renderTargets[] = {renderTargetView_.get()};
     context_->OMSetRenderTargets(1, renderTargets, nullptr);
@@ -566,6 +568,9 @@ class D3D11Compositor final : public ICompositor {
     // instead (never a sharp or fake fill), and says so.
     if (fitBlurFailedThisFrame_) frame.warnings.push_back("source-fit-blur-unavailable");
     fitBlurFailedThisFrame_ = false;
+    // #1420: a focus run whose blur could not run drew sharp instead, and says so.
+    if (focusFailedThisFrame_) frame.warnings.push_back("graphics-focus-unavailable");
+    focusFailedThisFrame_ = false;
     if (overlayRaster_.pendingThisFrame()) frame.warnings.push_back("graphics-preparing");
     if (overlayRaster_.failedThisFrame()) frame.warnings.push_back("graphics-preparation-failed");
     if (!frame.warnings.empty()) frame.health = "degraded";
@@ -2378,6 +2383,14 @@ class D3D11Compositor final : public ICompositor {
           float revealEdge[4];
           graphics::revealEdgeConstants(placement.edge, layout->width, layout->height,
               animated.x, animated.y, animated.width, animated.height, int(targetWidth_), int(targetHeight_), revealEdge);
+          // #1420 focus pull: only a run blurring by at least kFocusBlurMinBlurPx
+          // does any focus work; every other run takes the sharp draw below.
+          if (compositor::focusBlurRuns(placement.blurPx) &&
+              drawFocusRun(*layout, i, placement, destination, scissor, alpha * float(placement.opacity), revealEdge,
+                           overlayView)) {
+            composited = true;
+            continue;
+          }
           draw(destination, scissor, alpha * float(placement.opacity),
               float(slice.width) / layout->atlasWidth, float(slice.height) / layout->atlasHeight,
               float(slice.x) / layout->atlasWidth, float(slice.y) / layout->atlasHeight, revealEdge);
@@ -2401,6 +2414,41 @@ class D3D11Compositor final : public ICompositor {
     }
     context_->RSSetState(rasterizerState_.get());
     return composited;
+  }
+
+  // #1420 focus pull: draws run `run` as a blur of its OWN atlas slice (never
+  // the target beneath it) into the bound target, then restores the overlay
+  // run state the sharp loop relies on. False when the run should draw sharp:
+  // nothing to blur (resolve declines), or the pass failed, which also marks
+  // the frame `graphics-focus-unavailable`. Called only while the run blurs.
+  bool drawFocusRun(const graphics::GraphicsRunLayout& layout, size_t run, const graphics::GraphicsRunPlacement& placement,
+                    const compositor::LayerRect& destination, const compositor::LayerRect& scissor, float opacity,
+                    const float revealEdge[4], ID3D11ShaderResourceView* atlas) {
+    compositor::FocusBlurDraw focus;
+    if (!compositor::resolveFocusBlurDraw(layout, run, placement, destination, scissor, opacity, revealEdge, targetWidth_,
+                                          targetHeight_, focus))
+      return false;
+    // Cover exactly the sharp draw's pixels (its right/bottom edge is the viewport scissor).
+    compositor::clipToD3D11ViewportScissor(focus);
+    if (focus.bounds.empty()) return true;  // the sharp draw would cover no pixel either
+    ComPtrLite<ID3D11RenderTargetView> view;
+    context_->OMGetRenderTargets(1, view.put(), nullptr);  // adds the reference ComPtrLite releases
+    // Grows the scratch only for a secondary target larger than Program (once).
+    const bool ok = view && !compositor::focusBlurUnavailableForTest() && backdropBlur_.ready() &&
+        backdropBlur_.reserve(device_.get(), targetWidth_, targetHeight_) &&
+        backdropBlur_.applyRun(context_.get(), atlas, layout.atlasWidth, layout.atlasHeight, view.get(), targetWidth_,
+                               targetHeight_, focus);
+    if (!ok) focusFailedThisFrame_ = true;
+    if (view) {
+      // applyRun binds its own shaders and states: put back the overlay run's.
+      restoreAfterBackdropPass(view.get());
+      ID3D11ShaderResourceView* views[] = {atlas};
+      context_->RSSetState(scissorRasterizerState_.get());
+      context_->OMSetBlendState(premultipliedBlendState_.get(), nullptr, 0xffffffffu);
+      context_->PSSetShader(overlayPixelShader_.get(), nullptr, 0);
+      context_->PSSetShaderResources(0, 1, views);
+    }
+    return ok;
   }
 
   // P9 true backdrop blur (compositor/BackdropBlur.h, D3D11BackdropBlur). Runs
@@ -4347,6 +4395,7 @@ class D3D11Compositor final : public ICompositor {
   D3D11BackdropBlur backdropBlur_;
   bool backdropFailedThisFrame_ = false;
   bool fitBlurFailedThisFrame_ = false;  // #1383, reported like backdropFailedThisFrame_
+  bool focusFailedThisFrame_ = false;    // #1420, reported like backdropFailedThisFrame_
   bool backdropsEnabled_ = true;  // false only inside renderGraphicsKeyPass
   // #1073: per-layer last ready raster for overlays flagged holdLastRaster
   // (Tiles name lines), keyed by the resolved layer id so the program,

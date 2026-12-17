@@ -281,7 +281,10 @@ public sealed class GraphicsRowUpdateTests : IDisposable
         foreach (var draft in new[] {
             aired with { Animations = aired.Animations with { In = new() { Type = "slide", DurationMs = 400 } } },
             aired with { Style = aired.Style with { AccentColor = "#E63946" } },
-            aired with { Placement = new() { Anchor = "upper-right" } } }) {
+            aired with { Placement = new() { Anchor = "upper-right" } },
+            // Pack motion style (#1420 Task 10): another style in the draft than on Program is a design change. A styled revision
+            // reads its in/out as none on both sides, so the style itself must be compared.
+            aired with { MotionStyle = "studio-hour" } }) {
             _state = _state with { Instances = [draft] };
             service.Observe(_state);
             Assert.False(service.RowDirtyOnAir("title"));

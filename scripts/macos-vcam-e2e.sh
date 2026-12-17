@@ -21,7 +21,7 @@
 #   3. Build corevideo-vcam-feed, sign it (Developer ID, hardened runtime,
 #      identifier us.iamfatness.corevideopro.vcam-probe), check it satisfies
 #      the extension's producer requirement, feed red for 6 s; probe 3 s from
-#      t=1 s -> programFrames >= 0.9*frames, centerY 82 +-3.
+#      t=1 s -> programFrames >= 0.9*frames, centerY 63 +-3 (BT.709 red, #1452).
 #   4. Probe 2 s starting 1 s after the feeder exits -> slateFrames == frames
 #      (spec §4 law 2: no frozen frame).
 #   5. --restart-extension (sudo): kill the extension process while feeding ->
@@ -248,7 +248,7 @@ FRAMES="$(json "$OUT/step3.json" frames)"; PROGRAM="$(json "$OUT/step3.json" pro
 CENTER="$(json "$OUT/step3.json" centerY)"
 awk -v p="$PROGRAM" -v f="$FRAMES" 'BEGIN { exit !(f > 0 && p >= 0.9 * f) }' \
     || fail 3 "programFrames $PROGRAM < 0.9 x frames $FRAMES"
-[ "$CENTER" -ge 79 ] && [ "$CENTER" -le 85 ] || fail 3 "centerY $CENTER is not 82 +-3 (red, BT.601)"
+[ "$CENTER" -ge 60 ] && [ "$CENTER" -le 66 ] || fail 3 "centerY $CENTER is not 63 +-3 (red, BT.709)"
 pass 3 "program: $PROGRAM of $FRAMES frames, centerY $CENTER"
 
 # ── 4. producer gone: slate, never a frozen frame ───────────────────────────

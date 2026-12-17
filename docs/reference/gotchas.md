@@ -2,6 +2,19 @@
 
 _Moved verbatim from `CLAUDE.md` (#737). Paths are relative to the repo root._
 
+- **Every output is BT.709 limited range, and says so (#1452, owner ruling 2026-12-14).** One
+  definition, `native/src/modules/Bt709Limited.h`; one labelling decision, `VideoColourTags.h`. Do not
+  write a new `66*r + 129*g + 25*b` (BT.601) anywhere an output is made: that was the Program NV12 tap
+  (recording, NDI, virtual camera) until #1452, inside an MP4 tagged BT.709 *full* range. Two traps
+  found on the way: the GPU stream encoder configured its video processor and VUI for HEVC only, so
+  H.264 went out BT.709 **full** range and untagged; and FFmpeg 8 negotiates colourspace, so tagging
+  only the encoder of an unlabelled NV12 pipe made it treat the tap as BT.601 and convert it again
+  (`setparams` labels the frames first). A label must describe the samples: a Zoom ISO is passed
+  through and stays BT.709 full range. Decoding inputs is a different path; do not touch it for an
+  output change. Per-output table, measurements and what is unverified (the webcam consumers):
+  `docs/reference/output-colour.md`. Measure with `node scripts/qa/bars-tone-e2e.mjs --outputs
+  recording,srt,ndi`.
+
 - **Media Foundation ignores MP4/MOV edit lists (#1409, 2026-12-14).** Its MPEG-4 source
   returns raw media times: AAC priming plays as the clip's first 21-48 ms and a B-frame
   track's first picture is due at its composition delay. Any new Media Foundation reader of
@@ -29,6 +42,20 @@ _Moved verbatim from `CLAUDE.md` (#737). Paths are relative to the repo root._
   to every transcript and fails Data/Clock/LayoutTranscripts. Declare additive core fields as nullable
   with `[JsonIgnore(Condition = WhenWritingNull)]` (or `WhenWritingDefault` for a bool), read them
   with `?.`/`?? []`, and regenerate vectors only for a real rule change.
+
+- **Pack motion style resolves per instance, never at template load (#1420).** `styleTemplate`
+  builds a new styled definition (`metadata.motionStyle` in its hash) from an immutable base; the
+  base template, its id@version and its hash never change. Do not call it from the loader or the
+  registry: the core does not know a show's pack until an instance names `motionStyle`.
+
+- **Never blur a graphics run by reading Program; it must read its own atlas slice (#1420 focus
+  pull).** A run is premultiplied text on transparent: blurring what is already composited beneath
+  it (the glass pass's source) would smear the scene into the text and draw an opaque box. The D3D11
+  pass reads the run's slice from the atlas SRV with every load clamped to the slice (slices sit 2 px
+  apart), blurs all four channels and composites premultiplied (`D3D11BackdropBlur::applyRun`,
+  `compositor/FocusBlur.h`). Decide with `focusBlurRuns`, never `blurPx > 0`. The D3D11 sharp run
+  draw's right/bottom edges are the implicit viewport scissor, which truncates a fractional edge
+  (hardware and WARP), so the focus bounds go through `clipToD3D11ViewportScissor`. Metal's sharp draw has no such truncation (pixel-centre rule on every edge, measured), so the Metal pass must NOT apply that clip.
 
 - **Atlas run geometry has one implementation: `graphics::placeRun` (styles slice 8, 2026-11-28).**
   The D3D11 and Metal overlay loops used to duplicate motion, crawl and mask math. Both now call

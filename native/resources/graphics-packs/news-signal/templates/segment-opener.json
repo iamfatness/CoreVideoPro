@@ -1,7 +1,7 @@
 {
  "schemaVersion": 1,
  "templateId": "news-signal-segment-opener",
- "templateVersion": 1,
+ "templateVersion": 2,
  "name": "News: Signal segment opener",
  "family": "title",
  "canvas": {
@@ -53,7 +53,8 @@
    "height": 280,
    "fill": {
     "token": "brand.primary"
-   }
+   },
+   "role": "plate"
   },
   {
    "id": "strap",
@@ -64,7 +65,8 @@
    "height": 280,
    "fill": {
     "token": "brand.accent"
-   }
+   },
+   "role": "accent"
   },
   {
    "id": "desk",
@@ -75,7 +77,8 @@
    "height": 280,
    "fill": {
     "token": "brand.secondary"
-   }
+   },
+   "role": "accent"
   },
   {
    "id": "column-0",
@@ -86,7 +89,8 @@
    "height": 8,
    "fill": {
     "token": "brand.accent"
-   }
+   },
+   "role": "accent"
   },
   {
    "id": "column-1",
@@ -97,7 +101,8 @@
    "height": 3,
    "fill": {
     "token": "brand.onSecondary"
-   }
+   },
+   "role": "accent"
   },
   {
    "id": "column-2",
@@ -108,7 +113,8 @@
    "height": 3,
    "fill": {
     "token": "brand.onSecondary"
-   }
+   },
+   "role": "accent"
   },
   {
    "id": "column-3",
@@ -119,7 +125,8 @@
    "height": 3,
    "fill": {
     "token": "brand.onSecondary"
-   }
+   },
+   "role": "accent"
   },
   {
    "id": "column-4",
@@ -130,7 +137,8 @@
    "height": 3,
    "fill": {
     "token": "brand.onSecondary"
-   }
+   },
+   "role": "accent"
   },
   {
    "id": "show",
@@ -154,7 +162,8 @@
    "overflow": "ellipsis",
    "textTransform": "uppercase",
    "letterSpacing": 0.1,
-   "collapseWhenEmpty": true
+   "collapseWhenEmpty": true,
+   "role": "label"
   },
   {
    "id": "segment",
@@ -176,7 +185,8 @@
    "align": "left",
    "maxLines": 1,
    "overflow": "ellipsis",
-   "minFontSize": 40
+   "minFontSize": 40,
+   "role": "primary"
   },
   {
    "id": "credit",
@@ -199,7 +209,8 @@
    "maxLines": 1,
    "overflow": "ellipsis",
    "minFontSize": 20,
-   "collapseWhenEmpty": true
+   "collapseWhenEmpty": true,
+   "role": "secondary"
   }
  ],
  "animations": {

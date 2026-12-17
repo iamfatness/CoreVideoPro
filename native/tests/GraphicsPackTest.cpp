@@ -102,6 +102,9 @@ TEST(GraphicsPack, ShippedPacksPassTheLint) {
     // Task 8.1: every shipped tile name plate draws a visible band behind the name.
     const auto bands = lintGraphicsPackTileNames(utf8(entry.path()));
     EXPECT_TRUE(bands.empty()) << utf8(entry.path().filename()) << " fails the tile name band rule:" << joined(bands);
+    // #1420 Task 12: every layer of a shipped template names its role.
+    const auto roles = lintGraphicsPackRoles(utf8(entry.path()));
+    EXPECT_TRUE(roles.empty()) << utf8(entry.path().filename()) << " fails the role rule:" << joined(roles);
   }
   EXPECT_GE(packs, 1) << "no shipped packs found";
 }
@@ -577,4 +580,60 @@ TEST(GraphicsPack, PackRootIsNeverMixedWithAManifest) {
   GraphicsInstances state{"test-core"};
   EXPECT_FALSE(state.apply(packRequest("mixed", {{"packRoot", utf8(pack.root)}, {"manifest", "{}"}})));
   EXPECT_EQ("graphics-pack-root-invalid", state.snapshot().get("lastResult")->getString("reason"));
+}
+
+// Pack motion style (#1420, Task 2).
+TEST(GraphicsPack, PackMotionErrorsAreLintProblems) {
+  PackCopy copy;
+  EXPECT_TRUE(copy.lint().empty()) << joined(copy.lint());
+  auto manifest = Json::parse(readFile(copy.root / "pack.json"))->asObject();
+  manifest["motion"] = *Json::parse(R"({"in":{"order":["primary"],"roles":{"hero":{"type":"fade","durationMs":200}}}})");
+  writeFile(copy.root / "pack.json", Json(manifest).stringify());
+  const auto problems = copy.lint();
+  EXPECT_TRUE(mentions(problems, "pack-motion-role-unknown")) << joined(problems);
+}
+
+TEST(GraphicsPack, ManifestReadsAValidMotionBlockAndAcceptsItsAbsence) {
+  PackCopy none;
+  {
+    // The shipped News pack has a style since Task 12; take it away to read a pack without one.
+    auto manifest = Json::parse(readFile(none.root / "pack.json"))->asObject();
+    manifest.erase("motion");
+    writeFile(none.root / "pack.json", Json(manifest).stringify());
+  }
+  GraphicsPackManifest plain;
+  std::string error;
+  ASSERT_TRUE(readGraphicsPackManifest(utf8(none.root), plain, error)) << error;
+  EXPECT_FALSE(plain.motion.has_value());
+  PackCopy copy;
+  auto manifest = Json::parse(readFile(copy.root / "pack.json"))->asObject();
+  manifest["motion"] = *Json::parse(R"({"in":{"order":["primary"],"roles":{"primary":{"type":"fade","durationMs":200}}}})");
+  writeFile(copy.root / "pack.json", Json(manifest).stringify());
+  GraphicsPackManifest styled;
+  ASSERT_TRUE(readGraphicsPackManifest(utf8(copy.root), styled, error)) << error;
+  ASSERT_TRUE(styled.motion.has_value());
+  EXPECT_EQ(styled.id, styled.motion->packId);
+  EXPECT_EQ(styled.version, styled.motion->packVersion);
+  EXPECT_TRUE(copy.lint().empty()) << joined(copy.lint());
+}
+
+// #1420 Task 12: a shipped pack names the role of every layer of its templates (no reliance on inference). It is a rule
+// apart from the pack lint: an operator pack without roles still passes the lint and installs.
+TEST(GraphicsPack, RoleRuleNamesEveryLayerWithoutARole) {
+  PackCopy copy;
+  EXPECT_TRUE(lintGraphicsPackRoles(utf8(copy.root)).empty()) << joined(lintGraphicsPackRoles(utf8(copy.root)));
+  auto document = copy.templateDocument();
+  auto layers = layersOf(document);
+  for (auto& layer : layers)
+    if (layer.getString("id") == "strip") {
+      auto object = layer.asObject();
+      object.erase("role");
+      layer = Json(std::move(object));
+    }
+  document["layers"] = Json(layers);
+  copy.writeTemplate(document);
+  const auto problems = lintGraphicsPackRoles(utf8(copy.root));
+  EXPECT_TRUE(mentions(problems, "template templates/anchor.json: layer strip has no role")) << joined(problems);
+  EXPECT_EQ(1u, problems.size()) << joined(problems);
+  EXPECT_TRUE(copy.lint().empty()) << "the pack lint does not ask for roles:" << joined(copy.lint());
 }

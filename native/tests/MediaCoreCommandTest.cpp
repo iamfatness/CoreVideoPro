@@ -10082,7 +10082,8 @@ namespace {
 // of the transition's incoming ("take-in:") layers.
 class TransitionPlanRecorder final : public corevideo::modules::ICompositor {
  public:
-  struct Rendered { std::string planId; float incomingOpacity = -1.f; };
+  // slate: some layer drew the warming/failed slate (a media layer with no picture).
+  struct Rendered { std::string planId; float incomingOpacity = -1.f; bool slate = false; };
   explicit TransitionPlanRecorder(std::unique_ptr<corevideo::modules::ICompositor> inner) : inner_(std::move(inner)) {}
   std::string rendererName() const override { return inner_->rendererName(); }
   corevideo::modules::ProgramFrame render(const corevideo::modules::CompositorRenderPlan& plan,
@@ -10090,6 +10091,7 @@ class TransitionPlanRecorder final : public corevideo::modules::ICompositor {
     Rendered r{plan.renderPlanId};
     for (const auto& layer : plan.layers) {
       if (layer.layerId.rfind("take-in:", 0) == 0) r.incomingOpacity = (std::max)(r.incomingOpacity, layer.opacity);
+      if (layer.sourceHealth == "warming" || layer.sourceHealth == "failed") r.slate = true;
     }
     rendered.push_back(std::move(r));
     return inner_->render(plan, frames);
@@ -13265,4 +13267,382 @@ TEST(MediaCoreCommand, ARiderCuedFromAnOnAirRowIsDrawnOnEveryFrameOfASmartMove) 
                                             smartScene("set-preview-scene", "intro")});
   ASSERT_EQ(1u, rig.observed->visible.count("logo")) << "the logo left the Take's own frame";
   expectLogoDrawnThroughTheMove(rig);
+}
+
+// ---------------------------------------------------------------------------
+// Lossless cold cut follow-ups (#1410, #1415, #1416, #1417).
+// ---------------------------------------------------------------------------
+namespace {
+struct FollowUpRig {
+  using Json = corevideo::rpc::Json;
+  explicit FollowUpRig(bool audioPending = false, bool videoPending = false) {
+    gate->audioPending = audioPending;
+    gate->videoPending = videoPending;
+    auto modules = corevideo::modules::createStubModules();
+    modules.mediaDecoderFactory = corevideo::testing::coldClipDecoderFactory(gate);
+    modules.captureDevice = std::make_unique<Task5NoCaptureDevice>();
+    auto owned = std::make_unique<TransitionPlanRecorder>(std::move(modules.compositor));
+    recorder = owned.get();
+    modules.compositor = std::move(owned);
+    core = std::make_unique<corevideo::core::MediaCore>(std::move(modules));
+    core->useZoomSourcesForTest({});
+    core->enableAudioOutputWorker();
+  }
+  void tick() {
+    core->renderDisplayTick();
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  }
+  std::string status() { return core->sessionState().get("takeTransition")->getString("status"); }
+  std::optional<corevideo::core::MediaTransports::Status> clipRow() {
+    for (auto& row : core->mediaTransportsForTest()->snapshot()) if (row.sourceId == "media:clip") return row;
+    return std::nullopt;
+  }
+  static Json begin(const char* operationId, int revision, const char* mode, double durationMs) {
+    return Json::Object{{"type", "begin-take-transition"}, {"operationId", operationId},
+                        {"revision", revision}, {"mode", mode}, {"durationMs", durationMs}};
+  }
+  // The clip cued on Preview and primed (picture and first audio), "a" on Program.
+  bool cueClip() {
+    (void)core->applyCommands(Json::Array{slice3bEmptyScene("a", "load-scene-graph"),
+                                          slice3bClipScene("b", "set-preview-scene")});
+    auto* transports = core->mediaTransportsForTest();
+    return corevideo::testing::renderUntil(*core, [transports](corevideo::core::MediaCore&) {
+      return transports->firstPictureReady("media:clip") && transports->firstAudioReady("media:clip");
+    });
+  }
+  std::shared_ptr<corevideo::testing::ColdClipGate> gate = std::make_shared<corevideo::testing::ColdClipGate>();
+  TransitionPlanRecorder* recorder = nullptr;
+  std::unique_ptr<corevideo::core::MediaCore> core;
+};
+}  // namespace
+
+// #1410: the outgoing clip of a fade is still on Program until the fade completes, so its transport
+// stays Live (rolling, or held on its last frame once ended) through the whole fade. It used to
+// leave Program at the press: a clip going back to Preview restarted Cued behind a frozen picture.
+TEST(MediaCoreCommand, AFadeAwayFromAClipKeepsItOnProgramUntilTheFadeCompletes) {
+  FollowUpRig rig;
+  ASSERT_TRUE(rig.cueClip()) << "fixture: the clip never primed";
+  (void)rig.core->applyCommands(corevideo::rpc::Json::Array{FollowUpRig::begin("to-clip", 1, "cut", 0),
+      slice3bClipScene("b", "load-scene-graph"), slice3bEmptyScene("a", "set-preview-scene")});
+  for (int i = 0; i < 10; ++i) rig.tick();
+  ASSERT_TRUE(rig.clipRow().has_value());
+  ASSERT_EQ(rig.clipRow()->state, corevideo::core::MediaTransportState::Live) << "fixture: the clip is not rolling";
+
+  // Fade away; the clip goes back to Preview.
+  (void)rig.core->applyCommands(corevideo::rpc::Json::Array{FollowUpRig::begin("fade-away", 2, "fade", 400),
+      slice3bEmptyScene("a", "load-scene-graph"), slice3bClipScene("b", "set-preview-scene")});
+  int fadeTicks = 0;
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+  while (std::chrono::steady_clock::now() < deadline && rig.status() == "active") {
+    const auto row = rig.clipRow();
+    ASSERT_TRUE(row.has_value()) << "fade tick " << fadeTicks << ": the outgoing clip's transport is gone";
+    EXPECT_EQ(row->state, corevideo::core::MediaTransportState::Live)
+        << "fade tick " << fadeTicks << ": the outgoing clip left Program before the fade completed";
+    EXPECT_TRUE(row->onProgram) << "fade tick " << fadeTicks;
+    rig.tick();
+    EXPECT_FALSE(rig.recorder->rendered.back().slate) << "fade tick " << fadeTicks << " drew the warming slate";
+    ++fadeTicks;
+  }
+  ASSERT_EQ(rig.status(), "completed");
+  EXPECT_GT(fadeTicks, 5) << "fixture: the fade never ran";
+  // The fade is over: the clip is only on Preview now, cued again.
+  rig.tick();
+  const auto after = rig.clipRow();
+  ASSERT_TRUE(after.has_value());
+  EXPECT_EQ(after->state, corevideo::core::MediaTransportState::Cued) << "the clip did not return to Preview cued";
+  EXPECT_FALSE(after->onProgram);
+}
+
+// #1410 acceptance: no warming-slate frame in a fade. A clip that leaves BOTH buses at a long fade
+// used to be released at the press; after the 750 ms release grace its layer drew the slate mid-fade.
+TEST(MediaCoreCommand, AFadeAwayFromAClipLeavingBothBusesNeverDrawsTheWarmingSlate) {
+  FollowUpRig rig;
+  ASSERT_TRUE(rig.cueClip()) << "fixture: the clip never primed";
+  (void)rig.core->applyCommands(corevideo::rpc::Json::Array{FollowUpRig::begin("to-clip", 1, "cut", 0),
+      slice3bClipScene("b", "load-scene-graph"), slice3bEmptyScene("a", "set-preview-scene")});
+  for (int i = 0; i < 10; ++i) rig.tick();
+  const size_t before = rig.recorder->rendered.size();
+  (void)rig.core->applyCommands(corevideo::rpc::Json::Array{FollowUpRig::begin("fade-out", 2, "fade", 1500),
+      slice3bEmptyScene("a", "load-scene-graph"), slice3bEmptyScene("c", "set-preview-scene")});
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(4);
+  while (std::chrono::steady_clock::now() < deadline && rig.status() != "completed") rig.tick();
+  ASSERT_EQ(rig.status(), "completed");
+  int fadeFrames = 0, slateFrames = 0;
+  for (size_t i = before; i < rig.recorder->rendered.size(); ++i) {
+    const auto& r = rig.recorder->rendered[i];
+    if (r.planId.rfind("take:fade-out:", 0) != 0) continue;
+    ++fadeFrames;
+    if (r.slate) ++slateFrames;
+  }
+  EXPECT_GT(fadeFrames, 20) << "fixture: the fade never rendered";
+  EXPECT_EQ(slateFrames, 0) << slateFrames << " of " << fadeFrames << " fade frames drew the warming slate";
+  // Once the fade is over the clip is on neither bus: it is released (after its grace).
+  const auto gone = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+  while (std::chrono::steady_clock::now() < gone && rig.clipRow().has_value()) rig.tick();
+  EXPECT_FALSE(rig.clipRow().has_value()) << "the clip was never released after the fade";
+}
+
+// #1416: the 750 ms cap fires during a fade (the clip never decodes). The fade then starts from 0 at
+// the release, and the cap line names what was missing.
+TEST(MediaCoreCommand, AColdFadeReleasedByTheCapStartsTheFadeFromZero) {
+  FollowUpRig rig(/*audioPending=*/true, /*videoPending=*/true);
+  (void)rig.core->applyCommand(slice3bEmptyScene("a", "load-scene-graph"));
+  for (int i = 0; i < 5; ++i) rig.tick();
+  const auto outgoing = rig.recorder->rendered.back().planId;
+  (void)rig.core->applyCommands(corevideo::rpc::Json::Array{FollowUpRig::begin("cap-fade", 1, "fade", 300),
+      slice3bClipScene("b", "load-scene-graph"), slice3bEmptyScene("a", "set-preview-scene")});
+  const size_t held = rig.recorder->rendered.size();
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+  while (std::chrono::steady_clock::now() < deadline && rig.status() == "warming") rig.tick();
+  ASSERT_NE(rig.status(), "warming") << "the cap never released the fade";
+  EXPECT_EQ(rig.core->coldHoldCapLinesForTest(),
+            (std::vector<std::string>{"[take-cold-hold] cap source=media:clip waiting=picture+audio\n"}));
+  size_t first = 0;
+  for (size_t i = held; i < rig.recorder->rendered.size() && first == 0; ++i)
+    if (rig.recorder->rendered[i].planId != outgoing) first = i;
+  ASSERT_NE(first, 0u) << "no released frame was rendered";
+  EXPECT_EQ(rig.recorder->rendered[first].planId.rfind("take:cap-fade:1:", 0), 0u) << rig.recorder->rendered[first].planId;
+  EXPECT_EQ(rig.recorder->rendered[first].incomingOpacity, 0.f) << "the fade's clock ran during the capped hold";
+}
+
+// #1416: a DIP to a never-cued clip holds like a cut, then dips; no frame draws the warming slate.
+TEST(MediaCoreCommand, ADipToANeverCuedClipHoldsThenDipsWithoutTheWarmingSlate) {
+  FollowUpRig rig(/*audioPending=*/true, /*videoPending=*/true);
+  (void)rig.core->applyCommand(slice3bEmptyScene("a", "load-scene-graph"));
+  for (int i = 0; i < 5; ++i) rig.tick();
+  const auto outgoing = rig.recorder->rendered.back().planId;
+  const auto taken = rig.core->applyCommands(corevideo::rpc::Json::Array{FollowUpRig::begin("cold-dip", 1, "dip", 300),
+      slice3bClipScene("b", "load-scene-graph"), slice3bEmptyScene("a", "set-preview-scene")});
+  EXPECT_EQ(taken.get("takeTransition")->getString("status"), "warming");
+  const size_t held = rig.recorder->rendered.size();
+  const auto runFor = [&](std::chrono::milliseconds span) {
+    const auto until = std::chrono::steady_clock::now() + span;
+    while (std::chrono::steady_clock::now() < until) rig.tick();
+  };
+  runFor(std::chrono::milliseconds(100));
+  for (size_t i = held; i < rig.recorder->rendered.size(); ++i)
+    ASSERT_EQ(rig.recorder->rendered[i].planId, outgoing) << "the dip began before the clip was ready";
+  rig.gate->videoPending = false;
+  runFor(std::chrono::milliseconds(60));
+  rig.gate->audioPending = false;
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+  while (std::chrono::steady_clock::now() < deadline && rig.status() != "completed") rig.tick();
+  EXPECT_EQ(rig.status(), "completed");
+  EXPECT_TRUE(rig.core->coldHoldCapLinesForTest().empty()) << "released by the cap, not by readiness";
+  int dipFrames = 0, slateFrames = 0;
+  for (size_t i = held; i < rig.recorder->rendered.size(); ++i) {
+    const auto& r = rig.recorder->rendered[i];
+    if (r.planId.rfind("take:cold-dip:", 0) == 0) ++dipFrames;
+    if (r.slate) ++slateFrames;
+  }
+  EXPECT_GT(dipFrames, 0) << "the dip never rendered";
+  EXPECT_EQ(slateFrames, 0) << slateFrames << " frames drew the warming slate";
+}
+
+// #1416: a fade to a clip already cued (and primed) in Preview arms no hold (the Take-time filter
+// drops it) and the fade starts on the very next tick.
+TEST(MediaCoreCommand, AFadeToAnAlreadyCuedClipStartsOnTheNextTick) {
+  FollowUpRig rig;
+  ASSERT_TRUE(rig.cueClip()) << "fixture: the clip never primed";
+  const auto taken = rig.core->applyCommands(corevideo::rpc::Json::Array{FollowUpRig::begin("warm-fade", 1, "fade", 300),
+      slice3bClipScene("b", "load-scene-graph"), slice3bEmptyScene("a", "set-preview-scene")});
+  EXPECT_NE(taken.get("takeTransition")->getString("status"), "warming") << "a warm fade armed a hold";
+  EXPECT_TRUE(taken.get("takeTransition")->get("coldSourceIds")->asArray().empty());
+  rig.core->renderDisplayTick();
+  const auto& first = rig.recorder->rendered.back();
+  EXPECT_EQ(first.planId.rfind("take:warm-fade:1:", 0), 0u) << "the warm fade did not start on the next tick: " << first.planId;
+  EXPECT_FALSE(first.slate);
+}
+
+// #1416 + #1417: a guarded Shot Layout Take to a cold clip reports the hold in takeTransition
+// ("warming", naming the clips it waits for), like an ordinary cold Take, so the shell shows
+// "Taking..." and holds its Program tally. When the layout never decodes, the 750 ms fallback logs
+// the same [take-cold-hold] cap line as a plain cold cut.
+namespace {
+class LayoutPreparingCompositor final : public corevideo::modules::ICompositor {
+ public:
+  explicit LayoutPreparingCompositor(std::unique_ptr<corevideo::modules::ICompositor> inner) : inner_(std::move(inner)) {}
+  std::string rendererName() const override { return inner_->rendererName(); }
+  bool supportsGraphicsInstances() const override { return true; }
+  corevideo::modules::ProgramFrame render(const corevideo::modules::CompositorRenderPlan& plan,
+                                          const std::vector<corevideo::modules::VideoFrame>& frames) override {
+    auto frame = inner_->render(plan, frames);
+    for (const auto& layer : plan.graphicsPreparations) {
+      auto resource = std::make_shared<corevideo::graphics::GraphicsPreparedResource>();
+      resource->native = std::make_shared<int>(1);
+      frame.graphicsFacts.push_back({layer.graphicsInstanceId, layer.graphicsRevision, "ready", "", resource});
+    }
+    return frame;
+  }
+  corevideo::modules::ProgramFrameSharedTexture renderPreview(
+      const corevideo::modules::CompositorRenderPlan& plan,
+      const std::vector<corevideo::modules::VideoFrame>& frames) override {
+    return inner_->renderPreview(plan, frames);
+  }
+ private:
+  std::unique_ptr<corevideo::modules::ICompositor> inner_;
+};
+
+struct LayoutTakeRig {
+  using Json = corevideo::rpc::Json;
+  LayoutTakeRig(bool audioPending, bool videoPending) {
+    gate->audioPending = audioPending;
+    gate->videoPending = videoPending;
+    auto modules = corevideo::modules::createStubModules();
+    modules.compositor = std::make_unique<LayoutPreparingCompositor>(std::move(modules.compositor));
+    modules.mediaDecoderFactory = corevideo::testing::coldClipDecoderFactory(gate);
+    modules.captureDevice = std::make_unique<Task5NoCaptureDevice>();
+    core = std::make_unique<corevideo::core::MediaCore>(std::move(modules));
+    core->useZoomSourcesForTest({});
+    core->enableAudioOutputWorker();
+    const auto initial = core->applyCommands(Json::Array{
+        slice3bEmptyScene("outgoing", "load-scene-graph"), slice3bClipScene("incoming", "set-preview-scene")});
+    const auto epoch = initial.get("graphics")->getString("coreEpoch");
+    const auto preview = initial.get("previewScene")->getNumber("revision");
+    const auto send = [&](const std::string& type, Json::Object body) {
+      body["instanceId"] = "plate"; body["coreEpoch"] = epoch; body["schemaVersion"] = 1;
+      body["clientId"] = "layout-test"; body["requestId"] = "request-" + type;
+      return core->applyCommand(Json::Object{{"type", type}, {"graphics", std::move(body)}});
+    };
+    const auto created = send("graphics-instance-create", {{"scope", "global"}, {"templateId", "compact-solid"},
+        {"templateVersion", 1}, {"fields", Json::Object{{"name", "plate"}}},
+        {"animations", Json::Object{{"in", Json::Object{{"type", "none"}}}, {"out", Json::Object{{"type", "none"}}}}}});
+    const auto revision = created.get("graphics")->get("lastResult")->getNumber("currentRevision");
+    (void)send("graphics-instance-cue", {{"expectedRevision", revision}, {"cueOwner", "layout-take"}});
+    for (int i = 0; i < 5; ++i) tick();
+    batch = Json::Array{
+        Json::Object{{"type", "begin-take-transition"}, {"operationId", "layout-take"}, {"revision", 4},
+            {"mode", "fade"}, {"durationMs", 300},
+            {"graphicsLayout", Json::Object{{"coreEpoch", epoch}, {"sceneId", "incoming"}, {"previewRevision", preview},
+                {"playOutOthers", false},
+                {"cues", Json::Array{Json::Object{{"instanceId", "plate"}, {"cueRevision", revision}}}}}}},
+        slice3bClipScene("incoming", "load-scene-graph"), slice3bEmptyScene("outgoing", "set-preview-scene")};
+  }
+  void tick() {
+    core->renderDisplayTick();
+    // About one output frame per tick: the layout warmup counts ticks at the nominal frame interval.
+    std::this_thread::sleep_for(std::chrono::milliseconds(16));
+  }
+  static std::string receiptOf(const Json& state) {
+    return state.get("graphics")->get("layoutTakeReceipts")->asArray().back().getString("disposition");
+  }
+  static std::vector<std::string> coldIds(const Json& state) {
+    std::vector<std::string> ids;
+    for (const auto& id : state.get("takeTransition")->get("coldSourceIds")->asArray()) ids.push_back(id.asString());
+    return ids;
+  }
+  std::shared_ptr<corevideo::testing::ColdClipGate> gate = std::make_shared<corevideo::testing::ColdClipGate>();
+  std::unique_ptr<corevideo::core::MediaCore> core;
+  Json::Array batch;
+};
+}  // namespace
+
+TEST(MediaCoreCommand, AColdShotLayoutTakeReportsWarmingAndNamesTheClipItWaitsFor) {
+  LayoutTakeRig rig(/*audioPending=*/true, /*videoPending=*/true);
+  const auto reply = rig.core->applyCommands(rig.batch);
+  ASSERT_EQ("warming", LayoutTakeRig::receiptOf(reply)) << "fixture: the layout did not warm";
+  const auto* take = reply.get("takeTransition");
+  EXPECT_EQ(take->getString("status"), "warming") << "the Take's own reply does not report the layout's hold";
+  EXPECT_EQ(take->getString("operationId"), "layout-take");
+  EXPECT_EQ(take->getString("mode"), "fade");
+  EXPECT_EQ(LayoutTakeRig::coldIds(reply), std::vector<std::string>{"media:clip"});
+  EXPECT_EQ(reply.getString("onAirSceneId"), "outgoing");
+  for (int i = 0; i < 4; ++i) {
+    rig.tick();
+    const auto state = rig.core->sessionState();
+    EXPECT_EQ(state.get("takeTransition")->getString("status"), "warming") << "held tick " << i;
+    EXPECT_EQ(LayoutTakeRig::coldIds(state), std::vector<std::string>{"media:clip"}) << "held tick " << i;
+  }
+  rig.gate->videoPending = false;
+  rig.gate->audioPending = false;
+  const auto readyBy = std::chrono::steady_clock::now() + std::chrono::milliseconds(600);
+  while (std::chrono::steady_clock::now() < readyBy && LayoutTakeRig::receiptOf(rig.core->sessionState()) != "ready")
+    rig.tick();
+  const auto ready = rig.core->sessionState();
+  ASSERT_EQ("ready", LayoutTakeRig::receiptOf(ready));
+  // Ready but not yet committed: Program still holds, with nothing left to wait for.
+  EXPECT_EQ(ready.get("takeTransition")->getString("status"), "warming");
+  EXPECT_TRUE(LayoutTakeRig::coldIds(ready).empty());
+  const auto committed = rig.core->applyCommands(rig.batch);
+  ASSERT_EQ("committed", LayoutTakeRig::receiptOf(committed));
+  EXPECT_NE(committed.get("takeTransition")->getString("status"), "warming");
+  EXPECT_EQ(committed.get("takeTransition")->getString("operationId"), "layout-take");
+  EXPECT_TRUE(rig.core->coldHoldCapLinesForTest().empty()) << "released by the fallback, not by readiness";
+}
+
+TEST(MediaCoreCommand, AGuardedShotLayoutFallbackLogsTheColdHoldCapLine) {
+  LayoutTakeRig rig(/*audioPending=*/true, /*videoPending=*/true);
+  ASSERT_EQ("warming", LayoutTakeRig::receiptOf(rig.core->applyCommands(rig.batch)));
+  // The layout fallback counts render ticks at the nominal output interval (60 fps: 17 ms a tick),
+  // not wall time, so it fires on a fixed tick whatever the machine's speed. A wall-clock budget
+  // here starved it on slow macOS runners (about 69 ms a tick: some 43 ticks in 3 s, 45 needed).
+  constexpr int kTickMs = 17;
+  constexpr int kFallbackTick = (750 + kTickMs - 1) / kTickMs;  // 45: the first tick at >= 750 ms
+  int ticks = 0;
+  while (ticks < kFallbackTick - 1) {
+    rig.tick();
+    ++ticks;
+    const auto held = rig.core->sessionState();
+    ASSERT_EQ("warming", LayoutTakeRig::receiptOf(held)) << "the fallback fired early, at tick " << ticks;
+  }
+  rig.tick();
+  const auto fired = rig.core->sessionState();
+  ASSERT_EQ("ready", LayoutTakeRig::receiptOf(fired))
+      << "the 750 ms fallback did not fire on tick " << kFallbackTick << " (receipt "
+      << LayoutTakeRig::receiptOf(fired) << ")";
+  EXPECT_EQ(rig.core->coldHoldCapLinesForTest(),
+            (std::vector<std::string>{"[take-cold-hold] cap source=media:clip waiting=picture+audio\n"}));
+}
+
+// #1416: a graphic cued with a WARM Take (the clip cued and primed in Preview) is in the very first
+// frame of the cut, as before the cold-cut work (riders on the release frame of a warm Take).
+TEST(MediaCoreCommand, ACuedGraphicsRiderIsInTheFirstFrameOfAWarmClipTake) {
+  using Json = corevideo::rpc::Json;
+  auto gate = std::make_shared<corevideo::testing::ColdClipGate>();
+  SceneTieRig rig(task6ClipRoutes(), gate);
+  rig.tiedAndCued();
+  auto* transports = rig.core->mediaTransportsForTest();
+  ASSERT_TRUE(corevideo::testing::renderUntil(*rig.core, [transports](corevideo::core::MediaCore&) {
+    return transports->firstPictureReady("media:clip") && transports->firstAudioReady("media:clip");
+  })) << "fixture: the cued clip never primed";
+  const auto taken = rig.core->applyCommands(Json::Array{
+      Json::Object{{"type", "begin-take-transition"}, {"operationId", "rider-warm"}, {"mode", "cut"}},
+      Json::Object{{"type", "load-scene-graph"}, {"sceneId", "interview"}, {"routes", task6ClipRoutes()}},
+      Json::Object{{"type", "set-preview-scene"}, {"sceneId", "intro"}, {"routes", Json::Array{}}}});
+  ASSERT_NE(taken.get("takeTransition")->getString("status"), "warming") << "fixture: the warm Take armed a hold";
+  rig.core->renderDisplayTick();
+  EXPECT_EQ(1u, rig.observed->visible.count("c")) << "the rider is not in the warm Take's first frame";
+  EXPECT_EQ(0u, rig.observed->visible.count("t"));
+}
+
+// #1415: the panelist tally page reads the core's program-tally-fact. During a cold hold every fact
+// still names the scene on air; the fact naming the incoming scene is staged once the hold has
+// released, so the tally moves at the real cut, with no poll in between.
+TEST(MediaCoreCommand, TheProgramTallyFactMovesAtTheColdHoldReleaseNotAtThePress) {
+  Task6ColdTakeRig rig;
+  (void)rig.core->drainZoomVideoFrameEvents();
+  const auto programSceneOf = [](const corevideo::rpc::Json& event) -> std::string {
+    if (event.getString("type") != "program-tally-fact") return {};
+    return event.get("program")->getString("sceneId");
+  };
+  (void)rig.take();
+  for (int i = 0; i < 10; ++i) {
+    rig.tick();
+    ASSERT_EQ(rig.status(), "warming");
+    for (const auto& event : rig.core->drainZoomVideoFrameEvents()) {
+      const auto scene = programSceneOf(event);
+      EXPECT_TRUE(scene.empty() || scene == "a") << "held tick " << i << ": the tally fact named " << scene;
+    }
+  }
+  rig.gate->audioPending = false;
+  bool moved = false;
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(600);
+  while (std::chrono::steady_clock::now() < deadline && !moved) {
+    rig.tick();
+    for (const auto& event : rig.core->drainZoomVideoFrameEvents())
+      if (programSceneOf(event) == "b") moved = true;
+    if (moved) EXPECT_NE(rig.status(), "warming") << "the tally fact moved before the hold released";
+  }
+  EXPECT_TRUE(moved) << "no program-tally-fact named the incoming scene after the release";
+  EXPECT_TRUE(rig.core->coldHoldCapLinesForTest().empty());
 }

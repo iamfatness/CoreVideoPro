@@ -1,7 +1,7 @@
 {
  "schemaVersion": 1,
  "templateId": "esports-neon-bulletin-sidebar",
- "templateVersion": 1,
+ "templateVersion": 2,
  "name": "Esports: Neon bulletin sidebar",
  "family": "lower-third",
  "canvas": {
@@ -43,16 +43,48 @@
  ],
  "layers": [
   {
-   "id": "panel",
-   "type": "rect",
+   "id": "crawl-band",
+   "type": "group",
    "x": 0,
    "y": 0,
    "width": 308,
    "height": 120,
-   "fill": {
-    "token": "brand.primary"
-   },
-   "cornerRadius": 0
+   "role": "plate",
+   "children": [
+    {
+     "id": "panel",
+     "type": "rect",
+     "x": 0,
+     "y": 0,
+     "width": 308,
+     "height": 120,
+     "fill": {
+      "token": "brand.primary"
+     },
+     "cornerRadius": 0,
+     "role": "plate"
+    },
+    {
+     "id": "headlines",
+     "type": "crawl",
+     "x": 20,
+     "y": 66,
+     "width": 268,
+     "height": 42,
+     "items": {
+      "field": "crawl-items"
+     },
+     "font": "Chakra Petch",
+     "fontSize": 30,
+     "fontWeight": 700,
+     "color": {
+      "token": "brand.onPrimary"
+     },
+     "speed": 72,
+     "gap": 66,
+     "role": "crawl"
+    }
+   ]
   },
   {
    "id": "signal",
@@ -63,7 +95,8 @@
    "height": 3,
    "fill": {
     "token": "brand.accent"
-   }
+   },
+   "role": "accent"
   },
   {
    "id": "notch",
@@ -76,7 +109,8 @@
    "stroke": {
     "token": "brand.accent"
    },
-   "strokeWidth": 3
+   "strokeWidth": 3,
+   "role": "accent"
   },
   {
    "id": "section",
@@ -100,26 +134,8 @@
    "overflow": "ellipsis",
    "textTransform": "uppercase",
    "letterSpacing": 0.045,
-   "minFontSize": 18
-  },
-  {
-   "id": "headlines",
-   "type": "crawl",
-   "x": 20,
-   "y": 66,
-   "width": 268,
-   "height": 42,
-   "items": {
-    "field": "crawl-items"
-   },
-   "font": "Chakra Petch",
-   "fontSize": 30,
-   "fontWeight": 700,
-   "color": {
-    "token": "brand.onPrimary"
-   },
-   "speed": 72,
-   "gap": 66
+   "minFontSize": 18,
+   "role": "label"
   }
  ],
  "animations": {
@@ -142,6 +158,7 @@
  },
  "metadata": {
   "pack": "esports-neon",
-  "generator": "scripts/graphics/generate-style-packs.py"
+  "generator": "scripts/graphics/generate-style-packs.py",
+  "motionFamily": "crawl"
  }
 }

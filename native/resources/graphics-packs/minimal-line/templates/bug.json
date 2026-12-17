@@ -1,7 +1,7 @@
 {
  "schemaVersion": 1,
  "templateId": "minimal-line-bug",
- "templateVersion": 1,
+ "templateVersion": 2,
  "name": "Minimal Line corner bug",
  "family": "bug",
  "canvas": {
@@ -55,7 +55,8 @@
     "x": 0,
     "y": 2,
     "blur": 6
-   }
+   },
+   "role": "primary"
   },
   {
    "id": "rule",
@@ -66,7 +67,8 @@
    "height": 2,
    "fill": {
     "token": "brand.accent"
-   }
+   },
+   "role": "accent"
   }
  ],
  "animations": {

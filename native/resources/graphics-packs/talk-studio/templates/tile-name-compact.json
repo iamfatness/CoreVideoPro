@@ -1,7 +1,7 @@
 {
  "schemaVersion": 1,
  "templateId": "talk-studio-tile-name-compact",
- "templateVersion": 1,
+ "templateVersion": 2,
  "name": "Talk Studio tile name (compact)",
  "family": "lower-third",
  "canvas": {
@@ -38,20 +38,7 @@
     "token": "brand.primary"
    },
    "cornerRadius": 26.0,
-   "animations": {
-    "in": {
-     "type": "pop",
-     "startMs": 0,
-     "durationMs": 400,
-     "easing": "ease-out"
-    },
-    "out": {
-     "type": "fade",
-     "startMs": 0,
-     "durationMs": 200,
-     "easing": "ease-in"
-    }
-   }
+   "role": "plate"
   },
   {
    "id": "name-text",
@@ -72,12 +59,15 @@
    },
    "align": "left",
    "maxLines": 1,
-   "overflow": "ellipsis"
+   "overflow": "ellipsis",
+   "role": "primary"
   }
  ],
  "animations": {
   "in": {
-   "type": "none"
+   "type": "fade",
+   "durationMs": 200,
+   "easing": "ease-out"
   },
   "out": {
    "type": "fade",

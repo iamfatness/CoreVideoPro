@@ -57,6 +57,13 @@ struct GraphicsRow: Equatable, Identifiable {
     var hasVariants: Bool { !variants.isEmpty }
     var style: JSONObject? { json["style"] as? JSONObject }
     var motion: JSONObject? { json["motion"] as? JSONObject }
+    /// GraphicsPlaylistRow.MotionSpeed (#1420 Task 15): plays the graphic's motion this many times as fast; nil = as authored.
+    /// A stored value outside 0.25-4 (ValidSpeed) reads nil, and `validRow` refuses the row.
+    var motionSpeed: Double? {
+        guard let value = json["motionSpeed"], GraphicsJSON.isNumber(value), let speed = (value as? NSNumber)?.doubleValue,
+              Self.validSpeed(speed) else { return nil }
+        return speed
+    }
     var placement: JSONObject? { json["placement"] as? JSONObject }
     var clock: JSONObject? { json["clock"] as? JSONObject }
     var image: JSONObject? { json["image"] as? JSONObject }
@@ -104,6 +111,9 @@ struct GraphicsRow: Equatable, Identifiable {
             guard let path = path as? String, path.utf16.count <= 2048, !path.contains("\u{0}") else { return false }
         }
         if let motion = r["motion"], !(motion is NSNull) { guard let motion = motion as? JSONObject, validMotion(motion) else { return false } }
+        if let speed = r["motionSpeed"], !(speed is NSNull) {
+            guard GraphicsJSON.isNumber(speed), let value = (speed as? NSNumber)?.doubleValue, validSpeed(value) else { return false }
+        }
         guard let variants = V.array(r, "variants", []), validVariants(variants) else { return false }
         if let placement = r["placement"], !(placement is NSNull) {
             guard let placement = placement as? JSONObject, validPlacement(placement) else { return false }
@@ -152,17 +162,25 @@ struct GraphicsRow: Equatable, Identifiable {
         typealias V = GraphicsValue
         guard let type = V.string(t, "type", "none"), ["none", "fade", "slide"].contains(type),
               let direction = V.string(t, "direction", "left"), ["left", "right", "up", "down"].contains(direction),
-              let easing = V.string(t, "easing", "linear"), ["linear", "ease-in", "ease-out", "ease-in-out"].contains(easing),
+              let easing = V.string(t, "easing", "linear"),
+              ["linear", "ease-in", "ease-out", "ease-in-out", "expo-out", "quint-out", "back-out"].contains(easing),
               let duration = V.double(t, "durationMs", 0), duration.isFinite, (0...3000).contains(duration)
         else { return false }
-        return true
+        // #1420 Task 4 (carry T4-c1): back-out overshoots 1, which a fade would show as opacity past 1: only a slide may use it.
+        return easing != "back-out" || type == "slide"
     }
 
     static func validMotion(_ m: JSONObject) -> Bool {
         guard GraphicsValue.string(m, "layers", "own") != nil,
               let into = GraphicsValue.object(m, "in", [:]), let out = GraphicsValue.object(m, "out", [:]) else { return false }
+        if let speed = m["speed"], !(speed is NSNull) {
+            guard GraphicsJSON.isNumber(speed), let value = (speed as? NSNumber)?.doubleValue, validSpeed(value) else { return false }
+        }
         return validTransition(into) && validTransition(out)
     }
+
+    /// GraphicsPlaylistRow.ValidSpeed: a finite speed from 0.25 to 4.
+    static func validSpeed(_ speed: Double) -> Bool { speed.isFinite && speed >= 0.25 && speed <= 4 }
 
     static func validVariants(_ variants: [Any]) -> Bool {
         guard variants.count <= 64 else { return false }

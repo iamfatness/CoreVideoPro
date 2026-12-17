@@ -1,7 +1,7 @@
 {
  "schemaVersion": 1,
  "templateId": "studio-hour-headline",
- "templateVersion": 1,
+ "templateVersion": 2,
  "name": "Studio Hour headline",
  "family": "lower-third",
  "canvas": {
@@ -47,24 +47,7 @@
    "fill": {
     "token": "brand.accent"
    },
-   "animations": {
-    "in": {
-     "type": "reveal",
-     "startMs": 0,
-     "durationMs": 400,
-     "easing": "expo-out",
-     "direction": "left",
-     "feather": 24
-    },
-    "out": {
-     "type": "reveal",
-     "startMs": 0,
-     "durationMs": 260,
-     "easing": "ease-in",
-     "direction": "left",
-     "feather": 24
-    }
-   }
+   "role": "plate"
   },
   {
    "id": "text-bar",
@@ -86,24 +69,7 @@
     ]
    },
    "opacity": 0.96,
-   "animations": {
-    "in": {
-     "type": "reveal",
-     "startMs": 100,
-     "durationMs": 400,
-     "easing": "expo-out",
-     "direction": "left",
-     "feather": 24
-    },
-    "out": {
-     "type": "reveal",
-     "startMs": 0,
-     "durationMs": 260,
-     "easing": "ease-in",
-     "direction": "left",
-     "feather": 24
-    }
-   }
+   "role": "plate"
   },
   {
    "id": "label-text",
@@ -127,21 +93,7 @@
    "overflow": "ellipsis",
    "textTransform": "uppercase",
    "letterSpacing": 0.06,
-   "animations": {
-    "in": {
-     "type": "rise",
-     "startMs": 200,
-     "durationMs": 300,
-     "easing": "quint-out",
-     "distance": 10
-    },
-    "out": {
-     "type": "fade",
-     "startMs": 0,
-     "durationMs": 140,
-     "easing": "ease-in"
-    }
-   }
+   "role": "label"
   },
   {
    "id": "name-text",
@@ -163,26 +115,14 @@
    "align": "left",
    "maxLines": 1,
    "overflow": "ellipsis",
-   "animations": {
-    "in": {
-     "type": "rise",
-     "startMs": 280,
-     "durationMs": 300,
-     "easing": "quint-out",
-     "distance": 10
-    },
-    "out": {
-     "type": "fade",
-     "startMs": 0,
-     "durationMs": 140,
-     "easing": "ease-in"
-    }
-   }
+   "role": "primary"
   }
  ],
  "animations": {
   "in": {
-   "type": "none"
+   "type": "fade",
+   "durationMs": 200,
+   "easing": "ease-out"
   },
   "out": {
    "type": "fade",

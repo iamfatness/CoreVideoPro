@@ -1,4 +1,5 @@
 #include "core/MediaCore.h"
+#include "core/BoundedAsyncLog.h"
 #include "modules/StillMediaFrameCache.h"
 
 #include <algorithm>
@@ -94,6 +95,9 @@ bool MediaCore::handleGuardedLayoutBatch(const rpc::Json::Array& commands) {
 
   GuardedLayoutTake take;
   take.operationId = id;
+  take.mode = transition->getString("mode", "cut");
+  take.durationMs = transition->getNumber("durationMs", 0.0);
+  take.revision = static_cast<int64_t>(transition->getNumber("revision", 0.0));
   take.coreEpoch = guard.getString("coreEpoch");
   take.sceneId = sceneId;
   take.previewRevision = static_cast<uint64_t>(previewRevision);
@@ -123,6 +127,10 @@ bool MediaCore::handleGuardedLayoutBatch(const rpc::Json::Array& commands) {
   if (take.coldSources.empty() && take.coldAudioOnlySources.empty()) {
     commitGuardedLayout(std::move(take));
   } else {
+    take.waitingSources = take.coldSources;
+    take.waitingSources.insert(take.waitingSources.end(), take.coldAudioOnlySources.begin(),
+                               take.coldAudioOnlySources.end());
+    coldHoldCapLines_.clear();
     pendingLayoutTake_ = std::move(take);
     recordLayoutTake(id, "warming");
   }
@@ -160,10 +168,32 @@ void MediaCore::observeGuardedLayoutWarmup(const std::vector<modules::VideoFrame
   }
   // The same predicate as a plain cold cut: every clip's first picture and
   // first audio, every bed's first audio (lossless cold cut, 2026-12-11).
-  const bool decoded = coldSourcesReady(take.coldSources, take.coldAudioOnlySources, frames);
+  take.waitingSources.clear();
+  for (const auto& id : take.coldSources)
+    if (!coldSourceWaiting(id, true, frames).empty()) take.waitingSources.push_back(id);
+  for (const auto& id : take.coldAudioOnlySources)
+    if (!coldSourceWaiting(id, false, frames).empty()) take.waitingSources.push_back(id);
+  const bool decoded = take.waitingSources.empty();
   // Use the existing bounded cut warmup. The command lane applies the batch
   // on a replay of this operation ID after the render tick reports readiness.
   const bool ready = decoded || take.warmupMs >= 750.0;
+  if (ready && !decoded && !take.ready) {
+    // #1416: the fallback says what was not ready, exactly like a plain cold
+    // cut's cap (MediaCore render tick).
+    coldHoldCapLines_.clear();
+    const auto logCap = [&](const std::vector<std::string>& ids, bool needsPicture) {
+      for (const auto& id : ids) {
+        const auto waiting = coldSourceWaiting(id, needsPicture, frames);
+        if (waiting.empty()) continue;
+        coldHoldCapLines_.push_back("[take-cold-hold] cap source=" + id + " waiting=" + waiting + "\n");
+        ::corevideo::core::nativeLogf("%s", coldHoldCapLines_.back().c_str());
+      }
+    };
+    logCap(take.coldSources, true);
+    logCap(take.coldAudioOnlySources, false);
+  }
+  // Ready (decoded, or the fallback): nothing is reported as waiting any more.
+  if (ready) take.waitingSources.clear();
   if (ready != take.ready) {
     take.ready = ready;
     recordLayoutTake(take.operationId, ready ? "ready" : "warming");

@@ -195,6 +195,30 @@ public static partial class GraphicsBuilder
     }
 
     // ---- motion ----------------------------------------------------------------------------
+    /// <summary>The Builder's "Fade" for a pack look (300 ms in, 200 ms out). Public so the Builder control and the pack motion upgrade
+    /// (#1420 ruling 16) share one literal.</summary>
+    public static NativeGraphicsAnimations PackFade { get; } = new() {
+        In = new() { Type = "fade", DurationMs = 300, Easing = "ease-out" }, Out = new() { Type = "fade", DurationMs = 200, Easing = "ease-in" } };
+    /// <summary>The pack Motion list's id for "&lt;Pack&gt; motion" (row Motion null).</summary>
+    public const string PackMotionPresetId = "pack";
+    /// <summary>#1420 Task 13 (spec 6.5): the row Motion default's name for a graphic that plays a pack's motion style ("Studio Hour motion").</summary>
+    public static string PackMotionLabel(string packName) => packName + " motion";
+    /// <summary>The row Motion list. With a pack style (<paramref name="packName"/>, from <see cref="GraphicsMotionStyleChoice.PackName"/>):
+    /// "<c>&lt;Pack&gt;</c> motion" (the default, row Motion null), then Fade (<see cref="PackFade"/>), Cut and the four Slides, which play
+    /// <c>whole</c>. Without one: the classic presets, unchanged.</summary>
+    public static IReadOnlyList<string> MotionChoices(string? packName) => packName is null
+        ? MotionPresets.Select(m => m.Label).ToArray()
+        : [PackMotionLabel(packName), .. MotionPresets.Select(m => m.Id == "default" ? "Fade" : m.Label)];
+    /// <summary>The row motion a pick in the pack Motion list saves: "&lt;Pack&gt; motion" (<paramref name="presetId"/> "pack") is null, Fade is
+    /// <see cref="PackFade"/>, Cut and Slide their 300 ms presets. When the pick is still the preset of the motion the row was opened with
+    /// (<paramref name="held"/>), that motion is kept exactly: a design row saved from the classic list with a Quick slide keeps its 150 ms
+    /// when it is re-saved from the pack list (a deliberate choice is kept, spec 8 O1).</summary>
+    public static NativeGraphicsAnimations? PackListMotion(string presetId, NativeGraphicsAnimations? held) =>
+        presetId == PackMotionPresetId ? null
+        : held is not null && MotionPresetOf(held).PresetId == presetId ? held
+        : presetId == "default" ? PackFade : MotionFor(presetId, 300);
+    /// <summary>The Motion list's tooltip when it offers a pack's motion.</summary>
+    public static string PackMotionTooltip(string packName) => $"Plays the {packName} style's choreography. Fade, Cut and Slide replace it for this graphic.";
     /// <summary>What the instance plays for a pack look: its own authored motion (layered, "own") unless a preset
     /// was picked, at <paramref name="speed"/>. Mirrors <see cref="GraphicsPlayoutService"/> so the private
     /// preview plays exactly what Program will.</summary>

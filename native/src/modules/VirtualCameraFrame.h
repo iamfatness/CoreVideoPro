@@ -11,6 +11,8 @@
 #include <cstdint>
 #include <vector>
 
+#include "modules/Bt709Limited.h"
+
 namespace corevideo::modules {
 
 // NV12 byte size for a WxH frame: Y (w*h) + UV (w*h/2). Width/height must be
@@ -24,8 +26,9 @@ inline std::size_t nv12FrameSize(int width, int height) {
 }
 
 // Convert packed BGRA (bgra[i*4] = B, +1 = G, +2 = R, +3 = A) to NV12 in `out`.
-// BT.601 studio-swing coefficients (the webcam-conventional matrix). Chroma is
-// 2x2-box-averaged. `out` is resized to nv12FrameSize(width, height). Returns
+// BT.709 limited range (Bt709Limited.h; #1452, owner ruling 2026-12-14: every
+// output is Rec.709, and the virtual camera advertises it). Chroma is the
+// 2x2 box average (rounded). `out` is resized to nv12FrameSize(width, height). Returns
 // false on bad input (out is left empty).
 inline bool convertBgraToNv12(const std::uint8_t* bgra, int width, int height,
                               std::vector<std::uint8_t>& out) {
@@ -37,10 +40,6 @@ inline bool convertBgraToNv12(const std::uint8_t* bgra, int width, int height,
   std::uint8_t* y = out.data();
   std::uint8_t* uv = out.data() + static_cast<std::size_t>(width) * static_cast<std::size_t>(height);
 
-  auto clamp8 = [](int v) -> std::uint8_t {
-    return static_cast<std::uint8_t>(v < 0 ? 0 : (v > 255 ? 255 : v));
-  };
-
   // Y plane, per pixel.
   for (int row = 0; row < height; ++row) {
     const std::uint8_t* src = bgra + static_cast<std::size_t>(row) * width * 4;
@@ -49,8 +48,7 @@ inline bool convertBgraToNv12(const std::uint8_t* bgra, int width, int height,
       const int b = src[col * 4];
       const int g = src[col * 4 + 1];
       const int r = src[col * 4 + 2];
-      // BT.601: Y = 16 + (65.481 R + 128.553 G + 24.966 B)/255, fixed-point.
-      yRow[col] = clamp8((66 * r + 129 * g + 25 * b + 128) / 256 + 16);
+      yRow[col] = bt709::luma(r, g, b);
     }
   }
 
@@ -65,14 +63,12 @@ inline bool convertBgraToNv12(const std::uint8_t* bgra, int width, int height,
         sg += p[1] + p[5];
         sr += p[2] + p[6];
       }
-      const int b = sb / 4;
-      const int g = sg / 4;
-      const int r = sr / 4;
-      // BT.601 U (Cb) then V (Cr), interleaved.
-      const int u = (-38 * r - 74 * g + 112 * b + 128) / 256 + 128;
-      const int v = (112 * r - 94 * g - 18 * b + 128) / 256 + 128;
-      uvRow[col] = clamp8(u);
-      uvRow[col + 1] = clamp8(v);
+      const int b = (sb + 2) / 4;
+      const int g = (sg + 2) / 4;
+      const int r = (sr + 2) / 4;
+      // Cb (U) then Cr (V), interleaved.
+      uvRow[col] = bt709::cb(r, g, b);
+      uvRow[col + 1] = bt709::cr(r, g, b);
     }
   }
   return true;

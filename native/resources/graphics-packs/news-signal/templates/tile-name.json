@@ -1,7 +1,7 @@
 {
  "schemaVersion": 1,
  "templateId": "news-signal-tile-name",
- "templateVersion": 1,
+ "templateVersion": 2,
  "name": "News Signal tile name",
  "family": "lower-third",
  "canvas": {
@@ -47,22 +47,7 @@
    "fill": {
     "token": "brand.accent"
    },
-   "animations": {
-    "in": {
-     "type": "wipe",
-     "startMs": 0,
-     "durationMs": 200,
-     "easing": "expo-out",
-     "direction": "down"
-    },
-    "out": {
-     "type": "wipe",
-     "startMs": 0,
-     "durationMs": 140,
-     "easing": "ease-in",
-     "direction": "down"
-    }
-   }
+   "role": "accent"
   },
   {
    "id": "name-bar",
@@ -82,7 +67,8 @@
       "token": "brand.surface"
      }
     ]
-   }
+   },
+   "role": "plate"
   },
   {
    "id": "highlight",
@@ -92,6 +78,7 @@
    "width": 552,
    "height": 2,
    "fill": "#FFFFFF33",
+   "role": "plate",
    "fixed": true
   },
   {
@@ -113,7 +100,8 @@
    },
    "align": "left",
    "maxLines": 1,
-   "overflow": "ellipsis"
+   "overflow": "ellipsis",
+   "role": "primary"
   },
   {
    "id": "title-text",
@@ -135,7 +123,8 @@
    "align": "left",
    "maxLines": 1,
    "overflow": "ellipsis",
-   "collapseWhenEmpty": true
+   "collapseWhenEmpty": true,
+   "role": "secondary"
   }
  ],
  "animations": {

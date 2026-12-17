@@ -172,6 +172,7 @@ add_library(corevideo_native
   src/graphics/GraphicsCuratedTemplates.cpp
   src/graphics/GraphicsTemplateDraft.cpp
   src/graphics/GraphicsMotion.cpp
+  src/graphics/GraphicsMotionStyle.cpp
   src/graphics/GraphicsThumbnail.cpp
   src/graphics/GraphicsAutomation.cpp
   src/graphics/GraphicsClock.cpp
@@ -463,7 +464,8 @@ if(WIN32)
   # The RPC audio worker uses MMCSS even in the stub configuration.
   # ProgramAacEncoder is compiled in the Windows stub too, where its focused
   # native test exercises the real OS AAC MFT without enabling media adapters.
-  target_link_libraries(corevideo_native PUBLIC winmm windowscodecs ole32 avrt mfplat mf mfuuid wmcodecdspuuid)
+  # mfreadwrite backs MfVideoColourTagsTest (sink writer + source reader round trip, #1452).
+  target_link_libraries(corevideo_native PUBLIC winmm windowscodecs ole32 avrt mfplat mf mfreadwrite mfuuid wmcodecdspuuid)
 endif()
 
 if(COREVIDEO_WITH_MF_ENCODER)
@@ -1033,7 +1035,7 @@ if(BUILD_TESTING)
     tests/TestMain.cpp
     tests/GraphicsPreparationCacheTest.cpp
     tests/ColourSampleTest.cpp
-    tests/GraphicsInstancesTest.cpp tests/GraphicsSlotsTest.cpp tests/GraphicsSceneTiesTest.cpp tests/GraphicsTileNamesTest.cpp tests/GraphicsAutomationTest.cpp tests/GraphicsInstanceThumbnailsTest.cpp
+    tests/GraphicsInstancesTest.cpp tests/GraphicsInstancesMotionStyleTest.cpp tests/GraphicsSlotsTest.cpp tests/GraphicsSceneTiesTest.cpp tests/GraphicsTileNamesTest.cpp tests/GraphicsAutomationTest.cpp tests/GraphicsInstanceThumbnailsTest.cpp
     tests/GraphicsTemplateTest.cpp
     tests/GraphicsStylePrimitivesTest.cpp
     tests/GraphicsPackTest.cpp tests/GraphicsPackFontsD3D11Test.cpp tests/GraphicsBuiltInPacksTest.cpp
@@ -1041,6 +1043,8 @@ if(BUILD_TESTING)
     tests/GraphicsRasterParity.cpp tests/GraphicsRasterParityTest.cpp
     tests/OverlayRasterFrontHalfTest.cpp
     tests/GraphicsMotionTest.cpp
+    tests/GraphicsMotionStyleTest.cpp
+    tests/FocusBlurTest.cpp
     tests/GraphicsDesignSeedsTest.cpp
     tests/GraphicsEditorShapesTest.cpp
     tests/GraphicsKeyPixelsTest.cpp
@@ -1070,6 +1074,7 @@ if(BUILD_TESTING)
     tests/BrowserSourceTest.cpp
     tests/AudioMasteringTest.cpp
     tests/VirtualCameraFrameTest.cpp
+    tests/Bt709LimitedTest.cpp
     tests/VirtualCameraDeliveryEvidenceTest.cpp
     tests/DeliveryCounterPatternTest.cpp
     tests/CaptureLivenessPolicyTest.cpp
@@ -1091,6 +1096,7 @@ if(BUILD_TESTING)
     tests/ImageResizeTest.cpp
     tests/VirtualCameraShmRoundtripTest.cpp
     tests/MediaFoundationGpuVideoEncoderTest.cpp
+    tests/MfVideoColourTagsTest.cpp
     tests/StreamBackpressureRateProbeTest.cpp
     tests/WgcScreenCaptureTest.cpp
     tests/CaptureDeviceLifecycleTest.cpp
@@ -1138,6 +1144,7 @@ if(BUILD_TESTING)
     tests/D3D11BackdropBlurTest.cpp
     tests/GraphicsBackdropTest.cpp
     tests/FitBlurTest.cpp
+    tests/FocusBlurTest.cpp
     tests/D3D11GraphicsReferenceTest.cpp
     tests/D2DCurveFlatteningTest.cpp
     tests/DirectorTest.cpp
@@ -1384,12 +1391,13 @@ if(BUILD_TESTING)
   # target remains the CI gate; share its exact compile contract and fixtures.
   add_executable(corevideo-graphics-tests EXCLUDE_FROM_ALL
     tests/TestMain.cpp tests/GraphicsPreparationCacheTest.cpp
-    tests/GraphicsInstancesTest.cpp tests/GraphicsSlotsTest.cpp tests/GraphicsSceneTiesTest.cpp tests/GraphicsTileNamesTest.cpp tests/GraphicsAutomationTest.cpp tests/GraphicsRpcPixelTest.cpp tests/GraphicsInstanceThumbnailsTest.cpp
+    tests/GraphicsInstancesTest.cpp tests/GraphicsInstancesMotionStyleTest.cpp tests/GraphicsSlotsTest.cpp tests/GraphicsSceneTiesTest.cpp tests/GraphicsTileNamesTest.cpp tests/GraphicsAutomationTest.cpp tests/GraphicsRpcPixelTest.cpp tests/GraphicsInstanceThumbnailsTest.cpp
     tests/GraphicsTemplateTest.cpp
     tests/GraphicsStylePrimitivesTest.cpp
     tests/GraphicsPackTest.cpp tests/GraphicsBuiltInPacksTest.cpp
     tests/GraphicsStylePacksTest.cpp
     tests/GraphicsMotionTest.cpp
+    tests/GraphicsMotionStyleTest.cpp
     tests/GraphicsDesignSeedsTest.cpp
     tests/GraphicsEditorShapesTest.cpp
     tests/GradePreviewTest.cpp tests/IsolatedMonitorPixelTest.cpp

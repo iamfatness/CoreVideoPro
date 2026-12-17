@@ -251,6 +251,10 @@ class MediaTransports final {
                 found->second->state = MediaTransportState::Cued;
                 found->second->restartRequested = true;
                 found->second->audioReady = false;
+                // #1413: the held frame is the earlier decoder's. Marked HERE, under
+                // the same lock as restartRequested, so firstPictureReady() can never
+                // read it as ready between this apply and the worker's restart.
+                found->second->video.markStale();
                 found->second->audio.clear();
                 found->second->wake = true;
               }
@@ -419,7 +423,9 @@ class MediaTransports final {
         entry->state = decision->next;
         // Ended -> Play is OpenLive on an entry that already exists: a new
         // decoder instance from 0, which is exactly what restartRequested is.
-        if (decision->action == MediaTransportAction::OpenLive) { entry->restartRequested = true; entry->audioReady = false; }
+        if (decision->action == MediaTransportAction::OpenLive) {
+          entry->restartRequested = true; entry->audioReady = false; entry->video.markStale();  // #1413
+        }
         // popAudio() updates audioNextTime under this same lock, so it is the
         // slot after the last window emitted: where the heard audio stopped.
         // Only while the clock is RUNNING: a Pause that follows a Play the
@@ -542,7 +548,9 @@ class MediaTransports final {
     const auto found = entries_.find(sourceId);
     if (found == entries_.end()) return false;
     std::lock_guard<std::mutex> entryLock(found->second->mutex);
-    return found->second->video.current().hasContent();
+    // #1413: a frame held over from an earlier decoder instance (RestartCued) is not ready: the Resume
+    // keeps the selected picture, so a stale one would go on air as the clip's "first" frame.
+    return found->second->video.hasFreshPicture();
   }
 
   // True when a transport entry exists for the source (any state). A Take uses it so a bed with no
@@ -1009,7 +1017,11 @@ class MediaTransports final {
               entry->decodedVideoFrames += static_cast<int64_t>(video.size());
               entry->lastDecodedAtNs = steadyNowNs();
             }
-            for (auto& frame : video) entry->video.push(std::move(frame));
+            // A restart requested since this iteration read the request: these
+            // frames are the OLD decoder's (#1413), never queued behind the
+            // stale mark (the new decoder's first frame must replace it).
+            if (!entry->restartRequested)
+              for (auto& frame : video) entry->video.push(std::move(frame));
             // ONLY A CLIP STILL ROLLING TAKES THE WINDOW. The poll ran outside
             // the lock; a Pause (or the Release grace, or a RestartCued) that
             // cleared the queue meanwhile must not find a window decoded for

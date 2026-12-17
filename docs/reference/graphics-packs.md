@@ -15,12 +15,17 @@ The template placement is a starting point. The show operator sets the size and 
 
 ```
 packs/<id>/
-  pack.json    {id, name, genre, version, palettes:[...], fonts:[...], templates:[...], metadata?}
+  pack.json    {id, name, genre, version, palettes:[...], fonts:[...], templates:[...], metadata?, motion?}
   palettes/    <name>.json  {"brand.primary": "#RRGGBBAA", ...}
   templates/   <name>.json  ordinary declarative template documents
   fonts/       OFL .ttf/.otf + OFL.txt
   assets/      PNG only, <= 2 MB per pack (template assets: assets/<sha256>.png)
 ```
+
+`motion` (optional, #1420) is the pack's motion style: `{in:{order,gapMs,roles}, out:{mirror,speed}|{order,gapMs,roles}, families:{<family>:{in,out}}}`,
+one move per layer role (the vocabulary of `isGraphicsLayerRole`). `readGraphicsMotionStyle` reads it with the
+manifest; a pack with no block has no style and loads as before. A role move is an ordinary layer move plus an
+optional `stagger:{by,ms}`. `motion.in` (with its `order`) is required; `out` is optional. A family block merges over the base (its `order` and `gapMs` replace only when given, its `roles` override per role); a family phase the base lacks must bring its own `order`, a family that mirrors its `out` drops the base's own `out` roles, and a family `out` with roles stops mirroring. The merged `tile-name` body (declared or not) always drops stagger, so Tile name plates never stagger on the 16-up wall; writing a stagger inside a `tile-name` family is refused. `loadBuiltInPacks` publishes each pack's style in `Publication::motionStyles`, keyed by pack id. A role listed in `order` with no move in `roles` gets no style motion (it rides its parent and takes no slot); a role given a move in `roles` but absent from `order` is ignored (no motion). Once a style applies, the template-level transition is `none`, so a **top-level** layer the style leaves without an `in` (or `out`) - no role, `decoration`, a role with no move, or a folded role - gets a synthesized **graphic fade** for that phase instead of cutting (ruling T3-cv1): in starts at 0 ms and lasts the duration of the first role in `in.order` that has a (non-cut) move (200 ms if none); out ends exactly when the last out unit ends (stagger spread included) and lasts the same duration (shorter only when the whole out is shorter; never before 0 ms). Easings: `ease-out` in, `ease-in` out. A nested rider rides its parent and gets nothing. Each such fade is its own motion unit with the lowest priority under the unit cap: fades fold first (last layer first; those layers cut again, logged "graphic fade folded on ..."), then roles. How a style becomes layer motion: `graphics-playout.md` "Pack motion style resolution".
 
 - `id` = folder name: lowercase letters, digits, hyphens, leading letter, at most 64.
 - `fonts[]` entries: `{family, file: "fonts/<name>.ttf|otf", weight: 100..900 step 100, style:
@@ -55,7 +60,23 @@ Linux and macOS stub jobs in `ci.yml`). It rejects:
   `fonts/OFL.txt`, more than 8 MB of fonts;
 - palettes with unknown tokens, a missing required token, or a value that is not `#RRGGBBAA`; an
   unlisted file in `palettes/` or `templates/`;
-- an asset that is not a PNG (extension and signature), or more than 2 MB of assets in one pack.
+- an asset that is not a PNG (extension and signature), or more than 2 MB of assets in one pack;
+- a bad `motion` block, one named reason each: `pack-motion-shape` (wrong type, unsupported key, missing `order`),
+  `pack-motion-order` (an unknown or repeated role in `order`), `pack-motion-role-unknown` (an unknown role key in
+  `roles`), `pack-motion-move` (the role's layer move or stagger is refused), `pack-motion-out-speed` (outside
+  0.25-4), `pack-motion-too-long` (worst case `(order-1) x gapMs` + the slowest move plus its stagger spread at 12 words,
+  over 3000 ms; a mirrored out at a slow speed counts too), `pack-motion-tile-name-stagger` (a stagger written inside the
+  `tile-name` family), `pack-motion-tile-name-focus` (the merged `tile-name` body, base plus its family, would
+  play a `focus` move in or out: Tile names run on a 16-up wall and take scale and opacity only, spec 6.6; a pack whose
+  base focuses must override that role in its `tile-name` family). A merged family phase with no `order`, and a missing `motion.in`, are `pack-motion-shape`.
+  A bad `motion` block invalidates the whole pack (templates and fonts included), loudly, with that reason; it never
+  loads partly.
+
+**The role rule (#1420 Task 12, spec 6.1)** is apart from the lint, like the tile name band rule: `lintGraphicsPackRoles(dir)`
+reports every layer (nested ones included) of every listed template that has no `role`, as `template <file>: layer <id> has no
+role`. CI requires it empty for every shipped pack (`GraphicsPack.ShippedPacksPassTheLint`), so a shipped pack never depends on
+role inference; an operator pack without roles still passes the lint, installs and infers its roles. A bad role value is the
+template loader's own refusal (`template-layer-role`).
 
 ## Install
 
@@ -153,7 +174,25 @@ missing or non-font file.
 The seven launch packs (spec 6.3) and an eighth, Studio Hour (Task 8.2, owner ruling 2026-12-03: the look of the approved graphics
 rail mockup), and a ninth, Office Hours (`oh2`, below). Templates are generated by `scripts/graphics/generate-style-packs.py`
 (edit it, rerun it, commit both; `anchor.json` in news-signal is hand-written and kept). Each template
-has a parity fixture `pack-<templateId>` (brand = the pack's first palette). Shadows and glows grow a
+has a parity fixture `pack-<templateId>` (brand = the pack's first palette).
+
+**Versions (#1420 Task 12).** Every shipped template is `templateVersion` 2 (Minimal Line's tile plates 3), every pack 1.2.0
+(Minimal Line 1.3.0): version 2 added an explicit `role` on every layer and moved the per-layer motion into the pack's `motion`
+block. An id@version never changes content: `contracts/graphics-pack-template-hashes.json` holds the catalog `manifestHash` of
+every shipped id@version (the version 1 rows are history, seeded from origin/main before the regeneration) and
+`GraphicsStylePacks.ShippedTemplateVersionsAreImmutable` fails when a shipped id@version no longer matches its row, or has none.
+So any change to a shipped template's content is a new version: bump it in the generator, regenerate, and add its row with
+`COREVIDEO_WRITE_TEMPLATE_HASHES=1 corevideo-native-tests --gtest_filter=GraphicsStylePacks.ShippedTemplateVersionsAreImmutable`
+(the writer only adds rows; it never rewrites one). Old versions are not shipped (Studio Hour is at the 16-template limit); a
+saved row pinned to version 1 reinstalls as an operator import, and the O1 upgrade re-pins built-in pack rows (Task 16). Each
+template keeps a template-level fade (or the pack's slide) for a caller that sends no motion style and for a row whose Motion
+flattens the graphic (`layers: "whole"`); `GraphicsStylePacks.AV2TemplateWithNoMotionStyleNeverCuts` checks that none is `none`.
+Settled frames did not change: with all motion keys stripped, every one of the 113 pack parity fixtures rendered byte-identical
+from origin/main's and the regenerated templates on Windows (2026-12-15). An `atlas` pack parity fixture renders its template
+under the pack's motion style (`parityInput` applies `applyGraphicsMotionStyle`, as a pack row does by default): a v2 template is
+one layer unstyled and prepares no atlas, so without the style every text would be judged over its plate, gradient or a
+neighbour's shadow instead of alone in its run's slice (the Mac parity failures of run 49562033715). The parity layout packs slices
+only when the rasters prepare an atlas (`fixtureLayout`), never by the `atlas` flag alone. Shadows and glows grow a
 template's bounds by their reach, so the bounds never clip them.
 
 All but `oh2` also include `segment-opener`, `question-sidebar`, `bulletin-sidebar`, and `qa-question`.
@@ -182,7 +221,10 @@ path as line segments without round caps; full-width bars (headline, crawl) have
 the frame. The Q&A card takes the feed's `name` (the question) and `title` (the asker line); the headline takes `name` and a `label`
 tag. Tile names: see below. With all eight packs (86 catalog rows) the WinUI shell's every-reply catalog summary is 7,156 B against
 the 8 KiB ceiling of `GraphicsTemplateCatalogFetch.SummarySnapshotBench`, because summary rows no longer say `builtIn: true`
-(`graphics-playout.md`, "Template catalog by revision"). With Office Hours (three more rows, 89) it is 7,559 B.
+(`graphics-playout.md`, "Template catalog by revision"). With Office Hours (three more rows, 89) it is 7,559 B. With the
+segment openers, sidebars and Q&A cards (120 rows) and every pack template at version 2 (#1420 Task 12) it is 7,735 B, because the
+WinUI shell now reads an omitted `templateVersion` as 2 (`volt-native-instances.md`); spelled out, the versions would add about
+2 KB and cross the ceiling.
 
 **Office Hours** (`oh2`, genre `office-hours`, name "Office Hours"; not in `GraphicsBuilder.PackGenreOrder`, so it sorts after every
 launch pack and Studio Hour). Design: `docs/superpowers/specs/2026-12-08-oh2-graphics-pack-design.md`. Source: the OH2 SPX templates'
@@ -213,12 +255,15 @@ declared ids equal to the shell's table. `scripts/graphics/fetch-oh2-flags.py` r
 A Designer copy of the oh2 look carries the flag declarations but not the PNGs, so its flags hide (the layer is `missing: "hide"`);
 the shell sends `""` for a flag id a template does not declare at all.
 
-**Motion:** the panel opens from the bottom up (a `reveal`, direction `down`, 800 ms
-ease-in-out) while the bar slides up on its top edge, opaque (a `slide`, not a `rise`, which would fade it); the question rises 40 px
-(200-800 ms, quint-out), the asker and location fade in at 800 ms and the flag with them (800 ms, over 400 ms); the out reverses the in (texts fade 0-250 ms, then the panel closes downward
-and the bar rides back down, 150-850 ms). The asker, question and pill sit in one group with the panel's geometry that carries the
-panel's reveal, so their own fade and rise are clipped by the opening and closing panel: no text ever draws over the bar or outside
-the panel (`GraphicsStylePacks.Oh2QuestionTextNeverShowsOutsideTheOpeningPanel` samples the motion every 5 ms).
+**Motion (the oh2 style, #1420 Task 12):** the panel group (the panel, its teal glow and edge, and everything inside it) pushes
+in from 1.05 (420 ms, expo-out), the topic bar group wipes in from the left (300 ms, quint-out, at 100 ms), its label fades (250 ms,
+at 200 ms), the asker and the question focus-pull from 10 px (380 ms, expo-out, at 300 ms), the location fades (300 ms, at 400 ms)
+and the flag last (250 ms, at 500 ms): 750 ms in. The out mirrors it 1.6 times faster. Every text, the flag and the divider pill
+sit inside the panel group, so they scale with the panel and never draw over the bar or outside the panel
+(`GraphicsStylePacks.Oh2QuestionTextNeverShowsOutsideTheOpeningPanel` samples the styled motion every 5 ms against the panel's
+pushed box). Without a style (or under a row's own Fade/Cut/Slide) the card fades in 200 ms and out 250 ms as one graphic. Until
+version 2 the panel revealed from the bottom up over 800 ms while the bar rode up on its top edge (OH2's own choreography); the
+pack style replaced that with spec 6.4's.
 **To get OH2's colours, set the show palette (Graphics → Design → Palette) to OH2 Teal**, the values in
 `oh2/palettes/oh2-teal.json`: the resolution is row override → show palette → pack default, so a show palette (every show has one,
 seeded from the app default) otherwise wins over the pack's default and the cards draw in the show's colours.
@@ -227,10 +272,10 @@ pack most guest and lower-third rows use; ties go to the ordinally smaller pack 
 one with `news-signal`). Deliberate differences from OH2 (and from design §5):
 - **The full tile plate is two lines without the `.dottie` pill** (name over title); design §5 said one line with the pill, as OH2
   draws it. See "Office Hours' plates" below for why.
-- **The asker fades in at 800-1300 ms**, after the panel has opened; in OH2 the asker opens with the panel's crop.
-- **The question rises 40 px at 200-800 ms** (quint-out); OH2 fades it in linearly over 0-800 ms while moving it 400 px.
-- **The divider pill does not move**: OH2 moves `#divider2` in from Y -400 over 800 ms (`question.html`); here it is revealed by the
-  opening panel only.
+- **The motion is the oh2 pack style** (above), not OH2's 800 ms crop-and-ride; the asker and question focus-pull where OH2 fades
+  the question in over 0-800 ms while moving it 400 px.
+- **The divider pill does not move**: OH2 moves `#divider2` in from Y -400 over 800 ms (`question.html`); here it rides the panel's
+  push.
 - The question wraps to at most **3 lines** (the engine's `maxLines` limit) and shrinks to a **24 px floor** (`minFontSize`), where OH2
   flows freely at 38 px; a real 300-character question fits above the floor, and 300 wide capitals end the third line in an ellipsis
   (`GraphicsStylePacks.Oh2QuestionFitsTheLongestMukanaQuestion`).
@@ -242,21 +287,51 @@ one with `news-signal`). Deliberate differences from OH2 (and from design §5):
   switch from feed strings. The dot is a 7 px round rect, not a glyph.
 - The bar is a fixed 1872 px (the label ellipsizes at 1300 px, the topic at 466 px); there is no `#leader` flash, no URL block and
   no headline-only bar.
-- The divider pill and every panel text and the flag are clipped by the panel's own reveal (a group with the panel's geometry), so they never show over
-  the bar.
+- The divider pill and every panel text and the flag ride the panel group's push (a group with the panel's geometry), so they never show
+  over the bar.
 - The accent edge is continuous from the bar down the panel (13 px, one colour). OH2's `.accent` (bar) and `.accentShaded` (panel)
   are separate elements with a small gap between them, and the panel's edge carries the inset shadow; neither is drawn.
 - The panel's shadow is a 20 px linear gradient, not a blurred inset shadow.
-- The 800 ms moves use the engine's `ease-in-out` (smoothstep), the nearest curve to OH2's cubic ease-in-out.
 - Colours follow the CSS (90 % / 60 % black, `#AAAAAA` text); the GIF capture reads darker and brighter than those values.
 - Tile names: see below (a 60 % band where `.backBar` is 50 %; text sizes are
   34 / 22 px on the full plate and 30 px on the compact one, not 38 px, so a name fits the 64 px and 50 px plates).
 
-Motion uses slice 8: News plates reveal with a feathered edge (expo-out) and the name bar carries
-the 8 s shine sweep; Corporate text builds word by word (80 ms, quint-out); Worship scripture builds
-line by line (150 ms); the Esports accent and live square pulse; Minimal text is a feathered mask
-reveal (500 ms, quint-out). No curve offers back-out yet, so Sports slams and Talk pops use expo-out
-and the existing pop. Worship and Corporate each have a `glass-lower-third`: a rounded plate with
+**Motion (#1420 pack motion style, Task 12).** Each pack's `motion` block builds its graphics by role (spec 6.4 is the brief;
+the numbers are tuned on the Task 16/17 reel). The in-totals below are the resolved two-line lower third, Q&A, tile name and crawl
+(`GraphicsStylePacks.ResolvedMotionMatchesThePackStyle`, golden `native/tests/fixtures/graphics-motion-style/packs.json`; a word
+stagger counts at its worst case, 12 words). Every out mirrors the in (reversed order, same gaps, eases reversed, `back-out`
+becomes `ease-in`) at the pack's out speed. Tile name plates never focus-pull and never stagger (spec 6.6, the 16-up wall): a pack
+whose base focuses overrides that role in its `tile-name` family.
+- **News: Signal** (order accent, plate, primary, secondary; 90 ms): the strip wipes down (200, expo-out), the bars reveal left
+  to right behind a 24 px feather (380, expo-out), the name rises 12 px and the title 10 px (quint-out); the name bar keeps its
+  8 s shine sweep (a `loop`, untouched by styles). Out 1.5x. In: lower third 550, Q&A 490, tile name 550, ticker 380 ms.
+- **Sports: Kinetic** (plate, primary, secondary, label; 80 ms): the skewed plates slam in from the left with a strong overshoot
+  (slide 160 px, 300, `back-out` 0.9), the name cuts in once the plate has landed (250 ms), the title slides in with a softer
+  overshoot (120 px, 260, `back-out` 0.7). Out 1.6x. In: 420 / 520 / 420 / 360 ms.
+- **Worship: Grace** (plate, accent, label, primary, secondary; 120 ms): the wash dissolves (560, ease-in-out), the rule wipes in
+  (480), the name rises 6 px on a slow ease (480), the title fades (400); full-frame titles (family `title`: scripture) build
+  their text line by line (150 ms). Out 1.4x. In: 760 / 880 / 760 / 600 ms.
+- **Corporate: Clarity** (plate, accent, primary, secondary, label; 90 ms): the plate pushes in from 1.04 (380, expo-out), the
+  strip wipes down (260, quint-out), the name rises 10 px with a soft overshoot (320, `back-out` 0.3) and builds word by word
+  (35 ms; a wrapping text builds by line), the title fades (300). Out 1.6x. In: 885 / 600 / 570 / 420 ms.
+- **Esports: Neon** (plate, accent, primary, secondary, label; 80 ms): the HUD frame cuts in, the scanlines glitch on 80 ms
+  later (an explicit cut, the pack's one deliberate exception: `animations.in` on the scanlines group, kept byte for byte), the
+  accent wipes in fast (140, quint-out), the name focus-pulls from 8 px (260, expo-out), the title fades (200); the accent and the
+  LIVE square keep their pulse loops. Tile names fade the name (200). Out 2x. In: 440 / 480 / 440 / 320 ms.
+- **Talk: Studio** (plate, primary, secondary, label; 130 ms): the pills pop (380), the name pushes in from 1.08 (340,
+  expo-out), the title fades (300). Out 1.6x. In: 560 / 820 / 560 / 560 ms.
+- **Minimal: Line** (accent, plate, primary, secondary; 120 ms): no scale. The rule wipes in (320, quint-out), the band and the
+  name reveal behind a soft 64 px feather (400 and 500, quint-out), the title fades (350). Out 1.75x. In: 620 / 780 / 740 / 540 ms.
+- **Studio Hour** (accent, plate, primary, secondary; 120 ms): the blue edge wipes in (300, expo-out), the bars reveal behind a
+  24 px feather (400, expo-out), the name focus-pulls from 10 px (360, expo-out), the title rises 10 px (300, quint-out). Tile
+  names rise the name 8 px instead (300). Out 1.6x. In: 660 / 600 / 660 / 520 ms.
+- **Office Hours** (plate, accent, label, primary, secondary, media; 100 ms): see "Motion" under Office Hours. Out 1.6x. In: Q&A
+  750, tile name 600 ms; no lower third or crawl.
+
+Crawl bands (Studio Hour's `crawl`, News's `ticker` and every pack's `bulletin-sidebar`) say `metadata.motionFamily: "crawl"` and
+hold the band and the crawl in one band group (`crawl-band`, role `plate`), so the crawl rides the band's move and its scroll (speed,
+pass width, window) is unchanged (ruling 22, `GraphicsStylePacks.ACrawlRidesItsBandAndScrollsTheSameDistance`); no shipped pack
+declares a `crawl` family yet, so they play the base style. Worship and Corporate each have a `glass-lower-third`: a rounded plate with
 `backdrop` (P9, true backdrop blur) whose fill is the palette surface, under a veil of the primary
 for text contrast. The parity fixture judges the raster (fill and veil); the blur itself is judged by
 the backdrop pass's own CPU-reference tests (`docs/reference/backdrop-blur.md`). Schema weights are 400-700, so the spec's Inter 300 and Montserrat
@@ -265,7 +340,7 @@ Light are 400.
 ## Tile name templates (P4)
 
 Every pack ships a pair for smart tile names (`docs/superpowers/specs/2026-11-28-graphics-operate-design.md`,
-section 6.4): `<pack>-tile-name` (the full plate) and `<pack>-tile-name-compact`, both version 1 (Minimal Line's are version 2, see below), family
+section 6.4): `<pack>-tile-name` (the full plate) and `<pack>-tile-name-compact`, both version 2 (Minimal Line's are version 3, see below; version 2 added roles, #1420), family
 `lower-third`. The core finds them by `metadata.tileName` (`"full"` or `"compact"`; the catalog row
 carries it as `tileName`), never by id, and a pack must hold exactly one of each kind (a row on air
 stores only the full template; the compact one is the same pack's pair).
@@ -280,8 +355,9 @@ stores only the full template; the compact one is the same pack's pair).
   look or the fallback. CI (`GraphicsPack.ShippedPacksPassTheLint`) requires the rule to pass for every shipped pack. The shell also
   keeps every plate colour at least 25 % opaque at runtime (`GraphicsTileNames.PlatePalette`), whatever the show palette or style.
   Minimal Line's plates sit on a `brand.surface` band (60 % black in Ink and Gold, 60 % white in Paper) since Task 8.1; that changed
-  their content, so they are templateVersion 2 and the pack is 1.1.0 (a playlist save pins a row's template by id, version and
-  manifest hash, and an id@version never changes content).
+  their content, so they became templateVersion 2 and the pack 1.1.0 (a playlist save pins a row's template by id, version and
+  manifest hash, and an id@version never changes content: `contracts/graphics-pack-template-hashes.json`); the roles and the
+  pack style (#1420 Task 12) made them version 3 and the pack 1.3.0.
 - **Bounds, after the shadow margin:** full at most 560 x 96 (shipped 560 x 84, worship 560 x 90, studio-hour 560 x 92, oh2 560 x 64),
   compact at most 400 x 56 (shipped 400 x 52, worship 400 x 56, studio-hour 240 x 50, oh2 240 x 50). `template()` asserts it.
 - **Studio Hour's plates (Task 8.2):** the full plate is the name in Barlow Condensed 700 (46 px) on an 88 % ink band with a blue
@@ -295,7 +371,8 @@ stores only the full template; the compact one is the same pack's pair).
   700, 34 px) over the title (Barlow 400 caps, 22 px) on a 60 % black band, without the pill. The accent edge keeps `.backBar`'s
   0.6 em border: 20 px on the full plate, 18 px on the 240 x 50 compact plate (Barlow 700, 30 px), which draws at its designed size
   on the owner's wall. A long name on the compact plate shrinks to 20 px (`minFontSize`) before it ellipsizes
-  (`GraphicsStylePacks.Oh2CompactPlateShrinksALongNameBeforeEllipsis`: `JONAS LINDQVIST` draws below 30 px with no ellipsis). Each plate fades 200 ms with a wiped edge (1 motion unit).
+  (`GraphicsStylePacks.Oh2CompactPlateShrinksALongNameBeforeEllipsis`: `JONAS LINDQVIST` draws below 30 px with no ellipsis). Under the oh2 style the band pushes in, the edge wipes, the name fades and
+  the title fades (4 motion units on the full plate, 3 on the compact one).
 - **Fields:** full = `name` (required, bindable, maxLength 128) and an optional `title`; compact =
   `name`. The title collapses when empty (the Zoom-name fallback has no title).
 - **Placement:** `lower-left` x=16 y=-16 (worship-grace `lower-center` x=0 y=-16), the inset from the
@@ -306,8 +383,10 @@ stores only the full template; the compact one is the same pack's pair).
   budget (`GraphicsTileNames.PlateRastersFitTheGpuBudget`, unconditional). So each template has at most
   5 motion units (stagger units included) or only whole-graphic motion, and a small canvas. Corporate
   uses no staggered text and no soft shadow; Esports drops the glow; Worship, Corporate and Sports
-  animate the whole graphic only. Measured with the shipped set: 16 full + 16 compact (the heaviest of
-  each kind) admit 30.2 MiB.
+  animated the whole graphic only until #1420. Since Task 12 every plate plays its pack's `tile-name` style (at most 5 units, no
+  stagger, no focus pull; `GraphicsStylePacks.TileNameFamilyNeverFocusPullsAndFitsThePlateBudget`), and the budget test judges the
+  styled plates: 16 full + 16 compact (the heaviest of each kind, esports-neon full and news-signal compact) admit 44.77 MiB
+  (2026-12-15; 30.2 MiB before, with whole-graphic motion).
 - **Parity:** eighteen fixtures `pack-<pack>-tile-name` and `pack-<pack>-tile-name-compact` (atlas,
   default palette), Windows reference rows in `contracts/graphics-raster-reference.json`. **Mac goldens
   are pending:** regenerate `native/tests/golden/metal-graphics` for these 18 fixtures (Office Hours' `pack-oh2-tile-name` and
@@ -315,3 +394,7 @@ stores only the full template; the compact one is the same pack's pair).
   (`pack-oh2-qa-question`, `pack-oh2-qa-question-no-asker` with empty `title`, `asker`, `location` and `flag`, and
   `pack-oh2-qa-question-location`: Jeff Veley, Henderson, TX, the US flag and the topic General Questions) on the owner's Mac after merge (`COREVIDEO_WRITE_MAC_GOLDENS=1`); until then Mac parity for them is
   unverified.
+  **#1420 Task 12 moved the pack fixtures** to the v2 templates: the 75 `atlas` `pack-*` rows now hold the styled atlas (40 of them
+  byte-identical to the v1 atlas on origin/main, 35 packed differently because the style's role units differ from the old layer
+  motion), and no other row changed. The Mac goldens for those fixtures are pending the same regeneration on the owner's Mac; until
+  then Mac golden parity for them is unverified (Mac-vs-Windows parity is judged on every CI run).

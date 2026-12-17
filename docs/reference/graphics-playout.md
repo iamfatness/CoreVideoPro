@@ -322,6 +322,165 @@ sections 4.1 and 10 (owner rulings 2026-11-27).
   `GraphicsShellVectorTests.PaletteVectors`) pins both. There is no Mac palette
   UI yet.
 
+## Pack motion style on instances (#1420, Task 9)
+
+The shell names the pack whose motion style a graphic plays, the same way it
+sends `palette`; the core never picks one itself (a shell that sends nothing
+gets no style).
+
+Shows saved before pack motion reach it through the one-time **Pack motion upgrade (O1)** (see Smart tile names,
+beside the Tile names migrations): built-in pack rows are re-pinned to the new versions, deliberate motions kept.
+
+- **Wire key.** `motionStyle`: a pack id string, or `null` for none, on
+  `graphics.instance.create` / `update` (absent on update keeps the current
+  one), on the private authoring preview draft and on
+  `graphics-template-thumbnail`. A value that is not a string or null is refused
+  `invalid-motion-style`; an id that names no installed pack (built-in or
+  operator-installed) is refused `graphics-motion-style-unknown`. An installed
+  pack with no `motion` block is accepted and means no style (ruling 1).
+- **When it applies.** Only under `animations.layers: "own"` (the default), when
+  the pack has a `motion` block and the resolver moves something (the rules in
+  "Pack motion style resolution" below). Then the revision draws the styled
+  definition, its template-level in/out become `none` (spec 8.1.7: the
+  choreography alone carries the graphic, and it leaves air when the last unit
+  finishes, divided by `animations.speed`), and its content hash gains
+  `motionStyle: "<packId>@<packVersion>"`. `templateId` and `templateVersion`
+  are unchanged. In every other case (`layers: "whole"`, no style, a pack without
+  `motion`, a legacy template with layer motion and no roles, ruling 2) the
+  revision, its in/out and its hash are exactly today's. The in/out the shell
+  sent are kept beside the styled revision (an edit to them is a change, not
+  "unchanged"), so switching the row to `whole` plays the latest ones.
+- **Same identity everywhere.** A row thumbnail with the same `motionStyle` has
+  the same key as Program's content hash. A Tile names plate's compact copy is
+  styled with the same pack (the `tile-name` family). The thumbnail request has
+  no `animations`, so it assumes `own`, as it already does for layer motion: a
+  `whole` row's shell should not send `motionStyle` on its thumbnail.
+- **Authoring preview.** An installed template is styled when the draft is
+  admitted; a scratch (unsaved Designer) revision is styled by the private
+  compiler thread, and the style is part of its key. For a scratch the
+  overlay keeps the in/out the draft sent (whether the resolver applies is known
+  only after the compile), which matters only for a top-level layer left
+  without its own motion.
+- **Where it runs.** Never under coreMutex (review T9-I2). A styled definition
+  costs a full `GraphicsTemplate::load`: on the largest shipped template (oh2
+  `qa-question`, 31.6 KB, Release) `styleTemplate` measured median 1.48 ms, worst
+  1.70 ms (resolver 45 µs, load 1.32 ms), far over the resource pump's ~0.1 ms
+  budget. So the command owner only looks styled definitions up in a cache keyed
+  by (base definition hash, `<pack>@<version>`), 64 entries, least recently
+  used out (a reinstalled template or reloaded pack resolves again). A miss is
+  queued on `GraphicsMotionStyleResolver`, a worker thread that runs
+  `styleTemplate` and its log lines; its mutex guards only the queues. Until the
+  result arrives the revision is admitted but waits: the snapshot row reports
+  `motionStylePending: true`, it is never offered for preparation, its hash
+  carries `motionStylePending` (so it matches no prepared resource) and a ready
+  fact for it is ignored. A Show, Cue or Update sent meanwhile waits like any
+  preparation. When the result arrives (the next `apply`, `observe` or draft
+  admission), every waiting revision (the draft and a pending Cue, also one an
+  update or a clock tick split from the draft) is replaced by its styled (or,
+  ruling 2, unstyled) form with the same revision number, and preparation
+  starts. A wait longer than 2 s is logged once (`[graphics-motion-style] <id>:
+  waiting N ms for <pack>`) and the row reports `motionStyleWarning:
+  "motion-style-slow"` until it finishes; `motionStylePending` covers the draft
+  and the pending Cue. The worker thread starts with `GraphicsInstances`, never
+  on a miss. A
+  thumbnail on a miss is refused `graphics-motion-style-preparing`, which the
+  shell retries like its other transient thumbnail refusals. A draft miss is
+  styled by the private compiler thread (and queued, so the next admission is
+  exact). Measured on the control path (`MissCostOnTheLargestShippedTemplate`):
+  `apply(create)` on that template takes 149 µs with no style, 170 µs on a miss
+  (queued) and 153 µs on a hit; before this change a miss added the full
+  ~1.5 ms. `GraphicsInstances::motionStyleResolutions()` counts worker
+  resolutions.
+- **Snapshot.** Each instance reports `motionStyle`, `cueMotionStyle` and
+  `programMotionStyle`: the pack id that revision was sent with, or null.
+- **Operator packs.** A pack installed with `graphics-template-install packRoot`
+  is a known pack, and its `motion` block styles its rows like a built-in
+  pack's. A built-in pack keeps the style of its own id.
+
+### Which pack the Windows shell names (#1420, Task 10)
+
+`GraphicsMotionStyleChoice.For(template, showRows, catalog)` is the one rule
+(shared with the Mac through `contracts/graphics-shell/motion-style.vectors.json`):
+a pack look names its own pack; a design names its manifest's `metadata.pack`
+(a design made from a look keeps its look's) when that pack is installed, else
+the show's pack by the Tile names rule (`GraphicsTileNames.ShowPack`: the pack
+most guest / lower third rows use, packs with a tile name pair only, ties to the
+smaller id); a curated, imported or compatibility look names none. Never a pack
+the catalog does not list.
+
+- **Rail (`GraphicsPlayoutService`).** Create sends `motionStyle` when there is
+  one (a curated row's body is unchanged). A cue update that changes the motion
+  sends `animations` and `motionStyle` together (`null` = none). It is sent under
+  `whole` too; the core ignores it there. Update on air sends Program's
+  `motionStyle` back unchanged.
+- **Styled rows read in/out none (review carry T9-c1).** The shell compares its
+  motion through `GraphicsMotionStyleChoice.SameMotion`: a styled report matches
+  a sent `own` motion with the same style, layers and speed, whatever in/out was
+  sent, so a styled row never reads as changed for ever. A different
+  `motionStyle` from Program's is a design change (Show again), like a template
+  version (`DesignDiffers`, Tile names `TileLookChangedOnAir`).
+- **Row thumbnails** send the same `motionStyle` as the row's instance, so the key
+  equals Program's content hash, but only for a row playing its own motion (no
+  row Slide / Fade / Cut): the request has no `animations`.
+  `graphics-motion-style-preparing` is a transient refusal, retried with the
+  other busy reasons.
+- **Private preview.** `GraphicsWorkspaceSession.Preview` stamps the draft's
+  `MotionStyle` (show rows from `GraphicsWorkspaceLibrary`), and
+  `NativeGraphicsPreview` sends it, so the
+  Builder and Designer previews play what Program will. It is never stored with
+  a draft or a saved cue. `Preview` is read several times per Designer pointer
+  move, so the style is cached on its inputs (template id/version, the catalog
+  lists, the show rows) and no manifest is parsed: a Designer scratch keeps its
+  installed design's `metadata.pack` (the Designer never edits it). A design
+  whose full catalog row has not arrived previews with no style until it does;
+  a pack look's summary row already names its pack, so it is styled at once.
+- **Cues & automation (Task 13, carry T10-c1).** The Design workspace's own
+  commands name the same style through the same session path
+  (`GraphicsWorkspaceSession.MotionStyleFor`, also behind `Preview` and
+  `DraftMotionStyle`): create, restore / duplicate and the starter graphics send
+  `motionStyle` when there is one; Cue and Update on air (`graphics.instance.update`
+  with the draft's `animations`) always send it, `null` = none, as the rail does.
+- **Slow styles.** A Cue that times out while the row reports
+  `motionStyleWarning: "motion-style-slow"` says so on the row ("The graphic's
+  pack motion is taking longer than usual to prepare. Retry when ready.")
+  instead of the generic "still preparing".
+- **Gateway.** `motionStyle` is a known key on create, update and thumbnail: a
+  lowercase id or null, else `invalid-motion-style`. The gateway and playlist
+  rows accept the whole-graphic easings `expo-out`, `quint-out` and `back-out`
+  (a playlist row takes back-out only on a slide, as the core does; the
+  gateway leaves that refusal to the core).
+
+### The Mac shell (#1420, Task 11)
+
+`GraphicsMotionStyleChoice.swift` ports the same rule
+(`GraphicsPlayout.motionStyle(for:rows:catalog:)`, with `showPack` ported from
+`GraphicsTileNames.ShowPack`); `ShellTestsGraphicsPlayout`
+`graphics-playout/motion-style-vectors` replays every row of
+`motion-style.vectors.json` by name. `GraphicsTemplate` reads the catalog row's
+`pack` (id, name), `tileName` and the document's `metadata.pack`;
+`GraphicsInstance` reads `motionStyle`, `cueMotionStyle`, `programMotionStyle`,
+`motionStylePending` and `motionStyleWarning`. `GraphicsPlayout.ensureCore` sends
+`motionStyle` on create and, with `animations`, on a motion-changing cue update
+(`null` = none), comparing through the style-aware `sameMotion` (T9-c1). A Cue
+that times out on `motion-style-slow` says so. The gateway knows `motionStyle`
+on create and update (id or null, else `invalid-motion-style`), and playlist rows
+accept `expo-out`, `quint-out` and `back-out` (back-out only on a slide). The Mac
+has no row thumbnails, Update on air for designs or private preview yet, so it
+sends `motionStyle` nowhere else.
+
+**Pack motion and speed (Task 15, spec 6.5).** `GraphicsPlayout.effectiveMotion`
+ports `GraphicsBuilder.EffectiveMotion`, so the Mac sends the same instance
+request as Windows for the same row: a row motion (Fade, Cut, Slide) plays
+`whole`; else a pack look (`packId`) or a design plays its template's own
+authored `animations` under `own`; else the playout default fade. The row's
+`motionSpeed` (`GraphicsRow.motionSpeed`, 0.25 to 4 as `ValidSpeed`, else the
+row is refused) is sent as `animations.speed` when it is not 1, and
+`normalizedMotion` keeps it so a speed change is a change.
+`graphics-playout/motion-style-vectors` now also judges every vector's
+`animations` (pack rows at 0.5x, 1.5x and 2x and a Slide row at 2x included),
+and `graphics-playout/pack-look-plays-its-authored-motion` is the regression
+for the old defect (pack looks sent the default fade and no speed).
+
 ## One colour field (graphics styles slice 2)
 
 `CvColorField` (`WinUI/Controls/CvColorField.cs`, model in
@@ -565,15 +724,29 @@ strip and a pack look brings the pack knobs. Code: `GraphicsBuilder.Packs.cs`
   placement. Full-width bars (bounds 1920 wide: the News ticker and title) run
   edge to edge by design and are never snapped. Placement follows the compositor rule (the anchor point of the box
   sits at the frame's anchor point plus x, y).
-- **Motion and speed.** A pack look's Motion list starts with **Pack default**
-  (the row's `motion` stays null and the instance plays the pack's own authored
-  layered motion, `layers: "own"`), then Fade, Cut and the slides. **Speed** is
-  0.5× / 0.75× / 1.0× / 1.5× / 2.0×, saved as the row's `motionSpeed` (omitted at 1)
-  and sent as the core's `animations.speed`
-  ([native instances](volt-native-instances.md)). `GraphicsBuilder.EffectiveMotion`
-  is shared by playout and the Builder preview, so Play in shows what Show will
-  play. Playout now also gives a pack look with no row motion its own motion
-  instead of the playout default fade (as designs already were).
+- **Motion and speed (#1420 Task 13, spec 6.5).** Whenever the graphic plays a
+  pack's motion style (`GraphicsWorkspaceSession.DraftMotionStyle`, the same
+  `GraphicsMotionStyleChoice.For` answer the rail sends: a pack look, or a design
+  that plays its look's or the show's pack), the Motion list starts with
+  **"<Pack> motion"**, named for the pack (`GraphicsBuilder.PackMotionLabel`, e.g.
+  "Studio Hour motion"). It is the default: the row's `motion` stays null and the
+  instance plays the pack's layered style, `layers: "own"`. Then Fade
+  (`GraphicsBuilder.PackFade`), Cut and the four slides (`GraphicsBuilder.MotionChoices`).
+  Tooltip: "Plays the <Pack> style's choreography. Fade, Cut and Slide replace it
+  for this graphic." **The design rule:** Fade, Cut and Slide are explicit choices
+  and always play `whole` (they flatten the layer choreography), at every speed;
+  only "<Pack> motion" plays the style. **Speed** is 0.5× / 0.75× / 1.0× / 1.5× / 2.0×
+  and applies to "<Pack> motion" too, saved as the row's `motionSpeed` (omitted
+  at 1) and sent as the core's `animations.speed`
+  ([native instances](volt-native-instances.md)). A graphic with no pack style
+  (a curated or classic look, a blank design in a show with no pack) keeps the
+  classic list (Fade (default), Cut, slides; Quick / Normal / Slow). The list is
+  swapped only when the pack's name changes (a design's style can arrive with its
+  full catalog row after it opened), and the operator's choice is carried across
+  the swap. A row's own motion is kept exactly while its preset stays picked
+  (`GraphicsBuilder.PackListMotion`): a design row saved from the classic list
+  with a Quick slide keeps its 150 ms when re-saved from the pack list. `GraphicsBuilder.EffectiveMotion` is shared by playout and the Builder
+  preview, so Play in shows what Show will play.
 - **Optional elements.** Second line and Tag switch to the sibling look in the
   same pack (`GraphicsBuilder.Sibling`: one-line, two-line, name + tag lower
   thirds; a tag rides with the second line), carrying every typed text field
@@ -591,7 +764,7 @@ strip and a pack look brings the pack knobs. Code: `GraphicsBuilder.Packs.cs`
   pack looks to its fixture and checks, at 1360×768, 1600×900 and 1080p: News
   selected with its 2 cards, preview at least 630 / 840 / 950 px wide, 5 colour
   roles inside the inspector, Position / Size / Safe area, optional elements,
-  Pack default motion, Add speaker, and Play in / Play out / Loop / Save to show /
+  "News: Signal motion" as the Motion default, Add speaker, and Play in / Play out / Loop / Save to show /
   Save & Cue on the captured page (`graphics-builder-pack-*.png`). It renders no
   native pixels (the probe has no core), so its cards say "preparing".
 - **Not done here.** The Mac Builder (slice 13, blocked on the Metal private
@@ -1129,12 +1302,20 @@ keys move the selected bar by 50 ms and Shift+arrow changes its duration.
 | Grow | The layer scales from one edge. |
 | Pop | The layer grows from its centre, overshoots slightly, and settles. |
 | Reveal | Like Wipe, but the leading edge is soft. **Edge** sets the feather (hard, or 16 to 128 px). |
+| Push | The layer fades in while it scales to its size from just larger (**Push in**) or smaller (**Pull in**). **Scale** picks 1.04×, 1.06× (default), 1.12× or 0.92× (`from`). |
+| Focus pull | The layer fades in while it sharpens from a blur. **Blur** picks 4 to 24 px (default 12 px, `radius`). |
 
 **Starts at**, **Takes**, and **Feel** set the delay, duration and easing.
 **Snap, then settle** (`expo-out`) and **Quick, then settle** (`quint-out`) are
 the pack conventions for reveals and text moves.
+**Overshoot** (`back-out`) passes the resting place and settles back; **Amount** picks
+Light, Medium (default) or Strong (`overshoot` 0.25, 0.5, 1). The Feel list offers it
+only for moves that travel or scale (Slide, Fade + rise, Wipe, Grow, Push, Pop); the
+editor refuses it elsewhere, as the core does (`template-motion-overshoot`). A
+mirrored Out turns an Overshoot into **Ease in**.
 Slide, Wipe, Reveal, and Grow have direction controls. Fade + rise and Slide have a
-travel-distance control.
+travel-distance control. The Designer offers a centred Push only; a push that holds an
+edge still (`direction`, from a pack layer) keeps that edge when edited.
 
 **Build** (text layers with their own move) repeats the move **Line by line**
 or **Word by word**, each piece a **Gap** later (0.04 to 0.15 s). Out uses
@@ -1172,6 +1353,122 @@ design row uses its saved motion and a built-in row uses the default fade.
 The instance leaves air when its last layer finishes. Show during Out and
 Play Out during In reverse the current move from its current position.
 
+### Layer roles (pack motion style, #1420)
+
+A layer may carry an optional `role` key naming what it is for. The vocabulary
+is closed: `plate`, `accent`, `primary`, `secondary`, `label`, `media`,
+`decoration`, `crawl`. Any other value (or a non-string) fails the template load
+with `template-layer-role`. Roles do nothing visible by themselves; the pack
+motion style (later tasks) moves layers by role.
+
+When `role` is absent the core infers one, in this order (`GraphicsMotionStyle.cpp`,
+`resolveLayerRoles`): the explicit key; the text field binding (`name`,
+`question`, `asker` primary; `title`, `location`, `topic` secondary; `label`
+label); the layer kind (image media, crawl crawl); a rect or ellipse whose box
+contains a text layer's box, 0.5 px tolerance, plate; any other shape accent. A
+group with no role takes the role of its largest descendant rect or ellipse when
+that shape contains a descendant text layer, otherwise it has none. Unbound
+text has no role.
+
+Inference runs once, at template load, on `GraphicsTemplate::defaultLayout()`:
+the layout with the template's default field values and every flow child
+placed. `resolve()` copies each node's `role` and `roleInferred` from it, and the
+Designer's private layout (`GraphicsTemplateDraft`) reports both on every
+node. So the Designer's "(auto)" and the core always agree, whatever text a cue
+carries. `native/tests/fixtures/graphics-editor/layer-roles.json` pins the
+expected roles. A group never takes the role of a `decoration` shape: the
+largest non-decoration shape decides.
+
+**Role in the Designer (#1420 Task 14).** The layer inspector shows **Role** under
+Opacity: **Auto (Main text)** names the role the core inferred on the draft layout,
+then the eight roles (Plate, Accent, Main text, Supporting text, Label, Media,
+Decoration, Crawl). Choosing one writes `role`; **Auto** removes it. Plain **Auto**
+means the layout has not arrived yet or the core infers no role; the Designer never
+guesses one. It reads the core's last layout for the previewed template, even one
+edit behind (`GraphicsWorkspaceSession.RoleLayout`).
+
+**Role stamping on the first motion edit.** A design with layer motion and no roles
+counts as legacy and the style leaves it alone (resolution rule 1 below). So the first
+move given to a design that has **no layer motion and no roles yet** first writes every
+layer's inferred role explicitly (`GraphicsTemplateEditor.SetLayerMotion` with the
+layout), and the pack style keeps moving the other layers. A design that already has
+layer motion and no roles is never stamped: an unrelated edit must not re-animate an
+old design (spec §5). It joins the pack style only when the operator sets a Role.
+A layer the layout does not know yet stays unstamped and the core infers it.
+
+If that first move comes before the core has reported any layout for the draft (a new
+or just-opened design, or right after Save changes the version), the stamp is deferred,
+never skipped (T14-I1): the editor marks the document `metadata.motionRolesPending:
+true`, and `GraphicsWorkspaceSession` writes the inferred roles to every layer without
+an explicit role, and removes the mark, as soon as `RoleLayout` arrives (no extra undo
+step; an Undo back to a still-pending draft completes the same way). A motion edit that
+arrives with the layout completes it too. While the mark is there,
+`GraphicsDesignService.SaveAsync` refuses with "The preview is still working out the
+layer roles. Save again in a moment.", so a pending design is never saved as a legacy
+one. The core ignores the mark. A design that was already legacy is never marked.
+
+**Motion presets do not stamp roles.** Build left to right, Everything fades and Bar
+first, words after give every top-level layer its own move, an explicit whole-graphic
+choice, so a preset opts the design out of the pack style (legacy) until the operator
+sets a Role (`MotionPresetsWriteNoRolesAndNoPendingStamp`).
+
+### Pack motion style resolution (#1420)
+
+`applyGraphicsMotionStyle` (`GraphicsMotionStyle.cpp`) turns a pack's motion
+style (`graphics-packs.md`, `motion`) into ordinary per-layer `animations` on a
+copy of the template document; `styleTemplate` loads that copy with the base's
+assets. The sampler, atlas, renderers and every cap then run unchanged on the
+result. Resolution is per instance (spec §8.1.1), never at template load; the
+`motionStyle` wire key is in "Pack motion style on instances" above. Rules, each pinned by a
+`GraphicsMotionStyle.*` test:
+
+1. **Legacy skip.** A template with layer `animations` and no explicit `role`
+   on any layer gets no style; the document stays byte-identical and
+   `styleTemplate` returns the base pointer. This keeps v1 designs and imported
+   shows exactly as authored.
+2. **Unit owner.** Role motion goes on the highest node carrying a role.
+   Descendants with the same role or no role ride it; a child with another role
+   nests its own unit on top. A role-less group without motion of its own whose
+   two or more role-bearing children all share one role carries that role (one
+   unit). `decoration` rides its parent; `crawl` rides too (its band's move
+   carries it, the scroll is untouched) unless the template's family is `crawl`
+   and the pack's `crawl` family names a `crawl` move.
+3. **Timing.** A role is present in a phase when a unit owner carries it, the
+   phase has a move for it and it is in `order`. Each present role starts
+   `gapMs` after the previous present role; absent roles close up and same-role
+   owners start together. A layer's `startMs` is its slot plus the move's own
+   `startMs`. A role listed in `order` with no move gets no motion and takes no
+   slot; a role with a move but not in `order` is ignored.
+4. **Per-phase fill.** A layer's own `in` or `out` is kept byte-identical; only
+   the missing phase is filled.
+5. **Mirrored out.** The present in roles reversed with the same gaps; start and
+   duration divided by `speed` (duration at least 1 ms); `ease-in`/`ease-out`
+   swap, `back-out` becomes `ease-in`, other easings stay. A pack `out` with its
+   own `roles` replaces the mirror.
+6. **Stagger.** A role `stagger` goes only on a `text` unit owner with no
+   motion or stagger of its own (the loader needs a stagger's own
+   `animations`); `word` on a `wrap-then-ellipsis` text becomes `line` with the
+   same ms. A stagger whose role is carried by a group (or by a text with its
+   own motion) is skipped and logged.
+7. **Unit cap.** Authored units (explicit, loop-only and new) above 16 (5 for the
+   `tile-name` family) fold the lowest-priority role (last in `order`) that adds
+   a new unit, repeatedly; its nodes ride their parent and the gaps close up.
+   Explicit units are never dropped, so a template that loads today still loads.
+8. **Transition.** Applied, the template-level `animations` become
+   `{"in":{"type":"none"},"out":{"type":"none"}}`.
+9. **Identity.** `metadata.motionStyle` = `"<packId>@<packVersion>"`, so the
+   styled definition hashes differently; id and version are the base's.
+
+Ruling T3-cv1: a top-level layer the style leaves without an in or out (no role,
+`decoration`, a moveless or folded role) gets a synthesized graphic fade for that
+phase instead of cutting at the `none` transition; the timing and its fold-first
+cap priority are in `graphics-packs.md`. When no layer carries a role the style
+moves, nothing is applied and the base is used. Log lines (media-core.log): `[graphics-motion-style] <id>@<v> <pack>: not
+applied: <reason>` when the styled copy fails to load (the base plays),
+`... folded <roles> (cap N)`, and `... stagger skipped on <node> (...)`.
+Goldens: `native/tests/fixtures/graphics-motion-style/*.json` (`template`,
+`style`, `expected`; regenerate with `UPDATE_GRAPHICS_FIXTURES=1`).
+
 ### Acceptance 3
 
 1. Open a lower-third design. On **Plate**, choose **Wipe**, set **From left**, and set **Takes** to 0.35 s.
@@ -1186,6 +1483,25 @@ Template schema (core `GraphicsTemplate` validates; `GraphicsMotion` samples):
 
 - `animations.in|out` `{type:"reveal", direction, feather}`: `feather` 0-512 template px
   (default 32; only on `reveal`). Easings add `expo-out` and `quint-out`.
+- `animations.in|out` `{type:"push", from, direction?}`: scales the layer from `from`
+  (0.80-1.25, default 1.06; under 1 is a pull-in) to 1 while it fades in; the out phase
+  runs it backwards. Without `direction` it scales about its centre; with one, that edge
+  (`left|right|up|down`) stays put. Same sx/sy path as pop and grow, no new GPU work.
+  A `from` outside the range is refused (`template-motion-push-from`).
+- `animations.in|out` `{type:"focus", radius}` (focus pull, #1420): the layer starts blurred
+  by `radius` template px (2-24, default 12; Gaussian sigma = radius / 2) and sharpens to 0
+  while it fades in; the out phase blurs back up as it fades. `radius` is only on `focus`, and
+  one outside the range is refused (`template-motion-focus-radius`); `back-out` is refused on it.
+  The sample and the shared run placement carry `blurPx` (`placeRun`); a parent's blur and a
+  child's (scaled by the parent) add in quadrature. The GPU pass is a per-run, alpha-preserving
+  blur of the run's own atlas slice, skipped below 1.5 drawing px (`compositor/FocusBlur.h`, see
+  [backdrop-blur.md](backdrop-blur.md), "Focus pull"). Windows (D3D11) and Mac (Metal) both draw
+  it. If the pass cannot run, the run draws sharp and the frame says `graphics-focus-unavailable`. Tile-name styles never focus
+  (`pack-motion-tile-name-focus`).
+- Easing `back-out` with `overshoot` 0-1 (default 0.5; 0.5 peaks near 1.10 of the way, 1
+  near 1.30): valid only on slide, rise, wipe, grow, push and pop; any other move, or an
+  `overshoot` without `back-out`, is refused (`template-motion-overshoot`). Opacity and
+  clips are clamped, so only travel and scale overshoot. Pop keeps its own fixed curve.
 - Text `stagger: {by:"line"|"word", ms}`: `ms` 10-1000; needs the layer's own
   `animations`; `word` refuses `overflow:"wrap-then-ellipsis"`
   (`template-stagger-word-wrap`). The bound piece count (word 12, line `maxLines`)
@@ -1471,7 +1787,7 @@ new graphic). Pure decisions are `GraphicsTileNamesLook`:
   **Place in the tile** (Top/Bottom × Left/Centre/Right; the core reads a plate's placement anchor inside the person's tile and |x|, |y| as
   insets of at least 16 px, so `GraphicsTileNamesLook.Placement` saves ±16 and `RowFrom` normalizes any drag or safe-area placement,
   the default saving as no override); **Size** S/M/L (placement scale, applied by the core to the full AND the compact plate:
-  `buildCompactRevision` copies the full revision's placement since this change); **Motion** (Pack default, at most 5 motion units by
+  `buildCompactRevision` copies the full revision's placement since this change); **Motion** ("<Pack> motion", the default, at most 5 motion units by
   the pack lint, or a whole-graphic preset, 0 node units, at a speed). Not offered: Typeface / name and second-line sizes (a declarative
   look takes no `nameSize`; the core ignores `fontFamily` for it), names list, Names from Sources, Second line / Tag (they would leave
   the tile name looks), Safe area, Hides after (plates stay until Hide), Save & Cue. The fields area says where names come from and
@@ -2743,6 +3059,8 @@ compact plates are 30.16 MiB of the 64 MiB tile-plate budget. Mac goldens for th
 - `GraphicsPlaylistRow.TileNames` (`"tileNames"`): one per show, slot fixed to `tile-names`, no stack, names list or data binding; a template is optional (lower-third family in the Manage picker). P4 Task 7 replaced the P2 stub refusals with the per-tile Show (`GraphicsTileNamesStub` is deleted).
 - Shot layouts: a Tile names row contributes no entry (reason ends " Tile names: not available yet."); a Guest row cues exactly one plate (Program subject if routed, else first routed guest, else the subject); two layout rows whose slots interact (the shared table above) are refused, and the layout disabled, before any side effect (slots-enabled hosts only). Exception until P4 (Task 12): the Tile names stub is never refused against a Full screen row, because the stub puts nothing on air; its pair with a Lower third (while "Lower third hides tile names" is on) is still refused, and P4 testing should expect the Full screen pair to be refused again once the stub shows plates.
 - `GraphicsTileNamesMigration.Migrate` (pure) moves layouts with a Guest row on a scene routing 2+ people to the Tile names row, once per show (`GraphicsShowDocument.TileNamesMigrated`), logging each change to launch.log and showing a session-only Manage notice. It waits while the show has no playlist or layouts. `ApplyAsync` runs it: when it changes anything, it first copies the document once to `<name>.pre-tile-names-<yyyyMMddHHmmss>.bak` beside it (`GraphicsDocumentStore.BackupOnceAsync`, never replacing an earlier copy), logs the path and names the file in the notice; a backup that cannot be written stops the migration with the show unchanged (final review I3). A `tileNames` row fails v1.2.0's playlist validation; rolling back uses the earlier `pre-1.3.0` copies (below and CHANGELOG "Upgrade notes").
+
+**Pack motion upgrade (O1, #1420; spec 8 "Upgrade, keep deliberate choices").** `GraphicsPackMotionMigration` (MediaCore; pure `Migrate`, `ApplyAsync`), run once per show by `StudioViewModel.MaybeMigratePackMotion` with the guards of the Tile names migration; the decision is the pure, tested `GraphicsPackMotionMigration.Gate` (`PackMotionGate`: Done, WaitEarlierSteps, WaitCatalog, WaitPacks, NotRunHostedReadOnly, Run; the 30 s pack wait is timed with a `Stopwatch`). It runs strictly after the Tile names repair and the solo names steps (never two playlist saves at once), and only once the catalog lists a built-in pack template at version 2 or later (`CatalogReady`) with full rows (`TemplatesComplete`, so the save pins the shipped documents) and lists every pack the show's rows were saved on (`PacksNotLoaded`, read from each pin's `metadata.pack`), waiting at most 30 s for those. The core loads its built-in packs one at a time and publishes after each: the first real-app run on a copy of the owner's show upgraded only the News: Signal rows and set the flag, leaving the Studio Hour and Office Hours rows on v1 for good. A row whose pack is still not listed when it runs waits for the next launch (`waits for next launch: <name> (pack <id> not loaded)`, flag false); so does a row with no pin whose template the catalog lists at no version (`(template <id> not listed)`). A pack missing from the build for good therefore leaves the flag false: every launch waits 30 s, re-saves the playlist and logs the same waits line, until the row is changed or removed. Rules: a row whose `TemplateId` (or `Image.TemplateId`) is a built-in pack template (`BuiltIn` and `Pack`; the old versions the shell reinstalled from show pins list as imports and never count) at a lower version is re-pinned to the highest built-in version of that id, the Tile names row included; `SavePlaylistAsync`'s pin loop then pins the new version's shipped document and the save prunes the old pins no row uses (the backup keeps them). A row whose Motion is the Builder's old default (`GraphicsBuilder.PackFade`, Fade in 300 ms ease-out / out 200 ms ease-in on `own` layers; direction is not compared, v1.4.0 wrote `"left"`) at Normal speed becomes Pack motion (`Motion = null`); the same timing on `whole` layers is kept (`Fade, whole graphic`). Every other motion (Slide, Cut, Fade at another duration) and every speed is kept. Curated looks, imports and designs are untouched, and so is a row already on the newest version (a choice made in this build). A row on Program, Preview, armed or held waits: the other rows are saved, `PackMotionMigrated` stays false and the next launch retries. The plan is made after the backup, from the document and the on-air set as they are then, and handed to the save with no await in between, so an operator save during the backup survives and a row taken to air meanwhile waits. The flag is set in a second write only when nothing waits and every row on a built-in pack version has its pin; otherwise the line ends `; not pinned yet: <id>@<v> (retries next launch)`. A row change backs the show up first (`<doc>.pre-pack-motion-<yyyyMMddHHmmss>.bak`, once per show); a backup that cannot be written stops the upgrade with nothing saved. launch.log gets the backup line and exactly one summary line, both prefixed `graphics: pack motion upgrade: `, e.g. `changed: Guest (v1→v2, Fade→Pack motion), Tile names (v1→v2), Slide row (v1→v2); kept: Slide row (Slide), Clock (speed 1.5×); waits for next launch: Live (on air or cued)`. Manage shows a session notice. `PackMotionMigrated` is additive in schema 3, omitted while false and not carried by show files (an import keeps this show's flag). Tested on a sanitized copy of the owner's show (`MediaCore.Tests/Fixtures/owner-show-2026-12.json`; the owner's own rows all had Motion null, so three rows with deliberate motions were added): `GraphicsPackMotionMigrationTests.UpgradeOnTheOwnerShapedShowKeepsDeliberateChoices`.
 
 **Tile names resolver (P4 Task 6):** `GraphicsTileNames` (MediaCore, pure) decides who gets a plate: people only, Sources name, then the Mukana registered name (#1425, title = the effective line), then Zoom name (Zoom fallback has an empty title), junk flags (`device-name`, `generic-name`, `emoji-only`, `email`, `too-long`), at most 16 plates, `HiddenSourceIds` on the Tile names row (ruling 13, round-trips through the show file via `GraphicsShowPackageRows`), and the row's pack pair for full and compact templates (ruling 9). A Tile names row now takes scene ties (Only in and All except); the P3 layout offer still leaves it in its layout.
 

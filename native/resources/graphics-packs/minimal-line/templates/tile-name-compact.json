@@ -1,7 +1,7 @@
 {
  "schemaVersion": 1,
  "templateId": "minimal-line-tile-name-compact",
- "templateVersion": 2,
+ "templateVersion": 3,
  "name": "Minimal Line tile name (compact)",
  "family": "lower-third",
  "canvas": {
@@ -38,24 +38,7 @@
    "fill": {
     "token": "brand.surface"
    },
-   "animations": {
-    "in": {
-     "type": "reveal",
-     "startMs": 0,
-     "durationMs": 500,
-     "easing": "quint-out",
-     "direction": "left",
-     "feather": 64
-    },
-    "out": {
-     "type": "reveal",
-     "startMs": 0,
-     "durationMs": 350,
-     "easing": "ease-in",
-     "direction": "left",
-     "feather": 64
-    }
-   }
+   "role": "plate"
   },
   {
    "id": "name-text",
@@ -86,24 +69,7 @@
     "y": 2,
     "blur": 6
    },
-   "animations": {
-    "in": {
-     "type": "reveal",
-     "startMs": 100,
-     "durationMs": 500,
-     "easing": "quint-out",
-     "direction": "left",
-     "feather": 64
-    },
-    "out": {
-     "type": "reveal",
-     "startMs": 0,
-     "durationMs": 350,
-     "easing": "ease-in",
-     "direction": "left",
-     "feather": 64
-    }
-   }
+   "role": "primary"
   },
   {
    "id": "rule",
@@ -115,29 +81,14 @@
    "fill": {
     "token": "brand.accent"
    },
-   "animations": {
-    "in": {
-     "type": "reveal",
-     "startMs": 0,
-     "durationMs": 500,
-     "easing": "quint-out",
-     "direction": "left",
-     "feather": 64
-    },
-    "out": {
-     "type": "reveal",
-     "startMs": 0,
-     "durationMs": 350,
-     "easing": "ease-in",
-     "direction": "left",
-     "feather": 64
-    }
-   }
+   "role": "accent"
   }
  ],
  "animations": {
   "in": {
-   "type": "none"
+   "type": "fade",
+   "durationMs": 200,
+   "easing": "ease-out"
   },
   "out": {
    "type": "fade",

@@ -2,7 +2,7 @@
  "id": "esports-neon",
  "name": "Esports: Neon",
  "genre": "esports",
- "version": "1.1.0",
+ "version": "1.2.0",
  "palettes": [
   "palettes/neon-cyan.json",
   "palettes/toxic.json",
@@ -46,6 +46,70 @@
   "templates/bulletin-sidebar.json",
   "templates/qa-question.json"
  ],
+ "motion": {
+  "in": {
+   "order": [
+    "plate",
+    "accent",
+    "primary",
+    "secondary",
+    "label",
+    "media"
+   ],
+   "gapMs": 80,
+   "roles": {
+    "plate": {
+     "type": "cut",
+     "durationMs": 0,
+     "easing": "ease-out"
+    },
+    "accent": {
+     "type": "wipe",
+     "durationMs": 140,
+     "easing": "quint-out",
+     "direction": "down"
+    },
+    "primary": {
+     "type": "focus",
+     "durationMs": 260,
+     "easing": "expo-out",
+     "radius": 8
+    },
+    "secondary": {
+     "type": "fade",
+     "durationMs": 200,
+     "easing": "ease-out"
+    },
+    "label": {
+     "type": "fade",
+     "durationMs": 160,
+     "easing": "ease-out"
+    },
+    "media": {
+     "type": "fade",
+     "durationMs": 160,
+     "easing": "ease-out"
+    }
+   }
+  },
+  "out": {
+   "mirror": true,
+   "speed": 2
+  },
+  "families": {
+   "tile-name": {
+    "in": {
+     "roles": {
+      "primary": {
+       "type": "fade",
+       "durationMs": 200,
+       "easing": "ease-out"
+      }
+     }
+    }
+   }
+  }
+ },
  "metadata": {
   "status": "Wave 1 (graphics styles slice 10).",
   "defaultPalette": "palettes/neon-cyan.json",

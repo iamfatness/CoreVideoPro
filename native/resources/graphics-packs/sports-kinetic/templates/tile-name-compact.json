@@ -1,7 +1,7 @@
 {
  "schemaVersion": 1,
  "templateId": "sports-kinetic-tile-name-compact",
- "templateVersion": 1,
+ "templateVersion": 2,
  "name": "Sports Kinetic tile name (compact)",
  "family": "lower-third",
  "canvas": {
@@ -37,7 +37,8 @@
    "fill": {
     "token": "brand.teamA"
    },
-   "skewX": 12
+   "skewX": 12,
+   "role": "plate"
   },
   {
    "id": "name-text",
@@ -61,7 +62,8 @@
    "overflow": "ellipsis",
    "fontStyle": "italic",
    "textTransform": "uppercase",
-   "letterSpacing": -0.01
+   "letterSpacing": -0.01,
+   "role": "primary"
   }
  ],
  "animations": {

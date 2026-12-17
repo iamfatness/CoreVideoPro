@@ -1,7 +1,7 @@
 {
  "schemaVersion": 1,
  "templateId": "minimal-line-bulletin-sidebar",
- "templateVersion": 1,
+ "templateVersion": 2,
  "name": "Minimal: Line bulletin sidebar",
  "family": "lower-third",
  "canvas": {
@@ -42,16 +42,48 @@
  ],
  "layers": [
   {
-   "id": "panel",
-   "type": "rect",
+   "id": "crawl-band",
+   "type": "group",
    "x": 0,
    "y": 0,
    "width": 308,
    "height": 120,
-   "fill": {
-    "token": "brand.secondary"
-   },
-   "cornerRadius": 0
+   "role": "plate",
+   "children": [
+    {
+     "id": "panel",
+     "type": "rect",
+     "x": 0,
+     "y": 0,
+     "width": 308,
+     "height": 120,
+     "fill": {
+      "token": "brand.secondary"
+     },
+     "cornerRadius": 0,
+     "role": "plate"
+    },
+    {
+     "id": "headlines",
+     "type": "crawl",
+     "x": 20,
+     "y": 66,
+     "width": 268,
+     "height": 42,
+     "items": {
+      "field": "crawl-items"
+     },
+     "font": "Inter",
+     "fontSize": 30,
+     "fontWeight": 700,
+     "color": {
+      "token": "brand.onSecondary"
+     },
+     "speed": 72,
+     "gap": 66,
+     "role": "crawl"
+    }
+   ]
   },
   {
    "id": "hairline",
@@ -62,7 +94,8 @@
    "height": 2,
    "fill": {
     "token": "brand.onSecondary"
-   }
+   },
+   "role": "accent"
   },
   {
    "id": "section",
@@ -86,26 +119,8 @@
    "overflow": "ellipsis",
    "textTransform": "uppercase",
    "letterSpacing": 0.045,
-   "minFontSize": 18
-  },
-  {
-   "id": "headlines",
-   "type": "crawl",
-   "x": 20,
-   "y": 66,
-   "width": 268,
-   "height": 42,
-   "items": {
-    "field": "crawl-items"
-   },
-   "font": "Inter",
-   "fontSize": 30,
-   "fontWeight": 700,
-   "color": {
-    "token": "brand.onSecondary"
-   },
-   "speed": 72,
-   "gap": 66
+   "minFontSize": 18,
+   "role": "label"
   }
  ],
  "animations": {
@@ -128,6 +143,7 @@
  },
  "metadata": {
   "pack": "minimal-line",
-  "generator": "scripts/graphics/generate-style-packs.py"
+  "generator": "scripts/graphics/generate-style-packs.py",
+  "motionFamily": "crawl"
  }
 }

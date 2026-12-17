@@ -1,0 +1,201 @@
+{
+  "expected": {
+    "animations": {
+      "band": {
+        "in": {
+          "direction": "right",
+          "durationMs": 400,
+          "easing": "expo-out",
+          "startMs": 0,
+          "type": "wipe"
+        },
+        "out": {
+          "direction": "right",
+          "durationMs": 200,
+          "easing": "expo-out",
+          "startMs": 100,
+          "type": "wipe"
+        }
+      },
+      "tag": {
+        "in": {
+          "direction": "down",
+          "durationMs": 250,
+          "easing": "ease-out",
+          "startMs": 100,
+          "type": "grow"
+        },
+        "out": {
+          "direction": "down",
+          "durationMs": 125,
+          "easing": "ease-in",
+          "startMs": 50,
+          "type": "grow"
+        }
+      },
+      "tag-text": {
+        "in": {
+          "durationMs": 200,
+          "easing": "ease-out",
+          "startMs": 200,
+          "type": "fade"
+        },
+        "out": {
+          "durationMs": 100,
+          "easing": "ease-in",
+          "startMs": 0,
+          "type": "fade"
+        }
+      }
+    },
+    "applied": true,
+    "foldedRoles": [],
+    "stagger": {},
+    "templateAnimations": {
+      "in": {
+        "type": "none"
+      },
+      "out": {
+        "type": "none"
+      }
+    }
+  },
+  "style": {
+    "in": {
+      "gapMs": 100,
+      "order": ["plate", "accent", "label", "crawl"],
+      "roles": {
+        "accent": {
+          "direction": "down",
+          "durationMs": 250,
+          "type": "grow"
+        },
+        "crawl": {
+          "durationMs": 200,
+          "type": "fade"
+        },
+        "label": {
+          "durationMs": 200,
+          "type": "fade"
+        },
+        "plate": {
+          "direction": "right",
+          "durationMs": 400,
+          "easing": "expo-out",
+          "type": "wipe"
+        }
+      }
+    },
+    "out": {
+      "mirror": true,
+      "speed": 2
+    }
+  },
+  "template": {
+    "animations": {
+      "in": {
+        "durationMs": 200,
+        "type": "fade"
+      },
+      "out": {
+        "durationMs": 200,
+        "type": "fade"
+      }
+    },
+    "bounds": {
+      "height": 80,
+      "width": 1920
+    },
+    "brandTokens": [],
+    "canvas": {
+      "height": 1080,
+      "width": 1920
+    },
+    "family": "lower-third",
+    "fields": [
+      {
+        "default": "[\"Headline one\",\"Headline two\"]",
+        "id": "items",
+        "maxLength": 4096,
+        "type": "string"
+      },
+      {
+        "default": "NEWS",
+        "id": "label",
+        "type": "string"
+      }
+    ],
+    "layers": [
+      {
+        "children": [
+          {
+            "fill": "#102030",
+            "height": 80,
+            "id": "band-bg",
+            "role": "plate",
+            "type": "rect",
+            "width": 1920,
+            "x": 0,
+            "y": 0
+          },
+          {
+            "fill": "#C00000",
+            "height": 80,
+            "id": "tag",
+            "role": "accent",
+            "type": "rect",
+            "width": 200,
+            "x": 0,
+            "y": 0
+          },
+          {
+            "color": "#FFFFFF",
+            "font": "Arial",
+            "fontSize": 24,
+            "height": 40,
+            "id": "tag-text",
+            "role": "label",
+            "text": {
+              "field": "label"
+            },
+            "type": "text",
+            "width": 160,
+            "x": 20,
+            "y": 20
+          },
+          {
+            "color": "#FFFFFF",
+            "font": "Arial",
+            "fontSize": 24,
+            "height": 40,
+            "id": "ticker",
+            "items": {
+              "field": "items"
+            },
+            "mode": "loop",
+            "role": "crawl",
+            "speed": 120,
+            "type": "crawl",
+            "width": 1680,
+            "x": 220,
+            "y": 20
+          }
+        ],
+        "height": 80,
+        "id": "band",
+        "role": "plate",
+        "type": "group",
+        "width": 1920,
+        "x": 0,
+        "y": 0
+      }
+    ],
+    "metadata": {
+      "motionFamily": "crawl"
+    },
+    "name": "Golden crawl",
+    "schemaVersion": 1,
+    "templateId": "golden-crawl",
+    "templateVersion": 2
+  }
+}

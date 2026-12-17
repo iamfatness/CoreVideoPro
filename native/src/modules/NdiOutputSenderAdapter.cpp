@@ -238,51 +238,7 @@ const OutputDestinationSettings* findNdiSettings(const std::vector<OutputDestina
   return nullptr;
 }
 
-// Convert a packed BGRA buffer to packed UYVY (4:2:2). NDI's SpeedHQ path is fed
-// most efficiently with UYVY, so we down-sample chroma horizontally here and
-// hand the result to send_video_v2. Output stride is width*2 bytes.
-void convertBgraToUyvy(const uint8_t* bgra, int width, int height, std::vector<uint8_t>& uyvy) {
-  const size_t outBytes = static_cast<size_t>(width) * static_cast<size_t>(height) * 2u;
-  uyvy.resize(outBytes);
-  const auto clamp8 = [](int value) -> uint8_t {
-    return static_cast<uint8_t>(value < 0 ? 0 : (value > 255 ? 255 : value));
-  };
-  const auto rgbToY = [&](int b, int g, int r) {
-    return clamp8(((66 * r + 129 * g + 25 * b + 128) >> 8) + 16);
-  };
-  const auto rgbToU = [&](int b, int g, int r) {
-    return clamp8(((-38 * r - 74 * g + 112 * b + 128) >> 8) + 128);
-  };
-  const auto rgbToV = [&](int b, int g, int r) {
-    return clamp8(((112 * r - 94 * g - 18 * b + 128) >> 8) + 128);
-  };
-  size_t out = 0;
-  for (int y = 0; y < height; ++y) {
-    const uint8_t* row = bgra + static_cast<size_t>(y) * static_cast<size_t>(width) * 4u;
-    for (int x = 0; x + 1 < width; x += 2) {
-      const uint8_t* p0 = row + static_cast<size_t>(x) * 4u;
-      const uint8_t* p1 = p0 + 4u;
-      const int b0 = p0[0], g0 = p0[1], r0 = p0[2];
-      const int b1 = p1[0], g1 = p1[1], r1 = p1[2];
-      const int avgB = (b0 + b1) / 2;
-      const int avgG = (g0 + g1) / 2;
-      const int avgR = (r0 + r1) / 2;
-      uyvy[out++] = rgbToU(avgB, avgG, avgR);  // U
-      uyvy[out++] = rgbToY(b0, g0, r0);        // Y0
-      uyvy[out++] = rgbToV(avgB, avgG, avgR);  // V
-      uyvy[out++] = rgbToY(b1, g1, r1);        // Y1
-    }
-    if (width % 2 != 0) {
-      // Odd trailing pixel: emit it as its own macropixel pair.
-      const uint8_t* p0 = row + static_cast<size_t>(width - 1) * 4u;
-      const int b0 = p0[0], g0 = p0[1], r0 = p0[2];
-      uyvy[out++] = rgbToU(b0, g0, r0);
-      uyvy[out++] = rgbToY(b0, g0, r0);
-      uyvy[out++] = rgbToV(b0, g0, r0);
-      uyvy[out++] = rgbToY(b0, g0, r0);
-    }
-  }
-}
+// convertBgraToUyvy (BT.709 limited, #1452) lives in NdiPixelConvert.h.
 
 class NdiOutputSender final : public IOutputSender {
  public:

@@ -1,7 +1,7 @@
 {
  "schemaVersion": 1,
  "templateId": "news-signal-name-tag",
- "templateVersion": 1,
+ "templateVersion": 2,
  "name": "News Signal name with tag",
  "family": "lower-third",
  "canvas": {
@@ -56,22 +56,7 @@
    "fill": {
     "token": "brand.accent"
    },
-   "animations": {
-    "in": {
-     "type": "wipe",
-     "startMs": 0,
-     "durationMs": 200,
-     "easing": "expo-out",
-     "direction": "down"
-    },
-    "out": {
-     "type": "wipe",
-     "startMs": 0,
-     "durationMs": 140,
-     "easing": "ease-in",
-     "direction": "down"
-    }
-   }
+   "role": "accent"
   },
   {
    "id": "name-bar",
@@ -92,24 +77,7 @@
      }
     ]
    },
-   "animations": {
-    "in": {
-     "type": "reveal",
-     "startMs": 150,
-     "durationMs": 400,
-     "easing": "expo-out",
-     "direction": "left",
-     "feather": 24
-    },
-    "out": {
-     "type": "reveal",
-     "startMs": 0,
-     "durationMs": 280,
-     "easing": "ease-in",
-     "direction": "left",
-     "feather": 24
-    }
-   },
+   "role": "plate",
    "loop": {
     "type": "sweep",
     "periodMs": 8000,
@@ -125,25 +93,8 @@
    "width": 1070,
    "height": 2,
    "fill": "#FFFFFF33",
-   "fixed": true,
-   "animations": {
-    "in": {
-     "type": "reveal",
-     "startMs": 150,
-     "durationMs": 400,
-     "easing": "expo-out",
-     "direction": "left",
-     "feather": 24
-    },
-    "out": {
-     "type": "reveal",
-     "startMs": 0,
-     "durationMs": 280,
-     "easing": "ease-in",
-     "direction": "left",
-     "feather": 24
-    }
-   }
+   "role": "plate",
+   "fixed": true
   },
   {
    "id": "title-bar",
@@ -155,24 +106,7 @@
    "fill": {
     "token": "brand.secondary"
    },
-   "animations": {
-    "in": {
-     "type": "reveal",
-     "startMs": 250,
-     "durationMs": 400,
-     "easing": "expo-out",
-     "direction": "left",
-     "feather": 24
-    },
-    "out": {
-     "type": "reveal",
-     "startMs": 0,
-     "durationMs": 280,
-     "easing": "ease-in",
-     "direction": "left",
-     "feather": 24
-    }
-   }
+   "role": "plate"
   },
   {
    "id": "tag-plate",
@@ -184,24 +118,7 @@
    "fill": {
     "token": "brand.accent"
    },
-   "animations": {
-    "in": {
-     "type": "reveal",
-     "startMs": 350,
-     "durationMs": 300,
-     "easing": "expo-out",
-     "direction": "left",
-     "feather": 16
-    },
-    "out": {
-     "type": "reveal",
-     "startMs": 0,
-     "durationMs": 200,
-     "easing": "ease-in",
-     "direction": "left",
-     "feather": 16
-    }
-   }
+   "role": "plate"
   },
   {
    "id": "name-text",
@@ -223,21 +140,7 @@
    "align": "left",
    "maxLines": 1,
    "overflow": "ellipsis",
-   "animations": {
-    "in": {
-     "type": "rise",
-     "startMs": 250,
-     "durationMs": 300,
-     "easing": "quint-out",
-     "distance": 12
-    },
-    "out": {
-     "type": "fade",
-     "startMs": 0,
-     "durationMs": 140,
-     "easing": "ease-in"
-    }
-   }
+   "role": "primary"
   },
   {
    "id": "title-text",
@@ -259,21 +162,7 @@
    "align": "left",
    "maxLines": 1,
    "overflow": "ellipsis",
-   "animations": {
-    "in": {
-     "type": "rise",
-     "startMs": 350,
-     "durationMs": 300,
-     "easing": "quint-out",
-     "distance": 12
-    },
-    "out": {
-     "type": "fade",
-     "startMs": 0,
-     "durationMs": 140,
-     "easing": "ease-in"
-    }
-   }
+   "role": "secondary"
   },
   {
    "id": "tag-text",
@@ -297,21 +186,7 @@
    "overflow": "ellipsis",
    "textTransform": "uppercase",
    "letterSpacing": 0.06,
-   "animations": {
-    "in": {
-     "type": "rise",
-     "startMs": 350,
-     "durationMs": 300,
-     "easing": "quint-out",
-     "distance": 12
-    },
-    "out": {
-     "type": "fade",
-     "startMs": 0,
-     "durationMs": 140,
-     "easing": "ease-in"
-    }
-   }
+   "role": "label"
   }
  ],
  "animations": {

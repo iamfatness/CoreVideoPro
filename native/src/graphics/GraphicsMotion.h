@@ -20,14 +20,14 @@ enum class GraphicsMotionPhase { Settled, In, Out, Hidden };
 // Every layer motion type a template may name (the GraphicsTemplate validator's
 // one list). The contract-parity test also accepts these where a shell's motion
 // spec carries a "type" field, so it never reads one as a request.
-inline constexpr std::array<std::string_view, 8> kGraphicsMotionTypes{
-    "cut", "fade", "rise", "slide", "wipe", "grow", "pop", "reveal"};
+inline constexpr std::array<std::string_view, 10> kGraphicsMotionTypes{
+    "cut", "fade", "rise", "slide", "wipe", "grow", "pop", "reveal", "push", "focus"};
 inline bool isGraphicsMotionType(std::string_view type) {
   return std::find(kGraphicsMotionTypes.begin(), kGraphicsMotionTypes.end(), type) != kGraphicsMotionTypes.end();
 }
 // Layer motion easings (spec 6.3: expo-out reveals, quint-out text moves).
-inline constexpr std::array<std::string_view, 6> kGraphicsMotionEasings{
-    "linear", "ease-in", "ease-out", "ease-in-out", "expo-out", "quint-out"};
+inline constexpr std::array<std::string_view, 7> kGraphicsMotionEasings{
+    "linear", "ease-in", "ease-out", "ease-in-out", "expo-out", "quint-out", "back-out"};
 inline bool isGraphicsMotionEasing(std::string_view easing) {
   return std::find(kGraphicsMotionEasings.begin(), kGraphicsMotionEasings.end(), easing) != kGraphicsMotionEasings.end();
 }
@@ -38,6 +38,15 @@ struct GraphicsLayerMotion {
   // reveal only: the soft leading edge in template px (0 = a hard edge, as wipe).
   double feather = 0;
   bool distanceEdge = false;
+  // push only: the scale the layer starts from (0.80-1.25; under 1 is a pull-in),
+  // and whether `direction` was written (then it names the edge held still;
+  // absent, the layer scales about its centre).
+  double from = 1.06;
+  bool anchored = false;
+  // back-out only: the overshoot amount, 0-1.
+  double overshoot = 0.5;
+  // focus only: the start blur in template px (2-24), sharpening to 0.
+  double radius = 12;
   static GraphicsLayerMotion read(const rpc::Json& value);
   rpc::Json json() const;
   bool operator==(const GraphicsLayerMotion&) const = default;
@@ -99,7 +108,6 @@ struct GraphicsMotionState {
   bool operator==(const GraphicsMotionState&) const = default;
 };
 struct GraphicsDrawing;
-double motionEase(const std::string& easing, double t);
 struct GraphicsAffine {
   double sx = 1, sy = 1, tx = 0, ty = 0;
   GraphicsBox apply(const GraphicsBox&) const;
@@ -119,6 +127,10 @@ struct GraphicsMotionSample {
   std::optional<GraphicsBox> clip;
   // The innermost reveal's feather: a child's edge replaces its parent's.
   std::optional<GraphicsRevealEdge> edge;
+  // Focus pull: the run's Gaussian blur radius in drawing units (sigma =
+  // blurPx / 2); a parent's blur and a child's (scaled by the parent) add in
+  // quadrature. 0 = sharp.
+  double blurPx = 0;
 };
 GraphicsMotionSample sampleUnit(const GraphicsLayerMotion&, const GraphicsBox&,
     const std::optional<GraphicsBox>& mask, GraphicsMotionPhase, double elapsedMs);
@@ -147,6 +159,8 @@ struct GraphicsRunPlacement {
   std::optional<GraphicsBox> mask;
   double opacity = 1;
   std::optional<GraphicsRevealEdge> edge;
+  // Focus pull (compositor/FocusBlur.h): > 0 draws the run blurred.
+  double blurPx = 0;
 };
 bool placeRun(const GraphicsRunLayout&, size_t index, const GraphicsMotionState&,
     std::optional<double> crawlDistance, GraphicsRunPlacement&);

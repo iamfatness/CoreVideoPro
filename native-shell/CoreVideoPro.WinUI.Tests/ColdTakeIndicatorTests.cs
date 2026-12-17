@@ -195,4 +195,32 @@ public sealed class ColdTakeIndicatorTests
         Assert.Equal("clip-scene", indicator.ProgramTallySceneId("clip-scene"));
         Assert.False(indicator.Reset("Program ready").ProgramTallyChanged);
     }
+
+    // #1416: the scene rail (StudioViewModel.RefreshSceneItems) lights red on the scene the core
+    // reports on air and green on Preview. During a cold hold the shell already swapped
+    // ActiveSceneId to the incoming scene, but red stays on the outgoing scene until the release.
+    [Fact]
+    public void TheSceneRailKeepsRedOnTheSceneStillOnAirThroughAColdHold()
+    {
+        var indicator = new ColdTakeIndicator();
+        var held = indicator.Observe(Snapshot("warming"), Name, "x");
+        Assert.True(held.ProgramTallyChanged); // the rail is rebuilt now
+        Assert.Equal(new SceneRailTally(true, false), SceneRailTally.Of("host-scene", indicator, "clip-scene", "next-scene"));
+        Assert.Equal(new SceneRailTally(false, false), SceneRailTally.Of("clip-scene", indicator, "clip-scene", "next-scene"));
+        Assert.Equal(new SceneRailTally(false, true), SceneRailTally.Of("next-scene", indicator, "clip-scene", "next-scene"));
+
+        var released = indicator.Observe(Snapshot("active", onAir: "clip-scene"), Name, "x");
+        Assert.True(released.ProgramTallyChanged); // and rebuilt again at the real cut
+        Assert.Equal(new SceneRailTally(false, false), SceneRailTally.Of("host-scene", indicator, "clip-scene", "next-scene"));
+        Assert.Equal(new SceneRailTally(true, false), SceneRailTally.Of("clip-scene", indicator, "clip-scene", "next-scene"));
+    }
+
+    [Fact]
+    public void TheSceneRailFallsBackToActiveSceneOnACoreThatReportsNoOnAirScene()
+    {
+        var indicator = new ColdTakeIndicator();
+        indicator.Observe(Snapshot(null, onAir: null), Name, "x");
+        Assert.Equal(new SceneRailTally(true, false), SceneRailTally.Of("clip-scene", indicator, "clip-scene", "next-scene"));
+        Assert.Equal(new SceneRailTally(false, false), SceneRailTally.Of("host-scene", indicator, "clip-scene", "next-scene"));
+    }
 }

@@ -86,7 +86,7 @@ namespace detail {
 }  // namespace detail
 
 // I420 (planar Y, U, V) -> NV12 (Y plane + interleaved UV) at EXACTLY dstW x
-// dstH. Bars are BT.601 studio-swing black (Y=16, UV=128) — the same black
+// dstH. Bars are limited-range black (Y=16, UV=128) — the same black
 // convertBgraToNv12 already writes, not 0, which is blacker than legal.
 //
 // An unchanged size takes a straight copy/interleave: the common path must not

@@ -1,7 +1,7 @@
 {
  "schemaVersion": 1,
  "templateId": "minimal-line-segment-opener",
- "templateVersion": 1,
+ "templateVersion": 2,
  "name": "Minimal: Line segment opener",
  "family": "title",
  "canvas": {
@@ -50,7 +50,8 @@
    "height": 280,
    "fill": {
     "token": "brand.secondary"
-   }
+   },
+   "role": "plate"
   },
   {
    "id": "division",
@@ -61,7 +62,8 @@
    "height": 208,
    "fill": {
     "token": "brand.onSecondary"
-   }
+   },
+   "role": "accent"
   },
   {
    "id": "disc",
@@ -72,7 +74,8 @@
    "height": 144,
    "fill": {
     "token": "brand.onSecondary"
-   }
+   },
+   "role": "accent"
   },
   {
    "id": "counter",
@@ -83,7 +86,8 @@
    "height": 80,
    "fill": {
     "token": "brand.secondary"
-   }
+   },
+   "role": "accent"
   },
   {
    "id": "show",
@@ -107,7 +111,8 @@
    "overflow": "ellipsis",
    "textTransform": "uppercase",
    "letterSpacing": 0.1,
-   "collapseWhenEmpty": true
+   "collapseWhenEmpty": true,
+   "role": "label"
   },
   {
    "id": "segment",
@@ -129,7 +134,8 @@
    "align": "left",
    "maxLines": 1,
    "overflow": "ellipsis",
-   "minFontSize": 40
+   "minFontSize": 40,
+   "role": "primary"
   },
   {
    "id": "credit",
@@ -152,7 +158,8 @@
    "maxLines": 1,
    "overflow": "ellipsis",
    "minFontSize": 20,
-   "collapseWhenEmpty": true
+   "collapseWhenEmpty": true,
+   "role": "secondary"
   }
  ],
  "animations": {

@@ -20,7 +20,12 @@ public sealed partial class GraphicsWorkspaceLibrary
     /// <summary>Where every playlist row removal, kind change and newly dangling shot layout reference is written (the shell sets launch.log).
     /// Loud failures: a row never leaves the playlist without a line.</summary>
     public Action<string>? Log { get; set; }
-    public GraphicsWorkspaceLibrary(GraphicsDocumentStore store, GraphicsWorkspaceSession session) => (_store, _session) = (store, session);
+    public GraphicsWorkspaceLibrary(GraphicsDocumentStore store, GraphicsWorkspaceSession session)
+    {
+        (_store, _session) = (store, session);
+        // The preview's pack motion style follows the show the rail plays (#1420 Task 10).
+        _session.ShowRows ??= () => Document.Playlist;
+    }
     /// <summary>A one-time copy of the saved document beside it (see <see cref="GraphicsDocumentStore.BackupOnceAsync"/>).</summary>
     public Task<(string? Path, bool Created)> BackupOnceAsync(string tag, DateTime localNow) => _store.BackupOnceAsync(tag, localNow);
     /// <summary>The full path of the show document (its one-time backups sit beside it).</summary>

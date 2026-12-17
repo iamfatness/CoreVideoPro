@@ -1,7 +1,7 @@
 {
  "schemaVersion": 1,
  "templateId": "sports-kinetic-name-tag",
- "templateVersion": 1,
+ "templateVersion": 2,
  "name": "Sports Kinetic name with number",
  "family": "lower-third",
  "canvas": {
@@ -55,24 +55,7 @@
     "token": "brand.surface"
    },
    "skewX": 12,
-   "animations": {
-    "in": {
-     "type": "slide",
-     "startMs": 0,
-     "durationMs": 250,
-     "easing": "expo-out",
-     "direction": "left",
-     "distance": 160
-    },
-    "out": {
-     "type": "slide",
-     "startMs": 0,
-     "durationMs": 180,
-     "easing": "ease-in",
-     "direction": "left",
-     "distance": 160
-    }
-   }
+   "role": "plate"
   },
   {
    "id": "name-plate",
@@ -85,24 +68,7 @@
     "token": "brand.teamA"
    },
    "skewX": 12,
-   "animations": {
-    "in": {
-     "type": "slide",
-     "startMs": 60,
-     "durationMs": 250,
-     "easing": "expo-out",
-     "direction": "left",
-     "distance": 160
-    },
-    "out": {
-     "type": "slide",
-     "startMs": 0,
-     "durationMs": 180,
-     "easing": "ease-in",
-     "direction": "left",
-     "distance": 160
-    }
-   }
+   "role": "plate"
   },
   {
    "id": "title-plate",
@@ -115,24 +81,7 @@
     "token": "brand.secondary"
    },
    "skewX": 12,
-   "animations": {
-    "in": {
-     "type": "slide",
-     "startMs": 120,
-     "durationMs": 250,
-     "easing": "expo-out",
-     "direction": "left",
-     "distance": 160
-    },
-    "out": {
-     "type": "slide",
-     "startMs": 0,
-     "durationMs": 180,
-     "easing": "ease-in",
-     "direction": "left",
-     "distance": 160
-    }
-   }
+   "role": "plate"
   },
   {
    "id": "number-text",
@@ -157,20 +106,7 @@
    "fontStyle": "italic",
    "textTransform": "uppercase",
    "letterSpacing": -0.01,
-   "animations": {
-    "in": {
-     "type": "cut",
-     "startMs": 250,
-     "durationMs": 0,
-     "easing": "ease-out"
-    },
-    "out": {
-     "type": "cut",
-     "startMs": 0,
-     "durationMs": 0,
-     "easing": "ease-out"
-    }
-   }
+   "role": "label"
   },
   {
    "id": "name-text",
@@ -195,20 +131,7 @@
    "fontStyle": "italic",
    "textTransform": "uppercase",
    "letterSpacing": -0.01,
-   "animations": {
-    "in": {
-     "type": "cut",
-     "startMs": 280,
-     "durationMs": 0,
-     "easing": "ease-out"
-    },
-    "out": {
-     "type": "cut",
-     "startMs": 0,
-     "durationMs": 0,
-     "easing": "ease-out"
-    }
-   }
+   "role": "primary"
   },
   {
    "id": "title-text",
@@ -233,20 +156,7 @@
    "fontStyle": "italic",
    "textTransform": "uppercase",
    "letterSpacing": -0.01,
-   "animations": {
-    "in": {
-     "type": "cut",
-     "startMs": 310,
-     "durationMs": 0,
-     "easing": "ease-out"
-    },
-    "out": {
-     "type": "cut",
-     "startMs": 0,
-     "durationMs": 0,
-     "easing": "ease-out"
-    }
-   }
+   "role": "secondary"
   }
  ],
  "animations": {

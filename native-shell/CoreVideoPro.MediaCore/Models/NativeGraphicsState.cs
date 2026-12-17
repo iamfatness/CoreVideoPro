@@ -226,6 +226,11 @@ public sealed record NativeGraphicsTemplate
 /// plain list.</summary>
 public sealed class NativeGraphicsTemplateCatalogConverter : JsonConverter<IReadOnlyList<NativeGraphicsTemplate>>
 {
+    /// <summary>The templateVersion a catalog summary row means when it leaves the key out. The shell advertises it in the
+    /// handshake (<c>graphicsCatalogDefaultVersion</c>) and the core omits exactly that version. 2 since the built-in packs
+    /// moved to version 2 (#1420 Task 12), so the summary riding every reply stays small.</summary>
+    public const int CatalogDefaultVersion = 2;
+
     /// <summary>The keys the core adds to a template document in a catalog row (GraphicsTemplateRegistry::publishLocked). A template
     /// document may not carry any of them (the core refuses unknown top-level keys), so dropping them gives the document back exactly.
     /// Pinned on the core side by GraphicsTemplateRegistry.CatalogRowIsTheDocumentPlusOnlyTheCoresKeys.</summary>
@@ -250,7 +255,7 @@ public sealed class NativeGraphicsTemplateCatalogConverter : JsonConverter<IRead
         if (row.ValueKind != JsonValueKind.Object) throw new JsonException("a template row must be an object");
         var template = row.Deserialize<NativeGraphicsTemplate>(options) ?? throw new JsonException("a template row is null");
         if (template.Revision > 0 && !row.TryGetProperty("templateVersion", out _))
-            template = template with { TemplateVersion = 1 };
+            template = template with { TemplateVersion = CatalogDefaultVersion };
         return row.TryGetProperty("definition", out _) ? template : template with { CatalogRow = row };
     }
 
@@ -499,6 +504,16 @@ public sealed record NativeGraphicsInstance
     public System.Text.Json.JsonElement? Palette { get; init; }
     public System.Text.Json.JsonElement? CuePalette { get; init; }
     public System.Text.Json.JsonElement? ProgramPalette { get; init; }
+    // Pack motion style (#1420 Task 9/10): the pack id the draft, cue and Program revisions were sent with; null = none. A styled revision
+    // reports its in/out as none (GraphicsMotionStyleChoice.SameMotion). Written only when set, so the state vectors stay byte-identical.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? MotionStyle { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? CueMotionStyle { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? ProgramMotionStyle { get; init; }
+    /// <summary>The draft's (or its pending Cue's) styled definition is still resolving on the core's worker; it is not offered for preparation yet.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] public bool MotionStylePending { get; init; }
+    /// <summary>"motion-style-slow" while a style has waited longer than 2 s (<see cref="Services.GraphicsMotionStyleChoice.SlowWarning"/>), else "".</summary>
+    [JsonIgnore] public string MotionStyleWarning { get => MotionStyleWarningWire ?? ""; init => MotionStyleWarningWire = Wire(value); }
+    [JsonPropertyName("motionStyleWarning"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? MotionStyleWarningWire { get; init; }
     public bool RideTake { get; init; } = true;
     // P2 slot fields. Each is omitted from serialization at its default so graphics-shell vectors stay byte-identical;
     // the *Wire properties carry the JSON, the plain properties are what code reads and sets.
@@ -675,4 +690,9 @@ public sealed record NativeGraphicsNodeGeometry
     public double ClipWidth { get; init; }
     public double ClipHeight { get; init; }
     public bool Visible { get; init; }
+    /// <summary>The layer's motion role (#1420 Task 1): authored, or inferred by the core when <see cref="RoleInferred"/> (the Designer's "(auto)").
+    /// "" from a core that predates roles.</summary>
+    [JsonIgnore] public string Role { get => RoleWire ?? ""; init => RoleWire = string.IsNullOrEmpty(value) ? null : value; }
+    [JsonPropertyName("role"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? RoleWire { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] public bool RoleInferred { get; init; }
 }

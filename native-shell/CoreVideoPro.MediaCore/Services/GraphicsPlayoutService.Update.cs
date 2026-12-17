@@ -66,7 +66,7 @@ public sealed partial class GraphicsPlayoutService
         if (instance.Tile is null || RowOf(instance.InstanceId) is not { } row || !IsTileNamesRow(row)) return false;
         if (PlateOffPinnedPair(instance, row, state)) return true;
         if (!GraphicsBuilder.PlacementEquals(instance.Placement, instance.ProgramPlacement)) return true;
-        return instance.ProgramAnimations is { } onAir && instance.Animations != onAir;
+        return instance.ProgramAnimations is { } onAir && (instance.Animations != onAir || instance.MotionStyle != instance.ProgramMotionStyle);
     }
 
     /// <summary>A Tile names plate whose template, template version or compact copy (<c>tile</c>) is not the row's pinned pair now: another
@@ -182,6 +182,8 @@ public sealed partial class GraphicsPlayoutService
                 var body = new Dictionary<string, object?> { ["instanceId"] = instance.InstanceId, ["expectedRevision"] = instance.Revision, ["target"] = "program",
                     ["fields"] = JsonSerializer.SerializeToElement(fields, Json) };
                 if (DesiredPalette(instance) is { } palette) body["palette"] = palette;
+                // #1420 Task 10: Update on air keeps the style Program plays (DesignDiffers refused any other above).
+                body["motionStyle"] = instance.ProgramMotionStyle;
                 var result = await Send("graphics.instance.update", body, cancellation);
                 if (!result.Accepted)
                     return result with { Reason = (updated > 0 ? $"Updated {updated} on air; " : "") + $"{Label(row, instance)} kept its text on air: {Explain(result.Reason)}" };
@@ -315,6 +317,8 @@ public sealed partial class GraphicsPlayoutService
     /// image): a Program update would carry it to air without its entrance, so Update refuses.</summary>
     private static bool DesignDiffers(NativeGraphicsInstance i) =>
         i.TemplateVersion != i.ProgramTemplateVersion || i.ProgramAnimations is null || i.Animations != i.ProgramAnimations ||
+        // #1420: a styled revision reads in/out none on both sides, so the pack motion style is compared itself.
+        i.MotionStyle != i.ProgramMotionStyle ||
         i.ProgramStyle is null || i.Style != i.ProgramStyle || i.Placement != i.ProgramPlacement || i.Image != i.ProgramImage;
 
     private bool ContentDirty(NativeGraphicsInstance instance, NativeGraphicsState state) => DirtyFields(instance, state).Count > 0 || PaletteStale(instance);

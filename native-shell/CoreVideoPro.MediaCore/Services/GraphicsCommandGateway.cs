@@ -121,8 +121,8 @@ public static class GraphicsCommandRequest
     {
         ["graphics.automation.configure"] = ["configuration","expectedAutomationRevision"], ["graphics.automation.control"] = ["action","mode","expectedAutomationRevision","expectedActivationRevision"],
         ["graphics.authority.set"] = ["family", "authority"],
-        ["graphics.instance.create"] = ["templateId", "templateVersion", "scope", "sceneId", "sceneIds", "exceptSceneIds", "followScene", "tieOrder", "sourceId", "fields", "style", "palette", "animations", "binding", "placement", "image", "slot", "stack", "slotGroup", "tile"],
-        ["graphics.instance.update"] = ["label","rackOrder","templateVersion", "target", "sourceId", "fields", "style", "palette", "animations", "binding", "placement", "image", "slot", "stack", "slotGroup", "scope", "sceneId", "sceneIds", "exceptSceneIds", "followScene", "tieOrder", "tile", "whileUndrawn"],
+        ["graphics.instance.create"] = ["templateId", "templateVersion", "scope", "sceneId", "sceneIds", "exceptSceneIds", "followScene", "tieOrder", "sourceId", "fields", "style", "palette", "motionStyle", "animations", "binding", "placement", "image", "slot", "stack", "slotGroup", "tile"],
+        ["graphics.instance.update"] = ["label","rackOrder","templateVersion", "target", "sourceId", "fields", "style", "palette", "motionStyle", "animations", "binding", "placement", "image", "slot", "stack", "slotGroup", "scope", "sceneId", "sceneIds", "exceptSceneIds", "followScene", "tieOrder", "tile", "whileUndrawn"],
         ["graphics.instance.cue"] = ["rideTake", "cueOwner"], ["graphics.instance.trigger"] = ["action", "target", "cueOwner"],
         ["graphics.clock.control"] = ["action","configuration","expectedClockRevision"],
         ["graphics.slots.configure"] = ["replaceTiming", "lowerThirdSuspendsTileNames"],
@@ -134,7 +134,7 @@ public static class GraphicsCommandRequest
         ["graphics.template.install"] = ["manifest", "packageRoot", "packagePath"], ["graphics.template.list"] = ["includeThumbnails", "palette"],
         ["graphics.template.remove"] = ["templateId", "templateVersion"],
         // P2 Task 10: a row's template and fields rendered off Program. No instance, no revision.
-        ["graphics.template.thumbnail"] = ["subjectId", "templateId", "templateVersion", "fields", "style", "palette", "image", "retainSubjects"]
+        ["graphics.template.thumbnail"] = ["subjectId", "templateId", "templateVersion", "fields", "style", "palette", "motionStyle", "image", "retainSubjects"]
     };
     private static readonly HashSet<string> Common = new(StringComparer.Ordinal)
         { "schemaVersion", "requestId", "clientId", "coreEpoch", "instanceId", "expectedRevision" };
@@ -206,6 +206,8 @@ public static class GraphicsCommandRequest
                         body.TryGetProperty("subjectId", out _) || body.TryGetProperty("templateId", out _)) { error = "invalid-thumbnail-retain"; return false; }
                     continue;
                 }
+                // #1420 Task 9: a pack id or null (none); the core refuses an id that names no installed pack.
+                if (property.Name == "motionStyle") { if (property.Value.ValueKind != JsonValueKind.Null && (property.Value.ValueKind != JsonValueKind.String || !Id(property.Value.GetString()!))) { error = "invalid-motion-style"; return false; } continue; }
                 if (property.Name is "fields" or "style" or "palette" or "animations" or "binding" or "placement" or "configuration" or "image") continue;
                 if (property.Name == "manifest")
                 {
@@ -477,7 +479,7 @@ public static class GraphicsCommandRequest
                     var text = item.Value.GetString();
                     if (item.Name == "type") { if (text is not ("none" or "fade" or "slide")) return false; }
                     else if (item.Name == "direction") { if (text is not ("left" or "right" or "up" or "down")) return false; }
-                    else if (item.Name == "easing") { if (text is not ("linear" or "ease-in" or "ease-out" or "ease-in-out")) return false; }
+                    else if (item.Name == "easing") { if (text is not ("linear" or "ease-in" or "ease-out" or "ease-in-out" or "expo-out" or "quint-out" or "back-out")) return false; }
                     else return false;
                 }
             }

@@ -1,7 +1,7 @@
 {
  "schemaVersion": 1,
  "templateId": "corporate-clarity-segment-opener",
- "templateVersion": 1,
+ "templateVersion": 2,
  "name": "Corporate: Clarity segment opener",
  "family": "title",
  "canvas": {
@@ -51,7 +51,8 @@
    "height": 280,
    "fill": {
     "token": "brand.primary"
-   }
+   },
+   "role": "plate"
   },
   {
    "id": "step-0",
@@ -63,7 +64,8 @@
    "fill": {
     "token": "brand.accent"
    },
-   "opacity": 0.35
+   "opacity": 0.35,
+   "role": "accent"
   },
   {
    "id": "step-1",
@@ -75,7 +77,8 @@
    "fill": {
     "token": "brand.accent"
    },
-   "opacity": 0.5599999999999999
+   "opacity": 0.5599999999999999,
+   "role": "accent"
   },
   {
    "id": "step-2",
@@ -87,7 +90,8 @@
    "fill": {
     "token": "brand.accent"
    },
-   "opacity": 0.77
+   "opacity": 0.77,
+   "role": "accent"
   },
   {
    "id": "step-3",
@@ -99,7 +103,8 @@
    "fill": {
     "token": "brand.accent"
    },
-   "opacity": 0.98
+   "opacity": 0.98,
+   "role": "accent"
   },
   {
    "id": "show",
@@ -123,7 +128,8 @@
    "overflow": "ellipsis",
    "textTransform": "uppercase",
    "letterSpacing": 0.1,
-   "collapseWhenEmpty": true
+   "collapseWhenEmpty": true,
+   "role": "label"
   },
   {
    "id": "segment",
@@ -145,7 +151,8 @@
    "align": "left",
    "maxLines": 1,
    "overflow": "ellipsis",
-   "minFontSize": 40
+   "minFontSize": 40,
+   "role": "primary"
   },
   {
    "id": "credit",
@@ -168,7 +175,8 @@
    "maxLines": 1,
    "overflow": "ellipsis",
    "minFontSize": 20,
-   "collapseWhenEmpty": true
+   "collapseWhenEmpty": true,
+   "role": "secondary"
   }
  ],
  "animations": {

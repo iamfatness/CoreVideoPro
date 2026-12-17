@@ -166,3 +166,37 @@ not investigated.
 
 Not checked in Task 9: a cold scene background, dips and wipes, the 750 ms cap path, and the
 shell's "Taking…" label.
+
+## 3. Follow-ups re-measured (2026-12-14, branch `fix/cold-cut-followups`)
+
+Evidence folder: `D:\CoreVideo-QA\cold-cut-followups-20261214\` (not in the repo). The dev core
+from the branch over its IPC with `scripts/qa/media-take-ab.py --record-only`, the fake Zoom
+engine, Program recorded into the folder; `COREVIDEO_VCAM_SHM_DIR`, `TEMP`/`TMP` and
+`COREVIDEO_APP_DATA_DIR` redirected into it. The owner's app was not touched. Not the WinUI
+app: the shell's "Taking…" label was not exercised here.
+
+**Finding A (two-tick release).** Cold cut to `flash-beep.mp4` (`--skip-cue`), judged with
+`judge.py` (copied from the Task 9 folder):
+
+| run | first black run (frames) | audio onset minus first displayed frame | audio onset minus flash frame |
+|---|---|---|---|
+| cold fa1 | 60 | +19.0 ms | +19.0 ms |
+| cold fa2 | 61 | +22.6 ms | +5.9 ms |
+| cold fa3 | 60 | +22.9 ms | +22.9 ms |
+| cold fa4 | 59 | +5.6 ms | +22.3 ms |
+| warm fw1 (control) | 60 | +19.2 ms | +19.2 ms |
+
+Before the fix (section 2): cold 61 and 61 frames, +39.6 / +33.3 ms against the first
+displayed frame; warm 60 frames, +18.5 ms. The cold first frame now lands where a warm
+Take's does, within the one-frame spread of the clip clock's start on the 20 ms audio grid.
+The absolute ~+19 ms in every run, warm included, is #1409 (not touched here). No frame in
+any run reads 35-46 (no slate).
+
+**#1410 (fade away).** New `--away-mode fade --away-duration-ms 1000`: after the clip is on
+Program, Take back to the participant scene with a fade, the clip returning to Preview.
+`fadejudge.py` (in the evidence folder) prints the per-frame YAVG through the fade.
+- `fo1`: the clip had ENDED (held on its last frame, YAVG 16.1). The snapshot through the
+  fade shows the clip `ended`, onProgram and onPreview; the recording fades smoothly from
+  16.1 upward (median step 2.6 per frame), no frame held in the slate band.
+- `fo2`: the clip still rolling. The outgoing picture keeps rolling through the fade (one of
+  its white flashes blends in at frame 450 and fades out), no slate.

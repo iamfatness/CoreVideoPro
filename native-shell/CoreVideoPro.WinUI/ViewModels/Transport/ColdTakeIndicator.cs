@@ -112,3 +112,13 @@ public sealed partial class ColdTakeIndicator : ObservableObject
         return ours ? string.Empty : null;
     }
 }
+
+/// <summary>The scene rail's tally lights for one scene (#1416: <c>StudioViewModel.RefreshSceneItems</c> reads them
+/// here, so the rule is tested without a view model). Red follows the scene the core reports on air
+/// (<see cref="ColdTakeIndicator.ProgramTallySceneId"/>: the OUTGOING scene while a cold Take holds), green the Preview scene.</summary>
+public readonly record struct SceneRailTally(bool IsOnProgram, bool IsOnPreview)
+{
+    public static SceneRailTally Of(string sceneId, ColdTakeIndicator coldTake, string activeSceneId, string previewSceneId) =>
+        new(string.Equals(sceneId, coldTake.ProgramTallySceneId(activeSceneId), StringComparison.Ordinal),
+            string.Equals(sceneId, previewSceneId, StringComparison.Ordinal));
+}

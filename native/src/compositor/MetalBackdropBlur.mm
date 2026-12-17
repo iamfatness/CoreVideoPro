@@ -95,6 +95,86 @@ fragment float4 backdropComposite(BackdropVertexOut in [[stage_in]],
   value = value * (1.0 - c.tint.a) + c.tint.rgb * c.tint.a;
   return float4(value, alpha);
 }
+
+// #1420 focus pull (compositor/FocusBlur.h): the ALPHA-PRESERVING variants for
+// one graphics run (ruling 4), twins of kFocusPixelShaders in
+// D3D11BackdropBlur.cpp. A run is premultiplied BGRA on transparent, so every
+// stage carries all four channels. The constant struct is
+// FocusBlurShaderConstants (160 bytes). Every expression mirrors
+// compositor::focusBlurReference: integer reads, the same clamps, the same
+// summation order.
+struct FocusConstants {
+  int4 source;         // slice origin.xy in the atlas, max.xy (last texel, inclusive)
+  int4 low;            // lowWidth, lowHeight, downsample, radius
+  int4 stepv;          // blur direction
+  float4 weights[4];
+  float4 destination;  // x0, y0, x1, y1 (target px)
+  float4 revealEdge;   // as compositorOverlay: xy normal, z lead, w 1/width
+  float4 place;        // opacity
+};
+
+static float focusWeightAt(constant FocusConstants& c, int k) { return c.weights[k >> 2][k & 3]; }
+
+// Reads the atlas directly: the slice origin plus the cell, clamped to the slice.
+kernel void focusDownsample(texture2d<float, access::read> src [[texture(0)]],
+                            texture2d<float, access::write> dst [[texture(1)]],
+                            constant FocusConstants& c [[buffer(0)]],
+                            uint2 gid [[thread_position_in_grid]]) {
+  if (int(gid.x) >= c.low.x || int(gid.y) >= c.low.y) return;
+  int2 cell = int2(gid);
+  int d = c.low.z;
+  float4 sum = float4(0.0);
+  for (int v = 0; v < d; ++v) {
+    for (int u = 0; u < d; ++u) {
+      int2 p = min(c.source.xy + cell * d + int2(u, v), c.source.zw);
+      sum += src.read(uint2(p));
+    }
+  }
+  dst.write(sum / float(d * d), gid);
+}
+
+kernel void focusBlur(texture2d<float, access::read> src [[texture(0)]],
+                      texture2d<float, access::write> dst [[texture(1)]],
+                      constant FocusConstants& c [[buffer(0)]],
+                      uint2 gid [[thread_position_in_grid]]) {
+  if (int(gid.x) >= c.low.x || int(gid.y) >= c.low.y) return;
+  int2 cell = int2(gid);
+  int r = c.low.w;
+  float4 sum = float4(0.0);
+  for (int k = -r; k <= r; ++k) {
+    int2 p = clamp(cell + c.stepv.xy * k, int2(0), c.low.xy - 1);
+    sum += focusWeightAt(c, abs(k)) * src.read(uint2(p));
+  }
+  dst.write(sum, gid);
+}
+
+// The sharp run draw's coverage (pixel centre inside the destination), its
+// reveal-edge feather and opacity; premultiplied output for the premultiplied
+// blend (compositorOverlay's pipeline).
+fragment float4 focusComposite(BackdropVertexOut in [[stage_in]],
+                               texture2d<float, access::read> low [[texture(0)]],
+                               constant FocusConstants& c [[buffer(0)]]) {
+  float2 p = in.position.xy;
+  if (p.x < c.destination.x || p.x >= c.destination.z || p.y < c.destination.y || p.y >= c.destination.w)
+    discard_fragment();
+  float edge = c.revealEdge.w > 0.0 ? saturate((c.revealEdge.z - dot(c.revealEdge.xy, p)) * c.revealEdge.w) : 1.0;
+  float k = c.place.x * edge;
+  if (k <= 0.0) discard_fragment();
+  float2 slice = float2(c.source.zw - c.source.xy + 1);
+  float2 a = (p - c.destination.xy) / (c.destination.zw - c.destination.xy) * slice;
+  float2 q = a / float(c.low.z) - 0.5;
+  float2 f0 = floor(q);
+  float2 f = q - f0;
+  int2 i0 = clamp(int2(f0), int2(0), c.low.xy - 1);
+  int2 i1 = clamp(int2(f0) + 1, int2(0), c.low.xy - 1);
+  float4 t00 = low.read(uint2(i0.x, i0.y));
+  float4 t10 = low.read(uint2(i1.x, i0.y));
+  float4 t01 = low.read(uint2(i0.x, i1.y));
+  float4 t11 = low.read(uint2(i1.x, i1.y));
+  float4 top = t00 + (t10 - t00) * f.x;
+  float4 bottom = t01 + (t11 - t01) * f.x;
+  return (top + (bottom - top) * f.y) * k;
+}
 )MSL";
 
 }  // namespace
@@ -119,10 +199,18 @@ bool MetalBackdropBlur::initialize(id<MTLDevice> device, std::string& error) {
   id<MTLFunction> blur = [library newFunctionWithName:@"backdropBlur"];
   id<MTLFunction> vertexFn = [library newFunctionWithName:@"backdropVertex"];
   id<MTLFunction> fragmentFn = [library newFunctionWithName:@"backdropComposite"];
-  if (!down || !blur || !vertexFn || !fragmentFn) { error = "backdrop shader functions missing"; return false; }
+  id<MTLFunction> focusDown = [library newFunctionWithName:@"focusDownsample"];
+  id<MTLFunction> focusBlurFn = [library newFunctionWithName:@"focusBlur"];
+  id<MTLFunction> focusFragment = [library newFunctionWithName:@"focusComposite"];
+  if (!down || !blur || !vertexFn || !fragmentFn || !focusDown || !focusBlurFn || !focusFragment) {
+    error = "backdrop shader functions missing";
+    return false;
+  }
   downsample_ = [device newComputePipelineStateWithFunction:down error:&nsError];
   blur_ = downsample_ ? [device newComputePipelineStateWithFunction:blur error:&nsError] : nil;
-  if (!downsample_ || !blur_) {
+  focusDownsample_ = blur_ ? [device newComputePipelineStateWithFunction:focusDown error:&nsError] : nil;
+  focusBlur_ = focusDownsample_ ? [device newComputePipelineStateWithFunction:focusBlurFn error:&nsError] : nil;
+  if (!downsample_ || !blur_ || !focusDownsample_ || !focusBlur_) {
     error = nsError ? nsError.localizedDescription.UTF8String : "backdrop compute pipeline failed";
     return false;
   }
@@ -140,6 +228,14 @@ bool MetalBackdropBlur::initialize(id<MTLDevice> device, std::string& error) {
   composite_ = [device newRenderPipelineStateWithDescriptor:desc error:&nsError];
   if (!composite_) {
     error = nsError ? nsError.localizedDescription.UTF8String : "backdrop render pipeline failed";
+    return false;
+  }
+  // #1420 focus: the compositor's premultiplied overlay blend (One, 1 - SrcAlpha).
+  desc.fragmentFunction = focusFragment;
+  color.sourceRGBBlendFactor = MTLBlendFactorOne;
+  focusComposite_ = [device newRenderPipelineStateWithDescriptor:desc error:&nsError];
+  if (!focusComposite_) {
+    error = nsError ? nsError.localizedDescription.UTF8String : "focus render pipeline failed";
     return false;
   }
   ready_ = true;
@@ -219,6 +315,73 @@ bool MetalBackdropBlur::apply(id<MTLCommandBuffer> commandBuffer, id<MTLTexture>
   [render setRenderPipelineState:composite_];
   [render setFragmentTexture:lowA_ atIndex:0];
   [render setFragmentBytes:&place length:sizeof(place) atIndex:0];
+  [render drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+  [render endEncoding];
+  return true;
+}
+
+bool MetalBackdropBlur::applyRun(id<MTLCommandBuffer> commandBuffer, id<MTLTexture> atlas, id<MTLTexture> target,
+                                 const compositor::FocusBlurDraw& draw) {
+  const auto& region = draw.region;
+  if (!ready_ || !lowA_ || !commandBuffer || !atlas || !target || draw.bounds.empty()) return false;
+  const int atlasWidth = int(atlas.width), atlasHeight = int(atlas.height);
+  const int targetWidth = int(target.width), targetHeight = int(target.height);
+  if (target.pixelFormat != MTLPixelFormatBGRA8Unorm || !(target.usage & MTLTextureUsageRenderTarget) ||
+      !(atlas.usage & MTLTextureUsageShaderRead) || atlasWidth <= 0 || atlasHeight <= 0)
+    return false;
+  if (region.lowWidth <= 0 || region.lowHeight <= 0 || region.lowWidth > int(lowA_.width) ||
+      region.lowHeight > int(lowA_.height))
+    return false;
+  if (draw.bounds.x0 < 0 || draw.bounds.y0 < 0 || draw.bounds.x1 > targetWidth || draw.bounds.y1 > targetHeight)
+    return false;
+  if (region.x0 < 0 || region.y0 < 0 || region.x0 >= atlasWidth || region.y0 >= atlasHeight) return false;
+  // Loads stop at the slice, and never past the atlas (as focusBlurReference).
+  const auto constants = [&](int stepX, int stepY) {
+    auto c = compositor::focusBlurConstants(draw, stepX, stepY);
+    c.source[2] = std::min(c.source[2], atlasWidth - 1);
+    c.source[3] = std::min(c.source[3], atlasHeight - 1);
+    return c;
+  };
+  const auto base = constants(0, 0);
+  if (base.source[2] < region.x0 || base.source[3] < region.y0) return false;
+  const auto horizontal = constants(1, 0);
+  const auto vertical = constants(0, 1);
+  const MTLSize group = MTLSizeMake(16, 16, 1);
+  const MTLSize groups = MTLSizeMake(NSUInteger((region.lowWidth + 15) / 16), NSUInteger((region.lowHeight + 15) / 16), 1);
+  // 1. downsample straight from the atlas slice (no copy), 2./3. the separable Gaussian.
+  id<MTLComputeCommandEncoder> compute = [commandBuffer computeCommandEncoder];
+  if (!compute) return false;
+  [compute setComputePipelineState:focusDownsample_];
+  [compute setTexture:atlas atIndex:0];
+  [compute setTexture:lowA_ atIndex:1];
+  [compute setBytes:&base length:sizeof(base) atIndex:0];
+  [compute dispatchThreadgroups:groups threadsPerThreadgroup:group];
+  [compute setComputePipelineState:focusBlur_];
+  [compute setTexture:lowA_ atIndex:0];
+  [compute setTexture:lowB_ atIndex:1];
+  [compute setBytes:&horizontal length:sizeof(horizontal) atIndex:0];
+  [compute dispatchThreadgroups:groups threadsPerThreadgroup:group];
+  [compute setTexture:lowB_ atIndex:0];
+  [compute setTexture:lowA_ atIndex:1];
+  [compute setBytes:&vertical length:sizeof(vertical) atIndex:0];
+  [compute dispatchThreadgroups:groups threadsPerThreadgroup:group];
+  [compute endEncoding];
+
+  // 4. composite into the target, scissored to the bounds, premultiplied over.
+  MTLRenderPassDescriptor* pass = [MTLRenderPassDescriptor renderPassDescriptor];
+  pass.colorAttachments[0].texture = target;
+  pass.colorAttachments[0].loadAction = MTLLoadActionLoad;
+  pass.colorAttachments[0].storeAction = MTLStoreActionStore;
+  id<MTLRenderCommandEncoder> render = [commandBuffer renderCommandEncoderWithDescriptor:pass];
+  if (!render) return false;
+  MTLViewport viewport{0.0, 0.0, double(targetWidth), double(targetHeight), 0.0, 1.0};
+  [render setViewport:viewport];
+  MTLScissorRect scissor{NSUInteger(draw.bounds.x0), NSUInteger(draw.bounds.y0),
+                         NSUInteger(draw.bounds.width()), NSUInteger(draw.bounds.height())};
+  [render setScissorRect:scissor];
+  [render setRenderPipelineState:focusComposite_];
+  [render setFragmentTexture:lowA_ atIndex:0];
+  [render setFragmentBytes:&base length:sizeof(base) atIndex:0];
   [render drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
   [render endEncoding];
   return true;

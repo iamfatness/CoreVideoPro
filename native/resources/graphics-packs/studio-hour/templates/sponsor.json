@@ -1,7 +1,7 @@
 {
  "schemaVersion": 1,
  "templateId": "studio-hour-sponsor",
- "templateVersion": 1,
+ "templateVersion": 2,
  "name": "Studio Hour sponsor card",
  "family": "lower-third",
  "canvas": {
@@ -54,6 +54,7 @@
     "dy": 8,
     "blur": 15
    },
+   "role": "plate",
    "fixed": true
   },
   {
@@ -66,7 +67,8 @@
    "fill": {
     "token": "brand.primary"
    },
-   "cornerRadius": 17
+   "cornerRadius": 17,
+   "role": "accent"
   },
   {
    "id": "wave-0",
@@ -77,7 +79,8 @@
    "height": 5,
    "fill": {
     "token": "brand.accent"
-   }
+   },
+   "role": "accent"
   },
   {
    "id": "wave-1",
@@ -90,7 +93,8 @@
    "stroke": {
     "token": "brand.accent"
    },
-   "strokeWidth": 5
+   "strokeWidth": 5,
+   "role": "accent"
   },
   {
    "id": "wave-2",
@@ -103,7 +107,8 @@
    "stroke": {
     "token": "brand.accent"
    },
-   "strokeWidth": 5
+   "strokeWidth": 5,
+   "role": "accent"
   },
   {
    "id": "wave-3",
@@ -116,7 +121,8 @@
    "stroke": {
     "token": "brand.accent"
    },
-   "strokeWidth": 5
+   "strokeWidth": 5,
+   "role": "accent"
   },
   {
    "id": "wave-4",
@@ -129,7 +135,8 @@
    "stroke": {
     "token": "brand.accent"
    },
-   "strokeWidth": 5
+   "strokeWidth": 5,
+   "role": "accent"
   },
   {
    "id": "wave-5",
@@ -142,7 +149,8 @@
    "stroke": {
     "token": "brand.accent"
    },
-   "strokeWidth": 5
+   "strokeWidth": 5,
+   "role": "accent"
   },
   {
    "id": "wave-6",
@@ -153,7 +161,8 @@
    "height": 5,
    "fill": {
     "token": "brand.accent"
-   }
+   },
+   "role": "accent"
   },
   {
    "id": "label-text",
@@ -177,7 +186,8 @@
    "overflow": "ellipsis",
    "opacity": 0.68,
    "textTransform": "uppercase",
-   "letterSpacing": 0.1
+   "letterSpacing": 0.1,
+   "role": "label"
   },
   {
    "id": "sponsor-text",
@@ -198,7 +208,8 @@
    },
    "align": "left",
    "maxLines": 1,
-   "overflow": "ellipsis"
+   "overflow": "ellipsis",
+   "role": "primary"
   }
  ],
  "animations": {

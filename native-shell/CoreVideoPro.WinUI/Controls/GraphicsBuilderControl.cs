@@ -205,7 +205,7 @@ public sealed partial class GraphicsBuilderControl : UserControl
         _anchor.SelectionChanged += (_, _) => { if (!_loading && _anchor.SelectedIndex >= 0 && _session?.Draft is not null && EffectivePlacement() is { } p) { _session.SetPlacement(p with { Anchor = GraphicsBuilder.AnchorChoices[_anchor.SelectedIndex].Id }); SnapToSafeArea(); _dirty = true; RefreshSaveButton(); } };
         _scale.ValueChanged += (_, _) => { if (!_loading && _session?.Draft is not null && EffectivePlacement() is { } p) { _session.SetPlacement(p with { Scale = Math.Round(_scale.Value / 100, 2) }); SnapToSafeArea(); _dirty = true; RefreshSaveButton(); } };
         _resetPlacement.Click += (_, _) => { if (_session?.Draft is not null) { _session.SetPlacement(_session.Template?.DefaultPlacement); SnapToSafeArea(); _dirty = true; RefreshPlacementControls(); RefreshSaveButton(); } };
-        _motion.SelectionChanged += (_, _) => { if (!_loading) { _dirty = true; _speed.IsEnabled = SelectedMotionPreset != "cut" || _packMotion; RefreshSaveButton(); } };
+        _motion.SelectionChanged += (_, _) => { if (!_loading) { _dirty = true; _speed.IsEnabled = SelectedMotionPreset != "cut" || PackMotionList; RefreshSaveButton(); } };
         _speed.SelectionChanged += (_, _) => { if (!_loading) { _dirty = true; RefreshSaveButton(); } };
         _name.TextChanged += (_, _) => { if (!_loading) { _dirty = true; RefreshSaveButton(); } };
         _sponsorPick.Click += async (_, _) => await PickSponsorAsync();
@@ -868,17 +868,22 @@ public sealed partial class GraphicsBuilderControl : UserControl
         } finally { _loading = wasLoading; }
     }
 
-    /// <summary>A pack look lists "Pack default" first (its own authored motion) and speeds as multipliers (slice 11).</summary>
-    private string SelectedMotionPreset => _packMotion
+    /// <summary>A graphic that plays a pack's motion style lists "&lt;Pack&gt; motion" first (its own layered motion, row Motion null) and speeds
+    /// as multipliers that apply to it too (slice 11, #1420 Task 13); Fade, Cut and Slide play whole.</summary>
+    private string SelectedMotionPreset => PackMotionList
         ? (_motion.SelectedIndex <= 0 ? PackMotionId : GraphicsBuilder.MotionPresets[Math.Min(_motion.SelectedIndex - 1, GraphicsBuilder.MotionPresets.Count - 1)].Id)
         : GraphicsBuilder.MotionPresets[Math.Max(0, _motion.SelectedIndex)].Id;
-    private NativeGraphicsAnimations? SelectedMotion => _packMotion
-        ? SelectedMotionPreset switch { PackMotionId => null, "default" => PackFade, var id => GraphicsBuilder.MotionFor(id, 300) }
+    private NativeGraphicsAnimations? SelectedMotion => PackMotionList
+        ? GraphicsBuilder.PackListMotion(SelectedMotionPreset, _heldMotion)
         : GraphicsBuilder.MotionFor(SelectedMotionPreset, GraphicsBuilder.MotionSpeeds[Math.Max(0, _speed.SelectedIndex)].Ms);
-    private double? SelectedSpeed => _packMotion ? GraphicsBuilder.SpeedChoices[Math.Clamp(_speed.SelectedIndex, 0, GraphicsBuilder.SpeedChoices.Count - 1)].Speed : null;
+    private double? SelectedSpeed => PackMotionList ? GraphicsBuilder.SpeedChoices[Math.Clamp(_speed.SelectedIndex, 0, GraphicsBuilder.SpeedChoices.Count - 1)].Speed : null;
+    /// <summary>The motion the pack list was last set to (a loaded row's, or one carried across a list swap): kept exactly while its preset
+    /// stays picked (<see cref="GraphicsBuilder.PackListMotion"/>).</summary>
+    private NativeGraphicsAnimations? _heldMotion;
     private void SetMotion(NativeGraphicsAnimations? motion, double? speed = null)
     {
-        if (_packMotion) {
+        _heldMotion = motion;
+        if (PackMotionList) {
             var preset = motion is null ? PackMotionId : GraphicsBuilder.MotionPresetOf(motion).PresetId;
             _motion.SelectedIndex = preset == PackMotionId ? 0 : 1 + Math.Max(0, GraphicsBuilder.MotionPresets.ToList().FindIndex(m => m.Id == preset));
             var index = GraphicsBuilder.SpeedChoices.ToList().FindIndex(c => Math.Abs(c.Speed - (speed ?? 1)) < .001);

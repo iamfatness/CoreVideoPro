@@ -99,6 +99,11 @@ public sealed record GraphicsShowDocument
     /// <see cref="SoloNamesMigrated2"/>). Additive in schema 3; omitted while false.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool SoloNamesUntiedRepaired { get; init; }
+    /// <summary>#1420 O1: the one-time pack motion upgrade has run for this show (rows on built-in pack looks re-pinned to the newest shipped
+    /// version; the old default Fade became Pack motion; <see cref="GraphicsPackMotionMigration"/>). Additive in schema 3; omitted while false.
+    /// Show files do not carry it (like <see cref="NameEachTileMigrated"/>): an import keeps this show's flag.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool PackMotionMigrated { get; init; }
     /// <summary>P3 Task 8: the operator chose "Don't ask again" on the layouts-to-scene-ties offer. Additive in schema 3; omitted while false.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool SceneTieOfferDismissed { get; init; }

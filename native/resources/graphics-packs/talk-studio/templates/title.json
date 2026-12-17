@@ -1,7 +1,7 @@
 {
  "schemaVersion": 1,
  "templateId": "talk-studio-title",
- "templateVersion": 1,
+ "templateVersion": 2,
  "name": "Talk Studio full-width title",
  "family": "title",
  "canvas": {
@@ -47,20 +47,7 @@
     "token": "brand.primary"
    },
    "cornerRadius": 75.0,
-   "animations": {
-    "in": {
-     "type": "pop",
-     "startMs": 0,
-     "durationMs": 400,
-     "easing": "ease-out"
-    },
-    "out": {
-     "type": "fade",
-     "startMs": 0,
-     "durationMs": 200,
-     "easing": "ease-in"
-    }
-   }
+   "role": "plate"
   },
   {
    "id": "sub-pill",
@@ -73,20 +60,7 @@
     "token": "brand.secondary"
    },
    "cornerRadius": 36.0,
-   "animations": {
-    "in": {
-     "type": "pop",
-     "startMs": 90,
-     "durationMs": 400,
-     "easing": "ease-out"
-    },
-    "out": {
-     "type": "fade",
-     "startMs": 0,
-     "durationMs": 200,
-     "easing": "ease-in"
-    }
-   }
+   "role": "plate"
   },
   {
    "id": "heading-text",
@@ -108,20 +82,7 @@
    "align": "center",
    "maxLines": 1,
    "overflow": "ellipsis",
-   "animations": {
-    "in": {
-     "type": "pop",
-     "startMs": 90,
-     "durationMs": 400,
-     "easing": "ease-out"
-    },
-    "out": {
-     "type": "fade",
-     "startMs": 0,
-     "durationMs": 200,
-     "easing": "ease-in"
-    }
-   }
+   "role": "primary"
   },
   {
    "id": "subtitle-text",
@@ -143,25 +104,14 @@
    "align": "center",
    "maxLines": 1,
    "overflow": "ellipsis",
-   "animations": {
-    "in": {
-     "type": "pop",
-     "startMs": 180,
-     "durationMs": 400,
-     "easing": "ease-out"
-    },
-    "out": {
-     "type": "fade",
-     "startMs": 0,
-     "durationMs": 200,
-     "easing": "ease-in"
-    }
-   }
+   "role": "secondary"
   }
  ],
  "animations": {
   "in": {
-   "type": "none"
+   "type": "fade",
+   "durationMs": 200,
+   "easing": "ease-out"
   },
   "out": {
    "type": "fade",

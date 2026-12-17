@@ -1,7 +1,7 @@
 {
  "schemaVersion": 1,
  "templateId": "worship-grace-glass-lower-third",
- "templateVersion": 1,
+ "templateVersion": 2,
  "name": "Worship Grace glass lower third",
  "family": "lower-third",
  "canvas": {
@@ -50,7 +50,8 @@
    "cornerRadius": 16,
    "backdrop": {
     "blur": 24
-   }
+   },
+   "role": "plate"
   },
   {
    "id": "veil",
@@ -63,7 +64,8 @@
     "token": "brand.primary"
    },
    "cornerRadius": 16,
-   "opacity": 0.4
+   "opacity": 0.4,
+   "role": "plate"
   },
   {
    "id": "name-text",
@@ -85,21 +87,7 @@
    "align": "left",
    "maxLines": 1,
    "overflow": "ellipsis",
-   "animations": {
-    "in": {
-     "type": "rise",
-     "startMs": 150,
-     "durationMs": 800,
-     "easing": "ease-in-out",
-     "distance": 6
-    },
-    "out": {
-     "type": "fade",
-     "startMs": 0,
-     "durationMs": 400,
-     "easing": "ease-in-out"
-    }
-   }
+   "role": "primary"
   },
   {
    "id": "rule",
@@ -111,21 +99,7 @@
    "fill": {
     "token": "brand.accent"
    },
-   "animations": {
-    "in": {
-     "type": "rise",
-     "startMs": 0,
-     "durationMs": 800,
-     "easing": "ease-in-out",
-     "distance": 6
-    },
-    "out": {
-     "type": "fade",
-     "startMs": 0,
-     "durationMs": 400,
-     "easing": "ease-in-out"
-    }
-   }
+   "role": "accent"
   },
   {
    "id": "title-text",
@@ -149,21 +123,7 @@
    "overflow": "ellipsis",
    "textTransform": "uppercase",
    "letterSpacing": 0.12,
-   "animations": {
-    "in": {
-     "type": "rise",
-     "startMs": 300,
-     "durationMs": 800,
-     "easing": "ease-in-out",
-     "distance": 6
-    },
-    "out": {
-     "type": "fade",
-     "startMs": 0,
-     "durationMs": 400,
-     "easing": "ease-in-out"
-    }
-   }
+   "role": "secondary"
   }
  ],
  "animations": {

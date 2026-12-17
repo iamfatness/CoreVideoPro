@@ -1,7 +1,7 @@
 {
  "schemaVersion": 1,
  "templateId": "corporate-clarity-webinar-title",
- "templateVersion": 1,
+ "templateVersion": 2,
  "name": "Corporate Clarity webinar title card",
  "family": "title",
  "canvas": {
@@ -71,7 +71,8 @@
     "dy": 8,
     "blur": 24,
     "spread": 0
-   }
+   },
+   "role": "plate"
   },
   {
    "id": "band",
@@ -96,7 +97,8 @@
     ]
    },
    "cornerRadius": 8,
-   "opacity": 0.25
+   "opacity": 0.25,
+   "role": "plate"
   },
   {
    "id": "kicker-plate",
@@ -108,7 +110,8 @@
    "fill": {
     "token": "brand.accent"
    },
-   "cornerRadius": 26
+   "cornerRadius": 26,
+   "role": "plate"
   },
   {
    "id": "kicker-text",
@@ -131,7 +134,8 @@
    "maxLines": 1,
    "overflow": "ellipsis",
    "textTransform": "uppercase",
-   "letterSpacing": 0.1
+   "letterSpacing": 0.1,
+   "role": "label"
   },
   {
    "id": "heading-text",
@@ -153,21 +157,7 @@
    "align": "left",
    "maxLines": 2,
    "overflow": "wrap-then-ellipsis",
-   "animations": {
-    "in": {
-     "type": "rise",
-     "startMs": 150,
-     "durationMs": 300,
-     "easing": "quint-out",
-     "distance": 8
-    },
-    "out": {
-     "type": "fade",
-     "startMs": 0,
-     "durationMs": 200,
-     "easing": "ease-in"
-    }
-   }
+   "role": "primary"
   },
   {
    "id": "presenter-text",
@@ -189,25 +179,7 @@
    "align": "left",
    "maxLines": 1,
    "overflow": "ellipsis",
-   "stagger": {
-    "by": "word",
-    "ms": 80
-   },
-   "animations": {
-    "in": {
-     "type": "rise",
-     "startMs": 230,
-     "durationMs": 300,
-     "easing": "quint-out",
-     "distance": 8
-    },
-    "out": {
-     "type": "fade",
-     "startMs": 0,
-     "durationMs": 200,
-     "easing": "ease-in"
-    }
-   }
+   "role": "secondary"
   },
   {
    "id": "date-text",
@@ -229,25 +201,7 @@
    "align": "left",
    "maxLines": 1,
    "overflow": "ellipsis",
-   "stagger": {
-    "by": "word",
-    "ms": 80
-   },
-   "animations": {
-    "in": {
-     "type": "rise",
-     "startMs": 310,
-     "durationMs": 300,
-     "easing": "quint-out",
-     "distance": 8
-    },
-    "out": {
-     "type": "fade",
-     "startMs": 0,
-     "durationMs": 200,
-     "easing": "ease-in"
-    }
-   }
+   "role": "secondary"
   }
  ],
  "animations": {

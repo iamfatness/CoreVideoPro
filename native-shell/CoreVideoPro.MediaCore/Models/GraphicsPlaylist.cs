@@ -144,7 +144,9 @@ public sealed record GraphicsPlaylistRow
 
     public static bool ValidTransition(NativeGraphicsTransition t) =>
         t.Type is "none" or "fade" or "slide" && t.Direction is "left" or "right" or "up" or "down" &&
-        t.Easing is "linear" or "ease-in" or "ease-out" or "ease-in-out" && double.IsFinite(t.DurationMs) && t.DurationMs is >= 0 and <= 3000;
+        t.Easing is "linear" or "ease-in" or "ease-out" or "ease-in-out" or "expo-out" or "quint-out" or "back-out" &&
+        // #1420 Task 4: back-out overshoots 1, which a fade would show as opacity past 1: only a slide may use it (the core's rule).
+        (t.Easing != "back-out" || t.Type == "slide") && double.IsFinite(t.DurationMs) && t.DurationMs is >= 0 and <= 3000;
     public static bool ValidMotion(NativeGraphicsAnimations? motion) => motion is null || (ValidTransition(motion.In) && ValidTransition(motion.Out) && ValidSpeed(motion.Speed));
     /// <summary>The core's `animations.speed` range.</summary>
     public static bool ValidSpeed(double? speed) => speed is null || (double.IsFinite(speed.Value) && speed.Value is >= 0.25 and <= 4);

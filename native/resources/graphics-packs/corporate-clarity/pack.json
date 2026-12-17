@@ -2,7 +2,7 @@
  "id": "corporate-clarity",
  "name": "Corporate: Clarity",
  "genre": "corporate",
- "version": "1.1.0",
+ "version": "1.2.0",
  "palettes": [
   "palettes/clarity-blue.json",
   "palettes/graphite.json",
@@ -47,6 +47,63 @@
   "templates/bulletin-sidebar.json",
   "templates/qa-question.json"
  ],
+ "motion": {
+  "in": {
+   "order": [
+    "plate",
+    "accent",
+    "primary",
+    "secondary",
+    "label",
+    "media"
+   ],
+   "gapMs": 90,
+   "roles": {
+    "plate": {
+     "type": "push",
+     "durationMs": 380,
+     "easing": "expo-out",
+     "from": 1.04
+    },
+    "accent": {
+     "type": "wipe",
+     "durationMs": 260,
+     "easing": "quint-out",
+     "direction": "down"
+    },
+    "primary": {
+     "type": "rise",
+     "durationMs": 320,
+     "easing": "back-out",
+     "distance": 10,
+     "overshoot": 0.3,
+     "stagger": {
+      "by": "word",
+      "ms": 35
+     }
+    },
+    "secondary": {
+     "type": "fade",
+     "durationMs": 300,
+     "easing": "ease-out"
+    },
+    "label": {
+     "type": "fade",
+     "durationMs": 240,
+     "easing": "ease-out"
+    },
+    "media": {
+     "type": "fade",
+     "durationMs": 240,
+     "easing": "ease-out"
+    }
+   }
+  },
+  "out": {
+   "mirror": true,
+   "speed": 1.6
+  }
+ },
  "metadata": {
   "status": "Wave 1 (graphics styles slice 10).",
   "defaultPalette": "palettes/clarity-blue.json",

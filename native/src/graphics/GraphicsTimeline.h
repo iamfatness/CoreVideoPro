@@ -1,5 +1,6 @@
 #pragma once
 
+#include "graphics/GraphicsEasing.h"
 #include "rpc/Json.h"
 #include <algorithm>
 #include <cmath>
@@ -29,7 +30,10 @@ struct GraphicsTransition {
     }
     if (next.type != "none" && next.type != "fade" && next.type != "slide") return false;
     if (next.direction != "left" && next.direction != "right" && next.direction != "up" && next.direction != "down") return false;
-    if (next.easing != "linear" && next.easing != "ease-in" && next.easing != "ease-out" && next.easing != "ease-in-out") return false;
+    if (next.easing != "linear" && next.easing != "ease-in" && next.easing != "ease-out" && next.easing != "ease-in-out" &&
+        next.easing != "expo-out" && next.easing != "quint-out" && next.easing != "back-out") return false;
+    // back-out overshoots 1, which a fade would show as opacity past 1: only a slide may use it.
+    if (next.easing == "back-out" && next.type != "slide") return false;
     output = std::move(next);
     return true;
   }
@@ -52,9 +56,9 @@ class GraphicsTimeline {
   struct Sample { double alpha = 0, x = 0, y = 0; };
   Sample sample(double nowMs) const {
     const double t = durationMs_ == 0 ? 1 : std::clamp((nowMs - startedMs_) / durationMs_, 0., 1.);
-    const double p = easing_ == "ease-in" ? t * t : easing_ == "ease-out" ? t * (2 - t) :
-        easing_ == "ease-in-out" ? t * t * (3 - 2 * t) : t;
-    return {from_.alpha + (to_.alpha - from_.alpha) * p,
+    const double p = motionEase(easing_, t);
+    // back-out overshoots, so alpha is clamped to [0, 1] (x and y may overshoot).
+    return {std::clamp(from_.alpha + (to_.alpha - from_.alpha) * p, 0., 1.),
             from_.x + (to_.x - from_.x) * p, from_.y + (to_.y - from_.y) * p};
   }
   bool settled(double nowMs) const { return durationMs_ == 0 || nowMs - startedMs_ >= durationMs_; }

@@ -126,9 +126,9 @@ enum GraphicsCommandRequest {
         // P3: arm (or clear) "no tie entries" for the next cut into a scene (GraphicsCommandGateway.cs). Library action: no instance.
         "graphics.cut.ties": ["sceneId", "suppressEntries"],
         "graphics.instance.create": ["templateId", "templateVersion", "scope", "sceneId", "sourceId", "fields", "style", "palette",
-                                     "animations", "binding", "placement", "image"],
+                                     "motionStyle", "animations", "binding", "placement", "image"],
         "graphics.instance.update": ["label", "rackOrder", "templateVersion", "target", "sourceId", "fields", "style", "palette",
-                                     "animations", "binding", "placement", "image"],
+                                     "motionStyle", "animations", "binding", "placement", "image"],
         "graphics.instance.cue": ["rideTake", "cueOwner"],
         "graphics.instance.trigger": ["action", "target", "cueOwner"],
         "graphics.clock.control": ["action", "configuration", "expectedClockRevision"],
@@ -192,6 +192,11 @@ enum GraphicsCommandRequest {
                 continue
             }
             if objectFields.contains(name) { continue }
+            // #1420: a pack id or null (none); the core refuses an id that names no installed pack.
+            if name == "motionStyle" {
+                guard value is NSNull || (value as? String).map({ validId($0) }) == true else { return refuse("invalid-motion-style") }
+                continue
+            }
             if name == "manifest" {
                 guard let manifest = value as? String, !manifest.isEmpty, manifest.utf8.count <= 256 * 1024 else { return refuse() }
                 continue

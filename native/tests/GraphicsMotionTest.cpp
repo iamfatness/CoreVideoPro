@@ -12,6 +12,71 @@ TEST(GraphicsMotion, EasingMatchesTheWholeGraphicTimeline) {
   EXPECT_EQ(.25, motionEase("ease-in", .5));
   EXPECT_EQ(.5, motionEase("ease-in-out", .5));
   EXPECT_EQ(.3, motionEase("linear", .3));
+  // Every easing, through the whole-graphic timeline: slide moves x by the shared ease.
+  for (const char* name : {"linear", "ease-in", "ease-out", "ease-in-out", "expo-out", "quint-out", "back-out"}) {
+    GraphicsTimeline timeline;
+    GraphicsTransition transition{"slide", "right", name, 1000};
+    timeline.show(transition, 0);
+    for (double t : {0., .25, .5, .8, 1.})
+      EXPECT_NEAR(1 - motionEase(name, t), timeline.sample(t * 1000).x, 1e-12) << name << " " << t;
+  }
+}
+
+TEST(GraphicsMotion, BackOutOvershootsThenSettles) {
+  EXPECT_EQ(0., motionEase("back-out", 0));
+  EXPECT_EQ(1., motionEase("back-out", 1));
+  EXPECT_EQ(.875, motionEase("back-out", .5, 0));
+  for (auto [overshoot, peak] : {std::pair{.5, 1.0999}, std::pair{1., 1.3012}}) {
+    double best = 0, at = 0;
+    for (int i = 0; i <= 10000; ++i) {
+      const double t = i / 10000.;
+      const double v = motionEase("back-out", t, overshoot);
+      if (v > best) { best = v; at = t; }
+    }
+    EXPECT_NEAR(peak, best, 1e-3);
+    if (overshoot == .5) EXPECT_NEAR(.580, at, .01);
+  }
+}
+
+TEST(GraphicsMotion, WholeGraphicTransitionAcceptsTheNewEasings) {
+  const auto read = [](const char* type, const char* easing) {
+    GraphicsTransition out;
+    corevideo::rpc::Json::Object object{{"type", type}, {"easing", easing}, {"durationMs", 300}};
+    return GraphicsTransition::read(corevideo::rpc::Json(object), out);
+  };
+  EXPECT_TRUE(read("slide", "expo-out"));
+  EXPECT_TRUE(read("fade", "quint-out"));
+  EXPECT_TRUE(read("slide", "back-out"));
+  EXPECT_FALSE(read("fade", "back-out"));  // overshoot would push opacity past 1
+  EXPECT_FALSE(read("none", "back-out"));
+  EXPECT_FALSE(read("slide", "bounce"));
+}
+
+TEST(GraphicsMotion, BackOutNeverLeavesOpacityRange) {
+  GraphicsLayerMotion motion;
+  motion.type = "rise"; motion.easing = "back-out"; motion.durationMs = 1000; motion.distance = 40;
+  const GraphicsBox box{0, 0, 100, 50};
+  for (auto phase : {GraphicsMotionPhase::In, GraphicsMotionPhase::Out})
+    for (int i = 0; i <= 100; ++i) {
+      const auto s = sampleUnit(motion, box, {}, phase, i * 10.);
+      EXPECT_GE(s.opacity, 0.); EXPECT_LE(s.opacity, 1.);
+    }
+  motion.type = "pop";
+  for (auto phase : {GraphicsMotionPhase::In, GraphicsMotionPhase::Out})
+    for (int i = 0; i <= 100; ++i) {
+      const auto s = sampleUnit(motion, box, {}, phase, i * 10.);
+      EXPECT_GE(s.opacity, 0.); EXPECT_LE(s.opacity, 1.);
+    }
+  motion.type = "rise";
+  // Out phase really overshoots: the offset goes past zero then back (q below 0).
+  EXPECT_GT(sampleUnit(motion, box, {}, GraphicsMotionPhase::Out, 580).transform.ty, 40.);
+  // Whole-graphic slide alpha is clamped too.
+  GraphicsTimeline timeline;
+  timeline.show({"slide", "left", "back-out", 1000}, 0);
+  for (int i = 0; i <= 100; ++i) {
+    const auto s = timeline.sample(i * 10.);
+    EXPECT_GE(s.alpha, 0.); EXPECT_LE(s.alpha, 1.);
+  }
 }
 
 TEST(GraphicsMotion, PreviewPlayModesMapToPhases) {
@@ -103,6 +168,192 @@ TEST(GraphicsMotion, PopOvershootsAboutTheCentreAndGrowScalesFromItsEdge) {
   const auto grow = sampleUnit(motion, box, {}, Phase::In, 500).transform.apply(box);
   EXPECT_NEAR(50., grow.height, 1e-9);
   EXPECT_NEAR(150., grow.y + grow.height, 1e-9);
+}
+
+TEST(GraphicsMotion, PushScalesFromItsStartScaleToOneWhileFadingIn) {
+  const GraphicsBox box{100, 100, 200, 50};
+  GraphicsLayerMotion motion;
+  motion.type = "push";
+  motion.from = 1.06;
+  motion.durationMs = 1000;
+  motion.easing = "linear";
+  const auto start = sampleUnit(motion, box, {}, Phase::In, 0);
+  EXPECT_NEAR(1.06, start.transform.sx, 1e-12);
+  EXPECT_NEAR(1.06, start.transform.sy, 1e-12);
+  EXPECT_EQ(0., start.opacity);
+  const auto half = sampleUnit(motion, box, {}, Phase::In, 500);
+  EXPECT_NEAR(1.03, half.transform.sx, 1e-12);
+  EXPECT_NEAR(.5, half.opacity, 1e-12);
+  const auto settled = sampleUnit(motion, box, {}, Phase::Settled, 0);
+  EXPECT_EQ(1., settled.transform.sx);
+  EXPECT_EQ(0., settled.transform.tx);
+  EXPECT_EQ(0., settled.transform.ty);
+  EXPECT_EQ(1., settled.opacity);
+  for (int ms : {0, 250, 500, 750, 1000}) {
+    const auto placed = sampleUnit(motion, box, {}, Phase::In, ms).transform.apply(box);
+    EXPECT_NEAR(200., placed.x + placed.width / 2, 1e-9) << ms;
+    EXPECT_NEAR(125., placed.y + placed.height / 2, 1e-9) << ms;
+  }
+  // A pull-in starts smaller; the out phase runs the same curve backwards.
+  motion.from = .9;
+  EXPECT_NEAR(.9, sampleUnit(motion, box, {}, Phase::In, 0).transform.sx, 1e-12);
+  EXPECT_NEAR(.95, sampleUnit(motion, box, {}, Phase::Out, 500).transform.sx, 1e-12);
+  EXPECT_NEAR(.9, sampleUnit(motion, box, {}, Phase::Out, 1000).transform.sx, 1e-12);
+}
+
+TEST(GraphicsMotion, PushHeldEdgeStaysPut) {
+  const GraphicsBox box{100, 100, 200, 50};
+  GraphicsLayerMotion motion;
+  motion.type = "push";
+  motion.from = 1.2;
+  motion.durationMs = 1000;
+  motion.easing = "linear";
+  motion.anchored = true;
+  motion.direction = "left";
+  for (int ms : {0, 300, 700}) {
+    const auto placed = sampleUnit(motion, box, {}, Phase::In, ms).transform.apply(box);
+    EXPECT_NEAR(100., placed.x, 1e-9) << ms;
+  }
+  motion.direction = "right";
+  EXPECT_NEAR(300., [&] { const auto b = sampleUnit(motion, box, {}, Phase::In, 300).transform.apply(box); return b.x + b.width; }(), 1e-9);
+  motion.direction = "up";
+  EXPECT_NEAR(100., sampleUnit(motion, box, {}, Phase::In, 300).transform.apply(box).y, 1e-9);
+  motion.direction = "down";
+  EXPECT_NEAR(150., [&] { const auto b = sampleUnit(motion, box, {}, Phase::In, 300).transform.apply(box); return b.y + b.height; }(), 1e-9);
+}
+
+TEST(GraphicsMotion, BackOutSlidePassesItsRestPoseThenSettles) {
+  const GraphicsBox box{100, 100, 200, 50};
+  GraphicsLayerMotion motion;
+  motion.type = "slide";
+  motion.direction = "left";
+  motion.distance = 80;
+  motion.distanceEdge = false;
+  motion.easing = "back-out";
+  motion.overshoot = .5;
+  motion.durationMs = 1000;
+  EXPECT_GT(sampleUnit(motion, box, {}, Phase::In, 600).transform.tx, 0.);
+  EXPECT_EQ(0., sampleUnit(motion, box, {}, Phase::In, 1000).transform.tx);
+  // The amount scales the peak: none never passes rest.
+  motion.overshoot = 0;
+  EXPECT_LE(sampleUnit(motion, box, {}, Phase::In, 600).transform.tx, 0.);
+}
+
+TEST(GraphicsMotion, PopKeepsItsExactPreChangeScaleCurve) {
+  const GraphicsBox box{100, 50, 200, 100};
+  GraphicsLayerMotion motion;
+  motion.type = "pop";
+  motion.durationMs = 1000;
+  for (const char* easing : {"linear", "ease-out"}) {
+    motion.easing = easing;
+    for (int ms = 0; ms <= 1000; ms += 25) {
+      const double q = motionEase(easing, ms / 1000.);
+      const double t = q - 1;
+      const double scale = 1 + .5 * t * t * (2.70158 * t + 1.70158);
+      const auto got = sampleUnit(motion, box, {}, Phase::In, ms);
+      EXPECT_EQ(scale, got.transform.sx) << easing << ms;
+      EXPECT_EQ((box.x + box.width / 2) * (1 - scale), got.transform.tx) << easing << ms;
+      EXPECT_EQ(std::clamp(q / .4, 0., 1.), got.opacity) << easing << ms;
+    }
+  }
+}
+
+TEST(GraphicsMotion, PushAndOvershootRoundTripThroughJson) {
+  using J = corevideo::rpc::Json;
+  const auto parsed = J::parse(R"({"type":"push","from":1.1,"direction":"up","durationMs":300,"easing":"back-out","overshoot":0.7})");
+  ASSERT_TRUE(parsed);
+  if (!parsed) return;
+  const auto motion = GraphicsLayerMotion::read(*parsed);
+  EXPECT_EQ(1.1, motion.from);
+  EXPECT_TRUE(motion.anchored);
+  EXPECT_EQ(.7, motion.overshoot);
+  EXPECT_EQ(motion, GraphicsLayerMotion::read(motion.json()));
+  const auto centred = GraphicsLayerMotion::read(*J::parse(R"({"type":"push","durationMs":300})"));
+  EXPECT_FALSE(centred.anchored);
+  EXPECT_EQ(1.06, centred.from);
+  EXPECT_EQ(nullptr, centred.json().get("direction"));
+  EXPECT_EQ(centred, GraphicsLayerMotion::read(centred.json()));
+}
+
+TEST(GraphicsMotion, FocusSharpensWhileFadingIn) {
+  const GraphicsBox box{100, 100, 200, 50};
+  GraphicsLayerMotion motion;
+  motion.type = "focus";
+  motion.radius = 12;
+  motion.durationMs = 1000;
+  motion.easing = "linear";
+  const auto start = sampleUnit(motion, box, {}, Phase::In, 0);
+  EXPECT_EQ(12., start.blurPx);
+  EXPECT_EQ(0., start.opacity);
+  const auto quarter = sampleUnit(motion, box, {}, Phase::In, 250);
+  EXPECT_NEAR(9., quarter.blurPx, 1e-12);
+  EXPECT_NEAR(.25, quarter.opacity, 1e-12);
+  EXPECT_EQ(1., quarter.transform.sx) << "focus never moves or scales";
+  EXPECT_EQ(0., quarter.transform.tx);
+  EXPECT_FALSE(quarter.clip);
+  EXPECT_EQ(0., sampleUnit(motion, box, {}, Phase::In, 1000).blurPx);
+  const auto settled = sampleUnit(motion, box, {}, Phase::Settled, 0);
+  EXPECT_EQ(0., settled.blurPx);
+  EXPECT_EQ(1., settled.opacity);
+  // The out phase blurs back up as it fades.
+  EXPECT_NEAR(3., sampleUnit(motion, box, {}, Phase::Out, 250).blurPx, 1e-12);
+  EXPECT_NEAR(12., sampleUnit(motion, box, {}, Phase::Out, 1000).blurPx, 1e-12);
+  // Every other move leaves the run sharp.
+  motion.type = "fade";
+  EXPECT_EQ(0., sampleUnit(motion, box, {}, Phase::In, 250).blurPx);
+}
+
+TEST(GraphicsMotion, ParentFocusBlursItsChildren) {
+  GraphicsDrawing drawing;
+  drawing.width = 1920;
+  drawing.height = 1080;
+  GraphicsLayerMotion parentFocus;
+  parentFocus.type = "focus";
+  parentFocus.radius = 12;
+  parentFocus.durationMs = 1000;
+  parentFocus.easing = "linear";
+  GraphicsLayerMotion childFocus = parentFocus;
+  childFocus.radius = 16;
+  GraphicsMotionUnit parent;
+  parent.nodeId = "group";
+  parent.in = parentFocus;
+  parent.box = {0, 0, 800, 200};
+  GraphicsMotionUnit child;
+  child.nodeId = "name";
+  child.parent = 0;
+  child.root = false;
+  child.in = childFocus;
+  child.box = {20, 20, 400, 60};
+  drawing.units = {parent, child};
+  GraphicsMotionState entering;
+  entering.phase = Phase::In;
+  entering.elapsedMs = 500;  // parent blur 6, child blur 8
+  EXPECT_NEAR(6., sampleRun(drawing, 0, entering).blurPx, 1e-12);
+  EXPECT_NEAR(10., sampleRun(drawing, 1, entering).blurPx, 1e-12);
+  // A parent's scale scales its child's blur into drawing units.
+  drawing.units[0].in->type = "push";
+  drawing.units[0].in->from = 1.25;
+  entering.elapsedMs = 0;  // parent scale 1.25, child blur 16
+  EXPECT_NEAR(20., sampleRun(drawing, 1, entering).blurPx, 1e-12);
+  entering.phase = Phase::Settled;
+  EXPECT_EQ(0., sampleRun(drawing, 1, entering).blurPx);
+}
+
+TEST(GraphicsMotion, FocusRoundTripsThroughJson) {
+  using J = corevideo::rpc::Json;
+  const auto parsed = J::parse(R"({"type":"focus","radius":8,"durationMs":300,"easing":"expo-out"})");
+  ASSERT_TRUE(parsed);
+  if (!parsed) return;
+  const auto motion = GraphicsLayerMotion::read(*parsed);
+  EXPECT_EQ("focus", motion.type);
+  EXPECT_EQ(8., motion.radius);
+  EXPECT_EQ(motion, GraphicsLayerMotion::read(motion.json()));
+  EXPECT_EQ(8., motion.json().getNumber("radius"));
+  const auto plain = GraphicsLayerMotion::read(*J::parse(R"({"type":"focus","durationMs":300})"));
+  EXPECT_EQ(12., plain.radius);
+  EXPECT_EQ(nullptr, GraphicsLayerMotion::read(*J::parse(R"({"type":"fade","durationMs":300})")).json().get("radius"));
+  EXPECT_TRUE(isGraphicsMotionType("focus"));
+  EXPECT_EQ(10u, kGraphicsMotionTypes.size());
 }
 
 TEST(GraphicsMotion, RunsFollowPaintOrder) {
@@ -439,6 +690,27 @@ TEST(GraphicsMotion, PlaceRunIsTheSharedRunGeometry) {
   }
   EXPECT_FALSE(placeRun(layout, layout.runs.size(), settled, std::nullopt, placement));
   EXPECT_FALSE(placeRun(layout, 0, state(Phase::Hidden, 0), std::nullopt, placement));
+  // Focus: the placement carries the sample's blur (Task 6), and only that.
+  for (size_t i = 0; i < layout.runs.size(); ++i) {
+    const auto& id = drawing->primitives[layout.runs[i].first].id;
+    if (id != "plate") continue;
+    for (const auto phase : {Phase::Settled, Phase::In}) {
+      auto focused = *drawing;
+      auto& unit = focused.units[size_t(layout.runs[i].unit)];
+      GraphicsLayerMotion focus;
+      focus.type = "focus";
+      focus.radius = 20;
+      focus.durationMs = 400;
+      focus.easing = "linear";
+      unit.in = focus;
+      layout.drawing = std::make_shared<GraphicsDrawing>(focused);
+      const auto at = state(phase, 100);
+      ASSERT_TRUE(placeRun(layout, i, at, std::nullopt, placement)) << id;
+      const auto sample = sampleRun(focused, layout.runs[i].unit, at);
+      EXPECT_EQ(sample.blurPx, placement.blurPx) << id;
+      EXPECT_EQ(phase == Phase::In ? 15. : 0., placement.blurPx) << id;
+    }
+  }
 }
 
 TEST(GraphicsMotion, PolishSummaryBoundsStaggerAndFlagsLoops) {
@@ -492,6 +764,46 @@ TEST(GraphicsMotion, PolishValidationRefusesBadShapesWithExactReasons) {
     n["animations"] = motion(M{{"type","reveal"},{"durationMs",300},{"easing","bounce"}}); }));
   EXPECT_EQ("loaded", edit("plate", [&](M& n) {
     n["animations"] = motion(M{{"type","reveal"},{"durationMs",300},{"direction","up"},{"feather",0}}); }));
+  // Push and overshoot.
+  EXPECT_EQ("loaded", edit("plate", [&](M& n) {
+    n["animations"] = motion(M{{"type","push"},{"durationMs",300},{"from",1.06}}); }));
+  EXPECT_EQ("loaded", edit("plate", [&](M& n) {
+    n["animations"] = motion(M{{"type","push"},{"durationMs",300},{"from",.8},{"direction","left"},{"easing","back-out"},{"overshoot",.6}}); }));
+  EXPECT_EQ("template-motion-push-from", edit("plate", [&](M& n) {
+    n["animations"] = motion(M{{"type","push"},{"durationMs",300},{"from",.79}}); }));
+  EXPECT_EQ("template-motion-push-from", edit("plate", [&](M& n) {
+    n["animations"] = motion(M{{"type","push"},{"durationMs",300},{"from",1.26}}); }));
+  EXPECT_EQ("template-layer-motion", edit("plate", [&](M& n) {
+    n["animations"] = motion(M{{"type","fade"},{"durationMs",300},{"from",1.1}}); }));
+  EXPECT_EQ("template-motion-overshoot", edit("plate", [&](M& n) {
+    n["animations"] = motion(M{{"type","fade"},{"durationMs",300},{"overshoot",.5}}); }));
+  EXPECT_EQ("template-motion-overshoot", edit("plate", [&](M& n) {
+    n["animations"] = motion(M{{"type","reveal"},{"durationMs",300},{"easing","back-out"}}); }));
+  EXPECT_EQ("template-motion-overshoot", edit("plate", [&](M& n) {
+    n["animations"] = motion(M{{"type","fade"},{"durationMs",300},{"easing","back-out"}}); }));
+  EXPECT_EQ("template-motion-overshoot", edit("plate", [&](M& n) {
+    n["animations"] = motion(M{{"type","slide"},{"durationMs",300},{"easing","ease-out"},{"overshoot",.5}}); }));
+  EXPECT_EQ("template-motion-overshoot", edit("plate", [&](M& n) {
+    n["animations"] = motion(M{{"type","slide"},{"durationMs",300},{"easing","back-out"},{"overshoot",1.1}}); }));
+  EXPECT_EQ("loaded", edit("plate", [&](M& n) {
+    n["animations"] = motion(M{{"type","wipe"},{"durationMs",300},{"easing","back-out"},{"overshoot",1}}); }));
+  // Focus pull: radius 2-24 template px, only on focus.
+  EXPECT_EQ("loaded", edit("plate", [&](M& n) {
+    n["animations"] = motion(M{{"type","focus"},{"durationMs",300},{"radius",2}}); }));
+  EXPECT_EQ("loaded", edit("plate", [&](M& n) {
+    n["animations"] = motion(M{{"type","focus"},{"durationMs",300},{"radius",24},{"easing","expo-out"}}); }));
+  EXPECT_EQ("template-motion-focus-radius", edit("plate", [&](M& n) {
+    n["animations"] = motion(M{{"type","focus"},{"durationMs",300},{"radius",1.9}}); }));
+  EXPECT_EQ("template-motion-focus-radius", edit("plate", [&](M& n) {
+    n["animations"] = motion(M{{"type","focus"},{"durationMs",300},{"radius",24.1}}); }));
+  EXPECT_EQ("template-motion-focus-radius", edit("plate", [&](M& n) {
+    n["animations"] = motion(M{{"type","focus"},{"durationMs",300},{"radius","big"}}); }));
+  EXPECT_EQ("template-layer-motion", edit("plate", [&](M& n) {
+    n["animations"] = motion(M{{"type","fade"},{"durationMs",300},{"radius",12}}); }));
+  EXPECT_EQ("template-layer-motion", edit("plate", [&](M& n) {
+    n["animations"] = motion(M{{"type","focus"},{"durationMs",300},{"direction","left"}}); }));
+  EXPECT_EQ("template-motion-overshoot", edit("plate", [&](M& n) {
+    n["animations"] = motion(M{{"type","focus"},{"durationMs",300},{"easing","back-out"}}); }));
   // P6 stagger.
   EXPECT_EQ("template-stagger", edit("name-label", [](M& n) { n["stagger"] = M{{"by","char"},{"ms",60}}; }));
   EXPECT_EQ("template-stagger", edit("name-label", [](M& n) { n["stagger"] = M{{"by","word"},{"ms",5}}; }));
@@ -512,4 +824,19 @@ TEST(GraphicsMotion, PolishValidationRefusesBadShapesWithExactReasons) {
   EXPECT_EQ("template-layer-loop", edit("shine", [](M& n) { n["loop"] = M{{"type","sweep"},{"periodMs",1000},{"distance",4}}; }));
   EXPECT_EQ("template-layer-loop", edit("accent", [](M& n) { n["loop"] = M{{"type","drift"},{"periodMs",1000},{"direction","diagonal"}}; }));
   EXPECT_EQ("loaded", edit("accent", [](M& n) { n["loop"] = M{{"type","drift"},{"periodMs",4000},{"distance",6},{"direction","left"}}; }));
+}
+
+TEST(GraphicsMotion, GrowKeepsItsUpwardOvershootAndSettles) {
+  GraphicsLayerMotion motion;
+  motion.type = "grow"; motion.easing = "back-out"; motion.direction = "left"; motion.durationMs = 1000;
+  const GraphicsBox box{0, 0, 100, 50};
+  double peak = 0;
+  for (auto phase : {GraphicsMotionPhase::In, GraphicsMotionPhase::Out})
+    for (int i = 0; i <= 100; ++i) {
+      const double sx = sampleUnit(motion, box, {}, phase, i * 10.).transform.sx;
+      EXPECT_GE(sx, 0.);
+      if (phase == GraphicsMotionPhase::In) peak = (std::max)(peak, sx);
+    }
+  EXPECT_GT(peak, 1.05);
+  EXPECT_EQ(1., sampleUnit(motion, box, {}, GraphicsMotionPhase::In, 1000).transform.sx);
 }

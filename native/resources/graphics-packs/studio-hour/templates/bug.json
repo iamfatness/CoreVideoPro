@@ -1,7 +1,7 @@
 {
  "schemaVersion": 1,
  "templateId": "studio-hour-bug",
- "templateVersion": 1,
+ "templateVersion": 2,
  "name": "Studio Hour logo",
  "family": "bug",
  "canvas": {
@@ -67,6 +67,7 @@
     "dy": 6,
     "blur": 12
    },
+   "role": "plate",
    "fixed": true
   },
   {
@@ -85,6 +86,7 @@
     ]
    },
    "cornerRadius": 21,
+   "role": "plate",
    "fixed": true
   },
   {
@@ -107,7 +109,8 @@
    "align": "center",
    "maxLines": 1,
    "overflow": "ellipsis",
-   "letterSpacing": -0.02
+   "letterSpacing": -0.02,
+   "role": "label"
   },
   {
    "id": "line-1-text",
@@ -135,6 +138,7 @@
     "y": 4,
     "blur": 10
    },
+   "role": "primary",
    "fixed": true
   },
   {
@@ -163,6 +167,7 @@
     "y": 4,
     "blur": 10
    },
+   "role": "primary",
    "fixed": true
   },
   {
@@ -193,6 +198,7 @@
     "y": 2,
     "blur": 6
    },
+   "role": "secondary",
    "fixed": true
   }
  ],

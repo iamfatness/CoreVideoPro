@@ -1,7 +1,7 @@
 {
  "schemaVersion": 1,
  "templateId": "minimal-line-qa-question",
- "templateVersion": 1,
+ "templateVersion": 2,
  "name": "Minimal: Line audience question",
  "family": "lower-third",
  "canvas": {
@@ -51,7 +51,8 @@
    "fill": {
     "token": "brand.secondary"
    },
-   "cornerRadius": 0
+   "cornerRadius": 0,
+   "role": "plate"
   },
   {
    "id": "hairline",
@@ -62,7 +63,8 @@
    "height": 2,
    "fill": {
     "token": "brand.onSecondary"
-   }
+   },
+   "role": "accent"
   },
   {
    "id": "section",
@@ -86,7 +88,8 @@
    "overflow": "ellipsis",
    "textTransform": "uppercase",
    "letterSpacing": 0.045,
-   "minFontSize": 18
+   "minFontSize": 18,
+   "role": "label"
   },
   {
    "id": "question",
@@ -108,7 +111,8 @@
    "align": "left",
    "maxLines": 3,
    "overflow": "wrap-then-ellipsis",
-   "minFontSize": 32
+   "minFontSize": 32,
+   "role": "primary"
   },
   {
    "id": "attribution",
@@ -131,7 +135,8 @@
    "maxLines": 1,
    "overflow": "ellipsis",
    "minFontSize": 18,
-   "collapseWhenEmpty": true
+   "collapseWhenEmpty": true,
+   "role": "secondary"
   }
  ],
  "animations": {

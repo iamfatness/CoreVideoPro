@@ -3,7 +3,7 @@
 //
 //   corevideo-vcam-feed --seconds N --pattern red [--fps 60]
 //
-// Feeds 1920x1080 BT.601 video-range NV12 (red: Y 82, Cb 90, Cr 240) at the
+// Feeds 1920x1080 BT.709 video-range NV12 (red: Y 63, Cb 102, Cr 240) at the
 // given rate through the PRODUCTION path — SinkVirtualCameraPublisher over the
 // real CoreMediaIO sink (createCmioVirtualCameraSink) — so the e2e check
 // exercises exactly the code the core ships, minus the compositor.
@@ -68,14 +68,14 @@ std::string jsonEscape(const std::string& in) {
   return out;
 }
 
-// BT.601 video range, the integer conversion convertBgraToNv12 uses for pure
-// red (R 255, G 0, B 0): Y 82, Cb 90, Cr 240.
+// BT.709 video range (#1452), the integer conversion convertBgraToNv12 uses for
+// pure red (R 255, G 0, B 0): Y 63, Cb 102, Cr 240 (SMPTE RP 219 red 100 %).
 std::shared_ptr<const std::vector<uint8_t>> redFrame() {
   auto bytes = std::make_shared<std::vector<uint8_t>>(corevideo::modules::nv12FrameSize(kWidth, kHeight));
   const size_t luma = static_cast<size_t>(kWidth) * kHeight;
-  std::memset(bytes->data(), 82, luma);
+  std::memset(bytes->data(), 63, luma);
   for (size_t i = luma; i + 1 < bytes->size(); i += 2) {
-    (*bytes)[i] = 90;
+    (*bytes)[i] = 102;
     (*bytes)[i + 1] = 240;
   }
   return bytes;
