@@ -99,8 +99,11 @@ Upgrade path: Cloudflare's native rate limiting binding or a Durable Object.
 
 ## Deploying (owner)
 
-One-time resource creation (do this before the first S0 deploy — the
-`wrangler.jsonc` KV id is a placeholder until then):
+**Staging is live (2026-12-18):** `corevideo-telemetry-ingest-staging` uses its own R2 bucket
+`corevideo-telemetry-reports-staging` and KV namespace `corevideo-telemetry-reports-staging`
+(ids in `wrangler.jsonc` under `env.staging`). The production KV id below is still a placeholder.
+
+One-time production resource creation (do this before the first production S0 deploy):
 
 ```powershell
 cd services/telemetry-ingest
