@@ -48,6 +48,9 @@ Raw data: `D:\dev\_qa\pack-motion-t17\ab` (per-run `summary.json`, `jsonl` snaps
 ## Demo reels
 
 Harness: `scripts/qa/pack-motion-reel.ps1`. It runs the Release WinUI app on an isolated profile with the synthetic Zoom engine and 9 participants, driven only through the control API, and is closed with WM_CLOSE. The profile-isolation check passed.
+- **Correction 2026-12-17:** this run kept one app for all nine packs, and removed rows left their instances behind (the oh2 reel
+  listed news-signal's lower third and ticker; several listed another pack's crawl). The harness now runs a fresh app and profile per
+  pack and fails on a foreign instance; see [pack-looks-2026-12-17.md](pack-looks-2026-12-17.md).
 - **One Program recording per pack:** Tile names in and out on a 2-up wall, a cut to a 9-up wall, Tile names there, then the lower third, Q&A and crawl over the 9-up wall. Every row plays with no Motion set, so each pack's own motion is used.
 - **Frame check:** each file is judged with `recording-pixel-verdict.py`, which checks the QA counter for dropped, repeated or reordered frames.
 
