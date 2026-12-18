@@ -7,6 +7,10 @@ on:
   pull_request:
     branches: [main]
 
+# Least privilege: every job only reads the repo.
+permissions:
+  contents: read
+
 jobs:
   # D1 (docs/beta-engineering-spec.md): package.json is the single version
   # source of truth; fail fast when the appxmanifest / csproj drift from it.
