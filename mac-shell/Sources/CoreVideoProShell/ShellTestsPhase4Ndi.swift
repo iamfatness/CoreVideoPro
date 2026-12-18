@@ -9,6 +9,7 @@
 // toggle and the `ndi` feedback flag are the control lane's Task 6, which drives
 // AppModel.setNdiOutput(_:) through the control surface.
 
+import AppKit
 import Foundation
 
 extension ShellTests {
@@ -35,6 +36,7 @@ extension ShellTests {
             ("ndi/never-asks-on-quit", testNdiNeverAsksOnQuit),
             ("ndi/pressure-is-not-stream-health", testNdiPressureIsNotStreamHealth),
             ("ndi/failed-update-is-loud", testNdiFailedUpdateIsLoud),
+            ("ndi/attribution-matches-windows", testNdiAttributionMatchesWindows),
         ]
     }
 
@@ -365,5 +367,22 @@ extension ShellTests {
         let partial = try? JSONDecoder().decode(NdiOutputSettings.self, from: Data(#"{"enabled":true}"#.utf8))
         expectEqual(partial?.programName, "CoreVideo Pro Program", "a partial record keeps the default name")
         expectEqual(partial?.groupName, "public", "and the default group")
+    }
+
+    // NDI licence attribution (docs/reference/ndi-licensing.md). Literals copied from
+    // WinUI/Services/NdiAttribution.cs; the About credits carry the trademark line and the link.
+    static func testNdiAttributionMatchesWindows() {
+        expectEqual(NdiAttribution.websiteUrl, "https://ndi.video", "the link opens ndi.video")
+        expectEqual(NdiAttribution.linkText, "NDI\u{00AE} \u{2014} ndi.video", "the link text")
+        expectEqual(NdiAttribution.trademarkNotice,
+                    "NDI\u{00AE} is a registered trademark of Vizrt NDI AB.", "the trademark line")
+        let credits = AboutPanel.credits
+        expect(credits.string.contains(NdiAttribution.trademarkNotice), "About carries the trademark line")
+        let range = (credits.string as NSString).range(of: "ndi.video")
+        expect(range.location != NSNotFound, "About names ndi.video")
+        if range.location != NSNotFound {
+            let link = credits.attribute(.link, at: range.location, effectiveRange: nil) as? URL
+            expectEqual(link, NdiAttribution.websiteURL, "About links ndi.video")
+        }
     }
 }

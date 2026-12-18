@@ -496,6 +496,9 @@
                             </Grid>
                             <TextBlock Text="{x:Bind ViewModel.StreamNdiSummary, Mode=OneWay}"
                                        Style="{StaticResource OperatorSummary}" />
+                            <!-- NDI licence attribution: a link to ndi.video beside every NDI control
+                                 (docs/reference/ndi-licensing.md). -->
+                            <cvcontrols:NdiAttributionLink />
                         </StackPanel>
                     </Border>
 
@@ -992,6 +995,7 @@
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto" />
                     <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
                     <RowDefinition Height="*" />
                 </Grid.RowDefinitions>
                 <TextBlock Text="Health and support" Style="{StaticResource OperatorSectionTitle}" />
@@ -1036,7 +1040,24 @@
                     </StackPanel>
                 </Border>
 
-                <views:DiagnosticsView Grid.Row="2" ViewModel="{x:Bind ViewModel}" />
+                <!-- About: the build version and the third-party trademark lines a licence asks the
+                     About box to carry (NDI: docs/reference/ndi-licensing.md). -->
+                <Border Grid.Row="2" Style="{StaticResource OperatorSectionBorder}"
+                        AutomationProperties.Name="About CoreVideo Pro">
+                    <StackPanel Spacing="6">
+                        <TextBlock Text="About" Style="{StaticResource SettingsLabel}" />
+                        <!-- Text set in the constructor from AppAbout (fixed for the process). -->
+                        <TextBlock x:Name="AboutVersionText"
+                                   Style="{StaticResource SettingsValue}"
+                                   IsTextSelectionEnabled="True" />
+                        <TextBlock x:Name="AboutNdiTrademarkText"
+                                   Style="{StaticResource OperatorSummary}"
+                                   TextWrapping="Wrap" />
+                        <cvcontrols:NdiAttributionLink />
+                    </StackPanel>
+                </Border>
+
+                <views:DiagnosticsView Grid.Row="3" ViewModel="{x:Bind ViewModel}" />
             </Grid>
         </Grid>
     </Grid>

@@ -1058,6 +1058,8 @@
                                     <TextBlock Text="Sends Program at the stream output size and frame rate. Runs with or without streaming."
                                                FontSize="11" Foreground="{StaticResource StudioMutedBrush}"
                                                TextWrapping="WrapWholeWords" />
+                                    <!-- NDI licence attribution (docs/reference/ndi-licensing.md). -->
+                                    <cvcontrols:NdiAttributionLink />
                                 </StackPanel>
                             </Flyout>
                         </Button.Flyout>

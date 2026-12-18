@@ -1,7 +1,9 @@
 using CoreVideoPro.WinUI.Services;
 using CoreVideoPro.WinUI.ViewModels;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
+using Windows.System;
 
 namespace CoreVideoPro.WinUI.Controls;
 
@@ -81,8 +83,26 @@ internal sealed class SourceAssignmentPicker : DropDownButton
                 };
                 category.Items.Add(item);
             }
+            if (group == NdiGroup) AddNdiAttribution(category);
             SourceMenu.Items.Add(category);
         }
     }
+    internal const string NdiGroup = "NDI";
+
+    // NDI licence attribution (docs/reference/ndi-licensing.md): the menu where an NDI source is
+    // picked ends with a link to ndi.video. It never assigns anything.
+    private static void AddNdiAttribution(MenuFlyoutSubItem category)
+    {
+        category.Items.Add(new MenuFlyoutSeparator());
+        var link = new MenuFlyoutItem { Text = NdiAttribution.LinkText };
+        AutomationProperties.SetHelpText(link, NdiAttribution.LinkHelpText);
+        link.Click += async (_, _) =>
+        {
+            try { await Launcher.LaunchUriAsync(NdiAttribution.WebsiteUri); }
+            catch (Exception ex) { LaunchLog.Write($"ndi: could not open {NdiAttribution.WebsiteUrl} ({ex.GetType().Name}): {ex.Message}"); }
+        };
+        category.Items.Add(link);
+    }
+
     internal void Retire() { _retired = true; SourceMenu.Hide(); Input = null; }
 }

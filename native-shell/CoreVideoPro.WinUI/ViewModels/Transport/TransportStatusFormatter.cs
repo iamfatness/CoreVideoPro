@@ -359,9 +359,10 @@ public static class TransportStatusFormatter
                lowered.Contains("no ndi sender module", StringComparison.Ordinal) ||
                lowered.Contains("not available in this build", StringComparison.Ordinal) ||
                lowered.Contains("libndi runtime", StringComparison.Ordinal) ||
+               lowered.Contains("needs the ndi runtime", StringComparison.Ordinal) ||
                lowered.Contains("runtime-missing", StringComparison.Ordinal) ||
                lowered.Contains("missing ndi-output", StringComparison.Ordinal))
-                ? "NDI output is not available. Install the NDI runtime or use a build with NDI output enabled."
+                ? "NDI output is not available. Install NDI Tools or the NDI Runtime from ndi.video, or use a build with NDI output enabled."
             : lowered.Contains("srt", StringComparison.Ordinal) &&
               (lowered.Contains("configure", StringComparison.Ordinal) ||
                lowered.Contains("must", StringComparison.Ordinal) ||

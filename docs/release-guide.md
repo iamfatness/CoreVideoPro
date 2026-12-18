@@ -2,7 +2,7 @@
 
 CoreVideo Pro is a Zoom-first live production console for Windows: bring Zoom
 participants, cameras, screens and media into one switcher, cue talent over
-Zoom talkback, and record, stream or send the show out over NDI, SRT and a
+Zoom talkback, and record, stream or send the show out over NDI®, SRT and a
 virtual camera.
 
 ## Install
@@ -59,6 +59,16 @@ If you dismissed a prompt, turn it back on under System Settings > Privacy &
 Security. Sign in with Zoom from the Zoom tab before your first meeting (see
 below). Control from Bitfocus Companion is covered in its own section further
 down.
+
+## NDI
+
+CoreVideo Pro does not include the NDI runtime. To send Program over NDI, or to
+use an NDI source as a Show Input (Windows), install NDI Tools from
+[ndi.video](https://ndi.video) (on Windows, NDI Tools or the NDI Runtime), then
+restart CoreVideo Pro. Until it is installed, the NDI output shows a warning that
+says what to install. Every NDI control in the app has a link to ndi.video.
+
+NDI is a registered trademark of Vizrt NDI AB.
 
 ## Before your first show
 

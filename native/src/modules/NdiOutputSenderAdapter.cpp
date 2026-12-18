@@ -326,7 +326,8 @@ class NdiOutputSender final : public IOutputSender {
     if (!runtimeAvailable_ || !api_.complete()) {
       sender_.status = "warning";
 #if defined(_WIN32)
-      sender_.warning = "NDI sender requires the libNDI runtime on this machine (" + runtimeDetail_ + ").";
+      // Names what to install and where (ndi.video); the probe detail stays in runtimeDetail.
+      sender_.warning = ndiRuntimeMissingWarning(runtimeDetail_);
 #else
       sender_.warning = ndiRuntimeMissingWarning(runtimeDetail_, ndiUntrustedInstall());
 #endif
