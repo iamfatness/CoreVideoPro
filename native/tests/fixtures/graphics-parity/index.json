@@ -647,7 +647,9 @@
   {
    "name": "pack-talk-studio-lower-third-2-line",
    "source": "manifest:../../../resources/graphics-packs/talk-studio/templates/lower-third-2-line.json",
-   "fields": {},
+   "fields": {
+    "title": "Executive Producer and Head of Live Programming, Northern Broadcast Collective"
+   },
    "brand": {
     "brand.primary": "#1E1B2EFF",
     "brand.secondary": "#FF6F59FF",
@@ -659,7 +661,10 @@
   {
    "name": "pack-talk-studio-name-handle",
    "source": "manifest:../../../resources/graphics-packs/talk-studio/templates/name-handle.json",
-   "fields": {},
+   "fields": {
+    "title": "Executive Producer and Head of Live Programming, Northern Broadcast Collective",
+    "handle": "@northernbroadcastcollective_live"
+   },
    "brand": {
     "brand.primary": "#1E1B2EFF",
     "brand.secondary": "#FF6F59FF",
@@ -918,7 +923,10 @@
   {
    "name": "pack-talk-studio-tile-name",
    "source": "manifest:../../../resources/graphics-packs/talk-studio/templates/tile-name.json",
-   "fields": {},
+   "fields": {
+    "name": "Dr. Maximiliana Oyelaran-Whitfield of the Northern Broadcast Collective",
+    "title": "Executive Producer and Head of Live Programming, Northern Broadcast Collective"
+   },
    "brand": {
     "brand.onPrimary": "#FFFFFFFF",
     "brand.onSecondary": "#FFFFFFFF",
@@ -930,7 +938,9 @@
   {
    "name": "pack-talk-studio-tile-name-compact",
    "source": "manifest:../../../resources/graphics-packs/talk-studio/templates/tile-name-compact.json",
-   "fields": {},
+   "fields": {
+    "name": "Dr. Maximiliana Oyelaran-Whitfield of the Northern Broadcast Collective"
+   },
    "brand": {
     "brand.onPrimary": "#FFFFFFFF",
     "brand.primary": "#1E1B2EFF"

@@ -235,6 +235,11 @@ long empty bar), and the lower third sitting on the bottom row's tile names. Ver
   the name's push on the way in, and about 100 ms on the way out where the name's push had faded before the pill left).
 - The compact name does not shrink: on the owner's 273.8 px wall tiles the plate draws at 154/256 (a 16.8 px name, the 16 px floor),
   so a long name ellipsizes. The full plate's name shrinks to 24 px, the lower third's to 30 px, before ellipsis.
+- **Parity fixtures clamp the hugging pills.** A hugging pill's width follows the measured text, and CoreText and DirectWrite
+  measure a pixel apart, so the Mac/Windows edge-band judge saw the role pill's end move (PR #1466's first Mac run). The
+  `pack-talk-studio-*` fixtures give every hugged field text that pins its pill: a short name holds the minWidth, and long titles,
+  handles and tile names reach the maxWidth (a tile name long enough to stay over its box at the 24 px floor). The tolerances are
+  unchanged.
 - The tile name band rule (`lintGraphicsPackTileNames`) finds the name text anywhere it has a known place (top level, a group without
   flow, or first in a flow group) and judges a width `"auto"` band at its maxWidth.
 
