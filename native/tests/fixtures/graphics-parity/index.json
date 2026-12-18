@@ -921,8 +921,9 @@
    "fields": {},
    "brand": {
     "brand.onPrimary": "#FFFFFFFF",
-    "brand.onPrimaryMuted": "#C9C5DAFF",
-    "brand.primary": "#1E1B2EFF"
+    "brand.onSecondary": "#FFFFFFFF",
+    "brand.primary": "#1E1B2EFF",
+    "brand.secondary": "#FF6F59FF"
    },
    "atlas": true
   },

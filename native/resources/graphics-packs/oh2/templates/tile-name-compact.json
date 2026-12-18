@@ -1,7 +1,7 @@
 {
  "schemaVersion": 1,
  "templateId": "oh2-tile-name-compact",
- "templateVersion": 2,
+ "templateVersion": 1,
  "name": "OH2 tile name (compact)",
  "family": "lower-third",
  "canvas": {
@@ -38,7 +38,22 @@
    "fill": {
     "token": "brand.accent"
    },
-   "role": "accent"
+   "animations": {
+    "in": {
+     "type": "wipe",
+     "startMs": 0,
+     "durationMs": 200,
+     "easing": "expo-out",
+     "direction": "down"
+    },
+    "out": {
+     "type": "wipe",
+     "startMs": 0,
+     "durationMs": 140,
+     "easing": "ease-in",
+     "direction": "down"
+    }
+   }
   },
   {
    "id": "band",
@@ -49,8 +64,7 @@
    "height": 50,
    "fill": {
     "token": "brand.surface"
-   },
-   "role": "plate"
+   }
   },
   {
    "id": "name-text",
@@ -73,8 +87,7 @@
    "maxLines": 1,
    "overflow": "ellipsis",
    "textTransform": "uppercase",
-   "minFontSize": 20,
-   "role": "primary"
+   "minFontSize": 20
   }
  ],
  "animations": {

@@ -1425,7 +1425,11 @@ result. Resolution is per instance (spec §8.1.1), never at template load; the
 1. **Legacy skip.** A template with layer `animations` and no explicit `role`
    on any layer gets no style; the document stays byte-identical and
    `styleTemplate` returns the base pointer. This keeps v1 designs and imported
-   shows exactly as authored.
+   shows exactly as authored, and the shipped Office Hours looks (version 1,
+   listed in their `pack.json` `metadata.authoredMotion`, owner ruling
+   2026-12-17: they replicate the owner's show), so a row on Pack motion plays
+   OH2's own reveal-and-ride; the pack motion upgrade leaves their rows as they
+   are because version 1 is the newest built-in version.
 2. **Unit owner.** Role motion goes on the highest node carrying a role.
    Descendants with the same role or no role ride it; a child with another role
    nests its own unit on top. A role-less group without motion of its own whose

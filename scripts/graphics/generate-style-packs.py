@@ -129,6 +129,14 @@ def shadow_margin(layers):
     return int(-(-reach // 4) * 4)
 
 
+def has_roles(layers):
+    return any('role' in n or has_roles(n.get('children', [])) for n in layers)
+
+
+def has_layer_motion(layers):
+    return any('animations' in n or has_layer_motion(n.get('children', [])) for n in layers)
+
+
 def check_roles(slug, layers):
     for n in layers:
         assert n.get('role') in ROLES, (slug, n['id'], n.get('role'))
@@ -136,15 +144,22 @@ def check_roles(slug, layers):
 
 
 def template(pack, slug, name, family, width, height, fields, layers, placement, graphic_in=None,
-             graphic_out=None, tile_name=None, version=2, motion_family=None):
+             graphic_out=None, tile_name=None, version=2, motion_family=None, authored=False):
     # Version 2 (#1420 Task 12): explicit roles, per-layer motion moved into the pack style. An id@version never
     # changes content (contracts/graphics-pack-template-hashes.json), so any later content change is version 3.
     # Ruling 12: the template-level transition is always a real fade or slide, never `none`.
-    if graphic_in and graphic_in.get('type') == 'none':
-        graphic_in = None
-    if graphic_out and graphic_out.get('type') == 'none':
-        graphic_out = None
-    check_roles(slug, layers)
+    # authored=True (Office Hours, owner ruling 2026-12-17): a look that replicates the owner's real show keeps its own
+    # per-layer motion and has no roles, so the pack style's legacy skip leaves it exactly as authored; it is exempt from
+    # the role rule and ruling 12, and its pack lists it in pack.json metadata.authoredMotion (see pack()).
+    if not authored:
+        if graphic_in and graphic_in.get('type') == 'none':
+            graphic_in = None
+        if graphic_out and graphic_out.get('type') == 'none':
+            graphic_out = None
+        check_roles(slug, layers)
+    else:
+        assert not has_roles(layers), (slug, 'an authored-motion template carries no roles')
+        assert has_layer_motion(layers), (slug, 'an authored-motion template carries its own layer motion')
     # Shadows and glows paint outside their shape, and the template bounds clip
     # everything: grow the bounds by the shadow's reach on every side, move the
     # layers in by the same margin, and move the placement out so the plate
@@ -209,7 +224,7 @@ BOTTOM = {'anchor': 'lower-center', 'x': 0, 'y': 0, 'scale': 1}
 PACKS = {}
 # 1.2.0 (#1420 Task 12): motion styles, roles and every template one version up. Minimal Line already shipped revised
 # tile plates at 1.2.0, so it is one step ahead.
-PACK_VERSIONS = {'minimal-line': '1.3.0'}
+PACK_VERSIONS = {'minimal-line': '1.3.0', 'oh2': '1.3.0', 'talk-studio': '1.3.0'}
 DEFAULT_PACK_VERSION = '1.2.0'
 
 
@@ -367,8 +382,10 @@ def broadcast_panels(p, name, heading, body, weight, body_weight):
     return [segment_opener(p, name, heading, body, weight, body_weight), question_card(True), bulletin] + ([] if p == 'studio-hour' else [question_card(False)])
 
 
-def pack(ident, name, genre, fonts, palettes, templates, panels=True, motion=None):
+def pack(ident, name, genre, fonts, palettes, templates, panels=True, motion=None, authored_motion=()):
     # panels=False: the pack ships only its own templates, without the shared broadcast panels (oh2).
+    # authored_motion: the slugs made with template(authored=True); pack.json lists them as metadata.authoredMotion, the only
+    # templates the role rule (lintGraphicsPackRoles) does not ask for roles.
     heading = fonts[0]['family']
     body = fonts[-1]['family']
     heading_weight = 600 if ident in ('corporate-clarity', 'worship-grace', 'talk-studio') else 700
@@ -376,7 +393,8 @@ def pack(ident, name, genre, fonts, palettes, templates, panels=True, motion=Non
     if panels:
         templates = [*templates, *broadcast_panels(ident, name, heading, body, heading_weight, body_weight)]
     assert motion, ident + ' declares no motion style'
-    PACKS[ident] = {'name': name, 'genre': genre, 'fonts': fonts, 'palettes': palettes, 'templates': templates, 'motion': motion}
+    PACKS[ident] = {'name': name, 'genre': genre, 'fonts': fonts, 'palettes': palettes, 'templates': templates, 'motion': motion,
+                    'authored': ['templates/' + slug + '.json' for slug in authored_motion]}
 
 
 def palette(name, primary, secondary, accent, surface, on_primary, on_primary_muted, on_secondary, on_accent,
@@ -975,7 +993,8 @@ def esports():
 # ── Talk: Studio ────────────────────────────────────────────────────────────
 # Two-tone pills (name pill + role pill), handle line. Motion (spec 6.4,
 # friendly, ~600 ms): the pills pop, the name pushes in from 1.08, the title
-# fades in after it.
+# fades in after it. Tile names (owner defect 2026-12-17: the "empty pills" in the
+# reel were the moments a pill showed without its name) move plate and name as one.
 TALK_MOTION = pack_motion(
     ['plate', 'primary', 'secondary', 'label', 'accent', 'media'], 130, {
         'plate': move('pop', 380),
@@ -984,7 +1003,46 @@ TALK_MOTION = pack_motion(
         'label': move('fade', 260, 'ease-out'),
         'accent': move('pop', 300),
         'media': move('pop', 300)},
-    1.6)
+    1.6,
+    # Tile names: only the plate role moves, so the name (and the full plate's title tab) ride their pill's pop as one object, in
+    # and out; a name with its own push faded out ~100 ms before its pill left (the reel's empty pills).
+    {'tile-name': {'in': {'order': ['plate'], 'gapMs': 0}}})
+
+# Talk Studio's lower thirds clear the Tile names band (owner defect 2026-12-17: the lower third sat on the bottom row's
+# names): the lowest plate edge is 160 px above the frame (y 920), above a full tile plate on a 2 x 2 wall and every compact
+# plate, and inside title safe.
+TALK_LOWER = {'anchor': 'lower-left', 'x': 96, 'y': -160, 'scale': 1}
+
+
+def caps_centre_y(box_height, size, cap=0.70):
+    """The text box top that centres the capitals of a `size` px line in a `box_height` px plate. The raster puts the baseline
+    0.8 em below the text box top (GraphicsTextLayoutDirectWrite: uniform line spacing, baseline 0.8 x font size; CoreText
+    matches it), and Poppins' capitals are 0.70 em tall, so the capitals' centre is 0.45 em below the box top."""
+    return round(box_height / 2 - (0.8 - cap / 2) * size)
+
+
+def hug(ident, x, y, height, fill, label, pad, min_width, max_width, role='plate', label_role='primary', collapse=False):
+    """A pill that hugs its one-line text (owner defect 2026-12-17: fixed-width pills left long empty bars), `pad` px of
+    plate on each side of the measured text, between `min_width` and `max_width`. Built only from layout the core has
+    (GraphicsTemplate contentWidth / nodeWidth), because a plate has no trailing inset of its own:
+      - the pill is a width "auto" rect, which the core sizes to its siblings' measured content (it starts at x 1, see below);
+      - its sibling is a width "auto" horizontal-flow group holding the text (at x pad + 1) and a 1 x 1 transparent end mark.
+        A flow puts `gap` (2 x pad) between the measured text and the mark only when the text is there, so the group is
+        text + 2 x pad + 1 wide, and the pill (from x 1) is exactly text + 2 x pad;
+      - collapse=True (an optional line): with no text the outer group measures 1 px (its minWidth), which clips the pill at
+        x 1 away entirely, so an empty field leaves no plate. Otherwise the outer group's minWidth holds the pill at
+        min_width.
+    `label` is a text node whose y is set by the caller (caps_centre_y); its x and declared width are set here (the declared
+    width caps the measured one, so the pill never passes max_width)."""
+    label['x'] = pad + 1
+    label['width'] = max_width - 2 * pad
+    end = fixed(rect(ident + '-end', 0, 0, 1, 1, '#00000000', role='decoration'))
+    measure = node('group', ident + '-text', 0, 0, 'auto', height, flow='horizontal', gap=2 * pad, minWidth=1,
+                   maxWidth=max_width + 1, role=label_role, children=[label, end])
+    pill = rect(ident, 1, 0, 'auto', height, fill, cornerRadius=height / 2, minWidth=1 if collapse else min_width,
+                maxWidth=max_width, role=role)
+    return group(ident + '-group', x, y, 'auto', height, role, [pill, measure], minWidth=1 if collapse else min_width + 1,
+                 maxWidth=max_width + 1)
 
 
 def talk():
@@ -998,54 +1056,76 @@ def talk():
 
     fade_in = {'type': 'fade', 'durationMs': 200, 'easing': 'ease-out'}
     fade_out = {'type': 'fade', 'durationMs': 200, 'easing': 'ease-in'}
-    lt1 = template(p, 'lower-third', 'Talk Studio lower third', 'lower-third', 900, 84, [name_f], [
-        pill('name-pill', 0, 0, 900, 84, tok('primary')),
-        text('name-text', 40, 14, 820, 56, fld('name'), F, 40, 600, tok('onPrimary'), role='primary')], LOWER_LEFT, fade_in, fade_out)
-    lt2 = template(p, 'lower-third-2-line', 'Talk Studio two-line', 'lower-third', 900, 140, [name_f, title_f], [
-        pill('name-pill', 0, 0, 900, 84, tok('primary')),
-        pill('role-pill', 40, 88, 640, 52, tok('secondary')),
-        text('name-text', 40, 14, 820, 56, fld('name'), F, 40, 600, tok('onPrimary'), role='primary'),
-        text('title-text', 70, 96, 590, 36, fld('title'), F, 24, 500, tok('onSecondary'), role='secondary')], LOWER_LEFT, fade_in, fade_out)
-    handle = template(p, 'name-handle', 'Talk Studio guest with handle', 'lower-third', 900, 140,
+    # Version 3 (owner defect 2026-12-17, "looks dumb with one line; not lined up"): every pill hugs its text with even
+    # padding (hug), every text is centred on its pill's capitals (caps_centre_y), an optional line's pill goes away with its
+    # text, and the lower thirds sit above the Tile names band (TALK_LOWER). One spacing system: a 72 px name pill (40 px name,
+    # 32 px inset), a 40 px role pill (24 px title, 20 px inset) 4 px under it and 32 px in.
+    v3 = {'version': 3}
+
+    def name_pill(max_width=960):
+        return hug('name-pill', 0, 0, 72, tok('primary'),
+                   text('name-text', 0, caps_centre_y(72, 40), 0, 52, fld('name'), F, 40, 600, tok('onPrimary'), minFontSize=30,
+                        role='primary'), 32, 320, max_width)
+
+    def role_pill(ident='role-pill', x=32, y=76, max_width=720, fill='secondary', on='onSecondary', field_id='title',
+                  label_role='secondary', text_id='title-text', weight=500):
+        return hug(ident, x, y, 40, tok(fill),
+                   text(text_id, 0, caps_centre_y(40, 24), 0, 32, fld(field_id), F, 24, weight, tok(on), collapseWhenEmpty=True,
+                        role=label_role), 20, 40, max_width, label_role=label_role, collapse=True)
+
+    lt1 = template(p, 'lower-third', 'Talk Studio lower third', 'lower-third', 962, 72, [name_f], [name_pill()], TALK_LOWER,
+                   fade_in, fade_out, **v3)
+    lt2 = template(p, 'lower-third-2-line', 'Talk Studio two-line', 'lower-third', 962, 116, [name_f, title_f],
+                   [name_pill(), role_pill()], TALK_LOWER, fade_in, fade_out, **v3)
+    # The role and handle pills share one line: a horizontal flow advances by each hugging group's measured width (8 px apart).
+    handle = template(p, 'name-handle', 'Talk Studio guest with handle', 'lower-third', 962, 116,
                       [name_f, title_f, field('handle', '@adaotieno', max_length=64)], [
-        pill('name-pill', 0, 0, 900, 84, tok('primary')),
-        pill('role-pill', 40, 88, 520, 52, tok('secondary')),
-        pill('handle-pill', 570, 88, 290, 52, tok('accent')),
-        text('name-text', 40, 14, 820, 56, fld('name'), F, 40, 600, tok('onPrimary'), role='primary'),
-        text('title-text', 70, 96, 470, 36, fld('title'), F, 24, 500, tok('onSecondary'), role='secondary'),
-        text('handle-text', 590, 96, 250, 36, fld('handle'), F, 24, 600, tok('onAccent'), align='center', role='label')], LOWER_LEFT,
-        fade_in, fade_out)
+        name_pill(),
+        group('detail-row', 32, 76, 900, 40, 'plate', [
+            role_pill(x=0, y=0, max_width=560),
+            role_pill('handle-pill', 0, 0, 320, 'accent', 'onAccent', 'handle', 'label', 'handle-text', 600)], flow='horizontal', gap=8)],
+        TALK_LOWER, fade_in, fade_out, **v3)
     title = template(p, 'title', 'Talk Studio full-width title', 'title', 1600, 240,
                      [field('heading', 'The Late Conversation', True), field('subtitle', 'Tonight: stories that stay with you', max_length=512)], [
         pill('plate', 0, 0, 1600, 150, tok('primary')),
         pill('sub-pill', 300, 160, 1000, 72, tok('secondary')),
-        text('heading-text', 80, 30, 1440, 90, fld('heading'), F, 68, 600, tok('onPrimary'), align='center', role='primary'),
-        text('subtitle-text', 320, 174, 960, 44, fld('subtitle'), F, 30, 500, tok('onSecondary'), align='center', role='secondary')], CENTER,
-        fade_in, fade_out)
+        text('heading-text', 80, caps_centre_y(150, 68), 1440, 84, fld('heading'), F, 68, 600, tok('onPrimary'), align='center', role='primary'),
+        text('subtitle-text', 320, 160 + caps_centre_y(72, 30), 960, 40, fld('subtitle'), F, 30, 500, tok('onSecondary'), align='center',
+             role='secondary')], CENTER, fade_in, fade_out, **v3)
     bug = template(p, 'bug', 'Talk Studio corner bug', 'bug', 300, 72, [field('channel', 'Studio Live', True, 32)], [
         pill('plate', 0, 0, 300, 72, tok('primary')),
         pill('dot', 18, 22, 28, 28, tok('accent'), role='accent'),
-        text('channel-text', 56, 12, 230, 48, fld('channel'), F, 30, 600, tok('onPrimary'), role='primary')], UPPER_RIGHT)
+        text('channel-text', 56, caps_centre_y(72, 30), 230, 40, fld('channel'), F, 30, 600, tok('onPrimary'), role='primary')],
+        UPPER_RIGHT, **v3)
     next_up = template(p, 'up-next', 'Talk Studio up next', 'lower-third', 1000, 150,
-                       [field('label', 'Up next', max_length=32), field('name', 'Dr. Lena Park', True), field('topic', 'Why sleep is the new diet', max_length=256)], [
+                       [field('label', 'Up next', max_length=32), field('name', 'Dr. Lena Park', True),
+                        field('topic', 'Why sleep is the new diet', max_length=256)], [
         pill('label-pill', 0, 0, 220, 56, tok('accent')),
         pill('name-pill', 0, 62, 1000, 88, tok('primary')),
-        text('label-text', 0, 10, 220, 36, fld('label'), F, 24, 600, tok('onAccent'), align='center', textTransform='uppercase',
-             letterSpacing=0.08, role='label'),
-        text('name-text', 40, 70, 560, 56, fld('name'), F, 38, 600, tok('onPrimary'), role='primary'),
-        text('topic-text', 600, 82, 370, 40, fld('topic'), F, 24, 400, tok('onPrimaryMuted'), align='right', role='secondary')], LOWER_LEFT,
-        fade_in, fade_out)
-    # Tile names (P4): a single rounded pill, light by design.
+        text('label-text', 0, caps_centre_y(56, 24), 220, 32, fld('label'), F, 24, 600, tok('onAccent'), align='center',
+             textTransform='uppercase', letterSpacing=0.08, role='label'),
+        text('name-text', 40, 62 + caps_centre_y(88, 38), 560, 48, fld('name'), F, 38, 600, tok('onPrimary'), role='primary'),
+        text('topic-text', 600, 62 + caps_centre_y(88, 24), 370, 32, fld('topic'), F, 24, 400, tok('onPrimaryMuted'), align='right',
+             role='secondary')], TALK_LOWER, fade_in, fade_out, **v3)
+    # Tile names (P4). Both plates hug the name. The full plate's optional title is a small secondary tab 4 px ABOVE the name
+    # pill (the up-next label's grammar), so with no title (every Zoom name) the name pill still sits on the tile's inset line
+    # instead of floating over an empty second line, and the tab goes away with its text.
     tn_full, tn_compact = tile_name_fields()
-    tn = template(p, 'tile-name', 'Talk Studio tile name', 'lower-third', 560, 84, tn_full, [
-        rect('name-pill', 0, 0, 560, 84, tok('primary'), cornerRadius=30, role='plate'),
-        text('name-text', 30, 6, 500, 48, fld('name'), F, 32, 600, tok('onPrimary'), role='primary'),
-        text('title-text', 30, 52, 500, 26, fld('title'), F, 19, 500, tok('onPrimaryMuted'), collapseWhenEmpty=True, role='secondary')],
-        TILE_LEFT, fade_in, fade_out, tile_name='full')
+    tn = template(p, 'tile-name', 'Talk Studio tile name', 'lower-third', 560, 92, tn_full, [
+        hug('title-tab', 16, 0, 32, tok('secondary'),
+            text('title-text', 0, caps_centre_y(32, 18), 0, 24, fld('title'), F, 18, 500, tok('onSecondary'), collapseWhenEmpty=True,
+                 role='secondary'), 14, 32, 400, label_role='secondary', collapse=True),
+        hug('name-pill', 0, 36, 56, tok('primary'),
+            text('name-text', 0, caps_centre_y(56, 32), 0, 40, fld('name'), F, 32, 600, tok('onPrimary'), minFontSize=24, role='primary'),
+            24, 112, 558)],
+        TILE_LEFT, fade_in, fade_out, tile_name='full', **v3)
     tnc = template(p, 'tile-name-compact', 'Talk Studio tile name (compact)', 'lower-third', 400, 52, tn_compact, [
-        pill('name-pill', 0, 0, 400, 52, tok('primary')),
-        text('name-text', 26, 4, 350, 44, fld('name'), F, 28, 600, tok('onPrimary'), role='primary')],
-        TILE_LEFT, fade_in, fade_out, tile_name='compact')
+        hug('name-pill', 0, 0, 52, tok('primary'),
+            # No minFontSize: on the owner's wall this plate is drawn at 154/256 (a 16.8 px name), at the 16 px floor already, so a long
+            # name ellipsizes instead of shrinking under it.
+            text('name-text', 0, caps_centre_y(52, 28), 0, 36, fld('name'), F, 28, 600, tok('onPrimary'), role='primary'),
+            22, 104, 398)],
+        TILE_LEFT, fade_in, fade_out, tile_name='compact', **v3)
     pack(p, 'Talk: Studio', 'talk',
          [{'family': F, 'files': ['Poppins-Regular.ttf', 'Poppins-Medium.ttf', 'Poppins-SemiBold.ttf']}],
          {'studio-coral': palette('Studio Coral', '#1E1B2EFF', '#FF6F59FF', '#FFD166FF', '#1E1B2EB3', '#FFFFFFFF', '#C9C5DAFF', '#FFFFFFFF', '#1E1B2EFF'),
@@ -1350,9 +1430,10 @@ def studio():
 # docs/superpowers/specs/2026-12-08-oh2-graphics-pack-design.md, sections 5 and 6. 1920 x 1080: 1 vw = 19.2 px,
 # 1 vh = 10.8 px; OH2's font size (--nameFontSize / --contentFontSize) is 2 vw = 38 px. Barlow 400 (REGU) and 700 (BOLD).
 # No title, bug or shared broadcast panels (pack(panels=False)): the catalog summary has a byte budget.
-# Motion (spec 6.4, ~750 ms): the panel and its glow push in from 1.05, the topic bar wipes in, its label fades, the asker
-# and the question focus-pull, the location and the flag fade in last. Tile names never focus-pull (spec 6.6): their
-# name fades.
+# Motion: the shipped templates play their own authored OH2 motion (oh2() below; the style skips them). OH2_MOTION is only
+# what a design made in the Designer on the Office Hours pack, with no motion of its own, plays (spec 6.4, ~750 ms): the
+# panel and its glow push in from 1.05, the topic bar wipes in, its label fades, the asker and the question focus-pull, the
+# location and the flag fade in last. Tile names never focus-pull (spec 6.6): their name fades.
 OH2_MOTION = pack_motion(
     ['plate', 'accent', 'label', 'primary', 'secondary', 'media'], 100, {
         'plate': move('push', 420, 'expo-out', **{'from': 1.05}),
@@ -1366,9 +1447,34 @@ OH2_MOTION = pack_motion(
 
 
 def oh2():
+    # Owner ruling 2026-12-17 (#1420 follow-up): the Office Hours look replicates the owner's real show, so its three templates
+    # are exactly the version 1 documents v1.4.0 shipped, with their own per-layer motion and no roles. The pack style's legacy
+    # skip (GraphicsMotionStyle rule 1) leaves them as authored, the catalog's newest version stays 1, so the pack motion
+    # upgrade (GraphicsPackMotionMigration) never re-pins a show's v1 row, and contracts/graphics-pack-template-hashes.json pins
+    # them byte for byte to their v1 rows. Their version 2 (roles, the generic pack motion) is withdrawn. Do not give these
+    # templates roles or move their motion into OH2_MOTION.
+    AUTHORED = {'version': 1, 'authored': True}
     B = 'Barlow'
     p = 'oh2'
+    # Every layer has its own out motion, so this whole-graphic fade drives nothing in the layered raster (a layer with
+    # its own motion never follows the graphic); it is only the fallback for a raster without layer motion.
     out = {'type': 'fade', 'durationMs': 250, 'easing': 'ease-in'}
+
+    # OH2 animates with an 800 ms ease-in-out cubic: the engine's ease-in-out. The out reverses the in (spec 6.2): the
+    # texts fade first (0-250 ms), then the panel closes downward and the bar rides back down with it (150-850 ms).
+    # An out motion runs its in curve backwards (GraphicsMotion sampleUnit: q = 1 - eased), so the same type and
+    # direction close what they opened.
+    def reveal_up(n):
+        # #thick: clip-path inset(100% 0 0 0) opened over 800 ms, from the bottom up. A reveal's direction names the side
+        # it enters from (GraphicsMotion), so bottom-up is 'down'; its top edge then tracks the bar's 248 px rise exactly.
+        return animate(n, motion('reveal', 0, 800, 'ease-in-out', direction='down', feather=0),
+                       motion('reveal', 150, 700, 'ease-in-out', direction='down', feather=0))
+
+    def ride(n):
+        # #slim: from bottom 0 to the top of the panel as #thick grows to 23 vh (248 px), 800 ms; back down on the way out.
+        # A slide entering from below (direction 'down'), not a rise: #slim stays opaque while it moves, and a rise fades.
+        return animate(n, motion('slide', 0, 800, 'ease-in-out', direction='down', distance=248),
+                       motion('slide', 150, 700, 'ease-in-out', direction='down', distance=248))
 
     # question.html / question.css. #slim (rgba(0,0,0,.9)) is the topic bar riding on #thick (rgba(0,0,0,.6), 23 vh,
     # inset teal top shadow rgba(6,114,133,.3), about 20 px deep); .accent / .accentShaded are --accentColor edges font/3
@@ -1383,10 +1489,6 @@ def oh2():
     # and its flag (OH2 #questionName, #questionLocation, #flag).
     # maxLines is 3, the engine's limit (GraphicsTemplate maxLines 1..3), where OH2 flows freely; a real 300-character
     # question fits three 1240 px lines above the 24 px floor (Oh2QuestionFitsTheLongestMukanaQuestion).
-    # Two groups carry the motion (#1420 Task 12): the panel group (#thick: the panel, its glow and edge, and everything
-    # inside it, panel-relative) pushes in as one, so every text and the pill scale with the panel and never draw outside it
-    # (Oh2QuestionTextNeverShowsOutsideTheOpeningPanel); the bar group (#slim) wipes in. Neither overlaps the other, so the
-    # settled frame is the one the separate layers drew.
     qa = template(p, 'qa-question', 'OH2 Q&A question', 'lower-third', 1872, 292,
                   [field('label', 'Office Hours', max_length=48),
                    field('name', 'What would you tell someone starting their first live show?', True, 512),
@@ -1395,45 +1497,55 @@ def oh2():
                    field('location', 'Lagos NG', max_length=128),
                    field('flag', 'flag-ng', max_length=16, kind='image'),
                    field('topic', '', max_length=64)], [
-        group('panel-group', 0, 44, 1872, 248, 'plate', [
-            rect('panel', 0, 0, 1872, 248, tok('surface'), role='plate'),
-            fixed(rect('panel-glow', 0, 0, 1872, 20, {'type': 'linear', 'angle': 180, 'stops': ['#0672854D', '#06728500']}, role='plate')),
-            rect('panel-edge', 0, 0, 13, 248, tok('accent'), role='plate'),
+        reveal_up(rect('panel', 0, 44, 1872, 248, tok('surface'))),
+        reveal_up(fixed(rect('panel-glow', 0, 44, 1872, 20,
+                             {'type': 'linear', 'angle': 180, 'stops': ['#0672854D', '#06728500']}))),
+        reveal_up(rect('panel-edge', 0, 44, 13, 248, tok('accent'))),
+        ride(rect('bar', 0, 0, 1872, 44, tok('primary'))),
+        ride(rect('bar-edge', 0, 0, 13, 44, tok('accent'))),
+        # The box ends at the bar's bottom edge (8 + 36 = 44); the caps (no descenders) sit on a baseline about 38 px down.
+        # The topic follows the label as "·  TOPIC" (OH2's topic bar). A horizontal flow advances by each child's declared
+        # width, so the label and the topic each sit in a width "auto" group, which measures its text (GraphicsTemplate
+        # contentWidth): the topic starts where the label's ink ends. The dot is an auto-width rect, sized from the topic group's
+        # content like a plate: with no topic the group shrinks to its 1 px minimum and clips the dot (at x 12) away, so an empty
+        # topic leaves no stray dot. The template has no fallback or switch from feed strings, so the topic is appended to the
+        # label, not swapped in for it.
+        ride(node('group', 'bar-content', 30, 8, 1830, 36, flow='horizontal', children=[
+            node('group', 'label-group', 0, 0, 'auto', 36, minWidth=1, maxWidth=1300, children=[
+                text('label-text', 0, 0, 1300, 36, fld('label'), B, 38, 700, tok('onPrimary'), textTransform='uppercase')]),
+            node('group', 'topic-group', 0, 0, 'auto', 36, minWidth=1, maxWidth=500, children=[
+                rect('topic-dot', 12, 15, 'auto', 7, tok('onPrimary'), minWidth=1, maxWidth=7, cornerRadius=3.5),
+                text('topic-text', 32, 0, 466, 36, fld('topic'), B, 38, 400, tok('onPrimary'), textTransform='uppercase',
+                     collapseWhenEmpty=True)])])),
+        # Everything inside #thick sits in a group with the panel's geometry that carries the panel's reveal: a child's
+        # own motion composes under its parent's (GraphicsMotion sampleRun walks the unit chain; the parent's clip is taken
+        # before the child's transform), so the texts and the pill are clipped by the opening and closing panel and never
+        # draw over the bar or outside the panel, whatever their own fade or rise does. Children are panel-relative.
+        reveal_up(node('group', 'panel-content', 0, 44, 1872, 248, children=[
             # #personZone: the asker (BOLD caps, the question's first line) over the location (REGU caps, 0.8 em, 70 % of the
             # text colour) and its flag (0.7 em tall, right of the location). The asker is one line now that it is a name, not
             # "from <name>, <place>": a long name shrinks to 24 px before it ellipsizes, so the location always has its line.
             # The location box ends 8 px before the flag box; the flag hugs the location's end (align left) and collapses when
             # the shell sends "" (no location or an unshipped country). The flag declarations are optional and the layer hides
             # a missing PNG, so one lost file costs one flag, never the whole pack (a pack with any problem installs nothing).
-            text('asker-text', 24, 51, 526, 46, fld('asker'), B, 38, 700, tok('onPrimary'), align='right',
-                 minFontSize=24, textTransform='uppercase', collapseWhenEmpty=True, role='primary'),
-            text('location-text', 24, 97, 464, 36, fld('location'), B, 30, 400, tok('onPrimary'), align='right',
-                 opacity=0.7, textTransform='uppercase', collapseWhenEmpty=True, role='secondary'),
-            node('image', 'flag-image', 496, 97, 54, 27, asset=fld('flag'), fit='contain', align='left',
-                 verticalAlign='center', collapseWhenEmpty=True, missing='hide', role='media'),
-            # #divider2 moves in from Y -400 over 800 ms in OH2 (question.html:205). Here it rides the panel's push (a
-            # deliberate simplification, see docs/reference/graphics-packs.md).
-            rect('divider', 1846, 33, 11, 185, tok('accent'), cornerRadius=5.5, role='decoration'),
-            text('question-text', 586, 46, 1240, 140, fld('name'), B, 38, 400, tok('onPrimary'), maxLines=3,
-                 lineHeight=1.2, minFontSize=24, overflow='wrap-then-ellipsis', role='primary')]),
-        group('bar-group', 0, 0, 1872, 44, 'accent', [
-            rect('bar', 0, 0, 1872, 44, tok('primary'), role='accent'),
-            rect('bar-edge', 0, 0, 13, 44, tok('accent'), role='accent'),
-            # The box ends at the bar's bottom edge (8 + 36 = 44); the caps (no descenders) sit on a baseline about 38 px down.
-            # The topic follows the label as "·  TOPIC" (OH2's topic bar). A horizontal flow advances by each child's declared
-            # width, so the label and the topic each sit in a width "auto" group, which measures its text (GraphicsTemplate
-            # contentWidth): the topic starts where the label's ink ends. The dot is an auto-width rect, sized from the topic
-            # group's content like a plate: with no topic the group shrinks to its 1 px minimum and clips the dot (at x 12) away,
-            # so an empty topic leaves no stray dot. The template has no fallback or switch from feed strings, so the topic is
-            # appended to the label, not swapped in for it.
-            node('group', 'bar-content', 30, 8, 1830, 36, flow='horizontal', role='label', children=[
-                node('group', 'label-group', 0, 0, 'auto', 36, minWidth=1, maxWidth=1300, role='label', children=[
-                    text('label-text', 0, 0, 1300, 36, fld('label'), B, 38, 700, tok('onPrimary'), textTransform='uppercase', role='label')]),
-                node('group', 'topic-group', 0, 0, 'auto', 36, minWidth=1, maxWidth=500, role='label', children=[
-                    rect('topic-dot', 12, 15, 'auto', 7, tok('onPrimary'), minWidth=1, maxWidth=7, cornerRadius=3.5, role='label'),
-                    text('topic-text', 32, 0, 466, 36, fld('topic'), B, 38, 400, tok('onPrimary'), textTransform='uppercase',
-                         collapseWhenEmpty=True, role='label')])])])],
-        {'anchor': 'lower-center', 'x': 0, 'y': -24, 'scale': 1}, None, out)
+            animate(text('asker-text', 24, 51, 526, 46, fld('asker'), B, 38, 700, tok('onPrimary'), align='right',
+                         minFontSize=24, textTransform='uppercase', collapseWhenEmpty=True),
+                    motion('fade', 800, 500, 'ease-out'), motion('fade', 0, 250, 'ease-in')),
+            animate(text('location-text', 24, 97, 464, 36, fld('location'), B, 30, 400, tok('onPrimary'), align='right',
+                         opacity=0.7, textTransform='uppercase', collapseWhenEmpty=True),
+                    motion('fade', 800, 500, 'ease-out'), motion('fade', 0, 250, 'ease-in')),
+            # OH2 changeFlag fades the flag over 400 ms. It starts at 800 ms with the asker and location, so the flag never shows
+            # before the location it belongs to.
+            animate(node('image', 'flag-image', 496, 97, 54, 27, asset=fld('flag'), fit='contain', align='left',
+                         verticalAlign='center', collapseWhenEmpty=True, missing='hide'),
+                    motion('fade', 800, 400, 'ease-out'), motion('fade', 0, 250, 'ease-in')),
+            # #divider2 moves in from Y -400 over 800 ms in OH2 (question.html:205). Here it is not moved: it rides the panel's
+            # reveal, which clips it as the panel opens (a deliberate simplification, see docs/reference/graphics-packs.md).
+            rect('divider', 1846, 33, 11, 185, tok('accent'), cornerRadius=5.5),
+            animate(text('question-text', 586, 46, 1240, 140, fld('name'), B, 38, 400, tok('onPrimary'), maxLines=3,
+                         lineHeight=1.2, minFontSize=24, overflow='wrap-then-ellipsis'),
+                    motion('rise', 200, 600, 'quint-out', distance=40), motion('fade', 0, 250, 'ease-in'))]))],
+        {'anchor': 'lower-center', 'x': 0, 'y': -24, 'scale': 1}, {'type': 'none'}, out, **AUTHORED)
     # One optional PNG per shipped country, in GraphicsQuestionFlags.ShippedCodes order (scripts/graphics/fetch-oh2-flags.py wrote
     # assets/<sha256>.png and oh2-flags.json; 125 of the engine's 127 declarations per template).
     with open(os.path.join(ROOT, 'scripts', 'graphics', 'oh2-flags.json'), encoding='utf-8') as f:
@@ -1448,23 +1560,26 @@ def oh2():
     # 64 px (name 34 px at y 2, title 22 px at y 40), without the pill. The edge keeps .backBar's proportion: the border is
     # 0.6 of the name's font size (20 px beside a 34 px name, 18 px beside the compact's 30 px), the name 0.2 em past it.
     tn_full, tn_compact = tile_name_fields()
+
+    def edge_wipe(n):
+        return animate(n, motion('wipe', 0, 200, 'expo-out', direction='down'), motion('wipe', 0, 140, 'ease-in', direction='down'))
+
     tn_in = {'type': 'fade', 'durationMs': 200, 'easing': 'ease-out'}
     tn_out = {'type': 'fade', 'durationMs': 200, 'easing': 'ease-in'}
     tn = template(p, 'tile-name', 'OH2 tile name', 'lower-third', 560, 64, tn_full, [
-        rect('band', 0, 0, 560, 64, tok('surface'), role='plate'),
-        rect('edge', 0, 0, 20, 64, tok('accent'), role='accent'),
-        text('name-text', 28, 2, 520, 40, fld('name'), B, 34, 700, tok('onPrimary'), textTransform='uppercase', role='primary'),
+        rect('band', 0, 0, 560, 64, tok('surface')),
+        edge_wipe(rect('edge', 0, 0, 20, 64, tok('accent'))),
+        text('name-text', 28, 2, 520, 40, fld('name'), B, 34, 700, tok('onPrimary'), textTransform='uppercase'),
         text('title-text', 28, 40, 520, 24, fld('title'), B, 22, 400, tok('onPrimary'), textTransform='uppercase',
-             collapseWhenEmpty=True, role='secondary')],
-        TILE_LEFT, tn_in, tn_out, tile_name='full')
+             collapseWhenEmpty=True)],
+        TILE_LEFT, tn_in, tn_out, tile_name='full', **AUTHORED)
     # The compact plate: the same edge and band, 240 px wide so it fits the owner's 273.8 px wall tiles (16 px insets). A long
     # name (name-only Zoom names, Plan 2) shrinks to 20 px before it ellipsizes.
     tnc = template(p, 'tile-name-compact', 'OH2 tile name (compact)', 'lower-third', 240, 50, tn_compact, [
-        rect('edge', 0, 0, 18, 50, tok('accent'), role='accent'),
-        rect('band', 18, 0, 222, 50, tok('surface'), role='plate'),
-        text('name-text', 24, 7, 210, 40, fld('name'), B, 30, 700, tok('onPrimary'), textTransform='uppercase', minFontSize=20,
-             role='primary')],
-        TILE_LEFT, tn_in, tn_out, tile_name='compact')
+        edge_wipe(rect('edge', 0, 0, 18, 50, tok('accent'))),
+        rect('band', 18, 0, 222, 50, tok('surface')),
+        text('name-text', 24, 7, 210, 40, fld('name'), B, 30, 700, tok('onPrimary'), textTransform='uppercase', minFontSize=20)],
+        TILE_LEFT, tn_in, tn_out, tile_name='compact', **AUTHORED)
     # variables.css: --accentColor rgb(5,165,175), --leaderColor rgb(167,249,255), --white rgb(170,170,170) (a light grey, kept).
     teal = dict(primary='#000000E6', secondary='#05A5AFFF', accent='#05A5AFFF', surface='#00000099',
                 on_primary_muted='#A7F9FFFF', on_secondary='#000000FF', on_accent='#000000FF')
@@ -1473,7 +1588,8 @@ def oh2():
           'oh2-blue': palette('OH2 Blue', primary='#000000E6', secondary='#2F6BFFFF', accent='#2F6BFFFF', surface='#00000099',
                               on_primary='#AAAAAAFF', on_primary_muted='#BFD3FFFF', on_secondary='#FFFFFFFF', on_accent='#FFFFFFFF'),
           'oh2-white-text': palette('OH2 White Text', on_primary='#FFFFFFFF', **teal)},
-         [qa, tn, tnc], panels=False, motion=OH2_MOTION)
+         [qa, tn, tnc], panels=False, motion=OH2_MOTION, authored_motion=('qa-question', 'tile-name', 'tile-name-compact'))
+
     STATUS[p] = 'OH2 SPX look (design 2026-12-08-oh2-graphics-pack-design.md): question lower third and SS_names plates.'
 
 
@@ -1526,7 +1642,8 @@ def main():
             'motion': p['motion'],
             'metadata': {'status': STATUS.get(ident, 'Wave 1 (graphics styles slice 10).'),
                          'defaultPalette': 'palettes/' + next(iter(p['palettes'])) + '.json',
-                         'generator': 'scripts/graphics/generate-style-packs.py'},
+                         'generator': 'scripts/graphics/generate-style-packs.py',
+                         **({'authoredMotion': p['authored']} if p['authored'] else {})},
         })
         print(ident, len(p['templates']), 'templates', len(p['palettes']), 'palettes')
 

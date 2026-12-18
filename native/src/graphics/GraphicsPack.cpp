@@ -235,39 +235,63 @@ void lintTileNameBand(const Json& document, const std::string& templateName, con
   if (!metadata || metadata->getString("tileName").empty()) return;
   const auto* layers = document.get("layers");
   if (!layers || !layers->isArray()) return;
-  const auto& list = layers->asArray();
-  size_t name = list.size();
-  for (size_t i = 0; i < list.size(); ++i) {
-    const auto* text = list[i].get("text");
-    if (list[i].getString("type") == "text" && text && text->isObject() && text->getString("field") == "name") { name = i; break; }
-  }
-  if (name == list.size()) { problems.push_back(templateName + ": a tile name plate needs a top-level text layer for the name field"); return; }
-  const auto& label = list[name];
-  const double lx = label.getNumber("x"), ly = label.getNumber("y"), lw = label.getNumber("width"), lh = label.getNumber("height");
   constexpr double kSlack = 0.5;
   constexpr int kVisibleAlpha = 64;  // 25 %
-  bool covered = false;
-  int best = -1;
-  // A band is a rect, at the top level or inside a group without flow (its children sit at the group's x / y plus their own), drawn
-  // before the name; a group's opacity multiplies its children's.
-  std::function<void(const Json&, double, double, double)> consider = [&](const Json& node, double ox, double oy, double parentOpacity) {
+  // A rect drawn before the name (document order) whose place is known: at the top level, inside a group without flow (its
+  // children sit at the group's x / y plus padding plus their own), or first in a flow group (step 0). A group's opacity
+  // multiplies its children's. A width "auto" rect (a plate that hugs its text) is judged at its maxWidth: it grows with the
+  // measured name, which never draws past the name's box.
+  struct Band { double x, y, w, h, opacity; const Json* fill; };
+  std::vector<Band> bands;
+  bool found = false, placed = true;
+  double lx = 0, ly = 0, lw = 0, lh = 0;
+  std::function<void(const Json&, double, double, double, bool)> visit = [&](const Json& node, double ox, double oy, double parentOpacity, bool known) {
+    if (found || !node.isObject()) return;
     double opacity = parentOpacity;
     if (const auto* own = node.get("opacity"); own && own->isNumber()) opacity *= own->asNumber();
-    if (node.getString("type") == "group") {
+    const auto type = node.getString("type");
+    const double x = ox + node.getNumber("x"), y = oy + node.getNumber("y");
+    if (type == "text") {
+      const auto* text = node.get("text");
+      if (!text || !text->isObject() || text->getString("field") != "name") return;
+      found = true;
+      placed = known;
+      lx = x; ly = y; lw = node.getNumber("width"); lh = node.getNumber("height");
+      return;
+    }
+    if (type == "group") {
       const auto flow = node.getString("flow");
+      const bool flows = !flow.empty() && flow != "none";
+      const double padding = node.get("padding") && node.get("padding")->isNumber() ? node.getNumber("padding") : 0;
       const auto* children = node.get("children");
-      if ((flow.empty() || flow == "none") && children && children->isArray())
-        for (const auto& child : children->asArray()) consider(child, ox + node.getNumber("x"), oy + node.getNumber("y"), opacity);
+      if (!children || !children->isArray()) return;
+      bool first = true;
+      for (const auto& child : children->asArray()) {
+        visit(child, x + padding, y + padding, opacity, known && (!flows || first));
+        first = false;
+      }
       return;
     }
     const auto* fill = node.get("fill");
-    if (node.getString("type") != "rect" || !fill) return;
-    const double x = ox + node.getNumber("x"), y = oy + node.getNumber("y"), w = node.getNumber("width"), h = node.getNumber("height");
-    if (x > lx + kSlack || y > ly + kSlack || x + w < lx + lw - kSlack || y + h < ly + lh - kSlack) return;
-    covered = true;
-    best = std::max(best, int(fillAlphaAt(*fill, palette, x, y, w, h, lx + lw / 2, ly + lh / 2) * opacity));
+    if (type != "rect" || !fill || !known) return;
+    const bool hugs = node.getString("width") == "auto";
+    const double w = hugs ? node.getNumber("maxWidth") : node.getNumber("width");
+    bands.push_back({x, y, w, node.getNumber("height"), opacity, fill});
   };
-  for (size_t i = 0; i < name; ++i) consider(list[i], 0, 0, 1.0);
+  for (const auto& layer : layers->asArray()) visit(layer, 0, 0, 1.0, true);
+  if (!found) { problems.push_back(templateName + ": a tile name plate needs a text layer for the name field"); return; }
+  if (!placed) {
+    problems.push_back(templateName + ": the tile name text must sit at a known place: at the top level, in a group without flow, "
+                       "or first in a flow group");
+    return;
+  }
+  bool covered = false;
+  int best = -1;
+  for (const auto& band : bands) {
+    if (band.x > lx + kSlack || band.y > ly + kSlack || band.x + band.w < lx + lw - kSlack || band.y + band.h < ly + lh - kSlack) continue;
+    covered = true;
+    best = std::max(best, int(fillAlphaAt(*band.fill, palette, band.x, band.y, band.w, band.h, lx + lw / 2, ly + lh / 2) * band.opacity));
+  }
   if (!covered)
     problems.push_back(templateName + ": a tile name plate needs a band: a rect drawn under the name text that covers it, so the name "
                        "stays legible over any picture");
@@ -581,12 +605,49 @@ std::vector<std::string> lintGraphicsPackRoles(const std::string& dir) {
   std::string error;
   if (!readGraphicsPackManifest(dir, manifest, error)) return {error};
   const auto root = pathFromUtf8(manifest.root);
+  // pack.json metadata.authoredMotion: templates that keep their own authored layer motion and carry no role, so the pack
+  // style's legacy skip leaves them as authored (owner ruling 2026-12-17: Office Hours replicates the owner's real show).
+  std::set<std::string> authored;
+  {
+    std::string packText;
+    if (readBytes(root / "pack.json", 64 * 1024, packText))
+      if (const auto pack = Json::parse(packText); pack && pack->isObject())
+        if (const auto* metadata = pack->get("metadata"); metadata && metadata->isObject())
+          if (const auto* list = metadata->get("authoredMotion")) {
+            if (!list->isArray()) problems.push_back("pack.json: metadata.authoredMotion is not a list of template files");
+            else
+              for (const auto& item : list->asArray()) {
+                if (!item.isString() || std::find(manifest.templates.begin(), manifest.templates.end(), item.asString()) == manifest.templates.end())
+                  problems.push_back("pack.json: metadata.authoredMotion names " + (item.isString() ? item.asString() : std::string("a non-string")) +
+                                     ", which is not a listed template");
+                else authored.insert(item.asString());
+              }
+          }
+  }
+  const std::function<bool(const Json&, const char*)> any = [&](const Json& layers, const char* key) {
+    if (!layers.isArray()) return false;
+    for (const auto& node : layers.asArray()) {
+      if (!node.isObject()) continue;
+      if (node.get(key)) return true;
+      if (const auto* children = node.get("children"); children && any(*children, key)) return true;
+    }
+    return false;
+  };
   for (const auto& relative : manifest.templates) {
     std::string text;
     if (!readBytes(root / pathFromUtf8(relative), 256 * 1024, text)) { problems.push_back(relative + ": missing or larger than 256 KiB"); continue; }
     const auto document = Json::parse(text);
     if (!document || !document->isObject()) { problems.push_back(relative + ": not a JSON object"); continue; }
-    if (const auto* layers = document->get("layers")) lintLayerRoles(*layers, relative, problems);
+    const auto* layers = document->get("layers");
+    if (authored.count(relative)) {
+      // An authored-motion template must really be one the style skips: its own layer motion, and no role anywhere.
+      if (!layers || !any(*layers, "animations"))
+        problems.push_back("template " + relative + ": listed in metadata.authoredMotion but has no layer motion of its own");
+      if (layers && any(*layers, "role"))
+        problems.push_back("template " + relative + ": listed in metadata.authoredMotion but names a role (the pack style would move it)");
+      continue;
+    }
+    if (layers) lintLayerRoles(*layers, relative, problems);
   }
   return problems;
 }

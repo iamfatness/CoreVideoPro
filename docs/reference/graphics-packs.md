@@ -176,8 +176,9 @@ rail mockup), and a ninth, Office Hours (`oh2`, below). Templates are generated 
 (edit it, rerun it, commit both; `anchor.json` in news-signal is hand-written and kept). Each template
 has a parity fixture `pack-<templateId>` (brand = the pack's first palette).
 
-**Versions (#1420 Task 12).** Every shipped template is `templateVersion` 2 (Minimal Line's tile plates 3), every pack 1.2.0
-(Minimal Line 1.3.0): version 2 added an explicit `role` on every layer and moved the per-layer motion into the pack's `motion`
+**Versions (#1420 Task 12).** Every shipped template is `templateVersion` 2 (Minimal Line's tile plates 3; Talk Studio's lower
+thirds, tile plates, bug, up-next and title 3; Office Hours' three 1, see below), every pack 1.2.0 (Minimal Line, Talk Studio and
+Office Hours 1.3.0): version 2 added an explicit `role` on every layer and moved the per-layer motion into the pack's `motion`
 block. An id@version never changes content: `contracts/graphics-pack-template-hashes.json` holds the catalog `manifestHash` of
 every shipped id@version (the version 1 rows are history, seeded from origin/main before the regeneration) and
 `GraphicsStylePacks.ShippedTemplateVersionsAreImmutable` fails when a shipped id@version no longer matches its row, or has none.
@@ -208,6 +209,34 @@ All but `oh2` also include `segment-opener`, `question-sidebar`, `bulletin-sideb
 | `minimal-line` | lower-third, lower-third-2-line, name-tag, title, bug, quote, tile-name, tile-name-compact | ink, paper, gold | Inter 400/400i/700 |
 | `studio-hour` | lower-third, lower-third-2-line, name-tag, headline, title, bug (logo), live-bug, sponsor, countdown (family `clock`), crawl, tile-name, tile-name-compact | studio-blue, studio-gold, studio-red | Barlow Condensed 500/600/700, Barlow 500/600 |
 | `oh2` | only qa-question (`oh2-qa-question`), tile-name, tile-name-compact; no shared panels | oh2-teal, oh2-blue, oh2-white-text | Barlow 400/700 |
+
+**Talk: Studio, version 3 (owner defect 2026-12-17: "looks dumb with one line; it isn't lined up").** The reel showed a one-line
+lower third in a pill sized for two lines with the name riding high, every pill a fixed width whatever the text (a short name left a
+long empty bar), and the lower third sitting on the bottom row's tile names. Version 3 of `lower-third`, `lower-third-2-line`,
+`name-handle`, `tile-name`, `tile-name-compact`, `bug`, `up-next` and `title` (pack 1.3.0):
+- **Pills hug their text** (`hug()` in the generator): even padding on both sides of the measured text (name pill: 72 px tall, 40 px
+  name, 32 px inset, 320-960 px; role pill: 40 px, 24 px title, 20 px inset; compact tile pill: 52 px, 28 px name, 22 px inset,
+  104-398 px; full tile pill: 56 px, 32 px name, 24 px inset, 112-558 px). A plate has no trailing inset of its own, so `hug()` is built
+  from layout the core already has: a width `"auto"` rect beside a width `"auto"` horizontal-flow group holding the text and a 1 x 1
+  transparent end mark, `gap` 2 x the inset; the flow adds the gap only when the text is there, so the pill is the text plus the inset
+  on each side. A first-class per-axis inset (`paddingX` on a group, or a trailing inset on an auto plate) would remove the end mark;
+  it is not in the renderer or the Designer today.
+- **An optional line goes away with its text:** the role pill (and the handle pill, and the full tile plate's title tab) sits in an
+  auto group whose minWidth is 1 and starts at x 1, so with an empty field the group is 1 px wide and clips its pill away: no empty pill.
+- **Text sits on the capitals' centre:** the raster puts the baseline 0.8 em below the text box top; Poppins' capitals are 0.70 em,
+  so `caps_centre_y()` puts the box top at half the plate height minus 0.45 em. Every Talk Studio text (bug, up-next and title too) uses
+  it; before, every text rode 7-19 px high in its plate.
+- **The lower thirds clear the Tile names band:** `lower-left` x 96, y -160 (the lowest plate edge at 920, above a full tile plate
+  on a 2 x 2 wall and every compact plate, inside title safe), where every other pack's sit at y -64 over the bottom row's names.
+- **The full tile plate's title is a tab above the name pill** (the up-next label's grammar, `brand.secondary`), so with no title (every
+  Zoom name) the name pill stays on the tile's inset line instead of floating over an empty second line.
+- **Plate and name move as one on Tile names:** the pack's `tile-name` family orders only `plate` (`gapMs` 0), so the name and the
+  title tab ride their pill's pop and no frame shows an empty pill (the reel's "empty pills" were the 130 ms between the pill's pop and
+  the name's push on the way in, and about 100 ms on the way out where the name's push had faded before the pill left).
+- The compact name does not shrink: on the owner's 273.8 px wall tiles the plate draws at 154/256 (a 16.8 px name, the 16 px floor),
+  so a long name ellipsizes. The full plate's name shrinks to 24 px, the lower third's to 30 px, before ellipsis.
+- The tile name band rule (`lintGraphicsPackTileNames`) finds the name text anywhere it has a known place (top level, a group without
+  flow, or first in a flow group) and judges a width `"auto"` band at its maxWidth.
 
 **Studio Hour** (genre `studio`, name "Studio Hour", so the Builder's style strip labels it "Studio Hour" and lists it after the seven
 launch genres, `GraphicsBuilder.PackGenreOrder`). Source: the mockup's `.g-*` CSS, sizes in cqw of a 1920 frame (1 cqw = 19.2 px)
@@ -255,15 +284,30 @@ declared ids equal to the shell's table. `scripts/graphics/fetch-oh2-flags.py` r
 A Designer copy of the oh2 look carries the flag declarations but not the PNGs, so its flags hide (the layer is `missing: "hide"`);
 the shell sends `""` for a flag id a template does not declare at all.
 
-**Motion (the oh2 style, #1420 Task 12):** the panel group (the panel, its teal glow and edge, and everything inside it) pushes
-in from 1.05 (420 ms, expo-out), the topic bar group wipes in from the left (300 ms, quint-out, at 100 ms), its label fades (250 ms,
-at 200 ms), the asker and the question focus-pull from 10 px (380 ms, expo-out, at 300 ms), the location fades (300 ms, at 400 ms)
-and the flag last (250 ms, at 500 ms): 750 ms in. The out mirrors it 1.6 times faster. Every text, the flag and the divider pill
-sit inside the panel group, so they scale with the panel and never draw over the bar or outside the panel
-(`GraphicsStylePacks.Oh2QuestionTextNeverShowsOutsideTheOpeningPanel` samples the styled motion every 5 ms against the panel's
-pushed box). Without a style (or under a row's own Fade/Cut/Slide) the card fades in 200 ms and out 250 ms as one graphic. Until
-version 2 the panel revealed from the bottom up over 800 ms while the bar rode up on its top edge (OH2's own choreography); the
-pack style replaced that with spec 6.4's.
+**Motion: OH2's own, as authored (owner ruling 2026-12-17).** The Office Hours templates replicate the owner's real show, so they
+keep the per-layer motion they shipped with in v1.4.0 and are **version 1, byte for byte** (`templateVersion` 1, matching their v1
+rows in `contracts/graphics-pack-template-hashes.json`): the panel, its teal glow and its edge reveal from the bottom up (800 ms,
+ease-in-out), the bar and its label ride up on the panel's top edge (slide 248 px, 800 ms), the asker, location and flag fade in
+at 800 ms and the question rises 40 px (200-800 ms, quint-out); the out reverses it (the texts fade 0-250 ms, then the panel closes
+downward and the bar rides back down, 150-850 ms). The template-level in is `none` and the out a 250 ms fade (ruling 12 does not
+apply to an authored look). Everything inside the panel sits in a group with the panel's geometry that carries its reveal, so no
+text draws over the bar or outside the panel (`GraphicsStylePacks.Oh2QuestionTextNeverShowsOutsideTheOpeningPanel`). The tile name
+plates' accent edge wipes down (200 ms in, 140 ms out) under a 200 ms fade.
+- **Why version 1, not a version 3 copy:** the pack motion upgrade (`GraphicsPackMotionMigration`, Task 16) re-pins a show's row to
+  the catalog's *newest* built-in version; with version 1 the newest, a show saved on v1.4.0 keeps its row untouched, and the
+  catalog's id@version is the very document the show pinned. #1420 Task 12 had made them version 2 (roles, the generic oh2 style:
+  panel push, bar wipe, question focus pull), which the owner rejected after the reels ("it didn't look like the one I use for
+  questions"); version 2 is withdrawn and never shipped in a release (its hash rows stay as history). A show saved on a dev build
+  with a version 2 row reinstalls that version from its pin as an import, like any old version.
+- **They carry no roles:** the pack style's legacy skip (rule 1 of "Pack motion style resolution" in `graphics-playout.md`: layer
+  motion and no explicit role) leaves them byte-identical under `motionStyle: "oh2"`, so a row on Pack motion plays OH2's motion.
+  `pack.json` lists them in `metadata.authoredMotion`, the only templates the role rule skips (`lintGraphicsPackRoles`; a listed
+  template that names a role or has no layer motion of its own fails it). `MaybeMigratePackMotion` and the style are unchanged.
+- **The generator keeps them:** `oh2()` in `scripts/graphics/generate-style-packs.py` builds them with `template(..., version=1,
+  authored=True)`, which asserts no roles and some layer motion; regenerating reproduces the v1.4.0 files (checked byte for byte
+  against v1.4.0's installed `packs/oh2/templates`, 2026-12-17). `OH2_MOTION` in `pack.json` stays: it is what a Designer design on
+  the Office Hours pack with no motion of its own plays (the panel pushes in from 1.05, the bar wipes, the label fades, the asker and
+  question focus-pull, the location and flag fade; 750 ms, out 1.6x).
 **To get OH2's colours, set the show palette (Graphics → Design → Palette) to OH2 Teal**, the values in
 `oh2/palettes/oh2-teal.json`: the resolution is row override → show palette → pack default, so a show palette (every show has one,
 seeded from the app default) otherwise wins over the pack's default and the cards draw in the show's colours.
@@ -272,10 +316,9 @@ pack most guest and lower-third rows use; ties go to the ordinally smaller pack 
 one with `news-signal`). Deliberate differences from OH2 (and from design §5):
 - **The full tile plate is two lines without the `.dottie` pill** (name over title); design §5 said one line with the pill, as OH2
   draws it. See "Office Hours' plates" below for why.
-- **The motion is the oh2 pack style** (above), not OH2's 800 ms crop-and-ride; the asker and question focus-pull where OH2 fades
-  the question in over 0-800 ms while moving it 400 px.
+- **The question rises 40 px over 200-800 ms** where OH2 fades it in over 0-800 ms while moving it 400 px.
 - **The divider pill does not move**: OH2 moves `#divider2` in from Y -400 over 800 ms (`question.html`); here it rides the panel's
-  push.
+  reveal.
 - The question wraps to at most **3 lines** (the engine's `maxLines` limit) and shrinks to a **24 px floor** (`minFontSize`), where OH2
   flows freely at 38 px; a real 300-character question fits above the floor, and 300 wide capitals end the third line in an ellipsis
   (`GraphicsStylePacks.Oh2QuestionFitsTheLongestMukanaQuestion`).
@@ -287,7 +330,7 @@ one with `news-signal`). Deliberate differences from OH2 (and from design §5):
   switch from feed strings. The dot is a 7 px round rect, not a glyph.
 - The bar is a fixed 1872 px (the label ellipsizes at 1300 px, the topic at 466 px); there is no `#leader` flash, no URL block and
   no headline-only bar.
-- The divider pill and every panel text and the flag ride the panel group's push (a group with the panel's geometry), so they never show
+- The divider pill and every panel text and the flag ride the panel's reveal (a group with the panel's geometry), so they never show
   over the bar.
 - The accent edge is continuous from the bar down the panel (13 px, one colour). OH2's `.accent` (bar) and `.accentShaded` (panel)
   are separate elements with a small gap between them, and the panel's edge carries the inset shadow; neither is drawn.
@@ -319,14 +362,14 @@ whose base focuses overrides that role in its `tile-name` family.
   accent wipes in fast (140, quint-out), the name focus-pulls from 8 px (260, expo-out), the title fades (200); the accent and the
   LIVE square keep their pulse loops. Tile names fade the name (200). Out 2x. In: 440 / 480 / 440 / 320 ms.
 - **Talk: Studio** (plate, primary, secondary, label; 130 ms): the pills pop (380), the name pushes in from 1.08 (340,
-  expo-out), the title fades (300). Out 1.6x. In: 560 / 820 / 560 / 560 ms.
+  expo-out), the title fades (300); Tile names move plate, name and title as one (`tile-name` family: `plate` only). Out 1.6x. In: 560 / 820 / 560 / 560 ms.
 - **Minimal: Line** (accent, plate, primary, secondary; 120 ms): no scale. The rule wipes in (320, quint-out), the band and the
   name reveal behind a soft 64 px feather (400 and 500, quint-out), the title fades (350). Out 1.75x. In: 620 / 780 / 740 / 540 ms.
 - **Studio Hour** (accent, plate, primary, secondary; 120 ms): the blue edge wipes in (300, expo-out), the bars reveal behind a
   24 px feather (400, expo-out), the name focus-pulls from 10 px (360, expo-out), the title rises 10 px (300, quint-out). Tile
   names rise the name 8 px instead (300). Out 1.6x. In: 660 / 600 / 660 / 520 ms.
-- **Office Hours** (plate, accent, label, primary, secondary, media; 100 ms): see "Motion" under Office Hours. Out 1.6x. In: Q&A
-  750, tile name 600 ms; no lower third or crawl.
+- **Office Hours** (plate, accent, label, primary, secondary, media; 100 ms): only for Designer designs on the pack; the shipped
+  templates play OH2's own authored motion (see "Motion" under Office Hours). Out 1.6x. No lower third or crawl.
 
 Crawl bands (Studio Hour's `crawl`, News's `ticker` and every pack's `bulletin-sidebar`) say `metadata.motionFamily: "crawl"` and
 hold the band and the crawl in one band group (`crawl-band`, role `plate`), so the crawl rides the band's move and its scroll (speed,
@@ -358,7 +401,7 @@ stores only the full template; the compact one is the same pack's pair).
   their content, so they became templateVersion 2 and the pack 1.1.0 (a playlist save pins a row's template by id, version and
   manifest hash, and an id@version never changes content: `contracts/graphics-pack-template-hashes.json`); the roles and the
   pack style (#1420 Task 12) made them version 3 and the pack 1.3.0.
-- **Bounds, after the shadow margin:** full at most 560 x 96 (shipped 560 x 84, worship 560 x 90, studio-hour 560 x 92, oh2 560 x 64),
+- **Bounds, after the shadow margin:** full at most 560 x 96 (shipped 560 x 84, worship 560 x 90, studio-hour and talk-studio 560 x 92, oh2 560 x 64),
   compact at most 400 x 56 (shipped 400 x 52, worship 400 x 56, studio-hour 240 x 50, oh2 240 x 50). `template()` asserts it.
 - **Studio Hour's plates (Task 8.2):** the full plate is the name in Barlow Condensed 700 (46 px) on an 88 % ink band with a blue
   rule under it and the title in sky caps (Barlow 600, 19 px). The mockup puts the title on a sky bar; a bar cannot collapse with an
@@ -371,8 +414,8 @@ stores only the full template; the compact one is the same pack's pair).
   700, 34 px) over the title (Barlow 400 caps, 22 px) on a 60 % black band, without the pill. The accent edge keeps `.backBar`'s
   0.6 em border: 20 px on the full plate, 18 px on the 240 x 50 compact plate (Barlow 700, 30 px), which draws at its designed size
   on the owner's wall. A long name on the compact plate shrinks to 20 px (`minFontSize`) before it ellipsizes
-  (`GraphicsStylePacks.Oh2CompactPlateShrinksALongNameBeforeEllipsis`: `JONAS LINDQVIST` draws below 30 px with no ellipsis). Under the oh2 style the band pushes in, the edge wipes, the name fades and
-  the title fades (4 motion units on the full plate, 3 on the compact one).
+  (`GraphicsStylePacks.Oh2CompactPlateShrinksALongNameBeforeEllipsis`: `JONAS LINDQVIST` draws below 30 px with no ellipsis). The plates play OH2's
+  authored motion (version 1, owner ruling 2026-12-17): the accent edge wipes down (200 ms) under a 200 ms fade of the plate.
 - **Fields:** full = `name` (required, bindable, maxLength 128) and an optional `title`; compact =
   `name`. The title collapses when empty (the Zoom-name fallback has no title).
 - **Placement:** `lower-left` x=16 y=-16 (worship-grace `lower-center` x=0 y=-16), the inset from the

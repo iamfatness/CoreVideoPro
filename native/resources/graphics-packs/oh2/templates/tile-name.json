@@ -1,7 +1,7 @@
 {
  "schemaVersion": 1,
  "templateId": "oh2-tile-name",
- "templateVersion": 2,
+ "templateVersion": 1,
  "name": "OH2 tile name",
  "family": "lower-third",
  "canvas": {
@@ -44,8 +44,7 @@
    "height": 64,
    "fill": {
     "token": "brand.surface"
-   },
-   "role": "plate"
+   }
   },
   {
    "id": "edge",
@@ -57,7 +56,22 @@
    "fill": {
     "token": "brand.accent"
    },
-   "role": "accent"
+   "animations": {
+    "in": {
+     "type": "wipe",
+     "startMs": 0,
+     "durationMs": 200,
+     "easing": "expo-out",
+     "direction": "down"
+    },
+    "out": {
+     "type": "wipe",
+     "startMs": 0,
+     "durationMs": 140,
+     "easing": "ease-in",
+     "direction": "down"
+    }
+   }
   },
   {
    "id": "name-text",
@@ -79,8 +93,7 @@
    "align": "left",
    "maxLines": 1,
    "overflow": "ellipsis",
-   "textTransform": "uppercase",
-   "role": "primary"
+   "textTransform": "uppercase"
   },
   {
    "id": "title-text",
@@ -103,8 +116,7 @@
    "maxLines": 1,
    "overflow": "ellipsis",
    "textTransform": "uppercase",
-   "collapseWhenEmpty": true,
-   "role": "secondary"
+   "collapseWhenEmpty": true
   }
  ],
  "animations": {
