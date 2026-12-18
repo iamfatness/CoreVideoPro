@@ -1677,12 +1677,12 @@ enum ShellTests {
         model.meetingAudioSubscribed = true
         model.zoomAudioSourceIds = ["22", "11"]   // 22 is on Program
         model.refreshStrips()
-        expectEqual(model.strips.map(\.id), ["zoom-mix", "11", "22"],
+        expectEqual(model.strips.map(\.id), ["zoom-mix", "11", "22", "zoom-share-audio"],   // #1460: share strip always last
                     "Zoom strips follow the roster, not the budget")
         model.markAudioConsoleDeliveredForTesting()
         model.zoomAudioSourceIds = ["11", "22"]   // a Take swaps Program and Preview
         model.refreshStrips()
-        expectEqual(model.strips.map(\.id), ["zoom-mix", "11", "22"],
+        expectEqual(model.strips.map(\.id), ["zoom-mix", "11", "22", "zoom-share-audio"],
                     "a cue or Take does not move the A1's faders")
         expect(model.scheduledStripIds == nil, "an order-only change sends no channel sync")
     }
@@ -1891,16 +1891,17 @@ enum ShellTests {
                     .data(using: .utf8)!)
             return
         }
-        guard let line = runtime.split(separator: "\n").first(where: {
-            $0.contains("const bool isAudioSubscription =")
-        }) else {
+        // The declaration wraps since #1460 added screen-share-audio: read it up to its ';'.
+        guard let start = runtime.range(of: "const bool isAudioSubscription ="),
+              let end = runtime.range(of: ";", range: start.upperBound..<runtime.endIndex) else {
             expect(false, "the core no longer declares isAudioSubscription — re-derive the audio kinds")
             return
         }
+        let line = runtime[start.lowerBound..<end.lowerBound]
         let quoted = line.split(separator: "\"").enumerated()
             .filter { $0.offset % 2 == 1 }.map { String($0.element) }
         let emitted = Set(AppModel.spineSubscriptionPayloads(
-            [], audioParticipantIds: ["1"], meetingHasParticipants: true)
+            [], audioParticipantIds: ["1"], meetingHasParticipants: true, shareAudio: true)
             .compactMap { $0["kind"] as? String })
         expectEqual(emitted, Set(quoted),
                     "the shell's audio kinds are exactly the core's audio subscription kinds")
