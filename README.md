@@ -102,7 +102,7 @@ the stream, every ISO writer and the camera publisher ran clean, and Program rec
 | | macOS AVFoundation recording | Shipped, not live-verified |
 | **Streaming** | SRT caller with GPU-direct HEVC/H.264 NVENC | Proven: frame-exact for 30 minutes to a local sink; YouTube caller send verified once ([#669](https://github.com/iamfatness/CoreVideoPro/pull/669)) |
 | | RTMP (YouTube) | Shipped; full-show continuity unproven after the September 13 incident ([#615](https://github.com/iamfatness/CoreVideoPro/issues/615)); bytes sent are measured since #1023 |
-| | NDI send with group name · HLS push | Shipped, not live-verified: NDI group reaches the sender since #1023 but no receiver with a group filter has been tested; HLS needs an HTTP PUT origin |
+| | NDI® send with group name ([ndi.video](https://ndi.video)) · HLS push | Shipped, not live-verified: NDI group reaches the sender since #1023 but no receiver with a group filter has been tested; HLS needs an HTTP PUT origin |
 | | AV1 | Not shipped: refused until a playable receiver-side stream exists ([#565](https://github.com/iamfatness/CoreVideoPro/issues/565)) |
 | **Virtual camera** | "CoreVideo Pro Camera" through the Windows Frame Server at 1080p60, owned machine runtime with serving-DLL provenance | Proven: zero missing identities for 30 minutes; Frame Server can keep serving an old DLL after an upgrade ([#781](https://github.com/iamfatness/CoreVideoPro/issues/781)) |
 | **Operations** | Control API on loopback (`/snapshot`, `/state`, `/invoke`); LAN control requires a token | Proven: every soak and drill drives the app through it |
@@ -197,3 +197,9 @@ The first fully useful milestone:
 - Native production completion plan: [`docs/native-production-completion-plan.md`](docs/native-production-completion-plan.md).
 - Product spec & positioning: [`COREVIDEO_PRO_PRODUCT_SPEC.md`](COREVIDEO_PRO_PRODUCT_SPEC.md).
 - WinUI shell setup: [`native-shell/README.md`](native-shell/README.md) · Studio shell: [`studio/README.md`](studio/README.md).
+
+## Trademarks
+
+NDI is a registered trademark of Vizrt NDI AB; see [ndi.video](https://ndi.video). CoreVideo Pro
+uses the standard NDI SDK and does not include the NDI runtime
+([`docs/reference/ndi-licensing.md`](docs/reference/ndi-licensing.md)).

@@ -5,7 +5,8 @@ Branch `mac-outputs-phase4` (worktree `.claude/worktrees/mac-outputs-phase4`), c
 
 Owner decisions in force for this lane (coordinator, 2026-11-22): no 60 fps picker until GPU encoding
 lands (O4/Task 7); **NDI: no bundling** (OD-1 = No); the runtime is found at run time from the operator's
-NDI install. **A licence read is still owed** (OD-1/OD-2) before a Mac release turns NDI on. Every other
+NDI install. **A licence read is still owed** (OD-1/OD-2) before a Mac release turns NDI on (2026-12-17:
+the licence was read and OD-2, the attribution, is met in both shells; see `docs/reference/ndi-licensing.md`). Every other
 owner decision takes the plan's recommendation.
 
 ## Task 0: boundary spikes

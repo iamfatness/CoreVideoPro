@@ -18,6 +18,8 @@ public sealed partial class ProductionSettingsWindow : Window
         ViewModel = viewModel ?? throw new ArgumentNullException(nameof(viewModel));
 
         InitializeComponent();
+        AboutVersionText.Text = AppAbout.VersionLabel;
+        AboutNdiTrademarkText.Text = AppAbout.NdiTrademarkNotice;
         Closed += OnWindowClosed;
         ApplyChromeAndSize();
         ShowSection(ProductionSettingsSections.Default);

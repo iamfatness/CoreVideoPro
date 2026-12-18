@@ -129,6 +129,11 @@ struct ShellApp: App {
         .commands {
             // No File > New Window (⌘N): there is exactly one console.
             CommandGroup(replacing: .newItem) {}
+            // About CoreVideo Pro: the standard panel plus the NDI trademark line and
+            // ndi.video link the NDI licence asks the About box to carry (NdiAttribution.swift).
+            CommandGroup(replacing: .appInfo) {
+                Button("About CoreVideo Pro") { AboutPanel.show() }
+            }
             ConsoleCommands(model: model)
         }
 
