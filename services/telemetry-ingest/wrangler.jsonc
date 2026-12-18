@@ -18,10 +18,10 @@
       "routes": [],
       "vars": { "ENVIRONMENT": "staging" },
       "r2_buckets": [
-        { "binding": "REPORTS_BUCKET", "bucket_name": "corevideo-telemetry-reports" }
+        { "binding": "REPORTS_BUCKET", "bucket_name": "corevideo-telemetry-reports-staging" }
       ],
       "kv_namespaces": [
-        { "binding": "REPORTS_KV", "id": "REPLACE_WITH_REPORTS_KV_NAMESPACE_ID" }
+        { "binding": "REPORTS_KV", "id": "8e5b8cb8ee4d4222adcfc80727a4b5c1" }
       ]
     }
   },
