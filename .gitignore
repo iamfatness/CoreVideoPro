@@ -39,3 +39,6 @@ mac-shell/.build-release/
 
 __pycache__/
 *.pyc
+
+# Wrangler local cache (account id lookup); never commit
+.wrangler/
