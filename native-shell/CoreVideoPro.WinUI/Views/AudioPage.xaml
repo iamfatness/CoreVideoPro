@@ -830,6 +830,20 @@
                     <ToggleButton Content="SETUP" FontSize="10" Padding="10,4"
                                   IsChecked="{x:Bind ViewModel.IsAudioSetupMode, Mode=OneWay}"
                                   Tag="setup" Click="OnAudioModeClicked" />
+                    <!-- Local PFL (OSC / Companion can set it): visible while it overrides the monitor, with Clear.
+                         Picking a LISTEN bus below also ends it. -->
+                    <Border Background="#3A2A0A" BorderBrush="#E0A030" BorderThickness="1" CornerRadius="4" Padding="8,2"
+                            VerticalAlignment="Center"
+                            Visibility="{x:Bind ViewModel.IsLocalPflActive, Mode=OneWay, Converter={StaticResource BoolToVis}}"
+                            AutomationProperties.Name="Pre-fader listen active"
+                            ToolTipService.ToolTip="Your monitor plays this source pre-fader, before processing. The audience mix is unaffected.">
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <TextBlock Text="{x:Bind ViewModel.LocalPflLabel, Mode=OneWay}" FontSize="11" FontWeight="SemiBold"
+                                       Foreground="#F2C46B" VerticalAlignment="Center" />
+                            <Button Content="Clear" FontSize="10" Padding="8,2" Click="OnClearLocalPflClicked"
+                                    AutomationProperties.Name="Clear pre-fader listen" />
+                        </StackPanel>
+                    </Border>
                 </StackPanel>
                 <Button Grid.Column="1" Content="Add Bus" Style="{StaticResource OperatorGhostButton}"
                         Command="{x:Bind ViewModel.AudioRoutingMatrix.AddBusCommand}" />

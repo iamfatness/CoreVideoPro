@@ -504,6 +504,8 @@ void MediaCore::setVirtualCameraPublisherForTest(std::unique_ptr<modules::IVirtu
 }
 
 std::optional<AudioMeterFrame> MediaCore::takeAudioMeterFrame() { return audioMeterBoard_->take(); }
+size_t MediaCore::audioMeterWorkerAllocationsForTest() const { return audioMeterBoard_->workerAllocations(); }
+size_t MediaCore::audioMeterOwnedStripMetersForTest() const { return audioMeterBoard_->ownedStripMeters(); }
 
 MediaCore::~MediaCore() {
   // TEARDOWN BARRIER, not a courtesy. modules_ is declared BEFORE virtualCamera_,
@@ -3556,6 +3558,11 @@ void MediaCore::syncParticipantAudioMix(const rpc::Json& command) {
     }
     previousAudioChannels_ = audioChannels_;
   }
+  // Fast meters: one full strip meter per strip (~1.3 MB of loudness rings
+  // each) is allocated HERE, on the command thread, never on the 20 ms audio
+  // worker. The board reuses meters and never frees them.
+  audioMeterBoard_->reserveStripMeters(audioChannels_.size(),
+                                       modules_.mixer ? modules_.mixer->monitorBusSampleRate() : 48000);
   // Audio-only command: in the live server the audio/output worker re-mixes on its
   // own cadence, so the command thread must not run a blocking render+readback here.
   // Direct/test callers (no worker) render synchronously so the returned snapshot
@@ -8455,11 +8462,21 @@ MediaCore::AudioOutputResults MediaCore::runAudioOutputWork(AudioOutputWorkItem&
     // fallback note above). All-muted must read as silence on the master meter.
     static const std::vector<float> kEmptyLoudnessTap;
     const bool loudnessConsoleRouted = work.routingSynced;
+    // An all-muted routed console has no master PCM this tick: the program
+    // IS digital silence, and is measured as such (the floor), never held at
+    // the last loud value and never reported as unavailable.
+    if (localProgramTap.empty() && loudnessConsoleRouted && tickFrames > 0) {
+      programSilencePcm_.assign(tickFrames * 2, 0.0f);
+    } else {
+      programSilencePcm_.clear();
+    }
     const std::vector<float>& programAudio =
-        !localProgramTap.empty() ? localProgramTap
-        : loudnessConsoleRouted  ? kEmptyLoudnessTap
-                                 : modules_.mixer->monitorBusPcm();
-    const int meterChannels = !localProgramTap.empty() ? 2 : modules_.mixer->monitorBusChannels();
+        !localProgramTap.empty()    ? localProgramTap
+        : !programSilencePcm_.empty() ? programSilencePcm_
+        : loudnessConsoleRouted     ? kEmptyLoudnessTap
+                                    : modules_.mixer->monitorBusPcm();
+    const int meterChannels =
+        !localProgramTap.empty() || !programSilencePcm_.empty() ? 2 : modules_.mixer->monitorBusChannels();
     updateProgramLoudnessMeter(programAudio, meterChannels, modules_.mixer->monitorBusSampleRate());
 
     // Fast bus meters (remote A1). Master = the same program signal the
@@ -8479,11 +8496,6 @@ MediaCore::AudioOutputResults MediaCore::runAudioOutputWork(AudioOutputWorkItem&
       audioMeterBoard_->observeBusMeasured("master", programAudio.data(),
                                           programAudio.size() / static_cast<size_t>(meterChannels), meterChannels,
                                           meterSampleRate, lufsM, lufsS, lufsI, programTruePeakTickLinear_);
-    } else if (loudnessConsoleRouted) {
-      // An all-muted routed console: the program is silent this tick (its
-      // level is the floor, a measurement). The program meter was not fed
-      // this tick, so its loudness is not reported as current.
-      audioMeterBoard_->observeBusSilence("master", tickFrames, meterSampleRate);
     }
     for (const auto& [busId, pcm] : results.routedBusPcm) {
       if (busId == "master" || pcm.empty()) continue;

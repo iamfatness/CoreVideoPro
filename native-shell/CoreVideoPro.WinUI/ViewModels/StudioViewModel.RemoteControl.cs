@@ -161,6 +161,8 @@ public sealed partial class StudioViewModel
             if (string.Equals(_audioMonitorPflSourceId, value, StringComparison.Ordinal)) return;
             _audioMonitorPflSourceId = value;
             OnPropertyChanged();
+            OnPropertyChanged(nameof(IsLocalPflActive));
+            OnPropertyChanged(nameof(LocalPflLabel));
         }
     }
 
@@ -249,8 +251,9 @@ public sealed partial class StudioViewModel
         {
             var selection = _remoteMonitor;
             var pfl = selection.PflSourceId;
+            var fresh = pfl is not null && _bridge.AudioMeters.Read(MeterReadWindow) is not null;
             return new(ControlRemoteMonitorState.RemoteMonitorBusId, RemoteControlRules.MonitorSource(selection.BusId, pfl), pfl,
-                pfl is null ? null : RemoteMonitorPflLive);
+                RemotePflLiveRule.ForState(pfl, _remotePflLive, fresh));
         }
     }
 
@@ -277,6 +280,7 @@ public sealed partial class StudioViewModel
     private void InitializeMonitorPflUpkeep()
     {
         _bridge.AudioMeters.Published += OnAudioMetersPublished;
+        _bridge.AudioMeters.Cleared += OnAudioMetersCleared;
         // A local Listen choice on the Audio page is the operator's monitor decision: it ends a local PFL that an OSC /
         // Companion request set (which the Audio page does not show), instead of being silently overridden by it.
         AudioRoutingMatrix.ListeningChanged += OnLocalListenChanged;
@@ -285,7 +289,32 @@ public sealed partial class StudioViewModel
     private void DisposeMonitorPflUpkeep()
     {
         _bridge.AudioMeters.Published -= OnAudioMetersPublished;
+        _bridge.AudioMeters.Cleared -= OnAudioMetersCleared;
         AudioRoutingMatrix.ListeningChanged -= OnLocalListenChanged;
+    }
+
+    /// <summary>A new core: the old core's pflLive must not survive it (the contract says null while no frame flows).</summary>
+    private void OnAudioMetersCleared()
+    {
+        if (_remotePflLive.Reset()) RunOnUiThread(() => RemoteMonitorPflLive = null);
+    }
+
+    // ---- local PFL on the Audio page (verification item 6) ------------------------------------------
+
+    /// <summary>True while a local PFL (set by OSC / Companion, LAN Companion included) overrides the monitor: the Audio
+    /// page shows it with a Clear button.</summary>
+    public bool IsLocalPflActive => AudioMonitorPflSourceId is not null;
+
+    /// <summary>The Audio page's PFL indicator text.</summary>
+    public string LocalPflLabel => AudioMonitorPflSourceId is { } pfl ? $"PFL: {pfl}" : string.Empty;
+
+    /// <summary>The Audio page's Clear on the PFL indicator: the monitor returns to its selected bus.</summary>
+    public void ClearLocalPfl()
+    {
+        if (AudioMonitorPflSourceId is not { } pfl) return;
+        LaunchLog.Write($"audio: local PFL on '{pfl}' cleared from the Audio page (monitor back to the selected bus)");
+        AudioMonitorPflSourceId = null;
+        _ = TrySyncMediaCoreAsync();
     }
 
     private void OnLocalListenChanged()
@@ -302,7 +331,7 @@ public sealed partial class StudioViewModel
         var now = Environment.TickCount64;
         var remotePfl = _remoteMonitor.PflSourceId;
         bool? live = remotePfl is null ? null : frame.PflSourceId == remotePfl && frame.PflLive;
-        if (_remotePflLive.Observe(live, now))
+        if (_remotePflLive.Observe(remotePfl, live, now))
         {
             var reported = _remotePflLive.Reported;
             RunOnUiThread(() => RemoteMonitorPflLive = reported);

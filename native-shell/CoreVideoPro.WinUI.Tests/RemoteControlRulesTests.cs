@@ -222,15 +222,75 @@ public sealed class RemoteControlRulesTests
     public void PflLiveIsReportedWhenItSettlesAndNeverPerFlap()
     {
         var live = new PflLiveDebouncer();
-        Assert.False(live.Observe(true, 0));
-        Assert.False(live.Observe(false, 100));                                // flap: candidate restarts
-        Assert.False(live.Observe(true, 150));
-        Assert.False(live.Observe(true, 150 + PflLiveDebouncer.SettleMs - 1));
-        Assert.True(live.Observe(true, 150 + PflLiveDebouncer.SettleMs));
+        Assert.False(live.Observe("p1", true, 0));
+        Assert.False(live.Observe("p1", false, 100));                          // flap: candidate restarts
+        Assert.False(live.Observe("p1", true, 150));
+        Assert.False(live.Observe("p1", true, 150 + PflLiveDebouncer.SettleMs - 1));
+        Assert.True(live.Observe("p1", true, 150 + PflLiveDebouncer.SettleMs));
         Assert.True(live.Reported);
-        Assert.False(live.Observe(true, 1000));
-        Assert.True(live.Observe(null, 1001));                                 // PFL cleared: immediate
+        Assert.False(live.Observe("p1", true, 1000));
+        Assert.True(live.Observe(null, null, 1001));                           // PFL cleared: immediate
         Assert.Null(live.Reported);
+    }
+
+    // Verification item 3: after a PFL moves from A to B, A's value is never reported for B.
+    [Fact]
+    public void PflLiveFollowsTheSourceItWasMeasuredFor()
+    {
+        var live = new PflLiveDebouncer();
+        live.Observe("a", true, 0);
+        Assert.True(live.Observe("a", true, PflLiveDebouncer.SettleMs));
+        Assert.True(live.Reported);
+        Assert.True(live.Observe("b", false, 1000));                           // moved: A's value is withdrawn at once
+        Assert.Null(live.Reported);
+        Assert.Equal("b", live.SourceId);
+        Assert.False(live.Observe("b", false, 1000 + PflLiveDebouncer.SettleMs - 1));
+        Assert.True(live.Observe("b", false, 1000 + PflLiveDebouncer.SettleMs));
+        Assert.False(live.Reported);
+        Assert.Null(RemotePflLiveRule.ForState("a", live, meterFramesFresh: true)); // measured for b, not a
+        Assert.False(RemotePflLiveRule.ForState("b", live, meterFramesFresh: true));
+    }
+
+    // Verification item 2: pflLive is null while no meter frame flows (core died or restarting) and after a Clear.
+    [Fact]
+    public void PflLiveIsNullWithoutFreshMeterFramesAndAfterReset()
+    {
+        var live = new PflLiveDebouncer();
+        live.Observe("p1", true, 0);
+        live.Observe("p1", true, PflLiveDebouncer.SettleMs);
+        Assert.True(RemotePflLiveRule.ForState("p1", live, meterFramesFresh: true));
+        Assert.Null(RemotePflLiveRule.ForState("p1", live, meterFramesFresh: false));
+        Assert.Null(RemotePflLiveRule.ForState(null, live, meterFramesFresh: true));
+        Assert.True(live.Reset());
+        Assert.Null(RemotePflLiveRule.ForState("p1", live, meterFramesFresh: true));
+        var vm = ReadShell("ViewModels", "StudioViewModel.RemoteControl.cs");
+        Assert.Contains("_bridge.AudioMeters.Cleared += OnAudioMetersCleared;", vm, StringComparison.Ordinal);
+        Assert.Contains("RemotePflLiveRule.ForState(pfl, _remotePflLive, fresh)", vm, StringComparison.Ordinal);
+    }
+
+    // Verification item 1: the surface's meter revision follows the fast feed's revision.
+    [Fact]
+    public void MeterRevisionFollowsTheFastFeed()
+    {
+        var vm = ReadShell("ViewModels", "StudioViewModel.RemoteControl.cs");
+        Assert.Contains("(_bridge.LastSnapshot, _audioMixChannels, _bridge.AudioMeters.Revision)", vm, StringComparison.Ordinal);
+        var surface = ReadShell("Services", "StudioControlSurface.cs");
+        Assert.Contains("feedRevision != _meterFeedRevision", surface, StringComparison.Ordinal);
+        Assert.Contains("return _vm.MeterReading() with { Revision = _meterRevision };", surface, StringComparison.Ordinal);
+    }
+
+    // Verification item 6: a local PFL is visible on the Audio page with a Clear (LAN Companion can set it).
+    [Fact]
+    public void TheAudioPageShowsAndClearsALocalPfl()
+    {
+        var xaml = ReadShell("Views", "AudioPage.xaml");
+        Assert.Contains("Visibility=\"{x:Bind ViewModel.IsLocalPflActive, Mode=OneWay, Converter={StaticResource BoolToVis}}\"", xaml, StringComparison.Ordinal);
+        Assert.Contains("Text=\"{x:Bind ViewModel.LocalPflLabel, Mode=OneWay}\"", xaml, StringComparison.Ordinal);
+        Assert.Contains("Click=\"OnClearLocalPflClicked\"", xaml, StringComparison.Ordinal);
+        Assert.Contains("private void OnClearLocalPflClicked(object sender, RoutedEventArgs e) => ViewModel?.ClearLocalPfl();",
+            ReadShell("Views", "AudioPage.xaml.cs"), StringComparison.Ordinal);
+        var vm = ReadShell("ViewModels", "StudioViewModel.RemoteControl.cs");
+        Assert.Contains("OnPropertyChanged(nameof(IsLocalPflActive));", vm, StringComparison.Ordinal);
     }
 
     // Review items 1, 5, 6: the wiring the pure rules rely on.
@@ -244,7 +304,7 @@ public sealed class RemoteControlRulesTests
         var reading = Between(vm, "internal ControlMeterReading MeterReading()", "private IReadOnlyList<ControlBusMeter> SnapshotBusMeters()");
         Assert.Equal(1, reading.Split("_bridge.AudioMeters.Read(").Length - 1);
         var surface = ReadShell("Services", "StudioControlSurface.cs");
-        Assert.Contains("public ControlMeterReading ReadMeters() => _vm.MeterReading();", surface, StringComparison.Ordinal);
+        Assert.Equal(1, surface.Split("_vm.MeterReading()").Length - 1); // ReadMeters projects ONE read
         Assert.Contains("nameof(StudioViewModel.RemoteMonitorPflLive)", surface, StringComparison.Ordinal);
         Assert.Contains("InitializeMonitorPflUpkeep();", ReadShell("ViewModels", "StudioViewModel.cs"), StringComparison.Ordinal);
         Assert.Contains("DisposeMonitorPflUpkeep();", ReadShell("ViewModels", "StudioViewModel.SyncOwnership.cs"), StringComparison.Ordinal);

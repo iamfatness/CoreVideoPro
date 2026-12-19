@@ -302,6 +302,37 @@ TEST(AudioMeterBoard, MasterLoudnessComesFromTheProgramMeter) {
   EXPECT_NEAR(*master.peakDbfs, -23.0, 0.05);
 }
 
+// Verification item 4: level-only buses and pre-fader inputs carry no
+// loudness rings; full strip meters come from a pool reserved off the audio
+// thread and return to it when a strip is pruned (never freed, never
+// re-allocated by the worker).
+TEST(AudioMeterBoard, FullMetersArePooledAndOnlyStripsUseThem) {
+  corevideo::core::AudioMeterBoard board;
+  board.reserveStripMeters(3, 48000);
+  EXPECT_EQ(board.ownedStripMeters(), 3u);
+  const auto pcm = stereoSine(1000.0, -23.0, 960);
+  const auto observeAll = [&] {
+    for (int s = 0; s < 3; ++s) {
+      const std::string id = "strip-" + std::to_string(s);
+      board.observeStrip(id, pcm.data(), 960, 2, 48000);
+      board.observeStripInput(id, pcm.data(), 960, 2);
+    }
+    for (int b = 0; b < 15; ++b) board.observeBus("bus-" + std::to_string(b), pcm.data(), 960, 2, 48000, false);
+    board.observeBusMeasured("master", pcm.data(), 960, 2, 48000, -23.0, std::nullopt, std::nullopt, 0.07);
+    board.endTick(960, {});
+  };
+  observeAll();
+  EXPECT_EQ(board.ownedStripMeters(), 3u) << "buses, inputs and the master allocate no loudness meter";
+  EXPECT_EQ(board.workerAllocations(), 0u);
+  for (int tick = 0; tick < 260; ++tick) board.endTick(960, {});
+  EXPECT_EQ(board.stripCount(), 0u) << "pruned";
+  observeAll();  // the strips come back: their meters are reused from the pool
+  EXPECT_EQ(board.ownedStripMeters(), 3u);
+  EXPECT_EQ(board.workerAllocations(), 0u);
+  board.observeStrip("strip-4", pcm.data(), 960, 2, 48000);  // more strips than reserved: counted
+  EXPECT_EQ(board.workerAllocations(), 1u);
+}
+
 TEST(AudioMeterBoard, EventJsonWritesNullForUnavailableValues) {
   corevideo::core::AudioMeterFrame frame;
   frame.seq = 7;
@@ -647,6 +678,36 @@ TEST(AudioRemoteMonitor, AliasedClipMetersAndListensAsItsStrip) {
   ASSERT_NE(media, nullptr);
   EXPECT_NEAR(*media->inputPeakDbfs, dbfs(0.25), 0.01);
   EXPECT_NEAR(*media->peakDbfs, dbfs(0.25 * std::pow(10.0, -6.0 / 20.0)), 0.01) << "post-fader at -6 dB";
+}
+
+// Verification item 4 at the engine: the mixer's channel sync reserves one
+// full meter per strip on the command thread; the audio worker allocates none.
+TEST(AudioRemoteMonitor, TheAudioWorkerAllocatesNoStripMeters) {
+  Show show("", "", "", "guest-b");
+  for (int tick = 0; tick < 30; ++tick) show.tick();
+  EXPECT_GE(show.core->audioMeterOwnedStripMetersForTest(), 2u);
+  EXPECT_EQ(show.core->audioMeterWorkerAllocationsForTest(), 0u);
+}
+
+// Verification item 5: when every strip is muted the program is digital
+// silence, and the master meters the floor (LUFS M included), exactly as a
+// muted strip does; never null, never the last loud value.
+TEST(AudioRemoteMonitor, AnAllMutedConsoleMetersTheMasterAtTheFloor) {
+  Show show("");
+  for (int tick = 0; tick < 30; ++tick) show.tick();
+  (void)show.core->takeAudioMeterFrame();
+  (void)show.core->applyCommand(Json::Object{
+      {"type", "sync-participant-audio-mix"}, {"limiterEnabled", true},
+      {"channels", Json::Array{strip("guest-a", true, 0.0, -0.5), strip("guest-b", true, -10.0, 0.0)}}});
+  for (int tick = 0; tick < 30; ++tick) show.tick();  // 600 ms: past the momentary window
+  const auto frame = show.core->takeAudioMeterFrame();
+  ASSERT_TRUE(frame.has_value());
+  const corevideo::core::AudioMeterReading* master = nullptr;
+  for (const auto& bus : frame->buses) if (bus.id == "master") master = &bus;
+  ASSERT_NE(master, nullptr) << "the master is listed while silent";
+  EXPECT_EQ(*master->peakDbfs, corevideo::modules::kAudioDbfsFloor);
+  ASSERT_TRUE(master->lufsM.has_value());
+  EXPECT_EQ(*master->lufsM, corevideo::modules::kAudioDbfsFloor);
 }
 
 // rmon is monitor-only: no routing send can target it.

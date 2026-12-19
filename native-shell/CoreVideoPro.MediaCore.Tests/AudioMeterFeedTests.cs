@@ -106,6 +106,25 @@ public sealed class AudioMeterFeedTests
         throw new FileNotFoundException(string.Join("/", parts));
     }
 
+    // Verification item 1: /ws/meters sends a frame only when the meter source's revision moved; the feed's revision
+    // moves on every core frame (and on Clear), so remote meters run at the core's rate instead of stopping.
+    [Fact]
+    public void RevisionMovesOnEveryPublishAndOnClear()
+    {
+        var feed = new AudioMeterFeed();
+        var t0 = Stopwatch.GetTimestamp();
+        var r0 = feed.Revision;
+        feed.Publish(Frame(1, -6, -20, -24, -5.5), t0);
+        var r1 = feed.Revision;
+        feed.Publish(Frame(2, -6, -20, -24, -5.5), t0);
+        var r2 = feed.Revision;
+        var cleared = 0;
+        feed.Cleared += () => cleared++;
+        feed.Clear();
+        Assert.True(r0 < r1 && r1 < r2 && r2 < feed.Revision);
+        Assert.Equal(1, cleared);
+    }
+
     [Fact]
     public void AStoppedCoreReadsAsNoMetersNotAFrozenFrame()
     {

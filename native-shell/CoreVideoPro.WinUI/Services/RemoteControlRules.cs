@@ -46,12 +46,37 @@ public sealed class PflLiveDebouncer
     public const long SettleMs = 250;
     private bool? _candidate;
     private long _candidateSinceMs;
+    private string? _sourceId;
 
     public bool? Reported { get; private set; }
 
-    /// <summary>Feed the newest observation; returns true when <see cref="Reported"/> changed (push state).</summary>
-    public bool Observe(bool? live, long nowMs)
+    /// <summary>The PFL source <see cref="Reported"/> describes (null = none).</summary>
+    public string? SourceId => _sourceId;
+
+    /// <summary>Forget everything (a new core, no meter frames): returns true when a value was being reported.</summary>
+    public bool Reset()
     {
+        var had = Reported is not null;
+        Reported = null;
+        _candidate = null;
+        _sourceId = null;
+        return had;
+    }
+
+    /// <summary>Feed the newest observation for PFL source <paramref name="sourceId"/>; returns true when
+    /// <see cref="Reported"/> changed (push state). A different source starts over (verification item 3): source A's
+    /// value is never reported for source B, which is unknown (null) until its own value settles.</summary>
+    public bool Observe(string? sourceId, bool? live, long nowMs)
+    {
+        if (!string.Equals(sourceId, _sourceId, StringComparison.Ordinal))
+        {
+            var changed = Reset();
+            _sourceId = sourceId;
+            if (sourceId is null) return changed;
+            _candidate = live;
+            _candidateSinceMs = nowMs;
+            return changed;
+        }
         if (live == Reported) { _candidate = live; return false; }
         if (live != _candidate) { _candidate = live; _candidateSinceMs = nowMs; }
         // Losing the PFL selection (null) is reported at once: there is nothing to debounce.
@@ -59,6 +84,16 @@ public sealed class PflLiveDebouncer
         Reported = live;
         return true;
     }
+}
+
+/// <summary><c>state.remoteMonitor.pflLive</c> (verification item 2): the settled report, but only for the PFL source it
+/// was measured for, and only while meter frames flow (null when the core died, is restarting, or is hosted).</summary>
+public static class RemotePflLiveRule
+{
+    public static bool? ForState(string? pflSourceId, PflLiveDebouncer debouncer, bool meterFramesFresh) =>
+        pflSourceId is null || !meterFramesFresh || !string.Equals(debouncer.SourceId, pflSourceId, StringComparison.Ordinal)
+            ? null
+            : debouncer.Reported;
 }
 
 /// <summary>A parsed <c>scene.route.framing.set</c>.</summary>

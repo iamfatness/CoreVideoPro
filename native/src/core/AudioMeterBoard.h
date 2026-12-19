@@ -21,6 +21,8 @@
 #include "modules/AudioStripMeter.h"
 
 #include <algorithm>
+#include <atomic>
+#include <memory>
 #include <chrono>
 #include <cstdint>
 #include <map>
@@ -34,11 +36,32 @@ namespace corevideo::core {
 
 class AudioMeterBoard {
  public:
+  // ---- command thread ---------------------------------------------------------
+
+  // Makes sure `count` full strip meters exist, allocating any missing ones on
+  // the CALLER's thread (MediaCore calls this when the mixer's channel list is
+  // synced, on the command thread), so the 20 ms audio worker does not allocate
+  // ~1.3 MB per new strip. Meters are never freed: a pruned strip's meter goes
+  // back to the pool and is reused (reset without reallocating).
+  void reserveStripMeters(size_t count, int sampleRate) {
+    const double rate = sampleRate > 0 ? static_cast<double>(sampleRate) : 48000.0;
+    while (ownedStripMeters_.load(std::memory_order_relaxed) < count) {
+      auto meter = std::make_unique<modules::AudioStripMeter>(rate);
+      std::lock_guard lock(poolMutex_);
+      pool_.push_back(std::move(meter));
+      ownedStripMeters_.fetch_add(1, std::memory_order_relaxed);
+    }
+  }
+
+  [[nodiscard]] size_t ownedStripMeters() const { return ownedStripMeters_.load(std::memory_order_relaxed); }
+  [[nodiscard]] size_t workerAllocations() const { return workerAllocations_.load(std::memory_order_relaxed); }
+
   // ---- audio worker side (single thread) -----------------------------------
 
   // Measures one strip's (post-fader) signal for this tick.
   void observeStrip(const std::string& id, const float* interleaved, size_t frames, int channels, int sampleRate) {
-    observe(strips_, id, interleaved, frames, channels, sampleRate, true);
+    auto& live = touch(strips_, id, sampleRate, true);
+    full(live, sampleRate).process(interleaved, frames, channels);
   }
 
   // A strip that contributed nothing this tick (muted, solo-excluded): its
@@ -47,7 +70,7 @@ class AudioMeterBoard {
   void observeStripSilence(const std::string& id, size_t frames, int sampleRate) {
     if (frames == 0) return;
     auto& live = touch(strips_, id, sampleRate, true);
-    live.meter.processSilence(frames);
+    full(live, sampleRate).processSilence(frames);
   }
 
   // The strip's PRE-fader input for this tick, metered for peak and RMS only
@@ -69,52 +92,45 @@ class AudioMeterBoard {
     live.suppliedM = lufsM;
     live.suppliedS = lufsS;
     live.integratedLufs = lufsI;
-    live.meter.processLevels(interleaved, frames, channels);
-    live.meter.noteTruePeak(truePeakLinear);
+    live.level.processLevels(interleaved, frames, channels);
+    live.level.noteTruePeak(truePeakLinear);
   }
 
   // Measures one bus for this tick. `loudness` = run the BS.1770 / true-peak
-  // meter too; otherwise only peak and RMS are measured.
+  // meter too (a pooled strip meter); otherwise only peak and RMS, with no
+  // loudness rings at all.
   void observeBus(const std::string& id, const float* interleaved, size_t frames, int channels, int sampleRate,
                   bool loudness, std::optional<double> integratedLufs = std::nullopt) {
-    auto& meter = observe(buses_, id, interleaved, frames, channels, sampleRate, loudness);
-    meter.integratedLufs = integratedLufs;
-  }
-
-  // A bus that is genuinely silent this tick (an all-muted routed console's
-  // master carries no PCM at all): its level is `frames` of digital silence;
-  // its loudness is whatever the engine's meter says (nullopt = unavailable).
-  void observeBusSilence(const std::string& id, size_t frames, int sampleRate,
-                         std::optional<double> lufsM = std::nullopt, std::optional<double> lufsS = std::nullopt,
-                         std::optional<double> lufsI = std::nullopt) {
-    if (frames == 0) return;
-    auto& live = touch(buses_, id, sampleRate, true);
-    live.supplied = true;
-    live.suppliedM = lufsM;
-    live.suppliedS = lufsS;
-    live.integratedLufs = lufsI;
-    live.meter.processLevelSilence(frames);
+    auto& live = touch(buses_, id, sampleRate, loudness);
+    live.integratedLufs = integratedLufs;
+    if (loudness) {
+      full(live, sampleRate).process(interleaved, frames, channels);
+    } else {
+      live.level.processLevels(interleaved, frames, channels);
+    }
   }
 
   // Closes the tick: strips seen before but silent this tick are fed digital
   // silence for `tickFrames` frames (their windows keep sliding in real time);
-  // meters unseen for kPruneTicks are dropped. Then the tick is merged into the
-  // pending frame under the lock.
+  // meters unseen for kPruneTicks are dropped (their full meter returns to the
+  // pool). Then the tick is merged into the pending frame under the lock.
   void endTick(size_t tickFrames, const AudioMonitorFeedState& monitor) {
     for (auto it = strips_.begin(); it != strips_.end();) {
       auto& meter = it->second;
       if (!meter.seenThisTick) {
         if (++meter.absentTicks > kPruneTicks) {
+          release(meter);
           it = strips_.erase(it);
           continue;
         }
-        meter.meter.processSilence(tickFrames);   // cheap path: no filtering
+        if (meter.full) meter.full->processSilence(tickFrames);  // cheap path: no filtering
         meter.input.processLevelSilence(tickFrames);
       }
       ++it;
     }
     for (auto it = buses_.begin(); it != buses_.end();) {
       if (!it->second.seenThisTick && ++it->second.absentTicks > kPruneTicks) {
+        release(it->second);
         it = buses_.erase(it);
         continue;
       }
@@ -160,8 +176,9 @@ class AudioMeterBoard {
   static constexpr int kPruneTicks = 250;  // 5 s at 50 Hz
 
   struct LiveMeter {
-    modules::AudioStripMeter meter;
-    modules::AudioStripMeter input;  // strips: pre-fader levels only (processLevels)
+    std::unique_ptr<modules::AudioStripMeter> full;  // strips / loudness buses only, pooled
+    modules::AudioLevelMeter level;                  // level-only buses, supplied-loudness buses
+    modules::AudioLevelMeter input;                  // strips: pre-fader levels
     bool loudness = true;
     bool supplied = false;  // loudness measured by the engine's own meter (master)
     std::optional<double> suppliedM;
@@ -186,9 +203,6 @@ class AudioMeterBoard {
 
   LiveMeter& touch(std::map<std::string, LiveMeter>& meters, const std::string& id, int sampleRate, bool loudness) {
     auto& live = meters[id];
-    if (sampleRate > 0 && live.meter.sampleRateHz() != static_cast<double>(sampleRate)) {
-      live.meter.reset(static_cast<double>(sampleRate));
-    }
     if (sampleRate > 0) workerSampleRate_ = sampleRate;
     live.loudness = loudness;
     live.supplied = false;
@@ -197,21 +211,50 @@ class AudioMeterBoard {
     return live;
   }
 
-  LiveMeter& observe(std::map<std::string, LiveMeter>& meters, const std::string& id, const float* interleaved,
-                     size_t frames, int channels, int sampleRate, bool loudness) {
-    auto& live = touch(meters, id, sampleRate, loudness);
-    if (loudness) {
-      live.meter.process(interleaved, frames, channels);
-    } else {
-      live.meter.processLevels(interleaved, frames, channels);  // peak + RMS only: no K-weighting, no 4x
+  // The live meter's full strip meter: from the pool (allocated off this
+  // thread by reserveStripMeters); allocated here only when the pool is dry
+  // (a headless caller, or more strips than the console declared), counted.
+  modules::AudioStripMeter& full(LiveMeter& live, int sampleRate) {
+    const double rate = sampleRate > 0 ? static_cast<double>(sampleRate) : 48000.0;
+    if (!live.full) {
+      {
+        std::lock_guard lock(poolMutex_);
+        if (!pool_.empty()) {
+          live.full = std::move(pool_.back());
+          pool_.pop_back();
+        }
+      }
+      if (!live.full) {
+        live.full = std::make_unique<modules::AudioStripMeter>(rate);
+        ownedStripMeters_.fetch_add(1, std::memory_order_relaxed);
+        workerAllocations_.fetch_add(1, std::memory_order_relaxed);
+      } else {
+        live.full->reset(rate);  // same sizes: no reallocation
+      }
+    } else if (live.full->sampleRateHz() != rate) {
+      live.full->reset(rate);
     }
-    return live;
+    return *live.full;
+  }
+
+  void release(LiveMeter& live) {
+    if (!live.full) return;
+    std::lock_guard lock(poolMutex_);
+    pool_.push_back(std::move(live.full));
   }
 
   static void mergeInto(std::map<std::string, LiveMeter>& live, std::map<std::string, Accumulated>& pending) {
     for (auto& [id, meter] : live) {
-      if (!meter.seenThisTick && !meter.loudness) continue;  // a level-only bus absent this tick
-      auto window = meter.meter.takeWindow();
+      if (!meter.seenThisTick && !meter.full) continue;  // a level-only bus absent this tick
+      auto window = meter.full ? meter.full->takeWindow() : meter.level.takeWindow();
+      if (meter.full && meter.supplied) {
+        // A bus that moved from measured to supplied loudness keeps both windows honest.
+        const auto supplied = meter.level.takeWindow();
+        window.peakLinear = std::max(window.peakLinear, supplied.peakLinear);
+        window.sumSquares += supplied.sumSquares;
+        window.samples += supplied.samples;
+        window.truePeakLinear = std::max(window.truePeakLinear, supplied.truePeakLinear);
+      }
       const auto input = meter.input.takeWindow();
       if (window.samples == 0) continue;
       auto& slot = pending[id];
@@ -226,9 +269,9 @@ class AudioMeterBoard {
       if (meter.supplied) {
         slot.lufsM = meter.suppliedM;
         slot.lufsS = meter.suppliedS;
-      } else if (meter.loudness) {
-        slot.lufsM = meter.meter.momentaryLufs();
-        slot.lufsS = meter.meter.shortTermLufs();
+      } else if (meter.loudness && meter.full) {
+        slot.lufsM = meter.full->momentaryLufs();
+        slot.lufsS = meter.full->shortTermLufs();
       }
       slot.lufsI = meter.integratedLufs;
     }
@@ -263,6 +306,12 @@ class AudioMeterBoard {
   std::map<std::string, LiveMeter> strips_;
   std::map<std::string, LiveMeter> buses_;
   int workerSampleRate_ = 48000;
+  // The strip-meter pool: filled by reserveStripMeters (command thread) and by
+  // pruned strips (worker); taken by the worker. Never shrinks.
+  std::mutex poolMutex_;
+  std::vector<std::unique_ptr<modules::AudioStripMeter>> pool_;
+  std::atomic<size_t> ownedStripMeters_{0};
+  std::atomic<size_t> workerAllocations_{0};
   // Shared with the pump under mutex_.
   std::mutex mutex_;
   Pending pending_;

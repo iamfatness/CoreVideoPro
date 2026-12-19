@@ -42,9 +42,48 @@ struct AudioMeterWindow {
   double truePeakLinear = 0.0;  // max 4x-oversampled magnitude over both channels
 };
 
+// Peak / RMS only (a level-only bus, a strip's pre-fader input, the master
+// whose loudness the program meter supplies). Allocation-free: no loudness
+// rings, so meters that never need LUFS never carry ~1.3 MB of them.
+class AudioLevelMeter {
+ public:
+  void processLevels(const float* interleaved, size_t frames, int channels) {
+    if (interleaved == nullptr || frames == 0 || channels <= 0) return;
+    const size_t stride = static_cast<size_t>(channels);
+    const bool mono = channels == 1;
+    double peak = window_.peakLinear;
+    double sumSquares = 0.0;
+    for (size_t frame = 0; frame < frames; ++frame) {
+      const double l = static_cast<double>(interleaved[frame * stride]);
+      const double r = mono ? l : static_cast<double>(interleaved[frame * stride + 1]);
+      peak = std::max(peak, std::max(std::fabs(l), std::fabs(r)));
+      sumSquares += l * l + r * r;
+    }
+    window_.peakLinear = peak;
+    window_.sumSquares += sumSquares;
+    window_.samples += static_cast<std::uint64_t>(frames) * 2u;
+  }
+  void processLevelSilence(size_t frames) { window_.samples += static_cast<std::uint64_t>(frames) * 2u; }
+  // A true peak measured elsewhere (the program meter's own detector).
+  void noteTruePeak(double linear) { window_.truePeakLinear = std::max(window_.truePeakLinear, linear); }
+  AudioMeterWindow takeWindow() {
+    const AudioMeterWindow taken = window_;
+    window_ = AudioMeterWindow{};
+    return taken;
+  }
+
+ private:
+  AudioMeterWindow window_;
+};
+
+// Full strip meter: levels + BS.1770 M/S + true peak. Owns ~1.3 MB of loudness
+// rings (the 3 s window at sample resolution), so AudioMeterBoard pools these
+// and allocates them off the audio thread (reserveStripMeters).
 class AudioStripMeter {
  public:
-  explicit AudioStripMeter(double sampleRate = 48000.0) { reset(sampleRate); }
+  explicit AudioStripMeter(double sampleRate = 48000.0) : loudness_(sampleRate, /*trackIntegrated=*/false) {
+    reset(sampleRate);
+  }
 
   void reset(double sampleRate) {
     loudness_.reset(sampleRate);
@@ -78,26 +117,6 @@ class AudioStripMeter {
     framesFed_ += frames;
   }
 
-  // Level-only metering (a bus metered for peak and RMS, a strip's pre-fader
-  // input): no K-weighting and no oversampling.
-  void processLevels(const float* interleaved, size_t frames, int channels) {
-    if (interleaved == nullptr || frames == 0 || channels <= 0) return;
-    const size_t stride = static_cast<size_t>(channels);
-    const bool mono = channels == 1;
-    double peak = window_.peakLinear;
-    double sumSquares = 0.0;
-    for (size_t frame = 0; frame < frames; ++frame) {
-      const double l = static_cast<double>(interleaved[frame * stride]);
-      const double r = mono ? l : static_cast<double>(interleaved[frame * stride + 1]);
-      peak = std::max(peak, std::max(std::fabs(l), std::fabs(r)));
-      sumSquares += l * l + r * r;
-    }
-    window_.peakLinear = peak;
-    window_.sumSquares += sumSquares;
-    window_.samples += static_cast<std::uint64_t>(frames) * 2u;
-    framesFed_ += frames;
-  }
-
   // Digital silence for `frames` frames, the cheap path (a muted strip's
   // post-fader output, a strip that delivered nothing this tick): no filters,
   // the loudness windows and the true-peak stream just advance.
@@ -110,16 +129,6 @@ class AudioStripMeter {
     window_.samples += static_cast<std::uint64_t>(frames) * 2u;
     framesFed_ += frames;
   }
-
-  // Level-only silence (the pre-fader input of an absent strip).
-  void processLevelSilence(size_t frames) {
-    window_.samples += static_cast<std::uint64_t>(frames) * 2u;
-    framesFed_ += frames;
-  }
-
-  // A true peak measured elsewhere (the program meter's own detector) for
-  // this window.
-  void noteTruePeak(double linear) { window_.truePeakLinear = std::max(window_.truePeakLinear, linear); }
 
   [[nodiscard]] std::uint64_t framesFed() const { return framesFed_; }
 

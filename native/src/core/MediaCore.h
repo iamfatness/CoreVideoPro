@@ -439,6 +439,10 @@ class MediaCore {
   // not ticked since. Thread-safe and lock-light: takes only the meter board's
   // own mutex (never coreMutex or audioOutputMutex_). See AudioMeterBoard.h.
   [[nodiscard]] std::optional<AudioMeterFrame> takeAudioMeterFrame();
+  // Tests: full strip meters the audio worker had to allocate itself (0 when the
+  // command thread reserved them), and how many exist.
+  [[nodiscard]] size_t audioMeterWorkerAllocationsForTest() const;
+  [[nodiscard]] size_t audioMeterOwnedStripMetersForTest() const;
 
   // Test seam for the still-media decode path (WIC is Windows-only, so the
   // stub/cross-platform tests inject a fake decoder). Call before loading
@@ -1259,6 +1263,9 @@ class MediaCore {
   modules::StreamingTruePeakMeterState programTruePeakMeterL_;
   // The raw (unheld) true peak of the last program chunk, for the fast meters.
   double programTruePeakTickLinear_ = 0.0;
+  // An all-muted routed console's program this tick: zeros the program meter
+  // measures (worker domain; keeps its capacity).
+  std::vector<float> programSilencePcm_;
   modules::StreamingTruePeakMeterState programTruePeakMeterR_;
   std::chrono::steady_clock::time_point lastLoudnessCompute_{};
   modules::ProgramFrame lastProgramFrame_;

@@ -27,6 +27,15 @@ public sealed class AudioMeterFeed
     /// and marshal anything else.</summary>
     public event Action<CoreAudioMetersEvent>? Published;
 
+    /// <summary>Raised after <see cref="Clear"/> (a new core): derived state (pflLive) must forget the old core too.</summary>
+    public event Action? Cleared;
+
+    private long _revision;
+
+    /// <summary>Moves on every publish and on <see cref="Clear"/>: a /ws/meters reader sends a frame only when the meter
+    /// source's revision moved, so this is what keeps the remote meters at the core's rate.</summary>
+    public long Revision => Interlocked.Read(ref _revision);
+
     public void Publish(CoreAudioMetersEvent frame) => Publish(frame, Stopwatch.GetTimestamp());
 
     public void Publish(CoreAudioMetersEvent frame, long timestamp)
@@ -37,6 +46,7 @@ public sealed class AudioMeterFeed
             _next = (_next + 1) % Capacity;
             _count = Math.Min(_count + 1, Capacity);
         }
+        Interlocked.Increment(ref _revision);
         try { Published?.Invoke(frame); } catch { }
     }
 
@@ -45,6 +55,8 @@ public sealed class AudioMeterFeed
     public void Clear()
     {
         lock (_gate) { _count = 0; _next = 0; Array.Clear(_ring); }
+        Interlocked.Increment(ref _revision);
+        try { Cleared?.Invoke(); } catch { }
     }
 
     public CoreAudioMetersEvent? Read(TimeSpan window) => Read(window, Stopwatch.GetTimestamp());

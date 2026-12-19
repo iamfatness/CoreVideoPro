@@ -742,10 +742,10 @@ public sealed class RemoteProtocolTests
         var surface = new ClientAwareSurface();
         var router = new HttpControlRouter(surface, session: new ControlSession(surface, coalesce: TimeSpan.Zero));
         await router.HandleAsync("POST", "/invoke", Invoke("audio.monitor.source.set", requestId: "r1", clientId: "inv-a1", args: "[\"{\\\"source\\\":\\\"pgm\\\"}\"]"));
-        await router.HandleAsync("POST", "/invoke", Invoke("audio.monitor.source.set", args: "[\"{\\\"source\\\":\\\"pgm\\\"}\"]"));
+        await router.HandleAsync("POST", "/invoke", Invoke("audio.monitor.source.set", args: "[\"{\\\"source\\\":\\\"pgm\\\"}\"]"), ControlOrigin.Local);
         Assert.Equal(2, surface.Calls.Count);
         Assert.Equal("inv-a1", surface.Calls[0].Client?.Id);
-        Assert.Null(surface.Calls[1].Client);
+        Assert.True(surface.Calls[1].Client is null || surface.Calls[1].Client!.IsLocal); // the local operator
         Assert.Equal(ControlRemoteMonitorState.RemoteMonitorBusId, ControlState.Empty.RemoteMonitor.BusId);
         Assert.Equal("pgm", ControlState.Empty.RemoteMonitor.Source);
     }

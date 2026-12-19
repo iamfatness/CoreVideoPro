@@ -252,7 +252,13 @@ inline double computeMomentaryLufs(const float* left, const float* right, size_t
 // ---------------------------------------------------------------------------
 class Bs1770IntegratedMeter {
  public:
-  explicit Bs1770IntegratedMeter(double sampleRate = 48000.0) { reset(sampleRate); }
+  // `trackIntegrated` = keep the 100 ms gating-block history integratedLufs()
+  // needs (the program meter). Strip meters only need M/S: false keeps their
+  // memory fixed (no block history growing on the audio thread).
+  explicit Bs1770IntegratedMeter(double sampleRate = 48000.0, bool trackIntegrated = true)
+      : trackIntegrated_(trackIntegrated) {
+    reset(sampleRate);
+  }
 
   void reset(double sampleRate) {
     sampleRate_ = sampleRate > 0.0 ? sampleRate : 48000.0;
@@ -325,7 +331,7 @@ class Bs1770IntegratedMeter {
       if (ringFilled_ < blockSamples_) {
         ++ringFilled_;
       }
-      if (++sinceHop_ >= hopSamples_) {
+      if (trackIntegrated_ && ++sinceHop_ >= hopSamples_) {
         sinceHop_ = 0;
         if (ringFilled_ >= blockSamples_) {
           const double meanSquare = runningSum_ / static_cast<double>(blockSamples_);
@@ -379,6 +385,7 @@ class Bs1770IntegratedMeter {
 
  private:
   static constexpr size_t kMaxBlocks = 36000;  // ~1 hour of 100 ms hops
+  bool trackIntegrated_ = true;
   double sampleRate_ = 48000.0;
   AudioBiquadCoefficients stage1_;
   AudioBiquadCoefficients stage2_;
