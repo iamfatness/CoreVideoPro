@@ -116,7 +116,7 @@ Anti-goals (failure even if it works):
 - **One Platform Worker** at `manage.corevideo.io` owns all records and issues all tokens and leases. It is
   the only writer of account data.
 - **Services verify locally.** questions, tally, remote and the products verify tokens with the platform's
-  public keys (JWKS at `https://manage.corevideo.io/.well-known/jwks.json`, Ed25519, `kid` per key). They
+  public keys (JWKS at `https://manage.corevideo.io/.well-known/jwks.json`, ECDSA P-256 / `ES256`, `kid` per key). They
   cache the key set and keep working on the cached keys when the platform is down. Revocation reaches
   services through short access-token lifetimes and a small revocation feed (section 7.4), not through a
   call per request.
@@ -203,7 +203,7 @@ one.
 
 ### 7.3 Access tokens
 
-Ed25519-signed JWTs, issued only by the platform. Claims: `iss`, `sub` (person or machine id), `org`,
+ECDSA P-256 (`ES256`) signed JWTs, issued only by the platform (call, 2026-12-19: Ed25519 replaced because .NET has no built-in Ed25519; P-256 is native in .NET, CryptoKit, WebCrypto and DPAPI/Keychain). Claims: `iss`, `sub` (person or machine id), `org`,
 `kind` (`person` / `machine`), `product`, `roles`, `shows` (allow-list or `*`), `cnf` (machine key
 thumbprint, machines only), `iat`, `exp`, `jti`. Services check signature, `exp`, `org`, show access and,
 for machine tokens, proof of possession of the key (call: a signed request header such as DPoP; details
@@ -360,7 +360,7 @@ permits. Invite links stay as the guest fallback. CVP connects with its machine 
 
 - **Tenant isolation:** every data query is scoped by `org_id` from the verified token, never from the
   request body. A test suite tries every endpoint with another organisation's token and must get 404/403.
-- **Keys:** Ed25519 signing keys in Worker secrets, `kid` per key, rotation with overlap (old key stays in
+- **Keys:** ES256 (P-256) signing keys in Worker secrets, `kid` per key, rotation with overlap (old key stays in
   JWKS for the longest lease lifetime). Builds bundle the current public keys.
 - **Secrets at rest:** integration secrets (Mukana sessions) encrypted with a Worker-secret key; never
   logged, never returned after being set.
@@ -446,6 +446,28 @@ Owner steps (only the owner can do these; plans wait on them, call):
 - How the `manage` web app is built (follow the remote gateway's plain HTML/JS pattern unless there is a
   reason not to), designed with the impeccable skill.
 - Test harness for clock-shifted lease tests and outage drills.
+
+### Calls made while planning phase 1 (2026-12-19)
+
+Gaps found when the phase 1 plan was written, settled as calls for the owner to check:
+
+1. **Signing is ES256 (P-256), not Ed25519.** .NET has no built-in Ed25519; P-256 is native in .NET,
+   CryptoKit, WebCrypto, DPAPI/CNG, Keychain and the Secure Enclave. Machine keys are P-256 too.
+2. **Show access lives on the membership only** (its show allow-list). The show record has no separate
+   crew list.
+3. **No email sending in phase 1.** Invites and grants to an email produce a link that the admin (or the
+   owner) sends. Email delivery can come later.
+4. **Only Google-verified emails are matched** against invites, pending grants and the bootstrap owner.
+   Microsoft sign-ins join by invite link or join code, because Microsoft does not guarantee the email
+   claim.
+5. **Over the seat count:** while seats in use exceed seats available for a product, no machine of that
+   product renews until an org admin releases enough (section 8.4 made exact).
+6. **"No free seats" is shown on `/activate`**, with the holders and a Release button for org admins,
+   because device approval happens in the browser.
+7. **Person tokens** carry a `products` array and no `aud`; nothing issues them until phase 3.
+8. **Refresh credentials expire after 90 days unused.**
+9. **Show slugs are unique across all organisations,** because they name tally and remote URLs.
+10. **No route to appoint other platform admins in phase 1**; the owner is the only one.
 
 ## 14. Open questions
 
