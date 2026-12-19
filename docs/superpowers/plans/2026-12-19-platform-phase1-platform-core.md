@@ -12,7 +12,7 @@
 
 **Target repo:** the CVP monorepo, new directory `services/platform`. Work in a fresh worktree from `origin/main` (or from `docs/corevideo-platform-spec` if that branch has not merged yet):
 `git -C D:\dev\cvp-platform-spec fetch origin && git -C D:\dev\cvp-platform-spec worktree add -b feat/platform-core D:\dev\cvp-platform-core origin/main`.
-Code is lifted from the remote gateway at `D:\dev\cvp-remote-gateway-repo\services\remote-gateway` (branch `feat/remote-gateway`, commit `afc10543`, PR #1474). Copy the files; do not import across services. Paths below are relative to `services/platform/` unless they start with `docs/` or `.github/`.
+Code is lifted from the remote gateway: from `services/remote-gateway` on `main` once PR #1474 has merged (preferred), otherwise from `D:\dev\cvp-remote-gateway-repo\services\remote-gateway` at commit `afc10543` on branch `feat/remote-gateway`. Copy the files; do not import across services. Paths below are relative to `services/platform/` unless they start with `docs/` or `.github/`.
 
 **Out of scope:** Stripe (phase 4; `purchased` is always 0 here), CVP/Edge/Volt app changes (phase 2, 6, 7), moving questions/tally/remote (phase 3), integration secrets (phase 3), the OIDC *provider* endpoints that `remote.` and Volt use for single sign-on (phase 3/7; the person access-token format is fixed here so they can build against it), email sending (none in phase 1: invite links are shown to the admin, who sends them).
 
@@ -54,6 +54,22 @@ Follows spec section 12.1. "Fable" means the most capable model at execution tim
 | 14. Owner steps, deploy, phase-1 acceptance | **Native only** | session | owner | Production resources, secrets, DNS, the owner's yes |
 
 Tasks run in order: each task's Interfaces block consumes the ones before it. Tasks 11 and 12 can start after Task 9.
+
+### Landing: merge as we go, never stack (owner, 2026-12-19)
+
+Phase 1 lands on `main` in four PRs. Each is branched from fresh `origin/main`, merged when green, and merged **before the next one starts**. No PR is based on another PR's branch, and no landing waits on a later one. Merging is safe because nothing deploys: `workers_dev: false`, no route, no D1, until Task 14.
+
+| Landing | Tasks | Gate before merge |
+|---|---|---|
+| L1 Core | 1, 2 | per-task reviews + Fable review of the PR diff |
+| L2 People | 3, 4, 5 | per-task reviews + Fable review of the PR diff |
+| L3 Licensing and machines | 6, 7, 8, 9, 10 | per-task reviews + Fable review of the PR diff |
+| L4 Web UI | 11, 12 | impeccable design review + Fable review of the PR diff |
+
+- Task 13 (whole-branch review) runs once per landing, on that PR's diff, with the Review Focus lines that landing owns. Critical and Important findings are fixed on the PR before merge.
+- Keep each PR's CI path-scoped to `services/platform/**` so a landing does not rebuild the Windows/macOS apps.
+- If CI fails on main after a merge, fix that first. Do not start the next landing until main is green again.
+- Task 14 deploys from merged `main`.
 
 ## Review Focus
 

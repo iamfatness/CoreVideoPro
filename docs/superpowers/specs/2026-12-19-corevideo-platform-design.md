@@ -423,6 +423,10 @@ model does the building and the reviewing. The rules:
 - "Most capable model" means the strongest model available at execution time; the plan names it, and the
   executor checks it is still the strongest before starting.
 - Reviewers never receive the implementer's conclusions, only the task, the spec section and the diff.
+- **Merge as we go, never stack (owner, 2026-12-19).** A phase lands on `main` in a few PRs, each branched
+  from fresh `main`, reviewed and merged before the next starts. A PR is never based on another open PR.
+  Landing undeployed code is safe because deploys are separate and need the owner's yes. Main that is red
+  after a merge is fixed before anything new starts.
 - Phase 5 (security review) is never done by the agents that built the code: fresh reviewers on the most
   capable model per area (identity, tokens and leases, isolation, Stripe), then an external human review.
 
