@@ -1,6 +1,6 @@
 # CVP Remote gateway link (outbound connector)
 
-CVP Remote lets a remote crew (TD, A1, A2, GFX, Producer) run the show from a browser. The venue opens no ports. CVP dials **out** to a hosted Cloudflare gateway (a Worker plus one Durable Object per show), and the gateway relays browser commands to CVP and fans CVP's state out to the browsers. This page covers the CVP end: `native-shell/CoreVideoPro.Control/Gateway/`. The wire contract is "CVP Remote — protocol contract v0", §5 (the `cvp-remote-design` repo, `docs/remote-protocol.md`).
+CVP Remote lets a remote crew (TD, A1, A2, GFX, Producer) run the show from a browser. The venue opens no ports. CVP dials **out** to a hosted Cloudflare gateway (a Worker plus one Durable Object per show), and the gateway relays browser commands to CVP and fans CVP's state out to the browsers. This page covers the CVP end: `native-shell/CoreVideoPro.Control/Gateway/`. The wire contract is "CVP Remote — protocol contract v0", §5, as amended by §6 (v0.1) (the `cvp-remote-design` repo, `docs/remote-protocol.md`).
 
 ## Turning it on
 
@@ -12,13 +12,16 @@ The link is off unless all three variables are set. If only some are set, it sta
 | `COREVIDEO_GATEWAY_SHOW` | The show id. |
 | `COREVIDEO_GATEWAY_KEY` | The show secret. |
 
-CVP dials `wss://<host>/show/<showId>/cvp?key=<secret>`. The secret appears **only** in that dial URL. Log lines, the status text and `GatewayClientOptions.ToString()` show `wss://<host>/show/<showId>/cvp`, and any error text is passed through `Redact`, which strips the key (raw and URL-escaped) even when an exception quotes the full URL.
+CVP dials `wss://<host>/show/<showId>/cvp` with the header `Authorization: Bearer <secret>` (contract §6). The dial URL has no query string, so the secret is never in a URL. The gateway still accepts `?key=`, but CVP does not use it. Log lines, the status text and `GatewayClientOptions.ToString()` never contain the secret. Any error text is passed through `Redact`, which strips the key (raw and URL-escaped) even when an exception quotes it.
+
+If the show secret is rotated, the gateway closes the link with code 4001. The status then reads "show secret rotated, update COREVIDEO_GATEWAY_KEY", and CVP keeps redialling with backoff until the key is updated and the app restarted.
 
 `MainWindow` starts it right after the HTTP control server (`GatewayClient.StartFromEnvironment`) and disposes it in `StopControlServerAsync`.
 
 ## What it does
 
-- **Invokes.** The gateway sends `{type:"invoke", requestId, action, args, client}`. CVP runs it through `HttpControlRouter.HandleAsync("POST", "/invoke", …)`, the same parse, catalog bind and surface call that `POST /invoke` uses, in process and without loopback HTTP. `requestId` and `client` are passed in the body for the router's lease and ack handling. CVP replies `{type:"result", requestId, ok, error, data, seq}`. A malformed invoke (no `action`, or `args` that is not an array) is answered with `ok:false` on its `requestId`. Frames of any other `type` are ignored.
+- **Ping.** A gateway `{type:"ping"}` is answered with `{type:"pong"}`. The pong goes in the reply queue, so it is never dropped as stale. `presence`, `link`, `error` and any unknown frame types are ignored (contract §6).
+- **Invokes.** The gateway sends `{type:"invoke", requestId, action, args, client}`. CVP runs it through `HttpControlRouter.HandleAsync("POST", "/invoke", …)`, the same parse, catalog bind and surface call that `POST /invoke` uses, in process and without loopback HTTP. `requestId` and `client` are passed in the body for the router's lease and ack handling. The gateway rewrites `requestId` as `<connId>.<browserRequestId>` (§6). CVP treats it as opaque and echoes it byte-for-byte. CVP replies `{type:"result", requestId, ok, error, data, seq}`. A malformed invoke (no `action`, or `args` that is not an array) is answered with `ok:false` on its `requestId`. Frames of any other `type` are ignored.
 - **State.** Every `IControlSurface.StateChanged` push goes out as `{type:"state", seq, state}`, using the same camelCase JSON as `/state`. A full snapshot is sent on every connect and reconnect.
 - **Meters.** When an `IGatewayMeterSource` is supplied, its contract §3 frames (`{type:"meters", …}`) are forwarded verbatim.
 - **Heartbeat.** A WebSocket PING goes out every 15 s (`KeepAliveInterval`). If no PONG arrives within 15 s (`KeepAliveTimeout`), the link is dropped and redialled.
@@ -28,7 +31,7 @@ CVP dials `wss://<host>/show/<showId>/cvp?key=<secret>`. The secret appears **on
 
 Each link has a single sender.
 
-- **Results** wait in a queue and are never dropped silently. If more than 256 are waiting, the link is torn down loudly and redialled.
+- **Results and pongs** wait in a queue and are never dropped silently. If more than 256 are waiting, the link is torn down loudly and redialled.
 - **State and meters** each have one newest-wins slot. On a slow uplink a newer frame replaces the unsent one, and the counts appear in `GatewayStatus.DroppedStateFrames` / `DroppedMeterFrames`. A state frame with an older `seq` never replaces a newer one.
 - **The producer side never waits.** On the UI thread, a state change only swaps the slot and signals the sender. JSON serialization and the network write happen on the sender task.
 - **Stalled sends.** A send that cannot complete within 10 s drops the link with "send stalled … (uplink too slow)" and redials.
@@ -36,6 +39,10 @@ Each link has a single sender.
 ## Status
 
 `GatewayClient.Status` (`GatewayStatus`) holds the link state (`Disabled`, `Connecting`, `Connected` or `Error`), the last error, consecutive failures, the next retry delay and the drop counters. `StatusChanged` is raised on every change, and each change writes one `control: gateway: …` line to `launch.log`. The status is **not** yet in `ControlState`, because `ControlState` and `StudioControlSurface` belong to the control-API lane. Surfacing it there is a one-field follow-up.
+
+## Limits to know
+
+The gateway drops CVP frames over 1 MB and logs them (§6). A `ControlState` snapshot is normally far smaller, but it carries the core's redacted native observation. If that observation grows, a state frame could be dropped at the gateway. Nothing in CVP checks for this yet.
 
 ## Integration points (contract v0, Lane 1)
 
@@ -47,7 +54,9 @@ Each link has a single sender.
 
 `native-shell/CoreVideoPro.Control.Tests/GatewayClientTests.cs` drives the client against an in-memory link (`GatewayFakes.cs`) and a real `ClientWebSocket` against a loopback `HttpListener` WebSocket server. The tests cover:
 
-- an invoke round-trip with its `requestId`, including refusals and bad arguments;
+- an invoke round-trip with its `requestId` (opaque, echoed unchanged), including refusals and bad arguments;
+- the dial URI having no query string, the key arriving only as `Authorization: Bearer`, and close code 4001 being named;
+- ping answered with pong, while `presence`, `link`, `error` and unknown frames are ignored;
 - the snapshot on connect and state frames with rising `seq`;
 - meters forwarded verbatim;
 - reconnect with 1 s then 2 s backoff, and the reset after a stable session;

@@ -2,10 +2,11 @@ using System.Net;
 
 namespace CoreVideoPro.Control.Gateway;
 
-/// <summary>Settings for the outbound CVP Remote gateway link (contract v0 §5). CVP dials OUT to
-/// <c>wss://&lt;host&gt;/show/&lt;showId&gt;/cvp?key=&lt;showSecret&gt;</c>, so the venue needs no
-/// open inbound ports. The show secret is never written to a log, a status string or
-/// <see cref="ToString"/>; every text that leaves this class goes through <see cref="Redact"/>.</summary>
+/// <summary>Settings for the outbound CVP Remote gateway link (contract v0 §5, v0.1 §6). CVP dials
+/// OUT to <c>wss://&lt;host&gt;/show/&lt;showId&gt;/cvp</c> with <c>Authorization: Bearer
+/// &lt;showSecret&gt;</c>, so the venue needs no open inbound ports and the secret is never in a
+/// URL. The secret is never written to a log, a status string or <see cref="ToString"/>; every
+/// text that leaves this class goes through <see cref="Redact"/>.</summary>
 public sealed class GatewayClientOptions
 {
     public const string UrlVariable = "COREVIDEO_GATEWAY_URL";
@@ -29,8 +30,11 @@ public sealed class GatewayClientOptions
 
     public string ShowId { get; }
 
-    /// <summary>The show secret. Only <see cref="BuildConnectUri"/> reads it.</summary>
+    /// <summary>The show secret. Read only to build the <c>Authorization</c> header.</summary>
     internal string Key { get; }
+
+    /// <summary>The <c>Authorization</c> header value for the dial. Never log it.</summary>
+    public string AuthorizationHeader => "Bearer " + Key;
 
     /// <summary>WebSocket ping interval (and pong timeout). The contract asks for 15 s.</summary>
     public TimeSpan HeartbeatInterval { get; init; } = TimeSpan.FromSeconds(15);
@@ -129,12 +133,12 @@ public sealed class GatewayClientOptions
         return true;
     }
 
-    /// <summary>The dial URL, including the secret. Never log it; log <see cref="DisplayUri"/>.</summary>
-    public Uri BuildConnectUri() =>
-        new(BaseUri, $"show/{Uri.EscapeDataString(ShowId)}/cvp?key={Uri.EscapeDataString(Key)}");
+    /// <summary>The dial URL. It carries no query string and no secret: the secret goes in
+    /// <see cref="AuthorizationHeader"/> (contract v0.1 §6).</summary>
+    public Uri BuildConnectUri() => new(BaseUri, $"show/{Uri.EscapeDataString(ShowId)}/cvp");
 
-    /// <summary>The dial URL without the secret, for logs and status.</summary>
-    public string DisplayUri => new Uri(BaseUri, $"show/{Uri.EscapeDataString(ShowId)}/cvp").ToString();
+    /// <summary>The dial URL for logs and status (identical to <see cref="BuildConnectUri"/>).</summary>
+    public string DisplayUri => BuildConnectUri().ToString();
 
     /// <summary>Removes the key (raw and URL-escaped) from any text before it is logged or shown.</summary>
     public string Redact(string? text)

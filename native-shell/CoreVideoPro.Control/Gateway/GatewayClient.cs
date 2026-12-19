@@ -174,7 +174,7 @@ public sealed class GatewayClient : IAsyncDisposable
             {
                 using var connectTimeout = CancellationTokenSource.CreateLinkedTokenSource(stop);
                 connectTimeout.CancelAfter(_options.ConnectTimeout);
-                connection = await _connectionFactory.ConnectAsync(_options.BuildConnectUri(), _options.HeartbeatInterval, connectTimeout.Token).ConfigureAwait(false);
+                connection = await _connectionFactory.ConnectAsync(_options.BuildConnectUri(), _options.AuthorizationHeader, _options.HeartbeatInterval, connectTimeout.Token).ConfigureAwait(false);
             }
             catch (Exception) when (stop.IsCancellationRequested)
             {
@@ -365,9 +365,17 @@ public sealed class GatewayClient : IAsyncDisposable
             var root = doc.RootElement;
             if (root.ValueKind != JsonValueKind.Object) return;
             var type = root.TryGetProperty("type", out var typeEl) && typeEl.ValueKind == JsonValueKind.String ? typeEl.GetString() : null;
+            if (string.Equals(type, "ping", StringComparison.Ordinal))
+            {
+                // v0.1 §6: both sides answer {type:"ping"} with {type:"pong"}. Queued with results
+                // so it is never dropped as stale and never waits behind state.
+                EnqueueFrame(session, PongFrame);
+                return;
+            }
+
             if (!string.Equals(type, "invoke", StringComparison.Ordinal))
             {
-                return;  // the DO may send other frames later; v0 CVP acts on invoke only
+                return;  // presence, link, error and any unknown type: ignored (v0.1 §6)
             }
 
             requestId = root.TryGetProperty("requestId", out var idEl) && idEl.ValueKind == JsonValueKind.String ? idEl.GetString() : null;
@@ -418,14 +426,21 @@ public sealed class GatewayClient : IAsyncDisposable
 
     private void EnqueueResult(Session session, string? requestId, GatewayInvokeReply reply)
     {
+        EnqueueFrame(session, SerializeResult(requestId, reply));
+    }
+
+    private static readonly byte[] PongFrame = Encoding.UTF8.GetBytes("{\"type\":\"pong\"}");
+
+    private void EnqueueFrame(Session session, byte[] frame)
+    {
         if (session.Token.IsCancellationRequested) return;
         if (Interlocked.Increment(ref session.ResultCount) > _options.MaxPendingResults)
         {
-            session.Fail($"more than {_options.MaxPendingResults} invoke results waiting on the uplink");
+            session.Fail($"more than {_options.MaxPendingResults} replies waiting on the uplink");
             return;
         }
 
-        session.Results.Enqueue(SerializeResult(requestId, reply));
+        session.Results.Enqueue(frame);
         session.Wake();
     }
 

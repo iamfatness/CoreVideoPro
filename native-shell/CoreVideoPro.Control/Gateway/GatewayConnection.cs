@@ -24,7 +24,8 @@ public interface IGatewayConnection : IAsyncDisposable
 
 public interface IGatewayConnectionFactory
 {
-    Task<IGatewayConnection> ConnectAsync(Uri uri, TimeSpan heartbeat, CancellationToken cancellationToken);
+    /// <param name="authorization">The <c>Authorization</c> header value (<c>Bearer &lt;secret&gt;</c>).</param>
+    Task<IGatewayConnection> ConnectAsync(Uri uri, string authorization, TimeSpan heartbeat, CancellationToken cancellationToken);
 }
 
 /// <summary><see cref="ClientWebSocket"/> link. The heartbeat is the WebSocket ping: every
@@ -32,9 +33,10 @@ public interface IGatewayConnectionFactory
 /// interval, so a dead uplink is noticed even when nothing else is being sent.</summary>
 public sealed class ClientWebSocketConnectionFactory : IGatewayConnectionFactory
 {
-    public async Task<IGatewayConnection> ConnectAsync(Uri uri, TimeSpan heartbeat, CancellationToken cancellationToken)
+    public async Task<IGatewayConnection> ConnectAsync(Uri uri, string authorization, TimeSpan heartbeat, CancellationToken cancellationToken)
     {
         var socket = new ClientWebSocket();
+        socket.Options.SetRequestHeader("Authorization", authorization);
         socket.Options.KeepAliveInterval = heartbeat;
         socket.Options.KeepAliveTimeout = heartbeat;
         socket.Options.SetRequestHeader("User-Agent", "CoreVideoPro-Gateway/0");
@@ -58,8 +60,9 @@ internal sealed class ClientWebSocketConnection : IGatewayConnection
 
     public ClientWebSocketConnection(ClientWebSocket socket) => _socket = socket;
 
-    public string? CloseReason =>
-        _socket.CloseStatus is { } status ? $"{status}{(string.IsNullOrEmpty(_socket.CloseStatusDescription) ? string.Empty : ": " + _socket.CloseStatusDescription)}" : null;
+    public string? CloseReason => _socket.CloseStatus is { } status
+        ? GatewayCloseCodes.Describe((int)status, _socket.CloseStatusDescription)
+        : null;
 
     public Task SendTextAsync(ReadOnlyMemory<byte> utf8, CancellationToken cancellationToken) =>
         _socket.SendAsync(utf8, WebSocketMessageType.Text, endOfMessage: true, cancellationToken).AsTask();
@@ -126,5 +129,24 @@ internal sealed class ClientWebSocketConnection : IGatewayConnection
     {
         _socket.Dispose();
         return ValueTask.CompletedTask;
+    }
+}
+
+/// <summary>Readable close reasons for the gateway's close codes (contract v0.1 §6).</summary>
+public static class GatewayCloseCodes
+{
+    /// <summary>The show secret was rotated; this CVP's key is no longer valid.</summary>
+    public const int SecretRotated = 4001;
+
+    public static string Describe(int code, string? description)
+    {
+        var text = code switch
+        {
+            SecretRotated => "4001 show secret rotated, update COREVIDEO_GATEWAY_KEY",
+            1009 => "1009 message too big",
+            _ => code.ToString(System.Globalization.CultureInfo.InvariantCulture)
+        };
+
+        return string.IsNullOrEmpty(description) ? text : $"{text}: {description}";
     }
 }

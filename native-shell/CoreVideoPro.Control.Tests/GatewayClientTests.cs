@@ -87,13 +87,16 @@ public sealed class GatewayClientTests
     }
 
     [Fact]
-    public void ConnectUri_IsContractShape_AndKeyIsOnlyInTheDialUri()
+    public void ConnectUri_IsContractShape_HasNoQuery_AndKeyIsOnlyInTheBearerHeader()
     {
         var options = new GatewayClientOptions(new Uri("wss://gw.example.test/prefix"), "demo show", Key);
         var dial = options.BuildConnectUri();
         Assert.Equal("wss", dial.Scheme);
         Assert.Equal("/prefix/show/demo%20show/cvp", dial.AbsolutePath);
-        Assert.Equal(Key, Uri.UnescapeDataString(dial.Query["?key=".Length..]));
+        Assert.Equal(string.Empty, dial.Query);
+        Assert.DoesNotContain(Key, dial.ToString());
+        Assert.DoesNotContain(Uri.EscapeDataString(Key), dial.ToString());
+        Assert.Equal("Bearer " + Key, options.AuthorizationHeader);
 
         Assert.DoesNotContain(Key, options.DisplayUri);
         Assert.DoesNotContain(Key, options.ToString());
@@ -181,6 +184,41 @@ public sealed class GatewayClientTests
         var frame = Parse(Encoding.UTF8.GetString(GatewayClient.SerializeResult("r-9", reply)));
         Assert.Equal(42, frame.GetProperty("seq").GetInt64());
         Assert.Equal(JsonValueKind.Array, frame.GetProperty("data").GetProperty("items").ValueKind);
+    }
+
+    [Fact]
+    public async Task Ping_IsAnsweredWithPong_AndOtherGatewayFramesAreIgnored()
+    {
+        var factory = new FakeGatewayConnectionFactory();
+        var (client, surface, _, _) = Build(factory);
+        var link = new FakeGatewayConnection();
+        factory.Succeed(link);
+        await using (client)
+        {
+            client.Start();
+            link.Next();  // snapshot
+
+            link.Deliver("""{"type":"presence","clients":[{"id":"inv-1","name":"Ana","role":"td"}]}""");
+            link.Deliver("""{"type":"link","cvp":"up"}""");
+            link.Deliver("""{"type":"error","error":"unknown-type"}""");
+            link.Deliver("""{"type":"something-new"}""");
+            link.Deliver("""{"type":"ping"}""");
+            var pong = Parse(link.Next());
+            Assert.Equal("pong", pong.GetProperty("type").GetString());
+            Assert.False(link.Sent.TryTake(out var extra, 200), "unexpected frame: " + extra);
+            Assert.Empty(surface.Invocations);
+
+            // requestId is opaque (v0.1 §6): echoed byte-for-byte, never parsed.
+            link.Deliver("""{"type":"invoke","requestId":"c0nn.42.x","action":"transport.take","args":[]}""");
+            Assert.Equal("c0nn.42.x", Parse(link.Next()).GetProperty("requestId").GetString());
+        }
+    }
+
+    [Fact]
+    public void CloseCode4001_SaysTheSecretWasRotated()
+    {
+        Assert.Contains("COREVIDEO_GATEWAY_KEY", GatewayCloseCodes.Describe(GatewayCloseCodes.SecretRotated, null));
+        Assert.Equal("1000: bye", GatewayCloseCodes.Describe(1000, "bye"));
     }
 
     // ---- state forwarding ----
@@ -291,8 +329,8 @@ public sealed class GatewayClientTests
         client.StatusChanged += (_, s) => statuses.Enqueue(s);
 
         var dialUri = options.BuildConnectUri().ToString();
-        factory.Fail(new WebSocketException("Unable to connect to " + dialUri));
-        factory.Fail(new HttpRequestException("401 for " + dialUri + " key=" + Uri.EscapeDataString(Key)));
+        factory.Fail(new WebSocketException("Unable to connect to " + dialUri + " with " + options.AuthorizationHeader));
+        factory.Fail(new HttpRequestException("401 for " + dialUri + "?key=" + Uri.EscapeDataString(Key)));
         var first = new FakeGatewayConnection();
         factory.Succeed(first);
 
@@ -325,6 +363,8 @@ public sealed class GatewayClientTests
         Assert.Contains(statuses, s => s.State == GatewayLinkState.Connected);
         Assert.Equal(GatewayLinkState.Disabled, client.Status.State);
         Assert.All(factory.Dialled, uri => Assert.Contains("/show/demo/cvp", uri.AbsolutePath));
+        Assert.All(factory.Dialled, uri => Assert.Equal(string.Empty, uri.Query));
+        Assert.All(factory.Authorizations, header => Assert.Equal("Bearer " + Key, header));
 
         Assert.NotEmpty(log);
         foreach (var line in log.Concat(statuses.Select(s => s.Describe() + " " + s.LastError)))
@@ -372,7 +412,8 @@ public sealed class GatewayClientTests
 
         var context = await accept.WaitAsync(TimeSpan.FromSeconds(10));
         Assert.Equal("/show/demo/cvp", context.Request.Url!.AbsolutePath);
-        Assert.Equal(Key, context.Request.QueryString["key"]);
+        Assert.Equal(string.Empty, context.Request.Url!.Query);
+        Assert.Equal("Bearer " + Key, context.Request.Headers["Authorization"]);
         var ws = (await context.AcceptWebSocketAsync(null)).WebSocket;
 
         var snapshot = Parse(await ReceiveAsync(ws));
@@ -385,6 +426,9 @@ public sealed class GatewayClientTests
         Assert.Equal("live-1", result.GetProperty("requestId").GetString());
         Assert.True(result.GetProperty("ok").GetBoolean());
         Assert.Equal("transport.ftb.toggle", Assert.Single(surface.Invocations).ActionId);
+
+        await SendAsync(ws, """{"type":"ping"}""");
+        Assert.Equal("pong", Parse(await ReceiveAsync(ws)).GetProperty("type").GetString());
 
         surface.RaiseStateChanged(ControlState.Empty with { ProgramBlackout = true });
         var push = Parse(await ReceiveAsync(ws));

@@ -75,13 +75,16 @@ internal sealed class FakeGatewayConnectionFactory : IGatewayConnectionFactory
 
     public ConcurrentQueue<Uri> Dialled { get; } = new();
 
+    public ConcurrentQueue<string> Authorizations { get; } = new();
+
     public void Succeed(FakeGatewayConnection connection) => _outcomes.Add(() => connection);
 
     public void Fail(Exception error) => _outcomes.Add(() => throw error);
 
-    public async Task<IGatewayConnection> ConnectAsync(Uri uri, TimeSpan heartbeat, CancellationToken cancellationToken)
+    public async Task<IGatewayConnection> ConnectAsync(Uri uri, string authorization, TimeSpan heartbeat, CancellationToken cancellationToken)
     {
         Dialled.Enqueue(uri);
+        Authorizations.Enqueue(authorization);
         var outcome = await Task.Run(() => _outcomes.Take(cancellationToken), cancellationToken).ConfigureAwait(false);
         return outcome();
     }
