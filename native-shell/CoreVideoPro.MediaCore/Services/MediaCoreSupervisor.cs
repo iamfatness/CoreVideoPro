@@ -1364,14 +1364,15 @@ public sealed partial class MediaCoreSupervisor : IAsyncDisposable
             return;
         }
 
-        if (_options.PublishHostResources) CacheHostedResource(line);
-
-        // Fast meters first: ~26 lines a second that every parser below would otherwise re-parse.
+        // Fast meters first: ~26 lines a second that every parser below (and the hosted resource cache, which never
+        // keeps them) would otherwise re-parse.
         if (CoreProtocolParser.TryParseAudioMetersEvent(line) is { } meters)
         {
             try { AudioMetersReceived?.Invoke(meters); } catch { }
             return;
         }
+
+        if (_options.PublishHostResources) CacheHostedResource(line);
 
         var tallyFact = CoreProtocolParser.TryParseProgramTallyFact(line);
         if (tallyFact is not null)

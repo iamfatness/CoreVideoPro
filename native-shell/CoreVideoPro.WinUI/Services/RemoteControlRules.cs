@@ -8,7 +8,6 @@ namespace CoreVideoPro.WinUI.Services;
 /// <summary>A parsed <c>audio.strip.set</c>: a partial update (null = leave as is).</summary>
 public sealed record AudioStripChange(string SourceId, double? FaderDb, bool? Mute, bool? Solo, double? Pan);
 
-/// <summary>A parsed <c>scene.route.framing.set</c>.</summary>
 /// <summary>A parsed <c>audio.monitor.source.set</c>: listen to <paramref name="BusId"/> (null = Program), or pre-fader
 /// listen to <paramref name="PflSourceId"/> (then the listened bus is kept for when PFL is cleared).</summary>
 public sealed record MonitorSourceChoice(string? BusId, string? PflSourceId)
@@ -16,6 +15,50 @@ public sealed record MonitorSourceChoice(string? BusId, string? PflSourceId)
     public static MonitorSourceChoice Program { get; } = new(null, null);
 }
 
+/// <summary>Review item 1: a PFL whose strip has gone (the guest left, the clip was removed) must not stay selected
+/// silently. The strip list churns during row rebuilds, so a PFL is stale only after its strip has been absent for
+/// <see cref="GraceMs"/>. One guard per PFL (local, remote).</summary>
+public sealed class PflPresenceGuard
+{
+    public const long GraceMs = 2000;
+    private string? _watched;
+    private long _absentSinceMs = -1;
+
+    /// <summary>True once <paramref name="pflSourceId"/> has been missing from <paramref name="stripIds"/> for the grace
+    /// period (the caller clears the PFL, which returns that monitor to its selected bus, and logs it).</summary>
+    public bool IsStale(string? pflSourceId, IReadOnlyCollection<string> stripIds, long nowMs)
+    {
+        if (!string.Equals(_watched, pflSourceId, StringComparison.Ordinal)) { _watched = pflSourceId; _absentSinceMs = -1; }
+        if (pflSourceId is null || stripIds.Contains(pflSourceId)) { _absentSinceMs = -1; return false; }
+        if (_absentSinceMs < 0) _absentSinceMs = nowMs;
+        return nowMs - _absentSinceMs >= GraceMs;
+    }
+}
+
+/// <summary>Review item 5: <c>state.remoteMonitor.pflLive</c> follows the meter frames, but a Zoom stream gated between
+/// talk bursts flaps every few hundred ms; a state push per flap would flood /ws. The reported value changes only after
+/// the new value has held for <see cref="SettleMs"/>.</summary>
+public sealed class PflLiveDebouncer
+{
+    public const long SettleMs = 250;
+    private bool? _candidate;
+    private long _candidateSinceMs;
+
+    public bool? Reported { get; private set; }
+
+    /// <summary>Feed the newest observation; returns true when <see cref="Reported"/> changed (push state).</summary>
+    public bool Observe(bool? live, long nowMs)
+    {
+        if (live == Reported) { _candidate = live; return false; }
+        if (live != _candidate) { _candidate = live; _candidateSinceMs = nowMs; }
+        // Losing the PFL selection (null) is reported at once: there is nothing to debounce.
+        if (live is not null && nowMs - _candidateSinceMs < SettleMs) return false;
+        Reported = live;
+        return true;
+    }
+}
+
+/// <summary>A parsed <c>scene.route.framing.set</c>.</summary>
 public sealed record RouteFramingRequest(string SceneId, int? RouteIndex, string? RouteId, double Scale, double OffsetX, double OffsetY, int? GlideMs, bool SourceScope);
 
 /// <summary>Pure rules behind the remote protocol v0 actions (parsing, ranges, projections), kept off the view-model

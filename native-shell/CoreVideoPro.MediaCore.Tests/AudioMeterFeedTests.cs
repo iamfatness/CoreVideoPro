@@ -68,6 +68,44 @@ public sealed class AudioMeterFeedTests
         Assert.Equal(10 * Math.Log10((Math.Pow(10, -1) + Math.Pow(10, -12)) / 2), merged.Strips[0].RmsDbfs!.Value, 3);
     }
 
+    // Review item 10: a new core generation forgets the old core's frames, and every publish is announced.
+    [Fact]
+    public void ClearForgetsEveryFrameAndPublishIsAnnounced()
+    {
+        var feed = new AudioMeterFeed();
+        var announced = 0;
+        feed.Published += _ => announced++;
+        var t0 = Stopwatch.GetTimestamp();
+        feed.Publish(Frame(1, -6, -20, -24, -5.5), t0);
+        Assert.Equal(1, announced);
+        feed.Clear();
+        Assert.Null(feed.Read(TimeSpan.FromMilliseconds(60), t0));
+    }
+
+    // Review item 10: the bridge clears the feed on a new core, and the supervisor parses a meter line before the hosted
+    // resource cache sees it.
+    [Fact]
+    public void BridgeClearsOnANewCoreAndMetersAreParsedFirst()
+    {
+        var bridge = ReadSource("Services", "MediaCoreBridgeService.cs");
+        var profile = bridge.IndexOf("_supervisor.ProfileChanged += profile =>", StringComparison.Ordinal);
+        Assert.True(bridge.IndexOf("AudioMeters.Clear();", profile, StringComparison.Ordinal) > profile);
+        var supervisor = ReadSource("Services", "MediaCoreSupervisor.cs");
+        var meters = supervisor.IndexOf("CoreProtocolParser.TryParseAudioMetersEvent(line)", StringComparison.Ordinal);
+        var cache = supervisor.IndexOf("if (_options.PublishHostResources) CacheHostedResource(line);", StringComparison.Ordinal);
+        Assert.True(meters > 0 && cache > meters, "meter lines must be parsed before the hosted resource cache");
+    }
+
+    private static string ReadSource(params string[] parts)
+    {
+        for (var directory = new DirectoryInfo(AppContext.BaseDirectory); directory is not null; directory = directory.Parent)
+        {
+            var candidate = Path.Combine(new[] { directory.FullName, "native-shell", "CoreVideoPro.MediaCore" }.Concat(parts).ToArray());
+            if (File.Exists(candidate)) return File.ReadAllText(candidate);
+        }
+        throw new FileNotFoundException(string.Join("/", parts));
+    }
+
     [Fact]
     public void AStoppedCoreReadsAsNoMetersNotAFrozenFrame()
     {

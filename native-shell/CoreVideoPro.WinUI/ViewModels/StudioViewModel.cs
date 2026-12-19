@@ -1698,6 +1698,7 @@ public sealed partial class StudioViewModel : ObservableObject, IAsyncDisposable
         _bridge.PreviewSharedTextureReceived += OnPreviewSharedTextureReceived;
         _bridge.ParticipantSharedTextureReceived += OnParticipantSharedTextureReceived;
         _bridge.MultiviewSharedTextureReceived += OnMultiviewSharedTextureReceived;
+        InitializeMonitorPflUpkeep();
         CaptureDeviceFrameRouter.FrameReceived += OnCaptureDeviceFrameReceived;
         _surfaces.SurfacesChanged += OnSurfacesChanged;
 

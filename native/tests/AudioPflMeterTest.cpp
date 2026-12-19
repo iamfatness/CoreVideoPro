@@ -152,6 +152,36 @@ TEST(AudioStripMeter, SilenceMeasuresTheFloor) {
   EXPECT_GT(window.samples, 0u);
 }
 
+// The cheap silence path (review item 8) measures what filtering zeros would:
+// the windows drain to the floor on time and the true peak of the decay tail is
+// still evaluated, so a muted strip never reads differently from silence.
+TEST(AudioStripMeter, SilenceFastPathMatchesFilteringZeros) {
+  AudioStripMeter fast(kRate);
+  AudioStripMeter slow(kRate);
+  size_t a = 0;
+  size_t b = 0;
+  feedSine(fast, 1000.0, -23.0, 1.0, a);
+  feedSine(slow, 1000.0, -23.0, 1.0, b);
+  (void)fast.takeWindow();
+  (void)slow.takeWindow();
+  const std::vector<float> zeros(960 * 2, 0.0f);
+  for (int tick = 0; tick < 10; ++tick) {  // 200 ms: half the momentary window
+    fast.processSilence(960);
+    slow.process(zeros.data(), 960, 2);
+  }
+  EXPECT_NEAR(*fast.momentaryLufs(), *slow.momentaryLufs(), 0.05);
+  const auto fw = fast.takeWindow();
+  const auto sw = slow.takeWindow();
+  EXPECT_EQ(fw.samples, sw.samples);
+  EXPECT_NEAR(fw.truePeakLinear, sw.truePeakLinear, 1e-6) << "the tail's inter-sample peak is still evaluated";
+  for (int tick = 0; tick < 15; ++tick) {
+    fast.processSilence(960);
+    slow.process(zeros.data(), 960, 2);
+  }
+  EXPECT_EQ(*fast.momentaryLufs(), corevideo::modules::kAudioDbfsFloor);
+  EXPECT_LT(*slow.momentaryLufs(), -100.0);
+}
+
 // Sample peak and RMS over the window: a -23 dBFS sine peaks at -23 dBFS and
 // has an RMS of -26.01 dBFS.
 TEST(AudioStripMeter, PeakAndRmsOfASine) {
@@ -252,6 +282,24 @@ TEST(AudioMeterBoard, LevelOnlyBusesCarryNullLoudnessAndMasterCarriesAll) {
   EXPECT_FALSE(master.lufsS.has_value()) << "500 ms is not a short-term window";
   EXPECT_NEAR(*master.truePeakDbfs, -23.0, 0.05);
   EXPECT_EQ(*master.lufsI, -23.0);
+}
+
+// Review item 7: the master is not measured twice; its loudness and true peak
+// are the program meter's, peak and RMS are measured from the same PCM.
+TEST(AudioMeterBoard, MasterLoudnessComesFromTheProgramMeter) {
+  corevideo::core::AudioMeterBoard board;
+  const auto pcm = stereoSine(1000.0, -23.0, 960);
+  board.observeBusMeasured("master", pcm.data(), 960, 2, 48000, -22.5, std::nullopt, -23.25, 0.5);
+  board.endTick(960, {});
+  const auto frame = board.take();
+  ASSERT_TRUE(frame.has_value());
+  ASSERT_EQ(frame->buses.size(), 1u);
+  const auto& master = frame->buses[0];
+  EXPECT_EQ(*master.lufsM, -22.5);
+  EXPECT_FALSE(master.lufsS.has_value());
+  EXPECT_EQ(*master.lufsI, -23.25);
+  EXPECT_NEAR(*master.truePeakDbfs, dbfs(0.5), 1e-9);
+  EXPECT_NEAR(*master.peakDbfs, -23.0, 0.05);
 }
 
 TEST(AudioMeterBoard, EventJsonWritesNullForUnavailableValues) {
@@ -538,6 +586,69 @@ TEST(AudioRemoteMonitor, RemoteBusSelectionDrivesRmonOnly) {
   EXPECT_TRUE(sameBytes(show.core->audioBusTapPcm("rmon"), show.core->programAudioTapPcm()));
 }
 
+// Review item 3: a sync the hold-last guard ignores (a transient empty matrix)
+// still carries the monitor selections; they must never be dropped.
+TEST(AudioRemoteMonitor, MonitorSelectionsSurviveTheHoldLastEmptySync) {
+  Show show("");
+  for (int tick = 0; tick < 5; ++tick) show.tick();
+  (void)show.core->applyCommand(Json::Object{{"type", "sync-audio-routing-matrix"},
+                                             {"sends", Json::Array{}},
+                                             {"busSends", Json::Array{}},
+                                             {"monitorBusId", ""},
+                                             {"remoteMonitorPflSourceId", "guest-b"}});
+  show.tick();
+  EXPECT_FALSE(show.core->programAudioTapPcm().empty()) << "the routing itself was held";
+  EXPECT_TRUE(everyFrameIs(show.core->audioBusTapPcm("rmon"), 0.20f, 0.20f)) << "the remote PFL was applied";
+}
+
+// Review item 4: with no console synced, Program is the mixer's default mix,
+// and rmon's pgm must carry it, never silence while Program has audio.
+TEST(AudioRemoteMonitor, RmonProgramFollowsTheProgramSourceWithoutAConsole) {
+  auto modules = corevideo::modules::createStubModules();
+  corevideo::core::MediaCore core(std::move(modules));
+  core.useZoomSourcesForTest({std::make_shared<ConstantGuest>("guest-a", std::vector<float>{0.30f, 0.10f})});
+  std::mutex coreMutex;
+  for (int tick = 0; tick < 10; ++tick) core.renderAudioOutputTick(coreMutex);
+  EXPECT_TRUE(core.programAudioTapPcm().empty()) << "no console: no routed master";
+  const auto& rmon = core.audioBusTapPcm("rmon");
+  ASSERT_FALSE(rmon.empty());
+  float peak = 0.0f;
+  for (const float sample : rmon) peak = std::max(peak, std::fabs(sample));
+  EXPECT_GT(peak, 0.05f) << "rmon pgm is the mixer's program mix, not silence";
+}
+
+// Review item 2: a media clip with its own send but no strip of its own is
+// mixed through the "media" strip (addRoutedSource's alias), so it meters as
+// "media" and pfl:media plays it.
+TEST(AudioRemoteMonitor, AliasedClipMetersAndListensAsItsStrip) {
+  auto modules = corevideo::modules::createStubModules();
+  auto* monitor = new CapturingMonitor();
+  modules.monitorOutput.reset(monitor);
+  corevideo::core::MediaCore core(std::move(modules));
+  core.useZoomSourcesForTest({std::make_shared<ConstantGuest>("media:clip-x", std::vector<float>{0.25f, 0.15f})});
+  (void)core.applyCommands(Json::Array{
+      Json::Object{{"type", "sync-participant-audio-mix"}, {"limiterEnabled", true},
+                   {"channels", Json::Array{strip("media", false, -6.0, 0.0)}}},
+      Json::Object{{"type", "sync-audio-routing-matrix"},
+                   {"sends", Json::Array{send("media:clip-x", "master")}},
+                   {"busSends", Json::Array{}},
+                   {"remoteMonitorPflSourceId", "media"}}});
+  std::mutex coreMutex;
+  for (int tick = 0; tick < 10; ++tick) core.renderAudioOutputTick(coreMutex);
+  EXPECT_FALSE(core.programAudioTapPcm().empty()) << "the clip is on air through the media strip";
+  EXPECT_TRUE(everyFrameIs(core.audioBusTapPcm("rmon"), 0.25f, 0.15f)) << "pfl:media plays the aliased clip";
+  const auto frame = core.takeAudioMeterFrame();
+  ASSERT_TRUE(frame.has_value());
+  const corevideo::core::AudioMeterReading* media = nullptr;
+  for (const auto& reading : frame->strips) {
+    if (reading.id == "media") media = &reading;
+    EXPECT_NE(reading.id, "media:clip-x") << "metered under its strip, not its source id";
+  }
+  ASSERT_NE(media, nullptr);
+  EXPECT_NEAR(*media->inputPeakDbfs, dbfs(0.25), 0.01);
+  EXPECT_NEAR(*media->peakDbfs, dbfs(0.25 * std::pow(10.0, -6.0 / 20.0)), 0.01) << "post-fader at -6 dB";
+}
+
 // rmon is monitor-only: no routing send can target it.
 TEST(AudioRemoteMonitor, NoSendCanTargetRmon) {
   Show show("");
@@ -694,4 +805,25 @@ TEST(AudioMeterCost, SixteenStripsFitComfortablyInTheAudioTick) {
   std::printf("[audio-meter-cost] 16 strips + master + 15 buses: %.1f us per 20 ms tick = %.2f%% of one core\n",
               usPerTick, corePercent);
   EXPECT_LT(usPerTick, 4000.0) << "metering must stay well inside the 20 ms audio tick";
+}
+
+// Review item 8: a muted strip's silence takes the cheap path.
+TEST(AudioMeterCost, SixteenMutedStripsAreCheap) {
+  corevideo::core::AudioMeterBoard board;
+  const auto input = stereoSine(300.0, -20.0, 960);
+  constexpr int kTicks = 500;
+  const auto t0 = std::chrono::steady_clock::now();
+  for (int tick = 0; tick < kTicks; ++tick) {
+    for (int s = 0; s < 16; ++s) {
+      const std::string id = "strip-" + std::to_string(s);
+      board.observeStripSilence(id, 960, 48000);
+      board.observeStripInput(id, input.data(), 960, 2);
+    }
+    board.endTick(960, {});
+    if (tick % 2 == 1) (void)board.take();
+  }
+  const double usPerTick =
+      std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() * 1e6 / kTicks;
+  std::printf("[audio-meter-cost] 16 muted strips: %.1f us per 20 ms tick\n", usPerTick);
+  EXPECT_LT(usPerTick, 500.0);
 }

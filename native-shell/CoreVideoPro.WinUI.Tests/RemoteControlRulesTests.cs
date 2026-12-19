@@ -143,6 +143,67 @@ public sealed class RemoteControlRulesTests
         Assert.Equal("pfl:p1", RemoteControlRules.MonitorSource("aux-1", "p1"));
     }
 
+    // Review item 1: a PFL whose strip has gone is stale only after the grace period (rows churn during rebuilds).
+    [Fact]
+    public void APflIsStaleOnlyAfterItsStripHasBeenGoneForTheGrace()
+    {
+        var guard = new PflPresenceGuard();
+        string[] strips = ["p1"];
+        string[] none = [];
+        Assert.False(guard.IsStale("p1", strips, 0));
+        Assert.False(guard.IsStale("p1", none, 100));                          // gone: the clock starts
+        Assert.False(guard.IsStale("p1", strips, 500));                        // back during a rebuild: reset
+        Assert.False(guard.IsStale("p1", none, 1000));
+        Assert.False(guard.IsStale("p1", none, 1000 + PflPresenceGuard.GraceMs - 1));
+        Assert.True(guard.IsStale("p1", none, 1000 + PflPresenceGuard.GraceMs));
+        Assert.False(guard.IsStale(null, none, 9999));                         // no PFL: never stale
+    }
+
+    // Review item 5: pflLive pushes state when it settles, never per flap; losing the PFL is reported at once.
+    [Fact]
+    public void PflLiveIsReportedWhenItSettlesAndNeverPerFlap()
+    {
+        var live = new PflLiveDebouncer();
+        Assert.False(live.Observe(true, 0));
+        Assert.False(live.Observe(false, 100));                                // flap: candidate restarts
+        Assert.False(live.Observe(true, 150));
+        Assert.False(live.Observe(true, 150 + PflLiveDebouncer.SettleMs - 1));
+        Assert.True(live.Observe(true, 150 + PflLiveDebouncer.SettleMs));
+        Assert.True(live.Reported);
+        Assert.False(live.Observe(true, 1000));
+        Assert.True(live.Observe(null, 1001));                                 // PFL cleared: immediate
+        Assert.Null(live.Reported);
+    }
+
+    // Review items 1, 5, 6: the wiring the pure rules rely on.
+    [Fact]
+    public void PflUpkeepAndOneMeterReadAreWired()
+    {
+        var vm = ReadShell("ViewModels", "StudioViewModel.RemoteControl.cs");
+        Assert.Contains("AudioRoutingMatrix.ListeningChanged += OnLocalListenChanged;", vm, StringComparison.Ordinal);
+        Assert.Contains("_bridge.AudioMeters.Published += OnAudioMetersPublished;", vm, StringComparison.Ordinal);
+        Assert.Contains("RunOnUiThread(() => RemoteMonitorPflLive = reported);", vm, StringComparison.Ordinal);
+        var reading = Between(vm, "internal ControlMeterReading MeterReading()", "private IReadOnlyList<ControlBusMeter> SnapshotBusMeters()");
+        Assert.Equal(1, reading.Split("_bridge.AudioMeters.Read(").Length - 1);
+        var surface = ReadShell("Services", "StudioControlSurface.cs");
+        Assert.Contains("public ControlMeterReading ReadMeters() => _vm.MeterReading();", surface, StringComparison.Ordinal);
+        Assert.Contains("nameof(StudioViewModel.RemoteMonitorPflLive)", surface, StringComparison.Ordinal);
+        Assert.Contains("InitializeMonitorPflUpkeep();", ReadShell("ViewModels", "StudioViewModel.cs"), StringComparison.Ordinal);
+        Assert.Contains("DisposeMonitorPflUpkeep();", ReadShell("ViewModels", "StudioViewModel.SyncOwnership.cs"), StringComparison.Ordinal);
+    }
+
+    // Review item 9: each doc comment sits on its own declaration.
+    [Fact]
+    public void DocCommentsSitOnTheirOwnDeclarations()
+    {
+        var rules = ReadShell("Services", "RemoteControlRules.cs");
+        Assert.Contains("/// <summary>A parsed <c>scene.route.framing.set</c>.</summary>\npublic sealed record RouteFramingRequest(",
+            rules.Replace("\r\n", "\n"), StringComparison.Ordinal);
+        Assert.DoesNotContain("</summary>\n/// <summary>", rules.Replace("\r\n", "\n"), StringComparison.Ordinal);
+        var vm = ReadShell("ViewModels", "StudioViewModel.RemoteControl.cs");
+        Assert.DoesNotContain("pre-fader peak, RMS", vm, StringComparison.Ordinal);
+    }
+
     private static string Between(string text, string start, string end)
     {
         var from = text.IndexOf(start, StringComparison.Ordinal);

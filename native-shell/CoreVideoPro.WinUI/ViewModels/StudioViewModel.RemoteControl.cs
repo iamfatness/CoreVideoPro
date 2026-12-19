@@ -112,26 +112,21 @@ public sealed partial class StudioViewModel
     /// jitter, so a reader never skips a frame (and its peak) when the core's clock and the reader's beat.</summary>
     internal static readonly TimeSpan MeterReadWindow = TimeSpan.FromMilliseconds(60);
 
-    /// <summary>Per-strip meters for <c>/ws/meters</c>. From the core's fast meter frames (~26 Hz: pre-fader peak, RMS,
-    /// LUFS-M/S, true peak) while they flow; otherwise (a hosted or older core) the last snapshot's peak and RMS. A read of
-    /// published data only: safe off the UI thread.</summary>
-    internal IReadOnlyList<ControlStripMeter> StripMeters()
+    /// <summary>One <c>/ws/meters</c> reading (review item 6: the fast feed is read ONCE and both lists project the same
+    /// frame). Strips: the core's fast frames (~26 Hz: POST-fader peak, RMS, LUFS-M/S, true peak, plus the pre-fader input*
+    /// levels) while they flow; otherwise (a hosted or older core) the last snapshot's post-fader peak and RMS. Buses: every
+    /// bus's peak and RMS, the master's BS.1770 M/S/I and true peak too, else the snapshot. A read of published data only:
+    /// safe off the UI thread.</summary>
+    internal ControlMeterReading MeterReading()
     {
         var strips = _audioMixChannels.Where(mix => !string.IsNullOrWhiteSpace(mix.ParticipantId)).ToArray();
         if (_bridge.AudioMeters.Read(MeterReadWindow) is not { } fast)
-            return strips.Select(RemoteControlRules.StripMeter).ToArray();
+            return new(strips.Select(RemoteControlRules.StripMeter).ToArray(), SnapshotBusMeters());
         var byId = new Dictionary<string, CoreAudioMeterReading>(StringComparer.Ordinal);
         foreach (var strip in fast.Strips) byId[strip.Id] = strip;
-        return strips.Select(mix => RemoteControlRules.StripMeter(mix.ParticipantId, byId.GetValueOrDefault(mix.ParticipantId))).ToArray();
-    }
-
-    /// <summary>Per-bus meters for <c>/ws/meters</c>: the core's fast frames while they flow (every bus's peak and RMS; the
-    /// master's BS.1770 M/S/I and true peak too), else the last snapshot.</summary>
-    internal IReadOnlyList<ControlBusMeter> BusMeters()
-    {
-        if (_bridge.AudioMeters.Read(MeterReadWindow) is { } fast)
-            return fast.Buses.Select(RemoteControlRules.BusMeter).ToArray();
-        return SnapshotBusMeters();
+        return new(
+            strips.Select(mix => RemoteControlRules.StripMeter(mix.ParticipantId, byId.GetValueOrDefault(mix.ParticipantId))).ToArray(),
+            fast.Buses.Select(RemoteControlRules.BusMeter).ToArray());
     }
 
     /// <summary>Per-bus meters from the last core snapshot (immutable; safe off the UI thread): each bus tap's peak and
@@ -246,17 +241,101 @@ public sealed partial class StudioViewModel
         _ = TrySyncMediaCoreAsync();
     }
 
-    /// <summary><c>state.remoteMonitor</c>: rmon's source (pfl:&lt;id&gt; outranks its bus) and the engine's pflLive report.</summary>
+    /// <summary><c>state.remoteMonitor</c>: rmon's source (pfl:&lt;id&gt; outranks its bus) and the engine's pflLive report
+    /// (debounced, pushed when it settles: <see cref="RemoteMonitorPflLive"/>).</summary>
     internal ControlRemoteMonitorState RemoteMonitorControlState
     {
         get
         {
             var selection = _remoteMonitor;
             var pfl = selection.PflSourceId;
-            var fast = pfl is null ? null : _bridge.AudioMeters.Read(MeterReadWindow);
-            bool? pflLive = fast is null ? null : fast.PflSourceId == pfl && fast.PflLive;
-            return new(ControlRemoteMonitorState.RemoteMonitorBusId, RemoteControlRules.MonitorSource(selection.BusId, pfl), pfl, pflLive);
+            return new(ControlRemoteMonitorState.RemoteMonitorBusId, RemoteControlRules.MonitorSource(selection.BusId, pfl), pfl,
+                pfl is null ? null : RemoteMonitorPflLive);
         }
+    }
+
+    // ---- PFL upkeep from the meter frames (review items 1 and 5) ----------------------------------
+
+    private readonly PflLiveDebouncer _remotePflLive = new();
+    private readonly PflPresenceGuard _localPflPresence = new();
+    private readonly PflPresenceGuard _remotePflPresence = new();
+    private bool? _remoteMonitorPflLive;
+
+    /// <summary>The engine's settled report that rmon's PFL source is delivering audio. A change pushes state (the
+    /// surface watches this property), so a remote A1 sees "no signal" without polling.</summary>
+    public bool? RemoteMonitorPflLive
+    {
+        get => _remoteMonitorPflLive;
+        private set
+        {
+            if (_remoteMonitorPflLive == value) return;
+            _remoteMonitorPflLive = value;
+            OnPropertyChanged();
+        }
+    }
+
+    private void InitializeMonitorPflUpkeep()
+    {
+        _bridge.AudioMeters.Published += OnAudioMetersPublished;
+        // A local Listen choice on the Audio page is the operator's monitor decision: it ends a local PFL that an OSC /
+        // Companion request set (which the Audio page does not show), instead of being silently overridden by it.
+        AudioRoutingMatrix.ListeningChanged += OnLocalListenChanged;
+    }
+
+    private void DisposeMonitorPflUpkeep()
+    {
+        _bridge.AudioMeters.Published -= OnAudioMetersPublished;
+        AudioRoutingMatrix.ListeningChanged -= OnLocalListenChanged;
+    }
+
+    private void OnLocalListenChanged()
+    {
+        if (AudioMonitorPflSourceId is not { } pfl) return;
+        LaunchLog.Write($"audio: local Listen changed; local PFL on '{pfl}' cleared (monitor back to the selected bus)");
+        AudioMonitorPflSourceId = null;
+        _ = TrySyncMediaCoreAsync();
+    }
+
+    /// <summary>Runs on the core's stdout reader at the meter rate: cheap checks only, UI work marshalled.</summary>
+    private void OnAudioMetersPublished(CoreAudioMetersEvent frame)
+    {
+        var now = Environment.TickCount64;
+        var remotePfl = _remoteMonitor.PflSourceId;
+        bool? live = remotePfl is null ? null : frame.PflSourceId == remotePfl && frame.PflLive;
+        if (_remotePflLive.Observe(live, now))
+        {
+            var reported = _remotePflLive.Reported;
+            RunOnUiThread(() => RemoteMonitorPflLive = reported);
+        }
+
+        var localPfl = AudioMonitorPflSourceId;
+        if (localPfl is null && remotePfl is null) return;
+        IReadOnlyCollection<string> stripIds;
+        try { stripIds = AudioStripIds; }
+        catch (InvalidOperationException) { return; } // rebuilt on the UI thread mid-read: the next frame checks again
+        var localStale = _localPflPresence.IsStale(localPfl, stripIds, now);
+        var remoteStale = _remotePflPresence.IsStale(remotePfl, stripIds, now);
+        if (localStale || remoteStale) RunOnUiThread(() => ClearStalePfl(localStale ? localPfl : null, remoteStale ? remotePfl : null));
+    }
+
+    /// <summary>A PFL whose strip has gone for <see cref="PflPresenceGuard.GraceMs"/>: cleared, so that monitor falls back to
+    /// its selected bus, and logged loudly (never a silent change of what someone hears).</summary>
+    private void ClearStalePfl(string? localPfl, string? remotePfl)
+    {
+        var changed = false;
+        if (localPfl is not null && AudioMonitorPflSourceId == localPfl)
+        {
+            LaunchLog.Write($"audio: WARNING local PFL source '{localPfl}' left the mixer; PFL cleared, local monitor back to its selected bus");
+            AudioMonitorPflSourceId = null;
+            changed = true;
+        }
+        if (remotePfl is not null && _remoteMonitor.PflSourceId == remotePfl)
+        {
+            LaunchLog.Write($"audio: WARNING remote monitor PFL source '{remotePfl}' left the mixer; PFL cleared, rmon back to its selected bus");
+            RemoteMonitorSelection = _remoteMonitor with { PflSourceId = null };
+            changed = true;
+        }
+        if (changed) _ = TrySyncMediaCoreAsync();
     }
 
     // ---- framing -----------------------------------------------------------------------------------

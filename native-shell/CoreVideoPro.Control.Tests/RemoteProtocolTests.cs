@@ -352,6 +352,21 @@ public sealed class RemoteProtocolTests
         Assert.Equal("pgm", ControlState.Empty.RemoteMonitor.Source);
     }
 
+    // Review item 9: no declaration in IControlSurface.cs carries two stacked summaries.
+    [Fact]
+    public void ControlSurfaceDocCommentsAreNotStacked()
+    {
+        string? path = null;
+        for (var directory = new DirectoryInfo(AppContext.BaseDirectory); directory is not null && path is null; directory = directory.Parent)
+        {
+            var candidate = Path.Combine(directory.FullName, "native-shell", "CoreVideoPro.Control", "IControlSurface.cs");
+            if (File.Exists(candidate)) path = candidate;
+        }
+        Assert.NotNull(path);
+        var text = File.ReadAllText(path!).Replace("\r\n", "\n");
+        Assert.DoesNotContain("</summary>\n/// <summary>", text, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void SessionMeterFrameIsNullWithoutAMeterSource() =>
         Assert.Null(new ControlSession(new FakeControlSurface()).ReadMeterFrame());

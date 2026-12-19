@@ -737,6 +737,8 @@ class MediaCore {
   void enqueuePreviewSharedTextureEvent();
   void enqueueGraphicsKeyPreviewSharedTextureEvent();
   void updateProgramLoudnessMeter(const std::vector<float>& interleaved, int channels, int sampleRate);
+  // monitorBusId / monitorPflSourceId / remoteMonitor* of sync-audio-routing-matrix.
+  void applyMonitorSelections(const rpc::Json& command);
   [[nodiscard]] rpc::Json captureDevicesState() const;
   [[nodiscard]] rpc::Json zoomReadinessState() const;
   [[nodiscard]] rpc::Json zoomEvidenceState() const;
@@ -1255,6 +1257,8 @@ class MediaCore {
   // correctly (the finite-buffer meter misreads there). Worker-only, under
   // audioOutputMutex_ like the loudness members above.
   modules::StreamingTruePeakMeterState programTruePeakMeterL_;
+  // The raw (unheld) true peak of the last program chunk, for the fast meters.
+  double programTruePeakTickLinear_ = 0.0;
   modules::StreamingTruePeakMeterState programTruePeakMeterR_;
   std::chrono::steady_clock::time_point lastLoudnessCompute_{};
   modules::ProgramFrame lastProgramFrame_;

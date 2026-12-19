@@ -349,7 +349,6 @@ public static class CoreProtocolParser
         }
     }
 
-    /// <summary>The key preview fact is flat ({sharedHandleHex, width, height, format, frameNumber, epoch}), not a nested texture.</summary>
     /// <summary>The core's fast meters frame (<c>"audio-meters"</c>, remote A1). Cheap reject first: this runs on every
     /// stdout line, ~26 times a second for meters alone. A value that is absent or not a number is null.</summary>
     public static CoreAudioMetersEvent? TryParseAudioMetersEvent(string line)
@@ -396,6 +395,7 @@ public static class CoreProtocolParser
         }
     }
 
+    /// <summary>The key preview fact is flat ({sharedHandleHex, width, height, format, frameNumber, epoch}), not a nested texture.</summary>
     public static CoreGraphicsKeyPreviewSharedTextureEvent? TryParseGraphicsKeyPreviewSharedTextureEvent(string line)
     {
         var trimmed = line.Trim();

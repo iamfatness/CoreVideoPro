@@ -59,6 +59,17 @@ Program (flipping the listener between two signals tick by tick would be worse t
   bus taps and the meters like any bus.
 - One PFL per monitor by construction (one field each); a new id replaces the old one. A PFL keeps
   that monitor's bus selection, so `pgm` or a bus id later replaces both.
+- A local PFL (set by OSC / Companion; the Audio page does not show one) ends when the operator
+  picks a Listen bus on the Audio page (`AudioRoutingMatrix.ListeningChanged`): the page's choice is
+  never silently overridden.
+- A PFL (local or remote) whose strip has left the mixer for 2 s (`PflPresenceGuard`; rows churn
+  during rebuilds) is cleared, so that monitor falls back to its selected bus, with a `WARNING`
+  line in launch.log. Checked on every meter frame.
+- `state.remoteMonitor.pflLive` pushes state when it changes and has held for 250 ms
+  (`PflLiveDebouncer`), never once per Zoom talk-burst flap; losing the PFL is reported at once.
+- The monitor selections are applied before the routing sync's hold-last guard, so a transient
+  empty matrix never drops a listen / PFL / rmon change. PFL and strip meters resolve a source to
+  its strip exactly as the mix does (a media clip with its own send is the `media` strip).
 - Local Solo is unchanged (solo-in-place: it restricts the whole mix, Program included). The remote
   path never uses it.
 - Proof: `AudioPfl.PflChangesOnlyTheMonitorOutputEveryBusIsByteIdentical` (local PFL: every bus
@@ -106,10 +117,22 @@ Program (flipping the listener between two signals tick by tick would be worse t
 
 ## Cost
 
-`AudioMeterCost.SixteenStripsFitComfortablyInTheAudioTick` meters 16 stereo strips, the master
-(full loudness) and 15 level-only buses for 500 ticks. Measured 2026-12-19 (Release, this dev box,
-other builds running): **0.95 ms per 20 ms tick, 4.7 % of one core** (the first cut measured
-1.30 ms because level-only buses still ran the loudness DSP), almost all of it the 4x true-peak
-interpolation on the 17 loudness meters. The `input*` levels and `rmon` (one bus copy per tick)
-add little. The test
-fails above 4 ms per tick. BS.1770 Annex 2's 12-tap-per-phase FIR would cut it roughly 2.5x.
+`AudioStripMeter` is a thin window over the engine's own meters (review 2026-12-19: one
+implementation): `Bs1770IntegratedMeter` for M/S, `StreamingTruePeakMeterState` for true peak.
+The master is not metered twice: its loudness and true peak are the program meter's
+(`programLufsMomentary_` / `ShortTerm_` / `Integrated_`, `programTruePeakTickLinear_`), only its
+peak and RMS are measured here. Muted, solo-excluded and absent strips take a silence fast path
+(`processSilence`: no filtering, the windows and the true-peak stream advance).
+
+Measured 2026-12-19 (Release, this dev box, other agents' builds running):
+
+- `AudioMeterCost.SixteenStripsFitComfortablyInTheAudioTick` (16 live stereo strips with full
+  loudness, plus one more full meter standing in for a master, plus 15 level-only buses):
+  **1.25 ms per 20 ms tick, 6.3 % of one core**. Almost all of it is the shared 4x true-peak
+  detector (double precision, masked ring); the earlier private float kernel measured 0.95 ms. In
+  the engine the master costs only its peak/RMS, so a real show is a little cheaper.
+- `AudioMeterCost.SixteenMutedStripsAreCheap`: 16 muted strips (silence path + pre-fader input
+  levels): **0.13 ms per tick**.
+
+The tests fail above 4 ms and 0.5 ms per tick. A cheaper true peak, used by all meters at once,
+would be the BS.1770 Annex 2 12-tap-per-phase FIR or a float/SIMD form of the shared detector.

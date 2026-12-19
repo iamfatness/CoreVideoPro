@@ -42,11 +42,12 @@ class AudioMeterBoard {
   }
 
   // A strip that contributed nothing this tick (muted, solo-excluded): its
-  // post-fader output is `frames` of digital silence, a measurement.
+  // post-fader output is `frames` of digital silence, a measurement. Cheap
+  // path: no filtering, the windows just advance.
   void observeStripSilence(const std::string& id, size_t frames, int sampleRate) {
     if (frames == 0) return;
-    silence_.assign(frames, 0.0f);
-    observe(strips_, id, silence_.data(), frames, 1, sampleRate, true);
+    auto& live = touch(strips_, id, sampleRate, true);
+    live.meter.processSilence(frames);
   }
 
   // The strip's PRE-fader input for this tick, metered for peak and RMS only
@@ -57,8 +58,23 @@ class AudioMeterBoard {
     found->second.input.processLevels(interleaved, frames, channels);
   }
 
+  // A bus whose loudness and true peak were already measured by the engine's
+  // own meter (the master: the program BS.1770 meter and its streaming true
+  // peak), so it is not measured twice. Peak and RMS are measured here.
+  void observeBusMeasured(const std::string& id, const float* interleaved, size_t frames, int channels, int sampleRate,
+                          std::optional<double> lufsM, std::optional<double> lufsS, std::optional<double> lufsI,
+                          double truePeakLinear) {
+    auto& live = touch(buses_, id, sampleRate, true);
+    live.supplied = true;
+    live.suppliedM = lufsM;
+    live.suppliedS = lufsS;
+    live.integratedLufs = lufsI;
+    live.meter.processLevels(interleaved, frames, channels);
+    live.meter.noteTruePeak(truePeakLinear);
+  }
+
   // Measures one bus for this tick. `loudness` = run the BS.1770 / true-peak
-  // meter too (master); otherwise only peak and RMS are measured.
+  // meter too; otherwise only peak and RMS are measured.
   void observeBus(const std::string& id, const float* interleaved, size_t frames, int channels, int sampleRate,
                   bool loudness, std::optional<double> integratedLufs = std::nullopt) {
     auto& meter = observe(buses_, id, interleaved, frames, channels, sampleRate, loudness);
@@ -66,12 +82,18 @@ class AudioMeterBoard {
   }
 
   // A bus that is genuinely silent this tick (an all-muted routed console's
-  // master carries no PCM at all): metered as `frames` of digital silence.
+  // master carries no PCM at all): its level is `frames` of digital silence;
+  // its loudness is whatever the engine's meter says (nullopt = unavailable).
   void observeBusSilence(const std::string& id, size_t frames, int sampleRate,
-                         std::optional<double> integratedLufs = std::nullopt) {
+                         std::optional<double> lufsM = std::nullopt, std::optional<double> lufsS = std::nullopt,
+                         std::optional<double> lufsI = std::nullopt) {
     if (frames == 0) return;
-    silence_.assign(frames, 0.0f);
-    observeBus(id, silence_.data(), frames, 1, sampleRate, true, integratedLufs);
+    auto& live = touch(buses_, id, sampleRate, true);
+    live.supplied = true;
+    live.suppliedM = lufsM;
+    live.suppliedS = lufsS;
+    live.integratedLufs = lufsI;
+    live.meter.processLevelSilence(frames);
   }
 
   // Closes the tick: strips seen before but silent this tick are fed digital
@@ -86,9 +108,8 @@ class AudioMeterBoard {
           it = strips_.erase(it);
           continue;
         }
-        meter.meter.processSilence(tickFrames);
-        silence_.assign(tickFrames, 0.0f);
-        meter.input.processLevels(silence_.data(), tickFrames, 1);
+        meter.meter.processSilence(tickFrames);   // cheap path: no filtering
+        meter.input.processLevelSilence(tickFrames);
       }
       ++it;
     }
@@ -142,6 +163,9 @@ class AudioMeterBoard {
     modules::AudioStripMeter meter;
     modules::AudioStripMeter input;  // strips: pre-fader levels only (processLevels)
     bool loudness = true;
+    bool supplied = false;  // loudness measured by the engine's own meter (master)
+    std::optional<double> suppliedM;
+    std::optional<double> suppliedS;
     bool seenThisTick = false;
     int absentTicks = 0;
     std::optional<double> integratedLufs;
@@ -160,16 +184,22 @@ class AudioMeterBoard {
     AudioMonitorFeedState monitor;
   };
 
-  LiveMeter& observe(std::map<std::string, LiveMeter>& meters, const std::string& id, const float* interleaved,
-                     size_t frames, int channels, int sampleRate, bool loudness) {
+  LiveMeter& touch(std::map<std::string, LiveMeter>& meters, const std::string& id, int sampleRate, bool loudness) {
     auto& live = meters[id];
     if (sampleRate > 0 && live.meter.sampleRateHz() != static_cast<double>(sampleRate)) {
       live.meter.reset(static_cast<double>(sampleRate));
     }
     if (sampleRate > 0) workerSampleRate_ = sampleRate;
     live.loudness = loudness;
+    live.supplied = false;
     live.seenThisTick = true;
     live.absentTicks = 0;
+    return live;
+  }
+
+  LiveMeter& observe(std::map<std::string, LiveMeter>& meters, const std::string& id, const float* interleaved,
+                     size_t frames, int channels, int sampleRate, bool loudness) {
+    auto& live = touch(meters, id, sampleRate, loudness);
     if (loudness) {
       live.meter.process(interleaved, frames, channels);
     } else {
@@ -193,7 +223,10 @@ class AudioMeterBoard {
       slot.window.samples += window.samples;
       slot.window.truePeakLinear = std::max(slot.window.truePeakLinear, window.truePeakLinear);
       slot.loudness = meter.loudness;
-      if (meter.loudness) {
+      if (meter.supplied) {
+        slot.lufsM = meter.suppliedM;
+        slot.lufsS = meter.suppliedS;
+      } else if (meter.loudness) {
         slot.lufsM = meter.meter.momentaryLufs();
         slot.lufsS = meter.meter.shortTermLufs();
       }
@@ -229,7 +262,6 @@ class AudioMeterBoard {
   // Worker-owned.
   std::map<std::string, LiveMeter> strips_;
   std::map<std::string, LiveMeter> buses_;
-  std::vector<float> silence_;
   int workerSampleRate_ = 48000;
   // Shared with the pump under mutex_.
   std::mutex mutex_;

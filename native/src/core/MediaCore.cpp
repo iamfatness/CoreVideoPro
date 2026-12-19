@@ -3742,6 +3742,10 @@ bool isAudioRoutingBus(const std::string& busId) {
 }  // namespace
 
 void MediaCore::syncAudioRoutingMatrix(const rpc::Json& command) {
+  // The monitor selections ride this command but are not routing: apply them
+  // FIRST, so the hold-last guard and the no-sends return below can never drop
+  // a listen / PFL / remote-monitor change.
+  applyMonitorSelections(command);
   const rpc::Json* sends = command.get("sends");
   // HOLD-LAST guard (click-hunt 2026-07-05, measured on the rig): the shell
   // transiently syncs an EMPTY matrix during row-rebuild windows (~1/s), and
@@ -3886,32 +3890,31 @@ void MediaCore::syncAudioRoutingMatrix(const rpc::Json& command) {
     }
   }
 
-  // PFL/listen: the monitor auditions this bus instead of "mon". Empty or
-  // unknown = normal monitor bus.
+  audioRoutingWarnings_ = std::move(warnings);
+}
+
+void MediaCore::applyMonitorSelections(const rpc::Json& command) {
+  const auto boundedId = [](std::string id, const char* what) {
+    if (id.size() > 256) {
+      ::corevideo::core::nativeLogf("[audio] %s source id longer than 256 characters; cleared\n", what);
+      id.clear();
+    }
+    return id;
+  };
+  // Local monitor listen: the monitor auditions this bus instead of "mon".
+  // Empty or unknown = the normal monitor bus.
   const std::string listenBusId = command.getString("monitorBusId");
   monitorListenBusId_ = isAudioRoutingBus(listenBusId) ? listenBusId : std::string();
-  // Pre-fader listen (remote A1): one source id, or empty for none. A single
-  // field, so "exactly one PFL at a time" holds by construction. It selects
-  // what the MONITOR OUTPUT renders and nothing else: no bus, send, mute or
-  // solo changes (docs/reference/audio-pfl-and-meters.md).
-  std::string pflSourceId = command.getString("monitorPflSourceId");
-  if (pflSourceId.size() > 256) {
-    addWarning("Pre-fader listen source id is longer than 256 characters; PFL cleared.");
-    pflSourceId.clear();
-  }
-  monitorPflSourceId_ = std::move(pflSourceId);
+  // Local pre-fader listen: one source id, or empty for none. A single field,
+  // so "exactly one PFL at a time" holds by construction. It selects what the
+  // LOCAL MONITOR OUTPUT renders and nothing else: no bus, send, mute or solo
+  // changes (docs/reference/audio-pfl-and-meters.md).
+  monitorPflSourceId_ = boundedId(command.getString("monitorPflSourceId"), "local PFL");
   // The REMOTE monitor bus "rmon": its own selection, never the local
-  // monitor's. Bus: a routing bus id, or empty for Program (master).
+  // monitor's. Bus: a routing bus id, or empty for Program.
   const std::string remoteBusId = command.getString("remoteMonitorBusId");
   remoteMonitorBusId_ = isAudioRoutingBus(remoteBusId) ? remoteBusId : std::string();
-  std::string remotePfl = command.getString("remoteMonitorPflSourceId");
-  if (remotePfl.size() > 256) {
-    addWarning("Remote monitor PFL source id is longer than 256 characters; remote PFL cleared.");
-    remotePfl.clear();
-  }
-  remoteMonitorPflSourceId_ = std::move(remotePfl);
-
-  audioRoutingWarnings_ = std::move(warnings);
+  remoteMonitorPflSourceId_ = boundedId(command.getString("remoteMonitorPflSourceId"), "remote monitor PFL");
 }
 
 void MediaCore::setAudioRouteControl(const rpc::Json& command) {
@@ -4834,6 +4837,7 @@ void MediaCore::updateProgramLoudnessMeter(const std::vector<float>& interleaved
       std::max(modules::streamingTruePeakBlockDbfs(programTruePeakMeterL_, chunkL.data(), frames),
                modules::streamingTruePeakBlockDbfs(programTruePeakMeterR_, chunkR.data(), frames));
   programTruePeakDbfs_ = std::max(chunkTruePeak, programTruePeakDbfs_ - 0.5);
+  programTruePeakTickLinear_ = modules::dbfsToLinear(chunkTruePeak);  // raw, for the fast meters
   programLufsIntegrated_ = programIntegratedMeter_.integratedLufs();
   virtualCamera_->setProgramLoudness(programLufsShortTerm_, programIntegratedMeter_.shortTermReady());
 }
@@ -7813,7 +7817,10 @@ MediaCore::AudioOutputResults MediaCore::runAudioOutputWork(AudioOutputWorkItem&
     const std::string* sourceId = nullptr;
     const std::vector<float>* pcm = nullptr;
     int channels = 0;
-    bool hasStrip = false;
+    // The channel strip this source is mixed through, resolved exactly as
+    // addRoutedSource resolves it (exact id, then the alias: a media clip ->
+    // "media"); null = no strip. Meters and PFL key on it.
+    const std::string* stripId = nullptr;
   };
   std::vector<PreStripTap> preStripTaps;
   preStripTaps.reserve(work.audioFrames.size() + 1);
@@ -7834,6 +7841,15 @@ MediaCore::AudioOutputResults MediaCore::runAudioOutputWork(AudioOutputWorkItem&
         }
       }
       return nullptr;
+    };
+    // The strip a source is mixed through: addRoutedSource's exact-then-alias rule.
+    const auto stripIdFor = [&](const std::string& sourceId) -> const std::string* {
+      const ParticipantAudioChannelInput* strip = findStrip(sourceId);
+      if (strip == nullptr) {
+        const std::string_view controlId = audioControlSourceIdFor(sourceId);
+        if (controlId != sourceId) strip = findStrip(controlId);
+      }
+      return strip != nullptr ? &strip->participantId : nullptr;
     };
     const auto hasSendFor = [&work](std::string_view id) {
       for (const auto& send : work.routingSends) {
@@ -7967,7 +7983,7 @@ MediaCore::AudioOutputResults MediaCore::runAudioOutputWork(AudioOutputWorkItem&
         if (hasOwnStrip && !hasOwnSend && isMediaClipAudioSourceId(frame.participantId)) {
           stripOnlyMediaClips.push_back(&frame.participantId);
         }
-        preStripTaps.push_back({&frame.participantId, &frame.pcm, frame.channels, hasOwnStrip});
+        preStripTaps.push_back({&frame.participantId, &frame.pcm, frame.channels, stripIdFor(frame.participantId)});
         addRoutedSource(frame.participantId, &frame.pcm, frame.channels);
         continue;
       }
@@ -7997,8 +8013,7 @@ MediaCore::AudioOutputResults MediaCore::runAudioOutputWork(AudioOutputWorkItem&
       results.mediaPreSumPeakLevel =
           modules::dbfsToLinear(modules::computeSamplePeakDbfs(mediaPreSumPcm_.data(), mediaPreSumPcm_.size()));
       static const std::string kMediaPreSumSourceId(kMediaAudioControlSourceId);
-      preStripTaps.push_back({&kMediaPreSumSourceId, &mediaPreSumPcm_, 2,
-                              findStrip(kMediaPreSumSourceId) != nullptr});
+      preStripTaps.push_back({&kMediaPreSumSourceId, &mediaPreSumPcm_, 2, stripIdFor(kMediaPreSumSourceId)});
       addRoutedSource(kMediaPreSumSourceId, &mediaPreSumPcm_, 2);
     }
     if (debugDir != nullptr) {
@@ -8211,76 +8226,124 @@ MediaCore::AudioOutputResults MediaCore::runAudioOutputWork(AudioOutputWorkItem&
   for (const auto& tap : preStripTaps) {
     tickFrames = std::max(tickFrames, tap.pcm->size() / static_cast<size_t>(std::max(1, tap.channels)));
   }
-  // A PFL feed: the source's pre-strip PCM as stereo at centre pan (mono
-  // duplicated, wider sources' first two channels, the mixRoutedBuses rule),
-  // unity gain: pre-fader, pre-pan, pre-mute, pre-solo, pre-inserts. A source
-  // with no PCM this tick (absent, or a Zoom stream gated between talk bursts)
-  // is that silence, never a fallback to Program, which would flip the
-  // listener between two different signals tick by tick. Returns "live".
-  const auto buildPflFeed = [&](const std::string& sourceId, std::vector<float>& feed) {
-    for (const auto& tap : preStripTaps) {
-      if (*tap.sourceId != sourceId || tap.channels <= 0 || tap.pcm->empty()) continue;
-      const size_t channels = static_cast<size_t>(tap.channels);
-      const size_t frames = tap.pcm->size() / channels;
-      feed.resize(frames * 2);
-      for (size_t index = 0; index < frames; ++index) {
-        const float left = (*tap.pcm)[index * channels];
-        const float right = channels == 1 ? left : (*tap.pcm)[index * channels + 1];
-        feed[index * 2] = left;
-        feed[index * 2 + 1] = right;
-      }
-      return true;
+  // Group the taps by the strip they are mixed through (a media clip with its
+  // own send rides the "media" strip beside the pre-sum): one meter and one
+  // PFL per strip. Headless callers (no console) key on the source id.
+  std::map<std::string, std::vector<const PreStripTap*>> stripTaps;
+  for (const auto& tap : preStripTaps) {
+    if (tap.channels <= 0 || tap.pcm->empty()) continue;
+    if (tap.stripId != nullptr) {
+      stripTaps[*tap.stripId].push_back(&tap);
+    } else if (work.channels.empty()) {
+      stripTaps[*tap.sourceId].push_back(&tap);
     }
-    feed.assign(tickFrames * 2, 0.0f);
-    return false;
+  }
+  // Sums a strip's taps as stereo (mono duplicated, wider sources' first two
+  // channels: the mixRoutedBuses rule) into `out`; one tap is a plain copy.
+  const auto stereoSum = [](const std::vector<const PreStripTap*>& taps, std::vector<float>& out) {
+    size_t frames = 0;
+    for (const auto* tap : taps) frames = std::max(frames, tap->pcm->size() / static_cast<size_t>(tap->channels));
+    out.assign(frames * 2, 0.0f);
+    for (const auto* tap : taps) {
+      const size_t channels = static_cast<size_t>(tap->channels);
+      const size_t tapFrames = tap->pcm->size() / channels;
+      for (size_t index = 0; index < tapFrames; ++index) {
+        const float left = (*tap->pcm)[index * channels];
+        const float right = channels == 1 ? left : (*tap->pcm)[index * channels + 1];
+        out[index * 2] += left;
+        out[index * 2 + 1] += right;
+      }
+    }
+  };
+  // A PFL feed: the strip's pre-strip PCM as stereo at centre pan, unity gain:
+  // pre-fader, pre-pan, pre-mute, pre-solo, pre-inserts (PRE-processing, owner
+  // ruling 2026-12-19). A strip with no PCM this tick (absent, or a Zoom stream
+  // gated between talk bursts) is that silence, never a fallback to Program,
+  // which would flip the listener between two signals tick by tick.
+  const auto buildPflFeed = [&](const std::string& stripId, std::vector<float>& feed) {
+    const auto found = stripTaps.find(stripId);
+    if (found == stripTaps.end()) {
+      feed.assign(tickFrames * 2, 0.0f);
+      return false;
+    }
+    stereoSum(found->second, feed);
+    return true;
   };
   const bool pflSelected = !work.monitorPflSourceId.empty();
   if (pflSelected) (void)buildPflFeed(work.monitorPflSourceId, monitorPflFeedPcm_);
 
   // "rmon", the remote monitor bus (owner ruling 2026-12-19). Remote clients'
   // audio.monitor.source.set drives it; the local monitor (mon, local listen,
-  // local Solo) never follows it. pgm = the master (program) signal, a bus id
-  // = that bus, pfl:<id> = the source pre-fader. A selected bus that is
-  // silent this tick is silence on rmon. Read-only tap for the WebRTC monitor
-  // track: audioBusTapPcm(kRemoteMonitorBusId).
+  // local Solo) never follows it. pgm = the PROGRAM signal (the same source
+  // the loudness meter reads: the routed master, else, with no console, the
+  // mixer's default program mix), a bus id = that bus, pfl:<id> = the strip
+  // pre-fader. A selected bus that is silent this tick is silence on rmon.
+  // Read-only tap for the WebRTC monitor track: audioBusTapPcm(kRemoteMonitorBusId).
   AudioMonitorFeedState remoteFeed;
   remoteFeed.pflSourceId = work.remoteMonitorPflSourceId;
-  if (tickFrames > 0) {
+  {
     std::vector<float> rmon;
     if (!work.remoteMonitorPflSourceId.empty()) {
       remoteFeed.source = "pfl:" + work.remoteMonitorPflSourceId;
       remoteFeed.pflLive = buildPflFeed(work.remoteMonitorPflSourceId, rmon);
+    } else if (!work.remoteMonitorBusId.empty()) {
+      remoteFeed.source = "bus:" + work.remoteMonitorBusId;
+      const auto found = results.routedBusPcm.find(work.remoteMonitorBusId);
+      if (found != results.routedBusPcm.end() && !found->second.empty()) rmon = found->second;
     } else {
-      static const std::string kProgramBusId("master");
-      const std::string& busId = work.remoteMonitorBusId.empty() ? kProgramBusId : work.remoteMonitorBusId;
-      if (!work.remoteMonitorBusId.empty()) remoteFeed.source = "bus:" + work.remoteMonitorBusId;
-      const auto found = results.routedBusPcm.find(busId);
-      if (found != results.routedBusPcm.end() && !found->second.empty()) {
-        rmon = found->second;
-      } else {
-        rmon.assign(tickFrames * 2, 0.0f);
+      const auto master = results.routedBusPcm.find("master");
+      if (master != results.routedBusPcm.end() && !master->second.empty()) {
+        rmon = master->second;
+      } else if (!work.routingSynced && modules_.mixer) {
+        // No console: Program is the mixer's default mix (mono or stereo).
+        const auto& program = modules_.mixer->monitorBusPcm();
+        const size_t channels = static_cast<size_t>(std::max(1, modules_.mixer->monitorBusChannels()));
+        const size_t frames = program.size() / channels;
+        rmon.resize(frames * 2);
+        for (size_t index = 0; index < frames; ++index) {
+          rmon[index * 2] = program[index * channels];
+          rmon[index * 2 + 1] = channels == 1 ? program[index * channels] : program[index * channels + 1];
+        }
       }
     }
-    results.routedBusPcm[std::string(kRemoteMonitorBusId)] = std::move(rmon);
+    const size_t frames = std::max(tickFrames, rmon.size() / 2);
+    if (rmon.empty()) rmon.assign(frames * 2, 0.0f);  // a silent selection is silence
+    if (!rmon.empty()) results.routedBusPcm[std::string(kRemoteMonitorBusId)] = std::move(rmon);
   }
 
-  // Strip meters are POST-fader (owner ruling 2026-12-19): what each channel
+  // Strip meters are POST-fader (owner ruling 2026-12-19): what each strip
   // contributes, after fader, pan, mute, solo and its inserts. A muted or
-  // solo-excluded strip contributed silence, and meters it. The pre-fader
-  // input (the signal PFL plays) is metered for peak and RMS too, as the
-  // separately named input* fields. With a console synced, only sources that
-  // have a strip are metered; headless callers meter every source.
-  for (const auto& tap : preStripTaps) {
-    if (tap.channels <= 0 || tap.pcm->empty() || (!work.channels.empty() && !tap.hasStrip)) continue;
-    const size_t frames = tap.pcm->size() / static_cast<size_t>(tap.channels);
-    const auto post = postFaderStrips.find(*tap.sourceId);
-    if (post != postFaderStrips.end() && !post->second.empty()) {
-      audioMeterBoard_->observeStrip(*tap.sourceId, post->second.data(), post->second.size() / 2, 2,
-                                     meterSampleRate);
-    } else {
-      audioMeterBoard_->observeStripSilence(*tap.sourceId, frames, meterSampleRate);
+  // solo-excluded strip contributed silence, and meters it (cheap path). The
+  // pre-fader input (the signal PFL plays) is metered for peak and RMS too,
+  // as the separately named input* fields.
+  std::vector<float> groupScratch;
+  for (const auto& [stripId, taps] : stripTaps) {
+    size_t frames = 0;
+    for (const auto* tap : taps) frames = std::max(frames, tap->pcm->size() / static_cast<size_t>(tap->channels));
+    // Post-fader: the strip outputs mixRoutedBuses produced for these sources.
+    std::vector<const std::vector<float>*> posts;
+    for (const auto* tap : taps) {
+      const auto post = postFaderStrips.find(*tap->sourceId);
+      if (post != postFaderStrips.end() && !post->second.empty()) posts.push_back(&post->second);
     }
-    audioMeterBoard_->observeStripInput(*tap.sourceId, tap.pcm->data(), frames, tap.channels);
+    if (posts.size() == 1) {
+      audioMeterBoard_->observeStrip(stripId, posts.front()->data(), posts.front()->size() / 2, 2, meterSampleRate);
+    } else if (!posts.empty()) {
+      size_t postFrames = 0;
+      for (const auto* post : posts) postFrames = std::max(postFrames, post->size() / 2);
+      groupScratch.assign(postFrames * 2, 0.0f);
+      for (const auto* post : posts)
+        for (size_t index = 0; index < post->size(); ++index) groupScratch[index] += (*post)[index];
+      audioMeterBoard_->observeStrip(stripId, groupScratch.data(), postFrames, 2, meterSampleRate);
+    } else {
+      audioMeterBoard_->observeStripSilence(stripId, frames, meterSampleRate);
+    }
+    if (taps.size() == 1) {
+      audioMeterBoard_->observeStripInput(stripId, taps.front()->pcm->data(), frames, taps.front()->channels);
+    } else {
+      stereoSum(taps, groupScratch);
+      audioMeterBoard_->observeStripInput(stripId, groupScratch.data(), groupScratch.size() / 2, 2);
+    }
   }
 
   // LOCAL bus tap lookups over the freshly-mixed routedBusPcm (NOT the published member).
@@ -8403,17 +8466,24 @@ MediaCore::AudioOutputResults MediaCore::runAudioOutputWork(AudioOutputWorkItem&
     // BS.1770 master meter reads, with full loudness + true peak; its
     // integrated value is the program meter's once one 400 ms gating block
     // exists. Every other bus is metered for peak and RMS only (LUFS null).
-    const bool integratedReady =
+    // The master's loudness and true peak ARE the program meter's (measured
+    // once, above): momentary / integrated once 400 ms has been fed,
+    // short-term once 3 s has. Peak and RMS come from the same program PCM.
+    const bool momentaryReady =
         programIntegratedMeter_.windowSamples() >= static_cast<size_t>(0.4 * meterSampleRate);
-    const auto integrated = integratedReady ? std::optional<double>(programLufsIntegrated_) : std::nullopt;
+    const auto ready = [](bool ok, double value) { return ok ? std::optional<double>(value) : std::nullopt; };
+    const auto lufsM = ready(momentaryReady, programLufsMomentary_);
+    const auto lufsS = ready(programIntegratedMeter_.shortTermReady(), programLufsShortTerm_);
+    const auto lufsI = ready(momentaryReady, programLufsIntegrated_);
     if (!programAudio.empty() && meterChannels > 0) {
-      audioMeterBoard_->observeBus("master", programAudio.data(),
-                                  programAudio.size() / static_cast<size_t>(meterChannels), meterChannels,
-                                  meterSampleRate, true, integrated);
+      audioMeterBoard_->observeBusMeasured("master", programAudio.data(),
+                                          programAudio.size() / static_cast<size_t>(meterChannels), meterChannels,
+                                          meterSampleRate, lufsM, lufsS, lufsI, programTruePeakTickLinear_);
     } else if (loudnessConsoleRouted) {
-      // An all-muted routed console: the program is silent this tick, which
-      // is a measurement (the floor), not a missing meter.
-      audioMeterBoard_->observeBusSilence("master", tickFrames, meterSampleRate, integrated);
+      // An all-muted routed console: the program is silent this tick (its
+      // level is the floor, a measurement). The program meter was not fed
+      // this tick, so its loudness is not reported as current.
+      audioMeterBoard_->observeBusSilence("master", tickFrames, meterSampleRate);
     }
     for (const auto& [busId, pcm] : results.routedBusPcm) {
       if (busId == "master" || pcm.empty()) continue;

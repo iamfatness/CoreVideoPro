@@ -62,6 +62,8 @@ public sealed class MediaCoreBridgeService : IMediaCoreBridge, IGradePreviewTran
         {
             // A new core has no talkback report yet: never let the old one keep a key lit.
             ZoomCommsStateReceived?.Invoke(new ZoomCommsUpdate(null));
+            // Nor any meter frame from the old core.
+            AudioMeters.Clear();
             ReleaseRosterBarrierForRespawnedCore();
             ProfileChanged?.Invoke(profile);
         };

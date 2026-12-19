@@ -44,6 +44,7 @@ public sealed class StudioControlSurface : IControlClientAwareSurface, INativeSn
         nameof(StudioViewModel.AutomationLowerThirdsEnabled), nameof(StudioViewModel.AutomationCaptionsEnabled),
         nameof(StudioViewModel.AudioMonitoringEnabled), nameof(StudioViewModel.AudioMonitorVolume),
         nameof(StudioViewModel.AudioMonitorPflSourceId), nameof(StudioViewModel.RemoteMonitorSelection),
+        nameof(StudioViewModel.RemoteMonitorPflLive),
         nameof(StudioViewModel.MasterLimiterEnabled), nameof(StudioViewModel.MasteringEnabled),
         nameof(StudioViewModel.MasteringTargetIndex), nameof(StudioViewModel.VirtualCameraEnabled),
         nameof(StudioViewModel.NdiOutputEnabled), nameof(StudioViewModel.NdiOutputStatusLabel),
@@ -1382,7 +1383,7 @@ public sealed class StudioControlSurface : IControlClientAwareSurface, INativeSn
     /// last core snapshot. Both are plain reads of already published data (no UI hop, no core round-trip). The shell
     /// receives them at the snapshot cadence (about 4 Hz), so consecutive 25 Hz frames repeat values; LUFS-M/S and true
     /// peak per strip are not measured by the core and are null.</summary>
-    public ControlMeterReading ReadMeters() => new(_vm.StripMeters(), _vm.BusMeters());
+    public ControlMeterReading ReadMeters() => _vm.MeterReading();
 
     /// <summary><c>state.qa</c> from the Q&amp;A row: the local queue, or (Mukana connected) the row's question plus the one waiting for approval.</summary>
     private ControlQaState QaState()

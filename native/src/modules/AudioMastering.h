@@ -247,6 +247,19 @@ inline double streamingTruePeakBlockLinear(StreamingTruePeakMeterState& state,
   return maxMagnitude;
 }
 
+// Digital silence for `frames` frames: the first kTruePeakTaps zeros run the
+// real detector (the interpolation around the last signal samples is still
+// evaluated); after that every context window is zeros, so the rest only
+// advances the stream position. Returns the linear max over the block.
+inline double streamingTruePeakSilenceLinear(StreamingTruePeakMeterState& state, size_t frames) {
+  if (frames == 0) return 0.0;
+  static const std::array<float, kTruePeakTaps> kZeros{};
+  const size_t evaluated = std::min(frames, static_cast<size_t>(kTruePeakTaps));
+  const double peak = streamingTruePeakBlockLinear(state, kZeros.data(), evaluated);
+  state.framesWritten += frames - evaluated;  // the ring already holds >= 32 zeros
+  return peak;
+}
+
 inline double streamingTruePeakBlockDbfs(StreamingTruePeakMeterState& state,
                                          const float* samples, size_t frames) {
   return linearToDbfs(streamingTruePeakBlockLinear(state, samples, frames));

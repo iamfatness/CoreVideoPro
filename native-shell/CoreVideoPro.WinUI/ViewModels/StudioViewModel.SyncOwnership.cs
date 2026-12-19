@@ -42,6 +42,7 @@ public sealed partial class StudioViewModel
             _bridge.PreviewSharedTextureReceived -= OnPreviewSharedTextureReceived;
             _bridge.ParticipantSharedTextureReceived -= OnParticipantSharedTextureReceived;
             _bridge.MultiviewSharedTextureReceived -= OnMultiviewSharedTextureReceived;
+            DisposeMonitorPflUpkeep();
             CaptureDeviceFrameRouter.FrameReceived -= OnCaptureDeviceFrameReceived;
             _surfaces.SurfacesChanged -= OnSurfacesChanged;
             SrtIngestSources.CollectionChanged -= OnSrtIngestSourcesChanged;

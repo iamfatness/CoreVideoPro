@@ -23,6 +23,10 @@ public sealed class AudioMeterFeed
     private int _count;
     private int _next;
 
+    /// <summary>Raised after every publish, on the publisher's thread (the core's stdout reader): handlers must be cheap
+    /// and marshal anything else.</summary>
+    public event Action<CoreAudioMetersEvent>? Published;
+
     public void Publish(CoreAudioMetersEvent frame) => Publish(frame, Stopwatch.GetTimestamp());
 
     public void Publish(CoreAudioMetersEvent frame, long timestamp)
@@ -33,9 +37,11 @@ public sealed class AudioMeterFeed
             _next = (_next + 1) % Capacity;
             _count = Math.Min(_count + 1, Capacity);
         }
+        try { Published?.Invoke(frame); } catch { }
     }
 
-    /// <summary>Forget every frame (a new core generation).</summary>
+    /// <summary>Forget every frame. Called when a new core generation starts (the bridge's ProfileChanged): an old core's
+    /// last frames must never be merged into, or stand in for, the new core's.</summary>
     public void Clear()
     {
         lock (_gate) { _count = 0; _next = 0; Array.Clear(_ring); }
