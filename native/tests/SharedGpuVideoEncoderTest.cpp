@@ -105,6 +105,28 @@ TEST(SharedGpuVideoEncoder, IncompatibleProfilesUseSeparateEncoders) {
   EXPECT_EQ(counts.stops, 2);
 }
 
+// Review of #1473: lowLatency and the source size change what the hardware
+// session is (B-frames, pipeline depth, scaler input), so a destination that
+// differs only there must never be handed another destination's encoder.
+TEST(SharedGpuVideoEncoder, LowLatencyAndSourceSizeAreProfileFields) {
+  for (int field = 0; field < 3; ++field) {
+    Counts counts;
+    SharedGpuVideoEncoderPool pool([&] { return std::make_unique<FakeEncoder>(counts); });
+    auto a = pool.createClient();
+    auto b = pool.createClient();
+    GpuVideoEncoderConfig profile;
+    GpuVideoEncoderConfig other = profile;
+    if (field == 0) other.lowLatency = true;
+    if (field == 1) other.sourceWidth = 3840;
+    if (field == 2) other.sourceHeight = 2160;
+    ASSERT_TRUE(a->start(profile, [](const GpuEncodedChunk&) {}));
+    ASSERT_TRUE(b->start(other, [](const GpuEncodedChunk&) {}));
+    EXPECT_EQ(counts.builds, 2) << "field " << field << " was ignored by the profile match";
+    a->stop();
+    b->stop();
+  }
+}
+
 TEST(SharedGpuVideoEncoder, ASubscriberCanRequestIdrFromAnEncoderCallback) {
   Counts counts;
   SharedGpuVideoEncoderPool pool([&] { return std::make_unique<FakeEncoder>(counts); });

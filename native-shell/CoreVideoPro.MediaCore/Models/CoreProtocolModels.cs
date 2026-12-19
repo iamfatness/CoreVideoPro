@@ -382,7 +382,6 @@ public sealed class NativeMediaCoreWireState
     public string? OnAirSceneId { get; init; }
     public NativeTakeTransitionState? TakeTransition { get; init; }
     public int? RouteCount { get; init; }
-    public int? TransformCount { get; init; }
     public int? OverlayCount { get; init; }
     public IReadOnlyList<string>? Outputs { get; init; }
     public IReadOnlyList<string>? IsoParticipantIds { get; init; }

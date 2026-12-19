@@ -22,4 +22,39 @@ inline double motionEase(std::string_view easing, double t, double overshoot = 0
   }
   return t;
 }
+
+// CSS cubic-bezier(x1, y1, x2, y2) timing function. x is elapsed fraction in
+// [0, 1]; the result is progress. Solves x(u) = x for the curve parameter u
+// (Newton, bisection fallback), then returns y(u). Exact 0 and 1 at the ends.
+inline double cubicBezier(double x, double x1, double y1, double x2, double y2) {
+  if (!(x > 0.0)) return 0.0;  // also NaN
+  if (x >= 1.0) return 1.0;
+  const auto axis = [](double u, double p1, double p2) {
+    const double v = 1.0 - u;
+    return 3.0 * v * v * u * p1 + 3.0 * v * u * u * p2 + u * u * u;
+  };
+  const auto slope = [](double u, double p1, double p2) {
+    const double v = 1.0 - u;
+    return 3.0 * v * v * p1 + 6.0 * v * u * (p2 - p1) + 3.0 * u * u * (1.0 - p2);
+  };
+  constexpr double kEpsilon = 1e-9;
+  double u = x;
+  for (int i = 0; i < 8; ++i) {
+    const double error = axis(u, x1, x2) - x;
+    if (std::abs(error) < kEpsilon) return axis(u, y1, y2);
+    const double d = slope(u, x1, x2);
+    if (std::abs(d) < 1e-6) break;
+    u = std::fmin(1.0, std::fmax(0.0, u - error / d));
+  }
+  double lo = 0.0;
+  double hi = 1.0;
+  u = x;
+  for (int i = 0; i < 64; ++i) {
+    const double value = axis(u, x1, x2);
+    if (std::abs(value - x) < kEpsilon) break;
+    if (value < x) lo = u; else hi = u;
+    u = 0.5 * (lo + hi);
+  }
+  return axis(u, y1, y2);
+}
 }  // namespace corevideo::graphics

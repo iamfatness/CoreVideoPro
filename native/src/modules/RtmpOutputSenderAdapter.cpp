@@ -7,6 +7,7 @@
 #include "modules/RtmpFfmpegArgs.h"
 #include "modules/GpuVideoEncoder.h"
 #include "modules/EncodedVideoTransportStream.h"
+#include "modules/AnnexBAudPlacement.h"
 #include "modules/ProgramStreamClock.h"
 
 #include <limits>
@@ -2750,6 +2751,15 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
         unified);
     std::vector<uint8_t> wire;
     std::vector<uint8_t> audioWire;
+    // AnnexBAudPlacement.h: the leading AUD may move behind each access unit
+    // only on a raw wallclock-stamped stream. H.264 and HEVC ride the
+    // timestamped TS envelope here, where audAtEndApplies() refuses it.
+    const bool envelope = gpuEncodeSentCodec_ == "hevc" || timestampH264;
+    const bool audAtEndRequested = shippingAudAtEndEnabled();
+    const bool audAtEnd = audAtEndApplies(audAtEndRequested, gpuEncodeSentCodec_, envelope);
+    ::corevideo::core::nativeLogf("[gpu-encode] destination=%s aud-at-end requested=%d applied=%d codec=%s envelope=%d\n",
+        protocol_.destination.c_str(), audAtEndRequested ? 1 : 0, audAtEnd ? 1 : 0, gpuEncodeSentCodec_.c_str(),
+        envelope ? 1 : 0);
     while (!bitstreamWriterStop_.load() && !bitstreamFailure_.failed()) {
       QueuedBitstream packet;
       TransportAudio audio;
@@ -2828,6 +2838,11 @@ class RtmpOutputSender final : public IOutputSender, public IBitstreamQueueTestA
           transportAudioRefused_.fetch_add(1, std::memory_order_relaxed);
         }
         continue;
+      }
+      if (audAtEnd) {
+        packet.bytes = prepareFfmpegBitstream(packet.bytes.data(), packet.bytes.size(), gpuEncodeSentCodec_,
+                                              true, envelope);
+        packet.metadata.size = packet.bytes.size();
       }
       packet.metadata.data = packet.bytes.data();
       if (gpuEncodeSentCodec_ == "hevc" || timestampH264) {
@@ -3830,6 +3845,26 @@ std::unique_ptr<IOutputSender> createFfmpegSrtOutputSender() {
   return std::make_unique<RtmpOutputSender>(probeFfmpegRuntime(""), srtProtocol());
 #else
   return nullptr;
+#endif
+}
+
+// Shared with MultiviewSrtOutput (review of #1473): one FFmpeg resolution
+// order and one kill-on-close output job, with their loud failure logging.
+std::string resolveOutputFfmpegExecutable(const std::string& configuredBinDirectory) {
+#if !COREVIDEO_STUB && COREVIDEO_ENABLE_DEV_ADAPTERS && COREVIDEO_WITH_RTMP_OUTPUT
+  return resolveFfmpegExecutable(configuredBinDirectory);
+#else
+  (void)configuredBinDirectory;
+  return {};
+#endif
+}
+
+void adoptOutputFfmpegChild(void* process, const char* protocolTag) {
+#if !COREVIDEO_STUB && COREVIDEO_ENABLE_DEV_ADAPTERS && COREVIDEO_WITH_RTMP_OUTPUT && defined(_WIN32)
+  adoptOutputChild(static_cast<HANDLE>(process), protocolTag);
+#else
+  (void)process;
+  (void)protocolTag;
 #endif
 }
 

@@ -568,6 +568,16 @@ void EncoderCapacityCache::endLiveEncoding() {
   if (liveEncoders_ > 0) --liveEncoders_;
 }
 
+unsigned EncoderCapacityCache::liveEncoderCount() {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return liveEncoders_;
+}
+
+bool EncoderCapacityCache::recordingActive() {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return recordingActive_;
+}
+
 bool EncoderCapacityCache::probingAllowed() {
   std::lock_guard<std::mutex> lock(mutex_);
   return !recordingActive_ && liveEncoders_ == 0;

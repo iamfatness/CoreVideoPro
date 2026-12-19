@@ -192,6 +192,7 @@ class CoreStateCapture {
   }
   decltype(MediaCore::sourceSheet_) sourceSheet_;
   const char* graphicsKeyPreviewState_ = "unsupported";
+  rpc::Json multiviewOutputState_;
   decltype(MediaCore::renderedSceneAttributionState_) renderedSceneAttributionState_;
   decltype(MediaCore::renderedSceneAttributionTicks_) renderedSceneAttributionTicks_;
   decltype(MediaCore::routeCount_) routeCount_;
@@ -208,7 +209,6 @@ class CoreStateCapture {
   decltype(MediaCore::takeRecords_) takeRecords_;
   decltype(MediaCore::takeTransition_) takeTransition_;
   decltype(MediaCore::tilesLayer_) tilesLayer_;
-  decltype(MediaCore::transformCount_) transformCount_;
   decltype(MediaCore::zoomDisplayName_) zoomDisplayName_;
   decltype(MediaCore::zoomGuestAvOffsets_) zoomGuestAvOffsets_;
   decltype(MediaCore::zoomGuestAvRevision_) zoomGuestAvRevision_;

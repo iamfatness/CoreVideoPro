@@ -440,6 +440,18 @@ Json JsonRpcServer::handle(const Json& request) {
       return failure(id, "protocol-error", "Source preview demand requires enabled=true/false.");
     return success(id, Json::Object{{"type", "source-preview-control"}, {"accepted", true}});
   }
+  if (hasType(request, "set-multiview-output")) {
+    // Remote multiview spike. A refused request is a protocol failure with the
+    // reason; an accepted one returns at once (the output starts on its own
+    // worker) and reports progress in compositor.multiviewOutput.
+    auto result = mediaCore_.configureMultiviewOutput(request);
+    const auto* accepted = result.get("accepted");
+    if (!accepted || !accepted->asBool())
+      return failure(id, result.getString("reason", "protocol-error"), result.getString("message"));
+    return success(id, Json::Object{{"type", "multiview-output"},
+                                    {"accepted", true},
+                                    {"multiviewOutput", result.get("multiviewOutput") ? *result.get("multiviewOutput") : Json()}});
+  }
   if (hasType(request, "set-graphics-key-preview-demand")) {
     int64_t granted = 0;
     if (!mediaCore_.configureGraphicsKeyPreviewDemand(request, &granted))
@@ -570,7 +582,7 @@ Json JsonRpcServer::handle(const Json& request) {
   // command never reached MediaCore::openVstPluginEditor. (set-vst-param /
   // set-vst-state have their own cheap-ack routes above.)
   if (hasType(request, "start-program-output") || hasType(request, "load-scene-graph") ||
-      hasType(request, "set-participant-transform") || hasType(request, "set-overlay-asset") ||
+      hasType(request, "set-overlay-asset") ||
       hasType(request, "open-vst-editor") || hasType(request, "scan-vst-plugins") ||
       hasType(request, "graphics-instance-create") || hasType(request, "graphics-instance-update") ||
       hasType(request, "graphics-instance-cue") || hasType(request, "graphics-instance-trigger") ||

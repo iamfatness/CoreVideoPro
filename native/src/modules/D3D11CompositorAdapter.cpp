@@ -46,6 +46,7 @@
 #include "modules/D3DProgramCopyOwner.h"
 #include "modules/ProgramMonitorDispatch.h"
 #include "modules/D3DDecoupledExport.h"
+#include "modules/MultiviewEncodeTap.h"  // remote multiview spike: encoder export
 #include "modules/D3DGraphicsKeyTap.h"  // NDI graphics key: off-thread straight-alpha readback
 #include "modules/GraphicsKeyPixels.h"  // which layers are key content
 #include "modules/GraphicsKeyPreview.h"  // Studio key preview: lease cadence
@@ -799,6 +800,7 @@ class D3D11Compositor final : public ICompositor {
     }
     if (monitorBatch_) programDisplayReader_.checkpoint(34);
     { CpuStageScope timing(profileEnabled, stageProfileNs_[MvShare]); exportMultiviewSharedTexture(out); }
+    { CpuStageScope timing(profileEnabled, stageProfileNs_[MvShare]); exportMultiviewEncoderTexture(); }
     if (monitorBatch_) programDisplayReader_.checkpoint(35);
 
     targetWidth_ = savedWidth;
@@ -3401,6 +3403,89 @@ class D3D11Compositor final : public ICompositor {
     if (out.frameNumber < 0) out = {};
   }
 
+  // Remote multiview spike (set-multiview-output). While the tap is enabled,
+  // hand every pass the cadence picks (the output's fps, not the render rate)
+  // to a dedicated decoupled export that MultiviewSrtOutput's hardware encoder
+  // opens. The same non-blocking primitives as exportMultiviewSharedTexture:
+  // the render context only copies into a free internal slot; when the encoder
+  // is behind there is no free slot and the pass is refused and counted,
+  // never waited for. Disabled, the export is retired off this thread.
+  void exportMultiviewEncoderTexture() {
+    auto* tap = multiviewEncodeTap_.get();
+    if (!tap) return;
+    if (!tap->enabled.load(std::memory_order_acquire)) {
+      if (multiviewEncoderExport_ && retireExporter(multiviewEncoderExport_)) {
+        multiviewEncodePublishedHandle_ = nullptr;
+        tap->clearPublication();
+      }
+      multiviewEncodeCadence_.reset();
+      multiviewEncodeBackoff_.reset();
+      return;
+    }
+    if (!multiviewRenderTarget_ || !context_ || multiviewWidth_ <= 0 || multiviewHeight_ <= 0) return;
+    // A new output session re-bases the exporter's cumulative counters.
+    const auto session = tap->session.load(std::memory_order_acquire);
+    if (session != multiviewEncodeSession_) {
+      multiviewEncodeSession_ = session;
+      multiviewEncodeUnreadBase_ = multiviewEncoderExport_ ? multiviewEncoderExport_->handoffDiagnostics().unreadReplaced : 0;
+      multiviewEncodeBackoff_.reset();
+    }
+    tap->passes.fetch_add(1, std::memory_order_relaxed);
+    if (multiviewEncodeBackoff_.gaveUp()) return;  // the output reports multiview-export-failed
+    if (multiviewEncoderExport_ && !multiviewEncoderExport_->dimensions(multiviewWidth_, multiviewHeight_)) {
+      if (!retireExporter(multiviewEncoderExport_)) return;
+      multiviewEncodePublishedHandle_ = nullptr;
+      tap->clearPublication();
+    }
+    const auto now = std::chrono::steady_clock::now();
+    if (!multiviewEncoderExport_) {
+      if (!multiviewEncodeBackoff_.mayAttempt(now)) return;
+      multiviewEncoderExport_ = std::make_unique<D3DDecoupledExport>(device_.get(), multiviewWidth_, multiviewHeight_,
+          "multiview-encoder", D3DDecoupledExport::Creation::Deferred);
+      ++multiviewEncodeAttempt_;
+      multiviewEncodePublishedHandle_ = nullptr;
+      multiviewEncodeSequence_ = 0;
+      multiviewEncodeUnreadBase_ = 0;
+      multiviewEncodeCadence_.reset();
+    }
+    if (!multiviewEncoderExport_->valid()) {
+      // Creation failed. Never retry on every pass: back off, then give up
+      // loudly. Only a handle that was published is withdrawn, so a failure
+      // before any publication causes no generation churn for the output.
+      retireExporter(multiviewEncoderExport_);
+      if (multiviewEncodePublishedHandle_) {
+        multiviewEncodePublishedHandle_ = nullptr;
+        tap->clearPublication();
+      }
+      if (multiviewEncodeBackoff_.noteFailure(now, multiviewEncodeAttempt_)) {
+        tap->exportFailed.store(true, std::memory_order_release);
+        ::corevideo::core::nativeLogf("[multiview-output] encoder export could not be created %d times at %dx%d; giving up\n",
+            multiviewEncodeBackoff_.failures(), multiviewWidth_, multiviewHeight_);
+      }
+      return;
+    }
+    if (!multiviewEncoderExport_->ready()) return;  // created off this thread; a pass or two
+    multiviewEncodeBackoff_.noteSuccess();
+    const HANDLE handle = multiviewEncoderExport_->handle();
+    if (handle && handle != multiviewEncodePublishedHandle_) {
+      multiviewEncodePublishedHandle_ = handle;
+      tap->publish(handleToHex(handle), multiviewWidth_, multiviewHeight_,
+                   multiviewEncoderExport_->publishedFrameNumber());
+    }
+    if (!multiviewEncodeCadence_.due(now, tap->fps.load(std::memory_order_relaxed))) return;
+    const int64_t sequence = multiviewEncodeSequence_;
+    if (multiviewEncoderExport_->submit(context_.get(), multiviewRenderTarget_.get(), sequence)) {
+      tap->noteSubmit(sequence, MultiviewEncodeTap::steadyNowNs());
+      ++multiviewEncodeSequence_;
+      tap->submitted.fetch_add(1, std::memory_order_relaxed);
+    } else {
+      tap->submitRefused.fetch_add(1, std::memory_order_relaxed);
+    }
+    const auto unread = multiviewEncoderExport_->handoffDiagnostics().unreadReplaced;
+    tap->unreadReplaced.store(unread >= multiviewEncodeUnreadBase_ ? unread - multiviewEncodeUnreadBase_ : 0,
+                              std::memory_order_relaxed);
+  }
+
   // Preview render target: mirrors ensureMultiviewRenderTarget (no CPU staging —
   // the preview path never reads back; only the GPU shared texture is presented).
   bool ensurePreviewRenderTarget(int width, int height) {
@@ -3896,6 +3981,10 @@ class D3D11Compositor final : public ICompositor {
 
   [[nodiscard]] bool suppliesProgramNv12() const override { return true; }
 
+  void setMultiviewEncodeTap(std::shared_ptr<MultiviewEncodeTap> tap) override {
+    multiviewEncodeTap_ = std::move(tap);
+  }
+
   void setVcamFrameSink(VcamFrameSink sink) override {
     // Blocks until any in-flight sink call returns, so clearing this is a safe
     // teardown barrier for the callee (MediaCore's publisher outlives the
@@ -4126,6 +4215,19 @@ class D3D11Compositor final : public ICompositor {
   ComPtrLite<ID3D11Texture2D> multiviewRenderTarget_;
   ComPtrLite<ID3D11RenderTargetView> multiviewRenderTargetView_;
   std::unique_ptr<D3DDecoupledExport> multiviewExport_;
+  // Remote multiview spike (set-multiview-output): a SECOND export of the same
+  // multiview render target for the hardware encoder. A keyed mutex has one
+  // consumer, so the WinUI swap chain's export cannot also feed the encoder.
+  // Exists only while the tap is enabled; fed at the tap's fps.
+  std::shared_ptr<MultiviewEncodeTap> multiviewEncodeTap_;
+  std::unique_ptr<D3DDecoupledExport> multiviewEncoderExport_;
+  MultiviewEncodeCadence multiviewEncodeCadence_;
+  HANDLE multiviewEncodePublishedHandle_ = nullptr;
+  int64_t multiviewEncodeSequence_ = 0;
+  uint64_t multiviewEncodeSession_ = 0;
+  uint64_t multiviewEncodeUnreadBase_ = 0;
+  MultiviewEncoderExportBackoff multiviewEncodeBackoff_;
+  uint64_t multiviewEncodeAttempt_ = 0;  // creations; a refused retirement is not a new failure
   // Preview pass: a third render target; its shell-facing shared texture is also
   // published through a decoupled exporter.
   ComPtrLite<ID3D11Texture2D> previewRenderTarget_;
