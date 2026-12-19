@@ -129,6 +129,7 @@ option(COREVIDEO_WITH_UVC "Build the native UVC (Media Foundation) capture-devic
 option(COREVIDEO_WITH_WGC "Build the Windows.Graphics.Capture screen-capture adapter. Requires COREVIDEO_ENABLE_DEV_ADAPTERS." OFF)
 option(COREVIDEO_WITH_VIRTUALCAM "Build the Windows 11 Media Foundation virtual-camera publisher. Requires COREVIDEO_ENABLE_DEV_ADAPTERS." OFF)
 option(COREVIDEO_WITH_MAC_VIRTUALCAM "Build the macOS CoreMediaIO virtual-camera backend (feeds the CoreVideo Pro Camera extension's sink stream). Apple only; requires COREVIDEO_ENABLE_DEV_ADAPTERS." OFF)
+option(COREVIDEO_WITH_WEBRTC "Build the WHIP/WebRTC remote video publisher (pinned libdatachannel + libopus sources; needs COREVIDEO_MBEDTLS_ROOT). OFF builds an honest stub that refuses with webrtc-unavailable." OFF)
 option(COREVIDEO_WITH_BROWSER_HOST "Build corevideo-browser-host.exe (WebView2 browser-source host, docs/capture-sources-spec.md Phase BR). Windows x64 only; uses the vendored third_party/webview2 SDK." OFF)
 option(COREVIDEO_BUILD_ZOOM_ENGINE "Build the vendored standalone Zoom capture engine helper. Requires COREVIDEO_ENABLE_DEV_ADAPTERS and a local Zoom Meeting SDK." OFF)
 set(COREVIDEO_ZOOM_SDK_ROOT "" CACHE PATH "Root of the extracted Zoom Windows Meeting SDK architecture folder, for example zoom-sdk-windows-7.0.5.39292/x64")
@@ -196,6 +197,9 @@ add_library(corevideo_native
   src/modules/MediaFoundationGpuVideoEncoder.cpp
   src/modules/SharedGpuVideoEncoder.cpp
   src/modules/MultiviewSrtOutput.cpp
+  src/modules/MultiviewEncodeHub.cpp
+  src/modules/WhipPublisher.cpp
+  src/modules/WhipHttpClient.cpp
   src/modules/HardwareCaptureDeviceAdapters.cpp
   src/modules/MediaFoundationEncoderAdapter.cpp
   src/modules/MediaClipDecoder.cpp
@@ -721,6 +725,21 @@ else()
   target_compile_definitions(corevideo_native PUBLIC COREVIDEO_HAS_LIBSRT=0)
 endif()
 
+# CVP Remote video: WHIP/WebRTC publisher (docs/reference/remote-video-whip.md).
+set(COREVIDEO_HAS_WEBRTC 0)
+if(COREVIDEO_WITH_WEBRTC)
+  include(cmake/CoreVideoWebRtc.cmake)
+endif()
+if(COREVIDEO_HAS_WEBRTC)
+  target_link_libraries(corevideo_native PUBLIC LibDataChannel::LibDataChannelStatic opus)
+  target_compile_definitions(corevideo_native PUBLIC COREVIDEO_HAS_WEBRTC=1)
+else()
+  target_compile_definitions(corevideo_native PUBLIC COREVIDEO_HAS_WEBRTC=0)
+endif()
+if(WIN32)
+  target_link_libraries(corevideo_native PUBLIC winhttp ws2_32)
+endif()
+
 if(COREVIDEO_WITH_DECKLINK)
   if(NOT COREVIDEO_ENABLE_DEV_ADAPTERS)
     message(FATAL_ERROR "COREVIDEO_WITH_DECKLINK requires COREVIDEO_ENABLE_DEV_ADAPTERS=ON.")
@@ -1065,6 +1084,8 @@ if(BUILD_TESTING)
     tests/GpuVideoEncoderPolicyTest.cpp
     tests/MultiviewOutputPolicyTest.cpp
     tests/MultiviewSrtSpikeTest.cpp
+    tests/WhipPublisherTest.cpp
+    tests/WhipLiveHarnessTest.cpp
     tests/SharedGpuVideoEncoderTest.cpp
     tests/H264CbrFillerTest.cpp
     tests/EncoderCapacityProbePolicyTest.cpp

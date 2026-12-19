@@ -8158,6 +8158,23 @@ MediaCore::AudioOutputResults MediaCore::runAudioOutputWork(AudioOutputWorkItem&
     return found == results.routedBusPcm.end() ? kEmptyTap : found->second;
   };
   const auto& localProgramTap = localBusTap("master");
+  // CVP Remote video (WHIP): read-only taps of the Program mix and of the
+  // REMOTE monitor bus (kRemoteMonitorBusId, `rmon`: never the local `mon`),
+  // stamped with this block's grid time on the shared stream clock. The
+  // Program tap is UNDELAYED because the multiview it is lip-synced with is the
+  // live render, not the buffered Program output. Wait-free; a pass only while
+  // a published track wants the bus (RemoteAudioTap.h).
+  if (remoteAudioTaps_->program.wanted.load(std::memory_order_relaxed) && localProgramTap.size() >= 2) {
+    remoteAudioTaps_->program.push(localProgramTap.data(), static_cast<int>(localProgramTap.size() / 2), 2,
+                                   modules_.mixer->monitorBusSampleRate(), work.outputScheduled100ns * 100);
+  }
+  if (remoteAudioTaps_->monitor.wanted.load(std::memory_order_relaxed)) {
+    const auto& monitorTap = localBusTap(modules::kRemoteMonitorBusId);
+    if (monitorTap.size() >= 2) {
+      remoteAudioTaps_->monitor.push(monitorTap.data(), static_cast<int>(monitorTap.size() / 2), 2,
+                                     modules_.mixer->monitorBusSampleRate(), work.outputScheduled100ns * 100);
+    }
+  }
 
   results.monitorIntentRevision = work.monitorIntentRevision;
   if (modules_.monitorOutput)

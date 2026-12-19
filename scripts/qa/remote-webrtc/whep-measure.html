@@ -1,0 +1,206 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>WHEP measure</title>
+</head>
+<body>
+<!-- CVP Remote video measurement page (docs/reference/remote-video-whip.md).
+     Plays the WHEP stream from the local ingest and measures, per presented
+     video frame, the embedded system-clock stamp against the browser's own
+     clock (same machine), and per Program-audio click its output time, then
+     posts one JSON result. Muted throughout: nothing reaches the speakers. -->
+<video id="v" autoplay playsinline muted></video>
+<canvas id="c" width="160" height="90"></canvas>
+<script>
+"use strict";
+const q = new URLSearchParams(location.search);
+const phase = q.get("phase") || "manual";
+const seconds = Number(q.get("seconds") || 30);
+const whepUrl = q.get("whep") || "http://127.0.0.1:8889/cvp/whep";
+const TWO48 = 2 ** 48;
+const result = {
+  phase, seconds, whepUrl, userAgent: navigator.userAgent, startedAt: new Date().toISOString(),
+  video: { presented: [], expectedDisplay: [], received: [], decodeFailures: 0, frames: 0 },
+  audio: { clicks: [], tracks: 0 }, avOffsetMs: [], stats: {}, errors: [],
+};
+const post = (path, body) => fetch(path, { method: "POST", headers: { "Content-Type": "application/json" },
+  body: JSON.stringify(body) }).catch(() => {});
+const fail = (e) => { result.errors.push(String(e && e.stack || e)); post("/log?phase=" + phase, { error: String(e) }); };
+window.onerror = (m) => fail(m);
+
+function check16(ts) {
+  const lo = ts % 65536, mid = Math.floor(ts / 65536) % 65536, hi = Math.floor(ts / 4294967296) % 65536;
+  return (lo ^ mid ^ hi ^ 0xA5C3) & 0xFFFF;
+}
+// 8x8 cells over the top-left multiview tile (480x270 of 1920x1080), drawn to 160x90.
+function decodeStamp(img) {
+  let bits = [];
+  for (let row = 0; row < 8; row++) for (let col = 0; col < 8; col++) {
+    const x = Math.floor(col * 160 / 8 + 160 / 16), y = Math.floor(row * 90 / 8 + 90 / 16);
+    bits.push(img.data[(y * 160 + x) * 4] > 128 ? 1 : 0);
+  }
+  let ts = 0;
+  for (let i = 47; i >= 0; i--) ts = ts * 2 + bits[i];
+  let chk = 0;
+  for (let i = 63; i >= 48; i--) chk = chk * 2 + bits[i];
+  return chk === check16(ts) ? ts : null;
+}
+const nowUsMod = (perfMs) => Math.round((performance.timeOrigin + perfMs) * 1000) % TWO48;
+const lagMs = (perfMs, stampUs) => {
+  let d = nowUsMod(perfMs) - stampUs;
+  if (d < -TWO48 / 2) d += TWO48;
+  return d / 1000;
+};
+
+async function main() {
+  const pc = new RTCPeerConnection();
+  pc.addTransceiver("video", { direction: "recvonly" });
+  pc.addTransceiver("audio", { direction: "recvonly" });
+  pc.addTransceiver("audio", { direction: "recvonly" });
+  const audioCtx = new AudioContext({ latencyHint: "interactive", sampleRate: 48000 });
+  const workletSrc = `
+    class ClickDetector extends AudioWorkletProcessor {
+      constructor() { super(); this.quiet = 0; this.peak = 0; this.blocks = 0; }
+      process(inputs) {
+        const ch = inputs[0] && inputs[0][0];
+        if (++this.blocks % 375 === 0) { this.port.postMessage({ peak: this.peak, blocks: this.blocks, hasInput: !!ch }); this.peak = 0; }
+        if (!ch) return true;
+        for (let i = 0; i < ch.length; i++) this.peak = Math.max(this.peak, Math.abs(ch[i]));
+        for (let i = 0; i < ch.length; i++) {
+          const a = Math.abs(ch[i]);
+          // Onset: the first sample above 0.3 after 50 ms without one.
+          if (a > 0.3) {
+            if (this.quiet > 2400) this.port.postMessage({ t: currentTime + i / sampleRate });
+            this.quiet = 0;
+          } else {
+            this.quiet++;
+          }
+        }
+        return true;
+      }
+    }
+    registerProcessor("click-detector", ClickDetector);`;
+  await audioCtx.audioWorklet.addModule(URL.createObjectURL(new Blob([workletSrc], { type: "application/javascript" })));
+  let outTs = null;
+  setInterval(() => { outTs = audioCtx.getOutputTimestamp(); }, 200);
+  const silent = audioCtx.createGain();
+  silent.gain.value = 0;
+  silent.connect(audioCtx.destination);
+  let audioIndex = 0;
+  let firstFrameAt = 0;
+  pc.ontrack = (e) => {
+    (result.trackStreams = result.trackStreams || []).push({ kind: e.track.kind, mid: e.transceiver && e.transceiver.mid,
+      streams: e.streams.map((st) => st.id) });
+    if (e.track.kind === "video") {
+      const v = document.getElementById("v");
+      v.srcObject = new MediaStream([e.track]);
+      v.play().catch(fail);
+      return;
+    }
+    const index = audioIndex++;
+    result.audio.tracks = audioIndex;
+    // Chrome only decodes a remote audio track that something consumes.
+    const sink = new Audio();
+    sink.muted = true;
+    sink.srcObject = new MediaStream([e.track]);
+    sink.play().catch(() => {});
+    const src = audioCtx.createMediaStreamSource(new MediaStream([e.track]));
+    const node = new AudioWorkletNode(audioCtx, "click-detector");
+    node.port.onmessage = (m) => {
+      if (m.data.peak !== undefined) {
+        (result.audio.levels = result.audio.levels || []).push({ track: index, ...m.data, ctxState: audioCtx.state });
+        return;
+      }
+      if (!outTs || !firstFrameAt) { result.audio.earlyClicks = (result.audio.earlyClicks || 0) + 1; return; }
+      const perf = outTs.performanceTime + (m.data.t - outTs.contextTime) * 1000;
+      const sysMs = performance.timeOrigin + perf;
+      const lat = sysMs - Math.floor(sysMs / 1000) * 1000;  // clicks sit on whole seconds; latency < 1 s
+      result.audio.clicks.push({ track: index, latencyMs: lat, atPerf: perf });
+    };
+    src.connect(node);
+    node.connect(silent);
+  };
+  const offer = await pc.createOffer();
+  await pc.setLocalDescription(offer);
+  await new Promise((resolve) => {
+    if (pc.iceGatheringState === "complete") return resolve();
+    pc.onicegatheringstatechange = () => { if (pc.iceGatheringState === "complete") resolve(); };
+    setTimeout(resolve, 2000);
+  });
+  const res = await fetch(whepUrl, { method: "POST", headers: { "Content-Type": "application/sdp" },
+    body: pc.localDescription.sdp });
+  if (res.status !== 201) throw new Error("WHEP answered " + res.status);
+  await pc.setRemoteDescription({ type: "answer", sdp: await res.text() });
+  audioCtx.resume();
+  result.answerMsid = pc.remoteDescription.sdp.split(/\r?\n/).filter((l) => /^a=(msid|mid|ssrc:\d+ (cname|msid))/.test(l));
+
+  const v = document.getElementById("v");
+  const ctx = document.getElementById("c").getContext("2d", { willReadFrequently: true });
+  const onFrame = (now, meta) => {
+    if (!firstFrameAt) firstFrameAt = performance.now();
+    ctx.drawImage(v, 0, 0, 480, 270, 0, 0, 160, 90);
+    const stamp = decodeStamp(ctx.getImageData(0, 0, 160, 90));
+    result.video.frames++;
+    if (stamp === null) { result.video.decodeFailures++; }
+    else {
+      result.video.presented.push(lagMs(meta.presentationTime, stamp));
+      result.video.expectedDisplay.push(lagMs(meta.expectedDisplayTime, stamp));
+      if (meta.receiveTime) result.video.received.push(lagMs(meta.receiveTime, stamp));
+      result.video.last = { width: meta.width, height: meta.height, processingDuration: meta.processingDuration };
+    }
+    v.requestVideoFrameCallback(onFrame);
+  };
+  v.requestVideoFrameCallback(onFrame);
+  post("/started?phase=" + phase, {});
+
+  // Measure for `seconds` after the first presented frame.
+  await new Promise((resolve) => {
+    const tick = setInterval(() => {
+      if (firstFrameAt && performance.now() - firstFrameAt > seconds * 1000) { clearInterval(tick); resolve(); }
+    }, 200);
+  });
+  const stats = await pc.getStats();
+  stats.forEach((s) => {
+    if (s.type === "inbound-rtp") {
+      result.stats[s.kind + ":" + s.mid] = {
+        packetsReceived: s.packetsReceived, packetsLost: s.packetsLost, nackCount: s.nackCount, pliCount: s.pliCount,
+        framesDecoded: s.framesDecoded, framesDropped: s.framesDropped, framesPerSecond: s.framesPerSecond,
+        freezeCount: s.freezeCount, totalFreezesDuration: s.totalFreezesDuration,
+        frameWidth: s.frameWidth, frameHeight: s.frameHeight,
+        decodeMsAvg: s.framesDecoded ? 1000 * s.totalDecodeTime / s.framesDecoded : null,
+        jitterBufferMsAvg: s.jitterBufferEmittedCount ? 1000 * s.jitterBufferDelay / s.jitterBufferEmittedCount : null,
+        jitterBufferTargetMsAvg: s.jitterBufferEmittedCount && s.jitterBufferTargetDelay !== undefined
+          ? 1000 * s.jitterBufferTargetDelay / s.jitterBufferEmittedCount : null,
+        concealedSamples: s.concealedSamples, totalSamplesReceived: s.totalSamplesReceived,
+        estimatedPlayoutTimestamp: s.estimatedPlayoutTimestamp, codecId: s.codecId, decoderImplementation: s.decoderImplementation,
+      };
+    }
+    if (s.type === "codec") result.stats["codec:" + s.id] = { mimeType: s.mimeType, sdpFmtpLine: s.sdpFmtpLine };
+    if (s.type === "candidate-pair" && s.nominated) result.stats.rttMs = 1000 * (s.currentRoundTripTime || 0);
+  });
+  // A/V: each Program click's output latency against the video's expected-display
+  // latency over the surrounding second (median), positive = audio later.
+  const pgmTrack = (() => {
+    const counts = {};
+    for (const c of result.audio.clicks) counts[c.track] = (counts[c.track] || 0) + 1;
+    return Object.keys(counts).sort((a, b) => counts[b] - counts[a])[0];
+  })();
+  result.audio.programTrackIndex = pgmTrack === undefined ? null : Number(pgmTrack);
+  result.audio.clicksByTrack = result.audio.clicks.reduce((m, c) => (m[c.track] = (m[c.track] || 0) + 1, m), {});
+  const vd = result.video.expectedDisplay;
+  const median = (a) => { if (!a.length) return null; const s = [...a].sort((x, y) => x - y); return s[Math.floor(s.length / 2)]; };
+  const videoMedian = median(vd);
+  for (const c of result.audio.clicks) if (String(c.track) === pgmTrack) result.avOffsetMs.push(c.latencyMs - videoMedian);
+  result.audio.contextState = audioCtx.state;
+  result.audio.outputTimestamp = outTs ? { contextTime: outTs.contextTime, performanceTime: outTs.performanceTime } : null;
+  result.audio.baseLatency = audioCtx.baseLatency;
+  result.audio.outputLatency = audioCtx.outputLatency;
+  result.endedAt = new Date().toISOString();
+  pc.close();
+  await post("/result?phase=" + phase, result);
+}
+main().catch(async (e) => { fail(e); await post("/result?phase=" + phase, result); });
+</script>
+</body>
+</html>

@@ -193,6 +193,7 @@ class CoreStateCapture {
   decltype(MediaCore::sourceSheet_) sourceSheet_;
   const char* graphicsKeyPreviewState_ = "unsupported";
   rpc::Json multiviewOutputState_;
+  rpc::Json remoteVideoOutputState_;
   decltype(MediaCore::renderedSceneAttributionState_) renderedSceneAttributionState_;
   decltype(MediaCore::renderedSceneAttributionTicks_) renderedSceneAttributionTicks_;
   decltype(MediaCore::routeCount_) routeCount_;
