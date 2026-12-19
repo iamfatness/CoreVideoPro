@@ -9,32 +9,33 @@
 #include "modules/GpuVideoEncoder.h"
 #include "modules/MultiviewEncodeTap.h"
 
-// ONE hardware encode of the multiview, shared by every remote consumer
-// (docs/reference/remote-video-whip.md, "Shared encode").
+// The multiview's hardware encode sessions, shared WITHOUT side effects by the
+// remote consumers (docs/reference/remote-video-whip.md, "Shared encode").
 //
-// Encoder sessions are the scarce resource on a show machine (the NVIDIA driver
-// gives 12; Program recording + 8 ISOs + a stream + the multiview = 11), so the
-// SRT output (set-multiview-output) and the WHIP publisher
-// (set-remote-video-output) never take two. The hub owns the compositor tap,
-// the one GpuVideoEncoder and the submit -> bitstream latency measurement, and
-// fans every access unit out to its consumers.
+// DESIGN RULE (2026-12-19): one output never degrades another.
+//  - Consumers share an encoder only when their profiles are IDENTICAL (size,
+//    fps, bitrate, GOP; every multiview encode is low-latency). Joining a
+//    running session only asks it for an IDR.
+//  - A different profile gets its OWN session on its own lane: the compositor
+//    keeps one encoder export per lane (a keyed mutex has one consumer), so the
+//    sessions never share a texture either.
+//  - With no free lane, the NEWCOMER fails loudly (no-free-encoder-session);
+//    running consumers are untouched. Nothing restarts a running session
+//    because another consumer attached or detached.
+//  - A bitrate change (WHIP congestion control) applies only to a session the
+//    caller owns alone; on a shared session it is refused and the caller stays
+//    at the shared rate. A session whose rate was changed is no longer joinable
+//    at its original profile, so a later consumer gets its own lane.
+//  - Failures are scoped to the session that failed: only its consumers hear
+//    them (no-multiview-picture, multiview-export-failed, no-hardware-encoder,
+//    no-free-encoder-session, encoder-unhealthy). A failed session holds its
+//    lane until its consumers detach.
 //
-// Profile when several consumers are attached: the largest size, the highest
-// fps, the shortest GOP and the LOWEST bitrate any of them currently wants (the
-// WHIP congestion controller can only pull the shared encode down, never push
-// an SRT viewer above what it asked for). A size, fps or GOP change restarts the
-// encoder (one IDR gap for every consumer); a bitrate change is applied live
-// when the encoder supports it.
-//
-// Threads: attach/detach/setBitrate/requestKeyframe/status are callable from
-// any thread and never wait for the encoder. onUnit runs on the encoder's
-// thread and must copy what it keeps and return at once. onFailure runs on the
-// hub's worker. Failures are loud and park the hub in "failed" until the set of
-// consumers changes: no-multiview-picture, multiview-export-failed (the
-// compositor gave up creating its encoder export), no-hardware-encoder,
-// no-free-encoder-session, encoder-unhealthy (device loss, or a shared texture
-// of the wrong size). Each encoder start is a new tap session
-// (MultiviewEncodeTap::beginSession), so drop counters are per session.
+// Threads: every public call is any-thread and never waits for an encoder.
+// onUnit runs on the session's encoder thread and must copy and return at once;
+// onFailure runs on the hub's worker. After detach() returns, neither callback
+// is running or will run again for that consumer. Never call detach() from
+// inside the consumer's own callback.
 
 namespace corevideo::modules {
 
@@ -44,19 +45,25 @@ struct MultiviewEncodeProfile {
   int fps = 30;
   int bitrateKbps = 4000;
   double gopSeconds = 1.0;
-  // How long the hub waits for the compositor's first multiview picture before
-  // failing no-multiview-picture; negative = forever (the startup path, which
-  // logs every 10 s). Merged: forever if any consumer waits forever, else the
-  // longest. Not part of the encode itself, so it never restarts the encoder.
+  // How long a NEW session waits for the compositor's first multiview picture
+  // before failing no-multiview-picture; negative = forever (the startup paths,
+  // logged every 10 s). Not part of the encode identity.
   int pictureWaitMs = 3000;
 };
 
+// The encode identity: equal profiles share a session.
+[[nodiscard]] inline bool sameMultiviewEncode(const MultiviewEncodeProfile& a, const MultiviewEncodeProfile& b) {
+  return a.width == b.width && a.height == b.height && a.fps == b.fps && a.bitrateKbps == b.bitrateKbps &&
+         a.gopSeconds == b.gopSeconds;
+}
+
 struct MultiviewEncodedUnit {
   const GpuEncodedChunk* chunk = nullptr;
-  int64_t sequence = -1;          // the compositor's multiview encode sequence
-  int64_t contentSteadyNs = 0;    // steady time the compositor submitted that pass
+  int64_t sequence = -1;             // the compositor's multiview encode sequence (this lane)
+  int64_t contentSteadyNs = 0;       // steady time the compositor submitted that pass
   bool contentTimeMeasured = false;  // false: estimated (ring miss)
-  int fps = 0;                    // the encode's fps
+  int fps = 0;                       // the session's encode fps
+  uint64_t encoderGeneration = 0;    // changes whenever this consumer's encoder (re)starts
 };
 
 struct MultiviewEncodeHubStatus {
@@ -64,10 +71,11 @@ struct MultiviewEncodeHubStatus {
   std::string waitingFor;     // "multiview-picture" while waiting for the compositor
   std::string reason;
   std::string error;
-  MultiviewEncodeProfile active;
+  MultiviewEncodeProfile active;  // the session's profile, bitrate as currently applied
+  int lane = -1;
   int sourceWidth = 0;
   int sourceHeight = 0;
-  int consumers = 0;
+  int consumers = 0;              // consumers of THIS session (status(): all)
   std::vector<std::string> consumerNames;
   double encodeMsAvg = 0, encodeMsP95 = 0, encodeMsMax = 0;  // last ~1 s window
   double fpsOut = 0;
@@ -77,15 +85,15 @@ struct MultiviewEncodeHubStatus {
   uint64_t keyframesForced = 0;
   uint64_t bitrateChanges = 0;
   uint64_t bitrateChangesRefused = 0;
-  uint64_t restarts = 0;
+  uint64_t restarts = 0;          // export-generation restarts of this session
   int64_t lastUnitSteadyMs = 0;
-  // Compositor side (MultiviewEncodeTap).
   uint64_t passes = 0, submitted = 0, submitRefused = 0, unreadReplaced = 0;
-  // Hardware sessions.
-  unsigned liveGpuEncoders = 0;
+  unsigned liveGpuEncoders = 0;   // GPU output encoders in this process (all outputs)
   bool recordingActive = false;
   int probeSessionCeiling = -1;
   std::string probeStatus;
+  int lanesInUse = 0;
+  int lanes = 0;
 };
 
 class MultiviewEncodeHub {
@@ -98,29 +106,33 @@ class MultiviewEncodeHub {
     std::function<void(const std::string& reason, const std::string& sentence)> onFailure;
   };
 
+  // One lane.
   explicit MultiviewEncodeHub(std::shared_ptr<MultiviewEncodeTap> tap, EncoderFactory factory = {});
+  // One lane per tap: the compositor's independent encoder exports.
+  explicit MultiviewEncodeHub(std::vector<std::shared_ptr<MultiviewEncodeTap>> taps, EncoderFactory factory = {});
   ~MultiviewEncodeHub();
   MultiviewEncodeHub(const MultiviewEncodeHub&) = delete;
   MultiviewEncodeHub& operator=(const MultiviewEncodeHub&) = delete;
 
   [[nodiscard]] uint64_t attach(Consumer consumer);
-  // After detach returns, the consumer's onUnit is not running and never runs
-  // again. Never call it from inside that consumer's onUnit.
   void detach(uint64_t id);
-  void setBitrate(uint64_t id, int kbps);
-  // Ask for an IDR on the next picture. Rate-limited to one per 250 ms so a
-  // burst of PLIs from several receivers costs one keyframe.
-  void requestKeyframe();
+  // Live rate change for a session this consumer owns alone; false (and nothing
+  // changes) when the session is shared or the consumer has none.
+  [[nodiscard]] bool setBitrate(uint64_t id, int kbps);
+  // An IDR on this consumer's session. Coalesced (a burst costs one IDR) and
+  // spaced at least 250 ms apart, but never dropped: a request inside the
+  // spacing, or before the encoder exists, is applied as soon as it may be.
+  void requestKeyframe(uint64_t id);
+  void requestKeyframe();  // every session
 
-  [[nodiscard]] MultiviewEncodeHubStatus status() const;
-  [[nodiscard]] const std::shared_ptr<MultiviewEncodeTap>& tap() const { return tap_; }
-
-  // Pure: the shared profile for a set of consumer profiles.
-  [[nodiscard]] static MultiviewEncodeProfile mergeProfiles(const std::vector<MultiviewEncodeProfile>& profiles);
+  [[nodiscard]] MultiviewEncodeHubStatus consumerStatus(uint64_t id) const;
+  [[nodiscard]] MultiviewEncodeHubStatus status() const;  // summary over the lanes
+  [[nodiscard]] const std::shared_ptr<MultiviewEncodeTap>& tap() const { return taps_.front(); }
+  [[nodiscard]] int lanes() const { return static_cast<int>(taps_.size()); }
 
  private:
   struct Impl;
-  std::shared_ptr<MultiviewEncodeTap> tap_;
+  std::vector<std::shared_ptr<MultiviewEncodeTap>> taps_;
   std::unique_ptr<Impl> impl_;
 };
 

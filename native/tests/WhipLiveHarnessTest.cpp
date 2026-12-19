@@ -161,6 +161,7 @@ modules::CompositorRenderPlanLayer layer(const std::string& id, const std::strin
 struct Rig {
   std::unique_ptr<modules::ICompositor> compositor;
   std::shared_ptr<modules::MultiviewEncodeTap> tap = std::make_shared<modules::MultiviewEncodeTap>();
+  std::shared_ptr<modules::MultiviewEncodeTap> tap2 = std::make_shared<modules::MultiviewEncodeTap>();
   std::atomic<bool> rendering{false};
   std::thread renderThread;
   std::atomic<uint64_t> renderTicks{0};
@@ -169,6 +170,7 @@ struct Rig {
   void start() {
     compositor = modules::createD3D11Compositor();
     compositor->setMultiviewEncodeTap(tap);
+    compositor->addMultiviewEncodeTap(tap2);
     rendering = true;
     renderThread = std::thread([this] {
       SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
@@ -237,7 +239,10 @@ struct AudioFeeder {
       while (running) {
         next += std::chrono::milliseconds(20);
         std::this_thread::sleep_until(next);
+        // Like the audio worker: the block is stamped with its FIRST sample's
+        // time; its samples cover the 20 ms that just ended.
         const int64_t endSteadyNs = modules::remoteSteadyNowNs();
+        const int64_t startSteadyNs = endSteadyNs - 20'000'000LL;
         const int64_t endSysUs = endSteadyNs / 1000 + sysMinusSteadyUs;
         for (int i = 0; i < 960; ++i) {
           // System time of sample i (the block's LAST sample ends at endSysUs).
@@ -253,8 +258,8 @@ struct AudioFeeder {
           phase += 2.0 * 3.14159265358979 * 440.0 / 48000.0;
           mon[2 * i] = mon[2 * i + 1] = tone;
         }
-        if (taps->program.wanted.load()) taps->program.push(pgm.data(), 960, 2, 48000, endSteadyNs);
-        if (taps->monitor.wanted.load()) taps->monitor.push(mon.data(), 960, 2, 48000, endSteadyNs);
+        if (taps->program.wanted.load()) taps->program.push(pgm.data(), 960, 2, 48000, startSteadyNs);
+        if (taps->monitor.wanted.load()) taps->monitor.push(mon.data(), 960, 2, 48000, startSteadyNs);
       }
     });
   }
@@ -361,7 +366,8 @@ void runPhase(Rig& rig, const Phase& phase) {
     return;
   }
 
-  auto hub = std::make_shared<modules::MultiviewEncodeHub>(rig.tap);
+  auto hub = std::make_shared<modules::MultiviewEncodeHub>(
+      std::vector<std::shared_ptr<modules::MultiviewEncodeTap>>{rig.tap, rig.tap2});
   auto taps = std::make_shared<modules::RemoteAudioTaps>();
   AudioFeeder feeder;
   feeder.taps = taps;
@@ -429,8 +435,10 @@ void runPhase(Rig& rig, const Phase& phase) {
       modules::MultiviewOutputRequest srtRequest;
       srtRequest.enabled = true;
       srtRequest.url = "srt://127.0.0.1:39117?mode=caller&latency=20000";
-      srtRequest.fps = phase.fps;
-      srtRequest.bitrateKbps = phase.kbps;
+      // Same profile as WHIP by default (one shared session); set
+      // COREVIDEO_WHIP_SRT_FPS / _KBPS to differ (two sessions, two lanes).
+      srtRequest.fps = envInt("COREVIDEO_WHIP_SRT_FPS", phase.fps);
+      srtRequest.bitrateKbps = envInt("COREVIDEO_WHIP_SRT_KBPS", phase.kbps);
       (void)srt->configure(srtRequest);
     }
   }
@@ -518,9 +526,9 @@ void runPhase(Rig& rig, const Phase& phase) {
     const auto st = srt->status();
     const auto hs = hub->status();
     std::fprintf(stderr, "[whip-live] phase=%s srt-on-shared-hub state=%s reason=%s fps_out=%.1f kbps_out=%.0f "
-                 "hub_consumers=%d hub_restarts=%llu gpu_encoders_live=%u\n", phase.name().c_str(), st.state.c_str(),
-                 st.reason.c_str(), st.fpsOut, st.kbpsOut, hs.consumers, static_cast<unsigned long long>(hs.restarts),
-                 hs.liveGpuEncoders);
+                 "srt_session_consumers=%d hub_lanes_in_use=%d hub_consumers=%d gpu_encoders_live=%u\n",
+                 phase.name().c_str(), st.state.c_str(), st.reason.c_str(), st.fpsOut, st.kbpsOut, st.sharedConsumers,
+                 hs.lanesInUse, hs.consumers, hs.liveGpuEncoders);
     srt.reset();
     srtSink.stop();
   }

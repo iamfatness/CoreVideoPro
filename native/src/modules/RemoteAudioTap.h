@@ -30,7 +30,10 @@ class RemoteAudioRing {
   struct Block {
     int frames = 0;
     int sampleRate = 0;
-    int64_t endSteadyNs = 0;  // steady time of the block's last sample
+    // Steady time of the block's FIRST sample: the audio worker's scheduled
+    // tick start (outputScheduled100ns), the same convention the shipping
+    // stream sender uses for the shared stream clock (#538).
+    int64_t startSteadyNs = 0;
     std::array<float, static_cast<size_t>(kMaxFramesPerBlock) * kChannels> pcm{};
   };
 
@@ -40,7 +43,7 @@ class RemoteAudioRing {
 
   // Audio worker. Interleaved stereo; a block longer than the slot is cut to
   // the slot (counted as truncated) rather than allocating.
-  bool push(const float* interleaved, int frames, int channels, int sampleRate, int64_t endSteadyNs) noexcept {
+  bool push(const float* interleaved, int frames, int channels, int sampleRate, int64_t startSteadyNs) noexcept {
     if (!interleaved || frames <= 0 || channels != kChannels) {
       rejected_.fetch_add(1, std::memory_order_relaxed);
       return false;
@@ -60,22 +63,34 @@ class RemoteAudioRing {
     std::memcpy(slot.pcm.data(), interleaved, static_cast<size_t>(take) * kChannels * sizeof(float));
     slot.frames = take;
     slot.sampleRate = sampleRate;
-    slot.endSteadyNs = endSteadyNs;
+    slot.startSteadyNs = startSteadyNs;
     head_.store(head + 1, std::memory_order_release);
     pushed_.fetch_add(1, std::memory_order_relaxed);
     return true;
   }
 
-  // Media thread. Returns the oldest block or nullptr; call release() after use.
-  [[nodiscard]] const Block* peek() const noexcept {
+  // Media thread (the one consumer). Returns the oldest block or nullptr; call
+  // release() after use. A requested drain is executed here, by the consumer,
+  // so tail_ only ever has one writer.
+  [[nodiscard]] const Block* peek() noexcept {
+    if (drainRequested_.exchange(false, std::memory_order_acq_rel)) {
+      const uint32_t to = drainTo_.load(std::memory_order_acquire);
+      const uint32_t tail = tail_.load(std::memory_order_relaxed);
+      if (to - tail <= static_cast<uint32_t>(kSlots)) tail_.store(to, std::memory_order_release);
+    }
     const uint32_t tail = tail_.load(std::memory_order_relaxed);
     if (tail == head_.load(std::memory_order_acquire)) return nullptr;
     return &slots_[tail % kSlots];
   }
   void release() noexcept { tail_.store(tail_.load(std::memory_order_relaxed) + 1, std::memory_order_release); }
 
-  // Media thread, when the track (re)starts: forget stale blocks.
-  void drain() noexcept { tail_.store(head_.load(std::memory_order_acquire), std::memory_order_release); }
+  // Any thread (the publisher's control thread when a track (re)starts):
+  // forget the blocks pushed so far. Only a request: the consumer applies it at
+  // its next peek(), so the SPSC indices keep one writer each (finding 8).
+  void requestDrain() noexcept {
+    drainTo_.store(head_.load(std::memory_order_acquire), std::memory_order_release);
+    drainRequested_.store(true, std::memory_order_release);
+  }
 
   [[nodiscard]] uint64_t pushed() const { return pushed_.load(std::memory_order_relaxed); }
   [[nodiscard]] uint64_t dropped() const { return dropped_.load(std::memory_order_relaxed); }
@@ -86,6 +101,8 @@ class RemoteAudioRing {
   std::vector<Block> slots_;
   std::atomic<uint32_t> head_{0};
   std::atomic<uint32_t> tail_{0};
+  std::atomic<uint32_t> drainTo_{0};
+  std::atomic<bool> drainRequested_{false};
   std::atomic<uint64_t> pushed_{0};
   std::atomic<uint64_t> dropped_{0};
   std::atomic<uint64_t> truncated_{0};

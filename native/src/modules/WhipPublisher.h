@@ -67,6 +67,9 @@ struct RemoteVideoOutputStatus {
   double encodeMsAvg = 0, encodeMsP95 = 0, encodeMsMax = 0;
   unsigned liveGpuEncoders = 0;
   int sharedEncodeConsumers = 0;
+  // True when the multiview encode is shared with another output (identical
+  // profile): congestion control is then inactive and WHIP stays at the shared rate.
+  bool sharedEncode = false;
   bool recordingActive = false;
   int probeSessionCeiling = -1;
   uint64_t bitrateChangesRefused = 0;

@@ -36,6 +36,9 @@ class IWhipHttpClient {
   // Blocking; called only on the publisher's control thread, never on a media
   // or render thread. Must honour timeoutMs.
   virtual WhipHttpResponse send(const WhipHttpRequest& request) = 0;
+  // Any thread: abandon the request in flight now (it returns transportError
+  // "cancelled"). Later requests are unaffected.
+  virtual void cancelInFlight() {}
 };
 
 // WinHTTP on Windows; elsewhere a client that answers every request with

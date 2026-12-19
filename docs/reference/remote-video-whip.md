@@ -162,6 +162,7 @@ sharedEncodeConsumers, recordingActive, probeCeiling, bitrateChangesRefused}`, `
 | `whip-no-location` | 201 without `Location` (no way to DELETE) | parked `failed` |
 | `ice-failed` | ICE found no path, or the connection was lost / disconnected for 5 s | `reconnecting` |
 | `dtls-failed` | ICE connected but DTLS never completed | `reconnecting` |
+| `peer-silent` | the WHIP server sent RTCP, then nothing for 10 s (it is gone; ICE consent would take ~30 s) | `reconnecting` |
 | `webrtc-unavailable` | a build with `COREVIDEO_WITH_WEBRTC=OFF` | parked `failed` |
 
 Reconnect backoff: 1, 2, 4, 8, 16, 30, 30 ... s. A reconnect keeps the NVENC session and the audio taps,
@@ -169,65 +170,103 @@ so another output cannot take the session in the gap. Every state change is one 
 
 ## Design
 
-### Shared encode (`MultiviewEncodeHub`)
+### Shared encode (`MultiviewEncodeHub`): one output never degrades another
 
-Encoder sessions are the show machine's scarce resource (driver ceiling 12; Program recording + 8 ISOs +
-a stream + the multiview = 11). The SRT output (`set-multiview-output`) and the WHIP publisher therefore
-share ONE encode: `MultiviewEncodeHub` owns the compositor tap (`MultiviewEncodeTap`), the one
-`MediaFoundationGpuVideoEncoder` (low-latency H.264, no B-frames, CBR) and the submit -> bitstream
-latency, and fans each access unit out to its consumers.
+Encoder sessions are the show machine's scarce resource. The driver ceiling is 12, and Program recording + 8
+ISOs + a stream + the multiview = 11. They must still never be shared at another output's expense.
 
-`MultiviewSrtOutput` became a consumer. The fixes from the #1473 review moved into the hub, so both
-outputs get them:
-- the per-request picture wait (`pictureWaitMs`; -1 waits forever and logs every 10 s, used by the
-  environment startup paths);
-- `waitingFor`;
-- `multiview-export-failed`;
-- a new tap session per encoder start (`beginSession`);
-- the shared `AnnexBAudPlacement`, still applied only by the SRT muxer path. WebRTC drops AUDs instead.
+**Design rule** (2026-12-19, review of #1476):
+- **Identical profile: share.** Consumers share ONE encoder only when their profiles are IDENTICAL: size,
+  fps, bitrate and GOP. Every multiview encode is low-latency at the export's source size. Joining a
+  running session only asks it for an IDR.
+- **Different profile: own session.** It runs on its own LANE. The compositor keeps one encoder export per
+  lane (`kMultiviewEncoderLanes` = 2; `ICompositor::addMultiviewEncodeTap`), because a keyed mutex has one
+  consumer. An idle lane costs the render thread nothing.
+- **No free lane: the newcomer fails.** It gets `no-free-encoder-session` with the profiles in use. The
+  running consumers are untouched. NVENC refusing the session has the same effect.
+- **No knock-on restarts.** Attaching or detaching never restarts or reconfigures another consumer's
+  encoder.
+- **Failures stay in their session.** A failure reaches only the consumers of the session that failed. A
+  failed session keeps its lane until they detach.
+- **Bitrate changes need sole ownership.** A change, which is WHIP congestion control, applies only to a
+  session its caller owns alone (`setBitrate` returns false on a shared one). A session whose rate was
+  lowered is not joinable at its original profile, so a later SRT output gets its own lane instead of the
+  lowered picture.
+- **IDR requests are coalesced and deferred, never dropped.** A PLI burst costs one IDR, and IDRs are spaced
+  at least 250 ms apart. A request inside the spacing, or made before the encoder exists, is applied as
+  soon as it may be.
+- **Callbacks stop at detach.** `onUnit` and `onFailure` both run inside a guard that `detach()` waits for,
+  so a detached consumer is never called again.
+- **Per-session behaviour.** Each session waits for its picture (`pictureWaitMs`; -1 waits forever for the
+  startup paths, with a log line every 10 s), reports `multiview-export-failed`, opens a new tap session
+  per encoder start (`beginSession`), and reopens on an export replacement after a 50 ms beat. The beat
+  lets a consumer that changed its request in the meantime detach first, so its stale profile is never
+  restarted.
 
-The SRT output keeps its non-inheritable overlapped pipes, its bounded stop and its redacted FFmpeg
-stderr. The upstream review tests pass against the hub.
+`MultiviewSrtOutput` is a hub consumer:
+- It keeps #1473's non-inheritable overlapped pipes, bounded stop, redacted FFmpeg stderr and
+  `AnnexBAudPlacement`.
+- Its muxer's `-r` is its session's actual encode fps.
+- WebRTC drops AUDs instead.
 
-`SharedGpuVideoEncoderPool` is not used. It shares only identical profiles, while the hub merges
-profiles on purpose (the lowest bitrate wins, for WHIP congestion control). The hub's encode is always
-`lowLatency`, with the compositor export's source size.
-
-With both attached the encode takes the largest size, the highest fps, the shortest GOP (both ask 1 s) and the LOWEST bitrate any consumer wants, so WHIP congestion control can pull the shared encode
-down but never push an SRT viewer above what it asked for. A size/fps/GOP change restarts the encoder (one
-IDR gap); a bitrate change is applied live (`GpuVideoEncoder::setTargetBitrateKbps`, implemented in the MF
-encoder through `CODECAPI_AVEncCommonMeanBitRate` on its encode thread; a refusal is counted and logged
-once). IDR requests are rate-limited to one per 250 ms so a burst of PLIs costs one keyframe.
+`SharedGpuVideoEncoderPool` (the Program streams' pool, identical profiles only) is a different encoder
+source and is not used here.
 
 ### Publisher (`WhipPublisher`)
 
-- One libdatachannel `PeerConnection`; `disableAutoNegotiation`, MTU 1280, ICE servers from the request.
-  WHIP without trickle: gather (bounded 3 s), POST the complete offer (`Content-Type: application/sdp`,
-  `Authorization: Bearer`), 201 + `Location` + SDP answer, DELETE `Location` on stop.
-- **Video** `mid=multiview`: H.264 PT 96, `profile-level-id=64001f;packetization-mode=1;level-asymmetry-allowed=1`
-  (High, matching the encode). Handler chain: `RtcpObserver` -> `H264RtpPacketizer` (start-code
-  separator, 1188-byte fragments, FU-A) -> `ClockedSenderReport` -> `RtcpNackResponder` (2048 packets) ->
-  (`TestLossInjector`, harness only). Each access unit goes through `H264ParameterSetCache`: Annex-B or
-  AVCC in, Annex-B out, AUD and filler dropped, SPS/PPS put in front of any IDR that lacks them. After a
-  (re)connect nothing is sent until an IDR, and an IDR is requested at once.
+- One libdatachannel `PeerConnection`: `disableAutoNegotiation`, MTU 1280, ICE servers from the request.
+- WHIP without trickle:
+  - gather (bounded 3 s);
+  - POST the complete offer (`Content-Type: application/sdp`, `Authorization: Bearer`);
+  - 201 + `Location` + SDP answer;
+  - DELETE `Location` on stop.
+- **Every HTTP request has one TOTAL deadline:**
+  - 8 s for the POST, 1.5 s for the DELETE;
+  - enforced by closing its WinHTTP handle from a watchdog;
+  - a new `set-remote-video-output`, or destruction, cancels the request in flight at once.
+  
+  So disable and app exit never wait on a hanging ingest. Measured: a 1 s request against a server that
+  never answers returns within the bound (before: 4000 ms, WinHTTP's per-phase timeouts); a cancel takes
+  milliseconds (before: 22 s).
+- **libdatachannel callbacks hold only shared objects:**
+  - a `Signal` (mutex and condition variable);
+  - a `FeedbackBridge` (PLI/FIR flag, REMB value);
+  - weak `Session` pointers.
+  
+  They never hold the publisher itself, so a late callback after destruction is harmless.
+- **Video** `mid=multiview`:
+  - H.264 PT 96, `profile-level-id=64001f;packetization-mode=1;level-asymmetry-allowed=1`.
+  - Handler chain: `RtcpObserver` -> `H264RtpPacketizer` (start-code separator, 1188-byte fragments,
+    FU-A) -> `ClockedSenderReport` -> `RtcpNackResponder` (2048 packets) -> (`TestLossInjector`, harness
+    only).
+  - Each access unit goes through `H264ParameterSetCache`. It is keyed to the ENCODER session (its
+    generation), not the PeerConnection, and updated by every unit whether or not a viewer is connected.
+  - After a (re)connect nothing is sent until an IDR, and one is requested at once. It carries the
+    session's SPS/PPS in band even from an encoder that emitted them only once. A new encoder (resize,
+    restart) starts an empty cache.
 - **Audio** `mid=pgm-audio` (Opus PT 111, 128 kbps) and `mid=monitor-audio` (Opus PT 112, 96 kbps):
-  48 kHz stereo, 20 ms frames, `OPUS_APPLICATION_RESTRICTED_LOWDELAY` (CELT, 2.5 ms look-ahead). The video
-  and Program audio share msid `corevideo-multiview` and one CNAME, so a browser lip-syncs them; the monitor
-  is its own stream.
-- **Threads.** Control thread: signalling, connect, supervise, stats, congestion. Media thread: H.264
-  normalisation + RTP send, audio ring drain + Opus encode + send. libdatachannel's own threads only set
-  atomics and notify. Nothing here runs on the render, audio or encoder thread except a bounded copy.
+  - 48 kHz stereo, 20 ms frames, `OPUS_APPLICATION_RESTRICTED_LOWDELAY` (CELT, 2.5 ms look-ahead).
+  - The video and Program audio share msid `corevideo-multiview` and one CNAME, so a browser lip-syncs
+    them. The monitor is its own stream.
+- **Threads:**
+  - Control thread: signalling, connect, supervise, stats, congestion.
+  - Media thread: H.264 normalisation + RTP send, audio ring drain + Opus encode + send, and forwarding
+    the bridge's PLI/FIR to the hub.
 
 ### Never blocking the render and audio threads
 
-- Render thread: unchanged from #1473. The compositor only copies into a free decoupled-export slot or
+- **Render thread:** the compositor only copies into a free decoupled-export slot of an enabled lane, or
   counts `submitRefused`.
-- Encoder thread (hub): the WHIP consumer copies the access unit into a bounded queue (30 units / 8 MiB);
-  overflow drops to the next IDR, requests one and counts `videoQueueOverflow`. `encoderCallbackMaxUs`
-  reports the worst time spent there.
-- Audio worker: `RemoteAudioRing` is a wait-free SPSC ring of preallocated 20 ms slots. A push never locks
-  or allocates; when the media thread has not drained it the block is dropped and counted
-  (`audioRingFull`). The worker pays one relaxed load per bus while no track wants it.
+- **Encoder thread (hub):**
+  - The WHIP consumer copies the access unit into a bounded queue (30 units / 8 MiB).
+  - Overflow drops to the next IDR, requests one and counts `videoQueueOverflow`.
+  - `encoderCallbackMaxUs` reports the worst time spent there.
+- **Audio worker:**
+  - `RemoteAudioRing` is a wait-free SPSC ring of preallocated 20 ms slots. A push never locks or
+    allocates. When the media thread has not drained it, the block is dropped and counted (`audioRingFull`).
+  - A drain is only REQUESTED by the control thread and executed by the consumer at its next `peek()`, so
+    each index keeps one writer.
+  - The worker pays one relaxed load per bus while no track wants it.
 
 ### Audio taps (read-only)
 
@@ -240,8 +279,13 @@ In the audio worker, right after the bus mix:
     nothing.
   - It never falls back to `mon`, which would leak the local operator's listening.
 
-Both taps are stamped with the block's grid time (`outputScheduled100ns`, the shared stream clock the
-RTMP/SRT sender already uses). The buses themselves are not changed: the engine PFL lane owns them.
+**Timestamps.** Each block is stamped with `outputScheduled100ns`. That is the audio worker's SCHEDULED
+TICK START, the time of the block's FIRST sample: the convention the shipping RTMP/SRT sender's shared
+stream clock uses (#538). The ring carries it as `startSteadyNs`. Earlier revisions treated it as the
+block END, which put the audio 20 ms early against the video (finding 7; the red test measured exactly
+-20 ms).
+
+The buses themselves are not changed: the engine PFL lane owns them.
 
 **One consumer per ring.** A publisher drains and flags only the taps its own tracks use. That lets the
 monitor run as its own WHIP session when an ingest takes only one audio track per session (MediaMTX
@@ -249,23 +293,43 @@ does).
 
 ### A/V sync: one media clock
 
-Every RTP timestamp comes from the process steady clock: video = the compositor's submit time of the
-encoded multiview pass (`MultiviewEncodeTap::noteSubmit`); audio = the block's grid time, minus its
-length for the first sample (`OpusFrameAssembler` keeps an exact 960-sample cadence and resyncs only
-on a gap over 20 ms). `RemoteMediaClock` maps that clock onto 90 kHz and 48 kHz from one epoch, and
-`ClockedSenderReport` pairs NTP "now" with the RTP time of "now" on the same mapping. libdatachannel's
-stock `RtcpSrReporter` pairs NTP "now" with the last packet's timestamp, which is late by each track's
-own send delay (about 6 ms for video, 20-40 ms for audio): a built-in skew of 15-35 ms that this removes.
+Every RTP timestamp comes from the process steady clock:
+- **Video:** the compositor's submit time of the encoded multiview pass (`MultiviewEncodeTap::noteSubmit`).
+- **Audio:** the block's first-sample time. `OpusFrameAssembler` keeps an exact 960-sample cadence and
+  resyncs only on a gap over 20 ms.
+
+`RemoteMediaClock` maps that clock onto 90 kHz and 48 kHz from one epoch. `ClockedSenderReport` pairs NTP
+"now" with the RTP time of "now" on the same mapping.
+
+libdatachannel's stock `RtcpSrReporter` pairs NTP "now" with the last packet's timestamp instead. That is
+late by each track's own send delay (about 6 ms for video, 20-40 ms for audio): a built-in skew of
+15-35 ms, which this design removes.
 
 ### Congestion
 
 libdatachannel has a REMB handler but no transport-wide congestion control, and an SFU answers with
-receiver reports, NACKs and PLIs rather than REMB. `WhipBitrateController`, once a second on the video
-receiver report's fraction lost: over 10 % -> x0.70, over 2 % -> x0.85, under 1 % for 5 s -> x1.08, never
-above the configured `videoKbps` nor below max(300, ceiling/8). A REMB, when one arrives, caps it. The
-target goes to the hub's live bitrate. The remote encode is its own NVENC session, so this can only ever
-lower the REMOTE stream; it cannot take bits or sessions from Program recording or streaming, and backing
-off protects a venue uplink the Program stream shares. NACKs are answered from a 2048-packet store.
+receiver reports, NACKs and PLIs rather than REMB.
+
+`WhipBitrateController` runs once a second on the video receiver report's fraction lost:
+
+| Loss | Step |
+|---|---|
+| over 10 % | ×0.70 |
+| over 2 % | ×0.85 |
+| under 1 % for 5 s | ×1.08 |
+
+- The target never goes above the configured `videoKbps` nor below max(300, ceiling/8). A REMB, when one
+  arrives, caps it.
+- **The target is applied only to an encode session WHIP owns alone.**
+  - When WHIP shares a session with an SRT output at the identical profile, the hub refuses the change
+    (finding 4).
+  - WHIP then stays at the shared rate: congestion control is inactive, `sessions.sharedEncode: true`,
+    logged once.
+  - It never lowers another output's picture.
+  - Choosing a different `videoKbps` gives WHIP its own session (and lane), where congestion control works.
+- The remote encode never takes bits or sessions from Program recording or streaming. Backing off
+  protects a venue uplink the Program stream shares.
+- NACKs are answered from a 2048-packet store.
 
 ## Gateway contract (what the gateway lane must broker)
 

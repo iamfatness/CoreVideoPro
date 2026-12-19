@@ -187,7 +187,7 @@ struct MultiviewSrtOutput::Impl {
 
   // ---- pipeline (worker thread owns; the encoder sink and writer touch only
   // the queue and the counters) --------------------------------------------
-  uint64_t consumerId = 0;
+  std::atomic<uint64_t> consumerId{0};
   MultiviewOutputRequest active;
   bool running = false;
 
@@ -372,7 +372,7 @@ struct MultiviewSrtOutput::Impl {
       hubFailed.store(true);
       controlCv.notify_all();
     };
-    consumerId = hub->attach(std::move(consumer));
+    consumerId.store(hub->attach(std::move(consumer)));
     // Bounded by the hub: its picture wait (or forever, with the revision
     // checked here) plus the encoder start.
     const bool forever = request.pictureWaitMs == kMultiviewWaitForever;
@@ -384,7 +384,7 @@ struct MultiviewSrtOutput::Impl {
         return;
       }
       if (revisionChanged(revision)) return;  // stopPipeline (run loop) detaches
-      const auto hubStatus = hub->status();
+      const auto hubStatus = hub->consumerStatus(consumerId.load());
       if (hubStatus.state == "running") break;
       setStatus([&](MultiviewOutputStatus& s) { s.waitingFor = hubStatus.waitingFor; });
       if (!forever && Clock::now() > deadline) {
@@ -396,15 +396,19 @@ struct MultiviewSrtOutput::Impl {
     setStatus([](MultiviewOutputStatus& s) { s.waitingFor.clear(); });
     running = true;  // from here stopPipeline() detaches and stops the muxer
 
-    // 2. The muxer, then the writer that drains what the encoder queued.
+    // 2. The muxer, then the writer that drains what the encoder queued. Its
+    // -r is the fps the session actually encodes (finding 1); under the
+    // identical-profile rule that is this request's fps, never a merged one.
+    auto muxRequest = request;
+    muxRequest.fps = hub->consumerStatus(consumerId.load()).active.fps;
     std::string spawnError;
-    if (!spawnMuxer(request, spawnError)) {
+    if (!spawnMuxer(muxRequest, spawnError)) {
       failLoud("muxer-start-failed", spawnError);
       return;
     }
     startWriter();
-    hub->requestKeyframe();  // a fresh IDR for the muxer's first packet
-    const auto hubStatus = hub->status();
+    hub->requestKeyframe(consumerId.load());  // a fresh IDR for the muxer's first packet
+    const auto hubStatus = hub->consumerStatus(consumerId.load());
     setStatus([&](MultiviewOutputStatus& s) {
       copyHubStatus(s, hubStatus);
       s.muxerLog = muxerLog;
@@ -440,7 +444,7 @@ struct MultiviewSrtOutput::Impl {
       if (!chunk.keyframe) {
         waitingForKeyframe = true;
         lock.unlock();
-        hub->requestKeyframe();
+        hub->requestKeyframe(consumerId.load());
         ::corevideo::core::nativeLogf("[multiview-output] writer behind: dropped %zu access units, waiting for a keyframe\n",
                                       dropped);
         return;
@@ -631,7 +635,7 @@ struct MultiviewSrtOutput::Impl {
   void publishStats(double seconds, uint64_t framesDelta, uint64_t bytesDelta) {
     const auto rate = multiviewRate(framesDelta, bytesDelta, seconds);
     const auto lastChunk = lastChunkSteadyMs.load();
-    const auto hubStatus = hub->status();
+    const auto hubStatus = hub->consumerStatus(consumerId.load());
     bool becameLive = false, becameStalled = false;
     setStatus([&](MultiviewOutputStatus& s) {
       const bool stalled = lastChunk == 0 ? (steadyMs() - s.startedAtSteadyMs > 2000)
@@ -660,10 +664,7 @@ struct MultiviewSrtOutput::Impl {
   void stopPipeline() {
     // Leave the shared encode first: after detach() no onChunk runs. The hub
     // stops the encoder (and the compositor tap) when nobody is left.
-    if (consumerId != 0) {
-      hub->detach(consumerId);
-      consumerId = 0;
-    }
+    if (const uint64_t id = consumerId.exchange(0); id != 0) hub->detach(id);
     hubFailed.store(false);
     {
       std::lock_guard<std::mutex> lock(queueMutex);

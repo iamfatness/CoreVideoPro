@@ -68,8 +68,10 @@ class RemoteMediaClock {
 // Cuts the audio worker's blocks (any length, interleaved stereo float at
 // 48 kHz) into 20 ms Opus frames, each with the steady time of its FIRST sample.
 //
-// A block's time is the audio worker's grid time for that block, which is when
-// its LAST sample was produced, so its first sample is `frames / 48000` earlier.
+// A block's time is the audio worker's scheduled tick start
+// (outputScheduled100ns), which is the time of the block's FIRST sample: the
+// convention the shipping stream sender's shared clock uses (#538), and the one
+// that lines the audio up with a multiview pass submitted at the same instant.
 // Consecutive blocks continue the running sample count (so RTP timestamps
 // advance by exactly 960 per frame, never by jittery wall time) as long as each
 // block lands within `kResyncNs` of where the count says it should. A larger
@@ -89,9 +91,9 @@ class OpusFrameAssembler {
   };
 
   // Returns the number of complete frames appended to `out`.
-  int push(const float* interleaved, int frames, int64_t blockEndSteadyNs, std::vector<Frame>& out) {
+  int push(const float* interleaved, int frames, int64_t blockStartSteadyNs, std::vector<Frame>& out) {
     if (!interleaved || frames <= 0) return 0;
-    const int64_t blockStartNs = blockEndSteadyNs - static_cast<int64_t>(frames) * 1'000'000'000LL / kSampleRate;
+    const int64_t blockStartNs = blockStartSteadyNs;
     if (!anchored_) {
       restart(blockStartNs);
     } else {

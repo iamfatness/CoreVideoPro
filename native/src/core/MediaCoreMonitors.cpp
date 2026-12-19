@@ -252,6 +252,7 @@ rpc::Json remoteVideoJson(const modules::RemoteVideoOutputStatus& s) {
       {"sessions", rpc::Json::Object{
           {"liveGpuEncoders", static_cast<double>(s.liveGpuEncoders)},
           {"sharedEncodeConsumers", s.sharedEncodeConsumers},
+          {"sharedEncode", s.sharedEncode},
           {"recordingActive", s.recordingActive},
           {"probeCeiling", s.probeSessionCeiling},
           {"bitrateChangesRefused", static_cast<double>(s.bitrateChangesRefused)},
@@ -272,7 +273,9 @@ modules::RemoteVideoOutputStatus offRemoteVideoStatus() {
 }  // namespace
 
 std::shared_ptr<modules::MultiviewEncodeHub> MediaCore::multiviewEncodeHubLocked() {
-  if (!multiviewEncodeHub_) multiviewEncodeHub_ = std::make_shared<modules::MultiviewEncodeHub>(multiviewEncodeTap_);
+  if (!multiviewEncodeHub_)
+    multiviewEncodeHub_ = std::make_shared<modules::MultiviewEncodeHub>(
+        std::vector<std::shared_ptr<modules::MultiviewEncodeTap>>{multiviewEncodeTap_, multiviewEncodeTapLane2_});
   return multiviewEncodeHub_;
 }
 

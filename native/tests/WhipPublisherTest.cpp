@@ -23,6 +23,7 @@
 #include "core/Protocol.h"
 #include "modules/H264AccessUnit.h"
 #include "modules/MultiviewEncodeHub.h"
+#include "modules/MultiviewSrtOutput.h"
 #include "modules/RemoteAudioTap.h"
 #include "modules/RemoteMediaClock.h"
 #include "modules/WhipHttpClient.h"
@@ -36,6 +37,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <functional>
 #include <cstring>
 #include <map>
 #include <memory>
@@ -317,24 +319,28 @@ TEST(RemoteMediaClock, MapsOneSteadyClockOntoEveryRtpClock) {
   EXPECT_NEAR(videoSeconds, audioSeconds, 1.0 / 48000.0);
 }
 
+// Convention (review finding 7): the core's audio grid time (outputScheduled100ns)
+// is the SCHEDULED START of the tick, the time of the block's FIRST sample; the
+// shipping stream sender stamps it the same way (#538). The tap carries it as
+// the block's start and the assembler stamps from it.
 TEST(OpusFrameAssembler, StampsEachFrameWithItsFirstSampleAndAdvancesBy960) {
   modules::OpusFrameAssembler a;
   std::vector<float> block(960 * 2, 0.25f);
   std::vector<modules::OpusFrameAssembler::Frame> frames;
-  const int64_t end0 = 10'000'000'000LL;  // the block's LAST sample
-  EXPECT_EQ(a.push(block.data(), 960, end0, frames), 1);
+  const int64_t start0 = 10'000'000'000LL;  // the block's FIRST sample
+  EXPECT_EQ(a.push(block.data(), 960, start0, frames), 1);
   ASSERT_EQ(frames.size(), 1u);
-  EXPECT_EQ(frames[0].firstSampleSteadyNs, end0 - 20'000'000LL);
+  EXPECT_EQ(frames[0].firstSampleSteadyNs, start0) << "a block is stamped by its first sample, not its last";
   EXPECT_EQ(frames[0].pcm.size(), 1920u);
   // 10 ms blocks with jittery grid times keep the exact 20 ms cadence.
   frames.clear();
   std::vector<float> half(480 * 2, 0.5f);
-  EXPECT_EQ(a.push(half.data(), 480, end0 + 10'300'000LL, frames), 0);
-  EXPECT_EQ(a.push(half.data(), 480, end0 + 19'800'000LL, frames), 1);
+  EXPECT_EQ(a.push(half.data(), 480, start0 + 20'300'000LL, frames), 0);
+  EXPECT_EQ(a.push(half.data(), 480, start0 + 29'800'000LL, frames), 1);
   ASSERT_EQ(frames.size(), 1u);
-  EXPECT_EQ(frames[0].firstSampleSteadyNs, end0);
+  EXPECT_EQ(frames[0].firstSampleSteadyNs, start0 + 20'000'000LL);
   modules::RemoteMediaClock clock(0);
-  EXPECT_EQ(clock.rtp(frames[0].firstSampleSteadyNs, 48000, 0) - clock.rtp(end0 - 20'000'000LL, 48000, 0), 960u);
+  EXPECT_EQ(clock.rtp(frames[0].firstSampleSteadyNs, 48000, 0) - clock.rtp(start0, 48000, 0), 960u);
   EXPECT_EQ(a.resyncs(), 0u);
 }
 
@@ -347,8 +353,24 @@ TEST(OpusFrameAssembler, ResyncsOnAGapInsteadOfPlayingLate) {
   // 200 ms of blocks never arrived (the tap dropped them).
   a.push(block.data(), 960, 1'220'000'000LL, frames);
   ASSERT_EQ(frames.size(), 1u);
-  EXPECT_EQ(frames[0].firstSampleSteadyNs, 1'200'000'000LL);
+  EXPECT_EQ(frames[0].firstSampleSteadyNs, 1'220'000'000LL);
   EXPECT_EQ(a.resyncs(), 1u);
+}
+
+// A/V alignment: a multiview pass submitted at T and the audio tick scheduled
+// at T (its first sample) leave with the same media time on their RTP clocks.
+TEST(RemoteMediaClock, AVideoPassAndTheAudioTickAtTheSameInstantGetTheSameMediaTime) {
+  const int64_t t = 7'000'000'000LL;
+  modules::RemoteMediaClock clock(t - 3'000'000'000LL);
+  modules::OpusFrameAssembler a;
+  std::vector<float> block(960 * 2, 0.f);
+  std::vector<modules::OpusFrameAssembler::Frame> frames;
+  a.push(block.data(), 960, t, frames);  // what the audio worker pushes for the tick at T
+  ASSERT_EQ(frames.size(), 1u);
+  const double audioSeconds = static_cast<double>(clock.rtp(frames[0].firstSampleSteadyNs, 48000, 0)) / 48000.0;
+  const double videoSeconds = static_cast<double>(clock.rtp(t, 90000, 0)) / 90000.0;  // unit.contentSteadyNs = T
+  EXPECT_NEAR(audioSeconds, videoSeconds, 1.0 / 48000.0) << "audio is off by "
+      << (audioSeconds - videoSeconds) * 1000.0 << " ms";
 }
 
 // ---- audio tap: wait-free for the audio worker --------------------------------------------
@@ -368,11 +390,17 @@ TEST(RemoteAudioTap, PushNeverWaitsForAStalledConsumerAndCountsTheDrops) {
   EXPECT_LT(worstNs, 2'000'000) << "push must be a bounded copy, never a wait";
   const auto* first = ring.peek();
   ASSERT_TRUE(first);
-  EXPECT_EQ(first->endSteadyNs, 0);
+  EXPECT_EQ(first->startSteadyNs, 0);
   ring.release();
   EXPECT_TRUE(ring.push(pcm.data(), 960, 2, 48000, 1));
   EXPECT_FALSE(ring.push(pcm.data(), 960, 1, 48000, 1)) << "mono is refused, not misread";
-  ring.drain();
+  for (int i = 0; i < 4; ++i) { ASSERT_TRUE(ring.peek()); ring.release(); }  // room for the next push
+  ring.requestDrain();  // any thread
+  EXPECT_TRUE(ring.push(pcm.data(), 960, 2, 48000, 99)) << "the producer keeps working";
+  const auto* after = ring.peek();  // the consumer executes the drain
+  ASSERT_TRUE(after);
+  EXPECT_EQ(after->startSteadyNs, 99) << "only blocks pushed after the drain request remain";
+  ring.release();
   EXPECT_EQ(ring.peek(), nullptr);
 }
 
@@ -390,6 +418,7 @@ class FakeEncoder final : public modules::GpuVideoEncoder {
     std::atomic<int> lastBitrate{0}, liveNow{0};
     std::atomic<int> idrsEmitted{0}, unitsEmitted{0};
     std::atomic<bool> refuseStart{false};
+    std::atomic<bool> parameterSetsOnlyOnce{false};  // later IDRs carry no SPS/PPS
   };
   explicit FakeEncoder(std::shared_ptr<Counters> c) : c_(std::move(c)) {}
   ~FakeEncoder() override { stop(); }
@@ -406,7 +435,9 @@ class FakeEncoder final : public modules::GpuVideoEncoder {
       auto next = std::chrono::steady_clock::now();
       while (running_) {
         const bool idr = seq == 0 || forceIdr_.exchange(false);
-        const auto au = idr ? concat({kAud, sps(), pps(), idrSlice()}) : concat({kAud, pSlice()});
+        const bool withSets = idr && (seq == 0 || !c_->parameterSetsOnlyOnce.load());
+        const auto au = idr ? (withSets ? concat({kAud, sps(), pps(), idrSlice()}) : concat({kAud, idrSlice()}))
+                            : concat({kAud, pSlice()});
         modules::GpuEncodedChunk chunk;
         chunk.data = au.data();
         chunk.size = au.size();
@@ -452,41 +483,56 @@ class FakeEncoder final : public modules::GpuVideoEncoder {
   std::thread thread_;
 };
 
-std::shared_ptr<modules::MultiviewEncodeHub> fakeHub(std::shared_ptr<FakeEncoder::Counters> counters,
-                                                     bool publishPicture = true) {
+std::shared_ptr<modules::MultiviewEncodeTap> publishedTap() {
   auto tap = std::make_shared<modules::MultiviewEncodeTap>();
-  if (publishPicture) tap->publish("0x1234", 1920, 1080, nullptr);
-  return std::make_shared<modules::MultiviewEncodeHub>(
-      tap, [counters] { return std::make_unique<FakeEncoder>(counters); });
+  tap->publish("0x1234", 1920, 1080, nullptr);
+  return tap;
 }
+
+std::shared_ptr<modules::MultiviewEncodeHub> fakeHub(std::shared_ptr<FakeEncoder::Counters> counters,
+                                                     bool publishPicture = true, int lanes = 1) {
+  std::vector<std::shared_ptr<modules::MultiviewEncodeTap>> taps;
+  for (int i = 0; i < lanes; ++i) {
+    auto tap = std::make_shared<modules::MultiviewEncodeTap>();
+    if (publishPicture) tap->publish("0x1234", 1920, 1080, nullptr);
+    taps.push_back(tap);
+  }
+  return std::make_shared<modules::MultiviewEncodeHub>(
+      taps, [counters] { return std::make_unique<FakeEncoder>(counters); });
+}
+
+modules::MultiviewEncodeHub::Consumer consumer(const std::string& name, modules::MultiviewEncodeProfile profile,
+                                               std::function<void(const modules::MultiviewEncodedUnit&)> onUnit = {},
+                                               std::function<void(const std::string&, const std::string&)> onFailure = {}) {
+  modules::MultiviewEncodeHub::Consumer c;
+  c.name = name;
+  c.profile = profile;
+  c.onUnit = onUnit ? std::move(onUnit) : [](const modules::MultiviewEncodedUnit&) {};
+  c.onFailure = std::move(onFailure);
+  return c;
+}
+
+const modules::MultiviewEncodeProfile kSrt30{1920, 1080, 30, 4000, 1.0};
+const modules::MultiviewEncodeProfile kWhip60{1920, 1080, 60, 6000, 1.0};
 
 }  // namespace
 
-TEST(MultiviewEncodeHub, MergesProfilesLargestFastestShortestGopLowestBitrate) {
-  modules::MultiviewEncodeProfile srt{1920, 1080, 30, 4000, 1.0};
-  modules::MultiviewEncodeProfile whip{1280, 720, 60, 6000, 2.0};
-  const auto merged = modules::MultiviewEncodeHub::mergeProfiles({srt, whip});
-  EXPECT_EQ(merged.width, 1920);
-  EXPECT_EQ(merged.fps, 60);
-  EXPECT_EQ(merged.gopSeconds, 1.0);
-  EXPECT_EQ(merged.bitrateKbps, 4000);
-}
+// DESIGN RULE (2026-12-19): one output never degrades another. Consumers share
+// an encoder only with an IDENTICAL profile; a different profile gets its own
+// session (lane); with no free lane the NEWCOMER fails loudly and the running
+// consumer is untouched; nobody's encoder restarts because another attached.
 
-TEST(MultiviewEncodeHub, TwoConsumersShareOneEncoderSession) {
+TEST(MultiviewEncodeHub, IdenticalProfilesShareOneSession) {
   auto counters = std::make_shared<FakeEncoder::Counters>();
-  auto hub = fakeHub(counters);
+  auto hub = fakeHub(counters, true, 2);
   std::atomic<int> a{0}, b{0};
-  modules::MultiviewEncodeHub::Consumer ca{"srt", {1920, 1080, 30, 4000, 1.0}, [&](const auto&) { a++; }, {}};
-  const auto idA = hub->attach(ca);
+  const auto idA = hub->attach(consumer("srt", kSrt30, [&](const auto&) { a++; }));
   ASSERT_TRUE(waitFor([&] { return a.load() > 3; }, 3000));
-  modules::MultiviewEncodeHub::Consumer cb{"whip", {1920, 1080, 30, 3000, 1.0}, [&](const auto&) { b++; }, {}};
-  const auto idB = hub->attach(cb);
+  const auto idB = hub->attach(consumer("whip", kSrt30, [&](const auto&) { b++; }));
   ASSERT_TRUE(waitFor([&] { return b.load() > 3; }, 3000));
-  EXPECT_EQ(counters->starts.load(), 1) << "a bitrate-only change must not take a second session";
-  EXPECT_EQ(counters->liveNow.load(), 1);
-  ASSERT_TRUE(waitFor([&] { return counters->lastBitrate.load() == 3000; }, 2000)) << "lowest bitrate wins, live";
-  hub->setBitrate(idB, 2000);
-  ASSERT_TRUE(waitFor([&] { return counters->lastBitrate.load() == 2000; }, 2000));
+  EXPECT_EQ(counters->starts.load(), 1) << "identical profiles share one encoder session";
+  EXPECT_EQ(hub->consumerStatus(idA).lane, hub->consumerStatus(idB).lane);
+  EXPECT_EQ(hub->consumerStatus(idA).consumers, 2);
   hub->detach(idA);
   const int afterDetach = a.load();
   std::this_thread::sleep_for(std::chrono::milliseconds(200));
@@ -494,35 +540,102 @@ TEST(MultiviewEncodeHub, TwoConsumersShareOneEncoderSession) {
   EXPECT_EQ(counters->liveNow.load(), 1);
   hub->detach(idB);
   ASSERT_TRUE(waitFor([&] { return counters->liveNow.load() == 0; }, 2000)) << "the last detach frees the session";
-  EXPECT_FALSE(hub->tap()->enabled.load());
 }
 
-TEST(MultiviewEncodeHub, AnFpsChangeRestartsTheOneSession) {
+TEST(MultiviewEncodeHub, ADifferentProfileGetsItsOwnSessionAndNeverRestartsTheFirst) {
   auto counters = std::make_shared<FakeEncoder::Counters>();
-  auto hub = fakeHub(counters);
-  std::atomic<int> n{0};
-  const auto id = hub->attach({"srt", {1920, 1080, 30, 4000, 1.0}, [&](const auto&) { n++; }, {}});
-  ASSERT_TRUE(waitFor([&] { return n.load() > 2; }, 3000));
-  const auto id2 = hub->attach({"whip", {1920, 1080, 60, 4000, 2.0}, [&](const auto&) {}, {}});
-  ASSERT_TRUE(waitFor([&] { return counters->starts.load() == 2 && hub->status().active.fps == 60; }, 3000));
-  EXPECT_EQ(counters->liveNow.load(), 1);
-  EXPECT_EQ(hub->tap()->fps.load(), 60);
-  hub->detach(id2);
-  hub->detach(id);
+  auto hub = fakeHub(counters, true, 2);
+  std::atomic<int> a{0}, b{0};
+  std::atomic<int> aFps{0}, bFps{0};
+  std::atomic<int> failures{0};
+  const auto idA = hub->attach(consumer("srt", kSrt30, [&](const auto& u) { a++; aFps = u.fps; },
+                                        [&](const std::string&, const std::string&) { failures++; }));
+  ASSERT_TRUE(waitFor([&] { return a.load() > 3; }, 3000));
+  const auto idB = hub->attach(consumer("whip", kWhip60, [&](const auto& u) { b++; bFps = u.fps; }));
+  ASSERT_TRUE(waitFor([&] { return b.load() > 3; }, 3000));
+  EXPECT_EQ(counters->starts.load(), 2) << "a different profile takes its own session";
+  EXPECT_EQ(counters->stops.load(), 0) << "the running consumer's encoder was never restarted";
+  EXPECT_EQ(aFps.load(), 30);
+  EXPECT_EQ(bFps.load(), 60);
+  EXPECT_NE(hub->consumerStatus(idA).lane, hub->consumerStatus(idB).lane);
+  EXPECT_EQ(hub->consumerStatus(idA).active.fps, 30);
+  EXPECT_EQ(hub->consumerStatus(idA).active.bitrateKbps, 4000);
+  // Detaching the newcomer leaves the first consumer's session alone too.
+  hub->detach(idB);
+  const int before = a.load();
+  std::this_thread::sleep_for(std::chrono::milliseconds(300));
+  EXPECT_GT(a.load(), before + 5) << "the first consumer kept receiving";
+  EXPECT_EQ(counters->stops.load(), 1) << "only the newcomer's session stopped";
+  EXPECT_EQ(failures.load(), 0);
+  hub->detach(idA);
 }
 
-TEST(MultiviewEncodeHub, FailsLoudlyToEveryConsumerAndTakesNoSessionWithoutAPicture) {
+TEST(MultiviewEncodeHub, WithNoFreeLaneOnlyTheNewcomerFailsLoudly) {
+  auto counters = std::make_shared<FakeEncoder::Counters>();
+  auto hub = fakeHub(counters, true, 1);
+  std::atomic<int> a{0}, aFailures{0};
+  std::mutex m;
+  std::string bReason, bSentence;
+  const auto idA = hub->attach(consumer("srt", kSrt30, [&](const auto&) { a++; },
+                                        [&](const std::string&, const std::string&) { aFailures++; }));
+  ASSERT_TRUE(waitFor([&] { return a.load() > 3; }, 3000));
+  const auto idB = hub->attach(consumer("whip", kWhip60, {}, [&](const std::string& r, const std::string& s) {
+    std::lock_guard<std::mutex> lock(m);
+    bReason = r;
+    bSentence = s;
+  }));
+  ASSERT_TRUE(waitFor([&] { std::lock_guard<std::mutex> lock(m); return !bReason.empty(); }, 3000));
+  EXPECT_EQ(bReason, "no-free-encoder-session");
+  EXPECT_FALSE(bSentence.empty());
+  const int before = a.load();
+  std::this_thread::sleep_for(std::chrono::milliseconds(300));
+  EXPECT_GT(a.load(), before + 5) << "the running consumer is untouched";
+  EXPECT_EQ(aFailures.load(), 0) << "a failure reaches only the consumer it belongs to";
+  EXPECT_EQ(counters->starts.load(), 1);
+  EXPECT_EQ(counters->stops.load(), 0);
+  EXPECT_EQ(hub->consumerStatus(idA).active.fps, 30);
+  hub->detach(idB);
+  hub->detach(idA);
+}
+
+TEST(MultiviewEncodeHub, BitrateChangesApplyOnlyToAnOwnedSession) {
+  auto counters = std::make_shared<FakeEncoder::Counters>();
+  auto hub = fakeHub(counters, true, 2);
+  const auto idA = hub->attach(consumer("srt", kSrt30));
+  ASSERT_TRUE(waitFor([&] { return hub->consumerStatus(idA).state == "running"; }, 3000));
+  const auto idB = hub->attach(consumer("whip", kSrt30));
+  ASSERT_TRUE(waitFor([&] { return hub->consumerStatus(idB).state == "running"; }, 3000));
+  EXPECT_FALSE(hub->setBitrate(idB, 2000)) << "a shared session never changes rate for one consumer";
+  std::this_thread::sleep_for(std::chrono::milliseconds(200));
+  EXPECT_EQ(counters->bitrateChanges.load(), 0);
+  EXPECT_EQ(hub->consumerStatus(idA).active.bitrateKbps, 4000);
+  hub->detach(idA);
+  ASSERT_TRUE(waitFor([&] { return hub->consumerStatus(idB).consumers == 1; }, 2000));
+  EXPECT_TRUE(hub->setBitrate(idB, 2000)) << "an owned session takes live rate changes";
+  ASSERT_TRUE(waitFor([&] { return counters->lastBitrate.load() == 2000; }, 2000));
+  // A newcomer asking the original profile does not join the lowered session.
+  const auto idC = hub->attach(consumer("srt", kSrt30));
+  ASSERT_TRUE(waitFor([&] { return hub->consumerStatus(idC).state == "running"; }, 3000));
+  EXPECT_NE(hub->consumerStatus(idC).lane, hub->consumerStatus(idB).lane);
+  EXPECT_EQ(hub->consumerStatus(idC).active.bitrateKbps, 4000);
+  hub->detach(idC);
+  hub->detach(idB);
+}
+
+TEST(MultiviewEncodeHub, FailsLoudlyAndTakesNoSessionWithoutAPicture) {
   auto counters = std::make_shared<FakeEncoder::Counters>();
   auto hub = fakeHub(counters, /*publishPicture=*/false);
   std::mutex m;
   std::string reason;
-  const auto id = hub->attach({"whip", {}, [](const auto&) {}, [&](const std::string& r, const std::string&) {
-                                 std::lock_guard<std::mutex> lock(m);
-                                 reason = r;
-                               }});
-  ASSERT_TRUE(waitFor([&] { std::lock_guard<std::mutex> lock(m); return !reason.empty(); }, 6000));
+  auto profile = kSrt30;
+  profile.pictureWaitMs = 300;
+  const auto id = hub->attach(consumer("whip", profile, {}, [&](const std::string& r, const std::string&) {
+    std::lock_guard<std::mutex> lock(m);
+    reason = r;
+  }));
+  ASSERT_TRUE(waitFor([&] { std::lock_guard<std::mutex> lock(m); return !reason.empty(); }, 3000));
   EXPECT_EQ(reason, "no-multiview-picture");
-  EXPECT_EQ(hub->status().state, "failed");
+  EXPECT_EQ(hub->consumerStatus(id).state, "failed");
   EXPECT_EQ(counters->starts.load(), 0);
   EXPECT_FALSE(hub->tap()->enabled.load());
   hub->detach(id);
@@ -533,25 +646,52 @@ TEST(MultiviewEncodeHub, NamesARefusedSession) {
   counters->refuseStart = true;
   auto hub = fakeHub(counters);
   std::atomic<bool> failed{false};
-  const auto id = hub->attach({"whip", {}, [](const auto&) {}, [&](const std::string& r, const std::string& s) {
-                                 if (r == "no-free-encoder-session" && s.find("Free a session") != std::string::npos)
-                                   failed = true;
-                               }});
+  const auto id = hub->attach(consumer("whip", kSrt30, {}, [&](const std::string& r, const std::string& s) {
+    if (r == "no-free-encoder-session" && s.find("Free a session") != std::string::npos) failed = true;
+  }));
   ASSERT_TRUE(waitFor([&] { return failed.load(); }, 5000));
   hub->detach(id);
 }
 
-TEST(MultiviewEncodeHub, RateLimitsKeyframeRequests) {
+TEST(MultiviewEncodeHub, DetachWaitsForAnInFlightFailureCallbackAndNeverCallsAgain) {
+  auto counters = std::make_shared<FakeEncoder::Counters>();
+  auto hub = fakeHub(counters, /*publishPicture=*/false);
+  std::atomic<bool> inCallback{false}, callbackDone{false};
+  std::atomic<int> calls{0};
+  auto profile = kSrt30;
+  profile.pictureWaitMs = 100;
+  const auto id = hub->attach(consumer("whip", profile, {}, [&](const std::string&, const std::string&) {
+    calls++;
+    inCallback = true;
+    std::this_thread::sleep_for(std::chrono::milliseconds(400));
+    callbackDone = true;
+  }));
+  ASSERT_TRUE(waitFor([&] { return inCallback.load(); }, 3000));
+  hub->detach(id);
+  EXPECT_TRUE(callbackDone.load()) << "detach returned while the consumer's failure callback was still running";
+  const int callsAtDetach = calls.load();
+  std::this_thread::sleep_for(std::chrono::milliseconds(300));
+  EXPECT_EQ(calls.load(), callsAtDetach) << "a detached consumer was called again";
+}
+
+TEST(MultiviewEncodeHub, KeyframeRequestsAreCoalescedAndDeferredNeverDropped) {
   auto counters = std::make_shared<FakeEncoder::Counters>();
   auto hub = fakeHub(counters);
-  const auto id = hub->attach({"whip", {}, [](const auto&) {}, {}});
-  ASSERT_TRUE(waitFor([&] { return hub->status().state == "running"; }, 3000));
+  const auto id = hub->attach(consumer("whip", kSrt30));
+  // Asked before the encoder exists: applied once it runs, not dropped.
+  hub->requestKeyframe(id);
+  ASSERT_TRUE(waitFor([&] { return hub->consumerStatus(id).state == "running"; }, 3000));
+  ASSERT_TRUE(waitFor([&] { return counters->keyframeRequests.load() >= 1; }, 1000))
+      << "a request made while the encoder was starting was dropped";
   std::this_thread::sleep_for(std::chrono::milliseconds(300));
-  for (int i = 0; i < 10; ++i) hub->requestKeyframe();  // a PLI burst
-  EXPECT_EQ(counters->keyframeRequests.load(), 1);
-  std::this_thread::sleep_for(std::chrono::milliseconds(300));
-  hub->requestKeyframe();
-  EXPECT_EQ(counters->keyframeRequests.load(), 2);
+  const int before = counters->keyframeRequests.load();
+  for (int i = 0; i < 10; ++i) hub->requestKeyframe(id);  // a PLI burst: one IDR
+  std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  hub->requestKeyframe(id);  // inside the 250 ms spacing: deferred, not dropped
+  ASSERT_TRUE(waitFor([&] { return counters->keyframeRequests.load() >= before + 2; }, 1000))
+      << "a request inside the spacing window was dropped";
+  std::this_thread::sleep_for(std::chrono::milliseconds(400));
+  EXPECT_EQ(counters->keyframeRequests.load(), before + 2) << "a burst must coalesce, not multiply";
   hub->detach(id);
 }
 
@@ -1044,6 +1184,216 @@ TEST(WhipPublisher, AServerErrorReconnectsWithBackoff) {
   modules::RemoteVideoOutputRequest off;
   ASSERT_TRUE(rig.publisher->configure(off).ok);
   ASSERT_TRUE(waitFor([&] { return rig.counters->liveNow.load() == 0; }, 3000));
+}
+
+
+// Review finding 6: a hanging ingest never holds disable or exit hostage.
+namespace {
+// Accepts connections and never answers until released.
+class HangingHttpServer {
+ public:
+  HangingHttpServer() {
+    WSADATA wsa;
+    WSAStartup(MAKEWORD(2, 2), &wsa);
+    listen_ = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    bind(listen_, reinterpret_cast<sockaddr*>(&addr), sizeof(addr));
+    int len = sizeof(addr);
+    getsockname(listen_, reinterpret_cast<sockaddr*>(&addr), &len);
+    port_ = ntohs(addr.sin_port);
+    ::listen(listen_, 8);
+    thread_ = std::thread([this] {
+      while (!stop_) {
+        SOCKET c = accept(listen_, nullptr, nullptr);
+        if (c == INVALID_SOCKET) return;
+        accepted_++;
+        std::lock_guard<std::mutex> lock(mutex_);
+        held_.push_back(c);  // read nothing, answer nothing
+      }
+    });
+  }
+  ~HangingHttpServer() {
+    stop_ = true;
+    closesocket(listen_);
+    if (thread_.joinable()) thread_.join();
+    for (auto c : held_) closesocket(c);
+  }
+  int port() const { return port_; }
+  int accepted() const { return accepted_.load(); }
+
+ private:
+  SOCKET listen_ = INVALID_SOCKET;
+  int port_ = 0;
+  std::atomic<bool> stop_{false};
+  std::atomic<int> accepted_{0};
+  std::thread thread_;
+  std::mutex mutex_;
+  std::vector<SOCKET> held_;
+};
+}  // namespace
+
+TEST(WhipHttp, CancelInFlightEndsAHangingRequestAtOnce) {
+  HangingHttpServer server;
+  auto client = modules::createPlatformWhipHttpClient();
+  modules::WhipHttpRequest post;
+  post.method = "POST";
+  post.url = "http://127.0.0.1:" + std::to_string(server.port()) + "/whip";
+  post.body = "v=0\r\n";
+  post.timeoutMs = 20000;
+  std::thread canceller([&] {
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    client->cancelInFlight();
+  });
+  const auto t0 = std::chrono::steady_clock::now();
+  const auto response = client->send(post);
+  const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+  canceller.join();
+  EXPECT_NE(response.transportError, "");
+  EXPECT_LT(ms, 1500) << "cancel took " << ms << " ms";
+}
+
+TEST(WhipHttp, ATotalDeadlineBoundsTheWholeRequest) {
+  HangingHttpServer server;
+  auto client = modules::createPlatformWhipHttpClient();
+  modules::WhipHttpRequest post;
+  post.method = "POST";
+  post.url = "http://127.0.0.1:" + std::to_string(server.port()) + "/whip";
+  post.body = "v=0\r\n";
+  post.timeoutMs = 1000;
+  const auto t0 = std::chrono::steady_clock::now();
+  const auto response = client->send(post);
+  const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+  EXPECT_NE(response.transportError, "");
+  EXPECT_LT(ms, 1600) << "a 1 s request took " << ms << " ms";
+}
+
+TEST(WhipPublisher, DisableAndDestructionNeverWaitOnAHangingIngest) {
+  HangingHttpServer server;
+  auto rig = std::make_unique<WhipRig>();
+  auto request = validWhip();
+  request.whipUrl = "http://127.0.0.1:" + std::to_string(server.port()) + "/whip";
+  ASSERT_TRUE(rig->publisher->configure(request).ok);
+  ASSERT_TRUE(waitFor([&] { return server.accepted() >= 1; }, 5000)) << "the POST never reached the ingest";
+  std::this_thread::sleep_for(std::chrono::milliseconds(200));
+  modules::RemoteVideoOutputRequest off;
+  auto t0 = std::chrono::steady_clock::now();
+  ASSERT_TRUE(rig->publisher->configure(off).ok);
+  EXPECT_TRUE(waitFor([&] { return rig->publisher->status().state == "off"; }, 2000))
+      << "disable waited on the hanging POST: state=" << rig->publisher->status().state;
+  // Exit while a POST hangs: the destructor is bounded too.
+  ASSERT_TRUE(rig->publisher->configure(request).ok);
+  ASSERT_TRUE(waitFor([&] { return server.accepted() >= 2; }, 5000));
+  t0 = std::chrono::steady_clock::now();
+  rig->publisher.reset();
+  const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+  EXPECT_LT(ms, 2500) << "destruction took " << ms << " ms";
+}
+
+// Review finding 5: libdatachannel callbacks may fire after the publisher is
+// gone; destroying it mid-connect, repeatedly, must be safe.
+TEST(WhipPublisher, DestroyingMidConnectIsSafe) {
+  LoopbackIngest ingest;
+  FakeHttpServer server([&](const HttpExchange& ex) {
+    HttpReply r;
+    if (ex.method == "POST") {
+      r.status = 201;
+      r.headers = {{"Location", "/whip/s"}, {"Content-Type", "application/sdp"}};
+      r.body = ingest.answer(ex.body);
+    }
+    return r;
+  });
+  for (int i = 0; i < 8; ++i) {
+    WhipRig rig;
+    auto request = validWhip();
+    request.whipUrl = "http://127.0.0.1:" + std::to_string(server.port()) + "/whip";
+    ASSERT_TRUE(rig.publisher->configure(request).ok);
+    std::this_thread::sleep_for(std::chrono::milliseconds(40 * i));
+  }  // each rig (publisher, hub) destroyed at a different point of the connect
+  EXPECT_TRUE(true) << "no crash";
+}
+
+// Review finding 9: an encoder that sends SPS/PPS only once must still give a
+// reconnected viewer a decodable IDR (the cache belongs to the encode session,
+// not to the PeerConnection).
+TEST(WhipPublisher, AReconnectedViewerGetsAnIdrWithParameterSets) {
+  std::mutex ingestMutex;
+  std::vector<std::shared_ptr<LoopbackIngest>> ingests;
+  FakeHttpServer server([&](const HttpExchange& ex) {
+    HttpReply r;
+    if (ex.method == "POST") {
+      auto ingest = std::make_shared<LoopbackIngest>();
+      r.status = 201;
+      r.headers = {{"Location", "/whip/session"}, {"Content-Type", "application/sdp"}};
+      r.body = ingest->answer(ex.body);
+      std::lock_guard<std::mutex> lock(ingestMutex);
+      ingests.push_back(ingest);
+    } else {
+      r.status = 200;
+    }
+    return r;
+  });
+  WhipRig rig;
+  rig.counters->parameterSetsOnlyOnce = true;
+  auto request = validWhip();
+  request.whipUrl = "http://127.0.0.1:" + std::to_string(server.port()) + "/whip";
+  request.fps = 30;
+  ASSERT_TRUE(rig.publisher->configure(request).ok);
+  const auto first = [&] { std::lock_guard<std::mutex> lock(ingestMutex); return ingests.empty() ? nullptr : ingests[0]; };
+  ASSERT_TRUE(waitFor([&] { auto i = first(); return i && i->idrFrames.load() >= 1; }, 10000));
+  // The viewer's side goes away: the publisher reconnects with a new session.
+  first()->pc->close();
+  ASSERT_TRUE(waitFor([&] { std::lock_guard<std::mutex> lock(ingestMutex); return ingests.size() >= 2; }, 25000))
+      << "no reconnect: state=" << rig.publisher->status().state << " reason=" << rig.publisher->status().reason;
+  std::shared_ptr<LoopbackIngest> second;
+  {
+    std::lock_guard<std::mutex> lock(ingestMutex);
+    second = ingests[1];
+  }
+  ASSERT_TRUE(waitFor([&] { return second->idrFrames.load() >= 1; }, 8000))
+      << "the reconnected viewer never got an IDR (frames=" << second->videoFrames.load() << ")";
+  std::lock_guard<std::mutex> lock(second->mutex);
+  ASSERT_GE(second->firstIdr.size(), 17u);
+  EXPECT_EQ(std::vector<uint8_t>(second->firstIdr.begin(), second->firstIdr.begin() + 4 + 13),
+            sps()) << "the IDR after the reconnect must carry SPS/PPS in band";
+}
+
+// The design rule seen from the SRT output: a WHIP consumer with a different
+// profile attaching to and detaching from the core's hub never restarts or
+// changes the SRT encode.
+TEST(MultiviewSrtOutput, AConsumerWithADifferentProfileLeavesSrtUntouched) {
+  auto counters = std::make_shared<FakeEncoder::Counters>();
+  auto hub = fakeHub(counters, true, 2);
+  modules::MultiviewSrtOutputOptions options;
+  options.muxerCommand = [](const std::string&, int) {
+    return std::vector<std::string>{"C:\\Windows\\System32\\findstr.exe", "zzzzqqqq"};  // reads stdin to EOF
+  };
+  modules::MultiviewSrtOutput srt(hub, options);
+  modules::MultiviewOutputRequest request;
+  request.enabled = true;
+  request.url = "srt://127.0.0.1:9?mode=caller";
+  request.fps = 30;
+  request.bitrateKbps = 4000;
+  ASSERT_TRUE(srt.configure(request).ok);
+  ASSERT_TRUE(waitFor([&] { return srt.status().state == "live"; }, 8000)) << srt.status().error;
+  ASSERT_TRUE(waitFor([&] { return srt.status().fpsOut > 25; }, 3000));
+  const int startsBefore = counters->starts.load();
+  const auto whip = hub->attach(consumer("whip", kWhip60));
+  ASSERT_TRUE(waitFor([&] { return hub->consumerStatus(whip).state == "running"; }, 3000));
+  std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+  auto s = srt.status();
+  EXPECT_EQ(s.state, "live");
+  EXPECT_EQ(counters->stops.load(), 0) << "the SRT encode was restarted when WHIP attached";
+  EXPECT_EQ(counters->starts.load(), startsBefore + 1) << "WHIP took its own session";
+  EXPECT_NEAR(s.fpsOut, 30.0, 3.0) << "SRT must keep its own 30 fps";
+  EXPECT_EQ(s.sharedConsumers, 1) << "SRT's session is not shared with a different profile";
+  hub->detach(whip);
+  std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+  s = srt.status();
+  EXPECT_EQ(s.state, "live");
+  EXPECT_EQ(counters->stops.load(), 1) << "only WHIP's session stopped";
+  EXPECT_NEAR(s.fpsOut, 30.0, 3.0);
 }
 
 #endif  // _WIN32

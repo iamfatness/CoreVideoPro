@@ -1401,6 +1401,9 @@ class MediaCore {
   // once set-multiview-output is first sent. Declared after modules_, so the
   // encoder stops before the compositor and its export go away.
   std::shared_ptr<modules::MultiviewEncodeTap> multiviewEncodeTap_ = std::make_shared<modules::MultiviewEncodeTap>();
+  // CVP Remote: the second encoder export lane, so an output with a different
+  // profile gets its own encode session instead of degrading the first.
+  std::shared_ptr<modules::MultiviewEncodeTap> multiviewEncodeTapLane2_ = std::make_shared<modules::MultiviewEncodeTap>();
   mutable std::mutex multiviewOutputMutex_;
   // CVP Remote video: ONE hardware encode of the multiview, shared by the SRT
   // output and the WHIP publisher (created on first use, under the mutex

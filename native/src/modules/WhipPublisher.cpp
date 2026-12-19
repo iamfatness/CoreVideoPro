@@ -101,6 +101,7 @@ struct TrackFeedback {
   uint64_t nack = 0, nackLost = 0, pli = 0, fir = 0;
   int64_t rembBps = -1;
   uint64_t rtpBytes = 0, rtpPackets = 0;  // sent, all packets incl. retransmissions
+  int64_t lastRtcpMs = 0;                 // steady ms of the last RTCP from the peer
 };
 
 // Incoming: parse RTCP about this track's SSRC, count it, and act on PLI/FIR
@@ -119,6 +120,10 @@ class RtcpObserver final : public rtc::MediaHandler {
       if (!looksLikeRtcp(data, message->size())) continue;
       RtcpFeedback parsed;
       parseRtcpFeedback(data, message->size(), ssrc_, parsed);
+      {
+        std::lock_guard<std::mutex> lock(fb_->mutex);
+        fb_->lastRtcpMs = steadyMs();
+      }
       bool keyframe = false;
       int64_t remb = -1;
       {
@@ -239,6 +244,18 @@ class TestLossInjector final : public rtc::MediaHandler {
   std::uniform_real_distribution<double> dist_{0.0, 1.0};
 };
 
+// Review finding 5: libdatachannel calls back on its own threads, possibly
+// after the publisher is gone. Callbacks therefore hold only these shared
+// objects (and weak Session pointers), never the publisher itself.
+struct Signal {
+  std::mutex mutex;
+  std::condition_variable cv;
+};
+struct FeedbackBridge {
+  std::atomic<bool> keyframeWanted{false};  // a PLI/FIR arrived; the media thread asks the hub
+  std::atomic<int64_t> remb{-1};
+};
+
 struct OpusTrack {
   std::shared_ptr<rtc::Track> track;
   std::shared_ptr<rtc::RtpPacketizationConfig> config;
@@ -296,6 +313,7 @@ struct WhipPublisher::Impl {
   }
 
   ~Impl() {
+    http->cancelInFlight();
     {
       std::lock_guard<std::mutex> lock(controlMutex);
       exiting = true;
@@ -314,8 +332,10 @@ struct WhipPublisher::Impl {
   std::unique_ptr<IWhipHttpClient> http;
 
   // ---- control ---------------------------------------------------------------
-  std::mutex controlMutex;
-  std::condition_variable controlCv;
+  std::shared_ptr<Signal> signal = std::make_shared<Signal>();
+  std::mutex& controlMutex = signal->mutex;
+  std::condition_variable& controlCv = signal->cv;
+  std::shared_ptr<FeedbackBridge> bridge = std::make_shared<FeedbackBridge>();
   RemoteVideoOutputRequest desired;
   uint64_t desiredRevision = 0;
   bool exiting = false;
@@ -335,6 +355,7 @@ struct WhipPublisher::Impl {
     std::vector<uint8_t> bytes;
     bool keyframe = false;
     int64_t contentSteadyNs = 0;
+    uint64_t generation = 0;  // the encoder session that produced it
   };
   std::mutex mediaMutex;
   std::condition_variable mediaCv;
@@ -344,7 +365,9 @@ struct WhipPublisher::Impl {
   bool mediaExiting = false;
   std::thread media;
 
-  uint64_t hubConsumer = 0;
+  std::atomic<uint64_t> hubConsumer{0};
+  bool sharedEncodeLogged = false;
+  std::atomic<bool> sharedEncode{false};
   WhipBitrateController controller;
   // The taps this publisher owns (each ring has ONE consumer: a second
   // publisher may own the other bus, e.g. monitor audio as its own WHIP
@@ -382,7 +405,7 @@ struct WhipPublisher::Impl {
 
   void requestKeyframe() {
     keyframeRequests.fetch_add(1, std::memory_order_relaxed);
-    if (options.hub) options.hub->requestKeyframe();
+    if (const uint64_t id = hubConsumer.load(); options.hub && id != 0) options.hub->requestKeyframe(id);
   }
 
   // ---- hub consumer (encoder thread) ------------------------------------------
@@ -392,6 +415,7 @@ struct WhipPublisher::Impl {
     copy.bytes.assign(unit.chunk->data, unit.chunk->data + unit.chunk->size);
     copy.keyframe = unit.chunk->keyframe;
     copy.contentSteadyNs = unit.contentSteadyNs;
+    copy.generation = unit.encoderGeneration;
     bool askKeyframe = false;
     {
       std::lock_guard<std::mutex> lock(mediaMutex);
@@ -425,7 +449,11 @@ struct WhipPublisher::Impl {
 
   // ---- media thread ------------------------------------------------------------
   void runMedia() {
+    // SPS/PPS belong to the ENCODER session that produced them, not to a
+    // PeerConnection (finding 9): a reconnect keeps them so the next IDR can
+    // carry them in band; a new encoder (resize, restart) starts empty.
     H264ParameterSetCache parameterSets;
+    uint64_t parameterSetsGeneration = 0;
     std::vector<OpusFrameAssembler::Frame> frames;
     std::vector<unsigned char> packet(4000);
     std::shared_ptr<Session> current;
@@ -438,22 +466,29 @@ struct WhipPublisher::Impl {
         batch.swap(units);
         unitBytes = 0;
       }
+      if (bridge->keyframeWanted.exchange(false)) requestKeyframe();  // a receiver's PLI/FIR
       {
         std::lock_guard<std::mutex> lock(sessionMutex);
         if (current != session) {
           current = session;
-          parameterSets.reset();
           frames.clear();
         }
       }
       const bool connected = live.load(std::memory_order_acquire) && current;
       // Video.
       for (auto& unit : batch) {
+        // Every unit of the encode session updates the SPS/PPS cache, sent or
+        // not: the encoder may emit its parameter sets only once, before any
+        // viewer connected, and a later IDR still has to carry them.
+        if (unit.generation != parameterSetsGeneration) {
+          parameterSets.reset();
+          parameterSetsGeneration = unit.generation;
+        }
+        const auto au = parameterSets.normalize(unit.bytes.data(), unit.bytes.size());
         if (!connected || !current->video) {
           droppedNotConnected.fetch_add(1, std::memory_order_relaxed);
           continue;
         }
-        const auto au = parameterSets.normalize(unit.bytes.data(), unit.bytes.size());
         if (au.annexB.empty()) {
           droppedSendFailed.fetch_add(1, std::memory_order_relaxed);
           continue;
@@ -461,6 +496,7 @@ struct WhipPublisher::Impl {
         if (needKeyframe.load(std::memory_order_relaxed)) {
           if (!au.idr || au.missingParameterSets) {
             droppedWaitingIdr.fetch_add(1, std::memory_order_relaxed);
+            if (au.missingParameterSets) requestKeyframe();  // ask again; the hub coalesces
             continue;
           }
           needKeyframe.store(false, std::memory_order_relaxed);
@@ -501,7 +537,7 @@ struct WhipPublisher::Impl {
         continue;
       }
       frames.clear();
-      track->assembler.push(block->pcm.data(), block->frames, block->endSteadyNs, frames);
+      track->assembler.push(block->pcm.data(), block->frames, block->startSteadyNs, frames);
       ring->release();
       for (const auto& frame : frames) {
         const int bytes = opus_encode_float(track->encoder, frame.pcm.data(), OpusFrameAssembler::kFrameSamples,
@@ -586,7 +622,8 @@ struct WhipPublisher::Impl {
                     &droppedAudioNotConnected, &droppedTestLoss, &keyframeRequests})
       c->store(0);
     callbackMaxNs.store(0);
-    remb.store(-1);
+    bridge->remb.store(-1);
+    bridge->keyframeWanted.store(false);
 
     // 1. The shared multiview encode: a session is taken (or refused) BEFORE
     // anything is published, so an exhausted machine fails by name at once.
@@ -616,7 +653,9 @@ struct WhipPublisher::Impl {
         hubFailed.store(true);
         controlCv.notify_all();
       };
-      hubConsumer = options.hub->attach(std::move(consumer));
+      hubConsumer.store(options.hub->attach(std::move(consumer)));
+      sharedEncode.store(false);
+      sharedEncodeLogged = false;
       // Bounded by the hub's own picture wait (+ the encoder start); the
       // forever form still leaves at once on a new request.
       const bool forever = request.pictureWaitMs < 0;
@@ -624,7 +663,7 @@ struct WhipPublisher::Impl {
       for (;;) {
         if (takeHubFailure(rev)) return;
         if (revisionMoved(rev)) return;
-        if (options.hub->status().state == "running") break;
+        if (options.hub->consumerStatus(hubConsumer.load()).state == "running") break;
         if (!forever && Clock::now() > deadline) {
           failParked("encoder-start-timeout", "The shared multiview encoder did not start in time.", rev);
           return;
@@ -633,12 +672,12 @@ struct WhipPublisher::Impl {
       }
     }
     if (options.audioTaps && request.programAudio) {
-      options.audioTaps->program.drain();
+      options.audioTaps->program.requestDrain();
       ownsProgram.store(true, std::memory_order_release);
       options.audioTaps->program.wanted.store(true, std::memory_order_release);
     }
     if (options.audioTaps && request.monitorAudio) {
-      options.audioTaps->monitor.drain();
+      options.audioTaps->monitor.requestDrain();
       ownsMonitor.store(true, std::memory_order_release);
       options.audioTaps->monitor.wanted.store(true, std::memory_order_release);
     }
@@ -712,24 +751,25 @@ struct WhipPublisher::Impl {
       config.mtu = 1280;
       s->pc = std::make_shared<rtc::PeerConnection>(config);
       std::weak_ptr<Session> weak = s;
-      s->pc->onStateChange([this, weak](rtc::PeerConnection::State state) {
+      const std::shared_ptr<Signal> sig = signal;
+      s->pc->onStateChange([sig, weak](rtc::PeerConnection::State state) {
         if (auto self = weak.lock()) {
           self->pcState.store(static_cast<int>(state));
           if (state == rtc::PeerConnection::State::Connected) self->everConnected.store(true);
         }
-        controlCv.notify_all();
+        sig->cv.notify_all();
       });
-      s->pc->onIceStateChange([this, weak](rtc::PeerConnection::IceState state) {
+      s->pc->onIceStateChange([sig, weak](rtc::PeerConnection::IceState state) {
         if (auto self = weak.lock()) {
           self->iceState.store(static_cast<int>(state));
           if (state == rtc::PeerConnection::IceState::Connected || state == rtc::PeerConnection::IceState::Completed)
             self->everIceConnected.store(true);
         }
-        controlCv.notify_all();
+        sig->cv.notify_all();
       });
-      s->pc->onGatheringStateChange([this, weak](rtc::PeerConnection::GatheringState state) {
+      s->pc->onGatheringStateChange([sig, weak](rtc::PeerConnection::GatheringState state) {
         if (auto self = weak.lock()) self->gathering.store(static_cast<int>(state));
-        controlCv.notify_all();
+        sig->cv.notify_all();
       });
       std::random_device rd;
       s->clock = RemoteMediaClock(remoteSteadyNowNs());
@@ -747,8 +787,8 @@ struct WhipPublisher::Impl {
         s->videoConfig->timestamp = s->videoBase;
         auto observer = std::make_shared<RtcpObserver>(
             ssrc, s->videoFb,
-            [this] { requestKeyframe(); },
-            [this](int64_t bps) { remb.store(bps); });
+            [b = bridge] { b->keyframeWanted.store(true); },
+            [b = bridge](int64_t bps) { b->remb.store(bps); });
         auto packetizer = std::make_shared<rtc::H264RtpPacketizer>(rtc::NalUnit::Separator::StartSequence,
                                                                    s->videoConfig, kRtpMaxFragment);
         observer->addToChain(packetizer);
@@ -876,8 +916,6 @@ struct WhipPublisher::Impl {
     return Outcome::Live;
   }
 
-  std::atomic<int64_t> remb{-1};
-
   Outcome superviseLive(const RemoteVideoOutputRequest& request, uint64_t rev, std::string& reason,
                         std::string& sentence) {
     std::shared_ptr<Session> s;
@@ -895,6 +933,21 @@ struct WhipPublisher::Impl {
       if (state == rtc::PeerConnection::State::Failed || state == rtc::PeerConnection::State::Closed) {
         reason = "ice-failed";
         sentence = "The connection to the WHIP server was lost (ICE failed).";
+        return Outcome::Retry;
+      }
+      // A peer that has been sending RTCP and then goes silent is gone (an SFU
+      // restart, a vanished viewer side) long before ICE consent expires
+      // (~30 s): reconnect after 10 s of silence.
+      int64_t lastRtcp = 0;
+      for (const auto* fbp : {s->videoFb.get(), s->program ? s->program->fb.get() : nullptr,
+                              s->monitor ? s->monitor->fb.get() : nullptr}) {
+        if (!fbp) continue;
+        std::lock_guard<std::mutex> lock(const_cast<TrackFeedback*>(fbp)->mutex);
+        lastRtcp = std::max(lastRtcp, fbp->lastRtcpMs);
+      }
+      if (lastRtcp > 0 && steadyMs() - lastRtcp > 10000) {
+        reason = "peer-silent";
+        sentence = "The WHIP server stopped sending RTCP for 10 s; the session is gone.";
         return Outcome::Retry;
       }
       if (state == rtc::PeerConnection::State::Disconnected) {
@@ -936,15 +989,16 @@ struct WhipPublisher::Impl {
         audioBytes += t->fb->rtpBytes;
         if (fb.rttMs < 0 && t->fb->rttMs >= 0) fb.rttMs = t->fb->rttMs;
       }
-      if (const int64_t r = remb.exchange(-1); r >= 0) {
-        if (controller.onRemb(static_cast<int>(r / 1000))) options.hub->setBitrate(hubConsumer, controller.targetKbps());
+      if (const int64_t r = bridge->remb.exchange(-1); r >= 0) {
+        if (controller.onRemb(static_cast<int>(r / 1000))) applyTarget();
         fb.rembKbps = r / 1000;
       }
       if (request.multiview && controller.onSecond(loss)) {
-        options.hub->setBitrate(hubConsumer, controller.targetKbps());
-        log(formatLog("[remote-video] congestion: loss=%.1f%% target=%d kbps", loss * 100.0, controller.targetKbps()));
+        if (applyTarget())
+          log(formatLog("[remote-video] congestion: loss=%.1f%% target=%d kbps", loss * 100.0, controller.targetKbps()));
       }
-      const auto hub = options.hub ? options.hub->status() : MultiviewEncodeHubStatus{};
+      const auto hub = options.hub && hubConsumer.load() ? options.hub->consumerStatus(hubConsumer.load())
+                                                          : MultiviewEncodeHubStatus{};
       const uint64_t frames = videoFramesSent.load();
       setStatus([&](RemoteVideoOutputStatus& st) {
         st.pcState = pcStateName(static_cast<rtc::PeerConnection::State>(s->pcState.load()));
@@ -971,12 +1025,33 @@ struct WhipPublisher::Impl {
     }
   }
 
+  // Review finding 4: congestion control may change only an encode session this
+  // publisher owns alone. On a shared session (an SRT output with the identical
+  // profile) the hub refuses and WHIP stays at the shared rate: it never lowers
+  // another output's picture. Returns true when the rate was applied.
+  bool applyTarget() {
+    if (!options.hub || !hubConsumer.load()) return false;
+    if (options.hub->setBitrate(hubConsumer.load(), controller.targetKbps())) {
+      sharedEncode.store(false);
+      return true;
+    }
+    sharedEncode.store(true);
+    if (!sharedEncodeLogged) {
+      sharedEncodeLogged = true;
+      log(formatLog("[remote-video] congestion control inactive: the encode is shared with another output at the "
+                    "same profile; staying at %d kbps", options.hub->consumerStatus(hubConsumer.load()).active.bitrateKbps));
+    }
+    return false;
+  }
+
   void fillCounters(RemoteVideoOutputStatus& st, const MultiviewEncodeHubStatus& hub) {
     st.encodeMsAvg = hub.encodeMsAvg;
     st.encodeMsP95 = hub.encodeMsP95;
     st.encodeMsMax = hub.encodeMsMax;
     st.liveGpuEncoders = hub.liveGpuEncoders;
     st.sharedEncodeConsumers = hub.consumers;
+    st.sharedEncode = sharedEncode.load() || hub.consumers > 1;
+    if (st.sharedEncode) st.targetKbps = hub.active.bitrateKbps;
     st.recordingActive = hub.recordingActive;
     st.probeSessionCeiling = hub.probeSessionCeiling;
     st.bitrateChangesRefused = hub.bitrateChangesRefused;
@@ -1016,7 +1091,7 @@ struct WhipPublisher::Impl {
         del.method = "DELETE";
         del.url = s->location;
         del.bearerToken = s->bearerToken;
-        del.timeoutMs = 2000;
+        del.timeoutMs = 1500;  // total, cancellable: disable and exit never wait longer
         const auto response = http->send(del);
         del.bearerToken.assign(del.bearerToken.size(), '\0');
         log(formatLog("[remote-video] DELETE session=%s status=%d%s", redactWhipUrl(s->location).c_str(),
@@ -1066,6 +1141,9 @@ RemoteVideoValidation WhipPublisher::configure(const RemoteVideoOutputRequest& r
     ++impl_->desiredRevision;
   }
   impl_->controlCv.notify_all();
+  // Whatever the control thread is waiting on over HTTP belongs to the old
+  // request: abandon it now (finding 6).
+  impl_->http->cancelInFlight();
   return validation;
 }
 
