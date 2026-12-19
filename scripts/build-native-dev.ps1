@@ -166,9 +166,6 @@ $cmakeArgs = @(
   "-DCOREVIDEO_WITH_BROWSER_HOST=ON",
   "-DCOREVIDEO_BUILD_ZOOM_ENGINE=ON",
   "-DCOREVIDEO_WITH_WEBRTC=ON",
-  # CVP Remote video (WHIP): DTLS needs an Mbed TLS 3 install prefix; without
-  # COREVIDEO_MBEDTLS_ROOT the publisher builds as a stub (webrtc-unavailable).
-  "-DCOREVIDEO_MBEDTLS_ROOT=$env:COREVIDEO_MBEDTLS_ROOT",
   "-DBUILD_TESTING=ON",
   "-DZOOM_SDK_DIR=$ZoomSdkDir"
 )

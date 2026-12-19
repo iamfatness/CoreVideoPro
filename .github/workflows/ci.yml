@@ -527,6 +527,9 @@ jobs:
             '-DCOREVIDEO_WITH_NDI_OUTPUT=ON', '-DCOREVIDEO_WITH_NDI_INGEST=ON',
             '-DCOREVIDEO_WITH_UVC=ON', '-DCOREVIDEO_WITH_WGC=ON',
             '-DCOREVIDEO_WITH_VIRTUALCAM=ON', '-DCOREVIDEO_WITH_BROWSER_HOST=ON',
+            # CVP Remote video (WHIP): pinned Mbed TLS, libdatachannel and libopus sources,
+            # fetched at configure time and verified by SHA-256 (native/cmake/CoreVideoWebRtc.cmake).
+            '-DCOREVIDEO_WITH_WEBRTC=ON',
             "-DCOREVIDEO_WITH_ZOOM=$withZoom", "-DCOREVIDEO_BUILD_ZOOM_ENGINE=$withZoom",
             '-DBUILD_TESTING=ON'
           )

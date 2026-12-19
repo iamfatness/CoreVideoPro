@@ -602,7 +602,9 @@ struct WhipPublisher::Impl {
       consumer.profile.height = request.height;
       consumer.profile.fps = request.fps;
       consumer.profile.bitrateKbps = request.videoKbps;
-      consumer.profile.gopSeconds = 2.0;  // PLI-driven IDRs fill in for joins and loss
+      // 1 s, the same as the SRT output, so attaching or detaching SRT never
+      // restarts the shared encode (a GOP change needs a new session).
+      consumer.profile.gopSeconds = 1.0;
       consumer.onUnit = [this](const MultiviewEncodedUnit& unit) { onUnit(unit); };
       consumer.onFailure = [this](const std::string& reason, const std::string& sentence) {
         {
@@ -1093,7 +1095,7 @@ RemoteVideoValidation WhipPublisher::configure(const RemoteVideoOutputRequest& r
     return validation;
   }
   const std::string sentence =
-      "This core was built without WebRTC (COREVIDEO_WITH_WEBRTC / Mbed TLS), so it cannot publish over WHIP.";
+      "This core was built without WebRTC (COREVIDEO_WITH_WEBRTC=OFF), so it cannot publish over WHIP.";
   ::corevideo::core::nativeLogf("[remote-video] FAILED reason=webrtc-unavailable: %s\n", sentence.c_str());
   std::lock_guard<std::mutex> lock(impl_->mutex);
   impl_->status = RemoteVideoOutputStatus{};

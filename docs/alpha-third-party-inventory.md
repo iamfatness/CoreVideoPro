@@ -118,7 +118,7 @@ staging step.
 archive's SHA-256 before building them as static libraries into the media core
 (`COREVIDEO_WITH_WEBRTC`; see `docs/reference/remote-video-whip.md`). None of their files
 is modified. Owner approval (2026-12-19) covers libdatachannel with its bundled
-submodules, and libopus.
+submodules, libopus and Mbed TLS 3.6.x. Nothing outside these pinned archives is used.
 
 | Component | Revision / archive SHA-256 | Licence | Packaging action |
 | --- | --- | --- | --- |
@@ -128,7 +128,7 @@ submodules, and libopus.
 | usrsctp (submodule) | `6a768c4618ca2442cfda21064075f84ff94c1863`, `ffa7076ee8b93d10a7048af9a45be38bf45f3b05cecfa4334c087120898be1ed` | BSD-3-Clause | Ship its `LICENSE.md`. Linked because libdatachannel requires it. Unused at run time: the publisher opens no data channel. |
 | plog (submodule, header-only logging) | `94899e0b926ac1b0f4750bfbd495167b4a6ae9ef`, `92a08bce559b5f28aa88d3fd9071567414b9f43a83fe2a05a6dd14f1da536072` | MIT | Ship its `LICENSE`. Libdatachannel logging goes to the core log through a callback, never to stdout. |
 | libopus | tag `v1.5.2`, `9480e329e989f70d69886ded470c7f8cfe6c0667cc4196d4837ac9e668fb7404` | BSD-3-Clause (Xiph.Org et al.) | Ship `COPYING`. Opus patent licences are royalty-free (see the Opus project's licence page). |
-| **Mbed TLS (DTLS backend): NOT YET APPROVED** | Local builds used the prebuilt `mbedtls` 3.6.4 from the OBS `obs-deps-2025-08-23-x64` bundle that was already on the dev machine. Nothing was downloaded for it. | Apache-2.0 | **Owner decision needed before shipping.** libdatachannel cannot do DTLS-SRTP without OpenSSL, GnuTLS or Mbed TLS. The recommended pin is Mbed TLS 3.6.x source (Apache-2.0, no copyleft) fetched the same way. Until then `COREVIDEO_MBEDTLS_ROOT` is a dev-machine path, and a build without it compiles the publisher as a stub that refuses with `webrtc-unavailable`. |
+| Mbed TLS (DTLS backend for libdatachannel) | release `mbedtls-3.6.8` (3.6 LTS), `mbedtls-3.6.8.tar.bz2` `bc54b818e87f49c0b3281dd85d24adaede0e63b4e822e3fbd49c005a38b9595b` (matches the release's `mbedtls-3.6.8-sha256sum.txt` and GitHub's asset digest) | Apache-2.0 | Owner-approved 2026-12-19. Ship its `LICENSE`. Built static with CoreVideo's user config `native/cmake/mbedtls-cvp-user-config.h` (adds `MBEDTLS_SSL_DTLS_SRTP`); Mbed TLS files are unmodified. The release tarball is pinned, not a tag archive, because it carries the generated sources and the `framework` submodule. |
 
 MediaMTX (`v1.22.1`, `mediamtx_v1.22.1_windows_amd64.zip`, SHA-256
 `6e089bab90e6bc95ac1493665935c27c6f0c317df085785f14ed704c366b80a2`, checked against the

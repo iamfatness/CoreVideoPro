@@ -89,9 +89,10 @@ Publisher side, every phase:
 - WHIP video on glass: p50 37.3 ms, measured before lip-sync converged.
 - nvidia-smi showed 2 sessions. The second was not CoreVideo: Parsec on this box holds one, and 1 session at
   6 % remained with nothing of ours running.
-- Attaching SRT to a live WHIP encode restarted the encoder once (`restarts=1`) because SRT asks for a 1 s
-  GOP and WHIP for 2 s. Detaching restarts it back. WHIP viewers see one IDR gap each time. If that
-  matters, give WHIP a 1 s GOP too.
+- In this run, attaching SRT restarted the encoder once (`restarts=1`) because SRT asked for a 1 s GOP and
+  WHIP then asked for 2 s. **Fixed after this run:** WHIP now asks for 1 s too, so attaching or detaching SRT
+  never restarts the shared encode. The GOP-1.0 rerun is below.
+- The latency rows above were measured with WHIP at a 2 s GOP.
 
 ## Core RPC: `set-remote-video-output`
 
@@ -143,7 +144,7 @@ sharedEncodeConsumers, recordingActive, probeCeiling, bitrateChangesRefused}`, `
 | `whip-no-location` | 201 without `Location` (no way to DELETE) | parked `failed` |
 | `ice-failed` | ICE found no path, or the connection was lost / disconnected for 5 s | `reconnecting` |
 | `dtls-failed` | ICE connected but DTLS never completed | `reconnecting` |
-| `webrtc-unavailable` | a build without WebRTC (no Mbed TLS) | parked `failed` |
+| `webrtc-unavailable` | a build with `COREVIDEO_WITH_WEBRTC=OFF` | parked `failed` |
 
 Reconnect backoff: 1, 2, 4, 8, 16, 30, 30 ... s. A reconnect keeps the NVENC session and the audio taps,
 so another output cannot take the session in the gap. Every state change is one `[remote-video]` log line.
@@ -159,8 +160,7 @@ share ONE encode: `MultiviewEncodeHub` owns the compositor tap (`MultiviewEncode
 latency, and fans each access unit out to its consumers. `MultiviewSrtOutput` became a consumer; its
 behaviour, status and tests are unchanged.
 
-With both attached the encode takes the largest size, the highest fps, the shortest GOP (SRT asks 1 s,
-WHIP 2 s) and the LOWEST bitrate any consumer wants, so WHIP congestion control can pull the shared encode
+With both attached the encode takes the largest size, the highest fps, the shortest GOP (both ask 1 s) and the LOWEST bitrate any consumer wants, so WHIP congestion control can pull the shared encode
 down but never push an SRT viewer above what it asked for. A size/fps/GOP change restarts the encoder (one
 IDR gap); a bitrate change is applied live (`GpuVideoEncoder::setTargetBitrateKbps`, implemented in the MF
 encoder through `CODECAPI_AVEncCommonMeanBitRate` on its encode thread; a refusal is counted and logged
@@ -275,7 +275,6 @@ off protects a venue uplink the Program stream shares. NACKs are answered from a
   semantics, PATCH/trickle not needed, and whether it forwards REMB or transport-cc.
 - WAN measurement (this document measured loopback). TURN for venues that block UDP (WHIP over TCP/TLS
   is not implemented here: `ice-failed` names it).
-- Mbed TLS approval and pinning as a source dependency (see below) before this ships.
 - Shell/remote UI for the status node; supervisor restart after a parked failure.
 
 ## Dependencies and licensing
@@ -287,12 +286,16 @@ its submodules libjuice (MPL-2.0), libsrtp (BSD-3), usrsctp (BSD-3), plog (MIT);
 derive from its public `MediaHandler` in `native/src/modules/WhipPublisher.cpp`. libdatachannel's
 logging goes to the core log through a callback, never to stdout (the JSON pipe).
 
-**DTLS backend: owner decision needed.** libdatachannel needs OpenSSL, GnuTLS or Mbed TLS, none of which
-was on the approved list. Nothing was downloaded: the dev build points `COREVIDEO_MBEDTLS_ROOT` at the
-Mbed TLS 3.6.4 already on this machine inside an OBS `obs-deps-2025-08-23-x64` bundle. Recommended:
-approve Mbed TLS 3.6.x (Apache-2.0) as a pinned source dependency fetched like the others. A build
-without it compiles the publisher as a stub that fails loudly with `webrtc-unavailable`. Full rows in
-`docs/alpha-third-party-inventory.md`.
+**DTLS backend: Mbed TLS 3.6.8 (3.6 LTS, Apache-2.0)**, owner-approved 2026-12-19.
+- It is pinned the same way: the release tarball, verified by SHA-256.
+- It is built static with `native/cmake/mbedtls-cvp-user-config.h`, which enables `MBEDTLS_SSL_DTLS_SRTP`.
+  The stock config leaves that off, and libdatachannel's DTLS-SRTP needs it.
+- Install rules are skipped for the vendored subprojects (`CMAKE_SKIP_INSTALL_RULES`): nothing is installed.
+- The build uses nothing outside the repository and the pinned archives.
+- CI: `native-production-windows` configures with `-DCOREVIDEO_WITH_WEBRTC=ON`, and the runner fetches
+  the archives at configure time. Release and beta builds go through `scripts/build-native-dev.ps1`, which sets it ON.
+- A build with the option OFF compiles the publisher as a stub that fails with `webrtc-unavailable`.
+- Full rows: `docs/alpha-third-party-inventory.md`.
 
 ## Tests
 

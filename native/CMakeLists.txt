@@ -129,7 +129,7 @@ option(COREVIDEO_WITH_UVC "Build the native UVC (Media Foundation) capture-devic
 option(COREVIDEO_WITH_WGC "Build the Windows.Graphics.Capture screen-capture adapter. Requires COREVIDEO_ENABLE_DEV_ADAPTERS." OFF)
 option(COREVIDEO_WITH_VIRTUALCAM "Build the Windows 11 Media Foundation virtual-camera publisher. Requires COREVIDEO_ENABLE_DEV_ADAPTERS." OFF)
 option(COREVIDEO_WITH_MAC_VIRTUALCAM "Build the macOS CoreMediaIO virtual-camera backend (feeds the CoreVideo Pro Camera extension's sink stream). Apple only; requires COREVIDEO_ENABLE_DEV_ADAPTERS." OFF)
-option(COREVIDEO_WITH_WEBRTC "Build the WHIP/WebRTC remote video publisher (pinned libdatachannel + libopus sources; needs COREVIDEO_MBEDTLS_ROOT). OFF builds an honest stub that refuses with webrtc-unavailable." OFF)
+option(COREVIDEO_WITH_WEBRTC "Build the WHIP/WebRTC remote video publisher (pinned Mbed TLS + libdatachannel + libopus sources, fetched with SHA-256). OFF builds an honest stub that refuses with webrtc-unavailable." OFF)
 option(COREVIDEO_WITH_BROWSER_HOST "Build corevideo-browser-host.exe (WebView2 browser-source host, docs/capture-sources-spec.md Phase BR). Windows x64 only; uses the vendored third_party/webview2 SDK." OFF)
 option(COREVIDEO_BUILD_ZOOM_ENGINE "Build the vendored standalone Zoom capture engine helper. Requires COREVIDEO_ENABLE_DEV_ADAPTERS and a local Zoom Meeting SDK." OFF)
 set(COREVIDEO_ZOOM_SDK_ROOT "" CACHE PATH "Root of the extracted Zoom Windows Meeting SDK architecture folder, for example zoom-sdk-windows-7.0.5.39292/x64")

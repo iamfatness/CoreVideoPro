@@ -6,29 +6,27 @@
 # MPL-2.0 (file-level copyleft), so its files stay byte-identical to upstream and
 # CoreVideo's own media handlers live in src/modules/ instead.
 #
-# DTLS needs a TLS library. libdatachannel supports OpenSSL, GnuTLS or Mbed TLS;
-# none of them is fetched here. COREVIDEO_MBEDTLS_ROOT names an existing Mbed TLS
-# 3.x install prefix (include/mbedtls + lib/cmake/MbedTLS). Without it the
-# publisher compiles as an honest stub that refuses with "webrtc-unavailable".
+# DTLS: Mbed TLS 3.6 LTS (owner-approved 2026-12-19, Apache-2.0), fetched and
+# built here like the rest, with CoreVideo's user config adding DTLS-SRTP
+# (mbedtls-cvp-user-config.h). Nothing outside the repository and these pinned
+# archives is used. A build with COREVIDEO_WITH_WEBRTC=OFF compiles the publisher
+# as an honest stub that refuses with "webrtc-unavailable".
 #
-# Offline builds: point FETCHCONTENT_SOURCE_DIR_<NAME> (CVP_LIBDATACHANNEL,
-# CVP_LIBJUICE, CVP_LIBSRTP, CVP_USRSCTP, CVP_PLOG, CVP_OPUS) at unpacked copies
-# of the same archives.
+# Offline builds: point FETCHCONTENT_SOURCE_DIR_<NAME> (CVP_MBEDTLS,
+# CVP_LIBDATACHANNEL, CVP_LIBJUICE, CVP_LIBSRTP, CVP_USRSCTP, CVP_PLOG, CVP_OPUS)
+# at unpacked copies of the same archives.
 
 include(FetchContent)
 
-set(COREVIDEO_MBEDTLS_ROOT "" CACHE PATH
-  "Mbed TLS 3.x install prefix for libdatachannel's DTLS (include/mbedtls, lib/cmake/MbedTLS)")
-
 set(COREVIDEO_HAS_WEBRTC 0)
-if(NOT COREVIDEO_MBEDTLS_ROOT OR NOT EXISTS "${COREVIDEO_MBEDTLS_ROOT}/lib/cmake/MbedTLS")
-  message(WARNING "COREVIDEO_WITH_WEBRTC: COREVIDEO_MBEDTLS_ROOT is not an Mbed TLS 3 install "
-                  "('${COREVIDEO_MBEDTLS_ROOT}'). The WHIP publisher builds as a stub that refuses "
-                  "with webrtc-unavailable.")
-  return()
-endif()
-set(MbedTLS_DIR "${COREVIDEO_MBEDTLS_ROOT}/lib/cmake/MbedTLS" CACHE PATH "" FORCE)
-find_package(MbedTLS 3 CONFIG REQUIRED)
+
+# Mbed TLS 3.6.8: the release tarball (it carries the generated sources and the
+# framework submodule; a tag archive does not). Hash = the release's
+# mbedtls-3.6.8-sha256sum.txt and GitHub's asset digest.
+FetchContent_Declare(cvp_mbedtls
+  URL https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-3.6.8/mbedtls-3.6.8.tar.bz2
+  URL_HASH SHA256=bc54b818e87f49c0b3281dd85d24adaede0e63b4e822e3fbd49c005a38b9595b
+  SOURCE_SUBDIR cvp-populate-only)
 
 # Archive URLs at exact revisions; hashes recorded 2026-12-19.
 # libdatachannel v0.24.9 (tag object 1ee5046a9fce3b15ae0e694413e53c648571b54a).
@@ -58,7 +56,7 @@ FetchContent_Declare(cvp_opus
   URL https://github.com/xiph/opus/archive/refs/tags/v1.5.2.tar.gz
   URL_HASH SHA256=9480e329e989f70d69886ded470c7f8cfe6c0667cc4196d4837ac9e668fb7404
   SOURCE_SUBDIR cvp-populate-only)
-FetchContent_MakeAvailable(cvp_libdatachannel cvp_libjuice cvp_libsrtp cvp_usrsctp cvp_plog cvp_opus)
+FetchContent_MakeAvailable(cvp_mbedtls cvp_libdatachannel cvp_libjuice cvp_libsrtp cvp_usrsctp cvp_plog cvp_opus)
 
 # libdatachannel expects its submodules under deps/. Copy the pinned trees in
 # (the archive ships empty submodule directories), once per source change.
@@ -69,6 +67,28 @@ foreach(dep libjuice libsrtp usrsctp plog)
     file(COPY "${cvp_${dep}_SOURCE_DIR}/" DESTINATION "${dst}")
   endif()
 endforeach()
+
+set(BUILD_TESTING_SAVED ${BUILD_TESTING})
+set(BUILD_TESTING OFF)
+# The vendored libraries are linked statically into the core and never
+# installed; their install(EXPORT) rules would also refuse the in-tree Mbed TLS.
+set(CMAKE_SKIP_INSTALL_RULES ON)
+
+# Mbed TLS: static libraries only, no programs/tests, never warnings-as-errors.
+set(ENABLE_PROGRAMS OFF CACHE BOOL "" FORCE)
+set(ENABLE_TESTING OFF CACHE BOOL "" FORCE)
+set(MBEDTLS_FATAL_WARNINGS OFF CACHE BOOL "" FORCE)
+set(USE_STATIC_MBEDTLS_LIBRARY ON CACHE BOOL "" FORCE)
+set(USE_SHARED_MBEDTLS_LIBRARY OFF CACHE BOOL "" FORCE)
+set(DISABLE_PACKAGE_CONFIG_AND_INSTALL ON CACHE BOOL "" FORCE)
+set(GEN_FILES OFF CACHE BOOL "" FORCE)
+set(MBEDTLS_USER_CONFIG_FILE "${CMAKE_CURRENT_LIST_DIR}/mbedtls-cvp-user-config.h" CACHE FILEPATH "" FORCE)
+add_subdirectory("${cvp_mbedtls_SOURCE_DIR}" "${CMAKE_BINARY_DIR}/_deps/mbedtls-build" EXCLUDE_FROM_ALL)
+# libdatachannel links MbedTLS::MbedTLS and skips its FindMbedTLS when the
+# target exists; the user-config define travels PUBLIC with these targets.
+add_library(cvp_mbedtls_all INTERFACE)
+target_link_libraries(cvp_mbedtls_all INTERFACE mbedtls mbedx509 mbedcrypto)
+add_library(MbedTLS::MbedTLS ALIAS cvp_mbedtls_all)
 
 # Static, media only, no WebSocket (no nlohmann/json), no examples/tests.
 set(BUILD_SHARED_LIBS OFF)
@@ -86,10 +106,6 @@ set(LIBSRTP_TEST_APPS OFF CACHE BOOL "" FORCE)
 # Upstream warnings are upstream's: never fail CoreVideo's build on them.
 set(ENABLE_WARNINGS_AS_ERRORS OFF CACHE BOOL "" FORCE)
 set(WARNINGS_AS_ERRORS OFF CACHE BOOL "" FORCE)
-# libdatachannel's FindMbedTLS searches CMAKE_PREFIX_PATH (module mode).
-list(APPEND CMAKE_PREFIX_PATH "${COREVIDEO_MBEDTLS_ROOT}")
-set(BUILD_TESTING_SAVED ${BUILD_TESTING})
-set(BUILD_TESTING OFF)
 # plog's CMakeLists asks for CMake 3.0, which CMake 4 refuses without this.
 set(CMAKE_POLICY_VERSION_MINIMUM 3.5)
 add_subdirectory("${cvp_libdatachannel_SOURCE_DIR}" "${CMAKE_BINARY_DIR}/_deps/libdatachannel-build" EXCLUDE_FROM_ALL)
@@ -102,5 +118,6 @@ set(OPUS_INSTALL_CMAKE_CONFIG_MODULE OFF CACHE BOOL "" FORCE)
 add_subdirectory("${cvp_opus_SOURCE_DIR}" "${CMAKE_BINARY_DIR}/_deps/opus-build" EXCLUDE_FROM_ALL)
 unset(CMAKE_POLICY_VERSION_MINIMUM)
 set(BUILD_TESTING ${BUILD_TESTING_SAVED})
+unset(CMAKE_SKIP_INSTALL_RULES)
 
 set(COREVIDEO_HAS_WEBRTC 1)
