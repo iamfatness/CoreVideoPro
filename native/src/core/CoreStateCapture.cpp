@@ -605,6 +605,7 @@ CoreStateCapture::CoreStateCapture(const MediaCore& core)
   sourceSheet_ = core.sourceSheet_;
   graphicsKeyPreviewState_ = core.graphicsKeyPreviewStateName();
   multiviewOutputState_ = core.multiviewOutputState();
+  remoteVideoOutputState_ = core.remoteVideoOutputState();
   renderedSceneAttributionState_ = core.renderedSceneAttributionState_;
   renderedSceneAttributionTicks_ = core.renderedSceneAttributionTicks_;
   routeCount_ = core.routeCount_;
@@ -867,6 +868,8 @@ rpc::Json CoreStateCapture::sessionState(const rpc::Json& engineCapture) const {
            {"degradedFrameCount", lastProgramFrame_.health == "degraded" ? 1 : 0},
            // Remote multiview spike (set-multiview-output): always present.
            {"multiviewOutput", multiviewOutputState_},
+           // CVP Remote video (set-remote-video-output): always present.
+           {"remoteVideoOutput", remoteVideoOutputState_},
        }},
       // Both unconditional. A take ledger that appears only after a Take, or a
       // subscription node that appears only once churn happens, is absent in

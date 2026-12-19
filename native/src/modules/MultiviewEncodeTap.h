@@ -24,6 +24,10 @@
 
 namespace corevideo::modules {
 
+// Encoder export lanes the compositor keeps (MultiviewEncodeHub): one per
+// distinct encode profile in use (SRT and WHIP with different settings).
+inline constexpr size_t kMultiviewEncoderLanes = 2;
+
 // Decides, per multiview pass, whether this pass is one the encoder takes.
 // The multiview renders on the Program tick (60 Hz, or 30/20 Hz while monitor
 // passes are shed); the encoder wants `fps`. Time-based rather than every-Nth

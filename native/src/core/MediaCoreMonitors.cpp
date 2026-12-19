@@ -106,6 +106,7 @@ rpc::Json multiviewOutputJson(const modules::MultiviewOutputStatus& s) {
           {"recordingActive", s.recordingActive},
           {"probeCeiling", s.probeSessionCeiling},
           {"probeStatus", s.probeStatus},
+          {"sharedEncodeConsumers", s.sharedConsumers},
       }},
       {"muxerLog", s.muxerLog},
   };
@@ -143,7 +144,7 @@ rpc::Json MediaCore::configureMultiviewOutput(const rpc::Json& request) {
         return rpc::Json::Object{{"accepted", true},
                                  {"multiviewOutput", multiviewOutputJson(modules::MultiviewOutputStatus{})}};
       }
-      multiviewOutput_ = std::make_unique<modules::MultiviewSrtOutput>(multiviewEncodeTap_);
+      multiviewOutput_ = std::make_unique<modules::MultiviewSrtOutput>(multiviewEncodeHubLocked());
     }
     validation = multiviewOutput_->configure(parsed);
     state = multiviewOutputJson(multiviewOutput_->status());
@@ -163,6 +164,22 @@ rpc::Json MediaCore::multiviewOutputState() const {
 }
 
 void MediaCore::startMultiviewOutputFromEnvironment() {
+  // Dev drive of the WHIP publisher without a shell or gateway:
+  // COREVIDEO_REMOTE_VIDEO_WHIP_URL (+ _TOKEN, _FPS, _KBPS).
+  if (const char* whip = std::getenv("COREVIDEO_REMOTE_VIDEO_WHIP_URL"); whip && *whip) {
+    rpc::Json::Object remote{{"enabled", true}, {"whipUrl", std::string(whip)}};
+    if (const char* token = std::getenv("COREVIDEO_REMOTE_VIDEO_TOKEN"); token && *token)
+      remote["bearerToken"] = std::string(token);
+    if (const char* fps = std::getenv("COREVIDEO_REMOTE_VIDEO_FPS"); fps && *fps) remote["fps"] = std::atof(fps);
+    if (const char* kbps = std::getenv("COREVIDEO_REMOTE_VIDEO_KBPS"); kbps && *kbps)
+      remote["videoKbps"] = std::atof(kbps);
+    // Before the shell gives the core Show Inputs: wait for the picture as long as it takes.
+    remote["pictureWaitMs"] = -1.0;
+    const auto result = configureRemoteVideoOutput(rpc::Json(std::move(remote)));
+    const auto* accepted = result.get("accepted");
+    ::corevideo::core::nativeLogf("[remote-video] COREVIDEO_REMOTE_VIDEO_WHIP_URL set at startup: accepted=%d %s\n",
+                                  accepted && accepted->asBool() ? 1 : 0, result.getString("message").c_str());
+  }
   const char* url = std::getenv("COREVIDEO_MULTIVIEW_OUTPUT_URL");
   if (!url || !*url) return;
   rpc::Json::Object request{{"enabled", true}, {"url", std::string(url)}};
@@ -177,6 +194,155 @@ void MediaCore::startMultiviewOutputFromEnvironment() {
   const auto* accepted = result.get("accepted");
   ::corevideo::core::nativeLogf("[multiview-output] COREVIDEO_MULTIVIEW_OUTPUT_URL set at startup: accepted=%d %s\n",
                                 accepted && accepted->asBool() ? 1 : 0, result.getString("message").c_str());
+}
+
+// ---- CVP Remote video: set-remote-video-output (WHIP) -----------------------
+
+namespace {
+
+rpc::Json remoteVideoJson(const modules::RemoteVideoOutputStatus& s) {
+  rpc::Json::Array tracks;
+  for (const auto& t : s.tracks) tracks.emplace_back(t);
+  return rpc::Json::Object{
+      {"enabled", s.enabled},
+      {"available", s.webrtcAvailable},
+      {"state", s.state},
+      {"reason", s.reason},
+      {"error", s.error},
+      {"whipUrl", s.whipUrl},
+      {"sessionUrl", s.sessionUrl},
+      // Whether a token is set, never the token.
+      {"bearerToken", s.bearerTokenSet ? "set" : "none"},
+      {"fps", s.fps},
+      {"videoKbps", s.videoKbps},
+      {"targetKbps", s.targetKbps},
+      {"tracks", rpc::Json(std::move(tracks))},
+      {"pcState", s.pcState},
+      {"iceState", s.iceState},
+      {"videoKbpsOut", s.videoKbpsOut},
+      {"audioKbpsOut", s.audioKbpsOut},
+      {"videoFpsOut", s.videoFpsOut},
+      {"rttMs", s.rttMs},
+      {"packetLossPct", s.packetLossPct},
+      {"cumulativeLost", static_cast<double>(s.cumulativeLost)},
+      {"feedback", rpc::Json::Object{
+          {"nack", static_cast<double>(s.nackCount)},
+          {"nackLostPackets", static_cast<double>(s.nackLostPackets)},
+          {"pli", static_cast<double>(s.pliCount)},
+          {"fir", static_cast<double>(s.firCount)},
+          {"rembKbps", static_cast<double>(s.rembKbps)},
+          {"keyframeRequests", static_cast<double>(s.keyframeRequests)},
+      }},
+      {"encodeMs", rpc::Json::Object{{"avg", s.encodeMsAvg}, {"p95", s.encodeMsP95}, {"max", s.encodeMsMax}}},
+      {"sent", rpc::Json::Object{
+          {"videoFrames", static_cast<double>(s.videoFramesSent)},
+          {"programAudioFrames", static_cast<double>(s.programAudioFramesSent)},
+          {"monitorAudioFrames", static_cast<double>(s.monitorAudioFramesSent)},
+      }},
+      {"drops", rpc::Json::Object{
+          {"videoQueueOverflow", static_cast<double>(s.droppedVideoQueueOverflow)},
+          {"videoWaitingForIdr", static_cast<double>(s.droppedVideoWaitingForIdr)},
+          {"videoNotConnected", static_cast<double>(s.droppedVideoNotConnected)},
+          {"videoSendFailed", static_cast<double>(s.droppedVideoSendFailed)},
+          {"audioRingFull", static_cast<double>(s.droppedAudioRingFull)},
+          {"audioNotConnected", static_cast<double>(s.droppedAudioNotConnected)},
+          {"testLoss", static_cast<double>(s.droppedTestLoss)},
+      }},
+      {"encoderCallbackMaxUs", s.encoderCallbackMaxUs},
+      {"sessions", rpc::Json::Object{
+          {"liveGpuEncoders", static_cast<double>(s.liveGpuEncoders)},
+          {"sharedEncodeConsumers", s.sharedEncodeConsumers},
+          {"sharedEncode", s.sharedEncode},
+          {"recordingActive", s.recordingActive},
+          {"probeCeiling", s.probeSessionCeiling},
+          {"bitrateChangesRefused", static_cast<double>(s.bitrateChangesRefused)},
+      }},
+      {"connects", static_cast<double>(s.connects)},
+      {"reconnects", static_cast<double>(s.reconnects)},
+      {"nextRetryInMs", static_cast<double>(s.nextRetryInMs)},
+      {"connectMs", static_cast<double>(s.connectMs)},
+  };
+}
+
+modules::RemoteVideoOutputStatus offRemoteVideoStatus() {
+  modules::RemoteVideoOutputStatus s;
+  s.webrtcAvailable = modules::WhipPublisher::available();
+  return s;
+}
+
+}  // namespace
+
+std::shared_ptr<modules::MultiviewEncodeHub> MediaCore::multiviewEncodeHubLocked() {
+  if (!multiviewEncodeHub_)
+    multiviewEncodeHub_ = std::make_shared<modules::MultiviewEncodeHub>(
+        std::vector<std::shared_ptr<modules::MultiviewEncodeTap>>{multiviewEncodeTap_, multiviewEncodeTapLane2_});
+  return multiviewEncodeHub_;
+}
+
+rpc::Json MediaCore::configureRemoteVideoOutput(const rpc::Json& request) {
+  const rpc::Json* payload = request.get("payload");
+  const rpc::Json& args = payload && payload->isObject() ? *payload : request;
+  const auto* enabled = args.get("enabled");
+  if (!enabled || !enabled->isBool()) {
+    return rpc::Json::Object{{"accepted", false}, {"reason", "missing-enabled"},
+                             {"message", "set-remote-video-output needs enabled=true/false."}};
+  }
+  modules::RemoteVideoOutputRequest parsed;
+  parsed.enabled = enabled->asBool();
+  parsed.whipUrl = args.getString("whipUrl");
+  parsed.bearerToken = args.getString("bearerToken");
+  const auto number = [&](const char* key, int fallback) {
+    const auto* value = args.get(key);
+    if (!value || !value->isNumber() || !std::isfinite(value->asNumber())) return fallback;
+    return static_cast<int>(value->asNumber());
+  };
+  parsed.fps = number("fps", parsed.fps);
+  parsed.videoKbps = number("videoKbps", parsed.videoKbps);
+  parsed.width = number("width", parsed.width);
+  parsed.height = number("height", parsed.height);
+  parsed.pictureWaitMs = number("pictureWaitMs", parsed.pictureWaitMs);
+  if (const auto* tracks = args.get("tracks"); tracks && tracks->isArray()) {
+    parsed.multiview = parsed.programAudio = parsed.monitorAudio = false;
+    for (const auto& track : tracks->asArray()) {
+      const std::string name = track.isString() ? track.asString() : std::string();
+      if (name == "multiview") parsed.multiview = true;
+      else if (name == "pgm-audio") parsed.programAudio = true;
+      else if (name == "monitor-audio") parsed.monitorAudio = true;
+      else
+        return rpc::Json::Object{{"accepted", false}, {"reason", "invalid-track"},
+                                 {"message", "tracks may name only multiview, pgm-audio and monitor-audio."}};
+    }
+  }
+  parsed.iceServers = args.getStringArray("iceServers");
+  modules::RemoteVideoValidation validation;
+  rpc::Json state;
+  {
+    std::lock_guard<std::mutex> lock(multiviewOutputMutex_);
+    if (!remoteVideoOutput_) {
+      if (!parsed.enabled) {
+        return rpc::Json::Object{{"accepted", true}, {"remoteVideoOutput", remoteVideoJson(offRemoteVideoStatus())}};
+      }
+      modules::WhipPublisherOptions options;
+      options.hub = multiviewEncodeHubLocked();
+      options.audioTaps = remoteAudioTaps_;
+      remoteVideoOutput_ = std::make_unique<modules::WhipPublisher>(std::move(options));
+    }
+    validation = remoteVideoOutput_->configure(parsed);
+    state = remoteVideoJson(remoteVideoOutput_->status());
+  }
+  parsed.bearerToken.assign(parsed.bearerToken.size(), '\0');
+  if (!validation.ok) {
+    return rpc::Json::Object{{"accepted", false}, {"reason", validation.reason}, {"message", validation.message},
+                             {"remoteVideoOutput", std::move(state)}};
+  }
+  // Progress (starting -> connecting -> live / reconnecting / failed) is in the
+  // snapshot at compositor.remoteVideoOutput.
+  return rpc::Json::Object{{"accepted", true}, {"remoteVideoOutput", std::move(state)}};
+}
+
+rpc::Json MediaCore::remoteVideoOutputState() const {
+  std::lock_guard<std::mutex> lock(multiviewOutputMutex_);
+  return remoteVideoJson(remoteVideoOutput_ ? remoteVideoOutput_->status() : offRemoteVideoStatus());
 }
 
 }  // namespace corevideo::core
