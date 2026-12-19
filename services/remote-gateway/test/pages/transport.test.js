@@ -1,7 +1,7 @@
 // node --test test/pages/*.test.js  — the remote client and gateway transport (public/) against a fake WebSocket.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { RemoteClient, encodeArgs, decodeArgs, roleAllows } from '../../public/client.js';
+import { RemoteClient, encodeArgs, decodeArgs, roleAllows, isSwitcherAction } from '../../public/client.js';
 import { GatewayTransport, gatewayUrl } from '../../public/transport-gateway.js';
 import { toWire, fromWire, clampDraft, boxGeom } from '../../public/framing.js';
 import { toView } from '../../public/map.js';
@@ -248,4 +248,16 @@ test('framing: percent drafts <-> scale/offset, clamped to the compositor travel
   const edge = toWire({ x: -25, y: 25, z: 1.5 }, full);
   assert.equal(edge.offsetX, 1); assert.equal(edge.offsetY, -1);
   assert.equal(toWire({ x: 0, y: 0, z: 9 }, full).scale, 4, 'scale capped at 4');
+});
+
+test('isSwitcherAction matches CVP lease coverage (all but reads, audio.* and lease actions)', () => {
+  for (const a of ['transport.cut', 'scene.select', 'input.preview', 'input.program', 'graphics.playIn', 'qa.next',
+    'scene.route.framing.set', 'scene.tiles.names.set', 'transport.ftb.set', 'zoom.speaker.hold', 'outputs.record.start']) {
+    assert.equal(isSwitcherAction(a), true, a);
+  }
+  for (const a of ['audio.strip.set', 'audio.monitor.source.set', 'control.lease.acquire', 'control.lease.takeover',
+    'scene.list', 'qa.list', 'zoom.speaker.status', 'tiles.hands.state', 'mukana.names.state',
+    'graphics.playlist.list', 'graphics.layout.list', 'graphics.template.list', 'graphics.strip']) {
+    assert.equal(isSwitcherAction(a), false, a);
+  }
 });

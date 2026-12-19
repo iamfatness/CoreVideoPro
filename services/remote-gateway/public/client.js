@@ -246,6 +246,11 @@ export function roleAllows(role, action) {
   }
 }
 // Switcher actions are refused with lease-held when another client holds the lease (contract §1).
+// CVP's switcher lease covers every action except reads, audio.* and the lease actions
+// (ControlLease, docs/reference/remote-control-api.md "Switcher lease"). Same list as the
+// gateway's src/roles.ts LEASE_EXEMPT_READS.
+export const LEASE_EXEMPT_READS = new Set(['scene.list', 'qa.list', 'zoom.speaker.status', 'tiles.hands.state',
+  'mukana.names.state', 'graphics.playlist.list', 'graphics.layout.list', 'graphics.template.list', 'graphics.strip']);
 export function isSwitcherAction(action) {
-  return /^(transport|scene|graphics|qa)\./.test(action) || action === 'input.preview' || action === 'input.program';
+  return !action.startsWith('audio.') && !action.startsWith('control.lease.') && !LEASE_EXEMPT_READS.has(action);
 }
