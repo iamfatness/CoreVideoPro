@@ -68,18 +68,18 @@
         "Title" : "Take"
       },
       {
-        "Description" : "Set the Take transition (cut\/fade\/dip\/wipe\/smart-move) and, optionally, its time.",
+        "Description" : "Set the Take transition (cut\/fade\/dip\/wipe\/smart-move) and, optionally, its time. Positional [mode, durationMs] or one JSON object {type, durationMs}. Cut, fade, dip and wipe take 0-5000 ms (default 300); Smart move takes 300 | 500 | 750 | 1000.",
         "Id" : "transport.transition.set",
         "OscAddress" : "\/cvp\/transport\/transition\/set",
         "Params" : [
           {
-            "Description" : "cut | fade | dip | wipe | smart-move",
+            "Description" : "cut | fade | dip | wipe | smart-move, or JSON {\"type\":\"fade\",\"durationMs\":500}",
             "Name" : "mode",
             "Required" : true,
             "Type" : "string"
           },
           {
-            "Description" : "Smart move only: 300 | 500 | 750 | 1000",
+            "Description" : "0-5000 ms; Smart move: 300 | 500 | 750 | 1000",
             "Name" : "durationMs",
             "Required" : false,
             "Type" : "int"

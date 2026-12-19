@@ -183,8 +183,8 @@ public sealed class RemoteProtocolTests
         var value = 0;
         var feed = new ControlStateFeed(() => ControlState.Empty with { MultiviewTileCount = Volatile.Read(ref value) }, TimeSpan.FromMilliseconds(5));
         var frames = new List<ControlStateFrame>();
-        var done = new TaskCompletionSource();
-        feed.Published += frame => { lock (frames) { frames.Add(frame); if (frame.State.MultiviewTileCount == 50) done.TrySetResult(); } };
+        var published = new SemaphoreSlim(0);
+        feed.Published += frame => { lock (frames) frames.Add(frame); published.Release(); };
         var replySeqs = new List<(int Value, long Seq)>();
         for (var i = 1; i <= 50; i++)
         {
@@ -193,7 +193,19 @@ public sealed class RemoteProtocolTests
             if (i % 7 == 0) await Task.Delay(8);
         }
 
-        await done.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        // Wait for the frame the LAST reply names, not for the first frame that happens to read the last value: the loop
+        // can read value 50 for frame N after the request for 50 was already given frame N+1 (it cleared N's pending slot
+        // first, which is the point), so "a frame showed 50" does not mean every reply's frame was published yet. Waiting
+        // on the value was this test's race (seen on CI, PR #1470).
+        var last = replySeqs[^1].Seq;
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+        while (true)
+        {
+            lock (frames) if (frames.Count > 0 && frames[^1].Seq >= last) break;
+            Assert.True(DateTime.UtcNow < deadline, $"frame {last} was never published");
+            await published.WaitAsync(TimeSpan.FromMilliseconds(100));
+        }
+
         lock (frames)
         {
             Assert.Equal(frames.Select(f => f.Seq).OrderBy(s => s), frames.Select(f => f.Seq));
@@ -204,7 +216,31 @@ public sealed class RemoteProtocolTests
                 Assert.True(frame.State.MultiviewTileCount >= v, $"frame {seq} read {frame.State.MultiviewTileCount} before effect {v}");
             }
         }
-        Assert.True(feed.LastSeq >= replySeqs[^1].Seq);
+        Assert.True(feed.LastSeq >= last);
+    }
+
+    [Fact]
+    public async Task AFrameThatReadTheValueBeforeItsSuccessorIsPublishedStillLeavesTheSuccessorToCome()
+    {
+        // Deterministic form of the race above: the read for frame 1 is held after the loop cleared its pending slot; a
+        // request made meanwhile must get frame 2 (never join frame 1), and frame 2 must still be published.
+        using var reading = new ManualResetEventSlim(false);
+        using var release = new ManualResetEventSlim(false);
+        var reads = 0;
+        var feed = new ControlStateFeed(() =>
+        {
+            if (Interlocked.Increment(ref reads) == 1) { reading.Set(); release.Wait(TimeSpan.FromSeconds(5)); }
+            return ControlState.Empty;
+        }, TimeSpan.Zero);
+        var seqs = new List<long>();
+        var two = new TaskCompletionSource();
+        feed.Published += frame => { lock (seqs) seqs.Add(frame.Seq); if (frame.Seq == 2) two.TrySetResult(); };
+        Assert.Equal(1, feed.RequestPublish());
+        Assert.True(reading.Wait(TimeSpan.FromSeconds(5)));
+        Assert.Equal(2, feed.RequestPublish());
+        release.Set();
+        await two.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        lock (seqs) Assert.Equal([1L, 2L], seqs);
     }
 
     [Fact]
