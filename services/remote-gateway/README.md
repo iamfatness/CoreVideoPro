@@ -181,7 +181,7 @@ and `http://localhost:8787`, redirect URIs `https://remote.corevideo.io/auth/cal
    - `npx wrangler secret put GOOGLE_CLIENT_SECRET` - the downloaded client secret
    - `npx wrangler secret put SESSION_KEY` - 32+ random characters (e.g. `openssl rand -base64 48`)
    - `npx wrangler secret put ADMIN_TOKEN` - long random value (only for `/show/<id>/provision` automation)
-   - `npx wrangler secret put BOOTSTRAP_ADMIN_EMAILS` - `wallace.john.w@gmail.com`
+   - `npx wrangler secret put BOOTSTRAP_ADMIN_EMAILS` - the owner's Google email (comma-separate several)
 3. `npx wrangler deploy --dry-run`, then `npx wrangler deploy`. The `custom_domain` route makes
    Cloudflare create the `remote.corevideo.io` DNS record and certificate in the corevideo.io zone.
 4. Verify **before any CVP build points at it**: `https://remote.corevideo.io` loads the sign-in page,
