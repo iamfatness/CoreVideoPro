@@ -326,11 +326,6 @@
       "qualification": "include",
       "control": "include"
     },
-    "transformCount": {
-      "typed": "include",
-      "qualification": "include",
-      "control": "include"
-    },
     "virtualCamera": {
       "typed": "include",
       "qualification": "include",

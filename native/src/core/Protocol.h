@@ -57,7 +57,7 @@ inline constexpr std::array<std::string_view, 13> kRequiredMvpCapabilities = {
 // Contract view of the live MediaCore::applyCommandMutation branches. The
 // dispatcher itself decides admission; ContractParity checks this view and the
 // production builder against every branch in both directions.
-inline constexpr std::array<std::string_view, 73> kNativeMediaCoreCommandTypes = {
+inline constexpr std::array<std::string_view, 72> kNativeMediaCoreCommandTypes = {
     "graphics-automation-configure",
     "graphics-automation-control",
     "graphics-authority-set",
@@ -80,7 +80,6 @@ inline constexpr std::array<std::string_view, 73> kNativeMediaCoreCommandTypes =
     "load-scene-graph",
     "set-preview-scene",
     "set-bars-tone",
-    "set-participant-transform",
     "set-overlay-asset",
     "set-color-grade",
     "colour-sample",
@@ -136,7 +135,7 @@ inline constexpr std::array<std::string_view, 73> kNativeMediaCoreCommandTypes =
 // Every request type JsonRpcServer dispatches on. ContractParity compares this
 // with the dispatcher in both directions and checks that each request the C#
 // and Swift shells send is in it.
-inline constexpr std::array<std::string_view, 59> kCoreRequestTypes = {
+inline constexpr std::array<std::string_view, 58> kCoreRequestTypes = {
     "graphics-automation-configure",
     "graphics-automation-control",
     "graphics-authority-set",
@@ -165,7 +164,6 @@ inline constexpr std::array<std::string_view, 59> kCoreRequestTypes = {
     "media-core-sync",
     "native-media-core-sync",
     "load-scene-graph",
-    "set-participant-transform",
     "set-overlay-asset",
     "start-program-output",
     "zoom-join",

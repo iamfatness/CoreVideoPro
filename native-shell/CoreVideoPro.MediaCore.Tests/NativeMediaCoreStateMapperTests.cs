@@ -168,7 +168,6 @@ public sealed class NativeMediaCoreStateMapperTests
         {
             SceneId = "interview",
             RouteCount = 1,
-            TransformCount = 0,
             OverlayCount = 0,
             Outputs = ["recording", "rtmp"],
             IsoParticipantIds = ["p1"],

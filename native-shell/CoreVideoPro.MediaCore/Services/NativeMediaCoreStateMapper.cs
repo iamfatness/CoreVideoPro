@@ -184,7 +184,6 @@ public static class NativeMediaCoreStateMapper
             OnAirSceneId = wire.OnAirSceneId,
             TakeTransition = wire.TakeTransition,
             RouteCount = wire.RouteCount ?? baseSnapshot.RouteCount,
-            ParticipantTransformCount = wire.TransformCount ?? baseSnapshot.ParticipantTransformCount,
             OverlayCount = wire.OverlayCount ?? baseSnapshot.OverlayCount,
             Outputs = outputs,
             OutputProfile = outputProfile,

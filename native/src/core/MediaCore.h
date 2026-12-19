@@ -11,6 +11,7 @@
 #include "compositor/TilesHoldEpisodeLog.h"
 #include "compositor/TilesPlanAnimation.h"
 #include "compositor/SmartMove.h"
+#include "compositor/FramingGlide.h"
 #include "core/TilesWallSource.h"
 #include "core/GradePreviewController.h"
 #include "core/SourceGradeState.h"
@@ -602,7 +603,6 @@ class MediaCore {
   // Called at the end of loadSceneGraph and on the render tick after the
   // cold-media release, both under the core lock; a repeated id is a no-op.
   void syncGraphicsProgramScene();
-  void setParticipantTransform(const rpc::Json& command);
   void setOverlayAsset(const rpc::Json& command);
   void setColorGrade(const rpc::Json& command);
   void setSourcePolicy(const rpc::Json& command);
@@ -774,9 +774,17 @@ class MediaCore {
     std::string borderStyle = "none";
     std::string borderColor = "#44C1A1";
     float borderThickness = 2.f;
+    // The route's framing as the scene graph states it (the glide's target).
     float sourceScale = 1.f;
     float sourceOffsetX = 0.f;
     float sourceOffsetY = 0.f;
+    // CVP Remote eased framing (docs/reference/source-fit-modes.md "Framing glide"):
+    // the running glide, if any. Inactive = the plan draws sourceScale/Offset
+    // as-is. The wire's framingGlideMs is a per-load instruction, not stored.
+    compositor::FramingGlide framingGlide;
+    [[nodiscard]] compositor::RouteFraming framing() const {
+      return compositor::RouteFraming{sourceScale, sourceOffsetX, sourceOffsetY};
+    }
     // Per-layer opacity (scenes redesign S1): the compositor has always
     // supported CompositorRenderPlanLayer.opacity; this carries it through the
     // scene graph so the UI can finally reach it.
@@ -926,7 +934,6 @@ class MediaCore {
   modules::CompositorRenderPlan lastRenderPlan_;
   int lastPreviewPlanLayerCount_ = 0;
   int routeCount_ = 0;
-  int transformCount_ = 0;
   int overlayCount_ = 0;
   std::unordered_set<std::string> overlayIds_;
   // Rich overlay-asset payloads captured from set-overlay-asset, carried into
@@ -1118,6 +1125,13 @@ class MediaCore {
   // that plan is not this Take's (a stale cache, or no Program wall).
   [[nodiscard]] std::map<std::string, modules::CompositorLayerRect> smartMoveDrawnBoxes() const;
   void advanceTakeTransition(double frameIntervalMs);
+  // One render-clock step of every on-air route's framing glide (no allocation).
+  void advanceFramingGlides(double frameIntervalMs);
+  // load-scene-graph, same-scene reload: each route's glide from its unique,
+  // same-occupant predecessor (see the .cpp). glideMs / routeIdOnWire are this
+  // load's per-route instructions, by route index.
+  void carryFramingGlides(const std::vector<SceneRouteState>& previousRoutes,
+                          const std::vector<double>& glideMs, const std::vector<bool>& routeIdOnWire);
   [[nodiscard]] modules::CompositorRenderPlan applyTakeTransition(
       modules::CompositorRenderPlan incoming,
       const std::vector<modules::VideoFrame>& videoFrames) const;
