@@ -142,12 +142,15 @@ public sealed class RemoteProtocolTests
     [Fact]
     public void OriginIsLocalOnlyForLoopbackWithoutForwarding()
     {
-        Assert.Equal(ControlOrigin.Local, HttpControlServer.OriginOf(IPAddress.Loopback));
-        Assert.Equal(ControlOrigin.Local, HttpControlServer.OriginOf(IPAddress.IPv6Loopback, null, ""));
-        Assert.Equal(ControlOrigin.Remote, HttpControlServer.OriginOf(IPAddress.Loopback, "192.168.1.20"));
-        Assert.Equal(ControlOrigin.Remote, HttpControlServer.OriginOf(IPAddress.Loopback, null, "for=192.168.1.20"));
-        Assert.Equal(ControlOrigin.Remote, HttpControlServer.OriginOf(IPAddress.Parse("192.168.1.20")));
-        Assert.Equal(ControlOrigin.Remote, HttpControlServer.OriginOf((IPAddress?)null));
+        Assert.Equal(ControlOrigin.Local, HttpControlServer.OriginOf(IPAddress.Loopback, false));
+        Assert.Equal(ControlOrigin.Local, HttpControlServer.OriginOf(IPAddress.IPv6Loopback, false, null, ""));
+        Assert.Equal(ControlOrigin.Remote, HttpControlServer.OriginOf(IPAddress.Loopback, false, "192.168.1.20"));
+        Assert.Equal(ControlOrigin.Remote, HttpControlServer.OriginOf(IPAddress.Loopback, false, null, "for=192.168.1.20"));
+        Assert.Equal(ControlOrigin.Remote, HttpControlServer.OriginOf(IPAddress.Parse("192.168.1.20"), false));
+        Assert.Equal(ControlOrigin.Remote, HttpControlServer.OriginOf((IPAddress?)null, false));
+        // Owner ruling 2026-12-19: a LAN caller with the valid control token (Companion / Stream Deck on another PC) is local.
+        Assert.Equal(ControlOrigin.Local, HttpControlServer.OriginOf(IPAddress.Parse("192.168.1.20"), true));
+        Assert.Equal(ControlOrigin.Local, HttpControlServer.OriginOf(IPAddress.Loopback, true, "192.168.1.20"));
     }
 
     [Fact]
@@ -242,14 +245,42 @@ public sealed class RemoteProtocolTests
     }
 
     [Fact]
-    public async Task ALanOscSenderIsCoveredByTheLease()
+    public async Task AnAllowedLanOscSenderIsTheLocalOperator()
     {
+        // Owner ruling 2026-12-19: Companion / Stream Deck on another PC is local. A LAN OSC sender only reaches the
+        // router when the operator opted OSC onto a trusted network, so it is never blocked and can take the lease.
         var surface = new FakeControlSurface();
-        ControlSession.For(surface).Lease.Takeover(Td);
+        var session = ControlSession.For(surface);
+        session.Lease.Takeover(Td);
         var osc = new Osc.OscControlRouter(surface);
-        var lan = await osc.RouteAsync(new Osc.OscMessage("/cvp/transport/cut", []), new IPEndPoint(IPAddress.Parse("192.168.1.20"), 9000));
-        Assert.Equal(ControlLease.LeaseHeldError, lan!.Error);
-        Assert.True((await osc.RouteAsync(new Osc.OscMessage("/cvp/transport/cut", []), new IPEndPoint(IPAddress.Loopback, 9000)))!.Ok);
+        var lan = new IPEndPoint(IPAddress.Parse("192.168.1.20"), 9000);
+        Assert.True((await osc.RouteAsync(new Osc.OscMessage("/cvp/transport/cut", []), lan))!.Ok);
+        Assert.True((await osc.RouteAsync(new Osc.OscMessage("/cvp/control/lease/takeover", []), lan))!.Ok);
+        Assert.True(session.Lease.Current!.Local);
+    }
+
+    [Fact]
+    public async Task ATokenAuthenticatedLanHttpCallerIsLocalOverTheWire()
+    {
+        // Over a real listener: the bearer-authenticated caller without a client outranks a remote lease holder; the
+        // same caller sending a body client is remote and is blocked.
+        var surface = new FakeControlSurface();
+        var session = new ControlSession(surface, coalesce: TimeSpan.Zero);
+        session.Lease.Takeover(Td);
+        var port = GetFreePort();
+        await using var server = new HttpControlServer(surface, new HttpControlServerOptions { ListenPort = port, AuthToken = "s3cret" }, session: session);
+        server.Start();
+        using var http = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{port}/") };
+        http.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", "s3cret");
+        // A forwarding header makes a loopback connection non-local unless the token authenticates it.
+        http.DefaultRequestHeaders.Add("X-Forwarded-For", "192.168.1.20");
+        var asCompanion = await http.PostAsync("invoke", new StringContent(Invoke("transport.cut"), Encoding.UTF8, "application/json"));
+        Assert.Equal(HttpStatusCode.OK, asCompanion.StatusCode);
+        var asCrew = await http.PostAsync("invoke", new StringContent(Invoke("transport.cut", "r", "inv-td2"), Encoding.UTF8, "application/json"));
+        Assert.Equal(HttpStatusCode.Conflict, asCrew.StatusCode);
+        var claimsLocal = await http.PostAsync("invoke", new StringContent(Invoke("transport.cut", "r", "local"), Encoding.UTF8, "application/json"));
+        Assert.Equal(HttpStatusCode.BadRequest, claimsLocal.StatusCode);
+        Assert.Single(surface.Invocations);
     }
 
     [Fact]

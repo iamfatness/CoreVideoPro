@@ -159,7 +159,7 @@ public sealed class HttpControlServer : IAsyncDisposable
                 body = await reader.ReadToEndAsync(cancellationToken).ConfigureAwait(false);
             }
 
-            var response = await _router.HandleAsync(context.Request.HttpMethod, path, body, OriginOf(context.Request),
+            var response = await _router.HandleAsync(context.Request.HttpMethod, path, body, OriginOf(context.Request, IsTokenAuthenticated(context.Request)),
                 context.Request.RemoteEndPoint?.Address.ToString(), cancellationToken).ConfigureAwait(false);
             await WriteResponseAsync(context, response).ConfigureAwait(false);
         }
@@ -186,15 +186,21 @@ public sealed class HttpControlServer : IAsyncDisposable
         return trimmed is "/ws" or "/ws/v2" or "/ws/meters";
     }
 
-    /// <summary>The local operator only for a loopback connection that carries no forwarding header (a local reverse
-    /// proxy relaying a LAN caller must not make it local). Everything else is remote.</summary>
-    public static ControlOrigin OriginOf(HttpListenerRequest request) =>
-        OriginOf(request.RemoteEndPoint?.Address, request.Headers["X-Forwarded-For"], request.Headers["Forwarded"], request.Headers["X-Real-IP"]);
+    /// <summary>Owner ruling 2026-12-19: a caller the TRANSPORT authenticates is the local operator, wherever it sits.
+    /// That is a request carrying the valid control token (COREVIDEO_CONTROL_TOKEN, required for a LAN bind: Companion
+    /// or a Stream Deck on another PC), or a loopback connection with no forwarding header. Anything else (a loopback
+    /// relay of an unauthenticated caller) is remote. A body <c>client</c> is always remote, whatever the transport.</summary>
+    public static ControlOrigin OriginOf(HttpListenerRequest request, bool tokenAuthenticated) =>
+        OriginOf(request.RemoteEndPoint?.Address, tokenAuthenticated, request.Headers["X-Forwarded-For"], request.Headers["Forwarded"], request.Headers["X-Real-IP"]);
 
-    public static ControlOrigin OriginOf(IPAddress? remote, params string?[] forwardingHeaders) =>
-        remote is not null && IPAddress.IsLoopback(remote) && forwardingHeaders.All(string.IsNullOrEmpty)
+    public static ControlOrigin OriginOf(IPAddress? remote, bool tokenAuthenticated, params string?[] forwardingHeaders) =>
+        tokenAuthenticated || (remote is not null && IPAddress.IsLoopback(remote) && forwardingHeaders.All(string.IsNullOrEmpty))
             ? ControlOrigin.Local
             : ControlOrigin.Remote;
+
+    /// <summary>True when a token is configured and this request presented it (bearer header, or <c>?token=</c> on a WS upgrade).</summary>
+    private bool IsTokenAuthenticated(HttpListenerRequest request) =>
+        !string.IsNullOrWhiteSpace(_options.AuthToken) && IsAuthorized(request);
 
     private bool IsAuthorized(HttpListenerRequest request)
     {

@@ -27,27 +27,30 @@ POST /invoke {action, args[], requestId?, client?: {id, name, role}}
   the gateway rewrites it to `<connId>.<browserRequestId>`) and `seq`. **Legacy callers** (no
   `requestId`, no `client`: Companion, scripts, the cross-platform fixtures) keep the original
   `{ok, error?, data?, previewSceneId?}` reply unchanged.
-- **Identity comes from the transport, never the body.** A request with no `client` is the
-  **local operator** only when the transport says so: a loopback HTTP connection with no
-  `X-Forwarded-For` / `Forwarded` / `X-Real-IP` header (`HttpControlServer.OriginOf`), a loopback or
-  in-process OSC sender. Any other caller without a `client` (LAN HTTP, LAN OSC, the in-process
-  `HttpControlRouter.HandleAsync(method, path, body)` default) is an **anonymous remote caller**,
-  named per transport and address (`anonymous:http:192.168.1.20`, `anonymous:osc:…`). The lease
-  covers it, and it can never acquire or take over the lease (`lease-needs-identity`, 409): an
-  address is not an identity (NAT, two tools on one PC), so a lease held by one anonymous tool
-  would silently belong to every other one. A `client` without a string `id`, or with the
-  reserved id `local` or any id starting with `anonymous`, is a 400.
-- **Companion on another PC** (LAN HTTP or OSC, no `client`) is therefore a remote caller: while a
-  TD holds the switcher lease, its switcher buttons fail with `lease-held`. Companion on the CVP
-  machine itself (loopback) stays the local operator and is never blocked. Whether LAN Companion
-  should keep this behaviour is an open owner question. The gateway connector relays in-process with the gateway's `client` in
-  the body: always a remote identity.
-- Status: 200 ok, 400 bad envelope or args, 409 `lease-held`, 422 refused.
-- Every v0 action takes one JSON object as `args[0]` (it reaches the surface as its JSON text).
-  Actions with an obvious single field also accept the bare value, so OSC works:
-  `/cvp/input/preview 3`, `/cvp/audio/monitor/source/set aux-1`, `/cvp/qa/in q-3`.
-- `HttpControlRouter.InvokeAsync(InvokeRequest)` and `TryParseInvoke` are public so the gateway
-  client can relay without HTTP.
+- **Identity comes from the transport, never the body.** Owner ruling 2026-12-19: a caller with
+  no `client` that the **transport authenticates** is the **local operator**, wherever it sits.
+  It is never blocked by a remote lease, and it can take or override the lease. That covers:
+  - a loopback HTTP connection with no `X-Forwarded-For` / `Forwarded` / `X-Real-IP` header;
+  - an HTTP request carrying the valid `COREVIDEO_CONTROL_TOKEN` bearer (`?token=` on a WebSocket
+    upgrade). A LAN bind (`COREVIDEO_HTTP_LAN=1`) requires this token, so Companion or a Stream
+    Deck on another PC is local;
+  - any OSC sender the server accepts: loopback, or a LAN sender when the operator opted OSC onto a
+    trusted network (`COREVIDEO_OSC_TRUSTED_NETWORK=1`). `LoopbackOnly` actions are still refused
+    to a LAN sender.
+  (`HttpControlServer.OriginOf`, `OscControlRouter`.)
+- A body `client` is always a **remote** identity, whatever the transport. That is how the
+  gateway connector arrives: in-process, with the gateway's `client` in the body. A `client`
+  without a string `id`, or with the reserved id `local` or any id starting with `anonymous`, is a
+  400.
+- A caller with no `client` and no transport authentication is an **anonymous remote caller**,
+  named per transport and address (`anonymous:http:<address>`). It is covered by the lease and can
+  never acquire or take over the lease (`lease-needs-identity`, 409): an address is not an
+  identity. Two paths lead here:
+  - a loopback relay that adds a forwarding header when no token is configured;
+  - the in-process `HttpControlRouter.HandleAsync(method, path, body)` default.
+
+  A LAN caller without the token cannot reach the router at all: a LAN bind refuses to start
+  without a token, and every request is checked.
 
 ## `seq`, `/ws` and `/ws/v2`
 
