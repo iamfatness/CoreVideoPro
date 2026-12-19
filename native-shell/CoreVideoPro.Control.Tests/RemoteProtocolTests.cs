@@ -100,8 +100,256 @@ public sealed class RemoteProtocolTests
 
         Assert.Equal(200, (await router.HandleAsync("POST", "/invoke", Invoke("audio.strip.set", "c", "inv-td2", "[{\"sourceId\":\"p1\",\"mute\":true}]"))).Status);
         Assert.Equal(200, (await router.HandleAsync("POST", "/invoke", Invoke("transport.cut", "d", "inv-td"))).Status);
-        Assert.Equal(200, (await router.HandleAsync("POST", "/invoke", Invoke("transport.cut"))).Status); // local
+        Assert.Equal(200, (await router.HandleAsync("POST", "/invoke", Invoke("transport.cut"), ControlOrigin.Local)).Status); // local
         Assert.Equal(3, surface.Invocations.Count);
+    }
+
+    // ---- review fixes (PR #1471) -------------------------------------------------------------------
+
+    [Theory]
+    [InlineData("local")]
+    [InlineData("LOCAL")]
+    [InlineData("anonymous")]
+    [InlineData("anonymous:http:10.0.0.9")]
+    public async Task ABodyCannotClaimTheLocalOperator(string claimed)
+    {
+        var surface = new FakeControlSurface();
+        var session = new ControlSession(surface, coalesce: TimeSpan.Zero);
+        var router = new HttpControlRouter(surface, session: session);
+        await router.HandleAsync("POST", "/invoke", Invoke("control.lease.acquire", "a", "inv-td"));
+        var release = await router.HandleAsync("POST", "/invoke", Invoke("control.lease.release", "b", claimed), ControlOrigin.Local);
+        Assert.Equal(400, release.Status);
+        Assert.Equal("inv-td", session.Lease.Current!.HolderId);
+    }
+
+    [Fact]
+    public async Task OnlyTheTransportMakesACallerWithoutAClientLocal()
+    {
+        var surface = new FakeControlSurface();
+        var session = new ControlSession(surface, coalesce: TimeSpan.Zero);
+        var router = new HttpControlRouter(surface, session: session);
+        await router.HandleAsync("POST", "/invoke", Invoke("control.lease.acquire", "a", "inv-td"));
+        // In-process / unknown origin (the gateway path) and a LAN caller: never local, so the lease covers them.
+        Assert.Equal(409, (await router.HandleAsync("POST", "/invoke", Invoke("transport.take", "x"))).Status);
+        Assert.Equal(422, (await router.HandleAsync("POST", "/invoke", Invoke("control.lease.release", "y"), ControlOrigin.Remote)).Status);
+        Assert.Equal("inv-td", session.Lease.Current!.HolderId);
+        Assert.Empty(surface.Invocations);
+        // A loopback transport with no client is the operator at the CVP machine.
+        Assert.Equal(200, (await router.HandleAsync("POST", "/invoke", Invoke("control.lease.takeover", "z"), ControlOrigin.Local)).Status);
+        Assert.True(session.Lease.Current!.Local);
+    }
+
+    [Fact]
+    public void OriginIsLocalOnlyForLoopbackWithoutForwarding()
+    {
+        Assert.Equal(ControlOrigin.Local, HttpControlServer.OriginOf(IPAddress.Loopback, false));
+        Assert.Equal(ControlOrigin.Local, HttpControlServer.OriginOf(IPAddress.IPv6Loopback, false, null, ""));
+        Assert.Equal(ControlOrigin.Remote, HttpControlServer.OriginOf(IPAddress.Loopback, false, "192.168.1.20"));
+        Assert.Equal(ControlOrigin.Remote, HttpControlServer.OriginOf(IPAddress.Loopback, false, null, "for=192.168.1.20"));
+        Assert.Equal(ControlOrigin.Remote, HttpControlServer.OriginOf(IPAddress.Parse("192.168.1.20"), false));
+        Assert.Equal(ControlOrigin.Remote, HttpControlServer.OriginOf((IPAddress?)null, false));
+        // Owner ruling 2026-12-19: a LAN caller with the valid control token (Companion / Stream Deck on another PC) is local.
+        Assert.Equal(ControlOrigin.Local, HttpControlServer.OriginOf(IPAddress.Parse("192.168.1.20"), true));
+        Assert.Equal(ControlOrigin.Local, HttpControlServer.OriginOf(IPAddress.Loopback, true, "192.168.1.20"));
+    }
+
+    [Fact]
+    public async Task AnonymousNetworkCallersAreNamedPerAddressAndCannotHoldTheLease()
+    {
+        var surface = new FakeControlSurface();
+        var session = new ControlSession(surface, coalesce: TimeSpan.Zero);
+        var router = new HttpControlRouter(surface, session: session);
+        var acquire = await router.HandleAsync("POST", "/invoke", Invoke("control.lease.acquire", "a"), ControlOrigin.Remote, "192.168.1.20");
+        Assert.Equal(409, acquire.Status);
+        using (var doc = JsonDocument.Parse(acquire.Body))
+            Assert.Equal(ControlLease.LeaseNeedsIdentityError, doc.RootElement.GetProperty("error").GetString());
+        Assert.Equal(409, (await router.HandleAsync("POST", "/invoke", Invoke("control.lease.takeover", "b"), ControlOrigin.Remote, "192.168.1.20")).Status);
+        Assert.Null(session.Lease.Current);
+        // While the lease is free an anonymous caller still works; two addresses are two callers.
+        Assert.Equal(200, (await router.HandleAsync("POST", "/invoke", Invoke("transport.take", "c"), ControlOrigin.Remote, "192.168.1.20")).Status);
+        Assert.NotEqual(ControlClient.Anonymous("http", "192.168.1.20").Id, ControlClient.Anonymous("http", "192.168.1.21").Id);
+        Assert.Equal("anonymous:osc:10.0.0.5", ControlClient.Anonymous("osc", "10.0.0.5").Id);
+    }
+
+    [Fact]
+    public async Task AWedgedStateReadTimesOutIsReportedAndRecovers()
+    {
+        var wedged = 1;
+        var feed = new ControlStateFeed(async ct =>
+        {
+            if (Volatile.Read(ref wedged) == 1) await Task.Delay(Timeout.Infinite, ct);
+            return ControlState.Empty with { MultiviewTileCount = 3 };
+        }, TimeSpan.Zero, readTimeout: TimeSpan.FromMilliseconds(50));
+        var failed = new TaskCompletionSource<(Exception Error, ControlFeedHealth Health)>();
+        var recovered = new TaskCompletionSource<ControlFeedHealth>();
+        var published = new TaskCompletionSource<ControlStateFrame>();
+        feed.ReadFailed += (error, health) => failed.TrySetResult((error, health));
+        feed.Recovered += health => recovered.TrySetResult(health);
+        feed.Published += frame => published.TrySetResult(frame);
+        var seq = feed.RequestPublish();
+        var (error, health) = await failed.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.IsType<TimeoutException>(error);
+        Assert.True(health.Stalled);
+        Assert.Equal(seq, health.PendingSeq);
+        Assert.True(feed.Health.Stalled);
+        Assert.False(published.Task.IsCompleted); // nothing is published while the read fails
+        Volatile.Write(ref wedged, 0);
+        Assert.Equal(3, (await published.Task.WaitAsync(TimeSpan.FromSeconds(5))).State.MultiviewTileCount);
+        Assert.True((await recovered.Task.WaitAsync(TimeSpan.FromSeconds(5))).ConsecutiveFailures >= 1);
+        Assert.False(feed.Health.Stalled);
+    }
+
+    private sealed class WedgedSurface : IControlSurface, IControlStateReader, IControlFeedObserver
+    {
+        public volatile bool Wedged = true;
+        public int Failures, Recoveries;
+        public Task<ControlInvokeResult> InvokeAsync(string actionId, IReadOnlyList<object?> args, CancellationToken cancellationToken = default) =>
+            Task.FromResult(ControlInvokeResult.Success);
+        public ControlState GetState() => ControlState.Empty;
+        public async Task<ControlState> ReadStateAsync(CancellationToken cancellationToken = default)
+        {
+            while (Wedged) await Task.Delay(10, cancellationToken);
+            return ControlState.Empty;
+        }
+        public void OnStateFeedReadFailed(Exception error, ControlFeedHealth health) => Interlocked.Increment(ref Failures);
+        public void OnStateFeedRecovered(ControlFeedHealth stalled) => Interlocked.Increment(ref Recoveries);
+        public event EventHandler<ControlState>? StateChanged { add { } remove { } }
+    }
+
+    [Fact]
+    public async Task AStalledFeedIsInHealthInTheReplyAndReachesTheSurfaceLog()
+    {
+        var surface = new WedgedSurface();
+        var session = new ControlSession(surface, coalesce: TimeSpan.Zero, readTimeout: TimeSpan.FromMilliseconds(50));
+        var router = new HttpControlRouter(surface, session: session);
+        await router.HandleAsync("POST", "/invoke", Invoke("transport.take", "a", "inv-td"));
+        var deadline = DateTime.UtcNow.AddSeconds(5);
+        while (!session.Feed.Health.Stalled && DateTime.UtcNow < deadline) await Task.Delay(10);
+        var reply = await router.HandleAsync("POST", "/invoke", Invoke("transport.take", "b", "inv-td"));
+        using (var doc = JsonDocument.Parse(reply.Body))
+            Assert.True(doc.RootElement.GetProperty("feedStalled").GetBoolean());
+        using (var health = JsonDocument.Parse((await router.HandleAsync("GET", "/health", null)).Body))
+        {
+            Assert.False(health.RootElement.GetProperty("ok").GetBoolean());
+            Assert.True(health.RootElement.GetProperty("feed").GetProperty("stalled").GetBoolean());
+            Assert.Contains("UI thread", health.RootElement.GetProperty("feed").GetProperty("lastError").GetString());
+        }
+        Assert.True(Volatile.Read(ref surface.Failures) >= 1);
+        surface.Wedged = false;
+        deadline = DateTime.UtcNow.AddSeconds(5);
+        while (session.Feed.Health.Stalled && DateTime.UtcNow < deadline) await Task.Delay(10);
+        Assert.False(session.Feed.Health.Stalled);
+        Assert.Equal(1, Volatile.Read(ref surface.Recoveries));
+        using var ok = JsonDocument.Parse((await router.HandleAsync("POST", "/invoke", Invoke("transport.take", "c", "inv-td"))).Body);
+        Assert.False(ok.RootElement.TryGetProperty("feedStalled", out _));
+    }
+
+    [Fact]
+    public async Task AnAllowedLanOscSenderIsTheLocalOperator()
+    {
+        // Owner ruling 2026-12-19: Companion / Stream Deck on another PC is local. A LAN OSC sender only reaches the
+        // router when the operator opted OSC onto a trusted network, so it is never blocked and can take the lease.
+        var surface = new FakeControlSurface();
+        var session = ControlSession.For(surface);
+        session.Lease.Takeover(Td);
+        var osc = new Osc.OscControlRouter(surface);
+        var lan = new IPEndPoint(IPAddress.Parse("192.168.1.20"), 9000);
+        Assert.True((await osc.RouteAsync(new Osc.OscMessage("/cvp/transport/cut", []), lan))!.Ok);
+        Assert.True((await osc.RouteAsync(new Osc.OscMessage("/cvp/control/lease/takeover", []), lan))!.Ok);
+        Assert.True(session.Lease.Current!.Local);
+    }
+
+    [Fact]
+    public async Task ATokenAuthenticatedLanHttpCallerIsLocalOverTheWire()
+    {
+        // Over a real listener: the bearer-authenticated caller without a client outranks a remote lease holder; the
+        // same caller sending a body client is remote and is blocked.
+        var surface = new FakeControlSurface();
+        var session = new ControlSession(surface, coalesce: TimeSpan.Zero);
+        session.Lease.Takeover(Td);
+        var port = GetFreePort();
+        await using var server = new HttpControlServer(surface, new HttpControlServerOptions { ListenPort = port, AuthToken = "s3cret" }, session: session);
+        server.Start();
+        using var http = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{port}/") };
+        http.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", "s3cret");
+        // A forwarding header makes a loopback connection non-local unless the token authenticates it.
+        http.DefaultRequestHeaders.Add("X-Forwarded-For", "192.168.1.20");
+        var asCompanion = await http.PostAsync("invoke", new StringContent(Invoke("transport.cut"), Encoding.UTF8, "application/json"));
+        Assert.Equal(HttpStatusCode.OK, asCompanion.StatusCode);
+        var asCrew = await http.PostAsync("invoke", new StringContent(Invoke("transport.cut", "r", "inv-td2"), Encoding.UTF8, "application/json"));
+        Assert.Equal(HttpStatusCode.Conflict, asCrew.StatusCode);
+        var claimsLocal = await http.PostAsync("invoke", new StringContent(Invoke("transport.cut", "r", "local"), Encoding.UTF8, "application/json"));
+        Assert.Equal(HttpStatusCode.BadRequest, claimsLocal.StatusCode);
+        Assert.Single(surface.Invocations);
+    }
+
+    [Fact]
+    public void TheLeaseCoversEveryActionExceptReadsAudioAndTheLeaseItself()
+    {
+        foreach (var action in ControlActionRegistry.Actions.Select(a => a.Id))
+        {
+            var exempt = ControlLease.ReadOnlyActionIds.Contains(action) || action.StartsWith("audio.", StringComparison.Ordinal) ||
+                action.StartsWith("control.lease.", StringComparison.Ordinal);
+            Assert.True(exempt != ControlLease.IsSwitcherAction(action), action);
+        }
+        Assert.All(ControlLease.ReadOnlyActionIds, id => Assert.True(ControlActionRegistry.Contains(id), id));
+    }
+
+    [Fact]
+    public async Task ReadsAndRefusalsDoNotPublishAFrame()
+    {
+        var surface = new FakeControlSurface { Handler = (id, _) => id == "transport.take" ? ControlInvokeResult.Fail("no") : ControlInvokeResult.WithData("{}") };
+        var session = new ControlSession(surface, coalesce: TimeSpan.Zero);
+        var frames = 0;
+        session.Feed.Published += _ => Interlocked.Increment(ref frames);
+        Assert.Equal(0, (await session.InvokeAsync("qa.list", [], Td, "r")).Seq);
+        Assert.Equal(0, (await session.InvokeAsync("transport.take", [], Td, "r")).Seq);
+        await Task.Delay(50);
+        Assert.Equal(0, Volatile.Read(ref frames));
+    }
+
+    [Fact]
+    public async Task AFailedStateReadIsRetriedAndNeverPublishedAsAnOlderState()
+    {
+        var calls = 0;
+        var feed = new ControlStateFeed(_ =>
+        {
+            if (Interlocked.Increment(ref calls) <= 2) throw new InvalidOperationException("collection modified");
+            return Task.FromResult(ControlState.Empty with { MultiviewTileCount = 7 });
+        }, TimeSpan.Zero);
+        var published = new TaskCompletionSource<ControlStateFrame>();
+        var failures = 0;
+        feed.ReadFailed += (_, _) => Interlocked.Increment(ref failures);
+        feed.Published += frame => published.TrySetResult(frame);
+        var seq = feed.RequestPublish();
+        var frame = await published.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(seq, frame.Seq);
+        Assert.Equal(7, frame.State.MultiviewTileCount);
+        Assert.Equal(2, failures);
+    }
+
+    [Fact]
+    public async Task TheSessionReadsStateThroughTheSurfacesOwnReader()
+    {
+        var surface = new ReaderSurface();
+        var session = new ControlSession(surface, coalesce: TimeSpan.Zero);
+        Assert.Equal(42, (await session.GetStateAsync()).MultiviewTileCount);
+        Assert.Equal(1, surface.Reads);
+        Assert.Equal(0, surface.SyncReads);
+    }
+
+    private sealed class ReaderSurface : IControlSurface, IControlStateReader
+    {
+        public int Reads, SyncReads;
+        public Task<ControlInvokeResult> InvokeAsync(string actionId, IReadOnlyList<object?> args, CancellationToken cancellationToken = default) =>
+            Task.FromResult(ControlInvokeResult.Success);
+        public ControlState GetState() { SyncReads++; return ControlState.Empty; }
+        public Task<ControlState> ReadStateAsync(CancellationToken cancellationToken = default)
+        {
+            Reads++;
+            return Task.FromResult(ControlState.Empty with { MultiviewTileCount = 42 });
+        }
+        public event EventHandler<ControlState>? StateChanged { add { } remove { } }
     }
 
     [Theory]
@@ -114,7 +362,16 @@ public sealed class RemoteProtocolTests
     [InlineData("ohg.gfx.question.in", true)]
     [InlineData("audio.strip.set", false)]
     [InlineData("audio.monitor.source.set", false)]
-    [InlineData("input.assign", false)]
+    [InlineData("input.assign", true)]
+    [InlineData("media.rundown.take", true)]
+    [InlineData("media.rundown.preview", true)]
+    [InlineData("zoom.share.cue", true)]
+    [InlineData("zoom.speaker.hold", true)]
+    [InlineData("tiles.hands.pin", true)]
+    [InlineData("view.setMode", true)]
+    [InlineData("zoom.speaker.status", false)]
+    [InlineData("tiles.hands.state", false)]
+    [InlineData("control.lease.takeover", false)]
     [InlineData("scene.list", false)]
     [InlineData("qa.list", false)]
     [InlineData("graphics.playlist.list", false)]
@@ -183,8 +440,8 @@ public sealed class RemoteProtocolTests
         var value = 0;
         var feed = new ControlStateFeed(() => ControlState.Empty with { MultiviewTileCount = Volatile.Read(ref value) }, TimeSpan.FromMilliseconds(5));
         var frames = new List<ControlStateFrame>();
-        var done = new TaskCompletionSource();
-        feed.Published += frame => { lock (frames) { frames.Add(frame); if (frame.State.MultiviewTileCount == 50) done.TrySetResult(); } };
+        var published = new SemaphoreSlim(0);
+        feed.Published += frame => { lock (frames) frames.Add(frame); published.Release(); };
         var replySeqs = new List<(int Value, long Seq)>();
         for (var i = 1; i <= 50; i++)
         {
@@ -193,7 +450,19 @@ public sealed class RemoteProtocolTests
             if (i % 7 == 0) await Task.Delay(8);
         }
 
-        await done.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        // Wait for the frame the LAST reply names, not for the first frame that happens to read the last value: the loop
+        // can read value 50 for frame N after the request for 50 was already given frame N+1 (it cleared N's pending slot
+        // first, which is the point), so "a frame showed 50" does not mean every reply's frame was published yet. Waiting
+        // on the value was this test's race (seen on CI, PR #1470).
+        var last = replySeqs[^1].Seq;
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+        while (true)
+        {
+            lock (frames) if (frames.Count > 0 && frames[^1].Seq >= last) break;
+            Assert.True(DateTime.UtcNow < deadline, $"frame {last} was never published");
+            await published.WaitAsync(TimeSpan.FromMilliseconds(100));
+        }
+
         lock (frames)
         {
             Assert.Equal(frames.Select(f => f.Seq).OrderBy(s => s), frames.Select(f => f.Seq));
@@ -204,7 +473,31 @@ public sealed class RemoteProtocolTests
                 Assert.True(frame.State.MultiviewTileCount >= v, $"frame {seq} read {frame.State.MultiviewTileCount} before effect {v}");
             }
         }
-        Assert.True(feed.LastSeq >= replySeqs[^1].Seq);
+        Assert.True(feed.LastSeq >= last);
+    }
+
+    [Fact]
+    public async Task AFrameThatReadTheValueBeforeItsSuccessorIsPublishedStillLeavesTheSuccessorToCome()
+    {
+        // Deterministic form of the race above: the read for frame 1 is held after the loop cleared its pending slot; a
+        // request made meanwhile must get frame 2 (never join frame 1), and frame 2 must still be published.
+        using var reading = new ManualResetEventSlim(false);
+        using var release = new ManualResetEventSlim(false);
+        var reads = 0;
+        var feed = new ControlStateFeed(() =>
+        {
+            if (Interlocked.Increment(ref reads) == 1) { reading.Set(); release.Wait(TimeSpan.FromSeconds(5)); }
+            return ControlState.Empty;
+        }, TimeSpan.Zero);
+        var seqs = new List<long>();
+        var two = new TaskCompletionSource();
+        feed.Published += frame => { lock (seqs) seqs.Add(frame.Seq); if (frame.Seq == 2) two.TrySetResult(); };
+        Assert.Equal(1, feed.RequestPublish());
+        Assert.True(reading.Wait(TimeSpan.FromSeconds(5)));
+        Assert.Equal(2, feed.RequestPublish());
+        release.Set();
+        await two.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        lock (seqs) Assert.Equal([1L, 2L], seqs);
     }
 
     [Fact]
@@ -269,7 +562,7 @@ public sealed class RemoteProtocolTests
         await using var server = new HttpControlServer(surface, new HttpControlServerOptions { ListenPort = port }, session: new ControlSession(surface));
         server.Start();
         using var ws = new ClientWebSocket();
-        await ws.ConnectAsync(new Uri($"ws://127.0.0.1:{port}/ws"), CancellationToken.None);
+        await ws.ConnectAsync(new Uri($"ws://127.0.0.1:{port}/ws/v2"), CancellationToken.None);
         var first = await ReceiveAsync(ws);
         Assert.Equal("state", first.GetProperty("type").GetString());
         var firstSeq = first.GetProperty("seq").GetInt64();
@@ -289,13 +582,56 @@ public sealed class RemoteProtocolTests
 
     private sealed class MeteredSurface : IControlSurface, IControlMeterSource
     {
+        public long Revision = 1;
         public Task<ControlInvokeResult> InvokeAsync(string actionId, IReadOnlyList<object?> args, CancellationToken cancellationToken = default) =>
             Task.FromResult(ControlInvokeResult.Success);
         public ControlState GetState() => ControlState.Empty;
         public event EventHandler<ControlState>? StateChanged { add { } remove { } }
         public ControlMeterReading ReadMeters() => new(
             [new ControlStripMeter("p1", -6.5, -18.25, null, null, null)],
-            [new ControlBusMeter("master", null, null, -20.1, -21.3, -23.0, -1.2)]);
+            [new ControlBusMeter("master", null, null, -20.1, -21.3, -23.0, -1.2)],
+            Interlocked.Read(ref Revision));
+    }
+
+    [Fact]
+    public async Task MetersAreSentOnlyWhenTheSourceRevisionMoves()
+    {
+        var surface = new MeteredSurface();
+        var port = GetFreePort();
+        await using var server = new HttpControlServer(surface, new HttpControlServerOptions { ListenPort = port, MeterInterval = TimeSpan.FromMilliseconds(10) },
+            session: new ControlSession(surface));
+        server.Start();
+        using var ws = new ClientWebSocket();
+        await ws.ConnectAsync(new Uri($"ws://127.0.0.1:{port}/ws/meters"), CancellationToken.None);
+        Assert.Equal(1, (await ReceiveAsync(ws)).GetProperty("seq").GetInt64());
+        // Unchanged revision for many ticks: nothing is sent.
+        using (var quiet = new CancellationTokenSource(TimeSpan.FromMilliseconds(200)))
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => ws.ReceiveAsync(new ArraySegment<byte>(new byte[4096]), quiet.Token));
+        // The quiet receive was cancelled, which aborts a ClientWebSocket: open a new one for the change.
+        using var ws2 = new ClientWebSocket();
+        await ws2.ConnectAsync(new Uri($"ws://127.0.0.1:{port}/ws/meters"), CancellationToken.None);
+        Assert.Equal(1, (await ReceiveAsync(ws2)).GetProperty("seq").GetInt64()); // a late joiner gets the current frame
+        Interlocked.Exchange(ref surface.Revision, 2);
+        Assert.Equal(2, (await ReceiveAsync(ws2)).GetProperty("seq").GetInt64());
+    }
+
+    [Fact]
+    public async Task WsStaysTheRawStateAndWsV2CarriesTheEnvelope()
+    {
+        var surface = new FakeControlSurface { State = ControlState.Empty with { ActiveSceneId = "intro" } };
+        var port = GetFreePort();
+        await using var server = new HttpControlServer(surface, new HttpControlServerOptions { ListenPort = port }, session: new ControlSession(surface));
+        server.Start();
+        using var raw = new ClientWebSocket();
+        await raw.ConnectAsync(new Uri($"ws://127.0.0.1:{port}/ws"), CancellationToken.None);
+        var state = await ReceiveAsync(raw);
+        Assert.False(state.TryGetProperty("type", out _));
+        Assert.Equal("intro", state.GetProperty("activeSceneId").GetString());
+        using var v2 = new ClientWebSocket();
+        await v2.ConnectAsync(new Uri($"ws://127.0.0.1:{port}/ws/v2"), CancellationToken.None);
+        var frame = await ReceiveAsync(v2);
+        Assert.Equal("state", frame.GetProperty("type").GetString());
+        Assert.Equal("intro", frame.GetProperty("state").GetProperty("activeSceneId").GetString());
     }
 
     [Fact]
@@ -308,9 +644,10 @@ public sealed class RemoteProtocolTests
         using var ws = new ClientWebSocket();
         await ws.ConnectAsync(new Uri($"ws://127.0.0.1:{port}/ws/meters"), CancellationToken.None);
         var a = await ReceiveAsync(ws);
+        Interlocked.Exchange(ref surface.Revision, 5);
         var b = await ReceiveAsync(ws);
         Assert.Equal("meters", a.GetProperty("type").GetString());
-        Assert.True(b.GetProperty("seq").GetInt64() > a.GetProperty("seq").GetInt64());
+        Assert.Equal(5, b.GetProperty("seq").GetInt64());
         Assert.True(a.GetProperty("t").GetInt64() > 0);
         var strip = a.GetProperty("strips")[0];
         Assert.Equal("p1", strip.GetProperty("sourceId").GetString());

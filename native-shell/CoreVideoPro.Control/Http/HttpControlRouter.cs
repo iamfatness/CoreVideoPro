@@ -27,6 +27,16 @@ public sealed record HttpControlResponse(int Status, string ContentType, string 
 /// behind exactly the same authorization as every other route (loopback by default; a LAN bind
 /// refuses to start without a token — see <c>HttpControlServerOptions.Validate</c>).
 /// </summary>
+/// <summary>Where a request came from, as the TRANSPORT established it (never the request body).</summary>
+public enum ControlOrigin
+{
+    /// <summary>Unknown, LAN, or relayed (the gateway): never the local operator.</summary>
+    Remote,
+
+    /// <summary>A loopback connection with no forwarding headers, or an in-process local caller: the CVP machine.</summary>
+    Local
+}
+
 public sealed class HttpControlRouter
 {
     internal static readonly JsonSerializerOptions JsonOptions = new()
@@ -49,7 +59,19 @@ public sealed class HttpControlRouter
     /// <summary>The lease + numbered state feed this router invokes through.</summary>
     public ControlSession Session => _session;
 
-    public async Task<HttpControlResponse> HandleAsync(string method, string path, string? body, CancellationToken cancellationToken = default)
+    /// <summary>Handles a request from an unknown or remote origin (<see cref="ControlOrigin.Remote"/>). The gateway
+    /// connector calls this in-process with the gateway's <c>client</c> in the body: a remote identity, never the local
+    /// operator.</summary>
+    public Task<HttpControlResponse> HandleAsync(string method, string path, string? body, CancellationToken cancellationToken = default) =>
+        HandleAsync(method, path, body, ControlOrigin.Remote, cancellationToken);
+
+    /// <summary>Handles a request whose origin the TRANSPORT established. Only <see cref="ControlOrigin.Local"/> (a
+    /// loopback connection with no forwarding headers) lets a request without a client act as the local operator.</summary>
+    public Task<HttpControlResponse> HandleAsync(string method, string path, string? body, ControlOrigin origin, CancellationToken cancellationToken = default) =>
+        HandleAsync(method, path, body, origin, null, cancellationToken);
+
+    /// <summary>As above, with the caller's network address (names an anonymous remote caller in state and logs).</summary>
+    public async Task<HttpControlResponse> HandleAsync(string method, string path, string? body, ControlOrigin origin, string? remoteAddress, CancellationToken cancellationToken = default)
     {
         var route = NormalizePath(path);
 
@@ -60,7 +82,14 @@ public sealed class HttpControlRouter
 
         if (method == "GET" && route == "/state")
         {
-            return HttpControlResponse.Json(200, JsonSerializer.Serialize(_session.GetState(), JsonOptions));
+            return HttpControlResponse.Json(200, JsonSerializer.Serialize(await _session.GetStateAsync(cancellationToken).ConfigureAwait(false), JsonOptions));
+        }
+
+        if (method == "GET" && route == "/health")
+        {
+            // Never reads the surface state, so it answers even while the state feed is stalled.
+            var health = _session.Feed.Health;
+            return HttpControlResponse.Json(200, JsonSerializer.Serialize(new { ok = !health.Stalled, lastSeq = _session.Feed.LastSeq, feed = health }, JsonOptions));
         }
 
         if (method == "GET" && route == "/snapshot")
@@ -70,7 +99,7 @@ public sealed class HttpControlRouter
 
         if (method == "POST" && route == "/invoke")
         {
-            return await HandleInvokeAsync(body, cancellationToken).ConfigureAwait(false);
+            return await HandleInvokeAsync(body, origin, remoteAddress, cancellationToken).ConfigureAwait(false);
         }
 
         return HttpControlResponse.Json(404, "{\"ok\":false,\"error\":\"Not found\"}");
@@ -184,7 +213,7 @@ public sealed class HttpControlRouter
             snapshot = (object?)null
         }, JsonOptions);
 
-    private async Task<HttpControlResponse> HandleInvokeAsync(string? body, CancellationToken cancellationToken)
+    private async Task<HttpControlResponse> HandleInvokeAsync(string? body, ControlOrigin origin, string? remoteAddress, CancellationToken cancellationToken)
     {
         if (string.IsNullOrWhiteSpace(body))
         {
@@ -196,7 +225,7 @@ public sealed class HttpControlRouter
             return request?.IsEnvelopeV0 == true ? Fail(400, parseError!, request.RequestId) : Fail(400, parseError!);
         }
 
-        var (status, reply) = await InvokeAsync(request!, cancellationToken).ConfigureAwait(false);
+        var (status, reply) = await InvokeAsync(request!, origin, remoteAddress, cancellationToken).ConfigureAwait(false);
         return HttpControlResponse.Json(status, reply);
     }
 
@@ -261,6 +290,13 @@ public sealed class HttpControlRouter
                     return false;
                 }
 
+                if (ControlClient.IsReservedId(id))
+                {
+                    request = new InvokeRequest(actionId ?? "", args, requestId, null);
+                    error = "client ids 'local' and 'anonymous' are reserved: the local operator is the CVP machine itself, never a request body.";
+                    return false;
+                }
+
                 client = new ControlClient(id!, StringOr(clientEl, "name", id!), StringOr(clientEl, "role", ""));
             }
 
@@ -287,7 +323,18 @@ public sealed class HttpControlRouter
     /// <summary>Binds and runs one parsed request through the session. The reply body is
     /// <c>{requestId, ok, error?, data?, previewSceneId?, seq}</c>; the status is what a plain <c>/invoke</c> uses
     /// (400 bad args, 409 lease-held, 422 refused, 200 ok). The gateway client calls this directly.</summary>
-    public async Task<(int Status, string Body)> InvokeAsync(InvokeRequest request, CancellationToken cancellationToken = default)
+    public Task<(int Status, string Body)> InvokeAsync(InvokeRequest request, CancellationToken cancellationToken = default) =>
+        InvokeAsync(request, ControlOrigin.Remote, cancellationToken);
+
+    /// <summary>The caller identity: the body's client (always remote); else the local operator for a
+    /// <see cref="ControlOrigin.Local"/> transport; else an anonymous remote caller, which the lease covers.</summary>
+    public static ControlClient? CallerOf(InvokeRequest request, ControlOrigin origin, string? remoteAddress = null) =>
+        request.Client ?? (origin == ControlOrigin.Local ? null : ControlClient.Anonymous("http", remoteAddress));
+
+    public Task<(int Status, string Body)> InvokeAsync(InvokeRequest request, ControlOrigin origin, CancellationToken cancellationToken = default) =>
+        InvokeAsync(request, origin, null, cancellationToken);
+
+    public async Task<(int Status, string Body)> InvokeAsync(InvokeRequest request, ControlOrigin origin, string? remoteAddress, CancellationToken cancellationToken = default)
     {
         if (!_catalog.TryBind(request.Action, request.Args, out var bound, out var bindError))
         {
@@ -295,13 +342,13 @@ public sealed class HttpControlRouter
             return (refused.Status, refused.Body);
         }
 
-        var reply = await _session.InvokeAsync(request.Action, bound, request.Client, request.RequestId, cancellationToken).ConfigureAwait(false);
-        var status = reply.Result.Ok ? 200 : reply.Result.Error == ControlLease.LeaseHeldError ? 409 : 422;
-        return (status, ReplyJson(reply, request.IsEnvelopeV0));
+        var reply = await _session.InvokeAsync(request.Action, bound, CallerOf(request, origin, remoteAddress), request.RequestId, cancellationToken).ConfigureAwait(false);
+        var status = reply.Result.Ok ? 200 : reply.Result.Error is ControlLease.LeaseHeldError or ControlLease.LeaseNeedsIdentityError ? 409 : 422;
+        return (status, ReplyJson(reply, request.IsEnvelopeV0, _session.Feed.Health.Stalled));
     }
 
     /// <summary>The reply body for <paramref name="reply"/>. Read-action data is embedded as-is, not re-encoded.</summary>
-    public static string ReplyJson(ControlInvokeReply reply, bool envelopeV0 = true)
+    public static string ReplyJson(ControlInvokeReply reply, bool envelopeV0 = true, bool feedStalled = false)
     {
         using var stream = new MemoryStream();
         using (var writer = new Utf8JsonWriter(stream))
@@ -323,6 +370,8 @@ public sealed class HttpControlRouter
             }
 
             if (envelopeV0) writer.WriteNumber("seq", reply.Seq);
+            // The state feed cannot read state right now: the frame this seq names will come late. Said, never hidden.
+            if (envelopeV0 && feedStalled) writer.WriteBoolean("feedStalled", true);
             writer.WriteEndObject();
         }
 

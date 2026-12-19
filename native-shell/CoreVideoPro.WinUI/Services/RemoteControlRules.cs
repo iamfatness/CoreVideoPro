@@ -5,6 +5,9 @@ using CoreVideoPro.WinUI.Models;
 
 namespace CoreVideoPro.WinUI.Services;
 
+/// <summary>How qa.in puts the Q&amp;A row's question on Program.</summary>
+public enum QaShowStep { Show, UpdateOnAir }
+
 /// <summary>A parsed <c>audio.strip.set</c>: a partial update (null = leave as is).</summary>
 public sealed record AudioStripChange(string SourceId, double? FaderDb, bool? Mute, bool? Solo, double? Pan);
 
@@ -30,12 +33,15 @@ public static class RemoteControlRules
         if (!r.TryString("sourceId", out var sourceId, out error)) return null;
         if (string.IsNullOrWhiteSpace(sourceId)) { error = "sourceId is required."; return null; }
         if (r.Has("trimDb")) { error = "trimDb is not available: the mixer has one gain stage (faderDb)."; return null; }
+        // PR #1471 review: Solo is solo-in-place (it restricts the whole mix, Program included, and would drop the locked
+        // screen-share audio, owner ruling 2026-12-16). A remote A1 listens with PFL instead; solo is local-only.
+        if (r.Has("solo")) { error = "solo is not available remotely: it cuts Program. Use the monitor (PFL) to listen to one source."; return null; }
         if (!r.TryDouble("faderDb", out var fader, out error) || !r.TryBool("mute", out var mute, out error) ||
-            !r.TryBool("solo", out var solo, out error) || !r.TryDouble("pan", out var pan, out error)) return null;
+            !r.TryDouble("pan", out var pan, out error)) return null;
         if (fader is < MinFaderDb or > MaxFaderDb) { error = "faderDb must be -24 to +24."; return null; }
         if (pan is < -1 or > 1) { error = "pan must be -1 to 1."; return null; }
-        if (fader is null && mute is null && solo is null && pan is null) { error = "Nothing to change: give faderDb, mute, solo or pan."; return null; }
-        return new AudioStripChange(sourceId.Trim(), fader, mute, solo, pan);
+        if (fader is null && mute is null && pan is null) { error = "Nothing to change: give faderDb, mute or pan."; return null; }
+        return new AudioStripChange(sourceId.Trim(), fader, mute, null, pan);
     }
 
     /// <summary>Screen-share audio is always in the mix (owner ruling 2026-12-16), so its strip is locked.</summary>
@@ -48,7 +54,32 @@ public static class RemoteControlRules
 
     /// <summary>#1469: a meter value only when the core measured it (never the -60 default, never LUFS).</summary>
     public static ControlStripMeter StripMeter(ParticipantAudioMix mix) =>
-        new(mix.ParticipantId, mix.MeasuredPeakDbfs, mix.MeasuredRmsDbfs, null, null, null);
+        new(mix.ParticipantId, Primed(mix.MeasuredPeakDbfs), Primed(mix.MeasuredRmsDbfs), null, null, null);
+
+    private static double? Primed(double? value) => value is { } v ? PrimedDbfs(v) : null;
+
+    /// <summary>Rate limit for the stalled-feed log line: the first failure of a stall, then at most every 10 s.</summary>
+    public sealed class FeedFailureLogGate
+    {
+        public static readonly TimeSpan Interval = TimeSpan.FromSeconds(10);
+        private readonly object _gate = new();
+        private DateTimeOffset? _last;
+
+        public bool ShouldLog(DateTimeOffset now)
+        {
+            lock (_gate)
+            {
+                if (_last is { } last && now - last < Interval) return false;
+                _last = now;
+                return true;
+            }
+        }
+
+        public void Reset()
+        {
+            lock (_gate) _last = null;
+        }
+    }
 
     // ---- audio.monitor.source.set ------------------------------------------------------------------
 
@@ -139,6 +170,15 @@ public static class RemoteControlRules
         return true;
     }
 
+    /// <summary>A dBFS meter value only when primed: the core reports -120 (or lower) for a meter that has not measured.</summary>
+    public static double? PrimedDbfs(double value) => double.IsFinite(value) && value > -119.0 ? value : null;
+
+    /// <summary>scope "source": every route showing <paramref name="sourceKey"/> in the given scenes (those with stored
+    /// routes), never in an internal (hidden multiview one-up) scene.</summary>
+    public static IEnumerable<(string SceneId, SourceRoute Route)> SameSourceRoutes(IReadOnlyDictionary<string, IReadOnlyList<SourceRoute>> storedRoutesByScene, string sourceKey) =>
+        storedRoutesByScene.Where(pair => !SceneCatalogPolicy.IsInternalScene(pair.Key))
+            .SelectMany(pair => pair.Value.Where(route => RouteSourceKey(route) == sourceKey).Select(route => (pair.Key, route)));
+
     /// <summary>The source a route shows, for scope "source": its Show Input slot, else its fixed participant or
     /// capture device. Null for routes that follow someone (active speaker, spotlight, share) or show nothing.</summary>
     public static string? RouteSourceKey(SourceRoute route) =>
@@ -187,6 +227,9 @@ public static class RemoteControlRules
         if (waiting is not null) list.Add(new ControlQaItem(MukanaQuestionId, waiting.Text, waiting.Asker.Length > 0 ? waiting.Asker : waiting.Title, false));
         return new ControlQaState(list, onRow.Length > 0 ? RowQuestionId : null, null, onRow.Length > 0 ? list[0] : null);
     }
+
+    /// <summary>qa.in: a row on Program takes its (new) question through Update; a row off air is shown.</summary>
+    public static QaShowStep QaShowStep(bool rowOnAir) => rowOnAir ? Services.QaShowStep.UpdateOnAir : Services.QaShowStep.Show;
 
     /// <summary>The id a qa.approve / qa.in request names ("" when absent).</summary>
     public static string ParseQuestionId(IReadOnlyList<object?> args, bool required, out string? error)

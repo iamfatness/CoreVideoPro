@@ -192,11 +192,6 @@ class CvpInstance extends InstanceBase<CvpConfig> {
 		} catch {
 			return
 		}
-		// Remote protocol v0: /ws frames are {type: 'state', seq, state}. Ignore other frame types.
-		if (typeof next.type === 'string') {
-			if (next.type !== 'state' || typeof next.state !== 'object' || next.state === null) return
-			next = next.state as Record<string, unknown>
-		}
 		this.state = next
 
 		// Rebuild per-row graphics presets and feedbacks only when ids, names or hotkeys change.

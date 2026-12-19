@@ -2132,7 +2132,7 @@
     {
       "Id": "audio.strip.set",
       "Title": "Set A1 strip",
-      "Description": "Partial update of one mixer strip: JSON {sourceId, faderDb?: -24..24, mute?, solo?, pan?: -1..1, trimDb?}. Solo is solo-in-place (it restricts the whole mix, Program included). trimDb is refused: the mixer has one gain stage. Screen-share audio is locked in the mix.",
+      "Description": "Partial update of one mixer strip: JSON {sourceId, faderDb?: -24..24, mute?, pan?: -1..1}. solo is refused (solo-in-place cuts Program; listen with the monitor instead) and so is trimDb (the mixer has one gain stage). Screen-share audio is locked in the mix.",
       "OscAddress": "/cvp/audio/strip/set",
       "Params": [
         {
@@ -2287,7 +2287,7 @@
     {
       "Id": "control.lease.acquire",
       "Title": "Take the switcher",
-      "Description": "Hold the switcher lease. Succeeds when it is free or already yours; the operator at the CVP machine always succeeds. While held, switcher actions (transport, scene, input.preview/program, graphics, qa) from other remote clients fail with lease-held.",
+      "Description": "Hold the switcher lease. Succeeds when it is free or already yours; the operator at the CVP machine always succeeds. While held, every action except reads, audio and the lease actions fails with lease-held for other remote clients.",
       "OscAddress": "/cvp/control/lease/acquire",
       "Params": []
     },
