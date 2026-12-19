@@ -2481,9 +2481,14 @@ void MediaCore::loadSceneGraph(const rpc::Json& command) {
   }
   // Eased framing (docs/reference/source-fit-modes.md "Framing glide"): a reload of the
   // SAME scene keeps the outgoing routes for this call only, so a route whose
-  // framing moved can glide from what is on air. Any other load (a Take, the
-  // first load) clears exactly as before and never glides.
-  const bool sameSceneReload = sceneId_ != "unloaded" && sceneId_ == previousSceneId;
+  // framing moved can glide from what is on air. Any other load (a Take — even
+  // to the same scene id — or the first load) clears exactly as before and
+  // never glides.
+  const bool sameSceneReload = !isTakeSceneLoad && sceneId_ != "unloaded" && sceneId_ == previousSceneId;
+  // This load's per-route glide instruction (framingGlideMs) and whether the
+  // wire named the route; read below, never stored on the route.
+  std::vector<double> loadGlideMs;
+  std::vector<bool> loadRouteIdOnWire;
   std::vector<SceneRouteState> previousRoutes;
   if (sameSceneReload) {
     previousRoutes.swap(sceneRoutes_);
@@ -2511,6 +2516,10 @@ void MediaCore::loadSceneGraph(const rpc::Json& command) {
     for (const auto& route : routes->asArray()) {
       SceneRouteState state;
       state.routeId = route.getString("routeId");
+      if (sameSceneReload) {
+        loadRouteIdOnWire.push_back(!state.routeId.empty());
+        loadGlideMs.push_back(compositor::clampFramingGlideMs(route.getNumber("framingGlideMs", 0.0)));
+      }
       state.mode = route.getString("mode");
       state.participantId = route.getString("participantId");
       state.personId = route.getString("personId");
@@ -2550,7 +2559,6 @@ void MediaCore::loadSceneGraph(const rpc::Json& command) {
       state.sourceScale = static_cast<float>((std::max)(0.25, (std::min)(4.0, route.getNumber("sourceScale", 1.0))));
       state.sourceOffsetX = static_cast<float>((std::max)(-1.0, (std::min)(1.0, route.getNumber("sourceOffsetX", 0.0))));
       state.sourceOffsetY = static_cast<float>((std::max)(-1.0, (std::min)(1.0, route.getNumber("sourceOffsetY", 0.0))));
-      state.framingGlideMs = compositor::clampFramingGlideMs(route.getNumber("framingGlideMs", 0.0));
       state.opacity = static_cast<float>((std::max)(0.0, (std::min)(1.0, route.getNumber("opacity", 1.0))));
       if (const rpc::Json* chromaKey = route.get("chromaKey"); chromaKey && chromaKey->isObject()) {
         // Enabled must be EXPLICIT: a route carrying key settings the operator
@@ -2583,14 +2591,6 @@ void MediaCore::loadSceneGraph(const rpc::Json& command) {
       if (!state.mediaAssetId.empty() && state.mediaAssetPath.empty()) {
         sceneValidationWarnings_.push_back("Scene route " + state.routeId + " media asset " + state.mediaAssetId + " is missing an asset path.");
       }
-      if (sameSceneReload) {
-        for (const auto& prior : previousRoutes) {
-          if (prior.routeId != state.routeId) continue;
-          state.framingGlide = compositor::retargetFramingGlide(
-              prior.framingGlide, prior.framing(), state.framing(), state.framingGlideMs);
-          break;
-        }
-      }
       sceneRoutes_.push_back(std::move(state));
       ++routeIndex;
     }
@@ -2598,6 +2598,7 @@ void MediaCore::loadSceneGraph(const rpc::Json& command) {
     sceneValidationWarnings_.push_back("Scene graph routes must be an array.");
   }
   routeCount_ = static_cast<int>(sceneRoutes_.size());
+  if (sameSceneReload) carryFramingGlides(previousRoutes, loadGlideMs, loadRouteIdOnWire);
   if (const rpc::Json* tiles = command.get("tiles"); tiles && tiles->isObject()) {
     tilesLayer_ = parseTilesLayer(*tiles, &sceneValidationWarnings_);
   }
@@ -5049,9 +5050,37 @@ modules::CompositorRenderPlan MediaCore::applyTakeTransition(
   return combined;
 }
 
+void MediaCore::carryFramingGlides(const std::vector<SceneRouteState>& previousRoutes,
+                                   const std::vector<double>& glideMs, const std::vector<bool>& routeIdOnWire) {
+  const auto count = [](const std::vector<SceneRouteState>& routes, const std::string& routeId) {
+    return std::count_if(routes.begin(), routes.end(), [&](const SceneRouteState& r) { return r.routeId == routeId; });
+  };
+  for (std::size_t i = 0; i < sceneRoutes_.size() && i < glideMs.size(); ++i) {
+    auto& route = sceneRoutes_[i];
+    // Continuity needs ONE unambiguous route: a wire routeId, unique in both
+    // graphs. Anything else applies at once.
+    if (!routeIdOnWire[i] || count(sceneRoutes_, route.routeId) != 1 || count(previousRoutes, route.routeId) != 1) continue;
+    const auto prior = std::find_if(previousRoutes.begin(), previousRoutes.end(),
+        [&](const SceneRouteState& r) { return r.routeId == route.routeId; });
+    // A new occupant never glides from the previous person's framing.
+    if (prior->mode != route.mode || prior->participantId != route.participantId || prior->personId != route.personId ||
+        prior->captureDeviceId != route.captureDeviceId || prior->mediaAssetId != route.mediaAssetId ||
+        prior->mediaAssetPath != route.mediaAssetPath) continue;
+    route.framingGlide = compositor::retargetFramingGlide(prior->framingGlide, prior->framing(), route.framing(), glideMs[i]);
+  }
+}
+
 void MediaCore::advanceFramingGlides(double frameIntervalMs) {
-  // Render clock, after the frame drew: a glide's first frame shows t = 0.
-  for (auto& route : sceneRoutes_) route.framingGlide.advance(frameIntervalMs);
+  // Render clock, for the frame just drawn (called before the Take state
+  // advances, so it reads what that frame showed): a glide's first frame shows
+  // t = 0, and a glide's clock runs only while Program draws its route — the
+  // outgoing copy through a Take or cold hold, not the incoming scene in Clear.
+  const auto drawn = compositor::programSidesDrawn(takeTransition_.active, takeTransition_.mode,
+      takeTransition_.waitingForColdMedia, takeTransition_.clearRemainingMs);
+  if (drawn.incoming)
+    for (auto& route : sceneRoutes_) route.framingGlide.advance(frameIntervalMs);
+  if (drawn.outgoing)
+    for (auto& route : takeTransition_.outgoingRoutes) route.framingGlide.advance(frameIntervalMs);
 }
 
 void MediaCore::advanceTakeTransition(double frameIntervalMs) {
@@ -7003,8 +7032,8 @@ void MediaCore::renderSyntheticTick(bool videoOnly, int64_t mediaPresentationTim
     avSyncWhiteProducedFrames_.push_back(producedFrame.frameNumber);
     if (avSyncWhiteProducedFrames_.size() > 32) avSyncWhiteProducedFrames_.pop_front();
   }
-  advanceTakeTransition(static_cast<double>(frameIntervalMs));
   advanceFramingGlides(static_cast<double>(frameIntervalMs));
+  advanceTakeTransition(static_cast<double>(frameIntervalMs));
   programBlackout_.advance(static_cast<double>(frameIntervalMs));
   lastProducedFrameNumber_ = producedFrame.frameNumber;
   if (modules_.compositor->programBufferFrames() > 0) {

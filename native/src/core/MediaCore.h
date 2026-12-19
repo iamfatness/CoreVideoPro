@@ -767,9 +767,8 @@ class MediaCore {
     float sourceOffsetX = 0.f;
     float sourceOffsetY = 0.f;
     // CVP Remote eased framing (docs/reference/source-fit-modes.md "Framing glide"):
-    // `framingGlideMs` from the wire (0..3000, 0 = immediate) and the running
-    // glide, if any. Inactive = the plan draws sourceScale/Offset as-is.
-    double framingGlideMs = 0.0;
+    // the running glide, if any. Inactive = the plan draws sourceScale/Offset
+    // as-is. The wire's framingGlideMs is a per-load instruction, not stored.
     compositor::FramingGlide framingGlide;
     [[nodiscard]] compositor::RouteFraming framing() const {
       return compositor::RouteFraming{sourceScale, sourceOffsetX, sourceOffsetY};
@@ -1116,6 +1115,11 @@ class MediaCore {
   void advanceTakeTransition(double frameIntervalMs);
   // One render-clock step of every on-air route's framing glide (no allocation).
   void advanceFramingGlides(double frameIntervalMs);
+  // load-scene-graph, same-scene reload: each route's glide from its unique,
+  // same-occupant predecessor (see the .cpp). glideMs / routeIdOnWire are this
+  // load's per-route instructions, by route index.
+  void carryFramingGlides(const std::vector<SceneRouteState>& previousRoutes,
+                          const std::vector<double>& glideMs, const std::vector<bool>& routeIdOnWire);
   [[nodiscard]] modules::CompositorRenderPlan applyTakeTransition(
       modules::CompositorRenderPlan incoming,
       const std::vector<modules::VideoFrame>& videoFrames) const;

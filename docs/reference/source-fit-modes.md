@@ -125,38 +125,50 @@ inspector picker gains Fit+blur. The Studio menu entry, the default rule and MP4
 ## Framing glide (zoom and pan easing, CVP Remote)
 
 A route's zoom and pan are `sourceScale` (0.25-4) and `sourceOffsetX/Y` (-1..1) on `load-scene-graph`. A route may
-also carry `framingGlideMs` (0..3000, clamped; NaN or negative = 0). When a reload of the **same scene id** moves a
-route's zoom or pan (same `routeId`) and `framingGlideMs > 0`, the core eases from what is on air now to the new
-values over that time, on ease-in-out `cubic-bezier(.65,0,.35,1)`. Remote protocol contract:
+also carry `framingGlideMs` (0..3000, clamped; NaN or negative = 0), a per-load instruction that is never stored on
+the route. When a non-Take reload of the **same scene id** moves a route's zoom or pan and `framingGlideMs > 0`, the
+core eases from what is on air now to the new values over that time. Remote protocol contract:
 `cvp-remote-design/docs/remote-protocol.md` section 4. The shell side (sending `framingGlideMs` from the remote
 TD's joystick / Apply on air) is Lane 1's change.
 
-- **Clock.** The render clock, the same one Take transitions use: `renderSyntheticTick` advances every Program
-  route's glide by the frame interval (`round(1000 / outputFps)` ms) after the frame is drawn, so the first frame
-  after the load draws t = 0 and the last lands exactly on the target (bit for bit).
-- **Retarget.** A new move mid-glide starts from the current eased value, so it never jumps. A reload whose
-  framing for that route is unchanged keeps the running glide on its own clock (an unrelated re-sync neither
-  restarts nor cancels it).
-- **Immediate.** `framingGlideMs` absent or 0, a different scene id (a Take), the first load, or a new route:
-  applied on the next frame, exactly as before. A route that never glides draws its own `sourceScale/Offset`
-  values unchanged, so existing scenes produce identical plans. Rapid Preview nudges (glide 0) only do one
-  `routeId` scan per route on the command thread; the per-frame cost is one inactive-flag check per route, with no
-  allocation.
-- **Where.** `compositor/FramingGlide.h` (pure: curve, clamp, `retargetFramingGlide`), held per route on
-  `MediaCore::SceneRouteState::framingGlide` and resolved in `buildRenderPlanForScene`. D3D11, Metal and the
-  CPU preview all draw from that plan, so the glide is the same on Windows and Mac with no adapter change.
-- **Scope.** Program `load-scene-graph` only. `set-preview-scene` ignores `framingGlideMs` (Preview edits apply
-  at once).
+- **Curve.** A single move from rest is ease-in-out `cubic-bezier(.65,0,.35,1)` (solver:
+  `graphics::cubicBezier` in `graphics/GraphicsEasing.h`; lerp: `smart_move::detail::lerp`). A retarget while the
+  picture is moving keeps its position and velocity: the new glide is the critically damped spring Smart move uses
+  (`w = 6.6384 / T`), started from `(x0, v0)`: `x(t) = to + r(t) - (t/T) r(T)`, `r(t) = (c1 + c2 t) e^(-w t)`,
+  `c1 = x0 - to`, `c2 = v0 + w c1`. It pulls toward the new target from the first frame, so a held joystick tracks
+  evenly instead of easing in from rest after each update; the small linear term (about e^-6.6 of the gap) makes
+  every glide land exactly on its target at T.
+- **Clock.** The render clock, the one Take transitions use: `renderSyntheticTick` advances glides by the frame
+  interval (`round(1000 / outputFps)` ms) for the frame just drawn, before the Take state advances. The first frame
+  after the load draws t = 0. A glide's clock runs only while Program draws its route
+  (`compositor::programSidesDrawn`): the loaded scene except during a cold-media hold or a Smart move Clear, and the
+  Take's outgoing copy (`takeTransition_.outgoingRoutes`) through a fade / dip / wipe / Smart move or a cold hold,
+  so an outgoing zoom keeps moving instead of freezing mid-zoom.
+- **Continuity.** A route glides only from its predecessor with the same wire `routeId`, unique in both graphs, and
+  the same occupant (`mode`, `participantId`, `personId`, `captureDeviceId`, `mediaAssetId`, `mediaAssetPath`). An
+  empty or duplicated `routeId`, or a new person in the box, applies at once. A reload whose framing for that route
+  is unchanged keeps the running glide on its own clock.
+- **Immediate.** `framingGlideMs` absent or 0, any Take (even to the same scene id: it crossfades, never also
+  glides), the first load, or a new route: applied on the next frame, exactly as before. A route that never glides
+  draws its own `sourceScale/Offset` floats unchanged, so plans for scenes without `framingGlideMs` are identical to
+  before. Glide-0 Preview nudges cost one scan per route on the command thread and one inactive check per route per
+  frame, no allocation.
+- **Where.** `compositor/FramingGlide.h` (pure), held per route on `MediaCore::SceneRouteState::framingGlide`, set by
+  `MediaCore::carryFramingGlides`, resolved in `buildRenderPlanForScene`. D3D11, Metal and the CPU preview all draw
+  from that plan, so the glide is the same on Windows and Mac with no adapter change.
+- **Scope.** Program `load-scene-graph` only. `set-preview-scene` ignores `framingGlideMs` (Preview edits apply at
+  once).
 
-`set-participant-transform` was removed along with its `transformCount` snapshot field: it only incremented a
-counter, nothing sent it, and framing is the route fields above. The shell's `ParticipantTransformCount`
-(nullable on the wire, falls back to the base snapshot) is now always the base value; removing it is a shell
-change.
+`set-participant-transform` was removed with its `transformCount` snapshot field, the shell's `TransformCount` /
+`ParticipantTransformCount` and their mapper line: it only incremented a counter, nothing sent it, and framing is
+the route fields above.
 
 Tests: `FramingGlide.*` (curve against an independent bisection reference, symmetry, monotonic, clamp, t = 0 /
-mid / exact end, mid-flight retarget, 0 and unchanged-target rules) and `FramingGlideScene.*` (the production
-path: `load-scene-graph` -> render tick -> the plan the compositor receives; eased ticks, retarget without a jump,
-absent / 0 immediate, Take never glides, unchanged re-sync keeps the glide).
+mid / exact end, mid-flight retarget, velocity kept across a retarget, rapid retargets never stall, the drawn-sides
+rule, 0 and unchanged-target rules) and `FramingGlideScene.*` (the production path: `load-scene-graph` -> render
+tick -> the plan the compositor receives; eased ticks, retarget without a jump, absent / 0 immediate, Take to another
+or the same scene never glides, outgoing glide keeps moving through a fade, new occupant / duplicate / missing
+`routeId` immediate, unchanged re-sync keeps the glide).
 
 ## Unverified
 
